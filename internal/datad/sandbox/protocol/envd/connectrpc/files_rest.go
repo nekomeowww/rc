@@ -18,7 +18,6 @@ package envdconnectrpc
 
 import (
 	"compress/gzip"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -30,45 +29,44 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/labstack/echo/v5"
+	"google.golang.org/grpc/codes"
+
+	"github.com/nekomeowww/rc/pkg/apierrors"
+	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/envd"
 )
 
-func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDownloadFile(c *echo.Context) (echox.Response, error) {
+	w, r := c.Response(), c.Request()
 	if err := s.validateUser(r.URL.Query().Get("username")); err != nil {
-		envd.WriteJSONError(w, http.StatusUnauthorized, err.Error())
-		return
+		return nil, apierrors.Unauthorized(err.Error())
 	}
 	rawPath := r.URL.Query().Get("path")
 	if strings.TrimSpace(rawPath) == "" {
-		envd.WriteJSONError(w, http.StatusBadRequest, "path query parameter is required")
-		return
+		return nil, apierrors.BadRequest("path query parameter is required")
 	}
 
 	useGzip, err := envd.NegotiateEncoding(r.Header.Get("Accept-Encoding"))
 	if err != nil {
-		envd.WriteJSONError(w, http.StatusNotAcceptable, err.Error())
-		return
+		return nil, apierrors.New(http.StatusNotAcceptable, codes.InvalidArgument, apierrors.CodeBadRequest, err.Error())
 	}
 
 	resolved := s.resolvePath(rawPath)
 	info, err := os.Stat(resolved)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			envd.WriteJSONError(w, http.StatusNotFound, fmt.Sprintf("path %q does not exist", resolved))
-			return
+			return nil, apierrors.NotFound(fmt.Sprintf("path %q does not exist", resolved))
 		}
-		envd.WriteJSONError(w, http.StatusInternalServerError, fmt.Sprintf("stat %q: %v", resolved, err))
-		return
+		return nil, apierrors.Internal(fmt.Sprintf("stat %q", resolved)).WithCause(err)
 	}
 	if info.IsDir() {
-		envd.WriteJSONError(w, http.StatusBadRequest, fmt.Sprintf("path %q is a directory", resolved))
-		return
+		return nil, apierrors.BadRequest(fmt.Sprintf("path %q is a directory", resolved))
 	}
 
 	file, err := os.Open(resolved)
 	if err != nil {
-		envd.WriteJSONError(w, http.StatusInternalServerError, fmt.Sprintf("open %q: %v", resolved, err))
-		return
+		return nil, apierrors.Internal(fmt.Sprintf("open %q", resolved)).WithCause(err)
 	}
 	defer func() { _ = file.Close() }()
 
@@ -79,21 +77,21 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 		gz := gzip.NewWriter(w)
 		_, _ = io.Copy(gz, file)
 		_ = gz.Close()
-		return
+		return nil, nil
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, file)
+	return nil, nil
 }
 
-func (s *Server) handleUploadFiles(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleUploadFiles(c *echo.Context) (echox.Response, error) {
+	r := c.Request()
 	if err := s.validateUser(r.URL.Query().Get("username")); err != nil {
-		envd.WriteJSONError(w, http.StatusUnauthorized, err.Error())
-		return
+		return nil, apierrors.Unauthorized(err.Error())
 	}
 	meta, err := envd.ParseMetadataHeaders(r.Header)
 	if err != nil {
-		envd.WriteJSONError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, apierrors.BadRequest(err.Error())
 	}
 
 	contentType := r.Header.Get("Content-Type")
@@ -101,17 +99,16 @@ func (s *Server) handleUploadFiles(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case strings.HasPrefix(mediaType, "multipart/"):
-		s.handleMultipartUpload(w, r, meta)
+		return s.handleMultipartUpload(r, meta)
 	default:
-		s.handleOctetStreamUpload(w, r, meta)
+		return s.handleOctetStreamUpload(r, meta)
 	}
 }
 
-func (s *Server) handleOctetStreamUpload(w http.ResponseWriter, r *http.Request, meta map[string]string) {
+func (s *Server) handleOctetStreamUpload(r *http.Request, meta map[string]string) (echox.Response, error) {
 	rawPath := r.URL.Query().Get("path")
 	if strings.TrimSpace(rawPath) == "" {
-		envd.WriteJSONError(w, http.StatusBadRequest, "path query parameter is required for octet-stream upload")
-		return
+		return nil, apierrors.BadRequest("path query parameter is required for octet-stream upload")
 	}
 	resolved := s.resolvePath(rawPath)
 
@@ -119,28 +116,23 @@ func (s *Server) handleOctetStreamUpload(w http.ResponseWriter, r *http.Request,
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Content-Encoding")), "gzip") {
 		gz, err := gzip.NewReader(r.Body)
 		if err != nil {
-			envd.WriteJSONError(w, http.StatusBadRequest, fmt.Sprintf("invalid gzip body: %v", err))
-			return
+			return nil, apierrors.BadRequest("invalid gzip body").WithCause(err)
 		}
 		defer func() { _ = gz.Close() }()
 		body = gz
 	}
 
-	entry, status, err := s.writeUploadedFile(resolved, body, meta)
+	entry, err := s.writeUploadedFile(resolved, body, meta)
 	if err != nil {
-		envd.WriteJSONError(w, status, err.Error())
-		return
+		return nil, err
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode([]envd.RESTEntryInfo{entry})
+	return echox.OK([]envd.RESTEntryInfo{entry}), nil
 }
 
-func (s *Server) handleMultipartUpload(w http.ResponseWriter, r *http.Request, meta map[string]string) {
+func (s *Server) handleMultipartUpload(r *http.Request, meta map[string]string) (echox.Response, error) {
 	reader, err := r.MultipartReader()
 	if err != nil {
-		envd.WriteJSONError(w, http.StatusBadRequest, fmt.Sprintf("invalid multipart body: %v", err))
-		return
+		return nil, apierrors.BadRequest("invalid multipart body").WithCause(err)
 	}
 	queryPath := strings.TrimSpace(r.URL.Query().Get("path"))
 	entries := make([]envd.RESTEntryInfo, 0, 1)
@@ -151,8 +143,7 @@ func (s *Server) handleMultipartUpload(w http.ResponseWriter, r *http.Request, m
 			break
 		}
 		if err != nil {
-			envd.WriteJSONError(w, http.StatusBadRequest, fmt.Sprintf("read multipart part: %v", err))
-			return
+			return nil, apierrors.BadRequest("read multipart part").WithCause(err)
 		}
 		targetRaw := multipartPartFilename(part)
 		if queryPath != "" && (targetRaw == "" || len(entries) == 0 && !strings.Contains(targetRaw, "/")) {
@@ -160,42 +151,38 @@ func (s *Server) handleMultipartUpload(w http.ResponseWriter, r *http.Request, m
 		}
 		if strings.TrimSpace(targetRaw) == "" {
 			_ = part.Close()
-			envd.WriteJSONError(w, http.StatusBadRequest, "file part must include a filename or path query parameter")
-			return
+			return nil, apierrors.BadRequest("file part must include a filename or path query parameter")
 		}
 		resolved := s.resolvePath(targetRaw)
-		entry, status, writeErr := s.writeUploadedFile(resolved, part, meta)
+		entry, writeErr := s.writeUploadedFile(resolved, part, meta)
 		_ = part.Close()
 		if writeErr != nil {
-			envd.WriteJSONError(w, status, writeErr.Error())
-			return
+			return nil, writeErr
 		}
 		entries = append(entries, entry)
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(entries)
+	return echox.OK(entries), nil
 }
 
-func (s *Server) writeUploadedFile(resolved string, body io.Reader, meta map[string]string) (envd.RESTEntryInfo, int, error) {
+func (s *Server) writeUploadedFile(resolved string, body io.Reader, meta map[string]string) (envd.RESTEntryInfo, error) {
 	if info, err := os.Stat(resolved); err == nil && info.IsDir() {
-		return envd.RESTEntryInfo{}, http.StatusBadRequest, fmt.Errorf("path %q is a directory", resolved)
+		return envd.RESTEntryInfo{}, apierrors.BadRequest(fmt.Sprintf("path %q is a directory", resolved))
 	}
 	parent := filepath.Dir(resolved)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return envd.RESTEntryInfo{}, httpStatusForFSError(err), fmt.Errorf("create parent directory %q: %w", parent, err)
+		return envd.RESTEntryInfo{}, apiErrorForFSError(fmt.Sprintf("create parent directory %q", parent), err)
 	}
 	file, err := os.OpenFile(resolved, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		return envd.RESTEntryInfo{}, httpStatusForFSError(err), fmt.Errorf("open %q for write: %w", resolved, err)
+		return envd.RESTEntryInfo{}, apiErrorForFSError(fmt.Sprintf("open %q for write", resolved), err)
 	}
 	if _, err := io.Copy(file, body); err != nil {
 		_ = file.Close()
-		return envd.RESTEntryInfo{}, httpStatusForFSError(err), fmt.Errorf("write %q: %w", resolved, err)
+		return envd.RESTEntryInfo{}, apiErrorForFSError(fmt.Sprintf("write %q", resolved), err)
 	}
 	if err := file.Close(); err != nil {
-		return envd.RESTEntryInfo{}, httpStatusForFSError(err), fmt.Errorf("close %q: %w", resolved, err)
+		return envd.RESTEntryInfo{}, apiErrorForFSError(fmt.Sprintf("close %q", resolved), err)
 	}
 	s.setFileMetadata(resolved, meta)
 
@@ -204,14 +191,14 @@ func (s *Server) writeUploadedFile(resolved string, body io.Reader, meta map[str
 		Name:     filepath.Base(resolved),
 		Type:     "file",
 		Metadata: meta,
-	}, http.StatusOK, nil
+	}, nil
 }
 
-func httpStatusForFSError(err error) int {
+func apiErrorForFSError(contextMsg string, err error) *apierrors.Error {
 	if errors.Is(err, syscall.ENOSPC) {
-		return http.StatusInsufficientStorage
+		return apierrors.New(http.StatusInsufficientStorage, codes.ResourceExhausted, apierrors.CodeInternal, contextMsg).WithCause(err)
 	}
-	return http.StatusInternalServerError
+	return apierrors.Internal(contextMsg).WithCause(err)
 }
 
 // multipartPartFilename reads the raw filename parameter from Content-Disposition

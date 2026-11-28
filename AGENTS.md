@@ -34,6 +34,22 @@ Multi-group layout organizes APIs by group name (e.g., `batch`, `apps`). Check t
 6. Fix `path` in `PROJECT` file for each resource
 7. Update test suite CRD paths (add one more `..` to relative paths)
 
+## Shared Packages (`pkg/`)
+
+Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol matcher, check whether `pkg/` already provides one. Keep `pkg/` packages self-contained, well-tested (`_test.go` with `-race`), and free of `internal/` imports.
+
+| Package | Responsibility | When to use |
+| --- | --- | --- |
+| `pkg/apierrors` | Protocol-agnostic canonical `*apierrors.Error` (HTTP status, canonical `Code`, headers, cause wrapping) | Returning structured API errors before protocol-specific serialization |
+| `pkg/tlsmux` | Stdlib-only TLS termination, ALPN fast-path, `PeekedConn` byte-prefix routing, `ChanListener`, and `WithHTTPFallback` | Multiplexing multiple protocols (for example SSH + HTTPS) on one TLS port |
+| `pkg/echox` | Generic Echo v5 `Response` interface (`JSON[T]`, `NoContent`, `Bytes`), `Wrap` / `WrapWithErrorMapper`, and `Register` route/mux collector | Writing Echo v5 handlers or mounting Echo + ConnectRPC / `http.Handler` routes cleanly |
+| `pkg/syncx` | `Semaphore`, close-safe `Queue[T]`, and singleflight-coalesced `Poller[T]` | Limiting concurrency, bridging close-safe queues, or coalescing readiness polling |
+| `pkg/envd` | E2B `envd` wire constants, REST payload types, `NewErrorFromAPIError`, signed file URL helpers, and `IsSimilarToHTTPRequest` heuristic | Implementing or routing E2B `envd` requests |
+| `pkg/execd` | OpenSandbox `execd` wire constants, SSE/command/file payload types, `NewErrorFromAPIError`, glob helpers, and `IsSimilarToHTTPRequest` heuristic | Implementing or routing OpenSandbox `execd` requests |
+| `pkg/needy` | Runtime environment dependency profile definitions and installers | Managing sandbox toolchain/runtime dependencies |
+| `pkg/output` | CLI structured output formatting (tables, JSON, YAML) | Rendering `rcctl` CLI command output |
+| `pkg/utils/humantime` | Human-readable duration/time formatting | Formatting durations in CLI output and logs |
+
 ## Critical Rules
 
 ### Never Edit These (Auto-Generated)

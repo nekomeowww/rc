@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v5"
+	"github.com/labstack/echo/v5/middleware"
 
 	"github.com/nekomeowww/rc/internal/datad/pki"
 	"github.com/nekomeowww/rc/pkg/apierrors"
@@ -77,14 +78,15 @@ type ClientCertProvider func(ctx context.Context) (caPEM, certPEM, keyPEM []byte
 
 // Server routes external Data Plane requests to Workspace runtime Pods.
 type Server struct {
-	resolver         Resolver
-	certProvider     ClientCertProvider
-	hostResolver     HostResolver
-	httpAuth         HTTPAuthenticator
-	waitReadyTimeout time.Duration
-	waiter           syncx.Poller[Target]
-	now              func() time.Time
-	echo             *echo.Echo
+	resolver           Resolver
+	certProvider       ClientCertProvider
+	hostResolver       HostResolver
+	httpAuth           HTTPAuthenticator
+	corsAllowedOrigins []string
+	waitReadyTimeout   time.Duration
+	waiter             syncx.Poller[Target]
+	now                func() time.Time
+	echo               *echo.Echo
 }
 
 // ServerOption configures optional behavior on the HTTP Data Plane Gateway.
@@ -105,6 +107,20 @@ func WithHostResolver(hr HostResolver) ServerOption {
 func WithHTTPAuthenticator(auth HTTPAuthenticator) ServerOption {
 	return func(s *Server) {
 		s.httpAuth = auth
+	}
+}
+
+// WithCORSAllowedOrigins enables CORS middleware on the HTTP Data Plane
+// Gateway for the given origins (for example "https://app.example.com" or "*").
+func WithCORSAllowedOrigins(origins []string) ServerOption {
+	return func(s *Server) {
+		cleaned := make([]string, 0, len(origins))
+		for _, origin := range origins {
+			if trimmed := strings.TrimSpace(origin); trimmed != "" {
+				cleaned = append(cleaned, trimmed)
+			}
+		}
+		s.corsAllowedOrigins = cleaned
 	}
 }
 
@@ -130,6 +146,45 @@ func NewServer(resolver Resolver, certProvider ClientCertProvider, opts ...Serve
 	}
 
 	e := echo.New()
+
+	if len(s.corsAllowedOrigins) > 0 {
+		e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
+			AllowOrigins: s.corsAllowedOrigins,
+			AllowMethods: []string{
+				http.MethodGet,
+				http.MethodHead,
+				http.MethodPost,
+				http.MethodPut,
+				http.MethodPatch,
+				http.MethodDelete,
+				http.MethodOptions,
+			},
+			AllowHeaders: []string{
+				"Accept",
+				"Authorization",
+				"Content-Type",
+				"Origin",
+				"X-Requested-With",
+				envd.AccessTokenHeader,
+				execd.AccessTokenHeader,
+				"Connect-Protocol-Version",
+				"Connect-Timeout-Ms",
+				"Connect-Content-Encoding",
+				"Connect-Accept-Encoding",
+				"X-Grpc-Web",
+				"X-User-Agent",
+			},
+			ExposeHeaders: []string{
+				"Content-Length",
+				"Content-Type",
+				"Grpc-Status",
+				"Grpc-Message",
+				"Connect-Error-Code",
+				"Retry-After",
+			},
+			MaxAge: 600,
+		}))
+	}
 
 	e.GET("/healthz", echox.Wrap(func(_ *echo.Context) (echox.Response, error) {
 		return echox.NoContentResponse{Status: http.StatusOK}, nil

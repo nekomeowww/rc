@@ -25,6 +25,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,6 +49,7 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	var listenAddr string
 	var tlsCertFile string
 	var tlsKeyFile string
+	var corsAllowedOrigins string
 	var sshListenAddr string
 	var unifiedTLSListenAddr string
 	var sshTLSCertFile string
@@ -75,6 +77,7 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	fs.StringVar(&listenAddr, "listen", ":8080", "Address the Data Plane Gateway listens on")
 	fs.StringVar(&tlsCertFile, "tls-cert-file", "", "Optional TLS certificate file for external callers")
 	fs.StringVar(&tlsKeyFile, "tls-key-file", "", "Optional TLS private key file for external callers")
+	fs.StringVar(&corsAllowedOrigins, "cors-allowed-origins", "", "Optional comma-separated list of CORS allowed origins for HTTP Data Plane endpoints (for example https://app.example.com or *)")
 	fs.StringVar(&sshListenAddr, "ssh-listen", "", "Optional TCP address for the SSH Data Plane Gateway (for example :2222)")
 	fs.StringVar(&unifiedTLSListenAddr, "unified-tls-listen", "", "Optional single-port TLS address demuxing SSH (ALPN/4-byte peek) and HTTPS (execd/envd) on one port (for example :443)")
 	fs.StringVar(&sshTLSCertFile, "ssh-tls-cert-file", "", "TLS certificate file for --unified-tls-listen")
@@ -179,7 +182,6 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		Port:      int32(upstreamPort),
 		SSHPort:   int32(sshUpstreamPort),
 	}
-
 	if authGRPCTarget == "" {
 		authGRPCTarget = sshAuthGRPCTarget
 	}
@@ -209,6 +211,9 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	gwOpts := []ServerOption{WithWaitReadyTimeout(sshWaitReadyTimeout)}
 	if grpcAuth != nil {
 		gwOpts = append(gwOpts, WithHTTPAuthenticator(grpcAuth))
+	}
+	if corsAllowedOrigins != "" {
+		gwOpts = append(gwOpts, WithCORSAllowedOrigins(strings.Split(corsAllowedOrigins, ",")))
 	}
 	gw := NewServer(resolver, certProvider, gwOpts...)
 

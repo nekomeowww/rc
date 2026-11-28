@@ -24,6 +24,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -79,6 +80,7 @@ type Server struct {
 	resolver         Resolver
 	certProvider     ClientCertProvider
 	hostResolver     HostResolver
+	httpAuth         HTTPAuthenticator
 	waitReadyTimeout time.Duration
 	waiter           syncx.Poller[Target]
 	now              func() time.Time
@@ -94,6 +96,15 @@ type ServerOption func(*Server)
 func WithHostResolver(hr HostResolver) ServerOption {
 	return func(s *Server) {
 		s.hostResolver = hr
+	}
+}
+
+// WithHTTPAuthenticator delegates execd and E2B envd authentication (and
+// optional Host-header routing) to an external HTTPAuthenticator such as
+// GRPCDataPlaneAuthenticator.
+func WithHTTPAuthenticator(auth HTTPAuthenticator) ServerOption {
+	return func(s *Server) {
+		s.httpAuth = auth
 	}
 }
 
@@ -134,7 +145,7 @@ func NewServer(resolver Resolver, certProvider ClientCertProvider, opts ...Serve
 	ws.Any("/envd/*", s.proxyHandler(protocolEnvd))
 	ws.Any("/*", s.proxyHandler(protocolEnvd))
 
-	if s.hostResolver != nil {
+	if s.hostResolver != nil || s.httpAuth != nil {
 		e.Any("/*", s.hostProxyHandler())
 	}
 
@@ -145,10 +156,6 @@ func NewServer(resolver Resolver, certProvider ClientCertProvider, opts ...Serve
 func (s *Server) hostProxyHandler() echo.HandlerFunc {
 	return echox.Wrap(func(c *echo.Context) (echox.Response, error) {
 		w, r := c.Response(), c.Request()
-		ns, name, err := s.hostResolver(r.Context(), r.Host)
-		if err != nil || ns == "" || name == "" {
-			return nil, apierrors.NotFound(fmt.Sprintf("workspace for host %q not found", r.Host))
-		}
 		path := r.URL.Path
 		if path == "" {
 			path = "/"
@@ -157,7 +164,18 @@ func (s *Server) hostProxyHandler() echo.HandlerFunc {
 		if execd.IsSimilarToHTTPRequest(r) {
 			protocol = protocolExecd
 		}
-		return s.serveWorkspaceProxy(w, r, ns, name, protocol, path)
+		if s.httpAuth != nil {
+			res, err := s.authenticateHTTP(r, protocol, "", "", path)
+			if err != nil {
+				return nil, apierrors.Unauthorized("invalid or missing access token")
+			}
+			return s.serveWorkspaceProxy(w, r, res.Namespace, res.Workspace, protocol, path, true)
+		}
+		ns, name, err := s.hostResolver(r.Context(), r.Host)
+		if err != nil || ns == "" || name == "" {
+			return nil, apierrors.NotFound(fmt.Sprintf("workspace for host %q not found", r.Host))
+		}
+		return s.serveWorkspaceProxy(w, r, ns, name, protocol, path, false)
 	})
 }
 
@@ -172,11 +190,88 @@ func (s *Server) proxyHandler(protocol string) echo.HandlerFunc {
 		namespace := c.Param("namespace")
 		name := c.Param("name")
 		upstreamRemainder := "/" + strings.TrimPrefix(c.Param("*"), "/")
-		return s.serveWorkspaceProxy(w, r, namespace, name, protocol, upstreamRemainder)
+		if !isHealthProbe(protocol, r.Method, upstreamRemainder) && s.httpAuth != nil {
+			res, err := s.authenticateHTTP(r, protocol, namespace, name, upstreamRemainder)
+			if err != nil {
+				return nil, apierrors.Unauthorized("invalid or missing access token")
+			}
+			return s.serveWorkspaceProxy(w, r, res.Namespace, res.Workspace, protocol, upstreamRemainder, true)
+		}
+		return s.serveWorkspaceProxy(w, r, namespace, name, protocol, upstreamRemainder, false)
 	})
 }
 
-func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, namespace, name, protocol, upstreamRemainder string) (echox.Response, error) {
+func isHealthProbe(protocol, method, remainder string) bool {
+	return (protocol == protocolEnvd && method == http.MethodGet && remainder == "/health") ||
+		(protocol == protocolExecd && method == http.MethodGet && remainder == "/ping")
+}
+
+func (s *Server) authenticateHTTP(r *http.Request, protocol, namespace, workspace, remainder string) (AuthResult, error) {
+	authority := r.Host
+	if host, _, err := net.SplitHostPort(authority); err == nil {
+		authority = host
+	}
+	if protocol == protocolExecd {
+		token := extractExecdToken(r)
+		return s.httpAuth.AuthenticateExecd(r.Context(), ExecdAuthRequest{
+			Authority:   authority,
+			Namespace:   namespace,
+			Workspace:   workspace,
+			AccessToken: token,
+			Method:      r.Method,
+			Path:        remainder,
+			RemoteAddr:  r.RemoteAddr,
+		})
+	}
+	req := E2BAuthRequest{
+		Authority:   authority,
+		Namespace:   namespace,
+		Workspace:   workspace,
+		AccessToken: extractE2BToken(r),
+		Method:      r.Method,
+		Path:        remainder,
+		RemoteAddr:  r.RemoteAddr,
+	}
+	if remainder == "/files" {
+		q := r.URL.Query()
+		req.Signature = q.Get("signature")
+		if rawExp := q.Get("signature_expiration"); rawExp != "" {
+			if parsed, err := strconv.ParseInt(rawExp, 10, 64); err == nil {
+				req.SignatureExpiration = parsed
+			}
+		}
+		req.FilePath = q.Get("path")
+		req.Username = q.Get("username")
+		if r.Method == http.MethodPost {
+			req.Operation = "write"
+		} else {
+			req.Operation = "read"
+		}
+	}
+	return s.httpAuth.AuthenticateE2B(r.Context(), req)
+}
+
+func extractExecdToken(r *http.Request) string {
+	if tok := r.Header.Get(execd.AccessTokenHeader); tok != "" {
+		return tok
+	}
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+		return strings.TrimPrefix(auth, "Bearer ")
+	}
+	return r.Header.Get(envd.AccessTokenHeader)
+}
+
+func extractE2BToken(r *http.Request) string {
+	if tok := r.Header.Get(envd.AccessTokenHeader); tok != "" {
+		return tok
+	}
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+		return strings.TrimPrefix(auth, "Bearer ")
+	}
+	return ""
+}
+
+func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, namespace, name, protocol, upstreamRemainder string, preAuthenticated bool) (echox.Response, error) {
 	target, err := s.resolver.Resolve(r.Context(), namespace, name)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -185,9 +280,7 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 		return nil, apierrors.BadGateway(fmt.Sprintf("resolve workspace %s/%s", namespace, name)).WithCause(err)
 	}
 
-	isHealth := (protocol == protocolEnvd && r.Method == http.MethodGet && upstreamRemainder == "/health") ||
-		(protocol == protocolExecd && r.Method == http.MethodGet && upstreamRemainder == "/ping")
-	if !isHealth {
+	if !preAuthenticated && !isHealthProbe(protocol, r.Method, upstreamRemainder) {
 		if !s.authenticate(r, protocol, upstreamRemainder, target.AccessToken) {
 			return nil, apierrors.Unauthorized("invalid or missing access token")
 		}

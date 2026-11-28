@@ -29,7 +29,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	sshv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/ssh/v1alpha1"
+	authv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/auth/v1alpha1"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
 	"github.com/nekomeowww/rc/pkg/syncx"
 )
@@ -249,11 +249,11 @@ func (s *SSHServer) serverConfig(ctx context.Context, cache *authResolveCache, a
 func (s *SSHServer) publicKeyCallback(ctx context.Context, cache *authResolveCache, authority string) func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
 	return func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 		if s.authenticator != nil {
-			res, err := s.authenticator.Authenticate(ctx, SSHAuthRequest{
+			res, err := s.authenticator.AuthenticateSSH(ctx, SSHAuthRequest{
 				Username:   conn.User(),
 				Authority:  authority,
 				RemoteAddr: conn.RemoteAddr().String(),
-				Method:     sshv1alpha1.SSHAuthMethod_SSH_AUTH_METHOD_PUBLIC_KEY,
+				Method:     authv1alpha1.SSHAuthMethod_SSH_AUTH_METHOD_PUBLIC_KEY,
 				PublicKey:  key,
 			})
 			if err != nil {
@@ -294,11 +294,11 @@ func (s *SSHServer) publicKeyCallback(ctx context.Context, cache *authResolveCac
 func (s *SSHServer) passwordCallback(ctx context.Context, cache *authResolveCache, authority string) func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) {
 	return func(conn ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 		if s.authenticator != nil {
-			res, err := s.authenticator.Authenticate(ctx, SSHAuthRequest{
+			res, err := s.authenticator.AuthenticateSSH(ctx, SSHAuthRequest{
 				Username:   conn.User(),
 				Authority:  authority,
 				RemoteAddr: conn.RemoteAddr().String(),
-				Method:     sshv1alpha1.SSHAuthMethod_SSH_AUTH_METHOD_PASSWORD,
+				Method:     authv1alpha1.SSHAuthMethod_SSH_AUTH_METHOD_PASSWORD,
 				Password:   password,
 			})
 			if err != nil {

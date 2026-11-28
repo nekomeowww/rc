@@ -426,10 +426,10 @@ type WorkspaceDataPlaneSSHSpec struct {
 	// +optional
 	AuthorizedKeys []string `json:"authorizedKeys,omitempty"`
 
-	// authorizedKeysSecretRef references a Secret key containing
+	// authorizedKeysSecretRefs references Secret keys containing
 	// newline-separated OpenSSH authorized_keys entries.
 	// +optional
-	AuthorizedKeysSecretRef *corev1.SecretKeySelector `json:"authorizedKeysSecretRef,omitempty"`
+	AuthorizedKeysSecretRefs []corev1.SecretKeySelector `json:"authorizedKeysSecretRefs,omitempty"`
 }
 
 // WorkspaceDataPlaneStatus publishes generated Data Plane Secret names.

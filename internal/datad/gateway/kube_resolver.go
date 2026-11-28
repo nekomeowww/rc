@@ -98,7 +98,10 @@ func (r *KubernetesResolver) Resolve(ctx context.Context, namespace, name string
 		if len(ws.Spec.DataPlane.SSH.AuthorizedKeys) > 0 {
 			target.SSHAuthorizedKeys = append(target.SSHAuthorizedKeys, ws.Spec.DataPlane.SSH.AuthorizedKeys...)
 		}
-		if ref := ws.Spec.DataPlane.SSH.AuthorizedKeysSecretRef; ref != nil && ref.Name != "" {
+		for _, ref := range ws.Spec.DataPlane.SSH.AuthorizedKeysSecretRefs {
+			if ref.Name == "" {
+				continue
+			}
 			key := ref.Key
 			if key == "" {
 				key = DefaultAuthorizedKeysSecretKey

@@ -348,10 +348,12 @@ func (in *WorkspaceDataPlaneSSHSpec) DeepCopyInto(out *WorkspaceDataPlaneSSHSpec
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
-	if in.AuthorizedKeysSecretRef != nil {
-		in, out := &in.AuthorizedKeysSecretRef, &out.AuthorizedKeysSecretRef
-		*out = new(v1.SecretKeySelector)
-		(*in).DeepCopyInto(*out)
+	if in.AuthorizedKeysSecretRefs != nil {
+		in, out := &in.AuthorizedKeysSecretRefs, &out.AuthorizedKeysSecretRefs
+		*out = make([]v1.SecretKeySelector, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
 	}
 }
 

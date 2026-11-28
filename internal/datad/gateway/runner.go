@@ -18,12 +18,16 @@ package gateway
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
+	"github.com/nekomeowww/bo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -32,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"github.com/nekomeowww/rc/internal/datad/pki"
+	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
 )
@@ -42,6 +47,17 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	var listenAddr string
 	var tlsCertFile string
 	var tlsKeyFile string
+	var sshListenAddr string
+	var unifiedTLSListenAddr string
+	var sshTLSCertFile string
+	var sshTLSKeyFile string
+	var sshHostKeyFile string
+	var sshDefaultAuthority string
+	var sshAllowPasswordAuth bool
+	var sshWaitReadyTimeout time.Duration
+	var sshAuthGRPCTarget string
+	var sshAuthGRPCTimeout time.Duration
+	var sshAuthGRPCCAFile string
 	var caFile string
 	var clientCertFile string
 	var clientKeyFile string
@@ -49,10 +65,22 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	var caSecretName string
 	var execdUpstreamPort int
 	var upstreamPort int
+	var sshUpstreamPort int
 
 	fs.StringVar(&listenAddr, "listen", ":8080", "Address the Data Plane Gateway listens on")
 	fs.StringVar(&tlsCertFile, "tls-cert-file", "", "Optional TLS certificate file for external callers")
 	fs.StringVar(&tlsKeyFile, "tls-key-file", "", "Optional TLS private key file for external callers")
+	fs.StringVar(&sshListenAddr, "ssh-listen", "", "Optional TCP address for the SSH Data Plane Gateway (for example :2222)")
+	fs.StringVar(&unifiedTLSListenAddr, "unified-tls-listen", "", "Optional single-port TLS address demuxing SSH (ALPN/4-byte peek) and HTTPS (execd/envd) on one port (for example :443)")
+	fs.StringVar(&sshTLSCertFile, "ssh-tls-cert-file", "", "TLS certificate file for --unified-tls-listen")
+	fs.StringVar(&sshTLSKeyFile, "ssh-tls-key-file", "", "TLS private key file for --unified-tls-listen")
+	fs.StringVar(&sshHostKeyFile, "ssh-host-key-file", "", "Optional PEM SSH host private key file for the SSH Gateway (generates ephemeral Ed25519 key when unset)")
+	fs.StringVar(&sshDefaultAuthority, "ssh-default-authority", "", "Optional default authority passed to SSH auth plugins when SNI is absent")
+	fs.BoolVar(&sshAllowPasswordAuth, "ssh-allow-password-auth", false, "Allow SSH password authentication (pubkey-only by default)")
+	fs.DurationVar(&sshWaitReadyTimeout, "ssh-wait-ready-timeout", 0, "Optional duration to wait for an authenticated waking Workspace Pod to become Ready (for example 30s)")
+	fs.StringVar(&sshAuthGRPCTarget, "ssh-auth-grpc-target", "", "Optional gRPC endpoint implementing rc.datad.ssh.v1alpha1.SSHAuthService for external SSH auth/routing")
+	fs.DurationVar(&sshAuthGRPCTimeout, "ssh-auth-grpc-timeout", defaultGRPCAuthTimeout, "Per-RPC timeout for the external gRPC SSH auth plugin")
+	fs.StringVar(&sshAuthGRPCCAFile, "ssh-auth-grpc-ca-file", "", "Optional CA PEM file for TLS to --ssh-auth-grpc-target (insecure when unset)")
 	fs.StringVar(&caFile, "ca-file", "", "PEM CA certificate file for verifying Workspace runtime server certs")
 	fs.StringVar(&clientCertFile, "client-cert-file", "", "PEM client certificate file for mTLS to Workspace runtimes")
 	fs.StringVar(&clientKeyFile, "client-key-file", "", "PEM client private key file for mTLS to Workspace runtimes")
@@ -62,6 +90,7 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	fs.IntVar(&execdUpstreamPort, "execd-upstream-port", execd.DefaultPort,
 		"TCP port of the primary execd listener on Workspace runtime Pods")
 	fs.IntVar(&upstreamPort, "upstream-port", envd.DefaultPort, "TCP port of the envd listener on Workspace runtime Pods")
+	fs.IntVar(&sshUpstreamPort, "ssh-upstream-port", datadssh.DefaultPort, "TCP port of the mTLS SSH listener on Workspace runtime Pods")
 
 	opts := zap.Options{Development: true}
 	opts.BindFlags(fs)
@@ -98,21 +127,39 @@ func Run(args []string, scheme *runtime.Scheme) error {
 			return caPEM, certPEM, keyPEM, nil
 		}
 	} else {
+		var (
+			certMu        sync.Mutex
+			cachedBundle  pki.Bundle
+			cachedExpires time.Time
+		)
 		certProvider = func(ctx context.Context) ([]byte, []byte, []byte, error) {
 			if caSecretNamespace == "" {
 				return nil, nil, nil, fmt.Errorf(
 					"data plane gateway requires --ca-file/--client-cert-file/--client-key-file or --ca-secret-namespace",
 				)
 			}
+			certMu.Lock()
+			if len(cachedBundle.CertPEM) > 0 && time.Now().Before(cachedExpires) {
+				b := cachedBundle
+				certMu.Unlock()
+				return b.CAPEM, b.CertPEM, b.KeyPEM, nil
+			}
+			certMu.Unlock()
+
 			secret := &corev1.Secret{}
 			key := types.NamespacedName{Namespace: caSecretNamespace, Name: caSecretName}
 			if err := kubeClient.Get(ctx, key, secret); err != nil {
 				return nil, nil, nil, err
 			}
-			bundle, err := pki.IssueClientCert(secret.Data["tls.crt"], secret.Data["tls.key"], "", time.Hour)
+			const clientCertValidity = time.Hour
+			bundle, err := pki.IssueClientCert(secret.Data["tls.crt"], secret.Data["tls.key"], "", clientCertValidity)
 			if err != nil {
 				return nil, nil, nil, err
 			}
+			certMu.Lock()
+			cachedBundle = bundle
+			cachedExpires = time.Now().Add(clientCertValidity - 5*time.Minute)
+			certMu.Unlock()
 			return bundle.CAPEM, bundle.CertPEM, bundle.KeyPEM, nil
 		}
 	}
@@ -121,8 +168,9 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		Client:    kubeClient,
 		ExecdPort: int32(execdUpstreamPort),
 		Port:      int32(upstreamPort),
+		SSHPort:   int32(sshUpstreamPort),
 	}
-	gw := NewServer(resolver, certProvider)
+	gw := NewServer(resolver, certProvider, WithWaitReadyTimeout(sshWaitReadyTimeout))
 
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
@@ -135,22 +183,175 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		ReadHeaderTimeout: 30 * time.Second,
 	}
 
-	ctx := ctrl.SetupSignalHandler()
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpServer.Shutdown(shutdownCtx)
-	}()
+	app := bo.New()
+	var (
+		serveErrMu sync.Mutex
+		serveErr   error
+	)
+	recordErr := func(err error) error {
+		if err != nil {
+			serveErrMu.Lock()
+			if serveErr == nil {
+				serveErr = err
+			}
+			serveErrMu.Unlock()
+		}
+		return err
+	}
+	addServer := func(serve func(context.Context) error) {
+		app.Add(func(_ context.Context, lc bo.LifeCycle) error {
+			srvCtx, srvCancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			lc.Append(bo.Hook{
+				OnStart: func(_ context.Context) error {
+					defer close(done)
+					return recordErr(serve(srvCtx))
+				},
+				OnStop: func(stopCtx context.Context) error {
+					srvCancel()
+					select {
+					case <-done:
+						return nil
+					case <-stopCtx.Done():
+						return stopCtx.Err()
+					}
+				},
+			})
+			return nil
+		})
+	}
 
-	log.Info("Starting Data Plane Gateway", "listen", listenAddr, "execdPort", execdUpstreamPort, "envdPort", upstreamPort)
-	if tlsCertFile != "" && tlsKeyFile != "" {
-		err = httpServer.ListenAndServeTLS(tlsCertFile, tlsKeyFile)
-	} else {
-		err = httpServer.ListenAndServe()
+	addServer(func(ctx context.Context) error {
+		stop := context.AfterFunc(ctx, func() {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			_ = httpServer.Shutdown(shutdownCtx)
+		})
+		defer stop()
+
+		log.Info("Starting Data Plane Gateway", "listen", listenAddr, "execdPort", execdUpstreamPort, "envdPort", upstreamPort)
+		var runErr error
+		if tlsCertFile != "" && tlsKeyFile != "" {
+			runErr = httpServer.ListenAndServeTLS(tlsCertFile, tlsKeyFile)
+		} else {
+			runErr = httpServer.ListenAndServe()
+		}
+		if errors.Is(runErr, http.ErrServerClosed) {
+			return nil
+		}
+		return runErr
+	})
+
+	sshCleanup, err := registerSSHGateways(addServer, resolver, certProvider, gw.Handler(), sshGatewayOptions{
+		listenAddr:        sshListenAddr,
+		unifiedTLSListen:  unifiedTLSListenAddr,
+		tlsCertFile:       sshTLSCertFile,
+		tlsKeyFile:        sshTLSKeyFile,
+		hostKeyFile:       sshHostKeyFile,
+		defaultAuthority:  sshDefaultAuthority,
+		allowPasswordAuth: sshAllowPasswordAuth,
+		waitReadyTimeout:  sshWaitReadyTimeout,
+		authGRPCTarget:    sshAuthGRPCTarget,
+		authGRPCTimeout:   sshAuthGRPCTimeout,
+		authGRPCCAFile:    sshAuthGRPCCAFile,
+		upstreamPort:      sshUpstreamPort,
+	})
+	if err != nil {
+		return err
 	}
-	if err == http.ErrServerClosed {
-		return nil
+	defer sshCleanup()
+
+	app.Start()
+	return serveErr
+}
+
+type sshGatewayOptions struct {
+	listenAddr        string
+	unifiedTLSListen  string
+	tlsCertFile       string
+	tlsKeyFile        string
+	hostKeyFile       string
+	defaultAuthority  string
+	allowPasswordAuth bool
+	waitReadyTimeout  time.Duration
+	authGRPCTarget    string
+	authGRPCTimeout   time.Duration
+	authGRPCCAFile    string
+	upstreamPort      int
+}
+
+func registerSSHGateways(
+	addServer func(func(context.Context) error),
+	resolver Resolver,
+	certProvider ClientCertProvider,
+	httpHandler http.Handler,
+	opts sshGatewayOptions,
+) (func(), error) {
+	noop := func() {}
+	if opts.listenAddr == "" && opts.unifiedTLSListen == "" {
+		return noop, nil
 	}
-	return err
+	log := ctrl.Log.WithName("data-plane-gateway")
+
+	hostKey, ephemeral, err := datadssh.LoadOrGenerateHostKey(opts.hostKeyFile)
+	if err != nil {
+		return noop, fmt.Errorf("load SSH gateway host key: %w", err)
+	}
+	if ephemeral {
+		log.Info("Generated ephemeral Ed25519 SSH host key; pass --ssh-host-key-file for a persistent host key")
+	}
+
+	cleanup := noop
+	var sshAuth SSHAuthenticator
+	if opts.authGRPCTarget != "" {
+		grpcAuth, grpcConn, dialErr := DialGRPCSSHAuthenticator(opts.authGRPCTarget, opts.authGRPCTimeout, opts.authGRPCCAFile)
+		if dialErr != nil {
+			return noop, fmt.Errorf("configure gRPC SSH auth plugin: %w", dialErr)
+		}
+		cleanup = func() { _ = grpcConn.Close() }
+		sshAuth = grpcAuth
+		log.Info("Enabled external gRPC SSH auth plugin", "target", opts.authGRPCTarget, "timeout", opts.authGRPCTimeout)
+	}
+
+	sshGW, err := NewSSHServer(resolver, certProvider, SSHConfig{
+		HostKey:           hostKey,
+		Authenticator:     sshAuth,
+		DefaultAuthority:  opts.defaultAuthority,
+		WaitReadyTimeout:  opts.waitReadyTimeout,
+		AllowPasswordAuth: opts.allowPasswordAuth,
+	})
+	if err != nil {
+		cleanup()
+		return noop, fmt.Errorf("create SSH gateway: %w", err)
+	}
+
+	if opts.listenAddr != "" {
+		addServer(func(ctx context.Context) error {
+			log.Info("Starting SSH Data Plane Gateway", "listen", opts.listenAddr, "upstreamPort", opts.upstreamPort)
+			return sshGW.Serve(ctx, opts.listenAddr)
+		})
+	}
+
+	if opts.unifiedTLSListen != "" {
+		if opts.tlsCertFile == "" || opts.tlsKeyFile == "" {
+			cleanup()
+			return noop, fmt.Errorf("--unified-tls-listen requires --ssh-tls-cert-file and --ssh-tls-key-file")
+		}
+		tlsCert, loadErr := tls.LoadX509KeyPair(opts.tlsCertFile, opts.tlsKeyFile)
+		if loadErr != nil {
+			cleanup()
+			return noop, fmt.Errorf("load unified TLS key pair: %w", loadErr)
+		}
+		unifiedCfg := &tls.Config{
+			Certificates: []tls.Certificate{tlsCert},
+			NextProtos:   []string{"h2", "http/1.1", sshALPN, pki.SSHProtocolALPN},
+		}
+		unified := NewUnifiedTLSServer(httpHandler, sshGW)
+		addServer(func(ctx context.Context) error {
+			log.Info("Starting Unified TLS Data Plane Gateway (SSH + execd + envd)", "listen", opts.unifiedTLSListen)
+			return unified.Serve(ctx, opts.unifiedTLSListen, unifiedCfg)
+		})
+	}
+
+	return cleanup, nil
 }

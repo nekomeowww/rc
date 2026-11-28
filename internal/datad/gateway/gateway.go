@@ -49,15 +49,18 @@ const (
 
 // Target describes the resolved runtime endpoints and authentication token for a Workspace.
 type Target struct {
-	Namespace    string
-	Name         string
-	Ready        bool
-	State        string
-	ExecdAddress string // host:port of the primary OpenSandbox execd listener (44772)
-	Address      string // host:port of the E2B envd-compatible listener (49983)
-	ServerName   string // expected mTLS ServerName (<name>.<namespace>.workspace.rc.ayaka.io)
-	AccessToken  string
-	Insecure     bool
+	Namespace         string
+	Name              string
+	Ready             bool
+	State             string
+	ExecdAddress      string   // host:port of the primary OpenSandbox execd listener (44772)
+	Address           string   // host:port of the E2B envd-compatible listener (49983)
+	SSHAddress        string   // host:port of the in-Pod mTLS SSH listener (2222)
+	SSHEnabled        bool     // true when spec.dataPlane.ssh.enabled is true
+	SSHAuthorizedKeys []string // OpenSSH authorized_keys entries allowed for this Workspace
+	ServerName        string   // expected mTLS ServerName (<name>.<namespace>.workspace.rc.ayaka.io)
+	AccessToken       string
+	Insecure          bool
 }
 
 // Resolver looks up the live routing target and current access token for a Workspace.
@@ -71,18 +74,46 @@ type ClientCertProvider func(ctx context.Context) (caPEM, certPEM, keyPEM []byte
 
 // Server routes external Data Plane requests to Workspace runtime Pods.
 type Server struct {
-	resolver     Resolver
-	certProvider ClientCertProvider
-	now          func() time.Time
-	echo         *echo.Echo
+	resolver         Resolver
+	certProvider     ClientCertProvider
+	hostResolver     HostResolver
+	waitReadyTimeout time.Duration
+	waiter           readyWaiter
+	now              func() time.Time
+	echo             *echo.Echo
+}
+
+// ServerOption configures optional behavior on the HTTP Data Plane Gateway.
+type ServerOption func(*Server)
+
+// WithHostResolver enables Host-header routing (for example
+// "https://<subdomain>.example.com/...") with automatic execd/envd protocol
+// detection alongside the default /namespaces/:ns/workspaces/:name routes.
+func WithHostResolver(hr HostResolver) ServerOption {
+	return func(s *Server) {
+		s.hostResolver = hr
+	}
+}
+
+// WithWaitReadyTimeout makes the HTTP Gateway wait up to timeout (coalesced
+// via singleflight) when a resolved Workspace is waking up before returning 503.
+func WithWaitReadyTimeout(timeout time.Duration) ServerOption {
+	return func(s *Server) {
+		s.waitReadyTimeout = timeout
+	}
 }
 
 // NewServer creates a Data Plane Gateway server using Echo routing.
-func NewServer(resolver Resolver, certProvider ClientCertProvider) *Server {
+func NewServer(resolver Resolver, certProvider ClientCertProvider, opts ...ServerOption) *Server {
 	s := &Server{
 		resolver:     resolver,
 		certProvider: certProvider,
 		now:          time.Now,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
 	}
 
 	e := echo.New()
@@ -97,8 +128,32 @@ func NewServer(resolver Resolver, certProvider ClientCertProvider) *Server {
 	ws.Any("/envd/*", s.proxyHandler(protocolEnvd))
 	ws.Any("/*", s.proxyHandler(protocolEnvd))
 
+	if s.hostResolver != nil {
+		e.Any("/*", s.hostProxyHandler())
+	}
+
 	s.echo = e
 	return s
+}
+
+func (s *Server) hostProxyHandler() echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		w, r := c.Response(), c.Request()
+		ns, name, err := s.hostResolver(r.Context(), r.Host)
+		if err != nil || ns == "" || name == "" {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("workspace for host %q not found", r.Host))
+			return nil
+		}
+		path := r.URL.Path
+		if path == "" {
+			path = "/"
+		}
+		protocol := protocolEnvd
+		if execd.IsSimilarToHTTPRequest(r) {
+			protocol = protocolExecd
+		}
+		return s.serveWorkspaceProxy(w, r, ns, name, protocol, path)
+	}
 }
 
 // Handler returns the root http.Handler for the gateway.
@@ -112,73 +167,90 @@ func (s *Server) proxyHandler(protocol string) echo.HandlerFunc {
 		namespace := c.Param("namespace")
 		name := c.Param("name")
 		upstreamRemainder := "/" + strings.TrimPrefix(c.Param("*"), "/")
+		return s.serveWorkspaceProxy(w, r, namespace, name, protocol, upstreamRemainder)
+	}
+}
 
-		target, err := s.resolver.Resolve(r.Context(), namespace, name)
-		if err != nil {
-			if errors.Is(err, ErrNotFound) {
-				writeError(w, http.StatusNotFound,
-					fmt.Sprintf("workspace %s/%s not found or data plane is disabled", namespace, name))
-				return nil
-			}
-			writeError(w, http.StatusBadGateway, fmt.Sprintf("resolve workspace %s/%s: %v", namespace, name, err))
+func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, namespace, name, protocol, upstreamRemainder string) error {
+	target, err := s.resolver.Resolve(r.Context(), namespace, name)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeError(w, http.StatusNotFound,
+				fmt.Sprintf("workspace %s/%s not found or data plane is disabled", namespace, name))
 			return nil
 		}
-
-		isHealth := (protocol == protocolEnvd && r.Method == http.MethodGet && upstreamRemainder == "/health") ||
-			(protocol == protocolExecd && r.Method == http.MethodGet && upstreamRemainder == "/ping")
-		if !isHealth {
-			if !s.authenticate(r, protocol, upstreamRemainder, target.AccessToken) {
-				writeError(w, http.StatusUnauthorized, "invalid or missing access token")
-				return nil
-			}
-		}
-
-		upstreamAddr := target.Address
-		if protocol == protocolExecd {
-			upstreamAddr = target.ExecdAddress
-		}
-		if !target.Ready || upstreamAddr == "" {
-			state := target.State
-			if state == "" {
-				state = "NotReady"
-			}
-			writeError(w, http.StatusServiceUnavailable,
-				fmt.Sprintf("workspace %s/%s is not ready (state: %s)", namespace, name, state))
-			return nil
-		}
-
-		transport, scheme, err := s.transportFor(r.Context(), target)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, fmt.Sprintf("configure upstream transport: %v", err))
-			return nil
-		}
-
-		upstreamURL := &url.URL{
-			Scheme: scheme,
-			Host:   upstreamAddr,
-		}
-		proxy := &httputil.ReverseProxy{
-			Transport:     transport,
-			FlushInterval: -1,
-			Rewrite: func(pr *httputil.ProxyRequest) {
-				pr.SetURL(upstreamURL)
-				pr.Out.URL.Path = upstreamRemainder
-				pr.Out.URL.RawPath = ""
-				pr.Out.Host = upstreamURL.Host
-				// Never forward caller access tokens into the Workspace runtime Pod.
-				pr.Out.Header.Del(envd.AccessTokenHeader)
-				pr.Out.Header.Del(execd.AccessTokenHeader)
-				if strings.HasPrefix(pr.Out.Header.Get("Authorization"), "Bearer ") {
-					pr.Out.Header.Del("Authorization")
-				}
-			},
-			ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
-				writeError(rw, http.StatusBadGateway, fmt.Sprintf("upstream data plane error: %v", proxyErr))
-			},
-		}
-		proxy.ServeHTTP(w, r)
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("resolve workspace %s/%s: %v", namespace, name, err))
 		return nil
 	}
+
+	isHealth := (protocol == protocolEnvd && r.Method == http.MethodGet && upstreamRemainder == "/health") ||
+		(protocol == protocolExecd && r.Method == http.MethodGet && upstreamRemainder == "/ping")
+	if !isHealth {
+		if !s.authenticate(r, protocol, upstreamRemainder, target.AccessToken) {
+			writeError(w, http.StatusUnauthorized, "invalid or missing access token")
+			return nil
+		}
+	}
+
+	upstreamAddrFor := func(t Target) string {
+		if protocol == protocolExecd {
+			return t.ExecdAddress
+		}
+		return t.Address
+	}
+
+	if (!target.Ready || upstreamAddrFor(target) == "") && s.waitReadyTimeout > 0 {
+		waited, waitErr := s.waiter.waitReady(r.Context(), s.resolver, namespace, name, s.waitReadyTimeout, func(t Target) bool {
+			return t.Ready && upstreamAddrFor(t) != ""
+		})
+		if waitErr == nil {
+			target = waited
+		}
+	}
+
+	upstreamAddr := upstreamAddrFor(target)
+	if !target.Ready || upstreamAddr == "" {
+		state := target.State
+		if state == "" {
+			state = "NotReady"
+		}
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusServiceUnavailable,
+			fmt.Sprintf("workspace %s/%s is not ready (state: %s)", namespace, name, state))
+		return nil
+	}
+
+	transport, scheme, err := s.transportFor(r.Context(), target)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("configure upstream transport: %v", err))
+		return nil
+	}
+
+	upstreamURL := &url.URL{
+		Scheme: scheme,
+		Host:   upstreamAddr,
+	}
+	proxy := &httputil.ReverseProxy{
+		Transport:     transport,
+		FlushInterval: -1,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(upstreamURL)
+			pr.Out.URL.Path = upstreamRemainder
+			pr.Out.URL.RawPath = ""
+			pr.Out.Host = upstreamURL.Host
+			// Never forward caller access tokens into the Workspace runtime Pod.
+			pr.Out.Header.Del(envd.AccessTokenHeader)
+			pr.Out.Header.Del(execd.AccessTokenHeader)
+			if strings.HasPrefix(pr.Out.Header.Get("Authorization"), "Bearer ") {
+				pr.Out.Header.Del("Authorization")
+			}
+		},
+		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
+			writeError(rw, http.StatusBadGateway, fmt.Sprintf("upstream data plane error: %v", proxyErr))
+		},
+	}
+	proxy.ServeHTTP(w, r)
+	return nil
 }
 
 func (s *Server) transportFor(ctx context.Context, target Target) (http.RoundTripper, string, error) {

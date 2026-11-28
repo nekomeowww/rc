@@ -1,0 +1,219 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gateway
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/nekomeowww/rc/internal/datad/pki"
+)
+
+func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Client, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, s.upstreamDialTimeout)
+	defer cancel()
+
+	var (
+		rawConn net.Conn
+		err     error
+	)
+	if target.Insecure {
+		dialer := &net.Dialer{Timeout: s.upstreamDialTimeout}
+		rawConn, err = dialer.DialContext(dialCtx, "tcp", target.SSHAddress)
+		if err != nil {
+			return nil, fmt.Errorf("dial insecure ssh upstream: %w", err)
+		}
+	} else {
+		if s.certProvider == nil {
+			return nil, errors.New("mTLS client certificate provider is not configured")
+		}
+		caPEM, certPEM, keyPEM, certErr := s.certProvider(dialCtx)
+		if certErr != nil {
+			return nil, fmt.Errorf("load gateway client cert: %w", certErr)
+		}
+		serverName := target.ServerName
+		if serverName == "" {
+			serverName = pki.WorkspaceServerName(target.Namespace, target.Name)
+		}
+		tlsCfg, tlsErr := pki.ClientTLSConfigWithALPN(caPEM, certPEM, keyPEM, serverName, []string{pki.SSHProtocolALPN})
+		if tlsErr != nil {
+			return nil, fmt.Errorf("build upstream mTLS config: %w", tlsErr)
+		}
+		tlsDialer := &tls.Dialer{
+			NetDialer: &net.Dialer{Timeout: s.upstreamDialTimeout},
+			Config:    tlsCfg,
+		}
+		rawConn, err = tlsDialer.DialContext(dialCtx, "tcp", target.SSHAddress)
+		if err != nil {
+			return nil, fmt.Errorf("dial mTLS ssh upstream: %w", err)
+		}
+		if tlsConn, ok := rawConn.(*tls.Conn); ok {
+			if tlsConn.ConnectionState().NegotiatedProtocol != pki.SSHProtocolALPN {
+				_ = rawConn.Close()
+				return nil, fmt.Errorf("unexpected upstream ALPN %q", tlsConn.ConnectionState().NegotiatedProtocol)
+			}
+		}
+	}
+
+	if err := rawConn.SetDeadline(time.Now().Add(s.upstreamDialTimeout)); err != nil {
+		_ = rawConn.Close()
+		return nil, err
+	}
+
+	clientCfg := &ssh.ClientConfig{
+		User: target.Name,
+		// The outer transport is TLS 1.3 mTLS authenticated against the Data Plane
+		// CA and pinned to <name>.<namespace>.workspace.rc.ayaka.io, so the
+		// ephemeral in-Pod SSH host key does not carry the trust root.
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // Transport identity is enforced by TLS 1.3 mTLS.
+		Timeout:         s.upstreamDialTimeout,
+	}
+	c, chans, reqs, err := ssh.NewClientConn(rawConn, target.SSHAddress, clientCfg)
+	if err != nil {
+		_ = rawConn.Close()
+		return nil, fmt.Errorf("ssh handshake with upstream: %w", err)
+	}
+	_ = rawConn.SetDeadline(time.Time{})
+
+	return ssh.NewClient(c, chans, reqs), nil
+}
+
+func handleGatewayGlobalRequests(reqs <-chan *ssh.Request) {
+	for req := range reqs {
+		switch req.Type {
+		case "keepalive@openssh.com":
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+		default:
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+		}
+	}
+}
+
+// rejectAndClose rejects any immediate channel request with reason and closes
+// the connection after a short bounded grace period so clients targeting a
+// suspended Workspace cannot hold Gateway connection slots indefinitely.
+func rejectAndClose(rawConn net.Conn, serverConn *ssh.ServerConn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request, reason string) {
+	go ssh.DiscardRequests(reqs)
+	_ = rawConn.SetDeadline(time.Now().Add(defaultSSHRejectGraceTimeout))
+	timer := time.AfterFunc(defaultSSHRejectGraceTimeout, func() {
+		_ = serverConn.Close()
+	})
+	defer timer.Stop()
+
+	for nc := range chans {
+		_ = nc.Reject(ssh.ConnectionFailed, reason)
+		_ = serverConn.Close()
+		return
+	}
+}
+
+func proxyChannel(newChan ssh.NewChannel, upstream *ssh.Client) {
+	upChan, upReqs, err := upstream.OpenChannel(newChan.ChannelType(), newChan.ExtraData())
+	if err != nil {
+		if openErr, ok := errors.AsType[*ssh.OpenChannelError](err); ok {
+			_ = newChan.Reject(openErr.Reason, openErr.Message)
+		} else {
+			_ = newChan.Reject(ssh.ConnectionFailed, err.Error())
+		}
+		return
+	}
+
+	downChan, downReqs, err := newChan.Accept()
+	if err != nil {
+		_ = upChan.Close()
+		return
+	}
+
+	var once sync.Once
+	closeBoth := func() {
+		once.Do(func() {
+			_ = downChan.Close()
+			_ = upChan.Close()
+		})
+	}
+	defer closeBoth()
+
+	var downReqWG sync.WaitGroup
+	downReqWG.Go(func() {
+		for req := range downReqs {
+			ok, sendErr := upChan.SendRequest(req.Type, req.WantReply, req.Payload)
+			if req.WantReply {
+				_ = req.Reply(sendErr == nil && ok, nil)
+			}
+		}
+		closeBoth()
+	})
+
+	var downInWG sync.WaitGroup
+	downInWG.Go(func() {
+		_, _ = io.Copy(upChan, downChan)
+		_ = upChan.CloseWrite()
+	})
+
+	upOutDone := make(chan struct{})
+	go func() {
+		defer close(upOutDone)
+		var outWG sync.WaitGroup
+		outWG.Add(2)
+		go func() {
+			defer outWG.Done()
+			_, _ = io.Copy(downChan, upChan)
+		}()
+		go func() {
+			defer outWG.Done()
+			_, _ = io.Copy(downChan.Stderr(), upChan.Stderr())
+		}()
+		outWG.Wait()
+		_ = downChan.CloseWrite()
+	}()
+
+	var deferred []*ssh.Request
+	for req := range upReqs {
+		if req.Type == "exit-status" || req.Type == "exit-signal" {
+			deferred = append(deferred, req)
+			continue
+		}
+		ok, sendErr := downChan.SendRequest(req.Type, req.WantReply, req.Payload)
+		if req.WantReply {
+			_ = req.Reply(sendErr == nil && ok, nil)
+		}
+	}
+
+	<-upOutDone
+	for _, req := range deferred {
+		ok, sendErr := downChan.SendRequest(req.Type, req.WantReply, req.Payload)
+		if req.WantReply {
+			_ = req.Reply(sendErr == nil && ok, nil)
+		}
+	}
+
+	closeBoth()
+	downInWG.Wait()
+	downReqWG.Wait()
+}

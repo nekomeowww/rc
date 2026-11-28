@@ -1,0 +1,439 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gateway
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"net"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	sshv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/ssh/v1alpha1"
+	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+)
+
+const (
+	defaultSSHMaxConnections      = 256
+	defaultSSHMaxChannelsPerConn  = 32
+	defaultSSHHandshakeTimeout    = 15 * time.Second
+	defaultSSHUpstreamDialTimeout = 10 * time.Second
+	defaultSSHRejectGraceTimeout  = 3 * time.Second
+	defaultSSHMaxAuthTries        = 6
+	minSSHPasswordTokenLength     = 32
+	sshPermNamespaceKey           = "rc-namespace"
+	sshPermWorkspaceKey           = "rc-workspace"
+	sshPermAuthMethodKey          = "rc-auth-method"
+	sshPermUserIDKey              = "rc-user-id"
+)
+
+var dns1123LabelRegexp = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+
+// SSHConfig configures the Data Plane Gateway SSH proxy.
+type SSHConfig struct {
+	HostKey             ssh.Signer
+	Authenticator       SSHAuthenticator
+	DefaultAuthority    string
+	MaxConnections      int
+	MaxChannelsPerConn  int
+	HandshakeTimeout    time.Duration
+	UpstreamDialTimeout time.Duration
+	// WaitReadyTimeout, when positive, waits (with singleflight coalescing) for
+	// an authenticated waking Workspace Pod to become Ready before rejecting.
+	WaitReadyTimeout time.Duration
+	// AllowPasswordAuth opts into SSH password authentication (using the
+	// Workspace access token or external gRPC plugin). By default, SSH is
+	// public-key only.
+	AllowPasswordAuth bool
+}
+
+// SSHServer terminates external SSH connections, authenticates callers against
+// Workspace authorized keys/access tokens or an external gRPC SSHAuthenticator
+// plugin, and multiplexes SSH channels over TLS 1.3 mTLS directly to the
+// Workspace Pod's in-Pod SSH listener.
+type SSHServer struct {
+	resolver            Resolver
+	certProvider        ClientCertProvider
+	authenticator       SSHAuthenticator
+	defaultAuthority    string
+	hostKey             ssh.Signer
+	maxConnections      int
+	maxChannelsPerConn  int
+	handshakeTimeout    time.Duration
+	upstreamDialTimeout time.Duration
+	waitReadyTimeout    time.Duration
+	waiter              readyWaiter
+	allowPasswordAuth   bool
+}
+
+// NewSSHServer constructs an SSH Data Plane Gateway proxy.
+func NewSSHServer(resolver Resolver, certProvider ClientCertProvider, cfg SSHConfig) (*SSHServer, error) {
+	if resolver == nil {
+		return nil, errors.New("resolver is required")
+	}
+	hostKey := cfg.HostKey
+	if hostKey == nil {
+		var err error
+		hostKey, err = datadssh.GenerateEd25519Signer()
+		if err != nil {
+			return nil, err
+		}
+	}
+	maxConns := cfg.MaxConnections
+	if maxConns <= 0 {
+		maxConns = defaultSSHMaxConnections
+	}
+	maxChans := cfg.MaxChannelsPerConn
+	if maxChans <= 0 {
+		maxChans = defaultSSHMaxChannelsPerConn
+	}
+	handshakeTimeout := cfg.HandshakeTimeout
+	if handshakeTimeout <= 0 {
+		handshakeTimeout = defaultSSHHandshakeTimeout
+	}
+	upstreamDialTimeout := cfg.UpstreamDialTimeout
+	if upstreamDialTimeout <= 0 {
+		upstreamDialTimeout = defaultSSHUpstreamDialTimeout
+	}
+	return &SSHServer{
+		resolver:            resolver,
+		certProvider:        certProvider,
+		authenticator:       cfg.Authenticator,
+		defaultAuthority:    strings.TrimSpace(cfg.DefaultAuthority),
+		hostKey:             hostKey,
+		maxConnections:      maxConns,
+		maxChannelsPerConn:  maxChans,
+		handshakeTimeout:    handshakeTimeout,
+		upstreamDialTimeout: upstreamDialTimeout,
+		waitReadyTimeout:    cfg.WaitReadyTimeout,
+		allowPasswordAuth:   cfg.AllowPasswordAuth,
+	}, nil
+}
+
+// ParseSSHUsername parses a Gateway SSH username into a Kubernetes namespace
+// and Workspace name. Supported formats:
+//   - "<workspace>.<namespace>"
+//   - "<user>@<workspace>.<namespace>"
+//
+// Both workspace and namespace are strictly validated as DNS-1123 labels.
+func ParseSSHUsername(raw string) (namespace, workspace string, err error) {
+	if raw == "" || len(raw) > 256 {
+		return "", "", errors.New("invalid ssh username")
+	}
+	target := raw
+	if at := strings.LastIndex(raw, "@"); at >= 0 {
+		target = raw[at+1:]
+	}
+	parts := strings.Split(target, ".")
+	if len(parts) != 2 {
+		return "", "", fmt.Errorf("invalid ssh target %q: expected <workspace>.<namespace>", target)
+	}
+	workspace, namespace = parts[0], parts[1]
+	if !dns1123LabelRegexp.MatchString(workspace) || !dns1123LabelRegexp.MatchString(namespace) {
+		return "", "", fmt.Errorf("invalid ssh target %q: workspace and namespace must be DNS-1123 labels", target)
+	}
+	return namespace, workspace, nil
+}
+
+// Serve binds addr and serves SSH proxy connections until ctx is cancelled.
+func (s *SSHServer) Serve(ctx context.Context, addr string) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen on ssh gateway %s: %w", addr, err)
+	}
+	return s.ServeListener(ctx, ln)
+}
+
+// ServeListener serves SSH proxy connections on ln until ctx is cancelled.
+func (s *SSHServer) ServeListener(ctx context.Context, ln net.Listener) error {
+	sem := make(chan struct{}, s.maxConnections)
+
+	serveCtx, serveCancel := context.WithCancel(ctx)
+	defer serveCancel()
+	go func() {
+		<-serveCtx.Done()
+		_ = ln.Close()
+	}()
+
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	for {
+		rawConn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			continue
+		}
+
+		select {
+		case sem <- struct{}{}:
+		default:
+			_ = rawConn.Close()
+			continue
+		}
+
+		wg.Add(1)
+		go func(c net.Conn) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			s.HandleAuthenticatedTransportConn(ctx, c, s.defaultAuthority)
+		}(rawConn)
+	}
+}
+
+type authResolveCache struct {
+	mu      sync.Mutex
+	key     string
+	target  Target
+	err     error
+	fetched bool
+}
+
+func (s *SSHServer) resolveForAuth(ctx context.Context, cache *authResolveCache, ns, name string) (Target, error) {
+	k := ns + "/" + name
+	cache.mu.Lock()
+	if cache.fetched && cache.key == k {
+		t, err := cache.target, cache.err
+		cache.mu.Unlock()
+		return t, err
+	}
+	cache.mu.Unlock()
+
+	authCtx, cancel := context.WithTimeout(ctx, s.handshakeTimeout)
+	defer cancel()
+	t, err := s.resolver.Resolve(authCtx, ns, name)
+
+	cache.mu.Lock()
+	cache.key = k
+	cache.target = t
+	cache.err = err
+	cache.fetched = true
+	cache.mu.Unlock()
+	return t, err
+}
+
+func (s *SSHServer) serverConfig(ctx context.Context, cache *authResolveCache, authority string) *ssh.ServerConfig {
+	cfg := &ssh.ServerConfig{
+		MaxAuthTries:      defaultSSHMaxAuthTries,
+		ServerVersion:     "SSH-2.0-rc-gateway",
+		PublicKeyCallback: s.publicKeyCallback(ctx, cache, authority),
+	}
+	if s.allowPasswordAuth {
+		cfg.PasswordCallback = s.passwordCallback(ctx, cache, authority)
+	}
+	cfg.AddHostKey(s.hostKey)
+	return cfg
+}
+
+func (s *SSHServer) publicKeyCallback(ctx context.Context, cache *authResolveCache, authority string) func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+	return func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+		if s.authenticator != nil {
+			res, err := s.authenticator.Authenticate(ctx, SSHAuthRequest{
+				Username:   conn.User(),
+				Authority:  authority,
+				RemoteAddr: conn.RemoteAddr().String(),
+				Method:     sshv1alpha1.SSHAuthMethod_SSH_AUTH_METHOD_PUBLIC_KEY,
+				PublicKey:  key,
+			})
+			if err != nil {
+				return nil, datadssh.ErrUnauthorized
+			}
+			return &ssh.Permissions{
+				Extensions: map[string]string{
+					sshPermNamespaceKey:  res.Namespace,
+					sshPermWorkspaceKey:  res.Workspace,
+					sshPermAuthMethodKey: "publickey",
+					sshPermUserIDKey:     res.UserID,
+				},
+			}, nil
+		}
+
+		ns, name, err := ParseSSHUsername(conn.User())
+		if err != nil {
+			return nil, datadssh.ErrUnauthorized
+		}
+		target, err := s.resolveForAuth(ctx, cache, ns, name)
+		if err != nil || !target.SSHEnabled || len(target.SSHAuthorizedKeys) == 0 {
+			return nil, datadssh.ErrUnauthorized
+		}
+		allowed := datadssh.ParseAuthorizedKeys(target.SSHAuthorizedKeys)
+		if !datadssh.MatchAuthorizedKey(key, allowed) {
+			return nil, datadssh.ErrUnauthorized
+		}
+		return &ssh.Permissions{
+			Extensions: map[string]string{
+				sshPermNamespaceKey:  ns,
+				sshPermWorkspaceKey:  name,
+				sshPermAuthMethodKey: "publickey",
+			},
+		}, nil
+	}
+}
+
+func (s *SSHServer) passwordCallback(ctx context.Context, cache *authResolveCache, authority string) func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) {
+	return func(conn ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+		if s.authenticator != nil {
+			res, err := s.authenticator.Authenticate(ctx, SSHAuthRequest{
+				Username:   conn.User(),
+				Authority:  authority,
+				RemoteAddr: conn.RemoteAddr().String(),
+				Method:     sshv1alpha1.SSHAuthMethod_SSH_AUTH_METHOD_PASSWORD,
+				Password:   password,
+			})
+			if err != nil {
+				return nil, datadssh.ErrUnauthorized
+			}
+			return &ssh.Permissions{
+				Extensions: map[string]string{
+					sshPermNamespaceKey:  res.Namespace,
+					sshPermWorkspaceKey:  res.Workspace,
+					sshPermAuthMethodKey: "password",
+					sshPermUserIDKey:     res.UserID,
+				},
+			}, nil
+		}
+
+		ns, name, err := ParseSSHUsername(conn.User())
+		if err != nil {
+			return nil, datadssh.ErrUnauthorized
+		}
+		target, err := s.resolveForAuth(ctx, cache, ns, name)
+		if err != nil || !target.SSHEnabled || len(target.AccessToken) < minSSHPasswordTokenLength {
+			return nil, datadssh.ErrUnauthorized
+		}
+		if subtle.ConstantTimeCompare(password, []byte(target.AccessToken)) != 1 {
+			return nil, datadssh.ErrUnauthorized
+		}
+		return &ssh.Permissions{
+			Extensions: map[string]string{
+				sshPermNamespaceKey:  ns,
+				sshPermWorkspaceKey:  name,
+				sshPermAuthMethodKey: "password",
+			},
+		}, nil
+	}
+}
+
+// HandleAuthenticatedTransportConn handles a connection whose outer TLS layer
+// (if any) has already been terminated and whose SNI authority has already been
+// extracted (for example by UnifiedTLSServer).
+func (s *SSHServer) HandleAuthenticatedTransportConn(ctx context.Context, conn net.Conn, authority string) {
+	if authority == "" {
+		authority = s.defaultAuthority
+	}
+	s.handleConnWithAuthority(ctx, conn, authority)
+}
+
+func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Conn, authority string) {
+	defer func() { _ = rawConn.Close() }()
+
+	if err := rawConn.SetDeadline(time.Now().Add(s.handshakeTimeout)); err != nil {
+		return
+	}
+
+	cache := &authResolveCache{}
+	serverConn, chans, reqs, err := ssh.NewServerConn(rawConn, s.serverConfig(ctx, cache, authority))
+	if err != nil {
+		return
+	}
+	defer func() { _ = serverConn.Close() }()
+
+	_ = rawConn.SetDeadline(time.Time{})
+
+	if serverConn.Permissions == nil {
+		return
+	}
+	ns := serverConn.Permissions.Extensions[sshPermNamespaceKey]
+	name := serverConn.Permissions.Extensions[sshPermWorkspaceKey]
+	if ns == "" || name == "" {
+		return
+	}
+
+	connCtx, connCancel := context.WithCancel(ctx)
+	defer connCancel()
+
+	go func() {
+		<-connCtx.Done()
+		_ = serverConn.Close()
+	}()
+
+	target, err := s.resolveForAuth(connCtx, cache, ns, name)
+	if err == nil && target.SSHEnabled && (!target.Ready || target.SSHAddress == "") && s.waitReadyTimeout > 0 {
+		waited, waitErr := s.waiter.waitReady(connCtx, s.resolver, ns, name, s.waitReadyTimeout, func(t Target) bool {
+			return t.SSHEnabled && t.Ready && t.SSHAddress != ""
+		})
+		if waitErr == nil {
+			target = waited
+		}
+	}
+	if err != nil || !target.SSHEnabled || !target.Ready || target.SSHAddress == "" {
+		rejectAndClose(rawConn, serverConn, chans, reqs, "workspace is not ready for ssh")
+		return
+	}
+
+	upstreamClient, err := s.dialUpstream(connCtx, target)
+	if err != nil {
+		rejectAndClose(rawConn, serverConn, chans, reqs, "failed to connect to workspace ssh runtime")
+		return
+	}
+	defer func() { _ = upstreamClient.Close() }()
+
+	// Tear down the downstream client if the upstream Pod connection dies.
+	go func() {
+		_ = upstreamClient.Wait()
+		connCancel()
+	}()
+
+	go handleGatewayGlobalRequests(reqs)
+
+	chanSem := make(chan struct{}, s.maxChannelsPerConn)
+	var chanWG sync.WaitGroup
+
+	for newChan := range chans {
+		switch newChan.ChannelType() {
+		case "session", "direct-tcpip":
+			select {
+			case chanSem <- struct{}{}:
+			default:
+				_ = newChan.Reject(ssh.ResourceShortage, "too many concurrent channels")
+				continue
+			}
+			chanWG.Add(1)
+			go func(nc ssh.NewChannel) {
+				defer chanWG.Done()
+				defer func() { <-chanSem }()
+				proxyChannel(nc, upstreamClient)
+			}(newChan)
+		default:
+			_ = newChan.Reject(ssh.UnknownChannelType, fmt.Sprintf("unsupported channel type %q", newChan.ChannelType()))
+		}
+	}
+
+	// Close upstream BEFORE waiting for proxyChannel goroutines so abrupt
+	// downstream disconnects immediately release upstream channels and slots.
+	_ = upstreamClient.Close()
+	connCancel()
+	chanWG.Wait()
+}

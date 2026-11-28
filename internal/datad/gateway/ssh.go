@@ -31,6 +31,7 @@ import (
 
 	sshv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/ssh/v1alpha1"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/pkg/syncx"
 )
 
 const (
@@ -82,7 +83,7 @@ type SSHServer struct {
 	handshakeTimeout    time.Duration
 	upstreamDialTimeout time.Duration
 	waitReadyTimeout    time.Duration
-	waiter              readyWaiter
+	waiter              syncx.Poller[Target]
 	allowPasswordAuth   bool
 }
 
@@ -166,7 +167,7 @@ func (s *SSHServer) Serve(ctx context.Context, addr string) error {
 
 // ServeListener serves SSH proxy connections on ln until ctx is cancelled.
 func (s *SSHServer) ServeListener(ctx context.Context, ln net.Listener) error {
-	sem := make(chan struct{}, s.maxConnections)
+	sem := syncx.NewSemaphore(s.maxConnections)
 
 	serveCtx, serveCancel := context.WithCancel(ctx)
 	defer serveCancel()
@@ -187,9 +188,7 @@ func (s *SSHServer) ServeListener(ctx context.Context, ln net.Listener) error {
 			continue
 		}
 
-		select {
-		case sem <- struct{}{}:
-		default:
+		if !sem.TryAcquire() {
 			_ = rawConn.Close()
 			continue
 		}
@@ -197,7 +196,7 @@ func (s *SSHServer) ServeListener(ctx context.Context, ln net.Listener) error {
 		wg.Add(1)
 		go func(c net.Conn) {
 			defer wg.Done()
-			defer func() { <-sem }()
+			defer sem.Release()
 			s.HandleAuthenticatedTransportConn(ctx, c, s.defaultAuthority)
 		}(rawConn)
 	}
@@ -381,9 +380,21 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 
 	target, err := s.resolveForAuth(connCtx, cache, ns, name)
 	if err == nil && target.SSHEnabled && (!target.Ready || target.SSHAddress == "") && s.waitReadyTimeout > 0 {
-		waited, waitErr := s.waiter.waitReady(connCtx, s.resolver, ns, name, s.waitReadyTimeout, func(t Target) bool {
-			return t.SSHEnabled && t.Ready && t.SSHAddress != ""
-		})
+		waited, waitErr := s.waiter.PollUntil(
+			connCtx,
+			ns+"/"+name,
+			defaultWakePollInterval,
+			s.waitReadyTimeout,
+			func(pollCtx context.Context) (Target, error) {
+				return s.resolver.Resolve(pollCtx, ns, name)
+			},
+			func(t Target) bool {
+				return t.SSHEnabled && t.Ready && t.SSHAddress != ""
+			},
+			func(pollErr error) bool {
+				return errors.Is(pollErr, ErrNotFound)
+			},
+		)
 		if waitErr == nil {
 			target = waited
 		}
@@ -408,22 +419,20 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 
 	go handleGatewayGlobalRequests(reqs)
 
-	chanSem := make(chan struct{}, s.maxChannelsPerConn)
+	chanSem := syncx.NewSemaphore(s.maxChannelsPerConn)
 	var chanWG sync.WaitGroup
 
 	for newChan := range chans {
 		switch newChan.ChannelType() {
 		case "session", "direct-tcpip":
-			select {
-			case chanSem <- struct{}{}:
-			default:
+			if !chanSem.TryAcquire() {
 				_ = newChan.Reject(ssh.ResourceShortage, "too many concurrent channels")
 				continue
 			}
 			chanWG.Add(1)
 			go func(nc ssh.NewChannel) {
 				defer chanWG.Done()
-				defer func() { <-chanSem }()
+				defer chanSem.Release()
 				proxyChannel(nc, upstreamClient)
 			}(newChan)
 		default:

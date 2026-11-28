@@ -22,7 +22,6 @@ package gateway
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -35,8 +34,11 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/nekomeowww/rc/internal/datad/pki"
+	"github.com/nekomeowww/rc/pkg/apierrors"
+	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
+	"github.com/nekomeowww/rc/pkg/syncx"
 )
 
 // ErrNotFound signals that the Workspace does not exist or has no Data Plane enabled.
@@ -78,7 +80,7 @@ type Server struct {
 	certProvider     ClientCertProvider
 	hostResolver     HostResolver
 	waitReadyTimeout time.Duration
-	waiter           readyWaiter
+	waiter           syncx.Poller[Target]
 	now              func() time.Time
 	echo             *echo.Echo
 }
@@ -118,8 +120,12 @@ func NewServer(resolver Resolver, certProvider ClientCertProvider, opts ...Serve
 
 	e := echo.New()
 
-	e.GET("/healthz", func(c *echo.Context) error { return c.NoContent(http.StatusOK) })
-	e.GET("/readyz", func(c *echo.Context) error { return c.NoContent(http.StatusOK) })
+	e.GET("/healthz", echox.Wrap(func(_ *echo.Context) (echox.Response, error) {
+		return echox.NoContentResponse{Status: http.StatusOK}, nil
+	}))
+	e.GET("/readyz", echox.Wrap(func(_ *echo.Context) (echox.Response, error) {
+		return echox.NoContentResponse{Status: http.StatusOK}, nil
+	}))
 
 	ws := e.Group("/namespaces/:namespace/workspaces/:name")
 	ws.Any("/execd", s.proxyHandler(protocolExecd))
@@ -137,12 +143,11 @@ func NewServer(resolver Resolver, certProvider ClientCertProvider, opts ...Serve
 }
 
 func (s *Server) hostProxyHandler() echo.HandlerFunc {
-	return func(c *echo.Context) error {
+	return echox.Wrap(func(c *echo.Context) (echox.Response, error) {
 		w, r := c.Response(), c.Request()
 		ns, name, err := s.hostResolver(r.Context(), r.Host)
 		if err != nil || ns == "" || name == "" {
-			writeError(w, http.StatusNotFound, fmt.Sprintf("workspace for host %q not found", r.Host))
-			return nil
+			return nil, apierrors.NotFound(fmt.Sprintf("workspace for host %q not found", r.Host))
 		}
 		path := r.URL.Path
 		if path == "" {
@@ -153,7 +158,7 @@ func (s *Server) hostProxyHandler() echo.HandlerFunc {
 			protocol = protocolExecd
 		}
 		return s.serveWorkspaceProxy(w, r, ns, name, protocol, path)
-	}
+	})
 }
 
 // Handler returns the root http.Handler for the gateway.
@@ -162,33 +167,29 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) proxyHandler(protocol string) echo.HandlerFunc {
-	return func(c *echo.Context) error {
+	return echox.Wrap(func(c *echo.Context) (echox.Response, error) {
 		w, r := c.Response(), c.Request()
 		namespace := c.Param("namespace")
 		name := c.Param("name")
 		upstreamRemainder := "/" + strings.TrimPrefix(c.Param("*"), "/")
 		return s.serveWorkspaceProxy(w, r, namespace, name, protocol, upstreamRemainder)
-	}
+	})
 }
 
-func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, namespace, name, protocol, upstreamRemainder string) error {
+func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, namespace, name, protocol, upstreamRemainder string) (echox.Response, error) {
 	target, err := s.resolver.Resolve(r.Context(), namespace, name)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			writeError(w, http.StatusNotFound,
-				fmt.Sprintf("workspace %s/%s not found or data plane is disabled", namespace, name))
-			return nil
+			return nil, apierrors.NotFound(fmt.Sprintf("workspace %s/%s not found or data plane is disabled", namespace, name))
 		}
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("resolve workspace %s/%s: %v", namespace, name, err))
-		return nil
+		return nil, apierrors.BadGateway(fmt.Sprintf("resolve workspace %s/%s", namespace, name)).WithCause(err)
 	}
 
 	isHealth := (protocol == protocolEnvd && r.Method == http.MethodGet && upstreamRemainder == "/health") ||
 		(protocol == protocolExecd && r.Method == http.MethodGet && upstreamRemainder == "/ping")
 	if !isHealth {
 		if !s.authenticate(r, protocol, upstreamRemainder, target.AccessToken) {
-			writeError(w, http.StatusUnauthorized, "invalid or missing access token")
-			return nil
+			return nil, apierrors.Unauthorized("invalid or missing access token")
 		}
 	}
 
@@ -200,9 +201,21 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 	}
 
 	if (!target.Ready || upstreamAddrFor(target) == "") && s.waitReadyTimeout > 0 {
-		waited, waitErr := s.waiter.waitReady(r.Context(), s.resolver, namespace, name, s.waitReadyTimeout, func(t Target) bool {
-			return t.Ready && upstreamAddrFor(t) != ""
-		})
+		waited, waitErr := s.waiter.PollUntil(
+			r.Context(),
+			namespace+"/"+name,
+			defaultWakePollInterval,
+			s.waitReadyTimeout,
+			func(pollCtx context.Context) (Target, error) {
+				return s.resolver.Resolve(pollCtx, namespace, name)
+			},
+			func(t Target) bool {
+				return t.Ready && upstreamAddrFor(t) != ""
+			},
+			func(pollErr error) bool {
+				return errors.Is(pollErr, ErrNotFound)
+			},
+		)
 		if waitErr == nil {
 			target = waited
 		}
@@ -214,16 +227,14 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 		if state == "" {
 			state = "NotReady"
 		}
-		w.Header().Set("Retry-After", "5")
-		writeError(w, http.StatusServiceUnavailable,
-			fmt.Sprintf("workspace %s/%s is not ready (state: %s)", namespace, name, state))
-		return nil
+		return nil, apierrors.ServiceUnavailable(
+			fmt.Sprintf("workspace %s/%s is not ready (state: %s)", namespace, name, state),
+		).WithHeader("Retry-After", "5")
 	}
 
 	transport, scheme, err := s.transportFor(r.Context(), target)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("configure upstream transport: %v", err))
-		return nil
+		return nil, apierrors.BadGateway("configure upstream transport").WithCause(err)
 	}
 
 	upstreamURL := &url.URL{
@@ -246,11 +257,13 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 			}
 		},
 		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
-			writeError(rw, http.StatusBadGateway, fmt.Sprintf("upstream data plane error: %v", proxyErr))
+			rw.Header().Set("Content-Type", "application/json")
+			rw.WriteHeader(http.StatusBadGateway)
+			_, _ = fmt.Fprintf(rw, `{"code":%d,"message":%q}`+"\n", http.StatusBadGateway, fmt.Sprintf("upstream data plane error: %v", proxyErr))
 		},
 	}
 	proxy.ServeHTTP(w, r)
-	return nil
+	return nil, nil
 }
 
 func (s *Server) transportFor(ctx context.Context, target Target) (http.RoundTripper, string, error) {
@@ -337,13 +350,4 @@ func (s *Server) verifySignedFileURL(r *http.Request, token string) bool {
 	user := q.Get("username")
 	expected := envd.SignFileURL(path, op, user, token, exp)
 	return subtle.ConstantTimeCompare([]byte(sig), []byte(expected)) == 1
-}
-
-func writeError(w http.ResponseWriter, status int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"code":    status,
-		"message": message,
-	})
 }

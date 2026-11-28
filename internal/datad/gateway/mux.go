@@ -25,8 +25,6 @@ import (
 	"net/http"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/nekomeowww/rc/internal/datad/pki"
 	"github.com/nekomeowww/rc/pkg/tlsmux"
 )
@@ -42,8 +40,8 @@ const (
 //  1. TLS ALPN ("ssh" or "rc-ssh-v1") routes immediately to SSHServer.
 //  2. Otherwise, a 4-byte Peek checks for the RFC 4253 "SSH-" client banner so
 //     TLS tunnels without ALPN still route to SSH.
-//  3. All remaining connections are enqueued into a tlsmux.ChanListener feeding
-//     the HTTP server, where Host + Path/Header routing dispatches execd vs envd.
+//  3. All remaining connections fall back to the HTTP server, where Host +
+//     Path/Header heuristics dispatch execd vs envd.
 type UnifiedTLSServer struct {
 	httpHandler      http.Handler
 	sshServer        *SSHServer
@@ -104,64 +102,3 @@ func (u *UnifiedTLSServer) ServeListener(ctx context.Context, ln net.Listener, t
 // HostResolver maps an incoming HTTP Host header (for example
 // "k7x9m2p4q1ab.example.com") to a local-cluster (namespace, workspace).
 type HostResolver func(ctx context.Context, host string) (namespace, workspace string, err error)
-
-type readyWaiter struct {
-	group singleflight.Group
-}
-
-// waitReady polls resolver with singleflight coalescing until target.Ready is
-// true (and checkReady(target) is true) or timeout/ctx expires.
-func (w *readyWaiter) waitReady(
-	ctx context.Context,
-	resolver Resolver,
-	namespace string,
-	name string,
-	timeout time.Duration,
-	checkReady func(Target) bool,
-) (Target, error) {
-	target, err := resolver.Resolve(ctx, namespace, name)
-	if err != nil || checkReady(target) || timeout <= 0 {
-		return target, err
-	}
-
-	waitCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	key := namespace + "/" + name
-	ch := w.group.DoChan(key, func() (any, error) {
-		ticker := time.NewTicker(defaultWakePollInterval)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-waitCtx.Done():
-				return target, nil
-			case <-ticker.C:
-				latest, resolveErr := resolver.Resolve(waitCtx, namespace, name)
-				if resolveErr != nil {
-					if errors.Is(resolveErr, ErrNotFound) {
-						return Target{}, resolveErr
-					}
-					continue
-				}
-				target = latest
-				if checkReady(latest) {
-					return latest, nil
-				}
-			}
-		}
-	})
-
-	select {
-	case <-waitCtx.Done():
-		return target, nil
-	case res := <-ch:
-		if res.Err != nil {
-			return Target{}, res.Err
-		}
-		if resolved, ok := res.Val.(Target); ok {
-			return resolved, nil
-		}
-		return target, nil
-	}
-}

@@ -384,8 +384,38 @@ func needyDaemonTemplate(config NeedyConfig) corev1.PodTemplateSpec {
 		GatewayBlockCIDRs: config.GatewayBlockCIDRs,
 	})
 	state := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+	mounts := []corev1.VolumeMount{
+		{
+			Name:      needyStateVolume,
+			MountPath: needyStateDirectory,
+		},
+		{
+			Name:      needyDataVolume,
+			MountPath: needyDataDirectory,
+		},
+		{
+			Name:      needyRuntimeVolume,
+			MountPath: needyRuntimeDirectory,
+		},
+		{
+			Name:      needyFilesVolume,
+			MountPath: needyFilesDirectory,
+			ReadOnly:  true,
+		},
+	}
 	if config.DaemonStorageClass != "" {
 		state = corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: needyStateClaimName}}
+		// Keep synced agent feature stores (such as ~/.codex and
+		// ~/.local/share/opencode), their 3-way merge baselines, and conflict
+		// records on the persistent state volume while leaving large ephemeral
+		// VM base images on emptyDir.
+		for _, dir := range []string{"files", "sync", "conflicts"} {
+			mounts = append(mounts, corev1.VolumeMount{
+				Name:      needyStateVolume,
+				MountPath: needyDataDirectory + "/" + dir,
+				SubPath:   "data-" + dir,
+			})
+		}
 	}
 	container := corev1.Container{
 		Name:    needyDaemonContainer,
@@ -414,25 +444,7 @@ func needyDaemonTemplate(config NeedyConfig) corev1.PodTemplateSpec {
 			},
 			Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("4Gi")},
 		},
-		VolumeMounts: []corev1.VolumeMount{
-			{
-				Name:      needyStateVolume,
-				MountPath: needyStateDirectory,
-			},
-			{
-				Name:      needyDataVolume,
-				MountPath: needyDataDirectory,
-			},
-			{
-				Name:      needyRuntimeVolume,
-				MountPath: needyRuntimeDirectory,
-			},
-			{
-				Name:      needyFilesVolume,
-				MountPath: needyFilesDirectory,
-				ReadOnly:  true,
-			},
-		},
+		VolumeMounts:    mounts,
 		SecurityContext: needyContainerSecurityContext(),
 	}
 	automount := false

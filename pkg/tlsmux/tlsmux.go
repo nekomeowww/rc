@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -229,6 +230,15 @@ func WithDefaultHandler(h Handler) Option {
 	}
 }
 
+// WithHTTPFallback serves unmatched TLS connections with an internal
+// http.Server (HTTP/1.1 + HTTP/2) backed by a ChanListener and gracefully
+// shuts it down when ServeListener exits.
+func WithHTTPFallback(handler http.Handler) Option {
+	return func(m *Mux) {
+		m.httpFallback = handler
+	}
+}
+
 // Mux terminates TLS on a single listener and dispatches connections by ALPN
 // and/or peeked plaintext prefix.
 type Mux struct {
@@ -237,6 +247,7 @@ type Mux struct {
 	peekBytes        int
 	routes           []route
 	defaultHandler   Handler
+	httpFallback     http.Handler
 }
 
 // New creates a TLS protocol demultiplexer using a defensive clone of tlsCfg.
@@ -297,6 +308,36 @@ func (m *Mux) ServeListener(ctx context.Context, ln net.Listener) error {
 	serveCtx, serveCancel := context.WithCancel(ctx)
 	defer serveCancel()
 
+	var (
+		httpLn     *ChanListener
+		httpServer *http.Server
+		httpErrCh  chan error
+	)
+	if m.httpFallback != nil && m.defaultHandler == nil {
+		httpLn = NewChanListener(ln.Addr(), defaultChanBacklog)
+		m.defaultHandler = func(_ context.Context, conn net.Conn, _ ConnMeta) {
+			if !httpLn.Enqueue(conn) {
+				_ = conn.Close()
+			}
+		}
+		protocols := new(http.Protocols)
+		protocols.SetHTTP1(true)
+		protocols.SetHTTP2(true)
+		httpServer = &http.Server{
+			Handler:           m.httpFallback,
+			Protocols:         protocols,
+			ReadHeaderTimeout: 30 * time.Second,
+		}
+		httpErrCh = make(chan error, 1)
+		go func() {
+			srvErr := httpServer.Serve(httpLn)
+			if errors.Is(srvErr, http.ErrServerClosed) || errors.Is(srvErr, net.ErrClosed) {
+				srvErr = nil
+			}
+			httpErrCh <- srvErr
+		}()
+	}
+
 	go func() {
 		<-serveCtx.Done()
 		_ = ln.Close()
@@ -318,6 +359,14 @@ func (m *Mux) ServeListener(ctx context.Context, ln net.Listener) error {
 
 	serveCancel()
 	wg.Wait()
+
+	if httpServer != nil {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutdownCtx)
+		_ = httpLn.Close()
+		return <-httpErrCh
+	}
 	return nil
 }
 

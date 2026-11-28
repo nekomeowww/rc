@@ -24,12 +24,12 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestMatchHTTPRequest(t *testing.T) {
-	assert.False(t, MatchHTTPRequest(nil))
+func TestIsSimilarToHTTPRequest(t *testing.T) {
+	assert.False(t, IsSimilarToHTTPRequest(nil))
 
 	withToken := httptest.NewRequest(http.MethodGet, "/custom", nil)
 	withToken.Header.Set(AccessTokenHeader, "secret")
-	assert.True(t, MatchHTTPRequest(withToken))
+	assert.True(t, IsSimilarToHTTPRequest(withToken))
 
 	const testFilesPath = "/files?path=/tmp/a"
 
@@ -48,7 +48,7 @@ func TestMatchHTTPRequest(t *testing.T) {
 	}
 	for _, tc := range matched {
 		req := httptest.NewRequest(tc.method, tc.target, nil)
-		assert.True(t, MatchHTTPRequest(req), "expected %s %s to match execd", tc.method, tc.target)
+		assert.True(t, IsSimilarToHTTPRequest(req), "expected %s %s to match execd", tc.method, tc.target)
 	}
 
 	unmatched := []struct {
@@ -63,6 +63,6 @@ func TestMatchHTTPRequest(t *testing.T) {
 	}
 	for _, tc := range unmatched {
 		req := httptest.NewRequest(tc.method, tc.target, nil)
-		assert.False(t, MatchHTTPRequest(req), "expected %s %s not to match execd", tc.method, tc.target)
+		assert.False(t, IsSimilarToHTTPRequest(req), "expected %s %s not to match execd", tc.method, tc.target)
 	}
 }

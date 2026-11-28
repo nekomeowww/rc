@@ -80,19 +80,13 @@ func (u *UnifiedTLSServer) ServeListener(ctx context.Context, ln net.Listener, t
 		cloned.NextProtos = []string{"h2", "http/1.1", sshALPN, pki.SSHProtocolALPN}
 	}
 
-	httpLn := tlsmux.NewChanListener(ln.Addr(), 128)
 	mux, err := tlsmux.New(
 		cloned,
 		tlsmux.WithHandshakeTimeout(u.handshakeTimeout),
-		tlsmux.WithDefaultHandler(func(_ context.Context, conn net.Conn, _ tlsmux.ConnMeta) {
-			if !httpLn.Enqueue(conn) {
-				_ = conn.Close()
-			}
-		}),
+		tlsmux.WithHTTPFallback(u.httpHandler),
 	)
 	if err != nil {
 		_ = ln.Close()
-		_ = httpLn.Close()
 		return err
 	}
 
@@ -104,35 +98,7 @@ func (u *UnifiedTLSServer) ServeListener(ctx context.Context, ln net.Listener, t
 		mux.Handle(tlsmux.MatchSSHPrefix(), sshHandler)
 	}
 
-	protocols := new(http.Protocols)
-	protocols.SetHTTP1(true)
-	protocols.SetHTTP2(true)
-	httpServer := &http.Server{
-		Handler:           u.httpHandler,
-		Protocols:         protocols,
-		ReadHeaderTimeout: 30 * time.Second,
-	}
-
-	httpErrCh := make(chan error, 1)
-	go func() {
-		srvErr := httpServer.Serve(httpLn)
-		if errors.Is(srvErr, http.ErrServerClosed) || errors.Is(srvErr, net.ErrClosed) {
-			srvErr = nil
-		}
-		httpErrCh <- srvErr
-	}()
-
-	muxErr := mux.ServeListener(ctx, ln)
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = httpServer.Shutdown(shutdownCtx)
-	_ = httpLn.Close()
-
-	httpErr := <-httpErrCh
-	if muxErr != nil {
-		return muxErr
-	}
-	return httpErr
+	return mux.ServeListener(ctx, ln)
 }
 
 // HostResolver maps an incoming HTTP Host header (for example

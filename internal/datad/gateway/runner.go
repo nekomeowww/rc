@@ -19,6 +19,7 @@ package gateway
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nekomeowww/bo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -181,10 +183,66 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		ReadHeaderTimeout: 30 * time.Second,
 	}
 
-	ctx, cancel := context.WithCancel(ctrl.SetupSignalHandler())
-	defer cancel()
+	app := bo.New()
+	var (
+		serveErrMu sync.Mutex
+		serveErr   error
+	)
+	recordErr := func(err error) error {
+		if err != nil {
+			serveErrMu.Lock()
+			if serveErr == nil {
+				serveErr = err
+			}
+			serveErrMu.Unlock()
+		}
+		return err
+	}
+	addServer := func(serve func(context.Context) error) {
+		app.Add(func(_ context.Context, lc bo.LifeCycle) error {
+			srvCtx, srvCancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			lc.Append(bo.Hook{
+				OnStart: func(_ context.Context) error {
+					defer close(done)
+					return recordErr(serve(srvCtx))
+				},
+				OnStop: func(stopCtx context.Context) error {
+					srvCancel()
+					select {
+					case <-done:
+						return nil
+					case <-stopCtx.Done():
+						return stopCtx.Err()
+					}
+				},
+			})
+			return nil
+		})
+	}
 
-	sshErrChs, sshCleanup, err := startSSHGateways(ctx, cancel, resolver, certProvider, gw.Handler(), sshGatewayOptions{
+	addServer(func(ctx context.Context) error {
+		stop := context.AfterFunc(ctx, func() {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			_ = httpServer.Shutdown(shutdownCtx)
+		})
+		defer stop()
+
+		log.Info("Starting Data Plane Gateway", "listen", listenAddr, "execdPort", execdUpstreamPort, "envdPort", upstreamPort)
+		var runErr error
+		if tlsCertFile != "" && tlsKeyFile != "" {
+			runErr = httpServer.ListenAndServeTLS(tlsCertFile, tlsKeyFile)
+		} else {
+			runErr = httpServer.ListenAndServe()
+		}
+		if errors.Is(runErr, http.ErrServerClosed) {
+			return nil
+		}
+		return runErr
+	})
+
+	sshCleanup, err := registerSSHGateways(addServer, resolver, certProvider, gw.Handler(), sshGatewayOptions{
 		listenAddr:        sshListenAddr,
 		unifiedTLSListen:  unifiedTLSListenAddr,
 		tlsCertFile:       sshTLSCertFile,
@@ -203,29 +261,8 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	}
 	defer sshCleanup()
 
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer shutdownCancel()
-		_ = httpServer.Shutdown(shutdownCtx)
-	}()
-
-	log.Info("Starting Data Plane Gateway", "listen", listenAddr, "execdPort", execdUpstreamPort, "envdPort", upstreamPort)
-	if tlsCertFile != "" && tlsKeyFile != "" {
-		err = httpServer.ListenAndServeTLS(tlsCertFile, tlsKeyFile)
-	} else {
-		err = httpServer.ListenAndServe()
-	}
-	cancel()
-	if err == http.ErrServerClosed {
-		err = nil
-	}
-	for _, ch := range sshErrChs {
-		if sshErr := <-ch; sshErr != nil && err == nil {
-			err = sshErr
-		}
-	}
-	return err
+	app.Start()
+	return serveErr
 }
 
 type sshGatewayOptions struct {
@@ -243,23 +280,22 @@ type sshGatewayOptions struct {
 	upstreamPort      int
 }
 
-func startSSHGateways(
-	ctx context.Context,
-	cancel context.CancelFunc,
+func registerSSHGateways(
+	addServer func(func(context.Context) error),
 	resolver Resolver,
 	certProvider ClientCertProvider,
 	httpHandler http.Handler,
 	opts sshGatewayOptions,
-) ([]chan error, func(), error) {
+) (func(), error) {
 	noop := func() {}
 	if opts.listenAddr == "" && opts.unifiedTLSListen == "" {
-		return nil, noop, nil
+		return noop, nil
 	}
 	log := ctrl.Log.WithName("data-plane-gateway")
 
 	hostKey, ephemeral, err := datadssh.LoadOrGenerateHostKey(opts.hostKeyFile)
 	if err != nil {
-		return nil, noop, fmt.Errorf("load SSH gateway host key: %w", err)
+		return noop, fmt.Errorf("load SSH gateway host key: %w", err)
 	}
 	if ephemeral {
 		log.Info("Generated ephemeral Ed25519 SSH host key; pass --ssh-host-key-file for a persistent host key")
@@ -270,7 +306,7 @@ func startSSHGateways(
 	if opts.authGRPCTarget != "" {
 		grpcAuth, grpcConn, dialErr := DialGRPCSSHAuthenticator(opts.authGRPCTarget, opts.authGRPCTimeout, opts.authGRPCCAFile)
 		if dialErr != nil {
-			return nil, noop, fmt.Errorf("configure gRPC SSH auth plugin: %w", dialErr)
+			return noop, fmt.Errorf("configure gRPC SSH auth plugin: %w", dialErr)
 		}
 		cleanup = func() { _ = grpcConn.Close() }
 		sshAuth = grpcAuth
@@ -286,49 +322,36 @@ func startSSHGateways(
 	})
 	if err != nil {
 		cleanup()
-		return nil, noop, fmt.Errorf("create SSH gateway: %w", err)
+		return noop, fmt.Errorf("create SSH gateway: %w", err)
 	}
 
-	var errChs []chan error
 	if opts.listenAddr != "" {
-		ch := make(chan error, 1)
-		errChs = append(errChs, ch)
-		go func() {
+		addServer(func(ctx context.Context) error {
 			log.Info("Starting SSH Data Plane Gateway", "listen", opts.listenAddr, "upstreamPort", opts.upstreamPort)
-			runErr := sshGW.Serve(ctx, opts.listenAddr)
-			if runErr != nil {
-				cancel()
-			}
-			ch <- runErr
-		}()
+			return sshGW.Serve(ctx, opts.listenAddr)
+		})
 	}
 
 	if opts.unifiedTLSListen != "" {
 		if opts.tlsCertFile == "" || opts.tlsKeyFile == "" {
 			cleanup()
-			return nil, noop, fmt.Errorf("--unified-tls-listen requires --ssh-tls-cert-file and --ssh-tls-key-file")
+			return noop, fmt.Errorf("--unified-tls-listen requires --ssh-tls-cert-file and --ssh-tls-key-file")
 		}
 		tlsCert, loadErr := tls.LoadX509KeyPair(opts.tlsCertFile, opts.tlsKeyFile)
 		if loadErr != nil {
 			cleanup()
-			return nil, noop, fmt.Errorf("load unified TLS key pair: %w", loadErr)
+			return noop, fmt.Errorf("load unified TLS key pair: %w", loadErr)
 		}
 		unifiedCfg := &tls.Config{
 			Certificates: []tls.Certificate{tlsCert},
 			NextProtos:   []string{"h2", "http/1.1", sshALPN, pki.SSHProtocolALPN},
 		}
 		unified := NewUnifiedTLSServer(httpHandler, sshGW)
-		ch := make(chan error, 1)
-		errChs = append(errChs, ch)
-		go func() {
+		addServer(func(ctx context.Context) error {
 			log.Info("Starting Unified TLS Data Plane Gateway (SSH + execd + envd)", "listen", opts.unifiedTLSListen)
-			runErr := unified.Serve(ctx, opts.unifiedTLSListen, unifiedCfg)
-			if runErr != nil {
-				cancel()
-			}
-			ch <- runErr
-		}()
+			return unified.Serve(ctx, opts.unifiedTLSListen, unifiedCfg)
+		})
 	}
 
-	return errChs, cleanup, nil
+	return cleanup, nil
 }

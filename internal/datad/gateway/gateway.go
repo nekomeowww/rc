@@ -149,7 +149,7 @@ func (s *Server) hostProxyHandler() echo.HandlerFunc {
 			path = "/"
 		}
 		protocol := protocolEnvd
-		if execd.MatchHTTPRequest(r) {
+		if execd.IsSimilarToHTTPRequest(r) {
 			protocol = protocolExecd
 		}
 		return s.serveWorkspaceProxy(w, r, ns, name, protocol, path)

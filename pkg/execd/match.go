@@ -21,9 +21,9 @@ import (
 	"strings"
 )
 
-// MatchHTTPRequest reports whether r matches the OpenSandbox execd HTTP wire
-// contract based on its authentication header or endpoint path.
-func MatchHTTPRequest(r *http.Request) bool {
+// IsSimilarToHTTPRequest reports whether r heuristically resembles an
+// OpenSandbox execd HTTP request based on its authentication header or endpoint path.
+func IsSimilarToHTTPRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}

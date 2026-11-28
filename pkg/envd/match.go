@@ -21,9 +21,10 @@ import (
 	"strings"
 )
 
-// MatchHTTPRequest reports whether r matches the E2B envd HTTP/ConnectRPC wire
-// contract based on its authentication header, signed file query, or endpoint path.
-func MatchHTTPRequest(r *http.Request) bool {
+// IsSimilarToHTTPRequest reports whether r heuristically resembles an E2B envd
+// HTTP/ConnectRPC request based on its authentication header, signed file query,
+// or endpoint path.
+func IsSimilarToHTTPRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}

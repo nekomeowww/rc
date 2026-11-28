@@ -33,6 +33,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/rcplatform"
+	"github.com/nekomeowww/rc/pkg/syncx"
 )
 
 const (
@@ -122,11 +123,16 @@ func (inventory *ProcessInventory) List(ctx context.Context, request InventoryRe
 		warnings  []InventoryWarning
 		pending   sync.WaitGroup
 	)
-	slots := make(chan struct{}, inventoryConcurrency)
+	sem := syncx.NewSemaphore(inventoryConcurrency)
 	for _, target := range targets {
 		pending.Go(func() {
-			slots <- struct{}{}
-			defer func() { <-slots }()
+			if acquireErr := sem.Acquire(ctx); acquireErr != nil {
+				mutex.Lock()
+				warnings = append(warnings, InventoryWarning{Target: target.InventoryTarget, Err: acquireErr})
+				mutex.Unlock()
+				return
+			}
+			defer sem.Release()
 			found, err := inventory.listTarget(ctx, target)
 			mutex.Lock()
 			defer mutex.Unlock()

@@ -47,10 +47,10 @@ func (s *Server) handleSFTP(sess charmssh.Session) {
 	}()
 
 	serveErr := server.Serve()
-	_ = server.Close()
 	if serveErr != nil && !errors.Is(serveErr, io.EOF) {
 		_ = sess.Exit(1)
-		return
+	} else {
+		_ = sess.Exit(0)
 	}
-	_ = sess.Exit(0)
+	_ = server.Close()
 }

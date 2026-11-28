@@ -129,8 +129,11 @@ type ReplaceFileContentResult struct {
 
 // ErrorResponse is the standard JSON error payload for execd HTTP endpoints.
 type ErrorResponse struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Status  int         `json:"-"`
+	Code    string      `json:"code"`
+	Message string      `json:"message"`
+	Headers http.Header `json:"-"`
+	Cause   error       `json:"-"`
 }
 
 // WriteError writes a JSON ErrorResponse with status code.

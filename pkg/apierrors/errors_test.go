@@ -23,6 +23,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestAPIErrorBuildersAndUnwrap(t *testing.T) {
@@ -32,6 +34,7 @@ func TestAPIErrorBuildersAndUnwrap(t *testing.T) {
 	err := BadGateway("connect upstream").WithCause(root).WithHeader("Retry-After", "5")
 
 	assert.Equal(t, http.StatusBadGateway, err.GetStatus())
+	assert.Equal(t, codes.Unavailable, err.GetGRPCStatus())
 	assert.Equal(t, CodeBadGateway, err.GetCode())
 	assert.Equal(t, "connect upstream: dial refused", err.GetMessage())
 	assert.Equal(t, "5", err.Headers.Get("Retry-After"))
@@ -42,5 +45,30 @@ func TestAPIErrorBuildersAndUnwrap(t *testing.T) {
 	assert.Same(t, err, extracted)
 
 	_, ok = As(errors.New("plain"))
+	assert.False(t, ok)
+}
+
+func TestAPIErrorGRPCStatusConversion(t *testing.T) {
+	t.Parallel()
+
+	err := NotFound("workspace missing")
+	st, ok := status.FromError(err.AsStatus())
+	require.True(t, ok)
+	assert.Equal(t, codes.NotFound, st.Code())
+	assert.Equal(t, "workspace missing", st.Message())
+
+	roundTripped, ok := FromGRPCStatus(err.AsStatus())
+	require.True(t, ok)
+	assert.Equal(t, http.StatusNotFound, roundTripped.GetStatus())
+	assert.Equal(t, codes.NotFound, roundTripped.GetGRPCStatus())
+	assert.Equal(t, CodeNotFound, roundTripped.GetCode())
+	assert.Equal(t, "workspace missing", roundTripped.GetMessage())
+
+	timeoutErr, ok := FromGRPCStatus(status.Error(codes.DeadlineExceeded, "timed out"))
+	require.True(t, ok)
+	assert.Equal(t, http.StatusRequestTimeout, timeoutErr.GetStatus())
+	assert.Equal(t, CodeTimeout, timeoutErr.GetCode())
+
+	_, ok = FromGRPCStatus(nil)
 	assert.False(t, ok)
 }

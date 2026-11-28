@@ -288,9 +288,15 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, sessEnv.Setenv("MY_CUSTOM_ENV", "hello-env"))
 	require.NoError(t, sessEnv.Setenv("LANG", "C.UTF-8"))
-	envOut, err := sessEnv.Output("printf '%s' \"$MY_CUSTOM_ENV\"")
-	require.NoError(t, err)
-	assert.Equal(t, "hello-env", string(envOut))
+	if runtime.GOOS == testOSWindows {
+		envOut, envErr := sessEnv.Output("echo %MY_CUSTOM_ENV%")
+		require.NoError(t, envErr)
+		assert.Contains(t, string(envOut), "hello-env")
+	} else {
+		envOut, envErr := sessEnv.Output("printf '%s' \"$MY_CUSTOM_ENV\"")
+		require.NoError(t, envErr)
+		assert.Equal(t, "hello-env", string(envOut))
+	}
 	_ = sessEnv.Close()
 
 	// 5d. Stdin + EOF propagation.
@@ -322,10 +328,10 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 		_ = sessPTY.Close()
 	}
 
-	// 5f. SFTP upload and download.
+	// 5f. SFTP upload and download (relative to server workspace working directory).
 	sftpClient, err := sftp.NewClient(client)
 	require.NoError(t, err)
-	remotePath := filepath.Join(workspaceDir, "sftp-hello.txt")
+	const remotePath = "sftp-hello.txt"
 	f, err := sftpClient.Create(remotePath)
 	require.NoError(t, err)
 	_, err = f.Write([]byte("hello via sftp"))

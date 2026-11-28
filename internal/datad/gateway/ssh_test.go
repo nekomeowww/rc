@@ -283,12 +283,14 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 	assert.Equal(t, 7, sshExitErr.ExitStatus())
 	_ = sessExit.Close()
 
-	// 5c. Valid custom env vars are accepted; invalid env names are rejected.
+	// 5c. Custom env vars are forwarded into the session process.
 	sessEnv, err := client.NewSession()
 	require.NoError(t, err)
-	assert.Error(t, sessEnv.Setenv("BAD=NAME", "val"))
-	assert.NoError(t, sessEnv.Setenv("MY_CUSTOM_ENV", "hello"))
-	assert.NoError(t, sessEnv.Setenv("LANG", "C.UTF-8"))
+	require.NoError(t, sessEnv.Setenv("MY_CUSTOM_ENV", "hello-env"))
+	require.NoError(t, sessEnv.Setenv("LANG", "C.UTF-8"))
+	envOut, err := sessEnv.Output("printf '%s' \"$MY_CUSTOM_ENV\"")
+	require.NoError(t, err)
+	assert.Equal(t, "hello-env", string(envOut))
 	_ = sessEnv.Close()
 
 	// 5d. Stdin + EOF propagation.

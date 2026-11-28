@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"go.step.sm/crypto/keyutil"
@@ -187,12 +188,25 @@ func ReloadingServerTLSConfigWithALPN(ctx context.Context, caFile, certFile, key
 		_ = watcher.Start(ctx)
 	}()
 
+	allowedProtos := slices.Clone(nextProtos)
 	return &tls.Config{
 		MinVersion:     tls.VersionTLS13,
 		ClientAuth:     tls.RequireAndVerifyClientCert,
 		ClientCAs:      caPool,
 		GetCertificate: watcher.GetCertificate,
-		NextProtos:     nextProtos,
+		NextProtos:     allowedProtos,
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 {
+				return errors.New("missing verified client certificate chain")
+			}
+			if cn := state.VerifiedChains[0][0].Subject.CommonName; cn != GatewayClientCommonName {
+				return fmt.Errorf("unexpected client certificate CommonName %q", cn)
+			}
+			if len(allowedProtos) == 1 && state.NegotiatedProtocol != allowedProtos[0] {
+				return fmt.Errorf("unexpected negotiated ALPN %q: want %q", state.NegotiatedProtocol, allowedProtos[0])
+			}
+			return nil
+		},
 	}, nil
 }
 

@@ -66,6 +66,13 @@ type SSHConfig struct {
 	// Workspace access token or external gRPC plugin). By default, SSH is
 	// public-key only.
 	AllowPasswordAuth bool
+	// IPRateLimitRPS and IPRateLimitBurst bound incoming SSH handshakes per
+	// client IP. Zero disables per-IP rate limiting.
+	IPRateLimitRPS   float64
+	IPRateLimitBurst int
+	// BandwidthLimitBytesPerSec smoothly shapes SSH channel traffic per
+	// connection without dropping it. Zero disables shaping.
+	BandwidthLimitBytesPerSec int64
 }
 
 // SSHServer terminates external SSH connections, authenticates callers against
@@ -85,6 +92,8 @@ type SSHServer struct {
 	waitReadyTimeout    time.Duration
 	waiter              syncx.Poller[Target]
 	allowPasswordAuth   bool
+	ipLimiter           *ipRateLimiter
+	bandwidthLimitBPS   int64
 }
 
 // NewSSHServer constructs an SSH Data Plane Gateway proxy.
@@ -128,6 +137,8 @@ func NewSSHServer(resolver Resolver, certProvider ClientCertProvider, cfg SSHCon
 		upstreamDialTimeout: upstreamDialTimeout,
 		waitReadyTimeout:    cfg.WaitReadyTimeout,
 		allowPasswordAuth:   cfg.AllowPasswordAuth,
+		ipLimiter:           newIPRateLimiter(cfg.IPRateLimitRPS, cfg.IPRateLimitBurst),
+		bandwidthLimitBPS:   cfg.BandwidthLimitBytesPerSec,
 	}, nil
 }
 
@@ -348,6 +359,10 @@ func (s *SSHServer) HandleAuthenticatedTransportConn(ctx context.Context, conn n
 func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Conn, authority string) {
 	defer func() { _ = rawConn.Close() }()
 
+	if s.ipLimiter != nil && rawConn.RemoteAddr() != nil && !s.ipLimiter.Allow(rawConn.RemoteAddr().String()) {
+		return
+	}
+
 	if err := rawConn.SetDeadline(time.Now().Add(s.handshakeTimeout)); err != nil {
 		return
 	}
@@ -420,6 +435,7 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 	go handleGatewayGlobalRequests(reqs)
 
 	chanSem := syncx.NewSemaphore(s.maxChannelsPerConn)
+	connBandwidthLimiter := newBandwidthLimiter(s.bandwidthLimitBPS)
 	var chanWG sync.WaitGroup
 
 	for newChan := range chans {
@@ -433,7 +449,7 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 			go func(nc ssh.NewChannel) {
 				defer chanWG.Done()
 				defer chanSem.Release()
-				proxyChannel(nc, upstreamClient)
+				proxyChannel(connCtx, nc, upstreamClient, connBandwidthLimiter)
 			}(newChan)
 		default:
 			_ = newChan.Reject(ssh.UnknownChannelType, fmt.Sprintf("unsupported channel type %q", newChan.ChannelType()))

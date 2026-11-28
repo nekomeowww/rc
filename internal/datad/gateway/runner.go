@@ -50,6 +50,9 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	var tlsCertFile string
 	var tlsKeyFile string
 	var corsAllowedOrigins string
+	var ipRateLimitRPS float64
+	var ipRateLimitBurst int
+	var bandwidthLimitMBPS float64
 	var sshListenAddr string
 	var unifiedTLSListenAddr string
 	var sshTLSCertFile string
@@ -78,6 +81,9 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	fs.StringVar(&tlsCertFile, "tls-cert-file", "", "Optional TLS certificate file for external callers")
 	fs.StringVar(&tlsKeyFile, "tls-key-file", "", "Optional TLS private key file for external callers")
 	fs.StringVar(&corsAllowedOrigins, "cors-allowed-origins", "", "Optional comma-separated list of CORS allowed origins for HTTP Data Plane endpoints (for example https://app.example.com or *)")
+	fs.Float64Var(&ipRateLimitRPS, "ip-rate-limit-rps", 0, "Optional per-client-IP request/handshake rate limit in requests per second (0 disables)")
+	fs.IntVar(&ipRateLimitBurst, "ip-rate-limit-burst", 40, "Burst size for --ip-rate-limit-rps")
+	fs.Float64Var(&bandwidthLimitMBPS, "bandwidth-limit-mbps", 0, "Optional smooth per-stream/connection bandwidth shaping cap in MB/s (for example 50; 0 disables)")
 	fs.StringVar(&sshListenAddr, "ssh-listen", "", "Optional TCP address for the SSH Data Plane Gateway (for example :2222)")
 	fs.StringVar(&unifiedTLSListenAddr, "unified-tls-listen", "", "Optional single-port TLS address demuxing SSH (ALPN/4-byte peek) and HTTPS (execd/envd) on one port (for example :443)")
 	fs.StringVar(&sshTLSCertFile, "ssh-tls-cert-file", "", "TLS certificate file for --unified-tls-listen")
@@ -208,14 +214,15 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		log.Info("Enabled external gRPC data plane auth plugin", "target", authGRPCTarget, "timeout", authGRPCTimeout, "cacheTTL", authGRPCCacheTTL)
 	}
 
-	gwOpts := []ServerOption{WithWaitReadyTimeout(sshWaitReadyTimeout)}
-	if grpcAuth != nil {
-		gwOpts = append(gwOpts, WithHTTPAuthenticator(grpcAuth))
-	}
-	if corsAllowedOrigins != "" {
-		gwOpts = append(gwOpts, WithCORSAllowedOrigins(strings.Split(corsAllowedOrigins, ",")))
-	}
-	gw := NewServer(resolver, certProvider, gwOpts...)
+	bandwidthLimitBPS := int64(bandwidthLimitMBPS * 1024 * 1024)
+	gw := NewServer(resolver, certProvider, buildHTTPServerOptions(
+		sshWaitReadyTimeout,
+		grpcAuth,
+		corsAllowedOrigins,
+		ipRateLimitRPS,
+		ipRateLimitBurst,
+		bandwidthLimitBPS,
+	)...)
 
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
@@ -297,6 +304,9 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		allowPasswordAuth: sshAllowPasswordAuth,
 		waitReadyTimeout:  sshWaitReadyTimeout,
 		authenticator:     grpcAuth,
+		ipRateLimitRPS:    ipRateLimitRPS,
+		ipRateLimitBurst:  ipRateLimitBurst,
+		bandwidthLimitBPS: bandwidthLimitBPS,
 		upstreamPort:      sshUpstreamPort,
 	}); err != nil {
 		return err
@@ -304,6 +314,30 @@ func Run(args []string, scheme *runtime.Scheme) error {
 
 	app.Start()
 	return serveErr
+}
+
+func buildHTTPServerOptions(
+	waitReadyTimeout time.Duration,
+	httpAuth HTTPAuthenticator,
+	corsAllowedOrigins string,
+	ipRateLimitRPS float64,
+	ipRateLimitBurst int,
+	bandwidthLimitBPS int64,
+) []ServerOption {
+	opts := []ServerOption{WithWaitReadyTimeout(waitReadyTimeout)}
+	if httpAuth != nil {
+		opts = append(opts, WithHTTPAuthenticator(httpAuth))
+	}
+	if corsAllowedOrigins != "" {
+		opts = append(opts, WithCORSAllowedOrigins(strings.Split(corsAllowedOrigins, ",")))
+	}
+	if ipRateLimitRPS > 0 {
+		opts = append(opts, WithIPRateLimit(ipRateLimitRPS, ipRateLimitBurst))
+	}
+	if bandwidthLimitBPS > 0 {
+		opts = append(opts, WithBandwidthLimitBytesPerSec(bandwidthLimitBPS))
+	}
+	return opts
 }
 
 type sshGatewayOptions struct {
@@ -316,6 +350,9 @@ type sshGatewayOptions struct {
 	allowPasswordAuth bool
 	waitReadyTimeout  time.Duration
 	authenticator     SSHAuthenticator
+	ipRateLimitRPS    float64
+	ipRateLimitBurst  int
+	bandwidthLimitBPS int64
 	upstreamPort      int
 }
 
@@ -340,11 +377,14 @@ func registerSSHGateways(
 	}
 
 	sshGW, err := NewSSHServer(resolver, certProvider, SSHConfig{
-		HostKey:           hostKey,
-		Authenticator:     opts.authenticator,
-		DefaultAuthority:  opts.defaultAuthority,
-		WaitReadyTimeout:  opts.waitReadyTimeout,
-		AllowPasswordAuth: opts.allowPasswordAuth,
+		HostKey:                   hostKey,
+		Authenticator:             opts.authenticator,
+		DefaultAuthority:          opts.defaultAuthority,
+		WaitReadyTimeout:          opts.waitReadyTimeout,
+		AllowPasswordAuth:         opts.allowPasswordAuth,
+		IPRateLimitRPS:            opts.ipRateLimitRPS,
+		IPRateLimitBurst:          opts.ipRateLimitBurst,
+		BandwidthLimitBytesPerSec: opts.bandwidthLimitBPS,
 	})
 	if err != nil {
 		return fmt.Errorf("create SSH gateway: %w", err)

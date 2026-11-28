@@ -83,6 +83,8 @@ type Server struct {
 	hostResolver       HostResolver
 	httpAuth           HTTPAuthenticator
 	corsAllowedOrigins []string
+	ipLimiter          *ipRateLimiter
+	bandwidthLimitBPS  int64
 	waitReadyTimeout   time.Duration
 	waiter             syncx.Poller[Target]
 	now                func() time.Time
@@ -129,6 +131,23 @@ func WithCORSAllowedOrigins(origins []string) ServerOption {
 func WithWaitReadyTimeout(timeout time.Duration) ServerOption {
 	return func(s *Server) {
 		s.waitReadyTimeout = timeout
+	}
+}
+
+// WithIPRateLimit enforces a per-client-IP request rate limit (requests/sec
+// and burst) on HTTP Data Plane routes, returning 429 Too Many Requests when
+// exceeded. Health probes (/healthz, /readyz) are exempt.
+func WithIPRateLimit(rps float64, burst int) ServerOption {
+	return func(s *Server) {
+		s.ipLimiter = newIPRateLimiter(rps, burst)
+	}
+}
+
+// WithBandwidthLimitBytesPerSec smoothly shapes proxied HTTP response streams
+// to bytesPerSec without dropping connections. Zero or negative disables shaping.
+func WithBandwidthLimitBytesPerSec(bytesPerSec int64) ServerOption {
+	return func(s *Server) {
+		s.bandwidthLimitBPS = bytesPerSec
 	}
 }
 
@@ -184,6 +203,22 @@ func NewServer(resolver Resolver, certProvider ClientCertProvider, opts ...Serve
 			},
 			MaxAge: 600,
 		}))
+	}
+
+	if s.ipLimiter != nil {
+		e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+			return func(c *echo.Context) error {
+				path := c.Request().URL.Path
+				if path == "/healthz" || path == "/readyz" {
+					return next(c)
+				}
+				if !s.ipLimiter.Allow(c.Request().RemoteAddr) {
+					c.Response().Header().Set("Retry-After", "1")
+					return c.JSON(http.StatusTooManyRequests, apierrors.TooManyRequests("rate limit exceeded"))
+				}
+				return next(c)
+			}
+		})
 	}
 
 	e.GET("/healthz", echox.Wrap(func(_ *echo.Context) (echox.Response, error) {
@@ -403,6 +438,12 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 			if strings.HasPrefix(pr.Out.Header.Get("Authorization"), "Bearer ") {
 				pr.Out.Header.Del("Authorization")
 			}
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if s.bandwidthLimitBPS > 0 && resp != nil && resp.Body != nil {
+				resp.Body = newThrottledReadCloser(r.Context(), resp.Body, s.bandwidthLimitBPS)
+			}
+			return nil
 		},
 		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
 			rw.Header().Set("Content-Type", "application/json")

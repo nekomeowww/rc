@@ -37,6 +37,7 @@ import (
 	"github.com/nekomeowww/rc/internal/datad/pki"
 	execdws "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/ws"
 	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/execd"
 )
 
@@ -107,24 +108,28 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir, runtimeUser
 	e := echo.New()
 	e.Use(s.activityMiddleware)
 
-	e.GET("/ping", s.handlePing)
-	e.POST("/command", s.handleRunCommand)
-	e.DELETE("/command", s.handleInterruptCommand)
-	e.GET("/command/status/:id", s.handleCommandStatus)
-	e.GET("/command/:id/logs", s.handleCommandLogs)
+	reg := echox.NewRegister().WithErrorMapper(func(err error) error {
+		return execd.NewErrorFromAPIError(err)
+	})
+	reg.Handle(http.MethodGet, "/ping", s.handlePing)
+	reg.Handle(http.MethodPost, "/command", s.handleRunCommand)
+	reg.Handle(http.MethodDelete, "/command", s.handleInterruptCommand)
+	reg.Handle(http.MethodGet, "/command/status/:id", s.handleCommandStatus)
+	reg.Handle(http.MethodGet, "/command/:id/logs", s.handleCommandLogs)
 
-	e.GET("/files/info", s.handleFilesInfo)
-	e.DELETE("/files", s.handleRemoveFiles)
-	e.POST("/files/permissions", s.handleChmodFiles)
-	e.POST("/files/mv", s.handleRenameFiles)
-	e.GET("/files/search", s.handleSearchFiles)
-	e.POST("/files/replace", s.handleReplaceContent)
-	e.POST("/files/upload", s.handleUploadFiles)
-	e.GET("/files/download", s.handleDownloadFile)
-	e.GET("/directories/list", s.handleListDirectory)
-	e.POST("/directories", s.handleMakeDirs)
-	e.DELETE("/directories", s.handleRemoveDirs)
-	e.GET("/pty", echo.WrapHandler(execdws.NewHandler(supervisor, s.workspaceDir)))
+	reg.Handle(http.MethodGet, "/files/info", s.handleFilesInfo)
+	reg.Handle(http.MethodDelete, "/files", s.handleRemoveFiles)
+	reg.Handle(http.MethodPost, "/files/permissions", s.handleChmodFiles)
+	reg.Handle(http.MethodPost, "/files/mv", s.handleRenameFiles)
+	reg.Handle(http.MethodGet, "/files/search", s.handleSearchFiles)
+	reg.Handle(http.MethodPost, "/files/replace", s.handleReplaceContent)
+	reg.Handle(http.MethodPost, "/files/upload", s.handleUploadFiles)
+	reg.Handle(http.MethodGet, "/files/download", s.handleDownloadFile)
+	reg.Handle(http.MethodGet, "/directories/list", s.handleListDirectory)
+	reg.Handle(http.MethodPost, "/directories", s.handleMakeDirs)
+	reg.Handle(http.MethodDelete, "/directories", s.handleRemoveDirs)
+	reg.Add(http.MethodGet, "/pty", echo.WrapHandler(execdws.NewHandler(supervisor, s.workspaceDir)))
+	reg.ApplyTo(e)
 
 	s.echo = e
 	return s
@@ -138,7 +143,7 @@ func (s *Server) Handler() http.Handler {
 // Serve runs the execd listener until ctx is cancelled.
 func (s *Server) Serve(ctx context.Context, cfg Config) error {
 	if cfg.ListenAddr == "" {
-		cfg.ListenAddr = fmt.Sprintf(":%d", execd.DefaultPort)
+		cfg.ListenAddr = (&net.TCPAddr{Port: execd.DefaultPort}).String()
 	}
 	listener, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
@@ -199,8 +204,8 @@ func (s *Server) activityMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	}
 }
 
-func (s *Server) handlePing(c *echo.Context) error {
-	return c.NoContent(http.StatusOK)
+func (s *Server) handlePing(_ *echo.Context) (echox.Response, error) {
+	return echox.NoContentResponse{Status: http.StatusOK}, nil
 }
 
 func (s *Server) resolvePath(raw string) string {

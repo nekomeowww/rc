@@ -33,15 +33,24 @@ import (
 
 	"github.com/labstack/echo/v5"
 
+	"github.com/nekomeowww/rc/pkg/apierrors"
+	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/execd"
 )
 
-func (s *Server) handleFilesInfo(c *echo.Context) error {
-	w, r := c.Response(), c.Request()
-	paths := r.URL.Query()["path"]
+const (
+	codeFileNotFound  apierrors.Code = "FILE_NOT_FOUND"
+	codeInvalidMode   apierrors.Code = "INVALID_MODE"
+	codeIsDirectory   apierrors.Code = "IS_DIRECTORY"
+	codeNotADirectory apierrors.Code = "NOT_A_DIRECTORY"
+	codeUploadFailed  apierrors.Code = "UPLOAD_FAILED"
+	codeReplaceFailed apierrors.Code = "REPLACE_FAILED"
+)
+
+func (s *Server) handleFilesInfo(c *echo.Context) (echox.Response, error) {
+	paths := c.Request().URL.Query()["path"]
 	if len(paths) == 0 {
-		execd.WriteError(w, http.StatusBadRequest, "MISSING_QUERY_PARAMETER", "at least one path query parameter is required")
-		return nil
+		return nil, apierrors.BadRequest("at least one path query parameter is required").WithCode(codeMissingQueryParam)
 	}
 	result := make(map[string]execd.FileInfo, len(paths))
 	for _, raw := range paths {
@@ -49,23 +58,19 @@ func (s *Server) handleFilesInfo(c *echo.Context) error {
 		info, err := s.statFileInfo(resolved)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				execd.WriteError(w, http.StatusNotFound, "FILE_NOT_FOUND", fmt.Sprintf("path %q does not exist", resolved))
-				return nil
+				return nil, apierrors.NotFound(fmt.Sprintf("path %q does not exist", resolved)).WithCode(codeFileNotFound)
 			}
-			execd.WriteError(w, http.StatusInternalServerError, "STAT_FAILED", err.Error())
-			return nil
+			return nil, apierrors.Internal(err.Error()).WithCode("STAT_FAILED")
 		}
 		result[raw] = info
 	}
-	return c.JSON(http.StatusOK, result)
+	return echox.OK(result), nil
 }
 
-func (s *Server) handleRemoveFiles(c *echo.Context) error {
-	w, r := c.Response(), c.Request()
-	paths := r.URL.Query()["path"]
+func (s *Server) handleRemoveFiles(c *echo.Context) (echox.Response, error) {
+	paths := c.Request().URL.Query()["path"]
 	if len(paths) == 0 {
-		execd.WriteError(w, http.StatusBadRequest, "MISSING_QUERY_PARAMETER", "at least one path query parameter is required")
-		return nil
+		return nil, apierrors.BadRequest("at least one path query parameter is required").WithCode(codeMissingQueryParam)
 	}
 	for _, raw := range paths {
 		resolved := s.resolvePath(raw)
@@ -74,58 +79,47 @@ func (s *Server) handleRemoveFiles(c *echo.Context) error {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			execd.WriteError(w, http.StatusInternalServerError, "REMOVE_FAILED", err.Error())
-			return nil
+			return nil, apierrors.Internal(err.Error()).WithCode("REMOVE_FAILED")
 		}
 		if info.IsDir() {
-			execd.WriteError(w, http.StatusBadRequest, "IS_DIRECTORY", fmt.Sprintf("path %q is a directory; use DELETE /directories", resolved))
-			return nil
+			return nil, apierrors.BadRequest(fmt.Sprintf("path %q is a directory; use DELETE /directories", resolved)).WithCode(codeIsDirectory)
 		}
 		if err := os.Remove(resolved); err != nil {
-			execd.WriteError(w, http.StatusInternalServerError, "REMOVE_FAILED", err.Error())
-			return nil
+			return nil, apierrors.Internal(err.Error()).WithCode("REMOVE_FAILED")
 		}
 	}
-	return c.NoContent(http.StatusOK)
+	return echox.NoContentResponse{Status: http.StatusOK}, nil
 }
 
-func (s *Server) handleChmodFiles(c *echo.Context) error {
-	w, r := c.Response(), c.Request()
+func (s *Server) handleChmodFiles(c *echo.Context) (echox.Response, error) {
 	var body map[string]execd.Permission
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		execd.WriteError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", err.Error())
-		return nil
+	if err := json.NewDecoder(c.Request().Body).Decode(&body); err != nil {
+		return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidRequestBody)
 	}
 	for raw, perm := range body {
 		resolved := s.resolvePath(raw)
 		mode, err := execd.ParseOctalMode(perm.Mode, 0o644)
 		if err != nil {
-			execd.WriteError(w, http.StatusBadRequest, "INVALID_MODE", err.Error())
-			return nil
+			return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidMode)
 		}
 		if err := os.Chmod(resolved, mode); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				execd.WriteError(w, http.StatusNotFound, "FILE_NOT_FOUND", err.Error())
-				return nil
+				return nil, apierrors.NotFound(err.Error()).WithCode(codeFileNotFound)
 			}
-			execd.WriteError(w, http.StatusInternalServerError, "CHMOD_FAILED", err.Error())
-			return nil
+			return nil, apierrors.Internal(err.Error()).WithCode("CHMOD_FAILED")
 		}
 	}
-	return c.NoContent(http.StatusOK)
+	return echox.NoContentResponse{Status: http.StatusOK}, nil
 }
 
-func (s *Server) handleRenameFiles(c *echo.Context) error {
-	w, r := c.Response(), c.Request()
+func (s *Server) handleRenameFiles(c *echo.Context) (echox.Response, error) {
 	var items []execd.RenameFileItem
-	if err := json.NewDecoder(r.Body).Decode(&items); err != nil {
-		execd.WriteError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", err.Error())
-		return nil
+	if err := json.NewDecoder(c.Request().Body).Decode(&items); err != nil {
+		return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidRequestBody)
 	}
 	for _, item := range items {
 		if strings.TrimSpace(item.Src) == "" || strings.TrimSpace(item.Dest) == "" {
-			execd.WriteError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", "src and dest must be non-empty")
-			return nil
+			return nil, apierrors.BadRequest("src and dest must be non-empty").WithCode(codeInvalidRequestBody)
 		}
 	}
 	for _, item := range items {
@@ -133,22 +127,18 @@ func (s *Server) handleRenameFiles(c *echo.Context) error {
 		dst := s.resolvePath(item.Dest)
 		if err := os.Rename(src, dst); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				execd.WriteError(w, http.StatusNotFound, "FILE_NOT_FOUND", err.Error())
-				return nil
+				return nil, apierrors.NotFound(err.Error()).WithCode(codeFileNotFound)
 			}
-			execd.WriteError(w, http.StatusInternalServerError, "RENAME_FAILED", err.Error())
-			return nil
+			return nil, apierrors.Internal(err.Error()).WithCode("RENAME_FAILED")
 		}
 	}
-	return c.NoContent(http.StatusOK)
+	return echox.NoContentResponse{Status: http.StatusOK}, nil
 }
 
-func (s *Server) handleSearchFiles(c *echo.Context) error {
-	w := c.Response()
+func (s *Server) handleSearchFiles(c *echo.Context) (echox.Response, error) {
 	rawPath := strings.TrimSpace(c.QueryParam("path"))
 	if rawPath == "" {
-		execd.WriteError(w, http.StatusBadRequest, "MISSING_QUERY_PARAMETER", "path query parameter is required")
-		return nil
+		return nil, apierrors.BadRequest("path query parameter is required").WithCode(codeMissingQueryParam)
 	}
 	pattern := strings.TrimSpace(c.QueryParam("pattern"))
 	if pattern == "" {
@@ -158,15 +148,12 @@ func (s *Server) handleSearchFiles(c *echo.Context) error {
 	info, err := os.Stat(root)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			execd.WriteError(w, http.StatusNotFound, "FILE_NOT_FOUND", err.Error())
-			return nil
+			return nil, apierrors.NotFound(err.Error()).WithCode(codeFileNotFound)
 		}
-		execd.WriteError(w, http.StatusInternalServerError, "SEARCH_FAILED", err.Error())
-		return nil
+		return nil, apierrors.Internal(err.Error()).WithCode("SEARCH_FAILED")
 	}
 	if !info.IsDir() {
-		execd.WriteError(w, http.StatusBadRequest, "NOT_A_DIRECTORY", fmt.Sprintf("path %q is not a directory", root))
-		return nil
+		return nil, apierrors.BadRequest(fmt.Sprintf("path %q is not a directory", root)).WithCode(codeNotADirectory)
 	}
 
 	matches := make([]execd.FileInfo, 0)
@@ -191,67 +178,57 @@ func (s *Server) handleSearchFiles(c *echo.Context) error {
 		return nil
 	})
 	if walkErr != nil {
-		execd.WriteError(w, http.StatusInternalServerError, "SEARCH_FAILED", walkErr.Error())
-		return nil
+		return nil, apierrors.Internal(walkErr.Error()).WithCode("SEARCH_FAILED")
 	}
 
-	return c.JSON(http.StatusOK, matches)
+	return echox.OK(matches), nil
 }
 
-func (s *Server) handleReplaceContent(c *echo.Context) error {
-	w, r := c.Response(), c.Request()
+func (s *Server) handleReplaceContent(c *echo.Context) (echox.Response, error) {
 	var body map[string]execd.ReplaceFileContentItem
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		execd.WriteError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", err.Error())
-		return nil
+	if err := json.NewDecoder(c.Request().Body).Decode(&body); err != nil {
+		return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidRequestBody)
 	}
 	verbose := strings.EqualFold(c.QueryParam("verbose"), "true")
 	results := make(map[string]execd.ReplaceFileContentResult, len(body))
 
 	for raw, item := range body {
 		if item.Old == "" {
-			execd.WriteError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", "old string must not be empty")
-			return nil
+			return nil, apierrors.BadRequest("old string must not be empty").WithCode(codeInvalidRequestBody)
 		}
 		resolved := s.resolvePath(raw)
 		stat, err := os.Stat(resolved)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				execd.WriteError(w, http.StatusNotFound, "FILE_NOT_FOUND", err.Error())
-				return nil
+				return nil, apierrors.NotFound(err.Error()).WithCode(codeFileNotFound)
 			}
-			execd.WriteError(w, http.StatusInternalServerError, "REPLACE_FAILED", err.Error())
-			return nil
+			return nil, apierrors.Internal(err.Error()).WithCode(codeReplaceFailed)
 		}
 		data, err := os.ReadFile(resolved)
 		if err != nil {
-			execd.WriteError(w, http.StatusInternalServerError, "REPLACE_FAILED", err.Error())
-			return nil
+			return nil, apierrors.Internal(err.Error()).WithCode(codeReplaceFailed)
 		}
 		original := string(data)
 		count := strings.Count(original, item.Old)
 		if count > 0 {
 			updated := strings.ReplaceAll(original, item.Old, item.New)
 			if err := os.WriteFile(resolved, []byte(updated), stat.Mode().Perm()); err != nil {
-				execd.WriteError(w, http.StatusInternalServerError, "REPLACE_FAILED", err.Error())
-				return nil
+				return nil, apierrors.Internal(err.Error()).WithCode(codeReplaceFailed)
 			}
 		}
 		results[raw] = execd.ReplaceFileContentResult{ReplacedCount: count}
 	}
 
 	if verbose {
-		return c.JSON(http.StatusOK, results)
+		return echox.OK(results), nil
 	}
-	return c.NoContent(http.StatusOK)
+	return echox.NoContentResponse{Status: http.StatusOK}, nil
 }
 
-func (s *Server) handleUploadFiles(c *echo.Context) error {
-	w, r := c.Response(), c.Request()
-	reader, err := r.MultipartReader()
+func (s *Server) handleUploadFiles(c *echo.Context) (echox.Response, error) {
+	reader, err := c.Request().MultipartReader()
 	if err != nil {
-		execd.WriteError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", fmt.Sprintf("expected multipart/form-data: %v", err))
-		return nil
+		return nil, apierrors.BadRequest("expected multipart/form-data").WithCause(err).WithCode(codeInvalidRequestBody)
 	}
 	var pendingMeta *execd.FileMetadata
 	for {
@@ -260,16 +237,14 @@ func (s *Server) handleUploadFiles(c *echo.Context) error {
 			break
 		}
 		if err != nil {
-			execd.WriteError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", err.Error())
-			return nil
+			return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidRequestBody)
 		}
 		switch part.FormName() {
 		case "metadata":
 			var meta execd.FileMetadata
 			if decErr := json.NewDecoder(part).Decode(&meta); decErr != nil {
 				_ = part.Close()
-				execd.WriteError(w, http.StatusBadRequest, "INVALID_METADATA", decErr.Error())
-				return nil
+				return nil, apierrors.BadRequest(decErr.Error()).WithCode("INVALID_METADATA")
 			}
 			_ = part.Close()
 			pendingMeta = &meta
@@ -286,32 +261,27 @@ func (s *Server) handleUploadFiles(c *echo.Context) error {
 			}
 			if strings.TrimSpace(targetRaw) == "" {
 				_ = part.Close()
-				execd.WriteError(w, http.StatusBadRequest, "MISSING_PATH", "upload requires metadata.path or filename")
-				return nil
+				return nil, apierrors.BadRequest("upload requires metadata.path or filename").WithCode("MISSING_PATH")
 			}
 			resolved := s.resolvePath(targetRaw)
 			if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
 				_ = part.Close()
-				execd.WriteError(w, http.StatusInternalServerError, "UPLOAD_FAILED", err.Error())
-				return nil
+				return nil, apierrors.Internal(err.Error()).WithCode(codeUploadFailed)
 			}
 			mode, err := execd.ParseOctalMode(modeVal, 0o644)
 			if err != nil {
 				_ = part.Close()
-				execd.WriteError(w, http.StatusBadRequest, "INVALID_MODE", err.Error())
-				return nil
+				return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidMode)
 			}
 			out, err := os.OpenFile(resolved, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 			if err != nil {
 				_ = part.Close()
-				execd.WriteError(w, http.StatusInternalServerError, "UPLOAD_FAILED", err.Error())
-				return nil
+				return nil, apierrors.Internal(err.Error()).WithCode(codeUploadFailed)
 			}
 			if _, copyErr := io.Copy(out, part); copyErr != nil {
 				_ = out.Close()
 				_ = part.Close()
-				execd.WriteError(w, http.StatusInternalServerError, "UPLOAD_FAILED", copyErr.Error())
-				return nil
+				return nil, apierrors.Internal(copyErr.Error()).WithCode(codeUploadFailed)
 			}
 			_ = out.Close()
 			_ = part.Close()
@@ -319,43 +289,37 @@ func (s *Server) handleUploadFiles(c *echo.Context) error {
 			_ = part.Close()
 		}
 	}
-	return c.NoContent(http.StatusOK)
+	return echox.NoContentResponse{Status: http.StatusOK}, nil
 }
 
-func (s *Server) handleDownloadFile(c *echo.Context) error {
+func (s *Server) handleDownloadFile(c *echo.Context) (echox.Response, error) {
 	w, r := c.Response(), c.Request()
 	rawPath := strings.TrimSpace(c.QueryParam("path"))
 	if rawPath == "" {
-		execd.WriteError(w, http.StatusBadRequest, "MISSING_QUERY_PARAMETER", "path query parameter is required")
-		return nil
+		return nil, apierrors.BadRequest("path query parameter is required").WithCode(codeMissingQueryParam)
 	}
 	rawOffset := strings.TrimSpace(c.QueryParam("offset"))
 	rawLimit := strings.TrimSpace(c.QueryParam("limit"))
 	hasLineParams := rawOffset != "" || rawLimit != ""
 	if hasLineParams && r.Header.Get("Range") != "" {
-		execd.WriteError(w, http.StatusBadRequest, "CONFLICTING_PARAMETERS", "offset/limit are mutually exclusive with Range header")
-		return nil
+		return nil, apierrors.BadRequest("offset/limit are mutually exclusive with Range header").WithCode("CONFLICTING_PARAMETERS")
 	}
 
 	resolved := s.resolvePath(rawPath)
 	info, err := os.Stat(resolved)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			execd.WriteError(w, http.StatusNotFound, "FILE_NOT_FOUND", err.Error())
-			return nil
+			return nil, apierrors.NotFound(err.Error()).WithCode(codeFileNotFound)
 		}
-		execd.WriteError(w, http.StatusInternalServerError, "DOWNLOAD_FAILED", err.Error())
-		return nil
+		return nil, apierrors.Internal(err.Error()).WithCode("DOWNLOAD_FAILED")
 	}
 	if info.IsDir() {
-		execd.WriteError(w, http.StatusBadRequest, "IS_DIRECTORY", fmt.Sprintf("path %q is a directory", resolved))
-		return nil
+		return nil, apierrors.BadRequest(fmt.Sprintf("path %q is a directory", resolved)).WithCode(codeIsDirectory)
 	}
 
 	file, err := os.Open(resolved)
 	if err != nil {
-		execd.WriteError(w, http.StatusInternalServerError, "DOWNLOAD_FAILED", err.Error())
-		return nil
+		return nil, apierrors.Internal(err.Error()).WithCode("DOWNLOAD_FAILED")
 	}
 	defer func() { _ = file.Close() }()
 
@@ -364,8 +328,7 @@ func (s *Server) handleDownloadFile(c *echo.Context) error {
 		if rawOffset != "" {
 			parsed, parseErr := strconv.Atoi(rawOffset)
 			if parseErr != nil || parsed < 1 {
-				execd.WriteError(w, http.StatusBadRequest, "INVALID_QUERY_PARAMETER", "offset must be >= 1")
-				return nil
+				return nil, apierrors.BadRequest("offset must be >= 1").WithCode(codeInvalidQueryParam)
 			}
 			offset = parsed
 		}
@@ -373,8 +336,7 @@ func (s *Server) handleDownloadFile(c *echo.Context) error {
 		if rawLimit != "" {
 			parsed, parseErr := strconv.Atoi(rawLimit)
 			if parseErr != nil || parsed < 1 {
-				execd.WriteError(w, http.StatusBadRequest, "INVALID_QUERY_PARAMETER", "limit must be >= 1")
-				return nil
+				return nil, apierrors.BadRequest("limit must be >= 1").WithCode(codeInvalidQueryParam)
 			}
 			limit = parsed
 		}
@@ -399,28 +361,25 @@ func (s *Server) handleDownloadFile(c *echo.Context) error {
 				break
 			}
 		}
-		return nil
+		return nil, nil
 	}
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(resolved)))
 	http.ServeContent(w, r, filepath.Base(resolved), info.ModTime(), file)
-	return nil
+	return nil, nil
 }
 
-func (s *Server) handleListDirectory(c *echo.Context) error {
-	w := c.Response()
+func (s *Server) handleListDirectory(c *echo.Context) (echox.Response, error) {
 	rawPath := strings.TrimSpace(c.QueryParam("path"))
 	if rawPath == "" {
-		execd.WriteError(w, http.StatusBadRequest, "MISSING_QUERY_PARAMETER", "path query parameter is required")
-		return nil
+		return nil, apierrors.BadRequest("path query parameter is required").WithCode(codeMissingQueryParam)
 	}
 	depth := 1
 	if rawDepth := strings.TrimSpace(c.QueryParam("depth")); rawDepth != "" {
 		parsed, err := strconv.Atoi(rawDepth)
 		if err != nil || parsed < 0 {
-			execd.WriteError(w, http.StatusBadRequest, "INVALID_QUERY_PARAMETER", "depth must be >= 0")
-			return nil
+			return nil, apierrors.BadRequest("depth must be >= 0").WithCode(codeInvalidQueryParam)
 		}
 		depth = parsed
 	}
@@ -428,29 +387,24 @@ func (s *Server) handleListDirectory(c *echo.Context) error {
 	linfo, err := os.Lstat(resolved)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			execd.WriteError(w, http.StatusNotFound, "DIRECTORY_NOT_FOUND", err.Error())
-			return nil
+			return nil, apierrors.NotFound(err.Error()).WithCode("DIRECTORY_NOT_FOUND")
 		}
-		execd.WriteError(w, http.StatusInternalServerError, "LIST_FAILED", err.Error())
-		return nil
+		return nil, apierrors.Internal(err.Error()).WithCode("LIST_FAILED")
 	}
 	if linfo.Mode()&os.ModeSymlink != 0 {
-		execd.WriteError(w, http.StatusBadRequest, "SYMLINK_NOT_ALLOWED", "root path cannot be a symbolic link")
-		return nil
+		return nil, apierrors.BadRequest("root path cannot be a symbolic link").WithCode("SYMLINK_NOT_ALLOWED")
 	}
 	if !linfo.IsDir() {
-		execd.WriteError(w, http.StatusBadRequest, "NOT_A_DIRECTORY", fmt.Sprintf("path %q is not a directory", resolved))
-		return nil
+		return nil, apierrors.BadRequest(fmt.Sprintf("path %q is not a directory", resolved)).WithCode(codeNotADirectory)
 	}
 
 	entries := make([]execd.FileInfo, 0)
 	if depth > 0 {
 		if err := s.listRecursive(resolved, 1, depth, &entries); err != nil {
-			execd.WriteError(w, http.StatusInternalServerError, "LIST_FAILED", err.Error())
-			return nil
+			return nil, apierrors.Internal(err.Error()).WithCode("LIST_FAILED")
 		}
 	}
-	return c.JSON(http.StatusOK, entries)
+	return echox.OK(entries), nil
 }
 
 func (s *Server) listRecursive(dir string, currentDepth, maxDepth int, out *[]execd.FileInfo) error {
@@ -480,43 +434,36 @@ func (s *Server) listRecursive(dir string, currentDepth, maxDepth int, out *[]ex
 	return nil
 }
 
-func (s *Server) handleMakeDirs(c *echo.Context) error {
-	w, r := c.Response(), c.Request()
+func (s *Server) handleMakeDirs(c *echo.Context) (echox.Response, error) {
 	var body map[string]execd.Permission
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		execd.WriteError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", err.Error())
-		return nil
+	if err := json.NewDecoder(c.Request().Body).Decode(&body); err != nil {
+		return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidRequestBody)
 	}
 	for raw, perm := range body {
 		resolved := s.resolvePath(raw)
 		mode, err := execd.ParseOctalMode(perm.Mode, 0o755)
 		if err != nil {
-			execd.WriteError(w, http.StatusBadRequest, "INVALID_MODE", err.Error())
-			return nil
+			return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidMode)
 		}
 		if err := os.MkdirAll(resolved, mode); err != nil {
-			execd.WriteError(w, http.StatusInternalServerError, "MKDIR_FAILED", err.Error())
-			return nil
+			return nil, apierrors.Internal(err.Error()).WithCode("MKDIR_FAILED")
 		}
 	}
-	return c.NoContent(http.StatusOK)
+	return echox.NoContentResponse{Status: http.StatusOK}, nil
 }
 
-func (s *Server) handleRemoveDirs(c *echo.Context) error {
-	w, r := c.Response(), c.Request()
-	paths := r.URL.Query()["path"]
+func (s *Server) handleRemoveDirs(c *echo.Context) (echox.Response, error) {
+	paths := c.Request().URL.Query()["path"]
 	if len(paths) == 0 {
-		execd.WriteError(w, http.StatusBadRequest, "MISSING_QUERY_PARAMETER", "at least one path query parameter is required")
-		return nil
+		return nil, apierrors.BadRequest("at least one path query parameter is required").WithCode(codeMissingQueryParam)
 	}
 	for _, raw := range paths {
 		resolved := s.resolvePath(raw)
 		if err := os.RemoveAll(resolved); err != nil {
-			execd.WriteError(w, http.StatusInternalServerError, "RMDIR_FAILED", err.Error())
-			return nil
+			return nil, apierrors.Internal(err.Error()).WithCode("RMDIR_FAILED")
 		}
 	}
-	return c.NoContent(http.StatusOK)
+	return echox.NoContentResponse{Status: http.StatusOK}, nil
 }
 
 func (s *Server) statFileInfo(path string) (execd.FileInfo, error) {

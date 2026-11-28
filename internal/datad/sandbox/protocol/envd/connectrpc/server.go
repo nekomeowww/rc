@@ -42,6 +42,8 @@ import (
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/process/processconnect"
 	"github.com/nekomeowww/rc/internal/datad/pki"
 	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/pkg/apierrors"
+	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/envd"
 )
 
@@ -103,24 +105,26 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, runtimeUser string) *Serv
 	e := echo.New()
 	e.Use(s.activityMiddleware)
 
-	e.GET("/health", func(c *echo.Context) error {
-		return c.NoContent(http.StatusNoContent)
-	})
-	e.POST("/init", func(c *echo.Context) error {
-		envd.WriteJSONError(c.Response(), http.StatusNotFound, "endpoint not implemented")
-		return nil
-	})
-	e.GET("/files", echo.WrapHandler(http.HandlerFunc(s.handleDownloadFile)))
-	e.POST("/files", echo.WrapHandler(http.HandlerFunc(s.handleUploadFiles)))
-
 	connectServer := connect.NewServer()
 	filesystemconnect.RegisterFilesystemHandler(connectServer, &filesystemHandler{server: s})
 	processconnect.RegisterProcessHandler(connectServer, &processHandler{server: s})
 	connectMux := http.NewServeMux()
 	connecthttp.Mount(connectMux, connectServer)
 
-	e.Any("/"+filesystemconnect.FilesystemName+"/*", echo.WrapHandler(connectMux))
-	e.Any("/"+processconnect.ProcessName+"/*", echo.WrapHandler(connectMux))
+	reg := echox.NewRegister().WithErrorMapper(func(err error) error {
+		return envd.NewErrorFromAPIError(err)
+	})
+	reg.Handle(http.MethodGet, "/health", func(_ *echo.Context) (echox.Response, error) {
+		return echox.NoContent(), nil
+	})
+	reg.Handle(http.MethodPost, "/init", func(_ *echo.Context) (echox.Response, error) {
+		return nil, apierrors.NotFound("endpoint not implemented")
+	})
+	reg.Handle(http.MethodGet, "/files", s.handleDownloadFile)
+	reg.Handle(http.MethodPost, "/files", s.handleUploadFiles)
+	reg.Mount("/"+filesystemconnect.FilesystemName, connectMux)
+	reg.Mount("/"+processconnect.ProcessName, connectMux)
+	reg.ApplyTo(e)
 
 	s.handler = e
 	return s
@@ -134,7 +138,7 @@ func (s *Server) Handler() http.Handler {
 // Serve runs the Data Plane listener until ctx is cancelled.
 func (s *Server) Serve(ctx context.Context, cfg Config) error {
 	if cfg.ListenAddr == "" {
-		cfg.ListenAddr = fmt.Sprintf(":%d", envd.DefaultPort)
+		cfg.ListenAddr = (&net.TCPAddr{Port: envd.DefaultPort}).String()
 	}
 	listener, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {

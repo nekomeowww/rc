@@ -31,32 +31,36 @@ import (
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/pkg/apierrors"
+	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/execd"
 )
 
 const (
-	maxLogChunkBytes    = 16 << 20
-	codeCommandNotFound = "COMMAND_NOT_FOUND"
+	maxLogChunkBytes = 16 << 20
+
+	codeCommandNotFound    apierrors.Code = "COMMAND_NOT_FOUND"
+	codeInvalidRequestBody apierrors.Code = "INVALID_REQUEST_BODY"
+	codeMissingQueryParam  apierrors.Code = "MISSING_QUERY_PARAMETER"
+	codeInvalidQueryParam  apierrors.Code = "INVALID_QUERY_PARAMETER"
+	codeInvalidPathParam   apierrors.Code = "INVALID_PATH_PARAMETER"
 )
 
-func (s *Server) handleRunCommand(c *echo.Context) error {
+func (s *Server) handleRunCommand(c *echo.Context) (echox.Response, error) {
 	w := c.Response()
 	r := c.Request()
 
 	var req execd.RunCommandRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		execd.WriteError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", fmt.Sprintf("decode request: %v", err))
-		return nil
+		return nil, apierrors.BadRequest("decode request").WithCause(err).WithCode(codeInvalidRequestBody)
 	}
 	if req.GID != nil && req.UID == nil {
-		execd.WriteError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", "gid requires uid")
-		return nil
+		return nil, apierrors.BadRequest("gid requires uid").WithCode(codeInvalidRequestBody)
 	}
 
 	cmd, args, content, err := resolveCommand(req)
 	if err != nil {
-		execd.WriteError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", err.Error())
-		return nil
+		return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidRequestBody)
 	}
 
 	cwd := s.workspaceDir
@@ -73,8 +77,7 @@ func (s *Server) handleRunCommand(c *echo.Context) error {
 		Stdin: false,
 	})
 	if err != nil {
-		execd.WriteError(w, http.StatusInternalServerError, "COMMAND_START_FAILED", err.Error())
-		return nil
+		return nil, apierrors.Internal(err.Error()).WithCode("COMMAND_START_FAILED")
 	}
 
 	rec := &commandRecord{
@@ -118,8 +121,7 @@ func (s *Server) handleRunCommand(c *echo.Context) error {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		sub.Close()
-		execd.WriteError(w, http.StatusInternalServerError, "STREAMING_UNSUPPORTED", "response writer does not support streaming")
-		return nil
+		return nil, apierrors.Internal("response writer does not support streaming").WithCode("STREAMING_UNSUPPORTED")
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -135,7 +137,7 @@ func (s *Server) handleRunCommand(c *echo.Context) error {
 
 	if req.Background {
 		sub.Close()
-		return nil
+		return nil, nil
 	}
 	defer sub.Close()
 
@@ -150,7 +152,7 @@ func (s *Server) handleRunCommand(c *echo.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return nil
+			return nil, nil
 		case <-pingTicker.C:
 			execd.WriteSSE(w, flusher, execd.ServerStreamEvent{
 				Type:      "ping",
@@ -184,7 +186,7 @@ func (s *Server) handleRunCommand(c *echo.Context) error {
 								ExitCode: &code,
 							},
 						})
-						return nil
+						return nil, nil
 					}
 					if outcome.ExitCode == 0 {
 						zero := int32(0)
@@ -194,7 +196,7 @@ func (s *Server) handleRunCommand(c *echo.Context) error {
 							ExecutionTime: &elapsed,
 							Timestamp:     time.Now().UnixMilli(),
 						})
-						return nil
+						return nil, nil
 					}
 					code := outcome.ExitCode
 					evalue := strconv.Itoa(int(code))
@@ -211,43 +213,31 @@ func (s *Server) handleRunCommand(c *echo.Context) error {
 							ExitCode: &code,
 						},
 					})
-					return nil
+					return nil, nil
 				}
 			}
 		}
 	}
 }
 
-func (s *Server) handleInterruptCommand(c *echo.Context) error {
+func (s *Server) handleInterruptCommand(c *echo.Context) (echox.Response, error) {
 	id := strings.TrimSpace(c.QueryParam("id"))
 	if id == "" {
-		return c.JSON(http.StatusBadRequest, execd.ErrorResponse{
-			Code:    "MISSING_QUERY_PARAMETER",
-			Message: "id query parameter is required",
-		})
+		return nil, apierrors.BadRequest("id query parameter is required").WithCode(codeMissingQueryParam)
 	}
 	if _, err := s.supervisor.Stop(id); err != nil {
 		if errors.Is(err, processruntime.ErrNotFound) {
-			return c.JSON(http.StatusNotFound, execd.ErrorResponse{
-				Code:    codeCommandNotFound,
-				Message: fmt.Sprintf("command %q not found", id),
-			})
+			return nil, apierrors.NotFound(fmt.Sprintf("command %q not found", id)).WithCode(codeCommandNotFound)
 		}
-		return c.JSON(http.StatusInternalServerError, execd.ErrorResponse{
-			Code:    "COMMAND_STOP_FAILED",
-			Message: err.Error(),
-		})
+		return nil, apierrors.Internal(err.Error()).WithCode("COMMAND_STOP_FAILED")
 	}
-	return c.NoContent(http.StatusOK)
+	return echox.NoContentResponse{Status: http.StatusOK}, nil
 }
 
-func (s *Server) handleCommandStatus(c *echo.Context) error {
+func (s *Server) handleCommandStatus(c *echo.Context) (echox.Response, error) {
 	id := strings.TrimSpace(c.Param("id"))
 	if id == "" {
-		return c.JSON(http.StatusBadRequest, execd.ErrorResponse{
-			Code:    "INVALID_PATH_PARAMETER",
-			Message: "command id is required",
-		})
+		return nil, apierrors.BadRequest("command id is required").WithCode(codeInvalidPathParam)
 	}
 
 	s.cmdMu.RLock()
@@ -270,15 +260,9 @@ func (s *Server) handleCommandStatus(c *echo.Context) error {
 		state, err := s.supervisor.Inspect(id)
 		if err != nil {
 			if errors.Is(err, processruntime.ErrNotFound) {
-				return c.JSON(http.StatusNotFound, execd.ErrorResponse{
-					Code:    "COMMAND_NOT_FOUND",
-					Message: fmt.Sprintf("command %q not found", id),
-				})
+				return nil, apierrors.NotFound(fmt.Sprintf("command %q not found", id)).WithCode(codeCommandNotFound)
 			}
-			return c.JSON(http.StatusInternalServerError, execd.ErrorResponse{
-				Code:    "COMMAND_STATUS_FAILED",
-				Message: err.Error(),
-			})
+			return nil, apierrors.Internal(err.Error()).WithCode("COMMAND_STATUS_FAILED")
 		}
 		resp = execd.CommandStatusResponse{
 			ID:       state.ID,
@@ -288,25 +272,19 @@ func (s *Server) handleCommandStatus(c *echo.Context) error {
 		}
 	}
 
-	return c.JSON(http.StatusOK, resp)
+	return echox.OK(resp), nil
 }
 
-func (s *Server) handleCommandLogs(c *echo.Context) error {
+func (s *Server) handleCommandLogs(c *echo.Context) (echox.Response, error) {
 	id := strings.TrimSpace(c.Param("id"))
 	if id == "" {
-		return c.JSON(http.StatusBadRequest, execd.ErrorResponse{
-			Code:    "INVALID_PATH_PARAMETER",
-			Message: "command id is required",
-		})
+		return nil, apierrors.BadRequest("command id is required").WithCode(codeInvalidPathParam)
 	}
 	var cursor int64
 	if rawCursor := strings.TrimSpace(c.QueryParam("cursor")); rawCursor != "" {
 		parsed, err := strconv.ParseInt(rawCursor, 10, 64)
 		if err != nil || parsed < 0 {
-			return c.JSON(http.StatusBadRequest, execd.ErrorResponse{
-				Code:    "INVALID_QUERY_PARAMETER",
-				Message: "cursor must be a non-negative integer",
-			})
+			return nil, apierrors.BadRequest("cursor must be a non-negative integer").WithCode(codeInvalidQueryParam)
 		}
 		cursor = parsed
 	}
@@ -314,15 +292,9 @@ func (s *Server) handleCommandLogs(c *echo.Context) error {
 	var buf bytes.Buffer
 	if err := s.supervisor.Logs(id, &buf); err != nil {
 		if errors.Is(err, processruntime.ErrNotFound) {
-			return c.JSON(http.StatusNotFound, execd.ErrorResponse{
-				Code:    codeCommandNotFound,
-				Message: fmt.Sprintf("command %q not found", id),
-			})
+			return nil, apierrors.NotFound(fmt.Sprintf("command %q not found", id)).WithCode(codeCommandNotFound)
 		}
-		return c.JSON(http.StatusInternalServerError, execd.ErrorResponse{
-			Code:    "COMMAND_LOGS_FAILED",
-			Message: err.Error(),
-		})
+		return nil, apierrors.Internal(err.Error()).WithCode("COMMAND_LOGS_FAILED")
 	}
 
 	all := buf.Bytes()
@@ -335,8 +307,11 @@ func (s *Server) handleCommandLogs(c *echo.Context) error {
 	}
 	nextCursor := cursor + int64(len(slice))
 
-	c.Response().Header().Set(execd.TailCursorHeader, strconv.FormatInt(nextCursor, 10))
-	return c.Blob(http.StatusOK, "text/plain; charset=utf-8", slice)
+	resp := echox.Bytes(http.StatusOK, "text/plain; charset=utf-8", slice)
+	resp.Headers = http.Header{
+		execd.TailCursorHeader: []string{strconv.FormatInt(nextCursor, 10)},
+	}
+	return resp, nil
 }
 
 func resolveCommand(req execd.RunCommandRequest) (string, []string, string, error) {

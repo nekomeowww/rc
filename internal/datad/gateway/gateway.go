@@ -298,6 +298,12 @@ func isHealthProbe(protocol, method, remainder string) bool {
 
 func (s *Server) authenticateHTTP(r *http.Request, protocol, namespace, workspace, remainder string) (AuthResult, error) {
 	authority := r.Host
+	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" {
+		first, _, _ := strings.Cut(fwd, ",")
+		if trimmed := strings.TrimSpace(first); trimmed != "" {
+			authority = trimmed
+		}
+	}
 	if host, _, err := net.SplitHostPort(authority); err == nil {
 		authority = host
 	}

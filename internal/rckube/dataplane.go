@@ -180,6 +180,9 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 	supervisor.Touch(time.Now())
 	supervisor.mu.Lock()
 	defer supervisor.mu.Unlock()
+	if supervisor.shuttingDown {
+		return DataPlaneProcessInfo{}, nil, ErrSupervisorClosed
+	}
 	if err := ctx.Err(); err != nil {
 		return DataPlaneProcessInfo{}, nil, err
 	}

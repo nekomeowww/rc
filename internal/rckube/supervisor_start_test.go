@@ -125,3 +125,23 @@ func TestStartRollbackCollectsCleanupErrors(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrClosed, "preserve transcript cleanup failure")
 	assert.ErrorIs(t, err, errors.Unwrap(removeErr), "attempt identity cleanup even when close fails")
 }
+
+func TestStartRejectedAfterShutdown(t *testing.T) {
+	t.Parallel()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	supervisor := NewSupervisor(stateDir, time.Second)
+	supervisor.Shutdown()
+
+	_, err := supervisor.Start(t.Context(), processruntime.StartRequest{
+		ID:      "after-shutdown",
+		UID:     "after-shutdown-uid",
+		Command: []string{missingStartCommand},
+	})
+	require.ErrorIs(t, err, ErrSupervisorClosed)
+
+	_, _, err = supervisor.StartDataPlaneProcess(t.Context(), DataPlaneProcessConfig{
+		Cmd: missingStartCommand,
+	})
+	require.ErrorIs(t, err, ErrSupervisorClosed)
+	assert.NoDirExists(t, stateDir, "rejected starts after Shutdown must not create state files")
+}

@@ -183,7 +183,7 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 		gwErrCh <- sshGW.ServeTLSListener(ctx, gwLn, &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{edgeTLSKeyPair},
-			NextProtos:   []string{"ssh"},
+			NextProtos:   []string{testSSHALPN},
 		})
 	}()
 	t.Cleanup(func() {
@@ -200,7 +200,7 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 			MinVersion: tls.VersionTLS13,
 			RootCAs:    caPool,
 			ServerName: sni,
-			NextProtos: []string{"ssh"},
+			NextProtos: []string{testSSHALPN},
 		})
 		if dialErr != nil {
 			return nil, dialErr

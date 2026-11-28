@@ -62,6 +62,9 @@ type SSHConfig struct {
 	MaxChannelsPerConn  int
 	HandshakeTimeout    time.Duration
 	UpstreamDialTimeout time.Duration
+	// WaitReadyTimeout, when positive, waits (with singleflight coalescing) for
+	// an authenticated waking Workspace Pod to become Ready before rejecting.
+	WaitReadyTimeout time.Duration
 	// DisablePasswordAuth disables SSH password authentication, requiring SSH
 	// public keys.
 	DisablePasswordAuth bool
@@ -81,6 +84,8 @@ type SSHServer struct {
 	maxChannelsPerConn  int
 	handshakeTimeout    time.Duration
 	upstreamDialTimeout time.Duration
+	waitReadyTimeout    time.Duration
+	waiter              readyWaiter
 	disablePasswordAuth bool
 }
 
@@ -123,6 +128,7 @@ func NewSSHServer(resolver Resolver, certProvider ClientCertProvider, cfg SSHCon
 		maxChannelsPerConn:  maxChans,
 		handshakeTimeout:    handshakeTimeout,
 		upstreamDialTimeout: upstreamDialTimeout,
+		waitReadyTimeout:    cfg.WaitReadyTimeout,
 		disablePasswordAuth: cfg.DisablePasswordAuth,
 	}, nil
 }
@@ -371,10 +377,19 @@ func constantTimePasswordMatch(provided []byte, expected string) bool {
 	return subtle.ConstantTimeCompare(providedHash[:], expectedHash[:]) == 1
 }
 
-func (s *SSHServer) handleConn(ctx context.Context, rawConn net.Conn, extractSNI bool) {
-	defer func() { _ = rawConn.Close() }()
+// HandleAuthenticatedTransportConn handles a connection whose outer TLS layer
+// (if any) has already been terminated and whose SNI authority has already been
+// extracted (for example by UnifiedTLSServer).
+func (s *SSHServer) HandleAuthenticatedTransportConn(ctx context.Context, conn net.Conn, authority string) {
+	if authority == "" {
+		authority = s.defaultAuthority
+	}
+	s.handleConnWithAuthority(ctx, conn, authority)
+}
 
+func (s *SSHServer) handleConn(ctx context.Context, rawConn net.Conn, extractSNI bool) {
 	if err := rawConn.SetDeadline(time.Now().Add(s.handshakeTimeout)); err != nil {
+		_ = rawConn.Close()
 		return
 	}
 
@@ -382,14 +397,26 @@ func (s *SSHServer) handleConn(ctx context.Context, rawConn net.Conn, extractSNI
 	if extractSNI {
 		tlsConn, ok := rawConn.(*tls.Conn)
 		if !ok {
+			_ = rawConn.Close()
 			return
 		}
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = rawConn.Close()
 			return
 		}
 		if sni := strings.TrimSpace(tlsConn.ConnectionState().ServerName); sni != "" {
 			authority = sni
 		}
+	}
+
+	s.handleConnWithAuthority(ctx, rawConn, authority)
+}
+
+func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Conn, authority string) {
+	defer func() { _ = rawConn.Close() }()
+
+	if err := rawConn.SetDeadline(time.Now().Add(s.handshakeTimeout)); err != nil {
+		return
 	}
 
 	cache := &authResolveCache{}
@@ -419,6 +446,14 @@ func (s *SSHServer) handleConn(ctx context.Context, rawConn net.Conn, extractSNI
 	}()
 
 	target, err := s.resolveForAuth(connCtx, cache, ns, name)
+	if err == nil && target.SSHEnabled && (!target.Ready || target.SSHAddress == "") && s.waitReadyTimeout > 0 {
+		waited, waitErr := s.waiter.waitReady(connCtx, s.resolver, ns, name, s.waitReadyTimeout, func(t Target) bool {
+			return t.SSHEnabled && t.Ready && t.SSHAddress != ""
+		})
+		if waitErr == nil {
+			target = waited
+		}
+	}
 	if err != nil || !target.SSHEnabled || !target.Ready || target.SSHAddress == "" {
 		rejectAndClose(rawConn, serverConn, chans, reqs, "workspace is not ready for ssh")
 		return

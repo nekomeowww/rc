@@ -51,6 +51,7 @@ const (
 	testSSHStateRunning = "Running"
 	testSSHUserTarget   = "ws-1.team-a"
 	testOSWindows       = "windows"
+	testSSHALPN         = "ssh"
 )
 
 func TestParseSSHUsername(t *testing.T) {

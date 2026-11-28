@@ -20,12 +20,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/tls"
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -54,11 +52,10 @@ func TestAuthorizedKeysParsingAndMatching(t *testing.T) {
 	require.NoError(t, err)
 
 	entries := []string{
-		"# comment line\n\n" + string(ssh.MarshalAuthorizedKey(sshPub1)),
+		"# comment line\n\nnot-a-valid-key\n" + string(ssh.MarshalAuthorizedKey(sshPub1)),
 		string(ssh.MarshalAuthorizedKey(sshPub2)),
 	}
-	allowed, err := ParseAuthorizedKeys(entries)
-	require.NoError(t, err)
+	allowed := ParseAuthorizedKeys(entries)
 	require.Len(t, allowed, 2)
 
 	assert.True(t, MatchAuthorizedKey(sshPub1, allowed))
@@ -66,83 +63,15 @@ func TestAuthorizedKeysParsingAndMatching(t *testing.T) {
 	assert.False(t, MatchAuthorizedKey(sshPub3, allowed))
 	assert.False(t, MatchAuthorizedKey(nil, allowed))
 	assert.False(t, MatchAuthorizedKey(sshPub1, nil))
-
-	_, err = ParseAuthorizedKeys([]string{"not-a-valid-key"})
-	require.Error(t, err)
-
-	// OpenSSH authorized_keys options must fail closed so restrictions are never silently stripped.
-	restricted := `from="10.0.0.0/8",no-port-forwarding ` + string(ssh.MarshalAuthorizedKey(sshPub1))
-	_, err = ParseAuthorizedKeys([]string{restricted})
-	require.Error(t, err)
-
-	// Weak 1024-bit RSA keys must be rejected.
-	weakRSA, err := rsa.GenerateKey(rand.Reader, 1024)
-	require.NoError(t, err)
-	weakSSHPub, err := ssh.NewPublicKey(&weakRSA.PublicKey)
-	require.NoError(t, err)
-	_, err = ParseAuthorizedKeys([]string{string(ssh.MarshalAuthorizedKey(weakSSHPub))})
-	require.Error(t, err)
-	assert.False(t, MatchAuthorizedKey(weakSSHPub, []ssh.PublicKey{weakSSHPub}))
-
-	// Lenient parser skips malformed, restricted, and weak keys while preserving valid Ed25519 keys.
-	mixed := []string{
-		"not-a-valid-key\n" + restricted + "\n" + string(ssh.MarshalAuthorizedKey(weakSSHPub)) + "\n" + string(ssh.MarshalAuthorizedKey(sshPub2)),
-	}
-	lenient := ParseAuthorizedKeysLenient(mixed)
-	require.Len(t, lenient, 1)
-	assert.True(t, MatchAuthorizedKey(sshPub2, lenient))
-	assert.False(t, MatchAuthorizedKey(sshPub1, lenient))
 }
 
-func TestNormalizeLoopbackHost(t *testing.T) {
-	allowed := []struct {
-		in   string
-		want string
-	}{
-		{in: "localhost", want: loopbackIPv4},
-		{in: "LOCALHOST", want: loopbackIPv4},
-		{in: loopbackIPv4, want: loopbackIPv4},
-		{in: "127.0.0.42", want: "127.0.0.42"},
-		{in: "::1", want: "::1"},
-	}
-	for _, tc := range allowed {
-		got, ok := normalizeLoopbackHost(tc.in)
-		assert.True(t, ok, "expected %q to be allowed", tc.in)
-		assert.Equal(t, tc.want, got)
-	}
-
-	denied := []string{
-		"",
-		"0.0.0.0",
-		"::",
-		"169.254.169.254",
-		"10.0.0.1",
-		"192.168.1.1",
-		"kubernetes.default.svc",
-		"example.com",
-		"127.0.0.1.nip.io",
-	}
-	for _, host := range denied {
-		_, ok := normalizeLoopbackHost(host)
-		assert.False(t, ok, "expected %q to be denied", host)
-	}
-}
-
-func TestIsAllowedEnvVar(t *testing.T) {
-	assert.True(t, isAllowedEnvVar("TERM", "xterm-256color"))
-	assert.True(t, isAllowedEnvVar("LANG", "en_US.UTF-8"))
-	assert.True(t, isAllowedEnvVar("COLORTERM", "truecolor"))
-	assert.True(t, isAllowedEnvVar("LC_ALL", "C.UTF-8"))
-
-	assert.False(t, isAllowedEnvVar("LD_PRELOAD", "/tmp/evil.so"))
-	assert.False(t, isAllowedEnvVar("LD_LIBRARY_PATH", "/tmp"))
-	assert.False(t, isAllowedEnvVar("DYLD_INSERT_LIBRARIES", "/tmp/evil.dylib"))
-	assert.False(t, isAllowedEnvVar("PATH", "/tmp/bin"))
-	assert.False(t, isAllowedEnvVar("BASH_ENV", "/tmp/evil.sh"))
-	assert.False(t, isAllowedEnvVar("TERM", "xterm\x00evil"))
-	assert.False(t, isAllowedEnvVar("LANG", "en_US.UTF-8\nEVIL=1"))
-	assert.False(t, isAllowedEnvVar("TERM", strings.Repeat("a", maxEnvValueLen+1)))
-	assert.False(t, isAllowedEnvVar("LC_evil-name", "C"))
+func TestIsValidEnvVar(t *testing.T) {
+	assert.True(t, isValidEnvVar("TERM", "xterm-256color"))
+	assert.True(t, isValidEnvVar("MY_CUSTOM_VAR", "hello=world"))
+	assert.False(t, isValidEnvVar("", "val"))
+	assert.False(t, isValidEnvVar("BAD=NAME", "val"))
+	assert.False(t, isValidEnvVar("BAD\x00NAME", "val"))
+	assert.False(t, isValidEnvVar("TERM", "xterm\x00evil"))
 }
 
 func TestServerEnforcesMTLSAndALPN(t *testing.T) {

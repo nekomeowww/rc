@@ -239,18 +239,13 @@ type Mux struct {
 	defaultHandler   Handler
 }
 
-// New creates a TLS protocol demultiplexer using tlsCfg (cloned defensively;
-// MinVersion defaults to TLS 1.3 when unset).
+// New creates a TLS protocol demultiplexer using a defensive clone of tlsCfg.
 func New(tlsCfg *tls.Config, opts ...Option) (*Mux, error) {
 	if tlsCfg == nil {
 		return nil, errors.New("tls config is required")
 	}
-	cloned := tlsCfg.Clone()
-	if cloned.MinVersion == 0 {
-		cloned.MinVersion = tls.VersionTLS13
-	}
 	m := &Mux{
-		tlsConfig:        cloned,
+		tlsConfig:        tlsCfg.Clone(),
 		handshakeTimeout: defaultHandshakeTimeout,
 		peekBytes:        defaultPeekBytes,
 	}

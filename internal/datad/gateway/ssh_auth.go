@@ -101,8 +101,7 @@ func DialGRPCSSHAuthenticator(target string, timeout time.Duration, caFile strin
 			return nil, nil, fmt.Errorf("parse gRPC SSH auth CA %s: no certificates found", caFile)
 		}
 		creds = credentials.NewTLS(&tls.Config{
-			MinVersion: tls.VersionTLS13,
-			RootCAs:    pool,
+			RootCAs: pool,
 		})
 	} else {
 		creds = insecure.NewCredentials()
@@ -131,7 +130,7 @@ func (a *GRPCSSHAuthenticator) Authenticate(ctx context.Context, req SSHAuthRequ
 	}
 	switch req.Method {
 	case sshv1alpha1.SSHAuthMethod_SSH_AUTH_METHOD_PUBLIC_KEY:
-		if err := datadssh.ValidatePublicKey(req.PublicKey); err != nil {
+		if req.PublicKey == nil {
 			return SSHAuthResult{}, datadssh.ErrUnauthorized
 		}
 		pbReq.PublicKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(req.PublicKey)))

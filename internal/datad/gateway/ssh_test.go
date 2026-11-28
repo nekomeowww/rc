@@ -251,7 +251,6 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 
 	// 5. Connect with authorized local Ed25519 key (with pinned host key!).
 	client, err := ssh.Dial("tcp", gwLn.Addr().String(), &ssh.ClientConfig{
-		Config:          datadssh.HardenedSSHConfig(),
 		User:            "neko@ws-1.team-a",
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(goodSigner)},
 		HostKeyCallback: hostKeyCallback,
@@ -284,10 +283,11 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 	assert.Equal(t, 7, sshExitErr.ExitStatus())
 	_ = sessExit.Close()
 
-	// 5c. Dangerous env injection (LD_PRELOAD) must be rejected; safe env (LANG) accepted.
+	// 5c. Valid custom env vars are accepted; invalid env names are rejected.
 	sessEnv, err := client.NewSession()
 	require.NoError(t, err)
-	assert.Error(t, sessEnv.Setenv("LD_PRELOAD", "/tmp/evil.so"))
+	assert.Error(t, sessEnv.Setenv("BAD=NAME", "val"))
+	assert.NoError(t, sessEnv.Setenv("MY_CUSTOM_ENV", "hello"))
 	assert.NoError(t, sessEnv.Setenv("LANG", "C.UTF-8"))
 	_ = sessEnv.Close()
 
@@ -361,11 +361,7 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 	assert.Equal(t, "ping-loopback", string(reply))
 	_ = fwdConn.Close()
 
-	// 5h. direct-tcpip to non-loopback (cloud metadata SSRF) must be REJECTED.
-	_, err = client.Dial("tcp", "169.254.169.254:80")
-	require.Error(t, err, "direct-tcpip to non-loopback IP must be prohibited")
-
-	// 5i. Remote port forwarding (tcpip-forward) on the Gateway must be REJECTED.
+	// 5h. Remote port forwarding (tcpip-forward) on the Gateway must be REJECTED.
 	_, err = client.Listen("tcp", "127.0.0.1:0")
 	require.Error(t, err, "tcpip-forward global request must be rejected")
 

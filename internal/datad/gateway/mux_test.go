@@ -193,7 +193,6 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 	})
 	require.NoError(t, err)
 	c, chans, reqs, err := ssh.NewClientConn(tlsConn, subdomainHost, &ssh.ClientConfig{
-		Config:          datadssh.HardenedSSHConfig(),
 		User:            testSSHUserTarget,
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(goodSigner)},
 		HostKeyCallback: ssh.FixedHostKey(gwHostKey.PublicKey()),
@@ -274,7 +273,6 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 	})
 	require.NoError(t, err)
 	wc, wchans, wreqs, err := ssh.NewClientConn(wakeTLS, subdomainHost, &ssh.ClientConfig{
-		Config:          datadssh.HardenedSSHConfig(),
 		User:            testSSHUserTarget,
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(goodSigner)},
 		HostKeyCallback: ssh.FixedHostKey(gwHostKey.PublicKey()),

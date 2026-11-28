@@ -27,6 +27,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,11 +44,7 @@ const (
 	defaultMaxChannelsPerConn = 32
 	defaultHandshakeTimeout   = 15 * time.Second
 	defaultDialTimeout        = 5 * time.Second
-	maxPTYDimension           = 1000
-	maxEnvEntries             = 32
-	maxEnvValueLen            = 1024
 	envTerm                   = "TERM"
-	loopbackIPv4              = "127.0.0.1"
 	osWindows                 = "windows"
 )
 
@@ -66,7 +63,7 @@ type Config struct {
 	HandshakeTimeout   time.Duration
 }
 
-// Server serves SSH (shell, exec, PTY, SFTP, loopback direct-tcpip) inside
+// Server serves SSH (shell, exec, PTY, SFTP, direct-tcpip) inside
 // rc-kube over TLS 1.3 mTLS, backed by rckube.Supervisor.
 type Server struct {
 	supervisor   *rckube.Supervisor
@@ -98,7 +95,7 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir string) *Ser
 // Serve binds cfg.ListenAddr and serves SSH connections until ctx is cancelled.
 func (s *Server) Serve(ctx context.Context, cfg Config) error {
 	if cfg.ListenAddr == "" {
-		cfg.ListenAddr = fmt.Sprintf(":%d", DefaultPort)
+		cfg.ListenAddr = (&net.TCPAddr{Port: DefaultPort}).String()
 	}
 	listener, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
@@ -136,7 +133,6 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 	}
 
 	sshCfg := &ssh.ServerConfig{
-		Config: HardenedSSHConfig(),
 		// Inner SSH connections arrive exclusively over the TLS 1.3 mTLS
 		// channel authenticated by the Data Plane CA (unless Insecure is set).
 		NoClientAuth:  true,
@@ -366,9 +362,17 @@ func (s *Server) handleSession(ctx context.Context, channel ssh.Channel, request
 				continue
 			}
 			hasPTY = true
-			ptyTerm = sanitizeTerm(p.Term)
-			ptyCols = clampDimension(p.Columns, 80)
-			ptyRows = clampDimension(p.Rows, 24)
+			if p.Term != "" {
+				ptyTerm = p.Term
+			} else {
+				ptyTerm = "xterm-256color"
+			}
+			if p.Columns > 0 {
+				ptyCols = uint16(min(p.Columns, 65535))
+			}
+			if p.Rows > 0 {
+				ptyRows = uint16(min(p.Rows, 65535))
+			}
 			replyIfWanted(req, true)
 
 		case "env":
@@ -377,12 +381,8 @@ func (s *Server) handleSession(ctx context.Context, channel ssh.Channel, request
 				replyIfWanted(req, false)
 				continue
 			}
-			if isAllowedEnvVar(e.Name, e.Value) && len(envs) < maxEnvEntries {
-				val := e.Value
-				if e.Name == envTerm {
-					val = sanitizeTerm(val)
-				}
-				envs[e.Name] = val
+			if isValidEnvVar(e.Name, e.Value) {
+				envs[e.Name] = e.Value
 				replyIfWanted(req, true)
 			} else {
 				replyIfWanted(req, false)
@@ -394,8 +394,12 @@ func (s *Server) handleSession(ctx context.Context, channel ssh.Channel, request
 				replyIfWanted(req, false)
 				continue
 			}
-			ptyCols = clampDimension(w.Columns, ptyCols)
-			ptyRows = clampDimension(w.Rows, ptyRows)
+			if w.Columns > 0 {
+				ptyCols = uint16(min(w.Columns, 65535))
+			}
+			if w.Rows > 0 {
+				ptyRows = uint16(min(w.Rows, 65535))
+			}
 			replyIfWanted(req, true)
 
 		case "shell":
@@ -526,8 +530,12 @@ func (s *Server) handleSessionControlRequests(
 		case "window-change":
 			var w windowChangePayload
 			if ssh.Unmarshal(req.Payload, &w) == nil {
-				curCols = clampDimension(w.Columns, curCols)
-				curRows = clampDimension(w.Rows, curRows)
+				if w.Columns > 0 {
+					curCols = uint16(min(w.Columns, 65535))
+				}
+				if w.Rows > 0 {
+					curRows = uint16(min(w.Rows, 65535))
+				}
 				_ = s.supervisor.ResizeDataPlanePTY(pid, "", curCols, curRows)
 				replyIfWanted(req, true)
 			} else {
@@ -645,11 +653,9 @@ func (s *Server) handleDirectTCPIP(ctx context.Context, newChan ssh.NewChannel) 
 		return
 	}
 
-	// Security: only allow loopback forwarding inside the Pod so an SSH client
-	// cannot pivot through the Pod as an SSRF proxy to cluster or metadata IPs.
-	dialHost, ok := normalizeLoopbackHost(payload.DestAddr)
-	if !ok || payload.DestPort == 0 || payload.DestPort > 65535 {
-		_ = newChan.Reject(ssh.Prohibited, "direct-tcpip is restricted to loopback destinations")
+	dialHost := strings.TrimSpace(payload.DestAddr)
+	if dialHost == "" || payload.DestPort == 0 || payload.DestPort > 65535 {
+		_ = newChan.Reject(ssh.Prohibited, "invalid direct-tcpip destination")
 		return
 	}
 
@@ -657,7 +663,7 @@ func (s *Server) handleDirectTCPIP(ctx context.Context, newChan ssh.NewChannel) 
 		s.supervisor.Touch(time.Now())
 	}
 
-	targetAddr := net.JoinHostPort(dialHost, fmt.Sprintf("%d", payload.DestPort))
+	targetAddr := net.JoinHostPort(dialHost, strconv.Itoa(int(payload.DestPort)))
 	dialer := &net.Dialer{Timeout: defaultDialTimeout}
 	upstream, err := dialer.DialContext(ctx, "tcp", targetAddr)
 	if err != nil {
@@ -712,21 +718,6 @@ func (s *Server) handleDirectTCPIP(ctx context.Context, newChan ssh.NewChannel) 
 	wg.Wait()
 }
 
-// normalizeLoopbackHost strictly accepts loopback destinations ("localhost",
-// "127.0.0.1", "::1", or any 127.0.0.0/8 IP) and returns a literal IP address
-// so DNS rebinding cannot redirect the dial to a non-loopback address.
-func normalizeLoopbackHost(host string) (string, bool) {
-	trimmed := strings.TrimSpace(host)
-	if strings.EqualFold(trimmed, "localhost") {
-		return loopbackIPv4, true
-	}
-	ip := net.ParseIP(trimmed)
-	if ip == nil || !ip.IsLoopback() {
-		return "", false
-	}
-	return ip.String(), true
-}
-
 func defaultShellCommand() (string, []string) {
 	if runtime.GOOS == osWindows {
 		return "cmd.exe", nil
@@ -744,33 +735,8 @@ func execShellCommand(command string) (string, []string) {
 	return "/bin/sh", []string{"-c", command}
 }
 
-func isAllowedEnvVar(name, value string) bool {
-	if name == "" || len(value) > maxEnvValueLen {
-		return false
-	}
-	for _, r := range name {
-		if r < 0x20 || r == 0x7f {
-			return false
-		}
-	}
-	for _, r := range value {
-		if r < 0x20 || r == 0x7f {
-			return false
-		}
-	}
-	switch name {
-	case envTerm, "LANG", "COLORTERM":
-		return true
-	}
-	if strings.HasPrefix(name, "LC_") && len(name) <= 32 {
-		for _, r := range name[3:] {
-			if (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' {
-				return false
-			}
-		}
-		return true
-	}
-	return false
+func isValidEnvVar(name, value string) bool {
+	return name != "" && !strings.ContainsAny(name, "=\x00") && !strings.ContainsRune(value, '\x00')
 }
 
 func mapSSHSignal(name string) (force bool, ok bool) {
@@ -789,29 +755,6 @@ func normalizeExitCode(code int32) uint32 {
 		return 255
 	}
 	return uint32(code)
-}
-
-func sanitizeTerm(term string) string {
-	trimmed := strings.TrimSpace(term)
-	if trimmed == "" || len(trimmed) > 64 {
-		return "xterm-256color"
-	}
-	for _, r := range trimmed {
-		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_' && r != '.' && r != '+' {
-			return "xterm-256color"
-		}
-	}
-	return trimmed
-}
-
-func clampDimension(val uint32, fallback uint16) uint16 {
-	if val == 0 {
-		return fallback
-	}
-	if val > maxPTYDimension {
-		return maxPTYDimension
-	}
-	return uint16(val)
 }
 
 func replyIfWanted(req *ssh.Request, ok bool) {

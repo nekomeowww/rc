@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"strings"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -77,9 +76,6 @@ func (u *UnifiedTLSServer) ServeListener(ctx context.Context, ln net.Listener, t
 		return errors.New("tls config is required for UnifiedTLSServer")
 	}
 	cloned := tlsCfg.Clone()
-	if cloned.MinVersion == 0 {
-		cloned.MinVersion = tls.VersionTLS13
-	}
 	if len(cloned.NextProtos) == 0 {
 		cloned.NextProtos = []string{"h2", "http/1.1", sshALPN, pki.SSHProtocolALPN}
 	}
@@ -142,30 +138,6 @@ func (u *UnifiedTLSServer) ServeListener(ctx context.Context, ln net.Listener, t
 // HostResolver maps an incoming HTTP Host header (for example
 // "k7x9m2p4q1ab.example.com") to a local-cluster (namespace, workspace).
 type HostResolver func(ctx context.Context, host string) (namespace, workspace string, err error)
-
-// detectHTTPProtocol classifies a root-level Data Plane HTTP request as either
-// OpenSandbox execd or E2B envd based on protocol-specific headers and paths.
-func detectHTTPProtocol(r *http.Request, path string) string {
-	if r.Header.Get("X-EXECD-ACCESS-TOKEN") != "" {
-		return protocolExecd
-	}
-	if r.Header.Get("X-Access-Token") != "" || r.URL.Query().Get("signature") != "" {
-		return protocolEnvd
-	}
-	switch {
-	case path == "/ping",
-		path == "/pty",
-		path == "/command",
-		strings.HasPrefix(path, "/command/"),
-		path == "/directories",
-		strings.HasPrefix(path, "/directories/"),
-		strings.HasPrefix(path, "/files/"),
-		(path == "/files" && r.Method == http.MethodDelete):
-		return protocolExecd
-	default:
-		return protocolEnvd
-	}
-}
 
 type readyWaiter struct {
 	group singleflight.Group

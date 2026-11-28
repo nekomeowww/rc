@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,12 +177,12 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	unified := gateway.NewUnifiedTLSServer(http.NotFoundHandler(), sshGW)
 	gwLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	gwErrCh := make(chan error, 1)
 	go func() {
-		gwErrCh <- sshGW.ServeTLSListener(ctx, gwLn, &tls.Config{
-			MinVersion:   tls.VersionTLS13,
+		gwErrCh <- unified.ServeListener(ctx, gwLn, &tls.Config{
 			Certificates: []tls.Certificate{edgeTLSKeyPair},
 			NextProtos:   []string{testSSHALPN},
 		})
@@ -197,7 +198,6 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 
 	dialViaSNI := func(sni, user string, signer ssh.Signer) (*ssh.Client, error) {
 		tlsConn, dialErr := tls.Dial("tcp", gwLn.Addr().String(), &tls.Config{
-			MinVersion: tls.VersionTLS13,
 			RootCAs:    caPool,
 			ServerName: sni,
 			NextProtos: []string{testSSHALPN},
@@ -206,7 +206,6 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 			return nil, dialErr
 		}
 		c, chans, reqs, sshErr := ssh.NewClientConn(tlsConn, sni, &ssh.ClientConfig{
-			Config:          datadssh.HardenedSSHConfig(),
 			User:            user,
 			Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
 			HostKeyCallback: ssh.FixedHostKey(gwHostKey.PublicKey()),

@@ -18,7 +18,6 @@ package gateway
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"errors"
@@ -169,34 +168,6 @@ func (s *SSHServer) Serve(ctx context.Context, addr string) error {
 
 // ServeListener serves SSH proxy connections on ln until ctx is cancelled.
 func (s *SSHServer) ServeListener(ctx context.Context, ln net.Listener) error {
-	return s.serveListener(ctx, ln, false)
-}
-
-// ServeTLS binds addr and serves TLS-wrapped SSH connections (extracting the
-// target subdomain from TLS SNI as authority) until ctx is cancelled.
-func (s *SSHServer) ServeTLS(ctx context.Context, addr string, tlsCfg *tls.Config) error {
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("listen on ssh tls gateway %s: %w", addr, err)
-	}
-	return s.ServeTLSListener(ctx, ln, tlsCfg)
-}
-
-// ServeTLSListener serves TLS-wrapped SSH connections on ln until ctx is
-// cancelled, forwarding each connection's TLS SNI ServerName as authority.
-func (s *SSHServer) ServeTLSListener(ctx context.Context, ln net.Listener, tlsCfg *tls.Config) error {
-	if tlsCfg == nil {
-		_ = ln.Close()
-		return errors.New("tls config is required for ServeTLSListener")
-	}
-	cloned := tlsCfg.Clone()
-	if cloned.MinVersion == 0 {
-		cloned.MinVersion = tls.VersionTLS13
-	}
-	return s.serveListener(ctx, tls.NewListener(ln, cloned), true)
-}
-
-func (s *SSHServer) serveListener(ctx context.Context, ln net.Listener, extractSNI bool) error {
 	sem := make(chan struct{}, s.maxConnections)
 
 	serveCtx, serveCancel := context.WithCancel(ctx)
@@ -229,7 +200,7 @@ func (s *SSHServer) serveListener(ctx context.Context, ln net.Listener, extractS
 		go func(c net.Conn) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			s.handleConn(ctx, c, extractSNI)
+			s.HandleAuthenticatedTransportConn(ctx, c, s.defaultAuthority)
 		}(rawConn)
 	}
 }
@@ -267,7 +238,6 @@ func (s *SSHServer) resolveForAuth(ctx context.Context, cache *authResolveCache,
 
 func (s *SSHServer) serverConfig(ctx context.Context, cache *authResolveCache, authority string) *ssh.ServerConfig {
 	cfg := &ssh.ServerConfig{
-		Config:            datadssh.HardenedSSHConfig(),
 		MaxAuthTries:      defaultSSHMaxAuthTries,
 		ServerVersion:     "SSH-2.0-rc-gateway",
 		PublicKeyCallback: s.publicKeyCallback(ctx, cache, authority),
@@ -275,7 +245,6 @@ func (s *SSHServer) serverConfig(ctx context.Context, cache *authResolveCache, a
 	if !s.disablePasswordAuth {
 		cfg.PasswordCallback = s.passwordCallback(ctx, cache, authority)
 	}
-	datadssh.RestrictServerConfigPublicKeyAlgorithms(cfg)
 	cfg.AddHostKey(s.hostKey)
 	return cfg
 }
@@ -311,7 +280,7 @@ func (s *SSHServer) publicKeyCallback(ctx context.Context, cache *authResolveCac
 		if err != nil || !target.SSHEnabled || len(target.SSHAuthorizedKeys) == 0 {
 			return nil, datadssh.ErrUnauthorized
 		}
-		allowed := datadssh.ParseAuthorizedKeysLenient(target.SSHAuthorizedKeys)
+		allowed := datadssh.ParseAuthorizedKeys(target.SSHAuthorizedKeys)
 		if !datadssh.MatchAuthorizedKey(key, allowed) {
 			return nil, datadssh.ErrUnauthorized
 		}
@@ -356,7 +325,7 @@ func (s *SSHServer) passwordCallback(ctx context.Context, cache *authResolveCach
 		if err != nil || !target.SSHEnabled || len(target.AccessToken) < minSSHPasswordTokenLength {
 			return nil, datadssh.ErrUnauthorized
 		}
-		if !constantTimePasswordMatch(password, target.AccessToken) {
+		if subtle.ConstantTimeCompare(password, []byte(target.AccessToken)) != 1 {
 			return nil, datadssh.ErrUnauthorized
 		}
 		return &ssh.Permissions{
@@ -369,14 +338,6 @@ func (s *SSHServer) passwordCallback(ctx context.Context, cache *authResolveCach
 	}
 }
 
-// constantTimePasswordMatch hashes both inputs with SHA-256 before comparing
-// with subtle.ConstantTimeCompare so variable-length tokens do not leak length.
-func constantTimePasswordMatch(provided []byte, expected string) bool {
-	providedHash := sha256.Sum256(provided)
-	expectedHash := sha256.Sum256([]byte(expected))
-	return subtle.ConstantTimeCompare(providedHash[:], expectedHash[:]) == 1
-}
-
 // HandleAuthenticatedTransportConn handles a connection whose outer TLS layer
 // (if any) has already been terminated and whose SNI authority has already been
 // extracted (for example by UnifiedTLSServer).
@@ -385,31 +346,6 @@ func (s *SSHServer) HandleAuthenticatedTransportConn(ctx context.Context, conn n
 		authority = s.defaultAuthority
 	}
 	s.handleConnWithAuthority(ctx, conn, authority)
-}
-
-func (s *SSHServer) handleConn(ctx context.Context, rawConn net.Conn, extractSNI bool) {
-	if err := rawConn.SetDeadline(time.Now().Add(s.handshakeTimeout)); err != nil {
-		_ = rawConn.Close()
-		return
-	}
-
-	authority := s.defaultAuthority
-	if extractSNI {
-		tlsConn, ok := rawConn.(*tls.Conn)
-		if !ok {
-			_ = rawConn.Close()
-			return
-		}
-		if err := tlsConn.HandshakeContext(ctx); err != nil {
-			_ = rawConn.Close()
-			return
-		}
-		if sni := strings.TrimSpace(tlsConn.ConnectionState().ServerName); sni != "" {
-			authority = sni
-		}
-	}
-
-	s.handleConnWithAuthority(ctx, rawConn, authority)
 }
 
 func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Conn, authority string) {
@@ -556,8 +492,7 @@ func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Clien
 	}
 
 	clientCfg := &ssh.ClientConfig{
-		Config: datadssh.HardenedSSHConfig(),
-		User:   target.Name,
+		User: target.Name,
 		// The outer transport is TLS 1.3 mTLS authenticated against the Data Plane
 		// CA and pinned to <name>.<namespace>.workspace.rc.ayaka.io, so the
 		// ephemeral in-Pod SSH host key does not carry the trust root.

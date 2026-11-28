@@ -46,7 +46,6 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	var tlsCertFile string
 	var tlsKeyFile string
 	var sshListenAddr string
-	var sshTLSListenAddr string
 	var unifiedTLSListenAddr string
 	var sshTLSCertFile string
 	var sshTLSKeyFile string
@@ -70,10 +69,9 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	fs.StringVar(&tlsCertFile, "tls-cert-file", "", "Optional TLS certificate file for external callers")
 	fs.StringVar(&tlsKeyFile, "tls-key-file", "", "Optional TLS private key file for external callers")
 	fs.StringVar(&sshListenAddr, "ssh-listen", "", "Optional TCP address for the SSH Data Plane Gateway (for example :2222)")
-	fs.StringVar(&sshTLSListenAddr, "ssh-tls-listen", "", "Optional TLS-wrapped SSH address for SNI subdomain routing (for example :2223)")
 	fs.StringVar(&unifiedTLSListenAddr, "unified-tls-listen", "", "Optional single-port TLS address demuxing SSH (ALPN/4-byte peek) and HTTPS (execd/envd) on one port (for example :443)")
-	fs.StringVar(&sshTLSCertFile, "ssh-tls-cert-file", "", "TLS certificate file for --ssh-tls-listen and --unified-tls-listen")
-	fs.StringVar(&sshTLSKeyFile, "ssh-tls-key-file", "", "TLS private key file for --ssh-tls-listen and --unified-tls-listen")
+	fs.StringVar(&sshTLSCertFile, "ssh-tls-cert-file", "", "TLS certificate file for --unified-tls-listen")
+	fs.StringVar(&sshTLSKeyFile, "ssh-tls-key-file", "", "TLS private key file for --unified-tls-listen")
 	fs.StringVar(&sshHostKeyFile, "ssh-host-key-file", "", "Optional PEM SSH host private key file for the SSH Gateway (generates ephemeral Ed25519 key when unset)")
 	fs.StringVar(&sshDefaultAuthority, "ssh-default-authority", "", "Optional default authority passed to SSH auth plugins when SNI is absent")
 	fs.BoolVar(&sshDisablePasswordAuth, "ssh-disable-password-auth", false, "Disable SSH password authentication, requiring public keys")
@@ -188,7 +186,6 @@ func Run(args []string, scheme *runtime.Scheme) error {
 
 	sshErrChs, sshCleanup, err := startSSHGateways(ctx, cancel, resolver, certProvider, gw.Handler(), sshGatewayOptions{
 		listenAddr:          sshListenAddr,
-		tlsListenAddr:       sshTLSListenAddr,
 		unifiedTLSListen:    unifiedTLSListenAddr,
 		tlsCertFile:         sshTLSCertFile,
 		tlsKeyFile:          sshTLSKeyFile,
@@ -233,7 +230,6 @@ func Run(args []string, scheme *runtime.Scheme) error {
 
 type sshGatewayOptions struct {
 	listenAddr          string
-	tlsListenAddr       string
 	unifiedTLSListen    string
 	tlsCertFile         string
 	tlsKeyFile          string
@@ -256,7 +252,7 @@ func startSSHGateways(
 	opts sshGatewayOptions,
 ) ([]chan error, func(), error) {
 	noop := func() {}
-	if opts.listenAddr == "" && opts.tlsListenAddr == "" && opts.unifiedTLSListen == "" {
+	if opts.listenAddr == "" && opts.unifiedTLSListen == "" {
 		return nil, noop, nil
 	}
 	log := ctrl.Log.WithName("data-plane-gateway")
@@ -307,51 +303,31 @@ func startSSHGateways(
 		}()
 	}
 
-	if opts.tlsListenAddr != "" || opts.unifiedTLSListen != "" {
+	if opts.unifiedTLSListen != "" {
 		if opts.tlsCertFile == "" || opts.tlsKeyFile == "" {
 			cleanup()
-			return nil, noop, fmt.Errorf("--ssh-tls-listen / --unified-tls-listen requires --ssh-tls-cert-file and --ssh-tls-key-file")
+			return nil, noop, fmt.Errorf("--unified-tls-listen requires --ssh-tls-cert-file and --ssh-tls-key-file")
 		}
 		tlsCert, loadErr := tls.LoadX509KeyPair(opts.tlsCertFile, opts.tlsKeyFile)
 		if loadErr != nil {
 			cleanup()
-			return nil, noop, fmt.Errorf("load SSH TLS key pair: %w", loadErr)
+			return nil, noop, fmt.Errorf("load unified TLS key pair: %w", loadErr)
 		}
-		if opts.tlsListenAddr != "" {
-			sshTLSCfg := &tls.Config{
-				MinVersion:   tls.VersionTLS13,
-				Certificates: []tls.Certificate{tlsCert},
-				NextProtos:   []string{sshALPN, pki.SSHProtocolALPN},
+		unifiedCfg := &tls.Config{
+			Certificates: []tls.Certificate{tlsCert},
+			NextProtos:   []string{"h2", "http/1.1", sshALPN, pki.SSHProtocolALPN},
+		}
+		unified := NewUnifiedTLSServer(httpHandler, sshGW)
+		ch := make(chan error, 1)
+		errChs = append(errChs, ch)
+		go func() {
+			log.Info("Starting Unified TLS Data Plane Gateway (SSH + execd + envd)", "listen", opts.unifiedTLSListen)
+			runErr := unified.Serve(ctx, opts.unifiedTLSListen, unifiedCfg)
+			if runErr != nil {
+				cancel()
 			}
-			ch := make(chan error, 1)
-			errChs = append(errChs, ch)
-			go func() {
-				log.Info("Starting TLS SNI SSH Data Plane Gateway", "listen", opts.tlsListenAddr, "upstreamPort", opts.upstreamPort)
-				runErr := sshGW.ServeTLS(ctx, opts.tlsListenAddr, sshTLSCfg)
-				if runErr != nil {
-					cancel()
-				}
-				ch <- runErr
-			}()
-		}
-		if opts.unifiedTLSListen != "" {
-			unifiedCfg := &tls.Config{
-				MinVersion:   tls.VersionTLS13,
-				Certificates: []tls.Certificate{tlsCert},
-				NextProtos:   []string{"h2", "http/1.1", sshALPN, pki.SSHProtocolALPN},
-			}
-			unified := NewUnifiedTLSServer(httpHandler, sshGW)
-			ch := make(chan error, 1)
-			errChs = append(errChs, ch)
-			go func() {
-				log.Info("Starting Unified TLS Data Plane Gateway (SSH + execd + envd)", "listen", opts.unifiedTLSListen)
-				runErr := unified.Serve(ctx, opts.unifiedTLSListen, unifiedCfg)
-				if runErr != nil {
-					cancel()
-				}
-				ch <- runErr
-			}()
-		}
+			ch <- runErr
+		}()
 	}
 
 	return errChs, cleanup, nil

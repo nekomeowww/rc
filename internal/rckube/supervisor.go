@@ -42,6 +42,9 @@ import (
 // ErrProcessConflict reports an attempt to reuse one rc ID for another UID.
 var ErrProcessConflict = errors.New("process ID belongs to another UID")
 
+// ErrSupervisorClosed reports an attempt to start a process after Shutdown began.
+var ErrSupervisorClosed = errors.New("supervisor is shutting down")
+
 // ErrSlowClient reports an attach client that could not keep up with output.
 var ErrSlowClient = errors.New("attach client was disconnected because it could not keep up with process output")
 
@@ -134,6 +137,7 @@ type Supervisor struct {
 	lastActivity atomic.Int64
 
 	mu           sync.RWMutex
+	shuttingDown bool
 	stateDir     string
 	homeDir      string
 	workspaceDir string
@@ -216,13 +220,16 @@ func (supervisor *Supervisor) LastActivity() time.Time {
 
 // Shutdown stops owned processes concurrently so one slow child cannot consume
 // the entire Pod termination grace period before other trees receive a stop.
+// Once Shutdown starts, new Start and StartDataPlaneProcess calls are rejected
+// with ErrSupervisorClosed so no state files can be created after cleanup.
 func (supervisor *Supervisor) Shutdown() {
-	supervisor.mu.RLock()
+	supervisor.mu.Lock()
+	supervisor.shuttingDown = true
 	ids := make([]string, 0, len(supervisor.processes))
 	for id := range supervisor.processes {
 		ids = append(ids, id)
 	}
-	supervisor.mu.RUnlock()
+	supervisor.mu.Unlock()
 	var pending sync.WaitGroup
 	for _, id := range ids {
 		pending.Go(func() { _, _ = supervisor.Stop(id) })
@@ -261,6 +268,9 @@ func (supervisor *Supervisor) start(ctx context.Context, request processruntime.
 
 	supervisor.mu.Lock()
 	defer supervisor.mu.Unlock()
+	if supervisor.shuttingDown {
+		return processruntime.State{}, ErrSupervisorClosed
+	}
 	if err := ctx.Err(); err != nil {
 		return processruntime.State{}, err
 	}
@@ -376,7 +386,7 @@ func (supervisor *Supervisor) Stop(id string) (processruntime.State, error) {
 	exit := process.exit
 	process.mu.Unlock()
 
-	if err := native.Stop(false); err != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
+	if err := native.Stop(false); err != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EPERM) {
 		return processruntime.State{}, fmt.Errorf("request process tree stop: %w", err)
 	}
 	timer := time.NewTimer(supervisor.stopGrace)

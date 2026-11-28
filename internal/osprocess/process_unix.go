@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"sync"
 	"syscall"
 
 	"github.com/creack/pty"
@@ -15,10 +16,29 @@ type processTree struct{ pid int }
 
 func invalidExecutable(err error) bool { return errors.Is(err, syscall.ENOEXEC) }
 
-type unixTerminal struct{ *os.File }
+type unixTerminal struct {
+	*os.File
+	mu     sync.Mutex
+	closed bool
+}
 
-func (terminal unixTerminal) Resize(columns, rows int) error {
+func (terminal *unixTerminal) Resize(columns, rows int) error {
+	terminal.mu.Lock()
+	defer terminal.mu.Unlock()
+	if terminal.closed {
+		return os.ErrClosed
+	}
 	return pty.Setsize(terminal.File, &pty.Winsize{Rows: uint16(rows), Cols: uint16(columns)})
+}
+
+func (terminal *unixTerminal) Close() error {
+	terminal.mu.Lock()
+	defer terminal.mu.Unlock()
+	if terminal.closed {
+		return nil
+	}
+	terminal.closed = true
+	return terminal.File.Close()
 }
 
 func prepareChild(command *exec.Cmd, tty bool) {
@@ -32,7 +52,7 @@ func startTerminal(command *exec.Cmd) (terminal, error) {
 	if err != nil {
 		return nil, err
 	}
-	return unixTerminal{file}, nil
+	return &unixTerminal{File: file}, nil
 }
 
 func claimChild(command *exec.Cmd) (*processTree, error) {

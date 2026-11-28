@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sync"
 	"time"
 
 	charmssh "charm.land/ssh"
@@ -130,13 +131,33 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 		handshakeTimeout = defaultHandshakeTimeout
 	}
 
+	var (
+		sessionMu      sync.Mutex
+		sessionClosing bool
+		sessionWG      sync.WaitGroup
+	)
+	runTrackedSession := func(sess charmssh.Session, fn func(charmssh.Session)) {
+		sessionMu.Lock()
+		if sessionClosing {
+			sessionMu.Unlock()
+			_ = sess.Exit(1)
+			return
+		}
+		sessionWG.Add(1)
+		sessionMu.Unlock()
+		defer sessionWG.Done()
+		fn(sess)
+	}
+
 	// Inner SSH connections arrive exclusively over the mTLS channel verified by
 	// pki.ReloadingServerTLSConfigWithALPN (unless Insecure is set), so client
 	// SSH authentication handlers are intentionally left nil.
 	srv := &charmssh.Server{
 		Version:          "rc-datad",
 		HandshakeTimeout: handshakeTimeout,
-		Handler:          s.handleSession,
+		Handler: func(sess charmssh.Session) {
+			runTrackedSession(sess, s.handleSession)
+		},
 		PtyCallback: func(ctx charmssh.Context, ptyReq charmssh.Pty) bool {
 			ctx.SetValue(ctxKeyPTYReq, ptyReq)
 			return true
@@ -158,19 +179,31 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 			"direct-tcpip": charmssh.DirectTCPIPHandler,
 		},
 		SubsystemHandlers: map[string]charmssh.SubsystemHandler{
-			"sftp": s.handleSFTP,
+			"sftp": func(sess charmssh.Session) {
+				runTrackedSession(sess, s.handleSFTP)
+			},
 		},
 	}
 	srv.AddHostKey(hostSigner)
 
+	shutdownDone := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
+		defer close(shutdownDone)
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
+		if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {
+			_ = srv.Close()
+		}
 	})
-	defer stop()
 
 	err = srv.Serve(listener)
+	if !stop() {
+		<-shutdownDone
+	}
+	sessionMu.Lock()
+	sessionClosing = true
+	sessionMu.Unlock()
+	sessionWG.Wait()
 	if errors.Is(err, charmssh.ErrServerClosed) || errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
 		return nil
 	}

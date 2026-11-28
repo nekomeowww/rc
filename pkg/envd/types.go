@@ -56,8 +56,10 @@ type RESTEntryInfo struct {
 
 // RESTError is the standard JSON error payload for envd REST endpoints.
 type RESTError struct {
-	Message string `json:"message"`
-	Code    int    `json:"code"`
+	Message string      `json:"message"`
+	Code    int         `json:"code"`
+	Headers http.Header `json:"-"`
+	Cause   error       `json:"-"`
 }
 
 // WriteJSONError writes a JSON RESTError with status code.

@@ -137,8 +137,8 @@ func NewServer(resolver Resolver, certProvider ClientCertProvider, opts ...Serve
 }
 
 func (s *Server) hostProxyHandler() echo.HandlerFunc {
-	return func(c echo.Context) error {
-		w, r := c.Response().Writer, c.Request()
+	return func(c *echo.Context) error {
+		w, r := c.Response(), c.Request()
 		ns, name, err := s.hostResolver(r.Context(), r.Host)
 		if err != nil || ns == "" || name == "" {
 			writeError(w, http.StatusNotFound, fmt.Sprintf("workspace for host %q not found", r.Host))

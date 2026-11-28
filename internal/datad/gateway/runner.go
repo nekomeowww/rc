@@ -22,6 +22,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"sync"
@@ -55,6 +56,10 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	var sshDefaultAuthority string
 	var sshAllowPasswordAuth bool
 	var sshWaitReadyTimeout time.Duration
+	var authGRPCTarget string
+	var authGRPCTimeout time.Duration
+	var authGRPCCAFile string
+	var authGRPCCacheTTL time.Duration
 	var sshAuthGRPCTarget string
 	var sshAuthGRPCTimeout time.Duration
 	var sshAuthGRPCCAFile string
@@ -78,9 +83,13 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	fs.StringVar(&sshDefaultAuthority, "ssh-default-authority", "", "Optional default authority passed to SSH auth plugins when SNI is absent")
 	fs.BoolVar(&sshAllowPasswordAuth, "ssh-allow-password-auth", false, "Allow SSH password authentication (pubkey-only by default)")
 	fs.DurationVar(&sshWaitReadyTimeout, "ssh-wait-ready-timeout", 0, "Optional duration to wait for an authenticated waking Workspace Pod to become Ready (for example 30s)")
-	fs.StringVar(&sshAuthGRPCTarget, "ssh-auth-grpc-target", "", "Optional gRPC endpoint implementing rc.datad.ssh.v1alpha1.SSHAuthService for external SSH auth/routing")
-	fs.DurationVar(&sshAuthGRPCTimeout, "ssh-auth-grpc-timeout", defaultGRPCAuthTimeout, "Per-RPC timeout for the external gRPC SSH auth plugin")
-	fs.StringVar(&sshAuthGRPCCAFile, "ssh-auth-grpc-ca-file", "", "Optional CA PEM file for TLS to --ssh-auth-grpc-target (insecure when unset)")
+	fs.StringVar(&authGRPCTarget, "auth-grpc-target", "", "Optional gRPC endpoint implementing datad.auth.v1alpha1.DataPlaneAuthService for external SSH/execd/E2B auth and routing")
+	fs.DurationVar(&authGRPCTimeout, "auth-grpc-timeout", defaultGRPCAuthTimeout, "Per-RPC timeout for the external gRPC data plane auth plugin")
+	fs.StringVar(&authGRPCCAFile, "auth-grpc-ca-file", "", "Optional CA PEM file for TLS to --auth-grpc-target (insecure when unset)")
+	fs.DurationVar(&authGRPCCacheTTL, "auth-grpc-cache-ttl", 5*time.Second, "Positive auth decision cache TTL for HTTP (execd/E2B) gRPC auth (0 disables caching)")
+	fs.StringVar(&sshAuthGRPCTarget, "ssh-auth-grpc-target", "", "Alias for --auth-grpc-target")
+	fs.DurationVar(&sshAuthGRPCTimeout, "ssh-auth-grpc-timeout", 0, "Alias for --auth-grpc-timeout")
+	fs.StringVar(&sshAuthGRPCCAFile, "ssh-auth-grpc-ca-file", "", "Alias for --auth-grpc-ca-file")
 	fs.StringVar(&caFile, "ca-file", "", "PEM CA certificate file for verifying Workspace runtime server certs")
 	fs.StringVar(&clientCertFile, "client-cert-file", "", "PEM client certificate file for mTLS to Workspace runtimes")
 	fs.StringVar(&clientKeyFile, "client-key-file", "", "PEM client private key file for mTLS to Workspace runtimes")
@@ -170,7 +179,38 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		Port:      int32(upstreamPort),
 		SSHPort:   int32(sshUpstreamPort),
 	}
-	gw := NewServer(resolver, certProvider, WithWaitReadyTimeout(sshWaitReadyTimeout))
+
+	if authGRPCTarget == "" {
+		authGRPCTarget = sshAuthGRPCTarget
+	}
+	if sshAuthGRPCTimeout > 0 {
+		authGRPCTimeout = sshAuthGRPCTimeout
+	}
+	if authGRPCCAFile == "" {
+		authGRPCCAFile = sshAuthGRPCCAFile
+	}
+
+	var grpcAuth *GRPCDataPlaneAuthenticator
+	if authGRPCTarget != "" {
+		var grpcConn io.Closer
+		grpcAuth, grpcConn, err = DialGRPCDataPlaneAuthenticator(
+			authGRPCTarget,
+			authGRPCTimeout,
+			authGRPCCAFile,
+			WithAuthCacheTTL(authGRPCCacheTTL),
+		)
+		if err != nil {
+			return fmt.Errorf("configure gRPC data plane auth plugin: %w", err)
+		}
+		defer func() { _ = grpcConn.Close() }()
+		log.Info("Enabled external gRPC data plane auth plugin", "target", authGRPCTarget, "timeout", authGRPCTimeout, "cacheTTL", authGRPCCacheTTL)
+	}
+
+	gwOpts := []ServerOption{WithWaitReadyTimeout(sshWaitReadyTimeout)}
+	if grpcAuth != nil {
+		gwOpts = append(gwOpts, WithHTTPAuthenticator(grpcAuth))
+	}
+	gw := NewServer(resolver, certProvider, gwOpts...)
 
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
@@ -242,7 +282,7 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		return runErr
 	})
 
-	sshCleanup, err := registerSSHGateways(addServer, resolver, certProvider, gw.Handler(), sshGatewayOptions{
+	if err := registerSSHGateways(addServer, resolver, certProvider, gw.Handler(), sshGatewayOptions{
 		listenAddr:        sshListenAddr,
 		unifiedTLSListen:  unifiedTLSListenAddr,
 		tlsCertFile:       sshTLSCertFile,
@@ -251,15 +291,11 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		defaultAuthority:  sshDefaultAuthority,
 		allowPasswordAuth: sshAllowPasswordAuth,
 		waitReadyTimeout:  sshWaitReadyTimeout,
-		authGRPCTarget:    sshAuthGRPCTarget,
-		authGRPCTimeout:   sshAuthGRPCTimeout,
-		authGRPCCAFile:    sshAuthGRPCCAFile,
+		authenticator:     grpcAuth,
 		upstreamPort:      sshUpstreamPort,
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
-	defer sshCleanup()
 
 	app.Start()
 	return serveErr
@@ -274,9 +310,7 @@ type sshGatewayOptions struct {
 	defaultAuthority  string
 	allowPasswordAuth bool
 	waitReadyTimeout  time.Duration
-	authGRPCTarget    string
-	authGRPCTimeout   time.Duration
-	authGRPCCAFile    string
+	authenticator     SSHAuthenticator
 	upstreamPort      int
 }
 
@@ -286,43 +320,29 @@ func registerSSHGateways(
 	certProvider ClientCertProvider,
 	httpHandler http.Handler,
 	opts sshGatewayOptions,
-) (func(), error) {
-	noop := func() {}
+) error {
 	if opts.listenAddr == "" && opts.unifiedTLSListen == "" {
-		return noop, nil
+		return nil
 	}
 	log := ctrl.Log.WithName("data-plane-gateway")
 
 	hostKey, ephemeral, err := datadssh.LoadOrGenerateHostKey(opts.hostKeyFile)
 	if err != nil {
-		return noop, fmt.Errorf("load SSH gateway host key: %w", err)
+		return fmt.Errorf("load SSH gateway host key: %w", err)
 	}
 	if ephemeral {
 		log.Info("Generated ephemeral Ed25519 SSH host key; pass --ssh-host-key-file for a persistent host key")
 	}
 
-	cleanup := noop
-	var sshAuth SSHAuthenticator
-	if opts.authGRPCTarget != "" {
-		grpcAuth, grpcConn, dialErr := DialGRPCSSHAuthenticator(opts.authGRPCTarget, opts.authGRPCTimeout, opts.authGRPCCAFile)
-		if dialErr != nil {
-			return noop, fmt.Errorf("configure gRPC SSH auth plugin: %w", dialErr)
-		}
-		cleanup = func() { _ = grpcConn.Close() }
-		sshAuth = grpcAuth
-		log.Info("Enabled external gRPC SSH auth plugin", "target", opts.authGRPCTarget, "timeout", opts.authGRPCTimeout)
-	}
-
 	sshGW, err := NewSSHServer(resolver, certProvider, SSHConfig{
 		HostKey:           hostKey,
-		Authenticator:     sshAuth,
+		Authenticator:     opts.authenticator,
 		DefaultAuthority:  opts.defaultAuthority,
 		WaitReadyTimeout:  opts.waitReadyTimeout,
 		AllowPasswordAuth: opts.allowPasswordAuth,
 	})
 	if err != nil {
-		cleanup()
-		return noop, fmt.Errorf("create SSH gateway: %w", err)
+		return fmt.Errorf("create SSH gateway: %w", err)
 	}
 
 	if opts.listenAddr != "" {
@@ -334,13 +354,11 @@ func registerSSHGateways(
 
 	if opts.unifiedTLSListen != "" {
 		if opts.tlsCertFile == "" || opts.tlsKeyFile == "" {
-			cleanup()
-			return noop, fmt.Errorf("--unified-tls-listen requires --ssh-tls-cert-file and --ssh-tls-key-file")
+			return fmt.Errorf("--unified-tls-listen requires --ssh-tls-cert-file and --ssh-tls-key-file")
 		}
 		tlsCert, loadErr := tls.LoadX509KeyPair(opts.tlsCertFile, opts.tlsKeyFile)
 		if loadErr != nil {
-			cleanup()
-			return noop, fmt.Errorf("load unified TLS key pair: %w", loadErr)
+			return fmt.Errorf("load unified TLS key pair: %w", loadErr)
 		}
 		unifiedCfg := &tls.Config{
 			Certificates: []tls.Certificate{tlsCert},
@@ -353,5 +371,5 @@ func registerSSHGateways(
 		})
 	}
 
-	return cleanup, nil
+	return nil
 }

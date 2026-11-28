@@ -367,21 +367,14 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 	_, err = client.Listen("tcp", "127.0.0.1:0")
 	require.Error(t, err, "tcpip-forward global request must be rejected")
 
-	// 6. AccessToken password auth also works.
-	pwClient, err := ssh.Dial("tcp", gwLn.Addr().String(), &ssh.ClientConfig{
+	// 6. Password auth is disabled by default (pubkey-only).
+	_, err = ssh.Dial("tcp", gwLn.Addr().String(), &ssh.ClientConfig{
 		User:            testSSHUserTarget,
 		Auth:            []ssh.AuthMethod{ssh.Password(accessToken)},
 		HostKeyCallback: hostKeyCallback,
-		Timeout:         5 * time.Second,
+		Timeout:         3 * time.Second,
 	})
-	require.NoError(t, err)
-	pwSess, err := pwClient.NewSession()
-	require.NoError(t, err)
-	pwOut, err := pwSess.Output("echo password-auth-ok")
-	require.NoError(t, err)
-	assert.Contains(t, string(pwOut), "password-auth-ok")
-	_ = pwSess.Close()
-	_ = pwClient.Close()
+	require.Error(t, err, "password auth must be rejected by default (pubkey-only)")
 
 	// 7. Real OpenSSH CLI (`ssh -i <ed25519-key>`) smoke test when `ssh` is installed.
 	if sshBin, lookErr := exec.LookPath("ssh"); lookErr == nil && runtime.GOOS != testOSWindows {

@@ -61,9 +61,10 @@ type SSHConfig struct {
 	// WaitReadyTimeout, when positive, waits (with singleflight coalescing) for
 	// an authenticated waking Workspace Pod to become Ready before rejecting.
 	WaitReadyTimeout time.Duration
-	// DisablePasswordAuth disables SSH password authentication, requiring SSH
-	// public keys.
-	DisablePasswordAuth bool
+	// AllowPasswordAuth opts into SSH password authentication (using the
+	// Workspace access token or external gRPC plugin). By default, SSH is
+	// public-key only.
+	AllowPasswordAuth bool
 }
 
 // SSHServer terminates external SSH connections, authenticates callers against
@@ -82,7 +83,7 @@ type SSHServer struct {
 	upstreamDialTimeout time.Duration
 	waitReadyTimeout    time.Duration
 	waiter              readyWaiter
-	disablePasswordAuth bool
+	allowPasswordAuth   bool
 }
 
 // NewSSHServer constructs an SSH Data Plane Gateway proxy.
@@ -125,7 +126,7 @@ func NewSSHServer(resolver Resolver, certProvider ClientCertProvider, cfg SSHCon
 		handshakeTimeout:    handshakeTimeout,
 		upstreamDialTimeout: upstreamDialTimeout,
 		waitReadyTimeout:    cfg.WaitReadyTimeout,
-		disablePasswordAuth: cfg.DisablePasswordAuth,
+		allowPasswordAuth:   cfg.AllowPasswordAuth,
 	}, nil
 }
 
@@ -239,7 +240,7 @@ func (s *SSHServer) serverConfig(ctx context.Context, cache *authResolveCache, a
 		ServerVersion:     "SSH-2.0-rc-gateway",
 		PublicKeyCallback: s.publicKeyCallback(ctx, cache, authority),
 	}
-	if !s.disablePasswordAuth {
+	if s.allowPasswordAuth {
 		cfg.PasswordCallback = s.passwordCallback(ctx, cache, authority)
 	}
 	cfg.AddHostKey(s.hostKey)

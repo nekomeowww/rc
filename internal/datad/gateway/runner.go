@@ -51,7 +51,7 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	var sshTLSKeyFile string
 	var sshHostKeyFile string
 	var sshDefaultAuthority string
-	var sshDisablePasswordAuth bool
+	var sshAllowPasswordAuth bool
 	var sshWaitReadyTimeout time.Duration
 	var sshAuthGRPCTarget string
 	var sshAuthGRPCTimeout time.Duration
@@ -74,7 +74,7 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	fs.StringVar(&sshTLSKeyFile, "ssh-tls-key-file", "", "TLS private key file for --unified-tls-listen")
 	fs.StringVar(&sshHostKeyFile, "ssh-host-key-file", "", "Optional PEM SSH host private key file for the SSH Gateway (generates ephemeral Ed25519 key when unset)")
 	fs.StringVar(&sshDefaultAuthority, "ssh-default-authority", "", "Optional default authority passed to SSH auth plugins when SNI is absent")
-	fs.BoolVar(&sshDisablePasswordAuth, "ssh-disable-password-auth", false, "Disable SSH password authentication, requiring public keys")
+	fs.BoolVar(&sshAllowPasswordAuth, "ssh-allow-password-auth", false, "Allow SSH password authentication (pubkey-only by default)")
 	fs.DurationVar(&sshWaitReadyTimeout, "ssh-wait-ready-timeout", 0, "Optional duration to wait for an authenticated waking Workspace Pod to become Ready (for example 30s)")
 	fs.StringVar(&sshAuthGRPCTarget, "ssh-auth-grpc-target", "", "Optional gRPC endpoint implementing rc.datad.ssh.v1alpha1.SSHAuthService for external SSH auth/routing")
 	fs.DurationVar(&sshAuthGRPCTimeout, "ssh-auth-grpc-timeout", defaultGRPCAuthTimeout, "Per-RPC timeout for the external gRPC SSH auth plugin")
@@ -185,18 +185,18 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	defer cancel()
 
 	sshErrChs, sshCleanup, err := startSSHGateways(ctx, cancel, resolver, certProvider, gw.Handler(), sshGatewayOptions{
-		listenAddr:          sshListenAddr,
-		unifiedTLSListen:    unifiedTLSListenAddr,
-		tlsCertFile:         sshTLSCertFile,
-		tlsKeyFile:          sshTLSKeyFile,
-		hostKeyFile:         sshHostKeyFile,
-		defaultAuthority:    sshDefaultAuthority,
-		disablePasswordAuth: sshDisablePasswordAuth,
-		waitReadyTimeout:    sshWaitReadyTimeout,
-		authGRPCTarget:      sshAuthGRPCTarget,
-		authGRPCTimeout:     sshAuthGRPCTimeout,
-		authGRPCCAFile:      sshAuthGRPCCAFile,
-		upstreamPort:        sshUpstreamPort,
+		listenAddr:        sshListenAddr,
+		unifiedTLSListen:  unifiedTLSListenAddr,
+		tlsCertFile:       sshTLSCertFile,
+		tlsKeyFile:        sshTLSKeyFile,
+		hostKeyFile:       sshHostKeyFile,
+		defaultAuthority:  sshDefaultAuthority,
+		allowPasswordAuth: sshAllowPasswordAuth,
+		waitReadyTimeout:  sshWaitReadyTimeout,
+		authGRPCTarget:    sshAuthGRPCTarget,
+		authGRPCTimeout:   sshAuthGRPCTimeout,
+		authGRPCCAFile:    sshAuthGRPCCAFile,
+		upstreamPort:      sshUpstreamPort,
 	})
 	if err != nil {
 		return err
@@ -229,18 +229,18 @@ func Run(args []string, scheme *runtime.Scheme) error {
 }
 
 type sshGatewayOptions struct {
-	listenAddr          string
-	unifiedTLSListen    string
-	tlsCertFile         string
-	tlsKeyFile          string
-	hostKeyFile         string
-	defaultAuthority    string
-	disablePasswordAuth bool
-	waitReadyTimeout    time.Duration
-	authGRPCTarget      string
-	authGRPCTimeout     time.Duration
-	authGRPCCAFile      string
-	upstreamPort        int
+	listenAddr        string
+	unifiedTLSListen  string
+	tlsCertFile       string
+	tlsKeyFile        string
+	hostKeyFile       string
+	defaultAuthority  string
+	allowPasswordAuth bool
+	waitReadyTimeout  time.Duration
+	authGRPCTarget    string
+	authGRPCTimeout   time.Duration
+	authGRPCCAFile    string
+	upstreamPort      int
 }
 
 func startSSHGateways(
@@ -278,11 +278,11 @@ func startSSHGateways(
 	}
 
 	sshGW, err := NewSSHServer(resolver, certProvider, SSHConfig{
-		HostKey:             hostKey,
-		Authenticator:       sshAuth,
-		DefaultAuthority:    opts.defaultAuthority,
-		WaitReadyTimeout:    opts.waitReadyTimeout,
-		DisablePasswordAuth: opts.disablePasswordAuth,
+		HostKey:           hostKey,
+		Authenticator:     sshAuth,
+		DefaultAuthority:  opts.defaultAuthority,
+		WaitReadyTimeout:  opts.waitReadyTimeout,
+		AllowPasswordAuth: opts.allowPasswordAuth,
 	})
 	if err != nil {
 		cleanup()

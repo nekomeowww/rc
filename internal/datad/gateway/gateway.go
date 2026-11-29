@@ -33,8 +33,8 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v5"
-	"github.com/labstack/echo/v5/middleware"
 
+	"github.com/nekomeowww/rc/internal/datad/gateway/echo/middlewares"
 	"github.com/nekomeowww/rc/internal/datad/pki"
 	"github.com/nekomeowww/rc/pkg/apierrors"
 	"github.com/nekomeowww/rc/pkg/echox"
@@ -83,7 +83,8 @@ type Server struct {
 	hostResolver       HostResolver
 	httpAuth           HTTPAuthenticator
 	corsAllowedOrigins []string
-	ipLimiter          *ipRateLimiter
+	ipRateLimitRPS     float64
+	ipRateLimitBurst   int
 	bandwidthLimitBPS  int64
 	waitReadyTimeout   time.Duration
 	waiter             syncx.Poller[Target]
@@ -139,7 +140,8 @@ func WithWaitReadyTimeout(timeout time.Duration) ServerOption {
 // exceeded. Health probes (/healthz, /readyz) are exempt.
 func WithIPRateLimit(rps float64, burst int) ServerOption {
 	return func(s *Server) {
-		s.ipLimiter = newIPRateLimiter(rps, burst)
+		s.ipRateLimitRPS = rps
+		s.ipRateLimitBurst = burst
 	}
 }
 
@@ -167,58 +169,24 @@ func NewServer(resolver Resolver, certProvider ClientCertProvider, opts ...Serve
 	e := echo.New()
 
 	if len(s.corsAllowedOrigins) > 0 {
-		e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
-			AllowOrigins: s.corsAllowedOrigins,
-			AllowMethods: []string{
-				http.MethodGet,
-				http.MethodHead,
-				http.MethodPost,
-				http.MethodPut,
-				http.MethodPatch,
-				http.MethodDelete,
-				http.MethodOptions,
-			},
-			AllowHeaders: []string{
-				"Accept",
-				"Authorization",
-				"Content-Type",
-				"Origin",
-				"X-Requested-With",
-				envd.AccessTokenHeader,
-				execd.AccessTokenHeader,
-				"Connect-Protocol-Version",
-				"Connect-Timeout-Ms",
-				"Connect-Content-Encoding",
-				"Connect-Accept-Encoding",
-				"X-Grpc-Web",
-				"X-User-Agent",
-			},
-			ExposeHeaders: []string{
-				"Content-Length",
-				"Content-Type",
-				"Grpc-Status",
-				"Grpc-Message",
-				"Connect-Error-Code",
-				"Retry-After",
-			},
-			MaxAge: 600,
-		}))
+		e.Use(middlewares.NewCORS(s.corsAllowedOrigins))
 	}
 
-	if s.ipLimiter != nil {
-		e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-			return func(c *echo.Context) error {
-				path := c.Request().URL.Path
-				if path == "/healthz" || path == "/readyz" {
-					return next(c)
-				}
-				if !s.ipLimiter.Allow(c.Request().RemoteAddr) {
-					c.Response().Header().Set("Retry-After", "1")
-					return c.JSON(http.StatusTooManyRequests, apierrors.TooManyRequests("rate limit exceeded"))
-				}
-				return next(c)
-			}
-		})
+	if s.ipRateLimitRPS > 0 {
+		e.Use(middlewares.NewRateLimit(
+			s.ipRateLimitRPS,
+			middlewares.NewRateLimitOptions().
+				WithBurst(s.ipRateLimitBurst).
+				WithSkipPaths("/healthz", "/readyz"),
+		))
+	}
+
+	if s.bandwidthLimitBPS > 0 {
+		e.Use(middlewares.NewBandwidthLimit(
+			s.bandwidthLimitBPS,
+			middlewares.NewBandwidthLimitOptions().
+				WithSkipPaths("/healthz", "/readyz"),
+		))
 	}
 
 	e.GET("/healthz", echox.Wrap(func(_ *echo.Context) (echox.Response, error) {
@@ -444,12 +412,6 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 			if strings.HasPrefix(pr.Out.Header.Get("Authorization"), "Bearer ") {
 				pr.Out.Header.Del("Authorization")
 			}
-		},
-		ModifyResponse: func(resp *http.Response) error {
-			if s.bandwidthLimitBPS > 0 && resp != nil && resp.Body != nil {
-				resp.Body = newThrottledReadCloser(r.Context(), resp.Body, s.bandwidthLimitBPS)
-			}
-			return nil
 		},
 		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
 			rw.Header().Set("Content-Type", "application/json")

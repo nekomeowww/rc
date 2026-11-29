@@ -119,42 +119,6 @@ func newBandwidthLimiter(bytesPerSec int64) *rate.Limiter {
 	return rate.NewLimiter(rate.Limit(bytesPerSec), burst)
 }
 
-type throttledReadCloser struct {
-	ctx     context.Context
-	rc      io.ReadCloser
-	limiter *rate.Limiter
-}
-
-func newThrottledReadCloser(ctx context.Context, rc io.ReadCloser, bytesPerSec int64) io.ReadCloser {
-	lim := newBandwidthLimiter(bytesPerSec)
-	if lim == nil || rc == nil {
-		return rc
-	}
-	return &throttledReadCloser{
-		ctx:     ctx,
-		rc:      rc,
-		limiter: lim,
-	}
-}
-
-func (t *throttledReadCloser) Read(p []byte) (int, error) {
-	maxChunk := t.limiter.Burst()
-	if len(p) > maxChunk {
-		p = p[:maxChunk]
-	}
-	n, err := t.rc.Read(p)
-	if n > 0 {
-		if waitErr := t.limiter.WaitN(t.ctx, n); waitErr != nil {
-			return n, waitErr
-		}
-	}
-	return n, err
-}
-
-func (t *throttledReadCloser) Close() error {
-	return t.rc.Close()
-}
-
 type throttledWriter struct {
 	ctx     context.Context
 	w       io.Writer

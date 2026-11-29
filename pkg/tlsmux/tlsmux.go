@@ -239,12 +239,14 @@ func WithHTTPFallback(handler http.Handler) Option {
 	}
 }
 
-// Mux terminates TLS on a single listener and dispatches connections by ALPN
-// and/or peeked plaintext prefix.
+// Mux terminates TLS on a single listener and dispatches connections by
+// optional pre-TLS plaintext prefix, negotiated ALPN, and/or post-TLS peeked
+// plaintext prefix.
 type Mux struct {
 	tlsConfig        *tls.Config
 	handshakeTimeout time.Duration
 	peekBytes        int
+	plaintextRoutes  []route
 	routes           []route
 	defaultHandler   Handler
 	httpFallback     http.Handler
@@ -266,6 +268,20 @@ func New(tlsCfg *tls.Config, opts ...Option) (*Mux, error) {
 		}
 	}
 	return m, nil
+}
+
+// HandlePlaintext registers a pre-TLS route evaluated against the initial raw
+// TCP bytes before performing a TLS handshake (for example, routing direct
+// "SSH-" clients on port 443 alongside TLS/HTTPS). Routes are checked in
+// registration order.
+func (m *Mux) HandlePlaintext(match Matcher, handler Handler) {
+	if match == nil || handler == nil {
+		return
+	}
+	m.plaintextRoutes = append(m.plaintextRoutes, route{
+		match:   match,
+		handler: handler,
+	})
 }
 
 // HandleALPN registers a fast-path route matched solely on negotiated TLS ALPN,
@@ -371,8 +387,33 @@ func (m *Mux) ServeListener(ctx context.Context, ln net.Listener) error {
 }
 
 func (m *Mux) dispatch(ctx context.Context, rawConn net.Conn) {
+	deadline := time.Now().Add(m.handshakeTimeout)
+	if len(m.plaintextRoutes) > 0 {
+		if err := rawConn.SetDeadline(deadline); err != nil {
+			_ = rawConn.Close()
+			return
+		}
+		rawPeeked := NewPeekedConn(rawConn, max(m.peekBytes, 4096))
+		prefix, peekErr := rawPeeked.Peek(m.peekBytes)
+		if peekErr != nil && len(prefix) == 0 {
+			_ = rawPeeked.Close()
+			return
+		}
+		meta := ConnMeta{
+			Prefix: bytes.Clone(prefix),
+		}
+		for _, r := range m.plaintextRoutes {
+			if r.match(meta) {
+				_ = rawConn.SetDeadline(time.Time{})
+				r.handler(ctx, rawPeeked, meta)
+				return
+			}
+		}
+		rawConn = rawPeeked
+	}
+
 	tlsConn := tls.Server(rawConn, m.tlsConfig)
-	if err := tlsConn.SetDeadline(time.Now().Add(m.handshakeTimeout)); err != nil {
+	if err := tlsConn.SetDeadline(deadline); err != nil {
 		_ = tlsConn.Close()
 		return
 	}

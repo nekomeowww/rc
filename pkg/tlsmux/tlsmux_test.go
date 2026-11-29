@@ -169,6 +169,7 @@ func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 		}
 	}
 
+	mux.HandlePlaintext(tlsmux.MatchSSHPrefix(), echoWithTag("plain-ssh"))
 	mux.HandleALPN(echoWithTag("alpn-ssh"), sshProto)
 	mux.Handle(tlsmux.MatchSSHPrefix(), echoWithTag("peek-ssh"))
 
@@ -183,6 +184,18 @@ func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 		_ = httpLn.Close()
 		_ = httpSrv.Close()
 		require.NoError(t, <-httpErrCh)
+	})
+
+	t.Run("RoutesPlaintextSSHBeforeTLS", func(t *testing.T) {
+		conn, dialErr := net.Dial("tcp", ln.Addr().String())
+		require.NoError(t, dialErr)
+		defer func() { _ = conn.Close() }()
+
+		_, writeErr := conn.Write([]byte("SSH-2.0-direct-443"))
+		require.NoError(t, writeErr)
+		resp, readErr := io.ReadAll(conn)
+		require.NoError(t, readErr)
+		assert.Equal(t, "plain-ssh::SSH-2.0-direct-443", string(resp))
 	})
 
 	t.Run("RoutesByALPNWithoutPeek", func(t *testing.T) {

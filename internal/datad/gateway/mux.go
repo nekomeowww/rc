@@ -36,11 +36,13 @@ const (
 )
 
 // UnifiedTLSServer multiplexes SSH and HTTPS (OpenSandbox execd + E2B envd) on
-// a single TLS listener (for example :443) via pkg/tlsmux:
-//  1. TLS ALPN ("ssh" or "rc-ssh-v1") routes immediately to SSHServer.
-//  2. Otherwise, a 4-byte Peek checks for the RFC 4253 "SSH-" client banner so
-//     TLS tunnels without ALPN still route to SSH.
-//  3. All remaining connections fall back to the HTTP server, where Host +
+// a single listener (for example :443) via pkg/tlsmux:
+//  1. Pre-TLS 4-byte Peek checks for the RFC 4253 "SSH-" client banner so
+//     direct `ssh -p 443` clients connect without ProxyCommand.
+//  2. TLS ALPN ("ssh" or "rc-ssh-v1") routes immediately to SSHServer.
+//  3. Otherwise, a post-TLS 4-byte Peek checks for "SSH-" so TLS tunnels
+//     without ALPN still route to SSH.
+//  4. All remaining TLS connections fall back to the HTTP server, where Host +
 //     Path/Header heuristics dispatch execd vs envd.
 type UnifiedTLSServer struct {
 	httpHandler      http.Handler
@@ -92,6 +94,7 @@ func (u *UnifiedTLSServer) ServeListener(ctx context.Context, ln net.Listener, t
 		sshHandler := func(connCtx context.Context, conn net.Conn, meta tlsmux.ConnMeta) {
 			u.sshServer.HandleAuthenticatedTransportConn(connCtx, conn, meta.ServerName)
 		}
+		mux.HandlePlaintext(tlsmux.MatchSSHPrefix(), sshHandler)
 		mux.HandleALPN(sshHandler, sshALPN, pki.SSHProtocolALPN)
 		mux.Handle(tlsmux.MatchSSHPrefix(), sshHandler)
 	}

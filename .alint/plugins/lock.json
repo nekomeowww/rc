@@ -1,0 +1,11 @@
+{
+  "plugins": {
+    "style": {
+      "alias": "style",
+      "path": ".alint/rules",
+      "specifier": "./.alint/rules",
+      "type": "directory"
+    }
+  },
+  "version": 2
+}

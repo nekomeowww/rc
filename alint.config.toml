@@ -1,0 +1,15 @@
+[[config.group]]
+files = ["**/*.go"]
+ignores = [
+  "**/*_test.go",
+  "**/zz_generated.*.go",
+  "apis/sdk/**",
+]
+
+[config.group.plugins]
+style = "./.alint/rules"
+
+[config.group.rules]
+"style/extract-inline-middleware" = "warn"
+"style/separate-handler-wire-errors" = "warn"
+"style/extract-concurrency-primitives" = "warn"

@@ -159,6 +159,21 @@ func TestNeedyPlacesTheDaemonOnKVMAndKeepsItsState(t *testing.T) {
 	require.NoError(t, harness.get(needyDaemonName, &deployment))
 	spec := deployment.Spec.Template.Spec
 	assert.Equal(t, needyStateClaimName, spec.Volumes[0].PersistentVolumeClaim.ClaimName)
+	assert.Contains(t, spec.Containers[0].VolumeMounts, corev1.VolumeMount{
+		Name:      needyStateVolume,
+		MountPath: needyDataDirectory + "/files",
+		SubPath:   "data-files",
+	})
+	assert.Contains(t, spec.Containers[0].VolumeMounts, corev1.VolumeMount{
+		Name:      needyStateVolume,
+		MountPath: needyDataDirectory + "/sync",
+		SubPath:   "data-sync",
+	})
+	assert.Contains(t, spec.Containers[0].VolumeMounts, corev1.VolumeMount{
+		Name:      needyStateVolume,
+		MountPath: needyDataDirectory + "/conflicts",
+		SubPath:   "data-conflicts",
+	})
 	assert.Equal(t, map[string]string{testKVMResource: testTrueValue}, spec.NodeSelector)
 	assert.Equal(t, []int64{testKVMGroup}, spec.SecurityContext.SupplementalGroups)
 	assert.Contains(t, spec.Containers[0].Resources.Limits, corev1.ResourceName(testKVMResource))

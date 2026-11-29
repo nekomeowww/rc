@@ -271,3 +271,64 @@ func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 		require.Error(t, readErr)
 	})
 }
+
+func TestMuxWithHTTPFallbackSupportsHTTP2(t *testing.T) {
+	t.Parallel()
+
+	const host = "sandbox-h2.example.com"
+	cert, pool := generateSelfSignedCert(t, host)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	mux, err := tlsmux.New(&tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{"h2", "http/1.1"},
+	},
+		tlsmux.WithHandshakeTimeout(2*time.Second),
+		tlsmux.WithHTTPFallback(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(r.Proto + ":" + r.URL.Path))
+		})),
+	)
+	require.NoError(t, err)
+
+	mux.HandlePlaintext(tlsmux.MatchSSHPrefix(), func(_ context.Context, conn net.Conn, _ tlsmux.ConnMeta) {
+		_ = conn.Close()
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- mux.ServeListener(ctx, ln)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		require.NoError(t, <-errCh)
+	})
+
+	client := &http.Client{
+		Transport: &http.Transport{
+			ForceAttemptHTTP2: true,
+			TLSClientConfig: &tls.Config{
+				MinVersion: tls.VersionTLS13,
+				RootCAs:    pool,
+				ServerName: host,
+			},
+			DialContext: func(dialCtx context.Context, network, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(dialCtx, network, ln.Addr().String())
+			},
+		},
+	}
+
+	resp, err := client.Get("https://" + host + "/healthz")
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, 2, resp.ProtoMajor)
+	assert.Equal(t, "HTTP/2.0:/healthz", string(body))
+}

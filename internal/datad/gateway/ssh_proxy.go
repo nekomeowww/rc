@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/time/rate"
 
 	"github.com/nekomeowww/rc/internal/datad/pki"
 )
@@ -133,7 +134,7 @@ func rejectAndClose(rawConn net.Conn, serverConn *ssh.ServerConn, chans <-chan s
 	}
 }
 
-func proxyChannel(newChan ssh.NewChannel, upstream *ssh.Client) {
+func proxyChannel(ctx context.Context, newChan ssh.NewChannel, upstream *ssh.Client, bandwidthLimiter *rate.Limiter) {
 	upChan, upReqs, err := upstream.OpenChannel(newChan.ChannelType(), newChan.ExtraData())
 	if err != nil {
 		if openErr, ok := errors.AsType[*ssh.OpenChannelError](err); ok {
@@ -172,7 +173,7 @@ func proxyChannel(newChan ssh.NewChannel, upstream *ssh.Client) {
 
 	var downInWG sync.WaitGroup
 	downInWG.Go(func() {
-		_, _ = io.Copy(upChan, downChan)
+		_, _ = io.Copy(wrapThrottledWriter(ctx, upChan, bandwidthLimiter), downChan)
 		_ = upChan.CloseWrite()
 	})
 
@@ -183,11 +184,11 @@ func proxyChannel(newChan ssh.NewChannel, upstream *ssh.Client) {
 		outWG.Add(2)
 		go func() {
 			defer outWG.Done()
-			_, _ = io.Copy(downChan, upChan)
+			_, _ = io.Copy(wrapThrottledWriter(ctx, downChan, bandwidthLimiter), upChan)
 		}()
 		go func() {
 			defer outWG.Done()
-			_, _ = io.Copy(downChan.Stderr(), upChan.Stderr())
+			_, _ = io.Copy(wrapThrottledWriter(ctx, downChan.Stderr(), bandwidthLimiter), upChan.Stderr())
 		}()
 		outWG.Wait()
 		_ = downChan.CloseWrite()

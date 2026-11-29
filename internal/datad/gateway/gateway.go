@@ -33,8 +33,8 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v5"
-	"github.com/labstack/echo/v5/middleware"
 
+	"github.com/nekomeowww/rc/internal/datad/gateway/echo/middlewares"
 	"github.com/nekomeowww/rc/internal/datad/pki"
 	"github.com/nekomeowww/rc/pkg/apierrors"
 	"github.com/nekomeowww/rc/pkg/echox"
@@ -83,6 +83,9 @@ type Server struct {
 	hostResolver       HostResolver
 	httpAuth           HTTPAuthenticator
 	corsAllowedOrigins []string
+	ipRateLimitRPS     float64
+	ipRateLimitBurst   int
+	bandwidthLimitBPS  int64
 	waitReadyTimeout   time.Duration
 	waiter             syncx.Poller[Target]
 	now                func() time.Time
@@ -132,6 +135,24 @@ func WithWaitReadyTimeout(timeout time.Duration) ServerOption {
 	}
 }
 
+// WithIPRateLimit enforces a per-client-IP request rate limit (requests/sec
+// and burst) on HTTP Data Plane routes, returning 429 Too Many Requests when
+// exceeded. Health probes (/healthz, /readyz) are exempt.
+func WithIPRateLimit(rps float64, burst int) ServerOption {
+	return func(s *Server) {
+		s.ipRateLimitRPS = rps
+		s.ipRateLimitBurst = burst
+	}
+}
+
+// WithBandwidthLimitBytesPerSec smoothly shapes proxied HTTP response streams
+// to bytesPerSec without dropping connections. Zero or negative disables shaping.
+func WithBandwidthLimitBytesPerSec(bytesPerSec int64) ServerOption {
+	return func(s *Server) {
+		s.bandwidthLimitBPS = bytesPerSec
+	}
+}
+
 // NewServer creates a Data Plane Gateway server using Echo routing.
 func NewServer(resolver Resolver, certProvider ClientCertProvider, opts ...ServerOption) *Server {
 	s := &Server{
@@ -148,42 +169,24 @@ func NewServer(resolver Resolver, certProvider ClientCertProvider, opts ...Serve
 	e := echo.New()
 
 	if len(s.corsAllowedOrigins) > 0 {
-		e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
-			AllowOrigins: s.corsAllowedOrigins,
-			AllowMethods: []string{
-				http.MethodGet,
-				http.MethodHead,
-				http.MethodPost,
-				http.MethodPut,
-				http.MethodPatch,
-				http.MethodDelete,
-				http.MethodOptions,
-			},
-			AllowHeaders: []string{
-				"Accept",
-				"Authorization",
-				"Content-Type",
-				"Origin",
-				"X-Requested-With",
-				envd.AccessTokenHeader,
-				execd.AccessTokenHeader,
-				"Connect-Protocol-Version",
-				"Connect-Timeout-Ms",
-				"Connect-Content-Encoding",
-				"Connect-Accept-Encoding",
-				"X-Grpc-Web",
-				"X-User-Agent",
-			},
-			ExposeHeaders: []string{
-				"Content-Length",
-				"Content-Type",
-				"Grpc-Status",
-				"Grpc-Message",
-				"Connect-Error-Code",
-				"Retry-After",
-			},
-			MaxAge: 600,
-		}))
+		e.Use(middlewares.NewCORS(s.corsAllowedOrigins))
+	}
+
+	if s.ipRateLimitRPS > 0 {
+		e.Use(middlewares.NewRateLimit(
+			s.ipRateLimitRPS,
+			middlewares.NewRateLimitOptions().
+				WithBurst(s.ipRateLimitBurst).
+				WithSkipPaths("/healthz", "/readyz"),
+		))
+	}
+
+	if s.bandwidthLimitBPS > 0 {
+		e.Use(middlewares.NewBandwidthLimit(
+			s.bandwidthLimitBPS,
+			middlewares.NewBandwidthLimitOptions().
+				WithSkipPaths("/healthz", "/readyz"),
+		))
 	}
 
 	e.GET("/healthz", echox.Wrap(func(_ *echo.Context) (echox.Response, error) {
@@ -263,6 +266,12 @@ func isHealthProbe(protocol, method, remainder string) bool {
 
 func (s *Server) authenticateHTTP(r *http.Request, protocol, namespace, workspace, remainder string) (AuthResult, error) {
 	authority := r.Host
+	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" {
+		first, _, _ := strings.Cut(fwd, ",")
+		if trimmed := strings.TrimSpace(first); trimmed != "" {
+			authority = trimmed
+		}
+	}
 	if host, _, err := net.SplitHostPort(authority); err == nil {
 		authority = host
 	}

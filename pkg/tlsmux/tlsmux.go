@@ -337,8 +337,12 @@ func (m *Mux) ServeListener(ctx context.Context, ln net.Listener) error {
 			}
 		}
 		m.defaultHandler = httpDeliver
-		// Deliver negotiated HTTP/2 and HTTP/1.1 connections directly as raw
-		// *tls.Conn so net/http can speak HTTP/2 without PeekedConn wrapping.
+		// NOTICE: net/http.Server only enables HTTP/2 (via TLSNextProto["h2"])
+		// when the accepted net.Conn is a bare *tls.Conn. Wrapping it in
+		// *PeekedConn causes http.Server to silently fall back to HTTP/1.1 even
+		// after TLS ALPN negotiated "h2", breaking HTTP/2 clients and reverse
+		// proxies (for example Cloudflare 520 errors). Fast-pathing "h2" and
+		// "http/1.1" through HandleALPN delivers the raw *tls.Conn directly.
 		m.HandleALPN(httpDeliver, "h2", "http/1.1")
 		protocols := new(http.Protocols)
 		protocols.SetHTTP1(true)

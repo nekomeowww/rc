@@ -331,11 +331,15 @@ func (m *Mux) ServeListener(ctx context.Context, ln net.Listener) error {
 	)
 	if m.httpFallback != nil && m.defaultHandler == nil {
 		httpLn = NewChanListener(ln.Addr(), defaultChanBacklog)
-		m.defaultHandler = func(_ context.Context, conn net.Conn, _ ConnMeta) {
+		httpDeliver := func(_ context.Context, conn net.Conn, _ ConnMeta) {
 			if !httpLn.Enqueue(conn) {
 				_ = conn.Close()
 			}
 		}
+		m.defaultHandler = httpDeliver
+		// Deliver negotiated HTTP/2 and HTTP/1.1 connections directly as raw
+		// *tls.Conn so net/http can speak HTTP/2 without PeekedConn wrapping.
+		m.HandleALPN(httpDeliver, "h2", "http/1.1")
 		protocols := new(http.Protocols)
 		protocols.SetHTTP1(true)
 		protocols.SetHTTP2(true)

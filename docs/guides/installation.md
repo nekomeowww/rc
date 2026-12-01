@@ -36,7 +36,7 @@ Each stable release publishes matching versions of these public images:
 | `ghcr.io/nekomeowww/rc/runner-wayland` | `linux/amd64` | Headless Wayland GUI + Computer Use Linux runner |
 | `ghcr.io/nekomeowww/rc/runner-windows` | `windows/amd64` | Experimental Windows Workspace runner (select via `spec.image` or `--windows-runner-image`) |
 
-Releases also publish derived Codex CLI images under the same namespace (`openai-codex-cli` for Linux `amd64`/`arm64` and `openai-codex-cli-windows` for Windows `amd64`) tagged with `rc-<rc-version>`, `<codex-version>-rc.<rc-version>`, and `latest`.
+Releases also publish derived CLI images under the same namespace (`openai-codex-cli` and `claude-code` for Linux `amd64`/`arm64`, and `openai-codex-cli-windows` for Windows `amd64`) tagged with `rc-<rc-version>`, `<tool-version>-rc.<rc-version>`, and `latest`.
 
 ## Install `rcctl`
 

@@ -343,8 +343,19 @@ jobs:
     with:
       runner_version: ${{ needs.publish.outputs.version }}
 
+  docker-claude-code:
+    needs: [publish, docker]
+    permissions:
+      packages: write
+      contents: read
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/release-claude-code.yaml
+    with:
+      runner_version: ${{ needs.publish.outputs.version }}
+
   finalize:
-    needs: [publish, docker, docker-windows, docker-codex]
+    needs: [publish, docker, docker-windows, docker-codex, docker-claude-code]
     runs-on: ubuntu-latest
     concurrency:
       group: homebrew-rc

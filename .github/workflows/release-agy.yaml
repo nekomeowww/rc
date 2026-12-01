@@ -1,0 +1,124 @@
+name: Release Antigravity CLI image
+
+on:
+  workflow_call:
+    inputs:
+      agy_version:
+        required: false
+        type: string
+      runner_version:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      agy_version:
+        description: Version of Antigravity CLI (agy) to publish
+        required: false
+        type: string
+      runner_version:
+        description: Released rc runner version to extend
+        required: true
+        type: string
+
+concurrency: ${{ github.workflow }}-${{ inputs.agy_version }}-${{ inputs.runner_version }}
+
+permissions:
+  packages: write
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve Antigravity CLI version
+        id: versions
+        env:
+          REQUESTED_AGY_VERSION: ${{ inputs.agy_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${REQUESTED_AGY_VERSION}" ]]; then
+            version="${REQUESTED_AGY_VERSION}"
+          else
+            version="$(curl -fsSL https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json | jq -r '.version // empty' || true)"
+            if [[ -z "${version}" ]]; then
+              version="$(sed -n 's/^ARG AGY_VERSION=//p' images/agy/Dockerfile | head -1)"
+            fi
+          fi
+          echo "agy_version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Validate Antigravity CLI version
+        env:
+          AGY_VERSION: ${{ steps.versions.outputs.agy_version }}
+        shell: bash
+        run: |
+          if [[ ! "${AGY_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "agy_version must be a semantic version without a leading v." >&2
+            exit 1
+          fi
+
+      - name: Validate runner version
+        env:
+          RUNNER_VERSION: ${{ inputs.runner_version }}
+        shell: bash
+        run: |
+          if [[ ! "${RUNNER_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "runner_version must be a semantic version without a leading v." >&2
+            exit 1
+          fi
+
+      - name: Generate image metadata
+        uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository }}/agy
+          flavor: |
+            latest=true
+          tags: |
+            type=raw,value=rc-${{ inputs.runner_version }}
+            type=raw,value=${{ steps.versions.outputs.agy_version }}-rc.${{ inputs.runner_version }}
+
+      - name: Setup QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish Antigravity CLI
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: images/agy
+          file: images/agy/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          pull: true
+          no-cache: true
+          push: true
+          build-args: |
+            AGY_VERSION=${{ steps.versions.outputs.agy_version }}
+            RUNNER_IMAGE=ghcr.io/${{ github.repository }}/runner:${{ inputs.runner_version }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Attest the Antigravity CLI image
+        uses: actions/attest@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/agy
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

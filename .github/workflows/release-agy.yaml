@@ -20,7 +20,7 @@ on:
         required: true
         type: string
 
-concurrency: ${{ github.workflow }}-${{ inputs.agy_version }}-${{ inputs.runner_version }}
+concurrency: release-agy-${{ inputs.agy_version }}-${{ inputs.runner_version }}
 
 permissions:
   packages: write

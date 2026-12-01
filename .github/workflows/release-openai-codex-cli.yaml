@@ -20,7 +20,7 @@ on:
         required: true
         type: string
 
-concurrency: ${{ github.workflow }}-${{ inputs.codex_version }}-${{ inputs.runner_version }}
+concurrency: release-openai-codex-cli-${{ inputs.codex_version }}-${{ inputs.runner_version }}
 
 permissions:
   packages: write

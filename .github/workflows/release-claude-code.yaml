@@ -20,7 +20,7 @@ on:
         required: true
         type: string
 
-concurrency: ${{ github.workflow }}-${{ inputs.claude_code_version }}-${{ inputs.runner_version }}
+concurrency: release-claude-code-${{ inputs.claude_code_version }}-${{ inputs.runner_version }}
 
 permissions:
   packages: write

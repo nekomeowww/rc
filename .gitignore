@@ -32,3 +32,6 @@ go.work
 
 # Node / pnpm workspace
 node_modules/
+
+# alint result cache
+.alintcache

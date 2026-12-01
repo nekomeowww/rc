@@ -1,0 +1,557 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: workspacesetupjobs.workspaces.rc.ayaka.io
+spec:
+  group: workspaces.rc.ayaka.io
+  names:
+    kind: WorkspaceSetupJob
+    listKind: WorkspaceSetupJobList
+    plural: workspacesetupjobs
+    shortNames:
+    - setupjob
+    singular: workspacesetupjob
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.reason
+      name: Reason
+      type: string
+    - jsonPath: .status.buildKey
+      name: BuildKey
+      priority: 1
+      type: string
+    - jsonPath: .status.resolvedEnv.image
+      name: Image
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: WorkspaceSetupJob is the Schema for the workspacesetupjobs API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec defines the immutable build request for WorkspaceSetupJob.
+            properties:
+              activeDeadlineSeconds:
+                description: |-
+                  activeDeadlineSeconds limits build Job execution time in seconds.
+                  Defaults to 3600 (1 hour).
+                format: int64
+                maximum: 86400
+                minimum: 60
+                type: integer
+              buildSecretRefs:
+                description: |-
+                  buildSecretRefs binds namespace Secrets (each labeled
+                  rc.ayaka.io/build-secret=true) to BuildKit secret IDs mounted in tmpfs.
+                items:
+                  description: |-
+                    WorkspaceSetupJobSecretRef maps a single Secret key to a BuildKit secret ID
+                    mounted exclusively via BuildKit tmpfs (/run/secrets/<id>).
+                  properties:
+                    id:
+                      description: id is the BuildKit secret identifier referenced
+                        by EnvSpec bake env entries.
+                      maxLength: 64
+                      minLength: 1
+                      pattern: ^[a-zA-Z0-9._-]+$
+                      type: string
+                    key:
+                      description: key is the data key inside the referenced Secret.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    secretName:
+                      description: |-
+                        secretName names a Secret in the same namespace carrying the opt-in label
+                        rc.ayaka.io/build-secret=true.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                  required:
+                  - id
+                  - key
+                  - secretName
+                  type: object
+                maxItems: 32
+                type: array
+              cacheScope:
+                description: |-
+                  cacheScope keeps this build's artifact tags, registry cache, and
+                  persistent BuildKit cache mounts apart from builds in other scopes, so
+                  one scope never reuses another's artifact or reads its cached packages.
+                  Builds share them only within one scope. Defaults to the namespace.
+                maxLength: 253
+                type: string
+              envSpecJSON:
+                description: envSpecJSON is the canonical EnvSpec v1 JSON document
+                  to compile.
+                maxLength: 65536
+                minLength: 2
+                type: string
+              noCache:
+                description: noCache bypasses pre-build registry HEAD checks and BuildKit
+                  cache import.
+                type: boolean
+              output:
+                description: output configures target OCI repositories and registry
+                  push credentials.
+                properties:
+                  cacheRepository:
+                    description: |-
+                      cacheRepository is the optional destination OCI repository for BuildKit
+                      registry cache import/export (mode=max).
+                    maxLength: 256
+                    type: string
+                  envRepository:
+                    description: |-
+                      envRepository is the destination OCI repository for the compiled
+                      environment image (for example registry.example.com/envs/my-app).
+                    maxLength: 256
+                    minLength: 1
+                    type: string
+                  insecureRegistry:
+                    description: |-
+                      insecureRegistry permits plain HTTP registry access (for example local
+                      cluster registries during development).
+                    type: boolean
+                  pushSecretRef:
+                    description: |-
+                      pushSecretRef names a kubernetes.io/dockerconfigjson Secret in the same
+                      namespace carrying the opt-in label rc.ayaka.io/build-secret=true.
+                    maxLength: 253
+                    type: string
+                  registryCABundleRef:
+                    description: |-
+                      registryCABundleRef names a ConfigMap in the same namespace holding PEM
+                      CA certificates the builder trusts, in addition to the system pool, for
+                      registry TLS (for example a registry signed by a private CA). buildkitd
+                      pulls and pushes with its own trust configuration, so the daemon needs
+                      the same CA in buildkitd.toml.
+                    properties:
+                      key:
+                        default: ca.crt
+                        description: key is the ConfigMap key holding the PEM bundle.
+                        maxLength: 253
+                        type: string
+                      name:
+                        description: name is the ConfigMap name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  setupRepository:
+                    description: |-
+                      setupRepository is the optional destination OCI repository prefix for
+                      compiled WorkspaceSetup overlays when target.flatten is false.
+                    maxLength: 256
+                    type: string
+                required:
+                - envRepository
+                type: object
+              publishSetups:
+                description: |-
+                  publishSetups automatically creates or updates WorkspaceSetup CR revisions
+                  in this namespace for each resolved overlay when the build succeeds.
+                type: boolean
+              target:
+                description: target configures target OS, architecture, flatten mode,
+                  and lock mode.
+                properties:
+                  arch:
+                    default: amd64
+                    description: arch is the target CPU architecture. Defaults to
+                      amd64.
+                    enum:
+                    - amd64
+                    - arm64
+                    maxLength: 16
+                    type: string
+                  flatten:
+                    description: |-
+                      flatten folds relocatable overlays into the baked Runner Image instead of
+                      publishing separate WorkspaceSetup OCI artifacts.
+                    type: boolean
+                  lockMode:
+                    default: floating
+                    description: |-
+                      lockMode controls whether floating references may resolve to newer digests
+                      ("floating") or must remain pinned ("frozen").
+                    enum:
+                    - floating
+                    - frozen
+                    maxLength: 16
+                    type: string
+                  os:
+                    default: linux
+                    description: os is the target operating system. Defaults to linux.
+                    enum:
+                    - linux
+                    - windows
+                    - darwin
+                    type: string
+                type: object
+              ttlSecondsAfterFinished:
+                description: |-
+                  ttlSecondsAfterFinished retains the completed batch/v1 Job for log
+                  inspection before Kubernetes cleans it up. Defaults to 600 (10 minutes).
+                format: int32
+                maximum: 86400
+                minimum: 0
+                type: integer
+            required:
+            - envSpecJSON
+            - output
+            type: object
+            x-kubernetes-validations:
+            - message: WorkspaceSetupJob spec is immutable
+              rule: self == oldSelf
+          status:
+            description: status defines the observed state of WorkspaceSetupJob.
+            properties:
+              buildKey:
+                description: buildKey is the deterministic build key derived from
+                  the canonical EnvSpec.
+                maxLength: 128
+                type: string
+              buildKitInstance:
+                description: buildKitInstance identifies the Tier-1 buildkitd Pod/endpoint
+                  used for this build.
+                maxLength: 253
+                type: string
+              cacheStats:
+                description: cacheStats summarizes cache hits observed during the
+                  build.
+                properties:
+                  cachedSteps:
+                    description: cachedSteps is the number of build steps satisfied
+                      from cache.
+                    type: integer
+                  registryHeadHit:
+                    description: registryHeadHit reports whether the build short-circuited
+                      via registry HEAD.
+                    type: boolean
+                  totalSteps:
+                    description: totalSteps is the total number of build steps executed
+                      or cached.
+                    type: integer
+                type: object
+              completionTime:
+                description: completionTime records when the build reached a terminal
+                  phase.
+                format: date-time
+                type: string
+              conditions:
+                description: conditions represent the current state of the WorkspaceSetupJob
+                  resource.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              contentHash:
+                description: contentHash is the deterministic content hash derived
+                  from the canonical EnvSpec.
+                maxLength: 128
+                type: string
+              failedStep:
+                description: failedStep records diagnostic context for the failing
+                  step when phase is Failed.
+                properties:
+                  error:
+                    description: error is the bounded error summary for the failing
+                      step.
+                    maxLength: 512
+                    type: string
+                  logTail:
+                    description: logTail is the bounded tail of logs emitted by the
+                      failing step.
+                    maxLength: 2048
+                    type: string
+                  name:
+                    description: name is the failing build step name.
+                    maxLength: 256
+                    type: string
+                required:
+                - name
+                type: object
+              jobName:
+                description: jobName is the deterministic batch/v1 Job name owned
+                  by this build.
+                maxLength: 253
+                type: string
+              message:
+                description: message is a human-readable diagnostic summary for the
+                  current phase.
+                maxLength: 1024
+                type: string
+              observedGeneration:
+                description: observedGeneration is the latest generation reflected
+                  by status.
+                format: int64
+                type: integer
+              omittedSteps:
+                description: |-
+                  omittedSteps counts additional steps truncated to stay within status and
+                  4 KiB termination-log bounds.
+                type: integer
+              phase:
+                description: phase is the current lifecycle phase of the build.
+                enum:
+                - Pending
+                - Building
+                - Succeeded
+                - Failed
+                - Cancelled
+                maxLength: 32
+                type: string
+              phaseDurations:
+                additionalProperties:
+                  format: int64
+                  type: integer
+                description: phaseDurations records phase timings in milliseconds.
+                maxProperties: 32
+                type: object
+              reason:
+                description: reason is a machine-readable reason code for the current
+                  phase.
+                maxLength: 128
+                type: string
+              resolvedEnv:
+                description: resolvedEnv holds the digest-pinned OCI image and overlays
+                  on success.
+                properties:
+                  flattened:
+                    description: flattened reports whether overlays were folded into
+                      image.
+                    type: boolean
+                  image:
+                    description: image is the digest-pinned OCI image reference of
+                      the compiled environment.
+                    maxLength: 512
+                    type: string
+                  overlays:
+                    description: overlays lists compiled read-only overlays when flattened
+                      is false.
+                    items:
+                      description: |-
+                        WorkspaceSetupJobResolvedOverlay records a single compiled read-only overlay
+                        artifact emitted by the build.
+                      properties:
+                        activation:
+                          description: activation carries the resolved runtime activation
+                            metadata for this overlay.
+                          properties:
+                            env:
+                              additionalProperties:
+                                type: string
+                              description: |-
+                                env declares static environment variables exported by this Setup.
+                                Conflicting values across Setups fail closed unless the Workspace
+                                explicitly opts in via allowEnvOverride.
+                              maxProperties: 128
+                              type: object
+                              x-kubernetes-validations:
+                              - message: activation env keys must be 1..128 bytes
+                                  and values at most 4096 bytes
+                                rule: self.all(k, size(k) >= 1 && size(k) <= 128 &&
+                                  size(self[k]) <= 4096)
+                            jupyterPath:
+                              description: |-
+                                jupyterPath is an optional directory (for example
+                                /opt/rc/setups/py/share/jupyter) appended to JUPYTER_PATH so kernels
+                                from multiple Setups coexist without shadowing system kernels.
+                              maxLength: 256
+                              pattern: ^/[a-zA-Z0-9._/-]+$
+                              type: string
+                              x-kubernetes-validations:
+                              - message: jupyterPath must not contain '..'
+                                rule: '!self.contains(''..'')'
+                            pathPrepend:
+                              description: pathPrepend lists directories prepended
+                                to PATH in declaration order.
+                              items:
+                                maxLength: 256
+                                minLength: 1
+                                type: string
+                              maxItems: 32
+                              type: array
+                            shellHookPath:
+                              description: |-
+                                shellHookPath is an optional POSIX shell script sourced by interactive
+                                and login shells via 10-hooks.sh.
+                              maxLength: 256
+                              pattern: ^/[a-zA-Z0-9._/-]+$
+                              type: string
+                              x-kubernetes-validations:
+                              - message: shellHookPath must not contain '..'
+                                rule: '!self.contains(''..'')'
+                          type: object
+                        default:
+                          description: default marks whether the overlay is enabled
+                            by default.
+                          type: boolean
+                        image:
+                          description: image is the digest-pinned OCI image reference
+                            for the overlay.
+                          maxLength: 512
+                          minLength: 1
+                          type: string
+                        mountPath:
+                          description: mountPath is the canonical read-only mount
+                            path of the overlay.
+                          maxLength: 256
+                          type: string
+                        name:
+                          description: name is the overlay name.
+                          maxLength: 63
+                          minLength: 1
+                          type: string
+                        subPath:
+                          description: subPath is the optional relative directory
+                            inside the overlay image.
+                          maxLength: 256
+                          type: string
+                      required:
+                      - image
+                      - name
+                      type: object
+                    maxItems: 32
+                    type: array
+                type: object
+              slotReleasedAt:
+                description: |-
+                  slotReleasedAt records when the concurrency slot was released early
+                  because the underlying build Pod or buildkitd daemon remained Unschedulable.
+                format: date-time
+                type: string
+              startTime:
+                description: startTime records when the build transitioned to Building.
+                format: date-time
+                type: string
+              steps:
+                description: steps holds up to 20 bounded step summaries decoded from
+                  /dev/termination-log.
+                items:
+                  description: WorkspaceSetupJobStep records observable status for
+                    a single build step.
+                  properties:
+                    cached:
+                      description: cached reports whether the step was satisfied from
+                        cache.
+                      type: boolean
+                    durationMs:
+                      description: durationMs is the step execution duration in milliseconds.
+                      format: int64
+                      type: integer
+                    error:
+                      description: error holds a bounded error message when status
+                        is failed.
+                      maxLength: 512
+                      type: string
+                    name:
+                      description: name is the build step name.
+                      maxLength: 256
+                      type: string
+                    status:
+                      description: status is the step outcome (started, cached, completed,
+                        failed).
+                      maxLength: 32
+                      type: string
+                  required:
+                  - name
+                  - status
+                  type: object
+                maxItems: 20
+                type: array
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

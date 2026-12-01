@@ -150,6 +150,14 @@ groupmod --new-name agent ubuntu
 groupadd --gid 65532 rc
 useradd --uid 65532 --gid 65532 --create-home --shell /bin/bash rc
 git config --system --add safe.directory '*'
+install -d -m 0700 -o 1000 -g 1000 /tmp/cache
+install -d -m 0755 /etc/profile.d
+cat <<'PROFILE' > /etc/profile.d/rc-env.sh
+if [ -r /run/rc/env/10-hooks.sh ]; then
+  . /run/rc/env/10-hooks.sh
+fi
+PROFILE
+chmod 0644 /etc/profile.d/rc-env.sh
 EOF
 
 RUN --mount=type=bind,source=images/runner-wayland/scripts/install-wayland-tools.sh,target=/tmp/install-wayland-tools.sh \
@@ -168,13 +176,20 @@ RUN --mount=type=bind,source=images/runner-wayland/scripts/setup-s6.sh,target=/t
 
 ENV DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus" \
     HOME="/home/agent" \
+    LOGNAME="agent" \
     PATH="/opt/auv:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    PIXI_CACHE_DIR="/tmp/cache/pixi" \
+    PYTHONPYCACHEPREFIX="/tmp/cache/pycache" \
     RC_KUBE_INIT="/usr/local/libexec/rc-wayland/init" \
     RC_WAYLAND_DISPLAY="rc-wayland" \
     S6_CMD_WAIT_FOR_SERVICES="1" \
     S6_KEEP_ENV="1" \
     SHELL="/bin/bash" \
+    TORCHINDUCTOR_CACHE_DIR="/tmp/cache/torchinductor" \
+    TRITON_CACHE_DIR="/tmp/cache/triton" \
+    USER="agent" \
     WAYLAND_DISPLAY="rc-wayland" \
+    XDG_CACHE_HOME="/tmp/cache" \
     XDG_CONFIG_HOME="/run/rc-wayland/config" \
     XDG_CURRENT_DESKTOP="sway" \
     XDG_RUNTIME_DIR="/run/user/1000" \

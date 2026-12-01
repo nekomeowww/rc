@@ -1,0 +1,18 @@
+apiVersion: workspaces.rc.ayaka.io/v1alpha1
+kind: WorkspaceSetupJob
+metadata:
+  name: workspacesetupjob-sample
+spec:
+  envSpecJSON: >-
+    {"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},"base":{"image":"registry.example.com/rc/runner:latest"},"bake":{"packageManager":"apt","packages":["jq","ripgrep"]}}
+  target:
+    os: linux
+    arch: amd64
+    flatten: false
+    lockMode: floating
+  output:
+    envRepository: registry.example.com/envs/sample
+    setupRepository: registry.example.com/setups
+    cacheRepository: registry.example.com/cache/sample
+    pushSecretRef: registry-push-secret
+  publishSetups: true

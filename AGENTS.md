@@ -323,6 +323,70 @@ export IMG=<registry>/<project>:<version>
 make docker-build docker-push IMG=$IMG
 ```
 
+## Shared Vocabulary
+
+- Use [`CONTEXT.md`](CONTEXT.md) as the shared domain vocabulary for Repositories, Worktrees, Credentials, Workspaces, Environments, Setups, Actors, and the Data Plane.
+- When a design introduces or changes a core term, update `CONTEXT.md` instead of defining the term only inside a transient spec.
+
+## Scope Discipline
+
+Public capability claims must name an evidence level and link to current evidence. A live probe is not a support claim, and compilation is not behavior.
+
+Before editing, classify the change as one of: bug fix, test-only, docs-only, narrow refactor, or approved feature. If none fits, ask for a smaller slice.
+
+Some missing pieces are intentional deferrals, some are incomplete work, and some are real bugs. Do not guess which one you are looking at. Classify the gap from evidence, failing tests, owner instructions, or existing reference docs before implementing anything.
+
+Scope rules:
+- Do not implement TODOs, roadmap notes, or future-phase designs unless the owner names that slice.
+- Do not run broad repository scans and turn the findings into drive-by changes. Search only to understand the assigned slice.
+- Do not mix unrelated cleanup into behavior changes. Mention cleanup opportunities as follow-up candidates instead.
+- Cross-layer changes are allowed when they are the approved contract slice, with a clear dependency direction (for example: CRD type -> controller -> `rc-kube` -> `rcctl` test).
+- Avoid ad-hoc compatibility shims unless the migration boundary and tests are explicit.
+
+Owner approval means the owner named the function/module/behavior, accepted a concrete proposal, or asked for a specific next slice. A doc mentioning a future feature, a TODO marker, or a change that feels like "the obvious next thing" is not approval.
+
+When a good idea appears mid-task, do not implement it inline. Record it as a candidate next slice with one sentence explaining why it matters, then finish the current slice.
+
+### Deferral Markers (`TODO:` / `REVIEW:` / `NOTICE:`)
+
+When you decide *not* to implement something that a reader could plausibly expect — a field, an enum variant, a branch, an algorithm stage, an API surface, or a fallback path — leave a `TODO:` or `NOTICE:` marker at the type or call site where the deferral lives so a future reader can distinguish *not yet, on purpose* from *forgot to write it*.
+
+A useful deferral marker names three things in one short comment: the gap, the reason it is deferred, and the trigger that unlocks it (or cites the owning reference doc under `docs/ai/references/`).
+
+Use markers consistently:
+- `TODO:` follow-up work intentionally left for later.
+- `REVIEW:` concerns needing another maintainer or design pass.
+- `NOTICE:` magic numbers, workarounds, platform quirks, generated-code constraints, or important external context (for example Go stdlib `net/http.Server` requiring a bare `*tls.Conn` for HTTP/2).
+
+When using a workaround, add a `NOTICE:` comment explaining why it is needed, the root cause, and the removal condition. Include the validating file, command, issue, or URL in code-formatted text when available.
+
+## Naming, Comments & Provenance
+
+- Keep third-party names intact. When renaming first-party terms, migrate producers, consumers, CRD/proto fields, tests, and current documentation together; add a migration notice to older design notes instead of rewriting historical evidence.
+- Prefer names that rely on the package boundary for context instead of repeating product, platform, or transport prefixes inside every symbol.
+- Keep existing comments intact when moving or refactoring code. Do not add comments that merely repeat what the code already says.
+- For hard-coded protocol constants, upstream quirks, or copied fixtures/tables, record provenance directly above the definition:
+  - **Permalink**: pinned to an immutable commit SHA, tagged release, or versioned specification section (never a moving branch like `main`).
+  - **Reference link**: human-readable upstream documentation or spec section.
+  - **For machine-captured data**: exact command, machine described by role and hardware only (never private hostnames), capture date, and what was scrubbed.
+
+## Documentation Workflow
+
+- Write active specs, plans, handoffs, and reproducible evidence under `docs/ai/references/<responsibility>/` (see [`docs/ai/references/INDEX.md`](docs/ai/references/INDEX.md)).
+- Do not create `docs/plans/`, `docs/superpowers/specs/`, or `docs/superpowers/plans/`. If a skill suggests those locations, this guide overrides it.
+- Naming convention for reference notes: `<responsibility>/YYYY-MM-DD-<descriptive-slug>-<doc-type>.md` (`design`, `spec`, `plan`, `handoff`, `evidence`, `review`, `note`).
+- After adding a reference note, add one line to the folder's `INDEX.md` (and for a new folder, one row to `docs/ai/references/INDEX.md`).
+- Keep `docs/ai/explanations/` for committed tutorials, walkthroughs, and diagrams.
+- Keep `docs/notes/<owner>/` for personal or exploratory scratch material; do not commit it unless explicitly requested.
+- When an implementation lands, fold durable contracts into `docs/adr/`, `docs/design/`, or `docs/guides/` and keep `docs/ai/references/` updated with migration notices if superseded.
+
+## Private Data
+
+- Do not put private data in the repository or on GitHub (code, tests, fixtures, docs, comments, commit messages, PR/issue text, or review replies).
+- Private data includes real cluster names, node names, SSH host aliases, private domains/IPs, cloud account IDs, local filesystem paths, usernames/emails, tokens, and internal task IDs.
+- Use reserved placeholders in examples, tests, and evidence notes: `example.com`, `registry.example.com`, `user@example.com`, `192.0.2.0/24`, `198.51.100.0/24`, `/home/user`, `/Users/user`. Describe machines by role and hardware only (for example, "a Linux Kubernetes GPU node with RTX 3090, CUDA UMD 13.3"), never by hostname.
+- Before committing or pushing, scan the diff and commit message for private data.
+
 ## References
 
 ### Essential Reading

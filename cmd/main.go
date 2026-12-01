@@ -98,6 +98,8 @@ func main() {
 	var needyGatewayBlockCIDRs string
 	var needyNetworkPolicies bool
 	var needyControllerNamespace string
+	var buildKitAddress string
+	var buildKitNamespace string
 
 	var secureMetrics bool
 	var enableHTTP2 bool
@@ -145,6 +147,10 @@ func main() {
 	flag.StringVar(&needyControllerNamespace, "needy-controller-namespace", os.Getenv("POD_NAMESPACE"),
 		"The manager's namespace, whose manager Pods each needy daemon's NetworkPolicy admits. "+
 			"Defaults to POD_NAMESPACE.")
+	flag.StringVar(&buildKitAddress, "buildkit-addr", workspacescontroller.DefaultBuildKitAddress,
+		"Address of the Tier-1 rootless buildkitd daemon used by WorkspaceSetupJob builds.")
+	flag.StringVar(&buildKitNamespace, "buildkit-namespace", workspacescontroller.DefaultBuildKitNamespace,
+		"Namespace hosting Tier-1 buildkitd Pods inspected for cross-Pod OOM attribution and scheduling state.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
@@ -386,6 +392,23 @@ func main() {
 		Config: needyConfig,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-needy")
+		os.Exit(1)
+	}
+	if err := (&workspacescontroller.WorkspaceSetupReconciler{
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspacesetup")
+		os.Exit(1)
+	}
+	if err := (&workspacescontroller.WorkspaceSetupJobReconciler{
+		Client:            mgr.GetClient(),
+		Scheme:            mgr.GetScheme(),
+		BuilderImage:      rcKubeImage,
+		BuildKitAddress:   buildKitAddress,
+		BuildKitNamespace: buildKitNamespace,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspacesetupjob")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder

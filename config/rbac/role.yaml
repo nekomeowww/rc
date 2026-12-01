@@ -53,6 +53,7 @@ rules:
   - delete
   - get
   - list
+  - patch
   - update
   - watch
 - apiGroups:
@@ -172,6 +173,8 @@ rules:
   - workspaceexecs
   - workspaceexecs/status
   - workspaces
+  - workspacesetupjobs
+  - workspacesetups
   verbs:
   - create
   - delete
@@ -187,6 +190,8 @@ rules:
   - workspaceenvironments/finalizers
   - workspaceexecs/finalizers
   - workspaces/finalizers
+  - workspacesetupjobs/finalizers
+  - workspacesetups/finalizers
   verbs:
   - update
 - apiGroups:
@@ -195,6 +200,8 @@ rules:
   - actors/status
   - workspaceenvironments/status
   - workspaces/status
+  - workspacesetupjobs/status
+  - workspacesetups/status
   verbs:
   - get
   - patch

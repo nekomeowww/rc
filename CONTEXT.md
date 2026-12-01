@@ -126,6 +126,22 @@ _Avoid_: Toolchain resource, Environment layer, setup script
 An immutable state of a Workspace Setup selected by a Workspace. Existing
 Workspaces retain their resolved Setup Revisions until explicitly upgraded.
 
+**Environment Spec**:
+A declarative, single-container recipe describing a Workspace's base image,
+system-level image mutations, read-only Workspace Setup overlays, writable
+user-space initialization, and runtime process environment.
+_Avoid_: Workspace template, Compose spec
+
+**Resolved Environment**:
+The immutable build output of an Environment Spec, identifying the exact
+content-addressed Runner Image digest, any resolved Workspace Setup references,
+and the runtime environment metadata needed to run a Workspace.
+
+**Workspace Setup Job**:
+An rc-managed build resource that compiles an Environment Spec into a Resolved
+Environment—producing a baked Runner Image and/or versioned Workspace Setup
+artifacts—and exposes build status and logs for inspection.
+
 **Workspace**:
 A named, persistent development machine with independent writable user state.
 It combines one resolved environment foundation, zero or more Workspace Setups,

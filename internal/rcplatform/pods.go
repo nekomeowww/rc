@@ -121,6 +121,19 @@ const needyVolumeName = "needy-bin"
 type Initializer struct {
 	Name, Image string
 	Action      lifecycle.Action
+	Env         []corev1.EnvVar
+	Volumes     []corev1.Volume
+	Mounts      []corev1.VolumeMount
+	Resources   corev1.ResourceRequirements
+}
+
+// WorkspaceSetupMount describes one read-only OCI ImageVolume mounted into the
+// Workspace runtime Pod and its lifecycle initialize containers.
+type WorkspaceSetupMount struct {
+	Name      string
+	Image     string
+	MountPath string
+	SubPath   string
 }
 
 // WorkspacePodIntent describes a complete long-lived Workspace runtime.
@@ -135,8 +148,11 @@ type WorkspacePodIntent struct {
 	Resources         corev1.ResourceRequirements
 	AdditionalVolumes []corev1.Volume
 	AdditionalMounts  []corev1.VolumeMount
-	Initializers      []Initializer
-	BeforeStop        []lifecycle.Action
+	// Setups lists ordered read-only OCI ImageVolume mounts resolved from
+	// Workspace.Spec.Setups.
+	Setups       []WorkspaceSetupMount
+	Initializers []Initializer
+	BeforeStop   []lifecycle.Action
 	// PriorityClassName is set only on the long-lived Workspace runtime Pod.
 	PriorityClassName string
 	// Services reach rc-kube serve as one argument. ServiceEnvironment holds
@@ -144,6 +160,10 @@ type WorkspacePodIntent struct {
 	// from; both are part of the Pod, so a change takes a new runtime.
 	Services           []processruntime.Service
 	ServiceEnvironment []corev1.EnvVar
+	// WorkspaceEnvironment holds the runtime container transport variables
+	// carrying Workspace.Spec.Env (manifest + Secret/ConfigMap key refs) so
+	// rc-kube materializes 00-merged.env and 10-hooks.sh for all entrypoints.
+	WorkspaceEnvironment []corev1.EnvVar
 	// LXCFSDir is the host directory where LXCFS serves its files. When set,
 	// a Linux runtime bind-mounts the LXCFS views over the matching /proc and
 	// /sys files. Empty adds nothing.
@@ -228,6 +248,46 @@ func lxcfsVolumes(dir string) ([]corev1.Volume, []corev1.VolumeMount) {
 	return volumes, mounts
 }
 
+func setupImageVolumes(setups []WorkspaceSetupMount) ([]corev1.Volume, []corev1.VolumeMount) {
+	if len(setups) == 0 {
+		return nil, nil
+	}
+	volumes := make([]corev1.Volume, 0, len(setups))
+	mounts := make([]corev1.VolumeMount, 0, len(setups))
+	for index, setup := range setups {
+		volumeName := fmt.Sprintf("setup-%d", index)
+		volumes = append(volumes, corev1.Volume{
+			Name: volumeName,
+			VolumeSource: corev1.VolumeSource{
+				Image: &corev1.ImageVolumeSource{
+					Reference:  setup.Image,
+					PullPolicy: corev1.PullIfNotPresent,
+				},
+			},
+		})
+		mounts = append(mounts, corev1.VolumeMount{
+			Name:      volumeName,
+			MountPath: setup.MountPath,
+			SubPath:   setup.SubPath,
+			ReadOnly:  true,
+		})
+	}
+
+	return volumes, mounts
+}
+
+// workspaceRuntimeEnv joins the service and Workspace environment transport
+// variables for the runtime container, or returns nil when both are empty.
+func workspaceRuntimeEnv(intent WorkspacePodIntent) []corev1.EnvVar {
+	if len(intent.ServiceEnvironment) == 0 && len(intent.WorkspaceEnvironment) == 0 {
+		return nil
+	}
+	runtimeEnv := make([]corev1.EnvVar, 0, len(intent.ServiceEnvironment)+len(intent.WorkspaceEnvironment))
+	runtimeEnv = append(runtimeEnv, intent.ServiceEnvironment...)
+
+	return append(runtimeEnv, intent.WorkspaceEnvironment...)
+}
+
 // WorkspacePod compiles a final Pod without post-construction platform rewrites.
 func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, error) {
 	if intent.LXCFSDir != "" && runtime.os != corev1.Linux {
@@ -237,9 +297,13 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		if len(intent.Services) > 0 {
 			return nil, fmt.Errorf("darwin Workspace runtimes do not support services")
 		}
+		if len(intent.Setups) > 0 {
+			return nil, fmt.Errorf("darwin Workspace runtimes do not support ImageVolume setups")
+		}
 		return runtime.darwinWorkspacePod(intent)
 	}
-	volumes := make([]corev1.Volume, 0, len(intent.AdditionalVolumes)+4)
+	setupVolumes, setupMounts := setupImageVolumes(intent.Setups)
+	volumes := make([]corev1.Volume, 0, len(intent.AdditionalVolumes)+len(setupVolumes)+4)
 	volumes = append(volumes, corev1.Volume{Name: homeVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim}}})
 	if intent.HotMountRoot != "" {
 		if runtime.os != corev1.Linux {
@@ -253,6 +317,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	}
 	lxcfsVolumeList, lxcfsMounts := lxcfsVolumes(intent.LXCFSDir)
 	volumes = append(volumes, slices.Clone(intent.AdditionalVolumes)...)
+	volumes = append(volumes, setupVolumes...)
 	volumes = append(volumes, lxcfsVolumeList...)
 	volumes = append(volumes, corev1.Volume{Name: runtimeVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	var initContainers []corev1.Container
@@ -272,7 +337,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 			rcKubeMounts = append(rcKubeMounts, mount)
 		}
 	}
-	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+4)
+	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+len(setupMounts)+4)
 	mounts = append(mounts, corev1.VolumeMount{Name: homeVolumeName, MountPath: runtime.layout.home})
 	if intent.HotMountRoot != "" {
 		propagation := corev1.MountPropagationHostToContainer
@@ -282,6 +347,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		)
 	}
 	mounts = append(mounts, slices.Clone(intent.AdditionalMounts)...)
+	mounts = append(mounts, setupMounts...)
 	mounts = append(mounts, lxcfsMounts...)
 	mounts = append(mounts, corev1.VolumeMount{Name: runtimeVolumeName, MountPath: runtime.layout.run})
 	mounts = append(mounts, rcKubeMounts...)
@@ -307,10 +373,21 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		if err != nil {
 			return nil, fmt.Errorf("encode Workspace initializer %s: %w", initializer.Name, err)
 		}
+		if len(initializer.Volumes) > 0 {
+			volumes = append(volumes, slices.Clone(initializer.Volumes)...)
+		}
+		stepMounts := slices.Clone(mounts)
+		if len(initializer.Mounts) > 0 {
+			stepMounts = append(stepMounts, initializer.Mounts...)
+		}
 		initContainers = append(initContainers, corev1.Container{
-			Name: initializer.Name, Image: initializer.Image,
-			Command:      lifecycleCommandLine(encoded),
-			VolumeMounts: slices.Clone(mounts), SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
+			Name:            initializer.Name,
+			Image:           initializer.Image,
+			Command:         lifecycleCommandLine(encoded),
+			Env:             slices.Clone(initializer.Env),
+			Resources:       *initializer.Resources.DeepCopy(),
+			VolumeMounts:    stepMounts,
+			SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
 		})
 	}
 
@@ -341,13 +418,19 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	serveArgs = append(serveArgs, dpArgs...)
 	volumes = append(volumes, dpVolumes...)
 	mounts = append(mounts, dpMounts...)
+	runtimeEnv := workspaceRuntimeEnv(intent)
 	container := corev1.Container{
-		Name: runtimeContainerName, Image: intent.Image,
-		Command: []string{runtime.layout.executable, serveCommand}, Args: serveArgs,
-		Ports:     dpPorts,
-		Env:       slices.Clone(intent.ServiceEnvironment),
-		Resources: intent.Resources, VolumeMounts: mounts, Lifecycle: containerLifecycle,
-		ReadinessProbe: runtime.readinessProbe(), SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
+		Name:            runtimeContainerName,
+		Image:           intent.Image,
+		Command:         []string{runtime.layout.executable, serveCommand},
+		Args:            serveArgs,
+		Ports:           dpPorts,
+		Env:             runtimeEnv,
+		Resources:       intent.Resources,
+		VolumeMounts:    mounts,
+		Lifecycle:       containerLifecycle,
+		ReadinessProbe:  runtime.readinessProbe(),
+		SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
 	}
 	if runtime.os == corev1.Windows {
 		actions := make([]lifecycle.Action, 0, len(intent.Initializers))

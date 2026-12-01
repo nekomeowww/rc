@@ -1,0 +1,11 @@
+# EnvSpec References
+
+Declarative `EnvSpec` manifest schema, front-end compilers (`.devcontainer/devcontainer.json`, repo auto-detection), BuildKit LLB & Nix closure builders, and `WorkspaceSetup` activation.
+
+| Date | Document | Type | Summary |
+| --- | --- | --- | --- |
+| 2026-11-30 | [EnvSpec architecture design](2026-11-30-envspec-architecture-design.md) | `design` | Canonical `EnvSpec v1` IR, Bake vs. `ImageVolume` split, DevContainer/Pixi/Nix builders, and phased rollout |
+| 2026-11-30 | [EnvSpec schema and multi-consumer API spec](2026-11-30-envspec-api-spec.md) | `spec` | Canonical `EnvSpec`/`ResolvedEnv` schema, multi-consumer field matrix, BuildKit/Nix mechanics, and registry GC |
+| 2026-11-30 | [ImageVolume, Nix, and BuildKit DevContainer evidence](2026-11-30-imagevolume-and-buildkit-evidence.md) | `evidence` | Reproducible Kubernetes `ImageVolume` (Pixi/CUDA/Nix) and rootless BuildKit DevContainer Feature experiments |
+| 2026-11-30 | [Spec 1: rc Core — EnvSpec IR, Lifecycle Isolation & Unified Runtime Activation](2026-11-30-rc-envspec-runtime-spec.md) | `spec` | Executable spec for `pkg/envspec`, `WorkspaceLifecycleAction` (`runPolicy` + secret isolation), `rc-kube setup apply`, and unified `00-merged.env`/`10-hooks.sh` activation |
+| 2026-11-30 | [Spec 2: rc Operators — `pkg/envbuilder`, `WorkspaceSetup`, and `WorkspaceSetupJob`](2026-11-30-rc-envbuilder-setup-operators-spec.md) | `spec` | Executable spec for rootless BuildKit LLB compiler, ADR-0004 `WorkspaceSetup` (`ImageVolume`), and ADR-0014 `WorkspaceSetupJob` controller |

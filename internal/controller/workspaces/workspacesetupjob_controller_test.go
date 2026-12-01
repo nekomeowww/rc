@@ -1,0 +1,397 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package workspaces
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/envbuilder"
+	"github.com/nekomeowww/rc/pkg/envspec"
+)
+
+const testValidEnvSpecJSON = `{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},"base":{"image":"registry.example.com/base:latest"}}`
+
+func TestWorkspaceSetupJobReconcilerOptInSecretEnforced(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	scheme := newSetupTestScheme(t)
+
+	unlabeledSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "unlabeled-push",
+			Namespace: testNamespace,
+		},
+		Type: corev1.SecretTypeDockerConfigJson,
+		Data: map[string][]byte{
+			corev1.DockerConfigJsonKey: []byte(`{"auths":{}}`),
+		},
+	}
+	setupJob := &workspacesv1alpha1.WorkspaceSetupJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "build-secret-check",
+			Namespace:  testNamespace,
+			UID:        types.UID("uid-secret-check"),
+			Generation: 1,
+		},
+		Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
+			EnvSpecJSON: testValidEnvSpecJSON,
+			Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
+				EnvRepository: testEnvRepository,
+				PushSecretRef: "unlabeled-push",
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&workspacesv1alpha1.WorkspaceSetupJob{}).
+		WithObjects(unlabeledSecret, setupJob).
+		Build()
+
+	reconciler := &WorkspaceSetupJobReconciler{
+		Client:       c,
+		Scheme:       scheme,
+		BuilderImage: testBuilderImage,
+	}
+
+	_, err := reconciler.Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{
+			Namespace: testNamespace,
+			Name:      setupJob.Name,
+		},
+	})
+	require.NoError(t, err)
+
+	var updated workspacesv1alpha1.WorkspaceSetupJob
+	require.NoError(t, c.Get(ctx, types.NamespacedName{
+		Namespace: testNamespace,
+		Name:      setupJob.Name,
+	}, &updated))
+	assert.Equal(t, workspacesv1alpha1.WorkspaceSetupJobPhaseFailed, updated.Status.Phase)
+	assert.Equal(t, ReasonSetupJobSecretNotOptedIn, updated.Status.Reason)
+
+	// No batch/v1 Job should have been created.
+	var jobs batchv1.JobList
+	require.NoError(t, c.List(ctx, &jobs))
+	assert.Empty(t, jobs.Items)
+}
+
+func TestWorkspaceSetupJobReconcilerLifecycleAndPublishSetups(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	scheme := newSetupTestScheme(t)
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+	pushSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "opted-in-push",
+			Namespace: testNamespace,
+			Labels: map[string]string{
+				workspacesv1alpha1.BuildSecretOptInLabel: workspacesv1alpha1.BuildSecretOptInValue,
+			},
+		},
+		Type: corev1.SecretTypeDockerConfigJson,
+		Data: map[string][]byte{
+			corev1.DockerConfigJsonKey: []byte(`{"auths":{}}`),
+		},
+	}
+	setupJob := &workspacesv1alpha1.WorkspaceSetupJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "build-publish",
+			Namespace:  testNamespace,
+			UID:        types.UID("uid-build-publish"),
+			Generation: 1,
+		},
+		Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
+			EnvSpecJSON: testValidEnvSpecJSON,
+			Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
+				EnvRepository: testEnvRepository,
+				PushSecretRef: "opted-in-push",
+			},
+			PublishSetups: true,
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&workspacesv1alpha1.WorkspaceSetupJob{}, &workspacesv1alpha1.WorkspaceSetup{}, &batchv1.Job{}).
+		WithObjects(pushSecret, setupJob).
+		Build()
+
+	reconciler := &WorkspaceSetupJobReconciler{
+		Client:       c,
+		Scheme:       scheme,
+		BuilderImage: testBuilderImage,
+		Clock: func() time.Time {
+			return now
+		},
+	}
+
+	key := types.NamespacedName{
+		Namespace: testNamespace,
+		Name:      setupJob.Name,
+	}
+
+	// Reconcile 1: creates hardened batch/v1 Job and transitions to Building.
+	_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	var current workspacesv1alpha1.WorkspaceSetupJob
+	require.NoError(t, c.Get(ctx, key, &current))
+	assert.Equal(t, workspacesv1alpha1.WorkspaceSetupJobPhaseBuilding, current.Status.Phase)
+	require.NotEmpty(t, current.Status.JobName)
+
+	var batchJob batchv1.Job
+	require.NoError(t, c.Get(ctx, types.NamespacedName{
+		Namespace: testNamespace,
+		Name:      current.Status.JobName,
+	}, &batchJob))
+
+	// Simulate Job completion + /dev/termination-log BuildResult.
+	resultPayload, err := envbuilder.EncodeTerminationLog(envbuilder.BuildResult{
+		Phase: envbuilder.BuildPhaseSucceeded,
+		ResolvedEnv: &envspec.ResolvedEnv{
+			BuildKey:    "finalbk1234",
+			ContentHash: "finalch5678",
+			Image:       "registry.example.com/envs/demo@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			Overlays: []envspec.ResolvedOverlay{
+				{
+					Name:      testSetupName,
+					Image:     testSetupDigestA,
+					MountPath: testSetupMountPath,
+					Activation: &envspec.ActivationSpec{
+						PathPrepend: []string{testSetupBinPath},
+					},
+				},
+			},
+		},
+		Steps: []envbuilder.BuildStepSummary{
+			{
+				Name:       "bake",
+				Status:     envbuilder.StepStatusCompleted,
+				DurationMs: 420,
+			},
+		},
+		CacheStats: envbuilder.BuildCacheStats{
+			CachedSteps: 1,
+			TotalSteps:  1,
+		},
+	})
+	require.NoError(t, err)
+
+	batchJob.Status.Succeeded = 1
+	batchJob.Status.Conditions = []batchv1.JobCondition{
+		{
+			Type:   batchv1.JobComplete,
+			Status: corev1.ConditionTrue,
+		},
+	}
+	require.NoError(t, c.Status().Update(ctx, &batchJob))
+
+	jobPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      current.Status.JobName + "-pod",
+			Namespace: testNamespace,
+			Labels: map[string]string{
+				"job-name": current.Status.JobName,
+			},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodSucceeded,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name: setupJobContainerName,
+					State: corev1.ContainerState{
+						Terminated: &corev1.ContainerStateTerminated{
+							ExitCode: 0,
+							Message:  string(resultPayload),
+						},
+					},
+				},
+			},
+		},
+	}
+	require.NoError(t, c.Create(ctx, jobPod))
+
+	// Reconcile 2: decodes termination log, marks Succeeded, publishes WorkspaceSetup CR.
+	_, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	require.NoError(t, c.Get(ctx, key, &current))
+	assert.Equal(t, workspacesv1alpha1.WorkspaceSetupJobPhaseSucceeded, current.Status.Phase)
+	assert.Equal(t, ReasonSetupJobSucceeded, current.Status.Reason)
+	require.NotNil(t, current.Status.ResolvedEnv)
+	assert.Equal(t, "finalbk1234", current.Status.BuildKey)
+	assert.Equal(t, "finalch5678", current.Status.ContentHash)
+	assert.Len(t, current.Status.Steps, 1)
+
+	var published workspacesv1alpha1.WorkspaceSetup
+	require.NoError(t, c.Get(ctx, types.NamespacedName{
+		Namespace: testNamespace,
+		Name:      testSetupName,
+	}, &published))
+	assert.Equal(t, testSetupDigestA, published.Spec.Image)
+	assert.Equal(t, int64(1), published.Spec.Revision)
+	assert.Equal(t, testSetupMountPath, published.Spec.MountPath)
+}
+
+func TestWorkspaceSetupJobReconcilerCrossPodOOMAttribution(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	scheme := newSetupTestScheme(t)
+	now := time.Date(2026, 11, 30, 12, 5, 0, 0, time.UTC)
+	startTime := metav1.NewTime(now.Add(-2 * time.Minute))
+
+	setupJob := &workspacesv1alpha1.WorkspaceSetupJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "build-oom",
+			Namespace:  testNamespace,
+			UID:        types.UID("uid-build-oom"),
+			Generation: 1,
+		},
+		Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
+			EnvSpecJSON: testValidEnvSpecJSON,
+			Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
+				EnvRepository: testEnvRepository,
+			},
+		},
+		Status: workspacesv1alpha1.WorkspaceSetupJobStatus{
+			Phase:     workspacesv1alpha1.WorkspaceSetupJobPhaseBuilding,
+			JobName:   testOOMJobName,
+			StartTime: &startTime,
+		},
+	}
+
+	failedBatchJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testOOMJobName,
+			Namespace: testNamespace,
+		},
+		Status: batchv1.JobStatus{
+			Failed: 1,
+			Conditions: []batchv1.JobCondition{
+				{
+					Type:    batchv1.JobFailed,
+					Status:  corev1.ConditionTrue,
+					Reason:  "BackoffLimitExceeded",
+					Message: "Job has reached the specified backoff limit",
+				},
+			},
+		},
+	}
+
+	failRes, err := json.Marshal(envbuilder.BuildResult{
+		Phase: envbuilder.BuildPhaseFailed,
+		Error: "rpc error: code = Unavailable desc = transport is closing",
+	})
+	require.NoError(t, err)
+
+	jobPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "rc-setup-oom-job-pod",
+			Namespace: testNamespace,
+			Labels: map[string]string{
+				"job-name": testOOMJobName,
+			},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodFailed,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name: setupJobContainerName,
+					State: corev1.ContainerState{
+						Terminated: &corev1.ContainerStateTerminated{
+							ExitCode: 1,
+							Message:  string(failRes),
+						},
+					},
+				},
+			},
+		},
+	}
+
+	buildKitPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testBuildKitPodName,
+			Namespace: DefaultBuildKitNamespace,
+			Labels: map[string]string{
+				BuildKitPodAppLabelKey: BuildKitPodAppLabelValue,
+			},
+		},
+		Status: corev1.PodStatus{
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name: "buildkitd",
+					LastTerminationState: corev1.ContainerState{
+						Terminated: &corev1.ContainerStateTerminated{
+							Reason:     testReasonOOMKilled,
+							FinishedAt: metav1.NewTime(now.Add(-30 * time.Second)),
+						},
+					},
+				},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&workspacesv1alpha1.WorkspaceSetupJob{}).
+		WithObjects(setupJob, failedBatchJob, jobPod, buildKitPod).
+		Build()
+
+	reconciler := &WorkspaceSetupJobReconciler{
+		Client:            c,
+		Scheme:            scheme,
+		BuildKitNamespace: DefaultBuildKitNamespace,
+		Clock: func() time.Time {
+			return now
+		},
+	}
+
+	_, err = reconciler.Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{
+			Namespace: testNamespace,
+			Name:      setupJob.Name,
+		},
+	})
+	require.NoError(t, err)
+
+	var updated workspacesv1alpha1.WorkspaceSetupJob
+	require.NoError(t, c.Get(ctx, types.NamespacedName{
+		Namespace: testNamespace,
+		Name:      setupJob.Name,
+	}, &updated))
+	assert.Equal(t, workspacesv1alpha1.WorkspaceSetupJobPhaseFailed, updated.Status.Phase)
+	assert.Equal(t, ReasonSetupJobOutOfMemory, updated.Status.Reason)
+	assert.Contains(t, updated.Status.Message, "buildkitd/buildkitd-0")
+}

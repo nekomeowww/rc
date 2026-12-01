@@ -1,0 +1,276 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: workspacesetups.workspaces.rc.ayaka.io
+spec:
+  group: workspaces.rc.ayaka.io
+  names:
+    kind: WorkspaceSetup
+    listKind: WorkspaceSetupList
+    plural: workspacesetups
+    shortNames:
+    - setup
+    singular: workspacesetup
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .status.resolvedRevision
+      name: Revision
+      type: integer
+    - jsonPath: .status.resolvedMountPath
+      name: MountPath
+      type: string
+    - jsonPath: .status.resolvedImage
+      name: Image
+      priority: 1
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: WorkspaceSetup is the Schema for the workspacesetups API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec defines the desired state of WorkspaceSetup.
+            properties:
+              activation:
+                description: |-
+                  activation declares PATH, environment, Jupyter, and shell-hook metadata
+                  merged into the Workspace runtime activation files.
+                properties:
+                  env:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      env declares static environment variables exported by this Setup.
+                      Conflicting values across Setups fail closed unless the Workspace
+                      explicitly opts in via allowEnvOverride.
+                    maxProperties: 128
+                    type: object
+                    x-kubernetes-validations:
+                    - message: activation env keys must be 1..128 bytes and values
+                        at most 4096 bytes
+                      rule: self.all(k, size(k) >= 1 && size(k) <= 128 && size(self[k])
+                        <= 4096)
+                  jupyterPath:
+                    description: |-
+                      jupyterPath is an optional directory (for example
+                      /opt/rc/setups/py/share/jupyter) appended to JUPYTER_PATH so kernels
+                      from multiple Setups coexist without shadowing system kernels.
+                    maxLength: 256
+                    pattern: ^/[a-zA-Z0-9._/-]+$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: jupyterPath must not contain '..'
+                      rule: '!self.contains(''..'')'
+                  pathPrepend:
+                    description: pathPrepend lists directories prepended to PATH in
+                      declaration order.
+                    items:
+                      maxLength: 256
+                      minLength: 1
+                      type: string
+                    maxItems: 32
+                    type: array
+                  shellHookPath:
+                    description: |-
+                      shellHookPath is an optional POSIX shell script sourced by interactive
+                      and login shells via 10-hooks.sh.
+                    maxLength: 256
+                    pattern: ^/[a-zA-Z0-9._/-]+$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: shellHookPath must not contain '..'
+                      rule: '!self.contains(''..'')'
+                type: object
+              image:
+                description: |-
+                  image is the immutable OCI image digest reference (for example
+                  registry.example.com/setups/python@sha256:...).
+                maxLength: 512
+                minLength: 1
+                pattern: ^.+@sha256:[a-f0-9]{64}$
+                type: string
+              mountPath:
+                description: |-
+                  mountPath is the absolute container path where this Setup is mounted
+                  read-only. Defaults to /opt/rc/setups/<name>.
+                maxLength: 256
+                pattern: ^/[a-zA-Z0-9._/-]+$
+                type: string
+                x-kubernetes-validations:
+                - message: mountPath must not contain '..'
+                  rule: '!self.contains(''..'')'
+              platform:
+                description: |-
+                  platform declares OS, architecture, libc, and optional CUDA driver
+                  compatibility constraints validated when a Workspace resolves this Setup.
+                properties:
+                  arch:
+                    description: arch is the optional target CPU architecture (for
+                      example amd64 or arm64).
+                    enum:
+                    - amd64
+                    - arm64
+                    maxLength: 16
+                    type: string
+                  cudaDriverMin:
+                    description: |-
+                      cudaDriverMin is the optional minimum host CUDA driver version required
+                      by this Setup (for example "550.54").
+                    maxLength: 32
+                    pattern: ^[0-9]+(\.[0-9]+){0,2}$
+                    type: string
+                  libc:
+                    description: libc is the optional C library ABI required by binaries
+                      in this Setup.
+                    enum:
+                    - glibc
+                    - musl
+                    maxLength: 16
+                    type: string
+                  os:
+                    default: linux
+                    description: os is the target operating system for this Setup
+                      image. Defaults to linux.
+                    enum:
+                    - linux
+                    - windows
+                    - darwin
+                    type: string
+                type: object
+              revision:
+                default: 1
+                description: revision is the monotonically increasing revision number
+                  of this Setup.
+                format: int64
+                minimum: 1
+                type: integer
+              subPath:
+                description: |-
+                  subPath selects a real directory inside the Setup OCI image to mount at
+                  mountPath. It must be a clean relative path without leading '/' or '..'.
+                maxLength: 256
+                type: string
+                x-kubernetes-validations:
+                - message: subPath must be a clean relative directory path without
+                    leading '/' or '..'
+                  rule: '!self.startsWith(''/'') && !self.contains(''..'') && !self.contains(''\\'')'
+            required:
+            - image
+            type: object
+          status:
+            description: status defines the observed state of WorkspaceSetup.
+            properties:
+              conditions:
+                description: conditions represent the current state of the WorkspaceSetup
+                  resource.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              observedGeneration:
+                description: observedGeneration is the latest generation reflected
+                  by status.
+                format: int64
+                type: integer
+              resolvedImage:
+                description: resolvedImage is the validated OCI digest reference of
+                  this Setup.
+                maxLength: 512
+                type: string
+              resolvedMountPath:
+                description: resolvedMountPath is the effective read-only mount path
+                  of this Setup.
+                maxLength: 256
+                type: string
+              resolvedRevision:
+                description: resolvedRevision is the validated revision number of
+                  this Setup.
+                format: int64
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

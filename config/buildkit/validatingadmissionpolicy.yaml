@@ -1,0 +1,46 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: rc-workspacesetupjob-hardening
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups:
+          - batch
+        apiVersions:
+          - v1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - jobs
+  matchConditions:
+    - name: is-workspacesetupjob-owned
+      expression: >-
+        has(object.metadata.labels) &&
+        object.metadata.labels['app.kubernetes.io/managed-by'] == 'rc-workspacesetupjob'
+  validations:
+    - expression: "object.spec.backoffLimit == 0"
+      message: "WorkspaceSetupJob batch Jobs must set backoffLimit: 0"
+    - expression: >-
+        has(object.spec.template.spec.automountServiceAccountToken) &&
+        object.spec.template.spec.automountServiceAccountToken == false
+      message: "WorkspaceSetupJob Pods must disable automountServiceAccountToken"
+    - expression: >-
+        object.spec.template.spec.containers.all(c,
+          has(c.securityContext) &&
+          has(c.securityContext.runAsNonRoot) && c.securityContext.runAsNonRoot == true &&
+          has(c.securityContext.readOnlyRootFilesystem) && c.securityContext.readOnlyRootFilesystem == true &&
+          has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation == false
+        )
+      message: "WorkspaceSetupJob containers must enforce runAsNonRoot, readOnlyRootFilesystem, and allowPrivilegeEscalation: false"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: rc-workspacesetupjob-hardening-binding
+spec:
+  policyName: rc-workspacesetupjob-hardening
+  validationActions:
+    - Deny

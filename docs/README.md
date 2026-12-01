@@ -38,6 +38,27 @@ Deploy, secure, upgrade, and operate `rc` across Linux, Windows, and macOS worke
 - [Contributing guide](../CONTRIBUTING.md) — Kind development loop, unit/integration/e2e test suites, code generation, and pull request checklist.
 - [Architecture Decision Records (`docs/adr/`)](adr/) — why `rc` models storage, runtimes, lifetimes, image injection, and the data plane the way it does.
 - [Design specifications (`docs/design/`)](design/) — detailed specifications for repository sync, worktree storage planning, execution history, runtime recovery, and Data Plane compatibility.
+- [AI & engineering reference index (`docs/ai/references/INDEX.md`)](ai/references/INDEX.md) — durable design notes, specs, plans, handoffs, and reproducible evidence organized by responsibility folder.
+- [Explanations (`docs/ai/explanations/`)](ai/explanations/) — walkthroughs, tutorials, and conceptual explainers.
+
+## Layout
+
+```text
+docs/
+├── README.md                 <- you are here
+├── doctor.md                 <- rcctl doctor diagnostics
+├── guides/                   <- user, SDK, and operator guides
+├── adr/                      <- accepted & superseded Architecture Decision Records
+├── design/                   <- durable component design specifications
+├── research/                 <- exploratory background research notes
+├── ai/
+│   ├── references/           <- active & durable design / spec / plan / evidence notes
+│   │   ├── INDEX.md          <- responsibility-folder index
+│   │   └── <responsibility>/ <- e.g. architecture/, workspaces/, envspec/, data-plane/, cli/
+│   │       └── INDEX.md
+│   └── explanations/         <- walkthroughs, tutorials, and diagrams
+└── notes/<owner>/            <- personal drafts (do not commit by default)
+```
 
 ## Where to put what
 
@@ -49,4 +70,9 @@ Deploy, secure, upgrade, and operate `rc` across Linux, Windows, and macOS worke
 | Shared vocabulary | [`CONTEXT.md`](../CONTEXT.md) | Canonical domain terms and terms to avoid |
 | Architecture decisions | `docs/adr/` | Accepted and superseded design decisions with rationale |
 | Design specifications | `docs/design/` | Detailed component contracts and behavior specs |
+| Reference notes, specs, plans & evidence | `docs/ai/references/<responsibility>/YYYY-MM-DD-<slug>-<type>.md` | Durable working designs, specs, handoffs, and reproducible evidence |
+| Walkthroughs & explainers | `docs/ai/explanations/` | Tutorials, walkthroughs, and conceptual diagrams |
+| Personal drafts | `docs/notes/<owner>/` | Exploratory scratch material (do not commit unless requested) |
 | Agent skills | [`skills/`](../skills/) | Installable agent skills for `rcctl`, cluster setup, and remote access |
+
+After adding a reference note under `docs/ai/references/`, add one line to the folder's `INDEX.md` and, for a new folder, one row to [`ai/references/INDEX.md`](ai/references/INDEX.md).

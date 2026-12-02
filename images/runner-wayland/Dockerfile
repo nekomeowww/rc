@@ -28,7 +28,7 @@ FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tools
 
 ARG TARGETARCH
 # renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.*)$
-ARG MISE_VERSION=2026.11.15
+ARG MISE_VERSION=2026.12.0
 # renovate: datasource=github-releases depName=moonrepo/proto extractVersion=^v(?<version>.*)$
 ARG PROTO_VERSION=0.64.1
 
@@ -42,7 +42,7 @@ RUN --mount=type=bind,source=images/scripts/install-mise-proto.sh,target=/tmp/in
 # ------------------------------------------------------------------------------
 # Stage 3: Node.js runtime layer
 # ------------------------------------------------------------------------------
-FROM node:26.13.1-bookworm-slim AS node-runtime
+FROM node:26.14.0-bookworm-slim AS node-runtime
 
 # ------------------------------------------------------------------------------
 # Stage 4: Build patched xdg-desktop-portal-wlr (0.8.4 + shm/build patches)
@@ -91,7 +91,7 @@ ARG TARGETARCH
 # renovate: datasource=npm depName=corepack
 ARG COREPACK_VERSION=0.36.0
 # renovate: datasource=npm depName=@lobehub/cli
-ARG LOBEHUB_CLI_VERSION=0.0.294
+ARG LOBEHUB_CLI_VERSION=0.0.329
 # renovate: datasource=github-releases depName=moeru-ai/auv extractVersion=^v(?<version>.*)$
 ARG AUV_VERSION=0.0.44
 # renovate: datasource=github-releases depName=just-containers/s6-overlay versioning=loose extractVersion=^v(?<version>.*)$

@@ -5,7 +5,7 @@ ARG RUNNER_IMAGE=ghcr.io/nekomeowww/rc/runner:latest
 # ------------------------------------------------------------------------------
 # Stage 1: Install Antigravity CLI (agy), Bun, and pnpm
 # ------------------------------------------------------------------------------
-FROM node:26.13.1-bookworm-slim AS agy-tools
+FROM node:26.14.0-bookworm-slim AS agy-tools
 
 ARG TARGETARCH
 # renovate: datasource=custom.antigravity-cli depName=agy
@@ -13,7 +13,7 @@ ARG AGY_VERSION=1.5.21
 # renovate: datasource=npm depName=bun
 ARG BUN_VERSION=1.4.5
 # renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.23.0
+ARG PNPM_VERSION=12.25.1
 
 # Provenance: Antigravity CLI installer script (https://antigravity.google/cli/install.sh)
 # publishes platform manifests with download URLs and SHA-512 checksums at:

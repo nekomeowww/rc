@@ -98,8 +98,8 @@ func main() {
 	var needyGatewayBlockCIDRs string
 	var needyNetworkPolicies bool
 	var needyControllerNamespace string
-	var buildKitAddress string
-	var buildKitNamespace string
+	var setupRuntimeClass string
+	var setupAllowDefaultRuntime bool
 
 	var secureMetrics bool
 	var enableHTTP2 bool
@@ -147,10 +147,12 @@ func main() {
 	flag.StringVar(&needyControllerNamespace, "needy-controller-namespace", os.Getenv("POD_NAMESPACE"),
 		"The manager's namespace, whose manager Pods each needy daemon's NetworkPolicy admits. "+
 			"Defaults to POD_NAMESPACE.")
-	flag.StringVar(&buildKitAddress, "buildkit-addr", workspacescontroller.DefaultBuildKitAddress,
-		"Address of the Tier-1 rootless buildkitd daemon used by WorkspaceSetupJob builds.")
-	flag.StringVar(&buildKitNamespace, "buildkit-namespace", workspacescontroller.DefaultBuildKitNamespace,
-		"Namespace hosting Tier-1 buildkitd Pods inspected for cross-Pod OOM attribution and scheduling state.")
+	flag.StringVar(&setupRuntimeClass, "setup-runtime-class", "",
+		"The sandboxing RuntimeClass, for example gVisor, that WorkspaceSetupJob builds run their root setup under. "+
+			"Empty refuses to run setups unless --setup-allow-default-runtime is set.")
+	flag.BoolVar(&setupAllowDefaultRuntime, "setup-allow-default-runtime", false,
+		"Development only, for example kind e2e: run WorkspaceSetupJob root setups under the cluster default runtime "+
+			"when --setup-runtime-class is empty. The default runtime does not sandbox root setup code from the node.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
@@ -402,11 +404,11 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&workspacescontroller.WorkspaceSetupJobReconciler{
-		Client:            mgr.GetClient(),
-		Scheme:            mgr.GetScheme(),
-		BuilderImage:      rcKubeImage,
-		BuildKitAddress:   buildKitAddress,
-		BuildKitNamespace: buildKitNamespace,
+		Client:                   mgr.GetClient(),
+		Scheme:                   mgr.GetScheme(),
+		BuilderImage:             rcKubeImage,
+		SetupRuntimeClassName:    setupRuntimeClass,
+		AllowDefaultSetupRuntime: setupAllowDefaultRuntime,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspacesetupjob")
 		os.Exit(1)

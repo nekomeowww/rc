@@ -128,6 +128,7 @@ spec:
                     description: |-
                       cacheRepository is the optional destination OCI repository for BuildKit
                       registry cache import/export (mode=max).
+                      Ignored by the in-place builder, which runs no BuildKit.
                     maxLength: 256
                     type: string
                   envRepository:
@@ -152,9 +153,10 @@ spec:
                     description: |-
                       registryCABundleRef names a ConfigMap in the same namespace holding PEM
                       CA certificates the builder trusts, in addition to the system pool, for
-                      registry TLS (for example a registry signed by a private CA). buildkitd
-                      pulls and pushes with its own trust configuration, so the daemon needs
-                      the same CA in buildkitd.toml.
+                      registry TLS (for example a registry signed by a private CA). The build
+                      stages that pull and push trust it; the node's container runtime, which
+                      pulls the base image the setup runs in, needs the CA configured
+                      separately.
                     properties:
                       key:
                         default: ca.crt
@@ -173,6 +175,8 @@ spec:
                     description: |-
                       setupRepository is the optional destination OCI repository prefix for
                       compiled WorkspaceSetup overlays when target.flatten is false.
+                      Ignored by the in-place builder, which folds overlays into the
+                      environment image instead of publishing them separately.
                     maxLength: 256
                     type: string
                 required:
@@ -200,6 +204,8 @@ spec:
                     description: |-
                       flatten folds relocatable overlays into the baked Runner Image instead of
                       publishing separate WorkspaceSetup OCI artifacts.
+                      Ignored by the in-place builder, which always folds overlays into the
+                      environment image.
                     type: boolean
                   lockMode:
                     default: floating
@@ -244,8 +250,9 @@ spec:
                 maxLength: 128
                 type: string
               buildKitInstance:
-                description: buildKitInstance identifies the Tier-1 buildkitd Pod/endpoint
-                  used for this build.
+                description: |-
+                  buildKitInstance identified the Tier-1 buildkitd Pod/endpoint used for this build.
+                  Deprecated: ignored and no longer written; the in-place builder runs no buildkitd.
                 maxLength: 253
                 type: string
               cacheStats:
@@ -505,7 +512,7 @@ spec:
               slotReleasedAt:
                 description: |-
                   slotReleasedAt records when the concurrency slot was released early
-                  because the underlying build Pod or buildkitd daemon remained Unschedulable.
+                  because the underlying build Pod remained Unschedulable.
                 format: date-time
                 type: string
               startTime:

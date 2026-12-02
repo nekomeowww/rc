@@ -78,6 +78,13 @@ func rcKubeInjection(image string) (corev1.Container, corev1.Volume, corev1.Volu
 	return install, volume, mount, nil
 }
 
+// RCKubeInjection returns the rcKubeInjection parts for a Pod that rcplatform
+// does not compile, such as a WorkspaceSetupJob build Pod. The containers that
+// mount the returned volume run rc-kube at RCKubeExecutable.
+func RCKubeInjection(image string) (corev1.Container, corev1.Volume, corev1.VolumeMount, error) {
+	return rcKubeInjection(image)
+}
+
 // NeedyInstallContainerName copies needy into NeedyDirectory.
 const NeedyInstallContainerName = "needy-install"
 

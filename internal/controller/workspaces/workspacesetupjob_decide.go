@@ -34,6 +34,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcplatform"
 	"github.com/nekomeowww/rc/pkg/envbuilder"
 	"github.com/nekomeowww/rc/pkg/envspec"
 )
@@ -48,33 +49,33 @@ const (
 	// SetupJobBuildKeyLabel records the short buildKey prefix on the batch/v1 Job.
 	SetupJobBuildKeyLabel = "workspaces.rc.ayaka.io/build-key"
 
-	// DefaultBuildKitAddress is the default in-cluster Tier-1 rootless buildkitd address.
-	DefaultBuildKitAddress = "tcp://buildkitd.rc-system.svc.cluster.local:1234"
-	// DefaultBuildKitNamespace is the default namespace hosting Tier-1 buildkitd Pods.
-	DefaultBuildKitNamespace = "rc-system"
-	// BuildKitPodAppLabelKey is the label key used to discover Tier-1 buildkitd Pods.
-	BuildKitPodAppLabelKey = "app.kubernetes.io/name"
-	// BuildKitPodAppLabelValue is the label value for Tier-1 buildkitd Pods.
-	BuildKitPodAppLabelValue = "buildkitd"
-
 	// DefaultSetupJobNamespaceLimit is the default max concurrent Building jobs per namespace.
 	DefaultSetupJobNamespaceLimit = 2
 	// DefaultSetupJobClusterLimit is the default max concurrent Building jobs cluster-wide.
 	DefaultSetupJobClusterLimit = 8
 	// DefaultUnschedulableSlotReleaseGrace is the grace period before releasing
-	// a concurrency slot for an Unschedulable build or buildkitd Pod.
+	// a concurrency slot for an Unschedulable build Pod.
 	DefaultUnschedulableSlotReleaseGrace = 2 * time.Minute
 
+	// setupJobContainerName is the publish stage, the only stage that writes
+	// the termination log.
 	setupJobContainerName          = "envbuilder"
+	setupJobPrepareContainerName   = "setup-prepare"
+	setupJobRunContainerName       = "setup-run"
 	setupJobTerminationMessagePath = "/dev/termination-log"
 	setupJobPushSecretMountDir     = "/var/run/rc/docker"
 	setupJobBuildSecretsMountDir   = "/var/run/rc/build-secrets"
 	setupJobRegistryCAMountDir     = "/var/run/rc/registry-ca"
 	setupJobRegistryCAFileName     = "ca.crt"
 	setupJobRegistryCADefaultKey   = "ca.crt"
+	setupJobWorkDir                = "/var/run/rc/setup"
+	setupJobWorkVolumeName         = "setup-work"
 	setupJobTempDir                = "/tmp"
+	setupJobTempVolumeName         = "tmp"
 	setupJobEnvSpecEnvVar          = "RC_ENVSPEC_JSON"
+	setupJobEnvBuildCommand        = "envbuild"
 	setupJobUID                    = int64(1000)
+	setupJobRootID                 = int64(0)
 
 	// ReasonSetupJobPending indicates the build is awaiting scheduling/admission.
 	ReasonSetupJobPending = "Pending"
@@ -94,12 +95,15 @@ const (
 	ReasonSetupJobSecretNotFound = "SecretNotFound"
 	// ReasonSetupJobSecretNotOptedIn indicates a referenced Secret lacks the opt-in label.
 	ReasonSetupJobSecretNotOptedIn = "SecretNotOptedIn"
-	// ReasonSetupJobOutOfMemory indicates either the Job Pod or buildkitd Pod was OOMKilled.
+	// ReasonSetupJobOutOfMemory indicates the build Job Pod was OOMKilled.
 	ReasonSetupJobOutOfMemory = "OutOfMemory"
 	// ReasonSetupJobDeadlineExceeded indicates the Job exceeded activeDeadlineSeconds.
 	ReasonSetupJobDeadlineExceeded = "DeadlineExceeded"
 	// ReasonSetupJobSlotReleased indicates the Job's concurrency slot was released due to Unschedulable Pods.
 	ReasonSetupJobSlotReleased = "UnschedulableSlotReleased"
+	// ReasonSetupJobRuntimeClassRequired indicates the controller has no
+	// sandboxing RuntimeClass for root setups and the default runtime is not allowed.
+	ReasonSetupJobRuntimeClassRequired = "SetupRuntimeClassRequired"
 )
 
 // SetupJobConcurrencyConfig configures concurrency admission and slot release.
@@ -301,12 +305,11 @@ func AdmitSetupJob(
 }
 
 // ShouldReleaseSlot reports whether a Building job should release its
-// concurrency slot because either its build Pod or all observed Tier-1
-// buildkitd Pods have remained Unschedulable past the grace period.
+// concurrency slot because its build Pod has remained Unschedulable past the
+// grace period.
 func ShouldReleaseSlot(
 	job *workspacesv1alpha1.WorkspaceSetupJob,
 	jobPods []corev1.Pod,
-	buildKitPods []corev1.Pod,
 	now time.Time,
 	grace time.Duration,
 ) bool {
@@ -321,19 +324,6 @@ func ShouldReleaseSlot(
 
 	for i := range jobPods {
 		if podUnschedulablePastGrace(&jobPods[i], now, grace) {
-			return true
-		}
-	}
-
-	if len(buildKitPods) > 0 {
-		allUnschedulable := true
-		for i := range buildKitPods {
-			if !podUnschedulablePastGrace(&buildKitPods[i], now, grace) {
-				allUnschedulable = false
-				break
-			}
-		}
-		if allUnschedulable {
 			return true
 		}
 	}
@@ -362,37 +352,26 @@ func podUnschedulablePastGrace(pod *corev1.Pod, now time.Time, grace time.Durati
 	return false
 }
 
-// DetectCrossPodOOM inspects both the build Job Pods and the Tier-1 buildkitd
-// Pods for OOMKilled container terminations. For buildkitd Pods, terminations
-// that finished strictly before buildStartTime are ignored so historical
-// daemon OOMs are not misattributed to later builds.
-func DetectCrossPodOOM(
-	jobPods []corev1.Pod,
-	buildKitPods []corev1.Pod,
-	buildStartTime *metav1.Time,
-) (bool, string) {
+// DetectJobPodOOM inspects the build Job Pods for OOMKilled container
+// terminations and names the Pod that was killed.
+func DetectJobPodOOM(jobPods []corev1.Pod) (bool, string) {
 	for i := range jobPods {
-		if podHasOOM(&jobPods[i], nil) {
+		if podHasOOM(&jobPods[i]) {
 			return true, "job-pod/" + jobPods[i].Name
-		}
-	}
-	for i := range buildKitPods {
-		if podHasOOM(&buildKitPods[i], buildStartTime) {
-			return true, "buildkitd/" + buildKitPods[i].Name
 		}
 	}
 
 	return false, ""
 }
 
-func podHasOOM(pod *corev1.Pod, notBefore *metav1.Time) bool {
+func podHasOOM(pod *corev1.Pod) bool {
 	if pod == nil {
 		return false
 	}
 	check := func(statuses []corev1.ContainerStatus) bool {
 		for _, cs := range statuses {
-			if terminatedIsOOM(cs.State.Terminated, notBefore) ||
-				terminatedIsOOM(cs.LastTerminationState.Terminated, notBefore) {
+			if terminatedIsOOM(cs.State.Terminated) ||
+				terminatedIsOOM(cs.LastTerminationState.Terminated) {
 				return true
 			}
 		}
@@ -402,36 +381,48 @@ func podHasOOM(pod *corev1.Pod, notBefore *metav1.Time) bool {
 	return check(pod.Status.ContainerStatuses) || check(pod.Status.InitContainerStatuses)
 }
 
-func terminatedIsOOM(term *corev1.ContainerStateTerminated, notBefore *metav1.Time) bool {
-	if term == nil || term.Reason != "OOMKilled" {
-		return false
-	}
-	if notBefore != nil && !notBefore.IsZero() && !term.FinishedAt.IsZero() {
-		if term.FinishedAt.Before(notBefore) {
-			return false
-		}
-	}
-
-	return true
+func terminatedIsOOM(term *corev1.ContainerStateTerminated) bool {
+	return term != nil && term.Reason == "OOMKilled"
 }
 
-// RenderSetupJobInput holds the inputs needed to render a hardened batch/v1 Job
+// RenderSetupJobInput holds the inputs needed to render the batch/v1 Job
 // for a WorkspaceSetupJob.
 type RenderSetupJobInput struct {
-	SetupJob     *workspacesv1alpha1.WorkspaceSetupJob
-	JobName      string
-	BuildKey     string
+	SetupJob *workspacesv1alpha1.WorkspaceSetupJob
+	JobName  string
+	BuildKey string
+	// BuilderImage provides the rc-kube that the init container injects.
 	BuilderImage string
-	BuildKitAddr string
+	// BaseImage is the EnvSpec base image the setup runs in.
+	BaseImage string
+	// RuntimeClassName sandboxes the root setup. Empty selects the cluster
+	// default runtime, which only development clusters should allow.
+	RuntimeClassName string
 }
 
-// RenderSetupJob renders a hardened non-root batch/v1 Job that runs
-// `rc-kube envbuild` against the Tier-1 rootless buildkitd daemon.
-func RenderSetupJob(in RenderSetupJobInput) *batchv1.Job {
+// RenderSetupJob renders the batch/v1 Job that builds an EnvSpec in three
+// stages sharing one work directory, so the setup code never sees registry
+// credentials:
+//
+//   - setup-prepare (init, rc-kube image, non-root) resolves the EnvSpec and
+//     reads the registry with the push credentials.
+//   - setup-run (init, EnvSpec base image, root) runs the setup in place in the
+//     base image's own root filesystem and captures the changes as one layer.
+//     Only build secrets are mounted; the RuntimeClass is the isolation boundary.
+//   - envbuilder (main, rc-kube image, non-root) pushes base plus layer and
+//     writes the BuildResult termination log.
+//
+// Each stage exits 0 and passes errors forward through the work directory, so
+// only the publish stage decides the Pod's result.
+func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 	job := in.SetupJob
-	buildKitAddr := strings.TrimSpace(in.BuildKitAddr)
-	if buildKitAddr == "" {
-		buildKitAddr = DefaultBuildKitAddress
+	baseImage := strings.TrimSpace(in.BaseImage)
+	if baseImage == "" {
+		return nil, fmt.Errorf("render setup Job %s/%s: base image is required", job.Namespace, job.Name)
+	}
+	install, rcKubeVolume, rcKubeMount, err := rcplatform.RCKubeInjection(in.BuilderImage)
+	if err != nil {
+		return nil, fmt.Errorf("render setup Job %s/%s: %w", job.Namespace, job.Name, err)
 	}
 
 	shortBuildKey := sanitizeDNSFragment(in.BuildKey)
@@ -447,49 +438,69 @@ func RenderSetupJob(in RenderSetupJobInput) *batchv1.Job {
 		labels[SetupJobBuildKeyLabel] = shortBuildKey
 	}
 
-	args := []string{
-		"envbuild",
-		"--buildkit-addr=" + buildKitAddr,
+	workDirArg := "--work-dir=" + setupJobWorkDir
+	prepareArgs := []string{
+		setupJobEnvBuildCommand,
+		"prepare",
+		workDirArg,
 		"--env-repo=" + job.Spec.Output.EnvRepository,
 		"--os=" + string(job.Spec.EffectiveOS()),
 		"--arch=" + job.Spec.EffectiveArch(),
 		"--lock-mode=" + job.Spec.EffectiveLockMode(),
-		"--termination-log=" + setupJobTerminationMessagePath,
 		"--cache-scope=" + setupJobCacheScope(job),
 	}
-	if job.Spec.Output.SetupRepository != "" {
-		args = append(args, "--setup-repo="+job.Spec.Output.SetupRepository)
-	}
-	if job.Spec.Output.CacheRepository != "" {
-		args = append(args, "--cache-repo="+job.Spec.Output.CacheRepository)
-	}
-	if job.Spec.Target.Flatten {
-		args = append(args, "--flatten=true")
-	}
 	if job.Spec.NoCache {
-		args = append(args, "--no-cache=true")
+		prepareArgs = append(prepareArgs, "--no-cache=true")
 	}
-	if job.Spec.Output.InsecureRegistry {
-		args = append(args, "--insecure-registry=true")
+	runArgs := []string{
+		setupJobEnvBuildCommand,
+		"run",
+		workDirArg,
 	}
 
+	workMount := corev1.VolumeMount{
+		Name:      setupJobWorkVolumeName,
+		MountPath: setupJobWorkDir,
+	}
+	tempMount := corev1.VolumeMount{
+		Name:      setupJobTempVolumeName,
+		MountPath: setupJobTempDir,
+	}
 	volumes := []corev1.Volume{
+		rcKubeVolume,
 		{
-			Name: "tmp",
+			Name: setupJobWorkVolumeName,
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
+			},
+		},
+		{
+			Name: setupJobTempVolumeName,
 			VolumeSource: corev1.VolumeSource{
 				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
 		},
 	}
-	volumeMounts := []corev1.VolumeMount{
-		{
-			Name:      "tmp",
-			MountPath: setupJobTempDir,
-		},
+	// registryMounts go to the prepare and publish stages only, never to the
+	// root setup stage.
+	var registryArgs []string
+	var registryMounts []corev1.VolumeMount
+	runMounts := []corev1.VolumeMount{
+		rcKubeMount,
+		workMount,
 	}
 
+	if job.Spec.Output.InsecureRegistry {
+		registryArgs = append(registryArgs, "--insecure-registry=true")
+	}
+
+	var imagePullSecrets []corev1.LocalObjectReference
 	if pushSecret := strings.TrimSpace(job.Spec.Output.PushSecretRef); pushSecret != "" {
-		args = append(args, "--docker-config-dir="+setupJobPushSecretMountDir)
+		// Base images often live in the same private registry the build pushes to.
+		imagePullSecrets = append(imagePullSecrets, corev1.LocalObjectReference{
+			Name: pushSecret,
+		})
+		registryArgs = append(registryArgs, "--docker-config-dir="+setupJobPushSecretMountDir)
 		volumes = append(volumes, corev1.Volume{
 			Name: "docker-config",
 			VolumeSource: corev1.VolumeSource{
@@ -504,7 +515,7 @@ func RenderSetupJob(in RenderSetupJobInput) *batchv1.Job {
 				},
 			},
 		})
-		volumeMounts = append(volumeMounts, corev1.VolumeMount{
+		registryMounts = append(registryMounts, corev1.VolumeMount{
 			Name:      "docker-config",
 			MountPath: setupJobPushSecretMountDir,
 			ReadOnly:  true,
@@ -516,7 +527,7 @@ func RenderSetupJob(in RenderSetupJobInput) *batchv1.Job {
 		if key == "" {
 			key = setupJobRegistryCADefaultKey
 		}
-		args = append(args, "--registry-ca-file="+path.Join(setupJobRegistryCAMountDir, setupJobRegistryCAFileName))
+		registryArgs = append(registryArgs, "--registry-ca-file="+path.Join(setupJobRegistryCAMountDir, setupJobRegistryCAFileName))
 		volumes = append(volumes, corev1.Volume{
 			Name: "registry-ca",
 			VolumeSource: corev1.VolumeSource{
@@ -533,7 +544,7 @@ func RenderSetupJob(in RenderSetupJobInput) *batchv1.Job {
 				},
 			},
 		})
-		volumeMounts = append(volumeMounts, corev1.VolumeMount{
+		registryMounts = append(registryMounts, corev1.VolumeMount{
 			Name:      "registry-ca",
 			MountPath: setupJobRegistryCAMountDir,
 			ReadOnly:  true,
@@ -541,7 +552,7 @@ func RenderSetupJob(in RenderSetupJobInput) *batchv1.Job {
 	}
 
 	if len(job.Spec.BuildSecretRefs) > 0 {
-		args = append(args, "--build-secrets-dir="+setupJobBuildSecretsMountDir)
+		runArgs = append(runArgs, "--build-secrets-dir="+setupJobBuildSecretsMountDir)
 		projections := make([]corev1.VolumeProjection, 0, len(job.Spec.BuildSecretRefs))
 		for _, ref := range job.Spec.BuildSecretRefs {
 			projections = append(projections, corev1.VolumeProjection{
@@ -566,15 +577,40 @@ func RenderSetupJob(in RenderSetupJobInput) *batchv1.Job {
 				},
 			},
 		})
-		volumeMounts = append(volumeMounts, corev1.VolumeMount{
+		runMounts = append(runMounts, corev1.VolumeMount{
 			Name:      "build-secrets",
 			MountPath: setupJobBuildSecretsMountDir,
 			ReadOnly:  true,
 		})
 	}
 
+	prepareArgs = append(prepareArgs, registryArgs...)
+	publishArgs := append([]string{
+		setupJobEnvBuildCommand,
+		"publish",
+		workDirArg,
+		"--env-repo=" + job.Spec.Output.EnvRepository,
+		"--termination-log=" + setupJobTerminationMessagePath,
+		"--os=" + string(job.Spec.EffectiveOS()),
+		"--arch=" + job.Spec.EffectiveArch(),
+	}, registryArgs...)
+	credentialMounts := append([]corev1.VolumeMount{
+		workMount,
+		tempMount,
+	}, registryMounts...)
+
 	podLabels := make(map[string]string, len(labels))
 	maps.Copy(podLabels, labels)
+
+	var runtimeClassName *string
+	if name := strings.TrimSpace(in.RuntimeClassName); name != "" {
+		runtimeClassName = ptr.To(name)
+	}
+
+	envSpecEnv := corev1.EnvVar{
+		Name:  setupJobEnvSpecEnvVar,
+		Value: job.Spec.EnvSpecJSON,
+	}
 
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -593,28 +629,24 @@ func RenderSetupJob(in RenderSetupJobInput) *batchv1.Job {
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyNever,
 					AutomountServiceAccountToken: ptr.To(false),
+					RuntimeClassName:             runtimeClassName,
+					ImagePullSecrets:             imagePullSecrets,
+					// The setup-run stage runs as root, so users are set per
+					// container instead of on the Pod.
 					SecurityContext: &corev1.PodSecurityContext{
-						RunAsNonRoot: ptr.To(true),
-						RunAsUser:    ptr.To(setupJobUID),
-						RunAsGroup:   ptr.To(setupJobUID),
-						FSGroup:      ptr.To(setupJobUID),
 						SeccompProfile: &corev1.SeccompProfile{
 							Type: corev1.SeccompProfileTypeRuntimeDefault,
 						},
 					},
-					Containers: []corev1.Container{
+					InitContainers: []corev1.Container{
+						install,
 						{
-							Name:                     setupJobContainerName,
-							Image:                    in.BuilderImage,
-							Command:                  []string{"rc-kube"},
-							Args:                     args,
-							TerminationMessagePath:   setupJobTerminationMessagePath,
-							TerminationMessagePolicy: corev1.TerminationMessageReadFile,
+							Name:    setupJobPrepareContainerName,
+							Image:   in.BuilderImage,
+							Command: []string{"rc-kube"},
+							Args:    prepareArgs,
 							Env: []corev1.EnvVar{
-								{
-									Name:  setupJobEnvSpecEnvVar,
-									Value: job.Spec.EnvSpecJSON,
-								},
+								envSpecEnv,
 								{
 									Name:  "HOME",
 									Value: setupJobTempDir,
@@ -624,22 +656,71 @@ func RenderSetupJob(in RenderSetupJobInput) *batchv1.Job {
 									Value: setupJobTempDir,
 								},
 							},
+							SecurityContext: setupJobNonRootSecurityContext(),
+							VolumeMounts:    credentialMounts,
+						},
+						{
+							Name:    setupJobRunContainerName,
+							Image:   baseImage,
+							Command: []string{rcplatform.RCKubeExecutable},
+							Args:    runArgs,
+							Env: []corev1.EnvVar{
+								envSpecEnv,
+							},
+							// The setup installs packages into the base image's own
+							// root filesystem, so it runs as root. The RuntimeClass
+							// sandbox, not the user ID, isolates it from the node.
 							SecurityContext: &corev1.SecurityContext{
-								RunAsNonRoot:             ptr.To(true),
-								RunAsUser:                ptr.To(setupJobUID),
-								ReadOnlyRootFilesystem:   ptr.To(true),
-								AllowPrivilegeEscalation: ptr.To(false),
-								Capabilities: &corev1.Capabilities{
-									Drop: []corev1.Capability{
-										"ALL",
-									},
+								RunAsUser:                ptr.To(setupJobRootID),
+								RunAsGroup:               ptr.To(setupJobRootID),
+								ReadOnlyRootFilesystem:   ptr.To(false),
+								AllowPrivilegeEscalation: ptr.To(true),
+							},
+							VolumeMounts: runMounts,
+						},
+					},
+					Containers: []corev1.Container{
+						{
+							Name:                     setupJobContainerName,
+							Image:                    in.BuilderImage,
+							Command:                  []string{"rc-kube"},
+							Args:                     publishArgs,
+							TerminationMessagePath:   setupJobTerminationMessagePath,
+							TerminationMessagePolicy: corev1.TerminationMessageReadFile,
+							Env: []corev1.EnvVar{
+								envSpecEnv,
+								{
+									Name:  "HOME",
+									Value: setupJobTempDir,
+								},
+								{
+									Name:  "TMPDIR",
+									Value: setupJobTempDir,
 								},
 							},
-							VolumeMounts: volumeMounts,
+							SecurityContext: setupJobNonRootSecurityContext(),
+							VolumeMounts:    slices.Clone(credentialMounts),
 						},
 					},
 					Volumes: volumes,
 				},
+			},
+		},
+	}, nil
+}
+
+// setupJobNonRootSecurityContext hardens the stages that hold registry
+// credentials.
+func setupJobNonRootSecurityContext() *corev1.SecurityContext {
+	return &corev1.SecurityContext{
+		RunAsNonRoot:             ptr.To(true),
+		RunAsUser:                ptr.To(setupJobUID),
+		RunAsGroup:               ptr.To(setupJobUID),
+		ReadOnlyRootFilesystem:   ptr.To(true),
+		AllowPrivilegeEscalation: ptr.To(false),
+		Capabilities: &corev1.Capabilities{
+			Drop: []corev1.Capability{
+				"ALL",
 			},
 		},
 	}

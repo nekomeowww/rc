@@ -18,6 +18,7 @@ package workspaces
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcplatform"
 	"github.com/nekomeowww/rc/pkg/envbuilder"
 	"github.com/nekomeowww/rc/pkg/envspec"
 )
@@ -42,7 +44,7 @@ const (
 	testSetupLibc           = "glibc"
 	testBadImageSetupName   = "bad-image"
 	testBadSubPathSetupName = "bad-subpath"
-	testBuildKitPodName     = "buildkitd-0"
+	testSetupJobPodName     = "rc-setup-abc-pod"
 	testReasonOOMKilled     = "OOMKilled"
 	testBuildSecretName     = "npm-secret"
 	testPushSecretName      = "push-creds"
@@ -55,7 +57,12 @@ const (
 	testSetupJobBuildKey    = "abc123456789"
 	testRegistryCAName      = "registry-ca"
 	testSecretTokenKey      = "token"
+	testBaseImage           = "registry.example.com/base:latest"
+	testSetupRuntimeClass   = "gvisor"
 	testDropAllCapability   = "ALL"
+	testEnvBuildCommand     = "envbuild"
+	testPrepareStage        = "prepare"
+	testSetupWorkDirArg     = "--work-dir=/var/run/rc/setup"
 	testOtherSecretKey      = "other"
 	testSleepCommand        = "sleep"
 )
@@ -254,7 +261,7 @@ func TestAdmitSetupJobAndSlotRelease(t *testing.T) {
 	assert.False(t, admitted)
 	assert.Equal(t, ReasonSetupJobQueued, reason)
 
-	// Unschedulable buildkitd Pod past grace triggers slot release.
+	// Unschedulable build Job Pod past grace triggers slot release.
 	buildingJob := &workspacesv1alpha1.WorkspaceSetupJob{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "job-1",
@@ -266,7 +273,7 @@ func TestAdmitSetupJobAndSlotRelease(t *testing.T) {
 	}
 	unschedPod := corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: testBuildKitPodName,
+			Name: testSetupJobPodName,
 		},
 		Status: corev1.PodStatus{
 			Phase: corev1.PodPending,
@@ -280,50 +287,20 @@ func TestAdmitSetupJobAndSlotRelease(t *testing.T) {
 			},
 		},
 	}
-	assert.True(t, ShouldReleaseSlot(buildingJob, nil, []corev1.Pod{unschedPod}, now, 2*time.Minute))
-	assert.False(t, ShouldReleaseSlot(buildingJob, nil, []corev1.Pod{unschedPod}, now, 5*time.Minute))
+	assert.True(t, ShouldReleaseSlot(buildingJob, []corev1.Pod{unschedPod}, now, 2*time.Minute))
+	assert.False(t, ShouldReleaseSlot(buildingJob, []corev1.Pod{unschedPod}, now, 5*time.Minute))
 }
 
-func TestDetectCrossPodOOM(t *testing.T) {
+func TestDetectJobPodOOM(t *testing.T) {
 	t.Parallel()
 
-	now := time.Now().UTC()
-	buildStart := metav1.NewTime(now.Add(-1 * time.Minute))
-
-	// Historical buildkitd OOM before buildStart is ignored.
-	oldBuildKitOOM := corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: testBuildKitPodName,
-		},
-		Status: corev1.PodStatus{
-			ContainerStatuses: []corev1.ContainerStatus{
-				{
-					Name: "buildkitd",
-					LastTerminationState: corev1.ContainerState{
-						Terminated: &corev1.ContainerStateTerminated{
-							Reason:     testReasonOOMKilled,
-							FinishedAt: metav1.NewTime(now.Add(-10 * time.Minute)),
-						},
-					},
-				},
-			},
-		},
-	}
-	oom, src := DetectCrossPodOOM(nil, []corev1.Pod{oldBuildKitOOM}, &buildStart)
+	oom, src := DetectJobPodOOM(nil)
 	assert.False(t, oom)
 	assert.Empty(t, src)
 
-	// Recent buildkitd OOM during build is attributed to OutOfMemory.
-	recentBuildKitOOM := oldBuildKitOOM.DeepCopy()
-	recentBuildKitOOM.Status.ContainerStatuses[0].LastTerminationState.Terminated.FinishedAt = metav1.NewTime(now.Add(-10 * time.Second))
-	oom, src = DetectCrossPodOOM(nil, []corev1.Pod{*recentBuildKitOOM}, &buildStart)
-	assert.True(t, oom)
-	assert.Equal(t, "buildkitd/buildkitd-0", src)
-
-	// Job Pod OOM is attributed directly.
 	jobOOMPod := corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: "rc-setup-abc-pod",
+			Name: testSetupJobPodName,
 		},
 		Status: corev1.PodStatus{
 			ContainerStatuses: []corev1.ContainerStatus{
@@ -338,12 +315,96 @@ func TestDetectCrossPodOOM(t *testing.T) {
 			},
 		},
 	}
-	oom, src = DetectCrossPodOOM([]corev1.Pod{jobOOMPod}, nil, &buildStart)
+	oom, src = DetectJobPodOOM([]corev1.Pod{jobOOMPod})
 	assert.True(t, oom)
-	assert.Equal(t, "job-pod/rc-setup-abc-pod", src)
+	assert.Equal(t, "job-pod/"+testSetupJobPodName, src)
 }
 
-func TestRenderSetupJobHardenedDefaults(t *testing.T) {
+func mustRenderSetupJob(t *testing.T, in RenderSetupJobInput) *batchv1.Job {
+	t.Helper()
+
+	if in.BaseImage == "" {
+		in.BaseImage = testBaseImage
+	}
+	rendered, err := RenderSetupJob(in)
+	require.NoError(t, err)
+
+	return rendered
+}
+
+func findSetupJobVolume(podSpec corev1.PodSpec, name string) *corev1.Volume {
+	for i := range podSpec.Volumes {
+		if podSpec.Volumes[i].Name == name {
+			return &podSpec.Volumes[i]
+		}
+	}
+
+	return nil
+}
+
+func findSetupJobContainer(t *testing.T, containers []corev1.Container, name string) corev1.Container {
+	t.Helper()
+
+	for _, c := range containers {
+		if c.Name == name {
+			return c
+		}
+	}
+	require.Failf(t, "container not found", "container %q", name)
+
+	return corev1.Container{}
+}
+
+func setupJobMountNames(c corev1.Container) []string {
+	names := make([]string, 0, len(c.VolumeMounts))
+	for _, m := range c.VolumeMounts {
+		names = append(names, m.Name)
+	}
+
+	return names
+}
+
+func assertSetupJobNonRootStage(t *testing.T, c corev1.Container) {
+	t.Helper()
+
+	assert.Equal(t, testBuilderImage, c.Image)
+	assert.Equal(t, []string{"rc-kube"}, c.Command)
+	require.NotNil(t, c.SecurityContext)
+	require.NotNil(t, c.SecurityContext.RunAsNonRoot)
+	assert.True(t, *c.SecurityContext.RunAsNonRoot)
+	require.NotNil(t, c.SecurityContext.RunAsUser)
+	assert.Equal(t, int64(1000), *c.SecurityContext.RunAsUser)
+	require.NotNil(t, c.SecurityContext.ReadOnlyRootFilesystem)
+	assert.True(t, *c.SecurityContext.ReadOnlyRootFilesystem)
+	require.NotNil(t, c.SecurityContext.AllowPrivilegeEscalation)
+	assert.False(t, *c.SecurityContext.AllowPrivilegeEscalation)
+	require.NotNil(t, c.SecurityContext.Capabilities)
+	assert.Equal(t, []corev1.Capability{testDropAllCapability}, c.SecurityContext.Capabilities.Drop)
+	assert.Contains(t, c.Env, corev1.EnvVar{
+		Name:  "RC_ENVSPEC_JSON",
+		Value: testValidEnvSpecJSON,
+	})
+	assert.Contains(t, c.Env, corev1.EnvVar{
+		Name:  "HOME",
+		Value: "/tmp",
+	})
+	assert.Contains(t, c.Env, corev1.EnvVar{
+		Name:  "TMPDIR",
+		Value: "/tmp",
+	})
+	assert.ElementsMatch(t, []string{
+		setupJobWorkVolumeName,
+		setupJobTempVolumeName,
+		"docker-config",
+		"registry-ca",
+	}, setupJobMountNames(c))
+	assert.Contains(t, c.VolumeMounts, corev1.VolumeMount{
+		Name:      setupJobWorkVolumeName,
+		MountPath: "/var/run/rc/setup",
+	})
+}
+
+func TestRenderSetupJobSeparatesRootSetupFromRegistryCredentials(t *testing.T) {
 	t.Parallel()
 
 	setupJob := &workspacesv1alpha1.WorkspaceSetupJob{
@@ -353,11 +414,19 @@ func TestRenderSetupJobHardenedDefaults(t *testing.T) {
 		},
 		Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
 			EnvSpecJSON: testValidEnvSpecJSON,
+			Target: workspacesv1alpha1.WorkspaceSetupJobTarget{
+				Flatten: true,
+			},
+			NoCache: true,
 			Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
-				EnvRepository:   testEnvRepository,
-				SetupRepository: "registry.example.com/setups",
-				CacheRepository: "registry.example.com/cache/demo",
-				PushSecretRef:   "reg-push",
+				EnvRepository:    testEnvRepository,
+				SetupRepository:  "registry.example.com/setups",
+				CacheRepository:  "registry.example.com/cache/demo",
+				PushSecretRef:    "reg-push",
+				InsecureRegistry: true,
+				RegistryCABundleRef: &workspacesv1alpha1.WorkspaceSetupJobConfigMapKeyRef{
+					Name: testRegistryCAName,
+				},
 			},
 			BuildSecretRefs: []workspacesv1alpha1.WorkspaceSetupJobSecretRef{
 				{
@@ -369,12 +438,13 @@ func TestRenderSetupJobHardenedDefaults(t *testing.T) {
 		},
 	}
 
-	rendered := RenderSetupJob(RenderSetupJobInput{
-		SetupJob:     setupJob,
-		JobName:      testSetupJobRenderName,
-		BuildKey:     testSetupJobBuildKey,
-		BuilderImage: testBuilderImage,
-		BuildKitAddr: "tcp://buildkitd.rc-system.svc.cluster.local:1234",
+	rendered := mustRenderSetupJob(t, RenderSetupJobInput{
+		SetupJob:         setupJob,
+		JobName:          testSetupJobRenderName,
+		BuildKey:         testSetupJobBuildKey,
+		BuilderImage:     testBuilderImage,
+		BaseImage:        testBaseImage,
+		RuntimeClassName: testSetupRuntimeClass,
 	})
 
 	require.NotNil(t, rendered.Spec.BackoffLimit)
@@ -387,35 +457,163 @@ func TestRenderSetupJobHardenedDefaults(t *testing.T) {
 	podSpec := rendered.Spec.Template.Spec
 	require.NotNil(t, podSpec.AutomountServiceAccountToken)
 	assert.False(t, *podSpec.AutomountServiceAccountToken)
-	require.NotNil(t, podSpec.SecurityContext)
-	assert.True(t, *podSpec.SecurityContext.RunAsNonRoot)
-	assert.Equal(t, int64(1000), *podSpec.SecurityContext.RunAsUser)
+	require.NotNil(t, podSpec.RuntimeClassName)
+	assert.Equal(t, testSetupRuntimeClass, *podSpec.RuntimeClassName)
+	assert.Equal(t, []corev1.LocalObjectReference{
+		{
+			Name: "reg-push",
+		},
+	}, podSpec.ImagePullSecrets)
+	assert.Equal(t, &corev1.PodSecurityContext{
+		SeccompProfile: &corev1.SeccompProfile{
+			Type: corev1.SeccompProfileTypeRuntimeDefault,
+		},
+	}, podSpec.SecurityContext, "users are set per container because setup-run is root")
+
+	work := findSetupJobVolume(podSpec, setupJobWorkVolumeName)
+	require.NotNil(t, work)
+	assert.NotNil(t, work.EmptyDir)
+
+	require.Len(t, podSpec.InitContainers, 3)
+	assert.Equal(t, []string{
+		rcplatform.RCKubeInstallContainerName,
+		setupJobPrepareContainerName,
+		setupJobRunContainerName,
+	}, []string{
+		podSpec.InitContainers[0].Name,
+		podSpec.InitContainers[1].Name,
+		podSpec.InitContainers[2].Name,
+	})
+	assert.Equal(t, testBuilderImage, podSpec.InitContainers[0].Image)
+
+	prepare := findSetupJobContainer(t, podSpec.InitContainers, setupJobPrepareContainerName)
+	assertSetupJobNonRootStage(t, prepare)
+	assert.Equal(t, []string{
+		testEnvBuildCommand,
+		testPrepareStage,
+		testSetupWorkDirArg,
+		"--env-repo=" + testEnvRepository,
+		"--os=linux",
+		"--arch=amd64",
+		"--lock-mode=floating",
+		"--cache-scope=namespace/" + testTenantA,
+		"--no-cache=true",
+		"--insecure-registry=true",
+		"--docker-config-dir=/var/run/rc/docker",
+		"--registry-ca-file=/var/run/rc/registry-ca/ca.crt",
+	}, prepare.Args)
+
+	run := findSetupJobContainer(t, podSpec.InitContainers, setupJobRunContainerName)
+	assert.Equal(t, testBaseImage, run.Image)
+	assert.Equal(t, []string{rcplatform.RCKubeExecutable}, run.Command)
+	assert.Equal(t, []string{
+		testEnvBuildCommand,
+		"run",
+		testSetupWorkDirArg,
+		"--build-secrets-dir=/var/run/rc/build-secrets",
+	}, run.Args)
+	assert.Equal(t, []corev1.EnvVar{
+		{
+			Name:  "RC_ENVSPEC_JSON",
+			Value: testValidEnvSpecJSON,
+		},
+	}, run.Env)
+	require.NotNil(t, run.SecurityContext)
+	assert.Nil(t, run.SecurityContext.RunAsNonRoot)
+	require.NotNil(t, run.SecurityContext.RunAsUser)
+	assert.Equal(t, int64(0), *run.SecurityContext.RunAsUser)
+	require.NotNil(t, run.SecurityContext.AllowPrivilegeEscalation)
+	assert.True(t, *run.SecurityContext.AllowPrivilegeEscalation)
+	require.NotNil(t, run.SecurityContext.ReadOnlyRootFilesystem)
+	assert.False(t, *run.SecurityContext.ReadOnlyRootFilesystem)
+	assert.Nil(t, run.SecurityContext.Capabilities)
+	assert.ElementsMatch(t, []string{
+		"rc-kube-bin",
+		setupJobWorkVolumeName,
+		"build-secrets",
+	}, setupJobMountNames(run), "the root setup never mounts registry credentials")
+	for _, m := range run.VolumeMounts {
+		if m.Name == "rc-kube-bin" {
+			assert.True(t, m.ReadOnly)
+			assert.Equal(t, rcplatform.RCKubeDirectory, m.MountPath)
+		}
+	}
 
 	require.Len(t, podSpec.Containers, 1)
-	c := podSpec.Containers[0]
-	assert.Equal(t, setupJobContainerName, c.Name)
-	assert.Equal(t, "/dev/termination-log", c.TerminationMessagePath)
-	assert.Equal(t, corev1.TerminationMessageReadFile, c.TerminationMessagePolicy)
-	require.NotNil(t, c.SecurityContext)
-	assert.True(t, *c.SecurityContext.RunAsNonRoot)
-	assert.Equal(t, int64(1000), *c.SecurityContext.RunAsUser)
-	assert.True(t, *c.SecurityContext.ReadOnlyRootFilesystem)
-	assert.False(t, *c.SecurityContext.AllowPrivilegeEscalation)
-	assert.Equal(t, []corev1.Capability{testDropAllCapability}, c.SecurityContext.Capabilities.Drop)
-	assert.Contains(t, c.Args, "--docker-config-dir=/var/run/rc/docker")
-	assert.Contains(t, c.Args, "--build-secrets-dir=/var/run/rc/build-secrets")
-	assert.Contains(t, c.Env, corev1.EnvVar{
-		Name:  "HOME",
-		Value: "/tmp",
-	})
-	assert.Contains(t, c.Env, corev1.EnvVar{
-		Name:  "TMPDIR",
-		Value: "/tmp",
-	})
+	publish := podSpec.Containers[0]
+	assert.Equal(t, setupJobContainerName, publish.Name)
+	assertSetupJobNonRootStage(t, publish)
+	assert.Equal(t, "/dev/termination-log", publish.TerminationMessagePath)
+	assert.Equal(t, corev1.TerminationMessageReadFile, publish.TerminationMessagePolicy)
+	assert.Equal(t, []string{
+		testEnvBuildCommand,
+		"publish",
+		testSetupWorkDirArg,
+		"--env-repo=" + testEnvRepository,
+		"--termination-log=/dev/termination-log",
+		"--os=linux",
+		"--arch=amd64",
+		"--insecure-registry=true",
+		"--docker-config-dir=/var/run/rc/docker",
+		"--registry-ca-file=/var/run/rc/registry-ca/ca.crt",
+	}, publish.Args)
+
+	for _, c := range append(slices.Clone(podSpec.InitContainers), podSpec.Containers...) {
+		for _, arg := range c.Args {
+			assert.NotContains(t, arg, "--buildkit-addr", c.Name)
+			assert.NotContains(t, arg, "--setup-repo", c.Name)
+			assert.NotContains(t, arg, "--cache-repo", c.Name)
+			assert.NotContains(t, arg, "--flatten", c.Name)
+		}
+	}
 }
 
-func renderRegistryCASetupJob(key string) *batchv1.Job {
-	return RenderSetupJob(RenderSetupJobInput{
+func TestRenderSetupJobDefaultRuntimeOmitsRuntimeClassAndPullSecrets(t *testing.T) {
+	t.Parallel()
+
+	rendered := mustRenderSetupJob(t, RenderSetupJobInput{
+		SetupJob: &workspacesv1alpha1.WorkspaceSetupJob{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      testSetupJobName,
+				Namespace: testTenantA,
+			},
+			Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
+				EnvSpecJSON: testValidEnvSpecJSON,
+				Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
+					EnvRepository: testEnvRepository,
+				},
+			},
+		},
+		JobName:      testSetupJobRenderName,
+		BuildKey:     testSetupJobBuildKey,
+		BuilderImage: testBuilderImage,
+	})
+
+	podSpec := rendered.Spec.Template.Spec
+	assert.Nil(t, podSpec.RuntimeClassName)
+	assert.Empty(t, podSpec.ImagePullSecrets)
+}
+
+func TestRenderSetupJobRequiresBaseImage(t *testing.T) {
+	t.Parallel()
+
+	_, err := RenderSetupJob(RenderSetupJobInput{
+		SetupJob: &workspacesv1alpha1.WorkspaceSetupJob{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      testSetupJobName,
+				Namespace: testTenantA,
+			},
+		},
+		JobName:      testSetupJobRenderName,
+		BuilderImage: testBuilderImage,
+	})
+	require.Error(t, err)
+}
+
+func renderRegistryCASetupJob(t *testing.T, key string) *batchv1.Job {
+	t.Helper()
+
+	return mustRenderSetupJob(t, RenderSetupJobInput{
 		SetupJob: &workspacesv1alpha1.WorkspaceSetupJob{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      testSetupJobName,
@@ -441,7 +639,7 @@ func renderRegistryCASetupJob(key string) *batchv1.Job {
 func TestRenderSetupJobMountsRegistryCABundle(t *testing.T) {
 	t.Parallel()
 
-	rendered := renderRegistryCASetupJob("root.pem")
+	rendered := renderRegistryCASetupJob(t, "root.pem")
 
 	podSpec := rendered.Spec.Template.Spec
 	assert.Contains(t, podSpec.Volumes, corev1.Volume{
@@ -472,7 +670,7 @@ func TestRenderSetupJobMountsRegistryCABundle(t *testing.T) {
 func TestRenderSetupJobDefaultsRegistryCABundleKey(t *testing.T) {
 	t.Parallel()
 
-	rendered := renderRegistryCASetupJob("")
+	rendered := renderRegistryCASetupJob(t, "")
 
 	var found *corev1.Volume
 	for i := range rendered.Spec.Template.Spec.Volumes {
@@ -566,8 +764,10 @@ func TestDecodeAndApplyBuildResult(t *testing.T) {
 	assert.Equal(t, int64(1500), status.PhaseDurations["total"])
 }
 
-func renderCacheScopeSetupJob(cacheScope string) *batchv1.Job {
-	return RenderSetupJob(RenderSetupJobInput{
+func renderCacheScopeSetupJob(t *testing.T, cacheScope string) *batchv1.Job {
+	t.Helper()
+
+	return mustRenderSetupJob(t, RenderSetupJobInput{
 		SetupJob: &workspacesv1alpha1.WorkspaceSetupJob{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      testSetupJobName,
@@ -590,15 +790,17 @@ func renderCacheScopeSetupJob(cacheScope string) *batchv1.Job {
 func TestRenderSetupJobScopesCachesToNamespaceByDefault(t *testing.T) {
 	t.Parallel()
 
-	rendered := renderCacheScopeSetupJob("")
+	rendered := renderCacheScopeSetupJob(t, "")
 
-	assert.Contains(t, rendered.Spec.Template.Spec.Containers[0].Args, "--cache-scope=namespace/"+testTenantA)
+	prepare := findSetupJobContainer(t, rendered.Spec.Template.Spec.InitContainers, setupJobPrepareContainerName)
+	assert.Contains(t, prepare.Args, "--cache-scope=namespace/"+testTenantA)
 }
 
 func TestRenderSetupJobUsesExplicitCacheScope(t *testing.T) {
 	t.Parallel()
 
-	rendered := renderCacheScopeSetupJob("principal/user-1")
+	rendered := renderCacheScopeSetupJob(t, "principal/user-1")
 
-	assert.Contains(t, rendered.Spec.Template.Spec.Containers[0].Args, "--cache-scope=principal/user-1")
+	prepare := findSetupJobContainer(t, rendered.Spec.Template.Spec.InitContainers, setupJobPrepareContainerName)
+	assert.Contains(t, prepare.Args, "--cache-scope=principal/user-1")
 }

@@ -37,6 +37,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/envbuilder"
+	"github.com/nekomeowww/rc/pkg/envspec"
 )
 
 const (
@@ -47,12 +48,17 @@ const (
 // WorkspaceSetupJobReconciler reconciles a WorkspaceSetupJob object.
 type WorkspaceSetupJobReconciler struct {
 	client.Client
-	Scheme            *runtime.Scheme
-	BuilderImage      string
-	BuildKitAddress   string
-	BuildKitNamespace string
-	Concurrency       SetupJobConcurrencyConfig
-	Clock             func() time.Time
+	Scheme       *runtime.Scheme
+	BuilderImage string
+	// SetupRuntimeClassName is the sandboxing RuntimeClass, gVisor in
+	// production, that root setups run under.
+	SetupRuntimeClassName string
+	// AllowDefaultSetupRuntime lets root setups run under the cluster default
+	// runtime when SetupRuntimeClassName is empty. Development only, for
+	// example kind e2e clusters.
+	AllowDefaultSetupRuntime bool
+	Concurrency              SetupJobConcurrencyConfig
+	Clock                    func() time.Time
 }
 
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspacesetupjobs,verbs=get;list;watch;create;update;patch;delete
@@ -93,7 +99,7 @@ func (r *WorkspaceSetupJobReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	}
 
 	// Step 1: Parse and validate EnvSpec JSON, deriving deterministic keys & Job name.
-	_, buildKey, contentHash, err := ComputeSetupJobKeys(setupJob.Spec)
+	parsed, buildKey, contentHash, err := ComputeSetupJobKeys(setupJob.Spec)
 	if err != nil {
 		setSetupJobTerminalStatus(
 			setupJob,
@@ -116,10 +122,6 @@ func (r *WorkspaceSetupJobReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		jobName = DeriveSetupJobBatchName(setupJob.Name, setupJob.UID, buildKey)
 		setupJob.Status.JobName = jobName
 	}
-	buildKitAddr := r.effectiveBuildKitAddress()
-	if setupJob.Status.BuildKitInstance == "" {
-		setupJob.Status.BuildKitInstance = buildKitAddr
-	}
 
 	// Step 2: Check whether the owned batch/v1 Job already exists.
 	batchJob := new(batchv1.Job)
@@ -128,28 +130,23 @@ func (r *WorkspaceSetupJobReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		Name:      jobName,
 	}, batchJob)
 	if apierrors.IsNotFound(err) {
-		return r.reconcilePending(ctx, before, setupJob, jobName, buildKey, buildKitAddr, now)
+		return r.reconcilePending(ctx, before, setupJob, parsed, jobName, buildKey, now)
 	}
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("get batch Job %s/%s: %w", setupJob.Namespace, jobName, err)
 	}
 
-	// Step 3: Observe running or finished Job and its Pods + Tier-1 buildkitd Pods.
+	// Step 3: Observe running or finished Job and its Pods.
 	jobPods, err := r.listJobPods(ctx, setupJob.Namespace, batchJob.Name)
 	if err != nil {
 		return ctrl.Result{}, err
-	}
-	buildKitPods, err := r.listBuildKitPods(ctx)
-	if err != nil {
-		log.Error(err, "Failed to list Tier-1 buildkitd Pods")
-		buildKitPods = nil
 	}
 
 	if isBatchJobComplete(batchJob) {
 		return r.reconcileSucceeded(ctx, before, setupJob, jobPods, now)
 	}
 	if failed, failReason, failMsg := isBatchJobFailed(batchJob); failed {
-		return r.reconcileFailed(ctx, before, setupJob, jobPods, buildKitPods, failReason, failMsg, now)
+		return r.reconcileFailed(ctx, before, setupJob, jobPods, failReason, failMsg, now)
 	}
 
 	// Still Building: check for Unschedulable slot release.
@@ -159,11 +156,11 @@ func (r *WorkspaceSetupJobReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		setupJob.Status.StartTime = &t
 	}
 	cfg := r.Concurrency.Effective()
-	if ShouldReleaseSlot(setupJob, jobPods, buildKitPods, now, cfg.UnschedulableGracePeriod) {
+	if ShouldReleaseSlot(setupJob, jobPods, now, cfg.UnschedulableGracePeriod) {
 		released := metav1.NewTime(now)
 		setupJob.Status.SlotReleasedAt = &released
 		setupJob.Status.Reason = ReasonSetupJobSlotReleased
-		setupJob.Status.Message = "Concurrency slot released because build Pod or buildkitd remained Unschedulable"
+		setupJob.Status.Message = "Concurrency slot released because build Pod remained Unschedulable"
 		setSetupJobReadyCondition(setupJob, metav1.ConditionFalse, ReasonSetupJobSlotReleased, setupJob.Status.Message)
 		log.Info("Released concurrency slot for unschedulable WorkspaceSetupJob", "name", setupJob.Name, "job", batchJob.Name)
 		return r.persistStatus(ctx, before, setupJob, 0)
@@ -176,7 +173,7 @@ func (r *WorkspaceSetupJobReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	setSetupJobReadyCondition(setupJob, metav1.ConditionFalse, setupJob.Status.Reason, setupJob.Status.Message)
 
 	requeueAfter := time.Duration(0)
-	if hasPendingUnschedulablePod(jobPods) || hasPendingUnschedulablePod(buildKitPods) {
+	if hasPendingUnschedulablePod(jobPods) {
 		requeueAfter = setupJobUnschedulableRequeueAfter
 	}
 
@@ -187,12 +184,41 @@ func (r *WorkspaceSetupJobReconciler) reconcilePending(
 	ctx context.Context,
 	before *workspacesv1alpha1.WorkspaceSetupJob,
 	setupJob *workspacesv1alpha1.WorkspaceSetupJob,
+	parsed *envspec.EnvSpec,
 	jobName string,
 	buildKey string,
-	buildKitAddr string,
 	now time.Time,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
+
+	// Fail closed: the setup runs as root inside the base image, so only a
+	// sandboxing RuntimeClass, or an explicit development opt-in, may run it.
+	if strings.TrimSpace(r.SetupRuntimeClassName) == "" && !r.AllowDefaultSetupRuntime {
+		setSetupJobTerminalStatus(
+			setupJob,
+			workspacesv1alpha1.WorkspaceSetupJobPhaseFailed,
+			ReasonSetupJobRuntimeClassRequired,
+			"Root setups require a sandboxing RuntimeClass: start the controller with "+
+				"--setup-runtime-class, or with --setup-allow-default-runtime on development clusters only",
+			now,
+		)
+		return r.persistStatus(ctx, before, setupJob, 0)
+	}
+
+	// NOTICE: The controller has no BasePresets catalog, so it cannot resolve
+	// a base preset to the image the setup runs in. Preset bases fail here
+	// until the controller is given a catalog.
+	baseImage, err := envbuilder.ResolveBaseImageRef(parsed.Base, nil)
+	if err != nil {
+		setSetupJobTerminalStatus(
+			setupJob,
+			workspacesv1alpha1.WorkspaceSetupJobPhaseFailed,
+			ReasonSetupJobInvalidSpec,
+			truncateString(fmt.Sprintf("Could not resolve EnvSpec base image: %v", err), 1024),
+			now,
+		)
+		return r.persistStatus(ctx, before, setupJob, 0)
+	}
 
 	// Fail-closed opt-in Secret validation before admitting or creating the Job.
 	secretNames := ReferencedSecretNames(setupJob.Spec)
@@ -228,13 +254,17 @@ func (r *WorkspaceSetupJobReconciler) reconcilePending(
 		return r.persistStatus(ctx, before, setupJob, setupJobQueueRequeueAfter)
 	}
 
-	rendered := RenderSetupJob(RenderSetupJobInput{
-		SetupJob:     setupJob,
-		JobName:      jobName,
-		BuildKey:     buildKey,
-		BuilderImage: r.effectiveBuilderImage(),
-		BuildKitAddr: buildKitAddr,
+	rendered, err := RenderSetupJob(RenderSetupJobInput{
+		SetupJob:         setupJob,
+		JobName:          jobName,
+		BuildKey:         buildKey,
+		BuilderImage:     r.effectiveBuilderImage(),
+		BaseImage:        baseImage,
+		RuntimeClassName: r.SetupRuntimeClassName,
 	})
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := ctrl.SetControllerReference(setupJob, rendered, r.Scheme); err != nil {
 		return ctrl.Result{}, fmt.Errorf("set controller reference on batch Job: %w", err)
 	}
@@ -298,7 +328,6 @@ func (r *WorkspaceSetupJobReconciler) reconcileFailed(
 	before *workspacesv1alpha1.WorkspaceSetupJob,
 	setupJob *workspacesv1alpha1.WorkspaceSetupJob,
 	jobPods []corev1.Pod,
-	buildKitPods []corev1.Pod,
 	jobFailReason string,
 	jobFailMsg string,
 	now time.Time,
@@ -317,7 +346,7 @@ func (r *WorkspaceSetupJobReconciler) reconcileFailed(
 	reason := ReasonSetupJobFailed
 	msg := "WorkspaceSetupJob failed"
 
-	if oom, oomSource := DetectCrossPodOOM(jobPods, buildKitPods, setupJob.Status.StartTime); oom {
+	if oom, oomSource := DetectJobPodOOM(jobPods); oom {
 		reason = ReasonSetupJobOutOfMemory
 		msg = fmt.Sprintf("Build failed due to out-of-memory kill in %s", oomSource)
 	} else if jobFailReason == "DeadlineExceeded" {
@@ -392,26 +421,6 @@ func (r *WorkspaceSetupJobReconciler) listJobPods(ctx context.Context, namespace
 	return podList.Items, nil
 }
 
-func (r *WorkspaceSetupJobReconciler) listBuildKitPods(ctx context.Context) ([]corev1.Pod, error) {
-	ns := strings.TrimSpace(r.BuildKitNamespace)
-	if ns == "" {
-		ns = DefaultBuildKitNamespace
-	}
-	var podList corev1.PodList
-	if err := r.List(
-		ctx,
-		&podList,
-		client.InNamespace(ns),
-		client.MatchingLabels{
-			BuildKitPodAppLabelKey: BuildKitPodAppLabelValue,
-		},
-	); err != nil {
-		return nil, fmt.Errorf("list buildkitd Pods in namespace %s: %w", ns, err)
-	}
-
-	return podList.Items, nil
-}
-
 func (r *WorkspaceSetupJobReconciler) persistStatus(
 	ctx context.Context,
 	before *workspacesv1alpha1.WorkspaceSetupJob,
@@ -433,14 +442,6 @@ func (r *WorkspaceSetupJobReconciler) effectiveBuilderImage() string {
 	}
 
 	return version.DefaultRCKubeImage()
-}
-
-func (r *WorkspaceSetupJobReconciler) effectiveBuildKitAddress() string {
-	if strings.TrimSpace(r.BuildKitAddress) != "" {
-		return r.BuildKitAddress
-	}
-
-	return DefaultBuildKitAddress
 }
 
 func (r *WorkspaceSetupJobReconciler) now() time.Time {

@@ -18,7 +18,6 @@ package workspaces
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -26,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -35,6 +35,8 @@ import (
 	"github.com/nekomeowww/rc/pkg/envbuilder"
 	"github.com/nekomeowww/rc/pkg/envspec"
 )
+
+const testOptedInPushSecret = "opted-in-push"
 
 const testValidEnvSpecJSON = `{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},"base":{"image":"registry.example.com/base:latest"}}`
 
@@ -77,9 +79,10 @@ func TestWorkspaceSetupJobReconcilerOptInSecretEnforced(t *testing.T) {
 		Build()
 
 	reconciler := &WorkspaceSetupJobReconciler{
-		Client:       c,
-		Scheme:       scheme,
-		BuilderImage: testBuilderImage,
+		Client:                   c,
+		Scheme:                   scheme,
+		BuilderImage:             testBuilderImage,
+		AllowDefaultSetupRuntime: true,
 	}
 
 	_, err := reconciler.Reconcile(ctx, ctrl.Request{
@@ -113,7 +116,7 @@ func TestWorkspaceSetupJobReconcilerLifecycleAndPublishSetups(t *testing.T) {
 
 	pushSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "opted-in-push",
+			Name:      testOptedInPushSecret,
 			Namespace: testNamespace,
 			Labels: map[string]string{
 				workspacesv1alpha1.BuildSecretOptInLabel: workspacesv1alpha1.BuildSecretOptInValue,
@@ -135,7 +138,7 @@ func TestWorkspaceSetupJobReconcilerLifecycleAndPublishSetups(t *testing.T) {
 			EnvSpecJSON: testValidEnvSpecJSON,
 			Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
 				EnvRepository: testEnvRepository,
-				PushSecretRef: "opted-in-push",
+				PushSecretRef: testOptedInPushSecret,
 			},
 			PublishSetups: true,
 		},
@@ -148,9 +151,10 @@ func TestWorkspaceSetupJobReconcilerLifecycleAndPublishSetups(t *testing.T) {
 		Build()
 
 	reconciler := &WorkspaceSetupJobReconciler{
-		Client:       c,
-		Scheme:       scheme,
-		BuilderImage: testBuilderImage,
+		Client:                c,
+		Scheme:                scheme,
+		BuilderImage:          testBuilderImage,
+		SetupRuntimeClassName: testSetupRuntimeClass,
 		Clock: func() time.Time {
 			return now
 		},
@@ -170,11 +174,23 @@ func TestWorkspaceSetupJobReconcilerLifecycleAndPublishSetups(t *testing.T) {
 	assert.Equal(t, workspacesv1alpha1.WorkspaceSetupJobPhaseBuilding, current.Status.Phase)
 	require.NotEmpty(t, current.Status.JobName)
 
+	assert.Empty(t, current.Status.BuildKitInstance, "the in-place builder uses no buildkitd")
+
 	var batchJob batchv1.Job
 	require.NoError(t, c.Get(ctx, types.NamespacedName{
 		Namespace: testNamespace,
 		Name:      current.Status.JobName,
 	}, &batchJob))
+	podSpec := batchJob.Spec.Template.Spec
+	require.NotNil(t, podSpec.RuntimeClassName)
+	assert.Equal(t, testSetupRuntimeClass, *podSpec.RuntimeClassName)
+	run := findSetupJobContainer(t, podSpec.InitContainers, setupJobRunContainerName)
+	assert.Equal(t, testBaseImage, run.Image)
+	assert.Equal(t, []corev1.LocalObjectReference{
+		{
+			Name: testOptedInPushSecret,
+		},
+	}, podSpec.ImagePullSecrets)
 
 	// Simulate Job completion + /dev/termination-log BuildResult.
 	resultPayload, err := envbuilder.EncodeTerminationLog(envbuilder.BuildResult{
@@ -264,7 +280,7 @@ func TestWorkspaceSetupJobReconcilerLifecycleAndPublishSetups(t *testing.T) {
 	assert.Equal(t, testSetupMountPath, published.Spec.MountPath)
 }
 
-func TestWorkspaceSetupJobReconcilerCrossPodOOMAttribution(t *testing.T) {
+func TestWorkspaceSetupJobReconcilerJobPodOOMAttribution(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -310,12 +326,6 @@ func TestWorkspaceSetupJobReconcilerCrossPodOOMAttribution(t *testing.T) {
 		},
 	}
 
-	failRes, err := json.Marshal(envbuilder.BuildResult{
-		Phase: envbuilder.BuildPhaseFailed,
-		Error: "rpc error: code = Unavailable desc = transport is closing",
-	})
-	require.NoError(t, err)
-
 	jobPod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "rc-setup-oom-job-pod",
@@ -331,31 +341,8 @@ func TestWorkspaceSetupJobReconcilerCrossPodOOMAttribution(t *testing.T) {
 					Name: setupJobContainerName,
 					State: corev1.ContainerState{
 						Terminated: &corev1.ContainerStateTerminated{
-							ExitCode: 1,
-							Message:  string(failRes),
-						},
-					},
-				},
-			},
-		},
-	}
-
-	buildKitPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      testBuildKitPodName,
-			Namespace: DefaultBuildKitNamespace,
-			Labels: map[string]string{
-				BuildKitPodAppLabelKey: BuildKitPodAppLabelValue,
-			},
-		},
-		Status: corev1.PodStatus{
-			ContainerStatuses: []corev1.ContainerStatus{
-				{
-					Name: "buildkitd",
-					LastTerminationState: corev1.ContainerState{
-						Terminated: &corev1.ContainerStateTerminated{
-							Reason:     testReasonOOMKilled,
-							FinishedAt: metav1.NewTime(now.Add(-30 * time.Second)),
+							ExitCode: 137,
+							Reason:   testReasonOOMKilled,
 						},
 					},
 				},
@@ -366,19 +353,19 @@ func TestWorkspaceSetupJobReconcilerCrossPodOOMAttribution(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&workspacesv1alpha1.WorkspaceSetupJob{}).
-		WithObjects(setupJob, failedBatchJob, jobPod, buildKitPod).
+		WithObjects(setupJob, failedBatchJob, jobPod).
 		Build()
 
 	reconciler := &WorkspaceSetupJobReconciler{
-		Client:            c,
-		Scheme:            scheme,
-		BuildKitNamespace: DefaultBuildKitNamespace,
+		Client:                c,
+		Scheme:                scheme,
+		SetupRuntimeClassName: testSetupRuntimeClass,
 		Clock: func() time.Time {
 			return now
 		},
 	}
 
-	_, err = reconciler.Reconcile(ctx, ctrl.Request{
+	_, err := reconciler.Reconcile(ctx, ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Namespace: testNamespace,
 			Name:      setupJob.Name,
@@ -393,5 +380,98 @@ func TestWorkspaceSetupJobReconcilerCrossPodOOMAttribution(t *testing.T) {
 	}, &updated))
 	assert.Equal(t, workspacesv1alpha1.WorkspaceSetupJobPhaseFailed, updated.Status.Phase)
 	assert.Equal(t, ReasonSetupJobOutOfMemory, updated.Status.Reason)
-	assert.Contains(t, updated.Status.Message, "buildkitd/buildkitd-0")
+	assert.Contains(t, updated.Status.Message, "job-pod/rc-setup-oom-job-pod")
+}
+
+func reconcileUnstartedSetupJob(
+	t *testing.T,
+	name string,
+	envSpecJSON string,
+	configure func(*WorkspaceSetupJobReconciler),
+) (workspacesv1alpha1.WorkspaceSetupJob, []batchv1.Job) {
+	t.Helper()
+
+	ctx := context.Background()
+	scheme := newSetupTestScheme(t)
+	setupJob := &workspacesv1alpha1.WorkspaceSetupJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       name,
+			Namespace:  testNamespace,
+			UID:        types.UID("uid-" + name),
+			Generation: 1,
+		},
+		Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
+			EnvSpecJSON: envSpecJSON,
+			Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
+				EnvRepository: testEnvRepository,
+			},
+		},
+	}
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&workspacesv1alpha1.WorkspaceSetupJob{}).
+		WithObjects(setupJob).
+		Build()
+	reconciler := &WorkspaceSetupJobReconciler{
+		Client:       c,
+		Scheme:       scheme,
+		BuilderImage: testBuilderImage,
+	}
+	configure(reconciler)
+
+	key := types.NamespacedName{
+		Namespace: testNamespace,
+		Name:      name,
+	}
+	_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	var updated workspacesv1alpha1.WorkspaceSetupJob
+	require.NoError(t, c.Get(ctx, key, &updated))
+	var jobs batchv1.JobList
+	require.NoError(t, c.List(ctx, &jobs))
+
+	return updated, jobs.Items
+}
+
+func TestWorkspaceSetupJobReconcilerRefusesRootSetupWithoutRuntimeClass(t *testing.T) {
+	t.Parallel()
+
+	updated, jobs := reconcileUnstartedSetupJob(t, "build-no-runtime", testValidEnvSpecJSON, func(*WorkspaceSetupJobReconciler) {})
+
+	assert.Equal(t, workspacesv1alpha1.WorkspaceSetupJobPhaseFailed, updated.Status.Phase)
+	assert.Equal(t, ReasonSetupJobRuntimeClassRequired, updated.Status.Reason)
+	assert.Contains(t, updated.Status.Message, "--setup-runtime-class")
+	assert.NotNil(t, updated.Status.CompletionTime)
+	ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceSetupJobConditionReady)
+	require.NotNil(t, ready)
+	assert.Equal(t, metav1.ConditionFalse, ready.Status)
+	assert.Equal(t, ReasonSetupJobRuntimeClassRequired, ready.Reason)
+	assert.Empty(t, jobs)
+}
+
+func TestWorkspaceSetupJobReconcilerAllowsDefaultRuntimeForDevelopment(t *testing.T) {
+	t.Parallel()
+
+	updated, jobs := reconcileUnstartedSetupJob(t, "build-default-runtime", testValidEnvSpecJSON, func(r *WorkspaceSetupJobReconciler) {
+		r.AllowDefaultSetupRuntime = true
+	})
+
+	assert.Equal(t, workspacesv1alpha1.WorkspaceSetupJobPhaseBuilding, updated.Status.Phase)
+	require.Len(t, jobs, 1)
+	assert.Nil(t, jobs[0].Spec.Template.Spec.RuntimeClassName)
+}
+
+func TestWorkspaceSetupJobReconcilerFailsUnresolvableBasePreset(t *testing.T) {
+	t.Parallel()
+
+	presetSpec := `{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},"base":{"preset":"ubuntu"}}`
+	updated, jobs := reconcileUnstartedSetupJob(t, "build-preset", presetSpec, func(r *WorkspaceSetupJobReconciler) {
+		r.SetupRuntimeClassName = testSetupRuntimeClass
+	})
+
+	assert.Equal(t, workspacesv1alpha1.WorkspaceSetupJobPhaseFailed, updated.Status.Phase)
+	assert.Equal(t, ReasonSetupJobInvalidSpec, updated.Status.Reason)
+	assert.Contains(t, updated.Status.Message, "Could not resolve EnvSpec base image")
+	assert.Empty(t, jobs)
 }

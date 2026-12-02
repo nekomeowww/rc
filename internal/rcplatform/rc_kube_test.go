@@ -219,3 +219,21 @@ func TestLinuxTranscriptReaderUsesImageRCKube(t *testing.T) {
 	assert.Empty(t, pod.Spec.InitContainers)
 	assert.Equal(t, []string{"rc-kube", transcriptCommand, testProcessName}, pod.Spec.Containers[0].Command)
 }
+
+func TestRCKubeInjectionForPodsOutsideRCPlatform(t *testing.T) {
+	t.Parallel()
+
+	install, volume, mount, err := RCKubeInjection(testRCKubeImage)
+	require.NoError(t, err)
+	assert.Equal(t, RCKubeInstallContainerName, install.Name)
+	assert.Equal(t, testRCKubeImage, install.Image)
+	assert.Equal(t, []string{"/usr/local/bin/rc-kube", "install", RCKubeDirectory}, install.Command)
+	assert.Equal(t, rcKubeVolumeName, volume.Name)
+	assert.NotNil(t, volume.EmptyDir)
+	assert.Equal(t, rcKubeVolumeName, mount.Name)
+	assert.Equal(t, RCKubeDirectory, mount.MountPath)
+	assert.True(t, mount.ReadOnly)
+
+	_, _, _, err = RCKubeInjection("")
+	require.Error(t, err)
+}

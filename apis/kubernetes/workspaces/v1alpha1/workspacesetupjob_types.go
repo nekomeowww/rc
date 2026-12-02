@@ -87,6 +87,8 @@ type WorkspaceSetupJobTarget struct {
 
 	// flatten folds relocatable overlays into the baked Runner Image instead of
 	// publishing separate WorkspaceSetup OCI artifacts.
+	// Ignored by the in-place builder, which always folds overlays into the
+	// environment image.
 	// +optional
 	Flatten bool `json:"flatten,omitempty"`
 
@@ -111,12 +113,15 @@ type WorkspaceSetupJobOutput struct {
 
 	// setupRepository is the optional destination OCI repository prefix for
 	// compiled WorkspaceSetup overlays when target.flatten is false.
+	// Ignored by the in-place builder, which folds overlays into the
+	// environment image instead of publishing them separately.
 	// +kubebuilder:validation:MaxLength=256
 	// +optional
 	SetupRepository string `json:"setupRepository,omitempty"`
 
 	// cacheRepository is the optional destination OCI repository for BuildKit
 	// registry cache import/export (mode=max).
+	// Ignored by the in-place builder, which runs no BuildKit.
 	// +kubebuilder:validation:MaxLength=256
 	// +optional
 	CacheRepository string `json:"cacheRepository,omitempty"`
@@ -134,9 +139,10 @@ type WorkspaceSetupJobOutput struct {
 
 	// registryCABundleRef names a ConfigMap in the same namespace holding PEM
 	// CA certificates the builder trusts, in addition to the system pool, for
-	// registry TLS (for example a registry signed by a private CA). buildkitd
-	// pulls and pushes with its own trust configuration, so the daemon needs
-	// the same CA in buildkitd.toml.
+	// registry TLS (for example a registry signed by a private CA). The build
+	// stages that pull and push trust it; the node's container runtime, which
+	// pulls the base image the setup runs in, needs the CA configured
+	// separately.
 	// +optional
 	RegistryCABundleRef *WorkspaceSetupJobConfigMapKeyRef `json:"registryCABundleRef,omitempty"`
 }
@@ -182,7 +188,9 @@ type WorkspaceSetupJobSecretRef struct {
 }
 
 // WorkspaceSetupJobSpec defines an immutable request to compile an EnvSpec v1
-// recipe into digest-pinned OCI artifacts using rootless BuildKit.
+// recipe into digest-pinned OCI artifacts. The setup runs in place, as root,
+// inside the base image under a sandboxing RuntimeClass, and the captured
+// filesystem changes are pushed as one layer on top of the base image.
 type WorkspaceSetupJobSpec struct {
 	// envSpecJSON is the canonical EnvSpec v1 JSON document to compile.
 	// +kubebuilder:validation:MinLength=2
@@ -427,7 +435,8 @@ type WorkspaceSetupJobStatus struct {
 	// +optional
 	JobName string `json:"jobName,omitempty"`
 
-	// buildKitInstance identifies the Tier-1 buildkitd Pod/endpoint used for this build.
+	// buildKitInstance identified the Tier-1 buildkitd Pod/endpoint used for this build.
+	// Deprecated: ignored and no longer written; the in-place builder runs no buildkitd.
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	BuildKitInstance string `json:"buildKitInstance,omitempty"`
@@ -468,7 +477,7 @@ type WorkspaceSetupJobStatus struct {
 	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
 
 	// slotReleasedAt records when the concurrency slot was released early
-	// because the underlying build Pod or buildkitd daemon remained Unschedulable.
+	// because the underlying build Pod remained Unschedulable.
 	// +optional
 	SlotReleasedAt *metav1.Time `json:"slotReleasedAt,omitempty"`
 

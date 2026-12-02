@@ -46,6 +46,7 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | `pkg/syncx` | `Semaphore`, close-safe `Queue[T]`, and singleflight-coalesced `Poller[T]` | Limiting concurrency, bridging close-safe queues, or coalescing readiness polling |
 | `pkg/envd` | E2B `envd` wire constants, REST payload types, `NewErrorFromAPIError`, signed file URL helpers, and `IsSimilarToHTTPRequest` heuristic | Implementing or routing E2B `envd` requests |
 | `pkg/execd` | OpenSandbox `execd` wire constants, SSE/command/file payload types, `NewErrorFromAPIError`, glob helpers, and `IsSimilarToHTTPRequest` heuristic | Implementing or routing OpenSandbox `execd` requests |
+| `pkg/fslayer` | Root filesystem snapshot, diff, and OCI layer writer (whiteouts, hardlinks, xattrs, mount point skipping) | Capturing what a setup changed in place as an image layer, without a build daemon |
 | `pkg/needy` | Runtime environment dependency profile definitions and installers | Managing sandbox toolchain/runtime dependencies |
 | `pkg/output` | CLI structured output formatting (tables, JSON, YAML) | Rendering `rcctl` CLI command output |
 | `pkg/utils/humantime` | Human-readable duration/time formatting | Formatting durations in CLI output and logs |

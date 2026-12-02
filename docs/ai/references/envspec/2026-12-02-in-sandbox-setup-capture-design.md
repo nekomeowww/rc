@@ -1,0 +1,108 @@
+# In-sandbox setup capture for `WorkspaceSetupJob`
+
+> Status: owner chose the direction (gVisor, root allowed, captured OCI layer) on
+> 2026-12-02; this note is the design for the first slices.
+> Supersedes: the BuildKit backend of
+> [Spec 2](2026-11-30-rc-envbuilder-setup-operators-spec.md) and
+> [ADR-0014](../../../adr/0014-build-envspecs-with-workspace-setup-jobs.md) once
+> it lands. The `WorkspaceSetupJob` API contract stays.
+
+## Problem
+
+The BuildKit backend shares one rootless `buildkitd` across tenants. Most of
+its open problems come from that sharing: `--oci-worker-no-process-sandbox`
+(no cancellation, RUN steps see other builds' processes), an unauthenticated
+daemon port, and cache scoping. It is also a second runtime to operate next to
+the device runtime, and its logs live in the daemon, not with the build.
+
+Users only need a place to customize their image: run their setup scripts and
+install system packages as root, keep the result so devices start fast, and
+read the setup log when a script fails. Build and runtime are trusted equally.
+
+## Decision
+
+Run the setup in the same kind of sandbox the device runs in, and let
+`rc-kube` capture what the setup changed as one OCI layer:
+
+1. The build Pod runs the **base image itself** as root under the configured
+   `RuntimeClass` (gVisor in production). An init container copies `rc-kube`
+   into an `emptyDir`, as Workspace Pods already do.
+2. `rc-kube envbuild` records the root filesystem, runs the EnvSpec steps in
+   place (packages, Dev Container Features, `run` layers, overlays installed
+   at their mount path), then records it again.
+3. The difference becomes one OCI layer (changed entries plus whiteouts for
+   deleted paths). `rc-kube` appends it to the base image, sets the image
+   config the compiler already derives, and pushes `envRepository:<buildKey>`.
+4. Status is unchanged: `resolvedEnv.image`, `steps`, `cacheStats`,
+   `phaseDurations`, `failedStep.logTail`. devices-api and Cloud need no change.
+
+Rejected for now:
+
+- `runsc tar rootfs-upper` on the node: exact and fast (~1 s for 494 MB), but
+  needs a privileged node agent with runsc state access and only works under
+  gVisor.
+- `runsc fscheckpoint` / `dev.gvisor.tar.rootfs.upper`: restore only with the
+  same runsc binary, or a host file path on every node.
+- System directories on a PVC: apt ~6× slower and freezes the base `/usr`.
+
+## Evidence
+
+Dev cluster, gVisor `runsc` release-20261102.0, `ubuntu:24.04`, root
+`apt-get install build-essential jq`:
+
+| Step | Time |
+| --- | --- |
+| Walk rootfs before (3,443 entries) | 0.19 s |
+| apt install | 34 s |
+| Walk rootfs after (10,022 entries) | 0.18 s |
+| Diff (7,018 changed, 4 deleted) | 0.03 s |
+| tar + gzip (171 MB) | 5.5 s |
+
+The layer (changed entries from `tar --no-recursion`, plus whiteouts for the
+two deleted top-level paths) was appended to the base image with
+`crane append`, pushed, and booted on another node under gVisor and under runc.
+Both passed: `jq`, `gcc` and `make` present, `dpkg --audit` clean, both
+deleted paths gone, a C program compiled and ran, and a further
+`apt-get install tree` worked (4 s gVisor, 7 s runc).
+
+## Capture rules
+
+- Walk with `lstat`, never following symlinks. Skip every mount point listed
+  in `/proc/self/mountinfo` except `/` (this drops `/proc`, `/sys`, `/dev`,
+  Kubernetes-managed `/etc/hosts`, `/etc/resolv.conf`, `/etc/hostname`, secret
+  and `rc-kube` mounts), plus the build's own scratch directory.
+- An entry changed when its type, size, mode, uid, gid, mtime, ctime or
+  symlink target differs. ctime catches writes that restore mtime.
+- A deleted directory gets one whiteout; its children get none. A path that
+  changed type is written as the new entry (OCI replaces it).
+- Changed entries sharing an inode are written as tar hardlinks to the first.
+- Keep `security.capability` and `user.*` xattrs (PAX `SCHILY.xattr.*`).
+- Entries are written in lexical order so the same tree gives the same layer.
+
+## Pod shape
+
+- `runtimeClassName` from a controller flag. Without one the controller
+  refuses to run root setups unless an explicit development flag allows the
+  default runtime (kind e2e).
+- `runAsUser: 0`, `allowPrivilegeEscalation: true` for the setup container
+  only; no service account token; build secrets projected under a mount the
+  capture skips.
+- Init container: `rc-kube` image, copies the binary into `/rc`.
+
+## Slices
+
+1. `pkg/envbuilder`: filesystem snapshot, diff, and layer writer (pure Go,
+   unit-tested on a temp dir tree).
+2. `rc-kube envbuild` in-place executor: run the compiled steps without
+   BuildKit, capture, append, push; same `BuildResult` termination log.
+3. Controller: render the new Pod shape, `--setup-runtime-class`; e2e on kind
+   with the development flag.
+4. Remove the BuildKit backend (`buildkitd` discovery, cache repository, OOM
+   attribution of the daemon).
+5. Setup logs to object storage with a short TTL (`pkg/logsink`).
+6. GPU devices: HAMi CDI with gVisor `nvproxy`.
+7. Port-forward into gVisor devices.
+
+## Verification
+
+Pending (filled in by slice 1–3 evidence).

@@ -48,17 +48,11 @@ type InPlacePlan struct {
 }
 
 // PlanInPlace turns the bake of spec into ordered shell steps: packages
-// first, then features and run layers in their declared order. Features must
+// first, then features and run layers in their declared order. Overlays are
+// built separately, see buildOverlays. Features must
 // be pre-fetched, sorted as PrefetchFeatures returns them. secrets maps secret
 // IDs referenced by secret env values to their content.
 func PlanInPlace(spec *envspec.EnvSpec, features []PreparedFeature, secrets map[string][]byte) (*InPlacePlan, error) {
-	// TODO: Install pixi, proto and OCI overlays at their mount path in place
-	// and fold them into the captured layer; until then an EnvSpec with
-	// overlays fails instead of building without them.
-	if len(spec.Overlays) > 0 {
-		return nil, errors.New("overlays are not supported by the in-place builder yet")
-	}
-
 	plan := &InPlacePlan{
 		ImageEnv: map[string]string{},
 	}
@@ -156,7 +150,8 @@ type StepRunner func(ctx context.Context, step InPlaceStep, env []string, out io
 // PushRequest asks an ImagePusher to append one layer to a base image, apply
 // the config changes, and push the result.
 type PushRequest struct {
-	// BaseRef is the digest-pinned base image (or index) to build on.
+	// BaseRef is the digest-pinned base image (or index) to build on; empty
+	// builds a single-layer image, as for an overlay.
 	BaseRef string
 	// TargetRef is the tag to push.
 	TargetRef string
@@ -165,7 +160,9 @@ type PushRequest struct {
 	// Layer opens the uncompressed layer tar.
 	Layer func() (io.ReadCloser, error)
 	// Env is merged over the base image's environment.
-	Env        map[string]string
+	Env map[string]string
+	// Labels are added to the image config.
+	Labels     map[string]string
 	User       string
 	WorkingDir string
 }
@@ -181,10 +178,13 @@ type InPlaceOptions struct {
 	Target         envspec.CompileTarget
 	RegistryPrefix string
 	RepoName       string
-	BasePresets    map[string]string
-	BuilderVersion string
-	NoCache        bool
-	Push           bool
+	// SetupRepository is the repository prefix built overlays are pushed
+	// under, <prefix>/<name>. Defaults to <RegistryPrefix>/setups.
+	SetupRepository string
+	BasePresets     map[string]string
+	BuilderVersion  string
+	NoCache         bool
+	Push            bool
 	// CacheScope keeps the artifacts of one scope from being reused by
 	// another; see BuildOptions.CacheScope.
 	CacheScope string
@@ -194,9 +194,12 @@ type InPlaceOptions struct {
 	Root string
 	// Skip lists paths under Root that are not captured, such as mount points.
 	Skip []string
-	// ScratchDir holds pre-fetched features and the layer between stages; it
-	// is never captured.
+	// ScratchDir holds pre-fetched features, overlay tools, and layers
+	// between stages; it is never captured.
 	ScratchDir string
+	// ToolsDir holds the pixi and proto binaries the prepare stage copies
+	// into ScratchDir for building overlays. Defaults to DefaultToolsDir.
+	ToolsDir string
 	// StepEnv is the environment every step starts from.
 	StepEnv []string
 	// RunStep runs a step; ShellStepRunner when nil.
@@ -227,6 +230,7 @@ type PreparedBuild struct {
 	// HitDigest is the digest of the artifact the registry already holds.
 	HitDigest      string            `json:"hitDigest,omitempty"`
 	Features       []PreparedFeature `json:"features,omitempty"`
+	Overlays       []PreparedOverlay `json:"overlays,omitempty"`
 	PhaseDurations map[string]int64  `json:"phaseDurations,omitempty"`
 	// Error is why the stage failed; later stages skip their work.
 	Error string `json:"error,omitempty"`
@@ -240,9 +244,28 @@ type SetupRun struct {
 	LayerPath      string            `json:"layerPath,omitempty"`
 	Layer          fslayer.Stats     `json:"layer"`
 	ImageEnv       map[string]string `json:"imageEnv,omitempty"`
+	Overlays       []BuiltOverlay    `json:"overlays,omitempty"`
 	PhaseDurations map[string]int64  `json:"phaseDurations,omitempty"`
 	Error          string            `json:"error,omitempty"`
 	Cancelled      bool              `json:"cancelled,omitempty"`
+}
+
+// NeedsRun reports whether the run stage has anything to build: the
+// environment on a registry miss, or an overlay the registry does not hold.
+func (p *PreparedBuild) NeedsRun() bool {
+	if p.Error != "" {
+		return false
+	}
+	if p.HitDigest == "" {
+		return true
+	}
+	for _, po := range p.Overlays {
+		if po.Resolved == nil {
+			return true
+		}
+	}
+
+	return false
 }
 
 // InPlaceBuilder builds an EnvSpec by running its steps in the build's own
@@ -284,7 +307,7 @@ func (b *InPlaceBuilder) Build(ctx context.Context, opts InPlaceOptions) (*Build
 		return nil, err
 	}
 	var run *SetupRun
-	if prepared.Error == "" && prepared.HitDigest == "" {
+	if prepared.NeedsRun() {
 		run, _ = RunSetup(ctx, opts, prepared)
 	}
 
@@ -351,12 +374,24 @@ func (b *InPlaceBuilder) Prepare(ctx context.Context, opts InPlaceOptions) (*Pre
 
 	headStart := time.Now()
 	hitDigest, hit, err := checkRegistryHead(ctx, b.registry, prepared.EnvTagRef, opts.NoCache, emitter)
+	if err == nil {
+		setupRepo := opts.SetupRepository
+		if strings.TrimSpace(setupRepo) == "" {
+			setupRepo = regPrefix + "/setups"
+		}
+		prepared.Overlays, err = prepareOverlays(ctx, b.registry, opts, setupRepo, builderVer)
+	}
 	prepared.PhaseDurations[phaseHeadCheck] = time.Since(headStart).Milliseconds()
 	if err != nil {
 		return fail(err)
 	}
 	if hit {
 		prepared.HitDigest = hitDigest
+	}
+	if err := copyOverlayTools(prepared.Overlays, opts.ToolsDir, filepath.Join(opts.ScratchDir, "bin")); err != nil {
+		return fail(err)
+	}
+	if hit {
 		return prepared, nil
 	}
 
@@ -390,30 +425,62 @@ func RunSetup(ctx context.Context, opts InPlaceOptions, prepared *PreparedBuild)
 	}
 	emitter := NewProgressEmitter(opts.ProgressWriter, opts.OnProgress)
 
-	plan, err := PlanInPlace(opts.Spec, prepared.Features, opts.Secrets)
-	if err != nil {
-		return fail(err)
-	}
-	run.ImageEnv = plan.ImageEnv
-
 	root := opts.Root
 	if root == "" {
 		root = "/"
 	}
+	if prepared.HitDigest == "" {
+		if err := runEnvironment(ctx, opts, emitter, prepared, root, run); err != nil {
+			return fail(err)
+		}
+	}
+
+	overlaysStart := time.Now()
+	err := buildOverlays(ctx, opts, emitter, root, prepared.Overlays, run)
+	if len(run.Overlays) > 0 || err != nil {
+		run.PhaseDurations[phaseBuildOverlays] = time.Since(overlaysStart).Milliseconds()
+	}
+	if err != nil {
+		return fail(err)
+	}
+
+	return run, nil
+}
+
+// runEnvironment runs the bake steps in place and captures what they changed
+// under root, except the overlays' mount paths, into the environment layer.
+func runEnvironment(
+	ctx context.Context,
+	opts InPlaceOptions,
+	emitter *ProgressEmitter,
+	prepared *PreparedBuild,
+	root string,
+	run *SetupRun,
+) error {
+	plan, err := PlanInPlace(opts.Spec, prepared.Features, opts.Secrets)
+	if err != nil {
+		return err
+	}
+	run.ImageEnv = plan.ImageEnv
+
+	skip := append(append([]string(nil), opts.Skip...), skipUnder(root, opts.ScratchDir)...)
+	for _, po := range prepared.Overlays {
+		skip = append(skip, po.MountPath)
+	}
 	snapOpts := fslayer.Options{
 		Root: root,
-		Skip: append(append([]string(nil), opts.Skip...), skipUnder(root, opts.ScratchDir)...),
+		Skip: skip,
 	}
 	before, err := fslayer.Take(snapOpts)
 	if err != nil {
-		return fail(err)
+		return err
 	}
 
 	stepsStart := time.Now()
 	err = runInPlaceSteps(ctx, opts, emitter, plan.Steps, run)
 	run.PhaseDurations[phaseBuildSteps] = time.Since(stepsStart).Milliseconds()
 	if err != nil {
-		return fail(err)
+		return err
 	}
 
 	captureStart := time.Now()
@@ -421,7 +488,7 @@ func RunSetup(ctx context.Context, opts InPlaceOptions, prepared *PreparedBuild)
 	run.Layer, err = captureLayer(snapOpts, before, run.LayerPath)
 	run.PhaseDurations[phaseBuildCapture] = time.Since(captureStart).Milliseconds()
 	if err != nil {
-		return fail(err)
+		return err
 	}
 	emitter.Emit(ProgressEvent{
 		Phase:  phaseBuildCapture,
@@ -435,12 +502,13 @@ func RunSetup(ctx context.Context, opts InPlaceOptions, prepared *PreparedBuild)
 		DurationMs: run.PhaseDurations[phaseBuildCapture],
 	})
 
-	return run, nil
+	return nil
 }
 
-// Publish turns the results of the earlier stages into the build outcome:
-// the existing artifact on a registry hit, a failure when a stage failed,
-// and otherwise base + captured layer pushed to the buildKey tag.
+// Publish turns the results of the earlier stages into the build outcome: a
+// failure when a stage failed; otherwise the environment image (the existing
+// one on a registry hit, or base + captured layer pushed to the buildKey
+// tag) and every overlay, built ones pushed as images of their own.
 func (b *InPlaceBuilder) Publish(
 	ctx context.Context,
 	opts InPlaceOptions,
@@ -463,7 +531,6 @@ func (b *InPlaceBuilder) Publish(
 			BuildKey:    prepared.BuildKey,
 			ContentHash: prepared.ContentHash,
 			Image:       image,
-			Flattened:   true,
 			Runtime:     opts.Spec.Runtime,
 		}
 	}
@@ -490,51 +557,72 @@ func (b *InPlaceBuilder) Publish(
 	switch {
 	case prepared.Error != "":
 		return finish(errors.New(prepared.Error))
-	case prepared.HitDigest != "":
-		env := resolved(canonicalDigestRef(prepared.EnvRepo, prepared.HitDigest))
-		result.ResolvedEnv = &env
-		result.CacheStats.RegistryHeadHit = true
-		return finish(nil)
-	case run == nil:
-		return finish(errors.New("setup did not run"))
-	case run.Error != "":
+	case run != nil && run.Error != "":
 		return finish(errors.New(run.Error))
+	case run == nil && prepared.NeedsRun():
+		return finish(errors.New("setup did not run"))
+	}
+	if !opts.Push && prepared.NeedsRun() {
+		env := resolved(prepared.EnvTagRef)
+		result.ResolvedEnv = &env
+		return finish(nil)
+	}
+	if prepared.NeedsRun() && (b == nil || b.pusher == nil) {
+		return finish(errors.New("in-place builder needs an image pusher"))
 	}
 
-	image := prepared.EnvTagRef
-	if opts.Push {
-		if b == nil || b.pusher == nil {
-			return finish(errors.New("in-place builder needs an image pusher"))
-		}
-		workdir := opts.Spec.Runtime.Workdir
-		if workdir == "" {
-			workdir = envspec.DefaultWorkdir
-		}
-		layerPath := run.LayerPath
-		pushStart := time.Now()
-		digest, err := b.pusher.AppendAndPush(ctx, PushRequest{
-			BaseRef:   prepared.BaseRef,
-			TargetRef: prepared.EnvTagRef,
-			Platform:  resolveOCIPlatform(opts.Spec.Platform, opts.Target),
-			Layer: func() (io.ReadCloser, error) {
-				return os.Open(layerPath)
-			},
-			Env:        run.ImageEnv,
-			User:       fmt.Sprintf("%d:%d", DefaultRemoteUID, DefaultRemoteGID),
-			WorkingDir: workdir,
-		})
-		phaseDurations[phaseBuildPush] = time.Since(pushStart).Milliseconds()
+	image := canonicalDigestRef(prepared.EnvRepo, prepared.HitDigest)
+	if prepared.HitDigest == "" {
+		digest, err := b.pushEnvironment(ctx, opts, prepared, run, phaseDurations)
 		if err != nil {
-			return finish(fmt.Errorf("push %s: %w", prepared.EnvTagRef, err))
+			return finish(err)
 		}
-		if digest != "" {
-			image = canonicalDigestRef(prepared.EnvRepo, digest)
-		}
+		image = canonicalDigestRef(prepared.EnvRepo, digest)
+	}
+	overlays, err := b.publishOverlays(ctx, opts, prepared, run, phaseDurations)
+	if err != nil {
+		return finish(err)
 	}
 	env := resolved(image)
+	env.Overlays = overlays
 	result.ResolvedEnv = &env
+	result.CacheStats.RegistryHeadHit = !prepared.NeedsRun()
 
 	return finish(nil)
+}
+
+// pushEnvironment appends the captured environment layer to the base image
+// and pushes it to the buildKey tag.
+func (b *InPlaceBuilder) pushEnvironment(
+	ctx context.Context,
+	opts InPlaceOptions,
+	prepared *PreparedBuild,
+	run *SetupRun,
+	phaseDurations map[string]int64,
+) (string, error) {
+	workdir := opts.Spec.Runtime.Workdir
+	if workdir == "" {
+		workdir = envspec.DefaultWorkdir
+	}
+	layerPath := run.LayerPath
+	pushStart := time.Now()
+	digest, err := b.pusher.AppendAndPush(ctx, PushRequest{
+		BaseRef:   prepared.BaseRef,
+		TargetRef: prepared.EnvTagRef,
+		Platform:  resolveOCIPlatform(opts.Spec.Platform, opts.Target),
+		Layer: func() (io.ReadCloser, error) {
+			return os.Open(layerPath)
+		},
+		Env:        run.ImageEnv,
+		User:       fmt.Sprintf("%d:%d", DefaultRemoteUID, DefaultRemoteGID),
+		WorkingDir: workdir,
+	})
+	phaseDurations[phaseBuildPush] = time.Since(pushStart).Milliseconds()
+	if err != nil {
+		return "", fmt.Errorf("push %s: %w", prepared.EnvTagRef, err)
+	}
+
+	return digest, nil
 }
 
 func prefetchInPlaceFeatures(

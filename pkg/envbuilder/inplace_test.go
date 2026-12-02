@@ -18,15 +18,19 @@ import (
 )
 
 const (
-	inPlaceBaseDigest  = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
-	inPlaceHitDigest   = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
-	inPlacePushDigest  = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
-	inPlaceBaseImage   = "registry.example.com/library/ubuntu:24.04"
-	inPlaceRegistry    = "registry.example.com/rc"
-	inPlaceFeatureRef  = "ghcr.io/devcontainers/features/node:1"
-	inPlaceFeatureID   = "node"
-	inPlaceSecretID    = "npm-token"
-	inPlaceSecretValue = "s3cr3t-value"
+	inPlaceBaseDigest   = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	inPlaceHitDigest    = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	inPlacePushDigest   = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	inPlaceBaseImage    = "registry.example.com/library/ubuntu:24.04"
+	inPlaceRegistry     = "registry.example.com/rc"
+	inPlaceFeatureRef   = "ghcr.io/devcontainers/features/node:1"
+	inPlaceFeatureID    = "node"
+	inPlaceSecretID     = "npm-token"
+	inPlaceSecretValue  = "s3cr3t-value"
+	stepInstallPackages = "install-packages"
+	testJQBinary        = "jq-binary"
+	testJQPath          = "usr/bin/jq"
+	testArchARM64       = "arm64"
 )
 
 func inPlaceSpec(t *testing.T, bake *envspec.BakeSpec) *envspec.EnvSpec {
@@ -98,7 +102,7 @@ func TestPlanInPlaceOrdersPackagesFeaturesAndRuns(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{
-		"install-packages",
+		stepInstallPackages,
 		"install-feature-node",
 		"hello",
 		"bake-run-2",
@@ -192,22 +196,6 @@ func TestPlanInPlaceRejectsMissingSecret(t *testing.T) {
 	assert.Contains(t, err.Error(), `"absent"`)
 }
 
-func TestPlanInPlaceRejectsOverlays(t *testing.T) {
-	t.Parallel()
-
-	spec := inPlaceSpec(t, nil)
-	spec.Overlays = []envspec.OverlayRef{
-		{
-			Name: "py",
-			Kind: "pixi",
-		},
-	}
-
-	_, err := PlanInPlace(spec, nil, nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "overlays")
-}
-
 // fakeInPlaceRegistry answers HEAD and digest lookups.
 type fakeInPlaceRegistry struct {
 	headDigest string
@@ -222,6 +210,10 @@ func (f *fakeInPlaceRegistry) Head(_ context.Context, ref string) (string, bool,
 
 func (f *fakeInPlaceRegistry) ResolveDigest(context.Context, string) (string, error) {
 	return inPlaceBaseDigest, nil
+}
+
+func (f *fakeInPlaceRegistry) ImageLabels(context.Context, string) (map[string]string, error) {
+	return nil, nil
 }
 
 func (f *fakeInPlaceRegistry) PullFeatureBlob(context.Context, string) (string, []byte, error) {
@@ -307,7 +299,7 @@ func newInPlaceTest(
 	runner := &scriptedRunner{
 		root: root,
 		write: map[string]string{
-			"usr/bin/jq": "jq-binary",
+			testJQPath: testJQBinary,
 		},
 	}
 	builder := NewInPlaceBuilder(&fakeInPlaceRegistry{headDigest: headDigest}, pusher)
@@ -347,7 +339,6 @@ func TestInPlaceBuildShortCircuitsOnRegistryHit(t *testing.T) {
 	assert.True(t, outcome.BuildResult.CacheStats.RegistryHeadHit)
 	assert.True(t, outcome.CacheHit)
 	assert.Equal(t, inPlaceRegistry+"/envs/app@"+inPlaceHitDigest, outcome.ResolvedEnv.Image)
-	assert.True(t, outcome.ResolvedEnv.Flattened)
 }
 
 func TestInPlaceBuildCapturesStepsAndPushesOntoBase(t *testing.T) {
@@ -359,14 +350,14 @@ func TestInPlaceBuildCapturesStepsAndPushesOntoBase(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, runner.ran, 1)
-	assert.Equal(t, "install-packages", runner.ran[0].Name)
+	assert.Equal(t, stepInstallPackages, runner.ran[0].Name)
 
 	require.True(t, pusher.called)
 	assert.Equal(t, "registry.example.com/library/ubuntu@"+inPlaceBaseDigest, pusher.req.BaseRef)
 	tagPrefix := inPlaceRegistry + "/envs/app:" + BuildKeyTagPrefix
 	assert.True(t, strings.HasPrefix(pusher.req.TargetRef, tagPrefix), pusher.req.TargetRef)
 	assert.Equal(t, envspec.PlatformArchAMD64, pusher.req.Platform.Architecture)
-	assert.Equal(t, "jq-binary", pusher.layer["usr/bin/jq"])
+	assert.Equal(t, testJQBinary, pusher.layer[testJQPath])
 	assert.NotContains(t, pusher.layer, "usr/bin/sh")
 	assert.Equal(t, fmt.Sprintf("%d:%d", DefaultRemoteUID, DefaultRemoteGID), pusher.req.User)
 
@@ -391,7 +382,7 @@ func TestInPlaceBuildReportsFailingStepWithLogTail(t *testing.T) {
 	t.Parallel()
 
 	builder, pusher, runner, opts := newInPlaceTest(t, "")
-	runner.fail = "install-packages"
+	runner.fail = stepInstallPackages
 
 	outcome, err := builder.Build(context.Background(), opts)
 	require.Error(t, err)
@@ -400,7 +391,7 @@ func TestInPlaceBuildReportsFailingStepWithLogTail(t *testing.T) {
 	res := outcome.BuildResult
 	assert.Equal(t, BuildPhaseFailed, res.Phase)
 	require.NotNil(t, res.FailedStep)
-	assert.Equal(t, "install-packages", res.FailedStep.Name)
+	assert.Equal(t, stepInstallPackages, res.FailedStep.Name)
 	assert.Contains(t, res.FailedStep.LogTail, "Unable to locate package nope")
 	assert.Contains(t, res.FailedStep.Error, "exit status 100")
 	require.Len(t, res.Steps, 1)

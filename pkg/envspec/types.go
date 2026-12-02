@@ -39,6 +39,16 @@ const (
 	// OverlayKindWeights mounts model weights as a read-only overlay.
 	OverlayKindWeights = "weights"
 
+	// MaxOverlayFilesBytes bounds the inline files of one overlay, so a spec
+	// with a few lockfiles still fits a WorkspaceSetupJob.
+	MaxOverlayFilesBytes = 192 << 10
+	// PixiManifestFile is the manifest a pixi overlay is built from.
+	PixiManifestFile = "pixi.toml"
+	// PixiLockFile is the default lockfile of a pixi overlay.
+	PixiLockFile = "pixi.lock"
+	// ProtoToolsFile is the tool list a proto overlay is built from.
+	ProtoToolsFile = ".prototools"
+
 	// DefaultWorkdir is the default runtime working directory.
 	DefaultWorkdir = "/workspace"
 	// DefaultInlineFileMode is the default octal file permission for inline files.
@@ -399,14 +409,22 @@ func (OptionValue) JSONSchema() *jsonschema.Schema {
 }
 
 // OverlayRef declares a read-only capability overlay mounted into the Workspace.
+//
+// oci and weights overlays mount the image named by Ref. pixi and proto
+// overlays are built from Files: pixi from pixi.toml (and the lockfile named
+// by LockPath, pixi.lock by default, when present), proto from .prototools.
 type OverlayRef struct {
-	Name      string `json:"name" yaml:"name" jsonschema:"minLength=1"`
+	Name      string `json:"name" yaml:"name" jsonschema:"minLength=1,maxLength=63,pattern=^[a-z0-9][a-z0-9._-]*$"`
 	Kind      string `json:"kind" yaml:"kind" jsonschema:"enum=oci,enum=pixi,enum=proto,enum=nix,enum=weights"`
 	Ref       string `json:"ref,omitempty" yaml:"ref,omitempty"`
 	LockPath  string `json:"lockPath,omitempty" yaml:"lockPath,omitempty"`
 	EnvName   string `json:"envName,omitempty" yaml:"envName,omitempty"`
 	MountPath string `json:"mountPath,omitempty" yaml:"mountPath,omitempty"`
 	Default   bool   `json:"default,omitempty" yaml:"default,omitempty"`
+	// Files holds the inputs of a built overlay by relative path, such as
+	// pixi.toml and pixi.lock. They are written into the overlay before it is
+	// built and stay in it.
+	Files map[string]string `json:"files,omitempty" yaml:"files,omitempty"`
 }
 
 // UserSpec describes mutable user-space tools, dotfiles, inline files, and lifecycle scripts.

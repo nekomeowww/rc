@@ -9,6 +9,10 @@
 # The runtime container then runs that rc-kube, so it always has the version of
 # the controller, whatever the Workspace image holds. Both binaries are static,
 # and the image needs no shell.
+#
+# /usr/local/libexec/rc holds the static pixi and proto binaries that
+# WorkspaceSetupJob builds of pixi and proto overlays copy into their work
+# dir. `rc-kube install` does not copy them into runtime Pods.
 
 # ------------------------------------------------------------------------------
 # Stage 1: Build rc-kube binary
@@ -67,7 +71,52 @@ rm -f /tmp/tini
 EOF
 
 # ------------------------------------------------------------------------------
-# Stage 3: Final scratch rc-kube image
+# Stage 3: Download and verify the overlay tools against upstream SHA-256
+# ------------------------------------------------------------------------------
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS overlay-tools-downloader
+
+ARG TARGETARCH
+# renovate: datasource=github-releases depName=prefix-dev/pixi extractVersion=^v(?<version>.*)$
+ARG PIXI_VERSION=0.85.0
+# renovate: datasource=github-releases depName=moonrepo/proto extractVersion=^v(?<version>.*)$
+ARG PROTO_VERSION=0.64.1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN <<'EOF'
+set -eu
+case "${TARGETARCH}" in
+  amd64) triple=x86_64-unknown-linux-musl ;;
+  arm64) triple=aarch64-unknown-linux-musl ;;
+  *)
+    echo "Unsupported target architecture: ${TARGETARCH}" >&2
+    exit 1
+    ;;
+esac
+
+fetch() {
+  curl -fsSL --retry 5 --retry-all-errors -o "/tmp/$2" "$1/$2"
+  sha256="$(curl -fsSL --retry 5 --retry-all-errors "$1/$2.sha256" | awk '{ print $1; exit }')"
+  test -n "${sha256}"
+  echo "${sha256}  /tmp/$2" | sha256sum --check --strict
+}
+
+pixi_asset="pixi-${triple}.tar.gz"
+fetch "https://github.com/prefix-dev/pixi/releases/download/v${PIXI_VERSION}" "${pixi_asset}"
+mkdir -p /tmp/pixi && tar -xzf "/tmp/${pixi_asset}" -C /tmp/pixi
+install -Dm755 /tmp/pixi/pixi /out/pixi
+
+proto_asset="proto_cli-${triple}.tar.xz"
+fetch "https://github.com/moonrepo/proto/releases/download/v${PROTO_VERSION}" "${proto_asset}"
+mkdir -p /tmp/proto && tar -xJf "/tmp/${proto_asset}" -C /tmp/proto --strip-components=1
+install -Dm755 /tmp/proto/proto /out/proto
+install -Dm755 /tmp/proto/proto-shim /out/proto-shim
+EOF
+
+# ------------------------------------------------------------------------------
+# Stage 4: Final scratch rc-kube image
 # ------------------------------------------------------------------------------
 FROM scratch AS rc-kube
 
@@ -76,6 +125,7 @@ LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
 
 COPY --from=builder /out/rc-kube /usr/local/bin/rc-kube
 COPY --from=tini-downloader /out/tini /usr/local/bin/tini
+COPY --from=overlay-tools-downloader /out/ /usr/local/libexec/rc/
 
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/rc-kube"]

@@ -5,10 +5,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
@@ -25,26 +27,13 @@ func (c *CraneRegistryClient) AppendAndPush(ctx context.Context, req PushRequest
 	if c.optErr != nil {
 		return "", c.optErr
 	}
-	baseRef, err := name.ParseReference(req.BaseRef, c.nameOpts...)
-	if err != nil {
-		return "", fmt.Errorf("parse base image ref %q: %w", req.BaseRef, err)
-	}
 	targetRef, err := name.ParseReference(req.TargetRef, c.nameOpts...)
 	if err != nil {
 		return "", fmt.Errorf("parse target ref %q: %w", req.TargetRef, err)
 	}
-
-	opts := append([]remote.Option{
-		remote.WithContext(ctx),
-		remote.WithPlatform(v1.Platform{
-			OS:           req.Platform.OS,
-			Architecture: req.Platform.Architecture,
-			Variant:      req.Platform.Variant,
-		}),
-	}, c.remoteOpts...)
-	base, err := remote.Image(baseRef, opts...)
+	base, err := c.pushBase(ctx, req)
 	if err != nil {
-		return "", fmt.Errorf("read base image %q: %w", req.BaseRef, err)
+		return "", err
 	}
 
 	layerType := types.DockerLayer
@@ -85,6 +74,12 @@ func (c *CraneRegistryClient) AppendAndPush(ctx context.Context, req PushRequest
 	if req.WorkingDir != "" {
 		cfg.Config.WorkingDir = req.WorkingDir
 	}
+	if len(req.Labels) > 0 {
+		if cfg.Config.Labels == nil {
+			cfg.Config.Labels = map[string]string{}
+		}
+		maps.Copy(cfg.Config.Labels, req.Labels)
+	}
 	img, err = mutate.ConfigFile(img, cfg)
 	if err != nil {
 		return "", fmt.Errorf("set image config: %w", err)
@@ -100,6 +95,45 @@ func (c *CraneRegistryClient) AppendAndPush(ctx context.Context, req PushRequest
 	}
 
 	return digest.String(), nil
+}
+
+// pushBase returns the image a push appends to: the base image selected by
+// req.Platform, or an empty OCI image for req.Platform when req.BaseRef is
+// empty.
+func (c *CraneRegistryClient) pushBase(ctx context.Context, req PushRequest) (v1.Image, error) {
+	if req.BaseRef == "" {
+		img := mutate.MediaType(empty.Image, types.OCIManifestSchema1)
+		img = mutate.ConfigMediaType(img, types.OCIConfigJSON)
+		cfg, err := img.ConfigFile()
+		if err != nil {
+			return nil, fmt.Errorf("read empty image config: %w", err)
+		}
+		cfg = cfg.DeepCopy()
+		cfg.OS = req.Platform.OS
+		cfg.Architecture = req.Platform.Architecture
+		cfg.Variant = req.Platform.Variant
+
+		return mutate.ConfigFile(img, cfg)
+	}
+
+	baseRef, err := name.ParseReference(req.BaseRef, c.nameOpts...)
+	if err != nil {
+		return nil, fmt.Errorf("parse base image ref %q: %w", req.BaseRef, err)
+	}
+	opts := append([]remote.Option{
+		remote.WithContext(ctx),
+		remote.WithPlatform(v1.Platform{
+			OS:           req.Platform.OS,
+			Architecture: req.Platform.Architecture,
+			Variant:      req.Platform.Variant,
+		}),
+	}, c.remoteOpts...)
+	base, err := remote.Image(baseRef, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("read base image %q: %w", req.BaseRef, err)
+	}
+
+	return base, nil
 }
 
 // mergeImageEnv replaces the values of variables base already sets, in

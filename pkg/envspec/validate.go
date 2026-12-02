@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -167,11 +168,22 @@ func validateFeature(fieldPath string, f *DevContainerFeature) error {
 	return nil
 }
 
+var overlayNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+
 func validateOverlays(overlays []OverlayRef) error {
 	seen := make(map[string]struct{}, len(overlays))
 	for i, ov := range overlays {
 		if strings.TrimSpace(ov.Name) == "" {
 			return fmt.Errorf("overlays[%d].name must not be empty", i)
+		}
+		// The name is a path segment of the mount path and of the overlay's
+		// image repository.
+		if !overlayNamePattern.MatchString(ov.Name) {
+			return fmt.Errorf(
+				"overlays[%d].name %q must be lowercase letters, digits, '.', '_' or '-', at most 63 characters",
+				i,
+				ov.Name,
+			)
 		}
 		if _, dup := seen[ov.Name]; dup {
 			return fmt.Errorf("overlays[%d].name %q is duplicated", i, ov.Name)
@@ -185,8 +197,8 @@ func validateOverlays(overlays []OverlayRef) error {
 				ov.Kind,
 			)
 		}
-		if strings.TrimSpace(ov.Ref) == "" && strings.TrimSpace(ov.LockPath) == "" {
-			return fmt.Errorf("overlays[%d] (%s) must specify ref or lockPath", i, ov.Name)
+		if err := validateOverlayInputs(i, ov); err != nil {
+			return err
 		}
 		if ov.MountPath != "" {
 			if err := validateAbsoluteNoTraversal(fmt.Sprintf("overlays[%d].mountPath", i), ov.MountPath); err != nil {
@@ -194,6 +206,47 @@ func validateOverlays(overlays []OverlayRef) error {
 			}
 		}
 	}
+	return nil
+}
+
+func validateOverlayInputs(i int, ov OverlayRef) error {
+	field := fmt.Sprintf("overlays[%d] (%s)", i, ov.Name)
+	switch ov.Kind {
+	case OverlayKindOCI, OverlayKindWeights:
+		if strings.TrimSpace(ov.Ref) == "" {
+			return fmt.Errorf("%s: kind %s requires ref", field, ov.Kind)
+		}
+		if len(ov.Files) > 0 {
+			return fmt.Errorf("%s: kind %s mounts ref and takes no files", field, ov.Kind)
+		}
+		return nil
+	case OverlayKindPixi:
+		if _, ok := ov.Files[PixiManifestFile]; !ok {
+			return fmt.Errorf("%s: kind pixi requires files[%q]", field, PixiManifestFile)
+		}
+	case OverlayKindProto:
+		if _, ok := ov.Files[ProtoToolsFile]; !ok {
+			return fmt.Errorf("%s: kind proto requires files[%q]", field, ProtoToolsFile)
+		}
+	}
+
+	if ov.LockPath != "" {
+		if _, ok := ov.Files[ov.LockPath]; !ok {
+			return fmt.Errorf("%s: lockPath %q is not among files", field, ov.LockPath)
+		}
+	}
+	total := 0
+	for _, name := range sortedMapKeys(ov.Files) {
+		clean := path.Clean(name)
+		if name == "" || path.IsAbs(name) || clean != name || clean == ".." || strings.HasPrefix(clean, "../") {
+			return fmt.Errorf("%s: file name %q must be a clean relative path inside the overlay", field, name)
+		}
+		total += len(name) + len(ov.Files[name])
+	}
+	if total > MaxOverlayFilesBytes {
+		return fmt.Errorf("%s: files hold %d bytes, more than %d", field, total, MaxOverlayFilesBytes)
+	}
+
 	return nil
 }
 

@@ -1,9 +1,12 @@
 package envbuilder
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -122,4 +125,58 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+const (
+	// DefaultSetupMountRoot is the canonical mount root of overlays.
+	DefaultSetupMountRoot = "/opt/rc/setups"
+	// SetupLabelKey is the OCI image label holding SetupLabelPayload of a built overlay.
+	SetupLabelKey = "io.ayaka.rc.setup.v1"
+)
+
+// SetupLabelPayload is stored as JSON in the SetupLabelKey label of a built
+// overlay image, so a later build reusing the image knows its activation.
+type SetupLabelPayload struct {
+	SchemaVersion string                  `json:"schemaVersion"`
+	Name          string                  `json:"name"`
+	Kind          string                  `json:"kind"`
+	MountPath     string                  `json:"mountPath"`
+	Platform      envspec.PlatformSpec    `json:"platform"`
+	Activation    *envspec.ActivationSpec `json:"activation,omitempty"`
+}
+
+// CanonicalOverlayMountPath returns where an overlay is built and mounted:
+// its mountPath, or DefaultSetupMountRoot/<name>.
+func CanonicalOverlayMountPath(overlay envspec.OverlayRef) string {
+	if strings.TrimSpace(overlay.MountPath) != "" {
+		return path.Clean(overlay.MountPath)
+	}
+
+	return path.Join(DefaultSetupMountRoot, overlay.Name)
+}
+
+// OverlayKey is the deduplication key of a built overlay:
+// SHA256("envspec.overlay.v1:" + JCS(platform, overlay, builderVersion)).
+// It covers the overlay's files but not the base image, so environments
+// with different bases share one overlay image.
+func OverlayKey(platform envspec.PlatformSpec, overlay envspec.OverlayRef, builderVersion string) (string, error) {
+	if strings.TrimSpace(builderVersion) == "" {
+		builderVersion = BuilderVersion
+	}
+	payload := struct {
+		Platform       envspec.PlatformSpec `json:"platform"`
+		Overlay        envspec.OverlayRef   `json:"overlay"`
+		BuilderVersion string               `json:"builderVersion"`
+	}{
+		Platform:       platform,
+		Overlay:        overlay,
+		BuilderVersion: builderVersion,
+	}
+	canonical, err := envspec.CanonicalizeJSON(payload)
+	if err != nil {
+		return "", fmt.Errorf("canonicalize overlay key payload: %w", err)
+	}
+	sum := sha256.Sum256(append([]byte("envspec.overlay.v1:"), canonical...))
+
+	return hex.EncodeToString(sum[:]), nil
 }

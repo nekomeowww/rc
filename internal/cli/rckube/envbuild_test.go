@@ -24,6 +24,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -47,11 +48,17 @@ const (
 type fakeEnvBuildRegistry struct {
 	resolveErr error
 	headDigest string
-	pushed     *envbuilder.PushRequest
-	layer      map[string]string
+	// overlayMiss makes HEAD of overlay tags miss while the environment hits.
+	overlayMiss bool
+	pushed      *envbuilder.PushRequest
+	layer       map[string]string
 }
 
-func (f *fakeEnvBuildRegistry) Head(context.Context, string) (string, bool, error) {
+func (f *fakeEnvBuildRegistry) Head(_ context.Context, ref string) (string, bool, error) {
+	if f.overlayMiss && strings.Contains(ref, "/setups/") {
+		return "", false, nil
+	}
+
 	return f.headDigest, f.headDigest != "", nil
 }
 
@@ -61,6 +68,10 @@ func (f *fakeEnvBuildRegistry) ResolveDigest(context.Context, string) (string, e
 	}
 
 	return testBaseDigest, nil
+}
+
+func (f *fakeEnvBuildRegistry) ImageLabels(context.Context, string) (map[string]string, error) {
+	return nil, nil
 }
 
 func (f *fakeEnvBuildRegistry) PullFeatureBlob(context.Context, string) (string, []byte, error) {
@@ -106,6 +117,7 @@ type envBuildPod struct {
 	specPath string
 	termLog  string
 	secrets  string
+	tools    string
 	reg      *fakeEnvBuildRegistry
 	ran      []envbuilder.InPlaceStep
 	stepEnvs [][]string
@@ -113,6 +125,12 @@ type envBuildPod struct {
 }
 
 func newEnvBuildPod(t *testing.T) *envBuildPod {
+	t.Helper()
+
+	return newEnvBuildPodWithSpec(t, testEnvSpecSecret)
+}
+
+func newEnvBuildPodWithSpec(t *testing.T, spec string) *envBuildPod {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -130,7 +148,10 @@ func newEnvBuildPod(t *testing.T) *envBuildPod {
 	require.NoError(t, os.MkdirAll(filepath.Join(pod.root, "usr/bin"), 0o755))
 	require.NoError(t, os.MkdirAll(pod.secrets, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(pod.secrets, "npm_token"), []byte(testSecretValue), 0o600))
-	require.NoError(t, os.WriteFile(pod.specPath, []byte(testEnvSpecSecret), 0o600))
+	require.NoError(t, os.WriteFile(pod.specPath, []byte(spec), 0o600))
+	pod.tools = filepath.Join(dir, "tools")
+	require.NoError(t, os.MkdirAll(pod.tools, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(pod.tools, "pixi"), []byte("pixi"), 0o755))
 
 	return pod
 }
@@ -141,6 +162,12 @@ func (p *envBuildPod) runStep(_ context.Context, step envbuilder.InPlaceStep, en
 	_, _ = io.WriteString(out, "step "+step.Name+" output\n")
 	if step.Name == p.failStep {
 		return errors.New("exit status 2")
+	}
+	if name, ok := strings.CutPrefix(step.Name, "overlay-"); ok {
+		activation := filepath.Join(p.workDir, "activation-"+name+".json")
+		if err := os.WriteFile(activation, []byte(`{"environment_variables":{}}`), 0o644); err != nil {
+			return err
+		}
 	}
 	path := filepath.Join(p.root, "opt", step.Name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -170,7 +197,7 @@ func (p *envBuildPod) stage(args ...string) error {
 func (p *envBuildPod) build() error {
 	p.t.Helper()
 
-	err := p.stage("prepare", testEnvRepoFlag)
+	err := p.stage("prepare", testEnvRepoFlag, "--tools-dir="+p.tools)
 	require.NoError(p.t, err, "prepare reports failures through the work dir")
 	err = p.stage("run", "--root="+p.root, "--skip-mounts=false", "--build-secrets-dir="+p.secrets)
 	require.NoError(p.t, err, "run reports failures through the work dir")
@@ -290,6 +317,27 @@ func TestEnvBuildPublishFailsWhenRunNeverRan(t *testing.T) {
 	require.Error(t, err)
 
 	assert.Equal(t, envbuilder.BuildPhaseFailed, pod.result().Phase)
+}
+
+func TestEnvBuildBuildsMissingOverlayWhenEnvironmentIsCached(t *testing.T) {
+	t.Parallel()
+
+	spec := `{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},` +
+		`"base":{"image":"registry.example.com/base:latest"},` +
+		`"overlays":[{"name":"py","kind":"pixi","files":{"pixi.toml":"[workspace]\\n"}}]}`
+	pod := newEnvBuildPodWithSpec(t, spec)
+	pod.reg.headDigest = testHitDigest
+	pod.reg.overlayMiss = true
+	require.NoError(t, pod.build())
+
+	require.Len(t, pod.ran, 1)
+	assert.Equal(t, "overlay-py", pod.ran[0].Name)
+	res := pod.result()
+	assert.Equal(t, envbuilder.BuildPhaseSucceeded, res.Phase)
+	assert.False(t, res.CacheStats.RegistryHeadHit)
+	assert.Equal(t, "registry.example.com/envs/demo@"+testHitDigest, res.ResolvedEnv.Image)
+	require.Len(t, res.ResolvedEnv.Overlays, 1)
+	assert.Equal(t, "registry.example.com/setups/py@"+testPushDigest, res.ResolvedEnv.Overlays[0].Image)
 }
 
 func TestSplitEnvRepository(t *testing.T) {

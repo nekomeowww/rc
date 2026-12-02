@@ -47,6 +47,15 @@ func (s *Snapshot) Len() int {
 	return len(s.entries)
 }
 
+// Empty returns the snapshot of an empty tree at root, to capture everything
+// under root when diffed against a recording of it.
+func Empty(root string) *Snapshot {
+	return &Snapshot{
+		root:    filepath.Clean(root),
+		entries: map[string]entry{},
+	}
+}
+
 // Take records the tree under opts.Root without following symlinks.
 func Take(opts Options) (*Snapshot, error) {
 	root := filepath.Clean(opts.Root)

@@ -38,6 +38,8 @@ type RegistryClient interface {
 	// PullFeatureBlob fetches the Dev Container Feature tar blob and its digest
 	// for an OCI feature reference (e.g. ghcr.io/devcontainers/features/go:1).
 	PullFeatureBlob(ctx context.Context, ref string) (digest string, blob []byte, err error)
+	// ImageLabels returns the labels in the config of the image at ref.
+	ImageLabels(ctx context.Context, ref string) (map[string]string, error)
 }
 
 // CraneRegistryClient implements RegistryClient using github.com/google/go-containerregistry.
@@ -164,6 +166,28 @@ func (c *CraneRegistryClient) ResolveDigest(ctx context.Context, ref string) (st
 		return "", fmt.Errorf("resolve digest for %q: %w", ref, err)
 	}
 	return desc.Digest.String(), nil
+}
+
+// ImageLabels returns the labels in the config of the image at ref.
+func (c *CraneRegistryClient) ImageLabels(ctx context.Context, ref string) (map[string]string, error) {
+	if c.optErr != nil {
+		return nil, c.optErr
+	}
+	parsed, err := name.ParseReference(ref, c.nameOpts...)
+	if err != nil {
+		return nil, fmt.Errorf("parse image ref %q: %w", ref, err)
+	}
+	opts := append([]remote.Option{remote.WithContext(ctx)}, c.remoteOpts...)
+	img, err := remote.Image(parsed, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("read image %q: %w", ref, err)
+	}
+	cfg, err := img.ConfigFile()
+	if err != nil {
+		return nil, fmt.Errorf("read config of %q: %w", ref, err)
+	}
+
+	return cfg.Config.Labels, nil
 }
 
 // PullFeatureBlob pulls a Dev Container Feature OCI artifact and returns the

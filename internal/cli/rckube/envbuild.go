@@ -44,6 +44,8 @@ const (
 type envBuildFlags struct {
 	workDir          string
 	envRepo          string
+	setupRepo        string
+	toolsDir         string
 	osName           string
 	arch             string
 	lockMode         string
@@ -116,6 +118,8 @@ func newEnvBuildCommandWithDeps(deps envBuildRuntimeDeps) *cobra.Command {
 	prepare.Flags().StringVar(&flags.lockMode, "lock-mode", string(envspec.LockModeFloating), "Lock resolution mode (floating, frozen)")
 	prepare.Flags().BoolVar(&flags.noCache, "no-cache", false, "Build even when the registry already holds the image")
 	prepare.Flags().StringVar(&flags.cacheScope, "cache-scope", "", "Scope that keeps artifact tags apart from other scopes")
+	prepare.Flags().StringVar(&flags.setupRepo, "setup-repo", "", "Repository prefix built overlays are pushed under (default <env-repo prefix>/setups)")
+	prepare.Flags().StringVar(&flags.toolsDir, "tools-dir", envbuilder.DefaultToolsDir, "Directory holding the pixi and proto binaries that build overlays")
 
 	run := &cobra.Command{
 		Use:   "run",
@@ -188,7 +192,7 @@ func runEnvBuildRun(command *cobra.Command, flags envBuildFlags, deps envBuildRu
 	if err := readStageFile(filepath.Join(flags.workDir, envBuildPrepareFile), &prepared); err != nil {
 		return err
 	}
-	if prepared.Error != "" || prepared.HitDigest != "" {
+	if !prepared.NeedsRun() {
 		return nil
 	}
 
@@ -281,7 +285,7 @@ func publishEnvBuild(command *cobra.Command, flags envBuildFlags, deps envBuildR
 	}
 	opts.Push = flags.push
 	var builder *envbuilder.InPlaceBuilder
-	if prepared.Error == "" && prepared.HitDigest == "" {
+	if prepared.NeedsRun() {
 		reg, err := deps.newRegistry(flags)
 		if err != nil {
 			return nil, err
@@ -301,10 +305,12 @@ func inPlaceOptions(flags envBuildFlags, spec *envspec.EnvSpec, command *cobra.C
 			Flatten:  true,
 			LockMode: envspec.LockMode(flags.lockMode),
 		},
-		NoCache:        flags.noCache,
-		CacheScope:     flags.cacheScope,
-		ScratchDir:     flags.workDir,
-		ProgressWriter: command.OutOrStdout(),
+		NoCache:         flags.noCache,
+		CacheScope:      flags.cacheScope,
+		ScratchDir:      flags.workDir,
+		SetupRepository: flags.setupRepo,
+		ToolsDir:        flags.toolsDir,
+		ProgressWriter:  command.OutOrStdout(),
 	}
 	if strings.TrimSpace(flags.envRepo) != "" {
 		prefix, repo, err := splitEnvRepository(flags.envRepo)

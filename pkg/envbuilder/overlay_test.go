@@ -1,0 +1,326 @@
+package envbuilder
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/nekomeowww/rc/pkg/envspec"
+)
+
+const (
+	overlayModelsRef    = "registry.example.com/models/demo:v1"
+	overlayModelsDigest = "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+	overlayPushDigest   = "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+	overlayHitDigest    = "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+)
+
+func pixiOverlay() envspec.OverlayRef {
+	return envspec.OverlayRef{
+		Name:     "py",
+		Kind:     envspec.OverlayKindPixi,
+		LockPath: envspec.PixiLockFile,
+		Files: map[string]string{
+			envspec.PixiManifestFile: "[workspace]\nchannels = [\"conda-forge\"]\n",
+			envspec.PixiLockFile:     "version: 6\n",
+		},
+	}
+}
+
+func protoOverlay() envspec.OverlayRef {
+	return envspec.OverlayRef{
+		Name: "tools",
+		Kind: envspec.OverlayKindProto,
+		Files: map[string]string{
+			envspec.ProtoToolsFile: "node = \"22\"\n",
+		},
+	}
+}
+
+// overlayRegistry resolves base and overlay refs, answers HEAD per tag
+// prefix, and returns labels of overlay images.
+type overlayRegistry struct {
+	fakeInPlaceRegistry
+	overlayHit string
+	labels     map[string]string
+}
+
+func (r *overlayRegistry) ResolveDigest(_ context.Context, ref string) (string, error) {
+	if ref == overlayModelsRef {
+		return overlayModelsDigest, nil
+	}
+
+	return inPlaceBaseDigest, nil
+}
+
+func (r *overlayRegistry) Head(_ context.Context, ref string) (string, bool, error) {
+	if strings.Contains(ref, "/setups/") {
+		return r.overlayHit, r.overlayHit != "", nil
+	}
+
+	return r.headDigest, r.headDigest != "", nil
+}
+
+func (r *overlayRegistry) ImageLabels(context.Context, string) (map[string]string, error) {
+	return r.labels, nil
+}
+
+// overlayPusher records every push and answers with distinct digests.
+type overlayPusher struct {
+	reqs []PushRequest
+}
+
+func (p *overlayPusher) AppendAndPush(_ context.Context, req PushRequest) (string, error) {
+	p.reqs = append(p.reqs, req)
+	if req.BaseRef == "" {
+		return overlayPushDigest, nil
+	}
+
+	return inPlacePushDigest, nil
+}
+
+// overlayRunner fakes pixi and proto: it writes what the tool would install
+// under root and the activation a pixi step reports into scratch.
+type overlayRunner struct {
+	root    string
+	scratch string
+	ran     []InPlaceStep
+	files   map[string]map[string]string
+}
+
+const pixiActivation = `{"environment_variables":{` +
+	`"CONDA_PREFIX":"/opt/rc/setups/py/.pixi/envs/default",` +
+	`"PATH":"/opt/rc/setups/py/.pixi/envs/default/bin:/usr/bin",` +
+	`"PIXI_ENVIRONMENT_NAME":"default"}}`
+
+func (r *overlayRunner) run(_ context.Context, step InPlaceStep, _ []string, out io.Writer) error {
+	r.ran = append(r.ran, step)
+	_, _ = io.WriteString(out, "ran "+step.Name+"\n")
+	for rel, body := range r.files[step.Name] {
+		p := filepath.Join(r.root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			return err
+		}
+	}
+	if step.Name == "overlay-py" {
+		return os.WriteFile(filepath.Join(r.scratch, "activation-py.json"), []byte(pixiActivation), 0o644)
+	}
+
+	return nil
+}
+
+func newOverlayTest(
+	t *testing.T,
+	overlays ...envspec.OverlayRef,
+) (*InPlaceBuilder, *overlayRegistry, *overlayPusher, *overlayRunner, InPlaceOptions) {
+	t.Helper()
+
+	_, _, _, opts := newInPlaceTest(t, "")
+	opts.Spec.Overlays = overlays
+	require.NoError(t, opts.Spec.Validate())
+
+	tools := t.TempDir()
+	for _, tool := range []string{
+		"pixi",
+		"proto",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(tools, tool), []byte("#!/bin/sh\n"), 0o755))
+	}
+	opts.ToolsDir = tools
+
+	runner := &overlayRunner{
+		root:    opts.Root,
+		scratch: opts.ScratchDir,
+		files: map[string]map[string]string{
+			stepInstallPackages: {
+				testJQPath: testJQBinary,
+			},
+			"overlay-py": {
+				"opt/rc/setups/py/.pixi/envs/default/bin/python": "python",
+			},
+			"overlay-tools": {
+				"opt/rc/setups/tools/bin/node": "node",
+			},
+		},
+	}
+	opts.RunStep = runner.run
+	reg := &overlayRegistry{}
+	pusher := &overlayPusher{}
+
+	return NewInPlaceBuilder(reg, pusher), reg, pusher, runner, opts
+}
+
+func build(t *testing.T, b *InPlaceBuilder, opts InPlaceOptions) *BuildOutcome {
+	t.Helper()
+
+	outcome, err := b.Build(context.Background(), opts)
+	require.NoError(t, err)
+	require.Equal(t, BuildPhaseSucceeded, outcome.BuildResult.Phase)
+
+	return outcome
+}
+
+func TestOverlayFromImageIsResolvedWithoutBuilding(t *testing.T) {
+	t.Parallel()
+
+	b, _, pusher, runner, opts := newOverlayTest(t, envspec.OverlayRef{
+		Name:    "models",
+		Kind:    envspec.OverlayKindWeights,
+		Ref:     overlayModelsRef,
+		Default: true,
+	})
+	outcome := build(t, b, opts)
+
+	for _, step := range runner.ran {
+		assert.False(t, strings.HasPrefix(step.Name, "overlay-"), step.Name)
+	}
+	require.Len(t, pusher.reqs, 1, "only the environment image is pushed")
+	require.Len(t, outcome.ResolvedEnv.Overlays, 1)
+	assert.Equal(t, envspec.ResolvedOverlay{
+		Name:      "models",
+		Image:     "registry.example.com/models/demo@" + overlayModelsDigest,
+		MountPath: "/opt/rc/setups/models",
+		Default:   true,
+	}, outcome.ResolvedEnv.Overlays[0])
+}
+
+func TestPixiOverlayIsBuiltCapturedAndPushedOnItsOwn(t *testing.T) {
+	t.Parallel()
+
+	b, _, pusher, runner, opts := newOverlayTest(t, pixiOverlay())
+	outcome := build(t, b, opts)
+
+	require.Len(t, runner.ran, 2)
+	step := runner.ran[1]
+	assert.Equal(t, "overlay-py", step.Name)
+	assert.Contains(t, step.Script, "pixi install --locked")
+	assert.Contains(t, step.Script, "shell-hook --json")
+	assert.Contains(t, step.Script, "/opt/rc/setups/py")
+	manifest, err := os.ReadFile(filepath.Join(opts.Root, "opt/rc/setups/py/pixi.toml"))
+	require.NoError(t, err)
+	assert.Contains(t, string(manifest), "conda-forge")
+
+	require.Len(t, pusher.reqs, 2)
+	env, overlay := pusher.reqs[0], pusher.reqs[1]
+	if env.BaseRef == "" {
+		env, overlay = overlay, env
+	}
+	envLayer := readLayer(t, env.Layer)
+	assert.Contains(t, envLayer, testJQPath)
+	for name := range envLayer {
+		assert.False(t, strings.HasPrefix(name, "opt/rc/setups"), "environment layer holds overlay path %s", name)
+	}
+
+	assert.Empty(t, overlay.BaseRef)
+	overlayTag := inPlaceRegistry + "/setups/py:" + BuildKeyTagPrefix
+	assert.True(t, strings.HasPrefix(overlay.TargetRef, overlayTag), overlay.TargetRef)
+	overlayLayer := readLayer(t, overlay.Layer)
+	assert.Equal(t, "python", overlayLayer[".pixi/envs/default/bin/python"])
+	assert.Contains(t, overlayLayer, "pixi.toml")
+
+	var label SetupLabelPayload
+	require.NoError(t, json.Unmarshal([]byte(overlay.Labels[SetupLabelKey]), &label))
+	assert.Equal(t, "/opt/rc/setups/py", label.MountPath)
+
+	require.Len(t, outcome.ResolvedEnv.Overlays, 1)
+	resolved := outcome.ResolvedEnv.Overlays[0]
+	assert.Equal(t, inPlaceRegistry+"/setups/py@"+overlayPushDigest, resolved.Image)
+	require.NotNil(t, resolved.Activation)
+	assert.Equal(t, []string{"/opt/rc/setups/py/.pixi/envs/default/bin"}, resolved.Activation.PathPrepend)
+	assert.Equal(t, "/opt/rc/setups/py/.pixi/envs/default", resolved.Activation.Env["CONDA_PREFIX"])
+	assert.NotContains(t, resolved.Activation.Env, "PATH")
+	assert.Equal(t, label.Activation, resolved.Activation)
+}
+
+func TestProtoOverlayInstallsIntoItsMountPath(t *testing.T) {
+	t.Parallel()
+
+	b, _, pusher, runner, opts := newOverlayTest(t, protoOverlay())
+	outcome := build(t, b, opts)
+
+	step := runner.ran[1]
+	assert.Equal(t, "overlay-tools", step.Name)
+	assert.Contains(t, step.Script, "proto install")
+	assert.Equal(t, "/opt/rc/setups/tools", step.Env["PROTO_HOME"])
+	require.Len(t, pusher.reqs, 2)
+
+	resolved := outcome.ResolvedEnv.Overlays[0]
+	require.NotNil(t, resolved.Activation)
+	assert.Equal(t, []string{"/opt/rc/setups/tools/bin"}, resolved.Activation.PathPrepend)
+	assert.Equal(t, "/opt/rc/setups/tools", resolved.Activation.Env["PROTO_HOME"])
+}
+
+func TestBuiltOverlayIsReusedFromTheRegistry(t *testing.T) {
+	t.Parallel()
+
+	b, reg, pusher, runner, opts := newOverlayTest(t, pixiOverlay())
+	activation := &envspec.ActivationSpec{
+		PathPrepend: []string{
+			"/opt/rc/setups/py/.pixi/envs/default/bin",
+		},
+	}
+	label, err := json.Marshal(SetupLabelPayload{
+		SchemaVersion: envspec.SchemaVersionV1,
+		Name:          "py",
+		Kind:          envspec.OverlayKindPixi,
+		MountPath:     "/opt/rc/setups/py",
+		Activation:    activation,
+	})
+	require.NoError(t, err)
+	reg.overlayHit = overlayHitDigest
+	reg.labels = map[string]string{
+		SetupLabelKey: string(label),
+	}
+	reg.headDigest = inPlaceHitDigest
+
+	outcome := build(t, b, opts)
+
+	assert.Empty(t, runner.ran)
+	assert.Empty(t, pusher.reqs)
+	assert.True(t, outcome.BuildResult.CacheStats.RegistryHeadHit)
+	require.Len(t, outcome.ResolvedEnv.Overlays, 1)
+	assert.Equal(t, inPlaceRegistry+"/setups/py@"+overlayHitDigest, outcome.ResolvedEnv.Overlays[0].Image)
+	assert.Equal(t, activation, outcome.ResolvedEnv.Overlays[0].Activation)
+}
+
+func TestOverlayKeyIgnoresTheBaseImageButNotTheFiles(t *testing.T) {
+	t.Parallel()
+
+	platform := envspec.PlatformSpec{
+		OS:   envspec.PlatformOSLinux,
+		Arch: envspec.PlatformArchAMD64,
+	}
+	a, err := OverlayKey(platform, pixiOverlay(), "")
+	require.NoError(t, err)
+	same, err := OverlayKey(platform, pixiOverlay(), "")
+	require.NoError(t, err)
+	changed := pixiOverlay()
+	changed.Files[envspec.PixiLockFile] = "version: 6\n# changed\n"
+	other, err := OverlayKey(platform, changed, "")
+	require.NoError(t, err)
+
+	assert.Equal(t, a, same)
+	assert.NotEqual(t, a, other)
+}
+
+func readLayer(t *testing.T, open func() (io.ReadCloser, error)) map[string]string {
+	t.Helper()
+
+	p := &fakeImagePusher{}
+	_, err := p.AppendAndPush(context.Background(), PushRequest{
+		Layer: open,
+	})
+	require.NoError(t, err)
+
+	return p.layer
+}

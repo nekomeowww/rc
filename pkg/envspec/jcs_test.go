@@ -92,6 +92,10 @@ func TestBuildKeyAndContentHashDeterminism(t *testing.T) {
 					Kind:     envspec.OverlayKindPixi,
 					LockPath: testPixiLock,
 					Default:  true,
+					Files: map[string]string{
+						envspec.PixiManifestFile: testPixiManifest,
+						testPixiLock:             testPixiLockBody,
+					},
 				},
 			},
 			UserSpace: &envspec.UserSpec{

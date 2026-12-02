@@ -3,7 +3,9 @@ package envspec
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,7 +41,9 @@ func DetectRepository(dir string) (*EnvSpec, error) {
 	tools := make(map[string]string)
 	toolManager := ""
 
-	detectPixi(dir, spec)
+	if err := detectPixi(dir, spec); err != nil {
+		return nil, err
+	}
 	if detected, err := detectMise(dir, tools); err != nil {
 		return nil, err
 	} else if detected {
@@ -68,22 +72,34 @@ func DetectRepository(dir string) (*EnvSpec, error) {
 	return spec, nil
 }
 
-func detectPixi(dir string, spec *EnvSpec) {
-	tomlPath := filepath.Join(dir, "pixi.toml")
-	if !fileExists(tomlPath) {
-		return
+func detectPixi(dir string, spec *EnvSpec) error {
+	manifest, err := os.ReadFile(filepath.Join(dir, PixiManifestFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", PixiManifestFile, err)
 	}
 
-	lockPath := "pixi.toml"
-	if fileExists(filepath.Join(dir, "pixi.lock")) {
-		lockPath = "pixi.lock"
+	overlay := OverlayRef{
+		Name:    "pixi",
+		Kind:    OverlayKindPixi,
+		Default: true,
+		Files: map[string]string{
+			PixiManifestFile: string(manifest),
+		},
 	}
-	spec.Overlays = append(spec.Overlays, OverlayRef{
-		Name:     "pixi",
-		Kind:     OverlayKindPixi,
-		LockPath: lockPath,
-		Default:  true,
-	})
+	lock, err := os.ReadFile(filepath.Join(dir, PixiLockFile))
+	switch {
+	case err == nil:
+		overlay.LockPath = PixiLockFile
+		overlay.Files[PixiLockFile] = string(lock)
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("read %s: %w", PixiLockFile, err)
+	}
+	spec.Overlays = append(spec.Overlays, overlay)
+
+	return nil
 }
 
 func detectMise(dir string, tools map[string]string) (bool, error) {

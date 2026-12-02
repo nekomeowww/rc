@@ -328,6 +328,10 @@ func (f *fakeRegistry) ResolveDigest(_ context.Context, ref string) (string, err
 	return "sha256:0000000000000000000000000000000000000000000000000000000000000001", nil
 }
 
+func (f *fakeRegistry) ImageLabels(context.Context, string) (map[string]string, error) {
+	return nil, nil
+}
+
 func (f *fakeRegistry) PullFeatureBlob(_ context.Context, ref string) (string, []byte, error) {
 	if fb, ok := f.features[ref]; ok {
 		return fb.digest, fb.blob, nil

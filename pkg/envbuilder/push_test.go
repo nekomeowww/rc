@@ -113,7 +113,7 @@ func TestAppendAndPushAddsLayerAndMergesConfig(t *testing.T) {
 			Architecture: "amd64",
 		},
 		Layer: layerTar(t, map[string]string{
-			"usr/bin/jq": "jq-binary",
+			testJQPath: testJQBinary,
 		}),
 		Env: map[string]string{
 			"NODE_HOME": "/usr/local/node",
@@ -143,7 +143,7 @@ func TestAppendAndPushAddsLayerAndMergesConfig(t *testing.T) {
 	tr := tar.NewReader(rc)
 	hdr, err := tr.Next()
 	require.NoError(t, err)
-	assert.Equal(t, "usr/bin/jq", hdr.Name)
+	assert.Equal(t, testJQPath, hdr.Name)
 	require.NoError(t, rc.Close())
 
 	cfg, err := img.ConfigFile()
@@ -163,7 +163,7 @@ func TestAppendAndPushPicksPlatformFromIndex(t *testing.T) {
 
 	host := newTestRegistry(t)
 	amd, _ := pushBase(t, host+"/library/base:amd64", "amd64")
-	arm, _ := pushBase(t, host+"/library/base:arm64", "arm64")
+	arm, _ := pushBase(t, host+"/library/base:arm64", testArchARM64)
 	index := mutate.AppendManifests(
 		mutate.IndexMediaType(empty.Index, types.OCIImageIndex),
 		mutate.IndexAddendum{
@@ -180,7 +180,7 @@ func TestAppendAndPushPicksPlatformFromIndex(t *testing.T) {
 			Descriptor: v1.Descriptor{
 				Platform: &v1.Platform{
 					OS:           testOSLinux,
-					Architecture: "arm64",
+					Architecture: testArchARM64,
 				},
 			},
 		},
@@ -198,7 +198,7 @@ func TestAppendAndPushPicksPlatformFromIndex(t *testing.T) {
 		TargetRef: target,
 		Platform: ocispecs.Platform{
 			OS:           testOSLinux,
-			Architecture: "arm64",
+			Architecture: testArchARM64,
 		},
 		Layer: layerTar(t, map[string]string{
 			"etc/marker": "arm",
@@ -208,5 +208,39 @@ func TestAppendAndPushPicksPlatformFromIndex(t *testing.T) {
 
 	cfg, err := pulled(t, target).ConfigFile()
 	require.NoError(t, err)
-	assert.Equal(t, "arm64", cfg.Architecture)
+	assert.Equal(t, testArchARM64, cfg.Architecture)
+}
+
+func TestAppendAndPushBuildsSingleLayerImageWithoutBase(t *testing.T) {
+	t.Parallel()
+
+	host := newTestRegistry(t)
+	target := host + "/rc/setups/py:bk-1"
+	client := NewCraneRegistryClient(WithInsecureRegistry())
+	_, err := client.AppendAndPush(context.Background(), PushRequest{
+		TargetRef: target,
+		Platform: ocispecs.Platform{
+			OS:           testOSLinux,
+			Architecture: testArchARM64,
+		},
+		Layer: layerTar(t, map[string]string{
+			".pixi/envs/default/bin/python": "python",
+		}),
+		Labels: map[string]string{
+			SetupLabelKey: `{"name":"py"}`,
+		},
+	})
+	require.NoError(t, err)
+
+	img := pulled(t, target)
+	layers, err := img.Layers()
+	require.NoError(t, err)
+	assert.Len(t, layers, 1)
+	mt, err := img.MediaType()
+	require.NoError(t, err)
+	assert.Equal(t, types.OCIManifestSchema1, mt)
+	cfg, err := img.ConfigFile()
+	require.NoError(t, err)
+	assert.Equal(t, testArchARM64, cfg.Architecture)
+	assert.Equal(t, `{"name":"py"}`, cfg.Config.Labels[SetupLabelKey])
 }

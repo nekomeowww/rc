@@ -2,6 +2,7 @@ package envspec_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,9 +13,14 @@ import (
 )
 
 const (
-	testPixiLock = "pixi.lock"
-	testNodeTool = "node"
-	testEnvFoo   = "FOO"
+	testPixiLock       = "pixi.lock"
+	testNodeTool       = "node"
+	testEnvFoo         = "FOO"
+	testPixiManifest   = "[workspace]\n"
+	testPixiLockBody   = "version: 6\n"
+	testEtcPasswd      = "/etc/passwd"
+	testModelsOverlay  = "models"
+	testModelsImageRef = "registry.example.com/models:v1"
 )
 
 func TestEnvSpecValidate(t *testing.T) {
@@ -80,6 +86,10 @@ func TestEnvSpecValidate(t *testing.T) {
 					EnvName:   envspec.DefaultBasePreset,
 					MountPath: "/opt/rc/setups/ml-env",
 					Default:   true,
+					Files: map[string]string{
+						envspec.PixiManifestFile: testPixiManifest,
+						testPixiLock:             testPixiLockBody,
+					},
 				},
 				{
 					Name: "weights",
@@ -210,7 +220,7 @@ func TestEnvSpecValidate(t *testing.T) {
 			},
 			{
 				name: "EtcPasswd",
-				path: "/etc/passwd",
+				path: testEtcPasswd,
 			},
 			{
 				name: "RelativePath",
@@ -459,4 +469,167 @@ bake:
 		require.NoError(t, yaml.Unmarshal(yamlBytes, &fromYAML))
 		assert.Equal(t, input, fromYAML)
 	})
+}
+
+func overlaySpec(overlays ...envspec.OverlayRef) *envspec.EnvSpec {
+	return &envspec.EnvSpec{
+		SchemaVersion: envspec.SchemaVersionV1,
+		Platform: envspec.PlatformSpec{
+			OS:   envspec.PlatformOSLinux,
+			Arch: envspec.PlatformArchAMD64,
+		},
+		Base: envspec.BaseSpec{
+			Preset: envspec.DefaultBasePreset,
+		},
+		Overlays: overlays,
+	}
+}
+
+func TestValidateOverlayInputs(t *testing.T) {
+	t.Parallel()
+
+	pixiFiles := map[string]string{
+		envspec.PixiManifestFile: "[workspace]\nchannels = [\"conda-forge\"]\n",
+		testPixiLock:             testPixiLockBody,
+	}
+
+	cases := []struct {
+		name    string
+		overlay envspec.OverlayRef
+		wantErr string
+	}{
+		{
+			name: "oci with ref",
+			overlay: envspec.OverlayRef{
+				Name: testModelsOverlay,
+				Kind: envspec.OverlayKindOCI,
+				Ref:  testModelsImageRef,
+			},
+		},
+		{
+			name: "pixi with inline manifest and lockfile",
+			overlay: envspec.OverlayRef{
+				Name:     "py",
+				Kind:     envspec.OverlayKindPixi,
+				LockPath: testPixiLock,
+				Files:    pixiFiles,
+			},
+		},
+		{
+			name: "proto with inline .prototools",
+			overlay: envspec.OverlayRef{
+				Name: "tools",
+				Kind: envspec.OverlayKindProto,
+				Files: map[string]string{
+					".prototools": "node = \"22\"\n",
+				},
+			},
+		},
+		{
+			name: "oci without ref",
+			overlay: envspec.OverlayRef{
+				Name: testModelsOverlay,
+				Kind: envspec.OverlayKindOCI,
+			},
+			wantErr: "requires ref",
+		},
+		{
+			name: "oci with files",
+			overlay: envspec.OverlayRef{
+				Name:  testModelsOverlay,
+				Kind:  envspec.OverlayKindOCI,
+				Ref:   testModelsImageRef,
+				Files: pixiFiles,
+			},
+			wantErr: "files",
+		},
+		{
+			name: "pixi without pixi.toml",
+			overlay: envspec.OverlayRef{
+				Name: "py",
+				Kind: envspec.OverlayKindPixi,
+				Files: map[string]string{
+					testPixiLock: testPixiLockBody,
+				},
+			},
+			wantErr: "pixi.toml",
+		},
+		{
+			name: "proto without .prototools",
+			overlay: envspec.OverlayRef{
+				Name: "tools",
+				Kind: envspec.OverlayKindProto,
+			},
+			wantErr: ".prototools",
+		},
+		{
+			name: "lockPath not among files",
+			overlay: envspec.OverlayRef{
+				Name:     "py",
+				Kind:     envspec.OverlayKindPixi,
+				LockPath: "missing.lock",
+				Files:    pixiFiles,
+			},
+			wantErr: "missing.lock",
+		},
+		{
+			name: "file escaping the overlay",
+			overlay: envspec.OverlayRef{
+				Name: "py",
+				Kind: envspec.OverlayKindPixi,
+				Files: map[string]string{
+					envspec.PixiManifestFile: testPixiManifest,
+					"../etc/passwd":          "x",
+				},
+			},
+			wantErr: "../etc/passwd",
+		},
+		{
+			name: "absolute file name",
+			overlay: envspec.OverlayRef{
+				Name: "py",
+				Kind: envspec.OverlayKindPixi,
+				Files: map[string]string{
+					envspec.PixiManifestFile: testPixiManifest,
+					testEtcPasswd:            "x",
+				},
+			},
+			wantErr: testEtcPasswd,
+		},
+		{
+			name: "files over the size limit",
+			overlay: envspec.OverlayRef{
+				Name: "py",
+				Kind: envspec.OverlayKindPixi,
+				Files: map[string]string{
+					envspec.PixiManifestFile: testPixiManifest,
+					testPixiLock:             strings.Repeat("x", envspec.MaxOverlayFilesBytes),
+				},
+			},
+			wantErr: "bytes",
+		},
+		{
+			name: "name that is not a path segment",
+			overlay: envspec.OverlayRef{
+				Name: "Py Env",
+				Kind: envspec.OverlayKindOCI,
+				Ref:  testModelsImageRef,
+			},
+			wantErr: "name",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := overlaySpec(c.overlay).Validate()
+			if c.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), c.wantErr)
+		})
+	}
 }

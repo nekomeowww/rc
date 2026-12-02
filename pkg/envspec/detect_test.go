@@ -19,7 +19,7 @@ func TestDetectRepository(t *testing.T) {
 
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "pixi.toml"), []byte("[project]\nname = \"demo\"\n"), 0o644))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "pixi.lock"), []byte("version: 6\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "pixi.lock"), []byte(testPixiLockBody), 0o644))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "mise.toml"), []byte("[tools]\nrust = \"1.84\"\n"), 0o644))
 		require.NoError(t, os.WriteFile(
 			filepath.Join(dir, "package.json"),
@@ -51,6 +51,10 @@ func TestDetectRepository(t *testing.T) {
 			Kind:     envspec.OverlayKindPixi,
 			LockPath: testPixiLock,
 			Default:  true,
+			Files: map[string]string{
+				envspec.PixiManifestFile: "[project]\nname = \"demo\"\n",
+				testPixiLock:             testPixiLockBody,
+			},
 		}, spec.Overlays[0])
 
 		require.NotNil(t, spec.UserSpace)

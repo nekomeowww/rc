@@ -178,6 +178,14 @@ Found by the e2e run and fixed: pixi panicked without system CA
 certificates in `ubuntu:24.04`, and proto needs `proto-shim` in
 `$PROTO_HOME/bin` to create shims.
 
-Not yet run end to end under gVisor through the controller: the dev
-cluster's control plane was overloaded during this slice. The capture itself
-was verified under gVisor by hand (see [Evidence](#evidence)).
+Dev cluster under gVisor (`runsc` release-20261102.0, amd64 node), controller
+with `--setup-runtime-class`, private registry with a private CA, the same
+EnvSpec as above plus `build-essential` and the three overlays:
+
+| Case | Result |
+| --- | --- |
+| Build | Succeeded in 280 s: apt 52 s, pixi overlay 11 s, proto overlay 117 s (mostly the Node download), capture 4.4 s (5,925 paths, 367 MB, about 10× runc), pushes 78 s; secret reached the step |
+| Pod | Root stage mounts only rc-kube, the work dir, the spec file and build secrets; registry credentials and CA only in the non-root prepare and publish stages; no spec in environment variables |
+| Second environment, same overlays | 43 s, only the package step ran; overlay digests identical |
+| Unknown apt package | Failed with `failedStep` `install-packages` and apt's error |
+| Device: Workspace under gVisor with the environment image and the three setups | Ready; as uid 1000: Python 3.12.16 with working HTTPS, node 22.11.0 and npm 10.9.0, busybox, `jq` and `gcc` from the environment, the deleted path gone, no secret in the image, overlays read-only |

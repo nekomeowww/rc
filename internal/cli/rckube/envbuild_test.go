@@ -17,185 +17,279 @@ limitations under the License.
 package rckube
 
 import (
-	"bytes"
+	"archive/tar"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	"github.com/moby/buildkit/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/pkg/envbuilder"
-	"github.com/nekomeowww/rc/pkg/envspec"
 )
 
 const (
-	testBakeStep     = "bake"
-	testEnvRepoFlag  = "--env-repo=registry.example.com/envs/demo"
-	testRegistryHost = "registry.example.com"
-	testSolveDigest  = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	testEnvRepoFlag   = "--env-repo=registry.example.com/envs/demo"
+	testBaseDigest    = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	testPushDigest    = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	testHitDigest     = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	testSecretValue   = "super-secret"
+	testEnvSpecSecret = `{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},` +
+		`"base":{"image":"registry.example.com/base:latest"},` +
+		`"bake":{"layers":[{"name":"hello","run":"echo hello","env":{"NPM_TOKEN":{"type":"secret","value":"npm_token"}}}]}}`
 )
 
+// fakeEnvBuildRegistry resolves digests, answers HEAD, and records pushes.
 type fakeEnvBuildRegistry struct {
-	digests map[string]string
-	heads   map[string]string
+	resolveErr error
+	headDigest string
+	pushed     *envbuilder.PushRequest
+	layer      map[string]string
 }
 
-func (f *fakeEnvBuildRegistry) Head(_ context.Context, ref string) (string, bool, error) {
-	if d, ok := f.heads[ref]; ok {
-		return d, true, nil
+func (f *fakeEnvBuildRegistry) Head(context.Context, string) (string, bool, error) {
+	return f.headDigest, f.headDigest != "", nil
+}
+
+func (f *fakeEnvBuildRegistry) ResolveDigest(context.Context, string) (string, error) {
+	if f.resolveErr != nil {
+		return "", f.resolveErr
 	}
-	return "", false, nil
+
+	return testBaseDigest, nil
 }
 
-func (f *fakeEnvBuildRegistry) ResolveDigest(_ context.Context, ref string) (string, error) {
-	if d, ok := f.digests[ref]; ok {
-		return d, nil
+func (f *fakeEnvBuildRegistry) PullFeatureBlob(context.Context, string) (string, []byte, error) {
+	return "", nil, errors.New("no features in this test")
+}
+
+func (f *fakeEnvBuildRegistry) AppendAndPush(_ context.Context, req envbuilder.PushRequest) (string, error) {
+	f.pushed = &req
+	f.layer = map[string]string{}
+	rc, err := req.Layer()
+	if err != nil {
+		return "", err
 	}
-	return "sha256:1111111111111111111111111111111111111111111111111111111111111111", nil
-}
-
-func (f *fakeEnvBuildRegistry) PullFeatureBlob(_ context.Context, _ string) (string, []byte, error) {
-	return "", nil, errors.New("unexpected feature pull")
-}
-
-type fakeEnvBuildSolver struct {
-	digest      string
-	solveErr    error
-	gotSecrets  map[string][]byte
-	gotCacheRef string
-}
-
-func (f *fakeEnvBuildSolver) Solve(_ context.Context, req envbuilder.SolveRequest) (*envbuilder.SolveOutcome, error) {
-	f.gotSecrets = req.Secrets
-	f.gotCacheRef = req.CacheRef
-	emitter := envbuilder.NewProgressEmitter(req.ProgressWriter, req.OnProgress)
-	emitter.Emit(envbuilder.ProgressEvent{
-		Phase:  req.Phase,
-		Step:   testBakeStep,
-		Status: envbuilder.StepStatusCompleted,
-	})
-	if f.solveErr != nil {
-		return &envbuilder.SolveOutcome{
-			FailedStep: &envbuilder.FailedStepDetail{
-				Name:  testBakeStep,
-				Error: f.solveErr.Error(),
-			},
-		}, f.solveErr
+	defer func() {
+		_ = rc.Close()
+	}()
+	tr := tar.NewReader(rc)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		body, err := io.ReadAll(tr)
+		if err != nil {
+			return "", err
+		}
+		f.layer[hdr.Name] = string(body)
 	}
-	return &envbuilder.SolveOutcome{
-		Digest: f.digest,
-		Steps: []envbuilder.BuildStepSummary{
-			{
-				Name:       testBakeStep,
-				Status:     envbuilder.StepStatusCompleted,
-				DurationMs: 250,
-			},
-		},
-		CacheStats: envbuilder.BuildCacheStats{
-			TotalSteps: 1,
-		},
-	}, nil
+
+	return testPushDigest, nil
 }
 
-func TestEnvBuildCommandWritesNDJSONAndTerminationLog(t *testing.T) {
-	t.Parallel()
+// envBuildPod runs the three stages the way the build Pod's containers do,
+// sharing one work dir, with a step runner that writes into a fake root.
+type envBuildPod struct {
+	t        *testing.T
+	dir      string
+	workDir  string
+	root     string
+	specPath string
+	termLog  string
+	secrets  string
+	reg      *fakeEnvBuildRegistry
+	ran      []envbuilder.InPlaceStep
+	stepEnvs [][]string
+	failStep string
+}
 
-	tmpDir := t.TempDir()
-	specPath := filepath.Join(tmpDir, "envspec.json")
-	termLogPath := filepath.Join(tmpDir, "termination-log")
-	secretsDir := filepath.Join(tmpDir, "secrets")
-	require.NoError(t, os.MkdirAll(secretsDir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(secretsDir, "npm_token"), []byte("super-secret"), 0o600))
+func newEnvBuildPod(t *testing.T) *envBuildPod {
+	t.Helper()
 
-	specJSON := `{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},"base":{"image":"registry.example.com/base:latest"}}`
-	require.NoError(t, os.WriteFile(specPath, []byte(specJSON), 0o600))
-
-	solver := &fakeEnvBuildSolver{
-		digest: testSolveDigest,
+	dir := t.TempDir()
+	pod := &envBuildPod{
+		t:        t,
+		dir:      dir,
+		workDir:  filepath.Join(dir, "work"),
+		root:     filepath.Join(dir, "root"),
+		specPath: filepath.Join(dir, "envspec.json"),
+		termLog:  filepath.Join(dir, "termination-log"),
+		secrets:  filepath.Join(dir, "secrets"),
+		reg:      &fakeEnvBuildRegistry{},
 	}
-	reg := &fakeEnvBuildRegistry{}
+	require.NoError(t, os.MkdirAll(pod.workDir, 0o777))
+	require.NoError(t, os.MkdirAll(filepath.Join(pod.root, "usr/bin"), 0o755))
+	require.NoError(t, os.MkdirAll(pod.secrets, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(pod.secrets, "npm_token"), []byte(testSecretValue), 0o600))
+	require.NoError(t, os.WriteFile(pod.specPath, []byte(testEnvSpecSecret), 0o600))
+
+	return pod
+}
+
+func (p *envBuildPod) runStep(_ context.Context, step envbuilder.InPlaceStep, env []string, out io.Writer) error {
+	p.ran = append(p.ran, step)
+	p.stepEnvs = append(p.stepEnvs, env)
+	_, _ = io.WriteString(out, "step "+step.Name+" output\n")
+	if step.Name == p.failStep {
+		return errors.New("exit status 2")
+	}
+	path := filepath.Join(p.root, "opt", step.Name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+
+	return os.WriteFile(path, []byte("installed"), 0o644)
+}
+
+func (p *envBuildPod) stage(args ...string) error {
+	p.t.Helper()
 
 	cmd := newEnvBuildCommandWithDeps(envBuildRuntimeDeps{
-		newBuilder: func(_ context.Context, _ envBuildFlags) (*envbuilder.Builder, []session.Attachable, func(), error) {
-			return envbuilder.NewBuilder(reg, solver), nil, func() {}, nil
+		newRegistry: func(envBuildFlags) (envBuildRegistry, error) {
+			return p.reg, nil
 		},
+		runStep: p.runStep,
 	})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs(append(args, "--work-dir="+p.workDir, "--spec-file="+p.specPath))
 
-	var stdout bytes.Buffer
-	cmd.SetOut(&stdout)
-	cmd.SetArgs([]string{
-		testEnvRepoFlag,
-		"--spec-file=" + specPath,
-		"--build-secrets-dir=" + secretsDir,
-		"--termination-log=" + termLogPath,
+	return cmd.Execute()
+}
+
+// build runs prepare, run, and publish and returns publish's error.
+func (p *envBuildPod) build() error {
+	p.t.Helper()
+
+	err := p.stage("prepare", testEnvRepoFlag)
+	require.NoError(p.t, err, "prepare reports failures through the work dir")
+	err = p.stage("run", "--root="+p.root, "--skip-mounts=false", "--build-secrets-dir="+p.secrets)
+	require.NoError(p.t, err, "run reports failures through the work dir")
+	err = p.stage("publish", testEnvRepoFlag, "--termination-log="+p.termLog)
+
+	return err
+}
+
+func (p *envBuildPod) result() envbuilder.BuildResult {
+	p.t.Helper()
+
+	data, err := os.ReadFile(p.termLog)
+	require.NoError(p.t, err)
+	assert.LessOrEqual(p.t, len(data), envbuilder.MaxTerminationLogBytes)
+	var res envbuilder.BuildResult
+	require.NoError(p.t, json.Unmarshal(data, &res))
+
+	return res
+}
+
+func TestEnvBuildStagesBuildAndPushCapturedLayer(t *testing.T) {
+	t.Parallel()
+
+	pod := newEnvBuildPod(t)
+	require.NoError(t, pod.build())
+
+	res := pod.result()
+	assert.Equal(t, envbuilder.BuildPhaseSucceeded, res.Phase)
+	require.NotNil(t, res.ResolvedEnv)
+	assert.Equal(t, "registry.example.com/envs/demo@"+testPushDigest, res.ResolvedEnv.Image)
+	require.Len(t, res.Steps, 1)
+	assert.Equal(t, "hello", res.Steps[0].Name)
+
+	require.NotNil(t, pod.reg.pushed)
+	assert.Equal(t, "registry.example.com/base@"+testBaseDigest, pod.reg.pushed.BaseRef)
+	assert.Equal(t, "installed", pod.reg.layer["opt/hello"])
+}
+
+func TestEnvBuildRunStageGivesSecretsOnlyToSteps(t *testing.T) {
+	t.Parallel()
+
+	pod := newEnvBuildPod(t)
+	require.NoError(t, pod.build())
+
+	require.Len(t, pod.stepEnvs, 1)
+	assert.Contains(t, pod.stepEnvs[0], "NPM_TOKEN="+testSecretValue)
+	for _, kv := range pod.stepEnvs[0] {
+		assert.NotContains(t, kv, `"schemaVersion"`, "the EnvSpec must not leak into step environments")
+	}
+
+	err := filepath.WalkDir(pod.workDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		assert.NotContains(t, string(data), testSecretValue, path)
+
+		return nil
 	})
-
-	require.NoError(t, cmd.Execute())
-	assert.Equal(t, []byte("super-secret"), solver.gotSecrets["npm_token"])
-
-	// Verify NDJSON progress was emitted to stdout.
-	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
-	require.NotEmpty(t, lines)
-	var firstEvent envbuilder.ProgressEvent
-	require.NoError(t, json.Unmarshal([]byte(lines[0]), &firstEvent))
-	assert.NotEmpty(t, firstEvent.Phase)
-
-	// Verify bounded BuildResult JSON was written to termination log.
-	termData, err := os.ReadFile(termLogPath)
 	require.NoError(t, err)
-	assert.LessOrEqual(t, len(termData), envbuilder.MaxTerminationLogBytes)
-
-	var buildRes envbuilder.BuildResult
-	require.NoError(t, json.Unmarshal(termData, &buildRes))
-	assert.Equal(t, envbuilder.BuildPhaseSucceeded, buildRes.Phase)
-	require.NotNil(t, buildRes.ResolvedEnv)
-	assert.Equal(
-		t,
-		"registry.example.com/envs/demo@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		buildRes.ResolvedEnv.Image,
-	)
+	assert.NotContains(t, pod.reg.layer, "secrets/npm_token")
 }
 
-func TestEnvBuildCommandWritesFailureTerminationLog(t *testing.T) {
+func TestEnvBuildSkipsStepsOnRegistryHit(t *testing.T) {
 	t.Parallel()
 
-	tmpDir := t.TempDir()
-	specPath := filepath.Join(tmpDir, "envspec.json")
-	termLogPath := filepath.Join(tmpDir, "termination-log")
-	require.NoError(t, os.WriteFile(specPath, []byte(`{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},"base":{"image":"registry.example.com/base:latest"}}`), 0o600))
+	pod := newEnvBuildPod(t)
+	pod.reg.headDigest = testHitDigest
+	require.NoError(t, pod.build())
 
-	solver := &fakeEnvBuildSolver{
-		solveErr: errors.New("apt-get exited with status 100"),
-	}
-	reg := &fakeEnvBuildRegistry{}
+	assert.Empty(t, pod.ran)
+	assert.Nil(t, pod.reg.pushed)
+	res := pod.result()
+	assert.Equal(t, envbuilder.BuildPhaseSucceeded, res.Phase)
+	assert.True(t, res.CacheStats.RegistryHeadHit)
+	assert.Equal(t, "registry.example.com/envs/demo@"+testHitDigest, res.ResolvedEnv.Image)
+}
 
-	cmd := newEnvBuildCommandWithDeps(envBuildRuntimeDeps{
-		newBuilder: func(_ context.Context, _ envBuildFlags) (*envbuilder.Builder, []session.Attachable, func(), error) {
-			return envbuilder.NewBuilder(reg, solver), nil, func() {}, nil
-		},
-	})
-	cmd.SetArgs([]string{
-		testEnvRepoFlag,
-		"--spec-file=" + specPath,
-		"--termination-log=" + termLogPath,
-	})
+func TestEnvBuildReportsFailingStepFromPublish(t *testing.T) {
+	t.Parallel()
 
-	err := cmd.Execute()
+	pod := newEnvBuildPod(t)
+	pod.failStep = "hello"
+	require.Error(t, pod.build())
+
+	assert.Nil(t, pod.reg.pushed)
+	res := pod.result()
+	assert.Equal(t, envbuilder.BuildPhaseFailed, res.Phase)
+	require.NotNil(t, res.FailedStep)
+	assert.Equal(t, "hello", res.FailedStep.Name)
+	assert.Contains(t, res.FailedStep.LogTail, "step hello output")
+}
+
+func TestEnvBuildReportsPrepareFailureFromPublish(t *testing.T) {
+	t.Parallel()
+
+	pod := newEnvBuildPod(t)
+	pod.reg.resolveErr = errors.New("registry unauthorized")
+	require.Error(t, pod.build())
+
+	assert.Empty(t, pod.ran)
+	res := pod.result()
+	assert.Equal(t, envbuilder.BuildPhaseFailed, res.Phase)
+	assert.Contains(t, res.Error, "registry unauthorized")
+}
+
+func TestEnvBuildPublishFailsWhenRunNeverRan(t *testing.T) {
+	t.Parallel()
+
+	pod := newEnvBuildPod(t)
+	err := pod.stage("prepare", testEnvRepoFlag)
+	require.NoError(t, err)
+	err = pod.stage("publish", testEnvRepoFlag, "--termination-log="+pod.termLog)
 	require.Error(t, err)
 
-	termData, readErr := os.ReadFile(termLogPath)
-	require.NoError(t, readErr)
-	var buildRes envbuilder.BuildResult
-	require.NoError(t, json.Unmarshal(termData, &buildRes))
-	assert.Equal(t, envbuilder.BuildPhaseFailed, buildRes.Phase)
-	assert.Contains(t, buildRes.Error, "apt-get exited with status 100")
+	assert.Equal(t, envbuilder.BuildPhaseFailed, pod.result().Phase)
 }
 
 func TestSplitEnvRepository(t *testing.T) {
@@ -210,137 +304,4 @@ func TestSplitEnvRepository(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "registry.example.com/team", prefix)
 	assert.Equal(t, "my-app", repo)
-}
-
-func TestNewDockerAuthProviderConfigLoadsCredentials(t *testing.T) {
-	t.Parallel()
-
-	tmpDir := t.TempDir()
-	encoded := base64.StdEncoding.EncodeToString([]byte("testuser:testpass"))
-	configJSON := `{"auths":{"registry.example.com":{"auth":"` + encoded + `"}}}`
-	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "config.json"), []byte(configJSON), 0o600))
-
-	authCfg, err := newDockerAuthProviderConfig(tmpDir, "", nil)
-	require.NoError(t, err)
-	require.NotNil(t, authCfg.AuthConfigProvider)
-
-	creds, err := authCfg.AuthConfigProvider(context.Background(), "registry.example.com", nil, nil)
-	require.NoError(t, err)
-	assert.Equal(t, "testuser", creds.Username)
-	assert.Equal(t, "testpass", creds.Password)
-}
-
-func TestNewDockerAuthProviderConfigTrustsRegistryCAForHosts(t *testing.T) {
-	t.Parallel()
-
-	caFile := filepath.Join(t.TempDir(), "ca.crt")
-	require.NoError(t, os.WriteFile(caFile, []byte("unused by this assertion"), 0o600))
-
-	authCfg, err := newDockerAuthProviderConfig(
-		t.TempDir(),
-		caFile,
-		[]string{
-			testRegistryHost,
-			"mirror.example.com:5000",
-		},
-	)
-	require.NoError(t, err)
-
-	require.Len(t, authCfg.TLSConfigs, 2)
-	for _, host := range []string{testRegistryHost, "mirror.example.com:5000"} {
-		require.Contains(t, authCfg.TLSConfigs, host)
-		assert.Equal(t, []string{caFile}, authCfg.TLSConfigs[host].RootCAs)
-	}
-}
-
-func TestNewDockerAuthProviderConfigWithoutRegistryCAHasNoTLSConfigs(t *testing.T) {
-	t.Parallel()
-
-	authCfg, err := newDockerAuthProviderConfig(t.TempDir(), "", []string{testRegistryHost})
-	require.NoError(t, err)
-	assert.Empty(t, authCfg.TLSConfigs)
-}
-
-func TestRegistryHostsForBuildCoversOutputsAndBaseImage(t *testing.T) {
-	t.Parallel()
-
-	spec, err := envspec.ParseJSON([]byte(`{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},"base":{"image":"base.example.com:8443/rc/runner:latest"}}`))
-	require.NoError(t, err)
-
-	hosts := registryHostsForBuild(envBuildFlags{
-		envRepo:   "registry.example.com/envs/demo",
-		setupRepo: "registry.example.com/setups",
-		cacheRepo: "cache.example.com/cache/demo",
-	}, spec)
-
-	assert.Equal(t, []string{
-		"base.example.com:8443",
-		"cache.example.com",
-		testRegistryHost,
-	}, hosts)
-}
-
-func TestEnvBuildCommandPassesRegistryCAAndHostsToBuilder(t *testing.T) {
-	t.Parallel()
-
-	tmpDir := t.TempDir()
-	specPath := filepath.Join(tmpDir, "envspec.json")
-	specJSON := `{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},"base":{"image":"base.example.com/rc/runner:latest"}}`
-	require.NoError(t, os.WriteFile(specPath, []byte(specJSON), 0o600))
-
-	var got envBuildFlags
-	cmd := newEnvBuildCommandWithDeps(envBuildRuntimeDeps{
-		newBuilder: func(_ context.Context, flags envBuildFlags) (*envbuilder.Builder, []session.Attachable, func(), error) {
-			got = flags
-			return envbuilder.NewBuilder(&fakeEnvBuildRegistry{}, &fakeEnvBuildSolver{
-				digest: testSolveDigest,
-			}), nil, func() {}, nil
-		},
-	})
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetArgs([]string{
-		testEnvRepoFlag,
-		"--spec-file=" + specPath,
-		"--termination-log=" + filepath.Join(tmpDir, "termination-log"),
-		"--registry-ca-file=/var/run/rc/registry-ca/ca.crt",
-	})
-
-	require.NoError(t, cmd.Execute())
-	assert.Equal(t, "/var/run/rc/registry-ca/ca.crt", got.registryCAFile)
-	assert.Equal(t, []string{
-		"base.example.com",
-		testRegistryHost,
-	}, got.registryHosts)
-}
-
-func TestEnvBuildCommandScopesCachesWithCacheScope(t *testing.T) {
-	t.Parallel()
-
-	tmpDir := t.TempDir()
-	specPath := filepath.Join(tmpDir, "envspec.json")
-	specJSON := `{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},"base":{"image":"registry.example.com/base:latest"},"bake":{"packageManager":"apt","packages":["jq"]}}`
-	require.NoError(t, os.WriteFile(specPath, []byte(specJSON), 0o600))
-
-	solver := &fakeEnvBuildSolver{
-		digest: testSolveDigest,
-	}
-	cmd := newEnvBuildCommandWithDeps(envBuildRuntimeDeps{
-		newBuilder: func(_ context.Context, _ envBuildFlags) (*envbuilder.Builder, []session.Attachable, func(), error) {
-			return envbuilder.NewBuilder(&fakeEnvBuildRegistry{}, solver), nil, func() {}, nil
-		},
-	})
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetArgs([]string{
-		testEnvRepoFlag,
-		"--spec-file=" + specPath,
-		"--termination-log=" + filepath.Join(tmpDir, "termination-log"),
-		"--cache-scope=namespace/team-a",
-	})
-
-	require.NoError(t, cmd.Execute())
-	assert.True(
-		t,
-		strings.HasSuffix(solver.gotCacheRef, ":scope-"+envbuilder.CacheScopeKey("namespace/team-a")),
-		solver.gotCacheRef,
-	)
 }

@@ -1,0 +1,126 @@
+package envbuilder
+
+import (
+	"compress/gzip"
+	"context"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/tarball"
+	"github.com/google/go-containerregistry/pkg/v1/types"
+)
+
+// inPlaceLayerHistory is the history entry of a captured setup layer.
+const inPlaceLayerHistory = "rc envbuild: setup steps run in place"
+
+// AppendAndPush appends req.Layer to the base image selected by req.Platform,
+// merges req.Env into its environment, sets User and WorkingDir, pushes the
+// result to req.TargetRef, and returns its manifest digest.
+func (c *CraneRegistryClient) AppendAndPush(ctx context.Context, req PushRequest) (string, error) {
+	if c.optErr != nil {
+		return "", c.optErr
+	}
+	baseRef, err := name.ParseReference(req.BaseRef, c.nameOpts...)
+	if err != nil {
+		return "", fmt.Errorf("parse base image ref %q: %w", req.BaseRef, err)
+	}
+	targetRef, err := name.ParseReference(req.TargetRef, c.nameOpts...)
+	if err != nil {
+		return "", fmt.Errorf("parse target ref %q: %w", req.TargetRef, err)
+	}
+
+	opts := append([]remote.Option{
+		remote.WithContext(ctx),
+		remote.WithPlatform(v1.Platform{
+			OS:           req.Platform.OS,
+			Architecture: req.Platform.Architecture,
+			Variant:      req.Platform.Variant,
+		}),
+	}, c.remoteOpts...)
+	base, err := remote.Image(baseRef, opts...)
+	if err != nil {
+		return "", fmt.Errorf("read base image %q: %w", req.BaseRef, err)
+	}
+
+	layerType := types.DockerLayer
+	if mt, err := base.MediaType(); err == nil && mt == types.OCIManifestSchema1 {
+		layerType = types.OCILayer
+	}
+	layer, err := tarball.LayerFromOpener(
+		func() (io.ReadCloser, error) {
+			return req.Layer()
+		},
+		tarball.WithCompressionLevel(gzip.BestSpeed),
+		tarball.WithMediaType(layerType),
+	)
+	if err != nil {
+		return "", fmt.Errorf("prepare layer: %w", err)
+	}
+
+	img, err := mutate.Append(base, mutate.Addendum{
+		Layer: layer,
+		History: v1.History{
+			CreatedBy: inPlaceLayerHistory,
+		},
+		MediaType: layerType,
+	})
+	if err != nil {
+		return "", fmt.Errorf("append layer: %w", err)
+	}
+
+	cfg, err := img.ConfigFile()
+	if err != nil {
+		return "", fmt.Errorf("read image config: %w", err)
+	}
+	cfg = cfg.DeepCopy()
+	cfg.Config.Env = mergeImageEnv(cfg.Config.Env, req.Env)
+	if req.User != "" {
+		cfg.Config.User = req.User
+	}
+	if req.WorkingDir != "" {
+		cfg.Config.WorkingDir = req.WorkingDir
+	}
+	img, err = mutate.ConfigFile(img, cfg)
+	if err != nil {
+		return "", fmt.Errorf("set image config: %w", err)
+	}
+
+	writeOpts := append([]remote.Option{remote.WithContext(ctx)}, c.remoteOpts...)
+	if err := remote.Write(targetRef, img, writeOpts...); err != nil {
+		return "", fmt.Errorf("push %q: %w", req.TargetRef, err)
+	}
+	digest, err := img.Digest()
+	if err != nil {
+		return "", fmt.Errorf("compute image digest: %w", err)
+	}
+
+	return digest.String(), nil
+}
+
+// mergeImageEnv replaces the values of variables base already sets, in
+// place, and appends the new ones in name order.
+func mergeImageEnv(base []string, env map[string]string) []string {
+	out := make([]string, 0, len(base)+len(env))
+	seen := make(map[string]struct{}, len(env))
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		if v, ok := env[k]; ok {
+			out = append(out, k+"="+v)
+			seen[k] = struct{}{}
+			continue
+		}
+		out = append(out, kv)
+	}
+	for _, k := range sortedKeys(env) {
+		if _, ok := seen[k]; !ok {
+			out = append(out, k+"="+env[k])
+		}
+	}
+
+	return out
+}

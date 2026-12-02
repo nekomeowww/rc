@@ -10,6 +10,16 @@ import (
 	"github.com/nekomeowww/rc/pkg/envspec"
 )
 
+const (
+	testBaseDigest        = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	testHitDigest         = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	testFeatureGoRef      = "registry.example.com/features/go:1"
+	testFeatureCommonRef  = "registry.example.com/features/common-utils:2"
+	testOptVersion        = "version"
+	testOptInstallGoTools = "installGoTools"
+	testInstallScript     = "install.sh"
+)
+
 func TestParseFeatureMetadataJSONC(t *testing.T) {
 	raw := []byte(`{
 		// Comment allowed in JSONC

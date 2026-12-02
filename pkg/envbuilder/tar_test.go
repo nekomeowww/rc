@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -133,62 +132,6 @@ func TestExtractTarRejectsTraversal(t *testing.T) {
 	err := ExtractTar(raw, t.TempDir())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "escapes")
-}
-
-func TestNormalizeTar(t *testing.T) {
-	raw := buildTestTar(t, []struct {
-		name     string
-		body     string
-		mode     int64
-		typeflag byte
-		linkname string
-		uid      int
-		gid      int
-	}{
-		{
-			name:     "bin/",
-			mode:     0o700,
-			typeflag: tar.TypeDir,
-			uid:      1000,
-			gid:      1000,
-		},
-		{
-			name: "bin/tool",
-			body: "#!/bin/sh\necho hi\n",
-			mode: 0o700,
-			uid:  1000,
-			gid:  1000,
-		},
-		{
-			name: "share/data.txt",
-			body: "hello",
-			mode: 0o600,
-			uid:  1000,
-			gid:  1000,
-		},
-	}, true)
-
-	var out bytes.Buffer
-	require.NoError(t, NormalizeTar(bytes.NewReader(raw), &out))
-
-	tr := tar.NewReader(&out)
-	modes := map[string]int64{}
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		require.NoError(t, err)
-		assert.Equal(t, 0, hdr.Uid, "entry %s should have uid 0", hdr.Name)
-		assert.Equal(t, 0, hdr.Gid, "entry %s should have gid 0", hdr.Name)
-		assert.Equal(t, "root", hdr.Uname)
-		assert.Equal(t, "root", hdr.Gname)
-		modes[hdr.Name] = hdr.Mode
-	}
-
-	assert.Equal(t, int64(0o755), modes["bin/"])
-	assert.Equal(t, int64(0o755), modes["bin/tool"])
-	assert.Equal(t, int64(0o644), modes["share/data.txt"])
 }
 
 func TestExtractTarValidArchive(t *testing.T) {

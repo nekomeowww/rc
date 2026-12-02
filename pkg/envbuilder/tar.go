@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 const (
@@ -124,87 +123,6 @@ func extractTarEntry(tr *tar.Reader, hdr *tar.Header, absDest, targetPath string
 	return nil
 }
 
-// NormalizeTar reads a POSIX tar stream (or gzip-compressed tar stream) from r
-// and writes a normalized uncompressed POSIX tar stream to w with:
-//   - ownership set to 0:0 (root:root)
-//   - directory permissions set to 0755
-//   - file permissions set to 0755 if any execute bit is set, otherwise 0644
-//   - deterministic zeroed access/change timestamps
-//
-// This guarantees read-only Kubernetes ImageVolume layers are readable and
-// executable by non-root runtime users (uid=1000) without fsGroup chown.
-func NormalizeTar(r io.Reader, w io.Writer) error {
-	raw, err := io.ReadAll(r)
-	if err != nil {
-		return fmt.Errorf("read input tar: %w", err)
-	}
-	tr, closer, _, err := SniffAndOpenTar(raw)
-	if err != nil {
-		return err
-	}
-	if closer != nil {
-		defer func() { _ = closer.Close() }()
-	}
-
-	tw := tar.NewWriter(w)
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			_ = tw.Close()
-			return fmt.Errorf("read tar header: %w", err)
-		}
-
-		outHdr := *hdr
-		outHdr.Uid = 0
-		outHdr.Gid = 0
-		outHdr.Uname = "root"
-		outHdr.Gname = "root"
-		outHdr.AccessTime = time.Time{}
-		outHdr.ChangeTime = time.Time{}
-
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			outHdr.Mode = 0o755
-		case tar.TypeReg:
-			outHdr.Mode = int64(normalizedFileMode(fs.FileMode(hdr.Mode), false))
-		case tar.TypeSymlink, tar.TypeLink:
-			outHdr.Mode = 0o777
-		default:
-			// Skip non-regular special entries (devices, FIFOs) in setup bundles.
-			continue
-		}
-
-		if err := tw.WriteHeader(&outHdr); err != nil {
-			_ = tw.Close()
-			return fmt.Errorf("write normalized tar header %q: %w", hdr.Name, err)
-		}
-		if hdr.Typeflag == tar.TypeReg && hdr.Size > 0 {
-			if _, err := io.Copy(tw, tr); err != nil {
-				_ = tw.Close()
-				return fmt.Errorf("copy tar entry %q: %w", hdr.Name, err)
-			}
-		}
-	}
-
-	if err := tw.Close(); err != nil {
-		return fmt.Errorf("close normalized tar writer: %w", err)
-	}
-	return nil
-}
-
-func normalizedFileMode(mode fs.FileMode, isDir bool) fs.FileMode {
-	if isDir {
-		return 0o755
-	}
-	if mode&0o111 != 0 {
-		return 0o755
-	}
-	return 0o644
-}
-
 func safeJoinTarPath(absDest, entryName string) (string, error) {
 	if strings.ContainsRune(entryName, '\x00') {
 		return "", fmt.Errorf("tar entry %q contains null byte", entryName)
@@ -234,4 +152,14 @@ func validateSymlinkTarget(absDest, linkPath, linkTarget string) error {
 		return fmt.Errorf("tar symlink %q -> %q escapes destination directory", linkPath, linkTarget)
 	}
 	return nil
+}
+
+func normalizedFileMode(mode fs.FileMode, isDir bool) fs.FileMode {
+	if isDir {
+		return 0o755
+	}
+	if mode&0o111 != 0 {
+		return 0o755
+	}
+	return 0o644
 }

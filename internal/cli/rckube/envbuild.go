@@ -17,48 +17,39 @@ limitations under the License.
 package rckube
 
 import (
-	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
-	"github.com/docker/cli/cli/config"
-	"github.com/docker/cli/cli/config/configfile"
-	ggcrname "github.com/google/go-containerregistry/pkg/name"
-	bkclient "github.com/moby/buildkit/client"
-	"github.com/moby/buildkit/session"
-	"github.com/moby/buildkit/session/auth/authprovider"
 	"github.com/spf13/cobra"
 
 	"github.com/nekomeowww/rc/pkg/envbuilder"
 	"github.com/nekomeowww/rc/pkg/envspec"
+	"github.com/nekomeowww/rc/pkg/fslayer"
 )
 
 const (
 	defaultEnvBuildTerminationLog = "/dev/termination-log"
 	defaultEnvBuildSpecEnvVar     = "RC_ENVSPEC_JSON"
-	defaultEnvBuildKitAddress     = "tcp://buildkitd.rc-system.svc.cluster.local:1234"
+	defaultEnvBuildWorkDir        = "/var/run/rc/setup"
+	envBuildPrepareFile           = "prepare.json"
+	envBuildRunFile               = "run.json"
+	procSelfMountinfo             = "/proc/self/mountinfo"
 )
 
 type envBuildFlags struct {
-	buildKitAddr     string
+	workDir          string
 	envRepo          string
-	setupRepo        string
-	cacheRepo        string
 	osName           string
 	arch             string
 	lockMode         string
-	flatten          bool
 	noCache          bool
 	insecureRegistry bool
 	push             bool
-	cacheExport      bool
-	cacheImport      bool
 	specFile         string
 	specEnv          string
 	dockerConfigDir  string
@@ -66,216 +57,346 @@ type envBuildFlags struct {
 	terminationLog   string
 	registryCAFile   string
 	cacheScope       string
-	// registryHosts lists the registries this build reaches, derived from the
-	// output repositories and the base image rather than set by a flag.
-	registryHosts []string
+	root             string
+	skipMounts       bool
+}
+
+// envBuildRegistry reads from and pushes to OCI registries.
+type envBuildRegistry interface {
+	envbuilder.RegistryClient
+	envbuilder.ImagePusher
 }
 
 type envBuildRuntimeDeps struct {
-	newBuilder func(ctx context.Context, cfg envBuildFlags) (*envbuilder.Builder, []session.Attachable, func(), error)
+	newRegistry func(flags envBuildFlags) (envBuildRegistry, error)
+	runStep     envbuilder.StepRunner
 }
 
 func newEnvBuildCommand() *cobra.Command {
 	return newEnvBuildCommandWithDeps(envBuildRuntimeDeps{
-		newBuilder: defaultNewEnvBuilder,
+		newRegistry: defaultEnvBuildRegistry,
+		runStep:     envbuilder.ShellStepRunner,
 	})
 }
 
+// newEnvBuildCommandWithDeps builds `envbuild`, whose subcommands are the
+// stages of a WorkspaceSetupJob Pod. Each stage runs in its own container and
+// passes its results to the next through the shared work dir, so the user's
+// setup steps never share a container with registry credentials.
 func newEnvBuildCommandWithDeps(deps envBuildRuntimeDeps) *cobra.Command {
 	var flags envBuildFlags
 
 	command := &cobra.Command{
 		Use:   "envbuild",
-		Short: "Compile an EnvSpec v1 recipe via rootless BuildKit and emit BuildResult termination log",
+		Short: "Build an EnvSpec v1 recipe in place and push it as one layer on its base image",
 		Args:  cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
-			return runEnvBuild(command.Context(), flags, command.InOrStdin(), command.OutOrStdout(), deps)
-		},
+	}
+	command.PersistentFlags().StringVar(&flags.workDir, "work-dir", defaultEnvBuildWorkDir, "Directory the stages share")
+	command.PersistentFlags().StringVar(&flags.specFile, "spec-file", "", "Path to canonical EnvSpec v1 JSON file (or '-' for stdin)")
+	command.PersistentFlags().StringVar(&flags.specEnv, "spec-env", defaultEnvBuildSpecEnvVar, "Environment variable containing canonical EnvSpec v1 JSON when --spec-file is unset")
+
+	registryFlags := func(c *cobra.Command) {
+		c.Flags().StringVar(&flags.envRepo, "env-repo", "", "Destination OCI repository for the environment image")
+		c.Flags().StringVar(&flags.osName, "os", envspec.PlatformOSLinux, "Target OS (linux, windows, darwin)")
+		c.Flags().StringVar(&flags.arch, "arch", envspec.PlatformArchAMD64, "Target CPU architecture (amd64, arm64)")
+		c.Flags().BoolVar(&flags.insecureRegistry, "insecure-registry", false, "Allow plain HTTP OCI registry connections")
+		c.Flags().StringVar(&flags.dockerConfigDir, "docker-config-dir", "", "Directory containing Docker config.json for OCI registry auth")
+		c.Flags().StringVar(&flags.registryCAFile, "registry-ca-file", "", "PEM CA bundle trusted in addition to the system pool for registry TLS")
 	}
 
-	command.Flags().StringVar(&flags.buildKitAddr, "buildkit-addr", defaultEnvBuildKitAddress, "BuildKit daemon address")
-	command.Flags().StringVar(&flags.envRepo, "env-repo", "", "Destination OCI repository for the compiled environment image")
-	command.Flags().StringVar(&flags.setupRepo, "setup-repo", "", "Optional destination OCI repository prefix for WorkspaceSetup overlays")
-	command.Flags().StringVar(&flags.cacheRepo, "cache-repo", "", "Optional destination OCI repository for BuildKit registry cache")
-	command.Flags().StringVar(&flags.osName, "os", envspec.PlatformOSLinux, "Target OS (linux, windows, darwin)")
-	command.Flags().StringVar(&flags.arch, "arch", envspec.PlatformArchAMD64, "Target CPU architecture (amd64, arm64)")
-	command.Flags().StringVar(&flags.lockMode, "lock-mode", string(envspec.LockModeFloating), "Lock resolution mode (floating, frozen)")
-	command.Flags().BoolVar(&flags.flatten, "flatten", false, "Fold overlays into the baked image instead of separate WorkspaceSetup artifacts")
-	command.Flags().BoolVar(&flags.noCache, "no-cache", false, "Bypass registry HEAD short-circuit and BuildKit cache import")
-	command.Flags().BoolVar(&flags.insecureRegistry, "insecure-registry", false, "Allow plain HTTP OCI registry connections")
-	command.Flags().BoolVar(&flags.push, "push", true, "Push compiled OCI images to the target registry")
-	command.Flags().BoolVar(&flags.cacheExport, "cache-export", true, "Export BuildKit registry cache (mode=max)")
-	command.Flags().BoolVar(&flags.cacheImport, "cache-import", true, "Import BuildKit registry cache")
-	command.Flags().StringVar(&flags.specFile, "spec-file", "", "Path to canonical EnvSpec v1 JSON file (or '-' for stdin)")
-	command.Flags().StringVar(&flags.specEnv, "spec-env", defaultEnvBuildSpecEnvVar, "Environment variable containing canonical EnvSpec v1 JSON when --spec-file is unset")
-	command.Flags().StringVar(&flags.dockerConfigDir, "docker-config-dir", "", "Directory containing Docker config.json for OCI registry auth")
-	command.Flags().StringVar(&flags.buildSecretsDir, "build-secrets-dir", "", "Directory containing BuildKit secret files keyed by secret ID")
-	command.Flags().StringVar(&flags.terminationLog, "termination-log", defaultEnvBuildTerminationLog, "Path to write bounded <=4 KiB BuildResult JSON")
-	command.Flags().StringVar(&flags.cacheScope, "cache-scope", "", "Scope that keeps artifact tags, registry cache, and BuildKit cache mounts apart from other scopes")
-	command.Flags().StringVar(&flags.registryCAFile, "registry-ca-file", "", "PEM CA bundle trusted in addition to the system pool for registry TLS")
+	prepare := &cobra.Command{
+		Use:   "prepare",
+		Short: "Resolve the build key, look the image up in the registry, and pre-fetch features",
+		Args:  cobra.NoArgs,
+		RunE: func(command *cobra.Command, _ []string) error {
+			return runEnvBuildPrepare(command, flags, deps)
+		},
+	}
+	registryFlags(prepare)
+	prepare.Flags().StringVar(&flags.lockMode, "lock-mode", string(envspec.LockModeFloating), "Lock resolution mode (floating, frozen)")
+	prepare.Flags().BoolVar(&flags.noCache, "no-cache", false, "Build even when the registry already holds the image")
+	prepare.Flags().StringVar(&flags.cacheScope, "cache-scope", "", "Scope that keeps artifact tags apart from other scopes")
+
+	run := &cobra.Command{
+		Use:   "run",
+		Short: "Run the setup steps as root in this container and capture what they changed",
+		Args:  cobra.NoArgs,
+		RunE: func(command *cobra.Command, _ []string) error {
+			return runEnvBuildRun(command, flags, deps)
+		},
+	}
+	run.Flags().StringVar(&flags.buildSecretsDir, "build-secrets-dir", "", "Directory containing build secret files keyed by secret ID")
+	run.Flags().StringVar(&flags.root, "root", "/", "Root filesystem the steps change")
+	run.Flags().BoolVar(&flags.skipMounts, "skip-mounts", true, "Skip the mount points in /proc/self/mountinfo when capturing")
+	_ = run.Flags().MarkHidden("root")
+	_ = run.Flags().MarkHidden("skip-mounts")
+
+	publish := &cobra.Command{
+		Use:   "publish",
+		Short: "Push the captured layer on the base image and write the BuildResult termination log",
+		Args:  cobra.NoArgs,
+		RunE: func(command *cobra.Command, _ []string) error {
+			return runEnvBuildPublish(command, flags, deps)
+		},
+	}
+	registryFlags(publish)
+	publish.Flags().BoolVar(&flags.push, "push", true, "Push the image to the registry")
+	publish.Flags().StringVar(&flags.terminationLog, "termination-log", defaultEnvBuildTerminationLog, "Path to write bounded <=4 KiB BuildResult JSON")
+
+	command.AddCommand(prepare, run, publish)
 
 	return command
 }
 
-func runEnvBuild(
-	ctx context.Context,
-	flags envBuildFlags,
-	stdin io.Reader,
-	stdout io.Writer,
-	deps envBuildRuntimeDeps,
-) error {
-	writeFailure := func(err error, outcome *envbuilder.BuildOutcome) error {
-		var res envbuilder.BuildResult
-		if outcome != nil {
-			res = outcome.BuildResult
+// runEnvBuildPrepare records its result, including a failure, in the work dir
+// and returns an error only when it cannot write it.
+func runEnvBuildPrepare(command *cobra.Command, flags envBuildFlags, deps envBuildRuntimeDeps) error {
+	prepared, err := prepareEnvBuild(command, flags, deps)
+	if err != nil && prepared == nil {
+		prepared = &envbuilder.PreparedBuild{
+			Error: err.Error(),
 		}
-		if res.Phase == "" {
-			if ctx.Err() != nil {
-				res.Phase = envbuilder.BuildPhaseCancelled
-			} else {
-				res.Phase = envbuilder.BuildPhaseFailed
-			}
-		}
-		if res.Error == "" && err != nil {
-			res.Error = err.Error()
-		}
-		if flags.terminationLog != "" {
-			_ = envbuilder.WriteTerminationLog(flags.terminationLog, res)
-		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(command.ErrOrStderr(), "prepare failed: %v\n", err)
+	}
+
+	return writeStageFile(filepath.Join(flags.workDir, envBuildPrepareFile), prepared)
+}
+
+func prepareEnvBuild(command *cobra.Command, flags envBuildFlags, deps envBuildRuntimeDeps) (*envbuilder.PreparedBuild, error) {
+	spec, err := readEnvSpec(flags, command.InOrStdin())
+	if err != nil {
+		return nil, err
+	}
+	opts, err := inPlaceOptions(flags, spec, command)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := deps.newRegistry(flags)
+	if err != nil {
+		return nil, err
+	}
+
+	return envbuilder.NewInPlaceBuilder(reg, reg).Prepare(command.Context(), opts)
+}
+
+// runEnvBuildRun records its result, including a failing step, in the work
+// dir and returns an error only when it cannot write it.
+func runEnvBuildRun(command *cobra.Command, flags envBuildFlags, deps envBuildRuntimeDeps) error {
+	var prepared envbuilder.PreparedBuild
+	if err := readStageFile(filepath.Join(flags.workDir, envBuildPrepareFile), &prepared); err != nil {
 		return err
 	}
-
-	rawSpec, err := readEnvSpecPayload(flags.specFile, flags.specEnv, stdin)
-	if err != nil {
-		return writeFailure(err, nil)
-	}
-	spec, err := envspec.ParseJSON(rawSpec)
-	if err != nil {
-		return writeFailure(err, nil)
+	if prepared.Error != "" || prepared.HitDigest != "" {
+		return nil
 	}
 
-	registryPrefix, repoName, err := splitEnvRepository(flags.envRepo)
-	if err != nil {
-		return writeFailure(err, nil)
-	}
-
-	secrets, err := readBuildSecretsDir(flags.buildSecretsDir)
-	if err != nil {
-		return writeFailure(err, nil)
-	}
-
-	flags.registryHosts = registryHostsForBuild(flags, spec)
-
-	builder, sess, cleanup, err := deps.newBuilder(ctx, flags)
-	if cleanup != nil {
-		defer cleanup()
+	run, err := runEnvBuildSteps(command, flags, deps, &prepared)
+	if err != nil && run == nil {
+		run = &envbuilder.SetupRun{
+			Error: err.Error(),
+		}
 	}
 	if err != nil {
-		return writeFailure(err, nil)
+		_, _ = fmt.Fprintf(command.ErrOrStderr(), "setup failed: %v\n", err)
 	}
 
-	outcome, buildErr := builder.Build(ctx, envbuilder.BuildOptions{
+	return writeStageFile(filepath.Join(flags.workDir, envBuildRunFile), run)
+}
+
+func runEnvBuildSteps(
+	command *cobra.Command,
+	flags envBuildFlags,
+	deps envBuildRuntimeDeps,
+	prepared *envbuilder.PreparedBuild,
+) (*envbuilder.SetupRun, error) {
+	spec, err := readEnvSpec(flags, command.InOrStdin())
+	if err != nil {
+		return nil, err
+	}
+	opts, err := inPlaceOptions(flags, spec, command)
+	if err != nil {
+		return nil, err
+	}
+	opts.Secrets, err = readBuildSecretsDir(flags.buildSecretsDir)
+	if err != nil {
+		return nil, err
+	}
+	opts.Root = flags.root
+	opts.RunStep = deps.runStep
+	opts.StepEnv = stepBaseEnv(os.Environ(), flags.specEnv)
+	opts.LogWriter = command.ErrOrStderr()
+	if flags.skipMounts {
+		opts.Skip, err = mountPointsToSkip()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return envbuilder.RunSetup(command.Context(), opts, prepared)
+}
+
+func runEnvBuildPublish(command *cobra.Command, flags envBuildFlags, deps envBuildRuntimeDeps) error {
+	outcome, err := publishEnvBuild(command, flags, deps)
+	res := envbuilder.BuildResult{
+		Phase: envbuilder.BuildPhaseFailed,
+	}
+	if outcome != nil {
+		res = outcome.BuildResult
+	}
+	if err != nil && res.Error == "" {
+		res.Error = err.Error()
+	}
+	if flags.terminationLog != "" {
+		if writeErr := envbuilder.WriteTerminationLog(flags.terminationLog, res); writeErr != nil {
+			return errors.Join(err, fmt.Errorf("write termination log: %w", writeErr))
+		}
+	}
+
+	return err
+}
+
+func publishEnvBuild(command *cobra.Command, flags envBuildFlags, deps envBuildRuntimeDeps) (*envbuilder.BuildOutcome, error) {
+	var prepared envbuilder.PreparedBuild
+	if err := readStageFile(filepath.Join(flags.workDir, envBuildPrepareFile), &prepared); err != nil {
+		return nil, err
+	}
+	var run *envbuilder.SetupRun
+	runPath := filepath.Join(flags.workDir, envBuildRunFile)
+	if _, err := os.Stat(runPath); err == nil {
+		run = new(envbuilder.SetupRun)
+		if err := readStageFile(runPath, run); err != nil {
+			return nil, err
+		}
+	}
+
+	spec, err := readEnvSpec(flags, command.InOrStdin())
+	if err != nil {
+		return nil, err
+	}
+	opts, err := inPlaceOptions(flags, spec, command)
+	if err != nil {
+		return nil, err
+	}
+	opts.Push = flags.push
+	var builder *envbuilder.InPlaceBuilder
+	if prepared.Error == "" && prepared.HitDigest == "" {
+		reg, err := deps.newRegistry(flags)
+		if err != nil {
+			return nil, err
+		}
+		builder = envbuilder.NewInPlaceBuilder(reg, reg)
+	}
+
+	return builder.Publish(command.Context(), opts, &prepared, run)
+}
+
+func inPlaceOptions(flags envBuildFlags, spec *envspec.EnvSpec, command *cobra.Command) (envbuilder.InPlaceOptions, error) {
+	opts := envbuilder.InPlaceOptions{
 		Spec: spec,
 		Target: envspec.CompileTarget{
 			OS:       flags.osName,
 			Arch:     flags.arch,
-			Flatten:  flags.flatten,
+			Flatten:  true,
 			LockMode: envspec.LockMode(flags.lockMode),
 		},
-		RegistryPrefix: registryPrefix,
-		RepoName:       repoName,
 		NoCache:        flags.noCache,
-		Push:           flags.push,
-		CacheExport:    flags.cacheExport,
-		CacheImport:    flags.cacheImport,
 		CacheScope:     flags.cacheScope,
-		Secrets:        secrets,
-		Session:        sess,
-		ProgressWriter: stdout,
-	})
-	if buildErr != nil {
-		return writeFailure(buildErr, outcome)
+		ScratchDir:     flags.workDir,
+		ProgressWriter: command.OutOrStdout(),
+	}
+	if strings.TrimSpace(flags.envRepo) != "" {
+		prefix, repo, err := splitEnvRepository(flags.envRepo)
+		if err != nil {
+			return opts, err
+		}
+		opts.RegistryPrefix = prefix
+		opts.RepoName = repo
 	}
 
-	if flags.terminationLog != "" && outcome != nil {
-		if err := envbuilder.WriteTerminationLog(flags.terminationLog, outcome.BuildResult); err != nil {
-			return fmt.Errorf("write termination log: %w", err)
+	return opts, nil
+}
+
+func defaultEnvBuildRegistry(flags envBuildFlags) (envBuildRegistry, error) {
+	if flags.dockerConfigDir != "" {
+		if err := os.Setenv("DOCKER_CONFIG", flags.dockerConfigDir); err != nil {
+			return nil, fmt.Errorf("set DOCKER_CONFIG: %w", err)
 		}
+	}
+
+	var opts []envbuilder.CraneOption
+	if flags.insecureRegistry {
+		opts = append(opts, envbuilder.WithInsecureRegistry())
+	}
+	if strings.TrimSpace(flags.registryCAFile) != "" {
+		opts = append(opts, envbuilder.WithRegistryCAFile(flags.registryCAFile))
+	}
+
+	return envbuilder.NewCraneRegistryClient(opts...), nil
+}
+
+// stepBaseEnv returns the environment setup steps start from: this
+// container's, without the EnvSpec payload.
+func stepBaseEnv(environ []string, specEnv string) []string {
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		if name, _, _ := strings.Cut(kv, "="); specEnv != "" && name == specEnv {
+			continue
+		}
+		out = append(out, kv)
+	}
+
+	return out
+}
+
+// mountPointsToSkip lists this container's mount points, which hold kernel
+// filesystems, Kubernetes-managed files, rc-kube, the work dir, and secrets
+// rather than what the setup installed.
+func mountPointsToSkip() ([]string, error) {
+	f, err := os.Open(procSelfMountinfo)
+	if err != nil {
+		return nil, fmt.Errorf("open mountinfo: %w", err)
+	}
+	defer func() {
+		_ = f.Close()
+	}()
+
+	return fslayer.MountPoints(f)
+}
+
+func readEnvSpec(flags envBuildFlags, stdin io.Reader) (*envspec.EnvSpec, error) {
+	raw, err := readEnvSpecPayload(flags.specFile, flags.specEnv, stdin)
+	if err != nil {
+		return nil, err
+	}
+
+	return envspec.ParseJSON(raw)
+}
+
+func writeStageFile(path string, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", filepath.Base(path), err)
+	}
+	// The next stage may run as another user.
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
 	}
 
 	return nil
 }
 
-func defaultNewEnvBuilder(
-	ctx context.Context,
-	flags envBuildFlags,
-) (*envbuilder.Builder, []session.Attachable, func(), error) {
-	if flags.dockerConfigDir != "" {
-		if err := os.Setenv("DOCKER_CONFIG", flags.dockerConfigDir); err != nil {
-			return nil, nil, nil, fmt.Errorf("set DOCKER_CONFIG: %w", err)
-		}
-	}
-
-	var craneOpts []envbuilder.CraneOption
-	if flags.insecureRegistry {
-		craneOpts = append(craneOpts, envbuilder.WithInsecureRegistry())
-	}
-	if strings.TrimSpace(flags.registryCAFile) != "" {
-		craneOpts = append(craneOpts, envbuilder.WithRegistryCAFile(flags.registryCAFile))
-	}
-	reg := envbuilder.NewCraneRegistryClient(craneOpts...)
-
-	bk, err := bkclient.New(ctx, flags.buildKitAddr)
+func readStageFile(path string, v any) error {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("connect to buildkitd %q: %w", flags.buildKitAddr, err)
+		return fmt.Errorf("read %s from the previous stage: %w", filepath.Base(path), err)
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("decode %s: %w", filepath.Base(path), err)
 	}
 
-	authCfg, err := newDockerAuthProviderConfig(flags.dockerConfigDir, flags.registryCAFile, flags.registryHosts)
-	if err != nil {
-		_ = bk.Close()
-		return nil, nil, nil, err
-	}
-
-	sess := []session.Attachable{authprovider.NewDockerAuthProvider(authCfg)}
-
-	cleanup := func() {
-		_ = bk.Close()
-	}
-
-	return envbuilder.NewBuilder(reg, envbuilder.NewBuildKitSolver(bk)), sess, cleanup, nil
-}
-
-func newDockerAuthProviderConfig(
-	dockerConfigDir string,
-	registryCAFile string,
-	registryHosts []string,
-) (authprovider.DockerAuthProviderConfig, error) {
-	var cfg *configfile.ConfigFile
-	if strings.TrimSpace(dockerConfigDir) != "" {
-		loaded, err := config.Load(dockerConfigDir)
-		if err != nil {
-			return authprovider.DockerAuthProviderConfig{}, fmt.Errorf("load docker config from %q: %w", dockerConfigDir, err)
-		}
-		cfg = loaded
-	} else {
-		cfg = config.LoadDefaultConfigFile(os.Stderr)
-	}
-
-	authCfg := authprovider.DockerAuthProviderConfig{
-		AuthConfigProvider: authprovider.LoadAuthConfig(cfg),
-	}
-	// BuildKit asks this session for registry tokens, so the token requests
-	// must trust the same private CA as the daemon's own registry traffic.
-	if strings.TrimSpace(registryCAFile) != "" && len(registryHosts) > 0 {
-		authCfg.TLSConfigs = make(map[string]*authprovider.AuthTLSConfig, len(registryHosts))
-		for _, host := range registryHosts {
-			authCfg.TLSConfigs[host] = &authprovider.AuthTLSConfig{
-				RootCAs: []string{registryCAFile},
-			}
-		}
-	}
-
-	return authCfg, nil
+	return nil
 }
 
 func readEnvSpecPayload(specFile, specEnv string, stdin io.Reader) ([]byte, error) {
@@ -350,30 +471,4 @@ func readBuildSecretsDir(dir string) (map[string][]byte, error) {
 	}
 
 	return secrets, nil
-}
-
-func registryHostsForBuild(flags envBuildFlags, spec *envspec.EnvSpec) []string {
-	refs := []string{
-		flags.envRepo,
-		flags.setupRepo,
-		flags.cacheRepo,
-	}
-	if spec != nil {
-		refs = append(refs, spec.Base.Image)
-	}
-
-	seen := make(map[string]struct{}, len(refs))
-	for _, ref := range refs {
-		ref = strings.TrimSpace(ref)
-		if ref == "" {
-			continue
-		}
-		parsed, err := ggcrname.ParseReference(ref)
-		if err != nil {
-			continue
-		}
-		seen[parsed.Context().RegistryStr()] = struct{}{}
-	}
-
-	return slices.Sorted(maps.Keys(seen))
 }

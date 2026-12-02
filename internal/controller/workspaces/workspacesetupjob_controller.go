@@ -68,6 +68,7 @@ type WorkspaceSetupJobReconciler struct {
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create
 
 // Reconcile drives a WorkspaceSetupJob through Pending -> Building -> Succeeded|Failed|Cancelled.
 func (r *WorkspaceSetupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -265,6 +266,9 @@ func (r *WorkspaceSetupJobReconciler) reconcilePending(
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.ensureEnvSpecConfigMap(ctx, setupJob, jobName, buildKey); err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := ctrl.SetControllerReference(setupJob, rendered, r.Scheme); err != nil {
 		return ctrl.Result{}, fmt.Errorf("set controller reference on batch Job: %w", err)
 	}
@@ -281,6 +285,35 @@ func (r *WorkspaceSetupJobReconciler) reconcilePending(
 	setSetupJobReadyCondition(setupJob, metav1.ConditionFalse, ReasonSetupJobBuilding, setupJob.Status.Message)
 
 	return r.persistStatus(ctx, before, setupJob, 0)
+}
+
+// ensureEnvSpecConfigMap creates the ConfigMap the build stages read the
+// EnvSpec from. spec.envSpecJSON is immutable, so an existing ConfigMap is
+// adopted as is. The controller reference lets garbage collection remove it
+// with the WorkspaceSetupJob.
+func (r *WorkspaceSetupJobReconciler) ensureEnvSpecConfigMap(
+	ctx context.Context,
+	setupJob *workspacesv1alpha1.WorkspaceSetupJob,
+	jobName string,
+	buildKey string,
+) error {
+	log := logf.FromContext(ctx)
+
+	configMap := RenderSetupJobEnvSpecConfigMap(setupJob, jobName, buildKey)
+	if err := ctrl.SetControllerReference(setupJob, configMap, r.Scheme); err != nil {
+		return fmt.Errorf("set controller reference on EnvSpec ConfigMap: %w", err)
+	}
+	// NOTICE: AlreadyExists is treated as success without a Get, so the manager
+	// does not start a cluster-wide ConfigMap informer just for this lookup.
+	if err := r.Create(ctx, configMap); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil
+		}
+		return fmt.Errorf("create EnvSpec ConfigMap %s/%s: %w", configMap.Namespace, configMap.Name, err)
+	}
+	log.Info("Created EnvSpec ConfigMap", "name", setupJob.Name, "configMap", configMap.Name)
+
+	return nil
 }
 
 func (r *WorkspaceSetupJobReconciler) reconcileSucceeded(

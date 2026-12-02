@@ -87,8 +87,8 @@ type WorkspaceSetupJobTarget struct {
 
 	// flatten folds relocatable overlays into the baked Runner Image instead of
 	// publishing separate WorkspaceSetup OCI artifacts.
-	// Ignored by the in-place builder, which always folds overlays into the
-	// environment image.
+	// Ignored by the in-place builder, which always publishes overlays as
+	// separate images under output.setupRepository.
 	// +optional
 	Flatten bool `json:"flatten,omitempty"`
 
@@ -111,10 +111,12 @@ type WorkspaceSetupJobOutput struct {
 	// +required
 	EnvRepository string `json:"envRepository"`
 
-	// setupRepository is the optional destination OCI repository prefix for
-	// compiled WorkspaceSetup overlays when target.flatten is false.
-	// Ignored by the in-place builder, which folds overlays into the
-	// environment image instead of publishing them separately.
+	// setupRepository is the OCI repository prefix that built pixi and proto
+	// overlays are pushed under, as <setupRepository>/<overlay name>.
+	// Defaults to <envRepository prefix>/setups, where the envRepository prefix
+	// is the part before /envs/ (or envRepository without its last path
+	// segment), for example registry.example.com/setups for
+	// registry.example.com/envs/my-app.
 	// +kubebuilder:validation:MaxLength=256
 	// +optional
 	SetupRepository string `json:"setupRepository,omitempty"`
@@ -194,8 +196,11 @@ type WorkspaceSetupJobSecretRef struct {
 // filesystem changes are pushed as one layer on top of the base image.
 type WorkspaceSetupJobSpec struct {
 	// envSpecJSON is the canonical EnvSpec v1 JSON document to compile.
+	// Specs can carry inline overlay files, so the controller delivers this
+	// document to the build Pod as a file mounted from a ConfigMap rather than
+	// as an environment variable.
 	// +kubebuilder:validation:MinLength=2
-	// +kubebuilder:validation:MaxLength=65536
+	// +kubebuilder:validation:MaxLength=262144
 	// +required
 	EnvSpecJSON string `json:"envSpecJSON"`
 

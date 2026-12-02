@@ -192,6 +192,32 @@ func TestWorkspaceSetupJobReconcilerLifecycleAndPublishSetups(t *testing.T) {
 		},
 	}, podSpec.ImagePullSecrets)
 
+	var envSpecConfigMap corev1.ConfigMap
+	require.NoError(t, c.Get(ctx, types.NamespacedName{
+		Namespace: testNamespace,
+		Name:      SetupJobEnvSpecConfigMapName(current.Status.JobName),
+	}, &envSpecConfigMap))
+	assert.Equal(t, map[string]string{
+		testEnvSpecFileName: testValidEnvSpecJSON,
+	}, envSpecConfigMap.Data)
+	assert.Equal(t, SetupJobManagedByValue, envSpecConfigMap.Labels[SetupJobManagedByLabel])
+	assert.Equal(t, setupJob.Name, envSpecConfigMap.Labels[SetupJobNameLabel])
+	owner := metav1.GetControllerOf(&envSpecConfigMap)
+	require.NotNil(t, owner)
+	assert.Equal(t, "WorkspaceSetupJob", owner.Kind)
+	assert.Equal(t, setupJob.Name, owner.Name)
+	assert.Equal(t, setupJob.UID, owner.UID)
+
+	// A repeated reconcile before the Job is observed adopts the existing
+	// ConfigMap instead of failing.
+	require.NoError(t, c.Delete(ctx, &batchJob))
+	_, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	require.NoError(t, err)
+	require.NoError(t, c.Get(ctx, types.NamespacedName{
+		Namespace: testNamespace,
+		Name:      current.Status.JobName,
+	}, &batchJob))
+
 	// Simulate Job completion + /dev/termination-log BuildResult.
 	resultPayload, err := envbuilder.EncodeTerminationLog(envbuilder.BuildResult{
 		Phase: envbuilder.BuildPhaseSucceeded,

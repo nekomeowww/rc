@@ -19,6 +19,7 @@ package workspaces
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,6 +64,9 @@ const (
 	testEnvBuildCommand     = "envbuild"
 	testPrepareStage        = "prepare"
 	testSetupWorkDirArg     = "--work-dir=/var/run/rc/setup"
+	testSpecFileArg         = "--spec-file=/var/run/rc/envspec/envspec.json"
+	testEnvSpecFileName     = "envspec.json"
+	testSetupRepository     = "registry.example.com/setups"
 	testOtherSecretKey      = "other"
 	testSleepCommand        = "sleep"
 )
@@ -381,10 +385,6 @@ func assertSetupJobNonRootStage(t *testing.T, c corev1.Container) {
 	require.NotNil(t, c.SecurityContext.Capabilities)
 	assert.Equal(t, []corev1.Capability{testDropAllCapability}, c.SecurityContext.Capabilities.Drop)
 	assert.Contains(t, c.Env, corev1.EnvVar{
-		Name:  "RC_ENVSPEC_JSON",
-		Value: testValidEnvSpecJSON,
-	})
-	assert.Contains(t, c.Env, corev1.EnvVar{
 		Name:  "HOME",
 		Value: "/tmp",
 	})
@@ -395,6 +395,7 @@ func assertSetupJobNonRootStage(t *testing.T, c corev1.Container) {
 	assert.ElementsMatch(t, []string{
 		setupJobWorkVolumeName,
 		setupJobTempVolumeName,
+		setupJobEnvSpecVolumeName,
 		"docker-config",
 		"registry-ca",
 	}, setupJobMountNames(c))
@@ -420,7 +421,7 @@ func TestRenderSetupJobSeparatesRootSetupFromRegistryCredentials(t *testing.T) {
 			NoCache: true,
 			Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
 				EnvRepository:    testEnvRepository,
-				SetupRepository:  "registry.example.com/setups",
+				SetupRepository:  testSetupRepository,
 				CacheRepository:  "registry.example.com/cache/demo",
 				PushSecretRef:    "reg-push",
 				InsecureRegistry: true,
@@ -492,7 +493,9 @@ func TestRenderSetupJobSeparatesRootSetupFromRegistryCredentials(t *testing.T) {
 		testEnvBuildCommand,
 		testPrepareStage,
 		testSetupWorkDirArg,
+		testSpecFileArg,
 		"--env-repo=" + testEnvRepository,
+		"--setup-repo=" + testSetupRepository,
 		"--os=linux",
 		"--arch=amd64",
 		"--lock-mode=floating",
@@ -510,14 +513,10 @@ func TestRenderSetupJobSeparatesRootSetupFromRegistryCredentials(t *testing.T) {
 		testEnvBuildCommand,
 		"run",
 		testSetupWorkDirArg,
+		testSpecFileArg,
 		"--build-secrets-dir=/var/run/rc/build-secrets",
 	}, run.Args)
-	assert.Equal(t, []corev1.EnvVar{
-		{
-			Name:  "RC_ENVSPEC_JSON",
-			Value: testValidEnvSpecJSON,
-		},
-	}, run.Env)
+	assert.Empty(t, run.Env)
 	require.NotNil(t, run.SecurityContext)
 	assert.Nil(t, run.SecurityContext.RunAsNonRoot)
 	require.NotNil(t, run.SecurityContext.RunAsUser)
@@ -530,6 +529,7 @@ func TestRenderSetupJobSeparatesRootSetupFromRegistryCredentials(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"rc-kube-bin",
 		setupJobWorkVolumeName,
+		setupJobEnvSpecVolumeName,
 		"build-secrets",
 	}, setupJobMountNames(run), "the root setup never mounts registry credentials")
 	for _, m := range run.VolumeMounts {
@@ -549,6 +549,7 @@ func TestRenderSetupJobSeparatesRootSetupFromRegistryCredentials(t *testing.T) {
 		testEnvBuildCommand,
 		"publish",
 		testSetupWorkDirArg,
+		testSpecFileArg,
 		"--env-repo=" + testEnvRepository,
 		"--termination-log=/dev/termination-log",
 		"--os=linux",
@@ -561,11 +562,120 @@ func TestRenderSetupJobSeparatesRootSetupFromRegistryCredentials(t *testing.T) {
 	for _, c := range append(slices.Clone(podSpec.InitContainers), podSpec.Containers...) {
 		for _, arg := range c.Args {
 			assert.NotContains(t, arg, "--buildkit-addr", c.Name)
-			assert.NotContains(t, arg, "--setup-repo", c.Name)
 			assert.NotContains(t, arg, "--cache-repo", c.Name)
 			assert.NotContains(t, arg, "--flatten", c.Name)
 		}
 	}
+	for _, c := range []corev1.Container{
+		run,
+		publish,
+	} {
+		for _, arg := range c.Args {
+			assert.NotContains(t, arg, "--setup-repo", c.Name, "only the prepare stage pushes overlays")
+		}
+	}
+}
+
+func TestRenderSetupJobDeliversEnvSpecAsFile(t *testing.T) {
+	t.Parallel()
+
+	rendered := mustRenderSetupJob(t, RenderSetupJobInput{
+		SetupJob: &workspacesv1alpha1.WorkspaceSetupJob{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      testSetupJobName,
+				Namespace: testTenantA,
+			},
+			Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
+				EnvSpecJSON: testValidEnvSpecJSON,
+				Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
+					EnvRepository: testEnvRepository,
+				},
+			},
+		},
+		JobName:      testSetupJobRenderName,
+		BuildKey:     testSetupJobBuildKey,
+		BuilderImage: testBuilderImage,
+	})
+
+	podSpec := rendered.Spec.Template.Spec
+	assert.Contains(t, podSpec.Volumes, corev1.Volume{
+		Name: setupJobEnvSpecVolumeName,
+		VolumeSource: corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{
+					Name: testSetupJobRenderName + "-envspec",
+				},
+				Items: []corev1.KeyToPath{
+					{
+						Key:  testEnvSpecFileName,
+						Path: testEnvSpecFileName,
+					},
+				},
+			},
+		},
+	})
+
+	stages := []corev1.Container{
+		findSetupJobContainer(t, podSpec.InitContainers, setupJobPrepareContainerName),
+		findSetupJobContainer(t, podSpec.InitContainers, setupJobRunContainerName),
+		findSetupJobContainer(t, podSpec.Containers, setupJobContainerName),
+	}
+	for _, c := range stages {
+		assert.Contains(t, c.VolumeMounts, corev1.VolumeMount{
+			Name:      setupJobEnvSpecVolumeName,
+			MountPath: "/var/run/rc/envspec",
+			ReadOnly:  true,
+		}, c.Name)
+		require.GreaterOrEqual(t, len(c.Args), 3, c.Name)
+		assert.Equal(t, testEnvBuildCommand, c.Args[0], c.Name)
+		assert.Contains(t, c.Args[2:], testSpecFileArg, c.Name)
+		for _, env := range c.Env {
+			assert.NotEqual(t, "RC_ENVSPEC_JSON", env.Name, c.Name)
+			assert.NotContains(t, env.Value, testValidEnvSpecJSON, c.Name)
+		}
+	}
+
+	prepare := stages[0]
+	for _, arg := range prepare.Args {
+		assert.NotContains(t, arg, "--setup-repo", "setupRepository is unset")
+	}
+}
+
+func TestRenderSetupJobEnvSpecConfigMap(t *testing.T) {
+	t.Parallel()
+
+	setupJob := &workspacesv1alpha1.WorkspaceSetupJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testSetupJobName,
+			Namespace: testTenantA,
+		},
+		Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
+			EnvSpecJSON: testValidEnvSpecJSON,
+		},
+	}
+
+	cm := RenderSetupJobEnvSpecConfigMap(setupJob, testSetupJobRenderName, testSetupJobBuildKey)
+
+	assert.Equal(t, testSetupJobRenderName+"-envspec", cm.Name)
+	assert.Equal(t, testTenantA, cm.Namespace)
+	assert.Equal(t, map[string]string{
+		SetupJobManagedByLabel: SetupJobManagedByValue,
+		SetupJobNameLabel:      testSetupJobName,
+		SetupJobBuildKeyLabel:  testSetupJobBuildKey,
+	}, cm.Labels)
+	assert.Equal(t, map[string]string{
+		testEnvSpecFileName: testValidEnvSpecJSON,
+	}, cm.Data)
+}
+
+func TestSetupJobEnvSpecConfigMapNameFitsObjectNameLimit(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("a", 300)
+	name := SetupJobEnvSpecConfigMapName(long)
+	assert.LessOrEqual(t, len(name), 253)
+	assert.True(t, strings.HasSuffix(name, "-envspec"))
+	assert.Equal(t, "rc-setup-abc-envspec", SetupJobEnvSpecConfigMapName("rc-setup-abc"))
 }
 
 func TestRenderSetupJobDefaultRuntimeOmitsRuntimeClassAndPullSecrets(t *testing.T) {

@@ -72,10 +72,18 @@ const (
 	setupJobWorkVolumeName         = "setup-work"
 	setupJobTempDir                = "/tmp"
 	setupJobTempVolumeName         = "tmp"
-	setupJobEnvSpecEnvVar          = "RC_ENVSPEC_JSON"
+	setupJobEnvSpecMountDir        = "/var/run/rc/envspec"
+	setupJobEnvSpecVolumeName      = "envspec"
+	setupJobEnvSpecConfigMapSuffix = "-envspec"
 	setupJobEnvBuildCommand        = "envbuild"
 	setupJobUID                    = int64(1000)
 	setupJobRootID                 = int64(0)
+
+	// setupJobEnvSpecKey is both the ConfigMap data key and the mounted file name.
+	setupJobEnvSpecKey = "envspec.json"
+	// setupJobObjectNameMaxLength is the DNS-1123 subdomain limit that
+	// ConfigMap names must satisfy.
+	setupJobObjectNameMaxLength = 253
 
 	// ReasonSetupJobPending indicates the build is awaiting scheduling/admission.
 	ReasonSetupJobPending = "Pending"
@@ -385,6 +393,56 @@ func terminatedIsOOM(term *corev1.ContainerStateTerminated) bool {
 	return term != nil && term.Reason == "OOMKilled"
 }
 
+// SetupJobEnvSpecConfigMapName derives the name of the ConfigMap that carries
+// the EnvSpec JSON for the batch/v1 Job named jobName.
+func SetupJobEnvSpecConfigMapName(jobName string) string {
+	prefix := jobName
+	if maxPrefix := setupJobObjectNameMaxLength - len(setupJobEnvSpecConfigMapSuffix); len(prefix) > maxPrefix {
+		prefix = strings.TrimRight(prefix[:maxPrefix], "-.")
+	}
+
+	return prefix + setupJobEnvSpecConfigMapSuffix
+}
+
+// setupJobLabels returns the labels shared by the batch/v1 Job, its Pod, and
+// its EnvSpec ConfigMap.
+func setupJobLabels(job *workspacesv1alpha1.WorkspaceSetupJob, buildKey string) map[string]string {
+	labels := map[string]string{
+		SetupJobManagedByLabel: SetupJobManagedByValue,
+		SetupJobNameLabel:      job.Name,
+	}
+	shortBuildKey := sanitizeDNSFragment(buildKey)
+	if len(shortBuildKey) > 63 {
+		shortBuildKey = shortBuildKey[:63]
+	}
+	if shortBuildKey != "" {
+		labels[SetupJobBuildKeyLabel] = shortBuildKey
+	}
+
+	return labels
+}
+
+// RenderSetupJobEnvSpecConfigMap renders the ConfigMap that delivers
+// spec.envSpecJSON to every build stage as a file. Inline overlay files make
+// the spec too large for one environment variable string, which Linux caps at
+// 128 KiB (MAX_ARG_STRLEN).
+func RenderSetupJobEnvSpecConfigMap(
+	job *workspacesv1alpha1.WorkspaceSetupJob,
+	jobName string,
+	buildKey string,
+) *corev1.ConfigMap {
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      SetupJobEnvSpecConfigMapName(jobName),
+			Namespace: job.Namespace,
+			Labels:    setupJobLabels(job, buildKey),
+		},
+		Data: map[string]string{
+			setupJobEnvSpecKey: job.Spec.EnvSpecJSON,
+		},
+	}
+}
+
 // RenderSetupJobInput holds the inputs needed to render the batch/v1 Job
 // for a WorkspaceSetupJob.
 type RenderSetupJobInput struct {
@@ -425,30 +483,27 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 		return nil, fmt.Errorf("render setup Job %s/%s: %w", job.Namespace, job.Name, err)
 	}
 
-	shortBuildKey := sanitizeDNSFragment(in.BuildKey)
-	if len(shortBuildKey) > 63 {
-		shortBuildKey = shortBuildKey[:63]
-	}
-
-	labels := map[string]string{
-		SetupJobManagedByLabel: SetupJobManagedByValue,
-		SetupJobNameLabel:      job.Name,
-	}
-	if shortBuildKey != "" {
-		labels[SetupJobBuildKeyLabel] = shortBuildKey
-	}
+	labels := setupJobLabels(job, in.BuildKey)
 
 	workDirArg := "--work-dir=" + setupJobWorkDir
+	specFileArg := "--spec-file=" + path.Join(setupJobEnvSpecMountDir, setupJobEnvSpecKey)
 	prepareArgs := []string{
 		setupJobEnvBuildCommand,
 		"prepare",
 		workDirArg,
+		specFileArg,
 		"--env-repo=" + job.Spec.Output.EnvRepository,
-		"--os=" + string(job.Spec.EffectiveOS()),
-		"--arch=" + job.Spec.EffectiveArch(),
-		"--lock-mode=" + job.Spec.EffectiveLockMode(),
-		"--cache-scope=" + setupJobCacheScope(job),
 	}
+	if setupRepo := strings.TrimSpace(job.Spec.Output.SetupRepository); setupRepo != "" {
+		prepareArgs = append(prepareArgs, "--setup-repo="+setupRepo)
+	}
+	prepareArgs = append(
+		prepareArgs,
+		"--os="+string(job.Spec.EffectiveOS()),
+		"--arch="+job.Spec.EffectiveArch(),
+		"--lock-mode="+job.Spec.EffectiveLockMode(),
+		"--cache-scope="+setupJobCacheScope(job),
+	)
 	if job.Spec.NoCache {
 		prepareArgs = append(prepareArgs, "--no-cache=true")
 	}
@@ -456,6 +511,7 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 		setupJobEnvBuildCommand,
 		"run",
 		workDirArg,
+		specFileArg,
 	}
 
 	workMount := corev1.VolumeMount{
@@ -465,6 +521,11 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 	tempMount := corev1.VolumeMount{
 		Name:      setupJobTempVolumeName,
 		MountPath: setupJobTempDir,
+	}
+	envSpecMount := corev1.VolumeMount{
+		Name:      setupJobEnvSpecVolumeName,
+		MountPath: setupJobEnvSpecMountDir,
+		ReadOnly:  true,
 	}
 	volumes := []corev1.Volume{
 		rcKubeVolume,
@@ -480,6 +541,22 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
 		},
+		{
+			Name: setupJobEnvSpecVolumeName,
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{
+						Name: SetupJobEnvSpecConfigMapName(in.JobName),
+					},
+					Items: []corev1.KeyToPath{
+						{
+							Key:  setupJobEnvSpecKey,
+							Path: setupJobEnvSpecKey,
+						},
+					},
+				},
+			},
+		},
 	}
 	// registryMounts go to the prepare and publish stages only, never to the
 	// root setup stage.
@@ -488,6 +565,7 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 	runMounts := []corev1.VolumeMount{
 		rcKubeMount,
 		workMount,
+		envSpecMount,
 	}
 
 	if job.Spec.Output.InsecureRegistry {
@@ -589,6 +667,7 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 		setupJobEnvBuildCommand,
 		"publish",
 		workDirArg,
+		specFileArg,
 		"--env-repo=" + job.Spec.Output.EnvRepository,
 		"--termination-log=" + setupJobTerminationMessagePath,
 		"--os=" + string(job.Spec.EffectiveOS()),
@@ -597,6 +676,7 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 	credentialMounts := append([]corev1.VolumeMount{
 		workMount,
 		tempMount,
+		envSpecMount,
 	}, registryMounts...)
 
 	podLabels := make(map[string]string, len(labels))
@@ -605,11 +685,6 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 	var runtimeClassName *string
 	if name := strings.TrimSpace(in.RuntimeClassName); name != "" {
 		runtimeClassName = ptr.To(name)
-	}
-
-	envSpecEnv := corev1.EnvVar{
-		Name:  setupJobEnvSpecEnvVar,
-		Value: job.Spec.EnvSpecJSON,
 	}
 
 	return &batchv1.Job{
@@ -646,7 +721,6 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 							Command: []string{"rc-kube"},
 							Args:    prepareArgs,
 							Env: []corev1.EnvVar{
-								envSpecEnv,
 								{
 									Name:  "HOME",
 									Value: setupJobTempDir,
@@ -664,9 +738,6 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 							Image:   baseImage,
 							Command: []string{rcplatform.RCKubeExecutable},
 							Args:    runArgs,
-							Env: []corev1.EnvVar{
-								envSpecEnv,
-							},
 							// The setup installs packages into the base image's own
 							// root filesystem, so it runs as root. The RuntimeClass
 							// sandbox, not the user ID, isolates it from the node.
@@ -688,7 +759,6 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 							TerminationMessagePath:   setupJobTerminationMessagePath,
 							TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 							Env: []corev1.EnvVar{
-								envSpecEnv,
 								{
 									Name:  "HOME",
 									Value: setupJobTempDir,

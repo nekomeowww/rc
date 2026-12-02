@@ -1,3 +1,4 @@
+# Go source (non-test, non-generated): structure, conventions, safety.
 [[config.group]]
 files = ["**/*.go"]
 ignores = [
@@ -8,8 +9,58 @@ ignores = [
 
 [config.group.plugins]
 style = "./.alint/rules"
+safety = "./.alint/safety"
+design = "./.alint/design"
 
 [config.group.rules]
 "style/extract-inline-middleware" = "warn"
 "style/separate-handler-wire-errors" = "warn"
 "style/extract-concurrency-primitives" = "warn"
+"style/one-element-per-line" = "warn"
+"style/k8s-log-messages" = "warn"
+"style/package-qualified-names" = "warn"
+"style/deferral-markers" = "warn"
+"style/constant-provenance" = "warn"
+"style/comment-code-consistency" = "warn"
+"safety/secret-handling" = "error"
+"safety/no-private-data" = "error"
+"design/no-unbounded-compat-shims" = "warn"
+
+# Controllers: Kubernetes reconciliation practices.
+[[config.group]]
+files = ["internal/controller/**/*.go"]
+ignores = [
+  "**/*_test.go",
+]
+
+[config.group.plugins]
+k8s = "./.alint/k8s"
+
+[config.group.rules]
+"k8s/reconcile-practices" = "warn"
+
+# Tests: quality and private data.
+[[config.group]]
+files = ["**/*_test.go"]
+
+[config.group.plugins]
+testing = "./.alint/testing"
+safety = "./.alint/safety"
+
+[config.group.rules]
+"testing/assert-real-behavior" = "warn"
+"safety/no-private-data" = "error"
+
+# Docs, manifests, and fixtures: private data only.
+[[config.group]]
+files = [
+  "**/*.md",
+  "config/**/*.yaml",
+  "**/testdata/**",
+]
+
+[config.group.plugins]
+safety = "./.alint/safety"
+
+[config.group.rules]
+"safety/no-private-data" = "error"

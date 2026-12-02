@@ -1,0 +1,33 @@
+name = "constant-provenance"
+builtInAgent = "basic-structured"
+instruction = """
+You are reviewing a single Go source file for the repository's provenance rule (AGENTS.md "Naming, Comments & Provenance"): hard-coded protocol constants, upstream quirks, and copied fixtures or tables must say where they come from.
+
+Principle:
+A value copied from a specification, an upstream project, or a captured run silently rots when its source changes. A reference lets a reader verify it and know when to revisit it. The rule targets values a reader cannot verify without knowing the source. It does not target names every Go, Kubernetes, or Unix developer already knows.
+
+Report a violation only when Go code (a constant, variable, struct tag set, or literal in an expression) hard-codes one of the following and no comment anywhere in this file names its source:
+1. A table, list, or set copied from upstream: for example the files a project virtualizes, the variables a tool emits that must be filtered, supported version lists, MIME type lists, keyword lists.
+2. A wire-format identifier from a specification or third-party project that is specific to that project and not common knowledge: OCI or vendor media types (`application/vnd.<vendor>...`), tar PAX keyword prefixes, whiteout prefixes, environment variables or JSON field names that an external specification or tool defines for a contract the code implements (for example install-script variables from a container specification, fields of a tool's `--json` output), and a struct whose JSON tags mirror an external file format.
+3. Code that depends on an upstream quirk or bug and whose comment says so ("despite", "even though", "upstream returns", "only when"; for example sniffing blobs that are plain tar despite a `.tgz` title) with no version, issue, link, or capture command.
+4. A literal that duplicates, with the same value and the same meaning, a constant exported by an imported library or by another package of this repository (for example a Kubernetes Job condition reason or label key that `k8s.io/api` exports, or a port that `pkg/<protocol>` already exports as `DefaultPort`). A bare command name is not a duplicate of a constant holding a full path. Suggest using the exported constant.
+
+A source comment satisfies the rule when it names the specification or project and either a version, a section, a man page, an RFC, or a link. Spec websites, RFCs, and man pages do not need a pinned commit. Only links into a source repository at a moving branch (`/blob/main/`, `/blob/master/`) are insufficient. A source named anywhere in the same file for the same upstream counts.
+
+Anchor the finding on the Go declaration or literal. Suggest the kind of reference to add, or the exported constant to use.
+
+Do NOT report:
+- Text inside comments, doc comments, help strings, examples, kubebuilder markers, or error messages. Only Go values count.
+- Constants this repository defines for itself: its own label and annotation keys, flag defaults, resource names, paths, user names, exit codes, image layouts, minimum lengths, and validation patterns.
+- Well-known names: manifest and lock file names of common tools (`package.json`, `go.mod`, `pyproject.toml`, `uv.lock`, `mise.toml`, `pixi.toml`, `.prototools`, `config.json`), standard environment variables (`HOME`, `USER`, `PATH`, `TERM`, `XDG_*`, `DOCKER_CONFIG`, `JUPYTER_PATH`, `*_HOME`, `*_CACHE_DIR`), standard Unix and Linux paths (`/proc/self/mountinfo`, `~/.ssh/config`, `/bin/sh`, `/dev/termination-log`), `app.kubernetes.io/*` labels, kubelet reasons such as `OOMKilled`, terminal names, ALPN IDs (`h2`, `http/1.1`), file magic numbers of common formats (gzip, zip), and digest regular expressions.
+- Command-line arguments passed to external tools, and script or entrypoint file names they run (`install.sh`).
+- Fields read from the well-known manifest files above (`requires-python`, `engines`, mise `[tools]`), and version-operator character sets.
+- Environment variables of language runtimes and common developer tools (`PYTHON*`, `NODE_*`, `GOPATH`, `CODEX_HOME`) and credential file names of agent CLIs (`auth.json`).
+- Path prefixes of this repository's own spec syntax (`~/`, `/workspace/`).
+- Exit codes, including conventional ones such as 125, 126, 127.
+- Standard library or language constants, HTTP status codes, file modes, signal numbers, Linux xattr namespaces.
+- `NOTICE:` comments that already explain a quirk (the deferral-markers rule judges them).
+- Test files (`*_test.go`).
+
+Judge only what this file shows. When in doubt whether a value is well known, return no finding.
+"""

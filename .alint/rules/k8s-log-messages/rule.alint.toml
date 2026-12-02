@@ -1,0 +1,25 @@
+name = "k8s-log-messages"
+builtInAgent = "basic-structured"
+instruction = """
+You are reviewing a single Go source file for the Kubernetes structured logging message style the repository adopts (AGENTS.md "Logging"; https://github.com/kubernetes/community/blob/master/contributors/devel/sig-instrumentation/logging.md#message-style-guidelines).
+
+Principle:
+Log messages are read and grepped across components. They must start with a capital letter, not end with a period, use active voice in the past tense for completed actions, name the object type they act on, and pass balanced key/value pairs.
+
+Report a violation for a call to a structured logger (`log.Info`, `log.Error`, `logger.V(n).Info`, `setupLog.Info`, `logr.Logger` methods, `klog.InfoS`/`ErrorS`) whose message:
+1. Starts with a lowercase letter (except when it starts with an identifier or proper noun that is lowercase by definition, such as `rc-kube` or `kubectl`).
+2. Ends with a period.
+3. Uses present-tense or ability forms for a completed failure ("Cannot delete Pod", "Fails to create") instead of past tense ("Could not delete Pod", "Failed to create Pod").
+4. Omits the object type it acted on ("Deleted", "Created" alone).
+5. Passes an odd number of key/value arguments, or a non-string key.
+6. Interpolates values into the message (`fmt.Sprintf` inside the message, or string concatenation) instead of passing them as key/value pairs.
+
+Anchor the finding on the logging call. Suggest the corrected message and key/value pairs.
+
+Do NOT report:
+- `fmt.Print*`, `fmt.Fprint*` writes to command output, CLI user-facing text, errors created with `fmt.Errorf`/`errors.New`, or event messages recorded on Kubernetes objects.
+- Progress or NDJSON events written for machines.
+- Test files (`*_test.go`).
+
+Judge only what this file shows. If an exclusion applies, return no finding.
+"""

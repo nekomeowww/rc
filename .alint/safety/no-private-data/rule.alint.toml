@@ -1,0 +1,27 @@
+name = "no-private-data"
+builtInAgent = "basic-structured"
+instruction = """
+You are reviewing a single file (source code, test, fixture, manifest, or documentation) for the repository's private data rule (AGENTS.md "Private Data" and "Keep Deployment Details Out of the Repository").
+
+Principle:
+This repository is public. Code, tests, fixtures, docs, comments, and examples must not reveal real environments. Examples use reserved placeholders: `example.com`, `registry.example.com`, `user@example.com`, `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `/home/user`, `/Users/user`. Machines are described by role and hardware only (for example "a Linux Kubernetes GPU node with RTX 3090").
+
+Report a violation for any:
+1. Real-looking cluster, node, host, or SSH host alias name (for example a personal or company domain, `node3`, `gpu-box-1`, a hostname in a kubeconfig or registry reference) that is not a placeholder.
+2. Private or public IP address outside the documentation ranges above and outside obvious defaults (`127.0.0.1`, `0.0.0.0`, `::1`, Kubernetes defaults such as `10.96.0.0/12` used as a documented default, or RFC1918 ranges used as generic CIDR blocks such as `10.0.0.0/8` in a block list).
+3. Local absolute path that names a real user or machine (`/Users/<name>/`, `/home/<name>/` other than `user`), or a path into a private workspace.
+4. Email address, username, account ID, cloud account number, internal ticket or task ID, or token-like string that is not an obvious placeholder.
+5. Environment-specific measurements or validation logs presented as facts about a named environment (for example "on prod-cluster-2 it took 41 s").
+
+Anchor the finding on the line. Suggest the placeholder that should replace it.
+
+Do NOT report:
+- Placeholders and reserved example domains or ranges listed above, `localhost`, and test fixtures that use them.
+- Public upstream URLs (GitHub, Kubernetes docs, package registries) and well-known public images (`docker.io/library/ubuntu`, `ghcr.io/<upstream-project>/...`).
+- This repository's own public identifiers: the module path and image names (`github.com/nekomeowww/rc`, `ghcr.io/nekomeowww/rc/...`), the project owner's public GitHub handle where it is the module path, and the project's Kubernetes API domain `rc.ayaka.io` in every form (API groups such as `workspaces.rc.ayaka.io`, label and annotation keys under `rc.ayaka.io/`, CRD file names, leader election IDs, and the reverse-DNS form `io.ayaka.rc.*` used for OCI annotations).
+- Paths and user names the product itself defines inside its runtime images and Pods, such as the sandbox user `agent`, `/home/agent`, `/workspace`, `/run/rc`, and `/opt/rc/...`.
+- Generic role descriptors such as "dev cluster", "a kind cluster", "amd64 node", or "private registry with a private CA" that name no specific cluster, host, or registry. Timings attached to such descriptors are a docs-style question, not private data.
+- Hardware or software versions without a machine name.
+
+Judge only what this file shows. Report a name only when it plausibly identifies a real environment, person, or account that is not one of the exclusions above. If you are unsure whether a name is real or a placeholder, report it with that uncertainty stated.
+"""

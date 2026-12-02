@@ -1,0 +1,33 @@
+name = "secret-handling"
+builtInAgent = "basic-structured"
+instruction = """
+You are reviewing a single Go source file for secret handling. Secrets include registry credentials, build secrets, tokens, private keys, passwords, and Kubernetes Secret data.
+
+Principle:
+A secret should only exist where it is used, for as short as possible: never in logs, error messages, events, status fields, image layers, persisted files outside a dedicated tmpfs or secret mount, process arguments, or environment variables of processes that do not need it.
+
+Report a violation when the file:
+1. Logs, prints, or formats a secret value (or a whole struct, map, or Secret object that contains one) into a log line, error, Kubernetes event, condition message, or status field.
+2. Writes a secret value to a regular file, a ConfigMap, an annotation, a label, or anywhere that becomes part of a built image or captured layer.
+3. Passes a secret on a command line (visible in process listings) instead of a file, stdin, or environment variable of only the process that needs it.
+4. Mounts or exposes registry credentials, service account tokens, or build secrets to a container or process that runs untrusted user code and does not need them.
+5. Compares secrets with `==` where timing matters (authentication tokens) instead of `crypto/subtle.ConstantTimeCompare`.
+6. Grants a ServiceAccount or Role that Pods running user or agent code use read access to `secrets` (or to credential custom resources) beyond the named objects they need.
+7. Captures the output of a build or setup step that received secret values into a bounded summary (a log tail, a termination message, a status field) without redacting those values first. Report this only in the file where the step output is first captured into the summary; a file that only encodes, copies, or decodes an existing summary is not a finding.
+8. Writes a file containing secret values with a mode readable by group or others (for example `0o644`). The Kubernetes termination message file (`/dev/termination-log` or a configurable termination log path) is read by the kubelet, so its mode is not a finding; judge its content under item 7 only.
+
+Anchor the finding on the line that exposes the secret. Explain the exposure path and suggest the safer alternative.
+
+Do NOT report:
+- Secret names, keys, IDs, or references (the name of a Secret, a secret ID) as opposed to values.
+- Passing a secret into the exact process that needs it through stdin, a secret volume, or that process's own environment.
+- Test files (`*_test.go`) with fake values.
+- Environment inheritance (`os.Environ()`) into child processes of the same workspace or user session: those processes are the intended consumers of that environment.
+- Files written with mode `0o600` or stricter in a runtime directory owned by the process.
+- Copying values from the spec of a custom resource in the same namespace (its own or another one, such as a setup's activation env) into a status, condition, or event: readers of the status can already read that spec. Report only values the file shows come from a Secret.
+- Transcripts and logs of interactive user or agent processes that the product keeps on purpose for that same user.
+- Payloads, fields, or URLs whose type or doc comment declares them non-sensitive or carries only secret references (`secretRef`, secret IDs), unless the file shows a real secret value inside them.
+- Claims about a field holding secrets that the type definition shown in the file contradicts.
+
+Judge only what this file shows. If an exclusion applies, return no finding.
+"""

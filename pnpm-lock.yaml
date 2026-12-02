@@ -17,7 +17,7 @@ catalogs:
       version: 8.18.2
     e2b:
       specifier: ^2.66.0
-      version: 2.66.0
+      version: 2.67.1
     typescript:
       specifier: ^7.0.0
       version: 7.0.2
@@ -50,7 +50,7 @@ importers:
         version: 1.2.1
       e2b:
         specifier: 'catalog:'
-        version: 2.66.0
+        version: 2.67.1
       ws:
         specifier: 'catalog:'
         version: 8.23.1
@@ -588,8 +588,8 @@ packages:
   compare-versions@6.1.1:
     resolution: {integrity: sha512-4hm4VPpIecmlg59CHXnRDnqGplJFrbLG4aFEl5vl6cK1u76ws3LLvX7ikFnTDl5vo39sjWD6AaDPYodJp/NNHg==}
 
-  e2b@2.66.0:
-    resolution: {integrity: sha512-6ewilpafjFG2hoiXtxQ5Fih4HHgT/+Wf7FmODEGGcVTCh9dPAax7Ii1EW04BU7LvRqj6+2jGzox6PHYIosWc0g==}
+  e2b@2.67.1:
+    resolution: {integrity: sha512-Ak3/rDA3hVpys+FB+YIzM+szK8ksx6u0ZaHn+IrlNHrVpbhddJ+5A42yKYVS3EIzKx39Uf4BwSgGDtg6lXUsnw==}
     engines: {node: '>=22.19.0'}
 
   es-module-lexer@2.3.2:
@@ -1127,7 +1127,7 @@ snapshots:
 
   compare-versions@6.1.1: {}
 
-  e2b@2.66.0:
+  e2b@2.67.1:
     dependencies:
       '@bufbuild/protobuf': 2.17.0
       '@connectrpc/connect': 2.3.0(@bufbuild/protobuf@2.17.0)

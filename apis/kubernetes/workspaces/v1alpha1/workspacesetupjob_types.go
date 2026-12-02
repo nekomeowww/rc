@@ -163,10 +163,11 @@ type WorkspaceSetupJobConfigMapKeyRef struct {
 	Key string `json:"key,omitempty"`
 }
 
-// WorkspaceSetupJobSecretRef maps a single Secret key to a BuildKit secret ID
-// mounted exclusively via BuildKit tmpfs (/run/secrets/<id>).
+// WorkspaceSetupJobSecretRef maps a single Secret key to a build secret ID.
+// Only the container that runs the setup steps mounts the Secret; steps get
+// the value as an environment variable, which is never written to the image.
 type WorkspaceSetupJobSecretRef struct {
-	// id is the BuildKit secret identifier referenced by EnvSpec bake env entries.
+	// id is the build secret identifier referenced by EnvSpec bake env entries.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
 	// +kubebuilder:validation:Pattern="^[a-zA-Z0-9._-]+$"
@@ -207,12 +208,13 @@ type WorkspaceSetupJobSpec struct {
 	Output WorkspaceSetupJobOutput `json:"output"`
 
 	// buildSecretRefs binds namespace Secrets (each labeled
-	// rc.ayaka.io/build-secret=true) to BuildKit secret IDs mounted in tmpfs.
+	// rc.ayaka.io/build-secret=true) to build secret IDs.
 	// +kubebuilder:validation:MaxItems=32
 	// +optional
 	BuildSecretRefs []WorkspaceSetupJobSecretRef `json:"buildSecretRefs,omitempty"`
 
-	// noCache bypasses pre-build registry HEAD checks and BuildKit cache import.
+	// noCache builds even when the registry already holds the artifact of this
+	// build key.
 	// +optional
 	NoCache bool `json:"noCache,omitempty"`
 
@@ -235,10 +237,9 @@ type WorkspaceSetupJobSpec struct {
 	// +optional
 	PublishSetups bool `json:"publishSetups,omitempty"`
 
-	// cacheScope keeps this build's artifact tags, registry cache, and
-	// persistent BuildKit cache mounts apart from builds in other scopes, so
-	// one scope never reuses another's artifact or reads its cached packages.
-	// Builds share them only within one scope. Defaults to the namespace.
+	// cacheScope keeps this build's artifact tags apart from builds in other
+	// scopes, so one scope never reuses another's artifact. Builds share
+	// artifacts only within one scope. Defaults to the namespace.
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	CacheScope string `json:"cacheScope,omitempty"`

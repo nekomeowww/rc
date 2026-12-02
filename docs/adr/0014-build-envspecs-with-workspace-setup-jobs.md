@@ -21,25 +21,42 @@ immutable OCI artifacts.
 2. **In-cluster `WorkspaceSetupJob` CRD alongside `WorkspaceSetup` CRD**:
    rc owns both `WorkspaceSetup` (read-only OCI `ImageVolume` overlays per
    ADR-0004) and `WorkspaceSetupJob` (the controller-managed build resource
-   that invokes rootless BuildKit via `pkg/envbuilder`, deduplicates builds by
-   `buildKey`, publishes immutable `image@sha256` and `WorkspaceSetup`
-   revisions, and exposes build status and logs).
-3. **`Workspace` stays generic**: `WorkspaceSpec` does not embed `EnvSpec`.
+   that deduplicates builds by `buildKey`, publishes immutable
+   `image@sha256` artifacts, and exposes build status and logs).
+3. **Build in place, in the device sandbox**: a `WorkspaceSetupJob` Pod runs
+   the setup steps as root inside the base image itself, under the same
+   sandboxing `RuntimeClass` as devices (gVisor in production), and
+   `rc-kube envbuild` captures what the steps changed as one OCI layer on top
+   of the base image (`pkg/fslayer`). The Pod splits into `prepare`, `run`, and
+   `publish` stages so the setup steps never share a container with registry
+   credentials. The controller refuses root setups without a sandboxing
+   `RuntimeClass` unless a development flag allows the default runtime. See
+   [the design note](../ai/references/envspec/2026-12-02-in-sandbox-setup-capture-design.md).
+4. **`Workspace` stays generic**: `WorkspaceSpec` does not embed `EnvSpec`.
    Callers translate a `ResolvedEnv` into `Workspace.Spec.Image`,
    `Workspace.Spec.Setups`, extended `WorkspaceLifecycleAction` init steps
    (with per-step `env`, `secretRefs`, `configMapRefs`, `image`, `timeout`, and
    `resources`, calling `rc-kube setup apply` for writable `userSpace` state),
    and `Workspace.Spec.Env`.
-4. **Unified runtime environment activation**: `Workspace.Spec.Env`,
+5. **Unified runtime environment activation**: `Workspace.Spec.Env`,
    `WorkspaceSetup` activation metadata, and non-root baseline cache/user
    variables are materialized into `00-merged.env` and `10-hooks.sh` so
    `WorkspaceExec`, Data Plane (`execd`/`envd`), and SSH sessions share one
    consistent process environment.
-5. **Defer untrusted `Bake.Dockerfile` to V2**: V1 omits `Bake.Dockerfile` from
-   the public schema until Tier-2 ephemeral per-build rootless `buildkitd` Pod
-   isolation is in place.
+6. **No `Bake.Dockerfile`**: the in-place builder runs shell steps, not a
+   Dockerfile frontend, so V1 omits `Bake.Dockerfile` from the public schema.
 
 ## Considered Options
+
+- **A shared rootless BuildKit daemon**: built and ran end to end first, then
+  dropped. Sharing one daemon across tenants needed
+  `--oci-worker-no-process-sandbox` (no cancellation, RUN steps see other
+  builds' processes), left an unauthenticated daemon port, and needed cache
+  scoping per tenant; it was also a second runtime to operate next to the
+  device runtime.
+- **Capture the gVisor rootfs upper layer on the node** (`runsc tar
+  rootfs-upper`): exact and fast, but needs a privileged node agent with
+  access to runsc state and only works under gVisor.
 
 - **Library-only `pkg/envbuilder` invoked outside rc**: Rejected as the sole
   cluster path because external control planes intentionally manage rc through

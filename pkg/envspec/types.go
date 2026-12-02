@@ -87,8 +87,8 @@ type BakeSpec struct {
 	PackageManager string      `json:"packageManager,omitempty" yaml:"packageManager,omitempty"`
 	Packages       []string    `json:"packages,omitempty" yaml:"packages,omitempty"`
 	Layers         []BakeLayer `json:"layers,omitempty" yaml:"layers,omitempty"`
-	// TODO: Add Dockerfile source support in V2 when Tier-2 ephemeral buildkitd
-	// Pod isolation is introduced (see docs/ai/references/envspec/2026-11-30-rc-envspec-runtime-spec.md).
+	// NOTICE: there is no Dockerfile source: the in-place builder runs shell
+	// steps, not a Dockerfile frontend (see docs/adr/0014-build-envspecs-with-workspace-setup-jobs.md).
 	Env map[string]EnvValue `json:"env,omitempty" yaml:"env,omitempty"`
 }
 
@@ -119,7 +119,7 @@ func (b *BakeSpec) UnmarshalJSON(data []byte) error {
 	for k := range raw {
 		if strings.EqualFold(k, "dockerfile") {
 			return fmt.Errorf(
-				"bake.dockerfile is not supported in %s (deferred to V2 Tier-2 ephemeral buildkitd)",
+				"bake.dockerfile is not supported in %s; use bake.layers run steps",
 				SchemaVersionV1,
 			)
 		}
@@ -142,7 +142,7 @@ func (b *BakeSpec) UnmarshalYAML(value *yaml.Node) error {
 		for i := 0; i+1 < len(value.Content); i += 2 {
 			if strings.EqualFold(value.Content[i].Value, "dockerfile") {
 				return fmt.Errorf(
-					"bake.dockerfile is not supported in %s (deferred to V2 Tier-2 ephemeral buildkitd)",
+					"bake.dockerfile is not supported in %s; use bake.layers run steps",
 					SchemaVersionV1,
 				)
 			}

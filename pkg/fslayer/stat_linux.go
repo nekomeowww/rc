@@ -32,7 +32,7 @@ func statOf(info fs.FileInfo) statInfo {
 		ctimeNs:  st.Ctim.Nano(),
 		dev:      uint64(st.Dev), //nolint:unconvert // Dev is uint32 on some architectures.
 		ino:      st.Ino,
-		nlink:    uint64(st.Nlink), //nolint:unconvert // Nlink is uint32 on arm64.
+		nlink:    uint64(st.Nlink),                   //nolint:unconvert // Nlink is uint32 on arm64.
 		devMajor: int64(unix.Major(uint64(st.Rdev))), //nolint:unconvert // Rdev is uint32 on some architectures.
 		devMinor: int64(unix.Minor(uint64(st.Rdev))), //nolint:unconvert // Rdev is uint32 on some architectures.
 	}

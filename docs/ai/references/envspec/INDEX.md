@@ -1,6 +1,6 @@
 # EnvSpec References
 
-Declarative `EnvSpec` manifest schema, front-end compilers (`.devcontainer/devcontainer.json`, repo auto-detection), BuildKit LLB & Nix closure builders, and `WorkspaceSetup` activation.
+Declarative `EnvSpec` manifest schema, front-end compilers (`.devcontainer/devcontainer.json`, repo auto-detection), the in-place setup builder, and `WorkspaceSetup` activation.
 
 | Date | Document | Type | Summary |
 | --- | --- | --- | --- |
@@ -9,3 +9,4 @@ Declarative `EnvSpec` manifest schema, front-end compilers (`.devcontainer/devco
 | 2026-11-30 | [ImageVolume, Nix, and BuildKit DevContainer evidence](2026-11-30-imagevolume-and-buildkit-evidence.md) | `evidence` | Reproducible Kubernetes `ImageVolume` (Pixi/CUDA/Nix) and rootless BuildKit DevContainer Feature experiments |
 | 2026-11-30 | [Spec 1: rc Core — EnvSpec IR, Lifecycle Isolation & Unified Runtime Activation](2026-11-30-rc-envspec-runtime-spec.md) | `spec` | Executable spec for `pkg/envspec`, `WorkspaceLifecycleAction` (`runPolicy` + secret isolation), `rc-kube setup apply`, and unified `00-merged.env`/`10-hooks.sh` activation |
 | 2026-11-30 | [Spec 2: rc Operators — `pkg/envbuilder`, `WorkspaceSetup`, and `WorkspaceSetupJob`](2026-11-30-rc-envbuilder-setup-operators-spec.md) | `spec` | Executable spec for rootless BuildKit LLB compiler, ADR-0004 `WorkspaceSetup` (`ImageVolume`), and ADR-0014 `WorkspaceSetupJob` controller |
+| 2026-12-02 | [In-sandbox setup capture for `WorkspaceSetupJob`](2026-12-02-in-sandbox-setup-capture-design.md) | `design` | Setup steps run as root in the base image under the device `RuntimeClass`; `rc-kube` captures the change as one OCI layer; replaces the shared BuildKit builder |

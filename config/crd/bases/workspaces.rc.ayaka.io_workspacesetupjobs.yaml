@@ -70,15 +70,16 @@ spec:
               buildSecretRefs:
                 description: |-
                   buildSecretRefs binds namespace Secrets (each labeled
-                  rc.ayaka.io/build-secret=true) to BuildKit secret IDs mounted in tmpfs.
+                  rc.ayaka.io/build-secret=true) to build secret IDs.
                 items:
                   description: |-
-                    WorkspaceSetupJobSecretRef maps a single Secret key to a BuildKit secret ID
-                    mounted exclusively via BuildKit tmpfs (/run/secrets/<id>).
+                    WorkspaceSetupJobSecretRef maps a single Secret key to a build secret ID.
+                    Only the container that runs the setup steps mounts the Secret; steps get
+                    the value as an environment variable, which is never written to the image.
                   properties:
                     id:
-                      description: id is the BuildKit secret identifier referenced
-                        by EnvSpec bake env entries.
+                      description: id is the build secret identifier referenced by
+                        EnvSpec bake env entries.
                       maxLength: 64
                       minLength: 1
                       pattern: ^[a-zA-Z0-9._-]+$
@@ -104,10 +105,9 @@ spec:
                 type: array
               cacheScope:
                 description: |-
-                  cacheScope keeps this build's artifact tags, registry cache, and
-                  persistent BuildKit cache mounts apart from builds in other scopes, so
-                  one scope never reuses another's artifact or reads its cached packages.
-                  Builds share them only within one scope. Defaults to the namespace.
+                  cacheScope keeps this build's artifact tags apart from builds in other
+                  scopes, so one scope never reuses another's artifact. Builds share
+                  artifacts only within one scope. Defaults to the namespace.
                 maxLength: 253
                 type: string
               envSpecJSON:
@@ -117,8 +117,9 @@ spec:
                 minLength: 2
                 type: string
               noCache:
-                description: noCache bypasses pre-build registry HEAD checks and BuildKit
-                  cache import.
+                description: |-
+                  noCache builds even when the registry already holds the artifact of this
+                  build key.
                 type: boolean
               output:
                 description: output configures target OCI repositories and registry

@@ -1,6 +1,7 @@
 # Spec 2: rc Operators — `pkg/envbuilder`, `WorkspaceSetup` (`ImageVolume`), and `WorkspaceSetupJob`
 
 > Status: Ready for Implementation (`ready-for-agent`)
+> Migration notice (2026-12-02): the BuildKit builder described here was replaced by building in place in the device sandbox; see [In-sandbox setup capture](2026-12-02-in-sandbox-setup-capture-design.md) and [ADR-0014](../../../adr/0014-build-envspecs-with-workspace-setup-jobs.md). This note is kept as historical evidence.
 > Target Repository: `rc`
 > Dependencies: [Spec 1: rc Core — EnvSpec IR, Lifecycle Isolation & Unified Runtime Activation](2026-11-30-rc-envspec-runtime-spec.md)
 > Related: [CONTEXT.md](../../../../CONTEXT.md), [ADR-0004](../../../adr/0004-compose-workspaces-from-environments-and-setups.md), [ADR-0011](../../../adr/0011-workspace-image-upgrades.md), [ADR-0014](../../../adr/0014-build-envspecs-with-workspace-setup-jobs.md), [ImageVolume & BuildKit Evidence](2026-11-30-imagevolume-and-buildkit-evidence.md)

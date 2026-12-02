@@ -65,6 +65,26 @@ Both passed: `jq`, `gcc` and `make` present, `dpkg --audit` clean, both
 deleted paths gone, a C program compiled and ran, and a further
 `apt-get install tree` worked (4 s gVisor, 7 s runc).
 
+## Capture implementation: own code vs. umoci
+
+`pkg/fslayer` is about 650 lines with no dependencies. Maintained projects
+that capture a layer in place were checked: kaniko is archived (a fork gets
+security fixes only), coder/envbuilder is in maintenance mode, and buildah
+needs its own storage driver. `umoci repack` (go-mtree manifest, diff,
+`layer.GenerateLayer`) does the same job and was tried behind the same
+`fslayer` API, against the same tests and the same kind build:
+
+| | Own code | umoci v0.6.0 + go-mtree |
+| --- | --- | --- |
+| Own code (non-test) | ~650 lines | ~390 lines |
+| New modules | 0 | 16 (`go.sum` +105 lines) |
+| Capture after the steps (5.5k paths, 343 MB) | 0.44 s | 0.93 s, plus hashing every file when recording before |
+| Workarounds needed | none | go-mtree descends into excluded directories (walks `/proc`, fails on vanishing files); a whiteout for every path below a deleted directory, including below a path that became a file (invalid layer); `tar_time` loses sub-second directory changes |
+| Result | — | Same content; leaves out 11 entries whose only change was mtime (apt/dpkg lock files, debconf cache, directories) |
+| API stability | ours | Go API unstable until umoci 1.0 |
+
+Kept the own code. The spike lives on branch `spike/fslayer-umoci`.
+
 ## Capture rules
 
 - Walk with `lstat`, never following symlinks. Skip every mount point listed

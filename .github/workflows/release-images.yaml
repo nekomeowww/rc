@@ -1,0 +1,136 @@
+name: Release Linux images
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      set:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build images for (for example v0.28.0)
+        required: true
+        type: string
+      set:
+        description: Images to build
+        type: choice
+        default: all
+        options:
+          - all
+          - core
+          - extra
+
+concurrency: release-images-${{ inputs.tag }}-${{ inputs.set }}
+
+permissions:
+  packages: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Resolve version and image set
+        id: plan
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          SET: ${{ inputs.set }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag must be a stable v-prefixed semantic version (for example v0.28.0)." >&2
+            exit 1
+          fi
+          # core: the images the install manifest pins to the release version,
+          # so the release must not be published before they exist.
+          core='[
+            {"component":"controller","platforms":"linux/amd64,linux/arm64"},
+            {"component":"rc-kube","platforms":"linux/amd64,linux/arm64"},
+            {"component":"runner","platforms":"linux/amd64,linux/arm64"}
+          ]'
+          extra='[
+            {"component":"runner-wayland","platforms":"linux/amd64"}
+          ]'
+          case "${SET}" in
+            core) matrix="${core}" ;;
+            extra) matrix="${extra}" ;;
+            all) matrix="$(jq -n --argjson a "${core}" --argjson b "${extra}" '$a + $b')" ;;
+            *) echo "Unsupported image set: ${SET}" >&2; exit 1 ;;
+          esac
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(jq -c '{include: .}' <<< "${matrix}")" >> "$GITHUB_OUTPUT"
+
+  docker:
+    runs-on: ubuntu-latest
+    needs:
+      - plan
+    permissions:
+      packages: write
+      contents: read
+      attestations: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      # The controller injects the rc-kube of its own version into Linux
+      # runtime Pods, so both images carry the same version.
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Generate image metadata
+        uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository }}/${{ matrix.component }}
+          flavor: |
+            latest=true
+          tags: |
+            type=semver,value=${{ inputs.tag }},pattern={{version}}
+            type=semver,value=${{ inputs.tag }},pattern={{major}}.{{minor}}
+            type=semver,value=${{ inputs.tag }},pattern={{major}},enable=${{ !startsWith(inputs.tag, 'v0.') }}
+
+      - name: Setup QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish ${{ matrix.component }}
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: images/${{ matrix.component }}/Dockerfile
+          platforms: ${{ matrix.platforms }}
+          pull: true
+          no-cache: true
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.plan.outputs.version }}
+
+      - name: Attest ${{ matrix.component }} image
+        uses: actions/attest@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/${{ matrix.component }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

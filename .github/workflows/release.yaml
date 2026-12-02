@@ -25,7 +25,7 @@ permissions:
   packages: write
 
 jobs:
-  publish:
+  version:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -89,251 +89,56 @@ jobs:
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Require macOS signing credentials
-        shell: bash
-        env:
-          MACOS_SIGN_P12: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE }}
-          MACOS_SIGN_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}
-          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
-          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
-          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
-        run: |
-          set -euo pipefail
-          missing=()
-          for name in MACOS_SIGN_P12 MACOS_SIGN_PASSWORD MACOS_NOTARY_KEY MACOS_NOTARY_KEY_ID MACOS_NOTARY_ISSUER_ID; do
-            if [[ -z "${!name}" ]]; then
-              missing+=("$name")
-            fi
-          done
-          if (( ${#missing[@]} > 0 )); then
-            printf 'Missing required macOS signing credentials: %s\n' "${missing[*]}" >&2
-            exit 1
-          fi
-
-      - name: Setup Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-
-      - name: Publish rcctl and the operator install manifest
-        uses: goreleaser/goreleaser-action@v7 # v7.3.0
-        with:
-          distribution: goreleaser
-          version: v2.20.3
-          args: release --clean --draft
-        env:
-          CONTROLLER_IMAGE: ghcr.io/${{ github.repository }}/controller
-          RUNNER_IMAGE: ghcr.io/${{ github.repository }}/runner
-          RC_KUBE_IMAGE: ghcr.io/${{ github.repository }}/rc-kube
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MACOS_SIGN_P12: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE }}
-          MACOS_SIGN_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}
-          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
-          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
-          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
-
-      - name: Preserve the generated Homebrew cask
-        uses: actions/upload-artifact@v7
-        with:
-          name: homebrew-cask
-          path: dist/homebrew/Casks/rcctl.rb
-          if-no-files-found: error
-
-  docker:
-    runs-on: ubuntu-latest
+  binaries:
     needs:
-      - publish
+      - version
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-binaries.yaml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+    secrets: inherit
+
+  images-core:
+    needs:
+      - version
     permissions:
       packages: write
       contents: read
       attestations: write
       id-token: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - component: controller
-            dockerfile: images/controller/Dockerfile
-            platforms: linux/amd64,linux/arm64
-          # The controller injects the rc-kube of its own version into Linux
-          # runtime Pods, so both images carry the same version.
-          - component: rc-kube
-            dockerfile: images/rc-kube/Dockerfile
-            platforms: linux/amd64,linux/arm64
-          - component: runner
-            dockerfile: images/runner/Dockerfile
-            platforms: linux/amd64,linux/arm64
-          - component: runner-wayland
-            dockerfile: images/runner-wayland/Dockerfile
-            platforms: linux/amd64
-    steps:
-      - name: Clone the code
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.publish.outputs.tag }}
-          persist-credentials: false
+    uses: ./.github/workflows/release-images.yaml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+      set: core
 
-      - name: Generate image metadata
-        uses: docker/metadata-action@v6
-        id: meta
-        with:
-          images: ghcr.io/${{ github.repository }}/${{ matrix.component }}
-          flavor: |
-            latest=true
-          tags: |
-            type=semver,value=${{ needs.publish.outputs.tag }},pattern={{version}}
-            type=semver,value=${{ needs.publish.outputs.tag }},pattern={{major}}.{{minor}}
-            type=semver,value=${{ needs.publish.outputs.tag }},pattern={{major}},enable=${{ !startsWith(needs.publish.outputs.tag, 'v0.') }}
-
-      - name: Setup QEMU
-        uses: docker/setup-qemu-action@v4
-
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Login to GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and publish ${{ matrix.component }}
-        id: push
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          platforms: ${{ matrix.platforms }}
-          pull: true
-          no-cache: true
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            VERSION=${{ needs.publish.outputs.version }}
-
-      - name: Attest ${{ matrix.component }} image
-        uses: actions/attest@v4
-        with:
-          subject-name: ghcr.io/${{ github.repository }}/${{ matrix.component }}
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
-
-  docker-windows:
-    runs-on: windows-2025
+  images-extra:
     needs:
-      - publish
+      - version
     permissions:
       packages: write
       contents: read
       attestations: write
       id-token: write
-    steps:
-      - name: Clone the code
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.publish.outputs.tag }}
-          persist-credentials: false
+    uses: ./.github/workflows/release-images.yaml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+      set: extra
 
-      - name: Setup Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-
-      - name: Build Windows runtime binaries
-        run: |
-          New-Item -ItemType Directory -Force bin/windows-amd64 | Out-Null
-          go build -trimpath -o bin/windows-amd64/rc-kube.exe ./cmd/rc-kube
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go build -trimpath -o bin/windows-amd64/rcctl.exe ./cmd/rcctl
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Prepare Windows runner assets
-        run: ./images/runner-windows/prepare-ci-assets.ps1 -RCBinaryDirectory bin/windows-amd64 -IncludeCodex
-
-      - name: Free space on the disposable Windows runner
-        run: |
-          # These host SDKs are unused: the image installs its own toolchain.
-          # Keep Git, Go, Node and the Actions tool cache for subsequent steps.
-          if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Only run on a disposable GitHub runner' }
-          Get-PSDrive C, D | Select-Object Name, Used, Free
-          foreach ($path in @('C:\Program Files\Microsoft Visual Studio', 'C:\Program Files (x86)\Microsoft Visual Studio', 'C:\Program Files (x86)\Windows Kits', 'C:\Program Files\dotnet', 'C:\Android')) {
-            if (Test-Path -LiteralPath $path) {
-              Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Continue
-            }
-          }
-          Get-PSDrive C, D | Select-Object Name, Used, Free
-
-      - name: Start Windows Docker
-        run: |
-          if ((Get-Service docker).Status -ne 'Running') {
-            Start-Service docker
-          }
-          docker info
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Login to GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and publish Windows images
-        id: push
-        env:
-          IMAGE_ROOT: ghcr.io/${{ github.repository }}
-          VERSION: ${{ needs.publish.outputs.version }}
-        run: |
-          $version = $env:VERSION
-          $parts = $version.Split('.')
-          $minorVersion = "$($parts[0]).$($parts[1])"
-          $dockerfile = Get-Content images/runner-windows/Dockerfile -Raw
-          $codexVersion = [regex]::Match($dockerfile, '(?m)^ARG CODEX_VERSION=([0-9.]+)').Groups[1].Value
-          if (-not $codexVersion) { throw 'Missing pinned Codex version' }
-
-          foreach ($target in @('runner', 'codex')) {
-            if ($target -eq 'runner') {
-              $image = "$($env:IMAGE_ROOT)/runner-windows"
-              $tags = @($version, $minorVersion, 'latest')
-              if ($parts[0] -ne '0') { $tags += $parts[0] }
-            } else {
-              $image = "$($env:IMAGE_ROOT)/openai-codex-cli-windows"
-              $tags = @("rc-$version", "$codexVersion-rc.$version", 'latest')
-            }
-            $tagArguments = @()
-            foreach ($tag in $tags) { $tagArguments += @('--tag', "${image}:$tag") }
-            # The codex target reuses the freshly built runner layers.
-            docker build --pull --platform windows/amd64 --target $target @tagArguments images/runner-windows
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            foreach ($tag in $tags) {
-              docker push "${image}:$tag"
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-            $reference = docker image inspect "${image}:$($tags[0])" --format '{{index .RepoDigests 0}}'
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $digest = ($reference -split '@', 2)[1]
-            if (-not $digest) { throw "Published $target image has no repository digest" }
-            "${target}_digest=$digest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
-
-      - name: Attest Windows runner image
-        uses: actions/attest@v4
-        with:
-          subject-name: ghcr.io/${{ github.repository }}/runner-windows
-          subject-digest: ${{ steps.push.outputs.runner_digest }}
-          push-to-registry: true
-
-      - name: Attest Windows Codex image
-        uses: actions/attest@v4
-        with:
-          subject-name: ghcr.io/${{ github.repository }}/openai-codex-cli-windows
-          subject-digest: ${{ steps.push.outputs.codex_digest }}
-          push-to-registry: true
+  images-windows:
+    needs:
+      - version
+    permissions:
+      packages: write
+      contents: read
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/release-images-windows.yaml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
 
   docker-codex:
-    needs: [publish, docker]
+    needs: [version, images-core]
     permissions:
       packages: write
       contents: read
@@ -341,10 +146,10 @@ jobs:
       id-token: write
     uses: ./.github/workflows/release-openai-codex-cli.yaml
     with:
-      runner_version: ${{ needs.publish.outputs.version }}
+      runner_version: ${{ needs.version.outputs.version }}
 
   docker-claude-code:
-    needs: [publish, docker]
+    needs: [version, images-core]
     permissions:
       packages: write
       contents: read
@@ -352,10 +157,10 @@ jobs:
       id-token: write
     uses: ./.github/workflows/release-claude-code.yaml
     with:
-      runner_version: ${{ needs.publish.outputs.version }}
+      runner_version: ${{ needs.version.outputs.version }}
 
   docker-agy:
-    needs: [publish, docker]
+    needs: [version, images-core]
     permissions:
       packages: write
       contents: read
@@ -363,10 +168,12 @@ jobs:
       id-token: write
     uses: ./.github/workflows/release-agy.yaml
     with:
-      runner_version: ${{ needs.publish.outputs.version }}
+      runner_version: ${{ needs.version.outputs.version }}
 
   finalize:
-    needs: [publish, docker, docker-windows, docker-codex, docker-claude-code, docker-agy]
+    # Only the images the install manifest pins gate the release; the other
+    # images can be rebuilt for the tag with their own workflows.
+    needs: [version, binaries, images-core]
     runs-on: ubuntu-latest
     concurrency:
       group: homebrew-rc
@@ -393,13 +200,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.publish.outputs.tag }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
         run: gh release edit "$RELEASE_TAG" --draft=false --latest
 
       - name: Update the Homebrew tap
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.publish.outputs.tag }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
         run: |
           gh auth setup-git
           git clone https://github.com/nekomeowww/homebrew-rc.git homebrew-rc

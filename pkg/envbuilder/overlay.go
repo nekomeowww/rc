@@ -26,8 +26,13 @@ const (
 	// binaries that build overlays.
 	DefaultToolsDir = "/usr/local/libexec/rc"
 
-	toolPixi  = "pixi"
-	toolProto = "proto"
+	toolPixi      = "pixi"
+	toolProto     = "proto"
+	toolProtoShim = "proto-shim"
+	// overlayCABundle is the CA bundle next to the tools. The static pixi
+	// and proto binaries read only the system store or SSL_CERT_FILE, and
+	// base images such as ubuntu ship no CA certificates.
+	overlayCABundle = "ca-certificates.crt"
 
 	phaseBuildOverlays = "build_overlays"
 )
@@ -131,11 +136,15 @@ func copyOverlayTools(overlays []PreparedOverlay, srcDir, dstDir string) error {
 	for _, po := range overlays {
 		if po.Resolved == nil {
 			needed[overlayTool(po.Overlay.Kind)] = struct{}{}
+			if po.Overlay.Kind == envspec.OverlayKindProto {
+				needed[toolProtoShim] = struct{}{}
+			}
 		}
 	}
 	if len(needed) == 0 {
 		return nil
 	}
+	needed[overlayCABundle] = struct{}{}
 	if srcDir == "" {
 		srcDir = DefaultToolsDir
 	}
@@ -186,14 +195,21 @@ func overlayStep(po PreparedOverlay, toolsDir, scratch string, lockMode envspec.
 	mount := po.MountPath
 	step := InPlaceStep{
 		Name: "overlay-" + ov.Name,
-		Env:  map[string]string{},
+		Env: map[string]string{
+			"SSL_CERT_FILE": filepath.Join(toolsDir, overlayCABundle),
+		},
 	}
 
 	if ov.Kind == envspec.OverlayKindProto {
 		step.Env["PROTO_HOME"] = mount
+		// NOTICE: proto creates tool shims only when proto-shim is in
+		// $PROTO_HOME/bin (proto 0.64.1: "Unable to create shims as the
+		// proto-shim binary cannot be found").
 		step.Script = fmt.Sprintf(
-			"cd %s && %s install",
+			"cd %s\nmkdir -p bin && cp %s bin/%s\n%s install",
 			shellescape.Quote(mount),
+			shellescape.Quote(filepath.Join(toolsDir, toolProtoShim)),
+			toolProtoShim,
 			shellescape.Quote(filepath.Join(toolsDir, toolProto)),
 		)
 		return step
@@ -227,6 +243,17 @@ func overlayStep(po PreparedOverlay, toolsDir, scratch string, lockMode envspec.
 	)
 
 	return step
+}
+
+// pixiBuildOnlyEnv lists shell-hook variables that describe the build, not
+// the environment: PATH is the build's PATH with the environment's bin
+// prepended (the Workspace gets the prepend instead), PIXI_EXE names the
+// pixi binary of the build, and the rest mark an interactive pixi shell.
+var pixiBuildOnlyEnv = map[string]struct{}{
+	"PATH":          {},
+	"PIXI_EXE":      {},
+	"PIXI_IN_SHELL": {},
+	"PIXI_PROMPT":   {},
 }
 
 func pixiEnvName(ov envspec.OverlayRef) string {
@@ -274,14 +301,31 @@ func writeOverlayFiles(root string, po PreparedOverlay) error {
 	return nil
 }
 
-// overlayActivation returns how a Workspace activates a built overlay.
-func overlayActivation(po PreparedOverlay, scratch string) (*envspec.ActivationSpec, error) {
+// overlayActivation returns how a Workspace activates a built overlay whose
+// mount path is installed under root.
+func overlayActivation(root string, po PreparedOverlay, scratch string) (*envspec.ActivationSpec, error) {
 	mount := po.MountPath
 	if po.Overlay.Kind == envspec.OverlayKindProto {
+		// bin links each tool's primary binary only; companions such as npm
+		// live in the tool's own bin, which proto otherwise reaches through
+		// shims that need the proto binary at runtime.
+		toolBins, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(mount), "tools", "*", "*", "bin"))
+		if err != nil {
+			return nil, fmt.Errorf("overlay %s: list tool directories: %w", po.Overlay.Name, err)
+		}
+		pathPrepend := []string{
+			path.Join(mount, "bin"),
+		}
+		for _, dir := range toolBins {
+			rel, err := filepath.Rel(root, dir)
+			if err != nil {
+				return nil, err
+			}
+			pathPrepend = append(pathPrepend, "/"+filepath.ToSlash(rel))
+		}
+
 		return &envspec.ActivationSpec{
-			PathPrepend: []string{
-				path.Join(mount, "bin"),
-			},
+			PathPrepend: pathPrepend,
 			Env: map[string]string{
 				"PROTO_HOME": mount,
 			},
@@ -300,9 +344,7 @@ func overlayActivation(po PreparedOverlay, scratch string) (*envspec.ActivationS
 	}
 	env := map[string]string{}
 	for k, v := range hook.EnvironmentVariables {
-		// PATH is the build's PATH with the environment's bin prepended;
-		// the Workspace gets the prepend instead.
-		if k != "PATH" {
+		if _, buildOnly := pixiBuildOnlyEnv[k]; !buildOnly {
 			env[k] = v
 		}
 	}
@@ -337,7 +379,7 @@ func buildOverlays(
 		if err := runInPlaceSteps(ctx, opts, emitter, []InPlaceStep{step}, run); err != nil {
 			return err
 		}
-		activation, err := overlayActivation(po, opts.ScratchDir)
+		activation, err := overlayActivation(root, po, opts.ScratchDir)
 		if err != nil {
 			return err
 		}

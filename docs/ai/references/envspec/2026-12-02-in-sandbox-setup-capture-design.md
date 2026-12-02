@@ -99,6 +99,32 @@ Kept the own code. The spike lives on branch `spike/fslayer-umoci`.
 - Keep `security.capability` and `user.*` xattrs (PAX `SCHILY.xattr.*`).
 - Entries are written in lexical order so the same tree gives the same layer.
 
+## Overlays
+
+Overlays stay separate read-only images mounted with `ImageVolume`
+(`WorkspaceSetup`), so environments with different bases share one
+toolchain:
+
+- `oci` and `weights` overlays mount `ref`, resolved to its digest in the
+  prepare stage.
+- `pixi` and `proto` overlays carry their inputs inline in `files`
+  (`pixi.toml` and an optional lockfile, or `.prototools`; at most 192 KiB).
+  Their key covers the files and platform but not the base image. On a
+  registry miss the run stage writes the files to the mount path
+  (`/opt/rc/setups/<name>` by default), installs with the pixi or proto
+  binary that the rc-kube image ships under `/usr/local/libexec/rc` (with a
+  CA bundle, since base images may have none), captures the mount path as
+  the overlay's own layer, and records its activation (pixi `shell-hook
+  --json`; proto `bin` plus each tool's own `bin`). The publish stage pushes
+  it as a single-layer image under the setup repository with the activation
+  in an image label, so a later hit reads it back.
+- The environment layer skips overlay mount paths, and an environment hit
+  still builds overlays the registry lacks.
+- `nix` overlays are not built yet.
+
+The EnvSpec reaches the build Pod as a file from a ConfigMap owned by the
+WorkspaceSetupJob, since inline files can exceed an environment variable.
+
 ## Pod shape
 
 - `runtimeClassName` from a controller flag. Without one the controller
@@ -137,6 +163,20 @@ build-essential` + a run step that writes `/opt/v2-marker`, deletes
 | Built image | `jq`, `gcc` present, marker present, deleted path gone, `dpkg --audit` clean, no secret value and no work dir in the image, `User 1000:1000`, `WorkingDir /workspace`, base `PATH` kept |
 | Same spec again | Succeeded from the registry HEAD hit, same digest, no steps run |
 | Unknown apt package | Failed with `failedStep` `install-packages` and apt's error in `logTail` |
+
+Overlays, on the same kind cluster with `ubuntu:24.04` + apt `jq` and
+three overlays (pixi `python = "3.12.*"`, proto `node = "22.11.0"`, oci
+busybox):
+
+| Case | Result |
+| --- | --- |
+| Build | Succeeded in 49 s; overlays built in 34 s and pushed in 5.6 s; three `WorkspaceSetup`s published |
+| Workspace with the environment image and the three setups | Ready; as uid 1000 after rc's activation: Python 3.12.16 from the pixi overlay, node v22.11.0 and npm 10.9.0 from the proto overlay, busybox from the oci overlay, `jq` from the environment image; overlay mounts are read-only |
+| Second environment, other apt package, same overlays | Only the package step ran (8 s); all three overlay digests identical to the first build |
+
+Found by the e2e run and fixed: pixi panicked without system CA
+certificates in `ubuntu:24.04`, and proto needs `proto-shim` in
+`$PROTO_HOME/bin` to create shims.
 
 Not yet run end to end under gVisor through the controller: the dev
 cluster's control plane was overloaded during this slice. The capture itself

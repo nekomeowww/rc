@@ -10,9 +10,10 @@
 # the controller, whatever the Workspace image holds. Both binaries are static,
 # and the image needs no shell.
 #
-# /usr/local/libexec/rc holds the static pixi and proto binaries that
-# WorkspaceSetupJob builds of pixi and proto overlays copy into their work
-# dir. `rc-kube install` does not copy them into runtime Pods.
+# /usr/local/libexec/rc holds the static pixi and proto binaries, and a CA
+# bundle for them, that WorkspaceSetupJob builds of pixi and proto overlays
+# copy into their work dir. `rc-kube install` does not copy them into runtime
+# Pods.
 
 # ------------------------------------------------------------------------------
 # Stage 1: Build rc-kube binary
@@ -113,6 +114,9 @@ fetch "https://github.com/moonrepo/proto/releases/download/v${PROTO_VERSION}" "$
 mkdir -p /tmp/proto && tar -xJf "/tmp/${proto_asset}" -C /tmp/proto --strip-components=1
 install -Dm755 /tmp/proto/proto /out/proto
 install -Dm755 /tmp/proto/proto-shim /out/proto-shim
+# Overlay builds run in the user's base image, which may have no CA
+# certificates for the static pixi and proto binaries.
+install -Dm644 /etc/ssl/certs/ca-certificates.crt /out/ca-certificates.crt
 EOF
 
 # ------------------------------------------------------------------------------

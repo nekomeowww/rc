@@ -98,7 +98,10 @@ type overlayRunner struct {
 const pixiActivation = `{"environment_variables":{` +
 	`"CONDA_PREFIX":"/opt/rc/setups/py/.pixi/envs/default",` +
 	`"PATH":"/opt/rc/setups/py/.pixi/envs/default/bin:/usr/bin",` +
-	`"PIXI_ENVIRONMENT_NAME":"default"}}`
+	`"PIXI_ENVIRONMENT_NAME":"default",` +
+	`"PIXI_EXE":"/run/rc/setup/bin/pixi",` +
+	`"PIXI_IN_SHELL":"1",` +
+	`"PIXI_PROMPT":"(py) "}}`
 
 func (r *overlayRunner) run(_ context.Context, step InPlaceStep, _ []string, out io.Writer) error {
 	r.ran = append(r.ran, step)
@@ -133,6 +136,8 @@ func newOverlayTest(
 	for _, tool := range []string{
 		"pixi",
 		"proto",
+		"proto-shim",
+		overlayCABundle,
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(tools, tool), []byte("#!/bin/sh\n"), 0o755))
 	}
@@ -149,7 +154,9 @@ func newOverlayTest(
 				"opt/rc/setups/py/.pixi/envs/default/bin/python": "python",
 			},
 			"overlay-tools": {
-				"opt/rc/setups/tools/bin/node": "node",
+				"opt/rc/setups/tools/bin/node":                    "node",
+				"opt/rc/setups/tools/tools/node/22.11.0/bin/npm":  "npm",
+				"opt/rc/setups/tools/tools/node/22.11.0/bin/node": "node",
 			},
 		},
 	}
@@ -239,7 +246,26 @@ func TestPixiOverlayIsBuiltCapturedAndPushedOnItsOwn(t *testing.T) {
 	assert.Equal(t, []string{"/opt/rc/setups/py/.pixi/envs/default/bin"}, resolved.Activation.PathPrepend)
 	assert.Equal(t, "/opt/rc/setups/py/.pixi/envs/default", resolved.Activation.Env["CONDA_PREFIX"])
 	assert.NotContains(t, resolved.Activation.Env, "PATH")
+	// Build-time shell state: the pixi binary is gone at runtime.
+	assert.NotContains(t, resolved.Activation.Env, "PIXI_EXE")
+	assert.NotContains(t, resolved.Activation.Env, "PIXI_IN_SHELL")
+	assert.NotContains(t, resolved.Activation.Env, "PIXI_PROMPT")
 	assert.Equal(t, label.Activation, resolved.Activation)
+}
+
+func TestOverlayStepsTrustTheBundledCAs(t *testing.T) {
+	t.Parallel()
+
+	// Base images such as ubuntu ship no CA certificates, and the static
+	// pixi and proto binaries read only the system store or SSL_CERT_FILE.
+	b, _, _, runner, opts := newOverlayTest(t, pixiOverlay(), protoOverlay())
+	build(t, b, opts)
+
+	bundle := filepath.Join(opts.ScratchDir, "bin", overlayCABundle)
+	require.FileExists(t, bundle)
+	for _, step := range runner.ran[1:] {
+		assert.Equal(t, bundle, step.Env["SSL_CERT_FILE"], step.Name)
+	}
 }
 
 func TestProtoOverlayInstallsIntoItsMountPath(t *testing.T) {
@@ -251,12 +277,20 @@ func TestProtoOverlayInstallsIntoItsMountPath(t *testing.T) {
 	step := runner.ran[1]
 	assert.Equal(t, "overlay-tools", step.Name)
 	assert.Contains(t, step.Script, "proto install")
+	// proto creates shims only with proto-shim in $PROTO_HOME/bin.
+	assert.Contains(t, step.Script, "proto-shim")
+	assert.FileExists(t, filepath.Join(opts.ScratchDir, "bin", "proto-shim"))
 	assert.Equal(t, "/opt/rc/setups/tools", step.Env["PROTO_HOME"])
 	require.Len(t, pusher.reqs, 2)
 
 	resolved := outcome.ResolvedEnv.Overlays[0]
 	require.NotNil(t, resolved.Activation)
-	assert.Equal(t, []string{"/opt/rc/setups/tools/bin"}, resolved.Activation.PathPrepend)
+	// bin holds only each tool's primary binary; npm and npx live in the
+	// tool's own bin, which proto reaches through shims that need proto.
+	assert.Equal(t, []string{
+		"/opt/rc/setups/tools/bin",
+		"/opt/rc/setups/tools/tools/node/22.11.0/bin",
+	}, resolved.Activation.PathPrepend)
 	assert.Equal(t, "/opt/rc/setups/tools", resolved.Activation.Env["PROTO_HOME"])
 }
 

@@ -152,6 +152,7 @@ func newEnvBuildPodWithSpec(t *testing.T, spec string) *envBuildPod {
 	pod.tools = filepath.Join(dir, "tools")
 	require.NoError(t, os.MkdirAll(pod.tools, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(pod.tools, "pixi"), []byte("pixi"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(pod.tools, "ca-certificates.crt"), []byte("ca"), 0o644))
 
 	return pod
 }

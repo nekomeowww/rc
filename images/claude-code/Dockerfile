@@ -5,14 +5,14 @@ ARG RUNNER_IMAGE=ghcr.io/nekomeowww/rc/runner:latest
 # ------------------------------------------------------------------------------
 # Stage 1: Install pinned Claude Code, Bun, and pnpm
 # ------------------------------------------------------------------------------
-FROM node:26.13.1-bookworm-slim AS claude-code-tools
+FROM node:26.14.0-bookworm-slim AS claude-code-tools
 
 # renovate: datasource=npm depName=bun
 ARG BUN_VERSION=1.4.5
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.333
+ARG CLAUDE_CODE_VERSION=2.1.334
 # renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.23.0
+ARG PNPM_VERSION=12.25.1
 
 RUN <<'EOF'
 set -eu
@@ -33,7 +33,7 @@ EOF
 FROM ${RUNNER_IMAGE} AS claude-code
 
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.333
+ARG CLAUDE_CODE_VERSION=2.1.334
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="Claude Code environment" \

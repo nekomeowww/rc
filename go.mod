@@ -17,7 +17,7 @@ require (
 	github.com/labstack/echo/v5 v5.4.7
 	github.com/nekomeowww/bo v1.1.1
 	github.com/nekomeowww/xo v1.18.1
-	github.com/onsi/ginkgo/v2 v2.34.0
+	github.com/onsi/ginkgo/v2 v2.35.0
 	github.com/onsi/gomega v1.44.0
 	github.com/pkg/sftp v1.13.13
 	github.com/samber/lo v1.53.0

@@ -105,4 +105,19 @@ deleted paths gone, a C program compiled and ran, and a further
 
 ## Verification
 
-Pending (filled in by slice 1–3 evidence).
+Kind cluster (arm64 node, default runtime with the development flag
+`--setup-allow-default-runtime`), local plain-HTTP registry, controller and
+rc-kube built from this branch, EnvSpec `ubuntu:24.04` + apt `jq
+build-essential` + a run step that writes `/opt/v2-marker`, deletes
+`/usr/share/doc/bash`, and checks a build secret:
+
+| Case | Result |
+| --- | --- |
+| Build | Succeeded; steps 70.5 s, capture 0.44 s (5,567 paths, 1 deletion, 343 MB), push 5.1 s; secret reached the step |
+| Built image | `jq`, `gcc` present, marker present, deleted path gone, `dpkg --audit` clean, no secret value and no work dir in the image, `User 1000:1000`, `WorkingDir /workspace`, base `PATH` kept |
+| Same spec again | Succeeded from the registry HEAD hit, same digest, no steps run |
+| Unknown apt package | Failed with `failedStep` `install-packages` and apt's error in `logTail` |
+
+Not yet run end to end under gVisor through the controller: the dev
+cluster's control plane was overloaded during this slice. The capture itself
+was verified under gVisor by hand (see [Evidence](#evidence)).

@@ -304,7 +304,7 @@ func (b *Builder) Build(ctx context.Context, opts BuildOptions) (*BuildOutcome, 
 	}
 	regPrefix := strings.TrimRight(opts.RegistryPrefix, "/")
 
-	baseRef, err := resolveBaseImageRef(opts.Spec.Base, opts.BasePresets)
+	baseRef, err := ResolveBaseImageRef(opts.Spec.Base, opts.BasePresets)
 	if err != nil {
 		return nil, err
 	}

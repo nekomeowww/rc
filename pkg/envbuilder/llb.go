@@ -164,7 +164,7 @@ func CompileBakeLLB(
 		return nil, fmt.Errorf("invalid envspec: %w", err)
 	}
 
-	baseRef, err := resolveBaseImageRef(spec.Base, opts.BasePresets)
+	baseRef, err := ResolveBaseImageRef(spec.Base, opts.BasePresets)
 	if err != nil {
 		return nil, err
 	}
@@ -948,7 +948,9 @@ find "$PROTO_HOME" -type f ! -perm /111 -exec chmod 0644 {} +
 `, qMount, qLock, qLock)
 }
 
-func resolveBaseImageRef(base envspec.BaseSpec, presets map[string]string) (string, error) {
+// ResolveBaseImageRef returns the image reference an EnvSpec builds on: its
+// base image, or the presets entry for its base preset.
+func ResolveBaseImageRef(base envspec.BaseSpec, presets map[string]string) (string, error) {
 	if strings.TrimSpace(base.Image) != "" {
 		return strings.TrimSpace(base.Image), nil
 	}

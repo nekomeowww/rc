@@ -1,0 +1,161 @@
+// Package rust detects Rust projects.
+package rust
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/nekomeowww/rc/enva/pkg/detect"
+	"github.com/nekomeowww/rc/enva/pkg/toolchains/versionfile"
+)
+
+const (
+	// Name is the toolchain name, also the tool it reports.
+	Name = "rust"
+	// ManifestFile is the Cargo manifest.
+	ManifestFile = "Cargo.toml"
+	// ToolchainFile is the rustup toolchain file.
+	ToolchainFile = "rust-toolchain.toml"
+	// LegacyToolchainFile is the plain-text rustup toolchain file.
+	LegacyToolchainFile = "rust-toolchain"
+	// DefaultVersion is the rust version when the repository asks for none.
+	// Source: https://github.com/railwayapp/railpack/blob/v0.45.0/core/providers/rust/rust.go#L20
+	DefaultVersion = "1.98"
+)
+
+// versionFiles are the plain version files railpack reads.
+var versionFiles = []string{
+	".rust-version",
+	"rust-version.txt",
+}
+
+// editionVersions maps a Rust edition to a release that supports it.
+// Source: https://github.com/railwayapp/railpack/blob/v0.45.0/core/providers/rust/rust.go#L323-L342
+// Reference: https://doc.rust-lang.org/edition-guide/editions/index.html
+// License: MIT, see enva/third_party/railpack/LICENSE.
+var editionVersions = map[string]string{
+	"2015": "1.30.0",
+	"2018": "1.55.0",
+	"2021": "1.84.0",
+	"2024": "1.85.1",
+}
+
+// manifest is the part of Cargo.toml the detector reads.
+// Reference: https://doc.rust-lang.org/cargo/reference/manifest.html
+type manifest struct {
+	Package struct {
+		RustVersion string `toml:"rust-version"`
+		Edition     string `toml:"edition"`
+	} `toml:"package"`
+}
+
+// toolchain is the part of rust-toolchain.toml the detector reads. Version
+// is the deprecated spelling of Channel.
+// Reference: https://rust-lang.github.io/rustup/overrides.html#the-toolchain-file
+type toolchain struct {
+	Toolchain struct {
+		Channel string `toml:"channel"`
+		Version string `toml:"version"`
+	} `toml:"toolchain"`
+}
+
+// Detector reports the rust tool when the repository has Cargo.toml or a
+// rustup toolchain file.
+//
+// The version comes from, in order: the toolchain channel, which rustup and
+// mise use, the package rust-version, .rust-version and rust-version.txt, a
+// release that supports the package edition, then DefaultVersion. A
+// channel such as "stable" or "nightly-2026-01-01" is kept as is, since mise
+// installs rustup channels.
+// Source: https://github.com/railwayapp/railpack/blob/v0.45.0/core/providers/rust/rust.go#L318-L378
+// Source: https://github.com/railwayapp/railpack/blob/v0.45.0/core/providers/rust/rust.go#L607-L630
+// Source: https://github.com/jdx/mise/blob/v2026.12.2/src/plugins/core/rust.rs#L1304-L1327
+// License: MIT, see enva/third_party/railpack/LICENSE.
+type Detector struct{}
+
+// Name returns the detector name.
+func (Detector) Name() string {
+	return Name
+}
+
+// Detect reads Cargo.toml, the toolchain files, and the version files from
+// the repository root.
+func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
+	signal, err := detect.FindFirst(fsys, ManifestFile, ToolchainFile, LegacyToolchainFile)
+	if err != nil || signal == "" {
+		return nil, err
+	}
+
+	var (
+		cargo manifest
+		tc    toolchain
+	)
+	if err := decode(fsys, ManifestFile, &cargo); err != nil {
+		return nil, err
+	}
+	if err := decode(fsys, ToolchainFile, &tc); err != nil {
+		return nil, err
+	}
+	legacy, err := versionfile.Read(fsys, LegacyToolchainFile)
+	if err != nil {
+		return nil, err
+	}
+
+	sources := []detect.VersionSource{
+		{
+			Version: tc.Toolchain.Channel,
+			Source:  ToolchainFile + " > toolchain > channel",
+		},
+		{
+			Version: tc.Toolchain.Version,
+			Source:  ToolchainFile + " > toolchain > version",
+		},
+		{
+			Version: legacy,
+			Source:  LegacyToolchainFile,
+		},
+		{
+			Version: versionfile.FindNumber(cargo.Package.RustVersion),
+			Source:  ManifestFile + " > package > rust-version",
+		},
+	}
+	for _, name := range versionFiles {
+		version, err := versionfile.Read(fsys, name)
+		if err != nil {
+			return nil, err
+		}
+		sources = append(sources, detect.VersionSource{
+			Version: versionfile.FindNumber(version),
+			Source:  name,
+		})
+	}
+
+	return []detect.Result{
+		detect.Tool(Name, append(sources,
+			detect.VersionSource{
+				Version: editionVersions[strings.TrimSpace(cargo.Package.Edition)],
+				Source:  ManifestFile + " > package > edition",
+			},
+			detect.VersionSource{
+				Version: DefaultVersion,
+				Source:  signal,
+			},
+		)...),
+	}, nil
+}
+
+func decode(fsys fs.FS, name string, v any) error {
+	data, ok, err := detect.ReadFile(fsys, name)
+	if err != nil || !ok {
+		return err
+	}
+	if _, err := toml.Decode(string(data), v); err != nil {
+		return fmt.Errorf("parse %s: %w", name, err)
+	}
+
+	return nil
+}

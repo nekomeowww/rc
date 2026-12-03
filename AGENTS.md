@@ -56,7 +56,9 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 
 | Package | Responsibility |
 | --- | --- |
-| `envbuild/pkg/envspec` | EnvSpec schema, validation, devcontainer.json import, repository detection, build keys |
+| `envbuild/pkg/envspec` | EnvSpec schema, validation, devcontainer.json import, build keys |
+| `envbuild/pkg/detect` | Detector interface and Registry that runs every detector and groups results |
+| `envbuild/pkg/toolchains` | Registered toolchain detectors (one package each: pixi, proto, mise, node, golang, python) and repository detection into an EnvSpec |
 | `envbuild/pkg/fslayer` | Root filesystem snapshot, diff, and OCI layer writer (whiteouts, hardlinks, xattrs, mount point skipping) |
 | `envbuild/pkg/builder` | The prepare, run, and publish stages, step planning, overlays, secret redaction |
 | `envbuild/pkg/feature` | Dev Container Feature fetching, validation, ordering, extraction |

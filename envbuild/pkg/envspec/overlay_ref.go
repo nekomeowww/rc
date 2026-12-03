@@ -5,6 +5,9 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/nekomeowww/rc/envbuild/pkg/toolchains/pixi"
+	"github.com/nekomeowww/rc/envbuild/pkg/toolchains/proto"
 )
 
 // OverlayRef declares a read-only capability overlay mounted into the Workspace.
@@ -96,12 +99,12 @@ func (o OverlayRef) validateInputs(at fieldPath) error {
 		}
 		return errors.Join(errs...)
 	case OverlayKindPixi:
-		if _, ok := o.Files[PixiManifestFile]; !ok {
-			return newFieldError(files.Key(PixiManifestFile), RuleRequired, "kind pixi requires %s", PixiManifestFile)
+		if _, ok := o.Files[pixi.ManifestFile]; !ok {
+			return newFieldError(files.Key(pixi.ManifestFile), RuleRequired, "kind pixi requires %s", pixi.ManifestFile)
 		}
 	case OverlayKindProto:
-		if _, ok := o.Files[ProtoToolsFile]; !ok {
-			return newFieldError(files.Key(ProtoToolsFile), RuleRequired, "kind proto requires %s", ProtoToolsFile)
+		if _, ok := o.Files[proto.ToolsFile]; !ok {
+			return newFieldError(files.Key(proto.ToolsFile), RuleRequired, "kind proto requires %s", proto.ToolsFile)
 		}
 	}
 

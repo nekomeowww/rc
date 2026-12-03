@@ -19,6 +19,7 @@ import (
 
 	"github.com/nekomeowww/rc/envbuild/pkg/registry"
 	"github.com/nekomeowww/rc/envbuild/pkg/report"
+	"github.com/nekomeowww/rc/envbuild/pkg/toolchains/pixi"
 
 	"al.essio.dev/pkg/shellescape"
 
@@ -257,8 +258,8 @@ func overlayStep(po PreparedOverlay, toolsDir, scratch string, lockMode envspec.
 	step.Env["PIXI_HOME"] = filepath.Join(scratch, "pixi-home")
 	step.Env["PIXI_CACHE_DIR"] = filepath.Join(scratch, "cache", "pixi")
 	step.Env["RATTLER_CACHE_DIR"] = filepath.Join(scratch, "cache", "rattler")
-	pixi := shellescape.Quote(filepath.Join(toolsDir, toolPixi))
-	manifest := shellescape.Quote(path.Join(mount, envspec.PixiManifestFile))
+	pixiBin := shellescape.Quote(filepath.Join(toolsDir, toolPixi))
+	manifest := shellescape.Quote(path.Join(mount, pixi.ManifestFile))
 	env := shellescape.Quote(pixiEnvName(ov))
 	flag := ""
 	if _, ok := ov.Files[pixiLockPath(ov)]; ok {
@@ -270,11 +271,11 @@ func overlayStep(po PreparedOverlay, toolsDir, scratch string, lockMode envspec.
 	step.Script = fmt.Sprintf(
 		"cd %s\n%s install%s -e %s --manifest-path %s\n%s shell-hook --json -e %s --manifest-path %s > %s",
 		shellescape.Quote(mount),
-		pixi,
+		pixiBin,
 		flag,
 		env,
 		manifest,
-		pixi,
+		pixiBin,
 		env,
 		manifest,
 		shellescape.Quote(activationFile(scratch, ov.Name)),
@@ -311,7 +312,7 @@ func pixiLockPath(ov envspec.OverlayRef) string {
 		return ov.LockPath
 	}
 
-	return envspec.PixiLockFile
+	return pixi.LockFile
 }
 
 func activationFile(scratch, name string) string {
@@ -332,9 +333,9 @@ func writeOverlayFiles(root string, po PreparedOverlay) error {
 	}
 	files := po.Overlay.Files
 	if po.Overlay.Kind == envspec.OverlayKindPixi {
-		if lock, ok := files[pixiLockPath(po.Overlay)]; ok && pixiLockPath(po.Overlay) != envspec.PixiLockFile {
+		if lock, ok := files[pixiLockPath(po.Overlay)]; ok && pixiLockPath(po.Overlay) != pixi.LockFile {
 			files = maps.Clone(files)
-			files[envspec.PixiLockFile] = lock
+			files[pixi.LockFile] = lock
 		}
 	}
 	for _, name := range sortedKeys(files) {

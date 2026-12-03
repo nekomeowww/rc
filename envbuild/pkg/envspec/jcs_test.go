@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/envbuild/pkg/envspec"
+	"github.com/nekomeowww/rc/envbuild/pkg/toolchains/pixi"
 )
 
 func TestCanonicalizeJSONBytes(t *testing.T) {
@@ -97,8 +98,8 @@ func TestBuildKeyAndContentHashDeterminism(t *testing.T) {
 					LockPath: testPixiLock,
 					Default:  true,
 					Files: map[string]string{
-						envspec.PixiManifestFile: testPixiManifest,
-						testPixiLock:             testPixiLockBody,
+						pixi.ManifestFile: testPixiManifest,
+						testPixiLock:      testPixiLockBody,
 					},
 				},
 			},

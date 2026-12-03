@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/envbuild/pkg/envspec"
+	"github.com/nekomeowww/rc/envbuild/pkg/toolchains/pixi"
 )
 
 func fullSpec() *envspec.EnvSpec {
@@ -69,8 +70,8 @@ func fullSpec() *envspec.EnvSpec {
 				MountPath: "/opt/rc/setups/ml-env",
 				Default:   true,
 				Files: map[string]string{
-					envspec.PixiManifestFile: testPixiManifest,
-					testPixiLock:             testPixiLockBody,
+					pixi.ManifestFile: testPixiManifest,
+					testPixiLock:      testPixiLockBody,
 				},
 			},
 			{

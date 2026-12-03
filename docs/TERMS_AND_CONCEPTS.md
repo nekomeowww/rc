@@ -184,21 +184,23 @@ See [ADR 0004](adr/0004-compose-workspaces-from-environments-and-setups.md).
 An immutable state of a Workspace Setup selected by a Workspace. Existing
 Workspaces retain their resolved Setup Revisions until explicitly upgraded.
 
-### Environment Spec (proposed)
+### Environment Spec
 
 A declarative, single-container recipe describing a Workspace's base image,
 system-level image mutations, read-only Workspace Setup overlays, writable
 user-space initialization, and runtime process environment.
 See [ADR 0014](adr/0014-build-envspecs-with-workspace-setup-jobs.md) and the
-[EnvSpec reference notes](ai/references/envspec/INDEX.md).
+[EnvSpec reference notes](ai/references/envspec/INDEX.md). Defined by the
+`envspec.EnvSpec` type in `enva/pkg/envspec`.
 
 *Avoid*: Workspace template, Compose spec.
 
-### Resolved Environment (proposed)
+### Resolved Environment
 
 The immutable build output of an Environment Spec, identifying the exact
 content-addressed Runner Image digest, any resolved Workspace Setup references,
-and the runtime environment metadata needed to run a Workspace.
+and the runtime environment metadata needed to run a Workspace. Defined by the
+`envspec.ResolvedEnv` type in `enva/pkg/envspec`.
 
 ### Workspace Setup Job (proposed)
 

@@ -1,0 +1,85 @@
+package envspec
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"go.yaml.in/yaml/v4"
+)
+
+// SystemSpec describes immutable image-build mutations layered onto the base image.
+type SystemSpec struct {
+	PackageManager PackageManager `json:"packageManager,omitempty" yaml:"packageManager,omitempty"`
+	Packages       []string       `json:"packages,omitempty" yaml:"packages,omitempty"`
+	Layers         []SystemLayer  `json:"layers,omitempty" yaml:"layers,omitempty"`
+	// NOTICE: there is no Dockerfile source: the in-place builder runs shell
+	// steps, not a Dockerfile frontend (see docs/adr/0014-build-envspecs-with-workspace-setup-jobs.md).
+	Env map[string]EnvValue `json:"env,omitempty" yaml:"env,omitempty"`
+}
+
+// UnmarshalJSON decodes SystemSpec strictly and rejects the V1-disallowed dockerfile field.
+func (s *SystemSpec) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return err
+	}
+	for k := range raw {
+		if strings.EqualFold(k, "dockerfile") {
+			return errDockerfileUnsupported()
+		}
+	}
+
+	type systemAlias SystemSpec
+	var alias systemAlias
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&alias); err != nil {
+		return err
+	}
+	*s = SystemSpec(alias)
+	return nil
+}
+
+// UnmarshalYAML decodes SystemSpec strictly and rejects the V1-disallowed dockerfile field.
+func (s *SystemSpec) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(value.Content); i += 2 {
+			if strings.EqualFold(value.Content[i].Value, "dockerfile") {
+				return errDockerfileUnsupported()
+			}
+		}
+	}
+
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	if err := enc.Encode(value); err != nil {
+		return err
+	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+
+	type systemAlias SystemSpec
+	var alias systemAlias
+	dec := yaml.NewDecoder(&buf)
+	dec.KnownFields(true)
+	if err := dec.Decode(&alias); err != nil {
+		return err
+	}
+	*s = SystemSpec(alias)
+	return nil
+}
+
+func errDockerfileUnsupported() error {
+	return fmt.Errorf(
+		"system.dockerfile is not supported in %s; use system.layers run steps",
+		SchemaVersionV1,
+	)
+}

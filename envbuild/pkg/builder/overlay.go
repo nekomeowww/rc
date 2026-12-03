@@ -321,8 +321,15 @@ func activationFile(scratch, name string) string {
 // writeOverlayFiles writes the inputs of an overlay into its mount path under
 // root. A lockfile with another name is also written as pixi.lock, where
 // pixi looks for it.
+// writeOverlayFiles empties the mount path and writes the overlay's input
+// files there. Whatever the base image or a bake step left at the mount path
+// is not covered by the overlay key, so it must not reach the overlay image
+// other environments reuse; at runtime the mounted overlay hides it anyway.
 func writeOverlayFiles(root string, po PreparedOverlay) error {
 	dir := filepath.Join(root, filepath.FromSlash(po.MountPath))
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("overlay %s: empty mount path: %w", po.Overlay.Name, err)
+	}
 	files := po.Overlay.Files
 	if po.Overlay.Kind == envspec.OverlayKindPixi {
 		if lock, ok := files[pixiLockPath(po.Overlay)]; ok && pixiLockPath(po.Overlay) != envspec.PixiLockFile {
@@ -432,11 +439,6 @@ func buildOverlays(
 			return err
 		}
 
-		// REVIEW: the layer holds everything under the mount path, including
-		// files the base image or the bake steps put there, but OverlayKey
-		// covers neither, so another environment with the same key reuses
-		// them. Decide whether to require an empty mount path before
-		// writeOverlayFiles.
 		dir := filepath.Join(root, filepath.FromSlash(po.MountPath))
 		if err := removeDanglingSymlinks(root, dir); err != nil {
 			return fmt.Errorf("overlay %s: %w", po.Overlay.Name, err)

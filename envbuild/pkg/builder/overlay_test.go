@@ -216,6 +216,31 @@ func TestBuildOverlays(t *testing.T) {
 	// binary that is gone at runtime.
 	//
 	// The activation now drops them.
+	t.Run("builds an overlay from an empty mount path", func(t *testing.T) {
+		t.Parallel()
+
+		// Whatever the base image or a bake step put at the mount path is not
+		// covered by the overlay key, so it must not end up in the overlay
+		// image other environments reuse. The mount hides it at runtime.
+		b, _, pusher, runner, opts := newOverlayTest(t, pixiOverlay())
+		fromBase := filepath.Join(opts.Root, "opt/rc/setups/py/from-base")
+		require.NoError(t, os.MkdirAll(filepath.Dir(fromBase), 0o755))
+		require.NoError(t, os.WriteFile(fromBase, []byte("base"), 0o644))
+		runner.files[stepInstallPackages]["opt/rc/setups/py/lib/from-bake"] = "bake"
+		build(t, b, opts)
+
+		var overlay registry.PushRequest
+		for _, req := range pusher.reqs {
+			if req.BaseRef == "" {
+				overlay = req
+			}
+		}
+		overlayLayer := readLayer(t, overlay.Layer)
+		assert.NotContains(t, overlayLayer, "from-base")
+		assert.NotContains(t, overlayLayer, "lib/from-bake")
+		assert.Contains(t, overlayLayer, "pixi.toml")
+	})
+
 	t.Run("builds, captures, and pushes a pixi overlay on its own", func(t *testing.T) {
 		t.Parallel()
 

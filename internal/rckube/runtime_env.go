@@ -337,3 +337,23 @@ func parseEnvironSlice(entries []string) map[string]string {
 
 	return values
 }
+
+// loginShellProfileActivation points ENV at the login shell profile the
+// runtime Pod mounts, so interactive sh and dash, which read ENV rather than
+// /etc/profile.d unless they are login shells, also apply the Workspace
+// runtime environment. Non-interactive shells ignore ENV. An ENV the image
+// sets is kept.
+func loginShellProfileActivation(environ []string, profilePath string) (RuntimeActivation, bool) {
+	if _, ok := parseEnvironSlice(environ)["ENV"]; ok {
+		return RuntimeActivation{}, false
+	}
+	if _, err := os.Stat(profilePath); err != nil {
+		return RuntimeActivation{}, false
+	}
+
+	return RuntimeActivation{
+		Env: map[string]string{
+			"ENV": profilePath,
+		},
+	}, true
+}

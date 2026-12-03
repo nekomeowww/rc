@@ -38,6 +38,7 @@ import (
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/osprocess"
+	"github.com/nekomeowww/rc/internal/rcnative"
 )
 
 // ErrProcessConflict reports an attempt to reuse one rc ID for another UID.
@@ -202,7 +203,12 @@ func (supervisor *Supervisor) initRuntimeEnv() {
 	if err != nil {
 		_, _ = fmt.Fprintf(supervisor.serviceLog, "rc-kube: could not decode workspace environment manifest: %v\n", err)
 	}
-	activations := make([]RuntimeActivation, 0, len(supervisor.runtimeActivations)+1)
+	activations := make([]RuntimeActivation, 0, len(supervisor.runtimeActivations)+2)
+	if runtime.GOOS == "linux" {
+		if profile, ok := loginShellProfileActivation(os.Environ(), rcnative.ProfilePath); ok {
+			activations = append(activations, profile)
+		}
+	}
 	activations = append(activations, supervisor.runtimeActivations...)
 	if len(workspaceActivation.Env) > 0 || len(workspaceActivation.PathPrepend) > 0 || len(workspaceActivation.ShellHooks) > 0 {
 		activations = append(activations, workspaceActivation)

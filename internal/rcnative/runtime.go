@@ -7,6 +7,17 @@ import (
 	"path/filepath"
 )
 
+const (
+	// ProfileName is the login shell profile rc-kube installs next to itself.
+	ProfileName = "profile.sh"
+	// ProfilePath is where Linux runtime Pods mount ProfileName. Login shells
+	// of most images source /etc/profile.d, and the zz- prefix runs it after
+	// the image's own scripts, which may reset PATH.
+	ProfilePath = "/etc/profile.d/zz-rc-env.sh"
+	// LinuxRun is the runtime directory of rc-kube in Linux runtime Pods.
+	LinuxRun = "/run/rc"
+)
+
 // Runtime is the native rc-kube layout selected at compile time.
 type Runtime struct {
 	Home      string

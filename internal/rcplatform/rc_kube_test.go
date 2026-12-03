@@ -219,3 +219,27 @@ func TestLinuxTranscriptReaderUsesImageRCKube(t *testing.T) {
 	assert.Empty(t, pod.Spec.InitContainers)
 	assert.Equal(t, []string{"rc-kube", transcriptCommand, testProcessName}, pod.Spec.Containers[0].Command)
 }
+
+func TestLinuxWorkspacePodMountsTheLoginShellProfile(t *testing.T) {
+	t.Parallel()
+	runtime, err := Resolve(Target{OS: corev1.Linux})
+	require.NoError(t, err)
+	intent := testRCKubeIntent()
+	intent.Image = "example/custom"
+
+	pod, err := runtime.WorkspacePod(intent)
+	require.NoError(t, err)
+
+	// Login shells of any image source /etc/profile.d, which a non-root
+	// runtime cannot write, so the Pod mounts rc-kube's profile there.
+	var mount *corev1.VolumeMount
+	for index := range pod.Spec.Containers[0].VolumeMounts {
+		if pod.Spec.Containers[0].VolumeMounts[index].MountPath == "/etc/profile.d/zz-rc-env.sh" {
+			mount = &pod.Spec.Containers[0].VolumeMounts[index]
+		}
+	}
+	require.NotNil(t, mount)
+	assert.Equal(t, rcKubeVolumeName, mount.Name)
+	assert.Equal(t, "profile.sh", mount.SubPath)
+	assert.True(t, mount.ReadOnly)
+}

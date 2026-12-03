@@ -247,3 +247,34 @@ func TestSupervisorRuntimeEnv(t *testing.T) {
 		assert.Equal(t, "override-ok", dpParts[4])
 	})
 }
+
+func TestLoginShellProfileActivation(t *testing.T) {
+	t.Parallel()
+
+	profile := filepath.Join(t.TempDir(), "zz-rc-env.sh")
+	require.NoError(t, os.WriteFile(profile, []byte("true\n"), 0o644))
+
+	t.Run("points interactive sh at the profile", func(t *testing.T) {
+		t.Parallel()
+
+		// sh and dash read ENV, not /etc/profile.d, in non-login interactive
+		// shells such as the rc terminal.
+		activation, ok := loginShellProfileActivation([]string{"PATH=/usr/bin"}, profile)
+		require.True(t, ok)
+		assert.Equal(t, map[string]string{"ENV": profile}, activation.Env)
+	})
+
+	t.Run("keeps an ENV the image sets", func(t *testing.T) {
+		t.Parallel()
+
+		_, ok := loginShellProfileActivation([]string{"ENV=/etc/shrc"}, profile)
+		assert.False(t, ok)
+	})
+
+	t.Run("does nothing without the mounted profile", func(t *testing.T) {
+		t.Parallel()
+
+		_, ok := loginShellProfileActivation(nil, filepath.Join(t.TempDir(), "missing.sh"))
+		assert.False(t, ok)
+	})
+}

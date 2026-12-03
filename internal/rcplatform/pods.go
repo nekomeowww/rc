@@ -12,6 +12,7 @@ import (
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
+	"github.com/nekomeowww/rc/internal/rcnative"
 	"github.com/nekomeowww/rc/internal/runtimepolicy"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -76,6 +77,19 @@ func rcKubeInjection(image string) (corev1.Container, corev1.Volume, corev1.Volu
 	}
 
 	return install, volume, mount, nil
+}
+
+// loginShellProfileMount mounts the profile rc-kube install writes onto
+// /etc/profile.d, so login shells of any image apply the Workspace runtime
+// environment. The runtime user cannot write /etc, and a file mount creates
+// the directory in images that lack it.
+func loginShellProfileMount() corev1.VolumeMount {
+	return corev1.VolumeMount{
+		Name:      rcKubeVolumeName,
+		MountPath: rcnative.ProfilePath,
+		SubPath:   rcnative.ProfileName,
+		ReadOnly:  true,
+	}
 }
 
 // NeedyInstallContainerName copies needy into NeedyDirectory.
@@ -335,7 +349,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		}
 		initContainers = append(initContainers, install)
 		volumes = append(volumes, volume)
-		rcKubeMounts = append(rcKubeMounts, mount)
+		rcKubeMounts = append(rcKubeMounts, mount, loginShellProfileMount())
 		if intent.NeedyImage != "" {
 			install, volume, mount := needyInjection(intent.NeedyImage)
 			initContainers = append(initContainers, install)

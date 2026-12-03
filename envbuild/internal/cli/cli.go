@@ -46,7 +46,6 @@ const (
 	// in the run stage, which runs user code as root.
 	envBuildPreparedDir = "prepared"
 	envBuildOutputDir   = "output"
-	procSelfMountinfo   = "/proc/self/mountinfo"
 )
 
 type envBuildFlags struct {
@@ -355,15 +354,7 @@ func defaultEnvBuildRegistry(flags envBuildFlags) (envBuildRegistry, error) {
 // the kubelet mounts over the image such as /etc/hosts, /etc/resolv.conf,
 // and /etc/hostname; the built image keeps the base image's version.
 func mountPointsToSkip() ([]string, error) {
-	f, err := os.Open(procSelfMountinfo)
-	if err != nil {
-		return nil, fmt.Errorf("open mountinfo: %w", err)
-	}
-	defer func() {
-		_ = f.Close()
-	}()
-
-	return fslayer.MountPoints(f)
+	return fslayer.MountPoints()
 }
 
 func readEnvSpec(flags envBuildFlags, stdin io.Reader) (*envspec.EnvSpec, error) {

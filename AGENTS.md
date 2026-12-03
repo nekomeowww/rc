@@ -361,7 +361,7 @@ Owner approval means the owner named the function/module/behavior, accepted a co
 
 When a good idea appears mid-task, do not implement it inline. Record it as a candidate next slice with one sentence explaining why it matters, then finish the current slice.
 
-### Deferral Markers (`TODO:` / `REVIEW:` / `NOTICE:`)
+### Code Markers (`TODO:` / `REVIEW:` / `NOTICE:` / `WORKAROUND:`)
 
 When you decide *not* to implement something that a reader could plausibly expect — a field, an enum variant, a branch, an algorithm stage, an API surface, or a fallback path — leave a `TODO:` or `NOTICE:` marker at the type or call site where the deferral lives so a future reader can distinguish *not yet, on purpose* from *forgot to write it*.
 
@@ -370,9 +370,35 @@ A useful deferral marker names three things in one short comment: the gap, the r
 Use markers consistently:
 - `TODO:` follow-up work intentionally left for later.
 - `REVIEW:` concerns needing another maintainer or design pass.
-- `NOTICE:` magic numbers, workarounds, platform quirks, generated-code constraints, or important external context (for example Go stdlib `net/http.Server` requiring a bare `*tls.Conn` for HTTP/2).
+- `NOTICE:` magic numbers, platform quirks, generated-code constraints, security boundaries, or important external context (for example Go stdlib `net/http.Server` requiring a bare `*tls.Conn` for HTTP/2).
+- `WORKAROUND:` code that exists only because something else is broken or missing (an upstream bug, a tool limitation, a version skew). It must say how to remove it.
 
-When using a workaround, add a `NOTICE:` comment explaining why it is needed, the root cause, and the removal condition. Include the validating file, command, issue, or URL in code-formatted text when available.
+Write a `WORKAROUND:` (or a `NOTICE:` that explains a quirk) in this shape, so the reason survives after the author is gone:
+
+```go
+// WORKAROUND: why this code is needed.
+// Root cause: what actually goes wrong, and where.
+// Reference: `file`, command, issue, or pinned URL that shows it.
+// Remove when: the condition that makes this code unnecessary.
+```
+
+Skip lines that would only repeat the code. Do not add markers to code that is simply finished.
+
+### Test Names and Regression Tests
+
+- Name a test function after the unit or behavior group (`TestPrepare`, `TestOverlayMountPath`), and put the specific case in `t.Run` subtest names or table entries written as short sentences (`"rejects a nested mount path"`). Avoid test function names that are whole sentences.
+- For a bug, write the reproducing test first and watch it fail for the reported reason before you fix the code.
+- Above a regression test, record the root cause so the test still explains itself later:
+
+  ```go
+  // ROOT CAUSE:
+  //
+  // What went wrong, and in which code path.
+  // Behavior before the fix.
+  //
+  // How the fix changes it.
+  // Reference: issue, PR, or review link when one exists.
+  ```
 
 ## Naming, Comments & Provenance
 

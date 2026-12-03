@@ -62,13 +62,13 @@ func fullSpec() *EnvSpec {
 			{
 				Name:      "ml-env",
 				Kind:      OverlayKindPixi,
-				LockPath:  testPixiLock,
+				LockPath:  PixiLockFile,
 				EnvName:   DefaultBasePreset,
 				MountPath: "/opt/rc/setups/ml-env",
 				Default:   true,
 				Files: map[string]string{
-					testPixiManifestFile: testPixiManifest,
-					testPixiLock:         testPixiLockBody,
+					PixiManifestFile: testPixiManifest,
+					PixiLockFile:     testPixiLockBody,
 				},
 			},
 			{
@@ -139,6 +139,136 @@ func fullSpec() *EnvSpec {
 	}
 }
 
+func TestEnvSpecValidate(t *testing.T) {
+	t.Parallel()
+
+	t.Run("accepts a full spec", func(t *testing.T) {
+		t.Parallel()
+
+		require.NoError(t, fullSpec().Validate())
+	})
+
+	t.Run("rejects a nil spec", func(t *testing.T) {
+		t.Parallel()
+
+		var spec *EnvSpec
+		require.Error(t, spec.Validate())
+	})
+
+	t.Run("rejects an invalid schema version", func(t *testing.T) {
+		t.Parallel()
+
+		spec := minimalSpec()
+		spec.SchemaVersion = "envspec/v2"
+		requireFieldError(t, spec.Validate(), "schemaVersion", RuleEnum)
+	})
+
+	t.Run("rejects a base with neither or both of preset and image", func(t *testing.T) {
+		t.Parallel()
+
+		neither := minimalSpec()
+		neither.Base = BaseSpec{}
+		requireFieldError(t, neither.Validate(), "base", RuleExclusive)
+
+		both := minimalSpec()
+		both.Base.Image = "registry.example.com/base:v1"
+		requireFieldError(t, both.Validate(), "base", RuleExclusive)
+	})
+
+	t.Run("reports every violation, not only the first", func(t *testing.T) {
+		t.Parallel()
+
+		spec := minimalSpec()
+		spec.Platform.OS = "freebsd"
+		spec.System = &SystemSpec{
+			PackageManager: "brew",
+			Layers: []SystemLayer{
+				{
+					Name: "empty",
+				},
+			},
+		}
+		spec.UserSpace = &UserSpec{
+			Setup: []LifecycleStep{
+				{
+					Timeout: "-1s",
+				},
+			},
+		}
+		spec.Runtime.Workdir = "relative"
+
+		err := spec.Validate()
+		requireFieldError(t, err, "platform.os", RuleEnum)
+		requireFieldError(t, err, "system.packageManager", RuleEnum)
+		requireFieldError(t, err, "system.layers[0]", RuleExclusive)
+		requireFieldError(t, err, "userSpace.setup[0].run", RuleRequired)
+		requireFieldError(t, err, "userSpace.setup[0].timeout", RuleFormat)
+		requireFieldError(t, err, "runtime.workdir", RulePath)
+		assert.Len(t, fieldErrors(err), 6)
+	})
+
+	t.Run("checks system layers and their features", func(t *testing.T) {
+		t.Parallel()
+
+		spec := minimalSpec()
+		spec.System = &SystemSpec{
+			Packages: []string{
+				" ",
+			},
+			Layers: []SystemLayer{
+				{
+					Feature: &DevContainerFeature{
+						With: map[string]OptionValue{
+							"unset": {},
+						},
+					},
+				},
+				{
+					Feature: &DevContainerFeature{
+						Ref: testGoFeatureRef,
+					},
+					Run: "echo both",
+				},
+			},
+		}
+
+		err := spec.Validate()
+		requireFieldError(t, err, "system.packages[0]", RuleRequired)
+		requireFieldError(t, err, "system.layers[0].feature.ref", RuleRequired)
+		requireFieldError(t, err, `system.layers[0].feature.with["unset"]`, RuleRequired)
+		requireFieldError(t, err, "system.layers[1]", RuleExclusive)
+	})
+
+	t.Run("checks user space tools, dotfiles, and files", func(t *testing.T) {
+		t.Parallel()
+
+		spec := minimalSpec()
+		spec.UserSpace = &UserSpec{
+			ToolManager: "asdf",
+			Tools: map[string]string{
+				testNodeTool: "",
+			},
+			Dotfiles: &DotfilesSpec{
+				TargetPath: "~/../dotfiles",
+			},
+			Files: []InlineFile{
+				{
+					Path: testEtcPasswd,
+					Mode: "999",
+				},
+			},
+		}
+
+		err := spec.Validate()
+		requireFieldError(t, err, "userSpace.toolManager", RuleEnum)
+		requireFieldError(t, err, `userSpace.tools["node"]`, RuleRequired)
+		requireFieldError(t, err, "userSpace.dotfiles.repository", RuleRequired)
+		requireFieldError(t, err, "userSpace.dotfiles.targetPath", RulePath)
+		requireFieldError(t, err, "userSpace.files[0].path", RulePath)
+		requireFieldError(t, err, "userSpace.files[0].mode", RuleFormat)
+	})
+}
+
 func TestParseJSON(t *testing.T) {
 	t.Parallel()
 
@@ -171,5 +301,18 @@ func TestParseJSON(t *testing.T) {
 		_, err := ParseJSON(raw)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "bake")
+	})
+
+	t.Run("decodes unknown enum values and reports them from Validate", func(t *testing.T) {
+		t.Parallel()
+
+		raw := []byte(`{
+			"schemaVersion": "envspec/v1",
+			"platform": {"os": "plan9", "arch": "amd64"},
+			"base": {"image": "registry.example.com/base:v1"}
+		}`)
+
+		_, err := ParseJSON(raw)
+		requireFieldError(t, err, "platform.os", RuleEnum)
 	})
 }

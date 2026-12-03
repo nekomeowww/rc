@@ -14,7 +14,7 @@ import (
 func TestDetectRepository(t *testing.T) {
 	t.Parallel()
 
-	t.Run("DetectsAllSupportedManifests", func(t *testing.T) {
+	t.Run("detects all supported manifests", func(t *testing.T) {
 		t.Parallel()
 
 		dir := t.TempDir()
@@ -68,7 +68,7 @@ func TestDetectRepository(t *testing.T) {
 		}, spec.UserSpace.Tools)
 	})
 
-	t.Run("EmptyDirectoryProducesMinimalValidSpec", func(t *testing.T) {
+	t.Run("produces a minimal valid spec for an empty directory", func(t *testing.T) {
 		t.Parallel()
 
 		dir := t.TempDir()
@@ -80,7 +80,7 @@ func TestDetectRepository(t *testing.T) {
 		assert.Empty(t, spec.Overlays)
 	})
 
-	t.Run("MissingDirectoryReturnsError", func(t *testing.T) {
+	t.Run("fails for a missing directory", func(t *testing.T) {
 		t.Parallel()
 
 		_, err := envspec.DetectRepository(filepath.Join(t.TempDir(), "does-not-exist"))

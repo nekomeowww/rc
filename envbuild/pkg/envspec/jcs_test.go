@@ -9,30 +9,34 @@ import (
 	"github.com/nekomeowww/rc/envbuild/pkg/envspec"
 )
 
-func TestJCSCanonicalizeRFC8785(t *testing.T) {
+func TestCanonicalizeJSONBytes(t *testing.T) {
 	t.Parallel()
 
-	// RFC 8785 Section 3.2.3 sorting test vector:
-	// UTF-16 code units place U+1F600 (surrogate 0xD83D 0xDE00) before U+E000..U+FFFF.
-	input := []byte(`{
-		"\r": "Carriage Return",
-		"1": "One",
-		"\u0080": "Control",
-		"\ufb33": "Hebrew Letter Dalet With Dagesh",
-		"\ud83d\ude00": "Emoji: Grinning Face",
-		"\u20ac": "Euro Sign",
-		"a": "Small a",
-		"A": "Capital A"
-	}`)
+	t.Run("sorts keys by UTF-16 code units", func(t *testing.T) {
+		t.Parallel()
 
-	got, err := envspec.CanonicalizeJSONBytes(input)
-	require.NoError(t, err)
+		// RFC 8785 Section 3.2.3 sorting test vector:
+		// UTF-16 code units place U+1F600 (surrogate 0xD83D 0xDE00) before U+E000..U+FFFF.
+		input := []byte(`{
+			"\r": "Carriage Return",
+			"1": "One",
+			"\u0080": "Control",
+			"\ufb33": "Hebrew Letter Dalet With Dagesh",
+			"\ud83d\ude00": "Emoji: Grinning Face",
+			"\u20ac": "Euro Sign",
+			"a": "Small a",
+			"A": "Capital A"
+		}`)
 
-	want := `{"\r":"Carriage Return","1":"One","A":"Capital A","a":"Small a",` +
-		`"` + "\u0080" + `":"Control","` + "\u20ac" + `":"Euro Sign",` +
-		`"` + "\U0001f600" + `":"Emoji: Grinning Face",` +
-		`"` + "\ufb33" + `":"Hebrew Letter Dalet With Dagesh"}`
-	assert.Equal(t, want, string(got))
+		got, err := envspec.CanonicalizeJSONBytes(input)
+		require.NoError(t, err)
+
+		want := `{"\r":"Carriage Return","1":"One","A":"Capital A","a":"Small a",` +
+			`"` + "\u0080" + `":"Control","` + "\u20ac" + `":"Euro Sign",` +
+			`"` + "\U0001f600" + `":"Emoji: Grinning Face",` +
+			`"` + "\ufb33" + `":"Hebrew Letter Dalet With Dagesh"}`
+		assert.Equal(t, want, string(got))
+	})
 }
 
 func TestBuildKeyAndContentHashDeterminism(t *testing.T) {

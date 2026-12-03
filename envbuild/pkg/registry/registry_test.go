@@ -44,29 +44,31 @@ func newPrivateCARegistry(t *testing.T) (string, string) {
 	return ref, caFile
 }
 
-func TestCraneRegistryClientRejectsUntrustedRegistryCA(t *testing.T) {
-	ref, _ := newPrivateCARegistry(t)
+func TestClientCA(t *testing.T) {
+	t.Run("rejects an untrusted registry CA", func(t *testing.T) {
+		ref, _ := newPrivateCARegistry(t)
 
-	_, err := New().ResolveDigest(context.Background(), ref)
+		_, err := New().ResolveDigest(context.Background(), ref)
 
-	require.ErrorContains(t, err, "certificate")
-}
+		require.ErrorContains(t, err, "certificate")
+	})
 
-func TestCraneRegistryClientTrustsRegistryCAFile(t *testing.T) {
-	ref, caFile := newPrivateCARegistry(t)
+	t.Run("trusts the registry CA file", func(t *testing.T) {
+		ref, caFile := newPrivateCARegistry(t)
 
-	client := New(WithCAFile(caFile))
-	digest, err := client.ResolveDigest(context.Background(), ref)
+		client := New(WithCAFile(caFile))
+		digest, err := client.ResolveDigest(context.Background(), ref)
 
-	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(digest, "sha256:"), digest)
-}
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(digest, "sha256:"), digest)
+	})
 
-func TestCraneRegistryClientFailsWhenRegistryCAFileIsUnreadable(t *testing.T) {
-	ref, _ := newPrivateCARegistry(t)
+	t.Run("fails when the registry CA file is unreadable", func(t *testing.T) {
+		ref, _ := newPrivateCARegistry(t)
 
-	client := New(WithCAFile(filepath.Join(t.TempDir(), "missing.crt")))
-	_, err := client.ResolveDigest(context.Background(), ref)
+		client := New(WithCAFile(filepath.Join(t.TempDir(), "missing.crt")))
+		_, err := client.ResolveDigest(context.Background(), ref)
 
-	require.ErrorContains(t, err, "read registry CA file")
+		require.ErrorContains(t, err, "read registry CA file")
+	})
 }

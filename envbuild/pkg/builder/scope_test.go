@@ -19,12 +19,16 @@ func preparedTag(t *testing.T, scope string) string {
 	return prepared.EnvTagRef
 }
 
-func TestCacheScopeKeepsArtifactsOfScopesApart(t *testing.T) {
+func TestCacheScope(t *testing.T) {
 	t.Parallel()
 
-	tenantA := preparedTag(t, "principal/user/a")
+	t.Run("keeps artifacts of scopes apart", func(t *testing.T) {
+		t.Parallel()
 
-	assert.Equal(t, tenantA, preparedTag(t, "principal/user/a"))
-	assert.NotEqual(t, tenantA, preparedTag(t, "principal/user/b"))
-	assert.NotEqual(t, tenantA, preparedTag(t, ""))
+		tenantA := preparedTag(t, "principal/user/a")
+
+		assert.Equal(t, tenantA, preparedTag(t, "principal/user/a"))
+		assert.NotEqual(t, tenantA, preparedTag(t, "principal/user/b"))
+		assert.NotEqual(t, tenantA, preparedTag(t, ""))
+	})
 }

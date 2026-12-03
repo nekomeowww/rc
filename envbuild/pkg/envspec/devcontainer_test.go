@@ -12,7 +12,7 @@ import (
 func TestCompileDevContainer(t *testing.T) {
 	t.Parallel()
 
-	t.Run("CompilesJSONCWithCommentsAndTrailingCommas", func(t *testing.T) {
+	t.Run("compiles JSONC with comments and trailing commas", func(t *testing.T) {
 		t.Parallel()
 
 		input := []byte(`{
@@ -68,7 +68,7 @@ func TestCompileDevContainer(t *testing.T) {
 		assert.Equal(t, "go mod download", spec.UserSpace.Setup[0].Run)
 	})
 
-	t.Run("CompilesArrayAndObjectPostCreateCommand", func(t *testing.T) {
+	t.Run("compiles an array and an object postCreateCommand", func(t *testing.T) {
 		t.Parallel()
 
 		arrayInput := []byte(`{
@@ -98,7 +98,7 @@ func TestCompileDevContainer(t *testing.T) {
 		assert.Equal(t, "npm run lint", specMap.UserSpace.Setup[1].Run)
 	})
 
-	t.Run("RejectsDockerfileAndFloatFeatureOption", func(t *testing.T) {
+	t.Run("rejects a Dockerfile and a float feature option", func(t *testing.T) {
 		t.Parallel()
 
 		dockerfileInput := []byte(`{

@@ -106,105 +106,115 @@ func TestSniffAndOpenTar(t *testing.T) {
 		assert.Equal(t, featureMetadataFilename, hdr.Name)
 	})
 
-	t.Run("empty input returns error", func(t *testing.T) {
+	t.Run("rejects empty input", func(t *testing.T) {
 		_, _, _, err := SniffAndOpenTar(nil)
 		require.Error(t, err)
 	})
 }
 
-func TestExtractTarRejectsTraversal(t *testing.T) {
-	raw := buildTestTar(t, []struct {
-		name     string
-		body     string
-		mode     int64
-		typeflag byte
-		linkname string
-		uid      int
-		gid      int
-	}{
-		{
-			name: "../escape.txt",
-			body: "nope",
-			mode: 0o644,
-		},
-	}, false)
+func TestExtractTar(t *testing.T) {
+	t.Run("extracts a valid archive", func(t *testing.T) {
+		raw := buildTestTar(t, []struct {
+			name     string
+			body     string
+			mode     int64
+			typeflag byte
+			linkname string
+			uid      int
+			gid      int
+		}{
+			{
+				name: testInstallScript,
+				body: "#!/bin/sh\necho ok\n",
+				mode: 0o755,
+			},
+			{
+				name: featureMetadataFilename,
+				body: `{"id":"go"}`,
+				mode: 0o644,
+			},
+		}, false)
 
-	err := ExtractTar(raw, t.TempDir())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "escapes")
-}
+		dest := t.TempDir()
+		require.NoError(t, ExtractTar(raw, dest))
 
-func TestExtractTarValidArchive(t *testing.T) {
-	raw := buildTestTar(t, []struct {
-		name     string
-		body     string
-		mode     int64
-		typeflag byte
-		linkname string
-		uid      int
-		gid      int
-	}{
-		{
-			name: testInstallScript,
-			body: "#!/bin/sh\necho ok\n",
-			mode: 0o755,
-		},
-		{
-			name: featureMetadataFilename,
-			body: `{"id":"go"}`,
-			mode: 0o644,
-		},
-	}, false)
+		content, err := os.ReadFile(filepath.Join(dest, featureMetadataFilename))
+		require.NoError(t, err)
+		assert.Equal(t, `{"id":"go"}`, string(content))
 
-	dest := t.TempDir()
-	require.NoError(t, ExtractTar(raw, dest))
+		info, err := os.Stat(filepath.Join(dest, testInstallScript))
+		require.NoError(t, err)
+		assert.NotZero(t, info.Mode()&0o111)
+	})
 
-	content, err := os.ReadFile(filepath.Join(dest, featureMetadataFilename))
-	require.NoError(t, err)
-	assert.Equal(t, `{"id":"go"}`, string(content))
+	t.Run("rejects path traversal", func(t *testing.T) {
+		raw := buildTestTar(t, []struct {
+			name     string
+			body     string
+			mode     int64
+			typeflag byte
+			linkname string
+			uid      int
+			gid      int
+		}{
+			{
+				name: "../escape.txt",
+				body: "nope",
+				mode: 0o644,
+			},
+		}, false)
 
-	info, err := os.Stat(filepath.Join(dest, testInstallScript))
-	require.NoError(t, err)
-	assert.NotZero(t, info.Mode()&0o111)
-}
+		err := ExtractTar(raw, t.TempDir())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "escapes")
+	})
 
-func TestExtractTarRejectsSymlinkChainsThatEscape(t *testing.T) {
-	t.Parallel()
+	// ROOT CAUSE:
+	//
+	// ExtractTar checked symlinks one at a time, so a chain such as w -> .
+	// followed by w/l -> ../x passed and a later w/l/file landed outside
+	// the feature directory.
+	//
+	// Extraction now writes through os.Root, which refuses any path that
+	// resolves outside the destination.
+	t.Run("rejects symlink chains that escape", func(t *testing.T) {
+		t.Parallel()
 
-	// Each symlink looks safe on its own: w points at the destination,
-	// and w/l at ../x, which is outside once w is resolved.
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	for _, hdr := range []*tar.Header{
-		{
-			Name:     "w",
-			Typeflag: tar.TypeSymlink,
-			Linkname: ".",
-		},
-		{
-			Name:     "w/l",
-			Typeflag: tar.TypeSymlink,
-			Linkname: "../x",
-		},
-		{
-			Name:     "w/l/pwned",
-			Typeflag: tar.TypeReg,
-			Mode:     0o644,
-			Size:     1,
-		},
-	} {
-		require.NoError(t, tw.WriteHeader(hdr))
-		if hdr.Typeflag == tar.TypeReg {
-			_, err := tw.Write([]byte("x"))
-			require.NoError(t, err)
+		// Each symlink looks safe on its own: w points at the destination,
+		// and w/l at ../x, which is outside once w is resolved.
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		for _, hdr := range []*tar.Header{
+			{
+				Name:     "w",
+				Typeflag: tar.TypeSymlink,
+				Linkname: ".",
+			},
+			{
+				Name:     "w/l",
+				Typeflag: tar.TypeSymlink,
+				Linkname: "../x",
+			},
+			{
+				Name:     "w/l/pwned",
+				Typeflag: tar.TypeReg,
+				Mode:     0o644,
+				Size:     1,
+			},
+		} {
+			require.NoError(t, tw.WriteHeader(hdr))
+			if hdr.Typeflag == tar.TypeReg {
+				_, err := tw.Write([]byte("x"))
+				require.NoError(t, err)
+			}
 		}
-	}
-	require.NoError(t, tw.Close())
+		require.NoError(t, tw.Close())
 
-	parent := t.TempDir()
-	dest := filepath.Join(parent, "dest")
-	require.NoError(t, os.MkdirAll(filepath.Join(parent, "x"), 0o755))
+		parent := t.TempDir()
+		dest := filepath.Join(parent, "dest")
+		require.NoError(t, os.MkdirAll(filepath.Join(parent, "x"), 0o755))
 
-	require.Error(t, ExtractTar(buf.Bytes(), dest))
-	assert.NoFileExists(t, filepath.Join(parent, "x", "pwned"))
+		require.Error(t, ExtractTar(buf.Bytes(), dest))
+		assert.NoFileExists(t, filepath.Join(parent, "x", "pwned"))
+	})
 }

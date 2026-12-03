@@ -229,199 +229,251 @@ func (p *envBuildPod) result() report.BuildResult {
 	return res
 }
 
-func TestEnvBuildStagesBuildAndPushCapturedLayer(t *testing.T) {
+func TestStages(t *testing.T) {
 	t.Parallel()
 
-	pod := newEnvBuildPod(t)
-	require.NoError(t, pod.build())
+	t.Run("builds and pushes the captured layer", func(t *testing.T) {
+		t.Parallel()
 
-	res := pod.result()
-	assert.Equal(t, report.BuildPhaseSucceeded, res.Phase)
-	require.NotNil(t, res.ResolvedEnv)
-	assert.Equal(t, "registry.example.com/envs/demo@"+testPushDigest, res.ResolvedEnv.Image)
-	require.Len(t, res.Steps, 1)
-	assert.Equal(t, "hello", res.Steps[0].Name)
+		pod := newEnvBuildPod(t)
+		require.NoError(t, pod.build())
 
-	require.NotNil(t, pod.reg.pushed)
-	assert.Equal(t, "registry.example.com/base@"+testBaseDigest, pod.reg.pushed.BaseRef)
-	assert.Equal(t, "installed", pod.reg.layer["opt/hello"])
-}
+		res := pod.result()
+		assert.Equal(t, report.BuildPhaseSucceeded, res.Phase)
+		require.NotNil(t, res.ResolvedEnv)
+		assert.Equal(t, "registry.example.com/envs/demo@"+testPushDigest, res.ResolvedEnv.Image)
+		require.Len(t, res.Steps, 1)
+		assert.Equal(t, "hello", res.Steps[0].Name)
 
-func TestEnvBuildRunStageGivesSecretsOnlyToSteps(t *testing.T) {
-	t.Parallel()
-
-	pod := newEnvBuildPod(t)
-	require.NoError(t, pod.build())
-
-	require.Len(t, pod.stepEnvs, 1)
-	assert.Contains(t, pod.stepEnvs[0], "NPM_TOKEN="+testSecretValue)
-	for _, kv := range pod.stepEnvs[0] {
-		assert.NotContains(t, kv, `"schemaVersion"`, "the EnvSpec must not leak into step environments")
-	}
-
-	err := filepath.WalkDir(pod.workDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		assert.NotContains(t, string(data), testSecretValue, path)
-
-		return nil
+		require.NotNil(t, pod.reg.pushed)
+		assert.Equal(t, "registry.example.com/base@"+testBaseDigest, pod.reg.pushed.BaseRef)
+		assert.Equal(t, "installed", pod.reg.layer["opt/hello"])
 	})
-	require.NoError(t, err)
-	assert.NotContains(t, pod.reg.layer, "secrets/npm_token")
+
+	t.Run("gives secrets only to steps", func(t *testing.T) {
+		t.Parallel()
+
+		pod := newEnvBuildPod(t)
+		require.NoError(t, pod.build())
+
+		require.Len(t, pod.stepEnvs, 1)
+		assert.Contains(t, pod.stepEnvs[0], "NPM_TOKEN="+testSecretValue)
+		for _, kv := range pod.stepEnvs[0] {
+			assert.NotContains(t, kv, `"schemaVersion"`, "the EnvSpec must not leak into step environments")
+		}
+
+		err := filepath.WalkDir(pod.workDir, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			assert.NotContains(t, string(data), testSecretValue, path)
+
+			return nil
+		})
+		require.NoError(t, err)
+		assert.NotContains(t, pod.reg.layer, "secrets/npm_token")
+	})
+
+	t.Run("skips steps on a registry hit", func(t *testing.T) {
+		t.Parallel()
+
+		pod := newEnvBuildPod(t)
+		pod.reg.headDigest = testHitDigest
+		require.NoError(t, pod.build())
+
+		assert.Empty(t, pod.ran)
+		assert.Nil(t, pod.reg.pushed)
+		res := pod.result()
+		assert.Equal(t, report.BuildPhaseSucceeded, res.Phase)
+		assert.True(t, res.CacheStats.RegistryHeadHit)
+		assert.Equal(t, "registry.example.com/envs/demo@"+testHitDigest, res.ResolvedEnv.Image)
+	})
+
+	t.Run("builds a missing overlay when the environment is cached", func(t *testing.T) {
+		t.Parallel()
+
+		spec := `{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},` +
+			`"base":{"image":"registry.example.com/base:latest"},` +
+			`"overlays":[{"name":"py","kind":"pixi","files":{"pixi.toml":"[workspace]\\n"}}]}`
+		pod := newEnvBuildPodWithSpec(t, spec)
+		pod.reg.headDigest = testHitDigest
+		pod.reg.overlayMiss = true
+		require.NoError(t, pod.build())
+
+		require.Len(t, pod.ran, 1)
+		assert.Equal(t, "overlay-py", pod.ran[0].Name)
+		res := pod.result()
+		assert.Equal(t, report.BuildPhaseSucceeded, res.Phase)
+		assert.False(t, res.CacheStats.RegistryHeadHit)
+		assert.Equal(t, "registry.example.com/envs/demo@"+testHitDigest, res.ResolvedEnv.Image)
+		require.Len(t, res.ResolvedEnv.Overlays, 1)
+		assert.Equal(t, "registry.example.com/setups/py@"+testPushDigest, res.ResolvedEnv.Overlays[0].Image)
+	})
+
+	// ROOT CAUSE:
+	//
+	// The prepare, run, and publish stages shared one writable work dir, so
+	// the run stage, which executes user code as root, could rewrite
+	// prepare.json and steer where publish pushes.
+	//
+	// prepare now writes to prepared/, which the run stage gets read-only,
+	// and the run stage writes only to output/.
+	t.Run("keeps prepared and output apart", func(t *testing.T) {
+		t.Parallel()
+
+		// The controller mounts prepared/ read-only into the root run stage, so
+		// everything publish trusts must live there and the run stage must only
+		// write to output/.
+		pod := newEnvBuildPod(t)
+		require.NoError(t, pod.build())
+
+		assert.FileExists(t, filepath.Join(pod.workDir, "prepared", "prepare.json"))
+		assert.FileExists(t, filepath.Join(pod.workDir, "output", "run.json"))
+		assert.FileExists(t, filepath.Join(pod.workDir, "output", "layer.tar"))
+		assert.NoFileExists(t, filepath.Join(pod.workDir, "prepared", "run.json"))
+		assert.NoFileExists(t, filepath.Join(pod.workDir, "prepared", "layer.tar"))
+	})
+
+	// ROOT CAUSE:
+	//
+	// --lock-mode is a flag of the prepare stage, but pixi overlays install
+	// in the run stage, which never saw it.
+	// A frozen build ran pixi install --locked.
+	//
+	// prepare now records the lock mode in prepare.json for the run stage.
+	t.Run("passes the frozen lock mode to the overlay build", func(t *testing.T) {
+		t.Parallel()
+
+		// lockMode is a prepare flag, but pixi runs in the run stage.
+		spec := `{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},` +
+			`"base":{"image":"registry.example.com/base:latest"},` +
+			`"overlays":[{"name":"py","kind":"pixi","lockPath":"pixi.lock",` +
+			`"files":{"pixi.toml":"[workspace]\\n","pixi.lock":"version: 6\\n"}}]}`
+		pod := newEnvBuildPodWithSpec(t, spec)
+		require.NoError(t, pod.stage("prepare", testEnvRepoFlag, "--tools-dir="+pod.tools, "--lock-mode=frozen"))
+		require.NoError(t, pod.stage("run", "--root="+pod.root, "--skip-mounts=false"))
+
+		require.Len(t, pod.ran, 1)
+		assert.Contains(t, pod.ran[0].Script, "install --frozen")
+	})
 }
 
-func TestEnvBuildSkipsStepsOnRegistryHit(t *testing.T) {
+func TestPublishStage(t *testing.T) {
 	t.Parallel()
 
-	pod := newEnvBuildPod(t)
-	pod.reg.headDigest = testHitDigest
-	require.NoError(t, pod.build())
+	t.Run("reports the failing step", func(t *testing.T) {
+		t.Parallel()
 
-	assert.Empty(t, pod.ran)
-	assert.Nil(t, pod.reg.pushed)
-	res := pod.result()
-	assert.Equal(t, report.BuildPhaseSucceeded, res.Phase)
-	assert.True(t, res.CacheStats.RegistryHeadHit)
-	assert.Equal(t, "registry.example.com/envs/demo@"+testHitDigest, res.ResolvedEnv.Image)
-}
+		pod := newEnvBuildPod(t)
+		pod.failStep = "hello"
+		require.Error(t, pod.build())
 
-func TestEnvBuildReportsFailingStepFromPublish(t *testing.T) {
-	t.Parallel()
+		assert.Nil(t, pod.reg.pushed)
+		res := pod.result()
+		assert.Equal(t, report.BuildPhaseFailed, res.Phase)
+		require.NotNil(t, res.FailedStep)
+		assert.Equal(t, "hello", res.FailedStep.Name)
+		assert.Contains(t, res.FailedStep.LogTail, "step hello output")
+	})
 
-	pod := newEnvBuildPod(t)
-	pod.failStep = "hello"
-	require.Error(t, pod.build())
+	t.Run("reports a prepare failure", func(t *testing.T) {
+		t.Parallel()
 
-	assert.Nil(t, pod.reg.pushed)
-	res := pod.result()
-	assert.Equal(t, report.BuildPhaseFailed, res.Phase)
-	require.NotNil(t, res.FailedStep)
-	assert.Equal(t, "hello", res.FailedStep.Name)
-	assert.Contains(t, res.FailedStep.LogTail, "step hello output")
-}
+		pod := newEnvBuildPod(t)
+		pod.reg.resolveErr = errors.New("registry unauthorized")
+		require.Error(t, pod.build())
 
-func TestEnvBuildReportsPrepareFailureFromPublish(t *testing.T) {
-	t.Parallel()
+		assert.Empty(t, pod.ran)
+		res := pod.result()
+		assert.Equal(t, report.BuildPhaseFailed, res.Phase)
+		assert.Contains(t, res.Error, "registry unauthorized")
+	})
 
-	pod := newEnvBuildPod(t)
-	pod.reg.resolveErr = errors.New("registry unauthorized")
-	require.Error(t, pod.build())
+	t.Run("fails when run never ran", func(t *testing.T) {
+		t.Parallel()
 
-	assert.Empty(t, pod.ran)
-	res := pod.result()
-	assert.Equal(t, report.BuildPhaseFailed, res.Phase)
-	assert.Contains(t, res.Error, "registry unauthorized")
-}
+		pod := newEnvBuildPod(t)
+		err := pod.stage("prepare", testEnvRepoFlag)
+		require.NoError(t, err)
+		err = pod.stage("publish", testEnvRepoFlag, "--termination-log="+pod.termLog)
+		require.Error(t, err)
 
-func TestEnvBuildPublishFailsWhenRunNeverRan(t *testing.T) {
-	t.Parallel()
+		assert.Equal(t, report.BuildPhaseFailed, pod.result().Phase)
+	})
 
-	pod := newEnvBuildPod(t)
-	err := pod.stage("prepare", testEnvRepoFlag)
-	require.NoError(t, err)
-	err = pod.stage("publish", testEnvRepoFlag, "--termination-log="+pod.termLog)
-	require.Error(t, err)
+	// ROOT CAUSE:
+	//
+	// publish read the layer path from run.json, which the root run stage
+	// writes, and followed a symlinked layer.tar.
+	// User code could point either at the publish container's registry
+	// credential, and publish pushed it as a layer blob.
+	//
+	// run.json no longer records paths: publish opens fixed file names in
+	// output/ through os.Root and accepts only regular files.
+	t.Run("does not follow files the root stage controls", func(t *testing.T) {
+		t.Parallel()
 
-	assert.Equal(t, report.BuildPhaseFailed, pod.result().Phase)
-}
+		// The run stage executes user code as root and can rewrite its own
+		// output. A credential the publish container mounts must never become
+		// a layer, whatever run.json or the layer file says.
+		pod := newEnvBuildPod(t)
+		credential := filepath.Join(pod.dir, "docker", "config.json")
+		require.NoError(t, os.MkdirAll(filepath.Dir(credential), 0o700))
+		require.NoError(t, os.WriteFile(credential, []byte("REGISTRY-CREDENTIAL"), 0o600))
 
-func TestEnvBuildBuildsMissingOverlayWhenEnvironmentIsCached(t *testing.T) {
-	t.Parallel()
+		require.NoError(t, pod.stage("prepare", testEnvRepoFlag, "--tools-dir="+pod.tools))
+		require.NoError(t, pod.stage("run", "--root="+pod.root, "--skip-mounts=false", "--build-secrets-dir="+pod.secrets))
 
-	spec := `{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},` +
-		`"base":{"image":"registry.example.com/base:latest"},` +
-		`"overlays":[{"name":"py","kind":"pixi","files":{"pixi.toml":"[workspace]\\n"}}]}`
-	pod := newEnvBuildPodWithSpec(t, spec)
-	pod.reg.headDigest = testHitDigest
-	pod.reg.overlayMiss = true
-	require.NoError(t, pod.build())
+		output := filepath.Join(pod.workDir, "output")
+		layer := filepath.Join(output, "layer.tar")
+		require.NoError(t, os.Remove(layer))
+		require.NoError(t, os.Symlink(credential, layer))
+		runFile := filepath.Join(output, "run.json")
+		raw, err := os.ReadFile(runFile)
+		require.NoError(t, err)
+		forged := strings.Replace(string(raw), "{", `{"layerPath":"`+credential+`",`, 1)
+		require.NoError(t, os.WriteFile(runFile, []byte(forged), 0o644))
 
-	require.Len(t, pod.ran, 1)
-	assert.Equal(t, "overlay-py", pod.ran[0].Name)
-	res := pod.result()
-	assert.Equal(t, report.BuildPhaseSucceeded, res.Phase)
-	assert.False(t, res.CacheStats.RegistryHeadHit)
-	assert.Equal(t, "registry.example.com/envs/demo@"+testHitDigest, res.ResolvedEnv.Image)
-	require.Len(t, res.ResolvedEnv.Overlays, 1)
-	assert.Equal(t, "registry.example.com/setups/py@"+testPushDigest, res.ResolvedEnv.Overlays[0].Image)
-}
-
-func TestEnvBuildPublishDoesNotFollowFilesTheRootStageControls(t *testing.T) {
-	t.Parallel()
-
-	// The run stage executes user code as root and can rewrite its own
-	// output. A credential the publish container mounts must never become
-	// a layer, whatever run.json or the layer file says.
-	pod := newEnvBuildPod(t)
-	credential := filepath.Join(pod.dir, "docker", "config.json")
-	require.NoError(t, os.MkdirAll(filepath.Dir(credential), 0o700))
-	require.NoError(t, os.WriteFile(credential, []byte("REGISTRY-CREDENTIAL"), 0o600))
-
-	require.NoError(t, pod.stage("prepare", testEnvRepoFlag, "--tools-dir="+pod.tools))
-	require.NoError(t, pod.stage("run", "--root="+pod.root, "--skip-mounts=false", "--build-secrets-dir="+pod.secrets))
-
-	output := filepath.Join(pod.workDir, "output")
-	layer := filepath.Join(output, "layer.tar")
-	require.NoError(t, os.Remove(layer))
-	require.NoError(t, os.Symlink(credential, layer))
-	runFile := filepath.Join(output, "run.json")
-	raw, err := os.ReadFile(runFile)
-	require.NoError(t, err)
-	forged := strings.Replace(string(raw), "{", `{"layerPath":"`+credential+`",`, 1)
-	require.NoError(t, os.WriteFile(runFile, []byte(forged), 0o644))
-
-	require.Error(t, pod.stage("publish", testEnvRepoFlag, "--termination-log="+pod.termLog))
-	assert.NotContains(t, string(pod.reg.raw), "REGISTRY-CREDENTIAL")
-	assert.Equal(t, report.BuildPhaseFailed, pod.result().Phase)
-}
-
-func TestEnvBuildStagesKeepPreparedAndOutputApart(t *testing.T) {
-	t.Parallel()
-
-	// The controller mounts prepared/ read-only into the root run stage, so
-	// everything publish trusts must live there and the run stage must only
-	// write to output/.
-	pod := newEnvBuildPod(t)
-	require.NoError(t, pod.build())
-
-	assert.FileExists(t, filepath.Join(pod.workDir, "prepared", "prepare.json"))
-	assert.FileExists(t, filepath.Join(pod.workDir, "output", "run.json"))
-	assert.FileExists(t, filepath.Join(pod.workDir, "output", "layer.tar"))
-	assert.NoFileExists(t, filepath.Join(pod.workDir, "prepared", "run.json"))
-	assert.NoFileExists(t, filepath.Join(pod.workDir, "prepared", "layer.tar"))
+		require.Error(t, pod.stage("publish", testEnvRepoFlag, "--termination-log="+pod.termLog))
+		assert.NotContains(t, string(pod.reg.raw), "REGISTRY-CREDENTIAL")
+		assert.Equal(t, report.BuildPhaseFailed, pod.result().Phase)
+	})
 }
 
 func TestSplitEnvRepository(t *testing.T) {
 	t.Parallel()
 
-	prefix, repo, err := splitEnvRepository("registry.example.com/envs/my-app")
-	require.NoError(t, err)
-	assert.Equal(t, "registry.example.com", prefix)
-	assert.Equal(t, "my-app", repo)
+	tests := []struct {
+		name       string
+		envRepo    string
+		wantPrefix string
+		wantRepo   string
+	}{
+		{
+			name:       "cuts at the envs segment",
+			envRepo:    "registry.example.com/envs/my-app",
+			wantPrefix: "registry.example.com",
+			wantRepo:   "my-app",
+		},
+		{
+			name:       "cuts at the last slash without an envs segment",
+			envRepo:    "registry.example.com/team/my-app",
+			wantPrefix: "registry.example.com/team",
+			wantRepo:   "my-app",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	prefix, repo, err = splitEnvRepository("registry.example.com/team/my-app")
-	require.NoError(t, err)
-	assert.Equal(t, "registry.example.com/team", prefix)
-	assert.Equal(t, "my-app", repo)
-}
-
-func TestEnvBuildFrozenLockModeReachesTheOverlayBuild(t *testing.T) {
-	t.Parallel()
-
-	// lockMode is a prepare flag, but pixi runs in the run stage.
-	spec := `{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},` +
-		`"base":{"image":"registry.example.com/base:latest"},` +
-		`"overlays":[{"name":"py","kind":"pixi","lockPath":"pixi.lock",` +
-		`"files":{"pixi.toml":"[workspace]\\n","pixi.lock":"version: 6\\n"}}]}`
-	pod := newEnvBuildPodWithSpec(t, spec)
-	require.NoError(t, pod.stage("prepare", testEnvRepoFlag, "--tools-dir="+pod.tools, "--lock-mode=frozen"))
-	require.NoError(t, pod.stage("run", "--root="+pod.root, "--skip-mounts=false"))
-
-	require.Len(t, pod.ran, 1)
-	assert.Contains(t, pod.ran[0].Script, "install --frozen")
+			prefix, repo, err := splitEnvRepository(tt.envRepo)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantPrefix, prefix)
+			assert.Equal(t, tt.wantRepo, repo)
+		})
+	}
 }

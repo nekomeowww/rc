@@ -26,7 +26,7 @@ const (
 func TestEnvSpecValidate(t *testing.T) {
 	t.Parallel()
 
-	t.Run("ValidFullSpec", func(t *testing.T) {
+	t.Run("accepts a full spec", func(t *testing.T) {
 		t.Parallel()
 
 		spec := &envspec.EnvSpec{
@@ -161,7 +161,7 @@ func TestEnvSpecValidate(t *testing.T) {
 		require.NoError(t, spec.Validate())
 	})
 
-	t.Run("RejectsInvalidSchemaVersion", func(t *testing.T) {
+	t.Run("rejects an invalid schema version", func(t *testing.T) {
 		t.Parallel()
 
 		spec := &envspec.EnvSpec{
@@ -179,7 +179,7 @@ func TestEnvSpecValidate(t *testing.T) {
 		assert.Contains(t, err.Error(), "schemaVersion")
 	})
 
-	t.Run("RejectsInvalidPlatform", func(t *testing.T) {
+	t.Run("rejects an invalid platform", func(t *testing.T) {
 		t.Parallel()
 
 		badOS := &envspec.EnvSpec{
@@ -207,7 +207,7 @@ func TestEnvSpecValidate(t *testing.T) {
 		require.Error(t, badArch.Validate())
 	})
 
-	t.Run("RejectsInvalidInlineFilePaths", func(t *testing.T) {
+	t.Run("rejects invalid inline file paths", func(t *testing.T) {
 		t.Parallel()
 
 		cases := []struct {
@@ -215,43 +215,43 @@ func TestEnvSpecValidate(t *testing.T) {
 			path string
 		}{
 			{
-				name: "Empty",
+				name: "empty",
 				path: "",
 			},
 			{
-				name: "EtcPasswd",
+				name: "path outside workspace and home",
 				path: testEtcPasswd,
 			},
 			{
-				name: "RelativePath",
+				name: "relative path",
 				path: "foo/bar",
 			},
 			{
-				name: "HomeTraversal",
+				name: "traversal out of home",
 				path: "~/../etc/shadow",
 			},
 			{
-				name: "NestedHomeTraversal",
+				name: "nested traversal out of home",
 				path: "~/.config/../../etc/passwd",
 			},
 			{
-				name: "WorkspaceTraversal",
+				name: "traversal out of workspace",
 				path: "/workspace/../root/.ssh/id_rsa",
 			},
 			{
-				name: "WorkspaceRootOnly",
+				name: "workspace root only",
 				path: "/workspace/",
 			},
 			{
-				name: "HomeRootOnly",
+				name: "home root only",
 				path: "~/",
 			},
 			{
-				name: "Backslash",
+				name: "backslash",
 				path: `~/foo\bar`,
 			},
 			{
-				name: "DotSegment",
+				name: "dot segment",
 				path: "/workspace/./file",
 			},
 		}
@@ -266,7 +266,7 @@ func TestEnvSpecValidate(t *testing.T) {
 		}
 	})
 
-	t.Run("RejectsInvalidEnvValue", func(t *testing.T) {
+	t.Run("rejects an invalid env value", func(t *testing.T) {
 		t.Parallel()
 
 		badType := &envspec.EnvSpec{
@@ -310,7 +310,7 @@ func TestEnvSpecValidate(t *testing.T) {
 		require.Error(t, emptyVal.Validate())
 	})
 
-	t.Run("RejectsInvalidOverlayKindAndDuplicates", func(t *testing.T) {
+	t.Run("rejects an invalid overlay kind and duplicates", func(t *testing.T) {
 		t.Parallel()
 
 		badKind := &envspec.EnvSpec{
@@ -358,10 +358,10 @@ func TestEnvSpecValidate(t *testing.T) {
 	})
 }
 
-func TestParseRejectsDisallowedDockerfileAndFloatOptions(t *testing.T) {
+func TestParse(t *testing.T) {
 	t.Parallel()
 
-	t.Run("RejectsBakeDockerfileInJSON", func(t *testing.T) {
+	t.Run("rejects bake.dockerfile in JSON", func(t *testing.T) {
 		t.Parallel()
 
 		raw := []byte(`{
@@ -378,7 +378,7 @@ func TestParseRejectsDisallowedDockerfileAndFloatOptions(t *testing.T) {
 		assert.Contains(t, err.Error(), "bake.dockerfile")
 	})
 
-	t.Run("RejectsBakeDockerfileInYAML", func(t *testing.T) {
+	t.Run("rejects bake.dockerfile in YAML", func(t *testing.T) {
 		t.Parallel()
 
 		raw := []byte(`schemaVersion: envspec/v1
@@ -397,7 +397,7 @@ bake:
 		assert.Contains(t, err.Error(), "bake.dockerfile")
 	})
 
-	t.Run("RejectsFloatOptionInJSON", func(t *testing.T) {
+	t.Run("rejects a float option in JSON", func(t *testing.T) {
 		t.Parallel()
 
 		raw := []byte(`{
@@ -423,7 +423,7 @@ bake:
 		assert.Contains(t, err.Error(), "float")
 	})
 
-	t.Run("RejectsFloatOptionInYAML", func(t *testing.T) {
+	t.Run("rejects a float option in YAML", func(t *testing.T) {
 		t.Parallel()
 
 		raw := []byte(`schemaVersion: envspec/v1
@@ -445,7 +445,7 @@ bake:
 		assert.Contains(t, err.Error(), "float")
 	})
 
-	t.Run("OptionValueRoundTripJSONAndYAML", func(t *testing.T) {
+	t.Run("round-trips option values through JSON and YAML", func(t *testing.T) {
 		t.Parallel()
 
 		input := envspec.DevContainerFeature{
@@ -485,201 +485,221 @@ func overlaySpec(overlays ...envspec.OverlayRef) *envspec.EnvSpec {
 	}
 }
 
-func TestValidateOverlayInputs(t *testing.T) {
+func TestEnvSpecValidateOverlays(t *testing.T) {
 	t.Parallel()
 
-	pixiFiles := map[string]string{
-		envspec.PixiManifestFile: "[workspace]\nchannels = [\"conda-forge\"]\n",
-		testPixiLock:             testPixiLockBody,
-	}
+	t.Run("checks the inputs of one overlay", func(t *testing.T) {
+		t.Parallel()
 
-	cases := []struct {
-		name    string
-		overlay envspec.OverlayRef
-		wantErr string
-	}{
-		{
-			name: "oci with ref",
-			overlay: envspec.OverlayRef{
-				Name: testModelsOverlay,
-				Kind: envspec.OverlayKindOCI,
-				Ref:  testModelsImageRef,
-			},
-		},
-		{
-			name: "pixi with inline manifest and lockfile",
-			overlay: envspec.OverlayRef{
-				Name:     "py",
-				Kind:     envspec.OverlayKindPixi,
-				LockPath: testPixiLock,
-				Files:    pixiFiles,
-			},
-		},
-		{
-			name: "proto with inline .prototools",
-			overlay: envspec.OverlayRef{
-				Name: "tools",
-				Kind: envspec.OverlayKindProto,
-				Files: map[string]string{
-					".prototools": "node = \"22\"\n",
+		pixiFiles := map[string]string{
+			envspec.PixiManifestFile: "[workspace]\nchannels = [\"conda-forge\"]\n",
+			testPixiLock:             testPixiLockBody,
+		}
+
+		cases := []struct {
+			name    string
+			overlay envspec.OverlayRef
+			wantErr string
+		}{
+			{
+				name: "oci with ref",
+				overlay: envspec.OverlayRef{
+					Name: testModelsOverlay,
+					Kind: envspec.OverlayKindOCI,
+					Ref:  testModelsImageRef,
 				},
 			},
-		},
-		{
-			name: "oci without ref",
-			overlay: envspec.OverlayRef{
-				Name: testModelsOverlay,
-				Kind: envspec.OverlayKindOCI,
-			},
-			wantErr: "requires ref",
-		},
-		{
-			name: "oci with files",
-			overlay: envspec.OverlayRef{
-				Name:  testModelsOverlay,
-				Kind:  envspec.OverlayKindOCI,
-				Ref:   testModelsImageRef,
-				Files: pixiFiles,
-			},
-			wantErr: "files",
-		},
-		{
-			name: "pixi without pixi.toml",
-			overlay: envspec.OverlayRef{
-				Name: "py",
-				Kind: envspec.OverlayKindPixi,
-				Files: map[string]string{
-					testPixiLock: testPixiLockBody,
+			{
+				name: "pixi with inline manifest and lockfile",
+				overlay: envspec.OverlayRef{
+					Name:     "py",
+					Kind:     envspec.OverlayKindPixi,
+					LockPath: testPixiLock,
+					Files:    pixiFiles,
 				},
 			},
-			wantErr: "pixi.toml",
-		},
-		{
-			name: "proto without .prototools",
-			overlay: envspec.OverlayRef{
-				Name: "tools",
-				Kind: envspec.OverlayKindProto,
-			},
-			wantErr: ".prototools",
-		},
-		{
-			name: "lockPath not among files",
-			overlay: envspec.OverlayRef{
-				Name:     "py",
-				Kind:     envspec.OverlayKindPixi,
-				LockPath: "missing.lock",
-				Files:    pixiFiles,
-			},
-			wantErr: "missing.lock",
-		},
-		{
-			name: "file escaping the overlay",
-			overlay: envspec.OverlayRef{
-				Name: "py",
-				Kind: envspec.OverlayKindPixi,
-				Files: map[string]string{
-					envspec.PixiManifestFile: testPixiManifest,
-					"../etc/passwd":          "x",
+			{
+				name: "proto with inline .prototools",
+				overlay: envspec.OverlayRef{
+					Name: "tools",
+					Kind: envspec.OverlayKindProto,
+					Files: map[string]string{
+						".prototools": "node = \"22\"\n",
+					},
 				},
 			},
-			wantErr: "../etc/passwd",
-		},
-		{
-			name: "absolute file name",
-			overlay: envspec.OverlayRef{
-				Name: "py",
-				Kind: envspec.OverlayKindPixi,
-				Files: map[string]string{
-					envspec.PixiManifestFile: testPixiManifest,
-					testEtcPasswd:            "x",
+			{
+				name: "oci without ref",
+				overlay: envspec.OverlayRef{
+					Name: testModelsOverlay,
+					Kind: envspec.OverlayKindOCI,
+				},
+				wantErr: "requires ref",
+			},
+			{
+				name: "oci with files",
+				overlay: envspec.OverlayRef{
+					Name:  testModelsOverlay,
+					Kind:  envspec.OverlayKindOCI,
+					Ref:   testModelsImageRef,
+					Files: pixiFiles,
+				},
+				wantErr: "files",
+			},
+			{
+				name: "pixi without pixi.toml",
+				overlay: envspec.OverlayRef{
+					Name: "py",
+					Kind: envspec.OverlayKindPixi,
+					Files: map[string]string{
+						testPixiLock: testPixiLockBody,
+					},
+				},
+				wantErr: "pixi.toml",
+			},
+			{
+				name: "proto without .prototools",
+				overlay: envspec.OverlayRef{
+					Name: "tools",
+					Kind: envspec.OverlayKindProto,
+				},
+				wantErr: ".prototools",
+			},
+			{
+				name: "lockPath not among files",
+				overlay: envspec.OverlayRef{
+					Name:     "py",
+					Kind:     envspec.OverlayKindPixi,
+					LockPath: "missing.lock",
+					Files:    pixiFiles,
+				},
+				wantErr: "missing.lock",
+			},
+			{
+				name: "file escaping the overlay",
+				overlay: envspec.OverlayRef{
+					Name: "py",
+					Kind: envspec.OverlayKindPixi,
+					Files: map[string]string{
+						envspec.PixiManifestFile: testPixiManifest,
+						"../etc/passwd":          "x",
+					},
+				},
+				wantErr: "../etc/passwd",
+			},
+			{
+				name: "absolute file name",
+				overlay: envspec.OverlayRef{
+					Name: "py",
+					Kind: envspec.OverlayKindPixi,
+					Files: map[string]string{
+						envspec.PixiManifestFile: testPixiManifest,
+						testEtcPasswd:            "x",
+					},
+				},
+				wantErr: testEtcPasswd,
+			},
+			{
+				name: "files over the size limit",
+				overlay: envspec.OverlayRef{
+					Name: "py",
+					Kind: envspec.OverlayKindPixi,
+					Files: map[string]string{
+						envspec.PixiManifestFile: testPixiManifest,
+						testPixiLock:             strings.Repeat("x", envspec.MaxOverlayFilesBytes),
+					},
+				},
+				wantErr: "bytes",
+			},
+			// ROOT CAUSE:
+			//
+			// Validate accepted any overlay mount path. An overlay at /, over a
+			// system directory such as /usr, under /home, or at /opt itself hid
+			// the environment's own files at runtime and dropped them from the
+			// captured layer, because capture skips overlay mount paths.
+			//
+			// Validate now rejects those mount paths; this and the next two
+			// entries cover the fix.
+			{
+				name: "mount path at the root",
+				overlay: envspec.OverlayRef{
+					Name:      testModelsOverlay,
+					Kind:      envspec.OverlayKindOCI,
+					Ref:       testModelsImageRef,
+					MountPath: "/",
+				},
+				wantErr: "mountPath",
+			},
+			{
+				name: "mount path over a system directory",
+				overlay: envspec.OverlayRef{
+					Name:      testModelsOverlay,
+					Kind:      envspec.OverlayKindOCI,
+					Ref:       testModelsImageRef,
+					MountPath: "/usr/local",
+				},
+				wantErr: "mountPath",
+			},
+			{
+				name: "mount path of a dedicated directory",
+				overlay: envspec.OverlayRef{
+					Name:      testModelsOverlay,
+					Kind:      envspec.OverlayKindOCI,
+					Ref:       testModelsImageRef,
+					MountPath: "/models/demo",
 				},
 			},
-			wantErr: testEtcPasswd,
-		},
-		{
-			name: "files over the size limit",
-			overlay: envspec.OverlayRef{
-				Name: "py",
-				Kind: envspec.OverlayKindPixi,
-				Files: map[string]string{
-					envspec.PixiManifestFile: testPixiManifest,
-					testPixiLock:             strings.Repeat("x", envspec.MaxOverlayFilesBytes),
+			{
+				name: "name that is not a path segment",
+				overlay: envspec.OverlayRef{
+					Name: "Py Env",
+					Kind: envspec.OverlayKindOCI,
+					Ref:  testModelsImageRef,
 				},
+				wantErr: "name",
 			},
-			wantErr: "bytes",
-		},
-		{
-			name: "mount path at the root",
-			overlay: envspec.OverlayRef{
+		}
+
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+
+				err := overlaySpec(c.overlay).Validate()
+				if c.wantErr == "" {
+					require.NoError(t, err)
+					return
+				}
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), c.wantErr)
+			})
+		}
+	})
+
+	// ROOT CAUSE:
+	//
+	// Validate accepted an overlay mounted inside another overlay, which hid
+	// files at runtime and dropped them from the captured layer, because
+	// capture skips overlay mount paths.
+	//
+	// Validate now rejects nested overlay mount paths.
+	t.Run("rejects nested mount paths", func(t *testing.T) {
+		t.Parallel()
+
+		err := overlaySpec(
+			envspec.OverlayRef{
 				Name:      testModelsOverlay,
 				Kind:      envspec.OverlayKindOCI,
 				Ref:       testModelsImageRef,
-				MountPath: "/",
+				MountPath: "/models",
 			},
-			wantErr: "mountPath",
-		},
-		{
-			name: "mount path over a system directory",
-			overlay: envspec.OverlayRef{
-				Name:      testModelsOverlay,
+			envspec.OverlayRef{
+				Name:      "inner",
 				Kind:      envspec.OverlayKindOCI,
 				Ref:       testModelsImageRef,
-				MountPath: "/usr/local",
+				MountPath: "/models/inner",
 			},
-			wantErr: "mountPath",
-		},
-		{
-			name: "mount path of a dedicated directory",
-			overlay: envspec.OverlayRef{
-				Name:      testModelsOverlay,
-				Kind:      envspec.OverlayKindOCI,
-				Ref:       testModelsImageRef,
-				MountPath: "/models/demo",
-			},
-		},
-		{
-			name: "name that is not a path segment",
-			overlay: envspec.OverlayRef{
-				Name: "Py Env",
-				Kind: envspec.OverlayKindOCI,
-				Ref:  testModelsImageRef,
-			},
-			wantErr: "name",
-		},
-	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-
-			err := overlaySpec(c.overlay).Validate()
-			if c.wantErr == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), c.wantErr)
-		})
-	}
-}
-
-func TestValidateRejectsNestedOverlayMountPaths(t *testing.T) {
-	t.Parallel()
-
-	err := overlaySpec(
-		envspec.OverlayRef{
-			Name:      testModelsOverlay,
-			Kind:      envspec.OverlayKindOCI,
-			Ref:       testModelsImageRef,
-			MountPath: "/models",
-		},
-		envspec.OverlayRef{
-			Name:      "inner",
-			Kind:      envspec.OverlayKindOCI,
-			Ref:       testModelsImageRef,
-			MountPath: "/models/inner",
-		},
-	).Validate()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "/models/inner")
+		).Validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "/models/inner")
+	})
 }

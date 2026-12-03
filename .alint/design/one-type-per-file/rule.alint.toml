@@ -1,0 +1,25 @@
+name = "one-type-per-file"
+builtInAgent = "basic-structured"
+instruction = """
+You are reviewing a single Go source file for god files: one file that defines many unrelated types, or one central function set that validates or converts many types from the outside.
+
+Principle:
+Each significant struct lives in its own file together with its constructor, its `MarshalJSON`/`UnmarshalJSON`/`MarshalYAML`/`UnmarshalYAML` methods, and its own `Validate()` method. A bigger struct validates its inner structs by calling their methods (`s.Platform.Validate()`), not through a central `validate.go` of free functions (`validatePlatform(p)`, `validateBase(b)`) that switch over many types. A reader then finds a type's rules next to its definition, and adding a field changes one file.
+
+Report a violation when the file shows:
+1. Five or more exported struct types that model different concepts (not variants of one interface), especially when several of them carry their own marshal, unmarshal, or schema methods in the same file. Report once for the file, listing the types and suggested file names.
+2. Three or more free functions named `validate<Type>`, `check<Type>`, `convert<Type>`, or similar, each taking a different struct type defined in this package as its parameter, where the logic could be a method on that type (`func (p PlatformSpec) Validate() error`). Report once, listing the functions and their target types.
+3. A single `Validate` method that reaches into nested structs' fields directly for many levels instead of calling their own `Validate` methods.
+
+Anchor the finding on the first type or function of the group. Suggest the file split (one file per type, named after it) and which free functions become methods on which types.
+
+Do NOT report:
+- Files with one main type plus small helper types that only it uses (an options struct, a result struct, an unexported state struct).
+- A small interface declared together with its few implementations of the same concept (for example `Response` with `JSONResponse`, `NoContentResponse`, `BytesResponse`).
+- Files of a package whose types are already one per file except for tightly coupled pairs (a type and its enum, a request and its response).
+- Free validation helpers for primitive values that belong to no struct (`isValidEnvKey(string)`, `validateFileMode(string)`, path checks).
+- Kubernetes API type files under `apis/**`, where Kubebuilder places a Kind with its Spec, Status, and List types in one file.
+- Generated code and test files (`*_test.go`).
+
+Judge only what this file shows. If an exclusion applies, return no finding.
+"""

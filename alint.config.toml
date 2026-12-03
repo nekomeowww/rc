@@ -25,6 +25,11 @@ design = "./.alint/design"
 "safety/secret-handling" = "error"
 "safety/no-private-data" = "error"
 "design/no-unbounded-compat-shims" = "warn"
+"design/missed-abstraction" = "warn"
+"design/prefer-maintained-library" = "warn"
+"design/typed-enums" = "warn"
+"design/plugin-registry" = "warn"
+"design/one-type-per-file" = "warn"
 
 # Controllers: Kubernetes reconciliation practices.
 [[config.group]]

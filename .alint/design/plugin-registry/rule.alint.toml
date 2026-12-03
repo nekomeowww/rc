@@ -1,0 +1,26 @@
+name = "plugin-registry"
+builtInAgent = "basic-structured"
+instruction = """
+You are reviewing a single Go source file for hard-coded chains of interchangeable handlers that should be a plugin pattern.
+
+Principle:
+When code runs several handlers of the same shape one after another (detect pixi, detect mise, detect package.json, detect go.mod; probe several runtimes; try several importers), the handlers are plugins. Model them as an interface (`Detector` with `Name()` and `Detect(ctx, dir) (Result, error)`), register implementations in a registry or slice, run them in groups, and process their results together. Each plugin lives in its own package (for example `pkg/toolchains/pixi`, `pkg/toolchains/mise`). Errors are collected per plugin (`errors.Join` or a result per plugin) so one failing plugin does not stop the others, unless a comment says the order is a strict precedence chain.
+
+Report a violation when the file shows:
+1. A function that calls three or more functions with the same signature on the same input in a fixed sequence (for example `detectA(dir, out)`, `detectB(dir, out)`, `detectC(dir, out)`), where each call is an alternative implementation of one capability (detecting, probing, resolving, importing) and is independent of the others' results.
+2. Such a sequence where each call is followed by `if err != nil { return ..., err }`, so the first failing handler stops all later ones and their results are lost.
+3. Handlers in such a sequence that share a mutable accumulator (a map or slice passed into each, or a struct they each append to) instead of returning their own result to be merged by the caller.
+
+Anchor the finding on the first call of the sequence. Suggest the interface, a registry (a slice of implementations or a `Register` function), running all plugins and joining their errors with `errors.Join`, merging results in one place, and one package per plugin.
+
+Do NOT report:
+- Pipelines whose steps depend on earlier results (parse, then validate, then build) or have a required order that a comment explains.
+- Sequences of two calls.
+- Field-by-field conversion or mapping, where each call handles a different part of the input (`applyFeatures(spec, cfg.Features)`, `applyEnv(spec, cfg.Env)`): the calls are not alternative implementations of one capability. The missed-abstraction rule judges such code.
+- Validation of a struct's own fields (`validateA(); validateB()` on parts of one value); those belong to the type's own methods, not a plugin pattern.
+- Code that already iterates over a registry, slice, or map of handlers.
+- `main` functions and command wiring that registers commands, controllers, or routes.
+- Test files (`*_test.go`).
+
+Judge only what this file shows. If an exclusion applies, return no finding.
+"""

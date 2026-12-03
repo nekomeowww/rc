@@ -18,7 +18,9 @@ This directory is its own Go module (`github.com/nekomeowww/rc/envbuild`) and im
 | --- | --- |
 | `cmd/envbuild` | The binary |
 | `internal/cli` | Stage commands and the files they hand over |
-| `pkg/envspec` | EnvSpec schema, validation, devcontainer.json import, repository detection, build keys |
+| `pkg/envspec` | EnvSpec schema, validation, devcontainer.json import, build keys |
+| `pkg/detect` | Detector interface and Registry that runs every detector and groups results |
+| `pkg/toolchains` | Registered toolchain detectors (one package each: pixi, proto, mise, node, golang, python) and repository detection into an EnvSpec |
 | `pkg/fslayer` | Root filesystem snapshot, diff, and OCI layer writer |
 | `pkg/builder` | The three stages, step planning, overlays, secret redaction |
 | `pkg/feature` | Dev Container Feature fetching, validation, ordering, extraction |

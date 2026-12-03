@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/envbuild/pkg/envspec"
+	"github.com/nekomeowww/rc/envbuild/pkg/toolchains/pixi"
 )
 
 func overlaySpec(overlays ...envspec.OverlayRef) *envspec.EnvSpec {
@@ -22,8 +23,8 @@ func TestEnvSpecValidateOverlays(t *testing.T) {
 		t.Parallel()
 
 		pixiFiles := map[string]string{
-			envspec.PixiManifestFile: "[workspace]\nchannels = [\"conda-forge\"]\n",
-			testPixiLock:             testPixiLockBody,
+			pixi.ManifestFile: "[workspace]\nchannels = [\"conda-forge\"]\n",
+			testPixiLock:      testPixiLockBody,
 		}
 
 		cases := []struct {
@@ -127,8 +128,8 @@ func TestEnvSpecValidateOverlays(t *testing.T) {
 					Name: "py",
 					Kind: envspec.OverlayKindPixi,
 					Files: map[string]string{
-						envspec.PixiManifestFile: testPixiManifest,
-						"../etc/passwd":          "x",
+						pixi.ManifestFile: testPixiManifest,
+						"../etc/passwd":   "x",
 					},
 				},
 				wantPath: `overlays[0].files["../etc/passwd"]`,
@@ -140,8 +141,8 @@ func TestEnvSpecValidateOverlays(t *testing.T) {
 					Name: "py",
 					Kind: envspec.OverlayKindPixi,
 					Files: map[string]string{
-						envspec.PixiManifestFile: testPixiManifest,
-						testEtcPasswd:            "x",
+						pixi.ManifestFile: testPixiManifest,
+						testEtcPasswd:     "x",
 					},
 				},
 				wantPath: `overlays[0].files["/etc/passwd"]`,
@@ -153,8 +154,8 @@ func TestEnvSpecValidateOverlays(t *testing.T) {
 					Name: "py",
 					Kind: envspec.OverlayKindPixi,
 					Files: map[string]string{
-						envspec.PixiManifestFile: testPixiManifest,
-						testPixiLock:             strings.Repeat("x", envspec.MaxOverlayFilesBytes),
+						pixi.ManifestFile: testPixiManifest,
+						testPixiLock:      strings.Repeat("x", envspec.MaxOverlayFilesBytes),
 					},
 				},
 				wantPath: "overlays[0].files",

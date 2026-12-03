@@ -13,6 +13,8 @@ import (
 
 	"github.com/nekomeowww/rc/envbuild/pkg/registry"
 	"github.com/nekomeowww/rc/envbuild/pkg/report"
+	"github.com/nekomeowww/rc/envbuild/pkg/toolchains/pixi"
+	"github.com/nekomeowww/rc/envbuild/pkg/toolchains/proto"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,10 +33,10 @@ func pixiOverlay() envspec.OverlayRef {
 	return envspec.OverlayRef{
 		Name:     "py",
 		Kind:     envspec.OverlayKindPixi,
-		LockPath: envspec.PixiLockFile,
+		LockPath: pixi.LockFile,
 		Files: map[string]string{
-			envspec.PixiManifestFile: "[workspace]\nchannels = [\"conda-forge\"]\n",
-			envspec.PixiLockFile:     "version: 6\n",
+			pixi.ManifestFile: "[workspace]\nchannels = [\"conda-forge\"]\n",
+			pixi.LockFile:     "version: 6\n",
 		},
 	}
 }
@@ -44,7 +46,7 @@ func protoOverlay() envspec.OverlayRef {
 		Name: "tools",
 		Kind: envspec.OverlayKindProto,
 		Files: map[string]string{
-			envspec.ProtoToolsFile: "node = \"22\"\n",
+			proto.ToolsFile: "node = \"22\"\n",
 		},
 	}
 }
@@ -399,7 +401,7 @@ func TestOverlayKey(t *testing.T) {
 		same, err := OverlayKey(platform, pixiOverlay(), "", "")
 		require.NoError(t, err)
 		changed := pixiOverlay()
-		changed.Files[envspec.PixiLockFile] = "version: 6\n# changed\n"
+		changed.Files[pixi.LockFile] = "version: 6\n# changed\n"
 		other, err := OverlayKey(platform, changed, "", "")
 		require.NoError(t, err)
 

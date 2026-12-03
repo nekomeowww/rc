@@ -5,6 +5,7 @@ RUNNER_IMG ?= ghcr.io/nekomeowww/rc/runner:latest
 # rc-kube image that the controller injects into Linux runtime Pods. Build it
 # together with the controller: the controller runs this rc-kube.
 RC_KUBE_IMG ?= ghcr.io/nekomeowww/rc/rc-kube:latest
+ENVA_IMG ?= ghcr.io/nekomeowww/rc/enva:latest
 # VERSION is the release version stamped into the manager and rc-kube, without
 # the "v" prefix. Empty builds a development version.
 VERSION ?=
@@ -254,11 +255,11 @@ run: manifests generate fmt vet ## Run a controller from your host.
 # (i.e. docker build --platform linux/arm64). However, you must enable docker buildKit for it.
 # More info: https://docs.docker.com/develop/develop-images/build_enhancements/
 .PHONY: docker-build
-docker-build: docker-build-rc-kube ## Build docker images with the manager and the rc-kube it injects.
+docker-build: docker-build-rc-kube docker-build-enva ## Build docker images with the manager, the rc-kube it injects, and enva.
 	$(CONTAINER_TOOL) build --build-arg VERSION="$(VERSION)" -f images/controller/Dockerfile -t ${IMG} .
 
 .PHONY: docker-push
-docker-push: docker-push-rc-kube ## Push docker images with the manager and the rc-kube it injects.
+docker-push: docker-push-rc-kube docker-push-enva ## Push docker images with the manager, the rc-kube it injects, and enva.
 	$(CONTAINER_TOOL) push ${IMG}
 
 .PHONY: docker-build-rc-kube
@@ -268,6 +269,14 @@ docker-build-rc-kube: ## Build the rc-kube image that the manager injects into L
 .PHONY: docker-push-rc-kube
 docker-push-rc-kube: ## Push the rc-kube image.
 	$(CONTAINER_TOOL) push ${RC_KUBE_IMG}
+
+.PHONY: docker-build-enva
+docker-build-enva: ## Build the enva image that runs WorkspaceSetupJob build stages.
+	$(CONTAINER_TOOL) build --build-arg VERSION="$(VERSION)" -f images/enva/Dockerfile -t ${ENVA_IMG} .
+
+.PHONY: docker-push-enva
+docker-push-enva: ## Push the enva image.
+	$(CONTAINER_TOOL) push ${ENVA_IMG}
 
 .PHONY: docker-build-runner
 docker-build-runner: ## Build the shared Repository, Worktree, and Workspace runner image.
@@ -302,6 +311,13 @@ docker-buildx-rc-kube: ## Build and push the rc-kube image for cross-platform su
 	- $(CONTAINER_TOOL) buildx create --name rc-builder
 	$(CONTAINER_TOOL) buildx use rc-builder
 	$(CONTAINER_TOOL) buildx build --push --platform=$(RUNNER_PLATFORMS) --build-arg VERSION="$(VERSION)" --tag ${RC_KUBE_IMG} -f images/rc-kube/Dockerfile .
+	- $(CONTAINER_TOOL) buildx rm rc-builder
+
+.PHONY: docker-buildx-enva
+docker-buildx-enva: ## Build and push the enva image for cross-platform support
+	- $(CONTAINER_TOOL) buildx create --name rc-builder
+	$(CONTAINER_TOOL) buildx use rc-builder
+	$(CONTAINER_TOOL) buildx build --push --platform=$(RUNNER_PLATFORMS) --build-arg VERSION="$(VERSION)" --tag ${ENVA_IMG} -f images/enva/Dockerfile .
 	- $(CONTAINER_TOOL) buildx rm rc-builder
 
 .PHONY: docker-buildx-runner

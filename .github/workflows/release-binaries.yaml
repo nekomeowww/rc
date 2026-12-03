@@ -60,6 +60,7 @@ jobs:
           CONTROLLER_IMAGE: ghcr.io/${{ github.repository }}/controller
           RUNNER_IMAGE: ghcr.io/${{ github.repository }}/runner
           RC_KUBE_IMAGE: ghcr.io/${{ github.repository }}/rc-kube
+          ENVA_IMAGE: ghcr.io/${{ github.repository }}/enva
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MACOS_SIGN_P12: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE }}
           MACOS_SIGN_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}

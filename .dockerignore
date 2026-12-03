@@ -6,9 +6,12 @@
 !**/*.go
 **/*_test.go
 
-# Re-include Go module files
+# Re-include Go module files, including those of the enva module that
+# images/enva builds
 !go.mod
 !go.sum
+!enva/go.mod
+!enva/go.sum
 
 # Re-include shared image build helper scripts and Wayland runner runtime files.
 !images/scripts/**

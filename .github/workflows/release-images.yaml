@@ -53,7 +53,8 @@ jobs:
           core='[
             {"component":"controller","platforms":"linux/amd64,linux/arm64"},
             {"component":"rc-kube","platforms":"linux/amd64,linux/arm64"},
-            {"component":"runner","platforms":"linux/amd64,linux/arm64"}
+            {"component":"runner","platforms":"linux/amd64,linux/arm64"},
+            {"component":"enva","platforms":"linux/amd64,linux/arm64"}
           ]'
           extra='[
             {"component":"runner-wayland","platforms":"linux/amd64"}

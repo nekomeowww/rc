@@ -12,7 +12,7 @@ ARG BUN_VERSION=1.4.5
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
 ARG CLAUDE_CODE_VERSION=2.1.335
 # renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.25.1
+ARG PNPM_VERSION=12.26.0
 
 RUN <<'EOF'
 set -eu

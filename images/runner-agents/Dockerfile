@@ -18,7 +18,7 @@ ARG CLAUDE_CODE_VERSION=2.1.335
 # renovate: datasource=npm depName=@openai/codex
 ARG CODEX_VERSION=0.173.0
 # renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.25.1
+ARG PNPM_VERSION=12.26.0
 
 # Provenance: Antigravity CLI installer script (https://antigravity.google/cli/install.sh)
 # publishes platform manifests with download URLs and SHA-512 checksums at:

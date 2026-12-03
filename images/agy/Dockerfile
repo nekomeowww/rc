@@ -13,7 +13,7 @@ ARG AGY_VERSION=1.5.23
 # renovate: datasource=npm depName=bun
 ARG BUN_VERSION=1.4.5
 # renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.25.1
+ARG PNPM_VERSION=12.26.0
 
 # Provenance: Antigravity CLI installer script (https://antigravity.google/cli/install.sh)
 # publishes platform manifests with download URLs and SHA-512 checksums at:

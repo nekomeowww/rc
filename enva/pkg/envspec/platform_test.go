@@ -9,6 +9,18 @@ import (
 func TestPlatformSpec(t *testing.T) {
 	t.Parallel()
 
+	t.Run("rejects an invalid platform", func(t *testing.T) {
+		t.Parallel()
+
+		badOS := minimalSpec()
+		badOS.Platform.OS = "freebsd"
+		requireFieldError(t, badOS.Validate(), "platform.os", RuleEnum)
+
+		badArch := minimalSpec()
+		badArch.Platform.Arch = "386"
+		requireFieldError(t, badArch.Validate(), "platform.arch", RuleEnum)
+	})
+
 	t.Run("converts to an OCI platform", func(t *testing.T) {
 		t.Parallel()
 

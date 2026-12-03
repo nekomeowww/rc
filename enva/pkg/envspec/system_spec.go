@@ -3,6 +3,7 @@ package envspec
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -82,4 +83,22 @@ func errDockerfileUnsupported() error {
 		"system.dockerfile is not supported in %s; use system.layers run steps",
 		SchemaVersionV1,
 	)
+}
+
+func (s *SystemSpec) validate(at fieldPath) error {
+	var errs []error
+	if s.PackageManager != "" && !s.PackageManager.Valid() {
+		errs = append(errs, enumError(at.Field("packageManager"), packageManagerValues, s.PackageManager))
+	}
+	for i, pkg := range s.Packages {
+		if strings.TrimSpace(pkg) == "" {
+			errs = append(errs, newFieldError(at.Field("packages").Index(i), RuleRequired, "must not be empty"))
+		}
+	}
+	for i, layer := range s.Layers {
+		errs = append(errs, layer.validate(at.Field("layers").Index(i)))
+	}
+	errs = append(errs, validateEnvMap(at.Field("env"), s.Env))
+
+	return errors.Join(errs...)
 }

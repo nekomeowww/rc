@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,7 @@ import (
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/osprocess"
+	"github.com/nekomeowww/rc/internal/rcnative"
 )
 
 // ErrProcessConflict reports an attempt to reuse one rc ID for another UID.
@@ -151,6 +153,11 @@ type Supervisor struct {
 	serviceLog     io.Writer
 	serviceBackoff serviceBackoff
 
+	// runtimeActivations and runtimeEnv hold the unified runtime environment
+	// passed to every entrypoint and written to <runtimeRoot>/env/10-hooks.sh.
+	runtimeActivations []RuntimeActivation
+	runtimeEnv         map[string]string
+
 	dataPlaneSeq atomic.Uint64
 }
 
@@ -187,7 +194,42 @@ func NewSupervisor(stateDir string, stopGrace time.Duration, options ...Supervis
 	for _, option := range options {
 		option(supervisor)
 	}
+	supervisor.initRuntimeEnv()
 	return supervisor
+}
+
+func (supervisor *Supervisor) initRuntimeEnv() {
+	workspaceActivation, err := consumeWorkspaceEnvFromProcess()
+	if err != nil {
+		_, _ = fmt.Fprintf(supervisor.serviceLog, "rc-kube: could not decode workspace environment manifest: %v\n", err)
+	}
+	activations := make([]RuntimeActivation, 0, len(supervisor.runtimeActivations)+2)
+	if runtime.GOOS == "linux" {
+		if profile, ok := loginShellProfileActivation(os.Environ(), rcnative.ProfilePath); ok {
+			activations = append(activations, profile)
+		}
+	}
+	activations = append(activations, supervisor.runtimeActivations...)
+	if len(workspaceActivation.Env) > 0 || len(workspaceActivation.PathPrepend) > 0 || len(workspaceActivation.ShellHooks) > 0 {
+		activations = append(activations, workspaceActivation)
+	}
+	merged, err := MaterializeRuntimeEnv(supervisor.runtimeRoot, supervisor.homeDir, os.Environ(), activations...)
+	if err != nil {
+		// Fall back to in-memory baseline + activations if runtimeRoot is not writable.
+		merged, _ = MaterializeRuntimeEnv("", supervisor.homeDir, os.Environ(), activations...)
+		_, _ = fmt.Fprintf(supervisor.serviceLog, "rc-kube: could not materialize runtime environment files: %v\n", err)
+	}
+	supervisor.runtimeEnv = merged
+}
+
+// RuntimeEnv returns a copy of the unified runtime environment of this
+// supervisor.
+func (supervisor *Supervisor) RuntimeEnv() map[string]string {
+	supervisor.mu.RLock()
+	defer supervisor.mu.RUnlock()
+	result := make(map[string]string, len(supervisor.runtimeEnv))
+	maps.Copy(result, supervisor.runtimeEnv)
+	return result
 }
 
 // Touch records work happening inside the runtime, such as an agent tool call
@@ -809,6 +851,10 @@ func (writer foregroundWriter) Write(data []byte) (int, error) {
 }
 
 func mergedEnvironment(overrides map[string]string) ([]string, error) {
+	return mergedEnvironmentWithBase(nil, overrides)
+}
+
+func mergedEnvironmentWithBase(runtimeBase, overrides map[string]string) ([]string, error) {
 	values := make(map[string]string)
 	for _, entry := range os.Environ() {
 		for index := 0; index < len(entry); index++ {
@@ -821,6 +867,13 @@ func mergedEnvironment(overrides map[string]string) ([]string, error) {
 				break
 			}
 		}
+	}
+	for originalName, value := range runtimeBase {
+		name := originalName
+		if runtime.GOOS == runtimeOSWindows {
+			name = strings.ToUpper(name)
+		}
+		values[name] = value
 	}
 	overrideNames := make([]string, 0, len(overrides))
 	for name := range overrides {

@@ -6,8 +6,8 @@
 !**/*.go
 **/*_test.go
 
-# Re-include Go module files, including those of the enva module that
-# images/enva builds
+# Re-include Go module files, including the enva module rc requires
+# through a replace directive
 !go.mod
 !go.sum
 !enva/go.mod

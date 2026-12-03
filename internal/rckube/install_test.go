@@ -61,7 +61,26 @@ func TestInstallCopiesRCKubeAndTini(t *testing.T) {
 	}
 	entries, err := os.ReadDir(target)
 	require.NoError(t, err)
-	assert.Len(t, entries, 2, "leave no temporary files")
+	assert.Len(t, entries, 3, "leave no temporary files")
+}
+
+func TestInstallWritesTheLoginShellProfile(t *testing.T) {
+	t.Parallel()
+	source := t.TempDir()
+	executable := writeExecutable(t, filepath.Join(source, "rc-kube"), "rc-kube binary")
+	writeExecutable(t, filepath.Join(source, TiniName), "tini binary")
+	target := t.TempDir()
+
+	require.NoError(t, Install(executable, target))
+
+	data, err := os.ReadFile(filepath.Join(target, ProfileName))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), ". /run/rc/env/10-hooks.sh")
+	if goruntime.GOOS != runtimeOSWindows {
+		info, err := os.Stat(filepath.Join(target, ProfileName))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o644), info.Mode().Perm(), "the profile holds no secrets")
+	}
 }
 
 func TestInstallRequiresTini(t *testing.T) {

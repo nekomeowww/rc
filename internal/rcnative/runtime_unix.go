@@ -6,8 +6,8 @@ func current() Runtime {
 	return Runtime{
 		Home:      "/home/agent",
 		Workspace: "/workspace",
-		Run:       "/run/rc",
-		Endpoint:  "/run/rc/rc-kube.sock",
+		Run:       LinuxRun,
+		Endpoint:  LinuxRun + "/rc-kube.sock",
 	}
 }
 

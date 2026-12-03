@@ -30,6 +30,10 @@ const (
 	phaseTotal            = "total"
 
 	// inPlaceLogTailBytes bounds the output of a failing step kept for status.
+	// NOTICE: half of report.MaxTerminationLogBytes, the 4 KiB termination
+	// log that carries the tail to the WorkspaceSetupJob status, so the rest
+	// of the BuildResult still fits; report.EncodeTerminationLog trims it
+	// further when it does not. The full output stays in the container log.
 	inPlaceLogTailBytes = 2048
 )
 

@@ -36,6 +36,11 @@ type contentHashPayload struct {
 // BuildKey computes the deterministic OCI image build deduplication key:
 // SHA256("envspec.build.v1:" + JCS(platform, baseDigest, bake, overlays, builderVersion)).
 // It is unaffected by EnvValue.Label, UserSpace, and Runtime.
+//
+// NOTICE: only the base image is keyed by digest. Feature refs, package
+// names, run scripts, and secret IDs are keyed as written, so a moved
+// feature tag, a newer package version, or a rotated secret value still
+// hits the image built before; a build with --no-cache picks them up.
 func (s *EnvSpec) BuildKey(baseDigest, builderVersion string) (string, error) {
 	if err := s.Validate(); err != nil {
 		return "", err

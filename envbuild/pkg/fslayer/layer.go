@@ -91,6 +91,10 @@ func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (in
 	}
 	st := statOf(info)
 
+	// NOTICE: PAX keeps ModTime below the second, which archive/tar rounds
+	// away in other formats (`go doc archive/tar.Header`), so a layer keeps
+	// the mtimes Diff compared in nanoseconds; it also carries the
+	// SCHILY.xattr records below.
 	hdr := &tar.Header{
 		Name:    rel,
 		Mode:    tarMode(info.Mode()),

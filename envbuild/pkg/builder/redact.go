@@ -20,6 +20,13 @@ type redactor struct {
 
 // newRedactor redacts the values of secrets from what it writes to w. A
 // multi-line secret, such as a private key, is redacted line by line.
+//
+// NOTICE: only the exact bytes of each secret line are replaced. A step that
+// prints a secret transformed (base64, JSON- or URL-escaped, cut in the
+// middle, or with "\n" written as two characters) still leaks it to the
+// container log and the failed step's logTail. Output without a newline,
+// such as a progress bar redrawn with "\r", stays buffered until the next
+// newline or Flush.
 func newRedactor(w io.Writer, secrets map[string][]byte) *redactor {
 	r := &redactor{
 		w: w,

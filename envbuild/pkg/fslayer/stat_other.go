@@ -4,8 +4,11 @@ package fslayer
 
 import "io/fs"
 
-// NOTICE: rc-kube is also built for Windows runner images, which never
-// capture layers; this keeps the package building there.
+// NOTICE: this stub keeps the package building outside Linux and darwin;
+// layers are only captured inside Linux build Pods. rc-kube's Windows build
+// (`make build-windows`) no longer reaches it, since rc-kube imports only
+// envspec from this module. Remove when: envbuild stops building for
+// other platforms.
 type statInfo struct {
 	uid      uint32
 	gid      uint32

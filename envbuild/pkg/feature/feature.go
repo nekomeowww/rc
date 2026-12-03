@@ -187,6 +187,11 @@ func Prefetch(
 // Sort orders PreparedFeatures using Kahn's topological sort based on
 // installsAfter and dependsOn declarations, breaking ties by original input
 // order. Returns an error if a dependency cycle exists.
+//
+// REVIEW: dependsOn only orders features the EnvSpec lists. A dependency it
+// does not list is ignored, not fetched or installed (see matchFeatureRef),
+// so its feature may fail at install time. Decide whether Prefetch should
+// fetch it or reject the spec.
 func Sort(features []Prepared) ([]Prepared, error) {
 	n := len(features)
 	if n <= 1 {

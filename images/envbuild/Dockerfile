@@ -37,6 +37,10 @@ EOF
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS overlay-tools-downloader
 
 ARG TARGETARCH
+# NOTICE: built overlays are keyed without these versions (OverlayKey in
+# envbuild/pkg/builder/steps.go), so a bump reuses overlays the older tool
+# built. Recheck the pixi shell-hook variables and the proto-shim and tools
+# layout handling in envbuild/pkg/builder/overlay.go when bumping.
 # renovate: datasource=github-releases depName=prefix-dev/pixi extractVersion=^v(?<version>.*)$
 ARG PIXI_VERSION=0.85.0
 # renovate: datasource=github-releases depName=moonrepo/proto extractVersion=^v(?<version>.*)$

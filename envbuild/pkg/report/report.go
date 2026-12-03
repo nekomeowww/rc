@@ -15,6 +15,10 @@ import (
 
 const (
 	// MaxTerminationLogBytes is the Kubernetes /dev/termination-log size limit (4 KiB).
+	// NOTICE: the kubelet truncates a longer message, which would cut the
+	// JSON, so the result is trimmed here instead. Reference: the
+	// Container.TerminationMessagePath doc in k8s.io/api v0.37.3 core/v1,
+	// which also caps all containers of a Pod at 12 KiB together.
 	MaxTerminationLogBytes = 4096
 	// MaxBuildResultSteps is the maximum number of step summaries kept in BuildResult.
 	MaxBuildResultSteps = 20

@@ -278,6 +278,12 @@ func publishEnvBuild(command *cobra.Command, flags envBuildFlags, deps envBuildR
 		return nil, err
 	}
 	var run *builder.SetupRun
+	// REVIEW: run.json comes from output/, which the root run stage wrote,
+	// yet it is read with os.Stat and os.ReadFile, which follow symlinks and
+	// open FIFOs and devices. The layers go through openOutputFile
+	// (pkg/builder/output.go) for this reason; a run.json that is a FIFO or
+	// a link to /dev/zero would hang publish or exhaust its memory. Remove
+	// when: run.json is read the same way as the layers.
 	runPath := outputPath(flags, envBuildRunFile)
 	if _, err := os.Stat(runPath); err == nil {
 		run = new(builder.SetupRun)
@@ -351,6 +357,10 @@ func defaultEnvBuildRegistry(flags envBuildFlags) (envBuildRegistry, error) {
 // mountPointsToSkip lists this container's mount points, which hold kernel
 // filesystems, Kubernetes-managed files, rc-kube, the work dir, and secrets
 // rather than what the setup installed.
+//
+// NOTICE: what a step writes under a mount point is lost, including files
+// the kubelet mounts over the image such as /etc/hosts, /etc/resolv.conf,
+// and /etc/hostname; the built image keeps the base image's version.
 func mountPointsToSkip() ([]string, error) {
 	f, err := os.Open(procSelfMountinfo)
 	if err != nil {
@@ -455,6 +465,11 @@ func readBuildSecretsDir(dir string) (map[string][]byte, error) {
 	secrets := make(map[string][]byte, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
+		// NOTICE: a Kubernetes Secret volume holds each key as a symlink
+		// into ..data, itself a symlink to a hidden timestamped directory.
+		// Skipping dot names and following links with os.Stat reads each
+		// key once. Reference:
+		// https://github.com/kubernetes/kubernetes/blob/v1.31.0/pkg/volume/util/atomic_writer.go
 		if strings.HasPrefix(name, ".") {
 			continue
 		}

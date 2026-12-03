@@ -149,6 +149,12 @@ func CanonicalOverlayMountPath(overlay envspec.OverlayRef) string {
 // SHA256("envspec.overlay.v1:" + JCS(platform, overlay, builderVersion)).
 // It covers the overlay's files but not the base image, so environments
 // with different bases share one overlay image.
+//
+// REVIEW: builderVersion is the Version constant, not the pixi and proto
+// versions the envbuild image ships (PIXI_VERSION and PROTO_VERSION in
+// images/envbuild/Dockerfile). Bumping a tool keeps the key, so builds keep
+// reusing overlays the older tool built until Version changes. Decide
+// whether the tool versions belong in the key.
 func OverlayKey(platform envspec.PlatformSpec, overlay envspec.OverlayRef, builderVersion string) (string, error) {
 	if strings.TrimSpace(builderVersion) == "" {
 		builderVersion = Version

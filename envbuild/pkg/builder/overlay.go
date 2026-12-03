@@ -207,6 +207,8 @@ func overlayStep(po PreparedOverlay, toolsDir, scratch string, lockMode envspec.
 		// NOTICE: proto creates tool shims only when proto-shim is in
 		// $PROTO_HOME/bin (proto 0.64.1: "Unable to create shims as the
 		// proto-shim binary cannot be found").
+		// Remove when: a proto release creates shims without it there;
+		// recheck when bumping PROTO_VERSION in images/envbuild/Dockerfile.
 		step.Script = fmt.Sprintf(
 			"cd %s\nmkdir -p bin && cp %s bin/%s\n%s install",
 			shellescape.Quote(mount),
@@ -251,6 +253,10 @@ func overlayStep(po PreparedOverlay, toolsDir, scratch string, lockMode envspec.
 // the environment: PATH is the build's PATH with the environment's bin
 // prepended (the Workspace gets the prepend instead), PIXI_EXE names the
 // pixi binary of the build, and the rest mark an interactive pixi shell.
+//
+// NOTICE: every other shell-hook variable reaches the Workspace. Recheck
+// this list against `pixi shell-hook --json` output when bumping
+// PIXI_VERSION in images/envbuild/Dockerfile.
 var pixiBuildOnlyEnv = map[string]struct{}{
 	"PATH":          {},
 	"PIXI_EXE":      {},
@@ -311,6 +317,11 @@ func overlayActivation(root string, po PreparedOverlay, scratch string) (*envspe
 		// bin links each tool's primary binary only; companions such as npm
 		// live in the tool's own bin, which proto otherwise reaches through
 		// shims that need the proto binary at runtime.
+		// WORKAROUND: put every tools/<tool>/<version>/bin on PATH.
+		// Root cause: the Workspace has no proto binary for the shims.
+		// Reference: the $PROTO_HOME/tools layout of the proto that
+		// images/envbuild/Dockerfile pins (PROTO_VERSION).
+		// Remove when: the overlay ships a proto that its shims can run.
 		toolBins, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(mount), "tools", "*", "*", "bin"))
 		if err != nil {
 			return nil, fmt.Errorf("overlay %s: list tool directories: %w", po.Overlay.Name, err)
@@ -387,6 +398,11 @@ func buildOverlays(
 			return err
 		}
 
+		// REVIEW: the layer holds everything under the mount path, including
+		// files the base image or the bake steps put there, but OverlayKey
+		// covers neither, so another environment with the same key reuses
+		// them. Decide whether to require an empty mount path before
+		// writeOverlayFiles.
 		dir := filepath.Join(root, filepath.FromSlash(po.MountPath))
 		if err := removeDanglingSymlinks(root, dir); err != nil {
 			return fmt.Errorf("overlay %s: %w", po.Overlay.Name, err)

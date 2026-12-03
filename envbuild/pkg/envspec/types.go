@@ -44,6 +44,12 @@ const (
 	DefaultOverlayMountRoot = "/opt/rc/setups"
 	// MaxOverlayFilesBytes bounds the inline files of one overlay, so a spec
 	// with a few lockfiles still fits a WorkspaceSetupJob.
+	// REVIEW: the bound is per overlay and nothing bounds the spec as a
+	// whole. The controller copies it into a ConfigMap, whose data the API
+	// server caps at 1 MiB, so six full overlays pass Validate and fail only
+	// there. Decide whether Validate should bound the whole spec.
+	// Reference: ValidateConfigMap in
+	// https://github.com/kubernetes/kubernetes/blob/v1.31.0/pkg/apis/core/validation/validation.go
 	MaxOverlayFilesBytes = 192 << 10
 	// PixiManifestFile is the manifest a pixi overlay is built from.
 	PixiManifestFile = "pixi.toml"

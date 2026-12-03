@@ -1,0 +1,21 @@
+apiVersion: workspaces.rc.ayaka.io/v1alpha1
+kind: WorkspaceSetup
+metadata:
+  labels:
+    app.kubernetes.io/name: rc
+    app.kubernetes.io/managed-by: kustomize
+  name: workspacesetup-sample
+spec:
+  image: registry.example.com/setups/python@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  revision: 1
+  platform:
+    os: linux
+    arch: amd64
+    libc: glibc
+  activation:
+    pathPrepend:
+      - /opt/rc/setups/workspacesetup-sample/bin
+    env:
+      VIRTUAL_ENV: /opt/rc/setups/workspacesetup-sample
+    jupyterPath: /opt/rc/setups/workspacesetup-sample/share/jupyter
+    shellHookPath: /opt/rc/setups/workspacesetup-sample/activate.sh

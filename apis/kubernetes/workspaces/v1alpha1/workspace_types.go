@@ -122,10 +122,60 @@ type WorkspaceMount struct {
 	ReadOnly bool `json:"readOnly,omitempty"`
 }
 
+// WorkspaceLifecycleRunPolicy controls whether a WorkspaceLifecycleAction runs
+// on every runtime Pod start or only once per action content hash.
+// +kubebuilder:validation:Enum=Always;Once
+type WorkspaceLifecycleRunPolicy string
+
+const (
+	// WorkspaceLifecycleRunPolicyAlways runs the action on every Pod start.
+	WorkspaceLifecycleRunPolicyAlways WorkspaceLifecycleRunPolicy = "Always"
+	// WorkspaceLifecycleRunPolicyOnce skips the action once its content-addressed
+	// marker exists under the Workspace home directory.
+	WorkspaceLifecycleRunPolicyOnce WorkspaceLifecycleRunPolicy = "Once"
+)
+
+// WorkspaceSecretReference selects a Secret in the same namespace for a
+// lifecycle action step.
+type WorkspaceSecretReference struct {
+	// name is the metadata.name of the referenced Secret.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Name string `json:"name"`
+
+	// mountPath overrides the default runtime-owned Secret mount path.
+	// +optional
+	MountPath string `json:"mountPath,omitempty"`
+}
+
+// WorkspaceConfigMapReference selects a ConfigMap in the same namespace for a
+// lifecycle action step.
+type WorkspaceConfigMapReference struct {
+	// name is the metadata.name of the referenced ConfigMap.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Name string `json:"name"`
+
+	// mountPath overrides the default runtime-owned ConfigMap mount path.
+	// +optional
+	MountPath string `json:"mountPath,omitempty"`
+}
+
 // WorkspaceLifecycleAction runs one exact argv or shell script inside the
-// Workspace runtime image.
+// Workspace runtime image or an optional step-specific image.
 // +kubebuilder:validation:XValidation:rule="has(self.command) != has(self.script)",message="exactly one of command or script must be set"
 type WorkspaceLifecycleAction struct {
+	// name identifies this lifecycle step in logs and content-addressed markers.
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	Name string `json:"name,omitempty"`
+
+	// runPolicy controls whether an initialize action runs on every runtime
+	// Pod start (Always, the default) or only once per content hash (Once).
+	// +kubebuilder:default=Always
+	// +optional
+	RunPolicy WorkspaceLifecycleRunPolicy `json:"runPolicy,omitempty"`
+
 	// command is executed as an exact argv without shell interpretation.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:items:MinLength=1
@@ -140,6 +190,44 @@ type WorkspaceLifecycleAction struct {
 	// workingDirectory defaults to /workspace.
 	// +optional
 	WorkingDirectory string `json:"workingDirectory,omitempty"`
+
+	// timeout bounds execution of this action. Defaults to 10m.
+	// +kubebuilder:default="10m"
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="timeout must be positive"
+	// +optional
+	Timeout *metav1.Duration `json:"timeout,omitempty"`
+
+	// image overrides the Workspace runtime image for this initialize step.
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// env supplies step-scoped environment variables mounted exclusively on
+	// this step's init container. Values may be literals or come from a Secret
+	// or ConfigMap key.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:XValidation:rule="self.all(variable, !has(variable.valueFrom) || has(variable.valueFrom.secretKeyRef) || has(variable.valueFrom.configMapKeyRef))",message="lifecycle action env valueFrom supports only secretKeyRef and configMapKeyRef"
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// secretRefs are projected exclusively into this step's init container.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	SecretRefs []WorkspaceSecretReference `json:"secretRefs,omitempty"`
+
+	// configMapRefs are projected exclusively into this step's init container.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	ConfigMapRefs []WorkspaceConfigMapReference `json:"configMapRefs,omitempty"`
+
+	// resources sets CPU and memory requests and limits for this step's init container.
+	// +optional
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
 // WorkspaceLifecycle configures ordered runtime startup and shutdown actions.
@@ -148,12 +236,14 @@ type WorkspaceLifecycleAction struct {
 type WorkspaceLifecycle struct {
 	// initialize runs in order before the rc-kube supervisor starts. Actions run
 	// again whenever Kubernetes creates a replacement runtime Pod.
+	// +kubebuilder:validation:MaxItems=32
 	// +optional
 	Initialize []WorkspaceLifecycleAction `json:"initialize,omitempty"`
 
 	// beforeStop runs in order before a normally terminated runtime container.
 	// Kubernetes continues termination if an action fails or the grace period
 	// expires.
+	// +kubebuilder:validation:MaxItems=16
 	// +optional
 	BeforeStop []WorkspaceLifecycleAction `json:"beforeStop,omitempty"`
 }
@@ -226,6 +316,65 @@ type WorkspaceService struct {
 	Env []corev1.EnvVar `json:"env,omitempty"`
 }
 
+// WorkspaceSetupRef attaches one WorkspaceSetup read-only capability bundle to
+// a Workspace in declared precedence order.
+type WorkspaceSetupRef struct {
+	// name is the metadata.name of the WorkspaceSetup in the same namespace.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+
+	// revision optionally pins the expected WorkspaceSetup spec.revision.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Revision *int64 `json:"revision,omitempty"`
+
+	// mountPath optionally overrides the Setup's default read-only mount path.
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern="^/[a-zA-Z0-9._/-]+$"
+	// +kubebuilder:validation:XValidation:rule="!self.contains('..')",message="mountPath must not contain '..'"
+	// +optional
+	MountPath string `json:"mountPath,omitempty"`
+
+	// allowEnvOverride allows this Setup's activation.env entries to override
+	// conflicting values declared by earlier Setups in spec.setups.
+	// +optional
+	AllowEnvOverride bool `json:"allowEnvOverride,omitempty"`
+}
+
+// ResolvedWorkspaceSetup records one pinned WorkspaceSetup revision attached
+// to a Workspace runtime.
+type ResolvedWorkspaceSetup struct {
+	// name is the metadata.name of the resolved WorkspaceSetup.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+
+	// revision is the resolved WorkspaceSetup revision number.
+	// +kubebuilder:validation:Minimum=1
+	// +required
+	Revision int64 `json:"revision"`
+
+	// image is the immutable OCI digest reference mounted via ImageVolume.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	// +required
+	Image string `json:"image"`
+
+	// mountPath is the read-only container mount path used for this Setup.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +required
+	MountPath string `json:"mountPath"`
+
+	// subPath is the optional relative directory inside the Setup OCI image.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	SubPath string `json:"subPath,omitempty"`
+}
+
 // WorkspaceSpec defines a development machine with an explicit lifetime.
 // +kubebuilder:validation:XValidation:rule="!has(self.services) || size(self.services) == 0 || !has(self.os) || self.os != 'darwin'",message="Darwin Workspaces do not support services"
 // +kubebuilder:validation:XValidation:rule="!has(self.needy) || !has(self.os) || self.os == 'linux'",message="needy is supported only on Linux Workspaces"
@@ -252,6 +401,15 @@ type WorkspaceSpec struct {
 	// environmentRef selects the Environment current revision cloned at creation.
 	// +optional
 	EnvironmentRef *LocalReference `json:"environmentRef,omitempty"`
+
+	// setups attaches ordered, read-only WorkspaceSetup capability bundles
+	// mounted via Kubernetes ImageVolume. Earlier entries have higher PATH
+	// precedence; conflicting env keys fail closed unless a later entry sets
+	// allowEnvOverride.
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:XValidation:rule="self.all(s, self.filter(x, x.name == s.name).size() == 1)",message="setup names must be unique"
+	// +optional
+	Setups []WorkspaceSetupRef `json:"setups,omitempty"`
 
 	// image is used only for a blank Workspace without environmentRef. When
 	// omitted, the controller's base Workspace image is used. A change applies
@@ -554,6 +712,12 @@ type WorkspaceStatus struct {
 	// captured at creation.
 	// +optional
 	RuntimeImage string `json:"runtimeImage,omitempty"`
+
+	// resolvedSetups records the ordered, pinned WorkspaceSetup revisions
+	// composed into the Workspace runtime topology.
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	ResolvedSetups []ResolvedWorkspaceSetup `json:"resolvedSetups,omitempty"`
 
 	// homeVolumeClaimName contains mutable Workspace home state and transcripts.
 	// It is empty for Darwin Workspaces, which use node-local host storage.

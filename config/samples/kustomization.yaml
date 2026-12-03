@@ -11,4 +11,6 @@ resources:
 - repositories_v1alpha1_worktreeexec.yaml
 - repositories_v1alpha1_repositorysync.yaml
 - workspaces_v1alpha1_actor.yaml
+- workspaces_v1alpha1_workspacesetup.yaml
+- workspaces_v1alpha1_workspacesetupjob.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

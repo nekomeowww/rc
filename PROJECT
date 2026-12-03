@@ -109,4 +109,22 @@ resources:
   kind: Actor
   path: github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1
   version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: rc.ayaka.io
+  group: workspaces
+  kind: WorkspaceSetup
+  path: github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1
+  version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: rc.ayaka.io
+  group: workspaces
+  kind: WorkspaceSetupJob
+  path: github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1
+  version: v1alpha1
 version: "3"

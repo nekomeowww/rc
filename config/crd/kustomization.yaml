@@ -13,6 +13,8 @@ resources:
 - bases/repositories.rc.ayaka.io_worktreeexecs.yaml
 - bases/repositories.rc.ayaka.io_repositorysyncs.yaml
 - bases/workspaces.rc.ayaka.io_actors.yaml
+- bases/workspaces.rc.ayaka.io_workspacesetups.yaml
+- bases/workspaces.rc.ayaka.io_workspacesetupjobs.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

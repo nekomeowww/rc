@@ -1,6 +1,8 @@
 package envspec
 
 import (
+	"errors"
+
 	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -22,4 +24,16 @@ func (p PlatformSpec) OCI() ocispecs.Platform {
 		OS:           p.OS.String(),
 		Architecture: p.Arch.String(),
 	}
+}
+
+func (p PlatformSpec) validate(at fieldPath) error {
+	var errs []error
+	if !p.OS.Valid() {
+		errs = append(errs, enumError(at.Field("os"), osValues, p.OS))
+	}
+	if !p.Arch.Valid() {
+		errs = append(errs, enumError(at.Field("arch"), archValues, p.Arch))
+	}
+
+	return errors.Join(errs...)
 }

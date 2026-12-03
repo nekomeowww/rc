@@ -142,6 +142,136 @@ func fullSpec() *envspec.EnvSpec {
 	}
 }
 
+func TestEnvSpecValidate(t *testing.T) {
+	t.Parallel()
+
+	t.Run("accepts a full spec", func(t *testing.T) {
+		t.Parallel()
+
+		require.NoError(t, fullSpec().Validate())
+	})
+
+	t.Run("rejects a nil spec", func(t *testing.T) {
+		t.Parallel()
+
+		var spec *envspec.EnvSpec
+		require.Error(t, spec.Validate())
+	})
+
+	t.Run("rejects an invalid schema version", func(t *testing.T) {
+		t.Parallel()
+
+		spec := minimalSpec()
+		spec.SchemaVersion = "envspec/v2"
+		requireFieldError(t, spec.Validate(), "schemaVersion", envspec.RuleEnum)
+	})
+
+	t.Run("rejects a base with neither or both of preset and image", func(t *testing.T) {
+		t.Parallel()
+
+		neither := minimalSpec()
+		neither.Base = envspec.BaseSpec{}
+		requireFieldError(t, neither.Validate(), "base", envspec.RuleExclusive)
+
+		both := minimalSpec()
+		both.Base.Image = "registry.example.com/base:v1"
+		requireFieldError(t, both.Validate(), "base", envspec.RuleExclusive)
+	})
+
+	t.Run("reports every violation, not only the first", func(t *testing.T) {
+		t.Parallel()
+
+		spec := minimalSpec()
+		spec.Platform.OS = "freebsd"
+		spec.System = &envspec.SystemSpec{
+			PackageManager: "brew",
+			Layers: []envspec.SystemLayer{
+				{
+					Name: "empty",
+				},
+			},
+		}
+		spec.UserSpace = &envspec.UserSpec{
+			Setup: []envspec.LifecycleStep{
+				{
+					Timeout: "-1s",
+				},
+			},
+		}
+		spec.Runtime.Workdir = "relative"
+
+		err := spec.Validate()
+		requireFieldError(t, err, "platform.os", envspec.RuleEnum)
+		requireFieldError(t, err, "system.packageManager", envspec.RuleEnum)
+		requireFieldError(t, err, "system.layers[0]", envspec.RuleExclusive)
+		requireFieldError(t, err, "userSpace.setup[0].run", envspec.RuleRequired)
+		requireFieldError(t, err, "userSpace.setup[0].timeout", envspec.RuleFormat)
+		requireFieldError(t, err, "runtime.workdir", envspec.RulePath)
+		assert.Len(t, fieldErrors(err), 6)
+	})
+
+	t.Run("checks system layers and their features", func(t *testing.T) {
+		t.Parallel()
+
+		spec := minimalSpec()
+		spec.System = &envspec.SystemSpec{
+			Packages: []string{
+				" ",
+			},
+			Layers: []envspec.SystemLayer{
+				{
+					Feature: &envspec.DevContainerFeature{
+						With: map[string]envspec.OptionValue{
+							"unset": {},
+						},
+					},
+				},
+				{
+					Feature: &envspec.DevContainerFeature{
+						Ref: testGoFeatureRef,
+					},
+					Run: "echo both",
+				},
+			},
+		}
+
+		err := spec.Validate()
+		requireFieldError(t, err, "system.packages[0]", envspec.RuleRequired)
+		requireFieldError(t, err, "system.layers[0].feature.ref", envspec.RuleRequired)
+		requireFieldError(t, err, `system.layers[0].feature.with["unset"]`, envspec.RuleRequired)
+		requireFieldError(t, err, "system.layers[1]", envspec.RuleExclusive)
+	})
+
+	t.Run("checks user space tools, dotfiles, and files", func(t *testing.T) {
+		t.Parallel()
+
+		spec := minimalSpec()
+		spec.UserSpace = &envspec.UserSpec{
+			ToolManager: "asdf",
+			Tools: map[string]string{
+				testNodeTool: "",
+			},
+			Dotfiles: &envspec.DotfilesSpec{
+				TargetPath: "~/../dotfiles",
+			},
+			Files: []envspec.InlineFile{
+				{
+					Path: testEtcPasswd,
+					Mode: "999",
+				},
+			},
+		}
+
+		err := spec.Validate()
+		requireFieldError(t, err, "userSpace.toolManager", envspec.RuleEnum)
+		requireFieldError(t, err, `userSpace.tools["node"]`, envspec.RuleRequired)
+		requireFieldError(t, err, "userSpace.dotfiles.repository", envspec.RuleRequired)
+		requireFieldError(t, err, "userSpace.dotfiles.targetPath", envspec.RulePath)
+		requireFieldError(t, err, "userSpace.files[0].path", envspec.RulePath)
+		requireFieldError(t, err, "userSpace.files[0].mode", envspec.RuleFormat)
+	})
+}
+
 func TestParseJSON(t *testing.T) {
 	t.Parallel()
 
@@ -174,5 +304,18 @@ func TestParseJSON(t *testing.T) {
 		_, err := envspec.ParseJSON(raw)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "bake")
+	})
+
+	t.Run("decodes unknown enum values and reports them from Validate", func(t *testing.T) {
+		t.Parallel()
+
+		raw := []byte(`{
+			"schemaVersion": "envspec/v1",
+			"platform": {"os": "plan9", "arch": "amd64"},
+			"base": {"image": "registry.example.com/base:v1"}
+		}`)
+
+		_, err := envspec.ParseJSON(raw)
+		requireFieldError(t, err, "platform.os", envspec.RuleEnum)
 	})
 }

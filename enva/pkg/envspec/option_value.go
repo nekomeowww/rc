@@ -214,3 +214,13 @@ func (OptionValue) JSONSchema() *jsonschema.Schema {
 		},
 	}
 }
+
+func (o OptionValue) validate(at fieldPath) error {
+	if o.IsZero() {
+		return newFieldError(at, RuleRequired, "must be a string, bool, or int64")
+	}
+	if !o.kind.Valid() {
+		return newFieldError(at, RuleEnum, "has unsupported kind %q", o.kind)
+	}
+	return nil
+}

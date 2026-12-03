@@ -1,6 +1,7 @@
 package envspec
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -42,4 +43,23 @@ func (l SystemLayer) RunStep(index int) step.Step {
 		Name:   name,
 		Script: l.Run,
 	}
+}
+
+func (l SystemLayer) validate(at fieldPath) error {
+	hasFeature := l.Feature != nil
+	hasRun := strings.TrimSpace(l.Run) != ""
+	if !hasFeature && !hasRun {
+		return newFieldError(at, RuleExclusive, "must specify either feature or run")
+	}
+	if hasFeature && hasRun {
+		return newFieldError(at, RuleExclusive, "must not specify both feature and run")
+	}
+
+	var errs []error
+	if hasFeature {
+		errs = append(errs, l.Feature.validate(at.Field("feature")))
+	}
+	errs = append(errs, validateEnvMap(at.Field("env"), l.Env))
+
+	return errors.Join(errs...)
 }

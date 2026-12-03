@@ -88,7 +88,7 @@ func main() {
 	var darwinWorkspaceRoot string
 	var lxcfsDir string
 	var rcKubeImage string
-	var envBuildImage string
+	var envaImage string
 	var needyImage string
 	var needyKVMResource string
 	var needyKVMNodeSelector string
@@ -120,8 +120,8 @@ func main() {
 	flag.StringVar(&lxcfsDir, "lxcfs-dir", "",
 		"Host directory where LXCFS serves its proc files, for example /var/lib/lxcfs. "+
 			"Linux Workspace runtime Pods bind-mount these files. Empty disables LXCFS.")
-	flag.StringVar(&envBuildImage, "envbuild-image", version.DefaultEnvBuildImage(),
-		"Image that runs the stages of WorkspaceSetupJob builds and provides envbuild to the setup container.")
+	flag.StringVar(&envaImage, "enva-image", version.DefaultEnvaImage(),
+		"Image that runs the stages of WorkspaceSetupJob builds and provides enva to the setup container.")
 	flag.StringVar(&rcKubeImage, "rc-kube-image", version.DefaultRCKubeImage(),
 		"The image that provides rc-kube and tini to Linux Workspace and WorkspaceEnvironment runtime Pods. "+
 			"Empty selects the default, the official image of this controller version.")
@@ -409,7 +409,7 @@ func main() {
 	if err := (&workspacescontroller.WorkspaceSetupJobReconciler{
 		Client:                   mgr.GetClient(),
 		Scheme:                   mgr.GetScheme(),
-		EnvBuildImage:            envBuildImage,
+		EnvaImage:                envaImage,
 		SetupRuntimeClassName:    setupRuntimeClass,
 		AllowDefaultSetupRuntime: setupAllowDefaultRuntime,
 	}).SetupWithManager(mgr); err != nil {

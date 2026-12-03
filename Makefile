@@ -5,7 +5,7 @@ RUNNER_IMG ?= ghcr.io/nekomeowww/rc/runner:latest
 # rc-kube image that the controller injects into Linux runtime Pods. Build it
 # together with the controller: the controller runs this rc-kube.
 RC_KUBE_IMG ?= ghcr.io/nekomeowww/rc/rc-kube:latest
-ENVBUILD_IMG ?= ghcr.io/nekomeowww/rc/envbuild:latest
+ENVA_IMG ?= ghcr.io/nekomeowww/rc/enva:latest
 # VERSION is the release version stamped into the manager and rc-kube, without
 # the "v" prefix. Empty builds a development version.
 VERSION ?=
@@ -72,11 +72,11 @@ proto: buf protoc-gen-go protoc-gen-go-grpc ## Generate the Go SDK in apis/sdk/g
 proto-sync: ## Copy needy's protos into apis/proto; set NEEDY_PROTO_VERSION=vX.Y.Z to change the pinned release.
 	./hack/proto-sync $(NEEDY_PROTO_VERSION)
 
-# GO_MODULES lists the Go modules of this repository. envbuild is its own
+# GO_MODULES lists the Go modules of this repository. enva is its own
 # module so the environment builder can later leave this repository; the
 # root go.work ties them together and ./... in one module never reaches the
 # other.
-GO_MODULES := . envbuild
+GO_MODULES := . enva
 
 .PHONY: fmt
 fmt: ## Run go fmt against code.
@@ -89,7 +89,7 @@ vet: ## Run go vet against code.
 .PHONY: test
 test: ## Run ordinary tests without Kubernetes binaries or a cluster.
 	go test ./... -coverprofile cover.out
-	cd envbuild && go test ./... -coverprofile cover.out
+	cd enva && go test ./... -coverprofile cover.out
 
 .PHONY: test-integration
 test-integration: manifests generate fmt vet setup-envtest ## Run controller integration tests with envtest.
@@ -255,11 +255,11 @@ run: manifests generate fmt vet ## Run a controller from your host.
 # (i.e. docker build --platform linux/arm64). However, you must enable docker buildKit for it.
 # More info: https://docs.docker.com/develop/develop-images/build_enhancements/
 .PHONY: docker-build
-docker-build: docker-build-rc-kube docker-build-envbuild ## Build docker images with the manager, the rc-kube it injects, and envbuild.
+docker-build: docker-build-rc-kube docker-build-enva ## Build docker images with the manager, the rc-kube it injects, and enva.
 	$(CONTAINER_TOOL) build --build-arg VERSION="$(VERSION)" -f images/controller/Dockerfile -t ${IMG} .
 
 .PHONY: docker-push
-docker-push: docker-push-rc-kube docker-push-envbuild ## Push docker images with the manager, the rc-kube it injects, and envbuild.
+docker-push: docker-push-rc-kube docker-push-enva ## Push docker images with the manager, the rc-kube it injects, and enva.
 	$(CONTAINER_TOOL) push ${IMG}
 
 .PHONY: docker-build-rc-kube
@@ -270,13 +270,13 @@ docker-build-rc-kube: ## Build the rc-kube image that the manager injects into L
 docker-push-rc-kube: ## Push the rc-kube image.
 	$(CONTAINER_TOOL) push ${RC_KUBE_IMG}
 
-.PHONY: docker-build-envbuild
-docker-build-envbuild: ## Build the envbuild image that runs WorkspaceSetupJob build stages.
-	$(CONTAINER_TOOL) build --build-arg VERSION="$(VERSION)" -f images/envbuild/Dockerfile -t ${ENVBUILD_IMG} .
+.PHONY: docker-build-enva
+docker-build-enva: ## Build the enva image that runs WorkspaceSetupJob build stages.
+	$(CONTAINER_TOOL) build --build-arg VERSION="$(VERSION)" -f images/enva/Dockerfile -t ${ENVA_IMG} .
 
-.PHONY: docker-push-envbuild
-docker-push-envbuild: ## Push the envbuild image.
-	$(CONTAINER_TOOL) push ${ENVBUILD_IMG}
+.PHONY: docker-push-enva
+docker-push-enva: ## Push the enva image.
+	$(CONTAINER_TOOL) push ${ENVA_IMG}
 
 .PHONY: docker-build-runner
 docker-build-runner: ## Build the shared Repository, Worktree, and Workspace runner image.
@@ -313,11 +313,11 @@ docker-buildx-rc-kube: ## Build and push the rc-kube image for cross-platform su
 	$(CONTAINER_TOOL) buildx build --push --platform=$(RUNNER_PLATFORMS) --build-arg VERSION="$(VERSION)" --tag ${RC_KUBE_IMG} -f images/rc-kube/Dockerfile .
 	- $(CONTAINER_TOOL) buildx rm rc-builder
 
-.PHONY: docker-buildx-envbuild
-docker-buildx-envbuild: ## Build and push the envbuild image for cross-platform support
+.PHONY: docker-buildx-enva
+docker-buildx-enva: ## Build and push the enva image for cross-platform support
 	- $(CONTAINER_TOOL) buildx create --name rc-builder
 	$(CONTAINER_TOOL) buildx use rc-builder
-	$(CONTAINER_TOOL) buildx build --push --platform=$(RUNNER_PLATFORMS) --build-arg VERSION="$(VERSION)" --tag ${ENVBUILD_IMG} -f images/envbuild/Dockerfile .
+	$(CONTAINER_TOOL) buildx build --push --platform=$(RUNNER_PLATFORMS) --build-arg VERSION="$(VERSION)" --tag ${ENVA_IMG} -f images/enva/Dockerfile .
 	- $(CONTAINER_TOOL) buildx rm rc-builder
 
 .PHONY: docker-buildx-runner
@@ -330,7 +330,7 @@ docker-buildx-runner: ## Build and push the shared runner image for cross-platfo
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
 	mkdir -p "$(dir $(INSTALLER_OUTPUT))"
-	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG} runner=${RUNNER_IMG} rc-kube=${RC_KUBE_IMG} envbuild=${ENVBUILD_IMG}
+	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG} runner=${RUNNER_IMG} rc-kube=${RC_KUBE_IMG} enva=${ENVA_IMG}
 	"$(KUSTOMIZE)" build config/default > "$(INSTALLER_OUTPUT)"
 
 ##@ Deployment
@@ -351,7 +351,7 @@ uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified 
 
 .PHONY: deploy
 deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in ~/.kube/config.
-	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG} runner=${RUNNER_IMG} rc-kube=${RC_KUBE_IMG} envbuild=${ENVBUILD_IMG}
+	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG} runner=${RUNNER_IMG} rc-kube=${RC_KUBE_IMG} enva=${ENVA_IMG}
 	"$(KUSTOMIZE)" build config/default | "$(KUBECTL)" apply -f -
 
 .PHONY: undeploy

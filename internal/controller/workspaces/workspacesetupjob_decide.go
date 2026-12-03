@@ -27,7 +27,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nekomeowww/rc/envbuild/pkg/report"
+	"github.com/nekomeowww/rc/enva/pkg/report"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -36,8 +36,8 @@ import (
 	"k8s.io/utils/ptr"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	envbuilder "github.com/nekomeowww/rc/envbuild/pkg/builder"
-	"github.com/nekomeowww/rc/envbuild/pkg/envspec"
+	"github.com/nekomeowww/rc/enva/pkg/builder"
+	"github.com/nekomeowww/rc/enva/pkg/envspec"
 )
 
 const (
@@ -83,15 +83,15 @@ const (
 	setupJobEnvSpecMountDir        = "/var/run/rc/envspec"
 	setupJobEnvSpecVolumeName      = "envspec"
 	setupJobEnvSpecConfigMapSuffix = "-envspec"
-	// setupJobEnvBuildExecutable is envbuild in the envbuild image.
-	setupJobEnvBuildExecutable = "/usr/local/bin/envbuild"
-	// setupJobEnvBuildDir is the emptyDir envbuild-install copies envbuild
+	// setupJobEnvaExecutable is enva in the enva image.
+	setupJobEnvaExecutable = "/usr/local/bin/enva"
+	// setupJobEnvaDir is the emptyDir enva-install copies enva
 	// into for setup-run.
-	setupJobEnvBuildDir                  = "/opt/rc/envbuild"
-	setupJobEnvBuildVolumeName           = "envbuild-bin"
-	setupJobEnvBuildInstallContainerName = "envbuild-install"
-	setupJobUID                          = int64(1000)
-	setupJobRootID                       = int64(0)
+	setupJobEnvaDir                  = "/opt/rc/enva"
+	setupJobEnvaVolumeName           = "enva-bin"
+	setupJobEnvaInstallContainerName = "enva-install"
+	setupJobUID                      = int64(1000)
+	setupJobRootID                   = int64(0)
 
 	// setupJobEnvSpecKey is both the ConfigMap data key and the mounted file name.
 	setupJobEnvSpecKey = "envspec.json"
@@ -166,7 +166,7 @@ func ComputeSetupJobKeys(spec workspacesv1alpha1.WorkspaceSetupJobSpec) (*envspe
 	if baseSeed == "" {
 		baseSeed = "preset:" + strings.TrimSpace(parsed.Base.Preset)
 	}
-	buildKey, err := parsed.BuildKey(baseSeed, envbuilder.Version)
+	buildKey, err := parsed.BuildKey(baseSeed, builder.Version)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("compute buildKey: %w", err)
 	}
@@ -466,8 +466,8 @@ type RenderSetupJobInput struct {
 	SetupJob *workspacesv1alpha1.WorkspaceSetupJob
 	JobName  string
 	BuildKey string
-	// EnvBuildImage provides the rc-kube that the init container injects.
-	EnvBuildImage string
+	// EnvaImage provides the rc-kube that the init container injects.
+	EnvaImage string
 	// BaseImage is the EnvSpec base image the setup runs in.
 	BaseImage string
 	// Platform is the EnvSpec platform; the setup runs on a node of it.
@@ -481,14 +481,14 @@ type RenderSetupJobInput struct {
 // stages sharing one work directory, so the setup code never sees registry
 // credentials:
 //
-//   - envbuild-install (init, envbuild image) copies envbuild into an
-//     emptyDir for setup-run, whose base image has no envbuild.
-//   - setup-prepare (init, envbuild image, non-root) resolves the EnvSpec and
+//   - enva-install (init, enva image) copies enva into an
+//     emptyDir for setup-run, whose base image has no enva.
+//   - setup-prepare (init, enva image, non-root) resolves the EnvSpec and
 //     reads the registry with the push credentials.
 //   - setup-run (init, EnvSpec base image, root) runs the setup in place in the
 //     base image's own root filesystem and captures the changes as one layer.
 //     Only build secrets are mounted; the RuntimeClass is the isolation boundary.
-//   - setup-publish (main, envbuild image, non-root) pushes base plus layer
+//   - setup-publish (main, enva image, non-root) pushes base plus layer
 //     and writes the BuildResult termination log.
 //
 // Each stage exits 0 and passes errors forward through the work directory, so
@@ -502,11 +502,11 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 	if in.Platform.OS == "" || in.Platform.Arch == "" {
 		return nil, fmt.Errorf("render setup Job %s/%s: EnvSpec platform is required", job.Namespace, job.Name)
 	}
-	envBuildImage := strings.TrimSpace(in.EnvBuildImage)
-	if envBuildImage == "" {
-		return nil, fmt.Errorf("render setup Job %s/%s: envbuild image is required", job.Namespace, job.Name)
+	envaImage := strings.TrimSpace(in.EnvaImage)
+	if envaImage == "" {
+		return nil, fmt.Errorf("render setup Job %s/%s: enva image is required", job.Namespace, job.Name)
 	}
-	install, envBuildVolume, envBuildMount := envBuildInjection(envBuildImage)
+	install, envaVolume, envaMount := envaInjection(envaImage)
 
 	labels := setupJobLabels(job, in.BuildKey)
 
@@ -559,7 +559,7 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 		ReadOnly:  true,
 	}
 	volumes := []corev1.Volume{
-		envBuildVolume,
+		envaVolume,
 		{
 			Name: setupJobPreparedVolumeName,
 			VolumeSource: corev1.VolumeSource{
@@ -600,7 +600,7 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 	var registryArgs []string
 	var registryMounts []corev1.VolumeMount
 	runMounts := []corev1.VolumeMount{
-		envBuildMount,
+		envaMount,
 		preparedMount(true),
 		outputMount(false),
 		envSpecMount,
@@ -772,14 +772,14 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 					// exited non-zero would leave no BuildResult termination log
 					// (DecodeBuildResultFromPods reads setup-publish only). prepare
 					// and run record failures in the work dir and exit 0 instead.
-					// Reference: runEnvBuildPrepare and runEnvBuildRun in
-					// `envbuild/internal/cli/cli.go`.
+					// Reference: runEnvaPrepare and runEnvaRun in
+					// `enva/internal/cli/cli.go`.
 					InitContainers: []corev1.Container{
 						install,
 						{
 							Name:    setupJobPrepareContainerName,
-							Image:   in.EnvBuildImage,
-							Command: []string{setupJobEnvBuildExecutable},
+							Image:   in.EnvaImage,
+							Command: []string{setupJobEnvaExecutable},
 							Args:    prepareArgs,
 							Env: []corev1.EnvVar{
 								{
@@ -801,7 +801,7 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 							// publish appends to that digest, so a stale cached
 							// tag on the node must not run the setup.
 							ImagePullPolicy: baseImagePullPolicy(baseImage),
-							Command:         []string{path.Join(setupJobEnvBuildDir, "envbuild")},
+							Command:         []string{path.Join(setupJobEnvaDir, "enva")},
 							Args:            runArgs,
 							// The setup installs packages into the base image's own
 							// root filesystem, so it runs as root. The RuntimeClass
@@ -818,8 +818,8 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 					Containers: []corev1.Container{
 						{
 							Name:                     setupJobContainerName,
-							Image:                    in.EnvBuildImage,
-							Command:                  []string{setupJobEnvBuildExecutable},
+							Image:                    in.EnvaImage,
+							Command:                  []string{setupJobEnvaExecutable},
 							Args:                     publishArgs,
 							TerminationMessagePath:   setupJobTerminationMessagePath,
 							TerminationMessagePolicy: corev1.TerminationMessageReadFile,
@@ -861,35 +861,35 @@ func setupJobNonRootSecurityContext() *corev1.SecurityContext {
 	}
 }
 
-// envBuildInjection returns the init container that copies envbuild into an
+// envaInjection returns the init container that copies enva into an
 // emptyDir, the emptyDir, and its read-only mount for setup-run, which runs
 // in the user's base image.
-func envBuildInjection(image string) (corev1.Container, corev1.Volume, corev1.VolumeMount) {
+func envaInjection(image string) (corev1.Container, corev1.Volume, corev1.VolumeMount) {
 	install := corev1.Container{
-		Name:    setupJobEnvBuildInstallContainerName,
+		Name:    setupJobEnvaInstallContainerName,
 		Image:   image,
-		Command: []string{setupJobEnvBuildExecutable},
+		Command: []string{setupJobEnvaExecutable},
 		Args: []string{
 			"install",
-			setupJobEnvBuildDir,
+			setupJobEnvaDir,
 		},
 		VolumeMounts: []corev1.VolumeMount{
 			{
-				Name:      setupJobEnvBuildVolumeName,
-				MountPath: setupJobEnvBuildDir,
+				Name:      setupJobEnvaVolumeName,
+				MountPath: setupJobEnvaDir,
 			},
 		},
 		SecurityContext: setupJobNonRootSecurityContext(),
 	}
 	volume := corev1.Volume{
-		Name: setupJobEnvBuildVolumeName,
+		Name: setupJobEnvaVolumeName,
 		VolumeSource: corev1.VolumeSource{
 			EmptyDir: &corev1.EmptyDirVolumeSource{},
 		},
 	}
 	mount := corev1.VolumeMount{
-		Name:      setupJobEnvBuildVolumeName,
-		MountPath: setupJobEnvBuildDir,
+		Name:      setupJobEnvaVolumeName,
+		MountPath: setupJobEnvaDir,
 		ReadOnly:  true,
 	}
 
@@ -904,7 +904,7 @@ func envBuildInjection(image string) (corev1.Container, corev1.Volume, corev1.Vo
 // setup-run. A tag moved in between runs the setup in one base and appends its
 // layer to another. Closing it needs setup-run to use the digest prepare
 // resolved, which the controller only learns after rendering the Pod.
-// Reference: the NOTICE above ResolveDigest in `envbuild/pkg/builder/builder.go`.
+// Reference: the NOTICE above ResolveDigest in `enva/pkg/builder/builder.go`.
 func baseImagePullPolicy(ref string) corev1.PullPolicy {
 	if strings.Contains(ref, "@sha256:") {
 		return corev1.PullIfNotPresent
@@ -925,7 +925,7 @@ func setupJobPlatform(job *workspacesv1alpha1.WorkspaceSetupJob) (envspec.Platfo
 }
 
 // DecodeBuildResultFromPods extracts and decodes the structured BuildResult
-// JSON written to /dev/termination-log by the envbuilder container.
+// JSON written to /dev/termination-log by the enva container.
 func DecodeBuildResultFromPods(pods []corev1.Pod) (*report.BuildResult, error) {
 	for i := range pods {
 		for _, cs := range pods[i].Status.ContainerStatuses {
@@ -942,10 +942,10 @@ func DecodeBuildResultFromPods(pods []corev1.Pod) (*report.BuildResult, error) {
 				continue
 			}
 			// NOTICE: The kubelet keeps at most 4096 bytes of a termination
-			// message, so envbuild trims the BuildResult to fit
+			// message, so enva trims the BuildResult to fit
 			// report.MaxTerminationLogBytes. A longer message would reach the
 			// controller cut short, as invalid JSON that fails to decode here.
-			// Reference: `envbuild/pkg/report/report.go`.
+			// Reference: `enva/pkg/report/report.go`.
 			var res report.BuildResult
 			if err := json.Unmarshal([]byte(raw), &res); err != nil {
 				return nil, fmt.Errorf("decode build termination log from pod %s: %w", pods[i].Name, err)

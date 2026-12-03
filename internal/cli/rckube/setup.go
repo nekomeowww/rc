@@ -26,7 +26,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/nekomeowww/rc/envbuild/pkg/envspec"
+	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	runtime "github.com/nekomeowww/rc/internal/rckube"
 	"github.com/nekomeowww/rc/internal/rcnative"
 )

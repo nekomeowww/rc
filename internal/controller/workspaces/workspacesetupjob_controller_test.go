@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nekomeowww/rc/envbuild/pkg/report"
+	"github.com/nekomeowww/rc/enva/pkg/report"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -36,7 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/envbuild/pkg/envspec"
+	"github.com/nekomeowww/rc/enva/pkg/envspec"
 )
 
 const testOptedInPushSecret = "opted-in-push"
@@ -90,7 +90,7 @@ func TestWorkspaceSetupJobReconciler(t *testing.T) {
 		reconciler := &WorkspaceSetupJobReconciler{
 			Client:                   c,
 			Scheme:                   scheme,
-			EnvBuildImage:            testEnvBuildImage,
+			EnvaImage:                testEnvaImage,
 			AllowDefaultSetupRuntime: true,
 		}
 
@@ -162,7 +162,7 @@ func TestWorkspaceSetupJobReconciler(t *testing.T) {
 		reconciler := &WorkspaceSetupJobReconciler{
 			Client:                c,
 			Scheme:                scheme,
-			EnvBuildImage:         testEnvBuildImage,
+			EnvaImage:             testEnvaImage,
 			SetupRuntimeClassName: testSetupRuntimeClass,
 			Clock: func() time.Time {
 				return now
@@ -502,7 +502,7 @@ func TestWorkspaceSetupJobReconciler(t *testing.T) {
 		reconciler := &WorkspaceSetupJobReconciler{
 			Client:                c,
 			Scheme:                scheme,
-			EnvBuildImage:         testEnvBuildImage,
+			EnvaImage:             testEnvaImage,
 			SetupRuntimeClassName: testSetupRuntimeClass,
 		}
 		key := types.NamespacedName{
@@ -575,9 +575,9 @@ func reconcileUnstartedSetupJob(
 		WithObjects(setupJob).
 		Build()
 	reconciler := &WorkspaceSetupJobReconciler{
-		Client:        c,
-		Scheme:        scheme,
-		EnvBuildImage: testEnvBuildImage,
+		Client:    c,
+		Scheme:    scheme,
+		EnvaImage: testEnvaImage,
 	}
 	configure(reconciler)
 

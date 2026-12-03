@@ -11,8 +11,8 @@ images:
 - name: runner
   newName: ghcr.io/nekomeowww/rc/runner
   newTag: dev-20260824-submodules
-- name: envbuild
-  newName: ghcr.io/nekomeowww/rc/envbuild
+- name: enva
+  newName: ghcr.io/nekomeowww/rc/enva
   newTag: latest
 - name: rc-kube
   newName: ghcr.io/nekomeowww/rc/rc-kube

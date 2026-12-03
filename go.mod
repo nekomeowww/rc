@@ -1,6 +1,6 @@
 module github.com/nekomeowww/rc
 
-go 1.26.0
+go 1.26.8
 
 require (
 	al.essio.dev/pkg/shellescape v1.6.1

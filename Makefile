@@ -71,17 +71,24 @@ proto: buf protoc-gen-go protoc-gen-go-grpc ## Generate the Go SDK in apis/sdk/g
 proto-sync: ## Copy needy's protos into apis/proto; set NEEDY_PROTO_VERSION=vX.Y.Z to change the pinned release.
 	./hack/proto-sync $(NEEDY_PROTO_VERSION)
 
+# GO_MODULES lists the Go modules of this repository. envbuild is its own
+# module so the environment builder can later leave this repository; the
+# root go.work ties them together and ./... in one module never reaches the
+# other.
+GO_MODULES := . envbuild
+
 .PHONY: fmt
 fmt: ## Run go fmt against code.
-	go fmt ./...
+	@for mod in $(GO_MODULES); do (cd "$$mod" && go fmt ./...) || exit 1; done
 
 .PHONY: vet
 vet: ## Run go vet against code.
-	go vet ./...
+	@for mod in $(GO_MODULES); do (cd "$$mod" && go vet ./...) || exit 1; done
 
 .PHONY: test
 test: ## Run ordinary tests without Kubernetes binaries or a cluster.
 	go test ./... -coverprofile cover.out
+	cd envbuild && go test ./... -coverprofile cover.out
 
 .PHONY: test-integration
 test-integration: manifests generate fmt vet setup-envtest ## Run controller integration tests with envtest.
@@ -206,13 +213,15 @@ cleanup-test-e2e: cleanup-kind ## Tear down the Kind cluster used for e2e tests.
 lint: golangci-lint ## Run golangci-lint linter
 	# Keep formatters out of the goanalysis runner: goimports currently fails
 	# there with Go 1.26, while golangci-lint's dedicated fmt command is stable.
-	"$(GOLANGCI_LINT)" fmt --enable gofmt,goimports --diff
-	"$(GOLANGCI_LINT)" run --build-tags=integration
+	@for mod in $(GO_MODULES); do \
+		(cd "$$mod" && "$(GOLANGCI_LINT)" fmt --enable gofmt,goimports --diff && "$(GOLANGCI_LINT)" run --build-tags=integration) || exit 1; \
+	done
 
 .PHONY: lint-fix
 lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
-	"$(GOLANGCI_LINT)" fmt --enable gofmt,goimports
-	"$(GOLANGCI_LINT)" run --build-tags=integration --fix
+	@for mod in $(GO_MODULES); do \
+		(cd "$$mod" && "$(GOLANGCI_LINT)" fmt --enable gofmt,goimports && "$(GOLANGCI_LINT)" run --build-tags=integration --fix) || exit 1; \
+	done
 
 .PHONY: lint-config
 lint-config: golangci-lint ## Verify golangci-lint linter configuration

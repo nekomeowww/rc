@@ -39,7 +39,7 @@ func CompileDevContainer(data []byte) (*EnvSpec, error) {
 	if strings.TrimSpace(cfg.DockerFile) != "" ||
 		(cfg.Build != nil && strings.TrimSpace(cfg.Build.Dockerfile) != "") {
 		return nil, fmt.Errorf(
-			"devcontainer dockerfile builds are not supported in %s; use an image with bake steps",
+			"devcontainer dockerfile builds are not supported in %s; use an image with system layers",
 			SchemaVersionV1,
 		)
 	}
@@ -50,8 +50,8 @@ func CompileDevContainer(data []byte) (*EnvSpec, error) {
 	spec := &EnvSpec{
 		SchemaVersion: SchemaVersionV1,
 		Platform: PlatformSpec{
-			OS:   PlatformOSLinux,
-			Arch: PlatformArchAMD64,
+			OS:   OSLinux,
+			Arch: ArchAMD64,
 		},
 		Base: BaseSpec{
 			Image: strings.TrimSpace(cfg.Image),
@@ -81,20 +81,20 @@ func applyDevContainerFeatures(spec *EnvSpec, features map[string]any) error {
 	}
 
 	refs := sortedMapKeys(features)
-	layers := make([]BakeLayer, 0, len(refs))
+	layers := make([]SystemLayer, 0, len(refs))
 	for _, ref := range refs {
 		with, err := parseDevContainerFeatureOptions(ref, features[ref])
 		if err != nil {
 			return err
 		}
-		layers = append(layers, BakeLayer{
+		layers = append(layers, SystemLayer{
 			Feature: &DevContainerFeature{
 				Ref:  ref,
 				With: with,
 			},
 		})
 	}
-	spec.Bake = &BakeSpec{
+	spec.System = &SystemSpec{
 		Layers: layers,
 	}
 	return nil

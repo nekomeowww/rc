@@ -219,14 +219,14 @@ func TestBuildOverlays(t *testing.T) {
 	t.Run("builds an overlay from an empty mount path", func(t *testing.T) {
 		t.Parallel()
 
-		// Whatever the base image or a bake step put at the mount path is not
+		// Whatever the base image or a system step put at the mount path is not
 		// covered by the overlay key, so it must not end up in the overlay
 		// image other environments reuse. The mount hides it at runtime.
 		b, _, pusher, runner, opts := newOverlayTest(t, pixiOverlay())
 		fromBase := filepath.Join(opts.Root, "opt/rc/setups/py/from-base")
 		require.NoError(t, os.MkdirAll(filepath.Dir(fromBase), 0o755))
 		require.NoError(t, os.WriteFile(fromBase, []byte("base"), 0o644))
-		runner.files[stepInstallPackages]["opt/rc/setups/py/lib/from-bake"] = "bake"
+		runner.files[stepInstallPackages]["opt/rc/setups/py/lib/from-system"] = "system"
 		build(t, b, opts)
 
 		var overlay registry.PushRequest
@@ -237,7 +237,7 @@ func TestBuildOverlays(t *testing.T) {
 		}
 		overlayLayer := readLayer(t, overlay.Layer)
 		assert.NotContains(t, overlayLayer, "from-base")
-		assert.NotContains(t, overlayLayer, "lib/from-bake")
+		assert.NotContains(t, overlayLayer, "lib/from-system")
 		assert.Contains(t, overlayLayer, "pixi.toml")
 	})
 
@@ -391,8 +391,8 @@ func TestOverlayKey(t *testing.T) {
 		t.Parallel()
 
 		platform := envspec.PlatformSpec{
-			OS:   envspec.PlatformOSLinux,
-			Arch: envspec.PlatformArchAMD64,
+			OS:   envspec.OSLinux,
+			Arch: envspec.ArchAMD64,
 		}
 		a, err := OverlayKey(platform, pixiOverlay(), "", "")
 		require.NoError(t, err)

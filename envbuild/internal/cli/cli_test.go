@@ -45,7 +45,7 @@ const (
 	testSecretValue   = "super-secret"
 	testEnvSpecSecret = `{"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},` +
 		`"base":{"image":"registry.example.com/base:latest"},` +
-		`"bake":{"layers":[{"name":"hello","run":"echo hello","env":{"NPM_TOKEN":{"type":"secret","value":"npm_token"}}}]}}`
+		`"system":{"layers":[{"name":"hello","run":"echo hello","env":{"NPM_TOKEN":{"type":"secret","value":"npm_token"}}}]}}`
 )
 
 // fakeEnvBuildRegistry resolves digests, answers HEAD, and records pushes.

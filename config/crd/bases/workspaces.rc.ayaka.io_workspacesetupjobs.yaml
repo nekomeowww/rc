@@ -79,7 +79,7 @@ spec:
                   properties:
                     id:
                       description: id is the build secret identifier referenced by
-                        EnvSpec bake env entries.
+                        EnvSpec system env entries.
                       maxLength: 64
                       minLength: 1
                       pattern: ^[a-zA-Z0-9._-]+$

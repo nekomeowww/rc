@@ -191,7 +191,7 @@ func copyExecutable(src, dst string) error {
 // overlayToolsDigest hashes the binaries in toolsDir that build an overlay of
 // kind. The envbuild image pins their versions, so the digest changes exactly
 // when a release ships another tool version.
-func overlayToolsDigest(toolsDir, kind string) (string, error) {
+func overlayToolsDigest(toolsDir string, kind envspec.OverlayKind) (string, error) {
 	if toolsDir == "" {
 		toolsDir = DefaultToolsDir
 	}
@@ -216,7 +216,7 @@ func overlayToolsDigest(toolsDir, kind string) (string, error) {
 	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
-func overlayTool(kind string) string {
+func overlayTool(kind envspec.OverlayKind) string {
 	if kind == envspec.OverlayKindProto {
 		return toolProto
 	}
@@ -322,7 +322,7 @@ func activationFile(scratch, name string) string {
 // root. A lockfile with another name is also written as pixi.lock, where
 // pixi looks for it.
 // writeOverlayFiles empties the mount path and writes the overlay's input
-// files there. Whatever the base image or a bake step left at the mount path
+// files there. Whatever the base image or a system step left at the mount path
 // is not covered by the overlay key, so it must not reach the overlay image
 // other environments reuse; at runtime the mounted overlay hides it anyway.
 func writeOverlayFiles(root string, po PreparedOverlay) error {
@@ -520,7 +520,7 @@ func (b *Builder) publishOverlays(
 			phaseDurations[phaseBuildOverlays+"_push"] = time.Since(start).Milliseconds()
 		}
 	}()
-	platform := ociPlatform(opts.Spec.Platform)
+	platform := opts.Spec.Platform.OCI()
 	out := make([]envspec.ResolvedOverlay, 0, len(prepared.Overlays))
 	for _, po := range prepared.Overlays {
 		if po.Resolved != nil {

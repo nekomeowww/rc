@@ -22,7 +22,7 @@ const (
 type buildKeyPayload struct {
 	Platform       PlatformSpec `json:"platform"`
 	BaseDigest     string       `json:"baseDigest"`
-	Bake           *BakeSpec    `json:"bake,omitempty"`
+	System         *SystemSpec  `json:"system,omitempty"`
 	Overlays       []OverlayRef `json:"overlays,omitempty"`
 	BuilderVersion string       `json:"builderVersion"`
 }
@@ -34,7 +34,7 @@ type contentHashPayload struct {
 }
 
 // BuildKey computes the deterministic OCI image build deduplication key:
-// SHA256("envspec.build.v1:" + JCS(platform, baseDigest, bake, overlays, builderVersion)).
+// SHA256("envspec.build.v1:" + JCS(platform, baseDigest, system, overlays, builderVersion)).
 // It is unaffected by EnvValue.Label, UserSpace, and Runtime.
 //
 // NOTICE: only the base image is keyed by digest. Feature refs, package
@@ -55,7 +55,7 @@ func (s *EnvSpec) BuildKey(baseDigest, builderVersion string) (string, error) {
 	payload := buildKeyPayload{
 		Platform:       s.Platform,
 		BaseDigest:     baseDigest,
-		Bake:           sanitizeBakeForHash(s.Bake),
+		System:         sanitizeSystemForHash(s.System),
 		Overlays:       s.Overlays,
 		BuilderVersion: builderVersion,
 	}
@@ -115,19 +115,19 @@ func sha256Prefixed(prefix string, payload []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func sanitizeBakeForHash(b *BakeSpec) *BakeSpec {
+func sanitizeSystemForHash(b *SystemSpec) *SystemSpec {
 	if b == nil {
 		return nil
 	}
-	out := &BakeSpec{
+	out := &SystemSpec{
 		PackageManager: b.PackageManager,
 		Packages:       slices.Clone(b.Packages),
 		Env:            stripEnvLabels(b.Env),
 	}
 	if len(b.Layers) > 0 {
-		out.Layers = make([]BakeLayer, len(b.Layers))
+		out.Layers = make([]SystemLayer, len(b.Layers))
 		for i, layer := range b.Layers {
-			out.Layers[i] = BakeLayer{
+			out.Layers[i] = SystemLayer{
 				Name:    layer.Name,
 				Feature: cloneFeature(layer.Feature),
 				Run:     layer.Run,

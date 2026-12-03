@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"al.essio.dev/pkg/shellescape"
-	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/nekomeowww/rc/envbuild/pkg/envspec"
 )
@@ -31,8 +30,6 @@ const (
 	DefaultRemoteUID = 1000
 	// DefaultRemoteGID is the numeric GID of the non-root runtime user.
 	DefaultRemoteGID = 1000
-
-	pkgMgrAPT = "apt"
 )
 
 // ResolveBaseImageRef returns the image reference an EnvSpec builds on: its
@@ -54,7 +51,7 @@ func ResolveBaseImageRef(base envspec.BaseSpec, presets map[string]string) (stri
 
 // packagesScript returns the shell script that installs packages with
 // pkgMgr, or with the first package manager found when pkgMgr is auto.
-func packagesScript(pkgMgr string, packages []string) string {
+func packagesScript(pkgMgr envspec.PackageManager, packages []string) string {
 	quoted := make([]string, len(packages))
 	for i, p := range packages {
 		quoted[i] = shellescape.Quote(p)
@@ -62,16 +59,16 @@ func packagesScript(pkgMgr string, packages []string) string {
 	pkgList := strings.Join(quoted, " ")
 
 	switch pkgMgr {
-	case pkgMgrAPT:
+	case envspec.PackageManagerAPT:
 		return fmt.Sprintf(
 			"export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get install -y --no-install-recommends %s",
 			pkgList,
 		)
-	case "apk":
+	case envspec.PackageManagerAPK:
 		return fmt.Sprintf("apk add --no-cache %s", pkgList)
-	case "dnf":
+	case envspec.PackageManagerDNF:
 		return fmt.Sprintf("dnf install -y %s && dnf clean all", pkgList)
-	case "pacman":
+	case envspec.PackageManagerPacman:
 		return fmt.Sprintf("pacman -Sy --noconfirm %s", pkgList)
 	default:
 		// auto-detect package manager at build time
@@ -87,13 +84,6 @@ func packagesScript(pkgMgr string, packages []string) string {
 			pkgList,
 			pkgList,
 		)
-	}
-}
-
-func ociPlatform(p envspec.PlatformSpec) ocispecs.Platform {
-	return ocispecs.Platform{
-		OS:           p.OS,
-		Architecture: p.Arch,
 	}
 }
 
@@ -127,9 +117,9 @@ const (
 // SetupLabelPayload is stored as JSON in the SetupLabelKey label of a built
 // overlay image, so a later build reusing the image knows its activation.
 type SetupLabelPayload struct {
-	SchemaVersion string                  `json:"schemaVersion"`
+	SchemaVersion envspec.SchemaVersion   `json:"schemaVersion"`
 	Name          string                  `json:"name"`
-	Kind          string                  `json:"kind"`
+	Kind          envspec.OverlayKind     `json:"kind"`
 	MountPath     string                  `json:"mountPath"`
 	Platform      envspec.PlatformSpec    `json:"platform"`
 	Activation    *envspec.ActivationSpec `json:"activation,omitempty"`

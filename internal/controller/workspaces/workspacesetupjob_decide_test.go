@@ -348,8 +348,8 @@ func mustRenderSetupJob(t *testing.T, in RenderSetupJobInput) *batchv1.Job {
 
 	if in.Platform == (envspec.PlatformSpec{}) {
 		in.Platform = envspec.PlatformSpec{
-			OS:   envspec.PlatformOSLinux,
-			Arch: envspec.PlatformArchAMD64,
+			OS:   envspec.OSLinux,
+			Arch: envspec.ArchAMD64,
 		}
 	}
 	if in.BaseImage == "" {
@@ -919,7 +919,7 @@ func TestDecodeAndApplyBuildResult(t *testing.T) {
 		},
 		Steps: []report.BuildStepSummary{
 			{
-				Name:       "bake",
+				Name:       "system",
 				Status:     report.StepStatusCompleted,
 				DurationMs: 1200,
 			},
@@ -1075,13 +1075,13 @@ func TestRenderSetupJobPlatform(t *testing.T) {
 		// The captured layer is appended to the base image of the EnvSpec
 		// platform, so the setup must run on a node of that platform.
 		podSpec := renderPlatformTestJob(t, testBaseImage, envspec.PlatformSpec{
-			OS:   envspec.PlatformOSLinux,
-			Arch: envspec.PlatformArchARM64,
+			OS:   envspec.OSLinux,
+			Arch: envspec.ArchARM64,
 		})
 
 		assert.Equal(t, map[string]string{
-			corev1.LabelOSStable:   envspec.PlatformOSLinux,
-			corev1.LabelArchStable: envspec.PlatformArchARM64,
+			corev1.LabelOSStable:   envspec.OSLinux.String(),
+			corev1.LabelArchStable: envspec.ArchARM64.String(),
 		}, podSpec.NodeSelector)
 	})
 
@@ -1099,8 +1099,8 @@ func TestRenderSetupJobPlatform(t *testing.T) {
 		// prepare resolves the tag's current digest and publish appends to it; a
 		// stale cached tag on the node would put the layer on another base.
 		platform := envspec.PlatformSpec{
-			OS:   envspec.PlatformOSLinux,
-			Arch: envspec.PlatformArchAMD64,
+			OS:   envspec.OSLinux,
+			Arch: envspec.ArchAMD64,
 		}
 		tagged := renderPlatformTestJob(t, "registry.example.com/library/ubuntu:24.04", platform)
 		pinned := renderPlatformTestJob(t, "registry.example.com/library/ubuntu@sha256:"+strings.Repeat("a", 64), platform)

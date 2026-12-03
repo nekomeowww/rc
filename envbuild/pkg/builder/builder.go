@@ -47,14 +47,14 @@ type Step struct {
 	Env map[string]string
 }
 
-// Plan is the ordered list of steps of an EnvSpec bake and the
+// Plan is the ordered list of steps of the system section of an EnvSpec and the
 // environment variables the resulting image declares.
 type Plan struct {
 	Steps    []Step
 	ImageEnv map[string]string
 }
 
-// PlanSteps turns the bake of spec into ordered shell steps: packages
+// PlanSteps turns the system section of spec into ordered shell steps: packages
 // first, then features and run layers in their declared order. Overlays are
 // built separately, see buildOverlays. Features must
 // be pre-fetched, sorted as feature.PrefetchFeatures returns them. secrets maps secret
@@ -63,14 +63,14 @@ func PlanSteps(spec *envspec.EnvSpec, features []feature.Prepared, secrets map[s
 	plan := &Plan{
 		ImageEnv: map[string]string{},
 	}
-	if spec.Bake == nil {
+	if spec.System == nil {
 		return plan, nil
 	}
 
-	if len(spec.Bake.Packages) > 0 {
+	if len(spec.System.Packages) > 0 {
 		plan.Steps = append(plan.Steps, Step{
 			Name:   "install-packages",
-			Script: packagesScript(spec.Bake.PackageManager, spec.Bake.Packages),
+			Script: packagesScript(spec.System.PackageManager, spec.System.Packages),
 			Env:    map[string]string{},
 		})
 	}
@@ -79,26 +79,26 @@ func PlanSteps(spec *envspec.EnvSpec, features []feature.Prepared, secrets map[s
 	// them) at the feature slots of the layer list, while each keeps the
 	// env of the layer that declared it.
 	featureLayerEnv := map[string]map[string]envspec.EnvValue{}
-	for _, layer := range spec.Bake.Layers {
+	for _, layer := range spec.System.Layers {
 		if layer.Feature != nil {
 			featureLayerEnv[layer.Feature.Ref] = layer.Env
 		}
 	}
 	featureCursor := 0
-	for i, layer := range spec.Bake.Layers {
+	for i, layer := range spec.System.Layers {
 		layerVars := layer.Env
 		var pf feature.Prepared
 		if layer.Feature != nil {
 			if featureCursor >= len(features) {
-				return nil, fmt.Errorf("bake.layers[%d]: feature %q was not pre-fetched", i, layer.Feature.Ref)
+				return nil, fmt.Errorf("system.layers[%d]: feature %q was not pre-fetched", i, layer.Feature.Ref)
 			}
 			pf = features[featureCursor]
 			featureCursor++
 			layerVars = featureLayerEnv[pf.Ref]
 		}
-		layerEnv, err := resolveStepEnv(mergeEnvMaps(spec.Bake.Env, layerVars), secrets)
+		layerEnv, err := resolveStepEnv(mergeEnvMaps(spec.System.Env, layerVars), secrets)
 		if err != nil {
-			return nil, fmt.Errorf("bake.layers[%d]: %w", i, err)
+			return nil, fmt.Errorf("system.layers[%d]: %w", i, err)
 		}
 		env := maps.Clone(plan.ImageEnv)
 		maps.Copy(env, layerEnv)
@@ -122,7 +122,7 @@ func PlanSteps(spec *envspec.EnvSpec, features []feature.Prepared, secrets map[s
 		case strings.TrimSpace(layer.Run) != "":
 			name := layer.Name
 			if name == "" {
-				name = fmt.Sprintf("bake-run-%d", i)
+				name = fmt.Sprintf("system-run-%d", i)
 			}
 			plan.Steps = append(plan.Steps, Step{
 				Name:   name,
@@ -467,7 +467,7 @@ func RunSetup(ctx context.Context, opts Options, prepared *PreparedBuild) (*Setu
 	return run, nil
 }
 
-// runEnvironment runs the bake steps in place and captures what they changed
+// runEnvironment runs the system section steps in place and captures what they changed
 // under root, except the overlays' mount paths, into the environment layer.
 func runEnvironment(
 	ctx context.Context,
@@ -623,7 +623,7 @@ func (b *Builder) pushEnvironment(
 	digest, err := b.pusher.AppendAndPush(ctx, registry.PushRequest{
 		BaseRef:   prepared.BaseRef,
 		TargetRef: prepared.EnvTagRef,
-		Platform:  ociPlatform(opts.Spec.Platform),
+		Platform:  opts.Spec.Platform.OCI(),
 		Layer: func() (io.ReadCloser, error) {
 			return OpenOutputFile(opts.OutputDir, envLayerFile)
 		},
@@ -648,8 +648,8 @@ func prefetchFeatures(
 	phaseDurations map[string]int64,
 ) ([]feature.Prepared, error) {
 	var raw []envspec.DevContainerFeature
-	if spec.Bake != nil {
-		for _, layer := range spec.Bake.Layers {
+	if spec.System != nil {
+		for _, layer := range spec.System.Layers {
 			if layer.Feature != nil {
 				raw = append(raw, *layer.Feature)
 			}

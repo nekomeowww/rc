@@ -3,6 +3,7 @@
 > Status: Proposed (2026-11-30)
 > Migration notice (2026-12-02): the BuildKit builder described here was replaced by building in place in the device sandbox; see [In-sandbox setup capture](2026-12-02-in-sandbox-setup-capture-design.md) and [ADR-0014](../../../adr/0014-build-envspecs-with-workspace-setup-jobs.md). This note is kept as historical evidence.
 > Path notice (2026-12-03): `pkg/envspec`, `pkg/envbuilder`, and `pkg/fslayer` moved to the `envbuild/` module (`envbuild/pkg/envspec`, `envbuild/pkg/builder` split into `builder`/`feature`/`registry`/`report`, `envbuild/pkg/fslayer`), and `rc-kube envbuild` became the `envbuild` binary.
+> Rename notice (2026-12-03): the EnvSpec `bake` section is now `system` (`BakeSpec` is `SystemSpec`, `BakeLayer` is `SystemLayer`), and `buildKey` hashes the `system` key.
 > Related: [EnvSpec Architecture Design](2026-11-30-envspec-architecture-design.md), [ImageVolume, Nix & BuildKit Evidence](2026-11-30-imagevolume-and-buildkit-evidence.md)
 
 ## 1. Canonical Go Types (`pkg/envspec`)

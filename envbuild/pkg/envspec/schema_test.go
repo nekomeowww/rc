@@ -31,7 +31,7 @@ func TestJSONSchema(t *testing.T) {
 		"schemaVersion",
 		"platform",
 		"base",
-		"bake",
+		"system",
 		"overlays",
 		"userSpace",
 		"runtime",
@@ -42,10 +42,54 @@ func TestJSONSchema(t *testing.T) {
 	defs, ok := doc["$defs"].(map[string]any)
 	require.True(t, ok)
 
-	bakeDef, ok := defs["BakeSpec"].(map[string]any)
+	systemDef, ok := defs["SystemSpec"].(map[string]any)
 	require.True(t, ok)
-	bakeProps, ok := bakeDef["properties"].(map[string]any)
+	systemProps, ok := systemDef["properties"].(map[string]any)
 	require.True(t, ok)
-	assert.NotContains(t, bakeProps, "dockerfile", "V1 JSON Schema must omit bake.dockerfile")
-	assert.Equal(t, false, bakeDef["additionalProperties"])
+	assert.NotContains(t, systemProps, "dockerfile", "V1 JSON Schema must omit system.dockerfile")
+	assert.Equal(t, false, systemDef["additionalProperties"])
+
+	enums := map[string][]any{
+		"OS": {
+			"linux",
+			"windows",
+			"darwin",
+		},
+		"Arch": {
+			"amd64",
+			"arm64",
+		},
+		"OverlayKind": {
+			"oci",
+			testPixiName,
+			"proto",
+			"nix",
+			"weights",
+		},
+		"PackageManager": {
+			"auto",
+			"apt",
+			"apk",
+			"dnf",
+			"pacman",
+		},
+		"ToolManager": {
+			"auto",
+			"mise",
+			"proto",
+		},
+		"EnvValueType": {
+			"literal",
+			"secret",
+		},
+		"SchemaVersion": {
+			"envspec/v1",
+		},
+	}
+	for name, want := range enums {
+		def, ok := defs[name].(map[string]any)
+		require.True(t, ok, "missing $defs/%s", name)
+		assert.Equal(t, "string", def["type"], name)
+		assert.Equal(t, want, def["enum"], name)
+	}
 }

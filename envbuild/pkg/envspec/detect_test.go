@@ -47,7 +47,7 @@ func TestDetectRepository(t *testing.T) {
 
 		require.Len(t, spec.Overlays, 1)
 		assert.Equal(t, envspec.OverlayRef{
-			Name:     "pixi",
+			Name:     testPixiName,
 			Kind:     envspec.OverlayKindPixi,
 			LockPath: testPixiLock,
 			Default:  true,
@@ -58,7 +58,7 @@ func TestDetectRepository(t *testing.T) {
 		}, spec.Overlays[0])
 
 		require.NotNil(t, spec.UserSpace)
-		assert.Equal(t, "mise", spec.UserSpace.ToolManager)
+		assert.Equal(t, envspec.ToolManagerMise, spec.UserSpace.ToolManager)
 		assert.Equal(t, map[string]string{
 			"rust":       "1.84",
 			testNodeTool: "22",

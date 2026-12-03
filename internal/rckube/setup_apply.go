@@ -18,6 +18,7 @@ package rckube
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -128,7 +129,7 @@ func ApplyUserSpace(ctx context.Context, spec *envspec.UserSpec, opts ApplyUserS
 		return err
 	}
 
-	homeDir := resolveSetupHomeDir(opts.HomeDir)
+	homeDir := cmp.Or(opts.HomeDir, rcnative.HomeDir())
 	workspaceDir := resolveSetupWorkspaceDir(opts.WorkspaceDir)
 	runner := opts.Runner
 	if runner == nil {
@@ -719,17 +720,6 @@ func writeMarkerAtomic(markerPath string) error {
 	content := []byte(time.Now().UTC().Format(time.RFC3339Nano) + "\n")
 
 	return writeFileAtomic(markerPath, content, 0o644)
-}
-
-func resolveSetupHomeDir(override string) string {
-	if override != "" {
-		return override
-	}
-	if envHome := os.Getenv("HOME"); envHome != "" && envHome != "/" {
-		return envHome
-	}
-
-	return rcnative.Current().Home
 }
 
 func resolveSetupWorkspaceDir(override string) string {

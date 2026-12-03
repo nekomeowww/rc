@@ -18,6 +18,7 @@ limitations under the License.
 package lifecycle
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -126,7 +127,7 @@ func Run(ctx context.Context, actions []Action, stdin io.Reader, stdout, stderr 
 
 // RunWithOptions executes actions serially with explicit runtime options.
 func RunWithOptions(ctx context.Context, actions []Action, stdin io.Reader, stdout, stderr io.Writer, opts RunOptions) error {
-	homeDir := resolveHomeDir(opts.HomeDir)
+	homeDir := cmp.Or(opts.HomeDir, rcnative.HomeDir())
 	for index, action := range actions {
 		if err := runAction(ctx, index, action, homeDir, stdin, stdout, stderr); err != nil {
 			return err
@@ -215,17 +216,6 @@ func writeDoneMarker(markerPath string) error {
 	}
 
 	return os.Rename(tmpPath, markerPath)
-}
-
-func resolveHomeDir(override string) string {
-	if override != "" {
-		return override
-	}
-	if envHome := os.Getenv("HOME"); envHome != "" && envHome != "/" {
-		return envHome
-	}
-
-	return rcnative.Current().Home
 }
 
 func actionLabel(index int, action Action) string {

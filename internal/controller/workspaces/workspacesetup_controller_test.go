@@ -227,7 +227,7 @@ func TestWorkspaceSetupsCompositionAndRuntimeEnv(t *testing.T) {
 	assert.Equal(t, reasonSetupEnvConflict, reason)
 	assert.Contains(t, message, "SHARED_VAR")
 
-	// With AllowEnvOverride on cuda, composition succeeds and feeds into 00-merged.env / 10-hooks.sh.
+	// With AllowEnvOverride on cuda, composition succeeds and feeds into the runtime env.
 	rev2 := int64(2)
 	ws := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "ws-ok", Namespace: testNamespace, UID: "ws-ok-uid"},
@@ -254,7 +254,7 @@ func TestWorkspaceSetupsCompositionAndRuntimeEnv(t *testing.T) {
 	pod, err := workspaceRuntimePod(ws, resolved)
 	require.NoError(t, err)
 
-	// Extract RC_WORKSPACE_ENV_MANIFEST and materialize 00-merged.env + 10-hooks.sh.
+	// Extract RC_WORKSPACE_ENV_MANIFEST and materialize the runtime env.
 	var encodedManifest string
 	for _, envVar := range pod.Spec.Containers[0].Env {
 		if envVar.Name == rckube.WorkspaceEnvManifestVar {

@@ -153,7 +153,7 @@ type Supervisor struct {
 	serviceBackoff serviceBackoff
 
 	// runtimeActivations and runtimeEnv hold the unified runtime environment
-	// materialized into <runtimeRoot>/env/00-merged.env and 10-hooks.sh.
+	// passed to every entrypoint and written to <runtimeRoot>/env/10-hooks.sh.
 	runtimeActivations []RuntimeActivation
 	runtimeEnv         map[string]string
 
@@ -216,8 +216,8 @@ func (supervisor *Supervisor) initRuntimeEnv() {
 	supervisor.runtimeEnv = merged
 }
 
-// RuntimeEnv returns a copy of the unified runtime environment materialized
-// into 00-merged.env for this supervisor.
+// RuntimeEnv returns a copy of the unified runtime environment of this
+// supervisor.
 func (supervisor *Supervisor) RuntimeEnv() map[string]string {
 	supervisor.mu.RLock()
 	defer supervisor.mu.RUnlock()

@@ -17,7 +17,6 @@ limitations under the License.
 package rckube
 
 import (
-	"bufio"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -26,7 +25,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -37,9 +35,6 @@ const (
 	// WorkspaceEnvPrefix names the runtime container variables that carry
 	// Secret and ConfigMap values referenced by Workspace.Spec.Env.
 	WorkspaceEnvPrefix = "RC_WORKSPACE_ENV_"
-	// MergedEnvFileName is the execve-ready environment file materialized
-	// under <runtimeRoot>/env/00-merged.env.
-	MergedEnvFileName = "00-merged.env"
 	// ShellHooksFileName is the interactive/login shell hook script
 	// materialized under <runtimeRoot>/env/10-hooks.sh.
 	ShellHooksFileName = "10-hooks.sh"
@@ -60,8 +55,8 @@ type WorkspaceEnvManifest struct {
 }
 
 // RuntimeActivation describes optional runtime environment activations (for
-// example from Spec 2 WorkspaceSetup overlays) merged into 00-merged.env and
-// 10-hooks.sh.
+// example from Spec 2 WorkspaceSetup overlays) merged into the runtime env
+// and 10-hooks.sh.
 type RuntimeActivation struct {
 	Env         map[string]string
 	PathPrepend []string
@@ -93,15 +88,9 @@ func DecodeWorkspaceEnvManifest(encoded string) (WorkspaceEnvManifest, error) {
 	return manifest, nil
 }
 
-// RuntimeEnvDir returns the directory under runtimeRoot holding 00-merged.env
-// and 10-hooks.sh.
+// RuntimeEnvDir returns the directory under runtimeRoot holding 10-hooks.sh.
 func RuntimeEnvDir(runtimeRoot string) string {
 	return filepath.Join(runtimeRoot, "env")
-}
-
-// MergedEnvPath returns the path to 00-merged.env under runtimeRoot.
-func MergedEnvPath(runtimeRoot string) string {
-	return filepath.Join(RuntimeEnvDir(runtimeRoot), MergedEnvFileName)
 }
 
 // ShellHooksPath returns the path to 10-hooks.sh under runtimeRoot.
@@ -110,8 +99,8 @@ func ShellHooksPath(runtimeRoot string) string {
 }
 
 // WithRuntimeActivation configures additional runtime environment activations
-// (such as Spec 2 WorkspaceSetup overlays) merged into 00-merged.env and
-// 10-hooks.sh.
+// (such as Spec 2 WorkspaceSetup overlays) merged into the runtime env
+// and 10-hooks.sh.
 func WithRuntimeActivation(activation RuntimeActivation) SupervisorOption {
 	return func(supervisor *Supervisor) {
 		supervisor.runtimeActivations = append(supervisor.runtimeActivations, RuntimeActivation{
@@ -212,7 +201,7 @@ func BaselineNonRootEnv(homeDir string, existing map[string]string) map[string]s
 
 // MaterializeRuntimeEnv computes the unified runtime environment from non-root
 // baseline defaults, explicit RuntimeActivations (e.g. WorkspaceSetup and
-// Workspace.Spec.Env), and writes 00-merged.env and 10-hooks.sh under
+// Workspace.Spec.Env), and writes 10-hooks.sh under
 // <runtimeRoot>/env/. It returns the merged environment map that execve
 // entrypoints should inherit.
 func MaterializeRuntimeEnv(runtimeRoot, homeDir string, processEnv []string, activations ...RuntimeActivation) (map[string]string, error) {
@@ -240,87 +229,14 @@ func MaterializeRuntimeEnv(runtimeRoot, homeDir string, processEnv []string, act
 		if err := os.MkdirAll(envDir, 0o755); err != nil {
 			return nil, fmt.Errorf("create runtime env directory: %w", err)
 		}
-		if err := os.WriteFile(MergedEnvPath(runtimeRoot), []byte(FormatMergedEnv(merged)), 0o600); err != nil {
-			return nil, fmt.Errorf("write %s: %w", MergedEnvFileName, err)
-		}
-		// REVIEW: 00-merged.env is 0600 because merged can hold values resolved from
-		// Secrets (Workspace.Spec.Env valueFrom), but 10-hooks.sh exports the same
-		// values (every name but PATH, FormatShellHooks) with mode 0644. Decide
-		// whether the hooks file should be 0600 or reference 00-merged.env instead.
-		if err := os.WriteFile(ShellHooksPath(runtimeRoot), []byte(FormatShellHooks(merged, pathPrepends, shellHooks)), 0o644); err != nil {
+		// 0600: the hooks export Workspace env values, which can come from
+		// Secrets. Shells that source them run as the same user.
+		if err := os.WriteFile(ShellHooksPath(runtimeRoot), []byte(FormatShellHooks(merged, pathPrepends, shellHooks)), 0o600); err != nil {
 			return nil, fmt.Errorf("write %s: %w", ShellHooksFileName, err)
 		}
 	}
 
 	return merged, nil
-}
-
-// FormatMergedEnv renders a deterministic KEY=VALUE file suitable for
-// ParseMergedEnv. Single-line values without control characters are written
-// directly; multiline values are Go-quoted so round-tripping is lossless.
-func FormatMergedEnv(values map[string]string) string {
-	names := make([]string, 0, len(values))
-	for name := range values {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-
-	var builder strings.Builder
-	for _, name := range names {
-		value := values[name]
-		builder.WriteString(name)
-		builder.WriteByte('=')
-		if needsEnvQuoting(value) {
-			builder.WriteString(strconv.Quote(value))
-		} else {
-			builder.WriteString(value)
-		}
-		builder.WriteByte('\n')
-	}
-
-	return builder.String()
-}
-
-// ParseMergedEnv reads a 00-merged.env file formatted by FormatMergedEnv.
-func ParseMergedEnv(data string) (map[string]string, error) {
-	values := make(map[string]string)
-	scanner := bufio.NewScanner(strings.NewReader(data))
-	lineNumber := 0
-	for scanner.Scan() {
-		lineNumber++
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		name, rawValue, ok := strings.Cut(line, "=")
-		if !ok || name == "" {
-			return nil, fmt.Errorf("invalid merged env line %d", lineNumber)
-		}
-		if len(rawValue) >= 2 && rawValue[0] == '"' && rawValue[len(rawValue)-1] == '"' {
-			unquoted, err := strconv.Unquote(rawValue)
-			if err != nil {
-				return nil, fmt.Errorf("unquote merged env variable %s on line %d: %w", name, lineNumber, err)
-			}
-			values[name] = unquoted
-		} else {
-			values[name] = rawValue
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-
-	return values, nil
-}
-
-// LoadMergedEnv reads and parses <runtimeRoot>/env/00-merged.env.
-func LoadMergedEnv(runtimeRoot string) (map[string]string, error) {
-	data, err := os.ReadFile(MergedEnvPath(runtimeRoot))
-	if err != nil {
-		return nil, err
-	}
-
-	return ParseMergedEnv(string(data))
 }
 
 // FormatShellHooks renders a POSIX-compatible 10-hooks.sh script exporting
@@ -376,17 +292,6 @@ func FormatShellHooks(values map[string]string, pathPrepends, shellHooks []strin
 
 func posixSingleQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
-}
-
-func needsEnvQuoting(value string) bool {
-	if strings.ContainsAny(value, "\n\r") {
-		return true
-	}
-	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
-		return true
-	}
-
-	return false
 }
 
 func prependPath(prepends []string, current string) string {

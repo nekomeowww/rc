@@ -72,23 +72,10 @@ func newSetupApplyCommand() *cobra.Command {
 
 	command.Flags().StringVar(&specFile, "spec-file", "", "Path to a JSON or YAML UserSpec file (or '-' for stdin)")
 	command.Flags().StringVar(&specBase64, "spec-base64", "", "Base64-encoded JSON or YAML UserSpec payload")
-	command.Flags().StringVar(&homeDir, "home", defaultSetupHome(), "Target user home directory")
+	command.Flags().StringVar(&homeDir, "home", rcnative.HomeDir(), "Target user home directory")
 	command.Flags().StringVar(&workspaceDir, "workspace", envspec.DefaultWorkdir, "Target workspace directory")
 
 	return command
-}
-
-// REVIEW: This accepts HOME=/ while resolveSetupHomeDir in
-// `internal/rckube/setup_apply.go` and resolveHomeDir in
-// `internal/lifecycle/action.go` treat it as unset. The flag default always
-// reaches ApplyUserSpace as an override, so a process with HOME=/ applies
-// the UserSpec under /.
-func defaultSetupHome() string {
-	if envHome := os.Getenv("HOME"); envHome != "" {
-		return envHome
-	}
-
-	return rcnative.Current().Home
 }
 
 func readUserSpecPayload(specFile, specBase64 string, stdin io.Reader) ([]byte, error) {

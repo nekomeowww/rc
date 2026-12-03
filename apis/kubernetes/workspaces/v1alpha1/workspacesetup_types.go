@@ -63,7 +63,7 @@ type WorkspaceSetupPlatform struct {
 }
 
 // WorkspaceSetupActivation declares process environment activation metadata
-// merged into the Workspace runtime's 00-merged.env and 10-hooks.sh files.
+// merged into the Workspace runtime environment and its 10-hooks.sh.
 type WorkspaceSetupActivation struct {
 	// pathPrepend lists directories prepended to PATH in declaration order.
 	// +kubebuilder:validation:MaxItems=32

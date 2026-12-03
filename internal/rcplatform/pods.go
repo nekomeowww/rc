@@ -162,7 +162,7 @@ type WorkspacePodIntent struct {
 	ServiceEnvironment []corev1.EnvVar
 	// WorkspaceEnvironment holds the runtime container transport variables
 	// carrying Workspace.Spec.Env (manifest + Secret/ConfigMap key refs) so
-	// rc-kube materializes 00-merged.env and 10-hooks.sh for all entrypoints.
+	// rc-kube builds one runtime environment for all entrypoints.
 	WorkspaceEnvironment []corev1.EnvVar
 	// LXCFSDir is the host directory where LXCFS serves its files. When set,
 	// a Linux runtime bind-mounts the LXCFS views over the matching /proc and

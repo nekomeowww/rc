@@ -86,13 +86,25 @@ func TestMaterializeRuntimeEnv(t *testing.T) {
 		assert.True(t, strings.HasPrefix(merged["PATH"], "/opt/rc/setups/cuda/bin"+string(os.PathListSeparator)))
 	})
 
-	t.Run("round-trips the merged env file", func(t *testing.T) {
+	t.Run("writes only the shell hooks file", func(t *testing.T) {
 		t.Parallel()
 
-		// 00-merged.env must round-trip losslessly.
-		loaded, err := LoadMergedEnv(runtimeRoot)
+		entries, err := os.ReadDir(RuntimeEnvDir(runtimeRoot))
 		require.NoError(t, err)
-		assert.Equal(t, merged, loaded)
+		require.Len(t, entries, 1)
+		assert.Equal(t, ShellHooksFileName, entries[0].Name())
+	})
+
+	t.Run("keeps the shell hooks file private", func(t *testing.T) {
+		t.Parallel()
+
+		if runtime.GOOS == runtimeOSWindows {
+			t.Skip("POSIX file modes")
+		}
+		// The hooks export Workspace env values, which can come from Secrets.
+		info, err := os.Stat(ShellHooksPath(runtimeRoot))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	})
 
 	t.Run("writes hooks that POSIX sh can source", func(t *testing.T) {
@@ -163,11 +175,9 @@ func TestSupervisorRuntimeEnv(t *testing.T) {
 		assert.False(t, secretPresent)
 	})
 
-	t.Run("materializes the env files", func(t *testing.T) {
-		// 00-merged.env and 10-hooks.sh must be materialized under runtimeRoot/env.
-		_, err := os.Stat(MergedEnvPath(runtimeRoot))
-		require.NoError(t, err)
-		_, err = os.Stat(ShellHooksPath(runtimeRoot))
+	t.Run("materializes the shell hooks file", func(t *testing.T) {
+		// 10-hooks.sh must be materialized under runtimeRoot/env.
+		_, err := os.Stat(ShellHooksPath(runtimeRoot))
 		require.NoError(t, err)
 	})
 

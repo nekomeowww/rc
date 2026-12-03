@@ -170,6 +170,10 @@ func runAction(ctx context.Context, index int, action Action, homeDir string, st
 	command.Stdin = stdin
 	command.Stdout = stdout
 	command.Stderr = stderr
+	// NOTICE: On timeout the context kills only the direct child. When stdout or
+	// stderr is not an *os.File, a grandchild still holding the pipe would keep
+	// Run waiting on the copy; WaitDelay bounds that wait after the kill.
+	// Reference: `go doc os/exec.Cmd.WaitDelay`.
 	command.WaitDelay = 2 * time.Second
 
 	if err := command.Run(); err != nil {

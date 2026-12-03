@@ -268,6 +268,10 @@ func applyDotfiles(
 		return nil
 	}
 
+	// NOTICE: The marker is keyed by the DotfilesSpec (repository, ref, target
+	// path, install command), not by the fetched commit, so a ref naming a
+	// branch is applied once; later commits are pulled only after the spec
+	// changes.
 	markerPath := DotfilesMarkerPath(homeDir, dotfiles)
 	if _, err := os.Stat(markerPath); err == nil {
 		return nil

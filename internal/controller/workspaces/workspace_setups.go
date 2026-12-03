@@ -253,6 +253,10 @@ func workspaceTargetLibc(workspace *workspacesv1alpha1.Workspace, targetOS corev
 			return libc
 		}
 	}
+	// NOTICE: libc belongs to the runtime image, which rc does not inspect, so a
+	// Linux Workspace counts as glibc unless it sets rc.ayaka.io/libc. A musl
+	// image (for example Alpine) must set it, or glibc setups are admitted into
+	// a runtime they cannot run in.
 	if targetOS == corev1.Linux {
 		return defaultLinuxLibc
 	}

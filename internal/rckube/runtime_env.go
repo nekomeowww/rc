@@ -243,6 +243,10 @@ func MaterializeRuntimeEnv(runtimeRoot, homeDir string, processEnv []string, act
 		if err := os.WriteFile(MergedEnvPath(runtimeRoot), []byte(FormatMergedEnv(merged)), 0o600); err != nil {
 			return nil, fmt.Errorf("write %s: %w", MergedEnvFileName, err)
 		}
+		// REVIEW: 00-merged.env is 0600 because merged can hold values resolved from
+		// Secrets (Workspace.Spec.Env valueFrom), but 10-hooks.sh exports the same
+		// values (every name but PATH, FormatShellHooks) with mode 0644. Decide
+		// whether the hooks file should be 0600 or reference 00-merged.env instead.
 		if err := os.WriteFile(ShellHooksPath(runtimeRoot), []byte(FormatShellHooks(merged, pathPrepends, shellHooks)), 0o644); err != nil {
 			return nil, fmt.Errorf("write %s: %w", ShellHooksFileName, err)
 		}

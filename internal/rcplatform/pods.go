@@ -256,6 +256,12 @@ func setupImageVolumes(setups []WorkspaceSetupMount) ([]corev1.Volume, []corev1.
 	mounts := make([]corev1.VolumeMount, 0, len(setups))
 	for index, setup := range setups {
 		volumeName := fmt.Sprintf("setup-%d", index)
+		// NOTICE: IfNotPresent is safe because WorkspaceSetup images are digest
+		// references (validateWorkspaceSetupSpec), so a cached image is the same image.
+		// subPath must name a real directory in the image: the runtime rejects a
+		// subPath that resolves through an absolute symlink ("path escapes from
+		// parent").
+		// Reference: `docs/ai/references/envspec/2026-11-30-imagevolume-and-buildkit-evidence.md`.
 		volumes = append(volumes, corev1.Volume{
 			Name: volumeName,
 			VolumeSource: corev1.VolumeSource{
@@ -373,6 +379,10 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		if err != nil {
 			return nil, fmt.Errorf("encode Workspace initializer %s: %w", initializer.Name, err)
 		}
+		// NOTICE: Step Secret and ConfigMap volumes join the Pod's volumes, but only
+		// this step's init container mounts them; the runtime container's mounts
+		// never include them, so bootstrap credentials stay out of the long-lived
+		// runtime (ADR 0014, step-scoped secret isolation).
 		if len(initializer.Volumes) > 0 {
 			volumes = append(volumes, slices.Clone(initializer.Volumes)...)
 		}

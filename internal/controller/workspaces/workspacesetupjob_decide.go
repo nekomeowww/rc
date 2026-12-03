@@ -613,6 +613,9 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 	var imagePullSecrets []corev1.LocalObjectReference
 	if pushSecret := strings.TrimSpace(job.Spec.Output.PushSecretRef); pushSecret != "" {
 		// Base images often live in the same private registry the build pushes to.
+		// NOTICE: Only the kubelet reads imagePullSecrets to pull images; they are
+		// not mounted into any container, so setup-run still holds no registry
+		// credentials. The docker-config volume below goes to registryMounts only.
 		imagePullSecrets = append(imagePullSecrets, corev1.LocalObjectReference{
 			Name: pushSecret,
 		})
@@ -743,6 +746,10 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 					Labels: podLabels,
 				},
 				Spec: corev1.PodSpec{
+					// NOTICE: No service account token. No stage needs the Kubernetes
+					// API: the EnvSpec arrives from a ConfigMap volume and the result
+					// leaves through the termination log, so root setup code gets no
+					// credential to act as the namespace's service account.
 					RestartPolicy:                corev1.RestartPolicyNever,
 					AutomountServiceAccountToken: ptr.To(false),
 					RuntimeClassName:             runtimeClassName,
@@ -760,6 +767,13 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 							Type: corev1.SeccompProfileTypeRuntimeDefault,
 						},
 					},
+					// NOTICE: With RestartPolicyNever a failing init container fails
+					// the Pod and the main container never starts, so a stage that
+					// exited non-zero would leave no BuildResult termination log
+					// (DecodeBuildResultFromPods reads setup-publish only). prepare
+					// and run record failures in the work dir and exit 0 instead.
+					// Reference: runEnvBuildPrepare and runEnvBuildRun in
+					// `envbuild/internal/cli/cli.go`.
 					InitContainers: []corev1.Container{
 						install,
 						{
@@ -884,6 +898,13 @@ func envBuildInjection(image string) (corev1.Container, corev1.Volume, corev1.Vo
 
 // baseImagePullPolicy pulls a base image referenced by tag every time and
 // one pinned by digest only when it is missing.
+//
+// REVIEW: PullAlways narrows but does not close the base-tag race: prepare
+// resolves the tag to a digest, and the kubelet pulls the tag again later for
+// setup-run. A tag moved in between runs the setup in one base and appends its
+// layer to another. Closing it needs setup-run to use the digest prepare
+// resolved, which the controller only learns after rendering the Pod.
+// Reference: the NOTICE above ResolveDigest in `envbuild/pkg/builder/builder.go`.
 func baseImagePullPolicy(ref string) corev1.PullPolicy {
 	if strings.Contains(ref, "@sha256:") {
 		return corev1.PullIfNotPresent
@@ -920,6 +941,11 @@ func DecodeBuildResultFromPods(pods []corev1.Pod) (*report.BuildResult, error) {
 			if raw == "" {
 				continue
 			}
+			// NOTICE: The kubelet keeps at most 4096 bytes of a termination
+			// message, so envbuild trims the BuildResult to fit
+			// report.MaxTerminationLogBytes. A longer message would reach the
+			// controller cut short, as invalid JSON that fails to decode here.
+			// Reference: `envbuild/pkg/report/report.go`.
 			var res report.BuildResult
 			if err := json.Unmarshal([]byte(raw), &res); err != nil {
 				return nil, fmt.Errorf("decode build termination log from pod %s: %w", pods[i].Name, err)
@@ -1088,6 +1114,12 @@ func BuildPublishedWorkspaceSetup(
 	return desired
 }
 
+// NOTICE: Callers pass the MaxLength of the status field they fill (for
+// example 1024 for status.message and 2048 for failedStep.logTail), and
+// ApplyBuildResultToStatus caps lists and maps at their MaxItems and
+// MaxProperties. The API server rejects the whole status update when one value
+// exceeds its marker, so change a limit here and in
+// `apis/kubernetes/workspaces/v1alpha1/workspacesetupjob_types.go` together.
 func truncateString(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s

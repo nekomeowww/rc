@@ -42,6 +42,10 @@ const (
 	reasonInvalidSubPath    = "InvalidSetupSubPath"
 )
 
+// NOTICE: Setup images must be digest references. Runtime Pods mount them
+// with PullIfNotPresent, and the Workspace topology hash covers the image
+// reference, so only a new reference replaces runtime Pods; a tag could
+// change what a node serves without either noticing.
 var ociDigestImagePattern = regexp.MustCompile(`^.+@sha256:[a-f0-9]{64}$`)
 
 // WorkspaceSetupReconciler reconciles a WorkspaceSetup object.

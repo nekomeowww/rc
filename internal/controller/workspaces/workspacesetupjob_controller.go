@@ -43,6 +43,11 @@ import (
 	"github.com/nekomeowww/rc/internal/version"
 )
 
+// NOTICE: These intervals poll for changes no watch reports. The controller
+// watches WorkspaceSetupJobs and their Jobs only (SetupWithManager): a queued
+// WorkspaceSetupJob is not woken when another build frees a slot, and a Pod
+// that stays Unschedulable changes no Job status. The 30s poll keeps the slot
+// release close to DefaultUnschedulableSlotReleaseGrace (2m).
 const (
 	setupJobQueueRequeueAfter         = 10 * time.Second
 	setupJobUnschedulableRequeueAfter = 30 * time.Second
@@ -246,6 +251,10 @@ func (r *WorkspaceSetupJobReconciler) reconcilePending(
 	}
 
 	// Enforce per-namespace and cluster-wide concurrency limits.
+	// REVIEW: The list comes from the informer cache, which can lag behind a
+	// status update that just moved another WorkspaceSetupJob to Building, so
+	// the limits may briefly admit one build too many. Strict limits need an
+	// uncached read or a reservation written before the Job is created.
 	var allJobs workspacesv1alpha1.WorkspaceSetupJobList
 	if err := r.List(ctx, &allJobs); err != nil {
 		return ctrl.Result{}, fmt.Errorf("list WorkspaceSetupJobs for concurrency admission: %w", err)
@@ -444,6 +453,11 @@ func (r *WorkspaceSetupJobReconciler) upsertWorkspaceSetup(
 		return fmt.Errorf("get WorkspaceSetup %s/%s: %w", job.Namespace, overlay.Name, err)
 	}
 
+	// NOTICE: Workspaces mount WorkspaceSetups by name, so publishing must
+	// never replace one a person or another tool created (PublishConflict).
+	// REVIEW: The managed-by label marks any WorkspaceSetupJob as owner, so two
+	// WorkspaceSetupJobs in one namespace that publish an overlay with the same
+	// name replace each other's WorkspaceSetup; the last to finish wins.
 	if existing.Labels[SetupJobManagedByLabel] != SetupJobManagedByValue {
 		return fmt.Errorf("publish overlay %s: %w", overlay.Name, errUnmanagedWorkspaceSetup)
 	}

@@ -78,6 +78,11 @@ func newSetupApplyCommand() *cobra.Command {
 	return command
 }
 
+// REVIEW: This accepts HOME=/ while resolveSetupHomeDir in
+// `internal/rckube/setup_apply.go` and resolveHomeDir in
+// `internal/lifecycle/action.go` treat it as unset. The flag default always
+// reaches ApplyUserSpace as an override, so a process with HOME=/ applies
+// the UserSpec under /.
 func defaultSetupHome() string {
 	if envHome := os.Getenv("HOME"); envHome != "" {
 		return envHome

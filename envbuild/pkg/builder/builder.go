@@ -109,7 +109,7 @@ func PlanSteps(spec *envspec.EnvSpec, features []feature.Prepared, secrets map[s
 			env["_REMOTE_USER_HOME"] = DefaultRemoteUserHome
 			env["_CONTAINER_USER"] = DefaultRemoteUser
 			env["_CONTAINER_USER_HOME"] = DefaultRemoteUserHome
-			maps.Copy(env, feature.OptionEnv(pf.Metadata, pf.Options))
+			maps.Copy(env, pf.OptionEnv())
 			plan.Steps = append(plan.Steps, Step{
 				Name:   "install-feature-" + pf.Metadata.ID,
 				Script: fmt.Sprintf("cd %s && chmod +x ./install.sh && ./install.sh", shellescape.Quote(pf.Dir)),

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nekomeowww/rc/envbuild/pkg/devcontainer"
 	"github.com/nekomeowww/rc/envbuild/pkg/feature"
 	"github.com/nekomeowww/rc/envbuild/pkg/registry"
 	"github.com/nekomeowww/rc/envbuild/pkg/report"
@@ -58,14 +59,16 @@ func inPlaceSpec(t *testing.T, system *envspec.SystemSpec) *envspec.EnvSpec {
 
 func preparedNodeFeature(dir string) feature.Prepared {
 	return feature.Prepared{
-		Ref: inPlaceFeatureRef,
-		Dir: dir,
-		Metadata: feature.Metadata{
-			ID: inPlaceFeatureID,
-			ContainerEnv: map[string]string{
-				"NODE_HOME": "/usr/local/node",
+		Feature: devcontainer.Feature{
+			Ref: inPlaceFeatureRef,
+			Metadata: &devcontainer.FeatureMetadata{
+				ID: inPlaceFeatureID,
+				ContainerEnv: map[string]string{
+					"NODE_HOME": "/usr/local/node",
+				},
 			},
 		},
+		Dir: dir,
 	}
 }
 
@@ -247,18 +250,22 @@ func TestPlanSteps(t *testing.T) {
 		// a installsAfter b, so feature.PrefetchFeatures returns b first.
 		prepared := []feature.Prepared{
 			{
-				Ref: refB,
-				Dir: "/scratch/b",
-				Metadata: feature.Metadata{
-					ID: "b",
+				Feature: devcontainer.Feature{
+					Ref: refB,
+					Metadata: &devcontainer.FeatureMetadata{
+						ID: "b",
+					},
 				},
+				Dir: "/scratch/b",
 			},
 			{
-				Ref: refA,
-				Dir: "/scratch/a",
-				Metadata: feature.Metadata{
-					ID: "a",
+				Feature: devcontainer.Feature{
+					Ref: refA,
+					Metadata: &devcontainer.FeatureMetadata{
+						ID: "a",
+					},
 				},
+				Dir: "/scratch/a",
 			},
 		}
 

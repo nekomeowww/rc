@@ -56,12 +56,13 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 
 | Package | Responsibility |
 | --- | --- |
-| `envbuild/pkg/envspec` | EnvSpec schema, validation, devcontainer.json import, build keys |
+| `envbuild/pkg/envspec` | EnvSpec schema, validation, build keys |
+| `envbuild/pkg/devcontainer` | devcontainer.json and devcontainer-feature.json models (Config, Feature, FeatureMetadata), option resolution, install ordering, conversion to an EnvSpec |
 | `envbuild/pkg/detect` | Detector interface and Registry that runs every detector and groups results |
 | `envbuild/pkg/toolchains` | Registered toolchain detectors (one package each: pixi, proto, mise, node, golang, python) and repository detection into an EnvSpec |
 | `envbuild/pkg/fslayer` | Root filesystem snapshot, diff, and OCI layer writer (whiteouts, hardlinks, xattrs, mount point skipping) |
 | `envbuild/pkg/builder` | The prepare, run, and publish stages, step planning, overlays, secret redaction |
-| `envbuild/pkg/feature` | Dev Container Feature fetching, validation, ordering, extraction |
+| `envbuild/pkg/feature` | Dev Container Feature fetching and extraction |
 | `envbuild/pkg/registry` | Registry client and appending a layer to a base image |
 | `envbuild/pkg/report` | BuildResult, progress events, and the termination log the controller reads |
 | `envbuild/cmd/envbuild` | The `envbuild` binary run by WorkspaceSetupJob Pods (image `images/envbuild`) |

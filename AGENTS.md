@@ -400,13 +400,38 @@ Skip lines that would only repeat the code. Do not add markers to code that is s
   // Reference: issue, PR, or review link when one exists.
   ```
 
+## Go API Design
+
+Exported Go APIs follow the shape of [grpc-go](https://pkg.go.dev/google.golang.org/grpc#NewClient): `grpc.NewClient(target, grpc.WithTransportCredentials(creds))`. The `api-shape` and `responsibility-boundaries` alint rules review this; revive's `exported` check rejects stutter.
+
+- **Nouns are cheap getters; everything else is a verb.** A noun name (`Name()`, `Kind()`) returns state the value already holds and cannot fail. A function that computes, hashes, validates, does I/O, or returns an error names the action: `ComputeBuildKey`, `ResolveImageRef`, `FetchImageLabels`.
+- **Constructors are `New`, `NewX`, or `NewXFromY`.** They take required inputs as parameters and optional configuration as `opts ...Option`, with `WithX(...)` functions declared next to the type. Do not add positional booleans, long parameter lists, or exported mutable package variables for configuration.
+- **Conversions name their direction and live on the target.** The target constructs itself from the source (`envspec.NewFromDevcontainer(cfg, opts...)`) or the source converts itself to a named target (`ToOCI`). A format or source package never imports the model it is converted into.
+- **Dependencies point from the specific to the general.** A data model or format package describes only itself: fields, parsing, validation. Execution (build steps, processes, I/O orchestration), specific tools or providers, and consumers depend on the model, not the other way around.
+- **Methods belong to the type whose data they use; interfaces stay small** and are declared where they are consumed (see "Naming & Comments").
+
+```go
+// Before: noun names for work that can fail, positional optional settings,
+// and the source package converting itself into the hub model.
+func (s *EnvSpec) BuildKey(baseDigest, version string) (string, error)
+func NewClient(insecure bool, caFile string, dockerConfigDir string) *Client
+func (c *Config) EnvSpec() (*envspec.EnvSpec, error) // in package devcontainer
+
+// After
+func (s *EnvSpec) ComputeBuildKey(baseDigest, version string) (string, error)
+func NewClient(opts ...Option) *Client // NewClient(WithInsecure(), WithCAFile(path))
+func NewFromDevcontainer(cfg *devcontainer.Config, opts ...Option) (*EnvSpec, error) // in package envspec
+```
+
+Kubernetes API types under `apis/` keep the conventions their generators expect.
+
 ## Naming & Comments
 
 Go naming follows [Effective Go](https://go.dev/doc/effective_go#names) and the [Uber Go Style Guide](https://github.com/uber-go/guide/blob/37c45b52bf9adf36ccff5db54187cdf4d45e0cc9/style.md#L2602-L2621).
 
 - Keep third-party names intact. When renaming first-party terms, migrate producers, consumers, CRD/proto fields, tests, and current documentation together; add a migration notice to older design notes instead of rewriting historical evidence.
 - Prefer names that rely on the package boundary for context instead of repeating product, platform, or transport prefixes inside every symbol. Callers read the package name with every exported identifier, so avoid stutter (`syncx.Queue`, not `syncx.SyncQueue`) and let a well-named package keep exported functions short and action-first. Repeat the larger context only when an identifier crosses a boundary where that context is no longer obvious.
-- Name functions after the domain operation they perform, not after the layer that happens to contain them. Use nouns for resolved domain concepts and verbs for transformations or side effects.
+- Name functions after the domain operation they perform, not after the layer that happens to contain them. Whether the name is a noun or a verb follows "Go API Design" above.
 - When a function derives a policy, configuration, selector, or decision from an object or request, name the domain result explicitly so callers see which decision is made.
 - Avoid identifiers that encode several layers of ownership. If a name needs several qualifiers to be understandable, reconsider the package boundary or introduce a clearer local concept.
 - Inject dependencies (a small interface defined where it is consumed, or a function field) only at real external boundaries: the Kubernetes API client, filesystem, process execution, clock, environment, OS APIs, container runtimes and registries, and the network. Do not introduce `Deps` structs or single-implementation interfaces for internal functions that only call sibling helpers or forward parameters.

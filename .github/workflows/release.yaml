@@ -170,6 +170,17 @@ jobs:
     with:
       runner_version: ${{ needs.version.outputs.version }}
 
+  docker-runner-agents:
+    needs: [version, images-core]
+    permissions:
+      packages: write
+      contents: read
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/release-runner-agents.yaml
+    with:
+      runner_version: ${{ needs.version.outputs.version }}
+
   finalize:
     # Only the images the install manifest pins gate the release; the other
     # images can be rebuilt for the tag with their own workflows.

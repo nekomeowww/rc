@@ -2,13 +2,11 @@ package builder
 
 import (
 	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/prometheus/procfs"
 	"golang.org/x/sys/unix"
 )
 
@@ -78,24 +76,27 @@ func waitGone(timeout time.Duration) bool {
 // children it finds on the way.
 func descendants() []proc {
 	self := os.Getpid()
-	entries, err := os.ReadDir("/proc")
+	procs, err := procfs.AllProcs()
 	if err != nil {
 		return nil
 	}
 	children := map[int][]proc{}
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
+	for _, entry := range procs {
+		// A process that exited since the listing, or a stat file missing
+		// fields (gVisor), is skipped.
+		stat, err := entry.Stat()
 		if err != nil {
 			continue
 		}
-		p, state, ok := readStat(pid)
-		if !ok {
-			continue
+		p := proc{
+			pid:  stat.PID,
+			ppid: stat.PPID,
+			name: stat.Comm,
 		}
-		if state == 'Z' {
+		if stat.State == "Z" {
 			if p.ppid == self {
 				var status syscall.WaitStatus
-				_, _ = syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
+				_, _ = syscall.Wait4(p.pid, &status, syscall.WNOHANG, nil)
 			}
 			continue
 		}
@@ -113,34 +114,4 @@ func descendants() []proc {
 	}
 
 	return out
-}
-
-// readStat parses pid, state, ppid, and the command name from
-// /proc/<pid>/stat (`man 5 proc`). The name is in parentheses and may hold
-// spaces or parentheses itself, so fields are read after the last ')'.
-func readStat(pid int) (proc, byte, bool) {
-	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
-	if err != nil {
-		return proc{}, 0, false
-	}
-	s := string(raw)
-	open := strings.IndexByte(s, '(')
-	closing := strings.LastIndexByte(s, ')')
-	if open < 0 || closing < open {
-		return proc{}, 0, false
-	}
-	fields := strings.Fields(s[closing+1:])
-	if len(fields) < 2 || len(fields[0]) != 1 {
-		return proc{}, 0, false
-	}
-	ppid, err := strconv.Atoi(fields[1])
-	if err != nil {
-		return proc{}, 0, false
-	}
-
-	return proc{
-		pid:  pid,
-		ppid: ppid,
-		name: s[open+1 : closing],
-	}, fields[0][0], true
 }

@@ -37,6 +37,16 @@ type inodeKey struct {
 //
 // Entries are written in path order. Paths that share an inode within the
 // layer are written as hardlinks to the first one.
+//
+// NOTICE: this writer is not delegated to a library because the ones
+// available lose what a captured layer has to keep. moby/go-archive v0.3.3
+// ExportChanges drops per-file errors, truncates mtimes to seconds, and keeps
+// only the security.capability xattr; containerd v2.4.3 archive.ChangeWriter
+// also truncates mtimes and keeps only security.capability. umoci and
+// go-mtree were rejected in
+// `docs/ai/references/envspec/2026-12-02-in-sandbox-setup-capture-design.md`.
+// Revisit when: a maintained writer keeps nanosecond mtimes and all xattrs,
+// and reports per-file errors.
 func WriteLayer(w io.Writer, after *Snapshot, changes []Change) (Stats, error) {
 	sorted := slices.Clone(changes)
 	slices.SortFunc(sorted, compareChanges)

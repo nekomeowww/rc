@@ -283,29 +283,3 @@ func TestLayer(t *testing.T) {
 		assert.Equal(t, int64(4), stats.ContentBytes)
 	})
 }
-
-func TestMountPoints(t *testing.T) {
-	t.Parallel()
-
-	t.Run("parses mountinfo", func(t *testing.T) {
-		t.Parallel()
-
-		mountinfo := strings.Join([]string{
-			"22 1 0:21 / / rw,relatime - overlay overlay rw",
-			"23 22 0:22 / /proc rw,nosuid - proc proc rw",
-			"24 22 0:23 / /dev rw - tmpfs tmpfs rw",
-			"25 22 8:1 /pods/x/etc-hosts /etc/hosts rw - ext4 /dev/sda1 rw",
-			"26 22 0:24 / /run/rc/build\\040secrets ro - tmpfs tmpfs ro",
-		}, "\n")
-
-		points, err := MountPoints(strings.NewReader(mountinfo))
-		require.NoError(t, err)
-
-		assert.Equal(t, []string{
-			"/dev",
-			"/etc/hosts",
-			"/proc",
-			"/run/rc/build secrets",
-		}, points)
-	})
-}

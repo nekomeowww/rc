@@ -339,8 +339,8 @@ make docker-build docker-push IMG=$IMG
 
 ## Shared Vocabulary
 
-- Use [`CONTEXT.md`](CONTEXT.md) as the shared domain vocabulary for Repositories, Worktrees, Credentials, Workspaces, Environments, Setups, Actors, and the Data Plane.
-- When a design introduces or changes a core term, update `CONTEXT.md` instead of defining the term only inside a transient spec.
+- Use [`docs/TERMS_AND_CONCEPTS.md`](docs/TERMS_AND_CONCEPTS.md) as the shared domain vocabulary for Repositories, Worktrees, Credentials, Workspaces, Environments, Setups, and needy Actors.
+- When a design introduces or changes a core term, update `docs/TERMS_AND_CONCEPTS.md` instead of defining the term only inside a transient spec. Mark terms that have no API in the code yet as **proposed**, and link each group of terms to the ADR, design, or reference note that owns it.
 
 ## Scope Discipline
 

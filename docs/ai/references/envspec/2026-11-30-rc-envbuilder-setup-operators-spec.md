@@ -5,7 +5,7 @@
 > Path notice (2026-12-03): `pkg/envspec`, `pkg/envbuilder`, and `pkg/fslayer` moved to the `envbuild/` module (`envbuild/pkg/envspec`, `envbuild/pkg/builder` split into `builder`/`feature`/`registry`/`report`, `envbuild/pkg/fslayer`), and `rc-kube envbuild` became the `envbuild` binary.
 > Target Repository: `rc`
 > Dependencies: [Spec 1: rc Core — EnvSpec IR, Lifecycle Isolation & Unified Runtime Activation](2026-11-30-rc-envspec-runtime-spec.md)
-> Related: [CONTEXT.md](../../../../CONTEXT.md), [ADR-0004](../../../adr/0004-compose-workspaces-from-environments-and-setups.md), [ADR-0011](../../../adr/0011-workspace-image-upgrades.md), [ADR-0014](../../../adr/0014-build-envspecs-with-workspace-setup-jobs.md), [ImageVolume & BuildKit Evidence](2026-11-30-imagevolume-and-buildkit-evidence.md)
+> Related: [Terms and Concepts](../../../TERMS_AND_CONCEPTS.md), [ADR-0004](../../../adr/0004-compose-workspaces-from-environments-and-setups.md), [ADR-0011](../../../adr/0011-workspace-image-upgrades.md), [ADR-0014](../../../adr/0014-build-envspecs-with-workspace-setup-jobs.md), [ImageVolume & BuildKit Evidence](2026-11-30-imagevolume-and-buildkit-evidence.md)
 
 ## Problem Statement
 

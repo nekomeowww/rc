@@ -13,9 +13,9 @@ immutable OCI artifacts.
 
 ## Decision
 
-1. **Canonical single-container `EnvSpec` (`envbuild/pkg/envspec`)**: `EnvSpec`
+1. **Canonical single-container `EnvSpec` (`enva/pkg/envspec`)**: `EnvSpec`
    describes strictly a single-container filesystem and process-environment
-   recipe (platform, base, system `bake`, read-only `overlays`, writable
+   recipe (platform, base, `system`, read-only `overlays`, writable
    `userSpace`, and `runtime`). Multi-container topology, billing, quotas, and
    scheduling stay outside `EnvSpec`.
 2. **In-cluster `WorkspaceSetupJob` CRD alongside `WorkspaceSetup` CRD**:
@@ -26,9 +26,9 @@ immutable OCI artifacts.
 3. **Build in place, in the device sandbox**: a `WorkspaceSetupJob` Pod runs
    the setup steps as root inside the base image itself, under the same
    sandboxing `RuntimeClass` as devices (gVisor in production), and
-   `envbuild` captures what the steps changed as one OCI layer on top of the
-   base image (`envbuild/pkg/fslayer`). The builder is its own Go module
-   (`envbuild/`) with its own binary and image, so it can become a separate
+   `enva` captures what the steps changed as one OCI layer on top of the
+   base image (`enva/pkg/fslayer`). The builder is its own Go module
+   (`enva/`) with its own binary and image, so it can become a separate
    project. The Pod splits into `prepare`, `run`, and
    `publish` stages so the setup steps never share a container with registry
    credentials. The controller refuses root setups without a sandboxing
@@ -45,8 +45,8 @@ immutable OCI artifacts.
    variables are materialized into `00-merged.env` and `10-hooks.sh` so
    `WorkspaceExec`, Data Plane (`execd`/`envd`), and SSH sessions share one
    consistent process environment.
-6. **No `Bake.Dockerfile`**: the in-place builder runs shell steps, not a
-   Dockerfile frontend, so V1 omits `Bake.Dockerfile` from the public schema.
+6. **No `system.dockerfile`**: the in-place builder runs shell steps, not a
+   Dockerfile frontend, so V1 omits `system.dockerfile` from the public schema.
 
 ## Considered Options
 

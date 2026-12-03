@@ -3,6 +3,8 @@
 > Status: Proposed (2026-11-30)
 > Migration notice (2026-12-02): the BuildKit builder described here was replaced by building in place in the device sandbox; see [In-sandbox setup capture](2026-12-02-in-sandbox-setup-capture-design.md) and [ADR-0014](../../../adr/0014-build-envspecs-with-workspace-setup-jobs.md). This note is kept as historical evidence.
 > Path notice (2026-12-03): `pkg/envspec`, `pkg/envbuilder`, and `pkg/fslayer` moved to the `envbuild/` module (`envbuild/pkg/envspec`, `envbuild/pkg/builder` split into `builder`/`feature`/`registry`/`report`, `envbuild/pkg/fslayer`), and `rc-kube envbuild` became the `envbuild` binary.
+> Rename notice (2026-12-03): envbuild was renamed enva on 2026-12-03 (module `enva/`, binary `enva`, image `images/enva`).
+> Rename notice (2026-12-03): the EnvSpec `bake` section is now `system` (`BakeSpec` is `SystemSpec`, `BakeLayer` is `SystemLayer`), and `buildKey` hashes the `system` key.
 > Related: [EnvSpec API & Schema Spec](2026-11-30-envspec-api-spec.md), [ImageVolume, Nix & BuildKit Evidence](2026-11-30-imagevolume-and-buildkit-evidence.md), [ADR-0004: Compose Workspaces from Environments and Setups](../../../adr/0004-compose-workspaces-from-environments-and-setups.md), [ADR-0010](../../../adr/0010-inject-rc-kube-from-the-controller.md), [ADR-0011](../../../adr/0011-workspace-image-upgrades.md)
 
 ## 1. Goals & Boundary

@@ -28,3 +28,24 @@ func RCKubeImage(release string) string {
 
 	return RCKubeRepository + ":" + tag
 }
+
+// EnvaRepository is the official image repository of the enva image,
+// which runs the stages of WorkspaceSetupJob builds.
+const EnvaRepository = "ghcr.io/nekomeowww/rc/enva"
+
+// DefaultEnvaImage returns the official enva image for this build:
+// the tag of its release, or "latest" for a development build.
+func DefaultEnvaImage() string {
+	return EnvaImage(Version)
+}
+
+// EnvaImage returns the official enva image for one release version.
+// An empty version selects "latest".
+func EnvaImage(release string) string {
+	tag := release
+	if tag == "" {
+		tag = "latest"
+	}
+
+	return EnvaRepository + ":" + tag
+}

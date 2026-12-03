@@ -50,19 +50,27 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | `pkg/output` | CLI structured output formatting (tables, JSON, YAML) | Rendering `rcctl` CLI command output |
 | `pkg/utils/humantime` | Human-readable duration/time formatting | Formatting durations in CLI output and logs |
 
-## Environment Builder Module (`envbuild/`)
+## Environment Builder Module (`enva/`)
 
-`envbuild/` is a separate Go module (`github.com/nekomeowww/rc/envbuild`) that builds EnvSpecs in place and is meant to leave this repository as its own project. Keep it self-contained: it must not import anything from rc. rc requires it through a `replace` directive in `go.mod` and the root `go.work`; run `make fmt vet test lint`, which cover both modules (`./...` in one module never reaches the other).
+`enva/` is a separate Go module (`github.com/nekomeowww/rc/enva`) that builds EnvSpecs in place and is meant to leave this repository as its own project. Keep it self-contained: it must not import anything from rc. rc requires it through a `replace` directive in `go.mod` and the root `go.work`; run `make fmt vet test lint`, which cover both modules (`./...` in one module never reaches the other).
 
 | Package | Responsibility |
 | --- | --- |
-| `envbuild/pkg/envspec` | EnvSpec schema, validation, devcontainer.json import, repository detection, build keys |
-| `envbuild/pkg/fslayer` | Root filesystem snapshot, diff, and OCI layer writer (whiteouts, hardlinks, xattrs, mount point skipping) |
-| `envbuild/pkg/builder` | The prepare, run, and publish stages, step planning, overlays, secret redaction |
-| `envbuild/pkg/feature` | Dev Container Feature fetching, validation, ordering, extraction |
-| `envbuild/pkg/registry` | Registry client and appending a layer to a base image |
-| `envbuild/pkg/report` | BuildResult, progress events, and the termination log the controller reads |
-| `envbuild/cmd/envbuild` | The `envbuild` binary run by WorkspaceSetupJob Pods (image `images/envbuild`) |
+| `enva/pkg/envspec` | EnvSpec schema, validation, build keys, construction from devcontainer.json (`NewFromDevcontainer`) and detection results (`NewFromDetection`) |
+| `enva/pkg/encoding/jcs` | RFC 8785 JSON canonicalization (JCS) for deterministic hashing |
+| `enva/pkg/devcontainer` | devcontainer.json and devcontainer-feature.json models (Config, Feature, FeatureMetadata), option resolution, install users, install ordering |
+| `enva/pkg/detect` | Detector interface and Registry that runs every detector and groups results |
+| `enva/pkg/toolchains` | Registered toolchain detectors, one package each (`Detect`, `Detectors`) |
+| `enva/pkg/fslayer` | Root filesystem snapshot, diff, and OCI layer writer (whiteouts, hardlinks, xattrs, mount point skipping) |
+| `enva/pkg/builder` | The prepare, run, and publish stages, step planning, building and publishing overlays |
+| `enva/pkg/builder/step` | The shell step the builder runs |
+| `enva/pkg/builder/syspkg` | System package installers (apt, apk, dnf, pacman) and the auto mode |
+| `enva/pkg/builder/overlays` | Overlay Builder interface and Registry, with one builder per kind (`overlays/pixi`, `overlays/proto`) |
+| `enva/pkg/feature` | Dev Container Feature fetching and extraction |
+| `enva/pkg/registry` | Registry client and appending a layer to a base image |
+| `enva/pkg/report` | BuildResult, progress events, and the termination log the controller reads |
+| `enva/pkg/utils` | Copying files and redacting secrets from output |
+| `enva/cmd/enva` | The `enva` binary run by WorkspaceSetupJob Pods (image `images/enva`) |
 
 ## Critical Rules
 

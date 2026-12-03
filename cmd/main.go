@@ -88,6 +88,7 @@ func main() {
 	var darwinWorkspaceRoot string
 	var lxcfsDir string
 	var rcKubeImage string
+	var envaImage string
 	var needyImage string
 	var needyKVMResource string
 	var needyKVMNodeSelector string
@@ -98,6 +99,8 @@ func main() {
 	var needyGatewayBlockCIDRs string
 	var needyNetworkPolicies bool
 	var needyControllerNamespace string
+	var setupRuntimeClass string
+	var setupAllowDefaultRuntime bool
 
 	var secureMetrics bool
 	var enableHTTP2 bool
@@ -117,6 +120,8 @@ func main() {
 	flag.StringVar(&lxcfsDir, "lxcfs-dir", "",
 		"Host directory where LXCFS serves its proc files, for example /var/lib/lxcfs. "+
 			"Linux Workspace runtime Pods bind-mount these files. Empty disables LXCFS.")
+	flag.StringVar(&envaImage, "enva-image", version.DefaultEnvaImage(),
+		"Image that runs the stages of WorkspaceSetupJob builds and provides enva to the setup container.")
 	flag.StringVar(&rcKubeImage, "rc-kube-image", version.DefaultRCKubeImage(),
 		"The image that provides rc-kube and tini to Linux Workspace and WorkspaceEnvironment runtime Pods. "+
 			"Empty selects the default, the official image of this controller version.")
@@ -145,6 +150,12 @@ func main() {
 	flag.StringVar(&needyControllerNamespace, "needy-controller-namespace", os.Getenv("POD_NAMESPACE"),
 		"The manager's namespace, whose manager Pods each needy daemon's NetworkPolicy admits. "+
 			"Defaults to POD_NAMESPACE.")
+	flag.StringVar(&setupRuntimeClass, "setup-runtime-class", "",
+		"The sandboxing RuntimeClass, for example gVisor, that WorkspaceSetupJob builds run their root setup under. "+
+			"Empty refuses to run setups unless --setup-allow-default-runtime is set.")
+	flag.BoolVar(&setupAllowDefaultRuntime, "setup-allow-default-runtime", false,
+		"Development only, for example kind e2e: run WorkspaceSetupJob root setups under the cluster default runtime "+
+			"when --setup-runtime-class is empty. The default runtime does not sandbox root setup code from the node.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
@@ -386,6 +397,23 @@ func main() {
 		Config: needyConfig,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-needy")
+		os.Exit(1)
+	}
+	if err := (&workspacescontroller.WorkspaceSetupReconciler{
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspacesetup")
+		os.Exit(1)
+	}
+	if err := (&workspacescontroller.WorkspaceSetupJobReconciler{
+		Client:                   mgr.GetClient(),
+		Scheme:                   mgr.GetScheme(),
+		EnvaImage:                envaImage,
+		SetupRuntimeClassName:    setupRuntimeClass,
+		AllowDefaultSetupRuntime: setupAllowDefaultRuntime,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspacesetupjob")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder

@@ -48,6 +48,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
+	"github.com/nekomeowww/rc/internal/rckube"
 	"github.com/nekomeowww/rc/internal/rcplatform"
 	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/version"
@@ -79,6 +80,8 @@ const (
 	reasonTargetNotReady                 = "TargetNotReady"
 	reasonStarting                       = "Starting"
 	reasonSuspended                      = "Suspended"
+	reasonConfigMapNotFound              = "ConfigMapNotFound"
+	reasonSecretNotFound                 = "SecretNotFound"
 	agentTypeCodex                       = "codex"
 	defaultCredentialName                = "default"
 	verbCreate                           = "create"
@@ -117,6 +120,10 @@ type resolvedWorkspace struct {
 	beforeStop           []lifecycle.Action
 	services             []processruntime.Service
 	serviceEnvironment   []corev1.EnvVar
+	workspaceEnvironment []corev1.EnvVar
+	resolvedSetups       []workspacesv1alpha1.ResolvedWorkspaceSetup
+	setupMounts          []rcplatform.WorkspaceSetupMount
+	setupActivation      *rckube.RuntimeActivation
 	homeHostPath         string
 	// lxcfsDir is the controller LXCFS directory for a Linux runtime, and
 	// empty for other operating systems or when LXCFS is disabled.
@@ -145,9 +152,13 @@ func storageReadyCondition(status metav1.ConditionStatus, reason, message string
 }
 
 type workspaceInitializer struct {
-	name   string
-	image  string
-	action lifecycle.Action
+	name      string
+	image     string
+	action    lifecycle.Action
+	env       []corev1.EnvVar
+	volumes   []corev1.Volume
+	mounts    []corev1.VolumeMount
+	resources corev1.ResourceRequirements
 }
 
 // workspaceWriteClaim names a Worktree that the runtime mounts writable.
@@ -197,7 +208,7 @@ type WorkspaceReconciler struct {
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces/finalizers,verbs=update
-// +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaceenvironments;workspaceexecs,verbs=get;list;watch
+// +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaceenvironments;workspaceexecs;workspacesetups,verbs=get;list;watch
 // +kubebuilder:rbac:groups=repositories.rc.ayaka.io,resources=repositories,verbs=get;list;watch
 // +kubebuilder:rbac:groups=repositories.rc.ayaka.io,resources=worktrees,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims;pods;serviceaccounts;configmaps;secrets,verbs=get;list;watch;create;update;patch;delete
@@ -918,7 +929,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 		configMap := new(corev1.ConfigMap)
 		if err := r.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: workspace.Namespace}, configMap); err != nil {
 			if errors.IsNotFound(err) {
-				return resolved, "ConfigMapNotFound", fmt.Sprintf("Referenced ConfigMap %s does not exist", reference.Name), nil
+				return resolved, reasonConfigMapNotFound, fmt.Sprintf("Referenced ConfigMap %s does not exist", reference.Name), nil
 			}
 			return nil, "", "", fmt.Errorf("get Workspace ConfigMap: %w", err)
 		}
@@ -930,7 +941,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 		secret := new(corev1.Secret)
 		if err := r.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: workspace.Namespace}, secret); err != nil {
 			if errors.IsNotFound(err) {
-				return resolved, "SecretNotFound", fmt.Sprintf("Referenced Secret %s does not exist", reference.Name), nil
+				return resolved, reasonSecretNotFound, fmt.Sprintf("Referenced Secret %s does not exist", reference.Name), nil
 			}
 			return nil, "", "", fmt.Errorf("get Workspace Secret: %w", err)
 		}
@@ -939,14 +950,8 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 		resolved.volumeMounts = append(resolved.volumeMounts, corev1.VolumeMount{Name: volumeName, MountPath: resolved.runtime.SecretMountPath(reference.Name), ReadOnly: true})
 	}
 	if workspace.Spec.Lifecycle != nil {
-		for index, action := range workspace.Spec.Lifecycle.Initialize {
-			resolvedAction, err := resolveLifecycleAction(action)
-			if err != nil {
-				return nil, "", "", fmt.Errorf("resolve Workspace initialize action %d: %w", index+1, err)
-			}
-			resolved.initializers = append(resolved.initializers, workspaceInitializer{
-				name: fmt.Sprintf("rc-initialize-%d", index), image: resolved.image, action: resolvedAction,
-			})
+		if reason, message, err := r.resolveWorkspaceLifecycleInitialize(ctx, workspace, resolved); err != nil || reason != "" {
+			return resolved, reason, message, err
 		}
 		for index, action := range workspace.Spec.Lifecycle.BeforeStop {
 			resolvedAction, err := resolveLifecycleAction(action)
@@ -955,6 +960,12 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 			}
 			resolved.beforeStop = append(resolved.beforeStop, resolvedAction)
 		}
+	}
+	if reason, message, err := r.resolveWorkspaceSetups(ctx, workspace, resolved); err != nil || reason != "" {
+		return resolved, reason, message, err
+	}
+	if reason, message, err := r.resolveWorkspaceEnvironment(ctx, workspace, resolved); err != nil || reason != "" {
+		return resolved, reason, message, err
 	}
 	if reason, message, err := r.resolveWorkspaceServices(ctx, workspace, resolved); err != nil || reason != "" {
 		return resolved, reason, message, err
@@ -983,9 +994,18 @@ func resolveLifecycleAction(action workspacesv1alpha1.WorkspaceLifecycleAction) 
 	if hasCommand && action.Command[0] == "" {
 		return lifecycle.Action{}, fmt.Errorf("command executable must not be empty")
 	}
+	var timeout time.Duration
+	if action.Timeout != nil {
+		timeout = action.Timeout.Duration
+	}
 
 	return lifecycle.Action{
-		Command: append([]string(nil), action.Command...), Script: action.Script, WorkingDirectory: action.WorkingDirectory,
+		Name:             action.Name,
+		RunPolicy:        string(action.RunPolicy),
+		Command:          append([]string(nil), action.Command...),
+		Script:           action.Script,
+		WorkingDirectory: action.WorkingDirectory,
+		Timeout:          timeout,
 	}, nil
 }
 
@@ -1118,7 +1138,15 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 	}
 	initializers := make([]rcplatform.Initializer, 0, len(resolved.initializers))
 	for _, initializer := range resolved.initializers {
-		initializers = append(initializers, rcplatform.Initializer{Name: initializer.name, Image: initializer.image, Action: initializer.action})
+		initializers = append(initializers, rcplatform.Initializer{
+			Name:      initializer.name,
+			Image:     initializer.image,
+			Action:    initializer.action,
+			Env:       initializer.env,
+			Volumes:   initializer.volumes,
+			Mounts:    initializer.mounts,
+			Resources: initializer.resources,
+		})
 	}
 	hotMountRoot := ""
 	if platform.OS() == corev1.Linux {
@@ -1139,13 +1167,16 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		TranscriptScope: "workspace/" + string(workspace.UID),
 		ServiceAccount:  resolved.serviceAccount, AutomountToken: resolved.automountSAToken,
 		Resources: workspace.Spec.Resources, AdditionalVolumes: resolved.volumes, AdditionalMounts: resolved.volumeMounts,
+		Setups:       resolved.setupMounts,
 		Initializers: initializers, BeforeStop: resolved.beforeStop,
-		PriorityClassName: workspace.Spec.PriorityClassName,
-		Services:          resolved.services, ServiceEnvironment: resolved.serviceEnvironment,
-		LXCFSDir:    resolved.lxcfsDir,
-		RCKubeImage: resolved.rcKubeImage,
-		NeedyImage:  resolved.needyImage,
-		DataPlane:   resolved.dataPlane,
+		PriorityClassName:    workspace.Spec.PriorityClassName,
+		Services:             resolved.services,
+		ServiceEnvironment:   resolved.serviceEnvironment,
+		WorkspaceEnvironment: resolved.workspaceEnvironment,
+		LXCFSDir:             resolved.lxcfsDir,
+		RCKubeImage:          resolved.rcKubeImage,
+		NeedyImage:           resolved.needyImage,
+		DataPlane:            resolved.dataPlane,
 	})
 	if err != nil {
 		return nil, err
@@ -1191,8 +1222,10 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		// keeps the hash of existing runtime Pods and does not replace them.
 		PriorityClassName string `json:",omitempty"`
 		// Omitted when empty, so Workspaces without services keep their hash.
-		Services           []processruntime.Service `json:",omitempty"`
-		ServiceEnvironment []corev1.EnvVar          `json:",omitempty"`
+		Services             []processruntime.Service                    `json:",omitempty"`
+		ServiceEnvironment   []corev1.EnvVar                             `json:",omitempty"`
+		WorkspaceEnvironment []corev1.EnvVar                             `json:",omitempty"`
+		Setups               []workspacesv1alpha1.ResolvedWorkspaceSetup `json:",omitempty"`
 		// LXCFSDir is omitted when empty, so a controller without LXCFS keeps
 		// the hash of existing runtime Pods and does not replace them.
 		LXCFSDir string `json:",omitempty"`
@@ -1211,10 +1244,13 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		AutomountSAToken: resolved.automountSAToken, Resources: workspace.Spec.Resources,
 		NodeSelector: workspace.Spec.NodeSelector, Tolerations: workspace.Spec.Tolerations,
 		Affinity: workspace.Spec.Affinity, RuntimeClassName: workspace.Spec.RuntimeClassName, Lifecycle: workspace.Spec.Lifecycle,
-		PriorityClassName: workspace.Spec.PriorityClassName,
-		Services:          resolved.services, ServiceEnvironment: resolved.serviceEnvironment,
-		LXCFSDir:  resolved.lxcfsDir,
-		DataPlane: resolved.dataPlane,
+		PriorityClassName:    workspace.Spec.PriorityClassName,
+		Services:             resolved.services,
+		ServiceEnvironment:   resolved.serviceEnvironment,
+		WorkspaceEnvironment: resolved.workspaceEnvironment,
+		Setups:               resolved.resolvedSetups,
+		LXCFSDir:             resolved.lxcfsDir,
+		DataPlane:            resolved.dataPlane,
 	}
 	if resolved.runtime.OS() == corev1.Linux {
 		topology.RCKube = rcplatform.RCKubeDirectory
@@ -1415,6 +1451,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 	current.Status.ObservedGeneration = current.Generation
 	if resolved != nil {
 		current.Status.DataPlane = resolved.dataPlaneStatus
+		current.Status.ResolvedSetups = slices.Clone(resolved.resolvedSetups)
 	}
 	if current.Spec.OS == rcplatform.Darwin {
 		current.Status.HomeVolumeClaimName = ""
@@ -1495,6 +1532,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Pod{}).
 		Watches(&workspacesv1alpha1.WorkspaceExec{}, handler.EnqueueRequestsFromMapFunc(workspaceForProcess)).
 		Watches(&workspacesv1alpha1.WorkspaceEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForEnvironment)).
+		Watches(&workspacesv1alpha1.WorkspaceSetup{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForSetup)).
 		Watches(&repositoriesv1alpha1.Worktree{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForWorktree)).
 		Named("workspaces-workspace").
 		Complete(r)
@@ -1518,6 +1556,24 @@ func (r *WorkspaceReconciler) workspacesForEnvironment(ctx context.Context, obje
 	for _, workspace := range workspaces.Items {
 		if workspace.Spec.EnvironmentRef != nil && workspace.Spec.EnvironmentRef.Name == object.GetName() {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&workspace)})
+		}
+	}
+
+	return requests
+}
+
+func (r *WorkspaceReconciler) workspacesForSetup(ctx context.Context, object client.Object) []reconcile.Request {
+	workspaces := new(workspacesv1alpha1.WorkspaceList)
+	if err := r.List(ctx, workspaces, client.InNamespace(object.GetNamespace())); err != nil {
+		return nil
+	}
+	requests := make([]reconcile.Request, 0)
+	for _, workspace := range workspaces.Items {
+		for _, setup := range workspace.Spec.Setups {
+			if setup.Name == object.GetName() {
+				requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&workspace)})
+				break
+			}
 		}
 	}
 

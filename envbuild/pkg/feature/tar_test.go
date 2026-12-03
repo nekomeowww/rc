@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/nekomeowww/rc/envbuild/pkg/devcontainer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -75,7 +76,7 @@ func TestSniffAndOpenTar(t *testing.T) {
 		gid      int
 	}{
 		{
-			name: featureMetadataFilename,
+			name: devcontainer.FeatureMetadataFile,
 			body: `{"id":"go"}`,
 			mode: 0o644,
 		},
@@ -90,7 +91,7 @@ func TestSniffAndOpenTar(t *testing.T) {
 
 		hdr, err := tr.Next()
 		require.NoError(t, err)
-		assert.Equal(t, featureMetadataFilename, hdr.Name)
+		assert.Equal(t, devcontainer.FeatureMetadataFile, hdr.Name)
 	})
 
 	t.Run("gzip-compressed tar", func(t *testing.T) {
@@ -103,7 +104,7 @@ func TestSniffAndOpenTar(t *testing.T) {
 
 		hdr, err := tr.Next()
 		require.NoError(t, err)
-		assert.Equal(t, featureMetadataFilename, hdr.Name)
+		assert.Equal(t, devcontainer.FeatureMetadataFile, hdr.Name)
 	})
 
 	t.Run("rejects empty input", func(t *testing.T) {
@@ -129,7 +130,7 @@ func TestExtractTar(t *testing.T) {
 				mode: 0o755,
 			},
 			{
-				name: featureMetadataFilename,
+				name: devcontainer.FeatureMetadataFile,
 				body: `{"id":"go"}`,
 				mode: 0o644,
 			},
@@ -138,7 +139,7 @@ func TestExtractTar(t *testing.T) {
 		dest := t.TempDir()
 		require.NoError(t, ExtractTar(raw, dest))
 
-		content, err := os.ReadFile(filepath.Join(dest, featureMetadataFilename))
+		content, err := os.ReadFile(filepath.Join(dest, devcontainer.FeatureMetadataFile))
 		require.NoError(t, err)
 		assert.Equal(t, `{"id":"go"}`, string(content))
 

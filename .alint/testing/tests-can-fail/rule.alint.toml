@@ -1,0 +1,19 @@
+name = "tests-can-fail"
+builtInAgent = "basic-structured"
+instruction = """
+Principle:
+A test earns its place when a realistic regression in the code under test makes it fail, every time, for that reason. A test that cannot fail, that passes for the wrong reason, or that depends on timing or state it does not control gives false confidence.
+
+Report a finding when a test in the reviewed file:
+- Cannot fail when the behavior it covers breaks. For example, it asserts nothing about the code under test, it asserts only on values the test itself configured, or every assertion sits behind a loop or condition that can run zero times.
+- Can pass for a reason other than the behavior under test. For example, a setup failure is silently ignored, or an expected error cannot be told apart from the test's own timeout or misconfiguration.
+- Depends on timing, ordering, or shared state that it does not control, so the result is not deterministic.
+
+Anchor the finding on the test or the line that causes the problem. Name the realistic regression that the test would miss, and describe the fix in one sentence.
+
+Do not report:
+- Helpers that assert on behalf of their callers.
+- Table-driven tests whose assertions live in the shared loop over entries that are always present.
+- Benchmarks and examples.
+- Waits for clock granularity rather than for asynchronous work.
+"""

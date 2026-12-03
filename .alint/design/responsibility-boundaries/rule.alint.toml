@@ -1,0 +1,25 @@
+name = "responsibility-boundaries"
+builtInAgent = "basic-coding-agent"
+instruction = """
+Principle:
+Every concept the code works with needs one owner: a type, or a small package when other code can reuse it, that holds the concept's data together with the behavior that belongs to it. This covers domain ideas, external formats or interfaces the code reads or writes, and cross-cutting mechanisms. Readers then find a concept's rules next to its definition, changes stay in one place, and the model can be reused. The structure decays when a concept with a recognisable shape travels as loose or partial data interpreted by scattered free functions, when one unit mixes responsibilities that change for different reasons, or when general code accumulates knowledge that belongs to one specific concept.
+
+Report a finding when the reviewed file shows one of these defects in a way a maintainer would want changed:
+- A concept with named parts is carried as untyped or partially typed data, or as parallel free functions that all take the same value, instead of a modeled type whose methods parse, convert, and validate it.
+- One central place validates, converts, or interprets many different types from the outside, when each type could do that work itself and the larger type could delegate to its parts.
+- A function or file interleaves concerns that change for different reasons, so that neither can be read, tested, or reused alone. Examples are business decisions mixed with wire encoding, low-level synchronization, or request-wide policy written inline in wiring code.
+- Constants, defaults, or rules that belong to one specific concept live inside the code of a different, more general concept.
+
+Use the repository: check whether the concept already has an owner elsewhere, how sibling packages divide responsibilities, and what callers expect, before you decide that something is misplaced or missing. The reviewed file is already in your input. Read other files only when they decide the question, and report as soon as you can.
+
+Anchor the finding on the declaration that best shows the problem, for example the loose field, the first function of the group, or the misplaced constant. Report once per missing or misplaced owner, and group the declarations that belong to it. Name the owner that should exist and which behavior moves there. Do not write the code.
+
+Do not report:
+- Layouts that a framework, code generator, or API convention imposes, for example API type packages that keep a resource together with its related types, fixed callback signatures, or scaffolded files.
+- File length or the number of types by itself. Several small types that serve one concept can share a file.
+- Data that is open-ended by design and passed through without interpretation.
+- Small generic helpers that are not tied to one concept.
+- The owner itself: the dedicated type or package for a concept. Do not judge how an owner arranges its own internals, for example a table against several constructors. Judge only whether a concept has an owner and whether code outside it duplicates its knowledge.
+- Code that re-implements something an existing library or shared package already provides, or a closed set of values that only lacks a named type. Separate rules judge those.
+- Generated code and tests.
+"""

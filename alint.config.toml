@@ -1,4 +1,7 @@
-# Go source (non-test, non-generated): structure, conventions, safety.
+# alint covers structural judgments that a linter cannot express. Mechanical
+# style belongs in .golangci.yml, and writing conventions belong in AGENTS.md.
+
+# Go source (non-test, non-generated): design and safety.
 [[config.group]]
 files = ["**/*.go"]
 ignores = [
@@ -8,30 +11,18 @@ ignores = [
 ]
 
 [config.group.plugins]
-style = "./.alint/rules"
-safety = "./.alint/safety"
 design = "./.alint/design"
+safety = "./.alint/safety"
 
 [config.group.rules]
-"style/extract-inline-middleware" = "warn"
-"style/separate-handler-wire-errors" = "warn"
-"style/extract-concurrency-primitives" = "warn"
-"style/one-element-per-line" = "warn"
-"style/k8s-log-messages" = "warn"
-"style/package-qualified-names" = "warn"
-"style/deferral-markers" = "warn"
-"style/constant-provenance" = "warn"
-"style/comment-code-consistency" = "warn"
+"design/responsibility-boundaries" = "warn"
+"design/reuse-existing-implementations" = "warn"
+"design/interchangeable-providers" = "warn"
+"design/typed-enums" = "warn"
 "safety/secret-handling" = "error"
 "safety/no-private-data" = "error"
-"design/no-unbounded-compat-shims" = "warn"
-"design/missed-abstraction" = "warn"
-"design/prefer-maintained-library" = "warn"
-"design/typed-enums" = "warn"
-"design/plugin-registry" = "warn"
-"design/one-type-per-file" = "warn"
 
-# Controllers: Kubernetes reconciliation practices.
+# Controllers: reconciliation must converge.
 [[config.group]]
 files = ["internal/controller/**/*.go"]
 ignores = [
@@ -42,9 +33,9 @@ ignores = [
 k8s = "./.alint/k8s"
 
 [config.group.rules]
-"k8s/reconcile-practices" = "warn"
+"k8s/convergent-reconcile" = "warn"
 
-# Tests: quality and private data.
+# Tests: tests that can fail, and private data.
 [[config.group]]
 files = ["**/*_test.go"]
 
@@ -53,7 +44,7 @@ testing = "./.alint/testing"
 safety = "./.alint/safety"
 
 [config.group.rules]
-"testing/assert-real-behavior" = "warn"
+"testing/tests-can-fail" = "warn"
 "safety/no-private-data" = "error"
 
 # Docs, manifests, and fixtures: private data only.

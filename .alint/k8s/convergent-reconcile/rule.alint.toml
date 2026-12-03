@@ -1,0 +1,21 @@
+name = "convergent-reconcile"
+builtInAgent = "basic-coding-agent"
+instruction = """
+Principle:
+A reconciler can run any number of times, concurrently with other writers, and it can stop between any two steps. Each pass must read the current state and move it toward the desired state. Repeating a pass, or resuming after a partial failure, must then converge. It must not duplicate work, orphan objects, overwrite newer state, or wait on timers to notice a change it could be told about.
+
+Report a finding when the reviewed code breaks convergence, for example:
+- A retry, or a crash between two steps, would leave a duplicate, orphaned, or inconsistent object.
+- A write is based on state that this pass did not read, or a write goes through the wrong channel for the field it changes.
+- An object the reconciler creates and owns is not tied to its owner's lifecycle or watched for changes.
+- An error is both retried and requeued, or it is lost without being returned or logged.
+
+Use the repository: check the controller's watch setup, its permission declarations across controllers, and the helpers it calls, before you decide that something is missing. The reviewed file is already in your input. Read other files only when they decide the question, and report as soon as you can.
+
+Anchor the finding on the call that breaks convergence. Describe the failure sequence, for example which crash or retry produces which bad state, and the shape of the fix.
+
+Do not report:
+- Pure decision or rendering functions that make no API calls.
+- Deliberate choices that a nearby comment explains, for example a cache bypass or an accepted race.
+- Generated code and tests.
+"""

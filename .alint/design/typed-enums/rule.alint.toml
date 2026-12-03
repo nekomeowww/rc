@@ -1,28 +1,20 @@
 name = "typed-enums"
-builtInAgent = "basic-structured"
+builtInAgent = "basic-coding-agent"
 instruction = """
-You are reviewing a single Go source file for the repository's enumeration convention.
-
 Principle:
-A closed set of values (kinds, modes, managers, phases, platforms) is a Go enumeration: a named type (`type OptionKind string`) with typed constants (`OptionKindString OptionKind = "string"`), and fields, parameters, and switch subjects that use the named type instead of `string` or `int`. The type can then carry methods such as `Valid()` or `String()`. Untyped constant groups that share a prefix (`ToolManagerMise = "mise"`, `OverlayKindPixi = "pixi"`) assigned to `string` fields are the anti-pattern: the compiler cannot tell them apart from any other string, and validation turns into scattered switches. Enumerations live in dedicated files (for example `overlay_kind.go`), not mixed into a large file of unrelated types and constants.
+A value that can only be one of a closed set of choices is an enumeration. Give it a named type with typed constants, and use that type for the fields, parameters, and switch subjects that hold it. The compiler can then tell the value apart from any other string or number, and the type can own its validation.
 
-Report a violation, only for declarations made in this file, when the file shows:
-1. Two or more untyped constants (no named type in the declaration) that share a name prefix and whose values form a closed set of choices of one concept (for example `OverlayKindOCI`, `OverlayKindPixi`, `OverlayKindNix`; `PlatformOSLinux`, `PlatformOSDarwin`). Report one finding per group, not per constant.
-2. A struct field declared in this file of type `string` or `int` whose doc comment, struct tags (for example a jsonschema `enum=` list), or schema method shows it holds one of a closed set of values, when no named type exists for it or a named type exists but the field does not use it.
-3. Two or more enumeration types or untyped enumeration groups declared inside a file whose main content is several other unrelated types (a general `types.go` or `constants.go`), when each enumeration could live in its own file.
+Report a finding when the reviewed file declares a closed set of choices as untyped constants or with a plain primitive type, or declares a field or parameter with a primitive type that only holds the values of an existing enumeration.
 
-Report one finding per concept: combine the constant group, the fields that should use its type, and any lookup set of its values into a single finding. Report item 3 at most once per file.
+Use the repository: look up where the constants and types are declared and how the values are used, so that you report each set once, at its declaration. The reviewed file is already in your input. Read other files only when they decide the question, and report as soon as you can.
 
-Anchor the finding on the first constant of the group, or on the field when no constant group exists. Suggest the named type, typed constants, the fields that should use the type, a `Valid()`/`IsValid()` method, and a dedicated file name.
+Anchor the finding on the first constant of the set, or on the field when no constants exist. Suggest the named type and which declarations use it.
 
-Do NOT report:
-- Enumerations that are already a named type with typed constants and live with only the type that uses them (for example `type Code string` declared in the same file as the error type carrying it).
-- Constant groups that are not a closed set of choices: defaults (`DefaultWorkdir`), limits (`MaxOverlayFilesBytes`), file names, paths, keys, label or annotation names, environment variable names, error messages, schema or API version strings, port numbers.
-- `iota` groups that are already typed.
-- Uses of constants or fields declared in another file (assignments, switch cases, map keys). Judge only where they are declared; when this file declares nothing of the enumeration, return no finding for it.
-- Constants that must stay untyped because they are used in Kubebuilder markers, struct tags, or generated code, when a comment says so.
-- Kubernetes API types under `apis/**` that follow Kubebuilder enum markers on a named type.
-- Test files (`*_test.go`).
-
-Judge only what this file shows. If an exclusion applies, return no finding.
+Do not report:
+- Open-ended values, for example names, paths, keys, defaults, limits, versions, or messages.
+- Sets that are already a named type with typed constants.
+- Values that must stay untyped because a framework marker, struct tag, or code generator requires it, when a comment says so.
+- Values meant for a field whose type an external framework or API owns and declares as a primitive, where a named type would only add conversions at every use.
+- Uses of a set declared in another file. Report the declaration instead.
+- Generated code and tests.
 """

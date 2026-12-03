@@ -517,7 +517,7 @@ func TestApplyUserSpaceTools(t *testing.T) {
 	t.Run("defaults to mise for empty and auto toolManager", func(t *testing.T) {
 		t.Parallel()
 
-		for _, manager := range []string{
+		for _, manager := range []envspec.ToolManager{
 			"",
 			envspec.ToolManagerAuto,
 			envspec.ToolManagerMise,

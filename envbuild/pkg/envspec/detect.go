@@ -27,8 +27,8 @@ func DetectRepository(dir string) (*EnvSpec, error) {
 	spec := &EnvSpec{
 		SchemaVersion: SchemaVersionV1,
 		Platform: PlatformSpec{
-			OS:   PlatformOSLinux,
-			Arch: PlatformArchAMD64,
+			OS:   OSLinux,
+			Arch: ArchAMD64,
 		},
 		Base: BaseSpec{
 			Preset: DefaultBasePreset,
@@ -39,7 +39,7 @@ func DetectRepository(dir string) (*EnvSpec, error) {
 	}
 
 	tools := make(map[string]string)
-	toolManager := ""
+	var toolManager ToolManager
 
 	if err := detectPixi(dir, spec); err != nil {
 		return nil, err

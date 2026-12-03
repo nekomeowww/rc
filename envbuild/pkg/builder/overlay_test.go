@@ -391,8 +391,8 @@ func TestOverlayKey(t *testing.T) {
 		t.Parallel()
 
 		platform := envspec.PlatformSpec{
-			OS:   envspec.PlatformOSLinux,
-			Arch: envspec.PlatformArchAMD64,
+			OS:   envspec.OSLinux,
+			Arch: envspec.ArchAMD64,
 		}
 		a, err := OverlayKey(platform, pixiOverlay(), "", "")
 		require.NoError(t, err)

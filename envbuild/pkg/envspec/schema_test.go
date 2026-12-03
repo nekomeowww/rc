@@ -48,4 +48,48 @@ func TestJSONSchema(t *testing.T) {
 	require.True(t, ok)
 	assert.NotContains(t, systemProps, "dockerfile", "V1 JSON Schema must omit system.dockerfile")
 	assert.Equal(t, false, systemDef["additionalProperties"])
+
+	enums := map[string][]any{
+		"OS": {
+			"linux",
+			"windows",
+			"darwin",
+		},
+		"Arch": {
+			"amd64",
+			"arm64",
+		},
+		"OverlayKind": {
+			"oci",
+			testPixiName,
+			"proto",
+			"nix",
+			"weights",
+		},
+		"PackageManager": {
+			"auto",
+			"apt",
+			"apk",
+			"dnf",
+			"pacman",
+		},
+		"ToolManager": {
+			"auto",
+			"mise",
+			"proto",
+		},
+		"EnvValueType": {
+			"literal",
+			"secret",
+		},
+		"SchemaVersion": {
+			"envspec/v1",
+		},
+	}
+	for name, want := range enums {
+		def, ok := defs[name].(map[string]any)
+		require.True(t, ok, "missing $defs/%s", name)
+		assert.Equal(t, "string", def["type"], name)
+		assert.Equal(t, want, def["enum"], name)
+	}
 }

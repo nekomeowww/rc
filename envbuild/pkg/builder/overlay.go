@@ -191,7 +191,7 @@ func copyExecutable(src, dst string) error {
 // overlayToolsDigest hashes the binaries in toolsDir that build an overlay of
 // kind. The envbuild image pins their versions, so the digest changes exactly
 // when a release ships another tool version.
-func overlayToolsDigest(toolsDir, kind string) (string, error) {
+func overlayToolsDigest(toolsDir string, kind envspec.OverlayKind) (string, error) {
 	if toolsDir == "" {
 		toolsDir = DefaultToolsDir
 	}
@@ -216,7 +216,7 @@ func overlayToolsDigest(toolsDir, kind string) (string, error) {
 	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
-func overlayTool(kind string) string {
+func overlayTool(kind envspec.OverlayKind) string {
 	if kind == envspec.OverlayKindProto {
 		return toolProto
 	}
@@ -520,7 +520,7 @@ func (b *Builder) publishOverlays(
 			phaseDurations[phaseBuildOverlays+"_push"] = time.Since(start).Milliseconds()
 		}
 	}()
-	platform := ociPlatform(opts.Spec.Platform)
+	platform := opts.Spec.Platform.OCI()
 	out := make([]envspec.ResolvedOverlay, 0, len(prepared.Overlays))
 	for _, po := range prepared.Overlays {
 		if po.Resolved != nil {

@@ -623,7 +623,7 @@ func (b *Builder) pushEnvironment(
 	digest, err := b.pusher.AppendAndPush(ctx, registry.PushRequest{
 		BaseRef:   prepared.BaseRef,
 		TargetRef: prepared.EnvTagRef,
-		Platform:  ociPlatform(opts.Spec.Platform),
+		Platform:  opts.Spec.Platform.OCI(),
 		Layer: func() (io.ReadCloser, error) {
 			return OpenOutputFile(opts.OutputDir, envLayerFile)
 		},

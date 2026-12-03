@@ -50,8 +50,8 @@ func CompileDevContainer(data []byte) (*EnvSpec, error) {
 	spec := &EnvSpec{
 		SchemaVersion: SchemaVersionV1,
 		Platform: PlatformSpec{
-			OS:   PlatformOSLinux,
-			Arch: PlatformArchAMD64,
+			OS:   OSLinux,
+			Arch: ArchAMD64,
 		},
 		Base: BaseSpec{
 			Image: strings.TrimSpace(cfg.Image),

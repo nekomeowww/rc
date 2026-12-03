@@ -42,8 +42,8 @@ func TestCompileDevContainer(t *testing.T) {
 		require.NotNil(t, spec)
 
 		assert.Equal(t, envspec.SchemaVersionV1, spec.SchemaVersion)
-		assert.Equal(t, "linux", spec.Platform.OS)
-		assert.Equal(t, "amd64", spec.Platform.Arch)
+		assert.Equal(t, envspec.OSLinux, spec.Platform.OS)
+		assert.Equal(t, envspec.ArchAMD64, spec.Platform.Arch)
 		assert.Equal(t, "registry.example.com/devcontainers/base:ubuntu", spec.Base.Image)
 		assert.Equal(t, "/workspace/app", spec.Runtime.Workdir)
 

@@ -756,8 +756,8 @@ func RenderSetupJob(in RenderSetupJobInput) (*batchv1.Job, error) {
 					// The captured layer is appended to the base image of the
 					// EnvSpec platform, so the setup runs on a node of it.
 					NodeSelector: map[string]string{
-						corev1.LabelOSStable:   in.Platform.OS,
-						corev1.LabelArchStable: in.Platform.Arch,
+						corev1.LabelOSStable:   in.Platform.OS.String(),
+						corev1.LabelArchStable: in.Platform.Arch.String(),
 					},
 					ImagePullSecrets: imagePullSecrets,
 					// The setup-run stage runs as root, so users are set per
@@ -1103,7 +1103,7 @@ func BuildPublishedWorkspaceSetup(
 			Revision: revision,
 			Platform: workspacesv1alpha1.WorkspaceSetupPlatform{
 				OS:   corev1.OSName(platform.OS),
-				Arch: platform.Arch,
+				Arch: platform.Arch.String(),
 			},
 			MountPath:  mountPath,
 			SubPath:    overlay.SubPath,

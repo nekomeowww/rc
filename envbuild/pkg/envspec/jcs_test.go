@@ -51,8 +51,8 @@ func TestBuildKeyAndContentHashDeterminism(t *testing.T) {
 		return &envspec.EnvSpec{
 			SchemaVersion: envspec.SchemaVersionV1,
 			Platform: envspec.PlatformSpec{
-				OS:   envspec.PlatformOSLinux,
-				Arch: envspec.PlatformArchAMD64,
+				OS:   envspec.OSLinux,
+				Arch: envspec.ArchAMD64,
 			},
 			Base: envspec.BaseSpec{
 				Image: "registry.example.com/rc/runner:v1",
@@ -67,7 +67,7 @@ func TestBuildKeyAndContentHashDeterminism(t *testing.T) {
 					{
 						Name: "feature-go",
 						Feature: &envspec.DevContainerFeature{
-							Ref: "registry.example.com/features/go:1",
+							Ref: testGoFeatureRef,
 							With: map[string]envspec.OptionValue{
 								"version": envspec.StringOption("1.26"),
 								"cgo":     envspec.BoolOption(false),
@@ -86,13 +86,13 @@ func TestBuildKeyAndContentHashDeterminism(t *testing.T) {
 					testEnvFoo: {
 						Type:  envspec.EnvValueTypeLiteral,
 						Label: label,
-						Value: "bar",
+						Value: testEnvBar,
 					},
 				},
 			},
 			Overlays: []envspec.OverlayRef{
 				{
-					Name:     "pixi",
+					Name:     testPixiName,
 					Kind:     envspec.OverlayKindPixi,
 					LockPath: testPixiLock,
 					Default:  true,

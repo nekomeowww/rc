@@ -43,8 +43,8 @@ func inPlaceSpec(t *testing.T, system *envspec.SystemSpec) *envspec.EnvSpec {
 	spec := &envspec.EnvSpec{
 		SchemaVersion: envspec.SchemaVersionV1,
 		Platform: envspec.PlatformSpec{
-			OS:   envspec.PlatformOSLinux,
-			Arch: envspec.PlatformArchAMD64,
+			OS:   envspec.OSLinux,
+			Arch: envspec.ArchAMD64,
 		},
 		Base: envspec.BaseSpec{
 			Image: inPlaceBaseImage,
@@ -432,7 +432,7 @@ func TestBuild(t *testing.T) {
 		assert.Equal(t, "registry.example.com/library/ubuntu@"+inPlaceBaseDigest, pusher.req.BaseRef)
 		tagPrefix := inPlaceRegistry + "/envs/app:" + BuildKeyTagPrefix
 		assert.True(t, strings.HasPrefix(pusher.req.TargetRef, tagPrefix), pusher.req.TargetRef)
-		assert.Equal(t, envspec.PlatformArchAMD64, pusher.req.Platform.Architecture)
+		assert.Equal(t, envspec.ArchAMD64.String(), pusher.req.Platform.Architecture)
 		assert.Equal(t, testJQBinary, pusher.layer[testJQPath])
 		assert.NotContains(t, pusher.layer, "usr/bin/sh")
 		assert.Equal(t, fmt.Sprintf("%d:%d", DefaultRemoteUID, DefaultRemoteGID), pusher.req.User)

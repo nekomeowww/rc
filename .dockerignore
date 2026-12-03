@@ -6,7 +6,8 @@
 !**/*.go
 **/*_test.go
 
-# Re-include Go module files, including the envbuild module's
+# Re-include Go module files, including the envbuild module rc requires
+# through a replace directive
 !go.mod
 !go.sum
 !envbuild/go.mod

@@ -258,7 +258,7 @@ func (attempt *processStart) prepareCommand(ctx context.Context, request process
 			processEnvironment["TERM"] = "xterm-256color"
 		}
 	}
-	commandEnvironment, err := mergedEnvironment(processEnvironment)
+	commandEnvironment, err := mergedEnvironmentWithBase(supervisor.runtimeEnv, processEnvironment)
 	if err != nil {
 		return nil, err
 	}

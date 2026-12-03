@@ -10,6 +10,8 @@ ARG TARGETARCH
 
 WORKDIR /workspace
 COPY go.mod go.sum ./
+# rc requires the envbuild module through a replace directive.
+COPY envbuild/go.mod envbuild/go.sum ./envbuild/
 RUN go mod download
 
 COPY . .
@@ -105,6 +107,13 @@ groupadd --gid 65532 rc
 useradd --uid 65532 --gid 65532 --create-home --shell /bin/bash rc
 git config --system --add safe.directory '*'
 install -d -m 0700 -o 1000 -g 1000 /tmp/cache
+install -d -m 0755 /etc/profile.d
+cat <<'PROFILE' > /etc/profile.d/rc-env.sh
+if [ -r /run/rc/env/10-hooks.sh ]; then
+  . /run/rc/env/10-hooks.sh
+fi
+PROFILE
+chmod 0644 /etc/profile.d/rc-env.sh
 EOF
 
 # Linux runtime Pods run the rc-kube and tini injected by the controller from
@@ -116,7 +125,14 @@ COPY --from=tools /out/mise /usr/local/bin/mise
 COPY --from=tools /out/proto /usr/local/bin/proto
 COPY --from=tools /out/proto-shim /usr/local/bin/proto-shim
 
-ENV SHELL="/bin/bash" \
+ENV HOME="/home/agent" \
+    LOGNAME="agent" \
+    PIXI_CACHE_DIR="/tmp/cache/pixi" \
+    PYTHONPYCACHEPREFIX="/tmp/cache/pycache" \
+    SHELL="/bin/bash" \
+    TORCHINDUCTOR_CACHE_DIR="/tmp/cache/torchinductor" \
+    TRITON_CACHE_DIR="/tmp/cache/triton" \
+    USER="agent" \
     XDG_CACHE_HOME="/tmp/cache"
 
 USER 1000:1000

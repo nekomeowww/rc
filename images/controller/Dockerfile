@@ -13,6 +13,8 @@ ARG VERSION=""
 
 WORKDIR /workspace
 COPY go.mod go.sum ./
+# rc requires the envbuild module through a replace directive.
+COPY envbuild/go.mod envbuild/go.sum ./envbuild/
 RUN go mod download
 
 COPY . .

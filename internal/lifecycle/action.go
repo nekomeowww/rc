@@ -19,22 +19,80 @@ package lifecycle
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"time"
 
 	"github.com/nekomeowww/rc/internal/rcnative"
 )
 
-const DefaultWorkingDirectory = "/workspace"
+const (
+	// DefaultWorkingDirectory is used when a lifecycle action omits workingDirectory.
+	DefaultWorkingDirectory = "/workspace"
+	// DefaultTimeout bounds one lifecycle action when timeout is omitted or non-positive.
+	DefaultTimeout = 10 * time.Minute
+	// RunPolicyAlways executes an action on every Pod start.
+	RunPolicyAlways = "Always"
+	// RunPolicyOnce skips an action when its content-addressed marker already exists.
+	RunPolicyOnce = "Once"
+	// LifecycleDoneDirName stores content-addressed completion markers under <home>/.rc/.
+	LifecycleDoneDirName = "lifecycle-done"
+)
 
 // Action is the runtime representation of one exact argv or shell script.
 type Action struct {
-	Command          []string `json:"command,omitempty"`
-	Script           string   `json:"script,omitempty"`
-	WorkingDirectory string   `json:"workingDirectory,omitempty"`
+	Name             string        `json:"name,omitempty"`
+	RunPolicy        string        `json:"runPolicy,omitempty"`
+	Command          []string      `json:"command,omitempty"`
+	Script           string        `json:"script,omitempty"`
+	WorkingDirectory string        `json:"workingDirectory,omitempty"`
+	Timeout          time.Duration `json:"timeout,omitempty"`
+}
+
+// RunOptions configures optional runtime overrides for RunWithOptions.
+type RunOptions struct {
+	// HomeDir overrides the home directory used for RunPolicy: Once markers.
+	// When empty, HOME from the process environment is used, falling back to
+	// rcnative.Current().Home.
+	HomeDir string
+}
+
+// StepHash computes a deterministic SHA-256 hex digest of the normalized step
+// name, command/script, and workingDirectory. It never hashes environment
+// variables or secret values.
+func StepHash(action Action) string {
+	workingDir := action.WorkingDirectory
+	if workingDir == "" {
+		workingDir = DefaultWorkingDirectory
+	}
+	payload := struct {
+		Name             string   `json:"name,omitempty"`
+		Command          []string `json:"command,omitempty"`
+		Script           string   `json:"script,omitempty"`
+		WorkingDirectory string   `json:"workingDirectory"`
+	}{
+		Name:             action.Name,
+		Command:          action.Command,
+		Script:           action.Script,
+		WorkingDirectory: workingDir,
+	}
+	data, _ := json.Marshal(payload)
+	sum := sha256.Sum256(data)
+
+	return hex.EncodeToString(sum[:])
+}
+
+// DoneMarkerPath returns the persistent marker path for a RunPolicy: Once action.
+func DoneMarkerPath(homeDir string, action Action) string {
+	return filepath.Join(homeDir, ".rc", LifecycleDoneDirName, StepHash(action))
 }
 
 // Encode serializes actions into one argument safe for a Pod command.
@@ -63,20 +121,115 @@ func Decode(encoded string) ([]Action, error) {
 
 // Run executes actions serially and stops at the first failure.
 func Run(ctx context.Context, actions []Action, stdin io.Reader, stdout, stderr io.Writer) error {
+	return RunWithOptions(ctx, actions, stdin, stdout, stderr, RunOptions{})
+}
+
+// RunWithOptions executes actions serially with explicit runtime options.
+func RunWithOptions(ctx context.Context, actions []Action, stdin io.Reader, stdout, stderr io.Writer, opts RunOptions) error {
+	homeDir := resolveHomeDir(opts.HomeDir)
 	for index, action := range actions {
-		command, err := actionCommand(ctx, action)
-		if err != nil {
-			return fmt.Errorf("prepare lifecycle action %d: %w", index+1, err)
-		}
-		command.Stdin = stdin
-		command.Stdout = stdout
-		command.Stderr = stderr
-		if err := command.Run(); err != nil {
-			return fmt.Errorf("run lifecycle action %d: %w", index+1, err)
+		if err := runAction(ctx, index, action, homeDir, stdin, stdout, stderr); err != nil {
+			return err
 		}
 	}
 
 	return nil
+}
+
+func runAction(ctx context.Context, index int, action Action, homeDir string, stdin io.Reader, stdout, stderr io.Writer) error {
+	label := actionLabel(index, action)
+	policy := action.RunPolicy
+	if policy == "" {
+		policy = RunPolicyAlways
+	}
+	if policy != RunPolicyAlways && policy != RunPolicyOnce {
+		return fmt.Errorf("prepare lifecycle action %s: unsupported runPolicy %q", label, policy)
+	}
+
+	var markerPath string
+	if policy == RunPolicyOnce {
+		markerPath = DoneMarkerPath(homeDir, action)
+		if _, err := os.Stat(markerPath); err == nil {
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("check lifecycle action %s marker: %w", label, err)
+		}
+	}
+
+	timeout := action.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	stepCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	command, err := actionCommand(stepCtx, action)
+	if err != nil {
+		return fmt.Errorf("prepare lifecycle action %s: %w", label, err)
+	}
+	command.Stdin = stdin
+	command.Stdout = stdout
+	command.Stderr = stderr
+	command.WaitDelay = 2 * time.Second
+
+	if err := command.Run(); err != nil {
+		if errors.Is(stepCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("lifecycle action %s timed out after %s: %w", label, timeout, context.DeadlineExceeded)
+		}
+
+		return fmt.Errorf("run lifecycle action %s: %w", label, err)
+	}
+
+	if policy == RunPolicyOnce {
+		if err := writeDoneMarker(markerPath); err != nil {
+			return fmt.Errorf("record lifecycle action %s completion marker: %w", label, err)
+		}
+	}
+
+	return nil
+}
+
+func writeDoneMarker(markerPath string) error {
+	dir := filepath.Dir(markerPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(dir, ".lifecycle-done-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	content := []byte(time.Now().UTC().Format(time.RFC3339Nano) + "\n")
+	if _, err := tmpFile.Write(content); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+
+	return os.Rename(tmpPath, markerPath)
+}
+
+func resolveHomeDir(override string) string {
+	if override != "" {
+		return override
+	}
+	if envHome := os.Getenv("HOME"); envHome != "" && envHome != "/" {
+		return envHome
+	}
+
+	return rcnative.Current().Home
+}
+
+func actionLabel(index int, action Action) string {
+	if action.Name != "" {
+		return fmt.Sprintf("%d (%s)", index+1, action.Name)
+	}
+
+	return fmt.Sprintf("%d", index+1)
 }
 
 func actionCommand(ctx context.Context, action Action) (*exec.Cmd, error) {

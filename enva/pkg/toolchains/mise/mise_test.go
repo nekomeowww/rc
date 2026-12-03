@@ -1,0 +1,197 @@
+package mise
+
+import (
+	"testing"
+	"testing/fstest"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/nekomeowww/rc/enva/pkg/detect"
+	"github.com/nekomeowww/rc/enva/pkg/toolchains/toolversions"
+)
+
+const testNode = "node"
+
+func TestDetector(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		files   map[string]string
+		want    []detect.Result
+		wantErr string
+	}{
+		{
+			name: "reports nothing without mise files",
+			files: map[string]string{
+				"package.json": `{}`,
+			},
+		},
+		{
+			name: "reports the tool manager for a config without tools",
+			files: map[string]string{
+				ConfigFile: "[env]\nFOO = \"bar\"\n",
+			},
+			want: []detect.Result{
+				{
+					Group:  detect.GroupToolManager,
+					Name:   Name,
+					Source: ConfigFile,
+				},
+			},
+		},
+		{
+			name: "reads string, array, and table tools and fills in from .tool-versions",
+			files: map[string]string{
+				ConfigFile: "[tools]\nrust = \"1.84\"\npython = { version = \"3.13\" }\n" +
+					"\"core:go\" = [\"1.26\", \"1.25\"]\nblank = \"\"\n",
+				toolversions.File: "# pinned\nrust 1.80\nnodejs 22.1.0 20 # fallback\n\n",
+			},
+			want: []detect.Result{
+				{
+					Group:  detect.GroupToolManager,
+					Name:   Name,
+					Source: ConfigFile,
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    "go",
+					Version: "1.26",
+					Source:  "mise.toml > tools > core:go",
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    "python",
+					Version: "3.13",
+					Source:  "mise.toml > tools > python",
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    "rust",
+					Version: "1.84",
+					Source:  "mise.toml > tools > rust",
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    testNode,
+					Version: "22.1.0",
+					Source:  toolversions.File,
+				},
+			},
+		},
+		{
+			name: "takes a tool from the dotfile over mise.toml",
+			files: map[string]string{
+				ConfigFile:   "[tools]\nnode = \"20\"\n",
+				".mise.toml": "[tools]\nnode = \"22\"\n",
+			},
+			want: []detect.Result{
+				{
+					Group:  detect.GroupToolManager,
+					Name:   Name,
+					Source: ".mise.toml",
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    testNode,
+					Version: "22",
+					Source:  ".mise.toml > tools > node",
+				},
+			},
+		},
+		{
+			name: "reports mise for .tool-versions alone",
+			files: map[string]string{
+				toolversions.File: "golang 1.26.0\n",
+			},
+			want: []detect.Result{
+				{
+					Group:  detect.GroupToolManager,
+					Name:   Name,
+					Source: toolversions.File,
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    "go",
+					Version: "1.26.0",
+					Source:  toolversions.File,
+				},
+			},
+		},
+		{
+			name: "reports a malformed config",
+			files: map[string]string{
+				ConfigFile: "[tools\n",
+			},
+			wantErr: "parse mise.toml",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := fstest.MapFS{}
+			for name, body := range tc.files {
+				fsys[name] = &fstest.MapFile{
+					Data: []byte(body),
+				}
+			}
+
+			got, err := Detector{}.Detect(t.Context(), fsys)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestToolName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		tool string
+		want string
+	}{
+		{
+			name: "renames the asdf node plugin",
+			tool: "nodejs",
+			want: "node",
+		},
+		{
+			name: "renames the asdf go plugin",
+			tool: "golang",
+			want: "go",
+		},
+		{
+			name: "renames the legacy dotnet name",
+			tool: "dotnet-core",
+			want: "dotnet",
+		},
+		{
+			name: "drops the core backend prefix",
+			tool: "core:python",
+			want: "python",
+		},
+		{
+			name: "keeps another backend",
+			tool: "npm:prettier",
+			want: "npm:prettier",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.want, ToolName(tc.tool))
+		})
+	}
+}

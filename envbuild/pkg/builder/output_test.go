@@ -21,7 +21,7 @@ func TestOpenOutputFile(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, envLayerFile), []byte("layer"), 0o644))
 
-		f, err := openOutputFile(dir, envLayerFile)
+		f, err := OpenOutputFile(dir, envLayerFile)
 		require.NoError(t, err)
 		defer func() {
 			_ = f.Close()
@@ -68,7 +68,7 @@ func TestOpenOutputFile(t *testing.T) {
 				dir := t.TempDir()
 				plant(t, filepath.Join(dir, envLayerFile))
 
-				_, err := openOutputFile(dir, envLayerFile)
+				_, err := OpenOutputFile(dir, envLayerFile)
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "not a regular file")
 			})

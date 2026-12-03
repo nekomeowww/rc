@@ -20,12 +20,12 @@ func overlayLayerFile(name string) string {
 	return "overlay-" + name + ".tar"
 }
 
-// openOutputFile opens name in the output dir for the publish stage. The run
+// OpenOutputFile opens name in the output dir for the publish stage. The run
 // stage that wrote the dir runs user code as root, so only a regular file
 // directly at that name is accepted: a symlink, FIFO, or device could make
 // publish read its own registry credentials or block forever. The run stage
 // has exited before publish starts, so the file cannot change in between.
-func openOutputFile(dir, name string) (io.ReadCloser, error) {
+func OpenOutputFile(dir, name string) (io.ReadCloser, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, fmt.Errorf("open output dir: %w", err)

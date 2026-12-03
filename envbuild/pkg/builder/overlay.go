@@ -511,7 +511,7 @@ func (b *Builder) publishOverlays(
 			TargetRef: po.TagRef,
 			Platform:  platform,
 			Layer: func() (io.ReadCloser, error) {
-				return openOutputFile(opts.OutputDir, layerFile)
+				return OpenOutputFile(opts.OutputDir, layerFile)
 			},
 			Labels: map[string]string{
 				SetupLabelKey: string(label),

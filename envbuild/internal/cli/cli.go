@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -277,19 +278,11 @@ func publishEnvBuild(command *cobra.Command, flags envBuildFlags, deps envBuildR
 	if err := readStageFile(preparedPath(flags, envBuildPrepareFile), &prepared); err != nil {
 		return nil, err
 	}
-	var run *builder.SetupRun
-	// REVIEW: run.json comes from output/, which the root run stage wrote,
-	// yet it is read with os.Stat and os.ReadFile, which follow symlinks and
-	// open FIFOs and devices. The layers go through openOutputFile
-	// (pkg/builder/output.go) for this reason; a run.json that is a FIFO or
-	// a link to /dev/zero would hang publish or exhaust its memory. Remove
-	// when: run.json is read the same way as the layers.
-	runPath := outputPath(flags, envBuildRunFile)
-	if _, err := os.Stat(runPath); err == nil {
-		run = new(builder.SetupRun)
-		if err := readStageFile(runPath, run); err != nil {
-			return nil, err
-		}
+	// run.json comes from output/, which the root run stage controls, so it is
+	// opened like the layers: only as a regular file inside output/.
+	run, err := readSetupRun(outputPath(flags, ""))
+	if err != nil {
+		return nil, err
 	}
 
 	spec, err := readEnvSpec(flags, command.InOrStdin())
@@ -416,6 +409,28 @@ func readStageFile(path string, v any) error {
 	}
 
 	return nil
+}
+
+// readSetupRun reads run.json from the output dir, or returns nil when the
+// run stage never wrote it.
+func readSetupRun(outputDir string) (*builder.SetupRun, error) {
+	f, err := builder.OpenOutputFile(outputDir, envBuildRunFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s from the previous stage: %w", envBuildRunFile, err)
+	}
+	defer func() {
+		_ = f.Close()
+	}()
+
+	run := new(builder.SetupRun)
+	if err := json.NewDecoder(f).Decode(run); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", envBuildRunFile, err)
+	}
+
+	return run, nil
 }
 
 func readEnvSpecPayload(specFile string, stdin io.Reader) ([]byte, error) {

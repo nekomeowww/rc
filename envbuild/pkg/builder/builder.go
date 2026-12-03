@@ -625,7 +625,7 @@ func (b *Builder) pushEnvironment(
 		TargetRef: prepared.EnvTagRef,
 		Platform:  ociPlatform(opts.Spec.Platform),
 		Layer: func() (io.ReadCloser, error) {
-			return openOutputFile(opts.OutputDir, envLayerFile)
+			return OpenOutputFile(opts.OutputDir, envLayerFile)
 		},
 		Env:        run.ImageEnv,
 		User:       fmt.Sprintf("%d:%d", DefaultRemoteUID, DefaultRemoteGID),

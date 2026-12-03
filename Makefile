@@ -5,6 +5,7 @@ RUNNER_IMG ?= ghcr.io/nekomeowww/rc/runner:latest
 # rc-kube image that the controller injects into Linux runtime Pods. Build it
 # together with the controller: the controller runs this rc-kube.
 RC_KUBE_IMG ?= ghcr.io/nekomeowww/rc/rc-kube:latest
+ENVBUILD_IMG ?= ghcr.io/nekomeowww/rc/envbuild:latest
 # VERSION is the release version stamped into the manager and rc-kube, without
 # the "v" prefix. Empty builds a development version.
 VERSION ?=
@@ -254,11 +255,11 @@ run: manifests generate fmt vet ## Run a controller from your host.
 # (i.e. docker build --platform linux/arm64). However, you must enable docker buildKit for it.
 # More info: https://docs.docker.com/develop/develop-images/build_enhancements/
 .PHONY: docker-build
-docker-build: docker-build-rc-kube ## Build docker images with the manager and the rc-kube it injects.
+docker-build: docker-build-rc-kube docker-build-envbuild ## Build docker images with the manager, the rc-kube it injects, and envbuild.
 	$(CONTAINER_TOOL) build --build-arg VERSION="$(VERSION)" -f images/controller/Dockerfile -t ${IMG} .
 
 .PHONY: docker-push
-docker-push: docker-push-rc-kube ## Push docker images with the manager and the rc-kube it injects.
+docker-push: docker-push-rc-kube docker-push-envbuild ## Push docker images with the manager, the rc-kube it injects, and envbuild.
 	$(CONTAINER_TOOL) push ${IMG}
 
 .PHONY: docker-build-rc-kube
@@ -268,6 +269,14 @@ docker-build-rc-kube: ## Build the rc-kube image that the manager injects into L
 .PHONY: docker-push-rc-kube
 docker-push-rc-kube: ## Push the rc-kube image.
 	$(CONTAINER_TOOL) push ${RC_KUBE_IMG}
+
+.PHONY: docker-build-envbuild
+docker-build-envbuild: ## Build the envbuild image that runs WorkspaceSetupJob build stages.
+	$(CONTAINER_TOOL) build --build-arg VERSION="$(VERSION)" -f images/envbuild/Dockerfile -t ${ENVBUILD_IMG} .
+
+.PHONY: docker-push-envbuild
+docker-push-envbuild: ## Push the envbuild image.
+	$(CONTAINER_TOOL) push ${ENVBUILD_IMG}
 
 .PHONY: docker-build-runner
 docker-build-runner: ## Build the shared Repository, Worktree, and Workspace runner image.
@@ -304,6 +313,13 @@ docker-buildx-rc-kube: ## Build and push the rc-kube image for cross-platform su
 	$(CONTAINER_TOOL) buildx build --push --platform=$(RUNNER_PLATFORMS) --build-arg VERSION="$(VERSION)" --tag ${RC_KUBE_IMG} -f images/rc-kube/Dockerfile .
 	- $(CONTAINER_TOOL) buildx rm rc-builder
 
+.PHONY: docker-buildx-envbuild
+docker-buildx-envbuild: ## Build and push the envbuild image for cross-platform support
+	- $(CONTAINER_TOOL) buildx create --name rc-builder
+	$(CONTAINER_TOOL) buildx use rc-builder
+	$(CONTAINER_TOOL) buildx build --push --platform=$(RUNNER_PLATFORMS) --build-arg VERSION="$(VERSION)" --tag ${ENVBUILD_IMG} -f images/envbuild/Dockerfile .
+	- $(CONTAINER_TOOL) buildx rm rc-builder
+
 .PHONY: docker-buildx-runner
 docker-buildx-runner: ## Build and push the shared runner image for cross-platform support
 	- $(CONTAINER_TOOL) buildx create --name rc-builder
@@ -314,7 +330,7 @@ docker-buildx-runner: ## Build and push the shared runner image for cross-platfo
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
 	mkdir -p "$(dir $(INSTALLER_OUTPUT))"
-	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG} runner=${RUNNER_IMG} rc-kube=${RC_KUBE_IMG}
+	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG} runner=${RUNNER_IMG} rc-kube=${RC_KUBE_IMG} envbuild=${ENVBUILD_IMG}
 	"$(KUSTOMIZE)" build config/default > "$(INSTALLER_OUTPUT)"
 
 ##@ Deployment

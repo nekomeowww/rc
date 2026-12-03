@@ -6,9 +6,11 @@
 !**/*.go
 **/*_test.go
 
-# Re-include Go module files
+# Re-include Go module files, including the envbuild module's
 !go.mod
 !go.sum
+!envbuild/go.mod
+!envbuild/go.sum
 
 # Re-include shared image build helper scripts and Wayland runner runtime files.
 !images/scripts/**

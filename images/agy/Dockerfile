@@ -9,7 +9,7 @@ FROM node:26.14.0-bookworm-slim AS agy-tools
 
 ARG TARGETARCH
 # renovate: datasource=custom.antigravity-cli depName=agy
-ARG AGY_VERSION=1.5.22
+ARG AGY_VERSION=1.5.23
 # renovate: datasource=npm depName=bun
 ARG BUN_VERSION=1.4.5
 # renovate: datasource=npm depName=pnpm
@@ -66,7 +66,7 @@ EOF
 FROM ${RUNNER_IMAGE} AS agy
 
 # renovate: datasource=custom.antigravity-cli depName=agy
-ARG AGY_VERSION=1.5.22
+ARG AGY_VERSION=1.5.23
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="Antigravity CLI environment" \

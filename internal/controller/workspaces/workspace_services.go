@@ -163,12 +163,12 @@ func (r *WorkspaceReconciler) resolveWorkspaceServices(ctx context.Context, work
 			if source.SecretKeyRef.Optional != nil && *source.SecretKeyRef.Optional {
 				continue
 			}
-			object, name, notFoundReason, kind = new(corev1.Secret), source.SecretKeyRef.Name, "SecretNotFound", "Secret"
+			object, name, notFoundReason, kind = new(corev1.Secret), source.SecretKeyRef.Name, reasonSecretNotFound, "Secret"
 		default:
 			if source.ConfigMapKeyRef.Optional != nil && *source.ConfigMapKeyRef.Optional {
 				continue
 			}
-			object, name, notFoundReason, kind = new(corev1.ConfigMap), source.ConfigMapKeyRef.Name, "ConfigMapNotFound", "ConfigMap"
+			object, name, notFoundReason, kind = new(corev1.ConfigMap), source.ConfigMapKeyRef.Name, reasonConfigMapNotFound, "ConfigMap"
 		}
 		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: workspace.Namespace}, object); err != nil {
 			if errors.IsNotFound(err) {

@@ -69,6 +69,8 @@ spec:
           - --darwin-workspace-root=$(RC_DARWIN_WORKSPACE_ROOT)
           - --lxcfs-dir=$(RC_LXCFS_DIR)
           - --rc-kube-image=$(RC_KUBE_IMAGE)
+          - --envbuild-image=$(RC_ENVBUILD_IMAGE)
+          - --setup-runtime-class=$(RC_SETUP_RUNTIME_CLASS)
         env:
           # needy daemons admit the manager's Pods from this namespace.
           - name: POD_NAMESPACE
@@ -81,6 +83,10 @@ spec:
           # Use the release of the controller, or a mirror of it.
           - name: RC_KUBE_IMAGE
             value: rc-kube:latest
+          # The image that runs WorkspaceSetupJob build stages. Use the release
+          # of the controller, or a mirror of it.
+          - name: RC_ENVBUILD_IMAGE
+            value: envbuild:latest
           - name: RC_WINDOWS_RUNNER_IMAGE
             value: ""
           - name: RC_DARWIN_RUNNER_IMAGE
@@ -90,6 +96,10 @@ spec:
           # Host directory where LXCFS serves its files, for example
           # /var/lib/lxcfs. Empty disables LXCFS. See docs/guides/lxcfs.md.
           - name: RC_LXCFS_DIR
+            value: ""
+          # Sandboxing RuntimeClass, for example gVisor, that WorkspaceSetupJob
+          # root setups run under. Empty refuses to run setups.
+          - name: RC_SETUP_RUNTIME_CLASS
             value: ""
         image: controller:latest
         name: manager

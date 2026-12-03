@@ -28,3 +28,24 @@ func RCKubeImage(release string) string {
 
 	return RCKubeRepository + ":" + tag
 }
+
+// EnvBuildRepository is the official image repository of the envbuild image,
+// which runs the stages of WorkspaceSetupJob builds.
+const EnvBuildRepository = "ghcr.io/nekomeowww/rc/envbuild"
+
+// DefaultEnvBuildImage returns the official envbuild image for this build:
+// the tag of its release, or "latest" for a development build.
+func DefaultEnvBuildImage() string {
+	return EnvBuildImage(Version)
+}
+
+// EnvBuildImage returns the official envbuild image for one release version.
+// An empty version selects "latest".
+func EnvBuildImage(release string) string {
+	tag := release
+	if tag == "" {
+		tag = "latest"
+	}
+
+	return EnvBuildRepository + ":" + tag
+}

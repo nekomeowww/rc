@@ -44,7 +44,7 @@ func TestActionRequiresExactlyOneExecutableForm(t *testing.T) {
 	}
 }
 
-func TestStepHashDeterministicAndExcludesPolicyAndTimeout(t *testing.T) {
+func TestStepHash(t *testing.T) {
 	t.Parallel()
 
 	base := Action{
@@ -60,125 +60,138 @@ func TestStepHashDeterministicAndExcludesPolicyAndTimeout(t *testing.T) {
 		Script:    "echo ok",
 		Timeout:   20 * time.Minute,
 	}
-	assert.Equal(t, StepHash(base), StepHash(sameContent), "empty workingDirectory normalizes to default and policy/timeout do not affect hash")
 
-	editedScript := base
-	editedScript.Script = "echo updated"
-	assert.NotEqual(t, StepHash(base), StepHash(editedScript))
+	t.Run("ignores the run policy and timeout", func(t *testing.T) {
+		t.Parallel()
 
-	editedName := base
-	editedName.Name = "install-tools-v2"
-	assert.NotEqual(t, StepHash(base), StepHash(editedName))
+		assert.Equal(t, StepHash(base), StepHash(sameContent), "empty workingDirectory normalizes to default and policy/timeout do not affect hash")
+	})
 
-	editedDir := base
-	editedDir.WorkingDirectory = "/workspace/app"
-	assert.NotEqual(t, StepHash(base), StepHash(editedDir))
+	t.Run("changes with the script, name, or working directory", func(t *testing.T) {
+		t.Parallel()
+
+		editedScript := base
+		editedScript.Script = "echo updated"
+		assert.NotEqual(t, StepHash(base), StepHash(editedScript))
+
+		editedName := base
+		editedName.Name = "install-tools-v2"
+		assert.NotEqual(t, StepHash(base), StepHash(editedName))
+
+		editedDir := base
+		editedDir.WorkingDirectory = "/workspace/app"
+		assert.NotEqual(t, StepHash(base), StepHash(editedDir))
+	})
 }
 
-func TestRunPolicyOnceSkipsUnchangedAndRerunsWhenEdited(t *testing.T) {
-	if runtime.GOOS == testGOOSWindows {
-		t.Skip("uses POSIX shell script")
-	}
+func TestRunWithOptions(t *testing.T) {
 	t.Parallel()
 
-	homeDir := t.TempDir()
-	workDir := t.TempDir()
-	counterFile := filepath.Join(workDir, "runs.log")
+	t.Run("skips an unchanged Once step and reruns it when edited", func(t *testing.T) {
+		if runtime.GOOS == testGOOSWindows {
+			t.Skip("uses POSIX shell script")
+		}
+		t.Parallel()
 
-	action := Action{
-		Name:             "bootstrap",
-		RunPolicy:        RunPolicyOnce,
-		Script:           "printf 'run\\n' >> " + counterFile,
-		WorkingDirectory: workDir,
-	}
+		homeDir := t.TempDir()
+		workDir := t.TempDir()
+		counterFile := filepath.Join(workDir, "runs.log")
 
-	opts := RunOptions{HomeDir: homeDir}
-	require.NoError(t, RunWithOptions(context.Background(), []Action{action}, nil, new(bytes.Buffer), new(bytes.Buffer), opts))
+		action := Action{
+			Name:             "bootstrap",
+			RunPolicy:        RunPolicyOnce,
+			Script:           "printf 'run\\n' >> " + counterFile,
+			WorkingDirectory: workDir,
+		}
 
-	markerPath := DoneMarkerPath(homeDir, action)
-	_, err := os.Stat(markerPath)
-	require.NoError(t, err, "marker file must be created under <home>/.rc/lifecycle-done/<step-hash>")
+		opts := RunOptions{HomeDir: homeDir}
+		require.NoError(t, RunWithOptions(context.Background(), []Action{action}, nil, new(bytes.Buffer), new(bytes.Buffer), opts))
 
-	data, err := os.ReadFile(counterFile)
-	require.NoError(t, err)
-	assert.Equal(t, 1, strings.Count(string(data), "run\n"))
+		markerPath := DoneMarkerPath(homeDir, action)
+		_, err := os.Stat(markerPath)
+		require.NoError(t, err, "marker file must be created under <home>/.rc/lifecycle-done/<step-hash>")
 
-	// Re-running the exact same Once action must skip immediately.
-	require.NoError(t, RunWithOptions(context.Background(), []Action{action}, nil, new(bytes.Buffer), new(bytes.Buffer), opts))
-	data, err = os.ReadFile(counterFile)
-	require.NoError(t, err)
-	assert.Equal(t, 1, strings.Count(string(data), "run\n"), "unchanged Once step must skip on re-run")
+		data, err := os.ReadFile(counterFile)
+		require.NoError(t, err)
+		assert.Equal(t, 1, strings.Count(string(data), "run\n"))
 
-	// Editing the script produces a new hash and runs once under the new hash.
-	edited := action
-	edited.Script = "printf 'run-v2\\n' >> " + counterFile
-	require.NoError(t, RunWithOptions(context.Background(), []Action{edited}, nil, new(bytes.Buffer), new(bytes.Buffer), opts))
-	data, err = os.ReadFile(counterFile)
-	require.NoError(t, err)
-	assert.Equal(t, 1, strings.Count(string(data), "run-v2\n"))
+		// Re-running the exact same Once action must skip immediately.
+		require.NoError(t, RunWithOptions(context.Background(), []Action{action}, nil, new(bytes.Buffer), new(bytes.Buffer), opts))
+		data, err = os.ReadFile(counterFile)
+		require.NoError(t, err)
+		assert.Equal(t, 1, strings.Count(string(data), "run\n"), "unchanged Once step must skip on re-run")
 
-	// Re-running the edited action skips again.
-	require.NoError(t, RunWithOptions(context.Background(), []Action{edited}, nil, new(bytes.Buffer), new(bytes.Buffer), opts))
-	data, err = os.ReadFile(counterFile)
-	require.NoError(t, err)
-	assert.Equal(t, 1, strings.Count(string(data), "run-v2\n"))
-}
+		// Editing the script produces a new hash and runs once under the new hash.
+		edited := action
+		edited.Script = "printf 'run-v2\\n' >> " + counterFile
+		require.NoError(t, RunWithOptions(context.Background(), []Action{edited}, nil, new(bytes.Buffer), new(bytes.Buffer), opts))
+		data, err = os.ReadFile(counterFile)
+		require.NoError(t, err)
+		assert.Equal(t, 1, strings.Count(string(data), "run-v2\n"))
 
-func TestRunPolicyAlwaysRunsEveryTime(t *testing.T) {
-	if runtime.GOOS == testGOOSWindows {
-		t.Skip("uses POSIX shell script")
-	}
-	t.Parallel()
+		// Re-running the edited action skips again.
+		require.NoError(t, RunWithOptions(context.Background(), []Action{edited}, nil, new(bytes.Buffer), new(bytes.Buffer), opts))
+		data, err = os.ReadFile(counterFile)
+		require.NoError(t, err)
+		assert.Equal(t, 1, strings.Count(string(data), "run-v2\n"))
+	})
 
-	homeDir := t.TempDir()
-	workDir := t.TempDir()
-	counterFile := filepath.Join(workDir, "always.log")
+	t.Run("runs an Always step every time", func(t *testing.T) {
+		if runtime.GOOS == testGOOSWindows {
+			t.Skip("uses POSIX shell script")
+		}
+		t.Parallel()
 
-	action := Action{
-		Name:             "maintenance",
-		RunPolicy:        RunPolicyAlways,
-		Script:           "printf 'tick\\n' >> " + counterFile,
-		WorkingDirectory: workDir,
-	}
+		homeDir := t.TempDir()
+		workDir := t.TempDir()
+		counterFile := filepath.Join(workDir, "always.log")
 
-	opts := RunOptions{HomeDir: homeDir}
-	require.NoError(t, RunWithOptions(context.Background(), []Action{action}, nil, new(bytes.Buffer), new(bytes.Buffer), opts))
-	require.NoError(t, RunWithOptions(context.Background(), []Action{action}, nil, new(bytes.Buffer), new(bytes.Buffer), opts))
+		action := Action{
+			Name:             "maintenance",
+			RunPolicy:        RunPolicyAlways,
+			Script:           "printf 'tick\\n' >> " + counterFile,
+			WorkingDirectory: workDir,
+		}
 
-	data, err := os.ReadFile(counterFile)
-	require.NoError(t, err)
-	assert.Equal(t, 2, strings.Count(string(data), "tick\n"))
-	_, statErr := os.Stat(DoneMarkerPath(homeDir, action))
-	assert.ErrorIs(t, statErr, os.ErrNotExist)
-}
+		opts := RunOptions{HomeDir: homeDir}
+		require.NoError(t, RunWithOptions(context.Background(), []Action{action}, nil, new(bytes.Buffer), new(bytes.Buffer), opts))
+		require.NoError(t, RunWithOptions(context.Background(), []Action{action}, nil, new(bytes.Buffer), new(bytes.Buffer), opts))
 
-func TestTimeoutEnforcesDeadline(t *testing.T) {
-	if runtime.GOOS == testGOOSWindows {
-		t.Skip("uses POSIX shell sleep")
-	}
-	t.Parallel()
+		data, err := os.ReadFile(counterFile)
+		require.NoError(t, err)
+		assert.Equal(t, 2, strings.Count(string(data), "tick\n"))
+		_, statErr := os.Stat(DoneMarkerPath(homeDir, action))
+		assert.ErrorIs(t, statErr, os.ErrNotExist)
+	})
 
-	homeDir := t.TempDir()
-	workDir := t.TempDir()
-	action := Action{
-		Name:             "hang-step",
-		RunPolicy:        RunPolicyOnce,
-		Command:          []string{"sleep", "5"},
-		WorkingDirectory: workDir,
-		Timeout:          150 * time.Millisecond,
-	}
+	t.Run("fails a step that exceeds its timeout", func(t *testing.T) {
+		if runtime.GOOS == testGOOSWindows {
+			t.Skip("uses POSIX shell sleep")
+		}
+		t.Parallel()
 
-	start := time.Now()
-	err := RunWithOptions(context.Background(), []Action{action}, nil, new(bytes.Buffer), new(bytes.Buffer), RunOptions{HomeDir: homeDir})
-	elapsed := time.Since(start)
+		homeDir := t.TempDir()
+		workDir := t.TempDir()
+		action := Action{
+			Name:             "hang-step",
+			RunPolicy:        RunPolicyOnce,
+			Command:          []string{"sleep", "5"},
+			WorkingDirectory: workDir,
+			Timeout:          150 * time.Millisecond,
+		}
 
-	require.Error(t, err)
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.Contains(t, err.Error(), "hang-step")
-	assert.Contains(t, err.Error(), "timed out")
-	assert.Less(t, elapsed, 3*time.Second)
+		start := time.Now()
+		err := RunWithOptions(context.Background(), []Action{action}, nil, new(bytes.Buffer), new(bytes.Buffer), RunOptions{HomeDir: homeDir})
+		elapsed := time.Since(start)
 
-	// A timed-out Once step must NOT write its completion marker.
-	_, statErr := os.Stat(DoneMarkerPath(homeDir, action))
-	assert.ErrorIs(t, statErr, os.ErrNotExist)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Contains(t, err.Error(), "hang-step")
+		assert.Contains(t, err.Error(), "timed out")
+		assert.Less(t, elapsed, 3*time.Second)
+
+		// A timed-out Once step must NOT write its completion marker.
+		_, statErr := os.Stat(DoneMarkerPath(homeDir, action))
+		assert.ErrorIs(t, statErr, os.ErrNotExist)
+	})
 }

@@ -36,13 +36,16 @@ const (
 	testWorkspaceFlag = "--workspace"
 )
 
-func TestSetupApplyCommandFromSpecFile(t *testing.T) {
+func TestSetupApplyCommand(t *testing.T) {
 	t.Parallel()
 
-	homeDir := t.TempDir()
-	workspaceDir := t.TempDir()
-	specPath := filepath.Join(t.TempDir(), "user-spec.yaml")
-	yamlSpec := `
+	t.Run("applies a YAML spec file", func(t *testing.T) {
+		t.Parallel()
+
+		homeDir := t.TempDir()
+		workspaceDir := t.TempDir()
+		specPath := filepath.Join(t.TempDir(), "user-spec.yaml")
+		yamlSpec := `
 files:
   - path: ~/.rc-test
     content: "hello from yaml\n"
@@ -50,85 +53,88 @@ files:
   - path: /workspace/note.txt
     content: "workspace file\n"
 `
-	require.NoError(t, os.WriteFile(specPath, []byte(yamlSpec), 0o600))
+		require.NoError(t, os.WriteFile(specPath, []byte(yamlSpec), 0o600))
 
-	output := new(bytes.Buffer)
-	command := NewCommand()
-	command.SetArgs([]string{
-		testSetupCommand,
-		testApplyCommand,
-		"--spec-file",
-		specPath,
-		testHomeFlag,
-		homeDir,
-		testWorkspaceFlag,
-		workspaceDir,
+		output := new(bytes.Buffer)
+		command := NewCommand()
+		command.SetArgs([]string{
+			testSetupCommand,
+			testApplyCommand,
+			"--spec-file",
+			specPath,
+			testHomeFlag,
+			homeDir,
+			testWorkspaceFlag,
+			workspaceDir,
+		})
+		command.SetOut(output)
+		command.SetErr(output)
+
+		require.NoError(t, command.ExecuteContext(context.Background()))
+
+		gotHome, err := os.ReadFile(filepath.Join(homeDir, ".rc-test"))
+		require.NoError(t, err)
+		assert.Equal(t, "hello from yaml\n", string(gotHome))
+
+		gotWorkspace, err := os.ReadFile(filepath.Join(workspaceDir, "note.txt"))
+		require.NoError(t, err)
+		assert.Equal(t, "workspace file\n", string(gotWorkspace))
 	})
-	command.SetOut(output)
-	command.SetErr(output)
 
-	require.NoError(t, command.ExecuteContext(context.Background()))
+	t.Run("applies a base64 JSON spec", func(t *testing.T) {
+		t.Parallel()
 
-	gotHome, err := os.ReadFile(filepath.Join(homeDir, ".rc-test"))
-	require.NoError(t, err)
-	assert.Equal(t, "hello from yaml\n", string(gotHome))
+		homeDir := t.TempDir()
+		workspaceDir := t.TempDir()
+		jsonSpec := `{"files":[{"path":"~/.profile.local","content":"export TEST=1\n"}]}`
+		encoded := base64.RawURLEncoding.EncodeToString([]byte(jsonSpec))
 
-	gotWorkspace, err := os.ReadFile(filepath.Join(workspaceDir, "note.txt"))
-	require.NoError(t, err)
-	assert.Equal(t, "workspace file\n", string(gotWorkspace))
+		output := new(bytes.Buffer)
+		command := NewCommand()
+		command.SetArgs([]string{
+			testSetupCommand,
+			testApplyCommand,
+			"--spec-base64",
+			encoded,
+			testHomeFlag,
+			homeDir,
+			testWorkspaceFlag,
+			workspaceDir,
+		})
+		command.SetOut(output)
+		command.SetErr(output)
+
+		require.NoError(t, command.ExecuteContext(context.Background()))
+
+		got, err := os.ReadFile(filepath.Join(homeDir, ".profile.local"))
+		require.NoError(t, err)
+		assert.Equal(t, "export TEST=1\n", string(got))
+	})
 }
 
-func TestSetupApplyCommandFromBase64(t *testing.T) {
-	t.Parallel()
+func TestSetupApplyCommandStdin(t *testing.T) {
+	t.Run("applies a spec from stdin under the default home", func(t *testing.T) {
+		homeDir := t.TempDir()
+		t.Setenv("HOME", homeDir)
 
-	homeDir := t.TempDir()
-	workspaceDir := t.TempDir()
-	jsonSpec := `{"files":[{"path":"~/.profile.local","content":"export TEST=1\n"}]}`
-	encoded := base64.RawURLEncoding.EncodeToString([]byte(jsonSpec))
+		output := new(bytes.Buffer)
+		command := NewCommand()
+		command.SetArgs([]string{
+			testSetupCommand,
+			testApplyCommand,
+			testWorkspaceFlag,
+			t.TempDir(),
+		})
+		command.SetIn(strings.NewReader(`{"files":[{"path":"~/.stdin-file","content":"via stdin"}]}`))
+		command.SetOut(output)
+		command.SetErr(output)
 
-	output := new(bytes.Buffer)
-	command := NewCommand()
-	command.SetArgs([]string{
-		testSetupCommand,
-		testApplyCommand,
-		"--spec-base64",
-		encoded,
-		testHomeFlag,
-		homeDir,
-		testWorkspaceFlag,
-		workspaceDir,
+		require.NoError(t, command.ExecuteContext(context.Background()))
+
+		got, err := os.ReadFile(filepath.Join(homeDir, ".stdin-file"))
+		require.NoError(t, err)
+		assert.Equal(t, "via stdin", string(got))
 	})
-	command.SetOut(output)
-	command.SetErr(output)
-
-	require.NoError(t, command.ExecuteContext(context.Background()))
-
-	got, err := os.ReadFile(filepath.Join(homeDir, ".profile.local"))
-	require.NoError(t, err)
-	assert.Equal(t, "export TEST=1\n", string(got))
-}
-
-func TestSetupApplyCommandFromStdinAndDefaultHome(t *testing.T) {
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-
-	output := new(bytes.Buffer)
-	command := NewCommand()
-	command.SetArgs([]string{
-		testSetupCommand,
-		testApplyCommand,
-		testWorkspaceFlag,
-		t.TempDir(),
-	})
-	command.SetIn(strings.NewReader(`{"files":[{"path":"~/.stdin-file","content":"via stdin"}]}`))
-	command.SetOut(output)
-	command.SetErr(output)
-
-	require.NoError(t, command.ExecuteContext(context.Background()))
-
-	got, err := os.ReadFile(filepath.Join(homeDir, ".stdin-file"))
-	require.NoError(t, err)
-	assert.Equal(t, "via stdin", string(got))
 }
 
 func TestSetupApplyCommandValidationErrors(t *testing.T) {

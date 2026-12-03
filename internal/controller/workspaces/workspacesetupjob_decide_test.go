@@ -186,11 +186,10 @@ func TestValidateBuildSecretOptIn(t *testing.T) {
 	assert.Empty(t, msg)
 }
 
-func TestAdmitSetupJobAndSlotRelease(t *testing.T) {
+func TestAdmitSetupJob(t *testing.T) {
 	t.Parallel()
 
-	now := time.Now().UTC()
-	released := metav1.NewTime(now.Add(-time.Minute))
+	released := metav1.NewTime(time.Now().UTC().Add(-time.Minute))
 
 	current := &workspacesv1alpha1.WorkspaceSetupJob{
 		ObjectMeta: metav1.ObjectMeta{
@@ -199,72 +198,83 @@ func TestAdmitSetupJobAndSlotRelease(t *testing.T) {
 		},
 	}
 
-	activeJobs := []workspacesv1alpha1.WorkspaceSetupJob{
-		{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "job-1",
-				Namespace: testBuildNamespace,
-			},
-			Status: workspacesv1alpha1.WorkspaceSetupJobStatus{
-				Phase: workspacesv1alpha1.WorkspaceSetupJobPhaseBuilding,
-			},
-		},
-		{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "job-2",
-				Namespace: testBuildNamespace,
-			},
-			Status: workspacesv1alpha1.WorkspaceSetupJobStatus{
-				Phase: workspacesv1alpha1.WorkspaceSetupJobPhaseBuilding,
-			},
-		},
-	}
+	t.Run("admits a queued job once a slot is released", func(t *testing.T) {
+		t.Parallel()
 
-	admitted, reason, _ := AdmitSetupJob(current, activeJobs, SetupJobConcurrencyConfig{
-		MaxPerNamespace: 2,
-		MaxClusterWide:  4,
+		activeJobs := []workspacesv1alpha1.WorkspaceSetupJob{
+			{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "job-1",
+					Namespace: testBuildNamespace,
+				},
+				Status: workspacesv1alpha1.WorkspaceSetupJobStatus{
+					Phase: workspacesv1alpha1.WorkspaceSetupJobPhaseBuilding,
+				},
+			},
+			{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "job-2",
+					Namespace: testBuildNamespace,
+				},
+				Status: workspacesv1alpha1.WorkspaceSetupJobStatus{
+					Phase: workspacesv1alpha1.WorkspaceSetupJobPhaseBuilding,
+				},
+			},
+		}
+
+		admitted, reason, _ := AdmitSetupJob(current, activeJobs, SetupJobConcurrencyConfig{
+			MaxPerNamespace: 2,
+			MaxClusterWide:  4,
+		})
+		assert.False(t, admitted)
+		assert.Equal(t, ReasonSetupJobQueued, reason)
+
+		// Once job-2 releases its slot, job-3 is admitted.
+		activeJobs[1].Status.SlotReleasedAt = &released
+		admitted, reason, _ = AdmitSetupJob(current, activeJobs, SetupJobConcurrencyConfig{
+			MaxPerNamespace: 2,
+			MaxClusterWide:  4,
+		})
+		assert.True(t, admitted)
+		assert.Empty(t, reason)
 	})
-	assert.False(t, admitted)
-	assert.Equal(t, ReasonSetupJobQueued, reason)
 
-	// Once job-2 releases its slot, job-3 is admitted.
-	activeJobs[1].Status.SlotReleasedAt = &released
-	admitted, reason, _ = AdmitSetupJob(current, activeJobs, SetupJobConcurrencyConfig{
-		MaxPerNamespace: 2,
-		MaxClusterWide:  4,
+	t.Run("queues a job when the cluster-wide limit is reached", func(t *testing.T) {
+		t.Parallel()
+
+		clusterFull := []workspacesv1alpha1.WorkspaceSetupJob{
+			{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "other-1",
+					Namespace: "ns-b",
+				},
+				Status: workspacesv1alpha1.WorkspaceSetupJobStatus{
+					Phase: workspacesv1alpha1.WorkspaceSetupJobPhaseBuilding,
+				},
+			},
+			{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "other-2",
+					Namespace: "ns-c",
+				},
+				Status: workspacesv1alpha1.WorkspaceSetupJobStatus{
+					Phase: workspacesv1alpha1.WorkspaceSetupJobPhaseBuilding,
+				},
+			},
+		}
+		admitted, reason, _ := AdmitSetupJob(current, clusterFull, SetupJobConcurrencyConfig{
+			MaxPerNamespace: 2,
+			MaxClusterWide:  2,
+		})
+		assert.False(t, admitted)
+		assert.Equal(t, ReasonSetupJobQueued, reason)
 	})
-	assert.True(t, admitted)
-	assert.Empty(t, reason)
+}
 
-	// Cluster-wide limit blocks across namespaces.
-	clusterFull := []workspacesv1alpha1.WorkspaceSetupJob{
-		{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "other-1",
-				Namespace: "ns-b",
-			},
-			Status: workspacesv1alpha1.WorkspaceSetupJobStatus{
-				Phase: workspacesv1alpha1.WorkspaceSetupJobPhaseBuilding,
-			},
-		},
-		{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "other-2",
-				Namespace: "ns-c",
-			},
-			Status: workspacesv1alpha1.WorkspaceSetupJobStatus{
-				Phase: workspacesv1alpha1.WorkspaceSetupJobPhaseBuilding,
-			},
-		},
-	}
-	admitted, reason, _ = AdmitSetupJob(current, clusterFull, SetupJobConcurrencyConfig{
-		MaxPerNamespace: 2,
-		MaxClusterWide:  2,
-	})
-	assert.False(t, admitted)
-	assert.Equal(t, ReasonSetupJobQueued, reason)
+func TestShouldReleaseSlot(t *testing.T) {
+	t.Parallel()
 
-	// Unschedulable build Job Pod past grace triggers slot release.
+	now := time.Now().UTC()
 	buildingJob := &workspacesv1alpha1.WorkspaceSetupJob{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "job-1",
@@ -290,8 +300,18 @@ func TestAdmitSetupJobAndSlotRelease(t *testing.T) {
 			},
 		},
 	}
-	assert.True(t, ShouldReleaseSlot(buildingJob, []corev1.Pod{unschedPod}, now, 2*time.Minute))
-	assert.False(t, ShouldReleaseSlot(buildingJob, []corev1.Pod{unschedPod}, now, 5*time.Minute))
+
+	t.Run("releases the slot of a Pod unschedulable past the grace period", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, ShouldReleaseSlot(buildingJob, []corev1.Pod{unschedPod}, now, 2*time.Minute))
+	})
+
+	t.Run("keeps the slot within the grace period", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, ShouldReleaseSlot(buildingJob, []corev1.Pod{unschedPod}, now, 5*time.Minute))
+	})
 }
 
 func TestDetectJobPodOOM(t *testing.T) {
@@ -407,286 +427,343 @@ func assertSetupJobNonRootStage(t *testing.T, c corev1.Container) {
 	})
 }
 
-func TestRenderSetupJobKeepsTrustedStageFilesOutOfTheRootStagesReach(t *testing.T) {
+func TestRenderSetupJob(t *testing.T) {
 	t.Parallel()
 
-	// The run stage executes user code as root. It may read what prepare
-	// produced but never change it, and only publish may read what it
-	// produced, read-only.
-	job := mustRenderSetupJob(t, RenderSetupJobInput{
-		SetupJob: &workspacesv1alpha1.WorkspaceSetupJob{
+	t.Run("separates the root setup from registry credentials", func(t *testing.T) {
+		t.Parallel()
+
+		setupJob := &workspacesv1alpha1.WorkspaceSetupJob{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      testSetupJobName,
 				Namespace: testTenantA,
 			},
 			Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
 				EnvSpecJSON: testValidEnvSpecJSON,
+				NoCache:     true,
 				Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
-					EnvRepository: testEnvRepository,
+					EnvRepository:    testEnvRepository,
+					SetupRepository:  testSetupRepository,
+					PushSecretRef:    "reg-push",
+					InsecureRegistry: true,
+					RegistryCABundleRef: &workspacesv1alpha1.WorkspaceSetupJobConfigMapKeyRef{
+						Name: testRegistryCAName,
+					},
 				},
-			},
-		},
-		JobName:       testSetupJobRenderName,
-		BuildKey:      testSetupJobBuildKey,
-		EnvBuildImage: testEnvBuildImage,
-	})
-	podSpec := job.Spec.Template.Spec
-
-	type access struct {
-		mounted  bool
-		readOnly bool
-	}
-	accessOf := func(c corev1.Container, volume string) access {
-		for _, m := range c.VolumeMounts {
-			if m.Name == volume {
-				return access{
-					mounted:  true,
-					readOnly: m.ReadOnly,
-				}
-			}
-		}
-		return access{}
-	}
-	prepare := findSetupJobContainer(t, podSpec.InitContainers, setupJobPrepareContainerName)
-	run := findSetupJobContainer(t, podSpec.InitContainers, setupJobRunContainerName)
-	publish := findSetupJobContainer(t, podSpec.Containers, setupJobContainerName)
-
-	assert.Equal(t, access{mounted: true, readOnly: false}, accessOf(prepare, setupJobPreparedVolumeName))
-	assert.Equal(t, access{}, accessOf(prepare, setupJobOutputVolumeName))
-	assert.Equal(t, access{mounted: true, readOnly: true}, accessOf(run, setupJobPreparedVolumeName))
-	assert.Equal(t, access{mounted: true, readOnly: false}, accessOf(run, setupJobOutputVolumeName))
-	assert.Equal(t, access{mounted: true, readOnly: true}, accessOf(publish, setupJobPreparedVolumeName))
-	assert.Equal(t, access{mounted: true, readOnly: true}, accessOf(publish, setupJobOutputVolumeName))
-}
-
-func TestRenderSetupJobSeparatesRootSetupFromRegistryCredentials(t *testing.T) {
-	t.Parallel()
-
-	setupJob := &workspacesv1alpha1.WorkspaceSetupJob{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      testSetupJobName,
-			Namespace: testTenantA,
-		},
-		Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
-			EnvSpecJSON: testValidEnvSpecJSON,
-			NoCache:     true,
-			Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
-				EnvRepository:    testEnvRepository,
-				SetupRepository:  testSetupRepository,
-				PushSecretRef:    "reg-push",
-				InsecureRegistry: true,
-				RegistryCABundleRef: &workspacesv1alpha1.WorkspaceSetupJobConfigMapKeyRef{
-					Name: testRegistryCAName,
-				},
-			},
-			BuildSecretRefs: []workspacesv1alpha1.WorkspaceSetupJobSecretRef{
-				{
-					ID:         "pypi_token",
-					SecretName: "pypi-secret",
-					Key:        testSecretTokenKey,
-				},
-			},
-		},
-	}
-
-	rendered := mustRenderSetupJob(t, RenderSetupJobInput{
-		SetupJob:         setupJob,
-		JobName:          testSetupJobRenderName,
-		BuildKey:         testSetupJobBuildKey,
-		EnvBuildImage:    testEnvBuildImage,
-		BaseImage:        testBaseImage,
-		RuntimeClassName: testSetupRuntimeClass,
-	})
-
-	require.NotNil(t, rendered.Spec.BackoffLimit)
-	assert.Equal(t, int32(0), *rendered.Spec.BackoffLimit)
-	require.NotNil(t, rendered.Spec.ActiveDeadlineSeconds)
-	assert.Equal(t, int64(3600), *rendered.Spec.ActiveDeadlineSeconds)
-	require.NotNil(t, rendered.Spec.TTLSecondsAfterFinished)
-	assert.Equal(t, int32(600), *rendered.Spec.TTLSecondsAfterFinished)
-
-	podSpec := rendered.Spec.Template.Spec
-	require.NotNil(t, podSpec.AutomountServiceAccountToken)
-	assert.False(t, *podSpec.AutomountServiceAccountToken)
-	require.NotNil(t, podSpec.RuntimeClassName)
-	assert.Equal(t, testSetupRuntimeClass, *podSpec.RuntimeClassName)
-	assert.Equal(t, []corev1.LocalObjectReference{
-		{
-			Name: "reg-push",
-		},
-	}, podSpec.ImagePullSecrets)
-	assert.Equal(t, &corev1.PodSecurityContext{
-		SeccompProfile: &corev1.SeccompProfile{
-			Type: corev1.SeccompProfileTypeRuntimeDefault,
-		},
-	}, podSpec.SecurityContext, "users are set per container because setup-run is root")
-
-	for _, name := range []string{
-		setupJobPreparedVolumeName,
-		setupJobOutputVolumeName,
-	} {
-		v := findSetupJobVolume(podSpec, name)
-		require.NotNil(t, v, name)
-		assert.NotNil(t, v.EmptyDir, name)
-	}
-
-	require.Len(t, podSpec.InitContainers, 3)
-	assert.Equal(t, []string{
-		setupJobEnvBuildInstallContainerName,
-		setupJobPrepareContainerName,
-		setupJobRunContainerName,
-	}, []string{
-		podSpec.InitContainers[0].Name,
-		podSpec.InitContainers[1].Name,
-		podSpec.InitContainers[2].Name,
-	})
-	assert.Equal(t, testEnvBuildImage, podSpec.InitContainers[0].Image)
-
-	prepare := findSetupJobContainer(t, podSpec.InitContainers, setupJobPrepareContainerName)
-	assertSetupJobNonRootStage(t, prepare)
-	assert.Equal(t, []string{
-		testPrepareStage,
-		testSetupWorkDirArg,
-		testSpecFileArg,
-		"--env-repo=" + testEnvRepository,
-		"--setup-repo=" + testSetupRepository,
-		"--lock-mode=floating",
-		"--cache-scope=namespace/" + testTenantA,
-		"--no-cache=true",
-		"--insecure-registry=true",
-		"--docker-config-dir=/var/run/rc/docker",
-		"--registry-ca-file=/var/run/rc/registry-ca/ca.crt",
-	}, prepare.Args)
-
-	run := findSetupJobContainer(t, podSpec.InitContainers, setupJobRunContainerName)
-	assert.Equal(t, testBaseImage, run.Image)
-	assert.Equal(t, []string{setupJobEnvBuildDir + "/envbuild"}, run.Command)
-	assert.Equal(t, []string{
-		"run",
-		testSetupWorkDirArg,
-		testSpecFileArg,
-		"--build-secrets-dir=/var/run/rc/build-secrets",
-	}, run.Args)
-	assert.Empty(t, run.Env)
-	require.NotNil(t, run.SecurityContext)
-	assert.Nil(t, run.SecurityContext.RunAsNonRoot)
-	require.NotNil(t, run.SecurityContext.RunAsUser)
-	assert.Equal(t, int64(0), *run.SecurityContext.RunAsUser)
-	require.NotNil(t, run.SecurityContext.AllowPrivilegeEscalation)
-	assert.True(t, *run.SecurityContext.AllowPrivilegeEscalation)
-	require.NotNil(t, run.SecurityContext.ReadOnlyRootFilesystem)
-	assert.False(t, *run.SecurityContext.ReadOnlyRootFilesystem)
-	assert.Nil(t, run.SecurityContext.Capabilities)
-	assert.ElementsMatch(t, []string{
-		setupJobEnvBuildVolumeName,
-		setupJobPreparedVolumeName,
-		setupJobOutputVolumeName,
-		setupJobEnvSpecVolumeName,
-		"build-secrets",
-	}, setupJobMountNames(run), "the root setup never mounts registry credentials")
-	for _, m := range run.VolumeMounts {
-		if m.Name == setupJobEnvBuildVolumeName {
-			assert.True(t, m.ReadOnly)
-			assert.Equal(t, setupJobEnvBuildDir, m.MountPath)
-		}
-	}
-
-	require.Len(t, podSpec.Containers, 1)
-	publish := podSpec.Containers[0]
-	assert.Equal(t, setupJobContainerName, publish.Name)
-	assertSetupJobNonRootStage(t, publish)
-	assert.Equal(t, "/dev/termination-log", publish.TerminationMessagePath)
-	assert.Equal(t, corev1.TerminationMessageReadFile, publish.TerminationMessagePolicy)
-	assert.Equal(t, []string{
-		"publish",
-		testSetupWorkDirArg,
-		testSpecFileArg,
-		"--env-repo=" + testEnvRepository,
-		"--termination-log=/dev/termination-log",
-		"--insecure-registry=true",
-		"--docker-config-dir=/var/run/rc/docker",
-		"--registry-ca-file=/var/run/rc/registry-ca/ca.crt",
-	}, publish.Args)
-
-	for _, c := range append(slices.Clone(podSpec.InitContainers), podSpec.Containers...) {
-		for _, arg := range c.Args {
-			assert.NotContains(t, arg, "--buildkit-addr", c.Name)
-			assert.NotContains(t, arg, "--cache-repo", c.Name)
-			assert.NotContains(t, arg, "--flatten", c.Name)
-		}
-	}
-	for _, c := range []corev1.Container{
-		run,
-		publish,
-	} {
-		for _, arg := range c.Args {
-			assert.NotContains(t, arg, "--setup-repo", c.Name, "only the prepare stage pushes overlays")
-		}
-	}
-}
-
-func TestRenderSetupJobDeliversEnvSpecAsFile(t *testing.T) {
-	t.Parallel()
-
-	rendered := mustRenderSetupJob(t, RenderSetupJobInput{
-		SetupJob: &workspacesv1alpha1.WorkspaceSetupJob{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      testSetupJobName,
-				Namespace: testTenantA,
-			},
-			Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
-				EnvSpecJSON: testValidEnvSpecJSON,
-				Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
-					EnvRepository: testEnvRepository,
-				},
-			},
-		},
-		JobName:       testSetupJobRenderName,
-		BuildKey:      testSetupJobBuildKey,
-		EnvBuildImage: testEnvBuildImage,
-	})
-
-	podSpec := rendered.Spec.Template.Spec
-	assert.Contains(t, podSpec.Volumes, corev1.Volume{
-		Name: setupJobEnvSpecVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{
-					Name: testSetupJobRenderName + "-envspec",
-				},
-				Items: []corev1.KeyToPath{
+				BuildSecretRefs: []workspacesv1alpha1.WorkspaceSetupJobSecretRef{
 					{
-						Key:  testEnvSpecFileName,
-						Path: testEnvSpecFileName,
+						ID:         "pypi_token",
+						SecretName: "pypi-secret",
+						Key:        testSecretTokenKey,
 					},
 				},
 			},
-		},
+		}
+
+		rendered := mustRenderSetupJob(t, RenderSetupJobInput{
+			SetupJob:         setupJob,
+			JobName:          testSetupJobRenderName,
+			BuildKey:         testSetupJobBuildKey,
+			EnvBuildImage:    testEnvBuildImage,
+			BaseImage:        testBaseImage,
+			RuntimeClassName: testSetupRuntimeClass,
+		})
+
+		require.NotNil(t, rendered.Spec.BackoffLimit)
+		assert.Equal(t, int32(0), *rendered.Spec.BackoffLimit)
+		require.NotNil(t, rendered.Spec.ActiveDeadlineSeconds)
+		assert.Equal(t, int64(3600), *rendered.Spec.ActiveDeadlineSeconds)
+		require.NotNil(t, rendered.Spec.TTLSecondsAfterFinished)
+		assert.Equal(t, int32(600), *rendered.Spec.TTLSecondsAfterFinished)
+
+		podSpec := rendered.Spec.Template.Spec
+		require.NotNil(t, podSpec.AutomountServiceAccountToken)
+		assert.False(t, *podSpec.AutomountServiceAccountToken)
+		require.NotNil(t, podSpec.RuntimeClassName)
+		assert.Equal(t, testSetupRuntimeClass, *podSpec.RuntimeClassName)
+		assert.Equal(t, []corev1.LocalObjectReference{
+			{
+				Name: "reg-push",
+			},
+		}, podSpec.ImagePullSecrets)
+		assert.Equal(t, &corev1.PodSecurityContext{
+			SeccompProfile: &corev1.SeccompProfile{
+				Type: corev1.SeccompProfileTypeRuntimeDefault,
+			},
+		}, podSpec.SecurityContext, "users are set per container because setup-run is root")
+
+		for _, name := range []string{
+			setupJobPreparedVolumeName,
+			setupJobOutputVolumeName,
+		} {
+			v := findSetupJobVolume(podSpec, name)
+			require.NotNil(t, v, name)
+			assert.NotNil(t, v.EmptyDir, name)
+		}
+
+		require.Len(t, podSpec.InitContainers, 3)
+		assert.Equal(t, []string{
+			setupJobEnvBuildInstallContainerName,
+			setupJobPrepareContainerName,
+			setupJobRunContainerName,
+		}, []string{
+			podSpec.InitContainers[0].Name,
+			podSpec.InitContainers[1].Name,
+			podSpec.InitContainers[2].Name,
+		})
+		assert.Equal(t, testEnvBuildImage, podSpec.InitContainers[0].Image)
+
+		prepare := findSetupJobContainer(t, podSpec.InitContainers, setupJobPrepareContainerName)
+		assertSetupJobNonRootStage(t, prepare)
+		assert.Equal(t, []string{
+			testPrepareStage,
+			testSetupWorkDirArg,
+			testSpecFileArg,
+			"--env-repo=" + testEnvRepository,
+			"--setup-repo=" + testSetupRepository,
+			"--lock-mode=floating",
+			"--cache-scope=namespace/" + testTenantA,
+			"--no-cache=true",
+			"--insecure-registry=true",
+			"--docker-config-dir=/var/run/rc/docker",
+			"--registry-ca-file=/var/run/rc/registry-ca/ca.crt",
+		}, prepare.Args)
+
+		run := findSetupJobContainer(t, podSpec.InitContainers, setupJobRunContainerName)
+		assert.Equal(t, testBaseImage, run.Image)
+		assert.Equal(t, []string{setupJobEnvBuildDir + "/envbuild"}, run.Command)
+		assert.Equal(t, []string{
+			"run",
+			testSetupWorkDirArg,
+			testSpecFileArg,
+			"--build-secrets-dir=/var/run/rc/build-secrets",
+		}, run.Args)
+		assert.Empty(t, run.Env)
+		require.NotNil(t, run.SecurityContext)
+		assert.Nil(t, run.SecurityContext.RunAsNonRoot)
+		require.NotNil(t, run.SecurityContext.RunAsUser)
+		assert.Equal(t, int64(0), *run.SecurityContext.RunAsUser)
+		require.NotNil(t, run.SecurityContext.AllowPrivilegeEscalation)
+		assert.True(t, *run.SecurityContext.AllowPrivilegeEscalation)
+		require.NotNil(t, run.SecurityContext.ReadOnlyRootFilesystem)
+		assert.False(t, *run.SecurityContext.ReadOnlyRootFilesystem)
+		assert.Nil(t, run.SecurityContext.Capabilities)
+		assert.ElementsMatch(t, []string{
+			setupJobEnvBuildVolumeName,
+			setupJobPreparedVolumeName,
+			setupJobOutputVolumeName,
+			setupJobEnvSpecVolumeName,
+			"build-secrets",
+		}, setupJobMountNames(run), "the root setup never mounts registry credentials")
+		for _, m := range run.VolumeMounts {
+			if m.Name == setupJobEnvBuildVolumeName {
+				assert.True(t, m.ReadOnly)
+				assert.Equal(t, setupJobEnvBuildDir, m.MountPath)
+			}
+		}
+
+		require.Len(t, podSpec.Containers, 1)
+		publish := podSpec.Containers[0]
+		assert.Equal(t, setupJobContainerName, publish.Name)
+		assertSetupJobNonRootStage(t, publish)
+		assert.Equal(t, "/dev/termination-log", publish.TerminationMessagePath)
+		assert.Equal(t, corev1.TerminationMessageReadFile, publish.TerminationMessagePolicy)
+		assert.Equal(t, []string{
+			"publish",
+			testSetupWorkDirArg,
+			testSpecFileArg,
+			"--env-repo=" + testEnvRepository,
+			"--termination-log=/dev/termination-log",
+			"--insecure-registry=true",
+			"--docker-config-dir=/var/run/rc/docker",
+			"--registry-ca-file=/var/run/rc/registry-ca/ca.crt",
+		}, publish.Args)
+
+		for _, c := range append(slices.Clone(podSpec.InitContainers), podSpec.Containers...) {
+			for _, arg := range c.Args {
+				assert.NotContains(t, arg, "--buildkit-addr", c.Name)
+				assert.NotContains(t, arg, "--cache-repo", c.Name)
+				assert.NotContains(t, arg, "--flatten", c.Name)
+			}
+		}
+		for _, c := range []corev1.Container{
+			run,
+			publish,
+		} {
+			for _, arg := range c.Args {
+				assert.NotContains(t, arg, "--setup-repo", c.Name, "only the prepare stage pushes overlays")
+			}
+		}
 	})
 
-	stages := []corev1.Container{
-		findSetupJobContainer(t, podSpec.InitContainers, setupJobPrepareContainerName),
-		findSetupJobContainer(t, podSpec.InitContainers, setupJobRunContainerName),
-		findSetupJobContainer(t, podSpec.Containers, setupJobContainerName),
-	}
-	for _, c := range stages {
-		assert.Contains(t, c.VolumeMounts, corev1.VolumeMount{
-			Name:      setupJobEnvSpecVolumeName,
-			MountPath: "/var/run/rc/envspec",
-			ReadOnly:  true,
-		}, c.Name)
-		require.GreaterOrEqual(t, len(c.Args), 2, c.Name)
-		assert.Contains(t, c.Args[1:], testSpecFileArg, c.Name)
-		for _, env := range c.Env {
-			assert.NotEqual(t, "RC_ENVSPEC_JSON", env.Name, c.Name)
-			assert.NotContains(t, env.Value, testValidEnvSpecJSON, c.Name)
-		}
-	}
+	// ROOT CAUSE:
+	//
+	// The run stage executes user code as root and shared one writable work
+	// dir with the credentialed prepare and publish stages. It could rewrite
+	// prepare.json to change where publish pushes, or point run.json's layer
+	// path (or make layer.tar a symlink) at publish's registry credential,
+	// which publish would then push as a layer blob.
+	//
+	// The stages now share two volumes: prepared/ is written by prepare and
+	// mounted read-only in run and publish; output/ is written by run and
+	// mounted read-only in publish.
+	t.Run("keeps trusted stage files out of the root stage's reach", func(t *testing.T) {
+		t.Parallel()
 
-	prepare := stages[0]
-	for _, arg := range prepare.Args {
-		assert.NotContains(t, arg, "--setup-repo", "setupRepository is unset")
-	}
+		// The run stage executes user code as root. It may read what prepare
+		// produced but never change it, and only publish may read what it
+		// produced, read-only.
+		job := mustRenderSetupJob(t, RenderSetupJobInput{
+			SetupJob: &workspacesv1alpha1.WorkspaceSetupJob{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testSetupJobName,
+					Namespace: testTenantA,
+				},
+				Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
+					EnvSpecJSON: testValidEnvSpecJSON,
+					Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
+						EnvRepository: testEnvRepository,
+					},
+				},
+			},
+			JobName:       testSetupJobRenderName,
+			BuildKey:      testSetupJobBuildKey,
+			EnvBuildImage: testEnvBuildImage,
+		})
+		podSpec := job.Spec.Template.Spec
+
+		type access struct {
+			mounted  bool
+			readOnly bool
+		}
+		accessOf := func(c corev1.Container, volume string) access {
+			for _, m := range c.VolumeMounts {
+				if m.Name == volume {
+					return access{
+						mounted:  true,
+						readOnly: m.ReadOnly,
+					}
+				}
+			}
+			return access{}
+		}
+		prepare := findSetupJobContainer(t, podSpec.InitContainers, setupJobPrepareContainerName)
+		run := findSetupJobContainer(t, podSpec.InitContainers, setupJobRunContainerName)
+		publish := findSetupJobContainer(t, podSpec.Containers, setupJobContainerName)
+
+		assert.Equal(t, access{mounted: true, readOnly: false}, accessOf(prepare, setupJobPreparedVolumeName))
+		assert.Equal(t, access{}, accessOf(prepare, setupJobOutputVolumeName))
+		assert.Equal(t, access{mounted: true, readOnly: true}, accessOf(run, setupJobPreparedVolumeName))
+		assert.Equal(t, access{mounted: true, readOnly: false}, accessOf(run, setupJobOutputVolumeName))
+		assert.Equal(t, access{mounted: true, readOnly: true}, accessOf(publish, setupJobPreparedVolumeName))
+		assert.Equal(t, access{mounted: true, readOnly: true}, accessOf(publish, setupJobOutputVolumeName))
+	})
+
+	t.Run("delivers the EnvSpec as a file", func(t *testing.T) {
+		t.Parallel()
+
+		rendered := mustRenderSetupJob(t, RenderSetupJobInput{
+			SetupJob: &workspacesv1alpha1.WorkspaceSetupJob{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testSetupJobName,
+					Namespace: testTenantA,
+				},
+				Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
+					EnvSpecJSON: testValidEnvSpecJSON,
+					Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
+						EnvRepository: testEnvRepository,
+					},
+				},
+			},
+			JobName:       testSetupJobRenderName,
+			BuildKey:      testSetupJobBuildKey,
+			EnvBuildImage: testEnvBuildImage,
+		})
+
+		podSpec := rendered.Spec.Template.Spec
+		assert.Contains(t, podSpec.Volumes, corev1.Volume{
+			Name: setupJobEnvSpecVolumeName,
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{
+						Name: testSetupJobRenderName + "-envspec",
+					},
+					Items: []corev1.KeyToPath{
+						{
+							Key:  testEnvSpecFileName,
+							Path: testEnvSpecFileName,
+						},
+					},
+				},
+			},
+		})
+
+		stages := []corev1.Container{
+			findSetupJobContainer(t, podSpec.InitContainers, setupJobPrepareContainerName),
+			findSetupJobContainer(t, podSpec.InitContainers, setupJobRunContainerName),
+			findSetupJobContainer(t, podSpec.Containers, setupJobContainerName),
+		}
+		for _, c := range stages {
+			assert.Contains(t, c.VolumeMounts, corev1.VolumeMount{
+				Name:      setupJobEnvSpecVolumeName,
+				MountPath: "/var/run/rc/envspec",
+				ReadOnly:  true,
+			}, c.Name)
+			require.GreaterOrEqual(t, len(c.Args), 2, c.Name)
+			assert.Contains(t, c.Args[1:], testSpecFileArg, c.Name)
+			for _, env := range c.Env {
+				assert.NotEqual(t, "RC_ENVSPEC_JSON", env.Name, c.Name)
+				assert.NotContains(t, env.Value, testValidEnvSpecJSON, c.Name)
+			}
+		}
+
+		prepare := stages[0]
+		for _, arg := range prepare.Args {
+			assert.NotContains(t, arg, "--setup-repo", "setupRepository is unset")
+		}
+	})
+
+	t.Run("omits the runtime class and pull secrets on the default runtime", func(t *testing.T) {
+		t.Parallel()
+
+		rendered := mustRenderSetupJob(t, RenderSetupJobInput{
+			SetupJob: &workspacesv1alpha1.WorkspaceSetupJob{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testSetupJobName,
+					Namespace: testTenantA,
+				},
+				Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
+					EnvSpecJSON: testValidEnvSpecJSON,
+					Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
+						EnvRepository: testEnvRepository,
+					},
+				},
+			},
+			JobName:       testSetupJobRenderName,
+			BuildKey:      testSetupJobBuildKey,
+			EnvBuildImage: testEnvBuildImage,
+		})
+
+		podSpec := rendered.Spec.Template.Spec
+		assert.Nil(t, podSpec.RuntimeClassName)
+		assert.Empty(t, podSpec.ImagePullSecrets)
+	})
+
+	t.Run("requires a base image", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := RenderSetupJob(RenderSetupJobInput{
+			SetupJob: &workspacesv1alpha1.WorkspaceSetupJob{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testSetupJobName,
+					Namespace: testTenantA,
+				},
+			},
+			JobName:       testSetupJobRenderName,
+			EnvBuildImage: testEnvBuildImage,
+		})
+		require.Error(t, err)
+	})
 }
 
 func TestRenderSetupJobEnvSpecConfigMap(t *testing.T) {
@@ -716,56 +793,23 @@ func TestRenderSetupJobEnvSpecConfigMap(t *testing.T) {
 	}, cm.Data)
 }
 
-func TestSetupJobEnvSpecConfigMapNameFitsObjectNameLimit(t *testing.T) {
+func TestSetupJobEnvSpecConfigMapName(t *testing.T) {
 	t.Parallel()
 
-	long := strings.Repeat("a", 300)
-	name := SetupJobEnvSpecConfigMapName(long)
-	assert.LessOrEqual(t, len(name), 253)
-	assert.True(t, strings.HasSuffix(name, "-envspec"))
-	assert.Equal(t, "rc-setup-abc-envspec", SetupJobEnvSpecConfigMapName("rc-setup-abc"))
-}
+	t.Run("fits the object name limit", func(t *testing.T) {
+		t.Parallel()
 
-func TestRenderSetupJobDefaultRuntimeOmitsRuntimeClassAndPullSecrets(t *testing.T) {
-	t.Parallel()
-
-	rendered := mustRenderSetupJob(t, RenderSetupJobInput{
-		SetupJob: &workspacesv1alpha1.WorkspaceSetupJob{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      testSetupJobName,
-				Namespace: testTenantA,
-			},
-			Spec: workspacesv1alpha1.WorkspaceSetupJobSpec{
-				EnvSpecJSON: testValidEnvSpecJSON,
-				Output: workspacesv1alpha1.WorkspaceSetupJobOutput{
-					EnvRepository: testEnvRepository,
-				},
-			},
-		},
-		JobName:       testSetupJobRenderName,
-		BuildKey:      testSetupJobBuildKey,
-		EnvBuildImage: testEnvBuildImage,
+		long := strings.Repeat("a", 300)
+		name := SetupJobEnvSpecConfigMapName(long)
+		assert.LessOrEqual(t, len(name), 253)
+		assert.True(t, strings.HasSuffix(name, "-envspec"))
 	})
 
-	podSpec := rendered.Spec.Template.Spec
-	assert.Nil(t, podSpec.RuntimeClassName)
-	assert.Empty(t, podSpec.ImagePullSecrets)
-}
+	t.Run("appends the envspec suffix to the Job name", func(t *testing.T) {
+		t.Parallel()
 
-func TestRenderSetupJobRequiresBaseImage(t *testing.T) {
-	t.Parallel()
-
-	_, err := RenderSetupJob(RenderSetupJobInput{
-		SetupJob: &workspacesv1alpha1.WorkspaceSetupJob{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      testSetupJobName,
-				Namespace: testTenantA,
-			},
-		},
-		JobName:       testSetupJobRenderName,
-		EnvBuildImage: testEnvBuildImage,
+		assert.Equal(t, "rc-setup-abc-envspec", SetupJobEnvSpecConfigMapName("rc-setup-abc"))
 	})
-	require.Error(t, err)
 }
 
 func renderRegistryCASetupJob(t *testing.T, key string) *batchv1.Job {
@@ -794,56 +838,60 @@ func renderRegistryCASetupJob(t *testing.T, key string) *batchv1.Job {
 	})
 }
 
-func TestRenderSetupJobMountsRegistryCABundle(t *testing.T) {
+func TestRenderSetupJobRegistryCABundle(t *testing.T) {
 	t.Parallel()
 
-	rendered := renderRegistryCASetupJob(t, "root.pem")
+	t.Run("mounts the bundle into the publish stage", func(t *testing.T) {
+		t.Parallel()
 
-	podSpec := rendered.Spec.Template.Spec
-	assert.Contains(t, podSpec.Volumes, corev1.Volume{
-		Name: testRegistryCAName,
-		VolumeSource: corev1.VolumeSource{
-			ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{
-					Name: testRegistryCAName,
-				},
-				Items: []corev1.KeyToPath{
-					{
-						Key:  "root.pem",
-						Path: setupJobRegistryCAFileName,
+		rendered := renderRegistryCASetupJob(t, "root.pem")
+
+		podSpec := rendered.Spec.Template.Spec
+		assert.Contains(t, podSpec.Volumes, corev1.Volume{
+			Name: testRegistryCAName,
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{
+						Name: testRegistryCAName,
+					},
+					Items: []corev1.KeyToPath{
+						{
+							Key:  "root.pem",
+							Path: setupJobRegistryCAFileName,
+						},
 					},
 				},
 			},
-		},
+		})
+		c := podSpec.Containers[0]
+		assert.Contains(t, c.VolumeMounts, corev1.VolumeMount{
+			Name:      testRegistryCAName,
+			MountPath: "/var/run/rc/registry-ca",
+			ReadOnly:  true,
+		})
+		assert.Contains(t, c.Args, "--registry-ca-file=/var/run/rc/registry-ca/ca.crt")
 	})
-	c := podSpec.Containers[0]
-	assert.Contains(t, c.VolumeMounts, corev1.VolumeMount{
-		Name:      testRegistryCAName,
-		MountPath: "/var/run/rc/registry-ca",
-		ReadOnly:  true,
-	})
-	assert.Contains(t, c.Args, "--registry-ca-file=/var/run/rc/registry-ca/ca.crt")
-}
 
-func TestRenderSetupJobDefaultsRegistryCABundleKey(t *testing.T) {
-	t.Parallel()
+	t.Run("defaults the bundle key", func(t *testing.T) {
+		t.Parallel()
 
-	rendered := renderRegistryCASetupJob(t, "")
+		rendered := renderRegistryCASetupJob(t, "")
 
-	var found *corev1.Volume
-	for i := range rendered.Spec.Template.Spec.Volumes {
-		if rendered.Spec.Template.Spec.Volumes[i].Name == testRegistryCAName {
-			found = &rendered.Spec.Template.Spec.Volumes[i]
+		var found *corev1.Volume
+		for i := range rendered.Spec.Template.Spec.Volumes {
+			if rendered.Spec.Template.Spec.Volumes[i].Name == testRegistryCAName {
+				found = &rendered.Spec.Template.Spec.Volumes[i]
+			}
 		}
-	}
-	require.NotNil(t, found)
-	require.NotNil(t, found.ConfigMap)
-	assert.Equal(t, []corev1.KeyToPath{
-		{
-			Key:  setupJobRegistryCADefaultKey,
-			Path: setupJobRegistryCAFileName,
-		},
-	}, found.ConfigMap.Items)
+		require.NotNil(t, found)
+		require.NotNil(t, found.ConfigMap)
+		assert.Equal(t, []corev1.KeyToPath{
+			{
+				Key:  setupJobRegistryCADefaultKey,
+				Path: setupJobRegistryCAFileName,
+			},
+		}, found.ConfigMap.Items)
+	})
 }
 
 func TestDecodeAndApplyBuildResult(t *testing.T) {
@@ -944,34 +992,46 @@ func renderCacheScopeSetupJob(t *testing.T, cacheScope string) *batchv1.Job {
 	})
 }
 
-func TestRenderSetupJobScopesCachesToNamespaceByDefault(t *testing.T) {
+func TestRenderSetupJobCacheScope(t *testing.T) {
 	t.Parallel()
 
-	rendered := renderCacheScopeSetupJob(t, "")
+	t.Run("scopes caches to the namespace by default", func(t *testing.T) {
+		t.Parallel()
 
-	prepare := findSetupJobContainer(t, rendered.Spec.Template.Spec.InitContainers, setupJobPrepareContainerName)
-	assert.Contains(t, prepare.Args, "--cache-scope=namespace/"+testTenantA)
-}
+		rendered := renderCacheScopeSetupJob(t, "")
 
-func TestRenderSetupJobNamespacesExplicitCacheScope(t *testing.T) {
-	t.Parallel()
+		prepare := findSetupJobContainer(t, rendered.Spec.Template.Spec.InitContainers, setupJobPrepareContainerName)
+		assert.Contains(t, prepare.Args, "--cache-scope=namespace/"+testTenantA)
+	})
 
-	rendered := renderCacheScopeSetupJob(t, "principal/user-1")
+	// ROOT CAUSE:
+	//
+	// spec.cacheScope replaced the namespace default, so a job could name
+	// another namespace's scope and reuse or overwrite the images it built,
+	// including ones built with its build secrets.
+	//
+	// An explicit scope now only narrows the job's namespace scope.
+	t.Run("keeps an explicit scope inside the namespace", func(t *testing.T) {
+		t.Parallel()
 
-	prepare := findSetupJobContainer(t, rendered.Spec.Template.Spec.InitContainers, setupJobPrepareContainerName)
-	assert.Contains(t, prepare.Args, "--cache-scope=namespace/"+testTenantA+"/principal/user-1")
-}
+		rendered := renderCacheScopeSetupJob(t, "principal/user-1")
 
-func TestRenderSetupJobCacheScopeCannotReachAnotherNamespace(t *testing.T) {
-	t.Parallel()
+		prepare := findSetupJobContainer(t, rendered.Spec.Template.Spec.InitContainers, setupJobPrepareContainerName)
+		assert.Contains(t, prepare.Args, "--cache-scope=namespace/"+testTenantA+"/principal/user-1")
+	})
 
-	// A job in one namespace naming another namespace's scope must not
-	// share that namespace's artifacts.
-	rendered := renderCacheScopeSetupJob(t, "namespace/team-b")
+	// ROOT CAUSE: same as "keeps an explicit scope inside the namespace".
+	t.Run("cannot reach another namespace's scope", func(t *testing.T) {
+		t.Parallel()
 
-	prepare := findSetupJobContainer(t, rendered.Spec.Template.Spec.InitContainers, setupJobPrepareContainerName)
-	assert.NotContains(t, prepare.Args, "--cache-scope=namespace/team-b")
-	assert.Contains(t, prepare.Args, "--cache-scope=namespace/"+testTenantA+"/namespace/team-b")
+		// A job in one namespace naming another namespace's scope must not
+		// share that namespace's artifacts.
+		rendered := renderCacheScopeSetupJob(t, "namespace/team-b")
+
+		prepare := findSetupJobContainer(t, rendered.Spec.Template.Spec.InitContainers, setupJobPrepareContainerName)
+		assert.NotContains(t, prepare.Args, "--cache-scope=namespace/team-b")
+		assert.Contains(t, prepare.Args, "--cache-scope=namespace/"+testTenantA+"/namespace/team-b")
+	})
 }
 
 func renderPlatformTestJob(t *testing.T, baseImage string, platform envspec.PlatformSpec) corev1.PodSpec {
@@ -998,36 +1058,56 @@ func renderPlatformTestJob(t *testing.T, baseImage string, platform envspec.Plat
 	}).Spec.Template.Spec
 }
 
-func TestRenderSetupJobRunsOnANodeOfTheEnvSpecPlatform(t *testing.T) {
+func TestRenderSetupJobPlatform(t *testing.T) {
 	t.Parallel()
 
-	// The captured layer is appended to the base image of the EnvSpec
-	// platform, so the setup must run on a node of that platform.
-	podSpec := renderPlatformTestJob(t, testBaseImage, envspec.PlatformSpec{
-		OS:   envspec.PlatformOSLinux,
-		Arch: envspec.PlatformArchARM64,
+	// ROOT CAUSE:
+	//
+	// The stages took os and arch from the WorkspaceSetupJob target, whose
+	// defaulted arch could disagree with the EnvSpec and append arm64 binaries
+	// to an amd64 base, and the setup Pod had no node selector.
+	//
+	// The setup Pod now runs on a node of the EnvSpec platform, and prepare and
+	// publish receive that platform.
+	t.Run("runs on a node of the EnvSpec platform", func(t *testing.T) {
+		t.Parallel()
+
+		// The captured layer is appended to the base image of the EnvSpec
+		// platform, so the setup must run on a node of that platform.
+		podSpec := renderPlatformTestJob(t, testBaseImage, envspec.PlatformSpec{
+			OS:   envspec.PlatformOSLinux,
+			Arch: envspec.PlatformArchARM64,
+		})
+
+		assert.Equal(t, map[string]string{
+			corev1.LabelOSStable:   envspec.PlatformOSLinux,
+			corev1.LabelArchStable: envspec.PlatformArchARM64,
+		}, podSpec.NodeSelector)
 	})
 
-	assert.Equal(t, map[string]string{
-		corev1.LabelOSStable:   envspec.PlatformOSLinux,
-		corev1.LabelArchStable: envspec.PlatformArchARM64,
-	}, podSpec.NodeSelector)
-}
+	// ROOT CAUSE:
+	//
+	// The run stage used the default pull policy for the base image. prepare
+	// resolves a tag to its current digest and publish appends to that digest,
+	// so a stale cached tag on the node put the layer on another base.
+	//
+	// A base image referenced by tag is now pulled every time; one pinned by
+	// digest is pulled only when missing.
+	t.Run("pulls a tagged base image every time", func(t *testing.T) {
+		t.Parallel()
 
-func TestRenderSetupJobPullsATaggedBaseImageEveryTime(t *testing.T) {
-	t.Parallel()
+		// prepare resolves the tag's current digest and publish appends to it; a
+		// stale cached tag on the node would put the layer on another base.
+		platform := envspec.PlatformSpec{
+			OS:   envspec.PlatformOSLinux,
+			Arch: envspec.PlatformArchAMD64,
+		}
+		tagged := renderPlatformTestJob(t, "registry.example.com/library/ubuntu:24.04", platform)
+		pinned := renderPlatformTestJob(t, "registry.example.com/library/ubuntu@sha256:"+strings.Repeat("a", 64), platform)
 
-	// prepare resolves the tag's current digest and publish appends to it; a
-	// stale cached tag on the node would put the layer on another base.
-	platform := envspec.PlatformSpec{
-		OS:   envspec.PlatformOSLinux,
-		Arch: envspec.PlatformArchAMD64,
-	}
-	tagged := renderPlatformTestJob(t, "registry.example.com/library/ubuntu:24.04", platform)
-	pinned := renderPlatformTestJob(t, "registry.example.com/library/ubuntu@sha256:"+strings.Repeat("a", 64), platform)
-
-	run := findSetupJobContainer(t, tagged.InitContainers, setupJobRunContainerName)
-	assert.Equal(t, corev1.PullAlways, run.ImagePullPolicy)
-	run = findSetupJobContainer(t, pinned.InitContainers, setupJobRunContainerName)
-	assert.Equal(t, corev1.PullIfNotPresent, run.ImagePullPolicy)
+		run := findSetupJobContainer(t, tagged.InitContainers, setupJobRunContainerName)
+		assert.Equal(t, corev1.PullAlways, run.ImagePullPolicy)
+		run = findSetupJobContainer(t, pinned.InitContainers, setupJobRunContainerName)
+		assert.Equal(t, corev1.PullIfNotPresent, run.ImagePullPolicy)
+	})
 }

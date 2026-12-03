@@ -56,7 +56,7 @@ func TestWorkspaceSetupJobHelpers(t *testing.T) {
 	assert.True(t, WorkspaceSetupJobPhaseCancelled.IsTerminal())
 }
 
-func TestWorkspaceSetupJobCRDSchemaBoundedAndImmutable(t *testing.T) {
+func TestWorkspaceSetupJobCRDSchema(t *testing.T) {
 	t.Parallel()
 
 	crdPath := filepath.Join("..", "..", "..", "..", "config", "crd", "bases", "workspaces.rc.ayaka.io_workspacesetupjobs.yaml")
@@ -71,15 +71,23 @@ func TestWorkspaceSetupJobCRDSchemaBoundedAndImmutable(t *testing.T) {
 	require.NotNil(t, root)
 
 	specSchema := root.Properties["spec"]
-	assertSchemaBounded(t, "spec", specSchema)
-	assertSchemaBounded(t, "status", root.Properties["status"])
+	t.Run("bounds every spec and status field", func(t *testing.T) {
+		t.Parallel()
 
-	var hasImmutabilityRule bool
-	for _, rule := range specSchema.XValidations {
-		if rule.Rule == "self == oldSelf" {
-			hasImmutabilityRule = true
-			break
+		assertSchemaBounded(t, "spec", specSchema)
+		assertSchemaBounded(t, "status", root.Properties["status"])
+	})
+
+	t.Run("makes the spec immutable", func(t *testing.T) {
+		t.Parallel()
+
+		var hasImmutabilityRule bool
+		for _, rule := range specSchema.XValidations {
+			if rule.Rule == "self == oldSelf" {
+				hasImmutabilityRule = true
+				break
+			}
 		}
-	}
-	assert.True(t, hasImmutabilityRule, "WorkspaceSetupJob spec must enforce CEL immutability (self == oldSelf)")
+		assert.True(t, hasImmutabilityRule, "WorkspaceSetupJob spec must enforce CEL immutability (self == oldSelf)")
+	})
 }

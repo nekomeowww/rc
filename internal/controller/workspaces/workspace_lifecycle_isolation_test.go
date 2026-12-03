@@ -198,7 +198,7 @@ func TestResolveWorkspaceLifecycleIsolationAndValidation(t *testing.T) {
 	assert.Contains(t, envVarNames(runtimeContainer.Env), rckube.WorkspaceEnvPrefix+"0")
 }
 
-func TestWorkspaceTopologyHashIncludesLifecycleStepExtensions(t *testing.T) {
+func TestWorkspaceTopologyHashLifecycleSteps(t *testing.T) {
 	t.Parallel()
 
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
@@ -272,11 +272,15 @@ func TestWorkspaceTopologyHashIncludesLifecycleStepExtensions(t *testing.T) {
 	}
 
 	for _, tc := range mutations {
-		ws := base.DeepCopy()
-		tc.mutate(&ws.Spec.Lifecycle.Initialize[0])
-		mutatedHash, err := workspaceTopologyHash(ws, resolved)
-		require.NoError(t, err)
-		assert.NotEqual(t, baseHash, mutatedHash, "mutating lifecycle step %s must update topology hash", tc.name)
+		t.Run("changes with the step's "+tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ws := base.DeepCopy()
+			tc.mutate(&ws.Spec.Lifecycle.Initialize[0])
+			mutatedHash, err := workspaceTopologyHash(ws, resolved)
+			require.NoError(t, err)
+			assert.NotEqual(t, baseHash, mutatedHash, "mutating lifecycle step %s must update topology hash", tc.name)
+		})
 	}
 }
 

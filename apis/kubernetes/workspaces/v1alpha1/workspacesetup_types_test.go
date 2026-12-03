@@ -46,7 +46,7 @@ func TestWorkspaceSetupHelpers(t *testing.T) {
 	assert.Equal(t, "/opt/custom/py312", spec.EffectiveMountPath("py312"))
 }
 
-func TestWorkspaceSetupCRDSchemaBounded(t *testing.T) {
+func TestWorkspaceSetupCRDSchema(t *testing.T) {
 	t.Parallel()
 
 	crdPath := filepath.Join("..", "..", "..", "..", "config", "crd", "bases", "workspaces.rc.ayaka.io_workspacesetups.yaml")
@@ -59,8 +59,12 @@ func TestWorkspaceSetupCRDSchemaBounded(t *testing.T) {
 
 	root := crd.Spec.Versions[0].Schema.OpenAPIV3Schema
 	require.NotNil(t, root)
-	assertSchemaBounded(t, "spec", root.Properties["spec"])
-	assertSchemaBounded(t, "status", root.Properties["status"])
+	t.Run("bounds every spec and status field", func(t *testing.T) {
+		t.Parallel()
+
+		assertSchemaBounded(t, "spec", root.Properties["spec"])
+		assertSchemaBounded(t, "status", root.Properties["status"])
+	})
 }
 
 func assertSchemaBounded(t *testing.T, fieldPath string, prop apiextensionsv1.JSONSchemaProps) {

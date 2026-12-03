@@ -31,7 +31,7 @@ import (
 
 const testIsolationNamespace = "development"
 
-func TestWorkspacePodIsolatesStepSecretsConfigMapsEnvImageAndResources(t *testing.T) {
+func TestWorkspacePodLifecycleSteps(t *testing.T) {
 	t.Parallel()
 
 	runtime, err := Resolve(Target{OS: corev1.Linux})
@@ -158,32 +158,48 @@ func TestWorkspacePodIsolatesStepSecretsConfigMapsEnvImageAndResources(t *testin
 	require.Len(t, pod.Spec.Containers, 1)
 	runtimeContainer := pod.Spec.Containers[0]
 
-	assert.Equal(t, "registry.example.com/bootstrap-helper:v1", step0.Image)
-	assert.Equal(t, step0Resources, step0.Resources)
-	assert.Equal(t, "registry.example.com/rc-runner:v1", step1.Image)
-	assert.Equal(t, step1Resources, step1.Resources)
+	t.Run("uses each step's own image and resources", func(t *testing.T) {
+		t.Parallel()
 
-	// Step 0 has only its own env and mounts.
-	assert.True(t, hasEnvName(step0.Env, "DOTFILES_TOKEN"))
-	assert.False(t, hasEnvName(step0.Env, "PIP_INDEX_URL"))
-	assert.True(t, hasMountName(step0.VolumeMounts, "init-0-secret-0"))
-	assert.True(t, hasMountName(step0.VolumeMounts, "init-0-config-0"))
-	assert.False(t, hasMountName(step0.VolumeMounts, "init-1-secret-0"))
+		assert.Equal(t, "registry.example.com/bootstrap-helper:v1", step0.Image)
+		assert.Equal(t, step0Resources, step0.Resources)
+		assert.Equal(t, "registry.example.com/rc-runner:v1", step1.Image)
+		assert.Equal(t, step1Resources, step1.Resources)
+	})
 
-	// Step 1 has only its own env and mounts.
-	assert.True(t, hasEnvName(step1.Env, "PIP_INDEX_URL"))
-	assert.False(t, hasEnvName(step1.Env, "DOTFILES_TOKEN"))
-	assert.True(t, hasMountName(step1.VolumeMounts, "init-1-secret-0"))
-	assert.False(t, hasMountName(step1.VolumeMounts, "init-0-secret-0"))
-	assert.False(t, hasMountName(step1.VolumeMounts, "init-0-config-0"))
+	t.Run("gives step 0 only its own env and mounts", func(t *testing.T) {
+		t.Parallel()
 
-	// Main runtime container has NO step env or mounts, and keeps WorkspaceEnvironment.
-	assert.False(t, hasEnvName(runtimeContainer.Env, "DOTFILES_TOKEN"))
-	assert.False(t, hasEnvName(runtimeContainer.Env, "PIP_INDEX_URL"))
-	assert.True(t, hasEnvName(runtimeContainer.Env, "RC_WORKSPACE_ENV_MANIFEST"))
-	assert.False(t, hasMountName(runtimeContainer.VolumeMounts, "init-0-secret-0"))
-	assert.False(t, hasMountName(runtimeContainer.VolumeMounts, "init-0-config-0"))
-	assert.False(t, hasMountName(runtimeContainer.VolumeMounts, "init-1-secret-0"))
+		// Step 0 has only its own env and mounts.
+		assert.True(t, hasEnvName(step0.Env, "DOTFILES_TOKEN"))
+		assert.False(t, hasEnvName(step0.Env, "PIP_INDEX_URL"))
+		assert.True(t, hasMountName(step0.VolumeMounts, "init-0-secret-0"))
+		assert.True(t, hasMountName(step0.VolumeMounts, "init-0-config-0"))
+		assert.False(t, hasMountName(step0.VolumeMounts, "init-1-secret-0"))
+	})
+
+	t.Run("gives step 1 only its own env and mounts", func(t *testing.T) {
+		t.Parallel()
+
+		// Step 1 has only its own env and mounts.
+		assert.True(t, hasEnvName(step1.Env, "PIP_INDEX_URL"))
+		assert.False(t, hasEnvName(step1.Env, "DOTFILES_TOKEN"))
+		assert.True(t, hasMountName(step1.VolumeMounts, "init-1-secret-0"))
+		assert.False(t, hasMountName(step1.VolumeMounts, "init-0-secret-0"))
+		assert.False(t, hasMountName(step1.VolumeMounts, "init-0-config-0"))
+	})
+
+	t.Run("keeps step env and mounts off the runtime container", func(t *testing.T) {
+		t.Parallel()
+
+		// Main runtime container has NO step env or mounts, and keeps WorkspaceEnvironment.
+		assert.False(t, hasEnvName(runtimeContainer.Env, "DOTFILES_TOKEN"))
+		assert.False(t, hasEnvName(runtimeContainer.Env, "PIP_INDEX_URL"))
+		assert.True(t, hasEnvName(runtimeContainer.Env, "RC_WORKSPACE_ENV_MANIFEST"))
+		assert.False(t, hasMountName(runtimeContainer.VolumeMounts, "init-0-secret-0"))
+		assert.False(t, hasMountName(runtimeContainer.VolumeMounts, "init-0-config-0"))
+		assert.False(t, hasMountName(runtimeContainer.VolumeMounts, "init-1-secret-0"))
+	})
 }
 
 func hasEnvName(envs []corev1.EnvVar, name string) bool {

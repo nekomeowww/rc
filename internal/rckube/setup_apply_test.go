@@ -54,27 +54,34 @@ func (r *recordedCommandRunner) Run(ctx context.Context, cmd CommandSpec) error 
 	return nil
 }
 
-func TestParseUserSpecJSONAndYAML(t *testing.T) {
+func TestParseUserSpec(t *testing.T) {
 	t.Parallel()
 
-	jsonPayload := `{
+	t.Run("parses JSON", func(t *testing.T) {
+		t.Parallel()
+
+		jsonPayload := `{
 		"toolManager": "mise",
 		"tools": {"go": "1.24"},
 		"files": [
 			{"path": "~/.gitconfig", "content": "[user]\nname = agent\n", "mode": "0600"}
 		]
 	}`
-	spec, err := ParseUserSpec([]byte(jsonPayload))
-	require.NoError(t, err)
-	assert.Equal(t, envspec.ToolManagerMise, spec.ToolManager)
-	assert.Equal(t, map[string]string{
-		"go": testGoVersion,
-	}, spec.Tools)
-	require.Len(t, spec.Files, 1)
-	assert.Equal(t, "~/.gitconfig", spec.Files[0].Path)
-	assert.Equal(t, "0600", spec.Files[0].Mode)
+		spec, err := ParseUserSpec([]byte(jsonPayload))
+		require.NoError(t, err)
+		assert.Equal(t, envspec.ToolManagerMise, spec.ToolManager)
+		assert.Equal(t, map[string]string{
+			"go": testGoVersion,
+		}, spec.Tools)
+		require.Len(t, spec.Files, 1)
+		assert.Equal(t, "~/.gitconfig", spec.Files[0].Path)
+		assert.Equal(t, "0600", spec.Files[0].Mode)
+	})
 
-	yamlPayload := `
+	t.Run("parses YAML", func(t *testing.T) {
+		t.Parallel()
+
+		yamlPayload := `
 toolManager: proto
 tools:
   node: "22"
@@ -86,321 +93,326 @@ files:
     content: "export FOO=bar\n"
     overwrite: true
 `
-	yamlSpec, err := ParseUserSpec([]byte(yamlPayload))
-	require.NoError(t, err)
-	assert.Equal(t, envspec.ToolManagerProto, yamlSpec.ToolManager)
-	require.NotNil(t, yamlSpec.Dotfiles)
-	assert.Equal(t, testDotfilesRepo, yamlSpec.Dotfiles.Repository)
-	assert.Equal(t, "main", yamlSpec.Dotfiles.Ref)
-	require.Len(t, yamlSpec.Files, 1)
-	assert.True(t, yamlSpec.Files[0].Overwrite)
+		yamlSpec, err := ParseUserSpec([]byte(yamlPayload))
+		require.NoError(t, err)
+		assert.Equal(t, envspec.ToolManagerProto, yamlSpec.ToolManager)
+		require.NotNil(t, yamlSpec.Dotfiles)
+		assert.Equal(t, testDotfilesRepo, yamlSpec.Dotfiles.Repository)
+		assert.Equal(t, "main", yamlSpec.Dotfiles.Ref)
+		require.Len(t, yamlSpec.Files, 1)
+		assert.True(t, yamlSpec.Files[0].Overwrite)
+	})
+
+	t.Run("rejects invalid payloads", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name    string
+			payload string
+		}{
+			{
+				name:    "empty",
+				payload: "   \n",
+			},
+			{
+				name:    "unknown field",
+				payload: `{"unknownField": true}`,
+			},
+			{
+				name:    "invalid tool manager",
+				payload: `{"toolManager": "asdf"}`,
+			},
+			{
+				name:    "path traversal",
+				payload: `{"files": [{"path": "~/../etc/passwd", "content": "x"}]}`,
+			},
+			{
+				name:    "invalid mode",
+				payload: `{"files": [{"path": "~/.bashrc", "content": "x", "mode": "9999"}]}`,
+			},
+			{
+				name:    "empty dotfiles repository",
+				payload: `{"dotfiles": {"ref": "main"}}`,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				_, err := ParseUserSpec([]byte(tc.payload))
+				require.Error(t, err)
+			})
+		}
+	})
 }
 
-func TestParseUserSpecRejectsInvalidPayloads(t *testing.T) {
+func TestApplyUserSpaceInlineFiles(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		name    string
-		payload string
-	}{
-		{
-			name:    "empty",
-			payload: "   \n",
-		},
-		{
-			name:    "unknown field",
-			payload: `{"unknownField": true}`,
-		},
-		{
-			name:    "invalid tool manager",
-			payload: `{"toolManager": "asdf"}`,
-		},
-		{
-			name:    "path traversal",
-			payload: `{"files": [{"path": "~/../etc/passwd", "content": "x"}]}`,
-		},
-		{
-			name:    "invalid mode",
-			payload: `{"files": [{"path": "~/.bashrc", "content": "x", "mode": "9999"}]}`,
-		},
-		{
-			name:    "empty dotfiles repository",
-			payload: `{"dotfiles": {"ref": "main"}}`,
-		},
-	}
+	t.Run("writes files with their modes and keeps user edits on re-apply", func(t *testing.T) {
+		t.Parallel()
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			_, err := ParseUserSpec([]byte(tc.payload))
-			require.Error(t, err)
+		homeDir := t.TempDir()
+		workspaceDir := t.TempDir()
+
+		spec := &envspec.UserSpec{
+			Files: []envspec.InlineFile{
+				{
+					Path:    "~/.config/app/settings.json",
+					Content: `{"theme":"dark"}`,
+				},
+				{
+					Path:    "~/.ssh/config",
+					Content: "Host example.com\n",
+					Mode:    "0600",
+				},
+				{
+					Path:      "/workspace/scripts/hello.sh",
+					Content:   "#!/bin/sh\necho hi\n",
+					Mode:      "0755",
+					Overwrite: true,
+				},
+			},
+		}
+
+		require.NoError(t, ApplyUserSpace(context.Background(), spec, ApplyUserSpaceOptions{
+			HomeDir:      homeDir,
+			WorkspaceDir: workspaceDir,
+		}))
+
+		settingsPath := filepath.Join(homeDir, ".config", "app", "settings.json")
+		sshConfigPath := filepath.Join(homeDir, ".ssh", "config")
+		scriptPath := filepath.Join(workspaceDir, "scripts", "hello.sh")
+
+		gotSettings, err := os.ReadFile(settingsPath)
+		require.NoError(t, err)
+		assert.Equal(t, `{"theme":"dark"}`, string(gotSettings))
+
+		gotSSH, err := os.ReadFile(sshConfigPath)
+		require.NoError(t, err)
+		assert.Equal(t, "Host example.com\n", string(gotSSH))
+
+		gotScript, err := os.ReadFile(scriptPath)
+		require.NoError(t, err)
+		assert.Equal(t, "#!/bin/sh\necho hi\n", string(gotScript))
+
+		if runtime.GOOS != "windows" {
+			settingsInfo, err := os.Stat(settingsPath)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o644), settingsInfo.Mode().Perm())
+
+			sshInfo, err := os.Stat(sshConfigPath)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), sshInfo.Mode().Perm())
+
+			scriptInfo, err := os.Stat(scriptPath)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o755), scriptInfo.Mode().Perm())
+		}
+
+		// Simulate user editing both files; re-apply should preserve Overwrite==false
+		// and update Overwrite==true.
+		require.NoError(t, os.WriteFile(settingsPath, []byte(`{"theme":"user-custom"}`), 0o644))
+		require.NoError(t, os.WriteFile(scriptPath, []byte("#!/bin/sh\necho edited\n"), 0o755))
+
+		require.NoError(t, ApplyUserSpace(context.Background(), spec, ApplyUserSpaceOptions{
+			HomeDir:      homeDir,
+			WorkspaceDir: workspaceDir,
+		}))
+
+		gotSettings, err = os.ReadFile(settingsPath)
+		require.NoError(t, err)
+		assert.Equal(t, `{"theme":"user-custom"}`, string(gotSettings), "overwrite=false must not clobber user edits")
+
+		gotScript, err = os.ReadFile(scriptPath)
+		require.NoError(t, err)
+		assert.Equal(t, "#!/bin/sh\necho hi\n", string(gotScript), "overwrite=true must replace existing file")
+	})
+
+	t.Run("rejects traversal and symlink escapes", func(t *testing.T) {
+		t.Parallel()
+
+		homeDir := t.TempDir()
+		workspaceDir := t.TempDir()
+		outsideDir := t.TempDir()
+
+		// Traversal path rejected.
+		err := ApplyUserSpace(context.Background(), &envspec.UserSpec{
+			Files: []envspec.InlineFile{
+				{
+					Path:    "~/../escape.txt",
+					Content: testBadContent,
+				},
+			},
+		}, ApplyUserSpaceOptions{
+			HomeDir:      homeDir,
+			WorkspaceDir: workspaceDir,
 		})
-	}
+		require.Error(t, err)
+
+		// Path outside ~/ and /workspace/ rejected.
+		err = ApplyUserSpace(context.Background(), &envspec.UserSpec{
+			Files: []envspec.InlineFile{
+				{
+					Path:    "/etc/rc-should-not-write",
+					Content: testBadContent,
+				},
+			},
+		}, ApplyUserSpaceOptions{
+			HomeDir:      homeDir,
+			WorkspaceDir: workspaceDir,
+		})
+		require.Error(t, err)
+
+		if runtime.GOOS == "windows" {
+			return
+		}
+
+		// Parent directory symlink escaping homeDir is rejected.
+		require.NoError(t, os.Symlink(outsideDir, filepath.Join(homeDir, "escape-dir")))
+		err = ApplyUserSpace(context.Background(), &envspec.UserSpec{
+			Files: []envspec.InlineFile{
+				{
+					Path:    "~/escape-dir/pwned.txt",
+					Content: testBadContent,
+				},
+			},
+		}, ApplyUserSpaceOptions{
+			HomeDir:      homeDir,
+			WorkspaceDir: workspaceDir,
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "escapes target root")
+
+		// Target file symlink escaping workspaceDir is rejected.
+		outsideFile := filepath.Join(outsideDir, "secret.txt")
+		require.NoError(t, os.WriteFile(outsideFile, []byte("original"), 0o600))
+		require.NoError(t, os.Symlink(outsideFile, filepath.Join(workspaceDir, "link.txt")))
+		err = ApplyUserSpace(context.Background(), &envspec.UserSpec{
+			Files: []envspec.InlineFile{
+				{
+					Path:      "/workspace/link.txt",
+					Content:   "clobbered",
+					Overwrite: true,
+				},
+			},
+		}, ApplyUserSpaceOptions{
+			HomeDir:      homeDir,
+			WorkspaceDir: workspaceDir,
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "escapes target root")
+
+		gotOutside, readErr := os.ReadFile(outsideFile)
+		require.NoError(t, readErr)
+		assert.Equal(t, "original", string(gotOutside))
+	})
 }
 
-func TestApplyUserSpaceInlineFilesIdempotentAndModes(t *testing.T) {
+func TestApplyUserSpaceDotfiles(t *testing.T) {
 	t.Parallel()
 
-	homeDir := t.TempDir()
-	workspaceDir := t.TempDir()
+	t.Run("clones, installs, and skips an unchanged spec", func(t *testing.T) {
+		t.Parallel()
 
-	spec := &envspec.UserSpec{
-		Files: []envspec.InlineFile{
-			{
-				Path:    "~/.config/app/settings.json",
-				Content: `{"theme":"dark"}`,
-			},
-			{
-				Path:    "~/.ssh/config",
-				Content: "Host example.com\n",
-				Mode:    "0600",
-			},
-			{
-				Path:      "/workspace/scripts/hello.sh",
-				Content:   "#!/bin/sh\necho hi\n",
-				Mode:      "0755",
-				Overwrite: true,
-			},
-		},
-	}
+		homeDir := t.TempDir()
+		workspaceDir := t.TempDir()
+		expectedTarget := filepath.Join(homeDir, "dotfiles")
 
-	require.NoError(t, ApplyUserSpace(context.Background(), spec, ApplyUserSpaceOptions{
-		HomeDir:      homeDir,
-		WorkspaceDir: workspaceDir,
-	}))
-
-	settingsPath := filepath.Join(homeDir, ".config", "app", "settings.json")
-	sshConfigPath := filepath.Join(homeDir, ".ssh", "config")
-	scriptPath := filepath.Join(workspaceDir, "scripts", "hello.sh")
-
-	gotSettings, err := os.ReadFile(settingsPath)
-	require.NoError(t, err)
-	assert.Equal(t, `{"theme":"dark"}`, string(gotSettings))
-
-	gotSSH, err := os.ReadFile(sshConfigPath)
-	require.NoError(t, err)
-	assert.Equal(t, "Host example.com\n", string(gotSSH))
-
-	gotScript, err := os.ReadFile(scriptPath)
-	require.NoError(t, err)
-	assert.Equal(t, "#!/bin/sh\necho hi\n", string(gotScript))
-
-	if runtime.GOOS != "windows" {
-		settingsInfo, err := os.Stat(settingsPath)
-		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0o644), settingsInfo.Mode().Perm())
-
-		sshInfo, err := os.Stat(sshConfigPath)
-		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0o600), sshInfo.Mode().Perm())
-
-		scriptInfo, err := os.Stat(scriptPath)
-		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0o755), scriptInfo.Mode().Perm())
-	}
-
-	// Simulate user editing both files; re-apply should preserve Overwrite==false
-	// and update Overwrite==true.
-	require.NoError(t, os.WriteFile(settingsPath, []byte(`{"theme":"user-custom"}`), 0o644))
-	require.NoError(t, os.WriteFile(scriptPath, []byte("#!/bin/sh\necho edited\n"), 0o755))
-
-	require.NoError(t, ApplyUserSpace(context.Background(), spec, ApplyUserSpaceOptions{
-		HomeDir:      homeDir,
-		WorkspaceDir: workspaceDir,
-	}))
-
-	gotSettings, err = os.ReadFile(settingsPath)
-	require.NoError(t, err)
-	assert.Equal(t, `{"theme":"user-custom"}`, string(gotSettings), "overwrite=false must not clobber user edits")
-
-	gotScript, err = os.ReadFile(scriptPath)
-	require.NoError(t, err)
-	assert.Equal(t, "#!/bin/sh\necho hi\n", string(gotScript), "overwrite=true must replace existing file")
-}
-
-func TestApplyUserSpaceInlineFilesRejectsTraversalAndSymlinkEscape(t *testing.T) {
-	t.Parallel()
-
-	homeDir := t.TempDir()
-	workspaceDir := t.TempDir()
-	outsideDir := t.TempDir()
-
-	// Traversal path rejected.
-	err := ApplyUserSpace(context.Background(), &envspec.UserSpec{
-		Files: []envspec.InlineFile{
-			{
-				Path:    "~/../escape.txt",
-				Content: testBadContent,
-			},
-		},
-	}, ApplyUserSpaceOptions{
-		HomeDir:      homeDir,
-		WorkspaceDir: workspaceDir,
-	})
-	require.Error(t, err)
-
-	// Path outside ~/ and /workspace/ rejected.
-	err = ApplyUserSpace(context.Background(), &envspec.UserSpec{
-		Files: []envspec.InlineFile{
-			{
-				Path:    "/etc/rc-should-not-write",
-				Content: testBadContent,
-			},
-		},
-	}, ApplyUserSpaceOptions{
-		HomeDir:      homeDir,
-		WorkspaceDir: workspaceDir,
-	})
-	require.Error(t, err)
-
-	if runtime.GOOS == "windows" {
-		return
-	}
-
-	// Parent directory symlink escaping homeDir is rejected.
-	require.NoError(t, os.Symlink(outsideDir, filepath.Join(homeDir, "escape-dir")))
-	err = ApplyUserSpace(context.Background(), &envspec.UserSpec{
-		Files: []envspec.InlineFile{
-			{
-				Path:    "~/escape-dir/pwned.txt",
-				Content: testBadContent,
-			},
-		},
-	}, ApplyUserSpaceOptions{
-		HomeDir:      homeDir,
-		WorkspaceDir: workspaceDir,
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "escapes target root")
-
-	// Target file symlink escaping workspaceDir is rejected.
-	outsideFile := filepath.Join(outsideDir, "secret.txt")
-	require.NoError(t, os.WriteFile(outsideFile, []byte("original"), 0o600))
-	require.NoError(t, os.Symlink(outsideFile, filepath.Join(workspaceDir, "link.txt")))
-	err = ApplyUserSpace(context.Background(), &envspec.UserSpec{
-		Files: []envspec.InlineFile{
-			{
-				Path:      "/workspace/link.txt",
-				Content:   "clobbered",
-				Overwrite: true,
-			},
-		},
-	}, ApplyUserSpaceOptions{
-		HomeDir:      homeDir,
-		WorkspaceDir: workspaceDir,
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "escapes target root")
-
-	gotOutside, readErr := os.ReadFile(outsideFile)
-	require.NoError(t, readErr)
-	assert.Equal(t, "original", string(gotOutside))
-}
-
-func TestApplyUserSpaceDotfilesCloneInstallAndMarkerIdempotency(t *testing.T) {
-	t.Parallel()
-
-	homeDir := t.TempDir()
-	workspaceDir := t.TempDir()
-	expectedTarget := filepath.Join(homeDir, "dotfiles")
-
-	runner := &recordedCommandRunner{
-		onRun: func(_ context.Context, cmd CommandSpec) error {
-			// Simulate git clone creating the repo directory with install.sh.
-			if cmd.Name == "git" && len(cmd.Args) >= 3 && cmd.Args[0] == "clone" {
-				if err := os.MkdirAll(filepath.Join(cmd.Args[2], ".git"), 0o755); err != nil {
-					return err
+		runner := &recordedCommandRunner{
+			onRun: func(_ context.Context, cmd CommandSpec) error {
+				// Simulate git clone creating the repo directory with install.sh.
+				if cmd.Name == "git" && len(cmd.Args) >= 3 && cmd.Args[0] == "clone" {
+					if err := os.MkdirAll(filepath.Join(cmd.Args[2], ".git"), 0o755); err != nil {
+						return err
+					}
+					return os.WriteFile(filepath.Join(cmd.Args[2], "install.sh"), []byte("#!/bin/sh\n"), 0o755)
 				}
-				return os.WriteFile(filepath.Join(cmd.Args[2], "install.sh"), []byte("#!/bin/sh\n"), 0o755)
-			}
-			return nil
-		},
-	}
+				return nil
+			},
+		}
 
-	spec := &envspec.UserSpec{
-		Dotfiles: &envspec.DotfilesSpec{
-			Repository: testDotfilesRepo,
-			Ref:        "v1.0.0",
-		},
-	}
+		spec := &envspec.UserSpec{
+			Dotfiles: &envspec.DotfilesSpec{
+				Repository: testDotfilesRepo,
+				Ref:        "v1.0.0",
+			},
+		}
 
-	require.NoError(t, ApplyUserSpace(context.Background(), spec, ApplyUserSpaceOptions{
-		HomeDir:      homeDir,
-		WorkspaceDir: workspaceDir,
-		Runner:       runner,
-	}))
+		require.NoError(t, ApplyUserSpace(context.Background(), spec, ApplyUserSpaceOptions{
+			HomeDir:      homeDir,
+			WorkspaceDir: workspaceDir,
+			Runner:       runner,
+		}))
 
-	require.Len(t, runner.commands, 3)
-	assert.Equal(t, "git", runner.commands[0].Name)
-	assert.Equal(t, []string{
-		"clone",
-		testDotfilesRepo,
-		expectedTarget,
-	}, runner.commands[0].Args)
-	assert.Equal(t, []string{
-		"HOME=" + homeDir,
-	}, runner.commands[0].Env)
+		require.Len(t, runner.commands, 3)
+		assert.Equal(t, "git", runner.commands[0].Name)
+		assert.Equal(t, []string{
+			"clone",
+			testDotfilesRepo,
+			expectedTarget,
+		}, runner.commands[0].Args)
+		assert.Equal(t, []string{
+			"HOME=" + homeDir,
+		}, runner.commands[0].Env)
 
-	assert.Equal(t, "git", runner.commands[1].Name)
-	assert.Equal(t, []string{
-		"-C",
-		expectedTarget,
-		"checkout",
-		"v1.0.0",
-	}, runner.commands[1].Args)
+		assert.Equal(t, "git", runner.commands[1].Name)
+		assert.Equal(t, []string{
+			"-C",
+			expectedTarget,
+			"checkout",
+			"v1.0.0",
+		}, runner.commands[1].Args)
 
-	assert.Equal(t, expectedTarget, runner.commands[2].Dir)
-	assert.Contains(t, commandScript(t, runner.commands[2]), "install.sh")
+		assert.Equal(t, expectedTarget, runner.commands[2].Dir)
+		assert.Contains(t, commandScript(t, runner.commands[2]), "install.sh")
 
-	markerPath := DotfilesMarkerPath(homeDir, spec.Dotfiles)
-	_, err := os.Stat(markerPath)
-	require.NoError(t, err, "dotfiles completion marker must exist")
+		markerPath := DotfilesMarkerPath(homeDir, spec.Dotfiles)
+		_, err := os.Stat(markerPath)
+		require.NoError(t, err, "dotfiles completion marker must exist")
 
-	// Second run with the same spec must be a no-op (no git, no install script).
-	runner.commands = nil
-	require.NoError(t, ApplyUserSpace(context.Background(), spec, ApplyUserSpaceOptions{
-		HomeDir:      homeDir,
-		WorkspaceDir: workspaceDir,
-		Runner:       runner,
-	}))
-	assert.Empty(t, runner.commands, "re-run with unchanged dotfiles spec must skip clone/install")
+		// Second run with the same spec must be a no-op (no git, no install script).
+		runner.commands = nil
+		require.NoError(t, ApplyUserSpace(context.Background(), spec, ApplyUserSpaceOptions{
+			HomeDir:      homeDir,
+			WorkspaceDir: workspaceDir,
+			Runner:       runner,
+		}))
+		assert.Empty(t, runner.commands, "re-run with unchanged dotfiles spec must skip clone/install")
 
-	// Changing Ref changes the marker hash and runs update + install.
-	updatedSpec := &envspec.UserSpec{
-		Dotfiles: &envspec.DotfilesSpec{
-			Repository: testDotfilesRepo,
-			Ref:        "v2.0.0",
-		},
-	}
-	require.NoError(t, ApplyUserSpace(context.Background(), updatedSpec, ApplyUserSpaceOptions{
-		HomeDir:      homeDir,
-		WorkspaceDir: workspaceDir,
-		Runner:       runner,
-	}))
-	require.Len(t, runner.commands, 3)
-	assert.Equal(t, []string{
-		"-C",
-		expectedTarget,
-		"fetch",
-		"--all",
-		"--tags",
-	}, runner.commands[0].Args)
-	assert.Equal(t, []string{
-		"-C",
-		expectedTarget,
-		"checkout",
-		"v2.0.0",
-	}, runner.commands[1].Args)
-	assert.Contains(t, commandScript(t, runner.commands[2]), "install.sh")
+		// Changing Ref changes the marker hash and runs update + install.
+		updatedSpec := &envspec.UserSpec{
+			Dotfiles: &envspec.DotfilesSpec{
+				Repository: testDotfilesRepo,
+				Ref:        "v2.0.0",
+			},
+		}
+		require.NoError(t, ApplyUserSpace(context.Background(), updatedSpec, ApplyUserSpaceOptions{
+			HomeDir:      homeDir,
+			WorkspaceDir: workspaceDir,
+			Runner:       runner,
+		}))
+		require.Len(t, runner.commands, 3)
+		assert.Equal(t, []string{
+			"-C",
+			expectedTarget,
+			"fetch",
+			"--all",
+			"--tags",
+		}, runner.commands[0].Args)
+		assert.Equal(t, []string{
+			"-C",
+			expectedTarget,
+			"checkout",
+			"v2.0.0",
+		}, runner.commands[1].Args)
+		assert.Contains(t, commandScript(t, runner.commands[2]), "install.sh")
 
-	updatedMarkerPath := DotfilesMarkerPath(homeDir, updatedSpec.Dotfiles)
-	assert.NotEqual(t, markerPath, updatedMarkerPath)
-	_, err = os.Stat(updatedMarkerPath)
-	require.NoError(t, err)
-}
-
-func TestApplyUserSpaceDotfilesBootstrapAndExplicitInstallCommand(t *testing.T) {
-	t.Parallel()
+		updatedMarkerPath := DotfilesMarkerPath(homeDir, updatedSpec.Dotfiles)
+		assert.NotEqual(t, markerPath, updatedMarkerPath)
+		_, err = os.Stat(updatedMarkerPath)
+		require.NoError(t, err)
+	})
 
 	t.Run("auto-detects bootstrap.sh when install.sh is absent", func(t *testing.T) {
 		t.Parallel()
@@ -499,7 +511,7 @@ func TestApplyUserSpaceDotfilesBootstrapAndExplicitInstallCommand(t *testing.T) 
 	})
 }
 
-func TestApplyUserSpaceToolsMiseAndProto(t *testing.T) {
+func TestApplyUserSpaceTools(t *testing.T) {
 	t.Parallel()
 
 	t.Run("defaults to mise for empty and auto toolManager", func(t *testing.T) {

@@ -350,140 +350,144 @@ func TestWorkspaceSetupsPlatformCompatibility(t *testing.T) {
 	assert.Empty(t, reason, msg)
 }
 
-func TestWorkspaceSetupUpgradeRespectsActiveExecutionSafeguard(t *testing.T) {
+func TestWorkspaceSetupUpgrade(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
-	scheme := newSetupTestScheme(t)
+	t.Run("keeps the Pod until active executions finish", func(t *testing.T) {
+		t.Parallel()
 
-	setup := makeReadyWorkspaceSetup(testSetupName, testSetupDigestA, 1, workspacesv1alpha1.WorkspaceSetupPlatform{
-		OS:   corev1.Linux,
-		Libc: testSetupLibc,
-	}, &workspacesv1alpha1.WorkspaceSetupActivation{
-		PathPrepend: []string{testSetupBinPath},
-	})
+		ctx := context.Background()
+		scheme := newSetupTestScheme(t)
 
-	ws := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:       "ws-upgrade",
-			Namespace:  testNamespace,
-			UID:        "ws-upgrade-uid",
-			Finalizers: []string{workspaceFinalizer},
-		},
-		Spec: workspacesv1alpha1.WorkspaceSpec{
-			OS:                           corev1.Linux,
-			DesiredState:                 workspacesv1alpha1.WorkspaceDesiredStateRunning,
-			Image:                        testLinuxImage,
-			AutomountServiceAccountToken: boolPointer(false),
-			Storage: &workspacesv1alpha1.PersistentStorageSpec{
-				Size: resource.MustParse("1Gi"),
+		setup := makeReadyWorkspaceSetup(testSetupName, testSetupDigestA, 1, workspacesv1alpha1.WorkspaceSetupPlatform{
+			OS:   corev1.Linux,
+			Libc: testSetupLibc,
+		}, &workspacesv1alpha1.WorkspaceSetupActivation{
+			PathPrepend: []string{testSetupBinPath},
+		})
+
+		ws := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       "ws-upgrade",
+				Namespace:  testNamespace,
+				UID:        "ws-upgrade-uid",
+				Finalizers: []string{workspaceFinalizer},
 			},
-			Setups: []workspacesv1alpha1.WorkspaceSetupRef{{Name: testSetupName}},
-		},
-		Status: workspacesv1alpha1.WorkspaceStatus{
-			HomeVolumeClaimName: "ws-upgrade-home",
-			RuntimeImage:        testLinuxImage,
-		},
-	}
-	homePVC := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "ws-upgrade-home",
-			Namespace: testNamespace,
-			OwnerReferences: []metav1.OwnerReference{
-				{
-					APIVersion: workspacesv1alpha1.GroupVersion.String(),
-					Kind:       "Workspace",
-					Name:       ws.Name,
-					UID:        ws.UID,
-					Controller: boolPointer(true),
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				OS:                           corev1.Linux,
+				DesiredState:                 workspacesv1alpha1.WorkspaceDesiredStateRunning,
+				Image:                        testLinuxImage,
+				AutomountServiceAccountToken: boolPointer(false),
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("1Gi"),
+				},
+				Setups: []workspacesv1alpha1.WorkspaceSetupRef{{Name: testSetupName}},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: "ws-upgrade-home",
+				RuntimeImage:        testLinuxImage,
+			},
+		}
+		homePVC := &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "ws-upgrade-home",
+				Namespace: testNamespace,
+				OwnerReferences: []metav1.OwnerReference{
+					{
+						APIVersion: workspacesv1alpha1.GroupVersion.String(),
+						Kind:       "Workspace",
+						Name:       ws.Name,
+						UID:        ws.UID,
+						Controller: boolPointer(true),
+					},
 				},
 			},
-		},
-		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
-	}
+			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		}
 
-	kubeClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(&workspacesv1alpha1.Workspace{}, &workspacesv1alpha1.WorkspaceSetup{}, &workspacesv1alpha1.WorkspaceExec{}).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, func(obj client.Object) []string {
-			exec := obj.(*workspacesv1alpha1.WorkspaceExec)
-			return []string{exec.Spec.TargetRef.Name}
-		}).
-		WithObjects(setup, ws, homePVC).
-		Build()
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(&workspacesv1alpha1.Workspace{}, &workspacesv1alpha1.WorkspaceSetup{}, &workspacesv1alpha1.WorkspaceExec{}).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, func(obj client.Object) []string {
+				exec := obj.(*workspacesv1alpha1.WorkspaceExec)
+				return []string{exec.Spec.TargetRef.Name}
+			}).
+			WithObjects(setup, ws, homePVC).
+			Build()
 
-	reconciler := &WorkspaceReconciler{
-		Client:      kubeClient,
-		APIReader:   kubeClient,
-		Scheme:      scheme,
-		RunnerImage: testLinuxImage,
-		RCKubeImage: testRCKubeImage,
-	}
+		reconciler := &WorkspaceReconciler{
+			Client:      kubeClient,
+			APIReader:   kubeClient,
+			Scheme:      scheme,
+			RunnerImage: testLinuxImage,
+			RCKubeImage: testRCKubeImage,
+		}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: ws.Name, Namespace: testNamespace}}
-	_, err := reconciler.Reconcile(ctx, req)
-	require.NoError(t, err)
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Name: ws.Name, Namespace: testNamespace}}
+		_, err := reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
 
-	pod := new(corev1.Pod)
-	require.NoError(t, kubeClient.Get(ctx, req.NamespacedName, pod))
-	originalTopology := pod.Annotations[workspaceTopologyAnnotation]
-	require.NotEmpty(t, originalTopology)
+		pod := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, req.NamespacedName, pod))
+		originalTopology := pod.Annotations[workspaceTopologyAnnotation]
+		require.NotEmpty(t, originalTopology)
 
-	// Mark Pod Ready and verify ResolvedSetups is published in status.
-	pod.Status.Phase = corev1.PodRunning
-	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
-	require.NoError(t, kubeClient.Status().Update(ctx, pod))
+		// Mark Pod Ready and verify ResolvedSetups is published in status.
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		require.NoError(t, kubeClient.Status().Update(ctx, pod))
 
-	_, err = reconciler.Reconcile(ctx, req)
-	require.NoError(t, err)
-	gotWS := new(workspacesv1alpha1.Workspace)
-	require.NoError(t, kubeClient.Get(ctx, req.NamespacedName, gotWS))
-	require.Len(t, gotWS.Status.ResolvedSetups, 1)
-	assert.Equal(t, testSetupDigestA, gotWS.Status.ResolvedSetups[0].Image)
+		_, err = reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+		gotWS := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, kubeClient.Get(ctx, req.NamespacedName, gotWS))
+		require.Len(t, gotWS.Status.ResolvedSetups, 1)
+		assert.Equal(t, testSetupDigestA, gotWS.Status.ResolvedSetups[0].Image)
 
-	// Upgrade the Setup image digest while a WorkspaceExec is active.
-	setup.Spec.Image = testSetupDigestC
-	setup.Spec.Revision = 2
-	require.NoError(t, kubeClient.Update(ctx, setup))
+		// Upgrade the Setup image digest while a WorkspaceExec is active.
+		setup.Spec.Image = testSetupDigestC
+		setup.Spec.Revision = 2
+		require.NoError(t, kubeClient.Update(ctx, setup))
 
-	activeExec := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "exec-1", Namespace: testNamespace},
-		Spec: workspacesv1alpha1.WorkspaceExecSpec{
-			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
-				Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
-				Name: ws.Name,
+		activeExec := &workspacesv1alpha1.WorkspaceExec{
+			ObjectMeta: metav1.ObjectMeta{Name: "exec-1", Namespace: testNamespace},
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+					Name: ws.Name,
+				},
+				Command: []string{testSleepCommand, "60"},
 			},
-			Command: []string{testSleepCommand, "60"},
-		},
-		Status: workspacesv1alpha1.WorkspaceExecStatus{
-			Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning,
-		},
-	}
-	require.NoError(t, kubeClient.Create(ctx, activeExec))
+			Status: workspacesv1alpha1.WorkspaceExecStatus{
+				Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning,
+			},
+		}
+		require.NoError(t, kubeClient.Create(ctx, activeExec))
 
-	_, err = reconciler.Reconcile(ctx, req)
-	require.NoError(t, err)
+		_, err = reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
 
-	// Running Pod must NOT be deleted while execution is active.
-	require.NoError(t, kubeClient.Get(ctx, req.NamespacedName, pod))
-	require.NoError(t, kubeClient.Get(ctx, req.NamespacedName, gotWS))
-	readyCond := meta.FindStatusCondition(gotWS.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-	require.NotNil(t, readyCond)
-	assert.Equal(t, metav1.ConditionFalse, readyCond.Status)
-	assert.Equal(t, "TopologyChangeBlocked", readyCond.Reason)
+		// Running Pod must NOT be deleted while execution is active.
+		require.NoError(t, kubeClient.Get(ctx, req.NamespacedName, pod))
+		require.NoError(t, kubeClient.Get(ctx, req.NamespacedName, gotWS))
+		readyCond := meta.FindStatusCondition(gotWS.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		require.NotNil(t, readyCond)
+		assert.Equal(t, metav1.ConditionFalse, readyCond.Status)
+		assert.Equal(t, "TopologyChangeBlocked", readyCond.Reason)
 
-	// Complete the execution; next reconcile replaces the idle Pod.
-	activeExec.Status.Phase = workspacesv1alpha1.WorkspaceExecPhaseSucceeded
-	require.NoError(t, kubeClient.Status().Update(ctx, activeExec))
+		// Complete the execution; next reconcile replaces the idle Pod.
+		activeExec.Status.Phase = workspacesv1alpha1.WorkspaceExecPhaseSucceeded
+		require.NoError(t, kubeClient.Status().Update(ctx, activeExec))
 
-	_, err = reconciler.Reconcile(ctx, req)
-	require.NoError(t, err)
+		_, err = reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
 
-	err = kubeClient.Get(ctx, req.NamespacedName, pod)
-	assert.Error(t, err, "idle runtime Pod must be deleted so replacement picks up upgraded WorkspaceSetup")
+		err = kubeClient.Get(ctx, req.NamespacedName, pod)
+		assert.Error(t, err, "idle runtime Pod must be deleted so replacement picks up upgraded WorkspaceSetup")
+	})
 }
 
-func TestWorkspaceSetupsRejectMovingASetupWhoseActivationIsBoundToItsPath(t *testing.T) {
+func TestWorkspaceSetupsMountPathOverride(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -504,30 +508,47 @@ func TestWorkspaceSetupsRejectMovingASetupWhoseActivationIsBoundToItsPath(t *tes
 	linuxPlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
-	moved := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "ws-moved", Namespace: testNamespace},
-		Spec: workspacesv1alpha1.WorkspaceSpec{Setups: []workspacesv1alpha1.WorkspaceSetupRef{
-			{
-				Name:      "py",
-				MountPath: "/data/py",
-			},
-		}},
-	}
-	reason, message, err := reconciler.resolveWorkspaceSetups(ctx, moved, &resolvedWorkspace{runtime: linuxPlatform})
-	require.NoError(t, err)
-	assert.Equal(t, reasonInvalidSetupSpec, reason)
-	assert.Contains(t, message, "/data/py")
+	// ROOT CAUSE:
+	//
+	// resolveWorkspaceSetups accepted a mountPath override for any setup, but
+	// a setup's activation (PATH entries, PROTO_HOME, pixi's absolute
+	// prefixes) names paths under the mount path it was built at, which do
+	// not exist anywhere else.
+	//
+	// The override is now refused for setups that carry activation; setups
+	// without activation can still be mounted anywhere.
+	t.Run("rejects moving a setup with activation", func(t *testing.T) {
+		t.Parallel()
 
-	plainMoved := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "ws-plain", Namespace: testNamespace},
-		Spec: workspacesv1alpha1.WorkspaceSpec{Setups: []workspacesv1alpha1.WorkspaceSetupRef{
-			{
-				Name:      "models",
-				MountPath: "/data/models",
-			},
-		}},
-	}
-	reason, _, err = reconciler.resolveWorkspaceSetups(ctx, plainMoved, &resolvedWorkspace{runtime: linuxPlatform})
-	require.NoError(t, err)
-	assert.Empty(t, reason, "a setup without activation can still be mounted elsewhere")
+		moved := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{Name: "ws-moved", Namespace: testNamespace},
+			Spec: workspacesv1alpha1.WorkspaceSpec{Setups: []workspacesv1alpha1.WorkspaceSetupRef{
+				{
+					Name:      "py",
+					MountPath: "/data/py",
+				},
+			}},
+		}
+		reason, message, err := reconciler.resolveWorkspaceSetups(ctx, moved, &resolvedWorkspace{runtime: linuxPlatform})
+		require.NoError(t, err)
+		assert.Equal(t, reasonInvalidSetupSpec, reason)
+		assert.Contains(t, message, "/data/py")
+	})
+
+	t.Run("allows moving a setup without activation", func(t *testing.T) {
+		t.Parallel()
+
+		plainMoved := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{Name: "ws-plain", Namespace: testNamespace},
+			Spec: workspacesv1alpha1.WorkspaceSpec{Setups: []workspacesv1alpha1.WorkspaceSetupRef{
+				{
+					Name:      "models",
+					MountPath: "/data/models",
+				},
+			}},
+		}
+		reason, _, err := reconciler.resolveWorkspaceSetups(ctx, plainMoved, &resolvedWorkspace{runtime: linuxPlatform})
+		require.NoError(t, err)
+		assert.Empty(t, reason, "a setup without activation can still be mounted elsewhere")
+	})
 }

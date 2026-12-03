@@ -10,7 +10,7 @@ FROM node:26.14.0-bookworm-slim AS agents-tools
 
 ARG TARGETARCH
 # renovate: datasource=custom.antigravity-cli depName=agy
-ARG AGY_VERSION=1.5.22
+ARG AGY_VERSION=1.5.23
 # renovate: datasource=npm depName=bun
 ARG BUN_VERSION=1.4.5
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
@@ -80,7 +80,7 @@ EOF
 FROM ${RUNNER_IMAGE} AS runner-agents
 
 # renovate: datasource=custom.antigravity-cli depName=agy
-ARG AGY_VERSION=1.5.22
+ARG AGY_VERSION=1.5.23
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
 ARG CLAUDE_CODE_VERSION=2.1.335
 # renovate: datasource=npm depName=@openai/codex

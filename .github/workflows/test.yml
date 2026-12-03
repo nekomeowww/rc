@@ -55,7 +55,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Test
-        run: go test ./...
+        run: make test
 
   test-integration:
     permissions:

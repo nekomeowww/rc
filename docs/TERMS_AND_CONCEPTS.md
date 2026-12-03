@@ -170,19 +170,21 @@ Revision.
 A committed state of a Workspace Environment. Existing Workspaces retain the
 revision from which they were created when a later revision is committed.
 
-### Workspace Setup (proposed)
+### Workspace Setup
 
 A reusable, versioned capability bundle that a Workspace attaches in addition
 to its environment foundation. It provides tools and their process environment
 without becoming part of the Workspace's writable user home.
 See [ADR 0004](adr/0004-compose-workspaces-from-environments-and-setups.md).
+The `WorkspaceSetup` resource (`workspaces.rc.ayaka.io/v1alpha1`).
 
 *Avoid*: toolchain resource, environment layer, setup script.
 
-### Setup Revision (proposed)
+### Setup Revision
 
 An immutable state of a Workspace Setup selected by a Workspace. Existing
 Workspaces retain their resolved Setup Revisions until explicitly upgraded.
+The `spec.revision` of a `WorkspaceSetup`.
 
 ### Environment Spec
 
@@ -202,12 +204,13 @@ content-addressed Runner Image digest, any resolved Workspace Setup references,
 and the runtime environment metadata needed to run a Workspace. Defined by the
 `envspec.ResolvedEnv` type in `enva/pkg/envspec`.
 
-### Workspace Setup Job (proposed)
+### Workspace Setup Job
 
 An rc-managed build resource that compiles an Environment Spec into a Resolved
 Environment, producing a baked Runner Image and/or versioned Workspace Setup
 artifacts, and exposes build status and logs for inspection.
 See [ADR 0014](adr/0014-build-envspecs-with-workspace-setup-jobs.md).
+The `WorkspaceSetupJob` resource (`workspaces.rc.ayaka.io/v1alpha1`).
 
 ### Workspace
 

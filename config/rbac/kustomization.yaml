@@ -22,6 +22,12 @@ resources:
 # default, aiding admins in cluster management. Those roles are
 # not used by the rc itself. You can comment the following lines
 # if you do not want those helpers be installed with your Project.
+- workspaces_workspacesetupjob_admin_role.yaml
+- workspaces_workspacesetupjob_editor_role.yaml
+- workspaces_workspacesetupjob_viewer_role.yaml
+- workspaces_workspacesetup_admin_role.yaml
+- workspaces_workspacesetup_editor_role.yaml
+- workspaces_workspacesetup_viewer_role.yaml
 - workspaces_actor_admin_role.yaml
 - workspaces_actor_editor_role.yaml
 - workspaces_actor_viewer_role.yaml

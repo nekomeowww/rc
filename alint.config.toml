@@ -19,6 +19,7 @@ safety = "./.alint/safety"
 "design/reuse-existing-implementations" = "warn"
 "design/interchangeable-providers" = "warn"
 "design/typed-enums" = "warn"
+"design/api-shape" = "warn"
 "safety/secret-handling" = "error"
 "safety/no-private-data" = "error"
 

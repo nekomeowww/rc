@@ -1,0 +1,20 @@
+name = "reuse-existing-implementations"
+builtInAgent = "basic-coding-agent"
+instruction = """
+Principle:
+Before writing code for something that is already well specified, use an implementation that already exists. This covers external file formats, protocols, operating system and platform interfaces, standard algorithms, concurrency mechanisms, and well-known value sets. Prefer, in order, an implementation the codebase already has (a shared package, or a dependency the module already requires), then the standard library, then a maintained, widely used library. Hand-written replacements miss edge cases the existing implementation handles, drift when the specification changes, and duplicate behavior that later diverges. A hand-written version is acceptable when a nearby comment explains why no existing implementation fits.
+
+Report a finding when the reviewed file hand-writes such an implementation, or re-declares values that an imported package or a shared package of this repository already exports with the same meaning, and no comment explains the choice.
+
+Use the repository: read the module's dependency manifest, the shared packages, and how other code in the repository solves the same problem. Report only when you can name a concrete existing implementation and say what it handles that the hand-written code does not, or could get wrong. The reviewed file is already in your input. Read other files only when they decide the question, and report as soon as you can.
+
+Anchor the finding on the hand-written function, type, or value group. Group its private helpers into the same finding. Name the implementation that should replace it.
+
+Do not report:
+- Code that calls an existing implementation and only adapts its result to this codebase's model.
+- A package whose purpose is to provide the mechanism to the rest of the codebase, such as a wrapper or a shared primitive. Choosing to own that implementation was made once, at the package level, and its callers are the code to judge.
+- Simple string or value handling that does not parse or emit a specified format.
+- Values defined by this project's own schema or API, even when they resemble well-known names.
+- Hand-written code with a comment that explains why no existing implementation fits.
+- Generated code and tests.
+"""

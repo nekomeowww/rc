@@ -5,6 +5,30 @@
       "path": ".alint/rules",
       "specifier": "./.alint/rules",
       "type": "directory"
+    },
+    "safety": {
+      "alias": "safety",
+      "path": ".alint/safety",
+      "specifier": "./.alint/safety",
+      "type": "directory"
+    },
+    "design": {
+      "alias": "design",
+      "path": ".alint/design",
+      "specifier": "./.alint/design",
+      "type": "directory"
+    },
+    "k8s": {
+      "alias": "k8s",
+      "path": ".alint/k8s",
+      "specifier": "./.alint/k8s",
+      "type": "directory"
+    },
+    "testing": {
+      "alias": "testing",
+      "path": ".alint/testing",
+      "specifier": "./.alint/testing",
+      "type": "directory"
     }
   },
   "version": 2

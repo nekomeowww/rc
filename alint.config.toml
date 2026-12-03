@@ -1,3 +1,7 @@
+# alint covers structural judgments that a linter cannot express. Mechanical
+# style belongs in .golangci.yml, and writing conventions belong in AGENTS.md.
+
+# Go source (non-test, non-generated): design and safety.
 [[config.group]]
 files = ["**/*.go"]
 ignores = [
@@ -7,9 +11,52 @@ ignores = [
 ]
 
 [config.group.plugins]
-style = "./.alint/rules"
+design = "./.alint/design"
+safety = "./.alint/safety"
 
 [config.group.rules]
-"style/extract-inline-middleware" = "warn"
-"style/separate-handler-wire-errors" = "warn"
-"style/extract-concurrency-primitives" = "warn"
+"design/responsibility-boundaries" = "warn"
+"design/reuse-existing-implementations" = "warn"
+"design/interchangeable-providers" = "warn"
+"design/typed-enums" = "warn"
+"safety/secret-handling" = "error"
+"safety/no-private-data" = "error"
+
+# Controllers: reconciliation must converge.
+[[config.group]]
+files = ["internal/controller/**/*.go"]
+ignores = [
+  "**/*_test.go",
+]
+
+[config.group.plugins]
+k8s = "./.alint/k8s"
+
+[config.group.rules]
+"k8s/convergent-reconcile" = "warn"
+
+# Tests: tests that can fail, and private data.
+[[config.group]]
+files = ["**/*_test.go"]
+
+[config.group.plugins]
+testing = "./.alint/testing"
+safety = "./.alint/safety"
+
+[config.group.rules]
+"testing/tests-can-fail" = "warn"
+"safety/no-private-data" = "error"
+
+# Docs, manifests, and fixtures: private data only.
+[[config.group]]
+files = [
+  "**/*.md",
+  "config/**/*.yaml",
+  "**/testdata/**",
+]
+
+[config.group.plugins]
+safety = "./.alint/safety"
+
+[config.group.rules]
+"safety/no-private-data" = "error"

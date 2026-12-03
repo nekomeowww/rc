@@ -1,0 +1,20 @@
+name = "typed-enums"
+builtInAgent = "basic-coding-agent"
+instruction = """
+Principle:
+A value that can only be one of a closed set of choices is an enumeration. Give it a named type with typed constants, and use that type for the fields, parameters, and switch subjects that hold it. The compiler can then tell the value apart from any other string or number, and the type can own its validation.
+
+Report a finding when the reviewed file declares a closed set of choices as untyped constants or with a plain primitive type, or declares a field or parameter with a primitive type that only holds the values of an existing enumeration.
+
+Use the repository: look up where the constants and types are declared and how the values are used, so that you report each set once, at its declaration. The reviewed file is already in your input. Read other files only when they decide the question, and report as soon as you can.
+
+Anchor the finding on the first constant of the set, or on the field when no constants exist. Suggest the named type and which declarations use it.
+
+Do not report:
+- Open-ended values, for example names, paths, keys, defaults, limits, versions, or messages.
+- Sets that are already a named type with typed constants.
+- Values that must stay untyped because a framework marker, struct tag, or code generator requires it, when a comment says so.
+- Values meant for a field whose type an external framework or API owns and declares as a primitive, where a named type would only add conversions at every use.
+- Uses of a set declared in another file. Report the declaration instead.
+- Generated code and tests.
+"""

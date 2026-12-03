@@ -405,6 +405,12 @@ Skip lines that would only repeat the code. Do not add markers to code that is s
 - Keep third-party names intact. When renaming first-party terms, migrate producers, consumers, CRD/proto fields, tests, and current documentation together; add a migration notice to older design notes instead of rewriting historical evidence.
 - Prefer names that rely on the package boundary for context instead of repeating product, platform, or transport prefixes inside every symbol.
 - Keep existing comments intact when moving or refactoring code. Do not add comments that merely repeat what the code already says.
+- Choose the comment by what it carries:
+  - Doc comment on an exported identifier: what it is or does, and its contract (inputs, guarantees, errors). Do not describe its history or its implementation steps.
+  - Inline comment: why the code is written this way, when the reason is not obvious (a constraint, an invariant, an ordering requirement). Do not narrate what the next line does.
+  - Marker comment: deferrals, open questions, quirks, and workarounds. See "Code Markers" above.
+  - `ROOT CAUSE:` comment: above a regression test. See "Test Names and Regression Tests" above.
+- When you change behavior, update or delete every comment that describes it in the same change. A comment that contradicts the code is a bug.
 - For hard-coded protocol constants, upstream quirks, or copied fixtures/tables, record provenance directly above the definition:
   - **Permalink**: pinned to an immutable commit SHA, tagged release, or versioned specification section (never a moving branch like `main`).
   - **Reference link**: human-readable upstream documentation or spec section.

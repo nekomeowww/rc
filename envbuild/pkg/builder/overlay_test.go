@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -367,17 +369,39 @@ func TestOverlayKey(t *testing.T) {
 			OS:   envspec.PlatformOSLinux,
 			Arch: envspec.PlatformArchAMD64,
 		}
-		a, err := OverlayKey(platform, pixiOverlay(), "")
+		a, err := OverlayKey(platform, pixiOverlay(), "", "")
 		require.NoError(t, err)
-		same, err := OverlayKey(platform, pixiOverlay(), "")
+		same, err := OverlayKey(platform, pixiOverlay(), "", "")
 		require.NoError(t, err)
 		changed := pixiOverlay()
 		changed.Files[envspec.PixiLockFile] = "version: 6\n# changed\n"
-		other, err := OverlayKey(platform, changed, "")
+		other, err := OverlayKey(platform, changed, "", "")
 		require.NoError(t, err)
 
 		assert.Equal(t, a, same)
 		assert.NotEqual(t, a, other)
+	})
+
+	t.Run("changes with the overlay tool binary", func(t *testing.T) {
+		t.Parallel()
+
+		// The image pins pixi and proto, so a new envbuild release can ship
+		// another tool version. Overlays it builds must not reuse images
+		// built by the old one.
+		tags := map[string]string{}
+		for _, pixi := range []string{
+			"#!/bin/sh\n# pixi 0.85.0\n",
+			"#!/bin/sh\n# pixi 0.86.0\n",
+		} {
+			b, _, _, _, opts := newOverlayTest(t, pixiOverlay())
+			require.NoError(t, os.WriteFile(filepath.Join(opts.ToolsDir, "pixi"), []byte(pixi), 0o755))
+			prepared, err := b.Prepare(context.Background(), opts)
+			require.NoError(t, err)
+			require.Len(t, prepared.Overlays, 1)
+			tags[pixi] = prepared.Overlays[0].TagRef
+		}
+
+		assert.Len(t, slices.Compact(slices.Sorted(maps.Values(tags))), 2)
 	})
 }
 

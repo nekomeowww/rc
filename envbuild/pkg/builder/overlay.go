@@ -2,6 +2,8 @@ package builder
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -90,7 +92,11 @@ func prepareOverlays(
 			po.Resolved = &resolved
 
 		case envspec.OverlayKindPixi, envspec.OverlayKindProto:
-			key, err := OverlayKey(opts.Spec.Platform, ov, builderVer)
+			tools, err := overlayToolsDigest(opts.ToolsDir, ov.Kind)
+			if err != nil {
+				return nil, fmt.Errorf("overlay %s: %w", ov.Name, err)
+			}
+			key, err := OverlayKey(opts.Spec.Platform, ov, builderVer, tools)
 			if err != nil {
 				return nil, fmt.Errorf("overlay %s: %w", ov.Name, err)
 			}
@@ -180,6 +186,34 @@ func copyExecutable(src, dst string) error {
 	}
 
 	return out.Close()
+}
+
+// overlayToolsDigest hashes the binaries in toolsDir that build an overlay of
+// kind. The envbuild image pins their versions, so the digest changes exactly
+// when a release ships another tool version.
+func overlayToolsDigest(toolsDir, kind string) (string, error) {
+	if toolsDir == "" {
+		toolsDir = DefaultToolsDir
+	}
+	tools := []string{overlayTool(kind)}
+	if kind == envspec.OverlayKindProto {
+		tools = append(tools, toolProtoShim)
+	}
+	sum := sha256.New()
+	for _, tool := range tools {
+		f, err := os.Open(filepath.Join(toolsDir, tool))
+		if err != nil {
+			return "", fmt.Errorf("hash %s: %w", tool, err)
+		}
+		_, _ = io.WriteString(sum, tool+"\x00")
+		_, err = io.Copy(sum, f)
+		_ = f.Close()
+		if err != nil {
+			return "", fmt.Errorf("hash %s: %w", tool, err)
+		}
+	}
+
+	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
 func overlayTool(kind string) string {

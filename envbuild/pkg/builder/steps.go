@@ -146,16 +146,17 @@ func CanonicalOverlayMountPath(overlay envspec.OverlayRef) string {
 }
 
 // OverlayKey is the deduplication key of a built overlay:
-// SHA256("envspec.overlay.v1:" + JCS(platform, overlay, builderVersion)).
-// It covers the overlay's files but not the base image, so environments
-// with different bases share one overlay image.
+// SHA256("envspec.overlay.v1:" + JCS(platform, overlay, builderVersion,
+// toolsDigest)). It covers the overlay's files but not the base image, so
+// environments with different bases share one overlay image.
 //
-// REVIEW: builderVersion is the Version constant, not the pixi and proto
-// versions the envbuild image ships (PIXI_VERSION and PROTO_VERSION in
-// images/envbuild/Dockerfile). Bumping a tool keeps the key, so builds keep
-// reusing overlays the older tool built until Version changes. Decide
-// whether the tool versions belong in the key.
-func OverlayKey(platform envspec.PlatformSpec, overlay envspec.OverlayRef, builderVersion string) (string, error) {
+// toolsDigest identifies the pixi or proto binaries that build the overlay
+// (see overlayToolsDigest), so a new tool version builds new overlays.
+func OverlayKey(
+	platform envspec.PlatformSpec,
+	overlay envspec.OverlayRef,
+	builderVersion, toolsDigest string,
+) (string, error) {
 	if strings.TrimSpace(builderVersion) == "" {
 		builderVersion = Version
 	}
@@ -163,10 +164,12 @@ func OverlayKey(platform envspec.PlatformSpec, overlay envspec.OverlayRef, build
 		Platform       envspec.PlatformSpec `json:"platform"`
 		Overlay        envspec.OverlayRef   `json:"overlay"`
 		BuilderVersion string               `json:"builderVersion"`
+		ToolsDigest    string               `json:"toolsDigest,omitempty"`
 	}{
 		Platform:       platform,
 		Overlay:        overlay,
 		BuilderVersion: builderVersion,
+		ToolsDigest:    toolsDigest,
 	}
 	canonical, err := envspec.CanonicalizeJSON(payload)
 	if err != nil {

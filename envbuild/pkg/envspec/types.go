@@ -81,7 +81,7 @@ type EnvSpec struct {
 	SchemaVersion string       `json:"schemaVersion" yaml:"schemaVersion" jsonschema:"enum=envspec/v1"`
 	Platform      PlatformSpec `json:"platform" yaml:"platform"`
 	Base          BaseSpec     `json:"base" yaml:"base"`
-	Bake          *BakeSpec    `json:"bake,omitempty" yaml:"bake,omitempty"`
+	System        *SystemSpec  `json:"system,omitempty" yaml:"system,omitempty"`
 	Overlays      []OverlayRef `json:"overlays,omitempty" yaml:"overlays,omitempty"`
 	UserSpace     *UserSpec    `json:"userSpace,omitempty" yaml:"userSpace,omitempty"`
 	Runtime       RuntimeSpec  `json:"runtime,omitempty" yaml:"runtime,omitempty"`
@@ -101,18 +101,18 @@ type BaseSpec struct {
 	Image  string `json:"image,omitempty" yaml:"image,omitempty" jsonschema:"minLength=1"`
 }
 
-// BakeSpec describes immutable image-build mutations layered onto the base image.
-type BakeSpec struct {
-	PackageManager string      `json:"packageManager,omitempty" yaml:"packageManager,omitempty"`
-	Packages       []string    `json:"packages,omitempty" yaml:"packages,omitempty"`
-	Layers         []BakeLayer `json:"layers,omitempty" yaml:"layers,omitempty"`
+// SystemSpec describes immutable image-build mutations layered onto the base image.
+type SystemSpec struct {
+	PackageManager string        `json:"packageManager,omitempty" yaml:"packageManager,omitempty"`
+	Packages       []string      `json:"packages,omitempty" yaml:"packages,omitempty"`
+	Layers         []SystemLayer `json:"layers,omitempty" yaml:"layers,omitempty"`
 	// NOTICE: there is no Dockerfile source: the in-place builder runs shell
 	// steps, not a Dockerfile frontend (see docs/adr/0014-build-envspecs-with-workspace-setup-jobs.md).
 	Env map[string]EnvValue `json:"env,omitempty" yaml:"env,omitempty"`
 }
 
-// JSONSchemaExtend adds enum constraints to BakeSpec properties without exceeding line length limits.
-func (BakeSpec) JSONSchemaExtend(schema *jsonschema.Schema) {
+// JSONSchemaExtend adds enum constraints to SystemSpec properties without exceeding line length limits.
+func (SystemSpec) JSONSchemaExtend(schema *jsonschema.Schema) {
 	if prop, ok := schema.Properties.Get("packageManager"); ok {
 		prop.Enum = []any{
 			PackageManagerAuto,
@@ -124,8 +124,8 @@ func (BakeSpec) JSONSchemaExtend(schema *jsonschema.Schema) {
 	}
 }
 
-// UnmarshalJSON decodes BakeSpec strictly and rejects the V1-disallowed dockerfile field.
-func (b *BakeSpec) UnmarshalJSON(data []byte) error {
+// UnmarshalJSON decodes SystemSpec strictly and rejects the V1-disallowed dockerfile field.
+func (b *SystemSpec) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if bytes.Equal(trimmed, []byte("null")) {
 		return nil
@@ -138,30 +138,30 @@ func (b *BakeSpec) UnmarshalJSON(data []byte) error {
 	for k := range raw {
 		if strings.EqualFold(k, "dockerfile") {
 			return fmt.Errorf(
-				"bake.dockerfile is not supported in %s; use bake.layers run steps",
+				"system.dockerfile is not supported in %s; use system.layers run steps",
 				SchemaVersionV1,
 			)
 		}
 	}
 
-	type bakeAlias BakeSpec
-	var alias bakeAlias
+	type systemAlias SystemSpec
+	var alias systemAlias
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&alias); err != nil {
 		return err
 	}
-	*b = BakeSpec(alias)
+	*b = SystemSpec(alias)
 	return nil
 }
 
-// UnmarshalYAML decodes BakeSpec strictly and rejects the V1-disallowed dockerfile field.
-func (b *BakeSpec) UnmarshalYAML(value *yaml.Node) error {
+// UnmarshalYAML decodes SystemSpec strictly and rejects the V1-disallowed dockerfile field.
+func (b *SystemSpec) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(value.Content); i += 2 {
 			if strings.EqualFold(value.Content[i].Value, "dockerfile") {
 				return fmt.Errorf(
-					"bake.dockerfile is not supported in %s; use bake.layers run steps",
+					"system.dockerfile is not supported in %s; use system.layers run steps",
 					SchemaVersionV1,
 				)
 			}
@@ -177,19 +177,19 @@ func (b *BakeSpec) UnmarshalYAML(value *yaml.Node) error {
 		return err
 	}
 
-	type bakeAlias BakeSpec
-	var alias bakeAlias
+	type systemAlias SystemSpec
+	var alias systemAlias
 	dec := yaml.NewDecoder(&buf)
 	dec.KnownFields(true)
 	if err := dec.Decode(&alias); err != nil {
 		return err
 	}
-	*b = BakeSpec(alias)
+	*b = SystemSpec(alias)
 	return nil
 }
 
-// BakeLayer represents a single ordered build step: either a Dev Container Feature or a shell run command.
-type BakeLayer struct {
+// SystemLayer represents a single ordered build step: either a Dev Container Feature or a shell run command.
+type SystemLayer struct {
 	Name    string               `json:"name,omitempty" yaml:"name,omitempty"`
 	Feature *DevContainerFeature `json:"feature,omitempty" yaml:"feature,omitempty"`
 	Run     string               `json:"run,omitempty" yaml:"run,omitempty"`
@@ -546,7 +546,7 @@ type ActivationSpec struct {
 	ShellHookPath string            `json:"shellHookPath,omitempty" yaml:"shellHookPath,omitempty"`
 }
 
-// ParseJSON decodes a JSON EnvSpec strictly (rejecting unknown fields and Bake.Dockerfile) and validates it.
+// ParseJSON decodes a JSON EnvSpec strictly (rejecting unknown fields and system.dockerfile) and validates it.
 func ParseJSON(data []byte) (*EnvSpec, error) {
 	var spec EnvSpec
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -560,7 +560,7 @@ func ParseJSON(data []byte) (*EnvSpec, error) {
 	return &spec, nil
 }
 
-// ParseYAML decodes a YAML EnvSpec strictly (rejecting unknown fields and Bake.Dockerfile) and validates it.
+// ParseYAML decodes a YAML EnvSpec strictly (rejecting unknown fields and system.dockerfile) and validates it.
 func ParseYAML(data []byte) (*EnvSpec, error) {
 	var spec EnvSpec
 	dec := yaml.NewDecoder(bytes.NewReader(data))

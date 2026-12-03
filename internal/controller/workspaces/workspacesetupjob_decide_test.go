@@ -919,7 +919,7 @@ func TestDecodeAndApplyBuildResult(t *testing.T) {
 		},
 		Steps: []report.BuildStepSummary{
 			{
-				Name:       "bake",
+				Name:       "system",
 				Status:     report.StepStatusCompleted,
 				DurationMs: 1200,
 			},

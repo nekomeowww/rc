@@ -47,15 +47,15 @@ func TestCompileDevContainer(t *testing.T) {
 		assert.Equal(t, "registry.example.com/devcontainers/base:ubuntu", spec.Base.Image)
 		assert.Equal(t, "/workspace/app", spec.Runtime.Workdir)
 
-		require.NotNil(t, spec.Bake)
-		require.Len(t, spec.Bake.Layers, 2)
-		assert.Equal(t, "registry.example.com/features/go:1", spec.Bake.Layers[0].Feature.Ref)
-		assert.Equal(t, envspec.StringOption("1.26"), spec.Bake.Layers[0].Feature.With["version"])
-		assert.Equal(t, envspec.BoolOption(false), spec.Bake.Layers[0].Feature.With["cgo"])
-		assert.Equal(t, envspec.Int64Option(4), spec.Bake.Layers[0].Feature.With["jobs"])
+		require.NotNil(t, spec.System)
+		require.Len(t, spec.System.Layers, 2)
+		assert.Equal(t, "registry.example.com/features/go:1", spec.System.Layers[0].Feature.Ref)
+		assert.Equal(t, envspec.StringOption("1.26"), spec.System.Layers[0].Feature.With["version"])
+		assert.Equal(t, envspec.BoolOption(false), spec.System.Layers[0].Feature.With["cgo"])
+		assert.Equal(t, envspec.Int64Option(4), spec.System.Layers[0].Feature.With["jobs"])
 
-		assert.Equal(t, "registry.example.com/features/node:1", spec.Bake.Layers[1].Feature.Ref)
-		assert.Equal(t, envspec.StringOption("22"), spec.Bake.Layers[1].Feature.With["version"])
+		assert.Equal(t, "registry.example.com/features/node:1", spec.System.Layers[1].Feature.Ref)
+		assert.Equal(t, envspec.StringOption("22"), spec.System.Layers[1].Feature.With["version"])
 
 		assert.Equal(t, envspec.EnvValue{
 			Type:  envspec.EnvValueTypeLiteral,

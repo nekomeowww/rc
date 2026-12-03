@@ -141,7 +141,7 @@ type WorkspaceSetupJobConfigMapKeyRef struct {
 // Only the container that runs the setup steps mounts the Secret; steps get
 // the value as an environment variable, which is never written to the image.
 type WorkspaceSetupJobSecretRef struct {
-	// id is the build secret identifier referenced by EnvSpec bake env entries.
+	// id is the build secret identifier referenced by EnvSpec system env entries.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
 	// +kubebuilder:validation:Pattern="^[a-zA-Z0-9._-]+$"

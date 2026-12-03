@@ -322,7 +322,7 @@ func activationFile(scratch, name string) string {
 // root. A lockfile with another name is also written as pixi.lock, where
 // pixi looks for it.
 // writeOverlayFiles empties the mount path and writes the overlay's input
-// files there. Whatever the base image or a bake step left at the mount path
+// files there. Whatever the base image or a system step left at the mount path
 // is not covered by the overlay key, so it must not reach the overlay image
 // other environments reuse; at runtime the mounted overlay hides it anyway.
 func writeOverlayFiles(root string, po PreparedOverlay) error {

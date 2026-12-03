@@ -15,7 +15,7 @@ immutable OCI artifacts.
 
 1. **Canonical single-container `EnvSpec` (`envbuild/pkg/envspec`)**: `EnvSpec`
    describes strictly a single-container filesystem and process-environment
-   recipe (platform, base, system `bake`, read-only `overlays`, writable
+   recipe (platform, base, `system`, read-only `overlays`, writable
    `userSpace`, and `runtime`). Multi-container topology, billing, quotas, and
    scheduling stay outside `EnvSpec`.
 2. **In-cluster `WorkspaceSetupJob` CRD alongside `WorkspaceSetup` CRD**:
@@ -45,8 +45,8 @@ immutable OCI artifacts.
    variables are materialized into `00-merged.env` and `10-hooks.sh` so
    `WorkspaceExec`, Data Plane (`execd`/`envd`), and SSH sessions share one
    consistent process environment.
-6. **No `Bake.Dockerfile`**: the in-place builder runs shell steps, not a
-   Dockerfile frontend, so V1 omits `Bake.Dockerfile` from the public schema.
+6. **No `system.dockerfile`**: the in-place builder runs shell steps, not a
+   Dockerfile frontend, so V1 omits `system.dockerfile` from the public schema.
 
 ## Considered Options
 

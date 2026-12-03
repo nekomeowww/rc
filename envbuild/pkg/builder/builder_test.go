@@ -37,7 +37,7 @@ const (
 	testArchARM64       = "arm64"
 )
 
-func inPlaceSpec(t *testing.T, bake *envspec.BakeSpec) *envspec.EnvSpec {
+func inPlaceSpec(t *testing.T, system *envspec.SystemSpec) *envspec.EnvSpec {
 	t.Helper()
 
 	spec := &envspec.EnvSpec{
@@ -49,7 +49,7 @@ func inPlaceSpec(t *testing.T, bake *envspec.BakeSpec) *envspec.EnvSpec {
 		Base: envspec.BaseSpec{
 			Image: inPlaceBaseImage,
 		},
-		Bake: bake,
+		System: system,
 	}
 	require.NoError(t, spec.Validate())
 
@@ -84,12 +84,12 @@ func TestPlanSteps(t *testing.T) {
 	t.Run("orders packages, features, and runs", func(t *testing.T) {
 		t.Parallel()
 
-		spec := inPlaceSpec(t, &envspec.BakeSpec{
+		spec := inPlaceSpec(t, &envspec.SystemSpec{
 			PackageManager: "apt",
 			Packages: []string{
 				"jq",
 			},
-			Layers: []envspec.BakeLayer{
+			Layers: []envspec.SystemLayer{
 				{
 					Feature: &envspec.DevContainerFeature{
 						Ref: inPlaceFeatureRef,
@@ -112,7 +112,7 @@ func TestPlanSteps(t *testing.T) {
 			stepInstallPackages,
 			"install-feature-node",
 			"hello",
-			"bake-run-2",
+			"system-run-2",
 		}, stepNames(plan.Steps))
 		assert.Contains(t, plan.Steps[0].Script, "apt-get install -y --no-install-recommends jq")
 		assert.Contains(t, plan.Steps[1].Script, "/scratch/features/node")
@@ -124,8 +124,8 @@ func TestPlanSteps(t *testing.T) {
 	t.Run("carries feature containerEnv to later steps and the image", func(t *testing.T) {
 		t.Parallel()
 
-		spec := inPlaceSpec(t, &envspec.BakeSpec{
-			Layers: []envspec.BakeLayer{
+		spec := inPlaceSpec(t, &envspec.SystemSpec{
+			Layers: []envspec.SystemLayer{
 				{
 					Feature: &envspec.DevContainerFeature{
 						Ref: inPlaceFeatureRef,
@@ -148,8 +148,8 @@ func TestPlanSteps(t *testing.T) {
 	t.Run("passes secrets only through step env", func(t *testing.T) {
 		t.Parallel()
 
-		spec := inPlaceSpec(t, &envspec.BakeSpec{
-			Layers: []envspec.BakeLayer{
+		spec := inPlaceSpec(t, &envspec.SystemSpec{
+			Layers: []envspec.SystemLayer{
 				{
 					Name: "login",
 					Run:  "npm whoami",
@@ -184,8 +184,8 @@ func TestPlanSteps(t *testing.T) {
 	t.Run("rejects a missing secret", func(t *testing.T) {
 		t.Parallel()
 
-		spec := inPlaceSpec(t, &envspec.BakeSpec{
-			Layers: []envspec.BakeLayer{
+		spec := inPlaceSpec(t, &envspec.SystemSpec{
+			Layers: []envspec.SystemLayer{
 				{
 					Run: "true",
 					Env: map[string]envspec.EnvValue{
@@ -218,8 +218,8 @@ func TestPlanSteps(t *testing.T) {
 			refA = "registry.example.com/features/a:1"
 			refB = "registry.example.com/features/b:1"
 		)
-		spec := inPlaceSpec(t, &envspec.BakeSpec{
-			Layers: []envspec.BakeLayer{
+		spec := inPlaceSpec(t, &envspec.SystemSpec{
+			Layers: []envspec.SystemLayer{
 				{
 					Feature: &envspec.DevContainerFeature{
 						Ref: refA,
@@ -381,7 +381,7 @@ func newInPlaceTest(
 	}
 	builder := New(&fakeInPlaceRegistry{headDigest: headDigest}, pusher)
 	opts := Options{
-		Spec: inPlaceSpec(t, &envspec.BakeSpec{
+		Spec: inPlaceSpec(t, &envspec.SystemSpec{
 			PackageManager: "apt",
 			Packages: []string{
 				"jq",
@@ -501,8 +501,8 @@ func TestBuild(t *testing.T) {
 		// The failing step's log tail lands in the WorkspaceSetupJob status,
 		// which more people can read than the Secret.
 		builder, _, _, opts := newInPlaceTest(t, "")
-		opts.Spec.Bake = &envspec.BakeSpec{
-			Layers: []envspec.BakeLayer{
+		opts.Spec.System = &envspec.SystemSpec{
+			Layers: []envspec.SystemLayer{
 				{
 					Name: "login",
 					Run:  "npm login",

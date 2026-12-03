@@ -57,13 +57,13 @@ func TestBuildKeyAndContentHashDeterminism(t *testing.T) {
 			Base: envspec.BaseSpec{
 				Image: "registry.example.com/rc/runner:v1",
 			},
-			Bake: &envspec.BakeSpec{
+			System: &envspec.SystemSpec{
 				PackageManager: "apt",
 				Packages: []string{
 					"curl",
 					"git",
 				},
-				Layers: []envspec.BakeLayer{
+				Layers: []envspec.SystemLayer{
 					{
 						Name: "feature-go",
 						Feature: &envspec.DevContainerFeature{
@@ -158,7 +158,7 @@ func TestBuildKeyAndContentHashDeterminism(t *testing.T) {
 
 	bkSecretRefChanged, err := specSecretRefChanged.BuildKey(baseDigest, builderVersion)
 	require.NoError(t, err)
-	assert.NotEqual(t, bkA, bkSecretRefChanged, "changing Bake secret ref ID must mutate buildKey")
+	assert.NotEqual(t, bkA, bkSecretRefChanged, "changing system secret ref ID must mutate buildKey")
 
 	bkDifferentBuilder, err := specA.BuildKey(baseDigest, "envbuilder/v2.0.0")
 	require.NoError(t, err)

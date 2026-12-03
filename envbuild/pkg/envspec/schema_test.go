@@ -31,7 +31,7 @@ func TestJSONSchema(t *testing.T) {
 		"schemaVersion",
 		"platform",
 		"base",
-		"bake",
+		"system",
 		"overlays",
 		"userSpace",
 		"runtime",
@@ -42,10 +42,10 @@ func TestJSONSchema(t *testing.T) {
 	defs, ok := doc["$defs"].(map[string]any)
 	require.True(t, ok)
 
-	bakeDef, ok := defs["BakeSpec"].(map[string]any)
+	systemDef, ok := defs["SystemSpec"].(map[string]any)
 	require.True(t, ok)
-	bakeProps, ok := bakeDef["properties"].(map[string]any)
+	systemProps, ok := systemDef["properties"].(map[string]any)
 	require.True(t, ok)
-	assert.NotContains(t, bakeProps, "dockerfile", "V1 JSON Schema must omit bake.dockerfile")
-	assert.Equal(t, false, bakeDef["additionalProperties"])
+	assert.NotContains(t, systemProps, "dockerfile", "V1 JSON Schema must omit system.dockerfile")
+	assert.Equal(t, false, systemDef["additionalProperties"])
 }

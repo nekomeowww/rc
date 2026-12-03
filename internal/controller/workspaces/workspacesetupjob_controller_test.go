@@ -245,7 +245,7 @@ func TestWorkspaceSetupJobReconciler(t *testing.T) {
 			},
 			Steps: []report.BuildStepSummary{
 				{
-					Name:       "bake",
+					Name:       "system",
 					Status:     report.StepStatusCompleted,
 					DurationMs: 420,
 				},

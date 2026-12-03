@@ -66,8 +66,8 @@ func (s *EnvSpec) Validate() error {
 	if err := validateBase(s.Base); err != nil {
 		return err
 	}
-	if s.Bake != nil {
-		if err := validateBake(s.Bake); err != nil {
+	if s.System != nil {
+		if err := validateSystem(s.System); err != nil {
 			return err
 		}
 	}
@@ -108,43 +108,43 @@ func validateBase(b BaseSpec) error {
 	return nil
 }
 
-func validateBake(b *BakeSpec) error {
+func validateSystem(b *SystemSpec) error {
 	if b.PackageManager != "" {
 		if _, ok := validPackageManagers[b.PackageManager]; !ok {
 			return fmt.Errorf(
-				"bake.packageManager %q is invalid: must be one of auto, apt, apk, dnf, pacman",
+				"system.packageManager %q is invalid: must be one of auto, apt, apk, dnf, pacman",
 				b.PackageManager,
 			)
 		}
 	}
 	for i, pkg := range b.Packages {
 		if strings.TrimSpace(pkg) == "" {
-			return fmt.Errorf("bake.packages[%d] must not be empty", i)
+			return fmt.Errorf("system.packages[%d] must not be empty", i)
 		}
 	}
 	for i, layer := range b.Layers {
-		if err := validateBakeLayer(i, layer); err != nil {
+		if err := validateSystemLayer(i, layer); err != nil {
 			return err
 		}
 	}
-	return validateEnvMap("bake.env", b.Env)
+	return validateEnvMap("system.env", b.Env)
 }
 
-func validateBakeLayer(idx int, layer BakeLayer) error {
+func validateSystemLayer(idx int, layer SystemLayer) error {
 	hasFeature := layer.Feature != nil
 	hasRun := strings.TrimSpace(layer.Run) != ""
 	if !hasFeature && !hasRun {
-		return fmt.Errorf("bake.layers[%d] must specify either feature or run", idx)
+		return fmt.Errorf("system.layers[%d] must specify either feature or run", idx)
 	}
 	if hasFeature && hasRun {
-		return fmt.Errorf("bake.layers[%d] must not specify both feature and run", idx)
+		return fmt.Errorf("system.layers[%d] must not specify both feature and run", idx)
 	}
 	if hasFeature {
-		if err := validateFeature(fmt.Sprintf("bake.layers[%d].feature", idx), layer.Feature); err != nil {
+		if err := validateFeature(fmt.Sprintf("system.layers[%d].feature", idx), layer.Feature); err != nil {
 			return err
 		}
 	}
-	return validateEnvMap(fmt.Sprintf("bake.layers[%d].env", idx), layer.Env)
+	return validateEnvMap(fmt.Sprintf("system.layers[%d].env", idx), layer.Env)
 }
 
 func validateFeature(fieldPath string, f *DevContainerFeature) error {

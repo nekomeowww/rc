@@ -30,7 +30,7 @@ func TestProgressEmitter(t *testing.T) {
 			Message: "cache hit",
 		})
 		emitter.Emit(ProgressEvent{
-			Phase:      "build_bake",
+			Phase:      "build_system",
 			Step:       "apt-install",
 			Status:     StepStatusCompleted,
 			DurationMs: 1200,
@@ -76,8 +76,8 @@ func TestEncodeTerminationLog(t *testing.T) {
 				TotalSteps: 30,
 			},
 			PhaseDurations: map[string]int64{
-				"head_check": 42,
-				"build_bake": 12500,
+				"head_check":   42,
+				"build_system": 12500,
 			},
 			Error: "build failed at install-feature-go",
 		}

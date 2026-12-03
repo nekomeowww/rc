@@ -2,6 +2,7 @@
 
 > Status: Ready for Implementation (`ready-for-agent`)
 > Path notice (2026-12-03): `pkg/envspec`, `pkg/envbuilder`, and `pkg/fslayer` moved to the `envbuild/` module (`envbuild/pkg/envspec`, `envbuild/pkg/builder` split into `builder`/`feature`/`registry`/`report`, `envbuild/pkg/fslayer`), and `rc-kube envbuild` became the `envbuild` binary.
+> Rename notice (2026-12-03): the EnvSpec `bake` section is now `system` (`BakeSpec` is `SystemSpec`, `BakeLayer` is `SystemLayer`), and `buildKey` hashes the `system` key.
 > Target Repository: `rc`
 > Dependencies: None (Foundation for Spec 2)
 > Related: [CONTEXT.md](../../../../CONTEXT.md), [ADR-0004](../../../adr/0004-compose-workspaces-from-environments-and-setups.md), [ADR-0010](../../../adr/0010-inject-rc-kube-from-the-controller.md), [ADR-0014](../../../adr/0014-build-envspecs-with-workspace-setup-jobs.md), [EnvSpec API Spec](2026-11-30-envspec-api-spec.md)

@@ -40,13 +40,13 @@ func TestEnvSpecValidate(t *testing.T) {
 			Base: envspec.BaseSpec{
 				Image: "registry.example.com/rc/runner:v1",
 			},
-			Bake: &envspec.BakeSpec{
+			System: &envspec.SystemSpec{
 				PackageManager: "apt",
 				Packages: []string{
 					"git",
 					"ripgrep",
 				},
-				Layers: []envspec.BakeLayer{
+				Layers: []envspec.SystemLayer{
 					{
 						Name: "go-feature",
 						Feature: &envspec.DevContainerFeature{
@@ -361,24 +361,24 @@ func TestEnvSpecValidate(t *testing.T) {
 func TestParse(t *testing.T) {
 	t.Parallel()
 
-	t.Run("rejects bake.dockerfile in JSON", func(t *testing.T) {
+	t.Run("rejects system.dockerfile in JSON", func(t *testing.T) {
 		t.Parallel()
 
 		raw := []byte(`{
 			"schemaVersion": "envspec/v1",
 			"platform": {"os": "linux", "arch": "amd64"},
 			"base": {"image": "registry.example.com/base:v1"},
-			"bake": {
+			"system": {
 				"dockerfile": {"path": "Dockerfile"}
 			}
 		}`)
 
 		_, err := envspec.ParseJSON(raw)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "bake.dockerfile")
+		assert.Contains(t, err.Error(), "system.dockerfile")
 	})
 
-	t.Run("rejects bake.dockerfile in YAML", func(t *testing.T) {
+	t.Run("rejects system.dockerfile in YAML", func(t *testing.T) {
 		t.Parallel()
 
 		raw := []byte(`schemaVersion: envspec/v1
@@ -387,14 +387,14 @@ platform:
   arch: amd64
 base:
   image: registry.example.com/base:v1
-bake:
+system:
   dockerfile:
     path: Dockerfile
 `)
 
 		_, err := envspec.ParseYAML(raw)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "bake.dockerfile")
+		assert.Contains(t, err.Error(), "system.dockerfile")
 	})
 
 	t.Run("rejects a float option in JSON", func(t *testing.T) {
@@ -404,7 +404,7 @@ bake:
 			"schemaVersion": "envspec/v1",
 			"platform": {"os": "linux", "arch": "amd64"},
 			"base": {"image": "registry.example.com/base:v1"},
-			"bake": {
+			"system": {
 				"layers": [
 					{
 						"feature": {
@@ -432,7 +432,7 @@ platform:
   arch: amd64
 base:
   image: registry.example.com/base:v1
-bake:
+system:
   layers:
     - feature:
         ref: registry.example.com/features/python:1

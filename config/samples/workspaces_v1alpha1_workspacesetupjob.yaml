@@ -4,7 +4,7 @@ metadata:
   name: workspacesetupjob-sample
 spec:
   envSpecJSON: >-
-    {"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},"base":{"image":"registry.example.com/rc/runner:latest"},"bake":{"packageManager":"apt","packages":["jq","ripgrep"]}}
+    {"schemaVersion":"envspec/v1","platform":{"os":"linux","arch":"amd64"},"base":{"image":"registry.example.com/rc/runner:latest"},"system":{"packageManager":"apt","packages":["jq","ripgrep"]}}
   target:
     os: linux
     arch: amd64

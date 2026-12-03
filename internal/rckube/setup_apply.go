@@ -37,7 +37,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/nekomeowww/rc/envbuild/pkg/envspec"
+	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/internal/rcnative"
 )
 

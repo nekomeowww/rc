@@ -3,6 +3,7 @@
 > Status: Ready for Implementation (`ready-for-agent`)
 > Migration notice (2026-12-02): the BuildKit builder described here was replaced by building in place in the device sandbox; see [In-sandbox setup capture](2026-12-02-in-sandbox-setup-capture-design.md) and [ADR-0014](../../../adr/0014-build-envspecs-with-workspace-setup-jobs.md). This note is kept as historical evidence.
 > Path notice (2026-12-03): `pkg/envspec`, `pkg/envbuilder`, and `pkg/fslayer` moved to the `envbuild/` module (`envbuild/pkg/envspec`, `envbuild/pkg/builder` split into `builder`/`feature`/`registry`/`report`, `envbuild/pkg/fslayer`), and `rc-kube envbuild` became the `envbuild` binary.
+> Rename notice (2026-12-03): envbuild was renamed enva on 2026-12-03 (module `enva/`, binary `enva`, image `images/enva`).
 > Rename notice (2026-12-03): the EnvSpec `bake` section is now `system` (`BakeSpec` is `SystemSpec`, `BakeLayer` is `SystemLayer`), and `buildKey` hashes the `system` key.
 > Target Repository: `rc`
 > Dependencies: [Spec 1: rc Core — EnvSpec IR, Lifecycle Isolation & Unified Runtime Activation](2026-11-30-rc-envspec-runtime-spec.md)

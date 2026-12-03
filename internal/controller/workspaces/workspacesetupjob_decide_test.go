@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nekomeowww/rc/envbuild/pkg/report"
+	"github.com/nekomeowww/rc/enva/pkg/report"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,7 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/envbuild/pkg/envspec"
+	"github.com/nekomeowww/rc/enva/pkg/envspec"
 )
 
 const (
@@ -52,7 +52,7 @@ const (
 	testBuildNamespace      = "ns-a"
 	testOOMJobName          = "rc-setup-oom-job"
 	testEnvRepository       = "registry.example.com/envs/demo"
-	testEnvBuildImage       = "registry.example.com/envbuild:v1"
+	testEnvaImage           = "registry.example.com/enva:v1"
 	testSetupJobName        = "demo-build"
 	testSetupJobRenderName  = "rc-setup-abc-123"
 	testSetupJobBuildKey    = "abc123456789"
@@ -396,8 +396,8 @@ func setupJobMountNames(c corev1.Container) []string {
 func assertSetupJobNonRootStage(t *testing.T, c corev1.Container) {
 	t.Helper()
 
-	assert.Equal(t, testEnvBuildImage, c.Image)
-	assert.Equal(t, []string{setupJobEnvBuildExecutable}, c.Command)
+	assert.Equal(t, testEnvaImage, c.Image)
+	assert.Equal(t, []string{setupJobEnvaExecutable}, c.Command)
 	require.NotNil(t, c.SecurityContext)
 	require.NotNil(t, c.SecurityContext.RunAsNonRoot)
 	assert.True(t, *c.SecurityContext.RunAsNonRoot)
@@ -464,7 +464,7 @@ func TestRenderSetupJob(t *testing.T) {
 			SetupJob:         setupJob,
 			JobName:          testSetupJobRenderName,
 			BuildKey:         testSetupJobBuildKey,
-			EnvBuildImage:    testEnvBuildImage,
+			EnvaImage:        testEnvaImage,
 			BaseImage:        testBaseImage,
 			RuntimeClassName: testSetupRuntimeClass,
 		})
@@ -503,7 +503,7 @@ func TestRenderSetupJob(t *testing.T) {
 
 		require.Len(t, podSpec.InitContainers, 3)
 		assert.Equal(t, []string{
-			setupJobEnvBuildInstallContainerName,
+			setupJobEnvaInstallContainerName,
 			setupJobPrepareContainerName,
 			setupJobRunContainerName,
 		}, []string{
@@ -511,7 +511,7 @@ func TestRenderSetupJob(t *testing.T) {
 			podSpec.InitContainers[1].Name,
 			podSpec.InitContainers[2].Name,
 		})
-		assert.Equal(t, testEnvBuildImage, podSpec.InitContainers[0].Image)
+		assert.Equal(t, testEnvaImage, podSpec.InitContainers[0].Image)
 
 		prepare := findSetupJobContainer(t, podSpec.InitContainers, setupJobPrepareContainerName)
 		assertSetupJobNonRootStage(t, prepare)
@@ -531,7 +531,7 @@ func TestRenderSetupJob(t *testing.T) {
 
 		run := findSetupJobContainer(t, podSpec.InitContainers, setupJobRunContainerName)
 		assert.Equal(t, testBaseImage, run.Image)
-		assert.Equal(t, []string{setupJobEnvBuildDir + "/envbuild"}, run.Command)
+		assert.Equal(t, []string{setupJobEnvaDir + "/enva"}, run.Command)
 		assert.Equal(t, []string{
 			"run",
 			testSetupWorkDirArg,
@@ -549,16 +549,16 @@ func TestRenderSetupJob(t *testing.T) {
 		assert.False(t, *run.SecurityContext.ReadOnlyRootFilesystem)
 		assert.Nil(t, run.SecurityContext.Capabilities)
 		assert.ElementsMatch(t, []string{
-			setupJobEnvBuildVolumeName,
+			setupJobEnvaVolumeName,
 			setupJobPreparedVolumeName,
 			setupJobOutputVolumeName,
 			setupJobEnvSpecVolumeName,
 			"build-secrets",
 		}, setupJobMountNames(run), "the root setup never mounts registry credentials")
 		for _, m := range run.VolumeMounts {
-			if m.Name == setupJobEnvBuildVolumeName {
+			if m.Name == setupJobEnvaVolumeName {
 				assert.True(t, m.ReadOnly)
-				assert.Equal(t, setupJobEnvBuildDir, m.MountPath)
+				assert.Equal(t, setupJobEnvaDir, m.MountPath)
 			}
 		}
 
@@ -626,9 +626,9 @@ func TestRenderSetupJob(t *testing.T) {
 					},
 				},
 			},
-			JobName:       testSetupJobRenderName,
-			BuildKey:      testSetupJobBuildKey,
-			EnvBuildImage: testEnvBuildImage,
+			JobName:   testSetupJobRenderName,
+			BuildKey:  testSetupJobBuildKey,
+			EnvaImage: testEnvaImage,
 		})
 		podSpec := job.Spec.Template.Spec
 
@@ -675,9 +675,9 @@ func TestRenderSetupJob(t *testing.T) {
 					},
 				},
 			},
-			JobName:       testSetupJobRenderName,
-			BuildKey:      testSetupJobBuildKey,
-			EnvBuildImage: testEnvBuildImage,
+			JobName:   testSetupJobRenderName,
+			BuildKey:  testSetupJobBuildKey,
+			EnvaImage: testEnvaImage,
 		})
 
 		podSpec := rendered.Spec.Template.Spec
@@ -739,9 +739,9 @@ func TestRenderSetupJob(t *testing.T) {
 					},
 				},
 			},
-			JobName:       testSetupJobRenderName,
-			BuildKey:      testSetupJobBuildKey,
-			EnvBuildImage: testEnvBuildImage,
+			JobName:   testSetupJobRenderName,
+			BuildKey:  testSetupJobBuildKey,
+			EnvaImage: testEnvaImage,
 		})
 
 		podSpec := rendered.Spec.Template.Spec
@@ -759,8 +759,8 @@ func TestRenderSetupJob(t *testing.T) {
 					Namespace: testTenantA,
 				},
 			},
-			JobName:       testSetupJobRenderName,
-			EnvBuildImage: testEnvBuildImage,
+			JobName:   testSetupJobRenderName,
+			EnvaImage: testEnvaImage,
 		})
 		require.Error(t, err)
 	})
@@ -832,9 +832,9 @@ func renderRegistryCASetupJob(t *testing.T, key string) *batchv1.Job {
 				},
 			},
 		},
-		JobName:       testSetupJobRenderName,
-		BuildKey:      testSetupJobBuildKey,
-		EnvBuildImage: testEnvBuildImage,
+		JobName:   testSetupJobRenderName,
+		BuildKey:  testSetupJobBuildKey,
+		EnvaImage: testEnvaImage,
 	})
 }
 
@@ -986,9 +986,9 @@ func renderCacheScopeSetupJob(t *testing.T, cacheScope string) *batchv1.Job {
 				},
 			},
 		},
-		JobName:       testSetupJobRenderName,
-		BuildKey:      testSetupJobBuildKey,
-		EnvBuildImage: testEnvBuildImage,
+		JobName:   testSetupJobRenderName,
+		BuildKey:  testSetupJobBuildKey,
+		EnvaImage: testEnvaImage,
 	})
 }
 
@@ -1050,11 +1050,11 @@ func renderPlatformTestJob(t *testing.T, baseImage string, platform envspec.Plat
 				},
 			},
 		},
-		JobName:       testSetupJobRenderName,
-		BuildKey:      testSetupJobBuildKey,
-		EnvBuildImage: testEnvBuildImage,
-		BaseImage:     baseImage,
-		Platform:      platform,
+		JobName:   testSetupJobRenderName,
+		BuildKey:  testSetupJobBuildKey,
+		EnvaImage: testEnvaImage,
+		BaseImage: baseImage,
+		Platform:  platform,
 	}).Spec.Template.Spec
 }
 

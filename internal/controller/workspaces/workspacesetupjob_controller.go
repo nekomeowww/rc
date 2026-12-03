@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nekomeowww/rc/envbuild/pkg/report"
+	"github.com/nekomeowww/rc/enva/pkg/report"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -38,8 +38,8 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	envbuilder "github.com/nekomeowww/rc/envbuild/pkg/builder"
-	"github.com/nekomeowww/rc/envbuild/pkg/envspec"
+	"github.com/nekomeowww/rc/enva/pkg/builder"
+	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/internal/version"
 )
 
@@ -56,8 +56,8 @@ const (
 // WorkspaceSetupJobReconciler reconciles a WorkspaceSetupJob object.
 type WorkspaceSetupJobReconciler struct {
 	client.Client
-	Scheme        *runtime.Scheme
-	EnvBuildImage string
+	Scheme    *runtime.Scheme
+	EnvaImage string
 	// SetupRuntimeClassName is the sandboxing RuntimeClass, gVisor in
 	// production, that root setups run under.
 	SetupRuntimeClassName string
@@ -217,7 +217,7 @@ func (r *WorkspaceSetupJobReconciler) reconcilePending(
 	// NOTICE: The controller has no BasePresets catalog, so it cannot resolve
 	// a base preset to the image the setup runs in. Preset bases fail here
 	// until the controller is given a catalog.
-	baseImage, err := envbuilder.ResolveBaseImageRef(parsed.Base, nil)
+	baseImage, err := builder.ResolveBaseImageRef(parsed.Base, nil)
 	if err != nil {
 		setSetupJobTerminalStatus(
 			setupJob,
@@ -271,7 +271,7 @@ func (r *WorkspaceSetupJobReconciler) reconcilePending(
 		SetupJob:         setupJob,
 		JobName:          jobName,
 		BuildKey:         buildKey,
-		EnvBuildImage:    r.effectiveEnvBuildImage(),
+		EnvaImage:        r.effectiveEnvaImage(),
 		BaseImage:        baseImage,
 		Platform:         parsed.Platform,
 		RuntimeClassName: r.SetupRuntimeClassName,
@@ -509,12 +509,12 @@ func (r *WorkspaceSetupJobReconciler) persistStatus(
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
-func (r *WorkspaceSetupJobReconciler) effectiveEnvBuildImage() string {
-	if strings.TrimSpace(r.EnvBuildImage) != "" {
-		return r.EnvBuildImage
+func (r *WorkspaceSetupJobReconciler) effectiveEnvaImage() string {
+	if strings.TrimSpace(r.EnvaImage) != "" {
+		return r.EnvaImage
 	}
 
-	return version.DefaultEnvBuildImage()
+	return version.DefaultEnvaImage()
 }
 
 func (r *WorkspaceSetupJobReconciler) now() time.Time {

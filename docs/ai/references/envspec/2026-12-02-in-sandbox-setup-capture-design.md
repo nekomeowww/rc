@@ -27,7 +27,7 @@ Run the setup in the same kind of sandbox the device runs in, and let
 1. The build Pod runs the **base image itself** as root under the configured
    `RuntimeClass` (gVisor in production). An init container copies `rc-kube`
    into an `emptyDir`, as Workspace Pods already do.
-2. `envbuild run` records the root filesystem, runs the EnvSpec steps in
+2. `enva run` records the root filesystem, runs the EnvSpec steps in
    place (packages, Dev Container Features, `run` layers, overlays installed
    at their mount path), then records it again.
 3. The difference becomes one OCI layer (changed entries plus whiteouts for
@@ -112,7 +112,7 @@ toolchain:
   Their key covers the files and platform but not the base image. On a
   registry miss the run stage writes the files to the mount path
   (`/opt/rc/setups/<name>` by default), installs with the pixi or proto
-  binary that the envbuild image ships under `/usr/local/libexec/envbuild`
+  binary that the enva image ships under `/usr/local/libexec/enva`
   (with a CA bundle, since base images may have none), captures the mount path as
   the overlay's own layer, and records its activation (pixi `shell-hook
   --json`; proto `bin` plus each tool's own `bin`). The publish stage pushes
@@ -129,10 +129,10 @@ WorkspaceSetupJob, since inline files can exceed an environment variable.
 
 | Container | Image | User | Mounts |
 | --- | --- | --- | --- |
-| `envbuild-install` (init) | envbuild | non-root | copies `envbuild` into an emptyDir |
-| `setup-prepare` (init) | envbuild | non-root | `prepared/` read-write, spec file, registry credentials and CA |
-| `setup-run` (init) | EnvSpec base image | root | envbuild (read-only), `prepared/` read-only, `output/` read-write, spec file, build secrets |
-| `setup-publish` | envbuild | non-root | `prepared/` and `output/` read-only, spec file, registry credentials and CA |
+| `enva-install` (init) | enva | non-root | copies `enva` into an emptyDir |
+| `setup-prepare` (init) | enva | non-root | `prepared/` read-write, spec file, registry credentials and CA |
+| `setup-run` (init) | EnvSpec base image | root | enva (read-only), `prepared/` read-only, `output/` read-write, spec file, build secrets |
+| `setup-publish` | enva | non-root | `prepared/` and `output/` read-only, spec file, registry credentials and CA |
 
 - The root stage never sees registry credentials and cannot change what
   publish trusts: publish reads `prepared/` (written by prepare) and only
@@ -144,26 +144,26 @@ WorkspaceSetupJob, since inline files can exceed an environment variable.
   `kubernetes.io/arch`) and pulls a base image referenced by tag every time,
   because publish appends to the digest prepare resolved.
 - No service account token. The EnvSpec comes from a ConfigMap owned by the
-  WorkspaceSetupJob; `--envbuild-image` selects the envbuild image.
+  WorkspaceSetupJob; `--enva-image` selects the enva image.
 
 ## Code layout
 
-The builder is its own Go module, `envbuild/`
-(`github.com/nekomeowww/rc/envbuild`), so it can leave this repository as
+The builder is its own Go module, `enva/`
+(`github.com/nekomeowww/rc/enva`), so it can leave this repository as
 its own project. It imports nothing from rc; rc requires it through a
 `replace` directive and the root `go.work`.
 
 | Path | Responsibility |
 | --- | --- |
-| `envbuild/cmd/envbuild` | The `envbuild` binary: `prepare`, `run`, `publish`, `install` |
-| `envbuild/internal/cli` | Stage commands and the files they hand over |
-| `envbuild/pkg/envspec` | EnvSpec schema, validation, devcontainer.json import, repository detection, build keys |
-| `envbuild/pkg/fslayer` | Root filesystem snapshot, diff, and OCI layer writer |
-| `envbuild/pkg/builder` | The three stages, step planning, overlays, secret redaction |
-| `envbuild/pkg/feature` | Dev Container Feature fetching, validation, ordering, extraction |
-| `envbuild/pkg/registry` | Registry client and appending a layer to a base image |
-| `envbuild/pkg/report` | BuildResult, progress events, the termination log the controller reads |
-| `images/envbuild` | envbuild plus pinned pixi, proto, and a CA bundle |
+| `enva/cmd/enva` | The `enva` binary: `prepare`, `run`, `publish`, `install` |
+| `enva/internal/cli` | Stage commands and the files they hand over |
+| `enva/pkg/envspec` | EnvSpec schema, validation, devcontainer.json import, repository detection, build keys |
+| `enva/pkg/fslayer` | Root filesystem snapshot, diff, and OCI layer writer |
+| `enva/pkg/builder` | The three stages, step planning, overlays, secret redaction |
+| `enva/pkg/feature` | Dev Container Feature fetching, validation, ordering, extraction |
+| `enva/pkg/registry` | Registry client and appending a layer to a base image |
+| `enva/pkg/report` | BuildResult, progress events, the termination log the controller reads |
+| `images/enva` | enva plus pinned pixi, proto, and a CA bundle |
 
 rc keeps the Kubernetes side: the `WorkspaceSetupJob` and `WorkspaceSetup`
 APIs and controllers, and rendering the build Pod.
@@ -172,7 +172,7 @@ APIs and controllers, and rendering the build Pod.
 
 1. `pkg/fslayer`: filesystem snapshot, diff, and layer writer (pure Go,
    unit-tested on a temp dir tree).
-2. `envbuild` in-place executor: run the compiled steps without
+2. `enva` in-place executor: run the compiled steps without
    BuildKit, capture, append, push; same `BuildResult` termination log.
 3. Controller: render the new Pod shape, `--setup-runtime-class`; e2e on kind
    with the development flag.

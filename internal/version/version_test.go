@@ -17,18 +17,18 @@ func TestDefaultRCKubeImageFollowsTheBuildVersion(t *testing.T) {
 	assert.Equal(t, RCKubeImage(Version), DefaultRCKubeImage())
 }
 
-func TestEnvBuildImage(t *testing.T) {
+func TestEnvaImage(t *testing.T) {
 	t.Parallel()
 
 	t.Run("uses the image of a release's version", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, "ghcr.io/nekomeowww/rc/envbuild:1.2.3", EnvBuildImage("1.2.3"))
+		assert.Equal(t, "ghcr.io/nekomeowww/rc/enva:1.2.3", EnvaImage("1.2.3"))
 	})
 
 	t.Run("uses the latest image for a development build", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, "ghcr.io/nekomeowww/rc/envbuild:latest", EnvBuildImage(""))
+		assert.Equal(t, "ghcr.io/nekomeowww/rc/enva:latest", EnvaImage(""))
 	})
 }

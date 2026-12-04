@@ -12,10 +12,10 @@ import (
 
 	"github.com/samber/lo"
 
-	"github.com/nekomeowww/rc/enva/pkg/activation"
 	"github.com/nekomeowww/rc/enva/pkg/builder/overlays"
 	"github.com/nekomeowww/rc/enva/pkg/builder/step"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
+	"github.com/nekomeowww/rc/enva/pkg/utils"
 )
 
 var _ overlays.Replayer = Builder{}
@@ -89,7 +89,7 @@ func (Builder) ReadReplayActivation(
 	hookPath, _ := lo.FindKeyBy(hook, func(key string, _ string) bool {
 		return strings.EqualFold(key, "PATH")
 	})
-	envPath, _ := activation.Lookup(env, "PATH")
+	_, envPath, _ := utils.LookupEnv(env, "PATH")
 
 	return &envspec.ActivationSpec{
 		PathPrepend: lo.Without(filepath.SplitList(hook[hookPath]), filepath.SplitList(envPath)...),

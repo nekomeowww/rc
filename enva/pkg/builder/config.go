@@ -41,6 +41,8 @@ type Config struct {
 	WorkspaceDir string `json:"workspaceDir,omitempty"`
 	// ToolsDir is Options.ToolsDir, DefaultToolsDir when empty.
 	ToolsDir string `json:"toolsDir,omitempty"`
+	// ToolDataDir is Options.ToolDataDir.
+	ToolDataDir string `json:"toolDataDir,omitempty"`
 	// CABundleFile is Options.CABundleFile.
 	CABundleFile string `json:"caBundleFile,omitempty"`
 
@@ -129,6 +131,7 @@ func NewOptionsFromConfig(cfg *Config) Options {
 		HomeDir:      cfg.HomeDir,
 		WorkspaceDir: cfg.WorkspaceDir,
 		ToolsDir:     cfg.ToolsDir,
+		ToolDataDir:  cfg.ToolDataDir,
 		CABundleFile: cfg.CABundleFile,
 		Only:         cfg.Only,
 	}

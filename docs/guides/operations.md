@@ -25,7 +25,7 @@ On Linux, the controller injects matching `rc-kube` and `tini` binaries into eve
 
 If your cluster pulls through a private mirror, mirror `ghcr.io/nekomeowww/rc/rc-kube` and point `--rc-kube-image` at the mirror.
 
-Linux `WorkspaceEnvironment` build Pods, which replay `spec.envSpec`, also mount the `--env-tools-image` (`RC_ENV_TOOLS_IMAGE`, default `ghcr.io/nekomeowww/rc/env-tools:<release>`) read-only at `/opt/rc/env-tools` as an image volume. It holds only pixi, proto, and a CA bundle for building toolchain overlays. Mirror it the same way. Image volumes with `subPath` need Kubernetes 1.33 or newer with the `ImageVolume` feature enabled.
+Linux `WorkspaceEnvironment` build Pods, which replay `spec.envSpec`, also mount the `--env-tools-image` (`RC_ENV_TOOLS_IMAGE`, default `ghcr.io/nekomeowww/rc/env-tools:<release>`) read-only at `/opt/rc/env-tools` as an image volume. It holds only pixi, proto, and a CA bundle for building toolchain overlays, and mise for installing `userSpace.tools` and building `mise` overlays. Mirror it the same way. Image volumes with `subPath` need Kubernetes 1.33 or newer with the `ImageVolume` feature enabled.
 
 Because `rc-kube` and `tini` are injected automatically, a custom Linux image only needs:
 

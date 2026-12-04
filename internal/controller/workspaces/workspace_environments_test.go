@@ -350,6 +350,7 @@ func TestWorkspaceMountsPrefixEnvironmentsByMaterialization(t *testing.T) {
 	assert.Equal(t, envspec.OSLinux, config.Platform.OS)
 	assert.Equal(t, envspec.ArchAMD64, config.Platform.Arch)
 	assert.Equal(t, "/tmp/rc-env/tools", config.HomeDir)
+	assert.Equal(t, "/opt/rc/envs/tools/.tools", config.ToolDataDir, "replay installs the tools into the prefix")
 	require.NotNil(t, config.EnvSpec)
 	require.NoError(t, config.Validate())
 	assert.Equal(t, "/opt/rc/envs/tools/tools", config.EnvSpec.Overlays[0].MountPath, "replay the overlay where the build placed it")

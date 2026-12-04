@@ -188,6 +188,42 @@ func TestWindowsEnvironmentEditor(t *testing.T) {
 	assert.Equal(t, "draft", pod.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
 }
 
+func TestPrefixEnvironmentEditorSetsToolDataDirEnv(t *testing.T) {
+	t.Parallel()
+
+	environment := &workspacesv1alpha1.WorkspaceEnvironment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "rust-env",
+			Namespace: "default",
+		},
+		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+			OS:    corev1.Linux,
+			Image: "example/linux",
+			Scope: workspacesv1alpha1.EnvironmentScopePrefix,
+		},
+	}
+	pod, err := environmentEditorPod(environment, "draft", testRCKubeImage)
+	require.NoError(t, err)
+
+	env := pod.Spec.Containers[0].Env
+	assert.Contains(t, env, corev1.EnvVar{
+		Name:  "RC_ENV_PREFIX",
+		Value: "/opt/rc/envs/rust-env",
+	})
+	assert.Contains(t, env, corev1.EnvVar{
+		Name:  "MISE_DATA_DIR",
+		Value: "/opt/rc/envs/rust-env/.tools",
+	})
+	assert.Contains(t, env, corev1.EnvVar{
+		Name:  "CARGO_HOME",
+		Value: "/opt/rc/envs/rust-env/.tools/cargo",
+	})
+	assert.Contains(t, env, corev1.EnvVar{
+		Name:  "RUSTUP_HOME",
+		Value: "/opt/rc/envs/rust-env/.tools/rustup",
+	})
+}
+
 func TestWindowsProcessRequestIsLogical(t *testing.T) {
 	t.Parallel()
 	process := &workspacesv1alpha1.WorkspaceExec{ObjectMeta: metav1.ObjectMeta{Name: "electron"}, Spec: workspacesv1alpha1.WorkspaceExecSpec{Command: []string{"electron.exe", "main.cjs"}}}

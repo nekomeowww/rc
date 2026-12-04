@@ -114,6 +114,70 @@ func TestEnvPropose(t *testing.T) {
 		assert.Equal(t, prefix, proposal.EmptyPrefix, "nothing was installed into the prefix")
 	})
 
+	t.Run("derives the activation of the declared mise tools", func(t *testing.T) {
+		if goruntime.GOOS == envspec.OSWindows.String() {
+			t.Skip("only Linux and macOS editor Pods take a baseline, and the fake mise is a shell script")
+		}
+		home, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		baseline := newBaseline(t, home, "")
+		binDir := t.TempDir()
+		fakeMise := filepath.Join(binDir, "mise")
+		writeTestFile(t, fakeMise, `#!/bin/sh
+echo "{\"PATH\":\"$HOME/.local/share/mise/installs/node/22/bin:$PATH\",\"ARGS\":\"$*\"}"
+`)
+		require.NoError(t, os.Chmod(fakeMise, 0o755))
+		writeTestFile(t, filepath.Join(home, ".config", "mise.toml"), "[tools]\nnode = \"22\"\n")
+		t.Setenv("HOME", home)
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		proposal, err := runEnvPropose(t, "/", "",
+			"--baseline", baseline,
+			"--base-image", "registry.example.com/runner:latest",
+			"--home", home,
+		)
+		require.NoError(t, err)
+
+		assert.Equal(t, map[string]string{"node": "22"}, proposal.Spec.UserSpace.Tools)
+		assert.Empty(t, proposal.Warnings)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentActivation{
+			Env: []workspacesv1alpha1.EnvironmentVariable{
+				{
+					Name:  "ARGS",
+					Value: "env --json node@22",
+				},
+			},
+			PathPrepend: []string{
+				filepath.Join(home, ".local", "share", "mise", "installs", "node", "22", "bin"),
+			},
+		}, proposal.Activation)
+	})
+
+	t.Run("warns about mise tools without mise", func(t *testing.T) {
+		current := `schemaVersion: envspec/v1
+platform:
+  arch: amd64
+base:
+  image: registry.example.com/runner:latest
+userSpace:
+  tools:
+    node: "22"
+`
+		home := t.TempDir()
+		t.Setenv("PATH", t.TempDir())
+
+		proposal, err := runEnvPropose(t, t.TempDir(), current,
+			"--baseline", newBaseline(t, home, ""),
+			"--current", "-",
+			"--home", home,
+		)
+		require.NoError(t, err)
+
+		require.Len(t, proposal.Warnings, 1)
+		assert.Contains(t, proposal.Warnings[0], "userSpace.tools: mise is not in")
+		assert.Empty(t, proposal.Activation.PathPrepend)
+	})
+
 	t.Run("declares a pixi overlay in the prefix", func(t *testing.T) {
 		if goruntime.GOOS == envspec.OSWindows.String() {
 			t.Skip("only Linux and macOS editor Pods take a baseline")

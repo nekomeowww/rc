@@ -580,6 +580,9 @@ type EditorPodIntent struct {
 	// is then scratch space, and processes find the prefix in
 	// PrefixVariable.
 	PrefixPath string
+	// Env holds additional environment variables set on the editor runtime
+	// container.
+	Env []corev1.EnvVar
 }
 
 // EnvironmentEditorPod compiles a final editor Pod for the target OS.
@@ -601,6 +604,7 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 		}
 		env = append(env, corev1.EnvVar{Name: processruntime.PrefixVariable, Value: prefixPath})
 	}
+	env = append(env, intent.Env...)
 	container := corev1.Container{
 		Name: runtimeContainerName, Image: intent.Image, Env: env,
 		Command:        []string{runtime.layout.executable, serveCommand},

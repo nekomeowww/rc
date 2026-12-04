@@ -46,6 +46,7 @@ const (
 	testStepName       = "hello"
 	testStepOutput     = "opt/hello"
 	testRegistryPrefix = "registry.example.com/rc"
+	testBaseImage      = "registry.example.com/library/ubuntu:24.04"
 )
 
 // fakeRegistry misses every lookup, resolves every base, and records the
@@ -134,7 +135,7 @@ func newBuildPod(t *testing.T) *buildPod {
 				Arch: envspec.ArchAMD64,
 			},
 			Base: envspec.BaseSpec{
-				Image: "registry.example.com/library/ubuntu:24.04",
+				Image: testBaseImage,
 			},
 			System: &envspec.SystemSpec{
 				Layers: []envspec.SystemLayer{

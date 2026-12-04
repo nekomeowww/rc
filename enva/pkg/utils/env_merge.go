@@ -32,3 +32,17 @@ func MergeEnv(environ []string, env map[string]string) []string {
 
 	return out
 }
+
+// LookupEnv returns the key, value, and presence of the first entry in
+// environ (KEY=VALUE) whose key matches name case-insensitively, so Windows
+// variables such as Path are found as PATH.
+func LookupEnv(environ []string, name string) (string, string, bool) {
+	for _, kv := range environ {
+		k, v, _ := strings.Cut(kv, "=")
+		if strings.EqualFold(k, name) {
+			return k, v, true
+		}
+	}
+
+	return "", "", false
+}

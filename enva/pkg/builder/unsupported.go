@@ -9,9 +9,6 @@ import (
 // FindUnsupportedFields returns the paths of the fields of spec that the
 // schema accepts but Apply cannot honor, in schema order, so a caller
 // rejects spec instead of ignoring them. Apply fails on them as well.
-//
-// userSpace.tools and userSpace.toolManager are not checked here: the tool
-// manager slice decides which managers it supports.
 func FindUnsupportedFields(spec *envspec.EnvSpec) []string {
 	var fields []string
 	// TODO: honor platform.libc and platform.cudaDriverMin once a Workspace
@@ -47,7 +44,23 @@ func FindUnsupportedFields(spec *envspec.EnvSpec) []string {
 		if len(spec.UserSpace.Maintenance) > 0 {
 			fields = append(fields, "userSpace.maintenance")
 		}
+		// TODO: install userSpace.tools with proto once an owner names the
+		// slice; proto overlays cover proto toolchains until then.
+		if !toolManagerSupported(spec.UserSpace.ToolManager) {
+			fields = append(fields, "userSpace.toolManager")
+		}
 	}
 
 	return fields
+}
+
+// toolManagerSupported reports whether Apply and ReadToolsActivation support
+// installing and activating userSpace.tools with tm.
+func toolManagerSupported(tm envspec.ToolManager) bool {
+	switch tm {
+	case "", envspec.ToolManagerAuto, envspec.ToolManagerMise:
+		return true
+	default:
+		return false
+	}
 }

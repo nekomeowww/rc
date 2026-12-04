@@ -15,6 +15,8 @@ func TestOverlayKindFiles(t *testing.T) {
 		assert.Equal(t, "pixi.toml", PixiManifestFile)
 		assert.Equal(t, "pixi.lock", PixiLockFile)
 		assert.Equal(t, ".prototools", ProtoToolsFile)
+		assert.Equal(t, "mise.toml", MiseConfigFile)
+		assert.Equal(t, ".tool-versions", ToolVersionsFile)
 	})
 
 	t.Run("lists the files each kind is built from", func(t *testing.T) {
@@ -38,6 +40,13 @@ func TestOverlayKindFiles(t *testing.T) {
 				kind: OverlayKindProto,
 				required: []string{
 					ProtoToolsFile,
+				},
+			},
+			{
+				kind: OverlayKindMise,
+				optional: []string{
+					MiseConfigFile,
+					ToolVersionsFile,
 				},
 			},
 			{

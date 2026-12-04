@@ -113,7 +113,7 @@ func newEnvProposeCommand(root string) *cobra.Command {
 			if prefix != "" && errors.Is(checkPrefix(underRoot(root, prefix)), errEmptyPrefix) {
 				emptyPrefix = prefix
 			}
-			activation, warnings := readOverlayActivation(command.Context(), proposal.Spec, root)
+			activation, warnings := readActivation(command.Context(), proposal.Spec, root)
 			warnings = append(proposal.Warnings, warnings...)
 			if session.Omitted > 0 {
 				warnings = append(warnings, fmt.Sprintf("the session changed %d more files than the %d listed; they are only in the snapshot or image",
@@ -182,10 +182,10 @@ func readCurrentEnvSpec(file string, baseImage string, stdin io.Reader) (*envspe
 	return envspec.ParseYAML(data)
 }
 
-// readOverlayActivation returns the activation of the overlays of spec that
-// are installed under root at their mount path. It delegates to
+// readActivation returns the activation of the userSpace tools and overlays of
+// spec that are installed under root at their mount paths. It delegates to
 // builder.ReadActivation and converts the result to the API activation shape.
-func readOverlayActivation(
+func readActivation(
 	ctx context.Context,
 	spec *envspec.EnvSpec,
 	root string,

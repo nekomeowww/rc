@@ -19,7 +19,9 @@ package workspaces
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -29,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/internal/conditions"
 	"github.com/nekomeowww/rc/internal/rcplatform"
@@ -173,9 +176,18 @@ func environmentEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, 
 		RCKubeImage:     rcKubeImage,
 	}
 	// A Prefix environment is edited where its build and Workspaces mount
-	// it, so what an edit session installs keeps its paths.
+	// it, so what an edit session installs keeps its paths. The home is
+	// scratch space, so tool managers install into the prefix too.
 	if environment.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix {
-		intent.PrefixPath = path.Join(envspec.DefaultOverlayMountRoot, environment.Name)
+		prefixPath := path.Join(envspec.DefaultOverlayMountRoot, environment.Name)
+		intent.PrefixPath = prefixPath
+		toolEnv := builder.ToolDataDirEnv(platform.MountPath(path.Join(prefixPath, builder.ToolDataDirName)))
+		for _, name := range slices.Sorted(maps.Keys(toolEnv)) {
+			intent.Env = append(intent.Env, corev1.EnvVar{
+				Name:  name,
+				Value: toolEnv[name],
+			})
+		}
 	}
 
 	return platform.EnvironmentEditorPod(intent)

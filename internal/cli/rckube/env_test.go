@@ -69,7 +69,7 @@ func TestEnvApply(t *testing.T) {
 					Arch: envspec.ArchAMD64,
 				},
 				Base: envspec.BaseSpec{
-					Image: "registry.example.com/library/ubuntu:24.04",
+					Image: testBaseImage,
 				},
 				UserSpace: &envspec.UserSpec{
 					Setup: []envspec.LifecycleStep{
@@ -142,6 +142,72 @@ func TestEnvApply(t *testing.T) {
 		assert.Equal(t, testApplyStep, result.FailedStep.Name)
 		assert.Contains(t, result.FailedStep.LogTail, "broken")
 		assert.NotEmpty(t, result.Error)
+	})
+
+	t.Run("ends the output with the activation of mise tools too large for the termination log", func(t *testing.T) {
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		tools := filepath.Join(dir, "tools")
+		data := filepath.Join(dir, "prefix", "mise")
+		// A mise whose rust reports CARGO_HOME, RUSTUP_HOME, and the cargo
+		// bin, with more variables than a termination log holds.
+		writeTestFile(t, filepath.Join(tools, "mise"), `#!/bin/sh
+case "$1" in
+install) mkdir -p "$CARGO_HOME/bin" ;;
+env)
+	printf '{"PATH":"%s/bin:%s","CARGO_HOME":"%s","RUSTUP_HOME":"%s"' "$CARGO_HOME" "$PATH" "$CARGO_HOME" "$RUSTUP_HOME"
+	i=0
+	while [ $i -lt 100 ]; do printf ',"RUST_VARIABLE_%03d":"%0100d"' $i 0; i=$((i+1)); done
+	printf '}\n'
+	;;
+esac
+`)
+		require.NoError(t, os.Chmod(filepath.Join(tools, "mise"), 0o755))
+		config := filepath.Join(dir, "config.json")
+		writeTestConfig(t, config, &builder.Config{
+			EnvSpec: &envspec.EnvSpec{
+				SchemaVersion: envspec.SchemaVersionV1,
+				Platform: envspec.PlatformSpec{
+					Arch: envspec.ArchAMD64,
+				},
+				Base: envspec.BaseSpec{
+					Image: testBaseImage,
+				},
+				UserSpace: &envspec.UserSpec{
+					ToolManager: envspec.ToolManagerMise,
+					Tools: map[string]string{
+						"rust": "1.84.0",
+					},
+				},
+			},
+			Platform: envspec.PlatformSpec{
+				OS:   envspec.OS(goruntime.GOOS),
+				Arch: envspec.ArchAMD64,
+			},
+			HomeDir:     filepath.Join(dir, "home"),
+			OutputDir:   filepath.Join(dir, "output"),
+			ToolsDir:    tools,
+			ToolDataDir: data,
+		})
+		terminationLog := filepath.Join(t.TempDir(), "termination-log")
+
+		output, err := runEnvCommand(t, "apply", "--config", config, "--termination-log", terminationLog)
+		require.NoError(t, err, output)
+
+		logData, err := os.ReadFile(terminationLog)
+		require.NoError(t, err)
+		var decoded report.ApplyTerminationLog
+		require.NoError(t, json.Unmarshal(logData, &decoded))
+		assert.True(t, decoded.ActivationInLog)
+		lines := strings.Split(strings.TrimSpace(output), "\n")
+		var record report.ApplyResultRecord
+		require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &record))
+		require.NotNil(t, record.ApplyResult)
+		activation := record.ApplyResult.Activation
+		assert.Equal(t, []string{filepath.Join(data, "cargo", "bin")}, activation.PathPrepend)
+		assert.Equal(t, filepath.Join(data, "cargo"), activation.Env["CARGO_HOME"])
+		assert.Equal(t, filepath.Join(data, "rustup"), activation.Env["RUSTUP_HOME"])
+		assert.Len(t, activation.Env, 102)
 	})
 
 	t.Run("writes the result to the termination log as well", func(t *testing.T) {

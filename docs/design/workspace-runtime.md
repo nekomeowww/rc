@@ -288,7 +288,9 @@ condition.
   once by running `rc-kube env apply` on the revision's EnvSpec, without its
   `system` part and with a scratch home, and marks with `.rc/applied`. On
   Linux the env-tools image is mounted at `/opt/rc/env-tools` for the overlay
-  tools. On
+  tools and mise. mise installs `userSpace.tools` into `.tools/` under the
+  environment's directory, and the tools of a `mise` overlay's `mise.toml`
+  or `.tool-versions` into the overlay's own directory. On
   Windows the replay runs as an initialize action of rc-kube;
 - a Workspace cloned through the removed `environmentRef` keeps its home and
   captured image without `environments` or `storage`. Its home does not record

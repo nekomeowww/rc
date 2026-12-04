@@ -209,6 +209,11 @@ func newEnvironmentBuildConfigs(environment *workspacesv1alpha1.WorkspaceEnviron
 		ToolsDir:         paths.Tools,
 		BuildSecretFiles: secrets,
 	}
+	// A Prefix environment keeps nothing in the home, so its tools are
+	// installed into the prefix.
+	if environment.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix {
+		apply.ToolDataDir = runtime.MountPath(path.Join(envspec.DefaultOverlayMountRoot, environment.Name, builder.ToolDataDirName))
+	}
 	if !environmentCaptures(environment) {
 		return apply, nil
 	}

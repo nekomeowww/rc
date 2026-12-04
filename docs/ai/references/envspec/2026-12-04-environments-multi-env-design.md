@@ -11,6 +11,33 @@ This design supersedes:
 
 The enva library (#167 and its split slices) is kept.
 
+## Amendment (2026-12-05): proposals come from files, not commands
+
+The owner replaced command recording with detection from files. Interactive
+editing stays; what a commit proposes comes from the files an edit session
+changed, never from the shell commands that changed them.
+
+- **Removed:** shell hooks that record command lines, `rc-kube env record`,
+  per-command snapshots, the session JSONL file, recording the processes the
+  supervisor starts, and the command recognizers. Shell integration for
+  activation (`rc-env` and the profile stub) stays.
+- **Added:** when an edit session starts, rc-kube snapshots the tracked roots:
+  the home, or the prefix of a Prefix environment. `rc-kube env propose`
+  diffs that baseline against the current tree and runs the detection that
+  repositories use (`enva/pkg/detect` and `envspec.NewFromDetection`) over the
+  edited tree, through the enva package `fsproposal`:
+  - known manifests that were written or changed (such as `pixi.toml` and
+    `pixi.lock`, `mise.toml` or `.tool-versions`, `.prototools`) become
+    declarative installs in the EnvSpec, and activation is derived from them;
+  - other changed text files up to 64 KiB become `userSpace.files`;
+  - large, binary, and deleted files are listed as only in the snapshot or the
+    image, because a replay cannot bring them back.
+- **The review** (`rcctl env commit`) lists the detected manifests and the
+  changed files, not commands.
+- The worked example below is the file-based one that replaced the agreed
+  command-based example. Section 1 describes the new design; the rest of this
+  note is unchanged except where it named recording.
+
 ## Intent
 
 An Environment is described by a script, the way a Dockerfile is a list of
@@ -20,10 +47,10 @@ else is optional machinery on top of the script:
 | Layer | Dockerfile analogy | In rc | Platforms |
 | --- | --- | --- | --- |
 | Execute | `RUN` runs | Steps run on PVCs and mounts, as in today's `rcctl env` Draft editing | all |
-| Record | writing the `RUN` lines | Commands typed in an edit session are recorded into EnvSpec steps | all |
+| Propose | writing the `RUN` lines | The files an edit session changed are detected into EnvSpec declarations and files (see the Amendment) | all |
 | Capture | the filesystem layer behind a `RUN` | enva fslayer diffs the filesystem | Linux |
 | Distribute | the OCI image | The captured diff is pushed as a layer and mounted or used as a base | Linux (ImageVolume) |
-| Optimize per toolchain | none | pixi, proto, mise and similar are recorded as declarations (manifest and lock), not commands, and install under a mount prefix | per toolchain |
+| Optimize per toolchain | none | pixi, proto, mise and similar are detected as declarations (manifest and lock), not commands, and install under a mount prefix | per toolchain |
 
 Consequences:
 
@@ -40,77 +67,71 @@ Consequences:
 
 ## Worked example
 
-This example is the one agreed with the owner. In `rcctl env edit py`, the
-draft PVC is mounted at `/home/user` over the base image, and the user runs:
+In `rcctl env edit py` for a Prefix environment `py`, the draft PVC is
+mounted at `/opt/rc/envs/py`. When the session starts, rc-kube snapshots
+that prefix. The user then runs:
 
 ```sh
-sudo apt-get install -y libgl1                         # 1 system package
-curl -fsSL https://pixi.sh/install.sh | bash           # 2 tool install
-cd ~/proj && pixi init && pixi add python=3.12 numpy   # 3 toolchain
-echo 'export HF_HOME=$HOME/.cache/hf' >> ~/.bashrc     # 4 config edit
-ls && cat README.md                                    # 5 read-only noise
-pixi add torch==9.9                                    # 6 fails, exit 1
+cd /opt/rc/envs/py && pixi init && pixi add python=3.12 numpy
+echo 'try torch later' > notes.txt
+sudo apt-get install -y libgl1
 ```
 
-**What each command writes**, as seen when capture is available:
+**What changed, as the baseline diff sees it:**
 
-| # | Writes | In the PVC? |
+| Path | Change | In the proposal |
 | --- | --- | --- |
-| 1 | `/usr/lib/x86_64-linux-gnu/libGL.so.1`, `/var/lib/dpkg/status`, … | no, root filesystem |
-| 2 | `~/.pixi/bin/pixi`, a PATH line in `~/.bashrc` | yes |
-| 3 | `~/proj/pixi.toml`, `~/proj/pixi.lock`, `~/proj/.pixi/envs/default/**` | yes |
-| 4 | `~/.bashrc` | yes |
-| 5, 6 | nothing | — |
+| `pixi.toml`, `pixi.lock` | created | declare the pixi overlay `py` |
+| `.pixi/envs/default/**` | created | rebuilt by the replay of that overlay |
+| `notes.txt` | created | not declared by an overlay, so only in the snapshot or image |
+| `/usr/lib/...`, `/var/lib/dpkg/status` | outside the prefix | not tracked |
 
-**`rcctl env commit py` shows the recording for review.** By default it drops
-commands that wrote nothing or failed:
+**`rcctl env commit py` shows the files for review:**
 
 ```
-  ✓ 1  sudo apt-get install -y libgl1          (writes / outside home)
-  ✓ 2  curl -fsSL https://pixi.sh/install.sh | bash
-  ✓ 3  pixi init && pixi add python=3.12 numpy   → recognized as pixi
-  ✓ 4  echo 'export HF_HOME=…' >> ~/.bashrc
-  ✗ 5  ls && cat README.md                     (no writes, dropped)
-  ✗ 6  pixi add torch==9.9                     (exit 1, dropped)
+  Declared from changed manifests:
+  ✓ pixi overlay py                         (/opt/rc/envs/py/pixi.toml)
+  Changed files:
+  ✗ /opt/rc/envs/py/notes.txt               (not declared by an overlay, only in the snapshot or image)
+  ✓ /opt/rc/envs/py/pixi.lock   → declares pixi overlay py
+  ✓ /opt/rc/envs/py/pixi.toml   → declares pixi overlay py
+  ✓ 2 files that pixi overlay py installs   → rebuilt by the replay
 ```
 
-**The commit writes the EnvSpec,** using the existing schema where it can:
+**The commit writes the EnvSpec** from the detected manifests:
 
 ```yaml
-system:
-  packageManager: apt
-  packages: [libgl1]                 # 1: recognized as an apt install
 overlays:
-  - name: proj
-    kind: pixi                       # 3: recognized; manifest and lock, not the command
+  - name: py
+    kind: pixi                       # detected from the manifest and lock
+    mountPath: /opt/rc/envs/py
+    lockPath: pixi.lock
     files:
       pixi.toml: "..."
       pixi.lock: "..."
-userSpace:
-  setup:
-    - name: pixi-install             # 2: unrecognized, kept verbatim
-      run: curl -fsSL https://pixi.sh/install.sh | bash
-    - name: hf-home                  # 4
-      run: echo 'export HF_HOME=$HOME/.cache/hf' >> ~/.bashrc
 ```
+
+The apt install changed the root filesystem, which no tracked root covers, so
+it is not proposed. Adding `system.packages` takes `rcctl env commit --edit`
+or an EnvSpec file; Workspaces then need an image that carries it.
 
 **A revision holds the EnvSpec plus optional caches:**
 
-- a snapshot of the draft PVC, holding the results of 2, 3 and 4;
-- an OCI layer, when capture ran, which also holds the result of 1.
+- a snapshot of the draft PVC, holding the overlay and `notes.txt`;
+- an OCI layer, when capture ran.
 
 **How a new Workspace gets this revision:**
 
 | Where | How |
 | --- | --- |
-| Linux, same cluster | Clone the PVC snapshot (2, 3, 4). Get 1 either by replaying the `system` part at first start or by using the captured image as the base |
+| Linux, same cluster | Clone the PVC snapshot |
 | Linux, another cluster | Pull the OCI image |
-| macOS, Windows | Replay the EnvSpec. Skip `system` (apt is Linux-only). Run 2 and 4. Run 3 as `pixi install --locked`, which works because `pixi.lock` covers several platforms |
+| macOS, Windows | Replay the EnvSpec: `pixi install --locked`, which works because `pixi.lock` covers several platforms. `notes.txt` is not replayed |
 
 ## Goals
 
 1. **Keep `WorkspaceEnvironment` and its Draft and Commit flow.**
-   - Add command recording to edit sessions.
+   - Propose an EnvSpec from the files an edit session changed.
    - Commit writes a reviewed EnvSpec as well as the PVC snapshot.
 2. **An Environment can also be created from an EnvSpec alone,** with no
    interactive session: written by hand, imported from devcontainer.json, or
@@ -129,14 +150,13 @@ userSpace:
 
 ## Non-goals
 
-- Perfectly reproducing arbitrary interactive work. Recording is best effort,
-  and the reviewed EnvSpec is what counts.
+- Perfectly reproducing arbitrary interactive work. A proposal covers what
+  files declare, and the reviewed EnvSpec is what counts.
 - Live re-mounting into a running Pod. Adding or removing an environment takes
   effect at the next runtime Pod start.
 - Automatically upgrading existing Workspaces to a newer revision.
-- Recognizers for every toolchain on day one. pixi and proto come first.
-  - Each recognizer is a separate small slice.
-  - Leave a `TODO:` at the recognizer registry.
+- Detecting every toolchain on day one. The detection that repositories use
+  decides which manifests a proposal declares.
 
 ## Anti-goals
 
@@ -163,40 +183,32 @@ userSpace:
 
 ## Design
 
-### 1. Recording in edit sessions
+### 1. Proposals from the files of an edit session
 
-The editor Pod (today's `EnvironmentEditorPod`) gets shell integration
-through its profile:
+This section was rewritten by the Amendment; the command recording it
+described was removed.
 
-| Shell | Mechanism |
-| --- | --- |
-| bash | `PS0` / `PROMPT_COMMAND` |
-| zsh | `preexec` / `precmd` |
-| sh | `ENV` |
-| PowerShell | the `prompt` function plus a PSReadLine `AddToHistoryHandler` |
-
-- Each command becomes one JSON line in `/run/rc/env/session.jsonl`, sent
-  through `rc-kube env record`. A line holds the command text, cwd, exit
-  code, and start and end times.
-- **Writes are tracked best effort.** When fslayer capture is available
-  (Linux), rc-kube snapshots between commands. That produces "wrote / wrote
-  nothing" and the touched paths.
-  - Otherwise, rc-kube scans the mtimes of the mounted PVCs between commands.
-  - Root-filesystem writes are then unknown, and the review marks them `?`.
-- **Writes with no replayable command.** An editor such as `vim ~/.bashrc`
-  changes a file but leaves no command that could be replayed. Those changed
-  files are proposed as `userSpace.files` entries with their content, but only
-  for text files up to 64 KiB.
-  - Larger files and binary files appear in the review as "not replayable".
-  - They then live only in the PVC snapshot or the image.
-- **Recognizers** (an enva library interface, one per toolchain) turn a
-  command and its writes into a declaration. For example, `pixi add` in a
-  directory becomes an `overlays[kind=pixi]` entry with the final
-  `pixi.toml`/`pixi.lock`, and `apt-get install` becomes `system.packages`.
-  Anything unrecognized is kept verbatim as a `userSpace.setup` step.
+- **Baseline.** When the editor Pod (today's `EnvironmentEditorPod`) starts,
+  `rc-kube serve --edit-session` snapshots the tracked roots: the home for a
+  Home environment, and `/opt/rc/envs/<name>` for a Prefix environment. Shell
+  histories and caches are skipped.
+- **Diff.** `rc-kube env propose` compares the baseline with the current tree,
+  which yields the created, modified, and deleted paths.
+- **Detection.** The enva package `fsproposal` runs the detection that
+  repositories use over the edited tree:
+  - changed manifests (pixi, proto, mise, and the other detected toolchains)
+    become declarations: overlays inside a Prefix environment's prefix, and
+    tools and the tool manager in `userSpace`;
+  - files that a declared overlay installs, such as `.pixi/`, are rebuilt by
+    the replay;
+  - other changed text files up to 64 KiB under the home are proposed as
+    `userSpace.files` entries with their content;
+  - larger files, binary files, deleted files, and files outside the paths a
+    proposal can declare appear in the review as only in the snapshot or the
+    image.
 - **Review.**
-  - `rcctl env commit py` shows the proposed EnvSpec diff.
-  - `--edit` opens it in `$EDITOR`. `--yes` accepts the defaults.
+  - `rcctl env commit py` shows the declarations and the changed files.
+  - `--edit` opens the proposed EnvSpec in `$EDITOR`. `--yes` accepts it.
   - The accepted EnvSpec is stored with the revision.
 
 ### 2. The WorkspaceEnvironment kind
@@ -258,17 +270,17 @@ status:
 
 **Deriving activation:**
 
-- Each toolchain's recognizer knows how to activate its toolchain. For pixi,
+- Each detected toolchain knows how to activate itself. For pixi,
   that is `pixi shell-hook` output captured when the toolchain is
   materialized.
-- Unrecognized steps add nothing. Their effects live in dotfiles, which the
-  shell already reads.
+- Changed files that declare nothing add nothing. Their effects live in
+  dotfiles, which the shell already reads.
 
 ### 3. Running the stages: rc-kube using enva as a library
 
 ```
 rc-kube env apply   --config <file>   # replay EnvSpec steps (all OSes)
-rc-kube env record  ...               # called by shell integration
+rc-kube env propose                   # diff the edit session against its baseline
 rc-kube env build prepare|run|publish --config <file>   # optional capture (Linux)
 ```
 
@@ -282,7 +294,7 @@ rc-kube env build prepare|run|publish --config <file>   # optional capture (Linu
   `images/env-tools`, mounted read-only. It is needed only by Linux capture
   and by Linux replay of overlay toolchains.
   - Windows and macOS replay install each tool through the tool's own
-    installer, recorded as a step.
+    installer, written as a step.
   - **TODO:** a Windows/macOS tools bundle is deferred until replay there
     needs tools that are not on the base image.
 - **The CA fix from #169 carries over:**
@@ -305,9 +317,10 @@ spec:
 - `Home` is today's model. It provides the runner image and the home. A
   Workspace has at most one.
 - `Prefix` keeps all of its writes under `/opt/rc/envs/<name>`.
-  - Recognized toolchains are pointed there (for example pixi's
+  - Detected toolchains are pointed there (for example pixi's
     `--manifest-path` and `envs` dir).
-  - At commit, recording warns about any write outside the prefix.
+  - At commit, the proposal tracks only the prefix, so writes outside it are
+    not proposed.
   - A Prefix environment is mounted from:
     - a ReadOnlyMany clone of its snapshot;
     - an ImageVolume, when it has an image (Linux);
@@ -341,12 +354,12 @@ spec:
 1. **enva library slices** (already split: utils, encoding/tar, report,
    registry, feature, overlay plugins, builder). Change the overlay mount root
    to `/opt/rc/envs`.
-2. **enva recording:** the session line format, the recognizer interface, and
-   the pixi and apt recognizers, which turn a session into an EnvSpec diff.
+2. **enva proposals:** `fsproposal`, which turns the files an edit session
+   changed into an EnvSpec through detection (see the Amendment).
 3. **enva apply:** replay an EnvSpec on the current host, gated by OS. Add
    the `builder.Config` JSON.
-4. **rc-kube:** `env apply`, `env record`, and `env build *`, plus the shell
-   integration for the editor Pod.
+4. **rc-kube:** `env apply`, `env propose`, and `env build *`, plus the
+   baseline snapshot of the editor Pod.
 5. **API:** the new `WorkspaceEnvironment` fields, `Workspace.spec.environments`
    (removing `environmentRef`), and `docs/TERMS_AND_CONCEPTS.md` (drop
    Workspace Setup*).
@@ -371,9 +384,10 @@ lobehub-cloud #2957 follow the new API.
 - Switching is per shell, like `conda activate`.
 - The script (EnvSpec) is the Environment.
   - Execution happens on PVCs and mounts.
-  - Recording, filesystem capture, and OCI images are optional layers.
+  - Proposals, filesystem capture, and OCI images are optional layers.
   - It works on every platform by replay.
-- The worked example above is the agreed behavior.
+- The worked example above is the agreed behavior, as replaced by the
+  Amendment.
 
 ## Left to the builder (my calls)
 
@@ -381,8 +395,7 @@ lobehub-cloud #2957 follow the new API.
   outright.
 - `scope: Home | Prefix` is an explicit field, so the webhook can check it at
   admission.
-- Recording falls back to `userSpace.files` for text files up to 64 KiB.
-- Commit's default review drops commands that failed or wrote nothing.
+- Proposals fall back to `userSpace.files` for text files up to 64 KiB.
 - There is no separate build kind. Status shows only the latest build.
 - **Cross-OS replay needs a gate on each step.** Today `EnvSpec.platform.os` is
   a single value.
@@ -420,10 +433,10 @@ lobehub-cloud #2957 follow the new API.
   recorded in `status.sourceEnvironmentRevision`. The API PR converts
   `environmentRef` in samples and in the lobe-iaas and lobehub-cloud manifests
   to a single-entry `environments` list.
-- **TODO:** Darwin has no editor Pod today, so recording and editing on Darwin
+- **TODO:** Darwin has no editor Pod today, so editing on Darwin
   are deferred until a Darwin editor Pod exists. Replay still covers Darwin.
 - **Toolchain paths.** Toolchains in a Home environment stay wherever they
-  were recorded (for example `~/proj`). Only Prefix environments use
+  were set up (for example `~/proj`). Only Prefix environments use
   `/opt/rc/envs/<name>`, which becomes the new default overlay root.
 - **Where `system` changes live for a cloned Home environment.**
   - On Linux, a Home environment with a `system` part should set

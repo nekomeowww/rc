@@ -72,6 +72,7 @@ spec:
           - --gpu-resource=$(RC_GPU_RESOURCE)
           - --gpu-memory-resource=$(RC_GPU_MEMORY_RESOURCE)
           - --gpu-cores-resource=$(RC_GPU_CORES_RESOURCE)
+          - --env-tools-image=$(RC_ENV_TOOLS_IMAGE)
         env:
           # needy daemons admit the manager's Pods from this namespace.
           - name: POD_NAMESPACE
@@ -84,6 +85,11 @@ spec:
           # Use the release of the controller, or a mirror of it.
           - name: RC_KUBE_IMAGE
             value: rc-kube:latest
+          # The image that provides pixi, proto, and a CA bundle to Linux
+          # WorkspaceEnvironment build Pods. Use the release of the
+          # controller, or a mirror of it.
+          - name: RC_ENV_TOOLS_IMAGE
+            value: env-tools:latest
           - name: RC_WINDOWS_RUNNER_IMAGE
             value: ""
           - name: RC_DARWIN_RUNNER_IMAGE

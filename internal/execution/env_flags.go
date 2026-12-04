@@ -26,4 +26,7 @@ const (
 	EnvTerminationLogFlag = "termination-log"
 	// EnvResultFlag names the file `rc-kube env apply` writes its result to.
 	EnvResultFlag = "result"
+	// EnvPrefixFlag names the directory of a Prefix environment that
+	// `rc-kube env apply` exports to the steps.
+	EnvPrefixFlag = "prefix"
 )

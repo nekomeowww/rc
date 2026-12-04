@@ -14,15 +14,15 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 )
 
-func replayInput(t *testing.T) overlays.Input {
+func replayInput(t *testing.T) overlays.ReplayInput {
 	t.Helper()
 
-	return overlays.Input{
+	return overlays.ReplayInput{
 		Overlay: envspec.OverlayRef{
 			Name: "tools",
 			Kind: envspec.OverlayKindProto,
 		},
-		MountPath: filepath.Join(t.TempDir(), "tools"),
+		Dir: filepath.Join(t.TempDir(), "tools"),
 	}
 }
 
@@ -40,9 +40,9 @@ func TestBuilderReplay(t *testing.T) {
 					"proto",
 					"install",
 				},
-				Dir: in.MountPath,
+				Dir: in.Dir,
 				Env: map[string]string{
-					homeEnv: in.MountPath,
+					homeEnv: in.Dir,
 				},
 			},
 		}, Builder{}.ReplaySteps(in))
@@ -52,18 +52,18 @@ func TestBuilderReplay(t *testing.T) {
 		t.Parallel()
 
 		in := replayInput(t)
-		toolBin := filepath.Join(in.MountPath, "tools", "node", "22.0.0", "bin")
+		toolBin := filepath.Join(in.Dir, "tools", "node", "22.0.0", "bin")
 		require.NoError(t, os.MkdirAll(toolBin, 0o755))
 
 		activation, err := Builder{}.ReadReplayActivation(context.Background(), in, nil)
 		require.NoError(t, err)
 		assert.Equal(t, &envspec.ActivationSpec{
 			PathPrepend: []string{
-				filepath.Join(in.MountPath, "bin"),
+				filepath.Join(in.Dir, "bin"),
 				toolBin,
 			},
 			Env: map[string]string{
-				homeEnv: in.MountPath,
+				homeEnv: in.Dir,
 			},
 		}, activation)
 	})

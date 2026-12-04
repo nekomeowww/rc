@@ -28,17 +28,13 @@ import (
 )
 
 // buildRuntimeActivation builds the activation that the runtime Pod of
-// workspace renders, from the environments it pinned in status.environments,
-// in spec.environments order. environments must hold every pinned
-// WorkspaceEnvironment, and prefixOf returns where the runtime mounts a
-// Prefix environment. A collected or missing revision is an error that
-// wraps errPinnedRevisionMissing. Each activation
-// comes from the status.revisions entry of the pinned revision, never from
-// the current one, so a collected or missing revision is an error.
-//
-// TODO: the bodies of inline hooks come from the environment's current
-// spec.shellHooks, because a revision records only hook names. Read them from
-// the revision once it stores the bodies.
+// workspace renders, from the environments it pinned in
+// status.environments, in spec.environments order. environments must hold
+// every pinned WorkspaceEnvironment, and prefixOf returns where the runtime
+// mounts a Prefix environment. Each activation, including the bodies of
+// inline hooks, comes from the status.revisions entry of the pinned revision,
+// never from the current one or the current spec, so a collected or missing
+// revision is an error that wraps errPinnedRevisionMissing.
 func buildRuntimeActivation(
 	workspace *workspacesv1alpha1.Workspace,
 	environments []workspacesv1alpha1.WorkspaceEnvironment,
@@ -90,8 +86,8 @@ func buildRuntimeActivation(
 // the environment's status.revisions.
 var errPinnedRevisionMissing = errors.New("it is missing or was collected")
 
-// convertActivation converts the activation of one revision of an environment
-// and resolves its named hooks against spec.shellHooks.
+// convertActivation converts the activation of one revision of an
+// environment to the wire form.
 func convertActivation(environment workspacesv1alpha1.WorkspaceEnvironment, revision int64) (processruntime.Activation, error) {
 	entry, found := lo.Find(environment.Status.Revisions, func(entry workspacesv1alpha1.EnvironmentRevision) bool { return entry.Revision == revision })
 	if !found {
@@ -100,7 +96,6 @@ func convertActivation(environment workspacesv1alpha1.WorkspaceEnvironment, revi
 	if entry.Activation == nil {
 		return processruntime.Activation{}, nil
 	}
-	scripts := lo.SliceToMap(environment.Spec.ShellHooks, func(hook workspacesv1alpha1.EnvironmentShellHook) (string, string) { return hook.Name, hook.Script })
 	activation := processruntime.Activation{PathPrepend: slices.Clone(entry.Activation.PathPrepend)}
 	for _, variable := range entry.Activation.Env {
 		activation.Env = append(activation.Env, processruntime.ActivationVariable{
@@ -109,17 +104,10 @@ func convertActivation(environment workspacesv1alpha1.WorkspaceEnvironment, revi
 		})
 	}
 	for _, hook := range entry.Activation.ShellHooks {
-		if hook.Path != "" {
-			activation.ShellHooks = append(activation.ShellHooks, processruntime.ActivationShellHook{Path: hook.Path})
-			continue
-		}
-		script, found := scripts[hook.Name]
-		if !found {
-			return processruntime.Activation{}, fmt.Errorf("activation shell hook %s is not in spec.shellHooks", hook.Name)
-		}
 		activation.ShellHooks = append(activation.ShellHooks, processruntime.ActivationShellHook{
+			Path:   hook.Path,
 			Name:   hook.Name,
-			Script: script,
+			Script: hook.Script,
 		})
 	}
 

@@ -18,7 +18,7 @@ var _ overlays.Replayer = Builder{}
 // NOTICE: unlike InstallStep it does not copy proto-shim into the
 // overlay's bin, so proto creates no shims there; ReadReplayActivation
 // puts every tool's own bin on PATH instead, which needs no shims.
-func (Builder) ReplaySteps(in overlays.Input) []step.Step {
+func (Builder) ReplaySteps(in overlays.ReplayInput) []step.Step {
 	return []step.Step{
 		{
 			Name: "overlay-" + in.Overlay.Name,
@@ -26,9 +26,9 @@ func (Builder) ReplaySteps(in overlays.Input) []step.Step {
 				filepath.Join(in.ToolsDir, tool),
 				"install",
 			},
-			Dir: in.MountPath,
+			Dir: in.Dir,
 			Env: map[string]string{
-				homeEnv: in.MountPath,
+				homeEnv: in.Dir,
 			},
 		},
 	}
@@ -37,18 +37,22 @@ func (Builder) ReplaySteps(in overlays.Input) []step.Step {
 // ReadReplayActivation puts the overlay's bin and every installed tool's
 // own bin on PATH and sets PROTO_HOME, as ReadActivation does, with host
 // paths.
-func (Builder) ReadReplayActivation(_ context.Context, in overlays.Input, _ []string) (*envspec.ActivationSpec, error) {
-	toolBins, err := filepath.Glob(filepath.Join(in.MountPath, "tools", "*", "*", "bin"))
+func (Builder) ReadReplayActivation(
+	_ context.Context,
+	in overlays.ReplayInput,
+	_ []string,
+) (*envspec.ActivationSpec, error) {
+	toolBins, err := filepath.Glob(filepath.Join(in.Dir, "tools", "*", "*", "bin"))
 	if err != nil {
 		return nil, fmt.Errorf("overlay %s: list tool directories: %w", in.Overlay.Name, err)
 	}
 
 	return &envspec.ActivationSpec{
 		PathPrepend: append([]string{
-			filepath.Join(in.MountPath, "bin"),
+			filepath.Join(in.Dir, "bin"),
 		}, toolBins...),
 		Env: map[string]string{
-			homeEnv: in.MountPath,
+			homeEnv: in.Dir,
 		},
 	}, nil
 }

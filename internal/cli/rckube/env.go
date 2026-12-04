@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -30,11 +31,17 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/fslayer"
 	"github.com/nekomeowww/rc/enva/pkg/registry"
+	"github.com/nekomeowww/rc/enva/pkg/report"
+	"github.com/nekomeowww/rc/enva/pkg/utils"
 	"github.com/nekomeowww/rc/internal/execution"
 )
 
+// errEmptyPrefix is returned by checkPrefix when a replay left the directory
+// of a Prefix environment empty.
+var errEmptyPrefix = errors.New("the EnvSpec left the Prefix environment's directory empty")
+
 // applyResultFile is where `env apply` writes its result, next to the
-// config, unless --result names another file.
+// config, unless --result names another file or --termination-log is set.
 const applyResultFile = "apply-result.json"
 
 // envRegistry reads from and pushes to OCI registries.
@@ -75,6 +82,8 @@ func newEnvCommand() *cobra.Command {
 func newEnvApplyCommand(registries envRegistries) *cobra.Command {
 	var configFile string
 	var resultFile string
+	var terminationLog string
+	var prefix string
 	command := &cobra.Command{
 		Use:   "apply",
 		Short: "Replay the EnvSpec of a builder config on this host",
@@ -107,11 +116,41 @@ func newEnvApplyCommand(registries envRegistries) *cobra.Command {
 				return err
 			}
 
+			// Steps find the directory of a Prefix environment in
+			// RC_ENV_PREFIX, wherever the replay runs.
+			if prefix != "" {
+				opts.StepEnv = utils.MergeEnv(os.Environ(), map[string]string{execution.PrefixVariable: prefix})
+			}
 			result, err := b.Apply(command.Context(), opts)
+			if err == nil && prefix != "" {
+				if err = checkPrefix(prefix); err != nil {
+					if errors.Is(err, errEmptyPrefix) {
+						result.FailureReason = report.ApplyFailureReasonEmptyPrefix
+					}
+					result.Error = err.Error()
+				}
+			}
 			if result != nil {
-				path := cmp.Or(resultFile, filepath.Join(filepath.Dir(configFile), applyResultFile))
-				if writeErr := writeJSONFile(path, result); writeErr != nil {
-					return errors.Join(err, writeErr)
+				// A build Pod mounts the config read-only and reads the result
+				// from the termination log, so the default file is only
+				// written without one.
+				if resultFile != "" || terminationLog == "" {
+					path := cmp.Or(resultFile, filepath.Join(filepath.Dir(configFile), applyResultFile))
+					if writeErr := writeJSONFile(path, result); writeErr != nil {
+						return errors.Join(err, writeErr)
+					}
+				}
+				if terminationLog != "" {
+					applyReport := result.Report()
+					if writeErr := report.WriteApplyTerminationLog(terminationLog, applyReport); writeErr != nil {
+						return errors.Join(err, writeErr)
+					}
+					// The whole result ends the output, which the controller
+					// reads when the termination log could not hold the
+					// activation. Nothing is printed after it.
+					if writeErr := report.WriteApplyResultRecord(command.OutOrStdout(), applyReport); writeErr != nil {
+						return errors.Join(err, writeErr)
+					}
 				}
 			}
 
@@ -119,10 +158,30 @@ func newEnvApplyCommand(registries envRegistries) *cobra.Command {
 		},
 	}
 	command.Flags().StringVar(&configFile, execution.EnvConfigFlag, "", "Path to the builder config JSON")
-	command.Flags().StringVar(&resultFile, execution.EnvResultFlag, "", "Path to write the result JSON (default "+applyResultFile+" next to the config)")
+	command.Flags().StringVar(&resultFile, execution.EnvResultFlag, "", "Path to write the result JSON (default "+applyResultFile+" next to the config, unless --termination-log is set)")
+	command.Flags().StringVar(&terminationLog, execution.EnvTerminationLogFlag, "", "Path to also write the result JSON without the overlays, at most 4 KiB, such as "+defaultTerminationLog+
+		"; the whole result then ends the output, and an activation too large for the termination log is only there")
+	command.Flags().StringVar(&prefix, execution.EnvPrefixFlag, "", "Directory of the Prefix environment, exported to the steps as "+execution.PrefixVariable+", which the replay must not leave empty")
 	_ = command.MarkFlagRequired(execution.EnvConfigFlag)
 
 	return command
+}
+
+// checkPrefix returns errEmptyPrefix when the directory of a Prefix
+// environment holds nothing but the bookkeeping of a volume and of rc:
+// lost+found and .rc.
+func checkPrefix(prefix string) error {
+	entries, err := os.ReadDir(prefix)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("read prefix %s: %w", prefix, err)
+	}
+	for _, entry := range entries {
+		if entry.Name() != "lost+found" && entry.Name() != ".rc" {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: %s", errEmptyPrefix, prefix)
 }
 
 // readBuilderConfig reads and validates the builder config at path.

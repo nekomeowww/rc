@@ -89,7 +89,7 @@ func Resolve(target Target) (Runtime, error) {
 	case corev1.Linux:
 		targetLayout = layout{home: "/home/agent", run: "/run/rc", executable: RCKubeExecutable, endpoint: "/run/rc/rc-kube.sock"}
 	case corev1.Windows:
-		targetLayout = layout{home: `C:\home\agent`, run: `C:\run\rc`, executable: windowsExecutable, endpoint: `\\.\pipe\rc-kube`}
+		targetLayout = layout{home: "/home/agent", run: "/run/rc", executable: windowsExecutable, endpoint: `\\.\pipe\rc-kube`}
 	case Darwin:
 		run := path.Join(darwinHome, ".rc", "run")
 		targetLayout = layout{home: darwinHome, run: run, executable: darwinExecutable, endpoint: path.Join(run, "rc-kube.sock")}
@@ -236,22 +236,23 @@ func (runtime Runtime) Process(intent ProcessIntent) processruntime.StartRequest
 	}
 }
 
-// MountPath maps an internal absolute POSIX mount location onto the target
-// drive. Keeping the same suffix lets Git for Windows resolve Linux gitdir
-// paths without mutating metadata on the shared PVC.
+// MountPath maps an internal POSIX mount location onto the target drive.
+// Relative inputs are anchored at "/" so Windows always receives a rooted
+// drive path (C:\...) rather than a drive-relative path (C:...). Keeping the
+// same suffix lets Git for Windows resolve Linux gitdir paths without
+// mutating metadata on the shared PVC.
 func (runtime Runtime) MountPath(location string) string {
+	clean := path.Clean("/" + location)
 	if runtime.os == corev1.Windows {
-		return `C:` + strings.ReplaceAll(location, "/", `\`)
+		return `C:` + strings.ReplaceAll(clean, "/", `\`)
 	}
-	return location
+	return clean
 }
 
+// join joins logical POSIX path segments and renders the result once for the
+// target OS.
 func (runtime Runtime) join(parts ...string) string {
-	joined := path.Join(parts...)
-	if runtime.os == corev1.Windows {
-		return strings.ReplaceAll(joined, "/", `\`)
-	}
-	return joined
+	return runtime.MountPath(path.Join(parts...))
 }
 
 func cloneFiles(files map[string][]byte) map[string][]byte {

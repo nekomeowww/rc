@@ -152,84 +152,65 @@ func encodeTerminationLogWithLimit(res BuildResult, limit int) ([]byte, error) {
 		out.OmittedSteps += dropped
 	}
 
-	data, err := json.Marshal(out)
-	if err != nil {
-		return nil, fmt.Errorf("marshal build result: %w", err)
-	}
-	if len(data) <= limit {
+	marshal := func() ([]byte, error) {
+		data, err := json.Marshal(out)
+		if err != nil {
+			return nil, fmt.Errorf("marshal build result: %w", err)
+		}
 		return data, nil
 	}
 
-	// Step 2: progressively trim FailedStep.LogTail (keep tail).
-	if out.FailedStep != nil && len(out.FailedStep.LogTail) > 0 {
-		data, err = trimFailedStepLogTail(&out, limit)
-		if err != nil {
-			return nil, err
-		}
-		if len(data) <= limit {
-			return data, nil
-		}
-	}
-
-	// Step 3: trim oldest Steps one by one, recording OmittedSteps.
-	for len(out.Steps) > 0 && len(data) > limit {
-		out.Steps = out.Steps[1:]
-		out.OmittedSteps++
-		data, err = json.Marshal(out)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(data) <= limit {
-		return data, nil
-	}
-
-	// Step 4: drop PhaseDurations.
-	if len(out.PhaseDurations) > 0 {
-		out.PhaseDurations = nil
-		data, err = json.Marshal(out)
-		if err != nil {
-			return nil, err
-		}
-		if len(data) <= limit {
-			return data, nil
-		}
-	}
-
-	// Step 5: truncate FailedStep.Error and top-level Error.
 	const ellipsis = "..."
-	if out.FailedStep != nil && len(out.FailedStep.Error) > 256 {
-		out.FailedStep.Error = truncateTail(out.FailedStep.Error, 256, ellipsis)
-		data, err = json.Marshal(out)
-		if err != nil {
-			return nil, err
-		}
-		if len(data) <= limit {
-			return data, nil
-		}
+	data, err := fitTerminationLog(
+		limit,
+		marshal,
+		// Step 2: progressively trim FailedStep.LogTail (keep tail).
+		func(excess int) bool {
+			if out.FailedStep == nil {
+				return false
+			}
+			return trimLogTail(&out.FailedStep.LogTail, excess)
+		},
+		// Step 3: trim oldest Steps one by one, recording OmittedSteps.
+		func(int) bool {
+			return trimOldestStep(&out.Steps, &out.OmittedSteps, 0)
+		},
+		// Step 4: drop PhaseDurations.
+		func(int) bool {
+			if len(out.PhaseDurations) == 0 {
+				return false
+			}
+			out.PhaseDurations = nil
+			return true
+		},
+		// Step 5: truncate FailedStep.Error and top-level Error.
+		func(int) bool {
+			if out.FailedStep != nil && len(out.FailedStep.Error) > 256 {
+				out.FailedStep.Error = truncateTail(out.FailedStep.Error, 256, ellipsis)
+				return true
+			}
+			if len(out.Error) > 256 {
+				out.Error = truncateHead(out.Error, 256)
+				return true
+			}
+			return false
+		},
+		// Step 6: if still over limit (e.g., huge ResolvedEnv.Runtime or many overlays),
+		// strip non-essential runtime details before dropping overlays.
+		func(int) bool {
+			if out.ResolvedEnv == nil {
+				return false
+			}
+			before := out.ResolvedEnv.Runtime
+			out.ResolvedEnv.Runtime = envspec.RuntimeSpec{}
+			return len(before.Env) > 0 || len(before.PathPrepend) > 0 || before.Workdir != "" || before.ShellHook != ""
+		},
+	)
+	if err != nil {
+		return nil, err
 	}
-	if len(out.Error) > 256 {
-		out.Error = truncateHead(out.Error, 256)
-		data, err = json.Marshal(out)
-		if err != nil {
-			return nil, err
-		}
-		if len(data) <= limit {
-			return data, nil
-		}
-	}
-
-	// Step 6: if still over limit (e.g., huge ResolvedEnv.Runtime or many overlays),
-	// strip non-essential runtime details before dropping overlays.
-	if out.ResolvedEnv != nil && len(data) > limit {
-		out.ResolvedEnv.Runtime = envspec.RuntimeSpec{}
-		data, err = json.Marshal(out)
-		if err != nil {
-			return nil, err
-		}
-		if len(data) <= limit {
-			return data, nil
-		}
+	if len(data) <= limit {
+		return data, nil
 	}
 
 	// Step 7: hard fallback keeping phase + error + buildKey/image.
@@ -239,6 +220,56 @@ func encodeTerminationLogWithLimit(res BuildResult, limit int) ([]byte, error) {
 		return nil, err
 	}
 	return data, nil
+}
+
+// fitTerminationLog marshals with marshal and runs each trimmer in order
+// until the JSON fits within limit bytes. A trimmer shrinks the payload
+// and reports whether it made progress; it is called repeatedly while it
+// returns true and the payload is still over limit.
+func fitTerminationLog(limit int, marshal func() ([]byte, error), trimmers ...func(excess int) bool) ([]byte, error) {
+	data, err := marshal()
+	if err != nil {
+		return nil, err
+	}
+	for _, trim := range trimmers {
+		for len(data) > limit && trim(len(data)-limit) {
+			data, err = marshal()
+			if err != nil {
+				return nil, err
+			}
+		}
+		if len(data) <= limit {
+			return data, nil
+		}
+	}
+	return data, nil
+}
+
+func trimLogTail(tail *string, excess int) bool {
+	if len(*tail) == 0 {
+		return false
+	}
+	const prefix = "...(truncated)\n"
+	raw := strings.TrimPrefix(*tail, prefix)
+	// Trim at least excess + prefix len, or halve remaining tail.
+	drop := max(excess+len(prefix), len(raw)/2)
+	if drop >= len(raw) {
+		*tail = ""
+		return true
+	}
+	*tail = prefix + raw[drop:]
+	return true
+}
+
+func trimOldestStep(steps *[]BuildStepSummary, omitted *int, minKeep int) bool {
+	if len(*steps) <= minKeep {
+		return false
+	}
+	*steps = (*steps)[1:]
+	if omitted != nil {
+		*omitted++
+	}
+	return true
 }
 
 // minimalBuildResult keeps only the phase, error, keys, and image of out. A
@@ -275,31 +306,6 @@ func minimalBuildResult(out BuildResult, limit int) BuildResult {
 	}
 
 	return minimal
-}
-
-func trimFailedStepLogTail(out *BuildResult, limit int) ([]byte, error) {
-	const prefix = "...(truncated)\n"
-	tail := out.FailedStep.LogTail
-
-	for len(tail) > 0 {
-		data, err := json.Marshal(out)
-		if err != nil {
-			return nil, err
-		}
-		if len(data) <= limit {
-			return data, nil
-		}
-		excess := len(data) - limit
-		// Trim at least excess + prefix len, or halve remaining tail.
-		drop := max(excess+len(prefix), len(tail)/2)
-		if drop >= len(tail) {
-			out.FailedStep.LogTail = ""
-			return json.Marshal(out)
-		}
-		tail = tail[drop:]
-		out.FailedStep.LogTail = prefix + tail
-	}
-	return json.Marshal(out)
 }
 
 func cloneBuildResult(res BuildResult) BuildResult {

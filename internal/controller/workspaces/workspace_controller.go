@@ -802,7 +802,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspac
 			resolved.image = resolved.desiredImage
 		}
 		if resolved.image == "" {
-			return resolved, "ImageRequired", "Darwin Workspace runtime image is empty", nil
+			return resolved, reasonImageRequired, "Darwin Workspace runtime image is empty", nil
 		}
 		return resolved, "", "", nil
 	}
@@ -846,7 +846,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspac
 		}
 	}
 	if resolved.image == "" {
-		return resolved, "ImageRequired", "Workspace runtime image is empty", nil
+		return resolved, reasonImageRequired, "Workspace runtime image is empty", nil
 	}
 	if platform.OS() == corev1.Linux {
 		resolved.lxcfsDir = r.LXCFSDir

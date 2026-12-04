@@ -28,12 +28,25 @@ import (
 // ApplyResult is what Apply did: every step with its status, the
 // overlays it installed, and the activation derived from them.
 type ApplyResult struct {
-	Steps      []report.BuildStepSummary `json:"steps,omitempty"`
-	FailedStep *report.FailedStep        `json:"failedStep,omitempty"`
-	Overlays   []BuiltOverlay            `json:"overlays,omitempty"`
-	Activation Activation                `json:"activation"`
-	Error      string                    `json:"error,omitempty"`
-	Cancelled  bool                      `json:"cancelled,omitempty"`
+	Steps         []report.BuildStepSummary `json:"steps,omitempty"`
+	FailedStep    *report.FailedStep        `json:"failedStep,omitempty"`
+	Overlays      []BuiltOverlay            `json:"overlays,omitempty"`
+	Activation    Activation                `json:"activation"`
+	FailureReason report.ApplyFailureReason `json:"failureReason,omitempty"`
+	Error         string                    `json:"error,omitempty"`
+	Cancelled     bool                      `json:"cancelled,omitempty"`
+}
+
+// Report returns the wire summary of r without its built overlays.
+func (r ApplyResult) Report() report.ApplyResult {
+	return report.ApplyResult{
+		Steps:         r.Steps,
+		FailedStep:    r.FailedStep,
+		Activation:    r.Activation,
+		FailureReason: r.FailureReason,
+		Error:         r.Error,
+		Cancelled:     r.Cancelled,
+	}
 }
 
 // Apply replays opts.Spec on the current host, with no capture, in order:
@@ -119,7 +132,7 @@ func (b *Builder) apply(ctx context.Context, opts Options, result *ApplyResult) 
 	// Later steps and the shell see the containerEnv of the features, as
 	// they would in an image built from the EnvSpec.
 	opts.StepEnv = utils.MergeEnv(opts.StepEnv, imageEnv)
-	result.Activation.addEnv(imageEnv)
+	addActivationEnv(&result.Activation, imageEnv)
 
 	if opts.Spec.UserSpace != nil {
 		if err := writeUserFiles(opts, opts.Spec.UserSpace.Files); err != nil {
@@ -303,12 +316,11 @@ func (b *Builder) applyOverlays(
 		if _, err := exec.LookPath(filepath.Join(opts.ToolsDir, ob.Tools()[0])); err == nil {
 			toolsDir = opts.ToolsDir
 		}
-		in := overlays.Input{
-			Overlay:    ov,
-			MountPath:  dir,
-			ToolsDir:   toolsDir,
-			ScratchDir: opts.OutputDir,
-			LockMode:   opts.LockMode,
+		in := overlays.ReplayInput{
+			Overlay:  ov,
+			Dir:      dir,
+			ToolsDir: toolsDir,
+			LockMode: opts.LockMode,
 		}
 
 		for _, s := range replayer.ReplaySteps(in) {
@@ -329,7 +341,7 @@ func (b *Builder) applyOverlays(
 			Name:       ov.Name,
 			Activation: activation,
 		})
-		result.Activation.add(activation)
+		addActivation(&result.Activation, activation)
 	}
 
 	return nil

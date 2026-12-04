@@ -30,6 +30,9 @@ const (
 	EnvironmentCurrent Role = "environment-current"
 	// EnvironmentDraft stores a mutable home for the next Environment revision.
 	EnvironmentDraft Role = "environment-draft"
+	// EnvironmentBuild stores what a replay of an Environment's EnvSpec
+	// wrote, for the revision the replay produces.
+	EnvironmentBuild Role = "environment-build"
 )
 
 // Name returns a predictable DNS subdomain for a new PVC. Revision is used only
@@ -43,6 +46,8 @@ func Name(role Role, name string, revision int64) string {
 		full = fmt.Sprintf("environment-%s-current-%d", name, revision)
 	case EnvironmentDraft:
 		full = fmt.Sprintf("environment-%s-draft-%d", name, revision)
+	case EnvironmentBuild:
+		full = fmt.Sprintf("environment-%s-build-%d", name, revision)
 	case WorkspaceHome:
 		full = "workspace-" + name + "-home"
 	default:

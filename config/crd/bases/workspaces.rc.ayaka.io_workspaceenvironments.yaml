@@ -58,6 +58,15 @@ spec:
           spec:
             description: spec defines the desired state of WorkspaceEnvironment
             properties:
+              buildRequest:
+                description: |-
+                  buildRequest retries the build of spec.envSpec when incremented, as
+                  rcctl env build does for an EnvSpec whose last build failed: a failed
+                  build of the same EnvSpec is replaced by a new one. A build that
+                  succeeded is not repeated, and a changed EnvSpec is built without it.
+                format: int64
+                minimum: 0
+                type: integer
               buildSecretRefs:
                 description: |-
                   buildSecretRefs are the secrets that EnvSpec steps may read while they
@@ -229,9 +238,11 @@ spec:
                       rule: duration(self) > duration('0s')
                 type: object
               image:
-                description: image is the runner image string copied into each new
-                  Workspace.
-                minLength: 1
+                description: |-
+                  image is the runner image that the editor and build Pods run and that
+                  each new Workspace copies. Empty selects the controller's runner image
+                  for the environment's OS, which status.currentImage records, so
+                  Workspaces keep the image a revision was made with.
                 type: string
               nodeSelector:
                 additionalProperties:
@@ -376,7 +387,6 @@ spec:
                   type: object
                 type: array
             required:
-            - image
             - storage
             type: object
           status:
@@ -432,16 +442,33 @@ spec:
                             path is a script inside the environment, such as one that a
                             detected toolchain's activation generated.
                           type: string
+                        script:
+                          description: |-
+                            script is the body of the spec.shellHooks entry that name selected
+                            when the revision was recorded, so a Workspace pinned to the revision
+                            does not read the environment's current spec.
+                          maxLength: 16384
+                          type: string
                       type: object
                       x-kubernetes-validations:
                       - message: exactly one of path and name must be set
                         rule: has(self.path) != has(self.name)
+                      - message: script is only set with name
+                        rule: '!has(self.script) || has(self.name)'
                     type: array
                     x-kubernetes-list-type: atomic
                 type: object
               build:
                 description: build reports the latest replay or capture of spec.envSpec.
                 properties:
+                  attempt:
+                    description: |-
+                      attempt counts the attempts at this build of the EnvSpec and request,
+                      from 1: the controller retries a failure that looks transient, such as
+                      a broken download, a bounded number of times.
+                    format: int32
+                    minimum: 0
+                    type: integer
                   buildKey:
                     description: buildKey identifies the EnvSpec content and inputs
                       being built.
@@ -466,6 +493,11 @@ spec:
                   podName:
                     description: podName is the Pod that runs the build.
                     type: string
+                  request:
+                    description: request is the spec.buildRequest this build answers.
+                    format: int64
+                    minimum: 0
+                    type: integer
                   steps:
                     description: |-
                       steps summarizes the build's steps in order. Long builds keep only the
@@ -657,10 +689,19 @@ spec:
                                   path is a script inside the environment, such as one that a
                                   detected toolchain's activation generated.
                                 type: string
+                              script:
+                                description: |-
+                                  script is the body of the spec.shellHooks entry that name selected
+                                  when the revision was recorded, so a Workspace pinned to the revision
+                                  does not read the environment's current spec.
+                                maxLength: 16384
+                                type: string
                             type: object
                             x-kubernetes-validations:
                             - message: exactly one of path and name must be set
                               rule: has(self.path) != has(self.name)
+                            - message: script is only set with name
+                              rule: '!has(self.script) || has(self.name)'
                           type: array
                           x-kubernetes-list-type: atomic
                       type: object

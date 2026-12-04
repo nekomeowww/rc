@@ -63,19 +63,29 @@ type Builder interface {
 	ReadActivation(in Input) (*envspec.ActivationSpec, error)
 }
 
+// ReplayInput is an overlay to replay on the current host and where its
+// files live.
+type ReplayInput struct {
+	Overlay envspec.OverlayRef
+	// Dir is the overlay's directory on the current host, in host path form.
+	Dir string
+	// ToolsDir holds the overlay's tool binary, or is empty to find it on PATH.
+	ToolsDir string
+	// LockMode is how the overlay's lockfile resolves.
+	LockMode envspec.LockMode
+}
+
 // Replayer is a Builder that also installs its overlays on the current
 // host for builder.Apply, on any OS: with the tool found on the host and
-// with no shell. In a replay, Input.MountPath is the overlay's directory
-// in the host's path form, Root is empty, and ToolsDir holds the tool, or
-// is empty to find it on PATH.
+// with no shell.
 type Replayer interface {
-	// ReplaySteps returns the steps that install the overlay into its
-	// mount path, where Files are written. They set step.Step.Args.
-	ReplaySteps(in Input) []step.Step
+	// ReplaySteps returns the steps that install the overlay into in.Dir,
+	// where Files are written. They set step.Step.Args.
+	ReplaySteps(in ReplayInput) []step.Step
 	// ReadReplayActivation returns how a shell activates the overlay once
 	// ReplaySteps ran, with host paths. It may run the overlay's tool with
 	// the environment env.
-	ReadReplayActivation(ctx context.Context, in Input, env []string) (*envspec.ActivationSpec, error)
+	ReadReplayActivation(ctx context.Context, in ReplayInput, env []string) (*envspec.ActivationSpec, error)
 }
 
 // Registry holds one Builder per overlay kind.

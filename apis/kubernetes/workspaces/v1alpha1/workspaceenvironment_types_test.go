@@ -22,6 +22,19 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestWorkspaceEnvironmentEditorImage(t *testing.T) {
+	t.Parallel()
+
+	environment := &WorkspaceEnvironment{
+		Spec:   WorkspaceEnvironmentSpec{Image: "registry.example.com/runner:custom"},
+		Status: WorkspaceEnvironmentStatus{CurrentImage: "registry.example.com/runner:default"},
+	}
+	assert.Equal(t, "registry.example.com/runner:custom", environment.EditorImage())
+
+	environment.Spec.Image = ""
+	assert.Equal(t, "registry.example.com/runner:default", environment.EditorImage(), "the image the controller resolved")
+}
+
 func TestEnvironmentScopeValid(t *testing.T) {
 	t.Parallel()
 

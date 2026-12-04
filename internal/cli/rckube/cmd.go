@@ -207,6 +207,7 @@ func newServeCommand() *cobra.Command {
 	var initializeActions string
 	var encodedServices string
 	var activationFile string
+	var editSession bool
 	var execdListen string
 	var dataPlaneListen string
 	var sshListen string
@@ -242,6 +243,14 @@ func newServeCommand() *cobra.Command {
 					activationOptions = append(activationOptions, runtime.WithRCPath(executableDir))
 				}
 				if err := runtime.PrepareActivation(activationFile, activationDirectory, activationOptions...); err != nil {
+					return err
+				}
+			}
+			// An edit session starts from a snapshot of its files, which
+			// `env propose` compares with its end.
+			if editSession {
+				tracking := runtime.NewSessionTracking(rcnative.Current().Home, runtime.WithTrackedPrefix(os.Getenv(processruntime.PrefixVariable)))
+				if err := runtime.PrepareSessionBaseline(runtime.BaselineFile(), tracking); err != nil {
 					return err
 				}
 			}
@@ -372,6 +381,7 @@ func newServeCommand() *cobra.Command {
 	command.Flags().StringVar(&initializeActions, "initialize-actions", "", "Lifecycle actions run in the runtime container before readiness")
 	command.Flags().StringVar(&encodedServices, "services", "", "Base64url-encoded resident services to keep running")
 	command.Flags().StringVar(&activationFile, processruntime.ActivationFileFlag, "", "JSON runtime activation file whose scripts rc-env and new shells use")
+	command.Flags().BoolVar(&editSession, processruntime.EditSessionFlag, false, "Snapshot the files of an environment edit session when it starts, for env propose")
 	command.Flags().DurationVar(&stopGrace, "stop-grace", 10*time.Second, "Process stop grace period before forced tree termination")
 	command.Flags().Int64Var(&maxTranscriptBytes, "max-transcript-bytes", 64<<20, "Maximum durable bytes retained per process; zero disables")
 	command.Flags().StringVar(&execdListen, "execd-listen", "", "Optional TCP address for the OpenSandbox execd Data Plane (for example :44772)")

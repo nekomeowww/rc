@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -141,6 +142,42 @@ func TestEnvApply(t *testing.T) {
 		assert.Equal(t, testApplyStep, result.FailedStep.Name)
 		assert.Contains(t, result.FailedStep.LogTail, "broken")
 		assert.NotEmpty(t, result.Error)
+	})
+
+	t.Run("writes the result to the termination log as well", func(t *testing.T) {
+		config, _ := newApplyConfig(t, "true")
+		terminationLog := filepath.Join(t.TempDir(), "termination-log")
+
+		output, err := runEnvCommand(t, "apply", "--config", config, "--termination-log", terminationLog)
+		require.NoError(t, err, output)
+
+		result := readResult(t, terminationLog)
+		assert.Len(t, result.Steps, 2)
+		assert.NoFileExists(t, filepath.Join(filepath.Dir(config), applyResultFile), "a build Pod mounts the config read-only and reads the termination log")
+		lines := strings.Split(strings.TrimSpace(output), "\n")
+		var record report.ApplyResultRecord
+		require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &record), "the output ends with the whole result")
+		require.NotNil(t, record.ApplyResult)
+		assert.Len(t, record.ApplyResult.Steps, 2)
+	})
+
+	t.Run("fails a replay that leaves the prefix empty", func(t *testing.T) {
+		prefix := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(prefix, "lost+found"), 0o755))
+		config, _ := newApplyConfig(t, "true")
+		terminationLog := filepath.Join(t.TempDir(), "termination-log")
+
+		_, err := runEnvCommand(t, "apply", "--config", config, "--termination-log", terminationLog, "--prefix", prefix)
+
+		require.ErrorIs(t, err, errEmptyPrefix)
+		result := readResult(t, terminationLog)
+		assert.Equal(t, report.ApplyFailureReasonEmptyPrefix, result.FailureReason)
+		assert.Equal(t, errEmptyPrefix.Error()+": "+prefix, result.Error)
+
+		filled, _ := newApplyConfig(t, `echo x > "$RC_ENV_PREFIX/tool"`)
+		_, err = runEnvCommand(t, "apply", "--config", filled, "--termination-log", terminationLog, "--prefix", prefix)
+		require.NoError(t, err, "--prefix exports RC_ENV_PREFIX to the steps")
+		assert.FileExists(t, filepath.Join(prefix, "tool"))
 	})
 }
 

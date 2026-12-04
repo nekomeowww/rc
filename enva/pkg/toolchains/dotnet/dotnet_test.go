@@ -58,6 +58,12 @@ func TestDetector(t *testing.T) {
 			},
 		},
 		{
+			name: "reports nothing for a global.json that names no SDK",
+			files: map[string]string{
+				GlobalFile: "{\"test\": {\"runner\": \"Microsoft.Testing.Platform\"}}\n",
+			},
+		},
+		{
 			name: "prefers global.json with comments",
 			files: map[string]string{
 				testProject: "<Project/>",

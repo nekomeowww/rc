@@ -10,6 +10,8 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/detect"
 )
 
+const testPython = "python"
+
 func TestDetector(t *testing.T) {
 	t.Parallel()
 
@@ -141,7 +143,7 @@ docs = { no-default-feature = true, dependencies = { mkdocs = "*" } }
 			EnvName: "bare",
 			Provides: []string{
 				"go",
-				"python",
+				testPython,
 			},
 		},
 		{
@@ -165,7 +167,7 @@ docs = { no-default-feature = true, dependencies = { mkdocs = "*" } }
 				"go",
 				"java",
 				"node",
-				"python",
+				testPython,
 				"ruamel-yaml",
 				"uv",
 			},
@@ -187,4 +189,102 @@ func mapFS(files map[string]string) fstest.MapFS {
 	}
 
 	return fsys
+}
+
+func TestDetectorPyProject(t *testing.T) {
+	t.Parallel()
+
+	const pyproject = `[project]
+name = "demo"
+requires-python = ">= 3.11"
+dependencies = [
+  "Ultralytics>=8.4,<9",
+  "numpy",
+]
+
+[tool.pixi.workspace]
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[tool.pixi.dependencies]
+ruff = "*"
+
+[tool.pixi.target.linux-64.pypi-dependencies]
+torch = "*"
+
+[tool.pixi.environments]
+gpu = ["cuda"]
+
+[tool.pixi.feature.cuda.dependencies]
+cuda-version = "12.*"
+`
+
+	t.Run("reads a pixi manifest in pyproject.toml", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := Detector{}.Detect(t.Context(), mapFS(map[string]string{
+			PyProjectFile: pyproject,
+			LockFile:      "version: 6\n",
+		}))
+		require.NoError(t, err)
+
+		files := map[string]string{
+			PyProjectFile: pyproject,
+			LockFile:      "version: 6\n",
+		}
+		assert.Equal(t, []detect.Result{
+			{
+				Group:    detect.GroupOverlay,
+				Name:     Name,
+				Source:   PyProjectFile + " > tool > pixi",
+				Files:    files,
+				LockFile: LockFile,
+				Provides: []string{
+					"numpy",
+					testPython,
+					"ruff",
+					"torch",
+					"ultralytics",
+				},
+			},
+			{
+				Group:    detect.GroupOverlay,
+				Name:     Name,
+				Source:   PyProjectFile + " > tool > pixi",
+				Files:    files,
+				LockFile: LockFile,
+				EnvName:  "gpu",
+				Provides: []string{
+					"cuda-version",
+					"numpy",
+					testPython,
+					"ruff",
+					"torch",
+					"ultralytics",
+				},
+			},
+		}, got)
+	})
+
+	t.Run("prefers pixi.toml", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := Detector{}.Detect(t.Context(), mapFS(map[string]string{
+			ManifestFile:  "[workspace]\n",
+			PyProjectFile: pyproject,
+		}))
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, ManifestFile, got[0].Source)
+	})
+
+	t.Run("reports nothing for a pyproject.toml without pixi", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := Detector{}.Detect(t.Context(), mapFS(map[string]string{
+			PyProjectFile: "[project]\nname = \"demo\"\n",
+		}))
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
 }

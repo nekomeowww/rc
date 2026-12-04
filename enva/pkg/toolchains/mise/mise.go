@@ -2,6 +2,7 @@
 package mise
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
@@ -130,8 +131,9 @@ var idiomaticFiles = map[string][]string{
 // Reference: https://github.com/jdx/mise/blob/v2026.12.2/docs/configuration.md#tools
 // Reference: https://github.com/jdx/mise/blob/v2026.12.2/docs/environments/index.md
 type config struct {
-	Tools    map[string]any `toml:"tools"`
-	Env      any            `toml:"env"`
+	Tools    map[string]any    `toml:"tools"`
+	Env      any               `toml:"env"`
+	Plugins  map[string]string `toml:"plugins"`
 	Settings struct {
 		IdiomaticVersionFileEnableTools []string `toml:"idiomatic_version_file_enable_tools"`
 	} `toml:"settings"`
@@ -151,15 +153,17 @@ type config struct {
 // [env] is reported on the tool manager result with its values as written,
 // for review; mise evaluates them when it activates the environment.
 //
-// TODO: [plugins] is not reported yet. It is repository code that installs
-// tools, and the project planning slice of the shared environment design
-// decides where it runs.
+// [plugins] is reported on the tool manager result. A plugin is repository
+// code that installs tools, so the project planning slice of the shared
+// environment design decides where it runs. A tool's os option is reported
+// as the platforms the tool is limited to.
 func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	var (
 		tools     []detect.Result
 		sources   []string
 		idiomatic []string
 		env       = make(map[string]string)
+		plugins   = make(map[string]string)
 	)
 	add := func(found []detect.Result) {
 		for _, tool := range found {
@@ -188,6 +192,11 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		for key, value := range envOf(cfg.Env) {
 			if _, ok := env[key]; !ok {
 				env[key] = value
+			}
+		}
+		for name, source := range cfg.Plugins {
+			if _, ok := plugins[name]; !ok {
+				plugins[name] = source
 			}
 		}
 		idiomatic = append(idiomatic, cfg.Settings.IdiomaticVersionFileEnableTools...)
@@ -232,13 +241,17 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if len(env) == 0 {
 		env = nil
 	}
+	if len(plugins) == 0 {
+		plugins = nil
+	}
 
 	return append([]detect.Result{
 		{
-			Group:  detect.GroupToolManager,
-			Name:   Name,
-			Source: sources[0],
-			Env:    env,
+			Group:   detect.GroupToolManager,
+			Name:    Name,
+			Source:  sources[0],
+			Env:     env,
+			Plugins: plugins,
 		},
 	}, tools...), nil
 }
@@ -253,7 +266,11 @@ func toolsOf(name string, table map[string]any) []detect.Result {
 		if len(versions) == 0 {
 			continue
 		}
-		results = append(results, newTool(name+" > tools > "+tool, ToolName(tool), versions))
+		result := newTool(name+" > tools > "+tool, ToolName(tool), versions)
+		if options, ok := table[tool].(map[string]any); ok {
+			result.Platforms = platformsOf(options["os"])
+		}
+		results = append(results, result)
 	}
 
 	return results
@@ -278,6 +295,78 @@ func newTool(source, name string, versions []string) detect.Result {
 	}
 
 	return result
+}
+
+// The GOOS and GOARCH names platforms are reported with.
+const (
+	goosLinux   = "linux"
+	goosDarwin  = "darwin"
+	goosWindows = "windows"
+	goarchAMD64 = "amd64"
+	goarchARM64 = "arm64"
+)
+
+// platformOSes and platformArches map the os option's names to GOOS and
+// GOARCH. "unix" is every platform except Windows.
+//
+// Ported from the os option of mise tool options.
+// Source: https://github.com/jdx/mise/blob/v2026.12.2/docs/dev-tools/tool-options.md#os-specific-tools
+// License: MIT, see enva/third_party/mise/LICENSE.
+var (
+	platformOSes = map[string][]string{
+		"linux": {
+			goosLinux,
+		},
+		"macos": {
+			goosDarwin,
+		},
+		"darwin": {
+			goosDarwin,
+		},
+		"windows": {
+			goosWindows,
+		},
+		"win": {
+			goosWindows,
+		},
+		"unix": {
+			goosLinux,
+			goosDarwin,
+		},
+	}
+	platformArches = map[string]string{
+		"arm64":   goarchARM64,
+		"aarch64": goarchARM64,
+		"x64":     goarchAMD64,
+		"x86_64":  goarchAMD64,
+		"amd64":   goarchAMD64,
+	}
+)
+
+// platformsOf reads the os option of a tool, a list of "os" or "os/arch"
+// values, as GOOS and GOARCH platforms. An unknown name is kept as written,
+// so it matches no platform.
+func platformsOf(value any) []string {
+	values, _ := value.([]any)
+	var platforms []string
+	for _, v := range values {
+		s, _ := v.(string)
+		goos, arch, hasArch := strings.Cut(strings.ToLower(strings.TrimSpace(s)), "/")
+		oses, ok := platformOSes[goos]
+		if !ok {
+			oses = []string{
+				goos,
+			}
+		}
+		for _, o := range oses {
+			if hasArch {
+				o += "/" + cmp.Or(platformArches[arch], arch)
+			}
+			platforms = append(platforms, o)
+		}
+	}
+
+	return platforms
 }
 
 // isTemplate reports whether version is a mise template, which mise renders

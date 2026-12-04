@@ -47,9 +47,10 @@ const (
 const (
 	// DefaultVersion is the node version when the repository asks for none.
 	DefaultVersion = "lts"
-	// DefaultPNPMVersion is the pnpm version when neither the manifest nor
-	// the lockfile names one.
-	DefaultPNPMVersion = "12"
+	// LatestPNPMVersion leaves pnpm unpinned when the manifest names no
+	// version. pnpm-lock.yaml only names its format: pnpm 9 and every later
+	// major write lockfileVersion 9.0, so it does not tell the pnpm version.
+	LatestPNPMVersion = "latest"
 	// DefaultYarnClassicVersion and DefaultYarnBerryVersion are the Yarn
 	// major versions for a yarn.lock with and without .yarnrc.yml.
 	DefaultYarnClassicVersion = "1"

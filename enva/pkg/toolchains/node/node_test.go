@@ -121,10 +121,10 @@ func TestDetector(t *testing.T) {
 			},
 		},
 		{
-			name: "maps the pnpm lockfile version to a pnpm major",
+			name: "leaves pnpm unpinned when only the lockfile names a format version",
 			files: map[string]string{
 				packagejson.JSONFile: `{}`,
-				PNPMLockFile:         "lockfileVersion: 5.4\n",
+				PNPMLockFile:         "lockfileVersion: '9.0'\n",
 			},
 			want: []detect.Result{
 				{
@@ -136,7 +136,7 @@ func TestDetector(t *testing.T) {
 				{
 					Group:   detect.GroupTool,
 					Name:    PNPMName,
-					Version: "7",
+					Version: LatestPNPMVersion,
 					Source:  PNPMLockFile,
 				},
 			},

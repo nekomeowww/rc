@@ -45,6 +45,9 @@ type Result struct {
 	// Detector is the name of the detector that found the result. The
 	// Registry sets it.
 	Detector string `json:"detector"`
+	// Dir is the slash-separated directory, relative to the repository
+	// root, of the project the result belongs to. Empty means the root.
+	Dir string `json:"dir,omitempty"`
 	// Group is the kind of the result.
 	Group Group `json:"group"`
 	// Name is the tool, tool manager, or overlay kind, such as "node", "mise",
@@ -62,6 +65,10 @@ type Result struct {
 	// an idiomatic version file mise reads. Such a result has no Version, so
 	// it never hides the version another detector reports for the tool.
 	ResolvedAtBuild bool `json:"resolvedAtBuild,omitempty"`
+	// Platforms limits a GroupTool result to these platforms, each an
+	// operating system or "os/arch" named as GOOS and GOARCH, such as
+	// "darwin" or "linux/arm64". Empty means every platform.
+	Platforms []string `json:"platforms,omitempty"`
 	// Source is where the result came from, such as
 	// "package.json > engines > node". For a tool at its detector's default
 	// version, it names the file that revealed the toolchain.
@@ -80,6 +87,10 @@ type Result struct {
 	// configuration declares, as written: a value can be a template the tool
 	// manager evaluates. It is for display and review only.
 	Env map[string]string `json:"env,omitempty"`
+	// Plugins maps the plugins a GroupToolManager result's configuration
+	// installs tools with to their source, such as a repository URL. They
+	// are repository code that installs tools.
+	Plugins map[string]string `json:"plugins,omitempty"`
 	// Ignored explains why a GroupTool result is not used, such as "provided
 	// by overlay pixi". The Registry sets it.
 	Ignored string `json:"ignored,omitempty"`

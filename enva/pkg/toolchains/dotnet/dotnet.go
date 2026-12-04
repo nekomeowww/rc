@@ -53,7 +53,7 @@ type project struct {
 var frameworkPattern = regexp.MustCompile(`(?:net|netcoreapp)(\d+\.\d+)`)
 
 // Detector reports the dotnet tool when the repository has a .csproj file
-// or global.json. The version comes from global.json sdk.version, which the
+// or a global.json that names an SDK version. The version comes from global.json sdk.version, which the
 // .NET host and mise honor exactly, then the first target framework of the
 // first .csproj file, then DefaultVersion.
 // Source: https://github.com/railwayapp/railpack/blob/v0.45.0/core/providers/dotnet/dotnet.go#L183-L230
@@ -72,11 +72,13 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("find %s: %w", ProjectPattern, err)
 	}
-	sdk, hasGlobal, err := sdkVersion(fsys)
+	sdk, err := sdkVersion(fsys)
 	if err != nil {
 		return nil, err
 	}
-	if len(projects) == 0 && !hasGlobal {
+	// A global.json that names no SDK only configures tests or MSBuild
+	// project SDKs, so alone it does not ask for a dotnet version.
+	if len(projects) == 0 && sdk == "" {
 		return nil, nil
 	}
 
@@ -104,23 +106,24 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	}, nil
 }
 
-// sdkVersion reads global.json, which the .NET host parses with comments
-// allowed.
-func sdkVersion(fsys fs.FS) (string, bool, error) {
+// sdkVersion reads the SDK version of global.json, which the .NET host
+// parses with comments allowed. It returns an empty string without
+// global.json or without an SDK version in it.
+func sdkVersion(fsys fs.FS) (string, error) {
 	data, ok, err := detect.ReadFile(fsys, GlobalFile)
 	if err != nil || !ok {
-		return "", ok, err
+		return "", err
 	}
 	data, err = hujson.Standardize(data)
 	if err != nil {
-		return "", true, fmt.Errorf("parse %s: %w", GlobalFile, err)
+		return "", fmt.Errorf("parse %s: %w", GlobalFile, err)
 	}
 	var g global
 	if err := json.Unmarshal(data, &g); err != nil {
-		return "", true, fmt.Errorf("parse %s: %w", GlobalFile, err)
+		return "", fmt.Errorf("parse %s: %w", GlobalFile, err)
 	}
 
-	return strings.TrimSpace(g.SDK.Version), true, nil
+	return strings.TrimSpace(g.SDK.Version), nil
 }
 
 func frameworkVersion(fsys fs.FS, name string) (detect.VersionSource, error) {

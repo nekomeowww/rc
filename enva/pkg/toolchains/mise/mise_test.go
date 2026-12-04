@@ -226,6 +226,63 @@ func TestDetector(t *testing.T) {
 			},
 		},
 		{
+			name: "keeps the platforms a tool is limited to and the plugins",
+			files: map[string]string{
+				ConfigFile: "[plugins]\ngodot = \"https://example.com/vfox-godot.git\"\n\n[tools]\n" +
+					"godot = \"4.7.2-stable_mono\"\n" +
+					"swiftlint = { version = \"0.62.2\", os = [\"macos\", \"linux\"] }\n" +
+					"xcodegen = { version = \"2.46.0\", os = [\"darwin\"] }\n" +
+					"hk = { version = \"1\", os = [\"unix/x86_64\", \"win\", \"macos/aarch64\"] }\n",
+			},
+			want: []detect.Result{
+				{
+					Group:  detect.GroupToolManager,
+					Name:   Name,
+					Source: ConfigFile,
+					Plugins: map[string]string{
+						"godot": "https://example.com/vfox-godot.git",
+					},
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    "godot",
+					Version: "4.7.2-stable_mono",
+					Source:  "mise.toml > tools > godot",
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    "hk",
+					Version: "1",
+					Source:  "mise.toml > tools > hk",
+					Platforms: []string{
+						"linux/amd64",
+						"darwin/amd64",
+						"windows",
+						"darwin/arm64",
+					},
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    "swiftlint",
+					Version: "0.62.2",
+					Source:  "mise.toml > tools > swiftlint",
+					Platforms: []string{
+						"darwin",
+						"linux",
+					},
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    "xcodegen",
+					Version: "2.46.0",
+					Source:  "mise.toml > tools > xcodegen",
+					Platforms: []string{
+						"darwin",
+					},
+				},
+			},
+		},
+		{
 			name: "reports a malformed config",
 			files: map[string]string{
 				ConfigFile: "[tools\n",

@@ -1,0 +1,20 @@
+[project]
+name = "game-playing-ai-balatro"
+requires-python = ">= 3.11"
+version = "0.1.0"
+dependencies = [
+  "ultralytics>=8.4.24,<9",
+  "numpy>=2.4.3,<3",
+]
+
+[tool.pixi.workspace]
+channels = ["conda-forge"]
+platforms = ["linux-64", "win-64", "osx-arm64"]
+
+[tool.pixi.tasks]
+test = "pytest tests/ -v"
+
+[tool.pixi.dependencies]
+python = "3.13.*"
+ruff = ">=0.15.7,<0.16"
+cmake = "3.*"

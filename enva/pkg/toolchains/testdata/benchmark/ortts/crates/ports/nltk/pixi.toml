@@ -1,0 +1,8 @@
+[workspace]
+name = "nltk-parity"
+channels = ["conda-forge"]
+platforms = ["linux-64", "osx-arm64", "win-64"]
+
+[dependencies]
+python = "3.11.*"
+nltk = "3.10.*"

@@ -9,11 +9,18 @@
 // of execution concepts.
 package step
 
-// Step is one shell step the in-place builder runs as root in the build's
-// own root filesystem.
+// Step is one step the builder runs: a shell step the in-place builder
+// runs as root in the build's own root filesystem, or a step Apply runs on
+// the current host.
 type Step struct {
 	Name   string
 	Script string
+	// Args, when set, is a command run directly with no shell instead of
+	// Script, so the step runs the same on every OS.
+	Args []string
+	// Dir is the working directory of the step; the runner picks one when
+	// it is empty.
+	Dir string
 	// Env holds the variables the step sets on top of the build environment,
 	// including resolved secret values, which are never written to disk.
 	Env map[string]string

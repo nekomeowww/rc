@@ -10,6 +10,8 @@ ARG TARGETARCH
 
 WORKDIR /workspace
 COPY go.mod go.sum ./
+# rc requires the enva module through a replace directive.
+COPY enva/go.mod enva/go.sum ./enva/
 RUN go mod download
 
 COPY . .

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -310,12 +309,7 @@ func (b *Builder) applyOverlays(
 		}
 		// The tool comes from the tools directory where it is mounted,
 		// else from PATH, where a recorded setup step installed it.
-		// NOTICE: exec resolves a bare tool name against the PATH of this
-		// process, not of opts.StepEnv.
-		toolsDir := ""
-		if _, err := exec.LookPath(filepath.Join(opts.ToolsDir, ob.Tools()[0])); err == nil {
-			toolsDir = opts.ToolsDir
-		}
+		toolsDir := resolveOverlayToolsDir(opts.ToolsDir, ob)
 		in := overlays.ReplayInput{
 			Overlay:  ov,
 			Dir:      dir,

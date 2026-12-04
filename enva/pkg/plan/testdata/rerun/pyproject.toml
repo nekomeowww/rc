@@ -1,0 +1,18 @@
+[project]
+name = "rerun-workspace"
+version = "0.28.0-alpha.1+dev"
+description = "Rerun Python workspace"
+requires-python = ">=3.11.5,<3.13"
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+rerun-sdk = { workspace = true }
+rerun-dev-fixup = { path = "rerun_py/rerun_dev_fixup", editable = false }
+
+[tool.uv.workspace]
+members = [
+  "rerun_py",
+  "examples/python/dataloader",
+]

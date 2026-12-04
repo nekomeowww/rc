@@ -10,13 +10,13 @@ FROM node:26.14.0-bookworm-slim AS agents-tools
 
 ARG TARGETARCH
 # renovate: datasource=custom.antigravity-cli depName=agy
-ARG AGY_VERSION=1.5.23
+ARG AGY_VERSION=1.5.24
 # renovate: datasource=npm depName=bun
 ARG BUN_VERSION=1.4.5
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.335
+ARG CLAUDE_CODE_VERSION=2.1.336
 # renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.173.0
+ARG CODEX_VERSION=0.174.0
 # renovate: datasource=npm depName=pnpm
 ARG PNPM_VERSION=12.26.0
 
@@ -80,11 +80,11 @@ EOF
 FROM ${RUNNER_IMAGE} AS runner-agents
 
 # renovate: datasource=custom.antigravity-cli depName=agy
-ARG AGY_VERSION=1.5.23
+ARG AGY_VERSION=1.5.24
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.335
+ARG CLAUDE_CODE_VERSION=2.1.336
 # renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.173.0
+ARG CODEX_VERSION=0.174.0
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="rc runner with coding agents" \

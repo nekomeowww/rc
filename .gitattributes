@@ -1,0 +1,3 @@
+# rc-kube embeds these templates and writes POSIX shell scripts from them,
+# which must keep LF line endings even when built from a Windows checkout.
+internal/rckube/*/*.tmpl text eol=lf

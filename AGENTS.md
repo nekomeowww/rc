@@ -402,7 +402,7 @@ Skip lines that would only repeat the code. Do not add markers to code that is s
 
 ## Go API Design
 
-Exported Go APIs follow the shape of [grpc-go](https://pkg.go.dev/google.golang.org/grpc#NewClient): `grpc.NewClient(target, grpc.WithTransportCredentials(creds))`. The `api-shape` and `responsibility-boundaries` alint rules review this; revive's `exported` check rejects stutter.
+Exported Go APIs follow the shape of [grpc-go](https://pkg.go.dev/google.golang.org/grpc#NewClient): `grpc.NewClient(target, grpc.WithTransportCredentials(creds))`. The `api-shape`, `responsibility-boundaries`, and `readable-flow` alint rules review this; revive's `exported` check rejects stutter.
 
 - **Nouns are cheap getters; everything else is a verb.** A noun name (`Name()`, `Kind()`) returns state the value already holds and cannot fail. A function that computes, hashes, validates, does I/O, or returns an error names the action: `ComputeBuildKey`, `ResolveImageRef`, `FetchImageLabels`.
 - **Constructors are `New`, `NewX`, or `NewXFromY`.** They take required inputs as parameters and optional configuration as `opts ...Option`, with `WithX(...)` functions declared next to the type. Do not add positional booleans, long parameter lists, or exported mutable package variables for configuration.
@@ -424,6 +424,70 @@ func NewFromDevcontainer(cfg *devcontainer.Config, opts ...Option) (*EnvSpec, er
 ```
 
 Kubernetes API types under `apis/` keep the conventions their generators expect.
+
+Code also has to read top to bottom: a reader sees which options go in, what work happens, and what comes out without following a chain of helpers.
+
+- **Options are data.** An `Option` only records a value. Work that can fail or does I/O (reading a file, building a transport, dialing) happens in the constructor or in the action that needs it and returns its error there. Do not store an error on the value for later methods to check.
+- **Methods are straight lines:** parse and validate, act, map the result, with early returns. Build a call's configuration once, in the constructor, instead of re-assembling it in a private helper on every call. Add a private helper only when it names a real concept or removes real duplication.
+- **Repeated mechanics get one utility.** Environment maps (merge, resolve, flatten to `KEY=value`), archive handling, and similar low-level work repeated across call sites belong in one named, tested helper, so domain code reads as domain steps.
+- **Use `github.com/samber/lo` for collection transforms** (`lo.Map`, `lo.Filter`, `lo.Keys`, `lo.FindOrElse`) when it states the intent better than a loop. Keep the loop when early returns, ordering, or error handling make it clearer.
+
+```go
+// Before: the option does I/O and defers its error; every call re-checks it
+// and rebuilds its options in a helper.
+func WithCAFile(path string) Option {
+	return func(c *Client) {
+		t, err := newCATransport(path)
+		if err != nil {
+			c.optErr = err
+			return
+		}
+		c.remoteOpts = append(c.remoteOpts, remote.WithTransport(t))
+	}
+}
+
+func (c *Client) Head(ctx context.Context, ref string) (string, error) {
+	if c.optErr != nil {
+		return "", c.optErr
+	}
+	desc, err := remote.Head(c.parse(ref), c.options(ctx)...)
+	// ...
+}
+
+// After: the option records data, the constructor does the work and fails
+// once, and the method reads input, action, result.
+func WithCAFile(path string) Option {
+	return func(o *options) { o.caFile = path }
+}
+
+func New(opts ...Option) (*Client, error) {
+	o := applyOptions(opts)
+	transport, err := newTransport(o.caFile)
+	if err != nil {
+		return nil, fmt.Errorf("create registry transport: %w", err)
+	}
+
+	return &Client{transport: transport, keychain: o.keychain}, nil
+}
+
+func (c *Client) Head(ctx context.Context, ref string) (string, error) {
+	parsed, err := name.ParseReference(ref)
+	if err != nil {
+		return "", fmt.Errorf("parse image ref %q: %w", ref, err)
+	}
+	desc, err := remote.Head(
+		parsed,
+		remote.WithContext(ctx),
+		remote.WithTransport(c.transport),
+		remote.WithAuthFromKeychain(c.keychain),
+	)
+	if err != nil {
+		return "", fmt.Errorf("registry HEAD %q: %w", ref, err)
+	}
+
+	return desc.Digest.String(), nil
+}
+```
 
 ## Naming & Comments
 

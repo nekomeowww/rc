@@ -875,6 +875,9 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspac
 		if reason, message := resolveHomeEnvironment(workspace, resolved, &home); reason != "" {
 			return resolved, reason, message, nil
 		}
+		if reason, message, err := r.checkSystemReplay(ctx, workspace, resolved, &home); err != nil || reason != "" {
+			return resolved, reason, message, err
+		}
 	} else {
 		reason, message, err := r.resolveWithoutEnvironment(ctx, workspace, resolved)
 		if err != nil || reason != "" {

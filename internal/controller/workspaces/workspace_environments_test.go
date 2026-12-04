@@ -38,8 +38,20 @@ const (
 	testPrefixRevision    = "py-rev-3"
 	testPrefixEarlier     = "py-rev-2"
 	testEnvToolsImage     = "registry.example.com/rc/env-tools:test"
+	testHomeRevision      = "ubuntu-dev-rev-1"
 	testCapturedImage     = "registry.example.com/envs/node@sha256:0123"
-	testReplayEnvSpec     = `schemaVersion: envspec/v1
+	testAptEnvSpec        = `schemaVersion: envspec/v1
+platform:
+  os: linux
+  arch: amd64
+base:
+  image: registry.example.com/base:v1
+system:
+  packageManager: apt
+  packages:
+    - libgl1
+`
+	testReplayEnvSpec = `schemaVersion: envspec/v1
 platform:
   arch: amd64
 base:
@@ -590,6 +602,69 @@ func TestWorkspaceReportsInvalidEnvironments(t *testing.T) {
 			assert.NotEmpty(t, ready.Message)
 			assert.Empty(t, fixture.workspace().Status.HomeVolumeClaimName, "do not create the home")
 			assert.Error(t, fixture.client.Get(context.Background(), fixture.key, new(corev1.Pod)), "do not start the runtime")
+		})
+	}
+}
+
+func TestWorkspaceReportsUnavailableSystemReplay(t *testing.T) {
+	t.Parallel()
+	withSystem := func(revision workspacesv1alpha1.EnvironmentRevision) *workspacesv1alpha1.WorkspaceEnvironment {
+		revision.Revision = 1
+		revision.VolumeClaimName = testHomeRevision
+		revision.EnvSpecRef = &workspacesv1alpha1.LocalReference{Name: testHomeRevision}
+		return testHomeEnvironmentWith(revision)
+	}
+	legacy := testHomeEnvironmentWith(workspacesv1alpha1.EnvironmentRevision{
+		Revision:        1,
+		VolumeClaimName: testHomeRevision,
+	})
+	meta.SetStatusCondition(&legacy.Status.Conditions, metav1.Condition{
+		Type:   workspacesv1alpha1.WorkspaceEnvironmentConditionSystemChangesNeedImage,
+		Status: metav1.ConditionTrue,
+		Reason: "SystemWithoutImage",
+	})
+
+	tests := []struct {
+		name        string
+		environment *workspacesv1alpha1.WorkspaceEnvironment
+		unavailable bool
+	}{
+		{
+			name:        "a revision whose EnvSpec changes the system without a captured image",
+			environment: withSystem(workspacesv1alpha1.EnvironmentRevision{}),
+			unavailable: true,
+		},
+		{
+			name:        "a revision whose captured image carries the system changes",
+			environment: withSystem(workspacesv1alpha1.EnvironmentRevision{Image: testCapturedImage}),
+		},
+		{
+			name:        "a revision without an EnvSpec whose Environment reports SystemChangesNeedImage",
+			environment: legacy,
+			unavailable: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fixture := newEnvironmentsFixture(t,
+				environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: testHomeEnvironment}),
+				tt.environment.DeepCopy(),
+				envSpecConfigMap(testHomeRevision, testAptEnvSpec),
+			)
+
+			fixture.reconcile()
+
+			ready := fixture.ready()
+			if !tt.unavailable {
+				assert.NotEqual(t, reasonSystemReplayUnavailable, ready.Reason)
+				assert.NotEmpty(t, fixture.workspace().Status.HomeVolumeClaimName)
+				return
+			}
+			assert.Equal(t, metav1.ConditionFalse, ready.Status)
+			assert.Equal(t, reasonSystemReplayUnavailable, ready.Reason)
+			assert.Contains(t, ready.Message, "distribution.image")
+			assert.Empty(t, fixture.workspace().Status.HomeVolumeClaimName, "do not create the home")
 		})
 	}
 }

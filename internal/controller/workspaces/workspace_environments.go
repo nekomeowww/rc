@@ -82,6 +82,7 @@ const (
 	reasonEnvironmentVolumePending   = "EnvironmentVolumePending"
 	reasonEnvironmentRevisionMissing = "EnvironmentRevisionMissing"
 	reasonInvalidEnvironmentSpec     = "InvalidEnvironmentSpec"
+	reasonSystemReplayUnavailable    = "SystemReplayUnavailable"
 )
 
 // prefixEnvironment is a Prefix environment that a Workspace mounts.
@@ -170,14 +171,6 @@ func homeImage(environment *workspacesv1alpha1.WorkspaceEnvironment, revision wo
 // of the Home environment. A Workspace whose runtime image is recorded keeps
 // its pin; a new one takes the current revision: a Clone of its volume, or
 // on Linux its captured image with the image's home as the seed.
-//
-// REVIEW: the environments design replays the system part of a Home
-// environment without a captured image in a root init container on every
-// start, when the Environment reports SystemReplayOnStart. An init
-// container's root filesystem is not the runtime container's, so packages it
-// installs never reach the runtime, and that replay is not implemented. It
-// needs the runtime itself to replay system as root before rc-kube serves,
-// or Environments with a system part to require distribution.image.
 func resolveHomeEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, environment *workspacesv1alpha1.WorkspaceEnvironment) (string, string) {
 	resolved.environment = environment.Name
 	ready := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady)
@@ -211,6 +204,46 @@ func resolveHomeEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *r
 	resolved.outdated = resolved.revision != current.Revision || resolved.image != homeImage(environment, current, os)
 
 	return "", ""
+}
+
+// checkSystemReplay reports SystemReplayUnavailable when the Home
+// environment's revision changes the system but has no captured image that
+// carries those changes. The system part of an EnvSpec comes from the
+// revision's EnvSpec, or, for a revision without one, from the
+// Environment's SystemChangesNeedImage condition while the revision is current.
+//
+// REVIEW: the environments design replays system on every start instead.
+// An init container cannot do it, because its root filesystem is not the
+// runtime container's. The runtime container could, before rc-kube serves,
+// but it runs as the non-root Workspace user without privilege escalation
+// or capabilities (runtimepolicy.ContainerSecurityContext), and rc-kube
+// never starts as root. Replaying would mean starting the runtime as root
+// and dropping to the Workspace user, which every process of the Workspace
+// would then run under, so it is not granted here. Until an owner accepts
+// that trade-off, such an Environment needs distribution.image.
+func (r *WorkspaceReconciler) checkSystemReplay(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, environment *workspacesv1alpha1.WorkspaceEnvironment) (string, string, error) {
+	revision, found := environmentRevision(environment, resolved.revision)
+	if !found || resolved.runtime.OS() != corev1.Linux || revision.Image != "" {
+		return "", "", nil
+	}
+	changesSystem := false
+	switch {
+	case revision.EnvSpecRef != nil:
+		spec, reason, message, err := r.fetchEnvSpec(ctx, workspace.Namespace, environment.Name, revision)
+		if err != nil || reason != "" {
+			return reason, message, err
+		}
+		changesSystem = spec.System != nil &&
+			(len(spec.System.Packages) > 0 || len(spec.System.Layers) > 0) &&
+			spec.System.PackageManager.OS() == envspec.OSLinux
+	case revision.Revision == environment.Status.CurrentRevision:
+		changesSystem = meta.IsStatusConditionTrue(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionSystemChangesNeedImage)
+	}
+	if !changesSystem {
+		return "", "", nil
+	}
+
+	return reasonSystemReplayUnavailable, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s changes the system, but has no captured image, and the Workspace runtime cannot replay system changes as a non-root user; set spec.distribution.image on the Environment so a captured image carries them", revision.Revision, environment.Name), nil
 }
 
 // resolvePrefixEnvironments pins every Prefix environment and chooses how

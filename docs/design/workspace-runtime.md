@@ -266,7 +266,12 @@ controller pins every entry to the environment's current revision in
 entry, a Home `default`, an environment for another OS, or a Prefix overlay
 mounted outside `/opt/rc/envs/<name>` keeps the Workspace from starting, with
 `MultipleHomeEnvironments`, `DefaultHomeEnvironment`, `EnvironmentOSMismatch`,
-or `EnvironmentMountPathConflict` as the `Ready` reason.
+or `EnvironmentMountPathConflict` as the `Ready` reason. So does a Home
+revision on Linux whose EnvSpec changes the system but has no captured image
+(`SystemReplayUnavailable`): the runtime runs as the non-root Workspace user and
+cannot replay system packages, so the Environment needs `distribution.image`.
+The Environment warns about such a revision with its `SystemChangesNeedImage`
+condition.
 
 - with a Home environment, the Workspace home volume clones the pinned
   revision's PVC (`Clone`) and snapshots the runner image string: the

@@ -291,7 +291,7 @@ var _ = Describe("Workspaces with several environments", func() {
 		Entry("a default naming the Home environment", reasonDefaultHomeEnvironment, func() []workspacesv1alpha1.WorkspaceEnvironmentReference {
 			createEnvironment(testHomeEnvironment, workspacesv1alpha1.EnvironmentScopeHome, workspacesv1alpha1.EnvironmentRevision{
 				Revision:        1,
-				VolumeClaimName: "ubuntu-dev-rev-1",
+				VolumeClaimName: testHomeRevision,
 			})
 			return []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: testHomeEnvironment, Default: true}}
 		}),
@@ -302,6 +302,15 @@ var _ = Describe("Workspaces with several environments", func() {
 				EnvSpecRef: &workspacesv1alpha1.LocalReference{Name: "ml-rev-1"},
 			})
 			return []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "ml"}}
+		}),
+		Entry("system changes without a captured image", reasonSystemReplayUnavailable, func() []workspacesv1alpha1.WorkspaceEnvironmentReference {
+			createEnvSpec(testHomeRevision, testAptEnvSpec)
+			createEnvironment(testHomeEnvironment, workspacesv1alpha1.EnvironmentScopeHome, workspacesv1alpha1.EnvironmentRevision{
+				Revision:        1,
+				VolumeClaimName: testHomeRevision,
+				EnvSpecRef:      &workspacesv1alpha1.LocalReference{Name: testHomeRevision},
+			})
+			return []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: testHomeEnvironment}}
 		}),
 		Entry("an environment for another OS", reasonEnvironmentOSMismatch, func() []workspacesv1alpha1.WorkspaceEnvironmentReference {
 			environment := &workspacesv1alpha1.WorkspaceEnvironment{

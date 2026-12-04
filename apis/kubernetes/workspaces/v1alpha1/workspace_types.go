@@ -249,18 +249,26 @@ type WorkspaceSpec struct {
 	// +optional
 	DesiredState WorkspaceDesiredState `json:"desiredState,omitempty"`
 
-	// environmentRef selects the Environment current revision cloned at creation.
+	// environments lists the WorkspaceEnvironments the Workspace uses: at most
+	// one Home environment, which provides the image and home, and any number
+	// of Prefix environments. Each entry is pinned to the environment's
+	// current revision when the Workspace first materializes it. Adding or
+	// removing an entry takes effect at the next runtime Pod start.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.filter(e, has(e.default) && e.default).size() <= 1",message="at most one environment can be the default"
 	// +optional
-	EnvironmentRef *LocalReference `json:"environmentRef,omitempty"`
+	Environments []WorkspaceEnvironmentReference `json:"environments,omitempty"`
 
-	// image is used only for a blank Workspace without environmentRef. When
+	// image is used only for a blank Workspace without a Home environment. When
 	// omitted, the controller's base Workspace image is used. A change applies
 	// when the next runtime Pod starts; it never replaces a running Pod.
 	// +optional
 	Image string `json:"image,omitempty"`
 
-	// storage is required for a blank Workspace and ignored when cloning an
-	// Environment, whose storage shape is retained.
+	// storage is required for a blank Workspace and ignored when cloning a
+	// Home environment, whose storage shape is retained.
 	// +optional
 	Storage *PersistentStorageSpec `json:"storage,omitempty"`
 
@@ -506,6 +514,49 @@ type WorkspaceLifecycleStatus struct {
 	ActiveExecutions int32 `json:"activeExecutions"`
 }
 
+// WorkspaceEnvironmentReference selects a WorkspaceEnvironment for a
+// Workspace.
+type WorkspaceEnvironmentReference struct {
+	// name is the WorkspaceEnvironment in the Workspace's namespace.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+
+	// default activates this environment in new shells and in processes
+	// started without a shell. The Home environment is always active.
+	// +optional
+	Default bool `json:"default,omitempty"`
+}
+
+// PinnedEnvironment is the revision of a WorkspaceEnvironment that a
+// Workspace uses.
+type PinnedEnvironment struct {
+	// name is the WorkspaceEnvironment's name.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Name string `json:"name"`
+
+	// revision is the pinned environment revision. A later revision of the
+	// environment does not change it.
+	// +optional
+	Revision int64 `json:"revision,omitempty"`
+
+	// image is the revision's image the Workspace uses: its runner image for
+	// a Home environment, or the captured image it mounts.
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// volumeClaimName is the PVC that provides the environment's content to
+	// the Workspace, such as the cloned home.
+	// +optional
+	VolumeClaimName string `json:"volumeClaimName,omitempty"`
+
+	// materialization is how the Workspace received the revision.
+	// +optional
+	Materialization EnvironmentMaterialization `json:"materialization,omitempty"`
+}
+
 // WorkspaceStatus defines the observed state of Workspace.
 type WorkspaceStatus struct {
 	// lifecycle publishes the automatic suspension and deletion deadlines.
@@ -544,9 +595,12 @@ type WorkspaceStatus struct {
 	// +optional
 	SuspendedAt *metav1.Time `json:"suspendedAt,omitempty"`
 
-	// sourceEnvironmentRevision records the cloned Environment revision.
+	// environments records the pinned revision of each materialized entry of
+	// spec.environments and how the Workspace received it.
+	// +listType=map
+	// +listMapKey=name
 	// +optional
-	SourceEnvironmentRevision int64 `json:"sourceEnvironmentRevision,omitempty"`
+	Environments []PinnedEnvironment `json:"environments,omitempty"`
 
 	// runtimeImage is the exact image string of the current or last runtime
 	// Pod. A blank Workspace records a new value when a runtime Pod starts on a

@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -142,7 +143,9 @@ func (runner *Runner) validateExistingTarget(ctx context.Context, workspace *wor
 	}
 
 	if request.Environment != "" {
-		if workspace.Spec.EnvironmentRef == nil || workspace.Spec.EnvironmentRef.Name != request.Environment {
+		if !lo.ContainsBy(workspace.Spec.Environments, func(entry workspacesv1alpha1.WorkspaceEnvironmentReference) bool {
+			return entry.Name == request.Environment
+		}) {
 			return fmt.Errorf("workspace %q does not use WorkspaceEnvironment %q", workspace.Name, request.Environment)
 		}
 	}
@@ -353,7 +356,7 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 		}
 	}
 	if environmentName != "" {
-		workspace.Spec.EnvironmentRef = &workspacesv1alpha1.LocalReference{Name: environmentName}
+		workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: environmentName}}
 	}
 	for _, name := range request.AgentCredentialRefs {
 		workspace.Spec.AgentCredentialRefs = append(workspace.Spec.AgentCredentialRefs, workspacesv1alpha1.LocalReference{Name: name})

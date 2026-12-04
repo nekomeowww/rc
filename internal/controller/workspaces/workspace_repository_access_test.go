@@ -47,7 +47,7 @@ func TestWorkspaceReleasesParentBeforeDependencyChecks(t *testing.T) {
 				},
 			}
 			if wantReason == missingEnvironmentReason {
-				workspace.Spec.EnvironmentRef = &workspacesv1alpha1.LocalReference{Name: "missing-environment"}
+				workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "missing-environment"}}
 			} else {
 				workspace.Spec.Mounts = append(workspace.Spec.Mounts, workspacesv1alpha1.WorkspaceMount{Name: "child-mount", Path: "child", WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "missing-child"}})
 			}

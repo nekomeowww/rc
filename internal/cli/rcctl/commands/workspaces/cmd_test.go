@@ -167,6 +167,27 @@ func TestWorkspaceDetailShowsEnvironmentVariableNames(t *testing.T) {
 	assert.Contains(t, fields, clioutput.Field{Name: "Environment variables", Value: "NPM_CONFIG_REGISTRY, FROM_SECRET"}, "show names without exposing values")
 }
 
+func TestWorkspaceDetailListsEnvironmentsAndPinnedRevisions(t *testing.T) {
+	t.Parallel()
+	workspace := &workspacesv1alpha1.Workspace{
+		Spec: workspacesv1alpha1.WorkspaceSpec{Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{
+			{Name: "ubuntu-dev"},
+			{Name: "py", Default: true},
+		}},
+		Status: workspacesv1alpha1.WorkspaceStatus{Environments: []workspacesv1alpha1.PinnedEnvironment{{
+			Name:            "ubuntu-dev",
+			Revision:        4,
+			Materialization: workspacesv1alpha1.EnvironmentMaterializationClone,
+		}}},
+	}
+
+	fields := workspaceDetailFields(workspace)
+
+	assert.Contains(t, fields, clioutput.Field{Name: "Environments", Value: "ubuntu-dev, py (default)"}, "list entries and mark the default")
+	assert.Contains(t, fields, clioutput.Field{Name: "Pinned environments", Value: "ubuntu-dev@4 (Clone)"}, "show each pinned revision and how it was materialized")
+	assert.Contains(t, workspaceDetailFields(&workspacesv1alpha1.Workspace{}), clioutput.Field{Name: "Environments", Value: "-"})
+}
+
 const testServicesField = "Services"
 
 func TestWorkspaceDetailListsServices(t *testing.T) {

@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -66,6 +67,12 @@ const (
 	workspaceFinalizer             = worktreeownership.WorkspaceCleanupFinalizer
 	workspaceImageAnnotation       = "workspaces.rc.ayaka.io/runtime-image"
 	workspaceRevisionAnnotation    = "workspaces.rc.ayaka.io/source-revision"
+	// workspaceEnvironmentAnnotation records, on a home, the Home
+	// environment it was created from.
+	workspaceEnvironmentAnnotation = "workspaces.rc.ayaka.io/source-environment"
+	// reasonHomeEnvironmentChanged reports a Home environment other than the
+	// one the home was created from.
+	reasonHomeEnvironmentChanged = "HomeEnvironmentChanged"
 	// workspaceWriteWorktreesAnnotation lists the Worktrees a runtime Pod
 	// writes; Pods created before the hold set list legacy Lease names under
 	// legacyWorkspaceWriteClaimsAnnotation instead.
@@ -100,7 +107,10 @@ type resolvedWorkspace struct {
 	// desiredImage is the image that a blank Workspace asks for now: its
 	// spec.image or the controller's base image. A Workspace moves to it only
 	// when it has no runtime Pod. It is empty for an Environment clone.
-	desiredImage         string
+	desiredImage string
+	// environment is the Home WorkspaceEnvironment the Workspace clones, and
+	// empty for a blank Workspace.
+	environment          string
 	revision             int64
 	storage              workspacesv1alpha1.PersistentStorageSpec
 	sourceClaimName      string
@@ -296,14 +306,27 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 			return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning")
 		}
-		if workspace.Status.RuntimeImage == "" && home.Annotations[workspaceImageAnnotation] != "" {
+		// A home holds the Home environment it was created from, so another
+		// Home environment cannot take it over.
+		if source := home.Annotations[workspaceEnvironmentAnnotation]; resolved.environment != "" && source != "" && source != resolved.environment {
+			message := fmt.Sprintf("The home volume %s was created from WorkspaceEnvironment %s, not %s; restore spec.environments or recreate the Workspace to use %s",
+				home.Name, source, resolved.environment, resolved.environment)
+			return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, nil, metav1.ConditionFalse, reasonHomeEnvironmentChanged, message)
+		}
+		// The home records the image and revision it was created from. It is
+		// the creation evidence when status has not recorded them yet, including
+		// a home cloned before status.environments existed.
+		unpinned := resolved.environment != "" && !lo.ContainsBy(workspace.Status.Environments, func(pinned workspacesv1alpha1.PinnedEnvironment) bool {
+			return pinned.Name == resolved.environment
+		})
+		if (workspace.Status.RuntimeImage == "" || unpinned) && home.Annotations[workspaceImageAnnotation] != "" {
 			resolved.image = home.Annotations[workspaceImageAnnotation]
 			if revision, parseErr := strconv.ParseInt(home.Annotations[workspaceRevisionAnnotation], 10, 64); parseErr == nil {
 				resolved.revision = revision
 			}
-			if workspace.Spec.EnvironmentRef != nil {
+			if resolved.environment != "" {
 				environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-				key := types.NamespacedName{Name: workspace.Spec.EnvironmentRef.Name, Namespace: workspace.Namespace}
+				key := types.NamespacedName{Name: resolved.environment, Namespace: workspace.Namespace}
 				if err := r.Get(ctx, key, environment); err != nil {
 					return ctrl.Result{}, fmt.Errorf("re-read WorkspaceEnvironment for captured home metadata: %w", err)
 				}
@@ -743,7 +766,10 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspac
 	}
 	resolved.runtime = platform
 	if platform.OS() == rcplatform.Darwin {
-		if workspace.Spec.EnvironmentRef != nil {
+		// TODO: Darwin can only replay an environment, which arrives with the
+		// multi-environment Workspace controller (environments design,
+		// delivery step 7).
+		if len(workspace.Spec.Environments) > 0 {
 			return resolved, "UnsupportedDarwinEnvironment", "Darwin Workspaces do not support WorkspaceEnvironment PVC clones", nil
 		}
 		if len(workspace.Spec.Mounts) > 0 {
@@ -771,15 +797,15 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspac
 		}
 		return resolved, "", "", nil
 	}
-	if workspace.Spec.EnvironmentRef != nil {
-		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-		key := types.NamespacedName{Name: workspace.Spec.EnvironmentRef.Name, Namespace: workspace.Namespace}
-		if err := r.Get(ctx, key, environment); err != nil {
-			if errors.IsNotFound(err) {
-				return resolved, "EnvironmentNotFound", "Referenced WorkspaceEnvironment does not exist", nil
-			}
-			return nil, "", "", fmt.Errorf("get WorkspaceEnvironment: %w", err)
-		}
+	environment, err := r.fetchHomeEnvironment(ctx, workspace)
+	if errors.IsNotFound(err) {
+		return resolved, "EnvironmentNotFound", "Referenced WorkspaceEnvironment does not exist", nil
+	}
+	if err != nil {
+		return nil, "", "", fmt.Errorf("get WorkspaceEnvironment: %w", err)
+	}
+	if environment != nil {
+		resolved.environment = environment.Name
 		environmentRuntime, platformErr := rcplatform.Resolve(rcplatform.Target{OS: environment.Spec.OS})
 		if platformErr != nil {
 			return resolved, "UnsupportedOS", platformErr.Error(), nil
@@ -797,23 +823,17 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspac
 			resolved.image = environment.Status.CurrentImage
 			resolved.revision = environment.Status.CurrentRevision
 		} else {
-			resolved.revision = workspace.Status.SourceEnvironmentRevision
+			if pinned, ok := lo.Find(workspace.Status.Environments, func(pinned workspacesv1alpha1.PinnedEnvironment) bool {
+				return pinned.Name == environment.Name
+			}); ok {
+				resolved.revision = pinned.Revision
+			}
 			resolved.outdated = resolved.revision != environment.Status.CurrentRevision || resolved.image != environment.Status.CurrentImage
 		}
 	} else {
-		if workspace.Spec.Storage == nil {
-			return resolved, "StorageRequired", "A blank Workspace requires spec.storage", nil
-		}
-		resolved.storage = *workspace.Spec.Storage
-		resolved.desiredImage = workspace.Spec.Image
-		if resolved.desiredImage == "" {
-			resolved.desiredImage = r.RunnerImage
-			if platform.OS() == corev1.Windows {
-				resolved.desiredImage = r.WindowsRunnerImage
-			}
-		}
-		if resolved.image == "" {
-			resolved.image = resolved.desiredImage
+		reason, message, err := r.resolveWithoutEnvironment(ctx, workspace, resolved)
+		if err != nil || reason != "" {
+			return resolved, reason, message, err
 		}
 	}
 	if resolved.image == "" {
@@ -1089,6 +1109,10 @@ func workspaceHomeVolumeClaim(workspace *workspacesv1alpha1.Workspace, resolved 
 	}
 	if resolved.sourceClaimName != "" {
 		claim.Spec.DataSource = &corev1.TypedLocalObjectReference{Kind: persistentVolumeClaimKind, Name: resolved.sourceClaimName}
+	}
+
+	if resolved.environment != "" {
+		claim.Annotations[workspaceEnvironmentAnnotation] = resolved.environment
 	}
 
 	return claim
@@ -1390,6 +1414,27 @@ func storageClassNamePointer(name string) *string {
 	return &name
 }
 
+// pinEnvironment adds the cloned Home environment to pinned once its home
+// exists. An environment that is already pinned keeps its revision.
+func (resolved *resolvedWorkspace) pinEnvironment(pinned []workspacesv1alpha1.PinnedEnvironment) []workspacesv1alpha1.PinnedEnvironment {
+	if resolved.environment == "" || resolved.homeClaimName == "" {
+		return pinned
+	}
+	if lo.ContainsBy(pinned, func(environment workspacesv1alpha1.PinnedEnvironment) bool {
+		return environment.Name == resolved.environment
+	}) {
+		return pinned
+	}
+
+	return append(pinned, workspacesv1alpha1.PinnedEnvironment{
+		Name:            resolved.environment,
+		Revision:        resolved.revision,
+		Image:           resolved.image,
+		VolumeClaimName: resolved.homeClaimName,
+		Materialization: workspacesv1alpha1.EnvironmentMaterializationClone,
+	})
+}
+
 func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.NamespacedName, resolved *resolvedWorkspace, readyStatus metav1.ConditionStatus, reason string, message string) error {
 	current := new(workspacesv1alpha1.Workspace)
 	if err := r.Get(ctx, key, current); err != nil {
@@ -1428,9 +1473,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 		if current.Status.RuntimeImage == "" {
 			current.Status.RuntimeImage = resolved.image
 		}
-		if current.Status.SourceEnvironmentRevision == 0 {
-			current.Status.SourceEnvironmentRevision = resolved.revision
-		}
+		current.Status.Environments = resolved.pinEnvironment(current.Status.Environments)
 		if readyStatus == metav1.ConditionTrue || reason == reasonStarting {
 			current.Status.RuntimePodName = current.Name
 		} else if reason == reasonSuspended {
@@ -1439,7 +1482,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 		outdatedStatus := metav1.ConditionFalse
 		outdatedReason := "Current"
 		outdatedMessage := "Workspace matches its source Environment revision"
-		if current.Spec.EnvironmentRef == nil {
+		if resolved.environment == "" {
 			outdatedMessage = "Workspace uses its desired image"
 		}
 		switch {
@@ -1535,6 +1578,90 @@ func workspaceForProcess(_ context.Context, object client.Object) []reconcile.Re
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: process.Spec.TargetRef.Name, Namespace: process.Namespace}}}
 }
 
+// resolveWithoutEnvironment resolves a Workspace without a Home environment:
+// a blank Workspace, or one cloned through the removed spec.environmentRef.
+func (r *WorkspaceReconciler) resolveWithoutEnvironment(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) (string, string, error) {
+	home, revision, err := r.fetchLegacyClonedHome(ctx, workspace)
+	if err != nil {
+		return "", "", err
+	}
+	switch {
+	case home != nil:
+		// NOTICE: a Workspace cloned through the removed spec.environmentRef
+		// keeps its home and the image captured at creation. The home does
+		// not record the Environment's name, so the clone stays unpinned.
+		// Remove this path once no Workspace created before
+		// spec.environments, whose home lacks workspaceEnvironmentAnnotation,
+		// remains.
+		resolved.revision = revision
+		if resolved.image == "" {
+			resolved.image = home.Annotations[workspaceImageAnnotation]
+		}
+	case workspace.Spec.Storage == nil:
+		return "StorageRequired", "A blank Workspace requires spec.storage", nil
+	default:
+		resolved.storage = *workspace.Spec.Storage
+		resolved.desiredImage = workspace.Spec.Image
+		if resolved.desiredImage == "" {
+			resolved.desiredImage = r.RunnerImage
+			if resolved.runtime.OS() == corev1.Windows {
+				resolved.desiredImage = r.WindowsRunnerImage
+			}
+		}
+		if resolved.image == "" {
+			resolved.image = resolved.desiredImage
+		}
+	}
+
+	return "", "", nil
+}
+
+// fetchLegacyClonedHome returns the Workspace's recorded home and the
+// Environment revision it was cloned from, or nil when the Workspace has no
+// recorded home or the home did not come from an Environment.
+func (r *WorkspaceReconciler) fetchLegacyClonedHome(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (*corev1.PersistentVolumeClaim, int64, error) {
+	if workspace.Status.HomeVolumeClaimName == "" {
+		return nil, 0, nil
+	}
+	home := new(corev1.PersistentVolumeClaim)
+	key := types.NamespacedName{Name: workspace.Status.HomeVolumeClaimName, Namespace: workspace.Namespace}
+	if err := r.APIReader.Get(ctx, key, home); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, 0, nil
+		}
+		return nil, 0, fmt.Errorf("get Workspace home PersistentVolumeClaim: %w", err)
+	}
+	revision, err := strconv.ParseInt(home.Annotations[workspaceRevisionAnnotation], 10, 64)
+	if err != nil || revision == 0 || !metav1.IsControlledBy(home, workspace) {
+		return nil, 0, nil
+	}
+
+	return home, revision, nil
+}
+
+// fetchHomeEnvironment returns the Workspace's Home environment: the first
+// entry of spec.environments whose WorkspaceEnvironment does not have scope
+// Prefix. It returns nil for a blank Workspace.
+//
+// TODO: Prefix entries are skipped, a second Home entry is ignored, and the
+// default entry has no effect. Mounting Prefix environments, choosing a
+// materialization path, and reporting a second Home entry as a condition
+// belong to the multi-environment Workspace controller (environments design,
+// delivery step 7).
+func (r *WorkspaceReconciler) fetchHomeEnvironment(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (*workspacesv1alpha1.WorkspaceEnvironment, error) {
+	for _, entry := range workspace.Spec.Environments {
+		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
+		if err := r.Get(ctx, types.NamespacedName{Name: entry.Name, Namespace: workspace.Namespace}, environment); err != nil {
+			return nil, err
+		}
+		if environment.Spec.Scope != workspacesv1alpha1.EnvironmentScopePrefix {
+			return environment, nil
+		}
+	}
+
+	return nil, nil
+}
+
 func (r *WorkspaceReconciler) workspacesForEnvironment(ctx context.Context, object client.Object) []reconcile.Request {
 	workspaces := new(workspacesv1alpha1.WorkspaceList)
 	if err := r.List(ctx, workspaces, client.InNamespace(object.GetNamespace())); err != nil {
@@ -1542,7 +1669,9 @@ func (r *WorkspaceReconciler) workspacesForEnvironment(ctx context.Context, obje
 	}
 	requests := make([]reconcile.Request, 0)
 	for _, workspace := range workspaces.Items {
-		if workspace.Spec.EnvironmentRef != nil && workspace.Spec.EnvironmentRef.Name == object.GetName() {
+		if lo.ContainsBy(workspace.Spec.Environments, func(entry workspacesv1alpha1.WorkspaceEnvironmentReference) bool {
+			return entry.Name == object.GetName()
+		}) {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&workspace)})
 		}
 	}

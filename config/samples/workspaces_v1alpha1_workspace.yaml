@@ -7,8 +7,8 @@ metadata:
   name: workspace-sample
 spec:
   desiredState: Running
-  environmentRef:
-    name: workspaceenvironment-sample
+  environments:
+    - name: workspaceenvironment-sample
   mounts:
     - name: rc
       path: rc

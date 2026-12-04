@@ -42,7 +42,7 @@ type ApplyResult struct {
 //     (every one EnvSpec v1 accepts is a Linux one), else it is skipped;
 //   - the userSpace files, under opts.HomeDir and opts.WorkspaceDir;
 //   - the userSpace setup steps, from opts.HomeDir unless a step names
-//     its workdir. They run before the overlays because a recorded setup
+//     its workdir; a step gated to another OS is skipped. They run before the overlays because a recorded setup
 //     step may install an overlay's tool (pixi's own installer);
 //   - every overlay built from files, installed into its mount path under
 //     opts.Root with its tool from opts.ToolsDir or PATH.
@@ -200,15 +200,26 @@ func applySetup(
 	result *ApplyResult,
 ) error {
 	for i, ls := range setup {
-		// TODO: skip a step gated to another OS than opts.OS once
-		// envspec.LifecycleStep has the optional os field of the
-		// environments design (2026-12-04, "Left to the builder").
+		name := cmp.Or(ls.Name, "setup-"+strconv.Itoa(i))
+		if ls.OS != "" && ls.OS != opts.OS {
+			progress.Emit(report.ProgressEvent{
+				Phase:   report.PhaseBuildSteps,
+				Step:    name,
+				Status:  report.StepStatusSkipped,
+				Message: fmt.Sprintf("step runs on %s, not %s", ls.OS, opts.OS),
+			})
+			result.Steps = append(result.Steps, report.BuildStepSummary{
+				Name:   name,
+				Status: report.StepStatusSkipped,
+			})
+			continue
+		}
 		env, err := resolveStepEnv(ls.Env, opts.Secrets)
 		if err != nil {
 			return fmt.Errorf("userSpace.setup[%d]: %w", i, err)
 		}
 		s := step.Step{
-			Name:   cmp.Or(ls.Name, "setup-"+strconv.Itoa(i)),
+			Name:   name,
 			Script: ls.Run,
 			Dir:    opts.hostPath(ls.Workdir),
 			Env:    env,

@@ -270,6 +270,30 @@ func TestApply(t *testing.T) {
 		assert.False(t, result.Cancelled)
 	})
 
+	t.Run("skips a setup step gated to another OS", func(t *testing.T) {
+		t.Parallel()
+
+		b, runner, _, opts := newApplyTest(t)
+		opts.Spec.UserSpace.Setup[0].OS = envspec.OSWindows
+		opts.Spec.UserSpace.Setup[1].OS = envspec.OS(runtime.GOOS)
+
+		result, err := b.Apply(context.Background(), opts)
+		require.NoError(t, err)
+
+		gated := opts.Spec.UserSpace.Setup[0].Name
+		names := make([]string, 0, len(runner.ran))
+		for _, s := range runner.ran {
+			names = append(names, s.Name)
+		}
+		assert.NotContains(t, names, gated)
+		assert.Contains(t, names, opts.Spec.UserSpace.Setup[1].Name)
+		assert.Contains(t, result.Steps, report.BuildStepSummary{
+			Name:   gated,
+			Status: report.StepStatusSkipped,
+		})
+		assert.NoFileExists(t, filepath.Join(opts.HomeDir, ".bashrc"))
+	})
+
 	t.Run("rejects the fields it cannot apply", func(t *testing.T) {
 		t.Parallel()
 

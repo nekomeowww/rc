@@ -87,8 +87,11 @@ Selection order is:
 Reconciliation never renames, copies or deletes a volume as a naming migration.
 It keeps the recorded name if a missing PVC must be reprovisioned, matching
 existing behavior. Unowned, foreign-owned and terminating claims at the selected
-name produce a deterministic error. A recreated CR cannot adopt a prior UID's
-claim. An occupied legacy name belonging to another object does not prevent
+name produce a deterministic error. A Repository is the exception for a
+terminating claim: it reports `StorageReady=False` with reason
+`VolumeClaimTerminating` and creates its own claim once the old one is gone,
+so `rcctl repo clone` right after `rcctl repo delete` succeeds. A recreated CR
+cannot adopt a prior UID's claim. An occupied legacy name belonging to another object does not prevent
 creating a fresh typed claim.
 
 Recorded references are never discarded because a dependency is unavailable or

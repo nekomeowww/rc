@@ -22,20 +22,26 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/v1alpha1"
 )
+
+const repositoryTestRunnerImage = "ghcr.io/example/rc/runner:test"
 
 var _ = Describe("Repository Controller", func() {
 	It("creates and reports the parent PersistentVolumeClaim", func() {
@@ -55,7 +61,7 @@ var _ = Describe("Repository Controller", func() {
 		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
 
-		reconciler := &RepositoryReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: "ghcr.io/example/rc/runner:test"}
+		reconciler := &RepositoryReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: repositoryTestRunnerImage}
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
@@ -77,7 +83,7 @@ var _ = Describe("Repository Controller", func() {
 		Expect(err).NotTo(HaveOccurred())
 		bootstrapJob := new(batchv1.Job)
 		Expect(k8sClient.Get(ctx, keyWithName(repositoryBootstrapJobName(repository)), bootstrapJob)).To(Succeed())
-		Expect(bootstrapJob.Spec.Template.Spec.Containers[0].Image).To(Equal("ghcr.io/example/rc/runner:test"))
+		Expect(bootstrapJob.Spec.Template.Spec.Containers[0].Image).To(Equal(repositoryTestRunnerImage))
 		Expect(bootstrapJob.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName).To(Equal(claim.Name))
 		Expect(bootstrapJob.Spec.Template.Spec.Containers[0].Args).To(ContainElement(testRemoteURL))
 		Expect(bootstrapJob.Spec.Template.Spec.SecurityContext.RunAsUser).To(HaveValue(Equal(int64(1000))))
@@ -118,6 +124,191 @@ var _ = Describe("Repository Controller", func() {
 		Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
 		Expect(persisted.Status.LastUpdatedAt).NotTo(BeNil())
 		Expect(persisted.Status.LastUpdatedAt.Time).To(Equal(persistedJob.Status.CompletionTime.Time))
+	})
+
+	It("retries a failed bootstrap and reports the latest attempt's error", func() {
+		const repositoryName = "repository-bootstrap-retries"
+		ctx := context.Background()
+		key := types.NamespacedName{Name: repositoryName, Namespace: testNamespace}
+		repository := &repositoriesv1alpha1.Repository{
+			ObjectMeta: metav1.ObjectMeta{Name: repositoryName, Namespace: testNamespace},
+			Spec: repositoriesv1alpha1.RepositorySpec{
+				Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testRemoteURL},
+				Storage: repositoriesv1alpha1.RepositoryStorageSpec{
+					StorageClassName: testStorageClassName,
+					Size:             resource.MustParse("1Gi"),
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
+		reconciler := &RepositoryReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: repositoryTestRunnerImage}
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		job := new(batchv1.Job)
+		Expect(k8sClient.Get(ctx, keyWithName(repositoryBootstrapJobName(repository)), job)).To(Succeed())
+		Expect(job.Spec.BackoffLimit).To(HaveValue(BeNumerically(">", 0)), "a transient network error must not be fatal")
+		Expect(job.Spec.PodFailurePolicy).NotTo(BeNil())
+
+		failAttempt := func(name, message string, finished time.Time) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}},
+				Spec:       *job.Spec.Template.Spec.DeepCopy(),
+			}
+			Expect(controllerutil.SetControllerReference(job, pod, k8sClient.Scheme())).To(Succeed())
+			Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, pod)).To(Succeed()) })
+			pod.Status.Phase = corev1.PodFailed
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+				Name:  repositoryCheckoutContainer,
+				Image: job.Spec.Template.Spec.Containers[0].Image,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+					ExitCode:   128,
+					FinishedAt: metav1.NewTime(finished),
+					Message:    message,
+				}},
+			}}
+			Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		}
+		started := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
+		failAttempt("repository-bootstrap-retries-a", "error: RPC failed; curl 56 recv error\nfatal: early EOF\n", started.Add(time.Minute))
+		job.Status.StartTime = &started
+		job.Status.Failed = 1
+		Expect(k8sClient.Status().Update(ctx, job)).To(Succeed())
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		persisted := new(repositoriesv1alpha1.Repository)
+		Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
+		ready := meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Reason).To(Equal("Initializing"), "a retrying bootstrap is still in progress")
+		Expect(ready.Message).To(ContainSubstring("fatal: early EOF"))
+
+		failAttempt("repository-bootstrap-retries-b", "fatal: unable to access remote: Could not resolve host\n", started.Add(2*time.Minute))
+		Expect(k8sClient.Get(ctx, keyWithName(job.Name), job)).To(Succeed())
+		failedAt := metav1.NewTime(started.Add(3 * time.Minute))
+		job.Status.Failed = 2
+		job.Status.Conditions = []batchv1.JobCondition{
+			{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, Reason: batchv1.JobReasonBackoffLimitExceeded, LastTransitionTime: failedAt},
+			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: batchv1.JobReasonBackoffLimitExceeded, Message: testBackoffLimitMessage, LastTransitionTime: failedAt},
+		}
+		Expect(k8sClient.Status().Update(ctx, job)).To(Succeed())
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
+		ready = meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Reason).To(Equal("BootstrapFailed"))
+		Expect(ready.Message).To(ContainSubstring("2 attempt(s)"))
+		Expect(ready.Message).To(ContainSubstring("Could not resolve host"), "report the latest attempt, not the generic Job message")
+	})
+
+	It("waits for a terminating parent PersistentVolumeClaim of a deleted Repository", func() {
+		const repositoryName = "repository-recloned"
+		ctx := context.Background()
+		key := types.NamespacedName{Name: repositoryName, Namespace: testNamespace}
+		newRepository := func() *repositoriesv1alpha1.Repository {
+			return &repositoriesv1alpha1.Repository{
+				ObjectMeta: metav1.ObjectMeta{Name: repositoryName, Namespace: testNamespace},
+				Spec: repositoriesv1alpha1.RepositorySpec{
+					Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testRemoteURL},
+					Storage: repositoriesv1alpha1.RepositoryStorageSpec{
+						StorageClassName: testStorageClassName,
+						Size:             resource.MustParse("1Gi"),
+					},
+				},
+			}
+		}
+		reconciler := &RepositoryReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: repositoryTestRunnerImage}
+
+		previous := newRepository()
+		Expect(k8sClient.Create(ctx, previous)).To(Succeed())
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		claimKey := keyWithName("repository-" + repositoryName)
+		claim := new(corev1.PersistentVolumeClaim)
+		Expect(k8sClient.Get(ctx, claimKey, claim)).To(Succeed())
+		// envtest runs no garbage collector or PVC protection controller, so a
+		// finalizer holds the old claim in Terminating like a slow volume would.
+		claim.Finalizers = append(claim.Finalizers, "example.com/hold")
+		Expect(k8sClient.Update(ctx, claim)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, claim)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, previous)).To(Succeed())
+
+		current := newRepository()
+		Expect(k8sClient.Create(ctx, current)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, current)).To(Succeed()) })
+		result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+		persisted := new(repositoriesv1alpha1.Repository)
+		Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
+		ready := meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Reason).To(Equal("VolumeClaimTerminating"), "an old claim that is going away is not a conflict")
+		Expect(ready.Message).To(ContainSubstring(claim.Name))
+
+		Expect(k8sClient.Get(ctx, claimKey, claim)).To(Succeed())
+		claim.Finalizers = nil
+		Expect(k8sClient.Update(ctx, claim)).To(Succeed())
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, claimKey, new(corev1.PersistentVolumeClaim)))
+		}).Should(BeTrue())
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, claimKey, claim)).To(Succeed())
+		Expect(metav1.IsControlledBy(claim, current)).To(BeTrue())
+		Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
+		ready = meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
+		Expect(ready.Reason).To(Equal("Provisioning"))
+	})
+
+	It("fails a sync request at once when the Repository bootstrap failed", func() {
+		const repositoryName = "repository-sync-after-failure"
+		ctx := context.Background()
+		repository := &repositoriesv1alpha1.Repository{
+			ObjectMeta: metav1.ObjectMeta{Name: repositoryName, Namespace: testNamespace},
+			Spec: repositoriesv1alpha1.RepositorySpec{
+				Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testRemoteURL},
+				Storage: repositoriesv1alpha1.RepositoryStorageSpec{
+					StorageClassName: testStorageClassName,
+					Size:             resource.MustParse("1Gi"),
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
+		repository.Status.ObservedGeneration = repository.Generation
+		repository.Status.VolumeClaimName = "repository-" + repositoryName
+		repository.Status.Conditions = []metav1.Condition{{
+			Type:               repositoriesv1alpha1.RepositoryConditionStorageReady,
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: repository.Generation,
+			Reason:             "BootstrapFailed",
+			Message:            "fatal: early EOF",
+			LastTransitionTime: metav1.Now(),
+		}}
+		Expect(k8sClient.Status().Update(ctx, repository)).To(Succeed())
+		request := &repositoriesv1alpha1.RepositorySync{
+			ObjectMeta: metav1.ObjectMeta{Name: repositoryName + "-sync", Namespace: testNamespace},
+			Spec:       repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName}},
+		}
+		Expect(k8sClient.Create(ctx, request)).To(Succeed())
+		reconciler := &RepositorySyncReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: repositoryTestRunnerImage}
+		requestKey := client.ObjectKeyFromObject(request)
+		for range 3 {
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: requestKey})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(k8sClient.Get(ctx, requestKey, request)).To(Succeed())
+		succeeded := meta.FindStatusCondition(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
+		Expect(succeeded).NotTo(BeNil())
+		Expect(succeeded.Status).To(Equal(metav1.ConditionFalse))
+		Expect(succeeded.Message).To(ContainSubstring("fatal: early EOF"))
+		Expect(request.Finalizers).To(BeEmpty(), "a failed request releases the Repository and can expire")
+		Expect(k8sClient.Delete(ctx, request)).To(Succeed())
 	})
 
 	It("rejects a non-positive parent volume size", func() {
@@ -161,7 +352,7 @@ var _ = Describe("Repository Controller", func() {
 			},
 		}
 
-		job := repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), "ghcr.io/example/rc/runner:test", credential)
+		job := repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), repositoryTestRunnerImage, credential)
 		container := job.Spec.Template.Spec.Containers[0]
 		Expect(container.Env).To(ContainElement(corev1.EnvVar{
 			Name:  "GIT_SSH_COMMAND",
@@ -184,7 +375,7 @@ var _ = Describe("Repository Controller", func() {
 			},
 		}
 
-		job := repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), "ghcr.io/example/rc/runner:test", nil)
+		job := repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), repositoryTestRunnerImage, nil)
 		args := job.Spec.Template.Spec.Containers[0].Args
 
 		Expect(args[5]).To(Equal(repositorySubmoduleModeNone))
@@ -203,7 +394,7 @@ var _ = Describe("Repository Controller", func() {
 			},
 		}
 
-		job := repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), "ghcr.io/example/rc/runner:test", nil)
+		job := repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), repositoryTestRunnerImage, nil)
 		args := job.Spec.Template.Spec.Containers[0].Args
 
 		Expect(args[5]).To(Equal(repositorySubmoduleModeDirect))
@@ -224,7 +415,7 @@ var _ = Describe("Repository Controller", func() {
 			},
 		}
 
-		job := repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), "ghcr.io/example/rc/runner:test", nil)
+		job := repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), repositoryTestRunnerImage, nil)
 		args := job.Spec.Template.Spec.Containers[0].Args
 		script := args[1]
 		resetIndex := strings.Index(script, "git -C /repository reset --hard")

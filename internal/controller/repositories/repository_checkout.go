@@ -18,6 +18,7 @@ package repositories
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -41,16 +42,32 @@ const (
 	repositorySubmoduleFailurePrefix = "submodule-failed "
 )
 
+// NOTICE: a checkout Job retries failed attempts so that a transient network
+// error, such as a TLS connection reset during fetch, does not fail the
+// Repository. The Job controller delays each retry exponentially (10s, 20s,
+// 40s, capped at 6 minutes); see
+// https://kubernetes.io/docs/concepts/workloads/controllers/job/#pod-backoff-failure-policy.
+// The checkout script exits with the two codes below for failures that a
+// retry cannot fix, and the Job's PodFailurePolicy fails at once on them.
+const (
+	repositoryCheckoutBackoffLimit   int32 = 3
+	repositoryCheckoutExitUsage      int32 = 64
+	repositoryCheckoutExitSubmodules int32 = 65
+)
+
 // checkoutResult is the checkout container's termination message: the
 // resolved commit, then one line per submodule the script could not update.
+// output keeps the whole message, which is the tail of the container log when
+// the script failed before writing a result.
 type checkoutResult struct {
 	commit            string
 	submoduleFailures []string
+	output            string
 }
 
 func parseCheckoutResult(message string) checkoutResult {
 	lines := strings.Split(strings.TrimSpace(message), "\n")
-	result := checkoutResult{}
+	result := checkoutResult{output: strings.TrimSpace(message)}
 	if commit := strings.TrimSpace(lines[0]); resolvedCommitPattern.MatchString(commit) {
 		result.commit = commit
 	}
@@ -67,26 +84,45 @@ func parseCheckoutResult(message string) checkoutResult {
 	return result
 }
 
-// readCheckoutResult reads the result of a checkout Job's terminated container.
-// A failed checkout still reports the submodules that failed it. found is
-// false when its Pod is gone, for example after Job TTL cleanup.
+// readCheckoutResult reads the result of a checkout Job's latest terminated
+// attempt. A failed checkout still reports the submodules or the Git error that
+// failed it. found is false when its Pods are gone, for example after Job TTL
+// cleanup.
 func readCheckoutResult(ctx context.Context, reader client.Reader, job *batchv1.Job) (checkoutResult, bool, error) {
 	pods := new(corev1.PodList)
 	if err := reader.List(ctx, pods, client.InNamespace(job.Namespace), client.MatchingLabels{batchv1.JobNameLabel: job.Name}); err != nil {
 		return checkoutResult{}, false, err
 	}
+	var latest *corev1.ContainerStateTerminated
 	for _, pod := range pods.Items {
 		if !metav1.IsControlledBy(&pod, job) {
 			continue
 		}
 		for _, container := range pod.Status.ContainerStatuses {
-			if end := container.State.Terminated; container.Name == repositoryCheckoutContainer && end != nil {
-				return parseCheckoutResult(end.Message), true, nil
+			end := container.State.Terminated
+			if container.Name == repositoryCheckoutContainer && end != nil && (latest == nil || latest.FinishedAt.Before(&end.FinishedAt)) {
+				latest = end
 			}
 		}
 	}
+	if latest == nil {
+		return checkoutResult{}, false, nil
+	}
 
-	return checkoutResult{}, false, nil
+	return parseCheckoutResult(latest.Message), true, nil
+}
+
+// checkoutFailureMessage explains a failed checkout with its latest attempt.
+// The Job's own message only says that the Job ran out of retries.
+func checkoutFailureMessage(job *batchv1.Job, result checkoutResult, jobMessage string) string {
+	switch {
+	case len(result.submoduleFailures) > 0:
+		return submoduleCheckoutFailedMessage(result.submoduleFailures)
+	case result.output != "":
+		return fmt.Sprintf("Checkout failed after %d attempt(s): %s", job.Status.Failed, result.output)
+	default:
+		return jobMessage
+	}
 }
 
 // repositoryCredential resolves only the credential selected by the Repository.
@@ -129,7 +165,6 @@ func repositoryCheckoutJob(
 		strconv.Itoa(len(auth.headerArgs)/2),
 	)
 	args = append(args, auth.headerArgs...)
-	backoffLimit := int32(0)
 	allowPrivilegeEscalation := false
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -141,20 +176,35 @@ func repositoryCheckoutJob(
 			},
 		},
 		Spec: batchv1.JobSpec{
-			BackoffLimit: &backoffLimit,
+			BackoffLimit: new(repositoryCheckoutBackoffLimit),
+			PodFailurePolicy: &batchv1.PodFailurePolicy{
+				Rules: []batchv1.PodFailurePolicyRule{{
+					Action: batchv1.PodFailurePolicyActionFailJob,
+					OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
+						ContainerName: new(repositoryCheckoutContainer),
+						Operator:      batchv1.PodFailurePolicyOnExitCodesOpIn,
+						Values: []int32{
+							repositoryCheckoutExitUsage,
+							repositoryCheckoutExitSubmodules,
+						},
+					},
+				}},
+			},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"rc.ayaka.io/repository": repository.Name}},
 				Spec: corev1.PodSpec{
 					RestartPolicy:   corev1.RestartPolicyNever,
 					SecurityContext: runtimepolicy.AgentPodSecurityContext(),
 					Containers: []corev1.Container{{
-						Name:         repositoryCheckoutContainer,
-						Image:        runnerImage,
-						Command:      []string{"sh"},
-						Args:         args,
-						WorkingDir:   "/repository",
-						Env:          append([]corev1.EnvVar{{Name: "HOME", Value: "/tmp"}}, auth.env...),
-						VolumeMounts: append([]corev1.VolumeMount{{Name: workerVolumeName, MountPath: workerMountPath}}, auth.mounts...),
+						Name:       repositoryCheckoutContainer,
+						Image:      runnerImage,
+						Command:    []string{"sh"},
+						Args:       args,
+						WorkingDir: "/repository",
+						// A failed attempt writes no result; its log tail explains it.
+						TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+						Env:                      append([]corev1.EnvVar{{Name: "HOME", Value: "/tmp"}}, auth.env...),
+						VolumeMounts:             append([]corev1.VolumeMount{{Name: workerVolumeName, MountPath: workerMountPath}}, auth.mounts...),
 						SecurityContext: &corev1.SecurityContext{
 							AllowPrivilegeEscalation: &allowPrivilegeEscalation,
 							Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{allCapabilitiesDrop}},

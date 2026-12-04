@@ -23,7 +23,10 @@ import (
 	workspaces "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
-const testName = "demo"
+const (
+	testName      = "demo"
+	testNamespace = "default"
+)
 
 func TestNamesAreStableAndSeparated(t *testing.T) {
 	t.Parallel()
@@ -72,7 +75,7 @@ func TestResolvePreservesOwnedClaimsAndRejectsForeignReferences(t *testing.T) {
 	t.Parallel()
 	for _, role := range []Role{Repository, Worktree, WorkspaceHome, EnvironmentCurrent, EnvironmentDraft} {
 		t.Run(string(role), func(t *testing.T) {
-			owner := &workspaces.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: "default", UID: types.UID("current")}}
+			owner := &workspaces.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: types.UID("current")}}
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
 			require.NoError(t, workspaces.AddToScheme(scheme))
@@ -128,7 +131,7 @@ func TestPreflightRejectsOccupiedClaimsForEveryKind(t *testing.T) {
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
 			owner.SetName(testName)
-			owner.SetNamespace("default")
+			owner.SetNamespace(testNamespace)
 			kube := fake.NewClientBuilder().WithScheme(scheme).Build()
 			require.NoError(t, Preflight(t.Context(), kube, owner, scenario.role, scenario.revision))
 			claimName := Name(scenario.role, owner.GetName(), scenario.revision)
@@ -151,8 +154,37 @@ func TestResolvePropagatesReadFailures(t *testing.T) {
 			return denied
 		},
 	}).Build()
-	owner := &workspaces.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: "default", UID: "uid"}}
+	owner := &workspaces.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: "uid"}}
 	_, _, err := Resolve(t.Context(), kube, owner, WorkspaceHome, 0, "")
 	require.ErrorIs(t, err, denied)
 	require.ErrorIs(t, Preflight(t.Context(), kube, owner, WorkspaceHome, 0), denied)
+}
+
+func TestTerminatingClaimIsReportedSeparately(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, repositories.AddToScheme(scheme))
+	previous := &repositories.Repository{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: "previous"}}
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+		Name:       Name(Repository, testName, 0),
+		Namespace:  testNamespace,
+		Finalizers: []string{"kubernetes.io/pvc-protection"},
+	}}
+	require.NoError(t, controllerutil.SetControllerReference(previous, claim, scheme))
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(claim).Build()
+	require.NoError(t, kube.Delete(t.Context(), claim))
+
+	current := &repositories.Repository{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: "current"}}
+	err := Preflight(t.Context(), kube, current, Repository, 0)
+	require.True(t, IsConflict(err), "a terminating claim still cannot be used")
+	require.True(t, IsTerminating(err), "callers may wait for a terminating claim to disappear")
+	_, found, err := Resolve(t.Context(), kube, current, Repository, 0, "")
+	require.True(t, IsTerminating(err))
+	require.NotNil(t, found)
+
+	require.NoError(t, kube.Create(t.Context(), &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: Name(Worktree, testName, 0), Namespace: testNamespace}}))
+	err = Preflight(t.Context(), kube, current, Worktree, 0)
+	require.True(t, IsConflict(err))
+	require.False(t, IsTerminating(err), "a live foreign claim is a real conflict")
 }

@@ -18,6 +18,27 @@ import (
 
 const bootstrapFailedReason = "BootstrapFailed"
 
+// storageFailureReasons are the StorageReady reasons that stay false until the
+// Repository spec or its cluster state changes. Other false reasons are
+// progress, such as provisioning or waiting for an old PVC to be deleted.
+var storageFailureReasons = map[string]bool{
+	"VolumeClaimConflict":           true,
+	"StorageClassChangeUnsupported": true,
+	"VolumeShrinkUnsupported":       true,
+	"CredentialNotFound":            true,
+	bootstrapFailedReason:           true,
+	"BootstrapJobConflict":          true,
+}
+
+// storageFailure returns the Repository's error when condition reports a
+// failure that waiting cannot resolve.
+func storageFailure(condition *metav1.Condition) error {
+	if condition == nil || condition.Status != metav1.ConditionFalse || !storageFailureReasons[condition.Reason] {
+		return nil
+	}
+	return fmt.Errorf("repository failed: %s", condition.Message)
+}
+
 // CloneRequest describes one Repository resource to create from a Git remote.
 type CloneRequest struct {
 	Namespace     string
@@ -85,7 +106,9 @@ func (c *RepositoryClient) Clone(ctx context.Context, request CloneRequest) (*re
 		}
 	}
 
-	if err := volumeclaim.Preflight(ctx, c.Client, repository, volumeclaim.Repository, 0); err != nil {
+	// A PVC still terminating after the previous Repository of this name was
+	// deleted is not a conflict: the controller waits until it is gone.
+	if err := volumeclaim.Preflight(ctx, c.Client, repository, volumeclaim.Repository, 0); err != nil && !volumeclaim.IsTerminating(err) {
 		return nil, err
 	}
 	if err := c.Create(ctx, repository); err != nil {
@@ -109,11 +132,10 @@ func (c *RepositoryClient) Wait(ctx context.Context, repository *repositoriesv1a
 		if condition == nil || condition.Status == metav1.ConditionUnknown {
 			return false, nil
 		}
+		if err := storageFailure(condition); err != nil {
+			return false, err
+		}
 		if condition.Status == metav1.ConditionFalse {
-			switch condition.Reason {
-			case "VolumeClaimConflict", "StorageClassChangeUnsupported", "VolumeShrinkUnsupported", "CredentialNotFound", bootstrapFailedReason, "BootstrapJobConflict":
-				return false, fmt.Errorf("repository failed: %s", condition.Message)
-			}
 			return false, nil
 		}
 

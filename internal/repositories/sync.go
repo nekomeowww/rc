@@ -18,10 +18,29 @@ type SyncClient struct{ client.Client }
 
 // Start requests a fetch and reset using the Repository's configured credentials
 // and ref. The controller captures configuration when it admits the request.
+// A Repository that is missing or has failed is reported without creating a
+// request. The request is owned by the Repository, so deleting the Repository
+// also deletes requests that never finished.
 func (c *SyncClient) Start(ctx context.Context, namespace, repository string) (*repositoriesv1alpha1.RepositorySync, error) {
+	parent := new(repositoriesv1alpha1.Repository)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: repository}, parent); err != nil {
+		return nil, fmt.Errorf("get Repository %q: %w", repository, err)
+	}
+	if err := storageFailure(meta.FindStatusCondition(parent.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)); err != nil {
+		return nil, err
+	}
 	request := &repositoriesv1alpha1.RepositorySync{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, GenerateName: repository + "-sync-"},
-		Spec:       repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository}},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:    namespace,
+			GenerateName: repository + "-sync-",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: repositoriesv1alpha1.GroupVersion.String(),
+				Kind:       "Repository",
+				Name:       parent.Name,
+				UID:        parent.UID,
+			}},
+		},
+		Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository}},
 	}
 	if err := c.Create(ctx, request); err != nil {
 		return nil, fmt.Errorf("create RepositorySync: %w", err)

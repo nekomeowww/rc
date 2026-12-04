@@ -2,8 +2,10 @@ package repositories
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -29,8 +31,9 @@ import (
 )
 
 const (
-	syncTestRunnerImage = "sync-runner:test"
-	testSyncPodName     = "sync-pod"
+	testBackoffLimitMessage = "Job has reached the specified backoff limit"
+	syncTestRunnerImage     = "sync-runner:test"
+	testSyncPodName         = "sync-pod"
 )
 
 func syncFixture(t *testing.T) (client.Client, *repositoriesv1alpha1.Repository, *repositoriesv1alpha1.RepositorySync) {
@@ -157,7 +160,7 @@ func TestSyncFailurePolicyFailNamesFailedSubmodules(t *testing.T) {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: testSyncPodName, Namespace: repository.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}}, Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{Name: job.Spec.Template.Spec.Containers[0].Name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 65, Message: message}}}}}}
 	require.NoError(t, controllerutil.SetControllerReference(job, pod, c.Scheme()))
 	require.NoError(t, c.Create(t.Context(), pod))
-	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded", Message: "Job has reached the specified backoff limit"}}
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded", Message: testBackoffLimitMessage}}
 	require.NoError(t, c.Status().Update(t.Context(), job))
 	reconcileSync(t, c, request)
 
@@ -316,4 +319,92 @@ func TestSyncMountsRecordedRepositoryClaim(t *testing.T) {
 	job := new(batchv1.Job)
 	require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(request), job))
 	require.Equal(t, repository.Status.VolumeClaimName, job.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
+}
+
+func TestSyncFailsFastWhenRepositoryFailed(t *testing.T) {
+	t.Parallel()
+	c, repository, request := syncFixture(t)
+	repository.Status.Conditions = []metav1.Condition{{
+		Type:               repositoriesv1alpha1.RepositoryConditionStorageReady,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: repository.Generation,
+		Reason:             "BootstrapFailed",
+		Message:            "fatal: early EOF",
+	}}
+	require.NoError(t, c.Status().Update(t.Context(), repository))
+	reconcileSync(t, c, request)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	succeeded := meta.FindStatusCondition(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
+	require.NotNil(t, succeeded)
+	require.Equal(t, metav1.ConditionFalse, succeeded.Status, "a failed Repository cannot become ready by waiting")
+	require.Equal(t, "RepositoryFailed", succeeded.Reason)
+	require.Contains(t, succeeded.Message, "BootstrapFailed")
+	require.Contains(t, succeeded.Message, "fatal: early EOF")
+	require.NotNil(t, request.Status.CompletedAt, "a terminal request starts its retention clock")
+	jobs := new(batchv1.JobList)
+	require.NoError(t, c.List(t.Context(), jobs))
+	require.Empty(t, jobs.Items)
+}
+
+func TestCheckoutJobRetriesTransientFailures(t *testing.T) {
+	t.Parallel()
+	_, repository, _ := syncFixture(t)
+	job := repositoryCheckoutJob(repository, "checkout", syncTestRunnerImage, nil)
+	require.Equal(t, new(repositoryCheckoutBackoffLimit), job.Spec.BackoffLimit)
+	require.Positive(t, repositoryCheckoutBackoffLimit)
+	require.NotNil(t, job.Spec.PodFailurePolicy, "configuration and submodule policy failures must not be retried")
+	rule := job.Spec.PodFailurePolicy.Rules[0]
+	require.Equal(t, batchv1.PodFailurePolicyActionFailJob, rule.Action)
+	require.Equal(t, new(repositoryCheckoutContainer), rule.OnExitCodes.ContainerName)
+	require.Equal(t, []int32{repositoryCheckoutExitUsage, repositoryCheckoutExitSubmodules}, rule.OnExitCodes.Values)
+	container := job.Spec.Template.Spec.Containers[0]
+	require.Equal(t, corev1.TerminationMessageFallbackToLogsOnError, container.TerminationMessagePolicy, "a failed attempt reports its Git error")
+	require.Contains(t, container.Args[1], "exit "+strconv.Itoa(int(repositoryCheckoutExitUsage)))
+	require.Contains(t, container.Args[1], "exit "+strconv.Itoa(int(repositoryCheckoutExitSubmodules)))
+}
+
+func checkoutAttemptPod(t *testing.T, c client.Client, job *batchv1.Job, name string, finished time.Time, message string) {
+	t.Helper()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: job.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodFailed,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: repositoryCheckoutContainer,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+					ExitCode:   128,
+					FinishedAt: metav1.NewTime(finished),
+					Message:    message,
+				}},
+			}},
+		},
+	}
+	require.NoError(t, controllerutil.SetControllerReference(job, pod, c.Scheme()))
+	require.NoError(t, c.Create(t.Context(), pod))
+}
+
+func TestSyncFailureReportsLastAttemptOutput(t *testing.T) {
+	t.Parallel()
+	c, repository, request := syncFixture(t)
+	reconcileSync(t, c, request)
+	job := new(batchv1.Job)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
+	now := time.Now()
+	checkoutAttemptPod(t, c, job, "attempt-2", now, "fatal: unable to access remote: Could not resolve host\n")
+	checkoutAttemptPod(t, c, job, "attempt-1", now.Add(-time.Minute), "error: RPC failed; curl 56 recv error\nfatal: early EOF\n")
+	job.Status.Failed = 2
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded", Message: testBackoffLimitMessage}}
+	require.NoError(t, c.Status().Update(t.Context(), job))
+	reconcileSync(t, c, request)
+
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	succeeded := meta.FindStatusCondition(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
+	require.NotNil(t, succeeded)
+	require.Equal(t, metav1.ConditionFalse, succeeded.Status)
+	require.Contains(t, succeeded.Message, "2 attempt(s)")
+	require.Contains(t, succeeded.Message, "Could not resolve host", "report the latest attempt")
+	require.NotContains(t, succeeded.Message, "early EOF")
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
+	ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
+	require.Contains(t, ready.Message, "Could not resolve host")
 }

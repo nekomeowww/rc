@@ -70,7 +70,10 @@ func legacyName(role Role, name string, revision int64) string {
 
 // ConflictError reports the actual PVC owner without permitting adoption.
 // A same-name CR recreated with a new UID is a different owner.
-type ConflictError struct{ message string }
+type ConflictError struct {
+	message     string
+	terminating bool
+}
 
 func (e *ConflictError) Error() string { return e.message }
 
@@ -78,6 +81,14 @@ func (e *ConflictError) Error() string { return e.message }
 func IsConflict(err error) bool {
 	var conflict *ConflictError
 	return errors.As(err, &conflict)
+}
+
+// IsTerminating reports a conflict with a PVC that is already being deleted.
+// Unlike other conflicts it resolves itself once the deletion finishes, so a
+// caller can wait for it instead of failing.
+func IsTerminating(err error) bool {
+	var conflict *ConflictError
+	return errors.As(err, &conflict) && conflict.terminating
 }
 
 // CheckOwner rejects unowned, foreign-owned, or terminating PVCs. It must run
@@ -93,7 +104,10 @@ func CheckOwner(claim *corev1.PersistentVolumeClaim, owner client.Object) error 
 	if !claim.DeletionTimestamp.IsZero() {
 		actual += "; PVC is terminating"
 	}
-	return &ConflictError{message: fmt.Sprintf("PVC %s/%s cannot be used by %T %s (UID %s): %s", claim.Namespace, claim.Name, owner, owner.GetName(), owner.GetUID(), actual)}
+	return &ConflictError{
+		message:     fmt.Sprintf("PVC %s/%s cannot be used by %T %s (UID %s): %s", claim.Namespace, claim.Name, owner, owner.GetName(), owner.GetUID(), actual),
+		terminating: !claim.DeletionTimestamp.IsZero(),
+	}
 }
 
 // Resolve pins recorded names, recovers an owned legacy PVC after an interrupted

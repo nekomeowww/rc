@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -26,6 +27,10 @@ const (
 	// Source: https://github.com/railwayapp/railpack/blob/v0.45.0/core/providers/rust/rust.go#L20
 	DefaultVersion = "1.98"
 )
+
+// tomlTable matches the [toolchain] table header of a rust-toolchain file
+// written in TOML.
+var tomlTable = regexp.MustCompile(`(?m)^\s*\[toolchain\]\s*$`)
 
 // versionFiles are the plain version files railpack reads.
 var versionFiles = []string{
@@ -91,8 +96,9 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	}
 
 	var (
-		cargo manifest
-		tc    toolchain
+		cargo    manifest
+		tc       toolchain
+		legacyTC toolchain
 	)
 	if err := decode(fsys, ManifestFile, &cargo); err != nil {
 		return nil, err
@@ -100,9 +106,21 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err := decode(fsys, ToolchainFile, &tc); err != nil {
 		return nil, err
 	}
-	legacy, err := versionfile.Read(fsys, LegacyToolchainFile)
+
+	// rust-toolchain holds either a bare channel name or the TOML of
+	// rust-toolchain.toml; a [toolchain] table tells them apart.
+	// Reference: https://rust-lang.github.io/rustup/overrides.html#the-toolchain-file
+	data, _, err := detect.ReadFile(fsys, LegacyToolchainFile)
 	if err != nil {
 		return nil, err
+	}
+	var legacy string
+	if tomlTable.Match(data) {
+		if err := decode(fsys, LegacyToolchainFile, &legacyTC); err != nil {
+			return nil, err
+		}
+	} else if versions := versionfile.Parse(data); len(versions) > 0 {
+		legacy = versions[0]
 	}
 
 	sources := []detect.VersionSource{
@@ -113,6 +131,14 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		{
 			Version: tc.Toolchain.Version,
 			Source:  ToolchainFile + " > toolchain > version",
+		},
+		{
+			Version: legacyTC.Toolchain.Channel,
+			Source:  LegacyToolchainFile + " > toolchain > channel",
+		},
+		{
+			Version: legacyTC.Toolchain.Version,
+			Source:  LegacyToolchainFile + " > toolchain > version",
 		},
 		{
 			Version: legacy,

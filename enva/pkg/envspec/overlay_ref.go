@@ -115,7 +115,6 @@ func (o OverlayRef) validateInputs(at fieldPath) error {
 			errs = append(errs, newFieldError(at.Field("lockPath"), RuleRequired, "%q is not among files", o.LockPath))
 		}
 	}
-	total := 0
 	for _, name := range slices.Sorted(maps.Keys(o.Files)) {
 		clean := path.Clean(name)
 		if name == "" || path.IsAbs(name) || clean != name || clean == ".." || strings.HasPrefix(clean, "../") {
@@ -126,13 +125,23 @@ func (o OverlayRef) validateInputs(at fieldPath) error {
 				name,
 			))
 		}
-		total += len(name) + len(o.Files[name])
 	}
-	if total > MaxOverlayFilesBytes {
+	if total := o.filesBytes(); total > MaxOverlayFilesBytes {
 		errs = append(errs, newFieldError(files, RuleSize, "files hold %d bytes, more than %d", total, MaxOverlayFilesBytes))
 	}
 
 	return errors.Join(errs...)
+}
+
+// filesBytes returns the size of Files that counts toward
+// MaxOverlayFilesBytes: every name and content.
+func (o OverlayRef) filesBytes() int {
+	total := 0
+	for name, content := range o.Files {
+		total += len(name) + len(content)
+	}
+
+	return total
 }
 
 // MountPathOrDefault returns where the overlay is built and mounted: its

@@ -1,0 +1,43 @@
+[workspace]
+channels = ["https://prefix.dev/conda-forge"]
+platforms = ["linux-64", "win-64", "osx-64", "osx-arm64"]
+name = "rattler-build"
+
+[tasks]
+test = "cargo test --workspace --all-targets"
+
+[dependencies]
+rust-src = ">=1.99.1,<1.100"
+sccache = ">=0.17.0,<0.18"
+pytest = ">=9.1.1,<10"
+
+[target.linux-64.dependencies]
+clang = ">=23.1.0,<24"
+mold = ">=2.40.4,<3"
+
+[environments.default]
+solve-group = "default"
+
+[environments.default.dependencies]
+tbump = ">=6.9.0,<7"
+
+[environments.docs]
+no-default-feature = true
+
+[environments.docs.dependencies]
+mkdocstrings = ">=1.0.6,<2"
+ruff = ">=0.16.6,<0.17"
+
+[environments.lint]
+solve-group = "default"
+
+[environments.lint.dependencies]
+actionlint = ">=1.7.12,<2"
+ruff = ">=0.16.6,<0.17"
+
+[environments.packaging]
+no-default-feature = true
+
+[environments.packaging.dependencies]
+python = ">=3.14.7,<4"
+tomlkit = ">=0.15.1,<0.16"

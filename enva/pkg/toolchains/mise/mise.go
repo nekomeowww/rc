@@ -5,12 +5,14 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
 
 	"github.com/nekomeowww/rc/enva/pkg/detect"
+	"github.com/nekomeowww/rc/enva/pkg/toolchains/packagejson"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/toolversions"
 )
 
@@ -61,12 +63,103 @@ func (Detector) Name() string {
 	return Name
 }
 
+// idiomaticFiles lists, by the name mise keys a tool by, the version files
+// of other tools that mise reads for the tool once
+// idiomatic_version_file_enable_tools lists it.
+//
+// Ported from the idiomatic_files of the mise registry entries of the tools
+// rc's detectors report.
+// Source: https://github.com/jdx/mise/tree/v2026.12.2/registry
+// License: MIT, see enva/third_party/mise/LICENSE.
+var idiomaticFiles = map[string][]string{
+	"bun": {
+		".bun-version",
+		packagejson.JSONFile,
+	},
+	"deno": {
+		".deno-version",
+		packagejson.JSONFile,
+	},
+	"dotnet": {
+		"global.json",
+	},
+	"elixir": {
+		".exenv-version",
+	},
+	"go": {
+		".go-version",
+		"go.mod",
+		"go.work",
+	},
+	"java": {
+		".java-version",
+		".sdkmanrc",
+	},
+	"node": {
+		".nvmrc",
+		".node-version",
+		packagejson.JSONFile,
+	},
+	"npm": {
+		packagejson.JSONFile,
+	},
+	"pnpm": {
+		packagejson.JSONFile,
+	},
+	"python": {
+		".python-version",
+		".python-versions",
+	},
+	"ruby": {
+		".ruby-version",
+		"Gemfile",
+	},
+	"rust": {
+		"rust-toolchain.toml",
+	},
+	"yarn": {
+		".yvmrc",
+		packagejson.JSONFile,
+	},
+	"zig": {
+		".zig-version",
+	},
+}
+
+// config is the part of a mise configuration file the detector reads.
+// Reference: https://github.com/jdx/mise/blob/v2026.12.2/docs/configuration.md#tools
+// Reference: https://github.com/jdx/mise/blob/v2026.12.2/docs/environments/index.md
+type config struct {
+	Tools    map[string]any `toml:"tools"`
+	Env      any            `toml:"env"`
+	Settings struct {
+		IdiomaticVersionFileEnableTools []string `toml:"idiomatic_version_file_enable_tools"`
+	} `toml:"settings"`
+}
+
 // Detect reads the mise configuration files and .tool-versions from the
 // repository root.
+//
+// A version written as a template, such as {{ exec(command="...") }}, and a
+// tool mise reads from an idiomatic version file are reported as resolved at
+// build: mise evaluates them when it installs, and rc never does. They carry
+// no version, so the version another detector reads for the tool still
+// counts. mise reads idiomatic version files only for the tools
+// idiomatic_version_file_enable_tools lists.
+// Reference: https://github.com/jdx/mise/blob/v2026.12.2/settings.toml
+//
+// [env] is reported on the tool manager result with its values as written,
+// for review; mise evaluates them when it activates the environment.
+//
+// TODO: [plugins] is not reported yet. It is repository code that installs
+// tools, and the project planning slice of the shared environment design
+// decides where it runs.
 func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	var (
-		tools   []detect.Result
-		sources []string
+		tools     []detect.Result
+		sources   []string
+		idiomatic []string
+		env       = make(map[string]string)
 	)
 	add := func(found []detect.Result) {
 		for _, tool := range found {
@@ -86,12 +179,18 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		if !ok {
 			continue
 		}
-		found, err := parseConfig(name, data)
-		if err != nil {
-			return nil, err
+		var cfg config
+		if _, err := toml.Decode(string(data), &cfg); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", name, err)
 		}
 		sources = append(sources, name)
-		add(found)
+		add(toolsOf(name, cfg.Tools))
+		for key, value := range envOf(cfg.Env) {
+			if _, ok := env[key]; !ok {
+				env[key] = value
+			}
+		}
+		idiomatic = append(idiomatic, cfg.Settings.IdiomaticVersionFileEnableTools...)
 	}
 
 	data, ok, err := detect.ReadFile(fsys, toolversions.File)
@@ -102,12 +201,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		sources = append(sources, toolversions.File)
 		for _, tool := range toolversions.Parse(data) {
 			add([]detect.Result{
-				{
-					Group:   detect.GroupTool,
-					Name:    ToolName(tool.Name),
-					Version: tool.Version(),
-					Source:  toolversions.File,
-				},
+				newTool(toolversions.File, ToolName(tool.Name), tool.Versions),
 			})
 		}
 	}
@@ -116,64 +210,145 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		return nil, nil
 	}
 
+	for _, tool := range idiomatic {
+		tool = ToolName(tool)
+		file, err := detect.FindFirst(fsys, idiomaticFiles[tool]...)
+		if err != nil {
+			return nil, err
+		}
+		if file == "" {
+			continue
+		}
+		add([]detect.Result{
+			{
+				Group:           detect.GroupTool,
+				Name:            tool,
+				ResolvedAtBuild: true,
+				Source:          file,
+			},
+		})
+	}
+
+	if len(env) == 0 {
+		env = nil
+	}
+
 	return append([]detect.Result{
 		{
 			Group:  detect.GroupToolManager,
 			Name:   Name,
 			Source: sources[0],
+			Env:    env,
 		},
 	}, tools...), nil
 }
 
-// parseConfig reads the [tools] table of a mise configuration file. A tool
-// is a version string, an array of versions whose first one mise installs,
-// or a table with a version key.
-// Reference: https://github.com/jdx/mise/blob/v2026.12.2/docs/configuration.md#tools
-func parseConfig(name string, data []byte) ([]detect.Result, error) {
-	var cfg struct {
-		Tools map[string]any `toml:"tools"`
-	}
-	if _, err := toml.Decode(string(data), &cfg); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", name, err)
-	}
-
-	names := make([]string, 0, len(cfg.Tools))
-	for tool := range cfg.Tools {
-		names = append(names, tool)
-	}
-	slices.Sort(names)
-
+// toolsOf reads the [tools] table of the configuration file name. A tool is
+// a version string, an array of versions mise installs with the first one
+// active, or a table with a version key.
+func toolsOf(name string, table map[string]any) []detect.Result {
 	var results []detect.Result
-	for _, tool := range names {
-		version := strings.TrimSpace(versionOf(cfg.Tools[tool]))
-		if version == "" {
+	for _, tool := range slices.Sorted(maps.Keys(table)) {
+		versions := versionsOf(table[tool])
+		if len(versions) == 0 {
 			continue
 		}
-		results = append(results, detect.Result{
-			Group:   detect.GroupTool,
-			Name:    ToolName(tool),
-			Version: version,
-			Source:  name + " > tools > " + tool,
-		})
+		results = append(results, newTool(name+" > tools > "+tool, ToolName(tool), versions))
 	}
 
-	return results, nil
+	return results
 }
 
-func versionOf(value any) string {
+// newTool returns the tool result for versions, the first one active. A
+// template is left to mise to resolve.
+func newTool(source, name string, versions []string) detect.Result {
+	result := detect.Result{
+		Group:  detect.GroupTool,
+		Name:   name,
+		Source: source,
+	}
+	if slices.ContainsFunc(versions, isTemplate) {
+		result.ResolvedAtBuild = true
+		return result
+	}
+	result.Version = versions[0]
+	result.ExtraVersions = versions[1:]
+	if len(result.ExtraVersions) == 0 {
+		result.ExtraVersions = nil
+	}
+
+	return result
+}
+
+// isTemplate reports whether version is a mise template, which mise renders
+// with Tera before it uses the version.
+// Reference: https://github.com/jdx/mise/blob/v2026.12.2/docs/templates.md
+func isTemplate(version string) bool {
+	return strings.Contains(version, "{{") || strings.Contains(version, "{%")
+}
+
+func versionsOf(value any) []string {
+	var versions []string
 	switch v := value.(type) {
 	case string:
-		return v
+		versions = append(versions, strings.TrimSpace(v))
 	case []any:
-		if len(v) > 0 {
-			return versionOf(v[0])
+		for _, item := range v {
+			versions = append(versions, versionsOf(item)...)
 		}
 	case map[string]any:
 		version, _ := v["version"].(string)
-		return version
+		versions = append(versions, strings.TrimSpace(version))
 	}
 
-	return ""
+	return slices.DeleteFunc(versions, func(v string) bool {
+		return v == ""
+	})
+}
+
+// envOf reads an [env] table, or the tables of a repeated [[env]] in order,
+// as written. A value can be a string, a number, a boolean, or a table with
+// value or default. false unsets a variable and required declares one
+// something else sets, so neither has a value.
+//
+// NOTICE: the "_" directives (_.path, _.file, _.source, _.python.venv) are
+// skipped. They load values from files and scripts that only mise env can
+// evaluate.
+func envOf(value any) map[string]string {
+	env := make(map[string]string)
+	tables, ok := value.([]map[string]any)
+	if !ok {
+		if table, ok := value.(map[string]any); ok {
+			tables = []map[string]any{
+				table,
+			}
+		}
+	}
+	for _, table := range tables {
+		for key, raw := range table {
+			if key == "_" {
+				continue
+			}
+			switch v := raw.(type) {
+			case string:
+				env[key] = v
+			case int64, float64:
+				env[key] = fmt.Sprint(v)
+			case bool:
+				if v {
+					env[key] = "true"
+				}
+			case map[string]any:
+				if s, ok := v["value"].(string); ok {
+					env[key] = s
+				} else if s, ok := v["default"].(string); ok {
+					env[key] = s
+				}
+			}
+		}
+	}
+
+	return env
 }
 
 // ToolName returns the name mise keys a tool by, so a tool spelled the asdf

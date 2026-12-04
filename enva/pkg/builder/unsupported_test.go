@@ -4,7 +4,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/nekomeowww/rc/enva/pkg/detect"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 )
 
@@ -57,4 +59,38 @@ func TestFindUnsupportedFields(t *testing.T) {
 		"userSpace.maintenance",
 	}, FindUnsupportedFields(spec), "tools and toolManager are another slice's")
 	assert.Empty(t, FindUnsupportedFields(&envspec.EnvSpec{}))
+}
+
+// TestFindUnsupportedFieldsAcceptsDetectedEnvSpecs keeps a repository's
+// detected EnvSpec buildable: detection must not set a field that Apply
+// rejects.
+func TestFindUnsupportedFieldsAcceptsDetectedEnvSpecs(t *testing.T) {
+	t.Parallel()
+
+	spec, err := envspec.NewFromDetection(detect.Results{
+		{
+			Group:  detect.GroupOverlay,
+			Name:   string(envspec.OverlayKindPixi),
+			Source: envspec.PixiManifestFile,
+			Files:  map[string]string{envspec.PixiManifestFile: "[workspace]\nname = \"py\"\n"},
+		},
+		{
+			Group: detect.GroupOverlay,
+			Name:  string(envspec.OverlayKindProto),
+			Files: map[string]string{envspec.ProtoToolsFile: "node = \"22\"\n"},
+		},
+		{
+			Group: detect.GroupToolManager,
+			Name:  string(envspec.ToolManagerMise),
+		},
+		{
+			Group:   detect.GroupTool,
+			Name:    "deno",
+			Version: "2",
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, spec.Overlays, 2)
+
+	assert.Empty(t, FindUnsupportedFields(spec))
 }

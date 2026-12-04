@@ -15,9 +15,11 @@ import (
 // results of nested projects, which have Dir set, are not used. It merges
 // the root results one group at a time:
 //
-//   - each overlay result becomes a default overlay of the kind it names,
-//     built from the files it carries. An overlay of a non-default
-//     environment is named "<kind>-<environment>";
+//   - each overlay result becomes an overlay of the kind it names, built
+//     from the files it carries. An overlay of a non-default environment is
+//     named "<kind>-<environment>". No overlay is marked default: nothing
+//     honors overlays[].default yet, so builder.FindUnsupportedFields
+//     rejects it;
 //   - the first tool manager result sets userSpace.toolManager;
 //   - the first tool result of each tool sets userSpace.tools, so the
 //     detector registered first wins when several report a tool. A tool
@@ -47,8 +49,9 @@ import (
 // The project planning slice of the shared environment design hands such
 // tools to mise.
 //
-// The EnvSpec targets linux/amd64 on the DefaultBasePreset with
-// DefaultWorkdir unless WithPlatform, WithBase, or WithWorkdir set others.
+// The EnvSpec targets linux/amd64 on the DefaultBasePreset without a
+// runtime working directory unless WithPlatform, WithBase, or WithWorkdir
+// set them.
 func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) {
 	o := newOptions(opts...)
 	results = slices.DeleteFunc(slices.Clone(results), func(r detect.Result) bool {
@@ -92,7 +95,6 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 			Kind:     kind,
 			LockPath: r.LockFile,
 			EnvName:  r.EnvName,
-			Default:  true,
 			Files:    r.Files,
 		}
 		if r.EnvName != "" {

@@ -10,7 +10,7 @@ FROM node:26.14.0-bookworm-slim AS claude-code-tools
 # renovate: datasource=npm depName=bun
 ARG BUN_VERSION=1.4.5
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.336
+ARG CLAUDE_CODE_VERSION=2.1.337
 # renovate: datasource=npm depName=pnpm
 ARG PNPM_VERSION=12.26.0
 
@@ -33,7 +33,7 @@ EOF
 FROM ${RUNNER_IMAGE} AS claude-code
 
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.336
+ARG CLAUDE_CODE_VERSION=2.1.337
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="Claude Code environment" \

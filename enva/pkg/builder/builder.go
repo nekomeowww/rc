@@ -98,6 +98,9 @@ type Options struct {
 	// CABundleFile is the CA bundle the overlay tools trust, through
 	// SSL_CERT_FILE. Defaults to overlays.CABundle in ToolsDir.
 	CABundleFile string
+	// Only limits Apply to one part of Spec; Apply replays every part when
+	// it is empty. The capture stages ignore it.
+	Only ApplyPart
 	// StepEnv is the environment every step starts from.
 	StepEnv []string
 	// RunStep runs a step; RunShellStep when nil.

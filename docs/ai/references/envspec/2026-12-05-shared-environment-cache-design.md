@@ -1,6 +1,6 @@
 # Shared environment cache: toolchains, project environments, and caches as sealed artifacts
 
-Status: draft for owner review. Nothing here is implemented. **Call** marks the author's decisions; everything else is an owner decision or a measured fact.
+Status: approved by the owner on 2026-12-05 (see [Decided by the owner](#decided-by-the-owner-2026-12-05)). Nothing here is implemented yet. **Call** marks the author's decisions; everything else is an owner decision or a measured fact.
 
 Related notes:
 
@@ -104,10 +104,38 @@ Where a storage class supports cheap clones, the builder also leaves a VolumeSna
 - **Read-only otherwise.** mise reads toolchains from a read-only directory through `MISE_SHARED_INSTALL_DIRS` ([mise settings](https://mise.jdx.dev/configuration/settings.html)), which gave an 8 KB local footprint. A read-only `MISE_DATA_DIR` fails, because mise rebuilds shims there.
 - **Never install into NFS.**
 
-### 2.5 Fallback
+### 2.5 Registry per namespace
 
-- **Without ImageVolume or a registry,** Workspaces replay with cold local installs, the existing Replay materialization.
+Sharing requires an OCI registry that the builder can push to (owner). The registry is configured per namespace, because a namespace is the sharing boundary (section 6) and multi-tenant deployments give each tenant its own repository.
+
+**Call:** a namespace opts in with a ConfigMap named `rc-environment-cache`:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rc-environment-cache
+  namespace: tenant-a
+data:
+  repository: registry.example.com/tenants/tenant-a/envs
+  pushSecretName: env-cache-push     # kubernetes.io/dockerconfigjson, optional
+  pullSecretName: env-cache-pull     # added to Workspace imagePullSecrets for ImageVolume pulls, optional
+  caBundleConfigMap: registry-ca     # optional
+```
+
+- **Precedence.** The namespace ConfigMap wins. The controller's `--environment-cache-repository` flag is only a default for single-tenant clusters.
+- **Records.** Each managed record copies the resolved repository into its `distribution.image`. This means existing records keep working if the namespace's configuration later changes.
+- **Multi-tenant deployments** (for example, a platform API in front of rc):
+  - The platform creates one repository per tenant (for example, one Amazon ECR repository per tenant) and writes the ConfigMap and Secrets into the tenant's namespace.
+  - Registry tokens that expire (some cloud registries issue 12-hour tokens) are refreshed by that platform. Alternatively, the builder's ServiceAccount uses workload identity and `pushSecretName` is omitted.
+  - Pulls use the Workspace's image pull credentials or the node's registry credential provider.
+- **TODO:** a typed per-namespace config kind may replace the ConfigMap. The trigger is a second setting that needs validation at admission.
+
+### 2.6 Without a registry
+
+- **No registry, no sharing** (owner). Workspaces install locally from cold, which is the existing Replay materialization.
 - The Workspace reports `EnvironmentCache=False` with reason `NoArtifactStore`.
+- The snapshot accelerator (section 2.3) stays optional and independent of the registry.
 
 ## 3. Per-tool mechanics
 
@@ -184,9 +212,9 @@ Prompt hooks must finish in milliseconds and must never run install scripts.
 
 | Stays | Changes | New |
 | --- | --- | --- |
-| Home environments (layer 1), Draft and Commit, revisions, pinning, `rc-env` per-shell switching of Prefix environments, the ImageVolume and Replay materializations | Prefix environments become curated bundles that are attached explicitly. Activation moves out of status into the artifact (the 4 KiB lesson). The build Pod runs on block storage and publishes images | `rc-kube env plan` and `env sync`, the plan Pod, directory activation, seeded cache emptyDirs, the snapshot warm pool (optional), Workspace `spec.environmentCache: Enabled \| Disabled`, and controller flags for registry, TTL, and clone class |
+| Home environments (layer 1), Draft and Commit, revisions, pinning, `rc-env` per-shell switching of Prefix environments, the ImageVolume and Replay materializations | Prefix environments become curated bundles that are attached explicitly. Activation moves out of status into the artifact (the 4 KiB lesson). The build Pod runs on block storage and publishes images | `rc-kube env plan` and `env sync`, the plan Pod, directory activation, seeded cache emptyDirs, the snapshot warm pool (optional), Workspace `spec.environmentCache: Enabled \| Disabled`, the per-namespace `rc-environment-cache` ConfigMap (section 2.5), and controller flags for the default registry, TTL, and clone class |
 
-**Call:** the record for each key is a managed, immutable WorkspaceEnvironment rather than a new kind. It needs three changes:
+The record for each key is a managed, immutable WorkspaceEnvironment, not a new kind (owner). It needs three changes:
 
 - `scope: Prefix`, `distribution.image` required;
 - `spec.storage` optional when the image is the only cache;
@@ -252,13 +280,24 @@ Each PR carries its own tests.
    - `spec.environmentCache`;
    - no empty revision 1.
 6. **Controller:**
+   - resolving the namespace registry configuration;
    - plan Pod, builder dedup, image lookup, ImageVolume mounts, seeded cache init, GC;
    - covered with envtest.
 7. **rcctl:** `workspace create --repo` with its notice and `--no-install`.
 8. **Optional snapshot warm pool.**
 9. **e2e and an evidence note.**
 
-## Questions for the owner
+## Decided by the owner (2026-12-05)
 
-1. **A record per key:** should each sealed artifact be a managed WorkspaceEnvironment (the call above, which reuses build, image, and pinning code), or a new, smaller kind dedicated to cached artifacts?
-2. **Registry:** sealed artifacts need an OCI registry that the cluster can push to. Is a per-cluster registry, configured on the controller, an acceptable requirement, or must a zero-registry cluster also share (through the snapshot accelerator only)?
+1. **A record per key.** Each sealed artifact is a managed, immutable WorkspaceEnvironment. No new kind is added.
+2. **A registry is required for sharing.**
+   - Without a pushable OCI registry there is no sharing, and Workspaces install locally.
+   - The snapshot accelerator stays optional.
+   - In multi-tenant deployments, the platform creates one registry repository per tenant (for example, Amazon ECR) and hands it to rc through the namespace configuration (section 2.5).
+3. **The design is approved.**
+
+Settled earlier in the review:
+
+- A single builder per key resolves the tampering concern.
+- RWX storage is not required.
+- `rcctl workspace create --repo` counts as consent to run install scripts, with a printed notice and `--no-install`.

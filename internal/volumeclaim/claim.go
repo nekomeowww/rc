@@ -62,6 +62,20 @@ func Name(role Role, name string, revision int64) string {
 	return strings.TrimRight(full[:253-len(digest)-1], "-.") + "-" + digest
 }
 
+// WorkspaceEnvironmentName returns an unambiguous DNS subdomain for a PVC
+// holding a Prefix environment materialized for a Workspace. Because both
+// workspace and environment names may contain hyphens, a short SHA-256
+// digest over the NUL-separated pair prevents ("a-b", "c") from colliding
+// with ("a", "b-c").
+func WorkspaceEnvironmentName(workspace, environment string) string {
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(workspace+"\x00"+environment)))[:16]
+	full := fmt.Sprintf("workspace-%s-env-%s-%s", workspace, environment, digest)
+	if len(full) <= 253 {
+		return full
+	}
+	return strings.TrimRight(full[:253-len(digest)-1], "-.") + "-" + digest
+}
+
 func legacyName(role Role, name string, revision int64) string {
 	switch role {
 	case EnvironmentCurrent:
@@ -134,6 +148,25 @@ func Resolve(ctx context.Context, reader client.Reader, owner client.Object, rol
 		return "", nil, err
 	}
 	name := Name(role, owner.GetName(), revision)
+	claim, err := lookup(ctx, reader, owner, name)
+	return name, claim, err
+}
+
+// ResolveWorkspaceEnvironment resolves a Prefix environment PVC owned by a
+// Workspace, using recorded when set or deriving the unambiguous
+// WorkspaceEnvironmentName otherwise, and checks ownership.
+func ResolveWorkspaceEnvironment(
+	ctx context.Context,
+	reader client.Reader,
+	owner client.Object,
+	workspace string,
+	environment string,
+	recorded string,
+) (string, *corev1.PersistentVolumeClaim, error) {
+	name := recorded
+	if name == "" {
+		name = WorkspaceEnvironmentName(workspace, environment)
+	}
 	claim, err := lookup(ctx, reader, owner, name)
 	return name, claim, err
 }

@@ -110,7 +110,16 @@ type resolvedWorkspace struct {
 	desiredImage string
 	// environment is the Home WorkspaceEnvironment the Workspace clones, and
 	// empty for a blank Workspace.
-	environment          string
+	environment string
+	// materialization is how the home received the Home environment.
+	materialization workspacesv1alpha1.EnvironmentMaterialization
+	// environments are the WorkspaceEnvironments of spec.environments, and
+	// prefixes the Prefix ones with their pins, in spec order.
+	environments []workspacesv1alpha1.WorkspaceEnvironment
+	prefixes     []prefixEnvironment
+	// activationFile is the runtime activation file that rc-kube reads,
+	// and empty for a Workspace without environments.
+	activationFile       string
 	revision             int64
 	storage              workspacesv1alpha1.PersistentStorageSpec
 	sourceClaimName      string
@@ -137,6 +146,9 @@ type resolvedWorkspace struct {
 	rcKubeImage string
 	// gpuResources names the extended resources that spec.gpu requests.
 	gpuResources GPUResourceNames
+	// envToolsImage provides the overlay tools of replayed environments on
+	// Linux, and is empty for other operating systems.
+	envToolsImage string
 	// needyImage is set when the runtime runs a needy executor.
 	needyImage string
 	// dataPlane configures the E2B envd Data Plane on the runtime Pod.
@@ -195,6 +207,10 @@ type WorkspaceReconciler struct {
 	// RCKubeImage provides the rc-kube and tini that Linux runtime Pods run.
 	// Empty selects the official image of the controller version.
 	RCKubeImage string
+	// EnvToolsImage provides the overlay tools that a Linux runtime uses to
+	// replay a Prefix environment. Empty selects the official image of the
+	// controller version.
+	EnvToolsImage string
 	// NeedyImage provides the needy that a needy executor Workspace runs.
 	// Empty refuses spec.needy.
 	NeedyImage string
@@ -309,7 +325,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			r.admissionRetries.clear(retryKey)
 			log.Info("Created Workspace home PersistentVolumeClaim", "name", home.Name)
 
-			return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning")
+			return ctrl.Result{}, r.reportHomeProvisioning(ctx, workspace, resolved)
 		}
 		// A home holds the Home environment it was created from, so another
 		// Home environment cannot take it over.
@@ -330,12 +346,15 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 				resolved.revision = revision
 			}
 			if resolved.environment != "" {
-				environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-				key := types.NamespacedName{Name: resolved.environment, Namespace: workspace.Namespace}
-				if err := r.Get(ctx, key, environment); err != nil {
-					return ctrl.Result{}, fmt.Errorf("re-read WorkspaceEnvironment for captured home metadata: %w", err)
+				resolved.materialization = workspacesv1alpha1.EnvironmentMaterializationClone
+				if home.Spec.DataSource == nil {
+					resolved.materialization = workspacesv1alpha1.EnvironmentMaterializationImage
 				}
-				resolved.outdated = resolved.revision != environment.Status.CurrentRevision || resolved.image != environment.Status.CurrentImage
+				environment, _ := lo.Find(resolved.environments, func(environment workspacesv1alpha1.WorkspaceEnvironment) bool {
+					return environment.Name == resolved.environment
+				})
+				current, _ := environmentRevision(&environment, environment.Status.CurrentRevision)
+				resolved.outdated = resolved.revision != current.Revision || resolved.image != homeImage(&environment, current, resolved.runtime.OS())
 			}
 		}
 		if home.Status.Phase != corev1.ClaimBound {
@@ -354,7 +373,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 				return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.ReasonWaitForFirstConsumerUnsupported, message)
 			}
 			resolved.setStorage(metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning")
-			return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning")
+			return ctrl.Result{}, r.reportHomeProvisioning(ctx, workspace, resolved)
 		}
 		resolved.setStorage(metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, fmt.Sprintf("Workspace home PVC %s is bound", home.Name))
 	}
@@ -436,6 +455,13 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		retryKey := admissionRetryKey(workspace, admissionObjectRuntimePod)
 		if retryAfter, pending := r.admissionRetries.pending(retryKey); pending {
 			return ctrl.Result{RequeueAfter: retryAfter}, nil
+		}
+		// The environments' volumes and the activation are in place before
+		// the runtime Pod that mounts them.
+		if reason, message, err := r.materializeEnvironments(ctx, workspace, resolved); err != nil {
+			return ctrl.Result{}, err
+		} else if reason != "" {
+			return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reason, message)
 		}
 		if reason, message, err := r.admitWorktreeMounts(ctx, workspace, resolved.worktreeMounts, worktreeModes(resolved)); err != nil {
 			return ctrl.Result{}, err
@@ -576,7 +602,20 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonUnschedulable, message)
 	}
 	if !podReady(pod) {
-		return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Workspace runtime Pod is starting")
+		// A Pod waits for its volumes without an error of its own, so report
+		// an environment volume that will not bind instead of Starting.
+		reason, message, pending, err := r.checkEnvironmentClaims(ctx, workspace, resolved)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		result := ctrl.Result{}
+		if pending {
+			result.RequeueAfter = workspaceDependencyRequeue
+		}
+		if reason != "" {
+			return result, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reason, message)
+		}
+		return result, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Workspace runtime Pod is starting")
 	}
 	if resolved.runtime.OS() == corev1.Linux {
 		if reason, message, err := r.admitWorktreeMounts(ctx, workspace, resolved.worktreeMounts, worktreeModes(resolved)); err != nil {
@@ -604,6 +643,18 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionTrue, "WorkspaceReady", "Workspace runtime is ready")
+}
+
+// reportHomeProvisioning reports that the home volume is provisioning and
+// creates the environment volumes meanwhile: the status records the pins
+// first, so the volumes follow the recorded pins, and they provision in
+// parallel with the home instead of after it.
+func (r *WorkspaceReconciler) reportHomeProvisioning(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) error {
+	if err := r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning"); err != nil {
+		return err
+	}
+
+	return r.createEnvironmentClaims(ctx, workspace, resolved)
 }
 
 func workspaceInitializationFailure(pod *corev1.Pod) (string, string) {
@@ -775,11 +826,12 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspac
 	}
 	resolved.runtime = platform
 	if platform.OS() == rcplatform.Darwin {
-		// TODO: Darwin can only replay an environment, which arrives with the
-		// multi-environment Workspace controller (environments design,
-		// delivery step 7).
+		// TODO: Darwin can only replay an environment, but its runtime mounts
+		// no volumes to replay into and no ConfigMap with the activation and
+		// replay configs. Support environments once a Darwin runtime can
+		// receive those files.
 		if len(workspace.Spec.Environments) > 0 {
-			return resolved, "UnsupportedDarwinEnvironment", "Darwin Workspaces do not support WorkspaceEnvironment PVC clones", nil
+			return resolved, "UnsupportedDarwinEnvironment", "Darwin Workspaces do not support WorkspaceEnvironments", nil
 		}
 		if len(workspace.Spec.Mounts) > 0 {
 			return resolved, "UnsupportedDarwinMount", "Darwin Workspaces do not support Repository or Worktree PVC mounts", nil
@@ -806,38 +858,22 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspac
 		}
 		return resolved, "", "", nil
 	}
-	environment, err := r.fetchHomeEnvironment(ctx, workspace)
+	environments, err := r.fetchEnvironments(ctx, workspace)
 	if errors.IsNotFound(err) {
 		return resolved, "EnvironmentNotFound", "Referenced WorkspaceEnvironment does not exist", nil
 	}
 	if err != nil {
 		return nil, "", "", fmt.Errorf("get WorkspaceEnvironment: %w", err)
 	}
-	if environment != nil {
-		resolved.environment = environment.Name
-		environmentRuntime, platformErr := rcplatform.Resolve(rcplatform.Target{OS: environment.Spec.OS})
-		if platformErr != nil {
-			return resolved, "UnsupportedOS", platformErr.Error(), nil
-		}
-		if platform.OS() != environmentRuntime.OS() {
-			return resolved, "EnvironmentOSMismatch", "Workspace OS must match the source Environment", nil
-		}
-		ready := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady)
-		if ready == nil || ready.Status != metav1.ConditionTrue || environment.Status.CurrentVolumeClaimName == "" {
-			return resolved, "EnvironmentNotReady", "Referenced WorkspaceEnvironment is not ready", nil
-		}
-		resolved.storage = environment.Spec.Storage
-		resolved.sourceClaimName = environment.Status.CurrentVolumeClaimName
-		if resolved.image == "" {
-			resolved.image = environment.Status.CurrentImage
-			resolved.revision = environment.Status.CurrentRevision
-		} else {
-			if pinned, ok := lo.Find(workspace.Status.Environments, func(pinned workspacesv1alpha1.PinnedEnvironment) bool {
-				return pinned.Name == environment.Name
-			}); ok {
-				resolved.revision = pinned.Revision
-			}
-			resolved.outdated = resolved.revision != environment.Status.CurrentRevision || resolved.image != environment.Status.CurrentImage
+	if reason, message := validateEnvironments(workspace, platform.OS(), environments); reason != "" {
+		return resolved, reason, message, nil
+	}
+	resolved.environments = environments
+	if home, ok := lo.Find(environments, func(environment workspacesv1alpha1.WorkspaceEnvironment) bool {
+		return environment.Spec.Scope != workspacesv1alpha1.EnvironmentScopePrefix
+	}); ok {
+		if reason, message := resolveHomeEnvironment(workspace, resolved, &home); reason != "" {
+			return resolved, reason, message, nil
 		}
 	} else {
 		reason, message, err := r.resolveWithoutEnvironment(ctx, workspace, resolved)
@@ -848,15 +884,22 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspac
 	if resolved.image == "" {
 		return resolved, reasonImageRequired, "Workspace runtime image is empty", nil
 	}
+	if reason, message, err := r.resolvePrefixEnvironments(ctx, workspace, resolved, environments); err != nil || reason != "" {
+		return resolved, reason, message, err
+	}
 	if platform.OS() == corev1.Linux {
 		resolved.lxcfsDir = r.LXCFSDir
 		resolved.rcKubeImage = rcKubeImageOrDefault(r.RCKubeImage)
+		resolved.envToolsImage = envToolsImageOrDefault(r.EnvToolsImage)
 	}
 	return resolved, "", "", nil
 }
 
 //nolint:gocyclo // Each mount and projection has a distinct failure state reported to the Workspace.
 func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) (*resolvedWorkspace, string, string, error) {
+	if err := resolved.mountEnvironments(workspace); err != nil {
+		return nil, "", "", err
+	}
 	if resolved.runtime.OS() == corev1.Linux {
 		if reason, message := validateHotMountPaths(workspace.Spec.Mounts); reason != "" {
 			return resolved, reason, message, nil
@@ -1181,6 +1224,10 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		RCKubeImage: resolved.rcKubeImage,
 		NeedyImage:  resolved.needyImage,
 		DataPlane:   resolved.dataPlane,
+		// The home of a Workspace that received its Home environment as an
+		// image starts empty, not as a clone.
+		SeedHome:       resolved.materialization == workspacesv1alpha1.EnvironmentMaterializationImage,
+		ActivationFile: resolved.activationFile,
 	})
 	if err != nil {
 		return nil, err
@@ -1435,27 +1482,6 @@ func storageClassNamePointer(name string) *string {
 	return &name
 }
 
-// pinEnvironment adds the cloned Home environment to pinned once its home
-// exists. An environment that is already pinned keeps its revision.
-func (resolved *resolvedWorkspace) pinEnvironment(pinned []workspacesv1alpha1.PinnedEnvironment) []workspacesv1alpha1.PinnedEnvironment {
-	if resolved.environment == "" || resolved.homeClaimName == "" {
-		return pinned
-	}
-	if lo.ContainsBy(pinned, func(environment workspacesv1alpha1.PinnedEnvironment) bool {
-		return environment.Name == resolved.environment
-	}) {
-		return pinned
-	}
-
-	return append(pinned, workspacesv1alpha1.PinnedEnvironment{
-		Name:            resolved.environment,
-		Revision:        resolved.revision,
-		Image:           resolved.image,
-		VolumeClaimName: resolved.homeClaimName,
-		Materialization: workspacesv1alpha1.EnvironmentMaterializationClone,
-	})
-}
-
 func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.NamespacedName, resolved *resolvedWorkspace, readyStatus metav1.ConditionStatus, reason string, message string) error {
 	current := new(workspacesv1alpha1.Workspace)
 	if err := r.Get(ctx, key, current); err != nil {
@@ -1494,7 +1520,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 		if current.Status.RuntimeImage == "" {
 			current.Status.RuntimeImage = resolved.image
 		}
-		current.Status.Environments = resolved.pinEnvironment(current.Status.Environments)
+		current.Status.Environments = resolved.pinEnvironments(current)
 		// A starting Pod, including one waiting for a node, is the runtime Pod.
 		if readyStatus == metav1.ConditionTrue || slices.Contains([]string{reasonStarting, workspacesv1alpha1.WorkspaceReasonUnschedulable}, reason) {
 			current.Status.RuntimePodName = current.Name
@@ -1665,29 +1691,6 @@ func (r *WorkspaceReconciler) fetchLegacyClonedHome(ctx context.Context, workspa
 	}
 
 	return home, revision, nil
-}
-
-// fetchHomeEnvironment returns the Workspace's Home environment: the first
-// entry of spec.environments whose WorkspaceEnvironment does not have scope
-// Prefix. It returns nil for a blank Workspace.
-//
-// TODO: Prefix entries are skipped, a second Home entry is ignored, and the
-// default entry has no effect. Mounting Prefix environments, choosing a
-// materialization path, and reporting a second Home entry as a condition
-// belong to the multi-environment Workspace controller (environments design,
-// delivery step 7).
-func (r *WorkspaceReconciler) fetchHomeEnvironment(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (*workspacesv1alpha1.WorkspaceEnvironment, error) {
-	for _, entry := range workspace.Spec.Environments {
-		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-		if err := r.Get(ctx, types.NamespacedName{Name: entry.Name, Namespace: workspace.Namespace}, environment); err != nil {
-			return nil, err
-		}
-		if environment.Spec.Scope != workspacesv1alpha1.EnvironmentScopePrefix {
-			return environment, nil
-		}
-	}
-
-	return nil, nil
 }
 
 func (r *WorkspaceReconciler) workspacesForEnvironment(ctx context.Context, object client.Object) []reconcile.Request {

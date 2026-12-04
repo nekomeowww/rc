@@ -41,7 +41,9 @@ const (
 	// tini in the same directory.
 	rcKubeImageExecutable = "/usr/local/bin/rc-kube"
 	rcKubeInstallCommand  = "install"
-	transcriptCommand     = "transcript"
+	// envCommand runs the rc-kube env subcommands.
+	envCommand        = "env"
+	transcriptCommand = "transcript"
 )
 
 // rcKubeInjection returns what a Linux Pod needs to run the rc-kube of the
@@ -120,6 +122,40 @@ func needyInjection(image string) (corev1.Container, corev1.Volume, corev1.Volum
 // needyVolumeName is the emptyDir that holds the injected needy.
 const needyVolumeName = "needy-bin"
 
+// SeedHomeContainerName copies the home of the runtime image into the home
+// volume, which the runtime mounts over it.
+const SeedHomeContainerName = "seed-home"
+
+// seedHomeMountPath is where the seed container mounts the home volume, so
+// the home of the image stays visible at its own path.
+const seedHomeMountPath = "/mnt/rc/seed-home"
+
+// seedHome returns the init container that seeds the home volume from the
+// home of image once; rc-kube env seed records that in the volume.
+func (runtime Runtime) seedHome(image string, rcKubeMount corev1.VolumeMount) corev1.Container {
+	return corev1.Container{
+		Name:  SeedHomeContainerName,
+		Image: image,
+		Command: []string{
+			runtime.layout.executable,
+			envCommand,
+			"seed",
+			"--" + processruntime.EnvSeedSourceFlag,
+			runtime.layout.home,
+			"--" + processruntime.EnvSeedTargetFlag,
+			seedHomeMountPath,
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			{
+				Name:      homeVolumeName,
+				MountPath: seedHomeMountPath,
+			},
+			rcKubeMount,
+		},
+		SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
+	}
+}
+
 // Initializer runs one lifecycle action before the runtime becomes ready.
 type Initializer struct {
 	Name, Image string
@@ -160,6 +196,13 @@ type WorkspacePodIntent struct {
 	// DataPlane, when non-nil, enables the E2B envd-compatible Data Plane
 	// listener on the runtime container.
 	DataPlane *WorkspaceDataPlanePodConfig
+	// ActivationFile is the runtime activation file that rc-kube serve
+	// reads, mounted through AdditionalVolumes. Empty activates nothing.
+	ActivationFile string
+	// SeedHome copies the home of Image into the home volume before the
+	// first start of a Linux runtime, for a home that does not come from a
+	// cloned volume.
+	SeedHome bool
 }
 
 // WorkspaceDataPlanePodConfig configures the in-Pod mTLS Data Plane listeners
@@ -236,10 +279,10 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	if intent.LXCFSDir != "" && runtime.os != corev1.Linux {
 		return nil, fmt.Errorf("LXCFS mounts require a Linux runtime")
 	}
+	if intent.SeedHome && runtime.os != corev1.Linux {
+		return nil, fmt.Errorf("seeding a home from the runtime image requires a Linux runtime")
+	}
 	if runtime.os == Darwin {
-		if len(intent.Services) > 0 {
-			return nil, fmt.Errorf("darwin Workspace runtimes do not support services")
-		}
 		return runtime.darwinWorkspacePod(intent)
 	}
 	volumes := make([]corev1.Volume, 0, len(intent.AdditionalVolumes)+4)
@@ -268,6 +311,9 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		initContainers = append(initContainers, install)
 		volumes = append(volumes, volume)
 		rcKubeMounts = append(rcKubeMounts, mount)
+		if intent.SeedHome {
+			initContainers = append(initContainers, runtime.seedHome(intent.Image, mount))
+		}
 		if intent.NeedyImage != "" {
 			install, volume, mount := needyInjection(intent.NeedyImage)
 			initContainers = append(initContainers, install)
@@ -332,6 +378,9 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	serveArgs = append(serveArgs, runtimeFlags...)
 	if intent.TranscriptScope != "" {
 		serveArgs = append(serveArgs, "--transcript-scope", intent.TranscriptScope)
+	}
+	if intent.ActivationFile != "" {
+		serveArgs = append(serveArgs, "--"+processruntime.ActivationFileFlag, intent.ActivationFile)
 	}
 	if len(intent.Services) > 0 {
 		encoded, err := processruntime.EncodeServices(intent.Services)
@@ -459,6 +508,15 @@ func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
 }
 
 func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, error) {
+	if len(intent.Services) > 0 {
+		return nil, fmt.Errorf("darwin Workspace runtimes do not support services")
+	}
+	// TODO: a Darwin runtime mounts no ConfigMap to read an activation file
+	// from. Pass the activation another way once Darwin Workspaces support
+	// environments.
+	if intent.ActivationFile != "" {
+		return nil, fmt.Errorf("darwin Workspace runtimes do not support activation files")
+	}
 	if intent.HomeHostPath == "" {
 		return nil, fmt.Errorf("darwin Workspace home host path is required")
 	}

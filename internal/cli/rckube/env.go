@@ -187,7 +187,7 @@ func newEnvApplyCommand(registries envRegistries) *cobra.Command {
 	command.Flags().StringVar(&terminationLog, execution.EnvTerminationLogFlag, "", "Path to also write the result JSON without the overlays, at most 4 KiB, such as "+defaultTerminationLog+
 		"; the whole result then ends the output, and an activation too large for the termination log is only there")
 	command.Flags().StringVar(&prefix, execution.EnvPrefixFlag, "", "Directory of the Prefix environment, exported to the steps as "+execution.PrefixVariable+", which the replay must not leave empty")
-	command.Flags().StringVar(&markerFile, "marker", "", "File that records a successful replay; the replay is skipped while it exists")
+	command.Flags().StringVar(&markerFile, execution.EnvMarkerFlag, "", "File that records a successful replay; the replay is skipped while it exists")
 	_ = command.MarkFlagRequired(execution.EnvConfigFlag)
 
 	return command
@@ -237,10 +237,10 @@ func newEnvSeedCommand() *cobra.Command {
 			return writeMarker(marker)
 		},
 	}
-	command.Flags().StringVar(&source, "from", "", "Directory to copy from, such as the home of the image")
-	command.Flags().StringVar(&target, "to", "", "Directory to copy into, such as the mounted home volume")
-	_ = command.MarkFlagRequired("from")
-	_ = command.MarkFlagRequired("to")
+	command.Flags().StringVar(&source, execution.EnvSeedSourceFlag, "", "Directory to copy from, such as the home of the image")
+	command.Flags().StringVar(&target, execution.EnvSeedTargetFlag, "", "Directory to copy into, such as the mounted home volume")
+	_ = command.MarkFlagRequired(execution.EnvSeedSourceFlag)
+	_ = command.MarkFlagRequired(execution.EnvSeedTargetFlag)
 
 	return command
 }

@@ -258,14 +258,33 @@ references to its code, configuration, and credentials.
 ### Environment and filesystem
 
 `environments` is optional. It lists at most one Home environment and any
-number of Prefix environments; one entry can be the `default`. The controller
-does not mount Prefix environments or activate the default yet:
+number of Prefix environments; one entry can be the `default`, which must be a
+Prefix environment because the Home environment is always active. The
+controller pins every entry to the environment's current revision in
+`status.environments` when it first resolves it, with the path it used
+(`materialization`); a later revision never changes a pin. A second Home
+entry, a Home `default`, an environment for another OS, or a Prefix overlay
+mounted outside `/opt/rc/envs/<name>` keeps the Workspace from starting, with
+`MultipleHomeEnvironments`, `DefaultHomeEnvironment`, `EnvironmentOSMismatch`,
+or `EnvironmentMountPathConflict` as the `Ready` reason.
 
-- with a Home environment, the Workspace home volume clones the Environment
-  current PVC, pins the revision in `status.environments`, and snapshots the
-  Environment's runner image string. Runtime replacements continue using that
-  captured image; a later image or revision change only makes the Workspace
-  `Outdated`;
+- with a Home environment, the Workspace home volume clones the pinned
+  revision's PVC (`Clone`) and snapshots the runner image string: the
+  revision's captured image on Linux, or else the Environment's image. A
+  revision with only a captured image on Linux gives a blank home instead
+  (`Image`), which a `seed-home` init container fills once from the image's
+  own home, recording `.rc/seeded` in it. Runtime replacements continue using
+  the captured image; a later image or revision change only makes the
+  Workspace `Outdated`;
+- each Prefix environment is mounted at `/opt/rc/envs/<name>` from the first
+  source its pinned revision offers: a ReadOnlyMany clone of its PVC
+  (`Clone`), its captured image as a read-only image volume on Linux
+  (`Image`), or a PVC of the Workspace (`Replay`) that an init container fills
+  once by running `rc-kube env apply` on the revision's EnvSpec, without its
+  `system` part and with a scratch home, and marks with `.rc/applied`. On
+  Linux the env-tools image is mounted at `/opt/rc/env-tools` for the overlay
+  tools. On
+  Windows the replay runs as an initialize action of rc-kube;
 - a Workspace cloned through the removed `environmentRef` keeps its home and
   captured image without `environments` or `storage`. Its home does not record
   the Environment's name, so it has no entry in `status.environments`;
@@ -279,7 +298,11 @@ does not mount Prefix environments or activate the default yet:
 Activation is switchable per shell. `rc-kube serve --activation-file` reads a
 JSON runtime activation: the Home environment's activation and, for each Prefix
 environment, its variables, `pathPrepend` entries, and shell hooks, plus the
-default. The controller does not pass this file yet. With it, rc-kube writes
+default. Before it creates a runtime Pod, the controller renders this file
+from the pinned revisions into the `<workspace>-environments` ConfigMap, with
+the builder configs of replayed environments, and mounts it at
+`<run>/environments`. Darwin Workspaces do not support environments yet. With
+the file, rc-kube writes
 `<run>/env/`, which is `/run/rc/env` on Linux:
 
 - `envs/<name>/activate.sh` and `deactivate.sh`, and `.ps1` equivalents for

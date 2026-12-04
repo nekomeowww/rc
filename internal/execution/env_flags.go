@@ -29,4 +29,11 @@ const (
 	// EnvPrefixFlag names the directory of a Prefix environment that
 	// `rc-kube env apply` exports to the steps.
 	EnvPrefixFlag = "prefix"
+	// EnvMarkerFlag names the file that records a replay `rc-kube env apply`
+	// does not repeat.
+	EnvMarkerFlag = "marker"
+	// EnvSeedSourceFlag and EnvSeedTargetFlag name the directories `rc-kube
+	// env seed` copies from and into.
+	EnvSeedSourceFlag = "from"
+	EnvSeedTargetFlag = "to"
 )

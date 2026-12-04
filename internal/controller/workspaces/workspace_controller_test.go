@@ -42,6 +42,7 @@ import (
 	"github.com/nekomeowww/rc/internal/holdset"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	"github.com/nekomeowww/rc/internal/rcplatform"
+	"github.com/nekomeowww/rc/internal/volumeclaim"
 	"github.com/nekomeowww/rc/internal/worktreebootstrap"
 	"github.com/nekomeowww/rc/internal/worktreeownership"
 )
@@ -416,13 +417,21 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 			}},
 		},
 	}
-	// The Prefix entry comes first: the Home environment is the first entry
-	// that is not a Prefix environment.
+	// The Prefix entry comes first: the Home environment is the entry that
+	// is not a Prefix environment.
 	prefix := &workspacesv1alpha1.WorkspaceEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "py", Namespace: testNamespace},
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
-			Scope: workspacesv1alpha1.EnvironmentScopePrefix,
-			Image: testLinuxImage,
+			Scope:   workspacesv1alpha1.EnvironmentScopePrefix,
+			Image:   testLinuxImage,
+			Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
+		},
+		Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+			CurrentRevision: 2,
+			Revisions: []workspacesv1alpha1.EnvironmentRevision{{
+				Revision:        2,
+				VolumeClaimName: testPrefixEarlier,
+			}},
 		},
 	}
 	worktree := &repositoriesv1alpha1.Worktree{
@@ -496,6 +505,17 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	assertions.Equal("/workspace", pod.Spec.Containers[0].VolumeMounts[1].MountPath, "reserve the hot Worktree mount root")
 	assertions.Equal(corev1.MountPropagationHostToContainer, *pod.Spec.Containers[0].VolumeMounts[1].MountPropagation)
 	assertions.True(metav1.IsControlledBy(pod, workspace), "Workspace owns runtime Pod")
+	assertions.Contains(pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
+		Name:      testEnvironmentVolume,
+		MountPath: "/opt/rc/envs/py",
+		ReadOnly:  true,
+	}, "mount the Prefix environment read-only under its own directory")
+	prefixClaim := new(corev1.PersistentVolumeClaim)
+	requirements.NoError(kubeClient.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: volumeclaim.WorkspaceEnvironmentName(workspace.Name, "py")}, prefixClaim), "clone the Prefix revision")
+	assertions.Equal([]corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, prefixClaim.Spec.AccessModes, "a clone belongs to one Workspace, which mounts it read-only")
+	requirements.NotNil(prefixClaim.Spec.DataSource)
+	assertions.Equal(testPrefixEarlier, prefixClaim.Spec.DataSource.Name)
+	assertions.Contains(pod.Spec.Containers[0].Args, "--activation-file")
 
 	serviceAccount := new(corev1.ServiceAccount)
 	requirements.NoError(kubeClient.Get(ctx, types.NamespacedName{Name: "rc-workspace", Namespace: workspace.Namespace}, serviceAccount), "get shared ServiceAccount")
@@ -513,13 +533,21 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 
 	persisted := new(workspacesv1alpha1.Workspace)
 	requirements.NoError(kubeClient.Get(ctx, key, persisted), "get reconciled Workspace")
-	assertions.Equal([]workspacesv1alpha1.PinnedEnvironment{{
-		Name:            environment.Name,
-		Revision:        4,
-		Image:           environment.Status.CurrentImage,
-		VolumeClaimName: home.Name,
-		Materialization: workspacesv1alpha1.EnvironmentMaterializationClone,
-	}}, persisted.Status.Environments, "pin the cloned Home revision and skip the Prefix entry")
+	assertions.Equal([]workspacesv1alpha1.PinnedEnvironment{
+		{
+			Name:            environment.Name,
+			Revision:        4,
+			Image:           environment.Status.CurrentImage,
+			VolumeClaimName: home.Name,
+			Materialization: workspacesv1alpha1.EnvironmentMaterializationClone,
+		},
+		{
+			Name:            prefix.Name,
+			Revision:        2,
+			VolumeClaimName: volumeclaim.WorkspaceEnvironmentName(workspace.Name, "py"),
+			Materialization: workspacesv1alpha1.EnvironmentMaterializationClone,
+		},
+	}, persisted.Status.Environments, "pin the cloned Home and Prefix revisions")
 	assertions.Equal(environment.Status.CurrentImage, persisted.Status.RuntimeImage, "snapshot exact image string")
 	assertions.Equal(home.Name, persisted.Status.HomeVolumeClaimName, "publish home PVC")
 	ready := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)

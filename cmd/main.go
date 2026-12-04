@@ -354,6 +354,7 @@ func main() {
 		DarwinWorkspaceRoot: darwinWorkspaceRoot,
 		LXCFSDir:            lxcfsDir,
 		RCKubeImage:         rcKubeImage,
+		EnvToolsImage:       envToolsImage,
 		NeedyImage:          needyConfig.Image,
 		GPUResources: workspacescontroller.GPUResourceNames{
 			Count:  corev1.ResourceName(gpuResource),

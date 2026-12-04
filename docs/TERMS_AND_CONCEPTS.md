@@ -155,8 +155,8 @@ Workspace without one is a blank Workspace and uses its own `spec.image` and
 A Workspace Environment with scope `Prefix`. It keeps all of its writes under
 `/opt/rc/envs/<name>`, so a Workspace can mount several of them next to its
 home and activate one per shell; the Workspace's `default` entry is activated
-in new shells. The API accepts Prefix Environments, but the Workspace
-controller does not mount or activate them yet.
+in new shells. A Workspace mounts each one from a clone of its volume, its
+captured image, or a replay of its Environment Spec.
 
 ### Runner Image
 

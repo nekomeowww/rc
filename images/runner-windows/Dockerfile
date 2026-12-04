@@ -59,7 +59,7 @@ CMD ["rc-kube.exe", "serve"]
 FROM runner AS codex
 
 # renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.173.0
+ARG CODEX_VERSION=0.174.0
 # renovate: datasource=npm depName=pnpm
 ARG PNPM_VERSION=12.26.0
 # renovate: datasource=npm depName=bun

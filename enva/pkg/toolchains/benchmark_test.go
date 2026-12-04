@@ -2,18 +2,21 @@ package toolchains
 
 import (
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/enva/pkg/detect"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
+	"github.com/nekomeowww/rc/enva/pkg/toolchains/golang"
 )
 
 // TestDetectBenchmarkRepositories runs detection on manifests trimmed from
@@ -28,6 +31,7 @@ func TestDetectBenchmarkRepositories(t *testing.T) {
 	tests := []struct {
 		name        string
 		dir         string
+		extraFiles  map[string]string
 		wantResults []string
 		wantSpec    []string
 	}{
@@ -39,6 +43,13 @@ func TestDetectBenchmarkRepositories(t *testing.T) {
 			// Source: https://github.com/grafana/grafana/tree/4e3abda6d92834dfc20e8caadba527fa2dc0c77e
 			name: "grafana",
 			dir:  "grafana",
+			// NOTICE: go.work and go.mod are not files under testdata because
+			// Go tooling that walks the repository, such as controller-gen in
+			// make manifests, loads a directory holding them as a module.
+			extraFiles: map[string]string{
+				golang.WorkFile: "go 1.27.4\n\nuse .\n",
+				golang.ModFile:  "module github.com/grafana/grafana\n\ngo 1.27.4\n",
+			},
 			wantResults: []string{
 				"toolManager mise (mise: mise.toml)",
 				"tool go resolved at build (mise: mise.toml > tools > go)",
@@ -172,7 +183,27 @@ func TestDetectBenchmarkRepositories(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			results, err := Detect(t.Context(), os.DirFS(path.Join("testdata", "benchmark", tc.dir)))
+			fsys := fstest.MapFS{}
+			root := path.Join("testdata", "benchmark", tc.dir)
+			err := fs.WalkDir(os.DirFS(root), ".", func(name string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
+				}
+				data, err := os.ReadFile(path.Join(root, name))
+				fsys[name] = &fstest.MapFile{
+					Data: data,
+				}
+
+				return err
+			})
+			require.NoError(t, err)
+			for name, body := range tc.extraFiles {
+				fsys[name] = &fstest.MapFile{
+					Data: []byte(body),
+				}
+			}
+
+			results, err := Detect(t.Context(), fsys)
 			require.NoError(t, err)
 
 			gotResults := make([]string, 0, len(results))

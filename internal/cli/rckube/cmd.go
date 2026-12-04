@@ -164,6 +164,7 @@ func newServeCommand() *cobra.Command {
 	var maxTranscriptBytes int64
 	var initializeActions string
 	var encodedServices string
+	var activationFile string
 	var execdListen string
 	var dataPlaneListen string
 	var sshListen string
@@ -185,6 +186,23 @@ func newServeCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Before the initialize actions and the supervisor, so every
+			// process started without a shell inherits the Home and default
+			// activations.
+			activationDirectory := filepath.Join(rcnative.Current().Run, runtime.ActivationDirectoryName)
+			if activationFile != "" {
+				executableDir, err := resolveExecutableDir()
+				if err != nil {
+					return err
+				}
+				var activationOptions []runtime.ActivationOption
+				if executableDir != "" {
+					activationOptions = append(activationOptions, runtime.WithRCPath(executableDir))
+				}
+				if err := runtime.PrepareActivation(activationFile, activationDirectory, activationOptions...); err != nil {
+					return err
+				}
+			}
 			if err := os.MkdirAll(rcnative.Current().Workspace, 0o755); err != nil {
 				return err
 			}
@@ -201,11 +219,15 @@ func newServeCommand() *cobra.Command {
 				return err
 			}
 			native := rcnative.Current()
-			supervisor := runtime.NewSupervisor(stateDirectory, stopGrace,
+			supervisorOptions := []runtime.SupervisorOption{
 				runtime.WithRoots(native.Home, native.Workspace, native.Run),
 				runtime.WithMaxTranscriptBytes(maxTranscriptBytes),
 				runtime.WithServices(services, command.ErrOrStderr()),
-			)
+			}
+			if activationFile != "" {
+				supervisorOptions = append(supervisorOptions, runtime.WithShellActivation(activationDirectory))
+			}
+			supervisor := runtime.NewSupervisor(stateDirectory, stopGrace, supervisorOptions...)
 			if err := supervisor.RecoverHistory(time.Now()); err != nil {
 				return fmt.Errorf("recover process history: %w", err)
 			}
@@ -307,6 +329,7 @@ func newServeCommand() *cobra.Command {
 	command.Flags().StringVar(&stateDirectory, "state-dir", rcnative.Current().StateDirectory(), "Persistent process state directory")
 	command.Flags().StringVar(&initializeActions, "initialize-actions", "", "Lifecycle actions run in the runtime container before readiness")
 	command.Flags().StringVar(&encodedServices, "services", "", "Base64url-encoded resident services to keep running")
+	command.Flags().StringVar(&activationFile, processruntime.ActivationFileFlag, "", "JSON runtime activation file whose scripts rc-env and new shells use")
 	command.Flags().DurationVar(&stopGrace, "stop-grace", 10*time.Second, "Process stop grace period before forced tree termination")
 	command.Flags().Int64Var(&maxTranscriptBytes, "max-transcript-bytes", 64<<20, "Maximum durable bytes retained per process; zero disables")
 	command.Flags().StringVar(&execdListen, "execd-listen", "", "Optional TCP address for the OpenSandbox execd Data Plane (for example :44772)")

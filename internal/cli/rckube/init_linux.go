@@ -60,10 +60,21 @@ func ensureContainerInit() error {
 // that the image does not know, and processes such as a service that runs
 // "rc-kube process touch" must reach this rc-kube.
 func addExecutableDirectoryToPath() error {
-	executable, err := os.Executable()
+	directory, err := resolveExecutableDir()
 	if err != nil {
-		return fmt.Errorf("resolve rc-kube executable for PATH: %w", err)
+		return err
 	}
 
-	return os.Setenv("PATH", runtime.WithDirectoryInPath(os.Getenv("PATH"), filepath.Dir(executable)))
+	return os.Setenv("PATH", runtime.WithDirectoryInPath(os.Getenv("PATH"), directory))
+}
+
+// resolveExecutableDir returns the directory that addExecutableDirectoryToPath
+// puts on PATH: the directory of this rc-kube.
+func resolveExecutableDir() (string, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("resolve rc-kube executable for PATH: %w", err)
+	}
+
+	return filepath.Dir(executable), nil
 }

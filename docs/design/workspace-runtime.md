@@ -276,6 +276,27 @@ does not mount Prefix environments or activate the default yet:
   proto and mise tool-version managers. It does not promise Python, Rust, or
   another language toolchain.
 
+Activation is switchable per shell. `rc-kube serve --activation-file` reads a
+JSON runtime activation: the Home environment's activation and, for each Prefix
+environment, its variables, `pathPrepend` entries, and shell hooks, plus the
+default. The controller does not pass this file yet. With it, rc-kube writes
+`<run>/env/`, which is `/run/rc/env` on Linux:
+
+- `envs/<name>/activate.sh` and `deactivate.sh`, and `.ps1` equivalents for
+  PowerShell. Activating saves each replaced value in `RC_ENV_SAVED_<VAR>`,
+  leaves that variable unset when `<VAR>` was unset, and sets `RC_ENV_ACTIVE`.
+  Deactivating restores the saved values exactly, except for what shell hooks
+  changed;
+- `profile.sh` and `profile.ps1`, which define `rc-env activate <name>`,
+  `rc-env deactivate`, and `rc-env list`, and activate the default in a shell
+  that did not inherit an active environment. The runner image sources
+  `profile.sh` from `/etc/profile.d/zz-rc-env.sh` and `/etc/bash.bashrc`, and
+  rc-kube sets `ENV` for `sh`. fish is not supported.
+
+rc-kube also applies the Home activation and the default to its own
+environment. Processes started without a shell, such as a WorkspaceExec
+command or a service, therefore start with the same variables as a new shell.
+
 The image of a blank Workspace can change; see
 [ADR 0011](../adr/0011-workspace-image-upgrades.md). A change of `spec.image`,
 or of the controller's base image when `spec.image` is empty, applies when the

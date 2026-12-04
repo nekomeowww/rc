@@ -218,7 +218,13 @@ func (attempt *processStart) prepareCommand(ctx context.Context, request process
 	supervisor, process := attempt.supervisor, attempt.process
 	runtimeDirectory, credentialsRoot := process.runtimeDir, credentials.root
 	sshConfigLinks, agentHome := credentials.sshConfigLinks, credentials.agentHome
-	command := exec.Command(request.Command[0], request.Command[1:]...)
+	argv, requestEnvironment := request.Command, request.Environment
+	// An interactive shell activates the environments from rc-kube's
+	// scripts, so it needs no rc file in the image.
+	if request.TTY && supervisor.shellActivation != "" {
+		argv, requestEnvironment = ActivateShell(supervisor.shellActivation, argv, requestEnvironment)
+	}
+	command := exec.Command(argv[0], argv[1:]...)
 	command.WaitDelay = supervisor.stopGrace
 	command.Dir = request.WorkingDirectory
 	if command.Dir == "" {
@@ -229,7 +235,7 @@ func (attempt *processStart) prepareCommand(ctx context.Context, request process
 			command.Dir = supervisor.workspaceDir
 		}
 	}
-	processEnvironment := maps.Clone(request.Environment)
+	processEnvironment := maps.Clone(requestEnvironment)
 	if processEnvironment == nil {
 		processEnvironment = make(map[string]string)
 	}

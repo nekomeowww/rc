@@ -392,15 +392,16 @@ lobehub-cloud #2957 follow the new API.
 - **REVIEW:** the existing `envspec.ActivationSpec` (`env`, `jupyterPath`,
   `shellHookPath`) duplicates derived activation. Shrink it to `pathPrepend`
   and `shellHooks` in the API slice.
-- **How a commit carries the reviewed EnvSpec.**
-  - rcctl writes the reviewed EnvSpec to `.rc/envspec.yaml` in the draft PVC,
-    then increments `spec.commit` as it does today. The controller reads that
-    file while it promotes the draft, so no new API is needed.
-  - When `spec.envSpec` points at a ConfigMap, rcctl also writes the reviewed
-    EnvSpec back into that ConfigMap.
-  - The controller skips a replay whenever the EnvSpec's digest equals the
-    current revision's `envSpecDigest`. So the generation change caused by
-    that write-back does not produce a second revision.
+- **How a commit carries the reviewed EnvSpec.** The controller cannot read
+  a PVC's files, so the reviewed result travels through the API.
+  - rcctl runs `rc-kube env propose` in the editor Pod, shows the review, and
+    writes the accepted EnvSpec and its derived activation to the ConfigMap
+    `<env>-pending-commit`. It then increments `spec.commit`.
+  - While promoting the draft, the controller copies that ConfigMap into an
+    owned, immutable `<env>-rev-<n>`, records the digest, and records the
+    activation, including inline hook bodies. It then deletes the pending
+    ConfigMap.
+  - A commit with no pending ConfigMap inherits the previous revision's EnvSpec.
 - **Garbage collection never removes a pinned revision.** The controller looks
   up pinned revisions through an index on `spec.environments[].name` across
   Workspaces. Unpinned revisions beyond the newest 3 are collected.

@@ -161,6 +161,41 @@ func TestEnvApply(t *testing.T) {
 		assert.Len(t, record.ApplyResult.Steps, 2)
 	})
 
+	t.Run("replays once and records it in the marker", func(t *testing.T) {
+		config, home := newApplyConfig(t, `echo once >> .bashrc`)
+		marker := filepath.Join(t.TempDir(), ".rc", "applied")
+
+		for range 2 {
+			output, err := runEnvCommand(t, "apply", "--config", config, "--marker", marker)
+			require.NoError(t, err, output)
+		}
+
+		assert.FileExists(t, marker)
+		bashrc, err := os.ReadFile(filepath.Join(home, ".bashrc"))
+		require.NoError(t, err)
+		assert.Equal(t, "once\n", string(bashrc), "the marker skips the second replay")
+	})
+
+	t.Run("creates the home it replays in", func(t *testing.T) {
+		config, home := newApplyConfig(t, `echo created >> .bashrc`)
+		require.NoError(t, os.RemoveAll(home))
+
+		output, err := runEnvCommand(t, "apply", "--config", config)
+		require.NoError(t, err, output)
+
+		assert.FileExists(t, filepath.Join(home, ".bashrc"))
+	})
+
+	t.Run("leaves no marker when the replay fails", func(t *testing.T) {
+		config, _ := newApplyConfig(t, "exit 3")
+		marker := filepath.Join(t.TempDir(), "applied")
+
+		_, err := runEnvCommand(t, "apply", "--config", config, "--marker", marker)
+		require.Error(t, err)
+
+		assert.NoFileExists(t, marker)
+	})
+
 	t.Run("fails a replay that leaves the prefix empty", func(t *testing.T) {
 		prefix := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(prefix, "lost+found"), 0o755))
@@ -181,6 +216,58 @@ func TestEnvApply(t *testing.T) {
 	})
 }
 
+func TestEnvSeed(t *testing.T) {
+	newSource := func(t *testing.T) string {
+		t.Helper()
+
+		source := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(source, ".config", "tool"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(source, ".bashrc"), []byte("export A=1\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(source, ".config", "tool", "run"), []byte("#!/bin/sh\n"), 0o755))
+
+		return source
+	}
+
+	t.Run("copies the source into the target and writes the marker", func(t *testing.T) {
+		source := newSource(t)
+		target := t.TempDir()
+
+		output, err := runEnvCommand(t, "seed", "--from", source, "--to", target)
+		require.NoError(t, err, output)
+
+		bashrc, err := os.ReadFile(filepath.Join(target, ".bashrc"))
+		require.NoError(t, err)
+		assert.Equal(t, "export A=1\n", string(bashrc))
+		info, err := os.Stat(filepath.Join(target, ".config", "tool", "run"))
+		require.NoError(t, err)
+		if goruntime.GOOS != envspec.OSWindows.String() {
+			assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "keep the mode")
+		}
+		assert.FileExists(t, filepath.Join(target, filepath.FromSlash(seedMarker)))
+	})
+
+	t.Run("seeds a home only once", func(t *testing.T) {
+		source := newSource(t)
+		target := t.TempDir()
+		_, err := runEnvCommand(t, "seed", "--from", source, "--to", target)
+		require.NoError(t, err)
+		require.NoError(t, os.Remove(filepath.Join(target, ".bashrc")), "the user deletes a seeded file")
+
+		_, err = runEnvCommand(t, "seed", "--from", source, "--to", target)
+		require.NoError(t, err)
+
+		assert.NoFileExists(t, filepath.Join(target, ".bashrc"), "a seeded home is never seeded again")
+	})
+
+	t.Run("seeds nothing from a missing source", func(t *testing.T) {
+		target := t.TempDir()
+
+		_, err := runEnvCommand(t, "seed", "--from", filepath.Join(t.TempDir(), "missing"), "--to", target)
+		require.NoError(t, err)
+
+		assert.FileExists(t, filepath.Join(target, filepath.FromSlash(seedMarker)))
+	})
+}
 func clearDurations(steps []report.BuildStepSummary) []report.BuildStepSummary {
 	for i := range steps {
 		steps[i].DurationMs = 0

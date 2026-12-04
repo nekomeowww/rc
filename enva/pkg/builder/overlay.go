@@ -26,9 +26,10 @@ import (
 )
 
 const (
-	// DefaultToolsDir is where the enva image keeps the pixi and proto
-	// binaries that build overlays.
-	DefaultToolsDir = "/usr/local/libexec/enva"
+	// DefaultToolsDir is where the tools-only image (images/env-tools) is
+	// mounted: the pixi and proto binaries that build overlays, and the CA
+	// bundle overlays.CABundle.
+	DefaultToolsDir = "/opt/rc/tools"
 
 	// OverlayLabelKey is the OCI image label holding the OverlayLabel of a
 	// built overlay.

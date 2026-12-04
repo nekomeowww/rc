@@ -103,8 +103,8 @@ type overlayRunner struct {
 }
 
 const pixiActivation = `{"environment_variables":{` +
-	`"CONDA_PREFIX":"/opt/rc/setups/py/.pixi/envs/default",` +
-	`"PATH":"/opt/rc/setups/py/.pixi/envs/default/bin:/usr/bin",` +
+	`"CONDA_PREFIX":"/opt/rc/envs/py/.pixi/envs/default",` +
+	`"PATH":"/opt/rc/envs/py/.pixi/envs/default/bin:/usr/bin",` +
 	`"PIXI_ENVIRONMENT_NAME":"default",` +
 	`"PIXI_EXE":"/run/rc/setup/bin/pixi",` +
 	`"PIXI_IN_SHELL":"1",` +
@@ -158,12 +158,12 @@ func newOverlayTest(
 				testJQPath: testJQBinary,
 			},
 			"overlay-py": {
-				"opt/rc/setups/py/.pixi/envs/default/bin/python": "python",
+				"opt/rc/envs/py/.pixi/envs/default/bin/python": "python",
 			},
 			"overlay-tools": {
-				"opt/rc/setups/tools/bin/node":                    "node",
-				"opt/rc/setups/tools/tools/node/22.11.0/bin/npm":  "npm",
-				"opt/rc/setups/tools/tools/node/22.11.0/bin/node": "node",
+				"opt/rc/envs/tools/bin/node":                    "node",
+				"opt/rc/envs/tools/tools/node/22.11.0/bin/npm":  "npm",
+				"opt/rc/envs/tools/tools/node/22.11.0/bin/node": "node",
 			},
 		},
 	}
@@ -209,7 +209,7 @@ func TestBuildOverlays(t *testing.T) {
 		assert.Equal(t, envspec.ResolvedOverlay{
 			Name:      "models",
 			Image:     "registry.example.com/models/demo@" + overlayModelsDigest,
-			MountPath: "/opt/rc/setups/models",
+			MountPath: "/opt/rc/envs/models",
 			Default:   true,
 		}, outcome.ResolvedEnv.Overlays[0])
 	})
@@ -228,10 +228,10 @@ func TestBuildOverlays(t *testing.T) {
 		// covered by the overlay key, so it must not end up in the overlay
 		// image other environments reuse. The mount hides it at runtime.
 		b, _, pusher, runner, opts := newOverlayTest(t, pixiOverlay())
-		fromBase := filepath.Join(opts.Root, "opt/rc/setups/py/from-base")
+		fromBase := filepath.Join(opts.Root, "opt/rc/envs/py/from-base")
 		require.NoError(t, os.MkdirAll(filepath.Dir(fromBase), 0o755))
 		require.NoError(t, os.WriteFile(fromBase, []byte("base"), 0o644))
-		runner.files[stepInstallPackages]["opt/rc/setups/py/lib/from-system"] = "system"
+		runner.files[stepInstallPackages]["opt/rc/envs/py/lib/from-system"] = "system"
 		build(t, b, opts)
 
 		var overlay registry.PushRequest
@@ -257,8 +257,8 @@ func TestBuildOverlays(t *testing.T) {
 		assert.Equal(t, "overlay-py", step.Name)
 		assert.Contains(t, step.Script, "pixi install --locked")
 		assert.Contains(t, step.Script, "shell-hook --json")
-		assert.Contains(t, step.Script, "/opt/rc/setups/py")
-		manifest, err := os.ReadFile(filepath.Join(opts.Root, "opt/rc/setups/py/pixi.toml"))
+		assert.Contains(t, step.Script, "/opt/rc/envs/py")
+		manifest, err := os.ReadFile(filepath.Join(opts.Root, "opt/rc/envs/py/pixi.toml"))
 		require.NoError(t, err)
 		assert.Contains(t, string(manifest), "conda-forge")
 
@@ -270,7 +270,7 @@ func TestBuildOverlays(t *testing.T) {
 		envLayer := readLayer(t, env.Layer)
 		assert.Contains(t, envLayer, testJQPath)
 		for name := range envLayer {
-			assert.False(t, strings.HasPrefix(name, "opt/rc/setups"), "environment layer holds overlay path %s", name)
+			assert.False(t, strings.HasPrefix(name, "opt/rc/envs"), "environment layer holds overlay path %s", name)
 		}
 
 		assert.Empty(t, overlay.BaseRef)
@@ -282,14 +282,14 @@ func TestBuildOverlays(t *testing.T) {
 
 		var label OverlayLabel
 		require.NoError(t, json.Unmarshal([]byte(overlay.Labels[OverlayLabelKey]), &label))
-		assert.Equal(t, "/opt/rc/setups/py", label.MountPath)
+		assert.Equal(t, "/opt/rc/envs/py", label.MountPath)
 
 		require.Len(t, outcome.ResolvedEnv.Overlays, 1)
 		resolved := outcome.ResolvedEnv.Overlays[0]
 		assert.Equal(t, inPlaceRegistry+"/setups/py@"+overlayPushDigest, resolved.Image)
 		require.NotNil(t, resolved.Activation)
-		assert.Equal(t, []string{"/opt/rc/setups/py/.pixi/envs/default/bin"}, resolved.Activation.PathPrepend)
-		assert.Equal(t, "/opt/rc/setups/py/.pixi/envs/default", resolved.Activation.Env["CONDA_PREFIX"])
+		assert.Equal(t, []string{"/opt/rc/envs/py/.pixi/envs/default/bin"}, resolved.Activation.PathPrepend)
+		assert.Equal(t, "/opt/rc/envs/py/.pixi/envs/default", resolved.Activation.Env["CONDA_PREFIX"])
 		assert.NotContains(t, resolved.Activation.Env, "PATH")
 		// Build-time shell state: the pixi binary is gone at runtime.
 		assert.NotContains(t, resolved.Activation.Env, "PIXI_EXE")
@@ -341,7 +341,7 @@ func TestBuildOverlays(t *testing.T) {
 		// proto creates shims only with proto-shim in $PROTO_HOME/bin.
 		assert.Contains(t, step.Script, "proto-shim")
 		assert.FileExists(t, filepath.Join(opts.PreparedDir, "bin", "proto-shim"))
-		assert.Equal(t, "/opt/rc/setups/tools", step.Env["PROTO_HOME"])
+		assert.Equal(t, "/opt/rc/envs/tools", step.Env["PROTO_HOME"])
 		require.Len(t, pusher.reqs, 2)
 
 		resolved := outcome.ResolvedEnv.Overlays[0]
@@ -349,10 +349,10 @@ func TestBuildOverlays(t *testing.T) {
 		// bin holds only each tool's primary binary; npm and npx live in the
 		// tool's own bin, which proto reaches through shims that need proto.
 		assert.Equal(t, []string{
-			"/opt/rc/setups/tools/bin",
-			"/opt/rc/setups/tools/tools/node/22.11.0/bin",
+			"/opt/rc/envs/tools/bin",
+			"/opt/rc/envs/tools/tools/node/22.11.0/bin",
 		}, resolved.Activation.PathPrepend)
-		assert.Equal(t, "/opt/rc/setups/tools", resolved.Activation.Env["PROTO_HOME"])
+		assert.Equal(t, "/opt/rc/envs/tools", resolved.Activation.Env["PROTO_HOME"])
 	})
 
 	t.Run("reuses a built overlay from the registry", func(t *testing.T) {
@@ -361,14 +361,14 @@ func TestBuildOverlays(t *testing.T) {
 		b, reg, pusher, runner, opts := newOverlayTest(t, pixiOverlay())
 		activation := &envspec.ActivationSpec{
 			PathPrepend: []string{
-				"/opt/rc/setups/py/.pixi/envs/default/bin",
+				"/opt/rc/envs/py/.pixi/envs/default/bin",
 			},
 		}
 		label, err := json.Marshal(OverlayLabel{
 			SchemaVersion: envspec.SchemaVersionV1,
 			Name:          "py",
 			Kind:          envspec.OverlayKindPixi,
-			MountPath:     "/opt/rc/setups/py",
+			MountPath:     "/opt/rc/envs/py",
 			Activation:    activation,
 		})
 		require.NoError(t, err)

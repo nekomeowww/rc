@@ -150,17 +150,17 @@ func TestEncodeTerminationLog(t *testing.T) {
 			overlays = append(overlays, envspec.ResolvedOverlay{
 				Name:      fmt.Sprintf("overlay-%d", i),
 				Image:     "registry.example.com/setups/overlay@sha256:" + strings.Repeat("a", 64),
-				MountPath: fmt.Sprintf("/opt/rc/setups/overlay-%d", i),
+				MountPath: fmt.Sprintf("/opt/rc/envs/overlay-%d", i),
 				Activation: &envspec.ActivationSpec{
 					PathPrepend: []string{
-						fmt.Sprintf("/opt/rc/setups/overlay-%d/bin", i),
+						fmt.Sprintf("/opt/rc/envs/overlay-%d/bin", i),
 					},
 					// About the size of a pixi shell-hook environment.
 					Env: map[string]string{
-						"CONDA_PREFIX":            fmt.Sprintf("/opt/rc/setups/overlay-%d/.pixi/envs/default", i),
-						"PIXI_PROJECT_MANIFEST":   fmt.Sprintf("/opt/rc/setups/overlay-%d/pixi.toml", i),
-						"PIXI_WORKSPACE_MANIFEST": fmt.Sprintf("/opt/rc/setups/overlay-%d/pixi.toml", i),
-						"PIXI_PROJECT_ROOT":       fmt.Sprintf("/opt/rc/setups/overlay-%d", i),
+						"CONDA_PREFIX":            fmt.Sprintf("/opt/rc/envs/overlay-%d/.pixi/envs/default", i),
+						"PIXI_PROJECT_MANIFEST":   fmt.Sprintf("/opt/rc/envs/overlay-%d/pixi.toml", i),
+						"PIXI_WORKSPACE_MANIFEST": fmt.Sprintf("/opt/rc/envs/overlay-%d/pixi.toml", i),
+						"PIXI_PROJECT_ROOT":       fmt.Sprintf("/opt/rc/envs/overlay-%d", i),
 					},
 				},
 			})

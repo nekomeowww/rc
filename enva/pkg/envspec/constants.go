@@ -3,7 +3,7 @@ package envspec
 const (
 	// DefaultOverlayMountRoot is where an overlay without mountPath is built
 	// and mounted, as <root>/<name>.
-	DefaultOverlayMountRoot = "/opt/rc/setups"
+	DefaultOverlayMountRoot = "/opt/rc/envs"
 	// MaxOverlayFilesBytes bounds the inline files of one overlay, so a spec
 	// with a few lockfiles still fits a WorkspaceSetupJob.
 	// REVIEW: the bound is per overlay and nothing bounds the spec as a

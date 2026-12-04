@@ -17,7 +17,7 @@ func input(t *testing.T, ov envspec.OverlayRef) overlays.Input {
 
 	return overlays.Input{
 		Overlay:    ov,
-		MountPath:  "/opt/rc/setups/" + ov.Name,
+		MountPath:  "/opt/rc/envs/" + ov.Name,
 		Root:       t.TempDir(),
 		ToolsDir:   "/run/rc/setup/prepared/bin",
 		ScratchDir: t.TempDir(),
@@ -62,7 +62,7 @@ func TestBuilder(t *testing.T) {
 
 		s := Builder{}.InstallStep(in)
 		assert.Equal(t, "overlay-py", s.Name)
-		assert.Contains(t, s.Script, "pixi install --locked -e default --manifest-path /opt/rc/setups/py/pixi.toml")
+		assert.Contains(t, s.Script, "pixi install --locked -e default --manifest-path /opt/rc/envs/py/pixi.toml")
 		assert.Equal(t, filepath.Join(in.ScratchDir, "pixi-home"), s.Env["PIXI_HOME"])
 		assert.Equal(t, filepath.Join(in.ScratchDir, "cache", "rattler"), s.Env["RATTLER_CACHE_DIR"])
 
@@ -79,8 +79,8 @@ func TestBuilder(t *testing.T) {
 			EnvName: "cuda",
 		})
 		hook := `{"environment_variables":{` +
-			`"CONDA_PREFIX":"/opt/rc/setups/py/.pixi/envs/cuda",` +
-			`"PATH":"/opt/rc/setups/py/.pixi/envs/cuda/bin:/usr/bin",` +
+			`"CONDA_PREFIX":"/opt/rc/envs/py/.pixi/envs/cuda",` +
+			`"PATH":"/opt/rc/envs/py/.pixi/envs/cuda/bin:/usr/bin",` +
 			`"PIXI_EXE":"/run/rc/setup/bin/pixi"}}`
 		require.NoError(t, os.WriteFile(filepath.Join(in.ScratchDir, "activation-py.json"), []byte(hook), 0o644))
 
@@ -89,10 +89,10 @@ func TestBuilder(t *testing.T) {
 
 		assert.Equal(t, &envspec.ActivationSpec{
 			PathPrepend: []string{
-				"/opt/rc/setups/py/.pixi/envs/cuda/bin",
+				"/opt/rc/envs/py/.pixi/envs/cuda/bin",
 			},
 			Env: map[string]string{
-				"CONDA_PREFIX": "/opt/rc/setups/py/.pixi/envs/cuda",
+				"CONDA_PREFIX": "/opt/rc/envs/py/.pixi/envs/cuda",
 			},
 		}, activation)
 	})

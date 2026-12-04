@@ -10,6 +10,7 @@ Use `rcctl` to work with Git mirrors, isolated Worktrees, persistent Workspaces,
 
 - [Installation](guides/installation.md) — install the operator, `rcctl`, Agent Skills, or a disposable local Kind cluster.
 - [Using rcctl](guides/rcctl.md) — credentials, repositories, worktrees, workspaces, `run` / `exec`, process management, lifetimes, and npm caching.
+- [Workspace Environments](guides/environments.md) — reusable environments defined by EnvSpecs: building, recording edit sessions, Home and Prefix environments, switching with `rc-env`, and the EnvSpec reference.
 - [GUI applications](guides/run-gui-applications.md) — run headless Wayland GUI applications and Computer Use workflows on Linux.
 - [Doctor](doctor.md) — read-only diagnostics for storage, runtime health, references, and deletion blockers.
 

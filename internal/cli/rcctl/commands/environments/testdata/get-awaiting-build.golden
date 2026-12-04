@@ -1,0 +1,23 @@
+Name:              ubuntu-dev
+Namespace:         default
+Created:           2026-12-02T20:00:00Z
+Ready:             False (AwaitingBuild)
+Scope:             Home
+OS:                -
+Image:             registry.example.com/runner:latest
+Storage:           class=-, size=0
+EnvSpec:           ubuntu-dev-envspec/envspec.yaml
+Distribution:      -
+Current revision:  1
+Current image:     -
+Current volume:    -
+Activation:        -
+Build:             Running
+Build message:     -
+Build Pod:         -
+Failed step:       -
+Build steps:       -
+Conditions:        Ready=False (AwaitingBuild): The first revision of the EnvSpec is being built; the current revision is the blank one; Built=False (Building)
+
+REVISION            ENVSPEC  VOLUME                            IMAGE  WORKSPACES
+1 (current, blank)  -        environment-ubuntu-dev-current-1  -               3

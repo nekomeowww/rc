@@ -9,14 +9,14 @@
 | `rcctl credentials` | Import Git, agent, and process credentials |
 | `rcctl repo` | Clone, sync, inspect, execute commands in, and delete `Repository` mirrors |
 | `rcctl worktree` | Create, inspect, execute in, and delete independent Git checkouts |
-| `rcctl env` | Prepare, edit, and commit reusable `WorkspaceEnvironment` templates |
+| `rcctl env` | Prepare, inspect, edit, and commit reusable `WorkspaceEnvironment` templates |
 | `rcctl workspace` | Create persistent development Workspaces, start/stop them, and manage mounts |
 | `rcctl run` / `rcctl exec` | Run commands in a new (`run`) or existing (`exec`) Workspace |
 | `rcctl ps` / `attach` / `logs` / `stop` / `inspect` / `rm` | List and manage supervised processes |
 | `rcctl cp` | Copy files and directories to and from a running Workspace |
 | `rcctl doctor` | Read-only audit of storage, runtime failures, references, and deletion blockers |
 
-List commands render compact, width-aware tables. Pass `-o wide` for secondary columns, or `-o json` / `-o yaml` for complete resources. `inspect`, `workspace get`, `repo get`, and `worktree get` show untruncated detail views.
+List commands render compact, width-aware tables. Pass `-o wide` for secondary columns, or `-o json` / `-o yaml` for complete resources. `inspect`, `workspace get`, `env get`, `repo get`, and `worktree get` show untruncated detail views.
 
 ## Import credentials
 
@@ -175,6 +175,25 @@ An EnvSpec the current revision already has is not built again. After a failed b
 Workspaces cannot use system changes (`system.packages` or `system.layers`, added through `rcctl env commit --edit` or an EnvSpec file) without an image that carries them. With `spec.distribution.image`, a commit whose EnvSpec changes the system first captures the system part into an image, which the new revision records; without it, the review warns, and the Environment's `SystemChangesNeedImage` condition says Workspaces refuse the revision. Overlays install under `/opt/rc/envs`, so only a Prefix environment can keep them; `env commit` refuses them for a Home environment. Fields that nothing applies yet, such as `userSpace.dotfiles` or `platform.libc`, are rejected with the `UnsupportedEnvSpecFields` reason.
 
 A commit writes the accepted EnvSpec back to the ConfigMap that `spec.envSpec` names, creating `NAME-envspec` when it names none, so a later build never replays an older EnvSpec. A build replays into blank storage, so files that only a committed draft holds are not carried over; the Built condition says so. `rcctl env delete` asks first, or needs `--yes` without a terminal.
+
+### Creating and inspecting an Environment
+
+`rcctl env create` defaults what it can. Without `--image`, the controller's runner image for the Environment's OS is used. Without `--storage-class`, it uses the cluster's default StorageClass when a CSI driver provisions it, and otherwise fails naming the StorageClasses that a CSI driver provisions. `--scope Prefix` keeps the Environment's writes under `/opt/rc/envs/NAME`. `--path-prepend` and `--shell-hook NAME=FILE` add to the activation of each new revision; a hook's script is read from `FILE`:
+
+```sh
+rcctl -n development env create py --scope Prefix \
+  --path-prepend /opt/rc/envs/py/bin \
+  --shell-hook greet=./greet.sh
+```
+
+`env list` shows each Environment's scope, current revision, readiness, and latest build. An Environment defined by an EnvSpec is `False (AwaitingBuild)` until its first build replaces the blank revision. `env get` adds the image, the revisions with their EnvSpec digests, volumes, and images, the activation of the current revision, the latest build with the step and message that failed it, and the conditions. When Workspaces pin an older revision, it says how many; new Workspaces get the current one. `env show` prints the EnvSpec that a revision stores:
+
+```sh
+rcctl -n development env list
+rcctl -n development env get py
+rcctl -n development env show py              # the current revision
+rcctl -n development env show py --revision 2
+```
 
 A Workspace mounts at most one Home environment and any number of Prefix environments. `--default-env` names the Prefix environment new shells activate:
 

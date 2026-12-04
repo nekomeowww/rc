@@ -257,16 +257,8 @@ func readCurrentEnvSpec(ctx context.Context, kube client.Client, environment *wo
 	if !found || revision.EnvSpecRef == nil {
 		return nil, nil
 	}
-	configMap := new(corev1.ConfigMap)
-	if err := kube.Get(ctx, client.ObjectKey{Name: revision.EnvSpecRef.Name, Namespace: environment.Namespace}, configMap); err != nil {
-		return nil, fmt.Errorf("get EnvSpec of revision %d: %w", revision.Revision, err)
-	}
-	data, found := configMap.Data[workspacesv1alpha1.EnvironmentEnvSpecKey]
-	if !found {
-		return nil, fmt.Errorf("ConfigMap %s has no %s", configMap.Name, workspacesv1alpha1.EnvironmentEnvSpecKey)
-	}
 
-	return []byte(data), nil
+	return readEnvSpec(ctx, kube, environment.Namespace, revision)
 }
 
 // podDraftProposer runs `rc-kube env propose` against the draft through a

@@ -321,6 +321,19 @@ func TestBuildOverlays(t *testing.T) {
 		}
 	})
 
+	t.Run("copies the CA bundle of CABundleFile", func(t *testing.T) {
+		t.Parallel()
+
+		b, _, _, _, opts := newOverlayTest(t, pixiOverlay())
+		opts.CABundleFile = filepath.Join(t.TempDir(), "ca.crt")
+		require.NoError(t, os.WriteFile(opts.CABundleFile, []byte("custom CA"), 0o644))
+		build(t, b, opts)
+
+		bundle, err := os.ReadFile(filepath.Join(opts.PreparedDir, "bin", overlays.CABundle))
+		require.NoError(t, err)
+		assert.Equal(t, "custom CA", string(bundle))
+	})
+
 	// ROOT CAUSE:
 	//
 	// proto install created no shims because proto-shim was not in the

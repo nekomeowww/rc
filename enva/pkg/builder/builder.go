@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -54,6 +55,10 @@ type ImagePusher interface {
 // the defaults of the fields it reads (see withDefaults) before it starts.
 type Options struct {
 	Spec *envspec.EnvSpec
+	// OS is the OS the steps run on. Apply skips the parts of Spec gated
+	// to another OS and refuses to run on another host. Defaults to the
+	// OS of the current process.
+	OS envspec.OS
 	// LockMode controls how overlay lockfiles resolve.
 	LockMode       envspec.LockMode
 	RegistryPrefix string
@@ -82,9 +87,19 @@ type Options struct {
 	// captured layers. It runs user code as root, so the publish stage reads
 	// only fixed regular files from it and never paths recorded in it.
 	OutputDir string
+	// HomeDir is the home of the user Apply runs as: ~/ in userSpace
+	// files and step workdirs, and HOME of the steps. Defaults to the home
+	// of the current user.
+	HomeDir string
+	// WorkspaceDir is where Apply writes the userSpace files under
+	// /workspace/. Defaults to envspec.DefaultWorkdir.
+	WorkspaceDir string
 	// ToolsDir holds the pixi and proto binaries the prepare stage copies
 	// into PreparedDir for building overlays. Defaults to DefaultToolsDir.
 	ToolsDir string
+	// CABundleFile is the CA bundle the overlay tools trust, through
+	// SSL_CERT_FILE. Defaults to overlays.CABundle in ToolsDir.
+	CABundleFile string
 	// StepEnv is the environment every step starts from.
 	StepEnv []string
 	// RunStep runs a step; RunShellStep when nil.
@@ -111,8 +126,17 @@ func (opts Options) withDefaults() Options {
 	if opts.Root == "" {
 		opts.Root = "/"
 	}
+	if opts.OS == "" {
+		opts.OS = envspec.OS(runtime.GOOS)
+	}
+	if opts.WorkspaceDir == "" {
+		opts.WorkspaceDir = envspec.DefaultWorkdir
+	}
 	if opts.ToolsDir == "" {
 		opts.ToolsDir = DefaultToolsDir
+	}
+	if opts.CABundleFile == "" {
+		opts.CABundleFile = filepath.Join(opts.ToolsDir, overlays.CABundle)
 	}
 	if opts.RunStep == nil {
 		opts.RunStep = RunShellStep

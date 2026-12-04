@@ -12,6 +12,12 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 )
 
+const (
+	testManifest = "[workspace]\n"
+	testLock     = "version: 6\n"
+	testEnvName  = "cuda"
+)
+
 func input(t *testing.T, ov envspec.OverlayRef) overlays.Input {
 	t.Helper()
 
@@ -36,15 +42,15 @@ func TestBuilder(t *testing.T) {
 			Kind:     envspec.OverlayKindPixi,
 			LockPath: "locks/py.lock",
 			Files: map[string]string{
-				envspec.PixiManifestFile: "[workspace]\n",
-				"locks/py.lock":          "version: 6\n",
+				envspec.PixiManifestFile: testManifest,
+				"locks/py.lock":          testLock,
 			},
 		}
 
 		files := Builder{}.Files(ov)
 
-		assert.Equal(t, "version: 6\n", files[envspec.PixiLockFile])
-		assert.Equal(t, "version: 6\n", files["locks/py.lock"])
+		assert.Equal(t, testLock, files[envspec.PixiLockFile])
+		assert.Equal(t, testLock, files["locks/py.lock"])
 		assert.NotContains(t, ov.Files, envspec.PixiLockFile, "the overlay's own files stay unchanged")
 	})
 
@@ -55,8 +61,8 @@ func TestBuilder(t *testing.T) {
 			Name: "py",
 			Kind: envspec.OverlayKindPixi,
 			Files: map[string]string{
-				envspec.PixiManifestFile: "[workspace]\n",
-				envspec.PixiLockFile:     "version: 6\n",
+				envspec.PixiManifestFile: testManifest,
+				envspec.PixiLockFile:     testLock,
 			},
 		})
 
@@ -76,7 +82,7 @@ func TestBuilder(t *testing.T) {
 		in := input(t, envspec.OverlayRef{
 			Name:    "py",
 			Kind:    envspec.OverlayKindPixi,
-			EnvName: "cuda",
+			EnvName: testEnvName,
 		})
 		hook := `{"environment_variables":{` +
 			`"CONDA_PREFIX":"/opt/rc/envs/py/.pixi/envs/cuda",` +

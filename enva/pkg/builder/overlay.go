@@ -158,10 +158,10 @@ func (b *Builder) findBuiltOverlay(
 	return &resolved, nil
 }
 
-// copyOverlayTools copies the binaries the overlays left to build need,
-// and the CA bundle, from srcDir into dstDir, where the run stage, which
-// has another image, finds them.
-func (b *Builder) copyOverlayTools(prepared []PreparedOverlay, srcDir, dstDir string) error {
+// copyOverlayTools copies the binaries the overlays left to build need
+// from srcDir, and the CA bundle caBundle, into dstDir, where the run
+// stage, which has another image, finds them.
+func (b *Builder) copyOverlayTools(prepared []PreparedOverlay, srcDir, caBundle, dstDir string) error {
 	var tools []string
 	for _, po := range prepared {
 		if po.Resolved != nil {
@@ -176,7 +176,6 @@ func (b *Builder) copyOverlayTools(prepared []PreparedOverlay, srcDir, dstDir st
 	if len(tools) == 0 {
 		return nil
 	}
-	tools = append(tools, overlays.CABundle)
 	slices.Sort(tools)
 
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
@@ -186,6 +185,9 @@ func (b *Builder) copyOverlayTools(prepared []PreparedOverlay, srcDir, dstDir st
 		if err := utils.CopyFile(filepath.Join(dstDir, tool), filepath.Join(srcDir, tool), 0o755); err != nil {
 			return fmt.Errorf("copy %s: %w", tool, err)
 		}
+	}
+	if err := utils.CopyFile(filepath.Join(dstDir, overlays.CABundle), caBundle, 0o644); err != nil {
+		return fmt.Errorf("copy CA bundle: %w", err)
 	}
 
 	return nil
@@ -212,14 +214,9 @@ func toolsDigest(toolsDir string, tools []string) (string, error) {
 	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
-// writeOverlayFiles empties the mount path and writes the overlay's input
-// files there. Whatever the base image or a system step left at the mount path
-// is not covered by the overlay key, so it must not reach the overlay image
-// other environments reuse; at runtime the mounted overlay hides it anyway.
+// writeOverlayFiles writes the overlay's input files into dir, its mount
+// path, over what is there.
 func writeOverlayFiles(dir string, ov envspec.OverlayRef, files map[string]string) error {
-	if err := os.RemoveAll(dir); err != nil {
-		return fmt.Errorf("overlay %s: empty mount path: %w", ov.Name, err)
-	}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		p := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -262,7 +259,14 @@ func (b *Builder) buildOverlays(
 			LockMode:   lockMode,
 		}
 
+		// Whatever the base image or a system step left at the mount path
+		// is not covered by the overlay key, so it must not reach the
+		// overlay image other environments reuse; at runtime the mounted
+		// overlay hides it anyway.
 		dir := filepath.Join(opts.Root, filepath.FromSlash(po.MountPath))
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("overlay %s: empty mount path: %w", po.Overlay.Name, err)
+		}
 		if err := writeOverlayFiles(dir, po.Overlay, ob.Files(po.Overlay)); err != nil {
 			return err
 		}

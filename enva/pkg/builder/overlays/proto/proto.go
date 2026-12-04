@@ -21,6 +21,8 @@ const (
 	tool = "proto"
 	// shimTool is the proto-shim binary shipped with proto.
 	shimTool = "proto-shim"
+	// homeEnv is the variable naming the directory proto installs into.
+	homeEnv = "PROTO_HOME"
 )
 
 // Builder builds proto overlays.
@@ -64,7 +66,7 @@ func (Builder) InstallStep(in overlays.Input) step.Step {
 			shellescape.Quote(filepath.Join(in.ToolsDir, tool)),
 		),
 		Env: map[string]string{
-			"PROTO_HOME": in.MountPath,
+			homeEnv: in.MountPath,
 		},
 	}
 }
@@ -98,7 +100,7 @@ func (Builder) ReadActivation(in overlays.Input) (*envspec.ActivationSpec, error
 	return &envspec.ActivationSpec{
 		PathPrepend: pathPrepend,
 		Env: map[string]string{
-			"PROTO_HOME": in.MountPath,
+			homeEnv: in.MountPath,
 		},
 	}, nil
 }

@@ -86,21 +86,15 @@ func (b *Builder) prepare(ctx context.Context, opts Options, prepared *PrepareRe
 		return err
 	}
 
-	if err := b.copyOverlayTools(prepared.Overlays, opts.ToolsDir, filepath.Join(opts.PreparedDir, "bin")); err != nil {
+	toolsDir := filepath.Join(opts.PreparedDir, "bin")
+	if err := b.copyOverlayTools(prepared.Overlays, opts.ToolsDir, opts.CABundleFile, toolsDir); err != nil {
 		return err
 	}
 	if prepared.HitDigest != "" {
 		return nil
 	}
 
-	var features []envspec.DevContainerFeature
-	if opts.Spec.System != nil {
-		for _, layer := range opts.Spec.System.Layers {
-			if layer.Kind() == envspec.SystemLayerKindFeature {
-				features = append(features, *layer.Feature)
-			}
-		}
-	}
+	features := systemFeatures(opts.Spec)
 	if len(features) == 0 {
 		return nil
 	}
@@ -154,4 +148,20 @@ func (b *Builder) findEnvironment(
 	})
 
 	return digest, nil
+}
+
+// systemFeatures returns the Dev Container Features of the system section
+// of spec, in the order its layers list them.
+func systemFeatures(spec *envspec.EnvSpec) []envspec.DevContainerFeature {
+	if spec.System == nil {
+		return nil
+	}
+	var features []envspec.DevContainerFeature
+	for _, layer := range spec.System.Layers {
+		if layer.Kind() == envspec.SystemLayerKindFeature {
+			features = append(features, *layer.Feature)
+		}
+	}
+
+	return features
 }

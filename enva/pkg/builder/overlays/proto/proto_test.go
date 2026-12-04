@@ -34,7 +34,7 @@ func TestBuilder(t *testing.T) {
 		assert.Equal(t, "cd /opt/rc/envs/tools\n"+
 			"mkdir -p bin && cp /run/rc/setup/prepared/bin/proto-shim bin/proto-shim\n"+
 			"/run/rc/setup/prepared/bin/proto install", s.Script)
-		assert.Equal(t, "/opt/rc/envs/tools", s.Env["PROTO_HOME"])
+		assert.Equal(t, "/opt/rc/envs/tools", s.Env[homeEnv])
 	})
 
 	t.Run("puts every installed tool's bin on PATH", func(t *testing.T) {
@@ -51,7 +51,7 @@ func TestBuilder(t *testing.T) {
 				"/opt/rc/envs/tools/tools/node/22.0.0/bin",
 			},
 			Env: map[string]string{
-				"PROTO_HOME": "/opt/rc/envs/tools",
+				homeEnv: "/opt/rc/envs/tools",
 			},
 		}, activation)
 	})

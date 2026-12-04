@@ -73,6 +73,9 @@ const (
 	StepStatusCompleted StepStatus = "completed"
 	// StepStatusFailed indicates a build step failed.
 	StepStatusFailed StepStatus = "failed"
+	// StepStatusSkipped indicates a step did not run because it is gated
+	// to another OS or cannot run where the build runs.
+	StepStatusSkipped StepStatus = "skipped"
 )
 
 // BuildResult is the structured summary written to /dev/termination-log and decoded

@@ -39,6 +39,7 @@ type addOptions struct {
 	size         string
 	accessModes  []string
 	wait         bool
+	labels       command.LabelOptions
 }
 
 type worktreeListRow struct {
@@ -281,6 +282,7 @@ func newAddCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	flags.StringVar(&options.size, "size", "", "Override the child PVC size")
 	flags.StringSliceVar(&options.accessModes, "access-mode", nil, "Override child PVC access modes (repeat or comma-separate)")
 	flags.BoolVar(&options.wait, "wait", true, "Wait for the PVC clone and Git checkout bootstrap")
+	options.labels.AddFlags(flags)
 	_ = cmd.MarkFlagRequired("repo")
 	return cmd
 }
@@ -290,6 +292,10 @@ func runAdd(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options addOp
 		if problems := validation.IsDNS1123Subdomain(options.name); len(problems) > 0 {
 			return fmt.Errorf("invalid Worktree name %q: %s", options.name, problems[0])
 		}
+	}
+	labels, err := options.labels.Resolve()
+	if err != nil {
+		return err
 	}
 
 	clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
@@ -324,6 +330,7 @@ func runAdd(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options addOp
 		StorageClass: options.storageClass,
 		Size:         size,
 		AccessModes:  accessModes,
+		Labels:       labels,
 	})
 	if err != nil {
 		return err

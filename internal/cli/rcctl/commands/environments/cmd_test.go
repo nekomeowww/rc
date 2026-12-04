@@ -17,6 +17,7 @@ limitations under the License.
 package environments
 
 import (
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -44,4 +45,16 @@ func TestEnvironmentExecParsesOptionsAfterEnvironmentName(t *testing.T) {
 		commandAfterEnvironmentName(command.Flags().Args()),
 		"preserve command arguments after the separator",
 	)
+}
+
+func TestEnvironmentCreateRejectsInvalidLabelsBeforeConnecting(t *testing.T) {
+	t.Parallel()
+	command := newCreateCommand(kubeconfig.NewFlags())
+	command.SetArgs([]string{"prepared", "--image", "runner:latest", "--storage-class", "standard", "--label", "rc.ayaka.io/owner=other"})
+	command.SetOut(io.Discard)
+	command.SetErr(io.Discard)
+
+	err := command.Execute()
+
+	require.ErrorContains(t, err, "reserved for rc", "fail on the label, not on the cluster connection")
 }

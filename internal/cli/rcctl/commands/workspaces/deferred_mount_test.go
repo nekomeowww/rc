@@ -46,7 +46,7 @@ func TestApplyDeferredWorktreeMount(t *testing.T) {
 			}
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).Build()
 			stopCalls := 0
-			_, err := applyWorktreeMount(context.Background(), kubeClient, workspace, workspace.Namespace, worktree.Name, mountOptions{readOnly: scenario.readOnly},
+			_, err := applyWorktreeMounts(context.Background(), kubeClient, workspace, workspace.Namespace, []string{worktree.Name}, mountOptions{readOnly: scenario.readOnly},
 				func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { stopCalls++; return nil, nil })
 			if scenario.wantError {
 				require.Error(t, err)

@@ -39,6 +39,8 @@ type WorktreeAddRequest struct {
 	StorageClass string
 	Size         *resource.Quantity
 	AccessModes  []corev1.PersistentVolumeAccessMode
+	// Labels become the Worktree's metadata.labels.
+	Labels map[string]string
 }
 
 // WorktreeClient creates Worktree resources and observes their bootstrap Jobs.
@@ -64,7 +66,7 @@ func (c *WorktreeClient) Start(ctx context.Context, request WorktreeAddRequest) 
 	}
 
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: request.Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: request.Namespace, Labels: request.Labels},
 		Spec: repositoriesv1alpha1.WorktreeSpec{
 			RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name},
 			Branch:        request.Branch,

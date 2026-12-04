@@ -95,6 +95,7 @@ rcctl -n development worktree exec rc-docs -- git status --short
 ```
 
 - `worktree add` supports `--ref`, `--detach`, `--orphan`, `--no-checkout`, `--lock`, and `--reason`.
+- `repo clone`, `worktree add`, `env create`, and `workspace create` accept `--label key=value` (or `-l`, repeatable) to set labels on the created object. Keys under `rc.ayaka.io` are reserved.
 - `worktree exec` runs short commands in a standalone Job using the base runner image without allocating a Workspace home PVC. Use `rcctl run --rm --worktree <name> -- <cmd>` when you need Environment state, caches, credentials, persistence, or an interactive terminal.
 - New Worktrees inherit their source PVC's `StorageClass` and access modes, and default to covering both the source's requested and reported capacity. See [Worktree storage planning](../design/worktree-storage.md).
 - Delete an unmounted Worktree and its owned PVC with `rcctl -n development worktree rm rc-docs`.
@@ -126,6 +127,13 @@ rcctl -n development workspace mount worktree rc-docs --workspace dev --path rc
 rcctl -n development workspace default dev
 
 rcctl -n development exec -it --agent-credential codex --cwd /workspace/rc dev -- codex
+```
+
+- `workspace create` sets runtime container requests with `--cpu` and `--memory`, and limits with `--cpu-limit` and `--memory-limit`. Unset values are left to the cluster's defaults.
+- `workspace mount worktree` accepts several Worktrees in one call and applies them in a single Workspace update. Give each one a path with `WORKTREE=PATH`; without it the Worktree is mounted at its own name. `--name` and `--path` apply only when one Worktree is given:
+
+```sh
+rcctl -n development workspace mount worktree rc-docs=rc rc-api=api --workspace dev
 ```
 
 ### Hot-mounting Worktrees on Linux

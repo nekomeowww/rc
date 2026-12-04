@@ -8,8 +8,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -110,4 +112,29 @@ func TestWorktreeClientWaitReturnsStorageFailure(t *testing.T) {
 			assert.NotErrorIs(t, err, context.DeadlineExceeded, "CLI must fail promptly rather than wait for a PVC that cannot be created")
 		})
 	}
+}
+
+func TestWorktreeClientStartSetsLabels(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+	repository := &repositoriesv1alpha1.Repository{ObjectMeta: metav1.ObjectMeta{Name: repositoryTestName, Namespace: repositoryTestNamespace}}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository).Build()
+	labels := map[string]string{
+		"example.com/team": "platform",
+	}
+
+	worktree, err := (&WorktreeClient{Client: kubeClient}).Start(context.Background(), WorktreeAddRequest{
+		Namespace:  repositoryTestNamespace,
+		Repository: repository.Name,
+		Name:       "feature",
+		Detach:     true,
+		Labels:     labels,
+	})
+
+	require.NoError(t, err)
+	persisted := new(repositoriesv1alpha1.Worktree)
+	require.NoError(t, kubeClient.Get(context.Background(), types.NamespacedName{Namespace: worktree.Namespace, Name: worktree.Name}, persisted))
+	assert.Equal(t, labels, persisted.Labels, "copy --label values into metadata.labels")
 }

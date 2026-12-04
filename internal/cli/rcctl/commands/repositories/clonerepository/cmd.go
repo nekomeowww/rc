@@ -10,6 +10,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
+	commandutil "github.com/nekomeowww/rc/internal/cli/rcctl/command"
 	"github.com/nekomeowww/rc/internal/kubeconfig"
 	repositoryservice "github.com/nekomeowww/rc/internal/repositories"
 )
@@ -26,6 +27,7 @@ type cloneOptions struct {
 	recursiveSubmodules bool
 	continueSubmodules  bool
 	wait                bool
+	labels              commandutil.LabelOptions
 }
 
 // NewCommand creates the Repository clone command.
@@ -52,6 +54,7 @@ func NewCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	flags.BoolVar(&options.recursiveSubmodules, "recursive-submodules", false, "Initialize Git submodules recursively; implies --with-submodules")
 	flags.BoolVar(&options.continueSubmodules, "continue-on-submodule-failure", false, "Keep the parent checkout ready when a submodule cannot be updated")
 	flags.BoolVar(&options.wait, "wait", true, "Wait for Repository bootstrap to complete")
+	options.labels.AddFlags(flags)
 	_ = command.MarkFlagRequired("storage-class")
 
 	return command
@@ -66,12 +69,19 @@ func (options cloneOptions) validate() error {
 	if options.continueSubmodules && !options.withSubmodules && !options.recursiveSubmodules {
 		return fmt.Errorf("--continue-on-submodule-failure requires --with-submodules or --recursive-submodules")
 	}
+	if _, err := options.labels.Resolve(); err != nil {
+		return err
+	}
 	_, err := parseSize(options.size)
 	return err
 }
 
 func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options cloneOptions, remoteURL string) error {
 	size, err := parseSize(options.size)
+	if err != nil {
+		return err
+	}
+	labels, err := options.labels.Resolve()
 	if err != nil {
 		return err
 	}
@@ -94,6 +104,7 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options cloneOpt
 		WithSubmodules:      options.withSubmodules,
 		RecursiveSubmodules: options.recursiveSubmodules,
 		ContinueSubmodules:  options.continueSubmodules,
+		Labels:              labels,
 	})
 	if err != nil {
 		return err

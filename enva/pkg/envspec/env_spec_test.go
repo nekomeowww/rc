@@ -64,7 +64,7 @@ func fullSpec() *EnvSpec {
 				Kind:      OverlayKindPixi,
 				LockPath:  PixiLockFile,
 				EnvName:   DefaultBasePreset,
-				MountPath: "/opt/rc/setups/ml-env",
+				MountPath: "/opt/rc/envs/ml-env",
 				Default:   true,
 				Files: map[string]string{
 					PixiManifestFile: testPixiManifest,

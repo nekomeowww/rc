@@ -43,3 +43,14 @@ func (m PackageManager) Valid() bool {
 func (PackageManager) JSONSchema() *jsonschema.Schema {
 	return enumSchema(packageManagerValues)
 }
+
+// OS returns the OS whose packages m installs, the auto mode included,
+// or "" for an unknown package manager. Every package manager EnvSpec v1
+// accepts is a Linux one.
+func (m PackageManager) OS() OS {
+	if m == "" || m.Valid() {
+		return OSLinux
+	}
+
+	return ""
+}

@@ -13,6 +13,7 @@
 package overlays
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -60,6 +61,21 @@ type Builder interface {
 	// ReadActivation returns how a Workspace activates the overlay once
 	// InstallStep has run.
 	ReadActivation(in Input) (*envspec.ActivationSpec, error)
+}
+
+// Replayer is a Builder that also installs its overlays on the current
+// host for builder.Apply, on any OS: with the tool found on the host and
+// with no shell. In a replay, Input.MountPath is the overlay's directory
+// in the host's path form, Root is empty, and ToolsDir holds the tool, or
+// is empty to find it on PATH.
+type Replayer interface {
+	// ReplaySteps returns the steps that install the overlay into its
+	// mount path, where Files are written. They set step.Step.Args.
+	ReplaySteps(in Input) []step.Step
+	// ReadReplayActivation returns how a shell activates the overlay once
+	// ReplaySteps ran, with host paths. It may run the overlay's tool with
+	// the environment env.
+	ReadReplayActivation(ctx context.Context, in Input, env []string) (*envspec.ActivationSpec, error)
 }
 
 // Registry holds one Builder per overlay kind.

@@ -1,0 +1,361 @@
+package builder
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/samber/lo"
+
+	"github.com/nekomeowww/rc/enva/pkg/builder/overlays"
+	"github.com/nekomeowww/rc/enva/pkg/builder/step"
+	"github.com/nekomeowww/rc/enva/pkg/envspec"
+	"github.com/nekomeowww/rc/enva/pkg/feature"
+	"github.com/nekomeowww/rc/enva/pkg/report"
+	"github.com/nekomeowww/rc/enva/pkg/utils"
+)
+
+// ApplyResult is what Apply did: every step with its status, the
+// overlays it installed, and the activation derived from them.
+type ApplyResult struct {
+	Steps      []report.BuildStepSummary `json:"steps,omitempty"`
+	FailedStep *report.FailedStep        `json:"failedStep,omitempty"`
+	Overlays   []BuiltOverlay            `json:"overlays,omitempty"`
+	Activation Activation                `json:"activation"`
+	Error      string                    `json:"error,omitempty"`
+	Cancelled  bool                      `json:"cancelled,omitempty"`
+}
+
+// Apply replays opts.Spec on the current host, with no capture, in order:
+//
+//   - system, when its package manager installs packages for opts.OS
+//     (every one EnvSpec v1 accepts is a Linux one), else it is skipped;
+//   - the userSpace files, under opts.HomeDir and opts.WorkspaceDir;
+//   - the userSpace setup steps, from opts.HomeDir unless a step names
+//     its workdir. They run before the overlays because a recorded setup
+//     step may install an overlay's tool (pixi's own installer);
+//   - every overlay built from files, installed into its mount path under
+//     opts.Root with its tool from opts.ToolsDir or PATH.
+//
+// Apply rejects an EnvSpec that sets a field it cannot honor, see
+// FindUnsupportedFields, before it runs anything.
+//
+// Steps run through opts.RunStep, RunHostStep when nil, in opts.StepEnv,
+// the environment of the process when nil, with HOME set to opts.HomeDir.
+// Apply stops at the first failing step. It needs no root: what the user
+// cannot write fails as a step would. The Builder needs a registry client
+// only to fetch the Dev Container Features of system. Failures are
+// recorded in the returned ApplyResult as well as returned.
+//
+// The userSpace maintenance steps, tools, and dotfiles are not replayed.
+func (b *Builder) Apply(ctx context.Context, opts Options) (*ApplyResult, error) {
+	if err := opts.Spec.Validate(); err != nil {
+		return nil, fmt.Errorf("validate envspec: %w", err)
+	}
+	if fields := FindUnsupportedFields(opts.Spec); len(fields) > 0 {
+		return nil, fmt.Errorf("envspec sets fields that apply does not support: %s", strings.Join(fields, ", "))
+	}
+	if opts.RunStep == nil {
+		opts.RunStep = RunHostStep
+	}
+	opts = opts.withDefaults()
+	if opts.OS != envspec.OS(runtime.GOOS) {
+		return nil, fmt.Errorf("cannot apply an environment for %s on %s", opts.OS, runtime.GOOS)
+	}
+	if opts.HomeDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("find home directory: %w", err)
+		}
+		opts.HomeDir = home
+	}
+	if opts.StepEnv == nil {
+		opts.StepEnv = os.Environ()
+	}
+	homeVar := lo.Ternary(opts.OS == envspec.OSWindows, "USERPROFILE", "HOME")
+	opts.StepEnv = utils.MergeEnv(opts.StepEnv, map[string]string{
+		homeVar: opts.HomeDir,
+	})
+	if opts.OutputDir == "" {
+		dir, err := os.MkdirTemp("", "rc-apply-*")
+		if err != nil {
+			return nil, fmt.Errorf("create scratch dir: %w", err)
+		}
+		defer func() {
+			_ = os.RemoveAll(dir)
+		}()
+		opts.OutputDir = dir
+	}
+
+	result := &ApplyResult{}
+	if err := b.apply(ctx, opts, result); err != nil {
+		result.Error = err.Error()
+		result.Cancelled = ctx.Err() != nil
+		return result, err
+	}
+
+	return result, nil
+}
+
+// apply fills in result: system, the userSpace files and setup steps, and
+// the overlays, as Apply lists them.
+func (b *Builder) apply(ctx context.Context, opts Options, result *ApplyResult) error {
+	progress := report.NewProgress(opts.ProgressWriter)
+
+	imageEnv, err := b.applySystem(ctx, opts, progress, result)
+	if err != nil {
+		return err
+	}
+	// Later steps and the shell see the containerEnv of the features, as
+	// they would in an image built from the EnvSpec.
+	opts.StepEnv = utils.MergeEnv(opts.StepEnv, imageEnv)
+	result.Activation.addEnv(imageEnv)
+
+	if opts.Spec.UserSpace != nil {
+		if err := writeUserFiles(opts, opts.Spec.UserSpace.Files); err != nil {
+			return err
+		}
+		// TODO: replay userSpace.tools, toolManager, and dotfiles once an
+		// owner names the slice; recorded environments carry their tool
+		// installs as setup steps.
+		if err := applySetup(ctx, opts, progress, opts.Spec.UserSpace.Setup, result); err != nil {
+			return err
+		}
+	}
+
+	return b.applyOverlays(ctx, opts, progress, result)
+}
+
+// applySystem runs the steps of the system section when its package
+// manager installs packages for opts.OS, and records them, or the skipped
+// system section, in result. It returns the containerEnv of the features.
+func (b *Builder) applySystem(
+	ctx context.Context,
+	opts Options,
+	progress *report.Progress,
+	result *ApplyResult,
+) (map[string]string, error) {
+	system := opts.Spec.System
+	if system == nil || (len(system.Packages) == 0 && len(system.Layers) == 0) {
+		return nil, nil
+	}
+	if osOf := system.PackageManager.OS(); osOf != opts.OS {
+		progress.Emit(report.ProgressEvent{
+			Phase:   report.PhaseBuildSteps,
+			Step:    "system",
+			Status:  report.StepStatusSkipped,
+			Message: fmt.Sprintf("system installs packages for %s, not %s", osOf, opts.OS),
+		})
+		result.Steps = append(result.Steps, report.BuildStepSummary{
+			Name:   "system",
+			Status: report.StepStatusSkipped,
+		})
+		return nil, nil
+	}
+
+	var features []feature.Prepared
+	if refs := systemFeatures(opts.Spec); len(refs) > 0 {
+		if b.registry == nil {
+			return nil, errors.New("fetching dev container features needs a registry client")
+		}
+		var err error
+		features, err = feature.Fetch(ctx, b.registry, refs, filepath.Join(opts.OutputDir, "features"))
+		if err != nil {
+			return nil, fmt.Errorf("fetch dev container features: %w", err)
+		}
+	}
+	plan, err := NewSystemPlan(opts.Spec, features, opts.Secrets)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range plan.Steps {
+		var summary report.BuildStepSummary
+		summary, result.FailedStep, err = runStep(ctx, opts, progress, s)
+		result.Steps = append(result.Steps, summary)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return plan.ImageEnv, nil
+}
+
+// applySetup runs the userSpace setup steps, each with its own variables
+// and timeout, and records them in result.
+func applySetup(
+	ctx context.Context,
+	opts Options,
+	progress *report.Progress,
+	setup []envspec.LifecycleStep,
+	result *ApplyResult,
+) error {
+	for i, ls := range setup {
+		// TODO: skip a step gated to another OS than opts.OS once
+		// envspec.LifecycleStep has the optional os field of the
+		// environments design (2026-12-04, "Left to the builder").
+		env, err := resolveStepEnv(ls.Env, opts.Secrets)
+		if err != nil {
+			return fmt.Errorf("userSpace.setup[%d]: %w", i, err)
+		}
+		s := step.Step{
+			Name:   cmp.Or(ls.Name, "setup-"+strconv.Itoa(i)),
+			Script: ls.Run,
+			Dir:    opts.hostPath(ls.Workdir),
+			Env:    env,
+		}
+		stepCtx, cancel := ctx, context.CancelFunc(func() {})
+		if ls.Timeout != "" {
+			// Validate checked that the timeout parses.
+			timeout, _ := time.ParseDuration(ls.Timeout)
+			stepCtx, cancel = context.WithTimeout(ctx, timeout)
+		}
+		var summary report.BuildStepSummary
+		summary, result.FailedStep, err = runStep(stepCtx, opts, progress, s)
+		cancel()
+		result.Steps = append(result.Steps, summary)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// applyOverlays installs every overlay built from files into its mount
+// path under opts.Root and adds its activation to result. Overlays that
+// mount an image are skipped.
+func (b *Builder) applyOverlays(
+	ctx context.Context,
+	opts Options,
+	progress *report.Progress,
+	result *ApplyResult,
+) error {
+	// The tools of the tools directory may not trust the host's CA store,
+	// and on hosts without the tools directory they use the host's own.
+	certEnv := make(map[string]string)
+	if _, err := os.Stat(opts.CABundleFile); err == nil {
+		certEnv["SSL_CERT_FILE"] = opts.CABundleFile
+	}
+
+	for _, ov := range opts.Spec.Overlays {
+		name := "overlay-" + ov.Name
+		if !ov.Kind.Built() {
+			// TODO: pull the image of an oci or weights overlay into its
+			// mount path once replay on a host without ImageVolume needs it.
+			progress.Emit(report.ProgressEvent{
+				Phase:   report.PhaseBuildOverlays,
+				Step:    name,
+				Status:  report.StepStatusSkipped,
+				Message: fmt.Sprintf("overlay kind %s mounts an image", ov.Kind),
+			})
+			result.Steps = append(result.Steps, report.BuildStepSummary{
+				Name:   name,
+				Status: report.StepStatusSkipped,
+			})
+			continue
+		}
+		ob, ok := b.overlayBuilders.Lookup(ov.Kind)
+		if !ok {
+			return fmt.Errorf("overlay %s: kind %q is not supported yet", ov.Name, ov.Kind)
+		}
+		replayer, ok := ob.(overlays.Replayer)
+		if !ok {
+			return fmt.Errorf("overlay %s: kind %q cannot be replayed on a host", ov.Name, ov.Kind)
+		}
+
+		dir := opts.hostPath(ov.MountPathOrDefault())
+		if err := writeOverlayFiles(dir, ov, ob.Files(ov)); err != nil {
+			return err
+		}
+		// The tool comes from the tools directory where it is mounted,
+		// else from PATH, where a recorded setup step installed it.
+		// NOTICE: exec resolves a bare tool name against the PATH of this
+		// process, not of opts.StepEnv.
+		toolsDir := ""
+		if _, err := exec.LookPath(filepath.Join(opts.ToolsDir, ob.Tools()[0])); err == nil {
+			toolsDir = opts.ToolsDir
+		}
+		in := overlays.Input{
+			Overlay:    ov,
+			MountPath:  dir,
+			ToolsDir:   toolsDir,
+			ScratchDir: opts.OutputDir,
+			LockMode:   opts.LockMode,
+		}
+
+		for _, s := range replayer.ReplaySteps(in) {
+			s.Env = lo.Assign(s.Env, certEnv)
+			var summary report.BuildStepSummary
+			var err error
+			summary, result.FailedStep, err = runStep(ctx, opts, progress, s)
+			result.Steps = append(result.Steps, summary)
+			if err != nil {
+				return err
+			}
+		}
+		activation, err := replayer.ReadReplayActivation(ctx, in, utils.MergeEnv(opts.StepEnv, certEnv))
+		if err != nil {
+			return err
+		}
+		result.Overlays = append(result.Overlays, BuiltOverlay{
+			Name:       ov.Name,
+			Activation: activation,
+		})
+		result.Activation.add(activation)
+	}
+
+	return nil
+}
+
+// writeUserFiles writes the userSpace files at their host paths, keeping
+// a file that exists unless the entry overwrites it.
+func writeUserFiles(opts Options, files []envspec.InlineFile) error {
+	for _, f := range files {
+		p := opts.hostPath(f.Path)
+		if _, err := os.Lstat(p); err == nil && !f.Overwrite {
+			continue
+		}
+		// Validate checked that the mode parses.
+		mode, _ := strconv.ParseUint(cmp.Or(f.Mode, envspec.DefaultInlineFileMode), 8, 32)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return fmt.Errorf("write %s: %w", f.Path, err)
+		}
+		if err := os.WriteFile(p, []byte(f.Content), fs.FileMode(mode)); err != nil {
+			return fmt.Errorf("write %s: %w", f.Path, err)
+		}
+		// WriteFile keeps the mode of a file it overwrites.
+		if err := os.Chmod(p, fs.FileMode(mode)); err != nil {
+			return fmt.Errorf("write %s: %w", f.Path, err)
+		}
+	}
+
+	return nil
+}
+
+// hostPath returns where the EnvSpec path p is on the host: ~ and
+// relative paths under opts.HomeDir, /workspace under opts.WorkspaceDir,
+// and other absolute paths under opts.Root. An empty p is opts.HomeDir.
+func (opts Options) hostPath(p string) string {
+	switch {
+	case p == "" || p == "~":
+		return opts.HomeDir
+	case strings.HasPrefix(p, "~/"):
+		return filepath.Join(opts.HomeDir, filepath.FromSlash(p[len("~/"):]))
+	case p == envspec.DefaultWorkdir || strings.HasPrefix(p, envspec.DefaultWorkdir+"/"):
+		return filepath.Join(opts.WorkspaceDir, filepath.FromSlash(p[len(envspec.DefaultWorkdir):]))
+	case path.IsAbs(p):
+		return filepath.Join(opts.Root, filepath.FromSlash(p))
+	default:
+		return filepath.Join(opts.HomeDir, filepath.FromSlash(p))
+	}
+}

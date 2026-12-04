@@ -3,11 +3,13 @@
 package builder
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -33,9 +35,39 @@ const (
 // the next step runs and before the filesystem is captured, and the step
 // output says so. The step's output goes through a pipe this function owns,
 // so a leftover holding it cannot keep the step from finishing.
+//
+// NOTICE: on Linux the caller becomes a child subreaper and every process
+// below it is stopped after each step, which is right only when the caller
+// runs nothing but steps, as in a build container. A long-lived caller
+// uses RunHostStep.
 func RunShellStep(ctx context.Context, s step.Step, env []string, out io.Writer) error {
 	becomeSubreaper()
+	s.Dir = cmp.Or(s.Dir, "/")
 
+	return runUnixStep(ctx, s, env, out, stopLeftovers)
+}
+
+// RunHostStep runs a step on the current host for Apply: Args directly, or
+// Script with /bin/sh -ec, in the step's directory or the caller's.
+//
+// Like RunShellStep it runs the step in its own process group and stops
+// what the step left running in that group, but it never becomes a child
+// subreaper and never touches processes outside the group, so callers such
+// as rc-kube may run it while they run other processes. A daemon that left
+// the group (setsid) keeps running.
+func RunHostStep(ctx context.Context, s step.Step, env []string, out io.Writer) error {
+	return runUnixStep(ctx, s, env, out, stopProcessGroup)
+}
+
+// runUnixStep runs s in its own process group, then stops what it left
+// running with stop, which gets the group ID and returns what it stopped.
+func runUnixStep(
+	ctx context.Context,
+	s step.Step,
+	env []string,
+	out io.Writer,
+	stop func(pgid int) []string,
+) error {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return fmt.Errorf("create output pipe: %w", err)
@@ -49,8 +81,16 @@ func RunShellStep(ctx context.Context, s step.Step, env []string, out io.Writer)
 		close(copied)
 	}()
 
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-ec", s.Script)
-	cmd.Dir = "/"
+	args := s.Args
+	if len(args) == 0 {
+		args = []string{
+			"/bin/sh",
+			"-ec",
+			s.Script,
+		}
+	}
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd.Dir = s.Dir
 	cmd.Env = env
 	cmd.Stdout = w
 	cmd.Stderr = w
@@ -65,7 +105,7 @@ func RunShellStep(ctx context.Context, s step.Step, env []string, out io.Writer)
 	var stopped []string
 	if runErr == nil {
 		runErr = cmd.Wait()
-		stopped = stopLeftovers(cmd.Process.Pid)
+		stopped = stop(cmd.Process.Pid)
 	}
 
 	select {
@@ -80,6 +120,27 @@ func RunShellStep(ctx context.Context, s step.Step, env []string, out io.Writer)
 	}
 
 	return runErr
+}
+
+// stopProcessGroup stops the step's process group: SIGTERM, leftoverGrace
+// to exit, then SIGKILL. It cannot find processes that left the group.
+func stopProcessGroup(pgid int) []string {
+	if syscall.Kill(-pgid, 0) != nil {
+		return nil
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	deadline := time.Now().Add(leftoverGrace)
+	for syscall.Kill(-pgid, 0) == nil {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	return []string{
+		"process group " + strconv.Itoa(pgid),
+	}
 }
 
 func pluralProcesses(n int) string {

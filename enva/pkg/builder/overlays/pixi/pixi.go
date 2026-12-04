@@ -83,13 +83,9 @@ func (Builder) InstallStep(in overlays.Input) step.Step {
 	pixiBin := shellescape.Quote(filepath.Join(in.ToolsDir, tool))
 	manifest := shellescape.Quote(path.Join(in.MountPath, envspec.PixiManifestFile))
 	env := shellescape.Quote(cmp.Or(ov.EnvName, defaultEnvName))
-	_, locked := ov.Files[cmp.Or(ov.LockPath, envspec.PixiLockFile)]
 	flag := ""
-	switch {
-	case locked && in.LockMode == envspec.LockModeFrozen:
-		flag = " --frozen"
-	case locked:
-		flag = " --locked"
+	if lock := lockFlag(in); lock != "" {
+		flag = " " + lock
 	}
 
 	return step.Step{
@@ -122,11 +118,9 @@ func (Builder) ReadActivation(in overlays.Input) (*envspec.ActivationSpec, error
 	if err != nil {
 		return nil, fmt.Errorf("overlay %s: read pixi shell-hook output: %w", in.Overlay.Name, err)
 	}
-	var hook struct {
-		EnvironmentVariables map[string]string `json:"environment_variables"`
-	}
-	if err := json.Unmarshal(raw, &hook); err != nil {
-		return nil, fmt.Errorf("overlay %s: decode pixi shell-hook output: %w", in.Overlay.Name, err)
+	hook, err := decodeShellHook(in, raw)
+	if err != nil {
+		return nil, err
 	}
 
 	// TODO: set ShellHookPath to the environment's activation scripts so
@@ -136,8 +130,37 @@ func (Builder) ReadActivation(in overlays.Input) (*envspec.ActivationSpec, error
 		PathPrepend: []string{
 			path.Join(in.MountPath, ".pixi", "envs", cmp.Or(in.Overlay.EnvName, defaultEnvName), "bin"),
 		},
-		Env: lo.OmitByKeys(hook.EnvironmentVariables, buildOnlyEnv),
+		Env: lo.OmitByKeys(hook, buildOnlyEnv),
 	}, nil
+}
+
+// lockFlag returns how pixi install treats the overlay's lockfile: it
+// installs exactly what it locks (--locked), or does not even check it
+// against pixi.toml in the frozen lock mode (--frozen). Without a lockfile
+// it returns "", and pixi solves.
+func lockFlag(in overlays.Input) string {
+	_, locked := in.Overlay.Files[cmp.Or(in.Overlay.LockPath, envspec.PixiLockFile)]
+	switch {
+	case locked && in.LockMode == envspec.LockModeFrozen:
+		return "--frozen"
+	case locked:
+		return "--locked"
+	default:
+		return ""
+	}
+}
+
+// decodeShellHook returns the variables of `pixi shell-hook --json`
+// output raw.
+func decodeShellHook(in overlays.Input, raw []byte) (map[string]string, error) {
+	var hook struct {
+		EnvironmentVariables map[string]string `json:"environment_variables"`
+	}
+	if err := json.Unmarshal(raw, &hook); err != nil {
+		return nil, fmt.Errorf("overlay %s: decode pixi shell-hook output: %w", in.Overlay.Name, err)
+	}
+
+	return hook.EnvironmentVariables, nil
 }
 
 // activationFile is where InstallStep writes the shell-hook output.

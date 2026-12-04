@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package builder
 
@@ -14,4 +14,9 @@ import (
 // build Pods.
 func RunShellStep(context.Context, step.Step, []string, io.Writer) error {
 	return errors.New("in-place setup steps only run on Unix")
+}
+
+// RunHostStep is available on Unix and Windows only.
+func RunHostStep(context.Context, step.Step, []string, io.Writer) error {
+	return errors.New("steps run on Unix and Windows hosts only")
 }

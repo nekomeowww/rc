@@ -432,5 +432,5 @@ lobehub-cloud #2957 follow the new API.
     root init container on every Pod start, and the Environment reports a
     `SystemReplayOnStart` warning condition.
   - macOS and Windows replay `system` steps that are gated to their OS. If
-    fs diff turns out to work there (see the evidence note), capture becomes
+    fs diff turns out to work there (see [fslayer capture on macOS and Windows](2026-12-04-fslayer-macos-windows-evidence.md): it works when scoped to declared prefixes), capture becomes
     an option on those platforms too.

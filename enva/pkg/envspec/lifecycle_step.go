@@ -13,12 +13,18 @@ type LifecycleStep struct {
 	Timeout string              `json:"timeout,omitempty" yaml:"timeout,omitempty"`
 	Env     map[string]EnvValue `json:"env,omitempty" yaml:"env,omitempty"`
 	Run     string              `json:"run" yaml:"run"`
+	// OS gates the step to one operating system, so one EnvSpec can be
+	// replayed on several. A step without it runs on every OS.
+	OS OS `json:"os,omitempty" yaml:"os,omitempty"`
 }
 
 func (s LifecycleStep) validate(at fieldPath) error {
 	var errs []error
 	if strings.TrimSpace(s.Run) == "" {
 		errs = append(errs, newFieldError(at.Field("run"), RuleRequired, "must not be empty"))
+	}
+	if s.OS != "" && !s.OS.Valid() {
+		errs = append(errs, enumError(at.Field("os"), osValues, s.OS))
 	}
 	if s.Workdir != "" && hasTraversalSegment(s.Workdir) {
 		errs = append(errs, newFieldError(at.Field("workdir"), RulePath, "%q must not contain '..' traversal", s.Workdir))

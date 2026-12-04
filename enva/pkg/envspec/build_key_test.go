@@ -149,6 +149,52 @@ func TestComputeBuildKeyAndContentHash(t *testing.T) {
 	assert.NotEqual(t, chA, chSecretRefChanged, "changing Runtime/UserSpace secret ref ID must mutate contentHash")
 }
 
+// TestComputeContentHashCoversStepOS keeps a step's os gate in the content
+// hash: a step gated to another OS runs on other hosts, so it is another
+// environment.
+func TestComputeContentHashCoversStepOS(t *testing.T) {
+	t.Parallel()
+
+	const buildKey = "0000000000000000000000000000000000000000000000000000000000000000"
+	spec := func(os OS) *EnvSpec {
+		return &EnvSpec{
+			SchemaVersion: SchemaVersionV1,
+			Platform: PlatformSpec{
+				Arch: ArchAMD64,
+			},
+			Base: BaseSpec{
+				Image: "registry.example.com/rc/runner:v2",
+			},
+			UserSpace: &UserSpec{
+				Setup: []LifecycleStep{
+					{
+						Name: "install",
+						Run:  "echo install",
+						OS:   os,
+					},
+				},
+				Maintenance: []LifecycleStep{
+					{
+						Name: "update",
+						Run:  "echo update",
+						OS:   os,
+					},
+				},
+			},
+		}
+	}
+
+	anyOS, err := spec("").ComputeContentHash(buildKey)
+	require.NoError(t, err)
+	linux, err := spec(OSLinux).ComputeContentHash(buildKey)
+	require.NoError(t, err)
+	windows, err := spec(OSWindows).ComputeContentHash(buildKey)
+	require.NoError(t, err)
+
+	assert.NotEqual(t, anyOS, linux, "gating a step to an OS must mutate contentHash")
+	assert.NotEqual(t, linux, windows, "gating a step to another OS must mutate contentHash")
+}
+
 func TestOverlayRefComputeBuildKey(t *testing.T) {
 	t.Parallel()
 

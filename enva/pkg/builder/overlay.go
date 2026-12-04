@@ -349,7 +349,7 @@ func (b *Builder) publishOverlays(
 		})
 	}
 
-	platform := opts.Spec.Platform.ToOCI()
+	platform := imagePlatform(opts.Spec)
 	out := make([]envspec.ResolvedOverlay, 0, len(prepared.Overlays))
 	for _, po := range prepared.Overlays {
 		if po.Resolved != nil {

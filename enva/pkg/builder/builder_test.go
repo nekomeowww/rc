@@ -477,6 +477,19 @@ func TestBuild(t *testing.T) {
 		}
 	})
 
+	t.Run("pushes a linux image for an EnvSpec for any OS", func(t *testing.T) {
+		t.Parallel()
+
+		builder, pusher, _, opts := newInPlaceTest(t, "")
+		opts.Spec.Platform.OS = ""
+
+		_, err := builder.Build(context.Background(), opts)
+		require.NoError(t, err)
+
+		require.True(t, pusher.called)
+		assert.Equal(t, envspec.OSLinux.String(), pusher.req.Platform.OS)
+	})
+
 	t.Run("reports the failing step with its log tail", func(t *testing.T) {
 		t.Parallel()
 

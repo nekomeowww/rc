@@ -206,6 +206,9 @@ func sanitizeStepsForHash(steps []LifecycleStep) []LifecycleStep {
 			Timeout: step.Timeout,
 			Env:     stripEnvLabels(step.Env),
 			Run:     step.Run,
+			// os is omitempty, so a step without a gate keeps the hash it
+			// had before steps could be gated.
+			OS: step.OS,
 		}
 	}
 	return out

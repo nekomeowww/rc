@@ -42,7 +42,7 @@
 
 | If you are... | Start with |
 | --- | --- |
-| **A developer using `rcctl`** | [Getting started with `rcctl`](#getting-started-with-rcctl) · [Agent Skills](#agent-skills) · [Using `rcctl`](docs/guides/rcctl.md) |
+| **A developer using `rcctl`** | [Getting started with `rcctl`](#getting-started-with-rcctl) · [Agent Skills](#agent-skills) · [Using `rcctl`](docs/guides/rcctl.md) · [Workspace Environments](docs/guides/environments.md) |
 | **A platform engineer or SDK user** building agent sandboxes with `e2b` / `opensandbox` | [Use with sandbox SDKs](#use-with-sandbox-sdks-e2b-opensandbox-etc) · [Data Plane guide](docs/guides/data-plane.md) |
 | **A cluster operator or Kubernetes developer** | [Deploy](#deploy) · [Operations & custom images](docs/guides/operations.md) · [Doctor](docs/doctor.md) |
 
@@ -295,7 +295,7 @@ See [Operations & custom images](docs/guides/operations.md) for image upgrades, 
 
 Browse the full index in [docs/README.md](docs/README.md):
 
-- **Users**: [Installation](docs/guides/installation.md) · [Using `rcctl`](docs/guides/rcctl.md) · [GUI applications](docs/guides/run-gui-applications.md) · [Doctor](docs/doctor.md)
+- **Users**: [Installation](docs/guides/installation.md) · [Using `rcctl`](docs/guides/rcctl.md) · [Workspace Environments](docs/guides/environments.md) · [GUI applications](docs/guides/run-gui-applications.md) · [Doctor](docs/doctor.md)
 - **Platform engineers & SDKs**: [Workspace Data Plane (`execd` & `envd`)](docs/guides/data-plane.md) · [Workspace lifetimes (ADR 0007)](docs/adr/0007-workspace-lifetimes.md) · [Terms and concepts](docs/TERMS_AND_CONCEPTS.md)
 - **Operators**: [Operations & custom images](docs/guides/operations.md) · [LXCFS](docs/guides/lxcfs.md) · [Windows](docs/guides/windows-workspaces.md) · [macOS](docs/guides/darwin-workspaces.md) · [Experimental Windows 11 worker](docs/guides/experimental-windows-11-worker.md)
 - **Architecture**: [ADRs (`docs/adr/`)](docs/adr/) · [Design specs (`docs/design/`)](docs/design/)

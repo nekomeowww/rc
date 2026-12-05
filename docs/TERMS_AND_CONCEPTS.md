@@ -139,7 +139,8 @@ the [Workspace runtime design](design/workspace-runtime.md).
 A reusable environment defined by an Environment Spec, which Workspaces list in
 `spec.environments`. Its scope makes it a Home Environment or a Prefix
 Environment. A Workspace uses at most one Home Environment and any number of
-Prefix Environments.
+Prefix Environments. See [Workspace Environments](guides/environments.md) for
+how to build, record, and use them.
 
 *Avoid*: Workspace Template, Workspace Setup.
 
@@ -212,7 +213,9 @@ A declarative, single-container recipe describing a Workspace's base image,
 system-level image mutations, read-only toolchain overlays, writable
 user-space initialization, and runtime process environment. It is the source
 of truth of a Workspace Environment.
-See the [EnvSpec reference notes](ai/references/envspec/INDEX.md). Defined by
+See the [EnvSpec reference](guides/environments.md#envspec-reference) for every
+field and the [EnvSpec reference notes](ai/references/envspec/INDEX.md) for its
+design. Defined by
 the `envspec.EnvSpec` type in `enva/pkg/envspec`.
 
 *Avoid*: Workspace template, Compose spec.

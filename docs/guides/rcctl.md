@@ -102,6 +102,15 @@ rcctl -n development worktree exec rc-docs -- git status --short
 
 ## Workspaces and Environments
 
+### Runner images
+
+The examples use `ghcr.io/nekomeowww/rc/runner:<version>`. Use the runner image of the rc release that your controller runs. On Linux, the controller injects `rc-kube` and `tini` into every Workspace and Environment Pod, so most images work as runner images. See [custom Linux images](operations.md#custom-linux-images--rc-kube-injection) for the requirements.
+
+What Workspace Environments need from the image:
+
+- Edit sessions do not depend on the image: the editor's rc-kube snapshots the files of the session, whatever shell you use. `rcctl env edit` starts `/bin/bash` unless you name another shell, as in `rcctl env edit dev -- /bin/sh`.
+- In a Workspace, processes get the Home and default environments without a shell, and `sh` gets `rc-env` through `ENV`. For `rc-env` in interactive `bash` or `zsh`, the image's startup files, or your own, must source `/run/rc/env/profile.sh`. The rc runner image does this in `/etc/profile.d/zz-rc-env.sh` and `/etc/bash.bashrc`.
+
 ### Temporary isolated run (`rcctl run`)
 
 `rcctl run` always creates a new Workspace:
@@ -109,7 +118,7 @@ rcctl -n development worktree exec rc-docs -- git status --short
 ```sh
 rcctl -n development run -it --rm \
   --repo rc \
-  --image ghcr.io/nekomeowww/rc/runner:latest \
+  --image ghcr.io/nekomeowww/rc/runner:<version> \
   --storage-class csi-hostpath-sc \
   --agent-credential codex \
   --cwd /workspace/rc -- codex
@@ -119,7 +128,7 @@ rcctl -n development run -it --rm \
 
 ```sh
 rcctl -n development workspace create dev \
-  --image ghcr.io/nekomeowww/rc/runner:latest \
+  --image ghcr.io/nekomeowww/rc/runner:<version> \
   --storage-class csi-hostpath-sc \
   --agent-credential codex
 
@@ -142,7 +151,7 @@ On Linux, ready Worktree PVCs can be mounted into a running Workspace without re
 
 ```sh
 rcctl -n development env create prepared \
-  --image ghcr.io/nekomeowww/rc/runner:latest \
+  --image ghcr.io/nekomeowww/rc/runner:<version> \
   --storage-class csi-hostpath-sc
 
 rcctl -n development workspace create dev-hot --env prepared
@@ -152,6 +161,8 @@ rcctl -n development workspace mount worktree rc-docs --workspace dev-hot --path
 The Workspace keeps its home directory, caches, and running processes when a Worktree is added. Stop active processes before unmounting a Worktree. Windows Workspaces replace the runtime Pod for mount changes.
 
 ### Editing and committing an Environment
+
+See [Workspace Environments](environments.md) for the concepts, three end-to-end walkthroughs, and the EnvSpec reference.
 
 `rcctl env edit` opens a shell in the Environment draft. The editor Pod snapshots the files of the session when it starts: the home for a Home environment, and the prefix for a Prefix environment. `rcctl env commit` reviews what changed since then and promotes the draft with the EnvSpec it proposes from the files, not from the commands that changed them:
 

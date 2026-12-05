@@ -257,12 +257,18 @@ references to its code, configuration, and credentials.
 
 ### Environment and filesystem
 
-`environmentRef` is optional:
+`environments` is optional. It lists at most one Home environment and any
+number of Prefix environments; one entry can be the `default`. The controller
+does not mount Prefix environments or activate the default yet:
 
-- with an Environment, the Workspace home volume clones the Environment current
-  PVC, records the source content revision, and snapshots the Environment's
-  runner image string. Runtime replacements continue using that captured image;
-  a later image or revision change only makes the Workspace `Outdated`;
+- with a Home environment, the Workspace home volume clones the Environment
+  current PVC, pins the revision in `status.environments`, and snapshots the
+  Environment's runner image string. Runtime replacements continue using that
+  captured image; a later image or revision change only makes the Workspace
+  `Outdated`;
+- a Workspace cloned through the removed `environmentRef` keeps its home and
+  captured image without `environments` or `storage`. Its home does not record
+  the Environment's name, so it has no entry in `status.environments`;
 - without one, the Workspace receives a blank home volume and uses
   `spec.image`, or the rc base Workspace image when `spec.image` is empty. The
   base contains `rc-kube`, `rcctl`, a shell, Git, CA
@@ -1129,8 +1135,8 @@ metadata:
   name: rc-dev
 spec:
   desiredState: Running
-  environmentRef:
-    name: rust-node
+  environments:
+    - name: rust-node
   mounts:
     - name: rc
       path: rc
@@ -1150,7 +1156,12 @@ spec:
   automountServiceAccountToken: true
   resources: {}
 status:
-  sourceEnvironmentRevision: 3
+  environments:
+    - name: rust-node
+      revision: 3
+      image: ghcr.io/example/rc/runner:latest
+      volumeClaimName: rc-dev
+      materialization: Clone
   runtimeImage: ghcr.io/example/rc/runner:latest
   homeVolumeClaimName: rc-dev
   runtimePodName: rc-dev

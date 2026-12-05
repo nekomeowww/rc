@@ -186,7 +186,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				if !meta.IsStatusConditionTrue(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady) {
 					return fmt.Errorf("workspace environment %q is not Ready", options.environment)
 				}
-				workspace.Spec.EnvironmentRef = &workspacesv1alpha1.LocalReference{Name: options.environment}
+				workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: options.environment}}
 				if workspace.Spec.OS == "" {
 					workspace.Spec.OS = environment.Spec.OS
 				}
@@ -1000,10 +1000,7 @@ func workspaceListTable(workspaces []workspacesv1alpha1.Workspace, now time.Time
 	rows := make([][]any, 0, len(workspaces))
 	for _, workspace := range workspaces {
 		ready := meta.IsStatusConditionTrue(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-		environment := "-"
-		if workspace.Spec.EnvironmentRef != nil {
-			environment = clioutput.ValueOrDash(workspace.Spec.EnvironmentRef.Name)
-		}
+		environment := workspaceEnvironmentSummary(workspace.Spec.Environments)
 		age := "<unknown>"
 		if !workspace.CreationTimestamp.IsZero() {
 			age = duration.HumanDuration(now.Sub(workspace.CreationTimestamp.Time))
@@ -1033,10 +1030,6 @@ func durationOrDisabled(value *metav1.Duration) string {
 }
 
 func workspaceDetailFields(workspace *workspacesv1alpha1.Workspace) []clioutput.Field {
-	environment := "-"
-	if workspace.Spec.EnvironmentRef != nil {
-		environment = clioutput.ValueOrDash(workspace.Spec.EnvironmentRef.Name)
-	}
 	storage := "-"
 	if workspace.Spec.Storage != nil {
 		storage = workspaceStorageSummary(*workspace.Spec.Storage)
@@ -1070,8 +1063,8 @@ func workspaceDetailFields(workspace *workspacesv1alpha1.Workspace) []clioutput.
 		{Name: "Desired state", Value: clioutput.ValueOrDash(string(workspace.Spec.DesiredState))},
 		{Name: "Ready", Value: meta.IsStatusConditionTrue(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)},
 		{Name: "Retention policy", Value: string(workspace.Spec.EffectiveRetentionPolicy())},
-		{Name: "Environment", Value: environment},
-		{Name: "Source environment revision", Value: workspace.Status.SourceEnvironmentRevision},
+		{Name: "Environments", Value: workspaceEnvironmentSummary(workspace.Spec.Environments)},
+		{Name: "Pinned environments", Value: pinnedEnvironmentSummary(workspace.Status.Environments)},
 		{Name: "Configured image", Value: clioutput.ValueOrDash(workspace.Spec.Image)},
 		{Name: "Runtime image", Value: clioutput.ValueOrDash(workspace.Status.RuntimeImage)},
 		{Name: "Storage", Value: storage},
@@ -1131,6 +1124,27 @@ func workspaceServiceSummary(services []workspacesv1alpha1.WorkspaceService) str
 	summaries := make([]string, len(services))
 	for index, service := range services {
 		summaries[index] = fmt.Sprintf("%s (%s)", service.Name, strings.Join(service.Command, " "))
+	}
+
+	return clioutput.ValueOrDash(strings.Join(summaries, ", "))
+}
+
+func workspaceEnvironmentSummary(entries []workspacesv1alpha1.WorkspaceEnvironmentReference) string {
+	summaries := make([]string, len(entries))
+	for index, entry := range entries {
+		summaries[index] = entry.Name
+		if entry.Default {
+			summaries[index] += " (default)"
+		}
+	}
+
+	return clioutput.ValueOrDash(strings.Join(summaries, ", "))
+}
+
+func pinnedEnvironmentSummary(pinned []workspacesv1alpha1.PinnedEnvironment) string {
+	summaries := make([]string, len(pinned))
+	for index, environment := range pinned {
+		summaries[index] = fmt.Sprintf("%s@%d (%s)", environment.Name, environment.Revision, clioutput.ValueOrDash(string(environment.Materialization)))
 	}
 
 	return clioutput.ValueOrDash(strings.Join(summaries, ", "))

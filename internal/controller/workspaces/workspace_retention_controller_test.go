@@ -47,9 +47,9 @@ func TestTemporaryWorkspaceDeletionDoesNotDependOnRuntimeTopology(t *testing.T) 
 		ObjectMeta: metav1.ObjectMeta{Name: "temporary", Namespace: testNamespace, Finalizers: []string{workspaceFinalizer}},
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			RetentionPolicy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit,
-			EnvironmentRef: &workspacesv1alpha1.LocalReference{
+			Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{{
 				Name: "missing-environment",
-			},
+			}},
 		},
 	}
 	process := &workspacesv1alpha1.WorkspaceExec{

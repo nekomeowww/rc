@@ -29,7 +29,7 @@ Pod to apply an image change.
 
 ### Image sources
 
-A blank Workspace (no `environmentRef`) has a desired image:
+A blank Workspace (no Home environment in `environments`) has a desired image:
 
 - `spec.image`, when it is set; or
 - the base image of the controller for the operating system:

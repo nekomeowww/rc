@@ -45,7 +45,7 @@ func TestWorkspaceStatusObservesTheGenerationItReconciled(t *testing.T) {
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	workspace := lifecycleWorkspace(now)
 	workspace.Generation = 7
-	workspace.Spec.EnvironmentRef = &workspacesv1alpha1.LocalReference{Name: "missing"}
+	workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "missing"}}
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))

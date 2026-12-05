@@ -136,11 +136,27 @@ the [Workspace runtime design](design/workspace-runtime.md).
 
 ### Workspace Environment
 
-A reusable source from which Workspaces receive their Runner Image and initial
-writable user home state. A Workspace resolves at most one explicit Workspace
-Environment.
+A reusable environment defined by an Environment Spec, which Workspaces list in
+`spec.environments`. Its scope makes it a Home Environment or a Prefix
+Environment. A Workspace uses at most one Home Environment and any number of
+Prefix Environments.
 
-*Avoid*: Workspace Template.
+*Avoid*: Workspace Template, Workspace Setup.
+
+### Home Environment
+
+A Workspace Environment with scope `Home`. It provides a Workspace's Runner
+Image and initial writable user home state, and it is always active. A
+Workspace without one is a blank Workspace and uses its own `spec.image` and
+`spec.storage`.
+
+### Prefix Environment
+
+A Workspace Environment with scope `Prefix`. It keeps all of its writes under
+`/opt/rc/envs/<name>`, so a Workspace can mount several of them next to its
+home and activate one per shell; the Workspace's `default` entry is activated
+in new shells. The API accepts Prefix Environments, but the Workspace
+controller does not mount or activate them yet.
 
 ### Runner Image
 
@@ -165,54 +181,53 @@ Revision.
 
 *Avoid*: publish environment.
 
+### Environment Proposal
+
+The Environment Spec that an Environment Commit proposes from the files an
+Environment Draft edit session changed. The editor Pod snapshots the tracked
+roots when the session starts; the proposal declares what changed manifests
+describe, keeps other small text files, and lists the rest as only in the
+snapshot or image. The commands that changed the files are not recorded; the
+reviewed Environment Spec is what a revision keeps.
+
+*Avoid*: environment recording.
+
 ### Environment Revision
 
-A committed state of a Workspace Environment. Existing Workspaces retain the
-revision from which they were created when a later revision is committed.
+A committed state of a Workspace Environment: its Environment Spec, the
+activation derived for it, and the caches derived from it, which are a PVC
+snapshot and, when capture ran, an OCI image. The caches can be discarded and rebuilt from the Environment Spec. Each
+Workspace pins the revision it materialized, and keeps it when a later revision
+is committed.
 
-### Workspace Setup (proposed)
+### Environment Materialization
 
-A reusable, versioned capability bundle that a Workspace attaches in addition
-to its environment foundation. It provides tools and their process environment
-without becoming part of the Workspace's writable user home.
-See [ADR 0004](adr/0004-compose-workspaces-from-environments-and-setups.md).
-
-*Avoid*: toolchain resource, environment layer, setup script.
-
-### Setup Revision (proposed)
-
-An immutable state of a Workspace Setup selected by a Workspace. Existing
-Workspaces retain their resolved Setup Revisions until explicitly upgraded.
+How a Workspace receives a pinned Environment Revision: `Clone` (clone the
+revision's PVC), `Image` (use the revision's captured image), or `Replay` (run
+the revision's Environment Spec, which works on every operating system).
 
 ### Environment Spec
 
 A declarative, single-container recipe describing a Workspace's base image,
-system-level image mutations, read-only Workspace Setup overlays, writable
-user-space initialization, and runtime process environment.
-See [ADR 0014](adr/0014-build-envspecs-with-workspace-setup-jobs.md) and the
-[EnvSpec reference notes](ai/references/envspec/INDEX.md). Defined by the
-`envspec.EnvSpec` type in `enva/pkg/envspec`.
+system-level image mutations, read-only toolchain overlays, writable
+user-space initialization, and runtime process environment. It is the source
+of truth of a Workspace Environment.
+See the [EnvSpec reference notes](ai/references/envspec/INDEX.md). Defined by
+the `envspec.EnvSpec` type in `enva/pkg/envspec`.
 
 *Avoid*: Workspace template, Compose spec.
 
 ### Resolved Environment
 
 The immutable build output of an Environment Spec, identifying the exact
-content-addressed Runner Image digest, any resolved Workspace Setup references,
+content-addressed Runner Image digest, any resolved overlay references,
 and the runtime environment metadata needed to run a Workspace. Defined by the
 `envspec.ResolvedEnv` type in `enva/pkg/envspec`.
-
-### Workspace Setup Job (proposed)
-
-An rc-managed build resource that compiles an Environment Spec into a Resolved
-Environment, producing a baked Runner Image and/or versioned Workspace Setup
-artifacts, and exposes build status and logs for inspection.
-See [ADR 0014](adr/0014-build-envspecs-with-workspace-setup-jobs.md).
 
 ### Workspace
 
 A named, persistent development machine with independent writable user state.
-It combines one resolved environment foundation, zero or more Workspace Setups,
+It combines at most one Home Environment, any number of Prefix Environments,
 code mounts, credentials, and compute capacity for concurrent processes.
 
 *Avoid*: Agent Pod, workspace template.

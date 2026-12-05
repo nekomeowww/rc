@@ -192,12 +192,15 @@ func TestEnvironmentWorkspaceKeepsItsCapturedImage(t *testing.T) {
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "cloned", Namespace: testNamespace},
 		Spec: workspacesv1alpha1.WorkspaceSpec{
-			EnvironmentRef: &workspacesv1alpha1.LocalReference{Name: environment.Name},
-			Image:          testUpgradedImage,
+			Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: environment.Name}},
+			Image:        testUpgradedImage,
 		},
 		Status: workspacesv1alpha1.WorkspaceStatus{
-			RuntimeImage:              testRuntimeImage,
-			SourceEnvironmentRevision: 1,
+			RuntimeImage: testRuntimeImage,
+			Environments: []workspacesv1alpha1.PinnedEnvironment{{
+				Name:     environment.Name,
+				Revision: 1,
+			}},
 		},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(environment, workspace).Build()

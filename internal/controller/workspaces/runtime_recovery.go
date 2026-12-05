@@ -19,6 +19,7 @@ package workspaces
 import (
 	"context"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -99,6 +100,7 @@ func (r *WorkspaceReconciler) persistTerminalRuntimePlan(ctx context.Context, wo
 		return err
 	}
 	previous := current.DeepCopy()
+	before := captureWorkspaceStatusSnapshot(current)
 	generation := reconciledGeneration(ctx, current)
 	current.Status.ObservedGeneration = generation
 	// Ready carries the stable RuntimeTerminal reason; Degraded tells whether
@@ -114,5 +116,18 @@ func (r *WorkspaceReconciler) persistTerminalRuntimePlan(ctx context.Context, wo
 	if apiequality.Semantic.DeepEqual(previous.Status, current.Status) {
 		return nil
 	}
-	return r.Status().Update(ctx, current)
+	if err := r.Status().Update(ctx, current); err != nil {
+		return err
+	}
+	r.recordWorkspaceTransition(
+		ctx,
+		client.ObjectKeyFromObject(workspace),
+		before,
+		current,
+		metav1.ConditionFalse,
+		workspacesv1alpha1.WorkspaceReasonRuntimeTerminal,
+		generation,
+		time.Now(),
+	)
+	return nil
 }

@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -110,7 +111,7 @@ func TestGatewayTraceparentPropagationAndSkipper(t *testing.T) {
 
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
+	require.NoError(t, resp.Body.Close())
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
 	// Gateway response header contains the active traceparent with the same trace ID.
@@ -131,8 +132,15 @@ func TestGatewayTraceparentPropagationAndSkipper(t *testing.T) {
 	assert.NotEqual(t, incomingSpanID, gotSpanID)
 
 	// Verify both Echo server span and otelhttp client span were recorded under incomingTraceID.
-	spans := exporter.GetSpans()
-	require.GreaterOrEqual(t, len(spans), 2)
+	// ROOT CAUSE:
+	// http.DefaultClient.Do returns once response headers are received, before the
+	// test server handler goroutine finishes echo-otel's deferred span.End().
+	// Wait briefly for the server goroutine to flush both spans to the in-memory exporter.
+	var spans tracetest.SpanStubs
+	require.Eventually(t, func() bool {
+		spans = exporter.GetSpans()
+		return len(spans) >= 2
+	}, 2*time.Second, 10*time.Millisecond)
 	var sawServer, sawClient bool
 	for _, s := range spans {
 		assert.Equal(t, incomingTraceID, s.SpanContext.TraceID().String())

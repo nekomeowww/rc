@@ -55,6 +55,7 @@ import (
 	"github.com/nekomeowww/rc/internal/volumeclaim"
 	"github.com/nekomeowww/rc/internal/worktreebootstrap"
 	"github.com/nekomeowww/rc/internal/worktreeownership"
+	"github.com/nekomeowww/rc/pkg/metrics"
 )
 
 const (
@@ -85,6 +86,7 @@ const (
 	persistentVolumeClaimKind            = "PersistentVolumeClaim"
 	reasonTargetNotReady                 = "TargetNotReady"
 	reasonStarting                       = "Starting"
+	reasonInitializationFailed           = "InitializationFailed"
 	reasonUnmounting                     = "Unmounting"
 	reasonSuspended                      = "Suspended"
 	agentTypeCodex                       = "codex"
@@ -220,10 +222,13 @@ type WorkspaceReconciler struct {
 	// DataPlaneCANamespace is the namespace where the controller keeps the
 	// internal Data Plane CA Secret. Empty defaults to the Workspace namespace.
 	DataPlaneCANamespace string
+	// Metrics records OpenTelemetry Workspace lifecycle metrics when non-nil.
+	Metrics *metrics.WorkspaceMetrics
 
 	// admissionRetries backs off creates the API server rejected; see
 	// admission_rejection.go. The zero value is ready to use.
 	admissionRetries admissionRetries
+	metricsTracker   workspaceMetricsTracker
 }
 
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch;create;update;patch;delete
@@ -669,7 +674,7 @@ func workspaceInitializationFailure(pod *corev1.Pod) (string, string) {
 			terminated = status.LastTerminationState.Terminated
 		}
 		if terminated != nil && terminated.ExitCode != 0 {
-			return "InitializationFailed", fmt.Sprintf("Workspace initializer %s exited with code %d", status.Name, terminated.ExitCode)
+			return reasonInitializationFailed, fmt.Sprintf("Workspace initializer %s exited with code %d", status.Name, terminated.ExitCode)
 		}
 	}
 
@@ -741,6 +746,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(ctx context.Context, workspace *
 	if err := r.Update(ctx, workspace); err != nil {
 		return ctrl.Result{}, fmt.Errorf("remove Workspace finalizer: %w", err)
 	}
+	r.metricsTracker.delete(client.ObjectKeyFromObject(workspace))
 
 	return ctrl.Result{}, nil
 }
@@ -1513,6 +1519,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 	if err := r.Get(ctx, key, current); err != nil {
 		return fmt.Errorf("re-fetch Workspace before status update: %w", err)
 	}
+	before := captureWorkspaceStatusSnapshot(current)
 	// Ready=False transition times are shared by Stopping and Suspended. Track
 	// confirmed suspension separately; reset on resume or a new spec generation.
 	previousReady := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
@@ -1592,6 +1599,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 	if err := r.Status().Update(ctx, current); err != nil {
 		return fmt.Errorf("update Workspace status: %w", err)
 	}
+	r.recordWorkspaceTransition(ctx, key, before, current, readyStatus, reason, generation, time.Now())
 
 	return nil
 }

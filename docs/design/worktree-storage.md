@@ -103,6 +103,32 @@ completed expansion. Conversely, request can exceed capacity while expansion
 is still progressing. Taking the larger observed value respects both limits.
 Neither missing capacity nor an absent source falls back to Repository intent.
 
+### Clones larger than their source
+
+A CSI clone requested larger than its source gets a larger block device, but
+drivers that copy the source volume keep its filesystem at the source size: for example, a
+5Gi clone of a 2Gi volume keeps a 2Gi filesystem. Only
+`NodeExpandVolume` grows the filesystem, and Kubernetes calls it only after the
+claim itself is
+[expanded](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#expanding-persistent-volumes-claims).
+
+When the planned size is larger than `max(source request, source capacity)` and
+the target StorageClass sets `allowVolumeExpansion`, the controller:
+
+1. creates the child at the source size and records the planned size in the
+   `repositories.rc.ayaka.io/expand-to` annotation;
+2. once the child is Bound, raises its request to the planned size and reports
+   `Ready=False`, reason `Expanding`, with any `ControllerResizeError` or
+   `NodeResizeError` message from the claim;
+3. waits until the claim reports the planned capacity or only
+   `FileSystemResizePending` is left, then sets `VolumeReady` and starts the
+   checkout. The kubelet grows the filesystem when the checkout Pod mounts the
+   volume.
+
+A StorageClass without `allowVolumeExpansion`, or one that does not exist,
+keeps the earlier behavior: the child requests the full size at creation and
+gets whatever filesystem size the driver gives it.
+
 ## Authority and lifecycle
 
 The controller remains authoritative for direct CR creation, CLI requests, and

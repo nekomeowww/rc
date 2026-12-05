@@ -79,6 +79,11 @@ func TestPlanClone(t *testing.T) {
 			} else {
 				require.Nil(t, err)
 				assert.Zero(t, plan.Size.Cmp(resource.MustParse(tt.wantSize)))
+				wantSourceSize := source.Spec.Resources.Requests[corev1.ResourceStorage]
+				if capacity := source.Status.Capacity[corev1.ResourceStorage]; capacity.Cmp(wantSourceSize) > 0 {
+					wantSourceSize = capacity
+				}
+				assert.Zero(t, plan.SourceSize.Cmp(wantSourceSize), "SourceSize is the larger of the source request and capacity, whatever size was asked for")
 				wantClass := tt.wantClass
 				if wantClass == "" {
 					wantClass = sourceClass
@@ -92,6 +97,7 @@ func TestPlanClone(t *testing.T) {
 				// Returned state is independently owned; consumers may build a PVC from it.
 				plan.AccessModes[0] = corev1.ReadOnlyMany
 				plan.Size.Add(resource.MustParse("1Gi"))
+				plan.SourceSize.Add(resource.MustParse("1Gi"))
 			}
 			assert.Equal(t, sourceBefore, source)
 			assert.Equal(t, repositoryBefore, repository)

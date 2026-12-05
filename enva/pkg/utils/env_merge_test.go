@@ -55,6 +55,55 @@ func TestMergeEnv(t *testing.T) {
 
 		assert.Equal(t, environ, MergeEnv(environ, nil))
 	})
+
+	// ROOT CAUSE:
+	//
+	// MergeEnv matched env keys with exact map lookup while LookupEnv matched
+	// case-insensitively for Windows variables like Path vs PATH. Merging
+	// "PATH" over "Path=..." appended a duplicate entry instead of replacing
+	// the existing variable in place.
+	//
+	// MergeEnv now falls back to case-insensitive key matching when no exact
+	// match exists, replacing the existing entry in place and keeping its key.
+	t.Run("replaces case-insensitively matching Windows keys without duplicating", func(t *testing.T) {
+		t.Parallel()
+
+		environ := []string{
+			"Path=C:\\Windows\\System32",
+			"UserProfile=C:\\Users\\old",
+		}
+
+		merged := MergeEnv(environ, map[string]string{
+			"PATH":        "C:\\Tools;C:\\Windows\\System32",
+			"USERPROFILE": "C:\\Users\\agent",
+			"EXTRA":       "1",
+		})
+
+		assert.Equal(t, []string{
+			"Path=C:\\Tools;C:\\Windows\\System32",
+			"UserProfile=C:\\Users\\agent",
+			"EXTRA=1",
+		}, merged)
+	})
+
+	t.Run("prefers exact match when both cases are present", func(t *testing.T) {
+		t.Parallel()
+
+		environ := []string{
+			"foo=old1",
+			"FOO=old2",
+		}
+
+		merged := MergeEnv(environ, map[string]string{
+			"foo": "new1",
+			"FOO": "new2",
+		})
+
+		assert.Equal(t, []string{
+			"foo=new1",
+			"FOO=new2",
+		}, merged)
+	})
 }
 
 func TestLookupEnv(t *testing.T) {

@@ -3,6 +3,7 @@ package rcplatform
 import (
 	"testing"
 
+	"al.essio.dev/pkg/shellescape"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -14,6 +15,8 @@ import (
 
 const (
 	testWindowsImage = "example/windows"
+	testDarwinImage  = "example/macos:26.3"
+	testNamespace    = "development"
 	testProcessName  = "electron"
 	testRCKubeImage  = "example/rc-kube:1.2.3"
 )
@@ -97,7 +100,7 @@ func TestDarwinWorkspacePodUsesVMProviderContract(t *testing.T) {
 	startup := container.Lifecycle.PostStart.Exec.Command
 	require.Len(t, startup, 3)
 	assert.Equal(t, []string{unixShellExecutable, "-c"}, startup[:2])
-	assert.Contains(t, startup[2], `nohup "`+darwinExecutable+`" serve`)
+	assert.Contains(t, startup[2], "nohup "+shellescape.Quote(darwinExecutable)+" serve")
 	assert.Contains(t, startup[2], darwinHome+"/.rc/run/rc-kube.sock")
 
 	target := runtime.ProcessTarget("development", "xcode", runtimeContainerName)
@@ -265,4 +268,84 @@ func TestDarwinWorkspacePodRejectsServices(t *testing.T) {
 		},
 	})
 	require.ErrorContains(t, err, "do not support services")
+}
+
+// ROOT CAUSE:
+//
+// darwinWorkspacePod and EnvironmentEditorPod interpolated paths and strings
+// into /bin/sh scripts using Go %q, which emits double-quoted strings where
+// POSIX shells still expand $VAR, $(...), and backticks.
+//
+// Replacing %q with shellescape.Quote emits single-quoted POSIX shell literals
+// that prevent metacharacter expansion.
+func TestShellQuotingInPodScripts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("quotes Darwin postStart metacharacters for POSIX sh", func(t *testing.T) {
+		t.Parallel()
+		runtime := Runtime{
+			os: Darwin,
+			layout: layout{
+				home:       "/Volumes/My $HOME `id` 'dir'",
+				run:        "/Volumes/My $(uname)/run",
+				executable: "/usr/local/bin/rc-kube $(touch /tmp/pwn)",
+				endpoint:   "/Volumes/My `whoami`/rc-kube.sock",
+			},
+		}
+		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
+			Metadata: metav1.ObjectMeta{
+				Name:      "xcode",
+				Namespace: testNamespace,
+			},
+			Image:        testDarwinImage,
+			HomeHostPath: "/Users/runner/.local/share/rc/development/xcode",
+			Initializers: []Initializer{
+				{
+					Name:   "initialize",
+					Image:  testDarwinImage,
+					Action: lifecycle.Action{Command: []string{"echo", "$(id)", "`whoami`"}},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Len(t, pod.Spec.Containers, 1)
+		require.NotNil(t, pod.Spec.Containers[0].Lifecycle)
+		require.NotNil(t, pod.Spec.Containers[0].Lifecycle.PostStart)
+		startup := pod.Spec.Containers[0].Lifecycle.PostStart.Exec.Command
+		require.Len(t, startup, 3)
+
+		script := startup[2]
+		assert.Contains(t, script, shellescape.Quote(runtime.layout.run))
+		assert.Contains(t, script, shellescape.Quote(runtime.layout.executable))
+		assert.Contains(t, script, shellescape.Quote(runtime.layout.endpoint))
+		assert.NotContains(t, script, `"`+runtime.layout.run+`"`)
+		assert.NotContains(t, script, `"`+runtime.layout.executable+`"`)
+		assert.NotContains(t, script, `"`+runtime.layout.endpoint+`"`)
+	})
+
+	t.Run("quotes EnvironmentEditorPod sudoers rule for POSIX sh", func(t *testing.T) {
+		t.Parallel()
+		runtime, err := Resolve(Target{OS: corev1.Linux})
+		require.NoError(t, err)
+
+		pod, err := runtime.EnvironmentEditorPod(EditorPodIntent{
+			Metadata:    metav1.ObjectMeta{Name: testProcessName},
+			Image:       testWindowsImage,
+			HomeClaim:   testProcessName,
+			RCKubeImage: testRCKubeImage,
+		})
+		require.NoError(t, err)
+
+		var sudoers *corev1.Container
+		for i := range pod.Spec.InitContainers {
+			if pod.Spec.InitContainers[i].Name == sudoersContainerName {
+				sudoers = &pod.Spec.InitContainers[i]
+				break
+			}
+		}
+		require.NotNil(t, sudoers)
+		require.Len(t, sudoers.Args, 1)
+		assert.Contains(t, sudoers.Args[0], shellescape.Quote(sudoersRule))
+		assert.NotContains(t, sudoers.Args[0], `"`+sudoersRule+`"`)
+	})
 }

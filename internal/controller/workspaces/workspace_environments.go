@@ -453,6 +453,17 @@ func (r *WorkspaceReconciler) materializeEnvironments(ctx context.Context, works
 	if err := r.createEnvironmentClaims(ctx, workspace, resolved); err != nil {
 		return "", "", err
 	}
+
+	return r.reconcileEnvironmentConfigMap(ctx, workspace, resolved)
+}
+
+// reconcileEnvironmentConfigMap renders the environments ConfigMap (the runtime
+// activation and the builder config of every replay) and keeps it converged if
+// deleted or drifted while the runtime Pod exists.
+func (r *WorkspaceReconciler) reconcileEnvironmentConfigMap(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) (string, string, error) {
+	if len(workspace.Spec.Environments) == 0 {
+		return "", "", nil
+	}
 	data := make(map[string]string, len(resolved.prefixes)+1)
 	for _, prefix := range resolved.prefixes {
 		if prefix.pinned.Materialization != workspacesv1alpha1.EnvironmentMaterializationReplay {
@@ -587,6 +598,15 @@ func (r *WorkspaceReconciler) checkEnvironmentClaims(ctx context.Context, worksp
 		claim := new(corev1.PersistentVolumeClaim)
 		if err := r.APIReader.Get(ctx, types.NamespacedName{Name: prefix.pinned.VolumeClaimName, Namespace: workspace.Namespace}, claim); err != nil {
 			if errors.IsNotFound(err) {
+				if prefix.pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationClone && prefix.sourceClaimName == "" {
+					return workspacesv1alpha1.ReasonVolumeClaimLost, fmt.Sprintf("Volume %s of WorkspaceEnvironment %s is missing and its source revision PVC is unavailable; restore it or recreate the Workspace", prefix.pinned.VolumeClaimName, prefix.pinned.Name), false, nil
+				}
+				if createErr := r.createEnvironmentClaim(ctx, workspace, prefix); createErr != nil {
+					if volumeclaim.IsConflict(createErr) {
+						return workspacesv1alpha1.ReasonVolumeClaimConflict, createErr.Error(), false, nil
+					}
+					return "", "", false, createErr
+				}
 				pending = true
 				continue
 			}

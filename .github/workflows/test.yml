@@ -38,6 +38,18 @@ jobs:
           go test ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # enva is its own module, so ./... above never reaches it.
+      # TODO: widen `go test` to `./...` once pre-existing Windows test failures
+      # in enva (tar symlink/mode checks, Unix inode/mode assertions in fslayer
+      # and utils, and filepath.Join shell scripts in builder/overlays) are fixed.
+      - name: Test enva
+        working-directory: enva
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test ./pkg/fspath/...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   test:
     permissions:
       contents: read

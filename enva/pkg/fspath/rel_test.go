@@ -65,7 +65,16 @@ func TestMustNewRel(t *testing.T) {
 	t.Parallel()
 
 	assert.Equal(t, "a/b", MustNewRel("a/b").String())
-	assert.Panics(t, func() { MustNewRel("../a") })
+	var recovered any
+	func() {
+		defer func() {
+			recovered = recover()
+		}()
+		MustNewRel("../a")
+	}()
+	err, ok := recovered.(error)
+	require.True(t, ok, "expected MustNewRel to panic with an error, got %T", recovered)
+	require.ErrorIs(t, err, ErrNotLocal)
 }
 
 func TestRelZero(t *testing.T) {
@@ -82,8 +91,15 @@ func TestRelJoinDirBase(t *testing.T) {
 
 	assert.Equal(t, "a/b/c", MustNewRel("a").Join(MustNewRel("b/c")).String())
 	assert.Equal(t, "b", MustNewRel(".").Join(MustNewRel("b")).String())
+	assert.Equal(t, ".config/app", MustNewRel(".config").Join(MustNewRel("app")).String())
+	assert.Equal(t, "a/.env", MustNewRel("a").Join(MustNewRel(".env")).String())
+	assert.Equal(t, ".hidden", MustNewRel(".").Join(MustNewRel(".hidden")).String())
+	assert.Equal(t, ".config", MustNewRel(".config").Join(Rel{}).String())
 	assert.Equal(t, "a", MustNewRel("a/b").Dir().String())
 	assert.Equal(t, ".", MustNewRel("a").Dir().String())
+	assert.Equal(t, ".hidden", MustNewRel(".hidden/file").Dir().String())
+	assert.True(t, MustNewRel(".hidden").Dir().IsZero())
+	assert.True(t, (Rel{}).Dir().IsZero())
 	assert.Equal(t, "b", MustNewRel("a/b").Base())
 	assert.Equal(t, ".", MustNewRel(".").Base())
 }

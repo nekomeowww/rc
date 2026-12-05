@@ -79,12 +79,17 @@ func (r Rel) IsZero() bool {
 
 // Join returns s under r.
 func (r Rel) Join(s Rel) Rel {
-	return Rel{p: strings.TrimPrefix(path.Join(r.p, s.p), ".")}
+	return Rel{p: path.Join(r.p, s.p)}
 }
 
 // Dir returns the parent of r; the parent of a single element is ".".
 func (r Rel) Dir() Rel {
-	return Rel{p: strings.TrimPrefix(path.Dir(r.String()), ".")}
+	d := path.Dir(r.String())
+	if d == "." {
+		return Rel{}
+	}
+
+	return Rel{p: d}
 }
 
 // Base returns the last element of r, or "." for ".".

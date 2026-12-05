@@ -28,8 +28,8 @@ func TestNewAbs(t *testing.T) {
 		err  error
 	}{
 		{name: "Root", in: "/"},
-		{name: "Nested", in: "/opt/rc/envs"},
-		{name: "DotFile", in: "/home/agent/.cache"},
+		{name: "Nested", in: "/opt/example/envs"},
+		{name: "DotFile", in: "/home/user/.cache"},
 		{name: "Colon", in: "/a:b"},
 		{name: "Empty", in: "", err: ErrNotAbsolute},
 		{name: "Relative", in: "a/b", err: ErrNotAbsolute},
@@ -71,8 +71,17 @@ func TestNewAbs(t *testing.T) {
 func TestMustNewAbs(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, "/run/rc", MustNewAbs("/run/rc").String())
-	assert.Panics(t, func() { MustNewAbs("run/rc") })
+	assert.Equal(t, "/run/example", MustNewAbs("/run/example").String())
+	var recovered any
+	func() {
+		defer func() {
+			recovered = recover()
+		}()
+		MustNewAbs("run/example")
+	}()
+	err, ok := recovered.(error)
+	require.True(t, ok, "expected MustNewAbs to panic with an error, got %T", recovered)
+	require.ErrorIs(t, err, ErrNotAbsolute)
 }
 
 func TestAbsJoin(t *testing.T) {

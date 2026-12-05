@@ -2,7 +2,7 @@
 // depend on the operating system running the code.
 //
 // Abs is an absolute path inside a workload's filesystem, such as a Linux
-// container: /opt/rc/envs or /home/agent/.cache. Rel is a clean relative
+// container: /opt/example/envs or /home/user/.cache. Rel is a clean relative
 // path that cannot leave the directory it is joined to, such as a file name
 // in an archive, an fs.FS, or an EnvSpec overlay. Both reject backslashes,
 // so a Windows-style name like ..\..\x never passes as one segment.

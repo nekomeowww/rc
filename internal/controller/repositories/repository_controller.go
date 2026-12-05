@@ -123,6 +123,12 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 	}
 
 	claimName, claim, err := volumeclaim.Resolve(ctx, r.APIReader, repository, volumeclaim.Repository, 0, repository.Status.VolumeClaimName)
+	// A Repository recreated right after deletion finds the previous parent
+	// volume still terminating; once it is gone, this pass creates a new one.
+	if volumeclaim.IsTerminating(err) {
+		message := fmt.Sprintf("Waiting for the terminating PersistentVolumeClaim %s to be deleted", claimName)
+		return ctrl.Result{RequeueAfter: 2 * time.Second}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "VolumeClaimTerminating", message, repository.Status.VolumeClaimName, nil)
+	}
 	if volumeclaim.IsConflict(err) {
 		return ctrl.Result{}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "VolumeClaimConflict", err.Error(), repository.Status.VolumeClaimName, nil)
 	}
@@ -263,10 +269,7 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		message := condition.Message
-		if len(result.submoduleFailures) > 0 {
-			message = submoduleCheckoutFailedMessage(result.submoduleFailures)
-		}
+		message := checkoutFailureMessage(job, result, condition.Message)
 		if message == "" {
 			message = "Repository bootstrap Job failed"
 		}
@@ -296,7 +299,18 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 		return ctrl.Result{}, gate.Release(ctx, repository, holder.Key())
 	}
 
-	return ctrl.Result{}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "Initializing", "Repository bootstrap Job is running", claim.Name, nil)
+	message := "Repository bootstrap Job is running"
+	if job.Status.Failed > 0 {
+		result, _, err := readCheckoutResult(ctx, r.APIReader, job)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		message = fmt.Sprintf("Repository bootstrap Job is retrying after %d failed attempt(s)", job.Status.Failed)
+		if result.output != "" {
+			message += ": " + result.output
+		}
+	}
+	return ctrl.Result{}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "Initializing", message, claim.Name, nil)
 }
 
 // reconcileDeletionBlocked publishes why a deleting Repository is still

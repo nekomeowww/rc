@@ -69,6 +69,9 @@ spec:
           - --darwin-workspace-root=$(RC_DARWIN_WORKSPACE_ROOT)
           - --lxcfs-dir=$(RC_LXCFS_DIR)
           - --rc-kube-image=$(RC_KUBE_IMAGE)
+          - --gpu-resource=$(RC_GPU_RESOURCE)
+          - --gpu-memory-resource=$(RC_GPU_MEMORY_RESOURCE)
+          - --gpu-cores-resource=$(RC_GPU_CORES_RESOURCE)
         env:
           # needy daemons admit the manager's Pods from this namespace.
           - name: POD_NAMESPACE
@@ -91,6 +94,16 @@ spec:
           # /var/lib/lxcfs. Empty disables LXCFS. See docs/guides/lxcfs.md.
           - name: RC_LXCFS_DIR
             value: ""
+          # Extended resources that a Workspace's spec.gpu (rcctl --gpu,
+          # --gpu-vram, --gpu-cores) requests. The defaults are HAMi's names;
+          # set them to the nvidia.resourceCountName, resourceMemoryName, and
+          # resourceCoreName of your HAMi install. See docs/guides/operations.md.
+          - name: RC_GPU_RESOURCE
+            value: nvidia.com/gpu
+          - name: RC_GPU_MEMORY_RESOURCE
+            value: nvidia.com/gpumem
+          - name: RC_GPU_CORES_RESOURCE
+            value: nvidia.com/gpucores
         image: controller:latest
         name: manager
         ports:

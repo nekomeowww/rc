@@ -64,6 +64,20 @@ rcctl -n development workspace create dev \
 - Updating `spec.podMetadata` patches a running Pod in place.
 - Updating `spec.priorityClassName` replaces an idle runtime Pod and waits while executions are active.
 
+## GPUs
+
+`rcctl workspace create`, `run`, and `exec` take `--gpu COUNT`, `--gpu-vram QUANTITY`, and `--gpu-cores PERCENT`. They write `spec.gpu`, and the controller turns each field into an extended resource on the runtime container, in both requests and limits:
+
+| `spec.gpu` field | Manager flag (variable) | Default |
+| --- | --- | --- |
+| `count` | `--gpu-resource` (`RC_GPU_RESOURCE`) | `nvidia.com/gpu` |
+| `memory`, in whole MiB, rounded up | `--gpu-memory-resource` (`RC_GPU_MEMORY_RESOURCE`) | `nvidia.com/gpumem` |
+| `cores`, a percentage of each GPU | `--gpu-cores-resource` (`RC_GPU_CORES_RESOURCE`) | `nvidia.com/gpucores` |
+
+The defaults are the names [HAMi](https://github.com/Project-HAMi/HAMi) registers. A HAMi install with its own `nvidia.resourceCountName`, `nvidia.resourceMemoryName`, and `nvidia.resourceCoreName`, for example `gpu.example.com/gpu`, needs the same names in these flags, or GPU Workspaces stay Pending. `--gpu-resource NAME=QUANTITY` on `rcctl` still adds any other extended resource as is.
+
+When no node can run a runtime Pod, for example because no node advertises a requested resource, the Workspace reports `Ready=False`, reason `Unschedulable`, with the scheduler's message. `rcctl workspace create` and `workspace mount` print that message once as a warning and keep waiting, because an autoscaling cluster reports every new Pod this way until a node joins; if the wait ends (for example on Ctrl-C) while the Pod is still unschedulable, the error carries the message. The Pod stays Pending and starts once a node fits it.
+
 ## Container-aware `/proc` and `/sys` (LXCFS)
 
 To show each Linux Workspace its own memory limit, CPU count, uptime, and load average rather than the host node's values, run LXCFS on Linux nodes and pass `--lxcfs-dir` (`RC_LXCFS_DIR`). See the [LXCFS guide](lxcfs.md).

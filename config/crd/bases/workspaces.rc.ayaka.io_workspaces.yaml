@@ -1358,6 +1358,37 @@ spec:
                     - message: TTL must be positive
                       rule: duration(self) > duration('0s')
                 type: object
+              gpu:
+                description: |-
+                  gpu requests GPUs without naming a device plugin's resources. The
+                  controller adds each field to the runtime container's requests and
+                  limits under the extended resource name it is configured with; an entry
+                  for the same name in resources is replaced.
+                properties:
+                  cores:
+                    description: cores is the percentage of each GPU's compute.
+                    format: int32
+                    maximum: 100
+                    minimum: 1
+                    type: integer
+                  count:
+                    description: count is the number of GPUs.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  memory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      memory is the device memory of each GPU. The controller requests it in
+                      whole MiB, rounded up, which is the unit HAMi's memory resource uses.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: memory must be greater than zero
+                      rule: quantity(self).isGreaterThan(quantity('0'))
+                type: object
               idleTimeout:
                 description: |-
                   idleTimeout suspends compute after inactivity. Zero or omitted disables it.

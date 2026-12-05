@@ -18,75 +18,87 @@ package command
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/spf13/pflag"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
-)
 
-const (
-	defaultGPUResource     = corev1.ResourceName("nvidia.com/gpu")
-	defaultGPUVRAMResource = corev1.ResourceName("nvidia.com/gpumem")
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
 // GPUOptions contains the portable GPU flags shared by Workspace commands.
 type GPUOptions struct {
 	Count     uint32
 	VRAM      string
+	Cores     uint32
 	Resources []string
 }
 
 // AddFlags adds high-level GPU requests and the low-level extended-resource
 // escape hatch to flags.
 func (options *GPUOptions) AddFlags(flags *pflag.FlagSet) {
-	flags.Uint32Var(&options.Count, "gpu", 0, "GPU count (uses nvidia.com/gpu)")
-	flags.StringVar(&options.VRAM, "gpu-vram", "", "GPU VRAM quantity (uses nvidia.com/gpumem)")
+	flags.Uint32Var(&options.Count, "gpu", 0, "GPU count; the controller requests it as its GPU resource (nvidia.com/gpu by default)")
+	flags.StringVar(&options.VRAM, "gpu-vram", "", "Device memory per GPU, for example 8Gi; the controller requests it in MiB (nvidia.com/gpumem by default)")
+	flags.Uint32Var(&options.Cores, "gpu-cores", 0, "Percentage of each GPU's compute, 1-100 (nvidia.com/gpucores by default)")
 	flags.StringArrayVar(&options.Resources, "gpu-resource", nil, "Low-level Kubernetes extended resource NAME=QUANTITY; repeat")
 }
 
-// ResourceRequirements converts GPU flags into the requests and limits of a
-// Workspace runtime container. gpuSet and vramSet distinguish an omitted flag
-// from an explicitly supplied empty or zero value.
-func (options GPUOptions) ResourceRequirements(gpuSet bool, vramSet bool) (corev1.ResourceRequirements, error) {
-	resources := make(corev1.ResourceList)
-	if gpuSet {
+// Resolve converts the GPU flags set on flags into a Workspace GPU request,
+// nil when none is set, and the requests and limits of the --gpu-resource
+// extended resources. The controller chooses the resource names of the GPU
+// request, so the same command works with any device plugin it is set up for.
+func (options GPUOptions) Resolve(flags *pflag.FlagSet) (*workspacesv1alpha1.WorkspaceGPU, corev1.ResourceRequirements, error) {
+	var gpu *workspacesv1alpha1.WorkspaceGPU
+	if flags.Changed("gpu") || flags.Changed("gpu-vram") || flags.Changed("gpu-cores") {
+		gpu = new(workspacesv1alpha1.WorkspaceGPU)
+	}
+	if flags.Changed("gpu") {
 		if options.Count == 0 {
-			return corev1.ResourceRequirements{}, fmt.Errorf("--gpu must be greater than zero")
+			return nil, corev1.ResourceRequirements{}, fmt.Errorf("--gpu must be greater than zero")
 		}
-		resources[defaultGPUResource] = *resource.NewQuantity(int64(options.Count), resource.DecimalSI)
+		gpu.Count = int32(min(options.Count, math.MaxInt32))
 	}
-	if vramSet {
-		quantity, err := positiveWholeQuantity("--gpu-vram", options.VRAM)
-		if err != nil {
-			return corev1.ResourceRequirements{}, err
+	if flags.Changed("gpu-vram") {
+		quantity, err := resource.ParseQuantity(options.VRAM)
+		if err != nil || quantity.Sign() <= 0 {
+			return nil, corev1.ResourceRequirements{}, fmt.Errorf("parse --gpu-vram: value must be a positive Kubernetes quantity")
 		}
-		resources[defaultGPUVRAMResource] = quantity
+		gpu.Memory = &quantity
 	}
+	if flags.Changed("gpu-cores") {
+		if options.Cores == 0 || options.Cores > 100 {
+			return nil, corev1.ResourceRequirements{}, fmt.Errorf("--gpu-cores must be between 1 and 100")
+		}
+		gpu.Cores = int32(options.Cores)
+	}
+
+	resources := make(corev1.ResourceList)
 	for _, value := range options.Resources {
 		name, encodedQuantity, found := strings.Cut(value, "=")
 		if !found || name == "" || encodedQuantity == "" {
-			return corev1.ResourceRequirements{}, fmt.Errorf("parse --gpu-resource %q: expected NAME=QUANTITY", value)
+			return nil, corev1.ResourceRequirements{}, fmt.Errorf("parse --gpu-resource %q: expected NAME=QUANTITY", value)
 		}
 		if err := validateExtendedResourceName(name); err != nil {
-			return corev1.ResourceRequirements{}, fmt.Errorf("parse --gpu-resource %q: %w", value, err)
+			return nil, corev1.ResourceRequirements{}, fmt.Errorf("parse --gpu-resource %q: %w", value, err)
 		}
 		resourceName := corev1.ResourceName(name)
 		if _, exists := resources[resourceName]; exists {
-			return corev1.ResourceRequirements{}, fmt.Errorf("GPU resource %q is selected more than once", name)
+			return nil, corev1.ResourceRequirements{}, fmt.Errorf("GPU resource %q is selected more than once", name)
 		}
 		quantity, err := positiveWholeQuantity("--gpu-resource "+name, encodedQuantity)
 		if err != nil {
-			return corev1.ResourceRequirements{}, err
+			return nil, corev1.ResourceRequirements{}, err
 		}
 		resources[resourceName] = quantity
 	}
 	if len(resources) == 0 {
-		return corev1.ResourceRequirements{}, nil
+		return gpu, corev1.ResourceRequirements{}, nil
 	}
 
-	return corev1.ResourceRequirements{Requests: resources.DeepCopy(), Limits: resources}, nil
+	return gpu, corev1.ResourceRequirements{Requests: resources.DeepCopy(), Limits: resources}, nil
 }
 
 func positiveWholeQuantity(flag string, value string) (resource.Quantity, error) {

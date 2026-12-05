@@ -377,14 +377,23 @@ scheduling settings such as node selection, affinity, tolerations, and
 RuntimeClass. The CLI should expose common CPU, memory, and accelerator flags
 and leave uncommon scheduling configuration to manifests.
 
-`workspace create`, `run`, and `exec` expose GPU requests. `--gpu`
-sets the `nvidia.com/gpu` count and `--gpu-vram` independently sets the
-`nvidia.com/gpumem` quantity. `--gpu-resource NAME=QUANTITY` is repeatable and
-adds a vendor-specific Kubernetes extended resource directly. rcctl writes
-each selected GPU resource to both runtime container requests and limits. When
-an process targets an existing Workspace, these flags are requirements:
-the command rejects a Workspace that does not already provide the requested
-quantities instead of mutating its runtime topology.
+`workspace create`, `run`, and `exec` expose GPU requests. `--gpu`,
+`--gpu-vram`, and `--gpu-cores` set the count, device memory per GPU, and
+compute percentage in `spec.gpu`. The controller owns the resource names: its
+`--gpu-resource`, `--gpu-memory-resource`, and `--gpu-cores-resource` flags
+map the fields to extended resources (HAMi's `nvidia.com/gpu`,
+`nvidia.com/gpumem` in MiB, and `nvidia.com/gpucores` by default), so one
+command works on clusters whose device plugin uses other names.
+`--gpu-resource NAME=QUANTITY` is repeatable and adds a vendor-specific
+Kubernetes extended resource directly. Every GPU resource goes to both runtime
+container requests and limits. When a process targets an existing Workspace,
+these flags are requirements: the command rejects a Workspace that does not
+already provide the requested quantities instead of mutating its runtime
+topology.
+
+A runtime Pod the scheduler cannot place makes the Workspace report
+`Ready=False`, reason `Unschedulable`, with the scheduler's message, instead of
+`Starting`.
 
 #### Runtime Pod metadata and priority
 

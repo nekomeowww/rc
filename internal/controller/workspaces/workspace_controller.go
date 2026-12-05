@@ -135,6 +135,8 @@ type resolvedWorkspace struct {
 	// rcKubeImage provides the rc-kube that a Linux runtime runs, and is
 	// empty for other operating systems.
 	rcKubeImage string
+	// gpuResources names the extended resources that spec.gpu requests.
+	gpuResources GPUResourceNames
 	// needyImage is set when the runtime runs a needy executor.
 	needyImage string
 	// dataPlane configures the E2B envd Data Plane on the runtime Pod.
@@ -196,6 +198,9 @@ type WorkspaceReconciler struct {
 	// NeedyImage provides the needy that a needy executor Workspace runs.
 	// Empty refuses spec.needy.
 	NeedyImage string
+	// GPUResources names the extended resources that spec.gpu requests.
+	// SetupWithManager defaults it to DefaultGPUResourceNames.
+	GPUResources GPUResourceNames
 	// DataPlaneCANamespace is the namespace where the controller keeps the
 	// internal Data Plane CA Secret. Empty defaults to the Workspace namespace.
 	DataPlaneCANamespace string
@@ -566,6 +571,10 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if failureReason, failureMessage := workspaceInitializationFailure(pod); failureReason != "" {
 		return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, failureReason, failureMessage)
 	}
+	if schedulerMessage, unschedulable := podUnschedulable(pod); unschedulable {
+		message := "Workspace runtime Pod cannot be scheduled: " + schedulerMessage
+		return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonUnschedulable, message)
+	}
 	if !podReady(pod) {
 		return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Workspace runtime Pod is starting")
 	}
@@ -755,7 +764,7 @@ func (r *WorkspaceReconciler) releaseRepositoryMounts(ctx context.Context, works
 }
 
 func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (*resolvedWorkspace, string, string, error) {
-	resolved := &resolvedWorkspace{image: workspace.Status.RuntimeImage}
+	resolved := &resolvedWorkspace{image: workspace.Status.RuntimeImage, gpuResources: r.GPUResources}
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: workspace.Spec.OS, Placement: rcplatform.Placement{
 		NodeSelector: workspace.Spec.NodeSelector, Tolerations: workspace.Spec.Tolerations,
 		Affinity: workspace.Spec.Affinity, RuntimeClassName: workspace.Spec.RuntimeClassName,
@@ -1164,7 +1173,7 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		HotMountRoot:    hotMountRoot,
 		TranscriptScope: "workspace/" + string(workspace.UID),
 		ServiceAccount:  resolved.serviceAccount, AutomountToken: resolved.automountSAToken,
-		Resources: workspace.Spec.Resources, AdditionalVolumes: resolved.volumes, AdditionalMounts: resolved.volumeMounts,
+		Resources: workspaceResources(workspace.Spec, resolved.gpuResources), AdditionalVolumes: resolved.volumes, AdditionalMounts: resolved.volumeMounts,
 		Initializers: initializers, BeforeStop: resolved.beforeStop,
 		PriorityClassName: workspace.Spec.PriorityClassName,
 		Services:          resolved.services, ServiceEnvironment: resolved.serviceEnvironment,
@@ -1234,7 +1243,7 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		Image: resolved.image, Mounts: mounts, ConfigMapRefs: workspace.Spec.ConfigMapRefs,
 		SecretRefs: workspace.Spec.SecretRefs, AgentCredentials: workspace.Spec.AgentCredentialRefs,
 		Credentials: workspace.Spec.CredentialRefs, ServiceAccount: resolved.serviceAccount, HomeHostPath: resolved.homeHostPath,
-		AutomountSAToken: resolved.automountSAToken, Resources: workspace.Spec.Resources,
+		AutomountSAToken: resolved.automountSAToken, Resources: workspaceResources(workspace.Spec, resolved.gpuResources),
 		NodeSelector: workspace.Spec.NodeSelector, Tolerations: workspace.Spec.Tolerations,
 		Affinity: workspace.Spec.Affinity, RuntimeClassName: workspace.Spec.RuntimeClassName, Lifecycle: workspace.Spec.Lifecycle,
 		PriorityClassName: workspace.Spec.PriorityClassName,
@@ -1303,6 +1312,18 @@ func listWorkspaceProcesses(ctx context.Context, kubeClient client.Reader, works
 	}
 
 	return summary, nil
+}
+
+// podUnschedulable reports a Pod the scheduler could not place, with the
+// scheduler's explanation, such as "0/3 nodes are available: 3 Insufficient
+// nvidia.com/gpu.".
+func podUnschedulable(pod *corev1.Pod) (string, bool) {
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodScheduled {
+			return condition.Message, condition.Status == corev1.ConditionFalse && condition.Reason == corev1.PodReasonUnschedulable
+		}
+	}
+	return "", false
 }
 
 func podReady(pod *corev1.Pod) bool {
@@ -1474,7 +1495,8 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 			current.Status.RuntimeImage = resolved.image
 		}
 		current.Status.Environments = resolved.pinEnvironment(current.Status.Environments)
-		if readyStatus == metav1.ConditionTrue || reason == reasonStarting {
+		// A starting Pod, including one waiting for a node, is the runtime Pod.
+		if readyStatus == metav1.ConditionTrue || slices.Contains([]string{reasonStarting, workspacesv1alpha1.WorkspaceReasonUnschedulable}, reason) {
 			current.Status.RuntimePodName = current.Name
 		} else if reason == reasonSuspended {
 			current.Status.RuntimePodName = ""
@@ -1556,6 +1578,12 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.LXCFSDir != "" && !path.IsAbs(r.LXCFSDir) {
 		return fmt.Errorf("LXCFS directory must be absolute")
+	}
+	if r.GPUResources == (GPUResourceNames{}) {
+		r.GPUResources = DefaultGPUResourceNames
+	}
+	if err := r.GPUResources.Validate(); err != nil {
+		return err
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).

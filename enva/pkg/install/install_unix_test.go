@@ -63,21 +63,30 @@ env)
 esac`,
 }
 
-// setup writes the fake tools into a directory on PATH and returns the
-// target to install into and the log the tools write.
-func setup(t *testing.T) (Target, string) {
+// writeFakeTools writes each script in tools as an executable in a fresh
+// directory, logging its arguments, working directory, and fakeLogEnv to
+// $FAKE_LOG before running the script body.
+func writeFakeTools(t *testing.T, tools map[string]string) string {
 	t.Helper()
 
 	bin := t.TempDir()
-	logFile := filepath.Join(t.TempDir(), "log")
-	for name, script := range fakeTools {
+	for name, script := range tools {
 		record := `{ printf '%s' "$(basename "$0")"; for a in "$@"; do printf ' %s' "$a"; done; printf ' | cwd=%s' "$PWD"`
-		for _, name := range fakeLogEnv {
-			record += ` ; [ -n "$` + name + `" ] && printf ' ` + name + `=%s' "$` + name + `"`
+		for _, envName := range fakeLogEnv {
+			record += ` ; [ -n "$` + envName + `" ] && printf ' ` + envName + `=%s' "$` + envName + `"`
 		}
 		record += `; echo; } >> "$FAKE_LOG"`
 		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+record+"\n"+script+"\n"), 0o755))
 	}
+
+	return bin
+}
+
+// setup returns a target with bin on PATH and the log file the fake tools write.
+func setup(t *testing.T, bin string) (Target, string) {
+	t.Helper()
+
+	logFile := filepath.Join(t.TempDir(), "log")
 
 	// The tools report their working directory with symlinks resolved,
 	// as /private/var for /var on macOS.
@@ -115,12 +124,23 @@ func readLog(t *testing.T, logFile string) []string {
 }
 
 func TestInstallWithFakeTools(t *testing.T) {
+	// NOTICE: Write all fake tool executables before t.Parallel so no
+	// concurrent subtest can fork while a script file descriptor is still
+	// open for writing. On Linux a forked child briefly inherits O_CLOEXEC
+	// write fds until execve, causing ETXTBSY (`text file busy`,
+	// `https://go.dev/issue/22315`). Safe to inline per subtest once Go
+	// resolves issue #22315.
+	bin := writeFakeTools(t, fakeTools)
+	failingBin := writeFakeTools(t, map[string]string{
+		"uv": "echo 'error: lockfile needs to be updated' >&2\nexit 2",
+	})
+
 	t.Parallel()
 
 	t.Run("installs a pixi environment detached into the target", func(t *testing.T) {
 		t.Parallel()
 
-		target, logFile := setup(t)
+		target, logFile := setup(t, bin)
 		unit := plan.Unit{
 			Kind: plan.UnitKindPixi,
 			Dir:  "py",
@@ -164,7 +184,7 @@ func TestInstallWithFakeTools(t *testing.T) {
 	t.Run("installs a pixi environment of pyproject.toml without a lockfile", func(t *testing.T) {
 		t.Parallel()
 
-		target, logFile := setup(t)
+		target, logFile := setup(t, bin)
 		_, err := New().Install(t.Context(), plan.Unit{
 			Kind: plan.UnitKindPixi,
 			Name: "cuda",
@@ -181,7 +201,7 @@ func TestInstallWithFakeTools(t *testing.T) {
 	t.Run("syncs a uv project into the target's virtual environment", func(t *testing.T) {
 		t.Parallel()
 
-		target, logFile := setup(t)
+		target, logFile := setup(t, bin)
 		a, err := New().Install(t.Context(), plan.Unit{
 			Kind: plan.UnitKindUV,
 			Inputs: map[string]string{
@@ -209,7 +229,7 @@ func TestInstallWithFakeTools(t *testing.T) {
 	t.Run("syncs with the python a required tool unit puts on PATH", func(t *testing.T) {
 		t.Parallel()
 
-		target, logFile := setup(t)
+		target, logFile := setup(t, bin)
 		_, err := New().Install(t.Context(), plan.Unit{
 			Kind: plan.UnitKindUV,
 			Requires: []string{
@@ -224,7 +244,7 @@ func TestInstallWithFakeTools(t *testing.T) {
 	t.Run("fills a pnpm store with the global virtual store", func(t *testing.T) {
 		t.Parallel()
 
-		target, logFile := setup(t)
+		target, logFile := setup(t, bin)
 		a, err := New().Install(t.Context(), plan.Unit{
 			Kind: plan.UnitKindPNPM,
 			Inputs: map[string]string{
@@ -250,7 +270,7 @@ func TestInstallWithFakeTools(t *testing.T) {
 	t.Run("installs a shared tool with mise in an empty directory", func(t *testing.T) {
 		t.Parallel()
 
-		target, logFile := setup(t)
+		target, logFile := setup(t, bin)
 		a, err := New().Install(t.Context(), plan.Unit{
 			Kind:    plan.UnitKindTool,
 			Name:    "java",
@@ -285,7 +305,7 @@ func TestInstallWithFakeTools(t *testing.T) {
 	t.Run("installs a tool scoped to its project in the project, trusting it", func(t *testing.T) {
 		t.Parallel()
 
-		target, logFile := setup(t)
+		target, logFile := setup(t, bin)
 		_, err := New().Install(t.Context(), plan.Unit{
 			Kind: plan.UnitKindTool,
 			Dir:  "apps/game",
@@ -306,7 +326,7 @@ func TestInstallWithFakeTools(t *testing.T) {
 	t.Run("installs rust into the target rather than the home directory", func(t *testing.T) {
 		t.Parallel()
 
-		target, logFile := setup(t)
+		target, logFile := setup(t, bin)
 		a, err := New().Install(t.Context(), plan.Unit{
 			Kind:    plan.UnitKindTool,
 			Name:    "rust",
@@ -328,11 +348,7 @@ func TestInstallWithFakeTools(t *testing.T) {
 	t.Run("reports the end of a failing tool's error output", func(t *testing.T) {
 		t.Parallel()
 
-		target, _ := setup(t)
-		bin, _ := strings.CutPrefix(target.Env[0], "PATH=")
-		bin, _, _ = strings.Cut(bin, ":")
-		failing := "#!/bin/sh\necho 'error: lockfile needs to be updated' >&2\nexit 2\n"
-		require.NoError(t, os.WriteFile(filepath.Join(bin, "uv"), []byte(failing), 0o755))
+		target, _ := setup(t, failingBin)
 
 		var output bytes.Buffer
 		_, err := New(WithOutput(&output)).Install(t.Context(), plan.Unit{

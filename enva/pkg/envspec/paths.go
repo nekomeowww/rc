@@ -1,11 +1,12 @@
 package envspec
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
-	"path"
-	"slices"
 	"strings"
+
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 )
 
 // ValidateInlineFilePath verifies that p is strictly under ~/* or /workspace/* with no path traversal.
@@ -13,51 +14,45 @@ func ValidateInlineFilePath(p string) error {
 	if p == "" {
 		return errors.New("path must not be empty")
 	}
-	if strings.ContainsRune(p, '\x00') || strings.ContainsRune(p, '\\') {
-		return fmt.Errorf("path %q contains forbidden characters", p)
-	}
 
-	var rel string
+	var relStr string
 	switch {
 	case strings.HasPrefix(p, "~/"):
-		rel = strings.TrimPrefix(p, "~/")
-	case strings.HasPrefix(p, "/workspace/"):
-		rel = strings.TrimPrefix(p, "/workspace/")
+		relStr = strings.TrimPrefix(p, "~/")
+	case strings.HasPrefix(p, DefaultWorkdir+"/"):
+		relStr = strings.TrimPrefix(p, DefaultWorkdir+"/")
 	default:
-		return fmt.Errorf("path %q must be strictly under ~/ or /workspace/", p)
+		return fmt.Errorf("path %q must be strictly under ~/ or %s/", p, DefaultWorkdir)
 	}
 
-	if rel == "" || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") {
-		return fmt.Errorf("path %q must target a file under ~/ or /workspace/", p)
+	rel, err := fspath.NewRel(relStr)
+	if err != nil || rel.IsZero() {
+		return fmt.Errorf(
+			"path %q must be a clean relative path under ~/ or %s/: %w",
+			p,
+			DefaultWorkdir,
+			cmp.Or(err, fspath.ErrNotClean),
+		)
 	}
 
-	for seg := range strings.SplitSeq(rel, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return fmt.Errorf("path %q contains invalid or traversal segment %q", p, seg)
-		}
-	}
-
-	if cleaned := path.Clean(rel); cleaned != rel || strings.HasPrefix(cleaned, "..") {
-		return fmt.Errorf("path %q is not a clean relative path under ~/ or /workspace/", p)
-	}
 	return nil
 }
 
-// checkAbsoluteNoTraversal reports why p is not an absolute path free of
-// forbidden characters and '..' segments, or nil when it is.
-func checkAbsoluteNoTraversal(p string) error {
-	if !strings.HasPrefix(p, "/") {
-		return fmt.Errorf("%q must be an absolute path", p)
+// validateEnvPath checks that p is "~", "~/..." (clean relative), a clean
+// absolute slash path, or a clean relative slash path.
+func validateEnvPath(p string) error {
+	if p == "~" {
+		return nil
 	}
-	if strings.ContainsRune(p, '\x00') || strings.ContainsRune(p, '\\') {
-		return fmt.Errorf("%q contains forbidden characters", p)
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		_, err := fspath.NewRel(rest)
+		return err
 	}
-	if hasTraversalSegment(p) {
-		return fmt.Errorf("%q must not contain '..' traversal", p)
+	if strings.HasPrefix(p, "/") {
+		_, err := fspath.NewAbs(p)
+		return err
 	}
-	return nil
-}
+	_, err := fspath.NewRel(p)
 
-func hasTraversalSegment(p string) bool {
-	return slices.Contains(strings.Split(p, "/"), "..")
+	return err
 }

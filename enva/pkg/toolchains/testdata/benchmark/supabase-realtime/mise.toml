@@ -3,7 +3,7 @@ elixir = "1.19.7-otp-28"
 erlang = "28.5.0.9"
 node = "24"
 supabase = "latest"
-"npm:@supabase/pg-delta" = "1.0.0-alpha.61"
+"npm:@supabase/pg-delta" = "1.0.0-alpha.62"
 
 [env]
 TENANT = "{% if env.TENANT %}{{ env.TENANT }}{% else %}{% set dir = config_root | split(pat='/') | last | replace(from='.', to='-') %}{% if dir == 'realtime' %}realtime-dev{% else %}{{ dir }}{% endif %}{% endif %}"

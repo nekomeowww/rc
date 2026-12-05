@@ -98,10 +98,10 @@ var skippedDirs = []string{
 }
 
 // Detect runs every detector of Detectors over fsys, the repository root,
-// then the NestedDetectors in each directory up to MaxNestedDepth below it,
-// skipping hidden directories and skippedDirs. A nested result has Dir set
-// and comes after the root results, ordered by directory; each directory is
-// a project of its own, so its results are never merged into the root's.
+// then the NestedDetectors in each directory WalkNestedDirs visits. A
+// nested result has Dir set and comes after the root results, ordered by
+// directory; each directory is a project of its own, so its results are
+// never merged into the root's.
 //
 // A failing detector does not stop the others: Detect returns the results
 // of those that succeeded together with the joined errors of those that
@@ -121,17 +121,7 @@ func Detect(ctx context.Context, fsys fs.FS) (detect.Results, error) {
 	errs := []error{
 		err,
 	}
-	err = fs.WalkDir(fsys, ".", func(dir string, d fs.DirEntry, err error) error {
-		if err != nil || !d.IsDir() || dir == "." {
-			return err
-		}
-		if strings.HasPrefix(d.Name(), ".") || slices.Contains(skippedDirs, d.Name()) {
-			return fs.SkipDir
-		}
-		if strings.Count(dir, "/")+1 > MaxNestedDepth {
-			return fs.SkipDir
-		}
-
+	err = WalkNestedDirs(fsys, func(dir string) error {
 		sub, err := fs.Sub(fsys, dir)
 		if err != nil {
 			return err
@@ -149,4 +139,24 @@ func Detect(ctx context.Context, fsys fs.FS) (detect.Results, error) {
 	})
 
 	return results, errors.Join(append(errs, err)...)
+}
+
+// WalkNestedDirs calls fn, in lexical order, with the slash-separated path
+// of each directory up to MaxNestedDepth below the root of fsys, the
+// directories that can hold a nested project. It skips hidden directories
+// and skippedDirs, and stops at the first error fn returns.
+func WalkNestedDirs(fsys fs.FS, fn func(dir string) error) error {
+	return fs.WalkDir(fsys, ".", func(dir string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() || dir == "." {
+			return err
+		}
+		if strings.HasPrefix(d.Name(), ".") || slices.Contains(skippedDirs, d.Name()) {
+			return fs.SkipDir
+		}
+		if strings.Count(dir, "/")+1 > MaxNestedDepth {
+			return fs.SkipDir
+		}
+
+		return fn(dir)
+	})
 }

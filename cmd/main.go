@@ -28,6 +28,7 @@ import (
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
+	"go.opentelemetry.io/otel"
 	"k8s.io/client-go/kubernetes"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 	"sigs.k8s.io/yaml"
@@ -53,6 +54,7 @@ import (
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/version"
+	"github.com/nekomeowww/rc/pkg/metrics"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 	// +kubebuilder:scaffold:imports
 )
@@ -364,6 +366,21 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspaceenvironment")
 		os.Exit(1)
 	}
+	workspaceMetrics, err := metrics.NewWorkspaceMetrics(otel.Meter(metrics.InstrumentationName))
+	if err != nil {
+		setupLog.Error(err, "Failed to initialize Workspace metrics")
+		os.Exit(1)
+	}
+	workspaceMetricsReg, err := workspacescontroller.RegisterWorkspaceMetricsObserver(mgr.GetClient(), workspaceMetrics)
+	if err != nil {
+		setupLog.Error(err, "Failed to register Workspace metrics observer")
+		os.Exit(1)
+	}
+	defer func() {
+		if unregErr := workspaceMetricsReg.Unregister(); unregErr != nil {
+			setupLog.Error(unregErr, "Failed to unregister Workspace metrics observer")
+		}
+	}()
 	if err := (&workspacescontroller.WorkspaceReconciler{
 		Client:              mgr.GetClient(),
 		Scheme:              mgr.GetScheme(),
@@ -380,6 +397,7 @@ func main() {
 			Memory: corev1.ResourceName(gpuMemoryResource),
 			Cores:  corev1.ResourceName(gpuCoresResource),
 		},
+		Metrics: workspaceMetrics,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspace")
 		os.Exit(1)

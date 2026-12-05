@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/nekomeowww/bo"
+	"go.opentelemetry.io/otel"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -42,6 +43,7 @@ import (
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
+	"github.com/nekomeowww/rc/pkg/metrics"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
@@ -144,60 +146,7 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		return fmt.Errorf("create Kubernetes client: %w", err)
 	}
 
-	var certProvider ClientCertProvider
-	if caFile != "" && clientCertFile != "" && clientKeyFile != "" {
-		certProvider = func(_ context.Context) ([]byte, []byte, []byte, error) {
-			caPEM, err := os.ReadFile(caFile)
-			if err != nil {
-				return nil, nil, nil, err
-			}
-			certPEM, err := os.ReadFile(clientCertFile)
-			if err != nil {
-				return nil, nil, nil, err
-			}
-			keyPEM, err := os.ReadFile(clientKeyFile)
-			if err != nil {
-				return nil, nil, nil, err
-			}
-			return caPEM, certPEM, keyPEM, nil
-		}
-	} else {
-		var (
-			certMu        sync.Mutex
-			cachedBundle  pki.Bundle
-			cachedExpires time.Time
-		)
-		certProvider = func(ctx context.Context) ([]byte, []byte, []byte, error) {
-			if caSecretNamespace == "" {
-				return nil, nil, nil, fmt.Errorf(
-					"data plane gateway requires --ca-file/--client-cert-file/--client-key-file or --ca-secret-namespace",
-				)
-			}
-			certMu.Lock()
-			if len(cachedBundle.CertPEM) > 0 && time.Now().Before(cachedExpires) {
-				b := cachedBundle
-				certMu.Unlock()
-				return b.CAPEM, b.CertPEM, b.KeyPEM, nil
-			}
-			certMu.Unlock()
-
-			secret := &corev1.Secret{}
-			key := types.NamespacedName{Namespace: caSecretNamespace, Name: caSecretName}
-			if err := kubeClient.Get(ctx, key, secret); err != nil {
-				return nil, nil, nil, err
-			}
-			const clientCertValidity = time.Hour
-			bundle, err := pki.IssueClientCert(secret.Data["tls.crt"], secret.Data["tls.key"], "", clientCertValidity)
-			if err != nil {
-				return nil, nil, nil, err
-			}
-			certMu.Lock()
-			cachedBundle = bundle
-			cachedExpires = time.Now().Add(clientCertValidity - 5*time.Minute)
-			certMu.Unlock()
-			return bundle.CAPEM, bundle.CertPEM, bundle.KeyPEM, nil
-		}
-	}
+	certProvider := buildClientCertProvider(kubeClient, caFile, clientCertFile, clientKeyFile, caSecretNamespace, caSecretName)
 
 	resolver := &KubernetesResolver{
 		Client:    kubeClient,
@@ -231,6 +180,11 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		log.Info("Enabled external gRPC data plane auth plugin", "target", authGRPCTarget, "timeout", authGRPCTimeout, "cacheTTL", authGRPCCacheTTL)
 	}
 
+	gwMetrics, err := metrics.NewGatewayMetrics(otel.Meter(metrics.InstrumentationName))
+	if err != nil {
+		return fmt.Errorf("initialize gateway metrics: %w", err)
+	}
+
 	bandwidthLimitBPS := int64(bandwidthLimitMBPS * 1024 * 1024)
 	gw := NewServer(resolver, certProvider, buildHTTPServerOptions(
 		sshWaitReadyTimeout,
@@ -239,6 +193,7 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		ipRateLimitRPS,
 		ipRateLimitBurst,
 		bandwidthLimitBPS,
+		gwMetrics,
 	)...)
 
 	protocols := new(http.Protocols)
@@ -325,12 +280,76 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		ipRateLimitBurst:  ipRateLimitBurst,
 		bandwidthLimitBPS: bandwidthLimitBPS,
 		upstreamPort:      sshUpstreamPort,
+		metrics:           gwMetrics,
 	}); err != nil {
 		return err
 	}
 
 	app.Start()
 	return serveErr
+}
+
+func buildClientCertProvider(
+	kubeClient client.Client,
+	caFile string,
+	clientCertFile string,
+	clientKeyFile string,
+	caSecretNamespace string,
+	caSecretName string,
+) ClientCertProvider {
+	if caFile != "" && clientCertFile != "" && clientKeyFile != "" {
+		return func(_ context.Context) ([]byte, []byte, []byte, error) {
+			caPEM, err := os.ReadFile(caFile)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			certPEM, err := os.ReadFile(clientCertFile)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			keyPEM, err := os.ReadFile(clientKeyFile)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			return caPEM, certPEM, keyPEM, nil
+		}
+	}
+
+	var (
+		certMu        sync.Mutex
+		cachedBundle  pki.Bundle
+		cachedExpires time.Time
+	)
+	return func(ctx context.Context) ([]byte, []byte, []byte, error) {
+		if caSecretNamespace == "" {
+			return nil, nil, nil, fmt.Errorf(
+				"data plane gateway requires --ca-file/--client-cert-file/--client-key-file or --ca-secret-namespace",
+			)
+		}
+		certMu.Lock()
+		if len(cachedBundle.CertPEM) > 0 && time.Now().Before(cachedExpires) {
+			b := cachedBundle
+			certMu.Unlock()
+			return b.CAPEM, b.CertPEM, b.KeyPEM, nil
+		}
+		certMu.Unlock()
+
+		secret := &corev1.Secret{}
+		key := types.NamespacedName{Namespace: caSecretNamespace, Name: caSecretName}
+		if err := kubeClient.Get(ctx, key, secret); err != nil {
+			return nil, nil, nil, err
+		}
+		const clientCertValidity = time.Hour
+		bundle, err := pki.IssueClientCert(secret.Data["tls.crt"], secret.Data["tls.key"], "", clientCertValidity)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		certMu.Lock()
+		cachedBundle = bundle
+		cachedExpires = time.Now().Add(clientCertValidity - 5*time.Minute)
+		certMu.Unlock()
+		return bundle.CAPEM, bundle.CertPEM, bundle.KeyPEM, nil
+	}
 }
 
 func buildHTTPServerOptions(
@@ -340,6 +359,7 @@ func buildHTTPServerOptions(
 	ipRateLimitRPS float64,
 	ipRateLimitBurst int,
 	bandwidthLimitBPS int64,
+	gwMetrics *metrics.GatewayMetrics,
 ) []ServerOption {
 	opts := []ServerOption{WithWaitReadyTimeout(waitReadyTimeout)}
 	if httpAuth != nil {
@@ -353,6 +373,9 @@ func buildHTTPServerOptions(
 	}
 	if bandwidthLimitBPS > 0 {
 		opts = append(opts, WithBandwidthLimitBytesPerSec(bandwidthLimitBPS))
+	}
+	if gwMetrics != nil {
+		opts = append(opts, WithMetrics(gwMetrics))
 	}
 	return opts
 }
@@ -371,6 +394,7 @@ type sshGatewayOptions struct {
 	ipRateLimitBurst  int
 	bandwidthLimitBPS int64
 	upstreamPort      int
+	metrics           *metrics.GatewayMetrics
 }
 
 func registerSSHGateways(
@@ -402,6 +426,7 @@ func registerSSHGateways(
 		IPRateLimitRPS:            opts.ipRateLimitRPS,
 		IPRateLimitBurst:          opts.ipRateLimitBurst,
 		BandwidthLimitBytesPerSec: opts.bandwidthLimitBPS,
+		Metrics:                   opts.metrics,
 	})
 	if err != nil {
 		return fmt.Errorf("create SSH gateway: %w", err)

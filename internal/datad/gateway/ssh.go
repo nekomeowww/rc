@@ -31,6 +31,7 @@ import (
 
 	authv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/auth/v1alpha1"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/pkg/metrics"
 	"github.com/nekomeowww/rc/pkg/syncx"
 )
 
@@ -73,6 +74,8 @@ type SSHConfig struct {
 	// BandwidthLimitBytesPerSec smoothly shapes SSH channel traffic per
 	// connection without dropping it. Zero disables shaping.
 	BandwidthLimitBytesPerSec int64
+	// Metrics records OpenTelemetry SSH Data Plane Gateway metrics when non-nil.
+	Metrics *metrics.GatewayMetrics
 }
 
 // SSHServer terminates external SSH connections, authenticates callers against
@@ -94,6 +97,7 @@ type SSHServer struct {
 	allowPasswordAuth   bool
 	ipLimiter           *ipRateLimiter
 	bandwidthLimitBPS   int64
+	metrics             *metrics.GatewayMetrics
 }
 
 // NewSSHServer constructs an SSH Data Plane Gateway proxy.
@@ -139,6 +143,7 @@ func NewSSHServer(resolver Resolver, certProvider ClientCertProvider, cfg SSHCon
 		allowPasswordAuth:   cfg.AllowPasswordAuth,
 		ipLimiter:           newIPRateLimiter(cfg.IPRateLimitRPS, cfg.IPRateLimitBurst),
 		bandwidthLimitBPS:   cfg.BandwidthLimitBytesPerSec,
+		metrics:             cfg.Metrics,
 	}, nil
 }
 
@@ -200,6 +205,7 @@ func (s *SSHServer) ServeListener(ctx context.Context, ln net.Listener) error {
 		}
 
 		if !sem.TryAcquire() {
+			s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeCapacityExceeded, metrics.AuthMethodNone)
 			_ = rawConn.Close()
 			continue
 		}
@@ -359,7 +365,11 @@ func (s *SSHServer) HandleAuthenticatedTransportConn(ctx context.Context, conn n
 func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Conn, authority string) {
 	defer func() { _ = rawConn.Close() }()
 
+	s.metrics.AddActiveConnection(ctx, metrics.ProtocolSSH, 1)
+	defer s.metrics.AddActiveConnection(ctx, metrics.ProtocolSSH, -1)
+
 	if s.ipLimiter != nil && rawConn.RemoteAddr() != nil && !s.ipLimiter.Allow(rawConn.RemoteAddr().String()) {
+		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeRateLimited, metrics.AuthMethodNone)
 		return
 	}
 
@@ -367,9 +377,12 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 		return
 	}
 
+	handshakeStart := time.Now()
 	cache := &authResolveCache{}
 	serverConn, chans, reqs, err := ssh.NewServerConn(rawConn, s.serverConfig(ctx, cache, authority))
+	s.metrics.RecordConnectionDuration(ctx, metrics.ProtocolSSH, metrics.PhaseHandshake, time.Since(handshakeStart))
 	if err != nil {
+		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeAuthFailed, metrics.AuthMethodNone)
 		return
 	}
 	defer func() { _ = serverConn.Close() }()
@@ -377,11 +390,17 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 	_ = rawConn.SetDeadline(time.Time{})
 
 	if serverConn.Permissions == nil {
+		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeAuthFailed, metrics.AuthMethodUnknown)
 		return
+	}
+	authMethod := serverConn.Permissions.Extensions[sshPermAuthMethodKey]
+	if authMethod == "" {
+		authMethod = metrics.AuthMethodUnknown
 	}
 	ns := serverConn.Permissions.Extensions[sshPermNamespaceKey]
 	name := serverConn.Permissions.Extensions[sshPermWorkspaceKey]
 	if ns == "" || name == "" {
+		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeInvalidTarget, authMethod)
 		return
 	}
 
@@ -393,6 +412,7 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 		_ = serverConn.Close()
 	}()
 
+	upstreamStart := time.Now()
 	target, err := s.resolveForAuth(connCtx, cache, ns, name)
 	if err == nil && target.SSHEnabled && (!target.Ready || target.SSHAddress == "") && s.waitReadyTimeout > 0 {
 		waited, waitErr := s.waiter.PollUntil(
@@ -415,16 +435,26 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 		}
 	}
 	if err != nil || !target.SSHEnabled || !target.Ready || target.SSHAddress == "" {
+		s.metrics.RecordConnectionDuration(ctx, metrics.ProtocolSSH, metrics.PhaseUpstreamConnect, time.Since(upstreamStart))
+		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeNotReady, authMethod)
 		rejectAndClose(rawConn, serverConn, chans, reqs, "workspace is not ready for ssh")
 		return
 	}
 
 	upstreamClient, err := s.dialUpstream(connCtx, target)
+	s.metrics.RecordConnectionDuration(ctx, metrics.ProtocolSSH, metrics.PhaseUpstreamConnect, time.Since(upstreamStart))
 	if err != nil {
+		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeUpstreamError, authMethod)
 		rejectAndClose(rawConn, serverConn, chans, reqs, "failed to connect to workspace ssh runtime")
 		return
 	}
 	defer func() { _ = upstreamClient.Close() }()
+
+	s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeSuccess, authMethod)
+	sessionStart := time.Now()
+	defer func() {
+		s.metrics.RecordConnectionDuration(ctx, metrics.ProtocolSSH, metrics.PhaseSession, time.Since(sessionStart))
+	}()
 
 	// Tear down the downstream client if the upstream Pod connection dies.
 	go func() {
@@ -449,7 +479,7 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 			go func(nc ssh.NewChannel) {
 				defer chanWG.Done()
 				defer chanSem.Release()
-				proxyChannel(connCtx, nc, upstreamClient, connBandwidthLimiter)
+				proxyChannel(connCtx, nc, upstreamClient, connBandwidthLimiter, s.metrics)
 			}(newChan)
 		default:
 			_ = newChan.Reject(ssh.UnknownChannelType, fmt.Sprintf("unsupported channel type %q", newChan.ChannelType()))

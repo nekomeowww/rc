@@ -42,6 +42,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
+	"github.com/nekomeowww/rc/pkg/metrics"
 	"github.com/nekomeowww/rc/pkg/syncx"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 )
@@ -52,6 +53,7 @@ var ErrNotFound = errors.New("workspace data plane not found")
 const (
 	protocolExecd = "execd"
 	protocolEnvd  = "envd"
+	envdFilesPath = "/files"
 )
 
 // Target describes the resolved runtime endpoints and authentication token for a Workspace.
@@ -91,6 +93,7 @@ type Server struct {
 	bandwidthLimitBPS  int64
 	waitReadyTimeout   time.Duration
 	waiter             syncx.Poller[Target]
+	metrics            *metrics.GatewayMetrics
 	now                func() time.Time
 	echo               *echo.Echo
 }
@@ -153,6 +156,13 @@ func WithIPRateLimit(rps float64, burst int) ServerOption {
 func WithBandwidthLimitBytesPerSec(bytesPerSec int64) ServerOption {
 	return func(s *Server) {
 		s.bandwidthLimitBPS = bytesPerSec
+	}
+}
+
+// WithMetrics attaches OpenTelemetry Data Plane Gateway metrics to the HTTP server.
+func WithMetrics(m *metrics.GatewayMetrics) ServerOption {
+	return func(s *Server) {
+		s.metrics = m
 	}
 }
 
@@ -224,7 +234,7 @@ func NewServer(resolver Resolver, certProvider ClientCertProvider, opts ...Serve
 
 func (s *Server) hostProxyHandler() echo.HandlerFunc {
 	return echox.Wrap(func(c *echo.Context) (echox.Response, error) {
-		w, r := c.Response(), c.Request()
+		r := c.Request()
 		path := r.URL.Path
 		if path == "" {
 			path = "/"
@@ -233,18 +243,21 @@ func (s *Server) hostProxyHandler() echo.HandlerFunc {
 		if execd.IsSimilarToHTTPRequest(r) {
 			protocol = protocolExecd
 		}
-		if s.httpAuth != nil {
-			res, err := s.authenticateHTTP(r, protocol, "", "", path)
-			if err != nil {
-				return nil, apierrors.Unauthorized("invalid or missing access token")
+		reqType := classifyHTTPRequestType(protocol, r.Method, path)
+		return s.instrumentedProxy(c, protocol, reqType, func(w http.ResponseWriter, r *http.Request) (echox.Response, error) {
+			if s.httpAuth != nil {
+				res, err := s.authenticateHTTP(r, protocol, "", "", path)
+				if err != nil {
+					return nil, apierrors.Unauthorized("invalid or missing access token")
+				}
+				return s.serveWorkspaceProxy(w, r, res.Namespace, res.Workspace, protocol, path, true)
 			}
-			return s.serveWorkspaceProxy(w, r, res.Namespace, res.Workspace, protocol, path, true)
-		}
-		ns, name, err := s.hostResolver(r.Context(), r.Host)
-		if err != nil || ns == "" || name == "" {
-			return nil, apierrors.NotFound(fmt.Sprintf("workspace for host %q not found", r.Host))
-		}
-		return s.serveWorkspaceProxy(w, r, ns, name, protocol, path, false)
+			ns, name, err := s.hostResolver(r.Context(), r.Host)
+			if err != nil || ns == "" || name == "" {
+				return nil, apierrors.NotFound(fmt.Sprintf("workspace for host %q not found", r.Host))
+			}
+			return s.serveWorkspaceProxy(w, r, ns, name, protocol, path, false)
+		})
 	})
 }
 
@@ -255,19 +268,130 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) proxyHandler(protocol string) echo.HandlerFunc {
 	return echox.Wrap(func(c *echo.Context) (echox.Response, error) {
-		w, r := c.Response(), c.Request()
+		r := c.Request()
 		namespace := c.Param("namespace")
 		name := c.Param("name")
 		upstreamRemainder := "/" + strings.TrimPrefix(c.Param("*"), "/")
-		if !isHealthProbe(protocol, r.Method, upstreamRemainder) && s.httpAuth != nil {
-			res, err := s.authenticateHTTP(r, protocol, namespace, name, upstreamRemainder)
-			if err != nil {
-				return nil, apierrors.Unauthorized("invalid or missing access token")
+		reqType := classifyHTTPRequestType(protocol, r.Method, upstreamRemainder)
+		return s.instrumentedProxy(c, protocol, reqType, func(w http.ResponseWriter, r *http.Request) (echox.Response, error) {
+			if !isHealthProbe(protocol, r.Method, upstreamRemainder) && s.httpAuth != nil {
+				res, err := s.authenticateHTTP(r, protocol, namespace, name, upstreamRemainder)
+				if err != nil {
+					return nil, apierrors.Unauthorized("invalid or missing access token")
+				}
+				return s.serveWorkspaceProxy(w, r, res.Namespace, res.Workspace, protocol, upstreamRemainder, true)
 			}
-			return s.serveWorkspaceProxy(w, r, res.Namespace, res.Workspace, protocol, upstreamRemainder, true)
-		}
-		return s.serveWorkspaceProxy(w, r, namespace, name, protocol, upstreamRemainder, false)
+			return s.serveWorkspaceProxy(w, r, namespace, name, protocol, upstreamRemainder, false)
+		})
 	})
+}
+
+func (s *Server) instrumentedProxy(
+	c *echo.Context,
+	protocol string,
+	requestType string,
+	fn func(w http.ResponseWriter, r *http.Request) (echox.Response, error),
+) (echox.Response, error) {
+	w, r := c.Response(), c.Request()
+	if s.metrics == nil {
+		return fn(w, r)
+	}
+
+	ctx := r.Context()
+	s.metrics.AddActiveConnection(ctx, protocol, 1)
+	defer s.metrics.AddActiveConnection(ctx, protocol, -1)
+
+	start := time.Now()
+	rec := &statusResponseWriter{
+		ResponseWriter: w,
+		ctx:            ctx,
+		metrics:        s.metrics,
+		protocol:       protocol,
+	}
+	resp, err := fn(rec, r)
+
+	status := http.StatusOK
+	if err != nil {
+		if apiErr, ok := errors.AsType[*apierrors.Error](err); ok && apiErr.Status > 0 {
+			status = apiErr.Status
+		} else {
+			status = http.StatusInternalServerError
+		}
+	} else if rec.wroteHeader {
+		status = rec.status
+	}
+
+	s.metrics.RecordRequest(ctx, protocol, metrics.StatusClass(status), requestType, time.Since(start))
+	return resp, err
+}
+
+type statusResponseWriter struct {
+	http.ResponseWriter
+	ctx         context.Context
+	metrics     *metrics.GatewayMetrics
+	protocol    string
+	status      int
+	wroteHeader bool
+}
+
+func (w *statusResponseWriter) WriteHeader(code int) {
+	if !w.wroteHeader {
+		w.status = code
+		w.wroteHeader = true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusResponseWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.status = http.StatusOK
+		w.wroteHeader = true
+	}
+	n, err := w.ResponseWriter.Write(p)
+	if n > 0 {
+		w.metrics.RecordIO(w.ctx, w.protocol, metrics.IODirectionTransmit, int64(n))
+	}
+	return n, err
+}
+
+func (w *statusResponseWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func classifyHTTPRequestType(protocol, method, remainder string) string {
+	if isHealthProbe(protocol, method, remainder) {
+		return "health"
+	}
+	if protocol == protocolExecd {
+		switch {
+		case strings.HasPrefix(remainder, "/command"):
+			return "command"
+		case strings.HasPrefix(remainder, "/files"):
+			return "files"
+		case strings.HasPrefix(remainder, "/code"):
+			return "code"
+		case strings.HasPrefix(remainder, "/metrics"):
+			return "metrics"
+		default:
+			return "proxy"
+		}
+	}
+	switch {
+	case remainder == envdFilesPath:
+		return "files"
+	case strings.HasPrefix(remainder, "/process."):
+		return "process"
+	case strings.HasPrefix(remainder, "/filesystem."):
+		return "filesystem"
+	default:
+		return "proxy"
+	}
 }
 
 func isHealthProbe(protocol, method, remainder string) bool {
@@ -307,7 +431,7 @@ func (s *Server) authenticateHTTP(r *http.Request, protocol, namespace, workspac
 		Path:        remainder,
 		RemoteAddr:  r.RemoteAddr,
 	}
-	if remainder == "/files" {
+	if remainder == envdFilesPath {
 		q := r.URL.Query()
 		req.Signature = q.Get("signature")
 		if rawExp := q.Get("signature_expiration"); rawExp != "" {
@@ -368,6 +492,7 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 		return t.Address
 	}
 
+	upstreamConnectStart := time.Now()
 	if (!target.Ready || upstreamAddrFor(target) == "") && s.waitReadyTimeout > 0 {
 		waited, waitErr := s.waiter.PollUntil(
 			r.Context(),
@@ -391,6 +516,7 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 
 	upstreamAddr := upstreamAddrFor(target)
 	if !target.Ready || upstreamAddr == "" {
+		s.metrics.RecordConnectionDuration(r.Context(), protocol, metrics.PhaseUpstreamConnect, time.Since(upstreamConnectStart))
 		state := target.State
 		if state == "" {
 			state = "NotReady"
@@ -401,6 +527,7 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 	}
 
 	transport, scheme, err := s.transportFor(r.Context(), target)
+	s.metrics.RecordConnectionDuration(r.Context(), protocol, metrics.PhaseUpstreamConnect, time.Since(upstreamConnectStart))
 	if err != nil {
 		return nil, apierrors.BadGateway("configure upstream transport").WithCause(err)
 	}
@@ -484,7 +611,7 @@ func (s *Server) authenticate(r *http.Request, protocol, remainder, expectedToke
 	if provided := r.Header.Get(envd.AccessTokenHeader); provided != "" {
 		return subtle.ConstantTimeCompare([]byte(provided), []byte(expectedToken)) == 1
 	}
-	if protocol == protocolEnvd && remainder == "/files" {
+	if protocol == protocolEnvd && remainder == envdFilesPath {
 		return s.verifySignedFileURL(r, expectedToken)
 	}
 	return false

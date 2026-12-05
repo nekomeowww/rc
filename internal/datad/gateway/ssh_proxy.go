@@ -30,6 +30,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/nekomeowww/rc/internal/datad/pki"
+	"github.com/nekomeowww/rc/pkg/metrics"
 )
 
 func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Client, error) {
@@ -134,8 +135,15 @@ func rejectAndClose(rawConn net.Conn, serverConn *ssh.ServerConn, chans <-chan s
 	}
 }
 
-func proxyChannel(ctx context.Context, newChan ssh.NewChannel, upstream *ssh.Client, bandwidthLimiter *rate.Limiter) {
-	upChan, upReqs, err := upstream.OpenChannel(newChan.ChannelType(), newChan.ExtraData())
+func proxyChannel(
+	ctx context.Context,
+	newChan ssh.NewChannel,
+	upstream *ssh.Client,
+	bandwidthLimiter *rate.Limiter,
+	gwMetrics *metrics.GatewayMetrics,
+) {
+	chanType := newChan.ChannelType()
+	upChan, upReqs, err := upstream.OpenChannel(chanType, newChan.ExtraData())
 	if err != nil {
 		if openErr, ok := errors.AsType[*ssh.OpenChannelError](err); ok {
 			_ = newChan.Reject(openErr.Reason, openErr.Message)
@@ -151,6 +159,9 @@ func proxyChannel(ctx context.Context, newChan ssh.NewChannel, upstream *ssh.Cli
 		return
 	}
 
+	gwMetrics.AddActiveSSHChannel(ctx, chanType, 1)
+	defer gwMetrics.AddActiveSSHChannel(ctx, chanType, -1)
+
 	var once sync.Once
 	closeBoth := func() {
 		once.Do(func() {
@@ -163,7 +174,13 @@ func proxyChannel(ctx context.Context, newChan ssh.NewChannel, upstream *ssh.Cli
 	var downReqWG sync.WaitGroup
 	downReqWG.Go(func() {
 		for req := range downReqs {
+			reqStart := time.Now()
 			ok, sendErr := upChan.SendRequest(req.Type, req.WantReply, req.Payload)
+			status := "ok"
+			if sendErr != nil || !ok {
+				status = "error"
+			}
+			gwMetrics.RecordRequest(ctx, metrics.ProtocolSSH, status, normalizeSSHRequestType(req.Type), time.Since(reqStart))
 			if req.WantReply {
 				_ = req.Reply(sendErr == nil && ok, nil)
 			}
@@ -173,7 +190,13 @@ func proxyChannel(ctx context.Context, newChan ssh.NewChannel, upstream *ssh.Cli
 
 	var downInWG sync.WaitGroup
 	downInWG.Go(func() {
-		_, _ = io.Copy(wrapThrottledWriter(ctx, upChan, bandwidthLimiter), downChan)
+		dst := gwMetrics.CountingWriter(
+			ctx,
+			wrapThrottledWriter(ctx, upChan, bandwidthLimiter),
+			metrics.ProtocolSSH,
+			metrics.IODirectionReceive,
+		)
+		_, _ = io.Copy(dst, downChan)
 		_ = upChan.CloseWrite()
 	})
 
@@ -184,11 +207,23 @@ func proxyChannel(ctx context.Context, newChan ssh.NewChannel, upstream *ssh.Cli
 		outWG.Add(2)
 		go func() {
 			defer outWG.Done()
-			_, _ = io.Copy(wrapThrottledWriter(ctx, downChan, bandwidthLimiter), upChan)
+			dst := gwMetrics.CountingWriter(
+				ctx,
+				wrapThrottledWriter(ctx, downChan, bandwidthLimiter),
+				metrics.ProtocolSSH,
+				metrics.IODirectionTransmit,
+			)
+			_, _ = io.Copy(dst, upChan)
 		}()
 		go func() {
 			defer outWG.Done()
-			_, _ = io.Copy(wrapThrottledWriter(ctx, downChan.Stderr(), bandwidthLimiter), upChan.Stderr())
+			dst := gwMetrics.CountingWriter(
+				ctx,
+				wrapThrottledWriter(ctx, downChan.Stderr(), bandwidthLimiter),
+				metrics.ProtocolSSH,
+				metrics.IODirectionTransmit,
+			)
+			_, _ = io.Copy(dst, upChan.Stderr())
 		}()
 		outWG.Wait()
 		_ = downChan.CloseWrite()
@@ -217,4 +252,15 @@ func proxyChannel(ctx context.Context, newChan ssh.NewChannel, upstream *ssh.Cli
 	closeBoth()
 	downInWG.Wait()
 	downReqWG.Wait()
+}
+
+func normalizeSSHRequestType(reqType string) string {
+	switch reqType {
+	case "exec", "shell", "subsystem", "pty-req", "window-change", "env", "signal", "xon-xoff", "break":
+		return reqType
+	case "keepalive@openssh.com":
+		return "keepalive"
+	default:
+		return "other"
+	}
 }

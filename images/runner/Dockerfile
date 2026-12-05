@@ -30,7 +30,7 @@ FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tools
 
 ARG TARGETARCH
 # renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.*)$
-ARG MISE_VERSION=2026.12.2
+ARG MISE_VERSION=2026.12.3
 # renovate: datasource=github-releases depName=moonrepo/proto extractVersion=^v(?<version>.*)$
 ARG PROTO_VERSION=0.64.2
 
@@ -49,7 +49,7 @@ FROM node:26.14.0-bookworm-slim AS runner
 # renovate: datasource=npm depName=corepack
 ARG COREPACK_VERSION=0.36.0
 # renovate: datasource=npm depName=@lobehub/cli
-ARG LOBEHUB_CLI_VERSION=0.0.365
+ARG LOBEHUB_CLI_VERSION=0.0.381
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="rc runner"

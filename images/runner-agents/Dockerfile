@@ -14,7 +14,7 @@ ARG AGY_VERSION=1.5.24
 # renovate: datasource=npm depName=bun
 ARG BUN_VERSION=1.4.5
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.336
+ARG CLAUDE_CODE_VERSION=2.1.337
 # renovate: datasource=npm depName=@openai/codex
 ARG CODEX_VERSION=0.174.0
 # renovate: datasource=npm depName=pnpm
@@ -82,7 +82,7 @@ FROM ${RUNNER_IMAGE} AS runner-agents
 # renovate: datasource=custom.antigravity-cli depName=agy
 ARG AGY_VERSION=1.5.24
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.336
+ARG CLAUDE_CODE_VERSION=2.1.337
 # renovate: datasource=npm depName=@openai/codex
 ARG CODEX_VERSION=0.174.0
 

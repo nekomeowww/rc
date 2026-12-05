@@ -69,6 +69,7 @@ func testConfig(t *testing.T) *Config {
 			inPlaceSecretID: "/run/secrets/build/npm-token",
 		},
 		CacheScope: "team-a",
+		Only:       ApplyPartUser,
 	}
 }
 
@@ -139,6 +140,13 @@ func TestConfigValidate(t *testing.T) {
 			want: `lockMode: "loose" is invalid`,
 		},
 		{
+			name: "rejects an unknown apply part",
+			mutate: func(c *Config) {
+				c.Only = "kernel"
+			},
+			want: `only: "kernel" is invalid`,
+		},
+		{
 			name: "rejects a registry without a prefix",
 			mutate: func(c *Config) {
 				c.Registry.Prefix = " "
@@ -192,6 +200,7 @@ func TestNewOptionsFromConfig(t *testing.T) {
 		WorkspaceDir:    "/workspace",
 		ToolsDir:        DefaultToolsDir,
 		CABundleFile:    "/etc/rc/ca/ca.crt",
+		Only:            ApplyPartUser,
 	}, opts)
 }
 

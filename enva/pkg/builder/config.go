@@ -24,6 +24,8 @@ type Config struct {
 	Platform envspec.PlatformSpec `json:"platform"`
 	// LockMode is Options.LockMode.
 	LockMode envspec.LockMode `json:"lockMode,omitempty"`
+	// Only is Options.Only.
+	Only ApplyPart `json:"only,omitempty"`
 
 	// Root is Options.Root.
 	Root string `json:"root,omitempty"`
@@ -73,6 +75,9 @@ func (c *Config) Validate() error {
 	}
 	if c.LockMode != "" && !c.LockMode.Valid() {
 		errs = append(errs, fmt.Errorf("lockMode: %q is invalid", c.LockMode))
+	}
+	if c.Only != "" && !c.Only.Valid() {
+		errs = append(errs, fmt.Errorf("only: %q is invalid", c.Only))
 	}
 	if c.Registry != nil {
 		if err := c.Registry.Validate(); err != nil {
@@ -125,6 +130,7 @@ func NewOptionsFromConfig(cfg *Config) Options {
 		WorkspaceDir: cfg.WorkspaceDir,
 		ToolsDir:     cfg.ToolsDir,
 		CABundleFile: cfg.CABundleFile,
+		Only:         cfg.Only,
 	}
 	if cfg.Registry != nil {
 		opts.RegistryPrefix = cfg.Registry.Prefix

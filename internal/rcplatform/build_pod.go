@@ -196,7 +196,7 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 		Name: BuildApplyContainerName, Image: intent.Image,
 		Command: []string{
 			runtime.layout.executable,
-			"env",
+			envCommand,
 			"apply",
 			"--" + processruntime.EnvConfigFlag,
 			runtime.buildConfigFile(BuildApplyConfigKey),
@@ -291,7 +291,7 @@ func (runtime Runtime) captureContainers(
 	stage := func(name, image, executable, command string, arguments ...string) corev1.Container {
 		return corev1.Container{
 			Name: name, Image: image,
-			Command:                  append([]string{executable, "env", "build", command, "--" + processruntime.EnvConfigFlag, config}, arguments...),
+			Command:                  append([]string{executable, envCommand, "build", command, "--" + processruntime.EnvConfigFlag, config}, arguments...),
 			TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 			SecurityContext:          runtimepolicy.ContainerSecurityContext(corev1.Linux),
 		}

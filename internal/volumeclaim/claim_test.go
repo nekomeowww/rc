@@ -52,6 +52,42 @@ func TestNamesAreStableAndSeparated(t *testing.T) {
 	assert.Equal(t, "repository-"+strings.Repeat("a", 225)+"-5eee79914246a9e1", Name(Repository, strings.Repeat("a", 253), 0))
 }
 
+// ROOT CAUSE:
+//
+// Previously, Prefix environment PVCs were named with
+// Name(WorkspaceEnvironment, workspace+"-"+environment, 0), so ("a-b", "c")
+// and ("a", "b-c") collided on "workspace-a-b-c-env".
+//
+// WorkspaceEnvironmentName hashes the NUL-separated pair so hyphenated
+// workspace and environment names never collide.
+func TestWorkspaceEnvironmentName(t *testing.T) {
+	t.Parallel()
+
+	left := WorkspaceEnvironmentName("a-b", "c")
+	right := WorkspaceEnvironmentName("a", "b-c")
+	assert.NotEqual(t, left, right)
+	assert.Empty(t, validation.IsDNS1123Subdomain(left))
+	assert.Empty(t, validation.IsDNS1123Subdomain(right))
+
+	longLeft := WorkspaceEnvironmentName(strings.Repeat("a", 200), strings.Repeat("b", 200))
+	longRight := WorkspaceEnvironmentName(strings.Repeat("a", 200), strings.Repeat("b", 199)+"c")
+	assert.NotEqual(t, longLeft, longRight)
+	assert.LessOrEqual(t, len(longLeft), 253)
+	assert.Empty(t, validation.IsDNS1123Subdomain(longLeft))
+
+	owner := &workspaces.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "a-b", Namespace: "team-a", UID: "ws-uid"},
+	}
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, workspaces.AddToScheme(scheme))
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	resolved, claim, err := ResolveWorkspaceEnvironment(context.Background(), fakeClient, owner, owner.Name, "c", "")
+	require.NoError(t, err)
+	assert.Nil(t, claim)
+	assert.Equal(t, left, resolved)
+}
+
 func TestNamesSeparateLegacyDerivedCollisions(t *testing.T) {
 	t.Parallel()
 	for _, role := range []Role{Repository, Worktree, WorkspaceHome} {

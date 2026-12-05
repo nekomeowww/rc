@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -34,6 +35,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/enva/pkg/utils"
 	"github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/filecopy"
 )
 
 // errEmptyPrefix is returned by checkPrefix when a replay left the directory
@@ -43,6 +45,10 @@ var errEmptyPrefix = errors.New("the EnvSpec left the Prefix environment's direc
 // applyResultFile is where `env apply` writes its result, next to the
 // config, unless --result names another file or --termination-log is set.
 const applyResultFile = "apply-result.json"
+
+// seedMarker is the file, relative to the target, that records that
+// `env seed` has seeded it.
+const seedMarker = ".rc/seeded"
 
 // envRegistry reads from and pushes to OCI registries.
 type envRegistry interface {
@@ -69,6 +75,7 @@ func newEnvCommand() *cobra.Command {
 	registries := remoteRegistries{}
 	command.AddCommand(
 		newEnvApplyCommand(registries),
+		newEnvSeedCommand(),
 		newEnvProposeCommand("/"),
 		// The run stage owns its container and stops what a step leaves.
 		// NOTICE: what a step writes under a mount point is lost, including
@@ -84,17 +91,31 @@ func newEnvApplyCommand(registries envRegistries) *cobra.Command {
 	var configFile string
 	var resultFile string
 	var terminationLog string
+	var markerFile string
 	var prefix string
 	command := &cobra.Command{
 		Use:   "apply",
 		Short: "Replay the EnvSpec of a builder config on this host",
 		Long: "Replay the EnvSpec of a builder config on this host, printing the progress of every step " +
-			"as JSON lines and writing the result, with the derived activation, as JSON.",
+			"as JSON lines and writing the result, with the derived activation, as JSON. " +
+			"With --marker, a replay that succeeded once is not run again.",
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
+			if markerFile != "" {
+				if _, err := os.Stat(markerFile); err == nil {
+					return nil
+				}
+			}
 			cfg, err := readBuilderConfig(configFile)
 			if err != nil {
 				return err
+			}
+			// A config may name a scratch home, such as for an environment
+			// that keeps no writes outside its own directory.
+			if cfg.HomeDir != "" {
+				if err := os.MkdirAll(cfg.HomeDir, 0o755); err != nil {
+					return fmt.Errorf("create home %s: %w", cfg.HomeDir, err)
+				}
 			}
 			opts := builder.NewOptionsFromConfig(cfg)
 			opts.Secrets, err = cfg.ReadBuildSecrets()
@@ -154,8 +175,11 @@ func newEnvApplyCommand(registries envRegistries) *cobra.Command {
 					}
 				}
 			}
+			if err != nil || markerFile == "" {
+				return err
+			}
 
-			return err
+			return writeMarker(markerFile)
 		},
 	}
 	command.Flags().StringVar(&configFile, execution.EnvConfigFlag, "", "Path to the builder config JSON")
@@ -163,6 +187,7 @@ func newEnvApplyCommand(registries envRegistries) *cobra.Command {
 	command.Flags().StringVar(&terminationLog, execution.EnvTerminationLogFlag, "", "Path to also write the result JSON without the overlays, at most 4 KiB, such as "+defaultTerminationLog+
 		"; the whole result then ends the output, and an activation too large for the termination log is only there")
 	command.Flags().StringVar(&prefix, execution.EnvPrefixFlag, "", "Directory of the Prefix environment, exported to the steps as "+execution.PrefixVariable+", which the replay must not leave empty")
+	command.Flags().StringVar(&markerFile, execution.EnvMarkerFlag, "", "File that records a successful replay; the replay is skipped while it exists")
 	_ = command.MarkFlagRequired(execution.EnvConfigFlag)
 
 	return command
@@ -183,6 +208,66 @@ func checkPrefix(prefix string) error {
 	}
 
 	return fmt.Errorf("%w: %s", errEmptyPrefix, prefix)
+}
+
+func newEnvSeedCommand() *cobra.Command {
+	var source string
+	var target string
+	command := &cobra.Command{
+		Use:   "seed",
+		Short: "Copy the home of an image into an empty home volume once",
+		Long: "Copy the contents of --from into --to and write " + seedMarker + " under --to. " +
+			"A target with the marker is never seeded again, so later changes to the home are kept.",
+		Args: cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			marker := filepath.Join(target, filepath.FromSlash(seedMarker))
+			if _, err := os.Stat(marker); err == nil {
+				return nil
+			}
+			entries, err := os.ReadDir(source)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("read seed source: %w", err)
+			}
+			for _, entry := range entries {
+				if err := copyEntry(filepath.Join(source, entry.Name()), target); err != nil {
+					return fmt.Errorf("seed %s: %w", entry.Name(), err)
+				}
+			}
+
+			return writeMarker(marker)
+		},
+	}
+	command.Flags().StringVar(&source, execution.EnvSeedSourceFlag, "", "Directory to copy from, such as the home of the image")
+	command.Flags().StringVar(&target, execution.EnvSeedTargetFlag, "", "Directory to copy into, such as the mounted home volume")
+	_ = command.MarkFlagRequired(execution.EnvSeedSourceFlag)
+	_ = command.MarkFlagRequired(execution.EnvSeedTargetFlag)
+
+	return command
+}
+
+// copyEntry copies the file or directory tree at source into the existing
+// directory target, keeping modes and symbolic links.
+func copyEntry(source, target string) error {
+	reader, writer := io.Pipe()
+	go func() {
+		writer.CloseWithError(filecopy.Pack(writer, source))
+	}()
+	err := filecopy.Unpack(reader, target)
+	_ = reader.CloseWithError(err)
+
+	return err
+}
+
+// writeMarker creates the empty marker file at path and its directory.
+func writeMarker(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		return fmt.Errorf("write marker %s: %w", path, err)
+	}
+
+	return nil
 }
 
 // readBuilderConfig reads and validates the builder config at path.

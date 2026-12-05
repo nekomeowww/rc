@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 )
 
@@ -23,6 +24,10 @@ const RCKubeDirectory = "/opt/rc/bin"
 // NeedyDirectory holds the needy that the manager installs into a Linux
 // runtime for a needy executor service.
 const NeedyDirectory = "/opt/needy/bin"
+
+// EnvironmentRoot is the directory that holds the Prefix environments of a
+// runtime, one directory per environment.
+const EnvironmentRoot = envspec.DefaultOverlayMountRoot
 
 // RCKubeExecutable is the injected rc-kube in a Linux runtime Pod.
 const RCKubeExecutable = RCKubeDirectory + "/" + runtimeContainerName
@@ -156,6 +161,27 @@ func injectsRCKube(pod *corev1.Pod) bool {
 
 // OS returns the validated Kubernetes Pod OS.
 func (runtime Runtime) OS() corev1.OSName { return runtime.os }
+
+// Executable returns the rc-kube that the runtime container runs.
+func (runtime Runtime) Executable() string { return runtime.layout.executable }
+
+// EnvironmentMountPath returns where a Prefix environment is mounted.
+func (runtime Runtime) EnvironmentMountPath(name string) string {
+	return runtime.MountPath(path.Join(EnvironmentRoot, name))
+}
+
+// EnvironmentConfigPath returns where the runtime mounts the files the
+// controller renders for its environments: the activation file and the
+// configs of replayed environments.
+func (runtime Runtime) EnvironmentConfigPath() string {
+	return runtime.join(runtime.layout.run, "environments")
+}
+
+// EnvironmentConfigFile returns the path of one file under
+// EnvironmentConfigPath.
+func (runtime Runtime) EnvironmentConfigFile(name string) string {
+	return runtime.join(runtime.layout.run, "environments", name)
+}
 
 // ConfigMapMountPath returns the runtime-owned mount point for one ConfigMap.
 func (runtime Runtime) ConfigMapMountPath(name string) string {

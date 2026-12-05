@@ -69,6 +69,8 @@ func (r ApplyResult) Report() report.ApplyResult {
 // only to fetch the Dev Container Features of system. Failures are
 // recorded in the returned ApplyResult as well as returned.
 //
+// opts.Only limits the replay to system or to the rest.
+//
 // The userSpace maintenance steps, tools, and dotfiles are not replayed.
 func (b *Builder) Apply(ctx context.Context, opts Options) (*ApplyResult, error) {
 	if err := opts.Spec.Validate(); err != nil {
@@ -124,14 +126,19 @@ func (b *Builder) Apply(ctx context.Context, opts Options) (*ApplyResult, error)
 func (b *Builder) apply(ctx context.Context, opts Options, result *ApplyResult) error {
 	progress := report.NewProgress(opts.ProgressWriter)
 
-	imageEnv, err := b.applySystem(ctx, opts, progress, result)
-	if err != nil {
-		return err
+	if opts.Only.includes(ApplyPartSystem) {
+		imageEnv, err := b.applySystem(ctx, opts, progress, result)
+		if err != nil {
+			return err
+		}
+		// Later steps and the shell see the containerEnv of the features, as
+		// they would in an image built from the EnvSpec.
+		opts.StepEnv = utils.MergeEnv(opts.StepEnv, imageEnv)
+		addActivationEnv(&result.Activation, imageEnv)
 	}
-	// Later steps and the shell see the containerEnv of the features, as
-	// they would in an image built from the EnvSpec.
-	opts.StepEnv = utils.MergeEnv(opts.StepEnv, imageEnv)
-	addActivationEnv(&result.Activation, imageEnv)
+	if !opts.Only.includes(ApplyPartUser) {
+		return nil
+	}
 
 	if opts.Spec.UserSpace != nil {
 		if err := writeUserFiles(opts, opts.Spec.UserSpace.Files); err != nil {

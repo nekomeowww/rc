@@ -311,6 +311,43 @@ func TestApply(t *testing.T) {
 		assert.Empty(t, runner.ran, "nothing runs before the rejection")
 	})
 
+	t.Run("replays only the system part", func(t *testing.T) {
+		t.Parallel()
+
+		b, runner, _, opts := newApplyTest(t)
+		opts.Only = ApplyPartSystem
+
+		result, err := b.Apply(context.Background(), opts)
+		require.NoError(t, err)
+
+		for _, s := range result.Steps {
+			assert.NotEqual(t, "hf-home", s.Name)
+			assert.NotEqual(t, "overlay-proj", s.Name)
+		}
+		assert.NoFileExists(t, filepath.Join(opts.HomeDir, ".config", "hf", "env"))
+		assert.NoDirExists(t, filepath.Join(opts.Root, "opt", "rc", "envs", "proj"))
+		onlyPackages := len(runner.ran) == 1 && runner.ran[0].Name == stepInstallPackages
+		assert.Equal(t, envspec.OS(runtime.GOOS) == envspec.OSLinux, onlyPackages,
+			"only the system packages are installed, on Linux")
+	})
+
+	t.Run("replays only the user part", func(t *testing.T) {
+		t.Parallel()
+
+		b, runner, _, opts := newApplyTest(t)
+		opts.Only = ApplyPartUser
+
+		result, err := b.Apply(context.Background(), opts)
+		require.NoError(t, err)
+
+		for _, s := range runner.ran {
+			assert.NotEqual(t, stepInstallPackages, s.Name)
+		}
+		assert.Equal(t, "hf-home", result.Steps[0].Name)
+		assert.FileExists(t, filepath.Join(opts.HomeDir, ".config", "hf", "env"))
+		assert.DirExists(t, filepath.Join(opts.Root, "opt", "rc", "envs", "proj"))
+	})
+
 	t.Run("refuses to run for another OS", func(t *testing.T) {
 		t.Parallel()
 

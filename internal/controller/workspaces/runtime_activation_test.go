@@ -118,12 +118,17 @@ func TestBuildRuntimeActivation(t *testing.T) {
 				},
 				ShellHooks: []workspacesv1alpha1.EnvironmentActivationShellHook{
 					{Path: "/opt/rc/envs/py/.rc/hooks/pixi.sh"},
-					{Name: activationTestHookName},
+					{
+						Name:   activationTestHookName,
+						Script: activationTestHookScript,
+					},
 				},
 			},
+			// The current spec changed the hook after the pinned revision
+			// recorded it.
 			workspacesv1alpha1.EnvironmentShellHook{
 				Name:   activationTestHookName,
-				Script: activationTestHookScript,
+				Script: "alias ll='ls -la'",
 			},
 		),
 		activationTestEnvironment("ubuntu-dev", "", &workspacesv1alpha1.EnvironmentActivation{
@@ -222,14 +227,17 @@ func TestBuildRuntimeActivationRejectsInconsistentInputs(t *testing.T) {
 			message: "pinned revision 0 is not in status.revisions",
 		},
 		{
-			name:      "UnknownInlineHook",
+			name:      "InlineHookWithoutScript",
 			workspace: activationTestWorkspace([]workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "py"}}, "py"),
 			environments: []workspacesv1alpha1.WorkspaceEnvironment{
 				activationTestEnvironment("py", workspacesv1alpha1.EnvironmentScopePrefix, &workspacesv1alpha1.EnvironmentActivation{
 					ShellHooks: []workspacesv1alpha1.EnvironmentActivationShellHook{{Name: activationTestHookName}},
+				}, workspacesv1alpha1.EnvironmentShellHook{
+					Name:   activationTestHookName,
+					Script: activationTestHookScript,
 				}),
 			},
-			message: "activation shell hook " + activationTestHookName + " is not in spec.shellHooks",
+			message: "activation shell hook " + activationTestHookName + " has no script",
 		},
 		{
 			name:      "InvalidVariableName",

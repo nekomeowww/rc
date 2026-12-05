@@ -30,8 +30,9 @@ import (
 const (
 	// DefaultToolsDir is where the tools-only image (images/env-tools) is
 	// mounted: the pixi and proto binaries that build overlays, and the CA
-	// bundle overlays.CABundle.
-	DefaultToolsDir = "/opt/rc/tools"
+	// bundle overlays.CABundle. It is distinct from /opt/rc/tools, where
+	// envcache mounts toolchain artifacts.
+	DefaultToolsDir = "/opt/rc/env-tools"
 
 	// OverlayLabelKey is the OCI image label holding the OverlayLabel of a
 	// built overlay.
@@ -199,17 +200,29 @@ func (b *Builder) copyOverlayTools(prepared []PreparedOverlay, srcDir, caBundle,
 // The enva image pins their versions, so the digest changes exactly when a
 // release ships another tool version.
 func toolsDigest(toolsDir string, tools []string) (string, error) {
+	sorted := slices.Clone(tools)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+
 	sum := sha256.New()
-	for _, tool := range tools {
+	for _, tool := range sorted {
 		f, err := os.Open(filepath.Join(toolsDir, tool))
 		if err != nil {
 			return "", fmt.Errorf("hash %s: %w", tool, err)
 		}
-		_, _ = io.WriteString(sum, tool+"\x00")
-		_, err = io.Copy(sum, f)
+		info, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			return "", fmt.Errorf("hash %s: %w", tool, err)
+		}
+		_, _ = fmt.Fprintf(sum, "%s\x00%d\x00", tool, info.Size())
+		n, err := io.Copy(sum, f)
 		_ = f.Close()
 		if err != nil {
 			return "", fmt.Errorf("hash %s: %w", tool, err)
+		}
+		if n != info.Size() {
+			return "", fmt.Errorf("hash %s: size changed while reading (%d != %d)", tool, n, info.Size())
 		}
 	}
 

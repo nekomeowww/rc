@@ -33,10 +33,10 @@ func TestBuilderReplaySteps(t *testing.T) {
 	}{
 		{
 			name:     "installs locked with the tool in the tools dir",
-			toolsDir: "/opt/rc/tools",
+			toolsDir: "/opt/rc/env-tools",
 			files:    ov.Files,
 			want: []string{
-				filepath.Join("/opt/rc/tools", "pixi"),
+				filepath.Join("/opt/rc/env-tools", "pixi"),
 				"install",
 				"--locked",
 				"-e",
@@ -64,11 +64,11 @@ func TestBuilderReplaySteps(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			in := overlays.Input{
-				Overlay:   ov,
-				MountPath: dir,
-				ToolsDir:  tt.toolsDir,
-				LockMode:  envspec.LockModeFloating,
+			in := overlays.ReplayInput{
+				Overlay:  ov,
+				Dir:      dir,
+				ToolsDir: tt.toolsDir,
+				LockMode: envspec.LockModeFloating,
 			}
 			in.Overlay.Files = tt.files
 

@@ -35,8 +35,9 @@ func TestNamesAreStableAndSeparated(t *testing.T) {
 	assert.Equal(t, "workspace-demo-home", Name(WorkspaceHome, testName, 0))
 	assert.Equal(t, "environment-demo-current-1", Name(EnvironmentCurrent, testName, 1))
 	assert.Equal(t, "environment-demo-draft-2", Name(EnvironmentDraft, testName, 2))
+	assert.Equal(t, "environment-demo-build-2", Name(EnvironmentBuild, testName, 2))
 	seen := map[string]bool{}
-	for _, role := range []Role{Repository, Worktree, WorkspaceHome, EnvironmentCurrent, EnvironmentDraft} {
+	for _, role := range []Role{Repository, Worktree, WorkspaceHome, EnvironmentCurrent, EnvironmentDraft, EnvironmentBuild} {
 		for _, name := range []string{testName, "a.b", strings.Repeat("a", 253), strings.Repeat("a", 252) + "b", strings.Repeat("a", 217) + "." + strings.Repeat("b", 35)} {
 			actual := Name(role, name, 42)
 			assert.Equal(t, actual, Name(role, name, 42))

@@ -23,7 +23,7 @@ cat <<JSON
 {"environment_variables":{
 "CONDA_PREFIX":"$PWD/.pixi/envs/default",
 "PATH":"$PWD/.pixi/envs/default/bin:$PATH",
-"PIXI_EXE":"/opt/rc/tools/pixi",
+"PIXI_EXE":"/opt/rc/env-tools/pixi",
 "PIXI_PROJECT_ROOT":"$PWD"}}
 JSON
 `
@@ -35,13 +35,13 @@ func TestBuilderReadReplayActivation(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(tools, "pixi"), []byte(fakeShellHook), 0o755))
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	in := overlays.Input{
+	in := overlays.ReplayInput{
 		Overlay: envspec.OverlayRef{
 			Name: "py",
 			Kind: envspec.OverlayKindPixi,
 		},
-		MountPath: dir,
-		ToolsDir:  tools,
+		Dir:      dir,
+		ToolsDir: tools,
 	}
 
 	activation, err := Builder{}.ReadReplayActivation(context.Background(), in, []string{

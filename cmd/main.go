@@ -26,6 +26,7 @@ import (
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
+	"k8s.io/client-go/kubernetes"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 	"sigs.k8s.io/yaml"
 
@@ -91,6 +92,7 @@ func main() {
 	var gpuResource string
 	var gpuMemoryResource string
 	var gpuCoresResource string
+	var envToolsImage string
 	var needyImage string
 	var needyKVMResource string
 	var needyKVMNodeSelector string
@@ -131,6 +133,10 @@ func main() {
 	flag.StringVar(&gpuCoresResource, "gpu-cores-resource", string(workspacescontroller.DefaultGPUResourceNames.Cores),
 		"The extended resource that a Workspace's spec.gpu.cores requests as a percentage, "+
 			"for example HAMi's nvidia.resourceCoreName.")
+	flag.StringVar(&envToolsImage, "env-tools-image", version.DefaultEnvToolsImage(),
+		"The image that provides pixi, proto, and a CA bundle under /opt/rc/env-tools "+
+			"to Linux WorkspaceEnvironment build Pods. "+
+			"Empty selects the default, the official image of this controller version.")
 	flag.StringVar(&needyImage, "needy-image", "",
 		"The image that provides needy at /usr/local/bin/needy, a shell, and CA roots. "+
 			"It runs the per-namespace needy daemon and Actor runners, and Workspaces copy needy from it. "+
@@ -321,9 +327,20 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "repositories-worktree")
 		os.Exit(1)
 	}
+	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+	if err != nil {
+		setupLog.Error(err, "Failed to create Kubernetes clientset")
+		os.Exit(1)
+	}
 	if err := (&workspacescontroller.WorkspaceEnvironmentReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:             mgr.GetClient(),
+		APIReader:          mgr.GetAPIReader(),
+		Scheme:             mgr.GetScheme(),
+		RCKubeImage:        rcKubeImage,
+		EnvToolsImage:      envToolsImage,
+		RunnerImage:        runnerImage,
+		WindowsRunnerImage: windowsRunnerImage,
+		PodLogs:            workspacescontroller.NewPodLogReader(clientset),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspaceenvironment")
 		os.Exit(1)
@@ -415,7 +432,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLog.Info("Starting manager", "version", version.Version, "rcKubeImage", rcKubeImage)
+	setupLog.Info("Starting manager",
+		"version", version.Version,
+		"rcKubeImage", rcKubeImage,
+		"envToolsImage", envToolsImage)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "Failed to run manager")
 		os.Exit(1)

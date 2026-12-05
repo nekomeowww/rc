@@ -62,10 +62,12 @@ type WorkspaceEnvironmentSpec struct {
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 
-	// image is the runner image string copied into each new Workspace.
-	// +kubebuilder:validation:MinLength=1
-	// +required
-	Image string `json:"image"`
+	// image is the runner image that the editor and build Pods run and that
+	// each new Workspace copies. Empty selects the controller's runner image
+	// for the environment's OS, which status.currentImage records, so
+	// Workspaces keep the image a revision was made with.
+	// +optional
+	Image string `json:"image,omitempty"`
 
 	// storage configures current and draft home volumes.
 	// +required
@@ -94,6 +96,14 @@ type WorkspaceEnvironmentSpec struct {
 	// omitted, revisions come only from committed Drafts.
 	// +optional
 	EnvSpec *EnvironmentEnvSpecSource `json:"envSpec,omitempty"`
+
+	// buildRequest retries the build of spec.envSpec when incremented, as
+	// rcctl env build does for an EnvSpec whose last build failed: a failed
+	// build of the same EnvSpec is replaced by a new one. A build that
+	// succeeded is not repeated, and a changed EnvSpec is built without it.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	BuildRequest int64 `json:"buildRequest,omitempty"`
 
 	// distribution configures caches of a revision beyond its PVC snapshot.
 	// +optional
@@ -334,6 +344,7 @@ type EnvironmentVariable struct {
 // EnvironmentActivationShellHook is a hook that a derived toolchain wrote
 // into the environment, or one of spec.shellHooks.
 // +kubebuilder:validation:XValidation:rule="has(self.path) != has(self.name)",message="exactly one of path and name must be set"
+// +kubebuilder:validation:XValidation:rule="!has(self.script) || has(self.name)",message="script is only set with name"
 type EnvironmentActivationShellHook struct {
 	// path is a script inside the environment, such as one that a
 	// detected toolchain's activation generated.
@@ -343,6 +354,13 @@ type EnvironmentActivationShellHook struct {
 	// name selects an entry of spec.shellHooks.
 	// +optional
 	Name string `json:"name,omitempty"`
+
+	// script is the body of the spec.shellHooks entry that name selected
+	// when the revision was recorded, so a Workspace pinned to the revision
+	// does not read the environment's current spec.
+	// +kubebuilder:validation:MaxLength=16384
+	// +optional
+	Script string `json:"script,omitempty"`
 }
 
 // EnvironmentBuildStatus reports one replay or capture of an EnvSpec.
@@ -375,6 +393,18 @@ type EnvironmentBuildStatus struct {
 	// failedStep names the step that failed the build.
 	// +optional
 	FailedStep string `json:"failedStep,omitempty"`
+
+	// request is the spec.buildRequest this build answers.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	Request int64 `json:"request,omitempty"`
+
+	// attempt counts the attempts at this build of the EnvSpec and request,
+	// from 1: the controller retries a failure that looks transient, such as
+	// a broken download, a bounded number of times.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	Attempt int32 `json:"attempt,omitempty"`
 }
 
 // EnvironmentBuildStep is the outcome of one EnvSpec step.
@@ -429,4 +459,15 @@ func init() {
 		s.AddKnownTypes(SchemeGroupVersion, &WorkspaceEnvironment{}, &WorkspaceEnvironmentList{})
 		return nil
 	})
+}
+
+// EditorImage is the image that edits of the Environment run: spec.image,
+// or without one the image of its current revision, which the controller
+// resolved from its runner image.
+func (environment *WorkspaceEnvironment) EditorImage() string {
+	if environment.Spec.Image != "" {
+		return environment.Spec.Image
+	}
+
+	return environment.Status.CurrentImage
 }

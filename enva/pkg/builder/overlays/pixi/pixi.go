@@ -84,7 +84,7 @@ func (Builder) InstallStep(in overlays.Input) step.Step {
 	manifest := shellescape.Quote(path.Join(in.MountPath, envspec.PixiManifestFile))
 	env := shellescape.Quote(cmp.Or(ov.EnvName, defaultEnvName))
 	flag := ""
-	if lock := lockFlag(in); lock != "" {
+	if lock := lockFlag(in.Overlay, in.LockMode); lock != "" {
 		flag = " " + lock
 	}
 
@@ -118,7 +118,7 @@ func (Builder) ReadActivation(in overlays.Input) (*envspec.ActivationSpec, error
 	if err != nil {
 		return nil, fmt.Errorf("overlay %s: read pixi shell-hook output: %w", in.Overlay.Name, err)
 	}
-	hook, err := decodeShellHook(in, raw)
+	hook, err := decodeShellHook(in.Overlay.Name, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -138,10 +138,10 @@ func (Builder) ReadActivation(in overlays.Input) (*envspec.ActivationSpec, error
 // installs exactly what it locks (--locked), or does not even check it
 // against pixi.toml in the frozen lock mode (--frozen). Without a lockfile
 // it returns "", and pixi solves.
-func lockFlag(in overlays.Input) string {
-	_, locked := in.Overlay.Files[cmp.Or(in.Overlay.LockPath, envspec.PixiLockFile)]
+func lockFlag(overlay envspec.OverlayRef, mode envspec.LockMode) string {
+	_, locked := overlay.Files[cmp.Or(overlay.LockPath, envspec.PixiLockFile)]
 	switch {
-	case locked && in.LockMode == envspec.LockModeFrozen:
+	case locked && mode == envspec.LockModeFrozen:
 		return "--frozen"
 	case locked:
 		return "--locked"
@@ -152,12 +152,12 @@ func lockFlag(in overlays.Input) string {
 
 // decodeShellHook returns the variables of `pixi shell-hook --json`
 // output raw.
-func decodeShellHook(in overlays.Input, raw []byte) (map[string]string, error) {
+func decodeShellHook(overlayName string, raw []byte) (map[string]string, error) {
 	var hook struct {
 		EnvironmentVariables map[string]string `json:"environment_variables"`
 	}
 	if err := json.Unmarshal(raw, &hook); err != nil {
-		return nil, fmt.Errorf("overlay %s: decode pixi shell-hook output: %w", in.Overlay.Name, err)
+		return nil, fmt.Errorf("overlay %s: decode pixi shell-hook output: %w", overlayName, err)
 	}
 
 	return hook.EnvironmentVariables, nil

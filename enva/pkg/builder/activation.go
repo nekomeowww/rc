@@ -4,33 +4,27 @@ import (
 	"maps"
 
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
+	"github.com/nekomeowww/rc/enva/pkg/report"
 )
 
 // Activation is how a shell activates an environment Apply replayed. It
 // is derived from what Apply installed, never written in the EnvSpec.
-type Activation struct {
-	// PathPrepend lists the directories to put before PATH, in order.
-	PathPrepend []string `json:"pathPrepend,omitempty"`
-	// Env holds the variables to set.
-	Env map[string]string `json:"env,omitempty"`
-	// ShellHooks lists the scripts a shell sources, in order.
-	ShellHooks []string `json:"shellHooks,omitempty"`
-}
+type Activation = report.Activation
 
-// add appends the activation of one overlay to a.
-func (a *Activation) add(spec *envspec.ActivationSpec) {
+// addActivation appends the activation of one overlay to a.
+func addActivation(a *Activation, spec *envspec.ActivationSpec) {
 	if spec == nil {
 		return
 	}
 	a.PathPrepend = append(a.PathPrepend, spec.PathPrepend...)
-	a.addEnv(spec.Env)
+	addActivationEnv(a, spec.Env)
 	if spec.ShellHookPath != "" {
 		a.ShellHooks = append(a.ShellHooks, spec.ShellHookPath)
 	}
 }
 
-// addEnv sets the variables of env in a, replacing earlier values.
-func (a *Activation) addEnv(env map[string]string) {
+// addActivationEnv sets the variables of env in a, replacing earlier values.
+func addActivationEnv(a *Activation, env map[string]string) {
 	if len(env) == 0 {
 		return
 	}

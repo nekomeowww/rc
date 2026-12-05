@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/internal/conditions"
 	"github.com/nekomeowww/rc/internal/rcplatform"
 	"github.com/nekomeowww/rc/internal/volumeclaim"
@@ -165,12 +166,19 @@ func environmentEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, 
 	if err != nil {
 		return nil, err
 	}
-	return platform.EnvironmentEditorPod(rcplatform.EditorPodIntent{
+	intent := rcplatform.EditorPodIntent{
 		Metadata: metav1.ObjectMeta{Name: environment.Name + "-editor", Namespace: environment.Namespace, Labels: map[string]string{environmentManagedByLabel: environment.Name}},
-		Image:    environment.Spec.Image, HomeClaim: draftClaimName, ServiceAccount: defaultWorkspaceServiceAccount,
+		Image:    environment.EditorImage(), HomeClaim: draftClaimName, ServiceAccount: defaultWorkspaceServiceAccount,
 		TranscriptScope: "environment/" + string(environment.UID) + "/" + draftClaimName,
 		RCKubeImage:     rcKubeImage,
-	})
+	}
+	// A Prefix environment is edited where its build and Workspaces mount
+	// it, so what an edit session installs keeps its paths.
+	if environment.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix {
+		intent.PrefixPath = path.Join(envspec.DefaultOverlayMountRoot, environment.Name)
+	}
+
+	return platform.EnvironmentEditorPod(intent)
 }
 
 func (r *WorkspaceExecReconciler) setEnvironmentDraftStatus(ctx context.Context, key types.NamespacedName, draftName string, editorName string, status metav1.ConditionStatus, reason string, message string) error {

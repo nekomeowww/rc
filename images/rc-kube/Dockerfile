@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.29
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 # rc-kube image. The controller runs it as the first init container of every
 # Linux Workspace and WorkspaceEnvironment runtime Pod:
@@ -13,7 +13,7 @@
 # ------------------------------------------------------------------------------
 # Stage 1: Build rc-kube binary
 # ------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM golang:1.27.4 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -37,7 +37,7 @@ EOF
 # ------------------------------------------------------------------------------
 # Stage 2: Download and verify tini against upstream SHA-256
 # ------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tini-downloader
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS tini-downloader
 
 ARG TARGETARCH
 # renovate: datasource=github-releases depName=krallin/tini extractVersion=^v(?<version>.*)$

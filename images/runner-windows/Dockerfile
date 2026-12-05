@@ -4,7 +4,7 @@
 # Assets are prepared on Windows; no credentials or application source belong here.
 # Visual Studio's managed build tools require the .NET Framework base rather
 # than bare Server Core. This remains a Windows Server Core LTSC 2025 image.
-ARG WINDOWS_IMAGE=mcr.microsoft.com/dotnet/framework/runtime:4.8.1-windowsservercore-ltsc2025
+ARG WINDOWS_IMAGE=mcr.microsoft.com/dotnet/framework/runtime:4.8.1-windowsservercore-ltsc2025@sha256:620830271d4e53418a515c1b54302785820d234d4c4c846db4d10bfe616b8289
 
 FROM ${WINDOWS_IMAGE} AS runner
 

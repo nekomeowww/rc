@@ -1,9 +1,9 @@
-# syntax=docker/dockerfile:1.29
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 # ------------------------------------------------------------------------------
 # Stage 1: Build rcctl and rc-kube binaries
 # ------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM golang:1.27.4 AS rc-binaries
+FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS rc-binaries
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -26,7 +26,7 @@ EOF
 # ------------------------------------------------------------------------------
 # Stage 2: Download and verify version managers (mise, proto)
 # ------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tools
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS tools
 
 ARG TARGETARCH
 # renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.*)$
@@ -44,7 +44,7 @@ RUN --mount=type=bind,source=images/scripts/install-mise-proto.sh,target=/tmp/in
 # ------------------------------------------------------------------------------
 # Stage 3: Node.js runtime layer
 # ------------------------------------------------------------------------------
-FROM node:26.14.0-bookworm-slim AS node-runtime
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS node-runtime
 
 # ------------------------------------------------------------------------------
 # Stage 4: Build patched xdg-desktop-portal-wlr (0.8.4 + shm/build patches)

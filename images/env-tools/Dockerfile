@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.29
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 # env-tools image. Linux WorkspaceEnvironment build Pods mount it read-only as
 # an image volume at /opt/rc/env-tools, selecting that directory with subPath:
@@ -15,7 +15,7 @@
 # ------------------------------------------------------------------------------
 # Stage 1: Download and verify the tools against upstream SHA-256
 # ------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tools-downloader
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS tools-downloader
 
 ARG TARGETARCH
 # NOTICE: built overlays are keyed by the digest of these binaries

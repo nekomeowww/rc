@@ -1,11 +1,11 @@
-# syntax=docker/dockerfile:1.29
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
-ARG RUNNER_IMAGE=ghcr.io/nekomeowww/rc/runner:latest
+ARG RUNNER_IMAGE=ghcr.io/nekomeowww/rc/runner:latest@sha256:d5a799ab44027c6b37167ebd9619d910f19ef2156942a3bb9cea0ca237ed4997
 
 # ------------------------------------------------------------------------------
 # Stage 1: Install pinned Claude Code, Bun, and pnpm
 # ------------------------------------------------------------------------------
-FROM node:26.14.0-bookworm-slim AS claude-code-tools
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS claude-code-tools
 
 # renovate: datasource=npm depName=bun
 ARG BUN_VERSION=1.4.5

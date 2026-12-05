@@ -215,6 +215,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err := r.Get(ctx, req.NamespacedName, workspace); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	ctx = withReconciledGeneration(ctx, workspace.Generation)
 	if !workspace.DeletionTimestamp.IsZero() {
 		return r.finalizeWorkspace(ctx, workspace)
 	}
@@ -1412,7 +1413,8 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 		}
 		current.Status.SuspendedAt = nil
 	}
-	current.Status.ObservedGeneration = current.Generation
+	generation := reconciledGeneration(ctx, current)
+	current.Status.ObservedGeneration = generation
 	if resolved != nil {
 		current.Status.DataPlane = resolved.dataPlaneStatus
 	}
@@ -1451,29 +1453,52 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 		}
 		meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
 			Type: workspacesv1alpha1.WorkspaceConditionOutdated, Status: outdatedStatus,
-			ObservedGeneration: current.Generation, Reason: outdatedReason, Message: outdatedMessage,
+			ObservedGeneration: generation, Reason: outdatedReason, Message: outdatedMessage,
 		})
 	}
 	if readyStatus == metav1.ConditionTrue || reason == reasonSuspended {
 		meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
 			Type: workspacesv1alpha1.WorkspaceConditionDegraded, Status: metav1.ConditionFalse,
-			ObservedGeneration: current.Generation, Reason: reason, Message: message,
+			ObservedGeneration: generation, Reason: reason, Message: message,
 		})
 	}
 	if resolved != nil && resolved.storageReady != nil {
 		storage := *resolved.storageReady
-		storage.ObservedGeneration = current.Generation
+		storage.ObservedGeneration = generation
 		meta.SetStatusCondition(&current.Status.Conditions, storage)
 	}
 	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
 		Type: workspacesv1alpha1.WorkspaceConditionReady, Status: readyStatus,
-		ObservedGeneration: current.Generation, Reason: reason, Message: message,
+		ObservedGeneration: generation, Reason: reason, Message: message,
 	})
 	if err := r.Status().Update(ctx, current); err != nil {
 		return fmt.Errorf("update Workspace status: %w", err)
 	}
 
 	return nil
+}
+
+// reconciledGenerationKey keys the generation of the Workspace spec that a
+// reconcile read.
+type reconciledGenerationKey struct{}
+
+// withReconciledGeneration records in ctx the generation of the Workspace
+// spec that a reconcile read, which its status then reports as observed.
+func withReconciledGeneration(ctx context.Context, generation int64) context.Context {
+	return context.WithValue(ctx, reconciledGenerationKey{}, generation)
+}
+
+// reconciledGeneration returns the generation the reconcile of ctx read, or
+// that of current outside a reconcile. A spec that changed while the
+// reconcile ran is a newer generation, which this status does not describe:
+// a client waiting for it, such as rcctl workspace mount, keeps waiting for
+// the reconcile that reads it.
+func reconciledGeneration(ctx context.Context, current *workspacesv1alpha1.Workspace) int64 {
+	if generation, ok := ctx.Value(reconciledGenerationKey{}).(int64); ok && generation > 0 {
+		return generation
+	}
+
+	return current.Generation
 }
 
 // SetupWithManager sets up the controller with the Manager.

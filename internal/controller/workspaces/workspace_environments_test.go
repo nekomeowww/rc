@@ -11,6 +11,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,16 +32,19 @@ import (
 )
 
 const (
-	testEnvironmentNode   = "node"
-	testEnvironmentTools  = "tools"
-	testEnvironmentFedora = "fedora-dev"
-	testEnvironmentVolume = "rc-env-0"
-	testPrefixRevision    = "py-rev-3"
-	testPrefixEarlier     = "py-rev-2"
-	testEnvToolsImage     = "registry.example.com/rc/env-tools:test"
-	testHomeRevision      = "ubuntu-dev-rev-1"
-	testCapturedImage     = "registry.example.com/envs/node@sha256:0123"
-	testAptEnvSpec        = `schemaVersion: envspec/v1
+	testEnvironmentNode      = "node"
+	testEnvironmentNodeMount = "/opt/rc/envs/node"
+	testEnvironmentNodeSub   = "opt/rc/envs/node"
+	testEnvironmentPyBin     = "/opt/rc/envs/py/bin"
+	testEnvironmentTools     = "tools"
+	testEnvironmentFedora    = "fedora-dev"
+	testEnvironmentVolume    = "rc-env-0"
+	testPrefixRevision       = "py-rev-3"
+	testPrefixEarlier        = "py-rev-2"
+	testEnvToolsImage        = "registry.example.com/rc/env-tools:test"
+	testHomeRevision         = "ubuntu-dev-rev-1"
+	testCapturedImage        = "registry.example.com/envs/node@sha256:0123"
+	testAptEnvSpec           = `schemaVersion: envspec/v1
 platform:
   os: linux
   arch: amd64
@@ -122,6 +126,28 @@ func (f *environmentsFixture) reconcile() {
 	f.t.Helper()
 	_, err := f.reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: f.key})
 	require.NoError(f.t, err)
+}
+
+func (f *environmentsFixture) reconcileResult() reconcile.Result {
+	f.t.Helper()
+	result, err := f.reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: f.key})
+	require.NoError(f.t, err)
+
+	return result
+}
+
+func (f *environmentsFixture) markPodReady() {
+	f.t.Helper()
+	pod := new(corev1.Pod)
+	require.NoError(f.t, f.client.Get(context.Background(), f.key, pod))
+	pod.Status.Phase = corev1.PodRunning
+	pod.Status.Conditions = []corev1.PodCondition{
+		{
+			Type:   corev1.PodReady,
+			Status: corev1.ConditionTrue,
+		},
+	}
+	require.NoError(f.t, f.client.Status().Update(context.Background(), pod))
 }
 
 func (f *environmentsFixture) workspace() *workspacesv1alpha1.Workspace {
@@ -668,4 +694,263 @@ func TestWorkspaceReportsUnavailableSystemReplay(t *testing.T) {
 			assert.Empty(t, fixture.workspace().Status.HomeVolumeClaimName, "do not create the home")
 		})
 	}
+}
+
+// ROOT CAUSE:
+//
+// workspaceTopologyHash omitted spec.environments and resolved Prefix
+// environments, so changing spec.environments on a running Workspace left the
+// Pod topology annotation unchanged and never recreated the Pod or updated its
+// mounts and activation.
+//
+// Including spec.environments and resolved Prefix pins in workspaceTopologyHash
+// triggers Pod replacement and re-materializes the environments ConfigMap.
+func TestWorkspaceEnvironmentsTopologyConvergence(t *testing.T) {
+	t.Parallel()
+
+	t.Run("adding a Prefix environment replaces the running Pod and mounts it", func(t *testing.T) {
+		t.Parallel()
+		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        3,
+			VolumeClaimName: testPrefixRevision,
+		})
+		captured := testPrefixEnvironment(testEnvironmentNode, workspacesv1alpha1.EnvironmentRevision{
+			Revision: 2,
+			Image:    testCapturedImage,
+		})
+		fixture := newEnvironmentsFixture(
+			t,
+			environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: cloned.Name}),
+			cloned,
+			captured,
+		)
+		fixture.start()
+		fixture.markPodReady()
+		fixture.reconcile()
+		assert.Equal(t, metav1.ConditionTrue, fixture.ready().Status)
+
+		ws := fixture.workspace()
+		ws.Spec.Environments = append(ws.Spec.Environments, workspacesv1alpha1.WorkspaceEnvironmentReference{Name: captured.Name})
+		require.NoError(t, fixture.client.Update(context.Background(), ws))
+
+		fixture.reconcile()
+		assert.Equal(t, "Replacing", fixture.ready().Reason)
+		assert.True(t, apierrors.IsNotFound(fixture.client.Get(context.Background(), fixture.key, new(corev1.Pod))))
+
+		fixture.reconcile()
+		pod := new(corev1.Pod)
+		require.NoError(t, fixture.client.Get(context.Background(), fixture.key, pod))
+		assert.Contains(t, pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
+			Name:      "rc-env-1",
+			MountPath: testEnvironmentNodeMount,
+			ReadOnly:  true,
+			SubPath:   testEnvironmentNodeSub,
+		})
+	})
+
+	t.Run("changing the default environment replaces the running Pod and updates activation", func(t *testing.T) {
+		t.Parallel()
+		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        3,
+			VolumeClaimName: testPrefixRevision,
+		})
+		captured := testPrefixEnvironment(testEnvironmentNode, workspacesv1alpha1.EnvironmentRevision{
+			Revision: 2,
+			Image:    testCapturedImage,
+		})
+		fixture := newEnvironmentsFixture(
+			t,
+			environmentsWorkspace(
+				workspacesv1alpha1.WorkspaceEnvironmentReference{Name: cloned.Name},
+				workspacesv1alpha1.WorkspaceEnvironmentReference{Name: captured.Name},
+			),
+			cloned,
+			captured,
+		)
+		fixture.start()
+		fixture.markPodReady()
+		fixture.reconcile()
+
+		ws := fixture.workspace()
+		ws.Spec.Environments[0].Default = true
+		require.NoError(t, fixture.client.Update(context.Background(), ws))
+
+		fixture.reconcile()
+		assert.Equal(t, "Replacing", fixture.ready().Reason)
+
+		fixture.reconcile()
+		var activation processruntime.RuntimeActivation
+		require.NoError(t, json.Unmarshal([]byte(fixture.configMap().Data[environmentActivationKey]), &activation))
+		assert.Equal(t, "py", activation.Default)
+	})
+
+	t.Run("removing all environments replaces the running Pod and drops activation", func(t *testing.T) {
+		t.Parallel()
+		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        3,
+			VolumeClaimName: testPrefixRevision,
+		})
+		fixture := newEnvironmentsFixture(
+			t,
+			environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: cloned.Name}),
+			cloned,
+		)
+		fixture.start()
+		fixture.markPodReady()
+		fixture.reconcile()
+
+		ws := fixture.workspace()
+		ws.Spec.Environments = nil
+		require.NoError(t, fixture.client.Update(context.Background(), ws))
+
+		fixture.reconcile()
+		assert.Equal(t, "Replacing", fixture.ready().Reason)
+
+		fixture.reconcile()
+		pod := new(corev1.Pod)
+		require.NoError(t, fixture.client.Get(context.Background(), fixture.key, pod))
+		assert.Nil(t, findPodVolume(pod, environmentConfigVolumeName))
+		assert.NotContains(t, pod.Spec.Containers[0].Args, "--activation-file")
+	})
+}
+
+// ROOT CAUSE:
+//
+// checkEnvironmentClaims treated a NotFound Prefix environment PVC as merely
+// pending without recreating it or reporting loss, causing an infinite 2s
+// requeue loop while the Pod waited for the deleted PVC.
+//
+// checkEnvironmentClaims now recreates a missing Prefix PVC when its source
+// is still available, or reports VolumeClaimLost without requeuing when a
+// cloned revision source PVC is gone.
+func TestWorkspaceHandlesDeletedEnvironmentClaim(t *testing.T) {
+	t.Parallel()
+
+	t.Run("recreates an out-of-band deleted Prefix environment PVC while Pod is starting", func(t *testing.T) {
+		t.Parallel()
+		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        3,
+			VolumeClaimName: testPrefixRevision,
+		})
+		claimName := volumeclaim.WorkspaceEnvironmentName(testWorkspaceName, "py")
+		fixture := newEnvironmentsFixture(
+			t,
+			environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: cloned.Name}),
+			cloned,
+		)
+		fixture.start()
+
+		claim := fixture.claim(claimName)
+		require.NoError(t, fixture.client.Delete(context.Background(), claim))
+
+		result := fixture.reconcileResult()
+		assert.Equal(t, workspaceDependencyRequeue, result.RequeueAfter)
+
+		recreated := fixture.claim(claimName)
+		require.NotNil(t, recreated.Spec.DataSource)
+		assert.Equal(t, testPrefixRevision, recreated.Spec.DataSource.Name)
+		assert.Equal(t, "3", recreated.Annotations[workspaceRevisionAnnotation])
+
+		recreated.Status.Phase = corev1.ClaimBound
+		require.NoError(t, fixture.client.Status().Update(context.Background(), recreated))
+		result = fixture.reconcileResult()
+		assert.Zero(t, result.RequeueAfter, "stop polling once the recreated PVC binds")
+	})
+
+	t.Run("reports VolumeClaimLost without spinning when a cloned Prefix source revision PVC is gone", func(t *testing.T) {
+		t.Parallel()
+		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        3,
+			VolumeClaimName: testPrefixRevision,
+		})
+		claimName := volumeclaim.WorkspaceEnvironmentName(testWorkspaceName, "py")
+		fixture := newEnvironmentsFixture(
+			t,
+			environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: cloned.Name}),
+			cloned,
+		)
+		fixture.start()
+
+		// Remove the source revision PVC reference and delete the Workspace's PVC.
+		require.NoError(t, fixture.client.Get(context.Background(), client.ObjectKeyFromObject(cloned), cloned))
+		cloned.Status.Revisions[0].VolumeClaimName = ""
+		require.NoError(t, fixture.client.Status().Update(context.Background(), cloned))
+		require.NoError(t, fixture.client.Delete(context.Background(), fixture.claim(claimName)))
+
+		result := fixture.reconcileResult()
+		assert.Zero(t, result.RequeueAfter, "do not spin on an unrecoverable missing PVC")
+		ready := fixture.ready()
+		assert.Equal(t, metav1.ConditionFalse, ready.Status)
+		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, ready.Reason)
+		assert.Contains(t, ready.Message, claimName)
+	})
+}
+
+// ROOT CAUSE:
+//
+// WorkspaceReconciler only rendered <ws>-environments ConfigMap when creating
+// a new Pod and did not watch owned ConfigMaps, so deleting or drifting the
+// ConfigMap while the Pod existed was never reconciled.
+//
+// Reconcile now ensures <ws>-environments ConfigMap matches desired data even
+// while the Pod exists, and SetupWithManager owns ConfigMaps.
+func TestWorkspaceReconcilesEnvironmentConfigMapDrift(t *testing.T) {
+	t.Parallel()
+
+	t.Run("recreates a deleted environments ConfigMap while the Pod is running", func(t *testing.T) {
+		t.Parallel()
+		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        3,
+			VolumeClaimName: testPrefixRevision,
+			Activation: &workspacesv1alpha1.EnvironmentActivation{
+				PathPrepend: []string{testEnvironmentPyBin},
+			},
+		})
+		fixture := newEnvironmentsFixture(
+			t,
+			environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: cloned.Name, Default: true}),
+			cloned,
+		)
+		fixture.start()
+		fixture.markPodReady()
+		fixture.reconcile()
+
+		require.NoError(t, fixture.client.Delete(context.Background(), fixture.configMap()))
+
+		fixture.reconcile()
+		recreated := fixture.configMap()
+		var activation processruntime.RuntimeActivation
+		require.NoError(t, json.Unmarshal([]byte(recreated.Data[environmentActivationKey]), &activation))
+		assert.Equal(t, "py", activation.Default)
+		assert.True(t, metav1.IsControlledBy(recreated, fixture.workspace()))
+	})
+
+	t.Run("restores drifted environments ConfigMap data while the Pod is running", func(t *testing.T) {
+		t.Parallel()
+		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        3,
+			VolumeClaimName: testPrefixRevision,
+			Activation: &workspacesv1alpha1.EnvironmentActivation{
+				PathPrepend: []string{testEnvironmentPyBin},
+			},
+		})
+		fixture := newEnvironmentsFixture(
+			t,
+			environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: cloned.Name, Default: true}),
+			cloned,
+		)
+		fixture.start()
+		fixture.markPodReady()
+		fixture.reconcile()
+
+		cm := fixture.configMap()
+		cm.Data[environmentActivationKey] = "corrupted"
+		require.NoError(t, fixture.client.Update(context.Background(), cm))
+
+		fixture.reconcile()
+		restored := fixture.configMap()
+		var activation processruntime.RuntimeActivation
+		require.NoError(t, json.Unmarshal([]byte(restored.Data[environmentActivationKey]), &activation))
+		assert.Equal(t, "py", activation.Default)
+	})
 }

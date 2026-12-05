@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"al.essio.dev/pkg/shellescape"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -535,11 +536,23 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Po
 	}
 	stateDirectory := runtime.join(runtime.layout.home, ".rc", "processes")
 	logPath := runtime.join(runtime.layout.home, ".rc", "rc-kube.log")
-	startup := fmt.Sprintf("set -eu\nmkdir -p %q %q\n", runtime.layout.run, stateDirectory)
+	quotedExec := shellescape.Quote(runtime.layout.executable)
+	quotedEndpoint := shellescape.Quote(runtime.layout.endpoint)
+	quotedStateDir := shellescape.Quote(stateDirectory)
+	startup := fmt.Sprintf("set -eu\nmkdir -p %s %s\n", shellescape.Quote(runtime.layout.run), quotedStateDir)
 	if len(actions) > 0 {
-		startup += fmt.Sprintf("%q %s %s %q\n", runtime.layout.executable, lifecycleCommand, actionsArgument, encoded)
+		startup += fmt.Sprintf("%s %s %s %s\n", quotedExec, lifecycleCommand, actionsArgument, shellescape.Quote(encoded))
 	}
-	startup += fmt.Sprintf("if ! %[1]q health %[2]s %[3]q >/dev/null 2>&1; then\n  nohup %[1]q %[4]s %[2]s %[3]q %[5]s %[6]q >%[7]q 2>&1 </dev/null &\nfi\nattempt=0\nuntil %[1]q health %[2]s %[3]q >/dev/null 2>&1; do\n  attempt=$((attempt + 1))\n  [ \"$attempt\" -lt 8 ] || exit 1\n  sleep 1\ndone\n", runtime.layout.executable, socketArgument, runtime.layout.endpoint, serveCommand, stateDirectoryArgument, stateDirectory, logPath)
+	startup += fmt.Sprintf(
+		"if ! %[1]s health %[2]s %[3]s >/dev/null 2>&1; then\n  nohup %[1]s %[4]s %[2]s %[3]s %[5]s %[6]s >%[7]s 2>&1 </dev/null &\nfi\nattempt=0\nuntil %[1]s health %[2]s %[3]s >/dev/null 2>&1; do\n  attempt=$((attempt + 1))\n  [ \"$attempt\" -lt 8 ] || exit 1\n  sleep 1\ndone\n",
+		quotedExec,
+		socketArgument,
+		quotedEndpoint,
+		serveCommand,
+		stateDirectoryArgument,
+		quotedStateDir,
+		shellescape.Quote(logPath),
+	)
 
 	containerLifecycle := &corev1.Lifecycle{PostStart: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{
 		Command: []string{unixShellExecutable, "-c", startup},
@@ -638,7 +651,12 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 		container.VolumeMounts = append(container.VolumeMounts, mount)
 		initContainers = []corev1.Container{install, {
 			Name: sudoersContainerName, Image: intent.Image, Command: []string{"/bin/sh", "-ec"},
-			Args: []string{fmt.Sprintf("chgrp 0 %[1]s && chmod 0755 %[1]s && printf '%%s\\n' %[2]q > %[3]s && chgrp 0 %[3]s && chmod 0440 %[3]s", sudoersMountPath, sudoersRule, sudoersFilePath)},
+			Args: []string{fmt.Sprintf(
+				"chgrp 0 %[1]s && chmod 0755 %[1]s && printf '%%s\\n' %[2]s > %[3]s && chgrp 0 %[3]s && chmod 0440 %[3]s",
+				shellescape.Quote(sudoersMountPath),
+				shellescape.Quote(sudoersRule),
+				shellescape.Quote(sudoersFilePath),
+			)},
 			SecurityContext: &corev1.SecurityContext{
 				RunAsNonRoot: &runAsNonRoot, RunAsUser: &runAsRoot, RunAsGroup: &runAsRootGroup,
 				AllowPrivilegeEscalation: &disallowPrivilegeEscalation,

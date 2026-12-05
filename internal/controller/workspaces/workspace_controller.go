@@ -594,6 +594,11 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 		return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, "Replacing", "Workspace runtime Pod topology changed")
 	}
+	if reason, message, err := r.reconcileEnvironmentConfigMap(ctx, workspace, resolved); err != nil {
+		return ctrl.Result{}, err
+	} else if reason != "" {
+		return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reason, message)
+	}
 	if failureReason, failureMessage := workspaceInitializationFailure(pod); failureReason != "" {
 		return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, failureReason, failureMessage)
 	}
@@ -1251,6 +1256,16 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		}
 		mounts = append(mounts, resolved.staticWorktreeMounts...)
 	}
+	byName := lo.SliceToMap(resolved.environments, func(environment workspacesv1alpha1.WorkspaceEnvironment) (string, workspacesv1alpha1.WorkspaceEnvironment) {
+		return environment.Name, environment
+	})
+	activeEnvironments := lo.Filter(workspace.Spec.Environments, func(entry workspacesv1alpha1.WorkspaceEnvironmentReference, _ int) bool {
+		env, ok := byName[entry.Name]
+		if !ok {
+			return true
+		}
+		return env.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix || len(env.Status.Revisions) > 0
+	})
 	topology := struct {
 		RuntimePolicy    string
 		OS               corev1.OSName
@@ -1288,6 +1303,10 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		RCKube string `json:",omitempty"`
 		// DataPlane is omitted when disabled, keeping existing Pod hashes unchanged.
 		DataPlane *rcplatform.WorkspaceDataPlanePodConfig `json:",omitempty"`
+		// Environments and PrefixEnvironments are omitted when empty, so
+		// Workspaces without environments keep their hash.
+		Environments       []workspacesv1alpha1.WorkspaceEnvironmentReference `json:",omitempty"`
+		PrefixEnvironments []workspacesv1alpha1.PinnedEnvironment             `json:",omitempty"`
 	}{
 		RuntimePolicy: workspaceRuntimePolicyVersion, OS: resolved.runtime.OS(),
 		Image: resolved.image, Mounts: mounts, ConfigMapRefs: workspace.Spec.ConfigMapRefs,
@@ -1298,8 +1317,12 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		Affinity: workspace.Spec.Affinity, RuntimeClassName: workspace.Spec.RuntimeClassName, Lifecycle: workspace.Spec.Lifecycle,
 		PriorityClassName: workspace.Spec.PriorityClassName,
 		Services:          resolved.services, ServiceEnvironment: resolved.serviceEnvironment,
-		LXCFSDir:  resolved.lxcfsDir,
-		DataPlane: resolved.dataPlane,
+		LXCFSDir:     resolved.lxcfsDir,
+		DataPlane:    resolved.dataPlane,
+		Environments: activeEnvironments,
+		PrefixEnvironments: lo.Map(resolved.prefixes, func(prefix prefixEnvironment, _ int) workspacesv1alpha1.PinnedEnvironment {
+			return prefix.pinned
+		}),
 	}
 	if resolved.runtime.OS() == corev1.Linux {
 		topology.RCKube = rcplatform.RCKubeDirectory
@@ -1619,6 +1642,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&workspacesv1alpha1.Workspace{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&corev1.Pod{}).
+		Owns(&corev1.ConfigMap{}).
 		Watches(&workspacesv1alpha1.WorkspaceExec{}, handler.EnqueueRequestsFromMapFunc(workspaceForProcess)).
 		Watches(&workspacesv1alpha1.WorkspaceEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForEnvironment)).
 		Watches(&repositoriesv1alpha1.Worktree{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForWorktree)).

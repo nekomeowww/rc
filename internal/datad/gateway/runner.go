@@ -39,8 +39,10 @@ import (
 
 	"github.com/nekomeowww/rc/internal/datad/pki"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
+	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
 // Run executes the `manager data-plane-gateway` subcommand.
@@ -117,6 +119,21 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	}
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 	log := ctrl.Log.WithName("data-plane-gateway")
+
+	shutdownTelemetry, err := telemetry.Init(context.Background(), telemetry.Config{
+		ServiceName:    "rc-datad-gateway",
+		ServiceVersion: version.Version,
+	})
+	if err != nil {
+		return fmt.Errorf("initialize OpenTelemetry: %w", err)
+	}
+	defer func() {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutdownCancel()
+		if shutdownErr := shutdownTelemetry(shutdownCtx); shutdownErr != nil {
+			log.Error(shutdownErr, "Failed to shut down OpenTelemetry")
+		}
+	}()
 
 	cfg, err := ctrl.GetConfig()
 	if err != nil {

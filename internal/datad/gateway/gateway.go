@@ -32,7 +32,9 @@ import (
 	"strings"
 	"time"
 
+	echootel "github.com/labstack/echo-otel/v5"
 	"github.com/labstack/echo/v5"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"github.com/nekomeowww/rc/internal/datad/gateway/echo/middlewares"
 	"github.com/nekomeowww/rc/internal/datad/pki"
@@ -41,6 +43,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/syncx"
+	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
 // ErrNotFound signals that the Workspace does not exist or has no Data Plane enabled.
@@ -167,6 +170,14 @@ func NewServer(resolver Resolver, certProvider ClientCertProvider, opts ...Serve
 	}
 
 	e := echo.New()
+	e.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
+		Propagators: telemetry.Propagator(),
+		Skipper: func(c *echo.Context) bool {
+			p := c.Request().URL.Path
+			return p == "/healthz" || p == "/readyz"
+		},
+	}))
+	e.Use(telemetry.TraceparentResponseMiddleware())
 
 	if len(s.corsAllowedOrigins) > 0 {
 		e.Use(middlewares.NewCORS(s.corsAllowedOrigins))
@@ -428,9 +439,10 @@ func (s *Server) transportFor(ctx context.Context, target Target) (http.RoundTri
 		protocols := new(http.Protocols)
 		protocols.SetHTTP1(true)
 		protocols.SetUnencryptedHTTP2(true)
-		return &http.Transport{
+		base := &http.Transport{
 			Protocols: protocols,
-		}, "http", nil
+		}
+		return otelhttp.NewTransport(base, otelhttp.WithPropagators(telemetry.Propagator())), "http", nil
 	}
 	if s.certProvider == nil {
 		return nil, "", errors.New("mTLS client certificate provider is not configured")
@@ -447,10 +459,11 @@ func (s *Server) transportFor(ctx context.Context, target Target) (http.RoundTri
 	if err != nil {
 		return nil, "", err
 	}
-	return &http.Transport{
+	base := &http.Transport{
 		TLSClientConfig:   tlsCfg,
 		ForceAttemptHTTP2: true,
-	}, "https", nil
+	}
+	return otelhttp.NewTransport(base, otelhttp.WithPropagators(telemetry.Propagator())), "https", nil
 }
 
 // authenticate checks caller tokens in constant time, or verifies an E2B

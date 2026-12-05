@@ -32,6 +32,7 @@ import (
 	"sync"
 	"time"
 
+	echootel "github.com/labstack/echo-otel/v5"
 	"github.com/labstack/echo/v5"
 
 	"github.com/nekomeowww/rc/internal/datad/pki"
@@ -39,6 +40,7 @@ import (
 	"github.com/nekomeowww/rc/internal/rckube"
 	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/execd"
+	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
 // Config configures the in-Pod execd Data Plane server.
@@ -106,6 +108,12 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir, runtimeUser
 	}
 
 	e := echo.New()
+	e.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
+		Propagators: telemetry.Propagator(),
+		Skipper: func(c *echo.Context) bool {
+			return c.Request().URL.Path == "/ping"
+		},
+	}))
 	e.Use(s.activityMiddleware)
 
 	reg := echox.NewRegister().WithErrorMapper(func(err error) error {

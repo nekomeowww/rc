@@ -26,7 +26,11 @@ const (
 type Plan struct {
 	StorageClassName string
 	Size             resource.Quantity
-	AccessModes      []corev1.PersistentVolumeAccessMode
+	// SourceSize is the smallest size that holds the source volume: the larger
+	// of its request and its capacity. A clone requested at this size and
+	// expanded to Size after it binds gets a filesystem of Size.
+	SourceSize  resource.Quantity
+	AccessModes []corev1.PersistentVolumeAccessMode
 }
 
 // PlanError describes a rejected plan, suitable for a Worktree Ready Condition.
@@ -82,6 +86,7 @@ func PlanClone(source *corev1.PersistentVolumeClaim, repository *repositoriesv1a
 	plan := Plan{
 		StorageClassName: *source.Spec.StorageClassName,
 		Size:             minimum.DeepCopy(),
+		SourceSize:       minimum.DeepCopy(),
 		AccessModes:      slices.Clone(source.Spec.AccessModes),
 	}
 	if repository.Spec.Storage.Size.Cmp(plan.Size) > 0 {

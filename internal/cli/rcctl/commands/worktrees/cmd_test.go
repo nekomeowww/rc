@@ -194,3 +194,15 @@ func TestWorktreeExecRejectsMissingDelimiter(t *testing.T) {
 	require.NoError(t, command.ParseFlags([]string{testWorktreeName, testExecGit, testExecStatus}))
 	assert.EqualError(t, exactCommandArgs(command, command.Flags().Args()), "expected exactly one Worktree name before --")
 }
+
+func TestAddRejectsInvalidLabelsBeforeConnecting(t *testing.T) {
+	t.Parallel()
+	command := newAddCommand(kubeconfig.NewFlags())
+	command.SetArgs([]string{"--repo", "gitlab.com/acme/tools", "--detach", "-l", "rc.ayaka.io/owner=other"})
+	command.SetOut(io.Discard)
+	command.SetErr(io.Discard)
+
+	err := command.Execute()
+
+	require.ErrorContains(t, err, "reserved for rc", "fail on the label, not on the cluster connection")
+}

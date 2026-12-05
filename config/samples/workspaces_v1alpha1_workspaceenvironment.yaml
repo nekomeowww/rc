@@ -6,6 +6,7 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: workspaceenvironment-sample
 spec:
+  scope: Home
   image: ghcr.io/nekomeowww/rc/runner:latest
   storage:
     storageClassName: truenas-nfs

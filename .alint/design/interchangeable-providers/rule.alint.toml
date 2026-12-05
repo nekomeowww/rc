@@ -1,0 +1,22 @@
+name = "interchangeable-providers"
+builtInAgent = "basic-coding-agent"
+instruction = """
+Principle:
+Sometimes one capability must be served by several interchangeable providers, backends, tools, or external dependencies. Put them behind one abstraction that can register implementations and process them as a batch. Each implementation then lives on its own, returns its own result for the caller to merge, and fails in isolation, so one failing implementation does not hide the results or errors of the others. Adding a provider then means adding an implementation, not editing a central sequence.
+
+Report a finding when the reviewed file hard-wires such alternatives, for example as a fixed sequence of calls or branches, and this causes one of these problems:
+- Adding or removing a provider requires editing the central code.
+- The first failure stops the remaining providers.
+- The providers share and mutate one accumulator instead of returning results.
+
+Use the repository: check whether an abstraction for this capability already exists, and whether the calls really are alternatives of one capability, before you report. The reviewed file is already in your input. Read other files only when they decide the question, and report as soon as you can.
+
+Anchor the finding on the start of the hard-wired sequence or branch. Describe the abstraction, the registration point, and how results and errors are combined. Do not write the code.
+
+Do not report:
+- Steps that depend on each other's results or that must run in a documented order of precedence.
+- Code where each call handles a different part of the input, for example checking or converting each section of one structure in turn. These calls are not alternatives of one capability.
+- A single provider, including one provider that reads several inputs to do its own job, or code that already iterates registered implementations.
+- Entry-point wiring that registers commands, routes, or controllers with a framework.
+- Generated code and tests.
+"""

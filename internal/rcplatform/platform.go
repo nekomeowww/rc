@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 )
 
@@ -23,6 +24,10 @@ const RCKubeDirectory = "/opt/rc/bin"
 // NeedyDirectory holds the needy that the manager installs into a Linux
 // runtime for a needy executor service.
 const NeedyDirectory = "/opt/needy/bin"
+
+// EnvironmentRoot is the directory that holds the Prefix environments of a
+// runtime, one directory per environment.
+const EnvironmentRoot = envspec.DefaultOverlayMountRoot
 
 // RCKubeExecutable is the injected rc-kube in a Linux runtime Pod.
 const RCKubeExecutable = RCKubeDirectory + "/" + runtimeContainerName
@@ -89,7 +94,7 @@ func Resolve(target Target) (Runtime, error) {
 	case corev1.Linux:
 		targetLayout = layout{home: "/home/agent", run: "/run/rc", executable: RCKubeExecutable, endpoint: "/run/rc/rc-kube.sock"}
 	case corev1.Windows:
-		targetLayout = layout{home: `C:\home\agent`, run: `C:\run\rc`, executable: windowsExecutable, endpoint: `\\.\pipe\rc-kube`}
+		targetLayout = layout{home: "/home/agent", run: "/run/rc", executable: windowsExecutable, endpoint: `\\.\pipe\rc-kube`}
 	case Darwin:
 		run := path.Join(darwinHome, ".rc", "run")
 		targetLayout = layout{home: darwinHome, run: run, executable: darwinExecutable, endpoint: path.Join(run, "rc-kube.sock")}
@@ -156,6 +161,27 @@ func injectsRCKube(pod *corev1.Pod) bool {
 
 // OS returns the validated Kubernetes Pod OS.
 func (runtime Runtime) OS() corev1.OSName { return runtime.os }
+
+// Executable returns the rc-kube that the runtime container runs.
+func (runtime Runtime) Executable() string { return runtime.layout.executable }
+
+// EnvironmentMountPath returns where a Prefix environment is mounted.
+func (runtime Runtime) EnvironmentMountPath(name string) string {
+	return runtime.MountPath(path.Join(EnvironmentRoot, name))
+}
+
+// EnvironmentConfigPath returns where the runtime mounts the files the
+// controller renders for its environments: the activation file and the
+// configs of replayed environments.
+func (runtime Runtime) EnvironmentConfigPath() string {
+	return runtime.join(runtime.layout.run, "environments")
+}
+
+// EnvironmentConfigFile returns the path of one file under
+// EnvironmentConfigPath.
+func (runtime Runtime) EnvironmentConfigFile(name string) string {
+	return runtime.join(runtime.layout.run, "environments", name)
+}
 
 // ConfigMapMountPath returns the runtime-owned mount point for one ConfigMap.
 func (runtime Runtime) ConfigMapMountPath(name string) string {
@@ -236,22 +262,23 @@ func (runtime Runtime) Process(intent ProcessIntent) processruntime.StartRequest
 	}
 }
 
-// MountPath maps an internal absolute POSIX mount location onto the target
-// drive. Keeping the same suffix lets Git for Windows resolve Linux gitdir
-// paths without mutating metadata on the shared PVC.
+// MountPath maps an internal POSIX mount location onto the target drive.
+// Relative inputs are anchored at "/" so Windows always receives a rooted
+// drive path (C:\...) rather than a drive-relative path (C:...). Keeping the
+// same suffix lets Git for Windows resolve Linux gitdir paths without
+// mutating metadata on the shared PVC.
 func (runtime Runtime) MountPath(location string) string {
+	clean := path.Clean("/" + location)
 	if runtime.os == corev1.Windows {
-		return `C:` + strings.ReplaceAll(location, "/", `\`)
+		return `C:` + strings.ReplaceAll(clean, "/", `\`)
 	}
-	return location
+	return clean
 }
 
+// join joins logical POSIX path segments and renders the result once for the
+// target OS.
 func (runtime Runtime) join(parts ...string) string {
-	joined := path.Join(parts...)
-	if runtime.os == corev1.Windows {
-		return strings.ReplaceAll(joined, "/", `\`)
-	}
-	return joined
+	return runtime.MountPath(path.Join(parts...))
 }
 
 func cloneFiles(files map[string][]byte) map[string][]byte {

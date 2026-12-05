@@ -1,0 +1,17 @@
+[tools]
+elixir = "1.19.7-otp-28"
+erlang = "28.5.0.9"
+node = "24"
+supabase = "latest"
+"npm:@supabase/pg-delta" = "1.0.0-alpha.61"
+
+[env]
+TENANT = "{% if env.TENANT %}{{ env.TENANT }}{% else %}{% set dir = config_root | split(pat='/') | last | replace(from='.', to='-') %}{% if dir == 'realtime' %}realtime-dev{% else %}{{ dir }}{% endif %}{% endif %}"
+TENANT_DUMP_IMAGES = "15=supabase/postgres:15.20.0.005 17=supabase/postgres:17.12.0.005"
+REGION = "us-east-1"
+API_JWT_SECRET = "dev"
+DB_ENC_KEY = "1234567890123456"
+METRICS_JWT_SECRET = "dev"
+DASHBOARD_USER = "admin"
+DASHBOARD_PASSWORD = "admin"
+

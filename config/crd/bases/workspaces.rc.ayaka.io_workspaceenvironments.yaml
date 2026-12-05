@@ -20,6 +20,9 @@ spec:
     - jsonPath: .status.conditions[?(@.type=='Ready')].status
       name: Ready
       type: string
+    - jsonPath: .spec.scope
+      name: Scope
+      type: string
     - jsonPath: .status.currentRevision
       name: Revision
       type: integer
@@ -55,17 +58,155 @@ spec:
           spec:
             description: spec defines the desired state of WorkspaceEnvironment
             properties:
+              buildRequest:
+                description: |-
+                  buildRequest retries the build of spec.envSpec when incremented, as
+                  rcctl env build does for an EnvSpec whose last build failed: a failed
+                  build of the same EnvSpec is replaced by a new one. A build that
+                  succeeded is not repeated, and a changed EnvSpec is built without it.
+                format: int64
+                minimum: 0
+                type: integer
+              buildSecretRefs:
+                description: |-
+                  buildSecretRefs are the secrets that EnvSpec steps may read while they
+                  run. They are mounted as files during a build and never stored in a
+                  revision.
+                items:
+                  description: EnvironmentBuildSecretReference exposes one Secret
+                    key to EnvSpec steps.
+                  properties:
+                    id:
+                      description: id is the identifier that EnvSpec steps use to
+                        read the secret.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[A-Za-z0-9][A-Za-z0-9_.-]*$
+                      type: string
+                    key:
+                      description: key is the Secret data key holding the value.
+                      minLength: 1
+                      type: string
+                    secretName:
+                      description: secretName is the Secret in the environment's namespace.
+                      minLength: 1
+                      type: string
+                  required:
+                  - id
+                  - key
+                  - secretName
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - id
+                x-kubernetes-list-type: map
               commit:
                 description: commit requests promotion of draft when incremented by
                   rcctl env commit.
                 format: int64
                 minimum: 0
                 type: integer
+              distribution:
+                description: distribution configures caches of a revision beyond its
+                  PVC snapshot.
+                properties:
+                  image:
+                    description: |-
+                      image publishes each revision's captured filesystem changes as an OCI
+                      image. Capture runs only on Linux.
+                    properties:
+                      caBundleRef:
+                        description: |-
+                          caBundleRef selects a ConfigMap key holding PEM certificates that the
+                          registry's TLS certificate chains to.
+                        properties:
+                          key:
+                            description: |-
+                              The key to select from the ConfigMap's Data field.
+                              Keys in the BinaryData field are not currently propagated to container env vars.
+                            type: string
+                          name:
+                            default: ""
+                            description: |-
+                              Name of the referent.
+                              This field is effectively required, but due to backwards compatibility is
+                              allowed to be empty. Instances of this type with an empty value here are
+                              almost certainly wrong.
+                              More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                            type: string
+                          optional:
+                            description: Specify whether the ConfigMap or its key
+                              must be defined
+                            type: boolean
+                        required:
+                        - key
+                        type: object
+                        x-kubernetes-map-type: atomic
+                      pushSecretRef:
+                        description: |-
+                          pushSecretRef names a kubernetes.io/dockerconfigjson Secret with push
+                          access to repository.
+                        properties:
+                          name:
+                            description: name is the metadata.name of the referenced
+                              resource.
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      repository:
+                        description: |-
+                          repository is the image repository without a tag or digest, such as
+                          registry.example.com/envs/py.
+                        minLength: 1
+                        type: string
+                    required:
+                    - repository
+                    type: object
+                type: object
               editorIdleTimeout:
                 description: |-
                   editorIdleTimeout controls how long an idle editor Pod remains running.
                   Zero disables automatic suspension.
                 type: string
+              envSpec:
+                description: |-
+                  envSpec defines the environment by an EnvSpec alone. The controller
+                  replays it into a new revision whenever its content changes. When
+                  omitted, revisions come only from committed Drafts.
+                properties:
+                  configMapRef:
+                    description: |-
+                      configMapRef selects the ConfigMap key holding the EnvSpec as YAML or
+                      JSON.
+                    properties:
+                      key:
+                        description: |-
+                          The key to select from the ConfigMap's Data field.
+                          Keys in the BinaryData field are not currently propagated to container env vars.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the ConfigMap or its key must
+                          be defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                required:
+                - configMapRef
+                type: object
               executionRetention:
                 description: |-
                   executionRetention bounds terminal execution history independently of this
@@ -97,9 +238,11 @@ spec:
                       rule: duration(self) > duration('0s')
                 type: object
               image:
-                description: image is the runner image string copied into each new
-                  Workspace.
-                minLength: 1
+                description: |-
+                  image is the runner image that the editor and build Pods run and that
+                  each new Workspace copies. Empty selects the controller's runner image
+                  for the environment's OS, which status.currentImage records, so
+                  Workspaces keep the image a revision was made with.
                 type: string
               nodeSelector:
                 additionalProperties:
@@ -118,6 +261,57 @@ spec:
                 x-kubernetes-validations:
                 - message: Environment OS is immutable
                   rule: self == oldSelf
+              pathPrepend:
+                description: |-
+                  pathPrepend adds directories in front of PATH, after the derived
+                  activation's own entries.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
+              scope:
+                default: Home
+                description: |-
+                  scope selects where the environment keeps its writes. Home provides a
+                  Workspace's image and home; Prefix keeps its writes under
+                  /opt/rc/envs/<name> so a Workspace can mount it next to its home.
+                enum:
+                - Home
+                - Prefix
+                type: string
+                x-kubernetes-validations:
+                - message: Environment scope is immutable
+                  rule: self == oldSelf
+              shellHooks:
+                description: |-
+                  shellHooks add inline scripts that shells source when the environment
+                  is activated, after the derived activation.
+                items:
+                  description: |-
+                    EnvironmentShellHook is a script that shells source on activation.
+
+                    outgrows the object size limit or needs sharing between environments.
+                  properties:
+                    name:
+                      description: name identifies the hook in status.activation.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    script:
+                      description: script is the POSIX shell source of the hook.
+                      maxLength: 16384
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  - script
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               storage:
                 description: storage configures current and draft home volumes.
                 properties:
@@ -193,12 +387,146 @@ spec:
                   type: object
                 type: array
             required:
-            - image
             - storage
             type: object
           status:
             description: status defines the observed state of WorkspaceEnvironment
             properties:
+              activation:
+                description: |-
+                  activation is how shells activate currentRevision: what was derived
+                  when its toolchains were materialized, followed by spec.pathPrepend
+                  and spec.shellHooks. It repeats the current entry of revisions for
+                  convenience; a consumer pinned to a revision must read that revision's
+                  activation instead.
+                properties:
+                  env:
+                    description: env lists the variables set on activation.
+                    items:
+                      description: EnvironmentVariable is one variable set on activation.
+                      properties:
+                        name:
+                          description: name is the variable name.
+                          minLength: 1
+                          type: string
+                        value:
+                          description: value is the variable value.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  pathPrepend:
+                    description: pathPrepend lists the directories put in front of
+                      PATH, in order.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  shellHooks:
+                    description: shellHooks lists the scripts sourced on activation,
+                      in order.
+                    items:
+                      description: |-
+                        EnvironmentActivationShellHook is a hook that a derived toolchain wrote
+                        into the environment, or one of spec.shellHooks.
+                      properties:
+                        name:
+                          description: name selects an entry of spec.shellHooks.
+                          type: string
+                        path:
+                          description: |-
+                            path is a script inside the environment, such as one that a
+                            detected toolchain's activation generated.
+                          type: string
+                        script:
+                          description: |-
+                            script is the body of the spec.shellHooks entry that name selected
+                            when the revision was recorded, so a Workspace pinned to the revision
+                            does not read the environment's current spec.
+                          maxLength: 16384
+                          type: string
+                      type: object
+                      x-kubernetes-validations:
+                      - message: exactly one of path and name must be set
+                        rule: has(self.path) != has(self.name)
+                      - message: script is only set with name
+                        rule: '!has(self.script) || has(self.name)'
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
+              build:
+                description: build reports the latest replay or capture of spec.envSpec.
+                properties:
+                  attempt:
+                    description: |-
+                      attempt counts the attempts at this build of the EnvSpec and request,
+                      from 1: the controller retries a failure that looks transient, such as
+                      a broken download, a bounded number of times.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  buildKey:
+                    description: buildKey identifies the EnvSpec content and inputs
+                      being built.
+                    type: string
+                  envSpecDigest:
+                    description: |-
+                      envSpecDigest is the sha256 of the EnvSpec this build builds, as in
+                      a revision's envSpecDigest, so a client that wrote spec.envSpec can
+                      tell its build from an earlier one.
+                    type: string
+                  failedStep:
+                    description: failedStep names the step that failed the build.
+                    type: string
+                  phase:
+                    description: phase is the build's lifecycle phase.
+                    enum:
+                    - Pending
+                    - Running
+                    - Succeeded
+                    - Failed
+                    type: string
+                  podName:
+                    description: podName is the Pod that runs the build.
+                    type: string
+                  request:
+                    description: request is the spec.buildRequest this build answers.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  steps:
+                    description: |-
+                      steps summarizes the build's steps in order. Long builds keep only the
+                      latest steps.
+                    items:
+                      description: EnvironmentBuildStep is the outcome of one EnvSpec
+                        step.
+                      properties:
+                        name:
+                          description: name is the step name.
+                          minLength: 1
+                          type: string
+                        status:
+                          description: status is the step's outcome.
+                          enum:
+                          - Started
+                          - Cached
+                          - Completed
+                          - Failed
+                          - Skipped
+                          type: string
+                      required:
+                      - name
+                      - status
+                      type: object
+                    maxItems: 20
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
               committedRequest:
                 description: committedRequest is the latest spec.commit value successfully
                   promoted.
@@ -304,6 +632,118 @@ spec:
                   by status.
                 format: int64
                 type: integer
+              revisions:
+                description: |-
+                  revisions lists the newest revisions, newest first. Older revisions
+                  that no Workspace pins are collected.
+                items:
+                  description: |-
+                    EnvironmentRevision is one committed state of a WorkspaceEnvironment: its
+                    EnvSpec plus the caches derived from it.
+                  properties:
+                    activation:
+                      description: |-
+                        activation is how shells activate this revision. A Workspace pinned to
+                        the revision activates it with this value, not status.activation.
+                      properties:
+                        env:
+                          description: env lists the variables set on activation.
+                          items:
+                            description: EnvironmentVariable is one variable set on
+                              activation.
+                            properties:
+                              name:
+                                description: name is the variable name.
+                                minLength: 1
+                                type: string
+                              value:
+                                description: value is the variable value.
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - name
+                          x-kubernetes-list-type: map
+                        pathPrepend:
+                          description: pathPrepend lists the directories put in front
+                            of PATH, in order.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        shellHooks:
+                          description: shellHooks lists the scripts sourced on activation,
+                            in order.
+                          items:
+                            description: |-
+                              EnvironmentActivationShellHook is a hook that a derived toolchain wrote
+                              into the environment, or one of spec.shellHooks.
+                            properties:
+                              name:
+                                description: name selects an entry of spec.shellHooks.
+                                type: string
+                              path:
+                                description: |-
+                                  path is a script inside the environment, such as one that a
+                                  detected toolchain's activation generated.
+                                type: string
+                              script:
+                                description: |-
+                                  script is the body of the spec.shellHooks entry that name selected
+                                  when the revision was recorded, so a Workspace pinned to the revision
+                                  does not read the environment's current spec.
+                                maxLength: 16384
+                                type: string
+                            type: object
+                            x-kubernetes-validations:
+                            - message: exactly one of path and name must be set
+                              rule: has(self.path) != has(self.name)
+                            - message: script is only set with name
+                              rule: '!has(self.script) || has(self.name)'
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      type: object
+                    envSpecDigest:
+                      description: |-
+                        envSpecDigest is the digest of the stored EnvSpec. A replay whose
+                        EnvSpec has the current revision's digest is skipped.
+                      type: string
+                    envSpecRef:
+                      description: |-
+                        envSpecRef names the owned ConfigMap that stores this revision's
+                        EnvSpec.
+                      properties:
+                        name:
+                          description: name is the metadata.name of the referenced
+                            resource.
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    image:
+                      description: image is the captured image by digest, when capture
+                        ran.
+                      type: string
+                    revision:
+                      description: revision is the controller-assigned revision number.
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    volumeClaimName:
+                      description: volumeClaimName is the PVC snapshot that Workspaces
+                        clone.
+                      type: string
+                  required:
+                  - revision
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - revision
+                x-kubernetes-list-type: map
             type: object
         required:
         - spec

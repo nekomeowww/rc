@@ -30,6 +30,9 @@ const (
 	EnvironmentCurrent Role = "environment-current"
 	// EnvironmentDraft stores a mutable home for the next Environment revision.
 	EnvironmentDraft Role = "environment-draft"
+	// EnvironmentBuild stores what a replay of an Environment's EnvSpec
+	// wrote, for the revision the replay produces.
+	EnvironmentBuild Role = "environment-build"
 )
 
 // Name returns a predictable DNS subdomain for a new PVC. Revision is used only
@@ -43,6 +46,8 @@ func Name(role Role, name string, revision int64) string {
 		full = fmt.Sprintf("environment-%s-current-%d", name, revision)
 	case EnvironmentDraft:
 		full = fmt.Sprintf("environment-%s-draft-%d", name, revision)
+	case EnvironmentBuild:
+		full = fmt.Sprintf("environment-%s-build-%d", name, revision)
 	case WorkspaceHome:
 		full = "workspace-" + name + "-home"
 	default:
@@ -54,6 +59,20 @@ func Name(role Role, name string, revision int64) string {
 		return full
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(full)))[:16]
+	return strings.TrimRight(full[:253-len(digest)-1], "-.") + "-" + digest
+}
+
+// WorkspaceEnvironmentName returns an unambiguous DNS subdomain for a PVC
+// holding a Prefix environment materialized for a Workspace. Because both
+// workspace and environment names may contain hyphens, a short SHA-256
+// digest over the NUL-separated pair prevents ("a-b", "c") from colliding
+// with ("a", "b-c").
+func WorkspaceEnvironmentName(workspace, environment string) string {
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(workspace+"\x00"+environment)))[:16]
+	full := fmt.Sprintf("workspace-%s-env-%s-%s", workspace, environment, digest)
+	if len(full) <= 253 {
+		return full
+	}
 	return strings.TrimRight(full[:253-len(digest)-1], "-.") + "-" + digest
 }
 
@@ -70,7 +89,10 @@ func legacyName(role Role, name string, revision int64) string {
 
 // ConflictError reports the actual PVC owner without permitting adoption.
 // A same-name CR recreated with a new UID is a different owner.
-type ConflictError struct{ message string }
+type ConflictError struct {
+	message     string
+	terminating bool
+}
 
 func (e *ConflictError) Error() string { return e.message }
 
@@ -78,6 +100,14 @@ func (e *ConflictError) Error() string { return e.message }
 func IsConflict(err error) bool {
 	var conflict *ConflictError
 	return errors.As(err, &conflict)
+}
+
+// IsTerminating reports a conflict with a PVC that is already being deleted.
+// Unlike other conflicts it resolves itself once the deletion finishes, so a
+// caller can wait for it instead of failing.
+func IsTerminating(err error) bool {
+	var conflict *ConflictError
+	return errors.As(err, &conflict) && conflict.terminating
 }
 
 // CheckOwner rejects unowned, foreign-owned, or terminating PVCs. It must run
@@ -93,7 +123,10 @@ func CheckOwner(claim *corev1.PersistentVolumeClaim, owner client.Object) error 
 	if !claim.DeletionTimestamp.IsZero() {
 		actual += "; PVC is terminating"
 	}
-	return &ConflictError{message: fmt.Sprintf("PVC %s/%s cannot be used by %T %s (UID %s): %s", claim.Namespace, claim.Name, owner, owner.GetName(), owner.GetUID(), actual)}
+	return &ConflictError{
+		message:     fmt.Sprintf("PVC %s/%s cannot be used by %T %s (UID %s): %s", claim.Namespace, claim.Name, owner, owner.GetName(), owner.GetUID(), actual),
+		terminating: !claim.DeletionTimestamp.IsZero(),
+	}
 }
 
 // Resolve pins recorded names, recovers an owned legacy PVC after an interrupted
@@ -115,6 +148,25 @@ func Resolve(ctx context.Context, reader client.Reader, owner client.Object, rol
 		return "", nil, err
 	}
 	name := Name(role, owner.GetName(), revision)
+	claim, err := lookup(ctx, reader, owner, name)
+	return name, claim, err
+}
+
+// ResolveWorkspaceEnvironment resolves a Prefix environment PVC owned by a
+// Workspace, using recorded when set or deriving the unambiguous
+// WorkspaceEnvironmentName otherwise, and checks ownership.
+func ResolveWorkspaceEnvironment(
+	ctx context.Context,
+	reader client.Reader,
+	owner client.Object,
+	workspace string,
+	environment string,
+	recorded string,
+) (string, *corev1.PersistentVolumeClaim, error) {
+	name := recorded
+	if name == "" {
+		name = WorkspaceEnvironmentName(workspace, environment)
+	}
 	claim, err := lookup(ctx, reader, owner, name)
 	return name, claim, err
 }

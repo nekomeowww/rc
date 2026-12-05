@@ -9,11 +9,11 @@ FROM node:26.14.0-bookworm-slim AS agy-tools
 
 ARG TARGETARCH
 # renovate: datasource=custom.antigravity-cli depName=agy
-ARG AGY_VERSION=1.5.22
+ARG AGY_VERSION=1.5.25
 # renovate: datasource=npm depName=bun
 ARG BUN_VERSION=1.4.5
 # renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.25.1
+ARG PNPM_VERSION=12.26.0
 
 # Provenance: Antigravity CLI installer script (https://antigravity.google/cli/install.sh)
 # publishes platform manifests with download URLs and SHA-512 checksums at:
@@ -66,7 +66,7 @@ EOF
 FROM ${RUNNER_IMAGE} AS agy
 
 # renovate: datasource=custom.antigravity-cli depName=agy
-ARG AGY_VERSION=1.5.22
+ARG AGY_VERSION=1.5.25
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="Antigravity CLI environment" \

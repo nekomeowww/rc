@@ -17,8 +17,11 @@ import (
 )
 
 const (
-	homeVolumeName       = "home"
-	runtimeVolumeName    = "rc-runtime"
+	homeVolumeName    = "home"
+	runtimeVolumeName = "rc-runtime"
+	// editorHomeVolumeName is the scratch home of a Prefix environment's
+	// editor Pod.
+	editorHomeVolumeName = "scratch-home"
 	sudoersContainerName = "configure-sudo"
 	sudoersVolumeName    = "sudoers"
 	sudoersMountPath     = "/etc/sudoers.d"
@@ -38,7 +41,9 @@ const (
 	// tini in the same directory.
 	rcKubeImageExecutable = "/usr/local/bin/rc-kube"
 	rcKubeInstallCommand  = "install"
-	transcriptCommand     = "transcript"
+	// envCommand runs the rc-kube env subcommands.
+	envCommand        = "env"
+	transcriptCommand = "transcript"
 )
 
 // rcKubeInjection returns what a Linux Pod needs to run the rc-kube of the
@@ -117,6 +122,40 @@ func needyInjection(image string) (corev1.Container, corev1.Volume, corev1.Volum
 // needyVolumeName is the emptyDir that holds the injected needy.
 const needyVolumeName = "needy-bin"
 
+// SeedHomeContainerName copies the home of the runtime image into the home
+// volume, which the runtime mounts over it.
+const SeedHomeContainerName = "seed-home"
+
+// seedHomeMountPath is where the seed container mounts the home volume, so
+// the home of the image stays visible at its own path.
+const seedHomeMountPath = "/mnt/rc/seed-home"
+
+// seedHome returns the init container that seeds the home volume from the
+// home of image once; rc-kube env seed records that in the volume.
+func (runtime Runtime) seedHome(image string, rcKubeMount corev1.VolumeMount) corev1.Container {
+	return corev1.Container{
+		Name:  SeedHomeContainerName,
+		Image: image,
+		Command: []string{
+			runtime.layout.executable,
+			envCommand,
+			"seed",
+			"--" + processruntime.EnvSeedSourceFlag,
+			runtime.layout.home,
+			"--" + processruntime.EnvSeedTargetFlag,
+			seedHomeMountPath,
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			{
+				Name:      homeVolumeName,
+				MountPath: seedHomeMountPath,
+			},
+			rcKubeMount,
+		},
+		SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
+	}
+}
+
 // Initializer runs one lifecycle action before the runtime becomes ready.
 type Initializer struct {
 	Name, Image string
@@ -157,6 +196,13 @@ type WorkspacePodIntent struct {
 	// DataPlane, when non-nil, enables the E2B envd-compatible Data Plane
 	// listener on the runtime container.
 	DataPlane *WorkspaceDataPlanePodConfig
+	// ActivationFile is the runtime activation file that rc-kube serve
+	// reads, mounted through AdditionalVolumes. Empty activates nothing.
+	ActivationFile string
+	// SeedHome copies the home of Image into the home volume before the
+	// first start of a Linux runtime, for a home that does not come from a
+	// cloned volume.
+	SeedHome bool
 }
 
 // WorkspaceDataPlanePodConfig configures the in-Pod mTLS Data Plane listeners
@@ -233,10 +279,10 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	if intent.LXCFSDir != "" && runtime.os != corev1.Linux {
 		return nil, fmt.Errorf("LXCFS mounts require a Linux runtime")
 	}
+	if intent.SeedHome && runtime.os != corev1.Linux {
+		return nil, fmt.Errorf("seeding a home from the runtime image requires a Linux runtime")
+	}
 	if runtime.os == Darwin {
-		if len(intent.Services) > 0 {
-			return nil, fmt.Errorf("darwin Workspace runtimes do not support services")
-		}
 		return runtime.darwinWorkspacePod(intent)
 	}
 	volumes := make([]corev1.Volume, 0, len(intent.AdditionalVolumes)+4)
@@ -265,6 +311,9 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		initContainers = append(initContainers, install)
 		volumes = append(volumes, volume)
 		rcKubeMounts = append(rcKubeMounts, mount)
+		if intent.SeedHome {
+			initContainers = append(initContainers, runtime.seedHome(intent.Image, mount))
+		}
 		if intent.NeedyImage != "" {
 			install, volume, mount := needyInjection(intent.NeedyImage)
 			initContainers = append(initContainers, install)
@@ -273,7 +322,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		}
 	}
 	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+4)
-	mounts = append(mounts, corev1.VolumeMount{Name: homeVolumeName, MountPath: runtime.layout.home})
+	mounts = append(mounts, corev1.VolumeMount{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)})
 	if intent.HotMountRoot != "" {
 		propagation := corev1.MountPropagationHostToContainer
 		mounts = append(mounts,
@@ -283,7 +332,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	}
 	mounts = append(mounts, slices.Clone(intent.AdditionalMounts)...)
 	mounts = append(mounts, lxcfsMounts...)
-	mounts = append(mounts, corev1.VolumeMount{Name: runtimeVolumeName, MountPath: runtime.layout.run})
+	mounts = append(mounts, corev1.VolumeMount{Name: runtimeVolumeName, MountPath: runtime.MountPath(runtime.layout.run)})
 	mounts = append(mounts, rcKubeMounts...)
 
 	// A Linux runtime without a Service Account token hides the API server
@@ -329,6 +378,9 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	serveArgs = append(serveArgs, runtimeFlags...)
 	if intent.TranscriptScope != "" {
 		serveArgs = append(serveArgs, "--transcript-scope", intent.TranscriptScope)
+	}
+	if intent.ActivationFile != "" {
+		serveArgs = append(serveArgs, "--"+processruntime.ActivationFileFlag, intent.ActivationFile)
 	}
 	if len(intent.Services) > 0 {
 		encoded, err := processruntime.EncodeServices(intent.Services)
@@ -443,7 +495,7 @@ func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
 		})
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      dataPlaneVolumeName,
-			MountPath: dataPlaneMountPath,
+			MountPath: runtime.MountPath(dataPlaneMountPath),
 			ReadOnly:  true,
 		})
 		args = append(args,
@@ -456,6 +508,15 @@ func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
 }
 
 func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, error) {
+	if len(intent.Services) > 0 {
+		return nil, fmt.Errorf("darwin Workspace runtimes do not support services")
+	}
+	// TODO: a Darwin runtime mounts no ConfigMap to read an activation file
+	// from. Pass the activation another way once Darwin Workspaces support
+	// environments.
+	if intent.ActivationFile != "" {
+		return nil, fmt.Errorf("darwin Workspace runtimes do not support activation files")
+	}
 	if intent.HomeHostPath == "" {
 		return nil, fmt.Errorf("darwin Workspace home host path is required")
 	}
@@ -463,7 +524,7 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Po
 	volumes := []corev1.Volume{{Name: homeVolumeName, VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{
 		Path: intent.HomeHostPath, Type: &hostPathType,
 	}}}}
-	mounts := []corev1.VolumeMount{{Name: homeVolumeName, MountPath: runtime.layout.home}}
+	mounts := []corev1.VolumeMount{{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)}}
 	actions := make([]lifecycle.Action, 0, len(intent.Initializers))
 	for _, initializer := range intent.Initializers {
 		actions = append(actions, initializer.Action)
@@ -514,18 +575,38 @@ type EditorPodIntent struct {
 	ServiceAccount  string
 	// RCKubeImage has the same role as in WorkspacePodIntent.
 	RCKubeImage string
+	// PrefixPath, for a Prefix environment, is where HomeClaim is mounted
+	// instead of the home, as its build and Workspaces mount it. The home
+	// is then scratch space, and processes find the prefix in
+	// PrefixVariable.
+	PrefixPath string
+	// Env holds additional environment variables set on the editor runtime
+	// container.
+	Env []corev1.EnvVar
 }
 
 // EnvironmentEditorPod compiles a final editor Pod for the target OS.
 func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod, error) {
-	automount := true
+	automount := false
 	volumes := []corev1.Volume{
 		{Name: homeVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim}}},
 		{Name: runtimeVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 	}
-	mounts := []corev1.VolumeMount{{Name: homeVolumeName, MountPath: runtime.layout.home}, {Name: runtimeVolumeName, MountPath: runtime.layout.run}}
+	mounts := []corev1.VolumeMount{{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)}, {Name: runtimeVolumeName, MountPath: runtime.MountPath(runtime.layout.run)}}
+	var env []corev1.EnvVar
+	if intent.PrefixPath != "" {
+		prefixPath := runtime.MountPath(intent.PrefixPath)
+		volumes = append(volumes, corev1.Volume{Name: editorHomeVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+		mounts = []corev1.VolumeMount{
+			{Name: homeVolumeName, MountPath: prefixPath},
+			{Name: editorHomeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)},
+			{Name: runtimeVolumeName, MountPath: runtime.MountPath(runtime.layout.run)},
+		}
+		env = append(env, corev1.EnvVar{Name: processruntime.PrefixVariable, Value: prefixPath})
+	}
+	env = append(env, intent.Env...)
 	container := corev1.Container{
-		Name: runtimeContainerName, Image: intent.Image,
+		Name: runtimeContainerName, Image: intent.Image, Env: env,
 		Command:        []string{runtime.layout.executable, serveCommand},
 		Args:           []string{socketArgument, runtime.layout.endpoint, stateDirectoryArgument, runtime.join(runtime.layout.home, ".rc", "processes")},
 		ReadinessProbe: runtime.readinessProbe(), VolumeMounts: mounts,
@@ -536,9 +617,16 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 	}
 	var initContainers []corev1.Container
 	if runtime.os == corev1.Windows {
+		// TODO: snapshot the files of Windows edit sessions once Windows
+		// editors run an injected rc-kube. Until then they run the rc-kube
+		// of their image without --edit-session, so an image built before
+		// the flag existed still starts.
 		container.Args = append(container.Command, container.Args...)
 		container.Command = nil
 	} else {
+		// The injected rc-kube has the flag, so Linux editors always take a
+		// baseline of the session.
+		container.Args = append(container.Args, "--"+processruntime.EditSessionFlag)
 		runAsRoot, runAsRootGroup := int64(0), int64(0)
 		runAsNonRoot, disallowPrivilegeEscalation, allowPrivilegeEscalation := false, false, true
 		container.SecurityContext = &corev1.SecurityContext{AllowPrivilegeEscalation: &allowPrivilegeEscalation}
@@ -584,7 +672,7 @@ func (runtime Runtime) TranscriptReaderPod(intent TranscriptPodIntent) (*corev1.
 	container := corev1.Container{
 		Name: "reader", Image: intent.Image,
 		Command:         []string{runtime.imageExecutable(), transcriptCommand, intent.ProcessID},
-		VolumeMounts:    []corev1.VolumeMount{{Name: homeVolumeName, MountPath: runtime.layout.home, ReadOnly: true}},
+		VolumeMounts:    []corev1.VolumeMount{{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home), ReadOnly: true}},
 		SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
 	}
 	volumes := []corev1.Volume{{Name: homeVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim, ReadOnly: true}}}}

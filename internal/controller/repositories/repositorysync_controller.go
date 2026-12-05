@@ -107,8 +107,14 @@ func (r *RepositorySyncReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, r.setResult(ctx, request, metav1.ConditionFalse, "JobConflict", "A Job with this request name already exists", nil)
 	}
 	// Bootstrap must have completed for the current spec. A failed sync remains
-	// retryable with a new request even though it made StorageReady false.
+	// retryable with a new request even though it made StorageReady false. A
+	// Repository that failed otherwise cannot become ready by waiting, so the
+	// request fails with the Repository's error.
 	ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
+	if ready != nil && ready.Status == metav1.ConditionFalse && ready.ObservedGeneration == repository.Generation && repositoryFailureReasons[ready.Reason] {
+		message := fmt.Sprintf("Repository %s failed (%s): %s", repository.Name, ready.Reason, ready.Message)
+		return ctrl.Result{}, r.setResult(ctx, request, metav1.ConditionFalse, "RepositoryFailed", message, nil)
+	}
 	if repository.Status.ObservedGeneration != repository.Generation || ready == nil || ready.ObservedGeneration != repository.Generation ||
 		(ready.Status != metav1.ConditionTrue && ready.Reason != repositorySyncFailed) || repository.Status.VolumeClaimName == "" {
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, r.setResult(ctx, request, metav1.ConditionUnknown, "RepositoryNotReady", "Waiting for Repository bootstrap", nil)
@@ -153,6 +159,17 @@ const (
 	repositorySyncDefaultTTL = 72 * time.Hour
 )
 
+// repositoryFailureReasons are the StorageReady reasons that stay false until
+// the Repository spec or its cluster state changes.
+var repositoryFailureReasons = map[string]bool{
+	"VolumeClaimConflict":           true,
+	"StorageClassChangeUnsupported": true,
+	"VolumeShrinkUnsupported":       true,
+	"CredentialNotFound":            true,
+	"BootstrapFailed":               true,
+	"BootstrapJobConflict":          true,
+}
+
 // expire runs only after the terminal result is recorded and consumers stop.
 // RequeueAfter restores the deadline on reconciliation, including after restart.
 func (r *RepositorySyncReconciler) expire(ctx context.Context, request *repositoriesv1alpha1.RepositorySync, terminal *metav1.Condition) (ctrl.Result, error) {
@@ -185,8 +202,8 @@ func (r *RepositorySyncReconciler) complete(ctx context.Context, request *reposi
 	if err != nil {
 		return err
 	}
-	if status != metav1.ConditionTrue && len(result.submoduleFailures) > 0 {
-		message = submoduleCheckoutFailedMessage(result.submoduleFailures)
+	if status != metav1.ConditionTrue {
+		message = checkoutFailureMessage(job, result, message)
 	}
 	if status == metav1.ConditionTrue {
 		request.Status.Commit = result.commit

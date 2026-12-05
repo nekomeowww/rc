@@ -1,0 +1,24 @@
+name = "secret-handling"
+builtInAgent = "basic-structured"
+instruction = """
+Principle:
+A secret value exists only where it is used, and only for as long as it is needed. Secret values include credentials, tokens, private keys, passwords, and the data of secret objects. A secret must not reach places that outlive its use or that other parties can read. Such places include logs, errors, events, status or condition fields, persisted files outside a dedicated secret mount or private runtime file, built images or captured layers, process arguments, and the environment or mounts of processes that do not need it.
+
+Report a finding when the reviewed file shows a secret value, or a structure that contains one, flowing into such a place. A value counts as secret only when the code shows it: it comes from a secret source, or its name, type, or documentation marks it as a credential. Also report these cases:
+- Secrets compared in a way that leaks timing.
+- Output of a step that received secrets captured into a summary without redaction. Report this where the output is first captured, not where an existing summary is copied.
+- Access to secrets granted to workloads that run untrusted code beyond the objects they need.
+- Files with secret contents written with permissions that other users can read.
+
+Anchor the finding on the line that exposes the value. Explain the exposure path and suggest the safer channel.
+
+Do not report:
+- Names, keys, IDs, or references of secrets, as opposed to their values.
+- User-supplied configuration, commands, or file contents that a user could put a secret into, but that the code does not treat as secret.
+- A secret passed to the exact process that needs it through stdin, a secret mount, or that process's own environment.
+- Environment inherited by child processes of the same user session.
+- Values copied from a resource spec into its status or events, unless the file shows that the value comes from a secret.
+- Logs and transcripts of interactive sessions that the product keeps on purpose for the same user.
+- Fields whose type or documentation marks them as non-sensitive or as references only, unless the file shows a real secret inside them.
+- Tests with fake values.
+"""

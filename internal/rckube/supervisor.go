@@ -152,6 +152,10 @@ type Supervisor struct {
 	serviceBackoff serviceBackoff
 
 	dataPlaneSeq atomic.Uint64
+
+	// shellActivation is the activation directory whose scripts the
+	// interactive shells it starts read, see ActivateShell.
+	shellActivation string
 }
 
 type credentialAlias struct {
@@ -166,6 +170,12 @@ type SupervisorOption func(*Supervisor)
 // bound; live attached clients still receive output after truncation.
 func WithMaxTranscriptBytes(limit int64) SupervisorOption {
 	return func(supervisor *Supervisor) { supervisor.maxLog = limit }
+}
+
+// WithShellActivation makes the interactive shells the supervisor starts
+// activate the environments from the scripts in directory, see ActivateShell.
+func WithShellActivation(directory string) SupervisorOption {
+	return func(supervisor *Supervisor) { supervisor.shellActivation = directory }
 }
 
 // WithRoots sets the native directories used to derive process-owned paths.

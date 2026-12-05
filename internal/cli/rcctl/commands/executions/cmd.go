@@ -209,7 +209,7 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 	if err != nil {
 		return err
 	}
-	resources, err := options.gpu.ResourceRequirements(cmd.Flags().Changed("gpu"), cmd.Flags().Changed("gpu-vram"))
+	gpu, resources, err := options.gpu.Resolve(cmd.Flags())
 	if err != nil {
 		return err
 	}
@@ -271,6 +271,7 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 	runRequest.Storage = storage
 	runRequest.Image = options.image
 	runRequest.Resources = resources
+	runRequest.GPU = gpu
 	runRequest.ServiceAccountName = options.serviceAccount
 	runRequest.AutomountServiceAccountToken = automount
 	runRequest.PodMetadata = podMetadata

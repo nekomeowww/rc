@@ -10,6 +10,7 @@ Use `rcctl` to work with Git mirrors, isolated Worktrees, persistent Workspaces,
 
 - [Installation](guides/installation.md) — install the operator, `rcctl`, Agent Skills, or a disposable local Kind cluster.
 - [Using rcctl](guides/rcctl.md) — credentials, repositories, worktrees, workspaces, `run` / `exec`, process management, lifetimes, and npm caching.
+- [Workspace Environments](guides/environments.md) — reusable environments defined by EnvSpecs: building, recording edit sessions, Home and Prefix environments, switching with `rc-env`, and the EnvSpec reference.
 - [GUI applications](guides/run-gui-applications.md) — run headless Wayland GUI applications and Computer Use workflows on Linux.
 - [Doctor](doctor.md) — read-only diagnostics for storage, runtime health, references, and deletion blockers.
 
@@ -20,7 +21,7 @@ Build an agent sandbox platform on top of Kubernetes using `rc`'s CRDs and opt-i
 - [Workspace Data Plane (`execd` & `envd`)](guides/data-plane.md) — enable `spec.dataPlane`, deploy the mTLS Data Plane Gateway, and connect with `@alibaba-group/opensandbox` (`execd`), `e2b` (`envd`), or plain HTTP/Connect clients.
 - [Workspace runtime & lifetimes (ADR 0007)](adr/0007-workspace-lifetimes.md) — retention policies, idle suspension, and maximum run duration.
 - [Resident workspace services (ADR 0009)](adr/0009-resident-workspace-services.md) — run long-lived daemons inside a Workspace without blocking idle suspension.
-- [Domain glossary](../CONTEXT.md) — canonical terminology for Repositories, Worktrees, Credentials, Workspaces, and the Data Plane.
+- [Terms and concepts](TERMS_AND_CONCEPTS.md) — shared vocabulary for Repositories, Worktrees, Credentials, Workspaces, Environments, Setups, and needy Actors.
 
 ### Cluster operators & Kubernetes developers
 
@@ -46,6 +47,7 @@ Deploy, secure, upgrade, and operate `rc` across Linux, Windows, and macOS worke
 ```text
 docs/
 ├── README.md                 <- you are here
+├── TERMS_AND_CONCEPTS.md     <- shared vocabulary
 ├── doctor.md                 <- rcctl doctor diagnostics
 ├── guides/                   <- user, SDK, and operator guides
 ├── adr/                      <- accepted & superseded Architecture Decision Records
@@ -67,7 +69,7 @@ docs/
 | Front door & overview | [`README.md`](../README.md) | Orientation, architecture at a glance, quick start, and links into `docs/` |
 | User & operator guides | `docs/guides/` | Task-focused setup, workflow, SDK, and operations guides |
 | Diagnostics reference | [`docs/doctor.md`](doctor.md) | `rcctl doctor` checks and status mapping |
-| Shared vocabulary | [`CONTEXT.md`](../CONTEXT.md) | Canonical domain terms and terms to avoid |
+| Shared vocabulary | [`docs/TERMS_AND_CONCEPTS.md`](TERMS_AND_CONCEPTS.md) | Canonical domain terms and terms to avoid |
 | Architecture decisions | `docs/adr/` | Accepted and superseded design decisions with rationale |
 | Design specifications | `docs/design/` | Detailed component contracts and behavior specs |
 | Reference notes, specs, plans & evidence | `docs/ai/references/<responsibility>/YYYY-MM-DD-<slug>-<type>.md` | Durable working designs, specs, handoffs, and reproducible evidence |

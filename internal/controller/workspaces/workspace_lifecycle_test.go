@@ -69,7 +69,7 @@ func TestLifecycleIdleOrigins(t *testing.T) {
 		workspace := lifecycleWorkspace(now)
 		// ROOT CAUSE: hasProcesses and topology resolution previously excluded
 		// zero-execution and unhealthy Workspaces from the idle decision entirely.
-		workspace.Spec.EnvironmentRef = &workspacesv1alpha1.LocalReference{Name: missingEnvironment}
+		workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: missingEnvironment}}
 		persisted, _ := reconcileLifecycle(t, lifecycleClient(t, workspace), now)
 		assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateSuspended, persisted.Spec.DesiredState)
 	})

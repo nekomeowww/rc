@@ -99,7 +99,7 @@ var _ = Describe("PVC isolation", func() {
 
 		object, reconcileWorkspace := isolationResource(ctx, isolationWorkspace, "shared-draft-2", namespace.Name)
 		workspace := object.(*workspaces.Workspace)
-		workspace.Spec.EnvironmentRef = &workspaces.LocalReference{Name: environment.Name}
+		workspace.Spec.Environments = []workspaces.WorkspaceEnvironmentReference{{Name: environment.Name}}
 		workspace.Spec.Image, workspace.Spec.Storage = "", nil
 		Expect(k8sClient.Update(ctx, workspace)).To(Succeed())
 		// ROOT CAUSE:

@@ -339,8 +339,8 @@ make docker-build docker-push IMG=$IMG
 
 ## Shared Vocabulary
 
-- Use [`CONTEXT.md`](CONTEXT.md) as the shared domain vocabulary for Repositories, Worktrees, Credentials, Workspaces, Environments, Setups, Actors, and the Data Plane.
-- When a design introduces or changes a core term, update `CONTEXT.md` instead of defining the term only inside a transient spec.
+- Use [`docs/TERMS_AND_CONCEPTS.md`](docs/TERMS_AND_CONCEPTS.md) as the shared domain vocabulary for Repositories, Worktrees, Credentials, Workspaces, Environments, Setups, and needy Actors.
+- When a design introduces or changes a core term, update `docs/TERMS_AND_CONCEPTS.md` instead of defining the term only inside a transient spec. Mark terms that have no API in the code yet as **proposed**, and link each group of terms to the ADR, design, or reference note that owns it.
 
 ## Scope Discipline
 
@@ -400,15 +400,135 @@ Skip lines that would only repeat the code. Do not add markers to code that is s
   // Reference: issue, PR, or review link when one exists.
   ```
 
-## Naming, Comments & Provenance
+## Go API Design
+
+Exported Go APIs follow the shape of [grpc-go](https://pkg.go.dev/google.golang.org/grpc#NewClient): `grpc.NewClient(target, grpc.WithTransportCredentials(creds))`. The `api-shape`, `responsibility-boundaries`, and `readable-flow` alint rules review this; revive's `exported` check rejects stutter.
+
+- **Nouns are cheap getters; everything else is a verb.** A noun name (`Name()`, `Kind()`) returns state the value already holds and cannot fail. A function that computes, hashes, validates, does I/O, or returns an error names the action: `ComputeBuildKey`, `ResolveImageRef`, `FetchImageLabels`.
+- **Constructors are `New`, `NewX`, or `NewXFromY`.** They take required inputs as parameters and optional configuration as `opts ...Option`, with `WithX(...)` functions declared next to the type. Do not add positional booleans, long parameter lists, or exported mutable package variables for configuration.
+- **Conversions name their direction and live on the target.** The target constructs itself from the source (`envspec.NewFromDevcontainer(cfg, opts...)`) or the source converts itself to a named target (`ToOCI`). A format or source package never imports the model it is converted into.
+- **Dependencies point from the specific to the general.** A data model or format package describes only itself: fields, parsing, validation. Execution (build steps, processes, I/O orchestration), specific tools or providers, and consumers depend on the model, not the other way around.
+- **Methods belong to the type whose data they use; interfaces stay small** and are declared where they are consumed (see "Naming & Comments").
+
+```go
+// Before: noun names for work that can fail, positional optional settings,
+// and the source package converting itself into the hub model.
+func (s *EnvSpec) BuildKey(baseDigest, version string) (string, error)
+func NewClient(insecure bool, caFile string, dockerConfigDir string) *Client
+func (c *Config) EnvSpec() (*envspec.EnvSpec, error) // in package devcontainer
+
+// After
+func (s *EnvSpec) ComputeBuildKey(baseDigest, version string) (string, error)
+func NewClient(opts ...Option) *Client // NewClient(WithInsecure(), WithCAFile(path))
+func NewFromDevcontainer(cfg *devcontainer.Config, opts ...Option) (*EnvSpec, error) // in package envspec
+```
+
+Kubernetes API types under `apis/` keep the conventions their generators expect.
+
+Code also has to read top to bottom: a reader sees which options go in, what work happens, and what comes out without following a chain of helpers.
+
+- **Options are data.** An `Option` only records a value. Work that can fail or does I/O (reading a file, building a transport, dialing) happens in the constructor or in the action that needs it and returns its error there. Do not store an error on the value for later methods to check.
+- **Methods are straight lines:** parse and validate, act, map the result, with early returns. Build a call's configuration once, in the constructor, instead of re-assembling it in a private helper on every call. Add a private helper only when it names a real concept or removes real duplication.
+- **Repeated mechanics get one utility.** Environment maps (merge, resolve, flatten to `KEY=value`), archive handling, and similar low-level work repeated across call sites belong in one named, tested helper, so domain code reads as domain steps.
+- **Use `github.com/samber/lo` for collection transforms** (`lo.Map`, `lo.Filter`, `lo.Keys`, `lo.FindOrElse`) when it states the intent better than a loop. Keep the loop when early returns, ordering, or error handling make it clearer.
+
+```go
+// Before: the option does I/O and defers its error; every call re-checks it
+// and rebuilds its options in a helper.
+func WithCAFile(path string) Option {
+	return func(c *Client) {
+		t, err := newCATransport(path)
+		if err != nil {
+			c.optErr = err
+			return
+		}
+		c.remoteOpts = append(c.remoteOpts, remote.WithTransport(t))
+	}
+}
+
+func (c *Client) Head(ctx context.Context, ref string) (string, error) {
+	if c.optErr != nil {
+		return "", c.optErr
+	}
+	desc, err := remote.Head(c.parse(ref), c.options(ctx)...)
+	// ...
+}
+
+// After: the option records data, the constructor does the work and fails
+// once, and the method reads input, action, result.
+func WithCAFile(path string) Option {
+	return func(o *options) { o.caFile = path }
+}
+
+func New(opts ...Option) (*Client, error) {
+	o := applyOptions(opts)
+	transport, err := newTransport(o.caFile)
+	if err != nil {
+		return nil, fmt.Errorf("create registry transport: %w", err)
+	}
+
+	return &Client{transport: transport, keychain: o.keychain}, nil
+}
+
+func (c *Client) Head(ctx context.Context, ref string) (string, error) {
+	parsed, err := name.ParseReference(ref)
+	if err != nil {
+		return "", fmt.Errorf("parse image ref %q: %w", ref, err)
+	}
+	desc, err := remote.Head(
+		parsed,
+		remote.WithContext(ctx),
+		remote.WithTransport(c.transport),
+		remote.WithAuthFromKeychain(c.keychain),
+	)
+	if err != nil {
+		return "", fmt.Errorf("registry HEAD %q: %w", ref, err)
+	}
+
+	return desc.Digest.String(), nil
+}
+```
+
+## Naming & Comments
+
+Go naming follows [Effective Go](https://go.dev/doc/effective_go#names) and the [Uber Go Style Guide](https://github.com/uber-go/guide/blob/37c45b52bf9adf36ccff5db54187cdf4d45e0cc9/style.md#L2602-L2621).
 
 - Keep third-party names intact. When renaming first-party terms, migrate producers, consumers, CRD/proto fields, tests, and current documentation together; add a migration notice to older design notes instead of rewriting historical evidence.
-- Prefer names that rely on the package boundary for context instead of repeating product, platform, or transport prefixes inside every symbol.
-- Keep existing comments intact when moving or refactoring code. Do not add comments that merely repeat what the code already says.
-- For hard-coded protocol constants, upstream quirks, or copied fixtures/tables, record provenance directly above the definition:
-  - **Permalink**: pinned to an immutable commit SHA, tagged release, or versioned specification section (never a moving branch like `main`).
-  - **Reference link**: human-readable upstream documentation or spec section.
-  - **For machine-captured data**: exact command, machine described by role and hardware only (never private hostnames), capture date, and what was scrubbed.
+- Prefer names that rely on the package boundary for context instead of repeating product, platform, or transport prefixes inside every symbol. Callers read the package name with every exported identifier, so avoid stutter (`syncx.Queue`, not `syncx.SyncQueue`) and let a well-named package keep exported functions short and action-first. Repeat the larger context only when an identifier crosses a boundary where that context is no longer obvious.
+- Name functions after the domain operation they perform, not after the layer that happens to contain them. Whether the name is a noun or a verb follows "Go API Design" above.
+- When a function derives a policy, configuration, selector, or decision from an object or request, name the domain result explicitly so callers see which decision is made.
+- Avoid identifiers that encode several layers of ownership. If a name needs several qualifiers to be understandable, reconsider the package boundary or introduce a clearer local concept.
+- Inject dependencies (a small interface defined where it is consumed, or a function field) only at real external boundaries: the Kubernetes API client, filesystem, process execution, clock, environment, OS APIs, container runtimes and registries, and the network. Do not introduce `Deps` structs or single-implementation interfaces for internal functions that only call sibling helpers or forward parameters.
+- Add clear, concise comments for utilities, parsing, OS interaction, wire formats, scheduling, persistence, and reconciliation steps when the intent, invariant, or platform constraint is not obvious from names and local context. Do not add comments that merely repeat what the code already says.
+- Keep existing comments intact when moving, refactoring, fixing, or updating code, and move them with the code. Remove a comment only when it is wrong or when the surrounding code fully preserves its context; otherwise replace it with a clearer one.
+- Choose the comment by what it carries:
+  - Doc comment on an exported identifier: what it is or does, and its contract (inputs, guarantees, errors). Do not describe its history or its implementation steps.
+  - Inline comment: why the code is written this way, when the reason is not obvious (a constraint, an invariant, an ordering requirement). Do not narrate what the next line does.
+  - Marker comment: deferrals, open questions, quirks, and workarounds. See "Code Markers" above.
+  - `ROOT CAUSE:` comment: above a regression test. See "Test Names and Regression Tests" above.
+- When you change behavior, update or delete every comment that describes it in the same change. A comment that contradicts the code is a bug.
+
+## Provenance of Hard-coded and Copied Data
+
+rc implements other projects' protocols and formats, so it carries values that come from somewhere else: E2B `envd` and OpenSandbox `execd` wire constants and payloads, Kubernetes and OCI media types and annotations, Dev Container schema fields, image references and digests, upstream quirks, and copied test fixtures and tables. A reader must be able to tell where each one came from and check it again.
+
+Every such value, table, file, or copied snippet carries its provenance where it is defined: a comment directly above it, a header comment in a data file, or a `SOURCES.md` next to a directory of fixtures.
+
+- **Permalink**: a URL pinned to an immutable revision, with line anchors where the format allows (`https://github.com/<org>/<repo>/blob/<commit>/<path>#L10-L24`), a tagged release, a versioned specification section, or a dated archive snapshot when the page has no versions. Never link a moving branch (`main`, `master`).
+- **Reference link**: the human-readable page that explains the value (specification section, man page, upstream documentation).
+- **For machine-captured data**: the exact command, the machine by role and hardware only (see [Private Data](#private-data)), the capture date, and what was removed or changed.
+- **For derived values**: how they were derived from the source, so a reviewer can redo it.
+
+Format in Go:
+
+```go
+// Source: https://github.com/<org>/<repo>/blob/<commit>/<path>#L40-L58
+// Reference: <specification or documentation section>
+// NOTICE: why the value is what it is, when that is not obvious.
+const exampleHeader = "X-Example-Header"
+```
+
+In YAML, JSON, and other data files, use the file's comment syntax (or a sibling `SOURCES.md` when the format has no comments) at the top of the file or the entry. If a source has no stable permalink, say so and give the retrieval date. A value without provenance is a review finding; when you touch one, add its provenance or a `TODO:` marker naming what is missing.
 
 ## Documentation Workflow
 
@@ -423,9 +543,19 @@ Skip lines that would only repeat the code. Do not add markers to code that is s
 ## Private Data
 
 - Do not put private data in the repository or on GitHub (code, tests, fixtures, docs, comments, commit messages, PR/issue text, or review replies).
-- Private data includes real cluster names, node names, SSH host aliases, private domains/IPs, cloud account IDs, local filesystem paths, usernames/emails, tokens, and internal task IDs.
+- Private data is data about a real person, device, deployment, or network: real cluster, node, and namespace names, SSH host aliases, host names, private domains/IPs, cloud account IDs, local filesystem paths, device names, usernames/emails, tokens, internal task IDs, and recorded content.
+- If a value looks private, treat it as private. A host alias from `~/.ssh/config`, a kubeconfig context, or a path from the user's machine is private. Do not copy values from the user's configuration, logs, traces, or command output into a commit.
 - Use reserved placeholders in examples, tests, and evidence notes: `example.com`, `registry.example.com`, `user@example.com`, `192.0.2.0/24`, `198.51.100.0/24`, `/home/user`, `/Users/user`. Describe machines by role and hardware only (for example, "a Linux Kubernetes GPU node with RTX 3090, CUDA UMD 13.3"), never by hostname.
 - Before committing or pushing, scan the diff and commit message for private data.
+- If private data is already on GitHub, stop and tell the user. Do not rewrite pushed history without approval.
+
+## Skills
+
+Repository skills for agents working on rc live in `.agents/skills/`; `.claude/skills` is a symlink to that directory so Claude Code loads the same skills. The installable skills under `skills/` are for rc users (`rcctl`, cluster setup, remote access), not for changing this repository.
+
+- Use `create-pr` when preparing or updating PRs, or when auditing specified revisions for caller-visible changes (Go APIs, CRD fields, CLI commands, wire formats).
+- Use `use-buf` and `use-buf-plugins` when changing `apis/proto/` or the `buf*.yaml` configuration.
+- Use `use-testify` when writing or reviewing Go tests that use `testify`.
 
 ## References
 
@@ -439,6 +569,11 @@ Skip lines that would only repeat the code. Do not add markers to code that is s
 - **API Conventions**: https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md
 - **Operator Pattern**: https://kubernetes.io/docs/concepts/extend-kubernetes/operator/
 - **Markers Reference**: https://book.kubebuilder.io/reference/markers.html
+
+### Go Style
+- **Effective Go**: https://go.dev/doc/effective_go
+- **Uber Go Style Guide** (pinned): https://github.com/uber-go/guide/blob/37c45b52bf9adf36ccff5db54187cdf4d45e0cc9/style.md
+- **Keeping Your Modules Compatible**: https://go.dev/blog/module-compatibility
 
 ### Tools & Libraries
 - **controller-runtime**: https://github.com/kubernetes-sigs/controller-runtime

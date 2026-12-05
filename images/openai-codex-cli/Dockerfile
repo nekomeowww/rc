@@ -10,9 +10,9 @@ FROM node:26.14.0-bookworm-slim AS codex
 # renovate: datasource=npm depName=bun
 ARG BUN_VERSION=1.4.5
 # renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.173.0
+ARG CODEX_VERSION=0.174.0
 # renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.25.1
+ARG PNPM_VERSION=12.26.0
 
 RUN <<'EOF'
 set -eu
@@ -32,7 +32,7 @@ EOF
 FROM ${RUNNER_IMAGE} AS openai-codex-cli
 
 # renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.173.0
+ARG CODEX_VERSION=0.174.0
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="OpenAI Codex CLI environment" \

@@ -10,6 +10,8 @@ ARG TARGETARCH
 
 WORKDIR /workspace
 COPY go.mod go.sum ./
+# rc requires the enva module through a replace directive.
+COPY enva/go.mod enva/go.sum ./enva/
 RUN go mod download
 
 COPY . .
@@ -28,7 +30,7 @@ FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tools
 
 ARG TARGETARCH
 # renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.*)$
-ARG MISE_VERSION=2026.12.1
+ARG MISE_VERSION=2026.12.3
 # renovate: datasource=github-releases depName=moonrepo/proto extractVersion=^v(?<version>.*)$
 ARG PROTO_VERSION=0.64.2
 
@@ -47,7 +49,7 @@ FROM node:26.14.0-bookworm-slim AS runner
 # renovate: datasource=npm depName=corepack
 ARG COREPACK_VERSION=0.36.0
 # renovate: datasource=npm depName=@lobehub/cli
-ARG LOBEHUB_CLI_VERSION=0.0.344
+ARG LOBEHUB_CLI_VERSION=0.0.398
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="rc runner"
@@ -105,6 +107,18 @@ groupadd --gid 65532 rc
 useradd --uid 65532 --gid 65532 --create-home --shell /bin/bash rc
 git config --system --add safe.directory '*'
 install -d -m 0700 -o 1000 -g 1000 /tmp/cache
+EOF
+
+# Source the rc-env profile stub that rc-kube writes at Pod start (see
+# internal/rckube/activation.go): login shells through /etc/profile.d,
+# interactive bash through /etc/bash.bashrc, and sh through ENV, which rc-kube
+# sets.
+RUN <<'EOF'
+set -eu
+cat > /etc/profile.d/zz-rc-env.sh <<'PROFILE'
+if [ -r /run/rc/env/profile.sh ]; then . /run/rc/env/profile.sh; fi
+PROFILE
+cat /etc/profile.d/zz-rc-env.sh >> /etc/bash.bashrc
 EOF
 
 # Linux runtime Pods run the rc-kube and tini injected by the controller from

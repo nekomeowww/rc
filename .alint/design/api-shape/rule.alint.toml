@@ -1,0 +1,25 @@
+name = "api-shape"
+builtInAgent = "basic-coding-agent"
+instruction = """
+Principle:
+An exported Go API should read like a well-designed library client: a caller can tell from a name alone what a call costs and what it gives back, and can create a value without memorising argument order. A name is a noun only when it returns something the value already holds, cheaply and without failing. Anything that computes, hashes, validates, converts, reads or writes outside the process, or can return an error is named for the action it performs. A conversion names its direction: the target constructs itself from the source, or the source converts itself to a named target. A constructor is named `New` or `New` plus the type it returns, takes the required inputs as parameters, and takes optional configuration through variadic functional options declared next to the type, so new options do not break callers. Configuration lives in those options or in an exported option type, not in exported mutable package variables or in long lists of positional parameters of the same type. Behavior is a method of the type whose data it uses, and interfaces stay small, declared where they are consumed.
+
+Report a finding when an exported declaration in the reviewed file breaks this shape in a way a caller would notice:
+- A function or method with a noun name that does real work: it computes or derives a value, validates, performs I/O, or returns an error.
+- A function that creates and returns a value of one of the package's types without the `New` prefix, or a `New` function whose name hides what it builds, for example one that returns another package's type or a different concept than the package's own.
+- A conversion whose name does not say its direction, for example a method named after the target type alone.
+- A constructor that takes optional settings as positional parameters, boolean flags, or a growing parameter list, or a package that configures behavior through exported mutable variables.
+- Behavior written as a free function that takes the owning type as its first argument and only reads that type's data, when it belongs on the type.
+
+Use the repository: read how callers use the declaration and what it calls, to decide whether it is cheap, whether it can fail, and which type owns it. The reviewed file is already in your input. Read other files only when they decide the question, and report as soon as you can.
+
+Anchor the finding on the declaration. Say which part of the shape it breaks and suggest the shape of the fix, such as a verb that names the work or the form of the constructor, without writing the code.
+
+Do not report:
+- Cheap accessors that return stored or trivially derived state and cannot fail, even when they have no verb.
+- Names and signatures an external contract requires: standard interfaces and their methods, framework callbacks, generated code, and Kubernetes API types with their conventional methods.
+- Constructors of plain data structs that a caller is meant to fill with a composite literal, and unexported helpers.
+- Options structs passed to a single call when the package already uses that form consistently.
+- Where a conversion lives, or which package imports which. A separate rule judges those.
+- Tests.
+"""

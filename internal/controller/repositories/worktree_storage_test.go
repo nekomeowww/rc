@@ -10,6 +10,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -33,6 +34,7 @@ const (
 	cloneStorageTestParent            = "parent"
 	cloneStorageTestReplacement       = "replacement-parent"
 	cloneStorageTestSpecChangedReason = "VolumeClaimSpecChanged"
+	testCSIProvisioner                = "csi.example.com"
 )
 
 func cloneStorageFixture(t *testing.T) (client.WithWatch, *repositoriesv1alpha1.Repository, *corev1.PersistentVolumeClaim, *repositoriesv1alpha1.Worktree) {
@@ -42,6 +44,7 @@ func cloneStorageFixture(t *testing.T) (client.WithWatch, *repositoriesv1alpha1.
 	require.NoError(t, batchv1.AddToScheme(scheme))
 	require.NoError(t, coordinationv1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+	require.NoError(t, storagev1.AddToScheme(scheme))
 	repository := &repositoriesv1alpha1.Repository{
 		ObjectMeta: metav1.ObjectMeta{Name: cloneStorageTestParent, Namespace: metav1.NamespaceDefault, UID: "parent-uid", Generation: 1},
 		Spec:       repositoriesv1alpha1.RepositorySpec{Storage: repositoriesv1alpha1.RepositoryStorageSpec{StorageClassName: cloneStorageTestClass, Size: resource.MustParse("60Gi")}},
@@ -190,7 +193,7 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 			// source. Only explicit Worktree storage constrains an existing child.
 			plan := worktreestorage.Plan{StorageClassName: cloneStorageTestClass, Size: resource.MustParse("60Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}
 			claimName := volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)
-			claim := worktreeVolumeClaim(worktree, claimName, source.Name, plan)
+			claim := worktreeVolumeClaim(worktree, claimName, source.Name, plan, false)
 			require.NoError(t, controllerutil.SetControllerReference(worktree, claim, c.Scheme()))
 			claim.Status.Phase = corev1.ClaimBound
 			if tt.configure != nil {
@@ -240,4 +243,137 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 			assert.Equal(t, claim.Spec, persisted.Spec, "recovery must not rewrite the child")
 		})
 	}
+}
+
+// TestWorktreeCloneLargerThanSourceExpandsAfterBind covers a Worktree that asks
+// for more space than its Repository volume. CSI drivers that clone at the
+// source size grow the block device for a larger request but leave the
+// filesystem at the source size, so rc clones at the source size and then
+// expands the bound claim, which makes the kubelet grow the filesystem.
+func TestWorktreeCloneLargerThanSourceExpandsAfterBind(t *testing.T) {
+	ctx := t.Context()
+	c, _, _, worktree := cloneStorageFixture(t)
+	require.NoError(t, c.Create(ctx, &storagev1.StorageClass{
+		ObjectMeta:           metav1.ObjectMeta{Name: cloneStorageTestClass},
+		Provisioner:          testCSIProvisioner,
+		AllowVolumeExpansion: new(true),
+	}))
+	worktree.Spec.Storage = &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantityPointer("80Gi")}
+	require.NoError(t, c.Update(ctx, worktree))
+	key := client.ObjectKeyFromObject(worktree)
+	reconciler := &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
+	claimKey := client.ObjectKey{Namespace: worktree.Namespace, Name: volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)}
+	reconcileReason := func() string {
+		t.Helper()
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.NoError(t, c.Get(ctx, key, worktree))
+		ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
+		require.NotNil(t, ready)
+		return ready.Reason
+	}
+
+	assert.Equal(t, "Provisioning", reconcileReason())
+	claim := new(corev1.PersistentVolumeClaim)
+	require.NoError(t, c.Get(ctx, claimKey, claim))
+	assert.Equal(t, "60Gi", claim.Spec.Resources.Requests.Storage().String(), "clone at the source size")
+	assert.Equal(t, "80Gi", claim.Annotations[worktreeExpandToAnnotation], "record the size to expand to")
+
+	claim.Status.Phase = corev1.ClaimBound
+	claim.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("60Gi")}
+	require.NoError(t, c.Status().Update(ctx, claim))
+	assert.Equal(t, "Expanding", reconcileReason())
+	require.NoError(t, c.Get(ctx, claimKey, claim))
+	assert.Equal(t, "80Gi", claim.Spec.Resources.Requests.Storage().String(), "expand the bound clone")
+	assert.False(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady), "do not mount a volume that is still expanding")
+	assert.Equal(t, "Expanding", reconcileReason(), "wait while the volume has not grown")
+	assert.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: worktreeBootstrapJobName(worktree)}, new(batchv1.Job))), "do not check out before the volume grew")
+
+	// The resizer grew the volume; the kubelet grows the filesystem when the
+	// bootstrap Job mounts it.
+	claim.Status.Conditions = []corev1.PersistentVolumeClaimCondition{{Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue}}
+	require.NoError(t, c.Status().Update(ctx, claim))
+	assert.Equal(t, "Initializing", reconcileReason())
+	assert.True(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady))
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: worktreeBootstrapJobName(worktree)}, new(batchv1.Job)))
+}
+
+func TestWorktreeCloneExpansionWaitsForCapacityOrReportsResizeErrors(t *testing.T) {
+	for name, tt := range map[string]struct {
+		status     corev1.PersistentVolumeClaimStatus
+		wantReason string
+		wantText   string
+	}{
+		"capacity reached": {
+			status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound, Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("80Gi")}},
+			wantReason: "Initializing",
+		},
+		"controller resize error": {
+			status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound, Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("60Gi")}, Conditions: []corev1.PersistentVolumeClaimCondition{{
+				Type: corev1.PersistentVolumeClaimControllerResizeError, Status: corev1.ConditionTrue, Message: "volume is in use",
+			}}},
+			wantReason: "Expanding",
+			wantText:   "volume is in use",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			c, _, _, worktree := cloneStorageFixture(t)
+			require.NoError(t, c.Create(ctx, &storagev1.StorageClass{
+				ObjectMeta:           metav1.ObjectMeta{Name: cloneStorageTestClass},
+				Provisioner:          testCSIProvisioner,
+				AllowVolumeExpansion: new(true),
+			}))
+			worktree.Spec.Storage = &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantityPointer("80Gi")}
+			require.NoError(t, c.Update(ctx, worktree))
+			key := client.ObjectKeyFromObject(worktree)
+			reconciler := &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			require.NoError(t, err)
+			claim := new(corev1.PersistentVolumeClaim)
+			require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)}, claim))
+			claim.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("80Gi")
+			require.NoError(t, c.Update(ctx, claim))
+			claim.Status = tt.status
+			require.NoError(t, c.Status().Update(ctx, claim))
+
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			require.NoError(t, err)
+			require.NoError(t, c.Get(ctx, key, worktree))
+			ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
+			require.NotNil(t, ready)
+			assert.Equal(t, tt.wantReason, ready.Reason)
+			assert.Contains(t, ready.Message, tt.wantText)
+		})
+	}
+}
+
+func TestWorktreeCloneLargerThanSourceWithoutExpansionRequestsTheFullSize(t *testing.T) {
+	for name, class := range map[string]*storagev1.StorageClass{
+		"expansion disabled": {ObjectMeta: metav1.ObjectMeta{Name: cloneStorageTestClass}, Provisioner: testCSIProvisioner},
+		"class not found":    nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			c, _, _, worktree := cloneStorageFixture(t)
+			if class != nil {
+				require.NoError(t, c.Create(ctx, class))
+			}
+			worktree.Spec.Storage = &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantityPointer("80Gi")}
+			require.NoError(t, c.Update(ctx, worktree))
+			reconciler := &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
+			require.NoError(t, err)
+
+			claim := new(corev1.PersistentVolumeClaim)
+			require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)}, claim))
+			assert.Equal(t, "80Gi", claim.Spec.Resources.Requests.Storage().String(), "a class that cannot expand gets the full size at creation")
+			assert.NotContains(t, claim.Annotations, worktreeExpandToAnnotation)
+		})
+	}
+}
+
+func quantityPointer(value string) *resource.Quantity {
+	quantity := resource.MustParse(value)
+	return &quantity
 }

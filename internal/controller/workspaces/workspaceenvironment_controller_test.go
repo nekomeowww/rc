@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -57,6 +58,7 @@ func TestWorkspaceEnvironmentReconcileCreatesCurrentVolume(t *testing.T) {
 		},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		WithIndex(&workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames).
 		WithStatusSubresource(environment, &corev1.PersistentVolumeClaim{}).
 		WithObjects(environment).
 		Build()
@@ -152,6 +154,7 @@ func TestWorkspaceEnvironmentReplacesEditorAfterSpecChange(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(environment, editor, scheme))
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		WithIndex(&workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames).
 		WithStatusSubresource(environment, editor).
 		WithObjects(environment, editor).
 		Build()
@@ -200,6 +203,7 @@ func TestWorkspaceEnvironmentReconcileCommitsIdleDraft(t *testing.T) {
 	current.Status.Phase = corev1.ClaimBound
 	draft.Status.Phase = corev1.ClaimBound
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		WithIndex(&workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames).
 		WithStatusSubresource(environment, current, draft, editor).
 		WithObjects(environment, current, draft, editor).
 		Build()
@@ -221,8 +225,11 @@ func TestWorkspaceEnvironmentReconcileCommitsIdleDraft(t *testing.T) {
 	assertions.Equal(int64(1), persisted.Status.CommittedRequest, "acknowledge commit request")
 	assertions.Empty(persisted.Status.DraftVolumeClaimName, "clear promoted draft")
 	assertions.Empty(persisted.Status.EditorPodName, "clear stopped editor")
+	requirements.Len(persisted.Status.Revisions, 1, "the blank revision it was drafted from holds nothing, and nothing pins it")
+	assertions.Equal(int64(2), persisted.Status.Revisions[0].Revision)
+	assertions.Equal(draft.Name, persisted.Status.Revisions[0].VolumeClaimName)
 	oldCurrent := new(corev1.PersistentVolumeClaim)
-	assertions.Error(kubeClient.Get(ctx, types.NamespacedName{Name: current.Name, Namespace: current.Namespace}, oldCurrent), "delete previous current PVC")
+	assertions.True(apierrors.IsNotFound(kubeClient.Get(ctx, types.NamespacedName{Name: current.Name, Namespace: current.Namespace}, oldCurrent)), "collect the blank revision's PVC")
 }
 
 func TestWorkspaceEnvironmentImageOnlyAdvancesOnCommit(t *testing.T) {
@@ -283,4 +290,34 @@ func TestEnvironmentRejectsForeignDraftBeforeMountOrCommit(t *testing.T) {
 	pods := new(corev1.PodList)
 	require.NoError(t, kube.List(t.Context(), pods))
 	require.Empty(t, pods.Items, "do not mount foreign data")
+}
+
+func TestWorkspaceEnvironmentWithoutAnImageNeedsARunnerImage(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+	environment := &workspacesv1alpha1.WorkspaceEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "imageless", Namespace: testNamespace, UID: types.UID("environment-uid")},
+		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+			Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
+		},
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		WithIndex(&workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames).
+		WithStatusSubresource(environment).
+		WithObjects(environment).
+		Build()
+	reconciler := &WorkspaceEnvironmentReconciler{Client: kubeClient, Scheme: scheme}
+	key := client.ObjectKeyFromObject(environment)
+
+	_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	persisted := new(workspacesv1alpha1.WorkspaceEnvironment)
+	require.NoError(t, kubeClient.Get(context.Background(), key, persisted))
+	ready := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady)
+	require.NotNil(t, ready)
+	assert.Equal(t, reasonImageRequired, ready.Reason)
+	assert.Error(t, kubeClient.Get(context.Background(), types.NamespacedName{Name: "environment-imageless-current-1", Namespace: testNamespace}, new(corev1.PersistentVolumeClaim)), "nothing is created without an image")
 }

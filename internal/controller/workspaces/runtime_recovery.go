@@ -99,16 +99,17 @@ func (r *WorkspaceReconciler) persistTerminalRuntimePlan(ctx context.Context, wo
 		return err
 	}
 	previous := current.DeepCopy()
-	current.Status.ObservedGeneration = current.Generation
+	generation := reconciledGeneration(ctx, current)
+	current.Status.ObservedGeneration = generation
 	// Ready carries the stable RuntimeTerminal reason; Degraded tells whether
 	// the runtime completed or failed.
 	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
 		Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse,
-		ObservedGeneration: current.Generation, Reason: workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, Message: plan.message,
+		ObservedGeneration: generation, Reason: workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, Message: plan.message,
 	})
 	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
 		Type: workspacesv1alpha1.WorkspaceConditionDegraded, Status: metav1.ConditionTrue,
-		ObservedGeneration: current.Generation, Reason: plan.reason, Message: plan.message,
+		ObservedGeneration: generation, Reason: plan.reason, Message: plan.message,
 	})
 	if apiequality.Semantic.DeepEqual(previous.Status, current.Status) {
 		return nil

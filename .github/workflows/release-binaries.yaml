@@ -54,12 +54,13 @@ jobs:
         uses: goreleaser/goreleaser-action@v7 # v7.3.0
         with:
           distribution: goreleaser
-          version: v2.20.3
+          version: v2.20.4
           args: release --clean --draft
         env:
           CONTROLLER_IMAGE: ghcr.io/${{ github.repository }}/controller
           RUNNER_IMAGE: ghcr.io/${{ github.repository }}/runner
           RC_KUBE_IMAGE: ghcr.io/${{ github.repository }}/rc-kube
+          ENV_TOOLS_IMAGE: ghcr.io/${{ github.repository }}/env-tools
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MACOS_SIGN_P12: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE }}
           MACOS_SIGN_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}

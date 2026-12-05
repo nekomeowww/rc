@@ -198,11 +198,36 @@ func (r *WorkspaceReconciler) cleanFailedHotMount(ctx context.Context, workspace
 	return true, "", nil
 }
 
-func (r *WorkspaceReconciler) ensureFailedHotMountClean(ctx context.Context, workspace *workspacesv1alpha1.Workspace, helper *corev1.Pod) (bool, string, error) {
+// settleExitedHotMount cleans up after an exited helper and then deletes it so
+// reconcileHotMounts can start a replacement. It returns an empty reason when
+// the helper has not exited.
+func (r *WorkspaceReconciler) settleExitedHotMount(ctx context.Context, workspace *workspacesv1alpha1.Workspace, helper *corev1.Pod, mount hotWorktreeMount, desired bool) (string, string, error) {
 	if helper.Status.Phase != corev1.PodFailed && helper.Status.Phase != corev1.PodSucceeded {
-		return true, "", nil
+		return "", "", nil
 	}
-	return r.cleanFailedHotMount(ctx, workspace, helper)
+	cleaned, message, err := r.cleanFailedHotMount(ctx, workspace, helper)
+	if err != nil {
+		return "", "", err
+	}
+	if !cleaned {
+		return "HotMountCleanup", message, nil
+	}
+	// An exited helper (for example after a node reboot restarted the runtime
+	// container in place) no longer holds its mount once cleanup succeeded.
+	// Replace it so the mount is published again; active processes do not
+	// block this because nothing is mounted any more.
+	// TODO: back off a helper that exits on every start (for example a broken
+	// Worktree PVC); it is replaced once per requeue today. Add a per-mount
+	// backoff when such a crash loop is observed.
+	if helper.DeletionTimestamp.IsZero() {
+		if err := r.Delete(ctx, helper, client.Preconditions{UID: &helper.UID}); err != nil && !errors.IsNotFound(err) {
+			return "", "", fmt.Errorf("delete exited hot Worktree mount Pod: %w", err)
+		}
+	}
+	if !desired {
+		return reasonUnmounting, "Hot Worktree mount is stopping", nil
+	}
+	return "HotMountFailed", fmt.Sprintf("Hot Worktree mount %s exited; remounting", mount.name), nil
 }
 
 func hotMountSignature(mount hotWorktreeMount) string {
@@ -314,7 +339,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace 
 		return false, "", "", err
 	}
 	if !clean {
-		return false, "Unmounting", message, nil
+		return false, reasonUnmounting, message, nil
 	}
 	wanted := make(map[string]hotWorktreeMount, len(desired))
 	for _, mount := range desired {
@@ -328,12 +353,12 @@ func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace 
 		}
 		mount, exists := wanted[pod.Name]
 		signature := hotMountSignature(mount)
-		cleaned, message, err := r.ensureFailedHotMountClean(ctx, workspace, pod)
+		reason, message, err := r.settleExitedHotMount(ctx, workspace, pod, mount, exists)
 		if err != nil {
 			return false, "", "", err
 		}
-		if !cleaned {
-			return false, "HotMountCleanup", message, nil
+		if reason != "" {
+			return false, reason, message, nil
 		}
 		if !exists || pod.Annotations[hotMountSignatureAnnotation] != signature || runtime == nil || pod.Annotations[hotMountRuntimeUIDAnnotation] != string(runtime.UID) {
 			if active {
@@ -344,7 +369,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace 
 					return false, "", "", fmt.Errorf("delete hot Worktree mount Pod: %w", err)
 				}
 			}
-			return false, "Unmounting", "Hot Worktree mount is stopping", nil
+			return false, reasonUnmounting, "Hot Worktree mount is stopping", nil
 		}
 		current[pod.Name] = pod
 	}
@@ -372,9 +397,6 @@ func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace 
 				return false, "", "", fmt.Errorf("create hot Worktree mount Pod: %w", err)
 			}
 			return false, "Mounting", fmt.Sprintf("Hot Worktree mount %s is starting", mount.name), nil
-		}
-		if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
-			return false, "HotMountFailed", fmt.Sprintf("Hot Worktree mount %s exited", mount.name), nil
 		}
 		if !podReady(pod) {
 			return false, "Mounting", fmt.Sprintf("Hot Worktree mount %s is starting", mount.name), nil

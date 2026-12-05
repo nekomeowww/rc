@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -72,6 +73,7 @@ type RunRequest struct {
 	Storage                      *workspacesv1alpha1.PersistentStorageSpec
 	Image                        string
 	Resources                    corev1.ResourceRequirements
+	GPU                          *workspacesv1alpha1.WorkspaceGPU
 	ServiceAccountName           string
 	AutomountServiceAccountToken *bool
 	// PodMetadata and PriorityClassName apply only to a new Workspace.
@@ -142,7 +144,9 @@ func (runner *Runner) validateExistingTarget(ctx context.Context, workspace *wor
 	}
 
 	if request.Environment != "" {
-		if workspace.Spec.EnvironmentRef == nil || workspace.Spec.EnvironmentRef.Name != request.Environment {
+		if !lo.ContainsBy(workspace.Spec.Environments, func(entry workspacesv1alpha1.WorkspaceEnvironmentReference) bool {
+			return entry.Name == request.Environment
+		}) {
 			return fmt.Errorf("workspace %q does not use WorkspaceEnvironment %q", workspace.Name, request.Environment)
 		}
 	}
@@ -201,7 +205,29 @@ func (runner *Runner) validateExistingTarget(ctx context.Context, workspace *wor
 			return fmt.Errorf("workspace %q does not provide requested resource %s=%s", workspace.Name, name, required.String())
 		}
 	}
+	if request.GPU != nil {
+		return validateGPURequirement(workspace, *request.GPU)
+	}
 
+	return nil
+}
+
+// validateGPURequirement rejects a Workspace whose spec.gpu provides less
+// than required in any field.
+func validateGPURequirement(workspace *workspacesv1alpha1.Workspace, required workspacesv1alpha1.WorkspaceGPU) error {
+	available := workspace.Spec.GPU
+	if available == nil {
+		available = new(workspacesv1alpha1.WorkspaceGPU)
+	}
+	if required.Count > available.Count {
+		return fmt.Errorf("workspace %q does not provide requested GPU count %d", workspace.Name, required.Count)
+	}
+	if required.Memory != nil && (available.Memory == nil || available.Memory.Cmp(*required.Memory) < 0) {
+		return fmt.Errorf("workspace %q does not provide requested GPU memory %s", workspace.Name, required.Memory.String())
+	}
+	if required.Cores > available.Cores {
+		return fmt.Errorf("workspace %q does not provide requested GPU cores %d", workspace.Name, required.Cores)
+	}
 	return nil
 }
 
@@ -335,6 +361,7 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 			Storage:                      request.Storage,
 			Mounts:                       mounts,
 			Resources:                    request.Resources,
+			GPU:                          request.GPU,
 			ServiceAccountName:           request.ServiceAccountName,
 			AutomountServiceAccountToken: request.AutomountServiceAccountToken,
 			PodMetadata:                  request.PodMetadata.DeepCopy(),
@@ -353,7 +380,7 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 		}
 	}
 	if environmentName != "" {
-		workspace.Spec.EnvironmentRef = &workspacesv1alpha1.LocalReference{Name: environmentName}
+		workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: environmentName}}
 	}
 	for _, name := range request.AgentCredentialRefs {
 		workspace.Spec.AgentCredentialRefs = append(workspace.Spec.AgentCredentialRefs, workspacesv1alpha1.LocalReference{Name: name})

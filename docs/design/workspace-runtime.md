@@ -257,18 +257,75 @@ references to its code, configuration, and credentials.
 
 ### Environment and filesystem
 
-`environmentRef` is optional:
+`environments` is optional. It lists at most one Home environment and any
+number of Prefix environments; one entry can be the `default`, which must be a
+Prefix environment because the Home environment is always active. The
+controller pins every entry to the environment's current revision in
+`status.environments` when it first resolves it, with the path it used
+(`materialization`); a later revision never changes a pin. A second Home
+entry, a Home `default`, an environment for another OS, or a Prefix overlay
+mounted outside `/opt/rc/envs/<name>` keeps the Workspace from starting, with
+`MultipleHomeEnvironments`, `DefaultHomeEnvironment`, `EnvironmentOSMismatch`,
+or `EnvironmentMountPathConflict` as the `Ready` reason. So does a Home
+revision on Linux whose EnvSpec changes the system but has no captured image
+(`SystemReplayUnavailable`): the runtime runs as the non-root Workspace user and
+cannot replay system packages, so the Environment needs `distribution.image`.
+The Environment warns about such a revision with its `SystemChangesNeedImage`
+condition.
 
-- with an Environment, the Workspace home volume clones the Environment current
-  PVC, records the source content revision, and snapshots the Environment's
-  runner image string. Runtime replacements continue using that captured image;
-  a later image or revision change only makes the Workspace `Outdated`;
+- with a Home environment, the Workspace home volume clones the pinned
+  revision's PVC (`Clone`) and snapshots the runner image string: the
+  revision's captured image on Linux, or else the Environment's image. A
+  revision with only a captured image on Linux gives a blank home instead
+  (`Image`), which a `seed-home` init container fills once from the image's
+  own home, recording `.rc/seeded` in it. Runtime replacements continue using
+  the captured image; a later image or revision change only makes the
+  Workspace `Outdated`;
+- each Prefix environment is mounted at `/opt/rc/envs/<name>` from the first
+  source its pinned revision offers: a ReadOnlyMany clone of its PVC
+  (`Clone`), its captured image as a read-only image volume on Linux
+  (`Image`), or a PVC of the Workspace (`Replay`) that an init container fills
+  once by running `rc-kube env apply` on the revision's EnvSpec, without its
+  `system` part and with a scratch home, and marks with `.rc/applied`. On
+  Linux the env-tools image is mounted at `/opt/rc/env-tools` for the overlay
+  tools and mise. mise installs `userSpace.tools` into `.tools/` under the
+  environment's directory, and the tools of a `mise` overlay's `mise.toml`
+  or `.tool-versions` into the overlay's own directory. On
+  Windows the replay runs as an initialize action of rc-kube;
+- a Workspace cloned through the removed `environmentRef` keeps its home and
+  captured image without `environments` or `storage`. Its home does not record
+  the Environment's name, so it has no entry in `status.environments`;
 - without one, the Workspace receives a blank home volume and uses
   `spec.image`, or the rc base Workspace image when `spec.image` is empty. The
   base contains `rc-kube`, `rcctl`, a shell, Git, CA
   certificates, Node.js with Corepack, common build and archive tools, and the
   proto and mise tool-version managers. It does not promise Python, Rust, or
   another language toolchain.
+
+Activation is switchable per shell. `rc-kube serve --activation-file` reads a
+JSON runtime activation: the Home environment's activation and, for each Prefix
+environment, its variables, `pathPrepend` entries, and shell hooks, plus the
+default. Before it creates a runtime Pod, the controller renders this file
+from the pinned revisions into the `<workspace>-environments` ConfigMap, with
+the builder configs of replayed environments, and mounts it at
+`<run>/environments`. Darwin Workspaces do not support environments yet. With
+the file, rc-kube writes
+`<run>/env/`, which is `/run/rc/env` on Linux:
+
+- `envs/<name>/activate.sh` and `deactivate.sh`, and `.ps1` equivalents for
+  PowerShell. Activating saves each replaced value in `RC_ENV_SAVED_<VAR>`,
+  leaves that variable unset when `<VAR>` was unset, and sets `RC_ENV_ACTIVE`.
+  Deactivating restores the saved values exactly, except for what shell hooks
+  changed;
+- `profile.sh` and `profile.ps1`, which define `rc-env activate <name>`,
+  `rc-env deactivate`, and `rc-env list`, and activate the default in a shell
+  that did not inherit an active environment. The runner image sources
+  `profile.sh` from `/etc/profile.d/zz-rc-env.sh` and `/etc/bash.bashrc`, and
+  rc-kube sets `ENV` for `sh`. fish is not supported.
+
+rc-kube also applies the Home activation and the default to its own
+environment. Processes started without a shell, such as a WorkspaceExec
+command or a service, therefore start with the same variables as a new shell.
 
 The image of a blank Workspace can change; see
 [ADR 0011](../adr/0011-workspace-image-upgrades.md). A change of `spec.image`,
@@ -350,14 +407,23 @@ scheduling settings such as node selection, affinity, tolerations, and
 RuntimeClass. The CLI should expose common CPU, memory, and accelerator flags
 and leave uncommon scheduling configuration to manifests.
 
-`workspace create`, `run`, and `exec` expose GPU requests. `--gpu`
-sets the `nvidia.com/gpu` count and `--gpu-vram` independently sets the
-`nvidia.com/gpumem` quantity. `--gpu-resource NAME=QUANTITY` is repeatable and
-adds a vendor-specific Kubernetes extended resource directly. rcctl writes
-each selected GPU resource to both runtime container requests and limits. When
-an process targets an existing Workspace, these flags are requirements:
-the command rejects a Workspace that does not already provide the requested
-quantities instead of mutating its runtime topology.
+`workspace create`, `run`, and `exec` expose GPU requests. `--gpu`,
+`--gpu-vram`, and `--gpu-cores` set the count, device memory per GPU, and
+compute percentage in `spec.gpu`. The controller owns the resource names: its
+`--gpu-resource`, `--gpu-memory-resource`, and `--gpu-cores-resource` flags
+map the fields to extended resources (HAMi's `nvidia.com/gpu`,
+`nvidia.com/gpumem` in MiB, and `nvidia.com/gpucores` by default), so one
+command works on clusters whose device plugin uses other names.
+`--gpu-resource NAME=QUANTITY` is repeatable and adds a vendor-specific
+Kubernetes extended resource directly. Every GPU resource goes to both runtime
+container requests and limits. When a process targets an existing Workspace,
+these flags are requirements: the command rejects a Workspace that does not
+already provide the requested quantities instead of mutating its runtime
+topology.
+
+A runtime Pod the scheduler cannot place makes the Workspace report
+`Ready=False`, reason `Unschedulable`, with the scheduler's message, instead of
+`Starting`.
 
 #### Runtime Pod metadata and priority
 
@@ -432,8 +498,11 @@ suspending or replacing the runtime. Unmounting still requires idle processes.
 Host path mounts and privileged helpers require a cluster that permits them.
 If a helper exits without unmounting, the controller
 starts a privileged cleanup Pod on that node. It removes stale bind mounts
-without mounting the PVC. The Workspace reports `HotMountFailed` until the user
-unmounts and remounts the Worktree. If cleanup fails, the controller keeps the
+without mounting the PVC. After cleanup succeeds, the controller deletes the
+exited helper and its cleanup Pod and starts a new helper, so a node reboot that
+restarts the runtime container in place gets its Worktree mounts back. The
+Workspace reports `HotMountFailed` while the mount is being replaced. Active
+processes do not block this, because the old mount is already gone. If cleanup fails, the controller keeps the
 Worktree holder and reports `HotMountCleanup`. An operator must clear a busy mount.
 
 Retained Workspaces remain running unless stopped or configured with
@@ -1126,8 +1195,8 @@ metadata:
   name: rc-dev
 spec:
   desiredState: Running
-  environmentRef:
-    name: rust-node
+  environments:
+    - name: rust-node
   mounts:
     - name: rc
       path: rc
@@ -1147,7 +1216,12 @@ spec:
   automountServiceAccountToken: true
   resources: {}
 status:
-  sourceEnvironmentRevision: 3
+  environments:
+    - name: rust-node
+      revision: 3
+      image: ghcr.io/example/rc/runner:latest
+      volumeClaimName: rc-dev
+      materialization: Clone
   runtimeImage: ghcr.io/example/rc/runner:latest
   homeVolumeClaimName: rc-dev
   runtimePodName: rc-dev

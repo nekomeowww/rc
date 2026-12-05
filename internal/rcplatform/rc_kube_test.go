@@ -3,11 +3,13 @@ package rcplatform
 import (
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 )
 
@@ -178,10 +180,46 @@ func TestLinuxEditorPodRunsInjectedRCKube(t *testing.T) {
 	assertions.Equal(sudoersContainerName, pod.Spec.InitContainers[1].Name, "the sudoers step still uses the image shell")
 	container := pod.Spec.Containers[0]
 	assertions.Equal(RCKubeExecutable, container.Command[0])
+	assertions.Contains(container.Args, "--"+processruntime.EditSessionFlag, "the editor snapshots the files of its session")
 	assertions.Equal(RCKubeExecutable, container.ReadinessProbe.Exec.Command[0])
 	mount := findRCKubeMount(container)
 	requirements.NotNil(mount)
 	assertions.True(mount.ReadOnly)
+}
+
+func TestLinuxEditorPodOfAPrefixEnvironmentMountsTheDraftAtItsPrefix(t *testing.T) {
+	t.Parallel()
+	runtime, err := Resolve(Target{OS: corev1.Linux})
+	require.NoError(t, err)
+
+	pod, err := runtime.EnvironmentEditorPod(EditorPodIntent{
+		Metadata:    metav1.ObjectMeta{Name: testProcessName},
+		Image:       testWindowsImage,
+		HomeClaim:   testProcessName,
+		RCKubeImage: testRCKubeImage,
+		PrefixPath:  testPrefixPath,
+		Env: []corev1.EnvVar{
+			{
+				Name:  "MISE_DATA_DIR",
+				Value: testPrefixPath + "/.tools",
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	container := pod.Spec.Containers[0]
+	draft, found := lo.Find(container.VolumeMounts, func(mount corev1.VolumeMount) bool { return mount.Name == homeVolumeName })
+	require.True(t, found)
+	assert.Equal(t, testPrefixPath, draft.MountPath, "edit where the build and Workspaces mount the volume")
+	home, found := lo.Find(container.VolumeMounts, func(mount corev1.VolumeMount) bool { return mount.MountPath == testLinuxHome })
+	require.True(t, found, "the home is scratch space")
+	volume, found := lo.Find(pod.Spec.Volumes, func(volume corev1.Volume) bool { return volume.Name == home.Name })
+	require.True(t, found)
+	assert.NotNil(t, volume.EmptyDir)
+	assert.Contains(t, container.Env, corev1.EnvVar{Name: "RC_ENV_PREFIX", Value: testPrefixPath})
+	assert.Contains(t, container.Env, corev1.EnvVar{Name: "MISE_DATA_DIR", Value: testPrefixPath + "/.tools"})
+	require.NotNil(t, pod.Spec.AutomountServiceAccountToken)
+	assert.False(t, *pod.Spec.AutomountServiceAccountToken, "editor Pods must not automount a ServiceAccount token")
 }
 
 func TestFromPodFindsTheRCKubeOfThePod(t *testing.T) {

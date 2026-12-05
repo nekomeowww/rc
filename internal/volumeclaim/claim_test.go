@@ -23,7 +23,10 @@ import (
 	workspaces "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
-const testName = "demo"
+const (
+	testName      = "demo"
+	testNamespace = "default"
+)
 
 func TestNamesAreStableAndSeparated(t *testing.T) {
 	t.Parallel()
@@ -32,8 +35,9 @@ func TestNamesAreStableAndSeparated(t *testing.T) {
 	assert.Equal(t, "workspace-demo-home", Name(WorkspaceHome, testName, 0))
 	assert.Equal(t, "environment-demo-current-1", Name(EnvironmentCurrent, testName, 1))
 	assert.Equal(t, "environment-demo-draft-2", Name(EnvironmentDraft, testName, 2))
+	assert.Equal(t, "environment-demo-build-2", Name(EnvironmentBuild, testName, 2))
 	seen := map[string]bool{}
-	for _, role := range []Role{Repository, Worktree, WorkspaceHome, EnvironmentCurrent, EnvironmentDraft} {
+	for _, role := range []Role{Repository, Worktree, WorkspaceHome, EnvironmentCurrent, EnvironmentDraft, EnvironmentBuild} {
 		for _, name := range []string{testName, "a.b", strings.Repeat("a", 253), strings.Repeat("a", 252) + "b", strings.Repeat("a", 217) + "." + strings.Repeat("b", 35)} {
 			actual := Name(role, name, 42)
 			assert.Equal(t, actual, Name(role, name, 42))
@@ -46,6 +50,42 @@ func TestNamesAreStableAndSeparated(t *testing.T) {
 	assert.NotEqual(t, Name(EnvironmentDraft, strings.Repeat("a", 253), 1), Name(EnvironmentDraft, strings.Repeat("a", 253), 2))
 	// A fixed vector detects accidental changes to the on-disk naming contract.
 	assert.Equal(t, "repository-"+strings.Repeat("a", 225)+"-5eee79914246a9e1", Name(Repository, strings.Repeat("a", 253), 0))
+}
+
+// ROOT CAUSE:
+//
+// Previously, Prefix environment PVCs were named with
+// Name(WorkspaceEnvironment, workspace+"-"+environment, 0), so ("a-b", "c")
+// and ("a", "b-c") collided on "workspace-a-b-c-env".
+//
+// WorkspaceEnvironmentName hashes the NUL-separated pair so hyphenated
+// workspace and environment names never collide.
+func TestWorkspaceEnvironmentName(t *testing.T) {
+	t.Parallel()
+
+	left := WorkspaceEnvironmentName("a-b", "c")
+	right := WorkspaceEnvironmentName("a", "b-c")
+	assert.NotEqual(t, left, right)
+	assert.Empty(t, validation.IsDNS1123Subdomain(left))
+	assert.Empty(t, validation.IsDNS1123Subdomain(right))
+
+	longLeft := WorkspaceEnvironmentName(strings.Repeat("a", 200), strings.Repeat("b", 200))
+	longRight := WorkspaceEnvironmentName(strings.Repeat("a", 200), strings.Repeat("b", 199)+"c")
+	assert.NotEqual(t, longLeft, longRight)
+	assert.LessOrEqual(t, len(longLeft), 253)
+	assert.Empty(t, validation.IsDNS1123Subdomain(longLeft))
+
+	owner := &workspaces.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "a-b", Namespace: "team-a", UID: "ws-uid"},
+	}
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, workspaces.AddToScheme(scheme))
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	resolved, claim, err := ResolveWorkspaceEnvironment(context.Background(), fakeClient, owner, owner.Name, "c", "")
+	require.NoError(t, err)
+	assert.Nil(t, claim)
+	assert.Equal(t, left, resolved)
 }
 
 func TestNamesSeparateLegacyDerivedCollisions(t *testing.T) {
@@ -72,7 +112,7 @@ func TestResolvePreservesOwnedClaimsAndRejectsForeignReferences(t *testing.T) {
 	t.Parallel()
 	for _, role := range []Role{Repository, Worktree, WorkspaceHome, EnvironmentCurrent, EnvironmentDraft} {
 		t.Run(string(role), func(t *testing.T) {
-			owner := &workspaces.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: "default", UID: types.UID("current")}}
+			owner := &workspaces.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: types.UID("current")}}
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
 			require.NoError(t, workspaces.AddToScheme(scheme))
@@ -128,7 +168,7 @@ func TestPreflightRejectsOccupiedClaimsForEveryKind(t *testing.T) {
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
 			owner.SetName(testName)
-			owner.SetNamespace("default")
+			owner.SetNamespace(testNamespace)
 			kube := fake.NewClientBuilder().WithScheme(scheme).Build()
 			require.NoError(t, Preflight(t.Context(), kube, owner, scenario.role, scenario.revision))
 			claimName := Name(scenario.role, owner.GetName(), scenario.revision)
@@ -151,8 +191,37 @@ func TestResolvePropagatesReadFailures(t *testing.T) {
 			return denied
 		},
 	}).Build()
-	owner := &workspaces.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: "default", UID: "uid"}}
+	owner := &workspaces.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: "uid"}}
 	_, _, err := Resolve(t.Context(), kube, owner, WorkspaceHome, 0, "")
 	require.ErrorIs(t, err, denied)
 	require.ErrorIs(t, Preflight(t.Context(), kube, owner, WorkspaceHome, 0), denied)
+}
+
+func TestTerminatingClaimIsReportedSeparately(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, repositories.AddToScheme(scheme))
+	previous := &repositories.Repository{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: "previous"}}
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+		Name:       Name(Repository, testName, 0),
+		Namespace:  testNamespace,
+		Finalizers: []string{"kubernetes.io/pvc-protection"},
+	}}
+	require.NoError(t, controllerutil.SetControllerReference(previous, claim, scheme))
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(claim).Build()
+	require.NoError(t, kube.Delete(t.Context(), claim))
+
+	current := &repositories.Repository{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: "current"}}
+	err := Preflight(t.Context(), kube, current, Repository, 0)
+	require.True(t, IsConflict(err), "a terminating claim still cannot be used")
+	require.True(t, IsTerminating(err), "callers may wait for a terminating claim to disappear")
+	_, found, err := Resolve(t.Context(), kube, current, Repository, 0, "")
+	require.True(t, IsTerminating(err))
+	require.NotNil(t, found)
+
+	require.NoError(t, kube.Create(t.Context(), &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: Name(Worktree, testName, 0), Namespace: testNamespace}}))
+	err = Preflight(t.Context(), kube, current, Worktree, 0)
+	require.True(t, IsConflict(err))
+	require.False(t, IsTerminating(err), "a live foreign claim is a real conflict")
 }

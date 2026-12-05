@@ -76,3 +76,24 @@ func TestParseSizeRejectsNonPositiveValues(t *testing.T) {
 
 	assert.EqualError(t, err, "--size must be greater than zero")
 }
+
+func TestCloneAcceptsRepeatedLabelsAndRejectsInvalidOnes(t *testing.T) {
+	t.Parallel()
+
+	command := NewCommand(kubeconfig.NewFlags())
+	require.NoError(t, command.ParseFlags([]string{
+		testCloneURL,
+		testStorageClassFlag, testStorageClass,
+		"--label", "example.com/team=platform",
+		"-l", "tier=dev",
+	}))
+	require.NoError(t, command.PreRunE(command, command.Flags().Args()), "accept valid labels")
+
+	command = NewCommand(kubeconfig.NewFlags())
+	require.NoError(t, command.ParseFlags([]string{
+		testCloneURL,
+		testStorageClassFlag, testStorageClass,
+		"--label", "team",
+	}))
+	assert.ErrorContains(t, command.PreRunE(command, command.Flags().Args()), "--label", "reject a label without a value separator")
+}

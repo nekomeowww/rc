@@ -26,8 +26,10 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -54,6 +56,9 @@ const (
 	worktreeRepositoryLabel    = "rc.ayaka.io/worktree-repository"
 	worktreeUIDLabel           = "repositories.rc.ayaka.io/worktree-uid"
 	worktreePathAnnotation     = "repositories.rc.ayaka.io/worktree-path"
+	// worktreeExpandToAnnotation on a Worktree PVC is the size the controller
+	// expands the clone to after it binds.
+	worktreeExpandToAnnotation = "repositories.rc.ayaka.io/expand-to"
 	worktreeManagedByLabel     = "app.kubernetes.io/managed-by"
 	worktreeManagedByValue     = "rc"
 	worktreeRequeueDelay       = 2 * time.Second
@@ -77,6 +82,7 @@ type WorktreeReconciler struct {
 // +kubebuilder:rbac:groups=repositories.rc.ayaka.io,resources=worktrees/finalizers,verbs=update
 // +kubebuilder:rbac:groups=repositories.rc.ayaka.io,resources=repositories,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;delete
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch
@@ -202,7 +208,11 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 			}
 			return result, r.setWorktreeStatus(ctx, worktree, status, planErr.Reason, planErr.Message, "", repository.Status.VolumeClaimName, worktreePath)
 		}
-		claim = worktreeVolumeClaim(worktree, claimName, source.Name, plan)
+		expandable, err := allowsVolumeExpansion(ctx, r.APIReader, plan.StorageClassName)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		claim = worktreeVolumeClaim(worktree, claimName, source.Name, plan, expandable)
 
 		err = controllerutil.SetControllerReference(worktree, claim, r.Scheme)
 		if err != nil {
@@ -242,6 +252,20 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 	// through source capture. See https://kubernetes.io/docs/concepts/storage/volume-pvc-datasource/
 	if err := r.releaseClone(ctx, worktree); err != nil {
 		return ctrl.Result{}, err
+	}
+	if target, ok := worktreeClaimExpandTarget(claim); ok {
+		current := claim.Spec.Resources.Requests[corev1.ResourceStorage]
+		if current.Cmp(target) < 0 {
+			before := claim.DeepCopy()
+			claim.Spec.Resources.Requests[corev1.ResourceStorage] = target
+			if err := r.Patch(ctx, claim, client.MergeFrom(before)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("expand Worktree PersistentVolumeClaim: %w", err)
+			}
+			log.Info("Expanded Worktree PersistentVolumeClaim", "name", claim.Name, "from", current.String(), "to", target.String())
+		}
+		if message, expanding := worktreeClaimExpanding(claim, target); expanding {
+			return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "Expanding", message, claim.Name, sourceClaimName, worktreePath)
+		}
 	}
 	if err := r.setWorktreeVolumeReady(ctx, worktree, claim.Name, sourceClaimName, worktreePath); err != nil {
 		return ctrl.Result{}, err
@@ -463,16 +487,37 @@ func (r *WorktreeReconciler) reconcileWorkspaceBootstrap(ctx context.Context, wo
 	return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "WaitingForWorkspace", "Child volume is waiting for a Workspace runtime to initialize its Git branch", claimName, sourceClaimName, path)
 }
 
+// worktreeVolumeClaim builds the clone of sourceClaimName that plan describes.
+// When the clone is larger than its source and expandable is true, the claim
+// asks for the source size and records plan.Size in worktreeExpandToAnnotation;
+// the controller expands it once it binds.
+//
+// NOTICE: a clone requested larger than its source gets a larger block device,
+// but CSI drivers that copy the source volume keep its filesystem at the
+// source size until a NodeExpandVolume call grows it, and Kubernetes makes
+// that call only after an expansion of the claim. Expanding the bound claim
+// is the documented way to get a larger filesystem. A StorageClass without
+// allowVolumeExpansion keeps the old behavior: the full size at creation,
+// whatever filesystem size the driver gives it.
+// See https://kubernetes.io/docs/concepts/storage/persistent-volumes/#expanding-persistent-volumes-claims
 func worktreeVolumeClaim(
 	worktree *repositoriesv1alpha1.Worktree,
 	claimName, sourceClaimName string,
 	plan worktreestorage.Plan,
+	expandable bool,
 ) *corev1.PersistentVolumeClaim {
+	size := plan.Size.DeepCopy()
+	var annotations map[string]string
+	if expandable && plan.Size.Cmp(plan.SourceSize) > 0 {
+		size = plan.SourceSize.DeepCopy()
+		annotations = map[string]string{worktreeExpandToAnnotation: plan.Size.String()}
+	}
 	return &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:       claimName,
-			Namespace:  worktree.Namespace,
-			Finalizers: []string{worktreeownership.VolumeProtectionFinalizer},
+			Name:        claimName,
+			Namespace:   worktree.Namespace,
+			Finalizers:  []string{worktreeownership.VolumeProtectionFinalizer},
+			Annotations: annotations,
 			Labels: map[string]string{
 				worktreeManagedByLabel:  worktreeManagedByValue,
 				worktreeRepositoryLabel: worktree.Spec.RepositoryRef.Name,
@@ -488,10 +533,62 @@ func worktreeVolumeClaim(
 				Name: sourceClaimName,
 			},
 			Resources: corev1.VolumeResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceStorage: plan.Size.DeepCopy()},
+				Requests: corev1.ResourceList{corev1.ResourceStorage: size},
 			},
 		},
 	}
+}
+
+// worktreeClaimExpandTarget returns the size recorded in
+// worktreeExpandToAnnotation when it is a valid quantity.
+func worktreeClaimExpandTarget(claim *corev1.PersistentVolumeClaim) (resource.Quantity, bool) {
+	value, ok := claim.Annotations[worktreeExpandToAnnotation]
+	if !ok {
+		return resource.Quantity{}, false
+	}
+	target, err := resource.ParseQuantity(value)
+	if err != nil {
+		return resource.Quantity{}, false
+	}
+	return target, true
+}
+
+// worktreeClaimExpanding reports whether claim is still growing to target, and
+// a Condition message that carries the resizer's error when there is one. The
+// expansion is done once the claim reports target, or once only the node part
+// is left: the kubelet grows the filesystem when the next Pod mounts it.
+func worktreeClaimExpanding(claim *corev1.PersistentVolumeClaim, target resource.Quantity) (string, bool) {
+	capacity := claim.Status.Capacity[corev1.ResourceStorage]
+	if capacity.Cmp(target) >= 0 {
+		return "", false
+	}
+	var message strings.Builder
+	fmt.Fprintf(&message, "Child volume is expanding from %s to %s", capacity.String(), target.String())
+	for _, condition := range claim.Status.Conditions {
+		if condition.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch condition.Type {
+		case corev1.PersistentVolumeClaimFileSystemResizePending:
+			return "", false
+		case corev1.PersistentVolumeClaimControllerResizeError, corev1.PersistentVolumeClaimNodeResizeError:
+			fmt.Fprintf(&message, ": %s: %s", condition.Type, condition.Message)
+		}
+	}
+	return message.String(), true
+}
+
+// allowsVolumeExpansion reports whether the StorageClass name sets
+// allowVolumeExpansion. A missing class does not allow it.
+func allowsVolumeExpansion(ctx context.Context, reader client.Reader, name string) (bool, error) {
+	class := new(storagev1.StorageClass)
+	if err := reader.Get(ctx, client.ObjectKey{Name: name}, class); err != nil {
+		if errors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("get StorageClass %s: %w", name, err)
+	}
+	return class.AllowVolumeExpansion != nil && *class.AllowVolumeExpansion, nil
 }
 
 // worktreeClaimMatches validates immutable explicit storage intent. Clone source
@@ -512,6 +609,9 @@ func worktreeClaimMatches(claim *corev1.PersistentVolumeClaim, override *reposit
 		return false
 	}
 	currentSize := claim.Spec.Resources.Requests[corev1.ResourceStorage]
+	if target, ok := worktreeClaimExpandTarget(claim); ok && target.Cmp(currentSize) > 0 {
+		currentSize = target
+	}
 	return override.Size == nil || currentSize.Cmp(*override.Size) >= 0
 }
 

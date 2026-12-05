@@ -1,0 +1,18 @@
+[workspace]
+name = "template-python-pixi"
+version = "0.1.0"
+description = "A cross-platform Pixi-first Python project template"
+channels = ["conda-forge"]
+platforms = ["linux-64", "win-64", "osx-arm64"]
+requires-pixi = ">=0.71,<1"
+
+[dependencies]
+python = "3.13.*"
+hatchling = ">=1.31,<2"
+python-build = ">=1.5,<2"
+pytest = ">=9.1,<10"
+ruff = ">=0.15.22,<0.16"
+ty = ">=0.0.61,<0.1"
+
+[pypi-dependencies]
+python-app = { path = ".", editable = true }

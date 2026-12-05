@@ -10,6 +10,8 @@ ARG TARGETARCH
 
 WORKDIR /workspace
 COPY go.mod go.sum ./
+# rc requires the enva module through a replace directive.
+COPY enva/go.mod enva/go.sum ./enva/
 RUN go mod download
 
 COPY . .
@@ -28,7 +30,7 @@ FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tools
 
 ARG TARGETARCH
 # renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.*)$
-ARG MISE_VERSION=2026.12.1
+ARG MISE_VERSION=2026.12.3
 # renovate: datasource=github-releases depName=moonrepo/proto extractVersion=^v(?<version>.*)$
 ARG PROTO_VERSION=0.64.2
 
@@ -91,7 +93,7 @@ ARG TARGETARCH
 # renovate: datasource=npm depName=corepack
 ARG COREPACK_VERSION=0.36.0
 # renovate: datasource=npm depName=@lobehub/cli
-ARG LOBEHUB_CLI_VERSION=0.0.344
+ARG LOBEHUB_CLI_VERSION=0.0.398
 # renovate: datasource=github-releases depName=moeru-ai/auv extractVersion=^v(?<version>.*)$
 ARG AUV_VERSION=0.0.44
 # renovate: datasource=github-releases depName=just-containers/s6-overlay versioning=loose extractVersion=^v(?<version>.*)$

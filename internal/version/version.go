@@ -28,3 +28,25 @@ func RCKubeImage(release string) string {
 
 	return RCKubeRepository + ":" + tag
 }
+
+// EnvToolsRepository is the official image repository of the env-tools
+// image, which holds the pixi, proto, and CA bundle that environment builds
+// mount.
+const EnvToolsRepository = "ghcr.io/nekomeowww/rc/env-tools"
+
+// DefaultEnvToolsImage returns the official env-tools image for this build:
+// the tag of its release, or "latest" for a development build.
+func DefaultEnvToolsImage() string {
+	return EnvToolsImage(Version)
+}
+
+// EnvToolsImage returns the official env-tools image for one release
+// version. An empty version selects "latest".
+func EnvToolsImage(release string) string {
+	tag := release
+	if tag == "" {
+		tag = "latest"
+	}
+
+	return EnvToolsRepository + ":" + tag
+}

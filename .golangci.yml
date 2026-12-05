@@ -37,6 +37,15 @@ linters:
       rules:
         - name: comment-spacings
         - name: import-shadowing
+        # Only the stutter check of `exported` (`syncx.SyncQueue` -> `syncx.Queue`);
+        # doc comment checks stay off.
+        - name: exported
+          arguments:
+            - disableChecksOnConstants
+            - disableChecksOnFunctions
+            - disableChecksOnMethods
+            - disableChecksOnTypes
+            - disableChecksOnVariables
     modernize:
       disable:
         - omitzero

@@ -23,9 +23,12 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	"github.com/nekomeowww/rc/internal/filecopy"
+	"github.com/nekomeowww/rc/internal/rcnative"
 )
 
 type countingReader struct {
@@ -54,4 +57,76 @@ func TestCopyToDrainsInputWhenUnpackFails(t *testing.T) {
 	command.SilenceUsage, command.SilenceErrors = true, true
 	require.Error(t, command.Execute(), "report the destination error")
 	require.Equal(t, total, input.read, "consume the whole stream so the sender can finish")
+}
+
+func TestResolveCopyPath(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	native := rcnative.Runtime{
+		Home:      filepath.Join(root, "home", "agent"),
+		Workspace: filepath.Join(root, "workspace"),
+	}
+
+	t.Run("resolves relative paths under the workspace directory", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := resolveCopyPath(native, "artifacts/out.txt")
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(native.Workspace, "artifacts", "out.txt"), got)
+	})
+
+	t.Run("keeps OS absolute paths unchanged", func(t *testing.T) {
+		t.Parallel()
+
+		want := filepath.Join(root, "other", "file.txt")
+		got, err := resolveCopyPath(native, want)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("localizes container slash paths without duplicating workspace", func(t *testing.T) {
+		t.Parallel()
+
+		volRoot := filepath.VolumeName(native.Workspace) + string(filepath.Separator)
+		cases := []struct {
+			input string
+			want  string
+		}{
+			{
+				input: "/workspace",
+				want:  native.Workspace,
+			},
+			{
+				input: "/workspace/x",
+				want:  filepath.Join(native.Workspace, "x"),
+			},
+			{
+				input: "/home/agent/out",
+				want:  filepath.Join(native.Home, "out"),
+			},
+			{
+				input: "/workspace2/x",
+				want:  filepath.Join(volRoot, "workspace2", "x"),
+			},
+		}
+		for _, tc := range cases {
+			got, err := localizeContainerPath(native, fspath.MustNewAbs(tc.input))
+			require.NoError(t, err, "input %q", tc.input)
+			assert.Equal(t, tc.want, got, "input %q", tc.input)
+		}
+	})
+
+	t.Run("resolves /workspace/x against an injected runtime without duplicating workspace", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := resolveCopyPath(native, "/workspace/x")
+		require.NoError(t, err)
+		if filepath.IsAbs("/workspace/x") {
+			assert.Equal(t, "/workspace/x", got)
+		} else {
+			assert.Equal(t, filepath.Join(native.Workspace, "x"), got)
+		}
+		assert.NotEqual(t, filepath.Join(native.Workspace, "workspace", "x"), got)
+	})
 }

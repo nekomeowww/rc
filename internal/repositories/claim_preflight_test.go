@@ -7,6 +7,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	repositories "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
@@ -39,4 +40,22 @@ func TestCreationRejectsPVCConflictBeforeCreatingCR(t *testing.T) {
 			require.Empty(t, children.Items, "failed preflight must not leave an unhealthy Worktree")
 		})
 	}
+}
+
+func TestCloneAcceptsTerminatingClaimOfDeletedRepository(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, repositories.AddToScheme(scheme))
+	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+		Name:       volumeclaim.Name(volumeclaim.Repository, "recloned", 0),
+		Namespace:  repositoryTestNamespace,
+		Finalizers: []string{"kubernetes.io/pvc-protection"},
+	}}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pvc).Build()
+	require.NoError(t, kube.Delete(t.Context(), pvc))
+
+	repository, err := (&RepositoryClient{Client: kube}).Clone(t.Context(), CloneRequest{Namespace: repositoryTestNamespace, Name: "recloned", URL: repositoryCloneTestURL})
+	require.NoError(t, err, "the controller waits for the old PVC to be deleted")
+	require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(repository), new(repositories.Repository)))
 }

@@ -1294,17 +1294,40 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
-              environmentRef:
-                description: environmentRef selects the Environment current revision
-                  cloned at creation.
-                properties:
-                  name:
-                    description: name is the metadata.name of the referenced resource.
-                    minLength: 1
-                    type: string
-                required:
+              environments:
+                description: |-
+                  environments lists the WorkspaceEnvironments the Workspace uses: at most
+                  one Home environment, which provides the image and home, and any number
+                  of Prefix environments. Each entry is pinned to the environment's
+                  current revision when the Workspace first materializes it. Adding or
+                  removing an entry takes effect at the next runtime Pod start.
+                items:
+                  description: |-
+                    WorkspaceEnvironmentReference selects a WorkspaceEnvironment for a
+                    Workspace.
+                  properties:
+                    default:
+                      description: |-
+                        default activates this environment in new shells and in processes
+                        started without a shell. The Home environment is always active.
+                      type: boolean
+                    name:
+                      description: name is the WorkspaceEnvironment in the Workspace's
+                        namespace.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
                 - name
-                type: object
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: at most one environment can be the default
+                  rule: self.filter(e, has(e.default) && e.default).size() <= 1
               executionRetention:
                 description: |-
                   executionRetention bounds terminal execution history independently of this
@@ -1335,6 +1358,37 @@ spec:
                     - message: TTL must be positive
                       rule: duration(self) > duration('0s')
                 type: object
+              gpu:
+                description: |-
+                  gpu requests GPUs without naming a device plugin's resources. The
+                  controller adds each field to the runtime container's requests and
+                  limits under the extended resource name it is configured with; an entry
+                  for the same name in resources is replaced.
+                properties:
+                  cores:
+                    description: cores is the percentage of each GPU's compute.
+                    format: int32
+                    maximum: 100
+                    minimum: 1
+                    type: integer
+                  count:
+                    description: count is the number of GPUs.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  memory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      memory is the device memory of each GPU. The controller requests it in
+                      whole MiB, rounded up, which is the unit HAMi's memory resource uses.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: memory must be greater than zero
+                      rule: quantity(self).isGreaterThan(quantity('0'))
+                type: object
               idleTimeout:
                 description: |-
                   idleTimeout suspends compute after inactivity. Zero or omitted disables it.
@@ -1347,7 +1401,7 @@ spec:
                   rule: duration(self) >= duration('0s')
               image:
                 description: |-
-                  image is used only for a blank Workspace without environmentRef. When
+                  image is used only for a blank Workspace without a Home environment. When
                   omitted, the controller's base Workspace image is used. A change applies
                   when the next runtime Pod starts; it never replaces a running Pod.
                 type: string
@@ -1868,8 +1922,8 @@ spec:
                 x-kubernetes-list-type: map
               storage:
                 description: |-
-                  storage is required for a blank Workspace and ignored when cloning an
-                  Environment, whose storage shape is retained.
+                  storage is required for a blank Workspace and ignored when cloning a
+                  Home environment, whose storage shape is retained.
                 properties:
                   accessModes:
                     description: |-
@@ -2035,6 +2089,50 @@ spec:
                       Data Plane mTLS server certificate.
                     type: string
                 type: object
+              environments:
+                description: |-
+                  environments records the pinned revision of each materialized entry of
+                  spec.environments and how the Workspace received it.
+                items:
+                  description: |-
+                    PinnedEnvironment is the revision of a WorkspaceEnvironment that a
+                    Workspace uses.
+                  properties:
+                    image:
+                      description: |-
+                        image is the revision's image the Workspace uses: its runner image for
+                        a Home environment, or the captured image it mounts.
+                      type: string
+                    materialization:
+                      description: materialization is how the Workspace received the
+                        revision.
+                      enum:
+                      - Clone
+                      - Image
+                      - Replay
+                      type: string
+                    name:
+                      description: name is the WorkspaceEnvironment's name.
+                      minLength: 1
+                      type: string
+                    revision:
+                      description: |-
+                        revision is the pinned environment revision. A later revision of the
+                        environment does not change it.
+                      format: int64
+                      type: integer
+                    volumeClaimName:
+                      description: |-
+                        volumeClaimName is the PVC that provides the environment's content to
+                        the Workspace, such as the cloned home.
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               executionAdmissionClosed:
                 description: |-
                   executionAdmissionClosed fences new command starts during automatic
@@ -2112,11 +2210,6 @@ spec:
                 description: runtimePodName is the active runtime Pod when desiredState
                   is Running.
                 type: string
-              sourceEnvironmentRevision:
-                description: sourceEnvironmentRevision records the cloned Environment
-                  revision.
-                format: int64
-                type: integer
               suspendedAt:
                 description: |-
                   suspendedAt starts the storage grace period after the runtime is confirmed

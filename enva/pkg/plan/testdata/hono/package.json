@@ -1,0 +1,16 @@
+{
+  "name": "hono",
+  "version": "4.13.23",
+  "type": "module",
+  "packageManager": "pnpm@12.6.0",
+  "engines": {
+    "node": ">=16.9.0"
+  },
+  "scripts": {
+    "test": "tsc -p tsconfig.spec.json && vp test --run"
+  },
+  "devDependencies": {
+    "@hono/node-server": "^2.0.12",
+    "@types/jsdom": "^21.1.7"
+  }
+}

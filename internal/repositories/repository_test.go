@@ -165,3 +165,28 @@ func TestRepositoryClientWaitReturnsBootstrapFailure(t *testing.T) {
 
 	assert.EqualError(t, err, "repository failed: remote rejected the request")
 }
+
+func TestRepositoryClientCloneSetsLabels(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	labels := map[string]string{
+		"example.com/team": "platform",
+	}
+
+	repository, err := (&RepositoryClient{Client: kubeClient}).Clone(context.Background(), CloneRequest{
+		Namespace:    repositoryTestNamespace,
+		URL:          repositoryCloneTestURL,
+		StorageClass: repositoryTestStorageClass,
+		Size:         resource.MustParse("10Gi"),
+		Labels:       labels,
+	})
+
+	require.NoError(t, err)
+	persisted := new(repositoriesv1alpha1.Repository)
+	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(repository), persisted))
+	assert.Equal(t, labels, persisted.Labels, "copy --label values into metadata.labels")
+}

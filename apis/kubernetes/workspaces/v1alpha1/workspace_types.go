@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -55,6 +56,12 @@ const (
 	// controller retries with a bounded backoff, so the Workspace starts once
 	// the cause is resolved.
 	WorkspaceReasonAdmissionRejected = "AdmissionRejected"
+	// WorkspaceReasonUnschedulable means the scheduler cannot place the
+	// runtime Pod on any node, for example because no node has enough of a
+	// requested resource or advertises it at all. The message carries the
+	// scheduler's explanation. The Pod stays Pending and starts once a node
+	// fits it.
+	WorkspaceReasonUnschedulable = "Unschedulable"
 	// WorkspaceReasonRuntimeMissing means a Ready runtime Pod disappeared and the
 	// controller is replacing it.
 	WorkspaceReasonRuntimeMissing = "RuntimeMissing"
@@ -93,6 +100,30 @@ const (
 	// maxRunDuration, whatever its activity.
 	WorkspaceAutomaticSuspendMaxRunDuration = "MaxRunDuration"
 )
+
+// WorkspaceGPU requests GPUs by count, device memory, and compute share. The
+// controller's --gpu-resource, --gpu-memory-resource, and --gpu-cores-resource
+// flags name the extended resources each field becomes; they default to the
+// names HAMi registers: nvidia.com/gpu, nvidia.com/gpumem, and
+// nvidia.com/gpucores.
+type WorkspaceGPU struct {
+	// count is the number of GPUs.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Count int32 `json:"count,omitempty"`
+
+	// memory is the device memory of each GPU. The controller requests it in
+	// whole MiB, rounded up, which is the unit HAMi's memory resource uses.
+	// +kubebuilder:validation:XValidation:rule="quantity(self).isGreaterThan(quantity('0'))",message="memory must be greater than zero"
+	// +optional
+	Memory *resource.Quantity `json:"memory,omitempty"`
+
+	// cores is the percentage of each GPU's compute.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	// +optional
+	Cores int32 `json:"cores,omitempty"`
+}
 
 // WorkspaceMount associates a stable path with a Worktree or Repository PVC.
 // +kubebuilder:validation:XValidation:rule="has(self.worktreeRef) != has(self.repositoryRef)",message="exactly one of worktreeRef or repositoryRef must be set"
@@ -249,18 +280,26 @@ type WorkspaceSpec struct {
 	// +optional
 	DesiredState WorkspaceDesiredState `json:"desiredState,omitempty"`
 
-	// environmentRef selects the Environment current revision cloned at creation.
+	// environments lists the WorkspaceEnvironments the Workspace uses: at most
+	// one Home environment, which provides the image and home, and any number
+	// of Prefix environments. Each entry is pinned to the environment's
+	// current revision when the Workspace first materializes it. Adding or
+	// removing an entry takes effect at the next runtime Pod start.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.filter(e, has(e.default) && e.default).size() <= 1",message="at most one environment can be the default"
 	// +optional
-	EnvironmentRef *LocalReference `json:"environmentRef,omitempty"`
+	Environments []WorkspaceEnvironmentReference `json:"environments,omitempty"`
 
-	// image is used only for a blank Workspace without environmentRef. When
+	// image is used only for a blank Workspace without a Home environment. When
 	// omitted, the controller's base Workspace image is used. A change applies
 	// when the next runtime Pod starts; it never replaces a running Pod.
 	// +optional
 	Image string `json:"image,omitempty"`
 
-	// storage is required for a blank Workspace and ignored when cloning an
-	// Environment, whose storage shape is retained.
+	// storage is required for a blank Workspace and ignored when cloning a
+	// Home environment, whose storage shape is retained.
 	// +optional
 	Storage *PersistentStorageSpec `json:"storage,omitempty"`
 
@@ -325,6 +364,13 @@ type WorkspaceSpec struct {
 	// resources are shared by all processes in the runtime Pod.
 	// +optional
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// gpu requests GPUs without naming a device plugin's resources. The
+	// controller adds each field to the runtime container's requests and
+	// limits under the extended resource name it is configured with; an entry
+	// for the same name in resources is replaced.
+	// +optional
+	GPU *WorkspaceGPU `json:"gpu,omitempty"`
 
 	// nodeSelector constrains runtime placement.
 	// +optional
@@ -506,6 +552,49 @@ type WorkspaceLifecycleStatus struct {
 	ActiveExecutions int32 `json:"activeExecutions"`
 }
 
+// WorkspaceEnvironmentReference selects a WorkspaceEnvironment for a
+// Workspace.
+type WorkspaceEnvironmentReference struct {
+	// name is the WorkspaceEnvironment in the Workspace's namespace.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+
+	// default activates this environment in new shells and in processes
+	// started without a shell. The Home environment is always active.
+	// +optional
+	Default bool `json:"default,omitempty"`
+}
+
+// PinnedEnvironment is the revision of a WorkspaceEnvironment that a
+// Workspace uses.
+type PinnedEnvironment struct {
+	// name is the WorkspaceEnvironment's name.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Name string `json:"name"`
+
+	// revision is the pinned environment revision. A later revision of the
+	// environment does not change it.
+	// +optional
+	Revision int64 `json:"revision,omitempty"`
+
+	// image is the revision's image the Workspace uses: its runner image for
+	// a Home environment, or the captured image it mounts.
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// volumeClaimName is the PVC that provides the environment's content to
+	// the Workspace, such as the cloned home.
+	// +optional
+	VolumeClaimName string `json:"volumeClaimName,omitempty"`
+
+	// materialization is how the Workspace received the revision.
+	// +optional
+	Materialization EnvironmentMaterialization `json:"materialization,omitempty"`
+}
+
 // WorkspaceStatus defines the observed state of Workspace.
 type WorkspaceStatus struct {
 	// lifecycle publishes the automatic suspension and deletion deadlines.
@@ -544,9 +633,12 @@ type WorkspaceStatus struct {
 	// +optional
 	SuspendedAt *metav1.Time `json:"suspendedAt,omitempty"`
 
-	// sourceEnvironmentRevision records the cloned Environment revision.
+	// environments records the pinned revision of each materialized entry of
+	// spec.environments and how the Workspace received it.
+	// +listType=map
+	// +listMapKey=name
 	// +optional
-	SourceEnvironmentRevision int64 `json:"sourceEnvironmentRevision,omitempty"`
+	Environments []PinnedEnvironment `json:"environments,omitempty"`
 
 	// runtimeImage is the exact image string of the current or last runtime
 	// Pod. A blank Workspace records a new value when a runtime Pod starts on a

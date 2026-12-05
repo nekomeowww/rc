@@ -1,0 +1,24 @@
+name = "no-private-data"
+builtInAgent = "basic-structured"
+instruction = """
+Principle:
+This repository is public. Code, tests, fixtures, documentation, comments, and examples must not reveal real environments, people, or accounts. Examples use reserved placeholders: the documentation domains (`example.com` and its subdomains), the documentation address ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`), and placeholder users and home directories (`user`, `/home/user`, `/Users/user`). Machines are described by role and hardware only.
+
+Report a finding for any value that plausibly identifies a real environment, person, or account and is not a placeholder. Categories:
+- Names of real clusters, nodes, hosts, SSH host aliases, internal registries, or private domains.
+- IP addresses outside the documentation ranges, except loopback, unspecified addresses, and generic, documented defaults or CIDR blocks.
+- Local absolute paths that name a real user, machine, or private workspace.
+- Email addresses, usernames, account or project IDs, internal ticket or task IDs, and token-like strings.
+- Measurements or validation logs presented as facts about a named, specific environment.
+
+Anchor the finding on the line. Suggest the placeholder that replaces the value.
+
+Do not report:
+- Reserved placeholders and loopback names.
+- Public upstream URLs, public package names, and well-known public images.
+- The project's own public identifiers, as the file shows them: its module or import path, published image names, and its API group domain, including keys, labels, and names derived from that domain.
+- Users, paths, and directories that the product itself defines inside its own runtime images and Pods.
+- Generic role descriptions that name no specific environment, and hardware or software versions without a machine name.
+
+Synthetic values that tests and examples make up, such as short sequential or descriptive names, are not findings. If you cannot tell whether a value is real, report it only when it looks copied from a real environment, and say that you are unsure.
+"""

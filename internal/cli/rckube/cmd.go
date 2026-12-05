@@ -22,13 +22,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/nekomeowww/bo"
 	"github.com/spf13/cobra"
 
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
 	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
@@ -66,19 +69,50 @@ func NewCommand() *cobra.Command {
 		},
 	}
 	root.PersistentFlags().BoolVar(&hideKubernetesEnvironment, processruntime.HideKubernetesEnvironmentFlag, false, "Remove the KUBERNETES_* variables from the environment of started processes")
-	root.AddCommand(newServeCommand(), newProcessCommand(), newLifecycleCommand(), newHealthCommand(), newTranscriptCommand(), newCopyFromCommand(), newCopyToCommand(), newInstallCommand())
+	root.AddCommand(newServeCommand(), newProcessCommand(), newLifecycleCommand(), newHealthCommand(), newTranscriptCommand(), newCopyFromCommand(), newCopyToCommand(), newInstallCommand(), newEnvCommand())
 
 	return root
 }
 
-// copyPath resolves a relative copy path against the Workspace directory, the
-// default working directory of processes.
-func copyPath(name string) string {
+var (
+	containerWorkspaceAbs = fspath.MustNewAbs("/workspace")
+	containerHomeAbs      = fspath.MustNewAbs("/home/agent")
+)
+
+// copyPath resolves a copy path against the current native runtime: an OS
+// absolute path stays as it is, a container slash-absolute path such as
+// /workspace/x or /home/agent/out maps under the native Workspace, Home, or
+// volume root instead of joining under Workspace, and a relative path resolves
+// against the Workspace directory.
+func copyPath(name string) (string, error) {
+	return resolveCopyPath(rcnative.Current(), name)
+}
+
+func resolveCopyPath(native rcnative.Runtime, name string) (string, error) {
 	if filepath.IsAbs(name) {
-		return name
+		return name, nil
+	}
+	if strings.HasPrefix(name, "/") {
+		abs, err := fspath.NewAbs(path.Clean(name))
+		if err != nil {
+			return "", fmt.Errorf("invalid container path %q: %w", name, err)
+		}
+		return localizeContainerPath(native, abs)
 	}
 
-	return filepath.Join(rcnative.Current().Workspace, name)
+	return filepath.Join(native.Workspace, filepath.FromSlash(name)), nil
+}
+
+func localizeContainerPath(native rcnative.Runtime, abs fspath.Abs) (string, error) {
+	if rel, err := containerWorkspaceAbs.Rel(abs); err == nil {
+		return rel.Localize(native.Workspace)
+	}
+	if rel, err := containerHomeAbs.Rel(abs); err == nil {
+		return rel.Localize(native.Home)
+	}
+	root := filepath.VolumeName(native.Workspace) + string(filepath.Separator)
+
+	return abs.Localize(root)
 }
 
 func newInstallCommand() *cobra.Command {
@@ -103,7 +137,12 @@ func newCopyFromCommand() *cobra.Command {
 		Short: "Write a file or directory to standard output as a tar stream",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			return filecopy.Pack(command.OutOrStdout(), copyPath(arguments[0]))
+			target, err := copyPath(arguments[0])
+			if err != nil {
+				return err
+			}
+
+			return filecopy.Pack(command.OutOrStdout(), target)
 		},
 	}
 }
@@ -114,7 +153,10 @@ func newCopyToCommand() *cobra.Command {
 		Short: "Unpack a tar stream from standard input at PATH",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			err := filecopy.Unpack(command.InOrStdin(), copyPath(arguments[0]))
+			target, err := copyPath(arguments[0])
+			if err == nil {
+				err = filecopy.Unpack(command.InOrStdin(), target)
+			}
 			if err != nil {
 				// Read the rest of the stream so the sender's Pod exec can finish
 				// and report this error instead of blocking on unread input.
@@ -164,6 +206,8 @@ func newServeCommand() *cobra.Command {
 	var maxTranscriptBytes int64
 	var initializeActions string
 	var encodedServices string
+	var activationFile string
+	var editSession bool
 	var execdListen string
 	var dataPlaneListen string
 	var sshListen string
@@ -185,6 +229,31 @@ func newServeCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Before the initialize actions and the supervisor, so every
+			// process started without a shell inherits the Home and default
+			// activations.
+			activationDirectory := filepath.Join(rcnative.Current().Run, runtime.ActivationDirectoryName)
+			if activationFile != "" {
+				executableDir, err := resolveExecutableDir()
+				if err != nil {
+					return err
+				}
+				var activationOptions []runtime.ActivationOption
+				if executableDir != "" {
+					activationOptions = append(activationOptions, runtime.WithRCPath(executableDir))
+				}
+				if err := runtime.PrepareActivation(activationFile, activationDirectory, activationOptions...); err != nil {
+					return err
+				}
+			}
+			// An edit session starts from a snapshot of its files, which
+			// `env propose` compares with its end.
+			if editSession {
+				tracking := runtime.NewSessionTracking(rcnative.Current().Home, runtime.WithTrackedPrefix(os.Getenv(processruntime.PrefixVariable)))
+				if err := runtime.PrepareSessionBaseline(runtime.BaselineFile(), tracking); err != nil {
+					return err
+				}
+			}
 			if err := os.MkdirAll(rcnative.Current().Workspace, 0o755); err != nil {
 				return err
 			}
@@ -201,11 +270,15 @@ func newServeCommand() *cobra.Command {
 				return err
 			}
 			native := rcnative.Current()
-			supervisor := runtime.NewSupervisor(stateDirectory, stopGrace,
+			supervisorOptions := []runtime.SupervisorOption{
 				runtime.WithRoots(native.Home, native.Workspace, native.Run),
 				runtime.WithMaxTranscriptBytes(maxTranscriptBytes),
 				runtime.WithServices(services, command.ErrOrStderr()),
-			)
+			}
+			if activationFile != "" {
+				supervisorOptions = append(supervisorOptions, runtime.WithShellActivation(activationDirectory))
+			}
+			supervisor := runtime.NewSupervisor(stateDirectory, stopGrace, supervisorOptions...)
 			if err := supervisor.RecoverHistory(time.Now()); err != nil {
 				return fmt.Errorf("recover process history: %w", err)
 			}
@@ -307,6 +380,8 @@ func newServeCommand() *cobra.Command {
 	command.Flags().StringVar(&stateDirectory, "state-dir", rcnative.Current().StateDirectory(), "Persistent process state directory")
 	command.Flags().StringVar(&initializeActions, "initialize-actions", "", "Lifecycle actions run in the runtime container before readiness")
 	command.Flags().StringVar(&encodedServices, "services", "", "Base64url-encoded resident services to keep running")
+	command.Flags().StringVar(&activationFile, processruntime.ActivationFileFlag, "", "JSON runtime activation file whose scripts rc-env and new shells use")
+	command.Flags().BoolVar(&editSession, processruntime.EditSessionFlag, false, "Snapshot the files of an environment edit session when it starts, for env propose")
 	command.Flags().DurationVar(&stopGrace, "stop-grace", 10*time.Second, "Process stop grace period before forced tree termination")
 	command.Flags().Int64Var(&maxTranscriptBytes, "max-transcript-bytes", 64<<20, "Maximum durable bytes retained per process; zero disables")
 	command.Flags().StringVar(&execdListen, "execd-listen", "", "Optional TCP address for the OpenSandbox execd Data Plane (for example :44772)")

@@ -42,6 +42,7 @@ import (
 	"github.com/nekomeowww/rc/internal/holdset"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	"github.com/nekomeowww/rc/internal/rcplatform"
+	"github.com/nekomeowww/rc/internal/volumeclaim"
 	"github.com/nekomeowww/rc/internal/worktreebootstrap"
 	"github.com/nekomeowww/rc/internal/worktreeownership"
 )
@@ -238,9 +239,13 @@ func TestWorkspaceInitializationFailureReportsCrashLoopExit(t *testing.T) {
 	assert.Contains(t, message, "17")
 }
 
-func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
+const (
+	testHomeEnvironment        = "ubuntu-dev"
+	testEnvironmentReadyReason = "EnvironmentReady"
+)
+
+func TestWorkspaceReconcilePinsRevisionRecordedOnHome(t *testing.T) {
 	t.Parallel()
-	assertions := assert.New(t)
 	requirements := require.New(t)
 	ctx := context.Background()
 
@@ -250,7 +255,6 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	requirements.NoError(rbacv1.AddToScheme(scheme), "register RBAC API types")
 	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
-
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "prepared", Namespace: testNamespace},
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
@@ -265,7 +269,168 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 			CurrentImage:           "ghcr.io/example/workspace:latest",
 			CurrentVolumeClaimName: "prepared-current-4",
 			Conditions: []metav1.Condition{{
-				Type: workspacesv1alpha1.WorkspaceEnvironmentConditionReady, Status: metav1.ConditionTrue, Reason: "EnvironmentReady",
+				Type:   workspacesv1alpha1.WorkspaceEnvironmentConditionReady,
+				Status: metav1.ConditionTrue,
+				Reason: testEnvironmentReadyReason,
+			}},
+		},
+	}
+	workspace := &workspacesv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testNamespace, UID: types.UID("workspace-uid")},
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: environment.Name}},
+		},
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		WithStatusSubresource(workspace, environment, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
+		WithObjects(environment, workspace).
+		Build()
+	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: "ghcr.io/example/rc/runner:test"}
+	key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
+	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	requirements.NoError(err, "create Workspace home clone")
+
+	// A home cloned before status.environments existed has no pin, and the
+	// Environment has moved on since.
+	persisted := new(workspacesv1alpha1.Workspace)
+	requirements.NoError(kubeClient.Get(ctx, key, persisted))
+	persisted.Status.Environments = nil
+	requirements.NoError(kubeClient.Status().Update(ctx, persisted), "drop the pin")
+	requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(environment), environment))
+	environment.Status.CurrentRevision = 5
+	environment.Status.CurrentVolumeClaimName = "prepared-current-5"
+	requirements.NoError(kubeClient.Status().Update(ctx, environment), "advance the Environment")
+	_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	requirements.NoError(err, "reconcile the unpinned Workspace")
+
+	requirements.NoError(kubeClient.Get(ctx, key, persisted))
+	requirements.Len(persisted.Status.Environments, 1, "pin the Home environment again")
+	assert.Equal(t, int64(4), persisted.Status.Environments[0].Revision, "pin the revision recorded on the home, not the current one")
+	outdated := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated)
+	requirements.NotNil(outdated)
+	assert.Equal(t, metav1.ConditionTrue, outdated.Status, "report the advanced Environment")
+}
+
+// TestWorkspaceReconcileRefusesAHomeOfAnotherEnvironment switches the Home
+// environment of a Workspace whose home was cloned from another one: the
+// home holds the first environment's revision, so the Workspace must not pin
+// the second one to it.
+func TestWorkspaceReconcileRefusesAHomeOfAnotherEnvironment(t *testing.T) {
+	t.Parallel()
+	requirements := require.New(t)
+	ctx := context.Background()
+
+	scheme := runtime.NewScheme()
+	requirements.NoError(corev1.AddToScheme(scheme))
+	requirements.NoError(coordinationv1.AddToScheme(scheme))
+	requirements.NoError(rbacv1.AddToScheme(scheme))
+	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme))
+	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme))
+	const image = "ghcr.io/example/workspace:home"
+	environment := func(name string) *workspacesv1alpha1.WorkspaceEnvironment {
+		return &workspacesv1alpha1.WorkspaceEnvironment{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image: image,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: testStorageClass,
+					Size:             resource.MustParse("20Gi"),
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				CurrentRevision:        4,
+				CurrentImage:           image,
+				CurrentVolumeClaimName: name + "-current-4",
+				Conditions: []metav1.Condition{{
+					Type:   workspacesv1alpha1.WorkspaceEnvironmentConditionReady,
+					Status: metav1.ConditionTrue,
+					Reason: testEnvironmentReadyReason,
+				}},
+			},
+		}
+	}
+	first, second := environment("home-a"), environment("home-b")
+	workspace := &workspacesv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testNamespace, UID: types.UID("workspace-uid")},
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: first.Name}},
+		},
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		WithStatusSubresource(workspace, first, second, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
+		WithObjects(first, second, workspace).
+		Build()
+	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
+	key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
+	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	requirements.NoError(err, "create the home from the first environment")
+
+	persisted := new(workspacesv1alpha1.Workspace)
+	requirements.NoError(kubeClient.Get(ctx, key, persisted))
+	persisted.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: second.Name}}
+	requirements.NoError(kubeClient.Update(ctx, persisted), "switch the Home environment")
+	requirements.NoError(kubeClient.Get(ctx, key, persisted))
+	persisted.Status.Environments = nil
+	requirements.NoError(kubeClient.Status().Update(ctx, persisted))
+	_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	requirements.NoError(err)
+
+	requirements.NoError(kubeClient.Get(ctx, key, persisted))
+	assert.Empty(t, persisted.Status.Environments, "the second environment is not pinned to the first one's home")
+	ready := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+	requirements.NotNil(ready)
+	assert.Equal(t, metav1.ConditionFalse, ready.Status)
+	assert.Equal(t, reasonHomeEnvironmentChanged, ready.Reason)
+	assert.Contains(t, ready.Message, first.Name)
+}
+
+func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
+	t.Parallel()
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	ctx := context.Background()
+
+	scheme := runtime.NewScheme()
+	requirements.NoError(corev1.AddToScheme(scheme), "register core API types")
+	requirements.NoError(coordinationv1.AddToScheme(scheme), "register coordination API types")
+	requirements.NoError(rbacv1.AddToScheme(scheme), "register RBAC API types")
+	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
+	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+
+	environment := &workspacesv1alpha1.WorkspaceEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: testHomeEnvironment, Namespace: testNamespace},
+		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+			Image: testLinuxImage,
+			Storage: workspacesv1alpha1.PersistentStorageSpec{
+				StorageClassName: testStorageClass,
+				Size:             resource.MustParse("20Gi"),
+			},
+		},
+		Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+			CurrentRevision:        4,
+			CurrentImage:           testLinuxImage,
+			CurrentVolumeClaimName: "prepared-current-4",
+			Conditions: []metav1.Condition{{
+				Type: workspacesv1alpha1.WorkspaceEnvironmentConditionReady, Status: metav1.ConditionTrue, Reason: testEnvironmentReadyReason,
+			}},
+		},
+	}
+	// The Prefix entry comes first: the Home environment is the entry that
+	// is not a Prefix environment.
+	prefix := &workspacesv1alpha1.WorkspaceEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "py", Namespace: testNamespace},
+		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+			Scope:   workspacesv1alpha1.EnvironmentScopePrefix,
+			Image:   testLinuxImage,
+			Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
+		},
+		Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+			CurrentRevision: 2,
+			Revisions: []workspacesv1alpha1.EnvironmentRevision{{
+				Revision:        2,
+				VolumeClaimName: testPrefixEarlier,
 			}},
 		},
 	}
@@ -285,8 +450,11 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testNamespace, UID: types.UID("workspace-uid")},
 		Spec: workspacesv1alpha1.WorkspaceSpec{
-			DesiredState:   workspacesv1alpha1.WorkspaceDesiredStateRunning,
-			EnvironmentRef: &workspacesv1alpha1.LocalReference{Name: environment.Name},
+			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{
+				{Name: prefix.Name, Default: true},
+				{Name: environment.Name},
+			},
 			Mounts: []workspacesv1alpha1.WorkspaceMount{{
 				Name: "rc", Path: "rc", WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name},
 			}},
@@ -294,7 +462,7 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
 		WithStatusSubresource(workspace, environment, worktree, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
-		WithObjects(environment, worktree, workspace).
+		WithObjects(environment, prefix, worktree, workspace).
 		Build()
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: "ghcr.io/example/rc/runner:test"}
 	key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
@@ -337,6 +505,17 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	assertions.Equal("/workspace", pod.Spec.Containers[0].VolumeMounts[1].MountPath, "reserve the hot Worktree mount root")
 	assertions.Equal(corev1.MountPropagationHostToContainer, *pod.Spec.Containers[0].VolumeMounts[1].MountPropagation)
 	assertions.True(metav1.IsControlledBy(pod, workspace), "Workspace owns runtime Pod")
+	assertions.Contains(pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
+		Name:      testEnvironmentVolume,
+		MountPath: "/opt/rc/envs/py",
+		ReadOnly:  true,
+	}, "mount the Prefix environment read-only under its own directory")
+	prefixClaim := new(corev1.PersistentVolumeClaim)
+	requirements.NoError(kubeClient.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: volumeclaim.WorkspaceEnvironmentName(workspace.Name, "py")}, prefixClaim), "clone the Prefix revision")
+	assertions.Equal([]corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, prefixClaim.Spec.AccessModes, "a clone belongs to one Workspace, which mounts it read-only")
+	requirements.NotNil(prefixClaim.Spec.DataSource)
+	assertions.Equal(testPrefixEarlier, prefixClaim.Spec.DataSource.Name)
+	assertions.Contains(pod.Spec.Containers[0].Args, "--activation-file")
 
 	serviceAccount := new(corev1.ServiceAccount)
 	requirements.NoError(kubeClient.Get(ctx, types.NamespacedName{Name: "rc-workspace", Namespace: workspace.Namespace}, serviceAccount), "get shared ServiceAccount")
@@ -354,7 +533,21 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 
 	persisted := new(workspacesv1alpha1.Workspace)
 	requirements.NoError(kubeClient.Get(ctx, key, persisted), "get reconciled Workspace")
-	assertions.Equal(int64(4), persisted.Status.SourceEnvironmentRevision, "record cloned revision")
+	assertions.Equal([]workspacesv1alpha1.PinnedEnvironment{
+		{
+			Name:            environment.Name,
+			Revision:        4,
+			Image:           environment.Status.CurrentImage,
+			VolumeClaimName: home.Name,
+			Materialization: workspacesv1alpha1.EnvironmentMaterializationClone,
+		},
+		{
+			Name:            prefix.Name,
+			Revision:        2,
+			VolumeClaimName: volumeclaim.WorkspaceEnvironmentName(workspace.Name, "py"),
+			Materialization: workspacesv1alpha1.EnvironmentMaterializationClone,
+		},
+	}, persisted.Status.Environments, "pin the cloned Home and Prefix revisions")
 	assertions.Equal(environment.Status.CurrentImage, persisted.Status.RuntimeImage, "snapshot exact image string")
 	assertions.Equal(home.Name, persisted.Status.HomeVolumeClaimName, "publish home PVC")
 	ready := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)

@@ -28,6 +28,7 @@ import (
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
+	"k8s.io/client-go/kubernetes"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 	"sigs.k8s.io/yaml"
 
@@ -91,6 +92,10 @@ func main() {
 	var darwinWorkspaceRoot string
 	var lxcfsDir string
 	var rcKubeImage string
+	var gpuResource string
+	var gpuMemoryResource string
+	var gpuCoresResource string
+	var envToolsImage string
 	var needyImage string
 	var needyKVMResource string
 	var needyKVMNodeSelector string
@@ -122,6 +127,18 @@ func main() {
 			"Linux Workspace runtime Pods bind-mount these files. Empty disables LXCFS.")
 	flag.StringVar(&rcKubeImage, "rc-kube-image", version.DefaultRCKubeImage(),
 		"The image that provides rc-kube and tini to Linux Workspace and WorkspaceEnvironment runtime Pods. "+
+			"Empty selects the default, the official image of this controller version.")
+	flag.StringVar(&gpuResource, "gpu-resource", string(workspacescontroller.DefaultGPUResourceNames.Count),
+		"The extended resource that a Workspace's spec.gpu.count requests, for example HAMi's nvidia.resourceCountName.")
+	flag.StringVar(&gpuMemoryResource, "gpu-memory-resource", string(workspacescontroller.DefaultGPUResourceNames.Memory),
+		"The extended resource that a Workspace's spec.gpu.memory requests in MiB, "+
+			"for example HAMi's nvidia.resourceMemoryName.")
+	flag.StringVar(&gpuCoresResource, "gpu-cores-resource", string(workspacescontroller.DefaultGPUResourceNames.Cores),
+		"The extended resource that a Workspace's spec.gpu.cores requests as a percentage, "+
+			"for example HAMi's nvidia.resourceCoreName.")
+	flag.StringVar(&envToolsImage, "env-tools-image", version.DefaultEnvToolsImage(),
+		"The image that provides pixi, proto, and a CA bundle under /opt/rc/env-tools "+
+			"to Linux WorkspaceEnvironment build Pods. "+
 			"Empty selects the default, the official image of this controller version.")
 	flag.StringVar(&needyImage, "needy-image", "",
 		"The image that provides needy at /usr/local/bin/needy, a shell, and CA roots. "+
@@ -329,9 +346,20 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "repositories-worktree")
 		os.Exit(1)
 	}
+	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+	if err != nil {
+		setupLog.Error(err, "Failed to create Kubernetes clientset")
+		os.Exit(1)
+	}
 	if err := (&workspacescontroller.WorkspaceEnvironmentReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:             mgr.GetClient(),
+		APIReader:          mgr.GetAPIReader(),
+		Scheme:             mgr.GetScheme(),
+		RCKubeImage:        rcKubeImage,
+		EnvToolsImage:      envToolsImage,
+		RunnerImage:        runnerImage,
+		WindowsRunnerImage: windowsRunnerImage,
+		PodLogs:            workspacescontroller.NewPodLogReader(clientset),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspaceenvironment")
 		os.Exit(1)
@@ -345,7 +373,13 @@ func main() {
 		DarwinWorkspaceRoot: darwinWorkspaceRoot,
 		LXCFSDir:            lxcfsDir,
 		RCKubeImage:         rcKubeImage,
+		EnvToolsImage:       envToolsImage,
 		NeedyImage:          needyConfig.Image,
+		GPUResources: workspacescontroller.GPUResourceNames{
+			Count:  corev1.ResourceName(gpuResource),
+			Memory: corev1.ResourceName(gpuMemoryResource),
+			Cores:  corev1.ResourceName(gpuCoresResource),
+		},
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspace")
 		os.Exit(1)
@@ -418,7 +452,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLog.Info("Starting manager", "version", version.Version, "rcKubeImage", rcKubeImage)
+	setupLog.Info("Starting manager",
+		"version", version.Version,
+		"rcKubeImage", rcKubeImage,
+		"envToolsImage", envToolsImage)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "Failed to run manager")
 		flushTelemetry()

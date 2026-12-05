@@ -1,0 +1,6 @@
+# Source: https://github.com/moeru-ai/auv/blob/a5ef6130b19082a3d8d511415a5c1b4bb37832b3/.agents/skills/create-pr/agents/openai.yaml#L1-L4
+# Adapted the default prompt for Go APIs, CRDs, and CLIs; source license is in ../LICENSE.
+interface:
+  display_name: "Create PR"
+  short_description: "Disclose API changes, examples, and migration steps in PRs"
+  default_prompt: "Use $create-pr to prepare a PR that lists changed Go APIs, CRD fields, and CLI commands with before-and-after usage examples and verification."

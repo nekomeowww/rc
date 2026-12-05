@@ -237,3 +237,68 @@ func TestFailedHotMountCreatesCleanupPodWithoutPVC(t *testing.T) {
 	assert.True(t, cleaned)
 	assert.Empty(t, message)
 }
+
+// A node reboot restarts the runtime container in place (same Pod UID) but
+// terminates every hot mount helper, whose restart policy is Never. Once the
+// cleanup Pod has unmounted the old target, the helper must be replaced instead
+// of reporting HotMountFailed forever.
+func TestExitedHotMountIsRemountedAfterCleanup(t *testing.T) {
+	t.Parallel()
+	fixture := newAdmissionFixture(t, true)
+	runtimePod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace, UID: types.UID("runtime-uid")},
+		Spec:       corev1.PodSpec{NodeName: "remount-node"},
+		Status: corev1.PodStatus{
+			Phase:      corev1.PodRunning,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		},
+	}
+	const mountName = "code"
+	mount := hotWorktreeMount{name: mountName, worktree: mountName, path: mountName, claimName: mountName}
+	reconcileMounts := func() (bool, string, string) {
+		t.Helper()
+		// Active processes must not block restoring a mount that is already gone.
+		ready, reason, message, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, true)
+		require.NoError(t, err)
+		return ready, reason, message
+	}
+	helperKey := client.ObjectKey{Name: hotMountHelperName(fixture.workspace, mount), Namespace: fixture.workspace.Namespace}
+	cleanerKey := client.ObjectKey{Name: helperKey.Name + "-clean", Namespace: helperKey.Namespace}
+	setPhase := func(key client.ObjectKey, phase corev1.PodPhase, ready corev1.ConditionStatus) {
+		t.Helper()
+		pod := new(corev1.Pod)
+		require.NoError(t, fixture.client.Get(fixture.ctx, key, pod))
+		pod.Status.Phase = phase
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}}
+		require.NoError(t, fixture.client.Status().Update(fixture.ctx, pod))
+	}
+
+	_, reason, _ := reconcileMounts()
+	require.Equal(t, "Mounting", reason)
+	setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
+	ready, _, _ := reconcileMounts()
+	require.True(t, ready)
+
+	setPhase(helperKey, corev1.PodSucceeded, corev1.ConditionFalse)
+	_, reason, _ = reconcileMounts()
+	require.Equal(t, "HotMountCleanup", reason)
+	setPhase(cleanerKey, corev1.PodSucceeded, corev1.ConditionFalse)
+
+	_, reason, message := reconcileMounts()
+	assert.Equal(t, "HotMountFailed", reason)
+	assert.Equal(t, "Hot Worktree mount code exited; remounting", message)
+	require.Error(t, fixture.client.Get(fixture.ctx, helperKey, new(corev1.Pod)), "exited helper is deleted")
+	_, reason, _ = reconcileMounts()
+	assert.Equal(t, "Unmounting", reason)
+	require.Error(t, fixture.client.Get(fixture.ctx, cleanerKey, new(corev1.Pod)), "cleanup Pod of the exited helper is deleted")
+	_, reason, _ = reconcileMounts()
+	assert.Equal(t, "Mounting", reason)
+
+	helper := new(corev1.Pod)
+	require.NoError(t, fixture.client.Get(fixture.ctx, helperKey, helper))
+	assert.Empty(t, helper.Status.Phase, "a new helper replaces the exited one")
+	assert.Equal(t, string(runtimePod.UID), helper.Annotations[hotMountRuntimeUIDAnnotation])
+	setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
+	ready, _, _ = reconcileMounts()
+	assert.True(t, ready)
+}

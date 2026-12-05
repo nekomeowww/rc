@@ -1,0 +1,7 @@
+{
+  "name": "grafana",
+  "engines": {
+    "node": ">= 22 <27"
+  },
+  "packageManager": "pnpm@12.25.1"
+}

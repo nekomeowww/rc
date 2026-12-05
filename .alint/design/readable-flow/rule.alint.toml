@@ -1,0 +1,27 @@
+name = "readable-flow"
+builtInAgent = "basic-coding-agent"
+instruction = """
+Principle:
+A reader should be able to follow a function, and the lifecycle of a type, from top to bottom: which configuration goes in, what work happens, and what comes out, without jumping through a chain of helpers to reconstruct it. Configuration is plain data. Work that can fail or touches the outside world happens imperatively, in the constructor or in the action that needs it, and returns its error there, rather than inside option closures or in an error stored on the value and checked later. A method reads as a straight line: take and check the inputs, do the work, shape the result, with early returns on failure. A private helper earns its place when it names a real concept or removes real duplication, not when it only assembles another call's arguments or wraps a single call. The same low-level mechanics repeated across call sites, such as building, merging, or flattening key-value environments, packing or unpacking archives, or transforming collections, belong in one named, reusable utility; and a well-known collection helper the module already depends on is preferable to a hand-written loop when it states the intent more plainly.
+
+Report a finding when the reviewed file makes the input, the work, or the output of a function or type hard to follow in one of these ways:
+- An option, setter, or configuration closure performs fallible or outside-world work (work that can return an error or reads or writes outside the process; formatting values in memory is neither), or the value records a deferred error that later methods must check, instead of the constructor or the action doing that work and failing immediately.
+- Configuration and calls are interleaved, so that what a call is configured with is only known after reading a private helper that assembles its arguments or merges stored and per-call settings, typically one that every method calls to rebuild the same argument list.
+- A method or function is not straight-line: its steps are split into private helpers that each do one small piece and pass partial state along, or one step is spread over branches and accumulators that a reader must track across the whole body.
+- Low-level mechanics are re-implemented in several places in the codebase, or hand-written in a domain function where a named utility would let the function read as the domain step it is.
+- A hand-written loop that only maps, filters, groups, or collects keys or values, where a collection helper the module already uses would state the intent in one line.
+
+Use the repository: check how often a mechanic recurs and whether a utility or collection helper already exists, and read the helpers the reviewed code calls to judge whether they name a concept. The reviewed file is already in your input. Read other files only when they decide the question, and report as soon as you can.
+
+Anchor the finding on the declaration that shows the problem best, for example the option, the method, or the first copy of a repeated mechanic. Report once per problem and group related helpers into it. Describe the straight-line shape or the utility that should exist, without writing the code.
+
+Do not report:
+- Shapes a framework imposes, such as reconciler entry points and their phases, command builders, handler registration, or fixed callback signatures.
+- Simple accessors, small constructors that only store their inputs, and options, setters, or chained `With` methods that only record data on a value.
+- Closures that a library or language construct requires, such as callbacks, goroutine bodies, or deduplicated calls, when the surrounding method still reads top to bottom.
+- A helper that names a real concept, is reused, or isolates a platform or protocol detail behind a clear name.
+- A loop with early returns, ordering, or error handling that is clearer than a collection helper.
+- The internals of a shared package whose purpose is to provide a mechanic or primitive, such as a concurrency primitive or an error type. Judge the code that uses it instead.
+- Naming and signatures of exported APIs, which concepts lack an owner, or code that should use an existing library. Separate rules judge those.
+- Generated code and tests.
+"""

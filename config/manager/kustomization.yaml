@@ -14,6 +14,9 @@ images:
 - name: rc-kube
   newName: ghcr.io/nekomeowww/rc/rc-kube
   newTag: latest
+- name: env-tools
+  newName: ghcr.io/nekomeowww/rc/env-tools
+  newTag: latest
 
 configurations:
 - kustomizeconfig.yaml

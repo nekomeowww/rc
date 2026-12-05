@@ -57,7 +57,14 @@ func TestFindUnsupportedFields(t *testing.T) {
 		"overlays[4].kind",
 		"userSpace.dotfiles",
 		"userSpace.maintenance",
-	}, FindUnsupportedFields(spec), "tools and toolManager are another slice's")
+	}, FindUnsupportedFields(spec), "mise installs userSpace.tools")
+	assert.Equal(t, []string{
+		"userSpace.toolManager",
+	}, FindUnsupportedFields(&envspec.EnvSpec{
+		UserSpace: &envspec.UserSpec{
+			ToolManager: envspec.ToolManagerProto,
+		},
+	}), "only mise installs userSpace.tools")
 	assert.Empty(t, FindUnsupportedFields(&envspec.EnvSpec{}))
 }
 

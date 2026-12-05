@@ -198,6 +198,12 @@ func TestLinuxEditorPodOfAPrefixEnvironmentMountsTheDraftAtItsPrefix(t *testing.
 		HomeClaim:   testProcessName,
 		RCKubeImage: testRCKubeImage,
 		PrefixPath:  testPrefixPath,
+		Env: []corev1.EnvVar{
+			{
+				Name:  "MISE_DATA_DIR",
+				Value: testPrefixPath + "/.tools",
+			},
+		},
 	})
 	require.NoError(t, err)
 
@@ -211,6 +217,7 @@ func TestLinuxEditorPodOfAPrefixEnvironmentMountsTheDraftAtItsPrefix(t *testing.
 	require.True(t, found)
 	assert.NotNil(t, volume.EmptyDir)
 	assert.Contains(t, container.Env, corev1.EnvVar{Name: "RC_ENV_PREFIX", Value: testPrefixPath})
+	assert.Contains(t, container.Env, corev1.EnvVar{Name: "MISE_DATA_DIR", Value: testPrefixPath + "/.tools"})
 	require.NotNil(t, pod.Spec.AutomountServiceAccountToken)
 	assert.False(t, *pod.Spec.AutomountServiceAccountToken, "editor Pods must not automount a ServiceAccount token")
 }

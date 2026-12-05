@@ -7,8 +7,10 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -34,6 +36,30 @@ shell-hook)
 {"environment_variables":{
 "CONDA_PREFIX":"$PWD/.pixi/envs/default",
 "PATH":"$PWD/.pixi/envs/default/bin:$PATH"}}
+JSON
+	;;
+esac
+`
+
+// testHFHomeStep is the first setup step of newApplyTest.
+const testHFHomeStep = "hf-home"
+
+// testDeno is the tool fakeMise installs.
+const testDeno = "deno"
+
+// fakeMise installs deno under MISE_DATA_DIR, logging its arguments, and
+// prints the `mise env --json` output of deno.
+const fakeMise = `#!/bin/sh
+case "$1" in
+install)
+	mkdir -p "$MISE_DATA_DIR/installs/deno/2/bin"
+	printf '#!/bin/sh\necho deno ran\n' > "$MISE_DATA_DIR/installs/deno/2/bin/deno"
+	chmod +x "$MISE_DATA_DIR/installs/deno/2/bin/deno"
+	echo "mise $* yes=$MISE_YES cache=$MISE_CACHE_DIR"
+	;;
+env)
+	cat <<JSON
+{"PATH":"$MISE_DATA_DIR/installs/deno/2/bin:$PATH","DENO_NO_UPDATE_CHECK":"1"}
 JSON
 	;;
 esac
@@ -86,7 +112,7 @@ func newApplyTest(t *testing.T) (*Builder, *applyRunner, *bytes.Buffer, Options)
 		},
 		Setup: []envspec.LifecycleStep{
 			{
-				Name: "hf-home",
+				Name: testHFHomeStep,
 				Run:  `echo 'export HF_HOME=$HOME/.cache/hf' >> .bashrc`,
 			},
 			{
@@ -165,7 +191,7 @@ func TestApply(t *testing.T) {
 		assert.Equal(t, []report.BuildStepSummary{
 			system,
 			{
-				Name:   "hf-home",
+				Name:   testHFHomeStep,
 				Status: report.StepStatusCompleted,
 			},
 			{
@@ -248,7 +274,7 @@ func TestApply(t *testing.T) {
 		require.NotNil(t, result)
 		assert.Equal(t, err.Error(), result.Error)
 		require.NotNil(t, result.FailedStep)
-		assert.Equal(t, "hf-home", result.FailedStep.Name)
+		assert.Equal(t, testHFHomeStep, result.FailedStep.Name)
 		assert.Contains(t, result.FailedStep.LogTail, "broken")
 		for _, s := range runner.ran {
 			assert.NotEqual(t, "token", s.Name)
@@ -266,7 +292,7 @@ func TestApply(t *testing.T) {
 		result, err := b.Apply(context.Background(), opts)
 		require.Error(t, err)
 		assert.Less(t, time.Since(start), 10*time.Second)
-		assert.Equal(t, "hf-home", result.FailedStep.Name)
+		assert.Equal(t, testHFHomeStep, result.FailedStep.Name)
 		assert.False(t, result.Cancelled)
 	})
 
@@ -321,7 +347,7 @@ func TestApply(t *testing.T) {
 		require.NoError(t, err)
 
 		for _, s := range result.Steps {
-			assert.NotEqual(t, "hf-home", s.Name)
+			assert.NotEqual(t, testHFHomeStep, s.Name)
 			assert.NotEqual(t, "overlay-proj", s.Name)
 		}
 		assert.NoFileExists(t, filepath.Join(opts.HomeDir, ".config", "hf", "env"))
@@ -343,9 +369,112 @@ func TestApply(t *testing.T) {
 		for _, s := range runner.ran {
 			assert.NotEqual(t, stepInstallPackages, s.Name)
 		}
-		assert.Equal(t, "hf-home", result.Steps[0].Name)
+		assert.Equal(t, testHFHomeStep, result.Steps[0].Name)
 		assert.FileExists(t, filepath.Join(opts.HomeDir, ".config", "hf", "env"))
 		assert.DirExists(t, filepath.Join(opts.Root, "opt", "rc", "envs", "proj"))
+	})
+
+	t.Run("installs the userSpace tools with mise and runs later steps with them", func(t *testing.T) {
+		t.Parallel()
+
+		b, runner, logs, opts := newApplyTest(t)
+		require.NoError(t, os.WriteFile(filepath.Join(opts.ToolsDir, "mise"), []byte(fakeMise), 0o755))
+		opts.Spec.UserSpace.ToolManager = envspec.ToolManagerAuto
+		opts.Spec.UserSpace.Tools = map[string]string{
+			testDeno: "2",
+		}
+		opts.Spec.UserSpace.Setup[0].Run = testDeno
+		opts.ToolDataDir = filepath.Join(opts.Root, "opt", "rc", "envs", "web", "mise")
+		opts.OutputDir = t.TempDir()
+
+		result, err := b.Apply(context.Background(), opts)
+		require.NoError(t, err, logs.String())
+
+		names := make([]string, 0, len(runner.ran))
+		for _, s := range runner.ran {
+			names = append(names, s.Name)
+		}
+		assert.Less(t, slices.Index(names, "tools"), slices.Index(names, testHFHomeStep),
+			"tools are installed before the setup steps")
+		assert.Contains(t, logs.String(), "mise install deno@2 yes=1 cache="+filepath.Join(opts.OutputDir, "cache", "mise"))
+		assert.Contains(t, logs.String(), "deno ran", "setup steps run with the tools")
+
+		proj := filepath.Join(opts.Root, "opt", "rc", "envs", "proj")
+		assert.Equal(t, Activation{
+			PathPrepend: []string{
+				filepath.Join(opts.ToolDataDir, "installs", testDeno, "2", "bin"),
+				filepath.Join(proj, ".pixi", "envs", "default", "bin"),
+			},
+			Env: map[string]string{
+				"DENO_NO_UPDATE_CHECK": "1",
+				"CONDA_PREFIX":         filepath.Join(proj, ".pixi", "envs", "default"),
+			},
+		}, result.Activation)
+	})
+
+	t.Run("installs a mise overlay from its config files", func(t *testing.T) {
+		t.Parallel()
+
+		b, _, logs, opts := newApplyTest(t)
+		require.NoError(t, os.WriteFile(filepath.Join(opts.ToolsDir, "mise"), []byte(fakeMise), 0o755))
+		opts.Spec.Overlays = []envspec.OverlayRef{
+			{
+				Name: "web",
+				Kind: envspec.OverlayKindMise,
+				Files: map[string]string{
+					envspec.ToolVersionsFile: "deno 2\n",
+				},
+			},
+		}
+		opts.OutputDir = t.TempDir()
+
+		result, err := b.Apply(context.Background(), opts)
+		require.NoError(t, err, logs.String())
+
+		web := filepath.Join(opts.Root, "opt", "rc", "envs", "web")
+		toolVersions, err := os.ReadFile(filepath.Join(web, envspec.ToolVersionsFile))
+		require.NoError(t, err)
+		assert.Equal(t, "deno 2\n", string(toolVersions))
+		assert.Contains(t, logs.String(), "mise install yes=1")
+		assert.Equal(t, Activation{
+			PathPrepend: []string{
+				filepath.Join(web, "installs", testDeno, "2", "bin"),
+			},
+			Env: map[string]string{
+				"DENO_NO_UPDATE_CHECK": "1",
+			},
+		}, result.Activation)
+	})
+
+	t.Run("fails on tools of a tool manager it cannot replay", func(t *testing.T) {
+		t.Parallel()
+
+		b, runner, _, opts := newApplyTest(t)
+		opts.Spec.UserSpace.ToolManager = envspec.ToolManagerProto
+		opts.Spec.UserSpace.Tools = map[string]string{
+			testDeno: "2",
+		}
+
+		result, err := b.Apply(context.Background(), opts)
+		require.ErrorContains(t, err, "envspec sets fields that apply does not support: userSpace.toolManager")
+		assert.Nil(t, result)
+		assert.Empty(t, runner.ran)
+	})
+
+	t.Run("fails on tools without mise", func(t *testing.T) {
+		t.Parallel()
+		if _, err := exec.LookPath("mise"); err == nil {
+			t.Skip("mise is on PATH")
+		}
+
+		b, _, _, opts := newApplyTest(t)
+		opts.Spec.UserSpace.Tools = map[string]string{
+			testDeno: "2",
+		}
+
+		result, err := b.Apply(context.Background(), opts)
+		require.ErrorContains(t, err, "userSpace.tools: mise is not in "+opts.ToolsDir)
+		assert.Equal(t, err.Error(), result.Error)
 	})
 
 	t.Run("refuses to run for another OS", func(t *testing.T) {

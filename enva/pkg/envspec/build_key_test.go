@@ -71,7 +71,7 @@ func TestComputeBuildKeyAndContentHash(t *testing.T) {
 				},
 			},
 			UserSpace: &UserSpec{
-				ToolManager: "mise",
+				ToolManager: ToolManagerMise,
 				Tools: map[string]string{
 					testNodeTool: userTool,
 				},

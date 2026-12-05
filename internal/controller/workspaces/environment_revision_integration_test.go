@@ -447,6 +447,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(apply.Validate()).To(Succeed(), "rc-kube env apply accepts the rendered config")
 		Expect(apply.BuildSecretFiles).To(Equal(map[string]string{"pip-token": "/run/rc/build/secrets/pip-token"}))
 		Expect(apply.HomeDir).To(Equal("/home/agent"))
+		Expect(apply.ToolDataDir).To(BeEmpty(), "a Home environment installs its tools where mise does by default, in the home")
 
 		fixture.finishBuild(environment, builder.ApplyResult{
 			Steps: []report.BuildStepSummary{
@@ -520,6 +521,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(apply.EnvSpec.Overlays).To(HaveLen(2))
 		Expect(apply.EnvSpec.Overlays[0].MountPath).To(Equal("/opt/rc/envs/tools/py"), "an overlay without mountPath goes into the directory where the build Pod mounts the volume")
 		Expect(apply.EnvSpec.Overlays[1].MountPath).To(Equal("/opt/rc/envs/tools/web"))
+		Expect(apply.ToolDataDir).To(Equal("/opt/rc/envs/tools/.tools"), "a Prefix environment installs its tools into the prefix")
 		pod := new(corev1.Pod)
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "tools-build", Namespace: fixture.namespace}, pod)).To(Succeed())
 		Expect(pod.Spec.Containers[0].VolumeMounts).To(ContainElement(HaveField("MountPath", "/opt/rc/envs/tools")))

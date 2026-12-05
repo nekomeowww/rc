@@ -17,6 +17,7 @@ import (
 
 	"github.com/nekomeowww/rc/enva/pkg/builder/overlays"
 	"github.com/nekomeowww/rc/enva/pkg/builder/step"
+	"github.com/nekomeowww/rc/enva/pkg/builder/toolmanagers/misecli"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/feature"
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
@@ -53,6 +54,9 @@ func (r ApplyResult) Report() report.ApplyResult {
 //   - system, when its package manager installs packages for opts.OS
 //     (every one EnvSpec v1 accepts is a Linux one), else it is skipped;
 //   - the userSpace files, under opts.HomeDir and opts.WorkspaceDir;
+//   - the userSpace tools, installed with mise from opts.ToolsDir or PATH
+//     into opts.ToolDataDir, or mise's default in opts.HomeDir. Later steps
+//     run with them activated;
 //   - the userSpace setup steps, from opts.HomeDir unless a step names
 //     its workdir; a step gated to another OS is skipped. They run before the overlays because a recorded setup
 //     step may install an overlay's tool (pixi's own installer);
@@ -70,8 +74,6 @@ func (r ApplyResult) Report() report.ApplyResult {
 // recorded in the returned ApplyResult as well as returned.
 //
 // opts.Only limits the replay to system or to the rest.
-//
-// The userSpace maintenance steps, tools, and dotfiles are not replayed.
 func (b *Builder) Apply(ctx context.Context, opts Options) (*ApplyResult, error) {
 	if err := opts.Spec.Validate(); err != nil {
 		return nil, fmt.Errorf("validate envspec: %w", err)
@@ -144,9 +146,14 @@ func (b *Builder) apply(ctx context.Context, opts Options, result *ApplyResult) 
 		if err := writeUserFiles(opts, opts.Spec.UserSpace.Files); err != nil {
 			return err
 		}
-		// TODO: replay userSpace.tools, toolManager, and dotfiles once an
-		// owner names the slice; recorded environments carry their tool
-		// installs as setup steps.
+		activation, err := applyTools(ctx, opts, progress, result)
+		if err != nil {
+			return err
+		}
+		addActivation(&result.Activation, activation)
+		// Setup steps and overlays run with the tools, as a shell of the
+		// environment does.
+		opts.StepEnv = activate(opts.StepEnv, activation)
 		if err := applySetup(ctx, opts, progress, opts.Spec.UserSpace.Setup, result); err != nil {
 			return err
 		}
@@ -207,6 +214,49 @@ func (b *Builder) applySystem(
 	}
 
 	return plan.ImageEnv, nil
+}
+
+// applyTools installs the userSpace tools with mise, the tool manager
+// of auto and the only one FindUnsupportedFields accepts, records the step
+// in result, and returns the activation of the tools, nil when there are
+// none.
+func applyTools(
+	ctx context.Context,
+	opts Options,
+	progress *report.Progress,
+	result *ApplyResult,
+) (*envspec.ActivationSpec, error) {
+	userSpace := opts.Spec.UserSpace
+	if len(userSpace.Tools) == 0 {
+		return nil, nil
+	}
+	binary, err := lookUpTool(opts.ToolsDir, misecli.Tool)
+	if err != nil {
+		return nil, fmt.Errorf("userSpace.tools: %w", err)
+	}
+	// mise runs in the scratch directory, which a config may name without
+	// creating it.
+	if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
+		return nil, fmt.Errorf("userSpace.tools: create scratch dir: %w", err)
+	}
+	in := misecli.Input{
+		Tools:      userSpace.Tools,
+		Binary:     binary,
+		DataDir:    opts.ToolDataDir,
+		ScratchDir: opts.OutputDir,
+	}
+
+	certEnv := readCABundleEnv(opts)
+	s := misecli.InstallStep(in)
+	s.Env = lo.Assign(s.Env, certEnv)
+	var summary report.BuildStepSummary
+	summary, result.FailedStep, err = runStep(ctx, opts, progress, s)
+	result.Steps = append(result.Steps, summary)
+	if err != nil {
+		return nil, err
+	}
+
+	return misecli.ReadActivation(ctx, in, utils.MergeEnv(opts.StepEnv, certEnv))
 }
 
 // applySetup runs the userSpace setup steps, each with its own variables
@@ -274,13 +324,7 @@ func (b *Builder) applyOverlays(
 	progress *report.Progress,
 	result *ApplyResult,
 ) error {
-	// The tools of the tools directory may not trust the host's CA store,
-	// and on hosts without the tools directory they use the host's own.
-	certEnv := make(map[string]string)
-	if _, err := os.Stat(opts.CABundleFile); err == nil {
-		certEnv["SSL_CERT_FILE"] = opts.CABundleFile
-	}
-
+	certEnv := readCABundleEnv(opts)
 	for _, ov := range opts.Spec.Overlays {
 		name := "overlay-" + ov.Name
 		if !ov.Kind.Built() {
@@ -346,6 +390,19 @@ func (b *Builder) applyOverlays(
 	}
 
 	return nil
+}
+
+// readCABundleEnv returns SSL_CERT_FILE of opts.CABundleFile when it exists:
+// the tools of the tools directory may not trust the host's CA store, and
+// on hosts without the tools directory they use the host's own.
+func readCABundleEnv(opts Options) map[string]string {
+	if _, err := os.Stat(opts.CABundleFile); err != nil {
+		return nil
+	}
+
+	return map[string]string{
+		"SSL_CERT_FILE": opts.CABundleFile,
+	}
 }
 
 // writeUserFiles writes the userSpace files at their host paths, keeping

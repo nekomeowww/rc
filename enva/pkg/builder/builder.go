@@ -92,9 +92,15 @@ type Options struct {
 	// WorkspaceDir is where Apply writes the userSpace files under
 	// /workspace/. Defaults to envspec.DefaultWorkdir.
 	WorkspaceDir string
-	// ToolsDir holds the pixi and proto binaries the prepare stage copies
-	// into PreparedDir for building overlays. Defaults to DefaultToolsDir.
+	// ToolsDir holds the pixi, proto, and mise binaries the prepare stage
+	// copies into PreparedDir for building overlays; Apply also installs
+	// userSpace tools with its mise. Defaults to DefaultToolsDir.
 	ToolsDir string
+	// ToolDataDir is where Apply installs the userSpace tools, the data
+	// directory of their tool manager (MISE_DATA_DIR). The tool manager's
+	// default in HomeDir when empty. An environment that keeps nothing in
+	// the home sets it to a directory it keeps.
+	ToolDataDir string
 	// CABundleFile is the CA bundle the overlay tools trust, through
 	// SSL_CERT_FILE. Defaults to overlays.CABundle in ToolsDir.
 	CABundleFile string

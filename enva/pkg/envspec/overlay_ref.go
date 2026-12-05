@@ -13,10 +13,11 @@ import (
 
 // OverlayRef declares a read-only capability overlay mounted into the Workspace.
 //
-// oci and weights overlays mount the image named by Ref. pixi and proto
+// oci and weights overlays mount the image named by Ref. pixi, proto, and mise
 // overlays are built from Files: pixi from PixiManifestFile (and the lockfile
 // named by LockPath, PixiLockFile by default, when present), proto from
-// ProtoToolsFile. OverlayKind.RequiredFiles and OverlayKind.OptionalFiles
+// ProtoToolsFile, mise from MiseConfigFile, ToolVersionsFile, or both.
+// OverlayKind.RequiredFiles and OverlayKind.OptionalFiles
 // list the input files of each kind.
 type OverlayRef struct {
 	Name      string      `json:"name" yaml:"name" jsonschema:"minLength=1,maxLength=63,pattern=^[a-z0-9][a-z0-9._-]*$"`
@@ -107,6 +108,13 @@ func (o OverlayRef) validateInputs(at fieldPath) error {
 		if _, ok := o.Files[name]; !ok {
 			errs = append(errs, newFieldError(files.Key(name), RuleRequired, "kind %s requires %s", o.Kind, name))
 		}
+	}
+	if o.Kind == OverlayKindMise && !slices.ContainsFunc(o.Kind.OptionalFiles(), func(name string) bool {
+		_, ok := o.Files[name]
+		return ok
+	}) {
+		errs = append(errs, newFieldError(files, RuleRequired, "kind %s requires %s or %s",
+			o.Kind, MiseConfigFile, ToolVersionsFile))
 	}
 	if len(errs) > 0 {
 		return errors.Join(errs...)

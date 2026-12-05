@@ -67,6 +67,7 @@ func TestGenerateJSONSchema(t *testing.T) {
 			"oci",
 			testPixiName,
 			"proto",
+			string(OverlayKindMise),
 			"nix",
 			"weights",
 		},

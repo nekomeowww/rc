@@ -14,6 +14,11 @@ const (
 	// ProtoToolsFile is the tool list a proto overlay is built from. Every
 	// proto overlay carries it.
 	ProtoToolsFile = ".prototools"
+	// MiseConfigFile is a mise overlay's mise config. A mise overlay
+	// carries it, ToolVersionsFile, or both.
+	MiseConfigFile = "mise.toml"
+	// ToolVersionsFile is the asdf tool list a mise overlay reads too.
+	ToolVersionsFile = ".tool-versions"
 )
 
 // RequiredFiles returns the input files an overlay of kind k must carry in
@@ -38,12 +43,18 @@ func (k OverlayKind) RequiredFiles() []string {
 }
 
 // OptionalFiles returns the input files an overlay of kind k reads when
-// OverlayRef.Files carries them.
+// OverlayRef.Files carries them. A mise overlay carries at least one of
+// its optional files.
 func (k OverlayKind) OptionalFiles() []string {
 	switch k {
 	case OverlayKindPixi:
 		return []string{
 			PixiLockFile,
+		}
+	case OverlayKindMise:
+		return []string{
+			MiseConfigFile,
+			ToolVersionsFile,
 		}
 	default:
 		return nil

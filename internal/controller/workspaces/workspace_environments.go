@@ -472,8 +472,9 @@ func (r *WorkspaceReconciler) materializeEnvironments(ctx context.Context, works
 				OS:   envspec.OS(resolved.runtime.OS()),
 				Arch: prefix.envSpec.Platform.Arch,
 			},
-			Only:    builder.ApplyPartUser,
-			HomeDir: resolved.runtime.MountPath(path.Join(environmentReplayHome, prefix.pinned.Name)),
+			Only:        builder.ApplyPartUser,
+			HomeDir:     resolved.runtime.MountPath(path.Join(environmentReplayHome, prefix.pinned.Name)),
+			ToolDataDir: resolved.runtime.MountPath(path.Join(rcplatform.EnvironmentRoot, prefix.pinned.Name, builder.ToolDataDirName)),
 		})
 		if err != nil {
 			return "", "", fmt.Errorf("encode replay config of WorkspaceEnvironment %s: %w", prefix.pinned.Name, err)

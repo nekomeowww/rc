@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/fstest"
 
@@ -408,6 +410,17 @@ func TestReadFile(t *testing.T) {
 			file: "dir",
 		},
 	}
+
+	t.Run("reports a file under a path that is a file as absent", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, testMise), []byte(testMise), 0o755))
+		data, ok, err := ReadFile(os.DirFS(dir), "mise/config.toml")
+		require.NoError(t, err)
+		assert.False(t, ok)
+		assert.Empty(t, data)
+	})
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

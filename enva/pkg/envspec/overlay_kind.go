@@ -15,6 +15,9 @@ const (
 	OverlayKindPixi OverlayKind = "pixi"
 	// OverlayKindProto builds/mounts a proto toolchain overlay.
 	OverlayKindProto OverlayKind = "proto"
+	// OverlayKindMise builds/mounts the tools of a mise.toml or
+	// .tool-versions, installed with mise.
+	OverlayKindMise OverlayKind = "mise"
 	// OverlayKindNix builds/mounts a Nix closure overlay.
 	OverlayKindNix OverlayKind = "nix"
 	// OverlayKindWeights mounts model weights as a read-only overlay.
@@ -25,6 +28,7 @@ var overlayKindValues = []OverlayKind{
 	OverlayKindOCI,
 	OverlayKindPixi,
 	OverlayKindProto,
+	OverlayKindMise,
 	OverlayKindNix,
 	OverlayKindWeights,
 }
@@ -43,7 +47,7 @@ func (k OverlayKind) Valid() bool {
 // files, rather than mounted from the image their ref names.
 func (k OverlayKind) Built() bool {
 	switch k {
-	case OverlayKindPixi, OverlayKindProto, OverlayKindNix:
+	case OverlayKindPixi, OverlayKindProto, OverlayKindMise, OverlayKindNix:
 		return true
 	default:
 		return false

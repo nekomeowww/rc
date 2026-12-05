@@ -56,3 +56,30 @@ func TestMergeEnv(t *testing.T) {
 		assert.Equal(t, environ, MergeEnv(environ, nil))
 	})
 }
+
+func TestLookupEnv(t *testing.T) {
+	t.Parallel()
+
+	environ := []string{
+		"HOME=/home/user",
+		"Path=/usr/local/bin:/usr/bin",
+	}
+
+	t.Run("finds case-insensitively and keeps stored key", func(t *testing.T) {
+		t.Parallel()
+
+		key, value, found := LookupEnv(environ, "PATH")
+		assert.True(t, found)
+		assert.Equal(t, "Path", key)
+		assert.Equal(t, "/usr/local/bin:/usr/bin", value)
+	})
+
+	t.Run("returns not found when absent", func(t *testing.T) {
+		t.Parallel()
+
+		key, value, found := LookupEnv(environ, "MISSING")
+		assert.False(t, found)
+		assert.Empty(t, key)
+		assert.Empty(t, value)
+	})
+}

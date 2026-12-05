@@ -7,6 +7,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// testOverlayFilesPath is the field path of the files of the first
+// overlay.
+const testOverlayFilesPath = "overlays[0].files"
+
 func overlaySpec(overlays ...OverlayRef) *EnvSpec {
 	spec := minimalSpec()
 	spec.Overlays = overlays
@@ -58,6 +62,28 @@ func TestEnvSpecValidateOverlays(t *testing.T) {
 				},
 			},
 			{
+				name: "mise with only .tool-versions",
+				overlay: OverlayRef{
+					Name: "web",
+					Kind: OverlayKindMise,
+					Files: map[string]string{
+						ToolVersionsFile: "nodejs 22.11.0\n",
+					},
+				},
+			},
+			{
+				name: "mise without mise.toml or .tool-versions",
+				overlay: OverlayRef{
+					Name: "web",
+					Kind: OverlayKindMise,
+					Files: map[string]string{
+						"README.md": "# web\n",
+					},
+				},
+				wantPath: testOverlayFilesPath,
+				wantRule: RuleRequired,
+			},
+			{
 				name: "unknown kind",
 				overlay: OverlayRef{
 					Name: "custom",
@@ -84,7 +110,7 @@ func TestEnvSpecValidateOverlays(t *testing.T) {
 					Ref:   testModelsImageRef,
 					Files: pixiFiles,
 				},
-				wantPath: "overlays[0].files",
+				wantPath: testOverlayFilesPath,
 				wantRule: RuleExclusive,
 			},
 			{
@@ -155,7 +181,7 @@ func TestEnvSpecValidateOverlays(t *testing.T) {
 						PixiLockFile:     strings.Repeat("x", MaxOverlayFilesBytes),
 					},
 				},
-				wantPath: "overlays[0].files",
+				wantPath: testOverlayFilesPath,
 				wantRule: RuleSize,
 			},
 			// ROOT CAUSE:

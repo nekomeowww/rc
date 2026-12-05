@@ -41,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/transport/spdy"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
@@ -549,22 +550,31 @@ func applyWorkspaceMounts(
 	stop workspaceStopper,
 ) (workspaceMountResult, error) {
 	current := new(workspacesv1alpha1.Workspace)
-	if err := kubeClient.Get(ctx, key, current); err != nil {
-		return workspaceMountResult{}, fmt.Errorf("get Workspace before mount: %w", err)
-	}
-	// Validating against the growing list also rejects two new mounts that
-	// share a name or path.
-	for _, mount := range mounts {
-		if err := validateWorkspaceMount(current, mount); err != nil {
-			return workspaceMountResult{}, err
+	// The controller and other clients write the Workspace too, so read,
+	// validate, and append again when the update loses that race.
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current = new(workspacesv1alpha1.Workspace)
+		if err := kubeClient.Get(ctx, key, current); err != nil {
+			return fmt.Errorf("get Workspace before mount: %w", err)
 		}
-		if err := validateWorkspaceMountSource(ctx, kubeClient, current, mount); err != nil {
-			return workspaceMountResult{}, err
+		// Validating against the growing list also rejects two new mounts that
+		// share a name or path.
+		for _, mount := range mounts {
+			if err := validateWorkspaceMount(current, mount); err != nil {
+				return err
+			}
+			if err := validateWorkspaceMountSource(ctx, kubeClient, current, mount); err != nil {
+				return err
+			}
+			current.Spec.Mounts = append(current.Spec.Mounts, mount)
 		}
-		current.Spec.Mounts = append(current.Spec.Mounts, mount)
-	}
-	if err := kubeClient.Update(ctx, current); err != nil {
-		return workspaceMountResult{}, fmt.Errorf("update Workspace mounts: %w", err)
+		if err := kubeClient.Update(ctx, current); err != nil {
+			return fmt.Errorf("update Workspace mounts: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return workspaceMountResult{}, err
 	}
 	if err := kubeClient.Get(ctx, key, current); err != nil {
 		return workspaceMountResult{}, fmt.Errorf("get updated Workspace generation: %w", err)
@@ -637,17 +647,40 @@ func rollbackWorkspaceMounts(
 	mounts []workspacesv1alpha1.WorkspaceMount,
 	cause error,
 ) error {
-	current := new(workspacesv1alpha1.Workspace)
-	if err := kubeClient.Get(ctx, key, current); err != nil {
-		return errors.Join(cause, fmt.Errorf("get Workspace while rolling back mount: %w", err))
-	}
-	current.Spec.Mounts = slices.DeleteFunc(current.Spec.Mounts, func(existing workspacesv1alpha1.WorkspaceMount) bool {
-		return slices.ContainsFunc(mounts, func(mount workspacesv1alpha1.WorkspaceMount) bool { return mount.Name == existing.Name })
-	})
-	if err := kubeClient.Update(ctx, current); err != nil {
+	names := lo.Map(mounts, func(mount workspacesv1alpha1.WorkspaceMount, _ int) string { return mount.Name })
+	if _, err := removeWorkspaceMounts(ctx, kubeClient, key, names...); err != nil {
 		return errors.Join(cause, fmt.Errorf("roll back Workspace mount: %w", err))
 	}
 	return cause
+}
+
+// removeWorkspaceMounts removes the mounts with the given names from the
+// Workspace at key in one update, reading the Workspace again when the update
+// conflicts with another writer, and returns the updated Workspace. It fails
+// when the Workspace has none of the names.
+func removeWorkspaceMounts(ctx context.Context, kubeClient client.Client, key client.ObjectKey, names ...string) (*workspacesv1alpha1.Workspace, error) {
+	current := new(workspacesv1alpha1.Workspace)
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current = new(workspacesv1alpha1.Workspace)
+		if err := kubeClient.Get(ctx, key, current); err != nil {
+			return fmt.Errorf("get Workspace before unmount: %w", err)
+		}
+		mounts := lo.Reject(current.Spec.Mounts, func(mount workspacesv1alpha1.WorkspaceMount, _ int) bool {
+			return slices.Contains(names, mount.Name)
+		})
+		if len(mounts) == len(current.Spec.Mounts) {
+			return fmt.Errorf("workspace %q has no mount %s", current.Name, strings.Join(lo.Map(names, func(name string, _ int) string { return strconv.Quote(name) }), ", "))
+		}
+		current.Spec.Mounts = mounts
+		if err := kubeClient.Update(ctx, current); err != nil {
+			return fmt.Errorf("update Workspace mounts: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return current, nil
 }
 
 func validateWorkspaceMountSource(ctx context.Context, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace, mount workspacesv1alpha1.WorkspaceMount) error {
@@ -723,24 +756,8 @@ func newUnmountCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if err != nil {
 				return topologyChangeFailure(cmd, stopped, err)
 			}
-			current := new(workspacesv1alpha1.Workspace)
-			if err := clusterClient.Kube.Get(cmd.Context(), client.ObjectKeyFromObject(workspace), current); err != nil {
-				return topologyChangeFailure(cmd, stopped, err)
-			}
-			mounts := current.Spec.Mounts[:0]
-			found = false
-			for _, mount := range current.Spec.Mounts {
-				if mount.Name == args[1] {
-					found = true
-					continue
-				}
-				mounts = append(mounts, mount)
-			}
-			if !found {
-				return topologyChangeFailure(cmd, stopped, fmt.Errorf("workspace %q has no mount %q", current.Name, args[1]))
-			}
-			current.Spec.Mounts = mounts
-			if err := clusterClient.Kube.Update(cmd.Context(), current); err != nil {
+			current, err := removeWorkspaceMounts(cmd.Context(), clusterClient.Kube, client.ObjectKeyFromObject(workspace), args[1])
+			if err != nil {
 				return topologyChangeFailure(cmd, stopped, err)
 			}
 			if err := clusterClient.Kube.Get(cmd.Context(), client.ObjectKeyFromObject(current), current); err != nil {

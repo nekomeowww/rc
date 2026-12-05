@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/v1alpha1"
@@ -670,4 +671,89 @@ func TestWorkspaceCreateRejectsInvalidLabelsAndComputeBeforeConnecting(t *testin
 			assert.Regexp(t, `--(label|cpu|memory)|cpu limit`, err.Error(), "fail on the flag, not on the cluster connection")
 		})
 	}
+}
+
+// conflictOnFirstWorkspaceUpdate changes the stored Workspace before the
+// first Update reaches the fake API server, the way a controller writing a
+// finalizer or an annotation between rcctl's read and write does, so that
+// Update fails with a real optimistic-concurrency conflict.
+func conflictOnFirstWorkspaceUpdate(t *testing.T, label string) (interceptor.Funcs, *int) {
+	t.Helper()
+	updates := 0
+	return interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+		if _, ok := obj.(*workspacesv1alpha1.Workspace); ok {
+			updates++
+			if updates == 1 {
+				concurrent := new(workspacesv1alpha1.Workspace)
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(obj), concurrent), "read Workspace for the concurrent writer")
+				concurrent.Labels = map[string]string{label: "true"}
+				require.NoError(t, c.Update(ctx, concurrent), "write Workspace as the concurrent writer")
+			}
+		}
+		return c.Update(ctx, obj, opts...)
+	}}, &updates
+}
+
+func TestApplyWorkspaceMountRetriesUpdateConflicts(t *testing.T) {
+	t.Parallel()
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	scheme := runtime.NewScheme()
+	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
+	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
+	worktree := &repositoriesv1alpha1.Worktree{
+		ObjectMeta: metav1.ObjectMeta{Name: testReadyWorktreeName, Namespace: testWorkspaceNamespace, UID: testWorktreeUID},
+		Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: testReadyPVCName, Conditions: []metav1.Condition{{
+			Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, Reason: testWorktreeReadyReason,
+		}}},
+	}
+	funcs, updates := conflictOnFirstWorkspaceUpdate(t, "concurrent")
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).WithInterceptorFuncs(funcs).Build()
+	mount := workspacesv1alpha1.WorkspaceMount{Name: worktree.Name, Path: worktree.Name, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}
+
+	result, err := applyWorkspaceMounts(t.Context(), kubeClient, client.ObjectKeyFromObject(workspace), []workspacesv1alpha1.WorkspaceMount{mount},
+		func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) {
+			return nil, nil
+		})
+
+	requirements.NoError(err, "retry the mount after an update conflict")
+	assertions.Equal(2, *updates, "write the Workspace again after the conflict")
+	persisted := new(workspacesv1alpha1.Workspace)
+	requirements.NoError(kubeClient.Get(t.Context(), client.ObjectKeyFromObject(workspace), persisted), "read Workspace after mount")
+	assertions.Equal([]workspacesv1alpha1.WorkspaceMount{mount}, persisted.Spec.Mounts, "persist the mount")
+	assertions.Equal("true", persisted.Labels["concurrent"], "keep the concurrent writer's change")
+	assertions.Equal(persisted.Generation, result.workspace.Generation, "wait for the generation that holds the mount")
+}
+
+func TestRemoveWorkspaceMountRetriesUpdateConflicts(t *testing.T) {
+	t.Parallel()
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	scheme := runtime.NewScheme()
+	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+	const keptName = "kept"
+	kept := workspacesv1alpha1.WorkspaceMount{Name: keptName, Path: keptName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: keptName}}
+	workspace := &workspacesv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace},
+		Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{
+			{Name: testMountSource, Path: testMountSource, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: testMountSource}},
+			kept,
+		}},
+	}
+	funcs, updates := conflictOnFirstWorkspaceUpdate(t, "concurrent")
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).WithInterceptorFuncs(funcs).Build()
+
+	updated, err := removeWorkspaceMounts(t.Context(), kubeClient, client.ObjectKeyFromObject(workspace), testMountSource)
+
+	requirements.NoError(err, "retry the unmount after an update conflict")
+	assertions.Equal(2, *updates, "write the Workspace again after the conflict")
+	assertions.Equal([]workspacesv1alpha1.WorkspaceMount{kept}, updated.Spec.Mounts, "return the Workspace without the mount")
+	persisted := new(workspacesv1alpha1.Workspace)
+	requirements.NoError(kubeClient.Get(t.Context(), client.ObjectKeyFromObject(workspace), persisted), "read Workspace after unmount")
+	assertions.Equal([]workspacesv1alpha1.WorkspaceMount{kept}, persisted.Spec.Mounts, "persist the remaining mounts")
+	assertions.Equal("true", persisted.Labels["concurrent"], "keep the concurrent writer's change")
+
+	_, err = removeWorkspaceMounts(t.Context(), kubeClient, client.ObjectKeyFromObject(workspace), testMountSource)
+	assertions.ErrorContains(err, `has no mount "source"`, "report a mount that is already gone")
 }

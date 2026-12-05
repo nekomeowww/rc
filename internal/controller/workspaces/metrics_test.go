@@ -314,17 +314,28 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 	before = captureWorkspaceStatusSnapshot(ws)
 	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonSuspended, 2, t0.Add(630*time.Second))
 
-	// 3. Resume initiated at t0+1215s (suspended for 600s) -> Ready at t0+1220s (resume took 5s).
+	// ROOT CAUSE:
+	// Editing a spec field (bumping metadata.generation) on an already-suspended
+	// Workspace previously triggered recordWorkspaceSuspended because justSuspended
+	// checked before.observedGeneration != after.Generation, double-counting
+	// suspensions and recording the entire suspended time as suspend duration.
 	ws.Generation = 3
+	ws.Status.Conditions[0].LastTransitionTime = metav1.NewTime(t0.Add(615 * time.Second))
+	before = captureWorkspaceStatusSnapshot(ws)
+	ws.Status.ObservedGeneration = 3
+	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonSuspended, 3, t0.Add(900*time.Second))
+
+	// 3. Resume initiated at t0+1215s (suspended for 600s) -> Ready at t0+1220s (resume took 5s).
+	ws.Generation = 4
 	ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
 	before = captureWorkspaceStatusSnapshot(ws)
 	ws.Status.SuspendedAt = nil
-	ws.Status.ObservedGeneration = 3
+	ws.Status.ObservedGeneration = 4
 	ws.Status.Conditions[0].Reason = reasonStarting
-	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 3, t0.Add(1215*time.Second))
+	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 4, t0.Add(1215*time.Second))
 
 	before = captureWorkspaceStatusSnapshot(ws)
-	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionTrue, testWorkspaceReadyReason, 3, t0.Add(1220*time.Second))
+	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionTrue, testWorkspaceReadyReason, 4, t0.Add(1220*time.Second))
 
 	collected := collectControllerMetrics(t, reader)
 

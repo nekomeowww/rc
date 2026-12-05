@@ -365,6 +365,9 @@ func (r *WorkspaceReconciler) recordWorkspaceStartFailure(
 	generation int64,
 	now time.Time,
 ) {
+	if before.ready != nil && before.ready.Status == metav1.ConditionTrue {
+		return
+	}
 	if before.ready != nil && before.ready.Reason == reason && before.observedGeneration == generation {
 		return
 	}
@@ -388,8 +391,7 @@ func (r *WorkspaceReconciler) recordWorkspaceSuspended(
 ) {
 	justSuspended := before.suspendedAt == nil ||
 		before.ready == nil ||
-		before.ready.Reason != reasonSuspended ||
-		before.observedGeneration != after.Generation
+		before.ready.Reason != reasonSuspended
 	if !justSuspended {
 		return
 	}

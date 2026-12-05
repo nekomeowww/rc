@@ -29,3 +29,7 @@ Dockerfile.cross
 
 # Node / pnpm workspace
 node_modules/
+
+# Local alint cache and personal scratch notes
+.alintcache
+docs/notes/

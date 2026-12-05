@@ -38,24 +38,24 @@ var overlayNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 // under: the base image's system tree, kernel and runtime filesystems, and
 // the Workspace home. Mounting there would hide the environment's own files
 // and drop them from the captured layer.
-var reservedMountRoots = []string{
-	"/bin",
-	"/boot",
-	"/dev",
-	"/etc",
-	"/home",
-	"/lib",
-	"/lib32",
-	"/lib64",
-	"/libx32",
-	"/proc",
-	"/root",
-	"/run",
-	"/sbin",
-	"/sys",
-	"/tmp",
-	"/usr",
-	"/var",
+var reservedMountRoots = []fspath.Abs{
+	fspath.MustNewAbs("/bin"),
+	fspath.MustNewAbs("/boot"),
+	fspath.MustNewAbs("/dev"),
+	fspath.MustNewAbs("/etc"),
+	fspath.MustNewAbs("/home"),
+	fspath.MustNewAbs("/lib"),
+	fspath.MustNewAbs("/lib32"),
+	fspath.MustNewAbs("/lib64"),
+	fspath.MustNewAbs("/libx32"),
+	fspath.MustNewAbs("/proc"),
+	fspath.MustNewAbs("/root"),
+	fspath.MustNewAbs("/run"),
+	fspath.MustNewAbs("/sbin"),
+	fspath.MustNewAbs("/sys"),
+	fspath.MustNewAbs("/tmp"),
+	fspath.MustNewAbs("/usr"),
+	fspath.MustNewAbs("/var"),
 }
 
 // validate checks the rules of one overlay. validateOverlays checks the rules
@@ -157,21 +157,21 @@ func (o OverlayRef) MountPathOrDefault() string {
 }
 
 func validateOverlayMountPath(at fieldPath, mountPath string) error {
-	if err := checkAbsoluteNoTraversal(mountPath); err != nil {
+	mountAbs, err := fspath.NewAbs(mountPath)
+	if err != nil {
 		return newFieldError(at, RulePath, "%v", err)
 	}
 
-	mountPath = path.Clean(mountPath)
-	if mountPath == "/" || mountPath == "/opt" {
-		return newFieldError(at, RulePath, "%q would hide the environment's own files; use a dedicated directory", mountPath)
+	if mountAbs.String() == "/" || mountAbs.String() == "/opt" {
+		return newFieldError(at, RulePath, "%q would hide the environment's own files; use a dedicated directory", mountAbs)
 	}
 	for _, reserved := range reservedMountRoots {
-		if mountPath == reserved || strings.HasPrefix(mountPath, reserved+"/") {
+		if reserved.Contains(mountAbs) {
 			return newFieldError(
 				at,
 				RulePath,
 				"%q is inside the system directory %s; use a dedicated directory",
-				mountPath,
+				mountAbs,
 				reserved,
 			)
 		}

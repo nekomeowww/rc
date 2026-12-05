@@ -3,6 +3,8 @@ package envspec
 import (
 	"errors"
 	"strings"
+
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 )
 
 // RuntimeSpec describes runtime process environment, PATH prepends, and interactive shell hooks.
@@ -16,7 +18,7 @@ type RuntimeSpec struct {
 func (r RuntimeSpec) validate(at fieldPath) error {
 	var errs []error
 	if r.Workdir != "" {
-		if err := checkAbsoluteNoTraversal(r.Workdir); err != nil {
+		if _, err := fspath.NewAbs(r.Workdir); err != nil {
 			errs = append(errs, newFieldError(at.Field("workdir"), RulePath, "%v", err))
 		}
 	}

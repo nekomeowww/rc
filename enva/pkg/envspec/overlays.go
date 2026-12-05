@@ -2,7 +2,8 @@ package envspec
 
 import (
 	"errors"
-	"strings"
+
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 )
 
 // validateOverlays checks every overlay and then the rules between them:
@@ -32,15 +33,15 @@ func validateOverlays(at fieldPath, overlays []OverlayRef) error {
 // validateOverlayMountPathsDisjoint rejects overlays mounted at or inside
 // another overlay's mount path.
 func validateOverlayMountPathsDisjoint(at fieldPath, overlays []OverlayRef) error {
-	paths := make([]string, len(overlays))
+	paths := make([]fspath.Abs, len(overlays))
 	for i, ov := range overlays {
-		paths[i] = ov.MountPathOrDefault()
+		paths[i] = fspath.MustNewAbs(ov.MountPathOrDefault())
 	}
 
 	var errs []error
 	for i := range paths {
 		for j := range paths {
-			if i != j && (paths[i] == paths[j] || strings.HasPrefix(paths[j], paths[i]+"/")) {
+			if i != j && paths[i].Contains(paths[j]) {
 				errs = append(errs, newFieldError(
 					at.Index(j).Field("mountPath"),
 					RuleDisjoint,

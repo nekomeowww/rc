@@ -194,6 +194,17 @@
       ]
     },
     {
+      "description": "Deliver @lobehub/cli updates immediately without release-age cooldown or weekly batching",
+      "matchPackageNames": [
+        "@lobehub/cli"
+      ],
+      "groupName": null,
+      "minimumReleaseAge": "0 days",
+      "schedule": [
+        "at any time"
+      ]
+    },
+    {
       "description": "Stay on Node 26 LTS/stable line across Linux and Windows runners",
       "matchPackageNames": [
         "node"

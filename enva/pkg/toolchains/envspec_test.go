@@ -80,7 +80,6 @@ func TestDetectIntoEnvSpec(t *testing.T) {
 				Name:     pixi.Name,
 				Kind:     envspec.OverlayKindPixi,
 				LockPath: pixi.LockFile,
-				Default:  true,
 				Files: map[string]string{
 					pixi.ManifestFile: pixiManifest,
 					pixi.LockFile:     pixiLock,

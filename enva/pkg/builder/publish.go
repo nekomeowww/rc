@@ -10,6 +10,7 @@ import (
 	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/samber/lo"
 
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
@@ -95,7 +96,7 @@ func (b *Builder) publish(
 		digest, err = b.pusher.AppendAndPush(ctx, registry.PushRequest{
 			BaseRef:   prepared.BaseRef,
 			TargetRef: prepared.EnvTagRef,
-			Platform:  opts.Spec.Platform.ToOCI(),
+			Platform:  imagePlatform(opts.Spec),
 			Layer: func() (io.ReadCloser, error) {
 				return OpenOutputFile(opts.OutputDir, envLayerFile)
 			},
@@ -163,4 +164,17 @@ func sumDurations(phaseDurations map[report.Phase]int64) int64 {
 
 		return total + entry.Value
 	}, 0)
+}
+
+// imagePlatform returns the platform of the images the build stages push
+// for spec.
+//
+// NOTICE: an EnvSpec may omit platform.os to mean any OS, but an image needs
+// one. The build stages only capture a Linux root filesystem, so an omitted
+// OS pushes a linux image.
+func imagePlatform(spec *envspec.EnvSpec) ocispecs.Platform {
+	platform := spec.Platform.ToOCI()
+	platform.OS = cmp.Or(platform.OS, envspec.OSLinux.String())
+
+	return platform
 }

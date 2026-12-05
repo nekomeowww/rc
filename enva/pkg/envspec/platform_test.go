@@ -21,6 +21,15 @@ func TestPlatformSpec(t *testing.T) {
 		requireFieldError(t, badArch.Validate(), "platform.arch", RuleEnum)
 	})
 
+	t.Run("accepts an omitted OS as any OS", func(t *testing.T) {
+		t.Parallel()
+
+		spec := minimalSpec()
+		spec.Platform.OS = ""
+		assert.NoError(t, spec.Validate())
+		assert.Empty(t, spec.Platform.ToOCI().OS)
+	})
+
 	t.Run("converts to an OCI platform", func(t *testing.T) {
 		t.Parallel()
 

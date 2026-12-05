@@ -76,22 +76,20 @@ func TestNewFromDetection(t *testing.T) {
 			Arch: ArchAMD64,
 		}, spec.Platform)
 		assert.Equal(t, DefaultBasePreset, spec.Base.Preset)
-		assert.Equal(t, DefaultWorkdir, spec.Runtime.Workdir)
+		assert.Empty(t, spec.Runtime.Workdir, "detection does not choose where processes start")
 		assert.Equal(t, []OverlayRef{
 			{
 				Name:     testPixiName,
 				Kind:     OverlayKindPixi,
 				LockPath: PixiLockFile,
-				Default:  true,
 				Files: map[string]string{
 					PixiManifestFile: testPixiManifest,
 					PixiLockFile:     testPixiLockBody,
 				},
 			},
 			{
-				Name:    string(OverlayKindProto),
-				Kind:    OverlayKindProto,
-				Default: true,
+				Name: string(OverlayKindProto),
+				Kind: OverlayKindProto,
 				Files: map[string]string{
 					ProtoToolsFile: testProtoNode,
 				},
@@ -257,16 +255,14 @@ func TestNewFromDetection(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []OverlayRef{
 			{
-				Name:    testPixiName,
-				Kind:    OverlayKindPixi,
-				Default: true,
-				Files:   files,
+				Name:  testPixiName,
+				Kind:  OverlayKindPixi,
+				Files: files,
 			},
 			{
 				Name:    testPixiName + "-docs",
 				Kind:    OverlayKindPixi,
 				EnvName: "docs",
-				Default: true,
 				Files:   files,
 			},
 		}, spec.Overlays)
@@ -312,9 +308,8 @@ func TestNewFromDetection(t *testing.T) {
 		require.NoError(t, spec.Validate())
 		assert.Equal(t, []OverlayRef{
 			{
-				Name:    testPixiName,
-				Kind:    OverlayKindPixi,
-				Default: true,
+				Name: testPixiName,
+				Kind: OverlayKindPixi,
 				Files: map[string]string{
 					PixiManifestFile: testPixiManifest,
 				},

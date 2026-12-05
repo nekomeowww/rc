@@ -47,6 +47,12 @@ func TestGenerateJSONSchema(t *testing.T) {
 	assert.NotContains(t, systemProps, "dockerfile", "V1 JSON Schema must omit system.dockerfile")
 	assert.Equal(t, false, systemDef["additionalProperties"])
 
+	platformDef, ok := defs["PlatformSpec"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, []any{
+		"arch",
+	}, platformDef["required"], "an omitted platform.os means any OS")
+
 	enums := map[string][]any{
 		"OS": {
 			"linux",

@@ -11,7 +11,7 @@ type options struct {
 }
 
 // newOptions returns the defaults, linux/amd64 on the DefaultBasePreset
-// with DefaultWorkdir, with opts applied.
+// without a working directory, with opts applied.
 func newOptions(opts ...Option) options {
 	o := options{
 		platform: PlatformSpec{
@@ -21,7 +21,6 @@ func newOptions(opts ...Option) options {
 		base: BaseSpec{
 			Preset: DefaultBasePreset,
 		},
-		workdir: DefaultWorkdir,
 	}
 	for _, opt := range opts {
 		opt(&o)
@@ -48,7 +47,9 @@ func WithBase(base BaseSpec) Option {
 }
 
 // WithWorkdir sets the runtime working directory of an EnvSpec built by
-// NewFromDetection. Without it the EnvSpec uses DefaultWorkdir.
+// NewFromDetection. Without it the EnvSpec sets none: a repository's files
+// say nothing about where its processes start, and a host that runs the
+// EnvSpec, such as a Workspace, chooses its own.
 // NewFromDevcontainer takes it from the devcontainer.json workspaceFolder
 // instead.
 func WithWorkdir(workdir string) Option {

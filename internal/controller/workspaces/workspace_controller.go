@@ -78,6 +78,7 @@ const (
 	persistentVolumeClaimKind            = "PersistentVolumeClaim"
 	reasonTargetNotReady                 = "TargetNotReady"
 	reasonStarting                       = "Starting"
+	reasonUnmounting                     = "Unmounting"
 	reasonSuspended                      = "Suspended"
 	agentTypeCodex                       = "codex"
 	defaultCredentialName                = "default"

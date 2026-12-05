@@ -432,8 +432,11 @@ suspending or replacing the runtime. Unmounting still requires idle processes.
 Host path mounts and privileged helpers require a cluster that permits them.
 If a helper exits without unmounting, the controller
 starts a privileged cleanup Pod on that node. It removes stale bind mounts
-without mounting the PVC. The Workspace reports `HotMountFailed` until the user
-unmounts and remounts the Worktree. If cleanup fails, the controller keeps the
+without mounting the PVC. After cleanup succeeds, the controller deletes the
+exited helper and its cleanup Pod and starts a new helper, so a node reboot that
+restarts the runtime container in place gets its Worktree mounts back. The
+Workspace reports `HotMountFailed` while the mount is being replaced. Active
+processes do not block this, because the old mount is already gone. If cleanup fails, the controller keeps the
 Worktree holder and reports `HotMountCleanup`. An operator must clear a busy mount.
 
 Retained Workspaces remain running unless stopped or configured with

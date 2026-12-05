@@ -220,13 +220,18 @@ func TestSessionTrackingOnALargeHome(t *testing.T) {
 }
 
 func TestSessionIgnore(t *testing.T) {
-	home := filepath.FromSlash("/home/user")
+	// Absolute paths on every OS: on Windows a path without a volume, such
+	// as \home\user, is not absolute, and the environment's absolute paths
+	// would then be taken for patterns.
+	root := t.TempDir()
+	home := filepath.Join(root, "home", "user")
+	outside := filepath.Join(root, "var", "tmp", "rc")
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".var", "cache"))
 	t.Setenv("HISTFILE", filepath.Join(home, ".history", "bash"))
 	xdg.Reload()
 	t.Cleanup(xdg.Reload)
 
-	ignore := newSessionIgnore(home, append(slices.Clone(DefaultSessionIgnorePatterns), "**/node_modules", "logs/*.log", filepath.FromSlash("/var/tmp/rc")))
+	ignore := newSessionIgnore(home, append(slices.Clone(DefaultSessionIgnorePatterns), "**/node_modules", "logs/*.log", outside))
 	ignored := func(p string) bool { return ignore.matches(filepath.Join(home, filepath.FromSlash(p))) }
 
 	assert.True(t, ignored(".rc/processes/p/record.json"), "a pattern that matches a directory covers what is below it")
@@ -235,11 +240,11 @@ func TestSessionIgnore(t *testing.T) {
 	assert.True(t, ignored(".history/bash"), "so does $HISTFILE")
 	assert.True(t, ignored("proj/web/node_modules/left-pad/index.js"), "** matches any number of directories")
 	assert.True(t, ignored("logs/build.log"))
-	assert.True(t, ignore.matches(filepath.FromSlash("/var/tmp/rc/x")), "an absolute path outside the home is matched as it is")
+	assert.True(t, ignore.matches(filepath.Join(outside, "x")), "an absolute path outside the home is matched as it is")
 	assert.True(t, ignored(".cache/pip/wheel"), "the default XDG cache directory")
 	assert.False(t, ignored(".bashrc"))
 	assert.False(t, ignored("logs/nested/build.log"))
-	assert.False(t, ignore.matches(filepath.FromSlash("/home/other/.rc/x")))
+	assert.False(t, ignore.matches(filepath.Join(root, "home", "other", ".rc", "x")))
 }
 
 func TestSessionTrackingIgnoresAddedPatternsOnBothSides(t *testing.T) {

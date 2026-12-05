@@ -43,7 +43,10 @@ func writeTestFile(t testing.TB, root, path, content string) {
 
 // change is the fsproposal.Change of path under root.
 func change(root, path string, kind fsproposal.ChangeKind) fsproposal.Change {
-	return fsproposal.Change{Path: filepath.ToSlash(filepath.Join(root, filepath.FromSlash(path))), Kind: kind}
+	return fsproposal.Change{
+		Path: containerChangePath(filepath.Join(root, filepath.FromSlash(path))),
+		Kind: kind,
+	}
 }
 
 func newTrackedHome(t *testing.T) string {
@@ -79,6 +82,9 @@ func TestSessionTrackingComputeChanges(t *testing.T) {
 		changes, err := tracking.ComputeChanges(baseline)
 
 		require.NoError(t, err)
+		for _, c := range changes.Changes {
+			require.NoError(t, c.Validate(), "emitted change %+v must be a valid container path", c)
+		}
 		assert.Equal(t, []fsproposal.Change{
 			change(home, ".bashrc", fsproposal.ChangeKindModify),
 			change(home, "dotfiles/vimrc", fsproposal.ChangeKindCreate),
@@ -117,6 +123,9 @@ func TestSessionTrackingComputeChanges(t *testing.T) {
 		changes, err := tracking.ComputeChanges(baseline)
 
 		require.NoError(t, err)
+		for _, c := range changes.Changes {
+			require.NoError(t, c.Validate(), "emitted change %+v must be a valid container path", c)
+		}
 		assert.Equal(t, []fsproposal.Change{change(prefix, "pixi.toml", fsproposal.ChangeKindCreate)}, changes.Changes)
 	})
 
@@ -245,6 +254,66 @@ func TestSessionIgnore(t *testing.T) {
 	assert.False(t, ignored(".bashrc"))
 	assert.False(t, ignored("logs/nested/build.log"))
 	assert.False(t, ignore.matches(filepath.Join(root, "home", "other", ".rc", "x")))
+}
+
+func TestSessionTrackingToContainerAbs(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		input string
+		want  string
+		ok    bool
+	}{
+		{
+			input: "/home/user/.bashrc",
+			want:  "/home/user/.bashrc",
+			ok:    true,
+		},
+		{
+			input: `C:\Users\user\.bashrc`,
+			want:  "/Users/user/.bashrc",
+			ok:    true,
+		},
+		{
+			input: "C:/Users/user/.bashrc",
+			want:  "/Users/user/.bashrc",
+			ok:    true,
+		},
+		{
+			input: `C:\`,
+			want:  "/",
+			ok:    true,
+		},
+		{
+			input: "**/node_modules",
+			ok:    false,
+		},
+		{
+			input: ".rc",
+			ok:    false,
+		},
+	}
+	for _, tc := range cases {
+		got, ok := toContainerAbs(tc.input)
+		assert.Equal(t, tc.ok, ok, "input %q", tc.input)
+		if tc.ok {
+			assert.Equal(t, tc.want, got.String(), "input %q", tc.input)
+		}
+	}
+}
+
+func TestSessionIgnoreSlashAbsolutePatternWithWindowsHome(t *testing.T) {
+	t.Parallel()
+
+	ignore := newSessionIgnore(`C:\home\user`, []string{
+		"/var/tmp/rc",
+		"logs/*.log",
+	})
+
+	assert.True(t, ignore.matches("/var/tmp/rc/file"), "slash-absolute pattern matches container path")
+	assert.True(t, ignore.matches(`C:\var\tmp\rc\file`), "slash-absolute pattern matches localized path")
+	assert.False(t, ignore.matches(`C:\home\user\var\tmp\rc\file`), "slash-absolute pattern is not treated as a relative glob under home")
+	assert.True(t, ignore.matches(`C:\home\user\logs\build.log`), "relative glob still matches under Windows home")
 }
 
 func TestSessionTrackingIgnoresAddedPatternsOnBothSides(t *testing.T) {

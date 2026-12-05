@@ -1,6 +1,7 @@
 package builder
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder/overlays"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/fslayer"
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	"github.com/nekomeowww/rc/enva/pkg/registry"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/enva/pkg/utils"
@@ -218,7 +220,14 @@ func toolsDigest(toolsDir string, tools []string) (string, error) {
 // path, over what is there.
 func writeOverlayFiles(dir string, ov envspec.OverlayRef, files map[string]string) error {
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		p := filepath.Join(dir, filepath.FromSlash(name))
+		rel, err := fspath.NewRel(name)
+		if err != nil || rel.IsZero() {
+			return fmt.Errorf("overlay %s: file name %q: %w", ov.Name, name, cmp.Or(err, fspath.ErrNotLocal))
+		}
+		p, err := rel.Localize(dir)
+		if err != nil {
+			return fmt.Errorf("overlay %s: file name %q: %w", ov.Name, name, err)
+		}
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return fmt.Errorf("overlay %s: %w", ov.Name, err)
 		}
@@ -263,7 +272,14 @@ func (b *Builder) buildOverlays(
 		// is not covered by the overlay key, so it must not reach the
 		// overlay image other environments reuse; at runtime the mounted
 		// overlay hides it anyway.
-		dir := filepath.Join(opts.Root, filepath.FromSlash(po.MountPath))
+		mountPath, err := fspath.NewAbs(po.MountPath)
+		if err != nil {
+			return fmt.Errorf("overlay %s: mount path %q: %w", po.Overlay.Name, po.MountPath, err)
+		}
+		dir, err := mountPath.Localize(opts.Root)
+		if err != nil {
+			return fmt.Errorf("overlay %s: mount path %q: %w", po.Overlay.Name, po.MountPath, err)
+		}
 		if err := os.RemoveAll(dir); err != nil {
 			return fmt.Errorf("overlay %s: empty mount path: %w", po.Overlay.Name, err)
 		}

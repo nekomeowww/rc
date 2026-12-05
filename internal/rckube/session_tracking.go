@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	slashpath "path"
 	"path/filepath"
 	goruntime "runtime"
 	"slices"
@@ -33,6 +34,7 @@ import (
 	"github.com/samber/lo"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	"github.com/nekomeowww/rc/enva/pkg/fsproposal"
 	"github.com/nekomeowww/rc/internal/rcnative"
 )
@@ -256,29 +258,38 @@ func (tracking SessionTracking) ComputeChanges(baseline *RootSnapshot) (SessionC
 		return SessionChanges{}, fmt.Errorf("the edit session tracks more than %d paths, so its changes are unknown", tracking.maxEntries)
 	}
 	var changes []fsproposal.Change
-	for path, entry := range after.Entries {
+	for localPath, entry := range after.Entries {
 		if !entry.Mode.IsRegular() {
 			continue
 		}
-		previous, existed := baseline.Entries[path]
+		previous, existed := baseline.Entries[localPath]
 		switch {
 		case !existed:
-			changes = append(changes, fsproposal.Change{Path: filepath.ToSlash(path), Kind: fsproposal.ChangeKindCreate})
+			changes = append(changes, fsproposal.Change{
+				Path: containerChangePath(localPath),
+				Kind: fsproposal.ChangeKindCreate,
+			})
 		case entry != previous:
-			changes = append(changes, fsproposal.Change{Path: filepath.ToSlash(path), Kind: fsproposal.ChangeKindModify})
+			changes = append(changes, fsproposal.Change{
+				Path: containerChangePath(localPath),
+				Kind: fsproposal.ChangeKindModify,
+			})
 		}
 	}
-	for path := range baseline.Entries {
-		if _, exists := after.Entries[path]; exists || tracking.skips(path) {
+	for localPath := range baseline.Entries {
+		if _, exists := after.Entries[localPath]; exists || tracking.skips(localPath) {
 			continue
 		}
 		// A deleted directory stands for what was below it.
-		_, parentExisted := baseline.Entries[filepath.Dir(path)]
-		_, parentExists := after.Entries[filepath.Dir(path)]
+		_, parentExisted := baseline.Entries[filepath.Dir(localPath)]
+		_, parentExists := after.Entries[filepath.Dir(localPath)]
 		if parentExisted && !parentExists {
 			continue
 		}
-		changes = append(changes, fsproposal.Change{Path: filepath.ToSlash(path), Kind: fsproposal.ChangeKindDelete})
+		changes = append(changes, fsproposal.Change{
+			Path: containerChangePath(localPath),
+			Kind: fsproposal.ChangeKindDelete,
+		})
 	}
 	slices.SortFunc(changes, func(a, b fsproposal.Change) int { return strings.Compare(a.Path, b.Path) })
 	unreadable := lo.Uniq(append(slices.Clone(baseline.Unreadable), after.Unreadable...))
@@ -296,11 +307,48 @@ func (tracking SessionTracking) skips(path string) bool {
 	return tracking.ignore.matches(path)
 }
 
-// under reports whether path is one of directories or below one.
-func under(path string, directories []string) bool {
-	return slices.ContainsFunc(directories, func(directory string) bool {
-		return path == directory || strings.HasPrefix(path, directory+string(filepath.Separator))
-	})
+// containerChangePath turns a walked OS path into an absolute slash path for
+// fsproposal.Change, dropping any Windows drive volume.
+func containerChangePath(local string) string {
+	if abs, ok := toContainerAbs(local); ok {
+		return abs.String()
+	}
+
+	return filepath.ToSlash(local)
+}
+
+// toContainerAbs converts an OS absolute path (such as /home/user/.bashrc or
+// C:\Users\user\.bashrc) or a slash-absolute container path (/var/tmp/rc) to
+// a clean fspath.Abs. It returns false for relative paths and globs.
+func toContainerAbs(p string) (fspath.Abs, bool) {
+	if p == "" {
+		return fspath.Abs{}, false
+	}
+	if vol := filepath.VolumeName(p); vol != "" {
+		abs, err := fspath.NewAbsFromLocal(vol+string(filepath.Separator), filepath.Clean(p))
+		return abs, err == nil
+	}
+	if hasDriveRoot(p) {
+		rest := strings.ReplaceAll(p[2:], `\`, "/")
+		abs, err := fspath.NewAbs(slashpath.Clean(rest))
+		return abs, err == nil
+	}
+	if strings.HasPrefix(p, "/") {
+		abs, err := fspath.NewAbs(slashpath.Clean(p))
+		return abs, err == nil
+	}
+	if filepath.IsAbs(p) {
+		abs, err := fspath.NewAbsFromLocal(string(filepath.Separator), filepath.Clean(p))
+		return abs, err == nil
+	}
+
+	return fspath.Abs{}, false
+}
+
+func hasDriveRoot(p string) bool {
+	return len(p) >= 3 && p[1] == ':' &&
+		('a' <= p[0] && p[0] <= 'z' || 'A' <= p[0] && p[0] <= 'Z') &&
+		(p[2] == '/' || p[2] == '\\')
 }
 
 // Save writes the snapshot to path, creating its directory.

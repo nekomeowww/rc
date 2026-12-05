@@ -8,8 +8,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 )
 
 // Extract safely extracts a tar or gzipped tar archive read from r into
@@ -56,14 +59,18 @@ func Extract(r io.Reader, destDir string) error {
 			return fmt.Errorf("read tar header: %w", err)
 		}
 
-		rel, err := localPath(hdr.Name)
+		rel, err := parseEntryPath(hdr.Name)
 		if err != nil {
 			return err
 		}
-		if rel == "." {
+		if rel.IsZero() {
 			continue
 		}
-		if err := extractEntry(tr, hdr, root, absDest, rel); err != nil {
+		localRel, err := rel.Localize("")
+		if err != nil {
+			return fmt.Errorf("tar entry %q: %w", hdr.Name, err)
+		}
+		if err := extractEntry(tr, hdr, root, rel, localRel); err != nil {
 			return err
 		}
 	}
@@ -75,19 +82,19 @@ func Extract(r io.Reader, destDir string) error {
 	return nil
 }
 
-// extractEntry writes the entry hdr, whose content tr holds, at rel in
-// root, which is opened on absDest.
-func extractEntry(tr *archivetar.Reader, hdr *archivetar.Header, root *os.Root, absDest, rel string) error {
+// extractEntry writes the entry hdr, whose content tr holds, at localRel in
+// root. rel is its validated slash path inside the archive.
+func extractEntry(tr *archivetar.Reader, hdr *archivetar.Header, root *os.Root, rel fspath.Rel, localRel string) error {
 	switch hdr.Typeflag {
 	case archivetar.TypeDir:
-		if err := root.MkdirAll(rel, 0o755); err != nil {
+		if err := root.MkdirAll(localRel, 0o755); err != nil {
 			return fmt.Errorf("create dir %q: %w", hdr.Name, err)
 		}
 	case archivetar.TypeReg:
-		if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+		if err := root.MkdirAll(filepath.Dir(localRel), 0o755); err != nil {
 			return fmt.Errorf("create parent dir for %q: %w", hdr.Name, err)
 		}
-		f, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fileMode(fs.FileMode(hdr.Mode)))
+		f, err := root.OpenFile(localRel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fileMode(fs.FileMode(hdr.Mode)))
 		if err != nil {
 			return fmt.Errorf("create file %q: %w", hdr.Name, err)
 		}
@@ -99,14 +106,14 @@ func extractEntry(tr *archivetar.Reader, hdr *archivetar.Header, root *os.Root, 
 			return fmt.Errorf("close file %q: %w", hdr.Name, err)
 		}
 	case archivetar.TypeSymlink:
-		if err := checkSymlinkTarget(absDest, filepath.Join(absDest, rel), hdr.Linkname); err != nil {
+		if err := checkSymlinkTarget(rel, hdr.Linkname); err != nil {
 			return err
 		}
-		if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+		if err := root.MkdirAll(filepath.Dir(localRel), 0o755); err != nil {
 			return fmt.Errorf("create parent dir for symlink %q: %w", hdr.Name, err)
 		}
-		_ = root.Remove(rel)
-		if err := root.Symlink(hdr.Linkname, rel); err != nil {
+		_ = root.Remove(localRel)
+		if err := root.Symlink(hdr.Linkname, localRel); err != nil {
 			return fmt.Errorf("create symlink %q -> %q: %w", hdr.Name, hdr.Linkname, err)
 		}
 	case archivetar.TypeXHeader, archivetar.TypeXGlobalHeader, archivetar.TypeGNULongName, archivetar.TypeGNULongLink:
@@ -118,34 +125,47 @@ func extractEntry(tr *archivetar.Reader, hdr *archivetar.Header, root *os.Root, 
 	return nil
 }
 
-// localPath returns the entry name as a clean path relative to the
-// destination, or an error when it would leave it.
-func localPath(entryName string) (string, error) {
-	if strings.ContainsRune(entryName, '\x00') {
-		return "", fmt.Errorf("tar entry %q contains null byte", entryName)
+// parseEntryPath returns the entry name as a clean relative slash path inside
+// the destination, or an error when it would leave it or carries forbidden
+// characters such as backslashes or NUL bytes.
+func parseEntryPath(entryName string) (fspath.Rel, error) {
+	if entryName == "" {
+		return fspath.Rel{}, fmt.Errorf("tar entry %q escapes destination directory", entryName)
 	}
-	rel := filepath.Clean(filepath.FromSlash(entryName))
-	if !filepath.IsLocal(rel) {
-		return "", fmt.Errorf("tar entry %q escapes destination directory", entryName)
+	if strings.ContainsAny(entryName, "\x00\\") {
+		return fspath.Rel{}, fmt.Errorf("tar entry %q contains forbidden character", entryName)
+	}
+	rel, err := fspath.NewRel(path.Clean(entryName))
+	if err != nil {
+		return fspath.Rel{}, fmt.Errorf("tar entry %q escapes destination directory: %w", entryName, err)
 	}
 
 	return rel, nil
 }
 
-// checkSymlinkTarget rejects a symlink whose target leaves absDest.
-// os.Root keeps every write inside absDest but creates a symlink with any
-// target, which a later reader of the directory would follow.
-func checkSymlinkTarget(absDest, linkPath, linkTarget string) error {
-	if filepath.IsAbs(linkTarget) {
-		return fmt.Errorf("tar symlink %q uses absolute target %q", linkPath, linkTarget)
+// checkSymlinkTarget rejects a symlink whose target is absolute or leaves the
+// archive root. os.Root keeps every write inside destDir but creates a symlink
+// with any target, which a later reader of the directory would follow.
+func checkSymlinkTarget(linkRel fspath.Rel, linkTarget string) error {
+	if linkTarget == "" {
+		return fmt.Errorf("tar symlink %q has empty target", linkRel)
 	}
-	resolved := filepath.Join(filepath.Dir(linkPath), linkTarget)
-	rel, err := filepath.Rel(absDest, resolved)
-	if err != nil || !filepath.IsLocal(rel) {
-		return fmt.Errorf("tar symlink %q -> %q escapes destination directory", linkPath, linkTarget)
+	if strings.ContainsAny(linkTarget, "\x00\\") {
+		return fmt.Errorf("tar symlink %q -> %q contains forbidden character", linkRel, linkTarget)
+	}
+	if strings.HasPrefix(linkTarget, "/") || filepath.IsAbs(linkTarget) || hasDriveVolume(linkTarget) {
+		return fmt.Errorf("tar symlink %q uses absolute target %q", linkRel, linkTarget)
+	}
+	resolved := path.Join(linkRel.Dir().String(), linkTarget)
+	if _, err := fspath.NewRel(resolved); err != nil {
+		return fmt.Errorf("tar symlink %q -> %q escapes destination directory: %w", linkRel, linkTarget, err)
 	}
 
 	return nil
+}
+
+func hasDriveVolume(s string) bool {
+	return len(s) >= 2 && s[1] == ':' && ('a' <= s[0] && s[0] <= 'z' || 'A' <= s[0] && s[0] <= 'Z')
 }
 
 // fileMode returns 0755 for a mode with any execute bit and 0644

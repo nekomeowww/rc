@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 
 	"github.com/nekomeowww/rc/enva/pkg/activation"
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	"github.com/nekomeowww/rc/enva/pkg/plan"
 )
 
@@ -125,6 +126,14 @@ func (i *Installer) Install(ctx context.Context, u plan.Unit, t Target) (*activa
 }
 
 // projectDir returns the directory of u's project in t's checkout.
-func projectDir(u plan.Unit, t Target) string {
-	return filepath.Join(t.Checkout, filepath.FromSlash(u.Dir))
+func projectDir(u plan.Unit, t Target) (string, error) {
+	if u.Dir == "" {
+		return t.Checkout, nil
+	}
+	rel, err := fspath.NewRel(u.Dir)
+	if err != nil {
+		return "", fmt.Errorf("project dir %q: %w", u.Dir, err)
+	}
+
+	return rel.Localize(t.Checkout)
 }

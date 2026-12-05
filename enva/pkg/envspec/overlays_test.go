@@ -228,6 +228,45 @@ func TestEnvSpecValidateOverlays(t *testing.T) {
 				wantPath: testOverlayName,
 				wantRule: RuleRequired,
 			},
+			{
+				name: "overlay file with backslash traversal",
+				overlay: OverlayRef{
+					Name: "py",
+					Kind: OverlayKindPixi,
+					Files: map[string]string{
+						PixiManifestFile: testPixiManifest,
+						`..\..\escape`:   "x",
+					},
+				},
+				wantPath: `overlays[0].files["..\\..\\escape"]`,
+				wantRule: RulePath,
+			},
+			{
+				name: "overlay file with drive volume",
+				overlay: OverlayRef{
+					Name: "py",
+					Kind: OverlayKindPixi,
+					Files: map[string]string{
+						PixiManifestFile: testPixiManifest,
+						"C:escape":       "x",
+					},
+				},
+				wantPath: `overlays[0].files["C:escape"]`,
+				wantRule: RulePath,
+			},
+			{
+				name: "overlay file named dot",
+				overlay: OverlayRef{
+					Name: "py",
+					Kind: OverlayKindPixi,
+					Files: map[string]string{
+						PixiManifestFile: testPixiManifest,
+						".":              "x",
+					},
+				},
+				wantPath: `overlays[0].files["."]`,
+				wantRule: RulePath,
+			},
 		}
 
 		for _, c := range cases {

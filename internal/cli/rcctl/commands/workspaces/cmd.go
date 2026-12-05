@@ -23,7 +23,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,6 +46,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/command"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/progress"
@@ -528,8 +528,8 @@ func validateWorkspaceMount(workspace *workspacesv1alpha1.Workspace, mount works
 	if problems := validation.IsDNS1123Label(mount.Name); len(problems) > 0 {
 		return fmt.Errorf("invalid workspace mount name %q: %s", mount.Name, problems[0])
 	}
-	cleanPath := filepath.Clean(mount.Path)
-	if cleanPath == "." || cleanPath == ".." || strings.HasPrefix(cleanPath, "../") || filepath.IsAbs(mount.Path) {
+	rel, err := fspath.NewRel(mount.Path)
+	if err != nil || rel.IsZero() {
 		return fmt.Errorf("workspace mount %q has invalid path %q", mount.Name, mount.Path)
 	}
 	for _, existing := range workspace.Spec.Mounts {

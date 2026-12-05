@@ -36,11 +36,15 @@ var pixiBuildOnlyEnv = []string{
 // activation is what `pixi shell-hook --json` reports.
 // Reference: https://github.com/prefix-dev/pixi/blob/v0.86.0/docs/reference/pixi_configuration.md#detached-environments
 func (i *Installer) installPixi(ctx context.Context, u plan.Unit, t Target) (_ *activation.Activation, err error) {
+	dir, err := projectDir(u, t)
+	if err != nil {
+		return nil, err
+	}
 	manifest := pixi.ManifestFile
 	if _, ok := u.Inputs[manifest]; !ok {
 		manifest = pixi.PyProjectFile
 	}
-	manifest = filepath.Join(projectDir(u, t), manifest)
+	manifest = filepath.Join(dir, manifest)
 
 	configDir, err := os.MkdirTemp("", "enva-pixi-config-")
 	if err != nil {
@@ -72,11 +76,11 @@ func (i *Installer) installPixi(ctx context.Context, u plan.Unit, t Target) (_ *
 		args = append(args, "--locked")
 	}
 	args = append(args, "-e", u.Name, "--manifest-path", manifest)
-	if _, err := i.run(ctx, projectDir(u, t), env, "pixi", args...); err != nil {
+	if _, err := i.run(ctx, dir, env, "pixi", args...); err != nil {
 		return nil, err
 	}
 
-	out, err := i.run(ctx, projectDir(u, t), env, "pixi",
+	out, err := i.run(ctx, dir, env, "pixi",
 		"shell-hook",
 		"--json",
 		"-e",

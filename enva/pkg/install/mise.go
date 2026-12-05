@@ -50,7 +50,10 @@ func (i *Installer) installTool(ctx context.Context, u plan.Unit, t Target) (_ *
 	}
 	dir := filepath.Join(scratch, "work")
 	if u.ProjectScoped {
-		dir = projectDir(u, t)
+		dir, err = projectDir(u, t)
+		if err != nil {
+			return nil, err
+		}
 		vars["MISE_TRUSTED_CONFIG_PATHS"] = dir
 	} else if err := os.Mkdir(dir, 0o755); err != nil {
 		return nil, err

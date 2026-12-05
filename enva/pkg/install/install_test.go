@@ -60,4 +60,24 @@ func TestInstall(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `lockfile "uv.lock"`)
 	})
+
+	t.Run("rejects projectDir paths that escape the checkout", func(t *testing.T) {
+		t.Parallel()
+
+		checkout := t.TempDir()
+		for _, dir := range []string{
+			"../escape",
+			`..\..\escape`,
+			"C:escape",
+			"/etc/passwd",
+		} {
+			_, err := projectDir(plan.Unit{
+				Kind: plan.UnitKindPNPM,
+				Dir:  dir,
+			}, Target{
+				Checkout: checkout,
+			})
+			require.Error(t, err, "dir %q", dir)
+		}
+	})
 }

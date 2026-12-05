@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 )
 
 // OverlayRef declares a read-only capability overlay mounted into the Workspace.
@@ -116,8 +118,8 @@ func (o OverlayRef) validateInputs(at fieldPath) error {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(o.Files)) {
-		clean := path.Clean(name)
-		if name == "" || path.IsAbs(name) || clean != name || clean == ".." || strings.HasPrefix(clean, "../") {
+		rel, err := fspath.NewRel(name)
+		if err != nil || rel.IsZero() {
 			errs = append(errs, newFieldError(
 				files.Key(name),
 				RulePath,

@@ -24,9 +24,9 @@ ARG TARGETARCH
 # enva/pkg/builder/overlays/pixi and the proto-shim and tools layout
 # handling in enva/pkg/builder/overlays/proto when bumping.
 # renovate: datasource=github-releases depName=prefix-dev/pixi extractVersion=^v(?<version>.*)$
-ARG PIXI_VERSION=0.85.0
+ARG PIXI_VERSION=0.86.0
 # renovate: datasource=github-releases depName=moonrepo/proto extractVersion=^v(?<version>.*)$
-ARG PROTO_VERSION=0.64.1
+ARG PROTO_VERSION=0.64.2
 # NOTICE: the builder turns `mise env --json` output into the activation of
 # userSpace tools and mise overlays (enva/pkg/builder/toolmanagers/misecli), and
 # isolates an overlay's config with MISE_CEILING_PATHS and

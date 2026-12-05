@@ -1,0 +1,26 @@
+Name:              py
+Namespace:         default
+Created:           2026-12-01T08:00:00Z
+Ready:             True
+Scope:             Prefix
+OS:                linux
+Image:             registry.example.com/runner:latest
+Storage:           class=csi-example, size=20Gi
+EnvSpec:           py-envspec/envspec.yaml
+Distribution:      -
+Current revision:  3
+Current image:     registry.example.com/runner:latest
+Current volume:    environment-py-current-3
+Activation:        PATH+=/opt/rc/envs/py/.pixi/envs/default/bin; env CONDA_PREFIX=/opt/rc/envs/py/.pixi/envs/default; hooks greet
+Build:             Failed
+Build message:     step install-python exited 1
+Build Pod:         py-build-4
+Failed step:       install-python
+Build steps:       toolchain=Cached, install-python=Failed
+Conditions:        Ready=True (EnvironmentReady); Built=False (BuildFailed): step install-python exited 1
+
+REVISION     ENVSPEC              VOLUME                    IMAGE                                             WORKSPACES
+3 (current)  sha256:333333333333  environment-py-current-3  registry.example.com/envs/py@sha256:abcdef01234…           1
+2            sha256:222222222222  environment-py-current-2  -                                                          2
+
+2 Workspaces pin an older revision; new Workspaces get revision 3.

@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"golang.org/x/term"
@@ -33,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -52,6 +54,9 @@ type createOptions struct {
 	size         string
 	idleTimeout  time.Duration
 	wait         bool
+	scope        string
+	pathPrepend  []string
+	shellHooks   []string
 }
 
 type processOptions struct {
@@ -72,6 +77,9 @@ func NewCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	root := &cobra.Command{Use: "env", Aliases: []string{"environment", "environments"}, Short: "Manage reusable Workspace Environments", GroupID: command.EnvironmentsGroup}
 	root.AddCommand(
 		newCreateCommand(kubeconfigFlags),
+		newListCommand(kubeconfigFlags),
+		newGetCommand(kubeconfigFlags),
+		newShowCommand(kubeconfigFlags),
 		newEditCommand(kubeconfigFlags),
 		newExecCommand(kubeconfigFlags),
 		newCommitCommand(kubeconfigFlags),
@@ -102,45 +110,23 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	options := new(createOptions)
 	cmd := &cobra.Command{
 		Use: "create NAME", Short: "Create a reusable Environment current volume", Args: cobra.ExactArgs(1),
+		Long: "Create a WorkspaceEnvironment. Without --image, the controller's runner image for the Environment's OS is used. " +
+			"Without --storage-class, it uses the cluster's default StorageClass when a CSI driver provisions it, so it can " +
+			"clone volumes, and otherwise fails naming the StorageClasses that can.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			osName, tolerations, err := options.placement.Resolve()
-			if err != nil {
+			if _, _, err := options.placement.Resolve(); err != nil {
 				return err
 			}
-			labels, err := options.labels.Resolve()
-			if err != nil {
+			if _, err := options.labels.Resolve(); err != nil {
 				return err
 			}
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
 				return err
 			}
-			size, err := resource.ParseQuantity(options.size)
-			if err != nil || size.Sign() <= 0 {
-				return fmt.Errorf("parse --size: value must be a positive Kubernetes quantity")
-			}
-			environment := &workspacesv1alpha1.WorkspaceEnvironment{
-				ObjectMeta: metav1.ObjectMeta{Name: args[0], Namespace: namespace, Labels: labels},
-				Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
-					OS: osName, NodeSelector: options.placement.NodeSelector, Tolerations: tolerations,
-					Image:   options.image,
-					Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: options.storageClass, Size: size},
-				},
-			}
-			if options.idleTimeout >= 0 {
-				environment.Spec.EditorIdleTimeout = &metav1.Duration{Duration: options.idleTimeout}
-			}
-			if err := volumeclaim.Preflight(cmd.Context(), clusterClient.Kube, environment, volumeclaim.EnvironmentCurrent, 1); err != nil {
+			environment, err := createEnvironment(cmd.Context(), clusterClient.Kube, clusterClient.Kubernetes, client.ObjectKey{Name: args[0], Namespace: namespace}, *options, cmd.ErrOrStderr())
+			if err != nil || !options.wait {
 				return err
-			}
-			if err := clusterClient.Kube.Create(cmd.Context(), environment); err != nil {
-				return fmt.Errorf("create WorkspaceEnvironment: %w", err)
-			}
-			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "workspaceenvironment.workspaces.rc.ayaka.io/%s created\n", environment.Name); err != nil {
-				return err
-			}
-			if !options.wait {
-				return nil
 			}
 
 			indicator := progress.Start(cmd.ErrOrStderr(), "preparing Environment...")
@@ -150,15 +136,116 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	}
 	options.placement.AddFlags(cmd.Flags())
 	options.labels.AddFlags(cmd.Flags())
-	cmd.Flags().StringVar(&options.image, "image", "", "Workspace runner image")
-	cmd.Flags().StringVar(&options.storageClass, "storage-class", "", "Clone-capable StorageClass")
+	cmd.Flags().StringVar(&options.image, "image", "", "Workspace runner image; defaults to the controller's runner image for the OS")
+	cmd.Flags().StringVar(&options.storageClass, "storage-class", "", "Clone-capable StorageClass; defaults to the cluster's default when it can clone")
 	cmd.Flags().StringVar(&options.size, "size", "20Gi", "Environment home volume size")
 	cmd.Flags().DurationVar(&options.idleTimeout, "editor-idle-timeout", 10*time.Minute, "Idle editor suspension timeout; zero disables")
 	cmd.Flags().BoolVar(&options.wait, "wait", true, "Wait for current Environment revision")
-	_ = cmd.MarkFlagRequired("image")
-	_ = cmd.MarkFlagRequired("storage-class")
+	cmd.Flags().StringVar(&options.scope, "scope", string(workspacesv1alpha1.EnvironmentScopeHome), "Home provides a Workspace's image and home; Prefix keeps its writes under /opt/rc/envs/NAME")
+	cmd.Flags().StringArrayVar(&options.pathPrepend, "path-prepend", nil, "Directory to put in front of PATH on activation; repeat")
+	cmd.Flags().StringArrayVar(&options.shellHooks, "shell-hook", nil, "NAME=FILE: shell script that activation sources, read from FILE; repeat")
 
 	return cmd
+}
+
+// createEnvironment creates the environment at key from options. It
+// defaults the StorageClass when options leave it empty, saying so on
+// status.
+func createEnvironment(
+	ctx context.Context,
+	kube client.Client,
+	clientset kubernetes.Interface,
+	key client.ObjectKey,
+	options createOptions,
+	status io.Writer,
+) (*workspacesv1alpha1.WorkspaceEnvironment, error) {
+	osName, tolerations, err := options.placement.Resolve()
+	if err != nil {
+		return nil, err
+	}
+	labels, err := options.labels.Resolve()
+	if err != nil {
+		return nil, err
+	}
+	size, err := resource.ParseQuantity(options.size)
+	if err != nil || size.Sign() <= 0 {
+		return nil, fmt.Errorf("parse --size: value must be a positive Kubernetes quantity")
+	}
+	scope := workspacesv1alpha1.EnvironmentScope(options.scope)
+	if scope != workspacesv1alpha1.EnvironmentScopeHome && scope != workspacesv1alpha1.EnvironmentScopePrefix {
+		return nil, fmt.Errorf("--scope must be Home or Prefix, not %q", options.scope)
+	}
+	shellHooks, err := readShellHooks(options.shellHooks)
+	if err != nil {
+		return nil, err
+	}
+	storageClass := options.storageClass
+	if storageClass == "" {
+		storageClass, err = resolveDefaultStorageClass(ctx, clientset)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := fmt.Fprintf(status, "Using StorageClass %s, the cluster's default\n", storageClass); err != nil {
+			return nil, err
+		}
+	}
+	environment := &workspacesv1alpha1.WorkspaceEnvironment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      key.Name,
+			Namespace: key.Namespace,
+			Labels:    labels,
+		},
+		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+			OS: osName, NodeSelector: options.placement.NodeSelector, Tolerations: tolerations,
+			Image:       options.image,
+			Storage:     workspacesv1alpha1.PersistentStorageSpec{StorageClassName: storageClass, Size: size},
+			Scope:       scope,
+			PathPrepend: options.pathPrepend,
+			ShellHooks:  shellHooks,
+		},
+	}
+	if options.idleTimeout >= 0 {
+		environment.Spec.EditorIdleTimeout = &metav1.Duration{Duration: options.idleTimeout}
+	}
+	if err := volumeclaim.Preflight(ctx, kube, environment, volumeclaim.EnvironmentCurrent, 1); err != nil {
+		return nil, err
+	}
+	if err := kube.Create(ctx, environment); err != nil {
+		return nil, fmt.Errorf("create WorkspaceEnvironment: %w", err)
+	}
+	if _, err := fmt.Fprintf(status, "workspaceenvironment.workspaces.rc.ayaka.io/%s created\n", environment.Name); err != nil {
+		return nil, err
+	}
+
+	return environment, nil
+}
+
+// readShellHooks reads the NAME=FILE values of --shell-hook into inline
+// hooks, in order.
+func readShellHooks(values []string) ([]workspacesv1alpha1.EnvironmentShellHook, error) {
+	hooks := make([]workspacesv1alpha1.EnvironmentShellHook, 0, len(values))
+	for _, value := range values {
+		name, path, found := strings.Cut(value, "=")
+		if !found || name == "" || path == "" {
+			return nil, fmt.Errorf("--shell-hook %q: use NAME=FILE", value)
+		}
+		if lo.ContainsBy(hooks, func(hook workspacesv1alpha1.EnvironmentShellHook) bool { return hook.Name == name }) {
+			return nil, fmt.Errorf("shell hook %q is given twice", name)
+		}
+		script, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read shell hook %q: %w", name, err)
+		}
+		if len(script) == 0 {
+			return nil, fmt.Errorf("shell hook %q: %s is empty", name, path)
+		}
+		hooks = append(hooks, workspacesv1alpha1.EnvironmentShellHook{
+			Name:   name,
+			Script: string(script),
+		})
+	}
+
+	return hooks, nil
 }
 
 func newEditCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {

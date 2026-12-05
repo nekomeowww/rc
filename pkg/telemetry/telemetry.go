@@ -14,30 +14,39 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+// Package telemetry provides standard OpenTelemetry SDK bootstrap,
+// environment-variable configuration, and W3C traceparent helpers.
 package telemetry
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
+	"go.opentelemetry.io/contrib/exporters/autoexport"
 	"go.opentelemetry.io/contrib/instrumentation/runtime"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
-	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
 )
+
+// Config configures OpenTelemetry SDK initialization.
+type Config struct {
+	// ServiceName is the default OpenTelemetry service.name resource attribute
+	// used when OTEL_SERVICE_NAME is not set.
+	ServiceName string
+	// ServiceVersion is an optional default service.version resource attribute.
+	ServiceVersion string
+}
 
 // ShutdownFunc flushes and shuts down initialized OpenTelemetry providers.
 type ShutdownFunc func(context.Context) error
@@ -51,49 +60,68 @@ func NewPropagator() propagation.TextMapPropagator {
 }
 
 // Init initializes OpenTelemetry tracing, metrics, Go runtime metrics, and W3C
-// context propagation according to standard OTEL_* environment variables.
+// context propagation according to standard OTEL_* environment variables via
+// autoexport and the Go OpenTelemetry SDK.
 //
-// When OTEL_SDK_DISABLED=true or no OTLP endpoint is configured, Init still
-// registers the global W3C propagator and returns a no-op ShutdownFunc.
+// When OTEL_SDK_DISABLED=true or neither an OTLP endpoint nor a signal exporter
+// is configured, Init still registers the global W3C propagator and returns a
+// no-op ShutdownFunc.
 func Init(ctx context.Context, cfg Config) (ShutdownFunc, error) {
 	otel.SetTextMapPropagator(NewPropagator())
 
-	envCfg := LoadEnvConfig(cfg.EnvLookup)
-	tracesEnabled := envCfg.TracesEnabled()
-	metricsEnabled := envCfg.MetricsEnabled()
+	if isSDKDisabled() {
+		return noopShutdown, nil
+	}
+
+	tracesEnabled := tracesConfigured()
+	metricsEnabled := metricsConfigured()
 	if !tracesEnabled && !metricsEnabled {
 		return noopShutdown, nil
 	}
 
-	res, err := buildResource(ctx, cfg, envCfg)
+	res, err := buildResource(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("build OpenTelemetry resource: %w", err)
 	}
 
 	var shutdowns []func(context.Context) error
+	var tp *sdktrace.TracerProvider
+	var mp *sdkmetric.MeterProvider
 
 	if tracesEnabled {
-		tp, err := initTracerProvider(ctx, res, envCfg)
+		tp, err = initTracerProvider(ctx, res)
 		if err != nil {
 			return nil, fmt.Errorf("initialize OpenTelemetry tracer provider: %w", err)
 		}
-		otel.SetTracerProvider(tp)
-		shutdowns = append(shutdowns, tp.Shutdown)
+		if tp != nil {
+			shutdowns = append(shutdowns, tp.Shutdown)
+		}
 	}
 
 	if metricsEnabled {
-		mp, err := initMeterProvider(ctx, res, envCfg)
+		mp, err = initMeterProvider(ctx, res)
 		if err != nil {
 			_ = runShutdowns(ctx, shutdowns)
 			return nil, fmt.Errorf("initialize OpenTelemetry meter provider: %w", err)
 		}
-		if err := runtime.Start(runtime.WithMeterProvider(mp)); err != nil {
+		if mp != nil {
+			if err := runtime.Start(runtime.WithMeterProvider(mp)); err != nil {
+				shutdowns = append(shutdowns, mp.Shutdown)
+				_ = runShutdowns(ctx, shutdowns)
+				return nil, fmt.Errorf("start OpenTelemetry Go runtime metrics: %w", err)
+			}
 			shutdowns = append(shutdowns, mp.Shutdown)
-			_ = runShutdowns(ctx, shutdowns)
-			return nil, fmt.Errorf("start OpenTelemetry Go runtime metrics: %w", err)
 		}
+	}
+
+	if tp != nil {
+		otel.SetTracerProvider(tp)
+	}
+	if mp != nil {
 		otel.SetMeterProvider(mp)
-		shutdowns = append(shutdowns, mp.Shutdown)
+	}
+	if len(shutdowns) == 0 {
+		return noopShutdown, nil
 	}
 
 	var once sync.Once
@@ -120,29 +148,62 @@ func runShutdowns(ctx context.Context, fns []func(context.Context) error) error 
 	return errors.Join(errs...)
 }
 
-func buildResource(ctx context.Context, cfg Config, envCfg EnvConfig) (*resource.Resource, error) {
-	var attrs []attribute.KeyValue
-	if name := envCfg.EffectiveServiceName(cfg.ServiceName); name != "" {
-		attrs = append(attrs, semconv.ServiceName(name))
+func isSDKDisabled() bool {
+	raw := strings.TrimSpace(os.Getenv("OTEL_SDK_DISABLED"))
+	if raw == "" {
+		return false
 	}
-	if version := strings.TrimSpace(cfg.ServiceVersion); version != "" {
-		attrs = append(attrs, semconv.ServiceVersion(version))
-	}
+	disabled, err := strconv.ParseBool(raw)
+	return err == nil && disabled
+}
 
+func tracesConfigured() bool {
+	return anyEnvSet(
+		"OTEL_TRACES_EXPORTER",
+		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_ENDPOINT",
+	)
+}
+
+func metricsConfigured() bool {
+	return anyEnvSet(
+		"OTEL_METRICS_EXPORTER",
+		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_ENDPOINT",
+	)
+}
+
+func anyEnvSet(keys ...string) bool {
+	for _, key := range keys {
+		if strings.TrimSpace(os.Getenv(key)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func buildResource(ctx context.Context, cfg Config) (*resource.Resource, error) {
 	opts := []resource.Option{
 		resource.WithTelemetrySDK(),
 		resource.WithProcessRuntimeName(),
 		resource.WithProcessRuntimeVersion(),
 		resource.WithHost(),
 	}
-	if cfg.EnvLookup == nil {
-		opts = append(opts, resource.WithFromEnv())
-	} else if envCfg.ResourceAttributes != "" {
-		attrs = append(attrs, parseResourceAttributes(envCfg.ResourceAttributes)...)
+
+	var defaults []attribute.KeyValue
+	if name := strings.TrimSpace(cfg.ServiceName); name != "" {
+		defaults = append(defaults, semconv.ServiceName(name))
 	}
-	if len(attrs) > 0 {
-		opts = append(opts, resource.WithAttributes(attrs...))
+	if version := strings.TrimSpace(cfg.ServiceVersion); version != "" {
+		defaults = append(defaults, semconv.ServiceVersion(version))
 	}
+	if len(defaults) > 0 {
+		opts = append(opts, resource.WithAttributes(defaults...))
+	}
+
+	// Apply WithFromEnv after defaults so OTEL_SERVICE_NAME and
+	// OTEL_RESOURCE_ATTRIBUTES override cfg fallbacks.
+	opts = append(opts, resource.WithFromEnv())
 
 	res, err := resource.New(ctx, opts...)
 	if err != nil && !errors.Is(err, resource.ErrPartialResource) {
@@ -151,58 +212,16 @@ func buildResource(ctx context.Context, cfg Config, envCfg EnvConfig) (*resource
 	return res, nil
 }
 
-func parseResourceAttributes(raw string) []attribute.KeyValue {
-	var attrs []attribute.KeyValue
-	for pair := range strings.SplitSeq(raw, ",") {
-		pair = strings.TrimSpace(pair)
-		if pair == "" {
-			continue
-		}
-		k, v, ok := strings.Cut(pair, "=")
-		if !ok {
-			continue
-		}
-		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
-		if k == "" {
-			continue
-		}
-		attrs = append(attrs, attribute.String(k, v))
-	}
-	return attrs
-}
-
 func initTracerProvider(
 	ctx context.Context,
 	res *resource.Resource,
-	envCfg EnvConfig,
 ) (*sdktrace.TracerProvider, error) {
-	protocol, err := envCfg.EffectiveTracesProtocol()
+	exp, err := autoexport.NewSpanExporter(ctx)
 	if err != nil {
 		return nil, err
 	}
-	endpoint, signalSpecific := envCfg.EffectiveTracesEndpoint()
-	insecure := envCfg.EffectiveTracesInsecure()
-
-	var exp sdktrace.SpanExporter
-	switch protocol {
-	case ProtocolGRPC:
-		opts, optErr := grpcTraceOptions(endpoint, insecure)
-		if optErr != nil {
-			return nil, optErr
-		}
-		exp, err = otlptracegrpc.New(ctx, opts...)
-	case ProtocolHTTPProtobuf:
-		opts, optErr := httpTraceOptions(endpoint, signalSpecific, insecure)
-		if optErr != nil {
-			return nil, optErr
-		}
-		exp, err = otlptracehttp.New(ctx, opts...)
-	default:
-		return nil, fmt.Errorf("unsupported trace protocol %q", protocol)
-	}
-	if err != nil {
-		return nil, err
+	if autoexport.IsNoneSpanExporter(exp) {
+		return nil, nil
 	}
 
 	return sdktrace.NewTracerProvider(
@@ -214,136 +233,17 @@ func initTracerProvider(
 func initMeterProvider(
 	ctx context.Context,
 	res *resource.Resource,
-	envCfg EnvConfig,
 ) (*sdkmetric.MeterProvider, error) {
-	protocol, err := envCfg.EffectiveMetricsProtocol()
+	reader, err := autoexport.NewMetricReader(ctx)
 	if err != nil {
 		return nil, err
 	}
-	endpoint, signalSpecific := envCfg.EffectiveMetricsEndpoint()
-	insecure := envCfg.EffectiveMetricsInsecure()
-
-	var exp sdkmetric.Exporter
-	switch protocol {
-	case ProtocolGRPC:
-		opts, optErr := grpcMetricOptions(endpoint, insecure)
-		if optErr != nil {
-			return nil, optErr
-		}
-		exp, err = otlpmetricgrpc.New(ctx, opts...)
-	case ProtocolHTTPProtobuf:
-		opts, optErr := httpMetricOptions(endpoint, signalSpecific, insecure)
-		if optErr != nil {
-			return nil, optErr
-		}
-		exp, err = otlpmetrichttp.New(ctx, opts...)
-	default:
-		return nil, fmt.Errorf("unsupported metric protocol %q", protocol)
-	}
-	if err != nil {
-		return nil, err
+	if autoexport.IsNoneMetricReader(reader) {
+		return nil, nil
 	}
 
 	return sdkmetric.NewMeterProvider(
 		sdkmetric.WithResource(res),
-		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exp)),
+		sdkmetric.WithReader(reader),
 	), nil
-}
-
-func grpcTraceOptions(endpoint string, insecure bool) ([]otlptracegrpc.Option, error) {
-	var opts []otlptracegrpc.Option
-	if hasURLScheme(endpoint) {
-		u, err := url.Parse(endpoint)
-		if err != nil {
-			return nil, fmt.Errorf("parse OTLP traces endpoint %q: %w", endpoint, err)
-		}
-		opts = append(opts, otlptracegrpc.WithEndpointURL(endpoint))
-		if strings.EqualFold(u.Scheme, "http") {
-			insecure = true
-		}
-	} else {
-		opts = append(opts, otlptracegrpc.WithEndpoint(endpoint))
-	}
-	if insecure {
-		opts = append(opts, otlptracegrpc.WithInsecure())
-	}
-	return opts, nil
-}
-
-func grpcMetricOptions(endpoint string, insecure bool) ([]otlpmetricgrpc.Option, error) {
-	var opts []otlpmetricgrpc.Option
-	if hasURLScheme(endpoint) {
-		u, err := url.Parse(endpoint)
-		if err != nil {
-			return nil, fmt.Errorf("parse OTLP metrics endpoint %q: %w", endpoint, err)
-		}
-		opts = append(opts, otlpmetricgrpc.WithEndpointURL(endpoint))
-		if strings.EqualFold(u.Scheme, "http") {
-			insecure = true
-		}
-	} else {
-		opts = append(opts, otlpmetricgrpc.WithEndpoint(endpoint))
-	}
-	if insecure {
-		opts = append(opts, otlpmetricgrpc.WithInsecure())
-	}
-	return opts, nil
-}
-
-func httpTraceOptions(endpoint string, signalSpecific, insecure bool) ([]otlptracehttp.Option, error) {
-	var opts []otlptracehttp.Option
-	if hasURLScheme(endpoint) {
-		u, err := url.Parse(endpoint)
-		if err != nil {
-			return nil, fmt.Errorf("parse OTLP traces endpoint %q: %w", endpoint, err)
-		}
-		if strings.EqualFold(u.Scheme, "http") {
-			insecure = true
-		}
-		if signalSpecific {
-			opts = append(opts, otlptracehttp.WithEndpointURL(endpoint))
-		} else {
-			opts = append(opts, otlptracehttp.WithEndpoint(u.Host))
-			if trimmed := strings.TrimSuffix(u.Path, "/"); trimmed != "" {
-				opts = append(opts, otlptracehttp.WithURLPath(trimmed+"/v1/traces"))
-			}
-		}
-	} else {
-		opts = append(opts, otlptracehttp.WithEndpoint(endpoint))
-	}
-	if insecure {
-		opts = append(opts, otlptracehttp.WithInsecure())
-	}
-	return opts, nil
-}
-
-func httpMetricOptions(endpoint string, signalSpecific, insecure bool) ([]otlpmetrichttp.Option, error) {
-	var opts []otlpmetrichttp.Option
-	if hasURLScheme(endpoint) {
-		u, err := url.Parse(endpoint)
-		if err != nil {
-			return nil, fmt.Errorf("parse OTLP metrics endpoint %q: %w", endpoint, err)
-		}
-		if strings.EqualFold(u.Scheme, "http") {
-			insecure = true
-		}
-		if signalSpecific {
-			opts = append(opts, otlpmetrichttp.WithEndpointURL(endpoint))
-		} else {
-			opts = append(opts, otlpmetrichttp.WithEndpoint(u.Host))
-			if trimmed := strings.TrimSuffix(u.Path, "/"); trimmed != "" {
-				opts = append(opts, otlpmetrichttp.WithURLPath(trimmed+"/v1/metrics"))
-			}
-		}
-	} else {
-		opts = append(opts, otlpmetrichttp.WithEndpoint(endpoint))
-	}
-	if insecure {
-		opts = append(opts, otlpmetrichttp.WithInsecure())
-	}
-	return opts, nil
-}
-
-func hasURLScheme(raw string) bool {
-	return strings.Contains(raw, "://")
 }

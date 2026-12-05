@@ -17,9 +17,13 @@ limitations under the License.
 package telemetry_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,25 +33,58 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
 const (
-	envOTLPEndpoint  = "OTEL_EXPORTER_OTLP_ENDPOINT"
-	envOTLPProtocol  = "OTEL_EXPORTER_OTLP_PROTOCOL"
-	envBoolTrue      = "true"
-	testCollectorURL = "http://collector.example.com:4318"
+	envSDKDisabled       = "OTEL_SDK_DISABLED"
+	envServiceName       = "OTEL_SERVICE_NAME"
+	envResourceAttrs     = "OTEL_RESOURCE_ATTRIBUTES"
+	envTracesExporter    = "OTEL_TRACES_EXPORTER"
+	envMetricsExporter   = "OTEL_METRICS_EXPORTER"
+	envOTLPEndpoint      = "OTEL_EXPORTER_OTLP_ENDPOINT"
+	envOTLPTracesEP      = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+	envOTLPMetricsEP     = "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
+	envOTLPProtocol      = "OTEL_EXPORTER_OTLP_PROTOCOL"
+	envOTLPTracesProto   = "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"
+	envOTLPMetricsProto  = "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL"
+	envOTLPInsecure      = "OTEL_EXPORTER_OTLP_INSECURE"
+	envOTLPCompression   = "OTEL_EXPORTER_OTLP_COMPRESSION"
+	exporterNone         = "none"
+	exporterConsole      = "console"
+	exporterOTLP         = "otlp"
+	protocolHTTPProtobuf = "http/protobuf"
+	protocolGRPC         = "grpc"
+	pathV1Traces         = "/v1/traces"
+	pathV1Metrics        = "/v1/metrics"
 )
 
-func mapLookup(values map[string]string) func(string) (string, bool) {
-	return func(key string) (string, bool) {
-		v, ok := values[key]
-		return v, ok
+func clearOTELEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		envSDKDisabled,
+		envServiceName,
+		envResourceAttrs,
+		envTracesExporter,
+		envMetricsExporter,
+		envOTLPEndpoint,
+		envOTLPTracesEP,
+		envOTLPMetricsEP,
+		envOTLPProtocol,
+		envOTLPTracesProto,
+		envOTLPMetricsProto,
+		envOTLPInsecure,
+		envOTLPCompression,
+	} {
+		t.Setenv(key, "")
 	}
 }
 
@@ -63,186 +100,314 @@ func saveAndRestoreGlobals(t *testing.T) {
 	})
 }
 
-func TestLoadEnvConfig(t *testing.T) {
-	t.Run("defaults when empty", func(t *testing.T) {
-		cfg := telemetry.LoadEnvConfig(mapLookup(nil))
-		assert.False(t, cfg.Disabled)
-		assert.False(t, cfg.TracesEnabled())
-		assert.False(t, cfg.MetricsEnabled())
-		assert.Equal(t, "rc-default", cfg.EffectiveServiceName("rc-default"))
-
-		traceProto, err := cfg.EffectiveTracesProtocol()
-		require.NoError(t, err)
-		assert.Equal(t, telemetry.ProtocolHTTPProtobuf, traceProto)
-
-		metricProto, err := cfg.EffectiveMetricsProtocol()
-		require.NoError(t, err)
-		assert.Equal(t, telemetry.ProtocolHTTPProtobuf, metricProto)
-	})
-
-	t.Run("parses shared and signal-specific overrides", func(t *testing.T) {
-		cfg := telemetry.LoadEnvConfig(mapLookup(map[string]string{
-			"OTEL_SERVICE_NAME":                   "custom-svc",
-			envOTLPEndpoint:                       testCollectorURL,
-			"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT":  "http://traces.example.com:4318/v1/traces",
-			"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "metrics.example.com:4317",
-			envOTLPProtocol:                       "http/protobuf",
-			"OTEL_EXPORTER_OTLP_METRICS_PROTOCOL": "grpc",
-			"OTEL_EXPORTER_OTLP_INSECURE":         "false",
-			"OTEL_EXPORTER_OTLP_METRICS_INSECURE": envBoolTrue,
-			"OTEL_RESOURCE_ATTRIBUTES":            "deployment.environment=test,team=platform",
-		}))
-
-		assert.Equal(t, "custom-svc", cfg.EffectiveServiceName("fallback"))
-		assert.True(t, cfg.TracesEnabled())
-		assert.True(t, cfg.MetricsEnabled())
-
-		traceEP, traceSpecific := cfg.EffectiveTracesEndpoint()
-		assert.Equal(t, "http://traces.example.com:4318/v1/traces", traceEP)
-		assert.True(t, traceSpecific)
-
-		metricEP, metricSpecific := cfg.EffectiveMetricsEndpoint()
-		assert.Equal(t, "metrics.example.com:4317", metricEP)
-		assert.True(t, metricSpecific)
-
-		traceProto, err := cfg.EffectiveTracesProtocol()
-		require.NoError(t, err)
-		assert.Equal(t, telemetry.ProtocolHTTPProtobuf, traceProto)
-
-		metricProto, err := cfg.EffectiveMetricsProtocol()
-		require.NoError(t, err)
-		assert.Equal(t, telemetry.ProtocolGRPC, metricProto)
-
-		assert.False(t, cfg.EffectiveTracesInsecure())
-		assert.True(t, cfg.EffectiveMetricsInsecure())
-	})
-
-	t.Run("respects OTEL_SDK_DISABLED and none exporters", func(t *testing.T) {
-		disabled := telemetry.LoadEnvConfig(mapLookup(map[string]string{
-			"OTEL_SDK_DISABLED": envBoolTrue,
-			envOTLPEndpoint:     testCollectorURL,
-		}))
-		assert.True(t, disabled.Disabled)
-		assert.False(t, disabled.TracesEnabled())
-		assert.False(t, disabled.MetricsEnabled())
-
-		tracesOnly := telemetry.LoadEnvConfig(mapLookup(map[string]string{
-			envOTLPEndpoint:         testCollectorURL,
-			"OTEL_METRICS_EXPORTER": "none",
-		}))
-		assert.True(t, tracesOnly.TracesEnabled())
-		assert.False(t, tracesOnly.MetricsEnabled())
-
-		metricsOnly := telemetry.LoadEnvConfig(mapLookup(map[string]string{
-			envOTLPEndpoint:        testCollectorURL,
-			"OTEL_TRACES_EXPORTER": "none",
-		}))
-		assert.False(t, metricsOnly.TracesEnabled())
-		assert.True(t, metricsOnly.MetricsEnabled())
-	})
-
-	t.Run("rejects unsupported protocol", func(t *testing.T) {
-		cfg := telemetry.LoadEnvConfig(mapLookup(map[string]string{
-			envOTLPProtocol: "thrift",
-		}))
-		_, err := cfg.EffectiveTracesProtocol()
-		require.Error(t, err)
-	})
-}
-
-func TestInitDisabledAndNoEndpoint(t *testing.T) {
-	saveAndRestoreGlobals(t)
-
-	// Start with an empty propagator so we can verify Init installs W3C.
-	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
-
-	shutdown, err := telemetry.Init(context.Background(), telemetry.Config{
-		ServiceName: "rc-test",
-		EnvLookup:   mapLookup(nil),
-	})
-	require.NoError(t, err)
-	require.NotNil(t, shutdown)
-
-	fields := otel.GetTextMapPropagator().Fields()
-	assert.Contains(t, fields, "traceparent")
-	assert.Contains(t, fields, "baggage")
-
-	require.NoError(t, shutdown(context.Background()))
-
-	// Explicitly disabled even with endpoint set.
-	shutdown2, err := telemetry.Init(context.Background(), telemetry.Config{
-		ServiceName: "rc-test",
-		EnvLookup: mapLookup(map[string]string{
-			"OTEL_SDK_DISABLED": envBoolTrue,
-			envOTLPEndpoint:     "http://127.0.0.1:4318",
-		}),
-	})
-	require.NoError(t, err)
-	require.NoError(t, shutdown2(context.Background()))
-}
-
-func TestInitHTTPAndShutdown(t *testing.T) {
-	saveAndRestoreGlobals(t)
-
-	var traceRequests atomic.Int32
-	var metricRequests atomic.Int32
-	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/traces":
-			traceRequests.Add(1)
-		case "/v1/metrics":
-			metricRequests.Add(1)
+func readRequestBody(r *http.Request) ([]byte, error) {
+	var reader io.Reader = r.Body
+	if r.Header.Get("Content-Encoding") == "gzip" {
+		gz, err := gzip.NewReader(r.Body)
+		if err != nil {
+			return nil, err
 		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer collector.Close()
-
-	ctx := context.Background()
-	shutdown, err := telemetry.Init(ctx, telemetry.Config{
-		ServiceName:    "rc-test-http",
-		ServiceVersion: "0.0.1-test",
-		EnvLookup: mapLookup(map[string]string{
-			envOTLPEndpoint:            collector.URL,
-			envOTLPProtocol:            telemetry.ProtocolHTTPProtobuf,
-			"OTEL_RESOURCE_ATTRIBUTES": "deployment.environment=unit",
-		}),
-	})
-	require.NoError(t, err)
-	require.NotNil(t, shutdown)
-
-	_, span := otel.Tracer("telemetry-test").Start(ctx, "test-span")
-	span.End()
-
-	shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	require.NoError(t, shutdown(shutdownCtx))
-	// Shutdown must be idempotent.
-	require.NoError(t, shutdown(shutdownCtx))
-
-	assert.GreaterOrEqual(t, traceRequests.Load(), int32(1))
-	assert.GreaterOrEqual(t, metricRequests.Load(), int32(1))
+		defer func() {
+			_ = gz.Close()
+		}()
+		reader = gz
+	}
+	return io.ReadAll(reader)
 }
 
-func TestInitGRPCAndShutdown(t *testing.T) {
-	saveAndRestoreGlobals(t)
+func TestInitUnconfiguredAndDisabled(t *testing.T) {
+	t.Run("unconfigured env returns no-op and installs W3C propagator", func(t *testing.T) {
+		clearOTELEnv(t)
+		saveAndRestoreGlobals(t)
 
-	ctx := context.Background()
-	shutdown, err := telemetry.Init(ctx, telemetry.Config{
-		ServiceName: "rc-test-grpc",
-		EnvLookup: mapLookup(map[string]string{
-			envOTLPEndpoint:               "127.0.0.1:4317",
-			envOTLPProtocol:               telemetry.ProtocolGRPC,
-			"OTEL_EXPORTER_OTLP_INSECURE": envBoolTrue,
-		}),
+		otel.SetTracerProvider(tracenoop.NewTracerProvider())
+		otel.SetMeterProvider(metricnoop.NewMeterProvider())
+		otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
+
+		shutdown, err := telemetry.Init(context.Background(), telemetry.Config{
+			ServiceName: "rc-test",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, shutdown)
+
+		fields := otel.GetTextMapPropagator().Fields()
+		assert.Contains(t, fields, "traceparent")
+		assert.Contains(t, fields, "baggage")
+		assert.IsType(t, tracenoop.NewTracerProvider(), otel.GetTracerProvider())
+		assert.IsType(t, metricnoop.NewMeterProvider(), otel.GetMeterProvider())
+
+		require.NoError(t, shutdown(context.Background()))
 	})
-	require.NoError(t, err)
-	require.NotNil(t, shutdown)
 
-	shutdownCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	defer cancel()
-	// No collector is listening on :4317, so shutdown may return a flush/connect
-	// error on deadline, but must not panic or hang past shutdownCtx.
-	_ = shutdown(shutdownCtx)
+	t.Run("OTEL_SDK_DISABLED=true returns no-op even when endpoint is set", func(t *testing.T) {
+		clearOTELEnv(t)
+		saveAndRestoreGlobals(t)
+
+		otel.SetTracerProvider(tracenoop.NewTracerProvider())
+		otel.SetMeterProvider(metricnoop.NewMeterProvider())
+		otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
+
+		t.Setenv(envSDKDisabled, "true")
+		t.Setenv(envOTLPEndpoint, "http://127.0.0.1:4318")
+		t.Setenv(envTracesExporter, exporterOTLP)
+		t.Setenv(envMetricsExporter, exporterOTLP)
+
+		shutdown, err := telemetry.Init(context.Background(), telemetry.Config{
+			ServiceName: "rc-test",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, shutdown)
+
+		fields := otel.GetTextMapPropagator().Fields()
+		assert.Contains(t, fields, "traceparent")
+		assert.Contains(t, fields, "baggage")
+		assert.IsType(t, tracenoop.NewTracerProvider(), otel.GetTracerProvider())
+		assert.IsType(t, metricnoop.NewMeterProvider(), otel.GetMeterProvider())
+
+		require.NoError(t, shutdown(context.Background()))
+	})
+}
+
+func TestInitAutoexportExporters(t *testing.T) {
+	t.Run("none exporters keep no-op providers", func(t *testing.T) {
+		clearOTELEnv(t)
+		saveAndRestoreGlobals(t)
+
+		otel.SetTracerProvider(tracenoop.NewTracerProvider())
+		otel.SetMeterProvider(metricnoop.NewMeterProvider())
+
+		t.Setenv(envTracesExporter, exporterNone)
+		t.Setenv(envMetricsExporter, exporterNone)
+
+		shutdown, err := telemetry.Init(context.Background(), telemetry.Config{
+			ServiceName: "rc-test-none",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, shutdown)
+
+		assert.IsType(t, tracenoop.NewTracerProvider(), otel.GetTracerProvider())
+		assert.IsType(t, metricnoop.NewMeterProvider(), otel.GetMeterProvider())
+
+		require.NoError(t, shutdown(context.Background()))
+	})
+
+	t.Run("console exporters initialize SDK providers", func(t *testing.T) {
+		clearOTELEnv(t)
+		saveAndRestoreGlobals(t)
+
+		t.Setenv(envTracesExporter, exporterConsole)
+		t.Setenv(envMetricsExporter, exporterConsole)
+
+		ctx := context.Background()
+		shutdown, err := telemetry.Init(ctx, telemetry.Config{
+			ServiceName:    "rc-test-console",
+			ServiceVersion: "0.0.1-test",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, shutdown)
+
+		assert.IsType(t, &sdktrace.TracerProvider{}, otel.GetTracerProvider())
+		assert.IsType(t, &sdkmetric.MeterProvider{}, otel.GetMeterProvider())
+
+		_, span := otel.Tracer("telemetry-test").Start(ctx, "console-span")
+		span.End()
+
+		shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		require.NoError(t, shutdown(shutdownCtx))
+		require.NoError(t, shutdown(shutdownCtx))
+	})
+
+	t.Run("otlp http/protobuf exports traces and metrics", func(t *testing.T) {
+		clearOTELEnv(t)
+		saveAndRestoreGlobals(t)
+
+		var traceRequests atomic.Int32
+		var metricRequests atomic.Int32
+		collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case pathV1Traces:
+				traceRequests.Add(1)
+			case pathV1Metrics:
+				metricRequests.Add(1)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer collector.Close()
+
+		t.Setenv(envTracesExporter, exporterOTLP)
+		t.Setenv(envMetricsExporter, exporterOTLP)
+		t.Setenv(envOTLPEndpoint, collector.URL)
+		t.Setenv(envOTLPProtocol, protocolHTTPProtobuf)
+
+		ctx := context.Background()
+		shutdown, err := telemetry.Init(ctx, telemetry.Config{
+			ServiceName:    "rc-test-http",
+			ServiceVersion: "0.0.1-test",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, shutdown)
+
+		_, span := otel.Tracer("telemetry-test").Start(ctx, "test-span")
+		span.End()
+
+		shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		require.NoError(t, shutdown(shutdownCtx))
+		// Shutdown must be idempotent.
+		require.NoError(t, shutdown(shutdownCtx))
+
+		assert.GreaterOrEqual(t, traceRequests.Load(), int32(1))
+		assert.GreaterOrEqual(t, metricRequests.Load(), int32(1))
+	})
+
+	t.Run("signal-specific none disables only that signal", func(t *testing.T) {
+		clearOTELEnv(t)
+		saveAndRestoreGlobals(t)
+
+		otel.SetTracerProvider(tracenoop.NewTracerProvider())
+		otel.SetMeterProvider(metricnoop.NewMeterProvider())
+
+		var traceRequests atomic.Int32
+		var metricRequests atomic.Int32
+		collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case pathV1Traces:
+				traceRequests.Add(1)
+			case pathV1Metrics:
+				metricRequests.Add(1)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer collector.Close()
+
+		t.Setenv(envOTLPEndpoint, collector.URL)
+		t.Setenv(envOTLPProtocol, protocolHTTPProtobuf)
+		t.Setenv(envMetricsExporter, exporterNone)
+
+		ctx := context.Background()
+		shutdown, err := telemetry.Init(ctx, telemetry.Config{
+			ServiceName: "rc-traces-only",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, shutdown)
+
+		assert.IsType(t, &sdktrace.TracerProvider{}, otel.GetTracerProvider())
+		assert.IsType(t, metricnoop.NewMeterProvider(), otel.GetMeterProvider())
+
+		_, span := otel.Tracer("telemetry-test").Start(ctx, "traces-only-span")
+		span.End()
+
+		shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		require.NoError(t, shutdown(shutdownCtx))
+
+		assert.GreaterOrEqual(t, traceRequests.Load(), int32(1))
+		assert.Zero(t, metricRequests.Load())
+	})
+
+	t.Run("otlp grpc initializes and respects shutdown deadline", func(t *testing.T) {
+		clearOTELEnv(t)
+		saveAndRestoreGlobals(t)
+
+		t.Setenv(envOTLPEndpoint, "http://127.0.0.1:4317")
+		t.Setenv(envOTLPProtocol, protocolGRPC)
+		t.Setenv(envOTLPInsecure, "true")
+
+		ctx := context.Background()
+		shutdown, err := telemetry.Init(ctx, telemetry.Config{
+			ServiceName: "rc-test-grpc",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, shutdown)
+
+		shutdownCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		defer cancel()
+		// No collector is listening on :4317, so shutdown may return a flush/connect
+		// error on deadline, but must not panic or hang past shutdownCtx.
+		_ = shutdown(shutdownCtx)
+	})
+
+	t.Run("invalid exporter returns error", func(t *testing.T) {
+		clearOTELEnv(t)
+		saveAndRestoreGlobals(t)
+
+		t.Setenv(envTracesExporter, "unsupported-exporter")
+
+		shutdown, err := telemetry.Init(context.Background(), telemetry.Config{
+			ServiceName: "rc-test-invalid",
+		})
+		require.Error(t, err)
+		assert.Nil(t, shutdown)
+	})
+}
+
+func TestInitServiceNameAndResourceAttributes(t *testing.T) {
+	runTraceExport := func(t *testing.T, cfg telemetry.Config) []byte {
+		t.Helper()
+
+		var mu sync.Mutex
+		var captured bytes.Buffer
+		collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == pathV1Traces {
+				body, err := readRequestBody(r)
+				if err == nil {
+					mu.Lock()
+					_, _ = captured.Write(body)
+					mu.Unlock()
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer collector.Close()
+
+		t.Setenv(envOTLPEndpoint, collector.URL)
+		t.Setenv(envOTLPProtocol, protocolHTTPProtobuf)
+		t.Setenv(envMetricsExporter, exporterNone)
+
+		ctx := context.Background()
+		shutdown, err := telemetry.Init(ctx, cfg)
+		require.NoError(t, err)
+
+		_, span := otel.Tracer("telemetry-test").Start(ctx, "resource-check")
+		span.End()
+
+		shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		require.NoError(t, shutdown(shutdownCtx))
+
+		mu.Lock()
+		defer mu.Unlock()
+		return captured.Bytes()
+	}
+
+	t.Run("uses cfg.ServiceName and cfg.ServiceVersion when OTEL_SERVICE_NAME is unset", func(t *testing.T) {
+		clearOTELEnv(t)
+		saveAndRestoreGlobals(t)
+
+		payload := runTraceExport(t, telemetry.Config{
+			ServiceName:    "rc-fallback-service",
+			ServiceVersion: "1.2.3-test",
+		})
+		assert.Contains(t, string(payload), "rc-fallback-service")
+		assert.Contains(t, string(payload), "1.2.3-test")
+	})
+
+	t.Run("OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES override cfg defaults", func(t *testing.T) {
+		clearOTELEnv(t)
+		saveAndRestoreGlobals(t)
+
+		t.Setenv(envServiceName, "rc-env-override-service")
+		t.Setenv(envResourceAttrs, "deployment.environment=unit-test,team=platform")
+
+		payload := runTraceExport(t, telemetry.Config{
+			ServiceName: "rc-fallback-service",
+		})
+		assert.Contains(t, string(payload), "rc-env-override-service")
+		assert.NotContains(t, string(payload), "rc-fallback-service")
+		assert.Contains(t, string(payload), "unit-test")
+		assert.Contains(t, string(payload), "platform")
+	})
 }
 
 func TestInjectAndExtractHTTPHeaders(t *testing.T) {

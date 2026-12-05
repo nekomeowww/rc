@@ -1,9 +1,16 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended"
+    "config:best-practices"
   ],
   "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
+  "osvVulnerabilityAlerts": true,
+  "minimumReleaseAge": "3 days",
+  "postUpdateOptions": [
+    "gomodTidyAll",
+    "gomodUpdateImportPaths"
+  ],
   "ignorePaths": [
     "**/node_modules/**",
     "**/bower_components/**",
@@ -48,12 +55,138 @@
   ],
   "packageRules": [
     {
-      "description": "Group all container image dependency updates into a single PR",
+      "description": "Allow Docker registries that omit release timestamps to proceed under minimumReleaseAge",
+      "matchDatasources": [
+        "docker"
+      ],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "Do not delay official Go toolchain updates",
+      "matchDatasources": [
+        "golang-version"
+      ],
+      "minimumReleaseAge": "0 days"
+    },
+    {
+      "description": "Group Kubernetes Go dependencies together",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "k8s.io/**",
+        "sigs.k8s.io/**"
+      ],
+      "groupName": "kubernetes dependencies"
+    },
+    {
+      "description": "Group official golang.org/x dependencies together",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "golang.org/x/**"
+      ],
+      "groupName": "golang.org/x dependencies"
+    },
+    {
+      "description": "Group OpenTelemetry Go and contrib dependencies together to avoid conflicting PRs",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "go.opentelemetry.io/**"
+      ],
+      "groupName": "opentelemetry dependencies"
+    },
+    {
+      "description": "Group gRPC, Protobuf, and Connect Go dependencies together",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "google.golang.org/**",
+        "connectrpc.com/**"
+      ],
+      "groupName": "grpc and protobuf dependencies"
+    },
+    {
+      "description": "Group container, Docker, and OCI Go dependencies together",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "github.com/docker/**",
+        "github.com/moby/**",
+        "github.com/opencontainers/**",
+        "github.com/google/go-containerregistry"
+      ],
+      "groupName": "container and oci dependencies"
+    },
+    {
+      "description": "Group Ginkgo and Gomega test dependencies together",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "github.com/onsi/**"
+      ],
+      "groupName": "onsi test dependencies"
+    },
+    {
+      "description": "Group Echo framework dependencies together",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "github.com/labstack/**"
+      ],
+      "groupName": "echo dependencies"
+    },
+    {
+      "description": "Group weekly Go patch updates except Kubernetes and official Go modules/toolchain",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "matchPackageNames": [
+        "!k8s.io/**",
+        "!sigs.k8s.io/**",
+        "!golang.org/x/**",
+        "!go",
+        "!toolchain"
+      ],
+      "groupName": "go patch dependencies",
+      "schedule": [
+        "before 6am on monday"
+      ]
+    },
+    {
+      "description": "Group GitHub Actions updates on a weekly schedule",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "github actions",
+      "schedule": [
+        "before 6am on monday"
+      ],
+      "labels": [
+        "dependencies",
+        "ci"
+      ]
+    },
+    {
+      "description": "Group all container image dependency updates into a single weekly PR",
       "matchFileNames": [
         "images/**",
         "test/e2e/Dockerfile.runner"
       ],
       "groupName": "container image dependencies",
+      "schedule": [
+        "before 6am on monday"
+      ],
       "commitMessagePrefix": "chore(images):",
       "labels": [
         "dependencies",

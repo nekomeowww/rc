@@ -36,6 +36,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	echootel "github.com/labstack/echo-otel/v5"
 	"github.com/labstack/echo/v5"
 
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/filesystem/filesystemconnect"
@@ -45,6 +46,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/apierrors"
 	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/envd"
+	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
 const (
@@ -103,6 +105,12 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, runtimeUser string) *Serv
 	}
 
 	e := echo.New()
+	e.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
+		Propagators: telemetry.Propagator(),
+		Skipper: func(c *echo.Context) bool {
+			return c.Request().URL.Path == "/health"
+		},
+	}))
 	e.Use(s.activityMiddleware)
 
 	connectServer := connect.NewServer()

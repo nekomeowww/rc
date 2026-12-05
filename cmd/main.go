@@ -17,12 +17,14 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"flag"
 	"fmt"
 	"net"
 	"os"
 	"strings"
+	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -50,6 +52,7 @@ import (
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/version"
+	"github.com/nekomeowww/rc/pkg/telemetry"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -166,6 +169,22 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	shutdownTelemetry, err := telemetry.Init(context.Background(), telemetry.Config{
+		ServiceName:    "rc-controller-manager",
+		ServiceVersion: version.Version,
+	})
+	if err != nil {
+		setupLog.Error(err, "Failed to initialize OpenTelemetry")
+		os.Exit(1)
+	}
+	flushTelemetry := func() {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutdownCancel()
+		if shutdownErr := shutdownTelemetry(shutdownCtx); shutdownErr != nil {
+			setupLog.Error(shutdownErr, "Failed to shut down OpenTelemetry")
+		}
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -402,8 +421,10 @@ func main() {
 	setupLog.Info("Starting manager", "version", version.Version, "rcKubeImage", rcKubeImage)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "Failed to run manager")
+		flushTelemetry()
 		os.Exit(1)
 	}
+	flushTelemetry()
 }
 
 // needyConfiguration validates the needy flags.

@@ -19,7 +19,8 @@ An environment is described by a script, the EnvSpec, much as a Dockerfile
 describes an image. An EnvSpec lists what to install and in which order:
 
 - system packages and root-level steps;
-- toolchain declarations, such as a pixi project or a proto tool list;
+- toolchain declarations, such as a pixi project, a proto tool list, or mise
+  tools;
 - files to write into the home;
 - shell steps to run as the Workspace user;
 - variables and `PATH` entries that shells get when the environment is
@@ -67,8 +68,9 @@ The proposal is built in three steps:
      environments can hold overlays.
    - Tool manager files, such as `mise.toml` or `.tool-versions`, set
      `userSpace.toolManager` and `userSpace.tools`, and are kept as files.
-     rc does not install those tools yet (see
-     [`userSpace`](#userspace)).
+     Builds install them with `mise` (into `~/.local/share/mise` in a Home
+     environment or `<prefix>/.tools` in a Prefix environment) and derive
+     their activation automatically (see [`userSpace`](#userspace)).
 2. **Small text files are kept.** Any other changed text file up to 64 KiB
    under `~/` or `/workspace/` becomes a `userSpace.files` entry with its
    content and mode.
@@ -158,8 +160,9 @@ environments uses its own `--image` and `--storage-class`.
 Activation is what a shell gets from an environment. rc works it out when the
 revision is made:
 
-- overlays add their own variables and `PATH` entries, for example from
-  `pixi shell-hook`;
+- `userSpace.tools` (installed with `mise`) and overlays (`pixi`, `proto`,
+  `mise`) add their own variables and `PATH` entries, for example from
+  `pixi shell-hook` or `mise env --json`;
 - the EnvSpec's `runtime` adds variables, `PATH` entries, and a shell hook;
 - the environment's `spec.pathPrepend` and `spec.shellHooks` come last.
 
@@ -610,20 +613,18 @@ but cannot read `spec.buildSecretRefs`.
 | `platform.libc`, `platform.cudaDriverMin` | rejected | rejected | rejected | — |
 | `base` | ignored; the environment's image runs | `base.image` is the base of the image | kept; a first commit uses the editor's image | — |
 | `system` | not run | run as root, kept in the image | captured with `distribution.image`; never proposed from files | — |
-| `overlays` (pixi, proto) in a Prefix environment | installed | not run | declared from changed manifests | derived |
+| `overlays` (pixi, proto, mise) in a Prefix environment | installed | not run | pixi and proto declared from changed manifests | derived |
 | `overlays` in a Home environment | rejected | rejected | rejected | — |
 | `overlays` of kind oci, weights, or nix; `overlays[].default` | rejected | rejected | rejected | — |
 | `userSpace.files` | written | not run | proposed from changed text files | — |
 | `userSpace.setup` | run | not run | only what you add with `--edit` | — |
-| `userSpace.toolManager`, `userSpace.tools` | not installed | not run | proposed from tool manager files | — |
+| `userSpace.toolManager` (`auto`, `mise`), `userSpace.tools` | installed with `mise` | not run | proposed from tool manager files | derived |
+| `userSpace.toolManager: proto` | rejected | rejected | rejected | — |
 | `userSpace.dotfiles`, `userSpace.maintenance` | rejected | rejected | rejected | — |
 | `runtime.env`, `pathPrepend`, `shellHook` | — | — | — | applied |
 | `runtime.workdir`, a secret `runtime.env` value | rejected | rejected | rejected | — |
 
 "Not run" means the field is accepted and has no effect on that path.
-`userSpace.toolManager` and `userSpace.tools` are the only fields that are
-accepted and applied nowhere at this revision: a commit may propose them from
-a `mise.toml` or `.tool-versions`, but no build installs those tools yet.
 
 ### A complete example
 
@@ -790,8 +791,8 @@ there. Each entry:
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `name` | string, required | 1 to 63 characters: lowercase letters, digits, `.`, `_`, `-`, starting with a letter or digit. Unique within the EnvSpec. |
-| `kind` | `pixi` or `proto`; required | How the overlay is produced. The schema also has `nix`, `oci`, and `weights`, which are rejected at this revision. |
-| `files` | map of relative path to content | The inputs of `pixi` (`pixi.toml`, required; `pixi.lock`, optional) and `proto` (`.prototools`, required). At most 192 KiB per overlay. |
+| `kind` | `pixi`, `proto`, or `mise`; required | How the overlay is produced. The schema also has `nix`, `oci`, and `weights`, which are rejected at this revision. |
+| `files` | map of relative path to content | The inputs of `pixi` (`pixi.toml`, required; `pixi.lock`, optional), `proto` (`.prototools`, required), and `mise` (`mise.toml`, `.tool-versions`, or both; at least one required). At most 192 KiB per overlay. |
 | `lockPath` | string, optional | For `pixi`, the name of the lockfile among `files`, `pixi.lock` by default. |
 | `envName` | string, optional | For `pixi`, the pixi environment to install and activate, `default` by default. |
 | `ref` | string | For `oci` and `weights`, the image to mount. Required for those kinds, and not allowed with `files`. |
@@ -803,12 +804,15 @@ How each path uses overlays:
 - **Prefix environments only.** A build or commit of a Home environment with
   overlays is rejected with reason `OverlaysNeedPrefix`: overlays install
   under `/opt/rc/envs`, outside the home volume.
-- **Build:** `pixi` and `proto` overlays are installed under
+- **Build:** `pixi`, `proto`, and `mise` overlays are installed under
   `/opt/rc/envs/<env>/<overlay>`, or at `mountPath` when it is inside
   `/opt/rc/envs/<env>`. A `mountPath` outside it fails with reason
   `OverlayOutsidePrefix`. `pixi` runs `pixi install`, with `--locked` when the
   lockfile is present. `proto` runs `proto install` with `PROTO_HOME` set to
-  the overlay's directory. The tools come from the env-tools image.
+  the overlay's directory. `mise` runs `mise install` from the overlay's
+  `mise.toml` and `.tool-versions` with `MISE_DATA_DIR` set to the overlay's
+  directory. On Linux, the tools come from the `env-tools` image mounted at
+  `/opt/rc/env-tools`.
 - **Capture** does not install overlays.
 - **Commit:** a changed `pixi.toml` or `.prototools` inside the environment's
   directory becomes an overlay named after its directory, with `mountPath`
@@ -817,19 +821,21 @@ How each path uses overlays:
 - **Activation:** derived from each installed overlay. `pixi` uses
   `pixi shell-hook` (the environment's `bin` on `PATH` and variables such as
   `CONDA_PREFIX`). `proto` puts the overlay's `bin` and each tool's `bin` on
-  `PATH` and sets `PROTO_HOME`.
+  `PATH` and sets `PROTO_HOME`. `mise` uses `mise env --json` (each installed
+  tool's `bin` on `PATH` and the variables `mise env` reports).
 
 ### `userSpace`
 
 What the Workspace user sets up in the home. A build runs it in this order:
-`files`, then `setup`, then the overlays.
+`files`, then `tools`, then `setup` (with the tools' activation applied), then
+the overlays.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `files` | list of files | Files to write. |
 | `setup` | list of steps | Shell steps to run, in order. |
-| `toolManager` | `auto`, `mise`, or `proto`; optional | Accepted, not used at this revision. A commit sets it from a changed tool manager file such as `mise.toml`. |
-| `tools` | map of tool name to version | Accepted, not installed at this revision. A commit sets it from changed tool manager or version files. Install tools with a `proto` overlay or a setup step instead. |
+| `toolManager` | `auto`, `mise`, or `proto`; optional | Tool manager for `tools`. `auto` (or omitted) uses `mise`. `proto` is rejected at this revision (use a `proto` overlay instead). A commit sets it from a changed tool manager file such as `mise.toml`. |
+| `tools` | map of tool name to version | Tools installed with `mise` (from `/opt/rc/env-tools/mise` on Linux) before `setup` runs: into `~/.local/share/mise` in a Home environment, or into `<prefix>/.tools` (`/opt/rc/envs/<name>/.tools`) in a Prefix environment (both builds and edit sessions set `MISE_DATA_DIR` there). Activation is derived automatically with `mise env --json`. A commit proposes them from changed tool manager or version files. |
 | `dotfiles` | object: `repository`, `ref`, `targetPath`, `installCommand`, `secretRef` | Rejected at this revision. Use a setup step that clones and installs your dotfiles. |
 | `maintenance` | list of steps | Rejected at this revision. |
 

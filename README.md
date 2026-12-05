@@ -18,6 +18,7 @@
 
 - **Git-native storage**: **Repositories** mirror Git remotes on PVCs; **Worktrees** branch off as independent CSI volume clones without re-cloning remotes.
 - **Persistent Workspaces**: Long-lived Pods with persistent home directories, credentials, hot-mounted Worktrees, and `rc-kube` process supervision that survives terminal disconnects.
+- **Multi-environment Workspaces (`WorkspaceEnvironment` & `EnvSpec`)**: Define reusable Home and Prefix environments declaratively with `EnvSpec` (`pixi`, `proto`, `mise`, dotfiles, system packages) or interactively with `rcctl env edit` / `commit`, mount multiple environments in one Workspace, and switch toolchains per shell with `rc-env`.
 - **Sandbox SDK compatible (`e2b`, `opensandbox`)**: Opt-in per-Workspace HTTP/ConnectRPC/WebSocket data plane (`execd` & `envd`) behind an mTLS **Data Plane Gateway** — build custom agent sandboxes without Kubernetes Pod exec.
 - **Multi-OS & agent-ready**: Runs on Linux (including headless Wayland GUI + [AUV](https://github.com/moeru-ai/auv) Computer Use), Windows, and macOS, with first-class `rcctl` workflows and installable Agent Skills.
 
@@ -29,6 +30,7 @@
 - [Start here](#start-here)
 - [How it works](#how-it-works)
 - [Getting started with `rcctl`](#getting-started-with-rcctl)
+- [Workspace Environments](#workspace-environments)
 - [Deploy](#deploy)
 - [Use with sandbox SDKs (`e2b`, `opensandbox`, etc.)](#use-with-sandbox-sdks-e2b-opensandbox-etc)
 - [Agent Skills](#agent-skills)
@@ -67,7 +69,7 @@ flowchart LR
     Remote["Git Remote"] -->|mirror| Repo["Repository PVC"]
     Repo -->|CSI clone| WT["Worktree PVC"]
     WT -->|mount| WS["Workspace Pod<br/>(rc-kube supervisor)"]
-    Env["WorkspaceEnvironment"] -->|CSI clone home| WS
+    Env["WorkspaceEnvironment"] -->|home & prefix mounts| WS
     CLI["rcctl"] -->|K8s API / Pod exec| WS
     SDK["OpenSandbox execd /<br/>E2B envd SDKs"] -->|HTTPS + Token| GW["Data Plane Gateway"]
     GW -->|mTLS| WS
@@ -77,7 +79,7 @@ flowchart LR
 
 - **`rc-controller`** reconciles `Repository`, `Worktree`, `WorkspaceEnvironment`, `Workspace`, `WorkspaceExec`, and `Credential` CRDs, and also serves the **Data Plane Gateway** (`manager data-plane-gateway`).
 - **`rc-kube`** supervises processes, transcripts, resident services, and opt-in `execd` / `envd` endpoints inside every Workspace Pod (injected automatically on Linux).
-- **`rcctl`** provides the day-to-day CLI for repositories, worktrees, workspaces, credentials, file copy, and process attachment.
+- **`rcctl`** provides the day-to-day CLI for repositories, worktrees, environments, workspaces, credentials, file copy, and process attachment.
 
 ## Getting started with `rcctl`
 
@@ -133,6 +135,44 @@ rcctl -n development doctor              # Read-only health and storage audit
 
 See [Using `rcctl`](docs/guides/rcctl.md) for credentials, `repo sync`, temporary `rcctl run`, Linux Worktree hot-mounts, lifetimes, and npm caching.
 
+## Workspace Environments
+
+A `WorkspaceEnvironment` is a reusable, versioned setup for Workspaces described by an `EnvSpec` — either a **Home** environment (cloned into each Workspace's home volume, with optional OCI image capture for system packages) or a **Prefix** environment (mounted read-only at `/opt/rc/envs/<name>` for language toolchains such as `pixi`, `proto`, and `mise`).
+
+Build environments from declarative `EnvSpec` files or capture an interactive shell session into a reviewable `EnvSpec`:
+
+```sh
+# 1. Build a Prefix environment from an EnvSpec file
+rcctl -n development env create py --scope Prefix
+rcctl -n development env build py --file py.envspec.yaml --wait
+
+# 2. Or set up a Home environment interactively and commit the changed files
+rcctl -n development env create dev --image ghcr.io/nekomeowww/rc/runner:latest
+rcctl -n development env edit dev
+rcctl -n development env commit dev --dry-run
+rcctl -n development env commit dev
+
+# 3. Inspect environments, revisions, and build logs
+rcctl -n development env list
+rcctl -n development env get py
+rcctl -n development env logs py
+```
+
+A Workspace can mount one Home environment and any number of Prefix environments, pinning each environment's current revision. New shells activate the default Prefix environment automatically, and each shell can switch toolchains independently with `rc-env`:
+
+```sh
+rcctl -n development workspace create polyglot \
+  --env dev --env py --env node --default-env py
+
+rcctl -n development exec -it polyglot -- bash
+# Inside the Workspace shell:
+rc-env list
+rc-env activate node
+rc-env deactivate
+```
+
+See [Workspace Environments](docs/guides/environments.md) for end-to-end walkthroughs, revision pinning, system package capture, and the full `EnvSpec` reference.
+
 ## Deploy
 
 `rc` requires a Kubernetes `StorageClass` that supports **CSI volume cloning** and **`Immediate` volume binding** (not `WaitForFirstConsumer`).
@@ -150,6 +190,7 @@ Each stable release publishes matching images under `ghcr.io/nekomeowww/rc/`:
 
 - `controller` — Kubernetes controller manager and `data-plane-gateway`
 - `rc-kube` — injected Linux process supervisor and `tini`
+- `env-tools` — read-only build tools (`pixi`, `proto`, `mise`, CA bundle) mounted at `/opt/rc/env-tools` on Linux
 - `runner` — default Linux Workspace runner
 - `runner-wayland` — headless Wayland GUI + AUV Computer Use runner
 - `runner-windows` — experimental Windows runner
@@ -282,6 +323,11 @@ spec:
   deleteAfterSuspended: 168h
   dataPlane:
     enabled: true
+  environments:
+    - name: dev
+    - name: py
+      default: true
+    - name: node
   mounts:
     - name: rc
       path: rc

@@ -38,6 +38,15 @@ jobs:
           go test ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # enva is its own module, so ./... above never reaches it.
+      - name: Test enva
+        working-directory: enva
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   test:
     permissions:
       contents: read

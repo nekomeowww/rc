@@ -19,6 +19,7 @@ package workspaces
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -295,11 +296,11 @@ func TestApplyWorkspaceMountValidatesConflictsBeforeStoppingProcesses(t *testing
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
 	stopCalls := 0
 
-	_, err := applyWorkspaceMount(context.Background(), kubeClient, types.NamespacedName{
+	_, err := applyWorkspaceMounts(context.Background(), kubeClient, types.NamespacedName{
 		Name: workspace.Name, Namespace: workspace.Namespace,
-	}, workspacesv1alpha1.WorkspaceMount{
+	}, []workspacesv1alpha1.WorkspaceMount{{
 		Name: testMountSource, Path: "other", WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "other"},
-	}, func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) {
+	}}, func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) {
 		stopCalls++
 		return []string{"process"}, nil
 	})
@@ -345,7 +346,7 @@ func TestApplyWorktreeMountValidatesWorktreeBeforeStoppingProcesses(t *testing.T
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
 	stopCalls := 0
 
-	_, err := applyWorktreeMount(context.Background(), kubeClient, workspace, workspace.Namespace, "missing", mountOptions{},
+	_, err := applyWorktreeMounts(context.Background(), kubeClient, workspace, workspace.Namespace, []string{testMissingWorktree}, mountOptions{},
 		func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) {
 			stopCalls++
 			return []string{"process"}, nil
@@ -364,8 +365,8 @@ func TestApplyWorkspaceMountValidatesPathBeforeStoppingProcesses(t *testing.T) {
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
 	stopCalls := 0
 
-	_, err := applyWorkspaceMount(context.Background(), kubeClient, types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace},
-		workspacesv1alpha1.WorkspaceMount{Name: "invalid", Path: "/absolute", WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "tree"}},
+	_, err := applyWorkspaceMounts(context.Background(), kubeClient, types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace},
+		[]workspacesv1alpha1.WorkspaceMount{{Name: "invalid", Path: "/absolute", WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "tree"}}},
 		func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) {
 			stopCalls++
 			return nil, nil
@@ -385,7 +386,7 @@ func TestApplyWorktreeMountValidatesReadyBeforeStoppingProcesses(t *testing.T) {
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).Build()
 	stopCalls := 0
 
-	_, err := applyWorktreeMount(context.Background(), kubeClient, workspace, workspace.Namespace, worktree.Name, mountOptions{},
+	_, err := applyWorktreeMounts(context.Background(), kubeClient, workspace, workspace.Namespace, []string{worktree.Name}, mountOptions{},
 		func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) {
 			stopCalls++
 			return nil, nil
@@ -413,7 +414,7 @@ func TestApplyWorktreeMountWithActiveWriterPersistsIntentAndReportsWriter(t *tes
 	require.NoError(t, holdset.Encode(worktree, worktreeownership.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).Build()
 
-	result, err := applyWorktreeMount(context.Background(), kubeClient, workspace, workspace.Namespace, worktree.Name, mountOptions{},
+	result, err := applyWorktreeMounts(context.Background(), kubeClient, workspace, workspace.Namespace, []string{worktree.Name}, mountOptions{},
 		func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) {
 			return nil, nil
 		})
@@ -445,7 +446,7 @@ func TestApplyWorktreeMountRejectsStaleReadyBeforeStoppingProcesses(t *testing.T
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).Build()
 	stopCalls := 0
 
-	_, err := applyWorktreeMount(context.Background(), kubeClient, workspace, workspace.Namespace, worktree.Name, mountOptions{},
+	_, err := applyWorktreeMounts(context.Background(), kubeClient, workspace, workspace.Namespace, []string{worktree.Name}, mountOptions{},
 		func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) {
 			stopCalls++
 			return nil, nil
@@ -472,8 +473,8 @@ func TestApplyWorkspaceMountPreservesPartiallyStoppedProcesses(t *testing.T) {
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).Build()
 	stopErr := errors.New("second process could not stop")
 
-	result, err := applyWorkspaceMount(context.Background(), kubeClient, types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace},
-		workspacesv1alpha1.WorkspaceMount{Name: testReadyWorktreeName, Path: testReadyWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}},
+	result, err := applyWorkspaceMounts(context.Background(), kubeClient, types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace},
+		[]workspacesv1alpha1.WorkspaceMount{{Name: testReadyWorktreeName, Path: testReadyWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}},
 		func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) {
 			return []string{"first-process"}, stopErr
 		})
@@ -501,7 +502,7 @@ func TestApplyWorkspaceMountPersistsIntentBeforeStoppingProcesses(t *testing.T) 
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).Build()
 	mount := workspacesv1alpha1.WorkspaceMount{Name: worktree.Name, Path: worktree.Name, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}
 
-	_, err := applyWorkspaceMount(context.Background(), kubeClient, client.ObjectKeyFromObject(workspace), mount,
+	_, err := applyWorkspaceMounts(context.Background(), kubeClient, client.ObjectKeyFromObject(workspace), []workspacesv1alpha1.WorkspaceMount{mount},
 		func(ctx context.Context, current *workspacesv1alpha1.Workspace) ([]string, error) {
 			leases := new(coordinationv1.LeaseList)
 			require.NoError(t, kubeClient.List(ctx, leases))
@@ -533,7 +534,7 @@ func TestApplyHotWorktreeMountDoesNotStopProcesses(t *testing.T) {
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).Build()
 	mount := workspacesv1alpha1.WorkspaceMount{Name: worktree.Name, Path: worktree.Name, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}
 	stopCalls := 0
-	result, err := applyWorkspaceMount(context.Background(), kubeClient, client.ObjectKeyFromObject(workspace), mount,
+	result, err := applyWorkspaceMounts(context.Background(), kubeClient, client.ObjectKeyFromObject(workspace), []workspacesv1alpha1.WorkspaceMount{mount},
 		func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) {
 			stopCalls++
 			return nil, nil
@@ -622,5 +623,30 @@ func TestWorkspaceDetailShowsRuntimePodMetadataAndPriority(t *testing.T) {
 	command := newCreateCommand(kubeconfig.NewFlags())
 	for _, flag := range []string{"pod-label", "pod-annotation", "priority-class"} {
 		assert.NotNil(t, command.Flag(flag), "workspace create exposes --%s", flag)
+	}
+}
+
+func TestWorkspaceCreateRejectsInvalidLabelsAndComputeBeforeConnecting(t *testing.T) {
+	t.Parallel()
+	for name, arguments := range map[string][]string{
+		"reserved label":    {"--label", "workspaces.rc.ayaka.io/workspace=other"},
+		"invalid cpu":       {"--cpu", "fast"},
+		"limit below cpu":   {"--cpu", "2", "--cpu-limit", "1"},
+		"invalid memory":    {"--memory", "0"},
+		"label without key": {"-l", "=value"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			command := newCreateCommand(kubeconfig.NewFlags())
+			command.SetArgs(append([]string{testWorkspaceName}, arguments...))
+			command.SetOut(io.Discard)
+			command.SetErr(io.Discard)
+
+			err := command.Execute()
+
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "unknown", "register the flag")
+			assert.Regexp(t, `--(label|cpu|memory)|cpu limit`, err.Error(), "fail on the flag, not on the cluster connection")
+		})
 	}
 }

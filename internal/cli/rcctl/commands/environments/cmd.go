@@ -41,6 +41,7 @@ import (
 
 type createOptions struct {
 	placement    command.PlacementOptions
+	labels       command.LabelOptions
 	image        string
 	storageClass string
 	size         string
@@ -78,6 +79,10 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			labels, err := options.labels.Resolve()
+			if err != nil {
+				return err
+			}
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
 				return err
@@ -87,7 +92,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return fmt.Errorf("parse --size: value must be a positive Kubernetes quantity")
 			}
 			environment := &workspacesv1alpha1.WorkspaceEnvironment{
-				ObjectMeta: metav1.ObjectMeta{Name: args[0], Namespace: namespace},
+				ObjectMeta: metav1.ObjectMeta{Name: args[0], Namespace: namespace, Labels: labels},
 				Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 					OS: osName, NodeSelector: options.placement.NodeSelector, Tolerations: tolerations,
 					Image:   options.image,
@@ -116,6 +121,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 		},
 	}
 	options.placement.AddFlags(cmd.Flags())
+	options.labels.AddFlags(cmd.Flags())
 	cmd.Flags().StringVar(&options.image, "image", "", "Workspace runner image")
 	cmd.Flags().StringVar(&options.storageClass, "storage-class", "", "Clone-capable StorageClass")
 	cmd.Flags().StringVar(&options.size, "size", "20Gi", "Environment home volume size")

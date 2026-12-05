@@ -65,7 +65,7 @@ func TestGeneratedWorktreeLifecycle(t *testing.T) {
 				worktree = generatedWorkspaceWorktree(workspace, repo, repo.Name, nil)
 				worktree.Status = repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: worktree.Name, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}
 				require.NoError(t, kube.Create(ctx, worktree))
-				_, err := applyWorkspaceMount(ctx, kube, client.ObjectKeyFromObject(workspace), workspacesv1alpha1.WorkspaceMount{Name: ownershipTestRepository, Path: ownershipTestRepository, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}, func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { return nil, nil })
+				_, err := applyWorkspaceMounts(ctx, kube, client.ObjectKeyFromObject(workspace), []workspacesv1alpha1.WorkspaceMount{{Name: ownershipTestRepository, Path: ownershipTestRepository, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}, func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { return nil, nil })
 				require.NoError(t, err)
 				require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
 			case ownershipRunWorktree:
@@ -79,7 +79,7 @@ func TestGeneratedWorktreeLifecycle(t *testing.T) {
 				require.NoError(t, kube.Create(ctx, workspace))
 				worktree = &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipTestIndependent, Namespace: ownershipTestNamespace, UID: "independent-uid"}, Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: ownershipTestIndependent, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
 				require.NoError(t, kube.Create(ctx, worktree))
-				_, err := applyWorktreeMount(ctx, kube, workspace, ownershipTestNamespace, worktree.Name, mountOptions{readOnly: true}, func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { return nil, nil })
+				_, err := applyWorktreeMounts(ctx, kube, workspace, ownershipTestNamespace, []string{worktree.Name}, mountOptions{readOnly: true}, func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { return nil, nil })
 				require.NoError(t, err)
 				require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
 				require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))

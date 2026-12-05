@@ -55,6 +55,8 @@ type CloneRequest struct {
 	// ContinueSubmodules keeps the parent checkout ready when a submodule
 	// cannot be updated, instead of failing the Repository.
 	ContinueSubmodules bool
+	// Labels become the Repository's metadata.labels.
+	Labels map[string]string
 }
 
 // RepositoryClient creates Repository resources and observes their bootstrap
@@ -80,6 +82,7 @@ func (c *RepositoryClient) Clone(ctx context.Context, request CloneRequest) (*re
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: request.Namespace,
+			Labels:    request.Labels,
 		},
 		Spec: repositoriesv1alpha1.RepositorySpec{
 			Remote: repositoriesv1alpha1.RepositoryRemoteSpec{

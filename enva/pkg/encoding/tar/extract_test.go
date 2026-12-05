@@ -49,19 +49,33 @@ func TestExtract(t *testing.T) {
 	t.Run("rejects path traversal", func(t *testing.T) {
 		t.Parallel()
 
-		raw := buildArchive(t, false, regularFile("../escape.txt", "nope", 0o644))
-
-		err := Extract(bytes.NewReader(raw), t.TempDir())
-		require.ErrorContains(t, err, "escapes")
+		for _, name := range []string{
+			"../escape.txt",
+			`..\..\escape.txt`,
+			"C:escape.txt",
+			"C:/escape.txt",
+			"/etc/passwd",
+		} {
+			raw := buildArchive(t, false, regularFile(name, "nope", 0o644))
+			err := Extract(bytes.NewReader(raw), t.TempDir())
+			require.Error(t, err, "entry %q", name)
+		}
 	})
 
 	t.Run("rejects an absolute symlink target", func(t *testing.T) {
 		t.Parallel()
 
-		raw := buildArchive(t, false, symlink("passwd", "/etc/passwd"))
-
-		err := Extract(bytes.NewReader(raw), t.TempDir())
-		require.ErrorContains(t, err, "absolute target")
+		for _, target := range []string{
+			"/etc/passwd",
+			`C:\Windows\win.ini`,
+			"C:/Windows/win.ini",
+			"C:win.ini",
+			`..\..\escape`,
+		} {
+			raw := buildArchive(t, false, symlink("passwd", target))
+			err := Extract(bytes.NewReader(raw), t.TempDir())
+			require.Error(t, err, "symlink target %q", target)
+		}
 	})
 
 	t.Run("rejects an unsupported entry type", func(t *testing.T) {

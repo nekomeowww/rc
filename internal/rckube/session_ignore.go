@@ -25,6 +25,8 @@ import (
 
 	"github.com/adrg/xdg"
 	"github.com/bmatcuk/doublestar/v4"
+
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 )
 
 // DefaultSessionIgnorePatterns are what an edit session never reports, as
@@ -52,16 +54,19 @@ var DefaultSessionIgnorePatterns = []string{
 // sessionIgnore matches the paths an edit session never reports: patterns
 // relative to the home, and absolute paths outside it.
 type sessionIgnore struct {
-	home     string
+	home     fspath.Abs
 	patterns []string
-	paths    []string
+	paths    []fspath.Abs
 }
 
 // newSessionIgnore returns the matcher of patterns under home, with the XDG
-// cache directory and $HISTFILE of this process. An absolute pattern names
-// a path as it is.
+// cache directory and $HISTFILE of this process. An absolute pattern — either
+// an OS path or a slash-absolute container path — names a path as it is.
 func newSessionIgnore(home string, patterns []string) sessionIgnore {
-	ignore := sessionIgnore{home: filepath.Clean(home)}
+	homeAbs, _ := toContainerAbs(home)
+	ignore := sessionIgnore{
+		home: homeAbs,
+	}
 	runtimePaths := []string{xdg.CacheHome}
 	if history := os.Getenv("HISTFILE"); history != "" {
 		runtimePaths = append(runtimePaths, history)
@@ -70,42 +75,43 @@ func newSessionIgnore(home string, patterns []string) sessionIgnore {
 		if pattern == "" {
 			continue
 		}
-		if !filepath.IsAbs(pattern) {
+		abs, isAbs := toContainerAbs(pattern)
+		if !isAbs {
 			ignore.patterns = append(ignore.patterns, strings.Trim(filepath.ToSlash(pattern), "/"))
 			continue
 		}
-		if relative, ok := ignore.relative(filepath.Clean(pattern)); ok {
-			ignore.patterns = append(ignore.patterns, escapeGlob(relative))
-			continue
+		if !ignore.home.IsZero() {
+			if rel, err := ignore.home.Rel(abs); err == nil && !rel.IsZero() {
+				ignore.patterns = append(ignore.patterns, escapeGlob(rel.String()))
+				continue
+			}
 		}
-		ignore.paths = append(ignore.paths, filepath.Clean(pattern))
+		ignore.paths = append(ignore.paths, abs)
 	}
 
 	return ignore
 }
 
-// relative returns p relative to the home, slash-separated, when p is below
-// it.
-func (ignore sessionIgnore) relative(p string) (string, bool) {
-	relative, err := filepath.Rel(ignore.home, p)
-	if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-
-	return filepath.ToSlash(relative), true
-}
-
 // matches reports whether p, an absolute path, is never reported: it or a
 // directory above it matches a pattern.
 func (ignore sessionIgnore) matches(p string) bool {
-	if under(p, ignore.paths) {
-		return true
-	}
-	relative, ok := ignore.relative(p)
+	pAbs, ok := toContainerAbs(p)
 	if !ok {
 		return false
 	}
-	for candidate := relative; candidate != "." && candidate != "/" && candidate != ""; candidate = path.Dir(candidate) {
+	if slices.ContainsFunc(ignore.paths, func(dir fspath.Abs) bool {
+		return dir.Contains(pAbs)
+	}) {
+		return true
+	}
+	if ignore.home.IsZero() {
+		return false
+	}
+	rel, err := ignore.home.Rel(pAbs)
+	if err != nil || rel.IsZero() {
+		return false
+	}
+	for candidate := rel.String(); candidate != "." && candidate != "/" && candidate != ""; candidate = path.Dir(candidate) {
 		for _, pattern := range ignore.patterns {
 			if matched, _ := doublestar.Match(pattern, candidate); matched {
 				return true

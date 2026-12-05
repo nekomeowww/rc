@@ -42,4 +42,57 @@ func TestLifecycleStep(t *testing.T) {
 		}
 		requireFieldError(t, spec.Validate(), "userSpace.maintenance[0].os", RuleEnum)
 	})
+
+	t.Run("accepts valid workdirs", func(t *testing.T) {
+		t.Parallel()
+
+		for _, workdir := range []string{
+			"",
+			"~",
+			"~/.config",
+			"/workspace",
+			"/workspace/app",
+			"/opt/tools",
+			"subdir",
+			"a/b",
+		} {
+			spec := minimalSpec()
+			spec.UserSpace = &UserSpec{
+				Setup: []LifecycleStep{
+					{
+						Workdir: workdir,
+						Run:     "echo ok",
+					},
+				},
+			}
+			assert.NoError(t, spec.Validate(), "workdir %q", workdir)
+		}
+	})
+
+	t.Run("rejects escaping or non-slash workdirs", func(t *testing.T) {
+		t.Parallel()
+
+		for _, workdir := range []string{
+			`..\..\escape`,
+			`~/..\..\escape`,
+			`/workspace/..\..\escape`,
+			`C:\Windows`,
+			"C:escape",
+			"../escape",
+			"~/../escape",
+			"/workspace/../etc",
+			"a\x00b",
+		} {
+			spec := minimalSpec()
+			spec.UserSpace = &UserSpec{
+				Setup: []LifecycleStep{
+					{
+						Workdir: workdir,
+						Run:     "echo ok",
+					},
+				},
+			}
+			requireFieldError(t, spec.Validate(), "userSpace.setup[0].workdir", RulePath)
+		}
+	})
 }

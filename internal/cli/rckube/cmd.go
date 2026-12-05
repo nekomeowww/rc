@@ -22,13 +22,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/nekomeowww/bo"
 	"github.com/spf13/cobra"
 
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
 	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
@@ -71,14 +74,45 @@ func NewCommand() *cobra.Command {
 	return root
 }
 
-// copyPath resolves a relative copy path against the Workspace directory, the
-// default working directory of processes.
-func copyPath(name string) string {
+var (
+	containerWorkspaceAbs = fspath.MustNewAbs("/workspace")
+	containerHomeAbs      = fspath.MustNewAbs("/home/agent")
+)
+
+// copyPath resolves a copy path against the current native runtime: an OS
+// absolute path stays as it is, a container slash-absolute path such as
+// /workspace/x or /home/agent/out maps under the native Workspace, Home, or
+// volume root instead of joining under Workspace, and a relative path resolves
+// against the Workspace directory.
+func copyPath(name string) (string, error) {
+	return resolveCopyPath(rcnative.Current(), name)
+}
+
+func resolveCopyPath(native rcnative.Runtime, name string) (string, error) {
 	if filepath.IsAbs(name) {
-		return name
+		return name, nil
+	}
+	if strings.HasPrefix(name, "/") {
+		abs, err := fspath.NewAbs(path.Clean(name))
+		if err != nil {
+			return "", fmt.Errorf("invalid container path %q: %w", name, err)
+		}
+		return localizeContainerPath(native, abs)
 	}
 
-	return filepath.Join(rcnative.Current().Workspace, name)
+	return filepath.Join(native.Workspace, filepath.FromSlash(name)), nil
+}
+
+func localizeContainerPath(native rcnative.Runtime, abs fspath.Abs) (string, error) {
+	if rel, err := containerWorkspaceAbs.Rel(abs); err == nil {
+		return rel.Localize(native.Workspace)
+	}
+	if rel, err := containerHomeAbs.Rel(abs); err == nil {
+		return rel.Localize(native.Home)
+	}
+	root := filepath.VolumeName(native.Workspace) + string(filepath.Separator)
+
+	return abs.Localize(root)
 }
 
 func newInstallCommand() *cobra.Command {
@@ -103,7 +137,12 @@ func newCopyFromCommand() *cobra.Command {
 		Short: "Write a file or directory to standard output as a tar stream",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			return filecopy.Pack(command.OutOrStdout(), copyPath(arguments[0]))
+			target, err := copyPath(arguments[0])
+			if err != nil {
+				return err
+			}
+
+			return filecopy.Pack(command.OutOrStdout(), target)
 		},
 	}
 }
@@ -114,7 +153,10 @@ func newCopyToCommand() *cobra.Command {
 		Short: "Unpack a tar stream from standard input at PATH",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			err := filecopy.Unpack(command.InOrStdin(), copyPath(arguments[0]))
+			target, err := copyPath(arguments[0])
+			if err == nil {
+				err = filecopy.Unpack(command.InOrStdin(), target)
+			}
 			if err != nil {
 				// Read the rest of the stream so the sender's Pod exec can finish
 				// and report this error instead of blocking on unread input.

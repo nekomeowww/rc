@@ -126,6 +126,42 @@ func TestUnit(t *testing.T) {
 				want: `directory "../web"`,
 			},
 			{
+				name: "directory with backslash traversal",
+				unit: Unit{
+					Kind: UnitKindPNPM,
+					Dir:  `..\..\web`,
+				},
+				want: `directory "..\\..\\web"`,
+			},
+			{
+				name: "directory with drive volume",
+				unit: Unit{
+					Kind: UnitKindPNPM,
+					Dir:  "C:web",
+				},
+				want: `directory "C:web"`,
+			},
+			{
+				name: "input with backslash traversal",
+				unit: Unit{
+					Kind: UnitKindPNPM,
+					Inputs: map[string]string{
+						`..\..\package.json`: testDigest,
+					},
+				},
+				want: `input "..\\..\\package.json"`,
+			},
+			{
+				name: "input with drive volume",
+				unit: Unit{
+					Kind: UnitKindPNPM,
+					Inputs: map[string]string{
+						"C:package.json": testDigest,
+					},
+				},
+				want: `input "C:package.json"`,
+			},
+			{
 				name: "lockfile that is not an input",
 				unit: Unit{
 					Kind:     UnitKindPNPM,

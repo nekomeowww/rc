@@ -398,6 +398,46 @@ func TestApplyWorkspaceMountValidatesPathBeforeStoppingProcesses(t *testing.T) {
 	assert.Zero(t, stopCalls, "do not stop processes before path validation succeeds")
 }
 
+func TestValidateWorkspaceMountRejectsInvalidPaths(t *testing.T) {
+	t.Parallel()
+
+	workspace := &workspacesv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testWorkspaceName,
+			Namespace: testWorkspaceNamespace,
+		},
+	}
+	const mountWorktree = "mount-tree"
+	for _, badPath := range []string{
+		"",
+		".",
+		"..",
+		"../escape",
+		`..\..\escape`,
+		`a\b`,
+		"/absolute",
+		"C:escape",
+		"C:/escape",
+		"a\x00b",
+	} {
+		err := validateWorkspaceMount(workspace, workspacesv1alpha1.WorkspaceMount{
+			Name: "invalid",
+			Path: badPath,
+			WorktreeRef: &workspacesv1alpha1.LocalReference{
+				Name: mountWorktree,
+			},
+		})
+		require.Error(t, err, "path %q", badPath)
+	}
+	require.NoError(t, validateWorkspaceMount(workspace, workspacesv1alpha1.WorkspaceMount{
+		Name: "valid",
+		Path: "repos/api",
+		WorktreeRef: &workspacesv1alpha1.LocalReference{
+			Name: mountWorktree,
+		},
+	}))
+}
+
 func TestApplyWorktreeMountValidatesReadyBeforeStoppingProcesses(t *testing.T) {
 	t.Parallel()
 	scheme := runtime.NewScheme()

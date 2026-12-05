@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -21,6 +20,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder/step"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/feature"
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/enva/pkg/utils"
 )
@@ -218,10 +218,14 @@ func applySetup(
 		if err != nil {
 			return fmt.Errorf("userSpace.setup[%d]: %w", i, err)
 		}
+		dir, err := opts.hostPath(ls.Workdir)
+		if err != nil {
+			return fmt.Errorf("userSpace.setup[%d]: workdir %q: %w", i, ls.Workdir, err)
+		}
 		s := step.Step{
 			Name:   name,
 			Script: ls.Run,
-			Dir:    opts.hostPath(ls.Workdir),
+			Dir:    dir,
 			Env:    env,
 		}
 		stepCtx, cancel := ctx, context.CancelFunc(func() {})
@@ -284,7 +288,10 @@ func (b *Builder) applyOverlays(
 			return fmt.Errorf("overlay %s: kind %q cannot be replayed on a host", ov.Name, ov.Kind)
 		}
 
-		dir := opts.hostPath(ov.MountPathOrDefault())
+		dir, err := opts.hostPath(ov.MountPathOrDefault())
+		if err != nil {
+			return fmt.Errorf("overlay %s: mount path %q: %w", ov.Name, ov.MountPathOrDefault(), err)
+		}
 		if err := writeOverlayFiles(dir, ov, ob.Files(ov)); err != nil {
 			return err
 		}
@@ -332,7 +339,10 @@ func (b *Builder) applyOverlays(
 // a file that exists unless the entry overwrites it.
 func writeUserFiles(opts Options, files []envspec.InlineFile) error {
 	for _, f := range files {
-		p := opts.hostPath(f.Path)
+		p, err := opts.hostPath(f.Path)
+		if err != nil {
+			return fmt.Errorf("write %s: %w", f.Path, err)
+		}
 		if _, err := os.Lstat(p); err == nil && !f.Overwrite {
 			continue
 		}
@@ -353,20 +363,35 @@ func writeUserFiles(opts Options, files []envspec.InlineFile) error {
 	return nil
 }
 
+var defaultWorkdirAbs = fspath.MustNewAbs(envspec.DefaultWorkdir)
+
 // hostPath returns where the EnvSpec path p is on the host: ~ and
 // relative paths under opts.HomeDir, /workspace under opts.WorkspaceDir,
 // and other absolute paths under opts.Root. An empty p is opts.HomeDir.
-func (opts Options) hostPath(p string) string {
+func (opts Options) hostPath(p string) (string, error) {
 	switch {
 	case p == "" || p == "~":
-		return opts.HomeDir
+		return opts.HomeDir, nil
 	case strings.HasPrefix(p, "~/"):
-		return filepath.Join(opts.HomeDir, filepath.FromSlash(p[len("~/"):]))
-	case p == envspec.DefaultWorkdir || strings.HasPrefix(p, envspec.DefaultWorkdir+"/"):
-		return filepath.Join(opts.WorkspaceDir, filepath.FromSlash(p[len(envspec.DefaultWorkdir):]))
-	case path.IsAbs(p):
-		return filepath.Join(opts.Root, filepath.FromSlash(p))
+		rel, err := fspath.NewRel(strings.TrimPrefix(p, "~/"))
+		if err != nil {
+			return "", err
+		}
+		return rel.Localize(opts.HomeDir)
+	case strings.HasPrefix(p, "/"):
+		abs, err := fspath.NewAbs(p)
+		if err != nil {
+			return "", err
+		}
+		if rel, err := defaultWorkdirAbs.Rel(abs); err == nil {
+			return rel.Localize(opts.WorkspaceDir)
+		}
+		return abs.Localize(opts.Root)
 	default:
-		return filepath.Join(opts.HomeDir, filepath.FromSlash(p))
+		rel, err := fspath.NewRel(p)
+		if err != nil {
+			return "", err
+		}
+		return rel.Localize(opts.HomeDir)
 	}
 }

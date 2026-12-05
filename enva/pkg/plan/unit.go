@@ -3,11 +3,12 @@ package plan
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/nekomeowww/rc/enva/pkg/fspath"
 )
 
 // digestPattern matches an input digest, a SHA-256 in the OCI digest form.
@@ -96,8 +97,10 @@ func (u Unit) Validate() error {
 	if !u.Kind.Valid() {
 		return fmt.Errorf("unit %s has unknown kind %q", u.ID(), u.Kind)
 	}
-	if u.Dir != "" && !fs.ValidPath(u.Dir) {
-		return fmt.Errorf("unit %s has directory %q outside the repository", u.ID(), u.Dir)
+	if u.Dir != "" {
+		if _, err := fspath.NewRel(u.Dir); err != nil {
+			return fmt.Errorf("unit %s has directory %q outside the repository: %w", u.ID(), u.Dir, err)
+		}
 	}
 	if u.Kind == UnitKindTool && u.Name == "" {
 		return fmt.Errorf("unit %s has no name", u.ID())
@@ -108,7 +111,7 @@ func (u Unit) Validate() error {
 
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(u.Inputs)) {
-		if !fs.ValidPath(name) {
+		if rel, err := fspath.NewRel(name); err != nil || rel.IsZero() {
 			errs = append(errs, fmt.Errorf("unit %s has input %q outside its directory", u.ID(), name))
 		}
 		if !digestPattern.MatchString(u.Inputs[name]) {

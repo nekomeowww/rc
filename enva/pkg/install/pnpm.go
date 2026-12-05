@@ -36,7 +36,11 @@ func (i *Installer) installPNPM(ctx context.Context, u plan.Unit, t Target) (*ac
 	if u.LockFile != "" {
 		args = append(args, "--frozen-lockfile")
 	}
-	if _, err := i.run(ctx, projectDir(u, t), withEnv(t.Env, vars), "pnpm", args...); err != nil {
+	dir, err := projectDir(u, t)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := i.run(ctx, dir, withEnv(t.Env, vars), "pnpm", args...); err != nil {
 		return nil, err
 	}
 

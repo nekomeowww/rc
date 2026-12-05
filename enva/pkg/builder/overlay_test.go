@@ -428,6 +428,34 @@ func TestOverlayToolsDigest(t *testing.T) {
 	})
 }
 
+func TestWriteOverlayFilesRejectsEscapingNames(t *testing.T) {
+	t.Parallel()
+
+	badNames := []string{
+		`..\..\escape`,
+		"../escape",
+		"/etc/passwd",
+		"C:escape",
+		".",
+		"",
+	}
+	for _, name := range badNames {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			parent := t.TempDir()
+			dir := filepath.Join(parent, "mount")
+			err := writeOverlayFiles(dir, envspec.OverlayRef{
+				Name: "py",
+			}, map[string]string{
+				name: "x",
+			})
+			require.Error(t, err)
+			assert.NoFileExists(t, filepath.Join(parent, "escape"))
+		})
+	}
+}
+
 func readLayer(t *testing.T, open func() (io.ReadCloser, error)) map[string]string {
 	t.Helper()
 

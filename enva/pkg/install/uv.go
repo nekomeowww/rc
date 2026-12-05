@@ -40,7 +40,11 @@ func (i *Installer) installUV(ctx context.Context, u plan.Unit, t Target) (*acti
 	if u.LockFile != "" {
 		args = append(args, "--frozen")
 	}
-	if _, err := i.run(ctx, projectDir(u, t), env, "uv", args...); err != nil {
+	dir, err := projectDir(u, t)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := i.run(ctx, dir, env, "uv", args...); err != nil {
 		return nil, err
 	}
 

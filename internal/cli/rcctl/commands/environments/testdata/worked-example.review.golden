@@ -1,0 +1,7 @@
+  Declared from changed manifests:
+  ✓ pixi overlay py                         (/opt/rc/envs/py/pixi.toml)
+  Changed files:
+  ✗ /opt/rc/envs/py/notes.txt               (not declared by an overlay, only in the snapshot or image)
+  ✓ /opt/rc/envs/py/pixi.lock   → declares pixi overlay py
+  ✓ /opt/rc/envs/py/pixi.toml   → declares pixi overlay py
+  ✓ 2 files that pixi overlay py installs   → rebuilt by the replay

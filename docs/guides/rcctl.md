@@ -145,11 +145,42 @@ rcctl -n development env create prepared \
   --image ghcr.io/nekomeowww/rc/runner:latest \
   --storage-class csi-hostpath-sc
 
-rcctl -n development workspace create dev-hot --environment prepared
+rcctl -n development workspace create dev-hot --env prepared
 rcctl -n development workspace mount worktree rc-docs --workspace dev-hot --path rc
 ```
 
 The Workspace keeps its home directory, caches, and running processes when a Worktree is added. Stop active processes before unmounting a Worktree. Windows Workspaces replace the runtime Pod for mount changes.
+
+### Editing and committing an Environment
+
+`rcctl env edit` opens a shell in the Environment draft. The editor Pod snapshots the files of the session when it starts: the home for a Home environment, and the prefix for a Prefix environment. `rcctl env commit` reviews what changed since then and promotes the draft with the EnvSpec it proposes from the files, not from the commands that changed them:
+
+```sh
+rcctl -n development env edit py
+rcctl -n development env commit py --dry-run   # print the review and the proposed EnvSpec
+rcctl -n development env commit py --edit      # adjust the EnvSpec in $EDITOR, then confirm
+```
+
+The review lists the manifests that changed and what each declares, such as a `pixi.toml` and `pixi.lock` that become a pixi overlay, or a `mise.toml` that declares mise and its tools. The files such a declaration installs, like `.pixi/`, are rebuilt by the replay. Other changed text files up to 64 KiB are kept as `userSpace.files`. Binary files, larger files, deleted files, and changes outside the tracked roots, such as packages installed to the root filesystem, are listed as only in the snapshot or image: a build that replays the EnvSpec does not bring them back. Without a terminal, `commit` needs `--yes`.
+
+An Environment can also be defined by an EnvSpec file alone. The controller replays it into a new revision:
+
+```sh
+rcctl -n development env build py --file envspec.yaml --wait   # print each step, fail when the build fails
+rcctl -n development env logs py --follow                      # the build Pod stays until the next build
+```
+
+An EnvSpec the current revision already has is not built again. After a failed build, `env build` with the same file builds it again, and `rcctl env build py --retry` does so without the file. A failure that looks transient, such as a broken download, a reset connection, or a name that did not resolve, is retried automatically up to three attempts, 30 seconds and then 2 minutes apart; the Built condition says when.
+
+Workspaces cannot use system changes (`system.packages` or `system.layers`, added through `rcctl env commit --edit` or an EnvSpec file) without an image that carries them. With `spec.distribution.image`, a commit whose EnvSpec changes the system first captures the system part into an image, which the new revision records; without it, the review warns, and the Environment's `SystemChangesNeedImage` condition says Workspaces refuse the revision. Overlays install under `/opt/rc/envs`, so only a Prefix environment can keep them; `env commit` refuses them for a Home environment. Fields that nothing applies yet, such as `userSpace.dotfiles` or `platform.libc`, are rejected with the `UnsupportedEnvSpecFields` reason.
+
+A commit writes the accepted EnvSpec back to the ConfigMap that `spec.envSpec` names, creating `NAME-envspec` when it names none, so a later build never replays an older EnvSpec. A build replays into blank storage, so files that only a committed draft holds are not carried over; the Built condition says so. `rcctl env delete` asks first, or needs `--yes` without a terminal.
+
+A Workspace mounts at most one Home environment and any number of Prefix environments. `--default-env` names the Prefix environment new shells activate:
+
+```sh
+rcctl -n development workspace create dev --env ubuntu-dev --env py --env node --default-env py
+```
 
 ## Lifetimes and auto-suspension
 

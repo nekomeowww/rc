@@ -34,7 +34,7 @@ func ResolveTranscriptVolume(ctx context.Context, reader client.Reader, process 
 		if err := reader.Get(ctx, key, environment); err != nil {
 			return volume, err
 		}
-		volume.Claim, volume.Image = environment.Status.DraftVolumeClaimName, environment.Spec.Image
+		volume.Claim, volume.Image = environment.Status.DraftVolumeClaimName, environment.EditorImage()
 		if volume.Claim == "" {
 			volume.Claim = environment.Status.CurrentVolumeClaimName
 		}

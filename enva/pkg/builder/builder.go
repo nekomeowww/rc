@@ -14,8 +14,6 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/types"
 
 	"github.com/nekomeowww/rc/enva/pkg/builder/overlays"
-	"github.com/nekomeowww/rc/enva/pkg/builder/overlays/pixi"
-	"github.com/nekomeowww/rc/enva/pkg/builder/overlays/proto"
 	"github.com/nekomeowww/rc/enva/pkg/builder/step"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/feature"
@@ -227,10 +225,7 @@ type Builder struct {
 // needs reg, and Publish needs pusher when something was built; Run needs
 // neither, so both may be nil for it.
 func New(reg RegistryClient, pusher ImagePusher) (*Builder, error) {
-	overlayBuilders, err := overlays.NewRegistry(
-		pixi.Builder{},
-		proto.Builder{},
-	)
+	overlayBuilders, err := defaultOverlayRegistry()
 	if err != nil {
 		return nil, fmt.Errorf("register overlay builders: %w", err)
 	}

@@ -63,12 +63,13 @@ type envRegistries interface {
 func newEnvCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:    "env",
-		Short:  "Apply and build Workspace environments",
+		Short:  "Apply, build, and propose Workspace environments",
 		Hidden: true,
 	}
 	registries := remoteRegistries{}
 	command.AddCommand(
 		newEnvApplyCommand(registries),
+		newEnvProposeCommand("/"),
 		// The run stage owns its container and stops what a step leaves.
 		// NOTICE: what a step writes under a mount point is lost, including
 		// files the kubelet mounts over the image such as /etc/hosts and

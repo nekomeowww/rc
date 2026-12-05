@@ -28,7 +28,7 @@ For SSH credentials, inspect the Credential schema and clone consumer first: Rep
 rcctl -n <namespace> repo clone <git-url> --name <repository> --storage-class <clone-capable-class>
 rcctl -n <namespace> repo sync <repository>
 rcctl -n <namespace> worktree add --repo <repository> --name <worktree> --branch <branch>
-rcctl -n <namespace> workspace create <workspace> --environment <environment> --cwd /workspace/<mount>
+rcctl -n <namespace> workspace create <workspace> --env <environment> --cwd /workspace/<mount>
 rcctl -n <namespace> workspace mount worktree <worktree> --workspace <workspace> --name <mount> --path <mount>
 rcctl -n <namespace> exec --no-env-passthrough --cwd /workspace/<mount> <workspace> -- <command>
 rcctl -n <namespace> exec --no-env-passthrough -d <workspace> -- <server>

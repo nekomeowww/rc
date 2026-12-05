@@ -67,7 +67,8 @@ type createOptions struct {
 	runtimePod       command.RuntimePodOptions
 	labels           command.LabelOptions
 	compute          command.ComputeOptions
-	environment      string
+	environments     []string
+	defaultEnv       string
 	image            string
 	storageClass     string
 	size             string
@@ -138,8 +139,8 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if osName == darwinOSName && options.environment != "" {
-				return fmt.Errorf("darwin Workspaces do not support --environment")
+			if osName == darwinOSName && len(options.environments) > 0 {
+				return fmt.Errorf("darwin Workspaces do not support --env")
 			}
 			if osName == darwinOSName && (cmd.Flags().Changed("size") || cmd.Flags().Changed("storage-class")) {
 				return fmt.Errorf("darwin Workspaces use the controller's host-path root; --size and --storage-class are unsupported")
@@ -180,25 +181,25 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if err := applyWorkspaceNPMRegistry(workspace, options.npmRegistry); err != nil {
 				return err
 			}
-			if options.environment != "" {
-				environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-				if err := clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: options.environment, Namespace: namespace}, environment); err != nil {
-					return fmt.Errorf("get WorkspaceEnvironment %q: %w", options.environment, err)
-				}
-				if !meta.IsStatusConditionTrue(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady) {
-					return fmt.Errorf("workspace environment %q is not Ready", options.environment)
-				}
-				workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: options.environment}}
+			references, placement, err := resolveEnvironments(cmd.Context(), clusterClient.Kube, namespace, options.environments, options.defaultEnv)
+			if err != nil {
+				return err
+			}
+			workspace.Spec.Environments = references
+			if placement != nil {
 				if workspace.Spec.OS == "" {
-					workspace.Spec.OS = environment.Spec.OS
+					workspace.Spec.OS = placement.Spec.OS
 				}
 				if len(workspace.Spec.NodeSelector) == 0 {
-					workspace.Spec.NodeSelector = environment.Spec.NodeSelector
+					workspace.Spec.NodeSelector = placement.Spec.NodeSelector
 				}
 				if len(workspace.Spec.Tolerations) == 0 {
-					workspace.Spec.Tolerations = environment.Spec.Tolerations
+					workspace.Spec.Tolerations = placement.Spec.Tolerations
 				}
-			} else if osName != darwinOSName {
+			}
+			// A Home environment provides the home volume; without one the
+			// Workspace keeps its own storage.
+			if (placement == nil || placement.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix) && osName != darwinOSName {
 				size, err := resource.ParseQuantity(options.size)
 				if err != nil || size.Sign() <= 0 {
 					return fmt.Errorf("parse --size: value must be a positive Kubernetes quantity")
@@ -235,7 +236,13 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&options.environment, "environment", "", "WorkspaceEnvironment to clone")
+	cmd.Flags().StringArrayVar(&options.environments, "env", nil, "WorkspaceEnvironment to mount; repeat for one Home and any number of Prefix environments")
+	// NOTICE: --environment is the single-environment flag from before
+	// Workspaces mounted several environments. It appends to --env; remove it
+	// once the docs and the manifests that call rcctl no longer use it.
+	cmd.Flags().StringArrayVar(&options.environments, "environment", nil, "WorkspaceEnvironment to mount")
+	_ = cmd.Flags().MarkDeprecated("environment", "use --env")
+	cmd.Flags().StringVar(&options.defaultEnv, "default-env", "", "Prefix environment that new shells activate; must be one of --env")
 	options.placement.AddFlags(cmd.Flags())
 	options.runtimePod.AddFlags(cmd.Flags())
 	cmd.Flags().StringVar(&options.image, "image", "", "Runner image for a blank Workspace")

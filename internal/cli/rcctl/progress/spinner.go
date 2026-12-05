@@ -17,6 +17,7 @@ limitations under the License.
 package progress
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"time"
@@ -29,6 +30,7 @@ const refreshInterval = 200 * time.Millisecond
 // Indicator is an interactive progress spinner. It is a no-op when the
 // command's error writer is not a terminal.
 type Indicator struct {
+	writer  io.Writer
 	spinner *spinner.Spinner
 }
 
@@ -36,7 +38,7 @@ type Indicator struct {
 func Start(writer io.Writer, message string) *Indicator {
 	writerFile, ok := writer.(*os.File)
 	if !ok {
-		return new(Indicator)
+		return &Indicator{writer: writer}
 	}
 
 	inner := spinner.New(
@@ -48,7 +50,7 @@ func Start(writer io.Writer, message string) *Indicator {
 	_ = inner.Color("blue")
 	inner.Start()
 
-	return &Indicator{spinner: inner}
+	return &Indicator{writer: writer, spinner: inner}
 }
 
 // Stop stops the spinner and clears its terminal line. It is safe to call
@@ -58,4 +60,14 @@ func (indicator *Indicator) Stop() {
 		return
 	}
 	indicator.spinner.Stop()
+}
+
+// Warn prints message on a line of its own and keeps the spinner, if any,
+// running below it.
+func (indicator *Indicator) Warn(message string) {
+	if indicator.spinner != nil {
+		indicator.spinner.Stop()
+		defer indicator.spinner.Start()
+	}
+	_, _ = fmt.Fprintln(indicator.writer, message)
 }

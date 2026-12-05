@@ -512,3 +512,61 @@ func TestRunnerDarwinSkipsHomePVCPreflight(t *testing.T) {
 	err = runner.preflightTarget(t.Context(), target.Workspace, []*repositoriesv1alpha1.Worktree{{ObjectMeta: metav1.ObjectMeta{Name: "mounted", Namespace: runnerTestNamespace}}})
 	require.ErrorIs(t, err, denied)
 }
+
+func TestRunnerTreatsGPURequestAsRequirementForExistingWorkspace(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+	workspace := &workspacesv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: runnerTestExistingWorkspace, Namespace: runnerTestNamespace},
+		Spec: workspacesv1alpha1.WorkspaceSpec{GPU: &workspacesv1alpha1.WorkspaceGPU{
+			Count:  1,
+			Memory: new(resource.MustParse("8Gi")),
+		}},
+		Status: workspacesv1alpha1.WorkspaceStatus{Conditions: []metav1.Condition{{
+			Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, Reason: runnerTestWorkspaceReadyReason,
+		}}},
+	}
+	runner := &Runner{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()}
+
+	for name, tt := range map[string]struct {
+		gpu  workspacesv1alpha1.WorkspaceGPU
+		want string
+	}{
+		"fits":         {gpu: workspacesv1alpha1.WorkspaceGPU{Count: 1, Memory: new(resource.MustParse("4Gi"))}},
+		"more GPUs":    {gpu: workspacesv1alpha1.WorkspaceGPU{Count: 2}, want: `workspace "existing" does not provide requested GPU count 2`},
+		"more memory":  {gpu: workspacesv1alpha1.WorkspaceGPU{Memory: new(resource.MustParse("16Gi"))}, want: `workspace "existing" does not provide requested GPU memory 16Gi`},
+		"unset cores ": {gpu: workspacesv1alpha1.WorkspaceGPU{Cores: 10}, want: `workspace "existing" does not provide requested GPU cores 10`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := runner.Prepare(t.Context(), RunRequest{Namespace: workspace.Namespace, Workspace: workspace.Name, GPU: &tt.gpu})
+			if tt.want == "" {
+				assert.NoError(t, err, "accept a Workspace that provides the GPU request")
+				return
+			}
+			assert.EqualError(t, err, tt.want, "report the unsatisfied GPU requirement")
+		})
+	}
+}
+
+func TestRunnerWritesGPURequestToNewWorkspace(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+	runner := &Runner{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), NameGenerator: func(string) string { return "codex-gpu" }}
+	gpu := &workspacesv1alpha1.WorkspaceGPU{Count: 1, Cores: 50}
+
+	result, err := runner.Prepare(t.Context(), RunRequest{
+		Namespace: runnerTestNamespace, Create: true, RetentionPolicy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit,
+		Storage: &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: "standard", Size: resource.MustParse("1Gi")},
+		GPU:     gpu,
+	})
+
+	require.NoError(t, err, "prepare a temporary Workspace")
+	assert.Equal(t, gpu, result.Workspace.Spec.GPU, "write the GPU request to the Workspace")
+}

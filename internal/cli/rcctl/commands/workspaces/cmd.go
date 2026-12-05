@@ -144,7 +144,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if osName == darwinOSName && (cmd.Flags().Changed("size") || cmd.Flags().Changed("storage-class")) {
 				return fmt.Errorf("darwin Workspaces use the controller's host-path root; --size and --storage-class are unsupported")
 			}
-			resources, err := options.gpu.ResourceRequirements(cmd.Flags().Changed("gpu"), cmd.Flags().Changed("gpu-vram"))
+			gpu, resources, err := options.gpu.Resolve(cmd.Flags())
 			if err != nil {
 				return err
 			}
@@ -152,7 +152,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// GPU flags name extended resources and compute flags name cpu and
+			// --gpu-resource names extended resources and compute flags name cpu and
 			// memory, so the two lists never share a key.
 			resources.Requests = lo.Assign(resources.Requests, compute.Requests)
 			resources.Limits = lo.Assign(resources.Limits, compute.Limits)
@@ -172,6 +172,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 					Image: options.image, DefaultWorkingDirectory: options.defaultCwd,
 					ServiceAccountName: options.serviceAccount,
 					Resources:          resources,
+					GPU:                gpu,
 					PodMetadata:        podMetadata,
 					PriorityClassName:  priorityClass,
 				},
@@ -229,7 +230,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if options.wait {
 				indicator := progress.Start(cmd.ErrOrStderr(), "preparing Workspace...")
 				defer indicator.Stop()
-				return waitWorkspaceReady(cmd.Context(), clusterClient.Kube, workspace)
+				return waitWorkspaceReady(cmd.Context(), clusterClient.Kube, workspace, indicator.Warn)
 			}
 			return nil
 		},
@@ -1255,12 +1256,18 @@ func stopForTopologyChange(ctx context.Context, clusterClient *cluster.Client, w
 	return stopped, nil
 }
 
-func waitWorkspaceReady(ctx context.Context, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace) error {
-	return waitWorkspaceGenerationReady(ctx, kubeClient, workspace, workspace.Generation)
+func waitWorkspaceReady(ctx context.Context, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace, warn func(string)) error {
+	return waitWorkspaceGenerationReady(ctx, kubeClient, workspace, workspace.Generation, warn)
 }
 
-func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace, generation int64) error {
-	return wait.PollUntilContextCancel(ctx, 300*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+// waitWorkspaceGenerationReady waits until the Workspace is Ready for
+// generation. A runtime Pod that cannot be scheduled does not end the wait,
+// because an autoscaling cluster reports every new Pod that way until a node
+// joins: warn, when not nil, receives the scheduler's message once, and a wait
+// that ends with the context while the Pod is still unschedulable returns it.
+func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace, generation int64, warn func(string)) error {
+	unschedulable := ""
+	err := wait.PollUntilContextCancel(ctx, 300*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.Workspace)
 		if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current); err != nil {
 			return false, err
@@ -1275,11 +1282,23 @@ func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client,
 		if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration >= generation && condition.Reason == workspacesv1alpha1.WorkspaceReasonAdmissionRejected {
 			return false, admissionRejectedError(current.Name, condition.Message)
 		}
+		if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration >= generation && condition.Reason == workspacesv1alpha1.WorkspaceReasonUnschedulable {
+			if unschedulable == "" && warn != nil {
+				warn(fmt.Sprintf("warning: workspace/%s keeps waiting for a node that can run it; check its resource requests and node selector: %s", current.Name, condition.Message))
+			}
+			unschedulable = condition.Message
+			return false, nil
+		}
+		unschedulable = ""
 		if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration >= generation && !workspaceReadinessTransient(condition.Reason) {
 			return false, fmt.Errorf("workspace %q runtime failed for generation %d: %s", current.Name, generation, condition.Message)
 		}
 		return false, nil
 	})
+	if err != nil && unschedulable != "" && ctx.Err() != nil {
+		return fmt.Errorf("workspace %q stayed Pending: %s: %w", workspace.Name, unschedulable, err)
+	}
+	return err
 }
 
 // admissionRejectedError ends a wait the API server would keep failing. The
@@ -1332,7 +1351,7 @@ func finishTopologyChange(cmd *cobra.Command, kubeClient client.Client, result w
 
 	indicator := progress.Start(cmd.ErrOrStderr(), "waiting for Workspace mount update...")
 	defer indicator.Stop()
-	if err := waitWorkspaceGenerationReady(cmd.Context(), kubeClient, result.workspace, result.workspace.Generation); err != nil {
+	if err := waitWorkspaceGenerationReady(cmd.Context(), kubeClient, result.workspace, result.workspace.Generation, indicator.Warn); err != nil {
 		if inUse, ok := errors.AsType[*worktreeInUseError](err); ok {
 			indicator.Stop()
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s topology updated; %s (check: rcctl workspace get %s)\n", result.workspace.Name, inUse.message, result.workspace.Name)

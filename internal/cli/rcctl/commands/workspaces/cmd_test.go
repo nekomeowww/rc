@@ -579,7 +579,7 @@ func TestWaitEndsWithPendingMountWhenWorktreeIsInUse(t *testing.T) {
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
 
-	err := waitWorkspaceGenerationReady(t.Context(), kubeClient, workspace, 3)
+	err := waitWorkspaceGenerationReady(t.Context(), kubeClient, workspace, 3, nil)
 
 	// The mount is accepted; its admission waits for the other writer.
 	var inUse *worktreeInUseError
@@ -614,7 +614,7 @@ func TestWaitFailsFastWhenAdmissionRejectsWorkspace(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	err := waitWorkspaceGenerationReady(ctx, kubeClient, workspace, 3)
+	err := waitWorkspaceGenerationReady(ctx, kubeClient, workspace, 3, nil)
 
 	require.Error(t, err)
 	require.NotErrorIs(t, err, context.DeadlineExceeded, "the wait ends at once instead of waiting silently")
@@ -756,4 +756,75 @@ func TestRemoveWorkspaceMountRetriesUpdateConflicts(t *testing.T) {
 
 	_, err = removeWorkspaceMounts(t.Context(), kubeClient, client.ObjectKeyFromObject(workspace), testMountSource)
 	assertions.ErrorContains(err, `has no mount "source"`, "report a mount that is already gone")
+}
+
+func unschedulableTestWorkspace(message string) *workspacesv1alpha1.Workspace {
+	return &workspacesv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID, Generation: 1},
+		Status: workspacesv1alpha1.WorkspaceStatus{ObservedGeneration: 1, Conditions: []metav1.Condition{{
+			Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: 1,
+			Reason: workspacesv1alpha1.WorkspaceReasonUnschedulable, Message: message,
+		}}},
+	}
+}
+
+const testSchedulerMessage = "Workspace runtime Pod cannot be scheduled: 0/3 nodes are available: 3 Insufficient example.com/gpu."
+
+// An autoscaling cluster reports every new GPU Pod as Unschedulable until a
+// node joins, so the wait warns once and keeps going.
+func TestWaitWarnsOnceAndKeepsWaitingWhileTheRuntimePodCannotBeScheduled(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+	workspace := unschedulableTestWorkspace(testSchedulerMessage)
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).WithStatusSubresource(workspace).Build()
+	warnings := make(chan string, 8)
+	done := make(chan error, 1)
+
+	go func() {
+		done <- waitWorkspaceGenerationReady(t.Context(), kubeClient, workspace, 1, func(message string) { warnings <- message })
+	}()
+
+	select {
+	case warning := <-warnings:
+		assert.Contains(t, warning, "Insufficient example.com/gpu", "carry the scheduler's explanation")
+		assert.Contains(t, warning, "keeps waiting", "say that the wait goes on")
+	case <-time.After(5 * time.Second):
+		t.Fatal("no warning while the runtime Pod cannot be scheduled")
+	}
+	time.Sleep(time.Second) // Several polls see the same condition.
+	select {
+	case err := <-done:
+		t.Fatalf("the wait ended while the runtime Pod was unschedulable: %v", err)
+	default:
+	}
+	current := new(workspacesv1alpha1.Workspace)
+	require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(workspace), current))
+	current.Status.Conditions[0].Status = metav1.ConditionTrue
+	current.Status.Conditions[0].Reason = "WorkspaceReady"
+	require.NoError(t, kubeClient.Status().Update(t.Context(), current))
+
+	select {
+	case err := <-done:
+		require.NoError(t, err, "end the wait once a node runs the Pod")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the wait did not end after the Workspace became Ready")
+	}
+	assert.Empty(t, warnings, "warn only once")
+}
+
+func TestWaitThatEndsWhileUnschedulableReportsTheSchedulerMessage(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+	workspace := unschedulableTestWorkspace(testSchedulerMessage)
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	err := waitWorkspaceGenerationReady(ctx, kubeClient, workspace, 1, nil)
+
+	require.ErrorIs(t, err, context.DeadlineExceeded, "wait until the command's own deadline")
+	assert.ErrorContains(t, err, "Insufficient example.com/gpu", "fail with the scheduler's explanation")
+	assert.NotContains(t, err.Error(), "runtime failed", "an unschedulable Pod has not failed")
 }

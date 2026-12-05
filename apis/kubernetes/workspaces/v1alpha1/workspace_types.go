@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -55,6 +56,12 @@ const (
 	// controller retries with a bounded backoff, so the Workspace starts once
 	// the cause is resolved.
 	WorkspaceReasonAdmissionRejected = "AdmissionRejected"
+	// WorkspaceReasonUnschedulable means the scheduler cannot place the
+	// runtime Pod on any node, for example because no node has enough of a
+	// requested resource or advertises it at all. The message carries the
+	// scheduler's explanation. The Pod stays Pending and starts once a node
+	// fits it.
+	WorkspaceReasonUnschedulable = "Unschedulable"
 	// WorkspaceReasonRuntimeMissing means a Ready runtime Pod disappeared and the
 	// controller is replacing it.
 	WorkspaceReasonRuntimeMissing = "RuntimeMissing"
@@ -93,6 +100,30 @@ const (
 	// maxRunDuration, whatever its activity.
 	WorkspaceAutomaticSuspendMaxRunDuration = "MaxRunDuration"
 )
+
+// WorkspaceGPU requests GPUs by count, device memory, and compute share. The
+// controller's --gpu-resource, --gpu-memory-resource, and --gpu-cores-resource
+// flags name the extended resources each field becomes; they default to the
+// names HAMi registers: nvidia.com/gpu, nvidia.com/gpumem, and
+// nvidia.com/gpucores.
+type WorkspaceGPU struct {
+	// count is the number of GPUs.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Count int32 `json:"count,omitempty"`
+
+	// memory is the device memory of each GPU. The controller requests it in
+	// whole MiB, rounded up, which is the unit HAMi's memory resource uses.
+	// +kubebuilder:validation:XValidation:rule="quantity(self).isGreaterThan(quantity('0'))",message="memory must be greater than zero"
+	// +optional
+	Memory *resource.Quantity `json:"memory,omitempty"`
+
+	// cores is the percentage of each GPU's compute.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	// +optional
+	Cores int32 `json:"cores,omitempty"`
+}
 
 // WorkspaceMount associates a stable path with a Worktree or Repository PVC.
 // +kubebuilder:validation:XValidation:rule="has(self.worktreeRef) != has(self.repositoryRef)",message="exactly one of worktreeRef or repositoryRef must be set"
@@ -333,6 +364,13 @@ type WorkspaceSpec struct {
 	// resources are shared by all processes in the runtime Pod.
 	// +optional
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// gpu requests GPUs without naming a device plugin's resources. The
+	// controller adds each field to the runtime container's requests and
+	// limits under the extended resource name it is configured with; an entry
+	// for the same name in resources is replaced.
+	// +optional
+	GPU *WorkspaceGPU `json:"gpu,omitempty"`
 
 	// nodeSelector constrains runtime placement.
 	// +optional

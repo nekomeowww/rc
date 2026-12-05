@@ -88,6 +88,9 @@ func main() {
 	var darwinWorkspaceRoot string
 	var lxcfsDir string
 	var rcKubeImage string
+	var gpuResource string
+	var gpuMemoryResource string
+	var gpuCoresResource string
 	var needyImage string
 	var needyKVMResource string
 	var needyKVMNodeSelector string
@@ -120,6 +123,14 @@ func main() {
 	flag.StringVar(&rcKubeImage, "rc-kube-image", version.DefaultRCKubeImage(),
 		"The image that provides rc-kube and tini to Linux Workspace and WorkspaceEnvironment runtime Pods. "+
 			"Empty selects the default, the official image of this controller version.")
+	flag.StringVar(&gpuResource, "gpu-resource", string(workspacescontroller.DefaultGPUResourceNames.Count),
+		"The extended resource that a Workspace's spec.gpu.count requests, for example HAMi's nvidia.resourceCountName.")
+	flag.StringVar(&gpuMemoryResource, "gpu-memory-resource", string(workspacescontroller.DefaultGPUResourceNames.Memory),
+		"The extended resource that a Workspace's spec.gpu.memory requests in MiB, "+
+			"for example HAMi's nvidia.resourceMemoryName.")
+	flag.StringVar(&gpuCoresResource, "gpu-cores-resource", string(workspacescontroller.DefaultGPUResourceNames.Cores),
+		"The extended resource that a Workspace's spec.gpu.cores requests as a percentage, "+
+			"for example HAMi's nvidia.resourceCoreName.")
 	flag.StringVar(&needyImage, "needy-image", "",
 		"The image that provides needy at /usr/local/bin/needy, a shell, and CA roots. "+
 			"It runs the per-namespace needy daemon and Actor runners, and Workspaces copy needy from it. "+
@@ -327,6 +338,11 @@ func main() {
 		LXCFSDir:            lxcfsDir,
 		RCKubeImage:         rcKubeImage,
 		NeedyImage:          needyConfig.Image,
+		GPUResources: workspacescontroller.GPUResourceNames{
+			Count:  corev1.ResourceName(gpuResource),
+			Memory: corev1.ResourceName(gpuMemoryResource),
+			Cores:  corev1.ResourceName(gpuCoresResource),
+		},
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspace")
 		os.Exit(1)

@@ -73,6 +73,7 @@ type RunRequest struct {
 	Storage                      *workspacesv1alpha1.PersistentStorageSpec
 	Image                        string
 	Resources                    corev1.ResourceRequirements
+	GPU                          *workspacesv1alpha1.WorkspaceGPU
 	ServiceAccountName           string
 	AutomountServiceAccountToken *bool
 	// PodMetadata and PriorityClassName apply only to a new Workspace.
@@ -204,7 +205,29 @@ func (runner *Runner) validateExistingTarget(ctx context.Context, workspace *wor
 			return fmt.Errorf("workspace %q does not provide requested resource %s=%s", workspace.Name, name, required.String())
 		}
 	}
+	if request.GPU != nil {
+		return validateGPURequirement(workspace, *request.GPU)
+	}
 
+	return nil
+}
+
+// validateGPURequirement rejects a Workspace whose spec.gpu provides less
+// than required in any field.
+func validateGPURequirement(workspace *workspacesv1alpha1.Workspace, required workspacesv1alpha1.WorkspaceGPU) error {
+	available := workspace.Spec.GPU
+	if available == nil {
+		available = new(workspacesv1alpha1.WorkspaceGPU)
+	}
+	if required.Count > available.Count {
+		return fmt.Errorf("workspace %q does not provide requested GPU count %d", workspace.Name, required.Count)
+	}
+	if required.Memory != nil && (available.Memory == nil || available.Memory.Cmp(*required.Memory) < 0) {
+		return fmt.Errorf("workspace %q does not provide requested GPU memory %s", workspace.Name, required.Memory.String())
+	}
+	if required.Cores > available.Cores {
+		return fmt.Errorf("workspace %q does not provide requested GPU cores %d", workspace.Name, required.Cores)
+	}
 	return nil
 }
 
@@ -338,6 +361,7 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 			Storage:                      request.Storage,
 			Mounts:                       mounts,
 			Resources:                    request.Resources,
+			GPU:                          request.GPU,
 			ServiceAccountName:           request.ServiceAccountName,
 			AutomountServiceAccountToken: request.AutomountServiceAccountToken,
 			PodMetadata:                  request.PodMetadata.DeepCopy(),

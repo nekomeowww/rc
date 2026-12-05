@@ -15,6 +15,7 @@ const (
 	testPixi   = "pixi"
 	testMise   = "mise"
 	testNode   = "node"
+	testPython = "python"
 	testFirst  = "first"
 	testSecond = "second"
 
@@ -211,6 +212,100 @@ func TestRegistryRun(t *testing.T) {
 		assert.Contains(t, err.Error(), `tool "node" has an empty version`)
 		assert.Contains(t, err.Error(), `unknown group "unknown"`)
 		assert.Contains(t, err.Error(), `lockfile "pixi.lock"`)
+		require.Len(t, results, 1)
+		assert.Equal(t, "go", results[0].Name)
+	})
+
+	t.Run("ignores inferred tools the default environment of an overlay provides", func(t *testing.T) {
+		t.Parallel()
+
+		pixi := &fakeDetector{
+			name: testPixi,
+			results: []Result{
+				{
+					Group: GroupOverlay,
+					Name:  testPixi,
+					Provides: []string{
+						testPython,
+					},
+				},
+				{
+					Group:   GroupOverlay,
+					Name:    testPixi,
+					EnvName: "docs",
+					Provides: []string{
+						"ruby",
+					},
+				},
+			},
+		}
+		mise := &fakeDetector{
+			name: testMise,
+			results: []Result{
+				{
+					Group: GroupToolManager,
+					Name:  testMise,
+				},
+				{
+					Group:   GroupTool,
+					Name:    testPython,
+					Version: "3.13",
+				},
+			},
+		}
+		language := &fakeDetector{
+			name: "language",
+			results: []Result{
+				{
+					Group:   GroupTool,
+					Name:    testPython,
+					Version: "3.12",
+				},
+				{
+					Group:   GroupTool,
+					Name:    "ruby",
+					Version: "3.4",
+				},
+			},
+		}
+
+		reg, err := NewRegistry(pixi, mise, language)
+		require.NoError(t, err)
+
+		results, err := reg.Run(t.Context(), fstest.MapFS{})
+		require.NoError(t, err)
+
+		tools := results.FilterByGroup(GroupTool)
+		require.Len(t, tools, 3)
+		assert.Empty(t, tools[0].Ignored, "a tool manager pin is kept")
+		assert.Equal(t, "provided by overlay pixi", tools[1].Ignored)
+		assert.Empty(t, tools[2].Ignored, "only the default environment counts")
+	})
+
+	t.Run("accepts a tool resolved at build without a version", func(t *testing.T) {
+		t.Parallel()
+
+		d := &fakeDetector{
+			name: testMise,
+			results: []Result{
+				{
+					Group:           GroupTool,
+					Name:            "go",
+					ResolvedAtBuild: true,
+				},
+				{
+					Group:           GroupTool,
+					Name:            testNode,
+					Version:         "22",
+					ResolvedAtBuild: true,
+				},
+			},
+		}
+		reg, err := NewRegistry(d)
+		require.NoError(t, err)
+
+		results, err := reg.Run(t.Context(), fstest.MapFS{})
+		require.ErrorContains(t, err, `tool "node" is resolved at build and has version "22"`)
 		require.Len(t, results, 1)
 		assert.Equal(t, "go", results[0].Name)
 	})

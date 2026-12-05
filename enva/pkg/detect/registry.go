@@ -58,6 +58,12 @@ func (r *Registry) Detectors() []Detector {
 //
 // Results are ordered by Group (see Groups), then by detector registration
 // order, then in the order each detector returned them.
+//
+// A tool that the default environment of an overlay provides is reported
+// with Ignored set, unless the detector that found it also reported a tool
+// manager: a version a tool manager configuration pins is the repository's
+// explicit choice, while a language detector only infers the tool from the
+// files it saw.
 func (r *Registry) Run(ctx context.Context, fsys fs.FS) (Results, error) {
 	type ranked struct {
 		Result
@@ -107,6 +113,37 @@ func (r *Registry) Run(ctx context.Context, fsys fs.FS) (Results, error) {
 	for _, f := range found {
 		out = append(out, f.Result)
 	}
+	out.ignoreProvidedTools()
 
 	return out, errors.Join(errs...)
+}
+
+// ignoreProvidedTools sets Ignored on the tools language detectors report
+// that the default environment of an overlay provides. See Run.
+func (rs Results) ignoreProvidedTools() {
+	providedBy := make(map[string]string)
+	managers := make(map[string]bool)
+	for _, r := range rs {
+		switch r.Group {
+		case GroupOverlay:
+			if r.EnvName != "" {
+				continue
+			}
+			for _, tool := range r.Provides {
+				if _, ok := providedBy[tool]; !ok {
+					providedBy[tool] = r.Name
+				}
+			}
+		case GroupToolManager:
+			managers[r.Detector] = true
+		}
+	}
+
+	for i, r := range rs {
+		overlay, ok := providedBy[r.Name]
+		if r.Group != GroupTool || !ok || managers[r.Detector] {
+			continue
+		}
+		rs[i].Ignored = "provided by overlay " + overlay
+	}
 }

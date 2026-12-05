@@ -42,4 +42,27 @@ func TestDetector(t *testing.T) {
 			},
 		}, got)
 	})
+
+	t.Run("reports nothing for a .prototools that pins no tool", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := Detector{}.Detect(t.Context(), fstest.MapFS{
+			ToolsFile: &fstest.MapFile{
+				Data: []byte("[plugins.tools]\ndotnet = \"https://example.com/plugin.toml\"\n\n[settings]\nauto-install = true\n"),
+			},
+		})
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	t.Run("reports a malformed .prototools", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := Detector{}.Detect(t.Context(), fstest.MapFS{
+			ToolsFile: &fstest.MapFile{
+				Data: []byte("node = \n"),
+			},
+		})
+		require.ErrorContains(t, err, "parse .prototools")
+	})
 }

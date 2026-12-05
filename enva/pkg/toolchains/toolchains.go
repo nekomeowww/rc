@@ -10,7 +10,11 @@ package toolchains
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io/fs"
+	"slices"
+	"strings"
 
 	"github.com/nekomeowww/rc/enva/pkg/detect"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/bun"
@@ -67,15 +71,82 @@ func Detectors() []detect.Detector {
 	}
 }
 
-// Detect runs every detector of Detectors over fsys, the repository root.
+// NestedDetectors returns the detectors Detect runs in the directories
+// below the repository root. They find projects that set up an environment
+// of their own, such as a pixi workspace or a mise configuration in a
+// monorepo app; the language detectors stay at the root, where a manifest
+// in every package would only repeat the root's tools.
+func NestedDetectors() []detect.Detector {
+	return []detect.Detector{
+		pixi.Detector{},
+		proto.Detector{},
+		mise.Detector{},
+	}
+}
+
+// MaxNestedDepth is how many directories below the repository root Detect
+// looks for nested projects, enough for layouts such as crates/ports/<name>.
+const MaxNestedDepth = 4
+
+// skippedDirs are directories that hold dependencies or build output rather
+// than the repository's own projects. Hidden directories, such as .git and
+// .pixi, are skipped too.
+var skippedDirs = []string{
+	"node_modules",
+	"target",
+	"vendor",
+}
+
+// Detect runs every detector of Detectors over fsys, the repository root,
+// then the NestedDetectors in each directory up to MaxNestedDepth below it,
+// skipping hidden directories and skippedDirs. A nested result has Dir set
+// and comes after the root results, ordered by directory; each directory is
+// a project of its own, so its results are never merged into the root's.
+//
 // A failing detector does not stop the others: Detect returns the results
 // of those that succeeded together with the joined errors of those that
-// failed. See detect.Registry.Run for the order of the results.
+// failed. See detect.Registry.Run for the order of the results within one
+// directory.
 func Detect(ctx context.Context, fsys fs.FS) (detect.Results, error) {
 	reg, err := detect.NewRegistry(Detectors()...)
 	if err != nil {
 		return nil, err
 	}
+	nested, err := detect.NewRegistry(NestedDetectors()...)
+	if err != nil {
+		return nil, err
+	}
 
-	return reg.Run(ctx, fsys)
+	results, err := reg.Run(ctx, fsys)
+	errs := []error{
+		err,
+	}
+	err = fs.WalkDir(fsys, ".", func(dir string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() || dir == "." {
+			return err
+		}
+		if strings.HasPrefix(d.Name(), ".") || slices.Contains(skippedDirs, d.Name()) {
+			return fs.SkipDir
+		}
+		if strings.Count(dir, "/")+1 > MaxNestedDepth {
+			return fs.SkipDir
+		}
+
+		sub, err := fs.Sub(fsys, dir)
+		if err != nil {
+			return err
+		}
+		found, err := nested.Run(ctx, sub)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", dir, err))
+		}
+		for _, r := range found {
+			r.Dir = dir
+			results = append(results, r)
+		}
+
+		return nil
+	})
+
+	return results, errors.Join(append(errs, err)...)
 }

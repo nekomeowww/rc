@@ -1,0 +1,14 @@
+[workspace.package]
+version = "0.1.0-beta.4"
+edition = "2024"
+rust-version = "1.89"
+
+[package]
+name = "ortts"
+version.workspace = true
+edition.workspace = true
+
+[workspace]
+members = [
+  ".",
+]

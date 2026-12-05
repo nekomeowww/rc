@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/enva/pkg/detect"
+	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/bun"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/cpp"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/deno"
@@ -20,6 +21,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/java"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/mise"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/node"
+	"github.com/nekomeowww/rc/enva/pkg/toolchains/packagejson"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/php"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/pixi"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/proto"
@@ -210,4 +212,72 @@ func (f deniedFS) Open(name string) (fs.File, error) {
 		Path: name,
 		Err:  err,
 	}
+}
+
+func TestDetectNestedProjects(t *testing.T) {
+	t.Parallel()
+
+	const (
+		pixiManifest = "[workspace]\n"
+		miseConfig   = "[tools]\nnode = \"24\"\n"
+	)
+	file := func(body string) *fstest.MapFile {
+		return &fstest.MapFile{
+			Data: []byte(body),
+		}
+	}
+
+	results, err := Detect(t.Context(), fstest.MapFS{
+		pixi.ManifestFile:                         file(pixiManifest),
+		"apps/web/" + mise.ConfigFile:             file(miseConfig),
+		"apps/web/" + packagejson.JSONFile:        file(`{"engines":{"node":"22"}}`),
+		"crates/ports/nltk/" + pixi.ManifestFile:  file(pixiManifest),
+		"a/b/c/d/e/" + mise.ConfigFile:            file(miseConfig),
+		"node_modules/dep/" + mise.ConfigFile:     file(miseConfig),
+		"vendor/dep/" + pixi.ManifestFile:         file(pixiManifest),
+		".github/actions/" + mise.ConfigFile:      file(miseConfig),
+		"target/debug/" + pixi.ManifestFile:       file(pixiManifest),
+		"crates/ports/nltk/src/" + golang.ModFile: file("module example.com/nltk\n"),
+	})
+	require.NoError(t, err)
+
+	type key struct {
+		Dir   string
+		Group detect.Group
+		Name  string
+	}
+	got := make([]key, 0, len(results))
+	for _, r := range results {
+		got = append(got, key{
+			Dir:   r.Dir,
+			Group: r.Group,
+			Name:  r.Name,
+		})
+	}
+	assert.Equal(t, []key{
+		{
+			Group: detect.GroupOverlay,
+			Name:  pixi.Name,
+		},
+		{
+			Dir:   "apps/web",
+			Group: detect.GroupToolManager,
+			Name:  mise.Name,
+		},
+		{
+			Dir:   "apps/web",
+			Group: detect.GroupTool,
+			Name:  node.Name,
+		},
+		{
+			Dir:   "crates/ports/nltk",
+			Group: detect.GroupOverlay,
+			Name:  pixi.Name,
+		},
+	}, got, "nested projects keep their directory, too deep and vendored ones are skipped")
+
+	spec, err := envspec.NewFromDetection(results)
+	require.NoError(t, err)
+	assert.Len(t, spec.Overlays, 1, "nested projects stay out of the root EnvSpec")
+	assert.Nil(t, spec.UserSpace)
 }

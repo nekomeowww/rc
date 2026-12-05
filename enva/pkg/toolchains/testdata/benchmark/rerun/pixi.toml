@@ -1,0 +1,36 @@
+[workspace]
+name = "rerun"
+channels = ["conda-forge"]
+platforms = [
+  { name = "linux-64-glibc-2-28", platform = "linux-64", glibc = "2.28" },
+  "win-64",
+]
+
+[dependencies]
+[pypi-dependencies]
+
+[environments]
+default = ["base"]
+cpp = ["base", "cpp"]
+coverage = ["base", "coverage"]
+
+[tasks]
+rerun = "cargo run --package rerun-cli --no-default-features --features release_no_web_viewer --"
+
+[feature.base.dependencies]
+cmake = "3.27.6.*"
+ninja = "1.11.1.*"
+nodejs = ">=22.0"
+python = "=3.11"
+ruff = "0.16.9.*"
+
+[feature.base.pypi-dependencies]
+uv = "==0.13.4"
+
+[feature.coverage.dependencies]
+cargo-llvm-cov = ">=0.8.7"
+
+[feature.cpp.target.unix.dependencies]
+ninja = "1.11.1.*"
+c-compiler = "1.11.0.*"
+cxx-compiler = "1.11.0.*"

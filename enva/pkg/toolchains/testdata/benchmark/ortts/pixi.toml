@@ -1,0 +1,12 @@
+[workspace]
+channels = ["conda-forge"]
+name = "ortts"
+platforms = ["linux-64", "osx-arm64", "win-64"]
+
+[tasks]
+test = "cargo test --workspace"
+
+[target.linux-64.dependencies]
+cuda = ">=12.9,<13"
+cudnn = ">=9.10,<9.11"
+openssl = ">=3.6,<4"

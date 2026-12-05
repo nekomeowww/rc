@@ -79,7 +79,8 @@ func PackageManagerOf(fsys fs.FS, manifest *packagejson.Manifest) (string, error
 
 // packageManagerTool returns the tool result of the package manager, at the
 // version from, in order: devEngines.packageManager, packageManager,
-// engines, the pnpm lockfile or .yvmrc, then the default. It reports false
+// engines, .yvmrc, then the default; pnpm without a declared version is
+// left unpinned. It reports false
 // for bun, which package bun reports, and for npm without a pinned version,
 // since npm ships with node.
 // Source: https://github.com/railwayapp/railpack/blob/v0.45.0/core/providers/node/package_manager.go#L381-L459
@@ -100,18 +101,9 @@ func packageManagerTool(fsys fs.FS, manifest *packagejson.Manifest, manager stri
 
 	switch manager {
 	case PNPMName:
-		lockVersion, err := pnpmLockVersion(fsys)
-		if err != nil {
-			return detect.Result{}, false, err
-		}
-
 		return detect.Tool(PNPMName, append(declared,
 			detect.VersionSource{
-				Version: lockVersion,
-				Source:  PNPMLockFile,
-			},
-			detect.VersionSource{
-				Version: DefaultPNPMVersion,
+				Version: LatestPNPMVersion,
 				Source:  PNPMLockFile,
 			},
 		)...), true, nil
@@ -143,61 +135,6 @@ func packageManagerTool(fsys fs.FS, manifest *packagejson.Manifest, manager stri
 	default:
 		return detect.Result{}, false, nil
 	}
-}
-
-// pnpmLockVersion returns the oldest pnpm major that writes the
-// lockfileVersion of pnpm-lock.yaml, or an empty string.
-// Source: https://github.com/railwayapp/railpack/blob/v0.45.0/core/providers/node/package_manager.go#L388-L408
-// License: MIT, see enva/third_party/railpack/LICENSE.
-func pnpmLockVersion(fsys fs.FS) (string, error) {
-	data, ok, err := detect.ReadFile(fsys, PNPMLockFile)
-	if err != nil || !ok {
-		return "", err
-	}
-
-	lockfile := string(data)
-	for _, entry := range []struct {
-		prefixes []string
-		version  string
-	}{
-		{
-			prefixes: []string{
-				"lockfileVersion: 5.3",
-			},
-			version: "6",
-		},
-		{
-			prefixes: []string{
-				"lockfileVersion: 5.4",
-			},
-			version: "7",
-		},
-		{
-			prefixes: []string{
-				"lockfileVersion: '6.0'",
-				"lockfileVersion: 6.0",
-				"lockfileVersion: '6.1'",
-			},
-			version: "8",
-		},
-		{
-			// pnpm 9 introduced lockfileVersion 9.0, and later majors still
-			// write it.
-			prefixes: []string{
-				"lockfileVersion: '9.0'",
-				"lockfileVersion: 9.0",
-			},
-			version: "9",
-		},
-	} {
-		for _, prefix := range entry.prefixes {
-			if strings.HasPrefix(lockfile, prefix) {
-				return entry.version, nil
-			}
-		}
-	}
-
-	return "", nil
 }
 
 func defaultYarnVersion(fsys fs.FS) (string, error) {

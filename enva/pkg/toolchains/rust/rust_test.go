@@ -55,6 +55,50 @@ func TestDetector(t *testing.T) {
 			},
 		},
 		{
+			name: "reads package keys inherited from the workspace",
+			files: map[string]string{
+				ManifestFile: "[workspace.package]\nedition = \"2024\"\nrust-version = \"1.89\"\n\n" +
+					"[package]\nname = \"demo\"\nedition.workspace = true\nrust-version.workspace = true\n\n" +
+					"[workspace]\nmembers = [\".\"]\n",
+			},
+			want: []detect.Result{
+				{
+					Group:   detect.GroupTool,
+					Name:    Name,
+					Version: "1.89",
+					Source:  "Cargo.toml > workspace > package > rust-version",
+				},
+			},
+		},
+		{
+			name: "maps an edition inherited from the workspace",
+			files: map[string]string{
+				ManifestFile: "[workspace.package]\nedition = \"2024\"\n\n[package]\nedition.workspace = true\n",
+			},
+			want: []detect.Result{
+				{
+					Group:   detect.GroupTool,
+					Name:    Name,
+					Version: "1.85.1",
+					Source:  "Cargo.toml > workspace > package > edition",
+				},
+			},
+		},
+		{
+			name: "reads a rust-toolchain file written in TOML",
+			files: map[string]string{
+				LegacyToolchainFile: "# rustup 1.23 or newer reads TOML here.\n\n[toolchain]\nchannel = \"1.98.1\"\n",
+			},
+			want: []detect.Result{
+				{
+					Group:   detect.GroupTool,
+					Name:    Name,
+					Version: "1.98.1",
+					Source:  "rust-toolchain > toolchain > channel",
+				},
+			},
+		},
+		{
 			name: "prefers the toolchain channel",
 			files: map[string]string{
 				ManifestFile:  "[package]\nrust-version = \"1.86\"\n",

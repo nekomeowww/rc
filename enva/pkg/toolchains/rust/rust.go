@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -27,6 +28,10 @@ const (
 	DefaultVersion = "1.98"
 )
 
+// tomlTable matches the [toolchain] table header of a rust-toolchain file
+// written in TOML.
+var tomlTable = regexp.MustCompile(`(?m)^\s*\[toolchain\]\s*$`)
+
 // versionFiles are the plain version files railpack reads.
 var versionFiles = []string{
 	".rust-version",
@@ -44,13 +49,44 @@ var editionVersions = map[string]string{
 	"2024": "1.85.1",
 }
 
-// manifest is the part of Cargo.toml the detector reads.
+// manifest is the part of Cargo.toml the detector reads. A package key can
+// be inherited from the workspace with "key.workspace = true", so the
+// package keys hold either a string or that table.
 // Reference: https://doc.rust-lang.org/cargo/reference/manifest.html
+// Reference: https://doc.rust-lang.org/cargo/reference/workspaces.html#the-package-table
 type manifest struct {
 	Package struct {
-		RustVersion string `toml:"rust-version"`
-		Edition     string `toml:"edition"`
+		RustVersion any `toml:"rust-version"`
+		Edition     any `toml:"edition"`
 	} `toml:"package"`
+	Workspace struct {
+		Package struct {
+			RustVersion string `toml:"rust-version"`
+			Edition     string `toml:"edition"`
+		} `toml:"package"`
+	} `toml:"workspace"`
+}
+
+// packageKey returns the value of the package key, or of the workspace
+// package key the package inherits, and where it comes from. It does not
+// follow a workspace root in another directory.
+func packageKey(value any, inherited, key string) detect.VersionSource {
+	switch v := value.(type) {
+	case string:
+		return detect.VersionSource{
+			Version: v,
+			Source:  ManifestFile + " > package > " + key,
+		}
+	case map[string]any:
+		if v["workspace"] == true {
+			return detect.VersionSource{
+				Version: inherited,
+				Source:  ManifestFile + " > workspace > package > " + key,
+			}
+		}
+	}
+
+	return detect.VersionSource{}
 }
 
 // toolchain is the part of rust-toolchain.toml the detector reads. Version
@@ -91,8 +127,9 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	}
 
 	var (
-		cargo manifest
-		tc    toolchain
+		cargo    manifest
+		tc       toolchain
+		legacyTC toolchain
 	)
 	if err := decode(fsys, ManifestFile, &cargo); err != nil {
 		return nil, err
@@ -100,11 +137,25 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err := decode(fsys, ToolchainFile, &tc); err != nil {
 		return nil, err
 	}
-	legacy, err := versionfile.Read(fsys, LegacyToolchainFile)
+
+	// rust-toolchain holds either a bare channel name or the TOML of
+	// rust-toolchain.toml; a [toolchain] table tells them apart.
+	// Reference: https://rust-lang.github.io/rustup/overrides.html#the-toolchain-file
+	data, _, err := detect.ReadFile(fsys, LegacyToolchainFile)
 	if err != nil {
 		return nil, err
 	}
+	var legacy string
+	if tomlTable.Match(data) {
+		if err := decode(fsys, LegacyToolchainFile, &legacyTC); err != nil {
+			return nil, err
+		}
+	} else if versions := versionfile.Parse(data); len(versions) > 0 {
+		legacy = versions[0]
+	}
 
+	rustVersion := packageKey(cargo.Package.RustVersion, cargo.Workspace.Package.RustVersion, "rust-version")
+	edition := packageKey(cargo.Package.Edition, cargo.Workspace.Package.Edition, "edition")
 	sources := []detect.VersionSource{
 		{
 			Version: tc.Toolchain.Channel,
@@ -115,12 +166,26 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 			Source:  ToolchainFile + " > toolchain > version",
 		},
 		{
+			Version: legacyTC.Toolchain.Channel,
+			Source:  LegacyToolchainFile + " > toolchain > channel",
+		},
+		{
+			Version: legacyTC.Toolchain.Version,
+			Source:  LegacyToolchainFile + " > toolchain > version",
+		},
+		{
 			Version: legacy,
 			Source:  LegacyToolchainFile,
 		},
 		{
-			Version: versionfile.FindNumber(cargo.Package.RustVersion),
-			Source:  ManifestFile + " > package > rust-version",
+			Version: versionfile.FindNumber(rustVersion.Version),
+			Source:  rustVersion.Source,
+		},
+		// The workspace's rust-version holds for the members that inherit it,
+		// so it is the best guess when the root package does not.
+		{
+			Version: versionfile.FindNumber(cargo.Workspace.Package.RustVersion),
+			Source:  ManifestFile + " > workspace > package > rust-version",
 		},
 	}
 	for _, name := range versionFiles {
@@ -137,8 +202,8 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	return []detect.Result{
 		detect.Tool(Name, append(sources,
 			detect.VersionSource{
-				Version: editionVersions[strings.TrimSpace(cargo.Package.Edition)],
-				Source:  ManifestFile + " > package > edition",
+				Version: editionVersions[strings.TrimSpace(edition.Version)],
+				Source:  edition.Source,
 			},
 			detect.VersionSource{
 				Version: DefaultVersion,

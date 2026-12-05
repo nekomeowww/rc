@@ -8,10 +8,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/enva/pkg/detect"
+	"github.com/nekomeowww/rc/enva/pkg/toolchains/packagejson"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/toolversions"
 )
 
-const testNode = "node"
+const (
+	testNode   = "node"
+	testPython = "python"
+)
 
 func TestDetector(t *testing.T) {
 	t.Parallel()
@@ -25,7 +29,7 @@ func TestDetector(t *testing.T) {
 		{
 			name: "reports nothing without mise files",
 			files: map[string]string{
-				"package.json": `{}`,
+				packagejson.JSONFile: `{}`,
 			},
 		},
 		{
@@ -38,6 +42,9 @@ func TestDetector(t *testing.T) {
 					Group:  detect.GroupToolManager,
 					Name:   Name,
 					Source: ConfigFile,
+					Env: map[string]string{
+						"FOO": "bar",
+					},
 				},
 			},
 		},
@@ -58,11 +65,14 @@ func TestDetector(t *testing.T) {
 					Group:   detect.GroupTool,
 					Name:    "go",
 					Version: "1.26",
-					Source:  "mise.toml > tools > core:go",
+					ExtraVersions: []string{
+						"1.25",
+					},
+					Source: "mise.toml > tools > core:go",
 				},
 				{
 					Group:   detect.GroupTool,
-					Name:    "python",
+					Name:    testPython,
 					Version: "3.13",
 					Source:  "mise.toml > tools > python",
 				},
@@ -76,7 +86,10 @@ func TestDetector(t *testing.T) {
 					Group:   detect.GroupTool,
 					Name:    testNode,
 					Version: "22.1.0",
-					Source:  toolversions.File,
+					ExtraVersions: []string{
+						"20",
+					},
+					Source: toolversions.File,
 				},
 			},
 		},
@@ -116,6 +129,156 @@ func TestDetector(t *testing.T) {
 					Name:    "go",
 					Version: "1.26.0",
 					Source:  toolversions.File,
+				},
+			},
+		},
+		{
+			name: "leaves a template version to mise",
+			files: map[string]string{
+				ConfigFile: "[tools]\ngo = '{{ exec(command=\"cat .go-version\") }}'\n" +
+					"python = { version = \"{{ env.PY }}\" }\n",
+				toolversions.File: "golang 1.26.0\n",
+			},
+			want: []detect.Result{
+				{
+					Group:  detect.GroupToolManager,
+					Name:   Name,
+					Source: ConfigFile,
+				},
+				{
+					Group:           detect.GroupTool,
+					Name:            "go",
+					ResolvedAtBuild: true,
+					Source:          "mise.toml > tools > go",
+				},
+				{
+					Group:           detect.GroupTool,
+					Name:            testPython,
+					ResolvedAtBuild: true,
+					Source:          "mise.toml > tools > python",
+				},
+			},
+		},
+		{
+			name: "reads idiomatic version files only for the tools the settings enable",
+			files: map[string]string{
+				ConfigFile: "[tools]\nruby = \"3.4\"\n\n[settings]\n" +
+					"idiomatic_version_file_enable_tools = [\"node\", \"pnpm\", \"ruby\", \"go\"]\n",
+				".node-version":      "22\n",
+				".python-version":    "3.13\n",
+				".ruby-version":      "3.3\n",
+				packagejson.JSONFile: `{"packageManager":"pnpm@10.0.0"}`,
+			},
+			want: []detect.Result{
+				{
+					Group:  detect.GroupToolManager,
+					Name:   Name,
+					Source: ConfigFile,
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    "ruby",
+					Version: "3.4",
+					Source:  "mise.toml > tools > ruby",
+				},
+				{
+					Group:           detect.GroupTool,
+					Name:            testNode,
+					ResolvedAtBuild: true,
+					Source:          ".node-version",
+				},
+				{
+					Group:           detect.GroupTool,
+					Name:            "pnpm",
+					ResolvedAtBuild: true,
+					Source:          "package.json",
+				},
+			},
+		},
+		{
+			name: "reads [env] values as written",
+			files: map[string]string{
+				ConfigFile: "[env]\n" +
+					"PLAIN = \"x\"\n" +
+					"TEMPLATE = \"{{ config_root }}/bin\"\n" +
+					"PORT = 4000\n" +
+					"DEBUG = true\n" +
+					"UNSET = false\n" +
+					"SECRET = { value = \"dev\", redact = true }\n" +
+					"FALLBACK = { default = \"on\" }\n" +
+					"NEEDED = { required = true }\n" +
+					"_.path = [\"bin\"]\n",
+			},
+			want: []detect.Result{
+				{
+					Group:  detect.GroupToolManager,
+					Name:   Name,
+					Source: ConfigFile,
+					Env: map[string]string{
+						"PLAIN":    "x",
+						"TEMPLATE": "{{ config_root }}/bin",
+						"PORT":     "4000",
+						"DEBUG":    "true",
+						"SECRET":   "dev",
+						"FALLBACK": "on",
+					},
+				},
+			},
+		},
+		{
+			name: "keeps the platforms a tool is limited to and the plugins",
+			files: map[string]string{
+				ConfigFile: "[plugins]\ngodot = \"https://example.com/vfox-godot.git\"\n\n[tools]\n" +
+					"godot = \"4.7.2-stable_mono\"\n" +
+					"swiftlint = { version = \"0.62.2\", os = [\"macos\", \"linux\"] }\n" +
+					"xcodegen = { version = \"2.46.0\", os = [\"darwin\"] }\n" +
+					"hk = { version = \"1\", os = [\"unix/x86_64\", \"win\", \"macos/aarch64\"] }\n",
+			},
+			want: []detect.Result{
+				{
+					Group:  detect.GroupToolManager,
+					Name:   Name,
+					Source: ConfigFile,
+					Plugins: map[string]string{
+						"godot": "https://example.com/vfox-godot.git",
+					},
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    "godot",
+					Version: "4.7.2-stable_mono",
+					Source:  "mise.toml > tools > godot",
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    "hk",
+					Version: "1",
+					Source:  "mise.toml > tools > hk",
+					Platforms: []string{
+						"linux/amd64",
+						"darwin/amd64",
+						"windows",
+						"darwin/arm64",
+					},
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    "swiftlint",
+					Version: "0.62.2",
+					Source:  "mise.toml > tools > swiftlint",
+					Platforms: []string{
+						"darwin",
+						"linux",
+					},
+				},
+				{
+					Group:   detect.GroupTool,
+					Name:    "xcodegen",
+					Version: "2.46.0",
+					Source:  "mise.toml > tools > xcodegen",
+					Platforms: []string{
+						"darwin",
+					},
 				},
 			},
 		},

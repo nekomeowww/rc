@@ -13,6 +13,9 @@
 !enva/go.mod
 !enva/go.sum
 
+# Re-include the activation scripts rc-kube embeds.
+!internal/rckube/activation/*.tmpl
+
 # Re-include shared image build helper scripts and Wayland runner runtime files.
 !images/scripts/**
 !images/runner-wayland/rootfs/**

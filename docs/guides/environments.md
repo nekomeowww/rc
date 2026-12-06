@@ -136,7 +136,7 @@ An environment's `spec.scope` is set when you create it and cannot be changed.
 | --- | --- | --- |
 | Provides | the Workspace's runner image and home volume | one directory, `/opt/rc/envs/<name>` |
 | Per Workspace | at most one | any number |
-| Active | always | when it is the default, or after `rc-env activate <name>` |
+| Active | always | when it is the default, or inside `enva shell <name>` / `enva run <name>` |
 | Writable in the Workspace | yes, the home is the Workspace's own copy | no, it is mounted read-only |
 | Edit sessions write to | the home | `/opt/rc/envs/<name>`. The home is a scratch directory that is thrown away. |
 
@@ -174,21 +174,24 @@ activation. Nothing is run again.
 In a Workspace, the Home environment is always active. A new shell also
 activates the default Prefix environment. Processes started without a shell,
 such as `rcctl exec dev -- python3 script.py`, get the Home environment and
-the default as well. In a shell, switch with `rc-env`:
+the default as well. To inspect, enter, or run commands in another mounted
+Prefix environment, use `enva`:
 
 ```sh
-rc-env list              # every Prefix environment; * marks the active one
-rc-env activate node     # deactivate the active one, then activate node
-rc-env deactivate        # back to the Home environment only
+enva list                      # every Prefix environment; * marks the active one
+enva status                    # active, default, and mounted environments with prefixes
+enva shell node                # start a subshell with node active (exit or Ctrl-D to leave)
+enva run node -- npm --version # run a single command in node without changing the current shell
 ```
 
-Activation sets `RC_ENV_ACTIVE` to the active environment's name and saves the
-values it replaces in `RC_ENV_SAVED_<VAR>`, so `rc-env deactivate` restores
-them. Switching applies only to the current shell and the processes it
-starts.
+`enva` is installed alongside `rc-kube` on `PATH`, so it works in any shell
+(including `bash`, `zsh`, `sh`, `fish`, and PowerShell) as well as in
+non-interactive `rcctl exec` commands without requiring shell function
+injection.
 
-`rc-env` comes from `/run/rc/env/profile.sh`, which rc-kube writes when the
-runtime Pod starts:
+On shell startup, `/run/rc/env/profile.sh` (and `C:\run\rc\env\profile.ps1` on
+Windows) restores `PATH` after login shell resets and runs the Home and active
+environment's shell hooks:
 
 - `sh` reads it through `ENV`, which rc-kube sets.
 - `bash` reads it when the image's startup files source it. The rc runner
@@ -197,7 +200,6 @@ runtime Pod starts:
   to your `~/.bashrc`.
 - `zsh` users add the same line to `~/.zshrc`.
 - In PowerShell on Windows, dot-source `C:\run\rc\env\profile.ps1`.
-- fish is not supported.
 
 ### What is and is not isolated
 
@@ -206,8 +208,9 @@ shell finds first, and nothing else:
 
 - Activation puts directories in front of `PATH` and sets variables. Tools
   from the runner image stay visible behind them. For example, the rc runner
-  image ships Node.js and Python 3, so after `rc-env deactivate`, `node` and
-  `python3` are the image's.
+  image ships Node.js and Python 3, so when no Prefix environment overrides
+  them (or after exiting an `enva shell`), `node` and `python3` fall back to
+  the image's.
 - Every Prefix environment of a Workspace is mounted all the time. Only
   activation changes, so a program can still use another environment by its
   full path.
@@ -504,20 +507,19 @@ Shells start with Python, and you switch to Node.js when you need it.
    ```
 
    ```sh
-   rc-env list            # "* py" and "  node"
+   enva list              # "* py" and "  node"
    python --version       # Python 3.12.x from py
-   rc-env activate node
+   enva shell node        # enter a subshell with node active
    node --version         # v22.12.0 from node
    echo "$RC_ENV_PREFIX"  # /opt/rc/envs/node
-   rc-env deactivate
-   node --version         # the runner image's own Node.js
+   exit                   # leave the node subshell, back to py
    ```
 
    A command started without a shell runs with `py` active. To run one with
-   `node`, start a login shell that activates it:
+   `node`, use `enva run`:
 
    ```sh
-   rcctl -n development exec polyglot -- bash -lc 'rc-env activate node && npm --version'
+   rcctl -n development exec polyglot -- enva run node -- npm --version
    ```
 
 You can also fill a Prefix environment by hand. Create another Prefix

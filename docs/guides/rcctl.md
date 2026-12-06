@@ -109,7 +109,7 @@ The examples use `ghcr.io/nekomeowww/rc/runner:<version>`. Use the runner image 
 What Workspace Environments need from the image:
 
 - Edit sessions do not depend on the image: the editor's rc-kube snapshots the files of the session, whatever shell you use. `rcctl env edit` starts `/bin/bash` unless you name another shell, as in `rcctl env edit dev -- /bin/sh`.
-- In a Workspace, processes get the Home and default environments without a shell, and `sh` gets `rc-env` through `ENV`. For `rc-env` in interactive `bash` or `zsh`, the image's startup files, or your own, must source `/run/rc/env/profile.sh`. The rc runner image does this in `/etc/profile.d/zz-rc-env.sh` and `/etc/bash.bashrc`.
+- In a Workspace, processes get the Home and default environments without a shell, and `enva` is injected alongside `rc-kube` on `PATH`. For shell hooks and login-shell `PATH` recovery in interactive `bash` or `zsh`, the image's startup files, or your own, should source `/run/rc/env/profile.sh` (the rc runner image does this in `/etc/profile.d/zz-rc-env.sh` and `/etc/bash.bashrc`).
 
 ### Temporary isolated run (`rcctl run`)
 

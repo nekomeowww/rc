@@ -61,7 +61,11 @@ func TestInstallCopiesRCKubeAndTini(t *testing.T) {
 	}
 	entries, err := os.ReadDir(target)
 	require.NoError(t, err)
-	assert.Len(t, entries, 2, "leave no temporary files")
+	assert.Len(t, entries, 3, "install rc-kube, tini, and enva symlink without temporary files")
+
+	linkTarget, err := os.Readlink(filepath.Join(target, EnvaName))
+	require.NoError(t, err)
+	assert.Equal(t, "rc-kube", linkTarget)
 }
 
 func TestInstallRequiresTini(t *testing.T) {

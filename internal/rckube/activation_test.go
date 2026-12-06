@@ -130,15 +130,14 @@ func TestWriteActivationScriptsLayout(t *testing.T) {
 	for _, name := range []string{
 		"profile.sh",
 		"profile.ps1",
+		"activation.json",
 		"home/activate.sh",
 		"home/activate.ps1",
 		"home/hooks.sh",
 		"home/hooks.ps1",
 		"home/hooks/0.sh",
 		"envs/node/activate.sh",
-		"envs/node/deactivate.sh",
 		"envs/node/activate.ps1",
-		"envs/node/deactivate.ps1",
 		"envs/py/hooks.sh",
 		"envs/py/hooks.ps1",
 		"envs/py/hooks/2.sh",
@@ -164,7 +163,6 @@ func TestWriteActivationScriptsLayout(t *testing.T) {
 const posixActivationTest = `
 fail() { printf 'FAIL %s\n' "$*"; exit 1; }
 check() { [ "$1" = "$2" ] || fail "$3: got [$1], want [$2]"; }
-snapshot() { env | grep -v -e '^_=' -e '^SHLVL=' -e '^PWD=' -e '^OLDPWD=' | LC_ALL=C sort; }
 
 . "$RC_TEST_DIRECTORY/profile.sh"
 check "$RC_ENV_ACTIVE" py "default environment"
@@ -179,37 +177,9 @@ check "${RC_ENV_SAVED_ONLY_PY+set}" "" "saved unset value"
 check "${home_hook:-}" ran "Home inline hook"
 check "${py_path_hook:-}" ran "py path hook"
 check "${py_inline_hook:-}" ran "py inline hook"
-check "$(rc_env list)" "  node
-* py" "list with py active"
 
 # A child shell keeps the environment it inherits instead of the default.
-rc_env activate node
-check "$(sh -c '. "$RC_TEST_DIRECTORY/profile.sh"; printf "%s %s" "$RC_ENV_ACTIVE" "$PATH"')" "node /opt/rc/envs/node/bin:/home/user/.local/bin:/usr/bin:/bin" "inherited environment"
-
-rc_env deactivate
-check "${RC_ENV_ACTIVE+set}" "" "nothing active after deactivate"
-check "$(rc_env list)" "  node
-  py" "list with nothing active"
-original=$(snapshot)
-
-rc_env activate py
-rc_env activate node
-check "$RC_ENV_ACTIVE" node "switched environment"
-check "${RC_ENV_PREFIX+set}" "" "node has no prefix"
-check "$PATH" "/opt/rc/envs/node/bin:/home/user/.local/bin:/usr/bin:/bin" "PATH after switching"
-check "$SHARED" node "variable after switching"
-check "${ONLY_PY+set}" "" "py variable after switching"
-check "${EMPTY}" "" "py variable restored after switching"
-
-if rc_env activate missing 2>"$RC_TEST_STDERR"; then fail "unknown environment succeeded"; fi
-check "$(cat "$RC_TEST_STDERR")" "rc-env: unknown environment: missing" "unknown environment message"
-check "$RC_ENV_ACTIVE" node "state after an unknown environment"
-
-rc_env deactivate
-check "${RC_ENV_PREFIX+set}" "" "no prefix after deactivate"
-check "$(snapshot)" "$original" "environment after a round trip"
-check "${ONLY_PY+set}" "" "unset variable after a round trip"
-check "${EMPTY+set}" set "empty variable after a round trip"
+check "$(RC_ENV_ACTIVE=node PATH=/usr/bin:/bin sh -c '. "$RC_TEST_DIRECTORY/profile.sh"; printf "%s %s %s" "$RC_ENV_ACTIVE" "$SHARED" "$PATH"')" "node node /opt/rc/envs/node/bin:/home/user/.local/bin:/usr/bin:/bin" "inherited environment"
 printf 'ok\n'
 `
 
@@ -257,35 +227,6 @@ func TestActivationScriptsInPOSIXShells(t *testing.T) {
 	}
 }
 
-func TestRCEnvInInteractivePOSIXShells(t *testing.T) {
-	t.Parallel()
-	interactive := map[string][]string{
-		testShellBash: {
-			"--norc",
-			"-i",
-		},
-		testShellZsh: {
-			"-f",
-			"-i",
-		},
-		"sh":          {"-i"},
-		testShellDash: {"-i"},
-	}
-	for _, shell := range posixShells(t) {
-		t.Run(filepath.Base(shell), func(t *testing.T) {
-			t.Parallel()
-			directory := writeTestActivation(t)
-			command := exec.Command(shell, interactive[filepath.Base(shell)]...)
-			command.Env = shellEnvironment(directory)
-			command.Stdin = strings.NewReader(". \"$RC_TEST_DIRECTORY/profile.sh\"\nrc-env activate node\nrc-env list\nrc-env bogus || echo \"status=$?\"\nexit\n")
-			stdout, err := command.Output()
-			require.NoError(t, err)
-			assert.Contains(t, string(stdout), "* node\n  py\n")
-			assert.Contains(t, string(stdout), "status=2")
-		})
-	}
-}
-
 // posixLoginShellTest runs in every POSIX shell under test. A login shell
 // such as bash -l inherits RC_ENV_ACTIVE, but Debian's /etc/profile resets
 // PATH before profile.d sources profile.sh, so the child starts from a PATH
@@ -300,12 +241,9 @@ activated="/opt/rc/envs/py/bin:/opt/company/bin:/home/user/.local/bin:/opt/rc/bi
 check "$PATH" "$activated" "PATH with the default"
 check "$(login 'printf "%s %s" "$RC_ENV_ACTIVE" "$PATH"')" "py /opt/rc/envs/py/bin:/opt/company/bin:/home/user/.local/bin:/opt/rc/bin:/usr/local/bin:/usr/bin:/bin" "login shell after a PATH reset"
 check "$(login 'printf "%s|%s|%s" "$SHARED" "${py_inline_hook:-}" "$RC_ENV_SAVED_SHARED"')" "py|ran|original" "login shell variables, hooks, and saved values"
-check "$(login 'rc_env deactivate; printf "%s %s" "${RC_ENV_ACTIVE+set}" "$SHARED"')" " original" "deactivate in a login shell"
 check "$("$RC_TEST_SHELL" -c '. "$RC_TEST_DIRECTORY/profile.sh"; printf "%s" "$PATH"')" "$activated" "child shell without a PATH reset"
-
-rc_env activate node
-check "$(login 'printf "%s %s" "$RC_ENV_ACTIVE" "$PATH"')" "node /opt/rc/envs/node/bin:/home/user/.local/bin:/opt/rc/bin:/usr/local/bin:/usr/bin:/bin" "login shell after switching"
-check "$(PATH="/opt/rc/envs/node/bin:/usr/bin:/opt/rc/envs/node/bin:/bin" "$RC_TEST_SHELL" -c '. "$RC_TEST_DIRECTORY/profile.sh"; printf "%s" "$PATH"')" "/opt/rc/envs/node/bin:/home/user/.local/bin:/opt/rc/bin:/usr/bin:/bin" "deduplicated PATH"
+check "$(RC_ENV_ACTIVE=node login 'printf "%s %s" "$RC_ENV_ACTIVE" "$PATH"')" "node /opt/rc/envs/node/bin:/home/user/.local/bin:/opt/rc/bin:/usr/local/bin:/usr/bin:/bin" "login shell with inherited environment"
+check "$(RC_ENV_ACTIVE=node PATH="/opt/rc/envs/node/bin:/usr/bin:/opt/rc/envs/node/bin:/bin" "$RC_TEST_SHELL" -c '. "$RC_TEST_DIRECTORY/profile.sh"; printf "%s" "$PATH"')" "/opt/rc/envs/node/bin:/home/user/.local/bin:/opt/rc/bin:/usr/bin:/bin" "deduplicated PATH"
 printf 'ok\n'
 `
 
@@ -405,18 +343,16 @@ func TestActivateProcessEnvironmentMatchesTheScripts(t *testing.T) {
 	assert.Equal(t, "1", os.Getenv("RC_ENV_HOME_ACTIVE"))
 	assert.Equal(t, filepath.Join(directory, ProfileScriptName), os.Getenv("ENV"))
 	assert.Equal(t, "/opt/rc/envs/py/bin:/opt/company/bin:/home/user/.local/bin:/usr/bin:/bin", os.Getenv("PATH"))
-	// A shell started from this environment applies them again, and
-	// deactivating restores what the process had before the default.
+	// A shell started from this environment runs the hooks and preserves the
+	// saved variables for later enva switching.
 	script := `
 . "$RC_TEST_DIRECTORY/profile.sh"
-printf '%s|%s|%s|' "$py_inline_hook" "$home_hook" "$HOME_TOOL"
-rc_env deactivate
-printf '%s|%s|%s|%s' "$PATH" "$SHARED" "${EMPTY+set}" "${ONLY_PY+set}"
+printf '%s|%s|%s|%s|%s' "$py_inline_hook" "$home_hook" "$HOME_TOOL" "$RC_ENV_SAVED_SHARED" "$PATH"
 `
 	for _, shell := range shells {
 		output, err := exec.Command(shell, "-c", script).Output()
 		require.NoError(t, err)
-		assert.Equal(t, "ran|ran|it's home|/home/user/.local/bin:/usr/bin:/bin|original|set|", string(output), shell)
+		assert.Equal(t, "ran|ran|it's home|original|/opt/rc/envs/py/bin:/opt/company/bin:/home/user/.local/bin:/usr/bin:/bin", string(output), shell)
 	}
 }
 
@@ -438,18 +374,7 @@ Check $env:RC_ENV_PREFIX '/opt/rc/envs/py' 'prefix of the default'
 Check $env:SHARED 'py' 'replaced variable'
 Check $env:RC_ENV_SAVED_SHARED 'original' 'saved value'
 Check $global:PyPathHook 'ran' 'py PowerShell hook'
-Check ((rc-env list) -join ',') '  node,* py' 'list'
-rc-env activate node
-Check $env:SHARED 'node' 'variable after switching'
-Check (Test-Path Env:ONLY_PY) $false 'py variable after switching'
-rc-env activate missing 2>$null
-Check $LASTEXITCODE 1 'unknown environment status'
-Check $env:RC_ENV_ACTIVE 'node' 'state after an unknown environment'
-rc-env deactivate
-Check (Test-Path Env:RC_ENV_PREFIX) $false 'no prefix after deactivate'
-Check $env:SHARED 'original' 'variable after a round trip'
-Check (Test-Path Env:RC_ENV_ACTIVE) $false 'nothing active'
-Check $env:PATH ('/home/user/.local/bin' + [IO.Path]::PathSeparator + $originalPath) 'PATH after a round trip'
+Check $env:PATH ('/opt/rc/envs/py/bin' + [IO.Path]::PathSeparator + '/opt/company/bin' + [IO.Path]::PathSeparator + '/home/user/.local/bin' + [IO.Path]::PathSeparator + $originalPath) 'PATH with default'
 'ok'
 `
 	command := exec.Command(pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script)
@@ -458,7 +383,7 @@ Check $env:PATH ('/home/user/.local/bin' + [IO.Path]::PathSeparator + $originalP
 	command.Stderr = &stderr
 	output, err := command.Output()
 	require.NoError(t, err, stderr.String())
-	assert.Equal(t, "rc-env: unknown environment: missing", strings.TrimSpace(stderr.String()))
+	assert.Empty(t, strings.TrimSpace(stderr.String()))
 	assert.Equal(t, "ok", strings.TrimSpace(string(output)))
 }
 

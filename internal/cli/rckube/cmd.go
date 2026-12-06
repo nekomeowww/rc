@@ -69,7 +69,7 @@ func NewCommand() *cobra.Command {
 		},
 	}
 	root.PersistentFlags().BoolVar(&hideKubernetesEnvironment, processruntime.HideKubernetesEnvironmentFlag, false, "Remove the KUBERNETES_* variables from the environment of started processes")
-	root.AddCommand(newServeCommand(), newProcessCommand(), newLifecycleCommand(), newHealthCommand(), newTranscriptCommand(), newCopyFromCommand(), newCopyToCommand(), newInstallCommand(), newEnvCommand())
+	root.AddCommand(newServeCommand(), newProcessCommand(), newLifecycleCommand(), newHealthCommand(), newTranscriptCommand(), newCopyFromCommand(), newCopyToCommand(), newInstallCommand(), newEnvCommand(), NewEnvaCommand())
 
 	return root
 }
@@ -380,7 +380,7 @@ func newServeCommand() *cobra.Command {
 	command.Flags().StringVar(&stateDirectory, "state-dir", rcnative.Current().StateDirectory(), "Persistent process state directory")
 	command.Flags().StringVar(&initializeActions, "initialize-actions", "", "Lifecycle actions run in the runtime container before readiness")
 	command.Flags().StringVar(&encodedServices, "services", "", "Base64url-encoded resident services to keep running")
-	command.Flags().StringVar(&activationFile, processruntime.ActivationFileFlag, "", "JSON runtime activation file whose scripts rc-env and new shells use")
+	command.Flags().StringVar(&activationFile, processruntime.ActivationFileFlag, "", "JSON runtime activation file whose scripts enva and new shells use")
 	command.Flags().BoolVar(&editSession, processruntime.EditSessionFlag, false, "Snapshot the files of an environment edit session when it starts, for env propose")
 	command.Flags().DurationVar(&stopGrace, "stop-grace", 10*time.Second, "Process stop grace period before forced tree termination")
 	command.Flags().Int64Var(&maxTranscriptBytes, "max-transcript-bytes", 64<<20, "Maximum durable bytes retained per process; zero disables")

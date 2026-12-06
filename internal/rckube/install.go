@@ -29,6 +29,10 @@ import (
 const (
 	// TiniName is the file name of the tini that rc-kube keeps next to itself.
 	TiniName = "tini"
+	// EnvaName is the multi-call symlink name installed next to rc-kube so
+	// users and agents can run "enva shell", "enva run", "enva list", and
+	// "enva status" directly from PATH.
+	EnvaName = "enva"
 	// InitVariable names an image program that starts rc-kube serve when the
 	// container starts it as PID 1. rc-kube runs it as
 	// "$RC_KUBE_INIT RC-KUBE serve ARGUMENTS...", where RC-KUBE is the path of
@@ -39,8 +43,9 @@ const (
 )
 
 // Install copies the rc-kube executable and the tini next to it into
-// directory. A Linux runtime Pod runs it in an init container, so that the
-// runtime runs the rc-kube of the controller and not the one of its image.
+// directory, and installs the enva multi-call entrypoint alongside rc-kube.
+// A Linux runtime Pod runs it in an init container, so that the runtime runs
+// the rc-kube of the controller and not the one of its image.
 func Install(executable, directory string) error {
 	sources := []string{
 		executable,
@@ -50,6 +55,27 @@ func Install(executable, directory string) error {
 		if err := installFile(source, filepath.Join(directory, filepath.Base(source))); err != nil {
 			return err
 		}
+	}
+
+	return installSymlink(filepath.Base(executable), filepath.Join(directory, EnvaName))
+}
+
+// installSymlink atomically replaces target with a symlink pointing to linkTarget.
+func installSymlink(linkTarget, target string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+"-*")
+	if err != nil {
+		return fmt.Errorf("create temp path for %s: %w", target, err)
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	_ = os.Remove(tmpPath)
+
+	if err := os.Symlink(linkTarget, tmpPath); err != nil {
+		return fmt.Errorf("create symlink %s -> %s: %w", target, linkTarget, err)
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("install symlink %s: %w", target, err)
 	}
 
 	return nil

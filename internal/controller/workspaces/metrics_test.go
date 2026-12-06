@@ -369,7 +369,7 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 	require.True(t, found)
 	assert.Equal(t, int64(1), resumeOK.Value)
 
-	// Start durations: cold=12s, resume=5s
+	// Start durations: cold=10s (12-2), resume=5s
 	startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints
 	coldDur, found := findCtrlHistDP(
 		t,
@@ -378,7 +378,7 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 		metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeSuccess),
 	)
 	require.True(t, found)
-	assert.InDelta(t, 12.0, coldDur.Sum, 1e-6)
+	assert.InDelta(t, 10.0, coldDur.Sum, 1e-6)
 
 	resumeDur, found := findCtrlHistDP(
 		t,
@@ -418,4 +418,416 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 	require.True(t, found)
 	assert.Equal(t, uint64(1), suspendedDur.Count)
 	assert.InDelta(t, 600.0, suspendedDur.Sum, 1e-6)
+}
+
+func newTestWorkspaceMetricsReconciler(t *testing.T) (*WorkspaceReconciler, *sdkmetric.ManualReader) {
+	t.Helper()
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() {
+		assert.NoError(t, mp.Shutdown(context.Background()))
+	})
+
+	wm, err := metrics.NewWorkspaceMetrics(mp.Meter(metrics.InstrumentationName))
+	require.NoError(t, err)
+
+	return &WorkspaceReconciler{
+		Metrics: wm,
+	}, reader
+}
+
+// ROOT CAUSE:
+//
+// Resuming or rescheduling a weeks-old Workspace recorded multi-week values for
+// rc_workspace_start_duration_seconds under kind="cold" because:
+//  1. Resume detection only checked before.suspendedAt != nil, missing older
+//     suspended Workspaces whose Ready condition had Reason="Suspended" without
+//     status.suspendedAt populated.
+//  2. recordWorkspaceStartOnset, recordWorkspaceStartSuccess, and
+//     recordWorkspaceStartFailure fell back to after.CreationTimestamp.Time
+//     when metricsTracker had no in-memory entry, measuring the CR's age instead
+//     of the start operation duration.
+//
+// The fix detects resume from either status.suspendedAt or Ready.Reason==Suspended,
+// anchors onset at now, and only falls back to before.ready.LastTransitionTime
+// when Ready=False with Reason Starting or Provisioning (skipping untracked starts
+// instead of emitting CreationTimestamp age).
+func TestWorkspaceStartDuration(t *testing.T) {
+	t.Parallel()
+
+	const twoWeeks = 14 * 24 * time.Hour
+
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	key := types.NamespacedName{
+		Namespace: testTenantA,
+		Name:      "ws-old",
+	}
+
+	t.Run("resuming two-week-old suspended workspace with SuspendedAt records resume seconds", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		ctx := context.Background()
+		suspendedAt := metav1.NewTime(t0.Add(time.Hour))
+		resumeAt := t0.Add(twoWeeks)
+
+		ws := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              key.Name,
+				Namespace:         key.Namespace,
+				Generation:        2,
+				CreationTimestamp: metav1.NewTime(t0),
+			},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				SuspendedAt: &suspendedAt,
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						Reason:             reasonSuspended,
+						LastTransitionTime: suspendedAt,
+					},
+				},
+			},
+		}
+
+		before := captureWorkspaceStatusSnapshot(ws)
+		ws.Status.SuspendedAt = nil
+		ws.Status.Conditions[0].Reason = reasonStarting
+		ws.Status.Conditions[0].LastTransitionTime = metav1.NewTime(resumeAt)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 2, resumeAt)
+
+		before = captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionTrue, testWorkspaceReadyReason, 2, resumeAt.Add(5*time.Second))
+
+		collected := collectControllerMetrics(t, reader)
+		startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints
+		resumeDur, found := findCtrlHistDP(
+			t,
+			startDurDPs,
+			metrics.AttrWorkspaceStartKind.String(metrics.WorkspaceStartKindResume),
+			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeSuccess),
+		)
+		require.True(t, found)
+		assert.Equal(t, uint64(1), resumeDur.Count)
+		assert.InDelta(t, 5.0, resumeDur.Sum, 1e-6)
+	})
+
+	t.Run("resuming two-week-old suspended workspace without SuspendedAt records resume seconds", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		ctx := context.Background()
+		suspendedAt := metav1.NewTime(t0.Add(time.Hour))
+		resumeAt := t0.Add(twoWeeks)
+
+		ws := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              key.Name,
+				Namespace:         key.Namespace,
+				Generation:        2,
+				CreationTimestamp: metav1.NewTime(t0),
+			},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						Reason:             reasonSuspended,
+						LastTransitionTime: suspendedAt,
+					},
+				},
+			},
+		}
+
+		before := captureWorkspaceStatusSnapshot(ws)
+		ws.Status.Conditions[0].Reason = reasonStarting
+		ws.Status.Conditions[0].LastTransitionTime = metav1.NewTime(resumeAt)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 2, resumeAt)
+
+		before = captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionTrue, testWorkspaceReadyReason, 2, resumeAt.Add(6*time.Second))
+
+		collected := collectControllerMetrics(t, reader)
+		startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints
+		resumeDur, found := findCtrlHistDP(
+			t,
+			startDurDPs,
+			metrics.AttrWorkspaceStartKind.String(metrics.WorkspaceStartKindResume),
+			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeSuccess),
+		)
+		require.True(t, found)
+		assert.Equal(t, uint64(1), resumeDur.Count)
+		assert.InDelta(t, 6.0, resumeDur.Sum, 1e-6)
+
+		_, coldFound := findCtrlHistDP(
+			t,
+			startDurDPs,
+			metrics.AttrWorkspaceStartKind.String(metrics.WorkspaceStartKindCold),
+			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeSuccess),
+		)
+		assert.False(t, coldFound)
+	})
+
+	t.Run("resuming two-week-old workspace after controller restart uses Starting LastTransitionTime", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		ctx := context.Background()
+		resumeAt := t0.Add(twoWeeks)
+
+		// Controller restarted mid-resume: metricsTracker is empty, Ready=False/Starting.
+		ws := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              key.Name,
+				Namespace:         key.Namespace,
+				Generation:        2,
+				CreationTimestamp: metav1.NewTime(t0),
+			},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						Reason:             reasonStarting,
+						LastTransitionTime: metav1.NewTime(resumeAt),
+					},
+				},
+			},
+		}
+
+		before := captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionTrue, testWorkspaceReadyReason, 2, resumeAt.Add(7*time.Second))
+
+		collected := collectControllerMetrics(t, reader)
+		startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints
+		require.Len(t, startDurDPs, 1)
+		assert.Equal(t, uint64(1), startDurDPs[0].Count)
+		assert.InDelta(t, 7.0, startDurDPs[0].Sum, 1e-6)
+	})
+
+	t.Run("two-week-old workspace failing start without tracked attempt skips bogus creation age", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		ctx := context.Background()
+		now := t0.Add(twoWeeks)
+
+		ws := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              key.Name,
+				Namespace:         key.Namespace,
+				Generation:        2,
+				CreationTimestamp: metav1.NewTime(t0),
+			},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				ObservedGeneration: 1,
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						Reason:             workspacesv1alpha1.WorkspaceReasonRuntimeTerminal,
+						LastTransitionTime: metav1.NewTime(t0.Add(24 * time.Hour)),
+					},
+				},
+			},
+		}
+
+		before := captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonUnschedulable, 2, now)
+
+		collected := collectControllerMetrics(t, reader)
+		_, hasStartDur := collected[metrics.MetricWorkspaceStartDuration]
+		assert.False(t, hasStartDur)
+	})
+
+	t.Run("two-week-old workspace failing start after controller restart uses Provisioning LastTransitionTime", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		ctx := context.Background()
+		startedAt := t0.Add(twoWeeks)
+
+		ws := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              key.Name,
+				Namespace:         key.Namespace,
+				Generation:        2,
+				CreationTimestamp: metav1.NewTime(t0),
+			},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						Reason:             reasonProvisioning,
+						LastTransitionTime: metav1.NewTime(startedAt),
+					},
+				},
+			},
+		}
+
+		before := captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonUnschedulable, 2, startedAt.Add(8*time.Second))
+
+		collected := collectControllerMetrics(t, reader)
+		startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints
+		failDur, found := findCtrlHistDP(
+			t,
+			startDurDPs,
+			metrics.AttrWorkspaceStartKind.String(metrics.WorkspaceStartKindCold),
+			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeFailure),
+			metrics.AttrErrorType.String("unschedulable"),
+		)
+		require.True(t, found)
+		assert.Equal(t, uint64(1), failDur.Count)
+		assert.InDelta(t, 8.0, failDur.Sum, 1e-6)
+	})
+
+	t.Run("two-week-old workspace recovering without tracked start or Starting condition skips bogus duration", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		ctx := context.Background()
+		now := t0.Add(twoWeeks)
+
+		ws := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              key.Name,
+				Namespace:         key.Namespace,
+				Generation:        2,
+				CreationTimestamp: metav1.NewTime(t0),
+			},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						Reason:             workspacesv1alpha1.WorkspaceReasonUnschedulable,
+						LastTransitionTime: metav1.NewTime(t0.Add(24 * time.Hour)),
+					},
+				},
+			},
+		}
+
+		before := captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionTrue, testWorkspaceReadyReason, 2, now)
+
+		collected := collectControllerMetrics(t, reader)
+		_, hasStartDur := collected[metrics.MetricWorkspaceStartDuration]
+		assert.False(t, hasStartDur)
+	})
+
+	t.Run("brand-new cold start uses onset time and falls back to Starting LastTransitionTime on restart", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		ctx := context.Background()
+
+		ws := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              key.Name,
+				Namespace:         key.Namespace,
+				Generation:        1,
+				CreationTimestamp: metav1.NewTime(t0),
+			},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			},
+		}
+
+		// Normal cold start: onset at t0+3s, ready at t0+11s -> 8s (not 11s from CreationTimestamp).
+		before := captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 1, t0.Add(3*time.Second))
+		ws.Status.Conditions = []metav1.Condition{
+			{
+				Type:               workspacesv1alpha1.WorkspaceConditionReady,
+				Status:             metav1.ConditionFalse,
+				Reason:             reasonStarting,
+				LastTransitionTime: metav1.NewTime(t0.Add(3 * time.Second)),
+			},
+		}
+
+		before = captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionTrue, testWorkspaceReadyReason, 1, t0.Add(11*time.Second))
+
+		// Cold start with controller restart mid-start on another Workspace.
+		rRestarted, readerRestarted := newTestWorkspaceMetricsReconciler(t)
+		ws2 := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "ws-new-2",
+				Namespace:         key.Namespace,
+				Generation:        1,
+				CreationTimestamp: metav1.NewTime(t0),
+			},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						Reason:             reasonStarting,
+						LastTransitionTime: metav1.NewTime(t0.Add(4 * time.Second)),
+					},
+				},
+			},
+		}
+		before2 := captureWorkspaceStatusSnapshot(ws2)
+		rRestarted.recordWorkspaceTransition(
+			ctx,
+			types.NamespacedName{
+				Namespace: ws2.Namespace,
+				Name:      ws2.Name,
+			},
+			before2,
+			ws2,
+			metav1.ConditionTrue,
+			testWorkspaceReadyReason,
+			1,
+			t0.Add(13*time.Second),
+		)
+
+		collected := collectControllerMetrics(t, reader)
+		coldDur, found := findCtrlHistDP(
+			t,
+			collected[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints,
+			metrics.AttrWorkspaceStartKind.String(metrics.WorkspaceStartKindCold),
+			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeSuccess),
+		)
+		require.True(t, found)
+		assert.Equal(t, uint64(1), coldDur.Count)
+		assert.InDelta(t, 8.0, coldDur.Sum, 1e-6)
+
+		collectedRestarted := collectControllerMetrics(t, readerRestarted)
+		coldDurRestarted, found := findCtrlHistDP(
+			t,
+			collectedRestarted[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints,
+			metrics.AttrWorkspaceStartKind.String(metrics.WorkspaceStartKindCold),
+			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeSuccess),
+		)
+		require.True(t, found)
+		assert.Equal(t, uint64(1), coldDurRestarted.Count)
+		assert.InDelta(t, 9.0, coldDurRestarted.Sum, 1e-6)
+	})
 }

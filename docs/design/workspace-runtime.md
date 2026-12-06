@@ -312,16 +312,19 @@ the builder configs of replayed environments, and mounts it at
 the file, rc-kube writes
 `<run>/env/`, which is `/run/rc/env` on Linux:
 
-- `envs/<name>/activate.sh` and `deactivate.sh`, and `.ps1` equivalents for
-  PowerShell. Activating saves each replaced value in `RC_ENV_SAVED_<VAR>`,
-  leaves that variable unset when `<VAR>` was unset, and sets `RC_ENV_ACTIVE`.
-  Deactivating restores the saved values exactly, except for what shell hooks
-  changed;
-- `profile.sh` and `profile.ps1`, which define `rc-env activate <name>`,
-  `rc-env deactivate`, and `rc-env list`, and activate the default in a shell
-  that did not inherit an active environment. The runner image sources
-  `profile.sh` from `/etc/profile.d/zz-rc-env.sh` and `/etc/bash.bashrc`, and
-  rc-kube sets `ENV` for `sh`. fish is not supported.
+- `envs/<name>/activate.sh` and `activate.ps1`, which apply the initial or
+  inherited Prefix environment variables, `PATH` entries, and shell hooks on
+  shell startup, saving replaced values in `RC_ENV_SAVED_<VAR>` so later
+  `enva` switches restore them cleanly;
+- `activation.json`, the `RuntimeActivation` metadata read by the `enva` CLI
+  (installed as a multi-call symlink alongside `rc-kube` on `PATH`), which
+  provides `enva shell [NAME]`, `enva run NAME -- CMD`, `enva list`, and
+  `enva status` across all shells and non-interactive commands;
+- `profile.sh` and `profile.ps1`, thin shell startup hooks that restore
+  `PATH` after a login shell reset and run the Home and active environment
+  shell hooks. The runner image sources `profile.sh` from
+  `/etc/profile.d/zz-rc-env.sh` and `/etc/bash.bashrc`, and rc-kube sets
+  `ENV` for `sh`.
 
 rc-kube also applies the Home activation and the default to its own
 environment. Processes started without a shell, such as a WorkspaceExec

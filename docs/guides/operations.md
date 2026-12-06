@@ -32,7 +32,7 @@ Because `rc-kube` and `tini` are injected automatically, a custom Linux image on
 1. The tools and runtimes your Workspace requires, plus a POSIX shell for lifecycle scripts.
 2. Files accessible to UID/GID `1000` (the runtime user).
 3. `rc-kube` on `PATH` only if you want `rcctl logs` to inspect a **suspended** Workspace (the log-reader helper Pod uses the Workspace image).
-4. For `rc-env` in interactive `bash` or `zsh`, startup files that source `/run/rc/env/profile.sh`, as the rc runner image does in `/etc/profile.d/zz-rc-env.sh` and `/etc/bash.bashrc`. Environment edit sessions need nothing from the image. See [Workspace Environments](environments.md#activation-and-switching-per-shell).
+4. For shell hooks and login-shell `PATH` recovery in interactive `bash` or `zsh`, startup files that source `/run/rc/env/profile.sh`, as the rc runner image does in `/etc/profile.d/zz-rc-env.sh` and `/etc/bash.bashrc`. Environment edit sessions need nothing from the image. See [Workspace Environments](environments.md#activation-and-switching-per-shell).
 
 ### Init systems and process reaping
 

@@ -18,20 +18,36 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/nekomeowww/rc/internal/cli/rckube"
+	runtime "github.com/nekomeowww/rc/internal/rckube"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	program := strings.TrimSuffix(strings.ToLower(filepath.Base(os.Args[0])), ".exe")
 	command := rckube.NewCommand()
+	prefix := "rc-kube"
+	if program == runtime.EnvaName {
+		command = rckube.NewEnvaCommand()
+		prefix = runtime.EnvaName
+	}
+
 	if err := command.ExecuteContext(ctx); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "rc-kube: error: %v\n", err)
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+			os.Exit(exitErr.ExitCode())
+		}
+		_, _ = fmt.Fprintf(os.Stderr, "%s: error: %v\n", prefix, err)
 		os.Exit(2)
 	}
 }

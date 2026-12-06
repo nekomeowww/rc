@@ -41,11 +41,18 @@ const (
 	// holds the activation scripts, such as /run/rc/env on Linux.
 	ActivationDirectoryName = EnvDirectoryName
 	// ProfileScriptName is the POSIX profile stub under the activation
-	// directory. Shells source it to get rc-env.
+	// directory. Shells source it to restore PATH and run shell hooks.
 	ProfileScriptName = "profile.sh"
 	// PowerShellProfileScriptName is the PowerShell profile stub under the
 	// activation directory.
 	PowerShellProfileScriptName = "profile.ps1"
+	// ActivationMetadataFileName stores the RuntimeActivation JSON inside the
+	// activation directory so enva can inspect and switch environments without
+	// parsing shell scripts.
+	ActivationMetadataFileName = "activation.json"
+	// ActivationDirectoryVariable names the environment variable that points
+	// enva to the activation directory (defaults to /run/rc/env on Linux).
+	ActivationDirectoryVariable = processruntime.ActivationStatePrefix + "DIR"
 	// defaultEnvironmentFileName holds the name of the default Prefix
 	// environment on one line.
 	defaultEnvironmentFileName = "default"
@@ -162,10 +169,11 @@ func PrepareActivation(path, directory string, opts ...ActivationOption) error {
 // writeActivationScripts replaces directory with the activation scripts of
 // activation:
 //
-//	profile.sh, profile.ps1                rc-env, sourced when a shell starts
+//	profile.sh, profile.ps1                shell startup hook (PATH + hooks)
+//	activation.json                        RuntimeActivation metadata for enva
 //	default                                the default Prefix environment, if any
 //	home/activate.sh, home/activate.ps1    the Home environment
-//	envs/<name>/activate.sh, activate.ps1, deactivate.sh, deactivate.ps1
+//	envs/<name>/activate.sh, activate.ps1  startup activation per environment
 //	home or envs/<name>: hooks.sh, hooks.ps1, and hooks/<n>.sh for inline hooks
 func writeActivationScripts(directory string, activation processruntime.RuntimeActivation, opts ...ActivationOption) error {
 	options := activationOptions{
@@ -251,7 +259,7 @@ func writeActivationScripts(directory string, activation processruntime.RuntimeA
 		if err := renderHooks(data, "envs", environment.Name); err != nil {
 			return err
 		}
-		for _, script := range []string{"activate.sh", "deactivate.sh", "activate.ps1", "deactivate.ps1"} {
+		for _, script := range []string{"activate.sh", "activate.ps1"} {
 			if err := render(script, data, "envs", environment.Name, script); err != nil {
 				return err
 			}
@@ -263,6 +271,13 @@ func writeActivationScripts(directory string, activation processruntime.RuntimeA
 		return err
 	}
 	if err := render("profile.ps1", home, PowerShellProfileScriptName); err != nil {
+		return err
+	}
+	metadata, err := json.Marshal(activation)
+	if err != nil {
+		return fmt.Errorf("marshal runtime activation metadata: %w", err)
+	}
+	if err := write(metadata, ActivationMetadataFileName); err != nil {
 		return err
 	}
 	shells := home
@@ -311,6 +326,9 @@ func activateProcessEnvironment(directory string, activation processruntime.Runt
 	}
 	if err := os.Setenv(homeActiveVariable, "1"); err != nil {
 		return fmt.Errorf("set %s: %w", homeActiveVariable, err)
+	}
+	if err := os.Setenv(ActivationDirectoryVariable, directory); err != nil {
+		return fmt.Errorf("set %s: %w", ActivationDirectoryVariable, err)
 	}
 	if _, found := os.LookupEnv("ENV"); !found && runtime.GOOS != runtimeOSWindows {
 		if err := os.Setenv("ENV", filepath.Join(directory, ProfileScriptName)); err != nil {

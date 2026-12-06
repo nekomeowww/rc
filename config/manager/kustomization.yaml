@@ -13,10 +13,10 @@ images:
   newTag: dev-20260824-submodules
 - name: rc-kube
   newName: ghcr.io/nekomeowww/rc/rc-kube
-  newTag: latest
+  newTag: latest@sha256:c84bd87b6687f3094eddb2cfe53fc625e1050bef7509ad5d614c7a398fc3ee44
 - name: env-tools
   newName: ghcr.io/nekomeowww/rc/env-tools
-  newTag: latest
+  newTag: latest@sha256:ab5968ce11ff452c8318be477bbc5a6c1dd0b6fb31aed784e2368471e47c27a2
 
 configurations:
 - kustomizeconfig.yaml

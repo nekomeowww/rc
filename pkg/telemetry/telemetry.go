@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/contrib/exporters/autoexport"
 	"go.opentelemetry.io/contrib/instrumentation/runtime"
 	"go.opentelemetry.io/otel"
@@ -183,27 +184,26 @@ func anyEnvSet(keys ...string) bool {
 }
 
 func buildResource(ctx context.Context, cfg Config) (*resource.Resource, error) {
-	opts := []resource.Option{
-		resource.WithTelemetrySDK(),
-		resource.WithProcessRuntimeName(),
-		resource.WithProcessRuntimeVersion(),
-		resource.WithHost(),
+	defaults := []attribute.KeyValue{
+		semconv.ServiceInstanceID(uuid.NewString()),
 	}
-
-	var defaults []attribute.KeyValue
 	if name := strings.TrimSpace(cfg.ServiceName); name != "" {
 		defaults = append(defaults, semconv.ServiceName(name))
 	}
 	if version := strings.TrimSpace(cfg.ServiceVersion); version != "" {
 		defaults = append(defaults, semconv.ServiceVersion(version))
 	}
-	if len(defaults) > 0 {
-		opts = append(opts, resource.WithAttributes(defaults...))
-	}
 
 	// Apply WithFromEnv after defaults so OTEL_SERVICE_NAME and
-	// OTEL_RESOURCE_ATTRIBUTES override cfg fallbacks.
-	opts = append(opts, resource.WithFromEnv())
+	// OTEL_RESOURCE_ATTRIBUTES override cfg and generated instance ID fallbacks.
+	opts := []resource.Option{
+		resource.WithTelemetrySDK(),
+		resource.WithProcessRuntimeName(),
+		resource.WithProcessRuntimeVersion(),
+		resource.WithHost(),
+		resource.WithAttributes(defaults...),
+		resource.WithFromEnv(),
+	}
 
 	res, err := resource.New(ctx, opts...)
 	if err != nil && !errors.Is(err, resource.ErrPartialResource) {

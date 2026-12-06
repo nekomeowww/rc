@@ -35,6 +35,38 @@ import (
 	"github.com/nekomeowww/rc/internal/rcnative"
 )
 
+// ShellFormat selects the syntax rendered by EnvironmentDiff.Format.
+type ShellFormat string
+
+const (
+	// ShellFormatPOSIX renders POSIX shell export/unset statements (sh, bash, zsh).
+	ShellFormatPOSIX ShellFormat = "posix"
+	// ShellFormatFish renders fish set -gx / set -e statements.
+	ShellFormatFish ShellFormat = "fish"
+	// ShellFormatPowerShell renders PowerShell Set-Item / Remove-Item statements.
+	ShellFormatPowerShell ShellFormat = "pwsh"
+)
+
+const (
+	shellNameBash       = "bash"
+	shellNamePowerShell = "powershell"
+)
+
+// ParseShellFormat validates a shell format name or common alias (sh, bash,
+// zsh, posix, fish, pwsh, powershell).
+func ParseShellFormat(name string) (ShellFormat, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", string(ShellFormatPOSIX), "sh", shellNameBash, "zsh":
+		return ShellFormatPOSIX, nil
+	case string(ShellFormatFish):
+		return ShellFormatFish, nil
+	case string(ShellFormatPowerShell), shellNamePowerShell:
+		return ShellFormatPowerShell, nil
+	default:
+		return "", fmt.Errorf("unsupported shell format %q (supported: posix, fish, pwsh)", name)
+	}
+}
+
 // ActivationDirectory returns the directory holding the runtime activation
 // metadata and shell scripts: RC_ENV_DIR when set, or the platform runtime
 // default such as /run/rc/env on Linux.
@@ -45,17 +77,59 @@ func ActivationDirectory() string {
 	)
 }
 
-// ActiveEnvironment returns the currently active Prefix environment name from
-// environ, or an empty string when none is active.
+// ActiveEnvironment returns the raw RC_ENV_ACTIVE value from environ, or an
+// empty string when none is active.
 func ActiveEnvironment(environ []string) string {
 	_, value, _ := utils.LookupEnv(environ, activeEnvironmentVariable)
 
 	return value
 }
 
+// ActiveEnvironments returns the ordered list of currently active Prefix
+// environment names recorded in environ.
+func ActiveEnvironments(environ []string) []string {
+	return splitEnvironmentNames(ActiveEnvironment(environ))
+}
+
+// EnvironmentDiff describes the variable mutations needed to transition from a
+// base environment to a target environment.
+type EnvironmentDiff struct {
+	Set   map[string]string `json:"set"`
+	Unset []string          `json:"unset"`
+}
+
+// Format renders diff as shell statements in format so callers can apply it
+// with eval / source / Invoke-Expression.
+func (diff EnvironmentDiff) Format(format ShellFormat) string {
+	var output strings.Builder
+	for _, key := range diff.Unset {
+		switch format {
+		case ShellFormatFish:
+			fmt.Fprintf(&output, "set -e %s\n", key)
+		case ShellFormatPowerShell:
+			fmt.Fprintf(&output, "Remove-Item -LiteralPath %s -ErrorAction SilentlyContinue\n", powerShellQuote("Env:"+key))
+		default:
+			fmt.Fprintf(&output, "unset %s\n", key)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(diff.Set)) {
+		value := diff.Set[key]
+		switch format {
+		case ShellFormatFish:
+			fmt.Fprintf(&output, "set -gx %s %s\n", key, fishQuote(value))
+		case ShellFormatPowerShell:
+			fmt.Fprintf(&output, "Set-Item -LiteralPath %s -Value %s\n", powerShellQuote("Env:"+key), powerShellQuote(value))
+		default:
+			fmt.Fprintf(&output, "export %s=%s\n", key, posixQuote(value))
+		}
+	}
+
+	return output.String()
+}
+
 // RuntimeEnvironments holds the validated Prefix environments mounted in a
 // Workspace runtime and computes child process environments when switching
-// between them.
+// between or stacking them.
 type RuntimeEnvironments struct {
 	directory  string
 	activation processruntime.RuntimeActivation
@@ -94,61 +168,106 @@ func (environments *RuntimeEnvironments) Environments() []processruntime.Environ
 	return environments.activation.Environments
 }
 
-// Resolve returns the named Prefix environment, or an error when it is not
-// mounted. An empty name falls back to the default environment.
+// Resolve returns the named Prefix environment, or an error listing available
+// environments when it is not mounted. An empty name falls back to the default
+// environment.
 func (environments *RuntimeEnvironments) Resolve(name string) (processruntime.EnvironmentActivation, error) {
 	target := cmp.Or(strings.TrimSpace(name), environments.activation.Default)
 	if target == "" {
-		return processruntime.EnvironmentActivation{}, fmt.Errorf("no environment specified and no default environment is configured")
+		return processruntime.EnvironmentActivation{}, environments.missingDefaultError()
 	}
 
 	found, ok := lo.Find(environments.activation.Environments, func(environment processruntime.EnvironmentActivation) bool {
 		return environment.Name == target
 	})
 	if !ok {
-		return processruntime.EnvironmentActivation{}, fmt.Errorf("unknown environment %q", target)
+		return processruntime.EnvironmentActivation{}, environments.unknownEnvironmentError(target)
 	}
 
 	return found, nil
 }
 
+// ResolveSpec resolves a single environment name or a comma-separated list of
+// environment names to stack in order (later names layer on top of earlier
+// ones). An empty spec falls back to the default environment.
+func (environments *RuntimeEnvironments) ResolveSpec(spec string) ([]processruntime.EnvironmentActivation, error) {
+	trimmed := strings.TrimSpace(spec)
+	if trimmed == "" {
+		target, err := environments.Resolve("")
+		if err != nil {
+			return nil, err
+		}
+
+		return []processruntime.EnvironmentActivation{target}, nil
+	}
+
+	parts := strings.Split(trimmed, ",")
+	names := make([]string, 0, len(parts))
+	for _, part := range parts {
+		name := strings.TrimSpace(part)
+		if name == "" {
+			return nil, fmt.Errorf("empty environment name in %q", spec)
+		}
+		names = append(names, name)
+	}
+
+	uniqueNames := lo.Uniq(names)
+	resolved := make([]processruntime.EnvironmentActivation, 0, len(uniqueNames))
+	for _, name := range uniqueNames {
+		target, err := environments.Resolve(name)
+		if err != nil {
+			return nil, err
+		}
+		resolved = append(resolved, target)
+	}
+
+	return resolved, nil
+}
+
 // BuildEnvironment derives a child process environment from baseEnv with the
-// named Prefix environment active. Any previously active Prefix environment
-// recorded in baseEnv is deactivated first so switching leaves no stale
-// variables or duplicate PATH entries.
-func (environments *RuntimeEnvironments) BuildEnvironment(baseEnv []string, name string) ([]string, error) {
-	target, err := environments.Resolve(name)
+// named Prefix environment (or comma-separated stack) active. Any previously
+// active Prefix environments recorded in baseEnv are deactivated first so
+// switching leaves no stale variables or duplicate PATH entries.
+func (environments *RuntimeEnvironments) BuildEnvironment(baseEnv []string, spec string) ([]string, error) {
+	targets, err := environments.ResolveSpec(spec)
 	if err != nil {
 		return nil, err
 	}
 
-	values := make(map[string]string, len(baseEnv))
-	for _, entry := range baseEnv {
-		if key, value, ok := strings.Cut(entry, "="); ok {
-			values[key] = value
+	values := environToMap(baseEnv)
+	deactivatePrevious(values, environments.activation.Environments)
+
+	// Record saved values only once per variable across stacked targets so a
+	// later deactivation restores the true pre-activation value.
+	savedInBatch := make(map[string]struct{})
+	saveOnce := func(name string) {
+		if _, alreadySaved := savedInBatch[name]; alreadySaved {
+			return
+		}
+		savedInBatch[name] = struct{}{}
+		saveEnvVar(values, name)
+	}
+
+	var activeNames []string
+	var lastPrefix string
+	for _, target := range targets {
+		for _, variable := range target.Activation.Env {
+			saveOnce(variable.Name)
+			values[variable.Name] = variable.Value
+		}
+		if len(target.Activation.PathPrepend) > 0 {
+			saveOnce("PATH")
+			values["PATH"] = prependPathEntries(values["PATH"], target.Activation.PathPrepend)
+		}
+		activeNames = append(activeNames, target.Name)
+		if target.Prefix != "" {
+			lastPrefix = target.Prefix
 		}
 	}
 
-	if previousName := values[activeEnvironmentVariable]; previousName != "" {
-		if previous, ok := lo.Find(environments.activation.Environments, func(environment processruntime.EnvironmentActivation) bool {
-			return environment.Name == previousName
-		}); ok {
-			deactivateEnvMap(values, previous)
-		}
-	}
-
-	for _, variable := range target.Activation.Env {
-		saveEnvVar(values, variable.Name)
-		values[variable.Name] = variable.Value
-	}
-	if len(target.Activation.PathPrepend) > 0 {
-		saveEnvVar(values, "PATH")
-		values["PATH"] = prependPathEntries(values["PATH"], target.Activation.PathPrepend)
-	}
-
-	values[activeEnvironmentVariable] = target.Name
-	if target.Prefix != "" {
-		values[processruntime.PrefixVariable] = target.Prefix
+	values[activeEnvironmentVariable] = strings.Join(activeNames, ",")
+	if lastPrefix != "" {
+		values[processruntime.PrefixVariable] = lastPrefix
 	} else {
 		delete(values, processruntime.PrefixVariable)
 	}
@@ -158,10 +277,40 @@ func (environments *RuntimeEnvironments) BuildEnvironment(baseEnv []string, name
 	}), nil
 }
 
+// ComputeDiff returns the exact variable additions, updates, and removals
+// required to transition baseEnv to the environment(s) named by spec.
+func (environments *RuntimeEnvironments) ComputeDiff(baseEnv []string, spec string) (EnvironmentDiff, error) {
+	targetEnv, err := environments.BuildEnvironment(baseEnv, spec)
+	if err != nil {
+		return EnvironmentDiff{}, err
+	}
+
+	before := environToMap(baseEnv)
+	after := environToMap(targetEnv)
+
+	diff := EnvironmentDiff{
+		Set:   make(map[string]string),
+		Unset: []string{},
+	}
+	for key, afterValue := range after {
+		if beforeValue, existed := before[key]; !existed || beforeValue != afterValue {
+			diff.Set[key] = afterValue
+		}
+	}
+	for key := range before {
+		if _, exists := after[key]; !exists {
+			diff.Unset = append(diff.Unset, key)
+		}
+	}
+	slices.Sort(diff.Unset)
+
+	return diff, nil
+}
+
 // PrepareShell resolves the interactive shell command and child environment
-// for launching a subshell with the named Prefix environment active.
-func (environments *RuntimeEnvironments) PrepareShell(baseEnv []string, name string, shellCommand []string) ([]string, []string, error) {
-	childEnv, err := environments.BuildEnvironment(baseEnv, name)
+// for launching a subshell with the named Prefix environment(s) active.
+func (environments *RuntimeEnvironments) PrepareShell(baseEnv []string, spec string, shellCommand []string) ([]string, []string, error) {
+	childEnv, err := environments.BuildEnvironment(baseEnv, spec)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -174,6 +323,30 @@ func (environments *RuntimeEnvironments) PrepareShell(baseEnv []string, name str
 	return argv, utils.MergeEnv(childEnv, overrides), nil
 }
 
+func (environments *RuntimeEnvironments) availableNames() []string {
+	return lo.Map(environments.activation.Environments, func(environment processruntime.EnvironmentActivation, _ int) string {
+		return environment.Name
+	})
+}
+
+func (environments *RuntimeEnvironments) unknownEnvironmentError(name string) error {
+	available := environments.availableNames()
+	if len(available) == 0 {
+		return fmt.Errorf("unknown environment %q (no Prefix environments are mounted)", name)
+	}
+
+	return fmt.Errorf("unknown environment %q (available: %s)", name, strings.Join(available, ", "))
+}
+
+func (environments *RuntimeEnvironments) missingDefaultError() error {
+	available := environments.availableNames()
+	if len(available) == 0 {
+		return fmt.Errorf("no environment specified and no Prefix environments are mounted")
+	}
+
+	return fmt.Errorf("no environment specified and no default environment is configured (available: %s)", strings.Join(available, ", "))
+}
+
 func resolveDefaultShell() []string {
 	if shell := strings.TrimSpace(os.Getenv("SHELL")); shell != "" {
 		return []string{shell}
@@ -183,11 +356,11 @@ func resolveDefaultShell() []string {
 			return []string{path}
 		}
 
-		return []string{"powershell"}
+		return []string{shellNamePowerShell}
 	}
 	for _, candidate := range []string{
 		"/bin/bash",
-		"bash",
+		shellNameBash,
 		"/bin/sh",
 	} {
 		if path, err := exec.LookPath(candidate); err == nil {
@@ -198,16 +371,64 @@ func resolveDefaultShell() []string {
 	return []string{"/bin/sh"}
 }
 
-func deactivateEnvMap(values map[string]string, previous processruntime.EnvironmentActivation) {
-	for _, variable := range previous.Activation.Env {
-		restoreEnvVar(values, variable.Name)
+func splitEnvironmentNames(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
 	}
-	if len(previous.Activation.PathPrepend) > 0 {
-		if saved, ok := values[savedVariablePrefix+"PATH"]; ok {
-			values["PATH"] = saved
-			delete(values, savedVariablePrefix+"PATH")
-		} else {
-			values["PATH"] = removePathEntries(values["PATH"], previous.Activation.PathPrepend)
+
+	return lo.Filter(lo.Map(strings.Split(raw, ","), func(part string, _ int) string {
+		return strings.TrimSpace(part)
+	}), func(name string, _ int) bool {
+		return name != ""
+	})
+}
+
+func environToMap(environ []string) map[string]string {
+	values := make(map[string]string, len(environ))
+	for _, entry := range environ {
+		if key, value, ok := strings.Cut(entry, "="); ok {
+			values[key] = value
+		}
+	}
+
+	return values
+}
+
+func deactivatePrevious(values map[string]string, mounted []processruntime.EnvironmentActivation) {
+	previousNames := splitEnvironmentNames(values[activeEnvironmentVariable])
+	if len(previousNames) == 0 {
+		return
+	}
+
+	restored := make(map[string]struct{})
+	restoreOnce := func(name string) {
+		if _, alreadyRestored := restored[name]; alreadyRestored {
+			return
+		}
+		restored[name] = struct{}{}
+		restoreEnvVar(values, name)
+	}
+
+	for _, name := range slices.Backward(previousNames) {
+		previous, ok := lo.Find(mounted, func(environment processruntime.EnvironmentActivation) bool {
+			return environment.Name == name
+		})
+		if !ok {
+			continue
+		}
+		for _, variable := range previous.Activation.Env {
+			restoreOnce(variable.Name)
+		}
+		if len(previous.Activation.PathPrepend) > 0 {
+			if _, alreadyRestored := restored["PATH"]; !alreadyRestored {
+				restored["PATH"] = struct{}{}
+				if saved, ok := values[savedVariablePrefix+"PATH"]; ok {
+					values["PATH"] = saved
+					delete(values, savedVariablePrefix+"PATH")
+				} else {
+					values["PATH"] = removePathEntries(values["PATH"], previous.Activation.PathPrepend)
+				}
+			}
 		}
 	}
 	delete(values, activeEnvironmentVariable)
@@ -247,4 +468,11 @@ func removePathEntries(current string, removed []string) string {
 	})
 
 	return strings.Join(entries, string(os.PathListSeparator))
+}
+
+func fishQuote(value string) string {
+	escaped := strings.ReplaceAll(value, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, "'", `\'`)
+
+	return "'" + escaped + "'"
 }

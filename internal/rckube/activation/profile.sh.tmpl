@@ -2,12 +2,12 @@
 # hooks in a POSIX shell (bash, zsh, sh). /etc/profile.d/zz-rc-env.sh,
 # /etc/bash.bashrc, and ENV source it.
 #
-# It applies the Home environment, and then the environment named by an
-# inherited RC_ENV_ACTIVE or else the default one. Applying them again is
-# idempotent, because a login shell inherits RC_ENV_ACTIVE but Debian's
-# /etc/profile has reset PATH by the time profile.d sources this file: rc's
-# own directories and the PATH entries of the activations go back in front of
-# PATH, without duplicates.
+# It applies the Home environment, and then the environment(s) named by an
+# inherited RC_ENV_ACTIVE (comma-separated when stacked) or else the default
+# one. Applying them again is idempotent, because a login shell inherits
+# RC_ENV_ACTIVE but Debian's /etc/profile has reset PATH by the time profile.d
+# sources this file: rc's own directories and the PATH entries of the
+# activations go back in front of PATH, without duplicates.
 #
 # Interactive environment switching is handled by the enva CLI, not a shell
 # function.
@@ -44,16 +44,24 @@ __rc_env_path_prepend() {
 __rc_env_path_prepend[[range .RCPath]] [[sh .]][[end]]
 [[- end]]
 . [[sh ($.File "home" "activate.sh")]]
-__rc_env_target=${[[active]]:-}
-if [ -z "$__rc_env_target" ] && [ -r [[sh ($.File "default")]] ]; then
-	IFS= read -r __rc_env_target < [[sh ($.File "default")]]
+__rc_env_targets=${[[active]]:-}
+if [ -z "$__rc_env_targets" ] && [ -r [[sh ($.File "default")]] ]; then
+	IFS= read -r __rc_env_targets < [[sh ($.File "default")]]
 fi
-case "$__rc_env_target" in
+while [ -n "$__rc_env_targets" ]; do
+	__rc_env_target=${__rc_env_targets%%,*}
+	if [ "$__rc_env_target" = "$__rc_env_targets" ]; then
+		__rc_env_targets=
+	else
+		__rc_env_targets=${__rc_env_targets#*,}
+	fi
+	case "$__rc_env_target" in
 [[- range .Names]]
-[[sh .]]) . [[sh ($.File "envs" . "activate.sh")]] ;;
+	[[sh .]]) . [[sh ($.File "envs" . "activate.sh")]] ;;
 [[- end]]
-esac
-unset __rc_env_target
+	esac
+done
+unset __rc_env_target __rc_env_targets
 
 # An interactive login bash reads ~/.bash_profile, ~/.bash_login, or
 # ~/.profile, and only Debian's default ~/.profile sources ~/.bashrc. A home

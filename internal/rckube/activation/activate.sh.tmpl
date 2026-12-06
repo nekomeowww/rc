@@ -2,19 +2,21 @@
 # RC_ENV_SAVED_<VAR> keeps each value it replaces; an unset RC_ENV_SAVED_<VAR>
 # means <VAR> was unset.
 #
-# When [[.Name]] is already active, for example in a login shell that inherits
-# RC_ENV_ACTIVE after /etc/profile reset PATH, it applies the values again
-# and keeps the saved ones, so switching later with enva still restores what
-# the first activation replaced.
-if [ "${[[active]]:-}" = [[sh .Name]] ]; then
+# When [[.Name]] is already active (including as part of a comma-separated
+# stack in RC_ENV_ACTIVE), for example in a login shell after /etc/profile
+# reset PATH, it applies the values again and keeps RC_ENV_ACTIVE and the
+# saved values intact, so switching later with enva still restores what the
+# first activation replaced.
+case ",${[[active]]:-}," in
+*,[[sh .Name]],*)
 [[- range .Activation.Env]]
 	export [[.Name]]=[[sh .Value]]
 [[- end]]
 [[- if .Activation.PathPrepend]]
 	__rc_env_path_prepend[[range .Activation.PathPrepend]] [[sh .]][[end]]
 [[- end]]
-	:
-else
+	;;
+*)
 [[- range .Activation.Env]]
 	if [ -n "${[[.Name]]+x}" ]; then export [[saved]][[.Name]]="$[[.Name]]"; else unset [[saved]][[.Name]]; fi
 	export [[.Name]]=[[sh .Value]]
@@ -23,8 +25,9 @@ else
 	if [ -n "${PATH+x}" ]; then export [[saved]]PATH="$PATH"; else unset [[saved]]PATH; fi
 	export PATH=[[sh (join .Activation.PathPrepend ":")]]"${PATH:+:$PATH}"
 [[- end]]
-fi
-export [[active]]=[[sh .Name]]
+	export [[active]]=[[sh .Name]]
+	;;
+esac
 [[- if .Prefix]]
 export [[prefixVariable]]=[[sh .Prefix]]
 [[- else]]

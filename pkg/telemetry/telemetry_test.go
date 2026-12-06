@@ -28,16 +28,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	echootel "github.com/labstack/echo-otel/v5"
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
@@ -407,6 +410,104 @@ func TestInitServiceNameAndResourceAttributes(t *testing.T) {
 		assert.NotContains(t, string(payload), "rc-fallback-service")
 		assert.Contains(t, string(payload), "unit-test")
 		assert.Contains(t, string(payload), "platform")
+	})
+}
+
+// ROOT CAUSE:
+//
+// buildResource previously only populated service.name and service.version as
+// default resource attributes and did not set service.instance.id.
+// Without an explicit OTEL_RESOURCE_ATTRIBUTES entry, multiple replicas of the
+// same service exported metrics without distinct service.instance.id values,
+// causing Prometheus counter collisions across Pods.
+//
+// The fix defaults service.instance.id to a freshly generated UUID
+// (uuid.NewString()) per OpenTelemetry semantic conventions before applying
+// resource.WithFromEnv(), avoiding collisions even across multiple processes on
+// the same host while letting explicit OTEL_RESOURCE_ATTRIBUTES values override
+// the fallback.
+func TestInitServiceInstanceID(t *testing.T) {
+	captureResourceAttrs := func(t *testing.T, cfg telemetry.Config) map[attribute.Key]string {
+		t.Helper()
+
+		collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer collector.Close()
+
+		t.Setenv(envOTLPEndpoint, collector.URL)
+		t.Setenv(envOTLPProtocol, protocolHTTPProtobuf)
+		t.Setenv(envMetricsExporter, exporterNone)
+
+		ctx := context.Background()
+		shutdown, err := telemetry.Init(ctx, cfg)
+		require.NoError(t, err)
+
+		tp, ok := otel.GetTracerProvider().(*sdktrace.TracerProvider)
+		require.True(t, ok)
+
+		exporter := tracetest.NewInMemoryExporter()
+		tp.RegisterSpanProcessor(sdktrace.NewSimpleSpanProcessor(exporter))
+
+		_, span := otel.Tracer("telemetry-test").Start(ctx, "instance-id-check")
+		span.End()
+
+		spans := exporter.GetSpans()
+		require.Len(t, spans, 1)
+
+		attrs := make(map[attribute.Key]string, len(spans[0].Resource.Attributes()))
+		for _, kv := range spans[0].Resource.Attributes() {
+			attrs[kv.Key] = kv.Value.AsString()
+		}
+
+		shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		require.NoError(t, shutdown(shutdownCtx))
+
+		return attrs
+	}
+
+	t.Run("defaults service.instance.id to a valid UUID when unset in env", func(t *testing.T) {
+		clearOTELEnv(t)
+		saveAndRestoreGlobals(t)
+
+		attrs := captureResourceAttrs(t, telemetry.Config{
+			ServiceName: "rc-instance-default",
+		})
+		instanceID := attrs[semconv.ServiceInstanceIDKey]
+		require.NotEmpty(t, instanceID)
+		_, err := uuid.Parse(instanceID)
+		assert.NoError(t, err)
+	})
+
+	t.Run("generates distinct service.instance.id values across Init calls", func(t *testing.T) {
+		clearOTELEnv(t)
+		saveAndRestoreGlobals(t)
+
+		first := captureResourceAttrs(t, telemetry.Config{
+			ServiceName: "rc-instance-unique",
+		})
+		second := captureResourceAttrs(t, telemetry.Config{
+			ServiceName: "rc-instance-unique",
+		})
+
+		firstID := first[semconv.ServiceInstanceIDKey]
+		secondID := second[semconv.ServiceInstanceIDKey]
+		require.NotEmpty(t, firstID)
+		require.NotEmpty(t, secondID)
+		assert.NotEqual(t, firstID, secondID)
+	})
+
+	t.Run("OTEL_RESOURCE_ATTRIBUTES overrides default service.instance.id", func(t *testing.T) {
+		clearOTELEnv(t)
+		saveAndRestoreGlobals(t)
+
+		t.Setenv(envResourceAttrs, "service.instance.id=custom-pod")
+
+		attrs := captureResourceAttrs(t, telemetry.Config{
+			ServiceName: "rc-instance-override",
+		})
+		assert.Equal(t, "custom-pod", attrs[semconv.ServiceInstanceIDKey])
 	})
 }
 

@@ -318,8 +318,10 @@ the file, rc-kube writes
   `enva` switches restore them cleanly;
 - `activation.json`, the `RuntimeActivation` metadata read by the `enva` CLI
   (installed as a multi-call symlink alongside `rc-kube` on `PATH`), which
-  provides `enva shell [NAME]`, `enva run NAME -- CMD`, `enva list`, and
-  `enva status` across all shells and non-interactive commands;
+  provides `enva shell [NAME[,NAME...]]`, `enva run NAME[,NAME...] -- CMD`,
+  `enva env [NAME[,NAME...]] [--shell posix|fish|pwsh|--json]`,
+  `enva list [--json]`, and `enva status [--json]` across all shells and
+  non-interactive commands;
 - `profile.sh` and `profile.ps1`, thin shell startup hooks that restore
   `PATH` after a login shell reset and run the Home and active environment
   shell hooks. The runner image sources `profile.sh` from

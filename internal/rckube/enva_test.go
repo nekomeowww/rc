@@ -34,10 +34,13 @@ func TestRuntimeEnvironments(t *testing.T) {
 	const (
 		pyEnvName   = "enva-py"
 		nodeEnvName = "enva-node"
+		rustEnvName = "enva-rust"
 		pyPrefix    = "/opt/rc/envs/enva-py"
 		nodePrefix  = "/opt/rc/envs/enva-node"
+		rustPrefix  = "/opt/rc/envs/enva-rust"
 		pyBin       = pyPrefix + "/bin"
 		nodeBin     = nodePrefix + "/bin"
+		rustBin     = rustPrefix + "/bin"
 		sharedKey   = "ENVA_SHARED"
 		basePath    = "PATH=/usr/local/bin:/usr/bin"
 		baseShared  = sharedKey + "=original"
@@ -82,6 +85,19 @@ func TestRuntimeEnvironments(t *testing.T) {
 						},
 					},
 				},
+				{
+					Name:   rustEnvName,
+					Prefix: rustPrefix,
+					Activation: processruntime.Activation{
+						PathPrepend: []string{rustBin},
+						Env: []processruntime.ActivationVariable{
+							{
+								Name:  "CARGO_HOME",
+								Value: rustPrefix + "/cargo",
+							},
+						},
+					},
+				},
 			},
 		},
 	}
@@ -102,6 +118,7 @@ func TestRuntimeEnvironments(t *testing.T) {
 		require.NoError(t, err)
 
 		assert.Equal(t, pyEnvName, ActiveEnvironment(got))
+		assert.Equal(t, []string{pyEnvName}, ActiveEnvironments(got))
 		value, _ := envValue(got, processruntime.PrefixVariable)
 		assert.Equal(t, pyPrefix, value)
 		value, _ = envValue(got, "VIRTUAL_ENV")
@@ -141,6 +158,48 @@ func TestRuntimeEnvironments(t *testing.T) {
 		assert.Equal(t, nodeBin+string(os.PathListSeparator)+"/usr/local/bin:/usr/bin", value)
 	})
 
+	t.Run("stacks multiple environments and restores original values on later switch", func(t *testing.T) {
+		t.Parallel()
+
+		stacked, err := environments.BuildEnvironment([]string{
+			basePath,
+			baseShared,
+		}, pyEnvName+","+nodeEnvName)
+		require.NoError(t, err)
+
+		assert.Equal(t, pyEnvName+","+nodeEnvName, ActiveEnvironment(stacked))
+		assert.Equal(t, []string{
+			pyEnvName,
+			nodeEnvName,
+		}, ActiveEnvironments(stacked))
+		value, _ := envValue(stacked, "VIRTUAL_ENV")
+		assert.Equal(t, pyPrefix, value)
+		value, _ = envValue(stacked, "NODE_ENV")
+		assert.Equal(t, "development", value)
+		value, _ = envValue(stacked, sharedKey)
+		assert.Equal(t, "from-node", value, "later environment in stack takes precedence")
+		value, _ = envValue(stacked, savedVariablePrefix+sharedKey)
+		assert.Equal(t, "original", value, "saved value keeps original pre-activation value")
+		value, _ = envValue(stacked, "PATH")
+		assert.Equal(
+			t,
+			nodeBin+string(os.PathListSeparator)+pyBin+string(os.PathListSeparator)+"/usr/local/bin:/usr/bin",
+			value,
+		)
+
+		afterRust, err := environments.BuildEnvironment(stacked, rustEnvName)
+		require.NoError(t, err)
+		assert.Equal(t, []string{rustEnvName}, ActiveEnvironments(afterRust))
+		value, _ = envValue(afterRust, sharedKey)
+		assert.Equal(t, "original", value, "restores original variable when leaving stacked environments")
+		_, hasVirtualEnv := envValue(afterRust, "VIRTUAL_ENV")
+		assert.False(t, hasVirtualEnv)
+		_, hasNodeEnv := envValue(afterRust, "NODE_ENV")
+		assert.False(t, hasNodeEnv)
+		value, _ = envValue(afterRust, "PATH")
+		assert.Equal(t, rustBin+string(os.PathListSeparator)+"/usr/local/bin:/usr/bin", value)
+	})
+
 	t.Run("defaults to activation default when name is empty", func(t *testing.T) {
 		t.Parallel()
 
@@ -149,11 +208,41 @@ func TestRuntimeEnvironments(t *testing.T) {
 		assert.Equal(t, pyEnvName, target.Name)
 	})
 
-	t.Run("rejects unknown environment", func(t *testing.T) {
+	t.Run("lists available environments on unknown environment error", func(t *testing.T) {
 		t.Parallel()
 
 		_, err := environments.Resolve("missing")
 		require.ErrorContains(t, err, `unknown environment "missing"`)
+		require.ErrorContains(t, err, pyEnvName+", "+nodeEnvName+", "+rustEnvName)
+	})
+
+	t.Run("computes diff and formats for posix fish and pwsh", func(t *testing.T) {
+		t.Parallel()
+
+		afterPy, err := environments.BuildEnvironment([]string{
+			basePath,
+			baseShared,
+		}, pyEnvName)
+		require.NoError(t, err)
+
+		diff, err := environments.ComputeDiff(afterPy, nodeEnvName)
+		require.NoError(t, err)
+		assert.Equal(t, "development", diff.Set["NODE_ENV"])
+		assert.Equal(t, "from-node", diff.Set[sharedKey])
+		assert.Equal(t, nodeEnvName, diff.Set[activeEnvironmentVariable])
+		assert.Contains(t, diff.Unset, "VIRTUAL_ENV")
+
+		posix := diff.Format(ShellFormatPOSIX)
+		assert.Contains(t, posix, "unset VIRTUAL_ENV\n")
+		assert.Contains(t, posix, "export NODE_ENV='development'\n")
+
+		fish := diff.Format(ShellFormatFish)
+		assert.Contains(t, fish, "set -e VIRTUAL_ENV\n")
+		assert.Contains(t, fish, "set -gx NODE_ENV 'development'\n")
+
+		pwsh := diff.Format(ShellFormatPowerShell)
+		assert.Contains(t, pwsh, "Remove-Item -LiteralPath 'Env:VIRTUAL_ENV' -ErrorAction SilentlyContinue\n")
+		assert.Contains(t, pwsh, "Set-Item -LiteralPath 'Env:NODE_ENV' -Value 'development'\n")
 	})
 
 	t.Run("opens metadata written by prepare", func(t *testing.T) {
@@ -182,4 +271,46 @@ func TestRuntimeEnvironments(t *testing.T) {
 		_, err = os.Stat(filepath.Join(directory, ActivationMetadataFileName))
 		require.NoError(t, err)
 	})
+}
+
+func TestParseShellFormat(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		input string
+		want  ShellFormat
+	}{
+		{
+			input: "",
+			want:  ShellFormatPOSIX,
+		},
+		{
+			input: "bash",
+			want:  ShellFormatPOSIX,
+		},
+		{
+			input: "zsh",
+			want:  ShellFormatPOSIX,
+		},
+		{
+			input: "fish",
+			want:  ShellFormatFish,
+		},
+		{
+			input: "pwsh",
+			want:  ShellFormatPowerShell,
+		},
+		{
+			input: "powershell",
+			want:  ShellFormatPowerShell,
+		},
+	}
+	for _, tc := range cases {
+		got, err := ParseShellFormat(tc.input)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, got)
+	}
+
+	_, err := ParseShellFormat("cmd")
+	require.ErrorContains(t, err, `unsupported shell format "cmd"`)
 }

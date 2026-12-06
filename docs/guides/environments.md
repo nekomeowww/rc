@@ -178,10 +178,13 @@ the default as well. To inspect, enter, or run commands in another mounted
 Prefix environment, use `enva`:
 
 ```sh
-enva list                      # every Prefix environment; * marks the active one
-enva status                    # active, default, and mounted environments with prefixes
-enva shell node                # start a subshell with node active (exit or Ctrl-D to leave)
-enva run node -- npm --version # run a single command in node without changing the current shell
+enva list                          # every Prefix environment; * marks active ones (--json for scripts)
+enva status                        # active, default, and mounted environments (--json for scripts)
+enva shell node                    # start a subshell with node active (exit or Ctrl-D to leave)
+enva shell py,node                 # stack multiple environments (later names layer on top)
+enva run node -- npm --version     # run a single command in node without changing the current shell
+enva env node                      # print POSIX export/unset statements (use with eval "$(enva env node)")
+enva env node --shell fish         # fish syntax (also supports --shell pwsh and --json)
 ```
 
 `enva` is installed alongside `rc-kube` on `PATH`, so it works in any shell

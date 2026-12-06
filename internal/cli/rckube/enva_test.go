@@ -39,8 +39,10 @@ import (
 
 const (
 	testEnvaDirFlag    = "--dir"
+	testEnvaJSONFlag   = "--json"
 	testEnvaPyName     = "py-env"
 	testEnvaNodeName   = "js-env"
+	testEnvaLangVar    = "ENVA_TEST_LANG"
 	testEnvaPOSIXShell = "sh"
 )
 
@@ -74,7 +76,7 @@ func prepareTestActivationDir(t *testing.T) string {
 					PathPrepend: []string{"/opt/rc/envs/" + testEnvaPyName + "/bin"},
 					Env: []processruntime.ActivationVariable{
 						{
-							Name:  "ENVA_TEST_LANG",
+							Name:  testEnvaLangVar,
 							Value: "python",
 						},
 						{
@@ -91,7 +93,7 @@ func prepareTestActivationDir(t *testing.T) string {
 					PathPrepend: []string{"/opt/rc/envs/" + testEnvaNodeName + "/bin"},
 					Env: []processruntime.ActivationVariable{
 						{
-							Name:  "ENVA_TEST_LANG",
+							Name:  testEnvaLangVar,
 							Value: "javascript",
 						},
 						{
@@ -108,19 +110,25 @@ func prepareTestActivationDir(t *testing.T) string {
 	require.NoError(t, os.WriteFile(activationFile, raw, 0o600))
 
 	directory := t.TempDir()
-	// PrepareActivation mutates the calling process env; isolate with t.Setenv.
+	// PrepareActivation mutates the calling process env; isolate with t.Setenv
+	// and unset the test variables so they start absent rather than empty.
 	t.Setenv("PATH", os.Getenv("PATH"))
-	t.Setenv("RC_ENV_DIR", "")
-	t.Setenv("RC_ENV_ACTIVE", "")
-	t.Setenv("RC_ENV_PREFIX", "")
-	t.Setenv("RC_ENV_HOME_ACTIVE", "")
-	t.Setenv("ENVA_TEST_LANG", "")
-	t.Setenv("ENVA_PY_ONLY", "")
-	t.Setenv("ENVA_NODE_ONLY", "")
-	t.Setenv("RC_ENV_SAVED_PATH", "")
-	t.Setenv("RC_ENV_SAVED_ENVA_TEST_LANG", "")
-	t.Setenv("RC_ENV_SAVED_ENVA_PY_ONLY", "")
-	t.Setenv("RC_ENV_SAVED_ENVA_NODE_ONLY", "")
+	for _, name := range []string{
+		"RC_ENV_DIR",
+		"RC_ENV_ACTIVE",
+		"RC_ENV_PREFIX",
+		"RC_ENV_HOME_ACTIVE",
+		testEnvaLangVar,
+		"ENVA_PY_ONLY",
+		"ENVA_NODE_ONLY",
+		"RC_ENV_SAVED_PATH",
+		"RC_ENV_SAVED_ENVA_TEST_LANG",
+		"RC_ENV_SAVED_ENVA_PY_ONLY",
+		"RC_ENV_SAVED_ENVA_NODE_ONLY",
+	} {
+		t.Setenv(name, "")
+		require.NoError(t, os.Unsetenv(name))
+	}
 	require.NoError(t, runtime.PrepareActivation(activationFile, directory))
 
 	return directory
@@ -129,19 +137,76 @@ func prepareTestActivationDir(t *testing.T) string {
 func TestEnvaCommand(t *testing.T) {
 	directory := prepareTestActivationDir(t)
 
-	t.Run("lists mounted environments with active marker", func(t *testing.T) {
+	t.Run("lists mounted environments with active marker and JSON output", func(t *testing.T) {
 		output, err := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "list")
 		require.NoError(t, err)
 		assert.Equal(t, "* "+testEnvaPyName+"\n  "+testEnvaNodeName+"\n", output)
+
+		jsonOutput, err := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "list", testEnvaJSONFlag)
+		require.NoError(t, err)
+		var entries []envaListEntry
+		require.NoError(t, json.Unmarshal([]byte(jsonOutput), &entries))
+		require.Len(t, entries, 2)
+		assert.Equal(t, envaListEntry{
+			Name:    testEnvaPyName,
+			Prefix:  "/opt/rc/envs/" + testEnvaPyName,
+			Active:  true,
+			Default: true,
+		}, entries[0])
+		assert.Equal(t, envaListEntry{
+			Name:    testEnvaNodeName,
+			Prefix:  "/opt/rc/envs/" + testEnvaNodeName,
+			Active:  false,
+			Default: false,
+		}, entries[1])
 	})
 
-	t.Run("shows active default and mounted environments", func(t *testing.T) {
+	t.Run("shows active default and mounted environments in text and JSON", func(t *testing.T) {
 		output, err := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "status")
 		require.NoError(t, err)
 		assert.Contains(t, output, "Active:  "+testEnvaPyName+"\n")
 		assert.Contains(t, output, "Default: "+testEnvaPyName+"\n")
 		assert.Contains(t, output, "* "+testEnvaPyName+" (/opt/rc/envs/"+testEnvaPyName+")\n")
 		assert.Contains(t, output, "  "+testEnvaNodeName+" (/opt/rc/envs/"+testEnvaNodeName+")\n")
+
+		jsonOutput, err := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "status", testEnvaJSONFlag)
+		require.NoError(t, err)
+		var status envaStatusOutput
+		require.NoError(t, json.Unmarshal([]byte(jsonOutput), &status))
+		assert.Equal(t, []string{testEnvaPyName}, status.Active)
+		assert.Equal(t, testEnvaPyName, status.Default)
+		assert.Len(t, status.Mounted, 2)
+	})
+
+	t.Run("prints exports for posix fish pwsh and json via enva env", func(t *testing.T) {
+		posix, err := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "env", testEnvaNodeName)
+		require.NoError(t, err)
+		assert.Contains(t, posix, "unset ENVA_PY_ONLY\n")
+		assert.Contains(t, posix, "export ENVA_NODE_ONLY='1'\n")
+		assert.Contains(t, posix, "export ENVA_TEST_LANG='javascript'\n")
+
+		fish, err := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "env", testEnvaNodeName, "--shell", "fish")
+		require.NoError(t, err)
+		assert.Contains(t, fish, "set -e ENVA_PY_ONLY\n")
+		assert.Contains(t, fish, "set -gx ENVA_NODE_ONLY '1'\n")
+
+		pwsh, err := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "env", testEnvaNodeName, "--shell", "pwsh")
+		require.NoError(t, err)
+		assert.Contains(t, pwsh, "Remove-Item -LiteralPath 'Env:ENVA_PY_ONLY'")
+		assert.Contains(t, pwsh, "Set-Item -LiteralPath 'Env:ENVA_NODE_ONLY' -Value '1'")
+
+		jsonOutput, err := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "env", testEnvaNodeName, testEnvaJSONFlag)
+		require.NoError(t, err)
+		var diff runtime.EnvironmentDiff
+		require.NoError(t, json.Unmarshal([]byte(jsonOutput), &diff))
+		assert.Equal(t, "javascript", diff.Set[testEnvaLangVar])
+		assert.Contains(t, diff.Unset, "ENVA_PY_ONLY")
+	})
+
+	t.Run("lists available environments on unknown target", func(t *testing.T) {
+		_, err := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "env", "missing")
+		require.ErrorContains(t, err, `unknown environment "missing"`)
+		require.ErrorContains(t, err, testEnvaPyName+", "+testEnvaNodeName)
 	})
 
 	skipWindows := func(t *testing.T) {
@@ -151,7 +216,7 @@ func TestEnvaCommand(t *testing.T) {
 		}
 	}
 
-	t.Run("runs command in target environment without polluting parent", func(t *testing.T) {
+	t.Run("runs command in target and stacked environments without polluting parent", func(t *testing.T) {
 		skipWindows(t)
 		output, err := runEnvaCommand(
 			t,
@@ -168,6 +233,21 @@ func TestEnvaCommand(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, testEnvaNodeName+"|javascript|unset|1", output)
 		assert.Equal(t, testEnvaPyName, os.Getenv("RC_ENV_ACTIVE"))
+
+		stacked, err := runEnvaCommand(
+			t,
+			nil,
+			testEnvaDirFlag,
+			directory,
+			"run",
+			testEnvaPyName+","+testEnvaNodeName,
+			"--",
+			testEnvaPOSIXShell,
+			"-c",
+			`printf '%s|%s|%s|%s' "$RC_ENV_ACTIVE" "$ENVA_TEST_LANG" "$ENVA_PY_ONLY" "$ENVA_NODE_ONLY"`,
+		)
+		require.NoError(t, err)
+		assert.Equal(t, testEnvaPyName+","+testEnvaNodeName+"|javascript|1|1", stacked)
 	})
 
 	t.Run("propagates child exit code", func(t *testing.T) {

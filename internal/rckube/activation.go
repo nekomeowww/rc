@@ -414,7 +414,7 @@ func ActivateShell(directory string, command []string, environment map[string]st
 		environment = make(map[string]string)
 	}
 	switch strings.TrimSuffix(strings.ToLower(filepath.Base(command[0])), ".exe") {
-	case "bash":
+	case shellNameBash:
 		if optionsOnly("cl", "--login", "--rcfile", "--init-file", "--norc") {
 			return append([]string{command[0], "--rcfile", filepath.Join(directory, ShellDirectoryName, bashStartupFileName)}, arguments...), environment
 		}
@@ -425,7 +425,7 @@ func ActivateShell(directory string, command []string, environment map[string]st
 			}
 			environment["ZDOTDIR"] = filepath.Join(directory, ShellDirectoryName, zshDirectoryName)
 		}
-	case "pwsh", "powershell":
+	case "pwsh", shellNamePowerShell:
 		if optionsOnly("", "-c", "-command", "-f", "-file", "-e", "-encodedcommand", "-ec") {
 			return append(slices.Clone(command), "-NoExit", "-Command", ". "+powerShellQuote(filepath.Join(directory, PowerShellProfileScriptName))), environment
 		}

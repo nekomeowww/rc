@@ -8,10 +8,12 @@
 # Interactive environment switching is handled by the enva CLI.
 if (Test-Path -LiteralPath 'Env:[[homeActive]]') { . [[ps ($.File "home" "hooks.ps1")]] } else { . [[ps ($.File "home" "activate.ps1")]] }
 if (Test-Path -LiteralPath 'Env:[[active]]') {
-	switch -Exact ($env:[[active]]) {
+	foreach ($activeEnvironment in ($env:[[active]] -split ',')) {
+		switch -Exact ($activeEnvironment) {
 [[- range .Names]]
-		[[ps .]] { . [[ps ($.File "envs" . "hooks.ps1")]] }
+			[[ps .]] { . [[ps ($.File "envs" . "hooks.ps1")]] }
 [[- end]]
+		}
 	}
 } elseif (Test-Path -LiteralPath [[ps ($.File "default")]]) {
 	$defaultEnvironment = Get-Content -LiteralPath [[ps ($.File "default")]] -TotalCount 1

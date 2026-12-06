@@ -3,6 +3,12 @@
   "extends": [
     "config:best-practices"
   ],
+  "ignorePresets": [
+    "docker:pinDigests",
+    "helpers:pinGitHubActionDigests",
+    "helpers:pinGitHubActionDigestsToSemver"
+  ],
+  "pinDigests": false,
   "prConcurrentLimit": 5,
   "prHourlyLimit": 2,
   "osvVulnerabilityAlerts": true,
@@ -55,11 +61,12 @@
   ],
   "packageRules": [
     {
-      "description": "Allow Docker registries that omit release timestamps to proceed under minimumReleaseAge",
+      "description": "Allow Docker registries that omit release timestamps to proceed under minimumReleaseAge and keep version tags unpinned",
       "matchDatasources": [
         "docker"
       ],
-      "minimumReleaseAgeBehaviour": "timestamp-optional"
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "pinDigests": false
     },
     {
       "description": "Do not delay official Go toolchain updates",
@@ -164,10 +171,11 @@
       ]
     },
     {
-      "description": "Group GitHub Actions updates on a weekly schedule",
+      "description": "Group GitHub Actions updates on a weekly schedule without pinning commit digests",
       "matchManagers": [
         "github-actions"
       ],
+      "pinDigests": false,
       "groupName": "github actions",
       "schedule": [
         "before 6am on monday"

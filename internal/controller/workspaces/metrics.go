@@ -31,6 +31,8 @@ import (
 	"github.com/nekomeowww/rc/pkg/metrics"
 )
 
+const reasonProvisioning = "Provisioning"
+
 // RegisterWorkspaceMetricsObserver registers an OpenTelemetry observable gauge
 // callback that lists Workspaces from the controller-runtime Informer cache
 // (reader) and aggregates them into low-cardinality metrics.
@@ -129,7 +131,7 @@ func workspaceMetricPhase(ws *workspacesv1alpha1.Workspace) string {
 		return metrics.WorkspacePhasePending
 	}
 	switch ready.Reason {
-	case reasonStarting, "Provisioning", "Replacing", reasonUnmounting:
+	case reasonStarting, reasonProvisioning, "Replacing", reasonUnmounting:
 		return metrics.WorkspacePhaseStarting
 	case workspacesv1alpha1.WorkspaceReasonUnschedulable,
 		workspacesv1alpha1.WorkspaceReasonAdmissionRejected,
@@ -280,8 +282,14 @@ func (r *WorkspaceReconciler) recordWorkspaceTransition(
 
 	// Resuming from a confirmed suspension: record how long it stayed suspended
 	// and mark the beginning of the resume start attempt.
-	if before.suspendedAt != nil && !desiredSuspended && reason != reasonSuspended {
-		r.Metrics.RecordStateDuration(ctx, metrics.WorkspaceStateSuspended, now.Sub(before.suspendedAt.Time))
+	wasSuspended := before.suspendedAt != nil || (before.ready != nil && before.ready.Reason == reasonSuspended)
+	if wasSuspended && !desiredSuspended && reason != reasonSuspended {
+		switch {
+		case before.suspendedAt != nil:
+			r.Metrics.RecordStateDuration(ctx, metrics.WorkspaceStateSuspended, now.Sub(before.suspendedAt.Time))
+		case before.ready != nil && !before.ready.LastTransitionTime.IsZero():
+			r.Metrics.RecordStateDuration(ctx, metrics.WorkspaceStateSuspended, now.Sub(before.ready.LastTransitionTime.Time))
+		}
 		r.metricsTracker.markStart(key, metrics.WorkspaceStartKindResume, now, after.Generation)
 	}
 
@@ -290,12 +298,12 @@ func (r *WorkspaceReconciler) recordWorkspaceTransition(
 	}
 
 	if readyStatus == metav1.ConditionTrue {
-		r.recordWorkspaceStartSuccess(ctx, key, before, after, now)
+		r.recordWorkspaceStartSuccess(ctx, key, before, now)
 		return
 	}
 
 	if !desiredSuspended && isStartFailureReason(reason) {
-		r.recordWorkspaceStartFailure(ctx, key, before, after, reason, generation, now)
+		r.recordWorkspaceStartFailure(ctx, key, before, reason, generation, now)
 		return
 	}
 
@@ -317,7 +325,7 @@ func (r *WorkspaceReconciler) recordWorkspaceStartOnset(
 	reason string,
 	now time.Time,
 ) {
-	if readyStatus != metav1.ConditionFalse || (reason != reasonStarting && reason != "Provisioning") {
+	if readyStatus != metav1.ConditionFalse || (reason != reasonStarting && reason != reasonProvisioning) {
 		return
 	}
 	if before.ready != nil && before.ready.Status == metav1.ConditionTrue {
@@ -326,18 +334,23 @@ func (r *WorkspaceReconciler) recordWorkspaceStartOnset(
 	if _, tracked := r.metricsTracker.peekStart(key); tracked {
 		return
 	}
-	startedAt := now
-	if !after.CreationTimestamp.IsZero() {
-		startedAt = after.CreationTimestamp.Time
+	r.metricsTracker.markStart(key, metrics.WorkspaceStartKindCold, now, after.Generation)
+}
+
+func fallbackStartTransitionTime(before workspaceStatusSnapshot) (time.Time, bool) {
+	if before.ready == nil || before.ready.Status != metav1.ConditionFalse || before.ready.LastTransitionTime.IsZero() {
+		return time.Time{}, false
 	}
-	r.metricsTracker.markStart(key, metrics.WorkspaceStartKindCold, startedAt, after.Generation)
+	if before.ready.Reason != reasonStarting && before.ready.Reason != reasonProvisioning {
+		return time.Time{}, false
+	}
+	return before.ready.LastTransitionTime.Time, true
 }
 
 func (r *WorkspaceReconciler) recordWorkspaceStartSuccess(
 	ctx context.Context,
 	key types.NamespacedName,
 	before workspaceStatusSnapshot,
-	after *workspacesv1alpha1.Workspace,
 	now time.Time,
 ) {
 	if before.ready != nil && before.ready.Status == metav1.ConditionTrue {
@@ -348,10 +361,10 @@ func (r *WorkspaceReconciler) recordWorkspaceStartSuccess(
 	if attempt, ok := r.metricsTracker.popStart(key); ok {
 		kind = attempt.kind
 		duration = now.Sub(attempt.startedAt)
-	} else if before.suspendedAt != nil {
-		kind = metrics.WorkspaceStartKindResume
-	} else if !after.CreationTimestamp.IsZero() {
-		duration = now.Sub(after.CreationTimestamp.Time)
+	} else if startedAt, ok := fallbackStartTransitionTime(before); ok {
+		duration = now.Sub(startedAt)
+	} else {
+		return
 	}
 	r.Metrics.RecordStart(ctx, kind, metrics.WorkspaceOutcomeSuccess, "", duration)
 }
@@ -360,7 +373,6 @@ func (r *WorkspaceReconciler) recordWorkspaceStartFailure(
 	ctx context.Context,
 	key types.NamespacedName,
 	before workspaceStatusSnapshot,
-	after *workspacesv1alpha1.Workspace,
 	reason string,
 	generation int64,
 	now time.Time,
@@ -376,8 +388,10 @@ func (r *WorkspaceReconciler) recordWorkspaceStartFailure(
 	if attempt, ok := r.metricsTracker.peekStart(key); ok {
 		kind = attempt.kind
 		duration = now.Sub(attempt.startedAt)
-	} else if !after.CreationTimestamp.IsZero() {
-		duration = now.Sub(after.CreationTimestamp.Time)
+	} else if startedAt, ok := fallbackStartTransitionTime(before); ok {
+		duration = now.Sub(startedAt)
+	} else {
+		return
 	}
 	r.Metrics.RecordStart(ctx, kind, metrics.WorkspaceOutcomeFailure, startFailureErrorType(reason), duration)
 }

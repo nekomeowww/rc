@@ -49,7 +49,7 @@ FROM node:26.14.0-bookworm-slim AS runner
 # renovate: datasource=npm depName=corepack
 ARG COREPACK_VERSION=0.37.0
 # renovate: datasource=npm depName=@lobehub/cli
-ARG LOBEHUB_CLI_VERSION=0.0.416
+ARG LOBEHUB_CLI_VERSION=0.0.419
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="rc runner"

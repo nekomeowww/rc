@@ -22,6 +22,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -31,12 +32,12 @@ import (
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 )
 
-func TestReconcileDataPlaneCreatesAndReusesSecrets(t *testing.T) {
+func TestReconcileDataPlaneSPIFFEAndTokenIdempotency(t *testing.T) {
 	t.Parallel()
 
 	const (
-		wsNamespace = "dataplane-test"
-		caNamespace = "dataplane-ca"
+		wsNamespace = "team-a"
+		gwID        = "spiffe://cluster.rc.internal/ns/rc-system/sa/data-plane-gateway"
 	)
 
 	scheme := runtime.NewScheme()
@@ -45,9 +46,76 @@ func TestReconcileDataPlaneCreatesAndReusesSecrets(t *testing.T) {
 
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "demo",
+			Name:      "dev-abc",
 			Namespace: wsNamespace,
-			UID:       "ws-uid-1",
+			UID:       "ws-uid-spiffe",
+		},
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			DataPlane: &workspacesv1alpha1.WorkspaceDataPlaneSpec{
+				Enabled: true,
+				SSH:     &workspacesv1alpha1.WorkspaceDataPlaneSSHSpec{Enabled: true},
+			},
+		},
+	}
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(workspace).
+		Build()
+
+	reconciler := &WorkspaceReconciler{
+		Client:                   kubeClient,
+		Scheme:                   scheme,
+		DataPlaneGatewaySPIFFEID: gwID,
+	}
+
+	ctx := context.Background()
+	podCfg, status, reason, message, err := reconciler.reconcileDataPlane(ctx, workspace)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+	require.Empty(t, message)
+	require.NotNil(t, podCfg)
+	require.NotNil(t, status)
+	require.Equal(t, gwID, podCfg.GatewaySPIFFEID)
+	require.Equal(t, "/spiffe-workload-api", podCfg.SPIFFESocketDir)
+	require.Equal(t, "spire-agent.sock", podCfg.SPIFFESocketFile)
+	require.True(t, podCfg.EnableSSH)
+	require.Empty(t, status.ServerCertSecretName)
+	require.Equal(t, "dev-abc-data-plane-token", status.AccessTokenSecretName)
+
+	tokenSecret := &corev1.Secret{}
+	require.NoError(t, kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "dev-abc-data-plane-token"}, tokenSecret))
+	firstToken := string(tokenSecret.Data[gateway.DefaultAccessTokenSecretKey])
+	require.GreaterOrEqual(t, len(firstToken), minDataPlaneAccessTokenSize)
+
+	// Re-running reconcileDataPlane must be idempotent and keep the same token.
+	_, _, reason, _, err = reconciler.reconcileDataPlane(ctx, workspace)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+
+	tokenSecret2 := &corev1.Secret{}
+	require.NoError(t, kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "dev-abc-data-plane-token"}, tokenSecret2))
+	require.Equal(t, firstToken, string(tokenSecret2.Data[gateway.DefaultAccessTokenSecretKey]))
+
+	// Must NOT create any CA or TLS Secret.
+	caSecret := &corev1.Secret{}
+	require.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "rc-data-plane-ca"}, caSecret)))
+	tlsSecret := &corev1.Secret{}
+	require.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "dev-abc-data-plane-tls"}, tlsSecret)))
+}
+
+func TestReconcileDataPlaneRequiresGatewaySPIFFEID(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	workspace := &workspacesv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "demo",
+			Namespace: "dataplane-missing-id",
+			UID:       "ws-uid-2",
 		},
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DataPlane: &workspacesv1alpha1.WorkspaceDataPlaneSpec{
@@ -62,50 +130,10 @@ func TestReconcileDataPlaneCreatesAndReusesSecrets(t *testing.T) {
 		Build()
 
 	reconciler := &WorkspaceReconciler{
-		Client:               kubeClient,
-		Scheme:               scheme,
-		DataPlaneCANamespace: caNamespace,
+		Client: kubeClient,
+		Scheme: scheme,
 	}
 
-	ctx := context.Background()
-	podCfg, status, reason, message, err := reconciler.reconcileDataPlane(ctx, workspace)
-	require.NoError(t, err)
-	require.Empty(t, reason)
-	require.Empty(t, message)
-	require.NotNil(t, podCfg)
-	require.NotNil(t, status)
-	require.Equal(t, "demo-data-plane-token", status.AccessTokenSecretName)
-	require.Equal(t, "demo-data-plane-tls", status.ServerCertSecretName)
-	require.Equal(t, "demo-data-plane-tls", podCfg.CertSecretName)
-
-	caSecret := &corev1.Secret{}
-	require.NoError(t, kubeClient.Get(ctx, types.NamespacedName{Namespace: caNamespace, Name: dataPlaneCASecretName}, caSecret))
-	require.NotEmpty(t, caSecret.Data["ca.crt"])
-	require.NotEmpty(t, caSecret.Data["tls.crt"])
-	require.NotEmpty(t, caSecret.Data["tls.key"])
-
-	tokenSecret := &corev1.Secret{}
-	require.NoError(t, kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "demo-data-plane-token"}, tokenSecret))
-	firstToken := string(tokenSecret.Data[gateway.DefaultAccessTokenSecretKey])
-	require.GreaterOrEqual(t, len(firstToken), minDataPlaneAccessTokenSize)
-
-	tlsSecret := &corev1.Secret{}
-	require.NoError(t, kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "demo-data-plane-tls"}, tlsSecret))
-	firstCert := string(tlsSecret.Data["tls.crt"])
-	require.NotEmpty(t, tlsSecret.Data["ca.crt"])
-	require.NotEmpty(t, firstCert)
-	require.NotEmpty(t, tlsSecret.Data["tls.key"])
-
-	// Re-running reconcileDataPlane must be idempotent and keep the same token and cert.
-	_, _, reason, _, err = reconciler.reconcileDataPlane(ctx, workspace)
-	require.NoError(t, err)
-	require.Empty(t, reason)
-
-	tokenSecret2 := &corev1.Secret{}
-	require.NoError(t, kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "demo-data-plane-token"}, tokenSecret2))
-	require.Equal(t, firstToken, string(tokenSecret2.Data[gateway.DefaultAccessTokenSecretKey]))
-
-	tlsSecret2 := &corev1.Secret{}
-	require.NoError(t, kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "demo-data-plane-tls"}, tlsSecret2))
-	require.Equal(t, firstCert, string(tlsSecret2.Data["tls.crt"]))
+	_, _, _, _, err := reconciler.reconcileDataPlane(context.Background(), workspace)
+	require.ErrorContains(t, err, "data plane gateway SPIFFE ID is not configured")
 }

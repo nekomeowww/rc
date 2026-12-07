@@ -34,16 +34,17 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	procpb "github.com/nekomeowww/rc/apis/sdk/go/envd/process"
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/process/processconnect"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	"github.com/nekomeowww/rc/internal/datad/pki"
 	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
 	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
 	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 type mapResolver struct {
@@ -66,22 +67,13 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 	homeDir := filepath.Join(tmp, "home")
 	require.NoError(t, os.MkdirAll(homeDir, 0o755))
 
-	ca, err := pki.GenerateCA(time.Hour)
+	td := spiffeid.RequireTrustDomainFromString("test.rc.internal")
+	ca := providerspiffe.NewTestCA(t, td)
+	gwID := spiffeid.RequireFromString("spiffe://test.rc.internal/ns/rc-system/sa/data-plane-gateway")
+	wsID, err := providerspiffe.WorkspaceID(td, "team-a", "ws-1")
 	require.NoError(t, err)
-	serverName := pki.WorkspaceServerName("team-a", "ws-1")
-	srvCert, err := pki.IssueServerCert(ca.CertPEM, ca.KeyPEM, serverName, time.Hour)
-	require.NoError(t, err)
-	cliCert, err := pki.IssueClientCert(ca.CertPEM, ca.KeyPEM, "", time.Hour)
-	require.NoError(t, err)
-
-	certDir := filepath.Join(tmp, "certs")
-	require.NoError(t, os.MkdirAll(certDir, 0o700))
-	caFile := filepath.Join(certDir, "ca.crt")
-	certFile := filepath.Join(certDir, "tls.crt")
-	keyFile := filepath.Join(certDir, "tls.key")
-	require.NoError(t, os.WriteFile(caFile, ca.CertPEM, 0o600))
-	require.NoError(t, os.WriteFile(certFile, srvCert.CertPEM, 0o600))
-	require.NoError(t, os.WriteFile(keyFile, srvCert.KeyPEM, 0o600))
+	gwSrc := ca.CreateX509Source(t, gwID)
+	wsSrc := ca.CreateX509Source(t, wsID)
 
 	supervisor := rckube.NewSupervisor(filepath.Join(tmp, "state"), 2*time.Second, rckube.WithRoots(homeDir, tmp, filepath.Join(tmp, "run")))
 	t.Cleanup(supervisor.Shutdown)
@@ -97,20 +89,18 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- dpServer.ServeListener(ctx, ln, envdconnectrpc.Config{
-			CAFile:   caFile,
-			CertFile: certFile,
-			KeyFile:  keyFile,
-			HomeDir:  homeDir,
+			SPIFFESource:          wsSrc,
+			AllowedClientSPIFFEID: gwID,
+			HomeDir:               homeDir,
 		})
 	}()
 	execdErrCh := make(chan error, 1)
 	go func() {
 		execdErrCh <- execdServer.ServeListener(ctx, execdLn, execdhttp.Config{
-			CAFile:       caFile,
-			CertFile:     certFile,
-			KeyFile:      keyFile,
-			HomeDir:      homeDir,
-			WorkspaceDir: homeDir,
+			SPIFFESource:          wsSrc,
+			AllowedClientSPIFFEID: gwID,
+			HomeDir:               homeDir,
+			WorkspaceDir:          homeDir,
 		})
 	}()
 	t.Cleanup(func() {
@@ -128,7 +118,7 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 				State:        "Running",
 				ExecdAddress: execdLn.Addr().String(),
 				Address:      ln.Addr().String(),
-				ServerName:   serverName,
+				SPIFFEID:     wsID,
 				AccessToken:  "secret-token-123456789012345678901234567890",
 			},
 			"team-a/suspended": {
@@ -141,9 +131,7 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 		},
 	}
 
-	gw := gateway.NewServer(resolver, func(_ context.Context) ([]byte, []byte, []byte, error) {
-		return ca.CertPEM, cliCert.CertPEM, cliCert.KeyPEM, nil
-	})
+	gw := gateway.NewServer(resolver, gwSrc)
 	ts := httptest.NewServer(gw.Handler())
 	t.Cleanup(ts.Close)
 

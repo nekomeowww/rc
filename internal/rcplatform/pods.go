@@ -15,6 +15,7 @@ import (
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	"github.com/nekomeowww/rc/internal/runtimepolicy"
 	"github.com/nekomeowww/rc/pkg/needy"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 const (
@@ -209,25 +210,26 @@ type WorkspacePodIntent struct {
 // WorkspaceDataPlanePodConfig configures the in-Pod mTLS Data Plane listeners
 // (OpenSandbox execd on 44772, E2B envd on 49983, and optional SSH on 2222).
 type WorkspaceDataPlanePodConfig struct {
-	ExecdPort      int32
-	Port           int32
-	SSHPort        int32
-	DisableExecd   bool
-	DisableEnvd    bool
-	EnableSSH      bool
-	CertSecretName string
-	Insecure       bool
+	ExecdPort        int32
+	Port             int32
+	SSHPort          int32
+	DisableExecd     bool
+	DisableEnvd      bool
+	EnableSSH        bool
+	SPIFFESocketDir  string `json:",omitempty"`
+	SPIFFESocketFile string `json:",omitempty"`
+	GatewaySPIFFEID  string `json:",omitempty"`
+	Insecure         bool
 }
 
 const (
-	dataPlaneVolumeName = "rc-data-plane-tls"
-	dataPlaneMountPath  = "/var/run/rc/data-plane"
-	execdPortName       = "execd"
-	execdPort           = int32(44772)
-	dataPlanePortName   = "envd"
-	dataPlanePort       = int32(49983)
-	sshPortName         = "ssh"
-	sshPort             = int32(2222)
+	spiffeVolumeName  = "spiffe-workload-api"
+	execdPortName     = "execd"
+	execdPort         = int32(44772)
+	dataPlanePortName = "envd"
+	dataPlanePort     = int32(49983)
+	sshPortName       = "ssh"
+	sshPort           = int32(2222)
 )
 
 // LXCFSVolumePrefix starts the name of every LXCFS volume in a Workspace Pod.
@@ -485,24 +487,33 @@ func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
 	}
 	if cfg.Insecure {
 		args = append(args, "--data-plane-insecure")
-	} else if cfg.CertSecretName != "" {
+	} else if cfg.GatewaySPIFFEID != "" && runtime.os == corev1.Linux {
+		socketDir := cfg.SPIFFESocketDir
+		if socketDir == "" {
+			socketDir = providerspiffe.DefaultSocketDir
+		}
+		socketFile := cfg.SPIFFESocketFile
+		if socketFile == "" {
+			socketFile = providerspiffe.DefaultSocketFile
+		}
+		readOnly := true
 		volumes = append(volumes, corev1.Volume{
-			Name: dataPlaneVolumeName,
+			Name: spiffeVolumeName,
 			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName: cfg.CertSecretName,
+				CSI: &corev1.CSIVolumeSource{
+					Driver:   providerspiffe.CSIDriverName,
+					ReadOnly: &readOnly,
 				},
 			},
 		})
 		mounts = append(mounts, corev1.VolumeMount{
-			Name:      dataPlaneVolumeName,
-			MountPath: runtime.MountPath(dataPlaneMountPath),
+			Name:      spiffeVolumeName,
+			MountPath: socketDir,
 			ReadOnly:  true,
 		})
 		args = append(args,
-			"--data-plane-ca-file", runtime.join(dataPlaneMountPath, "ca.crt"),
-			"--data-plane-cert-file", runtime.join(dataPlaneMountPath, "tls.crt"),
-			"--data-plane-key-file", runtime.join(dataPlaneMountPath, "tls.key"),
+			"--spiffe-socket", providerspiffe.SocketAddr(socketDir, socketFile),
+			"--gateway-spiffe-id", cfg.GatewaySPIFFEID,
 		)
 	}
 	return ports, args, volumes, mounts

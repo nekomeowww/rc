@@ -27,9 +27,10 @@ import (
 	"time"
 
 	charmssh "charm.land/ssh"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
-	"github.com/nekomeowww/rc/internal/datad/pki"
 	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 type sessionContextKey int
@@ -43,14 +44,15 @@ const (
 	defaultHandshakeTimeout = 15 * time.Second
 	envTerm                 = "TERM"
 	osWindows               = "windows"
+	// ProtocolALPN is the dedicated TLS ALPN identifier for the mTLS SSH Data Plane.
+	ProtocolALPN = "rc-ssh-v1"
 )
 
 // Config configures the in-Pod mTLS SSH Data Plane server.
 type Config struct {
-	ListenAddr string
-	CAFile     string
-	CertFile   string
-	KeyFile    string
+	ListenAddr            string
+	SPIFFESource          providerspiffe.X509Source
+	AllowedClientSPIFFEID spiffeid.ID
 	// Insecure disables mTLS. Intended only for local tests or already-authenticated transports.
 	Insecure         bool
 	HomeDir          string
@@ -108,21 +110,11 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 	}
 
 	if !cfg.Insecure {
-		if cfg.CAFile == "" || cfg.CertFile == "" || cfg.KeyFile == "" {
+		if cfg.SPIFFESource == nil || cfg.AllowedClientSPIFFEID.IsZero() {
 			_ = listener.Close()
-			return errors.New("ssh data plane mTLS requires ca-file, cert-file, and key-file")
+			return errors.New("ssh data plane mTLS requires SPIFFESource and AllowedClientSPIFFEID")
 		}
-		tlsCfg, tlsErr := pki.ReloadingServerTLSConfigWithALPN(
-			ctx,
-			cfg.CAFile,
-			cfg.CertFile,
-			cfg.KeyFile,
-			[]string{pki.SSHProtocolALPN},
-		)
-		if tlsErr != nil {
-			_ = listener.Close()
-			return tlsErr
-		}
+		tlsCfg := providerspiffe.MTLSServerConfig(cfg.SPIFFESource, cfg.AllowedClientSPIFFEID, []string{ProtocolALPN})
 		listener = tls.NewListener(listener, tlsCfg)
 	}
 

@@ -22,6 +22,7 @@ package gateway
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -34,15 +35,17 @@ import (
 
 	echootel "github.com/labstack/echo-otel/v5"
 	"github.com/labstack/echo/v5"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/nekomeowww/rc/internal/datad/gateway/echo/middlewares"
-	"github.com/nekomeowww/rc/internal/datad/pki"
 	"github.com/nekomeowww/rc/pkg/apierrors"
 	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/metrics"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/syncx"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 )
@@ -62,12 +65,12 @@ type Target struct {
 	Name              string
 	Ready             bool
 	State             string
-	ExecdAddress      string   // host:port of the primary OpenSandbox execd listener (44772)
-	Address           string   // host:port of the E2B envd-compatible listener (49983)
-	SSHAddress        string   // host:port of the in-Pod mTLS SSH listener (2222)
-	SSHEnabled        bool     // true when spec.dataPlane.ssh.enabled is true
-	SSHAuthorizedKeys []string // OpenSSH authorized_keys entries allowed for this Workspace
-	ServerName        string   // expected mTLS ServerName (<name>.<namespace>.workspace.rc.ayaka.io)
+	ExecdAddress      string      // host:port of the primary OpenSandbox execd listener (44772)
+	Address           string      // host:port of the E2B envd-compatible listener (49983)
+	SSHAddress        string      // host:port of the in-Pod mTLS SSH listener (2222)
+	SSHEnabled        bool        // true when spec.dataPlane.ssh.enabled is true
+	SSHAuthorizedKeys []string    // OpenSSH authorized_keys entries allowed for this Workspace
+	SPIFFEID          spiffeid.ID // expected peer SPIFFE ID (<td >/ns/<namespace>/ws/<name>)
 	AccessToken       string
 	Insecure          bool
 }
@@ -77,14 +80,12 @@ type Resolver interface {
 	Resolve(ctx context.Context, namespace, name string) (Target, error)
 }
 
-// ClientCertProvider returns the current CA and gateway client certificate PEMs
-// used to establish mTLS connections to Workspace runtimes.
-type ClientCertProvider func(ctx context.Context) (caPEM, certPEM, keyPEM []byte, err error)
-
 // Server routes external Data Plane requests to Workspace runtime Pods.
 type Server struct {
 	resolver           Resolver
-	certProvider       ClientCertProvider
+	spiffeSource       providerspiffe.X509Source
+	spiffeTransport    http.RoundTripper
+	insecureTransport  http.RoundTripper
 	hostResolver       HostResolver
 	httpAuth           HTTPAuthenticator
 	corsAllowedOrigins []string
@@ -167,16 +168,20 @@ func WithMetrics(m *metrics.GatewayMetrics) ServerOption {
 }
 
 // NewServer creates a Data Plane Gateway server using Echo routing.
-func NewServer(resolver Resolver, certProvider ClientCertProvider, opts ...ServerOption) *Server {
+func NewServer(resolver Resolver, spiffeSource providerspiffe.X509Source, opts ...ServerOption) *Server {
 	s := &Server{
 		resolver:     resolver,
-		certProvider: certProvider,
+		spiffeSource: spiffeSource,
 		now:          time.Now,
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
 		}
+	}
+	s.insecureTransport = newInsecureTransport()
+	if s.spiffeSource != nil {
+		s.spiffeTransport = newSPIFFETransport(s.spiffeSource)
 	}
 
 	e := echo.New()
@@ -526,15 +531,27 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 		).WithHeader("Retry-After", "5")
 	}
 
-	transport, scheme, err := s.transportFor(r.Context(), target)
+	transport, scheme, useSPIFFEPool, err := s.transportFor(r.Context(), target)
 	s.metrics.RecordConnectionDuration(r.Context(), protocol, metrics.PhaseUpstreamConnect, time.Since(upstreamConnectStart))
 	if err != nil {
+		ctrl.Log.WithName("data-plane-gateway").Error(err, "Failed to configure upstream transport", "namespace", namespace, "workspace", name, "protocol", protocol)
 		return nil, apierrors.BadGateway("configure upstream transport").WithCause(err)
 	}
 
+	upstreamHost := upstreamAddr
+	if useSPIFFEPool {
+		// Key the shared http.Transport connection pool by Workspace identity +
+		// Pod IP/port so recycled Pod IPs never share pooled connections across
+		// different Workspaces.
+		upstreamHost = fmt.Sprintf("%s.%s.%s", name, namespace, upstreamAddr)
+		r = r.WithContext(withSPIFFEDialTarget(r.Context(), spiffeDialTarget{
+			addr:     upstreamAddr,
+			spiffeID: target.SPIFFEID,
+		}))
+	}
 	upstreamURL := &url.URL{
 		Scheme: scheme,
-		Host:   upstreamAddr,
+		Host:   upstreamHost,
 	}
 	proxy := &httputil.ReverseProxy{
 		Transport:     transport,
@@ -543,7 +560,7 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 			pr.SetURL(upstreamURL)
 			pr.Out.URL.Path = upstreamRemainder
 			pr.Out.URL.RawPath = ""
-			pr.Out.Host = upstreamURL.Host
+			pr.Out.Host = upstreamAddr
 			// Never forward caller access tokens into the Workspace runtime Pod.
 			pr.Out.Header.Del(envd.AccessTokenHeader)
 			pr.Out.Header.Del(execd.AccessTokenHeader)
@@ -552,6 +569,7 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 			}
 		},
 		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
+			ctrl.Log.WithName("data-plane-gateway").Error(proxyErr, "Upstream data plane proxy error", "namespace", namespace, "workspace", name, "protocol", protocol, "upstream", upstreamAddr)
 			rw.Header().Set("Content-Type", "application/json")
 			rw.WriteHeader(http.StatusBadGateway)
 			_, _ = fmt.Fprintf(rw, `{"code":%d,"message":%q}`+"\n", http.StatusBadGateway, fmt.Sprintf("upstream data plane error: %v", proxyErr))
@@ -561,36 +579,73 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 	return nil, nil
 }
 
-func (s *Server) transportFor(ctx context.Context, target Target) (http.RoundTripper, string, error) {
-	if target.Insecure {
-		protocols := new(http.Protocols)
-		protocols.SetHTTP1(true)
-		protocols.SetUnencryptedHTTP2(true)
-		base := &http.Transport{
-			Protocols: protocols,
-		}
-		return otelhttp.NewTransport(base, otelhttp.WithPropagators(telemetry.Propagator())), "http", nil
+type spiffeDialTarget struct {
+	addr     string
+	spiffeID spiffeid.ID
+}
+
+type spiffeDialTargetKey struct{}
+
+func withSPIFFEDialTarget(ctx context.Context, target spiffeDialTarget) context.Context {
+	return context.WithValue(ctx, spiffeDialTargetKey{}, target)
+}
+
+func newInsecureTransport() http.RoundTripper {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	base := &http.Transport{
+		Protocols:           protocols,
+		MaxIdleConns:        256,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     60 * time.Second,
 	}
-	if s.certProvider == nil {
-		return nil, "", errors.New("mTLS client certificate provider is not configured")
-	}
-	caPEM, certPEM, keyPEM, err := s.certProvider(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	serverName := target.ServerName
-	if serverName == "" {
-		serverName = pki.WorkspaceServerName(target.Namespace, target.Name)
-	}
-	tlsCfg, err := pki.ClientTLSConfig(caPEM, certPEM, keyPEM, serverName)
-	if err != nil {
-		return nil, "", err
+	return otelhttp.NewTransport(base, otelhttp.WithPropagators(telemetry.Propagator()))
+}
+
+func newSPIFFETransport(src providerspiffe.X509Source) http.RoundTripper {
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
 	}
 	base := &http.Transport{
-		TLSClientConfig:   tlsCfg,
-		ForceAttemptHTTP2: true,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        512,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     60 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dt, ok := ctx.Value(spiffeDialTargetKey{}).(spiffeDialTarget)
+			if !ok || dt.addr == "" || dt.spiffeID.IsZero() {
+				return nil, fmt.Errorf("missing SPIFFE dial target for %s", addr)
+			}
+			rawConn, err := dialer.DialContext(ctx, network, dt.addr)
+			if err != nil {
+				return nil, err
+			}
+			tlsCfg := providerspiffe.MTLSClientConfig(src, dt.spiffeID, nil)
+			tlsConn := tls.Client(rawConn, tlsCfg)
+			if err := tlsConn.HandshakeContext(ctx); err != nil {
+				_ = rawConn.Close()
+				return nil, err
+			}
+			return tlsConn, nil
+		},
 	}
-	return otelhttp.NewTransport(base, otelhttp.WithPropagators(telemetry.Propagator())), "https", nil
+	return otelhttp.NewTransport(base, otelhttp.WithPropagators(telemetry.Propagator()))
+}
+
+func (s *Server) transportFor(_ context.Context, target Target) (http.RoundTripper, string, bool, error) {
+	if target.Insecure {
+		return s.insecureTransport, "http", false, nil
+	}
+	if s.spiffeTransport == nil {
+		return nil, "", false, errors.New("SPIFFE X509Source is not configured on gateway")
+	}
+	if target.SPIFFEID.IsZero() {
+		return nil, "", false, fmt.Errorf("target %s/%s has no SPIFFE ID", target.Namespace, target.Name)
+	}
+	return s.spiffeTransport, "https", true, nil
 }
 
 // authenticate checks caller tokens in constant time, or verifies an E2B

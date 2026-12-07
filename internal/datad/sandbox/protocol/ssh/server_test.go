@@ -22,17 +22,17 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"net"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/nekomeowww/rc/internal/datad/pki"
 	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 func TestAuthorizedKeysParsingAndMatching(t *testing.T) {
@@ -76,20 +76,16 @@ func TestIsValidEnvVar(t *testing.T) {
 
 func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 	tmp := t.TempDir()
-	ca, err := pki.GenerateCA(time.Hour)
+	td := spiffeid.RequireTrustDomainFromString("test.rc.internal")
+	ca := providerspiffe.NewTestCA(t, td)
+	gwID := spiffeid.RequireFromString("spiffe://test.rc.internal/ns/rc-system/sa/data-plane-gateway")
+	wsID, err := providerspiffe.WorkspaceID(td, "team-a", "ws-1")
 	require.NoError(t, err)
-	serverName := pki.WorkspaceServerName("team-a", "ws-1")
-	srvCert, err := pki.IssueServerCert(ca.CertPEM, ca.KeyPEM, serverName, time.Hour)
-	require.NoError(t, err)
-	cliCert, err := pki.IssueClientCert(ca.CertPEM, ca.KeyPEM, "", time.Hour)
-	require.NoError(t, err)
+	rogueID := spiffeid.RequireFromString("spiffe://test.rc.internal/ns/team-a/ws/rogue")
 
-	caFile := filepath.Join(tmp, "ca.crt")
-	certFile := filepath.Join(tmp, "tls.crt")
-	keyFile := filepath.Join(tmp, "tls.key")
-	require.NoError(t, os.WriteFile(caFile, ca.CertPEM, 0o600))
-	require.NoError(t, os.WriteFile(certFile, srvCert.CertPEM, 0o600))
-	require.NoError(t, os.WriteFile(keyFile, srvCert.KeyPEM, 0o600))
+	gwSrc := ca.CreateX509Source(t, gwID)
+	wsSrc := ca.CreateX509Source(t, wsID)
+	rogueSrc := ca.CreateX509Source(t, rogueID)
 
 	supervisor := rckube.NewSupervisor(filepath.Join(tmp, "state"), 2*time.Second, rckube.WithRoots(tmp, tmp, filepath.Join(tmp, "run")))
 	t.Cleanup(supervisor.Shutdown)
@@ -102,12 +98,11 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- srv.ServeListener(ctx, ln, Config{
-			CAFile:           caFile,
-			CertFile:         certFile,
-			KeyFile:          keyFile,
-			HomeDir:          tmp,
-			WorkspaceDir:     tmp,
-			HandshakeTimeout: 2 * time.Second,
+			SPIFFESource:          wsSrc,
+			AllowedClientSPIFFEID: gwID,
+			HomeDir:               tmp,
+			WorkspaceDir:          tmp,
+			HandshakeTimeout:      2 * time.Second,
 		})
 	}()
 	t.Cleanup(func() {
@@ -129,8 +124,7 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 	_ = plainConn.Close()
 
 	// 2. TLS with wrong ALPN ("h2") must fail ALPN negotiation or be closed.
-	wrongALPNCfg, err := pki.ClientTLSConfigWithALPN(ca.CertPEM, cliCert.CertPEM, cliCert.KeyPEM, serverName, []string{"h2"})
-	require.NoError(t, err)
+	wrongALPNCfg := providerspiffe.MTLSClientConfig(gwSrc, wsID, []string{"h2"})
 	wrongALPNConn, err := tls.Dial("tcp", ln.Addr().String(), wrongALPNCfg)
 	if err == nil {
 		_, _, _, sshErr := ssh.NewClientConn(wrongALPNConn, ln.Addr().String(), &ssh.ClientConfig{
@@ -145,8 +139,7 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 	// 3. TLS without client cert must fail handshake.
 	noClientCertCfg := &tls.Config{
 		MinVersion: tls.VersionTLS13,
-		ServerName: serverName,
-		NextProtos: []string{pki.SSHProtocolALPN},
+		NextProtos: []string{ProtocolALPN},
 		// Trust the CA, but present no client certificate.
 		InsecureSkipVerify: true, //nolint:gosec // test verifies server rejects missing client cert
 	}
@@ -160,19 +153,16 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 		_ = noCertConn.Close()
 	}
 
-	// 4. CA-signed client cert with wrong CommonName must be rejected.
-	wrongCNCert, err := pki.IssueClientCert(ca.CertPEM, ca.KeyPEM, "rogue-client.rc.ayaka.io", time.Hour)
-	require.NoError(t, err)
-	wrongCNCfg, err := pki.ClientTLSConfigWithALPN(ca.CertPEM, wrongCNCert.CertPEM, wrongCNCert.KeyPEM, serverName, []string{pki.SSHProtocolALPN})
-	require.NoError(t, err)
-	wrongCNConn, err := tls.Dial("tcp", ln.Addr().String(), wrongCNCfg)
+	// 4. CA-signed client cert with wrong SPIFFE ID must be rejected.
+	wrongIDCfg := providerspiffe.MTLSClientConfig(rogueSrc, wsID, []string{ProtocolALPN})
+	wrongIDConn, err := tls.Dial("tcp", ln.Addr().String(), wrongIDCfg)
 	if err == nil {
-		_, _, _, sshErr := ssh.NewClientConn(wrongCNConn, ln.Addr().String(), &ssh.ClientConfig{
+		_, _, _, sshErr := ssh.NewClientConn(wrongIDConn, ln.Addr().String(), &ssh.ClientConfig{
 			User:            testUser,
 			HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // test
 			Timeout:         2 * time.Second,
 		})
-		require.Error(t, sshErr, "mTLS client cert with non-gateway CommonName must be rejected")
-		_ = wrongCNConn.Close()
+		require.Error(t, sshErr, "mTLS client cert with non-gateway SPIFFE ID must be rejected")
+		_ = wrongIDConn.Close()
 	}
 }

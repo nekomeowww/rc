@@ -219,9 +219,12 @@ type WorkspaceReconciler struct {
 	// GPUResources names the extended resources that spec.gpu requests.
 	// SetupWithManager defaults it to DefaultGPUResourceNames.
 	GPUResources GPUResourceNames
-	// DataPlaneCANamespace is the namespace where the controller keeps the
-	// internal Data Plane CA Secret. Empty defaults to the Workspace namespace.
-	DataPlaneCANamespace string
+	// DataPlaneGatewaySPIFFEID is the SPIFFE ID of the Data Plane Gateway
+	// authorized to connect to Workspace Data Plane Pods over csi.spiffe.io mTLS.
+	DataPlaneGatewaySPIFFEID string
+	// DataPlaneSPIFFESocketDir overrides the csi.spiffe.io mount path inside
+	// Workspace Pods (defaults to /spiffe-workload-api).
+	DataPlaneSPIFFESocketDir string
 	// Metrics records OpenTelemetry Workspace lifecycle metrics when non-nil.
 	Metrics *metrics.WorkspaceMetrics
 
@@ -1216,11 +1219,15 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 	if platform.OS() == corev1.Linux {
 		hotMountRoot = hotMountHostRoot(workspace)
 	}
+	podLabels := map[string]string{workspaceManagedByLabel: workspace.Name}
+	if resolved.dataPlane != nil {
+		podLabels["workspaces.rc.ayaka.io/data-plane"] = "true"
+	}
 	pod, err := platform.WorkspacePod(rcplatform.WorkspacePodIntent{
 		Metadata: metav1.ObjectMeta{
 			Name:      workspace.Name,
 			Namespace: workspace.Namespace,
-			Labels:    map[string]string{workspaceManagedByLabel: workspace.Name},
+			Labels:    podLabels,
 			Annotations: map[string]string{
 				workspaceTopologyAnnotation:       topology,
 				workspaceWriteWorktreesAnnotation: string(writeClaims),

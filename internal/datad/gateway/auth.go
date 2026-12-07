@@ -30,6 +30,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/spiffe/go-spiffe/v2/spiffegrpc/grpccredentials"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
+	"github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"golang.org/x/crypto/ssh"
 	"google.golang.org/grpc"
@@ -38,6 +41,7 @@ import (
 
 	authv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/auth/v1alpha1"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
@@ -186,12 +190,44 @@ func DialGRPCDataPlaneAuthenticator(
 			return nil, nil, fmt.Errorf("parse gRPC auth CA %s: no certificates found", caFile)
 		}
 		creds = credentials.NewTLS(&tls.Config{
-			RootCAs: pool,
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    pool,
 		})
 	} else {
 		creds = insecure.NewCredentials()
 	}
 
+	return dialGRPCWithCreds(target, timeout, creds, opts...)
+}
+
+// DialGRPCDataPlaneAuthenticatorWithSPIFFE dials target using SPIFFE mTLS
+// transport credentials, authorizing the server's SPIFFE ID against serverID.
+func DialGRPCDataPlaneAuthenticatorWithSPIFFE(
+	target string,
+	timeout time.Duration,
+	src providerspiffe.X509Source,
+	serverID spiffeid.ID,
+	opts ...GRPCAuthOption,
+) (*GRPCDataPlaneAuthenticator, *grpc.ClientConn, error) {
+	if strings.TrimSpace(target) == "" {
+		return nil, nil, errors.New("gRPC data plane auth plugin target is required")
+	}
+	if src == nil {
+		return nil, nil, errors.New("SPIFFE X509Source is required for gRPC SPIFFE mTLS")
+	}
+	if serverID.IsZero() {
+		return nil, nil, errors.New("server SPIFFE ID is required for gRPC SPIFFE mTLS")
+	}
+	creds := grpccredentials.MTLSClientCredentials(src, src, tlsconfig.AuthorizeID(serverID))
+	return dialGRPCWithCreds(target, timeout, creds, opts...)
+}
+
+func dialGRPCWithCreds(
+	target string,
+	timeout time.Duration,
+	creds credentials.TransportCredentials,
+	opts ...GRPCAuthOption,
+) (*GRPCDataPlaneAuthenticator, *grpc.ClientConn, error) {
 	conn, err := grpc.NewClient(
 		target,
 		grpc.WithTransportCredentials(creds),

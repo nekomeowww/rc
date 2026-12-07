@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
@@ -38,11 +39,11 @@ import (
 
 	authv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/auth/v1alpha1"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	"github.com/nekomeowww/rc/internal/datad/pki"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
 	"github.com/nekomeowww/rc/internal/rckube"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 type fakeDataPlaneAuthPlugin struct {
@@ -164,28 +165,14 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 	require.NoError(t, os.MkdirAll(homeDir, 0o755))
 	require.NoError(t, os.MkdirAll(workspaceDir, 0o755))
 
-	// Internal Data Plane CA & Pod mTLS certs.
-	ca, err := pki.GenerateCA(time.Hour)
+	td := spiffeid.RequireTrustDomainFromString("test.rc.internal")
+	ca := providerspiffe.NewTestCA(t, td)
+	gwID := spiffeid.RequireFromString("spiffe://test.rc.internal/ns/rc-system/sa/data-plane-gateway")
+	wsID, err := providerspiffe.WorkspaceID(td, testSSHNamespace, testSSHWorkspace)
 	require.NoError(t, err)
-	serverName := pki.WorkspaceServerName(testSSHNamespace, testSSHWorkspace)
-	podCert, err := pki.IssueServerCert(ca.CertPEM, ca.KeyPEM, serverName, time.Hour)
-	require.NoError(t, err)
-	cliCert, err := pki.IssueClientCert(ca.CertPEM, ca.KeyPEM, "", time.Hour)
-	require.NoError(t, err)
-	// Edge TLS cert for ws-abc.example.com.
-	edgeCert, err := pki.IssueServerCert(ca.CertPEM, ca.KeyPEM, testAuthority, time.Hour)
-	require.NoError(t, err)
-	edgeTLSKeyPair, err := tls.X509KeyPair(edgeCert.CertPEM, edgeCert.KeyPEM)
-	require.NoError(t, err)
-
-	certDir := filepath.Join(tmp, "certs")
-	require.NoError(t, os.MkdirAll(certDir, 0o700))
-	caFile := filepath.Join(certDir, "ca.crt")
-	certFile := filepath.Join(certDir, "tls.crt")
-	keyFile := filepath.Join(certDir, "tls.key")
-	require.NoError(t, os.WriteFile(caFile, ca.CertPEM, 0o600))
-	require.NoError(t, os.WriteFile(certFile, podCert.CertPEM, 0o600))
-	require.NoError(t, os.WriteFile(keyFile, podCert.KeyPEM, 0o600))
+	gwSrc := ca.CreateX509Source(t, gwID)
+	wsSrc := ca.CreateX509Source(t, wsID)
+	edgeTLSKeyPair := ca.IssueEdgeTLSKeyPair(t, testAuthority)
 
 	supervisor := rckube.NewSupervisor(
 		filepath.Join(tmp, "state"),
@@ -202,11 +189,10 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 	podErrCh := make(chan error, 1)
 	go func() {
 		podErrCh <- podSSH.ServeListener(ctx, podLn, datadssh.Config{
-			CAFile:       caFile,
-			CertFile:     certFile,
-			KeyFile:      keyFile,
-			HomeDir:      homeDir,
-			WorkspaceDir: workspaceDir,
+			SPIFFESource:          wsSrc,
+			AllowedClientSPIFFEID: gwID,
+			HomeDir:               homeDir,
+			WorkspaceDir:          workspaceDir,
 		})
 	}()
 
@@ -244,15 +230,12 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 				State:      testSSHStateRunning,
 				SSHAddress: podLn.Addr().String(),
 				SSHEnabled: true,
-				ServerName: serverName,
+				SPIFFEID:   wsID,
 			},
 		},
 	}
-	certProvider := func(_ context.Context) ([]byte, []byte, []byte, error) {
-		return ca.CertPEM, cliCert.CertPEM, cliCert.KeyPEM, nil
-	}
 
-	sshGW, err := gateway.NewSSHServer(resolver, certProvider, gateway.SSHConfig{
+	sshGW, err := gateway.NewSSHServer(resolver, gwSrc, gateway.SSHConfig{
 		HostKey:       gwHostKey,
 		Authenticator: grpcAuth,
 	})
@@ -275,7 +258,7 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 	})
 
 	caPool := x509.NewCertPool()
-	require.True(t, caPool.AppendCertsFromPEM(ca.CertPEM))
+	require.True(t, caPool.AppendCertsFromPEM(ca.CertPEM()))
 
 	dialViaSNI := func(sni, user string, signer ssh.Signer) (*ssh.Client, error) {
 		tlsConn, dialErr := tls.Dial("tcp", gwLn.Addr().String(), &tls.Config{

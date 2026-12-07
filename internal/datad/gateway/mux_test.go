@@ -29,16 +29,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	"github.com/nekomeowww/rc/internal/datad/pki"
 	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
 	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
 	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
@@ -51,26 +52,14 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 	require.NoError(t, os.MkdirAll(workspaceDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(homeDir, "hello.txt"), []byte("from-dataplane"), 0o600))
 
-	ca, err := pki.GenerateCA(time.Hour)
+	td := spiffeid.RequireTrustDomainFromString("test.rc.internal")
+	ca := providerspiffe.NewTestCA(t, td)
+	gwID := spiffeid.RequireFromString("spiffe://test.rc.internal/ns/rc-system/sa/data-plane-gateway")
+	wsID, err := providerspiffe.WorkspaceID(td, testSSHNamespace, testSSHWorkspace)
 	require.NoError(t, err)
-	serverName := pki.WorkspaceServerName(testSSHNamespace, testSSHWorkspace)
-	podCert, err := pki.IssueServerCert(ca.CertPEM, ca.KeyPEM, serverName, time.Hour)
-	require.NoError(t, err)
-	cliCert, err := pki.IssueClientCert(ca.CertPEM, ca.KeyPEM, "", time.Hour)
-	require.NoError(t, err)
-	edgeCert, err := pki.IssueServerCert(ca.CertPEM, ca.KeyPEM, subdomainHost, time.Hour)
-	require.NoError(t, err)
-	edgeTLSKeyPair, err := tls.X509KeyPair(edgeCert.CertPEM, edgeCert.KeyPEM)
-	require.NoError(t, err)
-
-	certDir := filepath.Join(tmp, "certs")
-	require.NoError(t, os.MkdirAll(certDir, 0o700))
-	caFile := filepath.Join(certDir, "ca.crt")
-	certFile := filepath.Join(certDir, "tls.crt")
-	keyFile := filepath.Join(certDir, "tls.key")
-	require.NoError(t, os.WriteFile(caFile, ca.CertPEM, 0o600))
-	require.NoError(t, os.WriteFile(certFile, podCert.CertPEM, 0o600))
-	require.NoError(t, os.WriteFile(keyFile, podCert.KeyPEM, 0o600))
+	gwSrc := ca.CreateX509Source(t, gwID)
+	wsSrc := ca.CreateX509Source(t, wsID)
+	edgeTLSKeyPair := ca.IssueEdgeTLSKeyPair(t, subdomainHost)
 
 	supervisor := rckube.NewSupervisor(
 		filepath.Join(tmp, "state"),
@@ -91,30 +80,27 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 	envdErrCh := make(chan error, 1)
 	go func() {
 		envdErrCh <- envdconnectrpc.NewServer(supervisor, homeDir, "agent").ServeListener(ctx, envdLn, envdconnectrpc.Config{
-			CAFile:   caFile,
-			CertFile: certFile,
-			KeyFile:  keyFile,
-			HomeDir:  homeDir,
+			SPIFFESource:          wsSrc,
+			AllowedClientSPIFFEID: gwID,
+			HomeDir:               homeDir,
 		})
 	}()
 	execdErrCh := make(chan error, 1)
 	go func() {
 		execdErrCh <- execdhttp.NewServer(supervisor, homeDir, workspaceDir, "agent").ServeListener(ctx, execdLn, execdhttp.Config{
-			CAFile:       caFile,
-			CertFile:     certFile,
-			KeyFile:      keyFile,
-			HomeDir:      homeDir,
-			WorkspaceDir: workspaceDir,
+			SPIFFESource:          wsSrc,
+			AllowedClientSPIFFEID: gwID,
+			HomeDir:               homeDir,
+			WorkspaceDir:          workspaceDir,
 		})
 	}()
 	sshErrCh := make(chan error, 1)
 	go func() {
 		sshErrCh <- datadssh.NewServer(supervisor, homeDir, workspaceDir).ServeListener(ctx, sshLn, datadssh.Config{
-			CAFile:       caFile,
-			CertFile:     certFile,
-			KeyFile:      keyFile,
-			HomeDir:      homeDir,
-			WorkspaceDir: workspaceDir,
+			SPIFFESource:          wsSrc,
+			AllowedClientSPIFFEID: gwID,
+			HomeDir:               homeDir,
+			WorkspaceDir:          workspaceDir,
 		})
 	}()
 
@@ -135,13 +121,10 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 				SSHAddress:        sshLn.Addr().String(),
 				SSHEnabled:        true,
 				SSHAuthorizedKeys: []string{goodPubKey},
-				ServerName:        serverName,
+				SPIFFEID:          wsID,
 				AccessToken:       accessToken,
 			},
 		},
-	}
-	certProvider := func(_ context.Context) ([]byte, []byte, []byte, error) {
-		return ca.CertPEM, cliCert.CertPEM, cliCert.KeyPEM, nil
 	}
 
 	hostResolver := func(_ context.Context, host string) (string, string, error) {
@@ -154,11 +137,11 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 
 	httpGW := gateway.NewServer(
 		resolver,
-		certProvider,
+		gwSrc,
 		gateway.WithHostResolver(hostResolver),
 		gateway.WithWaitReadyTimeout(3*time.Second),
 	)
-	sshGW, err := gateway.NewSSHServer(resolver, certProvider, gateway.SSHConfig{
+	sshGW, err := gateway.NewSSHServer(resolver, gwSrc, gateway.SSHConfig{
 		HostKey:          gwHostKey,
 		WaitReadyTimeout: 3 * time.Second,
 	})
@@ -183,7 +166,7 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 	})
 
 	caPool := x509.NewCertPool()
-	require.True(t, caPool.AppendCertsFromPEM(ca.CertPEM))
+	require.True(t, caPool.AppendCertsFromPEM(ca.CertPEM()))
 
 	// 1. SSH over TLS WITHOUT ALPN (detected purely via 4-byte bufio.Peek("SSH-")).
 	tlsConn, err := tls.Dial("tcp", unifiedLn.Addr().String(), &tls.Config{

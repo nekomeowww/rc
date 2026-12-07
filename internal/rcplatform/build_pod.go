@@ -135,6 +135,7 @@ type BuildPodIntent struct {
 	// ConfigMap holds the builder configs, mounted at BuildPaths.Config.
 	ConfigMap string
 	Secrets   []BuildSecret
+	Resources corev1.ResourceRequirements
 	// Capture, when non-nil, adds the prepare, run, and publish stages.
 	// They run only on Linux.
 	Capture *BuildCapture
@@ -193,7 +194,9 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 	applyMounts = append(applyMounts, secretMounts...)
 
 	apply := corev1.Container{
-		Name: BuildApplyContainerName, Image: intent.Image,
+		Name:      BuildApplyContainerName,
+		Image:     intent.Image,
+		Resources: intent.Resources,
 		Command: []string{
 			runtime.layout.executable,
 			envCommand,
@@ -304,6 +307,7 @@ func (runtime Runtime) captureContainers(
 	}, append(pushMounts, toolsMounts...)...)
 
 	run := stage(buildRunContainerName, intent.Image, RCKubeExecutable, "run")
+	run.Resources = intent.Resources
 	runAsRoot, runAsNonRoot := int64(0), false
 	run.SecurityContext = &corev1.SecurityContext{RunAsUser: &runAsRoot, RunAsGroup: &runAsRoot, RunAsNonRoot: &runAsNonRoot}
 	run.VolumeMounts = append([]corev1.VolumeMount{

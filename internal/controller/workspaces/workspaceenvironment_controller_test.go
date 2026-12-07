@@ -150,7 +150,9 @@ func TestWorkspaceEnvironmentReplacesEditorAfterSpecChange(t *testing.T) {
 			ObservedGeneration: 1, EditorPodName: "editor-update-editor",
 		},
 	}
-	editor, err := environmentEditorPod(environment, "editor-update-draft-1", testRCKubeImage)
+	previous := environment.DeepCopy()
+	previous.Spec.Image = "workspace:v1"
+	editor, err := environmentEditorPod(previous, "editor-update-draft-1", testRCKubeImage)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(environment, editor, scheme))
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).

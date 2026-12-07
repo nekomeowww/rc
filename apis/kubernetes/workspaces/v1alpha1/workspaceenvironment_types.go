@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -30,6 +31,12 @@ const (
 	WorkspaceEnvironmentConditionDraftReady = "DraftReady"
 	// WorkspaceEnvironmentConditionStorageReady reports the current PVC.
 	WorkspaceEnvironmentConditionStorageReady = ConditionStorageReady
+	// WorkspaceEnvironmentConditionResourcesResizing reports whether an in-place
+	// CPU or memory resize is in progress or blocked on the active editor Pod.
+	WorkspaceEnvironmentConditionResourcesResizing = ConditionResourcesResizing
+	// WorkspaceEnvironmentConditionStorageResizing reports whether persistent
+	// volume expansion is in progress or blocked on the environment's PVC.
+	WorkspaceEnvironmentConditionStorageResizing = ConditionStorageResizing
 	// WorkspaceEnvironmentConditionBuilt reports whether the latest replay or
 	// capture of spec.envSpec produced a revision. status.build has the details.
 	WorkspaceEnvironmentConditionBuilt = "Built"
@@ -61,6 +68,20 @@ type WorkspaceEnvironmentSpec struct {
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
+	// resources configure CPU and memory for the environment's editor and build
+	// Pods. Changes to cpu and memory on an active editor Pod are applied in
+	// place via the pods/resize subresource when the Pod QoS class is preserved.
+	// +optional
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// resizePolicy controls whether the environment's editor container must
+	// restart when cpu or memory resources are resized in place. When omitted,
+	// both cpu and memory default to NotRequired.
+	// +listType=map
+	// +listMapKey=resourceName
+	// +optional
+	ResizePolicy []corev1.ContainerResizePolicy `json:"resizePolicy,omitempty"`
 
 	// image is the runner image that the editor and build Pods run and that
 	// each new Workspace copies. Empty selects the controller's runner image
@@ -231,6 +252,11 @@ type WorkspaceEnvironmentStatus struct {
 	// +optional
 	CurrentVolumeClaimName string `json:"currentVolumeClaimName,omitempty"`
 
+	// storageCapacity is the actual storage capacity reported by the bound
+	// current PersistentVolumeClaim.
+	// +optional
+	StorageCapacity *resource.Quantity `json:"storageCapacity,omitempty"`
+
 	// draftVolumeClaimName is the mutable draft PVC, when one exists.
 	// +optional
 	DraftVolumeClaimName string `json:"draftVolumeClaimName,omitempty"`
@@ -238,6 +264,11 @@ type WorkspaceEnvironmentStatus struct {
 	// editorPodName is the active Environment editor Pod, when one exists.
 	// +optional
 	EditorPodName string `json:"editorPodName,omitempty"`
+
+	// allocatedResources are the CPU, memory, and extended resources currently
+	// allocated to the active editor container by the kubelet.
+	// +optional
+	AllocatedResources *corev1.ResourceRequirements `json:"allocatedResources,omitempty"`
 
 	// committedRequest is the latest spec.commit value successfully promoted.
 	// +optional

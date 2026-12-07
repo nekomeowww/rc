@@ -174,6 +174,7 @@ type WorkspacePodIntent struct {
 	ServiceAccount    string
 	AutomountToken    bool
 	Resources         corev1.ResourceRequirements
+	ResizePolicy      []corev1.ContainerResizePolicy
 	AdditionalVolumes []corev1.Volume
 	AdditionalMounts  []corev1.VolumeMount
 	Initializers      []Initializer
@@ -397,12 +398,18 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	volumes = append(volumes, dpVolumes...)
 	mounts = append(mounts, dpMounts...)
 	container := corev1.Container{
-		Name: runtimeContainerName, Image: intent.Image,
-		Command: []string{runtime.layout.executable, serveCommand}, Args: serveArgs,
-		Ports:     dpPorts,
-		Env:       slices.Clone(intent.ServiceEnvironment),
-		Resources: intent.Resources, VolumeMounts: mounts, Lifecycle: containerLifecycle,
-		ReadinessProbe: runtime.readinessProbe(), SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
+		Name:            runtimeContainerName,
+		Image:           intent.Image,
+		Command:         []string{runtime.layout.executable, serveCommand},
+		Args:            serveArgs,
+		Ports:           dpPorts,
+		Env:             slices.Clone(intent.ServiceEnvironment),
+		Resources:       intent.Resources,
+		ResizePolicy:    DefaultResizePolicy(intent.ResizePolicy),
+		VolumeMounts:    mounts,
+		Lifecycle:       containerLifecycle,
+		ReadinessProbe:  runtime.readinessProbe(),
+		SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
 	}
 	if runtime.os == corev1.Windows {
 		actions := make([]lifecycle.Action, 0, len(intent.Initializers))
@@ -607,6 +614,10 @@ type EditorPodIntent struct {
 	// Env holds additional environment variables set on the editor runtime
 	// container.
 	Env []corev1.EnvVar
+	// Resources and ResizePolicy configure compute resources for the editor
+	// container.
+	Resources    corev1.ResourceRequirements
+	ResizePolicy []corev1.ContainerResizePolicy
 }
 
 // EnvironmentEditorPod compiles a final editor Pod for the target OS.
@@ -630,10 +641,15 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 	}
 	env = append(env, intent.Env...)
 	container := corev1.Container{
-		Name: runtimeContainerName, Image: intent.Image, Env: env,
-		Command:        []string{runtime.layout.executable, serveCommand},
-		Args:           []string{socketArgument, runtime.layout.endpoint, stateDirectoryArgument, runtime.join(runtime.layout.home, ".rc", "processes")},
-		ReadinessProbe: runtime.readinessProbe(), VolumeMounts: mounts,
+		Name:            runtimeContainerName,
+		Image:           intent.Image,
+		Env:             env,
+		Resources:       intent.Resources,
+		ResizePolicy:    DefaultResizePolicy(intent.ResizePolicy),
+		Command:         []string{runtime.layout.executable, serveCommand},
+		Args:            []string{socketArgument, runtime.layout.endpoint, stateDirectoryArgument, runtime.join(runtime.layout.home, ".rc", "processes")},
+		ReadinessProbe:  runtime.readinessProbe(),
+		VolumeMounts:    mounts,
 		SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
 	}
 	if intent.TranscriptScope != "" {
@@ -740,6 +756,26 @@ func (runtime Runtime) podSpec(serviceAccount string, automount *bool, restart c
 		spec.OS = &corev1.PodOS{Name: runtime.os}
 	}
 	return spec
+}
+
+// DefaultResizePolicy returns a copy of policy, or NotRequired for both cpu
+// and memory when policy is empty so in-place vertical scaling does not
+// restart the runtime container by default.
+func DefaultResizePolicy(policy []corev1.ContainerResizePolicy) []corev1.ContainerResizePolicy {
+	if len(policy) == 0 {
+		return []corev1.ContainerResizePolicy{
+			{
+				ResourceName:  corev1.ResourceCPU,
+				RestartPolicy: corev1.NotRequired,
+			},
+			{
+				ResourceName:  corev1.ResourceMemory,
+				RestartPolicy: corev1.NotRequired,
+			},
+		}
+	}
+
+	return slices.Clone(policy)
 }
 
 func mapsClone(input map[string]string) map[string]string {

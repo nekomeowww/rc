@@ -189,6 +189,9 @@ func resolveHomeEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *r
 		return reasonEnvironmentNotReady, fmt.Sprintf("WorkspaceEnvironment %s revision %d has no volume or image this Workspace can use", environment.Name, current.Revision)
 	}
 	resolved.storage = environment.Spec.Storage
+	if workspace.Spec.Storage != nil && workspace.Spec.Storage.Size.Cmp(environment.Spec.Storage.Size) > 0 {
+		resolved.storage.Size = workspace.Spec.Storage.Size.DeepCopy()
+	}
 	resolved.materialization = materialization
 	if resolved.image == "" {
 		resolved.image = homeImage(environment, current, os)

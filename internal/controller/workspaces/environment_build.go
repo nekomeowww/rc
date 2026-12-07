@@ -641,6 +641,7 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentBuildPod(
 		EnvToolsImage: envToolsImageOrDefault(r.EnvToolsImage),
 		VolumeClaim:   claimName,
 		ConfigMap:     name,
+		Resources:     environment.Spec.Resources,
 		Secrets: lo.Map(environment.Spec.BuildSecretRefs, func(secret workspacesv1alpha1.EnvironmentBuildSecretReference, _ int) rcplatform.BuildSecret {
 			return rcplatform.BuildSecret{
 				ID:         secret.ID,

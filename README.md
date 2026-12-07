@@ -19,7 +19,7 @@
 - **Git-native storage**: **Repositories** mirror Git remotes on PVCs; **Worktrees** branch off as independent CSI volume clones without re-cloning remotes.
 - **Persistent Workspaces**: Long-lived Pods with persistent home directories, credentials, hot-mounted Worktrees, and `rc-kube` process supervision that survives terminal disconnects.
 - **Multi-environment Workspaces (`WorkspaceEnvironment` & `EnvSpec`)**: Define reusable Home and Prefix environments declaratively with `EnvSpec` (`pixi`, `proto`, `mise`, dotfiles, system packages) or interactively with `rcctl env edit` / `commit`, mount multiple environments in one Workspace, and switch toolchains per shell with `rc-env`.
-- **Sandbox SDK compatible (`e2b`, `opensandbox`)**: Opt-in per-Workspace HTTP/ConnectRPC/WebSocket data plane (`execd` & `envd`) behind an mTLS **Data Plane Gateway** — build custom agent sandboxes without Kubernetes Pod exec.
+- **Sandbox SDK compatible (`e2b`, `opensandbox`)**: Opt-in per-Workspace HTTP/ConnectRPC/WebSocket data plane (`execd` & `envd`) behind a SPIFFE/SPIRE mTLS **Data Plane Gateway** — build custom agent sandboxes without Kubernetes Pod exec.
 - **Multi-OS & agent-ready**: Runs on Linux (including headless Wayland GUI + [AUV](https://github.com/moeru-ai/auv) Computer Use), Windows, and macOS, with first-class `rcctl` workflows and installable Agent Skills.
 
 > [!NOTE]
@@ -197,7 +197,18 @@ Each stable release publishes matching images under `ghcr.io/nekomeowww/rc/`:
 
 ### Data Plane Gateway (optional)
 
-To expose `execd` and `envd` to external orchestrators or SDKs without Pod exec, run the Gateway subcommand from the `controller` image behind an Ingress, Gateway API route, or Cloudflare Tunnel:
+To expose `execd`, `envd`, and SSH to external orchestrators or SDKs without Pod exec, install **SPIRE** (for automatic TLS 1.3 mTLS via `csi.spiffe.io` — no sidecars or TLS Secrets required):
+
+```sh
+helm upgrade --install --create-namespace -n spire-system spire-crds spire-crds \
+  --repo https://spiffe.github.io/helm-charts-hardened/
+helm upgrade --install -n spire-system spire spire \
+  --repo https://spiffe.github.io/helm-charts-hardened/ \
+  --set global.spire.clusterName=my-cluster \
+  --set global.spire.trustDomain=my-cluster.rc.internal
+```
+
+Register `ClusterSPIFFEID` entries for the Gateway and Workspace Pods (see [Data Plane guide](docs/guides/data-plane.md#1-prerequisites-spire--clusterspiffeid)), pass `--data-plane-gateway-spiffe-id` to `rc-controller-manager`, and run the Gateway subcommand from the `controller` image with the `csi.spiffe.io` volume mounted at `/spiffe-workload-api`:
 
 ```sh
 /manager data-plane-gateway \

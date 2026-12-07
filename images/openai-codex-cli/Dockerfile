@@ -7,32 +7,23 @@ ARG RUNNER_IMAGE=ghcr.io/nekomeowww/rc/runner:latest
 # ------------------------------------------------------------------------------
 FROM node:26.14.0-trixie-slim AS codex
 
-# renovate: datasource=npm depName=bun
-ARG BUN_VERSION=1.4.5
-# renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.174.0
-# renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.26.0
+ARG CODEX_VERSION=""
 
-RUN <<'EOF'
-set -eu
-npm install --global --prefix /opt/openai \
-  "@openai/codex@${CODEX_VERSION}" \
-  "bun@${BUN_VERSION}" \
-  "pnpm@${PNPM_VERSION}"
-npm cache clean --force
-test "$(/opt/openai/bin/bun --version)" = "${BUN_VERSION}"
-test "$(/opt/openai/bin/codex --version)" = "codex-cli ${CODEX_VERSION}"
-test "$(/opt/openai/bin/pnpm --version)" = "${PNPM_VERSION}"
-EOF
+RUN --mount=type=bind,source=images/packages/bun,target=/tmp/rc-pkg-bun,readonly \
+    PREFIX=/opt/openai /tmp/rc-pkg-bun/install.sh
+
+RUN --mount=type=bind,source=images/packages/pnpm,target=/tmp/rc-pkg-pnpm,readonly \
+    PREFIX=/opt/openai /tmp/rc-pkg-pnpm/install.sh
+
+RUN --mount=type=bind,source=images/packages/codex,target=/tmp/rc-pkg-codex,readonly \
+    PREFIX=/opt/openai CODEX_VERSION="${CODEX_VERSION}" /tmp/rc-pkg-codex/install.sh
 
 # ------------------------------------------------------------------------------
 # Stage 2: Final OpenAI Codex CLI environment image
 # ------------------------------------------------------------------------------
 FROM ${RUNNER_IMAGE} AS openai-codex-cli
 
-# renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.174.0
+ARG CODEX_VERSION=""
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="OpenAI Codex CLI environment" \

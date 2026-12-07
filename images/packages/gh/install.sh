@@ -6,7 +6,8 @@ set -euo pipefail
 # https://github.com/cli/cli/blob/trunk/docs/install_linux.md#debian
 
 # renovate: datasource=github-releases depName=cli/cli extractVersion=^v(?<version>.*)$
-GH_VERSION="2.106.1"
+DEFAULT_GH_VERSION="2.106.1"
+GH_VERSION="${GH_VERSION:-${DEFAULT_GH_VERSION}}"
 
 keyring="/etc/apt/keyrings/githubcli-archive-keyring.gpg"
 source_list="/etc/apt/sources.list.d/github-cli.list"

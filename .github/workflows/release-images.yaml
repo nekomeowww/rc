@@ -119,7 +119,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: images/${{ matrix.component }}/Dockerfile
+          file: docker/images/${{ matrix.component }}/Dockerfile
           platforms: ${{ matrix.platforms }}
           pull: true
           no-cache: true

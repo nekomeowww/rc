@@ -45,7 +45,7 @@ jobs:
           REQUESTED_CODEX_VERSION: ${{ inputs.codex_version }}
         shell: bash
         run: |
-          version="${REQUESTED_CODEX_VERSION:-$(sed -n 's/^DEFAULT_CODEX_VERSION="\([^"]*\)"/\1/p' images/packages/codex/install.sh | head -1)}"
+          version="${REQUESTED_CODEX_VERSION:-$(sed -n 's/^DEFAULT_CODEX_VERSION="\([^"]*\)"/\1/p' docker/packages/codex/install.sh | head -1)}"
           echo "codex_version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Validate Codex version
@@ -97,7 +97,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: images/openai-codex-cli/Dockerfile
+          file: docker/images/openai-codex-cli/Dockerfile
           platforms: linux/amd64,linux/arm64
           pull: true
           no-cache: true

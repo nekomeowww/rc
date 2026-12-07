@@ -9,13 +9,13 @@ FROM node:26.14.0-trixie-slim AS codex
 
 ARG CODEX_VERSION=""
 
-RUN --mount=type=bind,source=images/packages/bun,target=/tmp/rc-pkg-bun,readonly \
+RUN --mount=type=bind,source=docker/packages/bun,target=/tmp/rc-pkg-bun,readonly \
     PREFIX=/opt/openai /tmp/rc-pkg-bun/install.sh
 
-RUN --mount=type=bind,source=images/packages/pnpm,target=/tmp/rc-pkg-pnpm,readonly \
+RUN --mount=type=bind,source=docker/packages/pnpm,target=/tmp/rc-pkg-pnpm,readonly \
     PREFIX=/opt/openai /tmp/rc-pkg-pnpm/install.sh
 
-RUN --mount=type=bind,source=images/packages/codex,target=/tmp/rc-pkg-codex,readonly \
+RUN --mount=type=bind,source=docker/packages/codex,target=/tmp/rc-pkg-codex,readonly \
     PREFIX=/opt/openai CODEX_VERSION="${CODEX_VERSION}" /tmp/rc-pkg-codex/install.sh
 
 # ------------------------------------------------------------------------------

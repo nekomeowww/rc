@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	// DefaultToolsDir is where the tools-only image (images/env-tools) is
+	// DefaultToolsDir is where the tools-only image (docker/images/env-tools) is
 	// mounted: the pixi, proto, and mise binaries that build overlays and
 	// install userSpace tools, and the CA bundle overlays.CABundle. It is
 	// distinct from /opt/rc/tools, where envcache mounts toolchain artifacts.

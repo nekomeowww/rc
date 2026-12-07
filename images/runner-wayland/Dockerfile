@@ -29,17 +29,16 @@ EOF
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS tools
 
 ARG TARGETARCH
-# renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.*)$
-ARG MISE_VERSION=2026.12.3
-# renovate: datasource=github-releases depName=moonrepo/proto extractVersion=^v(?<version>.*)$
-ARG PROTO_VERSION=0.64.2
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
-RUN --mount=type=bind,source=images/scripts/install-mise-proto.sh,target=/tmp/install-mise-proto.sh \
-    bash /tmp/install-mise-proto.sh
+RUN --mount=type=bind,source=images/packages/mise,target=/tmp/rc-pkg-mise,readonly \
+    /tmp/rc-pkg-mise/install.sh
+
+RUN --mount=type=bind,source=images/packages/proto,target=/tmp/rc-pkg-proto,readonly \
+    /tmp/rc-pkg-proto/install.sh
 
 # ------------------------------------------------------------------------------
 # Stage 3: Node.js runtime layer
@@ -90,10 +89,6 @@ EOF
 FROM ubuntu:26.04 AS runner-wayland
 
 ARG TARGETARCH
-# renovate: datasource=npm depName=corepack
-ARG COREPACK_VERSION=0.37.0
-# renovate: datasource=npm depName=@lobehub/cli
-ARG LOBEHUB_CLI_VERSION=0.0.419
 # renovate: datasource=github-releases depName=moeru-ai/auv extractVersion=^v(?<version>.*)$
 ARG AUV_VERSION=0.0.44
 # renovate: datasource=github-releases depName=just-containers/s6-overlay versioning=loose extractVersion=^v(?<version>.*)$
@@ -138,15 +133,11 @@ EOF
 RUN --mount=type=bind,source=images/packages/gh,target=/tmp/rc-pkg-gh,readonly \
   /tmp/rc-pkg-gh/install.sh
 
-RUN <<'EOF'
-set -eu
-npm install --global --ignore-scripts \
-  "corepack@${COREPACK_VERSION}" \
-  "@lobehub/cli@${LOBEHUB_CLI_VERSION}"
-test "$(lh --version)" = "${LOBEHUB_CLI_VERSION}"
-rm -rf /tmp/lobehub
-npm cache clean --force
-EOF
+RUN --mount=type=bind,source=images/packages/corepack,target=/tmp/rc-pkg-corepack,readonly \
+  /tmp/rc-pkg-corepack/install.sh
+
+RUN --mount=type=bind,source=images/packages/lobehub-cli,target=/tmp/rc-pkg-lobehub-cli,readonly \
+  /tmp/rc-pkg-lobehub-cli/install.sh
 
 RUN <<'EOF'
 set -eu

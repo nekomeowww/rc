@@ -45,7 +45,7 @@ jobs:
           REQUESTED_CLAUDE_CODE_VERSION: ${{ inputs.claude_code_version }}
         shell: bash
         run: |
-          version="${REQUESTED_CLAUDE_CODE_VERSION:-$(sed -n 's/^ARG CLAUDE_CODE_VERSION=//p' images/claude-code/Dockerfile | head -1)}"
+          version="${REQUESTED_CLAUDE_CODE_VERSION:-$(sed -n 's/^DEFAULT_CLAUDE_CODE_VERSION="\([^"]*\)"/\1/p' images/packages/claude-code/install.sh | head -1)}"
           echo "claude_code_version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Validate Claude Code version
@@ -96,7 +96,7 @@ jobs:
         id: push
         uses: docker/build-push-action@v7
         with:
-          context: images/claude-code
+          context: .
           file: images/claude-code/Dockerfile
           platforms: linux/amd64,linux/arm64
           pull: true

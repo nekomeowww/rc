@@ -29,27 +29,21 @@ EOF
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS tools
 
 ARG TARGETARCH
-# renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.*)$
-ARG MISE_VERSION=2026.12.3
-# renovate: datasource=github-releases depName=moonrepo/proto extractVersion=^v(?<version>.*)$
-ARG PROTO_VERSION=0.64.2
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
-RUN --mount=type=bind,source=images/scripts/install-mise-proto.sh,target=/tmp/install-mise-proto.sh \
-    bash /tmp/install-mise-proto.sh
+RUN --mount=type=bind,source=images/packages/mise,target=/tmp/rc-pkg-mise,readonly \
+    /tmp/rc-pkg-mise/install.sh
+
+RUN --mount=type=bind,source=images/packages/proto,target=/tmp/rc-pkg-proto,readonly \
+    /tmp/rc-pkg-proto/install.sh
 
 # ------------------------------------------------------------------------------
 # Stage 3: Final Linux Workspace runner image
 # ------------------------------------------------------------------------------
 FROM node:26.14.0-trixie-slim AS runner
-
-# renovate: datasource=npm depName=corepack
-ARG COREPACK_VERSION=0.37.0
-# renovate: datasource=npm depName=@lobehub/cli
-ARG LOBEHUB_CLI_VERSION=0.0.419
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="rc runner"
@@ -86,18 +80,11 @@ EOF
 RUN --mount=type=bind,source=images/packages/gh,target=/tmp/rc-pkg-gh,readonly \
   /tmp/rc-pkg-gh/install.sh
 
-# Install pinned global npm CLIs and verify their entrypoints.
-RUN <<'EOF'
-set -eu
-npm install --global --ignore-scripts \
-  "corepack@${COREPACK_VERSION}" \
-  "@lobehub/cli@${LOBEHUB_CLI_VERSION}"
-test "$(lh --version)" = "${LOBEHUB_CLI_VERSION}"
-test "$(lobe --version)" = "${LOBEHUB_CLI_VERSION}"
-test "$(lobehub --version)" = "${LOBEHUB_CLI_VERSION}"
-rm -rf /tmp/lobehub
-npm cache clean --force
-EOF
+RUN --mount=type=bind,source=images/packages/corepack,target=/tmp/rc-pkg-corepack,readonly \
+  /tmp/rc-pkg-corepack/install.sh
+
+RUN --mount=type=bind,source=images/packages/lobehub-cli,target=/tmp/rc-pkg-lobehub-cli,readonly \
+  /tmp/rc-pkg-lobehub-cli/install.sh
 
 # Configure unprivileged runtime users and container-local cache directory.
 # Keep rebuildable tool caches on container-local storage, not the home PVC.

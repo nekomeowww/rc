@@ -7,33 +7,24 @@ ARG RUNNER_IMAGE=ghcr.io/nekomeowww/rc/runner:latest
 # ------------------------------------------------------------------------------
 FROM node:26.14.0-trixie-slim AS claude-code-tools
 
-# renovate: datasource=npm depName=bun
-ARG BUN_VERSION=1.4.5
-# renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.337
-# renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.26.0
+ARG TARGETARCH
+ARG CLAUDE_CODE_VERSION=""
 
-RUN <<'EOF'
-set -eu
-npm install --global --prefix /opt/claude-code \
-  --allow-scripts=@anthropic-ai/claude-code,bun,pnpm \
-  "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
-  "bun@${BUN_VERSION}" \
-  "pnpm@${PNPM_VERSION}"
-npm cache clean --force
-test "$(/opt/claude-code/bin/bun --version)" = "${BUN_VERSION}"
-test "$(/opt/claude-code/bin/claude --version)" = "${CLAUDE_CODE_VERSION} (Claude Code)"
-test "$(/opt/claude-code/bin/pnpm --version)" = "${PNPM_VERSION}"
-EOF
+RUN --mount=type=bind,source=images/packages/bun,target=/tmp/rc-pkg-bun,readonly \
+    PREFIX=/opt/claude-code /tmp/rc-pkg-bun/install.sh
+
+RUN --mount=type=bind,source=images/packages/pnpm,target=/tmp/rc-pkg-pnpm,readonly \
+    PREFIX=/opt/claude-code /tmp/rc-pkg-pnpm/install.sh
+
+RUN --mount=type=bind,source=images/packages/claude-code,target=/tmp/rc-pkg-claude-code,readonly \
+    PREFIX=/opt/claude-code CLAUDE_CODE_VERSION="${CLAUDE_CODE_VERSION}" /tmp/rc-pkg-claude-code/install.sh
 
 # ------------------------------------------------------------------------------
 # Stage 2: Final Claude Code environment image
 # ------------------------------------------------------------------------------
 FROM ${RUNNER_IMAGE} AS claude-code
 
-# renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.337
+ARG CLAUDE_CODE_VERSION=""
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="Claude Code environment" \

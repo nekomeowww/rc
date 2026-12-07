@@ -9,82 +9,37 @@ ARG RUNNER_IMAGE=ghcr.io/nekomeowww/rc/runner:latest
 FROM node:26.14.0-trixie-slim AS agents-tools
 
 ARG TARGETARCH
-# renovate: datasource=custom.antigravity-cli depName=agy
-ARG AGY_VERSION=1.5.25
-# renovate: datasource=npm depName=bun
-ARG BUN_VERSION=1.4.5
-# renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.337
-# renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.174.0
-# renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.26.0
+ARG AGY_VERSION=""
+ARG CLAUDE_CODE_VERSION=""
+ARG CODEX_VERSION=""
 
-# Provenance: Antigravity CLI installer script (https://antigravity.google/cli/install.sh)
-# publishes platform manifests with download URLs and SHA-512 checksums at:
-# https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_<arch>.json
-RUN <<'EOF'
-set -eu
-apt-get update
-apt-get install -y --no-install-recommends \
-  ca-certificates \
-  curl
-rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
 
-case "${TARGETARCH}" in
-  amd64) npm_arch="x64" ;;
-  arm64) npm_arch="arm64" ;;
-  *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;;
-esac
+RUN --mount=type=bind,source=images/packages/bun,target=/tmp/rc-pkg-bun,readonly \
+    PREFIX=/opt/agents /tmp/rc-pkg-bun/install.sh
 
-# NOTICE: Install @anthropic-ai/claude-code-linux-<arch> explicitly alongside
-# @anthropic-ai/claude-code so transient npm fetch errors retry or fail loudly
-# instead of being silently skipped as an optionalDependency.
-npm install --global --prefix /opt/agents \
-  --allow-scripts=@anthropic-ai/claude-code,bun,pnpm \
-  "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
-  "@anthropic-ai/claude-code-linux-${npm_arch}@${CLAUDE_CODE_VERSION}" \
-  "@openai/codex@${CODEX_VERSION}" \
-  "bun@${BUN_VERSION}" \
-  "pnpm@${PNPM_VERSION}"
-npm cache clean --force
+RUN --mount=type=bind,source=images/packages/pnpm,target=/tmp/rc-pkg-pnpm,readonly \
+    PREFIX=/opt/agents /tmp/rc-pkg-pnpm/install.sh
 
-manifest_url="https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_${TARGETARCH}.json"
-manifest_json="$(curl -fsSL --retry 3 --retry-all-errors "${manifest_url}")"
-eval "$(MANIFEST_JSON="${manifest_json}" node -e '
-  const m = JSON.parse(process.env.MANIFEST_JSON);
-  if (!m.version || !m.url || !m.sha512) process.exit(1);
-  for (const [k, v] of [["manifest_version", m.version], ["download_url", m.url], ["expected_sha512", m.sha512]]) {
-    console.log(`${k}=${JSON.stringify(String(v))}`);
-  }
-')"
+RUN --mount=type=bind,source=images/packages/claude-code,target=/tmp/rc-pkg-claude-code,readonly \
+    PREFIX=/opt/agents CLAUDE_CODE_VERSION="${CLAUDE_CODE_VERSION}" /tmp/rc-pkg-claude-code/install.sh
 
-tmp_dir="$(mktemp -d)"
-trap 'rm -rf "${tmp_dir}"' EXIT
-curl -fsSL --retry 3 --retry-all-errors -o "${tmp_dir}/agy.tar.gz" "${download_url}"
-actual_sha512="$(sha512sum "${tmp_dir}/agy.tar.gz" | awk '{print $1}')"
-test "${actual_sha512}" = "${expected_sha512}"
-tar -xzf "${tmp_dir}/agy.tar.gz" -C "${tmp_dir}" antigravity
-install -m 0755 "${tmp_dir}/antigravity" /opt/agents/bin/agy
+RUN --mount=type=bind,source=images/packages/codex,target=/tmp/rc-pkg-codex,readonly \
+    PREFIX=/opt/agents CODEX_VERSION="${CODEX_VERSION}" /tmp/rc-pkg-codex/install.sh
 
-test "$(/opt/agents/bin/agy --version)" = "${manifest_version}"
-test "$(/opt/agents/bin/bun --version)" = "${BUN_VERSION}"
-test "$(/opt/agents/bin/claude --version)" = "${CLAUDE_CODE_VERSION} (Claude Code)"
-test "$(/opt/agents/bin/codex --version)" = "codex-cli ${CODEX_VERSION}"
-test "$(/opt/agents/bin/pnpm --version)" = "${PNPM_VERSION}"
-EOF
+RUN --mount=type=bind,source=images/packages/agy,target=/tmp/rc-pkg-agy,readonly \
+    PREFIX=/opt/agents AGY_VERSION="${AGY_VERSION}" /tmp/rc-pkg-agy/install.sh
 
 # ------------------------------------------------------------------------------
 # Stage 2: Final runner image bundled with coding agents
 # ------------------------------------------------------------------------------
 FROM ${RUNNER_IMAGE} AS runner-agents
 
-# renovate: datasource=custom.antigravity-cli depName=agy
-ARG AGY_VERSION=1.5.25
-# renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.337
-# renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.174.0
+ARG AGY_VERSION=""
+ARG CLAUDE_CODE_VERSION=""
+ARG CODEX_VERSION=""
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="rc runner with coding agents" \

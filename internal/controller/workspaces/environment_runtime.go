@@ -169,11 +169,26 @@ func environmentEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, 
 	if err != nil {
 		return nil, err
 	}
+	topology, err := environmentEditorTopologyHash(environment)
+	if err != nil {
+		return nil, err
+	}
 	intent := rcplatform.EditorPodIntent{
-		Metadata: metav1.ObjectMeta{Name: environment.Name + "-editor", Namespace: environment.Namespace, Labels: map[string]string{environmentManagedByLabel: environment.Name}},
-		Image:    environment.EditorImage(), HomeClaim: draftClaimName, ServiceAccount: defaultWorkspaceServiceAccount,
+		Metadata: metav1.ObjectMeta{
+			Name:      environment.Name + "-editor",
+			Namespace: environment.Namespace,
+			Labels:    map[string]string{environmentManagedByLabel: environment.Name},
+			Annotations: map[string]string{
+				environmentEditorTopologyAnnotation: topology,
+			},
+		},
+		Image:           environment.EditorImage(),
+		HomeClaim:       draftClaimName,
+		ServiceAccount:  defaultWorkspaceServiceAccount,
 		TranscriptScope: "environment/" + string(environment.UID) + "/" + draftClaimName,
 		RCKubeImage:     rcKubeImage,
+		Resources:       environment.Spec.Resources,
+		ResizePolicy:    environment.Spec.ResizePolicy,
 	}
 	// A Prefix environment is edited where its build and Workspaces mount
 	// it, so what an edit session installs keeps its paths. The home is

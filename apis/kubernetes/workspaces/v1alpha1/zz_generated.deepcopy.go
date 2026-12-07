@@ -729,6 +729,12 @@ func (in *WorkspaceEnvironmentSpec) DeepCopyInto(out *WorkspaceEnvironmentSpec) 
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	in.Resources.DeepCopyInto(&out.Resources)
+	if in.ResizePolicy != nil {
+		in, out := &in.ResizePolicy, &out.ResizePolicy
+		*out = make([]v1.ContainerResizePolicy, len(*in))
+		copy(*out, *in)
+	}
 	in.Storage.DeepCopyInto(&out.Storage)
 	if in.EditorIdleTimeout != nil {
 		in, out := &in.EditorIdleTimeout, &out.EditorIdleTimeout
@@ -778,6 +784,16 @@ func (in *WorkspaceEnvironmentStatus) DeepCopyInto(out *WorkspaceEnvironmentStat
 	if in.LastExecutionCompletedAt != nil {
 		in, out := &in.LastExecutionCompletedAt, &out.LastExecutionCompletedAt
 		*out = (*in).DeepCopy()
+	}
+	if in.StorageCapacity != nil {
+		in, out := &in.StorageCapacity, &out.StorageCapacity
+		x := (*in).DeepCopy()
+		*out = &x
+	}
+	if in.AllocatedResources != nil {
+		in, out := &in.AllocatedResources, &out.AllocatedResources
+		*out = new(v1.ResourceRequirements)
+		(*in).DeepCopyInto(*out)
 	}
 	if in.Revisions != nil {
 		in, out := &in.Revisions, &out.Revisions
@@ -1286,6 +1302,11 @@ func (in *WorkspaceSpec) DeepCopyInto(out *WorkspaceSpec) {
 		**out = **in
 	}
 	in.Resources.DeepCopyInto(&out.Resources)
+	if in.ResizePolicy != nil {
+		in, out := &in.ResizePolicy, &out.ResizePolicy
+		*out = make([]v1.ContainerResizePolicy, len(*in))
+		copy(*out, *in)
+	}
 	if in.GPU != nil {
 		in, out := &in.GPU, &out.GPU
 		*out = new(WorkspaceGPU)
@@ -1385,6 +1406,16 @@ func (in *WorkspaceStatus) DeepCopyInto(out *WorkspaceStatus) {
 		in, out := &in.Environments, &out.Environments
 		*out = make([]PinnedEnvironment, len(*in))
 		copy(*out, *in)
+	}
+	if in.HomeStorageCapacity != nil {
+		in, out := &in.HomeStorageCapacity, &out.HomeStorageCapacity
+		x := (*in).DeepCopy()
+		*out = &x
+	}
+	if in.AllocatedResources != nil {
+		in, out := &in.AllocatedResources, &out.AllocatedResources
+		*out = new(v1.ResourceRequirements)
+		(*in).DeepCopyInto(*out)
 	}
 	if in.DataPlane != nil {
 		in, out := &in.DataPlane, &out.DataPlane

@@ -35,6 +35,7 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -158,7 +159,13 @@ type resolvedWorkspace struct {
 	dataPlaneStatus *workspacesv1alpha1.WorkspaceDataPlaneStatus
 	// storageReady is published as StorageReady once home storage has been
 	// evaluated in this pass; nil leaves the previous condition unchanged.
-	storageReady *metav1.Condition
+	storageReady             *metav1.Condition
+	homeStorageCapacity      *resource.Quantity
+	storageResizing          *metav1.Condition
+	storageResizingEvaluated bool
+	allocatedResources       *corev1.ResourceRequirements
+	resourcesResizing        *metav1.Condition
+	resourcesResizingChecked bool
 }
 
 func (resolved *resolvedWorkspace) setStorage(status metav1.ConditionStatus, reason, message string) {
@@ -242,6 +249,7 @@ type WorkspaceReconciler struct {
 // +kubebuilder:rbac:groups=repositories.rc.ayaka.io,resources=worktrees,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims;pods;serviceaccounts;configmaps;secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods/exec;pods/log;pods/portforward,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=pods/resize,verbs=update;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=get;list;watch
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch
@@ -384,6 +392,13 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			return ctrl.Result{}, r.reportHomeProvisioning(ctx, workspace, resolved)
 		}
 		resolved.setStorage(metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, fmt.Sprintf("Workspace home PVC %s is bound", home.Name))
+		capacity, resizeCond, resizeErr := reconcilePersistentVolumeClaimSize(ctx, r.Client, home, resolved.storage.Size)
+		if resizeErr != nil {
+			return ctrl.Result{}, resizeErr
+		}
+		resolved.homeStorageCapacity = capacity
+		resolved.storageResizing = resizeCond
+		resolved.storageResizingEvaluated = true
 	}
 	resolved, reason, message, err = r.resolveWorkspaceDependencies(ctx, workspace, resolved)
 	if err != nil {
@@ -607,6 +622,13 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	} else if reason != "" {
 		return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reason, message)
 	}
+	allocated, resizeCond, err := reconcileRuntimePodResources(ctx, r.Client, pod, workspaceResources(workspace.Spec, resolved.gpuResources))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	resolved.allocatedResources = allocated
+	resolved.resourcesResizing = resizeCond
+	resolved.resourcesResizingChecked = true
 	if failureReason, failureMessage := workspaceInitializationFailure(pod); failureReason != "" {
 		return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, failureReason, failureMessage)
 	}
@@ -1237,7 +1259,9 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		HotMountRoot:    hotMountRoot,
 		TranscriptScope: "workspace/" + string(workspace.UID),
 		ServiceAccount:  resolved.serviceAccount, AutomountToken: resolved.automountSAToken,
-		Resources: workspaceResources(workspace.Spec, resolved.gpuResources), AdditionalVolumes: resolved.volumes, AdditionalMounts: resolved.volumeMounts,
+		Resources:         workspaceResources(workspace.Spec, resolved.gpuResources),
+		ResizePolicy:      workspace.Spec.ResizePolicy,
+		AdditionalVolumes: resolved.volumes, AdditionalMounts: resolved.volumeMounts,
 		Initializers: initializers, BeforeStop: resolved.beforeStop,
 		PriorityClassName: workspace.Spec.PriorityClassName,
 		Services:          resolved.services, ServiceEnvironment: resolved.serviceEnvironment,
@@ -1279,6 +1303,7 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		}
 		return env.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix || len(env.Status.Revisions) > 0
 	})
+	resources := workspaceResources(workspace.Spec, resolved.gpuResources)
 	topology := struct {
 		RuntimePolicy    string
 		OS               corev1.OSName
@@ -1293,7 +1318,12 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		// KUBERNETES_* variables. That flag and enableServiceLinks have no
 		// field of their own, so adding them did not replace existing Pods.
 		AutomountSAToken bool
+		// Resources holds only non-resizable resources (such as GPUs); cpu and
+		// memory changes within the same QoS class are applied in place via
+		// pods/resize without replacing the runtime Pod.
 		Resources        corev1.ResourceRequirements
+		ResourceQoSClass corev1.PodQOSClass             `json:",omitempty"`
+		ResizePolicy     []corev1.ContainerResizePolicy `json:",omitempty"`
 		NodeSelector     map[string]string
 		Tolerations      []corev1.Toleration
 		Affinity         *corev1.Affinity
@@ -1325,7 +1355,8 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		Image: resolved.image, Mounts: mounts, ConfigMapRefs: workspace.Spec.ConfigMapRefs,
 		SecretRefs: workspace.Spec.SecretRefs, AgentCredentials: workspace.Spec.AgentCredentialRefs,
 		Credentials: workspace.Spec.CredentialRefs, ServiceAccount: resolved.serviceAccount, HomeHostPath: resolved.homeHostPath,
-		AutomountSAToken: resolved.automountSAToken, Resources: workspaceResources(workspace.Spec, resolved.gpuResources),
+		AutomountSAToken: resolved.automountSAToken, Resources: nonResizableResources(resources),
+		ResourceQoSClass: resourceQoSClass(resources), ResizePolicy: workspace.Spec.ResizePolicy,
 		NodeSelector: workspace.Spec.NodeSelector, Tolerations: workspace.Spec.Tolerations,
 		Affinity: workspace.Spec.Affinity, RuntimeClassName: workspace.Spec.RuntimeClassName, Lifecycle: workspace.Spec.Lifecycle,
 		PriorityClassName: workspace.Spec.PriorityClassName,
@@ -1553,20 +1584,26 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 	}
 	if current.Spec.OS == rcplatform.Darwin {
 		current.Status.HomeVolumeClaimName = ""
+		current.Status.HomeStorageCapacity = nil
 	} else if resolved != nil && resolved.homeClaimName != "" {
 		current.Status.HomeVolumeClaimName = resolved.homeClaimName
+		if resolved.homeStorageCapacity != nil {
+			current.Status.HomeStorageCapacity = resolved.homeStorageCapacity
+		}
 	}
 	if resolved != nil {
 		if current.Status.RuntimeImage == "" {
 			current.Status.RuntimeImage = resolved.image
 		}
 		current.Status.Environments = resolved.pinEnvironments(current)
-		// A starting Pod, including one waiting for a node, is the runtime Pod.
-		if readyStatus == metav1.ConditionTrue || slices.Contains([]string{reasonStarting, workspacesv1alpha1.WorkspaceReasonUnschedulable}, reason) {
-			current.Status.RuntimePodName = current.Name
-		} else if reason == reasonSuspended {
+		if reason == reasonSuspended {
 			current.Status.RuntimePodName = ""
+			current.Status.AllocatedResources = nil
+			meta.RemoveStatusCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionResourcesResizing)
+		} else if readyStatus == metav1.ConditionTrue || slices.Contains([]string{reasonStarting, workspacesv1alpha1.WorkspaceReasonUnschedulable}, reason) {
+			current.Status.RuntimePodName = current.Name
 		}
+		applyWorkspaceResizeStatus(current, resolved, generation)
 		outdatedStatus := metav1.ConditionFalse
 		outdatedReason := "Current"
 		outdatedMessage := "Workspace matches its source Environment revision"
@@ -1611,7 +1648,25 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 	return nil
 }
 
-// reconciledGenerationKey keys the generation of the Workspace spec that a
+func applyWorkspaceResizeStatus(current *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, generation int64) {
+	if resolved.resourcesResizingChecked {
+		current.Status.AllocatedResources = resolved.allocatedResources
+		setOrRemoveWorkspaceCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionResourcesResizing, resolved.resourcesResizing, generation)
+	}
+	if resolved.storageResizingEvaluated {
+		setOrRemoveWorkspaceCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageResizing, resolved.storageResizing, generation)
+	}
+}
+
+func setOrRemoveWorkspaceCondition(conditions *[]metav1.Condition, conditionType string, condition *metav1.Condition, generation int64) {
+	if condition == nil {
+		meta.RemoveStatusCondition(conditions, conditionType)
+		return
+	}
+	updated := *condition
+	updated.ObservedGeneration = generation
+	meta.SetStatusCondition(conditions, updated)
+}
 // reconcile read.
 type reconciledGenerationKey struct{}
 

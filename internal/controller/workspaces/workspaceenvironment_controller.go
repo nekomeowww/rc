@@ -18,6 +18,9 @@ package workspaces
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"io"
@@ -27,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -44,7 +48,10 @@ import (
 )
 
 // environmentManagedByLabel marks every object a WorkspaceEnvironment owns.
-const environmentManagedByLabel = workspacesv1alpha1.EnvironmentLabel
+const (
+	environmentManagedByLabel           = workspacesv1alpha1.EnvironmentLabel
+	environmentEditorTopologyAnnotation = "workspaces.rc.ayaka.io/editor-topology"
+)
 
 // WorkspaceEnvironmentReconciler reconciles committed Environment home state.
 type WorkspaceEnvironmentReconciler struct {
@@ -149,6 +156,7 @@ func (r *WorkspaceEnvironmentReconciler) environmentImage(environment *workspace
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=pods/resize,verbs=update;patch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch
 
@@ -229,7 +237,7 @@ func (r *WorkspaceEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl
 		return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName, revision, committedImage, claim.Name, metav1.ConditionFalse, "Provisioning", "Current volume is provisioning",
 			storageReadyCondition(metav1.ConditionFalse, "Provisioning", "Current volume is provisioning"))
 	}
-	if !environmentStorageMatches(claim, environment.Spec.Storage) {
+	if !environmentStorageShapeMatches(claim, environment.Spec.Storage) {
 		return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName, revision, committedImage, claim.Name, metav1.ConditionFalse, "VolumeClaimSpecChanged", "Changing committed Environment storage is not supported",
 			storageReadyCondition(metav1.ConditionFalse, "VolumeClaimSpecChanged", "Changing committed Environment storage is not supported"))
 	}
@@ -244,15 +252,33 @@ func (r *WorkspaceEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl
 			storageReadyCondition(metav1.ConditionFalse, "Provisioning", "Current volume is provisioning"))
 	}
 
-	if err := r.setEnvironmentStatus(ctx, req.NamespacedName, revision, committedImage, claim.Name, metav1.ConditionTrue, "EnvironmentReady", "Current Environment revision is ready",
-		storageReadyCondition(metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, fmt.Sprintf("Environment current PVC %s is bound", claim.Name))); err != nil {
-		return ctrl.Result{}, err
+	return ctrl.Result{}, r.finalizeBoundEnvironment(ctx, req.NamespacedName, environment, revision, committedImage, claim)
+}
+
+func (r *WorkspaceEnvironmentReconciler) finalizeBoundEnvironment(
+	ctx context.Context,
+	key types.NamespacedName,
+	environment *workspacesv1alpha1.WorkspaceEnvironment,
+	revision int64,
+	committedImage string,
+	claim *corev1.PersistentVolumeClaim,
+) error {
+	storageCapacity, storageResizeCond, err := r.reconcileEnvironmentStorageExpansion(ctx, environment, claim)
+	if err != nil {
+		return err
 	}
-	if err := r.reconcileSystemImageCondition(ctx, req.NamespacedName); err != nil {
-		return ctrl.Result{}, err
+	if err := r.setEnvironmentStatus(ctx, key, revision, committedImage, claim.Name, metav1.ConditionTrue, "EnvironmentReady", "Current Environment revision is ready",
+		storageReadyCondition(metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, fmt.Sprintf("Environment current PVC %s is bound", claim.Name))); err != nil {
+		return err
+	}
+	if err := r.setEnvironmentStorageResizeStatus(ctx, key, storageCapacity, storageResizeCond); err != nil {
+		return err
+	}
+	if err := r.reconcileSystemImageCondition(ctx, key); err != nil {
+		return err
 	}
 
-	return ctrl.Result{}, r.collectEnvironmentRevisions(ctx, req.NamespacedName)
+	return r.collectEnvironmentRevisions(ctx, key)
 }
 
 func (r *WorkspaceEnvironmentReconciler) reconcileEditorLifecycle(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment) (ctrl.Result, bool, error) {
@@ -270,6 +296,8 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorLifecycle(ctx context.Co
 			return ctrl.Result{}, true, err
 		}
 		current.Status.EditorPodName = ""
+		current.Status.AllocatedResources = nil
+		meta.RemoveStatusCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionResourcesResizing)
 		meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
 			Type: workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady, Status: metav1.ConditionFalse,
 			ObservedGeneration: current.Generation, Reason: "EditorStopped", Message: "Environment draft is retained while the editor is stopped",
@@ -279,7 +307,14 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorLifecycle(ctx context.Co
 		}
 		return ctrl.Result{}, true, nil
 	}
-	if environment.Status.ObservedGeneration < environment.Generation {
+	expectedTopology, err := environmentEditorTopologyHash(environment)
+	if err != nil {
+		return ctrl.Result{}, true, err
+	}
+	editorTopology := editor.Annotations[environmentEditorTopologyAnnotation]
+	topologyChanged := (editorTopology != "" && editorTopology != expectedTopology) ||
+		(editorTopology == "" && environment.Status.ObservedGeneration < environment.Generation)
+	if topologyChanged {
 		active, err := r.environmentHasActiveProcess(ctx, environment)
 		if err != nil {
 			return ctrl.Result{}, true, err
@@ -291,6 +326,13 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorLifecycle(ctx context.Co
 			return ctrl.Result{}, true, fmt.Errorf("replace Environment editor Pod: %w", err)
 		}
 		return ctrl.Result{}, true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), "ReplacingEditor", "Environment editor Pod is restarting with updated runtime settings")
+	}
+	allocated, resizeCond, err := reconcileRuntimePodResources(ctx, r.Client, editor, environment.Spec.Resources)
+	if err != nil {
+		return ctrl.Result{}, true, err
+	}
+	if err := r.setEnvironmentResourceResizeStatus(ctx, client.ObjectKeyFromObject(environment), allocated, resizeCond); err != nil {
+		return ctrl.Result{}, true, err
 	}
 	if environment.Spec.EditorIdleTimeout == nil || environment.Spec.EditorIdleTimeout.Duration == 0 {
 		return ctrl.Result{}, false, nil
@@ -651,7 +693,7 @@ func environmentClaimMatches(claim *corev1.PersistentVolumeClaim, storage worksp
 	return claim.Spec.DataSource != nil && claim.Spec.DataSource.Kind == "PersistentVolumeClaim" && claim.Spec.DataSource.Name == source
 }
 
-func environmentStorageMatches(claim *corev1.PersistentVolumeClaim, storage workspacesv1alpha1.PersistentStorageSpec) bool {
+func environmentStorageShapeMatches(claim *corev1.PersistentVolumeClaim, storage workspacesv1alpha1.PersistentStorageSpec) bool {
 	if storage.StorageClassName != "" && (claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName != storage.StorageClassName) {
 		return false
 	}
@@ -662,10 +704,128 @@ func environmentStorageMatches(claim *corev1.PersistentVolumeClaim, storage work
 		return false
 	}
 	quantity, ok := claim.Spec.Resources.Requests[corev1.ResourceStorage]
-	if !ok || quantity.Cmp(storage.Size) != 0 {
+	if !ok || storage.Size.Cmp(quantity) < 0 {
 		return false
 	}
 	return true
+}
+
+func environmentStorageMatches(claim *corev1.PersistentVolumeClaim, storage workspacesv1alpha1.PersistentStorageSpec) bool {
+	if !environmentStorageShapeMatches(claim, storage) {
+		return false
+	}
+	quantity, ok := claim.Spec.Resources.Requests[corev1.ResourceStorage]
+	return ok && quantity.Cmp(storage.Size) == 0
+}
+
+func environmentEditorTopologyHash(environment *workspacesv1alpha1.WorkspaceEnvironment) (string, error) {
+	topology := struct {
+		OS               corev1.OSName
+		Image            string
+		Scope            workspacesv1alpha1.EnvironmentScope
+		NodeSelector     map[string]string
+		Tolerations      []corev1.Toleration
+		Resources        corev1.ResourceRequirements
+		ResourceQoSClass corev1.PodQOSClass             `json:",omitempty"`
+		ResizePolicy     []corev1.ContainerResizePolicy `json:",omitempty"`
+	}{
+		OS:               environment.Spec.OS,
+		Image:            environment.EditorImage(),
+		Scope:            environment.Spec.Scope,
+		NodeSelector:     environment.Spec.NodeSelector,
+		Tolerations:      environment.Spec.Tolerations,
+		Resources:        nonResizableResources(environment.Spec.Resources),
+		ResourceQoSClass: resourceQoSClass(environment.Spec.Resources),
+		ResizePolicy:     environment.Spec.ResizePolicy,
+	}
+	data, err := json.Marshal(topology)
+	if err != nil {
+		return "", fmt.Errorf("marshal WorkspaceEnvironment editor topology: %w", err)
+	}
+	sum := sha256.Sum256(data)
+
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentStorageExpansion(
+	ctx context.Context,
+	environment *workspacesv1alpha1.WorkspaceEnvironment,
+	claim *corev1.PersistentVolumeClaim,
+) (*resource.Quantity, *metav1.Condition, error) {
+	storageCapacity, storageResizeCond, err := reconcilePersistentVolumeClaimSize(ctx, r.Client, claim, environment.Spec.Storage.Size)
+	if err != nil {
+		return nil, nil, err
+	}
+	if environment.Status.DraftVolumeClaimName == "" {
+		return storageCapacity, storageResizeCond, nil
+	}
+	draft := new(corev1.PersistentVolumeClaim)
+	draftKey := types.NamespacedName{Name: environment.Status.DraftVolumeClaimName, Namespace: environment.Namespace}
+	if err := r.Get(ctx, draftKey, draft); err != nil {
+		if errors.IsNotFound(err) {
+			return storageCapacity, storageResizeCond, nil
+		}
+		return nil, nil, fmt.Errorf("get WorkspaceEnvironment draft PersistentVolumeClaim: %w", err)
+	}
+	if draft.Status.Phase == corev1.ClaimBound {
+		if _, _, err := reconcilePersistentVolumeClaimSize(ctx, r.Client, draft, environment.Spec.Storage.Size); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	return storageCapacity, storageResizeCond, nil
+}
+
+func (r *WorkspaceEnvironmentReconciler) setEnvironmentStorageResizeStatus(
+	ctx context.Context,
+	key types.NamespacedName,
+	capacity *resource.Quantity,
+	condition *metav1.Condition,
+) error {
+	current := new(workspacesv1alpha1.WorkspaceEnvironment)
+	if err := r.Get(ctx, key, current); err != nil {
+		return fmt.Errorf("re-fetch WorkspaceEnvironment before storage resize status update: %w", err)
+	}
+	if capacity != nil {
+		current.Status.StorageCapacity = capacity
+	}
+	if condition != nil {
+		updated := *condition
+		updated.ObservedGeneration = current.Generation
+		meta.SetStatusCondition(&current.Status.Conditions, updated)
+	} else {
+		meta.RemoveStatusCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionStorageResizing)
+	}
+	if err := r.Status().Update(ctx, current); err != nil {
+		return fmt.Errorf("update WorkspaceEnvironment storage resize status: %w", err)
+	}
+
+	return nil
+}
+
+func (r *WorkspaceEnvironmentReconciler) setEnvironmentResourceResizeStatus(
+	ctx context.Context,
+	key types.NamespacedName,
+	allocated *corev1.ResourceRequirements,
+	condition *metav1.Condition,
+) error {
+	current := new(workspacesv1alpha1.WorkspaceEnvironment)
+	if err := r.Get(ctx, key, current); err != nil {
+		return fmt.Errorf("re-fetch WorkspaceEnvironment before resource resize status update: %w", err)
+	}
+	current.Status.AllocatedResources = allocated
+	if condition != nil {
+		updated := *condition
+		updated.ObservedGeneration = current.Generation
+		meta.SetStatusCondition(&current.Status.Conditions, updated)
+	} else {
+		meta.RemoveStatusCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionResourcesResizing)
+	}
+	if err := r.Status().Update(ctx, current); err != nil {
+		return fmt.Errorf("update WorkspaceEnvironment resource resize status: %w", err)
+	}
+
+	return nil
 }
 
 func equalAccessModes(left []corev1.PersistentVolumeAccessMode, right []corev1.PersistentVolumeAccessMode) bool {

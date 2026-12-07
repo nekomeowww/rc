@@ -1614,9 +1614,39 @@ spec:
                 maxLength: 253
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                 type: string
+              resizePolicy:
+                description: |-
+                  resizePolicy controls whether the runtime container must restart when cpu
+                  or memory resources are resized in place. When omitted, both cpu and
+                  memory default to NotRequired. Changing resizePolicy itself takes effect
+                  when the runtime Pod is next recreated.
+                items:
+                  description: ContainerResizePolicy represents resource resize policy
+                    for the container.
+                  properties:
+                    resourceName:
+                      description: |-
+                        Name of the resource to which this resource resize policy applies.
+                        Supported values: cpu, memory.
+                      type: string
+                    restartPolicy:
+                      description: |-
+                        Restart policy to apply when specified resource is resized.
+                        If not specified, it defaults to NotRequired.
+                      type: string
+                  required:
+                  - resourceName
+                  - restartPolicy
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - resourceName
+                x-kubernetes-list-type: map
               resources:
-                description: resources are shared by all processes in the runtime
-                  Pod.
+                description: |-
+                  resources are shared by all processes in the runtime Pod. Changes to cpu
+                  and memory that preserve the Pod QoS class are applied in place via the
+                  pods/resize subresource without recreating the Pod.
                 properties:
                   claims:
                     description: |-
@@ -1922,8 +1952,11 @@ spec:
                 x-kubernetes-list-type: map
               storage:
                 description: |-
-                  storage is required for a blank Workspace and ignored when cloning a
-                  Home environment, whose storage shape is retained.
+                  storage is required for a blank Workspace. When cloning a Home
+                  environment, storage may be omitted to inherit the environment's storage
+                  shape, or set with a size at least as large as the environment's size.
+                  Increasing size after creation expands the home PersistentVolumeClaim
+                  online when the StorageClass supports volume expansion.
                 properties:
                   accessModes:
                     description: |-
@@ -1936,12 +1969,17 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
-                    description: size is the requested storage capacity.
+                    description: |-
+                      size is the requested storage capacity. Increasing size expands the
+                      underlying PersistentVolumeClaim online when the StorageClass supports
+                      volume expansion; shrinking is not supported.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                     x-kubernetes-validations:
                     - message: size must be greater than zero
                       rule: quantity(self).isGreaterThan(quantity('0'))
+                    - message: storage size cannot be decreased
+                      rule: quantity(self).compareTo(quantity(oldSelf)) >= 0
                   storageClassName:
                     description: |-
                       storageClassName is the StorageClass used to provision the volume. When
@@ -2007,6 +2045,67 @@ spec:
           status:
             description: status defines the observed state of Workspace
             properties:
+              allocatedResources:
+                description: |-
+                  allocatedResources are the CPU, memory, and extended resources currently
+                  allocated to the active runtime container by the kubelet.
+                properties:
+                  claims:
+                    description: |-
+                      Claims lists the names of resources, defined in spec.resourceClaims,
+                      that are used by this container.
+
+                      This field depends on the
+                      DynamicResourceAllocation feature gate.
+
+                      This field is immutable. It can only be set for containers.
+                    items:
+                      description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                      properties:
+                        name:
+                          description: |-
+                            Name must match the name of one entry in pod.spec.resourceClaims of
+                            the Pod where this field is used. It makes that resource available
+                            inside a container.
+                          type: string
+                        request:
+                          description: |-
+                            Request is the name chosen for a request in the referenced claim.
+                            If empty, everything from the claim is made available, otherwise
+                            only the result of this request.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  limits:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Limits describes the maximum amount of compute resources allowed.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                  requests:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Requests describes the minimum amount of compute resources required.
+                      If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                      otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                type: object
               conditions:
                 description: |-
                   conditions represent the current state of the Workspace resource.
@@ -2139,6 +2238,15 @@ spec:
                   deletion. Only the controllers manage this field. It survives restarts and
                   is reopened when deletion is cancelled; it never expires on a wall clock.
                 type: boolean
+              homeStorageCapacity:
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  homeStorageCapacity is the actual storage capacity reported by the bound
+                  home PersistentVolumeClaim.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
               homeVolumeClaimName:
                 description: |-
                   homeVolumeClaimName contains mutable Workspace home state and transcripts.

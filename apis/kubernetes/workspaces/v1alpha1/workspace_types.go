@@ -42,6 +42,8 @@ const (
 	WorkspaceConditionReady                                                   = ConditionReady
 	WorkspaceConditionOutdated                                                = ConditionOutdated
 	WorkspaceConditionStorageReady                                            = ConditionStorageReady
+	WorkspaceConditionResourcesResizing                                       = ConditionResourcesResizing
+	WorkspaceConditionStorageResizing                                         = ConditionStorageResizing
 	// WorkspaceConditionDeletionBlocked is True only while the Workspace is
 	// deleting and its cleanup finalizer waits; the reason names the first blocker.
 	WorkspaceConditionDeletionBlocked = "DeletionBlocked"
@@ -298,8 +300,11 @@ type WorkspaceSpec struct {
 	// +optional
 	Image string `json:"image,omitempty"`
 
-	// storage is required for a blank Workspace and ignored when cloning a
-	// Home environment, whose storage shape is retained.
+	// storage is required for a blank Workspace. When cloning a Home
+	// environment, storage may be omitted to inherit the environment's storage
+	// shape, or set with a size at least as large as the environment's size.
+	// Increasing size after creation expands the home PersistentVolumeClaim
+	// online when the StorageClass supports volume expansion.
 	// +optional
 	Storage *PersistentStorageSpec `json:"storage,omitempty"`
 
@@ -361,9 +366,20 @@ type WorkspaceSpec struct {
 	// +optional
 	AutomountServiceAccountToken *bool `json:"automountServiceAccountToken,omitempty"`
 
-	// resources are shared by all processes in the runtime Pod.
+	// resources are shared by all processes in the runtime Pod. Changes to cpu
+	// and memory that preserve the Pod QoS class are applied in place via the
+	// pods/resize subresource without recreating the Pod.
 	// +optional
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// resizePolicy controls whether the runtime container must restart when cpu
+	// or memory resources are resized in place. When omitted, both cpu and
+	// memory default to NotRequired. Changing resizePolicy itself takes effect
+	// when the runtime Pod is next recreated.
+	// +listType=map
+	// +listMapKey=resourceName
+	// +optional
+	ResizePolicy []corev1.ContainerResizePolicy `json:"resizePolicy,omitempty"`
 
 	// gpu requests GPUs without naming a device plugin's resources. The
 	// controller adds each field to the runtime container's requests and
@@ -652,9 +668,19 @@ type WorkspaceStatus struct {
 	// +optional
 	HomeVolumeClaimName string `json:"homeVolumeClaimName,omitempty"`
 
+	// homeStorageCapacity is the actual storage capacity reported by the bound
+	// home PersistentVolumeClaim.
+	// +optional
+	HomeStorageCapacity *resource.Quantity `json:"homeStorageCapacity,omitempty"`
+
 	// runtimePodName is the active runtime Pod when desiredState is Running.
 	// +optional
 	RuntimePodName string `json:"runtimePodName,omitempty"`
+
+	// allocatedResources are the CPU, memory, and extended resources currently
+	// allocated to the active runtime container by the kubelet.
+	// +optional
+	AllocatedResources *corev1.ResourceRequirements `json:"allocatedResources,omitempty"`
 
 	// dataPlane publishes the Secret names backing the Workspace Data Plane.
 	// +optional

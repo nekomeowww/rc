@@ -33,6 +33,13 @@ rules:
   - list
   - watch
 - apiGroups:
+  - ""
+  resources:
+  - pods/resize
+  verbs:
+  - patch
+  - update
+- apiGroups:
   - apps
   resources:
   - deployments

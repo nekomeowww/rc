@@ -30,6 +30,12 @@ const (
 	// ConditionStorageReady reports whether the target's persistent volume claim
 	// exists, is owned by the target, and is bound.
 	ConditionStorageReady = "StorageReady"
+	// ConditionResourcesResizing reports whether an in-place CPU or memory
+	// resize is in progress or blocked on the running runtime Pod.
+	ConditionResourcesResizing = "ResourcesResizing"
+	// ConditionStorageResizing reports whether persistent volume expansion is
+	// in progress or blocked on the target's home PersistentVolumeClaim.
+	ConditionStorageResizing = "StorageResizing"
 )
 
 // Condition reasons published by the workspaces controllers.
@@ -47,6 +53,28 @@ const (
 	// ReasonVolumeClaimConflict means the PVC is not controlled by this target
 	// incarnation or is terminating.
 	ReasonVolumeClaimConflict = "VolumeClaimConflict"
+	// ReasonResizeInProgress means the kubelet is applying an in-place CPU or
+	// memory resize to the running Pod.
+	ReasonResizeInProgress = "ResizeInProgress"
+	// ReasonResizeDeferred means the node cannot satisfy the requested in-place
+	// resize right now and will retry when capacity frees up.
+	ReasonResizeDeferred = "Deferred"
+	// ReasonResizeInfeasible means the current node cannot satisfy the requested
+	// in-place resize; recreating the Pod on a larger node is required.
+	ReasonResizeInfeasible = "Infeasible"
+	// ReasonResizeRejected means the API server rejected the pods/resize patch.
+	ReasonResizeRejected = "ResizeRejected"
+	// ReasonStorageResizing means the storage provisioner is expanding the PVC.
+	ReasonStorageResizing = "Resizing"
+	// ReasonStorageFileSystemResizePending means the underlying volume expanded
+	// and awaits online filesystem expansion on the node.
+	ReasonStorageFileSystemResizePending = "FileSystemResizePending"
+	// ReasonStorageResizeUnsupported means the StorageClass or API server
+	// rejected expanding the PVC.
+	ReasonStorageResizeUnsupported = "ResizeUnsupported"
+	// ReasonStorageShrinkUnsupported means the requested storage size is smaller
+	// than the existing PVC's requested size.
+	ReasonStorageShrinkUnsupported = "ShrinkUnsupported"
 )
 
 // LocalReference selects an rc resource in the same namespace.
@@ -64,8 +92,11 @@ type PersistentStorageSpec struct {
 	// +optional
 	StorageClassName string `json:"storageClassName,omitempty"`
 
-	// size is the requested storage capacity.
+	// size is the requested storage capacity. Increasing size expands the
+	// underlying PersistentVolumeClaim online when the StorageClass supports
+	// volume expansion; shrinking is not supported.
 	// +kubebuilder:validation:XValidation:rule="quantity(self).isGreaterThan(quantity('0'))",message="size must be greater than zero"
+	// +kubebuilder:validation:XValidation:rule="quantity(self).compareTo(quantity(oldSelf)) >= 0",message="storage size cannot be decreased"
 	// +required
 	Size resource.Quantity `json:"size"`
 

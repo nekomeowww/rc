@@ -26,9 +26,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
+
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/datad/pki"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
 )
@@ -44,10 +46,11 @@ const DefaultAuthorizedKeysSecretKey = "authorized_keys"
 // KubernetesResolver resolves Workspace Data Plane targets directly from the
 // Kubernetes API (Workspaces, runtime Pods, and token Secrets).
 type KubernetesResolver struct {
-	Client    client.Reader
-	ExecdPort int32
-	Port      int32
-	SSHPort   int32
+	Client      client.Reader
+	TrustDomain spiffeid.TrustDomain
+	ExecdPort   int32
+	Port        int32
+	SSHPort     int32
 }
 
 // Resolve looks up the Workspace, its access token Secret, and its runtime Pod IP.
@@ -90,7 +93,6 @@ func (r *KubernetesResolver) Resolve(ctx context.Context, namespace, name string
 		Namespace:   namespace,
 		Name:        name,
 		State:       string(ws.Spec.DesiredState),
-		ServerName:  pki.WorkspaceServerName(namespace, name),
 		AccessToken: token,
 	}
 	if ws.Spec.DataPlane.SSH != nil && ws.Spec.DataPlane.SSH.Enabled {
@@ -150,6 +152,13 @@ func (r *KubernetesResolver) Resolve(ctx context.Context, namespace, name string
 	target.Address = net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(int(port)))
 	if target.SSHEnabled {
 		target.SSHAddress = net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(int(sshPort)))
+	}
+	if !r.TrustDomain.IsZero() {
+		id, idErr := providerspiffe.WorkspaceID(r.TrustDomain, namespace, name)
+		if idErr != nil {
+			return Target{}, idErr
+		}
+		target.SPIFFEID = id
 	}
 	return target, nil
 }

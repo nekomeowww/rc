@@ -29,7 +29,8 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/time/rate"
 
-	"github.com/nekomeowww/rc/internal/datad/pki"
+	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/metrics"
 )
 
@@ -48,31 +49,23 @@ func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Clien
 			return nil, fmt.Errorf("dial insecure ssh upstream: %w", err)
 		}
 	} else {
-		if s.certProvider == nil {
-			return nil, errors.New("mTLS client certificate provider is not configured")
+		if s.spiffeSource == nil {
+			return nil, errors.New("SPIFFE X509Source is not configured on SSH gateway")
 		}
-		caPEM, certPEM, keyPEM, certErr := s.certProvider(dialCtx)
-		if certErr != nil {
-			return nil, fmt.Errorf("load gateway client cert: %w", certErr)
+		if target.SPIFFEID.IsZero() {
+			return nil, fmt.Errorf("target %s/%s has no SPIFFE ID", target.Namespace, target.Name)
 		}
-		serverName := target.ServerName
-		if serverName == "" {
-			serverName = pki.WorkspaceServerName(target.Namespace, target.Name)
-		}
-		tlsCfg, tlsErr := pki.ClientTLSConfigWithALPN(caPEM, certPEM, keyPEM, serverName, []string{pki.SSHProtocolALPN})
-		if tlsErr != nil {
-			return nil, fmt.Errorf("build upstream mTLS config: %w", tlsErr)
-		}
+		tlsCfg := providerspiffe.MTLSClientConfig(s.spiffeSource, target.SPIFFEID, []string{datadssh.ProtocolALPN})
 		tlsDialer := &tls.Dialer{
 			NetDialer: &net.Dialer{Timeout: s.upstreamDialTimeout},
 			Config:    tlsCfg,
 		}
 		rawConn, err = tlsDialer.DialContext(dialCtx, "tcp", target.SSHAddress)
 		if err != nil {
-			return nil, fmt.Errorf("dial mTLS ssh upstream: %w", err)
+			return nil, fmt.Errorf("dial SPIFFE mTLS ssh upstream: %w", err)
 		}
 		if tlsConn, ok := rawConn.(*tls.Conn); ok {
-			if tlsConn.ConnectionState().NegotiatedProtocol != pki.SSHProtocolALPN {
+			if tlsConn.ConnectionState().NegotiatedProtocol != datadssh.ProtocolALPN {
 				_ = rawConn.Close()
 				return nil, fmt.Errorf("unexpected upstream ALPN %q", tlsConn.ConnectionState().NegotiatedProtocol)
 			}

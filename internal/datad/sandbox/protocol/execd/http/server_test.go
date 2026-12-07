@@ -33,11 +33,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/nekomeowww/rc/internal/datad/pki"
 	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/internal/rckube"
 	"github.com/nekomeowww/rc/pkg/execd"
 )
@@ -52,22 +53,13 @@ func startTestExecdServer(t *testing.T) (baseURL string, client *http.Client, su
 	require.NoError(t, os.MkdirAll(homeDir, 0o755))
 	require.NoError(t, os.MkdirAll(workspaceDir, 0o755))
 
-	ca, err := pki.GenerateCA(time.Hour)
+	td := spiffeid.RequireTrustDomainFromString("test.rc.internal")
+	ca := providerspiffe.NewTestCA(t, td)
+	gwID := spiffeid.RequireFromString("spiffe://test.rc.internal/ns/rc-system/sa/data-plane-gateway")
+	wsID, err := providerspiffe.WorkspaceID(td, "default", "demo")
 	require.NoError(t, err)
-	serverName := pki.WorkspaceServerName("default", "demo")
-	srvCert, err := pki.IssueServerCert(ca.CertPEM, ca.KeyPEM, serverName, time.Hour)
-	require.NoError(t, err)
-	cliCert, err := pki.IssueClientCert(ca.CertPEM, ca.KeyPEM, "", time.Hour)
-	require.NoError(t, err)
-
-	certDir := filepath.Join(tmp, "certs")
-	require.NoError(t, os.MkdirAll(certDir, 0o700))
-	caFile := filepath.Join(certDir, "ca.crt")
-	certFile := filepath.Join(certDir, "tls.crt")
-	keyFile := filepath.Join(certDir, "tls.key")
-	require.NoError(t, os.WriteFile(caFile, ca.CertPEM, 0o600))
-	require.NoError(t, os.WriteFile(certFile, srvCert.CertPEM, 0o600))
-	require.NoError(t, os.WriteFile(keyFile, srvCert.KeyPEM, 0o600))
+	gwSrc := ca.CreateX509Source(t, gwID)
+	wsSrc := ca.CreateX509Source(t, wsID)
 
 	supervisor = rckube.NewSupervisor(stateDir, 2*time.Second, rckube.WithRoots(homeDir, workspaceDir, runDir))
 	t.Cleanup(supervisor.Shutdown)
@@ -80,11 +72,10 @@ func startTestExecdServer(t *testing.T) (baseURL string, client *http.Client, su
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- srv.ServeListener(ctx, ln, execdhttp.Config{
-			CAFile:       caFile,
-			CertFile:     certFile,
-			KeyFile:      keyFile,
-			HomeDir:      homeDir,
-			WorkspaceDir: workspaceDir,
+			SPIFFESource:          wsSrc,
+			AllowedClientSPIFFEID: gwID,
+			HomeDir:               homeDir,
+			WorkspaceDir:          workspaceDir,
 		})
 	}()
 	t.Cleanup(func() {
@@ -92,8 +83,7 @@ func startTestExecdServer(t *testing.T) (baseURL string, client *http.Client, su
 		require.NoError(t, <-errCh)
 	})
 
-	tlsCfg, err := pki.ClientTLSConfig(ca.CertPEM, cliCert.CertPEM, cliCert.KeyPEM, serverName)
-	require.NoError(t, err)
+	tlsCfg := providerspiffe.MTLSClientConfig(gwSrc, wsID, nil)
 	client = &http.Client{
 		Transport: &http.Transport{
 			TLSClientConfig:   tlsCfg,

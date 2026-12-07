@@ -18,7 +18,9 @@ package workspaces
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/nekomeowww/xo"
 	corev1 "k8s.io/api/core/v1"
@@ -29,25 +31,18 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	"github.com/nekomeowww/rc/internal/datad/pki"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/internal/rcplatform"
 )
 
-const (
-	dataPlaneCASecretName       = "rc-data-plane-ca"
-	minDataPlaneAccessTokenSize = 32
-)
+const minDataPlaneAccessTokenSize = 32
 
 func dataPlaneTokenSecretName(workspaceName string) string {
 	return workspaceName + "-data-plane-token"
 }
 
-func dataPlaneServerCertSecretName(workspaceName string) string {
-	return workspaceName + "-data-plane-tls"
-}
-
-// reconcileDataPlane prepares the access token and mTLS server certificate
-// Secrets for a Workspace with spec.dataPlane.enabled == true.
+// reconcileDataPlane prepares the access token Secret and SPIFFE/SPIRE Pod
+// wiring for a Workspace with spec.dataPlane.enabled == true.
 func (r *WorkspaceReconciler) reconcileDataPlane(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (
 	*rcplatform.WorkspaceDataPlanePodConfig,
 	*workspacesv1alpha1.WorkspaceDataPlaneStatus,
@@ -59,23 +54,28 @@ func (r *WorkspaceReconciler) reconcileDataPlane(ctx context.Context, workspace 
 		return nil, nil, "", "", nil
 	}
 
+	gatewayID := strings.TrimSpace(r.DataPlaneGatewaySPIFFEID)
+	if gatewayID == "" {
+		return nil, nil, "", "", errors.New("data plane gateway SPIFFE ID is not configured (set --data-plane-gateway-spiffe-id)")
+	}
+
 	tokenSecretName, reason, message, err := r.ensureDataPlaneAccessToken(ctx, workspace)
 	if err != nil || reason != "" {
 		return nil, nil, reason, message, err
 	}
 
-	certSecretName, err := r.ensureDataPlaneServerCert(ctx, workspace)
-	if err != nil {
-		return nil, nil, "", "", err
+	socketDir := strings.TrimSpace(r.DataPlaneSPIFFESocketDir)
+	if socketDir == "" {
+		socketDir = providerspiffe.DefaultSocketDir
 	}
-
 	podConfig := &rcplatform.WorkspaceDataPlanePodConfig{
-		CertSecretName: certSecretName,
-		EnableSSH:      workspace.Spec.DataPlane.SSH != nil && workspace.Spec.DataPlane.SSH.Enabled,
+		SPIFFESocketDir:  socketDir,
+		SPIFFESocketFile: providerspiffe.DefaultSocketFile,
+		GatewaySPIFFEID:  gatewayID,
+		EnableSSH:        workspace.Spec.DataPlane.SSH != nil && workspace.Spec.DataPlane.SSH.Enabled,
 	}
 	status := &workspacesv1alpha1.WorkspaceDataPlaneStatus{
 		AccessTokenSecretName: tokenSecretName,
-		ServerCertSecretName:  certSecretName,
 	}
 	return podConfig, status, "", "", nil
 }
@@ -118,11 +118,7 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 		return "", "", "", getErr
 	}
 
-	token, err := xo.RandomBase64Token(32)
-	if err != nil {
-		return "", "", "", fmt.Errorf("generate Data Plane access token: %w", err)
-	}
-
+	rawToken := xo.RandomHashString(minDataPlaneAccessTokenSize)
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      secretName,
@@ -130,7 +126,7 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
-			gateway.DefaultAccessTokenSecretKey: []byte(token),
+			gateway.DefaultAccessTokenSecretKey: []byte(rawToken),
 		},
 	}
 	if err := controllerutil.SetControllerReference(workspace, secret, r.Scheme); err != nil {
@@ -142,100 +138,12 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 		}
 	} else {
 		existing.Data = secret.Data
+		if err := controllerutil.SetControllerReference(workspace, existing, r.Scheme); err != nil {
+			return "", "", "", err
+		}
 		if updateErr := r.Update(ctx, existing); updateErr != nil {
 			return "", "", "", updateErr
 		}
 	}
 	return secretName, "", "", nil
-}
-
-func (r *WorkspaceReconciler) ensureDataPlaneCA(ctx context.Context, fallbackNamespace string) ([]byte, []byte, error) {
-	caNamespace := r.DataPlaneCANamespace
-	if caNamespace == "" {
-		caNamespace = fallbackNamespace
-	}
-	caSecret := &corev1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{Namespace: caNamespace, Name: dataPlaneCASecretName}, caSecret)
-	if err == nil && len(caSecret.Data["tls.crt"]) > 0 && len(caSecret.Data["tls.key"]) > 0 {
-		return caSecret.Data["tls.crt"], caSecret.Data["tls.key"], nil
-	}
-	if err != nil && !apierrors.IsNotFound(err) {
-		return nil, nil, err
-	}
-
-	bundle, err := pki.GenerateCA(pki.DefaultCAValidity)
-	if err != nil {
-		return nil, nil, err
-	}
-	created := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      dataPlaneCASecretName,
-			Namespace: caNamespace,
-		},
-		Type: corev1.SecretTypeTLS,
-		Data: map[string][]byte{
-			"ca.crt":  bundle.CAPEM,
-			"tls.crt": bundle.CertPEM,
-			"tls.key": bundle.KeyPEM,
-		},
-	}
-	if createErr := r.Create(ctx, created); createErr != nil {
-		if apierrors.IsAlreadyExists(createErr) {
-			if getErr := r.Get(ctx, types.NamespacedName{Namespace: caNamespace, Name: dataPlaneCASecretName}, caSecret); getErr != nil {
-				return nil, nil, getErr
-			}
-			return caSecret.Data["tls.crt"], caSecret.Data["tls.key"], nil
-		}
-		return nil, nil, createErr
-	}
-	return bundle.CertPEM, bundle.KeyPEM, nil
-}
-
-func (r *WorkspaceReconciler) ensureDataPlaneServerCert(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (string, error) {
-	secretName := dataPlaneServerCertSecretName(workspace.Name)
-	existing := &corev1.Secret{}
-	getErr := r.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: secretName}, existing)
-	if getErr == nil && len(existing.Data["ca.crt"]) > 0 && len(existing.Data["tls.crt"]) > 0 && len(existing.Data["tls.key"]) > 0 {
-		return secretName, nil
-	}
-	if getErr != nil && !apierrors.IsNotFound(getErr) {
-		return "", getErr
-	}
-
-	caCert, caKey, err := r.ensureDataPlaneCA(ctx, workspace.Namespace)
-	if err != nil {
-		return "", err
-	}
-	serverName := pki.WorkspaceServerName(workspace.Namespace, workspace.Name)
-	bundle, err := pki.IssueServerCert(caCert, caKey, serverName, pki.DefaultLeafValidity)
-	if err != nil {
-		return "", err
-	}
-
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: workspace.Namespace,
-		},
-		Type: corev1.SecretTypeTLS,
-		Data: map[string][]byte{
-			"ca.crt":  bundle.CAPEM,
-			"tls.crt": bundle.CertPEM,
-			"tls.key": bundle.KeyPEM,
-		},
-	}
-	if err := controllerutil.SetControllerReference(workspace, secret, r.Scheme); err != nil {
-		return "", err
-	}
-	if apierrors.IsNotFound(getErr) {
-		if createErr := r.Create(ctx, secret); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
-			return "", createErr
-		}
-	} else {
-		existing.Data = secret.Data
-		if updateErr := r.Update(ctx, existing); updateErr != nil {
-			return "", updateErr
-		}
-	}
-	return secretName, nil
 }

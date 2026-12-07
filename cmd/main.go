@@ -108,6 +108,8 @@ func main() {
 	var needyGatewayBlockCIDRs string
 	var needyNetworkPolicies bool
 	var needyControllerNamespace string
+	var dataPlaneGatewaySPIFFEID string
+	var dataPlaneSPIFFESocketDir string
 
 	var secureMetrics bool
 	var enableHTTP2 bool
@@ -167,6 +169,11 @@ func main() {
 	flag.StringVar(&needyControllerNamespace, "needy-controller-namespace", os.Getenv("POD_NAMESPACE"),
 		"The manager's namespace, whose manager Pods each needy daemon's NetworkPolicy admits. "+
 			"Defaults to POD_NAMESPACE.")
+	flag.StringVar(&dataPlaneGatewaySPIFFEID, "data-plane-gateway-spiffe-id", "",
+		"SPIFFE ID of the Data Plane Gateway (for example spiffe://cluster.rc.internal/ns/rc-system/sa/data-plane-gateway). "+
+			"Required when any Workspace enables spec.dataPlane.")
+	flag.StringVar(&dataPlaneSPIFFESocketDir, "data-plane-spiffe-socket-dir", "",
+		"Mount directory for the csi.spiffe.io Workload API volume inside Workspace Pods (defaults to /spiffe-workload-api).")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
@@ -391,7 +398,9 @@ func main() {
 		LXCFSDir:            lxcfsDir,
 		RCKubeImage:         rcKubeImage,
 		EnvToolsImage:       envToolsImage,
-		NeedyImage:          needyConfig.Image,
+		NeedyImage:               needyConfig.Image,
+		DataPlaneGatewaySPIFFEID: dataPlaneGatewaySPIFFEID,
+		DataPlaneSPIFFESocketDir: dataPlaneSPIFFESocketDir,
 		GPUResources: workspacescontroller.GPUResourceNames{
 			Count:  corev1.ResourceName(gpuResource),
 			Memory: corev1.ResourceName(gpuMemoryResource),

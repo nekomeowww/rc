@@ -31,6 +31,7 @@ import (
 
 	authv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/auth/v1alpha1"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/metrics"
 	"github.com/nekomeowww/rc/pkg/syncx"
 )
@@ -84,7 +85,7 @@ type SSHConfig struct {
 // Workspace Pod's in-Pod SSH listener.
 type SSHServer struct {
 	resolver            Resolver
-	certProvider        ClientCertProvider
+	spiffeSource        providerspiffe.X509Source
 	authenticator       SSHAuthenticator
 	defaultAuthority    string
 	hostKey             ssh.Signer
@@ -101,7 +102,7 @@ type SSHServer struct {
 }
 
 // NewSSHServer constructs an SSH Data Plane Gateway proxy.
-func NewSSHServer(resolver Resolver, certProvider ClientCertProvider, cfg SSHConfig) (*SSHServer, error) {
+func NewSSHServer(resolver Resolver, spiffeSource providerspiffe.X509Source, cfg SSHConfig) (*SSHServer, error) {
 	if resolver == nil {
 		return nil, errors.New("resolver is required")
 	}
@@ -131,7 +132,7 @@ func NewSSHServer(resolver Resolver, certProvider ClientCertProvider, cfg SSHCon
 	}
 	return &SSHServer{
 		resolver:            resolver,
-		certProvider:        certProvider,
+		spiffeSource:        spiffeSource,
 		authenticator:       cfg.Authenticator,
 		defaultAuthority:    strings.TrimSpace(cfg.DefaultAuthority),
 		hostKey:             hostKey,

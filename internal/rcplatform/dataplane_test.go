@@ -41,11 +41,11 @@ func TestWorkspacePodDataPlaneOptIn(t *testing.T) {
 	assert.Empty(t, withoutDP.Spec.Containers[0].Ports)
 	assert.NotContains(t, withoutDP.Spec.Containers[0].Args, "--data-plane-listen")
 
-	const testCertSecret = "demo-data-plane-tls"
+	const gwID = "spiffe://cluster.rc.internal/ns/rc-system/sa/data-plane-gateway"
 
 	withDPIntent := baseIntent
 	withDPIntent.DataPlane = &WorkspaceDataPlanePodConfig{
-		CertSecretName: testCertSecret,
+		GatewaySPIFFEID: gwID,
 	}
 	withDP, err := rt.WorkspacePod(withDPIntent)
 	require.NoError(t, err)
@@ -57,22 +57,31 @@ func TestWorkspacePodDataPlaneOptIn(t *testing.T) {
 	assert.Contains(t, withDP.Spec.Containers[0].Args, ":44772")
 	assert.Contains(t, withDP.Spec.Containers[0].Args, "--data-plane-listen")
 	assert.Contains(t, withDP.Spec.Containers[0].Args, ":49983")
-	assert.Contains(t, withDP.Spec.Containers[0].Args, "--data-plane-ca-file")
-	assert.Contains(t, withDP.Spec.Containers[0].Args, "--data-plane-cert-file")
-	assert.Contains(t, withDP.Spec.Containers[0].Args, "--data-plane-key-file")
+	assert.Contains(t, withDP.Spec.Containers[0].Args, "--spiffe-socket")
+	assert.Contains(t, withDP.Spec.Containers[0].Args, "unix:///spiffe-workload-api/spire-agent.sock")
+	assert.Contains(t, withDP.Spec.Containers[0].Args, "--gateway-spiffe-id")
+	assert.Contains(t, withDP.Spec.Containers[0].Args, gwID)
 
-	foundVol := false
+	foundCSI := false
 	for _, vol := range withDP.Spec.Volumes {
-		if vol.Name == dataPlaneVolumeName && vol.Secret != nil && vol.Secret.SecretName == testCertSecret {
-			foundVol = true
+		if vol.Name == spiffeVolumeName && vol.CSI != nil && vol.CSI.Driver == "csi.spiffe.io" && vol.CSI.ReadOnly != nil && *vol.CSI.ReadOnly {
+			foundCSI = true
 		}
 	}
-	assert.True(t, foundVol, "expected data plane TLS secret volume")
+	assert.True(t, foundCSI, "expected read-only csi.spiffe.io volume")
+
+	foundMount := false
+	for _, m := range withDP.Spec.Containers[0].VolumeMounts {
+		if m.Name == spiffeVolumeName && m.MountPath == "/spiffe-workload-api" && m.ReadOnly {
+			foundMount = true
+		}
+	}
+	assert.True(t, foundMount, "expected read-only mount at /spiffe-workload-api")
 
 	withSSHIntent := withDPIntent
 	withSSHIntent.DataPlane = &WorkspaceDataPlanePodConfig{
-		CertSecretName: testCertSecret,
-		EnableSSH:      true,
+		GatewaySPIFFEID: gwID,
+		EnableSSH:       true,
 	}
 	withSSH, err := rt.WorkspacePod(withSSHIntent)
 	require.NoError(t, err)

@@ -33,10 +33,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
+
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	"github.com/nekomeowww/rc/internal/datad/pki"
 	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
 	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/internal/rckube"
 )
 
@@ -81,38 +83,29 @@ func run() error {
 	workspaceDir := filepath.Join(tmpDir, "workspace")
 	stateDir := filepath.Join(tmpDir, "state")
 	runDir := filepath.Join(tmpDir, "run")
-	certDir := filepath.Join(tmpDir, "certs")
-	for _, dir := range []string{homeDir, workspaceDir, stateDir, runDir, certDir} {
+	for _, dir := range []string{homeDir, workspaceDir, stateDir, runDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
 	}
 
-	ca, err := pki.GenerateCA(time.Hour)
+	td := spiffeid.RequireTrustDomainFromString("e2e.rc.internal")
+	ca, err := providerspiffe.NewEphemeralCA(td)
 	if err != nil {
 		return err
 	}
 	namespace, name := "demo", "sandbox"
-	serverName := pki.WorkspaceServerName(namespace, name)
-	srvCert, err := pki.IssueServerCert(ca.CertPEM, ca.KeyPEM, serverName, time.Hour)
+	gwID := spiffeid.RequireFromString("spiffe://e2e.rc.internal/ns/rc-system/sa/data-plane-gateway")
+	wsID, err := providerspiffe.WorkspaceID(td, namespace, name)
 	if err != nil {
 		return err
 	}
-	cliCert, err := pki.IssueClientCert(ca.CertPEM, ca.KeyPEM, "", time.Hour)
+	gwSrc, err := ca.IssueX509Source(gwID)
 	if err != nil {
 		return err
 	}
-
-	caFile := filepath.Join(certDir, "ca.crt")
-	certFile := filepath.Join(certDir, "tls.crt")
-	keyFile := filepath.Join(certDir, "tls.key")
-	if err := os.WriteFile(caFile, ca.CertPEM, 0o600); err != nil {
-		return err
-	}
-	if err := os.WriteFile(certFile, srvCert.CertPEM, 0o600); err != nil {
-		return err
-	}
-	if err := os.WriteFile(keyFile, srvCert.KeyPEM, 0o600); err != nil {
+	wsSrc, err := ca.IssueX509Source(wsID)
+	if err != nil {
 		return err
 	}
 
@@ -143,19 +136,17 @@ func run() error {
 
 	go func() {
 		_ = execdSrv.ServeListener(ctx, execdLn, execdhttp.Config{
-			CAFile:       caFile,
-			CertFile:     certFile,
-			KeyFile:      keyFile,
-			HomeDir:      homeDir,
-			WorkspaceDir: workspaceDir,
+			SPIFFESource:          wsSrc,
+			AllowedClientSPIFFEID: gwID,
+			HomeDir:               homeDir,
+			WorkspaceDir:          workspaceDir,
 		})
 	}()
 	go func() {
 		_ = envdSrv.ServeListener(ctx, envdLn, envdconnectrpc.Config{
-			CAFile:   caFile,
-			CertFile: certFile,
-			KeyFile:  keyFile,
-			HomeDir:  homeDir,
+			SPIFFESource:          wsSrc,
+			AllowedClientSPIFFEID: gwID,
+			HomeDir:               homeDir,
 		})
 	}()
 
@@ -168,13 +159,11 @@ func run() error {
 				State:        "Running",
 				ExecdAddress: execdLn.Addr().String(),
 				Address:      envdLn.Addr().String(),
-				ServerName:   serverName,
+				SPIFFEID:     wsID,
 				AccessToken:  token,
 			},
 		},
-		func(_ context.Context) ([]byte, []byte, []byte, error) {
-			return ca.CertPEM, cliCert.CertPEM, cliCert.KeyPEM, nil
-		},
+		gwSrc,
 	)
 	gwServer := &http.Server{
 		Handler:           gw.Handler(),

@@ -30,6 +30,7 @@ import (
 
 	"github.com/nekomeowww/bo"
 	"github.com/spf13/cobra"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
@@ -37,6 +38,7 @@ import (
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/filecopy"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	runtime "github.com/nekomeowww/rc/internal/rckube"
 	"github.com/nekomeowww/rc/internal/rcnative"
@@ -211,9 +213,8 @@ func newServeCommand() *cobra.Command {
 	var execdListen string
 	var dataPlaneListen string
 	var sshListen string
-	var dataPlaneCAFile string
-	var dataPlaneCertFile string
-	var dataPlaneKeyFile string
+	var spiffeSocket string
+	var gatewaySPIFFEID string
 	var dataPlaneInsecure bool
 	command := &cobra.Command{
 		Use:   "serve",
@@ -320,19 +321,39 @@ func newServeCommand() *cobra.Command {
 				})
 			}
 
+			var (
+				spiffeSource    providerspiffe.X509Source
+				allowedClientID spiffeid.ID
+			)
+			hasDataPlaneListener := execdListen != "" || dataPlaneListen != "" || sshListen != ""
+			if hasDataPlaneListener && !dataPlaneInsecure {
+				parsedID, parseErr := spiffeid.FromString(strings.TrimSpace(gatewaySPIFFEID))
+				if parseErr != nil {
+					return fmt.Errorf("parse --gateway-spiffe-id: %w", parseErr)
+				}
+				srcCtx, srcCancel := context.WithTimeout(command.Context(), 30*time.Second)
+				src, srcErr := providerspiffe.NewX509Source(srcCtx, spiffeSocket)
+				srcCancel()
+				if srcErr != nil {
+					return srcErr
+				}
+				defer func() { _ = src.Close() }()
+				spiffeSource = src
+				allowedClientID = parsedID
+			}
+
 			addServer(func(ctx context.Context) error {
 				return runtime.NewServer(supervisor).Serve(ctx, socketPath)
 			})
 			if execdListen != "" {
 				execdServer := execdhttp.NewServer(supervisor, native.Home, native.Workspace, "")
 				execdCfg := execdhttp.Config{
-					ListenAddr:   execdListen,
-					CAFile:       dataPlaneCAFile,
-					CertFile:     dataPlaneCertFile,
-					KeyFile:      dataPlaneKeyFile,
-					Insecure:     dataPlaneInsecure,
-					HomeDir:      native.Home,
-					WorkspaceDir: native.Workspace,
+					ListenAddr:            execdListen,
+					SPIFFESource:          spiffeSource,
+					AllowedClientSPIFFEID: allowedClientID,
+					Insecure:              dataPlaneInsecure,
+					HomeDir:               native.Home,
+					WorkspaceDir:          native.Workspace,
 				}
 				addServer(func(ctx context.Context) error {
 					return execdServer.Serve(ctx, execdCfg)
@@ -341,12 +362,11 @@ func newServeCommand() *cobra.Command {
 			if dataPlaneListen != "" {
 				dpServer := envdconnectrpc.NewServer(supervisor, native.Home, "")
 				dpCfg := envdconnectrpc.Config{
-					ListenAddr: dataPlaneListen,
-					CAFile:     dataPlaneCAFile,
-					CertFile:   dataPlaneCertFile,
-					KeyFile:    dataPlaneKeyFile,
-					Insecure:   dataPlaneInsecure,
-					HomeDir:    native.Home,
+					ListenAddr:            dataPlaneListen,
+					SPIFFESource:          spiffeSource,
+					AllowedClientSPIFFEID: allowedClientID,
+					Insecure:              dataPlaneInsecure,
+					HomeDir:               native.Home,
 				}
 				addServer(func(ctx context.Context) error {
 					return dpServer.Serve(ctx, dpCfg)
@@ -355,13 +375,12 @@ func newServeCommand() *cobra.Command {
 			if sshListen != "" {
 				sshServer := datadssh.NewServer(supervisor, native.Home, native.Workspace)
 				sshCfg := datadssh.Config{
-					ListenAddr:   sshListen,
-					CAFile:       dataPlaneCAFile,
-					CertFile:     dataPlaneCertFile,
-					KeyFile:      dataPlaneKeyFile,
-					Insecure:     dataPlaneInsecure,
-					HomeDir:      native.Home,
-					WorkspaceDir: native.Workspace,
+					ListenAddr:            sshListen,
+					SPIFFESource:          spiffeSource,
+					AllowedClientSPIFFEID: allowedClientID,
+					Insecure:              dataPlaneInsecure,
+					HomeDir:               native.Home,
+					WorkspaceDir:          native.Workspace,
 				}
 				addServer(func(ctx context.Context) error {
 					return sshServer.Serve(ctx, sshCfg)
@@ -387,9 +406,8 @@ func newServeCommand() *cobra.Command {
 	command.Flags().StringVar(&execdListen, "execd-listen", "", "Optional TCP address for the OpenSandbox execd Data Plane (for example :44772)")
 	command.Flags().StringVar(&dataPlaneListen, "data-plane-listen", "", "Optional TCP address for the E2B envd-compatible Data Plane (for example :49983)")
 	command.Flags().StringVar(&sshListen, "ssh-listen", "", "Optional TCP address for the mTLS SSH Data Plane (for example :2222)")
-	command.Flags().StringVar(&dataPlaneCAFile, "data-plane-ca-file", "", "PEM CA certificate file verifying Data Plane Gateway client certificates")
-	command.Flags().StringVar(&dataPlaneCertFile, "data-plane-cert-file", "", "PEM server certificate file for the Workspace Data Plane")
-	command.Flags().StringVar(&dataPlaneKeyFile, "data-plane-key-file", "", "PEM server private key file for the Workspace Data Plane")
+	command.Flags().StringVar(&spiffeSocket, "spiffe-socket", providerspiffe.DefaultSocketAddr, "SPIFFE Workload API socket URI for Data Plane mTLS")
+	command.Flags().StringVar(&gatewaySPIFFEID, "gateway-spiffe-id", "", "Expected SPIFFE ID of the Data Plane Gateway allowed to connect over mTLS")
 	command.Flags().BoolVar(&dataPlaneInsecure, "data-plane-insecure", false, "Serve the Workspace Data Plane without mTLS (for local testing or exec bridges only)")
 
 	return command

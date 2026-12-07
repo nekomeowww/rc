@@ -202,8 +202,8 @@ To expose `execd` and `envd` to external orchestrators or SDKs without Pod exec,
 ```sh
 /manager data-plane-gateway \
   --listen :8080 \
-  --ca-secret-namespace rc-system \
-  --ca-secret-name rc-data-plane-ca
+  --spiffe-socket unix:///spiffe-workload-api/spire-agent.sock \
+  --spiffe-trust-domain my-cluster.rc.internal
 ```
 
 <details>

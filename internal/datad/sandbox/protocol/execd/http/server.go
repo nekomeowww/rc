@@ -34,8 +34,9 @@ import (
 
 	echootel "github.com/labstack/echo-otel/v5"
 	"github.com/labstack/echo/v5"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
-	"github.com/nekomeowww/rc/internal/datad/pki"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	execdws "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/ws"
 	"github.com/nekomeowww/rc/internal/rckube"
 	"github.com/nekomeowww/rc/pkg/echox"
@@ -45,10 +46,9 @@ import (
 
 // Config configures the in-Pod execd Data Plane server.
 type Config struct {
-	ListenAddr string
-	CAFile     string
-	CertFile   string
-	KeyFile    string
+	ListenAddr            string
+	SPIFFESource          providerspiffe.X509Source
+	AllowedClientSPIFFEID spiffeid.ID
 	// Insecure disables mTLS and serves HTTP/1.1 + h2c. Intended only for
 	// local testing or an already-authenticated transport such as an exec bridge.
 	Insecure     bool
@@ -165,13 +165,10 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	if !cfg.Insecure {
-		if cfg.CAFile == "" || cfg.CertFile == "" || cfg.KeyFile == "" {
-			return errors.New("execd mTLS requires ca-file, cert-file, and key-file")
+		if cfg.SPIFFESource == nil || cfg.AllowedClientSPIFFEID.IsZero() {
+			return errors.New("execd mTLS requires SPIFFESource and AllowedClientSPIFFEID")
 		}
-		tlsConfig, err := pki.ReloadingServerTLSConfig(ctx, cfg.CAFile, cfg.CertFile, cfg.KeyFile)
-		if err != nil {
-			return err
-		}
+		tlsConfig := providerspiffe.MTLSServerConfig(cfg.SPIFFESource, cfg.AllowedClientSPIFFEID, nil)
 		listener = tls.NewListener(listener, tlsConfig)
 		protocols.SetHTTP2(true)
 	} else {

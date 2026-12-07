@@ -1667,6 +1667,8 @@ func setOrRemoveWorkspaceCondition(conditions *[]metav1.Condition, conditionType
 	updated.ObservedGeneration = generation
 	meta.SetStatusCondition(conditions, updated)
 }
+
+// reconciledGenerationKey keys the generation of the Workspace spec that a
 // reconcile read.
 type reconciledGenerationKey struct{}
 

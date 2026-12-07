@@ -37,7 +37,7 @@ EOF
 # ------------------------------------------------------------------------------
 # Stage 2: Download and verify tini against upstream SHA-256
 # ------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tini-downloader
+FROM --platform=$BUILDPLATFORM debian:trixie-slim AS tini-downloader
 
 ARG TARGETARCH
 # renovate: datasource=github-releases depName=krallin/tini extractVersion=^v(?<version>.*)$

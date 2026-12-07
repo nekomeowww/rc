@@ -26,7 +26,7 @@ EOF
 # ------------------------------------------------------------------------------
 # Stage 2: Download and verify version managers (mise, proto)
 # ------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tools
+FROM --platform=$BUILDPLATFORM debian:trixie-slim AS tools
 
 ARG TARGETARCH
 # renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.*)$
@@ -44,7 +44,7 @@ RUN --mount=type=bind,source=images/scripts/install-mise-proto.sh,target=/tmp/in
 # ------------------------------------------------------------------------------
 # Stage 3: Final Linux Workspace runner image
 # ------------------------------------------------------------------------------
-FROM node:26.14.0-bookworm-slim AS runner
+FROM node:26.14.0-trixie-slim AS runner
 
 # renovate: datasource=npm depName=corepack
 ARG COREPACK_VERSION=0.37.0
@@ -72,9 +72,9 @@ packages=(
   xfonts-scalable
 
   # Playwright / Chromium headless runtime libraries
-  libasound2 libatk-bridge2.0-0 libatk1.0-0 libatomic1 libatspi2.0-0
-  libcairo2 libcups2 libdbus-1-3 libdrm2 libfontconfig1 libfreetype6
-  libgbm1 libglib2.0-0 libnspr4 libnss3 libpango-1.0-0
+  libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatomic1 libatspi2.0-0t64
+  libcairo2 libcups2t64 libdbus-1-3 libdrm2 libfontconfig1 libfreetype6
+  libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0
   libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3
   libxkbcommon0 libxrandr2 xvfb
 )

@@ -26,7 +26,7 @@ EOF
 # ------------------------------------------------------------------------------
 # Stage 2: Download and verify version managers (mise, proto)
 # ------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tools
+FROM --platform=$BUILDPLATFORM debian:trixie-slim AS tools
 
 ARG TARGETARCH
 # renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.*)$
@@ -44,7 +44,7 @@ RUN --mount=type=bind,source=images/scripts/install-mise-proto.sh,target=/tmp/in
 # ------------------------------------------------------------------------------
 # Stage 3: Node.js runtime layer
 # ------------------------------------------------------------------------------
-FROM node:26.14.0-bookworm-slim AS node-runtime
+FROM node:26.14.0-trixie-slim AS node-runtime
 
 # ------------------------------------------------------------------------------
 # Stage 4: Build patched xdg-desktop-portal-wlr (0.8.4 + shm/build patches)

@@ -15,7 +15,7 @@
 # ------------------------------------------------------------------------------
 # Stage 1: Download and verify the tools against upstream SHA-256
 # ------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tools-downloader
+FROM --platform=$BUILDPLATFORM debian:trixie-slim AS tools-downloader
 
 ARG TARGETARCH
 # NOTICE: built overlays are keyed by the digest of these binaries

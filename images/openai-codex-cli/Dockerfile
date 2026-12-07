@@ -5,7 +5,7 @@ ARG RUNNER_IMAGE=ghcr.io/nekomeowww/rc/runner:latest
 # ------------------------------------------------------------------------------
 # Stage 1: Install pinned OpenAI Codex CLI, Bun, and pnpm
 # ------------------------------------------------------------------------------
-FROM node:26.14.0-bookworm-slim AS codex
+FROM node:26.14.0-trixie-slim AS codex
 
 # renovate: datasource=npm depName=bun
 ARG BUN_VERSION=1.4.5

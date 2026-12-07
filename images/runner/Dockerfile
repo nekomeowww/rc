@@ -59,7 +59,7 @@ LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
 RUN bash -eu <<'EOF'
 packages=(
   # Core CLI, shell, archive, and process utilities
-  bash btop ca-certificates curl gh git git-lfs gzip htop
+  bash btop ca-certificates curl git git-lfs gzip htop
   openssh-client openssh-sftp-server procps ripgrep sudo tar tini tmux
   unzip wget xz-utils zip
 
@@ -80,9 +80,11 @@ packages=(
 )
 apt-get update
 apt-get install -y --no-install-recommends "${packages[@]}"
-gh --version
 rm -rf /var/lib/apt/lists/*
 EOF
+
+RUN --mount=type=bind,source=images/packages/gh,target=/tmp/rc-pkg-gh,readonly \
+  /tmp/rc-pkg-gh/install.sh
 
 # Install pinned global npm CLIs and verify their entrypoints.
 RUN <<'EOF'

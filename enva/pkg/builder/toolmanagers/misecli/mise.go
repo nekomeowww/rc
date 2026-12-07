@@ -25,7 +25,7 @@ import (
 )
 
 // Tool is the mise binary in the tools directory, pinned by MISE_VERSION
-// in images/env-tools/Dockerfile.
+// in docker/packages/mise/install.sh.
 const Tool = "mise"
 
 // noGlobalConfigFile is the global config file of a mise run that reads

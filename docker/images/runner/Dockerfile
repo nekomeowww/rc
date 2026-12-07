@@ -34,10 +34,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
-RUN --mount=type=bind,source=images/packages/mise,target=/tmp/rc-pkg-mise,readonly \
+RUN --mount=type=bind,source=docker/packages/mise,target=/tmp/rc-pkg-mise,readonly \
     /tmp/rc-pkg-mise/install.sh
 
-RUN --mount=type=bind,source=images/packages/proto,target=/tmp/rc-pkg-proto,readonly \
+RUN --mount=type=bind,source=docker/packages/proto,target=/tmp/rc-pkg-proto,readonly \
     /tmp/rc-pkg-proto/install.sh
 
 # ------------------------------------------------------------------------------
@@ -77,13 +77,13 @@ apt-get install -y --no-install-recommends "${packages[@]}"
 rm -rf /var/lib/apt/lists/*
 EOF
 
-RUN --mount=type=bind,source=images/packages/gh,target=/tmp/rc-pkg-gh,readonly \
+RUN --mount=type=bind,source=docker/packages/gh,target=/tmp/rc-pkg-gh,readonly \
   /tmp/rc-pkg-gh/install.sh
 
-RUN --mount=type=bind,source=images/packages/corepack,target=/tmp/rc-pkg-corepack,readonly \
+RUN --mount=type=bind,source=docker/packages/corepack,target=/tmp/rc-pkg-corepack,readonly \
   /tmp/rc-pkg-corepack/install.sh
 
-RUN --mount=type=bind,source=images/packages/lobehub-cli,target=/tmp/rc-pkg-lobehub-cli,readonly \
+RUN --mount=type=bind,source=docker/packages/lobehub-cli,target=/tmp/rc-pkg-lobehub-cli,readonly \
   /tmp/rc-pkg-lobehub-cli/install.sh
 
 # Configure unprivileged runtime users and container-local cache directory.

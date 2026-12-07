@@ -67,11 +67,11 @@ jobs:
           else
             agy_version="$(curl -fsSL https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json | jq -r '.version // empty' || true)"
             if [[ -z "${agy_version}" ]]; then
-              agy_version="$(sed -n 's/^DEFAULT_AGY_VERSION="\([^"]*\)"/\1/p' images/packages/agy/install.sh | head -1)"
+              agy_version="$(sed -n 's/^DEFAULT_AGY_VERSION="\([^"]*\)"/\1/p' docker/packages/agy/install.sh | head -1)"
             fi
           fi
-          claude_code_version="${REQUESTED_CLAUDE_CODE_VERSION:-$(sed -n 's/^DEFAULT_CLAUDE_CODE_VERSION="\([^"]*\)"/\1/p' images/packages/claude-code/install.sh | head -1)}"
-          codex_version="${REQUESTED_CODEX_VERSION:-$(sed -n 's/^DEFAULT_CODEX_VERSION="\([^"]*\)"/\1/p' images/packages/codex/install.sh | head -1)}"
+          claude_code_version="${REQUESTED_CLAUDE_CODE_VERSION:-$(sed -n 's/^DEFAULT_CLAUDE_CODE_VERSION="\([^"]*\)"/\1/p' docker/packages/claude-code/install.sh | head -1)}"
+          codex_version="${REQUESTED_CODEX_VERSION:-$(sed -n 's/^DEFAULT_CODEX_VERSION="\([^"]*\)"/\1/p' docker/packages/codex/install.sh | head -1)}"
           echo "agy_version=${agy_version}" >> "$GITHUB_OUTPUT"
           echo "claude_code_version=${claude_code_version}" >> "$GITHUB_OUTPUT"
           echo "codex_version=${codex_version}" >> "$GITHUB_OUTPUT"
@@ -130,7 +130,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: images/runner-agents/Dockerfile
+          file: docker/images/runner-agents/Dockerfile
           platforms: linux/amd64,linux/arm64
           pull: true
           no-cache: true

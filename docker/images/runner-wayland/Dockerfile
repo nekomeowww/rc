@@ -34,10 +34,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
-RUN --mount=type=bind,source=images/packages/mise,target=/tmp/rc-pkg-mise,readonly \
+RUN --mount=type=bind,source=docker/packages/mise,target=/tmp/rc-pkg-mise,readonly \
     /tmp/rc-pkg-mise/install.sh
 
-RUN --mount=type=bind,source=images/packages/proto,target=/tmp/rc-pkg-proto,readonly \
+RUN --mount=type=bind,source=docker/packages/proto,target=/tmp/rc-pkg-proto,readonly \
     /tmp/rc-pkg-proto/install.sh
 
 # ------------------------------------------------------------------------------
@@ -60,7 +60,7 @@ RUN apt-get update \
         pkg-config wayland-protocols \
     && rm -rf /var/lib/apt/lists/*
 
-COPY images/runner-wayland/patches/xdg-desktop-portal-wlr-0.8.4-*.patch /tmp/
+COPY docker/images/runner-wayland/patches/xdg-desktop-portal-wlr-0.8.4-*.patch /tmp/
 
 RUN <<'EOF'
 set -eux
@@ -130,13 +130,13 @@ apt-get install -y --no-install-recommends "${packages[@]}"
 rm -rf /var/lib/apt/lists/*
 EOF
 
-RUN --mount=type=bind,source=images/packages/gh,target=/tmp/rc-pkg-gh,readonly \
+RUN --mount=type=bind,source=docker/packages/gh,target=/tmp/rc-pkg-gh,readonly \
   /tmp/rc-pkg-gh/install.sh
 
-RUN --mount=type=bind,source=images/packages/corepack,target=/tmp/rc-pkg-corepack,readonly \
+RUN --mount=type=bind,source=docker/packages/corepack,target=/tmp/rc-pkg-corepack,readonly \
   /tmp/rc-pkg-corepack/install.sh
 
-RUN --mount=type=bind,source=images/packages/lobehub-cli,target=/tmp/rc-pkg-lobehub-cli,readonly \
+RUN --mount=type=bind,source=docker/packages/lobehub-cli,target=/tmp/rc-pkg-lobehub-cli,readonly \
   /tmp/rc-pkg-lobehub-cli/install.sh
 
 RUN <<'EOF'
@@ -148,7 +148,7 @@ useradd --uid 65532 --gid 65532 --create-home --shell /bin/bash rc
 git config --system --add safe.directory '*'
 EOF
 
-RUN --mount=type=bind,source=images/runner-wayland/scripts/install-wayland-tools.sh,target=/tmp/install-wayland-tools.sh \
+RUN --mount=type=bind,source=docker/images/runner-wayland/scripts/install-wayland-tools.sh,target=/tmp/install-wayland-tools.sh \
     bash /tmp/install-wayland-tools.sh
 
 COPY --from=rc-binaries /out/rcctl /usr/local/bin/rcctl
@@ -157,9 +157,9 @@ COPY --from=tools /out/mise /usr/local/bin/mise
 COPY --from=tools /out/proto /usr/local/bin/proto
 COPY --from=tools /out/proto-shim /usr/local/bin/proto-shim
 COPY --from=xdpw-builder /out/xdg-desktop-portal-wlr /usr/libexec/xdg-desktop-portal-wlr
-COPY images/runner-wayland/rootfs/ /
+COPY docker/images/runner-wayland/rootfs/ /
 
-RUN --mount=type=bind,source=images/runner-wayland/scripts/setup-s6.sh,target=/tmp/setup-s6.sh \
+RUN --mount=type=bind,source=docker/images/runner-wayland/scripts/setup-s6.sh,target=/tmp/setup-s6.sh \
     bash /tmp/setup-s6.sh
 
 ENV DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus" \

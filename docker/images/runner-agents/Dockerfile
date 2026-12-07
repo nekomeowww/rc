@@ -17,19 +17,19 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
-RUN --mount=type=bind,source=images/packages/bun,target=/tmp/rc-pkg-bun,readonly \
+RUN --mount=type=bind,source=docker/packages/bun,target=/tmp/rc-pkg-bun,readonly \
     PREFIX=/opt/agents /tmp/rc-pkg-bun/install.sh
 
-RUN --mount=type=bind,source=images/packages/pnpm,target=/tmp/rc-pkg-pnpm,readonly \
+RUN --mount=type=bind,source=docker/packages/pnpm,target=/tmp/rc-pkg-pnpm,readonly \
     PREFIX=/opt/agents /tmp/rc-pkg-pnpm/install.sh
 
-RUN --mount=type=bind,source=images/packages/claude-code,target=/tmp/rc-pkg-claude-code,readonly \
+RUN --mount=type=bind,source=docker/packages/claude-code,target=/tmp/rc-pkg-claude-code,readonly \
     PREFIX=/opt/agents CLAUDE_CODE_VERSION="${CLAUDE_CODE_VERSION}" /tmp/rc-pkg-claude-code/install.sh
 
-RUN --mount=type=bind,source=images/packages/codex,target=/tmp/rc-pkg-codex,readonly \
+RUN --mount=type=bind,source=docker/packages/codex,target=/tmp/rc-pkg-codex,readonly \
     PREFIX=/opt/agents CODEX_VERSION="${CODEX_VERSION}" /tmp/rc-pkg-codex/install.sh
 
-RUN --mount=type=bind,source=images/packages/agy,target=/tmp/rc-pkg-agy,readonly \
+RUN --mount=type=bind,source=docker/packages/agy,target=/tmp/rc-pkg-agy,readonly \
     PREFIX=/opt/agents AGY_VERSION="${AGY_VERSION}" /tmp/rc-pkg-agy/install.sh
 
 # ------------------------------------------------------------------------------

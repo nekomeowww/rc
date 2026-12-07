@@ -10,13 +10,13 @@ FROM node:26.14.0-trixie-slim AS claude-code-tools
 ARG TARGETARCH
 ARG CLAUDE_CODE_VERSION=""
 
-RUN --mount=type=bind,source=images/packages/bun,target=/tmp/rc-pkg-bun,readonly \
+RUN --mount=type=bind,source=docker/packages/bun,target=/tmp/rc-pkg-bun,readonly \
     PREFIX=/opt/claude-code /tmp/rc-pkg-bun/install.sh
 
-RUN --mount=type=bind,source=images/packages/pnpm,target=/tmp/rc-pkg-pnpm,readonly \
+RUN --mount=type=bind,source=docker/packages/pnpm,target=/tmp/rc-pkg-pnpm,readonly \
     PREFIX=/opt/claude-code /tmp/rc-pkg-pnpm/install.sh
 
-RUN --mount=type=bind,source=images/packages/claude-code,target=/tmp/rc-pkg-claude-code,readonly \
+RUN --mount=type=bind,source=docker/packages/claude-code,target=/tmp/rc-pkg-claude-code,readonly \
     PREFIX=/opt/claude-code CLAUDE_CODE_VERSION="${CLAUDE_CODE_VERSION}" /tmp/rc-pkg-claude-code/install.sh
 
 # ------------------------------------------------------------------------------

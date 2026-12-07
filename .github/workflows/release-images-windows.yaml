@@ -67,7 +67,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Prepare Windows runner assets
-        run: ./images/runner-windows/prepare-ci-assets.ps1 -RCBinaryDirectory bin/windows-amd64 -IncludeCodex
+        run: ./docker/images/runner-windows/prepare-ci-assets.ps1 -RCBinaryDirectory bin/windows-amd64 -IncludeCodex
 
       - name: Free space on the disposable Windows runner
         run: |
@@ -106,7 +106,7 @@ jobs:
           $version = $env:VERSION
           $parts = $version.Split('.')
           $minorVersion = "$($parts[0]).$($parts[1])"
-          $dockerfile = Get-Content images/runner-windows/Dockerfile -Raw
+          $dockerfile = Get-Content docker/images/runner-windows/Dockerfile -Raw
           $codexVersion = [regex]::Match($dockerfile, '(?m)^ARG CODEX_VERSION=([0-9.]+)').Groups[1].Value
           if (-not $codexVersion) { throw 'Missing pinned Codex version' }
 
@@ -122,7 +122,7 @@ jobs:
             $tagArguments = @()
             foreach ($tag in $tags) { $tagArguments += @('--tag', "${image}:$tag") }
             # The codex target reuses the freshly built runner layers.
-            docker build --pull --platform windows/amd64 --target $target @tagArguments images/runner-windows
+            docker build --pull --platform windows/amd64 --target $target @tagArguments docker/images/runner-windows
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             foreach ($tag in $tags) {
               docker push "${image}:$tag"

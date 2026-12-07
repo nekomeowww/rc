@@ -23,13 +23,13 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
-RUN --mount=type=bind,source=images/packages/pixi,target=/tmp/rc-pkg-pixi,readonly \
+RUN --mount=type=bind,source=docker/packages/pixi,target=/tmp/rc-pkg-pixi,readonly \
     OUT_DIR=/out/tools /tmp/rc-pkg-pixi/install.sh
 
-RUN --mount=type=bind,source=images/packages/proto,target=/tmp/rc-pkg-proto,readonly \
+RUN --mount=type=bind,source=docker/packages/proto,target=/tmp/rc-pkg-proto,readonly \
     OUT_DIR=/out/tools LIBC=musl /tmp/rc-pkg-proto/install.sh
 
-RUN --mount=type=bind,source=images/packages/mise,target=/tmp/rc-pkg-mise,readonly \
+RUN --mount=type=bind,source=docker/packages/mise,target=/tmp/rc-pkg-mise,readonly \
     OUT_DIR=/out/tools LIBC=musl /tmp/rc-pkg-mise/install.sh
 
 # Overlay builds run in the user's base image, which may have no CA

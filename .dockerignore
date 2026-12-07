@@ -17,7 +17,7 @@
 !internal/rckube/activation/*.tmpl
 
 # Re-include shared image package installers and Wayland runner runtime files.
-!images/packages/**
-!images/runner-wayland/rootfs/**
-!images/runner-wayland/patches/**
-!images/runner-wayland/scripts/**
+!docker/packages/**
+!docker/images/runner-wayland/rootfs/**
+!docker/images/runner-wayland/patches/**
+!docker/images/runner-wayland/scripts/**

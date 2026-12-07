@@ -18,9 +18,9 @@ with the supervisor through a local named pipe. Linux remains the API default.
 | Process cleanup | A nested Job Object per process tree; assignment precedes execution |
 | Readiness | `rc-kube.exe health`, after lifecycle initialization succeeds |
 
-The [Windows Dockerfile](../../images/runner-windows/Dockerfile) supplies a
+The [Windows Dockerfile](../../docker/images/runner-windows/Dockerfile) supplies a
 `runner` target and a derived `codex` target. See its
-[build instructions](../../images/runner-windows/README.md). These images are
+[build instructions](../../docker/images/runner-windows/README.md). These images are
 built separately from Linux images; build/load them on a Windows-capable runtime.
 They use the container-local administrator for development tools and credential
 symlinks, and do not request HostProcess access.

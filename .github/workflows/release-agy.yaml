@@ -51,7 +51,7 @@ jobs:
           else
             version="$(curl -fsSL https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json | jq -r '.version // empty' || true)"
             if [[ -z "${version}" ]]; then
-              version="$(sed -n 's/^DEFAULT_AGY_VERSION="\([^"]*\)"/\1/p' images/packages/agy/install.sh | head -1)"
+              version="$(sed -n 's/^DEFAULT_AGY_VERSION="\([^"]*\)"/\1/p' docker/packages/agy/install.sh | head -1)"
             fi
           fi
           echo "agy_version=$version" >> "$GITHUB_OUTPUT"
@@ -105,7 +105,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: images/agy/Dockerfile
+          file: docker/images/agy/Dockerfile
           platforms: linux/amd64,linux/arm64
           pull: true
           no-cache: true

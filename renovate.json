@@ -42,7 +42,7 @@
       "customType": "regex",
       "description": "Track pinned ARG *_VERSION declarations in Dockerfiles",
       "managerFilePatterns": [
-        "/^images/.+/Dockerfile$/"
+        "/^docker/images/.+/Dockerfile$/"
       ],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>[^\\s]+) depName=(?<depName>[^\\s]+)(?: versioning=(?<versioning>[^\\s]+))?(?: extractVersion=(?<extractVersion>[^\\s]+))?\\nARG [A-Z0-9_]+_VERSION=(?<currentValue>[^\\s]+)"
@@ -50,9 +50,9 @@
     },
     {
       "customType": "regex",
-      "description": "Track pinned package versions in images/packages/*/install.sh",
+      "description": "Track pinned package versions in docker/packages/*/install.sh",
       "managerFilePatterns": [
-        "/^images/packages/.+/install\\.sh$/"
+        "/^docker/packages/.+/install\\.sh$/"
       ],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>[^\\s]+) depName=(?<depName>[^\\s]+)(?: versioning=(?<versioning>[^\\s]+))?(?: extractVersion=(?<extractVersion>[^\\s]+))?\\n[A-Z0-9_]+_VERSION=\"?(?<currentValue>[^\"\\s]+)\"?"
@@ -62,7 +62,7 @@
       "customType": "regex",
       "description": "Track pinned Windows runner tool versions in prepare-ci-assets.ps1",
       "managerFilePatterns": [
-        "/^images/runner-windows/prepare-ci-assets\\.ps1$/"
+        "/^docker/images/runner-windows/prepare-ci-assets\\.ps1$/"
       ],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>[^\\s]+) depName=(?<depName>[^\\s]+)(?: versioning=(?<versioning>[^\\s]+))?(?: extractVersion=(?<extractVersion>[^\\s]+))?\\n\\s*\\[string\\]\\$[A-Za-z0-9_]+Version\\s*=\\s*'(?<currentValue>[^']+)'"
@@ -198,7 +198,7 @@
     {
       "description": "Group all container image dependency updates into a single weekly PR",
       "matchFileNames": [
-        "images/**",
+        "docker/**",
         "test/e2e/Dockerfile.runner"
       ],
       "groupName": "container image dependencies",

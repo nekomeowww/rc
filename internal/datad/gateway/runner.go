@@ -280,7 +280,7 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		log.Info("Starting Data Plane Gateway", "listen", listenAddr, "execdPort", execdUpstreamPort, "envdPort", upstreamPort)
 		var runErr error
 		if tlsCertFile != "" && tlsKeyFile != "" {
-			extTLS, tlsErr := zerotrust.ReloadingExternalServerTLSConfig(ctx, tlsCertFile, tlsKeyFile, []string{"h2", "http/1.1"})
+			extTLS, tlsErr := zerotrust.ReloadingExternalServerTLSConfig(ctx, tlsCertFile, tlsKeyFile, []string{"h2", http11ALPN})
 			if tlsErr != nil {
 				return tlsErr
 			}
@@ -415,7 +415,7 @@ func registerSSHGateways(
 				ctx,
 				opts.tlsCertFile,
 				opts.tlsKeyFile,
-				[]string{"h2", "http/1.1", sshALPN, datadssh.ProtocolALPN},
+				[]string{"h2", http11ALPN, sshALPN, datadssh.ProtocolALPN},
 			)
 			if loadErr != nil {
 				return fmt.Errorf("load unified TLS key pair: %w", loadErr)

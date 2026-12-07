@@ -37,11 +37,11 @@ import (
 
 // TestCA is an in-memory SPIFFE X.509 CA for unit tests and local emulators.
 type TestCA struct {
-	td     spiffeid.TrustDomain
-	cert   *x509.Certificate
+	td      spiffeid.TrustDomain
+	cert    *x509.Certificate
 	certPEM []byte
-	key    *ecdsa.PrivateKey
-	bundle *x509bundle.Bundle
+	key     *ecdsa.PrivateKey
+	bundle  *x509bundle.Bundle
 }
 
 // NewEphemeralCA creates an in-memory SPIFFE CA for td (usable outside testing.TB, e.g. emulators).

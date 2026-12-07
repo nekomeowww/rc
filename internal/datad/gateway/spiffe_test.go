@@ -36,6 +36,11 @@ import (
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
+const (
+	testNamespace     = "team-a"
+	testWorkspaceName = "dev-1"
+)
+
 func TestGatewaySPIFFEMTLSProxyAndPeerVerification(t *testing.T) {
 	t.Parallel()
 
@@ -43,9 +48,9 @@ func TestGatewaySPIFFEMTLSProxyAndPeerVerification(t *testing.T) {
 	ca := providerspiffe.NewTestCA(t, td)
 
 	gwID := spiffeid.RequireFromString("spiffe://cluster.rc.internal/ns/rc-system/sa/data-plane-gateway")
-	wsID, err := providerspiffe.WorkspaceID(td, "team-a", "dev-1")
+	wsID, err := providerspiffe.WorkspaceID(td, testNamespace, testWorkspaceName)
 	require.NoError(t, err)
-	wrongWsID, err := providerspiffe.WorkspaceID(td, "team-a", "dev-impostor")
+	wrongWsID, err := providerspiffe.WorkspaceID(td, testNamespace, "dev-impostor")
 	require.NoError(t, err)
 
 	gwSrc := ca.CreateX509Source(t, gwID)
@@ -78,15 +83,15 @@ func TestGatewaySPIFFEMTLSProxyAndPeerVerification(t *testing.T) {
 
 	resolver := staticResolver(map[string]Target{
 		"team-a/dev-1": {
-			Namespace:   "team-a",
-			Name:        "dev-1",
+			Namespace:   testNamespace,
+			Name:        testWorkspaceName,
 			Ready:       true,
 			Address:     validAddr,
 			SPIFFEID:    wsID,
 			AccessToken: accessToken,
 		},
 		"team-a/dev-spoofed": {
-			Namespace:   "team-a",
+			Namespace:   testNamespace,
 			Name:        "dev-spoofed",
 			Ready:       true,
 			Address:     impostorAddr,
@@ -123,16 +128,16 @@ func TestKubernetesResolverDetectsSPIFFEVolume(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	ws := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "dev-1", Namespace: "team-a"},
+		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testNamespace},
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			DataPlane:    &workspacesv1alpha1.WorkspaceDataPlaneSpec{Enabled: true},
 		},
-		Status: workspacesv1alpha1.WorkspaceStatus{RuntimePodName: "dev-1"},
+		Status: workspacesv1alpha1.WorkspaceStatus{RuntimePodName: testWorkspaceName},
 	}
 	readOnly := true
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "dev-1", Namespace: "team-a"},
+		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testNamespace},
 		Spec: corev1.PodSpec{
 			Volumes: []corev1.Volume{{
 				Name: "spiffe-workload-api",
@@ -157,7 +162,7 @@ func TestKubernetesResolverDetectsSPIFFEVolume(t *testing.T) {
 		TrustDomain: td,
 	}
 
-	target, err := resolver.Resolve(context.Background(), "team-a", "dev-1")
+	target, err := resolver.Resolve(context.Background(), testNamespace, testWorkspaceName)
 	require.NoError(t, err)
 	require.True(t, target.Ready)
 	require.Equal(t, "spiffe://cluster.rc.internal/ns/team-a/ws/dev-1", target.SPIFFEID.String())

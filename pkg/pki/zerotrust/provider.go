@@ -45,7 +45,11 @@ type Provider interface {
 // ReloadingExternalServerTLSConfig loads an external-facing TLS certificate and
 // private key (for example Cloudflare Origin Cert or cert-manager Secret) and
 // hot-reloads them via controller-runtime's certwatcher whenever files rotate.
-func ReloadingExternalServerTLSConfig(ctx context.Context, certFile, keyFile string, nextProtos []string) (*tls.Config, error) {
+func ReloadingExternalServerTLSConfig(
+	ctx context.Context,
+	certFile, keyFile string,
+	nextProtos []string,
+) (*tls.Config, error) {
 	if certFile == "" || keyFile == "" {
 		return nil, errors.New("both external TLS cert file and key file are required")
 	}

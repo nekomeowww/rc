@@ -38,11 +38,11 @@ import (
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/filecopy"
-	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	runtime "github.com/nekomeowww/rc/internal/rckube"
 	"github.com/nekomeowww/rc/internal/rcnative"
 	"github.com/nekomeowww/rc/internal/version"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 // lifecycleCommandName is the subcommand that runs Workspace lifecycle actions.

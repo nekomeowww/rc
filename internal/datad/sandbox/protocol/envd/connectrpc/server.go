@@ -42,11 +42,11 @@ import (
 
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/filesystem/filesystemconnect"
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/process/processconnect"
-	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/internal/rckube"
 	"github.com/nekomeowww/rc/pkg/apierrors"
 	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/envd"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 

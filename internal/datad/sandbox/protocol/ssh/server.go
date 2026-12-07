@@ -29,8 +29,8 @@ import (
 	charmssh "charm.land/ssh"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
-	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 type sessionContextKey int
@@ -43,7 +43,7 @@ const (
 const (
 	defaultHandshakeTimeout = 15 * time.Second
 	envTerm                 = "TERM"
-	osWindows = "windows"
+	osWindows               = "windows"
 	// ProtocolALPN is the dedicated TLS ALPN identifier for the mTLS SSH Data Plane.
 	ProtocolALPN = "rc-ssh-v1"
 )

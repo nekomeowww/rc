@@ -38,9 +38,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
-	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/internal/rckube"
 	"github.com/nekomeowww/rc/pkg/execd"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 func startTestExecdServer(t *testing.T) (baseURL string, client *http.Client, supervisor *rckube.Supervisor, workspaceDir string) {

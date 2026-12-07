@@ -30,8 +30,8 @@ import (
 	"golang.org/x/time/rate"
 
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
-	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/metrics"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Client, error) {

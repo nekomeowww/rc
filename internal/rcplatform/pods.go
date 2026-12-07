@@ -13,9 +13,9 @@ import (
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
-	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/internal/runtimepolicy"
 	"github.com/nekomeowww/rc/pkg/needy"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 const (
@@ -225,11 +225,11 @@ type WorkspaceDataPlanePodConfig struct {
 const (
 	spiffeVolumeName  = "spiffe-workload-api"
 	execdPortName     = "execd"
-	execdPort           = int32(44772)
-	dataPlanePortName   = "envd"
-	dataPlanePort       = int32(49983)
-	sshPortName         = "ssh"
-	sshPort             = int32(2222)
+	execdPort         = int32(44772)
+	dataPlanePortName = "envd"
+	dataPlanePort     = int32(49983)
+	sshPortName       = "ssh"
+	sshPort           = int32(2222)
 )
 
 // LXCFSVolumePrefix starts the name of every LXCFS volume in a Workspace Pod.

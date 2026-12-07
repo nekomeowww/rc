@@ -32,6 +32,7 @@ import (
 const (
 	defaultUnifiedHandshakeTimeout = 15 * time.Second
 	defaultWakePollInterval        = 200 * time.Millisecond
+	http11ALPN                     = "http/1.1"
 	sshALPN                        = "ssh"
 )
 
@@ -77,7 +78,7 @@ func (u *UnifiedTLSServer) ServeListener(ctx context.Context, ln net.Listener, t
 	}
 	cloned := tlsCfg.Clone()
 	if len(cloned.NextProtos) == 0 {
-		cloned.NextProtos = []string{"h2", "http/1.1", sshALPN, datadssh.ProtocolALPN}
+		cloned.NextProtos = []string{"h2", http11ALPN, sshALPN, datadssh.ProtocolALPN}
 	}
 
 	mux, err := tlsmux.New(

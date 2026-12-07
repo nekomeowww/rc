@@ -40,12 +40,12 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/nekomeowww/rc/internal/datad/gateway/echo/middlewares"
-	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/apierrors"
 	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/metrics"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/syncx"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 )
@@ -65,10 +65,10 @@ type Target struct {
 	Name              string
 	Ready             bool
 	State             string
-	ExecdAddress      string   // host:port of the primary OpenSandbox execd listener (44772)
-	Address           string   // host:port of the E2B envd-compatible listener (49983)
-	SSHAddress        string   // host:port of the in-Pod mTLS SSH listener (2222)
-	SSHEnabled        bool     // true when spec.dataPlane.ssh.enabled is true
+	ExecdAddress      string      // host:port of the primary OpenSandbox execd listener (44772)
+	Address           string      // host:port of the E2B envd-compatible listener (49983)
+	SSHAddress        string      // host:port of the in-Pod mTLS SSH listener (2222)
+	SSHEnabled        bool        // true when spec.dataPlane.ssh.enabled is true
 	SSHAuthorizedKeys []string    // OpenSSH authorized_keys entries allowed for this Workspace
 	SPIFFEID          spiffeid.ID // expected peer SPIFFE ID (<td >/ns/<namespace>/ws/<name>)
 	AccessToken       string

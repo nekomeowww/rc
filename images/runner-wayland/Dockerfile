@@ -135,6 +135,9 @@ apt-get install -y --no-install-recommends "${packages[@]}"
 rm -rf /var/lib/apt/lists/*
 EOF
 
+RUN --mount=type=bind,source=images/packages/gh,target=/tmp/rc-pkg-gh,readonly \
+  /tmp/rc-pkg-gh/install.sh
+
 RUN <<'EOF'
 set -eu
 npm install --global --ignore-scripts \

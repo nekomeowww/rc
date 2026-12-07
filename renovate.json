@@ -50,6 +50,16 @@
     },
     {
       "customType": "regex",
+      "description": "Track pinned package versions in images/packages/*/install.sh",
+      "managerFilePatterns": [
+        "/^images/packages/.+/install\\.sh$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[^\\s]+) depName=(?<depName>[^\\s]+)(?: versioning=(?<versioning>[^\\s]+))?(?: extractVersion=(?<extractVersion>[^\\s]+))?\\n[A-Z0-9_]+_VERSION=\"?(?<currentValue>[^\"\\s]+)\"?"
+      ]
+    },
+    {
+      "customType": "regex",
       "description": "Track pinned Windows runner tool versions in prepare-ci-assets.ps1",
       "managerFilePatterns": [
         "/^images/runner-windows/prepare-ci-assets\\.ps1$/"

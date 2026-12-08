@@ -22,6 +22,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -66,10 +67,10 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	if resolved.runtime.OS() != corev1.Linux {
 		return reasonDockerUnavailable, "Docker is supported only on Linux Workspaces", nil
 	}
-	if r.Docker.RuntimeClass != "" && workspace.Spec.RuntimeClassName != nil && *workspace.Spec.RuntimeClassName != "" && *workspace.Spec.RuntimeClassName != r.Docker.RuntimeClass {
+	if requestedRuntimeClass := lo.FromPtr(workspace.Spec.RuntimeClassName); r.Docker.RuntimeClass != "" && requestedRuntimeClass != "" && requestedRuntimeClass != r.Docker.RuntimeClass {
 		return reasonInvalidDockerRuntimeClass, fmt.Sprintf(
 			"Workspace spec.runtimeClassName %q conflicts with controller --docker-runtime-class %q",
-			*workspace.Spec.RuntimeClassName,
+			requestedRuntimeClass,
 			r.Docker.RuntimeClass,
 		), nil
 	}
@@ -132,8 +133,7 @@ func mergeDockerPlacement(workspace *workspacesv1alpha1.Workspace, cfg DockerCon
 		rc := cfg.RuntimeClass
 		runtimeClassName = &rc
 	case workspace.Spec.RuntimeClassName != nil:
-		rc := *workspace.Spec.RuntimeClassName
-		runtimeClassName = &rc
+		runtimeClassName = lo.ToPtr(lo.FromPtr(workspace.Spec.RuntimeClassName))
 	}
 
 	return rcplatform.Placement{
@@ -214,7 +214,7 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 		if unsupported, err := bindsOnFirstConsumer(ctx, r.APIReader, claim); err != nil {
 			return "", "", "", err
 		} else if unsupported {
-			message := fmt.Sprintf("StorageClass %s binds a volume only when a Pod uses it (WaitForFirstConsumer); use a StorageClass that binds immediately for spec.docker.volume", *claim.Spec.StorageClassName)
+			message := fmt.Sprintf("StorageClass %s binds a volume only when a Pod uses it (WaitForFirstConsumer); use a StorageClass that binds immediately for spec.docker.volume", lo.FromPtr(claim.Spec.StorageClassName))
 			return "", workspacesv1alpha1.ReasonWaitForFirstConsumerUnsupported, message, nil
 		}
 

@@ -91,18 +91,31 @@ func TestRun(t *testing.T) {
 	t.Run("writes only to the output dir", func(t *testing.T) {
 		t.Parallel()
 
+		readDirContents := func(dir string) map[string][]byte {
+			entries, readErr := os.ReadDir(dir)
+			require.NoError(t, readErr)
+			contents := make(map[string][]byte, len(entries))
+			for _, entry := range entries {
+				if entry.IsDir() {
+					continue
+				}
+				data, fileErr := os.ReadFile(filepath.Join(dir, entry.Name()))
+				require.NoError(t, fileErr)
+				contents[entry.Name()] = data
+			}
+			return contents
+		}
+
 		builder, _, _, opts := newInPlaceTest(t, "")
 		prepared, err := builder.Prepare(t.Context(), opts)
 		require.NoError(t, err)
-		before, err := os.ReadDir(opts.PreparedDir)
-		require.NoError(t, err)
+		before := readDirContents(opts.PreparedDir)
 
 		_, err = builder.Run(t.Context(), opts, prepared)
 		require.NoError(t, err)
 
-		after, err := os.ReadDir(opts.PreparedDir)
-		require.NoError(t, err)
-		assert.Equal(t, len(before), len(after), "the run stage must not write the prepared dir")
+		after := readDirContents(opts.PreparedDir)
+		assert.Equal(t, before, after, "the run stage must not modify the prepared dir")
 		assert.FileExists(t, filepath.Join(opts.OutputDir, envLayerFile))
 	})
 }

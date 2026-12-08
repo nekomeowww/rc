@@ -232,9 +232,9 @@ func TestLayer(t *testing.T) {
 		}
 		for _, name := range order {
 			if parent := filepath.Dir(name); parent != "." {
-				if p, ok := pos[parent]; ok {
-					assert.Less(t, p, pos[name], "%s before %s", parent, name)
-				}
+				p, ok := pos[parent]
+				require.True(t, ok, "parent %s missing for %s", parent, name)
+				assert.Less(t, p, pos[name], "%s before %s", parent, name)
 			}
 		}
 	})

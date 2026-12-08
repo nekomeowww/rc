@@ -9,7 +9,7 @@ set -euo pipefail
 # misecli turns `mise env --json` output into activation while isolating config
 # with MISE_CEILING_PATHS and MISE_GLOBAL_CONFIG_FILE; recheck when bumping.
 # renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.*)$
-DEFAULT_MISE_VERSION="2026.12.3"
+DEFAULT_MISE_VERSION="2026.12.5"
 MISE_VERSION="${MISE_VERSION:-${DEFAULT_MISE_VERSION}}"
 : "${TARGETARCH:?TARGETARCH must be set (amd64 or arm64)}"
 OUT_DIR="${OUT_DIR:-/out}"

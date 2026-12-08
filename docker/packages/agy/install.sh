@@ -6,7 +6,7 @@ set -euo pipefail
 # https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_<arch>.json
 
 # renovate: datasource=custom.antigravity-cli depName=agy
-DEFAULT_AGY_VERSION="1.5.25"
+DEFAULT_AGY_VERSION="1.5.26"
 AGY_VERSION="${AGY_VERSION:-${DEFAULT_AGY_VERSION}}"
 : "${TARGETARCH:?TARGETARCH must be set (amd64 or arm64)}"
 PREFIX="${PREFIX:-/usr/local}"

@@ -1488,8 +1488,9 @@ func (r *WorkspaceReconciler) ensureWorkspaceAccess(ctx context.Context, namespa
 			{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, Verbs: []string{verbGet}},
 			{APIGroups: []string{"workspaces.rc.ayaka.io"}, Resources: []string{"workspaceenvironments", "workspaces", "workspaceexecs", "workspaceexecs/status"}, Verbs: []string{verbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, verbDelete}},
 			{APIGroups: []string{"repositories.rc.ayaka.io"}, Resources: []string{"repositories", "repositoryexecs", "repositorysyncs", "worktrees"}, Verbs: []string{verbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, verbDelete}},
-			{APIGroups: []string{"configs.rc.ayaka.io"}, Resources: []string{"credentials", "agentcredentials"}, Verbs: []string{verbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, verbDelete}},
-			{APIGroups: []string{""}, Resources: []string{"configmaps", "secrets", "pods", "pods/log", "pods/exec", "pods/portforward"}, Verbs: []string{verbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, verbDelete}},
+			{APIGroups: []string{"configs.rc.ayaka.io"}, Resources: []string{"credentials", "agentcredentials"}, Verbs: []string{verbGet, verbList}},
+			{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{verbCreate}},
+			{APIGroups: []string{""}, Resources: []string{"configmaps", "pods", "pods/log", "pods/exec", "pods/portforward"}, Verbs: []string{verbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, verbDelete}},
 		},
 	}
 	if err := reconcileRole(ctx, r.Client, role); err != nil {

@@ -136,6 +136,9 @@ type BuildPodIntent struct {
 	ConfigMap string
 	Secrets   []BuildSecret
 	Resources corev1.ResourceRequirements
+	// RuntimeClassName optionally isolates the build Pod under a sandboxing
+	// runtime (for example kata-runtime or gvisor).
+	RuntimeClassName string
 	// Capture, when non-nil, adds the prepare, run, and publish stages.
 	// They run only on Linux.
 	Capture *BuildCapture
@@ -254,11 +257,16 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 		initContainers = append(initContainers, runtime.captureContainers(intent, paths, configMount, rcKubeMount, secretMounts, toolsMounts, &volumes)...)
 	}
 
-	return &corev1.Pod{
+	pod := &corev1.Pod{
 		ObjectMeta: *intent.Metadata.DeepCopy(),
 		Spec: runtime.podSpec(intent.ServiceAccount, &automount, corev1.RestartPolicyNever,
 			initContainers, []corev1.Container{apply}, volumes),
-	}, nil
+	}
+	if intent.RuntimeClassName != "" {
+		pod.Spec.RuntimeClassName = ptr.To(intent.RuntimeClassName)
+	}
+
+	return pod, nil
 }
 
 // captureContainers returns the prepare, run, and publish stages of a Linux
@@ -309,7 +317,15 @@ func (runtime Runtime) captureContainers(
 	run := stage(buildRunContainerName, intent.Image, RCKubeExecutable, "run")
 	run.Resources = intent.Resources
 	runAsRoot, runAsNonRoot := int64(0), false
-	run.SecurityContext = &corev1.SecurityContext{RunAsUser: &runAsRoot, RunAsGroup: &runAsRoot, RunAsNonRoot: &runAsNonRoot}
+	run.SecurityContext = &corev1.SecurityContext{
+		RunAsUser:    &runAsRoot,
+		RunAsGroup:   &runAsRoot,
+		RunAsNonRoot: &runAsNonRoot,
+		Capabilities: &corev1.Capabilities{
+			Drop: []corev1.Capability{"ALL"},
+			Add:  []corev1.Capability{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"},
+		},
+	}
 	run.VolumeMounts = append([]corev1.VolumeMount{
 		configMount,
 		rcKubeMount,

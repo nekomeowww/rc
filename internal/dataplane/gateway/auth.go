@@ -127,14 +127,23 @@ func WithAuthCacheTTL(ttl time.Duration) GRPCAuthOption {
 	}
 }
 
+// WithAuthInsecure explicitly opts in to plaintext gRPC transport for
+// DialGRPCDataPlaneAuthenticator when no CA file or SPIFFE mTLS is configured.
+func WithAuthInsecure(allow bool) GRPCAuthOption {
+	return func(a *GRPCDataPlaneAuthenticator) {
+		a.allowInsecure = allow
+	}
+}
+
 // GRPCDataPlaneAuthenticator delegates SSH, execd, and E2B envd authentication
 // and Workspace routing to an external gRPC plugin implementing
 // datad.auth.v1alpha1.DataPlaneAuthService.
 type GRPCDataPlaneAuthenticator struct {
-	client   authv1alpha1.DataPlaneAuthServiceClient
-	timeout  time.Duration
-	cacheTTL time.Duration
-	now      func() time.Time
+	client        authv1alpha1.DataPlaneAuthServiceClient
+	timeout       time.Duration
+	cacheTTL      time.Duration
+	allowInsecure bool
+	now           func() time.Time
 
 	cacheMu sync.Mutex
 	cache   map[string]authCacheEntry
@@ -179,6 +188,13 @@ func DialGRPCDataPlaneAuthenticator(
 		return nil, nil, errors.New("gRPC data plane auth plugin target is required")
 	}
 
+	var probe GRPCDataPlaneAuthenticator
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&probe)
+		}
+	}
+
 	var creds credentials.TransportCredentials
 	if strings.TrimSpace(caFile) != "" {
 		caPEM, err := os.ReadFile(caFile)
@@ -193,8 +209,10 @@ func DialGRPCDataPlaneAuthenticator(
 			MinVersion: tls.VersionTLS12,
 			RootCAs:    pool,
 		})
-	} else {
+	} else if probe.allowInsecure {
 		creds = insecure.NewCredentials()
+	} else {
+		return nil, nil, errors.New("gRPC data plane auth requires a CA file, SPIFFE mTLS, or explicit WithAuthInsecure(true)")
 	}
 
 	return dialGRPCWithCreds(target, timeout, creds, opts...)

@@ -156,6 +156,7 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 				authGRPCTimeout,
 				authGRPCCAFile,
 				WithAuthCacheTTL(opts.auth.grpcCacheTTL),
+				WithAuthInsecure(opts.auth.grpcInsecure),
 			)
 		}
 		if err != nil {

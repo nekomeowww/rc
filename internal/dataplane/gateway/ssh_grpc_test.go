@@ -216,7 +216,10 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 	}()
 	t.Cleanup(grpcServer.GracefulStop)
 
-	grpcAuth, grpcConn, err := gateway.DialGRPCDataPlaneAuthenticator(grpcLn.Addr().String(), 3*time.Second, "")
+	_, _, failClosedErr := gateway.DialGRPCDataPlaneAuthenticator(grpcLn.Addr().String(), 3*time.Second, "")
+	require.Error(t, failClosedErr, "dial without CA file or explicit insecure opt-in must fail closed")
+
+	grpcAuth, grpcConn, err := gateway.DialGRPCDataPlaneAuthenticator(grpcLn.Addr().String(), 3*time.Second, "", gateway.WithAuthInsecure(true))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = grpcConn.Close() })
 
@@ -352,6 +355,7 @@ func TestHTTPGatewayWithGRPCAuthExecdAndE2B(t *testing.T) {
 		3*time.Second,
 		"",
 		gateway.WithAuthCacheTTL(5*time.Second),
+		gateway.WithAuthInsecure(true),
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = grpcConn.Close() })

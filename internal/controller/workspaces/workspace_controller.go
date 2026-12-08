@@ -1726,7 +1726,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return fmt.Errorf("LXCFS directory must be absolute")
 	}
 	if r.GPUResources == (GPUResourceNames{}) {
-		r.GPUResources = DefaultGPUResourceNames
+		r.GPUResources = DefaultGPUResourceNames()
 	}
 	if err := r.GPUResources.Validate(); err != nil {
 		return err

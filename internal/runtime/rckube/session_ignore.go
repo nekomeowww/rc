@@ -40,15 +40,17 @@ import (
 //
 // The XDG default comes from the XDG Base Directory Specification 0.8,
 // https://specifications.freedesktop.org/basedir-spec/0.8/#variables.
-var DefaultSessionIgnorePatterns = []string{
-	".rc",
-	".cache",
-	".bash_history",
-	".zsh_history",
-	".python_history",
-	".node_repl_history",
-	".lesshst",
-	".viminfo",
+func DefaultSessionIgnorePatterns() []string {
+	return []string{
+		".rc",
+		".cache",
+		".bash_history",
+		".zsh_history",
+		".python_history",
+		".node_repl_history",
+		".lesshst",
+		".viminfo",
+	}
 }
 
 // sessionIgnore matches the paths an edit session never reports: patterns

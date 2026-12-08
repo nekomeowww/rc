@@ -37,15 +37,17 @@ type GPUResourceNames struct {
 	Cores corev1.ResourceName
 }
 
-// DefaultGPUResourceNames are the resource names HAMi registers when its
+// DefaultGPUResourceNames returns the resource names HAMi registers when its
 // nvidia.resourceCountName, nvidia.resourceMemoryName, and
 // nvidia.resourceCoreName settings keep their defaults. A HAMi install with
 // other names needs the controller flags instead.
 // https://github.com/Project-HAMi/HAMi/blob/v2.6.0/docs/config.md
-var DefaultGPUResourceNames = GPUResourceNames{
-	Count:  "nvidia.com/gpu",
-	Memory: "nvidia.com/gpumem",
-	Cores:  "nvidia.com/gpucores",
+func DefaultGPUResourceNames() GPUResourceNames {
+	return GPUResourceNames{
+		Count:  "nvidia.com/gpu",
+		Memory: "nvidia.com/gpumem",
+		Cores:  "nvidia.com/gpucores",
+	}
 }
 
 // Validate reports a name that is not a qualified extended resource name.

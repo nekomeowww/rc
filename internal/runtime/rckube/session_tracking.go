@@ -121,7 +121,7 @@ func WithIgnorePatterns(patterns ...string) SessionTrackingOption {
 func NewSessionTracking(home string, opts ...SessionTrackingOption) SessionTracking {
 	tracking := SessionTracking{
 		roots:      []string{filepath.Clean(home)},
-		patterns:   slices.Clone(DefaultSessionIgnorePatterns),
+		patterns:   DefaultSessionIgnorePatterns(),
 		maxEntries: DefaultMaxSnapshotEntries,
 	}
 	for _, opt := range opts {

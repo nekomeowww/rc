@@ -32,12 +32,13 @@ type GPUOptions struct {
 
 // AddFlags binds the GPU extended resource flags onto fs.
 func (o *GPUOptions) AddFlags(fs *pflag.FlagSet) {
-	fs.StringVar(&o.Resource, "gpu-resource", string(workspacescontroller.DefaultGPUResourceNames.Count),
+	defaults := workspacescontroller.DefaultGPUResourceNames()
+	fs.StringVar(&o.Resource, "gpu-resource", string(defaults.Count),
 		"The extended resource that a Workspace's spec.gpu.count requests, for example HAMi's nvidia.resourceCountName.")
-	fs.StringVar(&o.MemoryResource, "gpu-memory-resource", string(workspacescontroller.DefaultGPUResourceNames.Memory),
+	fs.StringVar(&o.MemoryResource, "gpu-memory-resource", string(defaults.Memory),
 		"The extended resource that a Workspace's spec.gpu.memory requests in MiB, "+
 			"for example HAMi's nvidia.resourceMemoryName.")
-	fs.StringVar(&o.CoresResource, "gpu-cores-resource", string(workspacescontroller.DefaultGPUResourceNames.Cores),
+	fs.StringVar(&o.CoresResource, "gpu-cores-resource", string(defaults.Cores),
 		"The extended resource that a Workspace's spec.gpu.cores requests as a percentage, "+
 			"for example HAMi's nvidia.resourceCoreName.")
 }

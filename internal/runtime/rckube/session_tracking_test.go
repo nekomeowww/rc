@@ -22,7 +22,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"testing"
 	"time"
 
@@ -240,7 +239,7 @@ func TestSessionIgnore(t *testing.T) {
 	xdg.Reload()
 	t.Cleanup(xdg.Reload)
 
-	ignore := newSessionIgnore(home, append(slices.Clone(DefaultSessionIgnorePatterns), "**/node_modules", "logs/*.log", outside))
+	ignore := newSessionIgnore(home, append(DefaultSessionIgnorePatterns(), "**/node_modules", "logs/*.log", outside))
 	ignored := func(p string) bool { return ignore.matches(filepath.Join(home, filepath.FromSlash(p))) }
 
 	assert.True(t, ignored(".rc/processes/p/record.json"), "a pattern that matches a directory covers what is below it")

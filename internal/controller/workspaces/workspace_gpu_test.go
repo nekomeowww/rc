@@ -63,11 +63,12 @@ func TestWorkspaceResourcesRoundsGPUMemoryUpToMebibytes(t *testing.T) {
 	t.Parallel()
 	spec := workspacesv1alpha1.WorkspaceSpec{GPU: &workspacesv1alpha1.WorkspaceGPU{Memory: new(resource.MustParse("2G"))}}
 
-	resources := workspaceResources(spec, DefaultGPUResourceNames)
+	defaults := DefaultGPUResourceNames()
+	resources := workspaceResources(spec, defaults)
 
 	// 2G is 2,000,000,000 bytes, 1907.35 MiB.
-	assert.Equal(t, "1908", new(resources.Limits[DefaultGPUResourceNames.Memory]).String())
-	assert.NotContains(t, resources.Limits, DefaultGPUResourceNames.Count, "request only the GPU fields that are set")
+	assert.Equal(t, "1908", new(resources.Limits[defaults.Memory]).String())
+	assert.NotContains(t, resources.Limits, defaults.Count, "request only the GPU fields that are set")
 }
 
 func TestWorkspaceResourcesWithoutGPUKeepsTheTopologyHash(t *testing.T) {

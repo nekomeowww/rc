@@ -449,7 +449,7 @@ func mapFSError(err error) error {
 		return connect.NewError(connect.CodeAlreadyExists, err.Error())
 	case errors.Is(err, syscall.ENOSPC):
 		return connect.NewError(connect.CodeResourceExhausted, err.Error())
-	case strings.Contains(err.Error(), "is not a directory"):
+	case errors.Is(err, syscall.ENOTDIR) || strings.Contains(err.Error(), "is not a directory"):
 		return connect.NewError(connect.CodeFailedPrecondition, err.Error())
 	default:
 		return connect.NewError(connect.CodeInternal, err.Error())

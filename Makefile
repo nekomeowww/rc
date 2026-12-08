@@ -234,7 +234,7 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 
 .PHONY: build
 build: manifests generate fmt vet ## Build manager, rcctl, and rc-kube binaries.
-	go build -o bin/manager cmd/main.go
+	go build -o bin/manager ./cmd/rc-manager
 	go build -o bin/rcctl cmd/rcctl/main.go
 	go build -o bin/rc-kube cmd/rc-kube/main.go
 
@@ -251,7 +251,7 @@ build-darwin: ## Build the macOS arm64 guest runtime binary.
 
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
-	go run ./cmd/main.go
+	go run ./cmd/rc-manager
 
 # If you wish to build the manager image targeting other platforms you can use the --platform flag.
 # (i.e. docker build --platform linux/arm64). However, you must enable docker buildKit for it.

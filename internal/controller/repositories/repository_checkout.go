@@ -32,14 +32,25 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+type submoduleMode string
+
+type checkoutAuthMode string
+
 const (
-	repositoryCheckoutContainer      = "bootstrap"
-	repositoryGitSSHCommand          = "GIT_SSH_COMMAND"
-	repositoryCredentialRoot         = "/run/rc/credentials"
-	repositorySubmoduleModeNone      = "none"
-	repositorySubmoduleModeDirect    = "direct"
-	repositorySubmoduleModeRecursive = "recursive"
-	repositorySubmoduleFailurePrefix = "submodule-failed "
+	repositoryCheckoutContainer                    = "bootstrap"
+	repositoryGitSSHCommand                        = "GIT_SSH_COMMAND"
+	repositoryCredentialRoot                       = "/run/rc/credentials"
+	repositorySubmoduleModeNone      submoduleMode = "none"
+	repositorySubmoduleModeDirect    submoduleMode = "direct"
+	repositorySubmoduleModeRecursive submoduleMode = "recursive"
+	repositorySubmoduleFailurePrefix               = "submodule-failed "
+
+	checkoutAuthModeNone        checkoutAuthMode = "none"
+	checkoutAuthModeSSH         checkoutAuthMode = "ssh"
+	checkoutAuthModeBasic       checkoutAuthMode = "basic"
+	checkoutAuthModeBearer      checkoutAuthMode = "bearer"
+	checkoutAuthModeHeaders     checkoutAuthMode = "headers"
+	checkoutAuthModeUnsupported checkoutAuthMode = "unsupported"
 )
 
 // NOTICE: a checkout Job retries failed attempts so that a transient network
@@ -159,9 +170,9 @@ func repositoryCheckoutJob(
 		"repository-checkout",
 		repository.Spec.Remote.URL,
 		repository.Spec.Ref,
-		repositorySubmoduleMode(repository),
+		string(repositorySubmoduleMode(repository)),
 		string(repositorySubmoduleFailurePolicy(repository)),
-		auth.mode,
+		string(auth.mode),
 		strconv.Itoa(len(auth.headerArgs)/2),
 	)
 	args = append(args, auth.headerArgs...)
@@ -223,7 +234,7 @@ func repositoryCheckoutJob(
 }
 
 type repositoryCheckoutAuthentication struct {
-	mode       string
+	mode       checkoutAuthMode
 	env        []corev1.EnvVar
 	volumes    []corev1.Volume
 	mounts     []corev1.VolumeMount
@@ -232,7 +243,7 @@ type repositoryCheckoutAuthentication struct {
 
 func repositoryCheckoutAuth(credential *configsv1alpha1.Credential) repositoryCheckoutAuthentication {
 	if credential == nil {
-		return repositoryCheckoutAuthentication{mode: "none"}
+		return repositoryCheckoutAuthentication{mode: checkoutAuthModeNone}
 	}
 
 	auth := repositoryCheckoutAuthentication{}
@@ -257,26 +268,26 @@ func repositoryCheckoutAuth(credential *configsv1alpha1.Credential) repositoryCh
 
 	switch credential.Spec.Type {
 	case configsv1alpha1.CredentialTypeSSHPrivateKey:
-		auth.mode = "ssh"
+		auth.mode = checkoutAuthModeSSH
 		privateKeyPath := addSecret("ssh-private-key", credential.Spec.SSHPrivateKey.PrivateKeyRef)
 		knownHostsPath := addSecret("ssh-known-hosts", credential.Spec.SSHPrivateKey.KnownHostsRef)
 		auth.env = []corev1.EnvVar{{Name: repositoryGitSSHCommand, Value: "ssh -i " + privateKeyPath + " -o UserKnownHostsFile=" + knownHostsPath + " -o IdentitiesOnly=yes"}}
 	case configsv1alpha1.CredentialTypeHTTPBasicAuth:
-		auth.mode = "basic"
+		auth.mode = checkoutAuthModeBasic
 		passwordPath := addSecret("http-password", credential.Spec.HTTPBasicAuth.PasswordRef)
 		auth.env = []corev1.EnvVar{{Name: "RC_GIT_USERNAME", Value: credential.Spec.HTTPBasicAuth.Username}, {Name: "RC_GIT_PASSWORD_FILE", Value: passwordPath}}
 	case configsv1alpha1.CredentialTypeHTTPBearerToken:
-		auth.mode = "bearer"
+		auth.mode = checkoutAuthModeBearer
 		tokenPath := addSecret("http-token", credential.Spec.HTTPBearerToken.TokenRef)
 		auth.env = []corev1.EnvVar{{Name: "RC_GIT_TOKEN_FILE", Value: tokenPath}}
 	case configsv1alpha1.CredentialTypeHTTPHeaders:
-		auth.mode = "headers"
+		auth.mode = checkoutAuthModeHeaders
 		for index, header := range credential.Spec.HTTPHeaders.Headers {
 			path := addSecret("http-header-"+strconv.Itoa(index), header.ValueRef)
 			auth.headerArgs = append(auth.headerArgs, header.Name, path)
 		}
 	default:
-		auth.mode = "unsupported"
+		auth.mode = checkoutAuthModeUnsupported
 	}
 
 	return auth
@@ -290,7 +301,7 @@ func repositorySubmoduleFailurePolicy(repository *repositoriesv1alpha1.Repositor
 	return repository.Spec.Submodules.FailurePolicy
 }
 
-func repositorySubmoduleMode(repository *repositoriesv1alpha1.Repository) string {
+func repositorySubmoduleMode(repository *repositoriesv1alpha1.Repository) submoduleMode {
 	if repository.Spec.Submodules == nil {
 		return repositorySubmoduleModeNone
 	}

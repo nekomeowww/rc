@@ -44,7 +44,7 @@ func TestSyncAdvancesParentAndPreservesDirtyChild(t *testing.T) {
 		// Substitute the mount and termination-log paths; execute the production fetch,
 		// ref resolution, reset, clean, and submodule policy against real Git.
 		script := strings.NewReplacer("/repository", parent, "/dev/termination-log", filepath.Join(directory, "commit")).Replace(repositoryCheckoutScript)
-		command := exec.CommandContext(t.Context(), "sh", "-ceu", script, "repository-sync", remote, "refs/heads/main", repositorySubmoduleModeNone, "Fail", "none", "0")
+		command := exec.CommandContext(t.Context(), "sh", "-ceu", script, "repository-sync", remote, "refs/heads/main", string(repositorySubmoduleModeNone), "Fail", "none", "0")
 		command.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+filepath.Join(directory, "gitconfig"), "GIT_CONFIG_NOSYSTEM=1")
 		output, err := command.CombinedOutput()
 		require.NoError(t, err, string(output))
@@ -112,7 +112,7 @@ func TestSyncIgnoresSubmoduleCommitsOutsideTargetRef(t *testing.T) {
 	synchronize := func() {
 		t.Helper()
 		script := strings.NewReplacer("/repository", parent, "/dev/termination-log", result).Replace(repositoryCheckoutScript)
-		command := exec.CommandContext(t.Context(), "sh", "-ceu", script, "repository-sync", remote, "refs/heads/main", repositorySubmoduleModeRecursive, "Fail", "none", "0")
+		command := exec.CommandContext(t.Context(), "sh", "-ceu", script, "repository-sync", remote, "refs/heads/main", string(repositorySubmoduleModeRecursive), "Fail", "none", "0")
 		command.Env = environment
 		output, err := command.CombinedOutput()
 		require.NoError(t, err, "a gitlink outside the target ref must not fail the sync: %s", output)
@@ -205,7 +205,7 @@ func checkoutWithMissingSubmodule(t *testing.T, policy repositoriesv1alpha1.Repo
 	require.NoError(t, os.MkdirAll(parent, 0755))
 	result := filepath.Join(directory, "result")
 	script := strings.NewReplacer("/repository", parent, "/dev/termination-log", result).Replace(repositoryCheckoutScript)
-	command := exec.CommandContext(t.Context(), "sh", "-ceu", script, "repository-sync", remote, "refs/heads/main", repositorySubmoduleModeDirect, string(policy), "none", "0")
+	command := exec.CommandContext(t.Context(), "sh", "-ceu", script, "repository-sync", remote, "refs/heads/main", string(repositorySubmoduleModeDirect), string(policy), "none", "0")
 	command.Env = environment
 	output, err := command.CombinedOutput()
 	if policy == repositoriesv1alpha1.RepositorySubmoduleFailurePolicyContinue {

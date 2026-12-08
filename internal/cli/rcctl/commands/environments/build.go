@@ -156,7 +156,7 @@ func retryFailedBuild(ctx context.Context, kube client.Client, key client.Object
 		}
 		request, retried = environment.Spec.BuildRequest, false
 		build := environment.Status.Build
-		if build == nil || (digest != "" && build.EnvSpecDigest != digest) || buildPhase(environment, build.EnvSpecDigest, 0) != string(workspacesv1alpha1.EnvironmentBuildPhaseFailed) {
+		if build == nil || (digest != "" && build.EnvSpecDigest != digest) || buildPhase(environment, build.EnvSpecDigest, 0) != workspacesv1alpha1.EnvironmentBuildPhaseFailed {
 			return nil
 		}
 		environment.Spec.BuildRequest = max(environment.Spec.BuildRequest, build.Request) + 1
@@ -245,18 +245,18 @@ func envSpecDigest(data []byte) string {
 // answers build request request or a later one: Pending until the controller
 // starts it, never the phase of an earlier build, and Succeeded when the
 // current revision already has the EnvSpec.
-func buildPhase(environment *workspacesv1alpha1.WorkspaceEnvironment, digest string, request int64) string {
+func buildPhase(environment *workspacesv1alpha1.WorkspaceEnvironment, digest string, request int64) workspacesv1alpha1.EnvironmentBuildPhase {
 	current, found := lo.Find(environment.Status.Revisions, func(revision workspacesv1alpha1.EnvironmentRevision) bool {
 		return revision.Revision == environment.Status.CurrentRevision
 	})
 	switch {
 	case found && current.EnvSpecDigest == digest:
-		return string(workspacesv1alpha1.EnvironmentBuildPhaseSucceeded)
+		return workspacesv1alpha1.EnvironmentBuildPhaseSucceeded
 	case environment.Status.Build != nil && environment.Status.Build.EnvSpecDigest == digest && environment.Status.Build.Request >= request &&
 		environment.Status.Build.Phase != "":
-		return string(environment.Status.Build.Phase)
+		return environment.Status.Build.Phase
 	default:
-		return string(workspacesv1alpha1.EnvironmentBuildPhasePending)
+		return workspacesv1alpha1.EnvironmentBuildPhasePending
 	}
 }
 
@@ -290,10 +290,10 @@ func waitForBuild(ctx context.Context, kube client.Client, key client.ObjectKey,
 		}
 		built := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt)
 		switch buildPhase(environment, digest, request) {
-		case string(workspacesv1alpha1.EnvironmentBuildPhaseSucceeded):
+		case workspacesv1alpha1.EnvironmentBuildPhaseSucceeded:
 			_, err := fmt.Fprintf(w, "Built revision %d of %s\n", environment.Status.CurrentRevision, key.Name)
 			return true, err
-		case string(workspacesv1alpha1.EnvironmentBuildPhaseFailed):
+		case workspacesv1alpha1.EnvironmentBuildPhaseFailed:
 			message := "the build failed"
 			if built != nil {
 				message = built.Message
@@ -310,7 +310,7 @@ func envSpecDetailFields(environment *workspacesv1alpha1.WorkspaceEnvironment, d
 	if environment.Spec.EnvSpec != nil {
 		configMap = environment.Spec.EnvSpec.ConfigMapRef.Name + "/" + environment.Spec.EnvSpec.ConfigMapRef.Key
 	}
-	phase := buildPhase(environment, digest, request)
+	phase := string(buildPhase(environment, digest, request))
 
 	return []clioutput.Field{
 		{

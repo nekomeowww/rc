@@ -248,7 +248,7 @@ func TestWaitForBuild(t *testing.T) {
 		err := waitForBuild(ctx, kube, key, digest, 0, new(bytes.Buffer), time.Millisecond)
 
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		assert.Equal(t, "Pending", buildPhase(environment, digest, 0), "the build of this EnvSpec has not started")
+		assert.Equal(t, workspacesv1alpha1.EnvironmentBuildPhasePending, buildPhase(environment, digest, 0), "the build of this EnvSpec has not started")
 	})
 
 	t.Run("waits for a retry instead of taking the failure it retries", func(t *testing.T) {
@@ -260,7 +260,7 @@ func TestWaitForBuild(t *testing.T) {
 		err := waitForBuild(ctx, kube, key, digest, 1, new(bytes.Buffer), time.Millisecond)
 
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		assert.Equal(t, "Pending", buildPhase(environment, digest, 1), "build request 1 has not started")
+		assert.Equal(t, workspacesv1alpha1.EnvironmentBuildPhasePending, buildPhase(environment, digest, 1), "build request 1 has not started")
 	})
 }
 

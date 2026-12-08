@@ -27,11 +27,13 @@ type options struct {
 	environment    []string
 }
 
+type credentialType string
+
 const (
-	credentialTypeAgent   = "agent"
-	credentialTypeProcess = "process"
-	credentialTypeGitHub  = "github"
-	defaultGitHubHost     = "github.com"
+	credentialTypeAgent   credentialType = "agent"
+	credentialTypeProcess credentialType = "process"
+	credentialTypeGitHub  credentialType = "github"
+	defaultGitHubHost                    = "github.com"
 )
 
 // NewCommand creates the credential import command.
@@ -59,7 +61,7 @@ func NewCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 }
 
 func (options options) validate() error {
-	switch options.credentialType {
+	switch credentialType(options.credentialType) {
 	case credentialTypeAgent:
 		agent := configsv1alpha1.AgentType(options.agent)
 		if agent != configsv1alpha1.AgentTypeCodex {
@@ -111,7 +113,8 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 		token string
 		err   error
 	)
-	switch options.credentialType {
+	kind := credentialType(options.credentialType)
+	switch kind {
 	case credentialTypeAgent, credentialTypeProcess:
 		data, err = os.ReadFile(options.file)
 		if err != nil {
@@ -130,7 +133,7 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 	}
 
 	importer := credentialservice.NewImporter(clusterClient.Kube, clusterClient.Kube.Scheme())
-	if options.credentialType == credentialTypeGitHub {
+	if kind == credentialTypeGitHub {
 		result, err := importer.ImportGitHub(cmd.Context(), credentialservice.ImportGitHubRequest{
 			Namespace: namespace,
 			Hostname:  options.hostname,
@@ -147,7 +150,7 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "secret/%s %s\n", result.SecretName, result.SecretOperation)
 		return err
 	}
-	if options.credentialType == credentialTypeProcess {
+	if kind == credentialTypeProcess {
 		environment, err := parseCredentialEnvironment(options.environment)
 		if err != nil {
 			return err

@@ -12,6 +12,8 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
+type admissionObject string
+
 const (
 	// admissionRetryInitial and admissionRetryMax bound the wait between
 	// creates the API server rejected. The wait doubles per rejection, so a
@@ -22,9 +24,9 @@ const (
 	// Condition message; quota and Pod Security messages fit well within it.
 	admissionMessageLimit = 1024
 
-	admissionObjectRuntimePod = "runtime-pod"
-	admissionObjectHome       = "home-volume-claim"
-	admissionObjectHotMount   = "hot-mount"
+	admissionObjectRuntimePod admissionObject = "runtime-pod"
+	admissionObjectHome       admissionObject = "home-volume-claim"
+	admissionObjectHotMount   admissionObject = "hot-mount"
 )
 
 // admissionRejected reports whether a create failed because the API server
@@ -56,8 +58,8 @@ func admissionRejectionMessage(subject string, err error) string {
 
 // admissionRetryKey scopes a backoff to one object of one Workspace
 // generation, so a spec change retries at once instead of waiting.
-func admissionRetryKey(workspace *workspacesv1alpha1.Workspace, object string) string {
-	return string(workspace.UID) + "/" + strconv.FormatInt(workspace.Generation, 10) + "/" + object
+func admissionRetryKey(workspace *workspacesv1alpha1.Workspace, object admissionObject) string {
+	return string(workspace.UID) + "/" + strconv.FormatInt(workspace.Generation, 10) + "/" + string(object)
 }
 
 // admissionRetries tracks, per key, how long to wait before repeating a create

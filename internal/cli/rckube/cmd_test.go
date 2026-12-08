@@ -27,8 +27,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
-	"github.com/nekomeowww/rc/internal/workspaces/lifecycle"
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	"github.com/nekomeowww/rc/internal/domain/workspaces/lifecycle"
 )
 
 const testActionsFlag = "--actions"

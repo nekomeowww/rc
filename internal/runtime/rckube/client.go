@@ -26,7 +26,7 @@ import (
 	"net"
 	"time"
 
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
 )
 
 // Client talks to one rc-kube local endpoint.

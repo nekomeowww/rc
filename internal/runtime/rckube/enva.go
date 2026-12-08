@@ -31,8 +31,8 @@ import (
 	"github.com/samber/lo"
 
 	"github.com/nekomeowww/rc/enva/pkg/utils"
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
 	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
 )
 
 // ShellFormat selects the syntax rendered by EnvironmentDiff.Format.

@@ -11,9 +11,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
-	"github.com/nekomeowww/rc/internal/workspaces/lifecycle"
-	"github.com/nekomeowww/rc/internal/workspaces/runtimepolicy"
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	"github.com/nekomeowww/rc/internal/domain/workspaces/lifecycle"
+	"github.com/nekomeowww/rc/internal/domain/workspaces/runtimepolicy"
 	"github.com/nekomeowww/rc/pkg/needy"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )

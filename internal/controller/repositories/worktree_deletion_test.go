@@ -13,9 +13,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositories/access"
-	"github.com/nekomeowww/rc/internal/repositories/worktreestorage"
-	"github.com/nekomeowww/rc/internal/volumeclaim"
+	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
+	"github.com/nekomeowww/rc/internal/domain/repositories/worktreestorage"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 func TestWorktreeDeletionWaitsForPendingClaim(t *testing.T) {

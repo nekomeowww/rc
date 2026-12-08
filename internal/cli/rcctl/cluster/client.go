@@ -33,7 +33,7 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
 )
 
 // Client bundles the Kubernetes clients rcctl commands use. Constructing it

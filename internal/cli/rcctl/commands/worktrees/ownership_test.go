@@ -17,7 +17,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
-	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
 )
 
 const (

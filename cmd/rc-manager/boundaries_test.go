@@ -47,13 +47,14 @@ func TestPackageImportBoundaries(t *testing.T) {
 		}
 	}
 
-	t.Run("rc-manager does not depend on in-pod runtime or sandbox servers", func(t *testing.T) {
+	t.Run("rc-manager does not depend on in-pod runtime, sandbox servers, or rcctl", func(t *testing.T) {
 		t.Parallel()
 		assertNoPrefix(t,
 			listDeps(t, "./cmd/rc-manager"),
 			"github.com/nekomeowww/rc/internal/runtime/rckube",
 			"github.com/nekomeowww/rc/internal/runtime/osprocess",
 			"github.com/nekomeowww/rc/internal/dataplane/sandbox",
+			"github.com/nekomeowww/rc/internal/cli/rcctl",
 		)
 	})
 

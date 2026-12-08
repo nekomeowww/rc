@@ -27,10 +27,10 @@ import (
 	"github.com/nekomeowww/bo"
 	"github.com/spf13/cobra"
 
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	"github.com/nekomeowww/rc/internal/domain/workspaces/lifecycle"
 	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
-	"github.com/nekomeowww/rc/internal/workspaces/lifecycle"
 )
 
 // Supported `rc-kube serve` feature flag groups:

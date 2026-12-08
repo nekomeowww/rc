@@ -37,10 +37,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/holdset"
-	"github.com/nekomeowww/rc/internal/repositories/worktreebootstrap"
-	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
-	"github.com/nekomeowww/rc/internal/workspaces/runtimepolicy"
+	"github.com/nekomeowww/rc/internal/domain/repositories/worktreebootstrap"
+	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/internal/domain/workspaces/runtimepolicy"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
 const worktreeExecDependencyRequeue = 2 * time.Second

@@ -21,7 +21,7 @@ import (
 	"os"
 	"strings"
 
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
 )
 
 // HideKubernetesEnvironment removes every variable that the kubelet set for

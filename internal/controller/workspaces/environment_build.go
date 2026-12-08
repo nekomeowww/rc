@@ -46,7 +46,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/version"
-	"github.com/nekomeowww/rc/internal/volumeclaim"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 const (

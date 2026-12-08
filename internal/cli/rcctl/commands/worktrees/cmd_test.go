@@ -17,8 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/holdset"
-	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
 const (

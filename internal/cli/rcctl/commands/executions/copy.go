@@ -27,8 +27,8 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
-	"github.com/nekomeowww/rc/internal/filecopy"
-	workspaceservice "github.com/nekomeowww/rc/internal/workspaces"
+	workspaceservice "github.com/nekomeowww/rc/internal/cli/rcctl/workspaces"
+	"github.com/nekomeowww/rc/pkg/filecopy"
 )
 
 // A remote operand is WORKSPACE:PATH. The Workspace part is a DNS label of at

@@ -35,8 +35,8 @@ import (
 	"syscall"
 	"time"
 
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
 	"github.com/nekomeowww/rc/internal/runtime/osprocess"
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
 )
 
 // ErrProcessConflict reports an attempt to reuse one rc ID for another UID.

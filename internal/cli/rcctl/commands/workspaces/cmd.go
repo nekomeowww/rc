@@ -51,12 +51,12 @@ import (
 	"github.com/nekomeowww/rc/internal/cli/rcctl/command"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/progress"
-	"github.com/nekomeowww/rc/internal/conditions"
-	repositoryservice "github.com/nekomeowww/rc/internal/repositories"
-	"github.com/nekomeowww/rc/internal/repositories/worktreebootstrap"
-	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
-	"github.com/nekomeowww/rc/internal/volumeclaim"
-	workspaceservice "github.com/nekomeowww/rc/internal/workspaces"
+	repositoryservice "github.com/nekomeowww/rc/internal/cli/rcctl/repositories"
+	workspaceservice "github.com/nekomeowww/rc/internal/cli/rcctl/workspaces"
+	"github.com/nekomeowww/rc/internal/domain/repositories/worktreebootstrap"
+	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 

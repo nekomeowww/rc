@@ -11,8 +11,8 @@ import (
 	"runtime"
 	"time"
 
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
 	"github.com/nekomeowww/rc/internal/runtime/osprocess"
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
 )
 
 // processStart owns resources until either a running process or a recorded

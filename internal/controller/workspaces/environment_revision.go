@@ -38,7 +38,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
-	"github.com/nekomeowww/rc/internal/volumeclaim"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 const (

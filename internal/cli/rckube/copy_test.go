@@ -27,8 +27,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
-	"github.com/nekomeowww/rc/internal/filecopy"
 	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
+	"github.com/nekomeowww/rc/pkg/filecopy"
 )
 
 type countingReader struct {

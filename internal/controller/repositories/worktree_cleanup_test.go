@@ -22,10 +22,10 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/holdset"
-	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
-	"github.com/nekomeowww/rc/internal/repositories/worktreestorage"
-	"github.com/nekomeowww/rc/internal/volumeclaim"
+	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/internal/domain/repositories/worktreestorage"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 const (

@@ -18,9 +18,9 @@ import (
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/command"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
-	"github.com/nekomeowww/rc/internal/holdset"
-	repositoryservice "github.com/nekomeowww/rc/internal/repositories"
-	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
+	repositoryservice "github.com/nekomeowww/rc/internal/cli/rcctl/repositories"
+	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 

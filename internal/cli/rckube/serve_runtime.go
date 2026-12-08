@@ -19,7 +19,7 @@ package rckube
 import (
 	"github.com/spf13/pflag"
 
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
 )
 
 // runtimeOptions configures lifecycle actions, resident services, shell

@@ -25,7 +25,7 @@ import (
 
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
-	workspaceservice "github.com/nekomeowww/rc/internal/workspaces"
+	workspaceservice "github.com/nekomeowww/rc/internal/cli/rcctl/workspaces"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 

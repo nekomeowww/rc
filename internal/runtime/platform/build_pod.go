@@ -9,8 +9,8 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/nekomeowww/rc/enva/pkg/builder"
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
-	"github.com/nekomeowww/rc/internal/workspaces/runtimepolicy"
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	"github.com/nekomeowww/rc/internal/domain/workspaces/runtimepolicy"
 )
 
 const (

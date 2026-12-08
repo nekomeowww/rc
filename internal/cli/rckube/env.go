@@ -34,8 +34,8 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/registry"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/enva/pkg/utils"
-	"github.com/nekomeowww/rc/internal/filecopy"
-	"github.com/nekomeowww/rc/internal/workspaces/execution"
+	"github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	"github.com/nekomeowww/rc/pkg/filecopy"
 )
 
 // errEmptyPrefix is returned by checkPrefix when a replay left the directory

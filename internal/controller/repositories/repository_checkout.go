@@ -24,7 +24,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/v1alpha1"
-	"github.com/nekomeowww/rc/internal/workspaces/runtimepolicy"
+	"github.com/nekomeowww/rc/internal/domain/workspaces/runtimepolicy"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"

@@ -48,15 +48,15 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
+	"github.com/nekomeowww/rc/internal/domain/repositories/worktreebootstrap"
+	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	"github.com/nekomeowww/rc/internal/domain/workspaces/lifecycle"
 	"github.com/nekomeowww/rc/internal/metrics"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositories/access"
-	"github.com/nekomeowww/rc/internal/repositories/worktreebootstrap"
-	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/version"
-	"github.com/nekomeowww/rc/internal/volumeclaim"
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
-	"github.com/nekomeowww/rc/internal/workspaces/lifecycle"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 const (

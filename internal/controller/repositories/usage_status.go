@@ -13,9 +13,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/holdset"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositories/access"
-	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
+	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
+	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
 // usageReferences mirrors holders in status, in hold set order.

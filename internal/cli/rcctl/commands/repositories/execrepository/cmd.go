@@ -8,7 +8,7 @@ import (
 
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
-	repositoryservice "github.com/nekomeowww/rc/internal/repositories"
+	repositoryservice "github.com/nekomeowww/rc/internal/cli/rcctl/repositories"
 )
 
 type options struct {

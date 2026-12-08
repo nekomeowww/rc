@@ -30,12 +30,12 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
-	"github.com/nekomeowww/rc/internal/filecopy"
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	"github.com/nekomeowww/rc/internal/domain/workspaces/lifecycle"
 	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/internal/version"
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
-	"github.com/nekomeowww/rc/internal/workspaces/lifecycle"
+	"github.com/nekomeowww/rc/pkg/filecopy"
 )
 
 // lifecycleCommandName is the subcommand that runs Workspace lifecycle actions.

@@ -16,10 +16,10 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/holdset"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositories/access"
-	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
-	"github.com/nekomeowww/rc/internal/volumeclaim"
+	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
+	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 // cleanupWait explains why Worktree cleanup cannot proceed yet. Its reason is

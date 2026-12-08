@@ -37,8 +37,8 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/fsproposal"
+	"github.com/nekomeowww/rc/internal/domain/workspaces/execution"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
-	"github.com/nekomeowww/rc/internal/workspaces/execution"
 )
 
 const (

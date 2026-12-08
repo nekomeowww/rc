@@ -49,9 +49,9 @@ import (
 	repositoriescontroller "github.com/nekomeowww/rc/internal/controller/repositories"
 	workspacescontroller "github.com/nekomeowww/rc/internal/controller/workspaces"
 	"github.com/nekomeowww/rc/internal/dataplane/gateway"
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
 	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/internal/version"
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 	// +kubebuilder:scaffold:imports
 )

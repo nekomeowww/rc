@@ -12,7 +12,7 @@ import (
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
 	commandutil "github.com/nekomeowww/rc/internal/cli/rcctl/command"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
-	repositoryservice "github.com/nekomeowww/rc/internal/repositories"
+	repositoryservice "github.com/nekomeowww/rc/internal/cli/rcctl/repositories"
 )
 
 const defaultRepositorySize = "20Gi"

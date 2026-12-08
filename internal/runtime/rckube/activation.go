@@ -33,7 +33,7 @@ import (
 
 	"github.com/samber/lo"
 
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
 )
 
 const (

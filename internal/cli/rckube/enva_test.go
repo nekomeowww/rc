@@ -33,8 +33,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
 )
 
 const (

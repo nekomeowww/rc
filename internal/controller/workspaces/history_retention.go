@@ -28,9 +28,9 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/controller/workspaces/executionretention"
+	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
-	"github.com/nekomeowww/rc/internal/workspaces/executionretention"
 )
 
 // historyPruneInterval spaces retention passes on one running supervisor.

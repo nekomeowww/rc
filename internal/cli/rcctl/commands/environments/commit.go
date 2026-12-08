@@ -46,9 +46,9 @@ import (
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/progress"
+	workspaceservice "github.com/nekomeowww/rc/internal/cli/rcctl/workspaces"
+	"github.com/nekomeowww/rc/internal/domain/workspaces/execution"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	workspaceservice "github.com/nekomeowww/rc/internal/workspaces"
-	"github.com/nekomeowww/rc/internal/workspaces/execution"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 

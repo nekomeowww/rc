@@ -17,12 +17,12 @@ limitations under the License.
 package manager
 
 import (
-	"flag"
 	"fmt"
 	"net"
 	"os"
 	"strings"
 
+	"github.com/spf13/pflag"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/yaml"
@@ -45,7 +45,7 @@ type NeedyOptions struct {
 }
 
 // AddFlags binds the --needy-* flags onto fs.
-func (o *NeedyOptions) AddFlags(fs *flag.FlagSet) {
+func (o *NeedyOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.Image, "needy-image", "",
 		"The image that provides needy at /usr/local/bin/needy, a shell, and CA roots. "+
 			"It runs the per-namespace needy daemon and Actor runners, and Workspaces copy needy from it. "+

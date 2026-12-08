@@ -17,10 +17,10 @@ limitations under the License.
 package manager
 
 import (
-	"flag"
 	"fmt"
 	"strings"
 
+	"github.com/spf13/pflag"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/labels"
@@ -42,7 +42,7 @@ type DockerOptions struct {
 }
 
 // AddFlags binds the --docker-* flags onto fs.
-func (o *DockerOptions) AddFlags(fs *flag.FlagSet) {
+func (o *DockerOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.RuntimeClass, "docker-runtime-class", "",
 		"VM-isolated RuntimeClass forced onto Workspaces with spec.docker.enabled=true "+
 			"(for example kata-clh-runtime-rs). Empty disables spec.docker unless "+

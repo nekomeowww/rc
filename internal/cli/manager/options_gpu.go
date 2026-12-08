@@ -17,8 +17,7 @@ limitations under the License.
 package manager
 
 import (
-	"flag"
-
+	"github.com/spf13/pflag"
 	corev1 "k8s.io/api/core/v1"
 
 	workspacescontroller "github.com/nekomeowww/rc/internal/controller/workspaces"
@@ -32,7 +31,7 @@ type GPUOptions struct {
 }
 
 // AddFlags binds the GPU extended resource flags onto fs.
-func (o *GPUOptions) AddFlags(fs *flag.FlagSet) {
+func (o *GPUOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.Resource, "gpu-resource", string(workspacescontroller.DefaultGPUResourceNames.Count),
 		"The extended resource that a Workspace's spec.gpu.count requests, for example HAMi's nvidia.resourceCountName.")
 	fs.StringVar(&o.MemoryResource, "gpu-memory-resource", string(workspacescontroller.DefaultGPUResourceNames.Memory),

@@ -17,9 +17,9 @@ limitations under the License.
 package manager
 
 import (
-	"flag"
 	"testing"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -30,7 +30,7 @@ func TestOptionsAddFlagsAndBuild(t *testing.T) {
 
 	t.Run("parses defaults and builds valid feature configs", func(t *testing.T) {
 		t.Parallel()
-		fs := flag.NewFlagSet("manager", flag.ContinueOnError)
+		fs := pflag.NewFlagSet("manager", pflag.ContinueOnError)
 		var opts Options
 		opts.AddFlags(fs)
 		require.NoError(t, fs.Parse(nil))
@@ -49,7 +49,7 @@ func TestOptionsAddFlagsAndBuild(t *testing.T) {
 
 	t.Run("parses Docker feature flags", func(t *testing.T) {
 		t.Parallel()
-		fs := flag.NewFlagSet("manager", flag.ContinueOnError)
+		fs := pflag.NewFlagSet("manager", pflag.ContinueOnError)
 		var opts Options
 		opts.AddFlags(fs)
 		require.NoError(t, fs.Parse([]string{

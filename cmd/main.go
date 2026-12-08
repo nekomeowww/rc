@@ -26,6 +26,7 @@ import (
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
+	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel"
 	"k8s.io/client-go/kubernetes"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
@@ -77,25 +78,50 @@ func init() {
 //   - Needy:     --needy-*
 //   - DataPlane: --data-plane-gateway-spiffe-id, --data-plane-spiffe-socket-dir
 //   - Docker:    --docker-*
-//
-// nolint:gocyclo
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "data-plane-gateway" {
-		if err := gateway.Run(os.Args[2:], scheme); err != nil {
-			fmt.Fprintf(os.Stderr, "data-plane-gateway: %v\n", err)
-			os.Exit(1)
-		}
-		return
-	}
-
 	var mgrOpts managerflags.Options
-	mgrOpts.AddFlags(flag.CommandLine)
 	zapOpts := zap.Options{
 		Development: true,
 	}
-	zapOpts.BindFlags(flag.CommandLine)
-	flag.Parse()
 
+	rootCmd := &cobra.Command{
+		Use:           "manager",
+		Short:         "Run the rc Kubernetes controller manager",
+		Version:       version.Version,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Args:          cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return runManager(mgrOpts, zapOpts)
+		},
+	}
+	mgrOpts.AddFlags(rootCmd.Flags())
+	zapFlags := flag.NewFlagSet("zap", flag.ContinueOnError)
+	zapOpts.BindFlags(zapFlags)
+	rootCmd.Flags().AddGoFlagSet(zapFlags)
+
+	rootCmd.AddCommand(&cobra.Command{
+		Use:                "data-plane-gateway",
+		Short:              "Run the Workspace Data Plane Gateway",
+		DisableFlagParsing: true,
+		SilenceUsage:       true,
+		SilenceErrors:      true,
+		RunE: func(_ *cobra.Command, args []string) error {
+			if err := gateway.Run(args, scheme); err != nil {
+				return fmt.Errorf("data-plane-gateway: %w", err)
+			}
+			return nil
+		},
+	})
+
+	if err := rootCmd.Execute(); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
+	}
+}
+
+// nolint:gocyclo
+func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
 
 	shutdownTelemetry, err := telemetry.Init(context.Background(), telemetry.Config{
@@ -362,4 +388,6 @@ func main() {
 		os.Exit(1)
 	}
 	flushTelemetry()
+
+	return nil
 }

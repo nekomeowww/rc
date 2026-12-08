@@ -17,7 +17,7 @@ limitations under the License.
 package manager
 
 import (
-	"flag"
+	"github.com/spf13/pflag"
 
 	"github.com/nekomeowww/rc/internal/version"
 )
@@ -35,7 +35,7 @@ type RuntimeOptions struct {
 }
 
 // AddFlags binds the Workspace runtime and image flags onto fs.
-func (o *RuntimeOptions) AddFlags(fs *flag.FlagSet) {
+func (o *RuntimeOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.RunnerImage, "runner-image", "ghcr.io/nekomeowww/rc/runner:latest",
 		"The image used by Repository and Worktree Jobs and blank Workspace runtimes.")
 	fs.StringVar(&o.WindowsRunnerImage, "windows-runner-image", "",

@@ -16,7 +16,7 @@ limitations under the License.
 
 package manager
 
-import "flag"
+import "github.com/spf13/pflag"
 
 // DataPlaneOptions configures SPIFFE/SPIRE mTLS for the Workspace Data Plane.
 type DataPlaneOptions struct {
@@ -25,7 +25,7 @@ type DataPlaneOptions struct {
 }
 
 // AddFlags binds the --data-plane-* flags onto fs.
-func (o *DataPlaneOptions) AddFlags(fs *flag.FlagSet) {
+func (o *DataPlaneOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.GatewaySPIFFEID, "data-plane-gateway-spiffe-id", "",
 		"SPIFFE ID of the Data Plane Gateway (for example spiffe://cluster.rc.internal/ns/rc-system/sa/data-plane-gateway). "+
 			"Required when any Workspace enables spec.dataPlane.")

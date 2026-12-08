@@ -26,7 +26,7 @@ limitations under the License.
 //   - Docker    (options_docker.go):    --docker-*
 package manager
 
-import "flag"
+import "github.com/spf13/pflag"
 
 // Options aggregates all feature flag groups accepted by the controller manager.
 type Options struct {
@@ -39,7 +39,7 @@ type Options struct {
 }
 
 // AddFlags binds every feature flag group onto fs.
-func (o *Options) AddFlags(fs *flag.FlagSet) {
+func (o *Options) AddFlags(fs *pflag.FlagSet) {
 	o.Server.AddFlags(fs)
 	o.Runtime.AddFlags(fs)
 	o.GPU.AddFlags(fs)

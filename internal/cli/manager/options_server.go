@@ -16,7 +16,7 @@ limitations under the License.
 
 package manager
 
-import "flag"
+import "github.com/spf13/pflag"
 
 // ServerOptions configures the controller manager's metrics, health probe,
 // webhook server, leader election, and HTTP/2 settings.
@@ -35,7 +35,7 @@ type ServerOptions struct {
 }
 
 // AddFlags binds the manager server flags onto fs.
-func (o *ServerOptions) AddFlags(fs *flag.FlagSet) {
+func (o *ServerOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.MetricsAddr, "metrics-bind-address", "0",
 		"The address the metrics endpoint binds to. "+
 			"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")

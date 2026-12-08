@@ -41,7 +41,7 @@ func TestWorkspacePodDataPlaneOptIn(t *testing.T) {
 	assert.Empty(t, withoutDP.Spec.Containers[0].Ports)
 	assert.NotContains(t, withoutDP.Spec.Containers[0].Args, "--data-plane-listen")
 
-	const gwID = "spiffe://cluster.rc.internal/ns/rc-system/sa/data-plane-gateway"
+	const gwID = "spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway"
 
 	withDPIntent := baseIntent
 	withDPIntent.DataPlane = &WorkspaceDataPlanePodConfig{

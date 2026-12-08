@@ -237,7 +237,7 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 
 	// 5. Connect with authorized local Ed25519 key (with pinned host key!).
 	client, err := ssh.Dial("tcp", gwLn.Addr().String(), &ssh.ClientConfig{
-		User:            "neko@ws-1.team-a",
+		User:            "user@ws-1.team-a",
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(goodSigner)},
 		HostKeyCallback: hostKeyCallback,
 		Timeout:         5 * time.Second,

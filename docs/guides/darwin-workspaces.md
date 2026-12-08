@@ -40,7 +40,7 @@ env:
   - name: RC_DARWIN_RUNNER_IMAGE
     value: registry.example.test/team/macos-xcode:26.3
   - name: RC_DARWIN_WORKSPACE_ROOT
-    value: /Users/runner/.local/share/rc/workspaces
+    value: /Users/user/.local/share/rc/workspaces
 ```
 
 The root is interpreted on the macOS-vz-kubelet host, not in the manager Pod.

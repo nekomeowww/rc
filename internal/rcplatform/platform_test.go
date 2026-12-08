@@ -77,7 +77,7 @@ func TestDarwinWorkspacePodUsesVMProviderContract(t *testing.T) {
 	action := lifecycle.Action{Command: []string{"xcodebuild", "-version"}}
 	pod, err := runtime.WorkspacePod(WorkspacePodIntent{
 		Metadata: metav1.ObjectMeta{Name: "xcode", Namespace: "development"}, Image: "example/macos:26.3",
-		HomeHostPath: "/Users/runner/.local/share/rc/development/xcode",
+		HomeHostPath: "/Users/user/.local/share/rc/development/xcode",
 		Initializers: []Initializer{{Name: "initialize", Image: "example/macos:26.3", Action: action}},
 	})
 	require.NoError(t, err)
@@ -87,7 +87,7 @@ func TestDarwinWorkspacePodUsesVMProviderContract(t *testing.T) {
 	assert.Empty(t, pod.Spec.InitContainers, "macOS-vz represents the first container as a VM")
 	require.Len(t, pod.Spec.Volumes, 1)
 	require.NotNil(t, pod.Spec.Volumes[0].HostPath)
-	assert.Equal(t, "/Users/runner/.local/share/rc/development/xcode", pod.Spec.Volumes[0].HostPath.Path)
+	assert.Equal(t, "/Users/user/.local/share/rc/development/xcode", pod.Spec.Volumes[0].HostPath.Path)
 	require.Len(t, pod.Spec.Containers, 1)
 	container := pod.Spec.Containers[0]
 	assert.Empty(t, container.Command, "macOS-vz does not execute the container command")
@@ -298,7 +298,7 @@ func TestShellQuotingInPodScripts(t *testing.T) {
 				Namespace: testNamespace,
 			},
 			Image:        testDarwinImage,
-			HomeHostPath: "/Users/runner/.local/share/rc/development/xcode",
+			HomeHostPath: "/Users/user/.local/share/rc/development/xcode",
 			Initializers: []Initializer{
 				{
 					Name:   "initialize",

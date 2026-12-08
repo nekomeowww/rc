@@ -9,6 +9,6 @@ spec:
   scope: Home
   image: ghcr.io/nekomeowww/rc/runner:latest
   storage:
-    storageClassName: truenas-nfs
+    storageClassName: standard
     size: 20Gi
   editorIdleTimeout: 10m

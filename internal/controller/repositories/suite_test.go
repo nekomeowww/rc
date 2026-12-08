@@ -45,7 +45,7 @@ const (
 	testNamespace        = "default"
 	testRemoteURL        = "https://github.com/nekomeowww/rc.git"
 	testStatusArgument   = "status"
-	testStorageClassName = "truenas-nfs"
+	testStorageClassName = "standard"
 )
 
 // These tests use Ginkgo (BDD-style Go testing framework). Refer to

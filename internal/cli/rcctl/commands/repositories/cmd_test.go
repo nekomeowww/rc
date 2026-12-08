@@ -32,7 +32,7 @@ func TestRepositoryListRowsReportStatusAndSortByName(t *testing.T) {
 		{
 			ObjectMeta: metav1.ObjectMeta{Name: "zeta"},
 			Spec: repositoriesv1alpha1.RepositorySpec{
-				Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: "ssh://git.example/zeta.git"}, Ref: "refs/heads/main",
+				Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: "ssh://git.example.com/zeta.git"}, Ref: "refs/heads/main",
 			},
 			Status: repositoriesv1alpha1.RepositoryStatus{
 				VolumeClaimName: "zeta-parent", LastUpdatedAt: &updated,
@@ -50,7 +50,7 @@ func TestRepositoryListRowsReportStatusAndSortByName(t *testing.T) {
 	assertions.Equal("-", rows[0].remote, "render an unavailable remote explicitly")
 	assertions.Equal("zeta", rows[1].name, "retain the second sorted Repository")
 	assertions.True(rows[1].ready, "report StorageReady=True")
-	assertions.Equal("ssh://git.example/zeta.git", rows[1].remote, "report the configured remote")
+	assertions.Equal("ssh://git.example.com/zeta.git", rows[1].remote, "report the configured remote")
 	assertions.Equal("refs/heads/main", rows[1].ref, "report the configured ref")
 	assertions.Equal("zeta-parent", rows[1].volume, "report the parent PVC")
 	assertions.Equal("2026-08-22T01:02:03Z", rows[1].updated, "format the last sync timestamp")

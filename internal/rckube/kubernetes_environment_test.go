@@ -34,8 +34,8 @@ const (
 // setKubeletEnvironment sets values like the ones the kubelet adds to every
 // container. t.Setenv restores them when the test ends.
 func setKubeletEnvironment(t *testing.T) {
-	t.Setenv(testKubernetesHost, "10.0.0.1")
-	t.Setenv(testKubernetesPort, "tcp://10.0.0.1:443")
+	t.Setenv(testKubernetesHost, "192.0.2.1")
+	t.Setenv(testKubernetesPort, "tcp://192.0.2.1:443")
 	t.Setenv(testKubernetesExplicit, "from-kubelet")
 	t.Setenv(testOrdinaryVariable, "kept")
 }
@@ -78,7 +78,7 @@ func TestKubernetesEnvironmentStaysWithoutHide(t *testing.T) {
 	require.NoError(t, err)
 
 	values := environmentMap(environment)
-	assertions.Equal("10.0.0.1", values[testKubernetesHost], "keep the API server host for in-cluster clients")
-	assertions.Equal("tcp://10.0.0.1:443", values[testKubernetesPort], "keep the API server port for in-cluster clients")
+	assertions.Equal("192.0.2.1", values[testKubernetesHost], "keep the API server host for in-cluster clients")
+	assertions.Equal("tcp://192.0.2.1:443", values[testKubernetesPort], "keep the API server port for in-cluster clients")
 	assertions.Equal("from-kubelet", values[testKubernetesExplicit])
 }

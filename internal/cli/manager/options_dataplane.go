@@ -27,7 +27,7 @@ type DataPlaneOptions struct {
 // AddFlags binds the --data-plane-* flags onto fs.
 func (o *DataPlaneOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.GatewaySPIFFEID, "data-plane-gateway-spiffe-id", "",
-		"SPIFFE ID of the Data Plane Gateway (for example spiffe://cluster.rc.internal/ns/rc-system/sa/data-plane-gateway). "+
+		"SPIFFE ID of the Data Plane Gateway (for example spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway). "+
 			"Required when any Workspace enables spec.dataPlane.")
 	fs.StringVar(&o.SPIFFESocketDir, "data-plane-spiffe-socket-dir", "",
 		"Mount directory for the csi.spiffe.io Workload API volume inside Workspace Pods (defaults to /spiffe-workload-api).")

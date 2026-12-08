@@ -138,12 +138,12 @@ From this directory on Windows:
 buildctl.exe --addr npipe:////./pipe/rc-windows-buildkit build `
   --frontend dockerfile.v0 --local context=. --local dockerfile=. `
   --opt platform=windows/amd64 --opt target=runner --opt image-resolve-mode=local `
-  --output type=image,name=test.neko.local/nekomeowww/rc/runner-windows:integration-20260906,push=false
+  --output type=image,name=registry.example.com/rc/runner-windows:integration-20260906,push=false
 
 buildctl.exe --addr npipe:////./pipe/rc-windows-buildkit build `
   --frontend dockerfile.v0 --local context=. --local dockerfile=. `
   --opt platform=windows/amd64 --opt target=codex --opt image-resolve-mode=local `
-  --output type=image,name=test.neko.local/nekomeowww/rc/openai-codex-cli-windows:integration-20260906,push=false
+  --output type=image,name=registry.example.com/rc/openai-codex-cli-windows:integration-20260906,push=false
 ```
 
 The context is this directory: every local `COPY` source is here, and the
@@ -154,7 +154,7 @@ argument, or repository-wide source copy is used.
 Export a built image and import it into Kubernetes' containerd namespace:
 
 ```powershell
-$image = 'test.neko.local/nekomeowww/rc/runner-windows:integration-20260906'
+$image = 'registry.example.com/rc/runner-windows:integration-20260906'
 ctr.exe -n rc-electron-experiment images export --platform windows/amd64 C:\runner-windows.tar $image
 ctr.exe -n k8s.io images import --local --platform windows/amd64 `
   --label io.cri-containerd.image=managed C:\runner-windows.tar

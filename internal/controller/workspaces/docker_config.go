@@ -34,7 +34,7 @@ const (
 // AllowUnsafeDefaultRuntime is explicitly enabled for local development).
 type DockerConfig struct {
 	// RuntimeClass is the VM-isolated RuntimeClass (for example
-	// kata-clh-runtime-rs) forced onto Workspaces that enable spec.docker.
+	// kata-runtime) forced onto Workspaces that enable spec.docker.
 	RuntimeClass string
 	// AllowUnsafeDefaultRuntime allows spec.docker without a VM RuntimeClass.
 	// Intended only for local development clusters such as kind.

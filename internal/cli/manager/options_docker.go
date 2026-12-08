@@ -45,7 +45,7 @@ type DockerOptions struct {
 func (o *DockerOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.RuntimeClass, "docker-runtime-class", "",
 		"VM-isolated RuntimeClass forced onto Workspaces with spec.docker.enabled=true "+
-			"(for example kata-clh-runtime-rs). Empty disables spec.docker unless "+
+			"(for example kata-runtime). Empty disables spec.docker unless "+
 			"--docker-allow-unsafe-default-runtime is set.")
 	fs.BoolVar(&o.AllowUnsafeDefaultRuntime, "docker-allow-unsafe-default-runtime", false,
 		"Allow spec.docker without a VM RuntimeClass. Intended only for local development clusters such as kind.")

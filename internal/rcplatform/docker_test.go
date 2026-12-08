@@ -102,7 +102,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 			},
 			Docker: &WorkspaceDockerPodConfig{
 				Image:          "docker:27-dind",
-				RegistryMirror: "https://mirror.example.internal",
+				RegistryMirror: "https://mirror.example.com",
 				DataClaimName:  "ws-docker-docker",
 			},
 		})
@@ -129,7 +129,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 		assert.Equal(t, int64(0), *sidecar.SecurityContext.RunAsUser)
 		assert.Contains(t, sidecar.Args, "--host="+DockerHostEnvValue)
 		assert.Contains(t, sidecar.Args, "--group=1000")
-		assert.Contains(t, sidecar.Args, "--registry-mirror=https://mirror.example.internal")
+		assert.Contains(t, sidecar.Args, "--registry-mirror=https://mirror.example.com")
 		assert.Equal(t, int64(500), sidecar.Resources.Limits.Cpu().MilliValue())
 		assert.Equal(t, int64(1<<30), sidecar.Resources.Limits.Memory().Value())
 

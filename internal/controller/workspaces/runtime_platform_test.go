@@ -158,7 +158,7 @@ func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
 	kube := fake.NewClientBuilder().Build()
 	reconciler := &WorkspaceReconciler{
 		Client: kube, APIReader: kube, RunnerImage: testLinuxImage,
-		DarwinRunnerImage: "example/macos:26.3", DarwinWorkspaceRoot: "/Users/runner/.local/share/rc",
+		DarwinRunnerImage: "example/macos:26.3", DarwinWorkspaceRoot: "/Users/user/.local/share/rc",
 	}
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "xcode", Namespace: "development"},
@@ -168,7 +168,7 @@ func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, reason)
 	assert.Equal(t, "example/macos:26.3", resolved.image)
-	assert.Equal(t, "/Users/runner/.local/share/rc/development/xcode", resolved.homeHostPath)
+	assert.Equal(t, "/Users/user/.local/share/rc/development/xcode", resolved.homeHostPath)
 	pod, err := workspaceRuntimePod(workspace, resolved)
 	require.NoError(t, err)
 	assert.Nil(t, pod.Spec.OS)

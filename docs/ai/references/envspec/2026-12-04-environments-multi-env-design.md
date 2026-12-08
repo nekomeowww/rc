@@ -372,8 +372,8 @@ spec:
    ... --default-env ...`.
 10. **`images/env-tools`.**
 
-Then close #168, #169, #170, #171, and #172. lobe-iaas #25–#29 and
-lobehub-cloud #2957 follow the new API.
+Then close #168, #169, #170, #171, and #172. Downstream service repositories
+and their tracking issues follow the new API.
 
 ## Decided by the owner
 
@@ -431,7 +431,7 @@ lobehub-cloud #2957 follow the new API.
 - **Removing `environmentRef` is safe for existing Workspaces.**
   `environmentRef` only matters at creation, and the clone it produced stays
   recorded in `status.sourceEnvironmentRevision`. The API PR converts
-  `environmentRef` in samples and in the lobe-iaas and lobehub-cloud manifests
+  `environmentRef` in samples and in downstream service manifests
   to a single-entry `environments` list.
 - **TODO:** Darwin has no editor Pod today, so editing on Darwin
   are deferred until a Darwin editor Pod exists. Replay still covers Darwin.

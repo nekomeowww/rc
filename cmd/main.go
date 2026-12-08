@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -110,6 +111,14 @@ func main() {
 	var needyControllerNamespace string
 	var dataPlaneGatewaySPIFFEID string
 	var dataPlaneSPIFFESocketDir string
+	var dockerRuntimeClass string
+	var dockerAllowUnsafeDefaultRuntime bool
+	var dockerDinDImage string
+	var dockerNodeSelector string
+	var dockerTolerations string
+	var dockerStorageClass string
+	var dockerDefaultStorage string
+	var dockerRegistryMirror string
 
 	var secureMetrics bool
 	var enableHTTP2 bool
@@ -174,6 +183,25 @@ func main() {
 			"Required when any Workspace enables spec.dataPlane.")
 	flag.StringVar(&dataPlaneSPIFFESocketDir, "data-plane-spiffe-socket-dir", "",
 		"Mount directory for the csi.spiffe.io Workload API volume inside Workspace Pods (defaults to /spiffe-workload-api).")
+	flag.StringVar(&dockerRuntimeClass, "docker-runtime-class", "",
+		"VM-isolated RuntimeClass forced onto Workspaces with spec.docker.enabled=true "+
+			"(for example kata-clh-runtime-rs). Empty disables spec.docker unless "+
+			"--docker-allow-unsafe-default-runtime is set.")
+	flag.BoolVar(&dockerAllowUnsafeDefaultRuntime, "docker-allow-unsafe-default-runtime", false,
+		"Allow spec.docker without a VM RuntimeClass. Intended only for local development clusters such as kind.")
+	flag.StringVar(&dockerDinDImage, "docker-dind-image", workspacescontroller.DefaultDockerDinDImage,
+		"Docker-in-Docker sidecar image for Workspaces that enable spec.docker.")
+	flag.StringVar(&dockerNodeSelector, "docker-node-selector", "",
+		"Node selector for Workspaces that enable spec.docker, as key=value pairs separated by commas.")
+	flag.StringVar(&dockerTolerations, "docker-tolerations", "",
+		"Tolerations for Workspaces that enable spec.docker, as a JSON or YAML list of Kubernetes tolerations.")
+	flag.StringVar(&dockerStorageClass, "docker-storage-class", "",
+		"StorageClass for /var/lib/docker volumes (used for ephemeral Generic Ephemeral Volumes "+
+			"and as default for spec.docker.volume). Empty falls back to guest tmpfs for ephemeral storage.")
+	flag.StringVar(&dockerDefaultStorage, "docker-default-storage", workspacescontroller.DefaultDockerStorageSize,
+		"Default /var/lib/docker storage size when spec.docker.volume is omitted or has no size.")
+	flag.StringVar(&dockerRegistryMirror, "docker-registry-mirror", "",
+		"Optional registry mirror URL passed to dockerd as --registry-mirror.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
@@ -316,6 +344,12 @@ func main() {
 	}
 	needyConfig.NetworkPolicies = needyNetworkPolicies
 	needyConfig.ControllerNamespace = needyControllerNamespace
+	dockerConfig, err := dockerConfiguration(dockerRuntimeClass, dockerAllowUnsafeDefaultRuntime, dockerDinDImage,
+		dockerNodeSelector, dockerTolerations, dockerStorageClass, dockerDefaultStorage, dockerRegistryMirror)
+	if err != nil {
+		setupLog.Error(err, "Invalid Docker configuration")
+		os.Exit(1)
+	}
 
 	if err := (&controller.AgentCredentialReconciler{
 		Client: mgr.GetClient(),
@@ -401,6 +435,7 @@ func main() {
 		NeedyImage:               needyConfig.Image,
 		DataPlaneGatewaySPIFFEID: dataPlaneGatewaySPIFFEID,
 		DataPlaneSPIFFESocketDir: dataPlaneSPIFFESocketDir,
+		Docker:                   dockerConfig,
 		GPUResources: workspacescontroller.GPUResourceNames{
 			Count:  corev1.ResourceName(gpuResource),
 			Memory: corev1.ResourceName(gpuMemoryResource),
@@ -526,4 +561,37 @@ func needyConfiguration(image, kvmResource, nodeSelector, tolerations string, kv
 	}
 
 	return config, nil
+}
+
+// dockerConfiguration validates the Docker-in-Docker Workspace flags.
+func dockerConfiguration(runtimeClass string, allowUnsafe bool, dindImage, nodeSelector, tolerations,
+	storageClass, defaultStorage, registryMirror string) (workspacescontroller.DockerConfig, error) {
+	selector, err := labels.ConvertSelectorToLabelsMap(nodeSelector)
+	if err != nil {
+		return workspacescontroller.DockerConfig{}, fmt.Errorf("--docker-node-selector: %w", err)
+	}
+	var parsedTolerations []corev1.Toleration
+	if strings.TrimSpace(tolerations) != "" {
+		if err := yaml.UnmarshalStrict([]byte(tolerations), &parsedTolerations); err != nil {
+			return workspacescontroller.DockerConfig{}, fmt.Errorf("--docker-tolerations: %w", err)
+		}
+	}
+	var parsedStorage resource.Quantity
+	if strings.TrimSpace(defaultStorage) != "" {
+		parsedStorage, err = resource.ParseQuantity(defaultStorage)
+		if err != nil {
+			return workspacescontroller.DockerConfig{}, fmt.Errorf("--docker-default-storage: %w", err)
+		}
+	}
+
+	return workspacescontroller.DockerConfig{
+		RuntimeClass:              runtimeClass,
+		AllowUnsafeDefaultRuntime: allowUnsafe,
+		DinDImage:                 dindImage,
+		NodeSelector:              selector,
+		Tolerations:               parsedTolerations,
+		StorageClass:              storageClass,
+		DefaultStorage:            parsedStorage,
+		RegistryMirror:            registryMirror,
+	}, nil
 }

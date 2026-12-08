@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	testGitHubCredentialType = credentialTypeGitHub
+	testGitHubCredentialType = string(credentialTypeGitHub)
 	testGitHubHostname       = defaultGitHubHost
 )
 
@@ -61,7 +61,7 @@ func TestValidateAcceptsProcessCredentialMountPaths(t *testing.T) {
 			t.Parallel()
 
 			require.NoError(t, (options{
-				credentialType: credentialTypeProcess,
+				credentialType: string(credentialTypeProcess),
 				name:           "tool-auth",
 				file:           "/tmp/credentials.json",
 				mountPath:      mountPath,

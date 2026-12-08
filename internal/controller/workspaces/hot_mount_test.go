@@ -185,6 +185,7 @@ func TestHotWorktreeMountKeepsRuntimeAndActiveProcess(t *testing.T) {
 	ready := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionTrue, ready.Status)
+	require.NoError(t, kubeClient.Get(ctx, key, runtimePod))
 	assert.Equal(t, runtimeUID, runtimePod.UID)
 }
 

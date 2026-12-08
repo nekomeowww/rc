@@ -316,6 +316,7 @@ func TestBuildOverlays(t *testing.T) {
 
 		bundle := filepath.Join(opts.PreparedDir, "bin", overlays.CABundle)
 		require.FileExists(t, bundle)
+		require.Greater(t, len(runner.ran), 1, "expected overlay steps to run")
 		for _, step := range runner.ran[1:] {
 			assert.Equal(t, bundle, step.Env["SSL_CERT_FILE"], step.Name)
 		}

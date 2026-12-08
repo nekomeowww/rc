@@ -394,7 +394,11 @@ func TestApply(t *testing.T) {
 		for _, s := range runner.ran {
 			names = append(names, s.Name)
 		}
-		assert.Less(t, slices.Index(names, "tools"), slices.Index(names, testHFHomeStep),
+		toolsIdx := slices.Index(names, "tools")
+		setupIdx := slices.Index(names, testHFHomeStep)
+		require.GreaterOrEqual(t, toolsIdx, 0, "expected tools step to run")
+		require.GreaterOrEqual(t, setupIdx, 0, "expected setup step to run")
+		assert.Less(t, toolsIdx, setupIdx,
 			"tools are installed before the setup steps")
 		assert.Contains(t, logs.String(), "mise install deno@2 yes=1 cache="+filepath.Join(opts.OutputDir, "cache", "mise"))
 		assert.Contains(t, logs.String(), "deno ran", "setup steps run with the tools")

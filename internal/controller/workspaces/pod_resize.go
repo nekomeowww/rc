@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcplatform"
 )
 
 var inPlaceResizableResources = []corev1.ResourceName{
@@ -74,8 +75,9 @@ func resourceQoSClass(resources corev1.ResourceRequirements) corev1.PodQOSClass 
 }
 
 // reconcileRuntimePodResources applies in-place cpu and memory updates to the
-// runtime container through the pods/resize subresource, and reads the Pod's
-// allocated resources and resize conditions for status publication.
+// runtime container (and the docker native sidecar when present) through the
+// pods/resize subresource, and reads the Pod's allocated resources and resize
+// conditions for status publication.
 func reconcileRuntimePodResources(
 	ctx context.Context,
 	c client.Client,
@@ -89,10 +91,26 @@ func reconcileRuntimePodResources(
 		return nil, nil, nil
 	}
 
+	dockerIndex := slices.IndexFunc(pod.Spec.InitContainers, func(container corev1.Container) bool {
+		return container.Name == rcplatform.DockerContainerName
+	})
+	desiredRuntime := desired
+	var desiredDocker corev1.ResourceRequirements
+	if dockerIndex >= 0 {
+		desiredRuntime, desiredDocker = rcplatform.SplitDockerResources(desired)
+	}
+
 	container := &pod.Spec.Containers[index]
-	if !inPlaceResourcesEqual(container.Resources, desired) {
+	needsResize := !inPlaceResourcesEqual(container.Resources, desiredRuntime)
+	if dockerIndex >= 0 {
+		needsResize = needsResize || !inPlaceResourcesEqual(pod.Spec.InitContainers[dockerIndex].Resources, desiredDocker)
+	}
+	if needsResize {
 		before := pod.DeepCopy()
-		applyInPlaceResources(&container.Resources, desired)
+		applyInPlaceResources(&container.Resources, desiredRuntime)
+		if dockerIndex >= 0 {
+			applyInPlaceResources(&pod.Spec.InitContainers[dockerIndex].Resources, desiredDocker)
+		}
 		if err := c.SubResource("resize").Patch(ctx, pod, client.MergeFrom(before)); err != nil {
 			if isResizeRejectedError(err) {
 				log.FromContext(ctx).Info("API server rejected in-place Pod resize", "pod", pod.Name, "message", err.Error())
@@ -156,7 +174,30 @@ func observedAllocatedResources(pod *corev1.Pod) *corev1.ResourceRequirements {
 		return nil
 	}
 
-	return status.Resources.DeepCopy()
+	total := status.Resources.DeepCopy()
+	if dockerStatus, hasDocker := lo.Find(pod.Status.InitContainerStatuses, func(status corev1.ContainerStatus) bool {
+		return status.Name == rcplatform.DockerContainerName
+	}); hasDocker && dockerStatus.Resources != nil {
+		addResourceLists(total.Requests, dockerStatus.Resources.Requests)
+		addResourceLists(total.Limits, dockerStatus.Resources.Limits)
+	}
+
+	return total
+}
+
+func addResourceLists(dst, src corev1.ResourceList) {
+	if dst == nil || len(src) == 0 {
+		return
+	}
+	for _, name := range inPlaceResizableResources {
+		qty, ok := src[name]
+		if !ok {
+			continue
+		}
+		existing := dst[name]
+		existing.Add(qty)
+		dst[name] = existing
+	}
 }
 
 func observedPodResizeCondition(pod *corev1.Pod) *metav1.Condition {

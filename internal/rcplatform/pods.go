@@ -199,6 +199,9 @@ type WorkspacePodIntent struct {
 	// DataPlane, when non-nil, enables the E2B envd-compatible Data Plane
 	// listener on the runtime container.
 	DataPlane *WorkspaceDataPlanePodConfig
+	// Docker, when non-nil, adds a Docker-in-Docker Native Sidecar and exports
+	// DOCKER_HOST to the runtime container and lifecycle initializers.
+	Docker *WorkspaceDockerPodConfig
 	// ActivationFile is the runtime activation file that rc-kube serve
 	// reads, mounted through AdditionalVolumes. Empty activates nothing.
 	ActivationFile string
@@ -280,11 +283,8 @@ func lxcfsVolumes(dir string) ([]corev1.Volume, []corev1.VolumeMount) {
 
 // WorkspacePod compiles a final Pod without post-construction platform rewrites.
 func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, error) {
-	if intent.LXCFSDir != "" && runtime.os != corev1.Linux {
-		return nil, fmt.Errorf("LXCFS mounts require a Linux runtime")
-	}
-	if intent.SeedHome && runtime.os != corev1.Linux {
-		return nil, fmt.Errorf("seeding a home from the runtime image requires a Linux runtime")
+	if err := validateWorkspacePodIntent(runtime.os, intent); err != nil {
+		return nil, err
 	}
 	if runtime.os == Darwin {
 		return runtime.darwinWorkspacePod(intent)
@@ -325,7 +325,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 			rcKubeMounts = append(rcKubeMounts, mount)
 		}
 	}
-	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+4)
+	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+5)
 	mounts = append(mounts, corev1.VolumeMount{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)})
 	if intent.HotMountRoot != "" {
 		propagation := corev1.MountPropagationHostToContainer
@@ -335,9 +335,19 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		)
 	}
 	mounts = append(mounts, slices.Clone(intent.AdditionalMounts)...)
+	dockerSharedMounts := slices.Clone(mounts)
 	mounts = append(mounts, lxcfsMounts...)
 	mounts = append(mounts, corev1.VolumeMount{Name: runtimeVolumeName, MountPath: runtime.MountPath(runtime.layout.run)})
 	mounts = append(mounts, rcKubeMounts...)
+
+	runtimeResources, dockerEnv := attachDockerSidecar(
+		intent,
+		runtime.MountPath(runtime.layout.home),
+		dockerSharedMounts,
+		&initContainers,
+		&volumes,
+		&mounts,
+	)
 
 	// A Linux runtime without a Service Account token hides the API server
 	// variables from every process that rc-kube starts. With a token, the
@@ -363,6 +373,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		initContainers = append(initContainers, corev1.Container{
 			Name: initializer.Name, Image: initializer.Image,
 			Command:      lifecycleCommandLine(encoded),
+			Env:          slices.Clone(dockerEnv),
 			VolumeMounts: slices.Clone(mounts), SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
 		})
 	}
@@ -397,14 +408,15 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	serveArgs = append(serveArgs, dpArgs...)
 	volumes = append(volumes, dpVolumes...)
 	mounts = append(mounts, dpMounts...)
+	runtimeEnv := append(slices.Clone(intent.ServiceEnvironment), dockerEnv...)
 	container := corev1.Container{
 		Name:            runtimeContainerName,
 		Image:           intent.Image,
 		Command:         []string{runtime.layout.executable, serveCommand},
 		Args:            serveArgs,
 		Ports:           dpPorts,
-		Env:             slices.Clone(intent.ServiceEnvironment),
-		Resources:       intent.Resources,
+		Env:             runtimeEnv,
+		Resources:       runtimeResources,
 		ResizePolicy:    DefaultResizePolicy(intent.ResizePolicy),
 		VolumeMounts:    mounts,
 		Lifecycle:       containerLifecycle,

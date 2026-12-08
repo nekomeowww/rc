@@ -80,6 +80,9 @@ EOF
 RUN --mount=type=bind,source=docker/packages/gh,target=/tmp/rc-pkg-gh,readonly \
   /tmp/rc-pkg-gh/install.sh
 
+RUN --mount=type=bind,source=docker/packages/docker-cli,target=/tmp/rc-pkg-docker-cli,readonly \
+  /tmp/rc-pkg-docker-cli/install.sh
+
 RUN --mount=type=bind,source=docker/packages/corepack,target=/tmp/rc-pkg-corepack,readonly \
   /tmp/rc-pkg-corepack/install.sh
 

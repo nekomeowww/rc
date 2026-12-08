@@ -1,0 +1,239 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package workspaces
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/samber/lo"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcplatform"
+)
+
+const (
+	reasonDockerUnavailable         = "DockerUnavailable"
+	reasonInvalidDockerRuntimeClass = "InvalidDockerRuntimeClass"
+	reasonDockerVolumeConflict      = "DockerVolumeConflict"
+	reasonDockerVolumeProvisioning  = "DockerVolumeProvisioning"
+)
+
+func workspaceDockerEnabled(workspace *workspacesv1alpha1.Workspace) bool {
+	return workspace.Spec.Docker != nil && workspace.Spec.Docker.Enabled
+}
+
+func workspaceDockerClaimName(workspaceName string) string {
+	return workspaceName + "-docker"
+}
+
+// reconcileWorkspaceDocker validates spec.docker, merges the manager's VM
+// placement onto resolved.runtime, skips LXCFS (KVM/Kata nodes do not run
+// LXCFS and the guest VM provides its own /proc), and provisions an optional
+// persistent /var/lib/docker PVC when spec.docker.volume is set.
+func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
+	ctx context.Context,
+	workspace *workspacesv1alpha1.Workspace,
+	resolved *resolvedWorkspace,
+) (string, string, error) {
+	if !workspaceDockerEnabled(workspace) {
+		return "", "", nil
+	}
+	if reason := r.Docker.UnavailableReason(); reason != "" {
+		return reasonDockerUnavailable, fmt.Sprintf("Docker is disabled on this controller: %s", reason), nil
+	}
+	if resolved.runtime.OS() != corev1.Linux {
+		return reasonDockerUnavailable, "Docker is supported only on Linux Workspaces", nil
+	}
+	if requestedRuntimeClass := lo.FromPtr(workspace.Spec.RuntimeClassName); r.Docker.RuntimeClass != "" && requestedRuntimeClass != "" && requestedRuntimeClass != r.Docker.RuntimeClass {
+		return reasonInvalidDockerRuntimeClass, fmt.Sprintf(
+			"Workspace spec.runtimeClassName %q conflicts with controller --docker-runtime-class %q",
+			requestedRuntimeClass,
+			r.Docker.RuntimeClass,
+		), nil
+	}
+
+	mergedPlacement := mergeDockerPlacement(workspace, r.Docker)
+	mergedRuntime, err := rcplatform.Resolve(rcplatform.Target{
+		OS:        resolved.runtime.OS(),
+		Placement: mergedPlacement,
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("build Docker runtime placement: %w", err)
+	}
+	resolved.runtime = mergedRuntime
+	// NOTICE: VM-isolated KVM/Kata nodes boot stock OS images without LXCFS,
+	// and the guest microVM already virtualizes /proc and /sys.
+	resolved.lxcfsDir = ""
+
+	podCfg := &rcplatform.WorkspaceDockerPodConfig{
+		Image:          r.Docker.EffectiveDinDImage(),
+		RegistryMirror: r.Docker.RegistryMirror,
+	}
+
+	if workspace.Spec.Docker.Volume != nil {
+		claimName, reason, message, err := r.reconcileDockerPVC(ctx, workspace, *workspace.Spec.Docker.Volume)
+		if err != nil {
+			return "", "", err
+		}
+		if reason != "" {
+			return reason, message, nil
+		}
+		podCfg.DataClaimName = claimName
+		resolved.dockerClaimName = claimName
+	} else {
+		defaultSize := r.Docker.EffectiveDefaultStorage()
+		podCfg.StorageClassName = r.Docker.StorageClass
+		podCfg.EphemeralStorage = &defaultSize
+	}
+
+	resolved.docker = podCfg
+
+	return "", "", nil
+}
+
+func mergeDockerPlacement(workspace *workspacesv1alpha1.Workspace, cfg DockerConfig) rcplatform.Placement {
+	nodeSelector := make(map[string]string, len(workspace.Spec.NodeSelector)+len(cfg.NodeSelector))
+	maps.Copy(nodeSelector, cfg.NodeSelector)
+	maps.Copy(nodeSelector, workspace.Spec.NodeSelector)
+
+	tolerations := make([]corev1.Toleration, 0, len(cfg.Tolerations)+len(workspace.Spec.Tolerations))
+	tolerations = append(tolerations, cfg.Tolerations...)
+	for _, tol := range workspace.Spec.Tolerations {
+		if !slices.Contains(tolerations, tol) {
+			tolerations = append(tolerations, tol)
+		}
+	}
+
+	var runtimeClassName *string
+	switch {
+	case cfg.RuntimeClass != "":
+		rc := cfg.RuntimeClass
+		runtimeClassName = &rc
+	case workspace.Spec.RuntimeClassName != nil:
+		runtimeClassName = lo.ToPtr(lo.FromPtr(workspace.Spec.RuntimeClassName))
+	}
+
+	return rcplatform.Placement{
+		NodeSelector:     nodeSelector,
+		Tolerations:      tolerations,
+		Affinity:         workspace.Spec.Affinity,
+		RuntimeClassName: runtimeClassName,
+	}
+}
+
+func (r *WorkspaceReconciler) reconcileDockerPVC(
+	ctx context.Context,
+	workspace *workspacesv1alpha1.Workspace,
+	spec workspacesv1alpha1.PersistentStorageSpec,
+) (string, string, string, error) {
+	claimName := workspace.Status.DockerVolumeClaimName
+	if claimName == "" {
+		claimName = workspaceDockerClaimName(workspace.Name)
+	}
+	if spec.StorageClassName == "" && r.Docker.StorageClass != "" {
+		spec.StorageClassName = r.Docker.StorageClass
+	}
+	if spec.Size.IsZero() {
+		spec.Size = r.Docker.EffectiveDefaultStorage()
+	}
+
+	claim := new(corev1.PersistentVolumeClaim)
+	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: claimName}, claim)
+	if errors.IsNotFound(err) {
+		accessModes := spec.AccessModes
+		if len(accessModes) == 0 {
+			accessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+		}
+		pvcSpec := corev1.PersistentVolumeClaimSpec{
+			AccessModes: accessModes,
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceStorage: spec.Size.DeepCopy(),
+				},
+			},
+		}
+		if spec.StorageClassName != "" {
+			sc := spec.StorageClassName
+			pvcSpec.StorageClassName = &sc
+		}
+		claim = &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      claimName,
+				Namespace: workspace.Namespace,
+				Labels: map[string]string{
+					workspaceManagedByLabel: workspace.Name,
+				},
+			},
+			Spec: pvcSpec,
+		}
+		if err := controllerutil.SetControllerReference(workspace, claim, r.Scheme); err != nil {
+			return "", "", "", fmt.Errorf("set Workspace owner on Docker PVC: %w", err)
+		}
+		if err := r.Create(ctx, claim); err != nil {
+			return "", "", "", fmt.Errorf("create Workspace Docker PVC %s: %w", claimName, err)
+		}
+		logf.FromContext(ctx).Info("Created Workspace Docker PVC", "name", claimName)
+
+		return claimName, reasonDockerVolumeProvisioning, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName), nil
+	} else if err != nil {
+		return "", "", "", fmt.Errorf("get Workspace Docker PVC %s: %w", claimName, err)
+	}
+
+	if !metav1.IsControlledBy(claim, workspace) {
+		return "", reasonDockerVolumeConflict, fmt.Sprintf("PersistentVolumeClaim %s exists but is not owned by this Workspace", claim.Name), nil
+	}
+	if claim.Status.Phase != corev1.ClaimBound {
+		if failureReason, failureMessage, failureErr := r.persistentVolumeClaimFailure(ctx, claim); failureErr != nil {
+			return "", "", "", failureErr
+		} else if failureReason != "" {
+			return "", failureReason, failureMessage, nil
+		}
+		if unsupported, err := bindsOnFirstConsumer(ctx, r.APIReader, claim); err != nil {
+			return "", "", "", err
+		} else if unsupported {
+			message := fmt.Sprintf("StorageClass %s binds a volume only when a Pod uses it (WaitForFirstConsumer); use a StorageClass that binds immediately for spec.docker.volume", lo.FromPtr(claim.Spec.StorageClassName))
+			return "", workspacesv1alpha1.ReasonWaitForFirstConsumerUnsupported, message, nil
+		}
+
+		return claimName, reasonDockerVolumeProvisioning, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName), nil
+	}
+
+	if _, _, resizeErr := reconcilePersistentVolumeClaimSize(ctx, r.Client, claim, spec.Size); resizeErr != nil {
+		return "", "", "", resizeErr
+	}
+
+	return claimName, "", "", nil
+}
+
+func applyDockerStatus(current *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) {
+	if resolved.dockerClaimName != "" {
+		current.Status.DockerVolumeClaimName = resolved.dockerClaimName
+		return
+	}
+	if !workspaceDockerEnabled(current) || current.Spec.Docker.Volume == nil {
+		current.Status.DockerVolumeClaimName = ""
+	}
+}

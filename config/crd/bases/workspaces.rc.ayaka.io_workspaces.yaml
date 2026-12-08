@@ -1132,6 +1132,62 @@ spec:
                 - Running
                 - Suspended
                 type: string
+              docker:
+                description: |-
+                  docker enables an isolated per-Workspace Docker daemon (DinD sidecar
+                  running inside a VM-isolated RuntimeClass). Linux Workspaces only.
+                properties:
+                  enabled:
+                    default: true
+                    description: enabled turns on the in-Pod Docker daemon and exports
+                      DOCKER_HOST.
+                    type: boolean
+                  volume:
+                    description: |-
+                      volume configures persistent /var/lib/docker storage. When set, the
+                      controller provisions a Workspace-owned PersistentVolumeClaim retained
+                      across runtime suspension and restarts. When omitted, ephemeral storage
+                      is used (a Generic Ephemeral Volume when a Docker StorageClass is
+                      configured, or guest tmpfs otherwise).
+                    properties:
+                      accessModes:
+                        description: |-
+                          accessModes controls how the volume may be mounted. rc defaults to
+                          ReadWriteOnce when this field is omitted.
+                        items:
+                          type: string
+                        type: array
+                      size:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: |-
+                          size is the requested storage capacity. Increasing size expands the
+                          underlying PersistentVolumeClaim online when the StorageClass supports
+                          volume expansion; shrinking is not supported.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                        x-kubernetes-validations:
+                        - message: size must be greater than zero
+                          rule: quantity(self).isGreaterThan(quantity('0'))
+                        - message: storage size cannot be decreased
+                          rule: quantity(self).compareTo(quantity(oldSelf)) >= 0
+                      storageClassName:
+                        description: |-
+                          storageClassName is the StorageClass used to provision the volume. When
+                          omitted, Kubernetes selects the cluster default StorageClass.
+                        type: string
+                      volumeMode:
+                        description: |-
+                          volumeMode controls whether the volume is exposed as a filesystem or a
+                          block device. Workspace runtime volumes require Filesystem.
+                        enum:
+                        - Filesystem
+                        type: string
+                    required:
+                    - size
+                    type: object
+                type: object
               env:
                 description: env supplies Workspace-level process defaults.
                 items:
@@ -2042,6 +2098,8 @@ spec:
                 || self.os != ''darwin'''
             - message: needy is supported only on Linux Workspaces
               rule: '!has(self.needy) || !has(self.os) || self.os == ''linux'''
+            - message: docker is supported only on Linux Workspaces
+              rule: '!has(self.docker) || !has(self.os) || self.os == ''linux'''
           status:
             description: status defines the observed state of Workspace
             properties:
@@ -2188,6 +2246,11 @@ spec:
                       Data Plane mTLS server certificate.
                     type: string
                 type: object
+              dockerVolumeClaimName:
+                description: |-
+                  dockerVolumeClaimName is the Workspace-owned PersistentVolumeClaim
+                  holding /var/lib/docker when spec.docker.volume is set.
+                type: string
               environments:
                 description: |-
                   environments records the pinned revision of each materialized entry of

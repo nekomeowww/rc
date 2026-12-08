@@ -157,6 +157,9 @@ type resolvedWorkspace struct {
 	// dataPlane configures the E2B envd Data Plane on the runtime Pod.
 	dataPlane       *rcplatform.WorkspaceDataPlanePodConfig
 	dataPlaneStatus *workspacesv1alpha1.WorkspaceDataPlaneStatus
+	// docker configures the DinD Native Sidecar when spec.docker.enabled is true.
+	docker          *rcplatform.WorkspaceDockerPodConfig
+	dockerClaimName string
 	// storageReady is published as StorageReady once home storage has been
 	// evaluated in this pass; nil leaves the previous condition unchanged.
 	storageReady             *metav1.Condition
@@ -232,6 +235,9 @@ type WorkspaceReconciler struct {
 	// DataPlaneSPIFFESocketDir overrides the csi.spiffe.io mount path inside
 	// Workspace Pods (defaults to /spiffe-workload-api).
 	DataPlaneSPIFFESocketDir string
+	// Docker holds the cluster-level settings for Workspaces that enable
+	// spec.docker. Empty disables Docker Workspaces.
+	Docker DockerConfig
 	// Metrics records OpenTelemetry Workspace lifecycle metrics when non-nil.
 	Metrics *metrics.WorkspaceMetrics
 
@@ -452,6 +458,16 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	} else {
 		resolved.dataPlane = dpPodCfg
 		resolved.dataPlaneStatus = dpStatus
+	}
+
+	if dockerReason, dockerMessage, err := r.reconcileWorkspaceDocker(ctx, workspace, resolved); err != nil {
+		return ctrl.Result{}, err
+	} else if dockerReason != "" {
+		result := ctrl.Result{}
+		if dockerReason == reasonDockerVolumeProvisioning {
+			result.RequeueAfter = workspaceDependencyRequeue
+		}
+		return result, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, dockerReason, dockerMessage)
 	}
 
 	pod := new(corev1.Pod)
@@ -1269,6 +1285,7 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		RCKubeImage: resolved.rcKubeImage,
 		NeedyImage:  resolved.needyImage,
 		DataPlane:   resolved.dataPlane,
+		Docker:      resolved.docker,
 		// The home of a Workspace that received its Home environment as an
 		// image starts empty, not as a clone.
 		SeedHome:       resolved.materialization == workspacesv1alpha1.EnvironmentMaterializationImage,
@@ -1346,6 +1363,8 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		RCKube string `json:",omitempty"`
 		// DataPlane is omitted when disabled, keeping existing Pod hashes unchanged.
 		DataPlane *rcplatform.WorkspaceDataPlanePodConfig `json:",omitempty"`
+		// Docker is omitted when disabled, keeping existing Pod hashes unchanged.
+		Docker *rcplatform.WorkspaceDockerPodConfig `json:",omitempty"`
 		// Environments and PrefixEnvironments are omitted when empty, so
 		// Workspaces without environments keep their hash.
 		Environments       []workspacesv1alpha1.WorkspaceEnvironmentReference `json:",omitempty"`
@@ -1363,6 +1382,7 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		Services:          resolved.services, ServiceEnvironment: resolved.serviceEnvironment,
 		LXCFSDir:     resolved.lxcfsDir,
 		DataPlane:    resolved.dataPlane,
+		Docker:       resolved.docker,
 		Environments: activeEnvironments,
 		PrefixEnvironments: lo.Map(resolved.prefixes, func(prefix prefixEnvironment, _ int) workspacesv1alpha1.PinnedEnvironment {
 			return prefix.pinned
@@ -1581,6 +1601,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 	current.Status.ObservedGeneration = generation
 	if resolved != nil {
 		current.Status.DataPlane = resolved.dataPlaneStatus
+		applyDockerStatus(current, resolved)
 	}
 	if current.Spec.OS == rcplatform.Darwin {
 		current.Status.HomeVolumeClaimName = ""

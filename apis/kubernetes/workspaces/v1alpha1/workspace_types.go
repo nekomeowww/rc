@@ -262,6 +262,7 @@ type WorkspaceService struct {
 // WorkspaceSpec defines a development machine with an explicit lifetime.
 // +kubebuilder:validation:XValidation:rule="!has(self.services) || size(self.services) == 0 || !has(self.os) || self.os != 'darwin'",message="Darwin Workspaces do not support services"
 // +kubebuilder:validation:XValidation:rule="!has(self.needy) || !has(self.os) || self.os == 'linux'",message="needy is supported only on Linux Workspaces"
+// +kubebuilder:validation:XValidation:rule="!has(self.docker) || !has(self.os) || self.os == 'linux'",message="docker is supported only on Linux Workspaces"
 type WorkspaceSpec struct {
 	// executionRetention bounds terminal execution history independently of this
 	// target's lifetime. Omission preserves existing history on upgrade.
@@ -454,6 +455,27 @@ type WorkspaceSpec struct {
 	// dataPlane enables the E2B envd-compatible Workspace Data Plane on this Workspace.
 	// +optional
 	DataPlane *WorkspaceDataPlaneSpec `json:"dataPlane,omitempty"`
+
+	// docker enables an isolated per-Workspace Docker daemon (DinD sidecar
+	// running inside a VM-isolated RuntimeClass). Linux Workspaces only.
+	// +optional
+	Docker *WorkspaceDockerSpec `json:"docker,omitempty"`
+}
+
+// WorkspaceDockerSpec configures the per-Workspace Docker daemon.
+type WorkspaceDockerSpec struct {
+	// enabled turns on the in-Pod Docker daemon and exports DOCKER_HOST.
+	// +kubebuilder:default=true
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+
+	// volume configures persistent /var/lib/docker storage. When set, the
+	// controller provisions a Workspace-owned PersistentVolumeClaim retained
+	// across runtime suspension and restarts. When omitted, ephemeral storage
+	// is used (a Generic Ephemeral Volume when a Docker StorageClass is
+	// configured, or guest tmpfs otherwise).
+	// +optional
+	Volume *PersistentStorageSpec `json:"volume,omitempty"`
 }
 
 // WorkspaceDataPlaneSpec configures the E2B envd-compatible Workspace Data Plane.
@@ -672,6 +694,11 @@ type WorkspaceStatus struct {
 	// home PersistentVolumeClaim.
 	// +optional
 	HomeStorageCapacity *resource.Quantity `json:"homeStorageCapacity,omitempty"`
+
+	// dockerVolumeClaimName is the Workspace-owned PersistentVolumeClaim
+	// holding /var/lib/docker when spec.docker.volume is set.
+	// +optional
+	DockerVolumeClaimName string `json:"dockerVolumeClaimName,omitempty"`
 
 	// runtimePodName is the active runtime Pod when desiredState is Running.
 	// +optional

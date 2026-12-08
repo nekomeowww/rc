@@ -25,24 +25,17 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/nekomeowww/bo"
 	"github.com/spf13/cobra"
-	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
-	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
-	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
-	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/filecopy"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	runtime "github.com/nekomeowww/rc/internal/rckube"
 	"github.com/nekomeowww/rc/internal/rcnative"
 	"github.com/nekomeowww/rc/internal/version"
-	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 // lifecycleCommandName is the subcommand that runs Workspace lifecycle actions.
@@ -196,219 +189,6 @@ func newLifecycleCommand() *cobra.Command {
 	}
 	command.Flags().StringVar(&encodedActions, "actions", "", "Base64url-encoded lifecycle action list")
 	_ = command.MarkFlagRequired("actions")
-
-	return command
-}
-
-func newServeCommand() *cobra.Command {
-	var socketPath string
-	var stateDirectory string
-	var transcriptScope string
-	var stopGrace time.Duration
-	var maxTranscriptBytes int64
-	var initializeActions string
-	var encodedServices string
-	var activationFile string
-	var editSession bool
-	var execdListen string
-	var dataPlaneListen string
-	var sshListen string
-	var spiffeSocket string
-	var gatewaySPIFFEID string
-	var dataPlaneInsecure bool
-	command := &cobra.Command{
-		Use:   "serve",
-		Short: "Run the Workspace process supervisor",
-		Args:  cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
-			if err := ensureContainerInit(); err != nil {
-				return err
-			}
-			// Before anything else runs, so no other process inherits the
-			// service values Kubernetes placed in the environment.
-			services, err := runtime.PrepareServices(encodedServices)
-			if err != nil {
-				return err
-			}
-			// Before the initialize actions and the supervisor, so every
-			// process started without a shell inherits the Home and default
-			// activations.
-			activationDirectory := filepath.Join(rcnative.Current().Run, runtime.ActivationDirectoryName)
-			if activationFile != "" {
-				executableDir, err := resolveExecutableDir()
-				if err != nil {
-					return err
-				}
-				var activationOptions []runtime.ActivationOption
-				if executableDir != "" {
-					activationOptions = append(activationOptions, runtime.WithRCPath(executableDir))
-				}
-				if err := runtime.PrepareActivation(activationFile, activationDirectory, activationOptions...); err != nil {
-					return err
-				}
-			}
-			// An edit session starts from a snapshot of its files, which
-			// `env propose` compares with its end.
-			if editSession {
-				tracking := runtime.NewSessionTracking(rcnative.Current().Home, runtime.WithTrackedPrefix(os.Getenv(processruntime.PrefixVariable)))
-				if err := runtime.PrepareSessionBaseline(runtime.BaselineFile(), tracking); err != nil {
-					return err
-				}
-			}
-			if err := os.MkdirAll(rcnative.Current().Workspace, 0o755); err != nil {
-				return err
-			}
-			if initializeActions != "" {
-				actions, err := lifecycle.Decode(initializeActions)
-				if err != nil {
-					return err
-				}
-				if err := lifecycle.Run(command.Context(), actions, nil, command.OutOrStdout(), command.ErrOrStderr()); err != nil {
-					return err
-				}
-			}
-			if err := runtime.PrepareTranscriptScope(stateDirectory, transcriptScope); err != nil {
-				return err
-			}
-			native := rcnative.Current()
-			supervisorOptions := []runtime.SupervisorOption{
-				runtime.WithRoots(native.Home, native.Workspace, native.Run),
-				runtime.WithMaxTranscriptBytes(maxTranscriptBytes),
-				runtime.WithServices(services, command.ErrOrStderr()),
-			}
-			if activationFile != "" {
-				supervisorOptions = append(supervisorOptions, runtime.WithShellActivation(activationDirectory))
-			}
-			supervisor := runtime.NewSupervisor(stateDirectory, stopGrace, supervisorOptions...)
-			if err := supervisor.RecoverHistory(time.Now()); err != nil {
-				return fmt.Errorf("recover process history: %w", err)
-			}
-			app := bo.New()
-			var (
-				serveErrMu sync.Mutex
-				serveErr   error
-			)
-			recordErr := func(err error) error {
-				if err != nil {
-					serveErrMu.Lock()
-					if serveErr == nil {
-						serveErr = err
-					}
-					serveErrMu.Unlock()
-				}
-				return err
-			}
-			addServer := func(serve func(context.Context) error) {
-				app.Add(func(_ context.Context, lc bo.LifeCycle) error {
-					srvCtx, srvCancel := context.WithCancel(command.Context())
-					done := make(chan struct{})
-					lc.Append(bo.Hook{
-						OnStart: func(_ context.Context) error {
-							defer close(done)
-							return recordErr(serve(srvCtx))
-						},
-						OnStop: func(stopCtx context.Context) error {
-							srvCancel()
-							select {
-							case <-done:
-								return nil
-							case <-stopCtx.Done():
-								return stopCtx.Err()
-							}
-						},
-					})
-					return nil
-				})
-			}
-
-			var (
-				spiffeSource    providerspiffe.X509Source
-				allowedClientID spiffeid.ID
-			)
-			hasDataPlaneListener := execdListen != "" || dataPlaneListen != "" || sshListen != ""
-			if hasDataPlaneListener && !dataPlaneInsecure {
-				parsedID, parseErr := spiffeid.FromString(strings.TrimSpace(gatewaySPIFFEID))
-				if parseErr != nil {
-					return fmt.Errorf("parse --gateway-spiffe-id: %w", parseErr)
-				}
-				srcCtx, srcCancel := context.WithTimeout(command.Context(), 30*time.Second)
-				src, srcErr := providerspiffe.NewX509Source(srcCtx, spiffeSocket)
-				srcCancel()
-				if srcErr != nil {
-					return srcErr
-				}
-				defer func() { _ = src.Close() }()
-				spiffeSource = src
-				allowedClientID = parsedID
-			}
-
-			addServer(func(ctx context.Context) error {
-				return runtime.NewServer(supervisor).Serve(ctx, socketPath)
-			})
-			if execdListen != "" {
-				execdServer := execdhttp.NewServer(supervisor, native.Home, native.Workspace, "")
-				execdCfg := execdhttp.Config{
-					ListenAddr:            execdListen,
-					SPIFFESource:          spiffeSource,
-					AllowedClientSPIFFEID: allowedClientID,
-					Insecure:              dataPlaneInsecure,
-					HomeDir:               native.Home,
-					WorkspaceDir:          native.Workspace,
-				}
-				addServer(func(ctx context.Context) error {
-					return execdServer.Serve(ctx, execdCfg)
-				})
-			}
-			if dataPlaneListen != "" {
-				dpServer := envdconnectrpc.NewServer(supervisor, native.Home, "")
-				dpCfg := envdconnectrpc.Config{
-					ListenAddr:            dataPlaneListen,
-					SPIFFESource:          spiffeSource,
-					AllowedClientSPIFFEID: allowedClientID,
-					Insecure:              dataPlaneInsecure,
-					HomeDir:               native.Home,
-				}
-				addServer(func(ctx context.Context) error {
-					return dpServer.Serve(ctx, dpCfg)
-				})
-			}
-			if sshListen != "" {
-				sshServer := datadssh.NewServer(supervisor, native.Home, native.Workspace)
-				sshCfg := datadssh.Config{
-					ListenAddr:            sshListen,
-					SPIFFESource:          spiffeSource,
-					AllowedClientSPIFFEID: allowedClientID,
-					Insecure:              dataPlaneInsecure,
-					HomeDir:               native.Home,
-					WorkspaceDir:          native.Workspace,
-				}
-				addServer(func(ctx context.Context) error {
-					return sshServer.Serve(ctx, sshCfg)
-				})
-			}
-
-			app.Start()
-			serveErrMu.Lock()
-			err = serveErr
-			serveErrMu.Unlock()
-			return err
-		},
-	}
-	command.Flags().StringVar(&socketPath, "socket", rcnative.Current().Endpoint, "Local Unix socket or Windows named pipe")
-	command.Flags().StringVar(&transcriptScope, "transcript-scope", "", "Persistent target identity used to discard inherited transcript copies")
-	command.Flags().StringVar(&stateDirectory, "state-dir", rcnative.Current().StateDirectory(), "Persistent process state directory")
-	command.Flags().StringVar(&initializeActions, "initialize-actions", "", "Lifecycle actions run in the runtime container before readiness")
-	command.Flags().StringVar(&encodedServices, "services", "", "Base64url-encoded resident services to keep running")
-	command.Flags().StringVar(&activationFile, processruntime.ActivationFileFlag, "", "JSON runtime activation file whose scripts enva and new shells use")
-	command.Flags().BoolVar(&editSession, processruntime.EditSessionFlag, false, "Snapshot the files of an environment edit session when it starts, for env propose")
-	command.Flags().DurationVar(&stopGrace, "stop-grace", 10*time.Second, "Process stop grace period before forced tree termination")
-	command.Flags().Int64Var(&maxTranscriptBytes, "max-transcript-bytes", 64<<20, "Maximum durable bytes retained per process; zero disables")
-	command.Flags().StringVar(&execdListen, "execd-listen", "", "Optional TCP address for the OpenSandbox execd Data Plane (for example :44772)")
-	command.Flags().StringVar(&dataPlaneListen, "data-plane-listen", "", "Optional TCP address for the E2B envd-compatible Data Plane (for example :49983)")
-	command.Flags().StringVar(&sshListen, "ssh-listen", "", "Optional TCP address for the mTLS SSH Data Plane (for example :2222)")
-	command.Flags().StringVar(&spiffeSocket, "spiffe-socket", providerspiffe.DefaultSocketAddr, "SPIFFE Workload API socket URI for Data Plane mTLS")
-	command.Flags().StringVar(&gatewaySPIFFEID, "gateway-spiffe-id", "", "Expected SPIFFE ID of the Data Plane Gateway allowed to connect over mTLS")
-	command.Flags().BoolVar(&dataPlaneInsecure, "data-plane-insecure", false, "Serve the Workspace Data Plane without mTLS (for local testing or exec bridges only)")
 
 	return command
 }

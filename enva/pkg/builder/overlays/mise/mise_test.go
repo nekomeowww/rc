@@ -61,6 +61,7 @@ func TestBuilder(t *testing.T) {
 		activation := filepath.Join(scratch, "activation-tools.json")
 		assert.Equal(t, "cd "+testMountPath+"\n"+
 			filepath.Join(testToolsDir, "mise")+" install\n"+
+			"umask 077\n"+
 			filepath.Join(testToolsDir, "mise")+" env --json > "+activation+"\n"+
 			"printf '%s' \"$PATH\" > "+activation+".path", s.Script)
 	})

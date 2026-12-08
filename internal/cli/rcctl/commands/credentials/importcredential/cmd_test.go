@@ -70,3 +70,12 @@ func TestValidateAcceptsProcessCredentialMountPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestParseCredentialEnvironmentDoesNotEchoSecretValue(t *testing.T) {
+	t.Parallel()
+
+	const secretLiteral = "sk-synthetic-secret-value"
+	_, err := parseCredentialEnvironment([]string{secretLiteral})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), secretLiteral)
+}

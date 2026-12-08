@@ -184,10 +184,10 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 func parseCredentialEnvironment(values []string) ([]configsv1alpha1.CredentialEnv, error) {
 	environment := make([]configsv1alpha1.CredentialEnv, 0, len(values))
 	seen := make(map[string]struct{}, len(values))
-	for _, value := range values {
+	for i, value := range values {
 		name, literal, found := strings.Cut(value, "=")
 		if !found {
-			return nil, fmt.Errorf("credential environment %q must use NAME=value", value)
+			return nil, fmt.Errorf("credential environment entry %d must use NAME=value", i+1)
 		}
 		if validationErrors := validation.IsEnvVarName(name); len(validationErrors) > 0 {
 			return nil, fmt.Errorf("invalid credential environment variable %q: %s", name, validationErrors[0])

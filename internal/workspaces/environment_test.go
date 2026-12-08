@@ -17,6 +17,8 @@ limitations under the License.
 package workspaces
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -104,4 +106,17 @@ func TestBuildProcessEnvironmentCanDisablePassthrough(t *testing.T) {
 	})
 	require.NoError(t, err, "build explicit-only environment")
 	assert.Equal(t, map[string]string{"LANG": "zh_CN.UTF-8"}, values)
+}
+
+func TestReadEnvironmentFilesDoesNotEchoSecretValueOnError(t *testing.T) {
+	t.Parallel()
+
+	const secretLiteral = "sk-synthetic-env-secret"
+	envPath := filepath.Join(t.TempDir(), "bad.env")
+	require.NoError(t, os.WriteFile(envPath, []byte("BAD-NAME="+secretLiteral+"\n"), 0o600))
+
+	_, err := ReadEnvironmentFiles([]string{envPath})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), secretLiteral)
+	assert.Contains(t, err.Error(), "BAD-NAME")
 }

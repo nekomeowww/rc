@@ -23,12 +23,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nekomeowww/bo"
+	"github.com/spf13/cobra"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"go.opentelemetry.io/otel"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -38,82 +38,40 @@ import (
 
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
 	"github.com/nekomeowww/rc/internal/version"
-	"github.com/nekomeowww/rc/pkg/envd"
-	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/metrics"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
-// Run executes the `manager data-plane-gateway` subcommand.
-func Run(args []string, scheme *runtime.Scheme) error {
-	fs := flag.NewFlagSet("data-plane-gateway", flag.ExitOnError)
-	var listenAddr string
-	var tlsCertFile string
-	var tlsKeyFile string
-	var corsAllowedOrigins string
-	var ipRateLimitRPS float64
-	var ipRateLimitBurst int
-	var bandwidthLimitMBPS float64
-	var sshListenAddr string
-	var unifiedTLSListenAddr string
-	var sshTLSCertFile string
-	var sshTLSKeyFile string
-	var sshHostKeyFile string
-	var sshDefaultAuthority string
-	var sshAllowPasswordAuth bool
-	var sshWaitReadyTimeout time.Duration
-	var authGRPCTarget string
-	var authGRPCTimeout time.Duration
-	var authGRPCCAFile string
-	var authGRPCSPIFFEID string
-	var authGRPCCacheTTL time.Duration
-	var sshAuthGRPCTarget string
-	var sshAuthGRPCTimeout time.Duration
-	var sshAuthGRPCCAFile string
-	var spiffeSocket string
-	var spiffeTrustDomain string
-	var execdUpstreamPort int
-	var upstreamPort int
-	var sshUpstreamPort int
+// NewCommand returns the `manager data-plane-gateway` Cobra subcommand.
+func NewCommand(scheme *runtime.Scheme) *cobra.Command {
+	var opts runnerOptions
+	zapOpts := zap.Options{Development: true}
 
-	fs.StringVar(&listenAddr, "listen", ":8080", "Address the Data Plane Gateway listens on")
-	fs.StringVar(&tlsCertFile, "tls-cert-file", "", "Optional TLS certificate file for external callers")
-	fs.StringVar(&tlsKeyFile, "tls-key-file", "", "Optional TLS private key file for external callers")
-	fs.StringVar(&corsAllowedOrigins, "cors-allowed-origins", "", "Optional comma-separated list of CORS allowed origins for HTTP Data Plane endpoints (for example https://app.example.com or *)")
-	fs.Float64Var(&ipRateLimitRPS, "ip-rate-limit-rps", 0, "Optional per-client-IP request/handshake rate limit in requests per second (0 disables)")
-	fs.IntVar(&ipRateLimitBurst, "ip-rate-limit-burst", 40, "Burst size for --ip-rate-limit-rps")
-	fs.Float64Var(&bandwidthLimitMBPS, "bandwidth-limit-mbps", 0, "Optional smooth per-stream/connection bandwidth shaping cap in MB/s (for example 50; 0 disables)")
-	fs.StringVar(&sshListenAddr, "ssh-listen", "", "Optional TCP address for the SSH Data Plane Gateway (for example :2222)")
-	fs.StringVar(&unifiedTLSListenAddr, "unified-tls-listen", "", "Optional single-port TLS address demuxing SSH (ALPN/4-byte peek) and HTTPS (execd/envd) on one port (for example :443)")
-	fs.StringVar(&sshTLSCertFile, "ssh-tls-cert-file", "", "TLS certificate file for --unified-tls-listen")
-	fs.StringVar(&sshTLSKeyFile, "ssh-tls-key-file", "", "TLS private key file for --unified-tls-listen")
-	fs.StringVar(&sshHostKeyFile, "ssh-host-key-file", "", "Optional PEM SSH host private key file for the SSH Gateway (generates ephemeral Ed25519 key when unset)")
-	fs.StringVar(&sshDefaultAuthority, "ssh-default-authority", "", "Optional default authority passed to SSH auth plugins when SNI is absent")
-	fs.BoolVar(&sshAllowPasswordAuth, "ssh-allow-password-auth", false, "Allow SSH password authentication (pubkey-only by default)")
-	fs.DurationVar(&sshWaitReadyTimeout, "ssh-wait-ready-timeout", 0, "Optional duration to wait for an authenticated waking Workspace Pod to become Ready (for example 30s)")
-	fs.StringVar(&authGRPCTarget, "auth-grpc-target", "", "Optional gRPC endpoint implementing datad.auth.v1alpha1.DataPlaneAuthService for external SSH/execd/E2B auth and routing")
-	fs.DurationVar(&authGRPCTimeout, "auth-grpc-timeout", defaultGRPCAuthTimeout, "Per-RPC timeout for the external gRPC data plane auth plugin")
-	fs.StringVar(&authGRPCCAFile, "auth-grpc-ca-file", "", "Optional CA PEM file for TLS to --auth-grpc-target (insecure when unset)")
-	fs.StringVar(&authGRPCSPIFFEID, "auth-grpc-spiffe-id", "", "Optional SPIFFE ID of the gRPC auth plugin server for SPIFFE mTLS (requires --spiffe-socket)")
-	fs.DurationVar(&authGRPCCacheTTL, "auth-grpc-cache-ttl", 5*time.Second, "Positive auth decision cache TTL for HTTP (execd/E2B) gRPC auth (0 disables caching)")
-	fs.StringVar(&sshAuthGRPCTarget, "ssh-auth-grpc-target", "", "Alias for --auth-grpc-target")
-	fs.DurationVar(&sshAuthGRPCTimeout, "ssh-auth-grpc-timeout", 0, "Alias for --auth-grpc-timeout")
-	fs.StringVar(&sshAuthGRPCCAFile, "ssh-auth-grpc-ca-file", "", "Alias for --auth-grpc-ca-file")
-	fs.StringVar(&spiffeSocket, "spiffe-socket", os.Getenv("SPIFFE_ENDPOINT_SOCKET"), "SPIFFE Workload API socket URI for upstream mTLS (defaults to unix:///spiffe-workload-api/spire-agent.sock)")
-	fs.StringVar(&spiffeTrustDomain, "spiffe-trust-domain", "", "SPIFFE trust domain for Workspace Pods (required, for example cluster.rc.internal)")
-	fs.IntVar(&execdUpstreamPort, "execd-upstream-port", execd.DefaultPort,
-		"TCP port of the primary execd listener on Workspace runtime Pods")
-	fs.IntVar(&upstreamPort, "upstream-port", envd.DefaultPort, "TCP port of the envd listener on Workspace runtime Pods")
-	fs.IntVar(&sshUpstreamPort, "ssh-upstream-port", datadssh.DefaultPort, "TCP port of the mTLS SSH listener on Workspace runtime Pods")
-
-	opts := zap.Options{Development: true}
-	opts.BindFlags(fs)
-	if err := fs.Parse(args); err != nil {
-		return err
+	cmd := &cobra.Command{
+		Use:           "data-plane-gateway",
+		Short:         "Run the Workspace Data Plane Gateway",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Args:          cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if err := runGateway(opts, zapOpts, scheme); err != nil {
+				return fmt.Errorf("data-plane-gateway: %w", err)
+			}
+			return nil
+		},
 	}
-	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	opts.addFlags(cmd.Flags())
+	zapFlags := flag.NewFlagSet("zap", flag.ContinueOnError)
+	zapOpts.BindFlags(zapFlags)
+	cmd.Flags().AddGoFlagSet(zapFlags)
+
+	return cmd
+}
+
+func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme) error {
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
 	log := ctrl.Log.WithName("data-plane-gateway")
 
 	shutdownTelemetry, err := telemetry.Init(context.Background(), telemetry.Config{
@@ -140,45 +98,48 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		return fmt.Errorf("create Kubernetes client: %w", err)
 	}
 
-	if (tlsCertFile == "") != (tlsKeyFile == "") {
+	if (opts.http.tlsCertFile == "") != (opts.http.tlsKeyFile == "") {
 		return errors.New("--tls-cert-file and --tls-key-file must be set together")
 	}
 
-	trustDomain, tdErr := spiffeid.TrustDomainFromString(strings.TrimSpace(spiffeTrustDomain))
+	trustDomain, tdErr := spiffeid.TrustDomainFromString(strings.TrimSpace(opts.upstream.spiffeTrustDomain))
 	if tdErr != nil {
 		return fmt.Errorf("parse --spiffe-trust-domain: %w", tdErr)
 	}
 	srcCtx, srcCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	spiffeSource, srcErr := providerspiffe.NewX509Source(srcCtx, spiffeSocket)
+	spiffeSource, srcErr := providerspiffe.NewX509Source(srcCtx, opts.upstream.spiffeSocket)
 	srcCancel()
 	if srcErr != nil {
 		return srcErr
 	}
 	defer func() { _ = spiffeSource.Close() }()
-	log.Info("Enabled SPIFFE/SPIRE X509Source for upstream mTLS", "socket", spiffeSocket, "trustDomain", trustDomain.Name())
+	log.Info("Enabled SPIFFE/SPIRE X509Source for upstream mTLS", "socket", opts.upstream.spiffeSocket, "trustDomain", trustDomain.Name())
 
 	resolver := &KubernetesResolver{
 		Client:      kubeClient,
 		TrustDomain: trustDomain,
-		ExecdPort:   int32(execdUpstreamPort),
-		Port:        int32(upstreamPort),
-		SSHPort:     int32(sshUpstreamPort),
+		ExecdPort:   int32(opts.upstream.execdPort),
+		Port:        int32(opts.upstream.envdPort),
+		SSHPort:     int32(opts.upstream.sshPort),
 	}
+	authGRPCTarget := opts.auth.grpcTarget
 	if authGRPCTarget == "" {
-		authGRPCTarget = sshAuthGRPCTarget
+		authGRPCTarget = opts.auth.sshGRPCTarget
 	}
-	if sshAuthGRPCTimeout > 0 {
-		authGRPCTimeout = sshAuthGRPCTimeout
+	authGRPCTimeout := opts.auth.grpcTimeout
+	if opts.auth.sshGRPCTimeout > 0 {
+		authGRPCTimeout = opts.auth.sshGRPCTimeout
 	}
+	authGRPCCAFile := opts.auth.grpcCAFile
 	if authGRPCCAFile == "" {
-		authGRPCCAFile = sshAuthGRPCCAFile
+		authGRPCCAFile = opts.auth.sshGRPCCAFile
 	}
 
 	var grpcAuth *GRPCDataPlaneAuthenticator
 	if authGRPCTarget != "" {
 		var grpcConn io.Closer
-		if strings.TrimSpace(authGRPCSPIFFEID) != "" {
-			authServerID, idErr := spiffeid.FromString(strings.TrimSpace(authGRPCSPIFFEID))
+		if strings.TrimSpace(opts.auth.grpcSPIFFEID) != "" {
+			authServerID, idErr := spiffeid.FromString(strings.TrimSpace(opts.auth.grpcSPIFFEID))
 			if idErr != nil {
 				return fmt.Errorf("parse --auth-grpc-spiffe-id: %w", idErr)
 			}
@@ -187,21 +148,25 @@ func Run(args []string, scheme *runtime.Scheme) error {
 				authGRPCTimeout,
 				spiffeSource,
 				authServerID,
-				WithAuthCacheTTL(authGRPCCacheTTL),
+				WithAuthCacheTTL(opts.auth.grpcCacheTTL),
 			)
 		} else {
 			grpcAuth, grpcConn, err = DialGRPCDataPlaneAuthenticator(
 				authGRPCTarget,
 				authGRPCTimeout,
 				authGRPCCAFile,
-				WithAuthCacheTTL(authGRPCCacheTTL),
+				WithAuthCacheTTL(opts.auth.grpcCacheTTL),
 			)
 		}
 		if err != nil {
 			return fmt.Errorf("configure gRPC data plane auth plugin: %w", err)
 		}
 		defer func() { _ = grpcConn.Close() }()
-		log.Info("Enabled external gRPC data plane auth plugin", "target", authGRPCTarget, "timeout", authGRPCTimeout, "cacheTTL", authGRPCCacheTTL, "spiffeID", authGRPCSPIFFEID)
+		log.Info("Enabled external gRPC data plane auth plugin",
+			"target", authGRPCTarget,
+			"timeout", authGRPCTimeout,
+			"cacheTTL", opts.auth.grpcCacheTTL,
+			"spiffeID", opts.auth.grpcSPIFFEID)
 	}
 
 	gwMetrics, err := metrics.NewGatewayMetrics(otel.Meter(metrics.InstrumentationName))
@@ -209,13 +174,13 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		return fmt.Errorf("initialize gateway metrics: %w", err)
 	}
 
-	bandwidthLimitBPS := int64(bandwidthLimitMBPS * 1024 * 1024)
+	bandwidthLimitBPS := int64(opts.http.bandwidthLimitMBPS * 1024 * 1024)
 	gw := NewServer(resolver, spiffeSource, buildHTTPServerOptions(
-		sshWaitReadyTimeout,
+		opts.ssh.waitReadyTimeout,
 		grpcAuth,
-		corsAllowedOrigins,
-		ipRateLimitRPS,
-		ipRateLimitBurst,
+		opts.http.corsAllowedOrigins,
+		opts.http.ipRateLimitRPS,
+		opts.http.ipRateLimitBurst,
 		bandwidthLimitBPS,
 		gwMetrics,
 	)...)
@@ -225,7 +190,7 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	protocols.SetHTTP2(true)
 	protocols.SetUnencryptedHTTP2(true)
 	httpServer := &http.Server{
-		Addr:              listenAddr,
+		Addr:              opts.http.listenAddr,
 		Handler:           gw.Handler(),
 		Protocols:         protocols,
 		ReadHeaderTimeout: 30 * time.Second,
@@ -277,10 +242,10 @@ func Run(args []string, scheme *runtime.Scheme) error {
 		})
 		defer stop()
 
-		log.Info("Starting Data Plane Gateway", "listen", listenAddr, "execdPort", execdUpstreamPort, "envdPort", upstreamPort)
+		log.Info("Starting Data Plane Gateway", "listen", opts.http.listenAddr, "execdPort", opts.upstream.execdPort, "envdPort", opts.upstream.envdPort)
 		var runErr error
-		if tlsCertFile != "" && tlsKeyFile != "" {
-			extTLS, tlsErr := zerotrust.ReloadingExternalServerTLSConfig(ctx, tlsCertFile, tlsKeyFile, []string{"h2", http11ALPN})
+		if opts.http.tlsCertFile != "" && opts.http.tlsKeyFile != "" {
+			extTLS, tlsErr := zerotrust.ReloadingExternalServerTLSConfig(ctx, opts.http.tlsCertFile, opts.http.tlsKeyFile, []string{"h2", http11ALPN})
 			if tlsErr != nil {
 				return tlsErr
 			}
@@ -296,19 +261,19 @@ func Run(args []string, scheme *runtime.Scheme) error {
 	})
 
 	if err := registerSSHGateways(addServer, resolver, spiffeSource, gw.Handler(), sshGatewayOptions{
-		listenAddr:        sshListenAddr,
-		unifiedTLSListen:  unifiedTLSListenAddr,
-		tlsCertFile:       sshTLSCertFile,
-		tlsKeyFile:        sshTLSKeyFile,
-		hostKeyFile:       sshHostKeyFile,
-		defaultAuthority:  sshDefaultAuthority,
-		allowPasswordAuth: sshAllowPasswordAuth,
-		waitReadyTimeout:  sshWaitReadyTimeout,
+		listenAddr:        opts.ssh.listenAddr,
+		unifiedTLSListen:  opts.ssh.unifiedTLSListen,
+		tlsCertFile:       opts.ssh.tlsCertFile,
+		tlsKeyFile:        opts.ssh.tlsKeyFile,
+		hostKeyFile:       opts.ssh.hostKeyFile,
+		defaultAuthority:  opts.ssh.defaultAuthority,
+		allowPasswordAuth: opts.ssh.allowPasswordAuth,
+		waitReadyTimeout:  opts.ssh.waitReadyTimeout,
 		authenticator:     grpcAuth,
-		ipRateLimitRPS:    ipRateLimitRPS,
-		ipRateLimitBurst:  ipRateLimitBurst,
+		ipRateLimitRPS:    opts.http.ipRateLimitRPS,
+		ipRateLimitBurst:  opts.http.ipRateLimitBurst,
 		bandwidthLimitBPS: bandwidthLimitBPS,
-		upstreamPort:      sshUpstreamPort,
+		upstreamPort:      opts.upstream.sshPort,
 		metrics:           gwMetrics,
 	}); err != nil {
 		return err

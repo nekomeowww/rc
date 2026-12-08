@@ -100,19 +100,7 @@ func main() {
 	zapOpts.BindFlags(zapFlags)
 	rootCmd.Flags().AddGoFlagSet(zapFlags)
 
-	rootCmd.AddCommand(&cobra.Command{
-		Use:                "data-plane-gateway",
-		Short:              "Run the Workspace Data Plane Gateway",
-		DisableFlagParsing: true,
-		SilenceUsage:       true,
-		SilenceErrors:      true,
-		RunE: func(_ *cobra.Command, args []string) error {
-			if err := gateway.Run(args, scheme); err != nil {
-				return fmt.Errorf("data-plane-gateway: %w", err)
-			}
-			return nil
-		},
-	})
+	rootCmd.AddCommand(gateway.NewCommand(scheme))
 
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)

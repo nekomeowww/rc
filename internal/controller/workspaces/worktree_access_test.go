@@ -21,7 +21,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/internal/worktrees"
 )
 
 func TestReadyWorkspaceAdmitsCurrentMountsWithoutListingWorktrees(t *testing.T) {
@@ -107,7 +107,7 @@ func TestReadyWorkspaceAdmitsCurrentMountsWithoutListingWorktrees(t *testing.T) 
 	require.NoError(t, kube.Update(ctx, helper))
 	_, err = r.Reconcile(ctx, req)
 	require.NoError(t, err)
-	gate := worktreeownership.MountAccess{Client: kube, Reader: kube}
+	gate := worktrees.MountAccess{Client: kube, Reader: kube}
 	remaining, err := gate.Close(ctx, worktree)
 	require.NoError(t, err)
 	assert.NotEmpty(t, remaining, "terminating helpers retain their admission")
@@ -144,8 +144,8 @@ func TestSuspendingWorkspaceReleasesClosedMount(t *testing.T) {
 	require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 	require.NoError(t, controllerutil.SetControllerReference(workspace, pod, scheme))
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(worktree, workspace, home).WithObjects(worktree, workspace, home, pod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-	gate := worktreeownership.MountAccess{Client: kube, Reader: kube}
-	admitted, err := gate.Admit(ctx, worktree, workspace, worktreeownership.WorkspaceHolder(workspace, worktreeownership.Read))
+	gate := worktrees.MountAccess{Client: kube, Reader: kube}
+	admitted, err := gate.Admit(ctx, worktree, workspace, worktrees.WorkspaceHolder(workspace, worktrees.Read))
 	require.NoError(t, err)
 	require.True(t, admitted.Admitted)
 	remaining, err := gate.Close(ctx, worktree)

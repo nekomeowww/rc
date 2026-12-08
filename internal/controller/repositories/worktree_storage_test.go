@@ -23,8 +23,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreestorage"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -191,7 +191,7 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 			require.NoError(t, c.Update(ctx, worktree))
 			// Legacy children keep their creation-time RWX default even on an RWO
 			// source. Only explicit Worktree storage constrains an existing child.
-			plan := worktreestorage.Plan{StorageClassName: cloneStorageTestClass, Size: resource.MustParse("60Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}
+			plan := worktrees.Plan{StorageClassName: cloneStorageTestClass, Size: resource.MustParse("60Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}
 			claimName := volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)
 			claim := worktreeVolumeClaim(worktree, claimName, source.Name, plan, false)
 			require.NoError(t, controllerutil.SetControllerReference(worktree, claim, c.Scheme()))

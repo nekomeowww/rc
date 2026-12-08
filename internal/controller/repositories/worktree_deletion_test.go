@@ -13,8 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreestorage"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -46,7 +46,7 @@ func TestWorktreeDeletionWaitsForPendingClaim(t *testing.T) {
 			admission, err := gate.Acquire(t.Context(), repository, cloneHolder(worktree), true)
 			require.NoError(t, err)
 			require.Equal(t, repositoryaccess.Admitted, admission)
-			claim := worktreeVolumeClaim(worktree, scenario.claimName, repository.Status.VolumeClaimName, worktreestorage.Plan{StorageClassName: repository.Spec.Storage.StorageClassName, Size: repository.Spec.Storage.Size, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
+			claim := worktreeVolumeClaim(worktree, scenario.claimName, repository.Status.VolumeClaimName, worktrees.Plan{StorageClassName: repository.Spec.Storage.StorageClassName, Size: repository.Spec.Storage.Size, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
 			require.NoError(t, controllerutil.SetControllerReference(worktree, claim, kube.Scheme()))
 			claim.Status.Phase = corev1.ClaimPending
 			require.NoError(t, kube.Create(t.Context(), claim))

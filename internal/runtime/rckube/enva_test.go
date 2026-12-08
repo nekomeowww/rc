@@ -25,7 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/enva/pkg/utils"
-	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	processruntime "github.com/nekomeowww/rc/internal/execution"
 )
 
 func TestRuntimeEnvironments(t *testing.T) {

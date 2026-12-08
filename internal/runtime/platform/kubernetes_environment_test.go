@@ -9,8 +9,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
-	"github.com/nekomeowww/rc/internal/domain/workspaces/lifecycle"
+	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/lifecycle"
 )
 
 const testHideKubernetesArgument = "--" + processruntime.HideKubernetesEnvironmentFlag

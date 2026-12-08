@@ -39,10 +39,9 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreebootstrap"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
-	"github.com/nekomeowww/rc/internal/domain/workspaces/lifecycle"
+	"github.com/nekomeowww/rc/internal/lifecycle"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -155,7 +154,7 @@ func TestWorkspaceRuntimeUsesDeferredWorktreeAndLifecycleActions(t *testing.T) {
 	requirements.NoError(kubeClient.Get(ctx, key, pod))
 	requirements.Len(pod.Spec.InitContainers, 4, "run deferred Git bootstrap before user initializers")
 	assertions.Equal(rcplatform.RCKubeInstallContainerName, pod.Spec.InitContainers[0].Name, "install rc-kube before the initializers that run it")
-	assertions.Equal(worktreebootstrap.ContainerName(worktree.Namespace, worktree.Name, worktree.UID), pod.Spec.InitContainers[1].Name)
+	assertions.Equal(worktrees.ContainerName(worktree.Namespace, worktree.Name, worktree.UID), pod.Spec.InitContainers[1].Name)
 	assertions.Equal(testRunnerImage, pod.Spec.InitContainers[1].Image, "use the controller runner for internal Git initialization")
 	bootstrapActions, err := lifecycle.Decode(pod.Spec.InitContainers[1].Command[3])
 	requirements.NoError(err)
@@ -526,7 +525,7 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	holders := worktreeHoldersOf(t, kubeClient, worktree)
 	requirements.Len(holders, 1, "claim each writable Worktree atomically")
 	assertions.Equal(workspace.UID, holders[0].UID, "Workspace UID holds the Worktree writer")
-	assertions.Equal(worktreeownership.Write, holders[0].Mode)
+	assertions.Equal(worktrees.Write, holders[0].Mode)
 	leases := new(coordinationv1.LeaseList)
 	requirements.NoError(kubeClient.List(ctx, leases, client.InNamespace(workspace.Namespace)))
 	assertions.Empty(leases.Items, "Worktree writers no longer use Leases")
@@ -582,9 +581,9 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	currentWorkspace.Spec.Mounts = originalMounts
 	requirements.NoError(kubeClient.Update(ctx, currentWorkspace), "revert blocked topology edit")
 	requirements.NoError(kubeClient.Delete(ctx, activeProcess), "remove active process")
-	foreign := holdset.Holder{Kind: worktreeownership.KindWorkspace, Name: "another", UID: "another-workspace-uid", Mode: worktreeownership.Write}
+	foreign := holdset.Holder{Kind: worktrees.KindWorkspace, Name: "another", UID: "another-workspace-uid", Mode: worktrees.Write}
 	requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
-	requirements.NoError(holdset.Encode(worktree, worktreeownership.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{foreign}}))
+	requirements.NoError(holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{foreign}}))
 	requirements.NoError(kubeClient.Update(ctx, worktree), "simulate Worktree writer loss")
 	_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	requirements.NoError(err, "reconcile Worktree writer conflict")
@@ -782,7 +781,7 @@ func worktreeHoldersOf(t *testing.T, reader client.Reader, worktree *repositorie
 	t.Helper()
 	current := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, reader.Get(context.Background(), client.ObjectKeyFromObject(worktree), current))
-	state, err := worktreeownership.Decode(current)
+	state, err := worktrees.Decode(current)
 	require.NoError(t, err)
 	return state.Holders
 }

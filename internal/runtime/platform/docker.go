@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 
-	"github.com/nekomeowww/rc/internal/domain/workspaces/runtimepolicy"
+	"github.com/nekomeowww/rc/internal/runtimepolicy"
 )
 
 const (

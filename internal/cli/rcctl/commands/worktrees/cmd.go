@@ -19,7 +19,7 @@ import (
 	"github.com/nekomeowww/rc/internal/cli/rcctl/command"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 	repositoryservice "github.com/nekomeowww/rc/internal/cli/rcctl/repositories"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
@@ -103,22 +103,22 @@ func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace 
 	if err := kubeClient.Get(ctx, key, worktree); err != nil {
 		return nil, fmt.Errorf("get Worktree %q: %w", name, err)
 	}
-	if !controllerutil.ContainsFinalizer(worktree, worktreeownership.DeletionFinalizer) {
+	if !controllerutil.ContainsFinalizer(worktree, worktrees.DeletionFinalizer) {
 		before := worktree.DeepCopy()
-		controllerutil.AddFinalizer(worktree, worktreeownership.DeletionFinalizer)
+		controllerutil.AddFinalizer(worktree, worktrees.DeletionFinalizer)
 		if err := kubeClient.Patch(ctx, worktree, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 			return nil, fmt.Errorf("protect Worktree %q deletion: %w", name, err)
 		}
 	}
 
-	blockers, err := worktreeownership.ListReferenceBlockers(ctx, kubeClient, namespace, name)
+	blockers, err := worktrees.ListReferenceBlockers(ctx, kubeClient, namespace, name)
 	if err != nil {
 		return nil, err
 	}
 	if len(blockers) > 0 {
 		return nil, mountedWorktreeError(name, blockers)
 	}
-	state, err := worktreeownership.Decode(worktree)
+	state, err := worktrees.Decode(worktree)
 	if err != nil {
 		return nil, err
 	}
@@ -163,8 +163,8 @@ func runWorktreeList(ctx context.Context, writer io.Writer, kubeClient client.Cl
 	})
 }
 
-func worktreeListItems(worktrees []repositoriesv1alpha1.Worktree) []repositoriesv1alpha1.Worktree {
-	items := slices.Clone(worktrees)
+func worktreeListItems(input []repositoriesv1alpha1.Worktree) []repositoriesv1alpha1.Worktree {
+	items := slices.Clone(input)
 	slices.SortFunc(items, func(left repositoriesv1alpha1.Worktree, right repositoriesv1alpha1.Worktree) int {
 		return strings.Compare(left.Name, right.Name)
 	})
@@ -172,10 +172,10 @@ func worktreeListItems(worktrees []repositoriesv1alpha1.Worktree) []repositories
 	return items
 }
 
-func worktreeListRows(worktrees []repositoriesv1alpha1.Worktree) []worktreeListRow {
-	rows := make([]worktreeListRow, 0, len(worktrees))
-	for index := range worktrees {
-		worktree := &worktrees[index]
+func worktreeListRows(items []repositoriesv1alpha1.Worktree) []worktreeListRow {
+	rows := make([]worktreeListRow, 0, len(items))
+	for index := range items {
+		worktree := &items[index]
 		rows = append(rows, worktreeListRow{
 			name: worktree.Name, ready: meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady),
 			repository: worktreeValueOrDash(worktree.Spec.RepositoryRef.Name), volume: worktreeValueOrDash(worktree.Status.VolumeClaimName),
@@ -206,7 +206,7 @@ func worktreeDetailFields(worktree *repositoriesv1alpha1.Worktree) []clioutput.F
 	}
 
 	ownership := "independent (retained)"
-	if owner := worktreeownership.WorkspaceOwner(worktree); owner != nil {
+	if owner := worktrees.WorkspaceOwner(worktree); owner != nil {
 		ownership = fmt.Sprintf("Workspace %s (UID %s; cascades)", owner.Name, owner.UID)
 	} else if len(worktree.OwnerReferences) > 0 {
 		ownership = "externally owned (inspect ownerReferences)"
@@ -216,7 +216,7 @@ func worktreeDetailFields(worktree *repositoriesv1alpha1.Worktree) []clioutput.F
 		{Name: "Name", Value: worktree.Name},
 		{Name: "Namespace", Value: worktree.Namespace},
 		{Name: "Ownership", Value: ownership},
-		{Name: "Generated for (hint only)", Value: clioutput.ValueOrDash(worktree.Labels[worktreeownership.GeneratedForLabel])},
+		{Name: "Generated for (hint only)", Value: clioutput.ValueOrDash(worktree.Labels[worktrees.GeneratedForLabel])},
 		{Name: "Created", Value: clioutput.Timestamp(worktree.CreationTimestamp)},
 		{Name: "Ready", Value: meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)},
 		{Name: "Repository", Value: clioutput.ValueOrDash(worktree.Spec.RepositoryRef.Name)},

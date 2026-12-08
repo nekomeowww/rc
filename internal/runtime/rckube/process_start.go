@@ -11,7 +11,7 @@ import (
 	"runtime"
 	"time"
 
-	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/runtime/osprocess"
 )
 

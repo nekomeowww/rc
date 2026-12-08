@@ -17,7 +17,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controller/workspaces/executionretention"
-	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	processruntime "github.com/nekomeowww/rc/internal/execution"
 )
 
 func TestTerminalWorkspaceExecExpiresAfterResultWindow(t *testing.T) {

@@ -27,7 +27,7 @@ import (
 	"sync"
 	"time"
 
-	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	processruntime "github.com/nekomeowww/rc/internal/execution"
 )
 
 const protocolCodeBadRequest = "bad_request"

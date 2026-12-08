@@ -39,7 +39,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	commandutil "github.com/nekomeowww/rc/internal/cli/rcctl/command"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
@@ -472,8 +472,8 @@ func TestApplyWorktreeMountWithActiveWriterPersistsIntentAndReportsWriter(t *tes
 			Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1, Reason: testWorktreeReadyReason,
 		}}},
 	}
-	writer := holdset.Holder{Kind: worktreeownership.KindWorktreeExec, Name: "other-writer", UID: "other-writer-uid", Mode: worktreeownership.Write}
-	require.NoError(t, holdset.Encode(worktree, worktreeownership.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
+	writer := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "other-writer", UID: "other-writer-uid", Mode: worktrees.Write}
+	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).Build()
 
 	result, err := applyWorktreeMounts(context.Background(), kubeClient, workspace, workspace.Namespace, []string{worktree.Name}, mountOptions{},

@@ -17,8 +17,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -28,7 +28,7 @@ func legacyWriteLease(t *testing.T, worktree *repositoriesv1alpha1.Worktree, own
 	t.Helper()
 	holder := string(owner.GetUID())
 	lease := &coordinationv1.Lease{
-		ObjectMeta: metav1.ObjectMeta{Name: worktreeownership.LegacyWriteLeaseName(worktree), Namespace: worktree.Namespace, Labels: map[string]string{worktreeownership.LegacyHolderLabel: owner.GetName()}},
+		ObjectMeta: metav1.ObjectMeta{Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: worktree.Namespace, Labels: map[string]string{worktrees.LegacyHolderLabel: owner.GetName()}},
 		Spec:       coordinationv1.LeaseSpec{HolderIdentity: &holder},
 	}
 	require.NoError(t, controllerutil.SetControllerReference(owner, lease, ownershipScheme(t)))
@@ -46,7 +46,7 @@ func holdersOf(t *testing.T, reader client.Reader, worktree *repositoriesv1alpha
 	t.Helper()
 	current := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, reader.Get(t.Context(), client.ObjectKeyFromObject(worktree), current))
-	state, err := worktreeownership.Decode(current)
+	state, err := worktrees.Decode(current)
 	require.NoError(t, err)
 	return state
 }
@@ -68,7 +68,7 @@ func TestUpgradeImportsLegacyWriteLeaseAndMountAnnotationWithoutDeadlock(t *test
 	assert.True(t, changed)
 	state := holdersOf(t, kube, worktree)
 	require.Len(t, state.Holders, 1, "the mount and the Lease are one Workspace holder")
-	assert.Equal(t, worktreeownership.Write, state.Holders[0].Mode)
+	assert.Equal(t, worktrees.Write, state.Holders[0].Mode)
 	assert.Equal(t, workspace.UID, state.Holders[0].UID)
 	assert.True(t, apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(lease), new(coordinationv1.Lease))), "the imported Lease is removed")
 	current := new(repositoriesv1alpha1.Worktree)
@@ -89,7 +89,7 @@ func TestUpgradeImportsLegacyWriteLeaseAndMountAnnotationWithoutDeadlock(t *test
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
 	workspace.Spec.Mounts = nil
 	require.NoError(t, kube.Update(ctx, workspace))
-	require.NoError(t, (worktreeownership.MountAccess{Client: kube, Reader: kube}).ReleaseExcept(ctx, workspace, []repositoriesv1alpha1.Worktree{*current}, nil))
+	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).ReleaseExcept(ctx, workspace, []repositoriesv1alpha1.Worktree{*current}, nil))
 	for range 3 {
 		_, err = r.Reconcile(ctx, request)
 		require.NoError(t, err)
@@ -119,7 +119,7 @@ func TestUpgradeImportsRunningExecLeaseAndKeepsItsJob(t *testing.T) {
 	require.NoError(t, err)
 	state := holdersOf(t, kube, worktree)
 	require.Len(t, state.Holders, 1)
-	assert.Equal(t, worktreeownership.KindWorktreeExec, state.Holders[0].Kind)
+	assert.Equal(t, worktrees.KindWorktreeExec, state.Holders[0].Kind)
 
 	execs := WorktreeExecReconciler{Client: kube, APIReader: kube, Scheme: scheme, RunnerImage: ownershipRunnerImage}
 	_, err = execs.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)})
@@ -151,7 +151,7 @@ func TestLegacyLeaseFromOldRcctlStillBlocksSecondWriter(t *testing.T) {
 	admitted, err = execs.acquireClaim(ctx, second, worktree)
 	require.NoError(t, err)
 	assert.False(t, admitted, "after import the reservation is a holder and still blocks")
-	require.NoError(t, (worktreeownership.MountAccess{Client: kube, Reader: kube}).ReleaseExcept(ctx, workspace, []repositoriesv1alpha1.Worktree{*worktree}, nil))
+	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).ReleaseExcept(ctx, workspace, []repositoriesv1alpha1.Worktree{*worktree}, nil))
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
 	admitted, err = execs.acquireClaim(ctx, second, worktree)
 	require.NoError(t, err)
@@ -179,9 +179,9 @@ func TestSweepNeverRemovesHolderWhosePodsRun(t *testing.T) {
 	scheme := ownershipScheme(t)
 	_, worktree, claim := ownershipStorage(t)
 	live := writingWorkspace(worktree)
-	gone := holdset.Holder{Kind: worktreeownership.KindWorktreeExec, Name: "force-deleted-exec", UID: "force-deleted-exec-uid", Mode: worktreeownership.Write}
-	reader := worktreeownership.WorkspaceHolder(live, worktreeownership.Read)
-	require.NoError(t, holdset.Encode(worktree, worktreeownership.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{gone, reader}}))
+	gone := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "force-deleted-exec", UID: "force-deleted-exec-uid", Mode: worktrees.Write}
+	reader := worktrees.WorkspaceHolder(live, worktrees.Read)
+	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{gone, reader}}))
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "orphaned-writer", Namespace: ownershipNamespace},
 		Spec:       corev1.PodSpec{Volumes: []corev1.Volume{{Name: "orphaned-data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}}},
@@ -244,8 +244,8 @@ func TestForceDeletedWorkspaceHolderDoesNotDeadlockDeletion(t *testing.T) {
 	now := metav1.Now()
 	worktree.DeletionTimestamp = &now
 	// The Workspace's finalizer was removed by hand before it released its holder.
-	gone := worktreeownership.WorkspaceHolder(writingWorkspace(worktree), worktreeownership.Write)
-	require.NoError(t, holdset.Encode(worktree, worktreeownership.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{gone}}))
+	gone := worktrees.WorkspaceHolder(writingWorkspace(worktree), worktrees.Write)
+	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{gone}}))
 	kube := indexedFake(scheme).WithStatusSubresource(worktree).WithObjects(worktree).Build()
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
 	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
@@ -282,7 +282,7 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 	inUse()
 	assert.Equal(t, version, worktree.ResourceVersion, "status is written only on change")
 
-	result, err := (worktreeownership.MountAccess{Client: kube, Reader: kube}).Admit(ctx, worktree, workspace, worktreeownership.WorkspaceHolder(workspace, worktreeownership.Write))
+	result, err := (worktrees.MountAccess{Client: kube, Reader: kube}).Admit(ctx, worktree, workspace, worktrees.WorkspaceHolder(workspace, worktrees.Write))
 	require.NoError(t, err)
 	require.True(t, result.Admitted)
 	require.NoError(t, r.publishUsage(ctx, key))
@@ -290,10 +290,10 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 	assert.Equal(t, metav1.ConditionTrue, condition.Status)
 	assert.Equal(t, repositoriesv1alpha1.WorktreeReasonMountedByWorkspace, condition.Reason)
 	require.Len(t, worktree.Status.UsedBy, 1)
-	assert.Equal(t, repositoriesv1alpha1.UsageReference{Kind: worktreeownership.KindWorkspace, Name: workspace.Name, UID: workspace.UID, Mode: string(worktreeownership.Write), Since: worktree.Status.UsedBy[0].Since}, worktree.Status.UsedBy[0])
+	assert.Equal(t, repositoriesv1alpha1.UsageReference{Kind: worktrees.KindWorkspace, Name: workspace.Name, UID: workspace.UID, Mode: string(worktrees.Write), Since: worktree.Status.UsedBy[0].Since}, worktree.Status.UsedBy[0])
 	assert.NotNil(t, worktree.Status.UsedBy[0].Since)
 
-	require.NoError(t, (worktreeownership.MountAccess{Client: kube, Reader: kube}).ReleaseExcept(ctx, workspace, []repositoriesv1alpha1.Worktree{*worktree}, nil))
+	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).ReleaseExcept(ctx, workspace, []repositoriesv1alpha1.Worktree{*worktree}, nil))
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "outside-reader", Namespace: ownershipNamespace},
 		Spec:       corev1.PodSpec{Volumes: []corev1.Volume{{Name: "outside-data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}}},

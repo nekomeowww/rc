@@ -27,7 +27,7 @@ import (
 	"syscall"
 	"time"
 
-	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	processruntime "github.com/nekomeowww/rc/internal/execution"
 )
 
 const dataPlaneIDPrefix = "envd_"

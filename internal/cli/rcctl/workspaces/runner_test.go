@@ -34,8 +34,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/worktrees"
 )
 
 const runnerTestNamespace = "development"
@@ -71,9 +71,9 @@ func TestRunnerRejectsRepositoryRequirementMissingFromExistingWorkspace(t *testi
 		Repositories: []MountRequest{{Name: "rc", MountName: "rc", Path: "rc"}},
 	})
 	requirements.EqualError(err, `workspace "existing" does not have a mount derived from Repository "rc"`)
-	worktrees := new(repositoriesv1alpha1.WorktreeList)
-	requirements.NoError(kubeClient.List(context.Background(), worktrees), "list Worktrees")
-	requirements.Empty(worktrees.Items, "requirements never mutate an existing Workspace")
+	worktreeList := new(repositoriesv1alpha1.WorktreeList)
+	requirements.NoError(kubeClient.List(context.Background(), worktreeList), "list Worktrees")
+	requirements.Empty(worktreeList.Items, "requirements never mutate an existing Workspace")
 }
 
 func TestRunnerCreatesTemporaryWorkspaceAndWorktreeForRepository(t *testing.T) {
@@ -132,7 +132,7 @@ func TestRunnerCreatesTemporaryWorkspaceAndWorktreeForRepository(t *testing.T) {
 	requirements.NoError(kubeClient.Get(context.Background(), worktreeKey, worktree), "get generated Worktree")
 	assertions.Equal(repository.Name, worktree.Spec.RepositoryRef.Name, "clone selected Repository")
 	assertions.Equal("rc/codex-temporary/rc", worktree.Spec.Branch, "use unique rc branch")
-	assertions.Equal("codex-temporary", worktree.Labels[worktreeownership.GeneratedForLabel], "label cascade ownership")
+	assertions.Equal("codex-temporary", worktree.Labels[worktrees.GeneratedForLabel], "label cascade ownership")
 }
 
 func TestRunnerMarksTemporaryWorkspaceAndOwnsGeneratedWorktree(t *testing.T) {
@@ -356,9 +356,9 @@ func TestRunnerCreatesWorkspaceBeforeGeneratedWorktrees(t *testing.T) {
 
 	_, err := runner.Prepare(context.Background(), RunRequest{Namespace: runnerTestNamespace, Create: true, RetentionPolicy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit, Image: runnerTestImage, Repositories: []MountRequest{{Name: repository.Name}}})
 	requirements.Error(err, "report Workspace create conflict")
-	worktrees := new(repositoriesv1alpha1.WorktreeList)
-	requirements.NoError(kubeClient.List(context.Background(), worktrees), "list Worktrees after rollback")
-	requirements.Empty(worktrees.Items, "do not orphan generated Worktrees")
+	worktreeList := new(repositoriesv1alpha1.WorktreeList)
+	requirements.NoError(kubeClient.List(context.Background(), worktreeList), "list Worktrees after rollback")
+	requirements.Empty(worktreeList.Items, "do not orphan generated Worktrees")
 }
 
 func TestRunnerRollsBackTemporaryTopologyWhenWorktreeCreationFails(t *testing.T) {
@@ -403,13 +403,13 @@ func TestRunnerRollsBackTemporaryTopologyWhenWorktreeCreationFails(t *testing.T)
 	requirements.ErrorContains(err, "injected Worktree creation failure", "report the Worktree creation error")
 	workspace := new(workspacesv1alpha1.Workspace)
 	requirements.Error(kubeClient.Get(context.Background(), client.ObjectKey{Name: "temporary-rollback", Namespace: runnerTestNamespace}, workspace), "delete the partially created Workspace")
-	worktrees := new(repositoriesv1alpha1.WorktreeList)
-	requirements.NoError(kubeClient.List(context.Background(), worktrees), "list Worktrees after rollback")
-	requirements.Len(worktrees.Items, 1, "only the first Worktree was created")
+	worktreeList := new(repositoriesv1alpha1.WorktreeList)
+	requirements.NoError(kubeClient.List(context.Background(), worktreeList), "list Worktrees after rollback")
+	requirements.Len(worktreeList.Items, 1, "only the first Worktree was created")
 	// Cleanup requests deletion; the controller must release clone reservations
 	// and writer protection before the API object can disappear.
-	requirements.False(worktrees.Items[0].DeletionTimestamp.IsZero(), "request deletion of every created Worktree")
-	requirements.Contains(worktrees.Items[0].Finalizers, "repositories.rc.ayaka.io/worktree-delete-protection")
+	requirements.False(worktreeList.Items[0].DeletionTimestamp.IsZero(), "request deletion of every created Worktree")
+	requirements.Contains(worktreeList.Items[0].Finalizers, "repositories.rc.ayaka.io/worktree-delete-protection")
 }
 
 // ROOT CAUSE: command creation used the persistent-machine default even for

@@ -39,8 +39,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
-	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -201,7 +201,7 @@ func (fixture *runtimeRecoveryFixture) admitWriter(t *testing.T, name string) *r
 	t.Helper()
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: fixture.workspace.Namespace, UID: types.UID(name + "-uid")}}
 	require.NoError(t, fixture.client.Create(fixture.ctx, worktree))
-	reason, message, err := fixture.reconciler.admitWorktreeMounts(fixture.ctx, fixture.workspace, []*repositoriesv1alpha1.Worktree{worktree}, map[string]holdset.Mode{name: worktreeownership.Write})
+	reason, message, err := fixture.reconciler.admitWorktreeMounts(fixture.ctx, fixture.workspace, []*repositoriesv1alpha1.Worktree{worktree}, map[string]holdset.Mode{name: worktrees.Write})
 	require.NoError(t, err)
 	require.Empty(t, reason, message)
 	return worktree
@@ -211,10 +211,10 @@ func (fixture *runtimeRecoveryFixture) holdsWriter(t *testing.T, worktree *repos
 	t.Helper()
 	current := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(worktree), current))
-	state, err := worktreeownership.Decode(current)
+	state, err := worktrees.Decode(current)
 	require.NoError(t, err)
-	holder, found := state.Find(worktreeownership.WorkspaceHolder(fixture.workspace, worktreeownership.Write).Key())
-	return found && holder.Mode == worktreeownership.Write
+	holder, found := state.Find(worktrees.WorkspaceHolder(fixture.workspace, worktrees.Write).Key())
+	return found && holder.Mode == worktrees.Write
 }
 
 // restart discards controller memory while preserving only API objects.

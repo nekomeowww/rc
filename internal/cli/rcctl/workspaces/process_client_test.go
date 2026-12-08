@@ -21,7 +21,7 @@ import (
 	"strconv"
 	"testing"
 
-	workspaceadmission "github.com/nekomeowww/rc/internal/domain/workspaces/admission"
+	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"

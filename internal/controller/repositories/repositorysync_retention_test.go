@@ -5,7 +5,7 @@ import (
 	"time"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"

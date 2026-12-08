@@ -36,8 +36,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -331,7 +331,7 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 		if err := runner.Client.Get(ctx, key, worktree); err != nil {
 			return RunTarget{}, fmt.Errorf("get Worktree %q: %w", source.Name, err)
 		}
-		if worktreeownership.MountsClosed(worktree) {
+		if worktrees.MountsClosed(worktree) {
 			return RunTarget{}, fmt.Errorf("worktree %q is being deleted", worktree.Name)
 		}
 		if !meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady) {
@@ -397,7 +397,7 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 	}
 	createdWorkspace = workspace
 	for _, worktree := range generatedWorktrees {
-		worktreeownership.InitializeGenerated(workspace, worktree)
+		worktrees.InitializeGenerated(workspace, worktree)
 		if err := runner.Client.Create(ctx, worktree); err != nil {
 			return RunTarget{}, fmt.Errorf("create generated Worktree %q: %w", worktree.Name, err)
 		}
@@ -409,13 +409,13 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 
 // preflightTarget checks all intended volumes before creating any part of a
 // runtime, so an occupied generated Worktree claim cannot leave a Workspace.
-func (runner *Runner) preflightTarget(ctx context.Context, workspace *workspacesv1alpha1.Workspace, worktrees []*repositoriesv1alpha1.Worktree) error {
+func (runner *Runner) preflightTarget(ctx context.Context, workspace *workspacesv1alpha1.Workspace, targets []*repositoriesv1alpha1.Worktree) error {
 	if workspace.Spec.OS != rcplatform.Darwin {
 		if err := volumeclaim.Preflight(ctx, runner.Client, workspace, volumeclaim.WorkspaceHome, 0); err != nil {
 			return err
 		}
 	}
-	for _, worktree := range worktrees {
+	for _, worktree := range targets {
 		if err := volumeclaim.Preflight(ctx, runner.Client, worktree, volumeclaim.Worktree, 0); err != nil {
 			return err
 		}
@@ -423,7 +423,7 @@ func (runner *Runner) preflightTarget(ctx context.Context, workspace *workspaces
 	return nil
 }
 
-func (runner *Runner) rollbackTarget(ctx context.Context, workspace *workspacesv1alpha1.Workspace, worktrees []*repositoriesv1alpha1.Worktree, cause error) error {
+func (runner *Runner) rollbackTarget(ctx context.Context, workspace *workspacesv1alpha1.Workspace, targets []*repositoriesv1alpha1.Worktree, cause error) error {
 	if cause == nil {
 		return nil
 	}
@@ -433,7 +433,7 @@ func (runner *Runner) rollbackTarget(ctx context.Context, workspace *workspacesv
 			cause = errors.Join(cause, fmt.Errorf("delete Workspace %q after preparation failed: %w", workspace.Name, err))
 		}
 	}
-	for _, worktree := range worktrees {
+	for _, worktree := range targets {
 		if err := runner.Client.Delete(cleanupContext, worktree); err != nil && !apierrors.IsNotFound(err) {
 			cause = errors.Join(cause, fmt.Errorf("delete generated Worktree %q after preparation failed: %w", worktree.Name, err))
 		}

@@ -27,8 +27,8 @@ import (
 	"github.com/nekomeowww/bo"
 	"github.com/spf13/cobra"
 
-	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
-	"github.com/nekomeowww/rc/internal/domain/workspaces/lifecycle"
+	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/lifecycle"
 	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 )

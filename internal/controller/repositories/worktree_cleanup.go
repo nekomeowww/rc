@@ -16,8 +16,8 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -37,7 +37,7 @@ type cleanupWait struct {
 // act on. Otherwise wait names what cleanup is waiting for.
 func (r *WorktreeReconciler) prepareWorktreeCleanup(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) (string, *cleanupWait, error) {
 	log := logf.FromContext(ctx)
-	remaining, err := (worktreeownership.MountAccess{Client: r.Client, Reader: r.APIReader}).Close(ctx, worktree)
+	remaining, err := (worktrees.MountAccess{Client: r.Client, Reader: r.APIReader}).Close(ctx, worktree)
 	if err != nil {
 		return "", nil, err
 	}
@@ -47,7 +47,7 @@ func (r *WorktreeReconciler) prepareWorktreeCleanup(ctx context.Context, worktre
 	if wait, err := r.cleanupReferenceWait(ctx, worktree); err != nil || wait != nil {
 		return "", wait, err
 	}
-	legacy, err := worktreeownership.LegacyWriterOf(ctx, r.APIReader, worktree)
+	legacy, err := worktrees.LegacyWriterOf(ctx, r.APIReader, worktree)
 	if err != nil {
 		return "", nil, fmt.Errorf("check legacy Worktree write Lease: %w", err)
 	}
@@ -92,7 +92,7 @@ func holderWait(remaining []holdset.Holder) *cleanupWait {
 	readers := make([]string, 0, len(remaining))
 	for _, holder := range remaining {
 		name := holder.Kind + "/" + holder.Name
-		if holder.Mode == worktreeownership.Write {
+		if holder.Mode == worktrees.Write {
 			writers = append(writers, name)
 		} else {
 			readers = append(readers, name)
@@ -150,7 +150,7 @@ func (r *WorktreeReconciler) cleanupReferenceBlockers(ctx context.Context, workt
 	if worktree.DeletionTimestamp.IsZero() {
 		return nil, nil
 	}
-	return worktreeownership.ReferenceBlockers(ctx, r.Client, worktree.Namespace, worktree.Name)
+	return worktrees.ReferenceBlockers(ctx, r.Client, worktree.Namespace, worktree.Name)
 }
 
 // reconcileStorageDeletion handles a direct PVC DELETE without deleting its
@@ -172,7 +172,7 @@ func (r *WorktreeReconciler) reconcileStorageDeletion(ctx context.Context, workt
 		if err := r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleting", "Storage deletion requested; waiting for PVC cleanup"); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := worktreeownership.ReleaseVolumeProtection(ctx, r.Client, claim); err != nil {
+		if err := worktrees.ReleaseVolumeProtection(ctx, r.Client, claim); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: worktreeRequeueDelay}, nil

@@ -6,7 +6,7 @@ import (
 	"context"
 	"time"
 
-	workspaceadmission "github.com/nekomeowww/rc/internal/domain/workspaces/admission"
+	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"

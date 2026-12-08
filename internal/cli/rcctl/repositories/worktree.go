@@ -17,8 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreestorage"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -115,7 +115,7 @@ func (c *WorktreeClient) Wait(ctx context.Context, worktree *repositoriesv1alpha
 		if condition.Status == metav1.ConditionFalse {
 			switch condition.Reason {
 			// Planner rejections of immutable Worktree input cannot recover.
-			case worktreestorage.SizeTooSmall, worktreestorage.StorageInvalid,
+			case worktrees.SizeTooSmall, worktrees.StorageInvalid,
 				"RepositoryNotFound", repositoryaccess.FailedReason, "VolumeClaimConflict", "VolumeClaimSpecChanged", "VolumeClaimLost", bootstrapFailedReason, "BootstrapJobConflict":
 				result = current
 				return true, nil

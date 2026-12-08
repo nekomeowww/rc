@@ -37,9 +37,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreebootstrap"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
-	"github.com/nekomeowww/rc/internal/domain/workspaces/runtimepolicy"
+	"github.com/nekomeowww/rc/internal/runtimepolicy"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -262,10 +261,10 @@ func (r *WorktreeExecReconciler) readyWorktree(ctx context.Context, exec *reposi
 		}
 		return nil, fmt.Errorf("get Worktree: %w", err)
 	}
-	if worktreeownership.MountsClosed(worktree) {
+	if worktrees.MountsClosed(worktree) {
 		return nil, fmt.Errorf("referenced Worktree is being deleted")
 	}
-	if !worktreeownership.ReadyAtCurrentGeneration(worktree) || worktree.Status.VolumeClaimName == "" {
+	if !worktrees.ReadyAtCurrentGeneration(worktree) || worktree.Status.VolumeClaimName == "" {
 		return nil, errWorktreeNotReady
 	}
 
@@ -276,7 +275,7 @@ func (r *WorktreeExecReconciler) readyWorktree(ctx context.Context, exec *reposi
 // Worktree, the same object the deletion fence closes. A legacy write Lease
 // held by anyone else still blocks it until that Lease disappears.
 func (r *WorktreeExecReconciler) acquireClaim(ctx context.Context, exec *repositoriesv1alpha1.WorktreeExec, worktree *repositoriesv1alpha1.Worktree) (bool, error) {
-	legacy, err := worktreeownership.LegacyWriterOf(ctx, r.APIReader, worktree)
+	legacy, err := worktrees.LegacyWriterOf(ctx, r.APIReader, worktree)
 	if err != nil {
 		return false, fmt.Errorf("check legacy Worktree write Lease: %w", err)
 	}
@@ -297,23 +296,23 @@ func (r *WorktreeExecReconciler) releaseClaim(ctx context.Context, exec *reposit
 	if err := r.access().Release(ctx, key, "", execHolder(exec).Key()); err != nil {
 		return fmt.Errorf("release Worktree writer: %w", err)
 	}
-	return worktreeownership.ReleaseLegacyWriteLeases(ctx, r.Client, r.APIReader, exec.Namespace, exec.Name, exec.UID, nil)
+	return worktrees.ReleaseLegacyWriteLeases(ctx, r.Client, r.APIReader, exec.Namespace, exec.Name, exec.UID, nil)
 }
 
-func (r *WorktreeExecReconciler) access() worktreeownership.MountAccess {
-	return worktreeownership.MountAccess{Client: r.Client, Reader: r.APIReader}
+func (r *WorktreeExecReconciler) access() worktrees.MountAccess {
+	return worktrees.MountAccess{Client: r.Client, Reader: r.APIReader}
 }
 
 func execHolder(exec *repositoriesv1alpha1.WorktreeExec) holdset.Holder {
-	return holdset.HolderFor(worktreeownership.KindWorktreeExec, exec, worktreeownership.Write)
+	return holdset.HolderFor(worktrees.KindWorktreeExec, exec, worktrees.Write)
 }
 
 func worktreeExecJob(exec *repositoriesv1alpha1.WorktreeExec, worktree *repositoriesv1alpha1.Worktree, runnerImage string) *batchv1.Job {
 	backoffLimit := int32(0)
 	ttl := execJobTTLSeconds
 	allowPrivilegeEscalation := false
-	root := worktreebootstrap.VolumeRootMountPath(worktree.Name)
-	workingDirectory := worktreebootstrap.NativeWorktreeMountPath(worktree.Name)
+	root := worktrees.VolumeRootMountPath(worktree.Name)
+	workingDirectory := worktrees.NativeWorktreeMountPath(worktree.Name)
 	if worktree.Status.WorktreePath == workerMountPath {
 		workingDirectory = root
 	}

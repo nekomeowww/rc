@@ -20,7 +20,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspacecontroller "github.com/nekomeowww/rc/internal/controller/workspaces"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/internal/worktrees"
 )
 
 func TestMountInsertedAfterFinalDeletionListIsNeverAdmitted(t *testing.T) {
@@ -74,7 +74,7 @@ func TestExecCannotStartAfterClose(t *testing.T) {
 				injected = true
 				// ROOT CAUSE: a writer that resolved Ready before the fence must not
 				// create its Job once the fence has committed.
-				remaining, err := (worktreeownership.MountAccess{Client: c, Reader: c}).Close(ctx, worktree)
+				remaining, err := (worktrees.MountAccess{Client: c, Reader: c}).Close(ctx, worktree)
 				require.NoError(t, err)
 				require.Empty(t, remaining)
 			}
@@ -89,7 +89,7 @@ func TestExecCannotStartAfterClose(t *testing.T) {
 	require.NoError(t, kube.List(ctx, jobs))
 	assert.Empty(t, jobs.Items, "admission after Close cannot reopen the Worktree")
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
-	state, err := worktreeownership.Decode(worktree)
+	state, err := worktrees.Decode(worktree)
 	require.NoError(t, err)
 	assert.True(t, state.Closed)
 	assert.Empty(t, state.Holders, "the rejected exec holds nothing")

@@ -53,7 +53,7 @@ func TestPackageImportBoundaries(t *testing.T) {
 			listDeps(t, "./cmd/rc-manager"),
 			"github.com/nekomeowww/rc/internal/runtime/rckube",
 			"github.com/nekomeowww/rc/internal/runtime/osprocess",
-			"github.com/nekomeowww/rc/internal/dataplane/sandbox",
+			"github.com/nekomeowww/rc/internal/datad/sandbox",
 			"github.com/nekomeowww/rc/internal/cli/rcctl",
 		)
 	})
@@ -63,7 +63,7 @@ func TestPackageImportBoundaries(t *testing.T) {
 		assertNoPrefix(t,
 			listDeps(t, "./cmd/rc-kube"),
 			"github.com/nekomeowww/rc/internal/controller",
-			"github.com/nekomeowww/rc/internal/dataplane/gateway",
+			"github.com/nekomeowww/rc/internal/datad/gateway",
 			"github.com/nekomeowww/rc/internal/cli/rcctl",
 		)
 	})

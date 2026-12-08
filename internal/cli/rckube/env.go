@@ -34,7 +34,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/registry"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/enva/pkg/utils"
-	"github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	"github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/pkg/filecopy"
 )
 

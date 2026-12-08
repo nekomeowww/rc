@@ -19,7 +19,7 @@ package rckube
 import (
 	"time"
 
-	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	processruntime "github.com/nekomeowww/rc/internal/execution"
 )
 
 // NOTICE: Adding an action or an optional field keeps the version. An older

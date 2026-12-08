@@ -42,11 +42,9 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreebootstrap"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreestorage"
-	"github.com/nekomeowww/rc/internal/domain/workspaces/runtimepolicy"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/runtimepolicy"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -63,7 +61,7 @@ const (
 	worktreeManagedByValue     = "rc"
 	worktreeRequeueDelay       = 2 * time.Second
 	gitCheckoutSubcommand      = "checkout"
-	worktreeDeletionFinalizer  = worktreeownership.DeletionFinalizer
+	worktreeDeletionFinalizer  = worktrees.DeletionFinalizer
 )
 
 // WorktreeReconciler reconciles an independent child volume and the Git
@@ -136,7 +134,7 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 	}
 	// Handle storage deletion before Repository readiness or checkout work. The
 	// parent may already be absent; that must not strand a PVC finalizer.
-	if worktreeownership.MountsClosed(worktree) || (claim == nil && worktree.Status.VolumeClaimName != "") || (claim != nil && metav1.IsControlledBy(claim, worktree) && !claim.DeletionTimestamp.IsZero()) {
+	if worktrees.MountsClosed(worktree) || (claim == nil && worktree.Status.VolumeClaimName != "") || (claim != nil && metav1.IsControlledBy(claim, worktree) && !claim.DeletionTimestamp.IsZero()) {
 		return r.reconcileStorageDeletion(ctx, worktree)
 	}
 	if volumeclaim.IsConflict(err) {
@@ -193,7 +191,7 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 			}
 			source = nil
 		}
-		plan, planErr := worktreestorage.PlanClone(source, repository, worktree.Spec.Storage)
+		plan, planErr := worktrees.PlanClone(source, repository, worktree.Spec.Storage)
 		if planErr != nil {
 			// No child was created: rejected planning must not retain a reservation
 			// that would prevent Repository sync or expansion from making progress.
@@ -235,11 +233,11 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 	// Worktree status is a repairable projection: creation may have committed
 	// before status, and an older controller may have recorded the wrong source.
 	// Recover only from this owned child's immutable source references.
-	sourceClaimName, sourceErr := worktreestorage.CloneSourceName(claim)
+	sourceClaimName, sourceErr := worktrees.CloneSourceName(claim)
 	if sourceErr != nil {
 		return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "VolumeClaimSpecChanged", sourceErr.Error(), claim.Name, "", worktreePath)
 	}
-	if err := worktreeownership.EnsureVolumeProtection(ctx, r.Client, claim); err != nil {
+	if err := worktrees.EnsureVolumeProtection(ctx, r.Client, claim); err != nil {
 		return ctrl.Result{}, err
 	}
 	if !worktreeClaimMatches(claim, worktree.Spec.Storage) {
@@ -278,7 +276,7 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		worktree.Status.ObservedGeneration == worktree.Generation {
 		return ctrl.Result{}, nil
 	}
-	if worktreebootstrap.Deferred(worktree) {
+	if worktrees.Deferred(worktree) {
 		legacyJob := new(batchv1.Job)
 		legacyKey := types.NamespacedName{Name: worktreeBootstrapJobName(worktree), Namespace: worktree.Namespace}
 		if err := r.Get(ctx, legacyKey, legacyJob); errors.IsNotFound(err) {
@@ -363,7 +361,7 @@ func (r *WorktreeReconciler) reconcileDelete(ctx context.Context, worktree *repo
 		// Foreground GC has already cancelled a terminating claim. It cannot bind
 		// now: release our guard, then wait for PVC/provisioner cleanup instead of
 		// waiting forever for ClaimBound. Keep the source reservation until absent.
-		if err := worktreeownership.ReleaseVolumeProtection(ctx, r.Client, claim); err != nil {
+		if err := worktrees.ReleaseVolumeProtection(ctx, r.Client, claim); err != nil {
 			return ctrl.Result{}, err
 		}
 		if !claim.DeletionTimestamp.IsZero() {
@@ -439,10 +437,10 @@ func (r *WorktreeReconciler) reconcileWorkspaceBootstrap(ctx context.Context, wo
 	if err := r.List(ctx, pods, client.InNamespace(worktree.Namespace)); err != nil {
 		return fmt.Errorf("list Pods while observing Workspace Worktree initialization: %w", err)
 	}
-	containerName := worktreebootstrap.ContainerName(worktree.Namespace, worktree.Name, worktree.UID)
+	containerName := worktrees.ContainerName(worktree.Namespace, worktree.Name, worktree.UID)
 	initializing := false
 	failedMessage := ""
-	generatedWorkspace := worktree.Labels[worktreeownership.GeneratedForLabel]
+	generatedWorkspace := worktree.Labels[worktrees.GeneratedForLabel]
 	for index := range pods.Items {
 		pod := &pods.Items[index]
 		if !podUsesPersistentVolumeClaim(pod, claimName) {
@@ -503,7 +501,7 @@ func (r *WorktreeReconciler) reconcileWorkspaceBootstrap(ctx context.Context, wo
 func worktreeVolumeClaim(
 	worktree *repositoriesv1alpha1.Worktree,
 	claimName, sourceClaimName string,
-	plan worktreestorage.Plan,
+	plan worktrees.Plan,
 	expandable bool,
 ) *corev1.PersistentVolumeClaim {
 	size := plan.Size.DeepCopy()
@@ -516,7 +514,7 @@ func worktreeVolumeClaim(
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        claimName,
 			Namespace:   worktree.Namespace,
-			Finalizers:  []string{worktreeownership.VolumeProtectionFinalizer},
+			Finalizers:  []string{worktrees.VolumeProtectionFinalizer},
 			Annotations: annotations,
 			Labels: map[string]string{
 				worktreeManagedByLabel:  worktreeManagedByValue,
@@ -592,7 +590,7 @@ func allowsVolumeExpansion(ctx context.Context, reader client.Reader, name strin
 }
 
 // worktreeClaimMatches validates immutable explicit storage intent. Clone source
-// validation moved to worktreestorage.CloneSourceName so recovery no longer
+// validation moved to worktrees.CloneSourceName so recovery no longer
 // compares committed identity to mutable Repository or Worktree status.
 // Inherited defaults belong to the existing PVC, including legacy RWX defaults.
 func worktreeClaimMatches(claim *corev1.PersistentVolumeClaim, override *repositoriesv1alpha1.WorktreeStorageSpec) bool {
@@ -686,7 +684,7 @@ func worktreeBootstrapJobName(worktree *repositoriesv1alpha1.Worktree) string {
 
 func worktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimName, runnerImage string) *batchv1.Job {
 	gitArgs := worktreeCheckoutArgs(worktree)
-	volumeRootMountPath := worktreebootstrap.VolumeRootMountPath(worktree.Name)
+	volumeRootMountPath := worktrees.VolumeRootMountPath(worktree.Name)
 	noCheckout := fmt.Sprintf("%t", worktree.Spec.NoCheckout)
 
 	backoffLimit := int32(0)
@@ -818,7 +816,7 @@ func (r *WorktreeReconciler) setWorktreeStatus(ctx context.Context, worktree *re
 				ObservedGeneration: current.Generation, Reason: reason, Message: message,
 			})
 		}
-		if claimName == "" || worktreebootstrap.Deferred(current) {
+		if claimName == "" || worktrees.Deferred(current) {
 			current.Status.JobName = ""
 		} else if current.Status.JobName == "" || status != metav1.ConditionTrue {
 			current.Status.JobName = worktreeBootstrapJobName(current)
@@ -858,7 +856,7 @@ func (r *WorktreeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &repositoriesv1alpha1.Worktree{}, worktreeRepositoryIndex, worktreeRepositoryIndexValues); err != nil {
 		return fmt.Errorf("index Worktrees by Repository: %w", err)
 	}
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.Workspace{}, worktreeownership.WorkspaceWorktreeIndex, worktreeownership.WorkspaceWorktreeIndexValues); err != nil {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.Workspace{}, worktrees.WorkspaceWorktreeIndex, worktrees.WorkspaceWorktreeIndexValues); err != nil {
 		return fmt.Errorf("index Workspaces by mounted Worktree: %w", err)
 	}
 	return ctrl.NewControllerManagedBy(mgr).

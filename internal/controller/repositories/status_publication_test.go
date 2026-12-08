@@ -20,7 +20,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -198,11 +198,11 @@ func TestWorktreeDeletionBlockedNamesBlockers(t *testing.T) {
 	// A legacy Lease from an older controller still blocks after the holders drain.
 	legacyWriter := "legacy-writer-uid"
 	lease := &coordinationv1.Lease{
-		ObjectMeta: metav1.ObjectMeta{Name: worktreeownership.LegacyWriteLeaseName(worktree), Namespace: ownershipNamespace, Labels: map[string]string{worktreeownership.LegacyHolderLabel: "legacy-exec"}},
+		ObjectMeta: metav1.ObjectMeta{Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: ownershipNamespace, Labels: map[string]string{worktrees.LegacyHolderLabel: "legacy-exec"}},
 		Spec:       coordinationv1.LeaseSpec{HolderIdentity: &legacyWriter},
 	}
-	writer := holdset.Holder{Kind: worktreeownership.KindWorktreeExec, Name: "busy-exec", UID: "busy-exec-uid", Mode: worktreeownership.Write}
-	require.NoError(t, holdset.Encode(worktree, worktreeownership.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
+	writer := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "busy-exec", UID: "busy-exec-uid", Mode: worktrees.Write}
+	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "reader", Namespace: ownershipNamespace},
 		Spec:       corev1.PodSpec{Volumes: []corev1.Volume{{Name: statusVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}}},
@@ -228,7 +228,7 @@ func TestWorktreeDeletionBlockedNamesBlockers(t *testing.T) {
 		unblock func()
 	}{
 		{repositoriesv1alpha1.DeletionBlockedReasonWaitingForWriter, "WorktreeExec/busy-exec", func() {
-			require.NoError(t, (worktreeownership.MountAccess{Client: kube, Reader: kube}).Release(ctx, request.NamespacedName, worktree.UID, writer.Key()))
+			require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).Release(ctx, request.NamespacedName, worktree.UID, writer.Key()))
 		}},
 		{repositoriesv1alpha1.DeletionBlockedReasonWaitingForMounts, ownershipWorkspaceName, func() { require.NoError(t, kube.Delete(ctx, workspace)) }},
 		{repositoriesv1alpha1.DeletionBlockedReasonWaitingForWriter, "legacy-exec", func() { require.NoError(t, kube.Delete(ctx, lease)) }},
@@ -285,7 +285,7 @@ func TestDirectPVCDeletionDoesNotPublishDeletionBlocked(t *testing.T) {
 	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
 	assert.Nil(t, deletionBlocked(t, kube, worktree), "storage deletion of a live Worktree is not Worktree deletion")
-	assert.True(t, worktreeownership.MountsClosed(worktree))
+	assert.True(t, worktrees.MountsClosed(worktree))
 }
 
 func TestRepositoryDeletionBlockedReportsGarbageCollectionWaits(t *testing.T) {

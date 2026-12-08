@@ -10,10 +10,11 @@ cmd/rcctl/main.go              CLI entry
 apis/<group>/<version>/*       CRD schemas (+kubebuilder markers) & generated SDKs
 pkg/k8s/*                      Native Kubernetes / controller-runtime primitives (conditions, holdset, volumeclaim)
 internal/controller/*          Control plane reconcilers & controller-only policies (repositories, workspaces, executionretention)
-internal/domain/*              Shared CRD domain rules used across controllers & CLI (repositories/*, workspaces/*)
+internal/datad/*               Data Plane Gateway (manager) and sandbox protocol servers (rc-kube)
 internal/runtime/*             Pod spec builders & in-pod daemon runtime (platform, native, rckube, osprocess)
-internal/dataplane/*           Data Plane Gateway (manager) and sandbox protocol servers (rc-kube)
 internal/cli/*                 Binary-specific CLI commands, flags, and rcctl client wrappers (manager, rckube, rcctl/*)
+internal/worktrees/*           Merged Worktree ownership, bootstrap, and clone storage planning
+internal/execution/*           Workspace execution runtime, activation, and service specs
 internal/metrics/*             Manager-only OpenTelemetry metrics
 config/crd/bases/*             Generated CRDs (DO NOT EDIT)
 config/rbac/role.yaml          Generated RBAC (DO NOT EDIT)

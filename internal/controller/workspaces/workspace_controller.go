@@ -48,14 +48,13 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreebootstrap"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
-	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
-	"github.com/nekomeowww/rc/internal/domain/workspaces/lifecycle"
+	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/lifecycle"
 	"github.com/nekomeowww/rc/internal/metrics"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/version"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -66,7 +65,7 @@ const (
 	workspaceManagedByLabel        = "workspaces.rc.ayaka.io/workspace"
 	workspaceRootMountPath         = "/workspace"
 	workspaceDependencyRequeue     = 2 * time.Second
-	workspaceFinalizer             = worktreeownership.WorkspaceCleanupFinalizer
+	workspaceFinalizer             = worktrees.WorkspaceCleanupFinalizer
 	workspaceImageAnnotation       = "workspaces.rc.ayaka.io/runtime-image"
 	workspaceRevisionAnnotation    = "workspaces.rc.ayaka.io/source-revision"
 	// workspaceEnvironmentAnnotation records, on a home, the Home
@@ -984,7 +983,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 			if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: mount.WorktreeRef.Name}, captured); err != nil {
 				return nil, "", "", err
 			}
-			if captured.Status.VolumeClaimName != volume.PersistentVolumeClaim.ClaimName || worktreeownership.MountsClosed(captured) {
+			if captured.Status.VolumeClaimName != volume.PersistentVolumeClaim.ClaimName || worktrees.MountsClosed(captured) {
 				return resolved, reasonWorktreeDeleting, "Worktree changed while resolving the mount", nil
 			}
 			resolved.worktreeMounts = append(resolved.worktreeMounts, captured)
@@ -998,7 +997,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 			if err := r.Get(ctx, types.NamespacedName{Name: mount.WorktreeRef.Name, Namespace: workspace.Namespace}, worktree); err != nil {
 				return nil, "", "", fmt.Errorf("get Worktree mount mode: %w", err)
 			}
-			if worktreebootstrap.Deferred(worktree) {
+			if worktrees.Deferred(worktree) {
 				resolved.staticWorktreeMounts = append(resolved.staticWorktreeMounts, mount)
 			} else {
 				resolved.hotMounts = append(resolved.hotMounts, hotWorktreeMount{
@@ -1014,7 +1013,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 		resolved.volumes = append(resolved.volumes, volume)
 		resolved.volumeMounts = append(resolved.volumeMounts, volumeMount)
 		if mount.WorktreeRef != nil && volumeMount.SubPath != "" {
-			rootMountPath := resolved.runtime.MountPath(worktreebootstrap.VolumeRootMountPath(mount.WorktreeRef.Name))
+			rootMountPath := resolved.runtime.MountPath(worktrees.VolumeRootMountPath(mount.WorktreeRef.Name))
 			if index, exists := worktreeRootMountIndexes[rootMountPath]; exists {
 				// Native Git metadata is shared by every visible mount of the same
 				// Worktree, so its hidden root must be writable when any mount is writable.
@@ -1134,13 +1133,13 @@ func (r *WorkspaceReconciler) resolveWorkspaceMount(ctx context.Context, namespa
 			}
 			return volume, volumeMount, nil, nil, "", "", fmt.Errorf("get mounted Worktree: %w", err)
 		}
-		if worktreeownership.MountsClosed(worktree) {
+		if worktrees.MountsClosed(worktree) {
 			return volume, volumeMount, nil, nil, reasonWorktreeDeleting, fmt.Sprintf("Mounted Worktree %s is being deleted or has lost its storage", worktree.Name), nil
 		}
 
 		ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
 		worktreeReady := ready != nil && ready.Status == metav1.ConditionTrue
-		deferred := worktreebootstrap.Deferred(worktree)
+		deferred := worktrees.Deferred(worktree)
 		volumeReady := meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady)
 		if (!worktreeReady && (!deferred || !volumeReady)) || worktree.Status.VolumeClaimName == "" {
 			return volume, volumeMount, nil, nil, "WorktreeNotReady", fmt.Sprintf("Mounted Worktree %s is not ready", worktree.Name), nil
@@ -1156,12 +1155,12 @@ func (r *WorkspaceReconciler) resolveWorkspaceMount(ctx context.Context, namespa
 				return volume, volumeMount, nil, nil, "WorktreeNotReady", "Deferred Worktree initialization requires a writable mount", nil
 			}
 			initializer = &workspaceInitializer{
-				name:   worktreebootstrap.ContainerName(worktree.Namespace, worktree.Name, worktree.UID),
+				name:   worktrees.ContainerName(worktree.Namespace, worktree.Name, worktree.UID),
 				image:  r.RunnerImage,
-				action: worktreebootstrap.Action(worktree.Spec.Branch, volumeMount.MountPath),
+				action: worktrees.Action(worktree.Spec.Branch, volumeMount.MountPath),
 			}
 			if platform.OS() == corev1.Windows {
-				initializer.action = worktreebootstrap.WindowsAction(worktree.Spec.Branch, volumeMount.MountPath)
+				initializer.action = worktrees.WindowsAction(worktree.Spec.Branch, volumeMount.MountPath)
 			}
 		}
 		if !mount.ReadOnly {

@@ -26,9 +26,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreebootstrap"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -64,7 +63,7 @@ var _ = Describe("Worktree Controller", func() {
 		worktree := &repositoriesv1alpha1.Worktree{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: worktreeName, Namespace: testNamespace,
-				Labels: map[string]string{worktreeownership.GeneratedForLabel: generatedWorkspaceTestName},
+				Labels: map[string]string{worktrees.GeneratedForLabel: generatedWorkspaceTestName},
 			},
 			Spec: repositoriesv1alpha1.WorktreeSpec{
 				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName},
@@ -95,7 +94,7 @@ var _ = Describe("Worktree Controller", func() {
 		job := new(batchv1.Job)
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: worktreeBootstrapJobName(worktree), Namespace: testNamespace}, job))).To(BeTrue())
 
-		containerName := worktreebootstrap.ContainerName(persisted.Namespace, persisted.Name, persisted.UID)
+		containerName := worktrees.ContainerName(persisted.Namespace, persisted.Name, persisted.UID)
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: generatedWorkspaceTestName, Namespace: testNamespace},
 			Spec: corev1.PodSpec{
@@ -124,7 +123,7 @@ var _ = Describe("Worktree Controller", func() {
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "generated-worktree",
 				Namespace: testNamespace,
-				Labels:    map[string]string{worktreeownership.GeneratedForLabel: generatedWorkspaceTestName},
+				Labels:    map[string]string{worktrees.GeneratedForLabel: generatedWorkspaceTestName},
 			},
 			Spec: repositoriesv1alpha1.WorktreeSpec{
 				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "repository-parent"},
@@ -132,7 +131,7 @@ var _ = Describe("Worktree Controller", func() {
 			},
 		}
 
-		action := worktreebootstrap.Action(worktree.Spec.Branch, workerMountPath)
+		action := worktrees.Action(worktree.Spec.Branch, workerMountPath)
 		Expect(worktreePath(worktree)).To(Equal(workerMountPath))
 		Expect(action.Command).To(ContainElement(worktree.Spec.Branch))
 		Expect(action.Command[2]).To(ContainSubstring("checkout -b"))
@@ -491,8 +490,8 @@ var _ = Describe("Worktree Controller", func() {
 		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
 			Name: "delete-in-use", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer},
 		}}
-		writer := holdset.Holder{Kind: worktreeownership.KindWorkspace, Name: testDeveloperName, UID: testWorkspaceUID, Mode: worktreeownership.Write}
-		Expect(holdset.Encode(worktree, worktreeownership.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}})).To(Succeed())
+		writer := holdset.Holder{Kind: worktrees.KindWorkspace, Name: testDeveloperName, UID: testWorkspaceUID, Mode: worktrees.Write}
+		Expect(holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}})).To(Succeed())
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 		reconciler := &WorktreeReconciler{Client: client, APIReader: client, Scheme: scheme, RunnerImage: testRunnerImage}
 

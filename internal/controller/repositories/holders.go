@@ -13,8 +13,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -22,9 +22,9 @@ import (
 // this controller cannot look up. Unknown kinds are never treated as gone.
 func holderOwner(kind string) client.Object {
 	switch kind {
-	case worktreeownership.KindWorkspace:
+	case worktrees.KindWorkspace:
 		return new(workspacesv1alpha1.Workspace)
-	case worktreeownership.KindWorktreeExec:
+	case worktrees.KindWorktreeExec:
 		return new(repositoriesv1alpha1.WorktreeExec)
 	case repositoryaccess.KindWorktree:
 		return new(repositoriesv1alpha1.Worktree)
@@ -97,7 +97,7 @@ func (r *WorktreeReconciler) reconcileWorktreeHolders(ctx context.Context, workt
 // cleanup. The holder is recorded before the Lease is deleted, so a writer is
 // never invisible to admission.
 func (r *WorktreeReconciler) importLegacyWriter(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) (bool, error) {
-	legacy, err := worktreeownership.LegacyWriterOf(ctx, r.APIReader, worktree)
+	legacy, err := worktrees.LegacyWriterOf(ctx, r.APIReader, worktree)
 	if err != nil || legacy == nil || legacy.Deletion || legacy.Holder == "" {
 		return false, err
 	}
@@ -105,19 +105,19 @@ func (r *WorktreeReconciler) importLegacyWriter(ctx context.Context, worktree *r
 	if reference == nil || reference.UID != legacy.Holder {
 		return false, nil
 	}
-	holder := holdset.Holder{Kind: reference.Kind, Name: reference.Name, UID: reference.UID, Mode: worktreeownership.Write, Since: legacy.Lease.CreationTimestamp}
+	holder := holdset.Holder{Kind: reference.Kind, Name: reference.Name, UID: reference.UID, Mode: worktrees.Write, Since: legacy.Lease.CreationTimestamp}
 	wanted, err := r.legacyWriterWanted(ctx, worktree, holder)
 	if err != nil || !wanted {
 		return false, err
 	}
-	store := (worktreeownership.MountAccess{Client: r.Client, Reader: r.APIReader}).Store(client.ObjectKeyFromObject(worktree), worktree.UID)
+	store := (worktrees.MountAccess{Client: r.Client, Reader: r.APIReader}).Store(client.ObjectKeyFromObject(worktree), worktree.UID)
 	imported, held := false, false
 	if _, err := holdset.Update(ctx, store, func(obj client.Object, state *holdset.State) (bool, error) {
 		imported, held = false, false
 		if obj == nil {
 			return false, nil
 		}
-		if existing, found := state.Find(holder.Key()); found && existing.Mode == worktreeownership.Write {
+		if existing, found := state.Find(holder.Key()); found && existing.Mode == worktrees.Write {
 			held = true
 			return false, nil
 		}
@@ -129,7 +129,7 @@ func (r *WorktreeReconciler) importLegacyWriter(ctx context.Context, worktree *r
 		}
 		// An older rcctl may have reserved a Worktree that a new writer already
 		// holds. That reservation never granted access; leave it blocking.
-		if len(worktreeownership.Conflicts(others, holder)) > 0 {
+		if len(worktrees.Conflicts(others, holder)) > 0 {
 			return false, nil
 		}
 		// Recording an existing writer is not an admission: a Closed set
@@ -157,7 +157,7 @@ func (r *WorktreeReconciler) importLegacyWriter(ctx context.Context, worktree *r
 func (r *WorktreeReconciler) legacyWriterWanted(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, holder holdset.Holder) (bool, error) {
 	key := client.ObjectKey{Namespace: worktree.Namespace, Name: holder.Name}
 	switch holder.Kind {
-	case worktreeownership.KindWorkspace:
+	case worktrees.KindWorkspace:
 		workspace := new(workspacesv1alpha1.Workspace)
 		if err := r.APIReader.Get(ctx, key, workspace); err != nil || workspace.UID != holder.UID {
 			return false, client.IgnoreNotFound(err)
@@ -168,7 +168,7 @@ func (r *WorktreeReconciler) legacyWriterWanted(ctx context.Context, worktree *r
 			}
 		}
 		return false, nil
-	case worktreeownership.KindWorktreeExec:
+	case worktrees.KindWorktreeExec:
 		exec := new(repositoriesv1alpha1.WorktreeExec)
 		if err := r.APIReader.Get(ctx, key, exec); err != nil || exec.UID != holder.UID {
 			return false, client.IgnoreNotFound(err)
@@ -183,12 +183,12 @@ func (r *WorktreeReconciler) legacyWriterWanted(ctx context.Context, worktree *r
 // sweepWorktreeHolders removes holders whose owner is gone and whose volume
 // has no running consumer.
 func (r *WorktreeReconciler) sweepWorktreeHolders(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) (bool, error) {
-	state, err := worktreeownership.Decode(worktree)
+	state, err := worktrees.Decode(worktree)
 	if err != nil || len(state.Holders) == 0 {
 		return false, err
 	}
 	inUse, checked := false, false
-	store := (worktreeownership.MountAccess{Client: r.Client, Reader: r.APIReader}).Store(client.ObjectKeyFromObject(worktree), worktree.UID)
+	store := (worktrees.MountAccess{Client: r.Client, Reader: r.APIReader}).Store(client.ObjectKeyFromObject(worktree), worktree.UID)
 	removed, err := holdset.Sweep(ctx, store, func(holder holdset.Holder) (bool, error) {
 		gone, err := holderOwnerGone(ctx, r.APIReader, worktree.Namespace, holder)
 		if err != nil || !gone {

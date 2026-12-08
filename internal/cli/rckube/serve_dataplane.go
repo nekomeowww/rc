@@ -25,9 +25,9 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
-	envdconnectrpc "github.com/nekomeowww/rc/internal/dataplane/sandbox/protocol/envd/connectrpc"
-	execdhttp "github.com/nekomeowww/rc/internal/dataplane/sandbox/protocol/execd/http"
-	datadssh "github.com/nekomeowww/rc/internal/dataplane/sandbox/protocol/ssh"
+	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
+	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
+	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
 	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"

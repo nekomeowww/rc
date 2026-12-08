@@ -13,7 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
-	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	processruntime "github.com/nekomeowww/rc/internal/execution"
 )
 
 // RCKubeDirectory is where a Linux runtime Pod holds the rc-kube and tini that

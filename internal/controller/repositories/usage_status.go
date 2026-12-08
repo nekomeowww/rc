@@ -13,8 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/domain/repositories/access"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -42,9 +42,9 @@ func worktreeInUse(holders []holdset.Holder, consumers []string) (metav1.Conditi
 	for _, holder := range holders {
 		names = append(names, fmt.Sprintf("%s/%s (%s)", holder.Kind, holder.Name, holder.Mode))
 		switch {
-		case holder.Kind == worktreeownership.KindWorkspace:
+		case holder.Kind == worktrees.KindWorkspace:
 			reason = repositoriesv1alpha1.WorktreeReasonMountedByWorkspace
-		case reason == "" && holder.Kind == worktreeownership.KindWorktreeExec:
+		case reason == "" && holder.Kind == worktrees.KindWorktreeExec:
 			reason = repositoriesv1alpha1.WorktreeReasonWriterExec
 		}
 	}
@@ -68,7 +68,7 @@ func (r *WorktreeReconciler) publishUsage(ctx context.Context, key client.Object
 		if err := r.APIReader.Get(ctx, key, current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
-		state, err := worktreeownership.Decode(current)
+		state, err := worktrees.Decode(current)
 		if err != nil {
 			return err
 		}

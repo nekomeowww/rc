@@ -39,8 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreebootstrap"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -76,8 +75,8 @@ var _ = Describe("WorktreeExec Job", func() {
 		container := job.Spec.Template.Spec.Containers[0]
 		Expect(container.Command).To(Equal([]string{testWorktreeExecGit}))
 		Expect(container.Args).To(Equal([]string{testStatusArgument, testWorktreeExecArg}))
-		Expect(container.WorkingDir).To(Equal(worktreebootstrap.NativeWorktreeMountPath(worktree.Name)))
-		Expect(container.VolumeMounts[0].MountPath).To(Equal(worktreebootstrap.VolumeRootMountPath(worktree.Name)))
+		Expect(container.WorkingDir).To(Equal(worktrees.NativeWorktreeMountPath(worktree.Name)))
+		Expect(container.VolumeMounts[0].MountPath).To(Equal(worktrees.VolumeRootMountPath(worktree.Name)))
 		Expect(job.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName).To(Equal("feature-pvc"))
 	})
 
@@ -91,7 +90,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		}
 
 		job := worktreeExecJob(exec, worktree, testRunnerImage)
-		Expect(job.Spec.Template.Spec.Containers[0].WorkingDir).To(Equal(worktreebootstrap.VolumeRootMountPath(worktree.Name)))
+		Expect(job.Spec.Template.Spec.Containers[0].WorkingDir).To(Equal(worktrees.VolumeRootMountPath(worktree.Name)))
 	})
 
 	It("waits when a Workspace holds the Worktree for writing", func() {
@@ -117,7 +116,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		exec := worktreeExecWithRecordedJob()
 		workspaceHolder := testWorkspaceUID
 		lease := &coordinationv1.Lease{
-			ObjectMeta: metav1.ObjectMeta{Name: worktreeownership.LegacyWriteLeaseName(worktree), Namespace: testNamespace},
+			ObjectMeta: metav1.ObjectMeta{Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: testNamespace},
 			Spec:       coordinationv1.LeaseSpec{HolderIdentity: &workspaceHolder},
 		}
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, exec, lease).Build()
@@ -141,7 +140,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		worktree := withHolders(readyWorktreeForExec(), execHolder(exec))
 		holder := string(exec.UID)
 		lease := &coordinationv1.Lease{
-			ObjectMeta: metav1.ObjectMeta{Name: worktreeownership.LegacyWriteLeaseName(worktree), Namespace: testNamespace, Labels: map[string]string{worktreeownership.LegacyHolderLabel: exec.Name}},
+			ObjectMeta: metav1.ObjectMeta{Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: testNamespace, Labels: map[string]string{worktrees.LegacyHolderLabel: exec.Name}},
 			Spec:       coordinationv1.LeaseSpec{HolderIdentity: &holder},
 		}
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, lease).Build()
@@ -192,7 +191,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		holders := worktreeHolders(client, worktree)
 		Expect(holders).To(HaveLen(1))
 		Expect(holders[0].UID).To(Equal(exec.UID))
-		Expect(holders[0].Mode).To(Equal(worktreeownership.Write))
+		Expect(holders[0].Mode).To(Equal(worktrees.Write))
 	})
 
 	It("stops a running Job when another writer holds its Worktree", func() {
@@ -321,18 +320,18 @@ func readyWorktreeForExec() *repositoriesv1alpha1.Worktree {
 }
 
 func workspaceWriter() holdset.Holder {
-	return holdset.Holder{Kind: worktreeownership.KindWorkspace, Name: testDeveloperName, UID: testWorkspaceUID, Mode: worktreeownership.Write}
+	return holdset.Holder{Kind: worktrees.KindWorkspace, Name: testDeveloperName, UID: testWorkspaceUID, Mode: worktrees.Write}
 }
 
 func withHolders(worktree *repositoriesv1alpha1.Worktree, holders ...holdset.Holder) *repositoriesv1alpha1.Worktree {
-	Expect(holdset.Encode(worktree, worktreeownership.HoldersAnnotation, holdset.State{Holders: holders})).To(Succeed())
+	Expect(holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: holders})).To(Succeed())
 	return worktree
 }
 
 func worktreeHolders(reader ctrlclient.Reader, worktree *repositoriesv1alpha1.Worktree) []holdset.Holder {
 	current := new(repositoriesv1alpha1.Worktree)
 	ExpectWithOffset(1, reader.Get(context.Background(), clientObjectKey(worktree), current)).To(Succeed())
-	state, err := worktreeownership.Decode(current)
+	state, err := worktrees.Decode(current)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred())
 	return state.Holders
 }

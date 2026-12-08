@@ -38,9 +38,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	workspaceadmission "github.com/nekomeowww/rc/internal/domain/workspaces/admission"
-	processruntime "github.com/nekomeowww/rc/internal/domain/workspaces/execution"
+	processruntime "github.com/nekomeowww/rc/internal/execution"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
 )
 
 const WorkspaceHomePath = "/home/agent"

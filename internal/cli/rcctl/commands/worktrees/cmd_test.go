@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/domain/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -44,7 +44,7 @@ func TestAddHasNoPositionalArgumentsAndAcceptsGitStyleFlags(t *testing.T) {
 func TestWorktreeListRowsReportStatusAndSortByName(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
-	worktrees := []repositoriesv1alpha1.Worktree{
+	items := []repositoriesv1alpha1.Worktree{
 		{
 			ObjectMeta: metav1.ObjectMeta{Name: "zeta-main"},
 			Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "zeta"}},
@@ -56,7 +56,7 @@ func TestWorktreeListRowsReportStatusAndSortByName(t *testing.T) {
 		{ObjectMeta: metav1.ObjectMeta{Name: "alpha-main"}},
 	}
 
-	rows := worktreeListRows(worktrees)
+	rows := worktreeListRows(items)
 
 	require.Len(t, rows, 2, "create one row per Worktree")
 	assertions.Equal("alpha-main", rows[0].name, "sort rows by Worktree name")
@@ -148,7 +148,7 @@ func TestRunWorktreeDeleteRequestsProtectedDeletion(t *testing.T) {
 	persisted := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, kubeClient.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted))
 	assert.False(t, persisted.DeletionTimestamp.IsZero(), "request deletion from the API server")
-	assert.Contains(t, persisted.Finalizers, worktreeownership.DeletionFinalizer, "retain server-side deletion protection for the controller")
+	assert.Contains(t, persisted.Finalizers, worktrees.DeletionFinalizer, "retain server-side deletion protection for the controller")
 }
 
 func TestRunWorktreeDeleteWithActiveWriterDefersToControllerFence(t *testing.T) {
@@ -160,8 +160,8 @@ func TestRunWorktreeDeleteWithActiveWriterDefersToControllerFence(t *testing.T) 
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
 		Name: testWorktreeName, Namespace: listTestNamespace, UID: "worktree-uid",
 	}}
-	writer := holdset.Holder{Kind: worktreeownership.KindWorktreeExec, Name: "active-exec", UID: "exec-uid", Mode: worktreeownership.Write}
-	require.NoError(t, holdset.Encode(worktree, worktreeownership.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
+	writer := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "active-exec", UID: "exec-uid", Mode: worktrees.Write}
+	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 
 	holders, err := runWorktreeDelete(context.Background(), kubeClient, worktree.Namespace, worktree.Name)

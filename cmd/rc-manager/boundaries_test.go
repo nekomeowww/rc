@@ -1,0 +1,77 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestPackageImportBoundaries(t *testing.T) {
+	t.Parallel()
+
+	listDeps := func(t *testing.T, target string) []string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "go", "list", "-f", `{{range .Deps}}{{println .}}{{end}}`, target)
+		cmd.Dir = "../.."
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "go list %s: %s", target, string(out))
+		return strings.Fields(string(out))
+	}
+
+	assertNoPrefix := func(t *testing.T, deps []string, forbidden ...string) {
+		t.Helper()
+		for _, dep := range deps {
+			for _, prefix := range forbidden {
+				assert.False(t, dep == prefix || strings.HasPrefix(dep, prefix+"/"),
+					"unexpected dependency %q (forbidden prefix %q)", dep, prefix)
+			}
+		}
+	}
+
+	t.Run("rc-manager does not depend on in-pod runtime or sandbox servers", func(t *testing.T) {
+		t.Parallel()
+		assertNoPrefix(t,
+			listDeps(t, "./cmd/rc-manager"),
+			"github.com/nekomeowww/rc/internal/runtime/rckube",
+			"github.com/nekomeowww/rc/internal/runtime/osprocess",
+			"github.com/nekomeowww/rc/internal/dataplane/sandbox",
+		)
+	})
+
+	t.Run("rc-kube does not depend on controllers, gateway, or rcctl", func(t *testing.T) {
+		t.Parallel()
+		assertNoPrefix(t,
+			listDeps(t, "./cmd/rc-kube"),
+			"github.com/nekomeowww/rc/internal/controller",
+			"github.com/nekomeowww/rc/internal/dataplane/gateway",
+			"github.com/nekomeowww/rc/internal/cli/rcctl",
+		)
+	})
+
+	t.Run("pkg packages do not import internal packages", func(t *testing.T) {
+		t.Parallel()
+		assertNoPrefix(t,
+			listDeps(t, "./pkg/..."),
+			"github.com/nekomeowww/rc/internal",
+		)
+	})
+}

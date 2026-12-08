@@ -32,7 +32,7 @@ Both final Windows image targets built with the repository's native rc binaries:
 | `runner-windows:integration-20260906` | `cdb5d186e97688e0113fe5664e414628ac933eba2f25d620fd6bf8f41df94ed5` |
 | `openai-codex-cli-windows:integration-20260906` | `e4afb94d658f33e2ffb15769a95bc13a2ca3cfe9a7c2e413445140dff343a773` |
 
-The tag prefix is `test.neko.local/nekomeowww/rc/`. Images were loaded into the
+The tag prefix is `registry.example.com/rc/`. Images were loaded into the
 Windows node's containerd store and were not published to a registry.
 
 The ordinary Windows smoke Pod preserved the image entrypoint, mounted a
@@ -154,14 +154,14 @@ changed.
 The runner image built as:
 
 ```text
-test.neko.local/nekomeowww/rc/runner-windows:experiment-20260906
+registry.example.com/rc/runner-windows:experiment-20260906
 sha256:c92d76dd64a9590ba926fc4999b0f87a26f127d752e2f7ccbac8b59bb53e2deb
 ```
 
 The derived Codex image built as:
 
 ```text
-test.neko.local/nekomeowww/rc/openai-codex-cli-windows:experiment-20260906
+registry.example.com/rc/openai-codex-cli-windows:experiment-20260906
 sha256:d4e28738e6109191fbac63aabb076ee6f6d30e6d2477eca8736b72648205fd8c
 ```
 

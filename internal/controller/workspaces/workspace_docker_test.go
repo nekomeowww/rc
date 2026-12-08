@@ -91,7 +91,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 			Client:    fakeClient,
 			APIReader: fakeClient,
 			Scheme:    scheme,
-			Docker:    DockerConfig{RuntimeClass: "kata-clh-runtime-rs"},
+			Docker:    DockerConfig{RuntimeClass: "kata-runtime"},
 		}
 
 		reason, _, err := r.reconcileWorkspaceDocker(context.Background(), ws, newBaseResolved(t, ws))
@@ -119,7 +119,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 			APIReader: fakeClient,
 			Scheme:    scheme,
 			Docker: DockerConfig{
-				RuntimeClass: "kata-clh-runtime-rs",
+				RuntimeClass: "kata-runtime",
 				NodeSelector: labels.Set{"example.com/kvm": annotationTrue},
 				Tolerations: []corev1.Toleration{
 					{

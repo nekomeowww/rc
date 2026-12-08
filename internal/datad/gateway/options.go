@@ -140,7 +140,7 @@ func (o *runnerUpstreamOptions) addFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.spiffeSocket, "spiffe-socket", os.Getenv("SPIFFE_ENDPOINT_SOCKET"),
 		"SPIFFE Workload API socket URI for upstream mTLS (defaults to unix:///spiffe-workload-api/spire-agent.sock)")
 	fs.StringVar(&o.spiffeTrustDomain, "spiffe-trust-domain", "",
-		"SPIFFE trust domain for Workspace Pods (required, for example cluster.rc.internal)")
+		"SPIFFE trust domain for Workspace Pods (required, for example cluster.example.com)")
 	fs.IntVar(&o.execdPort, "execd-upstream-port", execd.DefaultPort,
 		"TCP port of the primary execd listener on Workspace runtime Pods")
 	fs.IntVar(&o.envdPort, "upstream-port", envd.DefaultPort,

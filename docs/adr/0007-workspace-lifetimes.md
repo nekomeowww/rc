@@ -129,16 +129,10 @@ One real API CAS integration covers unchanged status Update conflicts, the
 winning-admission active scan, and DELETE rejection after reopening. A separate
 API schema case checks disabled defaults and duration validation.
 
-Verified locally on 2026-10-07:
+Expected verification commands before merging:
 
-- `make manifests generate` regenerated the CRD and DeepCopy code.
-- `make lint-fix` and `make lint` passed with 0 issues.
-- `GOFLAGS=-count=1 USE_EXISTING_CLUSTER=false KUBECONFIG=/dev/null make test-integration`
-  passed all controller packages against isolated envtest Kubernetes 1.36.2.
-- `GOFLAGS=-count=1 USE_EXISTING_CLUSTER=false KUBECONFIG=/dev/null make test`
-  passed the full ordinary suite without cached test results.
-- `git diff --check` passed.
-
-All changes remain uncommitted in the specified worktree at baseline
-`51d9ce86f84d9a704e4a23fde3546712589d9347`. No deployment or existing cluster
-operation was performed.
+- `make manifests generate` to regenerate the CRD and DeepCopy code.
+- `make lint-fix` and `make lint`.
+- `make test-integration` against isolated envtest.
+- `make test` for the ordinary unit test suite.
+- `git diff --check`.

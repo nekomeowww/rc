@@ -6,7 +6,7 @@ Related notes:
 
 - Builds on [Environments: the script is the Environment](2026-12-04-environments-multi-env-design.md).
 - Storage numbers come from the [environment store storage evidence](2026-12-05-environment-store-storage-evidence.md).
-- Detection gaps come from the repository detection benchmark (PR #234) and a six-repository Workspace trial summarized in section 8.
+- Detection gaps come from the repository detection benchmark and a six-repository Workspace trial summarized in section 8.
 
 ## Goal, principle, and boundary
 

@@ -1,6 +1,12 @@
 # alint covers structural judgments that a linter cannot express. Mechanical
 # style belongs in .golangci.yml, and writing conventions belong in AGENTS.md.
 
+[[config.group]]
+ignores = [
+  "**/node_modules/**",
+  "dist/**",
+]
+
 # Go source (non-test, non-generated): design and safety.
 [[config.group]]
 files = ["**/*.go"]

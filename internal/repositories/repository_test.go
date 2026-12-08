@@ -22,7 +22,7 @@ const (
 	repositoryTestNamespace    = "default"
 	repositoryTestName         = "gitlab-com-acme-tools"
 	repositoryCloneTestURL     = "https://gitlab.com/acme/platform/tools.git"
-	repositoryTestStorageClass = "truenas-nfs"
+	repositoryTestStorageClass = "standard"
 )
 
 func TestRepositoryClientCloneCreatesRepository(t *testing.T) {

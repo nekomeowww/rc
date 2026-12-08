@@ -114,9 +114,9 @@ Use a task or service broker to bootstrap the session-side supervisor, or start 
 
 For the ordinary-container route, keep the launcher and GUI descendants in the container and have the supervisor retain process handles, forward logs, and wait. It avoids the intended cross-session handoff, but stop/restart behavior still needs runtime verification.
 
-## 9. Concrete next experiment for this cluster
+## 9. Concrete next experiment for a Windows worker
 
-The earlier live check found `luoling-win11` Ready at `10.0.0.161`, build `10.0.26100.9168`, containerd `2.2.5`, with 8 CPUs and approximately 16 GiB RAM. Its taint is `os=windows:NoSchedule`. These are observations from this session, not project compatibility claims. No host or cluster changes were made during this research.
+Target a Ready Windows worker node running a recent Windows 11 build with containerd 2.x and the `os=windows:NoSchedule` taint. No host or cluster changes were made during this research.
 
 Run two separately evaluated probes:
 

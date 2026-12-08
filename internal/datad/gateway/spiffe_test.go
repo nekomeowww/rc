@@ -44,10 +44,10 @@ const (
 func TestGatewaySPIFFEMTLSProxyAndPeerVerification(t *testing.T) {
 	t.Parallel()
 
-	td := spiffeid.RequireTrustDomainFromString("cluster.rc.internal")
+	td := spiffeid.RequireTrustDomainFromString("cluster.example.com")
 	ca := providerspiffe.NewTestCA(t, td)
 
-	gwID := spiffeid.RequireFromString("spiffe://cluster.rc.internal/ns/rc-system/sa/data-plane-gateway")
+	gwID := spiffeid.RequireFromString("spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway")
 	wsID, err := providerspiffe.WorkspaceID(td, testNamespace, testWorkspaceName)
 	require.NoError(t, err)
 	wrongWsID, err := providerspiffe.WorkspaceID(td, testNamespace, "dev-impostor")
@@ -147,7 +147,7 @@ func TestKubernetesResolverDetectsSPIFFEVolume(t *testing.T) {
 			}},
 		},
 		Status: corev1.PodStatus{
-			PodIP: "10.0.0.5",
+			PodIP: "192.0.2.5",
 			Conditions: []corev1.PodCondition{{
 				Type:   corev1.PodReady,
 				Status: corev1.ConditionTrue,
@@ -156,7 +156,7 @@ func TestKubernetesResolverDetectsSPIFFEVolume(t *testing.T) {
 	}
 
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, pod).Build()
-	td := spiffeid.RequireTrustDomainFromString("cluster.rc.internal")
+	td := spiffeid.RequireTrustDomainFromString("cluster.example.com")
 	resolver := &KubernetesResolver{
 		Client:      kubeClient,
 		TrustDomain: td,
@@ -165,7 +165,7 @@ func TestKubernetesResolverDetectsSPIFFEVolume(t *testing.T) {
 	target, err := resolver.Resolve(context.Background(), testNamespace, testWorkspaceName)
 	require.NoError(t, err)
 	require.True(t, target.Ready)
-	require.Equal(t, "spiffe://cluster.rc.internal/ns/team-a/ws/dev-1", target.SPIFFEID.String())
+	require.Equal(t, "spiffe://cluster.example.com/ns/team-a/ws/dev-1", target.SPIFFEID.String())
 }
 
 type staticResolver map[string]Target

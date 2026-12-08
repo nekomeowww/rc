@@ -296,7 +296,7 @@ control-plane API, so `Sandbox.create()` and `Sandbox.connect()` against
 - The upstream `envd` specs are in `e2b-dev/infra` under
   `packages/envd/spec/` (`envd.yaml`, `filesystem/filesystem.proto`,
   `process/process.proto`) under the Apache-2.0 license.
-- Downstream consumer: `@bam/executor` defines an E2B-like `Executor` and
-  `Sandbox` abstraction. With the Data Plane and the gateway, it can attach
+- Downstream consumer: an E2B-like `Executor` and `Sandbox` abstraction (for
+  example `@example/executor`). With the Data Plane and the gateway, it can attach
   `sandbox.files` and streaming `sandbox.commands` over `fetch` from Cloudflare
   Workers.

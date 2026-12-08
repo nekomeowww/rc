@@ -37,7 +37,7 @@ func TestReconcileDataPlaneSPIFFEAndTokenIdempotency(t *testing.T) {
 
 	const (
 		wsNamespace = "team-a"
-		gwID        = "spiffe://cluster.rc.internal/ns/rc-system/sa/data-plane-gateway"
+		gwID        = "spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway"
 	)
 
 	scheme := runtime.NewScheme()

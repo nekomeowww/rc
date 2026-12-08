@@ -205,7 +205,7 @@ helm upgrade --install --create-namespace -n spire-system spire-crds spire-crds 
 helm upgrade --install -n spire-system spire spire \
   --repo https://spiffe.github.io/helm-charts-hardened/ \
   --set global.spire.clusterName=my-cluster \
-  --set global.spire.trustDomain=my-cluster.rc.internal
+  --set global.spire.trustDomain=my-cluster.example.com
 ```
 
 Register `ClusterSPIFFEID` entries for the Gateway and Workspace Pods (see [Data Plane guide](docs/guides/data-plane.md#1-prerequisites-spire--clusterspiffeid)), pass `--data-plane-gateway-spiffe-id` to `rc-controller-manager`, and run the Gateway subcommand from the `controller` image with the `csi.spiffe.io` volume mounted at `/spiffe-workload-api`:
@@ -214,7 +214,7 @@ Register `ClusterSPIFFEID` entries for the Gateway and Workspace Pods (see [Data
 /manager data-plane-gateway \
   --listen :8080 \
   --spiffe-socket unix:///spiffe-workload-api/spire-agent.sock \
-  --spiffe-trust-domain my-cluster.rc.internal
+  --spiffe-trust-domain my-cluster.example.com
 ```
 
 <details>

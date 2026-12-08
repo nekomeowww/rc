@@ -63,7 +63,7 @@ type fakeDataPlaneAuthPlugin struct {
 const (
 	testBadPluginToken = "bad-plugin-ns"
 	testInvalidNS      = "../invalid"
-	testAuthUserID     = "uid-neko"
+	testAuthUserID     = "uid-user"
 )
 
 func (f *fakeDataPlaneAuthPlugin) AuthenticateSSH(
@@ -204,7 +204,7 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 	require.NoError(t, err)
 	grpcServer := grpc.NewServer()
 	authv1alpha1.RegisterDataPlaneAuthServiceServer(grpcServer, &fakeDataPlaneAuthPlugin{
-		allowedUser:      "neko",
+		allowedUser:      "user",
 		allowedAuthority: testAuthority,
 		allowedPubKey:    goodPubKey,
 		targetNamespace:  testSSHNamespace,
@@ -282,8 +282,8 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 		return ssh.NewClient(c, chans, reqs), nil
 	}
 
-	// 1. Valid user ("neko") + valid SNI + valid Ed25519 key succeeds.
-	client, err := dialViaSNI(testAuthority, "neko", goodSigner)
+	// 1. Valid user ("user") + valid SNI + valid Ed25519 key succeeds.
+	client, err := dialViaSNI(testAuthority, "user", goodSigner)
 	require.NoError(t, err)
 	sess, err := client.NewSession()
 	require.NoError(t, err)
@@ -294,7 +294,7 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 	_ = client.Close()
 
 	// 2. Wrong key is rejected by gRPC plugin.
-	_, err = dialViaSNI(testAuthority, "neko", badSigner)
+	_, err = dialViaSNI(testAuthority, "user", badSigner)
 	require.Error(t, err)
 
 	// 3. Wrong username is rejected by gRPC plugin.

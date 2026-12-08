@@ -44,6 +44,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 )
 
 type fakeDataPlaneAuthPlugin struct {
@@ -219,7 +220,7 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = grpcConn.Close() })
 
-	gwHostKey, err := datadssh.GenerateEd25519Signer()
+	gwHostKey, err := sshproto.GenerateEd25519Signer()
 	require.NoError(t, err)
 	resolver := &mapResolver{
 		targets: map[string]gateway.Target{

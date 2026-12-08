@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package datadssh implements the in-Pod mTLS SSH Data Plane protocol backed
-// by rckube.Supervisor, along with SSH key helpers shared with the Gateway.
-package datadssh
+// Package sshproto holds shared wire constants and OpenSSH host/authorized-key
+// helpers used by both the Data Plane Gateway and the in-Pod SSH server.
+package sshproto
 
 import (
 	"crypto/ed25519"
@@ -30,8 +30,15 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// DefaultPort is the default in-Pod TCP port for the mTLS SSH Data Plane listener.
-const DefaultPort = 2222
+const (
+	// DefaultPort is the default in-Pod TCP port for the mTLS SSH Data Plane listener.
+	DefaultPort = 2222
+	// ProtocolALPN is the dedicated TLS ALPN identifier for the mTLS SSH Data Plane.
+	ProtocolALPN = "rc-ssh-v1"
+)
+
+// ErrUnauthorized is returned when SSH client authentication fails.
+var ErrUnauthorized = errors.New("ssh authentication failed")
 
 // GenerateEd25519Signer generates a fresh Ed25519 SSH host signer using
 // crypto/rand.Reader.
@@ -109,6 +116,3 @@ func MatchAuthorizedKey(candidate ssh.PublicKey, allowed []ssh.PublicKey) bool {
 	}
 	return matched == 1
 }
-
-// ErrUnauthorized is returned when SSH client authentication fails.
-var ErrUnauthorized = errors.New("ssh authentication failed")

@@ -36,11 +36,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/internal/version"
-	"github.com/nekomeowww/rc/pkg/metrics"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
@@ -340,7 +340,7 @@ func registerSSHGateways(
 	}
 	log := ctrl.Log.WithName("data-plane-gateway")
 
-	hostKey, ephemeral, err := datadssh.LoadOrGenerateHostKey(opts.hostKeyFile)
+	hostKey, ephemeral, err := sshproto.LoadOrGenerateHostKey(opts.hostKeyFile)
 	if err != nil {
 		return fmt.Errorf("load SSH gateway host key: %w", err)
 	}
@@ -380,7 +380,7 @@ func registerSSHGateways(
 				ctx,
 				opts.tlsCertFile,
 				opts.tlsKeyFile,
-				[]string{"h2", http11ALPN, sshALPN, datadssh.ProtocolALPN},
+				[]string{"h2", http11ALPN, sshALPN, sshproto.ProtocolALPN},
 			)
 			if loadErr != nil {
 				return fmt.Errorf("load unified TLS key pair: %w", loadErr)

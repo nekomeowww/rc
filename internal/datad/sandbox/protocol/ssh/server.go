@@ -31,6 +31,7 @@ import (
 
 	"github.com/nekomeowww/rc/internal/rckube"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 )
 
 type sessionContextKey int
@@ -44,8 +45,6 @@ const (
 	defaultHandshakeTimeout = 15 * time.Second
 	envTerm                 = "TERM"
 	osWindows               = "windows"
-	// ProtocolALPN is the dedicated TLS ALPN identifier for the mTLS SSH Data Plane.
-	ProtocolALPN = "rc-ssh-v1"
 )
 
 // Config configures the in-Pod mTLS SSH Data Plane server.
@@ -92,7 +91,7 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir string) *Ser
 // Serve binds cfg.ListenAddr and serves SSH connections until ctx is cancelled.
 func (s *Server) Serve(ctx context.Context, cfg Config) error {
 	if cfg.ListenAddr == "" {
-		cfg.ListenAddr = (&net.TCPAddr{Port: DefaultPort}).String()
+		cfg.ListenAddr = (&net.TCPAddr{Port: sshproto.DefaultPort}).String()
 	}
 	listener, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
@@ -103,7 +102,7 @@ func (s *Server) Serve(ctx context.Context, cfg Config) error {
 
 // ServeListener serves SSH connections on an already-bound listener until ctx is cancelled.
 func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg Config) error {
-	hostSigner, err := GenerateEd25519Signer()
+	hostSigner, err := sshproto.GenerateEd25519Signer()
 	if err != nil {
 		_ = listener.Close()
 		return err
@@ -114,7 +113,7 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 			_ = listener.Close()
 			return errors.New("ssh data plane mTLS requires SPIFFESource and AllowedClientSPIFFEID")
 		}
-		tlsCfg := providerspiffe.MTLSServerConfig(cfg.SPIFFESource, cfg.AllowedClientSPIFFEID, []string{ProtocolALPN})
+		tlsCfg := providerspiffe.MTLSServerConfig(cfg.SPIFFESource, cfg.AllowedClientSPIFFEID, []string{sshproto.ProtocolALPN})
 		listener = tls.NewListener(listener, tlsCfg)
 	}
 

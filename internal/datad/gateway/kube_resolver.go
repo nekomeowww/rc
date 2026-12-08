@@ -29,10 +29,10 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 )
 
 // DefaultAccessTokenSecretKey is the default Secret key storing a Workspace's
@@ -183,7 +183,7 @@ func (r *KubernetesResolver) populateEndpoints(target *Target, podIP string) {
 	}
 	sshPort := r.SSHPort
 	if sshPort == 0 {
-		sshPort = datadssh.DefaultPort
+		sshPort = sshproto.DefaultPort
 	}
 	target.Ready = true
 	target.ExecdAddress = net.JoinHostPort(podIP, strconv.Itoa(int(execdPort)))

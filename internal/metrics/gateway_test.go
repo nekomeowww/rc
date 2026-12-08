@@ -30,7 +30,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
-	"github.com/nekomeowww/rc/pkg/metrics"
+	"github.com/nekomeowww/rc/internal/metrics"
 )
 
 func TestStatusClass(t *testing.T) {

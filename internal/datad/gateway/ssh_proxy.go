@@ -29,9 +29,9 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/time/rate"
 
-	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
-	"github.com/nekomeowww/rc/pkg/metrics"
+	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 )
 
 func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Client, error) {
@@ -55,7 +55,7 @@ func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Clien
 		if target.SPIFFEID.IsZero() {
 			return nil, fmt.Errorf("target %s/%s has no SPIFFE ID", target.Namespace, target.Name)
 		}
-		tlsCfg := providerspiffe.MTLSClientConfig(s.spiffeSource, target.SPIFFEID, []string{datadssh.ProtocolALPN})
+		tlsCfg := providerspiffe.MTLSClientConfig(s.spiffeSource, target.SPIFFEID, []string{sshproto.ProtocolALPN})
 		tlsDialer := &tls.Dialer{
 			NetDialer: &net.Dialer{Timeout: s.upstreamDialTimeout},
 			Config:    tlsCfg,
@@ -65,7 +65,7 @@ func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Clien
 			return nil, fmt.Errorf("dial SPIFFE mTLS ssh upstream: %w", err)
 		}
 		if tlsConn, ok := rawConn.(*tls.Conn); ok {
-			if tlsConn.ConnectionState().NegotiatedProtocol != datadssh.ProtocolALPN {
+			if tlsConn.ConnectionState().NegotiatedProtocol != sshproto.ProtocolALPN {
 				_ = rawConn.Close()
 				return nil, fmt.Errorf("unexpected upstream ALPN %q", tlsConn.ConnectionState().NegotiatedProtocol)
 			}

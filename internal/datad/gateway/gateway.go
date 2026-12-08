@@ -40,11 +40,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/nekomeowww/rc/internal/datad/gateway/echo/middlewares"
+	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/pkg/apierrors"
 	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
-	"github.com/nekomeowww/rc/pkg/metrics"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/syncx"
 	"github.com/nekomeowww/rc/pkg/telemetry"

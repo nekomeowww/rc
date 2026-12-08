@@ -25,7 +25,7 @@ import (
 	"net/http"
 	"time"
 
-	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 	"github.com/nekomeowww/rc/pkg/tlsmux"
 )
 
@@ -78,7 +78,7 @@ func (u *UnifiedTLSServer) ServeListener(ctx context.Context, ln net.Listener, t
 	}
 	cloned := tlsCfg.Clone()
 	if len(cloned.NextProtos) == 0 {
-		cloned.NextProtos = []string{"h2", http11ALPN, sshALPN, datadssh.ProtocolALPN}
+		cloned.NextProtos = []string{"h2", http11ALPN, sshALPN, sshproto.ProtocolALPN}
 	}
 
 	mux, err := tlsmux.New(
@@ -96,7 +96,7 @@ func (u *UnifiedTLSServer) ServeListener(ctx context.Context, ln net.Listener, t
 			u.sshServer.HandleAuthenticatedTransportConn(connCtx, conn, meta.ServerName)
 		}
 		mux.HandlePlaintext(tlsmux.MatchSSHPrefix(), sshHandler)
-		mux.HandleALPN(sshHandler, sshALPN, datadssh.ProtocolALPN)
+		mux.HandleALPN(sshHandler, sshALPN, sshproto.ProtocolALPN)
 		mux.Handle(tlsmux.MatchSSHPrefix(), sshHandler)
 	}
 

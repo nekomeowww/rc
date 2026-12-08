@@ -22,9 +22,9 @@ import (
 
 	"github.com/spf13/pflag"
 
-	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 )
 
 // Supported `data-plane-gateway` feature flag groups:
@@ -145,6 +145,6 @@ func (o *runnerUpstreamOptions) addFlags(fs *pflag.FlagSet) {
 		"TCP port of the primary execd listener on Workspace runtime Pods")
 	fs.IntVar(&o.envdPort, "upstream-port", envd.DefaultPort,
 		"TCP port of the envd listener on Workspace runtime Pods")
-	fs.IntVar(&o.sshPort, "ssh-upstream-port", datadssh.DefaultPort,
+	fs.IntVar(&o.sshPort, "ssh-upstream-port", sshproto.DefaultPort,
 		"TCP port of the mTLS SSH listener on Workspace runtime Pods")
 }

@@ -52,7 +52,7 @@ require (
 )
 
 require (
-	deps.dev/util/semver v0.0.0-20261124225914-319c5d33029f // indirect
+	deps.dev/util/semver v0.0.0-20261207225659-8151369c7f65 // indirect
 	github.com/AlecAivazis/survey/v2 v2.3.7 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
 	github.com/BurntSushi/toml v1.6.0 // indirect

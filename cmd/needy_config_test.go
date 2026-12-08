@@ -23,20 +23,28 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
+
+	managerflags "github.com/nekomeowww/rc/internal/cli/manager"
 )
 
 func TestNeedyConfigurationParsesKVMPlacement(t *testing.T) {
-	config, err := needyConfiguration("example.com/needy:1", "example.com/kvm", "example.com/kvm=true,zone=a",
-		`[{"key":"example.com/kvm","operator":"Equal","value":"true","effect":"NoSchedule"}]`,
-		104, false, "", "10.0.0.0/8")
+	const kvmKey = "example.com/kvm"
+	config, err := (managerflags.NeedyOptions{
+		Image:             "example.com/needy:1",
+		KVMResource:       kvmKey,
+		KVMNodeSelector:   kvmKey + "=true,zone=a",
+		KVMTolerations:    `[{"key":"example.com/kvm","operator":"Equal","value":"true","effect":"NoSchedule"}]`,
+		KVMGroup:          104,
+		GatewayBlockCIDRs: "10.0.0.0/8",
+	}).Build()
 	require.NoError(t, err)
 	assert.Equal(t, labels.Set{
-		"example.com/kvm": "true",
-		"zone":            "a",
+		kvmKey: "true",
+		"zone": "a",
 	}, config.KVMNodeSelector)
 	assert.Equal(t, []corev1.Toleration{
 		{
-			Key:      "example.com/kvm",
+			Key:      kvmKey,
 			Operator: corev1.TolerationOpEqual,
 			Value:    "true",
 			Effect:   corev1.TaintEffectNoSchedule,
@@ -44,10 +52,10 @@ func TestNeedyConfigurationParsesKVMPlacement(t *testing.T) {
 	}, config.KVMTolerations)
 	assert.Equal(t, []string{"10.0.0.0/8"}, config.GatewayBlockCIDRs)
 
-	_, err = needyConfiguration("", "", "missing-value", "", 0, false, "", "")
+	_, err = (managerflags.NeedyOptions{KVMNodeSelector: "missing-value"}).Build()
 	require.Error(t, err)
-	_, err = needyConfiguration("", "", "", `[{"key":"a","unknown":1}]`, 0, false, "", "")
+	_, err = (managerflags.NeedyOptions{KVMTolerations: `[{"key":"a","unknown":1}]`}).Build()
 	require.Error(t, err)
-	_, err = needyConfiguration("", "", "", "", 0, false, "", "not-a-cidr")
+	_, err = (managerflags.NeedyOptions{GatewayBlockCIDRs: "not-a-cidr"}).Build()
 	require.Error(t, err)
 }

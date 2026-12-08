@@ -6,7 +6,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/nekomeowww/rc/internal/workspaceadmission"
+	workspaceadmission "github.com/nekomeowww/rc/internal/workspaces/admission"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -17,7 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/rcplatform"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 var _ = Describe("Workspace lifecycle API", func() {

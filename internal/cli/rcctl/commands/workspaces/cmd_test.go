@@ -38,9 +38,9 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	commandutil "github.com/nekomeowww/rc/internal/cli/rcctl/command"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/holdset"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
-	"github.com/nekomeowww/rc/internal/worktreeownership"
+	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 

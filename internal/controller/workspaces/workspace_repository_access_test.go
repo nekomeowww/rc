@@ -6,7 +6,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/holdset"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositories/access"
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"

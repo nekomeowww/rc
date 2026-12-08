@@ -17,9 +17,9 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/holdset"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositories/access"
+	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
 	"github.com/nekomeowww/rc/internal/volumeclaim"
-	"github.com/nekomeowww/rc/internal/worktreeownership"
 )
 
 // cleanupWait explains why Worktree cleanup cannot proceed yet. Its reason is

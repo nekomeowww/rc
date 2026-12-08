@@ -39,9 +39,9 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/holdset"
-	"github.com/nekomeowww/rc/internal/worktreeownership"
+	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
+	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
 )
 
 // ROOT CAUSE: a terminal owned runtime is never Ready, but the original

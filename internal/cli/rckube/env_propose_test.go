@@ -31,8 +31,8 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/fsproposal"
-	"github.com/nekomeowww/rc/internal/execution"
-	runtime "github.com/nekomeowww/rc/internal/rckube"
+	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
+	"github.com/nekomeowww/rc/internal/workspaces/execution"
 )
 
 // newBaseline snapshots home as an editor Pod's rc-kube does when the edit

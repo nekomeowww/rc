@@ -8,9 +8,9 @@ import (
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	"github.com/nekomeowww/rc/internal/audit"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/audit"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 

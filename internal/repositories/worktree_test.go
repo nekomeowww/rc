@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/worktreestorage"
+	"github.com/nekomeowww/rc/internal/repositories/worktreestorage"
 )
 
 func TestWorktreeClientWaitWritesBootstrapLogsBeforeReturningFailure(t *testing.T) {

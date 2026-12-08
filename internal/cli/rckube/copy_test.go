@@ -28,7 +28,7 @@ import (
 
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	"github.com/nekomeowww/rc/internal/filecopy"
-	"github.com/nekomeowww/rc/internal/rcnative"
+	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
 )
 
 type countingReader struct {

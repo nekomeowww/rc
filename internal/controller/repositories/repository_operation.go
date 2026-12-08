@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositories/access"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"

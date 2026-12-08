@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 	repositoryservice "github.com/nekomeowww/rc/internal/repositories"
 	"github.com/spf13/cobra"
 )

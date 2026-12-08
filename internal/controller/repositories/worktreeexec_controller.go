@@ -38,9 +38,9 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/holdset"
-	"github.com/nekomeowww/rc/internal/runtimepolicy"
-	"github.com/nekomeowww/rc/internal/worktreebootstrap"
-	"github.com/nekomeowww/rc/internal/worktreeownership"
+	"github.com/nekomeowww/rc/internal/repositories/worktreebootstrap"
+	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/internal/workspaces/runtimepolicy"
 )
 
 const worktreeExecDependencyRequeue = 2 * time.Second

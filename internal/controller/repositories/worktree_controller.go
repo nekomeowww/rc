@@ -42,12 +42,12 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
-	"github.com/nekomeowww/rc/internal/runtimepolicy"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositories/access"
+	"github.com/nekomeowww/rc/internal/repositories/worktreebootstrap"
+	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
+	"github.com/nekomeowww/rc/internal/repositories/worktreestorage"
 	"github.com/nekomeowww/rc/internal/volumeclaim"
-	"github.com/nekomeowww/rc/internal/worktreebootstrap"
-	"github.com/nekomeowww/rc/internal/worktreeownership"
-	"github.com/nekomeowww/rc/internal/worktreestorage"
+	"github.com/nekomeowww/rc/internal/workspaces/runtimepolicy"
 )
 
 const (

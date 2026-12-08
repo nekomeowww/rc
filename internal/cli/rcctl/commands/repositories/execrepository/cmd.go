@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 	repositoryservice "github.com/nekomeowww/rc/internal/repositories"
 )
 

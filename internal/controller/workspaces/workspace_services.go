@@ -28,8 +28,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/rcplatform"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 

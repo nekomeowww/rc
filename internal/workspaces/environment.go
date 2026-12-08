@@ -23,7 +23,7 @@ import (
 	"regexp"
 	"strings"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
 )
 
 var environmentNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/rcplatform"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 

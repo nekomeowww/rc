@@ -35,8 +35,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/conditions"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
-	"github.com/nekomeowww/rc/internal/runtimepolicy"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositories/access"
+	"github.com/nekomeowww/rc/internal/workspaces/runtimepolicy"
 )
 
 const (

@@ -14,8 +14,8 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/holdset"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
-	"github.com/nekomeowww/rc/internal/worktreeownership"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositories/access"
+	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
 )
 
 // holderOwner returns an empty object of a holder's kind, or nil for a kind

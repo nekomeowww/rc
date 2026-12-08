@@ -31,9 +31,9 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 	workspaceservice "github.com/nekomeowww/rc/internal/workspaces"
+	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
 )
 
 const testAgentCommand = "codex"

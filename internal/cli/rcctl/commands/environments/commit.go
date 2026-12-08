@@ -44,11 +44,11 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/progress"
-	"github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
-	"github.com/nekomeowww/rc/internal/rcplatform"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	workspaceservice "github.com/nekomeowww/rc/internal/workspaces"
+	"github.com/nekomeowww/rc/internal/workspaces/execution"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 

@@ -17,9 +17,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositories/access"
+	"github.com/nekomeowww/rc/internal/repositories/worktreestorage"
 	"github.com/nekomeowww/rc/internal/volumeclaim"
-	"github.com/nekomeowww/rc/internal/worktreestorage"
 )
 
 // WorktreeAddRequest describes one independent child volume and Git checkout

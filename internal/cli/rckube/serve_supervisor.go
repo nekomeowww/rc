@@ -21,7 +21,7 @@ import (
 
 	"github.com/spf13/pflag"
 
-	"github.com/nekomeowww/rc/internal/rcnative"
+	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
 )
 
 // supervisorOptions configures the core process supervisor and transcript store.

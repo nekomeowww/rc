@@ -20,7 +20,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspacecontroller "github.com/nekomeowww/rc/internal/controller/workspaces"
-	"github.com/nekomeowww/rc/internal/worktreeownership"
+	"github.com/nekomeowww/rc/internal/repositories/worktreeownership"
 )
 
 func TestMountInsertedAfterFinalDeletionListIsNeverAdmitted(t *testing.T) {

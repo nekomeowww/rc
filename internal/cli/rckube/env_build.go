@@ -29,7 +29,7 @@ import (
 
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/report"
-	"github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/workspaces/execution"
 )
 
 const (

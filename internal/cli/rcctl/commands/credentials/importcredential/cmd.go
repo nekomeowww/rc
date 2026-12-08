@@ -13,8 +13,8 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/v1alpha1"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
-	credentialservice "github.com/nekomeowww/rc/internal/credentials"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
+	credentialservice "github.com/nekomeowww/rc/internal/cli/rcctl/credentials"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 )
 
 type options struct {

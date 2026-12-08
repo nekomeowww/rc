@@ -1,0 +1,351 @@
+package rcplatform
+
+import (
+	"testing"
+
+	"al.essio.dev/pkg/shellescape"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
+	"github.com/nekomeowww/rc/internal/workspaces/lifecycle"
+)
+
+const (
+	testWindowsImage = "example/windows"
+	testDarwinImage  = "example/macos:26.3"
+	testNamespace    = "development"
+	testProcessName  = "electron"
+	testRCKubeImage  = "example/rc-kube:1.2.3"
+)
+
+func TestResolveOwnsOSPlacement(t *testing.T) {
+	t.Parallel()
+	selector := map[string]string{"pool": "desktop"}
+	runtime, err := Resolve(Target{OS: corev1.Windows, Placement: Placement{NodeSelector: selector}})
+	require.NoError(t, err)
+	selector["pool"] = "changed"
+
+	pod, err := runtime.TranscriptReaderPod(TranscriptPodIntent{
+		Metadata: metav1.ObjectMeta{Name: "logs", Namespace: "development"},
+		Image:    testWindowsImage, HomeClaim: "home", ProcessID: "codex-01",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, corev1.Windows, pod.Spec.OS.Name)
+	assert.Equal(t, "windows", pod.Spec.NodeSelector[corev1.LabelOSStable])
+	assert.Equal(t, "desktop", pod.Spec.NodeSelector["pool"])
+	assert.False(t, *pod.Spec.AutomountServiceAccountToken)
+	assert.True(t, pod.Spec.Containers[0].VolumeMounts[0].ReadOnly)
+	assert.Equal(t, []string{windowsExecutable, "transcript", "codex-01"}, pod.Spec.Containers[0].Command)
+}
+
+func TestResolveRejectsPlacementConflict(t *testing.T) {
+	t.Parallel()
+	_, err := Resolve(Target{OS: corev1.Windows, Placement: Placement{NodeSelector: map[string]string{corev1.LabelOSStable: "linux"}}})
+	require.ErrorIs(t, err, ErrPlacementConflict)
+}
+
+func TestWindowsWorkspacePodIsRenderedOnce(t *testing.T) {
+	t.Parallel()
+	runtime, err := Resolve(Target{OS: corev1.Windows})
+	require.NoError(t, err)
+	action := lifecycle.Action{Script: `New-Item -ItemType Directory C:\workspace\app`}
+	pod, err := runtime.WorkspacePod(WorkspacePodIntent{
+		Metadata: metav1.ObjectMeta{Name: testProcessName}, Image: testWindowsImage, HomeClaim: testProcessName,
+		Initializers: []Initializer{{Name: "checkout", Image: testWindowsImage, Action: action}},
+	})
+	require.NoError(t, err)
+	require.Len(t, pod.Spec.Containers, 1)
+	container := pod.Spec.Containers[0]
+	assert.Empty(t, pod.Spec.InitContainers)
+	assert.Empty(t, container.Command)
+	require.GreaterOrEqual(t, len(container.Args), 8)
+	assert.Equal(t, []string{windowsExecutable, serveCommand, socketArgument, `\\.\pipe\rc-kube`, stateDirectoryArgument, `C:\home\agent\.rc\processes`, "--initialize-actions"}, container.Args[:7])
+	encoded := container.Args[7]
+	actions, err := lifecycle.Decode(encoded)
+	require.NoError(t, err)
+	assert.Equal(t, []lifecycle.Action{action}, actions)
+	assert.Empty(t, container.Env, "process environment does not enter the supervisor")
+}
+
+func TestDarwinWorkspacePodUsesVMProviderContract(t *testing.T) {
+	t.Parallel()
+	runtime, err := Resolve(Target{OS: Darwin, Placement: Placement{Tolerations: []corev1.Toleration{{Key: "virtual-kubelet.io/provider", Value: "macos-vz", Operator: corev1.TolerationOpEqual, Effect: corev1.TaintEffectNoSchedule}}}})
+	require.NoError(t, err)
+	action := lifecycle.Action{Command: []string{"xcodebuild", "-version"}}
+	pod, err := runtime.WorkspacePod(WorkspacePodIntent{
+		Metadata: metav1.ObjectMeta{Name: "xcode", Namespace: "development"}, Image: "example/macos:26.3",
+		HomeHostPath: "/Users/user/.local/share/rc/development/xcode",
+		Initializers: []Initializer{{Name: "initialize", Image: "example/macos:26.3", Action: action}},
+	})
+	require.NoError(t, err)
+	assert.Nil(t, pod.Spec.OS, "the Kubernetes PodOS schema does not admit darwin")
+	assert.Equal(t, "darwin", pod.Spec.NodeSelector[corev1.LabelOSStable])
+	assert.Nil(t, pod.Spec.SecurityContext)
+	assert.Empty(t, pod.Spec.InitContainers, "macOS-vz represents the first container as a VM")
+	require.Len(t, pod.Spec.Volumes, 1)
+	require.NotNil(t, pod.Spec.Volumes[0].HostPath)
+	assert.Equal(t, "/Users/user/.local/share/rc/development/xcode", pod.Spec.Volumes[0].HostPath.Path)
+	require.Len(t, pod.Spec.Containers, 1)
+	container := pod.Spec.Containers[0]
+	assert.Empty(t, container.Command, "macOS-vz does not execute the container command")
+	assert.Nil(t, container.ReadinessProbe, "macOS-vz gates readiness on its postStart hook")
+	assert.Nil(t, container.SecurityContext)
+	assert.Equal(t, darwinHome, container.VolumeMounts[0].MountPath)
+	assert.Equal(t, []corev1.EnvVar{{Name: darwinExecArgvEnv, Value: "1"}}, container.Env)
+	require.NotNil(t, container.Lifecycle)
+	require.NotNil(t, container.Lifecycle.PostStart)
+	startup := container.Lifecycle.PostStart.Exec.Command
+	require.Len(t, startup, 3)
+	assert.Equal(t, []string{unixShellExecutable, "-c"}, startup[:2])
+	assert.Contains(t, startup[2], "nohup "+shellescape.Quote(darwinExecutable)+" serve")
+	assert.Contains(t, startup[2], darwinHome+"/.rc/run/rc-kube.sock")
+
+	target := runtime.ProcessTarget("development", "xcode", runtimeContainerName)
+	assert.Equal(t, darwinExecutable, target.Executable)
+	assert.Equal(t, darwinHome+"/.rc/run/rc-kube.sock", target.Endpoint)
+}
+
+func TestProcessCompilesLogicalRequest(t *testing.T) {
+	t.Parallel()
+	runtime, err := Resolve(Target{OS: corev1.Windows})
+	require.NoError(t, err)
+	request := runtime.Process(ProcessIntent{
+		ID: testProcessName, Command: []string{"electron.exe"}, AgentProfile: &AgentProfile{Type: "codex"}, ExposeCredentials: true,
+	})
+	assert.Empty(t, request.WorkingDirectory)
+	assert.Equal(t, processruntime.DefaultDirectoryWorkspace, request.DefaultDirectory)
+	assert.Equal(t, &processruntime.AgentRef{Type: "codex", Credential: "default"}, request.Agent)
+	assert.True(t, request.ExposeCredentials)
+	assert.NotContains(t, request.Environment, "CODEX_HOME")
+	assert.NotContains(t, request.Environment, "RC_CREDENTIALS_DIR")
+}
+
+func TestWorkspacePodSetsPriorityClassOnlyWhenRequested(t *testing.T) {
+	t.Parallel()
+	for _, osName := range []corev1.OSName{
+		corev1.Linux,
+		corev1.Windows,
+		Darwin,
+	} {
+		t.Run(string(osName), func(t *testing.T) {
+			t.Parallel()
+			assertions := assert.New(t)
+			requirements := require.New(t)
+			runtime, err := Resolve(Target{OS: osName})
+			requirements.NoError(err)
+			intent := WorkspacePodIntent{
+				Metadata:     metav1.ObjectMeta{Name: testProcessName},
+				Image:        testWindowsImage,
+				HomeClaim:    testProcessName,
+				HomeHostPath: "/var/lib/rc/" + testProcessName,
+				RCKubeImage:  testRCKubeImage,
+			}
+
+			pod, err := runtime.WorkspacePod(intent)
+			requirements.NoError(err)
+			assertions.Empty(pod.Spec.PriorityClassName, "omit priority unless requested")
+
+			intent.PriorityClassName = "workspace-high"
+			pod, err = runtime.WorkspacePod(intent)
+			requirements.NoError(err)
+			assertions.Equal("workspace-high", pod.Spec.PriorityClassName, "set the requested PriorityClass on the runtime Pod")
+		})
+	}
+}
+
+func TestWorkspacePodPassesServicesToSupervisor(t *testing.T) {
+	t.Parallel()
+	services := []processruntime.Service{
+		{
+			Name:            "agent",
+			Command:         []string{"device-agent", "serve"},
+			Environment:     map[string]string{"GATEWAY": "wss://gateway.example.com"},
+			EnvironmentFrom: map[string]string{"TOKEN": processruntime.ServiceEnvironmentPrefix + "0"},
+		},
+	}
+	environment := []corev1.EnvVar{
+		{
+			Name: processruntime.ServiceEnvironmentPrefix + "0",
+			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "agent-token"},
+				Key:                  "token",
+			}},
+		},
+	}
+
+	for _, testCase := range []struct {
+		name string
+		os   corev1.OSName
+	}{
+		{
+			name: "Linux",
+			os:   corev1.Linux,
+		},
+		{
+			name: "Windows",
+			os:   corev1.Windows,
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			runtime, err := Resolve(Target{OS: testCase.os})
+			require.NoError(t, err)
+			pod, err := runtime.WorkspacePod(WorkspacePodIntent{
+				Metadata:           metav1.ObjectMeta{Name: testProcessName},
+				Image:              testWindowsImage,
+				HomeClaim:          testProcessName,
+				Services:           services,
+				ServiceEnvironment: environment,
+				RCKubeImage:        testRCKubeImage,
+			})
+			require.NoError(t, err)
+			container := pod.Spec.Containers[0]
+			index := -1
+			for position, argument := range container.Args {
+				if argument == servicesArgument {
+					index = position
+				}
+			}
+			require.NotEqual(t, -1, index, "rc-kube serve receives the services argument")
+			require.Less(t, index+1, len(container.Args))
+			decoded, err := processruntime.DecodeServices(container.Args[index+1])
+			require.NoError(t, err)
+			assert.Equal(t, services, decoded)
+			assert.Equal(t, environment, container.Env, "Kubernetes resolves Secret values at container start")
+			assert.NotContains(t, container.Args[index+1], "agent-token", "the argument carries references by variable name only")
+		})
+	}
+}
+
+func TestEditorPodHasNoPriorityClass(t *testing.T) {
+	t.Parallel()
+	runtime, err := Resolve(Target{})
+	require.NoError(t, err)
+
+	pod, err := runtime.EnvironmentEditorPod(EditorPodIntent{
+		Metadata:    metav1.ObjectMeta{Name: testProcessName},
+		Image:       testWindowsImage,
+		HomeClaim:   testProcessName,
+		RCKubeImage: testRCKubeImage,
+	})
+
+	require.NoError(t, err)
+	assert.Empty(t, pod.Spec.PriorityClassName, "runtime priority applies only to Workspace runtime Pods")
+}
+
+func TestWorkspacePodWithoutServicesIsUnchanged(t *testing.T) {
+	t.Parallel()
+	runtime, err := Resolve(Target{OS: corev1.Linux})
+	require.NoError(t, err)
+	pod, err := runtime.WorkspacePod(WorkspacePodIntent{
+		Metadata:    metav1.ObjectMeta{Name: testProcessName},
+		Image:       testWindowsImage,
+		HomeClaim:   testProcessName,
+		RCKubeImage: testRCKubeImage,
+	})
+	require.NoError(t, err)
+	container := pod.Spec.Containers[0]
+	assert.NotContains(t, container.Args, servicesArgument)
+	assert.Nil(t, container.Env)
+}
+
+func TestDarwinWorkspacePodRejectsServices(t *testing.T) {
+	t.Parallel()
+	runtime, err := Resolve(Target{OS: Darwin})
+	require.NoError(t, err)
+	_, err = runtime.WorkspacePod(WorkspacePodIntent{
+		Metadata:     metav1.ObjectMeta{Name: testProcessName},
+		Image:        "example/macos",
+		HomeHostPath: "/var/lib/rc/home",
+		Services: []processruntime.Service{
+			{
+				Name:    "agent",
+				Command: []string{"device-agent"},
+			},
+		},
+	})
+	require.ErrorContains(t, err, "do not support services")
+}
+
+// ROOT CAUSE:
+//
+// darwinWorkspacePod and EnvironmentEditorPod interpolated paths and strings
+// into /bin/sh scripts using Go %q, which emits double-quoted strings where
+// POSIX shells still expand $VAR, $(...), and backticks.
+//
+// Replacing %q with shellescape.Quote emits single-quoted POSIX shell literals
+// that prevent metacharacter expansion.
+func TestShellQuotingInPodScripts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("quotes Darwin postStart metacharacters for POSIX sh", func(t *testing.T) {
+		t.Parallel()
+		runtime := Runtime{
+			os: Darwin,
+			layout: layout{
+				home:       "/Volumes/My $HOME `id` 'dir'",
+				run:        "/Volumes/My $(uname)/run",
+				executable: "/usr/local/bin/rc-kube $(touch /tmp/pwn)",
+				endpoint:   "/Volumes/My `whoami`/rc-kube.sock",
+			},
+		}
+		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
+			Metadata: metav1.ObjectMeta{
+				Name:      "xcode",
+				Namespace: testNamespace,
+			},
+			Image:        testDarwinImage,
+			HomeHostPath: "/Users/user/.local/share/rc/development/xcode",
+			Initializers: []Initializer{
+				{
+					Name:   "initialize",
+					Image:  testDarwinImage,
+					Action: lifecycle.Action{Command: []string{"echo", "$(id)", "`whoami`"}},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Len(t, pod.Spec.Containers, 1)
+		require.NotNil(t, pod.Spec.Containers[0].Lifecycle)
+		require.NotNil(t, pod.Spec.Containers[0].Lifecycle.PostStart)
+		startup := pod.Spec.Containers[0].Lifecycle.PostStart.Exec.Command
+		require.Len(t, startup, 3)
+
+		script := startup[2]
+		assert.Contains(t, script, shellescape.Quote(runtime.layout.run))
+		assert.Contains(t, script, shellescape.Quote(runtime.layout.executable))
+		assert.Contains(t, script, shellescape.Quote(runtime.layout.endpoint))
+		assert.NotContains(t, script, `"`+runtime.layout.run+`"`)
+		assert.NotContains(t, script, `"`+runtime.layout.executable+`"`)
+		assert.NotContains(t, script, `"`+runtime.layout.endpoint+`"`)
+	})
+
+	t.Run("quotes EnvironmentEditorPod sudoers rule for POSIX sh", func(t *testing.T) {
+		t.Parallel()
+		runtime, err := Resolve(Target{OS: corev1.Linux})
+		require.NoError(t, err)
+
+		pod, err := runtime.EnvironmentEditorPod(EditorPodIntent{
+			Metadata:    metav1.ObjectMeta{Name: testProcessName},
+			Image:       testWindowsImage,
+			HomeClaim:   testProcessName,
+			RCKubeImage: testRCKubeImage,
+		})
+		require.NoError(t, err)
+
+		var sudoers *corev1.Container
+		for i := range pod.Spec.InitContainers {
+			if pod.Spec.InitContainers[i].Name == sudoersContainerName {
+				sudoers = &pod.Spec.InitContainers[i]
+				break
+			}
+		}
+		require.NotNil(t, sudoers)
+		require.Len(t, sudoers.Args, 1)
+		assert.Contains(t, sudoers.Args[0], shellescape.Quote(sudoersRule))
+		assert.NotContains(t, sudoers.Args[0], `"`+sudoersRule+`"`)
+	})
+}

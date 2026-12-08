@@ -40,7 +40,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/fsproposal"
-	"github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/workspaces/execution"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 

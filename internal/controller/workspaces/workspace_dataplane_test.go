@@ -29,7 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/datad/gateway"
+	"github.com/nekomeowww/rc/internal/dataplane/gateway"
 )
 
 func TestReconcileDataPlaneSPIFFEAndTokenIdempotency(t *testing.T) {

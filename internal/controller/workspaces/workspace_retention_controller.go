@@ -34,9 +34,9 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/rcplatform"
-	"github.com/nekomeowww/rc/internal/workspaceadmission"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	workspaceadmission "github.com/nekomeowww/rc/internal/workspaces/admission"
+	processruntime "github.com/nekomeowww/rc/internal/workspaces/execution"
 )
 
 const (

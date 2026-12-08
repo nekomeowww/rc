@@ -151,15 +151,21 @@ func ReadEnvironmentFiles(paths []string) ([]map[string]string, error) {
 		}
 		values := make(map[string]string)
 		scanner := bufio.NewScanner(file)
+		lineNumber := 0
 		for scanner.Scan() {
+			lineNumber++
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
 			name, value, ok := strings.Cut(line, "=")
-			if !ok || !environmentNamePattern.MatchString(name) {
+			if !ok {
 				_ = file.Close()
-				return nil, fmt.Errorf("invalid env file entry %q in %s", line, path)
+				return nil, fmt.Errorf("invalid env file entry at %s:%d (expected NAME=value)", path, lineNumber)
+			}
+			if !environmentNamePattern.MatchString(name) {
+				_ = file.Close()
+				return nil, fmt.Errorf("invalid env file variable name %q at %s:%d", name, path, lineNumber)
 			}
 			values[name] = value
 		}

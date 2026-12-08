@@ -52,7 +52,7 @@ func (Builder) InstallStep(in overlays.Input) step.Step {
 	return step.Step{
 		Name: "overlay-" + in.Overlay.Name,
 		Script: fmt.Sprintf(
-			"cd %s\n%s\n%s env --json > %s\nprintf '%%s' \"$PATH\" > %s",
+			"cd %s\n%s\numask 077\n%s env --json > %s\nprintf '%%s' \"$PATH\" > %s",
 			shellescape.Quote(in.MountPath),
 			strings.Join(lo.Map(install.Args, func(arg string, _ int) string { return shellescape.Quote(arg) }), " "),
 			binary,

@@ -1,6 +1,7 @@
 package builder
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -176,12 +177,14 @@ func runStep(
 		DurationMs: duration.Milliseconds(),
 	}
 	var failed *report.FailedStep
+	var redactedErr string
 	if err != nil {
+		redactedErr = redactText(err.Error(), opts.Secrets)
 		summary.Status = report.StepStatusFailed
-		summary.Error = err.Error()
+		summary.Error = redactedErr
 		failed = &report.FailedStep{
 			Name:    s.Name,
-			Error:   err.Error(),
+			Error:   redactedErr,
 			LogTail: tail.String(),
 		}
 	}
@@ -193,7 +196,7 @@ func runStep(
 		Error:    summary.Error,
 	})
 	if err != nil {
-		return summary, failed, fmt.Errorf("step %s: %w", s.Name, err)
+		return summary, failed, fmt.Errorf("step %s: %s", s.Name, redactedErr)
 	}
 
 	return summary, nil, nil
@@ -228,4 +231,16 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 
 func (t *tailBuffer) String() string {
 	return string(t.buf)
+}
+
+func redactText(text string, secrets map[string][]byte) string {
+	if text == "" || len(secrets) == 0 {
+		return text
+	}
+
+	var buf bytes.Buffer
+	rw := utils.NewRedactWriter(&buf, secrets)
+	_, _ = rw.Write([]byte(text))
+	_ = rw.Flush()
+	return buf.String()
 }

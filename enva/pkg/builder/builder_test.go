@@ -558,13 +558,15 @@ func TestBuild(t *testing.T) {
 		opts.LogWriter = &logs
 		opts.RunStep = func(_ context.Context, _ step.Step, _ []string, out io.Writer) error {
 			_, _ = fmt.Fprintf(out, "npm ERR! auth failed for token %s\n", inPlaceSecretValue)
-			return errors.New("exit status 1")
+			return fmt.Errorf("exit status 1: token %s", inPlaceSecretValue)
 		}
 
 		outcome, err := builder.Build(t.Context(), opts)
 		require.Error(t, err)
+		assert.NotContains(t, err.Error(), inPlaceSecretValue)
 
 		require.NotNil(t, outcome.BuildResult.FailedStep)
+		assert.NotContains(t, outcome.BuildResult.FailedStep.Error, inPlaceSecretValue)
 		assert.NotContains(t, outcome.BuildResult.FailedStep.LogTail, inPlaceSecretValue)
 		assert.Contains(t, outcome.BuildResult.FailedStep.LogTail, "auth failed for token")
 		assert.NotContains(t, logs.String(), inPlaceSecretValue)

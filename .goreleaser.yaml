@@ -74,5 +74,7 @@ changelog:
       - '^test:'
 
 release:
+  use_existing_draft: true
+  mode: keep-existing
   extra_files:
     - glob: install.yaml

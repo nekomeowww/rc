@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -28,12 +30,23 @@ jobs:
   version:
     runs-on: ubuntu-latest
     outputs:
+      should_release: ${{ steps.version.outputs.should_release }}
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
     permissions:
       contents: write
+      pull-requests: write
     steps:
+      - name: Run release-please
+        id: release-please
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
       - name: Clone the code
+        if: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') || steps.release-please.outputs.release_created == 'true' }}
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -44,9 +57,34 @@ jobs:
         env:
           INPUT_BUMP: ${{ inputs.bump }}
           INPUT_VERSION: ${{ inputs.version }}
+          RELEASE_CREATED: ${{ steps.release-please.outputs.release_created }}
+          RELEASE_TAG: ${{ steps.release-please.outputs.tag_name }}
+          RELEASE_VERSION: ${{ steps.release-please.outputs.version }}
+          RELEASE_SHA: ${{ steps.release-please.outputs.sha }}
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            if [[ "${RELEASE_CREATED}" != "true" ]]; then
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "release-please produced unexpected tag: ${RELEASE_TAG}" >&2
+              exit 1
+            fi
+            # Draft GitHub Releases do not create a git tag ref until published;
+            # push the tag explicitly so downstream checkout steps can resolve it.
+            target_sha="${RELEASE_SHA:-$GITHUB_SHA}"
+            if ! git rev-parse -q --verify "refs/tags/${RELEASE_TAG}" >/dev/null; then
+              git tag "${RELEASE_TAG}" "${target_sha}"
+              git push origin "refs/tags/${RELEASE_TAG}"
+            fi
+            {
+              echo "should_release=true"
+              echo "version=${RELEASE_VERSION}"
+              echo "tag=${RELEASE_TAG}"
+            } >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
             if [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
               echo "Manual release dispatch must run from main." >&2
               exit 1
@@ -78,20 +116,27 @@ jobs:
             fi
             git tag "${next_tag}" HEAD
             git push origin "refs/tags/${next_tag}"
-            echo "version=${next_version}" >> "$GITHUB_OUTPUT"
-            echo "tag=${next_tag}" >> "$GITHUB_OUTPUT"
+            {
+              echo "should_release=true"
+              echo "version=${next_version}"
+              echo "tag=${next_tag}"
+            } >> "$GITHUB_OUTPUT"
           else
             if [[ ! "${GITHUB_REF}" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               echo "Release must run against a stable v-prefixed semantic version tag." >&2
               exit 1
             fi
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            {
+              echo "should_release=true"
+              echo "version=${GITHUB_REF_NAME#v}"
+              echo "tag=${GITHUB_REF_NAME}"
+            } >> "$GITHUB_OUTPUT"
           fi
 
   binaries:
     needs:
       - version
+    if: ${{ needs.version.outputs.should_release == 'true' }}
     permissions:
       contents: write
     uses: ./.github/workflows/release-binaries.yaml
@@ -102,6 +147,7 @@ jobs:
   images-core:
     needs:
       - version
+    if: ${{ needs.version.outputs.should_release == 'true' }}
     permissions:
       packages: write
       contents: read
@@ -115,6 +161,7 @@ jobs:
   images-extra:
     needs:
       - version
+    if: ${{ needs.version.outputs.should_release == 'true' }}
     permissions:
       packages: write
       contents: read
@@ -128,6 +175,7 @@ jobs:
   images-windows:
     needs:
       - version
+    if: ${{ needs.version.outputs.should_release == 'true' }}
     permissions:
       packages: write
       contents: read
@@ -139,6 +187,7 @@ jobs:
 
   docker-codex:
     needs: [version, images-core]
+    if: ${{ needs.version.outputs.should_release == 'true' }}
     permissions:
       packages: write
       contents: read
@@ -150,6 +199,7 @@ jobs:
 
   docker-claude-code:
     needs: [version, images-core]
+    if: ${{ needs.version.outputs.should_release == 'true' }}
     permissions:
       packages: write
       contents: read
@@ -161,6 +211,7 @@ jobs:
 
   docker-agy:
     needs: [version, images-core]
+    if: ${{ needs.version.outputs.should_release == 'true' }}
     permissions:
       packages: write
       contents: read
@@ -172,6 +223,7 @@ jobs:
 
   docker-runner-agents:
     needs: [version, images-core]
+    if: ${{ needs.version.outputs.should_release == 'true' }}
     permissions:
       packages: write
       contents: read
@@ -185,6 +237,7 @@ jobs:
     # Only the images the install manifest pins gate the release; the other
     # images can be rebuilt for the tag with their own workflows.
     needs: [version, binaries, images-core]
+    if: ${{ needs.version.outputs.should_release == 'true' }}
     runs-on: ubuntu-latest
     concurrency:
       group: homebrew-rc

@@ -33,7 +33,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -42,6 +41,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -408,20 +409,9 @@ func (r *RepositoryReconciler) repositoryDeletionWait(ctx context.Context, repos
 		return nil, nil
 	}
 
-	pods := new(corev1.PodList)
-
-	err := r.APIReader.List(ctx, pods, client.InNamespace(repository.Namespace))
+	consumers, err := volumeclaim.ActivePodsUsingClaim(ctx, r.APIReader, repository.Namespace, claimName)
 	if err != nil {
 		return nil, fmt.Errorf("list Pods using deleting Repository volume: %w", err)
-	}
-
-	consumers := make([]string, 0)
-
-	for index := range pods.Items {
-		pod := &pods.Items[index]
-		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && podUsesPersistentVolumeClaim(pod, claimName) {
-			consumers = append(consumers, pod.Name)
-		}
 	}
 
 	if len(consumers) > 0 {
@@ -450,35 +440,29 @@ func (r *RepositoryReconciler) repositoryDeletionWait(ctx context.Context, repos
 // setDeletionBlocked writes DeletionBlocked only while the Repository is
 // deleting. A nil wait removes the condition.
 func (r *RepositoryReconciler) setDeletionBlocked(ctx context.Context, repository *repositoriesv1alpha1.Repository, wait *cleanupWait) error {
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		current := new(repositoriesv1alpha1.Repository)
+	return reconcilex.PatchStatusOnConflict(
+		ctx,
+		r.APIReader,
+		r.Status(),
+		client.ObjectKeyFromObject(repository),
+		func() *repositoriesv1alpha1.Repository { return new(repositoriesv1alpha1.Repository) },
+		func(current *repositoriesv1alpha1.Repository) (bool, error) {
+			if current.UID != repository.UID || current.DeletionTimestamp.IsZero() {
+				return false, nil
+			}
 
-		err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(repository), current)
-		if err != nil {
-			return client.IgnoreNotFound(err)
-		}
+			before := append([]metav1.Condition(nil), current.Status.Conditions...)
 
-		if current.UID != repository.UID || current.DeletionTimestamp.IsZero() {
-			return nil
-		}
+			if wait == nil {
+				meta.RemoveStatusCondition(&current.Status.Conditions, repositoriesv1alpha1.RepositoryConditionDeletionBlocked)
+			} else {
+				conditions.Set(&current.Status.Conditions, current.Generation, repositoriesv1alpha1.RepositoryConditionDeletionBlocked, metav1.ConditionTrue, wait.reason, wait.message)
+			}
 
-		before := current.DeepCopy()
-
-		if wait == nil {
-			meta.RemoveStatusCondition(&current.Status.Conditions, repositoriesv1alpha1.RepositoryConditionDeletionBlocked)
-		} else {
-			meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
-				Type: repositoriesv1alpha1.RepositoryConditionDeletionBlocked, Status: metav1.ConditionTrue,
-				ObservedGeneration: current.Generation, Reason: wait.reason, Message: wait.message,
-			})
-		}
-
-		if slices.Equal(current.Status.Conditions, before.Status.Conditions) {
-			return nil
-		}
-
-		return client.IgnoreNotFound(r.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
-	})
+			return !slices.Equal(current.Status.Conditions, before), nil
+		},
+		reconcilex.WithOptimisticLock(),
+	)
 }
 
 func parentVolumeClaim(repository *repositoriesv1alpha1.Repository, claimName string) *corev1.PersistentVolumeClaim {

@@ -47,6 +47,8 @@ import (
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/runtimepolicy"
 	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -186,14 +188,9 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		return r.reconcileDelete(ctx, worktree)
 	}
 
-	if !controllerutil.ContainsFinalizer(worktree, worktreeDeletionFinalizer) {
-		before := worktree.DeepCopy()
-		controllerutil.AddFinalizer(worktree, worktreeDeletionFinalizer)
-
-		err := r.Patch(ctx, worktree, client.MergeFrom(before))
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("add Worktree deletion finalizer: %w", err)
-		}
+	_, err = reconcilex.EnsureFinalizer(ctx, r.Client, worktree, worktreeDeletionFinalizer)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("add Worktree deletion finalizer: %w", err)
 	}
 
 	worktreePath := worktreePath(worktree)
@@ -949,103 +946,69 @@ func worktreeCheckoutArgs(worktree *repositoriesv1alpha1.Worktree) []string {
 }
 
 func (r *WorktreeReconciler) setWorktreeVolumeReady(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, claimName, sourceClaimName, path string) error {
-	key := client.ObjectKeyFromObject(worktree)
+	return reconcilex.PatchStatusOnConflict(
+		ctx,
+		r.Client,
+		r.Status(),
+		client.ObjectKeyFromObject(worktree),
+		func() *repositoriesv1alpha1.Worktree { return new(repositoriesv1alpha1.Worktree) },
+		func(current *repositoriesv1alpha1.Worktree) (bool, error) {
+			before := current.Status.DeepCopy()
+			current.Status.ObservedGeneration = current.Generation
+			current.Status.SourceVolumeClaimName = sourceClaimName
+			current.Status.VolumeClaimName = claimName
+			current.Status.WorktreePath = path
+			conditions.Set(&current.Status.Conditions, current.Generation, repositoriesv1alpha1.WorktreeConditionVolumeReady, metav1.ConditionTrue, "VolumeReady", "Child volume is bound and ready to mount")
 
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		current := new(repositoriesv1alpha1.Worktree)
-
-		err := r.Get(ctx, key, current)
-		if err != nil {
-			return client.IgnoreNotFound(err)
-		}
-
-		before := current.DeepCopy()
-		current.Status.ObservedGeneration = current.Generation
-		current.Status.SourceVolumeClaimName = sourceClaimName
-		current.Status.VolumeClaimName = claimName
-		current.Status.WorktreePath = path
-		meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
-			Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionTrue,
-			ObservedGeneration: current.Generation, Reason: "VolumeReady", Message: "Child volume is bound and ready to mount",
-		})
-
-		if current.Status.ObservedGeneration == before.Status.ObservedGeneration &&
-			current.Status.SourceVolumeClaimName == before.Status.SourceVolumeClaimName &&
-			current.Status.VolumeClaimName == before.Status.VolumeClaimName &&
-			current.Status.WorktreePath == before.Status.WorktreePath &&
-			slices.Equal(current.Status.Conditions, before.Status.Conditions) {
-			return nil
-		}
-
-		err = r.Status().Patch(ctx, current, client.MergeFrom(before))
-		if err != nil {
-			return fmt.Errorf("patch Worktree volume-ready status: %w", err)
-		}
-
-		return nil
-	})
+			return current.Status.ObservedGeneration != before.ObservedGeneration ||
+				current.Status.SourceVolumeClaimName != before.SourceVolumeClaimName ||
+				current.Status.VolumeClaimName != before.VolumeClaimName ||
+				current.Status.WorktreePath != before.WorktreePath ||
+				!slices.Equal(current.Status.Conditions, before.Conditions), nil
+		},
+	)
 }
 
 func (r *WorktreeReconciler) setWorktreeStatus(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, status metav1.ConditionStatus, reason, message, claimName, sourceClaimName, path string) error {
-	key := client.ObjectKeyFromObject(worktree)
+	return reconcilex.PatchStatusOnConflict(
+		ctx,
+		r.Client,
+		r.Status(),
+		client.ObjectKeyFromObject(worktree),
+		func() *repositoriesv1alpha1.Worktree { return new(repositoriesv1alpha1.Worktree) },
+		func(current *repositoriesv1alpha1.Worktree) (bool, error) {
+			before := current.Status.DeepCopy()
+			current.Status.ObservedGeneration = current.Generation
 
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		current := new(repositoriesv1alpha1.Worktree)
+			current.Status.SourceVolumeClaimName = sourceClaimName
 
-		err := r.Get(ctx, key, current)
-		if err != nil {
-			return client.IgnoreNotFound(err)
-		}
+			if claimName != "" {
+				current.Status.VolumeClaimName = claimName
+			}
 
-		before := current.DeepCopy()
-		current.Status.ObservedGeneration = current.Generation
+			current.Status.WorktreePath = path
+			// Storage failures also withdraw VolumeReady: deferred Workspaces mount on
+			// VolumeReady alone and must not mount a lost or foreign claim.
+			if reason == repositoriesv1alpha1.WorktreeReasonVolumeClaimLost || reason == repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict {
+				conditions.Set(&current.Status.Conditions, current.Generation, repositoriesv1alpha1.WorktreeConditionVolumeReady, metav1.ConditionFalse, reason, message)
+			}
 
-		current.Status.SourceVolumeClaimName = sourceClaimName
+			if claimName == "" || worktrees.Deferred(current) {
+				current.Status.JobName = ""
+			} else if current.Status.JobName == "" || status != metav1.ConditionTrue {
+				current.Status.JobName = worktreeBootstrapJobName(current)
+			}
 
-		if claimName != "" {
-			current.Status.VolumeClaimName = claimName
-		}
+			conditions.Set(&current.Status.Conditions, current.Generation, repositoriesv1alpha1.WorktreeConditionReady, status, reason, message)
 
-		current.Status.WorktreePath = path
-		// Storage failures also withdraw VolumeReady: deferred Workspaces mount on
-		// VolumeReady alone and must not mount a lost or foreign claim.
-		if reason == repositoriesv1alpha1.WorktreeReasonVolumeClaimLost || reason == repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict {
-			meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
-				Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionFalse,
-				ObservedGeneration: current.Generation, Reason: reason, Message: message,
-			})
-		}
-
-		if claimName == "" || worktrees.Deferred(current) {
-			current.Status.JobName = ""
-		} else if current.Status.JobName == "" || status != metav1.ConditionTrue {
-			current.Status.JobName = worktreeBootstrapJobName(current)
-		}
-
-		meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
-			Type:               repositoriesv1alpha1.WorktreeConditionReady,
-			Status:             status,
-			ObservedGeneration: current.Generation,
-			Reason:             reason,
-			Message:            message,
-		})
-
-		if current.Status.ObservedGeneration == before.Status.ObservedGeneration &&
-			current.Status.SourceVolumeClaimName == before.Status.SourceVolumeClaimName &&
-			current.Status.VolumeClaimName == before.Status.VolumeClaimName &&
-			current.Status.WorktreePath == before.Status.WorktreePath &&
-			current.Status.JobName == before.Status.JobName &&
-			slices.Equal(current.Status.Conditions, before.Status.Conditions) {
-			return nil
-		}
-
-		err = r.Status().Patch(ctx, current, client.MergeFrom(before))
-		if err != nil {
-			return fmt.Errorf("patch Worktree status: %w", err)
-		}
-
-		return nil
-	})
+			return current.Status.ObservedGeneration != before.ObservedGeneration ||
+				current.Status.SourceVolumeClaimName != before.SourceVolumeClaimName ||
+				current.Status.VolumeClaimName != before.VolumeClaimName ||
+				current.Status.WorktreePath != before.WorktreePath ||
+				current.Status.JobName != before.JobName ||
+				!slices.Equal(current.Status.Conditions, before.Conditions), nil
+		},
+	)
 }
 
 const worktreeBootstrapScript = `

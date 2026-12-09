@@ -54,6 +54,7 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/internal/version"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 	// +kubebuilder:scaffold:imports
 )
@@ -117,7 +118,6 @@ func main() {
 	}
 }
 
-//nolint:gocyclo
 func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
 
@@ -228,72 +228,9 @@ func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 		os.Exit(1)
 	}
 
-	err = (&configscontroller.AgentCredentialReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr)
-	if err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "agentcredential")
-		os.Exit(1)
-	}
-
-	err = (&configscontroller.CredentialReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr)
-	if err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "credential")
-		os.Exit(1)
-	}
-
-	err = (&repositoriescontroller.RepositoryReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		RunnerImage: mgrOpts.Runtime.RunnerImage,
-	}).SetupWithManager(mgr)
-	if err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "repositories-repository")
-		os.Exit(1)
-	}
-
-	err = (&repositoriescontroller.RepositoryExecReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		RunnerImage: mgrOpts.Runtime.RunnerImage,
-	}).SetupWithManager(mgr)
-	if err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "repositories-repositoryexec")
-		os.Exit(1)
-	}
-
-	err = (&repositoriescontroller.WorktreeReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		RunnerImage: mgrOpts.Runtime.RunnerImage,
-	}).SetupWithManager(mgr)
-	if err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "repositories-worktree")
-		os.Exit(1)
-	}
-
 	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
 	if err != nil {
 		setupLog.Error(err, "Failed to create Kubernetes clientset")
-		os.Exit(1)
-	}
-
-	err = (&workspacescontroller.WorkspaceEnvironmentReconciler{
-		Client:             mgr.GetClient(),
-		APIReader:          mgr.GetAPIReader(),
-		Scheme:             mgr.GetScheme(),
-		RCKubeImage:        mgrOpts.Runtime.RCKubeImage,
-		EnvToolsImage:      mgrOpts.Runtime.EnvToolsImage,
-		RunnerImage:        mgrOpts.Runtime.RunnerImage,
-		WindowsRunnerImage: mgrOpts.Runtime.WindowsRunnerImage,
-		PodLogs:            workspacescontroller.NewPodLogReader(clientset),
-	}).SetupWithManager(mgr)
-	if err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspaceenvironment")
 		os.Exit(1)
 	}
 
@@ -316,95 +253,138 @@ func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 		}
 	}
 
-	err = (&workspacescontroller.WorkspaceReconciler{
-		Client:                   mgr.GetClient(),
-		Scheme:                   mgr.GetScheme(),
-		RunnerImage:              mgrOpts.Runtime.RunnerImage,
-		WindowsRunnerImage:       mgrOpts.Runtime.WindowsRunnerImage,
-		DarwinRunnerImage:        mgrOpts.Runtime.DarwinRunnerImage,
-		DarwinWorkspaceRoot:      mgrOpts.Runtime.DarwinWorkspaceRoot,
-		LXCFSDir:                 mgrOpts.Runtime.LXCFSDir,
-		RCKubeImage:              mgrOpts.Runtime.RCKubeImage,
-		EnvToolsImage:            mgrOpts.Runtime.EnvToolsImage,
-		NeedyImage:               needyConfig.Image,
-		DataPlaneGatewaySPIFFEID: mgrOpts.DataPlane.GatewaySPIFFEID,
-		DataPlaneSPIFFESocketDir: mgrOpts.DataPlane.SPIFFESocketDir,
-		Docker:                   dockerConfig,
-		GPUResources:             mgrOpts.GPU.Build(),
-		Metrics:                  workspaceMetrics,
-	}).SetupWithManager(mgr)
+	err = reconcilex.RegisterAll(
+		mgr,
+		reconcilex.Registration{
+			Name: "agentcredential",
+			Setup: (&configscontroller.AgentCredentialReconciler{
+				Client: mgr.GetClient(),
+				Scheme: mgr.GetScheme(),
+			}).SetupWithManager,
+		},
+		reconcilex.Registration{
+			Name: "credential",
+			Setup: (&configscontroller.CredentialReconciler{
+				Client: mgr.GetClient(),
+				Scheme: mgr.GetScheme(),
+			}).SetupWithManager,
+		},
+		reconcilex.Registration{
+			Name: "repositories-repository",
+			Setup: (&repositoriescontroller.RepositoryReconciler{
+				Client:      mgr.GetClient(),
+				Scheme:      mgr.GetScheme(),
+				RunnerImage: mgrOpts.Runtime.RunnerImage,
+			}).SetupWithManager,
+		},
+		reconcilex.Registration{
+			Name: "repositories-repositoryexec",
+			Setup: (&repositoriescontroller.RepositoryExecReconciler{
+				Client:      mgr.GetClient(),
+				Scheme:      mgr.GetScheme(),
+				RunnerImage: mgrOpts.Runtime.RunnerImage,
+			}).SetupWithManager,
+		},
+		reconcilex.Registration{
+			Name: "repositories-worktree",
+			Setup: (&repositoriescontroller.WorktreeReconciler{
+				Client:      mgr.GetClient(),
+				Scheme:      mgr.GetScheme(),
+				RunnerImage: mgrOpts.Runtime.RunnerImage,
+			}).SetupWithManager,
+		},
+		reconcilex.Registration{
+			Name: "workspaces-workspaceenvironment",
+			Setup: (&workspacescontroller.WorkspaceEnvironmentReconciler{
+				Client:             mgr.GetClient(),
+				APIReader:          mgr.GetAPIReader(),
+				Scheme:             mgr.GetScheme(),
+				RCKubeImage:        mgrOpts.Runtime.RCKubeImage,
+				EnvToolsImage:      mgrOpts.Runtime.EnvToolsImage,
+				RunnerImage:        mgrOpts.Runtime.RunnerImage,
+				WindowsRunnerImage: mgrOpts.Runtime.WindowsRunnerImage,
+				PodLogs:            workspacescontroller.NewPodLogReader(clientset),
+			}).SetupWithManager,
+		},
+		reconcilex.Registration{
+			Name: "workspaces-workspace",
+			Setup: (&workspacescontroller.WorkspaceReconciler{
+				Client:                   mgr.GetClient(),
+				Scheme:                   mgr.GetScheme(),
+				RunnerImage:              mgrOpts.Runtime.RunnerImage,
+				WindowsRunnerImage:       mgrOpts.Runtime.WindowsRunnerImage,
+				DarwinRunnerImage:        mgrOpts.Runtime.DarwinRunnerImage,
+				DarwinWorkspaceRoot:      mgrOpts.Runtime.DarwinWorkspaceRoot,
+				LXCFSDir:                 mgrOpts.Runtime.LXCFSDir,
+				RCKubeImage:              mgrOpts.Runtime.RCKubeImage,
+				EnvToolsImage:            mgrOpts.Runtime.EnvToolsImage,
+				NeedyImage:               needyConfig.Image,
+				DataPlaneGatewaySPIFFEID: mgrOpts.DataPlane.GatewaySPIFFEID,
+				DataPlaneSPIFFESocketDir: mgrOpts.DataPlane.SPIFFESocketDir,
+				Docker:                   dockerConfig,
+				GPUResources:             mgrOpts.GPU.Build(),
+				Metrics:                  workspaceMetrics,
+			}).SetupWithManager,
+		},
+		reconcilex.Registration{
+			Name: "workspaces-workspace-retention",
+			Setup: (&workspacescontroller.WorkspaceRetentionReconciler{
+				Client:   mgr.GetClient(),
+				History:  processRuntime,
+				Activity: processRuntime,
+			}).SetupWithManager,
+		},
+		reconcilex.Registration{
+			Name: "workspaces-environment-retention",
+			Setup: (&workspacescontroller.WorkspaceEnvironmentRetentionReconciler{
+				Client:  mgr.GetClient(),
+				History: processRuntime,
+			}).SetupWithManager,
+		},
+		reconcilex.Registration{
+			Name: "workspaces-workspaceexec",
+			Setup: (&workspacescontroller.WorkspaceExecReconciler{
+				Client:      mgr.GetClient(),
+				Scheme:      mgr.GetScheme(),
+				Runtime:     processRuntime,
+				RCKubeImage: mgrOpts.Runtime.RCKubeImage,
+			}).SetupWithManager,
+		},
+		reconcilex.Registration{
+			Name: "repositories-worktreeexec",
+			Setup: (&repositoriescontroller.WorktreeExecReconciler{
+				Client:      mgr.GetClient(),
+				Scheme:      mgr.GetScheme(),
+				RunnerImage: mgrOpts.Runtime.RunnerImage,
+			}).SetupWithManager,
+		},
+		reconcilex.Registration{
+			Name: "repositories-repositorysync",
+			Setup: (&repositoriescontroller.RepositorySyncReconciler{
+				RunnerImage: mgrOpts.Runtime.RunnerImage,
+				Client:      mgr.GetClient(),
+				Scheme:      mgr.GetScheme(),
+			}).SetupWithManager,
+		},
+		reconcilex.Registration{
+			Name: "workspaces-actor",
+			Setup: (&needycontroller.ActorReconciler{
+				Client: mgr.GetClient(),
+				Scheme: mgr.GetScheme(),
+				Config: needyConfig,
+			}).SetupWithManager,
+		},
+		reconcilex.Registration{
+			Name: "workspaces-needy",
+			Setup: (&needycontroller.Reconciler{
+				Client: mgr.GetClient(),
+				Scheme: mgr.GetScheme(),
+				Config: needyConfig,
+			}).SetupWithManager,
+		},
+	)
 	if err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspace")
-		os.Exit(1)
-	}
-
-	err = (&workspacescontroller.WorkspaceRetentionReconciler{
-		Client:   mgr.GetClient(),
-		History:  processRuntime,
-		Activity: processRuntime,
-	}).SetupWithManager(mgr)
-	if err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspace-retention")
-		os.Exit(1)
-	}
-
-	err = (&workspacescontroller.WorkspaceEnvironmentRetentionReconciler{
-		Client:  mgr.GetClient(),
-		History: processRuntime,
-	}).SetupWithManager(mgr)
-	if err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-environment-retention")
-		os.Exit(1)
-	}
-
-	err = (&workspacescontroller.WorkspaceExecReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		Runtime:     processRuntime,
-		RCKubeImage: mgrOpts.Runtime.RCKubeImage,
-	}).SetupWithManager(mgr)
-	if err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspaceexec")
-		os.Exit(1)
-	}
-
-	err = (&repositoriescontroller.WorktreeExecReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		RunnerImage: mgrOpts.Runtime.RunnerImage,
-	}).SetupWithManager(mgr)
-	if err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "repositories-worktreeexec")
-		os.Exit(1)
-	}
-
-	err = (&repositoriescontroller.RepositorySyncReconciler{
-		RunnerImage: mgrOpts.Runtime.RunnerImage,
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-	}).SetupWithManager(mgr)
-	if err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "repositories-repositorysync")
-		os.Exit(1)
-	}
-
-	err = (&needycontroller.ActorReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-		Config: needyConfig,
-	}).SetupWithManager(mgr)
-	if err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-actor")
-		os.Exit(1)
-	}
-
-	err = (&needycontroller.Reconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-		Config: needyConfig,
-	}).SetupWithManager(mgr)
-	if err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-needy")
+		setupLog.Error(err, "Failed to create controller")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder

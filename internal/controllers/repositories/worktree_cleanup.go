@@ -10,7 +10,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -18,7 +17,9 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -74,19 +75,9 @@ func (r *WorktreeReconciler) prepareWorktreeCleanup(ctx context.Context, worktre
 		return "", nil, resolveErr
 	}
 
-	pods := new(corev1.PodList)
-
-	err = r.APIReader.List(ctx, pods, client.InNamespace(worktree.Namespace))
+	consumers, err := volumeclaim.ActivePodsUsingClaim(ctx, r.APIReader, worktree.Namespace, claimName)
 	if err != nil {
-		return "", nil, fmt.Errorf("list: %w", err)
-	}
-
-	consumers := make([]string, 0)
-
-	for _, pod := range pods.Items {
-		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && podUsesPersistentVolumeClaim(&pod, claimName) {
-			consumers = append(consumers, pod.Name)
-		}
+		return "", nil, err
 	}
 
 	if len(consumers) > 0 {
@@ -138,35 +129,29 @@ func (r *WorktreeReconciler) cleanupReferenceWait(ctx context.Context, worktree 
 // setDeletionBlocked publishes why the deletion finalizer is waiting. A nil
 // wait removes the condition. It writes only while the Worktree is deleting.
 func (r *WorktreeReconciler) setDeletionBlocked(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, wait *cleanupWait) error {
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		current := new(repositoriesv1alpha1.Worktree)
+	return reconcilex.PatchStatusOnConflict(
+		ctx,
+		r.APIReader,
+		r.Status(),
+		client.ObjectKeyFromObject(worktree),
+		func() *repositoriesv1alpha1.Worktree { return new(repositoriesv1alpha1.Worktree) },
+		func(current *repositoriesv1alpha1.Worktree) (bool, error) {
+			if current.UID != worktree.UID || current.DeletionTimestamp.IsZero() {
+				return false, nil
+			}
 
-		err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(worktree), current)
-		if err != nil {
-			return client.IgnoreNotFound(err)
-		}
+			before := append([]metav1.Condition(nil), current.Status.Conditions...)
 
-		if current.UID != worktree.UID || current.DeletionTimestamp.IsZero() {
-			return nil
-		}
+			if wait == nil {
+				meta.RemoveStatusCondition(&current.Status.Conditions, repositoriesv1alpha1.WorktreeConditionDeletionBlocked)
+			} else {
+				conditions.Set(&current.Status.Conditions, current.Generation, repositoriesv1alpha1.WorktreeConditionDeletionBlocked, metav1.ConditionTrue, wait.reason, wait.message)
+			}
 
-		before := current.DeepCopy()
-
-		if wait == nil {
-			meta.RemoveStatusCondition(&current.Status.Conditions, repositoriesv1alpha1.WorktreeConditionDeletionBlocked)
-		} else {
-			meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
-				Type: repositoriesv1alpha1.WorktreeConditionDeletionBlocked, Status: metav1.ConditionTrue,
-				ObservedGeneration: current.Generation, Reason: wait.reason, Message: wait.message,
-			})
-		}
-
-		if slices.Equal(current.Status.Conditions, before.Status.Conditions) {
-			return nil
-		}
-
-		return client.IgnoreNotFound(r.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
-	})
+			return !slices.Equal(current.Status.Conditions, before), nil
+		},
+		reconcilex.WithOptimisticLock(),
+	)
 }
 
 // cleanupReferenceBlockers preserves references when deleting a Worktree. An
@@ -231,27 +216,24 @@ func (r *WorktreeReconciler) reconcileStorageDeletion(ctx context.Context, workt
 }
 
 func (r *WorktreeReconciler) setStorageDeletionStatus(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, reason, message string) error {
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		current := new(repositoriesv1alpha1.Worktree)
+	return reconcilex.PatchStatusOnConflict(
+		ctx,
+		r.APIReader,
+		r.Status(),
+		client.ObjectKeyFromObject(worktree),
+		func() *repositoriesv1alpha1.Worktree { return new(repositoriesv1alpha1.Worktree) },
+		func(current *repositoriesv1alpha1.Worktree) (bool, error) {
+			before := append([]metav1.Condition(nil), current.Status.Conditions...)
 
-		err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(worktree), current)
-		if err != nil {
-			return client.IgnoreNotFound(err)
-		}
+			current.Status.ObservedGeneration = current.Generation
+			for _, condition := range []string{repositoriesv1alpha1.WorktreeConditionReady, repositoriesv1alpha1.WorktreeConditionVolumeReady} {
+				conditions.Set(&current.Status.Conditions, current.Generation, condition, metav1.ConditionFalse, reason, message)
+			}
 
-		before := current.DeepCopy()
-
-		current.Status.ObservedGeneration = current.Generation
-		for _, condition := range []string{repositoriesv1alpha1.WorktreeConditionReady, repositoriesv1alpha1.WorktreeConditionVolumeReady} {
-			meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{Type: condition, Status: metav1.ConditionFalse, ObservedGeneration: current.Generation, Reason: reason, Message: message})
-		}
-
-		if slices.Equal(current.Status.Conditions, before.Status.Conditions) {
-			return nil
-		}
-
-		return r.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-	})
+			return !slices.Equal(current.Status.Conditions, before), nil
+		},
+		reconcilex.WithOptimisticLock(),
+	)
 }
 
 // cloneGate admits a Worktree clone against its source Repository.

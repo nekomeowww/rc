@@ -35,19 +35,24 @@ type Activation struct {
 // Validate checks every variable and hook, and rejects a variable set twice.
 func (activation Activation) Validate() error {
 	for _, variable := range activation.Env {
-		if err := variable.Validate(); err != nil {
+		err := variable.Validate()
+		if err != nil {
 			return err
 		}
 	}
+
 	names := lo.Map(activation.Env, func(variable ActivationVariable, _ int) string { return variable.Name })
 	if duplicates := lo.FindDuplicates(names); len(duplicates) > 0 {
 		return fmt.Errorf("activation variable %s is set twice", duplicates[0])
 	}
+
 	if slices.Contains(activation.PathPrepend, "") {
 		return errors.New("activation pathPrepend has an empty entry")
 	}
+
 	for _, hook := range activation.ShellHooks {
-		if err := hook.Validate(); err != nil {
+		err := hook.Validate()
+		if err != nil {
 			return err
 		}
 	}

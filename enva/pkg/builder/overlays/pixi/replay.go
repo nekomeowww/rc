@@ -31,6 +31,7 @@ func (Builder) ReplaySteps(in overlays.ReplayInput) []step.Step {
 	if lock := lockFlag(in.Overlay, in.LockMode); lock != "" {
 		args = append(args, lock)
 	}
+
 	args = append(args,
 		"-e",
 		cmp.Or(in.Overlay.EnvName, defaultEnvName),
@@ -67,13 +68,16 @@ func (Builder) ReadReplayActivation(
 	)
 	cmd.Dir = in.Dir
 	cmd.Env = env
+
 	raw, err := cmd.Output()
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		return nil, fmt.Errorf("overlay %s: pixi shell-hook: %w: %s", in.Overlay.Name, err, exitErr.Stderr)
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("overlay %s: pixi shell-hook: %w", in.Overlay.Name, err)
 	}
+
 	hook, err := decodeShellHook(in.Overlay.Name, raw)
 	if err != nil {
 		return nil, err

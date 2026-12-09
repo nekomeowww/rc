@@ -76,6 +76,8 @@ func (harness *needyHarness) get(name string, object client.Object) error {
 }
 
 func TestNeedyDoesNothingInANamespaceWithoutNeedy(t *testing.T) {
+	t.Parallel()
+
 	plain := executorWorkspace()
 	plain.Spec.Needy = nil
 	harness := newNeedyHarness(t, needyTestConfig(), plain)
@@ -86,22 +88,28 @@ func TestNeedyDoesNothingInANamespaceWithoutNeedy(t *testing.T) {
 }
 
 func TestNeedyRunsADaemonForAnExecutorWorkspace(t *testing.T) {
+	t.Parallel()
+
 	workspace := executorWorkspace()
 	workspace.Spec.Needy.Executor.Labels = map[string]string{"tier": "build"}
 	harness := newNeedyHarness(t, needyTestConfig(), workspace)
 	harness.reconcile()
 
 	var credential corev1.Secret
+
 	require.NoError(t, harness.get(testExecutorName+"-needy-runner", &credential))
 	value := string(credential.Data[CredentialKey])
 	assert.True(t, needy.IsSecret(value))
 	assert.Equal(t, testExecutorName, credential.OwnerReferences[0].Name)
 
 	var runners corev1.Secret
+
 	require.NoError(t, harness.get(needyFilesSecretName, &runners))
+
 	var file struct {
 		Runners []needy.StaticRunner `json:"runners"`
 	}
+
 	require.NoError(t, yaml.Unmarshal(runners.Data[needyRunnersFileKey], &file))
 	assert.Equal(t, []needy.StaticRunner{
 		{
@@ -116,6 +124,7 @@ func TestNeedyRunsADaemonForAnExecutorWorkspace(t *testing.T) {
 	}, file.Runners)
 
 	var deployment appsv1.Deployment
+
 	require.NoError(t, harness.get(needyDaemonName, &deployment))
 	assert.Equal(t, int32(1), *deployment.Spec.Replicas)
 	assert.Equal(t, appsv1.RecreateDeploymentStrategyType, deployment.Spec.Strategy.Type)
@@ -125,11 +134,13 @@ func TestNeedyRunsADaemonForAnExecutorWorkspace(t *testing.T) {
 	assert.NotNil(t, spec.Volumes[0].EmptyDir)
 	command := strings.Join(spec.Containers[0].Command, " ")
 	assert.Contains(t, command, " --disable-host-files")
+
 	probe := spec.Containers[0].ReadinessProbe
 	require.NotNil(t, probe.Exec, "the daemon's NetworkPolicy must not refuse its own readiness probe")
 	assert.Equal(t, needy.DaemonCheckCommand(), probe.Exec.Command)
 	assert.Contains(t, command, "--runners-file /etc/needy/files/runners.yaml")
 	assert.Contains(t, command, "--clients-file /etc/needy/files/clients.yaml")
+
 	filesVolume := spec.Volumes[slices.IndexFunc(spec.Volumes, func(volume corev1.Volume) bool {
 		return volume.Name == needyFilesVolume
 	})]
@@ -145,6 +156,8 @@ func TestNeedyRunsADaemonForAnExecutorWorkspace(t *testing.T) {
 }
 
 func TestNeedyPlacesTheDaemonOnKVMAndKeepsItsState(t *testing.T) {
+	t.Parallel()
+
 	config := needyTestConfig()
 	config.DaemonKVM = true
 	config.DaemonStorageClass = "fast"
@@ -153,9 +166,12 @@ func TestNeedyPlacesTheDaemonOnKVMAndKeepsItsState(t *testing.T) {
 	harness.reconcile()
 
 	var claim corev1.PersistentVolumeClaim
+
 	require.NoError(t, harness.get(needyStateClaimName, &claim))
 	assert.Equal(t, "fast", *claim.Spec.StorageClassName)
+
 	var deployment appsv1.Deployment
+
 	require.NoError(t, harness.get(needyDaemonName, &deployment))
 	spec := deployment.Spec.Template.Spec
 	assert.Equal(t, needyStateClaimName, spec.Volumes[0].PersistentVolumeClaim.ClaimName)
@@ -181,19 +197,25 @@ func TestNeedyPlacesTheDaemonOnKVMAndKeepsItsState(t *testing.T) {
 }
 
 func TestNeedyProvisionsTheManagerAsAStaticClient(t *testing.T) {
+	t.Parallel()
+
 	harness := newNeedyHarness(t, needyTestConfig(), executorWorkspace())
 	harness.reconcile()
 
 	var token corev1.Secret
+
 	require.NoError(t, harness.get(needyClientSecretName, &token))
 	value := string(token.Data[needyClientTokenKey])
 	assert.True(t, needy.IsSecret(value))
 
 	var files corev1.Secret
+
 	require.NoError(t, harness.get(needyFilesSecretName, &files))
+
 	var clients struct {
 		Clients []needy.StaticClient `json:"clients"`
 	}
+
 	require.NoError(t, yaml.Unmarshal(files.Data[needyClientsFileKey], &clients))
 	assert.Equal(t, []needy.StaticClient{
 		{
@@ -211,15 +233,20 @@ func TestNeedyProvisionsTheManagerAsAStaticClient(t *testing.T) {
 }
 
 func TestNeedyScalesTheDaemonToZeroWhenUnused(t *testing.T) {
+	t.Parallel()
+
 	harness := newNeedyHarness(t, needyTestConfig(), executorWorkspace())
 	harness.reconcile()
 
 	var workspace workspacesv1alpha1.Workspace
+
 	require.NoError(t, harness.get(testExecutorName, &workspace))
 	workspace.Spec.Needy = nil
 	require.NoError(t, harness.client.Update(context.Background(), &workspace))
 	harness.reconcile()
+
 	var deployment appsv1.Deployment
+
 	require.NoError(t, harness.get(needyDaemonName, &deployment))
 	assert.Equal(t, int32(0), *deployment.Spec.Replicas)
 
@@ -233,8 +260,11 @@ func TestNeedyScalesTheDaemonToZeroWhenUnused(t *testing.T) {
 	// grace in which its run can still be read.
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	harness.reconciler.Now = func() time.Time { return now }
+
 	var actor workspacesv1alpha1.Actor
+
 	require.NoError(t, harness.get(testActorName, &actor))
+
 	completed := metav1.NewTime(now)
 	actor.Status.Phase = workspacesv1alpha1.ActorPhaseSucceeded
 	actor.Status.RunnerName = testActorRunner
@@ -253,12 +283,15 @@ func TestNeedyScalesTheDaemonToZeroWhenUnused(t *testing.T) {
 	assert.Equal(t, needyDaemonGrace+time.Second, result.RequeueAfter)
 
 	now = now.Add(needyDaemonGrace)
+
 	harness.reconcile()
 	require.NoError(t, harness.get(needyDaemonName, &deployment))
 	assert.Equal(t, int32(0), *deployment.Spec.Replicas)
 }
 
 func TestNeedyRunnerNamesAreDNSLabels(t *testing.T) {
+	t.Parallel()
+
 	assert.Equal(t, "ws-"+testExecutorName, WorkspaceRunnerName(testExecutorName))
 	long := WorkspaceRunnerName(strings.Repeat("a", 80))
 	assert.Len(t, long, validation.DNS1123LabelMaxLength)
@@ -268,6 +301,8 @@ func TestNeedyRunnerNamesAreDNSLabels(t *testing.T) {
 }
 
 func TestNeedyReplacesPrefixedSecrets(t *testing.T) {
+	t.Parallel()
+
 	prefixed := "needy-runner.ws-" + testExecutorName + "." + strings.Repeat("a", 64)
 	old := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: ExecutorSecretName(testExecutorName), Namespace: testNamespace},
@@ -277,6 +312,7 @@ func TestNeedyReplacesPrefixedSecrets(t *testing.T) {
 	harness.reconcile()
 
 	var credential corev1.Secret
+
 	require.NoError(t, harness.get(ExecutorSecretName(testExecutorName), &credential))
 	value := string(credential.Data[CredentialKey])
 	assert.NotEqual(t, prefixed, value)

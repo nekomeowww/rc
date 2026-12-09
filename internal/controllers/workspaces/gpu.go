@@ -61,6 +61,7 @@ func (names GPUResourceNames) Validate() error {
 			return fmt.Errorf("GPU %s resource name %q is invalid: %s", flag, name, problems[0])
 		}
 	}
+
 	return nil
 }
 
@@ -72,10 +73,12 @@ func workspaceResources(spec workspacesv1alpha1.WorkspaceSpec, names GPUResource
 	if gpu == nil {
 		return spec.Resources
 	}
+
 	added := corev1.ResourceList{}
 	if gpu.Count > 0 {
 		added[names.Count] = *resource.NewQuantity(int64(gpu.Count), resource.DecimalSI)
 	}
+
 	if gpu.Memory != nil {
 		// NOTICE: HAMi counts device memory in MiB: nvidia.com/gpumem: 3000 is
 		// about 3G. Round up so a request never gets less than it asked for.
@@ -83,19 +86,24 @@ func workspaceResources(spec workspacesv1alpha1.WorkspaceSpec, names GPUResource
 		mebibytes := (gpu.Memory.Value() + 1<<20 - 1) >> 20
 		added[names.Memory] = *resource.NewQuantity(mebibytes, resource.DecimalSI)
 	}
+
 	if gpu.Cores > 0 {
 		added[names.Cores] = *resource.NewQuantity(int64(gpu.Cores), resource.DecimalSI)
 	}
+
 	resources := *spec.Resources.DeepCopy()
 	if resources.Requests == nil {
 		resources.Requests = corev1.ResourceList{}
 	}
+
 	if resources.Limits == nil {
 		resources.Limits = corev1.ResourceList{}
 	}
+
 	for name, quantity := range added {
 		resources.Requests[name] = quantity.DeepCopy()
 		resources.Limits[name] = quantity.DeepCopy()
 	}
+
 	return resources
 }

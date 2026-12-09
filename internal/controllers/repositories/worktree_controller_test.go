@@ -42,10 +42,12 @@ const (
 var _ = Describe("Worktree Controller", func() {
 	It("defers generated checkout to the consuming Workspace runtime", func() {
 		ctx := context.Background()
+
 		const (
 			repositoryName = "deferred-parent"
 			worktreeName   = "deferred-child"
 		)
+
 		repository := readyRepository(repositoryName)
 		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
 		repository.Status = readyRepositoryStatus(repositoryName)
@@ -72,11 +74,13 @@ var _ = Describe("Worktree Controller", func() {
 		}
 		Expect(k8sClient.Create(ctx, worktree)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, worktree)).To(Succeed()) })
+
 		key := types.NamespacedName{Name: worktreeName, Namespace: testNamespace}
 		reconciler := &WorktreeReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
+
 		claim := new(corev1.PersistentVolumeClaim)
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: "worktree-" + worktreeName}, claim)).To(Succeed())
 		claim.Status.Phase = corev1.ClaimBound
@@ -91,6 +95,7 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(ready).NotTo(BeNil())
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 		Expect(ready.Reason).To(Equal("WaitingForWorkspace"))
+
 		job := new(batchv1.Job)
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: worktreeBootstrapJobName(worktree), Namespace: testNamespace}, job))).To(BeTrue())
 
@@ -107,6 +112,7 @@ var _ = Describe("Worktree Controller", func() {
 		}
 		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, pod)).To(Succeed()) })
+
 		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{
 			Name: containerName, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}},
 		}}
@@ -140,15 +146,18 @@ var _ = Describe("Worktree Controller", func() {
 
 	It("reports a failed Repository and resumes once it recovers", func() {
 		ctx := context.Background()
+
 		const (
 			repositoryName = "worktree-failed-parent"
 			worktreeName   = "worktree-failed-child"
 		)
+
 		repository := readyRepository(repositoryName)
 		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
 		repository.Status = failedRepositoryStatus(repositoryName)
 		Expect(k8sClient.Status().Update(ctx, repository)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
+
 		source := parentVolumeClaim(repository, repository.Status.VolumeClaimName)
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
 		source.Status = corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound, Capacity: source.Spec.Resources.Requests.DeepCopy()}
@@ -174,6 +183,7 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 		Expect(ready.Reason).To(Equal(repositoryaccess.FailedReason))
 		Expect(ready.Message).To(ContainSubstring("not our ref"))
+
 		claimKey := types.NamespacedName{Namespace: testNamespace, Name: "worktree-" + worktreeName}
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, claimKey, new(corev1.PersistentVolumeClaim)))).To(BeTrue(), "create no clone from a failed parent")
 
@@ -187,11 +197,13 @@ var _ = Describe("Worktree Controller", func() {
 
 	It("clones the Repository PVC and checks out the requested branch in its root", func() {
 		ctx := context.Background()
+
 		const (
 			repositoryName = "worktree-parent"
 			worktreeName   = "worktree-child"
 			runnerImage    = "ghcr.io/example/rc/runner:test"
 		)
+
 		repository := readyRepository(repositoryName)
 		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
 		repository.Status = readyRepositoryStatus(repositoryName)
@@ -305,6 +317,7 @@ var _ = Describe("Worktree Controller", func() {
 			err := k8sClient.Get(ctx, types.NamespacedName{Name: worktreeBootstrapJobName(worktree), Namespace: testNamespace}, new(batchv1.Job))
 			return apierrors.IsNotFound(err)
 		}).Should(BeTrue())
+
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
@@ -338,8 +351,10 @@ var _ = Describe("Worktree Controller", func() {
 
 		testHome := filepath.Join(temporaryDirectory, "home")
 		Expect(os.Mkdir(testHome, 0o700)).To(Succeed())
+
 		command := exec.Command("sh", "-ceu", worktreeBootstrapScript, "worktree-bootstrap", "false", gitCheckoutSubcommand, "--detach", target)
 		command.Dir = stableRoot
+
 		command.Env = append(os.Environ(), "HOME="+testHome)
 		output, err := command.CombinedOutput()
 		Expect(err).NotTo(HaveOccurred(), string(output))
@@ -351,6 +366,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		status := exec.Command("git", "status", "--short")
 		status.Dir = stableRoot
+
 		status.Env = append(os.Environ(), "HOME="+testHome)
 		output, err = status.CombinedOutput()
 		Expect(err).NotTo(HaveOccurred(), string(output))
@@ -368,8 +384,10 @@ var _ = Describe("Worktree Controller", func() {
 
 		testHome := filepath.Join(temporaryDirectory, "home")
 		Expect(os.Mkdir(testHome, 0o700)).To(Succeed())
+
 		command := exec.Command("sh", "-ceu", worktreeBootstrapScript, "worktree-bootstrap", "true", gitCheckoutSubcommand, "-b", "isolated")
 		command.Dir = repositoryRoot
+
 		command.Env = append(os.Environ(), "HOME="+testHome)
 		output, err := command.CombinedOutput()
 		Expect(err).NotTo(HaveOccurred(), string(output))
@@ -393,8 +411,10 @@ var _ = Describe("Worktree Controller", func() {
 
 		testHome := filepath.Join(temporaryDirectory, "home")
 		Expect(os.Mkdir(testHome, 0o700)).To(Succeed())
+
 		command := exec.Command("sh", "-ceu", worktreeBootstrapScript, "worktree-bootstrap", "false", gitCheckoutSubcommand, "--orphan", "isolated", "HEAD")
 		command.Dir = repositoryRoot
+
 		command.Env = append(os.Environ(), "HOME="+testHome)
 		output, err := command.CombinedOutput()
 		Expect(err).NotTo(HaveOccurred(), string(output))
@@ -407,7 +427,9 @@ var _ = Describe("Worktree Controller", func() {
 
 	It("keeps a Pending typed clone reserved during Worktree deletion", func() {
 		ctx := context.Background()
+
 		Expect(workspacesv1alpha1.AddToScheme(k8sClient.Scheme())).To(Succeed())
+
 		repository := readyRepository("deletion-clone-parent")
 		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
 		repository.Status = readyRepositoryStatus(repository.Name)
@@ -417,6 +439,7 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
 		source.Status = corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound, Capacity: source.Spec.Resources.Requests.DeepCopy()}
 		Expect(k8sClient.Status().Update(ctx, source)).To(Succeed())
+
 		worktree := &repositoriesv1alpha1.Worktree{
 			ObjectMeta: metav1Object("deletion-clone-child"),
 			Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Branch: "pending"},
@@ -428,22 +451,26 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, request.NamespacedName, worktree)).To(Succeed())
 		Expect(worktree.Status.VolumeClaimName).To(Equal(volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)))
+
 		claim := new(corev1.PersistentVolumeClaim)
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: worktree.Status.VolumeClaimName}, claim)).To(Succeed())
 		claim.Status.Phase = corev1.ClaimPending
 		Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, worktree)).To(Succeed())
 		gate := repositoryaccess.Gate{Client: k8sClient, Reader: k8sClient}
+
 		for range 2 {
 			result, err := reconciler.Reconcile(ctx, request)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
 			Expect(k8sClient.Get(ctx, request.NamespacedName, worktree)).To(Succeed())
 			Expect(worktree.Finalizers).To(ContainElement(worktreeDeletionFinalizer))
+
 			busy, err := gate.Busy(ctx, repository, "another-writer")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(busy).To(BeTrue())
 		}
+
 		claim.Status.Phase = corev1.ClaimBound
 		Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
 		_, err = reconciler.Reconcile(ctx, request)
@@ -459,6 +486,7 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(workspacesv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
+
 		now := metav1.Now()
 		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
 			Name: "delete-referenced", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer},
@@ -476,6 +504,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+
 		persisted := new(repositoriesv1alpha1.Worktree)
 		Expect(client.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)).To(Succeed())
 		Expect(persisted.Finalizers).To(ContainElement(worktreeDeletionFinalizer))
@@ -486,6 +515,7 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(workspacesv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
+
 		now := metav1.Now()
 		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
 			Name: "delete-in-use", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer},
@@ -499,6 +529,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+
 		persisted := new(repositoriesv1alpha1.Worktree)
 		Expect(client.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)).To(Succeed())
 		Expect(persisted.Finalizers).To(ContainElement(worktreeDeletionFinalizer))
@@ -510,6 +541,7 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(workspacesv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
+
 		now := metav1.Now()
 		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
 			Name: "delete-available", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer},
@@ -521,7 +553,9 @@ var _ = Describe("Worktree Controller", func() {
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result).To(Equal(reconcile.Result{}))
+
 		persisted := new(repositoriesv1alpha1.Worktree)
+
 		err = kubeClient.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)
 		if err == nil {
 			Expect(persisted.Finalizers).NotTo(ContainElement(worktreeDeletionFinalizer))
@@ -535,6 +569,7 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(workspacesv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
+
 		now := metav1.Now()
 		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
 			Name: "delete-mount-race", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer},
@@ -553,6 +588,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+
 		persisted := new(repositoriesv1alpha1.Worktree)
 		Expect(baseClient.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)).To(Succeed())
 		Expect(persisted.Finalizers).To(ContainElement(worktreeDeletionFinalizer))
@@ -561,6 +597,7 @@ var _ = Describe("Worktree Controller", func() {
 	It("maps Workspace changes back to the referenced Worktree", func() {
 		scheme := runtime.NewScheme()
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
+
 		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
 			Name: "watched-worktree", Namespace: testNamespace, UID: "watched-worktree-uid",
 		}}
@@ -580,18 +617,22 @@ var _ = Describe("Worktree Controller", func() {
 
 type workspaceMountRaceClient struct {
 	client.Client
+
 	workspace *workspacesv1alpha1.Workspace
 	injected  bool
 }
 
 // Patch injects a Workspace mount right after the deletion fence commits.
 func (c *workspaceMountRaceClient) Patch(ctx context.Context, object client.Object, patch client.Patch, options ...client.PatchOption) error {
-	if err := c.Client.Patch(ctx, object, patch, options...); err != nil {
+	err := c.Client.Patch(ctx, object, patch, options...)
+	if err != nil {
 		return err
 	}
+
 	if _, ok := object.(*repositoriesv1alpha1.Worktree); !ok || c.injected {
 		return nil
 	}
+
 	c.injected = true
 
 	return c.Create(ctx, c.workspace.DeepCopy())

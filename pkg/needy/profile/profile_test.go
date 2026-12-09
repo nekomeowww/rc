@@ -16,29 +16,40 @@ import (
 // Recipes beside them are support files, not profiles.
 func fixtures(t *testing.T) []string {
 	t.Helper()
+
 	var names []string
+
 	err := filepath.WalkDir("testdata", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
+
 		if entry.IsDir() || !strings.HasSuffix(path, ".yaml") || strings.HasSuffix(path, ".recipe.yaml") {
 			return nil
 		}
+
 		rel, err := filepath.Rel("testdata", path)
 		if err != nil {
 			return err
 		}
+
 		names = append(names, rel)
+
 		return nil
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, names)
+
 	return names
 }
 
 func TestRoundTripFixtures(t *testing.T) {
+	t.Parallel()
+
 	for _, name := range fixtures(t) {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			data, err := os.ReadFile(filepath.Join("testdata", name))
 			require.NoError(t, err)
 
@@ -60,6 +71,8 @@ func TestRoundTripFixtures(t *testing.T) {
 const actorOnly = "actor: { driver: macos-vz }\n"
 
 func TestDecodeRefusesUnknownKeys(t *testing.T) {
+	t.Parallel()
+
 	cases := map[string]string{
 		"top level":         actorOnly + "bogus: 1\n",
 		"top level null":    actorOnly + "bogus: null\n",
@@ -84,6 +97,8 @@ func TestDecodeRefusesUnknownKeys(t *testing.T) {
 	}
 	for name, text := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			_, err := Decode([]byte(text))
 			require.Error(t, err)
 		})
@@ -91,6 +106,8 @@ func TestDecodeRefusesUnknownKeys(t *testing.T) {
 }
 
 func TestDecodeRefusesWrongTypes(t *testing.T) {
+	t.Parallel()
+
 	cases := map[string]string{
 		"string for map":        "actor: { driver: macos-vz, env: x }\n",
 		"number for string":     "actor: { driver: macos-vz, env: { A: 1 } }\n",
@@ -133,6 +150,8 @@ func TestDecodeRefusesWrongTypes(t *testing.T) {
 	}
 	for name, text := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			_, err := Decode([]byte(text))
 			require.Error(t, err)
 		})
@@ -140,6 +159,8 @@ func TestDecodeRefusesWrongTypes(t *testing.T) {
 }
 
 func TestDecodeChecksRequiredKeysOnlyWithoutExtends(t *testing.T) {
+	t.Parallel()
+
 	_, err := Decode([]byte("extends: base.yaml\nactor: { command: [sh] }\nfiles: { a: { writable: true } }\n"))
 	require.NoError(t, err)
 
@@ -148,6 +169,8 @@ func TestDecodeChecksRequiredKeysOnlyWithoutExtends(t *testing.T) {
 }
 
 func TestEncodeKeepsPresenceAndForms(t *testing.T) {
+	t.Parallel()
+
 	p, err := Decode([]byte(`extends: parent.yaml
 actor:
   command: echo hi
@@ -175,6 +198,7 @@ trace: { sinks: [] }
 
 	encoded, err := p.Encode()
 	require.NoError(t, err)
+
 	text := string(encoded)
 	for _, want := range []string{
 		"command: echo hi",
@@ -189,12 +213,15 @@ trace: { sinks: [] }
 	} {
 		assert.Contains(t, text, want)
 	}
+
 	for _, absent := range []string{"self_replace", "user:", "driver:", "key:", "on_full"} {
 		assert.NotContains(t, text, absent)
 	}
 }
 
 func TestOnConflictKeepsItsOrder(t *testing.T) {
+	t.Parallel()
+
 	p, err := Decode([]byte(`actor: { driver: macos-vz }
 files:
   s:
@@ -204,6 +231,7 @@ files:
     on-conflict: { z: run, a: { driver: " tool " }, m: lines }
 `))
 	require.NoError(t, err)
+
 	rules := p.Files.Mappings["s"].OnConflict
 	require.Len(t, rules, 3)
 	assert.Equal(t, "z", rules[0].Pattern)
@@ -213,12 +241,15 @@ files:
 
 	encoded, err := p.Encode()
 	require.NoError(t, err)
+
 	text := string(encoded)
 	assert.Less(t, strings.Index(text, "z: run"), strings.Index(text, "a:"))
 	assert.Less(t, strings.Index(text, "a:"), strings.Index(text, "m: lines"))
 }
 
 func TestEncodeQuotesStringsNeedyWouldReadAsOtherTypes(t *testing.T) {
+	t.Parallel()
+
 	p, err := Decode([]byte(`actor:
   driver: macos-vz
   env: { A: "1", B: "true", C: "~", D: "", E: "1.5", F: "0x10", G: "null", H: 007, I: "-1" }
@@ -234,6 +265,8 @@ func TestEncodeQuotesStringsNeedyWouldReadAsOtherTypes(t *testing.T) {
 }
 
 func TestEditAndEncode(t *testing.T) {
+	t.Parallel()
+
 	data, err := os.ReadFile(filepath.Join("testdata", "examples", "smoke", "profile.yaml"))
 	require.NoError(t, err)
 	p, err := Decode(data)
@@ -255,12 +288,16 @@ func TestEditAndEncode(t *testing.T) {
 }
 
 func TestWordsTakeNumbersAndBooleansAsText(t *testing.T) {
+	t.Parallel()
+
 	p, err := Decode([]byte("actor: { driver: macos-vz, command: [sleep, 1.50, true, 0x10, 1e3, -2] }\n"))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"sleep", "1.5", "true", "16", "1000", "-2"}, p.Actor.Command.Values())
 }
 
 func TestDurations(t *testing.T) {
+	t.Parallel()
+
 	cases := map[string]time.Duration{
 		"500ms":     500 * time.Millisecond,
 		"2s":        2 * time.Second,
@@ -282,14 +319,18 @@ func TestDurations(t *testing.T) {
 		require.NoError(t, err, text)
 		assert.Equal(t, want, got, text)
 	}
+
 	for _, text := range []string{"", "s", "-1s", "1x", "1.s", "inf", "NaN", "1.5ns", "0x1p3"} {
 		_, err := ParseDuration(text)
-		assert.Error(t, err, text)
+		require.Error(t, err, text)
 	}
+
 	assert.Equal(t, "1m30s", NewDuration(90*time.Second).String())
 }
 
 func TestByteSizes(t *testing.T) {
+	t.Parallel()
+
 	cases := map[string]uint64{
 		"512MiB":  512 << 20,
 		"16GiB":   16 << 30,
@@ -305,16 +346,20 @@ func TestByteSizes(t *testing.T) {
 		require.NoError(t, err, text)
 		assert.Equal(t, want, got, text)
 	}
+
 	for _, text := range []string{"", "1KiB", "MiB", "1..2G", "-1G"} {
 		_, err := ParseByteSize(text)
-		assert.Error(t, err, text)
+		require.Error(t, err, text)
 	}
+
 	got, err := NewByteSizeMiB(3).Bytes()
 	require.NoError(t, err)
 	assert.Equal(t, uint64(3<<20), got)
 }
 
 func TestPlainScalarsResolveAsNeedyReadsThem(t *testing.T) {
+	t.Parallel()
+
 	cases := map[string]string{
 		"":           jsonNull,
 		"~":          jsonNull,

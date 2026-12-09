@@ -36,22 +36,29 @@ type processHandler struct {
 }
 
 func (h *processHandler) List(ctx context.Context, _ *procpb.ListRequest) (*procpb.ListResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
+
 	infos := h.server.supervisor.ListDataPlaneProcesses()
+
 	processes := make([]*procpb.ProcessInfo, 0, len(infos))
 	for _, info := range infos {
 		var tag *string
+
 		if info.Tag != "" {
 			t := info.Tag
 			tag = &t
 		}
+
 		var cwd *string
+
 		if info.Config.Cwd != "" {
 			c := info.Config.Cwd
 			cwd = &c
 		}
+
 		processes = append(processes, &procpb.ProcessInfo{
 			Pid: info.PID,
 			Tag: tag,
@@ -63,13 +70,16 @@ func (h *processHandler) List(ctx context.Context, _ *procpb.ListRequest) (*proc
 			},
 		})
 	}
+
 	return &procpb.ListResponse{Processes: processes}, nil
 }
 
 func (h *processHandler) Start(ctx context.Context, req *procpb.StartRequest, stream processconnect.ProcessStartServerStream) error {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return err
 	}
+
 	procCfg := req.GetProcess()
 	if procCfg == nil || procCfg.GetCmd() == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "process.cmd is required")
@@ -113,13 +123,16 @@ func (h *processHandler) Start(ctx context.Context, req *procpb.StartRequest, st
 }
 
 func (h *processHandler) Connect(ctx context.Context, req *procpb.ConnectRequest, stream processconnect.ProcessConnectServerStream) error {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return err
 	}
+
 	pid, tag, err := parseSelector(req.GetProcess())
 	if err != nil {
 		return err
 	}
+
 	info, sub, err := h.server.supervisor.ConnectDataPlaneProcess(pid, tag)
 	if err != nil {
 		return mapProcessError(err)
@@ -132,43 +145,60 @@ func (h *processHandler) Connect(ctx context.Context, req *procpb.ConnectRequest
 }
 
 func (h *processHandler) Update(ctx context.Context, req *procpb.UpdateRequest) (*procpb.UpdateResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
+
 	pid, tag, err := parseSelector(req.GetProcess())
 	if err != nil {
 		return nil, err
 	}
+
 	if ptyCfg := req.GetPty(); ptyCfg != nil && ptyCfg.GetSize() != nil {
 		sz := ptyCfg.GetSize()
-		if err := h.server.supervisor.ResizeDataPlanePTY(pid, tag, uint16(sz.GetCols()), uint16(sz.GetRows())); err != nil {
+
+		err := h.server.supervisor.ResizeDataPlanePTY(pid, tag, uint16(sz.GetCols()), uint16(sz.GetRows()))
+		if err != nil {
 			return nil, mapProcessError(err)
 		}
 	}
+
 	return &procpb.UpdateResponse{}, nil
 }
 
 func (h *processHandler) SendInput(ctx context.Context, req *procpb.SendInputRequest) (*procpb.SendInputResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
+
 	pid, tag, err := parseSelector(req.GetProcess())
 	if err != nil {
 		return nil, err
 	}
+
 	data := extractInputBytes(req.GetInput())
-	if err := h.server.supervisor.SendDataPlaneInput(pid, tag, data); err != nil {
+
+	err = h.server.supervisor.SendDataPlaneInput(pid, tag, data)
+	if err != nil {
 		return nil, mapProcessError(err)
 	}
+
 	return &procpb.SendInputResponse{}, nil
 }
 
 func (h *processHandler) StreamInput(ctx context.Context, stream processconnect.ProcessStreamInputServerStream) (*procpb.StreamInputResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
-	var pid uint32
-	var tag string
+
+	var (
+		pid uint32
+		tag string
+	)
+
 	selected := false
 
 	for {
@@ -176,71 +206,91 @@ func (h *processHandler) StreamInput(ctx context.Context, stream processconnect.
 		if errors.Is(err, io.EOF) {
 			break
 		}
+
 		if err != nil {
 			return nil, err
 		}
-		switch ev := msg.Event.(type) {
+
+		switch ev := msg.GetEvent().(type) {
 		case *procpb.StreamInputRequest_Start:
 			pid, tag, err = parseSelector(ev.Start.GetProcess())
 			if err != nil {
 				return nil, err
 			}
+
 			selected = true
 		case *procpb.StreamInputRequest_Data:
 			if !selected {
 				return nil, connect.NewError(connect.CodeInvalidArgument, "start event must precede data events")
 			}
+
 			data := extractInputBytes(ev.Data.GetInput())
-			if err := h.server.supervisor.SendDataPlaneInput(pid, tag, data); err != nil {
+
+			err := h.server.supervisor.SendDataPlaneInput(pid, tag, data)
+			if err != nil {
 				return nil, mapProcessError(err)
 			}
 		case *procpb.StreamInputRequest_Keepalive:
 			// No-op keepalive.
 		}
 	}
+
 	return &procpb.StreamInputResponse{}, nil
 }
 
 func (h *processHandler) CloseStdin(ctx context.Context, req *procpb.CloseStdinRequest) (*procpb.CloseStdinResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
+
 	pid, tag, err := parseSelector(req.GetProcess())
 	if err != nil {
 		return nil, err
 	}
-	if err := h.server.supervisor.CloseDataPlaneStdin(pid, tag); err != nil {
+
+	err = h.server.supervisor.CloseDataPlaneStdin(pid, tag)
+	if err != nil {
 		return nil, mapProcessError(err)
 	}
+
 	return &procpb.CloseStdinResponse{}, nil
 }
 
 func (h *processHandler) SendSignal(ctx context.Context, req *procpb.SendSignalRequest) (*procpb.SendSignalResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
+
 	pid, tag, err := parseSelector(req.GetProcess())
 	if err != nil {
 		return nil, err
 	}
+
 	force := req.GetSignal() == procpb.Signal_SIGNAL_SIGKILL
-	if err := h.server.supervisor.SendDataPlaneSignal(pid, tag, force); err != nil {
+
+	err = h.server.supervisor.SendDataPlaneSignal(pid, tag, force)
+	if err != nil {
 		return nil, mapProcessError(err)
 	}
+
 	return &procpb.SendSignalResponse{}, nil
 }
 
 func streamProcessEvents(ctx context.Context, info rckube.DataPlaneProcessInfo, sub *rckube.DataPlaneSubscription, send func(*procpb.ProcessEvent) error) error {
-	if err := send(&procpb.ProcessEvent{
+	err := send(&procpb.ProcessEvent{
 		Event: &procpb.ProcessEvent_Start{
 			Start: &procpb.ProcessEvent_StartEvent{Pid: info.PID},
 		},
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 
 	for _, chunk := range sub.Replay() {
-		if err := send(chunkToEvent(chunk)); err != nil {
+		err := send(chunkToEvent(chunk))
+		if err != nil {
 			return err
 		}
 	}
@@ -257,20 +307,23 @@ func streamProcessEvents(ctx context.Context, info rckube.DataPlaneProcessInfo, 
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if err := send(&procpb.ProcessEvent{
+			err := send(&procpb.ProcessEvent{
 				Event: &procpb.ProcessEvent_Keepalive{Keepalive: &procpb.ProcessEvent_KeepAlive{}},
-			}); err != nil {
+			})
+			if err != nil {
 				return err
 			}
 		case chunk := <-sub.Chunks():
-			if err := send(chunkToEvent(chunk)); err != nil {
+			err := send(chunkToEvent(chunk))
+			if err != nil {
 				return err
 			}
 		case <-sub.Exit():
 			for {
 				select {
 				case chunk := <-sub.Chunks():
-					if err := send(chunkToEvent(chunk)); err != nil {
+					err := send(chunkToEvent(chunk))
+					if err != nil {
 						return err
 					}
 				default:
@@ -283,6 +336,7 @@ func streamProcessEvents(ctx context.Context, info rckube.DataPlaneProcessInfo, 
 
 func chunkToEvent(chunk rckube.DataPlaneChunk) *procpb.ProcessEvent {
 	var dataEvent *procpb.ProcessEvent_DataEvent
+
 	switch chunk.Kind {
 	case rckube.DataPlaneStreamStderr:
 		dataEvent = &procpb.ProcessEvent_DataEvent{
@@ -297,6 +351,7 @@ func chunkToEvent(chunk rckube.DataPlaneChunk) *procpb.ProcessEvent {
 			Output: &procpb.ProcessEvent_DataEvent_Stdout{Stdout: chunk.Data},
 		}
 	}
+
 	return &procpb.ProcessEvent{
 		Event: &procpb.ProcessEvent_Data{Data: dataEvent},
 	}
@@ -304,10 +359,12 @@ func chunkToEvent(chunk rckube.DataPlaneChunk) *procpb.ProcessEvent {
 
 func outcomeToEndEvent(outcome rckube.DataPlaneProcessInfo) *procpb.ProcessEvent {
 	var errMsg *string
+
 	if outcome.Error != "" {
 		e := outcome.Error
 		errMsg = &e
 	}
+
 	return &procpb.ProcessEvent{
 		Event: &procpb.ProcessEvent_End{
 			End: &procpb.ProcessEvent_EndEvent{
@@ -324,16 +381,19 @@ func parseSelector(sel *procpb.ProcessSelector) (uint32, string, error) {
 	if sel == nil {
 		return 0, "", connect.NewError(connect.CodeInvalidArgument, "process selector is required")
 	}
-	switch s := sel.Selector.(type) {
+
+	switch s := sel.GetSelector().(type) {
 	case *procpb.ProcessSelector_Pid:
 		if s.Pid == 0 {
 			return 0, "", connect.NewError(connect.CodeInvalidArgument, "pid must be non-zero")
 		}
+
 		return s.Pid, "", nil
 	case *procpb.ProcessSelector_Tag:
 		if s.Tag == "" {
 			return 0, "", connect.NewError(connect.CodeInvalidArgument, "tag must be non-empty")
 		}
+
 		return 0, s.Tag, nil
 	default:
 		return 0, "", connect.NewError(connect.CodeInvalidArgument, "process selector must specify pid or tag")
@@ -344,7 +404,8 @@ func extractInputBytes(input *procpb.ProcessInput) []byte {
 	if input == nil {
 		return nil
 	}
-	switch v := input.Input.(type) {
+
+	switch v := input.GetInput().(type) {
 	case *procpb.ProcessInput_Stdin:
 		return v.Stdin
 	case *procpb.ProcessInput_Pty:
@@ -358,5 +419,6 @@ func mapProcessError(err error) error {
 	if errors.Is(err, processruntime.ErrNotFound) {
 		return connect.NewError(connect.CodeNotFound, fmt.Sprintf("process not found: %v", err))
 	}
+
 	return connect.NewError(connect.CodeFailedPrecondition, err.Error())
 }

@@ -18,6 +18,7 @@ func TestCopyFile(t *testing.T) {
 		dir := t.TempDir()
 		src := filepath.Join(dir, "src")
 		dst := filepath.Join(dir, "dst")
+
 		require.NoError(t, os.WriteFile(src, []byte("#!/bin/sh\n"), 0o600))
 
 		require.NoError(t, CopyFile(dst, src, 0o755))
@@ -25,6 +26,7 @@ func TestCopyFile(t *testing.T) {
 		data, err := os.ReadFile(dst)
 		require.NoError(t, err)
 		assert.Equal(t, "#!/bin/sh\n", string(data))
+
 		info, err := os.Stat(dst)
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm())

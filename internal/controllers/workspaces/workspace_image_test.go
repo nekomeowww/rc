@@ -27,21 +27,27 @@ const (
 // Workspace runtime Pod.
 func (fixture *admissionFixture) runtimeContainerImage(t *testing.T) string {
 	t.Helper()
+
 	pod := new(corev1.Pod)
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), pod))
+
 	for _, container := range pod.Spec.Containers {
 		if container.Name == runtimeContainerName {
 			return container.Image
 		}
 	}
+
 	require.Fail(t, "the runtime Pod has no rc-kube container")
+
 	return ""
 }
 
 func (fixture *admissionFixture) outdated(t *testing.T) *metav1.Condition {
 	t.Helper()
+
 	condition := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated)
 	require.NotNil(t, condition)
+
 	return condition
 }
 
@@ -49,6 +55,7 @@ func (fixture *admissionFixture) update(t *testing.T, change func(*workspacesv1a
 	t.Helper()
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), fixture.workspace))
 	change(fixture.workspace)
+
 	fixture.workspace.Generation++ // The fake client does not advance generation.
 	require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
 }
@@ -80,6 +87,7 @@ func TestWorkspaceImageChangeWaitsForTheNextStart(t *testing.T) {
 	fixture.reconcile(t)
 	require.Equal(t, testRuntimeImage, fixture.runtimeContainerImage(t))
 	require.Equal(t, testRuntimeImage, fixture.workspace.Status.RuntimeImage)
+
 	pod := new(corev1.Pod)
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), pod))
 
@@ -167,6 +175,7 @@ func TestEnvironmentWorkspaceKeepsItsCapturedImage(t *testing.T) {
 	scheme := runtime.NewScheme()
 	requirements.NoError(corev1.AddToScheme(scheme))
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme))
+
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "prepared", Namespace: testNamespace},
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{

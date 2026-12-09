@@ -91,6 +91,7 @@ func activationTestWorkspace(references []workspacesv1alpha1.WorkspaceEnvironmen
 
 func TestBuildRuntimeActivation(t *testing.T) {
 	t.Parallel()
+
 	workspace := activationTestWorkspace(
 		[]workspacesv1alpha1.WorkspaceEnvironmentReference{
 			{Name: "ubuntu-dev"},
@@ -176,6 +177,7 @@ func TestBuildRuntimeActivation(t *testing.T) {
 
 func TestBuildRuntimeActivationRejectsInconsistentInputs(t *testing.T) {
 	t.Parallel()
+
 	for _, testCase := range []struct {
 		name         string
 		workspace    *workspacesv1alpha1.Workspace
@@ -210,6 +212,7 @@ func TestBuildRuntimeActivationRejectsInconsistentInputs(t *testing.T) {
 				func() workspacesv1alpha1.WorkspaceEnvironment {
 					environment := activationTestEnvironment("py", workspacesv1alpha1.EnvironmentScopePrefix, nil)
 					environment.Status.Revisions = environment.Status.Revisions[:1]
+
 					return environment
 				}(),
 			},
@@ -252,6 +255,7 @@ func TestBuildRuntimeActivationRejectsInconsistentInputs(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
+
 			_, err := buildRuntimeActivation(testCase.workspace, testCase.environments, func(string) string { return "" })
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), testCase.message)

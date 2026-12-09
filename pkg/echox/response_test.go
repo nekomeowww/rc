@@ -54,6 +54,7 @@ func TestWrapAndResponses(t *testing.T) {
 	reg.Handle(http.MethodGet, "/stream", func(c *echo.Context) (Response, error) {
 		c.Response().WriteHeader(http.StatusOK)
 		_, _ = c.Response().Write([]byte("streamed"))
+
 		return nil, nil
 	})
 	reg.Mount("/rpc.Service/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,21 +72,29 @@ func TestWrapAndResponses(t *testing.T) {
 	execdReg.ApplyTo(e)
 
 	t.Run("JSONOK", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ok", nil))
 		assert.Equal(t, http.StatusOK, rec.Code)
+
 		var body map[string]string
+
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 		assert.Equal(t, "ok", body["status"])
 	})
 
 	t.Run("NoContent", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/empty", nil))
 		assert.Equal(t, http.StatusNoContent, rec.Code)
 	})
 
 	t.Run("Bytes", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/bytes", nil))
 		assert.Equal(t, http.StatusAccepted, rec.Code)
@@ -93,26 +102,36 @@ func TestWrapAndResponses(t *testing.T) {
 	})
 
 	t.Run("APIErrorWithHeader", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api-err", nil))
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 		assert.Equal(t, "5", rec.Header().Get("Retry-After"))
+
 		var body apierrors.Error
+
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 		assert.Equal(t, http.StatusServiceUnavailable, body.Status)
 		assert.Equal(t, "warming up", body.Message)
 	})
 
 	t.Run("StandardErrorMapsTo500", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/std-err", nil))
 		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
 		var body apierrors.Error
+
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 		assert.Equal(t, "boom", body.Message)
 	})
 
 	t.Run("DirectStreamNilNil", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stream", nil))
 		assert.Equal(t, http.StatusOK, rec.Code)
@@ -120,6 +139,8 @@ func TestWrapAndResponses(t *testing.T) {
 	})
 
 	t.Run("MountedHTTPHandler", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/rpc.Service/Call", nil))
 		assert.Equal(t, http.StatusOK, rec.Code)
@@ -127,10 +148,14 @@ func TestWrapAndResponses(t *testing.T) {
 	})
 
 	t.Run("ProtocolErrorMapperExecd", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/execd-err", nil))
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
+
 		var body execd.ErrorResponse
+
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 		assert.Equal(t, execd.ErrorCodeInvalidRequest, body.Code)
 		assert.Equal(t, "bad cmd", body.Message)

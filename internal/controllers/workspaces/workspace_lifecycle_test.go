@@ -2,7 +2,7 @@ package workspaces
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"testing"
 	"time"
 
@@ -36,9 +36,11 @@ func lifecycleWorkspace(now time.Time) *workspacesv1alpha1.Workspace {
 
 func lifecycleClient(t *testing.T, objects ...client.Object) client.Client {
 	t.Helper()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
+
 	return fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&workspacesv1alpha1.Workspace{}, &workspacesv1alpha1.WorkspaceExec{}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithObjects(objects...).Build()
 }
 
@@ -52,20 +54,28 @@ func lifecycleExec(workspace *workspacesv1alpha1.Workspace, phase workspacesv1al
 
 func reconcileLifecycle(t *testing.T, kubeClient client.Client, now time.Time) (*workspacesv1alpha1.Workspace, time.Duration) {
 	t.Helper()
+
 	key := client.ObjectKey{Namespace: testNamespace, Name: "lifecycle"}
 	// Construct a fresh reconciler each time: all deadlines must survive restart.
 	result, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Now: func() time.Time { return now }}).Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(context.Background(), key, persisted))
+
 	return persisted, result.RequeueAfter
 }
 
 func TestLifecycleIdleOrigins(t *testing.T) {
 	t.Parallel()
+
 	const missingEnvironment = "missing"
+
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
+
 	t.Run("never executed or ready", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		// ROOT CAUSE: hasProcesses and topology resolution previously excluded
 		// zero-execution and unhealthy Workspaces from the idle decision entirely.
@@ -74,6 +84,8 @@ func TestLifecycleIdleOrigins(t *testing.T) {
 		assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateSuspended, persisted.Spec.DesiredState)
 	})
 	t.Run("fresh Ready grants usable time", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(now.Add(-10 * time.Minute))}}
 		persisted, delay := reconcileLifecycle(t, lifecycleClient(t, workspace), now)
@@ -81,6 +93,8 @@ func TestLifecycleIdleOrigins(t *testing.T) {
 		assert.Equal(t, 50*time.Minute, delay)
 	})
 	t.Run("completion survives history removal and restart", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		process := lifecycleExec(workspace, workspacesv1alpha1.WorkspaceExecPhaseSucceeded)
 		process.Status.CompletedAt = &metav1.Time{Time: now.Add(-10 * time.Minute)}
@@ -95,6 +109,8 @@ func TestLifecycleIdleOrigins(t *testing.T) {
 		assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateSuspended, persisted.Spec.DesiredState)
 	})
 	t.Run("disabled policy keeps retained machine", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		workspace.Spec.IdleTimeout = nil
 		workspace.Spec.DeleteAfterSuspended = nil
@@ -106,20 +122,28 @@ func TestLifecycleIdleOrigins(t *testing.T) {
 
 func TestLifecycleActiveExecutionsBlockEveryStage(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
+
 	for _, phase := range []workspacesv1alpha1.WorkspaceExecPhase{"", workspacesv1alpha1.WorkspaceExecPhasePending, workspacesv1alpha1.WorkspaceExecPhaseRunning} {
 		t.Run(string(phase), func(t *testing.T) {
+			t.Parallel()
+
 			for _, stage := range []string{"suspend compute", "delete suspended", "delete temporary"} {
 				t.Run(stage, func(t *testing.T) {
+					t.Parallel()
+
 					workspace := lifecycleWorkspace(now)
 					if stage == "delete suspended" {
 						workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
 						workspace.Status.SuspendedAt = &metav1.Time{Time: now.Add(-2 * time.Hour)}
 						workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: reasonSuspended}}
 					}
+
 					if stage == "delete temporary" {
 						workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
 					}
+
 					persisted, _ := reconcileLifecycle(t, lifecycleClient(t, workspace, lifecycleExec(workspace, phase)), now)
 					assert.True(t, persisted.DeletionTimestamp.IsZero())
 					assert.Equal(t, workspace.Spec.DesiredState, persisted.Spec.DesiredState)
@@ -131,6 +155,7 @@ func TestLifecycleActiveExecutionsBlockEveryStage(t *testing.T) {
 
 func TestLifecycleSuspendedRecoveryWindow(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	workspace := lifecycleWorkspace(now)
 	workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
@@ -151,14 +176,19 @@ func TestLifecycleSuspendedRecoveryWindow(t *testing.T) {
 
 func TestLifecycleSuspendedDeletionRequiresOptInAndConfirmation(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
+
 	const resumedScenario = "resumed"
 	for _, scenario := range []string{"missing policy", "disabled", "stopping", "stale generation", resumedScenario} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			workspace := lifecycleWorkspace(now)
 			workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
 			workspace.Status.SuspendedAt = &metav1.Time{Time: now.Add(-2 * time.Hour)}
 			workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: reasonSuspended}}
+
 			switch scenario {
 			case "missing policy":
 				workspace.Spec.IdleTimeout = nil
@@ -172,8 +202,10 @@ func TestLifecycleSuspendedDeletionRequiresOptInAndConfirmation(t *testing.T) {
 			case resumedScenario:
 				workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
 			}
+
 			persisted, _ := reconcileLifecycle(t, lifecycleClient(t, workspace), now)
 			assert.True(t, persisted.DeletionTimestamp.IsZero())
+
 			if scenario == resumedScenario {
 				assert.Nil(t, persisted.Status.SuspendedAt)
 				assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateRunning, persisted.Spec.DesiredState)
@@ -184,6 +216,7 @@ func TestLifecycleSuspendedDeletionRequiresOptInAndConfirmation(t *testing.T) {
 
 func TestLifecycleUsesAuthoritativeExecutionState(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	workspace := lifecycleWorkspace(now)
 	workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
@@ -193,10 +226,12 @@ func TestLifecycleUsesAuthoritativeExecutionState(t *testing.T) {
 		if _, ok := list.(*workspacesv1alpha1.WorkspaceExecList); ok {
 			return nil
 		}
+
 		return c.List(ctx, list, opts...)
 	}})
 	_, err := (&WorkspaceRetentionReconciler{Client: cache, APIReader: authoritative, Now: func() time.Time { return now }}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 	require.NoError(t, err)
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, authoritative.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
 	assert.True(t, persisted.DeletionTimestamp.IsZero(), "the API recheck at the deletion boundary sees the running execution")
@@ -205,6 +240,7 @@ func TestLifecycleUsesAuthoritativeExecutionState(t *testing.T) {
 
 func TestConfirmedSuspensionHasItsOwnClock(t *testing.T) {
 	t.Parallel()
+
 	now := time.Now().UTC().Truncate(time.Second)
 	workspace := lifecycleWorkspace(now)
 	workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
@@ -213,12 +249,14 @@ func TestConfirmedSuspensionHasItsOwnClock(t *testing.T) {
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
 	key := client.ObjectKeyFromObject(workspace)
 	require.NoError(t, reconciler.setWorkspaceStatus(context.Background(), key, nil, metav1.ConditionFalse, reasonSuspended, "stopped"))
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(context.Background(), key, persisted))
 	require.NotNil(t, persisted.Status.SuspendedAt)
 	assert.False(t, persisted.Status.SuspendedAt.Before(&metav1.Time{Time: now}))
 	assert.True(t, workspace.Status.Conditions[0].LastTransitionTime.Equal(&persisted.Status.Conditions[0].LastTransitionTime), "Ready=False does not transition when its reason changes")
 	firstSuspension := persisted.Status.SuspendedAt.DeepCopy()
+
 	require.NoError(t, reconciler.setWorkspaceStatus(context.Background(), key, nil, metav1.ConditionFalse, reasonSuspended, "stopped"))
 	require.NoError(t, kubeClient.Get(context.Background(), key, persisted))
 	assert.Equal(t, firstSuspension, persisted.Status.SuspendedAt, "reconciliation does not restart the clock")
@@ -226,12 +264,14 @@ func TestConfirmedSuspensionHasItsOwnClock(t *testing.T) {
 
 func TestLifecycleRechecksExecutionsAtDeletionBoundary(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	workspace := lifecycleWorkspace(now)
 	workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
+
 	lists := 0
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithObjects(workspace).WithInterceptorFuncs(interceptor.Funcs{
 		List: func(ctx context.Context, kubeClient client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
@@ -239,6 +279,7 @@ func TestLifecycleRechecksExecutionsAtDeletionBoundary(t *testing.T) {
 			if lists == 2 {
 				require.NoError(t, kubeClient.Create(ctx, lifecycleExec(workspace, workspacesv1alpha1.WorkspaceExecPhasePending)))
 			}
+
 			return kubeClient.List(ctx, list, opts...)
 		},
 	}).Build()
@@ -249,6 +290,7 @@ func TestLifecycleRechecksExecutionsAtDeletionBoundary(t *testing.T) {
 
 func TestLifecycleDeletePreconditionProtectsConcurrentPolicyEdit(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	workspace := lifecycleWorkspace(now)
 	workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
@@ -261,11 +303,13 @@ func TestLifecycleDeletePreconditionProtectsConcurrentPolicyEdit(t *testing.T) {
 			require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(object), current))
 			current.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyRetain
 			require.NoError(t, kubeClient.Update(ctx, current))
+
 			return kubeClient.Delete(ctx, object, opts...)
 		},
 	}).Build()
 	_, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Now: func() time.Time { return now }}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 	require.True(t, apierrors.IsConflict(err), "do not delete with a stale resource version: %v", err)
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
 	assert.True(t, persisted.DeletionTimestamp.IsZero())
@@ -273,6 +317,7 @@ func TestLifecycleDeletePreconditionProtectsConcurrentPolicyEdit(t *testing.T) {
 
 func TestTemporaryTerminalWithoutCompletionTimeWaits(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	workspace := lifecycleWorkspace(now)
 	workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
@@ -286,6 +331,7 @@ func TestTemporaryTerminalWithoutCompletionTimeWaits(t *testing.T) {
 // execution; the runtime controller must participate in the deletion fence.
 func TestAutomaticDeletionFencesDirectAPICreationAtDelete(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
 	workspace := lifecycleWorkspace(now)
 	workspace.UID = "owner-uid"
@@ -296,6 +342,7 @@ func TestAutomaticDeletionFencesDirectAPICreationAtDelete(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
+
 	runtimeClient := &recordingProcessRuntime{startState: processruntime.State{Phase: string(workspacesv1alpha1.WorkspaceExecPhaseRunning)}}
 	intercepted := false
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, &workspacesv1alpha1.WorkspaceExec{}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithObjects(workspace, pod).WithInterceptorFuncs(interceptor.Funcs{
@@ -310,11 +357,13 @@ func TestAutomaticDeletionFencesDirectAPICreationAtDelete(t *testing.T) {
 			require.NoError(t, err)
 			_, err = reconciler.Reconcile(ctx, request)
 			require.NoError(t, err)
+
 			return kubeClient.Delete(ctx, object, opts...)
 		},
 	}).Build()
 	persisted, _ := reconcileLifecycle(t, kubeClient, now)
 	require.True(t, intercepted)
+
 	late := new(workspacesv1alpha1.WorkspaceExec)
 	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKey{Name: lifecycleExecutionName, Namespace: workspace.Namespace}, late))
 	assert.Equal(t, workspacesv1alpha1.WorkspaceExecPhaseFailed, late.Status.Phase)
@@ -325,6 +374,7 @@ func TestAutomaticDeletionFencesDirectAPICreationAtDelete(t *testing.T) {
 
 func TestAutomaticDeletionLosesToExecutionAdmissionBeforeClosure(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
 	workspace := lifecycleWorkspace(now)
 	workspace.UID = "owner-uid"
@@ -335,6 +385,7 @@ func TestAutomaticDeletionLosesToExecutionAdmissionBeforeClosure(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
+
 	runtimeClient := &recordingProcessRuntime{startState: processruntime.State{Phase: string(workspacesv1alpha1.WorkspaceExecPhaseRunning)}}
 	intercepted := false
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, &workspacesv1alpha1.WorkspaceExec{}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithObjects(workspace, pod).WithInterceptorFuncs(interceptor.Funcs{
@@ -352,17 +403,20 @@ func TestAutomaticDeletionLosesToExecutionAdmissionBeforeClosure(t *testing.T) {
 				_, err = reconciler.Reconcile(ctx, request)
 				require.NoError(t, err)
 			}
+
 			return kubeClient.SubResource(subResource).Patch(ctx, object, patch, opts...)
 		},
 	}).Build()
 	_, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Now: func() time.Time { return now }}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 	require.True(t, err == nil || apierrors.IsConflict(err), "%v", err)
 	require.True(t, intercepted)
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
 	assert.True(t, persisted.DeletionTimestamp.IsZero())
 	assert.False(t, persisted.Status.ExecutionAdmissionClosed)
 	assert.Equal(t, lifecycleExecutionName, runtimeClient.startedRequest.ID)
+
 	process := new(workspacesv1alpha1.WorkspaceExec)
 	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKey{Name: lifecycleExecutionName, Namespace: workspace.Namespace}, process))
 	assert.True(t, metav1.IsControlledBy(process, workspace), "controller establishes ownership only after successful admission")
@@ -373,8 +427,12 @@ func TestAutomaticDeletionLosesToExecutionAdmissionBeforeClosure(t *testing.T) {
 
 func TestRetentionRecoversFenceAfterRestartOrDeleteError(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+
 	t.Run("policy cancelled after crash", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		workspace.Status.ExecutionAdmissionClosed = true
 		workspace.Spec.IdleTimeout = nil
@@ -384,6 +442,8 @@ func TestRetentionRecoversFenceAfterRestartOrDeleteError(t *testing.T) {
 		assert.True(t, persisted.DeletionTimestamp.IsZero())
 	})
 	t.Run("active submission after crash", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		workspace.Status.ExecutionAdmissionClosed = true
 		persisted, _ := reconcileLifecycle(t, lifecycleClient(t, workspace, lifecycleExec(workspace, workspacesv1alpha1.WorkspaceExecPhasePending)), now)
@@ -391,6 +451,8 @@ func TestRetentionRecoversFenceAfterRestartOrDeleteError(t *testing.T) {
 		assert.True(t, persisted.DeletionTimestamp.IsZero())
 	})
 	t.Run("expired fence resumes deletion", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		workspace.Status.ExecutionAdmissionClosed = true
 		workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
@@ -399,6 +461,8 @@ func TestRetentionRecoversFenceAfterRestartOrDeleteError(t *testing.T) {
 		assert.False(t, persisted.DeletionTimestamp.IsZero())
 	})
 	t.Run("delete error reopens admission", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
 		scheme := runtime.NewScheme()
@@ -406,11 +470,12 @@ func TestRetentionRecoversFenceAfterRestartOrDeleteError(t *testing.T) {
 		require.NoError(t, corev1.AddToScheme(scheme))
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithObjects(workspace).WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
-				return fmt.Errorf("injected delete failure")
+				return errors.New("injected delete failure")
 			},
 		}).Build()
 		_, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Now: func() time.Time { return now }}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.ErrorContains(t, err, "injected delete failure")
+
 		persisted := new(workspacesv1alpha1.Workspace)
 		require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
 		assert.False(t, persisted.Status.ExecutionAdmissionClosed)

@@ -127,14 +127,18 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	}
 
 	var (
-		cargo    manifest
-		tc       toolchain
-		legacyTC toolchain
+		cargo         manifest
+		toolchainItem toolchain
+		legacyTC      toolchain
 	)
-	if err := decode(fsys, ManifestFile, &cargo); err != nil {
+
+	err = decode(fsys, ManifestFile, &cargo)
+	if err != nil {
 		return nil, err
 	}
-	if err := decode(fsys, ToolchainFile, &tc); err != nil {
+
+	err = decode(fsys, ToolchainFile, &toolchainItem)
+	if err != nil {
 		return nil, err
 	}
 
@@ -145,9 +149,12 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	var legacy string
+
 	if tomlTable.Match(data) {
-		if err := decode(fsys, LegacyToolchainFile, &legacyTC); err != nil {
+		err := decode(fsys, LegacyToolchainFile, &legacyTC)
+		if err != nil {
 			return nil, err
 		}
 	} else if versions := versionfile.Parse(data); len(versions) > 0 {
@@ -158,11 +165,11 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	edition := packageKey(cargo.Package.Edition, cargo.Workspace.Package.Edition, "edition")
 	sources := []detect.VersionSource{
 		{
-			Version: tc.Toolchain.Channel,
+			Version: toolchainItem.Toolchain.Channel,
 			Source:  ToolchainFile + " > toolchain > channel",
 		},
 		{
-			Version: tc.Toolchain.Version,
+			Version: toolchainItem.Toolchain.Version,
 			Source:  ToolchainFile + " > toolchain > version",
 		},
 		{
@@ -188,11 +195,13 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 			Source:  ManifestFile + " > workspace > package > rust-version",
 		},
 	}
+
 	for _, name := range versionFiles {
 		version, err := versionfile.Read(fsys, name)
 		if err != nil {
 			return nil, err
 		}
+
 		sources = append(sources, detect.VersionSource{
 			Version: versionfile.FindNumber(version),
 			Source:  name,
@@ -218,7 +227,9 @@ func decode(fsys fs.FS, name string, v any) error {
 	if err != nil || !ok {
 		return err
 	}
-	if _, err := toml.Decode(string(data), v); err != nil {
+
+	_, err = toml.Decode(string(data), v)
+	if err != nil {
 		return fmt.Errorf("parse %s: %w", name, err)
 	}
 

@@ -49,13 +49,17 @@ func symlink(name, target string) testEntry {
 func buildArchive(t *testing.T, compress bool, entries ...testEntry) []byte {
 	t.Helper()
 
-	var buf bytes.Buffer
-	var gzw *gzip.Writer
+	var (
+		buf bytes.Buffer
+		gzw *gzip.Writer
+	)
+
 	tw := archivetar.NewWriter(&buf)
 	if compress {
 		gzw = gzip.NewWriter(&buf)
 		tw = archivetar.NewWriter(gzw)
 	}
+
 	for _, e := range entries {
 		hdr := e.header
 		hdr.Size = int64(len(e.body))
@@ -63,7 +67,9 @@ func buildArchive(t *testing.T, compress bool, entries ...testEntry) []byte {
 		_, err := tw.Write([]byte(e.body))
 		require.NoError(t, err)
 	}
+
 	require.NoError(t, tw.Close())
+
 	if gzw != nil {
 		require.NoError(t, gzw.Close())
 	}
@@ -93,8 +99,10 @@ func TestNewReader(t *testing.T) {
 		raw := buildArchive(t, true, regularFile(testMetadataFile, testMetadata, 0o644))
 		tr, closer, err := newReader(bufio.NewReader(bytes.NewReader(raw)))
 		require.NoError(t, err)
+
 		_, isGzip := closer.(*gzip.Reader)
 		assert.True(t, isGzip)
+
 		defer func() {
 			_ = closer.Close()
 		}()
@@ -142,20 +150,25 @@ func TestWriteFiles(t *testing.T) {
 			"usr/bin/jq":  "jq-binary",
 			"etc/jq.conf": "",
 		}
+
 		var buf bytes.Buffer
 		require.NoError(t, WriteFiles(&buf, files))
 
 		tr := archivetar.NewReader(bytes.NewReader(buf.Bytes()))
+
 		var names []string
+
 		for {
 			hdr, err := tr.Next()
 			if err != nil {
 				break
 			}
+
 			assert.Equal(t, byte(archivetar.TypeReg), hdr.Typeflag)
 			assert.Equal(t, int64(0o644), hdr.Mode)
 			names = append(names, hdr.Name)
 		}
+
 		assert.Equal(t, []string{
 			"etc/jq.conf",
 			"usr/bin/jq",

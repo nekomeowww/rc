@@ -106,6 +106,7 @@ type State struct {
 // It never contains environment values or credential data.
 type HistoryEntry struct {
 	State
+
 	Command          []string   `json:"command"`
 	WorkingDirectory string     `json:"workingDirectory,omitempty"`
 	TTY              bool       `json:"tty,omitempty"`
@@ -135,7 +136,7 @@ type HistoryPolicy struct {
 
 // Runtime controls processes at the Pod exec system boundary.
 type Runtime interface {
-	Start(context.Context, Target, StartRequest) (State, error)
-	Inspect(context.Context, Target, string) (State, error)
-	Stop(context.Context, Target, string) (State, error)
+	Start(ctx context.Context, target Target, request StartRequest) (State, error)
+	Inspect(ctx context.Context, target Target, id string) (State, error)
+	Stop(ctx context.Context, target Target, id string) (State, error)
 }

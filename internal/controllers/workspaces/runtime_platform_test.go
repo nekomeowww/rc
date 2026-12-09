@@ -56,6 +56,7 @@ func TestWindowsWorkspaceRuntime(t *testing.T) {
 	assertions.Equal([]string{testWindowsExecutable, "health", "--socket", testWindowsEndpoint}, container.ReadinessProbe.Exec.Command)
 	assertions.Equal(testWindowsExecutable, container.Lifecycle.PreStop.Exec.Command[0])
 	assertions.Equal(`C:\home\agent`, container.VolumeMounts[0].MountPath)
+
 	for _, mount := range container.VolumeMounts {
 		assertions.NotEqual(`C:\workspace`, mount.MountPath, "preserve a local filesystem for build caches")
 	}
@@ -73,10 +74,12 @@ func TestRuntimeOSValidationAndDefaultImage(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Empty(reason)
 	assert.Equal(t, "example/windows", resolved.image)
+
 	workspace.Spec.NodeSelector = map[string]string{corev1.LabelOSStable: "linux"}
 	_, reason, _, err = reconciler.resolveWorkspaceBase(context.Background(), workspace)
 	requirements.NoError(err)
 	assert.Equal(t, "OSPlacementConflict", reason)
+
 	workspace.Spec.NodeSelector = nil
 	workspace.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{{Name: "source", Path: "source"}}
 	_, reason, _, err = reconciler.resolveWorkspaceBase(context.Background(), workspace)
@@ -86,8 +89,10 @@ func TestRuntimeOSValidationAndDefaultImage(t *testing.T) {
 
 func TestWindowsLinkedWorktreeMountPaths(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
 	worktree := &repositoriesv1alpha1.Worktree{
 		ObjectMeta: metav1.ObjectMeta{Name: "feature", Namespace: testNamespace},
 		Status:     repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "child", WorktreePath: "/repository/worktree/feature", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}},
@@ -96,6 +101,7 @@ func TestWindowsLinkedWorktreeMountPaths(t *testing.T) {
 	reconciler := &WorkspaceReconciler{Client: kube, APIReader: kube}
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 	require.NoError(t, err)
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace}, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "feature"}}}}}
 	resolved, reason, _, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform})
 	require.NoError(t, err)
@@ -107,14 +113,17 @@ func TestWindowsLinkedWorktreeMountPaths(t *testing.T) {
 	assert.Equal(t, "worktree/feature", resolved.volumeMounts[0].SubPath)
 	assert.Equal(t, `C:\mnt\rc\worktrees\feature`, resolved.volumeMounts[1].MountPath)
 	require.Len(t, resolved.writeClaims, 1, "Windows retains the same exclusive Worktree lease")
+
 	workspace.Spec.Mounts[0].ReadOnly = true
 	resolved, reason, _, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform})
 	require.NoError(t, err)
 	require.Empty(t, reason)
 	assert.Empty(t, resolved.writeClaims)
+
 	for _, mount := range resolved.volumeMounts {
 		assert.True(t, mount.ReadOnly, "the hidden metadata mount must also remain read-only")
 	}
+
 	for _, invalidPath := range []string{`..\escape`, `C:\escape`, "../escape"} {
 		workspace.Spec.Mounts[0].Path = invalidPath
 		_, reason, _, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform})
@@ -125,8 +134,10 @@ func TestWindowsLinkedWorktreeMountPaths(t *testing.T) {
 
 func TestWindowsDeferredMountUsesMainRuntimeImage(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
 	worktree := &repositoriesv1alpha1.Worktree{
 		ObjectMeta: metav1.ObjectMeta{Name: "generated", Namespace: testNamespace, Labels: map[string]string{"workspaces.rc.ayaka.io/generated-for": string(corev1.Windows)}},
 		Spec:       repositoriesv1alpha1.WorktreeSpec{Branch: "rc/generated"},
@@ -136,6 +147,7 @@ func TestWindowsDeferredMountUsesMainRuntimeImage(t *testing.T) {
 	reconciler := &WorkspaceReconciler{Client: kube, APIReader: kube, RunnerImage: testLinuxImage}
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 	require.NoError(t, err)
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: string(corev1.Windows), Namespace: testNamespace}, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
 	resolved, reason, _, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform, image: "custom/windows"})
 	require.NoError(t, err)
@@ -147,6 +159,7 @@ func TestWindowsDeferredMountUsesMainRuntimeImage(t *testing.T) {
 	assert.Equal(t, `C:\workspace\code`, resolved.initializers[0].action.WorkingDirectory)
 	_, err = workspaceRuntimePod(workspace, resolved)
 	require.NoError(t, err, "a custom Windows image must not require a Linux initializer image")
+
 	workspace.Spec.Mounts[0].ReadOnly = true
 	_, reason, _, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform})
 	require.NoError(t, err)
@@ -155,6 +168,7 @@ func TestWindowsDeferredMountUsesMainRuntimeImage(t *testing.T) {
 
 func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
 	t.Parallel()
+
 	kube := fake.NewClientBuilder().Build()
 	reconciler := &WorkspaceReconciler{
 		Client: kube, APIReader: kube, RunnerImage: testLinuxImage,
@@ -178,6 +192,7 @@ func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
 
 func TestWindowsEnvironmentEditor(t *testing.T) {
 	t.Parallel()
+
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{OS: corev1.Windows, Image: "example/windows"}}
 	pod, err := environmentEditorPod(environment, "draft", testRCKubeImage)
 	require.NoError(t, err)
@@ -226,9 +241,11 @@ func TestPrefixEnvironmentEditorSetsToolDataDirEnv(t *testing.T) {
 
 func TestWindowsProcessRequestIsLogical(t *testing.T) {
 	t.Parallel()
+
 	process := &workspacesv1alpha1.WorkspaceExec{ObjectMeta: metav1.ObjectMeta{Name: "electron"}, Spec: workspacesv1alpha1.WorkspaceExecSpec{Command: []string{"electron.exe", "main.cjs"}}}
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 	require.NoError(t, err)
+
 	target := &resolvedProcessTarget{platform: platform, runtime: processruntime.Target{Executable: testWindowsExecutable, Endpoint: testWindowsEndpoint}, defaultDirectory: rcplatform.WorkspaceDirectory}
 	request, err := (&WorkspaceExecReconciler{}).processStartRequest(context.Background(), process, target)
 	require.NoError(t, err)

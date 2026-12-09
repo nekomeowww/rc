@@ -144,15 +144,21 @@ func (a *IPAddr) UnmarshalJSON(data []byte) error {
 	if isJSONNull(data) {
 		return nil
 	}
+
 	var text string
-	if err := json.Unmarshal(data, &text); err != nil {
-		return err
+
+	err := json.Unmarshal(data, &text)
+	if err != nil {
+		return fmt.Errorf("unmarshal: %w", err)
 	}
+
 	addr, err := netip.ParseAddr(text)
 	if err != nil || addr.Zone() != "" {
 		return fmt.Errorf("invalid IP address syntax %q", text)
 	}
+
 	*a = IPAddr(text)
+
 	return nil
 }
 
@@ -163,9 +169,11 @@ type Cpus struct {
 
 // NewCpus is n CPUs.
 func NewCpus(n float64) (Cpus, error) {
-	if err := checkCpus(n); err != nil {
+	err := checkCpus(n)
+	if err != nil {
 		return Cpus{}, err
 	}
+
 	return Cpus{literal: strconv.FormatFloat(n, 'f', -1, 64)}, nil
 }
 
@@ -180,6 +188,7 @@ func (c Cpus) MarshalJSON() ([]byte, error) {
 	if c.literal == "" {
 		return nil, errors.New("cpus is unset")
 	}
+
 	return []byte(c.literal), nil
 }
 
@@ -188,18 +197,25 @@ func (c *Cpus) UnmarshalJSON(data []byte) error {
 	if isJSONNull(data) {
 		return nil
 	}
+
 	if jsonKind(data) != '0' {
 		return fmt.Errorf("invalid cpus %s: expected a number of CPUs above 0, such as 1.5", data)
 	}
+
 	literal := string(bytes.TrimSpace(data))
+
 	f, err := strconv.ParseFloat(literal, 64)
+	if err != nil {
+		return fmt.Errorf("parse float: %w", err)
+	}
+
+	err = checkCpus(f)
 	if err != nil {
 		return err
 	}
-	if err := checkCpus(f); err != nil {
-		return err
-	}
+
 	c.literal = literal
+
 	return nil
 }
 
@@ -207,6 +223,7 @@ func checkCpus(n float64) error {
 	if math.IsInf(n, 0) || math.IsNaN(n) || n <= 0 || n >= 1e9 {
 		return fmt.Errorf("invalid cpus %v: expected a number above 0, such as 1.5", n)
 	}
+
 	return nil
 }
 
@@ -225,10 +242,16 @@ const unlimited = "unlimited"
 func (m MemorySwap) MarshalJSON() ([]byte, error) {
 	switch {
 	case m.Unlimited && m.Limit == nil:
-		return json.Marshal(unlimited)
+		out, err := json.Marshal(unlimited)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	case m.Limit != nil && !m.Unlimited:
 		return m.Limit.MarshalJSON()
 	}
+
 	return nil, errors.New("memory_swap sets exactly one of Limit and Unlimited")
 }
 
@@ -237,18 +260,26 @@ func (m *MemorySwap) UnmarshalJSON(data []byte) error {
 	if isJSONNull(data) {
 		return nil
 	}
+
 	if jsonKind(data) == '"' {
 		var text string
-		if err := json.Unmarshal(data, &text); err == nil && text == unlimited {
+
+		err := json.Unmarshal(data, &text)
+		if err == nil && text == unlimited {
 			*m = MemorySwap{Unlimited: true}
 			return nil
 		}
 	}
+
 	var size ByteSize
-	if err := size.UnmarshalJSON(data); err != nil {
+
+	err := size.UnmarshalJSON(data)
+	if err != nil {
 		return fmt.Errorf("%w, or unlimited", err)
 	}
+
 	*m = MemorySwap{Limit: &size}
+
 	return nil
 }
 
@@ -275,14 +306,21 @@ func (u Ulimit) MarshalJSON() ([]byte, error) {
 	case u.Same != nil && u.Pair == nil:
 		return []byte(strconv.FormatInt(*u.Same, 10)), nil
 	case u.Pair != nil && u.Same == nil:
-		return json.Marshal(u.Pair)
+		out, err := json.Marshal(u.Pair)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	}
+
 	return nil, errors.New("a ulimit sets exactly one of Same and Pair")
 }
 
 // UnmarshalJSON reads a limit, or `{ soft, hard }`.
 func (u *Ulimit) UnmarshalJSON(data []byte) error {
 	errForm := errors.New("a limit, or { soft, hard }")
+
 	switch jsonKind(data) {
 	case 'n':
 		return nil
@@ -291,16 +329,21 @@ func (u *Ulimit) UnmarshalJSON(data []byte) error {
 		if json.Unmarshal(data, &n) != nil {
 			return errForm
 		}
+
 		*u = Ulimit{Same: &n}
+
 		return nil
 	case '{':
 		var pair UlimitPair
 		if strictUnmarshal(data, &pair) != nil || !hasKey(data, "soft") || !hasKey(data, "hard") {
 			return errForm
 		}
+
 		*u = Ulimit{Pair: &pair}
+
 		return nil
 	}
+
 	return errForm
 }
 
@@ -353,10 +396,18 @@ type tmpfsMount struct {
 // MarshalJSON writes the mount with its type first.
 func (m Mount) MarshalJSON() ([]byte, error) {
 	type plain Mount
-	if err := m.check(); err != nil {
+
+	err := m.check()
+	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(plain(m))
+
+	out, err := json.Marshal(plain(m))
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }
 
 // UnmarshalJSON reads a mount, refusing keys its type does not take.
@@ -364,54 +415,78 @@ func (m *Mount) UnmarshalJSON(data []byte) error {
 	if isJSONNull(data) {
 		return nil
 	}
+
 	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil {
-		return err
+
+	err := json.Unmarshal(data, &object)
+	if err != nil {
+		return fmt.Errorf("unmarshal: %w", err)
 	}
+
 	rawType, ok := object["type"]
 	if !ok || isJSONNull(rawType) {
 		return errors.New("missing field `type`")
 	}
+
 	var mountType MountType
-	err := unmarshalEnum(rawType, &mountType, "mount type", MountTypeBind, MountTypeVolume, MountTypeTmpfs)
+
+	err = unmarshalEnum(rawType, &mountType, "mount type", MountTypeBind, MountTypeVolume, MountTypeTmpfs)
 	if err != nil {
 		return err
 	}
+
 	delete(object, "type")
+
 	rest, err := json.Marshal(object)
 	if err != nil {
-		return err
+		return fmt.Errorf("marshal: %w", err)
 	}
+
 	mount := Mount{Type: mountType}
+
 	var target *string
+
 	switch mountType {
 	case MountTypeBind:
 		var b bindMount
-		if err := strictUnmarshal(rest, &b); err != nil {
+
+		err := strictUnmarshal(rest, &b)
+		if err != nil {
 			return err
 		}
+
 		if b.Source == nil {
 			return errors.New("missing field `source`")
 		}
+
 		mount.Source, target, mount.ReadOnly = b.Source, b.Target, b.ReadOnly
 	case MountTypeVolume:
 		var v volumeMount
-		if err := strictUnmarshal(rest, &v); err != nil {
+
+		err := strictUnmarshal(rest, &v)
+		if err != nil {
 			return err
 		}
+
 		mount.Source, target, mount.ReadOnly = v.Source, v.Target, v.ReadOnly
 	case MountTypeTmpfs:
 		var t tmpfsMount
-		if err := strictUnmarshal(rest, &t); err != nil {
+
+		err := strictUnmarshal(rest, &t)
+		if err != nil {
 			return err
 		}
+
 		target, mount.Size = t.Target, t.Size
 	}
+
 	if target == nil {
 		return errors.New("missing field `target`")
 	}
+
 	mount.Target = *target
 	*m = mount
+
 	return nil
 }
 
@@ -432,6 +507,7 @@ func (m Mount) check() error {
 	default:
 		return fmt.Errorf("unknown mount type %q", m.Type)
 	}
+
 	return nil
 }
 
@@ -450,18 +526,30 @@ type Gpus struct {
 func (g Gpus) MarshalJSON() ([]byte, error) {
 	switch {
 	case g.All && g.Count == nil && g.Devices == nil:
-		return json.Marshal("all")
+		out, err := json.Marshal("all")
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	case g.Count != nil && !g.All && g.Devices == nil:
 		return []byte(strconv.FormatUint(uint64(*g.Count), 10)), nil
 	case g.Devices != nil && !g.All && g.Count == nil:
-		return json.Marshal(g.Devices)
+		out, err := json.Marshal(g.Devices)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	}
+
 	return nil, errors.New("gpus sets exactly one of All, Count and Devices")
 }
 
 // UnmarshalJSON reads `all`, a number of GPUs or a list of device IDs.
 func (g *Gpus) UnmarshalJSON(data []byte) error {
 	errForm := fmt.Errorf("invalid gpus %s: expected all, a number of GPUs or a list of device IDs", data)
+
 	switch jsonKind(data) {
 	case 'n':
 		return nil
@@ -470,23 +558,32 @@ func (g *Gpus) UnmarshalJSON(data []byte) error {
 		if json.Unmarshal(data, &text) != nil || text != "all" {
 			return errForm
 		}
+
 		*g = Gpus{All: true}
+
 		return nil
 	case '0':
 		var n uint32
 		if json.Unmarshal(data, &n) != nil {
 			return errForm
 		}
+
 		*g = Gpus{Count: &n}
+
 		return nil
 	case '[':
 		devices := []string{}
-		if err := json.Unmarshal(data, &devices); err != nil {
-			return err
+
+		err := json.Unmarshal(data, &devices)
+		if err != nil {
+			return fmt.Errorf("unmarshal: %w", err)
 		}
+
 		*g = Gpus{Devices: devices}
+
 		return nil
 	}
+
 	return errForm
 }
 
@@ -508,17 +605,24 @@ func (d *Device) UnmarshalJSON(data []byte) error {
 		Container   *string `json:"container"`
 		Permissions *string `json:"permissions"`
 	}
+
 	if isJSONNull(data) {
 		return nil
 	}
+
 	var p plain
-	if err := strictUnmarshal(data, &p); err != nil {
+
+	err := strictUnmarshal(data, &p)
+	if err != nil {
 		return err
 	}
+
 	if p.Host == nil {
 		return errors.New("missing field `host`")
 	}
+
 	*d = Device{Host: *p.Host, Container: p.Container, Permissions: p.Permissions}
+
 	return nil
 }
 

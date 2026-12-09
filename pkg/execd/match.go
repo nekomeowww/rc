@@ -27,13 +27,17 @@ func IsSimilarToHTTPRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	if r.Header.Get(AccessTokenHeader) != "" {
+
+	if r.Header.Get(AccessTokenHeader) != "" { //nolint:canonicalheader // OpenSandbox execd wire header constant
 		return true
 	}
+
 	if r.URL == nil {
 		return false
 	}
+
 	path := r.URL.Path
+
 	switch {
 	case path == "/ping",
 		path == "/pty",

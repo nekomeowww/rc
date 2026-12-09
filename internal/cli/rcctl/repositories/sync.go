@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -23,12 +24,17 @@ type SyncClient struct{ client.Client }
 // also deletes requests that never finished.
 func (c *SyncClient) Start(ctx context.Context, namespace, repository string) (*repositoriesv1alpha1.RepositorySync, error) {
 	parent := new(repositoriesv1alpha1.Repository)
-	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: repository}, parent); err != nil {
+
+	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: repository}, parent)
+	if err != nil {
 		return nil, fmt.Errorf("get Repository %q: %w", repository, err)
 	}
-	if err := storageFailure(meta.FindStatusCondition(parent.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)); err != nil {
+
+	err = storageFailure(meta.FindStatusCondition(parent.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady))
+	if err != nil {
 		return nil, err
 	}
+
 	request := &repositoriesv1alpha1.RepositorySync{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:    namespace,
@@ -42,9 +48,12 @@ func (c *SyncClient) Start(ctx context.Context, namespace, repository string) (*
 		},
 		Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository}},
 	}
-	if err := c.Create(ctx, request); err != nil {
+
+	err = c.Create(ctx, request)
+	if err != nil {
 		return nil, fmt.Errorf("create RepositorySync: %w", err)
 	}
+
 	return request, nil
 }
 
@@ -53,20 +62,26 @@ func (c *SyncClient) Start(ctx context.Context, namespace, repository string) (*
 func (c *SyncClient) Wait(ctx context.Context, request *repositoriesv1alpha1.RepositorySync) (*repositoriesv1alpha1.RepositorySync, error) {
 	current := new(repositoriesv1alpha1.RepositorySync)
 	err := wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
-		if err := c.Get(ctx, client.ObjectKeyFromObject(request), current); err != nil {
-			return false, err
+		err := c.Get(ctx, client.ObjectKeyFromObject(request), current)
+		if err != nil {
+			return false, fmt.Errorf("get: %w", err)
 		}
+
 		if current.UID != request.UID {
-			return false, fmt.Errorf("RepositorySync was replaced")
+			return false, errors.New("RepositorySync was replaced")
 		}
+
 		condition := meta.FindStatusCondition(current.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
 		if condition == nil || condition.ObservedGeneration != current.Generation || condition.Status == metav1.ConditionUnknown {
 			return false, nil
 		}
+
 		if condition.Status != metav1.ConditionTrue {
 			return false, fmt.Errorf("repository sync failed (%s): %s", condition.Reason, condition.Message)
 		}
+
 		return true, nil
 	})
+
 	return current, err
 }

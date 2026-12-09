@@ -68,9 +68,11 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if manifest == nil {
 		manifest = &packagejson.Manifest{}
 	}
+
 	versionFile, err := versionfile.Read(fsys, VersionFile)
 	if err != nil {
 		return nil, err
@@ -121,17 +123,20 @@ func signalOf(fsys fs.FS, manifest *packagejson.Manifest, sources []detect.Versi
 			return s.Source, nil
 		}
 	}
+
 	found, err := detect.FindFirst(fsys, append([]string{
 		ConfigFile,
 	}, LockFiles...)...)
 	if err != nil || found != "" {
 		return found, err
 	}
+
 	if manifest.DevEngines.Runtime.Name == Name ||
 		manifest.DevEngines.PackageManager.Name == Name ||
 		manifest.PackageManagerName() == Name {
 		return manifest.File, nil
 	}
+
 	for _, script := range manifest.Scripts {
 		if scriptPattern.MatchString(script) {
 			return manifest.File + " > scripts", nil

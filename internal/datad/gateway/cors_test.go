@@ -32,6 +32,8 @@ import (
 )
 
 func TestHTTPGatewayCORS(t *testing.T) {
+	t.Parallel()
+
 	const (
 		allowedOrigin = "https://app.example.com"
 		deniedOrigin  = "https://evil.example.com"
@@ -78,7 +80,9 @@ func TestHTTPGatewayCORS(t *testing.T) {
 
 	preResp, err := http.DefaultClient.Do(preReq)
 	require.NoError(t, err)
+
 	defer func() { _ = preResp.Body.Close() }()
+
 	assert.Equal(t, http.StatusNoContent, preResp.StatusCode)
 	assert.Equal(t, allowedOrigin, preResp.Header.Get("Access-Control-Allow-Origin"))
 	assert.Contains(t, preResp.Header.Get("Access-Control-Allow-Headers"), execd.AccessTokenHeader)
@@ -98,7 +102,9 @@ func TestHTTPGatewayCORS(t *testing.T) {
 
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
+
 	defer func() { _ = resp.Body.Close() }()
+
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, allowedOrigin, resp.Header.Get("Access-Control-Allow-Origin"))
 
@@ -115,7 +121,9 @@ func TestHTTPGatewayCORS(t *testing.T) {
 
 	badResp, err := http.DefaultClient.Do(badReq)
 	require.NoError(t, err)
+
 	defer func() { _ = badResp.Body.Close() }()
+
 	assert.Empty(t, badResp.Header.Get("Access-Control-Allow-Origin"))
 
 	// 4. Disabled by default when WithCORSAllowedOrigins is not set.
@@ -134,7 +142,9 @@ func TestHTTPGatewayCORS(t *testing.T) {
 
 	defaultResp, err := http.DefaultClient.Do(defaultReq)
 	require.NoError(t, err)
+
 	defer func() { _ = defaultResp.Body.Close() }()
+
 	assert.Equal(t, http.StatusOK, defaultResp.StatusCode)
 	assert.Empty(t, defaultResp.Header.Get("Access-Control-Allow-Origin"))
 }

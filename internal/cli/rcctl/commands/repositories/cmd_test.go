@@ -58,6 +58,7 @@ func TestRepositoryListRowsReportStatusAndSortByName(t *testing.T) {
 
 func TestRepositoryListReturnsKubernetesAPIError(t *testing.T) {
 	t.Parallel()
+
 	kubeClient := fake.NewClientBuilder().WithScheme(runtime.NewScheme()).Build()
 
 	err := runRepositoryList(context.Background(), io.Discard, kubeClient, listTestNamespace, clioutput.Options{})
@@ -68,6 +69,7 @@ func TestRepositoryListReturnsKubernetesAPIError(t *testing.T) {
 
 func TestRepositoryListCommandHasAliasAndRejectsArguments(t *testing.T) {
 	t.Parallel()
+
 	command := newListCommand(kubeconfig.NewFlags())
 
 	assert.Contains(t, command.Aliases, "ls", "offer the conventional list alias")
@@ -77,6 +79,7 @@ func TestRepositoryListCommandHasAliasAndRejectsArguments(t *testing.T) {
 
 func TestRepositoryGetCommandRequiresNameAndSupportsStructuredOutput(t *testing.T) {
 	t.Parallel()
+
 	command := newGetCommand(kubeconfig.NewFlags())
 
 	require.NotNil(t, command.Flag("output"), "get accepts a structured output format")
@@ -86,6 +89,7 @@ func TestRepositoryGetCommandRequiresNameAndSupportsStructuredOutput(t *testing.
 
 func TestRepositoryDeleteCommandHasAliasesAndRequiresName(t *testing.T) {
 	t.Parallel()
+
 	command := newDeleteCommand(kubeconfig.NewFlags())
 
 	assert.Contains(t, command.Aliases, "remove", "offer remove as a descriptive alias")
@@ -97,6 +101,7 @@ func TestRepositoryDeleteCommandHasAliasesAndRequiresName(t *testing.T) {
 
 func TestRepositoryDeleteRemovesRepository(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&repositoriesv1alpha1.Repository{
@@ -112,6 +117,7 @@ func TestRepositoryDeleteRemovesRepository(t *testing.T) {
 
 func TestRepositoryDeleteReturnsKubernetesAPIError(t *testing.T) {
 	t.Parallel()
+
 	kubeClient := fake.NewClientBuilder().WithScheme(runtime.NewScheme()).Build()
 
 	err := runRepositoryDelete(context.Background(), kubeClient, listTestNamespace, deleteTestName)

@@ -23,12 +23,14 @@ func NewFromDevcontainer(cfg *devcontainer.Config, opts ...Option) (*EnvSpec, er
 	if cfg == nil {
 		return nil, errors.New("devcontainer config is nil")
 	}
+
 	if cfg.Dockerfile() != "" {
 		return nil, fmt.Errorf(
 			"devcontainer dockerfile builds are not supported in %s; use an image with system layers",
 			SchemaVersionV1,
 		)
 	}
+
 	if cfg.Image() == "" {
 		return nil, errors.New("devcontainer.json must specify a non-empty image")
 	}
@@ -47,15 +49,18 @@ func NewFromDevcontainer(cfg *devcontainer.Config, opts ...Option) (*EnvSpec, er
 
 	if features := cfg.Features(); len(features) > 0 {
 		layers := make([]SystemLayer, 0, len(features))
+
 		for _, f := range features {
 			ref, err := NewDevContainerFeature(f)
 			if err != nil {
 				return nil, err
 			}
+
 			layers = append(layers, SystemLayer{
 				Feature: &ref,
 			})
 		}
+
 		spec.System = &SystemSpec{
 			Layers: layers,
 		}
@@ -79,12 +84,14 @@ func NewFromDevcontainer(cfg *devcontainer.Config, opts ...Option) (*EnvSpec, er
 				Run:  cmd.Run,
 			})
 		}
+
 		spec.UserSpace = &UserSpec{
 			Setup: steps,
 		}
 	}
 
-	if err := spec.Validate(); err != nil {
+	err := spec.Validate()
+	if err != nil {
 		return nil, err
 	}
 
@@ -103,11 +110,13 @@ func NewDevContainerFeature(f devcontainer.Feature) (DevContainerFeature, error)
 	}
 
 	ref.With = make(map[string]OptionValue, len(f.Options))
+
 	for _, name := range slices.Sorted(maps.Keys(f.Options)) {
 		value, err := optionValueFromDecoded(f.Options[name])
 		if err != nil {
 			return DevContainerFeature{}, fmt.Errorf("feature %q option %q: %w", f.Ref, name, err)
 		}
+
 		ref.With[name] = value
 	}
 

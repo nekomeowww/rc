@@ -26,12 +26,14 @@ import (
 // Worktree writer, owned by that writer.
 func legacyWriteLease(t *testing.T, worktree *repositoriesv1alpha1.Worktree, owner client.Object) *coordinationv1.Lease {
 	t.Helper()
+
 	holder := string(owner.GetUID())
 	lease := &coordinationv1.Lease{
 		ObjectMeta: metav1.ObjectMeta{Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: worktree.Namespace, Labels: map[string]string{worktrees.LegacyHolderLabel: owner.GetName()}},
 		Spec:       coordinationv1.LeaseSpec{HolderIdentity: &holder},
 	}
 	require.NoError(t, controllerutil.SetControllerReference(owner, lease, ownershipScheme(t)))
+
 	return lease
 }
 
@@ -44,14 +46,18 @@ func writingWorkspace(worktree *repositoriesv1alpha1.Worktree) *workspacesv1alph
 
 func holdersOf(t *testing.T, reader client.Reader, worktree *repositoriesv1alpha1.Worktree) holdset.State {
 	t.Helper()
+
 	current := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, reader.Get(t.Context(), client.ObjectKeyFromObject(worktree), current))
 	state, err := worktrees.Decode(current)
 	require.NoError(t, err)
+
 	return state
 }
 
 func TestUpgradeImportsLegacyWriteLeaseAndMountAnnotationWithoutDeadlock(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, claim := ownershipStorage(t)
@@ -78,6 +84,7 @@ func TestUpgradeImportsLegacyWriteLeaseAndMountAnnotationWithoutDeadlock(t *test
 	// Deletion waits for the imported writer, then finishes once the
 	// Workspace unmounts and releases it: no deadlock on legacy state.
 	require.NoError(t, kube.Delete(ctx, current))
+
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
 	result, err := r.Reconcile(ctx, request)
 	require.NoError(t, err)
@@ -90,14 +97,18 @@ func TestUpgradeImportsLegacyWriteLeaseAndMountAnnotationWithoutDeadlock(t *test
 	workspace.Spec.Mounts = nil
 	require.NoError(t, kube.Update(ctx, workspace))
 	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).ReleaseExcept(ctx, workspace, []repositoriesv1alpha1.Worktree{*current}, nil))
+
 	for range 3 {
 		_, err = r.Reconcile(ctx, request)
 		require.NoError(t, err)
 	}
+
 	assert.True(t, apierrors.IsNotFound(kube.Get(ctx, request.NamespacedName, new(repositoriesv1alpha1.Worktree))))
 }
 
 func TestUpgradeImportsRunningExecLeaseAndKeepsItsJob(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, _ := ownershipStorage(t)
@@ -130,6 +141,8 @@ func TestUpgradeImportsRunningExecLeaseAndKeepsItsJob(t *testing.T) {
 }
 
 func TestLegacyLeaseFromOldRcctlStillBlocksSecondWriter(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, _ := ownershipStorage(t)
@@ -145,6 +158,7 @@ func TestLegacyLeaseFromOldRcctlStillBlocksSecondWriter(t *testing.T) {
 	admitted, err := execs.acquireClaim(ctx, second, worktree)
 	require.NoError(t, err)
 	assert.False(t, admitted, "a Lease written by an old rcctl blocks a second writer")
+
 	_, err = (&WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}).reconcileWorktreeHolders(ctx, worktree)
 	require.NoError(t, err)
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
@@ -159,6 +173,8 @@ func TestLegacyLeaseFromOldRcctlStillBlocksSecondWriter(t *testing.T) {
 }
 
 func TestLegacyLeaseOfUnwantedOwnerKeepsBlockingUntilGone(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, _ := ownershipStorage(t)
@@ -175,6 +191,8 @@ func TestLegacyLeaseOfUnwantedOwnerKeepsBlockingUntilGone(t *testing.T) {
 }
 
 func TestSweepNeverRemovesHolderWhosePodsRun(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, claim := ownershipStorage(t)
@@ -182,6 +200,7 @@ func TestSweepNeverRemovesHolderWhosePodsRun(t *testing.T) {
 	gone := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "force-deleted-exec", UID: "force-deleted-exec-uid", Mode: worktrees.Write}
 	reader := worktrees.WorkspaceHolder(live, worktrees.Read)
 	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{gone, reader}}))
+
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "orphaned-writer", Namespace: ownershipNamespace},
 		Spec:       corev1.PodSpec{Volumes: []corev1.Volume{{Name: "orphaned-data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}}},
@@ -207,6 +226,8 @@ func TestSweepNeverRemovesHolderWhosePodsRun(t *testing.T) {
 }
 
 func TestRepositorySweepWaitsForParentConsumers(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	repository, _, _ := ownershipStorage(t)
@@ -224,6 +245,7 @@ func TestRepositorySweepWaitsForParentConsumers(t *testing.T) {
 		return true, nil
 	})
 	require.NoError(t, err)
+
 	r := RepositoryReconciler{Client: kube, APIReader: kube, Scheme: scheme}
 
 	require.NoError(t, r.sweepRepositoryHolders(ctx, repository))
@@ -238,6 +260,8 @@ func TestRepositorySweepWaitsForParentConsumers(t *testing.T) {
 }
 
 func TestForceDeletedWorkspaceHolderDoesNotDeadlockDeletion(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, _ := ownershipStorage(t)
@@ -248,15 +272,20 @@ func TestForceDeletedWorkspaceHolderDoesNotDeadlockDeletion(t *testing.T) {
 	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{gone}}))
 	kube := indexedFake(scheme).WithStatusSubresource(worktree).WithObjects(worktree).Build()
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
+
 	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
+
 	for range 2 {
 		_, err := r.Reconcile(ctx, request)
 		require.NoError(t, err)
 	}
+
 	assert.True(t, apierrors.IsNotFound(kube.Get(ctx, request.NamespacedName, new(repositoriesv1alpha1.Worktree))))
 }
 
 func TestWorktreeStatusMirrorsHolders(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, claim := ownershipStorage(t)
@@ -268,16 +297,19 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 		current := new(repositoriesv1alpha1.Worktree)
 		require.NoError(t, kube.Get(ctx, key, current))
 		worktree = current
+
 		return meta.FindStatusCondition(current.Status.Conditions, repositoriesv1alpha1.WorktreeConditionInUse)
 	}
 
 	require.NoError(t, r.publishUsage(ctx, key))
+
 	condition := inUse()
 	require.NotNil(t, condition)
 	assert.Equal(t, metav1.ConditionFalse, condition.Status)
 	assert.Equal(t, repositoriesv1alpha1.WorktreeReasonIdle, condition.Reason)
 	assert.Empty(t, worktree.Status.UsedBy)
 	version := worktree.ResourceVersion
+
 	require.NoError(t, r.publishUsage(ctx, key))
 	inUse()
 	assert.Equal(t, version, worktree.ResourceVersion, "status is written only on change")
@@ -286,6 +318,7 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, result.Admitted)
 	require.NoError(t, r.publishUsage(ctx, key))
+
 	condition = inUse()
 	assert.Equal(t, metav1.ConditionTrue, condition.Status)
 	assert.Equal(t, repositoriesv1alpha1.WorktreeReasonMountedByWorkspace, condition.Reason)
@@ -294,6 +327,7 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 	assert.NotNil(t, worktree.Status.UsedBy[0].Since)
 
 	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).ReleaseExcept(ctx, workspace, []repositoriesv1alpha1.Worktree{*worktree}, nil))
+
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "outside-reader", Namespace: ownershipNamespace},
 		Spec:       corev1.PodSpec{Volumes: []corev1.Volume{{Name: "outside-data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}}},
@@ -301,6 +335,7 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 	}
 	require.NoError(t, kube.Create(ctx, pod))
 	require.NoError(t, r.publishUsage(ctx, key))
+
 	condition = inUse()
 	assert.Equal(t, repositoriesv1alpha1.WorktreeReasonPodConsumer, condition.Reason)
 	assert.Contains(t, condition.Message, pod.Name)
@@ -308,6 +343,8 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 }
 
 func TestRepositoryStatusMirrorsAccessWithoutInvalidatingAdmission(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	repository, _, _ := ownershipStorage(t)
@@ -325,6 +362,7 @@ func TestRepositoryStatusMirrorsAccessWithoutInvalidatingAdmission(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, repositoryaccess.Admitted, admission)
 	require.NoError(t, r.publishAccess(ctx, key))
+
 	current := new(repositoriesv1alpha1.Repository)
 	require.NoError(t, kube.Get(ctx, key, current))
 	require.NotNil(t, current.Status.Access)

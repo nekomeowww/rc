@@ -32,9 +32,11 @@ var _ = Describe("Workspaces with several environments", func() {
 
 	BeforeEach(func() {
 		Expect(repositoriesv1alpha1.AddToScheme(k8sClient.Scheme())).To(Succeed())
+
 		object := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "workspace-environments-"}}
 		Expect(k8sClient.Create(ctx, object)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, object)).To(Succeed()) })
+
 		namespace = object.Name
 	})
 
@@ -84,6 +86,7 @@ var _ = Describe("Workspaces with several environments", func() {
 		reconciler := &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
+
 		workspace := new(workspacesv1alpha1.Workspace)
 		Expect(k8sClient.Get(ctx, key, workspace)).To(Succeed())
 
@@ -96,6 +99,7 @@ var _ = Describe("Workspaces with several environments", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: workspace.Status.HomeVolumeClaimName, Namespace: namespace}, home)).To(Succeed())
 		home.Status.Phase = corev1.ClaimBound
 		Expect(k8sClient.Status().Update(ctx, home)).To(Succeed())
+
 		workspace = reconcileWorkspace(key)
 		pod := new(corev1.Pod)
 		Expect(k8sClient.Get(ctx, key, pod)).To(Succeed())
@@ -108,7 +112,9 @@ var _ = Describe("Workspaces with several environments", func() {
 				return volume
 			}
 		}
+
 		Fail("Pod has no volume " + name)
+
 		return corev1.Volume{}
 	}
 	claim := func(name string) *corev1.PersistentVolumeClaim {
@@ -120,6 +126,7 @@ var _ = Describe("Workspaces with several environments", func() {
 	activation := func(key types.NamespacedName) (processruntime.RuntimeActivation, *corev1.ConfigMap) {
 		configMap := new(corev1.ConfigMap)
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: key.Name + "-environments", Namespace: namespace}, configMap)).To(Succeed())
+
 		var activation processruntime.RuntimeActivation
 		Expect(json.Unmarshal([]byte(configMap.Data[environmentActivationKey]), &activation)).To(Succeed())
 
@@ -153,6 +160,7 @@ var _ = Describe("Workspaces with several environments", func() {
 		Expect(metav1.IsControlledBy(clone, workspace)).To(BeTrue())
 		Expect(volume(pod, testEnvironmentVolume).PersistentVolumeClaim.ReadOnly).To(BeTrue())
 		Expect(pod.Spec.Containers[0].Args).To(ContainElements("--activation-file", "/run/rc/environments/activation.json"))
+
 		runtimeActivation, configMap := activation(key)
 		Expect(metav1.IsControlledBy(configMap, workspace)).To(BeTrue())
 		Expect(runtimeActivation.Default).To(Equal("py"))
@@ -168,6 +176,7 @@ var _ = Describe("Workspaces with several environments", func() {
 			Revision:        2,
 			VolumeClaimName: testPrefixEarlier,
 		})
+
 		key := createWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: "py", Default: true})
 
 		workspace := reconcileWorkspace(key)
@@ -229,12 +238,16 @@ var _ = Describe("Workspaces with several environments", func() {
 		replay := claim(volumeclaim.WorkspaceEnvironmentName("dev", "tools"))
 		Expect(replay.Spec.DataSource).To(BeNil())
 		Expect(volume(pod, testEnvironmentVolume).PersistentVolumeClaim.ClaimName).To(Equal(replay.Name))
+
 		names := make([]string, 0, len(pod.Spec.InitContainers))
 		for _, container := range pod.Spec.InitContainers {
 			names = append(names, container.Name)
 		}
+
 		Expect(names).To(Equal([]string{rcplatform.RCKubeInstallContainerName, "rc-env-replay-0"}))
+
 		_, configMap := activation(key)
+
 		var config builder.Config
 		Expect(json.Unmarshal([]byte(configMap.Data["replay-tools.json"]), &config)).To(Succeed())
 		Expect(config.Validate()).To(Succeed())
@@ -283,6 +296,7 @@ var _ = Describe("Workspaces with several environments", func() {
 					VolumeClaimName: name + "-rev-1",
 				})
 			}
+
 			return []workspacesv1alpha1.WorkspaceEnvironmentReference{
 				{Name: testHomeEnvironment},
 				{Name: testEnvironmentFedora},
@@ -293,6 +307,7 @@ var _ = Describe("Workspaces with several environments", func() {
 				Revision:        1,
 				VolumeClaimName: testHomeRevision,
 			})
+
 			return []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: testHomeEnvironment, Default: true}}
 		}),
 		Entry("an overlay outside its Prefix directory", reasonEnvironmentMountPathConflict, func() []workspacesv1alpha1.WorkspaceEnvironmentReference {
@@ -301,6 +316,7 @@ var _ = Describe("Workspaces with several environments", func() {
 				Revision:   1,
 				EnvSpecRef: &workspacesv1alpha1.LocalReference{Name: "ml-rev-1"},
 			})
+
 			return []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "ml"}}
 		}),
 		Entry("system changes without a captured image", reasonSystemReplayUnavailable, func() []workspacesv1alpha1.WorkspaceEnvironmentReference {
@@ -310,6 +326,7 @@ var _ = Describe("Workspaces with several environments", func() {
 				VolumeClaimName: testHomeRevision,
 				EnvSpecRef:      &workspacesv1alpha1.LocalReference{Name: testHomeRevision},
 			})
+
 			return []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: testHomeEnvironment}}
 		}),
 		Entry("an environment for another OS", reasonEnvironmentOSMismatch, func() []workspacesv1alpha1.WorkspaceEnvironmentReference {
@@ -323,6 +340,7 @@ var _ = Describe("Workspaces with several environments", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, environment)).To(Succeed())
+
 			return []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: environment.Name}}
 		}),
 	)

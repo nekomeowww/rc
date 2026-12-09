@@ -44,7 +44,7 @@ func (o *GPUOptions) AddFlags(fs *pflag.FlagSet) {
 }
 
 // Build returns the controller GPUResourceNames configuration.
-func (o GPUOptions) Build() workspacescontroller.GPUResourceNames {
+func (o *GPUOptions) Build() workspacescontroller.GPUResourceNames {
 	return workspacescontroller.GPUResourceNames{
 		Count:  corev1.ResourceName(o.Resource),
 		Memory: corev1.ResourceName(o.MemoryResource),

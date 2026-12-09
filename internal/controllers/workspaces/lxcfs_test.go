@@ -24,16 +24,19 @@ const (
 
 func lxcfsVolumeNames(pod *corev1.Pod) []string {
 	names := make([]string, 0)
+
 	for _, volume := range pod.Spec.Volumes {
 		if strings.HasPrefix(volume.Name, "lxcfs-") {
 			names = append(names, volume.Name)
 		}
 	}
+
 	return names
 }
 
 func TestLXCFSDirAppliesOnlyToLinuxWorkspaces(t *testing.T) {
 	t.Parallel()
+
 	for _, test := range []struct {
 		name    string
 		os      corev1.OSName
@@ -83,6 +86,7 @@ func TestLXCFSDirAppliesOnlyToLinuxWorkspaces(t *testing.T) {
 
 func TestLXCFSDirTopologyHash(t *testing.T) {
 	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{}
 	resolved := &resolvedWorkspace{runtime: testRCPlatform(t), image: testRunnerImage}
 
@@ -106,6 +110,7 @@ func TestEnablingLXCFSRollsIdleRuntime(t *testing.T) {
 	fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{})
 
 	fixture.reconcile(t)
+
 	pod := new(corev1.Pod)
 	requirements.NoError(fixture.client.Get(ctx, fixture.key, pod), "create the runtime Pod")
 	assertions.Empty(lxcfsVolumeNames(pod))
@@ -118,6 +123,7 @@ func TestEnablingLXCFSRollsIdleRuntime(t *testing.T) {
 	assertions.Equal("Replacing", fixture.readyReason(t))
 
 	fixture.reconcile(t)
+
 	replacement := new(corev1.Pod)
 	requirements.NoError(fixture.client.Get(ctx, fixture.key, replacement), "create the replacement runtime Pod")
 	assertions.Len(lxcfsVolumeNames(replacement), 8, "the replacement mounts the LXCFS files")
@@ -125,6 +131,7 @@ func TestEnablingLXCFSRollsIdleRuntime(t *testing.T) {
 
 func TestLXCFSReservesMountNamePrefix(t *testing.T) {
 	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Mounts: []workspacesv1alpha1.WorkspaceMount{

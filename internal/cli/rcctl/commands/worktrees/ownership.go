@@ -2,6 +2,7 @@ package worktrees
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -23,26 +24,38 @@ func newOwnershipCommand(flags *kubeconfig.Flags, adopt bool) *cobra.Command {
 	if adopt {
 		verb, description = "adopt", "Make an independent Worktree cascade with a named Workspace"
 	}
+
 	var workspace string
+
 	cmd := &cobra.Command{Use: verb + " NAME --workspace NAME", Short: description, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if workspace == "" {
-			return fmt.Errorf("--workspace is required")
+			return errors.New("--workspace is required")
 		}
+
 		clusterClient, namespace, err := cluster.Connect(flags)
 		if err != nil {
 			return err
 		}
-		if err := changeWorktreeOwnership(cmd.Context(), clusterClient.Kube, namespace, args[0], workspace, adopt); err != nil {
+
+		err = changeWorktreeOwnership(cmd.Context(), clusterClient.Kube, namespace, args[0], workspace, adopt)
+		if err != nil {
 			return err
 		}
+
 		if adopt {
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "worktree/%s adopted by workspace/%s; it will cascade when that Workspace is deleted\n", args[0], workspace)
 		} else {
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "worktree/%s detached from workspace/%s; it will be retained independently\n", args[0], workspace)
 		}
-		return err
+
+		if err != nil {
+			return fmt.Errorf("fprintf: %w", err)
+		}
+
+		return nil
 	}}
 	cmd.Flags().StringVar(&workspace, "workspace", "", "Explicit Workspace owner (required; never uses the current default)")
+
 	return cmd
 }
 
@@ -51,33 +64,53 @@ func newOwnershipCommand(flags *kubeconfig.Flags, adopt bool) *cobra.Command {
 // ownership changes rather than overwriting a newer object.
 func changeWorktreeOwnership(ctx context.Context, kube client.Client, namespace, name, workspaceName string, adopt bool) error {
 	worktree := new(repositoriesv1alpha1.Worktree)
-	if err := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, worktree); err != nil {
-		return err
+
+	err := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, worktree)
+	if err != nil {
+		return fmt.Errorf("get: %w", err)
 	}
+
 	workspace := new(workspacesv1alpha1.Workspace)
-	if err := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: workspaceName}, workspace); err != nil {
-		return err
+
+	err = kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: workspaceName}, workspace)
+	if err != nil {
+		return fmt.Errorf("get: %w", err)
 	}
+
 	if !workspace.DeletionTimestamp.IsZero() || !worktree.DeletionTimestamp.IsZero() {
-		return fmt.Errorf("ownership cannot change while the Workspace or Worktree is being deleted")
+		return errors.New("ownership cannot change while the Workspace or Worktree is being deleted")
 	}
+
 	if workspace.UID == "" {
 		return fmt.Errorf("workspace %q has no UID", workspaceName)
 	}
+
 	if !worktrees.ReadyAtCurrentGeneration(worktree) {
 		return fmt.Errorf("worktree %q must be Ready before changing ownership; finish its checkout first", name)
 	}
+
 	before := worktree.DeepCopy()
-	if err := updateWorktreeOwnership(worktree, workspace, adopt); err != nil {
+
+	err = updateWorktreeOwnership(worktree, workspace, adopt)
+	if err != nil {
 		return err
 	}
+
 	if adopt {
-		if err := worktrees.ProtectVolume(ctx, kube, worktree); err != nil {
+		err := worktrees.ProtectVolume(ctx, kube, worktree)
+		if err != nil {
 			return err
 		}
 	}
+
 	controllerutil.AddFinalizer(worktree, worktrees.DeletionFinalizer)
-	return kube.Patch(ctx, worktree, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+
+	wrapErr := kube.Patch(ctx, worktree, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if wrapErr != nil {
+		return fmt.Errorf("patch: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func updateWorktreeOwnership(worktree *repositoriesv1alpha1.Worktree, workspace *workspacesv1alpha1.Workspace, adopt bool) error {
@@ -85,19 +118,24 @@ func updateWorktreeOwnership(worktree *repositoriesv1alpha1.Worktree, workspace 
 		if worktrees.IsOwnedBy(worktree, workspace) && len(worktree.OwnerReferences) == 1 {
 			return nil
 		}
+
 		if len(worktree.OwnerReferences) != 0 {
 			return fmt.Errorf("worktree %q already has an owner; detach it explicitly first", worktree.Name)
 		}
+
 		worktree.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(workspace, workspacesv1alpha1.SchemeGroupVersion.WithKind("Workspace"))}
 		// Do not add bootstrap hints when adopting a user-created checkout.
 		return nil
 	}
+
 	if !worktrees.IsOwnedBy(worktree, workspace) || len(worktree.OwnerReferences) != 1 {
 		return fmt.Errorf("worktree %q is not exclusively owned by this Workspace UID", worktree.Name)
 	}
+
 	worktree.OwnerReferences = nil
 	// Ready checkouts no longer need the legacy bootstrap hint. Removing it also
 	// prevents old clients' label-based cascade from deleting a detached asset.
 	delete(worktree.Labels, worktrees.GeneratedForLabel)
+
 	return nil
 }

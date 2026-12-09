@@ -53,9 +53,11 @@ func NewErrorFromAPIError(err error) *ErrorResponse {
 	if err == nil {
 		return nil
 	}
+
 	if existing, ok := errors.AsType[*ErrorResponse](err); ok {
 		return existing
 	}
+
 	apiErr, ok := apierrors.As(err)
 	if !ok {
 		return &ErrorResponse{
@@ -65,10 +67,12 @@ func NewErrorFromAPIError(err error) *ErrorResponse {
 			Cause:   err,
 		}
 	}
+
 	code, mapped := apiCodeToExecdCode[apiErr.GetCode()]
 	if !mapped {
 		code = string(apiErr.GetCode())
 	}
+
 	return &ErrorResponse{
 		Status:  apiErr.GetStatus(),
 		Code:    code,
@@ -83,6 +87,7 @@ func (e *ErrorResponse) Error() string {
 	if e == nil {
 		return ""
 	}
+
 	return e.Message
 }
 
@@ -91,6 +96,7 @@ func (e *ErrorResponse) Unwrap() error {
 	if e == nil {
 		return nil
 	}
+
 	return e.Cause
 }
 
@@ -99,6 +105,7 @@ func (e *ErrorResponse) GetStatus() int {
 	if e == nil || e.Status == 0 {
 		return http.StatusInternalServerError
 	}
+
 	return e.Status
 }
 
@@ -107,7 +114,8 @@ func (e *ErrorResponse) WriteHTTP(w http.ResponseWriter) {
 	if len(e.Headers) > 0 {
 		maps.Copy(w.Header(), e.Headers)
 	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(e.GetStatus())
-	_ = json.NewEncoder(w).Encode(e)
+	_ = json.NewEncoder(w).Encode(e) //nolint:errchkjson // best-effort HTTP error body write after WriteHeader
 }

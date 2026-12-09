@@ -37,9 +37,10 @@ import (
 	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
-func TestGatewayTraceparentPropagationAndSkipper(t *testing.T) {
+func TestGatewayTraceparentPropagationAndSkipper(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
 	prevTP := otel.GetTracerProvider()
 	prevProp := otel.GetTextMapPropagator()
+
 	t.Cleanup(func() {
 		otel.SetTracerProvider(prevTP)
 		otel.SetTextMapPropagator(prevProp)
@@ -47,6 +48,7 @@ func TestGatewayTraceparentPropagationAndSkipper(t *testing.T) {
 
 	exporter := tracetest.NewInMemoryExporter()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+
 	t.Cleanup(func() {
 		_ = tp.Shutdown(context.Background())
 	})
@@ -59,11 +61,14 @@ func TestGatewayTraceparentPropagationAndSkipper(t *testing.T) {
 		upstreamSpanID    string
 		upstreamRawHeader string
 	)
+
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		extracted := telemetry.ExtractHTTPHeaders(r.Context(), r.Header)
 		sc := trace.SpanContextFromContext(extracted)
+
 		mu.Lock()
 		upstreamRawHeader = r.Header.Get(telemetry.TraceparentHeader)
+
 		if sc.IsValid() {
 			upstreamTraceID = sc.TraceID().String()
 			upstreamSpanID = sc.SpanID().String()
@@ -90,6 +95,7 @@ func TestGatewayTraceparentPropagationAndSkipper(t *testing.T) {
 	}
 
 	gw := gateway.NewServer(resolver, nil)
+
 	gwSrv := httptest.NewServer(gw.Handler())
 	defer gwSrv.Close()
 
@@ -137,25 +143,32 @@ func TestGatewayTraceparentPropagationAndSkipper(t *testing.T) {
 	// test server handler goroutine finishes echo-otel's deferred span.End().
 	// Wait briefly for the server goroutine to flush both spans to the in-memory exporter.
 	var spans tracetest.SpanStubs
+
 	require.Eventually(t, func() bool {
 		spans = exporter.GetSpans()
 		return len(spans) >= 2
 	}, 2*time.Second, 10*time.Millisecond)
+
 	var sawServer, sawClient bool
+
 	for _, s := range spans {
 		assert.Equal(t, incomingTraceID, s.SpanContext.TraceID().String())
+
 		switch s.SpanKind {
 		case trace.SpanKindServer:
 			sawServer = true
 		case trace.SpanKindClient:
 			sawClient = true
+		default:
 		}
 	}
+
 	assert.True(t, sawServer, "expected Echo server span")
 	assert.True(t, sawClient, "expected otelhttp client span")
 
 	// 2. /healthz and /readyz are skipped by echo-otel.
 	exporter.Reset()
+
 	for _, probePath := range []string{"/healthz", "/readyz"} {
 		probeReq, probeErr := http.NewRequestWithContext(context.Background(), http.MethodGet, gwSrv.URL+probePath, nil)
 		require.NoError(t, probeErr)
@@ -163,9 +176,11 @@ func TestGatewayTraceparentPropagationAndSkipper(t *testing.T) {
 
 		probeResp, probeErr := http.DefaultClient.Do(probeReq)
 		require.NoError(t, probeErr)
+
 		_ = probeResp.Body.Close()
 		require.Equal(t, http.StatusOK, probeResp.StatusCode)
 		assert.Empty(t, probeResp.Header.Get(telemetry.TraceparentHeader), "probe %s should not emit traceparent", probePath)
 	}
+
 	assert.Empty(t, exporter.GetSpans(), "health probes should not record spans")
 }

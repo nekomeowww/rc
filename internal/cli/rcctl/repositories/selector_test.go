@@ -17,12 +17,15 @@ const testGitLabRemote = "https://gitlab.com/acme/tools.git"
 
 func TestResolveRepositoryAcceptsNameHostPathAndURL(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
 	repository := &repositoriesv1alpha1.Repository{
 		ObjectMeta: metav1.ObjectMeta{Name: "gitlab-com-acme-tools", Namespace: "default"},
 		Spec:       repositoriesv1alpha1.RepositorySpec{Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testGitLabRemote}},
 	}
+
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository).Build()
 	for _, selector := range []string{
 		"gitlab-com-acme-tools",
@@ -39,8 +42,10 @@ func TestResolveRepositoryAcceptsNameHostPathAndURL(t *testing.T) {
 
 func TestResolveRepositoryRejectsAmbiguousPath(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
 	first := &repositoriesv1alpha1.Repository{
 		ObjectMeta: metav1.ObjectMeta{Name: "github-tools", Namespace: "default"},
 		Spec:       repositoriesv1alpha1.RepositorySpec{Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: "https://github.com/acme/tools.git"}},

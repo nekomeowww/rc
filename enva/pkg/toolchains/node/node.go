@@ -89,21 +89,26 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	nvmrc, err := versionfile.Read(fsys, NvmrcFile)
 	if err != nil {
 		return nil, err
 	}
+
 	nodeVersion, err := versionfile.Read(fsys, NodeVersionFile)
 	if err != nil {
 		return nil, err
 	}
+
 	lock, err := detect.FindFirst(fsys, NPMLockFile, PNPMLockFile, YarnLockFile)
 	if err != nil {
 		return nil, err
 	}
+
 	if manifest == nil && nvmrc == "" && nodeVersion == "" && lock == "" {
 		return nil, nil
 	}
+
 	if manifest == nil {
 		manifest = &packagejson.Manifest{}
 	}
@@ -135,10 +140,12 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	tool, ok, err := packageManagerTool(fsys, manifest, manager)
 	if err != nil {
 		return nil, err
 	}
+
 	if ok {
 		results = append(results, tool)
 	}

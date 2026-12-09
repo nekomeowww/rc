@@ -55,12 +55,15 @@ func TestNewAbs(t *testing.T) {
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err)
 				assert.True(t, a.IsZero())
+
 				var pathErr *Error
+
 				require.ErrorAs(t, err, &pathErr)
 				assert.Equal(t, tc.in, pathErr.Path)
 
 				return
 			}
+
 			require.NoError(t, err)
 			assert.Equal(t, tc.in, a.String())
 			assert.False(t, a.IsZero())
@@ -72,13 +75,17 @@ func TestMustNewAbs(t *testing.T) {
 	t.Parallel()
 
 	assert.Equal(t, "/run/example", MustNewAbs("/run/example").String())
+
 	var recovered any
+
 	func() {
 		defer func() {
 			recovered = recover()
 		}()
+
 		MustNewAbs("run/example")
 	}()
+
 	err, ok := recovered.(error)
 	require.True(t, ok, "expected MustNewAbs to panic with an error, got %T", recovered)
 	require.ErrorIs(t, err, ErrNotAbsolute)
@@ -193,6 +200,7 @@ func TestAbsText(t *testing.T) {
 	assert.JSONEq(t, `{"path":"/a/b"}`, string(data))
 
 	var d doc
+
 	require.NoError(t, json.Unmarshal([]byte(`{"path":"/x/y"}`), &d))
 	assert.Equal(t, "/x/y", d.Path.String())
 

@@ -10,13 +10,15 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
-func parseComputeFlags(t *testing.T, arguments ...string) ComputeOptions {
+func parseComputeFlags(t *testing.T, arguments ...string) *ComputeOptions {
 	t.Helper()
+
 	flags := pflag.NewFlagSet("compute", pflag.ContinueOnError)
 	options := new(ComputeOptions)
 	options.AddFlags(flags)
 	require.NoError(t, flags.Parse(arguments))
-	return *options
+
+	return options
 }
 
 func TestComputeOptionsBuildRequestsAndLimits(t *testing.T) {
@@ -61,6 +63,7 @@ func TestComputeOptionsOmitUnsetResources(t *testing.T) {
 
 func TestComputeOptionsRejectInvalidValues(t *testing.T) {
 	t.Parallel()
+
 	for name, arguments := range map[string][]string{
 		"invalid cpu":            {"--cpu", "fast"},
 		"zero memory":            {"--memory", "0"},
@@ -71,7 +74,7 @@ func TestComputeOptionsRejectInvalidValues(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, err := parseComputeFlags(t, arguments...).ResourceRequirements()
-			assert.Error(t, err)
+			require.Error(t, err)
 		})
 	}
 }

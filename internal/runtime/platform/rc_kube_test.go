@@ -15,6 +15,7 @@ import (
 
 func testRCKubeIntent() WorkspacePodIntent {
 	action := lifecycle.Action{Script: "true"}
+
 	return WorkspacePodIntent{
 		Metadata:     metav1.ObjectMeta{Name: testProcessName},
 		Image:        testWindowsImage,
@@ -111,8 +112,10 @@ func TestLinuxWorkspacePodRunsInjectedRCKube(t *testing.T) {
 
 func TestLinuxRuntimePodsRequireRCKubeImage(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
+
 	intent := testRCKubeIntent()
 	intent.RCKubeImage = ""
 
@@ -128,6 +131,7 @@ func TestLinuxRuntimePodsRequireRCKubeImage(t *testing.T) {
 
 func TestNonLinuxWorkspacePodsKeepImageRCKube(t *testing.T) {
 	t.Parallel()
+
 	for _, test := range []struct {
 		os         corev1.OSName
 		executable string
@@ -143,18 +147,22 @@ func TestNonLinuxWorkspacePodsKeepImageRCKube(t *testing.T) {
 	} {
 		t.Run(string(test.os), func(t *testing.T) {
 			t.Parallel()
+
 			runtime, err := Resolve(Target{OS: test.os})
 			require.NoError(t, err)
+
 			intent := testRCKubeIntent()
 			intent.RCKubeImage = ""
 
 			pod, err := runtime.WorkspacePod(intent)
 			require.NoError(t, err, "only Linux needs the rc-kube image")
 			assert.Nil(t, findVolume(pod, rcKubeVolumeName))
+
 			for _, container := range append(pod.Spec.InitContainers, pod.Spec.Containers...) {
 				assert.NotEqual(t, RCKubeInstallContainerName, container.Name)
 				assert.Nil(t, findRCKubeMount(container))
 			}
+
 			assert.Equal(t, test.executable, runtime.ProcessTarget("development", pod.Name, runtimeContainerName).Executable)
 		})
 	}
@@ -189,6 +197,7 @@ func TestLinuxEditorPodRunsInjectedRCKube(t *testing.T) {
 
 func TestLinuxEditorPodOfAPrefixEnvironmentMountsTheDraftAtItsPrefix(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
@@ -211,6 +220,7 @@ func TestLinuxEditorPodOfAPrefixEnvironmentMountsTheDraftAtItsPrefix(t *testing.
 	draft, found := lo.Find(container.VolumeMounts, func(mount corev1.VolumeMount) bool { return mount.Name == homeVolumeName })
 	require.True(t, found)
 	assert.Equal(t, testPrefixPath, draft.MountPath, "edit where the build and Workspaces mount the volume")
+
 	home, found := lo.Find(container.VolumeMounts, func(mount corev1.VolumeMount) bool { return mount.MountPath == testLinuxHome })
 	require.True(t, found, "the home is scratch space")
 	volume, found := lo.Find(pod.Spec.Volumes, func(volume corev1.Volume) bool { return volume.Name == home.Name })
@@ -224,6 +234,7 @@ func TestLinuxEditorPodOfAPrefixEnvironmentMountsTheDraftAtItsPrefix(t *testing.
 
 func TestFromPodFindsTheRCKubeOfThePod(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
 	injected, err := runtime.WorkspacePod(testRCKubeIntent())
@@ -244,6 +255,7 @@ func TestFromPodFindsTheRCKubeOfThePod(t *testing.T) {
 
 func TestLinuxTranscriptReaderUsesImageRCKube(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
 

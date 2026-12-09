@@ -8,6 +8,7 @@ import (
 
 func TestReadyAtGeneration(t *testing.T) {
 	t.Parallel()
+
 	ready := func(status metav1.ConditionStatus, generation int64) []metav1.Condition {
 		return []metav1.Condition{{Type: "Ready", Status: status, ObservedGeneration: generation}}
 	}

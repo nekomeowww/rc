@@ -67,22 +67,27 @@ type EnvironmentOptions struct {
 func BuildProcessEnvironment(options EnvironmentOptions) (map[string]string, error) {
 	caller := parseEnvironment(options.Caller)
 	values := make(map[string]string)
+
 	if !options.NoPassthrough {
 		for name, value := range caller {
 			if callerEnvironmentExcluded(name) {
 				continue
 			}
+
 			values[name] = value
 		}
 	}
+
 	for _, file := range options.Files {
 		for name, value := range file {
 			if !environmentNamePattern.MatchString(name) {
 				return nil, fmt.Errorf("invalid environment variable name %q in env file", name)
 			}
+
 			values[name] = value
 		}
 	}
+
 	lookup := options.Lookup
 	if lookup == nil {
 		lookup = func(name string) (string, bool) {
@@ -90,18 +95,22 @@ func BuildProcessEnvironment(options EnvironmentOptions) (map[string]string, err
 			return value, ok
 		}
 	}
+
 	for _, entry := range options.Explicit {
 		name, value, hasValue := strings.Cut(entry, "=")
 		if !environmentNamePattern.MatchString(name) {
 			return nil, fmt.Errorf("invalid environment variable name %q", name)
 		}
+
 		if !hasValue {
 			var ok bool
+
 			value, ok = lookup(name)
 			if !ok {
 				return nil, fmt.Errorf("environment variable %s is not set", name)
 			}
 		}
+
 		values[name] = value
 	}
 
@@ -110,6 +119,7 @@ func BuildProcessEnvironment(options EnvironmentOptions) (map[string]string, err
 
 func parseEnvironment(entries []string) map[string]string {
 	values := make(map[string]string, len(entries))
+
 	for _, entry := range entries {
 		name, value, ok := strings.Cut(entry, "=")
 		if ok && environmentNamePattern.MatchString(name) {
@@ -125,14 +135,17 @@ func callerEnvironmentExcluded(name string) bool {
 	if _, excluded := excludedCallerEnvironment[name]; excluded {
 		return true
 	}
+
 	if strings.HasPrefix(name, "_") {
 		return true
 	}
+
 	for _, prefix := range excludedCallerEnvironmentPrefixes {
 		if strings.HasPrefix(name, prefix) {
 			return true
 		}
 	}
+
 	for _, suffix := range excludedCallerEnvironmentSuffixes {
 		if strings.HasSuffix(name, suffix) {
 			return true
@@ -144,38 +157,51 @@ func callerEnvironmentExcluded(name string) bool {
 
 func ReadEnvironmentFiles(paths []string) ([]map[string]string, error) {
 	files := make([]map[string]string, 0, len(paths))
+
 	for _, path := range paths {
 		file, err := os.Open(path)
 		if err != nil {
 			return nil, fmt.Errorf("open env file %s: %w", path, err)
 		}
+
 		values := make(map[string]string)
 		scanner := bufio.NewScanner(file)
+
 		lineNumber := 0
+
 		for scanner.Scan() {
 			lineNumber++
+
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
+
 			name, value, ok := strings.Cut(line, "=")
 			if !ok {
 				_ = file.Close()
 				return nil, fmt.Errorf("invalid env file entry at %s:%d (expected NAME=value)", path, lineNumber)
 			}
+
 			if !environmentNamePattern.MatchString(name) {
 				_ = file.Close()
 				return nil, fmt.Errorf("invalid env file variable name %q at %s:%d", name, path, lineNumber)
 			}
+
 			values[name] = value
 		}
-		if err := scanner.Err(); err != nil {
+
+		err = scanner.Err()
+		if err != nil {
 			_ = file.Close()
 			return nil, fmt.Errorf("read env file %s: %w", path, err)
 		}
-		if err := file.Close(); err != nil {
+
+		err = file.Close()
+		if err != nil {
 			return nil, fmt.Errorf("close env file %s: %w", path, err)
 		}
+
 		files = append(files, values)
 	}
 

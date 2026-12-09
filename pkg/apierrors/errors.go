@@ -73,6 +73,7 @@ func (e *Error) Error() string {
 	if e == nil {
 		return ""
 	}
+
 	return e.Message
 }
 
@@ -81,6 +82,7 @@ func (e *Error) Unwrap() error {
 	if e == nil {
 		return nil
 	}
+
 	return e.Cause
 }
 
@@ -89,6 +91,7 @@ func (e *Error) GetStatus() int {
 	if e == nil || e.Status == 0 {
 		return http.StatusInternalServerError
 	}
+
 	return e.Status
 }
 
@@ -97,6 +100,7 @@ func (e *Error) GetGRPCStatus() codes.Code {
 	if e == nil || e.GRPCStatus == codes.OK {
 		return codes.Internal
 	}
+
 	return e.GRPCStatus
 }
 
@@ -105,6 +109,7 @@ func (e *Error) GetCode() Code {
 	if e == nil || e.Code == "" {
 		return CodeInternal
 	}
+
 	return e.Code
 }
 
@@ -113,13 +118,14 @@ func (e *Error) GetMessage() string {
 	if e == nil {
 		return ""
 	}
+
 	return e.Message
 }
 
 // AsStatus converts e into a standard gRPC status error suitable for returning
 // from gRPC and grpc-gateway handlers.
 func (e *Error) AsStatus() error {
-	return status.Error(e.GetGRPCStatus(), e.GetMessage())
+	return status.Error(e.GetGRPCStatus(), e.GetMessage()) //nolint:wrapcheck // gRPC status error constructor
 }
 
 // WithCause attaches an underlying error and appends its text to Message when
@@ -128,12 +134,14 @@ func (e *Error) WithCause(err error) *Error {
 	if err == nil {
 		return e
 	}
+
 	e.Cause = err
 	if e.Message != "" {
 		e.Message = fmt.Sprintf("%s: %s", e.Message, err.Error())
 	} else {
 		e.Message = err.Error()
 	}
+
 	return e
 }
 
@@ -165,7 +173,9 @@ func (e *Error) WithHeader(key, value string) *Error {
 	if e.Headers == nil {
 		e.Headers = make(http.Header)
 	}
+
 	e.Headers.Set(key, value)
+
 	return e
 }
 
@@ -176,12 +186,13 @@ func As(err error) (*Error, bool) {
 
 // FromGRPCStatus converts a gRPC status error into a canonical *Error.
 func FromGRPCStatus(err error) (*Error, bool) {
-	st, ok := status.FromError(err)
-	if !ok || st.Code() == codes.OK {
+	state, ok := status.FromError(err)
+	if !ok || state.Code() == codes.OK {
 		return nil, false
 	}
-	msg := st.Message()
-	switch st.Code() {
+
+	msg := state.Message()
+	switch state.Code() {
 	case codes.InvalidArgument:
 		return BadRequest(msg), true
 	case codes.Unauthenticated:
@@ -191,7 +202,7 @@ func FromGRPCStatus(err error) (*Error, bool) {
 	case codes.NotFound:
 		return NotFound(msg), true
 	case codes.AlreadyExists, codes.Aborted:
-		return Conflict(msg).WithGRPCStatus(st.Code()), true
+		return Conflict(msg).WithGRPCStatus(state.Code()), true
 	case codes.DeadlineExceeded:
 		return Timeout(msg), true
 	case codes.ResourceExhausted:
@@ -199,7 +210,7 @@ func FromGRPCStatus(err error) (*Error, bool) {
 	case codes.Unavailable:
 		return ServiceUnavailable(msg), true
 	default:
-		return Internal(msg).WithGRPCStatus(st.Code()), true
+		return Internal(msg).WithGRPCStatus(state.Code()), true
 	}
 }
 

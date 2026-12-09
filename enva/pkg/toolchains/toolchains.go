@@ -112,6 +112,7 @@ func Detect(ctx context.Context, fsys fs.FS) (detect.Results, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	nested, err := detect.NewRegistry(NestedDetectors()...)
 	if err != nil {
 		return nil, err
@@ -124,12 +125,14 @@ func Detect(ctx context.Context, fsys fs.FS) (detect.Results, error) {
 	err = WalkNestedDirs(fsys, func(dir string) error {
 		sub, err := fs.Sub(fsys, dir)
 		if err != nil {
-			return err
+			return fmt.Errorf("sub: %w", err)
 		}
+
 		found, err := nested.Run(ctx, sub)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", dir, err))
 		}
+
 		for _, r := range found {
 			r.Dir = dir
 			results = append(results, r)
@@ -146,17 +149,24 @@ func Detect(ctx context.Context, fsys fs.FS) (detect.Results, error) {
 // directories that can hold a nested project. It skips hidden directories
 // and skippedDirs, and stops at the first error fn returns.
 func WalkNestedDirs(fsys fs.FS, fn func(dir string) error) error {
-	return fs.WalkDir(fsys, ".", func(dir string, d fs.DirEntry, err error) error {
+	wrapErr := fs.WalkDir(fsys, ".", func(dir string, d fs.DirEntry, err error) error {
 		if err != nil || !d.IsDir() || dir == "." {
 			return err
 		}
+
 		if strings.HasPrefix(d.Name(), ".") || slices.Contains(skippedDirs, d.Name()) {
 			return fs.SkipDir
 		}
+
 		if strings.Count(dir, "/")+1 > MaxNestedDepth {
 			return fs.SkipDir
 		}
 
 		return fn(dir)
 	})
+	if wrapErr != nil {
+		return fmt.Errorf("walk dir: %w", wrapErr)
+	}
+
+	return nil
 }

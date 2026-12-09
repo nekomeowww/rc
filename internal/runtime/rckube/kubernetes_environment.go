@@ -39,7 +39,9 @@ func HideKubernetesEnvironment() error {
 		if name == "" || !processruntime.IsKubernetesEnvironment(name) {
 			continue
 		}
-		if err := os.Unsetenv(name); err != nil {
+
+		err := os.Unsetenv(name)
+		if err != nil {
 			return fmt.Errorf("remove Kubernetes variable %s: %w", name, err)
 		}
 	}

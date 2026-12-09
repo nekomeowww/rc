@@ -27,7 +27,11 @@ const (
 )
 
 func TestFetch(t *testing.T) {
+	t.Parallel()
+
 	t.Run("fetches plain and gzipped tars in install order", func(t *testing.T) {
+		t.Parallel()
+
 		goTar := featureTar(t, false, map[string]string{
 			devcontainer.FeatureMetadataFile: `{
 				"id": "go",
@@ -73,6 +77,8 @@ func TestFetch(t *testing.T) {
 	})
 
 	t.Run("leaves nothing behind for a broken layer", func(t *testing.T) {
+		t.Parallel()
+
 		cacheDir := t.TempDir()
 		_, err := Fetch(
 			context.Background(),
@@ -103,6 +109,7 @@ func featureTar(t *testing.T, compress bool, files map[string]string) []byte {
 		require.NoError(t, tar.WriteFiles(&buf, files))
 		return buf.Bytes()
 	}
+
 	gzw := gzip.NewWriter(&buf)
 	require.NoError(t, tar.WriteFiles(gzw, files))
 	require.NoError(t, gzw.Close())

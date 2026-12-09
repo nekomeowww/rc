@@ -89,7 +89,9 @@ func Resolve(target Target) (Runtime, error) {
 	if osName == "" {
 		osName = corev1.Linux
 	}
+
 	var targetLayout layout
+
 	switch osName {
 	case corev1.Linux:
 		targetLayout = layout{home: "/home/agent", run: "/run/rc", executable: RCKubeExecutable, endpoint: "/run/rc/rc-kube.sock"}
@@ -106,9 +108,11 @@ func Resolve(target Target) (Runtime, error) {
 	if selector == nil {
 		selector = make(map[string]string)
 	}
+
 	if selected := selector[corev1.LabelOSStable]; selected != "" && selected != string(osName) {
 		return Runtime{}, fmt.Errorf("%w: runtime is %s but selector requires %s", ErrPlacementConflict, osName, selected)
 	}
+
 	selector[corev1.LabelOSStable] = string(osName)
 
 	placement := Placement{
@@ -127,12 +131,13 @@ func Resolve(target Target) (Runtime, error) {
 // Pod created before the controller injected rc-kube keeps using the rc-kube
 // of its image.
 func FromPod(pod *corev1.Pod) (Runtime, error) {
-	osName := corev1.OSName("")
+	var osName corev1.OSName
 	if pod.Spec.OS != nil {
 		osName = pod.Spec.OS.Name
 	} else {
 		osName = corev1.OSName(pod.Spec.NodeSelector[corev1.LabelOSStable])
 	}
+
 	runtime, err := Resolve(Target{OS: osName, Placement: Placement{
 		NodeSelector: pod.Spec.NodeSelector, Tolerations: pod.Spec.Tolerations,
 		Affinity: pod.Spec.Affinity, RuntimeClassName: pod.Spec.RuntimeClassName,
@@ -140,6 +145,7 @@ func FromPod(pod *corev1.Pod) (Runtime, error) {
 	if err != nil {
 		return Runtime{}, err
 	}
+
 	if runtime.os == corev1.Linux && !injectsRCKube(pod) {
 		runtime.layout.executable = imageExecutable
 	}
@@ -240,14 +246,18 @@ func (runtime Runtime) Process(intent ProcessIntent) processruntime.StartRequest
 	if environment == nil {
 		environment = make(map[string]string)
 	}
+
 	var agentProfile *processruntime.AgentRef
+
 	if intent.AgentProfile != nil && intent.AgentProfile.Type != "" {
 		credential := intent.AgentProfile.Credential
 		if credential == "" {
 			credential = "default"
 		}
+
 		agentProfile = &processruntime.AgentRef{Type: intent.AgentProfile.Type, Credential: credential}
 	}
+
 	defaultDirectory := processruntime.DefaultDirectoryWorkspace
 	if intent.DefaultDirectory == HomeDirectory {
 		defaultDirectory = processruntime.DefaultDirectoryHome
@@ -272,6 +282,7 @@ func (runtime Runtime) MountPath(location string) string {
 	if runtime.os == corev1.Windows {
 		return `C:` + strings.ReplaceAll(clean, "/", `\`)
 	}
+
 	return clean
 }
 
@@ -285,10 +296,12 @@ func cloneFiles(files map[string][]byte) map[string][]byte {
 	if files == nil {
 		return nil
 	}
+
 	result := make(map[string][]byte, len(files))
 	for name, data := range files {
 		result[name] = slices.Clone(data)
 	}
+
 	return result
 }
 
@@ -296,6 +309,8 @@ func cloneStringPointer(value *string) *string {
 	if value == nil {
 		return nil
 	}
+
 	cloned := *value
+
 	return &cloned
 }

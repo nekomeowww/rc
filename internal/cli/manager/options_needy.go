@@ -17,6 +17,7 @@ limitations under the License.
 package manager
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -74,17 +75,20 @@ func (o *NeedyOptions) AddFlags(fs *pflag.FlagSet) {
 }
 
 // Build validates the needy flags and returns a NeedyConfig.
-func (o NeedyOptions) Build() (needycontroller.Config, error) {
+func (o *NeedyOptions) Build() (needycontroller.Config, error) {
 	selector, err := labels.ConvertSelectorToLabelsMap(o.KVMNodeSelector)
 	if err != nil {
 		return needycontroller.Config{}, fmt.Errorf("--needy-kvm-node-selector: %w", err)
 	}
+
 	var parsedTolerations []corev1.Toleration
 	if strings.TrimSpace(o.KVMTolerations) != "" {
-		if err := yaml.UnmarshalStrict([]byte(o.KVMTolerations), &parsedTolerations); err != nil {
+		err := yaml.UnmarshalStrict([]byte(o.KVMTolerations), &parsedTolerations)
+		if err != nil {
 			return needycontroller.Config{}, fmt.Errorf("--needy-kvm-tolerations: %w", err)
 		}
 	}
+
 	config := needycontroller.Config{
 		Image:               o.Image,
 		KVMResource:         corev1.ResourceName(o.KVMResource),
@@ -96,16 +100,20 @@ func (o NeedyOptions) Build() (needycontroller.Config, error) {
 		NetworkPolicies:     o.NetworkPolicies,
 		ControllerNamespace: o.ControllerNamespace,
 	}
+
 	for cidr := range strings.SplitSeq(o.GatewayBlockCIDRs, ",") {
 		if cidr = strings.TrimSpace(cidr); cidr != "" {
-			if _, _, err := net.ParseCIDR(cidr); err != nil {
+			_, _, err := net.ParseCIDR(cidr)
+			if err != nil {
 				return needycontroller.Config{}, fmt.Errorf("--needy-gateway-block-cidrs: %w", err)
 			}
+
 			config.GatewayBlockCIDRs = append(config.GatewayBlockCIDRs, cidr)
 		}
 	}
+
 	if config.DaemonKVM && config.KVMResource == "" {
-		return needycontroller.Config{}, fmt.Errorf("--needy-daemon-kvm requires --needy-kvm-resource")
+		return needycontroller.Config{}, errors.New("--needy-daemon-kvm requires --needy-kvm-resource")
 	}
 
 	return config, nil

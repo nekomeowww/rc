@@ -33,21 +33,31 @@ const maxInputFrame = 32 << 10
 // writeInputFrames copies input as frames and then writes the end marker.
 func writeInputFrames(output io.Writer, input io.Reader) error {
 	buffer := make([]byte, 4+maxInputFrame)
+
 	for {
 		count, err := input.Read(buffer[4:])
 		if count > 0 {
 			binary.BigEndian.PutUint32(buffer[:4], uint32(count))
-			if _, writeErr := output.Write(buffer[:4+count]); writeErr != nil {
-				return writeErr
+
+			_, writeErr := output.Write(buffer[:4+count])
+			if writeErr != nil {
+				return fmt.Errorf("write: %w", writeErr)
 			}
 		}
+
 		if errors.Is(err, io.EOF) {
 			binary.BigEndian.PutUint32(buffer[:4], 0)
+
 			_, writeErr := output.Write(buffer[:4])
-			return writeErr
+			if writeErr != nil {
+				return fmt.Errorf("write: %w", writeErr)
+			}
+
+			return nil
 		}
+
 		if err != nil {
-			return err
+			return fmt.Errorf("read: %w", err)
 		}
 	}
 }
@@ -64,31 +74,45 @@ func (frames *inputFrameReader) Read(data []byte) (int, error) {
 	if frames.ended {
 		return 0, io.EOF
 	}
+
 	if frames.remaining == 0 {
 		var header [4]byte
-		if _, err := io.ReadFull(frames.reader, header[:]); err != nil {
+
+		_, err := io.ReadFull(frames.reader, header[:])
+		if err != nil {
 			if errors.Is(err, io.EOF) {
 				err = io.ErrUnexpectedEOF
 			}
+
 			return 0, fmt.Errorf("read input frame: %w", err)
 		}
+
 		frames.remaining = binary.BigEndian.Uint32(header[:])
 		if frames.remaining == 0 {
 			frames.ended = true
 			return 0, io.EOF
 		}
+
 		if frames.remaining > maxInputFrame {
 			return 0, fmt.Errorf("input frame of %d bytes exceeds %d", frames.remaining, maxInputFrame)
 		}
 	}
+
 	if uint32(len(data)) > frames.remaining {
 		data = data[:frames.remaining]
 	}
+
 	count, err := frames.reader.Read(data)
+
 	frames.remaining -= uint32(count)
+
 	if errors.Is(err, io.EOF) {
 		return count, io.ErrUnexpectedEOF
 	}
 
-	return count, err
+	if err != nil {
+		return count, fmt.Errorf("read: %w", err)
+	}
+
+	return count, nil
 }

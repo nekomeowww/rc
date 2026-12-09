@@ -42,6 +42,7 @@ type DaemonServeOptions struct {
 // reads its runners and clients from files provisioned before it starts.
 func DaemonServeCommand(options DaemonServeOptions) []string {
 	command := make([]string, 0, 13+2*len(options.GatewayBlockCIDRs))
+
 	command = append(command,
 		cliNeedy, "daemon", cliServe,
 		"--listen", options.ControlListen,
@@ -50,6 +51,7 @@ func DaemonServeCommand(options DaemonServeOptions) []string {
 		"--clients-file", options.ClientsFile,
 		"--disable-host-files",
 	)
+
 	for _, cidr := range options.GatewayBlockCIDRs {
 		command = append(command, "--gateway-block-cidr", cidr)
 	}

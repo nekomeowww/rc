@@ -11,40 +11,52 @@ import (
 
 // EnvSpec is a strictly single-container, deterministic filesystem and process-env recipe.
 type EnvSpec struct {
-	SchemaVersion SchemaVersion `json:"schemaVersion" yaml:"schemaVersion"`
-	Platform      PlatformSpec  `json:"platform" yaml:"platform"`
-	Base          BaseSpec      `json:"base" yaml:"base"`
-	System        *SystemSpec   `json:"system,omitempty" yaml:"system,omitempty"`
-	Overlays      []OverlayRef  `json:"overlays,omitempty" yaml:"overlays,omitempty"`
+	SchemaVersion SchemaVersion `json:"schemaVersion"       yaml:"schemaVersion"`
+	Platform      PlatformSpec  `json:"platform"            yaml:"platform"`
+	Base          BaseSpec      `json:"base"                yaml:"base"`
+	System        *SystemSpec   `json:"system,omitempty"    yaml:"system,omitempty"`
+	Overlays      []OverlayRef  `json:"overlays,omitempty"  yaml:"overlays,omitempty"`
 	UserSpace     *UserSpec     `json:"userSpace,omitempty" yaml:"userSpace,omitempty"`
-	Runtime       RuntimeSpec   `json:"runtime,omitempty" yaml:"runtime,omitempty"`
+	Runtime       RuntimeSpec   `json:"runtime,omitempty"   yaml:"runtime,omitempty"`
 }
 
 // ParseJSON decodes a JSON EnvSpec strictly (rejecting unknown fields and system.dockerfile) and validates it.
 func ParseJSON(data []byte) (*EnvSpec, error) {
 	var spec EnvSpec
+
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&spec); err != nil {
+
+	err := dec.Decode(&spec)
+	if err != nil {
 		return nil, fmt.Errorf("parse envspec json: %w", err)
 	}
-	if err := spec.Validate(); err != nil {
+
+	err = spec.Validate()
+	if err != nil {
 		return nil, err
 	}
+
 	return &spec, nil
 }
 
 // ParseYAML decodes a YAML EnvSpec strictly (rejecting unknown fields and system.dockerfile) and validates it.
 func ParseYAML(data []byte) (*EnvSpec, error) {
 	var spec EnvSpec
+
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
-	if err := dec.Decode(&spec); err != nil {
+
+	err := dec.Decode(&spec)
+	if err != nil {
 		return nil, fmt.Errorf("parse envspec yaml: %w", err)
 	}
-	if err := spec.Validate(); err != nil {
+
+	err = spec.Validate()
+	if err != nil {
 		return nil, err
 	}
+
 	return &spec, nil
 }
 
@@ -63,15 +75,20 @@ func (s *EnvSpec) Validate() error {
 	}
 
 	var errs []error
+
 	errs = append(errs, s.Platform.validate("platform"))
+
 	errs = append(errs, s.Base.validate("base"))
+
 	if s.System != nil {
 		errs = append(errs, s.System.validate("system"))
 	}
+
 	errs = append(errs, validateOverlays("overlays", s.Overlays))
 	if s.UserSpace != nil {
 		errs = append(errs, s.UserSpace.validate("userSpace"))
 	}
+
 	errs = append(errs, s.Runtime.validate("runtime"))
 
 	return errors.Join(errs...)

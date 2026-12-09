@@ -108,7 +108,8 @@ type WorktreeExec struct {
 type WorktreeExecList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitzero"`
-	Items           []WorktreeExec `json:"items"`
+
+	Items []WorktreeExec `json:"items"`
 }
 
 func init() {

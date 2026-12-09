@@ -21,6 +21,7 @@ const (
 
 func TestImportAgentCreatesAndUpdatesCredentialObjects(t *testing.T) {
 	t.Parallel()
+
 	const namespace = "agents"
 
 	scheme := runtime.NewScheme()
@@ -57,12 +58,13 @@ func TestImportAgentCreatesAndUpdatesCredentialObjects(t *testing.T) {
 		Namespace: namespace,
 		Name:      codexSecretName,
 	}, secret), "get imported Secret")
-	assert.Equal(t, []byte(`{"auth":"first"}`), secret.Data[codexSecretKey])
+	assert.JSONEq(t, `{"auth":"first"}`, string(secret.Data[codexSecretKey]))
 	require.Len(t, secret.OwnerReferences, 1, "Secret is owned by AgentCredential")
 	assert.Equal(t, codexCredentialName, secret.OwnerReferences[0].Name)
 
 	secret.Data["preserved"] = []byte("keep")
 	require.NoError(t, kubeClient.Update(context.Background(), secret), "add unrelated Secret data")
+
 	request.Data = []byte(`{"auth":"second"}`)
 	_, err = importer.ImportAgent(context.Background(), request)
 	require.NoError(t, err, "repeat import updates existing objects")
@@ -71,14 +73,18 @@ func TestImportAgentCreatesAndUpdatesCredentialObjects(t *testing.T) {
 		Namespace: namespace,
 		Name:      codexSecretName,
 	}, secret), "get updated Secret")
-	assert.Equal(t, []byte(`{"auth":"second"}`), secret.Data[codexSecretKey])
+	assert.JSONEq(t, `{"auth":"second"}`, string(secret.Data[codexSecretKey]))
 	assert.Equal(t, []byte("keep"), secret.Data["preserved"], "preserve unrelated Secret data")
 }
 
 func TestImportProcessPreservesRawBytesAndIndependentProjections(t *testing.T) {
 	t.Parallel()
-	const namespace = "credentials"
-	const credentialName = "tool-auth"
+
+	const (
+		namespace      = "credentials"
+		credentialName = "tool-auth"
+	)
+
 	raw := []byte{0x00, 0x01, '{', '\n', 0xff}
 
 	scheme := runtime.NewScheme()
@@ -136,6 +142,7 @@ func TestImportAgentRejectsUnsupportedAgent(t *testing.T) {
 
 func TestImportGitHubCreatesAndUpdatesCredentialObjects(t *testing.T) {
 	t.Parallel()
+
 	const namespace = "repositories"
 
 	scheme := runtime.NewScheme()
@@ -179,6 +186,7 @@ func TestImportGitHubCreatesAndUpdatesCredentialObjects(t *testing.T) {
 
 	secret.Data["preserved"] = []byte("keep")
 	require.NoError(t, kubeClient.Update(context.Background(), secret), "add unrelated Secret data")
+
 	request.Token = "ghp_second"
 	_, err = importer.ImportGitHub(context.Background(), request)
 	require.NoError(t, err, "repeat import updates existing objects")

@@ -29,6 +29,7 @@ import (
 
 func newExecCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	var waitForCompletion bool
+
 	cmd := &cobra.Command{
 		Use: "exec WORKTREE -- COMMAND [ARG...]", Short: "Execute an exact command in an isolated Worktree Job", Args: exactCommandArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -36,22 +37,33 @@ func newExecCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
 			execClient := &repositoryservice.WorktreeExecClient{Client: clusterClient.Kube, Kubernetes: clusterClient.Kubernetes}
+
 			exec, err := execClient.Start(cmd.Context(), repositoryservice.WorktreeExecRequest{Namespace: namespace, Worktree: args[0], Command: args[1:]})
 			if err != nil {
 				return err
 			}
-			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "worktreeexec.repositories.rc.ayaka.io/%s created\n", exec.Name); err != nil {
-				return err
+
+			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "worktreeexec.repositories.rc.ayaka.io/%s created\n", exec.Name)
+			if err != nil {
+				return fmt.Errorf("fprintf: %w", err)
 			}
+
 			if !waitForCompletion {
 				_, err = fmt.Fprintln(cmd.OutOrStdout(), exec.Name)
-				return err
+				if err != nil {
+					return fmt.Errorf("fprintln: %w", err)
+				}
+
+				return nil
 			}
+
 			return execClient.Wait(cmd.Context(), exec, cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().BoolVar(&waitForCompletion, "wait", true, "Wait for completion and write command output")
+
 	return cmd
 }
 
@@ -59,8 +71,10 @@ func exactCommandArgs(cmd *cobra.Command, args []string) error {
 	if cmd.ArgsLenAtDash() != 1 {
 		return errors.New("expected exactly one Worktree name before --")
 	}
+
 	if len(args) < 2 {
 		return errors.New("expected a command after --")
 	}
+
 	return nil
 }

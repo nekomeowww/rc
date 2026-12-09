@@ -22,25 +22,31 @@ type Rule struct {
 func (r Rule) MarshalJSON() ([]byte, error) {
 	actions, err := json.Marshal(r.Actions)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("marshal: %w", err)
 	}
+
 	var b bytes.Buffer
+
 	b.WriteString(`{"match":`)
 	b.WriteString(quoteJSON(r.Match))
+
 	if r.When != nil {
 		when, err := json.Marshal(r.When)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("marshal: %w", err)
 		}
+
 		b.WriteString(`,"when":`)
 		b.Write(when)
 	}
+
 	if rest := bytes.TrimPrefix(actions, []byte("{")); len(rest) > 1 {
 		b.WriteByte(',')
 		b.Write(rest)
 	} else {
 		b.WriteByte('}')
 	}
+
 	return b.Bytes(), nil
 }
 
@@ -49,36 +55,52 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 	if isJSONNull(data) {
 		return errors.New("invalid type: null, expected a command rule")
 	}
+
 	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil {
+
+	err := json.Unmarshal(data, &object)
+	if err != nil {
 		return fmt.Errorf("invalid command rule: %w", err)
 	}
+
 	var rule Rule
+
 	raw, ok := object["match"]
 	if !ok {
 		return errors.New("missing field `match`")
 	}
+
 	if isJSONNull(raw) || json.Unmarshal(raw, &rule.Match) != nil {
 		return fmt.Errorf("match: invalid type %s, expected a string", raw)
 	}
+
 	delete(object, "match")
+
 	if raw, ok := object["when"]; ok {
 		if !isJSONNull(raw) {
 			rule.When = &When{}
-			if err := strictUnmarshal(raw, rule.When); err != nil {
+
+			err := strictUnmarshal(raw, rule.When)
+			if err != nil {
 				return fmt.Errorf("when: %w", err)
 			}
 		}
+
 		delete(object, "when")
 	}
+
 	rest, err := json.Marshal(object)
+	if err != nil {
+		return fmt.Errorf("marshal: %w", err)
+	}
+
+	err = strictUnmarshal(rest, &rule.Actions)
 	if err != nil {
 		return err
 	}
-	if err := strictUnmarshal(rest, &rule.Actions); err != nil {
-		return err
-	}
+
 	*r = rule
+
 	return nil
 }
 
@@ -172,22 +194,29 @@ func (r *Resolver) UnmarshalJSON(data []byte) error {
 		Identity  map[string]string `json:"identity"`
 		Sticky    *bool             `json:"sticky"`
 	}
+
 	if isJSONNull(data) {
 		return errors.New("invalid type: null, expected a resolver")
 	}
+
 	var w written
-	if err := strictUnmarshal(data, &w); err != nil {
+
+	err := strictUnmarshal(data, &w)
+	if err != nil {
 		return err
 	}
+
 	if w.Match == nil {
 		return errors.New("missing field `match`")
 	}
+
 	*r = Resolver{
 		Match:     *w.Match,
 		Effective: w.Effective,
 		Identity:  w.Identity,
 		Sticky:    w.Sticky,
 	}
+
 	return nil
 }
 

@@ -40,12 +40,16 @@ type Activation struct {
 func Read(dir string) (*Activation, error) {
 	data, err := os.ReadFile(filepath.Join(dir, FileName))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read file: %w", err)
 	}
+
 	var a Activation
-	if err := json.Unmarshal(data, &a); err != nil {
+
+	err = json.Unmarshal(data, &a)
+	if err != nil {
 		return nil, fmt.Errorf("decode %s: %w", FileName, err)
 	}
+
 	if a.Version != CurrentVersion {
 		return nil, fmt.Errorf("%s has version %d, want %d", FileName, a.Version, CurrentVersion)
 	}
@@ -56,12 +60,18 @@ func Read(dir string) (*Activation, error) {
 // Write writes a as the activation file of the artifact in dir.
 func (a *Activation) Write(dir string) error {
 	a.Version = CurrentVersion
+
 	data, err := json.MarshalIndent(a, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", FileName, err)
 	}
 
-	return os.WriteFile(filepath.Join(dir, FileName), append(data, '\n'), 0o644)
+	wrapErr := os.WriteFile(filepath.Join(dir, FileName), append(data, '\n'), 0o644)
+	if wrapErr != nil {
+		return fmt.Errorf("write file: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // Apply returns env, a list of "key=value" entries, with the variables of
@@ -69,6 +79,7 @@ func (a *Activation) Write(dir string) error {
 // as the OS compares them: case-insensitively on Windows.
 func (a *Activation) Apply(env []string) []string {
 	out := slices.Clone(env)
+
 	set := func(name, value string) {
 		out = slices.DeleteFunc(out, func(kv string) bool {
 			key, _, _ := strings.Cut(kv, "=")
@@ -79,11 +90,13 @@ func (a *Activation) Apply(env []string) []string {
 	for _, name := range slices.Sorted(maps.Keys(a.Env)) {
 		set(name, a.Env[name])
 	}
+
 	for _, name := range slices.Sorted(maps.Keys(a.Prepend)) {
 		entries := slices.Clone(a.Prepend[name])
 		if current, ok := Lookup(out, name); ok && current != "" {
 			entries = append(entries, current)
 		}
+
 		set(name, strings.Join(entries, string(os.PathListSeparator)))
 	}
 

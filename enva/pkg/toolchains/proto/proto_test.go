@@ -25,6 +25,7 @@ func TestDetector(t *testing.T) {
 		t.Parallel()
 
 		const tools = "node = \"22\"\n"
+
 		got, err := Detector{}.Detect(t.Context(), fstest.MapFS{
 			ToolsFile: &fstest.MapFile{
 				Data: []byte(tools),

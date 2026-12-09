@@ -15,6 +15,7 @@ import (
 // the shared service; its queue contains ordinary Environment names.
 type WorkspaceEnvironmentRetentionReconciler struct {
 	client.Client
+
 	// APIReader is required. It bypasses the informer cache; SetupWithManager
 	// sets it from the manager.
 	APIReader client.Reader
@@ -28,10 +29,14 @@ type WorkspaceEnvironmentRetentionReconciler struct {
 // Reconcile applies history retention on the editor's running supervisor.
 func (r *WorkspaceEnvironmentRetentionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	target := new(workspacesv1alpha1.WorkspaceEnvironment)
-	if err := r.Get(ctx, req.NamespacedName, target); err != nil {
+
+	err := r.Get(ctx, req.NamespacedName, target)
+	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+
 	r.retentionOnce.Do(func() { r.retention = newHistoryRetention(r.APIReader, r.History, nil) })
+
 	return ctrl.Result{RequeueAfter: r.retention.reconcile(ctx, target, target.Status.EditorPodName, target.Spec.ExecutionRetention)}, nil
 }
 
@@ -40,6 +45,7 @@ func (r *WorkspaceEnvironmentRetentionReconciler) SetupWithManager(mgr ctrl.Mana
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}
+
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacesv1alpha1.WorkspaceEnvironment{}).
 		Watches(&workspacesv1alpha1.WorkspaceExec{}, handler.EnqueueRequestsFromMapFunc(retentionTargetForProcess(workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment))).

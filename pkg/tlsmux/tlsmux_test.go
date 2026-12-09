@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -67,6 +68,7 @@ func generateSelfSignedCert(t *testing.T, dnsName string) (tls.Certificate, *x50
 
 	pool := x509.NewCertPool()
 	require.True(t, pool.AppendCertsFromPEM(certPEM))
+
 	return cert, pool
 }
 
@@ -74,6 +76,7 @@ func TestPeekedConnReplaysPeekedBytes(t *testing.T) {
 	t.Parallel()
 
 	c1, c2 := net.Pipe()
+
 	t.Cleanup(func() {
 		_ = c1.Close()
 		_ = c2.Close()
@@ -102,6 +105,7 @@ func TestChanListenerEnqueueAcceptAndClose(t *testing.T) {
 	assert.Equal(t, addr, ln.Addr())
 
 	c1, c2 := net.Pipe()
+
 	t.Cleanup(func() {
 		_ = c1.Close()
 		_ = c2.Close()
@@ -121,8 +125,10 @@ func TestChanListenerEnqueueAcceptAndClose(t *testing.T) {
 func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 	t.Parallel()
 
-	const host = "sandbox-1.example.com"
-	const sshProto = "ssh"
+	const (
+		host     = "sandbox-1.example.com"
+		sshProto = "ssh"
+	)
 
 	cert, pool := generateSelfSignedCert(t, host)
 
@@ -138,11 +144,13 @@ func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 		}),
 	}
 	httpErrCh := make(chan error, 1)
+
 	go func() {
 		srvErr := httpSrv.Serve(httpLn)
-		if srvErr == http.ErrServerClosed || srvErr == net.ErrClosed {
+		if srvErr == http.ErrServerClosed || errors.Is(srvErr, net.ErrClosed) {
 			srvErr = nil
 		}
+
 		httpErrCh <- srvErr
 	}()
 
@@ -163,6 +171,7 @@ func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 	echoWithTag := func(tag string) tlsmux.Handler {
 		return func(_ context.Context, conn net.Conn, meta tlsmux.ConnMeta) {
 			defer func() { _ = conn.Close() }()
+
 			buf := make([]byte, 64)
 			n, _ := conn.Read(buf)
 			_, _ = conn.Write([]byte(tag + ":" + meta.ServerName + ":" + string(buf[:n])))
@@ -174,31 +183,41 @@ func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 	mux.Handle(tlsmux.MatchSSHPrefix(), echoWithTag("peek-ssh"))
 
 	ctx, cancel := context.WithCancel(context.Background())
+
 	muxErrCh := make(chan error, 1)
 	go func() {
 		muxErrCh <- mux.ServeListener(ctx, ln)
 	}()
+
 	t.Cleanup(func() {
 		cancel()
 		require.NoError(t, <-muxErrCh)
+
 		_ = httpLn.Close()
 		_ = httpSrv.Close()
+
 		require.NoError(t, <-httpErrCh)
 	})
 
 	t.Run("RoutesPlaintextSSHBeforeTLS", func(t *testing.T) {
+		t.Parallel()
+
 		conn, dialErr := net.Dial("tcp", ln.Addr().String())
 		require.NoError(t, dialErr)
+
 		defer func() { _ = conn.Close() }()
 
 		_, writeErr := conn.Write([]byte("SSH-2.0-direct-443"))
 		require.NoError(t, writeErr)
+
 		resp, readErr := io.ReadAll(conn)
 		require.NoError(t, readErr)
 		assert.Equal(t, "plain-ssh::SSH-2.0-direct-443", string(resp))
 	})
 
 	t.Run("RoutesByALPNWithoutPeek", func(t *testing.T) {
+		t.Parallel()
+
 		conn, dialErr := tls.Dial("tcp", ln.Addr().String(), &tls.Config{
 			MinVersion: tls.VersionTLS13,
 			RootCAs:    pool,
@@ -206,32 +225,40 @@ func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 			NextProtos: []string{sshProto},
 		})
 		require.NoError(t, dialErr)
+
 		defer func() { _ = conn.Close() }()
 
 		_, writeErr := conn.Write([]byte("SSH-2.0-client"))
 		require.NoError(t, writeErr)
+
 		resp, readErr := io.ReadAll(conn)
 		require.NoError(t, readErr)
 		assert.Equal(t, "alpn-ssh:sandbox-1.example.com:SSH-2.0-client", string(resp))
 	})
 
 	t.Run("RoutesByPeekWhenALPNOmitted", func(t *testing.T) {
+		t.Parallel()
+
 		conn, dialErr := tls.Dial("tcp", ln.Addr().String(), &tls.Config{
 			MinVersion: tls.VersionTLS13,
 			RootCAs:    pool,
 			ServerName: host,
 		})
 		require.NoError(t, dialErr)
+
 		defer func() { _ = conn.Close() }()
 
 		_, writeErr := conn.Write([]byte("SSH-2.0-no-alpn"))
 		require.NoError(t, writeErr)
+
 		resp, readErr := io.ReadAll(conn)
 		require.NoError(t, readErr)
 		assert.Equal(t, "peek-ssh:sandbox-1.example.com:SSH-2.0-no-alpn", string(resp))
 	})
 
 	t.Run("FallsBackToHTTPServer", func(t *testing.T) {
+		t.Parallel()
+
 		client := &http.Client{
 			Transport: &http.Transport{
 				TLSClientConfig: &tls.Config{
@@ -247,6 +274,7 @@ func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 		}
 		resp, getErr := client.Get("https://" + host + "/ping")
 		require.NoError(t, getErr)
+
 		defer func() { _ = resp.Body.Close() }()
 
 		body, readErr := io.ReadAll(resp.Body)
@@ -256,12 +284,15 @@ func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 	})
 
 	t.Run("ClosesSilentSlowlorisConnectionAfterTimeout", func(t *testing.T) {
+		t.Parallel()
+
 		conn, dialErr := tls.Dial("tcp", ln.Addr().String(), &tls.Config{
 			MinVersion: tls.VersionTLS13,
 			RootCAs:    pool,
 			ServerName: host,
 		})
 		require.NoError(t, dialErr)
+
 		defer func() { _ = conn.Close() }()
 
 		// Send nothing; server should close after the 2s handshake/peek deadline.
@@ -276,6 +307,7 @@ func TestMuxWithHTTPFallbackSupportsHTTP2(t *testing.T) {
 	t.Parallel()
 
 	const host = "sandbox-h2.example.com"
+
 	cert, pool := generateSelfSignedCert(t, host)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -298,10 +330,12 @@ func TestMuxWithHTTPFallbackSupportsHTTP2(t *testing.T) {
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
+
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- mux.ServeListener(ctx, ln)
 	}()
+
 	t.Cleanup(func() {
 		cancel()
 		require.NoError(t, <-errCh)
@@ -324,6 +358,7 @@ func TestMuxWithHTTPFallbackSupportsHTTP2(t *testing.T) {
 
 	resp, err := client.Get("https://" + host + "/healthz")
 	require.NoError(t, err)
+
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(resp.Body)

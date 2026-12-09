@@ -28,11 +28,14 @@ func realTarget(t *testing.T, tool string, files map[string]string) Target {
 	if os.Getenv(realToolsEnv) != "1" {
 		t.Skipf("set %s=1 to run the real %s", realToolsEnv, tool)
 	}
-	if _, err := exec.LookPath(tool); err != nil {
+
+	_, err := exec.LookPath(tool)
+	if err != nil {
 		t.Skipf("%s is not on PATH", tool)
 	}
 
 	root := t.TempDir()
+
 	checkout := filepath.Join(root, "workspace", "app")
 	for name, content := range files {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(checkout, name)), 0o755))
@@ -59,13 +62,16 @@ func computeUnit(t *testing.T, target Target, kind plan.UnitKind, lock ...string
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, string(out))
 	}
+
 	units, err := plan.Compute(t.Context(), os.DirFS(target.Checkout))
 	require.NoError(t, err)
+
 	for _, u := range units {
 		if u.Kind == kind {
 			return u
 		}
 	}
+
 	require.FailNow(t, "no unit", "kind %s in %v", kind, units)
 
 	return plan.Unit{}
@@ -157,6 +163,7 @@ zlib = "*"
 		require.NotEmpty(t, a.Prepend[pathVar])
 		assert.True(t, strings.HasPrefix(a.Prepend[pathVar][0], target.Dir),
 			"the tool is installed into the target: %v", a.Prepend[pathVar])
+
 		written, err := activation.Read(target.Dir)
 		require.NoError(t, err)
 		assert.Equal(t, a, written)

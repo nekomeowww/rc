@@ -19,6 +19,7 @@ package rckube
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -44,6 +45,7 @@ const lifecycleCommandName = "lifecycle"
 // NewCommand creates the in-Pod runtime and bridge command tree.
 func NewCommand() *cobra.Command {
 	var hideKubernetesEnvironment bool
+
 	root := &cobra.Command{
 		Use:           "rc-kube",
 		Short:         "Supervise rc Workspace processes",
@@ -53,9 +55,11 @@ func NewCommand() *cobra.Command {
 		// Before any subcommand runs, so every process that serve or lifecycle
 		// starts inherits this PATH and none inherits the removed variables.
 		PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
-			if err := addExecutableDirectoryToPath(); err != nil {
+			err := addExecutableDirectoryToPath()
+			if err != nil {
 				return err
 			}
+
 			if !hideKubernetesEnvironment {
 				return nil
 			}
@@ -87,11 +91,13 @@ func resolveCopyPath(native rcnative.Runtime, name string) (string, error) {
 	if filepath.IsAbs(name) {
 		return name, nil
 	}
+
 	if strings.HasPrefix(name, "/") {
 		abs, err := fspath.NewAbs(path.Clean(name))
 		if err != nil {
 			return "", fmt.Errorf("invalid container path %q: %w", name, err)
 		}
+
 		return localizeContainerPath(native, abs)
 	}
 
@@ -99,12 +105,16 @@ func resolveCopyPath(native rcnative.Runtime, name string) (string, error) {
 }
 
 func localizeContainerPath(native rcnative.Runtime, abs fspath.Abs) (string, error) {
-	if rel, err := containerWorkspaceAbs.Rel(abs); err == nil {
+	rel, err := containerWorkspaceAbs.Rel(abs)
+	if err == nil {
 		return rel.Localize(native.Workspace)
 	}
-	if rel, err := containerHomeAbs.Rel(abs); err == nil {
+
+	rel, err = containerHomeAbs.Rel(abs)
+	if err == nil {
 		return rel.Localize(native.Home)
 	}
+
 	root := filepath.VolumeName(native.Workspace) + string(filepath.Separator)
 
 	return abs.Localize(root)
@@ -152,11 +162,13 @@ func newCopyToCommand() *cobra.Command {
 			if err == nil {
 				err = filecopy.Unpack(command.InOrStdin(), target)
 			}
+
 			if err != nil {
 				// Read the rest of the stream so the sender's Pod exec can finish
 				// and report this error instead of blocking on unread input.
 				_, _ = io.Copy(io.Discard, command.InOrStdin())
 			}
+
 			return err
 		},
 	}
@@ -174,6 +186,7 @@ func defaultEndpoint() string {
 
 func newLifecycleCommand() *cobra.Command {
 	var encodedActions string
+
 	command := &cobra.Command{
 		Use:   lifecycleCommandName,
 		Short: "Run ordered Workspace lifecycle actions",
@@ -202,15 +215,19 @@ func newProcessCommand() *cobra.Command {
 
 func newStartCommand() *cobra.Command {
 	var socketPath string
+
 	command := &cobra.Command{
 		Use:   "start",
 		Short: "Start an idempotent process from a JSON request on stdin",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			request := processruntime.StartRequest{}
-			if err := json.NewDecoder(command.InOrStdin()).Decode(&request); err != nil {
+
+			err := json.NewDecoder(command.InOrStdin()).Decode(&request)
+			if err != nil {
 				return fmt.Errorf("decode start request: %w", err)
 			}
+
 			state, err := runtime.NewClient(socketPath).Start(command.Context(), request)
 			if err != nil {
 				return err
@@ -226,6 +243,7 @@ func newStartCommand() *cobra.Command {
 
 func newListCommand() *cobra.Command {
 	var socketPath string
+
 	command := &cobra.Command{
 		Use:   "list",
 		Short: "List recorded processes as JSON, newest first",
@@ -245,14 +263,18 @@ func newListCommand() *cobra.Command {
 }
 
 func newPruneHistoryCommand() *cobra.Command {
-	var socketPath string
-	var policy processruntime.HistoryPolicy
+	var (
+		socketPath string
+		policy     processruntime.HistoryPolicy
+	)
+
 	command := &cobra.Command{
 		Use:   "prune-history",
 		Short: "Apply a retention policy to finished process records",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			if err := runtime.NewClient(socketPath).PruneHistory(command.Context(), policy); err != nil {
+			err := runtime.NewClient(socketPath).PruneHistory(command.Context(), policy)
+			if err != nil {
 				return err
 			}
 
@@ -269,6 +291,7 @@ func newPruneHistoryCommand() *cobra.Command {
 
 func newTouchCommand() *cobra.Command {
 	var socketPath string
+
 	command := &cobra.Command{
 		Use:   "touch",
 		Short: "Report work in progress, so idle suspension waits",
@@ -276,7 +299,8 @@ func newTouchCommand() *cobra.Command {
 			"The controller reads the last report before an idle suspension and postpones it when the report is newer.",
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			if err := runtime.NewClient(socketPath).Touch(command.Context()); err != nil {
+			err := runtime.NewClient(socketPath).Touch(command.Context())
+			if err != nil {
 				return err
 			}
 
@@ -290,6 +314,7 @@ func newTouchCommand() *cobra.Command {
 
 func newActivityCommand() *cobra.Command {
 	var socketPath string
+
 	command := &cobra.Command{
 		Use:   "activity",
 		Short: "Print the last recorded activity as JSON",
@@ -299,6 +324,7 @@ func newActivityCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+
 			activity := processruntime.Activity{}
 			if !last.IsZero() {
 				activity.LastActivity = &last
@@ -314,19 +340,24 @@ func newActivityCommand() *cobra.Command {
 
 func newStateCommand(action string) *cobra.Command {
 	var socketPath string
+
 	command := &cobra.Command{
 		Use:   action + " ID",
 		Short: action + " one supervised process",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
 			client := runtime.NewClient(socketPath)
-			var state processruntime.State
-			var err error
+
+			var (
+				state processruntime.State
+				err   error
+			)
 			if action == "inspect" {
 				state, err = client.Inspect(command.Context(), arguments[0])
 			} else {
 				state, err = client.Stop(command.Context(), arguments[0])
 			}
+
 			if err != nil {
 				return err
 			}
@@ -340,9 +371,12 @@ func newStateCommand(action string) *cobra.Command {
 }
 
 func newAttachCommand() *cobra.Command {
-	var socketPath string
-	var clientID string
-	var options processruntime.AttachOptions
+	var (
+		socketPath string
+		clientID   string
+		options    processruntime.AttachOptions
+	)
+
 	command := &cobra.Command{
 		Use:   "attach ID",
 		Short: "Attach stdin and stdout to a supervised process",
@@ -363,6 +397,7 @@ func newAttachCommand() *cobra.Command {
 
 func newLogsCommand() *cobra.Command {
 	var socketPath string
+
 	command := &cobra.Command{
 		Use:   "logs ID",
 		Short: "Read a supervised process transcript",
@@ -377,10 +412,13 @@ func newLogsCommand() *cobra.Command {
 }
 
 func newResizeCommand() *cobra.Command {
-	var socketPath string
-	var rows uint16
-	var columns uint16
-	var clientID string
+	var (
+		socketPath string
+		rows       uint16
+		columns    uint16
+		clientID   string
+	)
+
 	command := &cobra.Command{
 		Use:   "resize ID",
 		Short: "Resize a supervised PTY",
@@ -401,13 +439,16 @@ func newResizeCommand() *cobra.Command {
 
 func newHealthCommand() *cobra.Command {
 	var address string
+
 	command := &cobra.Command{Use: "health", Short: "Check local supervisor readiness", Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			ctx, cancel := context.WithTimeout(command.Context(), 2*time.Second)
 			defer cancel()
+
 			return runtime.NewClient(address).Ping(ctx)
 		}}
 	command.Flags().StringVar(&address, "socket", defaultEndpoint(), "Local supervisor endpoint")
+
 	return command
 }
 
@@ -417,19 +458,28 @@ func newTranscriptCommand() *cobra.Command {
 		RunE: func(command *cobra.Command, arguments []string) error {
 			processID := arguments[0]
 			if filepath.Base(processID) != processID || processID == "." || processID == ".." {
-				return fmt.Errorf("process ID must be one safe path segment")
+				return errors.New("process ID must be one safe path segment")
 			}
+
 			root, err := os.OpenRoot(rcnative.Current().StateDirectory())
 			if err != nil {
-				return err
+				return fmt.Errorf("open root: %w", err)
 			}
+
 			defer func() { _ = root.Close() }()
+
 			file, err := root.Open(filepath.Join(processID, "transcript.log"))
 			if err != nil {
-				return err
+				return fmt.Errorf("open: %w", err)
 			}
+
 			defer func() { _ = file.Close() }()
+
 			_, err = io.Copy(command.OutOrStdout(), file)
-			return err
+			if err != nil {
+				return fmt.Errorf("copy: %w", err)
+			}
+
+			return nil
 		}}
 }

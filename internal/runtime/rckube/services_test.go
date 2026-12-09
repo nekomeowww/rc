@@ -51,26 +51,32 @@ type lockedBuffer struct {
 func (buffer *lockedBuffer) Write(data []byte) (int, error) {
 	buffer.mu.Lock()
 	defer buffer.mu.Unlock()
+
 	return buffer.data.Write(data)
 }
 
 func (buffer *lockedBuffer) String() string {
 	buffer.mu.Lock()
 	defer buffer.mu.Unlock()
+
 	return buffer.data.String()
 }
 
 // serviceRuns returns the recorded runs of one service, newest first.
 func serviceRuns(t *testing.T, supervisor *Supervisor) []processruntime.HistoryEntry {
 	t.Helper()
+
 	entries, err := supervisor.List()
 	require.NoError(t, err)
+
 	runs := make([]processruntime.HistoryEntry, 0, len(entries))
+
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.ID, serviceIDPrefix+testServiceName+"_") {
 			runs = append(runs, entry)
 		}
 	}
+
 	return runs
 }
 
@@ -82,11 +88,13 @@ func newServiceSupervisor(t *testing.T, log *lockedBuffer, services ...processru
 		max:     80 * time.Millisecond,
 		reset:   time.Hour,
 	}
+
 	return supervisor
 }
 
 func TestServiceRestartsWithCappedBackoffWithoutActivity(t *testing.T) {
 	t.Parallel()
+
 	log := new(lockedBuffer)
 	supervisor := newServiceSupervisor(t, log, processruntime.Service{
 		Name:    testServiceName,
@@ -111,13 +119,16 @@ func TestServiceRestartsWithCappedBackoffWithoutActivity(t *testing.T) {
 	assert.True(t, supervisor.LastActivity().IsZero(), "starting or restarting a service is not activity")
 	runs := serviceRuns(t, supervisor)
 	assert.LessOrEqual(t, len(runs), serviceRunHistory+1, "bound the runs kept per service")
+
 	var transcript bytes.Buffer
+
 	require.NoError(t, supervisor.Logs(runs[0].ID, &transcript))
 	assert.Equal(t, "run", transcript.String(), "service output stays inspectable as a process transcript")
 }
 
 func TestServiceBackoffResetsAfterALongRun(t *testing.T) {
 	t.Parallel()
+
 	log := new(lockedBuffer)
 	supervisor := newServiceSupervisor(t, log, processruntime.Service{
 		Name:    testServiceName,
@@ -126,6 +137,7 @@ func TestServiceBackoffResetsAfterALongRun(t *testing.T) {
 	supervisor.serviceBackoff.reset = 0
 	ctx, cancel := context.WithCancel(t.Context())
 	wait := supervisor.runServices(ctx, testServiceEndpoint)
+
 	require.Eventually(t, func() bool {
 		return strings.Count(log.String(), "restarting in") >= 3
 	}, 5*time.Second, 10*time.Millisecond)
@@ -144,6 +156,7 @@ func TestServiceReceivesWorkspaceEnvironmentAndEndpoint(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	wait := supervisor.runServices(ctx, testServiceEndpoint)
+
 	defer func() {
 		cancel()
 		wait()
@@ -156,21 +169,26 @@ func TestServiceReceivesWorkspaceEnvironmentAndEndpoint(t *testing.T) {
 		if len(runs) != 1 {
 			return false
 		}
+
 		var transcript bytes.Buffer
 		if supervisor.Logs(runs[0].ID, &transcript) != nil {
 			return false
 		}
+
 		parts := strings.Split(transcript.String(), "|")
 		if len(parts) != 3 || parts[0] != testServiceEndpoint || parts[1] != testServiceValue {
 			return false
 		}
+
 		directory, err := os.Stat(parts[2])
+
 		return err == nil && os.SameFile(workspace, directory)
 	}, 3*time.Second, 10*time.Millisecond, "the service runs in the Workspace directory with its env and the endpoint")
 }
 
 func TestServicesStopOnShutdownAndAreNotRestarted(t *testing.T) {
 	t.Parallel()
+
 	log := new(lockedBuffer)
 	supervisor := newServiceSupervisor(t, log, processruntime.Service{
 		Name:    testServiceName,
@@ -178,17 +196,21 @@ func TestServicesStopOnShutdownAndAreNotRestarted(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	wait := supervisor.runServices(ctx, testServiceEndpoint)
+
 	require.Eventually(t, func() bool {
 		runs := serviceRuns(t, supervisor)
 		return len(runs) == 1 && runs[0].Phase == phaseRunning
 	}, 3*time.Second, 10*time.Millisecond)
 
 	cancel()
+
 	stopped := make(chan struct{})
+
 	go func() {
 		wait()
 		close(stopped)
 	}()
+
 	select {
 	case <-stopped:
 	case <-time.After(3 * time.Second):
@@ -203,6 +225,7 @@ func TestServicesStopOnShutdownAndAreNotRestarted(t *testing.T) {
 
 func TestServeStartsServicesThatReportWork(t *testing.T) {
 	t.Parallel()
+
 	executable, err := os.Executable()
 	require.NoError(t, err)
 	supervisor, client := startTestServer(t, WithServices([]processruntime.Service{
@@ -217,6 +240,7 @@ func TestServeStartsServicesThatReportWork(t *testing.T) {
 		last, err := client.LastActivity(t.Context())
 		return err == nil && !last.IsZero()
 	}, 5*time.Second, 20*time.Millisecond, "a service reports work through RC_KUBE_SOCKET")
+
 	runs := serviceRuns(t, supervisor)
 	require.NotEmpty(t, runs)
 	assert.Equal(t, phaseRunning, runs[0].Phase, "the service keeps running after it reports work")
@@ -226,14 +250,16 @@ func TestServeStartsServicesThatReportWork(t *testing.T) {
 // TestServeStartsServicesThatReportWork. It reports work, then waits to be
 // stopped.
 func TestServiceHelperProcess(t *testing.T) {
+	t.Parallel()
+
 	if os.Getenv(testServiceHelper) != testServiceTouch {
 		t.Skip("helper process for TestServeStartsServicesThatReportWork")
 	}
+
 	require.NoError(t, NewClient(os.Getenv(EndpointVariable)).Touch(context.Background()))
 	time.Sleep(time.Minute)
 }
 
-//nolint:paralleltest // Changes the process environment.
 func TestPrepareServicesResolvesAndRemovesContainerVariables(t *testing.T) {
 	source := processruntime.ServiceEnvironmentPrefix + "0"
 	t.Setenv(source, "synthetic-token")
@@ -254,6 +280,7 @@ func TestPrepareServicesResolvesAndRemovesContainerVariables(t *testing.T) {
 	require.Len(t, services, 1)
 	assert.Equal(t, map[string]string{testServiceVariable: testServiceValue, "TOKEN": "synthetic-token"}, services[0].Environment, "an unset optional reference stays unset")
 	assert.Nil(t, services[0].EnvironmentFrom)
+
 	_, found := os.LookupEnv(source)
 	assert.False(t, found, "no other process inherits a service value")
 	_, found = os.LookupEnv(processruntime.ServiceEnvironmentPrefix + "1")

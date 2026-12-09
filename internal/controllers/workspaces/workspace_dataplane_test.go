@@ -89,7 +89,7 @@ func TestReconcileDataPlaneSPIFFEAndTokenIdempotency(t *testing.T) {
 	require.GreaterOrEqual(t, len(firstToken), minDataPlaneAccessTokenSize)
 
 	// Re-running reconcileDataPlane must be idempotent and keep the same token.
-	_, _, reason, _, err = reconciler.reconcileDataPlane(ctx, workspace)
+	_, _, reason, _, err = reconciler.reconcileDataPlane(ctx, workspace) //nolint:dogsled // test only inspects reason and error
 	require.NoError(t, err)
 	require.Empty(t, reason)
 
@@ -100,6 +100,7 @@ func TestReconcileDataPlaneSPIFFEAndTokenIdempotency(t *testing.T) {
 	// Must NOT create any CA or TLS Secret.
 	caSecret := &corev1.Secret{}
 	require.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "rc-data-plane-ca"}, caSecret)))
+
 	tlsSecret := &corev1.Secret{}
 	require.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "dev-abc-data-plane-tls"}, tlsSecret)))
 }
@@ -134,6 +135,6 @@ func TestReconcileDataPlaneRequiresGatewaySPIFFEID(t *testing.T) {
 		Scheme: scheme,
 	}
 
-	_, _, _, _, err := reconciler.reconcileDataPlane(context.Background(), workspace)
+	_, _, _, _, err := reconciler.reconcileDataPlane(context.Background(), workspace) //nolint:dogsled // test only inspects error
 	require.ErrorContains(t, err, "data plane gateway SPIFFE ID is not configured")
 }

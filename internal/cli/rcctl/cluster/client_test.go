@@ -31,8 +31,10 @@ import (
 
 func TestClientSchemeDecodesAndOperatesOnLease(t *testing.T) {
 	t.Parallel()
+
 	scheme, err := newScheme()
 	require.NoError(t, err, "build the rcctl Kubernetes scheme")
+
 	holder := "workspace-uid"
 	want := &coordinationv1.Lease{
 		TypeMeta:   metav1.TypeMeta{APIVersion: coordinationv1.SchemeGroupVersion.String(), Kind: "Lease"},
@@ -47,11 +49,13 @@ func TestClientSchemeDecodesAndOperatesOnLease(t *testing.T) {
 	require.NoError(t, err, "decode a coordination Lease")
 	require.NotNil(t, gvk, "decode the Lease GVK")
 	assert.Equal(t, coordinationv1.SchemeGroupVersion.WithKind("Lease"), *gvk, "decode the Lease GVK")
+
 	lease, ok := decoded.(*coordinationv1.Lease)
 	require.True(t, ok, "decode a typed Lease")
 
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 	require.NoError(t, kubeClient.Create(context.Background(), lease), "create a Lease through the rcctl client scheme")
+
 	current := new(coordinationv1.Lease)
 	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(lease), current), "get a Lease through the rcctl client scheme")
 	require.NotNil(t, current.Spec.HolderIdentity, "preserve the Lease holder")

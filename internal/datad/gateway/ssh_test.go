@@ -57,6 +57,8 @@ const (
 )
 
 func TestParseSSHUsername(t *testing.T) {
+	t.Parallel()
+
 	ns, ws, err := gateway.ParseSSHUsername("sandbox-1.team-a")
 	require.NoError(t, err)
 	assert.Equal(t, "team-a", ns)
@@ -85,6 +87,7 @@ func TestParseSSHUsername(t *testing.T) {
 
 func generateTestEd25519KeyPair(t *testing.T) (ssh.Signer, string, string) {
 	t.Helper()
+
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	signer, err := ssh.NewSignerFromKey(priv)
@@ -100,10 +103,11 @@ func generateTestEd25519KeyPair(t *testing.T) (ssh.Signer, string, string) {
 	return signer, string(ssh.MarshalAuthorizedKey(sshPub)), keyPath
 }
 
-func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
+func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
 	tmp := t.TempDir()
 	homeDir := filepath.Join(tmp, "home")
 	workspaceDir := filepath.Join(tmp, "workspace")
+
 	require.NoError(t, os.MkdirAll(homeDir, 0o755))
 	require.NoError(t, os.MkdirAll(workspaceDir, 0o755))
 
@@ -128,7 +132,9 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
+
 	podErrCh := make(chan error, 1)
+
 	go func() {
 		podErrCh <- podSSH.ServeListener(ctx, podLn, datadssh.Config{
 			SPIFFESource:          wsSrc,
@@ -185,10 +191,13 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 
 	gwLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+
 	gwErrCh := make(chan error, 1)
+
 	go func() {
 		gwErrCh <- sshGW.ServeListener(ctx, gwLn)
 	}()
+
 	t.Cleanup(func() {
 		cancel()
 		require.NoError(t, <-gwErrCh)
@@ -234,6 +243,7 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 	require.NoError(t, err)
 	_, err = suspClient.NewSession()
 	require.Error(t, err, "suspended workspace must reject new channels")
+
 	_ = suspClient.Close()
 
 	// 5. Connect with authorized local Ed25519 key (with pinned host key!).
@@ -249,25 +259,35 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 	// 5a. Exec command with stdout, stderr, and exit code.
 	sess, err := client.NewSession()
 	require.NoError(t, err)
+
 	var stdout, stderr bytes.Buffer
+
 	sess.Stdout = &stdout
+
 	sess.Stderr = &stderr
+
 	if runtime.GOOS == testOSWindows {
 		require.NoError(t, sess.Run("echo hello-ssh"))
 	} else {
 		require.NoError(t, sess.Run("echo hello-ssh && echo err-line >&2"))
 		assert.Contains(t, stderr.String(), "err-line")
 	}
+
 	assert.Contains(t, stdout.String(), "hello-ssh")
+
 	_ = sess.Close()
 
 	// 5b. Non-zero exit code propagation.
 	sessExit, err := client.NewSession()
 	require.NoError(t, err)
+
 	exitErr := sessExit.Run("exit 7")
+
 	var sshExitErr *ssh.ExitError
+
 	require.ErrorAs(t, exitErr, &sshExitErr)
 	assert.Equal(t, 7, sshExitErr.ExitStatus())
+
 	_ = sessExit.Close()
 
 	// 5c. Custom env vars are forwarded into the session process.
@@ -275,6 +295,7 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, sessEnv.Setenv("MY_CUSTOM_ENV", "hello-env"))
 	require.NoError(t, sessEnv.Setenv("LANG", "C.UTF-8"))
+
 	if runtime.GOOS == testOSWindows {
 		envOut, envErr := sessEnv.Output("echo %MY_CUSTOM_ENV%")
 		require.NoError(t, envErr)
@@ -284,16 +305,19 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 		require.NoError(t, envErr)
 		assert.Equal(t, "hello-env", string(envOut))
 	}
+
 	_ = sessEnv.Close()
 
 	// 5d. Stdin + EOF propagation.
 	if runtime.GOOS != testOSWindows {
 		sessIn, err := client.NewSession()
 		require.NoError(t, err)
+
 		sessIn.Stdin = strings.NewReader("piped-input-data\n")
 		out, err := sessIn.Output("cat")
 		require.NoError(t, err)
 		assert.Equal(t, "piped-input-data\n", string(out))
+
 		_ = sessIn.Close()
 	}
 
@@ -304,21 +328,27 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 		require.NoError(t, sessPTY.RequestPty("xterm-256color", 24, 80, ssh.TerminalModes{}))
 		stdinPipe, err := sessPTY.StdinPipe()
 		require.NoError(t, err)
+
 		var ptyOut bytes.Buffer
+
 		sessPTY.Stdout = &ptyOut
 		require.NoError(t, sessPTY.Shell())
 		require.NoError(t, sessPTY.WindowChange(40, 120))
+
 		_, err = io.WriteString(stdinPipe, "echo pty-ok && exit 0\n")
 		require.NoError(t, err)
 		require.NoError(t, sessPTY.Wait())
 		assert.Contains(t, ptyOut.String(), "pty-ok")
+
 		_ = sessPTY.Close()
 	}
 
 	// 5f. SFTP upload and download (relative to server workspace working directory).
 	sftpClient, err := sftp.NewClient(client)
 	require.NoError(t, err)
+
 	const remotePath = "sftp-hello.txt"
+
 	f, err := sftpClient.Create(remotePath)
 	require.NoError(t, err)
 	_, err = f.Write([]byte("hello via sftp"))
@@ -337,12 +367,15 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = echoLn.Close() })
+
 	go func() {
 		conn, acceptErr := echoLn.Accept()
 		if acceptErr != nil {
 			return
 		}
+
 		defer func() { _ = conn.Close() }()
+
 		_, _ = io.Copy(conn, conn)
 	}()
 
@@ -350,10 +383,12 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 	require.NoError(t, err)
 	_, err = fwdConn.Write([]byte("ping-loopback"))
 	require.NoError(t, err)
+
 	reply := make([]byte, len("ping-loopback"))
 	_, err = io.ReadFull(fwdConn, reply)
 	require.NoError(t, err)
 	assert.Equal(t, "ping-loopback", string(reply))
+
 	_ = fwdConn.Close()
 
 	// 5h. Remote port forwarding (tcpip-forward) on the Gateway must be REJECTED.
@@ -370,9 +405,11 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 	require.Error(t, err, "password auth must be rejected by default (pubkey-only)")
 
 	// 7. Real OpenSSH CLI (`ssh -i <ed25519-key>`) smoke test when `ssh` is installed.
-	if sshBin, lookErr := exec.LookPath("ssh"); lookErr == nil && runtime.GOOS != testOSWindows {
+	sshBin, lookErr := exec.LookPath("ssh")
+	if lookErr == nil && runtime.GOOS != testOSWindows {
 		host, port, splitErr := net.SplitHostPort(gwLn.Addr().String())
 		require.NoError(t, splitErr)
+
 		knownHosts := filepath.Join(tmp, "known_hosts")
 		knownLine := fmt.Sprintf("[%s]:%s %s", host, port, string(ssh.MarshalAuthorizedKey(gwHostKey.PublicKey())))
 		require.NoError(t, os.WriteFile(knownHosts, []byte(knownLine), 0o600))

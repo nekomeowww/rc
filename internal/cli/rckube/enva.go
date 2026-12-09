@@ -63,6 +63,7 @@ type envaStatusOutput struct {
 // "rc-kube enva".
 func NewEnvaCommand() *cobra.Command {
 	var options envaOptions
+
 	root := &cobra.Command{
 		Use:           runtime.EnvaName,
 		Short:         "Enter or run commands in mounted Workspace environments",
@@ -91,7 +92,9 @@ func newEnvaShellCommand(options *envaOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
 			spec, shellArguments := parseEnvaShellArguments(arguments, command.ArgsLenAtDash())
+
 			argv, childEnv, err := environments.PrepareShell(os.Environ(), spec, shellArguments)
 			if err != nil {
 				return err
@@ -115,13 +118,16 @@ func newEnvaRunCommand(options *envaOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
 			argv := arguments[1:]
 			if len(argv) > 0 && argv[0] == "--" {
 				argv = argv[1:]
 			}
+
 			if len(argv) == 0 {
 				return fmt.Errorf("missing command after environment name %q", arguments[0])
 			}
+
 			childEnv, err := environments.BuildEnvironment(os.Environ(), arguments[0])
 			if err != nil {
 				return err
@@ -136,8 +142,11 @@ func newEnvaRunCommand(options *envaOptions) *cobra.Command {
 }
 
 func newEnvaEnvCommand(options *envaOptions) *cobra.Command {
-	var shell string
-	var asJSON bool
+	var (
+		shell  string
+		asJSON bool
+	)
+
 	command := &cobra.Command{
 		Use:   "env [NAME[,NAME...]]",
 		Short: "Print environment variable changes to activate one or more environments",
@@ -150,24 +159,32 @@ func newEnvaEnvCommand(options *envaOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
 			var spec string
 			if len(arguments) == 1 {
 				spec = arguments[0]
 			}
+
 			diff, err := environments.ComputeDiff(os.Environ(), spec)
 			if err != nil {
 				return err
 			}
+
 			if asJSON {
 				return writeEnvaJSON(command.OutOrStdout(), diff)
 			}
+
 			format, err := runtime.ParseShellFormat(shell)
 			if err != nil {
 				return err
 			}
-			_, err = io.WriteString(command.OutOrStdout(), diff.Format(format))
 
-			return err
+			_, err = io.WriteString(command.OutOrStdout(), diff.Format(format))
+			if err != nil {
+				return fmt.Errorf("write string: %w", err)
+			}
+
+			return nil
 		},
 	}
 	command.Flags().StringVar(&shell, "shell", string(runtime.ShellFormatPOSIX), "Shell syntax for exports: posix (sh/bash/zsh), fish, or pwsh")
@@ -178,6 +195,7 @@ func newEnvaEnvCommand(options *envaOptions) *cobra.Command {
 
 func newEnvaListCommand(options *envaOptions) *cobra.Command {
 	var asJSON bool
+
 	command := &cobra.Command{
 		Use:   "list",
 		Short: "List mounted Prefix environments",
@@ -187,22 +205,29 @@ func newEnvaListCommand(options *envaOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
 			active := runtime.ActiveEnvironments(os.Environ())
 			if asJSON {
 				return writeEnvaJSON(command.OutOrStdout(), buildEnvaListEntries(environments, active))
 			}
 
 			var output strings.Builder
+
 			for _, environment := range environments.Environments() {
 				marker := "  "
 				if slices.Contains(active, environment.Name) {
 					marker = "* "
 				}
+
 				fmt.Fprintf(&output, "%s%s\n", marker, environment.Name)
 			}
-			_, err = io.WriteString(command.OutOrStdout(), output.String())
 
-			return err
+			_, err = io.WriteString(command.OutOrStdout(), output.String())
+			if err != nil {
+				return fmt.Errorf("write string: %w", err)
+			}
+
+			return nil
 		},
 	}
 	command.Flags().BoolVar(&asJSON, "json", false, "Output mounted environments as JSON")
@@ -212,6 +237,7 @@ func newEnvaListCommand(options *envaOptions) *cobra.Command {
 
 func newEnvaStatusCommand(options *envaOptions) *cobra.Command {
 	var asJSON bool
+
 	command := &cobra.Command{
 		Use:   "status",
 		Short: "Show the active and mounted environments",
@@ -221,6 +247,7 @@ func newEnvaStatusCommand(options *envaOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
 			active := runtime.ActiveEnvironments(os.Environ())
 			if asJSON {
 				if active == nil {
@@ -243,11 +270,13 @@ func newEnvaStatusCommand(options *envaOptions) *cobra.Command {
 				output.WriteString("Mounted: (none)\n")
 			} else {
 				output.WriteString("Mounted:\n")
+
 				for _, environment := range mounted {
 					marker := "  "
 					if slices.Contains(active, environment.Name) {
 						marker = "* "
 					}
+
 					if environment.Prefix != "" {
 						fmt.Fprintf(&output, "%s%s (%s)\n", marker, environment.Name, environment.Prefix)
 					} else {
@@ -255,9 +284,13 @@ func newEnvaStatusCommand(options *envaOptions) *cobra.Command {
 					}
 				}
 			}
-			_, err = io.WriteString(command.OutOrStdout(), output.String())
 
-			return err
+			_, err = io.WriteString(command.OutOrStdout(), output.String())
+			if err != nil {
+				return fmt.Errorf("write string: %w", err)
+			}
+
+			return nil
 		},
 	}
 	command.Flags().BoolVar(&asJSON, "json", false, "Output status as JSON")
@@ -282,7 +315,12 @@ func writeEnvaJSON(writer io.Writer, value any) error {
 	encoder := json.NewEncoder(writer)
 	encoder.SetIndent("", "  ")
 
-	return encoder.Encode(value)
+	wrapErr := encoder.Encode(value)
+	if wrapErr != nil {
+		return fmt.Errorf("encode: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func runEnvaChild(command *cobra.Command, argv, childEnv []string) error {
@@ -292,22 +330,31 @@ func runEnvaChild(command *cobra.Command, argv, childEnv []string) error {
 	process.Stdout = command.OutOrStdout()
 	process.Stderr = command.ErrOrStderr()
 
-	return process.Run()
+	wrapErr := process.Run()
+	if wrapErr != nil {
+		return fmt.Errorf("run: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func parseEnvaShellArguments(arguments []string, dash int) (string, []string) {
 	if dash == 0 {
 		return "", arguments
 	}
+
 	if dash > 0 {
 		return arguments[0], arguments[dash:]
 	}
+
 	if len(arguments) == 0 {
 		return "", nil
 	}
+
 	if arguments[0] == "--" {
 		return "", arguments[1:]
 	}
+
 	rest := arguments[1:]
 	if len(rest) > 0 && rest[0] == "--" {
 		rest = rest[1:]

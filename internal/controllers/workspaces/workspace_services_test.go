@@ -87,6 +87,7 @@ func serviceWorkspace() *workspacesv1alpha1.Workspace {
 
 func TestCompileWorkspaceServicesInheritsWorkspaceEnvironment(t *testing.T) {
 	t.Parallel()
+
 	workspace := serviceWorkspace()
 
 	services, environment, reason, _ := compileWorkspaceServices(workspace)
@@ -107,12 +108,13 @@ func TestCompileWorkspaceServicesInheritsWorkspaceEnvironment(t *testing.T) {
 	assert.Equal(t, processruntime.ServiceEnvironmentPrefix+"1", environment[1].Name)
 	assert.Equal(t, testServiceSecret, environment[1].ValueFrom.SecretKeyRef.Name, "Kubernetes reads the Secret; rc never copies its value")
 
-	again, _, _, _ := compileWorkspaceServices(workspace)
+	again, _, _, _ := compileWorkspaceServices(workspace) //nolint:dogsled // test only compares compiled services
 	assert.Equal(t, services, again, "the compiled form is deterministic because it is hashed")
 }
 
 func TestCompileWorkspaceServicesRejectsFieldReferences(t *testing.T) {
 	t.Parallel()
+
 	workspace := serviceWorkspace()
 	workspace.Spec.Env = append(workspace.Spec.Env, corev1.EnvVar{
 		Name:      "NODE",
@@ -127,10 +129,12 @@ func TestCompileWorkspaceServicesRejectsFieldReferences(t *testing.T) {
 
 func TestResolveWorkspaceServicesReportsMissingReferences(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
+
 	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Namespace: testNamespace}}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
@@ -152,13 +156,16 @@ func TestResolveWorkspaceServicesReportsMissingReferences(t *testing.T) {
 
 func TestWorkspaceTopologyTracksServices(t *testing.T) {
 	t.Parallel()
+
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 	require.NoError(t, err)
+
 	workspace := serviceWorkspace()
 	workspace.Spec.Services = nil
 	plain := &resolvedWorkspace{runtime: platform, image: testLinuxImage}
 	withoutServices, err := workspaceTopologyHash(workspace, plain)
 	require.NoError(t, err)
+
 	workspace.Spec.Env = append(workspace.Spec.Env, corev1.EnvVar{Name: "EXTRA", Value: "1"})
 	changedEnv, err := workspaceTopologyHash(workspace, plain)
 	require.NoError(t, err)
@@ -193,6 +200,7 @@ func TestWorkspaceTopologyTracksServices(t *testing.T) {
 
 func TestRetentionSuspendsIdleWorkspaceWithRunningServices(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	workspace, pod := runningWorkspace("device", time.Now().Add(-2*time.Hour))
 	workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Hour}

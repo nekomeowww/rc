@@ -44,6 +44,7 @@ func TestDetectors(t *testing.T) {
 		for _, d := range reg.Detectors() {
 			names = append(names, d.Name())
 		}
+
 		assert.Equal(t, []string{
 			pixi.Name,
 			proto.Name,
@@ -100,6 +101,7 @@ func TestDetect(t *testing.T) {
 			Name     string
 			Version  string
 		}
+
 		got := make([]key, 0, len(results))
 		for _, r := range results {
 			got = append(got, key{
@@ -109,6 +111,7 @@ func TestDetect(t *testing.T) {
 				Version:  r.Version,
 			})
 		}
+
 		assert.Equal(t, []key{
 			{
 				Detector: pixi.Name,
@@ -221,6 +224,7 @@ func TestDetectNestedProjects(t *testing.T) {
 		pixiManifest = "[workspace]\n"
 		miseConfig   = "[tools]\nnode = \"24\"\n"
 	)
+
 	file := func(body string) *fstest.MapFile {
 		return &fstest.MapFile{
 			Data: []byte(body),
@@ -246,6 +250,7 @@ func TestDetectNestedProjects(t *testing.T) {
 		Group detect.Group
 		Name  string
 	}
+
 	got := make([]key, 0, len(results))
 	for _, r := range results {
 		got = append(got, key{
@@ -254,6 +259,7 @@ func TestDetectNestedProjects(t *testing.T) {
 			Name:  r.Name,
 		})
 	}
+
 	assert.Equal(t, []key{
 		{
 			Group: detect.GroupOverlay,

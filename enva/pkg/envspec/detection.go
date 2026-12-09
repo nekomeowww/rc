@@ -53,16 +53,16 @@ import (
 // runtime working directory unless WithPlatform, WithBase, or WithWorkdir
 // set them.
 func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) {
-	o := newOptions(opts...)
+	optsItem := newOptions(opts...)
 	results = slices.DeleteFunc(slices.Clone(results), func(r detect.Result) bool {
 		return r.Dir != ""
 	})
 	spec := &EnvSpec{
 		SchemaVersion: SchemaVersionV1,
-		Platform:      o.platform,
-		Base:          o.base,
+		Platform:      optsItem.platform,
+		Base:          optsItem.base,
 		Runtime: RuntimeSpec{
-			Workdir: o.workdir,
+			Workdir: optsItem.workdir,
 		},
 	}
 
@@ -71,35 +71,38 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 		overlays        = fieldPath("overlays")
 		defaultOverlays int
 	)
-	for _, r := range results.FilterByGroup(detect.GroupOverlay) {
-		kind := OverlayKind(r.Name)
+
+	for _, res := range results.FilterByGroup(detect.GroupOverlay) {
+		kind := OverlayKind(res.Name)
 		if missing := slices.DeleteFunc(slices.Clone(kind.RequiredFiles()), func(name string) bool {
-			_, ok := r.Files[name]
+			_, ok := res.Files[name]
 			return ok
 		}); len(missing) > 0 {
 			omitted = append(omitted, Omission{
 				Field: overlays.String(),
 				Reason: fmt.Sprintf(
 					"the %s overlay from %s lacks %s, which kind %s requires",
-					r.Name,
-					r.Source,
+					res.Name,
+					res.Source,
 					strings.Join(missing, ", "),
 					kind,
 				),
 			})
+
 			continue
 		}
 
 		overlay := OverlayRef{
-			Name:     r.Name,
+			Name:     res.Name,
 			Kind:     kind,
-			LockPath: r.LockFile,
-			EnvName:  r.EnvName,
-			Files:    r.Files,
+			LockPath: res.LockFile,
+			EnvName:  res.EnvName,
+			Files:    res.Files,
 		}
-		if r.EnvName != "" {
-			overlay.Name = r.Name + "-" + r.EnvName
+		if res.EnvName != "" {
+			overlay.Name = res.Name + "-" + res.EnvName
 		}
+
 		if overlay.filesBytes() > MaxOverlayFilesBytes && overlay.LockPath != "" {
 			lock := overlay.Files[overlay.LockPath]
 			omitted = append(omitted, Omission{
@@ -115,8 +118,10 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 			delete(overlay.Files, overlay.LockPath)
 			overlay.LockPath = ""
 		}
+
 		spec.Overlays = append(spec.Overlays, overlay)
-		if r.EnvName == "" {
+
+		if res.EnvName == "" {
 			defaultOverlays++
 		}
 	}
@@ -125,50 +130,59 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 		toolManager ToolManager
 		plugins     map[string]string
 	)
+
 	if managers := results.FilterByGroup(detect.GroupToolManager); len(managers) > 0 {
 		toolManager = ToolManager(managers[0].Name)
 		plugins = managers[0].Plugins
 	}
+
 	platforms := []string{
-		o.platform.OS.String(),
-		o.platform.OS.String() + "/" + o.platform.Arch.String(),
+		optsItem.platform.OS.String(),
+		optsItem.platform.OS.String() + "/" + optsItem.platform.Arch.String(),
 	}
 
 	tools := make(map[string]string)
 	seen := make(map[string]bool)
-	for _, r := range results.FilterByGroup(detect.GroupTool) {
+
+	for _, res := range results.FilterByGroup(detect.GroupTool) {
 		// A tool is ignored because the default environment of an overlay
 		// provides it, which holds only while that overlay is in the spec.
-		if (r.Ignored != "" && defaultOverlays > 0) || r.ResolvedAtBuild {
+		if (res.Ignored != "" && defaultOverlays > 0) || res.ResolvedAtBuild {
 			continue
 		}
-		if len(r.Platforms) > 0 && !slices.ContainsFunc(r.Platforms, func(p string) bool {
+
+		if len(res.Platforms) > 0 && !slices.ContainsFunc(res.Platforms, func(p string) bool {
 			return slices.Contains(platforms, p)
 		}) {
 			continue
 		}
 		// A backend-qualified name, such as mise's "npm:pnpm", installs the
 		// same tool as the plain name.
-		_, key, ok := strings.Cut(r.Name, ":")
+		_, key, ok := strings.Cut(res.Name, ":")
 		if !ok {
-			key = r.Name
+			key = res.Name
 		}
+
 		if seen[key] {
 			continue
 		}
+
 		seen[key] = true
-		if source, ok := plugins[r.Name]; ok {
+
+		if source, ok := plugins[res.Name]; ok {
 			omitted = append(omitted, Omission{
-				Field: fieldPath("userSpace").Field("tools").Key(r.Name).String(),
+				Field: fieldPath("userSpace").Field("tools").Key(res.Name).String(),
 				Reason: fmt.Sprintf(
 					"the tool installs with the repository's %s plugin from %s, which the build does not install",
 					toolManager,
 					source,
 				),
 			})
+
 			continue
 		}
-		tools[r.Name] = r.Version
+
+		tools[res.Name] = res.Version
 	}
 
 	if len(tools) > 0 || toolManager != "" {
@@ -178,9 +192,11 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 		}
 	}
 
-	if err := spec.Validate(); err != nil {
+	err := spec.Validate()
+	if err != nil {
 		return nil, err
 	}
+
 	if len(omitted) > 0 {
 		return spec, &IncompleteError{
 			Omissions: omitted,

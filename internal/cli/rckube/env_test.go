@@ -50,6 +50,8 @@ func runEnvCommand(t *testing.T, args ...string) (string, error) {
 }
 
 func TestEnvApply(t *testing.T) {
+	t.Parallel()
+
 	if goruntime.GOOS == envspec.OSWindows.String() {
 		t.Skip("the steps of this test are POSIX shell scripts")
 	}
@@ -59,8 +61,10 @@ func TestEnvApply(t *testing.T) {
 
 		dir, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
+
 		home := filepath.Join(dir, "home")
 		require.NoError(t, os.MkdirAll(home, 0o755))
+
 		config := filepath.Join(dir, "config.json")
 		writeTestConfig(t, config, &builder.Config{
 			EnvSpec: &envspec.EnvSpec{
@@ -101,13 +105,17 @@ func TestEnvApply(t *testing.T) {
 
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
+
 		var result builder.ApplyResult
+
 		require.NoError(t, json.Unmarshal(data, &result))
 
 		return result
 	}
 
 	t.Run("replays the EnvSpec and writes the result next to the config", func(t *testing.T) {
+		t.Parallel()
+
 		config, home := newApplyConfig(t, `echo 'export HF_HOME=$HOME/.cache/hf' >> .bashrc`)
 
 		output, err := runEnvCommand(t, "apply", "--config", config)
@@ -131,6 +139,8 @@ func TestEnvApply(t *testing.T) {
 	})
 
 	t.Run("fails and writes the failing step to the result", func(t *testing.T) {
+		t.Parallel()
+
 		config, _ := newApplyConfig(t, "echo broken; exit 3")
 		resultFile := filepath.Join(t.TempDir(), "result.json")
 
@@ -145,8 +155,11 @@ func TestEnvApply(t *testing.T) {
 	})
 
 	t.Run("ends the output with the activation of mise tools too large for the termination log", func(t *testing.T) {
+		t.Parallel()
+
 		dir, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
+
 		tools := filepath.Join(dir, "tools")
 		data := filepath.Join(dir, "prefix", "mise")
 		// A mise whose rust reports CARGO_HOME, RUSTUP_HOME, and the cargo
@@ -189,6 +202,7 @@ esac
 			ToolsDir:    tools,
 			ToolDataDir: data,
 		})
+
 		terminationLog := filepath.Join(t.TempDir(), "termination-log")
 
 		output, err := runEnvCommand(t, "apply", "--config", config, "--termination-log", terminationLog)
@@ -196,11 +210,16 @@ esac
 
 		logData, err := os.ReadFile(terminationLog)
 		require.NoError(t, err)
+
 		var decoded report.ApplyTerminationLog
+
 		require.NoError(t, json.Unmarshal(logData, &decoded))
 		assert.True(t, decoded.ActivationInLog)
+
 		lines := strings.Split(strings.TrimSpace(output), "\n")
+
 		var record report.ApplyResultRecord
+
 		require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &record))
 		require.NotNil(t, record.ApplyResult)
 		activation := record.ApplyResult.Activation
@@ -211,6 +230,8 @@ esac
 	})
 
 	t.Run("writes the result to the termination log as well", func(t *testing.T) {
+		t.Parallel()
+
 		config, _ := newApplyConfig(t, "true")
 		terminationLog := filepath.Join(t.TempDir(), "termination-log")
 
@@ -220,14 +241,19 @@ esac
 		result := readResult(t, terminationLog)
 		assert.Len(t, result.Steps, 2)
 		assert.NoFileExists(t, filepath.Join(filepath.Dir(config), applyResultFile), "a build Pod mounts the config read-only and reads the termination log")
+
 		lines := strings.Split(strings.TrimSpace(output), "\n")
+
 		var record report.ApplyResultRecord
+
 		require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &record), "the output ends with the whole result")
 		require.NotNil(t, record.ApplyResult)
 		assert.Len(t, record.ApplyResult.Steps, 2)
 	})
 
 	t.Run("replays once and records it in the marker", func(t *testing.T) {
+		t.Parallel()
+
 		config, home := newApplyConfig(t, `echo once >> .bashrc`)
 		marker := filepath.Join(t.TempDir(), ".rc", "applied")
 
@@ -237,12 +263,15 @@ esac
 		}
 
 		assert.FileExists(t, marker)
+
 		bashrc, err := os.ReadFile(filepath.Join(home, ".bashrc"))
 		require.NoError(t, err)
 		assert.Equal(t, "once\n", string(bashrc), "the marker skips the second replay")
 	})
 
 	t.Run("creates the home it replays in", func(t *testing.T) {
+		t.Parallel()
+
 		config, home := newApplyConfig(t, `echo created >> .bashrc`)
 		require.NoError(t, os.RemoveAll(home))
 
@@ -253,6 +282,8 @@ esac
 	})
 
 	t.Run("leaves no marker when the replay fails", func(t *testing.T) {
+		t.Parallel()
+
 		config, _ := newApplyConfig(t, "exit 3")
 		marker := filepath.Join(t.TempDir(), "applied")
 
@@ -263,6 +294,8 @@ esac
 	})
 
 	t.Run("fails a replay that leaves the prefix empty", func(t *testing.T) {
+		t.Parallel()
+
 		prefix := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(prefix, "lost+found"), 0o755))
 		config, _ := newApplyConfig(t, "true")
@@ -283,6 +316,8 @@ esac
 }
 
 func TestEnvSeed(t *testing.T) {
+	t.Parallel()
+
 	newSource := func(t *testing.T) string {
 		t.Helper()
 
@@ -295,6 +330,8 @@ func TestEnvSeed(t *testing.T) {
 	}
 
 	t.Run("copies the source into the target and writes the marker", func(t *testing.T) {
+		t.Parallel()
+
 		source := newSource(t)
 		target := t.TempDir()
 
@@ -304,15 +341,20 @@ func TestEnvSeed(t *testing.T) {
 		bashrc, err := os.ReadFile(filepath.Join(target, ".bashrc"))
 		require.NoError(t, err)
 		assert.Equal(t, "export A=1\n", string(bashrc))
+
 		info, err := os.Stat(filepath.Join(target, ".config", "tool", "run"))
 		require.NoError(t, err)
+
 		if goruntime.GOOS != envspec.OSWindows.String() {
 			assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "keep the mode")
 		}
+
 		assert.FileExists(t, filepath.Join(target, filepath.FromSlash(seedMarker)))
 	})
 
 	t.Run("seeds a home only once", func(t *testing.T) {
+		t.Parallel()
+
 		source := newSource(t)
 		target := t.TempDir()
 		_, err := runEnvCommand(t, "seed", "--from", source, "--to", target)
@@ -326,6 +368,8 @@ func TestEnvSeed(t *testing.T) {
 	})
 
 	t.Run("seeds nothing from a missing source", func(t *testing.T) {
+		t.Parallel()
+
 		target := t.TempDir()
 
 		_, err := runEnvCommand(t, "seed", "--from", filepath.Join(t.TempDir(), "missing"), "--to", target)

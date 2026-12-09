@@ -164,11 +164,64 @@ func (f Fault) Domain() string {
 	case f.Net != nil:
 		return domainNet
 	}
+
 	return domainSensor
 }
 
 func isTrue(b *bool) bool {
 	return b != nil && *b
+}
+
+// Check checks the fault as needy does once a profile is merged: one
+// domain, only that domain's effects and triggers, and their values.
+func (f Fault) Check() error {
+	var domains []string
+
+	for _, domain := range []struct {
+		name string
+		set  bool
+	}{
+		{domainExec, f.Exec != nil},
+		{domainFile, f.File != nil},
+		{domainNet, f.Net != nil},
+		{domainSensor, f.Sensor != nil},
+	} {
+		if domain.set {
+			domains = append(domains, domain.name)
+		}
+	}
+
+	switch len(domains) {
+	case 0:
+		return errors.New("a fault names one domain: `exec`, `file`, `net` or `sensor`")
+	case 1:
+	default:
+		return fmt.Errorf("a fault names one domain, not %s", strings.Join(domains, " and "))
+	}
+
+	domain := f.Domain()
+	for _, key := range f.setKeys() {
+		if !slices.Contains(faultAllowed[domain], key) {
+			return fmt.Errorf("%s is not for %s faults; %s", key, domain, faultOffers[domain])
+		}
+	}
+
+	var err error
+
+	switch domain {
+	case domainExec:
+		err = f.checkExec()
+	case domainFile:
+		err = f.checkFile()
+	case domainNet:
+		err = f.checkNet()
+	}
+
+	if err != nil {
+		return err
+	}
+
+	return f.checkTriggers()
 }
 
 // setKeys are the effect and trigger keys the fault sets.
@@ -193,80 +246,43 @@ func (f Fault) setKeys() []string {
 		{"until", f.Until != nil},
 		{"at", f.At != nil},
 	}
+
 	var set []string
 	for _, key := range keys {
 		if key.set {
 			set = append(set, key.name)
 		}
 	}
-	return set
-}
 
-// Check checks the fault as needy does once a profile is merged: one
-// domain, only that domain's effects and triggers, and their values.
-func (f Fault) Check() error {
-	var domains []string
-	for _, domain := range []struct {
-		name string
-		set  bool
-	}{
-		{domainExec, f.Exec != nil},
-		{domainFile, f.File != nil},
-		{domainNet, f.Net != nil},
-		{domainSensor, f.Sensor != nil},
-	} {
-		if domain.set {
-			domains = append(domains, domain.name)
-		}
-	}
-	switch len(domains) {
-	case 0:
-		return errors.New("a fault names one domain: `exec`, `file`, `net` or `sensor`")
-	case 1:
-	default:
-		return fmt.Errorf("a fault names one domain, not %s", strings.Join(domains, " and "))
-	}
-	domain := f.Domain()
-	for _, key := range f.setKeys() {
-		if !slices.Contains(faultAllowed[domain], key) {
-			return fmt.Errorf("%s is not for %s faults; %s", key, domain, faultOffers[domain])
-		}
-	}
-	var err error
-	switch domain {
-	case domainExec:
-		err = f.checkExec()
-	case domainFile:
-		err = f.checkFile()
-	case domainNet:
-		err = f.checkNet()
-	}
-	if err != nil {
-		return err
-	}
-	return f.checkTriggers()
+	return set
 }
 
 func (f Fault) checkTriggers() error {
 	if p := f.Probability; p != nil && (*p < 0 || *p > 1) {
 		return fmt.Errorf("probability %v is not between 0 and 1", *p)
 	}
+
 	if f.Nth != nil && *f.Nth == 0 {
 		return errors.New("nth counts matches from 1")
 	}
+
 	if f.Times != nil && *f.Times == 0 {
 		return errors.New("times: 0 would never fire")
 	}
+
 	if f.Nth != nil && (f.Probability != nil || f.Times != nil) {
 		return errors.New("nth fires on one match; it takes no probability or times")
 	}
+
 	if f.After != nil && f.Until != nil {
 		after, errAfter := durationNanos(*f.After)
+
 		until, errUntil := durationNanos(*f.Until)
 		if errAfter == nil && errUntil == nil && !after.less(until) {
 			return errors.New("until must be later than after")
 		}
 	}
+
 	return nil
 }
 
@@ -280,47 +296,59 @@ func (a nanos) less(b nanos) bool {
 }
 
 func durationNanos(d Duration) (nanos, error) {
-	var n nanos
-	var err error
+	var (
+		n   nanos
+		err error
+	)
 	if d.number {
 		n.secs, n.nanos, err = durationFromNumber(d.text)
 	} else {
 		n.secs, n.nanos, err = durationFromString(d.text)
 	}
+
 	return n, err
 }
 
 func (f Fault) checkExec() error {
 	ends := 0
+
 	for _, set := range []bool{f.Exit != nil, f.Signal != nil, isTrue(f.Hang)} {
 		if set {
 			ends++
 		}
 	}
+
 	if ends > 1 {
 		return errors.New("an exec fault ends the command one way: exit, signal or hang")
 	}
+
 	if f.Stderr != nil && ends == 0 {
 		return errors.New("stderr is written before exit, signal or hang; add one")
 	}
+
 	if ends == 0 && f.Delay == nil {
 		return fmt.Errorf("an exec fault needs an effect; %s", faultOffers[domainExec])
 	}
+
 	if f.Exit != nil && (*f.Exit < 0 || *f.Exit > 255) {
 		return fmt.Errorf("exit %d is not an exit status (0 to 255)", *f.Exit)
 	}
+
 	if f.Signal != nil {
 		name := *f.Signal
 		if !strings.HasPrefix(name, "SIG") {
 			name = "SIG" + name
 		}
+
 		if !slices.Contains(Signals, name) {
 			return fmt.Errorf("signal %s does not end a process; one of %s", *f.Signal, strings.Join(Signals, ", "))
 		}
 	}
+
 	if strings.TrimSpace(*f.Exec) == "" {
 		return errors.New("exec needs a command pattern, such as `curl **` (`**` for every command)")
 	}
+
 	return nil
 }
 
@@ -328,9 +356,11 @@ func (f Fault) checkFile() error {
 	if f.File.Open == nil {
 		return errors.New("file: missing field `open`")
 	}
+
 	if f.Errno == nil && f.Delay == nil {
 		return fmt.Errorf("a file fault needs an effect; %s", faultOffers[domainFile])
 	}
+
 	if f.Errno != nil && !slices.Contains(FileErrnos, *f.Errno) {
 		return fmt.Errorf(
 			"errno %s cannot reach the program: sshfs turns every other SFTP status into EIO; one of %s",
@@ -338,6 +368,7 @@ func (f Fault) checkFile() error {
 			strings.Join(FileErrnos, ", "),
 		)
 	}
+
 	return nil
 }
 
@@ -348,25 +379,32 @@ func (f Fault) checkNet() error {
 	case f.Net.Connect == nil && f.Net.Request == nil:
 		return errors.New("net needs `connect: HOST` or `request: HOST`")
 	}
+
 	ends := 0
+
 	for _, set := range []bool{isTrue(f.Refuse), isTrue(f.Reset), isTrue(f.Hang), f.Status != nil} {
 		if set {
 			ends++
 		}
 	}
+
 	if ends > 1 {
 		return errors.New("a net fault fails the connection one way: refuse, reset, hang or status")
 	}
+
 	if ends == 0 && f.Delay == nil {
 		return fmt.Errorf("a net fault needs an effect; %s", faultOffers[domainNet])
 	}
+
 	if f.Status != nil {
 		if f.Net.Request == nil {
 			return errors.New("status answers a plain-HTTP request; match it with `net: { request: HOST }`")
 		}
+
 		if *f.Status < 100 || *f.Status > 599 {
 			return fmt.Errorf("status %d is not an HTTP status", *f.Status)
 		}
 	}
+
 	return nil
 }

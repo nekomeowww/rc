@@ -140,6 +140,7 @@ func TestRegistryRun(t *testing.T) {
 			Group    Group
 			Name     string
 		}
+
 		got := make([]key, 0, len(results))
 		for _, r := range results {
 			got = append(got, key{
@@ -148,6 +149,7 @@ func TestRegistryRun(t *testing.T) {
 				Name:     r.Name,
 			})
 		}
+
 		assert.Equal(t, []key{
 			{
 				Detector: testSecond,

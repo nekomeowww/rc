@@ -53,12 +53,15 @@ func ReloadingExternalServerTLSConfig(
 	if certFile == "" || keyFile == "" {
 		return nil, errors.New("both external TLS cert file and key file are required")
 	}
+
 	watcher, err := certwatcher.New(certFile, keyFile)
 	if err != nil {
 		return nil, fmt.Errorf("create external TLS certwatcher: %w", err)
 	}
+
 	go func() {
-		if startErr := watcher.Start(ctx); startErr != nil && !errors.Is(startErr, context.Canceled) {
+		startErr := watcher.Start(ctx)
+		if startErr != nil && !errors.Is(startErr, context.Canceled) {
 			ctrl.Log.WithName("data-plane-tls").Error(startErr, "External TLS certwatcher stopped", "certFile", certFile)
 		}
 	}()
@@ -70,5 +73,6 @@ func ReloadingExternalServerTLSConfig(
 	if len(nextProtos) > 0 {
 		cfg.NextProtos = slices.Clone(nextProtos)
 	}
+
 	return cfg, nil
 }

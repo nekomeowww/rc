@@ -28,6 +28,8 @@ import (
 )
 
 func TestIdleDeadlineWaitsForAColdStart(t *testing.T) {
+	t.Parallel()
+
 	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{
@@ -66,6 +68,8 @@ func TestIdleDeadlineWaitsForAColdStart(t *testing.T) {
 }
 
 func TestIdleDeadlineKeepsALongerIdleTimeoutWhileStarting(t *testing.T) {
+	t.Parallel()
+
 	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	workspace := &workspacesv1alpha1.Workspace{
 		Spec: workspacesv1alpha1.WorkspaceSpec{

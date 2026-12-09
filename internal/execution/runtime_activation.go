@@ -45,18 +45,23 @@ type RuntimeActivation struct {
 // Validate checks every activation and requires Default to name a Prefix
 // environment.
 func (activation RuntimeActivation) Validate() error {
-	if err := activation.Home.Validate(); err != nil {
+	err := activation.Home.Validate()
+	if err != nil {
 		return fmt.Errorf("home environment: %w", err)
 	}
+
 	for _, environment := range activation.Environments {
-		if err := environment.Validate(); err != nil {
+		err := environment.Validate()
+		if err != nil {
 			return err
 		}
 	}
+
 	names := lo.Map(activation.Environments, func(environment EnvironmentActivation, _ int) string { return environment.Name })
 	if duplicates := lo.FindDuplicates(names); len(duplicates) > 0 {
 		return fmt.Errorf("environment %s is listed twice", duplicates[0])
 	}
+
 	if activation.Default != "" && !lo.Contains(names, activation.Default) {
 		return fmt.Errorf("default environment %s is not a Prefix environment of the runtime", activation.Default)
 	}

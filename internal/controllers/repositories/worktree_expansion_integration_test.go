@@ -31,6 +31,7 @@ var _ = Describe("Worktree clone expansion", func() {
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "worktree-expand-"}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
 		class := &storagev1.StorageClass{
 			ObjectMeta:           metav1.ObjectMeta{GenerateName: "expandable-"},
 			Provisioner:          testCSIProvisioner,
@@ -38,6 +39,7 @@ var _ = Describe("Worktree clone expansion", func() {
 		}
 		Expect(k8sClient.Create(ctx, class)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, class)).To(Succeed()) })
+
 		scheme := runtime.NewScheme()
 		Expect(clientgoscheme.AddToScheme(scheme)).To(Succeed())
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
@@ -51,11 +53,15 @@ var _ = Describe("Worktree clone expansion", func() {
 			Controller: config.Controller{SkipNameValidation: new(true)},
 		})
 		Expect(err).NotTo(HaveOccurred())
+
 		r := &WorktreeReconciler{Client: mgr.GetClient(), Scheme: scheme, RunnerImage: syncTestRunnerImage}
 		Expect(r.SetupWithManager(mgr)).To(Succeed())
+
 		managerCtx, stop := context.WithCancel(ctx)
+
 		done := make(chan error, 1)
 		go func() { done <- mgr.Start(managerCtx) }()
+
 		DeferCleanup(func() {
 			stop()
 			Eventually(done, time.Second*10).Should(Receive(Succeed()))
@@ -73,6 +79,7 @@ var _ = Describe("Worktree clone expansion", func() {
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
 		source.Status = corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound, Capacity: source.Spec.Resources.Requests.DeepCopy()}
 		Expect(k8sClient.Status().Update(ctx, source)).To(Succeed())
+
 		size := resource.MustParse("3Gi")
 		worktree := &repositoriesv1alpha1.Worktree{
 			ObjectMeta: metav1.ObjectMeta{Name: "expand-child", Namespace: namespace.Name},
@@ -83,10 +90,12 @@ var _ = Describe("Worktree clone expansion", func() {
 		}
 		Expect(k8sClient.Create(ctx, worktree)).To(Succeed())
 		key := client.ObjectKeyFromObject(worktree)
+
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, key, worktree)).To(Succeed())
 			g.Expect(worktree.Status.VolumeClaimName).NotTo(BeEmpty())
 		}, time.Second*10).Should(Succeed())
+
 		child := new(corev1.PersistentVolumeClaim)
 		childKey := client.ObjectKey{Namespace: namespace.Name, Name: worktree.Status.VolumeClaimName}
 		Expect(k8sClient.Get(ctx, childKey, child)).To(Succeed())

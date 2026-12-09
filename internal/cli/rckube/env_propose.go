@@ -52,12 +52,15 @@ const (
 )
 
 func newEnvProposeCommand(root string) *cobra.Command {
-	var baselineFile string
-	var currentFile string
-	var baseImage string
-	var home string
-	var outputFormat string
-	var ignore []string
+	var (
+		baselineFile string
+		currentFile  string
+		baseImage    string
+		home         string
+		outputFormat string
+		ignore       []string
+	)
+
 	command := &cobra.Command{
 		Use:   "propose",
 		Short: "Propose an EnvSpec from the files this edit session changed",
@@ -73,35 +76,44 @@ func newEnvProposeCommand(root string) *cobra.Command {
 			if outputFormat != proposeOutputJSON {
 				return fmt.Errorf("unsupported output format %q: must be %s", outputFormat, proposeOutputJSON)
 			}
+
 			current, err := readCurrentEnvSpec(currentFile, baseImage, command.InOrStdin())
 			if err != nil {
 				return err
 			}
+
 			if home == "" {
 				home, err = os.UserHomeDir()
 				if err != nil {
 					return fmt.Errorf("find home directory: %w", err)
 				}
 			}
+
 			prefix := os.Getenv(execution.PrefixVariable)
+
 			baseline, err := runtime.ReadRootSnapshot(baselineFile)
 			if errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("the edit session has no baseline at %s: its editor Pod did not run rc-kube serve --%s",
 					baselineFile, execution.EditSessionFlag)
 			}
+
 			if err != nil {
 				return err
 			}
+
 			tracking := runtime.NewSessionTracking(underRoot(root, home),
 				runtime.WithTrackedPrefix(underRoot(root, prefix)),
 				runtime.WithIgnorePatterns(ignore...),
 			)
+
 			session, err := tracking.ComputeChanges(baseline)
 			if err != nil {
 				return err
 			}
+
 			changes := relativeToRoot(root, session.Changes)
 			unreadable := session.Unreadable
+
 			proposal, err := fsproposal.ComputeProposal(command.Context(), current, changes, os.DirFS(root),
 				fsproposal.WithHome(home),
 				fsproposal.WithPrefix(prefix),
@@ -109,21 +121,26 @@ func newEnvProposeCommand(root string) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
 			var emptyPrefix string
 			if prefix != "" && errors.Is(checkPrefix(underRoot(root, prefix)), errEmptyPrefix) {
 				emptyPrefix = prefix
 			}
+
 			activation, warnings := readActivation(command.Context(), proposal.Spec, root)
+
 			warnings = append(proposal.Warnings, warnings...)
 			if session.Omitted > 0 {
 				warnings = append(warnings, fmt.Sprintf("the session changed %d more files than the %d listed; they are only in the snapshot or image",
 					session.Omitted, len(session.Changes)))
 			}
+
 			if len(unreadable) > 0 {
 				listed := strings.Join(unreadable[:min(len(unreadable), maxUnreadableWarningPaths)], ", ")
 				if more := len(unreadable) - maxUnreadableWarningPaths; more > 0 {
 					listed += fmt.Sprintf(" and %d more", more)
 				}
+
 				warnings = append(warnings, fmt.Sprintf("could not read %s, so what the session changed there is unknown", listed))
 			}
 
@@ -168,13 +185,16 @@ func readCurrentEnvSpec(file string, baseImage string, stdin io.Reader) (*envspe
 		}, nil
 	}
 
-	var data []byte
-	var err error
+	var (
+		data []byte
+		err  error
+	)
 	if file == "-" {
 		data, err = io.ReadAll(stdin)
 	} else {
 		data, err = os.ReadFile(file)
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("read current envspec: %w", err)
 	}
@@ -191,6 +211,7 @@ func readActivation(
 	root string,
 ) (workspacesv1alpha1.EnvironmentActivation, []string) {
 	derived, warnings := builder.ReadActivation(ctx, spec, builder.WithActivationRoot(root))
+
 	activation := workspacesv1alpha1.EnvironmentActivation{
 		PathPrepend: slices.Clone(derived.PathPrepend),
 		ShellHooks: lo.Map(derived.ShellHooks, func(hook string, _ int) workspacesv1alpha1.EnvironmentActivationShellHook {
@@ -226,16 +247,20 @@ func relativeToRoot(root string, changes []fsproposal.Change) []fsproposal.Chang
 	if cleanRoot == "/" || cleanRoot == "." {
 		return changes
 	}
+
 	return lo.Map(changes, func(change fsproposal.Change, _ int) fsproposal.Change {
 		rel, err := filepath.Rel(cleanRoot, filepath.FromSlash(change.Path))
 		if err != nil || !filepath.IsLocal(rel) {
 			return change
 		}
+
 		if rel == "." {
 			change.Path = "/"
 			return change
 		}
+
 		change.Path = "/" + filepath.ToSlash(rel)
+
 		return change
 	})
 }

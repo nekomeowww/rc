@@ -21,6 +21,7 @@ import (
 var _ = Describe("Workspace image upgrades", func() {
 	It("starts a suspended Workspace on a changed image and keeps a running Pod", func() {
 		Expect(repositoriesv1alpha1.AddToScheme(k8sClient.Scheme())).To(Succeed())
+
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "image-upgrade-"}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
@@ -43,6 +44,7 @@ var _ = Describe("Workspace image upgrades", func() {
 		runtimePod := func() *corev1.Pod {
 			pod := new(corev1.Pod)
 			Expect(k8sClient.Get(ctx, key, pod)).To(Succeed())
+
 			return pod
 		}
 		runtimeImage := func(pod *corev1.Pod) string {
@@ -51,6 +53,7 @@ var _ = Describe("Workspace image upgrades", func() {
 					return container.Image
 				}
 			}
+
 			return ""
 		}
 		setDesiredState := func(state workspacesv1alpha1.WorkspaceDesiredState) {
@@ -62,20 +65,24 @@ var _ = Describe("Workspace image upgrades", func() {
 		// Bind the home volume: envtest has no provisioner.
 		reconcileWorkspace()
 		reconcileWorkspace()
+
 		home := new(corev1.PersistentVolumeClaim)
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: workspace.Status.HomeVolumeClaimName, Namespace: namespace.Name}, home)).To(Succeed())
 		home.Status.Phase = corev1.ClaimBound
 		Expect(k8sClient.Status().Update(ctx, home)).To(Succeed())
 
 		reconcileWorkspace()
+
 		first := runtimePod()
 		Expect(runtimeImage(first)).To(Equal(testRuntimeImage))
 		Expect(workspace.Status.RuntimeImage).To(Equal(testRuntimeImage))
 
 		By("changing spec.image while the runtime Pod runs")
+
 		workspace.Spec.Image = testUpgradedImage
 		Expect(k8sClient.Update(ctx, workspace)).To(Succeed())
 		reconcileWorkspace()
+
 		running := runtimePod()
 		Expect(running.UID).To(Equal(first.UID), "an image change does not replace the running Pod")
 		Expect(runtimeImage(running)).To(Equal(testRuntimeImage))
@@ -97,6 +104,7 @@ var _ = Describe("Workspace image upgrades", func() {
 		By("starting the Workspace again")
 		setDesiredState(workspacesv1alpha1.WorkspaceDesiredStateRunning)
 		reconcileWorkspace()
+
 		started := runtimePod()
 		Expect(runtimeImage(started)).To(Equal(testUpgradedImage))
 		Expect(workspace.Status.RuntimeImage).To(Equal(testUpgradedImage))

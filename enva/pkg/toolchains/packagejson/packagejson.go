@@ -83,9 +83,12 @@ func (e *Engine) UnmarshalJSON(data []byte) error {
 	data = bytes.TrimSpace(data)
 	if len(data) > 0 && data[0] == '[' {
 		var list []engine
-		if err := json.Unmarshal(data, &list); err != nil {
-			return err
+
+		err := json.Unmarshal(data, &list)
+		if err != nil {
+			return fmt.Errorf("unmarshal: %w", err)
 		}
+
 		if len(list) > 0 {
 			*e = Engine(list[0])
 		}
@@ -93,7 +96,12 @@ func (e *Engine) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 
-	return json.Unmarshal(data, (*engine)(e))
+	wrapErr := json.Unmarshal(data, (*engine)(e))
+	if wrapErr != nil {
+		return fmt.Errorf("unmarshal: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // VersionOf returns the version of the entry named name, or an empty string.
@@ -132,6 +140,7 @@ func (m *Manifest) packageManager() (string, string) {
 	if !ok {
 		return "", ""
 	}
+
 	version, _, _ := strings.Cut(rest, "+")
 
 	return strings.TrimSpace(name), strings.TrimSpace(version)
@@ -145,6 +154,7 @@ func Read(fsys fs.FS) (*Manifest, error) {
 		if err != nil {
 			return nil, err
 		}
+
 		if !ok {
 			continue
 		}
@@ -172,12 +182,14 @@ func Parse(name string, data []byte) (*Manifest, error) {
 	data = bytes.TrimPrefix(data, []byte("\ufeff"))
 
 	var err error
+
 	switch name {
 	case JSON5File:
 		data, err = hujson.Standardize(data)
 	case YAMLFile:
 		data, err = yamlToJSON(data)
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", name, err)
 	}
@@ -185,7 +197,9 @@ func Parse(name string, data []byte) (*Manifest, error) {
 	m := &Manifest{
 		File: name,
 	}
-	if err := json.Unmarshal(data, m); err != nil {
+
+	err = json.Unmarshal(data, m)
+	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", name, err)
 	}
 
@@ -194,12 +208,20 @@ func Parse(name string, data []byte) (*Manifest, error) {
 
 func yamlToJSON(data []byte) ([]byte, error) {
 	var doc any
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, err
+
+	err := yaml.Unmarshal(data, &doc)
+	if err != nil {
+		return nil, fmt.Errorf("unmarshal: %w", err)
 	}
+
 	if doc == nil {
 		return []byte("{}"), nil
 	}
 
-	return json.Marshal(doc)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }

@@ -58,6 +58,7 @@ func TestBuilder(t *testing.T) {
 		s := Builder{}.InstallStep(in)
 		assert.Equal(t, "overlay-tools", s.Name)
 		assert.Equal(t, wantEnv, s.Env)
+
 		activation := filepath.Join(scratch, "activation-tools.json")
 		assert.Equal(t, "cd "+testMountPath+"\n"+
 			filepath.Join(testToolsDir, "mise")+" install\n"+

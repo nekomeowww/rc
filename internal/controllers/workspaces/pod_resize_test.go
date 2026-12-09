@@ -51,6 +51,7 @@ func TestWorkspaceTopologyHashInPlaceResources(t *testing.T) {
 
 	runtimePlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 	require.NoError(t, err)
+
 	resolved := &resolvedWorkspace{
 		runtime: runtimePlatform,
 		image:   testResizeRunnerImageRef,
@@ -189,6 +190,7 @@ func TestWorkspaceInPlacePodResize(t *testing.T) {
 
 	runtimePlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 	require.NoError(t, err)
+
 	resolved := &resolvedWorkspace{
 		runtime:          runtimePlatform,
 		image:            testResizeRunnerImageRef,
@@ -365,6 +367,7 @@ func TestWorkspaceEnvironmentInPlaceEditorResize(t *testing.T) {
 	}
 	editor, err := environmentEditorPod(previous, "py-env-draft-1", testRCKubeImage)
 	require.NoError(t, err)
+
 	editor.UID = types.UID("editor-uid")
 	editor.Status.ContainerStatuses = []corev1.ContainerStatus{
 		{

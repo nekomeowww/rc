@@ -101,6 +101,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	}
 
 	var sources []detect.VersionSource
+
 	for _, name := range []string{
 		ExenvVersionFile,
 		VersionFile,
@@ -109,20 +110,24 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		if err != nil {
 			return nil, err
 		}
+
 		sources = append(sources, detect.VersionSource{
 			Version: version,
 			Source:  name,
 		})
 	}
+
 	mix, _, err := detect.ReadFile(fsys, MixFile)
 	if err != nil {
 		return nil, err
 	}
+
 	var requirement string
 	if match := mixPattern.FindStringSubmatch(string(mix)); match != nil {
 		// Elixir requirements share the RubyGems "~>" semantics.
 		requirement = versionrange.Installable(semver.RubyGems, match[1], versionrange.WithParts(2))
 	}
+
 	tool := detect.Tool(Name, append(sources,
 		detect.VersionSource{
 			Version: requirement,
@@ -138,6 +143,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	_, otp, _ := strings.Cut(tool.Version, "-otp-")
 
 	return []detect.Result{

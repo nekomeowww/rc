@@ -226,7 +226,8 @@ type Worktree struct {
 type WorktreeList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitzero"`
-	Items           []Worktree `json:"items"`
+
+	Items []Worktree `json:"items"`
 }
 
 func init() {

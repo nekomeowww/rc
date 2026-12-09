@@ -2,31 +2,125 @@ version: "2"
 run:
   allow-parallel-runners: true
 linters:
-  default: none
-  enable:
-    - copyloopvar
-    - depguard
-    - dupl
-    - errcheck
-    - ginkgolinter
-    - goconst
-    - gocyclo
-    - govet
-    - ineffassign
+  default: all
+  disable:
+    # Line length & conflicting whitespace rules (wsl_v5 is enabled).
     - lll
-    # logcheck v0.10.1 panics on packages built with Go 1.26 because it assumes
-    # every function expression has non-nil package type information.
-    - loggercheck
-    - modernize
-    - misspell
-    - nakedret
-    - prealloc
-    - revive
-    - staticcheck
-    - unconvert
-    - unparam
-    - unused
+    - nlreturn
+    - wsl
+
+    # Overly opinionated or high-noise style/complexity rules.
+    - cyclop
+    - err113
+    - exhaustruct
+    - exhaustruct_v5
+    - forbidigo
+    - forcetypeassert
+    - funlen
+    - gochecknoglobals
+    - gocognit
+    - godoclint
+    - godot
+    - godox
+    - goheader
+    - gomoddirectives
+    - gomodguard
+    - gomodguard_v2
+    - gosec
+    - grouper
+    - interfacebloat
+    - ireturn
+    - maintidx
+    - mnd
+    - nilnil
+    - testpackage
+
+    # Context-propagation rules with high false positives in K8s/CLI builders.
+    - containedctx
+    - contextcheck
   settings:
+    exhaustive:
+      default-signifies-exhaustive: true
+    nestif:
+      min-complexity: 8
+    varnamelen:
+      max-distance: 20
+      min-name-length: 3
+      ignore-type-assert-ok: true
+      ignore-map-index-ok: true
+      ignore-chan-recv-ok: true
+      ignore-names:
+        - err
+        - ok
+        - id
+        - ns
+        - ip
+        - fd
+        - fs
+        - ch
+        - ln
+        - ca
+        - td
+        - ws
+        - gw
+        - tb
+        - mu
+        - wg
+        - fn
+        - op
+        - at
+        - to
+        - by
+        - in
+        - ev
+        - os
+        - kv
+        - wd
+        - i
+        - j
+        - k
+        - v
+        - n
+      ignore-decls:
+        - c echo.Context
+        - c *echo.Context
+        - w http.ResponseWriter
+        - r *http.Request
+        - w io.Writer
+        - r io.Reader
+        - b bytes.Buffer
+        - b strings.Builder
+        - f *os.File
+        - tr *tar.Reader
+        - tw *tar.Writer
+        - t *testing.T
+        - t testing.TB
+    wrapcheck:
+      ignore-package-globs:
+        - github.com/nekomeowww/rc/*
+      extra-ignore-sigs:
+        - client.IgnoreNotFound(
+        - connectrpc.com/connect/v2.NewError(
+        - retry.RetryOnConflict(
+        - wait.PollUntilContextCancel(
+        - echo.NewHTTPError(
+        - .WriteHTTP(
+        - .Complete(
+    tagliatelle:
+      case:
+        rules:
+          json: goCamel
+          yaml: goCamel
+    importas:
+      alias:
+        - pkg: k8s.io/api/(\w+)/(v[\w\d]+)
+          alias: $1$2
+        - pkg: k8s.io/apimachinery/pkg/apis/meta/v1
+          alias: metav1
+        - pkg: k8s.io/apimachinery/pkg/api/errors
+          alias: apierrors
+        - pkg: github.com/nekomeowww/rc/apis/kubernetes/(\w+)/(v[\w\d]+)
+          alias: $1$2
     depguard:
       rules:
         forbid-sort-pkg:
@@ -54,12 +148,23 @@ linters:
     generated: lax
     rules:
       - linters:
-          - lll
+          - gochecknoinits
         path: apis/kubernetes/*
       - linters:
+          - tagliatelle
+        path: pkg/(execd|needy)/.*
+      - linters:
           - dupl
-          - lll
         path: internal/*
+      - linters:
+          - dupl
+          - noctx
+          - wrapcheck
+          - varnamelen
+        path: _test\.go$
+      - linters:
+          - noctx
+        path: test/utils/
     paths:
       - third_party$
       - builtin$

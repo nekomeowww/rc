@@ -132,61 +132,76 @@ func NewGatewayMetrics(meter metric.Meter) (*GatewayMetrics, error) {
 		meter = noop.NewMeterProvider().Meter(InstrumentationName)
 	}
 
-	m := &GatewayMetrics{}
+	item := &GatewayMetrics{}
+
 	var err error
-	if m.connectionActive, err = meter.Int64UpDownCounter(
+
+	item.connectionActive, err = meter.Int64UpDownCounter(
 		MetricDatadConnectionActive,
 		metric.WithUnit("{connection}"),
 		metric.WithDescription("Current number of active Data Plane Gateway connections by protocol."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadConnectionActive, err)
 	}
-	if m.connections, err = meter.Int64Counter(
+
+	item.connections, err = meter.Int64Counter(
 		MetricDatadConnections,
 		metric.WithUnit("{connection}"),
 		metric.WithDescription("Total number of Data Plane Gateway connections by protocol, outcome, and auth method."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadConnections, err)
 	}
-	if m.connectionDuration, err = meter.Float64Histogram(
+
+	item.connectionDuration, err = meter.Float64Histogram(
 		MetricDatadConnectionDuration,
 		metric.WithUnit("s"),
 		metric.WithDescription("Duration of Data Plane Gateway connection phases in seconds."),
 		metric.WithExplicitBucketBoundaries(gatewayConnectionDurationBuckets...),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadConnectionDuration, err)
 	}
-	if m.requests, err = meter.Int64Counter(
+
+	item.requests, err = meter.Int64Counter(
 		MetricDatadRequests,
 		metric.WithUnit("{request}"),
 		metric.WithDescription("Total number of Data Plane Gateway requests by protocol, status, and request type."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadRequests, err)
 	}
-	if m.requestDuration, err = meter.Float64Histogram(
+
+	item.requestDuration, err = meter.Float64Histogram(
 		MetricDatadRequestDuration,
 		metric.WithUnit("s"),
 		metric.WithDescription("Duration of Data Plane Gateway requests in seconds."),
 		metric.WithExplicitBucketBoundaries(gatewayRequestDurationBuckets...),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadRequestDuration, err)
 	}
-	if m.sshChannelActive, err = meter.Int64UpDownCounter(
+
+	item.sshChannelActive, err = meter.Int64UpDownCounter(
 		MetricDatadSSHChannelActive,
 		metric.WithUnit("{channel}"),
 		metric.WithDescription("Current number of active SSH channels proxied through the Data Plane Gateway."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadSSHChannelActive, err)
 	}
-	if m.ioBytes, err = meter.Int64Counter(
+
+	item.ioBytes, err = meter.Int64Counter(
 		MetricDatadIO,
 		metric.WithUnit("By"),
 		metric.WithDescription("Total bytes transferred through the Data Plane Gateway by protocol and direction."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadIO, err)
 	}
 
-	return m, nil
+	return item, nil
 }
 
 // StatusClass maps an HTTP status code to a low-cardinality status class
@@ -211,6 +226,7 @@ func (m *GatewayMetrics) AddActiveConnection(ctx context.Context, protocol strin
 	if m == nil {
 		return
 	}
+
 	m.connectionActive.Add(
 		ctx,
 		delta,
@@ -226,9 +242,11 @@ func (m *GatewayMetrics) RecordConnection(ctx context.Context, protocol, outcome
 	if m == nil {
 		return
 	}
+
 	if authMethod == "" {
 		authMethod = AuthMethodUnknown
 	}
+
 	m.connections.Add(
 		ctx,
 		1,
@@ -246,9 +264,11 @@ func (m *GatewayMetrics) RecordConnectionDuration(ctx context.Context, protocol,
 	if m == nil {
 		return
 	}
+
 	if duration < 0 {
 		duration = 0
 	}
+
 	m.connectionDuration.Record(
 		ctx,
 		duration.Seconds(),
@@ -270,9 +290,11 @@ func (m *GatewayMetrics) RecordRequest(
 	if m == nil {
 		return
 	}
+
 	if duration < 0 {
 		duration = 0
 	}
+
 	m.requests.Add(
 		ctx,
 		1,
@@ -297,6 +319,7 @@ func (m *GatewayMetrics) AddActiveSSHChannel(ctx context.Context, channelType st
 	if m == nil {
 		return
 	}
+
 	m.sshChannelActive.Add(
 		ctx,
 		delta,
@@ -311,6 +334,7 @@ func (m *GatewayMetrics) RecordIO(ctx context.Context, protocol, direction strin
 	if m == nil || n <= 0 {
 		return
 	}
+
 	m.ioBytes.Add(
 		ctx,
 		n,
@@ -333,6 +357,7 @@ func (m *GatewayMetrics) CountingReader(
 	if m == nil || r == nil {
 		return r
 	}
+
 	return &countingReader{
 		ctx:     ctx,
 		r:       r,
@@ -356,6 +381,7 @@ func (m *GatewayMetrics) CountingWriter(
 	if m == nil || w == nil {
 		return w
 	}
+
 	return &countingWriter{
 		ctx:     ctx,
 		w:       w,
@@ -379,7 +405,8 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	if n > 0 {
 		c.counter.Add(c.ctx, int64(n), c.opt)
 	}
-	return n, err
+
+	return n, err //nolint:wrapcheck // preserve io.EOF and underlying io.Reader errors
 }
 
 type countingWriter struct {
@@ -394,5 +421,6 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	if n > 0 {
 		c.counter.Add(c.ctx, int64(n), c.opt)
 	}
-	return n, err
+
+	return n, err //nolint:wrapcheck // preserve underlying io.Writer errors
 }

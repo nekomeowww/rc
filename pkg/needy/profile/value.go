@@ -27,12 +27,16 @@ func isJSONNull(data []byte) bool {
 func strictUnmarshal(data []byte, v any) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(v); err != nil {
-		return err
+
+	err := decoder.Decode(v)
+	if err != nil {
+		return fmt.Errorf("decode: %w", err)
 	}
+
 	if decoder.More() {
 		return errors.New("unexpected data after a value")
 	}
+
 	return nil
 }
 
@@ -43,12 +47,14 @@ func jsonKind(data []byte) byte {
 	if len(data) == 0 {
 		return 0
 	}
+
 	switch c := data[0]; c {
 	case '"', '{', '[', 'n':
 		return c
 	case 't', 'f':
 		return 't'
 	}
+
 	return '0'
 }
 
@@ -72,9 +78,11 @@ func NewDuration(d time.Duration) Duration {
 
 // ParseDuration checks text the way needy reads a duration string.
 func ParseDuration(text string) (Duration, error) {
-	if _, _, err := durationFromString(text); err != nil {
+	_, _, err := durationFromString(text)
+	if err != nil {
 		return Duration{}, err
 	}
+
 	return Duration{text: text}, nil
 }
 
@@ -86,21 +94,26 @@ func (d Duration) String() string {
 // Duration is the span needy reads, refused when it overflows
 // time.Duration.
 func (d Duration) Duration() (time.Duration, error) {
-	var secs uint64
-	var nanos uint32
-	var err error
+	var (
+		secs  uint64
+		nanos uint32
+		err   error
+	)
 	if d.number {
 		secs, nanos, err = durationFromNumber(d.text)
 	} else {
 		secs, nanos, err = durationFromString(d.text)
 	}
+
 	if err != nil {
 		return 0, err
 	}
+
 	span, err := humantime.Duration{Seconds: secs, Nanoseconds: nanos}.Std()
 	if err != nil {
 		return 0, fmt.Errorf("duration %s overflows time.Duration: %w", d.text, err)
 	}
+
 	return span, nil
 }
 
@@ -109,7 +122,13 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 	if d.number {
 		return []byte(d.text), nil
 	}
-	return json.Marshal(d.text)
+
+	out, err := json.Marshal(d.text)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }
 
 // UnmarshalJSON reads a duration string or a number of seconds.
@@ -119,22 +138,33 @@ func (d *Duration) UnmarshalJSON(data []byte) error {
 		return nil
 	case '"':
 		var text string
-		if err := json.Unmarshal(data, &text); err != nil {
+
+		err := json.Unmarshal(data, &text)
+		if err != nil {
+			return fmt.Errorf("unmarshal: %w", err)
+		}
+
+		_, _, err = durationFromString(text)
+		if err != nil {
 			return err
 		}
-		if _, _, err := durationFromString(text); err != nil {
-			return err
-		}
+
 		*d = Duration{text: text}
+
 		return nil
 	case '0':
 		literal := string(bytes.TrimSpace(data))
-		if _, _, err := durationFromNumber(literal); err != nil {
+
+		_, _, err := durationFromNumber(literal)
+		if err != nil {
 			return err
 		}
+
 		*d = Duration{text: literal, number: true}
+
 		return nil
 	}
+
 	return fmt.Errorf(
 		"invalid duration %s: expected a duration such as 500ms, 2s, 10m or 3d4h, or a number of seconds",
 		data,
@@ -144,21 +174,27 @@ func (d *Duration) UnmarshalJSON(data []byte) error {
 func durationFromNumber(literal string) (uint64, uint32, error) {
 	if isIntegerLiteral(literal) {
 		if strings.HasPrefix(literal, "-") {
-			if n, err := strconv.ParseInt(literal, 10, 64); err == nil && n == 0 {
+			n, err := strconv.ParseInt(literal, 10, 64)
+			if err == nil && n == 0 {
 				return 0, 0, nil
 			}
+
 			return 0, 0, fmt.Errorf("invalid duration %s", literal)
 		}
+
 		secs, err := strconv.ParseUint(literal, 10, 64)
 		if err != nil {
 			return 0, 0, fmt.Errorf("invalid duration %s", literal)
 		}
+
 		return secs, 0, nil
 	}
+
 	f, err := strconv.ParseFloat(literal, 64)
 	if err != nil {
 		return 0, 0, fmt.Errorf("invalid duration %s", literal)
 	}
+
 	return durationFromSeconds(f)
 }
 
@@ -167,11 +203,14 @@ func durationFromSeconds(secs float64) (uint64, uint32, error) {
 	if math.IsNaN(secs) || math.IsInf(secs, 0) || secs < 0 || secs >= math.Ldexp(1, 64) {
 		return 0, 0, fmt.Errorf("invalid duration %v", secs)
 	}
+
 	whole, frac := math.Modf(secs)
+
 	nanos := math.Round(frac * 1e9)
 	if nanos >= 1e9 {
 		return uint64(whole) + 1, 0, nil
 	}
+
 	return uint64(whole), uint32(nanos), nil
 }
 
@@ -182,10 +221,12 @@ func durationFromString(text string) (uint64, uint32, error) {
 	if f, ok := rustParseFloatAny(text); ok {
 		return durationFromSeconds(f)
 	}
+
 	d, err := humantime.Parse(text)
 	if err != nil {
 		return 0, 0, fmt.Errorf("invalid duration %q: %w", text, err)
 	}
+
 	return d.Seconds, d.Nanoseconds, nil
 }
 
@@ -198,17 +239,21 @@ func rustParseFloatAny(text string) (float64, bool) {
 		if strings.HasPrefix(text, "-") {
 			return math.Inf(-1), true
 		}
+
 		return math.Inf(1), true
 	case "nan":
 		return math.NaN(), true
 	}
+
 	if !rustFloat.MatchString(text) {
 		return 0, false
 	}
+
 	f, err := strconv.ParseFloat(text, 64)
 	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return 0, false
 	}
+
 	return f, true
 }
 
@@ -227,9 +272,11 @@ func NewByteSizeMiB(n uint64) ByteSize {
 
 // ParseByteSize checks text the way needy reads a size string.
 func ParseByteSize(text string) (ByteSize, error) {
-	if _, err := byteSizeFromString(text); err != nil {
+	_, err := byteSizeFromString(text)
+	if err != nil {
 		return ByteSize{}, err
 	}
+
 	return ByteSize{text: text}, nil
 }
 
@@ -243,10 +290,12 @@ func (s ByteSize) Bytes() (uint64, error) {
 	if s.number {
 		n, err := strconv.ParseUint(s.text, 10, 64)
 		if err != nil {
-			return 0, err
+			return 0, fmt.Errorf("parse uint: %w", err)
 		}
+
 		return n * mib, nil
 	}
+
 	return byteSizeFromString(s.text)
 }
 
@@ -255,7 +304,13 @@ func (s ByteSize) MarshalJSON() ([]byte, error) {
 	if s.number {
 		return []byte(s.text), nil
 	}
-	return json.Marshal(s.text)
+
+	out, err := json.Marshal(s.text)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }
 
 // UnmarshalJSON reads a size string or a whole number of MiB.
@@ -265,38 +320,53 @@ func (s *ByteSize) UnmarshalJSON(data []byte) error {
 		return nil
 	case '"':
 		var text string
-		if err := json.Unmarshal(data, &text); err != nil {
+
+		err := json.Unmarshal(data, &text)
+		if err != nil {
+			return fmt.Errorf("unmarshal: %w", err)
+		}
+
+		_, err = byteSizeFromString(text)
+		if err != nil {
 			return err
 		}
-		if _, err := byteSizeFromString(text); err != nil {
-			return err
-		}
+
 		*s = ByteSize{text: text}
+
 		return nil
 	case '0':
 		literal := string(bytes.TrimSpace(data))
-		if _, err := strconv.ParseUint(literal, 10, 64); err != nil || !isIntegerLiteral(literal) {
+
+		_, err := strconv.ParseUint(literal, 10, 64)
+		if err != nil || !isIntegerLiteral(literal) {
 			return fmt.Errorf("invalid size %s: expected a size such as 512MiB or 16GiB, or a number of MiB", literal)
 		}
+
 		*s = ByteSize{text: literal, number: true}
+
 		return nil
 	}
+
 	return fmt.Errorf("invalid size %s: expected a size such as 512MiB or 16GiB, or a number of MiB", data)
 }
 
 func byteSizeFromString(text string) (uint64, error) {
 	text = strings.TrimFunc(text, unicode.IsSpace)
+
 	split := strings.IndexFunc(text, func(r rune) bool {
 		return (r < '0' || r > '9') && r != '.'
 	})
 	if split < 0 {
 		split = len(text)
 	}
+
 	number, ok := rustParseFloatAny(text[:split])
 	if !ok {
 		return 0, fmt.Errorf("invalid size %q", text)
 	}
+
 	var unit float64
+
 	switch u := strings.TrimFunc(text[split:], unicode.IsSpace); u {
 	case "", "M", "MiB", "MB":
 		unit = mib
@@ -307,10 +377,12 @@ func byteSizeFromString(text string) (uint64, error) {
 	default:
 		return 0, fmt.Errorf("invalid size unit %q in %q; use MiB, GiB or TiB", u, text)
 	}
+
 	total := math.Round(number * unit)
 	if total >= math.Ldexp(1, 64) {
 		return math.MaxUint64, nil
 	}
+
 	return uint64(total), nil
 }
 
@@ -329,9 +401,10 @@ type Words struct {
 func NewWords(words ...string) Words {
 	items := make([]json.RawMessage, 0, len(words))
 	for _, word := range words {
-		literal, _ := json.Marshal(word)
+		literal, _ := json.Marshal(word) //nolint:errchkjson // marshaling a Go string never fails
 		items = append(items, literal)
 	}
+
 	return Words{items: items}
 }
 
@@ -350,23 +423,37 @@ func (w Words) Values() []string {
 	if w.isText {
 		return strings.FieldsFunc(w.text, unicode.IsSpace)
 	}
+
 	words := make([]string, 0, len(w.items))
 	for _, item := range w.items {
 		word, _ := wordText(item)
 		words = append(words, word)
 	}
+
 	return words
 }
 
 // MarshalJSON writes the words as written: a string, or a list.
 func (w Words) MarshalJSON() ([]byte, error) {
 	if w.isText {
-		return json.Marshal(w.text)
+		out, err := json.Marshal(w.text)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	}
+
 	if w.items == nil {
 		return []byte("[]"), nil
 	}
-	return json.Marshal(w.items)
+
+	out, err := json.Marshal(w.items)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }
 
 // UnmarshalJSON reads a list of words or one string.
@@ -376,27 +463,38 @@ func (w *Words) UnmarshalJSON(data []byte) error {
 		return nil
 	case '"':
 		var text string
-		if err := json.Unmarshal(data, &text); err != nil {
-			return err
+
+		err := json.Unmarshal(data, &text)
+		if err != nil {
+			return fmt.Errorf("unmarshal: %w", err)
 		}
+
 		*w = WordsFromString(text)
+
 		return nil
 	case '[':
 		var items []json.RawMessage
-		if err := json.Unmarshal(data, &items); err != nil {
-			return err
+
+		err := json.Unmarshal(data, &items)
+		if err != nil {
+			return fmt.Errorf("unmarshal: %w", err)
 		}
+
 		for _, item := range items {
-			if _, err := wordText(item); err != nil {
+			_, err := wordText(item)
+			if err != nil {
 				return err
 			}
 		}
+
 		*w = Words{items: items}
 		if w.items == nil {
 			w.items = []json.RawMessage{}
 		}
+
 		return nil
 	}
+
 	return fmt.Errorf("invalid words %s: expected a list of words or one space-separated string", data)
 }
 
@@ -406,8 +504,13 @@ func wordText(item json.RawMessage) (string, error) {
 	switch jsonKind(item) {
 	case '"':
 		var word string
+
 		err := json.Unmarshal(item, &word)
-		return word, err
+		if err != nil {
+			return word, fmt.Errorf("unmarshal: %w", err)
+		}
+
+		return word, nil
 	case 't':
 		return string(bytes.TrimSpace(item)), nil
 	case '0':
@@ -415,11 +518,14 @@ func wordText(item json.RawMessage) (string, error) {
 		if isIntegerLiteral(literal) {
 			return literal, nil
 		}
+
 		f, err := strconv.ParseFloat(literal, 64)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("parse float: %w", err)
 		}
+
 		return strconv.FormatFloat(f, 'f', -1, 64), nil
 	}
+
 	return "", fmt.Errorf("invalid word %s: expected a word", item)
 }

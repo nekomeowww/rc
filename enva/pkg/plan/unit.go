@@ -74,6 +74,7 @@ func (u Unit) ID() string {
 	if dir == "" {
 		dir = "."
 	}
+
 	id := dir + ":" + u.Kind.String()
 	if u.Name != "" {
 		id += "/" + u.Name
@@ -97,28 +98,36 @@ func (u Unit) Validate() error {
 	if !u.Kind.Valid() {
 		return fmt.Errorf("unit %s has unknown kind %q", u.ID(), u.Kind)
 	}
+
 	if u.Dir != "" {
-		if _, err := fspath.NewRel(u.Dir); err != nil {
+		_, err := fspath.NewRel(u.Dir)
+		if err != nil {
 			return fmt.Errorf("unit %s has directory %q outside the repository: %w", u.ID(), u.Dir, err)
 		}
 	}
+
 	if u.Kind == UnitKindTool && u.Name == "" {
 		return fmt.Errorf("unit %s has no name", u.ID())
 	}
+
 	if u.Kind == UnitKindTool && u.Version == "" && !u.ProjectScoped {
 		return fmt.Errorf("unit %s has no version and is not scoped to its project", u.ID())
 	}
 
 	var errs []error
+
 	for _, name := range slices.Sorted(maps.Keys(u.Inputs)) {
-		if rel, err := fspath.NewRel(name); err != nil || rel.IsZero() {
+		rel, err := fspath.NewRel(name)
+		if err != nil || rel.IsZero() {
 			errs = append(errs, fmt.Errorf("unit %s has input %q outside its directory", u.ID(), name))
 		}
+
 		if !digestPattern.MatchString(u.Inputs[name]) {
 			errs = append(errs, fmt.Errorf("unit %s has input %q with digest %q, not sha256:<hex>",
 				u.ID(), name, u.Inputs[name]))
 		}
 	}
+
 	if u.LockFile != "" {
 		if _, ok := u.Inputs[u.LockFile]; !ok {
 			errs = append(errs, fmt.Errorf("unit %s names lockfile %q that is not among its inputs", u.ID(), u.LockFile))

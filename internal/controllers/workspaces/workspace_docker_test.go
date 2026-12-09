@@ -43,6 +43,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 	newBaseResolved := func(t *testing.T, ws *workspacesv1alpha1.Workspace) *resolvedWorkspace {
 		t.Helper()
+
 		rt, err := rcplatform.Resolve(rcplatform.Target{
 			OS: corev1.Linux,
 			Placement: rcplatform.Placement{
@@ -53,6 +54,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 			},
 		})
 		require.NoError(t, err)
+
 		return &resolvedWorkspace{
 			runtime:  rt,
 			lxcfsDir: "/var/lib/lxcfs",
@@ -61,6 +63,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 	t.Run("rejects when controller has no Docker RuntimeClass", func(t *testing.T) {
 		t.Parallel()
+
 		ws := &workspacesv1alpha1.Workspace{
 			ObjectMeta: metav1.ObjectMeta{Name: "ws-1", Namespace: testNamespace},
 			Spec: workspacesv1alpha1.WorkspaceSpec{
@@ -78,6 +81,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 	t.Run("rejects conflicting spec.runtimeClassName", func(t *testing.T) {
 		t.Parallel()
+
 		gvisor := "gvisor"
 		ws := &workspacesv1alpha1.Workspace{
 			ObjectMeta: metav1.ObjectMeta{Name: "ws-2", Namespace: testNamespace},
@@ -101,6 +105,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 	t.Run("merges placement, skips LXCFS, and provisions persistent Docker PVC", func(t *testing.T) {
 		t.Parallel()
+
 		ws := &workspacesv1alpha1.Workspace{
 			ObjectMeta: metav1.ObjectMeta{Name: "ws-3", Namespace: testNamespace, UID: types.UID("uid-3")},
 			Spec: workspacesv1alpha1.WorkspaceSpec{

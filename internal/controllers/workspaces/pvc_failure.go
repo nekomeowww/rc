@@ -27,17 +27,22 @@ import (
 
 func (r *WorkspaceReconciler) persistentVolumeClaimFailure(ctx context.Context, claim *corev1.PersistentVolumeClaim) (string, string, error) {
 	events := new(corev1.EventList)
-	if err := r.List(ctx, events, client.InNamespace(claim.Namespace)); err != nil {
+
+	err := r.List(ctx, events, client.InNamespace(claim.Namespace))
+	if err != nil {
 		return "", "", fmt.Errorf("list PersistentVolumeClaim Events: %w", err)
 	}
+
 	for _, v := range slices.Backward(events.Items) {
 		event := &v
 		if event.Type != corev1.EventTypeWarning || event.InvolvedObject.Kind != persistentVolumeClaimKind || event.InvolvedObject.Name != claim.Name {
 			continue
 		}
+
 		if claim.UID != "" && event.InvolvedObject.UID != "" && event.InvolvedObject.UID != claim.UID {
 			continue
 		}
+
 		return "StorageProvisioningFailed", fmt.Sprintf("PersistentVolumeClaim provisioning failed: %s: %s", event.Reason, event.Message), nil
 	}
 

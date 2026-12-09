@@ -79,9 +79,13 @@ func newEnvironmentsClient(t *testing.T) client.Client {
 }
 
 func TestResolveEnvironments(t *testing.T) {
+	t.Parallel()
+
 	kube := newEnvironmentsClient(t)
 
 	t.Run("lists every environment and marks the default", func(t *testing.T) {
+		t.Parallel()
+
 		references, placement, err := resolveEnvironments(context.Background(), kube, "default", []string{"py", testHomeEnvironment, testNodeEnvironment}, "py")
 		require.NoError(t, err)
 
@@ -102,6 +106,8 @@ func TestResolveEnvironments(t *testing.T) {
 	})
 
 	t.Run("takes placement from the first Prefix environment without a Home one", func(t *testing.T) {
+		t.Parallel()
+
 		_, placement, err := resolveEnvironments(context.Background(), kube, "default", []string{testNodeEnvironment, "py"}, "")
 		require.NoError(t, err)
 
@@ -110,6 +116,8 @@ func TestResolveEnvironments(t *testing.T) {
 	})
 
 	t.Run("returns nothing without environments", func(t *testing.T) {
+		t.Parallel()
+
 		references, placement, err := resolveEnvironments(context.Background(), kube, "default", nil, "")
 		require.NoError(t, err)
 
@@ -163,6 +171,8 @@ func TestResolveEnvironments(t *testing.T) {
 		},
 	} {
 		t.Run("rejects "+tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			_, _, err := resolveEnvironments(context.Background(), kube, "default", tt.names, tt.defaultName)
 
 			require.ErrorContains(t, err, tt.wantErr)

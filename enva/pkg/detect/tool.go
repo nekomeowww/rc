@@ -24,6 +24,7 @@ func Tool(name string, sources ...VersionSource) Result {
 		Group: GroupTool,
 		Name:  name,
 	}
+
 	for _, s := range sources {
 		if version := strings.TrimSpace(s.Version); version != "" {
 			result.Version = version
@@ -44,6 +45,7 @@ func FindFirst(fsys fs.FS, names ...string) (string, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
+
 		if err != nil {
 			return "", fmt.Errorf("stat %s: %w", name, err)
 		}

@@ -156,6 +156,7 @@ func TestFeatureMetadataCheckAllowed(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
+
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantSubstr)
 		})

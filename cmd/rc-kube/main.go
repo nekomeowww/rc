@@ -32,22 +32,32 @@ import (
 )
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	program := strings.TrimSuffix(strings.ToLower(filepath.Base(os.Args[0])), ".exe")
 	command := rckube.NewCommand()
 	prefix := "rc-kube"
+
 	if program == runtime.EnvaName {
 		command = rckube.NewEnvaCommand()
 		prefix = runtime.EnvaName
 	}
 
-	if err := command.ExecuteContext(ctx); err != nil {
+	err := command.ExecuteContext(ctx)
+	if err != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-			os.Exit(exitErr.ExitCode())
+			return exitErr.ExitCode()
 		}
+
 		_, _ = fmt.Fprintf(os.Stderr, "%s: error: %v\n", prefix, err)
-		os.Exit(2)
+
+		return 2
 	}
+
+	return 0
 }

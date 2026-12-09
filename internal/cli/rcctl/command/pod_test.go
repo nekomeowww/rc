@@ -10,13 +10,15 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
-func parseRuntimePodFlags(t *testing.T, arguments ...string) RuntimePodOptions {
+func parseRuntimePodFlags(t *testing.T, arguments ...string) *RuntimePodOptions {
 	t.Helper()
+
 	flags := pflag.NewFlagSet("runtime-pod", pflag.ContinueOnError)
 	options := new(RuntimePodOptions)
 	options.AddFlags(flags)
 	require.NoError(t, flags.Parse(arguments))
-	return *options
+
+	return options
 }
 
 func TestRuntimePodOptionsBuildMetadataAndPriority(t *testing.T) {
@@ -57,6 +59,7 @@ func TestRuntimePodOptionsOmitEmptyMetadata(t *testing.T) {
 
 func TestRuntimePodOptionsRejectInvalidValues(t *testing.T) {
 	t.Parallel()
+
 	for name, arguments := range map[string][]string{
 		"missing value separator": {"--pod-label=tenant"},
 		"reserved label":          {"--pod-label=workspaces.rc.ayaka.io/workspace=other"},
@@ -69,7 +72,7 @@ func TestRuntimePodOptionsRejectInvalidValues(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, _, err := parseRuntimePodFlags(t, arguments...).Resolve()
-			assert.Error(t, err)
+			require.Error(t, err)
 		})
 	}
 }

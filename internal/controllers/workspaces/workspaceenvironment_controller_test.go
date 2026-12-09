@@ -139,10 +139,12 @@ func TestEnvironmentEditorPodSupportsPasswordlessSudo(t *testing.T) {
 
 func TestWorkspaceEnvironmentReplacesEditorAfterSpecChange(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "editor-update", Namespace: testNamespace, UID: types.UID("environment-uid"), Generation: 2},
 		Spec:       workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: "workspace:v2"},
@@ -165,7 +167,7 @@ func TestWorkspaceEnvironmentReplacesEditorAfterSpecChange(t *testing.T) {
 
 	_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)
-	assert.Error(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(editor), new(corev1.Pod)), "remove the editor rendered for the previous generation")
+	require.Error(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(editor), new(corev1.Pod)), "remove the editor rendered for the previous generation")
 	persisted := new(workspacesv1alpha1.WorkspaceEnvironment)
 	require.NoError(t, kubeClient.Get(ctx, key, persisted))
 	draftReady := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
@@ -183,6 +185,7 @@ func TestWorkspaceEnvironmentReconcileCommitsIdleDraft(t *testing.T) {
 	scheme := runtime.NewScheme()
 	requirements.NoError(corev1.AddToScheme(scheme), "register core API types")
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "python", Namespace: testNamespace, UID: types.UID("environment-uid")},
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
@@ -202,6 +205,7 @@ func TestWorkspaceEnvironmentReconcileCommitsIdleDraft(t *testing.T) {
 	requirements.NoError(controllerutil.SetControllerReference(environment, current, scheme), "own current PVC")
 	requirements.NoError(controllerutil.SetControllerReference(environment, draft, scheme), "own draft PVC")
 	requirements.NoError(controllerutil.SetControllerReference(environment, editor, scheme), "own editor Pod")
+
 	current.Status.Phase = corev1.ClaimBound
 	draft.Status.Phase = corev1.ClaimBound
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
@@ -214,11 +218,13 @@ func TestWorkspaceEnvironmentReconcileCommitsIdleDraft(t *testing.T) {
 
 	_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	requirements.NoError(err, "stop editor before commit")
+
 	deletedEditor := new(corev1.Pod)
-	assertions.Error(kubeClient.Get(ctx, types.NamespacedName{Name: editor.Name, Namespace: editor.Namespace}, deletedEditor), "editor Pod is removed before promotion")
+	require.Error(t, kubeClient.Get(ctx, types.NamespacedName{Name: editor.Name, Namespace: editor.Namespace}, deletedEditor), "editor Pod is removed before promotion")
 
 	_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	requirements.NoError(err, "promote idle draft")
+
 	persisted := new(workspacesv1alpha1.WorkspaceEnvironment)
 	requirements.NoError(kubeClient.Get(ctx, key, persisted), "get committed Environment")
 	assertions.Equal(int64(2), persisted.Status.CurrentRevision, "advance content revision")
@@ -230,6 +236,7 @@ func TestWorkspaceEnvironmentReconcileCommitsIdleDraft(t *testing.T) {
 	requirements.Len(persisted.Status.Revisions, 1, "the blank revision it was drafted from holds nothing, and nothing pins it")
 	assertions.Equal(int64(2), persisted.Status.Revisions[0].Revision)
 	assertions.Equal(draft.Name, persisted.Status.Revisions[0].VolumeClaimName)
+
 	oldCurrent := new(corev1.PersistentVolumeClaim)
 	assertions.True(apierrors.IsNotFound(kubeClient.Get(ctx, types.NamespacedName{Name: current.Name, Namespace: current.Namespace}, oldCurrent)), "collect the blank revision's PVC")
 }
@@ -240,6 +247,7 @@ func TestWorkspaceEnvironmentImageOnlyAdvancesOnCommit(t *testing.T) {
 	scheme := runtime.NewScheme()
 	requirements.NoError(corev1.AddToScheme(scheme), "register core API types")
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "image-snapshot", Namespace: testNamespace, UID: types.UID("environment-uid")},
 		Spec:       workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: "workspace:new", Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("10Gi")}},
@@ -254,6 +262,7 @@ func TestWorkspaceEnvironmentImageOnlyAdvancesOnCommit(t *testing.T) {
 
 	_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
 	requirements.NoError(err, "reconcile edited image without commit")
+
 	persisted := new(workspacesv1alpha1.WorkspaceEnvironment)
 	requirements.NoError(kubeClient.Get(context.Background(), key, persisted), "get reconciled Environment")
 	requirements.Equal("workspace:committed", persisted.Status.CurrentImage, "retain committed image until commit")
@@ -261,9 +270,11 @@ func TestWorkspaceEnvironmentImageOnlyAdvancesOnCommit(t *testing.T) {
 
 func TestEnvironmentRejectsForeignDraftBeforeMountOrCommit(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "owner-check", Namespace: testNamespace, UID: "environment", Generation: 1},
 		Spec:       workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRuntimeImage, Commit: 1, Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")}},
@@ -289,6 +300,7 @@ func TestEnvironmentRejectsForeignDraftBeforeMountOrCommit(t *testing.T) {
 	require.NotNil(t, condition)
 	require.Equal(t, "VolumeClaimConflict", condition.Reason)
 	require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(draft), draft), "do not delete foreign data")
+
 	pods := new(corev1.PodList)
 	require.NoError(t, kube.List(t.Context(), pods))
 	require.Empty(t, pods.Items, "do not mount foreign data")
@@ -296,9 +308,11 @@ func TestEnvironmentRejectsForeignDraftBeforeMountOrCommit(t *testing.T) {
 
 func TestWorkspaceEnvironmentWithoutAnImageNeedsARunnerImage(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "imageless", Namespace: testNamespace, UID: types.UID("environment-uid")},
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{

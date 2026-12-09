@@ -18,12 +18,15 @@ import (
 )
 
 func TestWorktreeClaimWatch(t *testing.T) {
+	t.Parallel()
+
 	// ROOT CAUSE:
 	// Every PVC event listed all Repositories and Worktrees in its namespace,
 	// while child PVCs also passed through a separate Owns handler. Route children
 	// directly by controller owner and query only indexed Repository dependents.
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
 	worktree := &repositoriesv1alpha1.Worktree{
 		ObjectMeta: metav1.ObjectMeta{Name: "watch-dependent", Namespace: metav1.NamespaceDefault},
 		Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "parent"}},
@@ -42,7 +45,9 @@ func TestWorktreeClaimWatch(t *testing.T) {
 	foreignOwner := repositoryOwner
 	foreignOwner.APIVersion = "unrelated.example/v1"
 	nonController := repositoryOwner
+
 	nonController.Controller = nil
+
 	for _, tt := range []struct {
 		name      string
 		namespace string
@@ -58,22 +63,29 @@ func TestWorktreeClaimWatch(t *testing.T) {
 		{name: "non-controller owner", namespace: worktree.Namespace, owner: &nonController},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			lists := 0
 			checked := interceptor.NewClient(c, interceptor.Funcs{
 				List: func(ctx context.Context, kubeClient client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 					lists++
+
 					require.IsType(t, &repositoriesv1alpha1.WorktreeList{}, list, "PVC events must never list Repositories")
+
 					options := new(client.ListOptions).ApplyOptions(opts)
 					require.Equal(t, tt.namespace, options.Namespace)
 					require.NotNil(t, options.FieldSelector, "namespace-wide Worktree scans are forbidden")
 					assert.Equal(t, "spec.repositoryRef.name=parent", options.FieldSelector.String())
+
 					return kubeClient.List(ctx, list, opts...)
 				},
 			})
+
 			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "distinct-pvc-name", Namespace: tt.namespace}}
 			if tt.owner != nil {
 				claim.OwnerReferences = []metav1.OwnerReference{*tt.owner}
 			}
+
 			r := &WorktreeReconciler{Client: checked, APIReader: checked}
 			assert.Equal(t, tt.want, r.worktreesForClaim(t.Context(), claim))
 			assert.Equal(t, tt.lists, lists)

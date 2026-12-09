@@ -18,6 +18,7 @@ package workspaces
 
 import (
 	"context"
+	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -41,6 +42,7 @@ func executionPodNames(object client.Object) []string {
 	if name == "" {
 		return nil
 	}
+
 	return []string{name}
 }
 
@@ -48,6 +50,7 @@ func executionPodNames(object client.Object) []string {
 // their storage or lifecycle. A nil object means the original target is gone.
 func readExecutionTarget(ctx context.Context, reader client.Reader, process *workspacesv1alpha1.WorkspaceExec) (client.Object, error) {
 	var target client.Object
+
 	switch process.Spec.TargetRef.Kind {
 	case workspacesv1alpha1.WorkspaceExecTargetWorkspace:
 		target = new(workspacesv1alpha1.Workspace)
@@ -56,13 +59,17 @@ func readExecutionTarget(ctx context.Context, reader client.Reader, process *wor
 	default:
 		return nil, nil
 	}
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: process.Namespace, Name: process.Spec.TargetRef.Name}, target); err != nil {
+
+	err := reader.Get(ctx, client.ObjectKey{Namespace: process.Namespace, Name: process.Spec.TargetRef.Name}, target)
+	if err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
+
 	owner := metav1.GetControllerOf(process)
 	if owner == nil || owner.APIVersion != workspacesv1alpha1.GroupVersion.String() || owner.Kind != string(process.Spec.TargetRef.Kind) || owner.Name != process.Spec.TargetRef.Name || owner.UID == "" || target.GetUID() == "" || owner.UID != target.GetUID() {
 		return nil, nil
 	}
+
 	return target, nil
 }
 
@@ -73,6 +80,7 @@ func retentionTargetForProcess(kind workspacesv1alpha1.WorkspaceExecTargetKind) 
 		if !ok || process.Spec.TargetRef.Kind != kind {
 			return nil
 		}
+
 		return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: process.Namespace, Name: process.Spec.TargetRef.Name}}}
 	}
 }
@@ -83,7 +91,14 @@ func (r *WorkspaceExecReconciler) ensureExecutionCompletedAt(ctx context.Context
 	if process.Status.CompletedAt != nil {
 		return nil
 	}
+
 	now := metav1.Now()
 	process.Status.CompletedAt = &now
-	return r.Status().Update(ctx, process)
+
+	wrapErr := r.Status().Update(ctx, process)
+	if wrapErr != nil {
+		return fmt.Errorf("update: %w", wrapErr)
+	}
+
+	return nil
 }

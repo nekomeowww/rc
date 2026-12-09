@@ -70,35 +70,44 @@ func WithServices(services []processruntime.Service, log io.Writer) SupervisorOp
 // those variables from this process, so no other process inherits them.
 func PrepareServices(encoded string) ([]processruntime.Service, error) {
 	var services []processruntime.Service
+
 	if encoded != "" {
 		var err error
+
 		services, err = processruntime.DecodeServices(encoded)
 		if err != nil {
 			return nil, err
 		}
 	}
+
 	for index := range services {
 		service := &services[index]
 		for name, source := range service.EnvironmentFrom {
 			if !strings.HasPrefix(source, processruntime.ServiceEnvironmentPrefix) {
 				return nil, fmt.Errorf("service %s variable %s must come from a %s variable", service.Name, name, processruntime.ServiceEnvironmentPrefix)
 			}
+
 			value, found := os.LookupEnv(source)
 			if !found {
 				// Kubernetes leaves an optional reference to a missing key unset.
 				continue
 			}
+
 			if service.Environment == nil {
 				service.Environment = make(map[string]string)
 			}
+
 			service.Environment[name] = value
 		}
+
 		service.EnvironmentFrom = nil
 	}
+
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
 		if strings.HasPrefix(strings.ToUpper(name), processruntime.ServiceEnvironmentPrefix) {
-			if err := os.Unsetenv(name); err != nil {
+			err := os.Unsetenv(name)
+			if err != nil {
 				return nil, fmt.Errorf("remove service variable %s: %w", name, err)
 			}
 		}
@@ -123,16 +132,22 @@ func (supervisor *Supervisor) runServices(ctx context.Context, endpoint string) 
 func (supervisor *Supervisor) keepServiceRunning(ctx context.Context, service processruntime.Service, endpoint string) {
 	backoff := supervisor.serviceBackoff
 	delay := backoff.initial
+
 	for ctx.Err() == nil {
 		started := time.Now()
+
 		outcome := supervisor.runService(ctx, service, endpoint, started)
+
 		if ctx.Err() != nil {
 			return
 		}
+
 		if time.Since(started) >= backoff.reset {
 			delay = backoff.initial
 		}
+
 		_, _ = fmt.Fprintf(supervisor.serviceLog, "rc-kube: service %s %s; restarting in %s\n", service.Name, outcome, delay)
+
 		timer := time.NewTimer(delay)
 		select {
 		case <-timer.C:
@@ -140,6 +155,7 @@ func (supervisor *Supervisor) keepServiceRunning(ctx context.Context, service pr
 			timer.Stop()
 			return
 		}
+
 		delay = min(delay*2, backoff.max)
 	}
 }
@@ -149,13 +165,16 @@ func (supervisor *Supervisor) keepServiceRunning(ctx context.Context, service pr
 // the run ended.
 func (supervisor *Supervisor) runService(ctx context.Context, service processruntime.Service, endpoint string, now time.Time) string {
 	id := serviceIDPrefix + service.Name + "_" + now.UTC().Format("20060102T150405.000000000Z")
+
 	environment := maps.Clone(service.Environment)
 	if environment == nil {
 		environment = make(map[string]string)
 	}
+
 	if _, exists := environment[EndpointVariable]; !exists {
 		environment[EndpointVariable] = endpoint
 	}
+
 	request := processruntime.StartRequest{
 		ID:               id,
 		UID:              id,
@@ -164,26 +183,33 @@ func (supervisor *Supervisor) runService(ctx context.Context, service processrun
 		DefaultDirectory: processruntime.DefaultDirectoryWorkspace,
 		Environment:      environment,
 	}
-	if _, err := supervisor.start(ctx, request, false); err != nil {
+
+	_, err := supervisor.start(ctx, request, false)
+	if err != nil {
 		return fmt.Sprintf("could not start: %v", err)
 	}
+
 	defer supervisor.pruneServiceRuns(service.Name)
+
 	process, err := supervisor.process(id)
 	if err != nil {
 		return "was removed"
 	}
+
 	select {
 	case <-process.exit:
 	case <-ctx.Done():
 		_, _ = supervisor.Stop(id)
 		return "stopped"
 	}
+
 	state, err := supervisor.Inspect(id)
 	if err != nil || state.ExitCode == nil {
 		return "exited"
 	}
+
 	if state.Reason != "" && state.PID == 0 {
-		return fmt.Sprintf("could not start: %s", state.Reason)
+		return "could not start: " + state.Reason
 	}
 
 	return fmt.Sprintf("exited with code %d", *state.ExitCode)

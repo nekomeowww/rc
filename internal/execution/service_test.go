@@ -30,6 +30,7 @@ const (
 
 func TestServicesRoundTrip(t *testing.T) {
 	t.Parallel()
+
 	services := []Service{
 		{
 			Name:             testServiceName,
@@ -50,6 +51,7 @@ func TestServicesRoundTrip(t *testing.T) {
 
 func TestDecodeServicesRejectsInvalidEntries(t *testing.T) {
 	t.Parallel()
+
 	for _, testCase := range []struct {
 		name     string
 		services []Service
@@ -86,6 +88,7 @@ func TestDecodeServicesRejectsInvalidEntries(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
+
 			encoded, err := EncodeServices(testCase.services)
 			require.NoError(t, err)
 			_, err = DecodeServices(encoded)

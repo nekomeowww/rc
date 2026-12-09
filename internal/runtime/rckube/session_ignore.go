@@ -69,25 +69,31 @@ func newSessionIgnore(home string, patterns []string) sessionIgnore {
 	ignore := sessionIgnore{
 		home: homeAbs,
 	}
+
 	runtimePaths := []string{xdg.CacheHome}
 	if history := os.Getenv("HISTFILE"); history != "" {
 		runtimePaths = append(runtimePaths, history)
 	}
+
 	for _, pattern := range append(slices.Clone(patterns), runtimePaths...) {
 		if pattern == "" {
 			continue
 		}
+
 		abs, isAbs := toContainerAbs(pattern)
 		if !isAbs {
 			ignore.patterns = append(ignore.patterns, strings.Trim(filepath.ToSlash(pattern), "/"))
 			continue
 		}
+
 		if !ignore.home.IsZero() {
-			if rel, err := ignore.home.Rel(abs); err == nil && !rel.IsZero() {
+			rel, err := ignore.home.Rel(abs)
+			if err == nil && !rel.IsZero() {
 				ignore.patterns = append(ignore.patterns, escapeGlob(rel.String()))
 				continue
 			}
 		}
+
 		ignore.paths = append(ignore.paths, abs)
 	}
 
@@ -101,18 +107,22 @@ func (ignore sessionIgnore) matches(p string) bool {
 	if !ok {
 		return false
 	}
+
 	if slices.ContainsFunc(ignore.paths, func(dir fspath.Abs) bool {
 		return dir.Contains(pAbs)
 	}) {
 		return true
 	}
+
 	if ignore.home.IsZero() {
 		return false
 	}
+
 	rel, err := ignore.home.Rel(pAbs)
 	if err != nil || rel.IsZero() {
 		return false
 	}
+
 	for candidate := rel.String(); candidate != "." && candidate != "/" && candidate != ""; candidate = path.Dir(candidate) {
 		for _, pattern := range ignore.patterns {
 			if matched, _ := doublestar.Match(pattern, candidate); matched {

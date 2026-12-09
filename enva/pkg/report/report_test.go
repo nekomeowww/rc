@@ -15,8 +15,13 @@ import (
 )
 
 func TestProgress(t *testing.T) {
+	t.Parallel()
+
 	t.Run("writes one JSON record per event", func(t *testing.T) {
+		t.Parallel()
+
 		var buf bytes.Buffer
+
 		progress := NewProgress(&buf)
 
 		progress.Emit(ProgressEvent{
@@ -37,6 +42,7 @@ func TestProgress(t *testing.T) {
 		require.Len(t, lines, 2)
 
 		var cached map[string]any
+
 		require.NoError(t, json.Unmarshal([]byte(lines[0]), &cached))
 		assert.Equal(t, "head_check", cached["phase"])
 		assert.Equal(t, "cached", cached["status"])
@@ -44,6 +50,7 @@ func TestProgress(t *testing.T) {
 		assert.NotEmpty(t, cached["time"])
 
 		var failed map[string]any
+
 		require.NoError(t, json.Unmarshal([]byte(lines[1]), &failed))
 		assert.Equal(t, "ERROR", failed["level"])
 		assert.InDelta(t, 1200, failed["durationMs"], 0)
@@ -51,6 +58,8 @@ func TestProgress(t *testing.T) {
 	})
 
 	t.Run("discards events without a writer", func(t *testing.T) {
+		t.Parallel()
+
 		NewProgress(nil).Emit(ProgressEvent{
 			Phase: PhaseTotal,
 		})
@@ -61,7 +70,11 @@ func TestProgress(t *testing.T) {
 }
 
 func TestEncodeTerminationLog(t *testing.T) {
+	t.Parallel()
+
 	t.Run("trims by priority to fit", func(t *testing.T) {
+		t.Parallel()
+
 		steps := make([]BuildStepSummary, 0, 30)
 		for i := range 30 {
 			steps = append(steps, BuildStepSummary{
@@ -99,6 +112,7 @@ func TestEncodeTerminationLog(t *testing.T) {
 		assert.LessOrEqual(t, len(encoded), MaxTerminationLogBytes)
 
 		var decoded BuildResult
+
 		require.NoError(t, json.Unmarshal(encoded, &decoded))
 		assert.Equal(t, OutcomeFailed, decoded.Outcome)
 		assert.LessOrEqual(t, len(decoded.Steps), MaxBuildResultSteps)
@@ -110,6 +124,8 @@ func TestEncodeTerminationLog(t *testing.T) {
 	})
 
 	t.Run("leaves a small result unchanged", func(t *testing.T) {
+		t.Parallel()
+
 		res := BuildResult{
 			Outcome: OutcomeSucceeded,
 			ResolvedEnv: &envspec.ResolvedEnv{
@@ -127,6 +143,7 @@ func TestEncodeTerminationLog(t *testing.T) {
 		assert.LessOrEqual(t, len(encoded), MaxTerminationLogBytes)
 
 		var decoded BuildResult
+
 		require.NoError(t, json.Unmarshal(encoded, &decoded))
 		assert.Equal(t, OutcomeSucceeded, decoded.Outcome)
 		assert.True(t, decoded.CacheStats.RegistryHeadHit)
@@ -165,6 +182,7 @@ func TestEncodeTerminationLog(t *testing.T) {
 				},
 			})
 		}
+
 		data, err := EncodeTerminationLog(BuildResult{
 			Outcome: OutcomeSucceeded,
 			ResolvedEnv: &envspec.ResolvedEnv{
@@ -176,6 +194,7 @@ func TestEncodeTerminationLog(t *testing.T) {
 		require.LessOrEqual(t, len(data), MaxTerminationLogBytes)
 
 		var res BuildResult
+
 		require.NoError(t, json.Unmarshal(data, &res))
 		assert.Equal(t, OutcomeFailed, res.Outcome)
 		assert.Contains(t, res.Error, "overlays")

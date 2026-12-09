@@ -34,6 +34,8 @@ import (
 )
 
 func TestHTTPGatewayIPRateLimitAndBandwidthShaping(t *testing.T) {
+	t.Parallel()
+
 	const accessToken = "rate-limit-token-0123456789abcdef"
 
 	payload := bytes.Repeat([]byte("a"), 512*1024) // 512 KiB
@@ -41,8 +43,10 @@ func TestHTTPGatewayIPRateLimitAndBandwidthShaping(t *testing.T) {
 		if r.URL.Path == "/download" {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(payload)
+
 			return
 		}
+
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	}))
@@ -65,6 +69,8 @@ func TestHTTPGatewayIPRateLimitAndBandwidthShaping(t *testing.T) {
 	}
 
 	t.Run("PerIPRateLimitReturns429WhileExemptingHealthProbes", func(t *testing.T) {
+		t.Parallel()
+
 		gw := gateway.NewServer(resolver, nil, gateway.WithIPRateLimit(1, 2))
 		ts := httptest.NewServer(gw.Handler())
 		t.Cleanup(ts.Close)
@@ -72,12 +78,15 @@ func TestHTTPGatewayIPRateLimitAndBandwidthShaping(t *testing.T) {
 		targetURL := ts.URL + "/namespaces/" + testSSHNamespace + "/workspaces/" + testSSHWorkspace + "/execd/ok"
 		doGet := func(u string) int {
 			t.Helper()
+
 			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, u, nil)
 			require.NoError(t, err)
 			req.Header.Set(execd.AccessTokenHeader, accessToken)
 			resp, err := http.DefaultClient.Do(req)
 			require.NoError(t, err)
+
 			defer func() { _ = resp.Body.Close() }()
+
 			return resp.StatusCode
 		}
 
@@ -92,6 +101,8 @@ func TestHTTPGatewayIPRateLimitAndBandwidthShaping(t *testing.T) {
 	})
 
 	t.Run("BandwidthShapingSmoothlyThrottlesWithoutDropping", func(t *testing.T) {
+		t.Parallel()
+
 		// 1 MiB/s limit on 256 KiB payload with 64 KiB burst -> ~192 KiB paced (~180ms+).
 		gw := gateway.NewServer(resolver, nil, gateway.WithBandwidthLimitBytesPerSec(1024*1024))
 		ts := httptest.NewServer(gw.Handler())
@@ -109,9 +120,12 @@ func TestHTTPGatewayIPRateLimitAndBandwidthShaping(t *testing.T) {
 		start := time.Now()
 		resp, err := http.DefaultClient.Do(req)
 		require.NoError(t, err)
+
 		defer func() { _ = resp.Body.Close() }()
+
 		body, err := io.ReadAll(resp.Body)
 		require.NoError(t, err)
+
 		elapsed := time.Since(start)
 
 		assert.Equal(t, http.StatusOK, resp.StatusCode)

@@ -45,6 +45,7 @@ func (p *Poller[T]) PollUntil(
 	if err != nil || isReady(latest) || timeout <= 0 {
 		return latest, err
 	}
+
 	if interval <= 0 {
 		interval = 200 * time.Millisecond
 	}
@@ -57,6 +58,7 @@ func (p *Poller[T]) PollUntil(
 		defer ticker.Stop()
 
 		current := latest
+
 		for {
 			select {
 			case <-waitCtx.Done():
@@ -68,9 +70,12 @@ func (p *Poller[T]) PollUntil(
 						var zero T
 						return zero, fetchErr
 					}
+
 					continue
 				}
+
 				current = next
+
 				if isReady(next) {
 					return next, nil
 				}
@@ -86,9 +91,11 @@ func (p *Poller[T]) PollUntil(
 			var zero T
 			return zero, res.Err
 		}
+
 		if resolved, ok := res.Val.(T); ok {
 			return resolved, nil
 		}
+
 		return latest, nil
 	}
 }

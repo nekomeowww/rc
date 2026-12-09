@@ -32,11 +32,13 @@ type IncompleteError struct {
 // Error lists the omissions.
 func (e *IncompleteError) Error() string {
 	msgs := make([]string, 0, len(e.Omissions))
+
 	for _, o := range e.Omissions {
 		msg := o.Field + " left out: " + o.Reason
 		if o.Digest != "" {
 			msg += " (" + o.Digest + ")"
 		}
+
 		msgs = append(msgs, msg)
 	}
 

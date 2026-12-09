@@ -45,34 +45,46 @@ func resolveEnvironments(
 	if duplicates := lo.FindDuplicates(names); len(duplicates) > 0 {
 		return nil, nil, fmt.Errorf("--env %s is given twice", duplicates[0])
 	}
+
 	if defaultName != "" && !slices.Contains(names, defaultName) {
 		return nil, nil, fmt.Errorf("--default-env %s must be one of --env", defaultName)
 	}
 
-	var references []workspacesv1alpha1.WorkspaceEnvironmentReference
-	var placement *workspacesv1alpha1.WorkspaceEnvironment
-	var home *workspacesv1alpha1.WorkspaceEnvironment
+	var (
+		references []workspacesv1alpha1.WorkspaceEnvironmentReference
+		placement  *workspacesv1alpha1.WorkspaceEnvironment
+		home       *workspacesv1alpha1.WorkspaceEnvironment
+	)
+
 	for _, name := range names {
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-		if err := kube.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, environment); err != nil {
+
+		err := kube.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, environment)
+		if err != nil {
 			return nil, nil, fmt.Errorf("get WorkspaceEnvironment %q: %w", name, err)
 		}
+
 		if !meta.IsStatusConditionTrue(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady) {
 			return nil, nil, fmt.Errorf("workspace environment %q is not Ready", name)
 		}
+
 		prefix := environment.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix
 		if !prefix && home != nil {
 			return nil, nil, fmt.Errorf("workspace environments %q and %q are both Home environments; a Workspace mounts at most one", home.Name, name)
 		}
+
 		if name == defaultName && !prefix {
 			return nil, nil, fmt.Errorf("--default-env %s is a Home environment, which is always active; name a Prefix environment", name)
 		}
+
 		if !prefix {
 			home = environment
 		}
+
 		if placement == nil || !prefix {
 			placement = environment
 		}
+
 		references = append(references, workspacesv1alpha1.WorkspaceEnvironmentReference{
 			Name:    name,
 			Default: name == defaultName,

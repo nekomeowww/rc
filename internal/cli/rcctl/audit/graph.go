@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	repositories "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 )
 
 type graph struct {
@@ -25,17 +25,20 @@ func newGraph(inventory Inventory) graph {
 	for _, r := range inventory.Resources {
 		g.byKey[key(r.ObjectRef)] = r
 	}
+
 	for _, r := range inventory.Resources {
 		for _, ref := range r.References {
 			if _, exists := g.resolve(ref.Target); !exists {
 				continue
 			}
+
 			source, target := key(r.ObjectRef), key(ref.Target)
 			g.incomingRefs[target] = append(g.incomingRefs[target], Reference{Target: r.ObjectRef, Relation: "referenced-by:" + ref.Relation})
 			g.adjacent[source] = append(g.adjacent[source], target)
 			g.adjacent[target] = append(g.adjacent[target], source)
 		}
 	}
+
 	return g
 }
 
@@ -64,41 +67,50 @@ func (g graph) incoming(target Resource) []Reference { return g.incomingRefs[key
 // doctor. It does not construct a predicted deletion cascade or reclaim estimate.
 func (g graph) pvcs(root Resource) []Resource {
 	result := []Resource{}
+
 	for _, r := range g.resources {
 		if r.Kind != pvcKind {
 			continue
 		}
+
 		referenced := controlledBy(r, root)
+
 		for _, ref := range root.References {
 			if ref.Relation == pvcRelation && matches(ref.Target, r.ObjectRef) {
 				referenced = true
 			}
 		}
+
 		if referenced {
 			result = append(result, r)
 		}
 	}
+
 	return result
 }
 
-func (g graph) worktreeBlockers(r Resource, inventory Inventory, policy Policy) []string {
+func (g graph) worktreeBlockers(res Resource, inventory Inventory, policy Policy) []string {
 	blockers := []string{}
-	if r.Locked {
+	if res.Locked {
 		blockers = append(blockers, "Worktree lock intent is set")
 	}
-	if !older(r.CreatedAt, inventory.ObservedAt.Time, policy.UnusedFor) {
+
+	if !older(res.CreatedAt, inventory.ObservedAt.Time, policy.UnusedFor) {
 		blockers = append(blockers, "Worktree age is recent or unknown")
 	}
-	for _, incoming := range g.incoming(r) {
+
+	for _, incoming := range g.incoming(res) {
 		source, _ := g.resolve(incoming.Target)
 		if source.Kind == workspaceKind && incoming.Relation == "referenced-by:mount" {
 			blockers = append(blockers, "Workspace mount: "+source.Namespace+"/"+source.Name)
 		}
+
 		if source.Kind == worktreeExecKind && recentlyActive(source, inventory.ObservedAt.Time, policy.UnusedFor) {
 			blockers = append(blockers, "Active, recent or undated WorktreeExec: "+source.Name)
 		}
 	}
-	for _, pvc := range g.pvcs(r) {
+
+	for _, pvc := range g.pvcs(res) {
 		for _, incoming := range g.incoming(pvc) {
 			source, _ := g.resolve(incoming.Target)
 			if (source.Kind == podKind || source.Kind == jobKind) && !source.Terminal {
@@ -108,41 +120,50 @@ func (g graph) worktreeBlockers(r Resource, inventory Inventory, policy Policy) 
 	}
 	// The Worktree controller publishes its hold set; age never establishes
 	// release. A True InUse also covers Pods outside the hold set.
-	if inUse := meta.FindStatusCondition(r.Conditions, repositories.WorktreeConditionInUse); inUse != nil && inUse.Status == metav1.ConditionTrue {
+	if inUse := meta.FindStatusCondition(res.Conditions, repositoriesv1alpha1.WorktreeConditionInUse); inUse != nil && inUse.Status == metav1.ConditionTrue {
 		blockers = append(blockers, "Worktree InUse ("+inUse.Reason+"): "+inUse.Message)
-	} else if len(r.Holders) > 0 {
-		blockers = append(blockers, "Worktree holders: "+holderList(r.Holders))
+	} else if len(res.Holders) > 0 {
+		blockers = append(blockers, "Worktree holders: "+holderList(res.Holders))
 	}
+
 	return blockers
 }
 
 // holderList renders published holders as Kind/name (mode).
-func holderList(holders []repositories.UsageReference) string {
+func holderList(holders []repositoriesv1alpha1.UsageReference) string {
 	names := make([]string, 0, len(holders))
 	for _, holder := range holders {
 		names = append(names, holder.Kind+"/"+holder.Name+" ("+holder.Mode+")")
 	}
+
 	return strings.Join(names, ", ")
 }
 
 func (g graph) managed() map[string]bool {
 	result := map[string]bool{}
+
 	queue := make([]string, 0, len(g.resources))
+
 	for _, r := range g.resources {
 		if isRC(r) {
 			result[key(r.ObjectRef)] = true
+
 			queue = append(queue, key(r.ObjectRef))
 		}
 	}
+
 	for i := 0; i < len(queue); i++ {
 		for _, neighbor := range g.adjacent[queue[i]] {
 			if result[neighbor] {
 				continue
 			}
+
 			result[neighbor] = true
+
 			queue = append(queue, neighbor)
 		}
 	}
+
 	return result
 }
 
@@ -152,5 +173,6 @@ func controlledBy(pvc, owner Resource) bool {
 			return true
 		}
 	}
+
 	return false
 }

@@ -16,7 +16,7 @@ specific language governing permissions and limitations under the License.
 package command
 
 import (
-	"fmt"
+	"errors"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -41,8 +41,9 @@ func (options *LifecycleOptions) AddFlags(flags *pflag.FlagSet) {
 // Validate rejects invalid clocks before connecting to the cluster.
 func (options *LifecycleOptions) Validate() error {
 	if options.IdleTimeout < 0 || options.MaxRunDuration < 0 || options.DeleteAfterSuspended < 0 {
-		return fmt.Errorf("lifecycle durations must not be negative")
+		return errors.New("lifecycle durations must not be negative")
 	}
+
 	return nil
 }
 

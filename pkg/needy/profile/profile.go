@@ -88,19 +88,27 @@ func Decode(data []byte) (*Profile, error) {
 	// an unknown key is refused even when its value is null; and without
 	// them, so that a null map entry does not become an empty value.
 	var check Profile
-	if err := strictUnmarshal(full, &check); err != nil {
+
+	err = strictUnmarshal(full, &check)
+	if err != nil {
 		return nil, fmt.Errorf("invalid profile: %w", err)
 	}
+
 	var p Profile
-	if err := strictUnmarshal(stripped, &p); err != nil {
+
+	err = strictUnmarshal(stripped, &p)
+	if err != nil {
 		return nil, fmt.Errorf("invalid profile: %w", err)
 	}
+
 	p.Nulls = nulls
 	if p.Extends == nil {
-		if err := p.checkComplete(); err != nil {
+		err := p.checkComplete()
+		if err != nil {
 			return nil, fmt.Errorf("invalid profile: %w", err)
 		}
 	}
+
 	return &p, nil
 }
 
@@ -108,8 +116,9 @@ func Decode(data []byte) (*Profile, error) {
 func (p *Profile) Encode() ([]byte, error) {
 	data, err := json.Marshal(p)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("marshal: %w", err)
 	}
+
 	return jsonToYAML(data, p.Nulls)
 }
 
@@ -119,23 +128,30 @@ func (p *Profile) checkComplete() error {
 	if p.Actor == nil {
 		return errors.New("missing field `actor`")
 	}
-	if err := p.Actor.checkComplete(); err != nil {
+
+	err := p.Actor.checkComplete()
+	if err != nil {
 		return fmt.Errorf("actor.%w", err)
 	}
+
 	if p.Files != nil {
 		for _, name := range sortedKeys(p.Files.Mappings) {
-			if err := p.Files.Mappings[name].checkComplete(); err != nil {
+			err := p.Files.Mappings[name].checkComplete()
+			if err != nil {
 				return fmt.Errorf("files.%s.%w", name, err)
 			}
 		}
 	}
+
 	if p.Chaos != nil {
 		for _, name := range sortedKeys(p.Chaos.Faults) {
-			if err := p.Chaos.Faults[name].Check(); err != nil {
+			err := p.Chaos.Faults[name].Check()
+			if err != nil {
 				return fmt.Errorf("chaos.faults.%s: %w", name, err)
 			}
 		}
 	}
+
 	return nil
 }
 
@@ -144,7 +160,9 @@ func sortedKeys[V any](m map[string]V) []string {
 	for key := range m {
 		keys = append(keys, key)
 	}
+
 	slices.Sort(keys)
+
 	return keys
 }
 
@@ -153,23 +171,31 @@ func unmarshalEnum[T ~string](data []byte, target *T, what string, allowed ...T)
 	if isJSONNull(data) {
 		return nil
 	}
+
 	var text string
-	if err := json.Unmarshal(data, &text); err != nil {
+
+	err := json.Unmarshal(data, &text)
+	if err != nil {
 		return fmt.Errorf("invalid %s %s: expected a string", what, bytes.TrimSpace(data))
 	}
+
 	if !slices.Contains(allowed, T(text)) {
 		names := make([]string, 0, len(allowed))
 		for _, value := range allowed {
 			names = append(names, fmt.Sprintf("`%s`", value))
 		}
+
 		return fmt.Errorf("unknown %s %q, expected one of %s", what, text, joinNames(names))
 	}
+
 	*target = T(text)
+
 	return nil
 }
 
 func joinNames(names []string) string {
 	var b bytes.Buffer
+
 	for i, name := range names {
 		switch {
 		case i == 0:
@@ -178,7 +204,9 @@ func joinNames(names []string) string {
 		default:
 			b.WriteString(", ")
 		}
+
 		b.WriteString(name)
 	}
+
 	return b.String()
 }

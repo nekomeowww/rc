@@ -22,6 +22,7 @@ const (
 
 func TestPlanClone(t *testing.T) {
 	t.Parallel()
+
 	for _, tt := range []struct {
 		name                              string
 		request, capacity, repositorySize string
@@ -55,20 +56,27 @@ func TestPlanClone(t *testing.T) {
 		{name: "RWOP cannot combine with RWO", override: &repositoriesv1alpha1.WorktreeStorageSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOncePod, corev1.ReadWriteOnce}}, wantReason: StorageInvalid},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			source, repository := planFixture()
 			if tt.request != "" {
 				source.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse(tt.request)
 			}
+
 			if tt.capacity != "" {
 				source.Status.Capacity[corev1.ResourceStorage] = resource.MustParse(tt.capacity)
 			}
+
 			if tt.repositorySize != "" {
 				repository.Spec.Storage.Size = resource.MustParse(tt.repositorySize)
 			}
+
 			if tt.modes != nil {
 				source.Spec.AccessModes = tt.modes
 			}
+
 			sourceBefore, repositoryBefore, overrideBefore := source.DeepCopy(), repository.DeepCopy(), tt.override.DeepCopy()
+
 			plan, err := PlanClone(source, repository, tt.override)
 			if tt.wantReason != "" {
 				require.NotNil(t, err)
@@ -79,26 +87,33 @@ func TestPlanClone(t *testing.T) {
 			} else {
 				require.Nil(t, err)
 				assert.Zero(t, plan.Size.Cmp(resource.MustParse(tt.wantSize)))
+
 				wantSourceSize := source.Spec.Resources.Requests[corev1.ResourceStorage]
 				if capacity := source.Status.Capacity[corev1.ResourceStorage]; capacity.Cmp(wantSourceSize) > 0 {
 					wantSourceSize = capacity
 				}
+
 				assert.Zero(t, plan.SourceSize.Cmp(wantSourceSize), "SourceSize is the larger of the source request and capacity, whatever size was asked for")
+
 				wantClass := tt.wantClass
 				if wantClass == "" {
 					wantClass = sourceClass
 				}
+
 				assert.Equal(t, wantClass, plan.StorageClassName)
+
 				wantModes := tt.wantModes
 				if wantModes == nil {
 					wantModes = source.Spec.AccessModes
 				}
+
 				assert.Equal(t, wantModes, plan.AccessModes)
 				// Returned state is independently owned; consumers may build a PVC from it.
 				plan.AccessModes[0] = corev1.ReadOnlyMany
 				plan.Size.Add(resource.MustParse("1Gi"))
 				plan.SourceSize.Add(resource.MustParse("1Gi"))
 			}
+
 			assert.Equal(t, sourceBefore, source)
 			assert.Equal(t, repositoryBefore, repository)
 			assert.Equal(t, overrideBefore, tt.override)
@@ -108,6 +123,7 @@ func TestPlanClone(t *testing.T) {
 
 func TestPlanCloneRequiresObservedSource(t *testing.T) {
 	t.Parallel()
+
 	for _, tt := range []struct {
 		name   string
 		change func(*corev1.PersistentVolumeClaim)
@@ -127,6 +143,8 @@ func TestPlanCloneRequiresObservedSource(t *testing.T) {
 		{name: "block source cannot host Git", change: func(p *corev1.PersistentVolumeClaim) { mode := corev1.PersistentVolumeBlock; p.Spec.VolumeMode = &mode }, reason: StorageInvalid},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			source, repository := planFixture()
 			tt.change(source)
 			plan, err := PlanClone(source, repository, nil)
@@ -137,6 +155,7 @@ func TestPlanCloneRequiresObservedSource(t *testing.T) {
 			assert.Equal(t, Plan{}, plan)
 		})
 	}
+
 	_, repository := planFixture()
 	_, err := PlanClone(nil, repository, nil)
 	require.NotNil(t, err)
@@ -145,6 +164,7 @@ func TestPlanCloneRequiresObservedSource(t *testing.T) {
 
 func planFixture() (*corev1.PersistentVolumeClaim, *repositoriesv1alpha1.Repository) {
 	class := sourceClass
+
 	return &corev1.PersistentVolumeClaim{
 		Spec:   corev1.PersistentVolumeClaimSpec{StorageClassName: &class, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(sourceSize)}}},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound, Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(sourceSize)}},

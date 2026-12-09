@@ -3,6 +3,7 @@ package profile
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -33,31 +34,53 @@ type runnerClient struct {
 
 // MarshalJSON writes the selector in its written form.
 func (r RunnerSelector) MarshalJSON() ([]byte, error) {
-	if err := r.check(); err != nil {
+	err := r.check()
+	if err != nil {
 		return nil, err
 	}
+
 	switch {
 	case r.Client:
-		return json.Marshal(runnerClient{Client: true})
+		out, err := json.Marshal(runnerClient{Client: true})
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	case r.Labels != nil:
-		return json.Marshal(runnerLabels{Labels: r.Labels})
+		out, err := json.Marshal(runnerLabels{Labels: r.Labels})
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	}
-	return json.Marshal(r.Name)
+
+	out, err := json.Marshal(r.Name)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }
 
 // UnmarshalJSON reads a runner's name, `{ labels }` or `{ client: true }`.
 func (r *RunnerSelector) UnmarshalJSON(data []byte) error {
 	var selector RunnerSelector
+
 	switch jsonKind(data) {
 	case 'n':
 		return nil
 	case '"':
-		if err := json.Unmarshal(data, &selector.Name); err != nil {
-			return err
+		err := json.Unmarshal(data, &selector.Name)
+		if err != nil {
+			return fmt.Errorf("unmarshal: %w", err)
 		}
 	case '{':
-		var labels runnerLabels
-		var client runnerClient
+		var (
+			labels runnerLabels
+			client runnerClient
+		)
 		switch {
 		case strictUnmarshal(data, &labels) == nil && labels.Labels != nil:
 			selector.Labels = labels.Labels
@@ -65,6 +88,7 @@ func (r *RunnerSelector) UnmarshalJSON(data []byte) error {
 			if !client.Client {
 				return errors.New("client selection requires { client: true }")
 			}
+
 			selector.Client = true
 		default:
 			return errRunnerSelector
@@ -72,10 +96,14 @@ func (r *RunnerSelector) UnmarshalJSON(data []byte) error {
 	default:
 		return errRunnerSelector
 	}
-	if err := selector.check(); err != nil {
+
+	err := selector.check()
+	if err != nil {
 		return err
 	}
+
 	*r = selector
+
 	return nil
 }
 
@@ -89,9 +117,11 @@ func (r RunnerSelector) check() error {
 		if r.Name != "" {
 			return errRunnerSelector
 		}
+
 		if len(r.Labels) == 0 {
 			return errors.New("`labels` selects no runner when empty; name at least one label")
 		}
+
 		for _, label := range r.Labels {
 			key, _, _ := strings.Cut(label, "=")
 			if key == "" {
@@ -101,6 +131,7 @@ func (r RunnerSelector) check() error {
 	case r.Name == "":
 		return errors.New("a runner's name is empty")
 	}
+
 	return nil
 }
 
@@ -110,6 +141,8 @@ func hasKey(data []byte, key string) bool {
 	if json.Unmarshal(data, &object) != nil {
 		return false
 	}
+
 	_, ok := object[key]
+
 	return ok
 }

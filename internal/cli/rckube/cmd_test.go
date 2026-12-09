@@ -35,14 +35,17 @@ const testActionsFlag = "--actions"
 
 func TestLifecycleCommandRunsEncodedActions(t *testing.T) {
 	t.Parallel()
+
 	argv := []string{"printf", "initialized"}
 	if runtime.GOOS == "windows" {
 		argv = []string{"powershell.exe", "-NoProfile", "-Command", "[Console]::Write('initialized')"}
 	}
+
 	encoded, err := lifecycle.Encode([]lifecycle.Action{{
 		Command: argv, WorkingDirectory: t.TempDir(),
 	}})
 	require.NoError(t, err)
+
 	output := new(bytes.Buffer)
 	command := NewCommand()
 	command.SetArgs([]string{lifecycleCommandName, testActionsFlag, encoded})
@@ -57,6 +60,7 @@ func TestLifecycleCommandHidesKubernetesEnvironment(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the flag is set only on Linux runtime Pods")
 	}
+
 	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
 	t.Setenv("RC_TEST_ORDINARY", "kept")
 	encoded, err := lifecycle.Encode([]lifecycle.Action{{
@@ -64,6 +68,7 @@ func TestLifecycleCommandHidesKubernetesEnvironment(t *testing.T) {
 		WorkingDirectory: t.TempDir(),
 	}})
 	require.NoError(t, err)
+
 	output := new(bytes.Buffer)
 	command := NewCommand()
 	command.SetArgs([]string{lifecycleCommandName, "--" + processruntime.HideKubernetesEnvironmentFlag, testActionsFlag, encoded})
@@ -79,6 +84,7 @@ func TestLifecycleCommandPutsItsDirectoryOnPath(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux runtime Pods run an injected rc-kube")
 	}
+
 	executable, err := os.Executable()
 	require.NoError(t, err)
 	t.Setenv("PATH", "/usr/bin:/bin")
@@ -87,6 +93,7 @@ func TestLifecycleCommandPutsItsDirectoryOnPath(t *testing.T) {
 		WorkingDirectory: t.TempDir(),
 	}})
 	require.NoError(t, err)
+
 	output := new(bytes.Buffer)
 	command := NewCommand()
 	command.SetArgs([]string{lifecycleCommandName, testActionsFlag, encoded})

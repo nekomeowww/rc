@@ -74,13 +74,17 @@ system:
 
 		jsonBytes, err := json.Marshal(input)
 		require.NoError(t, err)
+
 		var fromJSON DevContainerFeature
+
 		require.NoError(t, json.Unmarshal(jsonBytes, &fromJSON))
 		assert.Equal(t, input, fromJSON)
 
 		yamlBytes, err := yaml.Marshal(input)
 		require.NoError(t, err)
+
 		var fromYAML DevContainerFeature
+
 		require.NoError(t, yaml.Unmarshal(yamlBytes, &fromYAML))
 		assert.Equal(t, input, fromYAML)
 	})

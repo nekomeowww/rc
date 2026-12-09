@@ -32,6 +32,8 @@ import (
 )
 
 func TestNewCORS(t *testing.T) {
+	t.Parallel()
+
 	e := echo.New()
 	e.Use(middlewares.NewCORS([]string{"https://app.example.com"}, middlewares.NewCORSOptions().WithMaxAge(300)))
 	e.GET("/ping", func(c *echo.Context) error {
@@ -42,6 +44,7 @@ func TestNewCORS(t *testing.T) {
 	req.Header.Set("Origin", "https://app.example.com")
 	req.Header.Set("Access-Control-Request-Method", http.MethodPost)
 	req.Header.Set("Access-Control-Request-Headers", execd.AccessTokenHeader)
+
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 
@@ -52,6 +55,8 @@ func TestNewCORS(t *testing.T) {
 }
 
 func TestNewRateLimit(t *testing.T) {
+	t.Parallel()
+
 	e := echo.New()
 	e.Use(middlewares.NewRateLimit(1, middlewares.NewRateLimitOptions().
 		WithBurst(2).
@@ -65,6 +70,7 @@ func TestNewRateLimit(t *testing.T) {
 		req.RemoteAddr = "203.0.113.10:12345"
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, req)
+
 		return rec
 	}
 
@@ -79,6 +85,8 @@ func TestNewRateLimit(t *testing.T) {
 }
 
 func TestNewBandwidthLimit(t *testing.T) {
+	t.Parallel()
+
 	payload := bytes.Repeat([]byte("x"), 256*1024) // 256 KiB
 	e := echo.New()
 	e.Use(middlewares.NewBandwidthLimit(1024*1024, middlewares.NewBandwidthLimitOptions().WithBurst(64*1024)))
@@ -90,7 +98,9 @@ func TestNewBandwidthLimit(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/download", nil)
 	rec := httptest.NewRecorder()
 	start := time.Now()
+
 	e.ServeHTTP(rec, req)
+
 	elapsed := time.Since(start)
 
 	require.Equal(t, http.StatusOK, rec.Code)

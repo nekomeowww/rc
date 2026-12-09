@@ -42,6 +42,7 @@ func TestTemporaryWorkspaceDeletionDoesNotDependOnRuntimeTopology(t *testing.T) 
 	scheme := runtime.NewScheme()
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	requirements.NoError(corev1.AddToScheme(scheme))
+
 	completedAt := metav1.NewTime(time.Now().Add(-temporaryWorkspaceCleanupDelay - time.Second))
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "temporary", Namespace: testNamespace, Finalizers: []string{workspaceFinalizer}},
@@ -65,6 +66,7 @@ func TestTemporaryWorkspaceDeletionDoesNotDependOnRuntimeTopology(t *testing.T) 
 
 	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 	requirements.NoError(err, "reconcile temporary Workspace with missing runtime dependency")
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), persisted), "get deleting temporary Workspace")
 	assertions.False(persisted.DeletionTimestamp.IsZero(), "request deletion without resolving runtime topology")
@@ -78,6 +80,7 @@ func TestTemporaryWorkspaceWaitsDuringTerminalGracePeriod(t *testing.T) {
 	scheme := runtime.NewScheme()
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	requirements.NoError(corev1.AddToScheme(scheme))
+
 	completedAt := metav1.Now()
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "observing", Namespace: testNamespace, Finalizers: []string{workspaceFinalizer}},
@@ -98,6 +101,7 @@ func TestTemporaryWorkspaceWaitsDuringTerminalGracePeriod(t *testing.T) {
 
 	result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 	requirements.NoError(err, "reconcile recently completed temporary Workspace")
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), persisted), "get retained temporary Workspace")
 	assertions.True(persisted.DeletionTimestamp.IsZero(), "retain Workspace while clients observe the terminal result")
@@ -112,6 +116,7 @@ func TestAbandonedTemporaryWorkspaceDeletesWithoutWorkspaceExec(t *testing.T) {
 	scheme := runtime.NewScheme()
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	requirements.NoError(corev1.AddToScheme(scheme))
+
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "abandoned", Namespace: testNamespace, Finalizers: []string{workspaceFinalizer},
@@ -126,6 +131,7 @@ func TestAbandonedTemporaryWorkspaceDeletesWithoutWorkspaceExec(t *testing.T) {
 
 	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 	requirements.NoError(err, "reconcile abandoned temporary Workspace")
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), persisted), "get deleting abandoned Workspace")
 	assertions.False(persisted.DeletionTimestamp.IsZero(), "request deletion without an WorkspaceExec")
@@ -139,6 +145,7 @@ func TestNewTemporaryWorkspaceWaitsForWorkspaceExecCreation(t *testing.T) {
 	scheme := runtime.NewScheme()
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	requirements.NoError(corev1.AddToScheme(scheme))
+
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "starting", Namespace: testNamespace,
@@ -153,6 +160,7 @@ func TestNewTemporaryWorkspaceWaitsForWorkspaceExecCreation(t *testing.T) {
 
 	result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 	requirements.NoError(err, "reconcile new temporary Workspace")
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), persisted), "get retained starting Workspace")
 	assertions.True(persisted.DeletionTimestamp.IsZero(), "retain Workspace while its WorkspaceExec is being created")
@@ -161,9 +169,12 @@ func TestNewTemporaryWorkspaceWaitsForWorkspaceExecCreation(t *testing.T) {
 
 // ROOT CAUSE: Suspension stopped compute but had no storage-retention stage.
 func TestSuspendedWorkspaceExpires(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	workspace := &workspacesv1alpha1.Workspace{}
 	// Decode the proposed policy through the API boundary: before the change the
 	// field is silently discarded and the retained Workspace is never collected.
@@ -174,6 +185,7 @@ func TestSuspendedWorkspaceExpires(t *testing.T) {
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 	_, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 	require.NoError(t, err)
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), persisted))
 	assert.False(t, persisted.DeletionTimestamp.IsZero(), "collect storage after the configured suspended interval")

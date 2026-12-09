@@ -38,12 +38,15 @@ func (t Tool) Version() string {
 // License: MIT, see enva/third_party/asdf/LICENSE.
 func Parse(data []byte) []Tool {
 	var tools []Tool
+
 	for line := range strings.Lines(string(data)) {
 		beforeComment, _, _ := strings.Cut(line, "#")
+
 		tokens := strings.Fields(beforeComment)
 		if len(tokens) < 2 {
 			continue
 		}
+
 		tools = append(tools, Tool{
 			Name:     tokens[0],
 			Versions: tokens[1:],

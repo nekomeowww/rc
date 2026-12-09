@@ -66,11 +66,13 @@ func ComposeInstallStep(manager envspec.PackageManager, packages []string) (step
 	if manager == "" || manager == envspec.PackageManagerAuto {
 		// if command -v <first> ...; then <install>; elif command -v <next> ...
 		var script strings.Builder
+
 		for i, in := range installers {
 			keyword := lo.Ternary(i == 0, "if", "elif")
 			install := fmt.Sprintf(in.script, quoted)
 			fmt.Fprintf(&script, "%s command -v %s >/dev/null 2>&1; then %s; ", keyword, in.command, install)
 		}
+
 		script.WriteString(`else echo "no supported package manager found" >&2; exit 1; fi`)
 
 		return step.Step{

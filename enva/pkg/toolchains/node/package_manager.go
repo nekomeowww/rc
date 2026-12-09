@@ -59,6 +59,7 @@ func PackageManagerOf(fsys fs.FS, manifest *packagejson.Manifest) (string, error
 		if err != nil {
 			return "", err
 		}
+
 		if found != "" {
 			return lock.manager, nil
 		}
@@ -112,6 +113,7 @@ func packageManagerTool(fsys fs.FS, manifest *packagejson.Manifest, manager stri
 		if err != nil {
 			return detect.Result{}, false, err
 		}
+
 		defaultVersion, err := defaultYarnVersion(fsys)
 		if err != nil {
 			return detect.Result{}, false, err
@@ -142,6 +144,7 @@ func defaultYarnVersion(fsys fs.FS) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
 	if yarnrc != "" {
 		return DefaultYarnBerryVersion, nil
 	}

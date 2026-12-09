@@ -28,6 +28,7 @@ type workspaceDeadlines struct {
 func lifecycleDeadlines(workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses) workspaceDeadlines {
 	deadlines := idleAndDeleteDeadlines(workspace, processes)
 	deadlines.maxRunSuspendAt = maxRunDeadline(workspace)
+
 	return deadlines
 }
 
@@ -37,7 +38,9 @@ func maxRunDeadline(workspace *workspacesv1alpha1.Workspace) *time.Time {
 		workspace.Spec.MaxRunDuration == nil || workspace.Spec.MaxRunDuration.Duration <= 0 || workspace.Status.RunningSince == nil {
 		return nil
 	}
+
 	deadline := workspace.Status.RunningSince.Add(workspace.Spec.MaxRunDuration.Duration)
+
 	return &deadline
 }
 
@@ -45,23 +48,29 @@ func idleAndDeleteDeadlines(workspace *workspacesv1alpha1.Workspace, processes w
 	if processes.active > 0 {
 		return workspaceDeadlines{}
 	}
+
 	switch {
 	case workspace.Spec.IsTemporary():
 		deadline := workspace.CreationTimestamp.Add(temporaryWorkspaceStartTimeout)
+
 		if processes.any {
 			// Fail closed until terminal status includes an authoritative completion
 			// time; creation/Ready timestamps cannot measure the terminal grace period.
 			if processes.lastCompletion == nil {
 				return workspaceDeadlines{recheck: temporaryWorkspaceCleanupDelay}
 			}
+
 			deadline = processes.lastCompletion.Add(temporaryWorkspaceCleanupDelay)
 		}
+
 		return workspaceDeadlines{deleteAt: &deadline}
 	case workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended:
 		if !suspendedDeletionEnabled(workspace) || workspace.Status.SuspendedAt == nil {
 			return workspaceDeadlines{}
 		}
+
 		deadline := workspace.Status.SuspendedAt.Add(workspace.Spec.DeleteAfterSuspended.Duration)
+
 		return workspaceDeadlines{deleteAt: &deadline}
 	case workspace.Spec.IdleTimeout == nil || workspace.Spec.IdleTimeout.Duration <= 0 || workspace.Status.LastActivityTime == nil:
 		return workspaceDeadlines{}
@@ -74,7 +83,9 @@ func idleAndDeleteDeadlines(workspace *workspacesv1alpha1.Workspace, processes w
 			// Ready; Ready=True restarts the idle clock.
 			idle = max(idle, workspaceStartTimeout)
 		}
+
 		deadline := workspace.Status.LastActivityTime.Add(idle)
+
 		return workspaceDeadlines{idleSuspendAt: &deadline}
 	}
 }
@@ -84,7 +95,9 @@ func workspaceStarting(workspace *workspacesv1alpha1.Workspace) bool {
 	if workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
 		return false
 	}
+
 	ready := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+
 	return ready == nil || ready.Status != metav1.ConditionTrue
 }
 
@@ -94,7 +107,9 @@ func suspendedDeletionEnabled(workspace *workspacesv1alpha1.Workspace) bool {
 	if workspace.Spec.DeleteAfterSuspended == nil || workspace.Spec.DeleteAfterSuspended.Duration <= 0 {
 		return false
 	}
+
 	ready := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+
 	return ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason == reasonSuspended && ready.ObservedGeneration == workspace.Generation
 }
 
@@ -103,6 +118,7 @@ func suspendedDeletionEnabled(workspace *workspacesv1alpha1.Workspace) bool {
 // caller and are never requeued here.
 func (d workspaceDeadlines) requeueAfter(now time.Time) time.Duration {
 	wait := d.recheck
+
 	for _, deadline := range []*time.Time{
 		d.idleSuspendAt,
 		d.deleteAt,
@@ -111,10 +127,12 @@ func (d workspaceDeadlines) requeueAfter(now time.Time) time.Duration {
 		if deadline == nil {
 			continue
 		}
+
 		if remaining := deadline.Sub(now); remaining > 0 && (wait == 0 || remaining < wait) {
 			wait = remaining
 		}
 	}
+
 	return wait
 }
 
@@ -132,6 +150,7 @@ func (d workspaceDeadlines) status(active int32, previous *workspacesv1alpha1.Wo
 	if previous != nil {
 		status.LastAutomaticSuspendReason = previous.LastAutomaticSuspendReason
 	}
+
 	return status
 }
 
@@ -139,10 +158,13 @@ func ceilSecond(t *time.Time) *metav1.Time {
 	if t == nil {
 		return nil
 	}
+
 	rounded := t.Truncate(time.Second)
 	if rounded.Before(*t) {
 		rounded = rounded.Add(time.Second)
 	}
+
 	stamp := metav1.NewTime(rounded.UTC())
+
 	return &stamp
 }

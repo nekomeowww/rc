@@ -48,12 +48,15 @@ type contentHashPayload struct {
 // feature tag, a newer package version, or a rotated secret value still
 // hits the image built before; a build with --no-cache picks them up.
 func (s *EnvSpec) ComputeBuildKey(baseDigest, builderVersion string) (string, error) {
-	if err := s.Validate(); err != nil {
+	err := s.Validate()
+	if err != nil {
 		return "", err
 	}
+
 	if strings.TrimSpace(baseDigest) == "" {
 		return "", errors.New("baseDigest must not be empty")
 	}
+
 	if strings.TrimSpace(builderVersion) == "" {
 		return "", errors.New("builderVersion must not be empty")
 	}
@@ -70,6 +73,7 @@ func (s *EnvSpec) ComputeBuildKey(baseDigest, builderVersion string) (string, er
 	if err != nil {
 		return "", fmt.Errorf("canonicalize build key payload: %w", err)
 	}
+
 	return sha256Prefixed(buildKeyPrefix, canonical), nil
 }
 
@@ -77,9 +81,11 @@ func (s *EnvSpec) ComputeBuildKey(baseDigest, builderVersion string) (string, er
 // SHA256("envspec.content.v1:" + JCS(buildKey, userSpace, runtime)).
 // It excludes EnvValue.Label and never contains plaintext secret bytes.
 func (s *EnvSpec) ComputeContentHash(buildKey string) (string, error) {
-	if err := s.Validate(); err != nil {
+	err := s.Validate()
+	if err != nil {
 		return "", err
 	}
+
 	if strings.TrimSpace(buildKey) == "" {
 		return "", errors.New("buildKey must not be empty")
 	}
@@ -94,6 +100,7 @@ func (s *EnvSpec) ComputeContentHash(buildKey string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("canonicalize content hash payload: %w", err)
 	}
+
 	return sha256Prefixed(contentHashPrefix, canonical), nil
 }
 
@@ -139,6 +146,7 @@ func sha256Prefixed(prefix string, payload []byte) string {
 	h := sha256.New()
 	_, _ = h.Write([]byte(prefix))
 	_, _ = h.Write(payload)
+
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -146,6 +154,7 @@ func sanitizeSystemForHash(b *SystemSpec) *SystemSpec {
 	if b == nil {
 		return nil
 	}
+
 	out := &SystemSpec{
 		PackageManager: b.PackageManager,
 		Packages:       slices.Clone(b.Packages),
@@ -162,6 +171,7 @@ func sanitizeSystemForHash(b *SystemSpec) *SystemSpec {
 			}
 		}
 	}
+
 	return out
 }
 
@@ -169,31 +179,37 @@ func cloneFeature(f *DevContainerFeature) *DevContainerFeature {
 	if f == nil {
 		return nil
 	}
+
 	return &DevContainerFeature{
 		Ref:  f.Ref,
 		With: maps.Clone(f.With),
 	}
 }
 
-func sanitizeUserSpaceForHash(u *UserSpec) *UserSpec {
-	if u == nil {
+func sanitizeUserSpaceForHash(unit *UserSpec) *UserSpec {
+	if unit == nil {
 		return nil
 	}
+
 	out := &UserSpec{
-		ToolManager: u.ToolManager,
-		Tools:       maps.Clone(u.Tools),
-		Files:       slices.Clone(u.Files),
+		ToolManager: unit.ToolManager,
+		Tools:       maps.Clone(unit.Tools),
+		Files:       slices.Clone(unit.Files),
 	}
-	if u.Dotfiles != nil {
-		cp := *u.Dotfiles
+
+	if unit.Dotfiles != nil {
+		cp := *unit.Dotfiles
 		out.Dotfiles = &cp
 	}
-	if len(u.Setup) > 0 {
-		out.Setup = sanitizeStepsForHash(u.Setup)
+
+	if len(unit.Setup) > 0 {
+		out.Setup = sanitizeStepsForHash(unit.Setup)
 	}
-	if len(u.Maintenance) > 0 {
-		out.Maintenance = sanitizeStepsForHash(u.Maintenance)
+
+	if len(unit.Maintenance) > 0 {
+		out.Maintenance = sanitizeStepsForHash(unit.Maintenance)
 	}
+
 	return out
 }
 
@@ -211,6 +227,7 @@ func sanitizeStepsForHash(steps []LifecycleStep) []LifecycleStep {
 			OS: step.OS,
 		}
 	}
+
 	return out
 }
 
@@ -227,6 +244,7 @@ func stripEnvLabels(env map[string]EnvValue) map[string]EnvValue {
 	if len(env) == 0 {
 		return nil
 	}
+
 	out := make(map[string]EnvValue, len(env))
 	for k, v := range env {
 		out[k] = EnvValue{
@@ -234,5 +252,6 @@ func stripEnvLabels(env map[string]EnvValue) map[string]EnvValue {
 			Value: v.Value,
 		}
 	}
+
 	return out
 }

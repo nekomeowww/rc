@@ -23,30 +23,40 @@ const testNodeUnit = ".:tool/node 24.11.0"
 // describe returns u in one line, with input names but not their digests.
 func describe(u Unit) string {
 	var b strings.Builder
+
 	fmt.Fprintf(&b, "%s", u.ID())
+
 	if u.Version != "" {
 		fmt.Fprintf(&b, " %s", u.Version)
 	}
+
 	if len(u.Inputs) > 0 {
 		names := make([]string, 0, len(u.Inputs))
+
 		for name := range u.Inputs {
 			if name == u.LockFile {
 				name += "(lock)"
 			}
+
 			names = append(names, name)
 		}
+
 		slices.Sort(names)
 		fmt.Fprintf(&b, " inputs=%s", strings.Join(names, ","))
 	}
+
 	if len(u.Requires) > 0 {
 		fmt.Fprintf(&b, " requires=%s", strings.Join(u.Requires, ","))
 	}
+
 	if u.ProjectScoped {
 		b.WriteString(" projectScoped")
 	}
+
 	if u.NeedsSource {
 		b.WriteString(" needsSource")
 	}
+
 	if u.PathDependent {
 		b.WriteString(" pathDependent")
 	}
@@ -156,6 +166,7 @@ func TestComputeRepositories(t *testing.T) {
 			units, err := Compute(t.Context(), os.DirFS("testdata/"+tt.dir))
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, describeAll(units))
+
 			for _, u := range units {
 				require.NoError(t, u.Validate(), u.ID())
 			}
@@ -201,6 +212,7 @@ func TestCompute(t *testing.T) {
 				return u.Kind == UnitKindUV
 			})
 			require.GreaterOrEqual(t, i, 0)
+
 			return units[i]
 		}
 		assert.Regexp(t, `^sha256:[0-9a-f]{64}$`, uv(before).Inputs[python.UVLockFile])

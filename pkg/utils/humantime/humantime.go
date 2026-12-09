@@ -31,7 +31,9 @@ func Parse(s string) (Duration, error) {
 	if s == "0" {
 		return Duration{}, nil
 	}
+
 	p := &parser{src: []rune(s)}
+
 	return p.parse()
 }
 
@@ -42,6 +44,7 @@ func (d Duration) Std() (time.Duration, error) {
 		d.Seconds == maxSeconds && int64(d.Nanoseconds) > math.MaxInt64%int64(time.Second) {
 		return 0, ErrOverflow
 	}
+
 	return time.Duration(d.Seconds)*time.Second + time.Duration(d.Nanoseconds), nil
 }
 
@@ -59,8 +62,10 @@ func (p *parser) next() (rune, bool) {
 	if p.pos >= len(p.src) {
 		return 0, false
 	}
+
 	c := p.src[p.pos]
 	p.pos++
+
 	return c, true
 }
 
@@ -73,19 +78,25 @@ func (p *parser) parse() (Duration, error) {
 	if err != nil {
 		return Duration{}, err
 	}
+
 	if !ok {
 		return Duration{}, errors.New("value was empty")
 	}
+
 	var out Duration
+
 	for {
 		var frac *fraction
+
 		off := p.pos
+
 	number:
 		for {
 			c, more := p.next()
 			if !more {
 				break
 			}
+
 			switch {
 			case c >= '0' && c <= '9':
 				n, err = checkedMulAdd(n, 10, uint64(c-'0'))
@@ -100,29 +111,38 @@ func (p *parser) parse() (Duration, error) {
 				if err != nil {
 					return Duration{}, err
 				}
+
 				frac = &f
+
 				break number
 			default:
 				return Duration{}, fmt.Errorf("invalid character at %d", off)
 			}
+
 			off = p.pos
 		}
+
 		start := off
 		off = p.pos
 		continued := false
+
 	unit:
 		for {
 			c, more := p.next()
 			if !more {
 				break
 			}
+
 			switch {
 			case c >= '0' && c <= '9':
-				if err := out.addUnit(p.src[start:off], n, frac); err != nil {
+				err := addDurationUnit(&out, p.src[start:off], n, frac)
+				if err != nil {
 					return Duration{}, err
 				}
+
 				n = uint64(c - '0')
 				continued = true
+
 				break unit
 			case unicode.IsSpace(c):
 				break unit
@@ -130,18 +150,24 @@ func (p *parser) parse() (Duration, error) {
 			default:
 				return Duration{}, fmt.Errorf("invalid character at %d", off)
 			}
+
 			off = p.pos
 		}
+
 		if continued {
 			continue
 		}
-		if err := out.addUnit(p.src[start:off], n, frac); err != nil {
+
+		err := addDurationUnit(&out, p.src[start:off], n, frac)
+		if err != nil {
 			return Duration{}, err
 		}
+
 		n, ok, err = p.firstChar()
 		if err != nil {
 			return Duration{}, err
 		}
+
 		if !ok {
 			return out, nil
 		}
@@ -155,6 +181,7 @@ func (p *parser) firstChar() (uint64, bool, error) {
 		if !more {
 			return 0, false, nil
 		}
+
 		switch {
 		case c >= '0' && c <= '9':
 			return uint64(c - '0'), true, nil
@@ -168,44 +195,58 @@ func (p *parser) firstChar() (uint64, bool, error) {
 
 func (p *parser) parseFraction(off *int) (fraction, error) {
 	var numerator uint64
+
 	denominator := uint64(1)
 	zeros := true
+
 	var err error
+
 loop:
 	for {
-		c, more := p.next()
+		cur, more := p.next()
 		if !more {
 			break
 		}
+
 		switch {
-		case c == '0':
-			if denominator, err = checkedMulAdd(denominator, 10, 0); err != nil {
+		case cur == '0':
+			denominator, err = checkedMulAdd(denominator, 10, 0)
+			if err != nil {
 				return fraction{}, err
 			}
+
 			if !zeros {
-				if numerator, err = checkedMulAdd(numerator, 10, 0); err != nil {
+				numerator, err = checkedMulAdd(numerator, 10, 0)
+				if err != nil {
 					return fraction{}, err
 				}
 			}
-		case c >= '1' && c <= '9':
+		case cur >= '1' && cur <= '9':
 			zeros = false
-			if denominator, err = checkedMulAdd(denominator, 10, 0); err != nil {
+
+			denominator, err = checkedMulAdd(denominator, 10, 0)
+			if err != nil {
 				return fraction{}, err
 			}
-			if numerator, err = checkedMulAdd(numerator, 10, uint64(c-'0')); err != nil {
+
+			numerator, err = checkedMulAdd(numerator, 10, uint64(cur-'0'))
+			if err != nil {
 				return fraction{}, err
 			}
-		case unicode.IsSpace(c):
-		case isUnitRune(c):
+		case unicode.IsSpace(cur):
+		case isUnitRune(cur):
 			break loop
 		default:
 			return fraction{}, fmt.Errorf("invalid character at %d", *off)
 		}
+
 		*off = p.pos
 	}
+
 	if denominator == 1 {
 		return fraction{}, fmt.Errorf("invalid character at %d", *off)
 	}
+
 	return fraction{numerator: numerator, denominator: denominator}, nil
 }
 
@@ -214,10 +255,12 @@ func checkedMulAdd(n, mul, add uint64) (uint64, error) {
 	if hi != 0 {
 		return 0, ErrOverflow
 	}
+
 	sum, carry := bits.Add64(lo, add, 0)
 	if carry != 0 {
 		return 0, ErrOverflow
 	}
+
 	return sum, nil
 }
 
@@ -229,6 +272,7 @@ func exactDiv(n, d uint64) (uint64, error) {
 	if n%d != 0 {
 		return 0, ErrOverflow
 	}
+
 	return n / d, nil
 }
 
@@ -280,7 +324,7 @@ var unitScale = map[string]struct {
 	"y":       {secs: 31_557_600},
 }
 
-func (out *Duration) addUnit(unit []rune, n uint64, frac *fraction) error {
+func addDurationUnit(out *Duration, unit []rune, n uint64, frac *fraction) error {
 	scale, ok := unitScale[string(unit)]
 	if !ok {
 		return fmt.Errorf(
@@ -288,22 +332,30 @@ func (out *Duration) addUnit(unit []rune, n uint64, frac *fraction) error {
 			string(unit),
 		)
 	}
-	var secs, nanos uint64
-	var err error
+
+	var (
+		secs, nanos uint64
+		err         error
+	)
 	if scale.secs > 0 {
 		secs, err = checkedMul(n, scale.secs)
 	} else {
 		nanos, err = checkedMul(n, scale.nanos)
 	}
+
 	if err != nil {
 		return err
 	}
-	if err := out.add(secs, nanos); err != nil {
+
+	err = addDuration(out, secs, nanos)
+	if err != nil {
 		return err
 	}
+
 	if frac == nil {
 		return nil
 	}
+
 	secs, nanos = 0, 0
 	switch {
 	case scale.nanos == 1:
@@ -315,10 +367,12 @@ func (out *Duration) addUnit(unit []rune, n uint64, frac *fraction) error {
 	default:
 		secs, err = scaledFraction(*frac, scale.secs)
 	}
+
 	if err != nil {
 		return err
 	}
-	return out.add(secs, nanos)
+
+	return addDuration(out, secs, nanos)
 }
 
 func scaledFraction(frac fraction, scale uint64) (uint64, error) {
@@ -326,23 +380,28 @@ func scaledFraction(frac fraction, scale uint64) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
+
 	return exactDiv(product, frac.denominator)
 }
 
-// add mirrors humantime's `add_current`.
-func (out *Duration) add(secs, nanos uint64) error {
+// addDuration mirrors humantime's `add_current`.
+func addDuration(out *Duration, secs, nanos uint64) error {
 	total, carry := bits.Add64(uint64(out.Nanoseconds), nanos, 0)
 	if carry != 0 {
 		return ErrOverflow
 	}
+
 	if total > 1_000_000_000 {
 		var c uint64
+
 		secs, c = bits.Add64(secs, total/1_000_000_000, 0)
 		if c != 0 {
 			return ErrOverflow
 		}
+
 		total %= 1_000_000_000
 	}
+
 	secs, carry = bits.Add64(out.Seconds, secs, 0)
 	if carry != 0 {
 		return ErrOverflow
@@ -352,10 +411,13 @@ func (out *Duration) add(secs, nanos uint64) error {
 		if secs == math.MaxUint64 {
 			return ErrOverflow
 		}
+
 		secs++
 		total -= 1_000_000_000
 	}
+
 	out.Seconds = secs
 	out.Nanoseconds = uint32(total)
+
 	return nil
 }

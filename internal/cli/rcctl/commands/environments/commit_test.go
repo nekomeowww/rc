@@ -55,6 +55,7 @@ func workedExampleProposal(t *testing.T) *execution.EnvironmentProposal {
 	t.Helper()
 
 	const prefix = "/opt/rc/envs/py"
+
 	files := fstest.MapFS{
 		"opt/rc/envs/py/pixi.toml": {
 			Data: []byte("[workspace]\nname = \"py\"\nchannels = [\"conda-forge\"]\nplatforms = [\"linux-64\"]\n"),
@@ -118,7 +119,11 @@ func workedExampleProposal(t *testing.T) *execution.EnvironmentProposal {
 }
 
 func TestWriteReview(t *testing.T) {
+	t.Parallel()
+
 	t.Run("renders the worked example of the environments design", func(t *testing.T) {
+		t.Parallel()
+
 		output := new(bytes.Buffer)
 		require.NoError(t, writeReview(output, workedExampleProposal(t), workspacesv1alpha1.EnvironmentScopePrefix))
 
@@ -126,12 +131,15 @@ func TestWriteReview(t *testing.T) {
 		if *updateGolden {
 			require.NoError(t, os.WriteFile(golden, output.Bytes(), 0o644))
 		}
+
 		want, err := os.ReadFile(golden)
 		require.NoError(t, err)
 		assert.Equal(t, string(want), output.String())
 	})
 
 	t.Run("marks files, what they declare, and warnings", func(t *testing.T) {
+		t.Parallel()
+
 		proposal := &execution.EnvironmentProposal{
 			Entries: []fsproposal.Entry{
 				{
@@ -177,6 +185,8 @@ func TestWriteReview(t *testing.T) {
 	})
 
 	t.Run("says when no file changed", func(t *testing.T) {
+		t.Parallel()
+
 		output := new(bytes.Buffer)
 		require.NoError(t, writeReview(output, &execution.EnvironmentProposal{}, workspacesv1alpha1.EnvironmentScopeHome))
 
@@ -288,6 +298,7 @@ func (f fakeCommitTerminal) Edit(path string) error {
 	if f.edit == nil {
 		return nil
 	}
+
 	return f.edit(path)
 }
 
@@ -299,13 +310,16 @@ func (c *commitTest) run(t *testing.T, stdin string, options commitOptions, inte
 	cmd.SetIn(strings.NewReader(stdin))
 	cmd.SetOut(c.output)
 	cmd.SetErr(c.errors)
+
 	proposer := fakeDraftProposer{
 		propose: func(_ context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, current []byte) (*execution.EnvironmentProposal, error) {
 			assert.Equal(t, "py", environment.Name)
+
 			c.current = current
 			if c.proposal != nil {
 				return c.proposal, nil
 			}
+
 			return workedExampleProposal(t), nil
 		},
 	}
@@ -313,9 +327,11 @@ func (c *commitTest) run(t *testing.T, stdin string, options commitOptions, inte
 		interactive: interactive,
 		edit: func(path string) error {
 			c.edited = append(c.edited, path)
+
 			if edit == nil {
 				return nil
 			}
+
 			return edit(path)
 		},
 	}
@@ -342,7 +358,11 @@ func (c *commitTest) pending(t *testing.T) (*corev1.ConfigMap, error) {
 }
 
 func TestCommitEnvironment(t *testing.T) {
+	t.Parallel()
+
 	t.Run("writes the pending commit and increments spec.commit with --yes", func(t *testing.T) {
+		t.Parallel()
+
 		c := newCommitTest(t)
 
 		require.NoError(t, c.run(t, "", commitOptions{yes: true}, false, nil))
@@ -359,12 +379,16 @@ func TestCommitEnvironment(t *testing.T) {
 		spec, err := envspec.ParseYAML([]byte(pending.Data[workspacesv1alpha1.EnvironmentEnvSpecKey]))
 		require.NoError(t, err)
 		assert.Equal(t, workedExampleProposal(t).Spec, spec)
+
 		var activation workspacesv1alpha1.EnvironmentActivation
+
 		require.NoError(t, json.Unmarshal([]byte(pending.Data[workspacesv1alpha1.EnvironmentActivationKey]), &activation))
 		assert.Equal(t, []string{"/opt/rc/envs/py/.pixi/envs/default/bin"}, activation.PathPrepend)
 	})
 
 	t.Run("only prints with --dry-run", func(t *testing.T) {
+		t.Parallel()
+
 		c := newCommitTest(t)
 
 		require.NoError(t, c.run(t, "", commitOptions{dryRun: true}, false, nil))
@@ -377,6 +401,8 @@ func TestCommitEnvironment(t *testing.T) {
 	})
 
 	t.Run("prints the proposal as JSON", func(t *testing.T) {
+		t.Parallel()
+
 		c := newCommitTest(t)
 
 		require.NoError(t, c.run(t, "", commitOptions{
@@ -392,6 +418,8 @@ func TestCommitEnvironment(t *testing.T) {
 	})
 
 	t.Run("refuses to commit a Prefix environment whose directory is empty", func(t *testing.T) {
+		t.Parallel()
+
 		c := newCommitTest(t)
 		c.proposal = workedExampleProposal(t)
 		c.proposal.EmptyPrefix = "/opt/rc/envs/py"
@@ -403,6 +431,8 @@ func TestCommitEnvironment(t *testing.T) {
 	})
 
 	t.Run("refuses overlays for a Home environment", func(t *testing.T) {
+		t.Parallel()
+
 		c := newCommitTest(t)
 		home := c.environment(t)
 		home.Spec.Scope = workspacesv1alpha1.EnvironmentScopeHome
@@ -415,6 +445,8 @@ func TestCommitEnvironment(t *testing.T) {
 	})
 
 	t.Run("warns when the system part needs an image the Environment does not capture", func(t *testing.T) {
+		t.Parallel()
+
 		c := newCommitTest(t)
 		home := c.environment(t)
 		home.Spec.Scope = workspacesv1alpha1.EnvironmentScopeHome
@@ -432,6 +464,8 @@ func TestCommitEnvironment(t *testing.T) {
 	})
 
 	t.Run("refuses to commit without a terminal or --yes", func(t *testing.T) {
+		t.Parallel()
+
 		c := newCommitTest(t)
 
 		err := c.run(t, "", commitOptions{}, false, nil)
@@ -441,6 +475,8 @@ func TestCommitEnvironment(t *testing.T) {
 	})
 
 	t.Run("asks on a terminal and stops on no", func(t *testing.T) {
+		t.Parallel()
+
 		c := newCommitTest(t)
 
 		require.NoError(t, c.run(t, "n\n", commitOptions{}, true, nil))
@@ -450,6 +486,8 @@ func TestCommitEnvironment(t *testing.T) {
 	})
 
 	t.Run("asks on a terminal and commits on yes", func(t *testing.T) {
+		t.Parallel()
+
 		c := newCommitTest(t)
 
 		require.NoError(t, c.run(t, "y\n", commitOptions{}, true, nil))
@@ -458,6 +496,8 @@ func TestCommitEnvironment(t *testing.T) {
 	})
 
 	t.Run("commits the EnvSpec edited with --edit", func(t *testing.T) {
+		t.Parallel()
+
 		c := newCommitTest(t)
 		edited := "schemaVersion: envspec/v1\nplatform:\n  arch: arm64\nbase:\n  image: registry.example.com/runner:latest\n"
 
@@ -474,6 +514,8 @@ func TestCommitEnvironment(t *testing.T) {
 	})
 
 	t.Run("reopens an invalid edit until the user gives up", func(t *testing.T) {
+		t.Parallel()
+
 		c := newCommitTest(t)
 
 		err := c.run(t, "y\nn\n", commitOptions{edit: true, yes: true}, true, func(path string) error {
@@ -487,6 +529,8 @@ func TestCommitEnvironment(t *testing.T) {
 	})
 
 	t.Run("needs a terminal for --edit", func(t *testing.T) {
+		t.Parallel()
+
 		c := newCommitTest(t)
 
 		err := c.run(t, "", commitOptions{edit: true, yes: true}, false, nil)
@@ -496,9 +540,12 @@ func TestCommitEnvironment(t *testing.T) {
 	})
 
 	t.Run("reports a failed proposal", func(t *testing.T) {
+		t.Parallel()
+
 		c := newCommitTest(t)
 		cmd := &cobra.Command{}
 		cmd.SetContext(context.Background())
+
 		proposer := fakeDraftProposer{
 			propose: func(context.Context, *workspacesv1alpha1.WorkspaceEnvironment, []byte) (*execution.EnvironmentProposal, error) {
 				return nil, errors.New("session file is invalid")

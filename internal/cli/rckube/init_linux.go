@@ -19,6 +19,7 @@ func ensureContainerInit() error {
 	if os.Getpid() != 1 {
 		return nil
 	}
+
 	executable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve rc-kube executable for container init: %w", err)
@@ -30,14 +31,27 @@ func ensureContainerInit() error {
 		if err != nil {
 			return fmt.Errorf("find the %s program %s: %w", runtime.InitVariable, hook, err)
 		}
+
 		args := append([]string{hookPath, executable}, os.Args[1:]...)
-		return syscall.Exec(hookPath, args, os.Environ())
+
+		err = syscall.Exec(hookPath, args, os.Environ())
+		if err != nil {
+			return fmt.Errorf("exec %s hook %s: %w", runtime.InitVariable, hookPath, err)
+		}
+
+		return nil
 	}
 	// An image built before rc-kube was injected can start serve through an
 	// rc-kube script on PATH. Keep its start sequence.
 	if wrapper := runtime.ImageServeWrapper(os.Getenv("PATH"), executable); wrapper != "" {
 		args := append([]string{wrapper}, os.Args[1:]...)
-		return syscall.Exec(wrapper, args, os.Environ())
+
+		err = syscall.Exec(wrapper, args, os.Environ())
+		if err != nil {
+			return fmt.Errorf("exec image serve wrapper %s: %w", wrapper, err)
+		}
+
+		return nil
 	}
 	// NOTICE:
 	// PID 1 adopts orphan descendants, but rc-kube only waits for managed commands.
@@ -51,8 +65,15 @@ func ensureContainerInit() error {
 	if err != nil {
 		return err
 	}
+
 	args := append([]string{initPath, "--", executable}, os.Args[1:]...)
-	return syscall.Exec(initPath, args, os.Environ())
+
+	err = syscall.Exec(initPath, args, os.Environ())
+	if err != nil {
+		return fmt.Errorf("exec container init %s: %w", initPath, err)
+	}
+
+	return nil
 }
 
 // addExecutableDirectoryToPath puts the directory of this rc-kube on PATH for
@@ -65,7 +86,12 @@ func addExecutableDirectoryToPath() error {
 		return err
 	}
 
-	return os.Setenv("PATH", runtime.WithDirectoryInPath(os.Getenv("PATH"), directory))
+	err = os.Setenv("PATH", runtime.WithDirectoryInPath(os.Getenv("PATH"), directory))
+	if err != nil {
+		return fmt.Errorf("update PATH with rc-kube directory: %w", err)
+	}
+
+	return nil
 }
 
 // resolveExecutableDir returns the directory that addExecutableDirectoryToPath

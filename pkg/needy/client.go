@@ -137,7 +137,9 @@ func (daemon *grpcDaemon) CheckPlacement(ctx context.Context, profileYAML string
 	if err != nil {
 		return fmt.Errorf("check profile: %w", classify(err))
 	}
+
 	var problems []string
+
 	for _, finding := range response.GetFindings() {
 		if finding.GetSeverity() == needyv1.FindingSeverity_FINDING_SEVERITY_ERROR {
 			problems = append(problems, finding.GetMessage())
@@ -148,11 +150,13 @@ func (daemon *grpcDaemon) CheckPlacement(ctx context.Context, profileYAML string
 	if response.GetActor().GetRunner() == "" {
 		problems = append(problems, "the actor is not placed on its actor runner")
 	}
+
 	for name, placement := range response.GetExecutors() {
 		if placement.GetRunner() == "" {
 			problems = append(problems, fmt.Sprintf("executor %s would run on the daemon", name))
 		}
 	}
+
 	if len(problems) > 0 {
 		return fmt.Errorf("profile cannot be placed: %s", strings.Join(problems, "; "))
 	}
@@ -165,6 +169,7 @@ func (daemon *grpcDaemon) IsActorRunnerConnected(ctx context.Context, name strin
 	if err != nil {
 		return false, fmt.Errorf("list runners: %w", classify(err))
 	}
+
 	for _, runner := range response.GetRunners() {
 		if runner.GetName() != name || runner.GetStatus() != needyv1.RunnerStatus_RUNNER_STATUS_ONLINE {
 			continue
@@ -191,7 +196,9 @@ func (daemon *grpcDaemon) MintRunnerCredential(ctx context.Context, name string,
 
 func (daemon *grpcDaemon) RevokeRunnerCredential(ctx context.Context, name string) error {
 	request := &needyv1.RevokeRunnerCredentialRequest{Name: name}
-	if _, err := daemon.runners.RevokeRunnerCredential(ctx, request); err != nil {
+
+	_, err := daemon.runners.RevokeRunnerCredential(ctx, request)
+	if err != nil {
 		return fmt.Errorf("revoke runner credential %s: %w", name, classify(err))
 	}
 
@@ -212,6 +219,7 @@ func (daemon *grpcDaemon) CreateRun(ctx context.Context, spec RunSpec) (Run, err
 			Cols: 80,
 		}
 	}
+
 	response, err := daemon.runs.CreateRun(ctx, request)
 	if err != nil {
 		return Run{}, fmt.Errorf("create run: %w", classify(err))
@@ -231,7 +239,9 @@ func (daemon *grpcDaemon) GetRun(ctx context.Context, id string) (Run, error) {
 
 func (daemon *grpcDaemon) StopRun(ctx context.Context, id string, grace time.Duration) error {
 	graceMs := grace.Milliseconds()
-	if _, err := daemon.runs.StopRun(ctx, &needyv1.StopRunRequest{RunId: id, GraceMs: &graceMs}); err != nil {
+
+	_, err := daemon.runs.StopRun(ctx, &needyv1.StopRunRequest{RunId: id, GraceMs: &graceMs})
+	if err != nil {
 		return fmt.Errorf("stop run %s: %w", id, classify(err))
 	}
 
@@ -239,7 +249,12 @@ func (daemon *grpcDaemon) StopRun(ctx context.Context, id string, grace time.Dur
 }
 
 func (daemon *grpcDaemon) Close() error {
-	return daemon.connection.Close()
+	wrapErr := daemon.connection.Close()
+	if wrapErr != nil {
+		return fmt.Errorf("close: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func runOf(run *needyv1.Run) Run {
@@ -249,10 +264,12 @@ func runOf(run *needyv1.Run) Run {
 		ActorState: run.GetActorState(),
 		Failure:    run.GetFailure(),
 	}
+
 	if exit := run.GetActorExit(); exit != nil && exit.Code != nil {
 		code := exit.GetCode()
 		result.ExitCode = &code
 	}
+
 	if milliseconds := run.GetLastActivityMs(); milliseconds > 0 {
 		result.LastActivity = time.UnixMilli(milliseconds)
 	}

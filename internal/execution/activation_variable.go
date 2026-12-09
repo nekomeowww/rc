@@ -35,9 +35,11 @@ func (variable ActivationVariable) Validate() error {
 	if !isShellIdentifier(variable.Name) {
 		return fmt.Errorf("activation variable %q is not a shell identifier", variable.Name)
 	}
+
 	if strings.EqualFold(variable.Name, "PATH") {
 		return errors.New("activation variable PATH is set through pathPrepend")
 	}
+
 	if strings.HasPrefix(strings.ToUpper(variable.Name), ActivationStatePrefix) {
 		return fmt.Errorf("activation variable %s uses the reserved %s prefix", variable.Name, ActivationStatePrefix)
 	}
@@ -49,6 +51,7 @@ func isShellIdentifier(name string) bool {
 	if name == "" || (name[0] >= '0' && name[0] <= '9') {
 		return false
 	}
+
 	for _, character := range name {
 		if character != '_' && (character < 'A' || character > 'Z') && (character < 'a' || character > 'z') && (character < '0' || character > '9') {
 			return false

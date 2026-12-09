@@ -27,7 +27,8 @@ func TestExtract(t *testing.T) {
 
 		content, err := os.ReadFile(filepath.Join(dest, testMetadataFile))
 		require.NoError(t, err)
-		assert.Equal(t, testMetadata, string(content))
+		assert.JSONEq(t, testMetadata, string(content))
+
 		info, err := os.Stat(filepath.Join(dest, testInstallScript))
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm())

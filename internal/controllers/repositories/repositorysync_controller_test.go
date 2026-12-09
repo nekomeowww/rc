@@ -38,21 +38,25 @@ const (
 
 func syncFixture(t *testing.T) (client.Client, *repositoriesv1alpha1.Repository, *repositoriesv1alpha1.RepositorySync) {
 	t.Helper()
+
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{batchv1.AddToScheme, coordinationv1.AddToScheme, corev1.AddToScheme, repositoriesv1alpha1.AddToScheme, configsv1alpha1.AddToScheme, workspacesv1alpha1.AddToScheme} {
 		require.NoError(t, add(scheme))
 	}
+
 	repository := &repositoriesv1alpha1.Repository{ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: "default", UID: "repository", Generation: 1}, Spec: repositoriesv1alpha1.RepositorySpec{
 		Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: "https://example.com/project.git"},
 		Ref:    "refs/heads/main", Storage: repositoriesv1alpha1.RepositoryStorageSpec{StorageClassName: "csi", Size: resource.MustParse("1Gi")},
 	}, Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: "source", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
 	request := &repositoriesv1alpha1.RepositorySync{ObjectMeta: metav1.ObjectMeta{Name: "source-sync", Namespace: "default", UID: "sync", Generation: 1}, Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(repository, request, &batchv1.Job{}, &corev1.Pod{}, &repositoriesv1alpha1.RepositoryExec{}, &repositoriesv1alpha1.Worktree{}, &corev1.PersistentVolumeClaim{}).WithObjects(repository, request).Build()
+
 	return c, repository, request
 }
 
 func reconcileSync(t *testing.T, c client.Client, request *repositoriesv1alpha1.RepositorySync) {
 	t.Helper()
+
 	r := RepositorySyncReconciler{Client: c, APIReader: c, Scheme: c.Scheme(), RunnerImage: syncTestRunnerImage}
 	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
 	require.NoError(t, err)
@@ -62,27 +66,33 @@ func TestSyncRetainsResultAndBlocksExecAndClones(t *testing.T) {
 	t.Parallel()
 	c, repository, request := syncFixture(t)
 	reconcileSync(t, c, request)
+
 	job := new(batchv1.Job)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
 	require.Nil(t, job.Spec.TTLSecondsAfterFinished, "an unrecorded result must survive long controller outages")
 	require.Contains(t, job.Spec.Template.Spec.Containers[0].Args, "refs/heads/main")
+
 	gate := repositoryaccess.Gate{Client: c, Reader: c}
 	admitted, err := gate.Acquire(t.Context(), repository, holdset.Holder{Kind: repositoryaccess.KindWorktree, Name: "new-clone", UID: "new-clone-uid", Mode: repositoryaccess.Clone}, true)
 	require.NoError(t, err)
 	require.Equal(t, repositoryaccess.NotReserved, admitted)
+
 	exec := &repositoriesv1alpha1.RepositoryExec{ObjectMeta: metav1.ObjectMeta{Name: "other-command", Namespace: repository.Namespace, UID: "other-command"}, Spec: repositoriesv1alpha1.RepositoryExecSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Command: []string{"git", "status"}}}
 	require.NoError(t, c.Create(t.Context(), exec))
 	executor := RepositoryExecReconciler{Client: c, APIReader: c, Scheme: c.Scheme(), RunnerImage: syncTestRunnerImage}
 	_, err = executor.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)})
 	require.NoError(t, err)
+
 	jobs := new(batchv1.JobList)
 	require.NoError(t, c.List(t.Context(), jobs))
 	require.Len(t, jobs.Items, 1)
+
 	commit := strings.Repeat("a", 40)
 	completed := metav1.Now()
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: testSyncPodName, Namespace: repository.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}}, Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{Name: job.Spec.Template.Spec.Containers[0].Name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: commit + "\n"}}}}}}
 	require.NoError(t, controllerutil.SetControllerReference(job, pod, c.Scheme()))
 	require.NoError(t, c.Create(t.Context(), pod))
+
 	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 	job.Status.CompletionTime = &completed
 	require.NoError(t, c.Status().Update(t.Context(), job))
@@ -114,6 +124,7 @@ func TestSyncKeepsParentReadyAndReportsFailedSubmodules(t *testing.T) {
 	repository.Status.Conditions[0].ObservedGeneration = repository.Generation
 	require.NoError(t, c.Status().Update(t.Context(), repository))
 	reconcileSync(t, c, request)
+
 	job := new(batchv1.Job)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
 
@@ -122,6 +133,7 @@ func TestSyncKeepsParentReadyAndReportsFailedSubmodules(t *testing.T) {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: testSyncPodName, Namespace: repository.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}}, Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{Name: job.Spec.Template.Spec.Containers[0].Name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: message}}}}}}
 	require.NoError(t, controllerutil.SetControllerReference(job, pod, c.Scheme()))
 	require.NoError(t, c.Create(t.Context(), pod))
+
 	completed := metav1.Now()
 	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 	job.Status.CompletionTime = &completed
@@ -153,6 +165,7 @@ func TestSyncFailurePolicyFailNamesFailedSubmodules(t *testing.T) {
 	repository.Status.Conditions[0].ObservedGeneration = repository.Generation
 	require.NoError(t, c.Status().Update(t.Context(), repository))
 	reconcileSync(t, c, request)
+
 	job := new(batchv1.Job)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
 
@@ -160,6 +173,7 @@ func TestSyncFailurePolicyFailNamesFailedSubmodules(t *testing.T) {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: testSyncPodName, Namespace: repository.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}}, Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{Name: job.Spec.Template.Spec.Containers[0].Name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 65, Message: message}}}}}}
 	require.NoError(t, controllerutil.SetControllerReference(job, pod, c.Scheme()))
 	require.NoError(t, c.Create(t.Context(), pod))
+
 	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded", Message: testBackoffLimitMessage}}
 	require.NoError(t, c.Status().Update(t.Context(), job))
 	reconcileSync(t, c, request)
@@ -176,6 +190,7 @@ func TestSyncFailurePolicyFailNamesFailedSubmodules(t *testing.T) {
 
 func TestParseCheckoutResult(t *testing.T) {
 	t.Parallel()
+
 	commit := strings.Repeat("c", 40)
 	result := parseCheckoutResult(commit + "\nsubmodule-failed " + strings.Repeat("d", 40) + " path with space\nnoise\n")
 	require.Equal(t, commit, result.commit)
@@ -192,11 +207,13 @@ func TestSyncWaitsForAdmittedCloneAndRetryUsesNewRequest(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, repositoryaccess.Admitted, acquired)
 	reconcileSync(t, c, request)
+
 	jobs := new(batchv1.JobList)
 	require.NoError(t, c.List(t.Context(), jobs))
 	require.Empty(t, jobs.Items)
 	require.NoError(t, gate.Release(t.Context(), repository, clone.Key()))
 	reconcileSync(t, c, request)
+
 	job := new(batchv1.Job)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
 	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "remote unavailable"}}
@@ -236,6 +253,7 @@ func TestSyncUsesOnlyConfiguredCredential(t *testing.T) {
 	credential := &configsv1alpha1.Credential{ObjectMeta: metav1.ObjectMeta{Name: "private-source", Namespace: repository.Namespace}, Spec: configsv1alpha1.CredentialSpec{Type: configsv1alpha1.CredentialTypeSSHPrivateKey, SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{PrivateKeyRef: configsv1alpha1.SecretKeyReference{Name: "source-key", Key: "private-key"}, KnownHostsRef: configsv1alpha1.SecretKeyReference{Name: "source-hosts", Key: "known-hosts"}}}}
 	require.NoError(t, c.Create(t.Context(), credential))
 	reconcileSync(t, c, request)
+
 	job := new(batchv1.Job)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
 	require.Len(t, job.Spec.Template.Spec.Volumes, 3)
@@ -251,6 +269,7 @@ func (c delayedJobCache) Get(ctx context.Context, key client.ObjectKey, object c
 	if _, ok := object.(*batchv1.Job); ok {
 		return apierrors.NewNotFound(schema.GroupResource{Group: "batch", Resource: "jobs"}, key.Name)
 	}
+
 	return c.Client.Get(ctx, key, object, options...)
 }
 
@@ -272,6 +291,7 @@ func TestDeletingSyncWaitsForItsPods(t *testing.T) {
 	t.Parallel()
 	c, repository, request := syncFixture(t)
 	reconcileSync(t, c, request)
+
 	job := new(batchv1.Job)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "running-sync", Namespace: request.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
@@ -282,10 +302,12 @@ func TestDeletingSyncWaitsForItsPods(t *testing.T) {
 	reconcileSync(t, c, request)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
 	require.Contains(t, request.Finalizers, repositoryOperationFinalizer)
+
 	gate := repositoryaccess.Gate{Client: c, Reader: c}
 	busy, err := gate.Busy(t.Context(), repository, "another-writer")
 	require.NoError(t, err)
 	require.True(t, busy)
+
 	pod.Status.Phase = corev1.PodFailed
 	require.NoError(t, c.Status().Update(t.Context(), pod))
 	reconcileSync(t, c, request)
@@ -316,6 +338,7 @@ func TestSyncMountsRecordedRepositoryClaim(t *testing.T) {
 	repository.Status.VolumeClaimName = "recorded-parent-volume"
 	require.NoError(t, kube.Status().Update(t.Context(), repository))
 	reconcileSync(t, kube, request)
+
 	job := new(batchv1.Job)
 	require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(request), job))
 	require.Equal(t, repository.Status.VolumeClaimName, job.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
@@ -341,6 +364,7 @@ func TestSyncFailsFastWhenRepositoryFailed(t *testing.T) {
 	require.Contains(t, succeeded.Message, "BootstrapFailed")
 	require.Contains(t, succeeded.Message, "fatal: early EOF")
 	require.NotNil(t, request.Status.CompletedAt, "a terminal request starts its retention clock")
+
 	jobs := new(batchv1.JobList)
 	require.NoError(t, c.List(t.Context(), jobs))
 	require.Empty(t, jobs.Items)
@@ -357,6 +381,7 @@ func TestCheckoutJobRetriesTransientFailures(t *testing.T) {
 	require.Equal(t, batchv1.PodFailurePolicyActionFailJob, rule.Action)
 	require.Equal(t, new(repositoryCheckoutContainer), rule.OnExitCodes.ContainerName)
 	require.Equal(t, []int32{repositoryCheckoutExitUsage, repositoryCheckoutExitSubmodules}, rule.OnExitCodes.Values)
+
 	container := job.Spec.Template.Spec.Containers[0]
 	require.Equal(t, corev1.TerminationMessageFallbackToLogsOnError, container.TerminationMessagePolicy, "a failed attempt reports its Git error")
 	require.Contains(t, container.Args[1], "exit "+strconv.Itoa(int(repositoryCheckoutExitUsage)))
@@ -365,6 +390,7 @@ func TestCheckoutJobRetriesTransientFailures(t *testing.T) {
 
 func checkoutAttemptPod(t *testing.T, c client.Client, job *batchv1.Job, name string, finished time.Time, message string) {
 	t.Helper()
+
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: job.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}},
 		Status: corev1.PodStatus{
@@ -387,8 +413,10 @@ func TestSyncFailureReportsLastAttemptOutput(t *testing.T) {
 	t.Parallel()
 	c, repository, request := syncFixture(t)
 	reconcileSync(t, c, request)
+
 	job := new(batchv1.Job)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
+
 	now := time.Now()
 	checkoutAttemptPod(t, c, job, "attempt-2", now, "fatal: unable to access remote: Could not resolve host\n")
 	checkoutAttemptPod(t, c, job, "attempt-1", now.Add(-time.Minute), "error: RPC failed; curl 56 recv error\nfatal: early EOF\n")

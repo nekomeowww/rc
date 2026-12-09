@@ -62,12 +62,16 @@ func TestBuilderReplayRealMise(t *testing.T) {
 	binary := lookRealMise(t)
 	parent, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
+
 	dir := filepath.Join(parent, "tools")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
+
 	jq := "[tools]\n\"aqua:jqlang/jq\" = \"1.7.1\"\n"
 	ripgrep := "[tools]\n\"aqua:BurntSushi/ripgrep\" = \"14.1.1\"\n"
+
 	require.NoError(t, os.WriteFile(filepath.Join(dir, envspec.MiseConfigFile), []byte(jq), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(parent, envspec.MiseConfigFile), []byte(ripgrep), 0o644))
+
 	in := overlays.ReplayInput{
 		Overlay: envspec.OverlayRef{
 			Name: "tools",
@@ -112,6 +116,7 @@ func lookRealMise(t *testing.T) string {
 	if os.Getenv(realToolsVariable) != "1" {
 		t.Skip(realToolsVariable + "=1 runs the tests that download tools")
 	}
+
 	binary, err := exec.LookPath("mise")
 	if err != nil {
 		t.Skip("mise is not installed")

@@ -18,10 +18,13 @@ import (
 
 func TestWindowsDeferredBootstrapWaitsForRuntimeReadiness(t *testing.T) {
 	t.Parallel()
+
 	const workspaceName = "workspace"
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: "child", Namespace: "test", Labels: map[string]string{worktrees.GeneratedForLabel: workspaceName}}}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: workspaceName, Namespace: "test", Labels: map[string]string{"workspaces.rc.ayaka.io/workspace": workspaceName}}, Spec: corev1.PodSpec{OS: &corev1.PodOS{Name: corev1.Windows}, Volumes: []corev1.Volume{{Name: "code", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "child"}}}}}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(worktree, pod).WithObjects(worktree, pod).Build()

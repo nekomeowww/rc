@@ -55,28 +55,38 @@ func waitForJobExecution[T client.Object](
 	output io.Writer,
 ) (jobExecutionOutcome[T], error) {
 	var result T
-	if err := wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+
+	err := wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current := newObject()
-		if err := kubeClient.Get(ctx, key, current); err != nil {
+
+		err := kubeClient.Get(ctx, key, current)
+		if err != nil {
 			return false, fmt.Errorf("get %s: %w", resourceKind, err)
 		}
+
 		_, conditions := status(current)
+
 		condition := meta.FindStatusCondition(conditions, conditionType)
 		if condition == nil || condition.Status == metav1.ConditionUnknown {
 			return false, nil
 		}
+
 		result = current
+
 		return true, nil
-	}); err != nil {
+	})
+	if err != nil {
 		return jobExecutionOutcome[T]{}, err
 	}
 
 	jobName, conditions := status(result)
 	condition := meta.FindStatusCondition(conditions, conditionType)
+
 	outcome := jobExecutionOutcome[T]{object: result, condition: *condition, jobName: jobName}
 	if jobName != "" {
 		outcome.podNames, outcome.logError = writeJobLogs(ctx, kubernetesClient, result.GetNamespace(), jobName, logDescription, output)
 	}
+
 	return outcome, nil
 }
 
@@ -94,6 +104,7 @@ func writeJobLogs(
 	if err != nil {
 		return nil, fmt.Errorf("list %s Pods: %w", description, err)
 	}
+
 	if len(pods.Items) == 0 {
 		return nil, fmt.Errorf("read %s logs: Job %q has no Pods", description, jobName)
 	}
@@ -105,6 +116,7 @@ func writeJobLogs(
 	podNames := make([]string, len(pods.Items))
 	for index := range pods.Items {
 		podNames[index] = pods.Items[index].Name
+
 		stream, err := kubernetesClient.CoreV1().Pods(namespace).GetLogs(pods.Items[index].Name, &corev1.PodLogOptions{}).Stream(ctx)
 		if err != nil {
 			return podNames, fmt.Errorf("open %s logs for Pod %q: %w", description, pods.Items[index].Name, err)
@@ -112,9 +124,11 @@ func writeJobLogs(
 
 		_, copyErr := io.Copy(output, stream)
 		closeErr := stream.Close()
+
 		if copyErr != nil {
 			return podNames, fmt.Errorf("write %s logs for Pod %q: %w", description, pods.Items[index].Name, copyErr)
 		}
+
 		if closeErr != nil {
 			return podNames, fmt.Errorf("close %s logs for Pod %q: %w", description, pods.Items[index].Name, closeErr)
 		}

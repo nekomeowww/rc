@@ -123,6 +123,7 @@ func TestRecoverHistoryMarksUnfinishedRecordsLost(t *testing.T) {
 	assertions.Zero(entries[0].PID)
 	requirements.NotNil(entries[0].CompletedAt)
 	assertions.WithinDuration(recovered, *entries[0].CompletedAt, time.Second)
+
 	_, err = second.Inspect(request.ID)
 	assertions.ErrorIs(err, processruntime.ErrNotFound, "the controller still marks a lost process Lost")
 }
@@ -164,10 +165,12 @@ func TestPruneHistoryAppliesAgeCountAndTranscriptBounds(t *testing.T) {
 		entry := processruntime.HistoryEntry{State: processruntime.State{ID: id, UID: testProcessUID, Phase: phase}, Command: []string{testTrueCommand}}
 		started := now.Add(-completedAgo - time.Minute)
 		entry.StartedAt = &started
+
 		if historyTerminal(phase) {
 			completed := now.Add(-completedAgo)
 			entry.CompletedAt = &completed
 		}
+
 		requirements.NoError(writeRecord(stateDirectory, entry))
 	}
 	write("expired", phaseExited, 91*day)

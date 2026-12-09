@@ -73,59 +73,84 @@ func newBuildCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			"--wait waits for the build and prints its steps; otherwise follow it with rcctl env logs NAME --follow.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := options.output.Validate(false); err != nil {
+			err := options.output.Validate(false)
+			if err != nil {
 				return err
 			}
+
 			if (options.file == "") == !options.retry {
 				return errors.New("pass exactly one of --file and --retry")
 			}
+
 			var data []byte
+
 			if options.file != "" {
 				var err error
-				if data, err = os.ReadFile(options.file); err != nil {
+
+				data, err = os.ReadFile(options.file)
+				if err != nil {
 					return fmt.Errorf("read EnvSpec: %w", err)
 				}
-				if _, err := envspec.ParseYAML(data); err != nil {
+
+				_, err = envspec.ParseYAML(data)
+				if err != nil {
 					return fmt.Errorf("EnvSpec %s: %w", options.file, err)
 				}
 			}
+
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
 				return err
 			}
+
 			key := client.ObjectKey{Name: args[0], Namespace: namespace}
+
 			var digest string
+
 			if data != nil {
-				if _, err := setEnvSpec(cmd.Context(), clusterClient.Kube, key, data); err != nil {
+				_, err := setEnvSpec(cmd.Context(), clusterClient.Kube, key, data)
+				if err != nil {
 					return err
 				}
+
 				digest = envSpecDigest(data)
 			}
+
 			request, retried, err := retryFailedBuild(cmd.Context(), clusterClient.Kube, key, digest)
 			if err != nil {
 				return err
 			}
+
 			switch {
 			case retried:
-				if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "The last build of this EnvSpec failed; building it again (build request %d)\n", request); err != nil {
-					return err
+				_, err := fmt.Fprintf(cmd.ErrOrStderr(), "The last build of this EnvSpec failed; building it again (build request %d)\n", request)
+				if err != nil {
+					return fmt.Errorf("fprintf: %w", err)
 				}
 			case options.retry:
 				return fmt.Errorf("the last build of WorkspaceEnvironment %s did not fail, so there is nothing to retry", key.Name)
 			}
+
 			environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-			if err := clusterClient.Kube.Get(cmd.Context(), key, environment); err != nil {
+
+			err = clusterClient.Kube.Get(cmd.Context(), key, environment)
+			if err != nil {
 				return fmt.Errorf("get WorkspaceEnvironment: %w", err)
 			}
+
 			if digest == "" && environment.Status.Build != nil {
 				digest = environment.Status.Build.EnvSpecDigest
 			}
+
 			if !retried {
 				request = 0
 			}
-			if err := options.output.PrintDetails(cmd.OutOrStdout(), environment, clusterClient.Kube.Scheme(), envSpecDetailFields(environment, digest, request)); err != nil {
+
+			err = options.output.PrintDetails(cmd.OutOrStdout(), environment, clusterClient.Kube.Scheme(), envSpecDetailFields(environment, digest, request))
+			if err != nil {
 				return err
 			}
+
 			if !options.wait {
 				return nil
 			}
@@ -147,22 +172,33 @@ func newBuildCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 // answers, and whether it requested one; the controller never repeats a
 // build that succeeded, and builds a changed EnvSpec without a request.
 func retryFailedBuild(ctx context.Context, kube client.Client, key client.ObjectKey, digest string) (int64, bool, error) {
-	var request int64
-	var retried bool
+	var (
+		request int64
+		retried bool
+	)
+
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-		if err := kube.Get(ctx, key, environment); err != nil {
-			return err
+
+		err := kube.Get(ctx, key, environment)
+		if err != nil {
+			return fmt.Errorf("get: %w", err)
 		}
+
 		request, retried = environment.Spec.BuildRequest, false
+
 		build := environment.Status.Build
 		if build == nil || (digest != "" && build.EnvSpecDigest != digest) || buildPhase(environment, build.EnvSpecDigest, 0) != workspacesv1alpha1.EnvironmentBuildPhaseFailed {
 			return nil
 		}
+
 		environment.Spec.BuildRequest = max(environment.Spec.BuildRequest, build.Request) + 1
-		if err := kube.Update(ctx, environment); err != nil {
-			return err
+
+		err = kube.Update(ctx, environment)
+		if err != nil {
+			return fmt.Errorf("update: %w", err)
 		}
+
 		request, retried = environment.Spec.BuildRequest, true
 
 		return nil
@@ -179,9 +215,12 @@ func retryFailedBuild(ctx context.Context, kube client.Client, key client.Object
 // the environment, and points spec.envSpec at it.
 func setEnvSpec(ctx context.Context, kube client.Client, key client.ObjectKey, data []byte) (*workspacesv1alpha1.WorkspaceEnvironment, error) {
 	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-	if err := kube.Get(ctx, key, environment); err != nil {
+
+	err := kube.Get(ctx, key, environment)
+	if err != nil {
 		return nil, fmt.Errorf("get WorkspaceEnvironment: %w", err)
 	}
+
 	selector := corev1.ConfigMapKeySelector{
 		LocalObjectReference: corev1.LocalObjectReference{
 			Name: key.Name + envSpecConfigMapSuffix,
@@ -195,16 +234,19 @@ func setEnvSpec(ctx context.Context, kube client.Client, key client.ObjectKey, d
 	configMap := &corev1.ConfigMap{}
 	configMap.Name = selector.Name
 	configMap.Namespace = key.Namespace
-	_, err := controllerutil.CreateOrUpdate(ctx, kube, configMap, func() error {
+
+	_, err = controllerutil.CreateOrUpdate(ctx, kube, configMap, func() error {
 		if configMap.Data == nil {
 			configMap.Data = make(map[string]string)
 		}
+
 		configMap.Data[selector.Key] = string(data)
 		// A ConfigMap the user created stays theirs; one created here goes
 		// with the environment.
 		if configMap.ResourceVersion != "" {
 			return nil
 		}
+
 		configMap.Labels = map[string]string{
 			workspacesv1alpha1.EnvironmentLabel: key.Name,
 		}
@@ -214,14 +256,17 @@ func setEnvSpec(ctx context.Context, kube client.Client, key client.ObjectKey, d
 	if err != nil {
 		return nil, fmt.Errorf("write ConfigMap %s: %w", configMap.Name, err)
 	}
+
 	if environment.Spec.EnvSpec != nil {
 		return environment, nil
 	}
 
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		if err := kube.Get(ctx, key, environment); err != nil {
-			return err
+		err := kube.Get(ctx, key, environment)
+		if err != nil {
+			return fmt.Errorf("get: %w", err)
 		}
+
 		environment.Spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{
 			ConfigMapRef: selector,
 		}
@@ -242,7 +287,7 @@ func envSpecDigest(data []byte) string {
 }
 
 // buildPhase returns the phase of the build of the EnvSpec with digest that
-// answers build request request or a later one: Pending until the controller
+// answers build request or a later one: Pending until the controller
 // starts it, never the phase of an earlier build, and Succeeded when the
 // current revision already has the EnvSpec.
 func buildPhase(environment *workspacesv1alpha1.WorkspaceEnvironment, digest string, request int64) workspacesv1alpha1.EnvironmentBuildPhase {
@@ -273,31 +318,43 @@ func waitForBuild(ctx context.Context, kube client.Client, key client.ObjectKey,
 
 	return wait.PollUntilContextCancel(ctx, interval, true, func(ctx context.Context) (bool, error) {
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-		if err := kube.Get(ctx, key, environment); err != nil {
-			return false, err
+
+		err := kube.Get(ctx, key, environment)
+		if err != nil {
+			return false, fmt.Errorf("get: %w", err)
 		}
+
 		if build := environment.Status.Build; build != nil && build.EnvSpecDigest == digest && build.Request >= request {
 			for _, step := range build.Steps {
 				mark, finished := marks[step.Status]
 				if !finished || printed[step.Name] {
 					continue
 				}
+
 				printed[step.Name] = true
-				if _, err := fmt.Fprintf(w, "  %s %s\n", mark, step.Name); err != nil {
-					return false, err
+
+				_, err := fmt.Fprintf(w, "  %s %s\n", mark, step.Name)
+				if err != nil {
+					return false, fmt.Errorf("fprintf: %w", err)
 				}
 			}
 		}
+
 		built := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt)
 		switch buildPhase(environment, digest, request) {
 		case workspacesv1alpha1.EnvironmentBuildPhaseSucceeded:
 			_, err := fmt.Fprintf(w, "Built revision %d of %s\n", environment.Status.CurrentRevision, key.Name)
-			return true, err
+			if err != nil {
+				return true, fmt.Errorf("fprintf: %w", err)
+			}
+
+			return true, nil
 		case workspacesv1alpha1.EnvironmentBuildPhaseFailed:
 			message := "the build failed"
 			if built != nil {
 				message = built.Message
 			}
+
 			return false, fmt.Errorf("build of WorkspaceEnvironment %s failed: %s", key.Name, message)
 		default:
 			return false, nil
@@ -310,6 +367,7 @@ func envSpecDetailFields(environment *workspacesv1alpha1.WorkspaceEnvironment, d
 	if environment.Spec.EnvSpec != nil {
 		configMap = environment.Spec.EnvSpec.ConfigMapRef.Name + "/" + environment.Spec.EnvSpec.ConfigMapRef.Key
 	}
+
 	phase := string(buildPhase(environment, digest, request))
 
 	return []clioutput.Field{
@@ -361,9 +419,12 @@ func newLogsCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 func waitForContainer(ctx context.Context, kube client.Client, key client.ObjectKey, container string) error {
 	return wait.PollUntilContextCancel(ctx, 200*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		pod := new(corev1.Pod)
-		if err := kube.Get(ctx, key, pod); err != nil {
+
+		err := kube.Get(ctx, key, pod)
+		if err != nil {
 			return false, fmt.Errorf("get build Pod: %w", err)
 		}
+
 		status, found := lo.Find(slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses), func(status corev1.ContainerStatus) bool {
 			return status.Name == container
 		})
@@ -381,25 +442,33 @@ func writeBuildLogs(ctx context.Context, kube client.Client, clientset kubernete
 	// fetch reports whether the build Pod exists. With --follow, a build that
 	// the controller has not started yet is waited for.
 	fetch := func(ctx context.Context) (bool, error) {
-		if err := kube.Get(ctx, key, environment); err != nil {
+		err := kube.Get(ctx, key, environment)
+		if err != nil {
 			return false, fmt.Errorf("get WorkspaceEnvironment: %w", err)
 		}
+
 		if environment.Status.Build == nil || environment.Status.Build.PodName == "" {
 			if options.follow {
 				return false, nil
 			}
+
 			return false, fmt.Errorf("WorkspaceEnvironment %q has no build Pod", key.Name)
 		}
-		err := kube.Get(ctx, client.ObjectKey{Name: environment.Status.Build.PodName, Namespace: key.Namespace}, pod)
+
+		err = kube.Get(ctx, client.ObjectKey{Name: environment.Status.Build.PodName, Namespace: key.Namespace}, pod)
 		if apierrors.IsNotFound(err) && options.follow {
 			return false, nil
 		}
+
 		if err != nil {
 			return false, fmt.Errorf("get build Pod: %w", err)
 		}
+
 		return true, nil
 	}
-	if err := wait.PollUntilContextCancel(ctx, time.Second, true, fetch); err != nil {
+
+	err := wait.PollUntilContextCancel(ctx, time.Second, true, fetch)
+	if err != nil {
 		return err
 	}
 
@@ -412,17 +481,22 @@ func writeBuildLogs(ctx context.Context, kube client.Client, clientset kubernete
 			containers = append(containers, container.Name)
 		}
 	}
+
 	for _, container := range containers {
 		if options.follow {
-			if err := waitForContainer(ctx, kube, client.ObjectKeyFromObject(pod), container); err != nil {
+			err := waitForContainer(ctx, kube, client.ObjectKeyFromObject(pod), container)
+			if err != nil {
 				return err
 			}
 		}
+
 		if len(containers) > 1 {
-			if _, err := fmt.Fprintf(w, "==> %s <==\n", container); err != nil {
-				return err
+			_, err := fmt.Fprintf(w, "==> %s <==\n", container)
+			if err != nil {
+				return fmt.Errorf("fprintf: %w", err)
 			}
 		}
+
 		stream, err := clientset.CoreV1().Pods(key.Namespace).GetLogs(pod.Name, &corev1.PodLogOptions{
 			Container: container,
 			Follow:    options.follow,
@@ -430,8 +504,10 @@ func writeBuildLogs(ctx context.Context, kube client.Client, clientset kubernete
 		if err != nil {
 			return fmt.Errorf("get logs of container %s: %w", container, err)
 		}
+
 		_, err = io.Copy(w, stream)
 		_ = stream.Close()
+
 		if err != nil {
 			return fmt.Errorf("read logs of container %s: %w", container, err)
 		}

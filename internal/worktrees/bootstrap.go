@@ -72,6 +72,7 @@ func ContainerName(namespace, name string, uid types.UID) string {
 	if identity == "" {
 		identity = namespace + "/" + name
 	}
+
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))[:12]
 
 	return containerNamePrefix + digest
@@ -91,6 +92,7 @@ func Action(branch, workingDirectory string) lifecycle.Action {
 // explicitly checks native command exit codes (PowerShell does not do so).
 func WindowsAction(branch, workingDirectory string) lifecycle.Action {
 	quotedBranch := "'" + strings.ReplaceAll(branch, "'", "''") + "'"
+
 	return lifecycle.Action{WorkingDirectory: workingDirectory, Script: `
 $ErrorActionPreference = 'Stop'
 $branch = ` + quotedBranch + `
@@ -116,6 +118,5 @@ if [ "$current" != "$1" ]; then
   else
     git -c safe.directory="$PWD" checkout -b "$1"
   fi
-fi
 git -c safe.directory="$PWD" rev-parse --verify HEAD
 `

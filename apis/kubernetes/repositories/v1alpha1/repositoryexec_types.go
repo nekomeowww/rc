@@ -112,7 +112,8 @@ type RepositoryExec struct {
 type RepositoryExecList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitzero"`
-	Items           []RepositoryExec `json:"items"`
+
+	Items []RepositoryExec `json:"items"`
 }
 
 func init() {

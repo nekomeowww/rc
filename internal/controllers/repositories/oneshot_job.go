@@ -60,20 +60,26 @@ func observeOneShotJob(
 	if jobName == "" {
 		jobName = owner.GetName()
 	}
+
 	job := new(batchv1.Job)
+
 	err := kubeClient.Get(ctx, client.ObjectKey{Name: jobName, Namespace: owner.GetNamespace()}, job)
 	if err == nil {
 		if !metav1.IsControlledBy(job, owner) {
 			return job, oneShotJobConflict, nil
 		}
+
 		return job, oneShotJobPresent, nil
 	}
+
 	if !apierrors.IsNotFound(err) {
 		return nil, oneShotJobAbsent, fmt.Errorf("get command Job: %w", err)
 	}
+
 	if recordedJobName != "" {
 		return nil, oneShotJobLost, nil
 	}
+
 	return nil, oneShotJobAbsent, nil
 }
 
@@ -104,17 +110,22 @@ func (a oneShotStatusAdapter[T]) setAt(
 ) error {
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := a.newObject()
-		if err := kubeClient.Get(ctx, key, current); err != nil {
+
+		err := kubeClient.Get(ctx, key, current)
+		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
+
 		currentJobName, currentConditions := a.status(current)
 		if condition := meta.FindStatusCondition(currentConditions, a.conditionType); condition != nil && condition.Status != metav1.ConditionUnknown {
 			return nil
 		}
+
 		before, ok := current.DeepCopyObject().(T)
 		if !ok {
 			return fmt.Errorf("copy %s status object", a.resourceKind)
 		}
+
 		conditions := append([]metav1.Condition(nil), currentConditions...)
 		meta.SetStatusCondition(&conditions, metav1.Condition{
 			Type:               a.conditionType,
@@ -126,6 +137,7 @@ func (a oneShotStatusAdapter[T]) setAt(
 		a.apply(current, jobName, conditions)
 		completedAt := a.completedAt(current)
 		completionChanged := false
+
 		if status != metav1.ConditionUnknown && *completedAt == nil {
 			if completed != nil {
 				*completedAt = completed.DeepCopy()
@@ -133,14 +145,19 @@ func (a oneShotStatusAdapter[T]) setAt(
 				now := metav1.Now()
 				*completedAt = &now
 			}
+
 			completionChanged = true
 		}
+
 		if !completionChanged && currentJobName == jobName && slices.Equal(currentConditions, conditions) {
 			return nil
 		}
-		if err := kubeClient.Status().Patch(ctx, current, client.MergeFrom(before)); err != nil {
+
+		err = kubeClient.Status().Patch(ctx, current, client.MergeFrom(before))
+		if err != nil {
 			return fmt.Errorf("patch %s status: %w", a.resourceKind, err)
 		}
+
 		return nil
 	})
 }
@@ -151,23 +168,33 @@ func (a oneShotStatusAdapter[T]) setAt(
 func (a oneShotStatusAdapter[T]) backfillCompletedAt(ctx context.Context, kubeClient client.Client, key client.ObjectKey) error {
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := a.newObject()
-		if err := kubeClient.Get(ctx, key, current); err != nil {
+
+		err := kubeClient.Get(ctx, key, current)
+		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
+
 		_, conditions := a.status(current)
 		condition := meta.FindStatusCondition(conditions, a.conditionType)
+
 		completedAt := a.completedAt(current)
+
 		if condition == nil || condition.Status == metav1.ConditionUnknown || *completedAt != nil {
 			return nil
 		}
+
 		before, ok := current.DeepCopyObject().(T)
 		if !ok {
 			return fmt.Errorf("copy %s status object", a.resourceKind)
 		}
+
 		*completedAt = condition.LastTransitionTime.DeepCopy()
-		if err := kubeClient.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+
+		err = kubeClient.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		if err != nil {
 			return fmt.Errorf("backfill %s completion time: %w", a.resourceKind, err)
 		}
+
 		return nil
 	})
 }
@@ -179,11 +206,13 @@ func jobCompletionTime(job *batchv1.Job) *metav1.Time {
 	if job.Status.CompletionTime != nil {
 		return job.Status.CompletionTime
 	}
+
 	for _, condition := range job.Status.Conditions {
 		if condition.Status == corev1.ConditionTrue && (condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed) && !condition.LastTransitionTime.IsZero() {
 			return &condition.LastTransitionTime
 		}
 	}
+
 	return nil
 }
 
@@ -192,6 +221,7 @@ func terminalJobOutcome(job *batchv1.Job) (metav1.ConditionStatus, string, strin
 		if condition.Status != corev1.ConditionTrue {
 			continue
 		}
+
 		switch condition.Type {
 		case batchv1.JobComplete:
 			return metav1.ConditionTrue, "CommandSucceeded", "Command completed successfully", true
@@ -200,8 +230,11 @@ func terminalJobOutcome(job *batchv1.Job) (metav1.ConditionStatus, string, strin
 			if message == "" {
 				message = "Command failed"
 			}
+
 			return metav1.ConditionFalse, "CommandFailed", message, true
+		default:
 		}
 	}
+
 	return metav1.ConditionUnknown, "", "", false
 }

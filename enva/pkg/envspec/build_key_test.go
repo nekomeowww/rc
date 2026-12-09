@@ -156,6 +156,7 @@ func TestComputeContentHashCoversStepOS(t *testing.T) {
 	t.Parallel()
 
 	const buildKey = "0000000000000000000000000000000000000000000000000000000000000000"
+
 	spec := func(os OS) *EnvSpec {
 		return &EnvSpec{
 			SchemaVersion: SchemaVersionV1,
@@ -230,6 +231,7 @@ func TestOverlayRefComputeBuildKey(t *testing.T) {
 
 		a, err := overlay().ComputeBuildKey(platform, "enva/inplace-v1", "")
 		require.NoError(t, err)
+
 		changed := overlay()
 		changed.Files[PixiLockFile] = "version: 6\n# changed\n"
 		other, err := changed.ComputeBuildKey(platform, "enva/inplace-v1", "")
@@ -253,6 +255,9 @@ func TestComputeScopedKey(t *testing.T) {
 	t.Parallel()
 
 	assert.Equal(t, "key", ComputeScopedKey("key", ""))
-	assert.Equal(t, ComputeScopedKey("key", "a"), ComputeScopedKey("key", "a"))
-	assert.NotEqual(t, ComputeScopedKey("key", "a"), ComputeScopedKey("key", "b"))
+
+	first := ComputeScopedKey("key", "a")
+	second := ComputeScopedKey("key", "a")
+	assert.Equal(t, first, second)
+	assert.NotEqual(t, first, ComputeScopedKey("key", "b"))
 }

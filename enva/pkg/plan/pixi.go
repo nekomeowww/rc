@@ -22,7 +22,7 @@ import (
 // path, such as the project itself as an editable PyPI package.
 // Reference: https://github.com/prefix-dev/pixi/blob/v0.86.0/docs/reference/pixi_configuration.md#detached-environments
 func newPixiUnit(r detect.Result) (Unit, error) {
-	u := Unit{
+	unit := Unit{
 		Kind:          UnitKindPixi,
 		Dir:           r.Dir,
 		Name:          cmp.Or(r.EnvName, pixi.DefaultEnvName),
@@ -31,25 +31,32 @@ func newPixiUnit(r detect.Result) (Unit, error) {
 		PathDependent: true,
 	}
 	for name, content := range r.Files {
-		u.Inputs[name] = digest.FromString(content).String()
+		unit.Inputs[name] = digest.FromString(content).String()
 	}
 
 	manifest, ok := r.Files[pixi.ManifestFile]
+
 	file := pixi.ManifestFile
+
 	if !ok {
 		manifest, file = r.Files[pixi.PyProjectFile], pixi.PyProjectFile
 	}
+
 	var table map[string]any
-	if _, err := toml.Decode(manifest, &table); err != nil {
+
+	_, err := toml.Decode(manifest, &table)
+	if err != nil {
 		return Unit{}, fmt.Errorf("parse %s: %w", file, err)
 	}
+
 	if file == pixi.PyProjectFile {
 		tool, _ := table["tool"].(map[string]any)
 		table, _ = tool["pixi"].(map[string]any)
 	}
-	u.NeedsSource = hasPathDependency(table)
 
-	return u, nil
+	unit.NeedsSource = hasPathDependency(table)
+
+	return unit, nil
 }
 
 // hasPathDependency reports whether a dependency table anywhere in the
@@ -63,12 +70,15 @@ func hasPathDependency(table map[string]any) bool {
 		if !ok {
 			continue
 		}
+
 		if !strings.HasSuffix(key, "dependencies") {
 			if hasPathDependency(value) {
 				return true
 			}
+
 			continue
 		}
+
 		for _, spec := range value {
 			if spec, ok := spec.(map[string]any); ok && spec["path"] != nil {
 				return true

@@ -22,18 +22,19 @@ import (
 	"github.com/stretchr/testify/assert"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	repositories "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 )
 
 func TestFailure(t *testing.T) {
 	t.Parallel()
-	repository := func(status metav1.ConditionStatus, reason string, observed int64) *repositories.Repository {
-		return &repositories.Repository{
+
+	repository := func(status metav1.ConditionStatus, reason string, observed int64) *repositoriesv1alpha1.Repository {
+		return &repositoriesv1alpha1.Repository{
 			ObjectMeta: metav1.ObjectMeta{Name: "parent", Generation: 2},
-			Status: repositories.RepositoryStatus{
+			Status: repositoriesv1alpha1.RepositoryStatus{
 				ObservedGeneration: observed,
 				Conditions: []metav1.Condition{{
-					Type:               repositories.RepositoryConditionStorageReady,
+					Type:               repositoriesv1alpha1.RepositoryConditionStorageReady,
 					Status:             status,
 					Reason:             reason,
 					Message:            "fetch failed",

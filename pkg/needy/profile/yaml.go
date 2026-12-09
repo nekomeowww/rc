@@ -47,6 +47,7 @@ type Path []any
 // String renders the path as `actor.env.FOO` or `commands[0].when`.
 func (p Path) String() string {
 	var b strings.Builder
+
 	for _, element := range p {
 		switch e := element.(type) {
 		case int:
@@ -55,9 +56,11 @@ func (p Path) String() string {
 			if b.Len() > 0 {
 				b.WriteByte('.')
 			}
+
 			fmt.Fprint(&b, e)
 		}
 	}
+
 	return b.String()
 }
 
@@ -83,35 +86,49 @@ func yamlToJSON(data []byte) ([]byte, []byte, []Path, error) {
 	if err != nil {
 		return nil, nil, nil, err
 	}
+
 	var nulls []Path
+
 	collectNulls(root, nil, &nulls)
+
 	var full, stripped bytes.Buffer
+
 	writeJSON(&full, root, false)
 	writeJSON(&stripped, root, true)
+
 	return full.Bytes(), stripped.Bytes(), nulls, nil
 }
 
 func parseDocument(data []byte) (*tree, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
+
 	var document yaml.Node
+
 	err := decoder.Decode(&document)
 	if errors.Is(err, io.EOF) {
 		return &tree{mapping: true}, nil
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("invalid YAML: %w", err)
 	}
+
 	var extra yaml.Node
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+
+	err = decoder.Decode(&extra)
+	if !errors.Is(err, io.EOF) {
 		return nil, errors.New("invalid YAML: a profile is one document")
 	}
+
 	node := &document
 	if node.Kind == yaml.DocumentNode {
 		if len(node.Content) == 0 {
 			return &tree{mapping: true}, nil
 		}
+
 		node = node.Content[0]
 	}
+
 	root, err := convert(node, 0)
 	if err != nil {
 		return nil, err
@@ -120,9 +137,11 @@ func parseDocument(data []byte) (*tree, error) {
 	if root.isNull() {
 		return &tree{mapping: true}, nil
 	}
+
 	if !root.mapping {
 		return nil, errors.New("a profile is not a mapping")
 	}
+
 	return root, nil
 }
 
@@ -130,23 +149,28 @@ func convert(node *yaml.Node, depth int) (*tree, error) {
 	if depth > maxDepth {
 		return nil, errors.New("invalid YAML: nested too deeply")
 	}
+
 	switch node.Kind {
 	case yaml.AliasNode:
 		if node.Alias == nil {
 			return nil, errors.New("invalid YAML: unknown alias")
 		}
+
 		return convert(node.Alias, depth+1)
 	case yaml.ScalarNode:
 		literal, err := scalarJSON(node)
 		if err != nil {
 			return nil, err
 		}
+
 		return &tree{literal: literal}, nil
 	case yaml.SequenceNode:
 		if node.Style&yaml.TaggedStyle != 0 && node.ShortTag() != yamlTagSeq {
 			return nil, fmt.Errorf("line %d: unsupported tag %s", node.Line, node.Tag)
 		}
+
 		t := &tree{isSeq: true, items: make([]*tree, 0, len(node.Content))}
+
 		for _, item := range node.Content {
 			child, err := convert(item, depth+1)
 			if err != nil {
@@ -157,8 +181,10 @@ func convert(node *yaml.Node, depth int) (*tree, error) {
 			if child.isNull() {
 				return nil, fmt.Errorf("line %d: a list item is null", item.Line)
 			}
+
 			t.items = append(t.items, child)
 		}
+
 		return t, nil
 	case yaml.MappingNode:
 		return convertMapping(node, depth)
@@ -171,48 +197,61 @@ func convertMapping(node *yaml.Node, depth int) (*tree, error) {
 	if node.Style&yaml.TaggedStyle != 0 && node.ShortTag() != yamlTagMap {
 		return nil, fmt.Errorf("line %d: unsupported tag %s", node.Line, node.Tag)
 	}
-	t := &tree{mapping: true}
+
+	target := &tree{mapping: true}
 	seen := map[string]bool{}
+
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		keyNode := node.Content[i]
 		for keyNode.Kind == yaml.AliasNode && keyNode.Alias != nil {
 			keyNode = keyNode.Alias
 		}
+
 		if keyNode.Kind != yaml.ScalarNode {
 			return nil, fmt.Errorf("line %d: a mapping key must be a string", keyNode.Line)
 		}
+
 		literal, err := scalarJSON(keyNode)
 		if err != nil {
 			return nil, err
 		}
+
 		var key string
 		if json.Unmarshal([]byte(literal), &key) != nil {
 			return nil, fmt.Errorf("line %d: mapping key %s must be a string", keyNode.Line, keyNode.Value)
 		}
+
 		if seen[key] {
 			return nil, fmt.Errorf("line %d: duplicate entry with key %q", keyNode.Line, key)
 		}
+
 		seen[key] = true
+
 		value, err := convert(node.Content[i+1], depth+1)
 		if err != nil {
 			return nil, err
 		}
-		t.keys = append(t.keys, key)
-		t.values = append(t.values, value)
+
+		target.keys = append(target.keys, key)
+		target.values = append(target.values, value)
 	}
-	return t, nil
+
+	return target, nil
 }
 
 // scalarJSON is a scalar as a JSON literal, typed as needy's YAML reader
 // types it.
 func scalarJSON(node *yaml.Node) (string, error) {
 	quoted := node.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) != 0
+
 	if node.Style&yaml.TaggedStyle != 0 {
 		return taggedScalarJSON(node)
 	}
+
 	if quoted {
 		return quoteJSON(node.Value), nil
 	}
+
 	return plainScalarJSON(node.Value)
 }
 
@@ -221,6 +260,7 @@ func taggedScalarJSON(node *yaml.Node) (string, error) {
 	invalid := func(what string) error {
 		return fmt.Errorf("line %d: invalid value %q, expected %s", node.Line, value, what)
 	}
+
 	switch node.ShortTag() {
 	case yamlTagStr:
 		return quoteJSON(value), nil
@@ -228,21 +268,25 @@ func taggedScalarJSON(node *yaml.Node) (string, error) {
 		if b, ok := parseYAMLBool(value); ok {
 			return strconv.FormatBool(b), nil
 		}
+
 		return "", invalid("a boolean")
 	case yamlTagInt:
 		if literal, ok := parseYAMLInt(value); ok {
 			return literal, nil
 		}
+
 		return "", invalid("an integer")
 	case yamlTagFloat:
 		if f, ok := parseYAMLFloat(value); ok {
 			return floatJSON(f)
 		}
+
 		return "", invalid("a float")
 	case yamlTagNull:
 		if isYAMLNull(value) {
 			return jsonNull, nil
 		}
+
 		return "", invalid("null")
 	default:
 		return "", fmt.Errorf("line %d: unsupported tag %s", node.Line, node.Tag)
@@ -255,17 +299,21 @@ func plainScalarJSON(value string) (string, error) {
 	if value == "" || isYAMLNull(value) {
 		return jsonNull, nil
 	}
+
 	if b, ok := parseYAMLBool(value); ok {
 		return strconv.FormatBool(b), nil
 	}
+
 	if literal, ok := parseYAMLInt(value); ok {
 		return literal, nil
 	}
+
 	if !digitsButNotNumber(value) {
 		if f, ok := parseYAMLFloat(value); ok {
 			return floatJSON(f)
 		}
 	}
+
 	return quoteJSON(value), nil
 }
 
@@ -281,6 +329,7 @@ func isYAMLNull(value string) bool {
 	case jsonNull, "Null", "NULL", "~":
 		return true
 	}
+
 	return false
 }
 
@@ -291,6 +340,7 @@ func parseYAMLBool(value string) (bool, bool) {
 	case slices.Contains([]string{"false", "False", "FALSE"}, value):
 		return false, true
 	}
+
 	return false, false
 }
 
@@ -301,11 +351,13 @@ func digitsButNotNumber(value string) bool {
 	if len(value) <= 1 || value[0] != '0' {
 		return false
 	}
+
 	for _, b := range []byte(value[1:]) {
 		if b < '0' || b > '9' {
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -322,14 +374,18 @@ var (
 // leading `+`, then digits only.
 func rustParseUint(text string, base int) (uint64, bool) {
 	text = strings.TrimPrefix(text, "+")
+
 	pattern := rustDecimal
 	if base != 10 {
 		pattern = rustRadix[base]
 	}
+
 	if !pattern.MatchString(text) {
 		return 0, false
 	}
+
 	n, err := strconv.ParseUint(text, base, 64)
+
 	return n, err == nil
 }
 
@@ -349,16 +405,19 @@ func parseYAMLInt(value string) (string, bool) {
 			if strings.HasPrefix(rest, "+") || strings.HasPrefix(rest, "-") {
 				return "", false
 			}
+
 			if n, ok := rustParseUint(rest, radix.base); ok {
 				return strconv.FormatUint(n, 10), true
 			}
 		}
 	}
+
 	if !strings.HasPrefix(unpositive, "+") && !strings.HasPrefix(unpositive, "-") && !digitsButNotNumber(value) {
 		if n, ok := rustParseUint(unpositive, 10); ok {
 			return strconv.FormatUint(n, 10), true
 		}
 	}
+
 	for _, radix := range []struct {
 		prefix string
 		base   int
@@ -373,12 +432,15 @@ func parseYAMLInt(value string) (string, bool) {
 			}
 		}
 	}
+
 	if digitsButNotNumber(value) {
 		return "", false
 	}
+
 	if rest, ok := strings.CutPrefix(value, "-"); ok {
 		return negativeInt(rest, 10)
 	}
+
 	return "", false
 }
 
@@ -386,13 +448,16 @@ func negativeInt(digits string, base int) (string, bool) {
 	if strings.HasPrefix(digits, "+") || strings.HasPrefix(digits, "-") {
 		return "", false
 	}
+
 	n, ok := rustParseUint(digits, base)
 	if !ok || n > 1<<63 {
 		return "", false
 	}
+
 	if n == 0 {
 		return "0", true
 	}
+
 	return "-" + strconv.FormatUint(n, 10), true
 }
 
@@ -404,10 +469,12 @@ func rustParseFloat(text string) (float64, bool) {
 	if !rustFloat.MatchString(text) {
 		return 0, false
 	}
+
 	f, err := strconv.ParseFloat(text, 64)
 	if err != nil || math.IsInf(f, 0) || math.IsNaN(f) {
 		return 0, false
 	}
+
 	return f, true
 }
 
@@ -415,12 +482,15 @@ func rustParseFloat(text string) (float64, bool) {
 // `.nan` have no JSON form and are refused.
 func parseYAMLFloat(value string) (float64, bool) {
 	unpositive := value
+
 	if rest, ok := strings.CutPrefix(value, "+"); ok {
 		if strings.HasPrefix(rest, "+") || strings.HasPrefix(rest, "-") {
 			return 0, false
 		}
+
 		unpositive = rest
 	}
+
 	return rustParseFloat(unpositive)
 }
 
@@ -429,18 +499,22 @@ func floatJSON(f float64) (string, error) {
 	if math.IsInf(f, 0) || math.IsNaN(f) {
 		return "", fmt.Errorf("unsupported float %v", f)
 	}
+
 	text := strconv.FormatFloat(f, 'g', -1, 64)
 	if !strings.ContainsAny(text, ".eEn") {
 		text += ".0"
 	}
+
 	return text, nil
 }
 
 func quoteJSON(value string) string {
 	var b bytes.Buffer
+
 	encoder := json.NewEncoder(&b)
 	encoder.SetEscapeHTML(false)
-	_ = encoder.Encode(value)
+	_ = encoder.Encode(value) //nolint:errchkjson // encoding a Go string to bytes.Buffer never fails
+
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
@@ -454,6 +528,7 @@ func collectNulls(t *tree, path Path, nulls *[]Path) {
 				*nulls = append(*nulls, child)
 				continue
 			}
+
 			collectNulls(t.values[i], child, nulls)
 		}
 	case t.isSeq:
@@ -463,35 +538,44 @@ func collectNulls(t *tree, path Path, nulls *[]Path) {
 	}
 }
 
-func writeJSON(b *bytes.Buffer, t *tree, strip bool) {
+func writeJSON(buf *bytes.Buffer, node *tree, strip bool) {
 	switch {
-	case t.mapping:
-		b.WriteByte('{')
+	case node.mapping:
+		buf.WriteByte('{')
+
 		first := true
-		for i, key := range t.keys {
-			if strip && t.values[i].isNull() {
+
+		for i, key := range node.keys {
+			if strip && node.values[i].isNull() {
 				continue
 			}
+
 			if !first {
-				b.WriteByte(',')
+				buf.WriteByte(',')
 			}
+
 			first = false
-			b.WriteString(quoteJSON(key))
-			b.WriteByte(':')
-			writeJSON(b, t.values[i], strip)
+
+			buf.WriteString(quoteJSON(key))
+			buf.WriteByte(':')
+			writeJSON(buf, node.values[i], strip)
 		}
-		b.WriteByte('}')
-	case t.isSeq:
-		b.WriteByte('[')
-		for i, item := range t.items {
+
+		buf.WriteByte('}')
+	case node.isSeq:
+		buf.WriteByte('[')
+
+		for i, item := range node.items {
 			if i > 0 {
-				b.WriteByte(',')
+				buf.WriteByte(',')
 			}
-			writeJSON(b, item, strip)
+
+			writeJSON(buf, item, strip)
 		}
-		b.WriteByte(']')
+
+		buf.WriteByte(']')
 	default:
-		b.WriteString(t.literal)
+		buf.WriteString(node.literal)
 	}
 }
 
@@ -501,30 +585,40 @@ func writeJSON(b *bytes.Buffer, t *tree, strip bool) {
 func jsonToYAML(data []byte, nulls []Path) ([]byte, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
+
 	root, err := jsonNode(decoder)
 	if err != nil {
 		return nil, err
 	}
+
 	for _, path := range nulls {
 		insertNull(root, path)
 	}
+
 	var b bytes.Buffer
+
 	encoder := yaml.NewEncoder(&b)
 	encoder.SetIndent(2)
-	if err := encoder.Encode(root); err != nil {
-		return nil, err
+
+	err = encoder.Encode(root)
+	if err != nil {
+		return nil, fmt.Errorf("encode: %w", err)
 	}
-	if err := encoder.Close(); err != nil {
-		return nil, err
+
+	err = encoder.Close()
+	if err != nil {
+		return nil, fmt.Errorf("close: %w", err)
 	}
+
 	return b.Bytes(), nil
 }
 
 func jsonNode(decoder *json.Decoder) (*yaml.Node, error) {
 	token, err := decoder.Token()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("token: %w", err)
 	}
+
 	return jsonTokenNode(decoder, token)
 }
 
@@ -534,36 +628,49 @@ func jsonTokenNode(decoder *json.Decoder, token json.Token) (*yaml.Node, error) 
 		switch v {
 		case '{':
 			node := &yaml.Node{Kind: yaml.MappingNode, Tag: yamlTagMap}
+
 			for decoder.More() {
 				keyToken, err := decoder.Token()
 				if err != nil {
-					return nil, err
+					return nil, fmt.Errorf("token: %w", err)
 				}
+
 				key, _ := keyToken.(string)
+
 				value, err := jsonNode(decoder)
 				if err != nil {
 					return nil, err
 				}
+
 				node.Content = append(node.Content, stringNode(key), value)
 			}
-			if _, err := decoder.Token(); err != nil {
-				return nil, err
+
+			_, err := decoder.Token()
+			if err != nil {
+				return nil, fmt.Errorf("token: %w", err)
 			}
+
 			return node, nil
 		case '[':
 			node := &yaml.Node{Kind: yaml.SequenceNode, Tag: yamlTagSeq}
+
 			for decoder.More() {
 				item, err := jsonNode(decoder)
 				if err != nil {
 					return nil, err
 				}
+
 				node.Content = append(node.Content, item)
 			}
-			if _, err := decoder.Token(); err != nil {
-				return nil, err
+
+			_, err := decoder.Token()
+			if err != nil {
+				return nil, fmt.Errorf("token: %w", err)
 			}
+
 			return node, nil
 		}
+
 		return nil, fmt.Errorf("unexpected JSON delimiter %v", v)
 	case string:
 		return stringNode(v), nil
@@ -574,6 +681,7 @@ func jsonTokenNode(decoder *json.Decoder, token json.Token) (*yaml.Node, error) 
 	case nil:
 		return nullNode(), nil
 	}
+
 	return nil, fmt.Errorf("unexpected JSON token %v", token)
 }
 
@@ -586,6 +694,7 @@ func stringNode(value string) *yaml.Node {
 	if !plainIsString(value) {
 		node.Style = yaml.DoubleQuotedStyle
 	}
+
 	return node
 }
 
@@ -594,28 +703,34 @@ func stringNode(value string) *yaml.Node {
 func insertNull(node *yaml.Node, path Path) {
 	for i, element := range path {
 		last := i == len(path)-1
-		switch e := element.(type) {
+
+		switch elem := element.(type) {
 		case string:
 			if node.Kind != yaml.MappingNode {
 				return
 			}
-			next := mappingValue(node, e)
+
+			next := mappingValue(node, elem)
 			if last {
 				if next == nil {
-					node.Content = append(node.Content, stringNode(e), nullNode())
+					node.Content = append(node.Content, stringNode(elem), nullNode())
 				}
+
 				return
 			}
+
 			if next == nil {
 				next = &yaml.Node{Kind: yaml.MappingNode, Tag: yamlTagMap}
-				node.Content = append(node.Content, stringNode(e), next)
+				node.Content = append(node.Content, stringNode(elem), next)
 			}
+
 			node = next
 		case int:
-			if last || node.Kind != yaml.SequenceNode || e < 0 || e >= len(node.Content) {
+			if last || node.Kind != yaml.SequenceNode || elem < 0 || elem >= len(node.Content) {
 				return
 			}
-			node = node.Content[e]
+
+			node = node.Content[elem]
 		default:
 			return
 		}
@@ -628,5 +743,6 @@ func mappingValue(node *yaml.Node, key string) *yaml.Node {
 			return node.Content[i+1]
 		}
 	}
+
 	return nil
 }

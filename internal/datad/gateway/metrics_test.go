@@ -43,15 +43,19 @@ import (
 
 func collectGatewayMetrics(t *testing.T, reader *sdkmetric.ManualReader) map[string]metricdata.Metrics {
 	t.Helper()
+
 	var rm metricdata.ResourceMetrics
+
 	require.NoError(t, reader.Collect(context.Background(), &rm))
 
 	out := make(map[string]metricdata.Metrics)
+
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
 			out[m.Name] = m
 		}
 	}
+
 	return out
 }
 
@@ -61,12 +65,14 @@ func findGWInt64DP(
 	want ...attribute.KeyValue,
 ) (metricdata.DataPoint[int64], bool) {
 	t.Helper()
+
 	wantSet := attribute.NewSet(want...)
 	for _, dp := range dps {
 		if dp.Attributes.Equals(&wantSet) {
 			return dp, true
 		}
 	}
+
 	return metricdata.DataPoint[int64]{}, false
 }
 
@@ -76,12 +82,14 @@ func findGWHistDP(
 	want ...attribute.KeyValue,
 ) (metricdata.HistogramDataPoint[float64], bool) {
 	t.Helper()
+
 	wantSet := attribute.NewSet(want...)
 	for _, dp := range dps {
 		if dp.Attributes.Equals(&wantSet) {
 			return dp, true
 		}
 	}
+
 	return metricdata.HistogramDataPoint[float64]{}, false
 }
 
@@ -90,6 +98,7 @@ func TestHTTPGatewayMetrics(t *testing.T) {
 
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
 	t.Cleanup(func() {
 		assert.NoError(t, mp.Shutdown(context.Background()))
 	})
@@ -121,6 +130,7 @@ func TestHTTPGatewayMetrics(t *testing.T) {
 	}
 
 	gw := gateway.NewServer(resolver, nil, gateway.WithMetrics(gm))
+
 	srv := httptest.NewServer(gw.Handler())
 	defer srv.Close()
 
@@ -135,6 +145,7 @@ func TestHTTPGatewayMetrics(t *testing.T) {
 	req1.Header.Set(execd.AccessTokenHeader, "valid-token-value")
 	resp1, err := http.DefaultClient.Do(req1)
 	require.NoError(t, err)
+
 	_, _ = io.Copy(io.Discard, resp1.Body)
 	require.NoError(t, resp1.Body.Close())
 	assert.Equal(t, http.StatusOK, resp1.StatusCode)
@@ -150,6 +161,7 @@ func TestHTTPGatewayMetrics(t *testing.T) {
 	req2.Header.Set(envd.AccessTokenHeader, "wrong-token")
 	resp2, err := http.DefaultClient.Do(req2)
 	require.NoError(t, err)
+
 	_, _ = io.Copy(io.Discard, resp2.Body)
 	require.NoError(t, resp2.Body.Close())
 	assert.Equal(t, http.StatusUnauthorized, resp2.StatusCode)
@@ -232,21 +244,28 @@ func startFakeUpstreamSSH(t *testing.T) string {
 			if err != nil {
 				return
 			}
+
 			go func(c net.Conn) {
 				defer func() { _ = c.Close() }()
+
 				sConn, chans, reqs, err := ssh.NewServerConn(c, srvCfg)
 				if err != nil {
 					return
 				}
+
 				defer func() { _ = sConn.Close() }()
+
 				go ssh.DiscardRequests(reqs)
+
 				for nc := range chans {
 					ch, chReqs, err := nc.Accept()
 					if err != nil {
 						continue
 					}
+
 					go func(ch ssh.Channel, chReqs <-chan *ssh.Request) {
 						defer func() { _ = ch.Close() }()
+
 						for req := range chReqs {
 							if req.Type == "exec" {
 								if req.WantReply {
@@ -256,8 +275,10 @@ func startFakeUpstreamSSH(t *testing.T) string {
 								data, _ := io.ReadAll(ch)
 								_, _ = ch.Write(append([]byte("echo:"), data...))
 								_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+
 								return
 							}
+
 							if req.WantReply {
 								_ = req.Reply(false, nil)
 							}
@@ -276,6 +297,7 @@ func TestSSHGatewayMetrics(t *testing.T) {
 
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
 	t.Cleanup(func() {
 		assert.NoError(t, mp.Shutdown(context.Background()))
 	})
@@ -311,11 +333,15 @@ func TestSSHGatewayMetrics(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
+
 	serveDone := make(chan struct{})
+
 	go func() {
 		defer close(serveDone)
+
 		_ = sshGW.ServeListener(ctx, ln)
 	}()
+
 	t.Cleanup(func() {
 		cancel()
 		<-serveDone
@@ -341,26 +367,32 @@ func TestSSHGatewayMetrics(t *testing.T) {
 
 	sess, err := cli.NewSession()
 	require.NoError(t, err)
+
 	const inputPayload = "hello-ssh-metrics"
+
 	sess.Stdin = bytes.NewBufferString(inputPayload)
 	out, err := sess.Output("echo-stdin")
 	require.NoError(t, err)
 	assert.Equal(t, "echo:"+inputPayload, string(out))
+
 	_ = sess.Close()
 	require.NoError(t, cli.Close())
 
 	// Wait briefly for server goroutines to finish session cleanup & defer metrics.
 	require.Eventually(t, func() bool {
 		collected := collectGatewayMetrics(t, reader)
+
 		activeM, ok := collected[metrics.MetricDatadConnectionActive]
 		if !ok {
 			return false
 		}
+
 		dp, found := findGWInt64DP(
 			t,
 			activeM.Data.(metricdata.Sum[int64]).DataPoints,
 			metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
 		)
+
 		return found && dp.Value == 0
 	}, 3*time.Second, 20*time.Millisecond)
 

@@ -65,12 +65,17 @@ func defaultCreateOptions() createOptions {
 }
 
 func TestCreateEnvironment(t *testing.T) {
+	t.Parallel()
+
 	t.Run("leaves the image to the controller and defaults the clone-capable StorageClass", func(t *testing.T) {
+		t.Parallel()
+
 		test := newCreateTest(t)
 
 		environment, err := test.run(defaultCreateOptions())
 
 		require.NoError(t, err)
+
 		created := new(workspacesv1alpha1.WorkspaceEnvironment)
 		require.NoError(t, test.kube.Get(context.Background(), client.ObjectKeyFromObject(environment), created))
 		assert.Empty(t, created.Spec.Image)
@@ -82,6 +87,8 @@ func TestCreateEnvironment(t *testing.T) {
 	})
 
 	t.Run("keeps an explicit image and StorageClass", func(t *testing.T) {
+		t.Parallel()
+
 		test := newCreateTest(t)
 		options := defaultCreateOptions()
 		options.image = "registry.example.com/runner:v1"
@@ -96,9 +103,12 @@ func TestCreateEnvironment(t *testing.T) {
 	})
 
 	t.Run("sets the scope, PATH entries, and shell hooks", func(t *testing.T) {
+		t.Parallel()
+
 		test := newCreateTest(t)
 		hook := filepath.Join(t.TempDir(), "greet.sh")
 		require.NoError(t, os.WriteFile(hook, []byte("echo hello\n"), 0o600))
+
 		options := defaultCreateOptions()
 		options.scope = string(workspacesv1alpha1.EnvironmentScopePrefix)
 		options.pathPrepend = []string{
@@ -144,6 +154,8 @@ func TestCreateEnvironment(t *testing.T) {
 		{
 			name: "rejects an empty hook",
 			change: func(t *testing.T, options *createOptions) {
+				t.Helper()
+
 				hook := filepath.Join(t.TempDir(), "empty.sh")
 				require.NoError(t, os.WriteFile(hook, nil, 0o600))
 				options.shellHooks = []string{"empty=" + hook}
@@ -153,6 +165,8 @@ func TestCreateEnvironment(t *testing.T) {
 		{
 			name: "rejects a hook named twice",
 			change: func(t *testing.T, options *createOptions) {
+				t.Helper()
+
 				hook := filepath.Join(t.TempDir(), "greet.sh")
 				require.NoError(t, os.WriteFile(hook, []byte("echo hello\n"), 0o600))
 				options.shellHooks = []string{"greet=" + hook, "greet=" + hook}
@@ -168,6 +182,8 @@ func TestCreateEnvironment(t *testing.T) {
 		},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+
 			test := newCreateTest(t)
 			options := defaultCreateOptions()
 			scenario.change(t, &options)
@@ -175,6 +191,7 @@ func TestCreateEnvironment(t *testing.T) {
 			_, err := test.run(options)
 
 			require.ErrorContains(t, err, scenario.error)
+
 			list := new(workspacesv1alpha1.WorkspaceEnvironmentList)
 			require.NoError(t, test.kube.List(context.Background(), list))
 			assert.Empty(t, list.Items, "nothing is created")

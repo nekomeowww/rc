@@ -57,6 +57,7 @@ func NewCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	cmd.Flags().StringVar(&commandOptions.name, "name", "", "Credential metadata.name; derive it from the GitHub hostname when omitted")
 	cmd.Flags().StringVar(&commandOptions.mountPath, "mount-path", "", "Absolute process-scoped file path for --type process")
 	cmd.Flags().StringArrayVar(&commandOptions.environment, "env", nil, "Literal NAME=value added when the process Credential is selected; repeat")
+
 	return cmd
 }
 
@@ -67,40 +68,52 @@ func (options options) validate() error {
 		if agent != configsv1alpha1.AgentTypeCodex {
 			return fmt.Errorf("unsupported agent %q: supported agent is codex", options.agent)
 		}
+
 		if options.file == "" {
 			return errors.New("flag --file is required")
 		}
+
 		return nil
 	case credentialTypeProcess:
 		if options.name == "" {
 			return errors.New("flag --name is required")
 		}
+
 		if validationErrors := validation.IsDNS1123Subdomain(options.name); len(validationErrors) > 0 {
 			return fmt.Errorf("invalid Credential name %q: %s", options.name, validationErrors[0])
 		}
+
 		if options.file == "" {
 			return errors.New("flag --file is required")
 		}
+
 		if options.mountPath == "" {
 			return errors.New("flag --mount-path is required")
 		}
-		if err := credentialservice.ValidateMountPath(options.mountPath); err != nil {
+
+		err := credentialservice.ValidateMountPath(options.mountPath)
+		if err != nil {
 			return err
 		}
-		_, err := parseCredentialEnvironment(options.environment)
+
+		_, err = parseCredentialEnvironment(options.environment)
+
 		return err
 	case credentialTypeGitHub:
 		if options.file != "" {
 			return errors.New("flag --file is only supported with --type agent or process")
 		}
+
 		if hostname := strings.TrimSpace(options.hostname); hostname == "" || strings.ContainsAny(hostname, "/?#") {
 			return fmt.Errorf("invalid GitHub hostname %q", options.hostname)
 		}
+
 		if options.name != "" {
 			if validationErrors := validation.IsDNS1123Subdomain(options.name); len(validationErrors) > 0 {
 				return fmt.Errorf("invalid Credential name %q: %s", options.name, validationErrors[0])
 			}
 		}
+
 		return nil
 	default:
 		return fmt.Errorf("unsupported credential type %q: only agent, process, and github are supported", options.credentialType)
@@ -113,6 +126,7 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 		token string
 		err   error
 	)
+
 	kind := credentialType(options.credentialType)
 	switch kind {
 	case credentialTypeAgent, credentialTypeProcess:
@@ -144,28 +158,43 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 			return err
 		}
 
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "credential.configs.rc.ayaka.io/%s %s\n", result.CredentialName, result.CredentialOperation); err != nil {
-			return err
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "credential.configs.rc.ayaka.io/%s %s\n", result.CredentialName, result.CredentialOperation)
+		if err != nil {
+			return fmt.Errorf("fprintf: %w", err)
 		}
+
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "secret/%s %s\n", result.SecretName, result.SecretOperation)
-		return err
+		if err != nil {
+			return fmt.Errorf("fprintf: %w", err)
+		}
+
+		return nil
 	}
+
 	if kind == credentialTypeProcess {
 		environment, err := parseCredentialEnvironment(options.environment)
 		if err != nil {
 			return err
 		}
+
 		result, err := importer.ImportProcess(cmd.Context(), credentialservice.ImportProcessRequest{
 			Namespace: namespace, Name: options.name, Data: data, MountPath: options.mountPath, Envs: environment,
 		})
 		if err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "credential.configs.rc.ayaka.io/%s %s\n", result.CredentialName, result.CredentialOperation); err != nil {
-			return err
+
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "credential.configs.rc.ayaka.io/%s %s\n", result.CredentialName, result.CredentialOperation)
+		if err != nil {
+			return fmt.Errorf("fprintf: %w", err)
 		}
+
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "secret/%s %s\n", result.SecretName, result.SecretOperation)
-		return err
+		if err != nil {
+			return fmt.Errorf("fprintf: %w", err)
+		}
+
+		return nil
 	}
 
 	result, err := importer.ImportAgent(cmd.Context(), credentialservice.ImportAgentRequest{
@@ -177,30 +206,43 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 		return err
 	}
 
-	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "agentcredential.configs.rc.ayaka.io/%s %s\n", result.AgentCredentialName, result.AgentCredentialOperation); err != nil {
-		return err
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "agentcredential.configs.rc.ayaka.io/%s %s\n", result.AgentCredentialName, result.AgentCredentialOperation)
+	if err != nil {
+		return fmt.Errorf("fprintf: %w", err)
 	}
+
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "secret/%s %s\n", result.SecretName, result.SecretOperation)
-	return err
+	if err != nil {
+		return fmt.Errorf("fprintf: %w", err)
+	}
+
+	return nil
 }
 
 func parseCredentialEnvironment(values []string) ([]configsv1alpha1.CredentialEnv, error) {
 	environment := make([]configsv1alpha1.CredentialEnv, 0, len(values))
+
 	seen := make(map[string]struct{}, len(values))
+
 	for i, value := range values {
 		name, literal, found := strings.Cut(value, "=")
 		if !found {
 			return nil, fmt.Errorf("credential environment entry %d must use NAME=value", i+1)
 		}
+
 		if validationErrors := validation.IsEnvVarName(name); len(validationErrors) > 0 {
 			return nil, fmt.Errorf("invalid credential environment variable %q: %s", name, validationErrors[0])
 		}
+
 		if _, exists := seen[name]; exists {
 			return nil, fmt.Errorf("credential environment variable %q is repeated", name)
 		}
+
 		seen[name] = struct{}{}
+
 		environment = append(environment, configsv1alpha1.CredentialEnv{Name: name, Value: literal})
 	}
+
 	return environment, nil
 }
 

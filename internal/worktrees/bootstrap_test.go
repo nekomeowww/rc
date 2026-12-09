@@ -28,6 +28,7 @@ import (
 
 func TestContainerNameIsStableAndBounded(t *testing.T) {
 	t.Parallel()
+
 	first := ContainerName("development", "generated", types.UID("worktree-uid"))
 	assert.Equal(t, first, ContainerName("another", "name", types.UID("worktree-uid")))
 	assert.LessOrEqual(t, len(first), 63)
@@ -36,6 +37,7 @@ func TestContainerNameIsStableAndBounded(t *testing.T) {
 
 func TestEagerGeneratedWorktreeUsesBootstrapJob(t *testing.T) {
 	t.Parallel()
+
 	worktree := &repositoriesv1alpha1.Worktree{
 		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{GeneratedForLabel: "workspace", EagerLabel: "true"}},
 		Spec:       repositoriesv1alpha1.WorktreeSpec{Branch: "rc/workspace/repository"},
@@ -46,6 +48,7 @@ func TestEagerGeneratedWorktreeUsesBootstrapJob(t *testing.T) {
 
 func TestActionUsesIdempotentGeneratedCheckout(t *testing.T) {
 	t.Parallel()
+
 	action := Action("rc/generated/repo", "/workspace/repo")
 	assert.Equal(t, "/workspace/repo", action.WorkingDirectory)
 	assert.Contains(t, action.Command, "rc/generated/repo")
@@ -55,6 +58,7 @@ func TestActionUsesIdempotentGeneratedCheckout(t *testing.T) {
 
 func TestWindowsActionQuotesBranchAndChecksNativeFailures(t *testing.T) {
 	t.Parallel()
+
 	action := WindowsAction("feature/it's-ready", `C:\workspace\repo`)
 	assert.Equal(t, `C:\workspace\repo`, action.WorkingDirectory)
 	assert.Empty(t, action.Command)

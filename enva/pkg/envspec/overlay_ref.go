@@ -20,13 +20,13 @@ import (
 // OverlayKind.RequiredFiles and OverlayKind.OptionalFiles
 // list the input files of each kind.
 type OverlayRef struct {
-	Name      string      `json:"name" yaml:"name" jsonschema:"minLength=1,maxLength=63,pattern=^[a-z0-9][a-z0-9._-]*$"`
-	Kind      OverlayKind `json:"kind" yaml:"kind"`
-	Ref       string      `json:"ref,omitempty" yaml:"ref,omitempty"`
-	LockPath  string      `json:"lockPath,omitempty" yaml:"lockPath,omitempty"`
-	EnvName   string      `json:"envName,omitempty" yaml:"envName,omitempty"`
+	Name      string      `json:"name"                jsonschema:"minLength=1,maxLength=63,pattern=^[a-z0-9][a-z0-9._-]*$" yaml:"name"`
+	Kind      OverlayKind `json:"kind"                yaml:"kind"`
+	Ref       string      `json:"ref,omitempty"       yaml:"ref,omitempty"`
+	LockPath  string      `json:"lockPath,omitempty"  yaml:"lockPath,omitempty"`
+	EnvName   string      `json:"envName,omitempty"   yaml:"envName,omitempty"`
 	MountPath string      `json:"mountPath,omitempty" yaml:"mountPath,omitempty"`
-	Default   bool        `json:"default,omitempty" yaml:"default,omitempty"`
+	Default   bool        `json:"default,omitempty"   yaml:"default,omitempty"`
 	// Files holds the inputs of a built overlay by relative path, such as
 	// pixi.toml and pixi.lock. They are written into the overlay before it is
 	// built and stay in it.
@@ -59,10 +59,21 @@ var reservedMountRoots = []fspath.Abs{
 	fspath.MustNewAbs("/var"),
 }
 
+// MountPathOrDefault returns where the overlay is built and mounted: its
+// clean mountPath, or DefaultOverlayMountRoot/<name> without one.
+func (o OverlayRef) MountPathOrDefault() string {
+	if o.MountPath != "" {
+		return path.Clean(o.MountPath)
+	}
+
+	return path.Join(DefaultOverlayMountRoot, o.Name)
+}
+
 // validate checks the rules of one overlay. validateOverlays checks the rules
 // between overlays.
 func (o OverlayRef) validate(at fieldPath) error {
 	var errs []error
+
 	switch {
 	case strings.TrimSpace(o.Name) == "":
 		errs = append(errs, newFieldError(at.Field("name"), RuleRequired, "must not be empty"))
@@ -92,23 +103,28 @@ func (o OverlayRef) validate(at fieldPath) error {
 
 func (o OverlayRef) validateInputs(at fieldPath) error {
 	files := at.Field("files")
+
 	if !o.Kind.Built() {
 		var errs []error
 		if strings.TrimSpace(o.Ref) == "" {
 			errs = append(errs, newFieldError(at.Field("ref"), RuleRequired, "kind %s requires ref", o.Kind))
 		}
+
 		if len(o.Files) > 0 {
 			errs = append(errs, newFieldError(files, RuleExclusive, "kind %s mounts ref and takes no files", o.Kind))
 		}
+
 		return errors.Join(errs...)
 	}
 
 	var errs []error
+
 	for _, name := range o.Kind.RequiredFiles() {
 		if _, ok := o.Files[name]; !ok {
 			errs = append(errs, newFieldError(files.Key(name), RuleRequired, "kind %s requires %s", o.Kind, name))
 		}
 	}
+
 	if o.Kind == OverlayKindMise && !slices.ContainsFunc(o.Kind.OptionalFiles(), func(name string) bool {
 		_, ok := o.Files[name]
 		return ok
@@ -116,6 +132,7 @@ func (o OverlayRef) validateInputs(at fieldPath) error {
 		errs = append(errs, newFieldError(files, RuleRequired, "kind %s requires %s or %s",
 			o.Kind, MiseConfigFile, ToolVersionsFile))
 	}
+
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
@@ -125,6 +142,7 @@ func (o OverlayRef) validateInputs(at fieldPath) error {
 			errs = append(errs, newFieldError(at.Field("lockPath"), RuleRequired, "%q is not among files", o.LockPath))
 		}
 	}
+
 	for _, name := range slices.Sorted(maps.Keys(o.Files)) {
 		rel, err := fspath.NewRel(name)
 		if err != nil || rel.IsZero() {
@@ -136,6 +154,7 @@ func (o OverlayRef) validateInputs(at fieldPath) error {
 			))
 		}
 	}
+
 	if total := o.filesBytes(); total > MaxOverlayFilesBytes {
 		errs = append(errs, newFieldError(files, RuleSize, "files hold %d bytes, more than %d", total, MaxOverlayFilesBytes))
 	}
@@ -154,16 +173,6 @@ func (o OverlayRef) filesBytes() int {
 	return total
 }
 
-// MountPathOrDefault returns where the overlay is built and mounted: its
-// clean mountPath, or DefaultOverlayMountRoot/<name> without one.
-func (o OverlayRef) MountPathOrDefault() string {
-	if o.MountPath != "" {
-		return path.Clean(o.MountPath)
-	}
-
-	return path.Join(DefaultOverlayMountRoot, o.Name)
-}
-
 func validateOverlayMountPath(at fieldPath, mountPath string) error {
 	mountAbs, err := fspath.NewAbs(mountPath)
 	if err != nil {
@@ -173,6 +182,7 @@ func validateOverlayMountPath(at fieldPath, mountPath string) error {
 	if mountAbs.String() == "/" || mountAbs.String() == "/opt" {
 		return newFieldError(at, RulePath, "%q would hide the environment's own files; use a dedicated directory", mountAbs)
 	}
+
 	for _, reserved := range reservedMountRoots {
 		if reserved.Contains(mountAbs) {
 			return newFieldError(

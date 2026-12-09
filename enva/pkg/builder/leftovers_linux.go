@@ -30,14 +30,18 @@ func stopLeftovers(int) []string {
 	if len(initial) == 0 {
 		return nil
 	}
+
 	names := make([]string, 0, len(initial))
 	for _, p := range initial {
 		names = append(names, p.name)
 	}
+
 	signalAll(initial, syscall.SIGTERM)
+
 	if waitGone(leftoverGrace) {
 		return names
 	}
+
 	signalAll(descendants(), syscall.SIGKILL)
 	waitGone(leftoverGrace)
 
@@ -60,14 +64,17 @@ func signalAll(procs []proc, sig syscall.Signal) {
 // or timeout passes.
 func waitGone(timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
+
 	for {
 		alive := descendants()
 		if len(alive) == 0 {
 			return true
 		}
+
 		if time.Now().After(deadline) {
 			return false
 		}
+
 		time.Sleep(50 * time.Millisecond)
 	}
 }
@@ -76,11 +83,14 @@ func waitGone(timeout time.Duration) bool {
 // children it finds on the way.
 func descendants() []proc {
 	self := os.Getpid()
+
 	procs, err := procfs.AllProcs()
 	if err != nil {
 		return nil
 	}
+
 	children := map[int][]proc{}
+
 	for _, entry := range procs {
 		// A process that exited since the listing, or a stat file missing
 		// fields (gVisor), is skipped.
@@ -88,6 +98,7 @@ func descendants() []proc {
 		if err != nil {
 			continue
 		}
+
 		p := proc{
 			pid:  stat.PID,
 			ppid: stat.PPID,
@@ -96,17 +107,23 @@ func descendants() []proc {
 		if stat.State == "Z" {
 			if p.ppid == self {
 				var status syscall.WaitStatus
+
 				_, _ = syscall.Wait4(p.pid, &status, syscall.WNOHANG, nil)
 			}
+
 			continue
 		}
+
 		children[p.ppid] = append(children[p.ppid], p)
 	}
+
 	var out []proc
+
 	queue := []int{self}
 	for len(queue) > 0 {
 		parent := queue[0]
 		queue = queue[1:]
+
 		for _, child := range children[parent] {
 			out = append(out, child)
 			queue = append(queue, child.pid)

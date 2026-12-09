@@ -48,6 +48,7 @@ func NewSystemPlan(spec *envspec.EnvSpec, features []feature.Prepared, secrets m
 		if err != nil {
 			return nil, fmt.Errorf("system.packages: %w", err)
 		}
+
 		plan.Steps = append(plan.Steps, s)
 	}
 
@@ -55,28 +56,35 @@ func NewSystemPlan(spec *envspec.EnvSpec, features []feature.Prepared, secrets m
 	// at the feature slots of the layer list, while each keeps the env of
 	// the layer that declared it.
 	featureLayerEnv := make(map[string]map[string]envspec.EnvValue)
+
 	for _, layer := range spec.System.Layers {
 		if layer.Kind() == envspec.SystemLayerKindFeature {
 			featureLayerEnv[layer.Feature.Ref] = layer.Env
 		}
 	}
+
 	featureCursor := 0
+
 	for i, layer := range spec.System.Layers {
-		var s step.Step
-		var containerEnv map[string]string
+		var (
+			srv          step.Step
+			containerEnv map[string]string
+		)
+
 		layerVars := layer.Env
 		switch layer.Kind() {
 		case envspec.SystemLayerKindFeature:
 			if featureCursor >= len(features) {
 				return nil, fmt.Errorf("system.layers[%d]: feature %q was not fetched", i, layer.Feature.Ref)
 			}
+
 			pf := features[featureCursor]
 			featureCursor++
 			layerVars = featureLayerEnv[pf.Ref]
-			s = featureInstallStep(pf, devcontainer.DefaultInstallUsers)
+			srv = featureInstallStep(pf, devcontainer.DefaultInstallUsers)
 			containerEnv = pf.Metadata.ContainerEnv
 		case envspec.SystemLayerKindRun:
-			s = runLayerStep(layer, i)
+			srv = runLayerStep(layer, i)
 		default:
 			return nil, fmt.Errorf("system.layers[%d]: names neither a feature nor a run script", i)
 		}
@@ -87,8 +95,8 @@ func NewSystemPlan(spec *envspec.EnvSpec, features []feature.Prepared, secrets m
 		}
 		// A step sees the image environment so far, then its layer's
 		// variables, then its own.
-		s.Env = lo.Assign(plan.ImageEnv, layerEnv, s.Env)
-		plan.Steps = append(plan.Steps, s)
+		srv.Env = lo.Assign(plan.ImageEnv, layerEnv, srv.Env)
+		plan.Steps = append(plan.Steps, srv)
 		// Later steps and the image see a feature's containerEnv, as with
 		// ENV in a Dockerfile.
 		maps.Copy(plan.ImageEnv, containerEnv)
@@ -137,6 +145,7 @@ func resolveStepEnv(env map[string]envspec.EnvValue, secrets map[string][]byte) 
 			if !ok {
 				return nil, fmt.Errorf("missing required build secret %q for %s", v.Value, k)
 			}
+
 			out[k] = string(value)
 		default:
 			out[k] = v.Value

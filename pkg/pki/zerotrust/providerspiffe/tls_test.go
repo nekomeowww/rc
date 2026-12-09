@@ -51,13 +51,16 @@ func TestMTLSHandshakeAuthorizesIDAndALPN(t *testing.T) {
 		cliConn := tls.Client(c2, clientCfg)
 
 		srvErrCh := make(chan error, 1)
+
 		go func() {
 			err := srvConn.Handshake()
 			if err == nil {
 				// Complete post-handshake alert exchange.
 				var buf [1]byte
+
 				_, _ = srvConn.Read(buf[:])
 			}
+
 			srvErrCh <- err
 		}()
 
@@ -65,17 +68,23 @@ func TestMTLSHandshakeAuthorizesIDAndALPN(t *testing.T) {
 		if cliErr == nil {
 			_ = cliConn.Close()
 		}
+
 		srvErr := <-srvErrCh
+
 		if cliErr != nil {
 			return tls.ConnectionState{}, cliErr
 		}
+
 		if srvErr != nil {
 			return tls.ConnectionState{}, srvErr
 		}
+
 		return cliConn.ConnectionState(), nil
 	}
 
 	t.Run("valid gateway to workspace HTTP/2", func(t *testing.T) {
+		t.Parallel()
+
 		state, err := runHandshake(
 			MTLSServerConfig(wsSrc, gwID, nil),
 			MTLSClientConfig(gwSrc, wsID, nil),
@@ -88,6 +97,8 @@ func TestMTLSHandshakeAuthorizesIDAndALPN(t *testing.T) {
 	const testSSHProtocolALPN = "rc-ssh-v1"
 
 	t.Run("valid gateway to workspace SSH ALPN", func(t *testing.T) {
+		t.Parallel()
+
 		state, err := runHandshake(
 			MTLSServerConfig(wsSrc, gwID, []string{testSSHProtocolALPN}),
 			MTLSClientConfig(gwSrc, wsID, []string{testSSHProtocolALPN}),
@@ -97,6 +108,8 @@ func TestMTLSHandshakeAuthorizesIDAndALPN(t *testing.T) {
 	})
 
 	t.Run("rejects wrong client SPIFFE ID (compromised workspace impersonating gateway)", func(t *testing.T) {
+		t.Parallel()
+
 		_, err := runHandshake(
 			MTLSServerConfig(wsSrc, gwID, nil),
 			MTLSClientConfig(otherWsSrc, wsID, nil),
@@ -105,6 +118,8 @@ func TestMTLSHandshakeAuthorizesIDAndALPN(t *testing.T) {
 	})
 
 	t.Run("rejects wrong server SPIFFE ID (workspace A impersonating workspace B)", func(t *testing.T) {
+		t.Parallel()
+
 		_, err := runHandshake(
 			MTLSServerConfig(otherWsSrc, gwID, nil),
 			MTLSClientConfig(gwSrc, wsID, nil),
@@ -113,6 +128,8 @@ func TestMTLSHandshakeAuthorizesIDAndALPN(t *testing.T) {
 	})
 
 	t.Run("rejects wrong ALPN on SSH listener", func(t *testing.T) {
+		t.Parallel()
+
 		// Client offers h2 instead of rc-ssh-v1.
 		badClientCfg := tlsconfig.MTLSClientConfig(gwSrc, gwSrc, tlsconfig.AuthorizeID(wsID))
 		badClientCfg.MinVersion = tls.VersionTLS13
@@ -126,6 +143,8 @@ func TestMTLSHandshakeAuthorizesIDAndALPN(t *testing.T) {
 	})
 
 	t.Run("zerotrust.Provider adapter produces valid mTLS configs", func(t *testing.T) {
+		t.Parallel()
+
 		gwProvider, provErr := NewProvider(gwSrc)
 		require.NoError(t, provErr)
 		wsProvider, provErr := NewProvider(wsSrc)

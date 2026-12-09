@@ -59,11 +59,13 @@ func (r *Register) Add(method, path string, handler echo.HandlerFunc) *Register 
 	if handler == nil {
 		return r
 	}
+
 	r.routes = append(r.routes, routeEntry{
 		method:  method,
 		path:    path,
 		handler: handler,
 	})
+
 	return r
 }
 
@@ -72,6 +74,7 @@ func (r *Register) Handle(method, path string, fn HandlerFunc) *Register {
 	if fn == nil {
 		return r
 	}
+
 	return r.Add(method, path, WrapWithErrorMapper(fn, r.errorMapper))
 }
 
@@ -81,10 +84,12 @@ func (r *Register) Mount(prefix string, handler http.Handler) *Register {
 	if handler == nil {
 		return r
 	}
+
 	r.mounts = append(r.mounts, mountEntry{
 		prefix:  prefix,
 		handler: handler,
 	})
+
 	return r
 }
 
@@ -95,8 +100,10 @@ func (r *Register) ApplyTo(e *echo.Echo) {
 			e.Any(rt.path, rt.handler)
 			continue
 		}
+
 		e.Add(rt.method, rt.path, rt.handler)
 	}
+
 	for _, m := range r.mounts {
 		pattern := strings.TrimRight(m.prefix, "/") + "/*"
 		e.Any(pattern, echo.WrapHandler(m.handler))

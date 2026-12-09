@@ -2,7 +2,7 @@ package volumeclaim
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"strings"
 	"testing"
 
@@ -19,8 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	repositories "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	workspaces "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
 const (
@@ -36,6 +36,7 @@ func TestNamesAreStableAndSeparated(t *testing.T) {
 	assert.Equal(t, "environment-demo-current-1", Name(EnvironmentCurrent, testName, 1))
 	assert.Equal(t, "environment-demo-draft-2", Name(EnvironmentDraft, testName, 2))
 	assert.Equal(t, "environment-demo-build-2", Name(EnvironmentBuild, testName, 2))
+
 	seen := map[string]bool{}
 	roles := []Role{
 		Repository,
@@ -45,6 +46,7 @@ func TestNamesAreStableAndSeparated(t *testing.T) {
 		EnvironmentDraft,
 		EnvironmentBuild,
 	}
+
 	names := []string{
 		testName,
 		"a.b",
@@ -52,6 +54,7 @@ func TestNamesAreStableAndSeparated(t *testing.T) {
 		strings.Repeat("a", 252) + "b",
 		strings.Repeat("a", 217) + "." + strings.Repeat("b", 35),
 	}
+
 	for _, role := range roles {
 		for _, name := range names {
 			actual := Name(role, name, 42)
@@ -62,6 +65,7 @@ func TestNamesAreStableAndSeparated(t *testing.T) {
 			seen[actual] = true
 		}
 	}
+
 	longName := strings.Repeat("a", 253)
 	assert.NotEqual(t, Name(EnvironmentDraft, longName, 1), Name(EnvironmentDraft, longName, 2))
 	// A fixed vector detects accidental changes to the on-disk naming contract.
@@ -91,12 +95,12 @@ func TestWorkspaceEnvironmentName(t *testing.T) {
 	assert.LessOrEqual(t, len(longLeft), 253)
 	assert.Empty(t, validation.IsDNS1123Subdomain(longLeft))
 
-	owner := &workspaces.Workspace{
+	owner := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "a-b", Namespace: "team-a", UID: "ws-uid"},
 	}
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, workspaces.AddToScheme(scheme))
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 	resolved, claim, err := ResolveWorkspaceEnvironment(context.Background(), fakeClient, owner, owner.Name, "c", "")
 	require.NoError(t, err)
@@ -106,6 +110,7 @@ func TestWorkspaceEnvironmentName(t *testing.T) {
 
 func TestNamesSeparateLegacyDerivedCollisions(t *testing.T) {
 	t.Parallel()
+
 	for _, role := range []Role{Repository, Worktree, WorkspaceHome} {
 		for _, environment := range []struct {
 			role     Role
@@ -116,6 +121,8 @@ func TestNamesSeparateLegacyDerivedCollisions(t *testing.T) {
 			{role: EnvironmentDraft, revision: 2, suffix: "-draft-2"},
 		} {
 			t.Run(string(role)+"/"+string(environment.role), func(t *testing.T) {
+				t.Parallel()
+
 				derived := testName + environment.suffix
 				assert.Equal(
 					t,
@@ -136,14 +143,18 @@ func TestNamesSeparateLegacyDerivedCollisions(t *testing.T) {
 
 func TestResolvePreservesOwnedClaimsAndRejectsForeignReferences(t *testing.T) {
 	t.Parallel()
+
 	for _, role := range []Role{Repository, Worktree, WorkspaceHome, EnvironmentCurrent, EnvironmentDraft} {
 		t.Run(string(role), func(t *testing.T) {
-			owner := &workspaces.Workspace{
+			t.Parallel()
+
+			owner := &workspacesv1alpha1.Workspace{
 				ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: types.UID("current")},
 			}
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
-			require.NoError(t, workspaces.AddToScheme(scheme))
+			require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 			legacy := &corev1.PersistentVolumeClaim{
 				ObjectMeta: metav1.ObjectMeta{Name: legacyName(role, owner.Name, 1), Namespace: owner.Namespace},
 			}
@@ -171,10 +182,11 @@ func TestResolvePreservesOwnedClaimsAndRejectsForeignReferences(t *testing.T) {
 			assert.Equal(t, recorded.Name, name)
 			require.NotNil(t, claim)
 			assert.Equal(t, recorded.Name, claim.Name)
+
 			owner.UID = "recreated"
 			_, _, err = Resolve(t.Context(), kube, owner, role, 1, legacy.Name)
 			require.True(t, IsConflict(err), "a recorded PVC from another UID must never be adopted")
-			assert.ErrorContains(t, err, "current")
+			require.ErrorContains(t, err, "current")
 			name, claim, err = Resolve(t.Context(), kube, owner, role, 1, "")
 			require.NoError(t, err)
 			assert.Equal(t, Name(role, owner.Name, 1), name, "foreign legacy names do not block new typed storage")
@@ -185,22 +197,26 @@ func TestResolvePreservesOwnedClaimsAndRejectsForeignReferences(t *testing.T) {
 
 func TestPreflightRejectsOccupiedClaimsForEveryKind(t *testing.T) {
 	t.Parallel()
+
 	for _, scenario := range []struct {
 		owner    client.Object
 		role     Role
 		revision int64
 	}{
-		{owner: &repositories.Repository{}, role: Repository},
-		{owner: &repositories.Worktree{}, role: Worktree},
-		{owner: &workspaces.Workspace{}, role: WorkspaceHome},
-		{owner: &workspaces.WorkspaceEnvironment{}, role: EnvironmentCurrent, revision: 7},
+		{owner: &repositoriesv1alpha1.Repository{}, role: Repository},
+		{owner: &repositoriesv1alpha1.Worktree{}, role: Worktree},
+		{owner: &workspacesv1alpha1.Workspace{}, role: WorkspaceHome},
+		{owner: &workspacesv1alpha1.WorkspaceEnvironment{}, role: EnvironmentCurrent, revision: 7},
 	} {
 		t.Run(string(scenario.role), func(t *testing.T) {
+			t.Parallel()
+
 			owner := scenario.owner
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
 			owner.SetName(testName)
 			owner.SetNamespace(testNamespace)
+
 			kube := fake.NewClientBuilder().WithScheme(scheme).Build()
 			require.NoError(t, Preflight(t.Context(), kube, owner, scenario.role, scenario.revision))
 			claimName := Name(scenario.role, owner.GetName(), scenario.revision)
@@ -210,7 +226,7 @@ func TestPreflightRejectsOccupiedClaimsForEveryKind(t *testing.T) {
 			require.NoError(t, kube.Create(t.Context(), existing))
 			err := Preflight(t.Context(), kube, owner, scenario.role, scenario.revision)
 			require.True(t, IsConflict(err))
-			assert.ErrorContains(t, err, claimName)
+			require.ErrorContains(t, err, claimName)
 			assert.ErrorContains(t, err, "no controller owner")
 		})
 	}
@@ -218,15 +234,17 @@ func TestPreflightRejectsOccupiedClaimsForEveryKind(t *testing.T) {
 
 func TestResolvePropagatesReadFailures(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
-	denied := apierrors.NewForbidden(corev1.Resource("persistentvolumeclaims"), testName, fmt.Errorf("read denied"))
+
+	denied := apierrors.NewForbidden(corev1.Resource("persistentvolumeclaims"), testName, errors.New("read denied"))
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
 		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
 			return denied
 		},
 	}).Build()
-	owner := &workspaces.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: "uid"}}
+	owner := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: "uid"}}
 	_, _, err := Resolve(t.Context(), kube, owner, WorkspaceHome, 0, "")
 	require.ErrorIs(t, err, denied)
 	require.ErrorIs(t, Preflight(t.Context(), kube, owner, WorkspaceHome, 0), denied)
@@ -234,10 +252,12 @@ func TestResolvePropagatesReadFailures(t *testing.T) {
 
 func TestTerminatingClaimIsReportedSeparately(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, repositories.AddToScheme(scheme))
-	previous := &repositories.Repository{
+	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
+	previous := &repositoriesv1alpha1.Repository{
 		ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: "previous"},
 	}
 	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
@@ -249,7 +269,7 @@ func TestTerminatingClaimIsReportedSeparately(t *testing.T) {
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(claim).Build()
 	require.NoError(t, kube.Delete(t.Context(), claim))
 
-	current := &repositories.Repository{
+	current := &repositoriesv1alpha1.Repository{
 		ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: "current"},
 	}
 	err := Preflight(t.Context(), kube, current, Repository, 0)

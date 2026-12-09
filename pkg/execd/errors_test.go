@@ -44,7 +44,9 @@ func TestNewErrorFromAPIError(t *testing.T) {
 	mapped.WriteHTTP(rec)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Equal(t, "abc", rec.Header().Get("X-Trace"))
+
 	var payload map[string]any
+
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
 	assert.Equal(t, ErrorCodeInvalidRequest, payload["code"])
 	assert.Equal(t, "missing command", payload["message"])

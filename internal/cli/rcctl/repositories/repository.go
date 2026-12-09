@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -36,6 +37,7 @@ func storageFailure(condition *metav1.Condition) error {
 	if condition == nil || condition.Status != metav1.ConditionFalse || !storageFailureReasons[condition.Reason] {
 		return nil
 	}
+
 	return fmt.Errorf("repository failed: %s", condition.Message)
 }
 
@@ -100,6 +102,7 @@ func (c *RepositoryClient) Clone(ctx context.Context, request CloneRequest) (*re
 			Name: request.CredentialRef,
 		}
 	}
+
 	if request.WithSubmodules || request.RecursiveSubmodules {
 		repository.Spec.Submodules = &repositoriesv1alpha1.RepositorySubmodulesSpec{
 			Recursive: request.RecursiveSubmodules,
@@ -111,10 +114,13 @@ func (c *RepositoryClient) Clone(ctx context.Context, request CloneRequest) (*re
 
 	// A PVC still terminating after the previous Repository of this name was
 	// deleted is not a conflict: the controller waits until it is gone.
-	if err := volumeclaim.Preflight(ctx, c.Client, repository, volumeclaim.Repository, 0); err != nil && !volumeclaim.IsTerminating(err) {
+	err = volumeclaim.Preflight(ctx, c.Client, repository, volumeclaim.Repository, 0)
+	if err != nil && !volumeclaim.IsTerminating(err) {
 		return nil, err
 	}
-	if err := c.Create(ctx, repository); err != nil {
+
+	err = c.Create(ctx, repository)
+	if err != nil {
 		return nil, fmt.Errorf("create Repository: %w", err)
 	}
 
@@ -127,7 +133,9 @@ func (c *RepositoryClient) Wait(ctx context.Context, repository *repositoriesv1a
 
 	err := wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current := new(repositoriesv1alpha1.Repository)
-		if err := c.Get(ctx, client.ObjectKeyFromObject(repository), current); err != nil {
+
+		err := c.Get(ctx, client.ObjectKeyFromObject(repository), current)
+		if err != nil {
 			return false, fmt.Errorf("get Repository: %w", err)
 		}
 
@@ -135,21 +143,26 @@ func (c *RepositoryClient) Wait(ctx context.Context, repository *repositoriesv1a
 		if condition == nil || condition.Status == metav1.ConditionUnknown {
 			return false, nil
 		}
-		if err := storageFailure(condition); err != nil {
+
+		err = storageFailure(condition)
+		if err != nil {
 			return false, err
 		}
+
 		if condition.Status == metav1.ConditionFalse {
 			return false, nil
 		}
 
 		result = current
+
 		return true, nil
 	})
 	if err != nil {
 		return err
 	}
+
 	if result == nil {
-		return fmt.Errorf("repository did not produce a result")
+		return errors.New("repository did not produce a result")
 	}
 
 	return nil

@@ -10,18 +10,25 @@ import (
 // names are unique and mount paths do not nest.
 func validateOverlays(at fieldPath, overlays []OverlayRef) error {
 	var errs []error
+
 	seen := make(map[string]struct{}, len(overlays))
+
 	for i, ov := range overlays {
 		errs = append(errs, ov.validate(at.Index(i)))
+
 		if ov.Name == "" {
 			continue
 		}
+
 		if _, dup := seen[ov.Name]; dup {
 			errs = append(errs, newFieldError(at.Index(i).Field("name"), RuleUnique, "%q is duplicated", ov.Name))
 		}
+
 		seen[ov.Name] = struct{}{}
 	}
-	if err := errors.Join(errs...); err != nil {
+
+	err := errors.Join(errs...)
+	if err != nil {
 		// The mount paths of overlays with an invalid name or mount path are
 		// not meaningful, so nesting is checked only between valid overlays.
 		return err
@@ -39,6 +46,7 @@ func validateOverlayMountPathsDisjoint(at fieldPath, overlays []OverlayRef) erro
 	}
 
 	var errs []error
+
 	for i := range paths {
 		for j := range paths {
 			if i != j && paths[i].Contains(paths[j]) {

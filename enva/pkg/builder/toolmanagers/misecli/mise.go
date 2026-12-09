@@ -79,13 +79,16 @@ func ReadActivation(ctx context.Context, in Input, env []string) (*envspec.Activ
 	}, toolArgs(in.Tools)...)...)
 	cmd.Dir = in.dir()
 	cmd.Env = utils.MergeEnv(env, in.env())
+
 	raw, err := cmd.Output()
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		return nil, fmt.Errorf("mise env: %w: %s", err, exitErr.Stderr)
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("mise env: %w", err)
 	}
+
 	_, envPath, _ := utils.LookupEnv(env, "PATH")
 
 	return DecodeActivation(raw, envPath)
@@ -96,7 +99,9 @@ func ReadActivation(ctx context.Context, in Input, env []string) (*envspec.Activ
 // before basePath, and every other variable as is.
 func DecodeActivation(raw []byte, basePath string) (*envspec.ActivationSpec, error) {
 	var vars map[string]string
-	if err := json.Unmarshal(raw, &vars); err != nil {
+
+	err := json.Unmarshal(raw, &vars)
+	if err != nil {
 		return nil, fmt.Errorf("decode mise env output: %w", err)
 	}
 
@@ -169,6 +174,7 @@ func (in Input) env() map[string]string {
 		"MISE_YES": "1",
 	}
 	maps.Copy(env, DataDirEnv(in.DataDir))
+
 	if in.ScratchDir != "" {
 		env["MISE_CACHE_DIR"] = filepath.Join(in.ScratchDir, "cache", "mise")
 	}

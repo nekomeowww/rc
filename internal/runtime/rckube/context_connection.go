@@ -2,6 +2,7 @@ package rckube
 
 import (
 	"context"
+	"fmt"
 	"net"
 )
 
@@ -9,6 +10,7 @@ import (
 // including response and stream reads after DialContext has completed.
 type contextConnection struct {
 	net.Conn
+
 	ctx  context.Context
 	stop func() bool
 }
@@ -23,20 +25,36 @@ func bindConnectionContext(ctx context.Context, connection net.Conn) net.Conn {
 func (connection *contextConnection) Read(data []byte) (int, error) {
 	n, err := connection.Conn.Read(data)
 	if err != nil && connection.ctx.Err() != nil {
-		return n, connection.ctx.Err()
+		return n, connection.ctx.Err() //nolint:wrapcheck // preserve context cancellation error on net.Conn
 	}
-	return n, err
+
+	if err != nil {
+		return n, fmt.Errorf("read: %w", err)
+	}
+
+	return n, nil
 }
 
 func (connection *contextConnection) Write(data []byte) (int, error) {
 	n, err := connection.Conn.Write(data)
 	if err != nil && connection.ctx.Err() != nil {
-		return n, connection.ctx.Err()
+		return n, connection.ctx.Err() //nolint:wrapcheck // preserve context cancellation error on net.Conn
 	}
-	return n, err
+
+	if err != nil {
+		return n, fmt.Errorf("write: %w", err)
+	}
+
+	return n, nil
 }
 
 func (connection *contextConnection) Close() error {
 	connection.stop()
-	return connection.Conn.Close()
+
+	wrapErr := connection.Conn.Close()
+	if wrapErr != nil {
+		return fmt.Errorf("close: %w", wrapErr)
+	}
+
+	return nil
 }

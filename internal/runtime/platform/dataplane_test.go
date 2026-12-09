@@ -26,6 +26,8 @@ import (
 )
 
 func TestWorkspacePodDataPlaneOptIn(t *testing.T) {
+	t.Parallel()
+
 	rt, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
@@ -63,19 +65,23 @@ func TestWorkspacePodDataPlaneOptIn(t *testing.T) {
 	assert.Contains(t, withDP.Spec.Containers[0].Args, gwID)
 
 	foundCSI := false
+
 	for _, vol := range withDP.Spec.Volumes {
 		if vol.Name == spiffeVolumeName && vol.CSI != nil && vol.CSI.Driver == "csi.spiffe.io" && vol.CSI.ReadOnly != nil && *vol.CSI.ReadOnly {
 			foundCSI = true
 		}
 	}
+
 	assert.True(t, foundCSI, "expected read-only csi.spiffe.io volume")
 
 	foundMount := false
+
 	for _, m := range withDP.Spec.Containers[0].VolumeMounts {
 		if m.Name == spiffeVolumeName && m.MountPath == "/spiffe-workload-api" && m.ReadOnly {
 			foundMount = true
 		}
 	}
+
 	assert.True(t, foundMount, "expected read-only mount at /spiffe-workload-api")
 
 	withSSHIntent := withDPIntent

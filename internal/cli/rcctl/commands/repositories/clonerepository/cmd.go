@@ -1,6 +1,7 @@
 package clonerepository
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -55,6 +56,7 @@ func NewCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	flags.BoolVar(&options.continueSubmodules, "continue-on-submodule-failure", false, "Keep the parent checkout ready when a submodule cannot be updated")
 	flags.BoolVar(&options.wait, "wait", true, "Wait for Repository bootstrap to complete")
 	options.labels.AddFlags(flags)
+
 	_ = command.MarkFlagRequired("storage-class")
 
 	return command
@@ -62,17 +64,22 @@ func NewCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 func (options cloneOptions) validate() error {
 	if options.name != "" {
-		if errors := validation.IsDNS1123Subdomain(options.name); len(errors) > 0 {
-			return fmt.Errorf("invalid Repository name %q: %s", options.name, errors[0])
+		if errs := validation.IsDNS1123Subdomain(options.name); len(errs) > 0 {
+			return fmt.Errorf("invalid Repository name %q: %s", options.name, errs[0])
 		}
 	}
+
 	if options.continueSubmodules && !options.withSubmodules && !options.recursiveSubmodules {
-		return fmt.Errorf("--continue-on-submodule-failure requires --with-submodules or --recursive-submodules")
+		return errors.New("--continue-on-submodule-failure requires --with-submodules or --recursive-submodules")
 	}
-	if _, err := options.labels.Resolve(); err != nil {
+
+	_, err := options.labels.Resolve()
+	if err != nil {
 		return err
 	}
-	_, err := parseSize(options.size)
+
+	_, err = parseSize(options.size)
+
 	return err
 }
 
@@ -81,6 +88,7 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options cloneOpt
 	if err != nil {
 		return err
 	}
+
 	labels, err := options.labels.Resolve()
 	if err != nil {
 		return err
@@ -90,9 +98,11 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options cloneOpt
 	if err != nil {
 		return err
 	}
+
 	kubeClient := clusterClient.Kube
 
 	repositoryClient := &repositoryservice.RepositoryClient{Client: kubeClient}
+
 	repository, err := repositoryClient.Clone(cmd.Context(), repositoryservice.CloneRequest{
 		Namespace:           namespace,
 		URL:                 remoteURL,
@@ -109,38 +119,53 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options cloneOpt
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "repository.repositories.rc.ayaka.io/%s created\n", repository.Name); err != nil {
-		return err
-	}
-	if !options.wait {
-		_, err = fmt.Fprintln(cmd.OutOrStdout(), repository.Name)
-		return err
+
+	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "repository.repositories.rc.ayaka.io/%s created\n", repository.Name)
+	if err != nil {
+		return fmt.Errorf("fprintf: %w", err)
 	}
 
-	if err := repositoryClient.Wait(cmd.Context(), repository, cmd.OutOrStdout()); err != nil {
+	if !options.wait {
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), repository.Name)
+		if err != nil {
+			return fmt.Errorf("fprintln: %w", err)
+		}
+
+		return nil
+	}
+
+	err = repositoryClient.Wait(cmd.Context(), repository, cmd.OutOrStdout())
+	if err != nil {
 		return err
 	}
 
 	current := new(repositoriesv1alpha1.Repository)
-	if err := kubeClient.Get(cmd.Context(), client.ObjectKeyFromObject(repository), current); err != nil {
+
+	err = kubeClient.Get(cmd.Context(), client.ObjectKeyFromObject(repository), current)
+	if err != nil {
 		return fmt.Errorf("get ready Repository: %w", err)
 	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "repository/%s ready pvc/%s\n", current.Name, current.Status.VolumeClaimName)
 
-	return err
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "repository/%s ready pvc/%s\n", current.Name, current.Status.VolumeClaimName)
+	if err != nil {
+		return fmt.Errorf("fprintf: %w", err)
+	}
+
+	return nil
 }
 
 func parseSize(value string) (resource.Quantity, error) {
 	if value == "" {
-		return resource.Quantity{}, fmt.Errorf("--size is required")
+		return resource.Quantity{}, errors.New("--size is required")
 	}
 
 	parsed, err := resource.ParseQuantity(value)
 	if err != nil {
 		return resource.Quantity{}, fmt.Errorf("parse --size: %w", err)
 	}
+
 	if parsed.Sign() <= 0 {
-		return resource.Quantity{}, fmt.Errorf("--size must be greater than zero")
+		return resource.Quantity{}, errors.New("--size must be greater than zero")
 	}
 
 	return parsed, nil

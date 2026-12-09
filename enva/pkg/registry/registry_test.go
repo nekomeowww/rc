@@ -53,7 +53,11 @@ func newPrivateCARegistry(t *testing.T) (string, string) {
 }
 
 func TestClientCA(t *testing.T) {
+	t.Parallel()
+
 	t.Run("rejects an untrusted registry CA", func(t *testing.T) {
+		t.Parallel()
+
 		ref, _ := newPrivateCARegistry(t)
 
 		_, err := newTestClient(t).ResolveDigest(context.Background(), ref)
@@ -62,6 +66,8 @@ func TestClientCA(t *testing.T) {
 	})
 
 	t.Run("trusts the registry CA file", func(t *testing.T) {
+		t.Parallel()
+
 		ref, caFile := newPrivateCARegistry(t)
 
 		client := newTestClient(t, WithCAFile(caFile))
@@ -72,12 +78,16 @@ func TestClientCA(t *testing.T) {
 	})
 
 	t.Run("fails to build a client when the registry CA file is unreadable", func(t *testing.T) {
+		t.Parallel()
+
 		_, err := New(WithCAFile(filepath.Join(t.TempDir(), "missing.crt")))
 
 		require.ErrorContains(t, err, "read registry CA file")
 	})
 
 	t.Run("fails to build a client when the registry CA file holds no certificate", func(t *testing.T) {
+		t.Parallel()
+
 		caFile := filepath.Join(t.TempDir(), "ca.crt")
 		require.NoError(t, os.WriteFile(caFile, []byte("not a certificate"), 0o600))
 
@@ -94,6 +104,7 @@ func TestPullLayer(t *testing.T) {
 		t.Parallel()
 
 		const featureType types.MediaType = "application/vnd.devcontainers.layer.v1+tar"
+
 		host := newTestRegistry(t)
 		ref := host + "/features/go:1"
 		other := static.NewLayer([]byte("other"), types.OCILayer)
@@ -112,6 +123,7 @@ func TestPullLayer(t *testing.T) {
 		got, err := layer.Digest()
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
+
 		rc, err := layer.Compressed()
 		require.NoError(t, err)
 		data, err := io.ReadAll(rc)
@@ -167,6 +179,7 @@ func TestDockerConfigKeychain(t *testing.T) {
 			}
 		}
 	}`), 0o600))
+
 	keychain := newTestClient(t, WithDockerConfigDir(dir)).keychain
 
 	t.Run("resolves the credentials of a registry", func(t *testing.T) {

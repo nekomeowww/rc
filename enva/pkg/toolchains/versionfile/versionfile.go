@@ -28,14 +28,17 @@ const byteOrderMark = "\ufeff"
 // License: MIT, see enva/third_party/mise/LICENSE.
 func Parse(data []byte) []string {
 	var versions []string
+
 	for line := range strings.Lines(strings.TrimPrefix(string(data), byteOrderMark)) {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+
 		if i := inlineComment(line); i >= 0 {
 			line = strings.TrimSpace(line[:i])
 		}
+
 		if line != "" {
 			versions = append(versions, line)
 		}
@@ -62,6 +65,7 @@ func Read(fsys fs.FS, name string) (string, error) {
 	if err != nil || !ok {
 		return "", err
 	}
+
 	versions := Parse(data)
 	if len(versions) == 0 {
 		return "", nil

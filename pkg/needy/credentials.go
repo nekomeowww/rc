@@ -112,9 +112,11 @@ func renderSorted[T any](key string, entries []T, name func(T) string) ([]byte, 
 	slices.SortFunc(sorted, func(a, b T) int {
 		return strings.Compare(name(a), name(b))
 	})
+
 	if sorted == nil {
 		sorted = []T{}
 	}
+
 	data, err := yaml.Marshal(map[string][]T{key: sorted})
 	if err != nil {
 		return nil, fmt.Errorf("render needy %s file: %w", key, err)

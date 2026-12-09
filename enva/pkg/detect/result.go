@@ -100,15 +100,19 @@ func (r Result) validate() error {
 	if !r.Group.Valid() {
 		return fmt.Errorf("result %q has unknown group %q", r.Name, r.Group)
 	}
+
 	if r.Name == "" {
 		return fmt.Errorf("%s result has an empty name", r.Group)
 	}
+
 	if r.Group == GroupTool && r.Version == "" && !r.ResolvedAtBuild {
 		return fmt.Errorf("tool %q has an empty version", r.Name)
 	}
+
 	if r.ResolvedAtBuild && r.Version != "" {
 		return fmt.Errorf("tool %q is resolved at build and has version %q", r.Name, r.Version)
 	}
+
 	if r.LockFile != "" {
 		if _, ok := r.Files[r.LockFile]; !ok {
 			return fmt.Errorf("%s result %q names lockfile %q that is not among its files", r.Group, r.Name, r.LockFile)
@@ -124,6 +128,7 @@ type Results []Result
 // FilterByGroup returns the results of group g, in order.
 func (rs Results) FilterByGroup(g Group) Results {
 	var out Results
+
 	for _, r := range rs {
 		if r.Group == g {
 			out = append(out, r)

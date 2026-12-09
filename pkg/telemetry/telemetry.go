@@ -75,6 +75,7 @@ func Init(ctx context.Context, cfg Config) (ShutdownFunc, error) {
 	}
 
 	tracesEnabled := tracesConfigured()
+
 	metricsEnabled := metricsConfigured()
 	if !tracesEnabled && !metricsEnabled {
 		return noopShutdown, nil
@@ -85,52 +86,65 @@ func Init(ctx context.Context, cfg Config) (ShutdownFunc, error) {
 		return nil, fmt.Errorf("build OpenTelemetry resource: %w", err)
 	}
 
-	var shutdowns []func(context.Context) error
-	var tp *sdktrace.TracerProvider
-	var mp *sdkmetric.MeterProvider
+	var (
+		shutdowns  []func(context.Context) error
+		tracerProv *sdktrace.TracerProvider
+		meterProv  *sdkmetric.MeterProvider
+	)
 
 	if tracesEnabled {
-		tp, err = initTracerProvider(ctx, res)
+		tracerProv, err = initTracerProvider(ctx, res)
 		if err != nil {
 			return nil, fmt.Errorf("initialize OpenTelemetry tracer provider: %w", err)
 		}
-		if tp != nil {
-			shutdowns = append(shutdowns, tp.Shutdown)
+
+		if tracerProv != nil {
+			shutdowns = append(shutdowns, tracerProv.Shutdown)
 		}
 	}
 
 	if metricsEnabled {
-		mp, err = initMeterProvider(ctx, res)
+		meterProv, err = initMeterProvider(ctx, res)
 		if err != nil {
 			_ = runShutdowns(ctx, shutdowns)
 			return nil, fmt.Errorf("initialize OpenTelemetry meter provider: %w", err)
 		}
-		if mp != nil {
-			if err := runtime.Start(runtime.WithMeterProvider(mp)); err != nil {
-				shutdowns = append(shutdowns, mp.Shutdown)
+
+		if meterProv != nil {
+			err := runtime.Start(runtime.WithMeterProvider(meterProv))
+			if err != nil {
+				shutdowns = append(shutdowns, meterProv.Shutdown)
 				_ = runShutdowns(ctx, shutdowns)
+
 				return nil, fmt.Errorf("start OpenTelemetry Go runtime metrics: %w", err)
 			}
-			shutdowns = append(shutdowns, mp.Shutdown)
+
+			shutdowns = append(shutdowns, meterProv.Shutdown)
 		}
 	}
 
-	if tp != nil {
-		otel.SetTracerProvider(tp)
+	if tracerProv != nil {
+		otel.SetTracerProvider(tracerProv)
 	}
-	if mp != nil {
-		otel.SetMeterProvider(mp)
+
+	if meterProv != nil {
+		otel.SetMeterProvider(meterProv)
 	}
+
 	if len(shutdowns) == 0 {
 		return noopShutdown, nil
 	}
 
-	var once sync.Once
-	var shutdownErr error
+	var (
+		once        sync.Once
+		shutdownErr error
+	)
+
 	return func(shutdownCtx context.Context) error {
 		once.Do(func() {
 			shutdownErr = runShutdowns(shutdownCtx, shutdowns)
 		})
+
 		return shutdownErr
 	}, nil
 }
@@ -141,11 +155,14 @@ func noopShutdown(context.Context) error {
 
 func runShutdowns(ctx context.Context, fns []func(context.Context) error) error {
 	var errs []error
+
 	for _, fn := range slices.Backward(fns) {
-		if err := fn(ctx); err != nil {
+		err := fn(ctx)
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}
+
 	return errors.Join(errs...)
 }
 
@@ -154,7 +171,9 @@ func isSDKDisabled() bool {
 	if raw == "" {
 		return false
 	}
+
 	disabled, err := strconv.ParseBool(raw)
+
 	return err == nil && disabled
 }
 
@@ -180,6 +199,7 @@ func anyEnvSet(keys ...string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -190,6 +210,7 @@ func buildResource(ctx context.Context, cfg Config) (*resource.Resource, error) 
 	if name := strings.TrimSpace(cfg.ServiceName); name != "" {
 		defaults = append(defaults, semconv.ServiceName(name))
 	}
+
 	if version := strings.TrimSpace(cfg.ServiceVersion); version != "" {
 		defaults = append(defaults, semconv.ServiceVersion(version))
 	}
@@ -207,8 +228,9 @@ func buildResource(ctx context.Context, cfg Config) (*resource.Resource, error) 
 
 	res, err := resource.New(ctx, opts...)
 	if err != nil && !errors.Is(err, resource.ErrPartialResource) {
-		return nil, err
+		return nil, fmt.Errorf("new: %w", err)
 	}
+
 	return res, nil
 }
 
@@ -218,8 +240,9 @@ func initTracerProvider(
 ) (*sdktrace.TracerProvider, error) {
 	exp, err := autoexport.NewSpanExporter(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("new span exporter: %w", err)
 	}
+
 	if autoexport.IsNoneSpanExporter(exp) {
 		return nil, nil
 	}
@@ -236,8 +259,9 @@ func initMeterProvider(
 ) (*sdkmetric.MeterProvider, error) {
 	reader, err := autoexport.NewMetricReader(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("new metric reader: %w", err)
 	}
+
 	if autoexport.IsNoneMetricReader(reader) {
 		return nil, nil
 	}

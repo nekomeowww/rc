@@ -19,6 +19,7 @@ limitations under the License.
 package providerspiffe
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -44,10 +45,12 @@ func SocketAddr(dir, file string) string {
 	if dir == "" {
 		dir = DefaultSocketDir
 	}
+
 	file = strings.TrimSpace(file)
 	if file == "" {
 		file = DefaultSocketFile
 	}
+
 	return "unix://" + path.Join(dir, file)
 }
 
@@ -55,11 +58,13 @@ func SocketAddr(dir, file string) string {
 // spiffe://<trust-domain>/ns/<namespace>/ws/<name>.
 func WorkspaceID(td spiffeid.TrustDomain, namespace, name string) (spiffeid.ID, error) {
 	if td.IsZero() {
-		return spiffeid.ID{}, fmt.Errorf("spiffe trust domain is empty")
+		return spiffeid.ID{}, errors.New("spiffe trust domain is empty")
 	}
+
 	id, err := spiffeid.FromSegments(td, "ns", namespace, "ws", name)
 	if err != nil {
 		return spiffeid.ID{}, fmt.Errorf("build workspace SPIFFE ID (%s/%s): %w", namespace, name, err)
 	}
+
 	return id, nil
 }

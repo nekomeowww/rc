@@ -39,9 +39,11 @@ func NewListCommand(kubeconfigFlags *kubeconfig.Flags, short string, run ListFun
 	cmd := &cobra.Command{
 		Use: "list", Aliases: []string{"ls"}, Short: short, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := options.Validate(true); err != nil {
+			err := options.Validate(true)
+			if err != nil {
 				return err
 			}
+
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
 				return err
@@ -67,17 +69,23 @@ func NewGetCommand[T client.Object](
 	cmd := &cobra.Command{
 		Use: "get NAME", Short: "Show a " + kind, Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := options.Validate(false); err != nil {
+			err := options.Validate(false)
+			if err != nil {
 				return err
 			}
+
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
 				return err
 			}
+
 			object := newObject()
-			if err := clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Namespace: namespace, Name: args[0]}, object); err != nil {
+
+			err = clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Namespace: namespace, Name: args[0]}, object)
+			if err != nil {
 				return fmt.Errorf("get %s %q: %w", kind, args[0], err)
 			}
+
 			return options.PrintDetails(cmd.OutOrStdout(), object, clusterClient.Kube.Scheme(), fields(object))
 		},
 	}
@@ -96,16 +104,21 @@ func NewDefaultCommand(kubeconfigFlags *kubeconfig.Flags, short string, set func
 			if err != nil {
 				return err
 			}
+
 			path, err := workspaceservice.DefaultConfigPath()
 			if err != nil {
 				return err
 			}
+
 			store := workspaceservice.DefaultStore{Path: path}
+
 			defaults, err := store.Get(contextName, namespace)
 			if err != nil {
 				return err
 			}
+
 			set(&defaults, args[0])
+
 			return store.Set(contextName, namespace, defaults)
 		},
 	}

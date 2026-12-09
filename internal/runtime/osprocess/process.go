@@ -43,19 +43,26 @@ func Start(command *exec.Cmd, options Options) (*Process, error) {
 	if options.Output == nil {
 		options.Output = io.Discard
 	}
+
 	prepareChild(command, options.TTY)
+
 	process := &Process{command: command}
-	if options.TTY {
+
+	if options.TTY { //nolint:nestif // legacy multi-step branch
 		processTerminal, err := startTerminal(command)
 		if err != nil {
 			return nil, err
 		}
+
 		process.terminal = processTerminal
 		process.input = processTerminal
 		outputDone := make(chan struct{})
+
 		process.outputDone = outputDone
+
 		go func() {
 			defer close(outputDone)
+
 			_, _ = io.Copy(options.Output, processTerminal)
 		}()
 	} else {
@@ -63,6 +70,7 @@ func Start(command *exec.Cmd, options Options) (*Process, error) {
 		if err != nil {
 			return nil, fmt.Errorf("open process stdin: %w", err)
 		}
+
 		process.input = input
 		// Copy output here, not in os/exec. Its WaitDelay closes the pipe a
 		// fixed time after exit, even while a slow writer applies
@@ -72,7 +80,9 @@ func Start(command *exec.Cmd, options Options) (*Process, error) {
 			_ = input.Close()
 			return nil, fmt.Errorf("open process output: %w", err)
 		}
+
 		command.Stdout = writer
+
 		var stderrReader, stderrWriter *os.File
 		if options.Stderr != nil {
 			stderrReader, stderrWriter, err = os.Pipe()
@@ -80,26 +90,33 @@ func Start(command *exec.Cmd, options Options) (*Process, error) {
 				_ = reader.Close()
 				_ = writer.Close()
 				_ = input.Close()
+
 				return nil, fmt.Errorf("open process stderr: %w", err)
 			}
+
 			command.Stderr = stderrWriter
 		} else {
 			command.Stderr = writer
 		}
+
 		err = command.Start()
 		// Only the child keeps the write ends, so each pipe ends when it does.
 		_ = writer.Close()
 		if stderrWriter != nil {
 			_ = stderrWriter.Close()
 		}
+
 		if err != nil {
 			_ = reader.Close()
 			if stderrReader != nil {
 				_ = stderrReader.Close()
 			}
+
 			_ = input.Close()
-			return nil, err
+
+			return nil, fmt.Errorf("start: %w", err)
 		}
+
 		process.output = startOutputCopy(reader, options.Output)
 		if stderrReader != nil {
 			process.stderr = startOutputCopy(stderrReader, options.Stderr)
@@ -112,9 +129,12 @@ func Start(command *exec.Cmd, options Options) (*Process, error) {
 		_ = waitCommand(command, process.terminal)
 		process.finishOutput()
 		process.finishIO()
+
 		return nil, fmt.Errorf("own process tree: %w", err)
 	}
+
 	process.tree = tree
+
 	return process, nil
 }
 
@@ -130,8 +150,9 @@ func (process *Process) Terminal() bool { return process.terminal != nil }
 // Resize changes the terminal size.
 func (process *Process) Resize(columns, rows int) error {
 	if process.terminal == nil {
-		return fmt.Errorf("process does not own a PTY")
+		return errors.New("process does not own a PTY")
 	}
+
 	return process.terminal.Resize(columns, rows)
 }
 
@@ -145,8 +166,10 @@ func (process *Process) Wait() error {
 	if expired := process.finishOutput(); expired && err == nil {
 		err = exec.ErrWaitDelay
 	}
+
 	process.tree.close()
 	process.finishIO()
+
 	return err
 }
 
@@ -161,6 +184,7 @@ func (process *Process) finishOutput() bool {
 	if process.stderr != nil && process.stderr.wait(process.command.WaitDelay) {
 		expired = true
 	}
+
 	return expired
 }
 
@@ -169,6 +193,7 @@ func (process *Process) finishIO() {
 		finishTerminal(process.terminal, process.outputDone)
 		return
 	}
+
 	if process.input != nil {
 		_ = process.input.Close()
 	}
@@ -197,6 +222,7 @@ func startOutputCopy(reader *os.File, output io.Writer) *outputCopy {
 		done:   make(chan struct{}),
 	}
 	go outputCopy.run(output)
+
 	return outputCopy
 }
 
@@ -205,17 +231,23 @@ func (outputCopy *outputCopy) run(output io.Writer) {
 	// A closed read end makes further writes by the child fail instead of
 	// block, as os/exec does when its copy stops.
 	defer func() { _ = outputCopy.reader.Close() }()
+
 	buffer := make([]byte, 32<<10)
+
 	for {
 		count, err := outputCopy.reader.Read(buffer)
 		if count > 0 {
 			outputCopy.setWriting(true)
+
 			_, writeErr := output.Write(buffer[:count])
+
 			outputCopy.setWriting(false)
+
 			if writeErr != nil {
 				return
 			}
 		}
+
 		if err != nil {
 			return
 		}
@@ -225,10 +257,12 @@ func (outputCopy *outputCopy) run(output io.Writer) {
 func (outputCopy *outputCopy) setWriting(writing bool) {
 	outputCopy.mu.Lock()
 	defer outputCopy.mu.Unlock()
+
 	now := time.Now()
 	if !writing && outputCopy.writing {
 		outputCopy.writeTime += now.Sub(outputCopy.writeStarted)
 	}
+
 	outputCopy.writing = writing
 	outputCopy.writeStarted = now
 }
@@ -238,10 +272,12 @@ func (outputCopy *outputCopy) setWriting(writing bool) {
 func (outputCopy *outputCopy) timeInWrite() time.Duration {
 	outputCopy.mu.Lock()
 	defer outputCopy.mu.Unlock()
+
 	total := outputCopy.writeTime
 	if outputCopy.writing {
 		total += time.Since(outputCopy.writeStarted)
 	}
+
 	return total
 }
 
@@ -253,15 +289,19 @@ func (outputCopy *outputCopy) wait(delay time.Duration) bool {
 		<-outputCopy.done
 		return false
 	}
+
 	started, writeTimeBefore := time.Now(), outputCopy.timeInWrite()
+
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
+
 	for {
 		select {
 		case <-outputCopy.done:
 			return false
 		case <-timer.C:
 		}
+
 		waitedOnPipe := time.Since(started) - (outputCopy.timeInWrite() - writeTimeBefore)
 		if waitedOnPipe >= delay {
 			err := outputCopy.reader.Close()
@@ -269,6 +309,7 @@ func (outputCopy *outputCopy) wait(delay time.Duration) bool {
 			// The copy can reach end of file and close the pipe first.
 			return !errors.Is(err, os.ErrClosed)
 		}
+
 		timer.Reset(delay - waitedOnPipe)
 	}
 }

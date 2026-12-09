@@ -61,6 +61,7 @@ func TestGatewayMetrics_RecordingAndCountingIO(t *testing.T) {
 
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
 	t.Cleanup(func() {
 		assert.NoError(t, mp.Shutdown(context.Background()))
 	})
@@ -69,6 +70,7 @@ func TestGatewayMetrics_RecordingAndCountingIO(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx := context.Background()
+
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
@@ -87,12 +89,15 @@ func TestGatewayMetrics_RecordingAndCountingIO(t *testing.T) {
 			gm.AddActiveConnection(ctx, metrics.ProtocolEnvd, -1)
 		})
 	}
+
 	wg.Wait()
 
 	// Exercise CountingReader and CountingWriter
 	payload := "hello-gateway-metrics"
 	cr := gm.CountingReader(ctx, strings.NewReader(payload), metrics.ProtocolSSH, metrics.IODirectionReceive)
+
 	var dst bytes.Buffer
+
 	cw := gm.CountingWriter(ctx, &dst, metrics.ProtocolSSH, metrics.IODirectionTransmit)
 	n, err := io.Copy(cw, cr)
 	require.NoError(t, err)
@@ -201,6 +206,7 @@ func TestGatewayMetrics_NilSafe(t *testing.T) {
 	t.Parallel()
 
 	var gm *metrics.GatewayMetrics
+
 	ctx := context.Background()
 	gm.AddActiveConnection(ctx, metrics.ProtocolSSH, 1)
 	gm.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeSuccess, "")
@@ -211,7 +217,9 @@ func TestGatewayMetrics_NilSafe(t *testing.T) {
 
 	r := strings.NewReader("abc")
 	assert.Equal(t, r, gm.CountingReader(ctx, r, metrics.ProtocolSSH, metrics.IODirectionReceive))
+
 	var b bytes.Buffer
+
 	assert.Equal(t, &b, gm.CountingWriter(ctx, &b, metrics.ProtocolSSH, metrics.IODirectionTransmit))
 
 	noopGM, err := metrics.NewGatewayMetrics(nil)

@@ -136,6 +136,7 @@ func TestRealMiseRust(t *testing.T) {
 
 	activation, err := ReadActivation(context.Background(), in, env)
 	require.NoError(t, err)
+
 	cargoHome := filepath.Join(in.DataDir, "cargo")
 	assert.Equal(t, []string{
 		filepath.Join(cargoHome, "bin"),
@@ -163,6 +164,7 @@ func lookRealMise(t *testing.T) string {
 	if os.Getenv(realToolsVariable) != "1" {
 		t.Skip(realToolsVariable + "=1 runs the tests that download tools")
 	}
+
 	binary, err := exec.LookPath("mise")
 	if err != nil {
 		t.Skip("mise is not installed")

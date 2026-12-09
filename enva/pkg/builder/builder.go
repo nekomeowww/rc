@@ -127,27 +127,35 @@ func (opts Options) withDefaults() Options {
 	if opts.RepoName == "" {
 		opts.RepoName = "default"
 	}
+
 	if strings.TrimSpace(opts.SetupRepository) == "" && opts.RegistryPrefix != "" {
 		opts.SetupRepository = path.Join(opts.RegistryPrefix, "setups")
 	}
+
 	if opts.Root == "" {
 		opts.Root = "/"
 	}
+
 	if opts.OS == "" {
 		opts.OS = envspec.OS(runtime.GOOS)
 	}
+
 	if opts.WorkspaceDir == "" {
 		opts.WorkspaceDir = envspec.DefaultWorkdir
 	}
+
 	if opts.ToolsDir == "" {
 		opts.ToolsDir = DefaultToolsDir
 	}
+
 	if opts.CABundleFile == "" {
 		opts.CABundleFile = filepath.Join(opts.ToolsDir, overlays.CABundle)
 	}
+
 	if opts.RunStep == nil {
 		opts.RunStep = RunShellStep
 	}
+
 	if opts.LogWriter == nil {
 		opts.LogWriter = io.Discard
 	}
@@ -201,9 +209,11 @@ func (p *PrepareResult) NeedsRun() bool {
 	if p.Error != "" {
 		return false
 	}
+
 	if p.HitDigest == "" {
 		return true
 	}
+
 	for _, po := range p.Overlays {
 		if po.Resolved == nil {
 			return true
@@ -253,9 +263,11 @@ func (b *Builder) Build(ctx context.Context, opts Options) (*PublishResult, erro
 		if err != nil {
 			return nil, fmt.Errorf("create scratch dir: %w", err)
 		}
+
 		defer func() {
 			_ = os.RemoveAll(dir)
 		}()
+
 		opts.PreparedDir = filepath.Join(dir, "prepared")
 		opts.OutputDir = filepath.Join(dir, "output")
 	}
@@ -264,6 +276,7 @@ func (b *Builder) Build(ctx context.Context, opts Options) (*PublishResult, erro
 	if err != nil && prepared == nil {
 		return nil, err
 	}
+
 	var run *RunResult
 	if prepared.NeedsRun() {
 		run, _ = b.Run(ctx, opts, prepared)

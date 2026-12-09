@@ -35,7 +35,7 @@ import (
 // active or rejected expansion condition.
 func reconcilePersistentVolumeClaimSize(
 	ctx context.Context,
-	c client.Client,
+	cur client.Client,
 	claim *corev1.PersistentVolumeClaim,
 	desired resource.Quantity,
 ) (*resource.Quantity, *metav1.Condition, error) {
@@ -56,13 +56,18 @@ func reconcilePersistentVolumeClaimSize(
 
 	if !hasCurrent || desired.Cmp(current) > 0 {
 		before := claim.DeepCopy()
+
 		if claim.Spec.Resources.Requests == nil {
 			claim.Spec.Resources.Requests = corev1.ResourceList{}
 		}
+
 		claim.Spec.Resources.Requests[corev1.ResourceStorage] = desired.DeepCopy()
-		if err := c.Patch(ctx, claim, client.MergeFrom(before)); err != nil {
+
+		err := cur.Patch(ctx, claim, client.MergeFrom(before))
+		if err != nil {
 			if isPVCResizeRejectedError(err) {
 				log.FromContext(ctx).Info("API server rejected PersistentVolumeClaim expansion", "pvc", claim.Name, "message", err.Error())
+
 				return capacity, &metav1.Condition{
 					Type:    workspacesv1alpha1.ConditionStorageResizing,
 					Status:  metav1.ConditionFalse,
@@ -70,12 +75,15 @@ func reconcilePersistentVolumeClaimSize(
 					Message: err.Error(),
 				}, nil
 			}
+
 			return nil, nil, fmt.Errorf("expand PersistentVolumeClaim %s to %s: %w", claim.Name, desired.String(), err)
 		}
+
 		log.FromContext(ctx).Info("Expanded PersistentVolumeClaim", "pvc", claim.Name, "size", desired.String())
 	}
 
 	capacity = observedStorageCapacity(claim)
+
 	return capacity, observedPVCResizeCondition(claim, desired, capacity), nil
 }
 
@@ -83,11 +91,14 @@ func observedStorageCapacity(claim *corev1.PersistentVolumeClaim) *resource.Quan
 	if claim == nil {
 		return nil
 	}
+
 	quantity, ok := claim.Status.Capacity[corev1.ResourceStorage]
 	if !ok || quantity.Sign() <= 0 {
 		return nil
 	}
+
 	copied := quantity.DeepCopy()
+
 	return &copied
 }
 
@@ -101,12 +112,14 @@ func observedPVCResizeCondition(
 		if condition.Status != corev1.ConditionTrue {
 			continue
 		}
+
 		switch condition.Type {
 		case corev1.PersistentVolumeClaimResizing:
 			message := condition.Message
 			if message == "" {
 				message = fmt.Sprintf("PersistentVolumeClaim %s is expanding to %s", claim.Name, desired.String())
 			}
+
 			return &metav1.Condition{
 				Type:    workspacesv1alpha1.ConditionStorageResizing,
 				Status:  metav1.ConditionTrue,
@@ -118,12 +131,14 @@ func observedPVCResizeCondition(
 			if message == "" {
 				message = fmt.Sprintf("PersistentVolumeClaim %s is waiting for online filesystem expansion to %s", claim.Name, desired.String())
 			}
+
 			return &metav1.Condition{
 				Type:    workspacesv1alpha1.ConditionStorageResizing,
 				Status:  metav1.ConditionTrue,
 				Reason:  workspacesv1alpha1.ReasonStorageFileSystemResizePending,
 				Message: message,
 			}
+		default:
 		}
 	}
 

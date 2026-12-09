@@ -48,6 +48,7 @@ func (c Change) Validate() error {
 	if len(c.Path) == 0 || c.Path[0] != '/' {
 		errs = append(errs, fmt.Errorf("path %q must be absolute", c.Path))
 	}
+
 	if !c.Kind.Valid() {
 		errs = append(errs, fmt.Errorf("kind %q is invalid: must be one of %q", c.Kind, changeKindValues))
 	}

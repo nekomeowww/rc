@@ -40,9 +40,11 @@ func (a *Actor) checkComplete() error {
 	if a.Driver == nil {
 		return errors.New("missing field `driver`")
 	}
+
 	if a.Workspace != nil && a.Workspace.Path == nil {
 		return errors.New("workspace: missing field `path`")
 	}
+
 	if a.Network != nil {
 		for _, name := range sortedKeys(a.Network.Services) {
 			if a.Network.Services[name].URL == nil {
@@ -50,6 +52,7 @@ func (a *Actor) checkComplete() error {
 			}
 		}
 	}
+
 	return nil
 }
 
@@ -95,8 +98,14 @@ func (s Seed) MarshalJSON() ([]byte, error) {
 	case s.Int != nil && s.String == nil:
 		return []byte(strconv.FormatUint(*s.Int, 10)), nil
 	case s.String != nil && s.Int == nil:
-		return json.Marshal(*s.String)
+		out, err := json.Marshal(*s.String)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	}
+
 	return nil, errors.New("a seed sets exactly one of Int and String")
 }
 
@@ -107,18 +116,25 @@ func (s *Seed) UnmarshalJSON(data []byte) error {
 		return nil
 	case '"':
 		var text string
-		if err := json.Unmarshal(data, &text); err != nil {
-			return err
+
+		err := json.Unmarshal(data, &text)
+		if err != nil {
+			return fmt.Errorf("unmarshal: %w", err)
 		}
+
 		*s = Seed{String: &text}
+
 		return nil
 	case '0':
 		var n uint64
-		if err := json.Unmarshal(data, &n); err == nil {
+
+		err := json.Unmarshal(data, &n)
+		if err == nil {
 			*s = Seed{Int: &n}
 			return nil
 		}
 	}
+
 	return fmt.Errorf("invalid seed %s: expected a non-negative integer or a string", data)
 }
 

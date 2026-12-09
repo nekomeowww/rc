@@ -3,6 +3,7 @@ package utils
 import (
 	"bytes"
 	"cmp"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -32,6 +33,7 @@ type RedactWriter struct {
 // newline or Flush.
 func NewRedactWriter(w io.Writer, secrets map[string][]byte) *RedactWriter {
 	var lines []string
+
 	for _, value := range secrets {
 		for line := range strings.Lines(string(value)) {
 			if line = strings.TrimRight(line, "\r\n"); line != "" {
@@ -45,8 +47,11 @@ func NewRedactWriter(w io.Writer, secrets map[string][]byte) *RedactWriter {
 	slices.SortFunc(lines, func(a, b string) int {
 		return cmp.Or(cmp.Compare(len(b), len(a)), strings.Compare(a, b))
 	})
+
 	lines = slices.Compact(lines)
+
 	oldnew := make([]string, 0, 2*len(lines))
+
 	for _, line := range lines {
 		oldnew = append(oldnew, line, redacted)
 	}
@@ -60,13 +65,17 @@ func NewRedactWriter(w io.Writer, secrets map[string][]byte) *RedactWriter {
 // Write buffers p and writes every complete line received so far, redacted.
 func (r *RedactWriter) Write(p []byte) (int, error) {
 	r.pending = append(r.pending, p...)
+
 	end := bytes.LastIndexByte(r.pending, '\n')
 	if end < 0 {
 		return len(p), nil
 	}
-	if _, err := r.replacer.WriteString(r.w, string(r.pending[:end+1])); err != nil {
-		return 0, err
+
+	_, err := r.replacer.WriteString(r.w, string(r.pending[:end+1]))
+	if err != nil {
+		return 0, fmt.Errorf("write string: %w", err)
 	}
+
 	r.pending = append(r.pending[:0], r.pending[end+1:]...)
 
 	return len(p), nil
@@ -77,10 +86,15 @@ func (r *RedactWriter) Flush() error {
 	if len(r.pending) == 0 {
 		return nil
 	}
+
 	_, err := r.replacer.WriteString(r.w, string(r.pending))
 	r.pending = r.pending[:0]
 
-	return err
+	if err != nil {
+		return fmt.Errorf("write string: %w", err)
+	}
+
+	return nil
 }
 
 // Redact returns s with the secret values replaced.

@@ -43,12 +43,16 @@ const (
 const testEnvSpec = "schemaVersion: envspec/v1\nplatform:\n  arch: amd64\nbase:\n  image: registry.example.com/runner:latest\n"
 
 func TestSetEnvSpec(t *testing.T) {
+	t.Parallel()
+
 	key := client.ObjectKey{
 		Name:      "py",
 		Namespace: testNamespace,
 	}
 
 	t.Run("creates NAME-envspec and points spec.envSpec at it", func(t *testing.T) {
+		t.Parallel()
+
 		environment, _ := newTestEnvironment()
 		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment).Build()
 
@@ -62,6 +66,7 @@ func TestSetEnvSpec(t *testing.T) {
 			},
 			Key: workspacesv1alpha1.EnvironmentEnvSpecKey,
 		}, updated.Spec.EnvSpec.ConfigMapRef)
+
 		configMap := new(corev1.ConfigMap)
 		require.NoError(t, kube.Get(context.Background(), client.ObjectKey{Name: "py-envspec", Namespace: testNamespace}, configMap))
 		assert.Equal(t, testEnvSpec, configMap.Data[workspacesv1alpha1.EnvironmentEnvSpecKey])
@@ -70,6 +75,8 @@ func TestSetEnvSpec(t *testing.T) {
 	})
 
 	t.Run("refreshes the ConfigMap key spec.envSpec already selects", func(t *testing.T) {
+		t.Parallel()
+
 		environment, _ := newTestEnvironment()
 		environment.Spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{
 			ConfigMapRef: corev1.ConfigMapKeySelector{
@@ -105,6 +112,8 @@ func TestSetEnvSpec(t *testing.T) {
 }
 
 func TestWriteBuildLogs(t *testing.T) {
+	t.Parallel()
+
 	key := client.ObjectKey{
 		Name:      "py",
 		Namespace: testNamespace,
@@ -129,6 +138,8 @@ func TestWriteBuildLogs(t *testing.T) {
 	}
 
 	t.Run("prints every container of the build Pod in order", func(t *testing.T) {
+		t.Parallel()
+
 		environment, _ := newTestEnvironment()
 		environment.Status.Build = &workspacesv1alpha1.EnvironmentBuildStatus{
 			PodName: testBuildPod,
@@ -143,6 +154,8 @@ func TestWriteBuildLogs(t *testing.T) {
 	})
 
 	t.Run("prints one container without a header", func(t *testing.T) {
+		t.Parallel()
+
 		environment, _ := newTestEnvironment()
 		environment.Status.Build = &workspacesv1alpha1.EnvironmentBuildStatus{
 			PodName: testBuildPod,
@@ -156,6 +169,8 @@ func TestWriteBuildLogs(t *testing.T) {
 	})
 
 	t.Run("follows a Pending build Pod once its container starts", func(t *testing.T) {
+		t.Parallel()
+
 		environment, _ := newTestEnvironment()
 		environment.Status.Build = &workspacesv1alpha1.EnvironmentBuildStatus{
 			PodName: testBuildPod,
@@ -164,12 +179,15 @@ func TestWriteBuildLogs(t *testing.T) {
 		pending.Status.Phase = corev1.PodPending
 		pending.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: testPrepareContainer, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}}}
 		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment, pending).WithStatusSubresource(pending).Build()
+
 		go func() {
 			time.Sleep(50 * time.Millisecond)
+
 			started := pending.DeepCopy()
 			started.Status.InitContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
 			_ = kube.Status().Update(context.Background(), started)
 		}()
+
 		output := new(bytes.Buffer)
 		start := time.Now()
 
@@ -180,6 +198,8 @@ func TestWriteBuildLogs(t *testing.T) {
 	})
 
 	t.Run("fails without a build", func(t *testing.T) {
+		t.Parallel()
+
 		environment, _ := newTestEnvironment()
 		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment).Build()
 
@@ -190,6 +210,8 @@ func TestWriteBuildLogs(t *testing.T) {
 }
 
 func TestWaitForBuild(t *testing.T) {
+	t.Parallel()
+
 	key := client.ObjectKey{
 		Name:      "py",
 		Namespace: testNamespace,
@@ -214,10 +236,13 @@ func TestWaitForBuild(t *testing.T) {
 			Reason:  reason,
 			Message: message,
 		}}
+
 		return environment
 	}
 
 	t.Run("prints the steps and the revision of a build that succeeded", func(t *testing.T) {
+		t.Parallel()
+
 		environment := built(workspacesv1alpha1.EnvironmentBuildPhaseSucceeded, "BuildSucceeded", "Revision 3 was built from the EnvSpec")
 		environment.Status.CurrentRevision = 3
 		environment.Status.Revisions = append(environment.Status.Revisions, workspacesv1alpha1.EnvironmentRevision{Revision: 3, EnvSpecDigest: digest})
@@ -230,6 +255,8 @@ func TestWaitForBuild(t *testing.T) {
 	})
 
 	t.Run("fails with the reason of a build that failed", func(t *testing.T) {
+		t.Parallel()
+
 		environment := built(workspacesv1alpha1.EnvironmentBuildPhaseFailed, "BuildFailed", "Step hf-home failed: exit 1")
 		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment).Build()
 
@@ -239,9 +266,12 @@ func TestWaitForBuild(t *testing.T) {
 	})
 
 	t.Run("does not take an earlier build for this one", func(t *testing.T) {
+		t.Parallel()
+
 		environment := built(workspacesv1alpha1.EnvironmentBuildPhaseFailed, "BuildFailed", "an earlier failure")
 		environment.Status.Build.EnvSpecDigest = "sha256:earlier"
 		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment).Build()
+
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
 
@@ -252,8 +282,11 @@ func TestWaitForBuild(t *testing.T) {
 	})
 
 	t.Run("waits for a retry instead of taking the failure it retries", func(t *testing.T) {
+		t.Parallel()
+
 		environment := built(workspacesv1alpha1.EnvironmentBuildPhaseFailed, "BuildFailed", "curl: (56) GnuTLS recv error")
 		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment).Build()
+
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
 
@@ -265,6 +298,8 @@ func TestWaitForBuild(t *testing.T) {
 }
 
 func TestRetryFailedBuild(t *testing.T) {
+	t.Parallel()
+
 	key := client.ObjectKey{
 		Name:      "py",
 		Namespace: testNamespace,
@@ -279,10 +314,13 @@ func TestRetryFailedBuild(t *testing.T) {
 			EnvSpecDigest: digest,
 			Request:       2,
 		}
+
 		return environment
 	}
 
 	t.Run("requests a retry of a failed build of the EnvSpec", func(t *testing.T) {
+		t.Parallel()
+
 		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(withBuild(workspacesv1alpha1.EnvironmentBuildPhaseFailed)).Build()
 
 		request, retried, err := retryFailedBuild(context.Background(), kube, key, digest)
@@ -290,12 +328,15 @@ func TestRetryFailedBuild(t *testing.T) {
 
 		assert.True(t, retried)
 		assert.Equal(t, int64(3), request)
+
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
 		require.NoError(t, kube.Get(context.Background(), key, environment))
 		assert.Equal(t, int64(3), environment.Spec.BuildRequest)
 	})
 
 	t.Run("retries the latest build without an EnvSpec", func(t *testing.T) {
+		t.Parallel()
+
 		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(withBuild(workspacesv1alpha1.EnvironmentBuildPhaseFailed)).Build()
 
 		request, retried, err := retryFailedBuild(context.Background(), kube, key, "")
@@ -306,6 +347,8 @@ func TestRetryFailedBuild(t *testing.T) {
 	})
 
 	t.Run("leaves a build that did not fail alone", func(t *testing.T) {
+		t.Parallel()
+
 		for _, phase := range []workspacesv1alpha1.EnvironmentBuildPhase{
 			workspacesv1alpha1.EnvironmentBuildPhaseRunning,
 			workspacesv1alpha1.EnvironmentBuildPhaseSucceeded,
@@ -321,6 +364,8 @@ func TestRetryFailedBuild(t *testing.T) {
 	})
 
 	t.Run("leaves a failed build of another EnvSpec alone", func(t *testing.T) {
+		t.Parallel()
+
 		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(withBuild(workspacesv1alpha1.EnvironmentBuildPhaseFailed)).Build()
 
 		_, retried, err := retryFailedBuild(context.Background(), kube, key, "sha256:other")
@@ -331,6 +376,8 @@ func TestRetryFailedBuild(t *testing.T) {
 }
 
 func TestBuildHelpMarksRequiredFlags(t *testing.T) {
+	t.Parallel()
+
 	command := NewCommand(new(kubeconfig.Flags))
 	build, _, err := command.Find([]string{"build"})
 	require.NoError(t, err)

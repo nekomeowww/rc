@@ -84,22 +84,27 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir, runtimeUser
 	if homeDir == "" && supervisor != nil {
 		homeDir = supervisor.HomeDir()
 	}
+
 	if homeDir == "" {
 		homeDir, _ = os.UserHomeDir()
 	}
+
 	if workspaceDir == "" && supervisor != nil {
 		workspaceDir = supervisor.WorkspaceDir()
 	}
+
 	if workspaceDir == "" {
 		workspaceDir = homeDir
 	}
+
 	if runtimeUser == "" {
-		if current, err := user.Current(); err == nil {
+		current, err := user.Current()
+		if err == nil {
 			runtimeUser = current.Username
 		}
 	}
 
-	s := &Server{
+	srv := &Server{
 		supervisor:   supervisor,
 		homeDir:      homeDir,
 		workspaceDir: workspaceDir,
@@ -107,40 +112,41 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir, runtimeUser
 		commands:     make(map[string]*commandRecord),
 	}
 
-	e := echo.New()
-	e.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
+	elem := echo.New()
+	elem.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
 		Propagators: telemetry.Propagator(),
 		Skipper: func(c *echo.Context) bool {
 			return c.Request().URL.Path == "/ping"
 		},
 	}))
-	e.Use(s.activityMiddleware)
+	elem.Use(srv.activityMiddleware)
 
 	reg := echox.NewRegister().WithErrorMapper(func(err error) error {
 		return execd.NewErrorFromAPIError(err)
 	})
-	reg.Handle(http.MethodGet, "/ping", s.handlePing)
-	reg.Handle(http.MethodPost, "/command", s.handleRunCommand)
-	reg.Handle(http.MethodDelete, "/command", s.handleInterruptCommand)
-	reg.Handle(http.MethodGet, "/command/status/:id", s.handleCommandStatus)
-	reg.Handle(http.MethodGet, "/command/:id/logs", s.handleCommandLogs)
+	reg.Handle(http.MethodGet, "/ping", srv.handlePing)
+	reg.Handle(http.MethodPost, "/command", srv.handleRunCommand)
+	reg.Handle(http.MethodDelete, "/command", srv.handleInterruptCommand)
+	reg.Handle(http.MethodGet, "/command/status/:id", srv.handleCommandStatus)
+	reg.Handle(http.MethodGet, "/command/:id/logs", srv.handleCommandLogs)
 
-	reg.Handle(http.MethodGet, "/files/info", s.handleFilesInfo)
-	reg.Handle(http.MethodDelete, "/files", s.handleRemoveFiles)
-	reg.Handle(http.MethodPost, "/files/permissions", s.handleChmodFiles)
-	reg.Handle(http.MethodPost, "/files/mv", s.handleRenameFiles)
-	reg.Handle(http.MethodGet, "/files/search", s.handleSearchFiles)
-	reg.Handle(http.MethodPost, "/files/replace", s.handleReplaceContent)
-	reg.Handle(http.MethodPost, "/files/upload", s.handleUploadFiles)
-	reg.Handle(http.MethodGet, "/files/download", s.handleDownloadFile)
-	reg.Handle(http.MethodGet, "/directories/list", s.handleListDirectory)
-	reg.Handle(http.MethodPost, "/directories", s.handleMakeDirs)
-	reg.Handle(http.MethodDelete, "/directories", s.handleRemoveDirs)
-	reg.Add(http.MethodGet, "/pty", echo.WrapHandler(execdws.NewHandler(supervisor, s.workspaceDir)))
-	reg.ApplyTo(e)
+	reg.Handle(http.MethodGet, "/files/info", srv.handleFilesInfo)
+	reg.Handle(http.MethodDelete, "/files", srv.handleRemoveFiles)
+	reg.Handle(http.MethodPost, "/files/permissions", srv.handleChmodFiles)
+	reg.Handle(http.MethodPost, "/files/mv", srv.handleRenameFiles)
+	reg.Handle(http.MethodGet, "/files/search", srv.handleSearchFiles)
+	reg.Handle(http.MethodPost, "/files/replace", srv.handleReplaceContent)
+	reg.Handle(http.MethodPost, "/files/upload", srv.handleUploadFiles)
+	reg.Handle(http.MethodGet, "/files/download", srv.handleDownloadFile)
+	reg.Handle(http.MethodGet, "/directories/list", srv.handleListDirectory)
+	reg.Handle(http.MethodPost, "/directories", srv.handleMakeDirs)
+	reg.Handle(http.MethodDelete, "/directories", srv.handleRemoveDirs)
+	reg.Add(http.MethodGet, "/pty", echo.WrapHandler(execdws.NewHandler(supervisor, srv.workspaceDir)))
+	reg.ApplyTo(elem)
 
-	s.echo = e
-	return s
+	srv.echo = elem
+
+	return srv
 }
 
 // Handler returns the root http.Handler.
@@ -153,10 +159,12 @@ func (s *Server) Serve(ctx context.Context, cfg Config) error {
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = (&net.TCPAddr{Port: execd.DefaultPort}).String()
 	}
-	listener, err := net.Listen("tcp", cfg.ListenAddr)
+
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.ListenAddr)
 	if err != nil {
 		return fmt.Errorf("listen on execd address %s: %w", cfg.ListenAddr, err)
 	}
+
 	return s.ServeListener(ctx, listener, cfg)
 }
 
@@ -164,12 +172,15 @@ func (s *Server) Serve(ctx context.Context, cfg Config) error {
 func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg Config) error {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
+
 	if !cfg.Insecure {
 		if cfg.SPIFFESource == nil || cfg.AllowedClientSPIFFEID.IsZero() {
 			return errors.New("execd mTLS requires SPIFFESource and AllowedClientSPIFFEID")
 		}
+
 		tlsConfig := providerspiffe.MTLSServerConfig(cfg.SPIFFESource, cfg.AllowedClientSPIFFEID, nil)
 		listener = tls.NewListener(listener, tlsConfig)
+
 		protocols.SetHTTP2(true)
 	} else {
 		protocols.SetUnencryptedHTTP2(true)
@@ -184,6 +195,7 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 	stop := context.AfterFunc(ctx, func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+
 		_ = httpServer.Shutdown(shutdownCtx)
 	})
 	defer stop()
@@ -192,19 +204,27 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 	if errors.Is(err, http.ErrServerClosed) || ctx.Err() != nil {
 		return nil
 	}
-	return err
+
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+
+	return nil
 }
 
 func (s *Server) activityMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		c.Response().Header().Set(execd.VersionHeader, execd.Version)
+
 		isPing := c.Request().Method == http.MethodGet && c.Request().URL.Path == "/ping"
 		if !isPing && s.supervisor != nil {
 			s.supervisor.Touch(time.Now())
+
 			defer func() {
 				s.supervisor.Touch(time.Now())
 			}()
 		}
+
 		return next(c)
 	}
 }
@@ -218,11 +238,14 @@ func (s *Server) resolvePath(raw string) string {
 	if raw == "" || raw == "~" {
 		return s.homeDir
 	}
+
 	if rest, ok := strings.CutPrefix(raw, "~/"); ok {
 		return filepath.Clean(filepath.Join(s.homeDir, rest))
 	}
+
 	if filepath.IsAbs(raw) {
 		return filepath.Clean(raw)
 	}
+
 	return filepath.Clean(filepath.Join(s.workspaceDir, raw))
 }

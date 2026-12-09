@@ -38,6 +38,7 @@ func Propagator() propagation.TextMapPropagator {
 	if propagator == nil || len(propagator.Fields()) == 0 {
 		return NewPropagator()
 	}
+
 	return propagator
 }
 
@@ -48,6 +49,7 @@ func InjectHTTPHeaders(ctx context.Context, header http.Header) {
 	if header == nil {
 		return
 	}
+
 	Propagator().Inject(ctx, propagation.HeaderCarrier(header))
 }
 
@@ -58,6 +60,7 @@ func ExtractHTTPHeaders(ctx context.Context, header http.Header) context.Context
 	if header == nil {
 		return ctx
 	}
+
 	return Propagator().Extract(ctx, propagation.HeaderCarrier(header))
 }
 
@@ -69,8 +72,10 @@ func TraceparentFromContext(ctx context.Context) string {
 	if !sc.IsValid() {
 		return ""
 	}
+
 	carrier := make(http.Header, 1)
 	w3cTraceContext.Inject(ctx, propagation.HeaderCarrier(carrier))
+
 	return carrier.Get(TraceparentHeader)
 }
 
@@ -80,6 +85,7 @@ func WriteTraceparentHeader(ctx context.Context, header http.Header) {
 	if header == nil {
 		return
 	}
+
 	if tp := TraceparentFromContext(ctx); tp != "" {
 		header.Set(TraceparentHeader, tp)
 	}

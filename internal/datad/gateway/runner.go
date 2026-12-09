@@ -47,6 +47,7 @@ import (
 // NewCommand returns the `manager data-plane-gateway` Cobra subcommand.
 func NewCommand(scheme *runtime.Scheme) *cobra.Command {
 	var opts runnerOptions
+
 	zapOpts := zap.Options{Development: true}
 
 	cmd := &cobra.Command{
@@ -56,13 +57,16 @@ func NewCommand(scheme *runtime.Scheme) *cobra.Command {
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			if err := runGateway(opts, zapOpts, scheme); err != nil {
+			err := runGateway(opts, zapOpts, scheme)
+			if err != nil {
 				return fmt.Errorf("data-plane-gateway: %w", err)
 			}
+
 			return nil
 		},
 	}
 	opts.addFlags(cmd.Flags())
+
 	zapFlags := flag.NewFlagSet("zap", flag.ContinueOnError)
 	zapOpts.BindFlags(zapFlags)
 	cmd.Flags().AddGoFlagSet(zapFlags)
@@ -72,6 +76,7 @@ func NewCommand(scheme *runtime.Scheme) *cobra.Command {
 
 func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme) error {
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
+
 	log := ctrl.Log.WithName("data-plane-gateway")
 
 	shutdownTelemetry, err := telemetry.Init(context.Background(), telemetry.Config{
@@ -81,10 +86,13 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 	if err != nil {
 		return fmt.Errorf("initialize OpenTelemetry: %w", err)
 	}
+
 	defer func() {
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer shutdownCancel()
-		if shutdownErr := shutdownTelemetry(shutdownCtx); shutdownErr != nil {
+
+		shutdownErr := shutdownTelemetry(shutdownCtx)
+		if shutdownErr != nil {
 			log.Error(shutdownErr, "Failed to shut down OpenTelemetry")
 		}
 	}()
@@ -93,6 +101,7 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 	if err != nil {
 		return fmt.Errorf("load Kubernetes config: %w", err)
 	}
+
 	kubeClient, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		return fmt.Errorf("create Kubernetes client: %w", err)
@@ -106,13 +115,19 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 	if tdErr != nil {
 		return fmt.Errorf("parse --spiffe-trust-domain: %w", tdErr)
 	}
+
 	srcCtx, srcCancel := context.WithTimeout(context.Background(), 30*time.Second)
+
 	spiffeSource, srcErr := providerspiffe.NewX509Source(srcCtx, opts.upstream.spiffeSocket)
+
 	srcCancel()
+
 	if srcErr != nil {
 		return srcErr
 	}
+
 	defer func() { _ = spiffeSource.Close() }()
+
 	log.Info("Enabled SPIFFE/SPIRE X509Source for upstream mTLS", "socket", opts.upstream.spiffeSocket, "trustDomain", trustDomain.Name())
 
 	resolver := &KubernetesResolver{
@@ -122,27 +137,33 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 		Port:        int32(opts.upstream.envdPort),
 		SSHPort:     int32(opts.upstream.sshPort),
 	}
+
 	authGRPCTarget := opts.auth.grpcTarget
 	if authGRPCTarget == "" {
 		authGRPCTarget = opts.auth.sshGRPCTarget
 	}
+
 	authGRPCTimeout := opts.auth.grpcTimeout
 	if opts.auth.sshGRPCTimeout > 0 {
 		authGRPCTimeout = opts.auth.sshGRPCTimeout
 	}
+
 	authGRPCCAFile := opts.auth.grpcCAFile
 	if authGRPCCAFile == "" {
 		authGRPCCAFile = opts.auth.sshGRPCCAFile
 	}
 
 	var grpcAuth *GRPCDataPlaneAuthenticator
+
 	if authGRPCTarget != "" {
 		var grpcConn io.Closer
+
 		if strings.TrimSpace(opts.auth.grpcSPIFFEID) != "" {
 			authServerID, idErr := spiffeid.FromString(strings.TrimSpace(opts.auth.grpcSPIFFEID))
 			if idErr != nil {
 				return fmt.Errorf("parse --auth-grpc-spiffe-id: %w", idErr)
 			}
+
 			grpcAuth, grpcConn, err = DialGRPCDataPlaneAuthenticatorWithSPIFFE(
 				authGRPCTarget,
 				authGRPCTimeout,
@@ -159,10 +180,13 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 				WithAuthInsecure(opts.auth.grpcInsecure),
 			)
 		}
+
 		if err != nil {
 			return fmt.Errorf("configure gRPC data plane auth plugin: %w", err)
 		}
+
 		defer func() { _ = grpcConn.Close() }()
+
 		log.Info("Enabled external gRPC data plane auth plugin",
 			"target", authGRPCTarget,
 			"timeout", authGRPCTimeout,
@@ -198,10 +222,12 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 	}
 
 	app := bo.New()
+
 	var (
 		serveErrMu sync.Mutex
 		serveErr   error
 	)
+
 	recordErr := func(err error) error {
 		if err != nil {
 			serveErrMu.Lock()
@@ -210,12 +236,14 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 			}
 			serveErrMu.Unlock()
 		}
+
 		return err
 	}
 	addServer := func(serve func(context.Context) error) {
 		app.Add(func(_ context.Context, lc bo.LifeCycle) error {
 			srvCtx, srvCancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
+
 			lc.Append(bo.Hook{
 				OnStart: func(_ context.Context) error {
 					defer close(done)
@@ -223,6 +251,7 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 				},
 				OnStop: func(stopCtx context.Context) error {
 					srvCancel()
+
 					select {
 					case <-done:
 						return nil
@@ -231,6 +260,7 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 					}
 				},
 			})
+
 			return nil
 		})
 	}
@@ -239,29 +269,39 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 		stop := context.AfterFunc(ctx, func() {
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer shutdownCancel()
+
 			_ = httpServer.Shutdown(shutdownCtx)
 		})
 		defer stop()
 
 		log.Info("Starting Data Plane Gateway", "listen", opts.http.listenAddr, "execdPort", opts.upstream.execdPort, "envdPort", opts.upstream.envdPort)
+
 		var runErr error
+
 		if opts.http.tlsCertFile != "" && opts.http.tlsKeyFile != "" {
 			extTLS, tlsErr := zerotrust.ReloadingExternalServerTLSConfig(ctx, opts.http.tlsCertFile, opts.http.tlsKeyFile, []string{"h2", http11ALPN})
 			if tlsErr != nil {
 				return tlsErr
 			}
+
 			httpServer.TLSConfig = extTLS
 			runErr = httpServer.ListenAndServeTLS("", "")
 		} else {
 			runErr = httpServer.ListenAndServe()
 		}
+
 		if errors.Is(runErr, http.ErrServerClosed) {
 			return nil
 		}
-		return runErr
+
+		if runErr != nil {
+			return fmt.Errorf("listen and serve: %w", runErr)
+		}
+
+		return nil
 	})
 
-	if err := registerSSHGateways(addServer, resolver, spiffeSource, gw.Handler(), sshGatewayOptions{
+	err = registerSSHGateways(addServer, resolver, spiffeSource, gw.Handler(), sshGatewayOptions{
 		listenAddr:        opts.ssh.listenAddr,
 		unifiedTLSListen:  opts.ssh.unifiedTLSListen,
 		tlsCertFile:       opts.ssh.tlsCertFile,
@@ -276,11 +316,13 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 		bandwidthLimitBPS: bandwidthLimitBPS,
 		upstreamPort:      opts.upstream.sshPort,
 		metrics:           gwMetrics,
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 
 	app.Start()
+
 	return serveErr
 }
 
@@ -297,18 +339,23 @@ func buildHTTPServerOptions(
 	if httpAuth != nil {
 		opts = append(opts, WithHTTPAuthenticator(httpAuth))
 	}
+
 	if corsAllowedOrigins != "" {
 		opts = append(opts, WithCORSAllowedOrigins(strings.Split(corsAllowedOrigins, ",")))
 	}
+
 	if ipRateLimitRPS > 0 {
 		opts = append(opts, WithIPRateLimit(ipRateLimitRPS, ipRateLimitBurst))
 	}
+
 	if bandwidthLimitBPS > 0 {
 		opts = append(opts, WithBandwidthLimitBytesPerSec(bandwidthLimitBPS))
 	}
+
 	if gwMetrics != nil {
 		opts = append(opts, WithMetrics(gwMetrics))
 	}
+
 	return opts
 }
 
@@ -339,12 +386,14 @@ func registerSSHGateways(
 	if opts.listenAddr == "" && opts.unifiedTLSListen == "" {
 		return nil
 	}
+
 	log := ctrl.Log.WithName("data-plane-gateway")
 
 	hostKey, ephemeral, err := sshproto.LoadOrGenerateHostKey(opts.hostKeyFile)
 	if err != nil {
 		return fmt.Errorf("load SSH gateway host key: %w", err)
 	}
+
 	if ephemeral {
 		log.Info("Generated ephemeral Ed25519 SSH host key; pass --ssh-host-key-file for a persistent host key")
 	}
@@ -373,9 +422,11 @@ func registerSSHGateways(
 
 	if opts.unifiedTLSListen != "" {
 		if opts.tlsCertFile == "" || opts.tlsKeyFile == "" {
-			return fmt.Errorf("--unified-tls-listen requires --ssh-tls-cert-file and --ssh-tls-key-file")
+			return errors.New("--unified-tls-listen requires --ssh-tls-cert-file and --ssh-tls-key-file")
 		}
+
 		unified := NewUnifiedTLSServer(httpHandler, sshGW)
+
 		addServer(func(ctx context.Context) error {
 			unifiedCfg, loadErr := zerotrust.ReloadingExternalServerTLSConfig(
 				ctx,
@@ -386,7 +437,9 @@ func registerSSHGateways(
 			if loadErr != nil {
 				return fmt.Errorf("load unified TLS key pair: %w", loadErr)
 			}
+
 			log.Info("Starting Unified TLS Data Plane Gateway (SSH + execd + envd)", "listen", opts.unifiedTLSListen)
+
 			return unified.Serve(ctx, opts.unifiedTLSListen, unifiedCfg)
 		})
 	}

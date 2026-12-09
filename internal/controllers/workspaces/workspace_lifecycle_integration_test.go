@@ -25,6 +25,7 @@ var _ = Describe("Workspace lifecycle API", func() {
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-"}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
 		workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "default-retained", Namespace: namespace.Name}}
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 		Expect(workspace.Spec.RetentionPolicy).To(Equal(workspacesv1alpha1.WorkspaceRetentionPolicyRetain))
@@ -46,6 +47,7 @@ var _ = Describe("Workspace lifecycle API", func() {
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "services-"}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
 		workspace := &workspacesv1alpha1.Workspace{
 			ObjectMeta: metav1.ObjectMeta{Name: "device", Namespace: namespace.Name},
 			Spec: workspacesv1alpha1.WorkspaceSpec{Services: []workspacesv1alpha1.WorkspaceService{
@@ -95,6 +97,7 @@ var _ = Describe("Workspace lifecycle API", func() {
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "admission-"}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
 		workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "admission", Namespace: namespace.Name}}
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 		process := &workspacesv1alpha1.WorkspaceExec{ObjectMeta: metav1.ObjectMeta{Name: "command", Namespace: namespace.Name, Finalizers: []string{executionFinalizer}}, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{testTrueValue}}}
@@ -109,13 +112,16 @@ var _ = Describe("Workspace lifecycle API", func() {
 		Expect(stateErr).NotTo(HaveOccurred())
 		Expect(active).To(BeTrue())
 		Expect(gate.Reopen(ctx, workspace)).To(Succeed())
+
 		watchedClient, clientErr := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(clientErr).NotTo(HaveOccurred())
+
 		intercepted := interceptor.NewClient(watchedClient, interceptor.Funcs{
 			SubResourceUpdate: func(ctx context.Context, kubeClient client.Client, subResource string, object client.Object, opts ...client.SubResourceUpdateOption) error {
 				current := new(workspacesv1alpha1.Workspace)
 				Expect(kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)).To(Succeed())
 				Expect(gate.Close(ctx, current)).To(Succeed())
+
 				return kubeClient.SubResource(subResource).Update(ctx, object, opts...)
 			},
 		})
@@ -130,5 +136,4 @@ var _ = Describe("Workspace lifecycle API", func() {
 		err = k8sClient.Delete(ctx, closedSnapshot, client.Preconditions{UID: &closedSnapshot.UID, ResourceVersion: &closedSnapshot.ResourceVersion})
 		Expect(apierrors.IsConflict(err)).To(BeTrue())
 	})
-
 })

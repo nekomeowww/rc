@@ -55,6 +55,7 @@ func protoOverlay() envspec.OverlayRef {
 // prefix, and returns labels of overlay images.
 type overlayRegistry struct {
 	fakeInPlaceRegistry
+
 	overlayHit string
 	labels     map[string]string
 }
@@ -86,6 +87,7 @@ type overlayPusher struct {
 
 func (p *overlayPusher) AppendAndPush(_ context.Context, req registry.PushRequest) (string, error) {
 	p.reqs = append(p.reqs, req)
+
 	if req.BaseRef == "" {
 		return overlayPushDigest, nil
 	}
@@ -112,16 +114,23 @@ const pixiActivation = `{"environment_variables":{` +
 
 func (r *overlayRunner) run(_ context.Context, s step.Step, _ []string, out io.Writer) error {
 	r.ran = append(r.ran, s)
+
 	_, _ = io.WriteString(out, "ran "+s.Name+"\n")
+
 	for rel, body := range r.files[s.Name] {
 		p := filepath.Join(r.root, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+
+		err := os.MkdirAll(filepath.Dir(p), 0o755)
+		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+
+		err = os.WriteFile(p, []byte(body), 0o755)
+		if err != nil {
 			return err
 		}
 	}
+
 	if s.Name == "overlay-py" {
 		return os.WriteFile(filepath.Join(r.scratch, "activation-py.json"), []byte(pixiActivation), 0o644)
 	}
@@ -135,7 +144,7 @@ func newOverlayTest(
 ) (*Builder, *overlayRegistry, *overlayPusher, *overlayRunner, Options) {
 	t.Helper()
 
-	_, _, _, opts := newInPlaceTest(t, "")
+	_, _, _, opts := newInPlaceTest(t, "") //nolint:dogsled // only options are needed from the shared fixture helper
 	opts.Spec.Overlays = refs
 	require.NoError(t, opts.Spec.Validate())
 
@@ -148,6 +157,7 @@ func newOverlayTest(
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(tools, tool), []byte("#!/bin/sh\n"), 0o755))
 	}
+
 	opts.ToolsDir = tools
 
 	runner := &overlayRunner{
@@ -204,6 +214,7 @@ func TestBuildOverlays(t *testing.T) {
 		for _, step := range runner.ran {
 			assert.False(t, strings.HasPrefix(step.Name, "overlay-"), step.Name)
 		}
+
 		require.Len(t, pusher.reqs, 1, "only the environment image is pushed")
 		require.Len(t, outcome.ResolvedEnv.Overlays, 1)
 		assert.Equal(t, envspec.ResolvedOverlay{
@@ -231,15 +242,19 @@ func TestBuildOverlays(t *testing.T) {
 		fromBase := filepath.Join(opts.Root, "opt/rc/envs/py/from-base")
 		require.NoError(t, os.MkdirAll(filepath.Dir(fromBase), 0o755))
 		require.NoError(t, os.WriteFile(fromBase, []byte("base"), 0o644))
+
 		runner.files[stepInstallPackages]["opt/rc/envs/py/lib/from-system"] = "system"
+
 		build(t, b, opts)
 
 		var overlay registry.PushRequest
+
 		for _, req := range pusher.reqs {
 			if req.BaseRef == "" {
 				overlay = req
 			}
 		}
+
 		overlayLayer := readLayer(t, overlay.Layer)
 		assert.NotContains(t, overlayLayer, "from-base")
 		assert.NotContains(t, overlayLayer, "lib/from-system")
@@ -258,22 +273,27 @@ func TestBuildOverlays(t *testing.T) {
 		assert.Contains(t, step.Script, "pixi install --locked")
 		assert.Contains(t, step.Script, "shell-hook --json")
 		assert.Contains(t, step.Script, "/opt/rc/envs/py")
+
 		manifest, err := os.ReadFile(filepath.Join(opts.Root, "opt/rc/envs/py/pixi.toml"))
 		require.NoError(t, err)
 		assert.Contains(t, string(manifest), "conda-forge")
 
 		require.Len(t, pusher.reqs, 2)
+
 		env, overlay := pusher.reqs[0], pusher.reqs[1]
 		if env.BaseRef == "" {
 			env, overlay = overlay, env
 		}
+
 		envLayer := readLayer(t, env.Layer)
 		assert.Contains(t, envLayer, testJQPath)
+
 		for name := range envLayer {
 			assert.False(t, strings.HasPrefix(name, "opt/rc/envs"), "environment layer holds overlay path %s", name)
 		}
 
 		assert.Empty(t, overlay.BaseRef)
+
 		overlayTag := inPlaceRegistry + "/setups/py:" + BuildKeyTagPrefix
 		assert.True(t, strings.HasPrefix(overlay.TargetRef, overlayTag), overlay.TargetRef)
 		overlayLayer := readLayer(t, overlay.Layer)
@@ -281,6 +301,7 @@ func TestBuildOverlays(t *testing.T) {
 		assert.Contains(t, overlayLayer, "pixi.toml")
 
 		var label OverlayLabel
+
 		require.NoError(t, json.Unmarshal([]byte(overlay.Labels[OverlayLabelKey]), &label))
 		assert.Equal(t, "/opt/rc/envs/py", label.MountPath)
 
@@ -317,6 +338,7 @@ func TestBuildOverlays(t *testing.T) {
 		bundle := filepath.Join(opts.PreparedDir, "bin", overlays.CABundle)
 		require.FileExists(t, bundle)
 		require.Greater(t, len(runner.ran), 1, "expected overlay steps to run")
+
 		for _, step := range runner.ran[1:] {
 			assert.Equal(t, bundle, step.Env["SSL_CERT_FILE"], step.Name)
 		}
@@ -386,6 +408,7 @@ func TestBuildOverlays(t *testing.T) {
 			Activation:    activation,
 		})
 		require.NoError(t, err)
+
 		reg.overlayHit = overlayHitDigest
 		reg.labels = map[string]string{
 			OverlayLabelKey: string(label),
@@ -413,6 +436,7 @@ func TestOverlayToolsDigest(t *testing.T) {
 		// another tool version. Overlays it builds must not reuse images
 		// built by the old one.
 		tags := map[string]string{}
+
 		for _, pixi := range []string{
 			"#!/bin/sh\n# pixi 0.85.0\n",
 			"#!/bin/sh\n# pixi 0.86.0\n",

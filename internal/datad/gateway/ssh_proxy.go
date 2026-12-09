@@ -42,8 +42,10 @@ func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Clien
 		rawConn net.Conn
 		err     error
 	)
-	if target.Insecure {
+
+	if target.Insecure { //nolint:nestif // legacy multi-step branch
 		dialer := &net.Dialer{Timeout: s.upstreamDialTimeout}
+
 		rawConn, err = dialer.DialContext(dialCtx, "tcp", target.SSHAddress)
 		if err != nil {
 			return nil, fmt.Errorf("dial insecure ssh upstream: %w", err)
@@ -52,18 +54,22 @@ func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Clien
 		if s.spiffeSource == nil {
 			return nil, errors.New("SPIFFE X509Source is not configured on SSH gateway")
 		}
+
 		if target.SPIFFEID.IsZero() {
 			return nil, fmt.Errorf("target %s/%s has no SPIFFE ID", target.Namespace, target.Name)
 		}
+
 		tlsCfg := providerspiffe.MTLSClientConfig(s.spiffeSource, target.SPIFFEID, []string{sshproto.ProtocolALPN})
 		tlsDialer := &tls.Dialer{
 			NetDialer: &net.Dialer{Timeout: s.upstreamDialTimeout},
 			Config:    tlsCfg,
 		}
+
 		rawConn, err = tlsDialer.DialContext(dialCtx, "tcp", target.SSHAddress)
 		if err != nil {
 			return nil, fmt.Errorf("dial SPIFFE mTLS ssh upstream: %w", err)
 		}
+
 		if tlsConn, ok := rawConn.(*tls.Conn); ok {
 			if tlsConn.ConnectionState().NegotiatedProtocol != sshproto.ProtocolALPN {
 				_ = rawConn.Close()
@@ -72,9 +78,10 @@ func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Clien
 		}
 	}
 
-	if err := rawConn.SetDeadline(time.Now().Add(s.upstreamDialTimeout)); err != nil {
+	err = rawConn.SetDeadline(time.Now().Add(s.upstreamDialTimeout))
+	if err != nil {
 		_ = rawConn.Close()
-		return nil, err
+		return nil, fmt.Errorf("set deadline: %w", err)
 	}
 
 	clientCfg := &ssh.ClientConfig{
@@ -85,11 +92,13 @@ func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Clien
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // Transport identity is enforced by TLS 1.3 mTLS.
 		Timeout:         s.upstreamDialTimeout,
 	}
+
 	c, chans, reqs, err := ssh.NewClientConn(rawConn, target.SSHAddress, clientCfg)
 	if err != nil {
 		_ = rawConn.Close()
 		return nil, fmt.Errorf("ssh handshake with upstream: %w", err)
 	}
+
 	_ = rawConn.SetDeadline(time.Time{})
 
 	return ssh.NewClient(c, chans, reqs), nil
@@ -115,7 +124,9 @@ func handleGatewayGlobalRequests(reqs <-chan *ssh.Request) {
 // suspended Workspace cannot hold Gateway connection slots indefinitely.
 func rejectAndClose(rawConn net.Conn, serverConn *ssh.ServerConn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request, reason string) {
 	go ssh.DiscardRequests(reqs)
+
 	_ = rawConn.SetDeadline(time.Now().Add(defaultSSHRejectGraceTimeout))
+
 	timer := time.AfterFunc(defaultSSHRejectGraceTimeout, func() {
 		_ = serverConn.Close()
 	})
@@ -124,6 +135,7 @@ func rejectAndClose(rawConn net.Conn, serverConn *ssh.ServerConn, chans <-chan s
 	for nc := range chans {
 		_ = nc.Reject(ssh.ConnectionFailed, reason)
 		_ = serverConn.Close()
+
 		return
 	}
 }
@@ -136,6 +148,7 @@ func proxyChannel(
 	gwMetrics *metrics.GatewayMetrics,
 ) {
 	chanType := newChan.ChannelType()
+
 	upChan, upReqs, err := upstream.OpenChannel(chanType, newChan.ExtraData())
 	if err != nil {
 		if openErr, ok := errors.AsType[*ssh.OpenChannelError](err); ok {
@@ -143,6 +156,7 @@ func proxyChannel(
 		} else {
 			_ = newChan.Reject(ssh.ConnectionFailed, err.Error())
 		}
+
 		return
 	}
 
@@ -156,6 +170,7 @@ func proxyChannel(
 	defer gwMetrics.AddActiveSSHChannel(ctx, chanType, -1)
 
 	var once sync.Once
+
 	closeBoth := func() {
 		once.Do(func() {
 			_ = downChan.Close()
@@ -165,23 +180,30 @@ func proxyChannel(
 	defer closeBoth()
 
 	var downReqWG sync.WaitGroup
+
 	downReqWG.Go(func() {
 		for req := range downReqs {
 			reqStart := time.Now()
 			ok, sendErr := upChan.SendRequest(req.Type, req.WantReply, req.Payload)
+
 			status := "ok"
+
 			if sendErr != nil || !ok {
 				status = "error"
 			}
+
 			gwMetrics.RecordRequest(ctx, metrics.ProtocolSSH, status, normalizeSSHRequestType(req.Type), time.Since(reqStart))
+
 			if req.WantReply {
 				_ = req.Reply(sendErr == nil && ok, nil)
 			}
 		}
+
 		closeBoth()
 	})
 
 	var downInWG sync.WaitGroup
+
 	downInWG.Go(func() {
 		dst := gwMetrics.CountingWriter(
 			ctx,
@@ -196,10 +218,14 @@ func proxyChannel(
 	upOutDone := make(chan struct{})
 	go func() {
 		defer close(upOutDone)
+
 		var outWG sync.WaitGroup
+
 		outWG.Add(2)
+
 		go func() {
 			defer outWG.Done()
+
 			dst := gwMetrics.CountingWriter(
 				ctx,
 				wrapThrottledWriter(ctx, downChan, bandwidthLimiter),
@@ -210,6 +236,7 @@ func proxyChannel(
 		}()
 		go func() {
 			defer outWG.Done()
+
 			dst := gwMetrics.CountingWriter(
 				ctx,
 				wrapThrottledWriter(ctx, downChan.Stderr(), bandwidthLimiter),
@@ -218,16 +245,20 @@ func proxyChannel(
 			)
 			_, _ = io.Copy(dst, upChan.Stderr())
 		}()
+
 		outWG.Wait()
+
 		_ = downChan.CloseWrite()
 	}()
 
 	var deferred []*ssh.Request
+
 	for req := range upReqs {
 		if req.Type == "exit-status" || req.Type == "exit-signal" {
 			deferred = append(deferred, req)
 			continue
 		}
+
 		ok, sendErr := downChan.SendRequest(req.Type, req.WantReply, req.Payload)
 		if req.WantReply {
 			_ = req.Reply(sendErr == nil && ok, nil)
@@ -235,6 +266,7 @@ func proxyChannel(
 	}
 
 	<-upOutDone
+
 	for _, req := range deferred {
 		ok, sendErr := downChan.SendRequest(req.Type, req.WantReply, req.Payload)
 		if req.WantReply {

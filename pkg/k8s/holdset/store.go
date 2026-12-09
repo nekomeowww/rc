@@ -2,6 +2,7 @@ package holdset
 
 import (
 	"context"
+	"fmt"
 	"maps"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -32,20 +33,27 @@ type AnnotationStore struct {
 // Load reads the object outside the cache.
 func (s AnnotationStore) Load(ctx context.Context) (client.Object, State, error) {
 	obj := s.New()
-	if err := s.Reader.Get(ctx, s.Key, obj); err != nil {
+
+	err := s.Reader.Get(ctx, s.Key, obj)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, State{}, nil
 		}
-		return nil, State{}, err
+
+		return nil, State{}, fmt.Errorf("get: %w", err)
 	}
+
 	if s.UID != "" && obj.GetUID() != s.UID {
 		return nil, State{}, nil
 	}
+
 	decode := s.Decode
 	if decode == nil {
 		decode = func(obj client.Object) (State, error) { return Decode(obj, s.Annotation) }
 	}
+
 	state, err := decode(obj)
+
 	return obj, state, err
 }
 
@@ -54,16 +62,27 @@ func (s AnnotationStore) Save(ctx context.Context, obj client.Object, state Stat
 	if obj == nil {
 		return ErrAbsent
 	}
+
 	before := obj.DeepCopyObject().(client.Object)
-	if err := Encode(obj, s.Annotation, state); err != nil {
+
+	err := Encode(obj, s.Annotation, state)
+	if err != nil {
 		return err
 	}
+
 	annotations := obj.GetAnnotations()
 	for _, legacy := range s.Legacy {
 		delete(annotations, legacy)
 	}
+
 	obj.SetAnnotations(annotations)
-	return s.Client.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+
+	wrapErr := s.Client.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if wrapErr != nil {
+		return fmt.Errorf("patch: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // LeaseStore keeps the hold set on a dedicated Lease, created on first use.
@@ -84,17 +103,23 @@ type LeaseStore struct {
 // Load reads the Lease outside the cache.
 func (s LeaseStore) Load(ctx context.Context) (client.Object, State, error) {
 	lease := new(coordinationv1.Lease)
-	if err := s.Reader.Get(ctx, s.Key, lease); err != nil {
+
+	err := s.Reader.Get(ctx, s.Key, lease)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, State{}, nil
 		}
-		return nil, State{}, err
+
+		return nil, State{}, fmt.Errorf("get: %w", err)
 	}
+
 	decode := s.Decode
 	if decode == nil {
 		decode = func(obj client.Object) (State, error) { return Decode(obj, s.Annotation) }
 	}
+
 	state, err := decode(lease)
+
 	return lease, state, err
 }
 
@@ -106,13 +131,29 @@ func (s LeaseStore) Save(ctx context.Context, obj client.Object, state State) er
 			Name: s.Key.Name, Namespace: s.Key.Namespace,
 			Labels: maps.Clone(s.Labels), OwnerReferences: s.OwnerReferences,
 		}}
-		if err := Encode(lease, s.Annotation, state); err != nil {
+
+		err := Encode(lease, s.Annotation, state)
+		if err != nil {
 			return err
 		}
-		return s.Client.Create(ctx, lease)
+
+		wrapErr := s.Client.Create(ctx, lease)
+		if wrapErr != nil {
+			return fmt.Errorf("create: %w", wrapErr)
+		}
+
+		return nil
 	}
-	if err := Encode(obj, s.Annotation, state); err != nil {
+
+	err := Encode(obj, s.Annotation, state)
+	if err != nil {
 		return err
 	}
-	return s.Client.Update(ctx, obj)
+
+	wrapErr := s.Client.Update(ctx, obj)
+	if wrapErr != nil {
+		return fmt.Errorf("update: %w", wrapErr)
+	}
+
+	return nil
 }

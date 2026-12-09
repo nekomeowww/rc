@@ -50,20 +50,24 @@ var irregularResources = map[schema.GroupKind]string{
 // round trips before its first request. Kinds outside scheme use fallback.
 func newRESTMapper(scheme *runtime.Scheme, fallback meta.RESTMapper) meta.RESTMapper {
 	static := meta.NewDefaultRESTMapper(scheme.PrioritizedVersionsAllGroups())
+
 	objectType := reflect.TypeFor[metav1.Object]()
 	for gvk, goType := range scheme.AllKnownTypes() {
 		// Lists, options, and events of the watch protocol are not resources.
 		if strings.HasSuffix(gvk.Kind, "List") || !reflect.PointerTo(goType).Implements(objectType) {
 			continue
 		}
+
 		plural, singular := meta.UnsafeGuessKindToResource(gvk)
 		if resource, ok := irregularResources[gvk.GroupKind()]; ok {
 			plural, singular = gvk.GroupVersion().WithResource(resource), gvk.GroupVersion().WithResource(resource)
 		}
+
 		scope := meta.RESTScopeNamespace
 		if _, ok := clusterScopedKinds[gvk.GroupKind()]; ok {
 			scope = meta.RESTScopeRoot
 		}
+
 		static.AddSpecific(gvk, plural, singular, scope)
 	}
 

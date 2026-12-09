@@ -86,14 +86,17 @@ func (Builder) ReadActivation(in overlays.Input) (*envspec.ActivationSpec, error
 	if err != nil {
 		return nil, fmt.Errorf("overlay %s: list tool directories: %w", in.Overlay.Name, err)
 	}
+
 	pathPrepend := []string{
 		path.Join(in.MountPath, "bin"),
 	}
+
 	for _, dir := range toolBins {
 		rel, err := filepath.Rel(in.Root, dir)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("rel: %w", err)
 		}
+
 		pathPrepend = append(pathPrepend, "/"+filepath.ToSlash(rel))
 	}
 

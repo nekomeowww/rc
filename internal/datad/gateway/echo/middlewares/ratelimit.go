@@ -92,6 +92,7 @@ func (o *RateLimitOptions) WithRetryAfter(value string) *RateLimitOptions {
 // token-bucket store. Exceeded requests receive HTTP 429 with apierrors JSON.
 func NewRateLimit(rps float64, opts ...*RateLimitOptions) echo.MiddlewareFunc {
 	cfg := NewRateLimitOptions()
+
 	for _, opt := range opts {
 		if opt != nil {
 			cfg = opt
@@ -102,14 +103,17 @@ func NewRateLimit(rps float64, opts ...*RateLimitOptions) echo.MiddlewareFunc {
 	if burst <= 0 {
 		burst = max(int(rps), 1)
 	}
+
 	expiresIn := cfg.expiresIn
 	if expiresIn <= 0 {
 		expiresIn = defaultRateLimitExpiresIn
 	}
+
 	extractor := cfg.identifierExtractor
 	if extractor == nil {
 		extractor = defaultClientIPExtractor
 	}
+
 	skipper := combineSkipper(cfg.skipper, cfg.skipPaths)
 
 	store := middleware.NewRateLimiterMemoryStoreWithConfig(middleware.RateLimiterMemoryStoreConfig{
@@ -126,6 +130,7 @@ func NewRateLimit(rps float64, opts ...*RateLimitOptions) echo.MiddlewareFunc {
 			if cfg.retryAfter != "" {
 				c.Response().Header().Set("Retry-After", cfg.retryAfter)
 			}
+
 			return c.JSON(http.StatusTooManyRequests, apierrors.TooManyRequests("rate limit exceeded"))
 		},
 		ErrorHandler: func(c *echo.Context, err error) error {
@@ -136,9 +141,12 @@ func NewRateLimit(rps float64, opts ...*RateLimitOptions) echo.MiddlewareFunc {
 
 func defaultClientIPExtractor(c *echo.Context) (string, error) {
 	remoteAddr := c.Request().RemoteAddr
-	if host, _, err := net.SplitHostPort(remoteAddr); err == nil && host != "" {
+
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err == nil && host != "" {
 		return host, nil
 	}
+
 	return c.RealIP(), nil
 }
 
@@ -146,14 +154,18 @@ func combineSkipper(custom middleware.Skipper, skipPaths []string) middleware.Sk
 	if custom == nil && len(skipPaths) == 0 {
 		return nil
 	}
+
 	paths := slices.Clone(skipPaths)
+
 	return func(c *echo.Context) bool {
 		if len(paths) > 0 && slices.Contains(paths, c.Request().URL.Path) {
 			return true
 		}
+
 		if custom != nil {
 			return custom(c)
 		}
+
 		return false
 	}
 }

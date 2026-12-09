@@ -13,8 +13,8 @@ import (
 // SystemSpec describes immutable image-build mutations layered onto the base image.
 type SystemSpec struct {
 	PackageManager PackageManager `json:"packageManager,omitempty" yaml:"packageManager,omitempty"`
-	Packages       []string       `json:"packages,omitempty" yaml:"packages,omitempty"`
-	Layers         []SystemLayer  `json:"layers,omitempty" yaml:"layers,omitempty"`
+	Packages       []string       `json:"packages,omitempty"       yaml:"packages,omitempty"`
+	Layers         []SystemLayer  `json:"layers,omitempty"         yaml:"layers,omitempty"`
 	// NOTICE: there is no Dockerfile source: the in-place builder runs shell
 	// steps, not a Dockerfile frontend (see docs/adr/0014-build-envspecs-with-workspace-setup-jobs.md).
 	Env map[string]EnvValue `json:"env,omitempty" yaml:"env,omitempty"`
@@ -28,9 +28,12 @@ func (s *SystemSpec) UnmarshalJSON(data []byte) error {
 	}
 
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &raw); err != nil {
-		return err
+
+	err := json.Unmarshal(trimmed, &raw)
+	if err != nil {
+		return fmt.Errorf("unmarshal: %w", err)
 	}
+
 	for k := range raw {
 		if strings.EqualFold(k, "dockerfile") {
 			return errDockerfileUnsupported()
@@ -38,13 +41,19 @@ func (s *SystemSpec) UnmarshalJSON(data []byte) error {
 	}
 
 	type systemAlias SystemSpec
+
 	var alias systemAlias
+
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&alias); err != nil {
-		return err
+
+	err = dec.Decode(&alias)
+	if err != nil {
+		return fmt.Errorf("decode: %w", err)
 	}
+
 	*s = SystemSpec(alias)
+
 	return nil
 }
 
@@ -59,22 +68,33 @@ func (s *SystemSpec) UnmarshalYAML(value *yaml.Node) error {
 	}
 
 	var buf bytes.Buffer
+
 	enc := yaml.NewEncoder(&buf)
-	if err := enc.Encode(value); err != nil {
-		return err
+
+	err := enc.Encode(value)
+	if err != nil {
+		return fmt.Errorf("encode: %w", err)
 	}
-	if err := enc.Close(); err != nil {
-		return err
+
+	err = enc.Close()
+	if err != nil {
+		return fmt.Errorf("close: %w", err)
 	}
 
 	type systemAlias SystemSpec
+
 	var alias systemAlias
+
 	dec := yaml.NewDecoder(&buf)
 	dec.KnownFields(true)
-	if err := dec.Decode(&alias); err != nil {
-		return err
+
+	err = dec.Decode(&alias)
+	if err != nil {
+		return fmt.Errorf("decode: %w", err)
 	}
+
 	*s = SystemSpec(alias)
+
 	return nil
 }
 
@@ -90,14 +110,17 @@ func (s *SystemSpec) validate(at fieldPath) error {
 	if s.PackageManager != "" && !s.PackageManager.Valid() {
 		errs = append(errs, enumError(at.Field("packageManager"), packageManagerValues, s.PackageManager))
 	}
+
 	for i, pkg := range s.Packages {
 		if strings.TrimSpace(pkg) == "" {
 			errs = append(errs, newFieldError(at.Field("packages").Index(i), RuleRequired, "must not be empty"))
 		}
 	}
+
 	for i, layer := range s.Layers {
 		errs = append(errs, layer.validate(at.Field("layers").Index(i)))
 	}
+
 	errs = append(errs, validateEnvMap(at.Field("env"), s.Env))
 
 	return errors.Join(errs...)

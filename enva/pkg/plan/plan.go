@@ -56,14 +56,14 @@ func WithPlatform(platform envspec.PlatformSpec) Option {
 // A failing detector or an unreadable manifest does not stop the others:
 // Compute returns the units it planned together with the joined errors.
 func Compute(ctx context.Context, fsys fs.FS, opts ...Option) ([]Unit, error) {
-	o := options{
+	optsItem := options{
 		platform: envspec.PlatformSpec{
 			OS:   envspec.OSLinux,
 			Arch: envspec.ArchAMD64,
 		},
 	}
 	for _, opt := range opts {
-		opt(&o)
+		opt(&optsItem)
 	}
 
 	results, err := toolchains.Detect(ctx, fsys)
@@ -72,14 +72,16 @@ func Compute(ctx context.Context, fsys fs.FS, opts ...Option) ([]Unit, error) {
 	}
 
 	var units []Unit
+
 	byDir := lo.GroupBy(results, func(r detect.Result) string {
 		return r.Dir
 	})
 	for _, dir := range slices.Sorted(maps.Keys(byDir)) {
-		found, err := computeToolUnits(fsys, dir, byDir[dir], o.platform)
+		found, err := computeToolUnits(fsys, dir, byDir[dir], optsItem.platform)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", cmp.Or(dir, "."), err))
 		}
+
 		units = append(units, found...)
 
 		for _, r := range byDir[dir].FilterByGroup(detect.GroupOverlay) {
@@ -89,11 +91,13 @@ func Compute(ctx context.Context, fsys fs.FS, opts ...Option) ([]Unit, error) {
 			if r.Name != pixi.Name {
 				continue
 			}
+
 			u, err := newPixiUnit(r)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", cmp.Or(dir, "."), err))
 				continue
 			}
+
 			units = append(units, u)
 		}
 	}
@@ -106,6 +110,7 @@ func Compute(ctx context.Context, fsys fs.FS, opts ...Option) ([]Unit, error) {
 		return nil
 	})
 	errs = append(errs, err)
+
 	for _, dir := range dirs {
 		for _, compute := range []func(fs.FS, string) (*Unit, error){
 			computePNPMUnit,
@@ -116,6 +121,7 @@ func Compute(ctx context.Context, fsys fs.FS, opts ...Option) ([]Unit, error) {
 				errs = append(errs, fmt.Errorf("%s: %w", cmp.Or(dir, "."), err))
 				continue
 			}
+
 			if u != nil {
 				units = append(units, *u)
 			}
@@ -125,6 +131,7 @@ func Compute(ctx context.Context, fsys fs.FS, opts ...Option) ([]Unit, error) {
 	for i, u := range units {
 		units[i].Requires = resolveRequires(units, u.Dir, requiredTools[u.Kind])
 	}
+
 	slices.SortFunc(units, func(a, b Unit) int {
 		return cmp.Or(
 			cmp.Compare(a.Dir, b.Dir),
@@ -154,6 +161,7 @@ var requiredTools = map[UnitKind][]string{
 // tool no directory has is left out: the install finds it on PATH.
 func resolveRequires(units []Unit, dir string, tools []string) []string {
 	var ids []string
+
 	for _, tool := range tools {
 		for d := dir; ; d = parentDir(d) {
 			i := slices.IndexFunc(units, func(u Unit) bool {
@@ -163,6 +171,7 @@ func resolveRequires(units []Unit, dir string, tools []string) []string {
 				ids = append(ids, units[i].ID())
 				break
 			}
+
 			if d == "" {
 				break
 			}
@@ -188,15 +197,18 @@ func parentDir(dir string) string {
 // does.
 func digestInputs(fsys fs.FS, dir string, names ...string) (map[string]string, error) {
 	inputs := make(map[string]string)
+
 	for _, name := range names {
 		data, ok, err := detect.ReadFile(fsys, path.Join(dir, name))
 		if err != nil {
 			return nil, err
 		}
+
 		if ok {
 			inputs[name] = digest.FromBytes(data).String()
 		}
 	}
+
 	if len(inputs) == 0 {
 		return nil, nil
 	}

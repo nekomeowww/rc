@@ -182,6 +182,7 @@ func TestNewSystemPlan(t *testing.T) {
 		assert.Equal(t, inPlaceSecretValue, plan.Steps[0].Env["NPM_TOKEN"])
 		assert.Equal(t, "https://registry.example.com", plan.Steps[0].Env["REGISTRY"])
 		assert.NotContains(t, plan.Steps[0].Script, inPlaceSecretValue)
+
 		for k, v := range plan.ImageEnv {
 			assert.NotContains(t, v, inPlaceSecretValue, k)
 		}
@@ -248,6 +249,7 @@ func TestNewSystemPlan(t *testing.T) {
 			refA = "registry.example.com/features/a:1"
 			refB = "registry.example.com/features/b:1"
 		)
+
 		spec := inPlaceSpec(t, &envspec.SystemSpec{
 			Layers: []envspec.SystemLayer{
 				{
@@ -341,13 +343,16 @@ type fakeImagePusher struct {
 func (f *fakeImagePusher) AppendAndPush(_ context.Context, req registry.PushRequest) (string, error) {
 	f.called = true
 	f.req = req
+
 	rc, err := req.Layer()
 	if err != nil {
 		return "", err
 	}
+
 	defer func() {
 		_ = rc.Close()
 	}()
+
 	f.layer, err = tar.ReadEntries(rc)
 	if err != nil {
 		return "", err
@@ -366,17 +371,24 @@ type scriptedRunner struct {
 
 func (r *scriptedRunner) run(_ context.Context, s step.Step, _ []string, out io.Writer) error {
 	r.ran = append(r.ran, s)
+
 	_, _ = fmt.Fprintf(out, "running %s\n", s.Name)
+
 	if s.Name == r.fail {
 		_, _ = fmt.Fprintln(out, "E: Unable to locate package nope")
 		return errors.New("exit status 100")
 	}
+
 	for rel, body := range r.write {
 		p := filepath.Join(r.root, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+
+		err := os.MkdirAll(filepath.Dir(p), 0o755)
+		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+
+		err = os.WriteFile(p, []byte(body), 0o644)
+		if err != nil {
 			return err
 		}
 	}
@@ -453,6 +465,7 @@ func TestBuild(t *testing.T) {
 
 		require.True(t, pusher.called)
 		assert.Equal(t, "registry.example.com/library/ubuntu@"+inPlaceBaseDigest, pusher.req.BaseRef)
+
 		tagPrefix := inPlaceRegistry + "/envs/app:" + BuildKeyTagPrefix
 		assert.True(t, strings.HasPrefix(pusher.req.TargetRef, tagPrefix), pusher.req.TargetRef)
 		assert.Equal(t, envspec.ArchAMD64.String(), pusher.req.Platform.Architecture)
@@ -466,6 +479,7 @@ func TestBuild(t *testing.T) {
 		require.Len(t, res.Steps, 1)
 		assert.Equal(t, report.StepStatusCompleted, res.Steps[0].Status)
 		assert.Equal(t, 1, res.CacheStats.TotalSteps)
+
 		for _, key := range []report.Phase{
 			report.PhaseHeadCheck,
 			report.PhaseBuildSteps,
@@ -500,6 +514,7 @@ func TestBuild(t *testing.T) {
 		require.Error(t, err)
 
 		assert.False(t, pusher.called)
+
 		res := outcome.BuildResult
 		assert.Equal(t, report.OutcomeFailed, res.Outcome)
 		require.NotNil(t, res.FailedStep)
@@ -514,7 +529,9 @@ func TestBuild(t *testing.T) {
 		t.Parallel()
 
 		builder, _, _, opts := newInPlaceTest(t, "")
+
 		var logs strings.Builder
+
 		opts.LogWriter = &logs
 
 		_, err := builder.Build(context.Background(), opts)
@@ -554,7 +571,9 @@ func TestBuild(t *testing.T) {
 		opts.Secrets = map[string][]byte{
 			inPlaceSecretID: []byte(inPlaceSecretValue),
 		}
+
 		var logs strings.Builder
+
 		opts.LogWriter = &logs
 		opts.RunStep = func(_ context.Context, _ step.Step, _ []string, out io.Writer) error {
 			_, _ = fmt.Fprintf(out, "npm ERR! auth failed for token %s\n", inPlaceSecretValue)

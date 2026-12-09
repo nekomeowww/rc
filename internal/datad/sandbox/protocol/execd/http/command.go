@@ -51,9 +51,12 @@ func (s *Server) handleRunCommand(c *echo.Context) (echox.Response, error) {
 	r := c.Request()
 
 	var req execd.RunCommandRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+
+	err := json.NewDecoder(r.Body).Decode(&req)
+	if err != nil {
 		return nil, apierrors.BadRequest("decode request").WithCause(err).WithCode(codeInvalidRequestBody)
 	}
+
 	if req.GID != nil && req.UID == nil {
 		return nil, apierrors.BadRequest("gid requires uid").WithCode(codeInvalidRequestBody)
 	}
@@ -69,6 +72,7 @@ func (s *Server) handleRunCommand(c *echo.Context) (echox.Response, error) {
 	}
 
 	startedAt := time.Now().UTC()
+
 	info, sub, err := s.supervisor.StartDataPlaneProcess(r.Context(), rckube.DataPlaneProcessConfig{
 		Cmd:   cmd,
 		Args:  args,
@@ -86,30 +90,37 @@ func (s *Server) handleRunCommand(c *echo.Context) (echox.Response, error) {
 		startedAt: startedAt,
 		running:   true,
 	}
+
 	s.cmdMu.Lock()
 	s.commands[info.ID] = rec
 	s.cmdMu.Unlock()
 
 	var timeoutTimer *time.Timer
+
 	timedOut := make(chan struct{}, 1)
+
 	if req.Timeout > 0 {
 		timeoutTimer = time.AfterFunc(time.Duration(req.Timeout)*time.Millisecond, func() {
 			select {
 			case timedOut <- struct{}{}:
 			default:
 			}
+
 			_, _ = s.supervisor.Stop(info.ID)
 		})
 	}
 
 	go func() {
 		<-sub.Exit()
+
 		if timeoutTimer != nil {
 			timeoutTimer.Stop()
 		}
+
 		outcome := sub.Outcome()
 		finished := time.Now().UTC()
 		code := outcome.ExitCode
+
 		s.cmdMu.Lock()
 		rec.running = false
 		rec.finishedAt = &finished
@@ -139,6 +150,7 @@ func (s *Server) handleRunCommand(c *echo.Context) (echox.Response, error) {
 		sub.Close()
 		return nil, nil
 	}
+
 	defer sub.Close()
 
 	for _, chunk := range sub.Replay() {
@@ -149,6 +161,7 @@ func (s *Server) handleRunCommand(c *echo.Context) (echox.Response, error) {
 	defer pingTicker.Stop()
 
 	ctx := r.Context()
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -169,11 +182,13 @@ func (s *Server) handleRunCommand(c *echo.Context) (echox.Response, error) {
 					outcome := sub.Outcome()
 					elapsed := time.Since(startedAt).Milliseconds()
 					isTimeout := false
+
 					select {
 					case <-timedOut:
 						isTimeout = true
 					default:
 					}
+
 					if isTimeout {
 						code := outcome.ExitCode
 						execd.WriteSSE(w, flusher, execd.ServerStreamEvent{
@@ -186,8 +201,10 @@ func (s *Server) handleRunCommand(c *echo.Context) (echox.Response, error) {
 								ExitCode: &code,
 							},
 						})
+
 						return nil, nil
 					}
+
 					if outcome.ExitCode == 0 {
 						zero := int32(0)
 						execd.WriteSSE(w, flusher, execd.ServerStreamEvent{
@@ -196,13 +213,17 @@ func (s *Server) handleRunCommand(c *echo.Context) (echox.Response, error) {
 							ExecutionTime: &elapsed,
 							Timestamp:     time.Now().UnixMilli(),
 						})
+
 						return nil, nil
 					}
+
 					code := outcome.ExitCode
+
 					evalue := strconv.Itoa(int(code))
 					if outcome.Error != "" {
 						evalue = outcome.Error
 					}
+
 					execd.WriteSSE(w, flusher, execd.ServerStreamEvent{
 						Type:          "error",
 						ExecutionTime: &elapsed,
@@ -213,6 +234,7 @@ func (s *Server) handleRunCommand(c *echo.Context) (echox.Response, error) {
 							ExitCode: &code,
 						},
 					})
+
 					return nil, nil
 				}
 			}
@@ -225,12 +247,16 @@ func (s *Server) handleInterruptCommand(c *echo.Context) (echox.Response, error)
 	if id == "" {
 		return nil, apierrors.BadRequest("id query parameter is required").WithCode(codeMissingQueryParam)
 	}
-	if _, err := s.supervisor.Stop(id); err != nil {
+
+	_, err := s.supervisor.Stop(id)
+	if err != nil {
 		if errors.Is(err, processruntime.ErrNotFound) {
 			return nil, apierrors.NotFound(fmt.Sprintf("command %q not found", id)).WithCode(codeCommandNotFound)
 		}
+
 		return nil, apierrors.Internal(err.Error()).WithCode("COMMAND_STOP_FAILED")
 	}
+
 	return echox.NoContentResponse{Status: http.StatusOK}, nil
 }
 
@@ -242,7 +268,9 @@ func (s *Server) handleCommandStatus(c *echo.Context) (echox.Response, error) {
 
 	s.cmdMu.RLock()
 	rec := s.commands[id]
+
 	var resp execd.CommandStatusResponse
+
 	if rec != nil {
 		resp = execd.CommandStatusResponse{
 			ID:         rec.id,
@@ -254,6 +282,7 @@ func (s *Server) handleCommandStatus(c *echo.Context) (echox.Response, error) {
 			FinishedAt: rec.finishedAt,
 		}
 	}
+
 	s.cmdMu.RUnlock()
 
 	if rec == nil {
@@ -262,8 +291,10 @@ func (s *Server) handleCommandStatus(c *echo.Context) (echox.Response, error) {
 			if errors.Is(err, processruntime.ErrNotFound) {
 				return nil, apierrors.NotFound(fmt.Sprintf("command %q not found", id)).WithCode(codeCommandNotFound)
 			}
+
 			return nil, apierrors.Internal(err.Error()).WithCode("COMMAND_STATUS_FAILED")
 		}
+
 		resp = execd.CommandStatusResponse{
 			ID:       state.ID,
 			Running:  state.Phase == "Running" || state.Phase == "Starting",
@@ -280,55 +311,71 @@ func (s *Server) handleCommandLogs(c *echo.Context) (echox.Response, error) {
 	if id == "" {
 		return nil, apierrors.BadRequest("command id is required").WithCode(codeInvalidPathParam)
 	}
+
 	var cursor int64
+
 	if rawCursor := strings.TrimSpace(c.QueryParam("cursor")); rawCursor != "" {
 		parsed, err := strconv.ParseInt(rawCursor, 10, 64)
 		if err != nil || parsed < 0 {
 			return nil, apierrors.BadRequest("cursor must be a non-negative integer").WithCode(codeInvalidQueryParam)
 		}
+
 		cursor = parsed
 	}
 
 	var buf bytes.Buffer
-	if err := s.supervisor.Logs(id, &buf); err != nil {
+
+	err := s.supervisor.Logs(id, &buf)
+	if err != nil {
 		if errors.Is(err, processruntime.ErrNotFound) {
 			return nil, apierrors.NotFound(fmt.Sprintf("command %q not found", id)).WithCode(codeCommandNotFound)
 		}
+
 		return nil, apierrors.Internal(err.Error()).WithCode("COMMAND_LOGS_FAILED")
 	}
 
 	all := buf.Bytes()
+
 	var slice []byte
+
 	if cursor < int64(len(all)) {
 		slice = all[cursor:]
 		if len(slice) > maxLogChunkBytes {
 			slice = slice[:maxLogChunkBytes]
 		}
 	}
+
 	nextCursor := cursor + int64(len(slice))
 
 	resp := echox.Bytes(http.StatusOK, "text/plain; charset=utf-8", slice)
 	resp.Headers = http.Header{
 		execd.TailCursorHeader: []string{strconv.FormatInt(nextCursor, 10)},
 	}
+
 	return resp, nil
 }
 
 func resolveCommand(req execd.RunCommandRequest) (string, []string, string, error) {
 	hasCommand := strings.TrimSpace(req.Command) != ""
+
 	hasArgv := len(req.Argv) > 0
+
 	if hasCommand == hasArgv {
 		return "", nil, "", errors.New("supply exactly one of command or argv")
 	}
+
 	if hasArgv {
 		if req.Argv[0] == "" {
 			return "", nil, "", errors.New("argv[0] must be non-empty")
 		}
+
 		return req.Argv[0], req.Argv[1:], strings.Join(req.Argv, " "), nil
 	}
+
 	if runtime.GOOS == "windows" {
 		return "cmd.exe", []string{"/C", req.Command}, req.Command, nil
 	}
+
 	return "/bin/sh", []string{"-c", req.Command}, req.Command, nil
 }
 
@@ -336,10 +383,12 @@ func writeChunkSSE(w http.ResponseWriter, flusher http.Flusher, chunk rckube.Dat
 	if len(chunk.Data) == 0 {
 		return
 	}
+
 	evType := "stdout"
 	if chunk.Kind == rckube.DataPlaneStreamStderr {
 		evType = "stderr"
 	}
+
 	execd.WriteSSE(w, flusher, execd.ServerStreamEvent{
 		Type:      evType,
 		Text:      string(chunk.Data),

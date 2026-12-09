@@ -34,11 +34,13 @@ func TestPackageImportBoundaries(t *testing.T) {
 		cmd.Dir = "../.."
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "go list %s: %s", target, string(out))
+
 		return strings.Fields(string(out))
 	}
 
 	assertNoPrefix := func(t *testing.T, deps []string, forbidden ...string) {
 		t.Helper()
+
 		for _, dep := range deps {
 			for _, prefix := range forbidden {
 				assert.False(t, dep == prefix || strings.HasPrefix(dep, prefix+"/"),

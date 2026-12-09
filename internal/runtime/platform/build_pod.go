@@ -84,6 +84,7 @@ func (runtime Runtime) buildPushCredentialsDir() string {
 // BuildPaths returns the paths of the build Pods of the runtime OS.
 func (runtime Runtime) BuildPaths() BuildPaths {
 	root := path.Join(runtime.layout.run, "build")
+
 	paths := BuildPaths{
 		Home:    runtime.MountPath(runtime.layout.home),
 		Config:  runtime.join(root, "config"),
@@ -92,6 +93,7 @@ func (runtime Runtime) BuildPaths() BuildPaths {
 	if runtime.os != corev1.Linux {
 		return paths
 	}
+
 	paths.Tools = EnvToolsDirectory
 	paths.Prepared = runtime.join(root, "prepared")
 	paths.Output = runtime.join(root, "output")
@@ -160,10 +162,13 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 	if intent.Capture != nil && runtime.os != corev1.Linux {
 		return nil, fmt.Errorf("%w: capture runs only on Linux, not %s", ErrUnsupportedOS, runtime.os)
 	}
+
 	if runtime.os == Darwin {
 		return nil, fmt.Errorf("%w: Darwin has no build Pod", ErrUnsupportedOS)
 	}
+
 	paths := runtime.BuildPaths()
+
 	mountPath := paths.Home
 	if intent.MountPath != "" {
 		mountPath = runtime.MountPath(intent.MountPath)
@@ -174,12 +179,16 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 		{Name: homeVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.VolumeClaim}}},
 		{Name: buildConfigVolumeName, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: intent.ConfigMap}}}},
 	}
+
 	applyMounts := []corev1.VolumeMount{{Name: homeVolumeName, MountPath: mountPath}, configMount}
+
 	if mountPath != paths.Home {
 		volumes = append(volumes, corev1.Volume{Name: runtimeVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 		applyMounts = append(applyMounts, corev1.VolumeMount{Name: runtimeVolumeName, MountPath: paths.Home})
 	}
+
 	var secretMounts []corev1.VolumeMount
+
 	for index, secret := range intent.Secrets {
 		name := fmt.Sprintf("%s%d", buildSecretVolumePrefix, index)
 		volumes = append(volumes, corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
@@ -192,8 +201,10 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 				},
 			},
 		}}})
+
 		secretMounts = append(secretMounts, corev1.VolumeMount{Name: name, MountPath: runtime.BuildSecretFile(secret.ID), SubPath: secret.ID, ReadOnly: true})
 	}
+
 	applyMounts = append(applyMounts, secretMounts...)
 
 	apply := corev1.Container{
@@ -219,11 +230,14 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 		apply.Env = append(apply.Env, corev1.EnvVar{Name: processruntime.PrefixVariable, Value: mountPath})
 		apply.Command = append(apply.Command, "--"+processruntime.EnvPrefixFlag, mountPath)
 	}
+
 	automount := false
+
 	if runtime.os == corev1.Windows {
 		apply.Args = apply.Command
 		apply.Command = nil
 		apply.VolumeMounts = applyMounts
+
 		return &corev1.Pod{
 			ObjectMeta: *intent.Metadata.DeepCopy(),
 			Spec: runtime.podSpec(intent.ServiceAccount, &automount, corev1.RestartPolicyNever,
@@ -235,10 +249,14 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 	if err != nil {
 		return nil, err
 	}
+
 	volumes = append(volumes, rcKubeVolume)
 	initContainers := []corev1.Container{install}
+
 	applyMounts = append(applyMounts, rcKubeMount)
+
 	var toolsMounts []corev1.VolumeMount
+
 	if intent.EnvToolsImage != "" {
 		volumes = append(volumes, corev1.Volume{Name: buildToolsVolumeName, VolumeSource: corev1.VolumeSource{Image: &corev1.ImageVolumeSource{
 			Reference:  intent.EnvToolsImage,
@@ -250,6 +268,7 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 		// support from Kubernetes 1.33.
 		toolsMounts = []corev1.VolumeMount{{Name: buildToolsVolumeName, MountPath: paths.Tools, SubPath: EnvToolsDirectory[1:], ReadOnly: true}}
 	}
+
 	applyMounts = append(applyMounts, toolsMounts...)
 	apply.VolumeMounts = applyMounts
 
@@ -285,6 +304,7 @@ func (runtime Runtime) captureContainers(
 		corev1.Volume{Name: buildOutputVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 	)
 	pushMounts := make([]corev1.VolumeMount, 0, 1)
+
 	if intent.Capture.PushSecret != "" {
 		*volumes = append(*volumes, corev1.Volume{Name: buildPushVolumeName, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName:  intent.Capture.PushSecret,
@@ -296,8 +316,10 @@ func (runtime Runtime) captureContainers(
 				},
 			},
 		}}})
+
 		pushMounts = append(pushMounts, corev1.VolumeMount{Name: buildPushVolumeName, MountPath: runtime.buildPushCredentialsDir(), ReadOnly: true})
 	}
+
 	config := runtime.buildConfigFile(BuildCaptureConfigKey)
 	stage := func(name, image, executable, command string, arguments ...string) corev1.Container {
 		return corev1.Container{
@@ -309,6 +331,7 @@ func (runtime Runtime) captureContainers(
 	}
 
 	prepare := stage(buildPrepareContainerName, intent.RCKubeImage, rcKubeImageExecutable, "prepare")
+
 	prepare.VolumeMounts = append([]corev1.VolumeMount{
 		configMount,
 		{Name: buildPreparedVolumeName, MountPath: paths.Prepared},
@@ -326,6 +349,7 @@ func (runtime Runtime) captureContainers(
 			Add:  []corev1.Capability{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"},
 		},
 	}
+
 	run.VolumeMounts = append([]corev1.VolumeMount{
 		configMount,
 		rcKubeMount,
@@ -334,6 +358,7 @@ func (runtime Runtime) captureContainers(
 	}, secretMounts...)
 
 	publish := stage(BuildPublishContainerName, intent.RCKubeImage, rcKubeImageExecutable, "publish", "--"+processruntime.EnvTerminationLogFlag, buildTerminationLog)
+
 	publish.VolumeMounts = append([]corev1.VolumeMount{
 		configMount,
 		{Name: buildPreparedVolumeName, MountPath: paths.Prepared, ReadOnly: true},

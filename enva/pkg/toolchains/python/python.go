@@ -128,17 +128,24 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	}
 
 	var proj project
-	if err := decode(fsys, ProjectFile, &proj); err != nil {
+
+	err = decode(fsys, ProjectFile, &proj)
+	if err != nil {
 		return nil, err
 	}
+
 	var pip pipfile
-	if err := decode(fsys, PipfileFile, &pip); err != nil {
+
+	err = decode(fsys, PipfileFile, &pip)
+	if err != nil {
 		return nil, err
 	}
+
 	sources, err := versionFileSources(fsys)
 	if err != nil {
 		return nil, err
 	}
+
 	requiresPython, _ := versionrange.Resolve(semver.PyPI, proj.Project.RequiresPython, versionrange.WithParts(2))
 
 	python := detect.Tool(Name, append(sources,
@@ -172,6 +179,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 
 func versionFileSources(fsys fs.FS) ([]detect.VersionSource, error) {
 	var sources []detect.VersionSource
+
 	for _, name := range []string{
 		VersionFile,
 		VersionsFile,
@@ -180,6 +188,7 @@ func versionFileSources(fsys fs.FS) ([]detect.VersionSource, error) {
 		if err != nil {
 			return nil, err
 		}
+
 		sources = append(sources, detect.VersionSource{
 			Version: version,
 			Source:  name,
@@ -204,7 +213,8 @@ func versionFileSources(fsys fs.FS) ([]detect.VersionSource, error) {
 // License: MIT, see enva/third_party/railpack/LICENSE.
 func packageManagers(fsys fs.FS, proj project) ([]detect.Result, error) {
 	var results []detect.Result
-	for _, m := range []struct {
+
+	for _, item := range []struct {
 		name  string
 		files []string
 	}{
@@ -234,17 +244,20 @@ func packageManagers(fsys fs.FS, proj project) ([]detect.Result, error) {
 			},
 		},
 	} {
-		source, err := detect.FindFirst(fsys, m.files...)
+		source, err := detect.FindFirst(fsys, item.files...)
 		if err != nil {
 			return nil, err
 		}
-		if _, ok := proj.Tool[m.name]; ok && source == "" {
-			source = ProjectFile + " > tool > " + m.name
+
+		if _, ok := proj.Tool[item.name]; ok && source == "" {
+			source = ProjectFile + " > tool > " + item.name
 		}
+
 		if source == "" {
 			continue
 		}
-		results = append(results, detect.Tool(m.name, detect.VersionSource{
+
+		results = append(results, detect.Tool(item.name, detect.VersionSource{
 			Version: DefaultPackageManagerVersion,
 			Source:  source,
 		}))
@@ -258,7 +271,9 @@ func decode(fsys fs.FS, name string, v any) error {
 	if err != nil || !ok {
 		return err
 	}
-	if _, err := toml.Decode(string(data), v); err != nil {
+
+	_, err = toml.Decode(string(data), v)
+	if err != nil {
 		return fmt.Errorf("parse %s: %w", name, err)
 	}
 

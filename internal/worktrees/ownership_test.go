@@ -15,6 +15,8 @@ import (
 )
 
 func TestReferenceBlockersUseIndexAndSkipFinishedDeletions(t *testing.T) {
+	t.Parallel()
+
 	scheme, worktree, _ := accessFixture(t)
 	now := metav1.Now()
 	mount := []workspacesv1alpha1.WorkspaceMount{{Name: "code", Path: "code", WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}
@@ -31,9 +33,11 @@ func TestReferenceBlockersUseIndexAndSkipFinishedDeletions(t *testing.T) {
 		WithInterceptorFuncs(interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			options := new(client.ListOptions)
 			options.ApplyOptions(opts)
+
 			if options.FieldSelector == nil {
 				unindexed++
 			}
+
 			return c.List(ctx, list, opts...)
 		}}).Build()
 

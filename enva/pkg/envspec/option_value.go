@@ -60,6 +60,7 @@ func (o OptionValue) StringVal() (string, bool) {
 	if o.kind != OptionKindString {
 		return "", false
 	}
+
 	return o.strVal, true
 }
 
@@ -68,6 +69,7 @@ func (o OptionValue) BoolVal() (bool, bool) {
 	if o.kind != OptionKindBool {
 		return false, false
 	}
+
 	return o.boolVal, true
 }
 
@@ -76,6 +78,7 @@ func (o OptionValue) Int64Val() (int64, bool) {
 	if o.kind != OptionKindInt64 {
 		return 0, false
 	}
+
 	return o.intVal, true
 }
 
@@ -97,11 +100,26 @@ func (o OptionValue) Any() any {
 func (o OptionValue) MarshalJSON() ([]byte, error) {
 	switch o.kind {
 	case OptionKindString:
-		return json.Marshal(o.strVal)
+		out, err := json.Marshal(o.strVal)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	case OptionKindBool:
-		return json.Marshal(o.boolVal)
+		out, err := json.Marshal(o.boolVal)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	case OptionKindInt64:
-		return json.Marshal(o.intVal)
+		out, err := json.Marshal(o.intVal)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	default:
 		return nil, errors.New("option value has unset or unsupported kind")
 	}
@@ -113,15 +131,19 @@ func (o *OptionValue) UnmarshalJSON(data []byte) error {
 	dec.UseNumber()
 
 	var raw any
-	if err := dec.Decode(&raw); err != nil {
-		return err
+
+	err := dec.Decode(&raw)
+	if err != nil {
+		return fmt.Errorf("decode: %w", err)
 	}
 
 	opt, err := optionValueFromDecoded(raw)
 	if err != nil {
 		return err
 	}
+
 	*o = opt
+
 	return nil
 }
 
@@ -142,7 +164,7 @@ func (o OptionValue) MarshalYAML() (any, error) {
 // UnmarshalYAML decodes a YAML scalar into OptionValue, rejecting floats, null, sequences, and mappings.
 func (o *OptionValue) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind != yaml.ScalarNode {
-		return fmt.Errorf("feature option must be a string, bool, or int64 scalar")
+		return errors.New("feature option must be a string, bool, or int64 scalar")
 	}
 
 	switch value.Tag {
@@ -151,17 +173,25 @@ func (o *OptionValue) UnmarshalYAML(value *yaml.Node) error {
 		return nil
 	case "!!bool":
 		var b bool
-		if err := value.Decode(&b); err != nil {
-			return err
+
+		err := value.Decode(&b)
+		if err != nil {
+			return fmt.Errorf("decode: %w", err)
 		}
+
 		*o = NewBoolOption(b)
+
 		return nil
 	case "!!int":
 		var n int64
-		if err := value.Decode(&n); err != nil {
+
+		err := value.Decode(&n)
+		if err != nil {
 			return fmt.Errorf("feature option integer out of int64 range: %w", err)
 		}
+
 		*o = NewInt64Option(n)
+
 		return nil
 	case "!!float":
 		return fmt.Errorf("feature option %q is a float; only string, bool, or int64 are allowed", value.Value)
@@ -184,10 +214,12 @@ func optionValueFromDecoded(raw any) (OptionValue, error) {
 				s,
 			)
 		}
+
 		n, err := strconv.ParseInt(s, 10, 64)
 		if err != nil {
 			return OptionValue{}, fmt.Errorf("feature option %q is not a valid int64: %w", s, err)
 		}
+
 		return NewInt64Option(n), nil
 	case int64:
 		return NewInt64Option(v), nil
@@ -219,8 +251,10 @@ func (o OptionValue) validate(at fieldPath) error {
 	if o.IsZero() {
 		return newFieldError(at, RuleRequired, "must be a string, bool, or int64")
 	}
+
 	if !o.kind.Valid() {
 		return newFieldError(at, RuleEnum, "has unsupported kind %q", o.kind)
 	}
+
 	return nil
 }

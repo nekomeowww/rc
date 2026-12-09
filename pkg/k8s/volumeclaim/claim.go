@@ -41,6 +41,7 @@ const (
 // the same stable hashing family as rc's resource and Lease naming policies.
 func Name(role Role, name string, revision int64) string {
 	var full string
+
 	switch role {
 	case EnvironmentCurrent:
 		full = fmt.Sprintf("environment-%s-current-%d", name, revision)
@@ -58,7 +59,9 @@ func Name(role Role, name string, revision int64) string {
 	if len(full) <= 253 {
 		return full
 	}
+
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(full)))[:16]
+
 	return strings.TrimRight(full[:253-len(digest)-1], "-.") + "-" + digest
 }
 
@@ -69,10 +72,12 @@ func Name(role Role, name string, revision int64) string {
 // with ("a", "b-c").
 func WorkspaceEnvironmentName(workspace, environment string) string {
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(workspace+"\x00"+environment)))[:16]
+
 	full := fmt.Sprintf("workspace-%s-env-%s-%s", workspace, environment, digest)
 	if len(full) <= 253 {
 		return full
 	}
+
 	return strings.TrimRight(full[:253-len(digest)-1], "-.") + "-" + digest
 }
 
@@ -116,13 +121,16 @@ func CheckOwner(claim *corev1.PersistentVolumeClaim, owner client.Object) error 
 	if owner.GetUID() != "" && metav1.IsControlledBy(claim, owner) && claim.DeletionTimestamp.IsZero() {
 		return nil
 	}
+
 	actual := "no controller owner"
 	if reference := metav1.GetControllerOf(claim); reference != nil {
 		actual = fmt.Sprintf("%s %s (UID %s)", reference.Kind, reference.Name, reference.UID)
 	}
+
 	if !claim.DeletionTimestamp.IsZero() {
 		actual += "; PVC is terminating"
 	}
+
 	return &ConflictError{
 		message: fmt.Sprintf(
 			"PVC %s/%s cannot be used by %T %s (UID %s): %s",
@@ -149,20 +157,25 @@ func Resolve(
 		claim, err := lookup(ctx, reader, owner, recorded)
 		return recorded, claim, err
 	}
+
 	legacy := new(corev1.PersistentVolumeClaim)
 	legacyKey := client.ObjectKey{
 		Namespace: owner.GetNamespace(),
 		Name:      legacyName(role, owner.GetName(), revision),
 	}
+
 	err := reader.Get(ctx, legacyKey, legacy)
 	if err == nil && owner.GetUID() != "" && metav1.IsControlledBy(legacy, owner) {
 		return legacy.Name, legacy, CheckOwner(legacy, owner)
 	}
+
 	if err != nil && !apierrors.IsNotFound(err) {
-		return "", nil, err
+		return "", nil, fmt.Errorf("get: %w", err)
 	}
+
 	name := Name(role, owner.GetName(), revision)
 	claim, err := lookup(ctx, reader, owner, name)
+
 	return name, claim, err
 }
 
@@ -181,7 +194,9 @@ func ResolveWorkspaceEnvironment(
 	if name == "" {
 		name = WorkspaceEnvironmentName(workspace, environment)
 	}
+
 	claim, err := lookup(ctx, reader, owner, name)
+
 	return name, claim, err
 }
 
@@ -194,9 +209,12 @@ func lookup(
 	name string,
 ) (*corev1.PersistentVolumeClaim, error) {
 	claim := new(corev1.PersistentVolumeClaim)
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: owner.GetNamespace(), Name: name}, claim); err != nil {
+
+	err := reader.Get(ctx, client.ObjectKey{Namespace: owner.GetNamespace(), Name: name}, claim)
+	if err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
+
 	return claim, CheckOwner(claim, owner)
 }
 
@@ -205,8 +223,10 @@ func lookup(
 // Callers choose the role/revision and skip resources that do not allocate PVCs.
 // This is advisory: controllers recheck ownership because creation can race.
 func Preflight(ctx context.Context, reader client.Reader, owner client.Object, role Role, revision int64) error {
-	if _, err := lookup(ctx, reader, owner, Name(role, owner.GetName(), revision)); err != nil {
+	_, err := lookup(ctx, reader, owner, Name(role, owner.GetName(), revision))
+	if err != nil {
 		return fmt.Errorf("PVC preflight for %s/%s: %w", owner.GetNamespace(), owner.GetName(), err)
 	}
+
 	return nil
 }

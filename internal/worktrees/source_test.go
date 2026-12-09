@@ -11,11 +11,15 @@ import (
 
 func TestCloneSourceName(t *testing.T) {
 	t.Parallel()
+
 	const expectedSourceName = "source"
+
 	emptyGroup := ""
 	otherGroup := "custom.example"
 	namespace := metav1.NamespaceDefault
+
 	otherNamespace := "other-namespace"
+
 	for _, tt := range []struct {
 		name      string
 		source    *corev1.TypedLocalObjectReference
@@ -38,8 +42,11 @@ func TestCloneSourceName(t *testing.T) {
 		{name: "ambiguous", source: &corev1.TypedLocalObjectReference{Kind: cloneSourceKind, Name: expectedSourceName}, sourceRef: &corev1.TypedObjectReference{Kind: cloneSourceKind, Name: "different"}, wantError: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: namespace}, Spec: corev1.PersistentVolumeClaimSpec{DataSource: tt.source, DataSourceRef: tt.sourceRef}}
 			before := claim.DeepCopy()
+
 			name, err := CloneSourceName(claim)
 			if tt.wantError {
 				require.Error(t, err)
@@ -48,6 +55,7 @@ func TestCloneSourceName(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, expectedSourceName, name)
 			}
+
 			assert.Equal(t, before, claim, "recovery must not mutate committed PVC fields")
 		})
 	}

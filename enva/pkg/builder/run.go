@@ -33,9 +33,12 @@ func (b *Builder) Run(ctx context.Context, opts Options, prepared *PrepareResult
 	run := &RunResult{
 		PhaseDurations: make(map[report.Phase]int64),
 	}
-	if err := b.run(ctx, opts.withDefaults(), prepared, run); err != nil {
+
+	err := b.run(ctx, opts.withDefaults(), prepared, run)
+	if err != nil {
 		run.Error = err.Error()
 		run.Cancelled = ctx.Err() != nil
+
 		return run, err
 	}
 
@@ -46,7 +49,9 @@ func (b *Builder) Run(ctx context.Context, opts Options, prepared *PrepareResult
 // overlay left to build.
 func (b *Builder) run(ctx context.Context, opts Options, prepared *PrepareResult, run *RunResult) error {
 	progress := report.NewProgress(opts.ProgressWriter)
-	if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
+
+	err := os.MkdirAll(opts.OutputDir, 0o755)
+	if err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
 	// The run stage reads the prepared dir read-only, and Dev Container
@@ -57,12 +62,14 @@ func (b *Builder) run(ctx context.Context, opts Options, prepared *PrepareResult
 	}
 
 	if prepared.HitDigest == "" {
-		if err := buildEnvironmentLayer(ctx, opts, progress, features, prepared.Overlays, run); err != nil {
+		err := buildEnvironmentLayer(ctx, opts, progress, features, prepared.Overlays, run)
+		if err != nil {
 			return err
 		}
 	}
 
 	overlaysStart := time.Now()
+
 	err = b.buildOverlays(ctx, opts, progress, prepared.Overlays, prepared.LockMode, run)
 	if len(run.Overlays) > 0 || err != nil {
 		run.PhaseDurations[report.PhaseBuildOverlays] = time.Since(overlaysStart).Milliseconds()
@@ -87,33 +94,42 @@ func buildEnvironmentLayer(
 	if err != nil {
 		return err
 	}
+
 	run.ImageEnv = plan.ImageEnv
 
 	skip := slices.Clone(opts.Skip)
 	skip = append(skip, skipUnder(opts.Root, opts.PreparedDir)...)
+
 	skip = append(skip, skipUnder(opts.Root, opts.OutputDir)...)
 	for _, po := range overlays {
 		skip = append(skip, po.MountPath)
 	}
+
 	snapOpts := fslayer.Options{
 		Root: opts.Root,
 		Skip: skip,
 	}
+
 	before, err := fslayer.Take(snapOpts)
 	if err != nil {
 		return err
 	}
 
 	stepsStart := time.Now()
+
 	for _, s := range plan.Steps {
 		var summary report.BuildStepSummary
+
 		summary, run.FailedStep, err = runStep(ctx, opts, progress, s)
 		run.Steps = append(run.Steps, summary)
+
 		if err != nil {
 			break
 		}
 	}
+
 	run.PhaseDurations[report.PhaseBuildSteps] = time.Since(stepsStart).Milliseconds()
+
 	if err != nil {
 		return err
 	}
@@ -122,9 +138,11 @@ func buildEnvironmentLayer(
 	run.Layer, err = captureLayer(snapOpts, before, opts.OutputDir, envLayerFile)
 	captureDuration := time.Since(captureStart)
 	run.PhaseDurations[report.PhaseBuildCapture] = captureDuration.Milliseconds()
+
 	if err != nil {
 		return err
 	}
+
 	progress.Emit(report.ProgressEvent{
 		Phase:  report.PhaseBuildCapture,
 		Status: report.StepStatusCompleted,
@@ -148,12 +166,13 @@ func runStep(
 	ctx context.Context,
 	opts Options,
 	progress *report.Progress,
-	s step.Step,
+	srv step.Step,
 ) (report.BuildStepSummary, *report.FailedStep, error) {
 	start := time.Now()
+
 	progress.Emit(report.ProgressEvent{
 		Phase:  report.PhaseBuildSteps,
-		Step:   s.Name,
+		Step:   srv.Name,
 		Status: report.StepStatusStarted,
 	})
 
@@ -165,38 +184,45 @@ func runStep(
 	out := utils.NewRedactWriter(io.MultiWriter(opts.LogWriter, tail), opts.Secrets)
 	// exec.Cmd uses the last value of a variable listed twice; MergeEnv
 	// lists each once, with the step's value.
-	err := opts.RunStep(ctx, s, utils.MergeEnv(opts.StepEnv, s.Env), out)
-	if flushErr := out.Flush(); err == nil && flushErr != nil {
+	err := opts.RunStep(ctx, srv, utils.MergeEnv(opts.StepEnv, srv.Env), out)
+
+	flushErr := out.Flush()
+	if err == nil && flushErr != nil {
 		err = flushErr
 	}
 
 	duration := time.Since(start)
 	summary := report.BuildStepSummary{
-		Name:       s.Name,
+		Name:       srv.Name,
 		Status:     report.StepStatusCompleted,
 		DurationMs: duration.Milliseconds(),
 	}
-	var failed *report.FailedStep
-	var redactedErr string
+
+	var (
+		failed      *report.FailedStep
+		redactedErr string
+	)
 	if err != nil {
 		redactedErr = redactText(err.Error(), opts.Secrets)
 		summary.Status = report.StepStatusFailed
 		summary.Error = redactedErr
 		failed = &report.FailedStep{
-			Name:    s.Name,
+			Name:    srv.Name,
 			Error:   redactedErr,
 			LogTail: tail.String(),
 		}
 	}
+
 	progress.Emit(report.ProgressEvent{
 		Phase:    report.PhaseBuildSteps,
-		Step:     s.Name,
+		Step:     srv.Name,
 		Status:   summary.Status,
 		Duration: duration,
 		Error:    summary.Error,
 	})
+
 	if err != nil {
-		return summary, failed, fmt.Errorf("step %s: %s", s.Name, redactedErr)
+		return summary, failed, fmt.Errorf("step %s: %s", srv.Name, redactedErr)
 	}
 
 	return summary, nil, nil
@@ -239,8 +265,10 @@ func redactText(text string, secrets map[string][]byte) string {
 	}
 
 	var buf bytes.Buffer
+
 	rw := utils.NewRedactWriter(&buf, secrets)
 	_, _ = rw.Write([]byte(text))
 	_ = rw.Flush()
+
 	return buf.String()
 }

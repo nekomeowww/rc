@@ -76,35 +76,40 @@ type Client struct {
 // trusts the system CA pool unless opts say otherwise. It fails when the
 // Docker config or the CA file cannot be read.
 func New(opts ...Option) (*Client, error) {
-	var o options
+	var optsItem options
+
 	for _, opt := range opts {
 		if opt != nil {
-			opt(&o)
+			opt(&optsItem)
 		}
 	}
 
 	var nameOpts []name.Option
-	if o.insecure {
+	if optsItem.insecure {
 		nameOpts = append(nameOpts, name.Insecure)
 	}
 
 	var keychain authn.Keychain = authn.DefaultKeychain
-	if o.dockerConfigDir != "" {
-		cf, err := config.Load(o.dockerConfigDir)
+
+	if optsItem.dockerConfigDir != "" {
+		cf, err := config.Load(optsItem.dockerConfigDir)
 		if err != nil {
-			return nil, fmt.Errorf("load Docker config from %s: %w", o.dockerConfigDir, err)
+			return nil, fmt.Errorf("load Docker config from %s: %w", optsItem.dockerConfigDir, err)
 		}
+
 		keychain = dockerConfigKeychain{
 			config: cf,
 		}
 	}
 
 	roundTripper := remote.DefaultTransport
-	if o.caFile != "" {
-		caTransport, err := newCATransport(o.caFile)
+
+	if optsItem.caFile != "" {
+		caTransport, err := newCATransport(optsItem.caFile)
 		if err != nil {
 			return nil, err
 		}
+
 		roundTripper = caTransport
 	}
 
@@ -139,6 +144,7 @@ func newCATransport(caFile string) (*http.Transport, error) {
 	if err != nil {
 		pool = x509.NewCertPool()
 	}
+
 	if !pool.AppendCertsFromPEM(pem) {
 		return nil, fmt.Errorf("registry CA file %q holds no PEM certificates", caFile)
 	}
@@ -147,6 +153,7 @@ func newCATransport(caFile string) (*http.Transport, error) {
 	if !ok {
 		return nil, errors.New("go-containerregistry default transport is not an *http.Transport")
 	}
+
 	caTransport := base.Clone()
 	caTransport.TLSClientConfig = &tls.Config{
 		MinVersion: tls.VersionTLS12,
@@ -167,6 +174,7 @@ func (c *Client) Head(ctx context.Context, ref string) (string, bool, error) {
 	if isNotFound(err) {
 		return "", false, nil
 	}
+
 	if err != nil {
 		return "", false, fmt.Errorf("registry HEAD %q: %w", ref, err)
 	}
@@ -180,6 +188,7 @@ func (c *Client) ResolveDigest(ctx context.Context, ref string) (string, error) 
 	if err != nil {
 		return "", fmt.Errorf("parse image ref %q: %w", ref, err)
 	}
+
 	if d, ok := parsed.(name.Digest); ok {
 		return d.DigestStr(), nil
 	}
@@ -203,10 +212,12 @@ func (c *Client) FetchImageLabels(ctx context.Context, ref string) (map[string]s
 	if err != nil {
 		return nil, fmt.Errorf("read image %q: %w", ref, err)
 	}
+
 	img, err := desc.Image()
 	if err != nil {
 		return nil, fmt.Errorf("read image %q: %w", ref, err)
 	}
+
 	cfg, err := img.ConfigFile()
 	if err != nil {
 		return nil, fmt.Errorf("read config of %q: %w", ref, err)
@@ -236,9 +247,11 @@ func (c *Client) PullLayer(ctx context.Context, ref string, mediaType types.Medi
 	if err != nil {
 		return nil, fmt.Errorf("decode manifest %q: %w", ref, err)
 	}
+
 	if len(manifest.Layers) == 0 {
 		return nil, fmt.Errorf("manifest %q contains no layers", ref)
 	}
+
 	selected := lo.FindOrElse(manifest.Layers, manifest.Layers[0], func(layer v1.Descriptor) bool {
 		return layer.MediaType == mediaType
 	})
@@ -258,6 +271,7 @@ func isNotFound(err error) bool {
 	if !ok {
 		return false
 	}
+
 	if tErr.StatusCode == http.StatusNotFound {
 		return true
 	}
@@ -275,6 +289,7 @@ func PinDigest(ref, digest string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("parse image ref %q: %w", ref, err)
 	}
+
 	pinned, err := name.NewDigest(parsed.Context().Name() + "@" + digest)
 	if err != nil {
 		return "", fmt.Errorf("pin %q to %q: %w", ref, digest, err)
@@ -304,9 +319,10 @@ func (k dockerConfigKeychain) Resolve(target authn.Resource) (authn.Authenticato
 		if key == name.DefaultRegistry {
 			key = authn.DefaultAuthKey
 		}
+
 		cfg, err := k.config.GetAuthConfig(key)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("get auth config: %w", err)
 		}
 		// GetAuthConfig sets ServerAddress even when it finds nothing.
 		cfg.ServerAddress = ""

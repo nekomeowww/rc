@@ -45,6 +45,7 @@ type serveOptions struct {
 
 func newServeCommand() *cobra.Command {
 	var opts serveOptions
+
 	command := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the Workspace process supervisor",
@@ -62,7 +63,8 @@ func newServeCommand() *cobra.Command {
 }
 
 func runServe(command *cobra.Command, opts serveOptions) error {
-	if err := ensureContainerInit(); err != nil {
+	err := ensureContainerInit()
+	if err != nil {
 		return err
 	}
 	// Before anything else runs, so no other process inherits the
@@ -75,16 +77,20 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 	// process started without a shell inherits the Home and default
 	// activations.
 	activationDirectory := filepath.Join(rcnative.Current().Run, runtime.ActivationDirectoryName)
+
 	if opts.runtime.activationFile != "" {
 		executableDir, err := resolveExecutableDir()
 		if err != nil {
 			return err
 		}
+
 		var activationOptions []runtime.ActivationOption
 		if executableDir != "" {
 			activationOptions = append(activationOptions, runtime.WithRCPath(executableDir))
 		}
-		if err := runtime.PrepareActivation(opts.runtime.activationFile, activationDirectory, activationOptions...); err != nil {
+
+		err = runtime.PrepareActivation(opts.runtime.activationFile, activationDirectory, activationOptions...)
+		if err != nil {
 			return err
 		}
 	}
@@ -95,26 +101,37 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 			rcnative.Current().Home,
 			runtime.WithTrackedPrefix(os.Getenv(processruntime.PrefixVariable)),
 		)
-		if err := runtime.PrepareSessionBaseline(runtime.BaselineFile(), tracking); err != nil {
+
+		err := runtime.PrepareSessionBaseline(runtime.BaselineFile(), tracking)
+		if err != nil {
 			return err
 		}
 	}
-	if err := os.MkdirAll(rcnative.Current().Workspace, 0o755); err != nil {
-		return err
+
+	err = os.MkdirAll(rcnative.Current().Workspace, 0o755)
+	if err != nil {
+		return fmt.Errorf("mkdir all: %w", err)
 	}
+
 	if opts.runtime.initializeActions != "" {
 		actions, err := lifecycle.Decode(opts.runtime.initializeActions)
 		if err != nil {
 			return err
 		}
-		if err := lifecycle.Run(command.Context(), actions, nil, command.OutOrStdout(), command.ErrOrStderr()); err != nil {
+
+		err = lifecycle.Run(command.Context(), actions, nil, command.OutOrStdout(), command.ErrOrStderr())
+		if err != nil {
 			return err
 		}
 	}
-	if err := runtime.PrepareTranscriptScope(opts.supervisor.stateDirectory, opts.supervisor.transcriptScope); err != nil {
+
+	err = runtime.PrepareTranscriptScope(opts.supervisor.stateDirectory, opts.supervisor.transcriptScope)
+	if err != nil {
 		return err
 	}
+
 	native := rcnative.Current()
+
 	supervisorOptions := []runtime.SupervisorOption{
 		runtime.WithRoots(native.Home, native.Workspace, native.Run),
 		runtime.WithMaxTranscriptBytes(opts.supervisor.maxTranscriptBytes),
@@ -123,16 +140,21 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 	if opts.runtime.activationFile != "" {
 		supervisorOptions = append(supervisorOptions, runtime.WithShellActivation(activationDirectory))
 	}
+
 	supervisor := runtime.NewSupervisor(opts.supervisor.stateDirectory, opts.supervisor.stopGrace, supervisorOptions...)
-	if err := supervisor.RecoverHistory(time.Now()); err != nil {
+
+	err = supervisor.RecoverHistory(time.Now())
+	if err != nil {
 		return fmt.Errorf("recover process history: %w", err)
 	}
 
 	app := bo.New()
+
 	var (
 		serveErrMu sync.Mutex
 		serveErr   error
 	)
+
 	recordErr := func(err error) error {
 		if err != nil {
 			serveErrMu.Lock()
@@ -141,12 +163,14 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 			}
 			serveErrMu.Unlock()
 		}
+
 		return err
 	}
 	addServer := func(serve func(context.Context) error) {
 		app.Add(func(_ context.Context, lc bo.LifeCycle) error {
 			srvCtx, srvCancel := context.WithCancel(command.Context())
 			done := make(chan struct{})
+
 			lc.Append(bo.Hook{
 				OnStart: func(_ context.Context) error {
 					defer close(done)
@@ -154,6 +178,7 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 				},
 				OnStop: func(stopCtx context.Context) error {
 					srvCancel()
+
 					select {
 					case <-done:
 						return nil
@@ -162,6 +187,7 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 					}
 				},
 			})
+
 			return nil
 		})
 	}

@@ -33,6 +33,8 @@ import (
 )
 
 func TestWebSocketPTYInteractiveAndResize(t *testing.T) {
+	t.Parallel()
+
 	tmp := t.TempDir()
 	homeDir := filepath.Join(tmp, "home")
 	require.NoError(t, os.MkdirAll(homeDir, 0o755))
@@ -46,6 +48,7 @@ func TestWebSocketPTYInteractiveAndResize(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "?cols=80&rows=24"
 	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
 	require.NoError(t, err)
+
 	defer func() { _ = conn.Close() }()
 
 	// Resize frame.
@@ -54,16 +57,21 @@ func TestWebSocketPTYInteractiveAndResize(t *testing.T) {
 	require.NoError(t, conn.WriteMessage(websocket.BinaryMessage, []byte("echo WS_PTY_OK && exit\n")))
 
 	var out strings.Builder
+
 	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+
 	for {
 		_, msg, readErr := conn.ReadMessage()
 		if readErr != nil {
 			break
 		}
+
 		out.Write(msg)
+
 		if strings.Contains(out.String(), "WS_PTY_OK") {
 			break
 		}
 	}
+
 	assert.Contains(t, out.String(), "WS_PTY_OK")
 }

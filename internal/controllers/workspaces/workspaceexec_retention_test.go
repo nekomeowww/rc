@@ -26,6 +26,7 @@ func TestTerminalWorkspaceExecExpiresAfterResultWindow(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
+
 	completed := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "result-window", Namespace: testNamespace, UID: "result-window-uid"}}
 	process := &workspacesv1alpha1.WorkspaceExec{
@@ -49,10 +50,12 @@ func TestTerminalWorkspaceExecExpiresAfterResultWindow(t *testing.T) {
 	require.NoError(t, kube.Get(ctx, key, process), "keep the record while its caller may read the result")
 
 	now = completed.Add(executionResultWindow)
+
 	for range 2 {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 	}
+
 	require.True(t, apierrors.IsNotFound(kube.Get(ctx, key, new(workspacesv1alpha1.WorkspaceExec))), "delete the record once the window ends")
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
 	require.NotNil(t, workspace.Status.LastExecutionCompletedAt, "the finalizer keeps the idle clock")
@@ -66,14 +69,17 @@ type recordingHistoryPruner struct {
 func (pruner *recordingHistoryPruner) PruneHistory(_ context.Context, _ processruntime.Target, policy processruntime.HistoryPolicy) error {
 	pruner.calls++
 	pruner.policies = append(pruner.policies, policy)
+
 	return nil
 }
 
 func TestHistoryRetentionPrunesRunningSupervisorHourly(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
+
 	running := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "runtime", Namespace: testNamespace, UID: "history-runtime-uid"},
 		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
@@ -124,6 +130,7 @@ func TestDeletingLastExecutionPreservesWorkspaceIdleClock(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
+
 	completed := metav1.NewTime(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC))
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "idle-clock", Namespace: testNamespace, UID: "idle-clock-uid"}}
 	process := &workspacesv1alpha1.WorkspaceExec{ObjectMeta: metav1.ObjectMeta{Name: "last-result", Namespace: testNamespace, Finalizers: []string{executionFinalizer}}, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}}, Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseSucceeded, CompletedAt: &completed}}

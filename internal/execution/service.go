@@ -58,19 +58,27 @@ func DecodeServices(encoded string) ([]Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode services: %w", err)
 	}
+
 	var services []Service
-	if err := json.Unmarshal(data, &services); err != nil {
+
+	err = json.Unmarshal(data, &services)
+	if err != nil {
 		return nil, fmt.Errorf("unmarshal services: %w", err)
 	}
+
 	names := make(map[string]struct{}, len(services))
+
 	for _, service := range services {
 		if service.Name == "" {
 			return nil, errors.New("service name is required")
 		}
+
 		if _, exists := names[service.Name]; exists {
 			return nil, fmt.Errorf("service %s is defined twice", service.Name)
 		}
+
 		names[service.Name] = struct{}{}
+
 		if len(service.Command) == 0 || service.Command[0] == "" {
 			return nil, fmt.Errorf("service %s has no command", service.Name)
 		}

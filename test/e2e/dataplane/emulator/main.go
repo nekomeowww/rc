@@ -50,9 +50,11 @@ func (r staticResolver) Resolve(_ context.Context, namespace, name string) (gate
 	if namespace == r.target.Namespace && name == r.target.Name {
 		return r.target, nil
 	}
+
 	return gateway.Target{}, gateway.ErrNotFound
 }
 
+//nolint:tagliatelle // emulator readiness JSON contract consumed by e2e scripts
 type readyInfo struct {
 	GatewayURL   string `json:"gatewayUrl"`
 	ExecdURL     string `json:"execdUrl"`
@@ -63,7 +65,8 @@ type readyInfo struct {
 }
 
 func main() {
-	if err := run(); err != nil {
+	err := run()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "dataplane emulator: %v\n", err)
 		os.Exit(1)
 	}
@@ -75,60 +78,76 @@ func run() error {
 
 	tmpDir, err := os.MkdirTemp("", "rc-dataplane-e2e-*")
 	if err != nil {
-		return err
+		return fmt.Errorf("mkdir temp: %w", err)
 	}
+
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	homeDir := filepath.Join(tmpDir, "home")
 	workspaceDir := filepath.Join(tmpDir, "workspace")
 	stateDir := filepath.Join(tmpDir, "state")
+
 	runDir := filepath.Join(tmpDir, "run")
+
 	for _, dir := range []string{homeDir, workspaceDir, stateDir, runDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
+		err := os.MkdirAll(dir, 0o755)
+		if err != nil {
+			return fmt.Errorf("mkdir all: %w", err)
 		}
 	}
 
 	td := spiffeid.RequireTrustDomainFromString("e2e.rc.internal")
+
 	ca, err := providerspiffe.NewEphemeralCA(td)
 	if err != nil {
 		return err
 	}
+
 	namespace, name := "demo", "sandbox"
 	gwID := spiffeid.RequireFromString("spiffe://e2e.rc.internal/ns/rc-system/sa/data-plane-gateway")
+
 	wsID, err := providerspiffe.WorkspaceID(td, namespace, name)
 	if err != nil {
 		return err
 	}
+
 	gwSrc, err := ca.IssueX509Source(gwID)
 	if err != nil {
 		return err
 	}
+
 	wsSrc, err := ca.IssueX509Source(wsID)
 	if err != nil {
 		return err
 	}
 
 	rawToken := make([]byte, 32)
-	if _, err := rand.Read(rawToken); err != nil {
-		return err
+
+	_, err = rand.Read(rawToken)
+	if err != nil {
+		return fmt.Errorf("read: %w", err)
 	}
+
 	token := base64.RawURLEncoding.EncodeToString(rawToken)
 
 	supervisor := rckube.NewSupervisor(stateDir, 2*time.Second, rckube.WithRoots(homeDir, workspaceDir, runDir))
 	defer supervisor.Shutdown()
 
-	execdLn, err := net.Listen("tcp", "127.0.0.1:0")
+	var listenConfig net.ListenConfig
+
+	execdLn, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
-		return err
+		return fmt.Errorf("listen: %w", err)
 	}
-	envdLn, err := net.Listen("tcp", "127.0.0.1:0")
+
+	envdLn, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
-		return err
+		return fmt.Errorf("listen: %w", err)
 	}
-	gwLn, err := net.Listen("tcp", "127.0.0.1:0")
+
+	gwLn, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
-		return err
+		return fmt.Errorf("listen: %w", err)
 	}
 
 	execdSrv := execdhttp.NewServer(supervisor, homeDir, workspaceDir, "")
@@ -165,15 +184,18 @@ func run() error {
 		},
 		gwSrc,
 	)
+
 	gwServer := &http.Server{
 		Handler:           gw.Handler(),
 		ReadHeaderTimeout: 30 * time.Second,
 	}
+
 	go func() {
 		_ = gwServer.Serve(gwLn)
 	}()
 
 	gwBase := "http://" + gwLn.Addr().String()
+
 	info := readyInfo{
 		GatewayURL:   gwBase,
 		ExecdURL:     fmt.Sprintf("%s/namespaces/%s/workspaces/%s/execd", gwBase, namespace, name),
@@ -182,13 +204,18 @@ func run() error {
 		HomeDir:      homeDir,
 		WorkspaceDir: workspaceDir,
 	}
-	if err := json.NewEncoder(os.Stdout).Encode(info); err != nil {
-		return err
+
+	err = json.NewEncoder(os.Stdout).Encode(info)
+	if err != nil {
+		return fmt.Errorf("encode: %w", err)
 	}
 
 	<-ctx.Done()
+
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+
 	_ = gwServer.Shutdown(shutdownCtx)
+
 	return nil
 }

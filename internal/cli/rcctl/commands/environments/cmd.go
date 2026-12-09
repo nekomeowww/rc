@@ -19,6 +19,7 @@ package environments
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -114,16 +115,21 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			"Without --storage-class, it uses the cluster's default StorageClass when a CSI driver provisions it, so it can " +
 			"clone volumes, and otherwise fails naming the StorageClasses that can.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, _, err := options.placement.Resolve(); err != nil {
+			_, _, err := options.placement.Resolve()
+			if err != nil {
 				return err
 			}
-			if _, err := options.labels.Resolve(); err != nil {
+
+			_, err = options.labels.Resolve()
+			if err != nil {
 				return err
 			}
+
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
 				return err
 			}
+
 			environment, err := createEnvironment(cmd.Context(), clusterClient.Kube, clusterClient.Kubernetes, client.ObjectKey{Name: args[0], Namespace: namespace}, *options, cmd.ErrOrStderr())
 			if err != nil || !options.wait {
 				return err
@@ -131,6 +137,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 			indicator := progress.Start(cmd.ErrOrStderr(), "preparing Environment...")
 			defer indicator.Stop()
+
 			return waitEnvironmentReady(cmd.Context(), clusterClient.Kube, environment)
 		},
 	}
@@ -163,32 +170,40 @@ func createEnvironment(
 	if err != nil {
 		return nil, err
 	}
+
 	labels, err := options.labels.Resolve()
 	if err != nil {
 		return nil, err
 	}
+
 	size, err := resource.ParseQuantity(options.size)
 	if err != nil || size.Sign() <= 0 {
-		return nil, fmt.Errorf("parse --size: value must be a positive Kubernetes quantity")
+		return nil, errors.New("parse --size: value must be a positive Kubernetes quantity")
 	}
+
 	scope := workspacesv1alpha1.EnvironmentScope(options.scope)
 	if scope != workspacesv1alpha1.EnvironmentScopeHome && scope != workspacesv1alpha1.EnvironmentScopePrefix {
 		return nil, fmt.Errorf("--scope must be Home or Prefix, not %q", options.scope)
 	}
+
 	shellHooks, err := readShellHooks(options.shellHooks)
 	if err != nil {
 		return nil, err
 	}
+
 	storageClass := options.storageClass
 	if storageClass == "" {
 		storageClass, err = resolveDefaultStorageClass(ctx, clientset)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := fmt.Fprintf(status, "Using StorageClass %s, the cluster's default\n", storageClass); err != nil {
-			return nil, err
+
+		_, err := fmt.Fprintf(status, "Using StorageClass %s, the cluster's default\n", storageClass)
+		if err != nil {
+			return nil, fmt.Errorf("fprintf: %w", err)
 		}
 	}
+
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      key.Name,
@@ -207,14 +222,20 @@ func createEnvironment(
 	if options.idleTimeout >= 0 {
 		environment.Spec.EditorIdleTimeout = &metav1.Duration{Duration: options.idleTimeout}
 	}
-	if err := volumeclaim.Preflight(ctx, kube, environment, volumeclaim.EnvironmentCurrent, 1); err != nil {
+
+	err = volumeclaim.Preflight(ctx, kube, environment, volumeclaim.EnvironmentCurrent, 1)
+	if err != nil {
 		return nil, err
 	}
-	if err := kube.Create(ctx, environment); err != nil {
+
+	err = kube.Create(ctx, environment)
+	if err != nil {
 		return nil, fmt.Errorf("create WorkspaceEnvironment: %w", err)
 	}
-	if _, err := fmt.Fprintf(status, "workspaceenvironment.workspaces.rc.ayaka.io/%s created\n", environment.Name); err != nil {
-		return nil, err
+
+	_, err = fmt.Fprintf(status, "workspaceenvironment.workspaces.rc.ayaka.io/%s created\n", environment.Name)
+	if err != nil {
+		return nil, fmt.Errorf("fprintf: %w", err)
 	}
 
 	return environment, nil
@@ -229,16 +250,20 @@ func readShellHooks(values []string) ([]workspacesv1alpha1.EnvironmentShellHook,
 		if !found || name == "" || path == "" {
 			return nil, fmt.Errorf("--shell-hook %q: use NAME=FILE", value)
 		}
+
 		if lo.ContainsBy(hooks, func(hook workspacesv1alpha1.EnvironmentShellHook) bool { return hook.Name == name }) {
 			return nil, fmt.Errorf("shell hook %q is given twice", name)
 		}
+
 		script, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("read shell hook %q: %w", name, err)
 		}
+
 		if len(script) == 0 {
 			return nil, fmt.Errorf("shell hook %q: %s is empty", name, path)
 		}
+
 		hooks = append(hooks, workspacesv1alpha1.EnvironmentShellHook{
 			Name:   name,
 			Script: string(script),
@@ -263,9 +288,11 @@ func newEditCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if err != nil || name == "" {
 				return err
 			}
+
 			if len(processCommand) == 0 {
 				processCommand = []string{"/bin/bash"}
 			}
+
 			return runEnvironmentProcess(cmd, kubeconfigFlags, name, processCommand, true, *options)
 		},
 	}
@@ -285,9 +312,11 @@ func newExecCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if err != nil || name == "" {
 				return err
 			}
+
 			if len(processCommand) == 0 {
-				return fmt.Errorf("command is required after workspace environment name")
+				return errors.New("command is required after workspace environment name")
 			}
+
 			return runEnvironmentProcess(cmd, kubeconfigFlags, name, processCommand, false, *options)
 		},
 	}
@@ -303,9 +332,12 @@ func newExecCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 // interspersed flag parsing would take as rcctl's own. It returns an empty
 // name after printing the help that -h or --help asked for.
 func parseProcessArgs(cmd *cobra.Command, args []string) (string, []string, error) {
-	var flagArgs []string
-	var name string
-	var processCommand []string
+	var (
+		flagArgs       []string
+		name           string
+		processCommand []string
+	)
+
 	for index := 0; index < len(args); index++ {
 		arg := args[index]
 		if arg == "--" {
@@ -313,46 +345,67 @@ func parseProcessArgs(cmd *cobra.Command, args []string) (string, []string, erro
 			if name == "" && len(rest) > 0 {
 				name, rest = rest[0], rest[1:]
 			}
+
 			processCommand = rest
+
 			break
 		}
+
 		if !strings.HasPrefix(arg, "-") || arg == "-" {
 			if name != "" {
 				processCommand = args[index:]
 				break
 			}
+
 			name = arg
+
 			continue
 		}
+
 		flagArgs = append(flagArgs, arg)
 		if strings.Contains(arg, "=") {
 			continue
 		}
+
 		flagName := strings.TrimLeft(arg, "-")
+
 		flag := cmd.Flags().Lookup(flagName)
 		if flag == nil && len(flagName) == 1 {
 			flag = cmd.Flags().ShorthandLookup(flagName)
 		}
+
 		if flag == nil {
 			flag = cmd.InheritedFlags().Lookup(flagName)
 		}
+
 		if flag == nil && len(flagName) == 1 {
 			flag = cmd.InheritedFlags().ShorthandLookup(flagName)
 		}
+
 		if flag != nil && flag.NoOptDefVal == "" && index+1 < len(args) {
 			index++
 			flagArgs = append(flagArgs, args[index])
 		}
 	}
+
 	cmd.DisableFlagParsing = false
-	if err := cmd.ParseFlags(flagArgs); err != nil {
-		return "", nil, err
+
+	err := cmd.ParseFlags(flagArgs)
+	if err != nil {
+		return "", nil, fmt.Errorf("parse flags: %w", err)
 	}
+
 	if help, _ := cmd.Flags().GetBool("help"); help {
-		return "", nil, cmd.Help()
+		err = cmd.Help()
+		if err != nil {
+			return "", nil, fmt.Errorf("print help: %w", err)
+		}
+
+		return "", nil, nil
 	}
+
 	if name == "" {
-		return "", nil, fmt.Errorf("an Environment name is required")
+		return "", nil, errors.New("an Environment name is required")
 	}
 
 	return name, processCommand, nil
@@ -372,23 +425,30 @@ func runEnvironmentProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags
 	if err != nil {
 		return err
 	}
+
 	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-	if err := clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: name, Namespace: namespace}, environment); err != nil {
+
+	err = clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: name, Namespace: namespace}, environment)
+	if err != nil {
 		return fmt.Errorf("get WorkspaceEnvironment: %w", err)
 	}
+
 	if !meta.IsStatusConditionTrue(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady) {
 		return fmt.Errorf("workspace environment %q is not Ready", name)
 	}
+
 	files, err := workspaceservice.ReadEnvironmentFiles(options.environmentFiles)
 	if err != nil {
 		return err
 	}
+
 	values, err := workspaceservice.BuildProcessEnvironment(workspaceservice.EnvironmentOptions{
 		Caller: os.Environ(), NoPassthrough: options.noPassthrough, Files: files, Explicit: options.environment, Lookup: os.LookupEnv,
 	})
 	if err != nil {
 		return err
 	}
+
 	processClient := &workspaceservice.ProcessClient{
 		Kube:    clusterClient.Kube,
 		Runtime: clusterClient.Processes,
@@ -433,22 +493,33 @@ func runDraftProcess(
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintln(streams.ErrorOutput, process.Name); err != nil {
-		return err
+
+	_, err = fmt.Fprintln(streams.ErrorOutput, process.Name)
+	if err != nil {
+		return fmt.Errorf("fprintln: %w", err)
 	}
+
 	indicator := progress.Start(streams.ErrorOutput, "starting WorkspaceExec...")
 	ready, err := processClient.WaitUntilAttachable(ctx, process)
+
 	indicator.Stop()
+
 	if err != nil {
 		return err
 	}
+
 	if ready.Status.Phase.Terminal() {
-		if err := processClient.Logs(ctx, ready, streams.Output, streams.ErrorOutput); err != nil {
+		err := processClient.Logs(ctx, ready, streams.Output, streams.ErrorOutput)
+		if err != nil {
 			return err
 		}
-	} else if err := processClient.Attach(ctx, ready, streams); err != nil && ctx.Err() == nil {
-		return err
+	} else {
+		err := processClient.Attach(ctx, ready, streams)
+		if err != nil && ctx.Err() == nil {
+			return err
+		}
 	}
+
 	finished := ready
 	if !ready.Status.Phase.Terminal() {
 		finished, err = processClient.WaitUntilTerminal(ctx, process)
@@ -468,27 +539,39 @@ func newStopCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
 			processes := new(workspacesv1alpha1.WorkspaceExecList)
-			if err := clusterClient.Kube.List(cmd.Context(), processes, client.InNamespace(namespace)); err != nil {
-				return err
+
+			err = clusterClient.Kube.List(cmd.Context(), processes, client.InNamespace(namespace))
+			if err != nil {
+				return fmt.Errorf("list: %w", err)
 			}
+
 			for index := range processes.Items {
 				process := &processes.Items[index]
 				if process.Spec.TargetRef.Kind == workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment && process.Spec.TargetRef.Name == args[0] && !process.Status.Phase.Terminal() {
 					return fmt.Errorf("workspace environment %q has active WorkspaceExec %q", args[0], process.Name)
 				}
 			}
+
 			environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-			if err := clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: args[0], Namespace: namespace}, environment); err != nil {
-				return err
+
+			err = clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: args[0], Namespace: namespace}, environment)
+			if err != nil {
+				return fmt.Errorf("get: %w", err)
 			}
+
 			if environment.Status.EditorPodName == "" {
 				return nil
 			}
+
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: environment.Status.EditorPodName, Namespace: namespace}}
-			if err := clusterClient.Kube.Delete(cmd.Context(), pod); client.IgnoreNotFound(err) != nil {
+
+			err = clusterClient.Kube.Delete(cmd.Context(), pod)
+			if client.IgnoreNotFound(err) != nil {
 				return fmt.Errorf("delete Environment editor Pod: %w", err)
 			}
+
 			return nil
 		},
 	}
@@ -511,6 +594,7 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
 			input, isFile := cmd.InOrStdin().(*os.File)
 			options.interactive = isFile && term.IsTerminal(int(input.Fd()))
 
@@ -529,14 +613,21 @@ func deleteEnvironment(ctx context.Context, kube client.Client, key client.Objec
 		if !options.interactive {
 			return fmt.Errorf("refusing to delete WorkspaceEnvironment %q without confirmation: standard input is not a terminal; pass --yes", key.Name)
 		}
+
 		accepted, err := confirm(status, bufio.NewReader(input), fmt.Sprintf("Delete WorkspaceEnvironment %s with its revisions and volumes? [y/N] ", key.Name))
 		if err != nil || !accepted {
 			return err
 		}
 	}
+
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
 
-	return kube.Delete(ctx, environment)
+	wrapErr := kube.Delete(ctx, environment)
+	if wrapErr != nil {
+		return fmt.Errorf("delete: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func newDefaultCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
@@ -548,10 +639,14 @@ func newDefaultCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 func waitEnvironmentReady(ctx context.Context, kubeClient client.Client, environment *workspacesv1alpha1.WorkspaceEnvironment) error {
 	return wait.PollUntilContextCancel(ctx, 300*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.WorkspaceEnvironment)
-		if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(environment), current); err != nil {
-			return false, err
+
+		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(environment), current)
+		if err != nil {
+			return false, fmt.Errorf("get: %w", err)
 		}
+
 		condition := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady)
+
 		return condition != nil && condition.Status == metav1.ConditionTrue, nil
 	})
 }

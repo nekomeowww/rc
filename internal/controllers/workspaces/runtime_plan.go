@@ -39,13 +39,16 @@ func planTerminalRuntime(pod *corev1.Pod, boundActiveExec bool) *terminalRuntime
 	if pod == nil || !runtimePodTerminal(pod) {
 		return nil
 	}
+
 	plan := &terminalRuntimePlan{reason: "RuntimeFailed", message: runtimePodDiagnosis(pod), replace: !boundActiveExec}
 	if pod.Status.Phase == corev1.PodSucceeded {
 		plan.reason = "RuntimeCompleted"
 	}
+
 	if boundActiveExec {
 		plan.message += "; waiting for executions bound to this Pod UID to become Lost"
 	}
+
 	return plan
 }
 
@@ -61,29 +64,35 @@ func runtimePodDiagnosis(pod *corev1.Pod) string {
 	if pod.Status.Reason != "" || pod.Status.Message != "" {
 		parts = append(parts, pod.Status.Reason+": "+pod.Status.Message)
 	}
+
 	for _, condition := range pod.Status.Conditions {
 		if (condition.Type == corev1.DisruptionTarget && condition.Status == corev1.ConditionTrue) || (condition.Type == corev1.PodScheduled && condition.Status == corev1.ConditionFalse) {
 			parts = append(parts, condition.Reason+": "+condition.Message)
 		}
 	}
+
 	for _, statuses := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses} {
 		for _, status := range statuses {
 			terminated := status.State.Terminated
 			if terminated == nil {
 				terminated = status.LastTerminationState.Terminated
 			}
+
 			if terminated != nil {
 				parts = append(parts, fmt.Sprintf("container %s exitCode=%d signal=%d reason=%s finishedAt=%s: %s", status.Name, terminated.ExitCode, terminated.Signal, terminated.Reason, terminated.FinishedAt.UTC().Format(time.RFC3339), terminated.Message))
 			}
+
 			if waiting := status.State.Waiting; waiting != nil {
 				parts = append(parts, status.Name+" "+waiting.Reason+": "+waiting.Message)
 			}
 		}
 	}
+
 	message := []rune(strings.Join(parts, "; "))
 	// Leave room in the Condition message for cleanup progress appended by recovery.
 	if len(message) > 8192 {
 		return string(message[:8189]) + "..."
 	}
+
 	return string(message)
 }

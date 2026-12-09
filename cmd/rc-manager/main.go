@@ -58,17 +58,19 @@ import (
 )
 
 var (
-	scheme   = runtime.NewScheme()
+	scheme   = newScheme()
 	setupLog = ctrl.Log.WithName("setup")
 )
 
-func init() {
-	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+func newScheme() *runtime.Scheme {
+	s := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(s))
 
-	utilruntime.Must(configsv1alpha1.AddToScheme(scheme))
-	utilruntime.Must(repositoriesv1alpha1.AddToScheme(scheme))
-	utilruntime.Must(workspacesv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(configsv1alpha1.AddToScheme(s))
+	utilruntime.Must(repositoriesv1alpha1.AddToScheme(s))
+	utilruntime.Must(workspacesv1alpha1.AddToScheme(s))
 	// +kubebuilder:scaffold:scheme
+	return s
 }
 
 // Supported controller-manager feature flag groups (defined in internal/cli/manager/options_*.go):
@@ -81,6 +83,7 @@ func init() {
 //   - Docker:    --docker-*
 func main() {
 	var mgrOpts managerflags.Options
+
 	zapOpts := zap.Options{
 		Development: true,
 	}
@@ -97,19 +100,21 @@ func main() {
 		},
 	}
 	mgrOpts.AddFlags(rootCmd.Flags())
+
 	zapFlags := flag.NewFlagSet("zap", flag.ContinueOnError)
 	zapOpts.BindFlags(zapFlags)
 	rootCmd.Flags().AddGoFlagSet(zapFlags)
 
 	rootCmd.AddCommand(gateway.NewCommand(scheme))
 
-	if err := rootCmd.Execute(); err != nil {
+	err := rootCmd.Execute()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
 }
 
-// nolint:gocyclo
+//nolint:gocyclo
 func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
 
@@ -121,10 +126,13 @@ func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 		setupLog.Error(err, "Failed to initialize OpenTelemetry")
 		os.Exit(1)
 	}
+
 	flushTelemetry := func() {
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer shutdownCancel()
-		if shutdownErr := shutdownTelemetry(shutdownCtx); shutdownErr != nil {
+
+		shutdownErr := shutdownTelemetry(shutdownCtx)
+		if shutdownErr != nil {
 			setupLog.Error(shutdownErr, "Failed to shut down OpenTelemetry")
 		}
 	}
@@ -138,6 +146,7 @@ func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 	// - https://github.com/advisories/GHSA-4374-p667-p6c8
 	disableHTTP2 := func(c *tls.Config) {
 		setupLog.Info("Disabling HTTP/2")
+
 		c.NextProtos = []string{"http/1.1"}
 	}
 
@@ -149,6 +158,7 @@ func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 	webhookServerOptions := webhook.Options{
 		TLSOpts: webhookTLSOpts,
 	}
+
 	if len(mgrOpts.Server.WebhookCertPath) > 0 {
 		setupLog.Info("Initializing webhook certificate watcher using provided certificates",
 			"webhook-cert-path", mgrOpts.Server.WebhookCertPath,
@@ -159,6 +169,7 @@ func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 		webhookServerOptions.CertName = mgrOpts.Server.WebhookCertName
 		webhookServerOptions.KeyName = mgrOpts.Server.WebhookCertKey
 	}
+
 	webhookServer := webhook.NewServer(webhookServerOptions)
 
 	metricsServerOptions := metricsserver.Options{
@@ -169,6 +180,7 @@ func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 	if mgrOpts.Server.SecureMetrics {
 		metricsServerOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
 	}
+
 	if len(mgrOpts.Server.MetricsCertPath) > 0 {
 		setupLog.Info("Initializing metrics certificate watcher using provided certificates",
 			"metrics-cert-path", mgrOpts.Server.MetricsCertPath,
@@ -192,67 +204,82 @@ func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 		setupLog.Error(err, "Failed to start manager")
 		os.Exit(1)
 	}
+
 	podExecutor, err := processruntime.NewKubernetesPodExecutor(mgr.GetConfig())
 	if err != nil {
 		setupLog.Error(err, "Failed to create process Pod executor")
 		os.Exit(1)
 	}
+
 	processRuntime := processruntime.NewKubeRuntime(podExecutor)
+
 	needyConfig, err := mgrOpts.Needy.Build()
 	if err != nil {
 		setupLog.Error(err, "Invalid needy configuration")
 		os.Exit(1)
 	}
+
 	dockerConfig, err := mgrOpts.Docker.Build()
 	if err != nil {
 		setupLog.Error(err, "Invalid Docker configuration")
 		os.Exit(1)
 	}
 
-	if err := (&configscontroller.AgentCredentialReconciler{
+	err = (&configscontroller.AgentCredentialReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr)
+	if err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "agentcredential")
 		os.Exit(1)
 	}
-	if err := (&configscontroller.CredentialReconciler{
+
+	err = (&configscontroller.CredentialReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr)
+	if err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "credential")
 		os.Exit(1)
 	}
-	if err := (&repositoriescontroller.RepositoryReconciler{
+
+	err = (&repositoriescontroller.RepositoryReconciler{
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),
 		RunnerImage: mgrOpts.Runtime.RunnerImage,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr)
+	if err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "repositories-repository")
 		os.Exit(1)
 	}
-	if err := (&repositoriescontroller.RepositoryExecReconciler{
+
+	err = (&repositoriescontroller.RepositoryExecReconciler{
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),
 		RunnerImage: mgrOpts.Runtime.RunnerImage,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr)
+	if err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "repositories-repositoryexec")
 		os.Exit(1)
 	}
-	if err := (&repositoriescontroller.WorktreeReconciler{
+
+	err = (&repositoriescontroller.WorktreeReconciler{
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),
 		RunnerImage: mgrOpts.Runtime.RunnerImage,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr)
+	if err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "repositories-worktree")
 		os.Exit(1)
 	}
+
 	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
 	if err != nil {
 		setupLog.Error(err, "Failed to create Kubernetes clientset")
 		os.Exit(1)
 	}
-	if err := (&workspacescontroller.WorkspaceEnvironmentReconciler{
+
+	err = (&workspacescontroller.WorkspaceEnvironmentReconciler{
 		Client:             mgr.GetClient(),
 		APIReader:          mgr.GetAPIReader(),
 		Scheme:             mgr.GetScheme(),
@@ -261,26 +288,32 @@ func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 		RunnerImage:        mgrOpts.Runtime.RunnerImage,
 		WindowsRunnerImage: mgrOpts.Runtime.WindowsRunnerImage,
 		PodLogs:            workspacescontroller.NewPodLogReader(clientset),
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr)
+	if err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspaceenvironment")
 		os.Exit(1)
 	}
+
 	workspaceMetrics, err := metrics.NewWorkspaceMetrics(otel.Meter(metrics.InstrumentationName))
 	if err != nil {
 		setupLog.Error(err, "Failed to initialize Workspace metrics")
 		os.Exit(1)
 	}
+
 	workspaceMetricsReg, err := workspacescontroller.RegisterWorkspaceMetricsObserver(mgr.GetClient(), workspaceMetrics)
 	if err != nil {
 		setupLog.Error(err, "Failed to register Workspace metrics observer")
 		os.Exit(1)
 	}
-	defer func() {
-		if unregErr := workspaceMetricsReg.Unregister(); unregErr != nil {
+
+	unregisterWorkspaceMetrics := func() {
+		unregErr := workspaceMetricsReg.Unregister()
+		if unregErr != nil {
 			setupLog.Error(unregErr, "Failed to unregister Workspace metrics observer")
 		}
-	}()
-	if err := (&workspacescontroller.WorkspaceReconciler{
+	}
+
+	err = (&workspacescontroller.WorkspaceReconciler{
 		Client:                   mgr.GetClient(),
 		Scheme:                   mgr.GetScheme(),
 		RunnerImage:              mgrOpts.Runtime.RunnerImage,
@@ -296,73 +329,91 @@ func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 		Docker:                   dockerConfig,
 		GPUResources:             mgrOpts.GPU.Build(),
 		Metrics:                  workspaceMetrics,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr)
+	if err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspace")
 		os.Exit(1)
 	}
-	if err := (&workspacescontroller.WorkspaceRetentionReconciler{
+
+	err = (&workspacescontroller.WorkspaceRetentionReconciler{
 		Client:   mgr.GetClient(),
 		History:  processRuntime,
 		Activity: processRuntime,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr)
+	if err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspace-retention")
 		os.Exit(1)
 	}
-	if err := (&workspacescontroller.WorkspaceEnvironmentRetentionReconciler{
+
+	err = (&workspacescontroller.WorkspaceEnvironmentRetentionReconciler{
 		Client:  mgr.GetClient(),
 		History: processRuntime,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr)
+	if err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-environment-retention")
 		os.Exit(1)
 	}
-	if err := (&workspacescontroller.WorkspaceExecReconciler{
+
+	err = (&workspacescontroller.WorkspaceExecReconciler{
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),
 		Runtime:     processRuntime,
 		RCKubeImage: mgrOpts.Runtime.RCKubeImage,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr)
+	if err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-workspaceexec")
 		os.Exit(1)
 	}
-	if err := (&repositoriescontroller.WorktreeExecReconciler{
+
+	err = (&repositoriescontroller.WorktreeExecReconciler{
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),
 		RunnerImage: mgrOpts.Runtime.RunnerImage,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr)
+	if err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "repositories-worktreeexec")
 		os.Exit(1)
 	}
-	if err := (&repositoriescontroller.RepositorySyncReconciler{
+
+	err = (&repositoriescontroller.RepositorySyncReconciler{
 		RunnerImage: mgrOpts.Runtime.RunnerImage,
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr)
+	if err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "repositories-repositorysync")
 		os.Exit(1)
 	}
-	if err := (&needycontroller.ActorReconciler{
+
+	err = (&needycontroller.ActorReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 		Config: needyConfig,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr)
+	if err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-actor")
 		os.Exit(1)
 	}
-	if err := (&needycontroller.Reconciler{
+
+	err = (&needycontroller.Reconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 		Config: needyConfig,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr)
+	if err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-needy")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder
 
-	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+	err = mgr.AddHealthzCheck("healthz", healthz.Ping)
+	if err != nil {
 		setupLog.Error(err, "Failed to set up health check")
 		os.Exit(1)
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+
+	err = mgr.AddReadyzCheck("readyz", healthz.Ping)
+	if err != nil {
 		setupLog.Error(err, "Failed to set up ready check")
 		os.Exit(1)
 	}
@@ -371,11 +422,16 @@ func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 		"version", version.Version,
 		"rcKubeImage", mgrOpts.Runtime.RCKubeImage,
 		"envToolsImage", mgrOpts.Runtime.EnvToolsImage)
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+
+	err = mgr.Start(ctrl.SetupSignalHandler())
+	if err != nil {
 		setupLog.Error(err, "Failed to run manager")
+		unregisterWorkspaceMetrics()
 		flushTelemetry()
 		os.Exit(1)
 	}
+
+	unregisterWorkspaceMetrics()
 	flushTelemetry()
 
 	return nil

@@ -38,7 +38,7 @@ func TestAPIErrorBuildersAndUnwrap(t *testing.T) {
 	assert.Equal(t, CodeBadGateway, err.GetCode())
 	assert.Equal(t, "connect upstream: dial refused", err.GetMessage())
 	assert.Equal(t, "5", err.Headers.Get("Retry-After"))
-	assert.True(t, errors.Is(err, root))
+	require.ErrorIs(t, err, root)
 
 	extracted, ok := As(err)
 	require.True(t, ok)

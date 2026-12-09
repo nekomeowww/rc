@@ -144,13 +144,16 @@ func TestWriteActivationScriptsLayout(t *testing.T) {
 	} {
 		assert.FileExists(t, filepath.Join(directory, filepath.FromSlash(name)))
 	}
+
 	defaultName, err := os.ReadFile(filepath.Join(directory, "default"))
 	require.NoError(t, err)
 	assert.Equal(t, "py\n", string(defaultName))
+
 	posixHooks, err := os.ReadFile(filepath.Join(directory, "envs", "py", "hooks.sh"))
 	require.NoError(t, err)
 	assert.Contains(t, string(posixHooks), "pixi.sh")
 	assert.NotContains(t, string(posixHooks), "pixi.ps1")
+
 	powerShellHooks, err := os.ReadFile(filepath.Join(directory, "envs", "py", "hooks.ps1"))
 	require.NoError(t, err)
 	assert.Contains(t, string(powerShellHooks), "pixi.ps1")
@@ -185,15 +188,20 @@ printf 'ok\n'
 
 func posixShells(t *testing.T) []string {
 	t.Helper()
+
 	if runtime.GOOS == runtimeOSWindows {
 		t.Skip("POSIX shells are not part of a Windows runtime")
 	}
+
 	var shells []string
+
 	for _, shell := range []string{testShellBash, testShellZsh, "sh", testShellDash} {
-		if path, err := exec.LookPath(shell); err == nil {
+		path, err := exec.LookPath(shell)
+		if err == nil {
 			shells = append(shells, path)
 		}
 	}
+
 	if len(shells) == 0 {
 		t.Skip("no POSIX shell on PATH")
 	}
@@ -214,6 +222,7 @@ func shellEnvironment(directory string) []string {
 
 func TestActivationScriptsInPOSIXShells(t *testing.T) {
 	t.Parallel()
+
 	for _, shell := range posixShells(t) {
 		t.Run(filepath.Base(shell), func(t *testing.T) {
 			t.Parallel()
@@ -249,6 +258,7 @@ printf 'ok\n'
 
 func TestActivationScriptsInLoginPOSIXShells(t *testing.T) {
 	t.Parallel()
+
 	for _, shell := range posixShells(t) {
 		t.Run(filepath.Base(shell), func(t *testing.T) {
 			t.Parallel()
@@ -258,6 +268,7 @@ func TestActivationScriptsInLoginPOSIXShells(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(hooks, "pixi.sh"), []byte("py_path_hook=ran\n"), 0o644))
 			directory := filepath.Join(root, ActivationDirectoryName)
 			require.NoError(t, writeActivationScripts(directory, testRuntimeActivation(hooks), WithRCPath("/opt/rc/bin")))
+
 			command := exec.Command(shell, "-c", posixLoginShellTest)
 			command.Env = append(shellEnvironment(directory), "RC_TEST_SHELL="+shell)
 			output, err := command.CombinedOutput()
@@ -269,13 +280,16 @@ func TestActivationScriptsInLoginPOSIXShells(t *testing.T) {
 
 func TestProfileSourcesBashrcInALoginBashWithoutProfiles(t *testing.T) {
 	t.Parallel()
+
 	if runtime.GOOS == runtimeOSWindows {
 		t.Skip("POSIX shells are not part of a Windows runtime")
 	}
+
 	bash, err := exec.LookPath(testShellBash)
 	if err != nil {
 		t.Skip("bash is not on PATH")
 	}
+
 	tests := []struct {
 		name    string
 		profile string
@@ -302,6 +316,7 @@ func TestProfileSourcesBashrcInALoginBashWithoutProfiles(t *testing.T) {
 			directory := writeTestActivation(t)
 			home := filepath.Dir(directory)
 			require.NoError(t, os.WriteFile(filepath.Join(home, ".bashrc"), []byte("bashrc_ran=ran\n"), 0o644))
+
 			if tt.profile != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(home, tt.profile), []byte("# empty\n"), 0o644))
 			}
@@ -321,19 +336,22 @@ func TestProfileSourcesBashrcInALoginBashWithoutProfiles(t *testing.T) {
 // and restores them when the test ends.
 func unsetForTest(t *testing.T, names ...string) {
 	t.Helper()
+
 	for _, name := range names {
 		t.Setenv(name, "")
 		require.NoError(t, os.Unsetenv(name))
 	}
 }
 
-func TestActivateProcessEnvironmentMatchesTheScripts(t *testing.T) {
+func TestActivateProcessEnvironmentMatchesTheScripts(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
 	shells := posixShells(t)
+
 	directory := writeTestActivation(t)
 	for _, variable := range shellEnvironment(directory) {
 		name, value, _ := strings.Cut(variable, "=")
 		t.Setenv(name, value)
 	}
+
 	unsetForTest(t, "ENV", "ONLY_PY", "HOME_TOOL", "RC_ENV_ACTIVE", "RC_ENV_PREFIX", "RC_ENV_HOME_ACTIVE", "RC_ENV_SAVED_SHARED", "RC_ENV_SAVED_EMPTY", "RC_ENV_SAVED_ONLY_PY", "RC_ENV_SAVED_PATH")
 
 	require.NoError(t, activateProcessEnvironment(directory, testRuntimeActivation(filepath.Join(filepath.Dir(directory), "hooks"))))
@@ -358,10 +376,12 @@ printf '%s|%s|%s|%s|%s' "$py_inline_hook" "$home_hook" "$HOME_TOOL" "$RC_ENV_SAV
 
 func TestActivationScriptsInPowerShell(t *testing.T) {
 	t.Parallel()
+
 	pwsh, err := exec.LookPath(testShellPwsh)
 	if err != nil {
 		t.Skip("pwsh is not on PATH; the PowerShell scripts are only rendered")
 	}
+
 	directory := writeTestActivation(t)
 	script := `
 $ErrorActionPreference = 'Stop'
@@ -379,7 +399,9 @@ Check $env:PATH ('/opt/rc/envs/py/bin' + [IO.Path]::PathSeparator + '/opt/compan
 `
 	command := exec.Command(pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script)
 	command.Env = shellEnvironment(directory)
+
 	var stderr strings.Builder
+
 	command.Stderr = &stderr
 	output, err := command.Output()
 	require.NoError(t, err, stderr.String())
@@ -391,6 +413,7 @@ func TestPrepareActivation(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PATH", "/usr/bin")
 	unsetForTest(t, "ENV", "RC_ENV_ACTIVE", "RC_ENV_HOME_ACTIVE", "RC_ENV_SAVED_PATH")
+
 	path := filepath.Join(root, "activation.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"home":{"pathPrepend":["/home/user/bin"]},"environments":[{"name":"py","activation":{"pathPrepend":["/opt/rc/envs/py/bin"]}}],"default":"py"}`), 0o644))
 
@@ -419,8 +442,11 @@ func TestPrepareActivationRejectsAnInvalidDocument(t *testing.T) {
 
 func TestActivateShell(t *testing.T) {
 	t.Parallel()
+
 	directory := filepath.FromSlash("/run/rc/env")
+
 	bashrc := filepath.Join(directory, ShellDirectoryName, bashStartupFileName)
+
 	for _, tt := range []struct {
 		name        string
 		command     []string
@@ -493,19 +519,24 @@ func TestActivateShell(t *testing.T) {
 // through ENV, which activateProcessEnvironment sets.
 func TestActivationInShellsRCKubeStarts(t *testing.T) {
 	t.Parallel()
+
 	for _, shell := range posixShells(t) {
 		t.Run(filepath.Base(shell), func(t *testing.T) {
 			t.Parallel()
 			directory := writeTestActivation(t)
 			argv, overrides := ActivateShell(directory, []string{shell, "-i"}, nil)
+
 			environment := shellEnvironment(directory)
+
 			switch filepath.Base(shell) {
 			case "sh", testShellDash:
 				environment = append(environment, "ENV="+filepath.Join(directory, ProfileScriptName))
 			}
+
 			for name, value := range overrides {
 				environment = append(environment, name+"="+value)
 			}
+
 			command := exec.Command(argv[0], argv[1:]...)
 			command.Env = environment
 			command.Dir = filepath.Dir(directory)
@@ -524,6 +555,7 @@ func TestActivationInShellsRCKubeStarts(t *testing.T) {
 // child shells.
 func TestShellsRCKubeStartsReadTheUsersStartupFiles(t *testing.T) {
 	t.Parallel()
+
 	for _, tt := range []struct {
 		shell   string
 		startup string
@@ -539,19 +571,25 @@ func TestShellsRCKubeStartsReadTheUsersStartupFiles(t *testing.T) {
 	} {
 		t.Run(tt.shell, func(t *testing.T) {
 			t.Parallel()
+
 			shell, err := exec.LookPath(tt.shell)
 			if err != nil || runtime.GOOS == runtimeOSWindows {
 				t.Skipf("%s is not installed", tt.shell)
 			}
+
 			directory := writeTestActivation(t)
 			home := filepath.Dir(directory)
 			require.NoError(t, os.WriteFile(filepath.Join(home, tt.startup), []byte("user_startup=ran\n"), 0o600))
+
 			argv, overrides := ActivateShell(directory, []string{shell, "-i"}, nil)
 			command := exec.Command(argv[0], argv[1:]...)
+
 			command.Env = shellEnvironment(directory)
+
 			for name, value := range overrides {
 				command.Env = append(command.Env, name+"="+value)
 			}
+
 			command.Stdin = strings.NewReader("printf 'startup=%s zdotdir=%s active=%s\\n' \"${user_startup-}\" \"${ZDOTDIR-}\" \"${RC_ENV_ACTIVE-}\"\nexit 0\n")
 
 			stdout, err := command.Output()

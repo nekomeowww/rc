@@ -17,6 +17,7 @@ var _ = Describe("Workspace runtime Pod metadata API", func() {
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "pod-metadata-"}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
 		workspace := &workspacesv1alpha1.Workspace{
 			ObjectMeta: metav1.ObjectMeta{Name: "pod-metadata", Namespace: namespace.Name},
 			Spec: workspacesv1alpha1.WorkspaceSpec{
@@ -36,6 +37,7 @@ var _ = Describe("Workspace runtime Pod metadata API", func() {
 			workspace.Spec.PodMetadata.Labels = map[string]string{key: testForgedValue}
 			Expect(apierrors.IsInvalid(k8sClient.Update(ctx, workspace))).To(BeTrue(), key)
 		}
+
 		workspace.Spec.PodMetadata.Labels = nil
 		workspace.Spec.PodMetadata.Annotations = map[string]string{workspaceTopologyAnnotation: testForgedValue}
 		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, workspace))).To(BeTrue())

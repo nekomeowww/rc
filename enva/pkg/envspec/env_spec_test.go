@@ -152,6 +152,7 @@ func TestEnvSpecValidate(t *testing.T) {
 		t.Parallel()
 
 		var spec *EnvSpec
+
 		require.Error(t, spec.Validate())
 	})
 

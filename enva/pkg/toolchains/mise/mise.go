@@ -165,6 +165,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		env       = make(map[string]string)
 		plugins   = make(map[string]string)
 	)
+
 	add := func(found []detect.Result) {
 		for _, tool := range found {
 			if !slices.ContainsFunc(tools, func(r detect.Result) bool {
@@ -180,25 +181,33 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		if err != nil {
 			return nil, err
 		}
+
 		if !ok {
 			continue
 		}
+
 		var cfg config
-		if _, err := toml.Decode(string(data), &cfg); err != nil {
+
+		_, err = toml.Decode(string(data), &cfg)
+		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", name, err)
 		}
+
 		sources = append(sources, name)
 		add(toolsOf(name, cfg.Tools))
+
 		for key, value := range envOf(cfg.Env) {
 			if _, ok := env[key]; !ok {
 				env[key] = value
 			}
 		}
+
 		for name, source := range cfg.Plugins {
 			if _, ok := plugins[name]; !ok {
 				plugins[name] = source
 			}
 		}
+
 		idiomatic = append(idiomatic, cfg.Settings.IdiomaticVersionFileEnableTools...)
 	}
 
@@ -206,8 +215,10 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if ok {
 		sources = append(sources, toolversions.File)
+
 		for _, tool := range toolversions.Parse(data) {
 			add([]detect.Result{
 				newTool(toolversions.File, ToolName(tool.Name), tool.Versions),
@@ -221,13 +232,16 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 
 	for _, tool := range idiomatic {
 		tool = ToolName(tool)
+
 		file, err := detect.FindFirst(fsys, idiomaticFiles[tool]...)
 		if err != nil {
 			return nil, err
 		}
+
 		if file == "" {
 			continue
 		}
+
 		add([]detect.Result{
 			{
 				Group:           detect.GroupTool,
@@ -241,6 +255,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if len(env) == 0 {
 		env = nil
 	}
+
 	if len(plugins) == 0 {
 		plugins = nil
 	}
@@ -261,15 +276,18 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 // active, or a table with a version key.
 func toolsOf(name string, table map[string]any) []detect.Result {
 	var results []detect.Result
+
 	for _, tool := range slices.Sorted(maps.Keys(table)) {
 		versions := versionsOf(table[tool])
 		if len(versions) == 0 {
 			continue
 		}
+
 		result := newTool(name+" > tools > "+tool, ToolName(tool), versions)
 		if options, ok := table[tool].(map[string]any); ok {
 			result.Platforms = platformsOf(options["os"])
 		}
+
 		results = append(results, result)
 	}
 
@@ -288,8 +306,11 @@ func newTool(source, name string, versions []string) detect.Result {
 		result.ResolvedAtBuild = true
 		return result
 	}
+
 	result.Version = versions[0]
+
 	result.ExtraVersions = versions[1:]
+
 	if len(result.ExtraVersions) == 0 {
 		result.ExtraVersions = nil
 	}
@@ -348,20 +369,26 @@ var (
 // so it matches no platform.
 func platformsOf(value any) []string {
 	values, _ := value.([]any)
+
 	var platforms []string
+
 	for _, v := range values {
 		s, _ := v.(string)
 		goos, arch, hasArch := strings.Cut(strings.ToLower(strings.TrimSpace(s)), "/")
+
 		oses, ok := platformOSes[goos]
+
 		if !ok {
 			oses = []string{
 				goos,
 			}
 		}
+
 		for _, o := range oses {
 			if hasArch {
 				o += "/" + cmp.Or(platformArches[arch], arch)
 			}
+
 			platforms = append(platforms, o)
 		}
 	}
@@ -378,6 +405,7 @@ func isTemplate(version string) bool {
 
 func versionsOf(value any) []string {
 	var versions []string
+
 	switch v := value.(type) {
 	case string:
 		versions = append(versions, strings.TrimSpace(v))
@@ -405,6 +433,7 @@ func versionsOf(value any) []string {
 // evaluate.
 func envOf(value any) map[string]string {
 	env := make(map[string]string)
+
 	tables, ok := value.([]map[string]any)
 	if !ok {
 		if table, ok := value.(map[string]any); ok {
@@ -413,11 +442,13 @@ func envOf(value any) map[string]string {
 			}
 		}
 	}
+
 	for _, table := range tables {
 		for key, raw := range table {
 			if key == "_" {
 				continue
 			}
+
 			switch v := raw.(type) {
 			case string:
 				env[key] = v

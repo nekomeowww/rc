@@ -14,6 +14,10 @@ import (
 )
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
@@ -21,11 +25,16 @@ func main() {
 	if err == nil {
 		err = command.ExecuteContext(ctx)
 	}
+
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "rcctl: error: %v\n", err)
+
 		if exitError, ok := err.(interface{ ExitCode() int }); ok {
-			os.Exit(exitError.ExitCode())
+			return exitError.ExitCode()
 		}
-		os.Exit(2)
+
+		return 2
 	}
+
+	return 0
 }

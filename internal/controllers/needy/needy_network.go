@@ -169,11 +169,14 @@ func actorProxyPolicy(actor *workspacesv1alpha1.Actor, proxy *workspacesv1alpha1
 	if err != nil {
 		return nil, fmt.Errorf("parse proxy URL: %w", err)
 	}
+
 	port, err := strconv.ParseInt(parsed.Port(), 10, 32)
 	if err != nil || port <= 0 || port > 65535 {
 		return nil, fmt.Errorf("proxy URL %s has no valid port", proxy.URL)
 	}
+
 	var peer networkingv1.NetworkPolicyPeer
+
 	switch address := net.ParseIP(parsed.Hostname()); {
 	case proxy.PodSelector != nil:
 		peer = networkingv1.NetworkPolicyPeer{PodSelector: proxy.PodSelector.DeepCopy()}
@@ -182,6 +185,7 @@ func actorProxyPolicy(actor *workspacesv1alpha1.Actor, proxy *workspacesv1alpha1
 		if address.To4() == nil {
 			bits = 128
 		}
+
 		peer = networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: fmt.Sprintf("%s/%d", address, bits)}}
 	default:
 		return nil, nil
@@ -212,12 +216,14 @@ func (r *Reconciler) ensureNetworkPolicies(ctx context.Context, namespace string
 		needyDaemonPolicy(r.Config, namespace),
 	} {
 		policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: desired.Name}}
-		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, policy, func() error {
+
+		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, policy, func() error {
 			policy.Labels = desired.Labels
 			policy.Spec = desired.Spec
 
 			return nil
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("ensure NetworkPolicy %s: %w", desired.Name, err)
 		}
 	}

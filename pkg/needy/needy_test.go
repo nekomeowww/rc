@@ -30,6 +30,8 @@ import (
 const testWorkspaceRunner = "ws-dev"
 
 func TestComposeProfilePlacesEveryPart(t *testing.T) {
+	t.Parallel()
+
 	text := `extends: builtin:opencode
 actor:
   workspace:
@@ -53,7 +55,9 @@ commands:
 	assert.Equal(t, "builtin:opencode", *decoded.Extends)
 	assert.Equal(t, &profile.RunnerSelector{Name: "actor-1"}, decoded.Actor.Runner)
 	require.NotNil(t, decoded.Actor.Workspace, "the profile's own settings are kept")
+
 	native := profile.ExecutorDriverNative
+
 	assert.Equal(t, &profile.RunnerSelector{Name: testWorkspaceRunner}, decoded.Executors["ws"].Runner)
 	assert.Equal(t, &native, decoded.Executors["ws"].Driver)
 	assert.Equal(t, &profile.RunnerSelector{Name: "ws-build"}, decoded.Executors["build"].Runner)
@@ -62,6 +66,8 @@ commands:
 }
 
 func TestComposeProfileBuiltin(t *testing.T) {
+	t.Parallel()
+
 	composed, err := ComposeProfile(BuiltinProfile("codex"), "actor-1", nil)
 	require.NoError(t, err)
 
@@ -73,7 +79,10 @@ func TestComposeProfileBuiltin(t *testing.T) {
 }
 
 func TestComposeProfileRefusesUnsafeProfiles(t *testing.T) {
+	t.Parallel()
+
 	const parent = "extends: builtin:opencode\n"
+
 	cases := map[string]struct {
 		text     string
 		bindings map[string]string
@@ -111,6 +120,8 @@ func TestComposeProfileRefusesUnsafeProfiles(t *testing.T) {
 	}
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			_, err := ComposeProfile(test.text, "actor-1", test.bindings)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), test.message)
@@ -119,16 +130,20 @@ func TestComposeProfileRefusesUnsafeProfiles(t *testing.T) {
 }
 
 func TestSecrets(t *testing.T) {
+	t.Parallel()
+
 	secret, err := NewSecret()
 	require.NoError(t, err)
 	assert.Len(t, secret, 43, "32 bytes in unpadded base64url")
 	assert.True(t, IsSecret(secret))
+
 	other, err := NewSecret()
 	require.NoError(t, err)
 	assert.NotEqual(t, secret, other)
 
 	assert.False(t, IsSecret(""))
 	assert.False(t, IsSecret(secret[:40]), "fewer than 32 bytes")
+
 	prefixed := "needy-runner.ws-dev." + strings.Repeat("a", 64)
 	assert.False(t, IsSecret(prefixed), "a prefixed credential is not a plain secret")
 
@@ -137,12 +152,16 @@ func TestSecrets(t *testing.T) {
 }
 
 func TestMintedCredentials(t *testing.T) {
+	t.Parallel()
+
 	minted := "needy-runner.actor-1." + strings.Repeat("a", 64)
 	assert.True(t, IsMintedCredential(minted, "actor-1"))
 	assert.False(t, IsMintedCredential(minted, "actor"))
 }
 
 func TestDaemonAndRunnerCommands(t *testing.T) {
+	t.Parallel()
+
 	daemon := DaemonServeCommand(DaemonServeOptions{
 		ControlListen:     "tcp://0.0.0.0:7400",
 		GatewayListen:     "tcp://0.0.0.0:7401",
@@ -175,6 +194,8 @@ func TestDaemonAndRunnerCommands(t *testing.T) {
 }
 
 func TestStaticClients(t *testing.T) {
+	t.Parallel()
+
 	token, err := NewSecret()
 	require.NoError(t, err)
 
@@ -190,6 +211,8 @@ func TestStaticClients(t *testing.T) {
 }
 
 func TestRunnersFileIsSorted(t *testing.T) {
+	t.Parallel()
+
 	data, err := RunnersFile([]StaticRunner{
 		{
 			Name:           "ws-b",

@@ -15,6 +15,7 @@ const kubeconfigFlagName = "--kubeconfig"
 
 func TestResolveUsesExplicitKubeconfigOverrides(t *testing.T) {
 	t.Parallel()
+
 	const contextName = "first"
 
 	kubeconfigPath := filepath.Join(t.TempDir(), "config")
@@ -52,7 +53,9 @@ func TestResolveUsesExplicitKubeconfigOverrides(t *testing.T) {
 
 func TestResolveWithIdentityReturnsSelectedContext(t *testing.T) {
 	t.Parallel()
+
 	const contextName = "workspace-context"
+
 	kubeconfigPath := filepath.Join(t.TempDir(), "config")
 	require.NoError(t, clientcmd.WriteToFile(clientcmdapi.Config{
 		Clusters:  map[string]*clientcmdapi.Cluster{"cluster": {Server: "https://127.0.0.1:6443"}},
@@ -62,6 +65,7 @@ func TestResolveWithIdentityReturnsSelectedContext(t *testing.T) {
 		}},
 		CurrentContext: contextName,
 	}, kubeconfigPath), "write kubeconfig fixture")
+
 	flags := NewFlags()
 	flagSet := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	flags.AddFlags(flagSet)

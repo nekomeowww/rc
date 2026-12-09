@@ -59,6 +59,7 @@ func (indicator *Indicator) Stop() {
 	if indicator == nil || indicator.spinner == nil {
 		return
 	}
+
 	indicator.spinner.Stop()
 }
 
@@ -69,5 +70,6 @@ func (indicator *Indicator) Warn(message string) {
 		indicator.spinner.Stop()
 		defer indicator.spinner.Start()
 	}
+
 	_, _ = fmt.Fprintln(indicator.writer, message)
 }

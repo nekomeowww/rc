@@ -313,6 +313,7 @@ func TestDetectBenchmarkRepositories(t *testing.T) {
 				if err != nil || d.IsDir() {
 					return err
 				}
+
 				data, err := os.ReadFile(path.Join(root, name))
 				fsys[name] = &fstest.MapFile{
 					Data: data,
@@ -321,6 +322,7 @@ func TestDetectBenchmarkRepositories(t *testing.T) {
 				return err
 			})
 			require.NoError(t, err)
+
 			for name, body := range tc.extraFiles {
 				fsys[name] = &fstest.MapFile{
 					Data: []byte(body),
@@ -334,6 +336,7 @@ func TestDetectBenchmarkRepositories(t *testing.T) {
 			for _, r := range results {
 				gotResults = append(gotResults, describeResult(r))
 			}
+
 			assert.Equal(t, tc.wantResults, gotResults)
 
 			spec, err := envspec.NewFromDetection(results)
@@ -341,13 +344,17 @@ func TestDetectBenchmarkRepositories(t *testing.T) {
 				require.NoError(t, err)
 			} else {
 				var incomplete *envspec.IncompleteError
+
 				require.ErrorAs(t, err, &incomplete)
+
 				fields := make([]string, 0, len(incomplete.Omissions))
 				for _, o := range incomplete.Omissions {
 					fields = append(fields, o.Field)
 				}
+
 				assert.Equal(t, tc.wantOmitted, fields)
 			}
+
 			assert.Equal(t, tc.wantSpec, describeSpec(spec))
 		})
 	}
@@ -358,35 +365,46 @@ func describeResult(r detect.Result) string {
 	if r.Dir != "" {
 		fmt.Fprintf(&b, "%s: ", r.Dir)
 	}
+
 	fmt.Fprintf(&b, "%s %s", r.Group, r.Name)
+
 	switch {
 	case r.ResolvedAtBuild:
 		b.WriteString(" resolved at build")
 	case r.Version != "":
 		fmt.Fprintf(&b, "@%s", r.Version)
 	}
+
 	for _, v := range r.ExtraVersions {
 		fmt.Fprintf(&b, " +%s", v)
 	}
+
 	if len(r.Platforms) > 0 {
 		fmt.Fprintf(&b, " platforms=%v", r.Platforms)
 	}
+
 	if r.EnvName != "" {
 		fmt.Fprintf(&b, " env=%s", r.EnvName)
 	}
+
 	fmt.Fprintf(&b, " (%s: %s)", r.Detector, r.Source)
+
 	if r.LockFile != "" {
 		fmt.Fprintf(&b, " lock=%s", r.LockFile)
 	}
+
 	if len(r.Provides) > 0 {
 		fmt.Fprintf(&b, " provides=%v", r.Provides)
 	}
+
 	if len(r.Env) > 0 {
 		fmt.Fprintf(&b, " env=%v", slices.Sorted(maps.Keys(r.Env)))
 	}
+
 	if len(r.Plugins) > 0 {
 		fmt.Fprintf(&b, " plugins=%v", slices.Sorted(maps.Keys(r.Plugins)))
 	}
+
 	if r.Ignored != "" {
 		fmt.Fprintf(&b, " ignored: %s", r.Ignored)
 	}
@@ -396,22 +414,28 @@ func describeResult(r detect.Result) string {
 
 func describeSpec(spec *envspec.EnvSpec) []string {
 	var out []string
+
 	for _, ov := range spec.Overlays {
 		line := "overlay " + ov.Name
 		if ov.EnvName != "" {
 			line += " env=" + ov.EnvName
 		}
+
 		if ov.LockPath != "" {
 			line += " lock=" + ov.LockPath
 		}
+
 		out = append(out, line)
 	}
+
 	if spec.UserSpace == nil {
 		return out
 	}
+
 	if spec.UserSpace.ToolManager != "" {
 		out = append(out, "toolManager "+string(spec.UserSpace.ToolManager))
 	}
+
 	for _, name := range slices.Sorted(maps.Keys(spec.UserSpace.Tools)) {
 		out = append(out, "tool "+name+"@"+spec.UserSpace.Tools[name])
 	}

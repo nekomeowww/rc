@@ -39,6 +39,7 @@ func OpenOutputFile(dir, name string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open output dir: %w", err)
 	}
+
 	defer func() {
 		_ = root.Close()
 	}()
@@ -47,11 +48,17 @@ func OpenOutputFile(dir, name string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, fmt.Errorf("stat %s: %w", name, err)
 	}
+
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s in the output dir is a %s, not a regular file", name, describeMode(info.Mode()))
 	}
 
-	return root.Open(name)
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", name, err)
+	}
+
+	return file, nil
 }
 
 func describeMode(m fs.FileMode) string {
@@ -77,12 +84,17 @@ func copyFeatures(features []feature.Prepared, dir string) ([]feature.Prepared, 
 	if len(features) == 0 {
 		return features, nil
 	}
+
 	out := make([]feature.Prepared, len(features))
+
 	for i, pf := range features {
 		dst := filepath.Join(dir, filepath.Base(pf.Dir))
-		if err := os.CopyFS(dst, os.DirFS(pf.Dir)); err != nil && !errors.Is(err, fs.ErrExist) {
+
+		err := os.CopyFS(dst, os.DirFS(pf.Dir))
+		if err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, fmt.Errorf("copy feature %s: %w", pf.Ref, err)
 		}
+
 		pf.Dir = dst
 		out[i] = pf
 	}

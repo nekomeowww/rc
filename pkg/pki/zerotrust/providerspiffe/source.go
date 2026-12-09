@@ -47,10 +47,12 @@ func NewX509Source(ctx context.Context, socketAddr string) (*workloadapi.X509Sou
 	if socketAddr == "" {
 		socketAddr = DefaultSocketAddr
 	}
+
 	src, err := workloadapi.NewX509Source(ctx, workloadapi.WithClientOptions(workloadapi.WithAddr(socketAddr)))
 	if err != nil {
 		return nil, fmt.Errorf("initialize SPIFFE X509Source (%s): %w", socketAddr, err)
 	}
+
 	return src, nil
 }
 
@@ -66,6 +68,7 @@ func NewProvider(src X509Source) (*Provider, error) {
 	if src == nil {
 		return nil, errors.New("SPIFFE X509Source is required")
 	}
+
 	return &Provider{source: src}, nil
 }
 
@@ -80,6 +83,7 @@ func (p *Provider) MTLSServerConfig(allowedClientID string, nextProtos []string)
 	if err != nil {
 		return nil, fmt.Errorf("parse allowed client SPIFFE ID: %w", err)
 	}
+
 	return MTLSServerConfig(p.source, id, nextProtos), nil
 }
 
@@ -89,6 +93,7 @@ func (p *Provider) MTLSClientConfig(targetID string, nextProtos []string) (*tls.
 	if err != nil {
 		return nil, fmt.Errorf("parse target SPIFFE ID: %w", err)
 	}
+
 	return MTLSClientConfig(p.source, id, nextProtos), nil
 }
 
@@ -97,7 +102,13 @@ func (p *Provider) Close() error {
 	if p.source == nil {
 		return nil
 	}
-	return p.source.Close()
+
+	wrapErr := p.source.Close()
+	if wrapErr != nil {
+		return fmt.Errorf("close: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // StaticSource is an in-memory X509Source backed by a fixed SVID and bundle set,
@@ -122,7 +133,7 @@ func (s *StaticSource) GetX509SVID() (*x509svid.SVID, error) {
 
 // GetX509BundleForTrustDomain returns the trust bundle for the given trust domain.
 func (s *StaticSource) GetX509BundleForTrustDomain(td spiffeid.TrustDomain) (*x509bundle.Bundle, error) {
-	return s.bundles.GetX509BundleForTrustDomain(td)
+	return s.bundles.GetX509BundleForTrustDomain(td) //nolint:wrapcheck // direct x509bundle.Source adapter
 }
 
 // Close is a no-op for StaticSource.

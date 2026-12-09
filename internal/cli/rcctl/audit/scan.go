@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,8 +16,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	repositories "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	workspaces "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
 const (
@@ -43,49 +44,67 @@ const (
 // Callers must provide an uncached client.Reader. Unavailable lists become
 // unknown observations; cancellation and invalid policy are returned as errors.
 func Scan(ctx context.Context, reader client.Reader, namespace string, policy Policy, now time.Time) (Report, error) {
-	if err := validatePolicy(policy); err != nil {
+	err := validatePolicy(policy)
+	if err != nil {
 		return Report{}, err
 	}
+
 	inventory, err := scanInventory(ctx, reader, namespace, now)
 	if err != nil {
 		return Report{}, err
 	}
+
 	return Report{Inventory: inventory, Summary: summarize(inventory), Findings: diagnose(inventory, policy)}, nil
 }
 
 // scanInventory performs doctor's single pass over every evidence kind.
 func scanInventory(ctx context.Context, reader client.Reader, namespace string, now time.Time) (Inventory, error) {
 	inventory := Inventory{Namespace: namespace, ObservedAt: metav1.NewTime(now.UTC().Truncate(time.Second)), Complete: true, Resources: []Resource{}, Coverage: []Observation{}}
+
 	for _, list := range evidenceLists() {
-		if err := ctx.Err(); err != nil {
-			return Inventory{}, err
+		err := ctx.Err()
+		if err != nil {
+			return Inventory{}, fmt.Errorf("err: %w", err)
 		}
+
 		gvk := list.GetObjectKind().GroupVersionKind()
+
 		observation := Observation{Kind: strings.TrimSuffix(gvk.Kind, "List"), APIVersion: gvk.GroupVersion().String(), Complete: true}
-		if err := reader.List(ctx, list, client.InNamespace(namespace)); err != nil {
+
+		err = reader.List(ctx, list, client.InNamespace(namespace))
+		if err != nil {
 			observation.Complete = false
 			observation.Error = err.Error()
 			inventory.Complete = false
-		} else if err := meta.EachListItem(list, func(object runtime.Object) error {
-			resource, ok := object.(client.Object)
-			if !ok {
-				return fmt.Errorf("unexpected inventory object %T", object)
+		} else {
+			err = meta.EachListItem(list, func(object runtime.Object) error {
+				resource, ok := object.(client.Object)
+				if !ok {
+					return fmt.Errorf("unexpected inventory object %T", object)
+				}
+
+				inventory.Resources = append(inventory.Resources, project(resource, observation.APIVersion, observation.Kind))
+
+				return nil
+			})
+			if err != nil {
+				return Inventory{}, fmt.Errorf("each list item: %w", err)
 			}
-			inventory.Resources = append(inventory.Resources, project(resource, observation.APIVersion, observation.Kind))
-			return nil
-		}); err != nil {
-			return Inventory{}, err
 		}
+
 		inventory.Coverage = append(inventory.Coverage, observation)
 	}
+
 	slices.SortFunc(inventory.Resources, func(a, b Resource) int { return strings.Compare(key(a.ObjectRef), key(b.ObjectRef)) })
+
 	return inventory, nil
 }
 
 func validatePolicy(policy Policy) error {
 	if policy.UnusedFor <= 0 || policy.UnhealthyFor <= 0 || policy.LargePVCBytes <= 0 {
-		return fmt.Errorf("audit ages and requested-capacity threshold must be positive")
+		return errors.New("audit ages and requested-capacity threshold must be positive")
 	}
+
 	return nil
 }
 
@@ -94,24 +113,27 @@ func evidenceLists() []client.ObjectList {
 		list      client.ObjectList
 		api, kind string
 	}{
-		{&repositories.RepositoryList{}, repoAPI, "RepositoryList"},
-		{&repositories.WorktreeList{}, repoAPI, "WorktreeList"},
-		{&repositories.WorktreeExecList{}, repoAPI, "WorktreeExecList"},
-		{&repositories.RepositoryExecList{}, repoAPI, "RepositoryExecList"},
-		{&repositories.RepositorySyncList{}, repoAPI, "RepositorySyncList"},
-		{&workspaces.WorkspaceList{}, workspaceAPI, "WorkspaceList"},
-		{&workspaces.WorkspaceEnvironmentList{}, workspaceAPI, "WorkspaceEnvironmentList"},
-		{&workspaces.WorkspaceExecList{}, workspaceAPI, "WorkspaceExecList"},
+		{&repositoriesv1alpha1.RepositoryList{}, repoAPI, "RepositoryList"},
+		{&repositoriesv1alpha1.WorktreeList{}, repoAPI, "WorktreeList"},
+		{&repositoriesv1alpha1.WorktreeExecList{}, repoAPI, "WorktreeExecList"},
+		{&repositoriesv1alpha1.RepositoryExecList{}, repoAPI, "RepositoryExecList"},
+		{&repositoriesv1alpha1.RepositorySyncList{}, repoAPI, "RepositorySyncList"},
+		{&workspacesv1alpha1.WorkspaceList{}, workspaceAPI, "WorkspaceList"},
+		{&workspacesv1alpha1.WorkspaceEnvironmentList{}, workspaceAPI, "WorkspaceEnvironmentList"},
+		{&workspacesv1alpha1.WorkspaceExecList{}, workspaceAPI, "WorkspaceExecList"},
 		{&corev1.PersistentVolumeClaimList{}, "v1", "PersistentVolumeClaimList"},
 		{&corev1.PodList{}, "v1", "PodList"},
 		{&corev1.EventList{}, "v1", "EventList"},
 		{&batchv1.JobList{}, "batch/v1", "JobList"},
 	}
+
 	result := make([]client.ObjectList, 0, len(lists))
+
 	for _, item := range lists {
 		item.list.GetObjectKind().SetGroupVersionKind(schema.FromAPIVersionAndKind(item.api, item.kind))
 		result = append(result, item.list)
 	}
+
 	return result
 }
 
@@ -120,9 +142,11 @@ func project(object client.Object, api, kind string) Resource {
 	for _, owner := range r.Owners {
 		r.References = append(r.References, Reference{Relation: ownerRelation, Target: ObjectRef{APIVersion: owner.APIVersion, Kind: owner.Kind, Namespace: r.Namespace, Name: owner.Name, UID: owner.UID}})
 	}
+
 	projectRC(&r, object)
 	projectKubernetes(&r, object)
 	slices.Sort(r.Finalizers)
+
 	return r
 }
 
@@ -130,64 +154,69 @@ func (r *Resource) reference(api, kind, name, relation string) {
 	if name == "" {
 		return
 	}
+
 	r.References = append(r.References, Reference{Target: ObjectRef{APIVersion: api, Kind: kind, Namespace: r.Namespace, Name: name}, Relation: relation})
 }
 
-func projectRC(r *Resource, object client.Object) {
-	switch o := object.(type) {
-	case *repositories.Worktree:
-		r.Conditions, r.ObservedGeneration, r.Locked = o.Status.Conditions, o.Status.ObservedGeneration, o.Spec.Lock
-		r.reference(repoAPI, repositoryKind, o.Spec.RepositoryRef.Name, "source")
-		r.storage(o.Status.VolumeClaimName)
-		r.reference("batch/v1", jobKind, o.Status.JobName, "bootstrap")
-		r.holders(o.Status.UsedBy)
-	case *repositories.Repository:
-		r.Conditions, r.ObservedGeneration = o.Status.Conditions, o.Status.ObservedGeneration
-		r.storage(o.Status.VolumeClaimName)
-		if o.Status.Access != nil {
-			r.holders(o.Status.Access.Holders)
+func projectRC(res *Resource, object client.Object) {
+	switch opts := object.(type) {
+	case *repositoriesv1alpha1.Worktree:
+		res.Conditions, res.ObservedGeneration, res.Locked = opts.Status.Conditions, opts.Status.ObservedGeneration, opts.Spec.Lock
+		res.reference(repoAPI, repositoryKind, opts.Spec.RepositoryRef.Name, "source")
+		res.storage(opts.Status.VolumeClaimName)
+		res.reference("batch/v1", jobKind, opts.Status.JobName, "bootstrap")
+		res.holders(opts.Status.UsedBy)
+	case *repositoriesv1alpha1.Repository:
+		res.Conditions, res.ObservedGeneration = opts.Status.Conditions, opts.Status.ObservedGeneration
+		res.storage(opts.Status.VolumeClaimName)
+
+		if opts.Status.Access != nil {
+			res.holders(opts.Status.Access.Holders)
 		}
-	case *workspaces.Workspace:
-		r.Conditions, r.ObservedGeneration, r.Phase = o.Status.Conditions, o.Status.ObservedGeneration, string(o.Spec.DesiredState)
-		r.Lifecycle = o.Status.Lifecycle
+	case *workspacesv1alpha1.Workspace:
+		res.Conditions, res.ObservedGeneration, res.Phase = opts.Status.Conditions, opts.Status.ObservedGeneration, string(opts.Spec.DesiredState)
+		res.Lifecycle = opts.Status.Lifecycle
 		// Darwin Workspaces use node-local host storage and publish no PVC.
-		if o.Spec.OS != corev1.OSName("darwin") {
-			r.storage(o.Status.HomeVolumeClaimName)
+		if opts.Spec.OS != corev1.OSName("darwin") {
+			res.storage(opts.Status.HomeVolumeClaimName)
 		}
-		r.reference("v1", podKind, o.Status.RuntimePodName, runtimeRelation)
-		for _, mount := range o.Spec.Mounts {
+
+		res.reference("v1", podKind, opts.Status.RuntimePodName, runtimeRelation)
+
+		for _, mount := range opts.Spec.Mounts {
 			if mount.WorktreeRef != nil {
-				r.reference(repoAPI, worktreeKind, mount.WorktreeRef.Name, mountRelation)
+				res.reference(repoAPI, worktreeKind, mount.WorktreeRef.Name, mountRelation)
 			}
+
 			if mount.RepositoryRef != nil {
-				r.reference(repoAPI, repositoryKind, mount.RepositoryRef.Name, mountRelation)
+				res.reference(repoAPI, repositoryKind, mount.RepositoryRef.Name, mountRelation)
 			}
 		}
-	case *workspaces.WorkspaceEnvironment:
-		r.Conditions, r.ObservedGeneration = o.Status.Conditions, o.Status.ObservedGeneration
-		r.reference("v1", pvcKind, o.Status.CurrentVolumeClaimName, pvcRelation)
-		r.reference("v1", pvcKind, o.Status.DraftVolumeClaimName, pvcRelation)
-		r.reference("v1", podKind, o.Status.EditorPodName, runtimeRelation)
-	case *workspaces.WorkspaceExec:
-		r.Conditions, r.ObservedGeneration = o.Status.Conditions, o.Status.ObservedGeneration
-		r.Phase, r.CompletedAt, r.AttachedClients = string(o.Status.Phase), o.Status.CompletedAt, o.Status.AttachedClients
-		r.Terminal = o.Status.Phase.Terminal()
-		r.reference(workspaceAPI, string(o.Spec.TargetRef.Kind), o.Spec.TargetRef.Name, "execution")
-	case *repositories.WorktreeExec:
-		r.Conditions = o.Status.Conditions
-		r.reference(repoAPI, worktreeKind, o.Spec.WorktreeRef.Name, "execution")
-		r.reference("batch/v1", jobKind, o.Status.JobName, "execution-job")
-		projectResult(r, o.Status.CompletedAt)
-	case *repositories.RepositoryExec:
-		r.Conditions = o.Status.Conditions
-		r.reference(repoAPI, repositoryKind, o.Spec.RepositoryRef.Name, "execution")
-		r.reference("batch/v1", jobKind, o.Status.JobName, "execution-job")
-		projectResult(r, o.Status.CompletedAt)
-	case *repositories.RepositorySync:
-		r.Conditions = o.Status.Conditions
-		r.reference(repoAPI, repositoryKind, o.Spec.RepositoryRef.Name, "execution")
-		r.reference("batch/v1", jobKind, o.Status.JobName, "execution-job")
-		projectResult(r, o.Status.CompletedAt)
+	case *workspacesv1alpha1.WorkspaceEnvironment:
+		res.Conditions, res.ObservedGeneration = opts.Status.Conditions, opts.Status.ObservedGeneration
+		res.reference("v1", pvcKind, opts.Status.CurrentVolumeClaimName, pvcRelation)
+		res.reference("v1", pvcKind, opts.Status.DraftVolumeClaimName, pvcRelation)
+		res.reference("v1", podKind, opts.Status.EditorPodName, runtimeRelation)
+	case *workspacesv1alpha1.WorkspaceExec:
+		res.Conditions, res.ObservedGeneration = opts.Status.Conditions, opts.Status.ObservedGeneration
+		res.Phase, res.CompletedAt, res.AttachedClients = string(opts.Status.Phase), opts.Status.CompletedAt, opts.Status.AttachedClients
+		res.Terminal = opts.Status.Phase.Terminal()
+		res.reference(workspaceAPI, string(opts.Spec.TargetRef.Kind), opts.Spec.TargetRef.Name, "execution")
+	case *repositoriesv1alpha1.WorktreeExec:
+		res.Conditions = opts.Status.Conditions
+		res.reference(repoAPI, worktreeKind, opts.Spec.WorktreeRef.Name, "execution")
+		res.reference("batch/v1", jobKind, opts.Status.JobName, "execution-job")
+		projectResult(res, opts.Status.CompletedAt)
+	case *repositoriesv1alpha1.RepositoryExec:
+		res.Conditions = opts.Status.Conditions
+		res.reference(repoAPI, repositoryKind, opts.Spec.RepositoryRef.Name, "execution")
+		res.reference("batch/v1", jobKind, opts.Status.JobName, "execution-job")
+		projectResult(res, opts.Status.CompletedAt)
+	case *repositoriesv1alpha1.RepositorySync:
+		res.Conditions = opts.Status.Conditions
+		res.reference(repoAPI, repositoryKind, opts.Spec.RepositoryRef.Name, "execution")
+		res.reference("batch/v1", jobKind, opts.Status.JobName, "execution-job")
+		projectResult(res, opts.Status.CompletedAt)
 	}
 }
 
@@ -200,13 +229,15 @@ func (r *Resource) storage(name string) {
 
 // holders records the published holders and references each one by UID, so
 // doctor attributes a Worktree or Repository to the resources that hold it.
-func (r *Resource) holders(holders []repositories.UsageReference) {
+func (r *Resource) holders(holders []repositoriesv1alpha1.UsageReference) {
 	r.Holders = slices.Clone(holders)
+
 	for _, holder := range holders {
 		api := repoAPI
 		if holder.Kind == workspaceKind {
 			api = workspaceAPI
 		}
+
 		r.References = append(r.References, Reference{Relation: holderRelation, Target: ObjectRef{APIVersion: api, Kind: holder.Kind, Namespace: r.Namespace, Name: holder.Name, UID: holder.UID}})
 	}
 }
@@ -215,47 +246,54 @@ func (r *Resource) holders(holders []repositories.UsageReference) {
 // record without status.completedAt stays undated, which keeps it active for
 // age-based evidence.
 func projectResult(r *Resource, completedAt *metav1.Time) {
-	condition := meta.FindStatusCondition(r.Conditions, repositories.WorktreeExecConditionSucceeded)
+	condition := meta.FindStatusCondition(r.Conditions, repositoriesv1alpha1.WorktreeExecConditionSucceeded)
 	if condition == nil || (condition.Status != metav1.ConditionTrue && condition.Status != metav1.ConditionFalse) {
 		return
 	}
+
 	r.Terminal = true
 	r.CompletedAt = completedAt
-	r.Phase = string(workspaces.WorkspaceExecPhaseSucceeded)
+
+	r.Phase = string(workspacesv1alpha1.WorkspaceExecPhaseSucceeded)
+
 	if condition.Status == metav1.ConditionFalse {
-		r.Phase = string(workspaces.WorkspaceExecPhaseFailed)
+		r.Phase = string(workspacesv1alpha1.WorkspaceExecPhaseFailed)
 	}
 }
 
-func projectKubernetes(r *Resource, object client.Object) {
-	switch o := object.(type) {
+func projectKubernetes(res *Resource, object client.Object) {
+	switch opts := object.(type) {
 	case *corev1.PersistentVolumeClaim:
-		r.Phase = string(o.Status.Phase)
-		if q, ok := o.Spec.Resources.Requests[corev1.ResourceStorage]; ok {
+		res.Phase = string(opts.Status.Phase)
+
+		if q, ok := opts.Spec.Resources.Requests[corev1.ResourceStorage]; ok {
 			n := q.Value()
-			r.RequestedBytes = &n
+			res.RequestedBytes = &n
 		}
-		if q, ok := o.Status.Capacity[corev1.ResourceStorage]; ok {
+
+		if q, ok := opts.Status.Capacity[corev1.ResourceStorage]; ok {
 			n := q.Value()
-			r.CapacityBytes = &n
+			res.CapacityBytes = &n
 		}
-		if o.Spec.StorageClassName != nil {
-			r.StorageClass = *o.Spec.StorageClassName
+
+		if opts.Spec.StorageClassName != nil {
+			res.StorageClass = *opts.Spec.StorageClassName
 		}
 	case *corev1.Pod:
-		r.Phase, r.Reason, r.Message = string(o.Status.Phase), o.Status.Reason, o.Status.Message
-		r.Terminal = o.Status.Phase == corev1.PodSucceeded || o.Status.Phase == corev1.PodFailed
-		projectVolumes(r, o.Spec.Volumes)
+		res.Phase, res.Reason, res.Message = string(opts.Status.Phase), opts.Status.Reason, opts.Status.Message
+		res.Terminal = opts.Status.Phase == corev1.PodSucceeded || opts.Status.Phase == corev1.PodFailed
+		projectVolumes(res, opts.Spec.Volumes)
 	case *batchv1.Job:
-		for _, c := range o.Status.Conditions {
+		for _, c := range opts.Status.Conditions {
 			if (c.Type == batchv1.JobComplete || c.Type == batchv1.JobFailed) && c.Status == corev1.ConditionTrue {
-				r.Terminal, r.Phase, r.CompletedAt = true, string(c.Type), &c.LastTransitionTime
+				res.Terminal, res.Phase, res.CompletedAt = true, string(c.Type), &c.LastTransitionTime
 			}
 		}
-		projectVolumes(r, o.Spec.Template.Spec.Volumes)
+
+		projectVolumes(res, opts.Spec.Template.Spec.Volumes)
 	case *corev1.Event:
-		r.Reason, r.Phase, r.Message = o.Reason, o.Type, o.Message
-		r.References = append(r.References, Reference{Relation: "event", Target: ObjectRef{APIVersion: o.InvolvedObject.APIVersion, Kind: o.InvolvedObject.Kind, Namespace: o.InvolvedObject.Namespace, Name: o.InvolvedObject.Name, UID: o.InvolvedObject.UID}})
+		res.Reason, res.Phase, res.Message = opts.Reason, opts.Type, opts.Message
+		res.References = append(res.References, Reference{Relation: "event", Target: ObjectRef{APIVersion: opts.InvolvedObject.APIVersion, Kind: opts.InvolvedObject.Kind, Namespace: opts.InvolvedObject.Namespace, Name: opts.InvolvedObject.Name, UID: opts.InvolvedObject.UID}})
 	}
 }
 

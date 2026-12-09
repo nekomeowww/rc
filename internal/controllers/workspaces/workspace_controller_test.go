@@ -62,6 +62,7 @@ func TestWorkspaceCreatesHomeWhileWorktreeIsProvisioning(t *testing.T) {
 	requirements.NoError(rbacv1.AddToScheme(scheme))
 	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme))
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme))
+
 	worktree := &repositoriesv1alpha1.Worktree{
 		ObjectMeta: metav1.ObjectMeta{Name: "pending-worktree", Namespace: testNamespace},
 		Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: lifecycleRepositoryTestName}},
@@ -86,6 +87,7 @@ func TestWorkspaceCreatesHomeWhileWorktreeIsProvisioning(t *testing.T) {
 
 	_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
 	requirements.NoError(err)
+
 	home := new(corev1.PersistentVolumeClaim)
 	requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKey{Namespace: workspace.Namespace, Name: "workspace-" + workspace.Name + "-home"}, home), "home PVC starts provisioning without waiting for the Worktree")
 }
@@ -101,6 +103,7 @@ func TestWorkspaceRuntimeUsesDeferredWorktreeAndLifecycleActions(t *testing.T) {
 	requirements.NoError(rbacv1.AddToScheme(scheme))
 	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme))
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme))
+
 	worktree := &repositoriesv1alpha1.Worktree{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "deferred-worktree", Namespace: testNamespace, UID: types.UID("deferred-worktree-uid"),
@@ -150,6 +153,7 @@ func TestWorkspaceRuntimeUsesDeferredWorktreeAndLifecycleActions(t *testing.T) {
 
 	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	requirements.NoError(err)
+
 	pod := new(corev1.Pod)
 	requirements.NoError(kubeClient.Get(ctx, key, pod))
 	requirements.Len(pod.Spec.InitContainers, 4, "run deferred Git bootstrap before user initializers")
@@ -187,7 +191,9 @@ func TestWorkspaceRuntimeUsesDeferredWorktreeAndLifecycleActions(t *testing.T) {
 
 func TestWorkspaceMountsExplicitWorktreeMetadataAtStableVolumeRoot(t *testing.T) {
 	t.Parallel()
+
 	const mountName = "source"
+
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	ctx := context.Background()
@@ -195,6 +201,7 @@ func TestWorkspaceMountsExplicitWorktreeMetadataAtStableVolumeRoot(t *testing.T)
 	requirements.NoError(corev1.AddToScheme(scheme))
 	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme))
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme))
+
 	worktree := &repositoriesv1alpha1.Worktree{
 		ObjectMeta: metav1.ObjectMeta{Name: "explicit", Namespace: testNamespace},
 		Status: repositoriesv1alpha1.WorktreeStatus{
@@ -225,6 +232,7 @@ func TestWorkspaceMountsExplicitWorktreeMetadataAtStableVolumeRoot(t *testing.T)
 
 func TestWorkspaceInitializationFailureReportsCrashLoopExit(t *testing.T) {
 	t.Parallel()
+
 	pod := &corev1.Pod{Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{
 		Name: "rc-initialize-0",
 		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
@@ -254,6 +262,7 @@ func TestWorkspaceReconcilePinsRevisionRecordedOnHome(t *testing.T) {
 	requirements.NoError(rbacv1.AddToScheme(scheme), "register RBAC API types")
 	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "prepared", Namespace: testNamespace},
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
@@ -326,7 +335,9 @@ func TestWorkspaceReconcileRefusesAHomeOfAnotherEnvironment(t *testing.T) {
 	requirements.NoError(rbacv1.AddToScheme(scheme))
 	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme))
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme))
+
 	const image = "ghcr.io/example/workspace:home"
+
 	environment := func(name string) *workspacesv1alpha1.WorkspaceEnvironment {
 		return &workspacesv1alpha1.WorkspaceEnvironment{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
@@ -468,6 +479,7 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 
 	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	requirements.NoError(err, "create Workspace home clone")
+
 	home := new(corev1.PersistentVolumeClaim)
 	requirements.NoError(kubeClient.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: "workspace-" + workspace.Name + "-home"}, home), "get Workspace home PVC")
 	requirements.NotNil(home.Spec.DataSource, "Environment Workspace clones current PVC")
@@ -475,6 +487,7 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 
 	home.Status.Phase = corev1.ClaimBound
 	requirements.NoError(kubeClient.Status().Update(ctx, home), "mark Workspace home bound")
+
 	wrongRole := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: defaultWorkspaceServiceAccount, Namespace: workspace.Namespace}, Rules: []rbacv1.PolicyRule{{Resources: []string{"wrong"}, Verbs: []string{"get"}}}}
 	requirements.NoError(kubeClient.Create(ctx, wrongRole), "seed drifted shared Role")
 	_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -497,9 +510,11 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	assertions.Equal([]corev1.Capability{"ALL"}, pod.Spec.Containers[0].SecurityContext.Capabilities.Drop, "drop every runtime capability")
 	requirements.Len(pod.Spec.InitContainers, 1, "normal Workspace does not inject sudoers")
 	assertions.Equal(rcplatform.RCKubeInstallContainerName, pod.Spec.InitContainers[0].Name, "install only rc-kube")
+
 	for _, volume := range pod.Spec.Volumes {
 		assertions.NotEqual("sudoers", volume.Name, "normal Workspace has no sudoers volume")
 	}
+
 	assertions.Equal("/home/agent", pod.Spec.Containers[0].VolumeMounts[0].MountPath, "mount persistent home")
 	assertions.Equal("/workspace", pod.Spec.Containers[0].VolumeMounts[1].MountPath, "reserve the hot Worktree mount root")
 	assertions.Equal(corev1.MountPropagationHostToContainer, *pod.Spec.Containers[0].VolumeMounts[1].MountPropagation)
@@ -509,6 +524,7 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 		MountPath: "/opt/rc/envs/py",
 		ReadOnly:  true,
 	}, "mount the Prefix environment read-only under its own directory")
+
 	prefixClaim := new(corev1.PersistentVolumeClaim)
 	requirements.NoError(kubeClient.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: volumeclaim.WorkspaceEnvironmentName(workspace.Name, "py")}, prefixClaim), "clone the Prefix revision")
 	assertions.Equal([]corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, prefixClaim.Spec.AccessModes, "a clone belongs to one Workspace, which mounts it read-only")
@@ -518,14 +534,17 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 
 	serviceAccount := new(corev1.ServiceAccount)
 	requirements.NoError(kubeClient.Get(ctx, types.NamespacedName{Name: "rc-workspace", Namespace: workspace.Namespace}, serviceAccount), "get shared ServiceAccount")
+
 	role := new(rbacv1.Role)
 	requirements.NoError(kubeClient.Get(ctx, types.NamespacedName{Name: "rc-workspace", Namespace: workspace.Namespace}, role), "get shared Role")
 	assertions.Contains(role.Rules, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, Verbs: []string{verbGet}}, "nested rcctl can preflight storage with read-only access")
 	assertions.Contains(role.Rules[1].Resources, "workspaceexecs", "nested rcctl can manage process resources")
+
 	holders := worktreeHoldersOf(t, kubeClient, worktree)
 	requirements.Len(holders, 1, "claim each writable Worktree atomically")
 	assertions.Equal(workspace.UID, holders[0].UID, "Workspace UID holds the Worktree writer")
 	assertions.Equal(worktrees.Write, holders[0].Mode)
+
 	leases := new(coordinationv1.LeaseList)
 	requirements.NoError(kubeClient.List(ctx, leases, client.InNamespace(workspace.Namespace)))
 	assertions.Empty(leases.Items, "Worktree writers no longer use Leases")
@@ -562,12 +581,14 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	}
 	requirements.NoError(kubeClient.Create(ctx, activeProcess), "create active process")
 	requirements.NoError(kubeClient.Status().Update(ctx, activeProcess), "mark process running")
+
 	secondWorktree := worktree.DeepCopy()
 	secondWorktree.Name = "rc-other"
 	secondWorktree.UID = types.UID("second-worktree-uid")
 	secondWorktree.ResourceVersion = ""
 	requirements.NoError(kubeClient.Create(ctx, secondWorktree), "create second Worktree")
 	requirements.NoError(kubeClient.Status().Update(ctx, secondWorktree), "publish second Worktree status")
+
 	currentWorkspace := new(workspacesv1alpha1.Workspace)
 	requirements.NoError(kubeClient.Get(ctx, key, currentWorkspace), "get Workspace before topology edit")
 	originalMounts := append([]workspacesv1alpha1.WorkspaceMount(nil), currentWorkspace.Spec.Mounts...)
@@ -581,7 +602,9 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	currentWorkspace.Spec.Mounts = originalMounts
 	requirements.NoError(kubeClient.Update(ctx, currentWorkspace), "revert blocked topology edit")
 	requirements.NoError(kubeClient.Delete(ctx, activeProcess), "remove active process")
+
 	foreign := holdset.Holder{Kind: worktrees.KindWorkspace, Name: "another", UID: "another-workspace-uid", Mode: worktrees.Write}
+
 	requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
 	requirements.NoError(holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{foreign}}))
 	requirements.NoError(kubeClient.Update(ctx, worktree), "simulate Worktree writer loss")
@@ -601,10 +624,12 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "lost-source", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName}}}}}}
 	requirements.NoError(controllerutil.SetControllerReference(workspace, helper, scheme))
 	requirements.NoError(kubeClient.Create(ctx, helper))
+
 	for range 3 {
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		requirements.NoError(err, "reconcile lost Worktree writer")
 	}
+
 	assertions.True(apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKeyFromObject(helper), new(corev1.Pod))), "stop writing a Worktree whose writer was lost")
 }
 
@@ -617,6 +642,7 @@ func TestWorkspaceSuspendsAfterIdleTimeout(t *testing.T) {
 	requirements.NoError(rbacv1.AddToScheme(scheme), "register RBAC API types")
 	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+
 	now := metav1.NewTime(time.Now().Add(-time.Second))
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "idle", Namespace: testNamespace, UID: types.UID("workspace-uid")},
@@ -640,9 +666,11 @@ func TestWorkspaceSuspendsAfterIdleTimeout(t *testing.T) {
 	// the resulting desired state and confirms the compute has stopped.
 	_, retentionErr := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 	requirements.NoError(retentionErr)
+
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme}
 	_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}})
 	requirements.NoError(err, "reconcile idle Workspace")
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted), "get idle Workspace")
 	requirements.Equal(workspacesv1alpha1.WorkspaceDesiredStateSuspended, persisted.Spec.DesiredState, "release runtime compute after the idle timeout")
@@ -664,6 +692,7 @@ func TestWorkspaceNeverMutatesUnownedRuntimePod(t *testing.T) {
 			requirements.NoError(corev1.AddToScheme(scheme), "register core API types")
 			requirements.NoError(coordinationv1.AddToScheme(scheme), "register coordination API types")
 			requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+
 			automount := false
 			workspace := &workspacesv1alpha1.Workspace{
 				ObjectMeta: metav1.ObjectMeta{
@@ -698,9 +727,11 @@ func TestWorkspaceNeverMutatesUnownedRuntimePod(t *testing.T) {
 
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			requirements.NoError(err, "report runtime Pod ownership conflict")
+
 			persistedPod := new(corev1.Pod)
 			requirements.NoError(kubeClient.Get(ctx, key, persistedPod), "retain unowned same-name Pod")
 			requirements.Equal(foreignPod.UID, persistedPod.UID, "never replace the unowned Pod")
+
 			persistedWorkspace := new(workspacesv1alpha1.Workspace)
 			requirements.NoError(kubeClient.Get(ctx, key, persistedWorkspace), "get conflicted Workspace")
 			condition := meta.FindStatusCondition(persistedWorkspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
@@ -718,6 +749,7 @@ func TestWorkspaceDeletionLeavesUnownedSameNamePod(t *testing.T) {
 	requirements.NoError(corev1.AddToScheme(scheme), "register core API types")
 	requirements.NoError(coordinationv1.AddToScheme(scheme), "register coordination API types")
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{
 		Name: "delete-pod-conflict", Namespace: testNamespace, UID: types.UID("workspace-uid"),
 		Finalizers: []string{workspaceFinalizer},
@@ -750,6 +782,7 @@ func TestWorkspaceSuspendsWithoutExecutions(t *testing.T) {
 	requirements.NoError(rbacv1.AddToScheme(scheme), "register RBAC API types")
 	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+
 	now := metav1.NewTime(time.Now().Add(-time.Second))
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "idle", Namespace: testNamespace, UID: types.UID("workspace-uid")},
@@ -768,9 +801,11 @@ func TestWorkspaceSuspendsWithoutExecutions(t *testing.T) {
 	// the resulting desired state and confirms the compute has stopped.
 	_, retentionErr := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 	requirements.NoError(retentionErr)
+
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme}
 	_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}})
 	requirements.NoError(err, "reconcile idle Workspace")
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted), "get idle Workspace")
 	requirements.Equal(workspacesv1alpha1.WorkspaceDesiredStateSuspended, persisted.Spec.DesiredState, "release runtime compute after the idle timeout")
@@ -779,9 +814,11 @@ func TestWorkspaceSuspendsWithoutExecutions(t *testing.T) {
 
 func worktreeHoldersOf(t *testing.T, reader client.Reader, worktree *repositoriesv1alpha1.Worktree) []holdset.Holder {
 	t.Helper()
+
 	current := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, reader.Get(context.Background(), client.ObjectKeyFromObject(worktree), current))
 	state, err := worktrees.Decode(current)
 	require.NoError(t, err)
+
 	return state.Holders
 }

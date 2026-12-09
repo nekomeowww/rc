@@ -98,17 +98,21 @@ type Registry struct {
 // second Builder of a kind.
 func NewRegistry(builders ...Builder) (*Registry, error) {
 	byKind := make(map[envspec.OverlayKind]Builder, len(builders))
+
 	for _, b := range builders {
 		if b == nil {
 			return nil, errors.New("overlay builder is nil")
 		}
+
 		kind := b.Kind()
 		if !kind.Built() {
 			return nil, fmt.Errorf("overlay kind %q is not built from files", kind)
 		}
+
 		if _, ok := byKind[kind]; ok {
 			return nil, fmt.Errorf("overlay builder for kind %q is already registered", kind)
 		}
+
 		byKind[kind] = b
 	}
 

@@ -55,14 +55,18 @@ type mapResolver struct {
 func (r *mapResolver) Resolve(_ context.Context, namespace, name string) (gateway.Target, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+
 	t, ok := r.targets[namespace+"/"+name]
 	if !ok {
 		return gateway.Target{}, gateway.ErrNotFound
 	}
+
 	return t, nil
 }
 
 func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
+	t.Parallel()
+
 	tmp := t.TempDir()
 	homeDir := filepath.Join(tmp, "home")
 	require.NoError(t, os.MkdirAll(homeDir, 0o755))
@@ -81,12 +85,15 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 	dpServer := envdconnectrpc.NewServer(supervisor, homeDir, "agent")
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+
 	execdServer := execdhttp.NewServer(supervisor, homeDir, homeDir, "agent")
 	execdLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
+
 	errCh := make(chan error, 1)
+
 	go func() {
 		errCh <- dpServer.ServeListener(ctx, ln, envdconnectrpc.Config{
 			SPIFFESource:          wsSrc,
@@ -94,7 +101,9 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 			HomeDir:               homeDir,
 		})
 	}()
+
 	execdErrCh := make(chan error, 1)
+
 	go func() {
 		execdErrCh <- execdServer.ServeListener(ctx, execdLn, execdhttp.Config{
 			SPIFFESource:          wsSrc,
@@ -103,6 +112,7 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 			WorkspaceDir:          homeDir,
 		})
 	}()
+
 	t.Cleanup(func() {
 		cancel()
 		require.NoError(t, <-errCh)
@@ -140,6 +150,7 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 	// 404 for unknown workspace.
 	resp, err := http.Get(ts.URL + "/namespaces/team-a/workspaces/missing/health")
 	require.NoError(t, err)
+
 	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 
@@ -148,18 +159,21 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 	suspReq.Header.Set("X-Access-Token", "secret-token-123456789012345678901234567890")
 	resp, err = http.DefaultClient.Do(suspReq)
 	require.NoError(t, err)
+
 	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 
 	// 204 for /health without token.
 	resp, err = http.Get(wsBase + "/health")
 	require.NoError(t, err)
+
 	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
 
 	// 401 without token on /files.
 	resp, err = http.Get(wsBase + "/files?path=hello.txt")
 	require.NoError(t, err)
+
 	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 
@@ -169,6 +183,7 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 	upReq.Header.Set("X-Access-Token", "secret-token-123456789012345678901234567890")
 	resp, err = http.DefaultClient.Do(upReq)
 	require.NoError(t, err)
+
 	_ = resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
@@ -179,6 +194,7 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 	require.NoError(t, err)
 	body, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
+
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, "from gateway", string(body))
@@ -194,17 +210,21 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 	oldReq.Header.Set("X-Access-Token", "secret-token-123456789012345678901234567890")
 	resp, err = http.DefaultClient.Do(oldReq)
 	require.NoError(t, err)
+
 	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 
 	// Streaming ConnectRPC Process.Start through the gateway with rotated token.
 	procClient := processconnect.NewProcessClient(connect.NewClient(connecthttp.NewTransport(http.DefaultClient, wsBase)))
+
 	shellCmd, shellArgs := "/bin/sh", []string{"-c", "echo streamed-through-gateway"}
 	if runtime.GOOS == "windows" {
 		shellCmd, shellArgs = "cmd.exe", []string{"/C", "echo streamed-through-gateway"}
 	}
+
 	startCtx, callInfo := connect.NewClientContext(context.Background())
 	callInfo.RequestHeader().Set("X-Access-Token", "rotated-token-987654321098765432109876543210")
+
 	stream, err := procClient.Start(startCtx, &procpb.StartRequest{
 		Process: &procpb.ProcessConfig{
 			Cmd:  shellCmd,
@@ -212,31 +232,39 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+
 	defer func() { _ = stream.Close() }()
+
 	var out strings.Builder
+
 	for {
 		msg, recvErr := stream.Receive()
 		if errors.Is(recvErr, io.EOF) {
 			break
 		}
+
 		require.NoError(t, recvErr)
+
 		if d := msg.GetEvent().GetData(); d != nil {
 			out.Write(d.GetStdout())
 		}
 	}
+
 	assert.Contains(t, out.String(), "streamed-through-gateway")
 
 	// Primary execd route through the same gateway with X-EXECD-ACCESS-TOKEN over mTLS.
 	pingResp, err := http.Get(wsBase + "/execd/ping")
 	require.NoError(t, err)
+
 	_ = pingResp.Body.Close()
 	assert.Equal(t, http.StatusOK, pingResp.StatusCode)
 
 	execdReq, _ := http.NewRequest(http.MethodPost, wsBase+"/execd/command", strings.NewReader(`{"command":"echo via-execd-gateway"}`))
 	execdReq.Header.Set("Content-Type", "application/json")
-	execdReq.Header.Set("X-EXECD-ACCESS-TOKEN", "rotated-token-987654321098765432109876543210")
+	execdReq.Header.Set("X-Execd-Access-Token", "rotated-token-987654321098765432109876543210")
 	execdResp, err := http.DefaultClient.Do(execdReq)
 	require.NoError(t, err)
+
 	execdBody, _ := io.ReadAll(execdResp.Body)
 	_ = execdResp.Body.Close()
 	require.Equal(t, http.StatusOK, execdResp.StatusCode)

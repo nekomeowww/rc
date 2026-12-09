@@ -20,15 +20,19 @@ func TestSyncAdvancesParentAndPreservesDirtyChild(t *testing.T) {
 	remote := filepath.Join(directory, "remote")
 	parent := filepath.Join(directory, "parent")
 	child := filepath.Join(directory, "child")
+
 	require.NoError(t, os.MkdirAll(remote, 0755))
 	require.NoError(t, os.MkdirAll(parent, 0755))
+
 	git := func(path string, args ...string) string {
 		t.Helper()
 		command := exec.CommandContext(t.Context(), "git", args...)
 		command.Dir = path
+
 		command.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+filepath.Join(directory, "gitconfig"), "GIT_CONFIG_NOSYSTEM=1")
 		output, err := command.CombinedOutput()
 		require.NoError(t, err, string(output))
+
 		return strings.TrimSpace(string(output))
 	}
 	git(remote, "init", "-b", "main")
@@ -45,6 +49,7 @@ func TestSyncAdvancesParentAndPreservesDirtyChild(t *testing.T) {
 		// ref resolution, reset, clean, and submodule policy against real Git.
 		script := strings.NewReplacer("/repository", parent, "/dev/termination-log", filepath.Join(directory, "commit")).Replace(repositoryCheckoutScript)
 		command := exec.CommandContext(t.Context(), "sh", "-ceu", script, "repository-sync", remote, "refs/heads/main", string(repositorySubmoduleModeNone), "Fail", "none", "0")
+
 		command.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+filepath.Join(directory, "gitconfig"), "GIT_CONFIG_NOSYSTEM=1")
 		output, err := command.CombinedOutput()
 		require.NoError(t, err, string(output))
@@ -59,6 +64,7 @@ func TestSyncAdvancesParentAndPreservesDirtyChild(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, []byte("second"), 0644))
 	git(remote, "commit", "-am", "second")
 	second := git(remote, "rev-parse", "HEAD")
+
 	synchronize()
 	require.Equal(t, second, git(parent, "rev-parse", "HEAD"))
 	require.Equal(t, first, git(child, "rev-parse", "HEAD"))
@@ -68,6 +74,7 @@ func TestSyncAdvancesParentAndPreservesDirtyChild(t *testing.T) {
 	contents, err = os.ReadFile(filepath.Join(child, "untracked.txt"))
 	require.NoError(t, err)
 	require.Equal(t, "keep", string(contents))
+
 	fresh := filepath.Join(directory, "fresh")
 	git(directory, "clone", parent, fresh)
 	require.Equal(t, second, git(fresh, "rev-parse", "HEAD"))
@@ -86,21 +93,26 @@ func TestSyncIgnoresSubmoduleCommitsOutsideTargetRef(t *testing.T) {
 		command.Env = environment
 		output, err := command.CombinedOutput()
 		require.NoError(t, err, string(output))
+
 		return strings.TrimSpace(string(output))
 	}
 	repository := func(name string) string {
 		t.Helper()
+
 		path := filepath.Join(directory, name)
 		require.NoError(t, os.MkdirAll(path, 0755))
 		git(path, "init", "-b", "main")
 		require.NoError(t, os.WriteFile(filepath.Join(path, "README"), []byte(name), 0644))
 		git(path, "add", ".")
 		git(path, "commit", "-m", name)
+
 		return path
 	}
+
 	git(directory, "config", "--file", gitConfig, "user.email", "sync@example.test")
 	git(directory, "config", "--file", gitConfig, "user.name", "Sync test")
 	git(directory, "config", "--file", gitConfig, "protocol.file.allow", "always")
+
 	child := repository("child")
 	remote := repository("remote")
 	git(remote, "submodule", "add", child, "child")
@@ -108,9 +120,11 @@ func TestSyncIgnoresSubmoduleCommitsOutsideTargetRef(t *testing.T) {
 
 	parent := filepath.Join(directory, "parent")
 	require.NoError(t, os.MkdirAll(parent, 0755))
+
 	result := filepath.Join(directory, "result")
 	synchronize := func() {
 		t.Helper()
+
 		script := strings.NewReplacer("/repository", parent, "/dev/termination-log", result).Replace(repositoryCheckoutScript)
 		command := exec.CommandContext(t.Context(), "sh", "-ceu", script, "repository-sync", remote, "refs/heads/main", string(repositorySubmoduleModeRecursive), "Fail", "none", "0")
 		command.Env = environment
@@ -149,6 +163,7 @@ func TestSyncIgnoresSubmoduleCommitsOutsideTargetRef(t *testing.T) {
 func TestCheckoutReportsSubmoduleMissingUpstream(t *testing.T) {
 	t.Parallel()
 	skipPOSIXScriptOnWindows(t)
+
 	for _, policy := range []repositoriesv1alpha1.RepositorySubmoduleFailurePolicy{
 		repositoriesv1alpha1.RepositorySubmoduleFailurePolicyFail, repositoriesv1alpha1.RepositorySubmoduleFailurePolicyContinue,
 	} {
@@ -171,21 +186,26 @@ func checkoutWithMissingSubmodule(t *testing.T, policy repositoriesv1alpha1.Repo
 		command.Env = environment
 		output, err := command.CombinedOutput()
 		require.NoError(t, err, string(output))
+
 		return strings.TrimSpace(string(output))
 	}
 	repository := func(name string) string {
 		t.Helper()
+
 		path := filepath.Join(directory, name)
 		require.NoError(t, os.MkdirAll(path, 0755))
 		git(path, "init", "-b", "main")
 		require.NoError(t, os.WriteFile(filepath.Join(path, "README"), []byte(name), 0644))
 		git(path, "add", ".")
 		git(path, "commit", "-m", name)
+
 		return path
 	}
+
 	git(directory, "config", "--file", gitConfig, "user.email", "sync@example.test")
 	git(directory, "config", "--file", gitConfig, "user.name", "Sync test")
 	git(directory, "config", "--file", gitConfig, "protocol.file.allow", "always")
+
 	healthy := repository("healthy")
 	broken := repository("broken")
 	remote := repository("remote")
@@ -203,10 +223,12 @@ func checkoutWithMissingSubmodule(t *testing.T, policy repositoriesv1alpha1.Repo
 
 	parent := filepath.Join(directory, "parent")
 	require.NoError(t, os.MkdirAll(parent, 0755))
+
 	result := filepath.Join(directory, "result")
 	script := strings.NewReplacer("/repository", parent, "/dev/termination-log", result).Replace(repositoryCheckoutScript)
 	command := exec.CommandContext(t.Context(), "sh", "-ceu", script, "repository-sync", remote, "refs/heads/main", string(repositorySubmoduleModeDirect), string(policy), "none", "0")
 	command.Env = environment
+
 	output, err := command.CombinedOutput()
 	if policy == repositoriesv1alpha1.RepositorySubmoduleFailurePolicyContinue {
 		require.NoError(t, err, "Continue keeps the parent checkout: %s", output)
@@ -217,6 +239,7 @@ func checkoutWithMissingSubmodule(t *testing.T, policy repositoriesv1alpha1.Repo
 
 	message, err := os.ReadFile(result)
 	require.NoError(t, err)
+
 	parsed := parseCheckoutResult(string(message))
 	require.Equal(t, git(remote, "rev-parse", "HEAD"), parsed.commit)
 	require.Equal(t, []string{"broken at " + recorded}, parsed.submoduleFailures, "name every failed path in either mode")
@@ -226,6 +249,7 @@ func checkoutWithMissingSubmodule(t *testing.T, policy repositoriesv1alpha1.Repo
 
 func skipPOSIXScriptOnWindows(t *testing.T) {
 	t.Helper()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("Repository Jobs run the POSIX script on Linux")
 	}

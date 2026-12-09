@@ -54,6 +54,7 @@ const (
 
 func TestValidateWorkspacePodMetadata(t *testing.T) {
 	t.Parallel()
+
 	for _, scenario := range []struct {
 		name     string
 		metadata *workspacesv1alpha1.WorkspacePodMetadata
@@ -107,6 +108,7 @@ func TestValidateWorkspacePodMetadata(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
+
 			reason, message := validateWorkspacePodMetadata(scenario.metadata)
 			assert.Equal(t, scenario.reason, reason, message)
 		})
@@ -167,6 +169,7 @@ func TestApplyWorkspacePodMetadataKeepsManagedKeysAndRemovesStaleKeys(t *testing
 
 func TestPriorityClassSupportKeepsExistingTopologyHash(t *testing.T) {
 	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{}
 	resolved := &resolvedWorkspace{runtime: testRCPlatform(t), image: testRunnerImage}
 
@@ -204,6 +207,7 @@ func newPodMetadataFixture(t *testing.T, spec workspacesv1alpha1.WorkspaceSpec) 
 	requirements.NoError(rbacv1.AddToScheme(scheme))
 	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme))
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme))
+
 	spec.Image = testRunnerImage
 	spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{
 		StorageClassName: testStorageClass,
@@ -234,6 +238,7 @@ func newPodMetadataFixture(t *testing.T, spec workspacesv1alpha1.WorkspaceSpec) 
 				if _, ok := object.(*corev1.Pod); ok {
 					podDeletes.Add(1)
 				}
+
 				return kubeClient.Delete(ctx, object, opts...)
 			},
 		}).
@@ -250,25 +255,30 @@ func newPodMetadataFixture(t *testing.T, spec workspacesv1alpha1.WorkspaceSpec) 
 
 func (fixture podMetadataFixture) reconcile(t *testing.T) {
 	t.Helper()
+
 	_, err := fixture.reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: fixture.key})
 	require.NoError(t, err)
 }
 
 func (fixture podMetadataFixture) updateSpec(t *testing.T, mutate func(*workspacesv1alpha1.WorkspaceSpec)) {
 	t.Helper()
+
 	current := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, fixture.client.Get(context.Background(), fixture.key, current))
 	mutate(&current.Spec)
+
 	current.Generation++
 	require.NoError(t, fixture.client.Update(context.Background(), current))
 }
 
 func (fixture podMetadataFixture) readyReason(t *testing.T) string {
 	t.Helper()
+
 	current := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, fixture.client.Get(context.Background(), fixture.key, current))
 	ready := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 	require.NotNil(t, ready)
+
 	return ready.Reason
 }
 
@@ -285,6 +295,7 @@ func TestWorkspacePodMetadataChangePatchesRuntimeInPlace(t *testing.T) {
 	})
 
 	fixture.reconcile(t)
+
 	pod := new(corev1.Pod)
 	requirements.NoError(fixture.client.Get(ctx, fixture.key, pod), "create the runtime Pod")
 	assertions.Equal(testTenantA, pod.Labels[testTenantLabel], "apply user labels at creation")
@@ -292,6 +303,7 @@ func TestWorkspacePodMetadataChangePatchesRuntimeInPlace(t *testing.T) {
 	assertions.Equal(fixture.workspace.Name, pod.Labels[workspaceManagedByLabel], "keep the rc label")
 	topology := pod.Annotations[workspaceTopologyAnnotation]
 	requirements.NotEmpty(topology)
+
 	pod.Annotations[testForeignAnnotation] = "keep"
 	requirements.NoError(fixture.client.Update(ctx, pod), "simulate another controller annotating the Pod")
 
@@ -323,6 +335,7 @@ func TestWorkspacePriorityClassChangeRollsIdleRuntime(t *testing.T) {
 	fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{})
 
 	fixture.reconcile(t)
+
 	pod := new(corev1.Pod)
 	requirements.NoError(fixture.client.Get(ctx, fixture.key, pod), "create the runtime Pod")
 	assertions.Empty(pod.Spec.PriorityClassName)
@@ -362,6 +375,7 @@ func TestWorkspacePriorityClassChangeRollsIdleRuntime(t *testing.T) {
 	assertions.Equal("Replacing", fixture.readyReason(t))
 
 	fixture.reconcile(t)
+
 	replacement := new(corev1.Pod)
 	requirements.NoError(fixture.client.Get(ctx, fixture.key, replacement), "create the replacement runtime Pod")
 	assertions.Equal(testPriorityClass, replacement.Spec.PriorityClassName, "the replacement uses the new PriorityClass")

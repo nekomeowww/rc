@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -53,8 +54,11 @@ func Decode(encoded string) ([]Action, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode lifecycle actions: %w", err)
 	}
+
 	actions := make([]Action, 0)
-	if err := json.Unmarshal(data, &actions); err != nil {
+
+	err = json.Unmarshal(data, &actions)
+	if err != nil {
 		return nil, fmt.Errorf("unmarshal lifecycle actions: %w", err)
 	}
 
@@ -68,10 +72,14 @@ func Run(ctx context.Context, actions []Action, stdin io.Reader, stdout, stderr 
 		if err != nil {
 			return fmt.Errorf("prepare lifecycle action %d: %w", index+1, err)
 		}
+
 		command.Stdin = stdin
 		command.Stdout = stdout
+
 		command.Stderr = stderr
-		if err := command.Run(); err != nil {
+
+		err = command.Run()
+		if err != nil {
 			return fmt.Errorf("run lifecycle action %d: %w", index+1, err)
 		}
 	}
@@ -81,20 +89,26 @@ func Run(ctx context.Context, actions []Action, stdin io.Reader, stdout, stderr 
 
 func actionCommand(ctx context.Context, action Action) (*exec.Cmd, error) {
 	hasCommand := len(action.Command) > 0
+
 	hasScript := action.Script != ""
+
 	if hasCommand == hasScript {
-		return nil, fmt.Errorf("exactly one of command or script must be set")
+		return nil, errors.New("exactly one of command or script must be set")
 	}
+
 	var command *exec.Cmd
+
 	if hasCommand {
 		if action.Command[0] == "" {
-			return nil, fmt.Errorf("command executable must not be empty")
+			return nil, errors.New("command executable must not be empty")
 		}
+
 		command = exec.CommandContext(ctx, action.Command[0], action.Command[1:]...)
 	} else {
 		arguments := rcnative.Current().ScriptCommand(action.Script)
 		command = exec.CommandContext(ctx, arguments[0], arguments[1:]...)
 	}
+
 	command.Dir = action.WorkingDirectory
 	if command.Dir == "" {
 		command.Dir = rcnative.Current().Workspace

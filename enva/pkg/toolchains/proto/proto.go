@@ -39,8 +39,11 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
+
 	var cfg map[string]any
-	if _, err := toml.Decode(string(tools), &cfg); err != nil {
+
+	_, err = toml.Decode(string(tools), &cfg)
+	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", ToolsFile, err)
 	}
 	// A tool pin is a top-level string; tables configure proto itself.

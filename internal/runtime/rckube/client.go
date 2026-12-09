@@ -70,10 +70,14 @@ func (client *Client) LastActivity(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
+
 	defer func() { _ = connection.Close() }()
-	if err := responseError(response); err != nil {
+
+	err = responseError(response)
+	if err != nil {
 		return time.Time{}, err
 	}
+
 	if response.LastActivity == nil {
 		return time.Time{}, nil
 	}
@@ -87,8 +91,11 @@ func (client *Client) List(ctx context.Context) ([]processruntime.HistoryEntry, 
 	if err != nil {
 		return nil, err
 	}
+
 	defer func() { _ = connection.Close() }()
-	if err := responseError(response); err != nil {
+
+	err = responseError(response)
+	if err != nil {
 		return nil, err
 	}
 
@@ -105,13 +112,19 @@ func (client *Client) Logs(ctx context.Context, id string, output io.Writer) err
 	if err != nil {
 		return err
 	}
+
 	defer func() { _ = connection.Close() }()
-	if err := responseError(response); err != nil {
+
+	err = responseError(response)
+	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(output, reader); err != nil {
-		return err
+
+	_, err = io.Copy(output, reader)
+	if err != nil {
+		return fmt.Errorf("copy: %w", err)
 	}
+
 	if response.State.TranscriptTruncated {
 		return processruntime.ErrTranscriptTruncated
 	}
@@ -135,29 +148,52 @@ func (client *Client) Attach(ctx context.Context, id string, clientID string, in
 	if err != nil {
 		return err
 	}
+
 	defer func() { _ = connection.Close() }()
-	if err := responseError(response); err != nil {
+
+	err = responseError(response)
+	if err != nil {
 		return err
 	}
+
 	if input != nil {
 		go func() {
 			if options.CloseInputOnEOF {
 				_ = writeInputFrames(connection, input)
 				return
 			}
+
 			_, _ = io.Copy(connection, input)
 		}()
 	}
+
 	_, err = io.Copy(output, reader)
+
 	if ctx.Err() != nil {
-		return ctx.Err()
+		wrapErr := ctx.Err()
+		if wrapErr != nil {
+			return fmt.Errorf("err: %w", wrapErr)
+		}
+
+		return nil
 	}
+
 	if err == nil && response.State.TranscriptTruncated {
 		// The replay of output produced before this client attached stopped
 		// at the transcript limit; everything after it arrived.
 		return processruntime.ErrTranscriptTruncated
 	}
 
+	if err != nil {
+		return fmt.Errorf("copy: %w", err)
+	}
+
+	return nil
+}
+
+// Ping verifies that initialization finished and the supervisor accepts requests.
+func (client *Client) Ping(ctx context.Context) error {
+	_, err := client.stateRequest(ctx, protocolRequest{Action: "ping"})
 	return err
 }
 
@@ -166,8 +202,11 @@ func (client *Client) stateRequest(ctx context.Context, request protocolRequest)
 	if err != nil {
 		return processruntime.State{}, err
 	}
+
 	defer func() { _ = connection.Close() }()
-	if err := responseError(response); err != nil {
+
+	err = responseError(response)
+	if err != nil {
 		return processruntime.State{}, err
 	}
 
@@ -179,28 +218,38 @@ func (client *Client) open(ctx context.Context, request protocolRequest) (net.Co
 	if err != nil {
 		return nil, nil, protocolResponse{}, fmt.Errorf("connect to rc-kube: %w", err)
 	}
+
 	connection = bindConnectionContext(ctx, connection)
 	request.Version = protocolVersion
+
 	data, err := json.Marshal(request)
 	if err != nil {
 		_ = connection.Close()
 		return nil, nil, protocolResponse{}, fmt.Errorf("encode rc-kube request: %w", err)
 	}
-	if _, err := connection.Write(append(data, '\n')); err != nil {
+
+	_, err = connection.Write(append(data, '\n'))
+	if err != nil {
 		_ = connection.Close()
 		return nil, nil, protocolResponse{}, fmt.Errorf("write rc-kube request: %w", err)
 	}
+
 	reader := bufio.NewReader(connection)
+
 	line, err := reader.ReadBytes('\n')
 	if err != nil {
 		_ = connection.Close()
 		return nil, nil, protocolResponse{}, fmt.Errorf("read rc-kube response: %w", err)
 	}
+
 	response := protocolResponse{}
-	if err := json.Unmarshal(line, &response); err != nil {
+
+	err = json.Unmarshal(line, &response)
+	if err != nil {
 		_ = connection.Close()
 		return nil, nil, protocolResponse{}, fmt.Errorf("decode rc-kube response: %w", err)
 	}
+
 	if response.Version != protocolVersion {
 		_ = connection.Close()
 		return nil, nil, protocolResponse{}, fmt.Errorf("rc-kube protocol version %d is not supported", response.Version)
@@ -213,6 +262,7 @@ func responseError(response protocolResponse) error {
 	if response.Error == "" {
 		return nil
 	}
+
 	switch response.Code {
 	case "not_found":
 		return fmt.Errorf("%w: %s", processruntime.ErrNotFound, response.Error)
@@ -221,10 +271,4 @@ func responseError(response protocolResponse) error {
 	default:
 		return errors.New(response.Error)
 	}
-}
-
-// Ping verifies that initialization finished and the supervisor accepts requests.
-func (client *Client) Ping(ctx context.Context) error {
-	_, err := client.stateRequest(ctx, protocolRequest{Action: "ping"})
-	return err
 }

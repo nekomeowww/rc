@@ -34,6 +34,8 @@ const (
 // setKubeletEnvironment sets values like the ones the kubelet adds to every
 // container. t.Setenv restores them when the test ends.
 func setKubeletEnvironment(t *testing.T) {
+	t.Helper()
+
 	t.Setenv(testKubernetesHost, "192.0.2.1")
 	t.Setenv(testKubernetesPort, "tcp://192.0.2.1:443")
 	t.Setenv(testKubernetesExplicit, "from-kubelet")
@@ -42,6 +44,7 @@ func setKubeletEnvironment(t *testing.T) {
 
 func environmentMap(entries []string) map[string]string {
 	values := make(map[string]string, len(entries))
+
 	for _, entry := range entries {
 		name, value, _ := strings.Cut(entry, "=")
 		values[name] = value
@@ -50,7 +53,7 @@ func environmentMap(entries []string) map[string]string {
 	return values
 }
 
-func TestHideKubernetesEnvironmentRemovesInheritedVariables(t *testing.T) {
+func TestHideKubernetesEnvironmentRemovesInheritedVariables(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
 	assertions := assert.New(t)
 	setKubeletEnvironment(t)
 
@@ -66,11 +69,12 @@ func TestHideKubernetesEnvironmentRemovesInheritedVariables(t *testing.T) {
 			assertions.NotContains(name, "KUBERNETES_", "remove every inherited Kubernetes variable")
 		}
 	}
+
 	assertions.Equal("from-spec", values[testKubernetesExplicit], "keep a Kubernetes variable the Workspace sets")
 	assertions.Equal("kept", values[testOrdinaryVariable], "keep other inherited variables")
 }
 
-func TestKubernetesEnvironmentStaysWithoutHide(t *testing.T) {
+func TestKubernetesEnvironmentStaysWithoutHide(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
 	assertions := assert.New(t)
 	setKubeletEnvironment(t)
 

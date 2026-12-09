@@ -42,6 +42,7 @@ import (
 // generation must not take a status computed from the old spec as its own.
 func TestWorkspaceStatusObservesTheGenerationItReconciled(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	workspace := lifecycleWorkspace(now)
 	workspace.Generation = 7
@@ -55,9 +56,11 @@ func TestWorkspaceStatusObservesTheGenerationItReconciled(t *testing.T) {
 		WithObjects(workspace).Build()
 	reads := 0
 	kubeClient := interceptor.NewClient(base, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-		if err := c.Get(ctx, key, obj, opts...); err != nil {
+		err := c.Get(ctx, key, obj, opts...)
+		if err != nil {
 			return err
 		}
+
 		if read, ok := obj.(*workspacesv1alpha1.Workspace); ok {
 			reads++
 			if reads == 1 {
@@ -65,6 +68,7 @@ func TestWorkspaceStatusObservesTheGenerationItReconciled(t *testing.T) {
 				read.Generation = 6
 			}
 		}
+
 		return nil
 	}})
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}

@@ -18,6 +18,7 @@ package environments
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -60,9 +61,12 @@ func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 // listEnvironments prints the environments in namespace, sorted by name.
 func listEnvironments(ctx context.Context, w io.Writer, kube client.Client, namespace string, options clioutput.Options) error {
 	list := new(workspacesv1alpha1.WorkspaceEnvironmentList)
-	if err := kube.List(ctx, list, client.InNamespace(namespace)); err != nil {
+
+	err := kube.List(ctx, list, client.InNamespace(namespace))
+	if err != nil {
 		return fmt.Errorf("list WorkspaceEnvironments: %w", err)
 	}
+
 	slices.SortFunc(list.Items, func(left, right workspacesv1alpha1.WorkspaceEnvironment) int {
 		return strings.Compare(left.Name, right.Name)
 	})
@@ -72,11 +76,13 @@ func listEnvironments(ctx context.Context, w io.Writer, kube client.Client, name
 
 func environmentListTable(environments []workspacesv1alpha1.WorkspaceEnvironment, now time.Time) clioutput.Table {
 	rows := make([][]any, 0, len(environments))
+
 	for _, environment := range environments {
 		age := "<unknown>"
 		if !environment.CreationTimestamp.IsZero() {
 			age = duration.HumanDuration(now.Sub(environment.CreationTimestamp.Time))
 		}
+
 		rows = append(rows, []any{
 			environment.Name,
 			environmentScope(&environment),
@@ -112,9 +118,11 @@ func newGetCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			"It also says how many Workspaces pin an older revision; new Workspaces get the current one.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := options.Validate(false); err != nil {
+			err := options.Validate(false)
+			if err != nil {
 				return err
 			}
+
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
 				return err
@@ -133,37 +141,52 @@ func newGetCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 // Workspaces pin an older revision. Structured output is the object alone.
 func writeEnvironment(ctx context.Context, w io.Writer, kube client.Client, key client.ObjectKey, options clioutput.Options) error {
 	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-	if err := kube.Get(ctx, key, environment); err != nil {
+
+	err := kube.Get(ctx, key, environment)
+	if err != nil {
 		return fmt.Errorf("get WorkspaceEnvironment %q: %w", key.Name, err)
 	}
+
 	if options.Format == clioutput.FormatJSON || options.Format == clioutput.FormatYAML {
 		return options.PrintDetails(w, environment, kube.Scheme(), nil)
 	}
+
 	pinned, err := countPinnedWorkspaces(ctx, kube, environment)
 	if err != nil {
 		return err
 	}
-	if err := options.PrintDetails(w, environment, kube.Scheme(), environmentDetailFields(environment)); err != nil {
+
+	err = options.PrintDetails(w, environment, kube.Scheme(), environmentDetailFields(environment))
+	if err != nil {
 		return err
 	}
+
 	if len(environment.Status.Revisions) > 0 {
-		if _, err := fmt.Fprintln(w); err != nil {
-			return err
+		_, err := fmt.Fprintln(w)
+		if err != nil {
+			return fmt.Errorf("fprintln: %w", err)
 		}
-		if err := options.PrintValue(w, environment.Status.Revisions, revisionTable(environment, pinned)); err != nil {
+
+		err = options.PrintValue(w, environment.Status.Revisions, revisionTable(environment, pinned))
+		if err != nil {
 			return err
 		}
 	}
+
 	older := lo.Sum(lo.MapToSlice(pinned, func(revision int64, count int) int {
 		return lo.Ternary(revision < environment.Status.CurrentRevision, count, 0)
 	}))
 	if older == 0 {
 		return nil
 	}
+
 	_, err = fmt.Fprintf(w, "\n%d %s pin an older revision; new Workspaces get revision %d.\n",
 		older, lo.Ternary(older == 1, "Workspace", "Workspaces"), environment.Status.CurrentRevision)
+	if err != nil {
+		return fmt.Errorf("fprintf: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 // countPinnedWorkspaces counts the Workspaces in the environment's namespace
@@ -171,13 +194,18 @@ func writeEnvironment(ctx context.Context, w io.Writer, kube client.Client, key 
 // Workspaces gets no counts rather than an error.
 func countPinnedWorkspaces(ctx context.Context, kube client.Client, environment *workspacesv1alpha1.WorkspaceEnvironment) (map[int64]int, error) {
 	workspaces := new(workspacesv1alpha1.WorkspaceList)
-	if err := kube.List(ctx, workspaces, client.InNamespace(environment.Namespace)); err != nil {
+
+	err := kube.List(ctx, workspaces, client.InNamespace(environment.Namespace))
+	if err != nil {
 		if apierrors.IsForbidden(err) {
 			return nil, nil
 		}
+
 		return nil, fmt.Errorf("list Workspaces: %w", err)
 	}
+
 	pinned := map[int64]int{}
+
 	for _, workspace := range workspaces.Items {
 		for _, pin := range workspace.Status.Environments {
 			if pin.Name == environment.Name {
@@ -194,16 +222,20 @@ func environmentDetailFields(environment *workspacesv1alpha1.WorkspaceEnvironmen
 	if environment.Spec.EnvSpec != nil {
 		envSpec = environment.Spec.EnvSpec.ConfigMapRef.Name + "/" + environment.Spec.EnvSpec.ConfigMapRef.Key
 	}
+
 	distribution := ""
 	if environment.Spec.Distribution != nil && environment.Spec.Distribution.Image != nil {
 		distribution = environment.Spec.Distribution.Image.Repository
 	}
+
 	failedStep := ""
 	podName := ""
+
 	buildMessage := ""
 	if built := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt); built != nil && built.Status == metav1.ConditionFalse && built.Reason != workspacesv1alpha1.EnvironmentReasonBuilding {
 		buildMessage = built.Message
 	}
+
 	if build := environment.Status.Build; build != nil {
 		failedStep = build.FailedStep
 		podName = build.PodName
@@ -295,18 +327,22 @@ func environmentDetailFields(environment *workspacesv1alpha1.WorkspaceEnvironmen
 
 func revisionTable(environment *workspacesv1alpha1.WorkspaceEnvironment, pinned map[int64]int) clioutput.Table {
 	rows := make([][]any, 0, len(environment.Status.Revisions))
+
 	for _, revision := range environment.Status.Revisions {
 		labels := make([]string, 0, 2)
 		if revision.Revision == environment.Status.CurrentRevision {
 			labels = append(labels, "current")
 		}
+
 		if isBlankRevision(revision) {
 			labels = append(labels, "blank")
 		}
+
 		number := strconv.FormatInt(revision.Revision, 10)
 		if len(labels) > 0 {
 			number += " (" + strings.Join(labels, ", ") + ")"
 		}
+
 		rows = append(rows, []any{
 			number,
 			clioutput.ValueOrDash(shortDigest(revision.EnvSpecDigest)),
@@ -351,6 +387,7 @@ func revisionOrDash(revision int64) string {
 // current revision is the blank one.
 func readySummary(environment *workspacesv1alpha1.WorkspaceEnvironment) string {
 	ready := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady)
+
 	switch {
 	case ready == nil:
 		return "-"
@@ -375,10 +412,12 @@ func buildSummary(environment *workspacesv1alpha1.WorkspaceEnvironment) string {
 	if environment.Status.Build != nil {
 		phase = string(environment.Status.Build.Phase)
 	}
+
 	built := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt)
 	if built == nil || built.Status != metav1.ConditionFalse || built.Reason == "" || lo.Contains(genericBuiltReasons, built.Reason) {
 		return clioutput.ValueOrDash(phase)
 	}
+
 	if phase == "" {
 		return built.Reason
 	}
@@ -402,15 +441,18 @@ func activationSummary(activation *workspacesv1alpha1.EnvironmentActivation) str
 	if activation == nil {
 		return "-"
 	}
+
 	parts := make([]string, 0, 3)
 	if len(activation.PathPrepend) > 0 {
 		parts = append(parts, "PATH+="+strings.Join(activation.PathPrepend, ":"))
 	}
+
 	if len(activation.Env) > 0 {
 		parts = append(parts, "env "+strings.Join(lo.Map(activation.Env, func(variable workspacesv1alpha1.EnvironmentVariable, _ int) string {
 			return variable.Name + "=" + variable.Value
 		}), " "))
 	}
+
 	if len(activation.ShellHooks) > 0 {
 		parts = append(parts, "hooks "+strings.Join(lo.Map(activation.ShellHooks, func(hook workspacesv1alpha1.EnvironmentActivationShellHook, _ int) string {
 			return lo.Ternary(hook.Name != "", hook.Name, hook.Path)
@@ -444,8 +486,9 @@ func newShowCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if options.revision < 0 {
-				return fmt.Errorf("--revision must be a positive revision number")
+				return errors.New("--revision must be a positive revision number")
 			}
+
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
 				return err
@@ -464,12 +507,16 @@ func newShowCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 // number is zero.
 func writeRevisionEnvSpec(ctx context.Context, w io.Writer, kube client.Client, key client.ObjectKey, number int64) error {
 	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-	if err := kube.Get(ctx, key, environment); err != nil {
+
+	err := kube.Get(ctx, key, environment)
+	if err != nil {
 		return fmt.Errorf("get WorkspaceEnvironment %q: %w", key.Name, err)
 	}
+
 	if number == 0 {
 		number = environment.Status.CurrentRevision
 	}
+
 	revision, found := lo.Find(environment.Status.Revisions, func(revision workspacesv1alpha1.EnvironmentRevision) bool {
 		return revision.Revision == number
 	})
@@ -477,27 +524,37 @@ func writeRevisionEnvSpec(ctx context.Context, w io.Writer, kube client.Client, 
 		numbers := lo.Map(environment.Status.Revisions, func(revision workspacesv1alpha1.EnvironmentRevision, _ int) string {
 			return strconv.FormatInt(revision.Revision, 10)
 		})
+
 		return fmt.Errorf("WorkspaceEnvironment %s has no revision %d; its revisions are: %s", key.Name, number, clioutput.ValueOrDash(strings.Join(numbers, ", ")))
 	}
+
 	if revision.EnvSpecRef == nil {
 		return fmt.Errorf("revision %d of WorkspaceEnvironment %s stores no EnvSpec", number, key.Name)
 	}
+
 	data, err := readEnvSpec(ctx, kube, key.Namespace, revision)
 	if err != nil {
 		return err
 	}
-	_, err = w.Write(data)
 
-	return err
+	_, err = w.Write(data)
+	if err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+
+	return nil
 }
 
 // readEnvSpec returns the EnvSpec that revision, which has an envSpecRef,
 // stores in namespace.
 func readEnvSpec(ctx context.Context, kube client.Client, namespace string, revision workspacesv1alpha1.EnvironmentRevision) ([]byte, error) {
 	configMap := new(corev1.ConfigMap)
-	if err := kube.Get(ctx, client.ObjectKey{Name: revision.EnvSpecRef.Name, Namespace: namespace}, configMap); err != nil {
+
+	err := kube.Get(ctx, client.ObjectKey{Name: revision.EnvSpecRef.Name, Namespace: namespace}, configMap)
+	if err != nil {
 		return nil, fmt.Errorf("get EnvSpec of revision %d: %w", revision.Revision, err)
 	}
+
 	data, found := configMap.Data[workspacesv1alpha1.EnvironmentEnvSpecKey]
 	if !found {
 		return nil, fmt.Errorf("ConfigMap %s has no %s", configMap.Name, workspacesv1alpha1.EnvironmentEnvSpecKey)

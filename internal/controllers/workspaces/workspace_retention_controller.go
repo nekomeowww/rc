@@ -55,6 +55,7 @@ const (
 // whose retention policy has expired independently of runtime topology health.
 type WorkspaceRetentionReconciler struct {
 	client.Client
+
 	// APIReader is required. It bypasses the informer cache for destructive
 	// lifecycle decisions.
 	APIReader client.Reader
@@ -79,11 +80,16 @@ type WorkspaceRetentionReconciler struct {
 // retention on the running supervisor.
 // It reads process state independently of runtime dependencies, and persists
 // clocks in status so controller restarts do not reset the recovery window.
+//
+//nolint:nonamedreturns // returnedErr is joined with deferred admission reopen
 func (r *WorkspaceRetentionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, returnedErr error) {
 	workspace := new(workspacesv1alpha1.Workspace)
-	if err := r.APIReader.Get(ctx, req.NamespacedName, workspace); err != nil {
+
+	err := r.APIReader.Get(ctx, req.NamespacedName, workspace)
+	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+
 	if !workspace.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
@@ -101,36 +107,49 @@ func (r *WorkspaceRetentionReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+
 	now := time.Now()
 	if r.Now != nil {
 		now = r.Now()
 	}
+
 	deadlines, err := r.recordActivity(ctx, workspace, processes, now)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+
 	var lifecycleResult ctrl.Result
+
 	switch {
 	case deadlines.maxRunSuspendAt != nil && !now.Before(*deadlines.maxRunSuspendAt):
 		// The maximum run ignores activity: stop running executions so the
 		// runtime controller, which waits for them, can stop compute.
-		if err := r.stopExecutions(ctx, workspace); err != nil {
+		err := r.stopExecutions(ctx, workspace)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.requestSuspension(ctx, workspace, workspacesv1alpha1.WorkspaceAutomaticSuspendMaxRunDuration); err != nil {
+
+		err = r.requestSuspension(ctx, workspace, workspacesv1alpha1.WorkspaceAutomaticSuspendMaxRunDuration)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
+
 		logf.FromContext(ctx).Info("Requested Workspace suspension at its maximum run duration", "name", workspace.Name)
+
 		return ctrl.Result{}, nil
 	case deadlines.idleSuspendAt != nil && !now.Before(*deadlines.idleSuspendAt):
 		postponed, err := r.postponeForRuntimeActivity(ctx, workspace, now)
 		if err != nil || postponed > 0 {
 			return ctrl.Result{RequeueAfter: postponed}, err
 		}
-		if err := r.requestSuspension(ctx, workspace, workspacesv1alpha1.WorkspaceAutomaticSuspendIdle); err != nil {
+
+		err = r.requestSuspension(ctx, workspace, workspacesv1alpha1.WorkspaceAutomaticSuspendIdle)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
+
 		logf.FromContext(ctx).Info("Requested idle Workspace suspension", "name", workspace.Name)
+
 		return ctrl.Result{}, nil
 	case deadlines.deleteAt != nil && !now.Before(*deadlines.deleteAt):
 		deleted, err := r.deleteExpired(ctx, workspace)
@@ -140,9 +159,25 @@ func (r *WorkspaceRetentionReconciler) Reconcile(ctx context.Context, req ctrl.R
 	default:
 		lifecycleResult = ctrl.Result{RequeueAfter: deadlines.requeueAfter(now)}
 	}
+
 	r.retentionOnce.Do(func() { r.retention = newHistoryRetention(r.APIReader, r.History, r.Now) })
 	historyResult := ctrl.Result{RequeueAfter: r.retention.reconcile(ctx, workspace, workspace.Status.RuntimePodName, workspace.Spec.ExecutionRetention)}
+
 	return earlierResult(lifecycleResult, historyResult), nil
+}
+
+// SetupWithManager sets up the controller with the Manager.
+func (r *WorkspaceRetentionReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.APIReader == nil {
+		r.APIReader = mgr.GetAPIReader()
+	}
+
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&workspacesv1alpha1.Workspace{}).
+		Watches(&workspacesv1alpha1.WorkspaceExec{}, handler.EnqueueRequestsFromMapFunc(retentionTargetForProcess(workspacesv1alpha1.WorkspaceExecTargetWorkspace))).
+		Owns(&corev1.Pod{}).
+		Named("workspaces-workspace-retention").
+		Complete(r)
 }
 
 // recordActivity advances the durable clocks and publishes status.lifecycle
@@ -152,25 +187,32 @@ func (r *WorkspaceRetentionReconciler) Reconcile(ctx context.Context, req ctrl.R
 func (r *WorkspaceRetentionReconciler) recordActivity(ctx context.Context, workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses, now time.Time) (workspaceDeadlines, error) {
 	before := workspace.DeepCopy()
 	active := processes.active > 0
+
 	activity := workspace.CreationTimestamp.Time
 	if previous := workspace.Status.LastActivityTime; previous != nil && previous.After(activity) {
 		activity = previous.Time
 	}
+
 	ready := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 	if ready != nil && ready.Status == metav1.ConditionTrue && ready.LastTransitionTime.After(activity) {
 		activity = ready.LastTransitionTime.Time
 	}
+
 	if completion := processes.lastCompletion; completion != nil && completion.After(activity) {
 		activity = completion.Time
 	}
+
 	r.recordRun(workspace, ready)
+
 	if workspace.Status.SuspendedAt != nil && (workspace.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended || active) {
 		workspace.Status.SuspendedAt = nil
 		activity = now
 	}
+
 	if activity.IsZero() {
 		activity = now
 	}
+
 	if !workspace.Status.LastActivityTime.Equal(&metav1.Time{Time: activity}) {
 		stamp := metav1.NewTime(activity)
 		workspace.Status.LastActivityTime = &stamp
@@ -182,12 +224,21 @@ func (r *WorkspaceRetentionReconciler) recordActivity(ctx context.Context, works
 		stamp := metav1.NewTime(now)
 		workspace.Status.SuspendedAt = &stamp
 	}
+
 	deadlines := lifecycleDeadlines(workspace, processes)
+
 	workspace.Status.Lifecycle = deadlines.status(processes.active, before.Status.Lifecycle)
+
 	if apiequality.Semantic.DeepEqual(before.Status, workspace.Status) {
 		return deadlines, nil
 	}
-	return deadlines, r.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+
+	err := r.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
+		return deadlines, fmt.Errorf("patch workspace lifecycle status: %w", err)
+	}
+
+	return deadlines, nil
 }
 
 // recordRun starts the run clock at the first Ready of a run and clears it
@@ -214,46 +265,63 @@ func (r *WorkspaceRetentionReconciler) postponeForRuntimeActivity(ctx context.Co
 	if r.Activity == nil || workspace.Status.RuntimePodName == "" || workspace.Spec.IdleTimeout == nil {
 		return 0, nil
 	}
+
 	pod := new(corev1.Pod)
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: workspace.Status.RuntimePodName}, pod); err != nil {
+
+	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: workspace.Status.RuntimePodName}, pod)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return 0, nil
 		}
+
 		return 0, fmt.Errorf("get runtime Pod for activity: %w", err)
 	}
+
 	if pod.Status.Phase != corev1.PodRunning || !pod.DeletionTimestamp.IsZero() {
 		return 0, nil
 	}
+
 	platform, err := rcplatform.FromPod(pod)
 	if err != nil {
 		return 0, fmt.Errorf("resolve runtime platform for activity: %w", err)
 	}
+
 	queryCtx, cancel := context.WithTimeout(ctx, runtimeActivityTimeout)
 	defer cancel()
+
 	activity, err := r.Activity.LastActivity(queryCtx, platform.ProcessTarget(workspace.Namespace, pod.Name, runtimeContainerName))
 	if errors.Is(err, processruntime.ErrActivityUnsupported) {
 		return 0, nil
 	}
+
 	if err != nil {
 		return 0, fmt.Errorf("read runtime activity: %w", err)
 	}
+
 	if activity.LastActivity == nil || workspace.Status.LastActivityTime == nil || !activity.LastActivity.After(workspace.Status.LastActivityTime.Time) {
 		return 0, nil
 	}
+
 	deadline := activity.LastActivity.Add(workspace.Spec.IdleTimeout.Duration)
 	if !deadline.After(now) {
 		return 0, nil
 	}
+
 	before := workspace.DeepCopy()
 	stamp := metav1.NewTime(*activity.LastActivity)
+
 	workspace.Status.LastActivityTime = &stamp
 	if workspace.Status.Lifecycle != nil {
 		workspace.Status.Lifecycle.IdleSuspendAt = ceilSecond(&deadline)
 	}
-	if err := r.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+
+	err = r.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
 		return 0, fmt.Errorf("record runtime activity: %w", err)
 	}
+
 	logf.FromContext(ctx).V(1).Info("Postponed idle Workspace suspension for runtime activity", "name", workspace.Name, "idleSuspendAt", deadline)
+
 	return deadline.Sub(now), nil
 }
 
@@ -262,39 +330,56 @@ func (r *WorkspaceRetentionReconciler) postponeForRuntimeActivity(ctx context.Co
 // edit from being overwritten.
 func (r *WorkspaceRetentionReconciler) requestSuspension(ctx context.Context, workspace *workspacesv1alpha1.Workspace, reason string) error {
 	workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
-	if err := r.Update(ctx, workspace); err != nil {
+
+	err := r.Update(ctx, workspace)
+	if err != nil {
 		return fmt.Errorf("suspend Workspace: %w", err)
 	}
+
 	before := workspace.DeepCopy()
+
 	if workspace.Status.Lifecycle == nil {
 		workspace.Status.Lifecycle = &workspacesv1alpha1.WorkspaceLifecycleStatus{}
 	}
+
 	workspace.Status.Lifecycle.LastAutomaticSuspendReason = reason
-	if err := r.Status().Patch(ctx, workspace, client.MergeFrom(before)); err != nil {
+
+	err = r.Status().Patch(ctx, workspace, client.MergeFrom(before))
+	if err != nil {
 		return fmt.Errorf("record automatic suspend reason: %w", err)
 	}
+
 	return nil
 }
 
 // stopExecutions asks every running execution of the Workspace to stop.
 func (r *WorkspaceRetentionReconciler) stopExecutions(ctx context.Context, workspace *workspacesv1alpha1.Workspace) error {
 	processes := new(workspacesv1alpha1.WorkspaceExecList)
-	if err := r.List(ctx, processes, client.InNamespace(workspace.Namespace), client.MatchingFields{executionTargetIndex: workspace.Name}); err != nil {
+
+	err := r.List(ctx, processes, client.InNamespace(workspace.Namespace), client.MatchingFields{executionTargetIndex: workspace.Name})
+	if err != nil {
 		return fmt.Errorf("list Workspace processes: %w", err)
 	}
+
 	for index := range processes.Items {
 		process := &processes.Items[index]
 		if process.Spec.TargetRef.Kind != workspacesv1alpha1.WorkspaceExecTargetWorkspace || process.Spec.TargetRef.Name != workspace.Name ||
 			process.Status.Phase.Terminal() || process.Spec.DesiredState == workspacesv1alpha1.WorkspaceExecDesiredStateStopped {
 			continue
 		}
+
 		before := process.DeepCopy()
+
 		process.Spec.DesiredState = workspacesv1alpha1.WorkspaceExecDesiredStateStopped
-		if err := r.Patch(ctx, process, client.MergeFrom(before)); err != nil && !apierrors.IsNotFound(err) {
+
+		err := r.Patch(ctx, process, client.MergeFrom(before))
+		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("stop WorkspaceExec %s: %w", process.Name, err)
 		}
+
 		logf.FromContext(ctx).Info("Stopped WorkspaceExec at the Workspace maximum run duration", "name", process.Name, "workspace", workspace.Name)
 	}
+
 	return nil
 }
 
@@ -305,13 +390,16 @@ func earlierResult(a, b ctrl.Result) ctrl.Result {
 	} else {
 		result.RequeueAfter = b.RequeueAfter
 	}
+
 	return result
 }
 
 // deleteExpired returns true once DELETE was accepted or the Workspace is gone.
 func (r *WorkspaceRetentionReconciler) deleteExpired(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
 	gate := workspaceadmission.Gate{Client: r.Client, Reader: r.APIReader}
-	if err := gate.Close(ctx, workspace); err != nil {
+
+	err := gate.Close(ctx, workspace)
+	if err != nil {
 		return false, err
 	}
 	// Close before scanning: no execution can now cross controller admission.
@@ -321,29 +409,19 @@ func (r *WorkspaceRetentionReconciler) deleteExpired(ctx context.Context, worksp
 	if stateErr != nil {
 		return false, stateErr
 	}
+
 	if active {
 		return false, nil
 	}
 	// Keep the closed gate's version: reopening or a concurrent spec edit
 	// invalidates the closed snapshot, and admitted executions block the scan. UID also
 	// prevents deleting a replacement object with the same name.
-	err := r.Delete(ctx, workspace, client.Preconditions{UID: &workspace.UID, ResourceVersion: &workspace.ResourceVersion})
+	err = r.Delete(ctx, workspace, client.Preconditions{UID: &workspace.UID, ResourceVersion: &workspace.ResourceVersion})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return false, fmt.Errorf("delete expired Workspace: %w", err)
 	}
-	logf.FromContext(ctx).Info("Requested expired Workspace deletion", "name", workspace.Name)
-	return true, nil
-}
 
-// SetupWithManager sets up the controller with the Manager.
-func (r *WorkspaceRetentionReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if r.APIReader == nil {
-		r.APIReader = mgr.GetAPIReader()
-	}
-	return ctrl.NewControllerManagedBy(mgr).
-		For(&workspacesv1alpha1.Workspace{}).
-		Watches(&workspacesv1alpha1.WorkspaceExec{}, handler.EnqueueRequestsFromMapFunc(retentionTargetForProcess(workspacesv1alpha1.WorkspaceExecTargetWorkspace))).
-		Owns(&corev1.Pod{}).
-		Named("workspaces-workspace-retention").
-		Complete(r)
+	logf.FromContext(ctx).Info("Requested expired Workspace deletion", "name", workspace.Name)
+
+	return true, nil
 }

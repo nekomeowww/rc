@@ -18,6 +18,7 @@ package repositories
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -64,6 +65,7 @@ var repositoryExecStatus = oneShotStatusAdapter[*repositoriesv1alpha1.Repository
 // RepositoryExecReconciler reconciles a RepositoryExec object.
 type RepositoryExecReconciler struct {
 	client.Client
+
 	// APIReader is required. It bypasses the informer cache; SetupWithManager
 	// sets it from the manager.
 	APIReader   client.Reader
@@ -91,27 +93,35 @@ func (r *RepositoryExecReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	holder := repositoryaccess.Holder(repositoryaccess.KindRepositoryExec, exec, repositoryaccess.Write)
+
 	succeeded := meta.FindStatusCondition(exec.Status.Conditions, repositoriesv1alpha1.RepositoryExecConditionSucceeded)
 	if succeeded != nil && succeeded.Status != metav1.ConditionUnknown && exec.Status.CompletedAt == nil {
-		if err := repositoryExecStatus.backfillCompletedAt(ctx, r.Client, req.NamespacedName); err != nil {
+		err := repositoryExecStatus.backfillCompletedAt(ctx, r.Client, req.NamespacedName)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 		// The finalizer release below uses an optimistic lock on this object.
-		if err := r.APIReader.Get(ctx, req.NamespacedName, exec); err != nil {
+		err = r.APIReader.Get(ctx, req.NamespacedName, exec)
+		if err != nil {
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
 	}
+
 	if !exec.DeletionTimestamp.IsZero() || (succeeded != nil && succeeded.Status != metav1.ConditionUnknown) {
 		done, err := releaseRepositoryOperation(ctx, r.Client, r.APIReader, exec, exec.Spec.RepositoryRef.Name, holder.Key(), exec.Status.JobName)
 		if err != nil || done {
 			return ctrl.Result{}, err
 		}
+
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 	}
+
 	if !controllerutil.ContainsFinalizer(exec, repositoryOperationFinalizer) {
 		controllerutil.AddFinalizer(exec, repositoryOperationFinalizer)
-		if err := r.Update(ctx, exec); err != nil {
-			return ctrl.Result{}, err
+
+		err := r.Update(ctx, exec)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("update: %w", err)
 		}
 	}
 
@@ -119,6 +129,7 @@ func (r *RepositoryExecReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("observe Repository Exec Job: %w", err)
 	}
+
 	switch jobState {
 	case oneShotJobPresent:
 		return ctrl.Result{}, r.reflectJobStatus(ctx, exec, job)
@@ -126,6 +137,7 @@ func (r *RepositoryExecReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, r.setSucceeded(ctx, exec, metav1.ConditionFalse, "JobLost", "Command Job disappeared before its terminal result was recorded", exec.Status.JobName)
 	case oneShotJobConflict:
 		return ctrl.Result{}, r.setSucceeded(ctx, exec, metav1.ConditionFalse, "JobConflict", "A Job with the requested name already exists", "")
+	case oneShotJobAbsent:
 	}
 
 	repository := new(repositoriesv1alpha1.Repository)
@@ -145,6 +157,7 @@ func (r *RepositoryExecReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if message, failed := repositoryaccess.Failure(repository); failed {
 		return ctrl.Result{}, r.setSucceeded(ctx, exec, metav1.ConditionFalse, repositoryaccess.FailedReason, message, "")
 	}
+
 	if !conditions.ReadyAtGeneration(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady, repository.Generation, repository.Status.ObservedGeneration) || repository.Status.VolumeClaimName == "" {
 		err := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "RepositoryNotReady", "Referenced Repository parent volume is not ready", "")
 		if err != nil {
@@ -158,15 +171,20 @@ func (r *RepositoryExecReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+
 	if admission != repositoryaccess.Admitted {
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "WaitingForRepository", "Repository is in use", "")
 	}
 
 	job = repositoryExecJob(exec, repository, r.RunnerImage)
-	if err := controllerutil.SetControllerReference(exec, job, r.Scheme); err != nil {
+
+	err = controllerutil.SetControllerReference(exec, job, r.Scheme)
+	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("set RepositoryExec owner on Job: %w", err)
 	}
-	if err := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "JobScheduled", "Command Job is scheduled for creation", job.Name); err != nil {
+
+	err = r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "JobScheduled", "Command Job is scheduled for creation", job.Name)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -176,6 +194,7 @@ func (r *RepositoryExecReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	log.Info("Created Repository Exec Job", "name", job.Name, "repository", repository.Name)
+
 	return ctrl.Result{}, r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "JobCreated", "Command Job was created", job.Name)
 }
 
@@ -239,6 +258,20 @@ func repositoryExecJob(
 	}
 }
 
+// SetupWithManager sets up the controller with the Manager.
+func (r *RepositoryExecReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.APIReader = mgr.GetAPIReader()
+	if r.RunnerImage == "" {
+		return errors.New("repository exec runner image must not be empty")
+	}
+
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&repositoriesv1alpha1.RepositoryExec{}).
+		Owns(&batchv1.Job{}).
+		Named("repositories-repositoryexec").
+		Complete(r)
+}
+
 func (r *RepositoryExecReconciler) reflectJobStatus(
 	ctx context.Context,
 	exec *repositoriesv1alpha1.RepositoryExec,
@@ -263,20 +296,6 @@ func (r *RepositoryExecReconciler) setSucceeded(
 }
 
 func jobFinished(job *batchv1.Job) bool {
-	_, _, _, terminal := terminalJobOutcome(job)
+	_, _, _, terminal := terminalJobOutcome(job) //nolint:dogsled // only terminal state is checked here
 	return terminal
-}
-
-// SetupWithManager sets up the controller with the Manager.
-func (r *RepositoryExecReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	r.APIReader = mgr.GetAPIReader()
-	if r.RunnerImage == "" {
-		return fmt.Errorf("repository exec runner image must not be empty")
-	}
-
-	return ctrl.NewControllerManagedBy(mgr).
-		For(&repositoriesv1alpha1.RepositoryExec{}).
-		Owns(&batchv1.Job{}).
-		Named("repositories-repositoryexec").
-		Complete(r)
 }

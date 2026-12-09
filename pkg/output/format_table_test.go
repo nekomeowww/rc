@@ -31,13 +31,14 @@ const (
 
 func TestRenderTableSelectsColumnsAndSnipsLongCells(t *testing.T) {
 	t.Parallel()
+
 	value := Table{
 		Columns: []Column{
 			{Name: testNameHeader},
 			{Name: testCommandHeader, MaxWidth: 8},
 			{Name: "CLIENTS", Wide: true},
 		},
-		Rows: [][]any{{"process", "运行很长的命令", 2}},
+		Rows: [][]any{{"process", "运行很长的命令", 2}}, //nolint:gosmopolitan // intentional CJK wide-character test fixture
 	}
 
 	compact, err := renderTable(value, false, 0)
@@ -46,12 +47,13 @@ func TestRenderTableSelectsColumnsAndSnipsLongCells(t *testing.T) {
 	require.NoError(t, err, "render wide table")
 
 	assert.NotContains(t, compact, "CLIENTS", "omit wide-only columns from compact output")
-	assert.Contains(t, compact, "运行很…", "snip a wide-character cell by display width")
+	assert.Contains(t, compact, "运行很…", "snip a wide-character cell by display width") //nolint:gosmopolitan // intentional CJK wide-character test fixture
 	assert.Contains(t, wide, "CLIENTS", "include wide-only columns in wide output")
 }
 
 func TestRenderTableNormalizesCellBreaks(t *testing.T) {
 	t.Parallel()
+
 	rendered, err := renderTable(Table{
 		Columns: []Column{{Name: testCommandHeader}},
 		Rows:    [][]any{{"printf\tfirst\nsecond"}},
@@ -63,6 +65,7 @@ func TestRenderTableNormalizesCellBreaks(t *testing.T) {
 
 func TestRenderTableRejectsMismatchedRows(t *testing.T) {
 	t.Parallel()
+
 	_, err := renderTable(Table{
 		Columns: []Column{{Name: testNameHeader}, {Name: "AGE"}},
 		Rows:    [][]any{{"process"}},
@@ -75,11 +78,12 @@ func TestSnipCellLeavesShortValuesUnpadded(t *testing.T) {
 	t.Parallel()
 
 	assert.Equal(t, "short", snipCell("short", 20), "do not pad a value to its maximum width")
-	assert.Equal(t, 8, len([]rune(snipCell(strings.Repeat("x", 20), 8))), "include the ellipsis within the maximum width")
+	assert.Len(t, []rune(snipCell(strings.Repeat("x", 20), 8)), 8, "include the ellipsis within the maximum width")
 }
 
 func TestRenderTableFitsTerminalWidthWithoutDroppingTrailingColumns(t *testing.T) {
 	t.Parallel()
+
 	rendered, err := renderTable(Table{
 		Columns: []Column{
 			{Name: "ID", MaxWidth: 20}, {Name: testCommandHeader, MinWidth: 8, MaxWidth: 48, Flexible: true},
@@ -92,5 +96,6 @@ func TestRenderTableFitsTerminalWidthWithoutDroppingTrailingColumns(t *testing.T
 	for line := range strings.SplitSeq(rendered, "\n") {
 		assert.LessOrEqual(t, len([]rune(line)), 60, "fit every rendered line within the terminal")
 	}
+
 	assert.Contains(t, rendered, "137", "preserve the trailing exit-code column")
 }

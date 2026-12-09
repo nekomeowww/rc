@@ -27,6 +27,7 @@ import (
 
 func TestParseCopyOperand(t *testing.T) {
 	t.Parallel()
+
 	for input, want := range map[string]copyOperand{
 		"dev:/home/agent/report.html": {workspace: "dev", path: "/home/agent/report.html"},
 		"my-ws:artifacts/":            {workspace: "my-ws", path: "artifacts/"},
@@ -41,6 +42,7 @@ func TestParseCopyOperand(t *testing.T) {
 
 func TestCopyRequiresExactlyOneWorkspaceOperand(t *testing.T) {
 	t.Parallel()
+
 	for _, args := range [][]string{{"a", "b"}, {"dev:a", "dev:b"}} {
 		command := newCopyCommand(kubeconfig.NewFlags())
 		command.SetArgs(args)

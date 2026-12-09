@@ -39,6 +39,7 @@ type countingReader struct {
 func (counting *countingReader) Read(data []byte) (int, error) {
 	count, err := counting.reader.Read(data)
 	counting.read += count
+
 	return count, err
 }
 
@@ -46,6 +47,7 @@ func TestCopyToDrainsInputWhenUnpackFails(t *testing.T) {
 	t.Parallel()
 	source := filepath.Join(t.TempDir(), "payload")
 	require.NoError(t, os.WriteFile(source, bytes.Repeat([]byte("x"), 1<<20), 0o644))
+
 	stream := new(bytes.Buffer)
 	require.NoError(t, filecopy.Pack(stream, source))
 	total := stream.Len()
@@ -89,6 +91,7 @@ func TestResolveCopyPath(t *testing.T) {
 		t.Parallel()
 
 		volRoot := filepath.VolumeName(native.Workspace) + string(filepath.Separator)
+
 		cases := []struct {
 			input string
 			want  string
@@ -122,11 +125,13 @@ func TestResolveCopyPath(t *testing.T) {
 
 		got, err := resolveCopyPath(native, "/workspace/x")
 		require.NoError(t, err)
+
 		if filepath.IsAbs("/workspace/x") {
 			assert.Equal(t, "/workspace/x", got)
 		} else {
 			assert.Equal(t, filepath.Join(native.Workspace, "x"), got)
 		}
+
 		assert.NotEqual(t, filepath.Join(native.Workspace, "workspace", "x"), got)
 	})
 }

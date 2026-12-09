@@ -16,6 +16,7 @@ func TestGenerateJSONSchema(t *testing.T) {
 	require.NotEmpty(t, raw)
 
 	var doc map[string]any
+
 	require.NoError(t, json.Unmarshal(raw, &doc))
 
 	assert.Equal(t, "https://json-schema.org/draft/2020-12/schema", doc["$schema"])
@@ -25,6 +26,7 @@ func TestGenerateJSONSchema(t *testing.T) {
 
 	props, ok := doc["properties"].(map[string]any)
 	require.True(t, ok)
+
 	for _, key := range []string{
 		"schemaVersion",
 		"platform",

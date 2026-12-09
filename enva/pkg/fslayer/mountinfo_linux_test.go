@@ -15,6 +15,7 @@ func TestMountPoints(t *testing.T) {
 	t.Run("lists mount points except the root, sorted", func(t *testing.T) {
 		t.Parallel()
 
+		//nolint:dupword // Linux /proc/self/mountinfo fstype + mount source fields repeat names.
 		mounts := strings.Join([]string{
 			"22 1 0:21 / / rw,relatime - overlay overlay rw",
 			"23 22 0:22 / /proc rw,nosuid - proc proc rw",
@@ -36,6 +37,7 @@ func TestMountPoints(t *testing.T) {
 	t.Run("unescapes mount points", func(t *testing.T) {
 		t.Parallel()
 
+		//nolint:dupword // Linux /proc/self/mountinfo fstype + mount source fields repeat names.
 		mounts := strings.Join([]string{
 			"22 1 0:21 / / rw,relatime - overlay overlay rw",
 			`26 22 0:24 / /run/rc/build\040secrets ro - tmpfs tmpfs ro`,

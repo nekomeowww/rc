@@ -73,6 +73,7 @@ type applyRunner struct {
 
 func (r *applyRunner) run(ctx context.Context, s step.Step, env []string, out io.Writer) error {
 	r.ran = append(r.ran, s)
+
 	if s.Name == stepInstallPackages {
 		return nil
 	}
@@ -132,10 +133,13 @@ func newApplyTest(t *testing.T) (*Builder, *applyRunner, *bytes.Buffer, Options)
 
 	tools := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(tools, "pixi"), []byte(fakePixi), 0o755))
+
 	dirs := make([]string, 0, 3)
+
 	for range 3 {
 		dir, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
+
 		dirs = append(dirs, dir)
 	}
 
@@ -181,6 +185,7 @@ func TestApply(t *testing.T) {
 				Status: report.StepStatusCompleted,
 			}
 		}
+
 		got := make([]report.BuildStepSummary, 0, len(result.Steps))
 		for _, s := range result.Steps {
 			got = append(got, report.BuildStepSummary{
@@ -188,6 +193,7 @@ func TestApply(t *testing.T) {
 				Status: s.Status,
 			})
 		}
+
 		assert.Equal(t, []report.BuildStepSummary{
 			system,
 			{
@@ -249,6 +255,7 @@ func TestApply(t *testing.T) {
 		mine := filepath.Join(opts.HomeDir, ".config", "hf", "env")
 		require.NoError(t, os.MkdirAll(filepath.Dir(mine), 0o755))
 		require.NoError(t, os.WriteFile(mine, []byte("mine"), 0o644))
+
 		readme := filepath.Join(opts.WorkspaceDir, "README.md")
 		require.NoError(t, os.WriteFile(readme, []byte("old"), 0o644))
 
@@ -276,6 +283,7 @@ func TestApply(t *testing.T) {
 		require.NotNil(t, result.FailedStep)
 		assert.Equal(t, testHFHomeStep, result.FailedStep.Name)
 		assert.Contains(t, result.FailedStep.LogTail, "broken")
+
 		for _, s := range runner.ran {
 			assert.NotEqual(t, "token", s.Name)
 		}
@@ -307,10 +315,12 @@ func TestApply(t *testing.T) {
 		require.NoError(t, err)
 
 		gated := opts.Spec.UserSpace.Setup[0].Name
+
 		names := make([]string, 0, len(runner.ran))
 		for _, s := range runner.ran {
 			names = append(names, s.Name)
 		}
+
 		assert.NotContains(t, names, gated)
 		assert.Contains(t, names, opts.Spec.UserSpace.Setup[1].Name)
 		assert.Contains(t, result.Steps, report.BuildStepSummary{
@@ -350,8 +360,10 @@ func TestApply(t *testing.T) {
 			assert.NotEqual(t, testHFHomeStep, s.Name)
 			assert.NotEqual(t, "overlay-proj", s.Name)
 		}
+
 		assert.NoFileExists(t, filepath.Join(opts.HomeDir, ".config", "hf", "env"))
 		assert.NoDirExists(t, filepath.Join(opts.Root, "opt", "rc", "envs", "proj"))
+
 		onlyPackages := len(runner.ran) == 1 && runner.ran[0].Name == stepInstallPackages
 		assert.Equal(t, envspec.OS(runtime.GOOS) == envspec.OSLinux, onlyPackages,
 			"only the system packages are installed, on Linux")
@@ -369,6 +381,7 @@ func TestApply(t *testing.T) {
 		for _, s := range runner.ran {
 			assert.NotEqual(t, stepInstallPackages, s.Name)
 		}
+
 		assert.Equal(t, testHFHomeStep, result.Steps[0].Name)
 		assert.FileExists(t, filepath.Join(opts.HomeDir, ".config", "hf", "env"))
 		assert.DirExists(t, filepath.Join(opts.Root, "opt", "rc", "envs", "proj"))
@@ -394,8 +407,10 @@ func TestApply(t *testing.T) {
 		for _, s := range runner.ran {
 			names = append(names, s.Name)
 		}
+
 		toolsIdx := slices.Index(names, "tools")
 		setupIdx := slices.Index(names, testHFHomeStep)
+
 		require.GreaterOrEqual(t, toolsIdx, 0, "expected tools step to run")
 		require.GreaterOrEqual(t, setupIdx, 0, "expected setup step to run")
 		assert.Less(t, toolsIdx, setupIdx,
@@ -467,7 +482,9 @@ func TestApply(t *testing.T) {
 
 	t.Run("fails on tools without mise", func(t *testing.T) {
 		t.Parallel()
-		if _, err := exec.LookPath("mise"); err == nil {
+
+		_, err := exec.LookPath("mise")
+		if err == nil {
 			t.Skip("mise is on PATH")
 		}
 

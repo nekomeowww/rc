@@ -81,6 +81,7 @@ func TestConfigJSON(t *testing.T) {
 	require.NoError(t, err)
 
 	var decoded Config
+
 	require.NoError(t, json.Unmarshal(raw, &decoded))
 	assert.Equal(t, cfg, &decoded)
 	require.NoError(t, decoded.Validate())
@@ -168,11 +169,13 @@ func TestConfigValidate(t *testing.T) {
 
 			cfg := testConfig(t)
 			tt.mutate(cfg)
+
 			err := cfg.Validate()
 			if tt.want == "" {
 				require.NoError(t, err)
 				return
 			}
+
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.want)
 		})

@@ -52,11 +52,12 @@ type State struct {
 }
 
 // Find returns the holder with key.
-func (s State) Find(key string) (Holder, bool) {
+func (s *State) Find(key string) (Holder, bool) {
 	index := slices.IndexFunc(s.Holders, func(h Holder) bool { return h.Key() == key })
 	if index < 0 {
 		return Holder{}, false
 	}
+
 	return s.Holders[index], true
 }
 
@@ -64,6 +65,7 @@ func (s State) Find(key string) (Holder, bool) {
 func (s *State) Remove(key string) bool {
 	before := len(s.Holders)
 	s.Holders = slices.DeleteFunc(s.Holders, func(h Holder) bool { return h.Key() == key })
+
 	return len(s.Holders) != before
 }
 
@@ -73,9 +75,11 @@ func (s *State) Put(h Holder) {
 	if existing, found := s.Find(h.Key()); found && !existing.Since.IsZero() {
 		h.Since = existing.Since
 	}
+
 	if h.Since.IsZero() {
 		h.Since = metav1.Now().Rfc3339Copy()
 	}
+
 	s.Remove(h.Key())
 	s.Holders = append(s.Holders, h)
 	slices.SortFunc(s.Holders, func(left, right Holder) int { return strings.Compare(left.Key(), right.Key()) })
@@ -104,14 +108,18 @@ func (s *State) Admit(candidate Holder, conflicts Conflicts) (Result, bool) {
 	if existing, found := s.Find(candidate.Key()); found && existing.Mode == candidate.Mode {
 		return Result{Admitted: !s.Closed, Held: true, Closed: s.Closed}, false
 	}
+
 	if s.Closed {
 		return Result{Closed: true}, false
 	}
+
 	others := slices.DeleteFunc(slices.Clone(s.Holders), func(h Holder) bool { return h.Key() == candidate.Key() })
 	if blocking := conflicts(others, candidate); len(blocking) > 0 {
 		return Result{Conflicts: blocking}, false
 	}
+
 	s.Put(candidate)
+
 	return Result{Admitted: true}, true
 }
 
@@ -134,6 +142,7 @@ type Store interface {
 // On error the write may have succeeded: callers must treat the outcome as unknown.
 func Update(ctx context.Context, store Store, change func(obj client.Object, s *State) (bool, error)) (State, error) {
 	var result State
+
 	err := retry.OnError(retry.DefaultBackoff, func(err error) bool {
 		return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
 	}, func() error {
@@ -141,17 +150,25 @@ func Update(ctx context.Context, store Store, change func(obj client.Object, s *
 		if err != nil {
 			return err
 		}
+
 		changed, err := change(obj, &current)
 		if err != nil {
 			return err
 		}
+
 		result = current
+
 		if !changed {
 			return nil
 		}
+
 		return store.Save(ctx, obj, current)
 	})
-	return result, err
+	if err != nil {
+		return result, fmt.Errorf("on error: %w", err)
+	}
+
+	return result, nil
 }
 
 // Acquire records candidate before it creates any consumer. Admission and
@@ -159,17 +176,22 @@ func Update(ctx context.Context, store Store, change func(obj client.Object, s *
 // retry observes the fence. An absent object admits nothing.
 func Acquire(ctx context.Context, store Store, candidate Holder, conflicts Conflicts) (Result, error) {
 	var result Result
+
 	_, err := Update(ctx, store, func(_ client.Object, s *State) (bool, error) {
 		var changed bool
+
 		result, changed = s.Admit(candidate, conflicts)
+
 		return changed, nil
 	})
 	if errors.Is(err, ErrAbsent) {
 		return Result{}, nil
 	}
+
 	if err != nil {
 		return Result{}, err
 	}
+
 	return result, nil
 }
 
@@ -179,6 +201,7 @@ func Release(ctx context.Context, store Store, key string) error {
 	_, err := Update(ctx, store, func(_ client.Object, s *State) (bool, error) {
 		return s.Remove(key), nil
 	})
+
 	return err
 }
 
@@ -190,15 +213,19 @@ func Close(ctx context.Context, store Store) ([]Holder, error) {
 		if obj == nil {
 			return false, ErrAbsent
 		}
+
 		if s.Closed {
 			return false, nil
 		}
+
 		s.Closed = true
+
 		return true, nil
 	})
 	if err != nil {
 		return nil, err
 	}
+
 	return s.Holders, nil
 }
 
@@ -210,22 +237,29 @@ func Sweep(ctx context.Context, store Store, stale func(Holder) (bool, error)) (
 	if err != nil || len(current.Holders) == 0 {
 		return nil, err
 	}
+
 	candidates := make([]Holder, 0)
+
 	for _, holder := range current.Holders {
 		gone, err := stale(holder)
 		if err != nil {
 			return nil, err
 		}
+
 		if gone {
 			candidates = append(candidates, holder)
 		}
 	}
+
 	if len(candidates) == 0 {
 		return nil, nil
 	}
+
 	var removed []Holder
+
 	_, err = Update(ctx, store, func(_ client.Object, s *State) (bool, error) {
 		removed = removed[:0]
+
 		for _, holder := range candidates {
 			// UIDs are never reused, so a holder whose owner is gone cannot have
 			// been re-admitted between the evaluation and this write.
@@ -233,24 +267,31 @@ func Sweep(ctx context.Context, store Store, stale func(Holder) (bool, error)) (
 				removed = append(removed, holder)
 			}
 		}
+
 		return len(removed) > 0, nil
 	})
 	if err != nil {
 		return nil, err
 	}
+
 	return removed, nil
 }
 
 // Decode reads the hold set stored in annotation. Missing means empty.
 func Decode(obj client.Object, annotation string) (State, error) {
 	s := State{}
+
 	value := obj.GetAnnotations()[annotation]
+
 	if value == "" {
 		return s, nil
 	}
-	if err := json.Unmarshal([]byte(value), &s); err != nil {
+
+	err := json.Unmarshal([]byte(value), &s)
+	if err != nil {
 		return State{}, fmt.Errorf("decode hold set %s: %w", annotation, err)
 	}
+
 	return s, nil
 }
 
@@ -258,13 +299,16 @@ func Decode(obj client.Object, annotation string) (State, error) {
 func Encode(obj client.Object, annotation string, s State) error {
 	encoded, err := json.Marshal(s)
 	if err != nil {
-		return err
+		return fmt.Errorf("marshal: %w", err)
 	}
+
 	annotations := obj.GetAnnotations()
 	if annotations == nil {
 		annotations = make(map[string]string)
 	}
+
 	annotations[annotation] = string(encoded)
 	obj.SetAnnotations(annotations)
+
 	return nil
 }

@@ -48,19 +48,25 @@ import (
 // controller treats all non-ready Pods as still starting and keeps their UID.
 // A bound execution must also become Lost without ever starting on a new UID.
 func TestWorkspaceTerminalRuntimeRecovery(t *testing.T) {
+	t.Parallel()
+
 	for _, phase := range []corev1.PodPhase{corev1.PodFailed, corev1.PodSucceeded} {
 		for _, active := range []bool{false, true} {
 			name := string(phase) + "/idle"
 			if active {
 				name = string(phase) + "/active"
 			}
+
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
 				fixture := newRuntimeRecoveryFixture(t)
 				ctx, kubeClient, workspace, pod := fixture.ctx, fixture.client, fixture.workspace, fixture.pod
 				key := client.ObjectKeyFromObject(workspace)
 				pod.Status.Phase = phase
 				pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: runtimeContainerName, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Completed", ExitCode: 0}}}}
 				require.NoError(t, kubeClient.Status().Update(ctx, pod))
+
 				if active {
 					process := &workspacesv1alpha1.WorkspaceExec{
 						ObjectMeta: metav1.ObjectMeta{Name: "bound-execution", Namespace: workspace.Namespace, UID: "exec-uid"},
@@ -69,29 +75,37 @@ func TestWorkspaceTerminalRuntimeRecovery(t *testing.T) {
 					}
 					require.NoError(t, kubeClient.Create(ctx, process))
 				}
+
 				fixture.reconcile(t)
+
 				condition := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 				require.NotNil(t, condition)
+
 				reason := "RuntimeFailed"
 				if phase == corev1.PodSucceeded {
 					reason = "RuntimeCompleted"
 				}
+
 				require.Equal(t, workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, condition.Reason, "terminal runtime must leave Starting")
 				require.Equal(t, metav1.ConditionFalse, condition.Status)
 				require.True(t, meta.IsStatusConditionTrue(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDegraded))
 				require.Equal(t, reason, meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDegraded).Reason, "Degraded carries the actual exit diagnosis")
 				require.Contains(t, condition.Message, "exitCode=0")
+
 				if active {
 					fixture.restart()
 					fixture.reconcile(t)
 					require.NoError(t, kubeClient.Get(ctx, key, new(corev1.Pod)), "wait for bound executions before deleting")
+
 					processRuntime := &recordingProcessRuntime{}
 					execReconciler := &WorkspaceExecReconciler{Client: kubeClient, APIReader: kubeClient, Runtime: processRuntime}
+
 					execKey := client.ObjectKey{Namespace: workspace.Namespace, Name: "bound-execution"}
 					for range 2 {
 						_, err := execReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: execKey})
 						require.NoError(t, err)
 					}
+
 					execution := new(workspacesv1alpha1.WorkspaceExec)
 					require.NoError(t, kubeClient.Get(ctx, execKey, execution))
 					require.Equal(t, workspacesv1alpha1.WorkspaceExecPhaseLost, execution.Status.Phase)
@@ -101,6 +115,7 @@ func TestWorkspaceTerminalRuntimeRecovery(t *testing.T) {
 					fixture.reconcile(t)
 					replacement := fixture.setPodReady(t, "replacement")
 					fixture.reconcile(t)
+
 					_, err := execReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: execKey})
 					require.NoError(t, err)
 					require.Empty(t, processRuntime.startedRequest.ID, "Lost execution never reruns on a replacement")
@@ -110,19 +125,23 @@ func TestWorkspaceTerminalRuntimeRecovery(t *testing.T) {
 					fixture.reconcile(t)
 					require.NoError(t, kubeClient.Get(ctx, key, new(corev1.Pod)), "recreate compute using retained home")
 				}
-
 			})
 		}
 	}
 }
 
 func TestWorkspaceExecTerminalPodBecomesLost(t *testing.T) {
+	t.Parallel()
+
 	for _, phase := range []workspacesv1alpha1.WorkspaceExecPhase{workspacesv1alpha1.WorkspaceExecPhasePending, workspacesv1alpha1.WorkspaceExecPhaseStarting, workspacesv1alpha1.WorkspaceExecPhaseRunning} {
 		t.Run(string(phase), func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
 			require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "dead", Namespace: testNamespace, UID: "dead-uid"}, Status: corev1.PodStatus{Phase: corev1.PodSucceeded}}
 			process := &workspacesv1alpha1.WorkspaceExec{
 				ObjectMeta: metav1.ObjectMeta{Name: "bound", Namespace: testNamespace, UID: "process-uid", Finalizers: []string{executionFinalizer}},
@@ -158,6 +177,7 @@ type runtimeRecoveryFixture struct {
 
 func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
 	t.Helper()
+
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -165,6 +185,7 @@ func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
 	require.NoError(t, rbacv1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "recovery", Namespace: testNamespace, UID: "workspace-uid"},
 		Spec: workspacesv1alpha1.WorkspaceSpec{
@@ -186,34 +207,42 @@ func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
 	request := reconcile.Request{NamespacedName: key}
 	_, err := reconciler.Reconcile(ctx, request)
 	require.NoError(t, err)
+
 	pod := new(corev1.Pod)
 	require.NoError(t, kubeClient.Get(ctx, key, pod))
 	pod.UID = types.UID("original-runtime-uid")
 	require.NoError(t, kubeClient.Update(ctx, pod))
 
 	require.NoError(t, kubeClient.Get(ctx, key, workspace))
+
 	fixture.pod = pod
+
 	return fixture
 }
 
 // admitWriter records this Workspace as the writer of a new Ready Worktree.
 func (fixture *runtimeRecoveryFixture) admitWriter(t *testing.T, name string) *repositoriesv1alpha1.Worktree {
 	t.Helper()
+
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: fixture.workspace.Namespace, UID: types.UID(name + "-uid")}}
 	require.NoError(t, fixture.client.Create(fixture.ctx, worktree))
 	reason, message, err := fixture.reconciler.admitWorktreeMounts(fixture.ctx, fixture.workspace, []*repositoriesv1alpha1.Worktree{worktree}, map[string]holdset.Mode{name: worktrees.Write})
 	require.NoError(t, err)
 	require.Empty(t, reason, message)
+
 	return worktree
 }
 
 func (fixture *runtimeRecoveryFixture) holdsWriter(t *testing.T, worktree *repositoriesv1alpha1.Worktree) bool {
 	t.Helper()
+
 	current := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(worktree), current))
 	state, err := worktrees.Decode(current)
 	require.NoError(t, err)
+
 	holder, found := state.Find(worktrees.WorkspaceHolder(fixture.workspace, worktrees.Write).Key())
+
 	return found && holder.Mode == worktrees.Write
 }
 
@@ -224,14 +253,17 @@ func (fixture *runtimeRecoveryFixture) restart() {
 
 func (fixture *runtimeRecoveryFixture) reconcile(t *testing.T) reconcile.Result {
 	t.Helper()
+
 	result, err := fixture.reconciler.Reconcile(fixture.ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)})
 	require.NoError(t, err)
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), fixture.workspace))
+
 	return result
 }
 
 func (fixture *runtimeRecoveryFixture) setPodReady(t *testing.T, uid string) *corev1.Pod {
 	t.Helper()
+
 	pod := new(corev1.Pod)
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), pod))
 	pod.UID = types.UID(uid)
@@ -239,11 +271,15 @@ func (fixture *runtimeRecoveryFixture) setPodReady(t *testing.T, uid string) *co
 	pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}
 	require.NoError(t, fixture.client.Status().Update(fixture.ctx, pod))
 	fixture.pod = pod
+
 	return pod
 }
 
 func TestRuntimeRecoveryWaitsForMountCleanupAndPodDeletion(t *testing.T) {
+	t.Parallel()
+
 	const recoveryMountName = "recovery-code"
+
 	fixture := newRuntimeRecoveryFixture(t)
 	fixture.pod.Spec.NodeName = "old-node"
 	fixture.pod.Finalizers = []string{"test/retain-until-unmounted"}
@@ -253,10 +289,12 @@ func TestRuntimeRecoveryWaitsForMountCleanupAndPodDeletion(t *testing.T) {
 	worktree := fixture.admitWriter(t, "old-worktree")
 	helper, err := hotMountHelperPod(fixture.workspace, fixture.pod, hotWorktreeMount{name: recoveryMountName, worktree: "old-worktree", path: recoveryMountName, claimName: "old-pvc"}, testRunnerImage)
 	require.NoError(t, err)
+
 	helper.OwnerReferences = []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: boolPointer(true)}}
 	helper.Status.Phase = corev1.PodFailed
 	require.NoError(t, fixture.client.Create(fixture.ctx, helper))
 	fixture.reconcile(t)
+
 	cleaner := new(corev1.Pod)
 	cleanerKey := client.ObjectKey{Namespace: helper.Namespace, Name: helper.Name + "-clean"}
 	require.NoError(t, fixture.client.Get(fixture.ctx, cleanerKey, cleaner))
@@ -264,6 +302,7 @@ func TestRuntimeRecoveryWaitsForMountCleanupAndPodDeletion(t *testing.T) {
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.pod), fixture.pod), "keep old runtime while failed mount cleanup is incomplete")
 	require.True(t, fixture.pod.DeletionTimestamp.IsZero())
 	require.True(t, fixture.holdsWriter(t, worktree))
+
 	cleaner.Status.Phase = corev1.PodSucceeded
 	require.NoError(t, fixture.client.Status().Update(fixture.ctx, cleaner))
 	// First remove the helper, then its cleanup Pod, then request runtime deletion.
@@ -271,6 +310,7 @@ func TestRuntimeRecoveryWaitsForMountCleanupAndPodDeletion(t *testing.T) {
 		fixture.restart()
 		fixture.reconcile(t)
 	}
+
 	require.True(t, apierrors.IsNotFound(fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(helper), new(corev1.Pod))))
 	require.True(t, apierrors.IsNotFound(fixture.client.Get(fixture.ctx, cleanerKey, new(corev1.Pod))))
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.pod), fixture.pod))
@@ -282,12 +322,15 @@ func TestRuntimeRecoveryWaitsForMountCleanupAndPodDeletion(t *testing.T) {
 	fixture.restart()
 	fixture.reconcile(t)
 	require.False(t, fixture.holdsWriter(t, worktree), "only release after runtime and helper absence")
+
 	replacement := new(corev1.Pod)
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), replacement))
 	require.NotEqual(t, fixture.pod.UID, replacement.UID)
 }
 
 func TestAbsentRuntimeKeepsWriterUntilOrphanMountIsGone(t *testing.T) {
+	t.Parallel()
+
 	fixture := newRuntimeRecoveryFixture(t)
 	worktree := fixture.admitWriter(t, "orphan-worktree")
 	helper := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
@@ -309,7 +352,10 @@ func TestAbsentRuntimeKeepsWriterUntilOrphanMountIsGone(t *testing.T) {
 }
 
 func TestTerminalRuntimeRecoveryPrecedesUnavailableDependencies(t *testing.T) {
+	t.Parallel()
+
 	const missingMount = "missing"
+
 	fixture := newRuntimeRecoveryFixture(t)
 	fixture.pod.Status.Phase = corev1.PodSucceeded
 	require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.pod))
@@ -331,10 +377,13 @@ func (cached *podListLagClient) List(ctx context.Context, list client.ObjectList
 		pods.Items = nil
 		return nil
 	}
+
 	return cached.Client.List(ctx, list, opts...)
 }
 
 func TestRuntimeReplacementReadsMountAbsenceFromAPI(t *testing.T) {
+	t.Parallel()
+
 	fixture := newRuntimeRecoveryFixture(t)
 	helper := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 		Name: "lagging-helper", Namespace: fixture.workspace.Namespace,
@@ -353,6 +402,8 @@ func TestRuntimeReplacementReadsMountAbsenceFromAPI(t *testing.T) {
 }
 
 func TestQueuedExecutionDoesNotBlockTerminalRuntimeReplacement(t *testing.T) {
+	t.Parallel()
+
 	fixture := newRuntimeRecoveryFixture(t)
 	queued := &workspacesv1alpha1.WorkspaceExec{
 		ObjectMeta: metav1.ObjectMeta{Name: "unbound", Namespace: fixture.workspace.Namespace},
@@ -372,12 +423,18 @@ func TestQueuedExecutionDoesNotBlockTerminalRuntimeReplacement(t *testing.T) {
 // A controller can stop between recording a terminal exit and deleting its Pod.
 // Re-observing API objects must finish recovery without a persistent retry policy.
 func TestTerminalRecoveryResumesAfterFailedWrite(t *testing.T) {
+	t.Parallel()
+
 	for _, stage := range []string{"status", "delete"} {
 		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+
 			fixture := newRuntimeRecoveryFixture(t)
 			fixture.pod.Status.Phase = corev1.PodFailed
 			require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.pod))
+
 			interrupted := errors.New("controller interrupted")
+
 			faults := interceptor.Funcs{}
 			if stage == "status" {
 				faults.SubResourceUpdate = func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
@@ -388,9 +445,11 @@ func TestTerminalRecoveryResumesAfterFailedWrite(t *testing.T) {
 					current := new(workspacesv1alpha1.Workspace)
 					require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(fixture.workspace), current))
 					require.Equal(t, "RuntimeFailed", meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDegraded).Reason, "persist exit before requesting deletion")
+
 					return interrupted
 				}
 			}
+
 			fixture.reconciler.Client = interceptor.NewClient(fixture.client, faults)
 			_, err := fixture.reconciler.Reconcile(fixture.ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)})
 			require.ErrorIs(t, err, interrupted)
@@ -410,6 +469,8 @@ func TestTerminalRecoveryResumesAfterFailedWrite(t *testing.T) {
 }
 
 func TestTerminalRecoveryDeleteFencesReplacementUID(t *testing.T) {
+	t.Parallel()
+
 	fixture := newRuntimeRecoveryFixture(t)
 	fixture.pod.Status.Phase = corev1.PodFailed
 	require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.pod))
@@ -420,6 +481,7 @@ func TestTerminalRecoveryDeleteFencesReplacementUID(t *testing.T) {
 			require.NotNil(t, options.Preconditions.UID)
 			require.Equal(t, fixture.pod.UID, *options.Preconditions.UID)
 			require.NoError(t, c.Delete(ctx, obj))
+
 			replacement := fixture.pod.DeepCopy()
 			replacement.ResourceVersion, replacement.UID = "", "concurrent-replacement"
 			replacement.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}
@@ -436,6 +498,7 @@ func TestTerminalRecoveryDeleteFencesReplacementUID(t *testing.T) {
 	require.True(t, apierrors.IsConflict(err))
 	fixture.restart()
 	fixture.reconcile(t)
+
 	replacement := new(corev1.Pod)
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.pod), replacement))
 	require.Equal(t, types.UID("concurrent-replacement"), replacement.UID)
@@ -443,6 +506,8 @@ func TestTerminalRecoveryDeleteFencesReplacementUID(t *testing.T) {
 }
 
 func TestWorkspaceExecDoesNotStartWhenClaimedRuntimeTerminates(t *testing.T) {
+	t.Parallel()
+
 	fixture := newRuntimeRecoveryFixture(t)
 	fixture.setPodReady(t, "claimed-runtime")
 	fixture.reconcile(t)
@@ -456,17 +521,24 @@ func TestWorkspaceExecDoesNotStartWhenClaimedRuntimeTerminates(t *testing.T) {
 	require.NoError(t, fixture.client.Create(fixture.ctx, process))
 	claimClient := interceptor.NewClient(fixture.client, interceptor.Funcs{
 		SubResourceUpdate: func(ctx context.Context, c client.Client, subresource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-			if err := c.SubResource(subresource).Update(ctx, obj, opts...); err != nil {
+			err := c.SubResource(subresource).Update(ctx, obj, opts...)
+			if err != nil {
 				return err
 			}
+
 			if execution, ok := obj.(*workspacesv1alpha1.WorkspaceExec); ok && execution.Status.Phase == workspacesv1alpha1.WorkspaceExecPhaseStarting {
 				currentPod := new(corev1.Pod)
-				if err := c.Get(ctx, client.ObjectKeyFromObject(fixture.pod), currentPod); err != nil {
+
+				err := c.Get(ctx, client.ObjectKeyFromObject(fixture.pod), currentPod)
+				if err != nil {
 					return err
 				}
+
 				currentPod.Status.Phase = corev1.PodSucceeded
+
 				return c.Status().Update(ctx, currentPod)
 			}
+
 			return nil
 		},
 	})

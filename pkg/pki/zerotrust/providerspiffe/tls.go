@@ -39,6 +39,7 @@ func MTLSServerConfig(src X509Source, allowedClientID spiffeid.ID, nextProtos []
 	if len(protos) == 0 {
 		protos = slices.Clone(defaultALPNProtos)
 	}
+
 	cfg := tlsconfig.MTLSServerConfig(src, src, tlsconfig.AuthorizeID(allowedClientID))
 	cfg.MinVersion = tls.VersionTLS13
 	cfg.NextProtos = protos
@@ -48,16 +49,20 @@ func MTLSServerConfig(src X509Source, allowedClientID spiffeid.ID, nextProtos []
 		prevVerify := cfg.VerifyConnection
 		cfg.VerifyConnection = func(state tls.ConnectionState) error {
 			if prevVerify != nil {
-				if err := prevVerify(state); err != nil {
+				err := prevVerify(state)
+				if err != nil {
 					return err
 				}
 			}
+
 			if state.NegotiatedProtocol != requiredProto {
 				return fmt.Errorf("unexpected TLS ALPN protocol %q (want %q)", state.NegotiatedProtocol, requiredProto)
 			}
+
 			return nil
 		}
 	}
+
 	return cfg
 }
 
@@ -68,8 +73,10 @@ func MTLSClientConfig(src X509Source, targetID spiffeid.ID, nextProtos []string)
 	if len(protos) == 0 {
 		protos = slices.Clone(defaultALPNProtos)
 	}
+
 	cfg := tlsconfig.MTLSClientConfig(src, src, tlsconfig.AuthorizeID(targetID))
 	cfg.MinVersion = tls.VersionTLS13
 	cfg.NextProtos = protos
+
 	return cfg
 }

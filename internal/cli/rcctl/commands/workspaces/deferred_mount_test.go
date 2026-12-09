@@ -17,6 +17,7 @@ import (
 
 func TestApplyDeferredWorktreeMount(t *testing.T) {
 	t.Parallel()
+
 	for _, scenario := range []struct {
 		name             string
 		owner            string
@@ -31,10 +32,12 @@ func TestApplyDeferredWorktreeMount(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
+
 			scheme := runtime.NewScheme()
 			require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 			require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 			require.NoError(t, coordinationv1.AddToScheme(scheme))
+
 			workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
 			worktree := &repositoriesv1alpha1.Worktree{
 				ObjectMeta: metav1.ObjectMeta{Name: "deferred", Namespace: testWorkspaceNamespace, UID: testWorktreeUID, Generation: 2,
@@ -46,11 +49,13 @@ func TestApplyDeferredWorktreeMount(t *testing.T) {
 			}
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).Build()
 			stopCalls := 0
+
 			_, err := applyWorktreeMounts(context.Background(), kubeClient, workspace, workspace.Namespace, []string{worktree.Name}, mountOptions{readOnly: scenario.readOnly},
 				func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { stopCalls++; return nil, nil })
 			if scenario.wantError {
 				require.Error(t, err)
 				require.Zero(t, stopCalls)
+
 				return
 			}
 			// Ready depends on mounting this clone in the consuming Workspace.

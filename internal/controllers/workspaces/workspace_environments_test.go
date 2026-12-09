@@ -92,12 +92,14 @@ type environmentsFixture struct {
 
 func newEnvironmentsFixture(t *testing.T, workspace *workspacesv1alpha1.Workspace, objects ...client.Object) *environmentsFixture {
 	t.Helper()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, coordinationv1.AddToScheme(scheme))
 	require.NoError(t, rbacv1.AddToScheme(scheme))
+
 	objects = append(objects, workspace)
 	kubeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -138,6 +140,7 @@ func (f *environmentsFixture) reconcileResult() reconcile.Result {
 
 func (f *environmentsFixture) markPodReady() {
 	f.t.Helper()
+
 	pod := new(corev1.Pod)
 	require.NoError(f.t, f.client.Get(context.Background(), f.key, pod))
 	pod.Status.Phase = corev1.PodRunning
@@ -152,6 +155,7 @@ func (f *environmentsFixture) markPodReady() {
 
 func (f *environmentsFixture) workspace() *workspacesv1alpha1.Workspace {
 	f.t.Helper()
+
 	workspace := new(workspacesv1alpha1.Workspace)
 	require.NoError(f.t, f.client.Get(context.Background(), f.key, workspace))
 
@@ -168,6 +172,7 @@ func (f *environmentsFixture) ready() *metav1.Condition {
 
 func (f *environmentsFixture) claim(name string) *corev1.PersistentVolumeClaim {
 	f.t.Helper()
+
 	claim := new(corev1.PersistentVolumeClaim)
 	require.NoError(f.t, f.client.Get(context.Background(), types.NamespacedName{Name: name, Namespace: f.key.Namespace}, claim))
 
@@ -183,6 +188,7 @@ func (f *environmentsFixture) start() *corev1.Pod {
 	home.Status.Phase = corev1.ClaimBound
 	require.NoError(f.t, f.client.Status().Update(context.Background(), home))
 	f.reconcile()
+
 	pod := new(corev1.Pod)
 	require.NoError(f.t, f.client.Get(context.Background(), f.key, pod), "create the runtime Pod")
 
@@ -191,6 +197,7 @@ func (f *environmentsFixture) start() *corev1.Pod {
 
 func (f *environmentsFixture) configMap() *corev1.ConfigMap {
 	f.t.Helper()
+
 	configMap := new(corev1.ConfigMap)
 	require.NoError(f.t, f.client.Get(context.Background(), types.NamespacedName{Name: f.key.Name + "-environments", Namespace: f.key.Namespace}, configMap))
 
@@ -264,6 +271,7 @@ func findInitContainer(pod *corev1.Pod, name string) *corev1.Container {
 
 func TestWorkspaceMountsPrefixEnvironmentsByMaterialization(t *testing.T) {
 	t.Parallel()
+
 	cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
 		Revision:        3,
 		VolumeClaimName: testPrefixRevision,
@@ -317,6 +325,7 @@ func TestWorkspaceMountsPrefixEnvironmentsByMaterialization(t *testing.T) {
 
 	clonedClaimName := volumeclaim.WorkspaceEnvironmentName(testWorkspaceName, "py")
 	replayClaimName := volumeclaim.WorkspaceEnvironmentName(testWorkspaceName, "tools")
+
 	assert.Equal(t, &corev1.PersistentVolumeClaimVolumeSource{ClaimName: clonedClaimName, ReadOnly: true}, findPodVolume(pod, testEnvironmentVolume).PersistentVolumeClaim)
 	assert.Equal(t, &corev1.ImageVolumeSource{Reference: testCapturedImage, PullPolicy: corev1.PullIfNotPresent}, findPodVolume(pod, "rc-env-1").Image)
 	assert.Equal(t, &corev1.PersistentVolumeClaimVolumeSource{ClaimName: replayClaimName}, findPodVolume(pod, "rc-env-2").PersistentVolumeClaim)
@@ -327,6 +336,7 @@ func TestWorkspaceMountsPrefixEnvironmentsByMaterialization(t *testing.T) {
 	require.NotNil(t, clone.Spec.DataSource)
 	assert.Equal(t, testPrefixRevision, clone.Spec.DataSource.Name)
 	assert.Equal(t, resource.MustParse("2Gi"), clone.Spec.Resources.Requests[corev1.ResourceStorage])
+
 	replay := fixture.claim(replayClaimName)
 	assert.Nil(t, replay.Spec.DataSource, "a replay starts from an empty volume")
 	assert.Equal(t, "1", replay.Annotations[workspaceRevisionAnnotation])
@@ -364,13 +374,17 @@ func TestWorkspaceMountsPrefixEnvironmentsByMaterialization(t *testing.T) {
 	assert.Equal(t, "/run/rc/environments/activation.json", args[len(args)-1])
 
 	configMap := fixture.configMap()
+
 	var activation processruntime.RuntimeActivation
+
 	require.NoError(t, json.Unmarshal([]byte(configMap.Data[environmentActivationKey]), &activation))
 	assert.Equal(t, "py", activation.Default)
 	require.Len(t, activation.Environments, 3)
 	assert.Equal(t, []string{"/opt/rc/envs/py/bin"}, activation.Environments[0].Activation.PathPrepend, "activate the pinned revision")
 	assert.Equal(t, "/opt/rc/envs/py", activation.Environments[0].Prefix, "activating exports where the environment is mounted")
+
 	var config builder.Config
+
 	require.NoError(t, json.Unmarshal([]byte(configMap.Data["replay-tools.json"]), &config))
 	assert.Equal(t, builder.ApplyPartUser, config.Only, "a Workspace user cannot replay system")
 	assert.Equal(t, envspec.OSLinux, config.Platform.OS)
@@ -405,6 +419,7 @@ func TestWorkspaceMountsPrefixEnvironmentsByMaterialization(t *testing.T) {
 
 func TestWorkspaceReportsEnvironmentVolumesThatDoNotBind(t *testing.T) {
 	t.Parallel()
+
 	cloned := func() *workspacesv1alpha1.WorkspaceEnvironment {
 		return testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
 			Revision:        3,
@@ -440,6 +455,7 @@ func TestWorkspaceReportsEnvironmentVolumesThatDoNotBind(t *testing.T) {
 
 	t.Run("a volume Pending for too long", func(t *testing.T) {
 		t.Parallel()
+
 		workspace := environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: "py"})
 		controller := true
 		stale := &corev1.PersistentVolumeClaim{
@@ -472,6 +488,7 @@ func TestWorkspaceReportsEnvironmentVolumesThatDoNotBind(t *testing.T) {
 
 func TestWorkspaceWithoutReplayMountsNoTools(t *testing.T) {
 	t.Parallel()
+
 	cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
 		Revision:        3,
 		VolumeClaimName: testPrefixRevision,
@@ -485,6 +502,7 @@ func TestWorkspaceWithoutReplayMountsNoTools(t *testing.T) {
 
 func TestWorkspaceKeepsPinnedPrefixRevision(t *testing.T) {
 	t.Parallel()
+
 	cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
 		Revision:        3,
 		VolumeClaimName: testPrefixRevision,
@@ -509,6 +527,7 @@ func TestWorkspaceKeepsPinnedPrefixRevision(t *testing.T) {
 
 func TestWorkspaceSeedsHomeFromHomeEnvironmentImage(t *testing.T) {
 	t.Parallel()
+
 	home := testHomeEnvironmentWith(workspacesv1alpha1.EnvironmentRevision{
 		Revision: 5,
 		Image:    testCapturedImage,
@@ -534,6 +553,7 @@ func TestWorkspaceSeedsHomeFromHomeEnvironmentImage(t *testing.T) {
 
 func TestWorkspaceClonesHomeAndRunsItsCapturedImage(t *testing.T) {
 	t.Parallel()
+
 	home := testHomeEnvironmentWith(workspacesv1alpha1.EnvironmentRevision{
 		Revision:        5,
 		VolumeClaimName: "ubuntu-dev-rev-5",
@@ -556,12 +576,14 @@ func TestWorkspaceClonesHomeAndRunsItsCapturedImage(t *testing.T) {
 
 func TestWorkspaceReportsInvalidEnvironments(t *testing.T) {
 	t.Parallel()
+
 	home := func(name string) *workspacesv1alpha1.WorkspaceEnvironment {
 		environment := testHomeEnvironmentWith(workspacesv1alpha1.EnvironmentRevision{
 			Revision:        1,
 			VolumeClaimName: name + "-rev-1",
 		})
 		environment.Name = name
+
 		return environment
 	}
 	windows := testPrefixEnvironment("winget", workspacesv1alpha1.EnvironmentRevision{
@@ -635,10 +657,12 @@ func TestWorkspaceReportsInvalidEnvironments(t *testing.T) {
 
 func TestWorkspaceReportsUnavailableSystemReplay(t *testing.T) {
 	t.Parallel()
+
 	withSystem := func(revision workspacesv1alpha1.EnvironmentRevision) *workspacesv1alpha1.WorkspaceEnvironment {
 		revision.Revision = 1
 		revision.VolumeClaimName = testHomeRevision
 		revision.EnvSpecRef = &workspacesv1alpha1.LocalReference{Name: testHomeRevision}
+
 		return testHomeEnvironmentWith(revision)
 	}
 	legacy := testHomeEnvironmentWith(workspacesv1alpha1.EnvironmentRevision{
@@ -686,8 +710,10 @@ func TestWorkspaceReportsUnavailableSystemReplay(t *testing.T) {
 			if !tt.unavailable {
 				assert.NotEqual(t, reasonSystemReplayUnavailable, ready.Reason)
 				assert.NotEmpty(t, fixture.workspace().Status.HomeVolumeClaimName)
+
 				return
 			}
+
 			assert.Equal(t, metav1.ConditionFalse, ready.Status)
 			assert.Equal(t, reasonSystemReplayUnavailable, ready.Reason)
 			assert.Contains(t, ready.Message, "distribution.image")
@@ -710,6 +736,7 @@ func TestWorkspaceEnvironmentsTopologyConvergence(t *testing.T) {
 
 	t.Run("adding a Prefix environment replaces the running Pod and mounts it", func(t *testing.T) {
 		t.Parallel()
+
 		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
 			Revision:        3,
 			VolumeClaimName: testPrefixRevision,
@@ -738,6 +765,7 @@ func TestWorkspaceEnvironmentsTopologyConvergence(t *testing.T) {
 		assert.True(t, apierrors.IsNotFound(fixture.client.Get(context.Background(), fixture.key, new(corev1.Pod))))
 
 		fixture.reconcile()
+
 		pod := new(corev1.Pod)
 		require.NoError(t, fixture.client.Get(context.Background(), fixture.key, pod))
 		assert.Contains(t, pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
@@ -750,6 +778,7 @@ func TestWorkspaceEnvironmentsTopologyConvergence(t *testing.T) {
 
 	t.Run("changing the default environment replaces the running Pod and updates activation", func(t *testing.T) {
 		t.Parallel()
+
 		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
 			Revision:        3,
 			VolumeClaimName: testPrefixRevision,
@@ -779,13 +808,16 @@ func TestWorkspaceEnvironmentsTopologyConvergence(t *testing.T) {
 		assert.Equal(t, "Replacing", fixture.ready().Reason)
 
 		fixture.reconcile()
+
 		var activation processruntime.RuntimeActivation
+
 		require.NoError(t, json.Unmarshal([]byte(fixture.configMap().Data[environmentActivationKey]), &activation))
 		assert.Equal(t, "py", activation.Default)
 	})
 
 	t.Run("removing all environments replaces the running Pod and drops activation", func(t *testing.T) {
 		t.Parallel()
+
 		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
 			Revision:        3,
 			VolumeClaimName: testPrefixRevision,
@@ -807,6 +839,7 @@ func TestWorkspaceEnvironmentsTopologyConvergence(t *testing.T) {
 		assert.Equal(t, "Replacing", fixture.ready().Reason)
 
 		fixture.reconcile()
+
 		pod := new(corev1.Pod)
 		require.NoError(t, fixture.client.Get(context.Background(), fixture.key, pod))
 		assert.Nil(t, findPodVolume(pod, environmentConfigVolumeName))
@@ -828,6 +861,7 @@ func TestWorkspaceHandlesDeletedEnvironmentClaim(t *testing.T) {
 
 	t.Run("recreates an out-of-band deleted Prefix environment PVC while Pod is starting", func(t *testing.T) {
 		t.Parallel()
+
 		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
 			Revision:        3,
 			VolumeClaimName: testPrefixRevision,
@@ -859,6 +893,7 @@ func TestWorkspaceHandlesDeletedEnvironmentClaim(t *testing.T) {
 
 	t.Run("reports VolumeClaimLost without spinning when a cloned Prefix source revision PVC is gone", func(t *testing.T) {
 		t.Parallel()
+
 		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
 			Revision:        3,
 			VolumeClaimName: testPrefixRevision,
@@ -879,6 +914,7 @@ func TestWorkspaceHandlesDeletedEnvironmentClaim(t *testing.T) {
 
 		result := fixture.reconcileResult()
 		assert.Zero(t, result.RequeueAfter, "do not spin on an unrecoverable missing PVC")
+
 		ready := fixture.ready()
 		assert.Equal(t, metav1.ConditionFalse, ready.Status)
 		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, ready.Reason)
@@ -899,6 +935,7 @@ func TestWorkspaceReconcilesEnvironmentConfigMapDrift(t *testing.T) {
 
 	t.Run("recreates a deleted environments ConfigMap while the Pod is running", func(t *testing.T) {
 		t.Parallel()
+
 		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
 			Revision:        3,
 			VolumeClaimName: testPrefixRevision,
@@ -919,7 +956,9 @@ func TestWorkspaceReconcilesEnvironmentConfigMapDrift(t *testing.T) {
 
 		fixture.reconcile()
 		recreated := fixture.configMap()
+
 		var activation processruntime.RuntimeActivation
+
 		require.NoError(t, json.Unmarshal([]byte(recreated.Data[environmentActivationKey]), &activation))
 		assert.Equal(t, "py", activation.Default)
 		assert.True(t, metav1.IsControlledBy(recreated, fixture.workspace()))
@@ -927,6 +966,7 @@ func TestWorkspaceReconcilesEnvironmentConfigMapDrift(t *testing.T) {
 
 	t.Run("restores drifted environments ConfigMap data while the Pod is running", func(t *testing.T) {
 		t.Parallel()
+
 		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
 			Revision:        3,
 			VolumeClaimName: testPrefixRevision,
@@ -949,7 +989,9 @@ func TestWorkspaceReconcilesEnvironmentConfigMapDrift(t *testing.T) {
 
 		fixture.reconcile()
 		restored := fixture.configMap()
+
 		var activation processruntime.RuntimeActivation
+
 		require.NoError(t, json.Unmarshal([]byte(restored.Data[environmentActivationKey]), &activation))
 		assert.Equal(t, "py", activation.Default)
 	})

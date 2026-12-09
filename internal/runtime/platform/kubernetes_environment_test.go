@@ -17,6 +17,7 @@ const testHideKubernetesArgument = "--" + processruntime.HideKubernetesEnvironme
 
 func testKubernetesEnvironmentIntent(automountToken bool) WorkspacePodIntent {
 	action := lifecycle.Action{Script: "true"}
+
 	return WorkspacePodIntent{
 		Metadata:       metav1.ObjectMeta{Name: testProcessName},
 		Image:          testWindowsImage,
@@ -38,12 +39,15 @@ func testKubernetesEnvironmentIntent(automountToken bool) WorkspacePodIntent {
 // initializers, serve, and the beforeStop hook.
 func rcKubeCommandLines(t *testing.T, pod *corev1.Pod) map[string][]string {
 	t.Helper()
+
 	initializers := make([]corev1.Container, 0, 1)
+
 	for _, initContainer := range pod.Spec.InitContainers {
 		if initContainer.Name != RCKubeInstallContainerName {
 			initializers = append(initializers, initContainer)
 		}
 	}
+
 	require.Len(t, initializers, 1)
 	require.Len(t, pod.Spec.Containers, 1)
 	container := pod.Spec.Containers[0]
@@ -59,6 +63,7 @@ func rcKubeCommandLines(t *testing.T, pod *corev1.Pod) map[string][]string {
 
 func TestLinuxWorkspacePodDisablesServiceLinks(t *testing.T) {
 	t.Parallel()
+
 	for _, automountToken := range []bool{false, true} {
 		runtime, err := Resolve(Target{OS: corev1.Linux})
 		require.NoError(t, err)
@@ -73,6 +78,7 @@ func TestLinuxWorkspacePodDisablesServiceLinks(t *testing.T) {
 
 func TestLinuxWorkspacePodWithoutTokenHidesKubernetesEnvironment(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
@@ -82,11 +88,13 @@ func TestLinuxWorkspacePodWithoutTokenHidesKubernetesEnvironment(t *testing.T) {
 	for name, command := range rcKubeCommandLines(t, pod) {
 		assert.Contains(t, command, testHideKubernetesArgument, "%s hides the Kubernetes variables", name)
 	}
+
 	assert.False(t, *pod.Spec.AutomountServiceAccountToken)
 }
 
 func TestLinuxWorkspacePodWithTokenKeepsKubernetesEnvironment(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
@@ -100,6 +108,7 @@ func TestLinuxWorkspacePodWithTokenKeepsKubernetesEnvironment(t *testing.T) {
 
 func TestWindowsWorkspacePodKeepsServiceLinksAndEnvironment(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Windows})
 	require.NoError(t, err)
 
@@ -107,6 +116,7 @@ func TestWindowsWorkspacePodKeepsServiceLinksAndEnvironment(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Nil(t, pod.Spec.EnableServiceLinks, "change only Linux runtime Pods")
+
 	for _, container := range pod.Spec.Containers {
 		assert.NotContains(t, container.Args, testHideKubernetesArgument, "change only Linux runtime Pods")
 	}

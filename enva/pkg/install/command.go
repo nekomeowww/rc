@@ -31,14 +31,19 @@ func (i *Installer) run(ctx context.Context, dir string, env []string, name stri
 	}
 
 	var stdout, stderr bytes.Buffer
+
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdout = io.MultiWriter(&stdout, i.output)
+
 	cmd.Stderr = io.MultiWriter(&stderr, i.output)
-	if err := cmd.Run(); err != nil {
+
+	err = cmd.Run()
+	if err != nil {
 		tail := stderr.Bytes()
 		tail = tail[max(0, len(tail)-stderrTail):]
+
 		return nil, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, bytes.TrimSpace(tail))
 	}
 
@@ -53,7 +58,9 @@ func lookPath(name string, env []string) (string, error) {
 		if dir == "" {
 			continue
 		}
-		if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+
+		path, err := exec.LookPath(filepath.Join(dir, name))
+		if err == nil {
 			return path, nil
 		}
 	}
@@ -85,6 +92,7 @@ func omitEnv(vars map[string]string, drop func(name string) bool) map[string]str
 	maps.DeleteFunc(out, func(name, _ string) bool {
 		return drop(name)
 	})
+
 	if len(out) == 0 {
 		return nil
 	}

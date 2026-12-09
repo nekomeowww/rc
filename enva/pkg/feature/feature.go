@@ -47,13 +47,17 @@ func Fetch(
 	if len(features) == 0 {
 		return nil, nil
 	}
+
 	if puller == nil {
 		return nil, errors.New("registry client is nil")
 	}
+
 	if strings.TrimSpace(cacheDir) == "" {
 		return nil, errors.New("feature cache directory must not be empty")
 	}
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+
+	err := os.MkdirAll(cacheDir, 0o755)
+	if err != nil {
 		return nil, fmt.Errorf("create feature cache dir: %w", err)
 	}
 
@@ -61,11 +65,13 @@ func Fetch(
 	// after another shows up in build latency; their order does not matter
 	// until they are sorted for install.
 	prepared := make([]Prepared, 0, len(features))
+
 	for _, feat := range features {
 		p, err := fetchOne(ctx, puller, feat, cacheDir)
 		if err != nil {
 			return nil, err
 		}
+
 		prepared = append(prepared, p)
 	}
 
@@ -86,14 +92,18 @@ func fetchOne(
 	if err != nil {
 		return Prepared{}, fmt.Errorf("pull feature %q: %w", feat.Ref, err)
 	}
+
 	digest, err := layer.Digest()
 	if err != nil {
 		return Prepared{}, fmt.Errorf("feature %q: %w", feat.Ref, err)
 	}
 
 	dir := filepath.Join(cacheDir, digest.Hex)
+
 	metaPath := filepath.Join(dir, devcontainer.FeatureMetadataFile)
-	if _, err := os.Stat(metaPath); errors.Is(err, os.ErrNotExist) {
+
+	_, err = os.Stat(metaPath)
+	if errors.Is(err, os.ErrNotExist) {
 		// The layer is read as stored, not decompressed by its media type:
 		// Feature layers are usually plain POSIX tar even when their title
 		// annotation ends in ".tgz", and tar.Extract detects gzip itself.
@@ -101,7 +111,9 @@ func fetchOne(
 		if err != nil {
 			return Prepared{}, fmt.Errorf("extract feature %q: %w", feat.Ref, err)
 		}
-		if err := errors.Join(tar.Extract(rc, dir), rc.Close()); err != nil {
+
+		err = errors.Join(tar.Extract(rc, dir), rc.Close())
+		if err != nil {
 			// A layer whose content does not match its digest leaves no
 			// directory behind.
 			return Prepared{}, fmt.Errorf("extract feature %q: %w", feat.Ref, errors.Join(err, os.RemoveAll(dir)))
@@ -112,11 +124,14 @@ func fetchOne(
 	if err != nil {
 		return Prepared{}, fmt.Errorf("read %s for feature %q: %w", devcontainer.FeatureMetadataFile, feat.Ref, err)
 	}
+
 	meta, err := devcontainer.ParseFeatureMetadata(metaRaw)
 	if err != nil {
 		return Prepared{}, fmt.Errorf("feature %q: %w", feat.Ref, err)
 	}
-	if err := meta.CheckAllowed(); err != nil {
+
+	err = meta.CheckAllowed()
+	if err != nil {
 		return Prepared{}, err
 	}
 

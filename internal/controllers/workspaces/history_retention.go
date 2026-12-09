@@ -38,12 +38,12 @@ const historyPruneInterval = time.Hour
 
 // HistoryPruner applies a retention policy to one supervisor's history.
 type HistoryPruner interface {
-	PruneHistory(context.Context, processruntime.Target, processruntime.HistoryPolicy) error
+	PruneHistory(ctx context.Context, target processruntime.Target, policy processruntime.HistoryPolicy) error
 }
 
 // ActivityReader reads the work a running supervisor recorded.
 type ActivityReader interface {
-	LastActivity(context.Context, processruntime.Target) (processruntime.Activity, error)
+	LastActivity(ctx context.Context, target processruntime.Target) (processruntime.Activity, error)
 }
 
 // historyRetention sends each running target's executionRetention to its
@@ -63,6 +63,7 @@ func newHistoryRetention(reader client.Reader, pruner HistoryPruner, now func() 
 	if now == nil {
 		now = time.Now
 	}
+
 	return &historyRetention{reader: reader, pruner: pruner, pruned: make(map[types.UID]time.Time), now: now}
 }
 
@@ -72,23 +73,31 @@ func (retention *historyRetention) reconcile(ctx context.Context, target client.
 	if retention.pruner == nil || podName == "" || !target.GetDeletionTimestamp().IsZero() {
 		return 0
 	}
+
 	pod := new(corev1.Pod)
-	if err := retention.reader.Get(ctx, client.ObjectKey{Namespace: target.GetNamespace(), Name: podName}, pod); err != nil {
+
+	err := retention.reader.Get(ctx, client.ObjectKey{Namespace: target.GetNamespace(), Name: podName}, pod)
+	if err != nil {
 		if !apierrors.IsNotFound(err) {
 			logf.FromContext(ctx).Error(err, "Could not read runtime Pod for history retention", "pod", podName)
 		}
+
 		return 0
 	}
+
 	if pod.Status.Phase != corev1.PodRunning || !pod.DeletionTimestamp.IsZero() {
 		return 0
 	}
+
 	now := retention.now()
 	retention.mutex.Lock()
 	last, seen := retention.pruned[pod.UID]
 	retention.mutex.Unlock()
+
 	if seen && now.Sub(last) < historyPruneInterval {
 		return historyPruneInterval - now.Sub(last)
 	}
+
 	platform, err := rcplatform.FromPod(pod)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "Could not resolve runtime platform for history retention", "pod", podName)
@@ -96,9 +105,11 @@ func (retention *historyRetention) reconcile(ctx context.Context, target client.
 	}
 	// A failed pass is retried on the next interval rather than in a tight
 	// loop: history is diagnostic.
-	if err := retention.pruner.PruneHistory(ctx, platform.ProcessTarget(target.GetNamespace(), pod.Name, runtimeContainerName), executionretention.Policy(policy)); err != nil {
+	err = retention.pruner.PruneHistory(ctx, platform.ProcessTarget(target.GetNamespace(), pod.Name, runtimeContainerName), executionretention.Policy(policy))
+	if err != nil {
 		logf.FromContext(ctx).Error(err, "Could not prune process history", "pod", podName)
 	}
+
 	retention.mutex.Lock()
 	// Entries of replaced runtimes age out instead of accumulating.
 	for uid, at := range retention.pruned {
@@ -106,6 +117,7 @@ func (retention *historyRetention) reconcile(ctx context.Context, target client.
 			delete(retention.pruned, uid)
 		}
 	}
+
 	retention.pruned[pod.UID] = now
 	retention.mutex.Unlock()
 

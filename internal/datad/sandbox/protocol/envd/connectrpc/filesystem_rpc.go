@@ -52,135 +52,176 @@ type managedWatcher struct {
 }
 
 func (h *filesystemHandler) Stat(ctx context.Context, req *fspb.StatRequest) (*fspb.StatResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
+
 	resolved := h.server.resolvePath(req.GetPath())
+
 	entry, err := h.server.statEntry(resolved)
 	if err != nil {
 		return nil, mapFSError(err)
 	}
+
 	return &fspb.StatResponse{Entry: entry}, nil
 }
 
 func (h *filesystemHandler) MakeDir(ctx context.Context, req *fspb.MakeDirRequest) (*fspb.MakeDirResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
+
 	resolved := h.server.resolvePath(req.GetPath())
-	if info, err := os.Stat(resolved); err == nil {
+
+	info, err := os.Stat(resolved)
+	if err == nil {
 		if info.IsDir() {
 			return nil, connect.NewError(connect.CodeAlreadyExists, fmt.Sprintf("directory %q already exists", resolved))
 		}
+
 		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Sprintf("path %q exists and is not a directory", resolved))
 	}
-	if err := os.MkdirAll(resolved, 0o755); err != nil {
+
+	err = os.MkdirAll(resolved, 0o755)
+	if err != nil {
 		return nil, mapFSError(err)
 	}
+
 	entry, err := h.server.statEntry(resolved)
 	if err != nil {
 		return nil, mapFSError(err)
 	}
+
 	return &fspb.MakeDirResponse{Entry: entry}, nil
 }
 
 func (h *filesystemHandler) Move(ctx context.Context, req *fspb.MoveRequest) (*fspb.MoveResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
+
 	src := h.server.resolvePath(req.GetSource())
+
 	dst := h.server.resolvePath(req.GetDestination())
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+
+	err = os.MkdirAll(filepath.Dir(dst), 0o755)
+	if err != nil {
 		return nil, mapFSError(err)
 	}
-	if err := os.Rename(src, dst); err != nil {
+
+	err = os.Rename(src, dst)
+	if err != nil {
 		return nil, mapFSError(err)
 	}
+
 	h.server.moveFileMetadata(src, dst)
+
 	entry, err := h.server.statEntry(dst)
 	if err != nil {
 		return nil, mapFSError(err)
 	}
+
 	return &fspb.MoveResponse{Entry: entry}, nil
 }
 
 func (h *filesystemHandler) ListDir(ctx context.Context, req *fspb.ListDirRequest) (*fspb.ListDirResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
+
 	root := h.server.resolvePath(req.GetPath())
+
 	info, err := os.Stat(root)
 	if err != nil {
 		return nil, mapFSError(err)
 	}
+
 	if !info.IsDir() {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Sprintf("path %q is not a directory", root))
 	}
+
 	maxDepth := int(req.GetDepth())
 	if maxDepth <= 0 {
 		maxDepth = 1
 	}
 
 	entries := make([]*fspb.EntryInfo, 0)
-	if err := h.walkDepth(root, 1, maxDepth, &entries); err != nil {
+
+	err = h.walkDepth(root, 1, maxDepth, &entries)
+	if err != nil {
 		return nil, mapFSError(err)
 	}
+
 	return &fspb.ListDirResponse{Entries: entries}, nil
 }
 
-func (h *filesystemHandler) walkDepth(dir string, currentDepth, maxDepth int, out *[]*fspb.EntryInfo) error {
-	dirEntries, err := os.ReadDir(dir)
+func (h *filesystemHandler) RemoveWatcher(ctx context.Context, req *fspb.RemoveWatcherRequest) (*fspb.RemoveWatcherResponse, error) {
+	err := h.server.validateRPCUser(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, item := range dirEntries {
-		full := filepath.Join(dir, item.Name())
-		entry, err := h.server.statEntry(full)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return err
-		}
-		*out = append(*out, entry)
-		if item.IsDir() && currentDepth < maxDepth {
-			if err := h.walkDepth(full, currentDepth+1, maxDepth, out); err != nil {
-				return err
-			}
-		}
+
+	h.server.watcherMu.Lock()
+	mw := h.server.watchers[req.GetWatcherId()]
+	delete(h.server.watchers, req.GetWatcherId())
+	h.server.watcherMu.Unlock()
+
+	if mw == nil {
+		return nil, connect.NewError(connect.CodeNotFound, fmt.Sprintf("watcher %q not found", req.GetWatcherId()))
 	}
-	return nil
+
+	_ = mw.watcher.Close()
+	<-mw.done
+
+	return &fspb.RemoveWatcherResponse{}, nil
 }
 
 func (h *filesystemHandler) Remove(ctx context.Context, req *fspb.RemoveRequest) (*fspb.RemoveResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
+
 	resolved := h.server.resolvePath(req.GetPath())
-	if _, err := os.Lstat(resolved); err != nil {
+
+	_, err = os.Lstat(resolved)
+	if err != nil {
 		return nil, mapFSError(err)
 	}
-	if err := os.RemoveAll(resolved); err != nil {
+
+	err = os.RemoveAll(resolved)
+	if err != nil {
 		return nil, mapFSError(err)
 	}
+
 	h.server.deleteFileMetadata(resolved)
+
 	return &fspb.RemoveResponse{}, nil
 }
 
 func (h *filesystemHandler) WatchDir(ctx context.Context, req *fspb.WatchDirRequest, stream filesystemconnect.FilesystemWatchDirServerStream) error {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return err
 	}
+
 	basePath := h.server.resolvePath(req.GetPath())
+
 	watcher, err := openFSWatcher(basePath, req.GetRecursive())
 	if err != nil {
 		return mapFSError(err)
 	}
+
 	defer func() { _ = watcher.Close() }()
 
-	if err := stream.Send(&fspb.WatchDirResponse{
+	err = stream.Send(&fspb.WatchDirResponse{
 		Event: &fspb.WatchDirResponse_Start{Start: &fspb.WatchDirResponse_StartEvent{}},
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 
@@ -192,32 +233,39 @@ func (h *filesystemHandler) WatchDir(ctx context.Context, req *fspb.WatchDirRequ
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if err := stream.Send(&fspb.WatchDirResponse{
+			err := stream.Send(&fspb.WatchDirResponse{
 				Event: &fspb.WatchDirResponse_Keepalive{Keepalive: &fspb.WatchDirResponse_KeepAlive{}},
-			}); err != nil {
+			})
+			if err != nil {
 				return err
 			}
 		case err, ok := <-watcher.Errors:
 			if !ok {
 				return nil
 			}
+
 			return connect.NewError(connect.CodeInternal, err.Error())
 		case ev, ok := <-watcher.Events:
 			if !ok {
 				return nil
 			}
+
 			if req.GetRecursive() && ev.Has(fsnotify.Create) {
-				if info, statErr := os.Stat(ev.Name); statErr == nil && info.IsDir() {
+				info, statErr := os.Stat(ev.Name)
+				if statErr == nil && info.IsDir() {
 					_ = addWatchRecursive(watcher, ev.Name)
 				}
 			}
+
 			pbEv := h.server.toFilesystemEvent(basePath, ev, req.GetIncludeEntry())
 			if pbEv == nil {
 				continue
 			}
-			if err := stream.Send(&fspb.WatchDirResponse{
+
+			err := stream.Send(&fspb.WatchDirResponse{
 				Event: &fspb.WatchDirResponse_Filesystem{Filesystem: pbEv},
-			}); err != nil {
+			})
+			if err != nil {
 				return err
 			}
 		}
@@ -225,10 +273,13 @@ func (h *filesystemHandler) WatchDir(ctx context.Context, req *fspb.WatchDirRequ
 }
 
 func (h *filesystemHandler) CreateWatcher(ctx context.Context, req *fspb.CreateWatcherRequest) (*fspb.CreateWatcherResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
+
 	basePath := h.server.resolvePath(req.GetPath())
+
 	watcher, err := openFSWatcher(basePath, req.GetRecursive())
 	if err != nil {
 		return nil, mapFSError(err)
@@ -249,61 +300,85 @@ func (h *filesystemHandler) CreateWatcher(ctx context.Context, req *fspb.CreateW
 	h.server.watcherMu.Unlock()
 
 	go h.server.pumpWatcher(mw)
+
 	return &fspb.CreateWatcherResponse{WatcherId: id}, nil
 }
 
 func (h *filesystemHandler) GetWatcherEvents(ctx context.Context, req *fspb.GetWatcherEventsRequest) (*fspb.GetWatcherEventsResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
+
 	h.server.watcherMu.Lock()
 	mw := h.server.watchers[req.GetWatcherId()]
 	h.server.watcherMu.Unlock()
+
 	if mw == nil {
 		return nil, connect.NewError(connect.CodeNotFound, fmt.Sprintf("watcher %q not found", req.GetWatcherId()))
 	}
+
 	mw.mu.Lock()
 	events := mw.events
 	mw.events = nil
 	mw.mu.Unlock()
+
 	return &fspb.GetWatcherEventsResponse{Events: events}, nil
 }
 
-func (h *filesystemHandler) RemoveWatcher(ctx context.Context, req *fspb.RemoveWatcherRequest) (*fspb.RemoveWatcherResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
-		return nil, err
+func (h *filesystemHandler) walkDepth(dir string, currentDepth, maxDepth int, out *[]*fspb.EntryInfo) error {
+	dirEntries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("read dir: %w", err)
 	}
-	h.server.watcherMu.Lock()
-	mw := h.server.watchers[req.GetWatcherId()]
-	delete(h.server.watchers, req.GetWatcherId())
-	h.server.watcherMu.Unlock()
-	if mw == nil {
-		return nil, connect.NewError(connect.CodeNotFound, fmt.Sprintf("watcher %q not found", req.GetWatcherId()))
+
+	for _, item := range dirEntries {
+		full := filepath.Join(dir, item.Name())
+
+		entry, err := h.server.statEntry(full)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+
+			return err
+		}
+
+		*out = append(*out, entry)
+		if item.IsDir() && currentDepth < maxDepth {
+			err := h.walkDepth(full, currentDepth+1, maxDepth, out)
+			if err != nil {
+				return err
+			}
+		}
 	}
-	_ = mw.watcher.Close()
-	<-mw.done
-	return &fspb.RemoveWatcherResponse{}, nil
+
+	return nil
 }
 
-func (s *Server) pumpWatcher(mw *managedWatcher) {
-	defer close(mw.done)
+func (s *Server) pumpWatcher(multiWriter *managedWatcher) {
+	defer close(multiWriter.done)
+
 	for {
 		select {
-		case ev, ok := <-mw.watcher.Events:
+		case ev, ok := <-multiWriter.watcher.Events:
 			if !ok {
 				return
 			}
-			if mw.recursive && ev.Has(fsnotify.Create) {
-				if info, err := os.Stat(ev.Name); err == nil && info.IsDir() {
-					_ = addWatchRecursive(mw.watcher, ev.Name)
+
+			if multiWriter.recursive && ev.Has(fsnotify.Create) {
+				info, err := os.Stat(ev.Name)
+				if err == nil && info.IsDir() {
+					_ = addWatchRecursive(multiWriter.watcher, ev.Name)
 				}
 			}
-			if pbEv := s.toFilesystemEvent(mw.basePath, ev, mw.includeEntry); pbEv != nil {
-				mw.mu.Lock()
-				mw.events = append(mw.events, pbEv)
-				mw.mu.Unlock()
+
+			if pbEv := s.toFilesystemEvent(multiWriter.basePath, ev, multiWriter.includeEntry); pbEv != nil {
+				multiWriter.mu.Lock()
+				multiWriter.events = append(multiWriter.events, pbEv)
+				multiWriter.mu.Unlock()
 			}
-		case _, ok := <-mw.watcher.Errors:
+		case _, ok := <-multiWriter.watcher.Errors:
 			if !ok {
 				return
 			}
@@ -313,12 +388,15 @@ func (s *Server) pumpWatcher(mw *managedWatcher) {
 
 func (s *Server) closeAllWatchers() {
 	s.watcherMu.Lock()
+
 	list := make([]*managedWatcher, 0, len(s.watchers))
 	for id, mw := range s.watchers {
 		list = append(list, mw)
+
 		delete(s.watchers, id)
 	}
 	s.watcherMu.Unlock()
+
 	for _, mw := range list {
 		_ = mw.watcher.Close()
 		<-mw.done
@@ -328,41 +406,54 @@ func (s *Server) closeAllWatchers() {
 func openFSWatcher(basePath string, recursive bool) (*fsnotify.Watcher, error) {
 	info, err := os.Stat(basePath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("stat: %w", err)
 	}
+
 	if !info.IsDir() {
 		return nil, fmt.Errorf("path %q is not a directory", basePath)
 	}
+
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("new watcher: %w", err)
 	}
+
 	if recursive {
-		if err := addWatchRecursive(watcher, basePath); err != nil {
-			_ = watcher.Close()
-			return nil, err
-		}
-	} else if err := watcher.Add(basePath); err != nil {
-		_ = watcher.Close()
-		return nil, err
+		err = addWatchRecursive(watcher, basePath)
+	} else {
+		err = watcher.Add(basePath)
 	}
+
+	if err != nil {
+		_ = watcher.Close()
+		return nil, fmt.Errorf("add: %w", err)
+	}
+
 	return watcher, nil
 }
 
 func addWatchRecursive(watcher *fsnotify.Watcher, root string) error {
-	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	wrapErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
+
 		if entry.IsDir() {
 			return watcher.Add(path)
 		}
+
 		return nil
 	})
+	if wrapErr != nil {
+		return fmt.Errorf("walk dir: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func (s *Server) toFilesystemEvent(basePath string, ev fsnotify.Event, includeEntry bool) *fspb.FilesystemEvent {
 	var evType fspb.EventType
+
 	switch {
 	case ev.Has(fsnotify.Create):
 		evType = fspb.EventType_EVENT_TYPE_CREATE
@@ -377,35 +468,46 @@ func (s *Server) toFilesystemEvent(basePath string, ev fsnotify.Event, includeEn
 	default:
 		return nil
 	}
+
 	rel, err := filepath.Rel(basePath, ev.Name)
 	if err != nil || rel == "." {
 		rel = filepath.Base(ev.Name)
 	}
+
 	pbEv := &fspb.FilesystemEvent{
 		Name: filepath.ToSlash(rel),
 		Type: evType,
 	}
+
 	if includeEntry && evType != fspb.EventType_EVENT_TYPE_REMOVE && evType != fspb.EventType_EVENT_TYPE_RENAME {
-		if entry, err := s.statEntry(ev.Name); err == nil {
+		entry, err := s.statEntry(ev.Name)
+		if err == nil {
 			pbEv.Entry = entry
 		}
 	}
+
 	return pbEv
 }
 
 func (s *Server) statEntry(path string) (*fspb.EntryInfo, error) {
 	linfo, err := os.Lstat(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("lstat: %w", err)
 	}
+
 	isSymlink := linfo.Mode()&os.ModeSymlink != 0
 	targetInfo := linfo
+
 	var symlinkTarget *string
+
 	if isSymlink {
-		if target, readErr := os.Readlink(path); readErr == nil {
+		target, readErr := os.Readlink(path)
+		if readErr == nil {
 			symlinkTarget = &target
 		}
-		if statInfo, statErr := os.Stat(path); statErr == nil {
+
+		statInfo, statErr := os.Stat(path)
+		if statErr == nil {
 			targetInfo = statInfo
 		}
 	}
@@ -437,9 +539,11 @@ func mapFSError(err error) error {
 	if err == nil {
 		return nil
 	}
+
 	if connectErr, ok := errors.AsType[*connect.Error](err); ok {
 		return connectErr
 	}
+
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return connect.NewError(connect.CodeNotFound, err.Error())

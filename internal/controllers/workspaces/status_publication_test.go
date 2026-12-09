@@ -37,6 +37,7 @@ func countStatusWrites(base client.WithWatch, writes *int) client.WithWatch {
 
 func TestLifecycleDeadlines(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	created := now.Add(-2 * time.Hour)
 	at := func(t time.Time) *time.Time { return &t }
@@ -45,6 +46,7 @@ func TestLifecycleDeadlines(t *testing.T) {
 		ws.Status.SuspendedAt = &metav1.Time{Time: now.Add(-30 * time.Minute)}
 		ws.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: reason}}
 	}
+
 	completion := metav1.NewTime(now.Add(-time.Minute))
 	for _, tc := range []struct {
 		name      string
@@ -74,12 +76,16 @@ func TestLifecycleDeadlines(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+
 			ws := lifecycleWorkspace(now)
 			ws.CreationTimestamp = metav1.NewTime(created)
+
 			ws.Status.LastActivityTime = &metav1.Time{Time: now.Add(-10 * time.Minute)}
+
 			if tc.configure != nil {
 				tc.configure(ws)
 			}
+
 			assert.Equal(t, tc.want, lifecycleDeadlines(ws, tc.processes))
 		})
 	}
@@ -87,12 +93,14 @@ func TestLifecycleDeadlines(t *testing.T) {
 
 func TestWorkspaceDeadlinesRequeueAndPublishedPrecision(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	idle, deletion := now.Add(90*time.Second+300*time.Millisecond), now.Add(time.Hour)
 	deadlines := workspaceDeadlines{idleSuspendAt: &idle, deleteAt: &deletion}
 	assert.Equal(t, 90*time.Second+300*time.Millisecond, deadlines.requeueAfter(now), "act at the precise earliest deadline")
 	assert.Equal(t, temporaryWorkspaceCleanupDelay, workspaceDeadlines{recheck: temporaryWorkspaceCleanupDelay}.requeueAfter(now))
 	assert.Zero(t, workspaceDeadlines{}.requeueAfter(now))
+
 	status := deadlines.status(3, nil)
 	assert.Equal(t, now.Add(91*time.Second), status.IdleSuspendAt.Time, "never publish a deadline before the action")
 	assert.Equal(t, deletion, status.DeleteAt.Time)
@@ -101,6 +109,7 @@ func TestWorkspaceDeadlinesRequeueAndPublishedPrecision(t *testing.T) {
 
 func TestRetentionPublishesLifecycleOnlyOnChange(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	ready := now.Add(-10 * time.Minute)
 	workspace := lifecycleWorkspace(now)
@@ -127,6 +136,7 @@ func TestRetentionPublishesLifecycleOnlyOnChange(t *testing.T) {
 
 func TestRetentionPublishesSuspendedDeleteDeadline(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	workspace := lifecycleWorkspace(now)
 	workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
@@ -182,7 +192,9 @@ func TestWorkspaceReportsRuntimeMissingBeforeReplacement(t *testing.T) {
 
 func TestWorkspaceDeletionBlockedNamesBlockers(t *testing.T) {
 	t.Parallel()
+
 	const foreignFinalizer = "example.com/keep"
+
 	fixture := newRuntimeRecoveryFixture(t)
 	execution := &workspacesv1alpha1.WorkspaceExec{
 		ObjectMeta: metav1.ObjectMeta{Name: "still-running", Namespace: fixture.workspace.Namespace},
@@ -221,9 +233,11 @@ func TestWorkspaceDeletionBlockedNamesBlockers(t *testing.T) {
 
 func TestEnvironmentStorageReadyReportsBoundAndLost(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "storage-env", Namespace: testNamespace, UID: "storage-env-uid"},
 		Spec:       workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRuntimeImage, Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")}},
@@ -236,20 +250,24 @@ func TestEnvironmentStorageReadyReportsBoundAndLost(t *testing.T) {
 		_, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 		require.NoError(t, kube.Get(t.Context(), key, environment))
+
 		return meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionStorageReady)
 	}
 	storage := reconcileEnvironment()
 	assert.Equal(t, "Provisioning", storage.Reason)
+
 	claim := new(corev1.PersistentVolumeClaim)
 	claimKey := client.ObjectKey{Namespace: testNamespace, Name: environment.Status.CurrentVolumeClaimName}
 	require.NoError(t, kube.Get(t.Context(), claimKey, claim))
 	claim.Status.Phase = corev1.ClaimBound
 	require.NoError(t, kube.Status().Update(t.Context(), claim))
+
 	storage = reconcileEnvironment()
 	assert.Equal(t, metav1.ConditionTrue, storage.Status)
 	assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimBound, storage.Reason)
 
 	require.NoError(t, kube.Delete(t.Context(), claim))
+
 	storage = reconcileEnvironment()
 	assert.Equal(t, metav1.ConditionFalse, storage.Status)
 	assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, storage.Reason)

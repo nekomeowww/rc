@@ -46,6 +46,7 @@ type WorktreeAddRequest struct {
 // WorktreeClient creates Worktree resources and observes their bootstrap Jobs.
 type WorktreeClient struct {
 	client.Client
+
 	Kubernetes kubernetes.Interface
 	writeLogs  func(context.Context, string, string, io.Writer) ([]string, error)
 }
@@ -56,6 +57,7 @@ func (c *WorktreeClient) Start(ctx context.Context, request WorktreeAddRequest) 
 	if err != nil {
 		return nil, err
 	}
+
 	if message, failed := repositoryaccess.Failure(repository); failed {
 		return nil, errors.New(message)
 	}
@@ -87,9 +89,11 @@ func (c *WorktreeClient) Start(ctx context.Context, request WorktreeAddRequest) 
 		}
 	}
 
-	if err := volumeclaim.Preflight(ctx, c.Client, worktree, volumeclaim.Worktree, 0); err != nil {
+	err = volumeclaim.Preflight(ctx, c.Client, worktree, volumeclaim.Worktree, 0)
+	if err != nil {
 		return nil, err
 	}
+
 	err = c.Create(ctx, worktree)
 	if err != nil {
 		return nil, fmt.Errorf("create Worktree: %w", err)
@@ -104,7 +108,9 @@ func (c *WorktreeClient) Wait(ctx context.Context, worktree *repositoriesv1alpha
 
 	err := wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current := new(repositoriesv1alpha1.Worktree)
-		if err := c.Get(ctx, client.ObjectKeyFromObject(worktree), current); err != nil {
+
+		err := c.Get(ctx, client.ObjectKeyFromObject(worktree), current)
+		if err != nil {
 			return false, fmt.Errorf("get Worktree: %w", err)
 		}
 
@@ -112,6 +118,7 @@ func (c *WorktreeClient) Wait(ctx context.Context, worktree *repositoriesv1alpha
 		if condition == nil || condition.Status == metav1.ConditionUnknown {
 			return false, nil
 		}
+
 		if condition.Status == metav1.ConditionFalse {
 			switch condition.Reason {
 			// Planner rejections of immutable Worktree input cannot recover.
@@ -120,6 +127,7 @@ func (c *WorktreeClient) Wait(ctx context.Context, worktree *repositoriesv1alpha
 				result = current
 				return true, nil
 			}
+
 			return false, nil
 		}
 
@@ -130,30 +138,38 @@ func (c *WorktreeClient) Wait(ctx context.Context, worktree *repositoriesv1alpha
 	if err != nil {
 		return err
 	}
+
 	if result == nil {
-		return fmt.Errorf("worktree did not produce a result")
+		return errors.New("worktree did not produce a result")
 	}
+
 	condition := meta.FindStatusCondition(result.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
 	if condition.Status == metav1.ConditionFalse {
 		baseErr := fmt.Errorf("worktree %q failed: %s", result.Name, condition.Message)
 		if condition.Reason != bootstrapFailedReason || result.Status.JobName == "" || (c.Kubernetes == nil && c.writeLogs == nil) {
 			return baseErr
 		}
-		var podNames []string
-		var logErr error
+
+		var (
+			podNames []string
+			logErr   error
+		)
 		if c.writeLogs != nil {
 			podNames, logErr = c.writeLogs(ctx, result.Namespace, result.Status.JobName, output)
 		} else {
 			podNames, logErr = writeJobLogs(ctx, c.Kubernetes, result.Namespace, result.Status.JobName, "Worktree Bootstrap", output)
 		}
+
 		location := fmt.Sprintf("Worktree %q, Job %q", result.Name, result.Status.JobName)
 		if len(podNames) > 0 {
 			location += fmt.Sprintf(", Pod %q", strings.Join(podNames, `", "`))
 		}
+
 		conditionErr := fmt.Errorf("%s: %w", location, baseErr)
 		if logErr != nil {
 			return errors.Join(conditionErr, logErr)
 		}
+
 		return conditionErr
 	}
 

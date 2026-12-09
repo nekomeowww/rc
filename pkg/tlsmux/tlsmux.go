@@ -49,6 +49,7 @@ var sshBannerPrefix = []byte("SSH-")
 // byte stream.
 type PeekedConn struct {
 	net.Conn
+
 	reader *bufio.Reader
 }
 
@@ -58,6 +59,7 @@ func NewPeekedConn(conn net.Conn, bufSize int) *PeekedConn {
 	if bufSize < 16 {
 		bufSize = 16
 	}
+
 	return &PeekedConn{
 		Conn:   conn,
 		reader: bufio.NewReaderSize(conn, bufSize),
@@ -66,13 +68,13 @@ func NewPeekedConn(conn net.Conn, bufSize int) *PeekedConn {
 
 // Peek returns the next n bytes without advancing the reader.
 func (c *PeekedConn) Peek(n int) ([]byte, error) {
-	return c.reader.Peek(n)
+	return c.reader.Peek(n) //nolint:wrapcheck // preserve io.EOF and bufio.Reader errors
 }
 
 // Read reads from the buffered reader, replaying any previously peeked bytes
 // before reading directly from the underlying net.Conn.
 func (c *PeekedConn) Read(p []byte) (int, error) {
-	return c.reader.Read(p)
+	return c.reader.Read(p) //nolint:wrapcheck // preserve io.EOF on net.Conn.Read
 }
 
 // ChanListener is an in-memory net.Listener that accepts connections enqueued
@@ -91,6 +93,7 @@ func NewChanListener(addr net.Addr, backlog int) *ChanListener {
 	if backlog <= 0 {
 		backlog = defaultChanBacklog
 	}
+
 	return &ChanListener{
 		addr:   addr,
 		conns:  make(chan net.Conn, backlog),
@@ -106,6 +109,7 @@ func (l *ChanListener) Accept() (net.Conn, error) {
 		return nil, net.ErrClosed
 	default:
 	}
+
 	select {
 	case <-l.closed:
 		return nil, net.ErrClosed
@@ -119,6 +123,7 @@ func (l *ChanListener) Close() error {
 	l.once.Do(func() {
 		close(l.closed)
 	})
+
 	return nil
 }
 
@@ -135,6 +140,7 @@ func (l *ChanListener) Enqueue(conn net.Conn) bool {
 		return false
 	default:
 	}
+
 	select {
 	case <-l.closed:
 		return false
@@ -161,6 +167,7 @@ type Handler func(ctx context.Context, conn net.Conn, meta ConnMeta)
 // MatchALPN matches connections whose negotiated TLS ALPN equals any of protos.
 func MatchALPN(protos ...string) Matcher {
 	allowed := slices.Clone(protos)
+
 	return func(meta ConnMeta) bool {
 		return slices.Contains(allowed, meta.ALPN)
 	}
@@ -169,6 +176,7 @@ func MatchALPN(protos ...string) Matcher {
 // MatchPrefix matches connections whose peeked plaintext begins with prefix.
 func MatchPrefix(prefix []byte) Matcher {
 	want := bytes.Clone(prefix)
+
 	return func(meta ConnMeta) bool {
 		return len(want) > 0 && bytes.HasPrefix(meta.Prefix, want)
 	}
@@ -183,12 +191,14 @@ func MatchSSHPrefix() Matcher {
 // MatchAny returns true if any of the given matchers returns true.
 func MatchAny(matchers ...Matcher) Matcher {
 	list := slices.Clone(matchers)
+
 	return func(meta ConnMeta) bool {
 		for _, m := range list {
 			if m != nil && m(meta) {
 				return true
 			}
 		}
+
 		return false
 	}
 }
@@ -257,16 +267,19 @@ func New(tlsCfg *tls.Config, opts ...Option) (*Mux, error) {
 	if tlsCfg == nil {
 		return nil, errors.New("tls config is required")
 	}
+
 	m := &Mux{
 		tlsConfig:        tlsCfg.Clone(),
 		handshakeTimeout: defaultHandshakeTimeout,
 		peekBytes:        defaultPeekBytes,
 	}
+
 	for _, opt := range opts {
 		if opt != nil {
 			opt(m)
 		}
 	}
+
 	return m, nil
 }
 
@@ -278,6 +291,7 @@ func (m *Mux) HandlePlaintext(match Matcher, handler Handler) {
 	if match == nil || handler == nil {
 		return
 	}
+
 	m.plaintextRoutes = append(m.plaintextRoutes, route{
 		match:   match,
 		handler: handler,
@@ -290,6 +304,7 @@ func (m *Mux) HandleALPN(handler Handler, protos ...string) {
 	if handler == nil || len(protos) == 0 {
 		return
 	}
+
 	m.routes = append(m.routes, route{
 		alpnOnly: true,
 		match:    MatchALPN(protos...),
@@ -303,6 +318,7 @@ func (m *Mux) Handle(match Matcher, handler Handler) {
 	if match == nil || handler == nil {
 		return
 	}
+
 	m.routes = append(m.routes, route{
 		match:   match,
 		handler: handler,
@@ -311,10 +327,11 @@ func (m *Mux) Handle(match Matcher, handler Handler) {
 
 // Serve binds addr and serves connections until ctx is cancelled.
 func (m *Mux) Serve(ctx context.Context, addr string) error {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", addr, err)
 	}
+
 	return m.ServeListener(ctx, ln)
 }
 
@@ -329,6 +346,7 @@ func (m *Mux) ServeListener(ctx context.Context, ln net.Listener) error {
 		httpServer *http.Server
 		httpErrCh  chan error
 	)
+
 	if m.httpFallback != nil && m.defaultHandler == nil {
 		httpLn = NewChanListener(ln.Addr(), defaultChanBacklog)
 		httpDeliver := func(_ context.Context, conn net.Conn, _ ConnMeta) {
@@ -344,6 +362,7 @@ func (m *Mux) ServeListener(ctx context.Context, ln net.Listener) error {
 		// proxies (for example Cloudflare 520 errors). Fast-pathing "h2" and
 		// "http/1.1" through HandleALPN delivers the raw *tls.Conn directly.
 		m.HandleALPN(httpDeliver, "h2", "http/1.1")
+
 		protocols := new(http.Protocols)
 		protocols.SetHTTP1(true)
 		protocols.SetHTTP2(true)
@@ -353,29 +372,35 @@ func (m *Mux) ServeListener(ctx context.Context, ln net.Listener) error {
 			ReadHeaderTimeout: 30 * time.Second,
 		}
 		httpErrCh = make(chan error, 1)
+
 		go func() {
 			srvErr := httpServer.Serve(httpLn)
 			if errors.Is(srvErr, http.ErrServerClosed) || errors.Is(srvErr, net.ErrClosed) {
 				srvErr = nil
 			}
+
 			httpErrCh <- srvErr
 		}()
 	}
 
 	go func() {
 		<-serveCtx.Done()
+
 		_ = ln.Close()
 	}()
 
 	var wg sync.WaitGroup
+
 	for {
 		rawConn, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				break
 			}
+
 			continue
 		}
+
 		wg.Go(func() {
 			m.dispatch(serveCtx, rawConn)
 		})
@@ -387,45 +412,60 @@ func (m *Mux) ServeListener(ctx context.Context, ln net.Listener) error {
 	if httpServer != nil {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+
 		_ = httpServer.Shutdown(shutdownCtx)
 		_ = httpLn.Close()
+
 		return <-httpErrCh
 	}
+
 	return nil
 }
 
 func (m *Mux) dispatch(ctx context.Context, rawConn net.Conn) {
 	deadline := time.Now().Add(m.handshakeTimeout)
 	if len(m.plaintextRoutes) > 0 {
-		if err := rawConn.SetDeadline(deadline); err != nil {
+		err := rawConn.SetDeadline(deadline)
+		if err != nil {
 			_ = rawConn.Close()
 			return
 		}
+
 		rawPeeked := NewPeekedConn(rawConn, max(m.peekBytes, 4096))
+
 		prefix, peekErr := rawPeeked.Peek(m.peekBytes)
+
 		if peekErr != nil && len(prefix) == 0 {
 			_ = rawPeeked.Close()
 			return
 		}
+
 		meta := ConnMeta{
 			Prefix: bytes.Clone(prefix),
 		}
 		for _, r := range m.plaintextRoutes {
 			if r.match(meta) {
 				_ = rawConn.SetDeadline(time.Time{})
+
 				r.handler(ctx, rawPeeked, meta)
+
 				return
 			}
 		}
+
 		rawConn = rawPeeked
 	}
 
 	tlsConn := tls.Server(rawConn, m.tlsConfig)
-	if err := tlsConn.SetDeadline(deadline); err != nil {
+
+	err := tlsConn.SetDeadline(deadline)
+	if err != nil {
 		_ = tlsConn.Close()
 		return
 	}
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
+
+	err = tlsConn.HandshakeContext(ctx)
+	if err != nil {
 		_ = tlsConn.Close()
 		return
 	}
@@ -441,17 +481,21 @@ func (m *Mux) dispatch(ctx context.Context, rawConn net.Conn) {
 		if r.alpnOnly && r.match(meta) {
 			_ = tlsConn.SetDeadline(time.Time{})
 			r.handler(ctx, tlsConn, meta)
+
 			return
 		}
 	}
 
 	peeked := NewPeekedConn(tlsConn, max(m.peekBytes, 16))
 	prefix, peekErr := peeked.Peek(m.peekBytes)
+
 	_ = tlsConn.SetDeadline(time.Time{})
+
 	if peekErr != nil && len(prefix) == 0 {
 		_ = tlsConn.Close()
 		return
 	}
+
 	meta.Prefix = bytes.Clone(prefix)
 
 	for _, r := range m.routes {
@@ -460,9 +504,11 @@ func (m *Mux) dispatch(ctx context.Context, rawConn net.Conn) {
 			return
 		}
 	}
+
 	if m.defaultHandler != nil {
 		m.defaultHandler(ctx, peeked, meta)
 		return
 	}
+
 	_ = peeked.Close()
 }

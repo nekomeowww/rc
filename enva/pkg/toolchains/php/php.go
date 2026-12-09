@@ -62,12 +62,15 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	var manifest composer
 	if ok {
-		if err := json.Unmarshal(data, &manifest); err != nil {
+		err := json.Unmarshal(data, &manifest)
+		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", ComposerFile, err)
 		}
 	}
+
 	version, _ := versionrange.Resolve(semver.NPM, npmConstraint(manifest.Require[Name]), versionrange.WithParts(2))
 
 	return []detect.Result{

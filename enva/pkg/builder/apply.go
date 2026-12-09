@@ -75,30 +75,39 @@ func (r ApplyResult) Report() report.ApplyResult {
 //
 // opts.Only limits the replay to system or to the rest.
 func (b *Builder) Apply(ctx context.Context, opts Options) (*ApplyResult, error) {
-	if err := opts.Spec.Validate(); err != nil {
+	err := opts.Spec.Validate()
+	if err != nil {
 		return nil, fmt.Errorf("validate envspec: %w", err)
 	}
+
 	if fields := FindUnsupportedFields(opts.Spec); len(fields) > 0 {
 		return nil, fmt.Errorf("envspec sets fields that apply does not support: %s", strings.Join(fields, ", "))
 	}
+
 	if opts.RunStep == nil {
 		opts.RunStep = RunHostStep
 	}
+
 	opts = opts.withDefaults()
 	if opts.OS != envspec.OS(runtime.GOOS) {
 		return nil, fmt.Errorf("cannot apply an environment for %s on %s", opts.OS, runtime.GOOS)
 	}
+
 	if opts.HomeDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return nil, fmt.Errorf("find home directory: %w", err)
 		}
+
 		opts.HomeDir = home
 	}
+
 	if opts.StepEnv == nil {
 		opts.StepEnv = os.Environ()
 	}
+
 	homeVar := lo.Ternary(opts.OS == envspec.OSWindows, "USERPROFILE", "HOME")
+
 	opts.StepEnv = utils.MergeEnv(opts.StepEnv, map[string]string{
 		homeVar: opts.HomeDir,
 	})
@@ -110,13 +119,17 @@ func (b *Builder) Apply(ctx context.Context, opts Options) (*ApplyResult, error)
 		defer func() {
 			_ = os.RemoveAll(dir)
 		}()
+
 		opts.OutputDir = dir
 	}
 
 	result := &ApplyResult{}
-	if err := b.apply(ctx, opts, result); err != nil {
+
+	err = b.apply(ctx, opts, result)
+	if err != nil {
 		result.Error = err.Error()
 		result.Cancelled = ctx.Err() != nil
+
 		return result, err
 	}
 
@@ -138,23 +151,29 @@ func (b *Builder) apply(ctx context.Context, opts Options, result *ApplyResult) 
 		opts.StepEnv = utils.MergeEnv(opts.StepEnv, imageEnv)
 		addActivationEnv(&result.Activation, imageEnv)
 	}
+
 	if !opts.Only.includes(ApplyPartUser) {
 		return nil
 	}
 
 	if opts.Spec.UserSpace != nil {
-		if err := writeUserFiles(opts, opts.Spec.UserSpace.Files); err != nil {
+		err := writeUserFiles(opts, opts.Spec.UserSpace.Files)
+		if err != nil {
 			return err
 		}
+
 		activation, err := applyTools(ctx, opts, progress, result)
 		if err != nil {
 			return err
 		}
+
 		addActivation(&result.Activation, activation)
 		// Setup steps and overlays run with the tools, as a shell of the
 		// environment does.
 		opts.StepEnv = activate(opts.StepEnv, activation)
-		if err := applySetup(ctx, opts, progress, opts.Spec.UserSpace.Setup, result); err != nil {
+
+		err = applySetup(ctx, opts, progress, opts.Spec.UserSpace.Setup, result)
+		if err != nil {
 			return err
 		}
 	}
@@ -175,6 +194,7 @@ func (b *Builder) applySystem(
 	if system == nil || (len(system.Packages) == 0 && len(system.Layers) == 0) {
 		return nil, nil
 	}
+
 	if osOf := system.PackageManager.OS(); osOf != opts.OS {
 		progress.Emit(report.ProgressEvent{
 			Phase:   report.PhaseBuildSteps,
@@ -186,28 +206,36 @@ func (b *Builder) applySystem(
 			Name:   "system",
 			Status: report.StepStatusSkipped,
 		})
+
 		return nil, nil
 	}
 
 	var features []feature.Prepared
+
 	if refs := systemFeatures(opts.Spec); len(refs) > 0 {
 		if b.registry == nil {
 			return nil, errors.New("fetching dev container features needs a registry client")
 		}
+
 		var err error
+
 		features, err = feature.Fetch(ctx, b.registry, refs, filepath.Join(opts.OutputDir, "features"))
 		if err != nil {
 			return nil, fmt.Errorf("fetch dev container features: %w", err)
 		}
 	}
+
 	plan, err := NewSystemPlan(opts.Spec, features, opts.Secrets)
 	if err != nil {
 		return nil, err
 	}
+
 	for _, s := range plan.Steps {
 		var summary report.BuildStepSummary
+
 		summary, result.FailedStep, err = runStep(ctx, opts, progress, s)
 		result.Steps = append(result.Steps, summary)
+
 		if err != nil {
 			return nil, err
 		}
@@ -230,15 +258,18 @@ func applyTools(
 	if len(userSpace.Tools) == 0 {
 		return nil, nil
 	}
+
 	binary, err := lookUpTool(opts.ToolsDir, misecli.Tool)
 	if err != nil {
 		return nil, fmt.Errorf("userSpace.tools: %w", err)
 	}
 	// mise runs in the scratch directory, which a config may name without
 	// creating it.
-	if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
+	err = os.MkdirAll(opts.OutputDir, 0o755)
+	if err != nil {
 		return nil, fmt.Errorf("userSpace.tools: create scratch dir: %w", err)
 	}
+
 	in := misecli.Input{
 		Tools:      userSpace.Tools,
 		Binary:     binary,
@@ -249,9 +280,12 @@ func applyTools(
 	certEnv := readCABundleEnv(opts)
 	s := misecli.InstallStep(in)
 	s.Env = lo.Assign(s.Env, certEnv)
+
 	var summary report.BuildStepSummary
+
 	summary, result.FailedStep, err = runStep(ctx, opts, progress, s)
 	result.Steps = append(result.Steps, summary)
+
 	if err != nil {
 		return nil, err
 	}
@@ -268,45 +302,55 @@ func applySetup(
 	setup []envspec.LifecycleStep,
 	result *ApplyResult,
 ) error {
-	for i, ls := range setup {
-		name := cmp.Or(ls.Name, "setup-"+strconv.Itoa(i))
-		if ls.OS != "" && ls.OS != opts.OS {
+	for stepItem, lifecycleStep := range setup {
+		name := cmp.Or(lifecycleStep.Name, "setup-"+strconv.Itoa(stepItem))
+		if lifecycleStep.OS != "" && lifecycleStep.OS != opts.OS {
 			progress.Emit(report.ProgressEvent{
 				Phase:   report.PhaseBuildSteps,
 				Step:    name,
 				Status:  report.StepStatusSkipped,
-				Message: fmt.Sprintf("step runs on %s, not %s", ls.OS, opts.OS),
+				Message: fmt.Sprintf("step runs on %s, not %s", lifecycleStep.OS, opts.OS),
 			})
 			result.Steps = append(result.Steps, report.BuildStepSummary{
 				Name:   name,
 				Status: report.StepStatusSkipped,
 			})
+
 			continue
 		}
-		env, err := resolveStepEnv(ls.Env, opts.Secrets)
+
+		env, err := resolveStepEnv(lifecycleStep.Env, opts.Secrets)
 		if err != nil {
-			return fmt.Errorf("userSpace.setup[%d]: %w", i, err)
+			return fmt.Errorf("userSpace.setup[%d]: %w", stepItem, err)
 		}
-		dir, err := opts.hostPath(ls.Workdir)
+
+		dir, err := opts.hostPath(lifecycleStep.Workdir)
 		if err != nil {
-			return fmt.Errorf("userSpace.setup[%d]: workdir %q: %w", i, ls.Workdir, err)
+			return fmt.Errorf("userSpace.setup[%d]: workdir %q: %w", stepItem, lifecycleStep.Workdir, err)
 		}
+
 		s := step.Step{
 			Name:   name,
-			Script: ls.Run,
+			Script: lifecycleStep.Run,
 			Dir:    dir,
 			Env:    env,
 		}
 		stepCtx, cancel := ctx, context.CancelFunc(func() {})
-		if ls.Timeout != "" {
+
+		if lifecycleStep.Timeout != "" {
 			// Validate checked that the timeout parses.
-			timeout, _ := time.ParseDuration(ls.Timeout)
+			timeout, _ := time.ParseDuration(lifecycleStep.Timeout)
 			stepCtx, cancel = context.WithTimeout(ctx, timeout)
 		}
+
 		var summary report.BuildStepSummary
+
 		summary, result.FailedStep, err = runStep(stepCtx, opts, progress, s)
+
 		cancel()
+
 		result.Steps = append(result.Steps, summary)
+
 		if err != nil {
 			return err
 		}
@@ -325,44 +369,49 @@ func (b *Builder) applyOverlays(
 	result *ApplyResult,
 ) error {
 	certEnv := readCABundleEnv(opts)
-	for _, ov := range opts.Spec.Overlays {
-		name := "overlay-" + ov.Name
-		if !ov.Kind.Built() {
+	for _, overlay := range opts.Spec.Overlays {
+		name := "overlay-" + overlay.Name
+		if !overlay.Kind.Built() {
 			// TODO: pull the image of an oci or weights overlay into its
 			// mount path once replay on a host without ImageVolume needs it.
 			progress.Emit(report.ProgressEvent{
 				Phase:   report.PhaseBuildOverlays,
 				Step:    name,
 				Status:  report.StepStatusSkipped,
-				Message: fmt.Sprintf("overlay kind %s mounts an image", ov.Kind),
+				Message: fmt.Sprintf("overlay kind %s mounts an image", overlay.Kind),
 			})
 			result.Steps = append(result.Steps, report.BuildStepSummary{
 				Name:   name,
 				Status: report.StepStatusSkipped,
 			})
+
 			continue
 		}
-		ob, ok := b.overlayBuilders.Lookup(ov.Kind)
+
+		overlayBuilder, ok := b.overlayBuilders.Lookup(overlay.Kind)
 		if !ok {
-			return fmt.Errorf("overlay %s: kind %q is not supported yet", ov.Name, ov.Kind)
-		}
-		replayer, ok := ob.(overlays.Replayer)
-		if !ok {
-			return fmt.Errorf("overlay %s: kind %q cannot be replayed on a host", ov.Name, ov.Kind)
+			return fmt.Errorf("overlay %s: kind %q is not supported yet", overlay.Name, overlay.Kind)
 		}
 
-		dir, err := opts.hostPath(ov.MountPathOrDefault())
-		if err != nil {
-			return fmt.Errorf("overlay %s: mount path %q: %w", ov.Name, ov.MountPathOrDefault(), err)
+		replayer, ok := overlayBuilder.(overlays.Replayer)
+		if !ok {
+			return fmt.Errorf("overlay %s: kind %q cannot be replayed on a host", overlay.Name, overlay.Kind)
 		}
-		if err := writeOverlayFiles(dir, ov, ob.Files(ov)); err != nil {
+
+		dir, err := opts.hostPath(overlay.MountPathOrDefault())
+		if err != nil {
+			return fmt.Errorf("overlay %s: mount path %q: %w", overlay.Name, overlay.MountPathOrDefault(), err)
+		}
+
+		err = writeOverlayFiles(dir, overlay, overlayBuilder.Files(overlay))
+		if err != nil {
 			return err
 		}
 		// The tool comes from the tools directory where it is mounted,
 		// else from PATH, where a recorded setup step installed it.
-		toolsDir := resolveOverlayToolsDir(opts.ToolsDir, ob)
+		toolsDir := resolveOverlayToolsDir(opts.ToolsDir, overlayBuilder)
 		in := overlays.ReplayInput{
-			Overlay:  ov,
+			Overlay:  overlay,
 			Dir:      dir,
 			ToolsDir: toolsDir,
 			LockMode: opts.LockMode,
@@ -370,20 +419,27 @@ func (b *Builder) applyOverlays(
 
 		for _, s := range replayer.ReplaySteps(in) {
 			s.Env = lo.Assign(s.Env, certEnv)
-			var summary report.BuildStepSummary
-			var err error
+
+			var (
+				summary report.BuildStepSummary
+				err     error
+			)
+
 			summary, result.FailedStep, err = runStep(ctx, opts, progress, s)
 			result.Steps = append(result.Steps, summary)
+
 			if err != nil {
 				return err
 			}
 		}
+
 		activation, err := replayer.ReadReplayActivation(ctx, in, utils.MergeEnv(opts.StepEnv, certEnv))
 		if err != nil {
 			return err
 		}
+
 		result.Overlays = append(result.Overlays, BuiltOverlay{
-			Name:       ov.Name,
+			Name:       overlay.Name,
 			Activation: activation,
 		})
 		addActivation(&result.Activation, activation)
@@ -396,7 +452,8 @@ func (b *Builder) applyOverlays(
 // the tools of the tools directory may not trust the host's CA store, and
 // on hosts without the tools directory they use the host's own.
 func readCABundleEnv(opts Options) map[string]string {
-	if _, err := os.Stat(opts.CABundleFile); err != nil {
+	_, err := os.Stat(opts.CABundleFile)
+	if err != nil {
 		return nil
 	}
 
@@ -408,25 +465,32 @@ func readCABundleEnv(opts Options) map[string]string {
 // writeUserFiles writes the userSpace files at their host paths, keeping
 // a file that exists unless the entry overwrites it.
 func writeUserFiles(opts Options, files []envspec.InlineFile) error {
-	for _, f := range files {
-		p, err := opts.hostPath(f.Path)
+	for _, fileSpec := range files {
+		val, err := opts.hostPath(fileSpec.Path)
 		if err != nil {
-			return fmt.Errorf("write %s: %w", f.Path, err)
+			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
 		}
-		if _, err := os.Lstat(p); err == nil && !f.Overwrite {
+
+		_, err = os.Lstat(val)
+		if err == nil && !fileSpec.Overwrite {
 			continue
 		}
 		// Validate checked that the mode parses.
-		mode, _ := strconv.ParseUint(cmp.Or(f.Mode, envspec.DefaultInlineFileMode), 8, 32)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			return fmt.Errorf("write %s: %w", f.Path, err)
+		mode, _ := strconv.ParseUint(cmp.Or(fileSpec.Mode, envspec.DefaultInlineFileMode), 8, 32)
+
+		err = os.MkdirAll(filepath.Dir(val), 0o755)
+		if err != nil {
+			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
 		}
-		if err := os.WriteFile(p, []byte(f.Content), fs.FileMode(mode)); err != nil {
-			return fmt.Errorf("write %s: %w", f.Path, err)
+
+		err = os.WriteFile(val, []byte(fileSpec.Content), fs.FileMode(mode))
+		if err != nil {
+			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
 		}
 		// WriteFile keeps the mode of a file it overwrites.
-		if err := os.Chmod(p, fs.FileMode(mode)); err != nil {
-			return fmt.Errorf("write %s: %w", f.Path, err)
+		err = os.Chmod(val, fs.FileMode(mode))
+		if err != nil {
+			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
 		}
 	}
 
@@ -438,30 +502,35 @@ var defaultWorkdirAbs = fspath.MustNewAbs(envspec.DefaultWorkdir)
 // hostPath returns where the EnvSpec path p is on the host: ~ and
 // relative paths under opts.HomeDir, /workspace under opts.WorkspaceDir,
 // and other absolute paths under opts.Root. An empty p is opts.HomeDir.
-func (opts Options) hostPath(p string) (string, error) {
+func (opts Options) hostPath(val string) (string, error) {
 	switch {
-	case p == "" || p == "~":
+	case val == "" || val == "~":
 		return opts.HomeDir, nil
-	case strings.HasPrefix(p, "~/"):
-		rel, err := fspath.NewRel(strings.TrimPrefix(p, "~/"))
+	case strings.HasPrefix(val, "~/"):
+		rel, err := fspath.NewRel(strings.TrimPrefix(val, "~/"))
 		if err != nil {
 			return "", err
 		}
+
 		return rel.Localize(opts.HomeDir)
-	case strings.HasPrefix(p, "/"):
-		abs, err := fspath.NewAbs(p)
+	case strings.HasPrefix(val, "/"):
+		abs, err := fspath.NewAbs(val)
 		if err != nil {
 			return "", err
 		}
-		if rel, err := defaultWorkdirAbs.Rel(abs); err == nil {
+
+		rel, err := defaultWorkdirAbs.Rel(abs)
+		if err == nil {
 			return rel.Localize(opts.WorkspaceDir)
 		}
+
 		return abs.Localize(opts.Root)
 	default:
-		rel, err := fspath.NewRel(p)
+		rel, err := fspath.NewRel(val)
 		if err != nil {
 			return "", err
 		}
+
 		return rel.Localize(opts.HomeDir)
 	}
 }

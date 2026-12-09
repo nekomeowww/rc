@@ -152,8 +152,10 @@ func TestRuntimeEnvironments(t *testing.T) {
 		assert.Equal(t, "from-node", value)
 		value, _ = envValue(afterNode, savedVariablePrefix+sharedKey)
 		assert.Equal(t, "original", value)
+
 		_, hasVirtualEnv := envValue(afterNode, "VIRTUAL_ENV")
 		assert.False(t, hasVirtualEnv, "py-only variable must be removed when switching to node")
+
 		value, _ = envValue(afterNode, "PATH")
 		assert.Equal(t, nodeBin+string(os.PathListSeparator)+"/usr/local/bin:/usr/bin", value)
 	})
@@ -172,6 +174,7 @@ func TestRuntimeEnvironments(t *testing.T) {
 			pyEnvName,
 			nodeEnvName,
 		}, ActiveEnvironments(stacked))
+
 		value, _ := envValue(stacked, "VIRTUAL_ENV")
 		assert.Equal(t, pyPrefix, value)
 		value, _ = envValue(stacked, "NODE_ENV")
@@ -192,10 +195,13 @@ func TestRuntimeEnvironments(t *testing.T) {
 		assert.Equal(t, []string{rustEnvName}, ActiveEnvironments(afterRust))
 		value, _ = envValue(afterRust, sharedKey)
 		assert.Equal(t, "original", value, "restores original variable when leaving stacked environments")
+
 		_, hasVirtualEnv := envValue(afterRust, "VIRTUAL_ENV")
 		assert.False(t, hasVirtualEnv)
+
 		_, hasNodeEnv := envValue(afterRust, "NODE_ENV")
 		assert.False(t, hasNodeEnv)
+
 		value, _ = envValue(afterRust, "PATH")
 		assert.Equal(t, rustBin+string(os.PathListSeparator)+"/usr/local/bin:/usr/bin", value)
 	})

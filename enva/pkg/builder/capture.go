@@ -21,13 +21,16 @@ func captureLayer(opts fslayer.Options, before *fslayer.Snapshot, outputDir, nam
 	if err != nil {
 		return fslayer.Stats{}, fmt.Errorf("open output dir: %w", err)
 	}
+
 	defer func() {
 		_ = root.Close()
 	}()
+
 	f, err := root.Create(name)
 	if err != nil {
 		return fslayer.Stats{}, fmt.Errorf("create layer file: %w", err)
 	}
+
 	stats, err := fslayer.WriteLayer(f, after, fslayer.Diff(before, after))
 
 	return stats, errors.Join(err, f.Close())

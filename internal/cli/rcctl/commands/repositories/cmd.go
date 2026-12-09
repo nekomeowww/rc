@@ -68,7 +68,9 @@ func runRepositoryDelete(ctx context.Context, kubeClient client.Client, namespac
 	repository := &repositoriesv1alpha1.Repository{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 	}
-	if err := kubeClient.Delete(ctx, repository); err != nil {
+
+	err := kubeClient.Delete(ctx, repository)
+	if err != nil {
 		return fmt.Errorf("delete Repository: %w", err)
 	}
 
@@ -77,11 +79,16 @@ func runRepositoryDelete(ctx context.Context, kubeClient client.Client, namespac
 
 func runRepositoryList(ctx context.Context, writer io.Writer, kubeClient client.Client, namespace string, options clioutput.Options) error {
 	list := new(repositoriesv1alpha1.RepositoryList)
-	if err := kubeClient.List(ctx, list, client.InNamespace(namespace)); err != nil {
+
+	err := kubeClient.List(ctx, list, client.InNamespace(namespace))
+	if err != nil {
 		return fmt.Errorf("list Repositories: %w", err)
 	}
+
 	list.Items = repositoryListItems(list.Items)
+
 	rows := make([][]any, 0, len(list.Items))
+
 	for _, row := range repositoryListRows(list.Items) {
 		rows = append(rows, []any{row.name, row.ready, row.remote, row.ref, row.volume, row.updated})
 	}
@@ -106,21 +113,27 @@ func repositoryListItems(repositories []repositoriesv1alpha1.Repository) []repos
 
 func repositoryListRows(repositories []repositoriesv1alpha1.Repository) []repositoryListRow {
 	rows := make([]repositoryListRow, 0, len(repositories))
+
 	for index := range repositories {
 		repository := &repositories[index]
+
 		updated := "-"
+
 		if repository.Status.LastUpdatedAt != nil {
 			updated = repository.Status.LastUpdatedAt.UTC().Format(time.RFC3339)
 		}
+
 		rows = append(rows, repositoryListRow{
 			name: repository.Name, ready: meta.IsStatusConditionTrue(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady),
 			remote: valueOrDash(repository.Spec.Remote.URL), ref: valueOrDash(repository.Spec.Ref),
 			volume: valueOrDash(repository.Status.VolumeClaimName), updated: updated,
 		})
 	}
+
 	slices.SortFunc(rows, func(left repositoryListRow, right repositoryListRow) int {
 		return strings.Compare(left.name, right.name)
 	})
+
 	return rows
 }
 
@@ -129,6 +142,7 @@ func repositoryDetailFields(repository *repositoriesv1alpha1.Repository) []cliou
 	if repository.Spec.Remote.CredentialRef != nil {
 		credential = clioutput.ValueOrDash(repository.Spec.Remote.CredentialRef.Name)
 	}
+
 	submodules := "disabled"
 	if repository.Spec.Submodules != nil {
 		submodules = "direct"

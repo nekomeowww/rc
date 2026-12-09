@@ -44,6 +44,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil || signal == "" {
 		return nil, err
 	}
+
 	version, err := versionfile.Read(fsys, VersionFile)
 	if err != nil {
 		return nil, err

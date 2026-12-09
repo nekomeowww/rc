@@ -32,6 +32,7 @@ func NewQueue[T any](capacity int) *Queue[T] {
 	if capacity <= 0 {
 		capacity = 128
 	}
+
 	return &Queue[T]{
 		items:  make(chan T, capacity),
 		closed: make(chan struct{}),
@@ -46,6 +47,7 @@ func (q *Queue[T]) Push(item T) bool {
 		return false
 	default:
 	}
+
 	select {
 	case <-q.closed:
 		return false
@@ -57,11 +59,13 @@ func (q *Queue[T]) Push(item T) bool {
 // Pop dequeues the next item, blocking until one is available or Close is called.
 func (q *Queue[T]) Pop() (T, bool) {
 	var zero T
+
 	select {
 	case <-q.closed:
 		return zero, false
 	default:
 	}
+
 	select {
 	case <-q.closed:
 		return zero, false

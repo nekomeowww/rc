@@ -25,7 +25,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
 
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
 )
@@ -40,7 +40,6 @@ type controlMessage struct {
 type Handler struct {
 	supervisor   *rckube.Supervisor
 	workspaceDir string
-	upgrader     websocket.Upgrader
 }
 
 // NewHandler creates a WebSocket PTY handler backed by supervisor.
@@ -48,9 +47,6 @@ func NewHandler(supervisor *rckube.Supervisor, workspaceDir string) *Handler {
 	return &Handler{
 		supervisor:   supervisor,
 		workspaceDir: workspaceDir,
-		upgrader: websocket.Upgrader{
-			CheckOrigin: func(_ *http.Request) bool { return true },
-		},
 	}
 }
 
@@ -78,14 +74,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	conn, err := h.upgrader.Upgrade(w, r, nil)
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true,
+	})
 	if err != nil {
 		return
 	}
 
-	defer func() { _ = conn.Close() }()
+	defer func() { _ = conn.CloseNow() }()
 
-	info, sub, err := h.supervisor.StartDataPlaneProcess(r.Context(), rckube.DataPlaneProcessConfig{
+	ctx := r.Context()
+
+	info, sub, err := h.supervisor.StartDataPlaneProcess(ctx, rckube.DataPlaneProcessConfig{
 		Cmd:   cmd,
 		Args:  args,
 		Cwd:   cwd,
@@ -95,7 +95,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Stdin: true,
 	})
 	if err != nil {
-		_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInternalServerErr, err.Error()))
+		_ = conn.Close(websocket.StatusInternalError, err.Error())
 		return
 	}
 	defer sub.Close()
@@ -105,13 +105,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer close(readDone)
 
 		for {
-			msgType, payload, readErr := conn.ReadMessage()
+			msgType, payload, readErr := conn.Read(ctx)
 			if readErr != nil {
 				_, _ = h.supervisor.Stop(info.ID)
 				return
 			}
 
-			if msgType == websocket.TextMessage && len(payload) > 0 && payload[0] == '{' {
+			if msgType == websocket.MessageText && len(payload) > 0 && payload[0] == '{' {
 				var ctrl controlMessage
 				if json.Unmarshal(payload, &ctrl) == nil && ctrl.Type == "resize" && ctrl.Cols > 0 && ctrl.Rows > 0 {
 					_ = h.supervisor.ResizeDataPlanePTY(info.PID, "", ctrl.Cols, ctrl.Rows)
@@ -126,7 +126,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	for _, chunk := range sub.Replay() {
-		err := conn.WriteMessage(websocket.BinaryMessage, chunk.Data)
+		err := conn.Write(ctx, websocket.MessageBinary, chunk.Data)
 		if err != nil {
 			return
 		}
@@ -137,7 +137,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-readDone:
 			return
 		case chunk := <-sub.Chunks():
-			err := conn.WriteMessage(websocket.BinaryMessage, chunk.Data)
+			err := conn.Write(ctx, websocket.MessageBinary, chunk.Data)
 			if err != nil {
 				return
 			}
@@ -145,9 +145,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for {
 				select {
 				case chunk := <-sub.Chunks():
-					_ = conn.WriteMessage(websocket.BinaryMessage, chunk.Data)
+					_ = conn.Write(ctx, websocket.MessageBinary, chunk.Data)
 				default:
-					_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "process exited"))
+					_ = conn.Close(websocket.StatusNormalClosure, "process exited")
 					return
 				}
 			}

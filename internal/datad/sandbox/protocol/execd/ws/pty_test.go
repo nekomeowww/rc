@@ -17,6 +17,7 @@ limitations under the License.
 package execdws_test
 
 import (
+	"context"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -24,7 +25,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -45,23 +46,25 @@ func TestWebSocketPTYInteractiveAndResize(t *testing.T) {
 	ts := httptest.NewServer(execdws.NewHandler(supervisor, homeDir))
 	t.Cleanup(ts.Close)
 
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "?cols=80&rows=24"
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
 	require.NoError(t, err)
 
-	defer func() { _ = conn.Close() }()
+	defer func() { _ = conn.CloseNow() }()
 
 	// Resize frame.
-	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"resize","cols":120,"rows":40}`)))
+	require.NoError(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","cols":120,"rows":40}`)))
 	// Execute command and exit.
-	require.NoError(t, conn.WriteMessage(websocket.BinaryMessage, []byte("echo WS_PTY_OK && exit\n")))
+	require.NoError(t, conn.Write(ctx, websocket.MessageBinary, []byte("echo WS_PTY_OK && exit\n")))
 
 	var out strings.Builder
 
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-
 	for {
-		_, msg, readErr := conn.ReadMessage()
+		_, msg, readErr := conn.Read(ctx)
 		if readErr != nil {
 			break
 		}

@@ -36,11 +36,6 @@ type processHandler struct {
 }
 
 func (h *processHandler) List(ctx context.Context, _ *procpb.ListRequest) (*procpb.ListResponse, error) {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	infos := h.server.supervisor.ListDataPlaneProcesses()
 
 	processes := make([]*procpb.ProcessInfo, 0, len(infos))
@@ -75,11 +70,6 @@ func (h *processHandler) List(ctx context.Context, _ *procpb.ListRequest) (*proc
 }
 
 func (h *processHandler) Start(ctx context.Context, req *procpb.StartRequest, stream processconnect.ProcessStartServerStream) error {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return err
-	}
-
 	procCfg := req.GetProcess()
 	if procCfg == nil || procCfg.GetCmd() == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "process.cmd is required")
@@ -123,11 +113,6 @@ func (h *processHandler) Start(ctx context.Context, req *procpb.StartRequest, st
 }
 
 func (h *processHandler) Connect(ctx context.Context, req *procpb.ConnectRequest, stream processconnect.ProcessConnectServerStream) error {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return err
-	}
-
 	pid, tag, err := parseSelector(req.GetProcess())
 	if err != nil {
 		return err
@@ -145,11 +130,6 @@ func (h *processHandler) Connect(ctx context.Context, req *procpb.ConnectRequest
 }
 
 func (h *processHandler) Update(ctx context.Context, req *procpb.UpdateRequest) (*procpb.UpdateResponse, error) {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	pid, tag, err := parseSelector(req.GetProcess())
 	if err != nil {
 		return nil, err
@@ -168,11 +148,6 @@ func (h *processHandler) Update(ctx context.Context, req *procpb.UpdateRequest) 
 }
 
 func (h *processHandler) SendInput(ctx context.Context, req *procpb.SendInputRequest) (*procpb.SendInputResponse, error) {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	pid, tag, err := parseSelector(req.GetProcess())
 	if err != nil {
 		return nil, err
@@ -189,11 +164,6 @@ func (h *processHandler) SendInput(ctx context.Context, req *procpb.SendInputReq
 }
 
 func (h *processHandler) StreamInput(ctx context.Context, stream processconnect.ProcessStreamInputServerStream) (*procpb.StreamInputResponse, error) {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	var (
 		pid uint32
 		tag string
@@ -239,11 +209,6 @@ func (h *processHandler) StreamInput(ctx context.Context, stream processconnect.
 }
 
 func (h *processHandler) CloseStdin(ctx context.Context, req *procpb.CloseStdinRequest) (*procpb.CloseStdinResponse, error) {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	pid, tag, err := parseSelector(req.GetProcess())
 	if err != nil {
 		return nil, err
@@ -258,11 +223,6 @@ func (h *processHandler) CloseStdin(ctx context.Context, req *procpb.CloseStdinR
 }
 
 func (h *processHandler) SendSignal(ctx context.Context, req *procpb.SendSignalRequest) (*procpb.SendSignalResponse, error) {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	pid, tag, err := parseSelector(req.GetProcess())
 	if err != nil {
 		return nil, err

@@ -27,7 +27,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sresource "k8s.io/component-helpers/resource"
-	"k8s.io/kubectl/pkg/util/qos"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -59,20 +58,49 @@ func nonResizableResources(resources corev1.ResourceRequirements) corev1.Resourc
 // class, so the topology hash includes this class to trigger Pod replacement
 // when a spec change crosses QoS boundaries.
 func resourceQoSClass(resources corev1.ResourceRequirements) corev1.PodQOSClass {
-	class := qos.GetPodQOS(&corev1.Pod{
-		Spec: corev1.PodSpec{
-			Containers: []corev1.Container{
-				{
-					Resources: resources,
-				},
-			},
-		},
-	})
+	if len(resources.Requests) == 0 && len(resources.Limits) == 0 {
+		return ""
+	}
+
+	var class corev1.PodQOSClass
+
+	for _, resourceName := range inPlaceResizableResources {
+		resourceClass := singleResourceQoSClass(resources, resourceName)
+		if resourceClass == corev1.PodQOSBurstable {
+			return corev1.PodQOSBurstable
+		}
+
+		if class == "" {
+			class = resourceClass
+
+			continue
+		}
+
+		if class != resourceClass {
+			return corev1.PodQOSBurstable
+		}
+	}
+
 	if class == corev1.PodQOSBestEffort {
 		return ""
 	}
 
 	return class
+}
+
+func singleResourceQoSClass(resources corev1.ResourceRequirements, name corev1.ResourceName) corev1.PodQOSClass {
+	req := resources.Requests[name]
+	lim := resources.Limits[name]
+
+	if !req.Equal(lim) {
+		return corev1.PodQOSBurstable
+	}
+
+	if req.IsZero() {
+		return corev1.PodQOSBestEffort
+	}
+
+	return corev1.PodQOSGuaranteed
 }
 
 // reconcileRuntimePodResources applies in-place cpu and memory updates to the

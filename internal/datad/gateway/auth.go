@@ -27,9 +27,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/maypok86/otter/v2"
 	"github.com/spiffe/go-spiffe/v2/spiffegrpc/grpccredentials"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig"
@@ -111,11 +111,6 @@ type HTTPAuthenticator interface {
 	AuthenticateE2B(ctx context.Context, req E2BAuthRequest) (AuthResult, error)
 }
 
-type authCacheEntry struct {
-	result    AuthResult
-	expiresAt time.Time
-}
-
 // GRPCAuthOption configures optional behavior on GRPCDataPlaneAuthenticator.
 type GRPCAuthOption func(*GRPCDataPlaneAuthenticator)
 
@@ -144,9 +139,7 @@ type GRPCDataPlaneAuthenticator struct {
 	cacheTTL      time.Duration
 	allowInsecure bool
 	now           func() time.Time
-
-	cacheMu sync.Mutex
-	cache   map[string]authCacheEntry
+	cache         *otter.Cache[string, AuthResult]
 }
 
 // NewGRPCDataPlaneAuthenticator creates a gRPC-backed authenticator with the
@@ -160,20 +153,31 @@ func NewGRPCDataPlaneAuthenticator(
 		timeout = defaultGRPCAuthTimeout
 	}
 
-	a := &GRPCDataPlaneAuthenticator{
+	auth := &GRPCDataPlaneAuthenticator{
 		client:  client,
 		timeout: timeout,
 		now:     time.Now,
-		cache:   make(map[string]authCacheEntry),
 	}
 
 	for _, opt := range opts {
 		if opt != nil {
-			opt(a)
+			opt(auth)
 		}
 	}
 
-	return a
+	if auth.cacheTTL > 0 {
+		auth.cache = otter.Must(&otter.Options[string, AuthResult]{
+			MaximumSize:      defaultAuthCacheMaxSize,
+			ExpiryCalculator: otter.ExpiryWriting[string, AuthResult](auth.cacheTTL),
+			Clock: funcClock{
+				now: func() time.Time {
+					return auth.now()
+				},
+			},
+		})
+	}
+
+	return auth
 }
 
 // DialGRPCDataPlaneAuthenticator dials target and returns a
@@ -454,50 +458,17 @@ func hashCacheParts(parts ...string) string {
 }
 
 func (a *GRPCDataPlaneAuthenticator) lookupCache(key string) (AuthResult, bool) {
-	if a.cacheTTL <= 0 || key == "" {
+	if a.cache == nil || key == "" {
 		return AuthResult{}, false
 	}
 
-	now := a.now()
-	a.cacheMu.Lock()
-	defer a.cacheMu.Unlock()
-
-	entry, ok := a.cache[key]
-	if !ok {
-		return AuthResult{}, false
-	}
-
-	if !now.Before(entry.expiresAt) {
-		delete(a.cache, key)
-		return AuthResult{}, false
-	}
-
-	return entry.result, true
+	return a.cache.GetIfPresent(key)
 }
 
 func (a *GRPCDataPlaneAuthenticator) storeCache(key string, result AuthResult) {
-	if a.cacheTTL <= 0 || key == "" {
+	if a.cache == nil || key == "" {
 		return
 	}
 
-	now := a.now()
-	a.cacheMu.Lock()
-	defer a.cacheMu.Unlock()
-
-	if len(a.cache) >= defaultAuthCacheMaxSize {
-		for k, v := range a.cache {
-			if !now.Before(v.expiresAt) {
-				delete(a.cache, k)
-			}
-		}
-
-		if len(a.cache) >= defaultAuthCacheMaxSize {
-			clear(a.cache)
-		}
-	}
-
-	a.cache[key] = authCacheEntry{
-		result:    result,
-		expiresAt: now.Add(a.cacheTTL),
-	}
+	a.cache.Set(key, result)
 }

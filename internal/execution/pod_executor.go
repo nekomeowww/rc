@@ -20,15 +20,18 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
+	"k8s.io/streaming/pkg/httpstream"
 )
 
-// KubernetesPodExecutor implements PodExecutor with client-go SPDY exec.
+// KubernetesPodExecutor implements PodExecutor with client-go WebSocket exec
+// and automatic SPDY fallback.
 type KubernetesPodExecutor struct {
 	config    *rest.Config
 	clientset kubernetes.Interface
@@ -58,9 +61,21 @@ func (executor *KubernetesPodExecutor) Exec(ctx context.Context, target Target, 
 			TTY:       terminal,
 		}, scheme.ParameterCodec)
 
-	stream, err := remotecommand.NewSPDYExecutor(executor.config, "POST", request.URL())
+	wsStream, err := remotecommand.NewWebSocketExecutor(executor.config, http.MethodGet, request.URL().String())
 	if err != nil {
-		return fmt.Errorf("create Pod exec stream: %w", err)
+		return fmt.Errorf("create Pod WebSocket exec stream: %w", err)
+	}
+
+	spdyStream, err := remotecommand.NewSPDYExecutor(executor.config, http.MethodPost, request.URL())
+	if err != nil {
+		return fmt.Errorf("create Pod SPDY exec stream: %w", err)
+	}
+
+	stream, err := remotecommand.NewFallbackExecutor(wsStream, spdyStream, func(err error) bool {
+		return httpstream.IsUpgradeFailure(err) || httpstream.IsHTTPSProxyError(err)
+	})
+	if err != nil {
+		return fmt.Errorf("create Pod fallback exec stream: %w", err)
 	}
 
 	err = stream.StreamWithContext(ctx, remotecommand.StreamOptions{

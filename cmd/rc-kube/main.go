@@ -27,6 +27,8 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/KimMachineGun/automemlimit/memlimit"
+
 	"github.com/nekomeowww/rc/internal/cli/rckube"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 )
@@ -46,6 +48,8 @@ func run() int {
 	if program == runtime.EnvaName {
 		command = rckube.NewEnvaCommand()
 		prefix = runtime.EnvaName
+	} else {
+		_, _ = memlimit.Set(memlimit.WithProvider(memlimit.FromCgroup))
 	}
 
 	err := command.ExecuteContext(ctx)

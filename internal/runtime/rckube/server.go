@@ -255,9 +255,5 @@ func (reader *cancelOnEOFReader) Read(data []byte) (int, error) {
 		reader.cancel()
 	}
 
-	if err != nil {
-		return count, fmt.Errorf("read: %w", err)
-	}
-
-	return count, nil
+	return count, err //nolint:wrapcheck // io.Reader contract requires returning bare io.EOF.
 }

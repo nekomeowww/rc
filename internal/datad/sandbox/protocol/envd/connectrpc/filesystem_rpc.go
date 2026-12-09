@@ -52,11 +52,6 @@ type managedWatcher struct {
 }
 
 func (h *filesystemHandler) Stat(ctx context.Context, req *fspb.StatRequest) (*fspb.StatResponse, error) {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	resolved := h.server.resolvePath(req.GetPath())
 
 	entry, err := h.server.statEntry(resolved)
@@ -68,11 +63,6 @@ func (h *filesystemHandler) Stat(ctx context.Context, req *fspb.StatRequest) (*f
 }
 
 func (h *filesystemHandler) MakeDir(ctx context.Context, req *fspb.MakeDirRequest) (*fspb.MakeDirResponse, error) {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	resolved := h.server.resolvePath(req.GetPath())
 
 	info, err := os.Stat(resolved)
@@ -98,16 +88,11 @@ func (h *filesystemHandler) MakeDir(ctx context.Context, req *fspb.MakeDirReques
 }
 
 func (h *filesystemHandler) Move(ctx context.Context, req *fspb.MoveRequest) (*fspb.MoveResponse, error) {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	src := h.server.resolvePath(req.GetSource())
 
 	dst := h.server.resolvePath(req.GetDestination())
 
-	err = os.MkdirAll(filepath.Dir(dst), 0o755)
+	err := os.MkdirAll(filepath.Dir(dst), 0o755)
 	if err != nil {
 		return nil, mapFSError(err)
 	}
@@ -128,11 +113,6 @@ func (h *filesystemHandler) Move(ctx context.Context, req *fspb.MoveRequest) (*f
 }
 
 func (h *filesystemHandler) ListDir(ctx context.Context, req *fspb.ListDirRequest) (*fspb.ListDirResponse, error) {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	root := h.server.resolvePath(req.GetPath())
 
 	info, err := os.Stat(root)
@@ -160,11 +140,6 @@ func (h *filesystemHandler) ListDir(ctx context.Context, req *fspb.ListDirReques
 }
 
 func (h *filesystemHandler) RemoveWatcher(ctx context.Context, req *fspb.RemoveWatcherRequest) (*fspb.RemoveWatcherResponse, error) {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	h.server.watcherMu.Lock()
 	mw := h.server.watchers[req.GetWatcherId()]
 	delete(h.server.watchers, req.GetWatcherId())
@@ -181,14 +156,9 @@ func (h *filesystemHandler) RemoveWatcher(ctx context.Context, req *fspb.RemoveW
 }
 
 func (h *filesystemHandler) Remove(ctx context.Context, req *fspb.RemoveRequest) (*fspb.RemoveResponse, error) {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	resolved := h.server.resolvePath(req.GetPath())
 
-	_, err = os.Lstat(resolved)
+	_, err := os.Lstat(resolved)
 	if err != nil {
 		return nil, mapFSError(err)
 	}
@@ -204,11 +174,6 @@ func (h *filesystemHandler) Remove(ctx context.Context, req *fspb.RemoveRequest)
 }
 
 func (h *filesystemHandler) WatchDir(ctx context.Context, req *fspb.WatchDirRequest, stream filesystemconnect.FilesystemWatchDirServerStream) error {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return err
-	}
-
 	basePath := h.server.resolvePath(req.GetPath())
 
 	watcher, err := openFSWatcher(basePath, req.GetRecursive())
@@ -273,11 +238,6 @@ func (h *filesystemHandler) WatchDir(ctx context.Context, req *fspb.WatchDirRequ
 }
 
 func (h *filesystemHandler) CreateWatcher(ctx context.Context, req *fspb.CreateWatcherRequest) (*fspb.CreateWatcherResponse, error) {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	basePath := h.server.resolvePath(req.GetPath())
 
 	watcher, err := openFSWatcher(basePath, req.GetRecursive())
@@ -305,11 +265,6 @@ func (h *filesystemHandler) CreateWatcher(ctx context.Context, req *fspb.CreateW
 }
 
 func (h *filesystemHandler) GetWatcherEvents(ctx context.Context, req *fspb.GetWatcherEventsRequest) (*fspb.GetWatcherEventsResponse, error) {
-	err := h.server.validateRPCUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	h.server.watcherMu.Lock()
 	mw := h.server.watchers[req.GetWatcherId()]
 	h.server.watcherMu.Unlock()

@@ -21,13 +21,13 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 // reconcilePersistentVolumeClaimSize expands claim online when desired exceeds
@@ -39,7 +39,7 @@ func reconcilePersistentVolumeClaimSize(
 	claim *corev1.PersistentVolumeClaim,
 	desired resource.Quantity,
 ) (*resource.Quantity, *metav1.Condition, error) {
-	capacity := observedStorageCapacity(claim)
+	capacity := volumeclaim.ObservedCapacity(claim)
 	if desired.Sign() <= 0 {
 		return capacity, observedPVCResizeCondition(claim, desired, capacity), nil
 	}
@@ -65,7 +65,7 @@ func reconcilePersistentVolumeClaimSize(
 
 		err := cur.Patch(ctx, claim, client.MergeFrom(before))
 		if err != nil {
-			if isPVCResizeRejectedError(err) {
+			if volumeclaim.IsResizeRejectedError(err) {
 				log.FromContext(ctx).Info("API server rejected PersistentVolumeClaim expansion", "pvc", claim.Name, "message", err.Error())
 
 				return capacity, &metav1.Condition{
@@ -82,24 +82,9 @@ func reconcilePersistentVolumeClaimSize(
 		log.FromContext(ctx).Info("Expanded PersistentVolumeClaim", "pvc", claim.Name, "size", desired.String())
 	}
 
-	capacity = observedStorageCapacity(claim)
+	capacity = volumeclaim.ObservedCapacity(claim)
 
 	return capacity, observedPVCResizeCondition(claim, desired, capacity), nil
-}
-
-func observedStorageCapacity(claim *corev1.PersistentVolumeClaim) *resource.Quantity {
-	if claim == nil {
-		return nil
-	}
-
-	quantity, ok := claim.Status.Capacity[corev1.ResourceStorage]
-	if !ok || quantity.Sign() <= 0 {
-		return nil
-	}
-
-	copied := quantity.DeepCopy()
-
-	return &copied
 }
 
 func observedPVCResizeCondition(
@@ -152,8 +137,4 @@ func observedPVCResizeCondition(
 	}
 
 	return nil
-}
-
-func isPVCResizeRejectedError(err error) bool {
-	return errors.IsInvalid(err) || errors.IsBadRequest(err) || errors.IsForbidden(err)
 }

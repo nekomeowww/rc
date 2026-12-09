@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -229,4 +230,70 @@ func Preflight(ctx context.Context, reader client.Reader, owner client.Object, r
 	}
 
 	return nil
+}
+
+// PodUsesClaim reports whether pod mounts the named PersistentVolumeClaim.
+func PodUsesClaim(pod *corev1.Pod, claimName string) bool {
+	if pod == nil || claimName == "" {
+		return false
+	}
+
+	for _, volume := range pod.Spec.Volumes {
+		if volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == claimName {
+			return true
+		}
+	}
+
+	return false
+}
+
+// ActivePodsUsingClaim lists non-terminal (not Succeeded/Failed) Pods in
+// namespace that mount claimName.
+func ActivePodsUsingClaim(ctx context.Context, reader client.Reader, namespace, claimName string) ([]string, error) {
+	if claimName == "" {
+		return nil, nil
+	}
+
+	pods := new(corev1.PodList)
+
+	err := reader.List(ctx, pods, client.InNamespace(namespace))
+	if err != nil {
+		return nil, fmt.Errorf("list Pods using PersistentVolumeClaim %s/%s: %w", namespace, claimName, err)
+	}
+
+	consumers := make([]string, 0)
+
+	for index := range pods.Items {
+		pod := &pods.Items[index]
+		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && PodUsesClaim(pod, claimName) {
+			consumers = append(consumers, pod.Name)
+		}
+	}
+
+	return consumers, nil
+}
+
+// ObservedCapacity returns a copy of claim's reported storage capacity when
+// present and positive, or nil otherwise.
+func ObservedCapacity(claim *corev1.PersistentVolumeClaim) *resource.Quantity {
+	if claim == nil {
+		return nil
+	}
+
+	quantity, ok := claim.Status.Capacity[corev1.ResourceStorage]
+	if !ok || quantity.Sign() <= 0 {
+		return nil
+	}
+
+	copied := quantity.DeepCopy()
+
+	return &copied
+}
+
+// IsResizeRejectedError reports whether the API server permanently rejected a
+// PersistentVolumeClaim expansion request.
+func IsResizeRejectedError(err error) bool {
+	return apierrors.IsInvalid(err) ||
+		apierrors.IsBadRequest(err) ||
+		apierrors.IsForbidden(err)
 }

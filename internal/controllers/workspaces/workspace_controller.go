@@ -55,6 +55,7 @@ import (
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/internal/worktrees"
+	k8sconditions "github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -1767,27 +1768,11 @@ func listWorkspaceProcesses(ctx context.Context, kubeClient client.Reader, works
 // scheduler's explanation, such as "0/3 nodes are available: 3 Insufficient
 // nvidia.com/gpu.".
 func podUnschedulable(pod *corev1.Pod) (string, bool) {
-	for _, condition := range pod.Status.Conditions {
-		if condition.Type == corev1.PodScheduled {
-			return condition.Message, condition.Status == corev1.ConditionFalse && condition.Reason == corev1.PodReasonUnschedulable
-		}
-	}
-
-	return "", false
+	return k8sconditions.PodUnschedulable(pod)
 }
 
 func podReady(pod *corev1.Pod) bool {
-	if pod.Status.Phase != corev1.PodRunning {
-		return false
-	}
-
-	for _, condition := range pod.Status.Conditions {
-		if condition.Type == corev1.PodReady {
-			return condition.Status == corev1.ConditionTrue
-		}
-	}
-
-	return false
+	return k8sconditions.IsPodReady(pod)
 }
 
 func (r *WorkspaceReconciler) ensureWorkspaceAccess(ctx context.Context, namespace string) error {

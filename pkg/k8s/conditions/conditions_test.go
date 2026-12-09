@@ -3,6 +3,8 @@ package conditions
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -29,4 +31,41 @@ func TestReadyAtGeneration(t *testing.T) {
 			t.Errorf("%s: ReadyAtGeneration() = %v, want %v", scenario.name, got, scenario.want)
 		}
 	}
+}
+
+func TestPodConditions(t *testing.T) {
+	t.Parallel()
+
+	readyPod := &corev1.Pod{
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			Conditions: []corev1.PodCondition{
+				{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+	assert.True(t, IsPodReady(readyPod))
+
+	unschedulablePod := &corev1.Pod{
+		Status: corev1.PodStatus{
+			Phase: corev1.PodPending,
+			Conditions: []corev1.PodCondition{
+				{
+					Type:    corev1.PodScheduled,
+					Status:  corev1.ConditionFalse,
+					Reason:  corev1.PodReasonUnschedulable,
+					Message: "insufficient cpu",
+				},
+			},
+		},
+	}
+	assert.False(t, IsPodReady(unschedulablePod))
+
+	msg, unsched := PodUnschedulable(unschedulablePod)
+	assert.True(t, unsched)
+	assert.Equal(t, "insufficient cpu", msg)
+
+	var conds []metav1.Condition
+	Set(&conds, 3, "Ready", metav1.ConditionTrue, "OK", "all good")
+	assert.True(t, ReadyAtGeneration(conds, "Ready", 3, 3))
 }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Use rcctl for Environments"
+  short_description: "Manage rc WorkspaceEnvironments, EnvSpecs, and enva switching"
+  default_prompt: "Use $use-rcctl-for-environments to create, build, attach, or switch rc Workspace environments."

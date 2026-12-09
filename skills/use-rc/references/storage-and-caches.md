@@ -2,6 +2,8 @@
 
 Inspect a compatible Ready Workspace and the deployment's StorageClass, cloning support, access modes, resources, and node constraints. Do not guess names or assume Ready means suitable. rc rejects WaitForFirstConsumer classes; Repository/Worktree/Environment flows require PVC cloning.
 
+Slow CSI provisioning or cloning can cause `rcctl env create` or `rcctl workspace create` with default `--wait=true` to time out while the PVC is still provisioning. Do not delete and recreate the resource in a loop or switch to a non-cloneable StorageClass; pass `--wait=false` and monitor progress with `rcctl env get`, `rcctl workspace get`, `rcctl env logs --follow`, and `kubectl get pvc`.
+
 ```sh
 kubectl get storageclass -o custom-columns=NAME:.metadata.name,BINDING:.volumeBindingMode
 ```

@@ -11,6 +11,7 @@ description: Use rcctl for remote development Workspaces, writable Git Worktrees
    - Cloudflare route: [use-cloudflared-for-remote-access](../use-cloudflared-for-remote-access/SKILL.md), supplying endpoint, upstream protocol, auth mode, and lifetime.
    - Context edits: [kubeconfig](../use-cloudflared-for-remote-access/references/kubeconfig.md).
    - Device profiles or retiring a private skill: [local access](references/local-access.md).
+   - WorkspaceEnvironments, EnvSpecs, and in-Workspace `enva` switching: [use-rcctl-for-environments](../use-rcctl-for-environments/SKILL.md).
 3. Verify transport, Kubernetes identity, then namespace-specific rc access. Anonymous `/version` success is insufficient; Forbidden may be RBAC. Missing cluster/installations route to `$setup-rc-locally` or `$setup-rc` within the user's authorized scope.
 
 ## Execute

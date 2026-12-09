@@ -24,8 +24,10 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 type oneShotJobState int
@@ -108,95 +110,69 @@ func (a oneShotStatusAdapter[T]) setAt(
 	jobName string,
 	completed *metav1.Time,
 ) error {
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		current := a.newObject()
-
-		err := kubeClient.Get(ctx, key, current)
-		if err != nil {
-			return client.IgnoreNotFound(err)
-		}
-
-		currentJobName, currentConditions := a.status(current)
-		if condition := meta.FindStatusCondition(currentConditions, a.conditionType); condition != nil && condition.Status != metav1.ConditionUnknown {
-			return nil
-		}
-
-		before, ok := current.DeepCopyObject().(T)
-		if !ok {
-			return fmt.Errorf("copy %s status object", a.resourceKind)
-		}
-
-		conditions := append([]metav1.Condition(nil), currentConditions...)
-		meta.SetStatusCondition(&conditions, metav1.Condition{
-			Type:               a.conditionType,
-			Status:             status,
-			ObservedGeneration: current.GetGeneration(),
-			Reason:             reason,
-			Message:            message,
-		})
-		a.apply(current, jobName, conditions)
-		completedAt := a.completedAt(current)
-		completionChanged := false
-
-		if status != metav1.ConditionUnknown && *completedAt == nil {
-			if completed != nil {
-				*completedAt = completed.DeepCopy()
-			} else {
-				now := metav1.Now()
-				*completedAt = &now
+	return reconcilex.PatchStatusOnConflict(
+		ctx,
+		kubeClient,
+		kubeClient.Status(),
+		key,
+		a.newObject,
+		func(current T) (bool, error) {
+			currentJobName, currentConditions := a.status(current)
+			if condition := meta.FindStatusCondition(currentConditions, a.conditionType); condition != nil && condition.Status != metav1.ConditionUnknown {
+				return false, nil
 			}
 
-			completionChanged = true
-		}
+			conds := append([]metav1.Condition(nil), currentConditions...)
+			conditions.Set(&conds, current.GetGeneration(), a.conditionType, status, reason, message)
+			a.apply(current, jobName, conds)
+			completedAt := a.completedAt(current)
+			completionChanged := false
 
-		if !completionChanged && currentJobName == jobName && slices.Equal(currentConditions, conditions) {
-			return nil
-		}
+			if status != metav1.ConditionUnknown && *completedAt == nil {
+				if completed != nil {
+					*completedAt = completed.DeepCopy()
+				} else {
+					now := metav1.Now()
+					*completedAt = &now
+				}
 
-		err = kubeClient.Status().Patch(ctx, current, client.MergeFrom(before))
-		if err != nil {
-			return fmt.Errorf("patch %s status: %w", a.resourceKind, err)
-		}
+				completionChanged = true
+			}
 
-		return nil
-	})
+			if !completionChanged && currentJobName == jobName && slices.Equal(currentConditions, conds) {
+				return false, nil
+			}
+
+			return true, nil
+		},
+	)
 }
 
 // backfillCompletedAt sets completedAt once on a result recorded before the
 // field existed. The terminal condition's transition time is that result's
 // recording time, so the retention clock does not restart.
 func (a oneShotStatusAdapter[T]) backfillCompletedAt(ctx context.Context, kubeClient client.Client, key client.ObjectKey) error {
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		current := a.newObject()
+	return reconcilex.PatchStatusOnConflict(
+		ctx,
+		kubeClient,
+		kubeClient.Status(),
+		key,
+		a.newObject,
+		func(current T) (bool, error) {
+			_, conds := a.status(current)
+			condition := meta.FindStatusCondition(conds, a.conditionType)
+			completedAt := a.completedAt(current)
 
-		err := kubeClient.Get(ctx, key, current)
-		if err != nil {
-			return client.IgnoreNotFound(err)
-		}
+			if condition == nil || condition.Status == metav1.ConditionUnknown || *completedAt != nil {
+				return false, nil
+			}
 
-		_, conditions := a.status(current)
-		condition := meta.FindStatusCondition(conditions, a.conditionType)
+			*completedAt = condition.LastTransitionTime.DeepCopy()
 
-		completedAt := a.completedAt(current)
-
-		if condition == nil || condition.Status == metav1.ConditionUnknown || *completedAt != nil {
-			return nil
-		}
-
-		before, ok := current.DeepCopyObject().(T)
-		if !ok {
-			return fmt.Errorf("copy %s status object", a.resourceKind)
-		}
-
-		*completedAt = condition.LastTransitionTime.DeepCopy()
-
-		err = kubeClient.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-		if err != nil {
-			return fmt.Errorf("backfill %s completion time: %w", a.resourceKind, err)
-		}
-
-		return nil
-	})
+			return true, nil
+		},
+		reconcilex.WithOptimisticLock(),
+	)
 }
 
 // jobCompletionTime is the Job's completion time, or the transition time of

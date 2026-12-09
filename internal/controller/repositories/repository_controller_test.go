@@ -378,7 +378,7 @@ var _ = Describe("Repository Controller", func() {
 		job := repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), repositoryTestRunnerImage, nil)
 		args := job.Spec.Template.Spec.Containers[0].Args
 
-		Expect(args[5]).To(Equal(repositorySubmoduleModeNone))
+		Expect(args[5]).To(Equal(string(repositorySubmoduleModeNone)))
 	})
 
 	It("initializes direct submodules when requested", func() {
@@ -397,7 +397,7 @@ var _ = Describe("Repository Controller", func() {
 		job := repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), repositoryTestRunnerImage, nil)
 		args := job.Spec.Template.Spec.Containers[0].Args
 
-		Expect(args[5]).To(Equal(repositorySubmoduleModeDirect))
+		Expect(args[5]).To(Equal(string(repositorySubmoduleModeDirect)))
 	})
 
 	It("initializes nested submodules recursively after synchronizing the checkout", func() {
@@ -423,7 +423,7 @@ var _ = Describe("Repository Controller", func() {
 		updateIndex := strings.Index(script, "git -C /repository submodule update --init $recursive")
 		verifyIndex := strings.Index(script, "git -C /repository rev-parse --verify HEAD")
 
-		Expect(args[5]).To(Equal(repositorySubmoduleModeRecursive))
+		Expect(args[5]).To(Equal(string(repositorySubmoduleModeRecursive)))
 		Expect(args[6]).To(Equal(string(repositoriesv1alpha1.RepositorySubmoduleFailurePolicyFail)), "fail on a submodule by default")
 		Expect(resetIndex).To(BeNumerically(">=", 0), "reset the parent checkout")
 		Expect(syncIndex).To(BeNumerically(">", resetIndex), "sync nested submodule URLs after reset")

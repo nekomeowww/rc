@@ -38,8 +38,9 @@ import (
 	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
 	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
-	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 )
 
 func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
@@ -105,7 +106,7 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 	}()
 
 	goodSigner, goodPubKey, _ := generateTestEd25519KeyPair(t)
-	gwHostKey, err := datadssh.GenerateEd25519Signer()
+	gwHostKey, err := sshproto.GenerateEd25519Signer()
 	require.NoError(t, err)
 
 	accessToken := "unified-tls-test-access-token-0123456789"

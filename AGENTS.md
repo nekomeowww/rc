@@ -4,11 +4,18 @@
 
 **Single-group layout (default):**
 ```
-cmd/main.go                    Manager entry (registers controllers/webhooks)
-api/<version>/*_types.go       CRD schemas (+kubebuilder markers)
-api/<version>/zz_generated.*   Auto-generated (DO NOT EDIT)
-internal/controller/*          Reconciliation logic
-internal/webhook/*             Validation/defaulting (if present)
+cmd/rc-manager/main.go         Manager entry (registers controllers/webhooks + data-plane-gateway)
+cmd/rc-kube/main.go            In-Pod runtime daemon entry
+cmd/rcctl/main.go              CLI entry
+apis/<group>/<version>/*       CRD schemas (+kubebuilder markers) & generated SDKs
+pkg/k8s/*                      Native Kubernetes / controller-runtime primitives (conditions, holdset, volumeclaim)
+internal/controllers/*         Control plane reconcilers (configs, repositories, workspaces, needy)
+internal/datad/*               Data Plane Gateway (manager) and sandbox protocol servers (rc-kube)
+internal/runtime/*             Pod spec builders & in-pod daemon runtime (platform, native, rckube, osprocess)
+internal/cli/*                 Binary-specific CLI commands, flags, and rcctl client wrappers (manager, rckube, rcctl/*)
+internal/worktrees/*           Merged Worktree ownership, bootstrap, and clone storage planning
+internal/execution/*           Workspace execution runtime, activation, and service specs
+internal/metrics/*             Manager-only OpenTelemetry metrics
 config/crd/bases/*             Generated CRDs (DO NOT EDIT)
 config/rbac/role.yaml          Generated RBAC (DO NOT EDIT)
 config/samples/*               Example CRs (edit these)
@@ -46,6 +53,11 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | `pkg/syncx` | `Semaphore`, close-safe `Queue[T]`, and singleflight-coalesced `Poller[T]` | Limiting concurrency, bridging close-safe queues, or coalescing readiness polling |
 | `pkg/envd` | E2B `envd` wire constants, REST payload types, `NewErrorFromAPIError`, signed file URL helpers, and `IsSimilarToHTTPRequest` heuristic | Implementing or routing E2B `envd` requests |
 | `pkg/execd` | OpenSandbox `execd` wire constants, SSE/command/file payload types, `NewErrorFromAPIError`, glob helpers, and `IsSimilarToHTTPRequest` heuristic | Implementing or routing OpenSandbox `execd` requests |
+| `pkg/sshproto` | Shared mTLS SSH Data Plane constants (`DefaultPort`, `ProtocolALPN`, `ErrUnauthorized`) and OpenSSH host/authorized-key helpers | Sharing SSH wire constants and key helpers between Gateway and in-Pod SSH server |
+| `pkg/k8s/conditions` | Pure Kubernetes `metav1.Condition` helpers | Reading/updating status conditions without `rc` CRD coupling |
+| `pkg/k8s/holdset` | Annotation-backed CAS holder sets and irreversible deletion fences | Serializing shared K8s object admission against deletion |
+| `pkg/k8s/volumeclaim` | Pure Kubernetes PVC helpers | Working with PersistentVolumeClaims across controllers and CLI |
+| `pkg/filecopy` | Stdlib tar-stream file and directory copy utilities | Streaming files between `rcctl` and `rc-kube` |
 | `pkg/needy` | Runtime environment dependency profile definitions and installers | Managing sandbox toolchain/runtime dependencies |
 | `pkg/output` | CLI structured output formatting (tables, JSON, YAML) | Rendering `rcctl` CLI command output |
 | `pkg/utils/humantime` | Human-readable duration/time formatting | Formatting durations in CLI output and logs |

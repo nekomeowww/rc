@@ -22,9 +22,9 @@ import (
 
 	"github.com/spf13/pflag"
 
-	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 )
 
 // Supported `data-plane-gateway` feature flag groups:
@@ -69,6 +69,7 @@ type runnerAuthOptions struct {
 	grpcTimeout    time.Duration
 	grpcCAFile     string
 	grpcSPIFFEID   string
+	grpcInsecure   bool
 	grpcCacheTTL   time.Duration
 	sshGRPCTarget  string
 	sshGRPCTimeout time.Duration
@@ -126,9 +127,11 @@ func (o *runnerAuthOptions) addFlags(fs *pflag.FlagSet) {
 	fs.DurationVar(&o.grpcTimeout, "auth-grpc-timeout", defaultGRPCAuthTimeout,
 		"Per-RPC timeout for the external gRPC data plane auth plugin")
 	fs.StringVar(&o.grpcCAFile, "auth-grpc-ca-file", "",
-		"Optional CA PEM file for TLS to --auth-grpc-target (insecure when unset)")
+		"Optional CA PEM file for TLS to --auth-grpc-target")
 	fs.StringVar(&o.grpcSPIFFEID, "auth-grpc-spiffe-id", "",
 		"Optional SPIFFE ID of the gRPC auth plugin server for SPIFFE mTLS (requires --spiffe-socket)")
+	fs.BoolVar(&o.grpcInsecure, "auth-grpc-insecure", false,
+		"Allow plaintext gRPC to --auth-grpc-target when neither --auth-grpc-ca-file nor --auth-grpc-spiffe-id is set")
 	fs.DurationVar(&o.grpcCacheTTL, "auth-grpc-cache-ttl", 5*time.Second,
 		"Positive auth decision cache TTL for HTTP (execd/E2B) gRPC auth (0 disables caching)")
 	fs.StringVar(&o.sshGRPCTarget, "ssh-auth-grpc-target", "", "Alias for --auth-grpc-target")
@@ -145,6 +148,6 @@ func (o *runnerUpstreamOptions) addFlags(fs *pflag.FlagSet) {
 		"TCP port of the primary execd listener on Workspace runtime Pods")
 	fs.IntVar(&o.envdPort, "upstream-port", envd.DefaultPort,
 		"TCP port of the envd listener on Workspace runtime Pods")
-	fs.IntVar(&o.sshPort, "ssh-upstream-port", datadssh.DefaultPort,
+	fs.IntVar(&o.sshPort, "ssh-upstream-port", sshproto.DefaultPort,
 		"TCP port of the mTLS SSH listener on Workspace runtime Pods")
 }

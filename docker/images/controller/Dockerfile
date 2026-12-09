@@ -23,7 +23,7 @@ set -eu
 CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH}" \
   go build -trimpath \
     -ldflags "-X github.com/nekomeowww/rc/internal/version.Version=${VERSION}" \
-    -o /out/manager ./cmd/main.go
+    -o /out/manager ./cmd/rc-manager
 EOF
 
 # ------------------------------------------------------------------------------

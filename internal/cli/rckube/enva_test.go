@@ -34,7 +34,7 @@ import (
 
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
-	runtime "github.com/nekomeowww/rc/internal/rckube"
+	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
 const (

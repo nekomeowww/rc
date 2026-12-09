@@ -23,8 +23,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
-	repositoryservice "github.com/nekomeowww/rc/internal/repositories"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
+	repositoryservice "github.com/nekomeowww/rc/internal/cli/rcctl/repositories"
 )
 
 func newExecCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {

@@ -17,7 +17,7 @@ resources:
   domain: rc.ayaka.io
   group: configs
   kind: AgentCredential
-  path: github.com/nekomeowww/rc/apis/kubernetes/v1alpha1
+  path: github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
@@ -26,7 +26,7 @@ resources:
   domain: rc.ayaka.io
   group: configs
   kind: Credential
-  path: github.com/nekomeowww/rc/apis/kubernetes/v1alpha1
+  path: github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1

@@ -40,10 +40,11 @@ import (
 	authv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/auth/v1alpha1"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
-	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 )
 
 type fakeDataPlaneAuthPlugin struct {
@@ -215,11 +216,14 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 	}()
 	t.Cleanup(grpcServer.GracefulStop)
 
-	grpcAuth, grpcConn, err := gateway.DialGRPCDataPlaneAuthenticator(grpcLn.Addr().String(), 3*time.Second, "")
+	_, _, failClosedErr := gateway.DialGRPCDataPlaneAuthenticator(grpcLn.Addr().String(), 3*time.Second, "")
+	require.Error(t, failClosedErr, "dial without CA file or explicit insecure opt-in must fail closed")
+
+	grpcAuth, grpcConn, err := gateway.DialGRPCDataPlaneAuthenticator(grpcLn.Addr().String(), 3*time.Second, "", gateway.WithAuthInsecure(true))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = grpcConn.Close() })
 
-	gwHostKey, err := datadssh.GenerateEd25519Signer()
+	gwHostKey, err := sshproto.GenerateEd25519Signer()
 	require.NoError(t, err)
 	resolver := &mapResolver{
 		targets: map[string]gateway.Target{
@@ -351,6 +355,7 @@ func TestHTTPGatewayWithGRPCAuthExecdAndE2B(t *testing.T) {
 		3*time.Second,
 		"",
 		gateway.WithAuthCacheTTL(5*time.Second),
+		gateway.WithAuthInsecure(true),
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = grpcConn.Close() })

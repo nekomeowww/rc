@@ -5,7 +5,7 @@ import (
 
 	"github.com/nekomeowww/rc/internal/cli/rcctl/command"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/commands"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 )
 
 // NewCommand builds the rcctl command tree without connecting to Kubernetes.

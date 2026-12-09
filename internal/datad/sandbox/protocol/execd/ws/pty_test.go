@@ -29,7 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	execdws "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/ws"
-	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
 func TestWebSocketPTYInteractiveAndResize(t *testing.T) {

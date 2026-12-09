@@ -35,15 +35,15 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/command"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/progress"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
-	repositoryservice "github.com/nekomeowww/rc/internal/repositories"
-	workspaceservice "github.com/nekomeowww/rc/internal/workspaces"
+	repositoryservice "github.com/nekomeowww/rc/internal/cli/rcctl/repositories"
+	workspaceservice "github.com/nekomeowww/rc/internal/cli/rcctl/workspaces"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 

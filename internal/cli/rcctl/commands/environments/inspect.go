@@ -37,7 +37,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/command"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 

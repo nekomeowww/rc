@@ -37,7 +37,7 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
 	execdws "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/ws"
-	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"

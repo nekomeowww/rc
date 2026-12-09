@@ -1,0 +1,149 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package workspaces
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/nekomeowww/xo"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/datad/gateway"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+)
+
+const minDataPlaneAccessTokenSize = 32
+
+func dataPlaneTokenSecretName(workspaceName string) string {
+	return workspaceName + "-data-plane-token"
+}
+
+// reconcileDataPlane prepares the access token Secret and SPIFFE/SPIRE Pod
+// wiring for a Workspace with spec.dataPlane.enabled == true.
+func (r *WorkspaceReconciler) reconcileDataPlane(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (
+	*rcplatform.WorkspaceDataPlanePodConfig,
+	*workspacesv1alpha1.WorkspaceDataPlaneStatus,
+	string,
+	string,
+	error,
+) {
+	if workspace.Spec.DataPlane == nil || !workspace.Spec.DataPlane.Enabled {
+		return nil, nil, "", "", nil
+	}
+
+	gatewayID := strings.TrimSpace(r.DataPlaneGatewaySPIFFEID)
+	if gatewayID == "" {
+		return nil, nil, "", "", errors.New("data plane gateway SPIFFE ID is not configured (set --data-plane-gateway-spiffe-id)")
+	}
+
+	tokenSecretName, reason, message, err := r.ensureDataPlaneAccessToken(ctx, workspace)
+	if err != nil || reason != "" {
+		return nil, nil, reason, message, err
+	}
+
+	socketDir := strings.TrimSpace(r.DataPlaneSPIFFESocketDir)
+	if socketDir == "" {
+		socketDir = providerspiffe.DefaultSocketDir
+	}
+	podConfig := &rcplatform.WorkspaceDataPlanePodConfig{
+		SPIFFESocketDir:  socketDir,
+		SPIFFESocketFile: providerspiffe.DefaultSocketFile,
+		GatewaySPIFFEID:  gatewayID,
+		EnableSSH:        workspace.Spec.DataPlane.SSH != nil && workspace.Spec.DataPlane.SSH.Enabled,
+	}
+	status := &workspacesv1alpha1.WorkspaceDataPlaneStatus{
+		AccessTokenSecretName: tokenSecretName,
+	}
+	return podConfig, status, "", "", nil
+}
+
+func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (string, string, string, error) {
+	if ref := workspace.Spec.DataPlane.AccessTokenSecretRef; ref != nil {
+		secret := &corev1.Secret{}
+		err := r.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: ref.Name}, secret)
+		if apierrors.IsNotFound(err) {
+			return "", workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
+				fmt.Sprintf("Data Plane access token Secret %s not found", ref.Name), nil
+		}
+		if err != nil {
+			return "", "", "", err
+		}
+		key := ref.Key
+		if key == "" {
+			key = gateway.DefaultAccessTokenSecretKey
+		}
+		token, exists := secret.Data[key]
+		if !exists {
+			return "", workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
+				fmt.Sprintf("Data Plane access token Secret %s is missing key %q", ref.Name, key), nil
+		}
+		if len(token) < minDataPlaneAccessTokenSize {
+			return "", workspacesv1alpha1.WorkspaceReasonInvalidAccessToken,
+				fmt.Sprintf("Data Plane access token in Secret %s/%s must be at least %d bytes", ref.Name, key, minDataPlaneAccessTokenSize), nil
+		}
+		return ref.Name, "", "", nil
+	}
+
+	secretName := dataPlaneTokenSecretName(workspace.Name)
+	existing := &corev1.Secret{}
+	getErr := r.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: secretName}, existing)
+	if getErr == nil {
+		if len(existing.Data[gateway.DefaultAccessTokenSecretKey]) >= minDataPlaneAccessTokenSize {
+			return secretName, "", "", nil
+		}
+	} else if !apierrors.IsNotFound(getErr) {
+		return "", "", "", getErr
+	}
+
+	rawToken := xo.RandomHashString(minDataPlaneAccessTokenSize)
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      secretName,
+			Namespace: workspace.Namespace,
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{
+			gateway.DefaultAccessTokenSecretKey: []byte(rawToken),
+		},
+	}
+	if err := controllerutil.SetControllerReference(workspace, secret, r.Scheme); err != nil {
+		return "", "", "", err
+	}
+	if apierrors.IsNotFound(getErr) {
+		if createErr := r.Create(ctx, secret); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
+			return "", "", "", createErr
+		}
+	} else {
+		existing.Data = secret.Data
+		if err := controllerutil.SetControllerReference(workspace, existing, r.Scheme); err != nil {
+			return "", "", "", err
+		}
+		if updateErr := r.Update(ctx, existing); updateErr != nil {
+			return "", "", "", updateErr
+		}
+	}
+	return secretName, "", "", nil
+}

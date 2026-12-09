@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	runtime "github.com/nekomeowww/rc/internal/rckube"
+	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
 // ensureContainerInit gives adopted descendants to Tini when serve is PID 1.

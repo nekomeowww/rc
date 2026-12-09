@@ -28,7 +28,7 @@ import (
 	procpb "github.com/nekomeowww/rc/apis/sdk/go/envd/process"
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/process/processconnect"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
 type processHandler struct {

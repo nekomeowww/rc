@@ -10,7 +10,7 @@ import (
 	"github.com/nekomeowww/rc/internal/cli/rcctl/commands/repositories"
 	workspacecommands "github.com/nekomeowww/rc/internal/cli/rcctl/commands/workspaces"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/commands/worktrees"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 )
 
 // Register attaches every top-level rcctl command.

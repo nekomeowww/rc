@@ -41,8 +41,9 @@ import (
 
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
-	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 )
 
 const (
@@ -140,7 +141,7 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 	// Generate local Ed25519 client key pairs (one authorized, one unauthorized).
 	goodSigner, goodPubKey, goodKeyPath := generateTestEd25519KeyPair(t)
 	badSigner, _, _ := generateTestEd25519KeyPair(t)
-	gwHostKey, err := datadssh.GenerateEd25519Signer()
+	gwHostKey, err := sshproto.GenerateEd25519Signer()
 	require.NoError(t, err)
 
 	accessToken := "super-secret-workspace-access-token-0123456789"

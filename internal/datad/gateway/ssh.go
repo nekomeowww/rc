@@ -30,9 +30,9 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	authv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/auth/v1alpha1"
-	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
-	"github.com/nekomeowww/rc/pkg/metrics"
+	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 	"github.com/nekomeowww/rc/pkg/syncx"
 )
 
@@ -109,7 +109,7 @@ func NewSSHServer(resolver Resolver, spiffeSource providerspiffe.X509Source, cfg
 	hostKey := cfg.HostKey
 	if hostKey == nil {
 		var err error
-		hostKey, err = datadssh.GenerateEd25519Signer()
+		hostKey, err = sshproto.GenerateEd25519Signer()
 		if err != nil {
 			return nil, err
 		}
@@ -275,7 +275,7 @@ func (s *SSHServer) publicKeyCallback(ctx context.Context, cache *authResolveCac
 				PublicKey:  key,
 			})
 			if err != nil {
-				return nil, datadssh.ErrUnauthorized
+				return nil, sshproto.ErrUnauthorized
 			}
 			return &ssh.Permissions{
 				Extensions: map[string]string{
@@ -289,15 +289,15 @@ func (s *SSHServer) publicKeyCallback(ctx context.Context, cache *authResolveCac
 
 		ns, name, err := ParseSSHUsername(conn.User())
 		if err != nil {
-			return nil, datadssh.ErrUnauthorized
+			return nil, sshproto.ErrUnauthorized
 		}
 		target, err := s.resolveForAuth(ctx, cache, ns, name)
 		if err != nil || !target.SSHEnabled || len(target.SSHAuthorizedKeys) == 0 {
-			return nil, datadssh.ErrUnauthorized
+			return nil, sshproto.ErrUnauthorized
 		}
-		allowed := datadssh.ParseAuthorizedKeys(target.SSHAuthorizedKeys)
-		if !datadssh.MatchAuthorizedKey(key, allowed) {
-			return nil, datadssh.ErrUnauthorized
+		allowed := sshproto.ParseAuthorizedKeys(target.SSHAuthorizedKeys)
+		if !sshproto.MatchAuthorizedKey(key, allowed) {
+			return nil, sshproto.ErrUnauthorized
 		}
 		return &ssh.Permissions{
 			Extensions: map[string]string{
@@ -320,7 +320,7 @@ func (s *SSHServer) passwordCallback(ctx context.Context, cache *authResolveCach
 				Password:   password,
 			})
 			if err != nil {
-				return nil, datadssh.ErrUnauthorized
+				return nil, sshproto.ErrUnauthorized
 			}
 			return &ssh.Permissions{
 				Extensions: map[string]string{
@@ -334,14 +334,14 @@ func (s *SSHServer) passwordCallback(ctx context.Context, cache *authResolveCach
 
 		ns, name, err := ParseSSHUsername(conn.User())
 		if err != nil {
-			return nil, datadssh.ErrUnauthorized
+			return nil, sshproto.ErrUnauthorized
 		}
 		target, err := s.resolveForAuth(ctx, cache, ns, name)
 		if err != nil || !target.SSHEnabled || len(target.AccessToken) < minSSHPasswordTokenLength {
-			return nil, datadssh.ErrUnauthorized
+			return nil, sshproto.ErrUnauthorized
 		}
 		if subtle.ConstantTimeCompare(password, []byte(target.AccessToken)) != 1 {
-			return nil, datadssh.ErrUnauthorized
+			return nil, sshproto.ErrUnauthorized
 		}
 		return &ssh.Permissions{
 			Extensions: map[string]string{

@@ -11,8 +11,8 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
 	commandutil "github.com/nekomeowww/rc/internal/cli/rcctl/command"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
-	repositoryservice "github.com/nekomeowww/rc/internal/repositories"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
+	repositoryservice "github.com/nekomeowww/rc/internal/cli/rcctl/repositories"
 )
 
 const defaultRepositorySize = "20Gi"

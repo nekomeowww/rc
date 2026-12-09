@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/nekomeowww/rc/internal/audit"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/audit"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 )
 
 type auditFixtureOptions struct {

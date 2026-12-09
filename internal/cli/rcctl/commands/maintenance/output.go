@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/nekomeowww/rc/internal/audit"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/audit"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 

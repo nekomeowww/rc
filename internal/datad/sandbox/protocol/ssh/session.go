@@ -26,7 +26,7 @@ import (
 
 	charmssh "charm.land/ssh"
 
-	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
 func (s *Server) handleSession(sess charmssh.Session) {

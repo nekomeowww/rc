@@ -30,7 +30,7 @@ import (
 	"github.com/spf13/cobra"
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
-	runtime "github.com/nekomeowww/rc/internal/rckube"
+	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/internal/version"
 )
 

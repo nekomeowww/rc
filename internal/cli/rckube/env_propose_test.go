@@ -32,7 +32,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/fsproposal"
 	"github.com/nekomeowww/rc/internal/execution"
-	runtime "github.com/nekomeowww/rc/internal/rckube"
+	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
 // newBaseline snapshots home as an editor Pod's rc-kube does when the edit

@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package manager groups controller-manager CLI flags by feature so cmd/main.go
-// stays a thin wiring entrypoint.
+// Package manager groups controller-manager CLI flags by feature so
+// cmd/rc-manager/main.go stays a thin wiring entrypoint.
 //
 // Supported feature flag groups:
 //   - Server    (options_server.go):    --metrics-*, --webhook-*, --health-probe-bind-address, --leader-elect, --enable-http2

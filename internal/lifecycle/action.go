@@ -25,7 +25,7 @@ import (
 	"io"
 	"os/exec"
 
-	"github.com/nekomeowww/rc/internal/rcnative"
+	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
 )
 
 const DefaultWorkingDirectory = "/workspace"

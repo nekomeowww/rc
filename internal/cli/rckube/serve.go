@@ -29,8 +29,8 @@ import (
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
-	runtime "github.com/nekomeowww/rc/internal/rckube"
-	"github.com/nekomeowww/rc/internal/rcnative"
+	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
+	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
 // Supported `rc-kube serve` feature flag groups:

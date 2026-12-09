@@ -6,7 +6,7 @@ import (
 	"github.com/nekomeowww/rc/internal/cli/rcctl/commands/repositories/clonerepository"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/commands/repositories/execrepository"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/commands/repositories/syncrepository"
-	"github.com/nekomeowww/rc/internal/kubeconfig"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 )
 
 // Register attaches Repository commands to the root command.

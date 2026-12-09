@@ -1,0 +1,618 @@
+//go:build integration
+
+package repositories
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
+)
+
+const (
+	generatedWorkspaceTestName = "generated-workspace"
+	worktreeVolumeTestName     = "worktree"
+	testMountName              = "source"
+	testDeveloperName          = "developer"
+)
+
+var _ = Describe("Worktree Controller", func() {
+	It("defers generated checkout to the consuming Workspace runtime", func() {
+		ctx := context.Background()
+		const (
+			repositoryName = "deferred-parent"
+			worktreeName   = "deferred-child"
+		)
+		repository := readyRepository(repositoryName)
+		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
+		repository.Status = readyRepositoryStatus(repositoryName)
+		Expect(k8sClient.Status().Update(ctx, repository)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
+
+		// A ready Repository alone is not storage evidence. Model the observed
+		// Bound source PVC that the controller now reads before planning a clone.
+		source := parentVolumeClaim(repository, repository.Status.VolumeClaimName)
+		Expect(k8sClient.Create(ctx, source)).To(Succeed())
+		source.Status = corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound, Capacity: source.Spec.Resources.Requests.DeepCopy()}
+		Expect(k8sClient.Status().Update(ctx, source)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, source)).To(Succeed()) })
+
+		worktree := &repositoriesv1alpha1.Worktree{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: worktreeName, Namespace: testNamespace,
+				Labels: map[string]string{worktrees.GeneratedForLabel: generatedWorkspaceTestName},
+			},
+			Spec: repositoriesv1alpha1.WorktreeSpec{
+				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName},
+				Branch:        "rc/generated-workspace/repository",
+			},
+		}
+		Expect(k8sClient.Create(ctx, worktree)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, worktree)).To(Succeed()) })
+		key := types.NamespacedName{Name: worktreeName, Namespace: testNamespace}
+		reconciler := &WorktreeReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		claim := new(corev1.PersistentVolumeClaim)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: "worktree-" + worktreeName}, claim)).To(Succeed())
+		claim.Status.Phase = corev1.ClaimBound
+		Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		persisted := new(repositoriesv1alpha1.Worktree)
+		Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
+		Expect(meta.IsStatusConditionTrue(persisted.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady)).To(BeTrue())
+		ready := meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
+		Expect(ready).NotTo(BeNil())
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Reason).To(Equal("WaitingForWorkspace"))
+		job := new(batchv1.Job)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: worktreeBootstrapJobName(worktree), Namespace: testNamespace}, job))).To(BeTrue())
+
+		containerName := worktrees.ContainerName(persisted.Namespace, persisted.Name, persisted.UID)
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: generatedWorkspaceTestName, Namespace: testNamespace},
+			Spec: corev1.PodSpec{
+				InitContainers: []corev1.Container{{Name: containerName, Image: testRunnerImage, Command: []string{"true"}}},
+				Containers:     []corev1.Container{{Name: "runtime", Image: testRunnerImage, Command: []string{"sleep", "3600"}}},
+				Volumes: []corev1.Volume{{Name: worktreeVolumeTestName, VolumeSource: corev1.VolumeSource{
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name},
+				}}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, pod)).To(Succeed()) })
+		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{
+			Name: containerName, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}},
+		}}
+		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
+		Expect(meta.IsStatusConditionTrue(persisted.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)).To(BeTrue())
+		Expect(persisted.Status.JobName).To(BeEmpty())
+	})
+
+	It("reuses the cloned Repository root for temporary Workspace Worktrees", func() {
+		worktree := &repositoriesv1alpha1.Worktree{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "generated-worktree",
+				Namespace: testNamespace,
+				Labels:    map[string]string{worktrees.GeneratedForLabel: generatedWorkspaceTestName},
+			},
+			Spec: repositoriesv1alpha1.WorktreeSpec{
+				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "repository-parent"},
+				Branch:        "rc/generated-workspace/repository-parent",
+			},
+		}
+
+		action := worktrees.Action(worktree.Spec.Branch, workerMountPath)
+		Expect(worktreePath(worktree)).To(Equal(workerMountPath))
+		Expect(action.Command).To(ContainElement(worktree.Spec.Branch))
+		Expect(action.Command[2]).To(ContainSubstring("checkout -b"))
+		Expect(action.Command[2]).NotTo(ContainSubstring("worktree add"))
+	})
+
+	It("reports a failed Repository and resumes once it recovers", func() {
+		ctx := context.Background()
+		const (
+			repositoryName = "worktree-failed-parent"
+			worktreeName   = "worktree-failed-child"
+		)
+		repository := readyRepository(repositoryName)
+		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
+		repository.Status = failedRepositoryStatus(repositoryName)
+		Expect(k8sClient.Status().Update(ctx, repository)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
+		source := parentVolumeClaim(repository, repository.Status.VolumeClaimName)
+		Expect(k8sClient.Create(ctx, source)).To(Succeed())
+		source.Status = corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound, Capacity: source.Spec.Resources.Requests.DeepCopy()}
+		Expect(k8sClient.Status().Update(ctx, source)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, source)).To(Succeed()) })
+
+		worktree := &repositoriesv1alpha1.Worktree{
+			ObjectMeta: metav1Object(worktreeName),
+			Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName}, Branch: "feature/failed"},
+		}
+		Expect(k8sClient.Create(ctx, worktree)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, worktree)).To(Succeed()) })
+
+		reconciler := &WorktreeReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		key := types.NamespacedName{Name: worktreeName, Namespace: testNamespace}
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		persisted := new(repositoriesv1alpha1.Worktree)
+		Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
+		ready := meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
+		Expect(ready).NotTo(BeNil())
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Reason).To(Equal(repositoryaccess.FailedReason))
+		Expect(ready.Message).To(ContainSubstring("not our ref"))
+		claimKey := types.NamespacedName{Namespace: testNamespace, Name: "worktree-" + worktreeName}
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, claimKey, new(corev1.PersistentVolumeClaim)))).To(BeTrue(), "create no clone from a failed parent")
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(repository), repository)).To(Succeed())
+		repository.Status = readyRepositoryStatus(repositoryName)
+		Expect(k8sClient.Status().Update(ctx, repository)).To(Succeed())
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, claimKey, new(corev1.PersistentVolumeClaim))).To(Succeed(), "clone once the parent recovers")
+	})
+
+	It("clones the Repository PVC and checks out the requested branch in its root", func() {
+		ctx := context.Background()
+		const (
+			repositoryName = "worktree-parent"
+			worktreeName   = "worktree-child"
+			runnerImage    = "ghcr.io/example/rc/runner:test"
+		)
+		repository := readyRepository(repositoryName)
+		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
+		repository.Status = readyRepositoryStatus(repositoryName)
+		Expect(k8sClient.Status().Update(ctx, repository)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
+
+		// A ready Repository alone is not storage evidence. Model the observed
+		// Bound source PVC that the controller now reads before planning a clone.
+		source := parentVolumeClaim(repository, repository.Status.VolumeClaimName)
+		Expect(k8sClient.Create(ctx, source)).To(Succeed())
+		source.Status = corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound, Capacity: source.Spec.Resources.Requests.DeepCopy()}
+		Expect(k8sClient.Status().Update(ctx, source)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, source)).To(Succeed()) })
+
+		worktree := &repositoriesv1alpha1.Worktree{
+			ObjectMeta: metav1Object(worktreeName),
+			Spec: repositoriesv1alpha1.WorktreeSpec{
+				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName},
+				Branch:        "feature/worktree",
+			},
+		}
+		Expect(k8sClient.Create(ctx, worktree)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, worktree)).To(Succeed()) })
+
+		reconciler := &WorktreeReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: runnerImage}
+		key := types.NamespacedName{Name: worktreeName, Namespace: testNamespace}
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		claim := new(corev1.PersistentVolumeClaim)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: "worktree-" + worktreeName}, claim)).To(Succeed())
+		Expect(claim.Spec.DataSource.Kind).To(Equal("PersistentVolumeClaim"))
+		Expect(claim.Spec.DataSource.Name).To(Equal(repositoryName))
+		Expect(claim.Spec.AccessModes).To(Equal([]corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}))
+
+		claim.Status.Phase = corev1.ClaimBound
+		Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
+
+		workloadPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "worktree-workload", Namespace: testNamespace},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name:    "workload",
+					Image:   "busybox:latest",
+					Command: []string{"sleep", "3600"},
+				}},
+				Volumes: []corev1.Volume{{
+					Name: worktreeVolumeTestName,
+					VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+						ClaimName: claim.Name,
+					}},
+				}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, workloadPod)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, workloadPod)).To(Succeed()) })
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		persistedPod := new(corev1.Pod)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: workloadPod.Name, Namespace: testNamespace}, persistedPod)).To(Succeed())
+		Expect(persistedPod.Labels[worktreeUIDLabel]).To(Equal(string(worktree.UID)))
+
+		job := new(batchv1.Job)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: worktreeBootstrapJobName(worktree), Namespace: testNamespace}, job)).To(Succeed())
+		container := job.Spec.Template.Spec.Containers[0]
+		Expect(container.Image).To(Equal(runnerImage))
+		Expect(container.Args).To(ContainElement(gitCheckoutSubcommand))
+		Expect(container.Args).To(ContainElement("-b"))
+		Expect(container.Args).To(ContainElement("feature/worktree"))
+		Expect(container.Args).NotTo(ContainElement("worktree"))
+		Expect(container.Args).NotTo(ContainElement("add"))
+		Expect(container.Args[1]).To(ContainSubstring("checkout.workers=8"))
+		Expect(container.WorkingDir).To(Equal("/mnt/rc/worktrees/worktree-child"))
+		Expect(job.Annotations[worktreePathAnnotation]).To(Equal(workerMountPath))
+		Expect(container.VolumeMounts).To(ConsistOf(corev1.VolumeMount{Name: workerVolumeName, MountPath: "/mnt/rc/worktrees/worktree-child"}))
+		Expect(job.Spec.Template.Spec.SecurityContext.RunAsUser).To(HaveValue(Equal(int64(1000))))
+		Expect(job.Spec.Template.Spec.SecurityContext.RunAsGroup).To(HaveValue(Equal(int64(1000))))
+		Expect(job.Spec.Template.Spec.SecurityContext.FSGroup).To(HaveValue(Equal(int64(1000))))
+		Expect(job.Spec.Template.Spec.SecurityContext.FSGroupChangePolicy).To(HaveValue(Equal(corev1.FSGroupChangeOnRootMismatch)))
+		Expect(job.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName).To(Equal(claim.Name))
+		Expect(job.Spec.Template.Labels[worktreeUIDLabel]).To(Equal(string(worktree.UID)))
+		Expect(metav1.IsControlledBy(job, worktree)).To(BeTrue())
+
+		completedAt := metav1.Now()
+		job.Status.StartTime = &completedAt
+		job.Status.CompletionTime = &completedAt
+		job.Status.Succeeded = 1
+		job.Status.Conditions = []batchv1.JobCondition{
+			{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue, LastTransitionTime: completedAt},
+			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: completedAt},
+		}
+		Expect(k8sClient.Status().Update(ctx, job)).To(Succeed())
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		persisted := new(repositoriesv1alpha1.Worktree)
+		Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
+		ready := meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
+		Expect(ready).NotTo(BeNil())
+		Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+		Expect(persisted.Status.VolumeClaimName).To(Equal(claim.Name))
+		Expect(persisted.Status.WorktreePath).To(Equal(workerMountPath))
+
+		// Kubernetes deletes the completed bootstrap Job after its TTL. The
+		// Worktree Ready condition is the durable record that initialization
+		// succeeded, so reconciliation must not run Git checkout again.
+		Expect(k8sClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
+		Eventually(func() bool {
+			err := k8sClient.Get(ctx, types.NamespacedName{Name: worktreeBootstrapJobName(worktree), Namespace: testNamespace}, new(batchv1.Job))
+			return apierrors.IsNotFound(err)
+		}).Should(BeTrue())
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		recreatedJob := new(batchv1.Job)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: worktreeBootstrapJobName(worktree), Namespace: testNamespace}, recreatedJob))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
+		ready = meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
+		Expect(ready).NotTo(BeNil())
+		Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("checks out a detached commit in the cloned Repository root", func() {
+		// ROOT CAUSE:
+		//
+		// A CSI clone already contains an independent complete Git repository.
+		// Creating a linked worktree inside that clone materialized the repository
+		// a second time on network storage. Checking out the requested commit in the
+		// clone root preserves volume isolation without the duplicate working tree.
+		temporaryDirectory := GinkgoT().TempDir()
+		stableRoot := filepath.Join(temporaryDirectory, "stable-root")
+
+		runGitCommand(temporaryDirectory, "init", stableRoot)
+		runGitCommand(stableRoot, "config", "user.name", "RC Test")
+		runGitCommand(stableRoot, "config", "user.email", "rc@example.invalid")
+		Expect(os.WriteFile(filepath.Join(stableRoot, "README.md"), []byte("portable worktree\n"), 0o600)).To(Succeed())
+		runGitCommand(stableRoot, "add", "README.md")
+		runGitCommand(stableRoot, "-c", "commit.gpgsign=false", "commit", "-m", "initial")
+		target := strings.TrimSpace(runGitCommandOutput(stableRoot, "rev-parse", "HEAD"))
+		Expect(os.WriteFile(filepath.Join(stableRoot, "README.md"), []byte("new parent state\n"), 0o600)).To(Succeed())
+		runGitCommand(stableRoot, "-c", "commit.gpgsign=false", "commit", "-am", "parent advanced")
+
+		testHome := filepath.Join(temporaryDirectory, "home")
+		Expect(os.Mkdir(testHome, 0o700)).To(Succeed())
+		command := exec.Command("sh", "-ceu", worktreeBootstrapScript, "worktree-bootstrap", "false", gitCheckoutSubcommand, "--detach", target)
+		command.Dir = stableRoot
+		command.Env = append(os.Environ(), "HOME="+testHome)
+		output, err := command.CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), string(output))
+		gitInfo, err := os.Stat(filepath.Join(stableRoot, ".git"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gitInfo.IsDir()).To(BeTrue())
+		Expect(strings.TrimSpace(runGitCommandOutput(stableRoot, "rev-parse", "HEAD"))).To(Equal(target))
+		Expect(filepath.Join(stableRoot, "worktree")).NotTo(BeADirectory())
+
+		status := exec.Command("git", "status", "--short")
+		status.Dir = stableRoot
+		status.Env = append(os.Environ(), "HOME="+testHome)
+		output, err = status.CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), string(output))
+	})
+
+	It("keeps no-checkout mode without creating a linked worktree", func() {
+		temporaryDirectory := GinkgoT().TempDir()
+		repositoryRoot := filepath.Join(temporaryDirectory, "repository")
+		runGitCommand(temporaryDirectory, "init", repositoryRoot)
+		runGitCommand(repositoryRoot, "config", "user.name", "RC Test")
+		runGitCommand(repositoryRoot, "config", "user.email", "rc@example.invalid")
+		Expect(os.WriteFile(filepath.Join(repositoryRoot, "README.md"), []byte("no checkout\n"), 0o600)).To(Succeed())
+		runGitCommand(repositoryRoot, "add", "README.md")
+		runGitCommand(repositoryRoot, "-c", "commit.gpgsign=false", "commit", "-m", "initial")
+
+		testHome := filepath.Join(temporaryDirectory, "home")
+		Expect(os.Mkdir(testHome, 0o700)).To(Succeed())
+		command := exec.Command("sh", "-ceu", worktreeBootstrapScript, "worktree-bootstrap", "true", gitCheckoutSubcommand, "-b", "isolated")
+		command.Dir = repositoryRoot
+		command.Env = append(os.Environ(), "HOME="+testHome)
+		output, err := command.CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), string(output))
+
+		entries, err := os.ReadDir(repositoryRoot)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entries).To(HaveLen(1))
+		Expect(entries[0].Name()).To(Equal(".git"))
+		Expect(strings.TrimSpace(runGitCommandOutput(repositoryRoot, "status", "--short"))).To(Equal("D  README.md"))
+	})
+
+	It("accepts an unborn HEAD for orphan checkouts", func() {
+		temporaryDirectory := GinkgoT().TempDir()
+		repositoryRoot := filepath.Join(temporaryDirectory, "repository")
+		runGitCommand(temporaryDirectory, "init", repositoryRoot)
+		runGitCommand(repositoryRoot, "config", "user.name", "RC Test")
+		runGitCommand(repositoryRoot, "config", "user.email", "rc@example.invalid")
+		Expect(os.WriteFile(filepath.Join(repositoryRoot, "README.md"), []byte("orphan\n"), 0o600)).To(Succeed())
+		runGitCommand(repositoryRoot, "add", "README.md")
+		runGitCommand(repositoryRoot, "-c", "commit.gpgsign=false", "commit", "-m", "initial")
+
+		testHome := filepath.Join(temporaryDirectory, "home")
+		Expect(os.Mkdir(testHome, 0o700)).To(Succeed())
+		command := exec.Command("sh", "-ceu", worktreeBootstrapScript, "worktree-bootstrap", "false", gitCheckoutSubcommand, "--orphan", "isolated", "HEAD")
+		command.Dir = repositoryRoot
+		command.Env = append(os.Environ(), "HOME="+testHome)
+		output, err := command.CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), string(output))
+		Expect(strings.TrimSpace(runGitCommandOutput(repositoryRoot, "symbolic-ref", "HEAD"))).To(Equal("refs/heads/isolated"))
+
+		head := exec.Command("git", "rev-parse", "--verify", "HEAD")
+		head.Dir = repositoryRoot
+		Expect(head.Run()).NotTo(Succeed())
+	})
+
+	It("keeps a Pending typed clone reserved during Worktree deletion", func() {
+		ctx := context.Background()
+		Expect(workspacesv1alpha1.AddToScheme(k8sClient.Scheme())).To(Succeed())
+		repository := readyRepository("deletion-clone-parent")
+		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
+		repository.Status = readyRepositoryStatus(repository.Name)
+		Expect(k8sClient.Status().Update(ctx, repository)).To(Succeed())
+		source := parentVolumeClaim(repository, repository.Status.VolumeClaimName)
+		Expect(controllerutil.SetControllerReference(repository, source, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, source)).To(Succeed())
+		source.Status = corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound, Capacity: source.Spec.Resources.Requests.DeepCopy()}
+		Expect(k8sClient.Status().Update(ctx, source)).To(Succeed())
+		worktree := &repositoriesv1alpha1.Worktree{
+			ObjectMeta: metav1Object("deletion-clone-child"),
+			Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Branch: "pending"},
+		}
+		Expect(k8sClient.Create(ctx, worktree)).To(Succeed())
+		reconciler := &WorktreeReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
+		_, err := reconciler.Reconcile(ctx, request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, request.NamespacedName, worktree)).To(Succeed())
+		Expect(worktree.Status.VolumeClaimName).To(Equal(volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)))
+		claim := new(corev1.PersistentVolumeClaim)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: worktree.Status.VolumeClaimName}, claim)).To(Succeed())
+		claim.Status.Phase = corev1.ClaimPending
+		Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, worktree)).To(Succeed())
+		gate := repositoryaccess.Gate{Client: k8sClient, Reader: k8sClient}
+		for range 2 {
+			result, err := reconciler.Reconcile(ctx, request)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+			Expect(k8sClient.Get(ctx, request.NamespacedName, worktree)).To(Succeed())
+			Expect(worktree.Finalizers).To(ContainElement(worktreeDeletionFinalizer))
+			busy, err := gate.Busy(ctx, repository, "another-writer")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(busy).To(BeTrue())
+		}
+		claim.Status.Phase = corev1.ClaimBound
+		Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
+		_, err = reconciler.Reconcile(ctx, request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, request.NamespacedName, worktree))).To(BeTrue())
+		busy, err := gate.Busy(ctx, repository, "another-writer")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(busy).To(BeFalse())
+	})
+
+	It("keeps deletion protected while a Workspace references the Worktree", func() {
+		scheme := runtime.NewScheme()
+		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(workspacesv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
+		now := metav1.Now()
+		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
+			Name: "delete-referenced", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer},
+		}}
+		workspace := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{Name: testDeveloperName, Namespace: testNamespace},
+			Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
+				Name: testMountName, Path: testMountName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name},
+			}}},
+		}
+		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, workspace).Build()
+		reconciler := &WorktreeReconciler{Client: client, APIReader: client, Scheme: scheme, RunnerImage: testRunnerImage}
+
+		result, err := reconciler.reconcileDelete(context.Background(), worktree)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+		persisted := new(repositoriesv1alpha1.Worktree)
+		Expect(client.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)).To(Succeed())
+		Expect(persisted.Finalizers).To(ContainElement(worktreeDeletionFinalizer))
+	})
+
+	It("keeps deletion protected while an active writer holds the Worktree", func() {
+		scheme := runtime.NewScheme()
+		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(workspacesv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
+		now := metav1.Now()
+		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
+			Name: "delete-in-use", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer},
+		}}
+		writer := holdset.Holder{Kind: worktrees.KindWorkspace, Name: testDeveloperName, UID: testWorkspaceUID, Mode: worktrees.Write}
+		Expect(holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}})).To(Succeed())
+		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
+		reconciler := &WorktreeReconciler{Client: client, APIReader: client, Scheme: scheme, RunnerImage: testRunnerImage}
+
+		result, err := reconciler.reconcileDelete(context.Background(), worktree)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+		persisted := new(repositoriesv1alpha1.Worktree)
+		Expect(client.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)).To(Succeed())
+		Expect(persisted.Finalizers).To(ContainElement(worktreeDeletionFinalizer))
+	})
+
+	It("completes protected deletion once the closed Worktree has no holders", func() {
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(workspacesv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
+		now := metav1.Now()
+		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
+			Name: "delete-available", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer},
+		}}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
+		reconciler := &WorktreeReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
+
+		result, err := reconciler.reconcileDelete(context.Background(), worktree)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result).To(Equal(reconcile.Result{}))
+		persisted := new(repositoriesv1alpha1.Worktree)
+		err = kubeClient.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)
+		if err == nil {
+			Expect(persisted.Finalizers).NotTo(ContainElement(worktreeDeletionFinalizer))
+		} else {
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		}
+	})
+
+	It("keeps deletion protected when a Workspace mount races the deletion fence", func() {
+		scheme := runtime.NewScheme()
+		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(workspacesv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
+		now := metav1.Now()
+		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
+			Name: "delete-mount-race", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer},
+		}}
+		workspace := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{Name: "racing-developer", Namespace: testNamespace},
+			Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
+				Name: testMountName, Path: testMountName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name},
+			}}},
+		}
+		baseClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
+		raceClient := &workspaceMountRaceClient{Client: baseClient, workspace: workspace}
+		reconciler := &WorktreeReconciler{Client: raceClient, APIReader: raceClient, Scheme: scheme, RunnerImage: testRunnerImage}
+
+		result, err := reconciler.reconcileDelete(context.Background(), worktree)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+		persisted := new(repositoriesv1alpha1.Worktree)
+		Expect(baseClient.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)).To(Succeed())
+		Expect(persisted.Finalizers).To(ContainElement(worktreeDeletionFinalizer))
+	})
+
+	It("maps Workspace changes back to the referenced Worktree", func() {
+		scheme := runtime.NewScheme()
+		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
+		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
+			Name: "watched-worktree", Namespace: testNamespace, UID: "watched-worktree-uid",
+		}}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
+		reconciler := &WorktreeReconciler{Client: kubeClient, APIReader: kubeClient}
+		workspace := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{Name: testDeveloperName, Namespace: testNamespace},
+			Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
+				Name: testMountName, Path: testMountName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name},
+			}}},
+		}
+		request := reconcile.Request{NamespacedName: types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}}
+
+		Expect(reconciler.worktreesForWorkspace(context.Background(), workspace)).To(ConsistOf(request))
+	})
+})
+
+type workspaceMountRaceClient struct {
+	client.Client
+	workspace *workspacesv1alpha1.Workspace
+	injected  bool
+}
+
+// Patch injects a Workspace mount right after the deletion fence commits.
+func (c *workspaceMountRaceClient) Patch(ctx context.Context, object client.Object, patch client.Patch, options ...client.PatchOption) error {
+	if err := c.Client.Patch(ctx, object, patch, options...); err != nil {
+		return err
+	}
+	if _, ok := object.(*repositoriesv1alpha1.Worktree); !ok || c.injected {
+		return nil
+	}
+	c.injected = true
+
+	return c.Create(ctx, c.workspace.DeepCopy())
+}
+
+func runGitCommand(directory string, arguments ...string) {
+	command := exec.Command("git", arguments...)
+	command.Dir = directory
+	output, err := command.CombinedOutput()
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), string(output))
+}
+
+func runGitCommandOutput(directory string, arguments ...string) string {
+	command := exec.Command("git", arguments...)
+	command.Dir = directory
+	output, err := command.CombinedOutput()
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), string(output))
+
+	return string(output)
+}
+
+func metav1Object(name string) metav1.ObjectMeta {
+	return metav1.ObjectMeta{Name: name, Namespace: testNamespace}
+}

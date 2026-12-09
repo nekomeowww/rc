@@ -31,11 +31,11 @@ import (
 
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/filecopy"
 	"github.com/nekomeowww/rc/internal/lifecycle"
-	runtime "github.com/nekomeowww/rc/internal/rckube"
-	"github.com/nekomeowww/rc/internal/rcnative"
+	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
+	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/internal/version"
+	"github.com/nekomeowww/rc/pkg/filecopy"
 )
 
 // lifecycleCommandName is the subcommand that runs Workspace lifecycle actions.

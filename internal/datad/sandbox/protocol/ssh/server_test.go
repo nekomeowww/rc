@@ -31,8 +31,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/nekomeowww/rc/internal/rckube"
+	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 )
 
 func TestAuthorizedKeysParsingAndMatching(t *testing.T) {
@@ -55,14 +56,14 @@ func TestAuthorizedKeysParsingAndMatching(t *testing.T) {
 		"# comment line\n\nnot-a-valid-key\n" + string(ssh.MarshalAuthorizedKey(sshPub1)),
 		string(ssh.MarshalAuthorizedKey(sshPub2)),
 	}
-	allowed := ParseAuthorizedKeys(entries)
+	allowed := sshproto.ParseAuthorizedKeys(entries)
 	require.Len(t, allowed, 2)
 
-	assert.True(t, MatchAuthorizedKey(sshPub1, allowed))
-	assert.True(t, MatchAuthorizedKey(sshPub2, allowed))
-	assert.False(t, MatchAuthorizedKey(sshPub3, allowed))
-	assert.False(t, MatchAuthorizedKey(nil, allowed))
-	assert.False(t, MatchAuthorizedKey(sshPub1, nil))
+	assert.True(t, sshproto.MatchAuthorizedKey(sshPub1, allowed))
+	assert.True(t, sshproto.MatchAuthorizedKey(sshPub2, allowed))
+	assert.False(t, sshproto.MatchAuthorizedKey(sshPub3, allowed))
+	assert.False(t, sshproto.MatchAuthorizedKey(nil, allowed))
+	assert.False(t, sshproto.MatchAuthorizedKey(sshPub1, nil))
 }
 
 func TestIsValidEnvVar(t *testing.T) {
@@ -139,7 +140,7 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 	// 3. TLS without client cert must fail handshake.
 	noClientCertCfg := &tls.Config{
 		MinVersion: tls.VersionTLS13,
-		NextProtos: []string{ProtocolALPN},
+		NextProtos: []string{sshproto.ProtocolALPN},
 		// Trust the CA, but present no client certificate.
 		InsecureSkipVerify: true, //nolint:gosec // test verifies server rejects missing client cert
 	}
@@ -154,7 +155,7 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 	}
 
 	// 4. CA-signed client cert with wrong SPIFFE ID must be rejected.
-	wrongIDCfg := providerspiffe.MTLSClientConfig(rogueSrc, wsID, []string{ProtocolALPN})
+	wrongIDCfg := providerspiffe.MTLSClientConfig(rogueSrc, wsID, []string{sshproto.ProtocolALPN})
 	wrongIDConn, err := tls.Dial("tcp", ln.Addr().String(), wrongIDCfg)
 	if err == nil {
 		_, _, _, sshErr := ssh.NewClientConn(wrongIDConn, ln.Addr().String(), &ssh.ClientConfig{

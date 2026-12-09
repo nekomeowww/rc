@@ -27,7 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/yaml"
 
-	workspacescontroller "github.com/nekomeowww/rc/internal/controller/workspaces"
+	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
 )
 
 // NeedyOptions configures needy Actors and executor Workspaces.
@@ -74,18 +74,18 @@ func (o *NeedyOptions) AddFlags(fs *pflag.FlagSet) {
 }
 
 // Build validates the needy flags and returns a NeedyConfig.
-func (o NeedyOptions) Build() (workspacescontroller.NeedyConfig, error) {
+func (o NeedyOptions) Build() (needycontroller.Config, error) {
 	selector, err := labels.ConvertSelectorToLabelsMap(o.KVMNodeSelector)
 	if err != nil {
-		return workspacescontroller.NeedyConfig{}, fmt.Errorf("--needy-kvm-node-selector: %w", err)
+		return needycontroller.Config{}, fmt.Errorf("--needy-kvm-node-selector: %w", err)
 	}
 	var parsedTolerations []corev1.Toleration
 	if strings.TrimSpace(o.KVMTolerations) != "" {
 		if err := yaml.UnmarshalStrict([]byte(o.KVMTolerations), &parsedTolerations); err != nil {
-			return workspacescontroller.NeedyConfig{}, fmt.Errorf("--needy-kvm-tolerations: %w", err)
+			return needycontroller.Config{}, fmt.Errorf("--needy-kvm-tolerations: %w", err)
 		}
 	}
-	config := workspacescontroller.NeedyConfig{
+	config := needycontroller.Config{
 		Image:               o.Image,
 		KVMResource:         corev1.ResourceName(o.KVMResource),
 		KVMNodeSelector:     selector,
@@ -99,13 +99,13 @@ func (o NeedyOptions) Build() (workspacescontroller.NeedyConfig, error) {
 	for cidr := range strings.SplitSeq(o.GatewayBlockCIDRs, ",") {
 		if cidr = strings.TrimSpace(cidr); cidr != "" {
 			if _, _, err := net.ParseCIDR(cidr); err != nil {
-				return workspacescontroller.NeedyConfig{}, fmt.Errorf("--needy-gateway-block-cidrs: %w", err)
+				return needycontroller.Config{}, fmt.Errorf("--needy-gateway-block-cidrs: %w", err)
 			}
 			config.GatewayBlockCIDRs = append(config.GatewayBlockCIDRs, cidr)
 		}
 	}
 	if config.DaemonKVM && config.KVMResource == "" {
-		return workspacescontroller.NeedyConfig{}, fmt.Errorf("--needy-daemon-kvm requires --needy-kvm-resource")
+		return needycontroller.Config{}, fmt.Errorf("--needy-daemon-kvm requires --needy-kvm-resource")
 	}
 
 	return config, nil

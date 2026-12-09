@@ -28,7 +28,7 @@ import (
 	"syscall"
 
 	"github.com/nekomeowww/rc/internal/cli/rckube"
-	runtime "github.com/nekomeowww/rc/internal/rckube"
+	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
 func main() {

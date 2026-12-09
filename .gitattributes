@@ -1,5 +1,5 @@
 # rc-kube embeds these templates and writes POSIX shell scripts from them,
 # which must keep LF line endings even when built from a Windows checkout.
-internal/rckube/*/*.tmpl text eol=lf
+internal/runtime/rckube/*/*.tmpl text eol=lf
 # Golden files are compared byte for byte on every OS.
 internal/cli/rcctl/commands/environments/testdata/*.golden text eol=lf

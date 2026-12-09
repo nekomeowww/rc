@@ -40,8 +40,8 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	authv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/auth/v1alpha1"
-	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
@@ -127,14 +127,23 @@ func WithAuthCacheTTL(ttl time.Duration) GRPCAuthOption {
 	}
 }
 
+// WithAuthInsecure explicitly opts in to plaintext gRPC transport for
+// DialGRPCDataPlaneAuthenticator when no CA file or SPIFFE mTLS is configured.
+func WithAuthInsecure(allow bool) GRPCAuthOption {
+	return func(a *GRPCDataPlaneAuthenticator) {
+		a.allowInsecure = allow
+	}
+}
+
 // GRPCDataPlaneAuthenticator delegates SSH, execd, and E2B envd authentication
 // and Workspace routing to an external gRPC plugin implementing
 // datad.auth.v1alpha1.DataPlaneAuthService.
 type GRPCDataPlaneAuthenticator struct {
-	client   authv1alpha1.DataPlaneAuthServiceClient
-	timeout  time.Duration
-	cacheTTL time.Duration
-	now      func() time.Time
+	client        authv1alpha1.DataPlaneAuthServiceClient
+	timeout       time.Duration
+	cacheTTL      time.Duration
+	allowInsecure bool
+	now           func() time.Time
 
 	cacheMu sync.Mutex
 	cache   map[string]authCacheEntry
@@ -179,6 +188,13 @@ func DialGRPCDataPlaneAuthenticator(
 		return nil, nil, errors.New("gRPC data plane auth plugin target is required")
 	}
 
+	var probe GRPCDataPlaneAuthenticator
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&probe)
+		}
+	}
+
 	var creds credentials.TransportCredentials
 	if strings.TrimSpace(caFile) != "" {
 		caPEM, err := os.ReadFile(caFile)
@@ -193,8 +209,10 @@ func DialGRPCDataPlaneAuthenticator(
 			MinVersion: tls.VersionTLS12,
 			RootCAs:    pool,
 		})
-	} else {
+	} else if probe.allowInsecure {
 		creds = insecure.NewCredentials()
+	} else {
+		return nil, nil, errors.New("gRPC data plane auth requires a CA file, SPIFFE mTLS, or explicit WithAuthInsecure(true)")
 	}
 
 	return dialGRPCWithCreds(target, timeout, creds, opts...)
@@ -246,7 +264,7 @@ func dialGRPCWithCreds(
 // denied response, or invalid Kubernetes label fails closed.
 func (a *GRPCDataPlaneAuthenticator) AuthenticateSSH(ctx context.Context, req SSHAuthRequest) (AuthResult, error) {
 	if a.client == nil {
-		return AuthResult{}, datadssh.ErrUnauthorized
+		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 
 	pbReq := &authv1alpha1.AuthenticateSSHRequest{
@@ -258,14 +276,14 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateSSH(ctx context.Context, req SS
 	switch req.Method {
 	case authv1alpha1.SSHAuthMethod_SSH_AUTH_METHOD_PUBLIC_KEY:
 		if req.PublicKey == nil {
-			return AuthResult{}, datadssh.ErrUnauthorized
+			return AuthResult{}, sshproto.ErrUnauthorized
 		}
 		pbReq.PublicKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(req.PublicKey)))
 		pbReq.PublicKeyFingerprint = ssh.FingerprintSHA256(req.PublicKey)
 	case authv1alpha1.SSHAuthMethod_SSH_AUTH_METHOD_PASSWORD:
 		pbReq.Password = string(req.Password)
 	default:
-		return AuthResult{}, datadssh.ErrUnauthorized
+		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 
 	rpcCtx, cancel := context.WithTimeout(ctx, a.timeout)
@@ -273,7 +291,7 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateSSH(ctx context.Context, req SS
 
 	resp, err := a.client.AuthenticateSSH(rpcCtx, pbReq)
 	if err != nil || resp == nil {
-		return AuthResult{}, datadssh.ErrUnauthorized
+		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 	return validateAuthDecision(resp.GetAllowed(), resp.GetNamespace(), resp.GetWorkspace(), resp.GetUserId())
 }
@@ -282,7 +300,7 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateSSH(ctx context.Context, req SS
 // decisions may be cached briefly when WithAuthCacheTTL is configured.
 func (a *GRPCDataPlaneAuthenticator) AuthenticateExecd(ctx context.Context, req ExecdAuthRequest) (AuthResult, error) {
 	if a.client == nil {
-		return AuthResult{}, datadssh.ErrUnauthorized
+		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 
 	cacheKey := a.execdCacheKey(req)
@@ -303,7 +321,7 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateExecd(ctx context.Context, req 
 		RemoteAddr:  req.RemoteAddr,
 	})
 	if err != nil || resp == nil {
-		return AuthResult{}, datadssh.ErrUnauthorized
+		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 	res, err := validateAuthDecision(resp.GetAllowed(), resp.GetNamespace(), resp.GetWorkspace(), resp.GetUserId())
 	if err != nil {
@@ -317,7 +335,7 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateExecd(ctx context.Context, req 
 // decisions may be cached briefly when WithAuthCacheTTL is configured.
 func (a *GRPCDataPlaneAuthenticator) AuthenticateE2B(ctx context.Context, req E2BAuthRequest) (AuthResult, error) {
 	if a.client == nil {
-		return AuthResult{}, datadssh.ErrUnauthorized
+		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 
 	cacheKey := a.e2bCacheKey(req)
@@ -343,7 +361,7 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateE2B(ctx context.Context, req E2
 		Operation:           req.Operation,
 	})
 	if err != nil || resp == nil {
-		return AuthResult{}, datadssh.ErrUnauthorized
+		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 	res, err := validateAuthDecision(resp.GetAllowed(), resp.GetNamespace(), resp.GetWorkspace(), resp.GetUserId())
 	if err != nil {
@@ -355,10 +373,10 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateE2B(ctx context.Context, req E2
 
 func validateAuthDecision(allowed bool, ns, ws, userID string) (AuthResult, error) {
 	if !allowed {
-		return AuthResult{}, datadssh.ErrUnauthorized
+		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 	if !dns1123LabelRegexp.MatchString(ns) || !dns1123LabelRegexp.MatchString(ws) {
-		return AuthResult{}, datadssh.ErrUnauthorized
+		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 	return AuthResult{
 		Namespace: ns,

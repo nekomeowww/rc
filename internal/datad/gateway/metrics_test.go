@@ -35,10 +35,10 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
-	"github.com/nekomeowww/rc/pkg/metrics"
+	"github.com/nekomeowww/rc/pkg/sshproto"
 )
 
 func collectGatewayMetrics(t *testing.T, reader *sdkmetric.ManualReader) map[string]metricdata.Metrics {
@@ -214,7 +214,7 @@ func TestHTTPGatewayMetrics(t *testing.T) {
 func startFakeUpstreamSSH(t *testing.T) string {
 	t.Helper()
 
-	hostKey, err := datadssh.GenerateEd25519Signer()
+	hostKey, err := sshproto.GenerateEd25519Signer()
 	require.NoError(t, err)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

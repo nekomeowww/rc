@@ -320,7 +320,7 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessCredentials(ctx conte
 
 	if process.Spec.AgentCredentialRef != nil {
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: environment.Name, Namespace: environment.Namespace},
+			Name: environment.Name, Namespace: environment.Namespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				OS: environment.Spec.OS, AgentCredentialRefs: []workspacesv1alpha1.LocalReference{*process.Spec.AgentCredentialRef},
 				CredentialRefs: append([]workspacesv1alpha1.LocalReference(nil), process.Spec.CredentialRefs...),

@@ -96,10 +96,8 @@ func TestRegisterWorkspaceMetricsObserver(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	wsRunning := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "ws-alpha",
-			Namespace: "team-a",
-		},
+		Name:      "ws-alpha",
+		Namespace: "team-a",
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			Storage: &workspacesv1alpha1.PersistentStorageSpec{
@@ -155,10 +153,8 @@ func TestRegisterWorkspaceMetricsObserver(t *testing.T) {
 	}
 
 	wsSuspended := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "ws-beta",
-			Namespace: "team-b",
-		},
+		Name:      "ws-beta",
+		Namespace: "team-b",
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
 			Storage: &workspacesv1alpha1.PersistentStorageSpec{
@@ -260,12 +256,10 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 	ws := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              key.Name,
-			Namespace:         key.Namespace,
-			Generation:        1,
-			CreationTimestamp: metav1.NewTime(t0),
-		},
+		Name:              key.Name,
+		Namespace:         key.Namespace,
+		Generation:        1,
+		CreationTimestamp: metav1.NewTime(t0),
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 		},
@@ -484,12 +478,10 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		resumeAt := t0.Add(twoWeeks)
 
 		ws := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              key.Name,
-				Namespace:         key.Namespace,
-				Generation:        2,
-				CreationTimestamp: metav1.NewTime(t0),
-			},
+			Name:              key.Name,
+			Namespace:         key.Namespace,
+			Generation:        2,
+			CreationTimestamp: metav1.NewTime(t0),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			},
@@ -537,12 +529,10 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		resumeAt := t0.Add(twoWeeks)
 
 		ws := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              key.Name,
-				Namespace:         key.Namespace,
-				Generation:        2,
-				CreationTimestamp: metav1.NewTime(t0),
-			},
+			Name:              key.Name,
+			Namespace:         key.Namespace,
+			Generation:        2,
+			CreationTimestamp: metav1.NewTime(t0),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			},
@@ -596,12 +586,10 @@ func TestWorkspaceStartDuration(t *testing.T) {
 
 		// Controller restarted mid-resume: metricsTracker is empty, Ready=False/Starting.
 		ws := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              key.Name,
-				Namespace:         key.Namespace,
-				Generation:        2,
-				CreationTimestamp: metav1.NewTime(t0),
-			},
+			Name:              key.Name,
+			Namespace:         key.Namespace,
+			Generation:        2,
+			CreationTimestamp: metav1.NewTime(t0),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			},
@@ -635,12 +623,10 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		now := t0.Add(twoWeeks)
 
 		ws := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              key.Name,
-				Namespace:         key.Namespace,
-				Generation:        2,
-				CreationTimestamp: metav1.NewTime(t0),
-			},
+			Name:              key.Name,
+			Namespace:         key.Namespace,
+			Generation:        2,
+			CreationTimestamp: metav1.NewTime(t0),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			},
@@ -673,12 +659,10 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		startedAt := t0.Add(twoWeeks)
 
 		ws := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              key.Name,
-				Namespace:         key.Namespace,
-				Generation:        2,
-				CreationTimestamp: metav1.NewTime(t0),
-			},
+			Name:              key.Name,
+			Namespace:         key.Namespace,
+			Generation:        2,
+			CreationTimestamp: metav1.NewTime(t0),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			},
@@ -719,12 +703,10 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		now := t0.Add(twoWeeks)
 
 		ws := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              key.Name,
-				Namespace:         key.Namespace,
-				Generation:        2,
-				CreationTimestamp: metav1.NewTime(t0),
-			},
+			Name:              key.Name,
+			Namespace:         key.Namespace,
+			Generation:        2,
+			CreationTimestamp: metav1.NewTime(t0),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			},
@@ -755,12 +737,10 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		ctx := context.Background()
 
 		ws := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              key.Name,
-				Namespace:         key.Namespace,
-				Generation:        1,
-				CreationTimestamp: metav1.NewTime(t0),
-			},
+			Name:              key.Name,
+			Namespace:         key.Namespace,
+			Generation:        1,
+			CreationTimestamp: metav1.NewTime(t0),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			},
@@ -784,12 +764,10 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		// Cold start with controller restart mid-start on another Workspace.
 		rRestarted, readerRestarted := newTestWorkspaceMetricsReconciler(t)
 		ws2 := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              "ws-new-2",
-				Namespace:         key.Namespace,
-				Generation:        1,
-				CreationTimestamp: metav1.NewTime(t0),
-			},
+			Name:              "ws-new-2",
+			Namespace:         key.Namespace,
+			Generation:        1,
+			CreationTimestamp: metav1.NewTime(t0),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			},

@@ -38,9 +38,9 @@ func TestMountInsertedAfterFinalDeletionListIsNeverAdmitted(t *testing.T) {
 			if ok && !controllerutil.ContainsFinalizer(wt, worktreeDeletionFinalizer) && !inserted {
 				inserted = true
 				token := false
-				workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "late-consumer", Namespace: ownershipNamespace, UID: "late-consumer-uid"}, Spec: workspacesv1alpha1.WorkspaceSpec{Image: ownershipRunnerImage, Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}, AutomountServiceAccountToken: &token, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, Path: ownershipWorktreeName, ReadOnly: true, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
+				workspace := &workspacesv1alpha1.Workspace{Name: "late-consumer", Namespace: ownershipNamespace, UID: "late-consumer-uid", Spec: workspacesv1alpha1.WorkspaceSpec{Image: ownershipRunnerImage, Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}, AutomountServiceAccountToken: &token, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, Path: ownershipWorktreeName, ReadOnly: true, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
 				require.NoError(t, c.Create(ctx, workspace))
-				home := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: workspace.Name, Namespace: workspace.Namespace}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
+				home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
 				require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 				require.NoError(t, c.Create(ctx, home))
 				r := workspacecontroller.WorkspaceReconciler{Client: c, APIReader: c, Scheme: scheme, RunnerImage: ownershipRunnerImage}
@@ -71,7 +71,7 @@ func TestExecCannotStartAfterClose(t *testing.T) {
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, _ := ownershipStorage(t)
-	exec := &repositoriesv1alpha1.WorktreeExec{ObjectMeta: metav1.ObjectMeta{Name: "late-exec", Namespace: ownershipNamespace, UID: "late-exec-uid"}, Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: worktree.Name}, Command: []string{"probe-closed-storage"}}}
+	exec := &repositoriesv1alpha1.WorktreeExec{Name: "late-exec", Namespace: ownershipNamespace, UID: "late-exec-uid", Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: worktree.Name}, Command: []string{"probe-closed-storage"}}}
 	injected := false
 	kube := indexedFake(scheme).WithStatusSubresource(exec).WithObjects(worktree, exec).WithInterceptorFuncs(interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
@@ -108,7 +108,7 @@ func TestExecAdmittedBeforeCloseKeepsCleanupWaiting(t *testing.T) {
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, _ := ownershipStorage(t)
-	exec := &repositoriesv1alpha1.WorktreeExec{ObjectMeta: metav1.ObjectMeta{Name: "early-exec", Namespace: ownershipNamespace, UID: "early-exec-uid"}, Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: worktree.Name}, Command: []string{"probe-early-writer"}}}
+	exec := &repositoriesv1alpha1.WorktreeExec{Name: "early-exec", Namespace: ownershipNamespace, UID: "early-exec-uid", Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: worktree.Name}, Command: []string{"probe-early-writer"}}}
 	kube := indexedFake(scheme).WithStatusSubresource(exec, worktree).WithObjects(worktree, exec).Build()
 	r := WorktreeExecReconciler{Client: kube, APIReader: kube, Scheme: scheme, RunnerImage: ownershipRunnerImage}
 	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)})

@@ -48,7 +48,7 @@ func TestWorkspaceEnvironmentReconcileCreatesCurrentVolume(t *testing.T) {
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "node-rust", Namespace: testNamespace, UID: types.UID("environment-uid")},
+		Name: "node-rust", Namespace: testNamespace, UID: types.UID("environment-uid"),
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			Image: "ghcr.io/example/workspace:node-rust",
 			Storage: workspacesv1alpha1.PersistentStorageSpec{
@@ -91,7 +91,7 @@ func TestEnvironmentEditorPodSupportsPasswordlessSudo(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "sudo", Namespace: testNamespace},
+		Name: "sudo", Namespace: testNamespace,
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			Image: "ghcr.io/example/workspace:sudo",
 		},
@@ -146,8 +146,8 @@ func TestWorkspaceEnvironmentReplacesEditorAfterSpecChange(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "editor-update", Namespace: testNamespace, UID: types.UID("environment-uid"), Generation: 2},
-		Spec:       workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: "workspace:v2"},
+		Name: "editor-update", Namespace: testNamespace, UID: types.UID("environment-uid"), Generation: 2,
+		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: "workspace:v2"},
 		Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
 			ObservedGeneration: 1, EditorPodName: "editor-update-editor",
 		},
@@ -187,7 +187,7 @@ func TestWorkspaceEnvironmentReconcileCommitsIdleDraft(t *testing.T) {
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "python", Namespace: testNamespace, UID: types.UID("environment-uid")},
+		Name: "python", Namespace: testNamespace, UID: types.UID("environment-uid"),
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			Image: "ghcr.io/example/workspace:python-v2", Commit: 1,
 			Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("10Gi")},
@@ -249,9 +249,9 @@ func TestWorkspaceEnvironmentImageOnlyAdvancesOnCommit(t *testing.T) {
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "image-snapshot", Namespace: testNamespace, UID: types.UID("environment-uid")},
-		Spec:       workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: "workspace:new", Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("10Gi")}},
-		Status:     workspacesv1alpha1.WorkspaceEnvironmentStatus{CurrentRevision: 1, CurrentImage: "workspace:committed", CurrentVolumeClaimName: "image-snapshot-current-1"},
+		Name: "image-snapshot", Namespace: testNamespace, UID: types.UID("environment-uid"),
+		Spec:   workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: "workspace:new", Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("10Gi")}},
+		Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{CurrentRevision: 1, CurrentImage: "workspace:committed", CurrentVolumeClaimName: "image-snapshot-current-1"},
 	}
 	claim := environmentVolumeClaim(environment, environment.Status.CurrentVolumeClaimName, "")
 	requirements.NoError(controllerutil.SetControllerReference(environment, claim, scheme), "own current PVC")
@@ -276,9 +276,9 @@ func TestEnvironmentRejectsForeignDraftBeforeMountOrCommit(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "owner-check", Namespace: testNamespace, UID: "environment", Generation: 1},
-		Spec:       workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRuntimeImage, Commit: 1, Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")}},
-		Status:     workspacesv1alpha1.WorkspaceEnvironmentStatus{ObservedGeneration: 1, CurrentRevision: 1, CurrentImage: testRuntimeImage, CurrentVolumeClaimName: "current", DraftVolumeClaimName: "foreign", Conditions: []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceEnvironmentConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}},
+		Name: "owner-check", Namespace: testNamespace, UID: "environment", Generation: 1,
+		Spec:   workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRuntimeImage, Commit: 1, Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")}},
+		Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{ObservedGeneration: 1, CurrentRevision: 1, CurrentImage: testRuntimeImage, CurrentVolumeClaimName: "current", DraftVolumeClaimName: "foreign", Conditions: []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceEnvironmentConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}},
 	}
 	draft := environmentVolumeClaim(environment, "foreign", "current")
 	draft.OwnerReferences = []metav1.OwnerReference{{Kind: "WorkspaceEnvironment", Name: environment.Name, UID: "previous-incarnation", Controller: boolPointer(true)}}
@@ -286,7 +286,7 @@ func TestEnvironmentRejectsForeignDraftBeforeMountOrCommit(t *testing.T) {
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment).WithObjects(environment, draft).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 	// Matching clone metadata used to be enough to mount another owner's draft.
 	_, reason, message, err := (&WorkspaceExecReconciler{Client: kube, APIReader: kube, Scheme: scheme}).resolveEnvironmentProcessTarget(t.Context(), &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Namespace: environment.Namespace}, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Name: environment.Name}},
+		Namespace: environment.Namespace, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Name: environment.Name}},
 	})
 	require.NoError(t, err)
 	require.Equal(t, "VolumeClaimConflict", reason)
@@ -314,7 +314,7 @@ func TestWorkspaceEnvironmentWithoutAnImageNeedsARunnerImage(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "imageless", Namespace: testNamespace, UID: types.UID("environment-uid")},
+		Name: "imageless", Namespace: testNamespace, UID: types.UID("environment-uid"),
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
 		},

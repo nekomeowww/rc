@@ -22,12 +22,12 @@ var _ = Describe("Workspace image upgrades", func() {
 	It("starts a suspended Workspace on a changed image and keeps a running Pod", func() {
 		Expect(repositoriesv1alpha1.AddToScheme(k8sClient.Scheme())).To(Succeed())
 
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "image-upgrade-"}}
+		namespace := &corev1.Namespace{GenerateName: "image-upgrade-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "upgrade", Namespace: namespace.Name},
+			Name: "upgrade", Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image:   testRuntimeImage,
 				Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},

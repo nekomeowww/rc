@@ -20,7 +20,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
@@ -39,8 +38,8 @@ func TestEagerGeneratedWorktreeUsesBootstrapJob(t *testing.T) {
 	t.Parallel()
 
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{GeneratedForLabel: "workspace", EagerLabel: "true"}},
-		Spec:       repositoriesv1alpha1.WorktreeSpec{Branch: "rc/workspace/repository"},
+		Labels: map[string]string{GeneratedForLabel: "workspace", EagerLabel: "true"},
+		Spec:   repositoriesv1alpha1.WorktreeSpec{Branch: "rc/workspace/repository"},
 	}
 
 	assert.False(t, Deferred(worktree), "bootstrap before disrupting an existing Workspace runtime")

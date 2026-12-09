@@ -680,7 +680,7 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentBuildPod(
 		configs[rcplatform.BuildCaptureConfigKey] = build
 	}
 
-	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: environment.Namespace}}
+	configMap := &corev1.ConfigMap{Name: name, Namespace: environment.Namespace}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, configMap, func() error {
 		configMap.Labels = map[string]string{environmentManagedByLabel: environment.Name}
@@ -966,7 +966,7 @@ func (r *WorkspaceEnvironmentReconciler) promoteEnvironmentBuild(
 
 	// The finished build Pod stays, so its logs can be read, until the
 	// next build replaces it.
-	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: environmentBuildName(environment.Name), Namespace: environment.Namespace}}
+	configMap := &corev1.ConfigMap{Name: environmentBuildName(environment.Name), Namespace: environment.Namespace}
 
 	err = r.deleteOwned(ctx, current, configMap)
 	if err != nil {

@@ -469,13 +469,11 @@ func parentVolumeClaim(repository *repositoriesv1alpha1.Repository, claimName st
 	filesystem := corev1.PersistentVolumeFilesystem
 
 	return &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      claimName,
-			Namespace: repository.Namespace,
-			Labels: map[string]string{
-				repositoryManagedByLabel: repositoryManagedByValue,
-				repositoryNameLabel:      repository.Name,
-			},
+		Name:      claimName,
+		Namespace: repository.Namespace,
+		Labels: map[string]string{
+			repositoryManagedByLabel: repositoryManagedByValue,
+			repositoryNameLabel:      repository.Name,
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			// TODO(repository-storage-options): Configurable access modes and

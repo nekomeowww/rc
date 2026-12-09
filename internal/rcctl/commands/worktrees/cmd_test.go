@@ -47,14 +47,14 @@ func TestWorktreeListRowsReportStatusAndSortByName(t *testing.T) {
 	assertions := assert.New(t)
 	items := []repositoriesv1alpha1.Worktree{
 		{
-			ObjectMeta: metav1.ObjectMeta{Name: "zeta-main"},
-			Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "zeta"}},
+			Name: "zeta-main",
+			Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "zeta"}},
 			Status: repositoriesv1alpha1.WorktreeStatus{
 				VolumeClaimName: "zeta-main", WorktreePath: "/repository/worktree",
 				Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}},
 			},
 		},
-		{ObjectMeta: metav1.ObjectMeta{Name: "alpha-main"}},
+		{Name: "alpha-main"},
 	}
 
 	rows := worktreeListRows(items)
@@ -120,9 +120,9 @@ func TestRunWorktreeDeleteRejectsMountedWorktree(t *testing.T) {
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	requirements.NoError(coordinationv1.AddToScheme(scheme), "register coordination API types")
 
-	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: testWorktreeName, Namespace: listTestNamespace}}
+	worktree := &repositoriesv1alpha1.Worktree{Name: testWorktreeName, Namespace: listTestNamespace}
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: listTestNamespace},
+		Name: "dev", Namespace: listTestNamespace,
 		Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
 			Name: testWorktreeName, Path: testWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name},
 		}}},
@@ -148,7 +148,7 @@ func TestRunWorktreeDeleteRequestsProtectedDeletion(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	require.NoError(t, coordinationv1.AddToScheme(scheme), "register coordination API types")
 
-	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: testWorktreeName, Namespace: listTestNamespace}}
+	worktree := &repositoriesv1alpha1.Worktree{Name: testWorktreeName, Namespace: listTestNamespace}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 
 	_, err := runWorktreeDelete(context.Background(), kubeClient, worktree.Namespace, worktree.Name)
@@ -168,9 +168,8 @@ func TestRunWorktreeDeleteWithActiveWriterDefersToControllerFence(t *testing.T) 
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	require.NoError(t, coordinationv1.AddToScheme(scheme), "register coordination API types")
 
-	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
-		Name: testWorktreeName, Namespace: listTestNamespace, UID: "worktree-uid",
-	}}
+	worktree := &repositoriesv1alpha1.Worktree{
+		Name: testWorktreeName, Namespace: listTestNamespace, UID: "worktree-uid"}
 	writer := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "active-exec", UID: "exec-uid", Mode: worktrees.Write}
 	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()

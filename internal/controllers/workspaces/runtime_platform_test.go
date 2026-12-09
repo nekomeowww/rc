@@ -30,8 +30,8 @@ func TestWindowsWorkspaceRuntime(t *testing.T) {
 	t.Parallel()
 	assertions, requirements := assert.New(t), require.New(t)
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "electron", Namespace: "runtime-test", UID: "workspace-uid"},
-		Spec:       workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, NodeSelector: map[string]string{"pool": "desktop"}, Tolerations: []corev1.Toleration{{Key: "os", Value: string(corev1.Windows), Operator: corev1.TolerationOpEqual, Effect: corev1.TaintEffectNoSchedule}}},
+		Name: "electron", Namespace: "runtime-test", UID: "workspace-uid",
+		Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, NodeSelector: map[string]string{"pool": "desktop"}, Tolerations: []corev1.Toleration{{Key: "os", Value: string(corev1.Windows), Operator: corev1.TolerationOpEqual, Effect: corev1.TaintEffectNoSchedule}}},
 	}
 	action := lifecycle.Action{Script: `New-Item -ItemType Directory C:\workspace\app`}
 	resolved := &resolvedWorkspace{image: "example/runner:windows", initializers: []workspaceInitializer{{name: "checkout", image: "example/runner:windows", action: action}}, beforeStop: []lifecycle.Action{{Command: []string{"node.exe", "cleanup.cjs"}}}}
@@ -93,15 +93,15 @@ func TestWindowsLinkedWorktreeMountPaths(t *testing.T) {
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: "feature", Namespace: testNamespace},
-		Status:     repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "child", WorktreePath: "/repository/worktree/feature", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}},
+		Name: "feature", Namespace: testNamespace,
+		Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "child", WorktreePath: "/repository/worktree/feature", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 	reconciler := &WorkspaceReconciler{Client: kube, APIReader: kube}
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 	require.NoError(t, err)
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace}, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "feature"}}}}}
+	workspace := &workspacesv1alpha1.Workspace{Namespace: testNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "feature"}}}}}
 	resolved, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform})
 	require.NoError(t, err)
 	// Git for Windows resolves the existing /mnt/... gitdir on drive C.
@@ -137,16 +137,16 @@ func TestWindowsDeferredMountUsesMainRuntimeImage(t *testing.T) {
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: "generated", Namespace: testNamespace, Labels: map[string]string{"workspaces.rc.ayaka.io/generated-for": string(corev1.Windows)}},
-		Spec:       repositoriesv1alpha1.WorktreeSpec{Branch: "rc/generated"},
-		Status:     repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "generated", WorktreePath: "/repository", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionTrue}}},
+		Name: "generated", Namespace: testNamespace, Labels: map[string]string{"workspaces.rc.ayaka.io/generated-for": string(corev1.Windows)},
+		Spec:   repositoriesv1alpha1.WorktreeSpec{Branch: "rc/generated"},
+		Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "generated", WorktreePath: "/repository", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionTrue}}},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 	reconciler := &WorkspaceReconciler{Client: kube, APIReader: kube, RunnerImage: testLinuxImage}
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 	require.NoError(t, err)
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: string(corev1.Windows), Namespace: testNamespace}, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
+	workspace := &workspacesv1alpha1.Workspace{Name: string(corev1.Windows), Namespace: testNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
 	resolved, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform, image: "custom/windows"})
 	require.NoError(t, err)
 	require.Len(t, resolved.initializers, 1)
@@ -174,8 +174,8 @@ func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
 		DarwinRunnerImage: "example/macos:26.3", DarwinWorkspaceRoot: "/Users/user/.local/share/rc",
 	}
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "xcode", Namespace: "development"},
-		Spec:       workspacesv1alpha1.WorkspaceSpec{OS: rcplatform.Darwin},
+		Name: "xcode", Namespace: "development",
+		Spec: workspacesv1alpha1.WorkspaceSpec{OS: rcplatform.Darwin},
 	}
 	resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace)
 	require.NoError(t, err)
@@ -205,10 +205,8 @@ func TestPrefixEnvironmentEditorSetsToolDataDirEnv(t *testing.T) {
 	t.Parallel()
 
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "rust-env",
-			Namespace: "default",
-		},
+		Name:      "rust-env",
+		Namespace: "default",
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			OS:    corev1.Linux,
 			Image: "example/linux",
@@ -240,7 +238,7 @@ func TestPrefixEnvironmentEditorSetsToolDataDirEnv(t *testing.T) {
 func TestWindowsProcessRequestIsLogical(t *testing.T) {
 	t.Parallel()
 
-	process := &workspacesv1alpha1.WorkspaceExec{ObjectMeta: metav1.ObjectMeta{Name: "electron"}, Spec: workspacesv1alpha1.WorkspaceExecSpec{Command: []string{"electron.exe", "main.cjs"}}}
+	process := &workspacesv1alpha1.WorkspaceExec{Name: "electron", Spec: workspacesv1alpha1.WorkspaceExecSpec{Command: []string{"electron.exe", "main.cjs"}}}
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 	require.NoError(t, err)
 

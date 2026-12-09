@@ -371,9 +371,7 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 		mountNames[mountName] = struct{}{}
 		worktreeName := boundedDNSName(workspaceName + "-" + mountName)
 		worktree := &repositoriesv1alpha1.Worktree{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: worktreeName, Namespace: request.Namespace,
-			},
+			Name: worktreeName, Namespace: request.Namespace,
 			Spec: repositoriesv1alpha1.WorktreeSpec{
 				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name},
 				Branch:        "rc/" + workspaceName + "/" + mountName,
@@ -420,7 +418,7 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 	}
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: workspaceName, Namespace: request.Namespace},
+		Name: workspaceName, Namespace: request.Namespace,
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState:                 workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			OS:                           request.OS,

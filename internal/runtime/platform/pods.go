@@ -74,8 +74,8 @@ func rcKubeInjection(image string) (corev1.Container, corev1.Volume, corev1.Volu
 		SecurityContext: ContainerSecurityContext(corev1.Linux),
 	}
 	volume := corev1.Volume{
-		Name:         rcKubeVolumeName,
-		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		Name:     rcKubeVolumeName,
+		EmptyDir: &corev1.EmptyDirVolumeSource{},
 	}
 	mount := corev1.VolumeMount{
 		Name:      rcKubeVolumeName,
@@ -110,8 +110,8 @@ func needyInjection(image string) (corev1.Container, corev1.Volume, corev1.Volum
 		SecurityContext: ContainerSecurityContext(corev1.Linux),
 	}
 	volume := corev1.Volume{
-		Name:         needyVolumeName,
-		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		Name:     needyVolumeName,
+		EmptyDir: &corev1.EmptyDirVolumeSource{},
 	}
 	mount := corev1.VolumeMount{
 		Name:      needyVolumeName,
@@ -269,10 +269,10 @@ func lxcfsVolumes(dir string) ([]corev1.Volume, []corev1.VolumeMount) {
 		name := LXCFSVolumePrefix + strings.ReplaceAll(strings.TrimPrefix(file, "/"), "/", "-")
 		volumes = append(volumes, corev1.Volume{
 			Name: name,
-			VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{
+			HostPath: &corev1.HostPathVolumeSource{
 				Path: path.Join(dir, file),
 				Type: &kind,
-			}},
+			},
 		})
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      name,
@@ -297,7 +297,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 
 	volumes := make([]corev1.Volume, 0, len(intent.AdditionalVolumes)+4)
 
-	volumes = append(volumes, corev1.Volume{Name: homeVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim}}})
+	volumes = append(volumes, corev1.Volume{Name: homeVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim}})
 	if intent.HotMountRoot != "" {
 		if runtime.os != corev1.Linux {
 			return nil, errors.New("hot Worktree mounts require a Linux runtime")
@@ -305,15 +305,15 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 
 		kind := corev1.HostPathDirectoryOrCreate
 		volumes = append(volumes,
-			corev1.Volume{Name: "hot-worktrees", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: intent.HotMountRoot + "/visible", Type: &kind}}},
-			corev1.Volume{Name: "hot-worktree-roots", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: intent.HotMountRoot + "/roots", Type: &kind}}},
+			corev1.Volume{Name: "hot-worktrees", HostPath: &corev1.HostPathVolumeSource{Path: intent.HotMountRoot + "/visible", Type: &kind}},
+			corev1.Volume{Name: "hot-worktree-roots", HostPath: &corev1.HostPathVolumeSource{Path: intent.HotMountRoot + "/roots", Type: &kind}},
 		)
 	}
 
 	lxcfsVolumeList, lxcfsMounts := lxcfsVolumes(intent.LXCFSDir)
 	volumes = append(volumes, slices.Clone(intent.AdditionalVolumes)...)
 	volumes = append(volumes, lxcfsVolumeList...)
-	volumes = append(volumes, corev1.Volume{Name: runtimeVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+	volumes = append(volumes, corev1.Volume{Name: runtimeVolumeName, EmptyDir: &corev1.EmptyDirVolumeSource{}})
 
 	var (
 		initContainers []corev1.Container
@@ -565,11 +565,9 @@ func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
 		readOnly := true
 		volumes = append(volumes, corev1.Volume{
 			Name: spiffeVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				CSI: &corev1.CSIVolumeSource{
-					Driver:   providerspiffe.CSIDriverName,
-					ReadOnly: &readOnly,
-				},
+			CSI: &corev1.CSIVolumeSource{
+				Driver:   providerspiffe.CSIDriverName,
+				ReadOnly: &readOnly,
 			},
 		})
 		mounts = append(mounts, corev1.VolumeMount{
@@ -602,9 +600,9 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Po
 	}
 
 	hostPathType := corev1.HostPathDirectoryOrCreate
-	volumes := []corev1.Volume{{Name: homeVolumeName, VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{
+	volumes := []corev1.Volume{{Name: homeVolumeName, HostPath: &corev1.HostPathVolumeSource{
 		Path: intent.HomeHostPath, Type: &hostPathType,
-	}}}}
+	}}}
 	mounts := []corev1.VolumeMount{{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)}}
 
 	actions := make([]lifecycle.Action, 0, len(intent.Initializers))
@@ -694,8 +692,8 @@ type EditorPodIntent struct {
 func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod, error) {
 	automount := false
 	volumes := []corev1.Volume{
-		{Name: homeVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim}}},
-		{Name: runtimeVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		{Name: homeVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim}},
+		{Name: runtimeVolumeName, EmptyDir: &corev1.EmptyDirVolumeSource{}},
 	}
 	mounts := []corev1.VolumeMount{{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)}, {Name: runtimeVolumeName, MountPath: runtime.MountPath(runtime.layout.run)}}
 
@@ -704,7 +702,7 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 	if intent.PrefixPath != "" {
 		prefixPath := runtime.MountPath(intent.PrefixPath)
 
-		volumes = append(volumes, corev1.Volume{Name: editorHomeVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+		volumes = append(volumes, corev1.Volume{Name: editorHomeVolumeName, EmptyDir: &corev1.EmptyDirVolumeSource{}})
 		mounts = []corev1.VolumeMount{
 			{Name: homeVolumeName, MountPath: prefixPath},
 			{Name: editorHomeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)},
@@ -771,7 +769,7 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 			VolumeMounts: []corev1.VolumeMount{{Name: sudoersVolumeName, MountPath: sudoersMountPath}},
 		}}
 		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: sudoersVolumeName, MountPath: sudoersMountPath, ReadOnly: true})
-		volumes = append(volumes, corev1.Volume{Name: sudoersVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+		volumes = append(volumes, corev1.Volume{Name: sudoersVolumeName, EmptyDir: &corev1.EmptyDirVolumeSource{}})
 	}
 
 	return &corev1.Pod{
@@ -800,7 +798,7 @@ func (runtime Runtime) TranscriptReaderPod(intent TranscriptPodIntent) (*corev1.
 		VolumeMounts:    []corev1.VolumeMount{{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home), ReadOnly: true}},
 		SecurityContext: ContainerSecurityContext(runtime.os),
 	}
-	volumes := []corev1.Volume{{Name: homeVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim, ReadOnly: true}}}}
+	volumes := []corev1.Volume{{Name: homeVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim, ReadOnly: true}}}
 
 	return &corev1.Pod{
 		ObjectMeta: *intent.Metadata.DeepCopy(),
@@ -820,9 +818,9 @@ func (runtime Runtime) imageExecutable() string {
 }
 
 func (runtime Runtime) readinessProbe() *corev1.Probe {
-	return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{
+	return &corev1.Probe{Exec: &corev1.ExecAction{
 		Command: []string{runtime.layout.executable, "health", socketArgument, runtime.layout.endpoint},
-	}}, PeriodSeconds: 5, TimeoutSeconds: 3}
+	}, PeriodSeconds: 5, TimeoutSeconds: 3}
 }
 
 func (runtime Runtime) podSpec(serviceAccount string, automount *bool, restart corev1.RestartPolicy, init []corev1.Container, containers []corev1.Container, volumes []corev1.Volume) corev1.PodSpec {

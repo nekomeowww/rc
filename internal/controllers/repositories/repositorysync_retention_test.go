@@ -86,7 +86,7 @@ func TestSyncRetentionWaitsForRunningConsumer(t *testing.T) {
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
 	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 	require.NoError(t, c.Status().Update(t.Context(), job))
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "retention-consumer", Namespace: request.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	pod := &corev1.Pod{Name: "retention-consumer", Namespace: request.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	require.NoError(t, c.Create(t.Context(), pod))
 
 	completed := metav1.NewTime(time.Now().Add(-time.Hour))

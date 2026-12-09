@@ -46,7 +46,7 @@ const (
 
 func serviceWorkspace() *workspacesv1alpha1.Workspace {
 	return &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "device", Namespace: testNamespace, UID: "device-uid"},
+		Name: "device", Namespace: testNamespace, UID: "device-uid",
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DefaultWorkingDirectory: "/workspace/app",
 			Env: []corev1.EnvVar{
@@ -57,8 +57,8 @@ func serviceWorkspace() *workspacesv1alpha1.Workspace {
 				{
 					Name: testServiceVariable,
 					ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-						LocalObjectReference: corev1.LocalObjectReference{Name: testServiceSecret},
-						Key:                  "token",
+						Name: testServiceSecret,
+						Key:  "token",
 					}},
 				},
 			},
@@ -74,8 +74,8 @@ func serviceWorkspace() *workspacesv1alpha1.Workspace {
 						{
 							Name: "GATEWAY",
 							ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
-								LocalObjectReference: corev1.LocalObjectReference{Name: "gateway"},
-								Key:                  "url",
+								Name: "gateway",
+								Key:  "url",
 							}},
 						},
 					},
@@ -135,7 +135,7 @@ func TestResolveWorkspaceServicesReportsMissingReferences(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
 
-	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Namespace: testNamespace}}
+	configMap := &corev1.ConfigMap{Name: "gateway", Namespace: testNamespace}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
 	resolved := &resolvedWorkspace{}
@@ -147,7 +147,7 @@ func TestResolveWorkspaceServicesReportsMissingReferences(t *testing.T) {
 	assert.True(t, rej.Retryable)
 	assert.Contains(t, rej.Message, testServiceSecret)
 
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testServiceSecret, Namespace: testNamespace}}
+	secret := &corev1.Secret{Name: testServiceSecret, Namespace: testNamespace}
 	require.NoError(t, kubeClient.Create(ctx, secret))
 	require.NoError(t, reconciler.resolveWorkspaceServices(ctx, serviceWorkspace(), resolved))
 	assert.Len(t, resolved.services, 1)

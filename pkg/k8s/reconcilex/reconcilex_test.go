@@ -24,7 +24,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -46,10 +45,8 @@ func TestPatchStatusOnConflict(t *testing.T) {
 		t.Parallel()
 
 		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "demo",
-				Namespace: testNamespace,
-			},
+			Name:      "demo",
+			Namespace: testNamespace,
 		}
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
@@ -101,7 +98,7 @@ func TestPatchStatusOnConflict(t *testing.T) {
 		t.Parallel()
 
 		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "unchanged", Namespace: testNamespace},
+			Name: "unchanged", Namespace: testNamespace,
 		}
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
@@ -132,7 +129,7 @@ func TestFinalizers(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "fin-demo", Namespace: testNamespace},
+		Name: "fin-demo", Namespace: testNamespace,
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).Build()
 

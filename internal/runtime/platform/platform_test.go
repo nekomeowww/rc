@@ -182,8 +182,8 @@ func TestWorkspacePodPassesServicesToSupervisor(t *testing.T) {
 		{
 			Name: processruntime.ServiceEnvironmentPrefix + "0",
 			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: "agent-token"},
-				Key:                  "token",
+				Name: "agent-token",
+				Key:  "token",
 			}},
 		},
 	}

@@ -21,7 +21,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
@@ -55,7 +54,7 @@ func activationTestEnvironment(name string, scope workspacesv1alpha1.Environment
 	current := &workspacesv1alpha1.EnvironmentActivation{PathPrepend: []string{"/current/bin"}}
 
 	return workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Name: name,
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			Scope:      scope,
 			ShellHooks: hooks,

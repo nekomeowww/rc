@@ -39,7 +39,7 @@ var _ = Describe("PVC isolation", func() {
 	BeforeEach(func() {
 		Expect(repositoriesv1alpha1.AddToScheme(k8sClient.Scheme())).To(Succeed())
 
-		namespace = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "pvc-isolation-"}}
+		namespace = &corev1.Namespace{GenerateName: "pvc-isolation-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 	})
 
@@ -54,7 +54,7 @@ var _ = Describe("PVC isolation", func() {
 		filesystem := corev1.PersistentVolumeFilesystem
 		storageClass := isolationStorageClass
 		sourceClaim := &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{Name: isolationSourceClaim, Namespace: namespace.Name},
+			Name: isolationSourceClaim, Namespace: namespace.Name,
 			Spec: corev1.PersistentVolumeClaimSpec{
 				StorageClassName: &storageClass,
 				AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
@@ -136,7 +136,7 @@ var _ = Describe("PVC isolation", func() {
 		Expect(pods.Items).To(HaveLen(1))
 		Expect(pods.Items[0].Spec.Volumes).To(ContainElement(HaveField(persistentVolumeClaimKind, HaveField("ClaimName", Equal(legacy.Name)))))
 
-		process := &workspacesv1alpha1.WorkspaceExec{ObjectMeta: metav1.ObjectMeta{Namespace: namespace.Name}, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Name: environment.Name}}}
+		process := &workspacesv1alpha1.WorkspaceExec{Namespace: namespace.Name, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Name: environment.Name}}}
 
 		execController := &WorkspaceExecReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme()}
 		for range 2 {
@@ -164,7 +164,7 @@ var _ = Describe("PVC isolation", func() {
 
 func isolationResource(ctx context.Context, kind, name, namespace string) (client.Object, func() error) {
 	metadata := metav1.ObjectMeta{Name: name, Namespace: namespace}
-	request := reconcile.Request{NamespacedName: client.ObjectKey{Name: name, Namespace: namespace}}
+	request := reconcile.Request{Name: name, Namespace: namespace}
 	storage := workspacesv1alpha1.PersistentStorageSpec{StorageClassName: isolationStorageClass, Size: resource.MustParse("1Gi")}
 
 	var (

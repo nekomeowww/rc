@@ -25,7 +25,6 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
@@ -125,10 +124,8 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		t.Parallel()
 
 		ws := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "planner-dev",
-				Namespace: testPlannerNamespace,
-			},
+			Name:      "planner-dev",
+			Namespace: testPlannerNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				OS: corev1.Linux,
 			},
@@ -265,11 +262,9 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			}
 
 			ws := &workspacesv1alpha1.Workspace{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "planner-mac",
-					Namespace: testPlannerNamespace,
-				},
-				Spec: tc.spec,
+				Name:      "planner-mac",
+				Namespace: testPlannerNamespace,
+				Spec:      tc.spec,
 			}
 
 			_, err := planWorkspacePlatform(ws, policy)
@@ -284,10 +279,8 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		t.Parallel()
 
 		ws := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "mac",
-				Namespace: testPlannerNamespace,
-			},
+			Name:      "mac",
+			Namespace: testPlannerNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				OS: rcplatform.Darwin,
 			},
@@ -356,11 +349,9 @@ func TestPlanHomeEnvironmentMatch(t *testing.T) {
 		t.Parallel()
 
 		home := &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "workspace-dev-home",
-				Annotations: map[string]string{
-					workspaceEnvironmentAnnotation: testPlannerEnvA,
-				},
+			Name: "workspace-dev-home",
+			Annotations: map[string]string{
+				workspaceEnvironmentAnnotation: testPlannerEnvA,
 			},
 		}
 		resolved := &resolvedWorkspace{
@@ -378,11 +369,9 @@ func TestPlanHomeEnvironmentMatch(t *testing.T) {
 		t.Parallel()
 
 		home := &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "workspace-dev-home",
-				Annotations: map[string]string{
-					workspaceEnvironmentAnnotation: testPlannerEnvA,
-				},
+			Name: "workspace-dev-home",
+			Annotations: map[string]string{
+				workspaceEnvironmentAnnotation: testPlannerEnvA,
 			},
 		}
 		resolved := &resolvedWorkspace{

@@ -25,7 +25,6 @@ import (
 	"github.com/nekomeowww/xo"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -134,11 +133,9 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 	rawToken := xo.RandomHashString(minDataPlaneAccessTokenSize)
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: workspace.Namespace,
-		},
-		Type: corev1.SecretTypeOpaque,
+		Name:      secretName,
+		Namespace: workspace.Namespace,
+		Type:      corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
 			gateway.DefaultAccessTokenSecretKey: []byte(rawToken),
 		},

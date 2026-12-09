@@ -65,7 +65,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		t.Parallel()
 
 		ws := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "ws-1", Namespace: testNamespace},
+			Name: "ws-1", Namespace: testNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
 			},
@@ -84,7 +84,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 		gvisor := "gvisor"
 		ws := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "ws-2", Namespace: testNamespace},
+			Name: "ws-2", Namespace: testNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				RuntimeClassName: &gvisor,
 				Docker:           &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
@@ -107,7 +107,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		t.Parallel()
 
 		ws := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "ws-3", Namespace: testNamespace, UID: types.UID("uid-3")},
+			Name: "ws-3", Namespace: testNamespace, UID: types.UID("uid-3"),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{
 					Enabled: true,

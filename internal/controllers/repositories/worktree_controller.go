@@ -546,7 +546,7 @@ func (r *WorktreeReconciler) worktreesForWorkspace(_ context.Context, object cli
 
 	requests := make([]ctrl.Request, 0, len(names))
 	for name := range names {
-		requests = append(requests, ctrl.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: workspace.Namespace}})
+		requests = append(requests, ctrl.Request{Name: name, Namespace: workspace.Namespace})
 	}
 
 	slices.SortFunc(requests, func(left, right ctrl.Request) int { return strings.Compare(left.Name, right.Name) })
@@ -562,7 +562,7 @@ func worktreeForExec(_ context.Context, object client.Object) []ctrl.Request {
 		return nil
 	}
 
-	return []ctrl.Request{{NamespacedName: types.NamespacedName{Namespace: exec.Namespace, Name: exec.Spec.WorktreeRef.Name}}}
+	return []ctrl.Request{{Namespace: exec.Namespace, Name: exec.Spec.WorktreeRef.Name}}
 }
 
 func (r *WorktreeReconciler) reconcileWorkspaceBootstrap(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, claimName, sourceClaimName, path string) error {
@@ -665,15 +665,13 @@ func worktreeVolumeClaim(
 	}
 
 	return &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        claimName,
-			Namespace:   worktree.Namespace,
-			Finalizers:  []string{worktrees.VolumeProtectionFinalizer},
-			Annotations: annotations,
-			Labels: map[string]string{
-				worktreeManagedByLabel:  worktreeManagedByValue,
-				worktreeRepositoryLabel: worktree.Spec.RepositoryRef.Name,
-			},
+		Name:        claimName,
+		Namespace:   worktree.Namespace,
+		Finalizers:  []string{worktrees.VolumeProtectionFinalizer},
+		Annotations: annotations,
+		Labels: map[string]string{
+			worktreeManagedByLabel:  worktreeManagedByValue,
+			worktreeRepositoryLabel: worktree.Spec.RepositoryRef.Name,
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      slices.Clone(plan.AccessModes),
@@ -871,17 +869,15 @@ func worktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimName, ru
 	allowPrivilegeEscalation := false
 
 	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      worktreeBootstrapJobName(worktree),
-			Namespace: worktree.Namespace,
-			Annotations: map[string]string{
-				worktreePathAnnotation: workerMountPath,
-			},
-			Labels: map[string]string{
-				worktreeManagedByLabel:  worktreeManagedByValue,
-				worktreeRepositoryLabel: worktree.Spec.RepositoryRef.Name,
-				worktreeUIDLabel:        string(worktree.UID),
-			},
+		Name:      worktreeBootstrapJobName(worktree),
+		Namespace: worktree.Namespace,
+		Annotations: map[string]string{
+			worktreePathAnnotation: workerMountPath,
+		},
+		Labels: map[string]string{
+			worktreeManagedByLabel:  worktreeManagedByValue,
+			worktreeRepositoryLabel: worktree.Spec.RepositoryRef.Name,
+			worktreeUIDLabel:        string(worktree.UID),
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            &backoffLimit,
@@ -906,9 +902,9 @@ func worktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimName, ru
 					}},
 					Volumes: []corev1.Volume{{
 						Name: workerVolumeName,
-						VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 							ClaimName: claimName,
-						}},
+						},
 					}},
 				},
 			},

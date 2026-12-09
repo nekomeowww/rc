@@ -59,7 +59,7 @@ func TestProcessClientRejectsDeletingOrFencedOwnerBeforeCreatingResources(t *tes
 			require.NoError(t, corev1.AddToScheme(scheme))
 			require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-			workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "owner", Namespace: "development", UID: "owner-uid"}}
+			workspace := &workspacesv1alpha1.Workspace{Name: "owner", Namespace: "development", UID: "owner-uid"}
 
 			if deleting {
 				stamp := metav1.Now()

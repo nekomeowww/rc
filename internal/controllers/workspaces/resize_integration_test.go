@@ -25,12 +25,12 @@ import (
 
 var _ = Describe("Workspace and WorkspaceEnvironment resize API and reconciliation", func() {
 	It("enforces monotonic storage size via CRD CEL validation", func() {
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "resize-cel-"}}
+		namespace := &corev1.Namespace{GenerateName: "resize-cel-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "ws-cel", Namespace: namespace.Name},
+			Name: "ws-cel", Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Storage: &workspacesv1alpha1.PersistentStorageSpec{
 					Size: resource.MustParse("20Gi"),
@@ -46,7 +46,7 @@ var _ = Describe("Workspace and WorkspaceEnvironment resize API and reconciliati
 		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, workspace))).To(BeTrue())
 
 		environment := &workspacesv1alpha1.WorkspaceEnvironment{
-			ObjectMeta: metav1.ObjectMeta{Name: "env-cel", Namespace: namespace.Name},
+			Name: "env-cel", Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 				Storage: workspacesv1alpha1.PersistentStorageSpec{
 					Size: resource.MustParse("20Gi"),
@@ -83,12 +83,12 @@ var _ = Describe("Workspace and WorkspaceEnvironment resize API and reconciliati
 	})
 
 	It("resizes a running Workspace Pod via pods/resize and expands its Home PVC online", func() {
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "resize-live-"}}
+		namespace := &corev1.Namespace{GenerateName: "resize-live-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
 		storageClass := &storagev1.StorageClass{
-			ObjectMeta:           metav1.ObjectMeta{GenerateName: "expandable-sc-"},
+			GenerateName:         "expandable-sc-",
 			Provisioner:          "ebs.csi.aws.com",
 			VolumeBindingMode:    ptr.To(storagev1.VolumeBindingImmediate),
 			AllowVolumeExpansion: ptr.To(true),
@@ -97,7 +97,7 @@ var _ = Describe("Workspace and WorkspaceEnvironment resize API and reconciliati
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, storageClass)).To(Succeed()) })
 
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "ws-live", Namespace: namespace.Name},
+			Name: "ws-live", Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				OS:           corev1.Linux,
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,

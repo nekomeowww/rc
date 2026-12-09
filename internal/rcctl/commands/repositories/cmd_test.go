@@ -30,7 +30,7 @@ func TestRepositoryListRowsReportStatusAndSortByName(t *testing.T) {
 	updated := metav1.NewTime(time.Date(2026, time.August, 22, 1, 2, 3, 0, time.UTC))
 	repositories := []repositoriesv1alpha1.Repository{
 		{
-			ObjectMeta: metav1.ObjectMeta{Name: "zeta"},
+			Name: "zeta",
 			Spec: repositoriesv1alpha1.RepositorySpec{
 				Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: "ssh://git.example.com/zeta.git"}, Ref: "refs/heads/main",
 			},
@@ -39,7 +39,7 @@ func TestRepositoryListRowsReportStatusAndSortByName(t *testing.T) {
 				Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue}},
 			},
 		},
-		{ObjectMeta: metav1.ObjectMeta{Name: "alpha"}},
+		{Name: "alpha"},
 	}
 
 	rows := repositoryListRows(repositories)
@@ -105,7 +105,7 @@ func TestRepositoryDeleteRemovesRepository(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: deleteTestName, Namespace: listTestNamespace},
+		Name: deleteTestName, Namespace: listTestNamespace,
 	}).Build()
 
 	err := runRepositoryDelete(context.Background(), kubeClient, listTestNamespace, deleteTestName)

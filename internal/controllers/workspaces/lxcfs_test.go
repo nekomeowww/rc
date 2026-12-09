@@ -10,7 +10,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -67,7 +66,7 @@ func TestLXCFSDirAppliesOnlyToLinuxWorkspaces(t *testing.T) {
 				LXCFSDir:           testLXCFSDir,
 			}
 			workspace := &workspacesv1alpha1.Workspace{
-				ObjectMeta: metav1.ObjectMeta{Name: "lxcfs", Namespace: "runtime-test", UID: "lxcfs-uid"},
+				Name: "lxcfs", Namespace: "runtime-test", UID: "lxcfs-uid",
 				Spec: workspacesv1alpha1.WorkspaceSpec{
 					OS:      test.os,
 					Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},

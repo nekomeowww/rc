@@ -77,12 +77,12 @@ func TestWorkspaceHomeReportsWaitForFirstConsumer(t *testing.T) {
 
 			mode := test.mode
 			class := &storagev1.StorageClass{
-				ObjectMeta:        metav1.ObjectMeta{Name: "local-path"},
+				Name:              "local-path",
 				Provisioner:       "rancher.io/local-path",
 				VolumeBindingMode: &mode,
 			}
 			workspace := &workspacesv1alpha1.Workspace{
-				ObjectMeta: metav1.ObjectMeta{Name: "local-home", Namespace: testNamespace, UID: types.UID("local-home-uid")},
+				Name: "local-home", Namespace: testNamespace, UID: types.UID("local-home-uid"),
 				Spec: workspacesv1alpha1.WorkspaceSpec{
 					Image: testRuntimeImage,
 					Storage: &workspacesv1alpha1.PersistentStorageSpec{

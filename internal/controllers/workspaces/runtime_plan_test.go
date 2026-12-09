@@ -21,7 +21,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const runtimePlanPodName = "runtime"
@@ -40,7 +39,7 @@ func TestTerminalRuntimePlanIgnoresOtherStates(t *testing.T) {
 func TestTerminalRuntimePlanWaitsForBoundExecutions(t *testing.T) {
 	t.Parallel()
 
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: runtimePlanPodName, UID: "first"}, Status: corev1.PodStatus{Phase: corev1.PodFailed}}
+	pod := &corev1.Pod{Name: runtimePlanPodName, UID: "first", Status: corev1.PodStatus{Phase: corev1.PodFailed}}
 	before := pod.DeepCopy()
 	plan := planTerminalRuntime(pod, true)
 	require.False(t, plan.replace)
@@ -54,8 +53,8 @@ func TestRuntimeDiagnosisRetainsGracefulEvictionAndInitializerExit(t *testing.T)
 	t.Parallel()
 
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: runtimePlanPodName, UID: "uid"},
-		Spec:       corev1.PodSpec{NodeName: "disk-pressure-node"},
+		Name: runtimePlanPodName, UID: "uid",
+		Spec: corev1.PodSpec{NodeName: "disk-pressure-node"},
 		Status: corev1.PodStatus{
 			Phase:             corev1.PodSucceeded,
 			Conditions:        []corev1.PodCondition{{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue, Reason: "TerminationByKubelet", Message: "ephemeral-storage exhausted"}},

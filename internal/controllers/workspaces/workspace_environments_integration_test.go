@@ -33,7 +33,7 @@ var _ = Describe("Workspaces with several environments", func() {
 	BeforeEach(func() {
 		Expect(repositoriesv1alpha1.AddToScheme(k8sClient.Scheme())).To(Succeed())
 
-		object := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "workspace-environments-"}}
+		object := &corev1.Namespace{GenerateName: "workspace-environments-"}
 		Expect(k8sClient.Create(ctx, object)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, object)).To(Succeed()) })
 
@@ -43,7 +43,7 @@ var _ = Describe("Workspaces with several environments", func() {
 	// createEnvironment creates an Environment and publishes its status.
 	createEnvironment := func(name string, scope workspacesv1alpha1.EnvironmentScope, revision workspacesv1alpha1.EnvironmentRevision) *workspacesv1alpha1.WorkspaceEnvironment {
 		environment := &workspacesv1alpha1.WorkspaceEnvironment{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			Name: name, Namespace: namespace,
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 				Scope:   scope,
 				Image:   testRuntimeImage,
@@ -66,13 +66,13 @@ var _ = Describe("Workspaces with several environments", func() {
 	}
 	createEnvSpec := func(name, spec string) {
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: spec},
+			Name: name, Namespace: namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: spec},
 		})).To(Succeed())
 	}
 	createWorkspace := func(entries ...workspacesv1alpha1.WorkspaceEnvironmentReference) types.NamespacedName {
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: namespace},
+			Name: "dev", Namespace: namespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Environments: entries,
 				Storage:      &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
@@ -331,7 +331,7 @@ var _ = Describe("Workspaces with several environments", func() {
 		}),
 		Entry("an environment for another OS", reasonEnvironmentOSMismatch, func() []workspacesv1alpha1.WorkspaceEnvironmentReference {
 			environment := &workspacesv1alpha1.WorkspaceEnvironment{
-				ObjectMeta: metav1.ObjectMeta{Name: "winget", Namespace: namespace},
+				Name: "winget", Namespace: namespace,
 				Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 					OS:      corev1.Windows,
 					Scope:   workspacesv1alpha1.EnvironmentScopePrefix,

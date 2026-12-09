@@ -197,9 +197,9 @@ func TestWorkspaceDeletionBlockedNamesBlockers(t *testing.T) {
 
 	fixture := newRuntimeRecoveryFixture(t)
 	execution := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "still-running", Namespace: fixture.workspace.Namespace},
-		Spec:       workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: fixture.workspace.Name}, Command: []string{testTrueValue}},
-		Status:     workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning},
+		Name: "still-running", Namespace: fixture.workspace.Namespace,
+		Spec:   workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: fixture.workspace.Name}, Command: []string{testTrueValue}},
+		Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning},
 	}
 	require.NoError(t, fixture.client.Create(fixture.ctx, execution))
 	fixture.workspace.Finalizers = append(fixture.workspace.Finalizers, foreignFinalizer)
@@ -239,8 +239,8 @@ func TestEnvironmentStorageReadyReportsBoundAndLost(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "storage-env", Namespace: testNamespace, UID: "storage-env-uid"},
-		Spec:       workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRuntimeImage, Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")}},
+		Name: "storage-env", Namespace: testNamespace, UID: "storage-env-uid",
+		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRuntimeImage, Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")}},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment, &corev1.PersistentVolumeClaim{}).WithObjects(environment).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 	reconciler := &WorkspaceEnvironmentReconciler{Client: kube, Scheme: scheme}

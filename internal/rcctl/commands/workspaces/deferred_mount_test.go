@@ -38,11 +38,11 @@ func TestApplyDeferredWorktreeMount(t *testing.T) {
 			require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 			require.NoError(t, coordinationv1.AddToScheme(scheme))
 
-			workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
+			workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}
 			worktree := &repositoriesv1alpha1.Worktree{
-				ObjectMeta: metav1.ObjectMeta{Name: "deferred", Namespace: testWorkspaceNamespace, UID: testWorktreeUID, Generation: 2,
-					Labels: map[string]string{worktrees.GeneratedForLabel: scenario.owner}},
-				Spec: repositoriesv1alpha1.WorktreeSpec{Branch: "feature"},
+				Name: "deferred", Namespace: testWorkspaceNamespace, UID: testWorktreeUID, Generation: 2,
+				Labels: map[string]string{worktrees.GeneratedForLabel: scenario.owner},
+				Spec:   repositoriesv1alpha1.WorktreeSpec{Branch: "feature"},
 				Status: repositoriesv1alpha1.WorktreeStatus{ObservedGeneration: 2, VolumeClaimName: "child", Conditions: []metav1.Condition{{
 					Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionTrue, ObservedGeneration: scenario.volumeGeneration, Reason: "VolumeReady",
 				}}},

@@ -168,8 +168,8 @@ func ParseSSHUsername(raw string) (string, string, error) {
 	}
 
 	target := raw
-	if at := strings.LastIndex(raw, "@"); at >= 0 {
-		target = raw[at+1:]
+	if _, after, ok := strings.CutLast(raw, "@"); ok {
+		target = after
 	}
 
 	parts := strings.Split(target, ".")

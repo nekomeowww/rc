@@ -66,20 +66,19 @@ func TestControllerUpgradeReplacesIdleWorkspaceRuntime(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "upgrade", Namespace: testNamespace, UID: types.UID("upgrade-uid")},
+		Name: "upgrade", Namespace: testNamespace, UID: types.UID("upgrade-uid"),
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Image:   testRunnerImage,
 			Storage: &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("20Gi")},
 		},
 	}
 	home := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}}},
-		Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	oldPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: workspace.Name, Namespace: workspace.Namespace, Annotations: map[string]string{workspaceTopologyAnnotation: "platform-v2"},
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: workspacesv1alpha1.GroupVersion.String(), Kind: "Workspace", Name: workspace.Name, UID: workspace.UID, Controller: boolPointer(true)}},
-		},
+		Name: workspace.Name, Namespace: workspace.Namespace, Annotations: map[string]string{workspaceTopologyAnnotation: "platform-v2"},
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: workspacesv1alpha1.GroupVersion.String(), Kind: "Workspace", Name: workspace.Name, UID: workspace.UID, Controller: boolPointer(true)}},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(workspace, home, oldPod).WithObjects(workspace, home, oldPod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
@@ -112,7 +111,7 @@ func TestHotWorktreeMountKeepsRuntimeAndActiveProcess(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "hot-workspace", Namespace: testNamespace, UID: types.UID("workspace-uid")},
+		Name: "hot-workspace", Namespace: testNamespace, UID: types.UID("workspace-uid"),
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Image: testRunnerImage,
 			Storage: &workspacesv1alpha1.PersistentStorageSpec{
@@ -121,8 +120,8 @@ func TestHotWorktreeMountKeepsRuntimeAndActiveProcess(t *testing.T) {
 		},
 	}
 	home := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}}},
-		Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(workspace, home, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}, &repositoriesv1alpha1.Worktree{}).
@@ -145,7 +144,7 @@ func TestHotWorktreeMountKeepsRuntimeAndActiveProcess(t *testing.T) {
 	require.NoError(t, kubeClient.Status().Update(ctx, runtimePod))
 
 	process := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "active", Namespace: workspace.Namespace},
+		Name: "active", Namespace: workspace.Namespace,
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name},
 			Command:   []string{"sleep", "3600"},
@@ -155,7 +154,7 @@ func TestHotWorktreeMountKeepsRuntimeAndActiveProcess(t *testing.T) {
 	require.NoError(t, kubeClient.Create(ctx, process))
 	require.NoError(t, kubeClient.Status().Update(ctx, process))
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: "new-worktree", Namespace: workspace.Namespace, UID: types.UID("worktree-uid")},
+		Name: "new-worktree", Namespace: workspace.Namespace, UID: types.UID("worktree-uid"),
 		Status: repositoriesv1alpha1.WorktreeStatus{
 			VolumeClaimName: "new-worktree", WorktreePath: repositoryRootMountPath,
 			Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, Reason: "Ready"}},
@@ -221,10 +220,10 @@ func TestFailedHotMountCreatesCleanupPodWithoutPVC(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "mount-workspace", Namespace: testNamespace, UID: types.UID("workspace-uid")},
+		Name: "mount-workspace", Namespace: testNamespace, UID: types.UID("workspace-uid"),
 	}
 	helper := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "workspace-hot-test", Namespace: testNamespace},
+		Name: "workspace-hot-test", Namespace: testNamespace,
 		Spec: corev1.PodSpec{
 			NodeName: "node-a",
 			Containers: []corev1.Container{{Env: []corev1.EnvVar{
@@ -265,8 +264,8 @@ func TestExitedHotMountIsRemountedAfterCleanup(t *testing.T) {
 	t.Parallel()
 	fixture := newAdmissionFixture(t, true)
 	runtimePod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace, UID: types.UID("runtime-uid")},
-		Spec:       corev1.PodSpec{NodeName: "remount-node"},
+		Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace, UID: types.UID("runtime-uid"),
+		Spec: corev1.PodSpec{NodeName: "remount-node"},
 		Status: corev1.PodStatus{
 			Phase:      corev1.PodRunning,
 			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},

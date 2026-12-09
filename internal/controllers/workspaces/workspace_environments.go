@@ -461,10 +461,10 @@ func (resolved *resolvedWorkspace) mountEnvironments(workspace *workspacesv1alph
 	if replays && resolved.envToolsImage != "" {
 		resolved.volumes = append(resolved.volumes, corev1.Volume{
 			Name: environmentToolsVolumeName,
-			VolumeSource: corev1.VolumeSource{Image: &corev1.ImageVolumeSource{
+			Image: &corev1.ImageVolumeSource{
 				Reference:  resolved.envToolsImage,
 				PullPolicy: corev1.PullIfNotPresent,
-			}},
+			},
 		})
 		// NOTICE: the env-tools image keeps its files under
 		// EnvToolsDirectory, and an image volume mounts the image's root.
@@ -478,9 +478,9 @@ func (resolved *resolvedWorkspace) mountEnvironments(workspace *workspacesv1alph
 
 	resolved.volumes = append(resolved.volumes, corev1.Volume{
 		Name: environmentConfigVolumeName,
-		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: environmentConfigMapName(workspace)},
-		}},
+		ConfigMap: &corev1.ConfigMapVolumeSource{
+			Name: environmentConfigMapName(workspace),
+		},
 	})
 	resolved.volumeMounts = append(resolved.volumeMounts, corev1.VolumeMount{
 		Name:      environmentConfigVolumeName,
@@ -562,7 +562,7 @@ func (r *WorkspaceReconciler) reconcileEnvironmentConfigMap(ctx context.Context,
 
 	data[environmentActivationKey] = string(encoded)
 
-	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: environmentConfigMapName(workspace), Namespace: workspace.Namespace}}
+	configMap := &corev1.ConfigMap{Name: environmentConfigMapName(workspace), Namespace: workspace.Namespace}
 
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, configMap, func() error {
 		configMap.Labels = map[string]string{workspaceManagedByLabel: workspace.Name}
@@ -614,13 +614,11 @@ func (r *WorkspaceReconciler) createEnvironmentClaim(ctx context.Context, worksp
 	volumeMode := prefix.storage.VolumeModeOrDefault()
 
 	claim := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      prefix.pinned.VolumeClaimName,
-			Namespace: workspace.Namespace,
-			Labels:    map[string]string{workspaceManagedByLabel: workspace.Name},
-			Annotations: map[string]string{
-				workspaceRevisionAnnotation: strconv.FormatInt(prefix.pinned.Revision, 10),
-			},
+		Name:      prefix.pinned.VolumeClaimName,
+		Namespace: workspace.Namespace,
+		Labels:    map[string]string{workspaceManagedByLabel: workspace.Name},
+		Annotations: map[string]string{
+			workspaceRevisionAnnotation: strconv.FormatInt(prefix.pinned.Revision, 10),
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      prefix.storage.AccessModesOrDefault(),

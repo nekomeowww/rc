@@ -69,9 +69,9 @@ func TestWorkspaceTerminalRuntimeRecovery(t *testing.T) {
 
 				if active {
 					process := &workspacesv1alpha1.WorkspaceExec{
-						ObjectMeta: metav1.ObjectMeta{Name: "bound-execution", Namespace: workspace.Namespace, UID: "exec-uid"},
-						Spec:       workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{"cat"}},
-						Status:     workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning, RuntimePodName: pod.Name, RuntimePodUID: string(pod.UID)},
+						Name: "bound-execution", Namespace: workspace.Namespace, UID: "exec-uid",
+						Spec:   workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{"cat"}},
+						Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning, RuntimePodName: pod.Name, RuntimePodUID: string(pod.UID)},
 					}
 					require.NoError(t, kubeClient.Create(ctx, process))
 				}
@@ -142,11 +142,11 @@ func TestWorkspaceExecTerminalPodBecomesLost(t *testing.T) {
 			require.NoError(t, corev1.AddToScheme(scheme))
 			require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "dead", Namespace: testNamespace, UID: "dead-uid"}, Status: corev1.PodStatus{Phase: corev1.PodSucceeded}}
+			pod := &corev1.Pod{Name: "dead", Namespace: testNamespace, UID: "dead-uid", Status: corev1.PodStatus{Phase: corev1.PodSucceeded}}
 			process := &workspacesv1alpha1.WorkspaceExec{
-				ObjectMeta: metav1.ObjectMeta{Name: "bound", Namespace: testNamespace, UID: "process-uid", Finalizers: []string{executionFinalizer}},
-				Spec:       workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: "unready-workspace"}},
-				Status:     workspacesv1alpha1.WorkspaceExecStatus{Phase: phase, RuntimePodName: pod.Name, RuntimePodUID: string(pod.UID)},
+				Name: "bound", Namespace: testNamespace, UID: "process-uid", Finalizers: []string{executionFinalizer},
+				Spec:   workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: "unready-workspace"}},
+				Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: phase, RuntimePodName: pod.Name, RuntimePodUID: string(pod.UID)},
 			}
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(process, pod).WithObjects(process, pod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 			processRuntime := &recordingProcessRuntime{}
@@ -187,15 +187,15 @@ func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "recovery", Namespace: testNamespace, UID: "workspace-uid"},
+		Name: "recovery", Namespace: testNamespace, UID: "workspace-uid",
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning, Image: testRuntimeImage,
 			Storage: &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")},
 		},
 	}
 	home := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}}},
-		Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(workspace, &workspacesv1alpha1.WorkspaceExec{}, home, &corev1.Pod{}).
@@ -224,7 +224,7 @@ func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
 func (fixture *runtimeRecoveryFixture) admitWriter(t *testing.T, name string) *repositoriesv1alpha1.Worktree {
 	t.Helper()
 
-	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: fixture.workspace.Namespace, UID: types.UID(name + "-uid")}}
+	worktree := &repositoriesv1alpha1.Worktree{Name: name, Namespace: fixture.workspace.Namespace, UID: types.UID(name + "-uid")}
 	require.NoError(t, fixture.client.Create(fixture.ctx, worktree))
 	reason, message, err := fixture.reconciler.admitWorktreeMounts(fixture.ctx, fixture.workspace, []*repositoriesv1alpha1.Worktree{worktree}, map[string]holdset.Mode{name: worktrees.Write})
 	require.NoError(t, err)
@@ -333,12 +333,11 @@ func TestAbsentRuntimeKeepsWriterUntilOrphanMountIsGone(t *testing.T) {
 
 	fixture := newRuntimeRecoveryFixture(t)
 	worktree := fixture.admitWriter(t, "orphan-worktree")
-	helper := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+	helper := &corev1.Pod{
 		Name: "orphan-helper", Namespace: fixture.workspace.Namespace,
 		Labels:          map[string]string{workspaceManagedByLabel: fixture.workspace.Name, hotMountHelperLabel: hotMountLabelValue},
 		OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: boolPointer(true)}},
-		Finalizers:      []string{"test/hold-mount"},
-	}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+		Finalizers:      []string{"test/hold-mount"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	require.NoError(t, fixture.client.Create(fixture.ctx, helper))
 	require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
 	fixture.reconcile(t)
@@ -385,12 +384,11 @@ func TestRuntimeReplacementReadsMountAbsenceFromAPI(t *testing.T) {
 	t.Parallel()
 
 	fixture := newRuntimeRecoveryFixture(t)
-	helper := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+	helper := &corev1.Pod{
 		Name: "lagging-helper", Namespace: fixture.workspace.Namespace,
 		Labels:          map[string]string{workspaceManagedByLabel: fixture.workspace.Name, hotMountHelperLabel: hotMountLabelValue},
 		OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: boolPointer(true)}},
-		Finalizers:      []string{"test/mounted"},
-	}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+		Finalizers:      []string{"test/mounted"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	require.NoError(t, fixture.client.Create(fixture.ctx, helper))
 	require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
 	fixture.reconciler.APIReader = fixture.client
@@ -406,9 +404,9 @@ func TestQueuedExecutionDoesNotBlockTerminalRuntimeReplacement(t *testing.T) {
 
 	fixture := newRuntimeRecoveryFixture(t)
 	queued := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "unbound", Namespace: fixture.workspace.Namespace},
-		Spec:       workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: fixture.workspace.Name}},
-		Status:     workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhasePending},
+		Name: "unbound", Namespace: fixture.workspace.Namespace,
+		Spec:   workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: fixture.workspace.Name}},
+		Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhasePending},
 	}
 	require.NoError(t, fixture.client.Create(fixture.ctx, queued))
 	fixture.pod.Status.Phase = corev1.PodFailed
@@ -512,7 +510,7 @@ func TestWorkspaceExecDoesNotStartWhenClaimedRuntimeTerminates(t *testing.T) {
 	fixture.setPodReady(t, "claimed-runtime")
 	fixture.reconcile(t)
 	process := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "claim-race", Namespace: fixture.workspace.Namespace, UID: "exec-uid", Finalizers: []string{executionFinalizer}},
+		Name: "claim-race", Namespace: fixture.workspace.Namespace, UID: "exec-uid", Finalizers: []string{executionFinalizer},
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: fixture.workspace.Name},
 			Command:   []string{"cat"},

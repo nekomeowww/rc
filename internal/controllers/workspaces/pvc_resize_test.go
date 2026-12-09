@@ -52,12 +52,10 @@ func TestWorkspacePVCExpansion(t *testing.T) {
 		require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:       testResizeWorkspaceName,
-				Namespace:  testNamespace,
-				UID:        types.UID("workspace-uid"),
-				Finalizers: []string{workspaceFinalizer},
-			},
+			Name:       testResizeWorkspaceName,
+			Namespace:  testNamespace,
+			UID:        types.UID("workspace-uid"),
+			Finalizers: []string{workspaceFinalizer},
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				OS:           corev1.Linux,
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
@@ -72,11 +70,9 @@ func TestWorkspacePVCExpansion(t *testing.T) {
 		}
 
 		home := &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      testResizeHomeClaimName,
-				Namespace: testNamespace,
-				Labels:    map[string]string{workspaceManagedByLabel: workspace.Name},
-			},
+			Name:      testResizeHomeClaimName,
+			Namespace: testNamespace,
+			Labels:    map[string]string{workspaceManagedByLabel: workspace.Name},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				Resources: corev1.VolumeResourceRequirements{
 					Requests: corev1.ResourceList{
@@ -146,7 +142,7 @@ func TestWorkspacePVCExpansion(t *testing.T) {
 		require.NoError(t, corev1.AddToScheme(scheme))
 
 		claim := &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{Name: testResizeHomeClaimName, Namespace: testNamespace},
+			Name: testResizeHomeClaimName, Namespace: testNamespace,
 			Spec: corev1.PersistentVolumeClaimSpec{
 				Resources: corev1.VolumeResourceRequirements{
 					Requests: corev1.ResourceList{
@@ -182,11 +178,9 @@ func TestWorkspaceEnvironmentPVCExpansion(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "py-env",
-			Namespace: testNamespace,
-			UID:       types.UID("env-uid"),
-		},
+		Name:      "py-env",
+		Namespace: testNamespace,
+		UID:       types.UID("env-uid"),
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			OS:    corev1.Linux,
 			Image: testResizeRunnerImageRef,

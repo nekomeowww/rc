@@ -679,7 +679,7 @@ func (r *ActorReconciler) ensureRunnerCredential(ctx context.Context, actor *wor
 		return false, err
 	}
 
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}
+	secret := &corev1.Secret{Namespace: key.Namespace, Name: key.Name}
 
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		secret.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentActor}
@@ -795,23 +795,23 @@ func actorRunnerPod(actor *workspacesv1alpha1.Actor, config Config, proxy *works
 		},
 		Volumes: []corev1.Volume{
 			{
-				Name:         needyDataVolume,
-				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+				Name:     needyDataVolume,
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
 			{
-				Name:         needyStateVolume,
-				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+				Name:     needyStateVolume,
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
 			{
-				Name:         needyRuntimeVolume,
-				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}},
+				Name:     needyRuntimeVolume,
+				EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory},
 			},
 			{
 				Name: "credential",
-				VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				Secret: &corev1.SecretVolumeSource{
 					SecretName:  actorCredentialSecretName(actor),
 					DefaultMode: new(int32(0o440)),
-				}},
+				},
 			},
 		},
 	}
@@ -820,7 +820,7 @@ func actorRunnerPod(actor *workspacesv1alpha1.Actor, config Config, proxy *works
 		// with the Pod's fsGroup is the narrowest a Secret volume gives.
 		spec.Volumes = append(spec.Volumes, corev1.Volume{
 			Name: actorProxyVolume,
-			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			Secret: &corev1.SecretVolumeSource{
 				SecretName: reference.Name,
 				Items: []corev1.KeyToPath{
 					{
@@ -829,7 +829,7 @@ func actorRunnerPod(actor *workspacesv1alpha1.Actor, config Config, proxy *works
 					},
 				},
 				DefaultMode: new(int32(0o440)),
-			}},
+			},
 		})
 		spec.Containers[0].VolumeMounts = append(spec.Containers[0].VolumeMounts, corev1.VolumeMount{
 			Name:      actorProxyVolume,
@@ -841,18 +841,16 @@ func actorRunnerPod(actor *workspacesv1alpha1.Actor, config Config, proxy *works
 	applyNeedyKVM(&spec, config)
 
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: actor.Namespace,
-			Name:      actorPodName(actor),
-			Labels: map[string]string{
-				workspacesv1alpha1.NeedyComponentLabel: needyComponentActor,
-				workspacesv1alpha1.NeedyActorLabel:     actor.Name,
-				appNameLabel:                           needyAppName,
-			},
-			// A node consolidation would end the run.
-			Annotations: map[string]string{"karpenter.sh/do-not-disrupt": annotationTrue},
+		Namespace: actor.Namespace,
+		Name:      actorPodName(actor),
+		Labels: map[string]string{
+			workspacesv1alpha1.NeedyComponentLabel: needyComponentActor,
+			workspacesv1alpha1.NeedyActorLabel:     actor.Name,
+			appNameLabel:                           needyAppName,
 		},
-		Spec: spec,
+		// A node consolidation would end the run.
+		Annotations: map[string]string{"karpenter.sh/do-not-disrupt": annotationTrue},
+		Spec:        spec,
 	}
 }
 
@@ -878,7 +876,7 @@ func (r *ActorReconciler) ensureProxyPolicy(ctx context.Context, actor *workspac
 		return err
 	}
 
-	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: actor.Namespace, Name: desired.Name}}
+	policy := &networkingv1.NetworkPolicy{Namespace: actor.Namespace, Name: desired.Name}
 
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, policy, func() error {
 		policy.Labels = desired.Labels

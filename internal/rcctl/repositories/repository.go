@@ -81,11 +81,9 @@ func (c *RepositoryClient) Clone(ctx context.Context, request CloneRequest) (*re
 	}
 
 	repository := &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: request.Namespace,
-			Labels:    request.Labels,
-		},
+		Name:      name,
+		Namespace: request.Namespace,
+		Labels:    request.Labels,
 		Spec: repositoriesv1alpha1.RepositorySpec{
 			Remote: repositoriesv1alpha1.RepositoryRemoteSpec{
 				URL: request.URL,

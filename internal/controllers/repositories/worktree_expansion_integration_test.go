@@ -12,7 +12,6 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -28,12 +27,12 @@ import (
 
 var _ = Describe("Worktree clone expansion", func() {
 	It("clones at the source size and expands the bound claim through the API server's resize admission", func() {
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "worktree-expand-"}}
+		namespace := &corev1.Namespace{GenerateName: "worktree-expand-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
 		class := &storagev1.StorageClass{
-			ObjectMeta:           metav1.ObjectMeta{GenerateName: "expandable-"},
+			GenerateName:         "expandable-",
 			Provisioner:          testCSIProvisioner,
 			AllowVolumeExpansion: new(true),
 		}
@@ -82,7 +81,7 @@ var _ = Describe("Worktree clone expansion", func() {
 
 		size := resource.MustParse("3Gi")
 		worktree := &repositoriesv1alpha1.Worktree{
-			ObjectMeta: metav1.ObjectMeta{Name: "expand-child", Namespace: namespace.Name},
+			Name: "expand-child", Namespace: namespace.Name,
 			Spec: repositoriesv1alpha1.WorktreeSpec{
 				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name},
 				Storage:       &repositoriesv1alpha1.WorktreeStorageSpec{Size: &size},

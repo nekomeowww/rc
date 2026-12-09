@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -37,8 +36,8 @@ func TestWorktreeDeletionWaitsForPendingClaim(t *testing.T) {
 			kube, repository, _ := syncFixture(t)
 
 			worktree := &repositoriesv1alpha1.Worktree{
-				ObjectMeta: metav1.ObjectMeta{Name: testWorktreeName, Namespace: repository.Namespace, UID: "pending-worktree", Finalizers: []string{worktreeDeletionFinalizer}},
-				Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}},
+				Name: testWorktreeName, Namespace: repository.Namespace, UID: "pending-worktree", Finalizers: []string{worktreeDeletionFinalizer},
+				Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}},
 			}
 			if scenario.recorded {
 				worktree.Status.VolumeClaimName = scenario.claimName

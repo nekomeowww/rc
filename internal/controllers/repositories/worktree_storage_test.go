@@ -48,19 +48,19 @@ func cloneStorageFixture(t *testing.T) (client.WithWatch, *repositoriesv1alpha1.
 	require.NoError(t, storagev1.AddToScheme(scheme))
 
 	repository := &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: cloneStorageTestParent, Namespace: metav1.NamespaceDefault, UID: "parent-uid", Generation: 1},
-		Spec:       repositoriesv1alpha1.RepositorySpec{Storage: repositoriesv1alpha1.RepositoryStorageSpec{StorageClassName: cloneStorageTestClass, Size: resource.MustParse("60Gi")}},
-		Status:     repositoriesv1alpha1.RepositoryStatus{VolumeClaimName: cloneStorageTestParent, ObservedGeneration: 1, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}},
+		Name: cloneStorageTestParent, Namespace: metav1.NamespaceDefault, UID: "parent-uid", Generation: 1,
+		Spec:   repositoriesv1alpha1.RepositorySpec{Storage: repositoriesv1alpha1.RepositoryStorageSpec{StorageClassName: cloneStorageTestClass, Size: resource.MustParse("60Gi")}},
+		Status: repositoriesv1alpha1.RepositoryStatus{VolumeClaimName: cloneStorageTestParent, ObservedGeneration: 1, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}},
 	}
 	class := cloneStorageTestClass
 	source := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: cloneStorageTestParent, Namespace: metav1.NamespaceDefault},
-		Spec:       corev1.PersistentVolumeClaimSpec{StorageClassName: &class, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("60Gi")}}},
-		Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound, Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("60Gi")}},
+		Name: cloneStorageTestParent, Namespace: metav1.NamespaceDefault,
+		Spec:   corev1.PersistentVolumeClaimSpec{StorageClassName: &class, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("60Gi")}}},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound, Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("60Gi")}},
 	}
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: "clone-storage-child", Namespace: metav1.NamespaceDefault, UID: "child-uid", Generation: 1},
-		Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: cloneStorageTestParent}},
+		Name: "clone-storage-child", Namespace: metav1.NamespaceDefault, UID: "child-uid", Generation: 1,
+		Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: cloneStorageTestParent}},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(worktree, source, repository).WithObjects(repository, source, worktree).Build()
 
@@ -288,7 +288,7 @@ func TestWorktreeCloneLargerThanSourceExpandsAfterBind(t *testing.T) {
 	ctx := t.Context()
 	c, _, _, worktree := cloneStorageFixture(t)
 	require.NoError(t, c.Create(ctx, &storagev1.StorageClass{
-		ObjectMeta:           metav1.ObjectMeta{Name: cloneStorageTestClass},
+		Name:                 cloneStorageTestClass,
 		Provisioner:          testCSIProvisioner,
 		AllowVolumeExpansion: new(true),
 	}))
@@ -362,7 +362,7 @@ func TestWorktreeCloneExpansionWaitsForCapacityOrReportsResizeErrors(t *testing.
 			ctx := t.Context()
 			c, _, _, worktree := cloneStorageFixture(t)
 			require.NoError(t, c.Create(ctx, &storagev1.StorageClass{
-				ObjectMeta:           metav1.ObjectMeta{Name: cloneStorageTestClass},
+				Name:                 cloneStorageTestClass,
 				Provisioner:          testCSIProvisioner,
 				AllowVolumeExpansion: new(true),
 			}))

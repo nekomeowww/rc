@@ -26,7 +26,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	storagev1 "k8s.io/api/storage/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -73,16 +72,12 @@ func TestNewFakeClient(t *testing.T) {
 		t.Parallel()
 
 		ws := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "demo",
-				Namespace: "default",
-			},
+			Name:      "demo",
+			Namespace: "default",
 		}
 		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "demo-pod",
-				Namespace: "default",
-			},
+			Name:      "demo-pod",
+			Namespace: "default",
 		}
 
 		cl := NewFakeClient(t, ws, pod)

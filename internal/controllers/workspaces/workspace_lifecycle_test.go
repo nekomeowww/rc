@@ -26,7 +26,7 @@ const lifecycleExecutionName = "execution"
 
 func lifecycleWorkspace(now time.Time) *workspacesv1alpha1.Workspace {
 	return &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "lifecycle", Namespace: testNamespace, CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour)), Finalizers: []string{workspaceFinalizer}},
+		Name: "lifecycle", Namespace: testNamespace, CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour)), Finalizers: []string{workspaceFinalizer},
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState:         workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			IdleTimeout:          &metav1.Duration{Duration: time.Hour},
@@ -47,9 +47,9 @@ func lifecycleClient(t *testing.T, objects ...client.Object) client.Client {
 
 func lifecycleExec(workspace *workspacesv1alpha1.Workspace, phase workspacesv1alpha1.WorkspaceExecPhase) *workspacesv1alpha1.WorkspaceExec {
 	return &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: lifecycleExecutionName, Namespace: workspace.Namespace},
-		Spec:       workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{"true"}},
-		Status:     workspacesv1alpha1.WorkspaceExecStatus{Phase: phase},
+		Name: lifecycleExecutionName, Namespace: workspace.Namespace,
+		Spec:   workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{"true"}},
+		Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: phase},
 	}
 }
 
@@ -339,7 +339,7 @@ func TestAutomaticDeletionFencesDirectAPICreationAtDelete(t *testing.T) {
 	workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
 	workspace.Status.RuntimePodName = workspace.Name
 	workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue}}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: workspace.Name, Namespace: workspace.Namespace, UID: "runtime-uid"}}
+	pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace, UID: "runtime-uid"}
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -382,7 +382,7 @@ func TestAutomaticDeletionLosesToExecutionAdmissionBeforeClosure(t *testing.T) {
 	workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
 	workspace.Status.RuntimePodName = workspace.Name
 	workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue}}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: workspace.Name, Namespace: workspace.Namespace, UID: "runtime-uid"}}
+	pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace, UID: "runtime-uid"}
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))

@@ -23,7 +23,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -67,7 +66,7 @@ func needyTestScheme(t *testing.T) *runtime.Scheme {
 }
 func executorWorkspace() *workspacesv1alpha1.Workspace {
 	return &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: testExecutorName, Namespace: testNamespace, UID: "dev-uid"},
+		Name: testExecutorName, Namespace: testNamespace, UID: "dev-uid",
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Needy: &workspacesv1alpha1.WorkspaceNeedy{Executor: &workspacesv1alpha1.WorkspaceNeedyExecutor{}},
 		},

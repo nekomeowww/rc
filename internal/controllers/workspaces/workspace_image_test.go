@@ -162,7 +162,7 @@ func TestWorkspaceImageChangeAppliesToAReplacementPod(t *testing.T) {
 
 	// A Pod that is gone for another reason, such as an eviction, is
 	// replaced on the desired image.
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace}}
+	pod := &corev1.Pod{Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace}
 	require.NoError(t, fixture.client.Delete(fixture.ctx, pod))
 	fixture.reconcile(t)
 	assert.Equal(t, testUpgradedImage, fixture.runtimeContainerImage(t))
@@ -177,7 +177,7 @@ func TestEnvironmentWorkspaceKeepsItsCapturedImage(t *testing.T) {
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme))
 
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "prepared", Namespace: testNamespace},
+		Name: "prepared", Namespace: testNamespace,
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			Image: testUpgradedImage,
 			Storage: workspacesv1alpha1.PersistentStorageSpec{
@@ -199,7 +199,7 @@ func TestEnvironmentWorkspaceKeepsItsCapturedImage(t *testing.T) {
 		},
 	}
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "cloned", Namespace: testNamespace},
+		Name: "cloned", Namespace: testNamespace,
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: environment.Name}},
 			Image:        testUpgradedImage,

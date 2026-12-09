@@ -27,8 +27,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 )
 
@@ -61,10 +59,8 @@ var _ = Describe("Credential Controller", func() {
 			err := k8sClient.Get(ctx, typeNamespacedName, credential)
 			if err != nil && errors.IsNotFound(err) {
 				resource := &configsv1alpha1.Credential{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      resourceName,
-						Namespace: resourceNamespace,
-					},
+					Name:      resourceName,
+					Namespace: resourceNamespace,
 					Spec: configsv1alpha1.CredentialSpec{
 						Type: configsv1alpha1.CredentialTypeSSHPrivateKey,
 						SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{
@@ -122,7 +118,7 @@ var _ = Describe("Credential Controller", func() {
 	It("accepts each supported credential type with its matching payload", func() {
 		credentials := []*configsv1alpha1.Credential{
 			{
-				ObjectMeta: metav1.ObjectMeta{Name: "http-basic", Namespace: testNamespace},
+				Name: "http-basic", Namespace: testNamespace,
 				Spec: configsv1alpha1.CredentialSpec{
 					Type: configsv1alpha1.CredentialTypeHTTPBasicAuth,
 					HTTPBasicAuth: &configsv1alpha1.HTTPBasicAuthCredential{
@@ -135,7 +131,7 @@ var _ = Describe("Credential Controller", func() {
 				},
 			},
 			{
-				ObjectMeta: metav1.ObjectMeta{Name: "http-bearer", Namespace: testNamespace},
+				Name: "http-bearer", Namespace: testNamespace,
 				Spec: configsv1alpha1.CredentialSpec{
 					Type: configsv1alpha1.CredentialTypeHTTPBearerToken,
 					HTTPBearerToken: &configsv1alpha1.HTTPBearerTokenCredential{
@@ -147,7 +143,7 @@ var _ = Describe("Credential Controller", func() {
 				},
 			},
 			{
-				ObjectMeta: metav1.ObjectMeta{Name: "http-headers", Namespace: testNamespace},
+				Name: "http-headers", Namespace: testNamespace,
 				Spec: configsv1alpha1.CredentialSpec{
 					Type: configsv1alpha1.CredentialTypeHTTPHeaders,
 					HTTPHeaders: &configsv1alpha1.HTTPHeadersCredential{
@@ -173,10 +169,8 @@ var _ = Describe("Credential Controller", func() {
 
 	It("rejects an unsupported credential type", func() {
 		credential := &configsv1alpha1.Credential{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "unsupported-type",
-				Namespace: testNamespace,
-			},
+			Name:      "unsupported-type",
+			Namespace: testNamespace,
 			Spec: configsv1alpha1.CredentialSpec{
 				Type: "Password",
 				HTTPBasicAuth: &configsv1alpha1.HTTPBasicAuthCredential{
@@ -194,10 +188,8 @@ var _ = Describe("Credential Controller", func() {
 
 	It("rejects a credential payload that does not match its type", func() {
 		credential := &configsv1alpha1.Credential{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "mismatched-payload",
-				Namespace: testNamespace,
-			},
+			Name:      "mismatched-payload",
+			Namespace: testNamespace,
 			Spec: configsv1alpha1.CredentialSpec{
 				Type: configsv1alpha1.CredentialTypeHTTPBearerToken,
 				SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{
@@ -218,7 +210,7 @@ var _ = Describe("Credential Controller", func() {
 
 	It("requires trusted host keys for an SSH private key", func() {
 		credential := &configsv1alpha1.Credential{
-			ObjectMeta: metav1.ObjectMeta{Name: "ssh-without-known-hosts", Namespace: testNamespace},
+			Name: "ssh-without-known-hosts", Namespace: testNamespace,
 			Spec: configsv1alpha1.CredentialSpec{
 				Type: configsv1alpha1.CredentialTypeSSHPrivateKey,
 				SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{

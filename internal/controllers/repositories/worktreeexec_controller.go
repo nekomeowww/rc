@@ -389,7 +389,7 @@ func worktreeExecJob(exec *repositoriesv1alpha1.WorktreeExec, worktree *reposito
 	}
 
 	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: exec.Name, Namespace: exec.Namespace},
+		Name: exec.Name, Namespace: exec.Namespace,
 		Spec: batchv1.JobSpec{
 			BackoffLimit: &backoffLimit, TTLSecondsAfterFinished: &ttl,
 			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
@@ -399,7 +399,7 @@ func worktreeExecJob(exec *repositoriesv1alpha1.WorktreeExec, worktree *reposito
 					SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &allowPrivilegeEscalation, Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{allCapabilitiesDrop}}},
 					VolumeMounts:    []corev1.VolumeMount{{Name: workerVolumeName, MountPath: root}},
 				}},
-				Volumes: []corev1.Volume{{Name: workerVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName}}}},
+				Volumes: []corev1.Volume{{Name: workerVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName}}},
 			}},
 		},
 	}

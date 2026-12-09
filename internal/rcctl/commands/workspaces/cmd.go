@@ -168,7 +168,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			workspace := &workspacesv1alpha1.Workspace{
-				ObjectMeta: metav1.ObjectMeta{Name: args[0], Namespace: namespace, Labels: labels},
+				Name: args[0], Namespace: namespace, Labels: labels,
 				Spec: workspacesv1alpha1.WorkspaceSpec{
 					DesiredState:         workspacesv1alpha1.WorkspaceDesiredStateRunning,
 					RetentionPolicy:      workspacesv1alpha1.WorkspaceRetentionPolicyRetain,
@@ -462,7 +462,7 @@ func mountRepository(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, sele
 		err = topologyChangeFailure(cmd, result.stoppedProcesses, err)
 
 		if mount.WorktreeRef != nil {
-			worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: mount.WorktreeRef.Name, Namespace: namespace}}
+			worktree := &repositoriesv1alpha1.Worktree{Name: mount.WorktreeRef.Name, Namespace: namespace}
 
 			cleanupErr := clusterClient.Kube.Delete(cmd.Context(), worktree)
 			if cleanupErr != nil {
@@ -483,9 +483,9 @@ func generatedWorkspaceWorktree(
 	accessModes []corev1.PersistentVolumeAccessMode,
 ) *repositoriesv1alpha1.Worktree {
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: boundedName(workspace.Name + "-" + mountName), Namespace: repository.Namespace, Labels: map[string]string{
+		Name: boundedName(workspace.Name + "-" + mountName), Namespace: repository.Namespace, Labels: map[string]string{
 			worktrees.EagerLabel: "true",
-		}},
+		},
 		Spec: repositoriesv1alpha1.WorktreeSpec{
 			RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Branch: "rc/" + workspace.Name + "/" + mountName,
 		},

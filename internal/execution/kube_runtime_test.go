@@ -118,7 +118,7 @@ func (executor *historyPodExecutor) Exec(_ context.Context, _ Target, command []
 func TestKubeRuntimeListsHistoryThroughRcKubeBridge(t *testing.T) {
 	t.Parallel()
 
-	executor := &historyPodExecutor{entries: []HistoryEntry{{State: State{ID: testProcessID, Phase: "Exited"}, Command: []string{"pnpm", "test"}}}}
+	executor := &historyPodExecutor{entries: []HistoryEntry{{ID: testProcessID, Phase: "Exited", Command: []string{"pnpm", "test"}}}}
 	entries, err := NewKubeRuntime(executor).List(t.Context(), Target{})
 	require.NoError(t, err)
 	require.Equal(t, executor.entries, entries)

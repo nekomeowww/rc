@@ -188,7 +188,7 @@ func (processes *ProcessClient) Start(ctx context.Context, request ProcessStartR
 	}
 
 	process := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: request.Namespace},
+		Name: name, Namespace: request.Namespace,
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef: request.Target, Command: append([]string(nil), request.Command...),
 			WorkingDirectory: request.WorkingDirectory, TTY: request.TTY, Stdin: request.Stdin,
@@ -231,9 +231,9 @@ func (processes *ProcessClient) Start(ctx context.Context, request ProcessStartR
 		}
 
 		secret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: envSecretName, Namespace: request.Namespace},
-			Immutable:  boolValuePointer(true),
-			Data:       data,
+			Name: envSecretName, Namespace: request.Namespace,
+			Immutable: boolValuePointer(true),
+			Data:      data,
 		}
 
 		err := controllerutil.SetControllerReference(process, secret, processes.Kube.Scheme())

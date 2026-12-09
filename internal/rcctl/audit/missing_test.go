@@ -102,8 +102,8 @@ func TestMissingDependencyCannotBeSatisfiedByAnotherNamespace(t *testing.T) {
 	t.Parallel()
 
 	workspace := readyWorkspaceWithMissingDependencies()
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: workspace.Status.RuntimePodName, Namespace: "other"}}
-	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: workspace.Status.HomeVolumeClaimName, Namespace: "other"}}
+	pod := &corev1.Pod{Name: workspace.Status.RuntimePodName, Namespace: "other"}
+	pvc := &corev1.PersistentVolumeClaim{Name: workspace.Status.HomeVolumeClaimName, Namespace: "other"}
 	report, err := Scan(t.Context(), fixtureClient(t, workspace, pod, pvc), "", DefaultPolicy(), auditNow)
 	require.NoError(t, err)
 	requireFinding(t, report, missingRuntimeCode)
@@ -128,8 +128,8 @@ func TestExistingDependenciesAreNotReportedMissing(t *testing.T) {
 	t.Parallel()
 
 	workspace := readyWorkspaceWithMissingDependencies()
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: workspace.Status.RuntimePodName, Namespace: testNamespace}}
-	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: workspace.Status.HomeVolumeClaimName, Namespace: testNamespace}}
+	pod := &corev1.Pod{Name: workspace.Status.RuntimePodName, Namespace: testNamespace}
+	pvc := &corev1.PersistentVolumeClaim{Name: workspace.Status.HomeVolumeClaimName, Namespace: testNamespace}
 	report, err := Scan(t.Context(), fixtureClient(t, workspace, pod, pvc), testNamespace, DefaultPolicy(), auditNow)
 	require.NoError(t, err)
 

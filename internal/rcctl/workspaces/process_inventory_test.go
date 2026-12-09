@@ -25,7 +25,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -57,7 +56,7 @@ func (history podHistory) List(_ context.Context, target processruntime.Target) 
 
 func historyEntry(id, phase string, exitCode *int32, started time.Time, command ...string) processruntime.HistoryEntry {
 	return processruntime.HistoryEntry{
-		State:     processruntime.State{ID: id, Phase: phase, ExitCode: exitCode},
+		ID: id, Phase: phase, ExitCode: exitCode,
 		Command:   command,
 		StartedAt: &started,
 	}
@@ -72,32 +71,32 @@ func inventoryFixture(t *testing.T, history podHistory) *ProcessInventory {
 
 	running := func(name string) *corev1.Pod {
 		return &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testInventoryNamespace},
-			Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+			Name: name, Namespace: testInventoryNamespace,
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
 		}
 	}
 	pending := running("pending-pod")
 	pending.Status.Phase = corev1.PodPending
 	objects := []client.Object{
 		&workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: testInventoryWorkspace, Namespace: testInventoryNamespace},
-			Status:     workspacesv1alpha1.WorkspaceStatus{RuntimePodName: "coding-pod"},
+			Name: testInventoryWorkspace, Namespace: testInventoryNamespace,
+			Status: workspacesv1alpha1.WorkspaceStatus{RuntimePodName: "coding-pod"},
 		},
 		&workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "broken", Namespace: testInventoryNamespace},
-			Status:     workspacesv1alpha1.WorkspaceStatus{RuntimePodName: "broken-pod"},
+			Name: "broken", Namespace: testInventoryNamespace,
+			Status: workspacesv1alpha1.WorkspaceStatus{RuntimePodName: "broken-pod"},
 		},
-		&workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "suspended", Namespace: testInventoryNamespace}},
+		&workspacesv1alpha1.Workspace{Name: "suspended", Namespace: testInventoryNamespace},
 		&workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "starting", Namespace: testInventoryNamespace},
-			Status:     workspacesv1alpha1.WorkspaceStatus{RuntimePodName: "pending-pod"},
+			Name: "starting", Namespace: testInventoryNamespace,
+			Status: workspacesv1alpha1.WorkspaceStatus{RuntimePodName: "pending-pod"},
 		},
 		&workspacesv1alpha1.WorkspaceEnvironment{
-			ObjectMeta: metav1.ObjectMeta{Name: "base", Namespace: testInventoryNamespace},
-			Status:     workspacesv1alpha1.WorkspaceEnvironmentStatus{EditorPodName: "editor-pod"},
+			Name: "base", Namespace: testInventoryNamespace,
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{EditorPodName: "editor-pod"},
 		},
 		&workspacesv1alpha1.WorkspaceExec{
-			ObjectMeta: metav1.ObjectMeta{Name: "record-only", Namespace: testInventoryNamespace},
+			Name: "record-only", Namespace: testInventoryNamespace,
 			Spec: workspacesv1alpha1.WorkspaceExecSpec{
 				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: testInventoryWorkspace},
 				Command:   []string{"sleep", "60"},

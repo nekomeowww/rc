@@ -182,11 +182,9 @@ func dockerSidecarWiring(
 	// makes /run/rc/docker/docker.sock work natively across containers.
 	socketVolume := corev1.Volume{
 		Name: dockerSocketVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			EmptyDir: &corev1.EmptyDirVolumeSource{
-				Medium:    corev1.StorageMediumMemory,
-				SizeLimit: socketSize,
-			},
+		EmptyDir: &corev1.EmptyDirVolumeSource{
+			Medium:    corev1.StorageMediumMemory,
+			SizeLimit: socketSize,
 		},
 	}
 
@@ -196,26 +194,22 @@ func dockerSidecarWiring(
 	case cfg.DataClaimName != "":
 		dataVolume = corev1.Volume{
 			Name: dockerDataVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-					ClaimName: cfg.DataClaimName,
-				},
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+				ClaimName: cfg.DataClaimName,
 			},
 		}
 	case cfg.StorageClassName != "" && cfg.EphemeralStorage != nil && !cfg.EphemeralStorage.IsZero():
 		sc := cfg.StorageClassName
 		dataVolume = corev1.Volume{
 			Name: dockerDataVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				Ephemeral: &corev1.EphemeralVolumeSource{
-					VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{
-						Spec: corev1.PersistentVolumeClaimSpec{
-							AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-							StorageClassName: &sc,
-							Resources: corev1.VolumeResourceRequirements{
-								Requests: corev1.ResourceList{
-									corev1.ResourceStorage: cfg.EphemeralStorage.DeepCopy(),
-								},
+			Ephemeral: &corev1.EphemeralVolumeSource{
+				VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{
+					Spec: corev1.PersistentVolumeClaimSpec{
+						AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+						StorageClassName: &sc,
+						Resources: corev1.VolumeResourceRequirements{
+							Requests: corev1.ResourceList{
+								corev1.ResourceStorage: cfg.EphemeralStorage.DeepCopy(),
 							},
 						},
 					},
@@ -235,11 +229,9 @@ func dockerSidecarWiring(
 
 		dataVolume = corev1.Volume{
 			Name: dockerDataVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				EmptyDir: &corev1.EmptyDirVolumeSource{
-					Medium:    corev1.StorageMediumMemory,
-					SizeLimit: sizeLimit,
-				},
+			EmptyDir: &corev1.EmptyDirVolumeSource{
+				Medium:    corev1.StorageMediumMemory,
+				SizeLimit: sizeLimit,
 			},
 		}
 	}
@@ -283,14 +275,12 @@ func dockerSidecarWiring(
 		ResizePolicy: DefaultResizePolicy(resizePolicy),
 		VolumeMounts: sidecarMounts,
 		StartupProbe: &corev1.Probe{
-			ProbeHandler: corev1.ProbeHandler{
-				Exec: &corev1.ExecAction{
-					Command: []string{
-						"docker",
-						"-H",
-						DockerHostEnvValue,
-						"info",
-					},
+			Exec: &corev1.ExecAction{
+				Command: []string{
+					"docker",
+					"-H",
+					DockerHostEnvValue,
+					"info",
 				},
 			},
 			PeriodSeconds:    2,

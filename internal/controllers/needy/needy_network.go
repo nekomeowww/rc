@@ -83,11 +83,9 @@ func tcpOrUDP(protocol corev1.Protocol, port int32) networkingv1.NetworkPolicyPo
 // an actor runner Pod.
 func needyActorPolicy(config Config, namespace string) *networkingv1.NetworkPolicy {
 	return &networkingv1.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespace,
-			Name:      needyActorPolicyName,
-			Labels:    map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentActor},
-		},
+		Namespace: namespace,
+		Name:      needyActorPolicyName,
+		Labels:    map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentActor},
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentActor}},
 			PolicyTypes: []networkingv1.PolicyType{
@@ -129,11 +127,9 @@ func needyDaemonPolicy(config Config, namespace string) *networkingv1.NetworkPol
 	}
 
 	return &networkingv1.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespace,
-			Name:      needyDaemonPolicyName,
-			Labels:    map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentDaemon},
-		},
+		Namespace: namespace,
+		Name:      needyDaemonPolicyName,
+		Labels:    map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentDaemon},
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{MatchLabels: needyDaemonSelector()},
 			PolicyTypes: []networkingv1.PolicyType{
@@ -192,11 +188,9 @@ func actorProxyPolicy(actor *workspacesv1alpha1.Actor, proxy *workspacesv1alpha1
 	}
 
 	return &networkingv1.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: actor.Namespace,
-			Name:      actorProxyPolicyName(actor),
-			Labels:    map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentActor},
-		},
+		Namespace: actor.Namespace,
+		Name:      actorProxyPolicyName(actor),
+		Labels:    map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentActor},
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{workspacesv1alpha1.NeedyActorLabel: actor.Name}},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
@@ -215,7 +209,7 @@ func (r *Reconciler) ensureNetworkPolicies(ctx context.Context, namespace string
 		needyActorPolicy(r.Config, namespace),
 		needyDaemonPolicy(r.Config, namespace),
 	} {
-		policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: desired.Name}}
+		policy := &networkingv1.NetworkPolicy{Namespace: namespace, Name: desired.Name}
 
 		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, policy, func() error {
 			policy.Labels = desired.Labels

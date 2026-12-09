@@ -196,12 +196,10 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 		}
 
 		claim = &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      claimName,
-				Namespace: workspace.Namespace,
-				Labels: map[string]string{
-					workspaceManagedByLabel: workspace.Name,
-				},
+			Name:      claimName,
+			Namespace: workspace.Namespace,
+			Labels: map[string]string{
+				workspaceManagedByLabel: workspace.Name,
 			},
 			Spec: pvcSpec,
 		}

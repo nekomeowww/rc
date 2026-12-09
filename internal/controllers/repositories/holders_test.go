@@ -29,8 +29,8 @@ func legacyWriteLease(t *testing.T, worktree *repositoriesv1alpha1.Worktree, own
 
 	holder := string(owner.GetUID())
 	lease := &coordinationv1.Lease{
-		ObjectMeta: metav1.ObjectMeta{Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: worktree.Namespace, Labels: map[string]string{worktrees.LegacyHolderLabel: owner.GetName()}},
-		Spec:       coordinationv1.LeaseSpec{HolderIdentity: &holder},
+		Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: worktree.Namespace, Labels: map[string]string{worktrees.LegacyHolderLabel: owner.GetName()},
+		Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder},
 	}
 	require.NoError(t, controllerutil.SetControllerReference(owner, lease, ownershipScheme(t)))
 
@@ -39,8 +39,8 @@ func legacyWriteLease(t *testing.T, worktree *repositoriesv1alpha1.Worktree, own
 
 func writingWorkspace(worktree *repositoriesv1alpha1.Worktree) *workspacesv1alpha1.Workspace {
 	return &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID},
-		Spec:       workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: worktree.Name, Path: worktree.Name, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}},
+		Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID,
+		Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: worktree.Name, Path: worktree.Name, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}},
 	}
 }
 
@@ -115,13 +115,13 @@ func TestUpgradeImportsRunningExecLeaseAndKeepsItsJob(t *testing.T) {
 	worktree.Generation, worktree.Status.ObservedGeneration = 1, 1
 	worktree.Status.Conditions[0].ObservedGeneration = 1
 	exec := &repositoriesv1alpha1.WorktreeExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "upgraded-exec", Namespace: ownershipNamespace, UID: "upgraded-exec-uid"},
-		Spec:       repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: worktree.Name}, Command: []string{"probe-upgrade"}},
+		Name: "upgraded-exec", Namespace: ownershipNamespace, UID: "upgraded-exec-uid",
+		Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: worktree.Name}, Command: []string{"probe-upgrade"}},
 		Status: repositoriesv1alpha1.WorktreeExecStatus{JobName: "upgraded-exec", Conditions: []metav1.Condition{{
 			Type: repositoriesv1alpha1.WorktreeExecConditionSucceeded, Status: metav1.ConditionUnknown, Reason: "JobCreatedBeforeUpgrade",
 		}}},
 	}
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: exec.Name, Namespace: exec.Namespace}}
+	job := &batchv1.Job{Name: exec.Name, Namespace: exec.Namespace}
 	require.NoError(t, controllerutil.SetControllerReference(exec, job, scheme))
 	lease := legacyWriteLease(t, worktree, exec)
 	kube := indexedFake(scheme).WithStatusSubresource(exec, worktree).WithObjects(worktree, exec, job, lease).Build()
@@ -151,7 +151,7 @@ func TestLegacyLeaseFromOldRcctlStillBlocksSecondWriter(t *testing.T) {
 	// An old rcctl reserved the Worktree for a Workspace, then patched its spec.
 	workspace := writingWorkspace(worktree)
 	lease := legacyWriteLease(t, worktree, workspace)
-	second := &repositoriesv1alpha1.WorktreeExec{ObjectMeta: metav1.ObjectMeta{Name: "second-writer", Namespace: ownershipNamespace, UID: "second-writer-uid"}, Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: worktree.Name}, Command: []string{"probe-second"}}}
+	second := &repositoriesv1alpha1.WorktreeExec{Name: "second-writer", Namespace: ownershipNamespace, UID: "second-writer-uid", Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: worktree.Name}, Command: []string{"probe-second"}}}
 	kube := indexedFake(scheme).WithObjects(worktree, workspace, lease, second).Build()
 	execs := WorktreeExecReconciler{Client: kube, APIReader: kube, Scheme: scheme}
 
@@ -202,9 +202,9 @@ func TestSweepNeverRemovesHolderWhosePodsRun(t *testing.T) {
 	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{gone, reader}}))
 
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "orphaned-writer", Namespace: ownershipNamespace},
-		Spec:       corev1.PodSpec{Volumes: []corev1.Volume{{Name: "orphaned-data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}}},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		Name: "orphaned-writer", Namespace: ownershipNamespace,
+		Spec:   corev1.PodSpec{Volumes: []corev1.Volume{{Name: "orphaned-data", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	kube := indexedFake(scheme).WithStatusSubresource(pod).WithObjects(worktree, live, pod).Build()
 	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
@@ -233,9 +233,9 @@ func TestRepositorySweepWaitsForParentConsumers(t *testing.T) {
 	repository, _, _ := ownershipStorage(t)
 	repository.UID = "swept-parent-uid"
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "orphaned-sync", Namespace: ownershipNamespace},
-		Spec:       corev1.PodSpec{Volumes: []corev1.Volume{{Name: "swept-parent", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: repository.Status.VolumeClaimName}}}}},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		Name: "orphaned-sync", Namespace: ownershipNamespace,
+		Spec:   corev1.PodSpec{Volumes: []corev1.Volume{{Name: "swept-parent", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: repository.Status.VolumeClaimName}}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	kube := indexedFake(scheme).WithObjects(repository, pod).Build()
 	gate := repositoryaccess.Gate{Client: kube, Reader: kube}
@@ -329,9 +329,9 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).ReleaseExcept(ctx, workspace, []repositoriesv1alpha1.Worktree{*worktree}, nil))
 
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "outside-reader", Namespace: ownershipNamespace},
-		Spec:       corev1.PodSpec{Volumes: []corev1.Volume{{Name: "outside-data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}}},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		Name: "outside-reader", Namespace: ownershipNamespace,
+		Spec:   corev1.PodSpec{Volumes: []corev1.Volume{{Name: "outside-data", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	require.NoError(t, kube.Create(ctx, pod))
 	require.NoError(t, r.publishUsage(ctx, key))

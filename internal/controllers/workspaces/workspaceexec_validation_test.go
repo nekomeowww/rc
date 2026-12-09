@@ -22,7 +22,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -31,7 +30,7 @@ import (
 var _ = Describe("WorkspaceExec API validation", func() {
 	It("allows a stop transition when optional execution fields are absent", func() {
 		process := &workspacesv1alpha1.WorkspaceExec{
-			ObjectMeta: metav1.ObjectMeta{GenerateName: "validation-", Namespace: testAPINamespace},
+			GenerateName: "validation-", Namespace: testAPINamespace,
 			Spec: workspacesv1alpha1.WorkspaceExecSpec{
 				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: "workspace"},
 				Command:   []string{testTrueValue}, DesiredState: workspacesv1alpha1.WorkspaceExecDesiredStateRunning,

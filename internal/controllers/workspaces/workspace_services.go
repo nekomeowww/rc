@@ -62,8 +62,8 @@ func needyExecutorService(workspace *workspacesv1alpha1.Workspace) workspacesv1a
 				Name: needyCredentialVariable,
 				ValueFrom: &corev1.EnvVarSource{
 					SecretKeyRef: &corev1.SecretKeySelector{
-						LocalObjectReference: corev1.LocalObjectReference{Name: needycontroller.ExecutorSecretName(workspace.Name)},
-						Key:                  needycontroller.CredentialKey,
+						Name: needycontroller.ExecutorSecretName(workspace.Name),
+						Key:  needycontroller.CredentialKey,
 					},
 				},
 			},

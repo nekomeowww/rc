@@ -27,8 +27,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 )
 
@@ -56,10 +54,8 @@ var _ = Describe("AgentCredential Controller", func() {
 			err := k8sClient.Get(ctx, typeNamespacedName, agentcredential)
 			if err != nil && errors.IsNotFound(err) {
 				resource := &configsv1alpha1.AgentCredential{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      resourceName,
-						Namespace: resourceNamespace,
-					},
+					Name:      resourceName,
+					Namespace: resourceNamespace,
 					Spec: configsv1alpha1.AgentCredentialSpec{
 						Agent: configsv1alpha1.AgentTypeCodex,
 						SecretKeyRef: configsv1alpha1.SecretKeyReference{
@@ -105,10 +101,8 @@ var _ = Describe("AgentCredential Controller", func() {
 
 	It("rejects an unsupported agent type", func() {
 		agentCredential := &configsv1alpha1.AgentCredential{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "unsupported-agent",
-				Namespace: testNamespace,
-			},
+			Name:      "unsupported-agent",
+			Namespace: testNamespace,
 			Spec: configsv1alpha1.AgentCredentialSpec{
 				Agent: "other",
 				SecretKeyRef: configsv1alpha1.SecretKeyReference{

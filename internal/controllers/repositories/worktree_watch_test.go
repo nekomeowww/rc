@@ -28,8 +28,8 @@ func TestWorktreeClaimWatch(t *testing.T) {
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: "watch-dependent", Namespace: metav1.NamespaceDefault},
-		Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "parent"}},
+		Name: "watch-dependent", Namespace: metav1.NamespaceDefault,
+		Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "parent"}},
 	}
 	unrelated := worktree.DeepCopy()
 	unrelated.Name = "unrelated"
@@ -81,7 +81,7 @@ func TestWorktreeClaimWatch(t *testing.T) {
 				},
 			})
 
-			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "distinct-pvc-name", Namespace: tt.namespace}}
+			claim := &corev1.PersistentVolumeClaim{Name: "distinct-pvc-name", Namespace: tt.namespace}
 			if tt.owner != nil {
 				claim.OwnerReferences = []metav1.OwnerReference{*tt.owner}
 			}

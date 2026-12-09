@@ -68,7 +68,7 @@ func (c *WorktreeClient) Start(ctx context.Context, request WorktreeAddRequest) 
 	}
 
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: request.Namespace, Labels: request.Labels},
+		Name: name, Namespace: request.Namespace, Labels: request.Labels,
 		Spec: repositoriesv1alpha1.WorktreeSpec{
 			RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name},
 			Branch:        request.Branch,

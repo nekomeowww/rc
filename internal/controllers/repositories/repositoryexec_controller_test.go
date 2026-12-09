@@ -53,7 +53,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
 
 		exec := &repositoriesv1alpha1.RepositoryExec{
-			ObjectMeta: metav1.ObjectMeta{Name: execName, Namespace: testNamespace},
+			Name: execName, Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.RepositoryExecSpec{
 				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName},
 				Command:       []string{testGitExecutable, testStatusArgument, "--short"},
@@ -124,7 +124,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
 
 		exec := &repositoriesv1alpha1.RepositoryExec{
-			ObjectMeta: metav1.ObjectMeta{Name: execName, Namespace: testNamespace},
+			Name: execName, Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.RepositoryExecSpec{
 				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName},
 				Command:       []string{testGitExecutable, testStatusArgument},
@@ -150,7 +150,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 
 	It("rejects an empty command", func() {
 		exec := &repositoriesv1alpha1.RepositoryExec{
-			ObjectMeta: metav1.ObjectMeta{Name: "repository-exec-empty", Namespace: testNamespace},
+			Name: "repository-exec-empty", Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.RepositoryExecSpec{
 				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: workerVolumeName},
 			},
@@ -161,7 +161,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 	It("rejects changes to an accepted exec request", func() {
 		ctx := context.Background()
 		exec := &repositoriesv1alpha1.RepositoryExec{
-			ObjectMeta: metav1.ObjectMeta{Name: "repository-exec-immutable", Namespace: testNamespace},
+			Name: "repository-exec-immutable", Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.RepositoryExecSpec{
 				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "repository"},
 				Command:       []string{testGitExecutable, testStatusArgument},
@@ -188,7 +188,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
 
 		exec := &repositoriesv1alpha1.RepositoryExec{
-			ObjectMeta: metav1.ObjectMeta{Name: execName, Namespace: testNamespace},
+			Name: execName, Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.RepositoryExecSpec{
 				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName}, Command: []string{testGitExecutable, testStatusArgument},
 			},
@@ -232,7 +232,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
 
 		exec := &repositoriesv1alpha1.RepositoryExec{
-			ObjectMeta: metav1.ObjectMeta{Name: execName, Namespace: testNamespace},
+			Name: execName, Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.RepositoryExecSpec{
 				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName}, Command: []string{testGitExecutable, testStatusArgument},
 			},
@@ -286,7 +286,7 @@ func (c *failingJobCreateClient) Create(ctx context.Context, object client.Objec
 
 func readyRepository(name string) *repositoriesv1alpha1.Repository {
 	return &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+		Name: name, Namespace: testNamespace,
 		Spec: repositoriesv1alpha1.RepositorySpec{
 			Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testRemoteURL},
 			Storage: repositoriesv1alpha1.RepositoryStorageSpec{

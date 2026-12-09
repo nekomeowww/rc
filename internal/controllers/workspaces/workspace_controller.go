@@ -1277,7 +1277,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 		}
 
 		volumeName := fmt.Sprintf("config-%d", index)
-		resolved.volumes = append(resolved.volumes, corev1.Volume{Name: volumeName, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: reference.Name}}}})
+		resolved.volumes = append(resolved.volumes, corev1.Volume{Name: volumeName, ConfigMap: &corev1.ConfigMapVolumeSource{Name: reference.Name}})
 		resolved.volumeMounts = append(resolved.volumeMounts, corev1.VolumeMount{Name: volumeName, MountPath: resolved.runtime.ConfigMapMountPath(reference.Name), ReadOnly: true})
 	}
 
@@ -1294,7 +1294,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 		}
 
 		volumeName := fmt.Sprintf("secret-%d", index)
-		resolved.volumes = append(resolved.volumes, corev1.Volume{Name: volumeName, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: reference.Name}}})
+		resolved.volumes = append(resolved.volumes, corev1.Volume{Name: volumeName, Secret: &corev1.SecretVolumeSource{SecretName: reference.Name}})
 		resolved.volumeMounts = append(resolved.volumeMounts, corev1.VolumeMount{Name: volumeName, MountPath: resolved.runtime.SecretMountPath(reference.Name), ReadOnly: true})
 	}
 
@@ -1438,14 +1438,12 @@ func workspaceHomeVolumeClaim(workspace *workspacesv1alpha1.Workspace, resolved 
 	volumeMode := resolved.storage.VolumeModeOrDefault()
 
 	claim := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      resolved.homeClaimName,
-			Namespace: workspace.Namespace,
-			Labels:    map[string]string{workspaceManagedByLabel: workspace.Name},
-			Annotations: map[string]string{
-				workspaceImageAnnotation:    resolved.image,
-				workspaceRevisionAnnotation: strconv.FormatInt(resolved.revision, 10),
-			},
+		Name:      resolved.homeClaimName,
+		Namespace: workspace.Namespace,
+		Labels:    map[string]string{workspaceManagedByLabel: workspace.Name},
+		Annotations: map[string]string{
+			workspaceImageAnnotation:    resolved.image,
+			workspaceRevisionAnnotation: strconv.FormatInt(resolved.revision, 10),
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      resolved.storage.AccessModesOrDefault(),
@@ -1787,10 +1785,8 @@ func (r *WorkspaceReconciler) ensureWorkspaceAccess(ctx context.Context, namespa
 	if errors.IsInvalid(err) {
 		// RoleBinding.roleRef is immutable; recreate if an existing binding points elsewhere.
 		existing := &rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      defaultWorkspaceServiceAccount,
-				Namespace: namespace,
-			},
+			Name:      defaultWorkspaceServiceAccount,
+			Namespace: namespace,
 		}
 
 		delErr := r.Delete(ctx, existing)
@@ -1990,7 +1986,7 @@ func workspaceForProcess(_ context.Context, object client.Object) []reconcile.Re
 		return nil
 	}
 
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: process.Spec.TargetRef.Name, Namespace: process.Namespace}}}
+	return []reconcile.Request{{Name: process.Spec.TargetRef.Name, Namespace: process.Namespace}}
 }
 
 // resolveWithoutEnvironment resolves a Workspace without a Home environment:

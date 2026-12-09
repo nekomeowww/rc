@@ -620,7 +620,7 @@ func (r *WorkspaceEnvironmentReconciler) resolveCommitContent(
 	draft string,
 	revision int64,
 ) (*corev1.ConfigMap, environmentRevisionContent, string, bool, error) {
-	pending := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: workspacesv1alpha1.EnvironmentPendingCommitName(current.Name), Namespace: current.Namespace}}
+	pending := &corev1.ConfigMap{Name: workspacesv1alpha1.EnvironmentPendingCommitName(current.Name), Namespace: current.Namespace}
 
 	err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(pending), pending)
 	if err == nil {
@@ -737,14 +737,14 @@ func (e *envSpecConflictError) Error() string {
 // *envSpecConflictError.
 func (r *WorkspaceEnvironmentReconciler) writeBackEnvSpec(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, envSpec []byte) error {
 	reference := corev1.ConfigMapKeySelector{
-		LocalObjectReference: corev1.LocalObjectReference{Name: workspacesv1alpha1.EnvironmentEnvSpecName(environment.Name)},
-		Key:                  workspacesv1alpha1.EnvironmentEnvSpecKey,
+		Name: workspacesv1alpha1.EnvironmentEnvSpecName(environment.Name),
+		Key:  workspacesv1alpha1.EnvironmentEnvSpecKey,
 	}
 	if environment.Spec.EnvSpec != nil {
 		reference = environment.Spec.EnvSpec.ConfigMapRef
 	}
 
-	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: reference.Name, Namespace: environment.Namespace}}
+	configMap := &corev1.ConfigMap{Name: reference.Name, Namespace: environment.Namespace}
 
 	if environment.Spec.EnvSpec == nil {
 		existing := new(corev1.ConfigMap)
@@ -826,12 +826,10 @@ func environmentVolumeClaim(environment *workspacesv1alpha1.WorkspaceEnvironment
 	volumeMode := storage.VolumeModeOrDefault()
 
 	claim := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: environment.Namespace,
-			Labels: map[string]string{
-				environmentManagedByLabel: environment.Name,
-			},
+		Name:      name,
+		Namespace: environment.Namespace,
+		Labels: map[string]string{
+			environmentManagedByLabel: environment.Name,
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      storage.AccessModesOrDefault(),
@@ -1085,7 +1083,7 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentStatus(
 
 func environmentsForWorkspace(_ context.Context, object client.Object) []reconcile.Request {
 	return lo.Map(environmentReferenceNames(object), func(name string, _ int) reconcile.Request {
-		return reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: object.GetNamespace()}}
+		return reconcile.Request{Name: name, Namespace: object.GetNamespace()}
 	})
 }
 
@@ -1109,7 +1107,7 @@ func environmentForProcess(_ context.Context, object client.Object) []reconcile.
 		return nil
 	}
 
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: process.Spec.TargetRef.Name, Namespace: process.Namespace}}}
+	return []reconcile.Request{{Name: process.Spec.TargetRef.Name, Namespace: process.Namespace}}
 }
 
 // reconcileEnvSpecEnvironment builds the EnvSpec of environment and reports

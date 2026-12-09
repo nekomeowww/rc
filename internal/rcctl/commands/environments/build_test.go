@@ -61,10 +61,8 @@ func TestSetEnvSpec(t *testing.T) {
 
 		require.NotNil(t, updated.Spec.EnvSpec)
 		assert.Equal(t, corev1.ConfigMapKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{
-				Name: "py-envspec",
-			},
-			Key: workspacesv1alpha1.EnvironmentEnvSpecKey,
+			Name: "py-envspec",
+			Key:  workspacesv1alpha1.EnvironmentEnvSpecKey,
 		}, updated.Spec.EnvSpec.ConfigMapRef)
 
 		configMap := new(corev1.ConfigMap)
@@ -87,10 +85,8 @@ func TestSetEnvSpec(t *testing.T) {
 			},
 		}
 		shared := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "shared",
-				Namespace: testNamespace,
-			},
+			Name:      "shared",
+			Namespace: testNamespace,
 			Data: map[string]string{
 				testSharedKey: "old",
 				"node.yaml":   "kept",
@@ -119,10 +115,8 @@ func TestWriteBuildLogs(t *testing.T) {
 		Namespace: testNamespace,
 	}
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      testBuildPod,
-			Namespace: testNamespace,
-		},
+		Name:      testBuildPod,
+		Namespace: testNamespace,
 		Spec: corev1.PodSpec{
 			InitContainers: []corev1.Container{
 				{

@@ -118,15 +118,14 @@ func TestValidateWorkspacePodMetadata(t *testing.T) {
 func TestApplyWorkspacePodMetadataKeepsManagedKeysAndRemovesStaleKeys(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+	pod := &corev1.Pod{
 		Labels: map[string]string{
 			workspaceManagedByLabel: testWorkspaceName,
 		},
 		Annotations: map[string]string{
 			workspaceTopologyAnnotation: "topology",
 			testForeignAnnotation:       "keep",
-		},
-	}}
+		}}
 
 	changed := applyWorkspacePodMetadata(pod, &workspacesv1alpha1.WorkspacePodMetadata{
 		Labels: map[string]string{
@@ -214,18 +213,16 @@ func newPodMetadataFixture(t *testing.T, spec workspacesv1alpha1.WorkspaceSpec) 
 		Size:             resource.MustParse("20Gi"),
 	}
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: testPodMetadataSubject, Namespace: testNamespace, UID: types.UID("metadata-uid")},
-		Spec:       spec,
+		Name: testPodMetadataSubject, Namespace: testNamespace, UID: types.UID("metadata-uid"),
+		Spec: spec,
 	}
 	home := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      workspace.Name,
-			Namespace: workspace.Namespace,
-			OwnerReferences: []metav1.OwnerReference{{
-				UID:        workspace.UID,
-				Controller: boolPointer(true),
-			}},
-		},
+		Name:      workspace.Name,
+		Namespace: workspace.Namespace,
+		OwnerReferences: []metav1.OwnerReference{{
+			UID:        workspace.UID,
+			Controller: boolPointer(true),
+		}},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	podDeletes := new(atomic.Int32)
@@ -340,7 +337,7 @@ func TestWorkspacePriorityClassChangeRollsIdleRuntime(t *testing.T) {
 	requirements.NoError(fixture.client.Get(ctx, fixture.key, pod), "create the runtime Pod")
 	assertions.Empty(pod.Spec.PriorityClassName)
 	process := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "priority-roll", Namespace: testNamespace},
+		Name: "priority-roll", Namespace: testNamespace,
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
 				Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,

@@ -6,7 +6,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -22,8 +21,8 @@ func TestResolveRepositoryAcceptsNameHostPathAndURL(t *testing.T) {
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
 	repository := &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: "gitlab-com-acme-tools", Namespace: "default"},
-		Spec:       repositoriesv1alpha1.RepositorySpec{Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testGitLabRemote}},
+		Name: "gitlab-com-acme-tools", Namespace: "default",
+		Spec: repositoriesv1alpha1.RepositorySpec{Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testGitLabRemote}},
 	}
 
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository).Build()
@@ -47,8 +46,8 @@ func TestResolveRepositoryRejectsAmbiguousPath(t *testing.T) {
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
 	first := &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: "github-tools", Namespace: "default"},
-		Spec:       repositoriesv1alpha1.RepositorySpec{Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: "https://github.com/acme/tools.git"}},
+		Name: "github-tools", Namespace: "default",
+		Spec: repositoriesv1alpha1.RepositorySpec{Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: "https://github.com/acme/tools.git"}},
 	}
 	second := first.DeepCopy()
 	second.Name = "gitlab-tools"

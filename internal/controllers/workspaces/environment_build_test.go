@@ -24,7 +24,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
@@ -133,7 +132,7 @@ func TestCheckEnvSpecAcceptsDetectedEnvSpecs(t *testing.T) {
 		},
 	}
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "env-app"},
+		Name: "env-app",
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			Scope: workspacesv1alpha1.EnvironmentScopePrefix,
 		},

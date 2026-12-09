@@ -155,10 +155,8 @@ func hotMountCleanupPod(workspace *workspacesv1alpha1.Workspace, helper *corev1.
 	runAsRoot := int64(0)
 
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name, Namespace: workspace.Namespace,
-			Labels: map[string]string{workspaceManagedByLabel: workspace.Name, hotMountCleanupLabel: hotMountLabelValue},
-		},
+		Name: name, Namespace: workspace.Namespace,
+		Labels: map[string]string{workspaceManagedByLabel: workspace.Name, hotMountCleanupLabel: hotMountLabelValue},
 		Spec: corev1.PodSpec{
 			NodeName: helper.Spec.NodeName, RestartPolicy: corev1.RestartPolicyNever,
 			AutomountServiceAccountToken: &automountToken,
@@ -175,8 +173,8 @@ func hotMountCleanupPod(workspace *workspacesv1alpha1.Workspace, helper *corev1.
 				},
 			}},
 			Volumes: []corev1.Volume{
-				{Name: hotMountVisibleVolume, VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountVisibleVolume), Type: &kind}}},
-				{Name: hotMountRootsVolume, VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountRootsVolume), Type: &kind}}},
+				{Name: hotMountVisibleVolume, HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountVisibleVolume), Type: &kind}},
+				{Name: hotMountRootsVolume, HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountRootsVolume), Type: &kind}},
 			},
 		},
 	}, nil
@@ -291,11 +289,9 @@ func hotMountHelperPod(workspace *workspacesv1alpha1.Workspace, runtime *corev1.
 	readOnly := strconv.FormatBool(mount.readOnly)
 
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: hotMountHelperName(workspace, mount), Namespace: workspace.Namespace,
-			Labels:      map[string]string{workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue},
-			Annotations: map[string]string{hotMountSignatureAnnotation: signature, hotMountRuntimeUIDAnnotation: string(runtime.UID)},
-		},
+		Name: hotMountHelperName(workspace, mount), Namespace: workspace.Namespace,
+		Labels:      map[string]string{workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue},
+		Annotations: map[string]string{hotMountSignatureAnnotation: signature, hotMountRuntimeUIDAnnotation: string(runtime.UID)},
 		Spec: corev1.PodSpec{
 			NodeName: runtime.Spec.NodeName, RestartPolicy: corev1.RestartPolicyNever,
 			AutomountServiceAccountToken:  &automountToken,
@@ -313,9 +309,9 @@ func hotMountHelperPod(workspace *workspacesv1alpha1.Workspace, runtime *corev1.
 					RunAsUser: &runAsRoot, RunAsNonRoot: &runAsNonRoot,
 					SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
 				},
-				ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{
+				ReadinessProbe: &corev1.Probe{Exec: &corev1.ExecAction{
 					Command: []string{"/usr/bin/mountpoint", "-q", path.Join("/publish-visible", mount.path)},
-				}}, PeriodSeconds: 2, TimeoutSeconds: 2},
+				}, PeriodSeconds: 2, TimeoutSeconds: 2},
 				VolumeMounts: []corev1.VolumeMount{
 					{Name: "worktree", MountPath: "/source", ReadOnly: mount.readOnly},
 					{Name: hotMountVisibleVolume, MountPath: "/publish-visible", MountPropagation: &propagation},
@@ -323,9 +319,9 @@ func hotMountHelperPod(workspace *workspacesv1alpha1.Workspace, runtime *corev1.
 				},
 			}},
 			Volumes: []corev1.Volume{
-				{Name: "worktree", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: mount.claimName, ReadOnly: mount.readOnly}}},
-				{Name: hotMountVisibleVolume, VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountVisibleVolume), Type: &kind}}},
-				{Name: hotMountRootsVolume, VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountRootsVolume), Type: &kind}}},
+				{Name: "worktree", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: mount.claimName, ReadOnly: mount.readOnly}},
+				{Name: hotMountVisibleVolume, HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountVisibleVolume), Type: &kind}},
+				{Name: hotMountRootsVolume, HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountRootsVolume), Type: &kind}},
 			},
 		},
 	}, nil

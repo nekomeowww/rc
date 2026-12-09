@@ -23,7 +23,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
@@ -46,7 +45,7 @@ func TestPrintDetailsDispatchesStructuredOutputAndRestoresTypeMetadata(t *testin
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme), "register core Kubernetes types")
 
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "example"}}
+	pod := &corev1.Pod{Name: "example"}
 
 	var output bytes.Buffer
 

@@ -222,10 +222,8 @@ func setEnvSpec(ctx context.Context, kube client.Client, key client.ObjectKey, d
 	}
 
 	selector := corev1.ConfigMapKeySelector{
-		LocalObjectReference: corev1.LocalObjectReference{
-			Name: key.Name + envSpecConfigMapSuffix,
-		},
-		Key: workspacesv1alpha1.EnvironmentEnvSpecKey,
+		Name: key.Name + envSpecConfigMapSuffix,
+		Key:  workspacesv1alpha1.EnvironmentEnvSpecKey,
 	}
 	if environment.Spec.EnvSpec != nil {
 		selector = environment.Spec.EnvSpec.ConfigMapRef

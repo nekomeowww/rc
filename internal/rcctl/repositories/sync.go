@@ -36,16 +36,14 @@ func (c *SyncClient) Start(ctx context.Context, namespace, repository string) (*
 	}
 
 	request := &repositoriesv1alpha1.RepositorySync{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:    namespace,
-			GenerateName: repository + "-sync-",
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: repositoriesv1alpha1.GroupVersion.String(),
-				Kind:       "Repository",
-				Name:       parent.Name,
-				UID:        parent.UID,
-			}},
-		},
+		Namespace:    namespace,
+		GenerateName: repository + "-sync-",
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: repositoriesv1alpha1.GroupVersion.String(),
+			Kind:       "Repository",
+			Name:       parent.Name,
+			UID:        parent.UID,
+		}},
 		Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository}},
 	}
 

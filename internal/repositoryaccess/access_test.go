@@ -37,7 +37,7 @@ func TestAdmissionSerializesWritersAndRetainsReaders(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
-	repository := &repositoriesv1alpha1.Repository{ObjectMeta: metav1.ObjectMeta{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID, Generation: 1}, Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: testSourceName, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
+	repository := &repositoriesv1alpha1.Repository{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID, Generation: 1, Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: testSourceName, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository).Build()
 	gate := Gate{Client: c, Reader: c}
 	// Two controllers must not both pass admission before either creates its Job.
@@ -98,7 +98,7 @@ func TestAdmissionRejectsStaleReadiness(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
-	repository := &repositoriesv1alpha1.Repository{ObjectMeta: metav1.ObjectMeta{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID, Generation: 2}, Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: testSourceName, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
+	repository := &repositoriesv1alpha1.Repository{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID, Generation: 2, Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: testSourceName, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository).Build()
 	gate := Gate{Client: c, Reader: c}
 	acquired, err := gate.Acquire(t.Context(), repository, holder("clone", Clone), true)
@@ -117,7 +117,7 @@ func TestOldBootstrapCannotPublishOverNewSyncState(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
-	repository := &repositoriesv1alpha1.Repository{ObjectMeta: metav1.ObjectMeta{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID, Generation: 1}}
+	repository := &repositoriesv1alpha1.Repository{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID, Generation: 1}
 	stale := repository.DeepCopy()
 	repository.Status.Conditions = []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionFalse, Reason: "SyncFailed", ObservedGeneration: 1}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository).Build()
@@ -140,12 +140,11 @@ func TestAdmissionRetainsReservationWhileConsumersStop(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
-	repository := &repositoriesv1alpha1.Repository{ObjectMeta: metav1.ObjectMeta{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID, Generation: 1}, Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: testSourceName, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
+	repository := &repositoriesv1alpha1.Repository{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID, Generation: 1, Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: testSourceName, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "earlier-consumer", Namespace: repository.Namespace},
-		Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "parent", VolumeSource: corev1.VolumeSource{
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: repository.Status.VolumeClaimName},
-		}}}},
+		Name: "earlier-consumer", Namespace: repository.Namespace,
+		Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "parent",
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: repository.Status.VolumeClaimName}}}},
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository, pod).Build()
@@ -172,7 +171,7 @@ func TestAdmissionRetainsReservationWhileConsumersStop(t *testing.T) {
 func TestHeldByMatchesAnyKindForUID(t *testing.T) {
 	t.Parallel()
 
-	owner := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: "owner", UID: "owner-uid"}}
+	owner := &repositoriesv1alpha1.Worktree{Name: "owner", UID: "owner-uid"}
 	lease := &coordinationv1.Lease{}
 	require.NoError(t, holdset.Encode(lease, StateAnnotation, holdset.State{Holders: []holdset.Holder{Holder(KindWorkspace, owner, Mount), {Kind: KindWorktree, Name: "x", UID: "other-uid", Mode: Mount}}}))
 	held, err := HeldBy(lease, owner.UID)
@@ -198,12 +197,12 @@ func TestLegacyReservationBlocksWritersUntilReleasedByKind(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
-	repository := &repositoriesv1alpha1.Repository{ObjectMeta: metav1.ObjectMeta{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID, Generation: 1}, Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: testSourceName, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
-	workspace := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: "consumer", UID: "consumer-uid"}}
+	repository := &repositoriesv1alpha1.Repository{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID, Generation: 1, Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: testSourceName, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
+	workspace := &repositoriesv1alpha1.Worktree{Name: "consumer", UID: "consumer-uid"}
 	// An older controller encoded holders as role/uid/name tokens with one set mode.
-	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: leaseKey(repository).Name, Namespace: repository.Namespace, Annotations: map[string]string{
+	lease := &coordinationv1.Lease{Name: leaseKey(repository).Name, Namespace: repository.Namespace, Annotations: map[string]string{
 		StateAnnotation: `{"mode":"mount","holders":{"workspace/consumer-uid/consumer":true}}`,
-	}}}
+	}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository, lease).Build()
 	gate := Gate{Client: c, Reader: c}
 	held, err := HeldBy(lease, workspace.UID)

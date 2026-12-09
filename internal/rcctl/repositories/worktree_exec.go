@@ -48,7 +48,7 @@ type WorktreeExecClient struct {
 // Start creates a WorktreeExec request.
 func (c *WorktreeExecClient) Start(ctx context.Context, request WorktreeExecRequest) (*repositoriesv1alpha1.WorktreeExec, error) {
 	exec := &repositoriesv1alpha1.WorktreeExec{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: request.Worktree + "-", Namespace: request.Namespace},
+		GenerateName: request.Worktree + "-", Namespace: request.Namespace,
 		Spec: repositoriesv1alpha1.WorktreeExecSpec{
 			WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: request.Worktree},
 			Command:     append([]string(nil), request.Command...),

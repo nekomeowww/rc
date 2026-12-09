@@ -105,8 +105,8 @@ func TestActorRunsThroughItsProxy(t *testing.T) {
 	actor.Spec.Proxy = &workspacesv1alpha1.ActorProxy{
 		URL: "socks5h://203.0.113.10:1080",
 		CredentialsSecretRef: &corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: testProxySecret},
-			Key:                  testProxyCredential,
+			Name: testProxySecret,
+			Key:  testProxyCredential,
 		},
 	}
 	require.NoError(t, harness.client.Update(context.Background(), actor))

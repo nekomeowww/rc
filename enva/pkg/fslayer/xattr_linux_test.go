@@ -21,6 +21,7 @@ func TestLayerXattrs(t *testing.T) {
 		root := t.TempDir()
 		probe := filepath.Join(root, "probe")
 		writeFile(t, root, "probe", "x")
+
 		err := unix.Lsetxattr(probe, "user.probe", []byte("1"), 0)
 		if errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EOPNOTSUPP) {
 			t.Skip("filesystem does not support user xattrs")

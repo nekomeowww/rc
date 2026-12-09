@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+//nolint:paralleltest // Subreaper daemon test observes process-wide child reaping.
 func TestRunShellStepDaemons(t *testing.T) {
 	// ROOT CAUSE:
 	//

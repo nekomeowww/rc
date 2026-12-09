@@ -31,10 +31,12 @@ func MountPoints() ([]string, error) {
 // and without duplicates.
 func mountPoints(infos []*mountinfo.Info) []string {
 	seen := map[string]struct{}{}
+
 	for _, info := range infos {
 		if info.Mountpoint == "/" {
 			continue
 		}
+
 		seen[info.Mountpoint] = struct{}{}
 	}
 

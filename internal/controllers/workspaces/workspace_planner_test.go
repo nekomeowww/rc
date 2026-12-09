@@ -126,7 +126,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 
 		ws := &workspacesv1alpha1.Workspace{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      "dev",
+				Name:      "planner-dev",
 				Namespace: testPlannerNamespace,
 			},
 			Spec: workspacesv1alpha1.WorkspaceSpec{
@@ -266,7 +266,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 
 			ws := &workspacesv1alpha1.Workspace{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "mac",
+					Name:      "planner-mac",
 					Namespace: testPlannerNamespace,
 				},
 				Spec: tc.spec,

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.1](https://github.com/nekomeowww/rc/compare/v0.35.0...v0.35.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **rckube:** resolve enva child executable from child PATH ([#323](https://github.com/nekomeowww/rc/issues/323)) ([399e8b9](https://github.com/nekomeowww/rc/commit/399e8b936a4c0362e4045d2a2a3b5f7c49acf903))
+
 ## [0.35.0](https://github.com/nekomeowww/rc/compare/v0.34.2...v0.35.0) (2026-12-09)
 
 

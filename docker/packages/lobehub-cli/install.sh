@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # renovate: datasource=npm depName=@lobehub/cli
-DEFAULT_LOBEHUB_CLI_VERSION="0.0.446"
+DEFAULT_LOBEHUB_CLI_VERSION="0.0.448"
 LOBEHUB_CLI_VERSION="${LOBEHUB_CLI_VERSION:-${DEFAULT_LOBEHUB_CLI_VERSION}}"
 
 npm install --global --ignore-scripts "@lobehub/cli@${LOBEHUB_CLI_VERSION}"

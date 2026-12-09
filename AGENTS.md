@@ -4,18 +4,19 @@
 
 **Single-group layout (default):**
 ```
-cmd/rc-manager/main.go         Manager entry (registers controllers/webhooks + data-plane-gateway)
-cmd/rc-kube/main.go            In-Pod runtime daemon entry
+cmd/rc-manager/*               Manager entry & CLI flags (registers controllers/webhooks + data-plane-gateway)
+cmd/rc-kube/*                  In-Pod runtime daemon entry & subcommands
 cmd/rcctl/main.go              CLI entry
 apis/<group>/<version>/*       CRD schemas (+kubebuilder markers) & generated SDKs
 pkg/k8s/*                      Native Kubernetes / controller-runtime primitives (conditions, holdset, volumeclaim)
 internal/controllers/*         Control plane reconcilers (configs, repositories, workspaces, needy)
 internal/datad/*               Data Plane Gateway (manager) and sandbox protocol servers (rc-kube)
 internal/runtime/*             Pod spec builders & in-pod daemon runtime (platform, native, rckube, osprocess)
-internal/cli/*                 Binary-specific CLI commands, flags, and rcctl client wrappers (manager, rckube, rcctl/*)
+internal/rcctl/*               rcctl CLI commands, cluster plumbing, and client wrappers
 internal/worktrees/*           Merged Worktree ownership, bootstrap, and clone storage planning
 internal/execution/*           Workspace execution runtime, activation, and service specs
 internal/metrics/*             Manager-only OpenTelemetry metrics
+internal/testutil/*            Shared unit-test fixtures (k8stest scheme & fake client)
 config/crd/bases/*             Generated CRDs (DO NOT EDIT)
 config/rbac/role.yaml          Generated RBAC (DO NOT EDIT)
 config/samples/*               Example CRs (edit these)

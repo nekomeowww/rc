@@ -29,7 +29,6 @@ import (
 
 	"github.com/KimMachineGun/automemlimit/memlimit"
 
-	"github.com/nekomeowww/rc/internal/cli/rckube"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
@@ -42,11 +41,11 @@ func run() int {
 	defer stop()
 
 	program := strings.TrimSuffix(strings.ToLower(filepath.Base(os.Args[0])), ".exe")
-	command := rckube.NewCommand()
+	command := NewCommand()
 	prefix := "rc-kube"
 
 	if program == runtime.EnvaName {
-		command = rckube.NewEnvaCommand()
+		command = NewEnvaCommand()
 		prefix = runtime.EnvaName
 	} else {
 		_, _ = memlimit.Set(memlimit.WithProvider(memlimit.FromCgroup))

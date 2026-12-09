@@ -45,7 +45,6 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	managerflags "github.com/nekomeowww/rc/internal/cli/manager"
 	configscontroller "github.com/nekomeowww/rc/internal/controllers/configs"
 	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
 	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
@@ -75,7 +74,7 @@ func newScheme() *runtime.Scheme {
 	return s
 }
 
-// Supported controller-manager feature flag groups (defined in internal/cli/manager/options_*.go):
+// Supported controller-manager feature flag groups (defined in cmd/rc-manager/options_*.go):
 //   - Server:    --metrics-*, --webhook-*, --health-probe-bind-address, --leader-elect, --enable-http2
 //   - Runtime:   --runner-image, --windows/darwin-runner-image, --darwin-workspace-root,
 //     --lxcfs-dir, --rc-kube-image, --env-tools-image
@@ -86,7 +85,7 @@ func newScheme() *runtime.Scheme {
 func main() {
 	_, _ = memlimit.Set(memlimit.WithProvider(memlimit.FromCgroup))
 
-	var mgrOpts managerflags.Options
+	var mgrOpts Options
 
 	zapOpts := zap.Options{
 		Development: true,
@@ -118,7 +117,7 @@ func main() {
 	}
 }
 
-func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
+func runManager(mgrOpts Options, zapOpts zap.Options) error {
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
 
 	shutdownTelemetry, err := telemetry.Init(context.Background(), telemetry.Config{

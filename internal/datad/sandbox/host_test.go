@@ -216,9 +216,10 @@ func TestRuntimeEnv(t *testing.T) {
 	t.Run("resolves paths consistently", func(t *testing.T) {
 		t.Parallel()
 
-		homeDir := filepath.Join(string(filepath.Separator), "home", "agent")
-		wsDir := filepath.Join(string(filepath.Separator), "workspace", "repo")
-		absPath := filepath.Join(string(filepath.Separator), "etc", "hosts")
+		root := t.TempDir()
+		homeDir := filepath.Join(root, "home", "agent")
+		wsDir := filepath.Join(root, "workspace", "repo")
+		absPath := filepath.Join(root, "etc", "hosts")
 
 		env := sandbox.RuntimeEnv{
 			HomeDir:      homeDir,

@@ -10,7 +10,7 @@ import (
 	// providers are available to rcctl.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
-	"github.com/nekomeowww/rc/internal/cli/rcctl"
+	"github.com/nekomeowww/rc/internal/rcctl"
 )
 
 func main() {

@@ -14,7 +14,6 @@ import (
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
-	"github.com/nekomeowww/rc/internal/runtimepolicy"
 	"github.com/nekomeowww/rc/pkg/needy"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
@@ -72,7 +71,7 @@ func rcKubeInjection(image string) (corev1.Container, corev1.Volume, corev1.Volu
 				MountPath: RCKubeDirectory,
 			},
 		},
-		SecurityContext: runtimepolicy.ContainerSecurityContext(corev1.Linux),
+		SecurityContext: ContainerSecurityContext(corev1.Linux),
 	}
 	volume := corev1.Volume{
 		Name:         rcKubeVolumeName,
@@ -108,7 +107,7 @@ func needyInjection(image string) (corev1.Container, corev1.Volume, corev1.Volum
 				MountPath: NeedyDirectory,
 			},
 		},
-		SecurityContext: runtimepolicy.ContainerSecurityContext(corev1.Linux),
+		SecurityContext: ContainerSecurityContext(corev1.Linux),
 	}
 	volume := corev1.Volume{
 		Name:         needyVolumeName,
@@ -156,7 +155,7 @@ func (runtime Runtime) seedHome(image string, rcKubeMount corev1.VolumeMount) co
 			},
 			rcKubeMount,
 		},
-		SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
+		SecurityContext: ContainerSecurityContext(runtime.os),
 	}
 }
 
@@ -398,7 +397,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 			Name: initializer.Name, Image: initializer.Image,
 			Command:      lifecycleCommandLine(encoded),
 			Env:          slices.Clone(dockerEnv),
-			VolumeMounts: slices.Clone(mounts), SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
+			VolumeMounts: slices.Clone(mounts), SecurityContext: ContainerSecurityContext(runtime.os),
 		})
 	}
 
@@ -453,7 +452,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		VolumeMounts:    mounts,
 		Lifecycle:       containerLifecycle,
 		ReadinessProbe:  runtime.readinessProbe(),
-		SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
+		SecurityContext: ContainerSecurityContext(runtime.os),
 	}
 	if runtime.os == corev1.Windows {
 		actions := make([]lifecycle.Action, 0, len(intent.Initializers))
@@ -726,7 +725,7 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 		Args:            []string{socketArgument, runtime.layout.endpoint, stateDirectoryArgument, runtime.join(runtime.layout.home, ".rc", "processes")},
 		ReadinessProbe:  runtime.readinessProbe(),
 		VolumeMounts:    mounts,
-		SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
+		SecurityContext: ContainerSecurityContext(runtime.os),
 	}
 	if intent.TranscriptScope != "" {
 		container.Args = append(container.Args, "--transcript-scope", intent.TranscriptScope)
@@ -767,7 +766,7 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 			SecurityContext: &corev1.SecurityContext{
 				RunAsNonRoot: &runAsNonRoot, RunAsUser: &runAsRoot, RunAsGroup: &runAsRootGroup,
 				AllowPrivilegeEscalation: &disallowPrivilegeEscalation,
-				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{allCapabilities}},
 			},
 			VolumeMounts: []corev1.VolumeMount{{Name: sudoersVolumeName, MountPath: sudoersMountPath}},
 		}}
@@ -799,7 +798,7 @@ func (runtime Runtime) TranscriptReaderPod(intent TranscriptPodIntent) (*corev1.
 		Name: "reader", Image: intent.Image,
 		Command:         []string{runtime.imageExecutable(), transcriptCommand, intent.ProcessID},
 		VolumeMounts:    []corev1.VolumeMount{{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home), ReadOnly: true}},
-		SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
+		SecurityContext: ContainerSecurityContext(runtime.os),
 	}
 	volumes := []corev1.Volume{{Name: homeVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim, ReadOnly: true}}}}
 
@@ -832,7 +831,7 @@ func (runtime Runtime) podSpec(serviceAccount string, automount *bool, restart c
 		RestartPolicy: restart,
 		NodeSelector:  mapsClone(runtime.placement.NodeSelector), Tolerations: slices.Clone(runtime.placement.Tolerations),
 		Affinity: affinityClone(runtime.placement.Affinity), RuntimeClassName: cloneStringPointer(runtime.placement.RuntimeClassName),
-		SecurityContext: runtimepolicy.PodSecurityContext(runtime.os), InitContainers: init, Containers: containers, Volumes: volumes,
+		SecurityContext: PodSecurityContext(runtime.os), InitContainers: init, Containers: containers, Volumes: volumes,
 	}
 	if runtime.os != Darwin {
 		spec.OS = &corev1.PodOS{Name: runtime.os}

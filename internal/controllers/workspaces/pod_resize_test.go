@@ -58,7 +58,7 @@ func TestWorkspaceTopologyHashInPlaceResources(t *testing.T) {
 	}
 
 	base := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: testResizeWorkspaceName, Namespace: testNamespace},
+		Name: testResizeWorkspaceName, Namespace: testNamespace,
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			OS: corev1.Linux,
 			Resources: corev1.ResourceRequirements{
@@ -134,13 +134,11 @@ func TestWorkspaceInPlacePodResize(t *testing.T) {
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:       testResizeWorkspaceName,
-			Namespace:  testNamespace,
-			UID:        types.UID("workspace-uid"),
-			Generation: 2,
-			Finalizers: []string{workspaceFinalizer},
-		},
+		Name:       testResizeWorkspaceName,
+		Namespace:  testNamespace,
+		UID:        types.UID("workspace-uid"),
+		Generation: 2,
+		Finalizers: []string{workspaceFinalizer},
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			OS:           corev1.Linux,
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
@@ -167,11 +165,9 @@ func TestWorkspaceInPlacePodResize(t *testing.T) {
 	}
 
 	home := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      testResizeHomeClaimName,
-			Namespace: testNamespace,
-			Labels:    map[string]string{workspaceManagedByLabel: workspace.Name},
-		},
+		Name:      testResizeHomeClaimName,
+		Namespace: testNamespace,
+		Labels:    map[string]string{workspaceManagedByLabel: workspace.Name},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{
@@ -203,14 +199,12 @@ func TestWorkspaceInPlacePodResize(t *testing.T) {
 	require.NoError(t, err)
 
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      testResizeWorkspaceName,
-			Namespace: testNamespace,
-			UID:       types.UID("pod-uid"),
-			Annotations: map[string]string{
-				workspaceTopologyAnnotation:      topology,
-				workspaceRuntimePolicyAnnotation: workspaceRuntimePolicyVersion,
-			},
+		Name:      testResizeWorkspaceName,
+		Namespace: testNamespace,
+		UID:       types.UID("pod-uid"),
+		Annotations: map[string]string{
+			workspaceTopologyAnnotation:      topology,
+			workspaceRuntimePolicyAnnotation: workspaceRuntimePolicyVersion,
 		},
 		Spec: corev1.PodSpec{
 			Containers: []corev1.Container{
@@ -265,7 +259,7 @@ func TestWorkspaceInPlacePodResize(t *testing.T) {
 	require.NoError(t, controllerutil.SetControllerReference(workspace, pod, scheme))
 
 	activeExec := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "exec-1", Namespace: testNamespace},
+		Name: "exec-1", Namespace: testNamespace,
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
 				Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
@@ -323,12 +317,10 @@ func TestWorkspaceEnvironmentInPlaceEditorResize(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:       "py-env",
-			Namespace:  testNamespace,
-			UID:        types.UID("env-uid"),
-			Generation: 2,
-		},
+		Name:       "py-env",
+		Namespace:  testNamespace,
+		UID:        types.UID("env-uid"),
+		Generation: 2,
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			OS:    corev1.Linux,
 			Image: testResizeRunnerImageRef,

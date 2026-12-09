@@ -252,13 +252,11 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentRevision(
 	immutable := true
 
 	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      environmentRevisionConfigMapName(environment.Name, revision),
-			Namespace: environment.Namespace,
-			Labels: map[string]string{
-				environmentManagedByLabel: environment.Name,
-				environmentRevisionLabel:  strconv.FormatInt(revision, 10),
-			},
+		Name:      environmentRevisionConfigMapName(environment.Name, revision),
+		Namespace: environment.Namespace,
+		Labels: map[string]string{
+			environmentManagedByLabel: environment.Name,
+			environmentRevisionLabel:  strconv.FormatInt(revision, 10),
 		},
 		Immutable: &immutable,
 		Data: map[string]string{
@@ -438,7 +436,7 @@ func (r *WorkspaceEnvironmentReconciler) collectEnvironmentRevisions(ctx context
 
 	for _, entry := range collected {
 		if entry.EnvSpecRef != nil {
-			configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: entry.EnvSpecRef.Name, Namespace: environment.Namespace}}
+			configMap := &corev1.ConfigMap{Name: entry.EnvSpecRef.Name, Namespace: environment.Namespace}
 
 			err := r.deleteOwned(ctx, environment, configMap)
 			if err != nil {

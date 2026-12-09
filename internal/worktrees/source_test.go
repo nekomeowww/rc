@@ -44,7 +44,7 @@ func TestCloneSourceName(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: namespace}, Spec: corev1.PersistentVolumeClaimSpec{DataSource: tt.source, DataSourceRef: tt.sourceRef}}
+			claim := &corev1.PersistentVolumeClaim{Namespace: namespace, Spec: corev1.PersistentVolumeClaimSpec{DataSource: tt.source, DataSourceRef: tt.sourceRef}}
 			before := claim.DeepCopy()
 
 			name, err := CloneSourceName(claim)

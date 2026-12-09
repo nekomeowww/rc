@@ -127,10 +127,9 @@ func (s LeaseStore) Load(ctx context.Context) (client.Object, State, error) {
 // create returns AlreadyExists, which Update retries like a Conflict.
 func (s LeaseStore) Save(ctx context.Context, obj client.Object, state State) error {
 	if obj == nil {
-		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{
+		lease := &coordinationv1.Lease{
 			Name: s.Key.Name, Namespace: s.Key.Namespace,
-			Labels: maps.Clone(s.Labels), OwnerReferences: s.OwnerReferences,
-		}}
+			Labels: maps.Clone(s.Labels), OwnerReferences: s.OwnerReferences}
 
 		err := Encode(lease, s.Annotation, state)
 		if err != nil {

@@ -22,7 +22,6 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -73,7 +72,7 @@ func (importer *Importer) ImportProcess(ctx context.Context, request ImportProce
 		return ProcessImportResult{}, fmt.Errorf("credential name %q is too long for its Secret", request.Name)
 	}
 
-	credential := &configsv1alpha1.Credential{ObjectMeta: metav1.ObjectMeta{Name: request.Name, Namespace: request.Namespace}}
+	credential := &configsv1alpha1.Credential{Name: request.Name, Namespace: request.Namespace}
 
 	credentialOperation, err := controllerutil.CreateOrUpdate(ctx, importer.client, credential, func() error {
 		credential.Spec = configsv1alpha1.CredentialSpec{
@@ -92,7 +91,7 @@ func (importer *Importer) ImportProcess(ctx context.Context, request ImportProce
 		return ProcessImportResult{}, fmt.Errorf("persist process Credential: %w", err)
 	}
 
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: request.Namespace}}
+	secret := &corev1.Secret{Name: secretName, Namespace: request.Namespace}
 
 	secretOperation, err := controllerutil.CreateOrUpdate(ctx, importer.client, secret, func() error {
 		if secret.Labels == nil {

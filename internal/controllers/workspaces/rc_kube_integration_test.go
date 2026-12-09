@@ -7,7 +7,6 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -19,12 +18,12 @@ const testNoOpScript = "true"
 
 var _ = Describe("Injected rc-kube", func() {
 	It("builds Linux runtime and editor Pods that the API server accepts", func() {
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "rc-kube-"}}
+		namespace := &corev1.Namespace{GenerateName: "rc-kube-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "injected", Namespace: namespace.Name, UID: "injected-uid"},
+			Name: "injected", Namespace: namespace.Name, UID: "injected-uid",
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
 				Lifecycle: &workspacesv1alpha1.WorkspaceLifecycle{
@@ -62,8 +61,8 @@ var _ = Describe("Injected rc-kube", func() {
 		Expect(platform.ProcessTarget(namespace.Name, stored.Name, runtimeContainerName).Executable).To(Equal(rcplatform.RCKubeExecutable))
 
 		environment := &workspacesv1alpha1.WorkspaceEnvironment{
-			ObjectMeta: metav1.ObjectMeta{Name: "injected", Namespace: namespace.Name, UID: "environment-uid"},
-			Spec:       workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRunnerImage},
+			Name: "injected", Namespace: namespace.Name, UID: "environment-uid",
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRunnerImage},
 		}
 		editor, err := environmentEditorPod(environment, "injected-draft-1", testRCKubeImage)
 		Expect(err).NotTo(HaveOccurred())

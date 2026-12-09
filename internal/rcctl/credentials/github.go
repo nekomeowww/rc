@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -73,10 +72,8 @@ func (importer *Importer) ImportGitHub(ctx context.Context, request ImportGitHub
 	}
 
 	credential := &configsv1alpha1.Credential{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      credentialName,
-			Namespace: request.Namespace,
-		},
+		Name:      credentialName,
+		Namespace: request.Namespace,
 	}
 
 	credentialOperation, err := controllerutil.CreateOrUpdate(ctx, importer.client, credential, func() error {
@@ -98,10 +95,8 @@ func (importer *Importer) ImportGitHub(ctx context.Context, request ImportGitHub
 	}
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: request.Namespace,
-		},
+		Name:      secretName,
+		Namespace: request.Namespace,
 	}
 
 	secretOperation, err := controllerutil.CreateOrUpdate(ctx, importer.client, secret, func() error {

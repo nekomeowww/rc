@@ -7,19 +7,18 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
 var _ = Describe("Workspace runtime Pod metadata API", func() {
 	It("rejects keys reserved for rc and accepts other labels, annotations, and priority", func() {
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "pod-metadata-"}}
+		namespace := &corev1.Namespace{GenerateName: "pod-metadata-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "pod-metadata", Namespace: namespace.Name},
+			Name: "pod-metadata", Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				PriorityClassName: "workspace-high",
 				PodMetadata: &workspacesv1alpha1.WorkspacePodMetadata{

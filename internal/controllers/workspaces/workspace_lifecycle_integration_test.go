@@ -22,11 +22,11 @@ import (
 
 var _ = Describe("Workspace lifecycle API", func() {
 	It("keeps both clocks disabled by default and validates explicit durations", func() {
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-"}}
+		namespace := &corev1.Namespace{GenerateName: "lifecycle-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
-		workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "default-retained", Namespace: namespace.Name}}
+		workspace := &workspacesv1alpha1.Workspace{Name: "default-retained", Namespace: namespace.Name}
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 		Expect(workspace.Spec.RetentionPolicy).To(Equal(workspacesv1alpha1.WorkspaceRetentionPolicyRetain))
 		Expect(workspace.Spec.IdleTimeout).To(BeNil())
@@ -44,12 +44,12 @@ var _ = Describe("Workspace lifecycle API", func() {
 		Expect(k8sClient.Update(ctx, workspace)).To(Succeed())
 	})
 	It("validates services", func() {
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "services-"}}
+		namespace := &corev1.Namespace{GenerateName: "services-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "device", Namespace: namespace.Name},
+			Name: "device", Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceSpec{Services: []workspacesv1alpha1.WorkspaceService{
 				{
 					Name:    testServiceName,
@@ -58,8 +58,8 @@ var _ = Describe("Workspace lifecycle API", func() {
 						{
 							Name: testServiceVariable,
 							ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-								LocalObjectReference: corev1.LocalObjectReference{Name: testServiceSecret},
-								Key:                  "token",
+								Name: testServiceSecret,
+								Key:  "token",
 							}},
 						},
 					},
@@ -85,7 +85,7 @@ var _ = Describe("Workspace lifecycle API", func() {
 		Expect(k8sClient.Update(ctx, fieldReference)).NotTo(Succeed(), "a WorkspaceExec cannot read field references either")
 
 		darwin := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "darwin", Namespace: namespace.Name},
+			Name: "darwin", Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				OS:       rcplatform.Darwin,
 				Services: workspace.Spec.Services,
@@ -94,13 +94,13 @@ var _ = Describe("Workspace lifecycle API", func() {
 		Expect(k8sClient.Create(ctx, darwin)).NotTo(Succeed(), "Darwin runtimes do not support services")
 	})
 	It("serializes unchanged status admission with closure and rejects a reopened DELETE snapshot", func() {
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "admission-"}}
+		namespace := &corev1.Namespace{GenerateName: "admission-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
-		workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "admission", Namespace: namespace.Name}}
+		workspace := &workspacesv1alpha1.Workspace{Name: "admission", Namespace: namespace.Name}
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
-		process := &workspacesv1alpha1.WorkspaceExec{ObjectMeta: metav1.ObjectMeta{Name: "command", Namespace: namespace.Name, Finalizers: []string{executionFinalizer}}, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{testTrueValue}}}
+		process := &workspacesv1alpha1.WorkspaceExec{Name: "command", Namespace: namespace.Name, Finalizers: []string{executionFinalizer}, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{testTrueValue}}}
 		Expect(k8sClient.Create(ctx, process)).To(Succeed())
 		gate := workspaceadmission.Gate{Client: k8sClient, Reader: k8sClient}
 		Expect(gate.Admit(ctx, workspace, process)).To(Succeed())

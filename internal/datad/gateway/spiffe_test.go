@@ -28,7 +28,6 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -136,7 +135,7 @@ func TestKubernetesResolverDetectsSPIFFEVolume(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	ws := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testNamespace},
+		Name: testWorkspaceName, Namespace: testNamespace,
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			DataPlane:    &workspacesv1alpha1.WorkspaceDataPlaneSpec{Enabled: true},
@@ -145,13 +144,11 @@ func TestKubernetesResolverDetectsSPIFFEVolume(t *testing.T) {
 	}
 	readOnly := true
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testNamespace},
+		Name: testWorkspaceName, Namespace: testNamespace,
 		Spec: corev1.PodSpec{
 			Volumes: []corev1.Volume{{
 				Name: "spiffe-workload-api",
-				VolumeSource: corev1.VolumeSource{
-					CSI: &corev1.CSIVolumeSource{Driver: providerspiffe.CSIDriverName, ReadOnly: &readOnly},
-				},
+				CSI:  &corev1.CSIVolumeSource{Driver: providerspiffe.CSIDriverName, ReadOnly: &readOnly},
 			}},
 		},
 		Status: corev1.PodStatus{

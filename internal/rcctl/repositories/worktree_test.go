@@ -23,7 +23,7 @@ func TestWorktreeClientWaitWritesBootstrapLogsBeforeReturningFailure(t *testing.
 	t.Parallel()
 
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: execTestWorktree, Namespace: execTestNamespace},
+		Name: execTestWorktree, Namespace: execTestNamespace,
 		Status: repositoriesv1alpha1.WorktreeStatus{
 			JobName: "feature-bootstrap",
 			Conditions: []metav1.Condition{{
@@ -78,7 +78,7 @@ func TestWorktreeExecClientWaitPreservesJobLostConditionWhenLogsAreGone(t *testi
 	t.Parallel()
 
 	exec := &repositoriesv1alpha1.WorktreeExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "feature-exec", Namespace: execTestNamespace},
+		Name: "feature-exec", Namespace: execTestNamespace,
 		Status: repositoriesv1alpha1.WorktreeExecStatus{
 			JobName: "feature-exec",
 			Conditions: []metav1.Condition{{
@@ -110,8 +110,8 @@ func TestWorktreeClientWaitReturnsStorageFailure(t *testing.T) {
 			require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
 			worktree := &repositoriesv1alpha1.Worktree{
-				ObjectMeta: metav1.ObjectMeta{Name: "rejected-clone", Namespace: execTestNamespace},
-				Status:     repositoriesv1alpha1.WorktreeStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: "invalid clone storage"}}},
+				Name: "rejected-clone", Namespace: execTestNamespace,
+				Status: repositoriesv1alpha1.WorktreeStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: "invalid clone storage"}}},
 			}
 			c := &WorktreeClient{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()}
 
@@ -132,7 +132,7 @@ func TestWorktreeClientStartSetsLabels(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
-	repository := &repositoriesv1alpha1.Repository{ObjectMeta: metav1.ObjectMeta{Name: repositoryTestName, Namespace: repositoryTestNamespace}}
+	repository := &repositoriesv1alpha1.Repository{Name: repositoryTestName, Namespace: repositoryTestNamespace}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository).Build()
 	labels := map[string]string{
 		"example.com/team": "platform",

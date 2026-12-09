@@ -175,14 +175,14 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 
 	configMount := corev1.VolumeMount{Name: buildConfigVolumeName, MountPath: paths.Config, ReadOnly: true}
 	volumes := []corev1.Volume{
-		{Name: homeVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.VolumeClaim}}},
-		{Name: buildConfigVolumeName, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: intent.ConfigMap}}}},
+		{Name: homeVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.VolumeClaim}},
+		{Name: buildConfigVolumeName, ConfigMap: &corev1.ConfigMapVolumeSource{Name: intent.ConfigMap}},
 	}
 
 	applyMounts := []corev1.VolumeMount{{Name: homeVolumeName, MountPath: mountPath}, configMount}
 
 	if mountPath != paths.Home {
-		volumes = append(volumes, corev1.Volume{Name: runtimeVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+		volumes = append(volumes, corev1.Volume{Name: runtimeVolumeName, EmptyDir: &corev1.EmptyDirVolumeSource{}})
 		applyMounts = append(applyMounts, corev1.VolumeMount{Name: runtimeVolumeName, MountPath: paths.Home})
 	}
 
@@ -190,7 +190,7 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 
 	for index, secret := range intent.Secrets {
 		name := fmt.Sprintf("%s%d", buildSecretVolumePrefix, index)
-		volumes = append(volumes, corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		volumes = append(volumes, corev1.Volume{Name: name, Secret: &corev1.SecretVolumeSource{
 			SecretName:  secret.SecretName,
 			DefaultMode: ptr.To[int32](0o400),
 			Items: []corev1.KeyToPath{
@@ -199,7 +199,7 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 					Path: secret.ID,
 				},
 			},
-		}}})
+		}})
 
 		secretMounts = append(secretMounts, corev1.VolumeMount{Name: name, MountPath: runtime.BuildSecretFile(secret.ID), SubPath: secret.ID, ReadOnly: true})
 	}
@@ -257,10 +257,10 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 	var toolsMounts []corev1.VolumeMount
 
 	if intent.EnvToolsImage != "" {
-		volumes = append(volumes, corev1.Volume{Name: buildToolsVolumeName, VolumeSource: corev1.VolumeSource{Image: &corev1.ImageVolumeSource{
+		volumes = append(volumes, corev1.Volume{Name: buildToolsVolumeName, Image: &corev1.ImageVolumeSource{
 			Reference:  intent.EnvToolsImage,
 			PullPolicy: corev1.PullIfNotPresent,
-		}}})
+		}})
 		// NOTICE: an image volume mounts the root of the image, and the
 		// env-tools image keeps its files under EnvToolsDirectory, so the
 		// mount selects that directory with subPath, which image volumes
@@ -299,13 +299,13 @@ func (runtime Runtime) captureContainers(
 	volumes *[]corev1.Volume,
 ) []corev1.Container {
 	*volumes = append(*volumes,
-		corev1.Volume{Name: buildPreparedVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-		corev1.Volume{Name: buildOutputVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		corev1.Volume{Name: buildPreparedVolumeName, EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		corev1.Volume{Name: buildOutputVolumeName, EmptyDir: &corev1.EmptyDirVolumeSource{}},
 	)
 	pushMounts := make([]corev1.VolumeMount, 0, 1)
 
 	if intent.Capture.PushSecret != "" {
-		*volumes = append(*volumes, corev1.Volume{Name: buildPushVolumeName, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		*volumes = append(*volumes, corev1.Volume{Name: buildPushVolumeName, Secret: &corev1.SecretVolumeSource{
 			SecretName:  intent.Capture.PushSecret,
 			DefaultMode: ptr.To[int32](0o400),
 			Items: []corev1.KeyToPath{
@@ -314,7 +314,7 @@ func (runtime Runtime) captureContainers(
 					Path: dockerConfigFile,
 				},
 			},
-		}}})
+		}})
 
 		pushMounts = append(pushMounts, corev1.VolumeMount{Name: buildPushVolumeName, MountPath: runtime.buildPushCredentialsDir(), ReadOnly: true})
 	}

@@ -35,15 +35,15 @@ func TestReadyWorkspaceAdmitsCurrentMountsWithoutListingWorktrees(t *testing.T) 
 	}
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "admission", Namespace: testNamespace, UID: "admission-uid", Generation: 1},
-		Spec:       workspacesv1alpha1.WorkspaceSpec{Image: testRunnerImage, AutomountServiceAccountToken: boolPointer(false), Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}},
+		Name: "admission", Namespace: testNamespace, UID: "admission-uid", Generation: 1,
+		Spec: workspacesv1alpha1.WorkspaceSpec{Image: testRunnerImage, AutomountServiceAccountToken: boolPointer(false), Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}},
 	}
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: "mounted", Namespace: workspace.Namespace, UID: "mounted-uid"},
-		Status:     repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "mounted", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}},
+		Name: "mounted", Namespace: workspace.Namespace, UID: "mounted-uid",
+		Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "mounted", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}},
 	}
 	workspace.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{{Name: worktree.Name, Path: worktree.Name, ReadOnly: true, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}
-	home := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: workspace.Name, Namespace: workspace.Namespace}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
+	home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
 	require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 
 	lists, patches, reads := 0, 0, 0
@@ -158,10 +158,10 @@ func TestSuspendingWorkspaceReleasesClosedMount(t *testing.T) {
 		require.NoError(t, add(scheme))
 	}
 
-	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: "closed", Namespace: testNamespace, UID: "closed-uid"}, Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "closed", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "suspend-closed", Namespace: testNamespace, UID: "suspend-closed-uid"}, Spec: workspacesv1alpha1.WorkspaceSpec{Image: testRunnerImage, Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}, DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: worktree.Name, Path: worktree.Name, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}, ReadOnly: true}}}}
-	home := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: workspace.Name, Namespace: workspace.Namespace}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: workspace.Name, Namespace: workspace.Namespace}}
+	worktree := &repositoriesv1alpha1.Worktree{Name: "closed", Namespace: testNamespace, UID: "closed-uid", Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "closed", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
+	workspace := &workspacesv1alpha1.Workspace{Name: "suspend-closed", Namespace: testNamespace, UID: "suspend-closed-uid", Spec: workspacesv1alpha1.WorkspaceSpec{Image: testRunnerImage, Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}, DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: worktree.Name, Path: worktree.Name, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}, ReadOnly: true}}}}
+	home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
+	pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace}
 	require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 	require.NoError(t, controllerutil.SetControllerReference(workspace, pod, scheme))
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(worktree, workspace, home).WithObjects(worktree, workspace, home, pod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()

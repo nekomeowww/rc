@@ -58,14 +58,14 @@ const (
 var _ = Describe("WorktreeExec Job", func() {
 	It("executes the exact argv in the native Worktree child volume", func() {
 		exec := &repositoriesv1alpha1.WorktreeExec{
-			ObjectMeta: metav1.ObjectMeta{Name: testWorktreeExecName, Namespace: testNamespace},
+			Name: testWorktreeExecName, Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.WorktreeExecSpec{
 				WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: testWorktreeExecTree},
 				Command:     []string{testWorktreeExecGit, testStatusArgument, testWorktreeExecArg},
 			},
 		}
 		worktree := &repositoriesv1alpha1.Worktree{
-			ObjectMeta: metav1.ObjectMeta{Name: testWorktreeExecTree, Namespace: testNamespace},
+			Name: testWorktreeExecTree, Namespace: testNamespace,
 			Status: repositoriesv1alpha1.WorktreeStatus{
 				VolumeClaimName: "feature-pvc", WorktreePath: "/repository/worktree/feature",
 			},
@@ -85,8 +85,8 @@ var _ = Describe("WorktreeExec Job", func() {
 			Spec: repositoriesv1alpha1.WorktreeExecSpec{Command: []string{"pwd"}},
 		}
 		worktree := &repositoriesv1alpha1.Worktree{
-			ObjectMeta: metav1.ObjectMeta{Name: "generated"},
-			Status:     repositoriesv1alpha1.WorktreeStatus{WorktreePath: workerMountPath},
+			Name:   "generated",
+			Status: repositoriesv1alpha1.WorktreeStatus{WorktreePath: workerMountPath},
 		}
 
 		job := worktreeExecJob(exec, worktree, testRunnerImage)
@@ -118,8 +118,8 @@ var _ = Describe("WorktreeExec Job", func() {
 		exec := worktreeExecWithRecordedJob()
 		workspaceHolder := testWorkspaceUID
 		lease := &coordinationv1.Lease{
-			ObjectMeta: metav1.ObjectMeta{Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: testNamespace},
-			Spec:       coordinationv1.LeaseSpec{HolderIdentity: &workspaceHolder},
+			Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: testNamespace,
+			Spec: coordinationv1.LeaseSpec{HolderIdentity: &workspaceHolder},
 		}
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, exec, lease).Build()
 		reconciler := &WorktreeExecReconciler{Client: client, APIReader: client, Scheme: scheme}
@@ -143,8 +143,8 @@ var _ = Describe("WorktreeExec Job", func() {
 		worktree := withHolders(readyWorktreeForExec(), execHolder(exec))
 		holder := string(exec.UID)
 		lease := &coordinationv1.Lease{
-			ObjectMeta: metav1.ObjectMeta{Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: testNamespace, Labels: map[string]string{worktrees.LegacyHolderLabel: exec.Name}},
-			Spec:       coordinationv1.LeaseSpec{HolderIdentity: &holder},
+			Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: testNamespace, Labels: map[string]string{worktrees.LegacyHolderLabel: exec.Name},
+			Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder},
 		}
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, lease).Build()
 		reconciler := &WorktreeExecReconciler{Client: client, APIReader: client, Scheme: scheme}
@@ -295,9 +295,8 @@ var _ = Describe("WorktreeExec Job", func() {
 
 		exec := worktreeExecWithRecordedJob()
 		worktree := withHolders(readyWorktreeForExec(), execHolder(exec))
-		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-			Name: "orphaned-command-pod", Namespace: exec.Namespace, Labels: map[string]string{"job-name": exec.Status.JobName},
-		}}
+		pod := &corev1.Pod{
+			Name: "orphaned-command-pod", Namespace: exec.Namespace, Labels: map[string]string{"job-name": exec.Status.JobName}}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&repositoriesv1alpha1.WorktreeExec{}).WithObjects(exec, worktree, pod).Build()
 		reconciler := &WorktreeExecReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
 		request := reconcile.Request{NamespacedName: clientObjectKey(exec)}
@@ -329,7 +328,7 @@ var _ = Describe("WorktreeExec Job", func() {
 
 func readyWorktreeForExec() *repositoriesv1alpha1.Worktree {
 	return &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorktreeExecTree, Namespace: testNamespace, UID: testWorktreeUID, Generation: 1},
+		Name: testWorktreeExecTree, Namespace: testNamespace, UID: testWorktreeUID, Generation: 1,
 		Status: repositoriesv1alpha1.WorktreeStatus{ObservedGeneration: 1, VolumeClaimName: "feature-pvc", Conditions: []metav1.Condition{{
 			Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1, Reason: testReadyReason,
 		}}},
@@ -356,7 +355,7 @@ func worktreeHolders(reader ctrlclient.Reader, worktree *repositoriesv1alpha1.Wo
 
 func worktreeExecWithRecordedJob() *repositoriesv1alpha1.WorktreeExec {
 	return &repositoriesv1alpha1.WorktreeExec{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorktreeExecName, Namespace: testNamespace, UID: testExecUID, Generation: 1},
+		Name: testWorktreeExecName, Namespace: testNamespace, UID: testExecUID, Generation: 1,
 		Spec: repositoriesv1alpha1.WorktreeExecSpec{
 			WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: testWorktreeExecTree}, Command: []string{"true"},
 		},
@@ -367,7 +366,7 @@ func worktreeExecWithRecordedJob() *repositoriesv1alpha1.WorktreeExec {
 }
 
 func runningWorktreeExecJob(scheme *runtime.Scheme, exec *repositoriesv1alpha1.WorktreeExec) *batchv1.Job {
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: exec.Name, Namespace: exec.Namespace}}
+	job := &batchv1.Job{Name: exec.Name, Namespace: exec.Namespace}
 	Expect(controllerutil.SetControllerReference(exec, job, scheme)).To(Succeed())
 
 	return job

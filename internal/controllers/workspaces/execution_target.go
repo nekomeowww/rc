@@ -81,7 +81,7 @@ func retentionTargetForProcess(kind workspacesv1alpha1.WorkspaceExecTargetKind) 
 			return nil
 		}
 
-		return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: process.Namespace, Name: process.Spec.TargetRef.Name}}}
+		return []reconcile.Request{{Namespace: process.Namespace, Name: process.Spec.TargetRef.Name}}
 	}
 }
 

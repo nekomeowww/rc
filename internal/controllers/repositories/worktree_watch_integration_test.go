@@ -10,7 +10,6 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -27,7 +26,7 @@ var _ = Describe("Worktree PVC watch", func() {
 	It("registers the Repository index and wakes a Pending child when its PVC binds", func() {
 		// A namespace-scoped manager exercises the real informer/index wiring
 		// without reconciling objects owned by the other envtest cases.
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "worktree-watch-"}}
+		namespace := &corev1.Namespace{GenerateName: "worktree-watch-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
@@ -69,8 +68,8 @@ var _ = Describe("Worktree PVC watch", func() {
 		Expect(k8sClient.Status().Update(ctx, source)).To(Succeed())
 
 		worktree := &repositoriesv1alpha1.Worktree{
-			ObjectMeta: metav1.ObjectMeta{Name: "watch-child", Namespace: namespace.Name},
-			Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Branch: "main"},
+			Name: "watch-child", Namespace: namespace.Name,
+			Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Branch: "main"},
 		}
 		Expect(k8sClient.Create(ctx, worktree)).To(Succeed())
 		key := client.ObjectKeyFromObject(worktree)

@@ -23,7 +23,6 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -45,11 +44,9 @@ func TestReconcileDataPlaneSPIFFEAndTokenIdempotency(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "dev-abc",
-			Namespace: wsNamespace,
-			UID:       "ws-uid-spiffe",
-		},
+		Name:      "dev-abc",
+		Namespace: wsNamespace,
+		UID:       "ws-uid-spiffe",
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DataPlane: &workspacesv1alpha1.WorkspaceDataPlaneSpec{
 				Enabled: true,
@@ -113,11 +110,9 @@ func TestReconcileDataPlaneRequiresGatewaySPIFFEID(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "demo",
-			Namespace: "dataplane-missing-id",
-			UID:       "ws-uid-2",
-		},
+		Name:      "demo",
+		Namespace: "dataplane-missing-id",
+		UID:       "ws-uid-2",
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DataPlane: &workspacesv1alpha1.WorkspaceDataPlaneSpec{
 				Enabled: true,

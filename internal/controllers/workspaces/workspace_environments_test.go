@@ -206,7 +206,7 @@ func (f *environmentsFixture) configMap() *corev1.ConfigMap {
 
 func environmentsWorkspace(entries ...workspacesv1alpha1.WorkspaceEnvironmentReference) *workspacesv1alpha1.Workspace {
 	return &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testNamespace, UID: types.UID("workspace-uid")},
+		Name: testWorkspaceName, Namespace: testNamespace, UID: types.UID("workspace-uid"),
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Environments: entries,
 			Storage:      &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
@@ -216,7 +216,7 @@ func environmentsWorkspace(entries ...workspacesv1alpha1.WorkspaceEnvironmentRef
 
 func testPrefixEnvironment(name string, revision workspacesv1alpha1.EnvironmentRevision) *workspacesv1alpha1.WorkspaceEnvironment {
 	return &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+		Name: name, Namespace: testNamespace,
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			Scope:   workspacesv1alpha1.EnvironmentScopePrefix,
 			Image:   testLinuxImage,
@@ -244,8 +244,8 @@ func testHomeEnvironmentWith(revision workspacesv1alpha1.EnvironmentRevision) *w
 
 func envSpecConfigMap(name, spec string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
-		Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: spec},
+		Name: name, Namespace: testNamespace,
+		Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: spec},
 	}
 }
 
@@ -434,7 +434,7 @@ func TestWorkspaceReportsEnvironmentVolumesThatDoNotBind(t *testing.T) {
 		fixture.start()
 		assert.Equal(t, reasonStarting, fixture.ready().Reason)
 		require.NoError(t, fixture.client.Create(context.Background(), &corev1.Event{
-			ObjectMeta: metav1.ObjectMeta{Name: claimName + ".provisioning", Namespace: testNamespace},
+			Name: claimName + ".provisioning", Namespace: testNamespace,
 			InvolvedObject: corev1.ObjectReference{
 				Kind:      persistentVolumeClaimKind,
 				Name:      claimName,
@@ -459,19 +459,17 @@ func TestWorkspaceReportsEnvironmentVolumesThatDoNotBind(t *testing.T) {
 		workspace := environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: "py"})
 		controller := true
 		stale := &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              claimName,
-				Namespace:         testNamespace,
-				CreationTimestamp: metav1.NewTime(time.Now().Add(-environmentClaimPendingTimeout - time.Minute)),
-				Annotations:       map[string]string{workspaceRevisionAnnotation: "3"},
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: workspacesv1alpha1.GroupVersion.String(),
-					Kind:       "Workspace",
-					Name:       workspace.Name,
-					UID:        workspace.UID,
-					Controller: &controller,
-				}},
-			},
+			Name:              claimName,
+			Namespace:         testNamespace,
+			CreationTimestamp: metav1.NewTime(time.Now().Add(-environmentClaimPendingTimeout - time.Minute)),
+			Annotations:       map[string]string{workspaceRevisionAnnotation: "3"},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: workspacesv1alpha1.GroupVersion.String(),
+				Kind:       "Workspace",
+				Name:       workspace.Name,
+				UID:        workspace.UID,
+				Controller: &controller,
+			}},
 			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending},
 		}
 		fixture := newEnvironmentsFixture(t, workspace, cloned(), stale)

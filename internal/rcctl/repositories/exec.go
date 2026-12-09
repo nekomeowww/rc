@@ -31,10 +31,8 @@ type ExecClient struct {
 // Start creates a RepositoryExec request.
 func (c *ExecClient) Start(ctx context.Context, request ExecRequest) (*repositoriesv1alpha1.RepositoryExec, error) {
 	exec := &repositoriesv1alpha1.RepositoryExec{
-		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: request.Repository + "-",
-			Namespace:    request.Namespace,
-		},
+		GenerateName: request.Repository + "-",
+		Namespace:    request.Namespace,
 		Spec: repositoriesv1alpha1.RepositoryExecSpec{
 			RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: request.Repository},
 			Command:       append([]string(nil), request.Command...),

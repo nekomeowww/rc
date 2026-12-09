@@ -44,10 +44,8 @@ func readyEnvironment(name string, scope workspacesv1alpha1.EnvironmentScope, re
 	}
 
 	return &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: "default",
-		},
+		Name:      name,
+		Namespace: "default",
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			OS:    corev1.Linux,
 			Scope: scope,

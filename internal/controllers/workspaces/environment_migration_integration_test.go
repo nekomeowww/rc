@@ -21,12 +21,12 @@ var _ = Describe("Environment clones created through spec.environmentRef", func(
 	It("keep their home and image once spec.environmentRef is gone", func() {
 		Expect(repositoriesv1alpha1.AddToScheme(k8sClient.Scheme())).To(Succeed())
 
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "environment-migration-"}}
+		namespace := &corev1.Namespace{GenerateName: "environment-migration-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
 		environment := &workspacesv1alpha1.WorkspaceEnvironment{
-			ObjectMeta: metav1.ObjectMeta{Name: testHomeEnvironment, Namespace: namespace.Name},
+			Name: testHomeEnvironment, Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 				Image:   testRuntimeImage,
 				Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
@@ -44,7 +44,7 @@ var _ = Describe("Environment clones created through spec.environmentRef", func(
 		Expect(k8sClient.Status().Update(ctx, environment)).To(Succeed())
 
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "cloned", Namespace: namespace.Name},
+			Name: "cloned", Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: environment.Name}},
 			},
@@ -101,7 +101,7 @@ var _ = Describe("Environment clones created through spec.environmentRef", func(
 		Expect(workspace.Status.HomeVolumeClaimName).To(Equal(home.Name))
 
 		By("replacing the runtime Pod")
-		Expect(k8sClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}})).To(Succeed())
+		Expect(k8sClient.Delete(ctx, &corev1.Pod{Name: key.Name, Namespace: key.Namespace})).To(Succeed())
 		Eventually(func() bool {
 			reconcileWorkspace()
 

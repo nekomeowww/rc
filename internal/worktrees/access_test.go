@@ -6,7 +6,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -24,7 +23,7 @@ func accessFixture(t *testing.T) (*runtime.Scheme, *repositoriesv1alpha1.Worktre
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	return scheme, &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: "child", Namespace: "test", UID: "child-uid", Finalizers: []string{"test/hold"}}}, &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "consumer", Namespace: "test", UID: "consumer-uid"}}
+	return scheme, &repositoriesv1alpha1.Worktree{Name: "child", Namespace: "test", UID: "child-uid", Finalizers: []string{"test/hold"}}, &workspacesv1alpha1.Workspace{Name: "consumer", Namespace: "test", UID: "consumer-uid"}
 }
 
 func TestMountAdmissionLosesCASRaceToDeletionFence(t *testing.T) {
@@ -174,7 +173,7 @@ func TestWritersAreExclusiveAndRetainDowngrades(t *testing.T) {
 	t.Parallel()
 
 	scheme, worktree, workspace := accessFixture(t)
-	other := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: workspace.Namespace, UID: "other-uid"}}
+	other := &workspacesv1alpha1.Workspace{Name: "other", Namespace: workspace.Namespace, UID: "other-uid"}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, workspace, other).Build()
 	gate := MountAccess{Client: kube, Reader: kube}
 	result, err := gate.Admit(t.Context(), worktree, workspace, WorkspaceHolder(workspace, Write))

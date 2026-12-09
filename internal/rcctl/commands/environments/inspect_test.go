@@ -53,11 +53,9 @@ var testCreated = time.Date(2026, time.December, 1, 8, 0, 0, 0, time.UTC)
 // Workspaces: two pin py's revision 2 and one its revision 3.
 func newInspectFixture() []client.Object {
 	py := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              "py",
-			Namespace:         testNamespace,
-			CreationTimestamp: metav1.NewTime(testCreated),
-		},
+		Name:              "py",
+		Namespace:         testNamespace,
+		CreationTimestamp: metav1.NewTime(testCreated),
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			OS:    corev1.Linux,
 			Image: testRunnerImage,
@@ -147,11 +145,9 @@ func newInspectFixture() []client.Object {
 		},
 	}
 	ubuntu := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              testUbuntuEnvironment,
-			Namespace:         testNamespace,
-			CreationTimestamp: metav1.NewTime(testCreated.Add(36 * time.Hour)),
-		},
+		Name:              testUbuntuEnvironment,
+		Namespace:         testNamespace,
+		CreationTimestamp: metav1.NewTime(testCreated.Add(36 * time.Hour)),
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			Image: testRunnerImage,
 			EnvSpec: &workspacesv1alpha1.EnvironmentEnvSpecSource{
@@ -190,29 +186,23 @@ func newInspectFixture() []client.Object {
 		},
 	}
 	revision3 := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "py-rev-3",
-			Namespace: testNamespace,
-		},
+		Name:      "py-rev-3",
+		Namespace: testNamespace,
 		Data: map[string]string{
 			workspacesv1alpha1.EnvironmentEnvSpecKey: testPyRevision3EnvSpec,
 		},
 	}
 	revision2 := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      testPyRevision2,
-			Namespace: testNamespace,
-		},
+		Name:      testPyRevision2,
+		Namespace: testNamespace,
 		Data: map[string]string{
 			workspacesv1alpha1.EnvironmentEnvSpecKey: "schemaVersion: envspec/v1\n",
 		},
 	}
 	pinning := func(name string, revision int64) *workspacesv1alpha1.Workspace {
 		return &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
-				Namespace: testNamespace,
-			},
+			Name:      name,
+			Namespace: testNamespace,
 			Status: workspacesv1alpha1.WorkspaceStatus{
 				Environments: []workspacesv1alpha1.PinnedEnvironment{
 					{

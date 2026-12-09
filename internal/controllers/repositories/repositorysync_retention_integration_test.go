@@ -17,16 +17,16 @@ import (
 var _ = Describe("RepositorySync retention", func() {
 	It("defaults to three days and rejects negative retention", func() {
 		ctx := context.Background()
-		request := &repositoriesv1alpha1.RepositorySync{ObjectMeta: metav1.ObjectMeta{Name: "sync-retention-default", Namespace: testNamespace}, Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "retention-source"}}}
+		request := &repositoriesv1alpha1.RepositorySync{Name: "sync-retention-default", Namespace: testNamespace, Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "retention-source"}}}
 		Expect(k8sClient.Create(ctx, request)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, request)).To(Succeed()) })
 		Expect(request.Spec.TTLSecondsAfterFinished).To(HaveValue(Equal(int32(259200))))
-		invalid := &repositoriesv1alpha1.RepositorySync{ObjectMeta: metav1.ObjectMeta{Name: "sync-retention-negative", Namespace: testNamespace}, Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: request.Spec.RepositoryRef, TTLSecondsAfterFinished: new(int32(-1))}}
+		invalid := &repositoriesv1alpha1.RepositorySync{Name: "sync-retention-negative", Namespace: testNamespace, Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: request.Spec.RepositoryRef, TTLSecondsAfterFinished: new(int32(-1))}}
 		Expect(apierrors.IsInvalid(k8sClient.Create(ctx, invalid))).To(BeTrue())
 	})
 	It("deletes an expired request after removing its access finalizer", func() {
 		ctx := context.Background()
-		request := &repositoriesv1alpha1.RepositorySync{ObjectMeta: metav1.ObjectMeta{Name: "sync-retention-zero", Namespace: testNamespace, Finalizers: []string{repositoryOperationFinalizer}}, Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "retention-source"}, TTLSecondsAfterFinished: new(int32(0))}}
+		request := &repositoriesv1alpha1.RepositorySync{Name: "sync-retention-zero", Namespace: testNamespace, Finalizers: []string{repositoryOperationFinalizer}, Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "retention-source"}, TTLSecondsAfterFinished: new(int32(0))}}
 		Expect(k8sClient.Create(ctx, request)).To(Succeed())
 
 		now := metav1.Now()

@@ -129,7 +129,7 @@ func (*fakeDaemon) Close() error {
 
 func testActor() *workspacesv1alpha1.Actor {
 	return &workspacesv1alpha1.Actor{
-		ObjectMeta: metav1.ObjectMeta{Name: testActorName, Namespace: testNamespace, UID: testActorUID},
+		Name: testActorName, Namespace: testNamespace, UID: testActorUID,
 		Spec: workspacesv1alpha1.ActorSpec{
 			Profile: workspacesv1alpha1.ActorProfile{Inline: "extends: builtin:opencode\ncommands:\n  - { match: \"**\", to: ws }\n"},
 			Executors: []workspacesv1alpha1.ActorExecutor{
@@ -146,15 +146,15 @@ func testActor() *workspacesv1alpha1.Actor {
 
 func availableDaemon() *appsv1.Deployment {
 	return &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: needyDaemonName, Namespace: testNamespace},
-		Status:     appsv1.DeploymentStatus{AvailableReplicas: 1},
+		Name: needyDaemonName, Namespace: testNamespace,
+		Status: appsv1.DeploymentStatus{AvailableReplicas: 1},
 	}
 }
 
 func daemonClientSecret() *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: needyClientSecretName, Namespace: testNamespace},
-		Data:       map[string][]byte{needyClientTokenKey: []byte("needy-client.rc.token")},
+		Name: needyClientSecretName, Namespace: testNamespace,
+		Data: map[string][]byte{needyClientTokenKey: []byte("needy-client.rc.token")},
 	}
 }
 
@@ -195,7 +195,7 @@ func newActorHarness(t *testing.T, objects ...client.Object) *actorHarness {
 
 func (harness *actorHarness) reconcile() reconcile.Result {
 	harness.t.Helper()
-	result, err := harness.reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: testActorName}})
+	result, err := harness.reconciler.Reconcile(context.Background(), reconcile.Request{Namespace: testNamespace, Name: testActorName})
 	require.NoError(harness.t, err)
 
 	return result

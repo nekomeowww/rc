@@ -30,7 +30,7 @@ func TestFailure(t *testing.T) {
 
 	repository := func(status metav1.ConditionStatus, reason string, observed int64) *repositoriesv1alpha1.Repository {
 		return &repositoriesv1alpha1.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: "parent", Generation: 2},
+			Name: "parent", Generation: 2,
 			Status: repositoriesv1alpha1.RepositoryStatus{
 				ObservedGeneration: observed,
 				Conditions: []metav1.Condition{{

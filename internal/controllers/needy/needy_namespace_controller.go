@@ -287,7 +287,7 @@ func (r *Reconciler) executorWorkspaces(ctx context.Context, namespace string) (
 // Workspace owns its Secret, and the daemon learns only its hash.
 func (r *Reconciler) ensureExecutorCredential(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (needy.StaticRunner, error) {
 	name := WorkspaceRunnerName(workspace.Name)
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: workspace.Namespace, Name: ExecutorSecretName(workspace.Name)}}
+	secret := &corev1.Secret{Namespace: workspace.Namespace, Name: ExecutorSecretName(workspace.Name)}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		if secret.Labels == nil {
@@ -327,7 +327,7 @@ func (r *Reconciler) ensureExecutorCredential(ctx context.Context, workspace *wo
 // ensureControllerClient keeps the manager's static admin token in a
 // Secret that only the manager reads, and returns its clients file entry.
 func (r *Reconciler) ensureControllerClient(ctx context.Context, namespace string) (needy.StaticClient, error) {
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: needyClientSecretName}}
+	secret := &corev1.Secret{Namespace: namespace, Name: needyClientSecretName}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		secret.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentClient}
@@ -366,7 +366,7 @@ func (r *Reconciler) ensureFilesSecret(ctx context.Context, namespace string, ru
 		return err
 	}
 
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: needyFilesSecretName}}
+	secret := &corev1.Secret{Namespace: namespace, Name: needyFilesSecretName}
 
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		secret.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentDaemon}
@@ -385,7 +385,7 @@ func (r *Reconciler) ensureFilesSecret(ctx context.Context, namespace string, ru
 }
 
 func (r *Reconciler) ensureStateClaim(ctx context.Context, namespace string) error {
-	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: needyStateClaimName}}
+	claim := &corev1.PersistentVolumeClaim{Namespace: namespace, Name: needyStateClaimName}
 
 	err := r.Get(ctx, client.ObjectKeyFromObject(claim), claim)
 	if err == nil {
@@ -416,7 +416,7 @@ func (r *Reconciler) ensureStateClaim(ctx context.Context, namespace string) err
 }
 
 func (r *Reconciler) ensureDaemon(ctx context.Context, namespace string, replicas int32) error {
-	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: needyDaemonName}}
+	deployment := &appsv1.Deployment{Namespace: namespace, Name: needyDaemonName}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, deployment, func() error {
 		deployment.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentDaemon}
@@ -505,7 +505,7 @@ func needyDaemonTemplate(config Config) corev1.PodTemplateSpec {
 			},
 		},
 		ReadinessProbe: &corev1.Probe{
-			ProbeHandler:   corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: needy.DaemonCheckCommand()}},
+			Exec:           &corev1.ExecAction{Command: needy.DaemonCheckCommand()},
 			PeriodSeconds:  5,
 			TimeoutSeconds: 5,
 		},
@@ -532,21 +532,21 @@ func needyDaemonTemplate(config Config) corev1.PodTemplateSpec {
 				VolumeSource: state,
 			},
 			{
-				Name:         needyDataVolume,
-				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+				Name:     needyDataVolume,
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
 			{
-				Name:         needyRuntimeVolume,
-				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}},
+				Name:     needyRuntimeVolume,
+				EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory},
 			},
 			{
 				Name: needyFilesVolume,
 				// A directory mount, never subPath: a subPath mount does not
 				// receive updates, and needy reloads both files.
-				VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				Secret: &corev1.SecretVolumeSource{
 					SecretName:  needyFilesSecretName,
 					DefaultMode: new(int32(0o440)),
-				}},
+				},
 			},
 		},
 	}
@@ -555,8 +555,8 @@ func needyDaemonTemplate(config Config) corev1.PodTemplateSpec {
 	}
 
 	return corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{Labels: needyDaemonSelector()},
-		Spec:       spec,
+		Labels: needyDaemonSelector(),
+		Spec:   spec,
 	}
 }
 
@@ -640,7 +640,7 @@ func applyNeedyKVM(spec *corev1.PodSpec, config Config) {
 }
 
 func (r *Reconciler) ensureService(ctx context.Context, namespace string) error {
-	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: needyDaemonName}}
+	service := &corev1.Service{Namespace: namespace, Name: needyDaemonName}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, service, func() error {
 		service.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentDaemon}
@@ -670,10 +670,8 @@ func (r *Reconciler) ensureService(ctx context.Context, namespace string) error 
 func needyNamespaceRequest(_ context.Context, object client.Object) []reconcile.Request {
 	return []reconcile.Request{
 		{
-			NamespacedName: types.NamespacedName{
-				Namespace: object.GetNamespace(),
-				Name:      needyDaemonName,
-			},
+			Namespace: object.GetNamespace(),
+			Name:      needyDaemonName,
 		},
 	}
 }

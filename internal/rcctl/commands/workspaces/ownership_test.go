@@ -49,8 +49,8 @@ func TestGeneratedWorktreeLifecycle(t *testing.T) {
 			require.NoError(t, coordinationv1.AddToScheme(scheme))
 			require.NoError(t, corev1.AddToScheme(scheme))
 
-			workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: ownershipTestNamespace, UID: testWorkspaceUID}}
-			repo := &repositoriesv1alpha1.Repository{ObjectMeta: metav1.ObjectMeta{Name: ownershipTestRepository, Namespace: ownershipTestNamespace}, Status: repositoriesv1alpha1.RepositoryStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue}}}}
+			workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: ownershipTestNamespace, UID: testWorkspaceUID}
+			repo := &repositoriesv1alpha1.Repository{Name: ownershipTestRepository, Namespace: ownershipTestNamespace, Status: repositoriesv1alpha1.RepositoryStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue}}}}
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repo).WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				if _, ok := obj.(*workspacesv1alpha1.Workspace); ok {
 					obj.SetUID(workspace.UID)
@@ -78,7 +78,7 @@ func TestGeneratedWorktreeLifecycle(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
 			case ownershipRunWorktree:
-				worktree = &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipTestIndependent, Namespace: ownershipTestNamespace, UID: "independent-uid"}, Status: repositoriesv1alpha1.WorktreeStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
+				worktree = &repositoriesv1alpha1.Worktree{Name: ownershipTestIndependent, Namespace: ownershipTestNamespace, UID: "independent-uid", Status: repositoriesv1alpha1.WorktreeStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
 				require.NoError(t, kube.Create(ctx, worktree))
 				target, err := (&workspaceservice.Runner{Client: kube}).Prepare(ctx, workspaceservice.RunRequest{Create: true, Namespace: workspace.Namespace, Name: workspace.Name, Worktrees: []workspaceservice.MountRequest{{Name: worktree.Name}}})
 				require.NoError(t, err)
@@ -89,7 +89,7 @@ func TestGeneratedWorktreeLifecycle(t *testing.T) {
 			case ownershipMountExisting:
 				require.NoError(t, kube.Create(ctx, workspace))
 
-				worktree = &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipTestIndependent, Namespace: ownershipTestNamespace, UID: "independent-uid"}, Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: ownershipTestIndependent, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
+				worktree = &repositoriesv1alpha1.Worktree{Name: ownershipTestIndependent, Namespace: ownershipTestNamespace, UID: "independent-uid", Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: ownershipTestIndependent, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
 				require.NoError(t, kube.Create(ctx, worktree))
 				_, err := applyWorktreeMounts(ctx, kube, workspace, ownershipTestNamespace, []string{worktree.Name}, mountOptions{readOnly: true}, func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { return nil, nil })
 				require.NoError(t, err)
@@ -138,11 +138,11 @@ func TestWorkspaceDeletionRetainsLegacyAndReusedNameResources(t *testing.T) {
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: ownershipTestNamespace, UID: "new-uid"}}
-	legacy := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: "legacy", Namespace: ownershipTestNamespace, Labels: map[string]string{worktrees.GeneratedForLabel: workspace.Name}}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: ownershipTestNamespace, UID: "new-uid"}
+	legacy := &repositoriesv1alpha1.Worktree{Name: "legacy", Namespace: ownershipTestNamespace, Labels: map[string]string{worktrees.GeneratedForLabel: workspace.Name}}
 	oldOwner := workspace.DeepCopy()
 	oldOwner.UID = "old-uid"
-	reused := generatedWorkspaceWorktree(oldOwner, &repositoriesv1alpha1.Repository{ObjectMeta: metav1.ObjectMeta{Name: ownershipTestRepository, Namespace: ownershipTestNamespace}}, ownershipTestRepository, nil)
+	reused := generatedWorkspaceWorktree(oldOwner, &repositoriesv1alpha1.Repository{Name: ownershipTestRepository, Namespace: ownershipTestNamespace}, ownershipTestRepository, nil)
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, legacy, reused).Build()
 
 	var output bytes.Buffer
@@ -170,9 +170,9 @@ func TestWorkspaceDeletionRejectsSharedOwnedWorktreeBeforeStopping(t *testing.T)
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: ownershipTestNamespace, UID: "dev-uid"}}
-	worktree := generatedWorkspaceWorktree(workspace, &repositoriesv1alpha1.Repository{ObjectMeta: metav1.ObjectMeta{Name: ownershipTestRepository, Namespace: ownershipTestNamespace}}, ownershipTestRepository, nil)
-	other := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "consumer", Namespace: ownershipTestNamespace}, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: "code", ReadOnly: true, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: ownershipTestNamespace, UID: "dev-uid"}
+	worktree := generatedWorkspaceWorktree(workspace, &repositoriesv1alpha1.Repository{Name: ownershipTestRepository, Namespace: ownershipTestNamespace}, ownershipTestRepository, nil)
+	other := &workspacesv1alpha1.Workspace{Name: "consumer", Namespace: ownershipTestNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: "code", ReadOnly: true, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree, other).Build()
 	cmd := &cobra.Command{}
 	cmd.SetContext(ctx)
@@ -195,7 +195,7 @@ func TestWorkspaceDeletionWarnsAboutDeprecatedCascadeFlag(t *testing.T) {
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: ownershipTestNamespace}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: ownershipTestNamespace}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
 
 	var output bytes.Buffer
@@ -214,7 +214,7 @@ func TestWorkspaceDeletionRefreshesResourceVersionAfterStopping(t *testing.T) {
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: ownershipTestNamespace, UID: "workspace-uid"}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: ownershipTestNamespace, UID: "workspace-uid"}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(workspace).Build()
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())

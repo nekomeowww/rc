@@ -63,10 +63,8 @@ var _ = Describe("Worktree Controller", func() {
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, source)).To(Succeed()) })
 
 		worktree := &repositoriesv1alpha1.Worktree{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: worktreeName, Namespace: testNamespace,
-				Labels: map[string]string{worktrees.GeneratedForLabel: generatedWorkspaceTestName},
-			},
+			Name: worktreeName, Namespace: testNamespace,
+			Labels: map[string]string{worktrees.GeneratedForLabel: generatedWorkspaceTestName},
 			Spec: repositoriesv1alpha1.WorktreeSpec{
 				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName},
 				Branch:        "rc/generated-workspace/repository",
@@ -101,13 +99,12 @@ var _ = Describe("Worktree Controller", func() {
 
 		containerName := worktrees.ContainerName(persisted.Namespace, persisted.Name, persisted.UID)
 		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: generatedWorkspaceTestName, Namespace: testNamespace},
+			Name: generatedWorkspaceTestName, Namespace: testNamespace,
 			Spec: corev1.PodSpec{
 				InitContainers: []corev1.Container{{Name: containerName, Image: testRunnerImage, Command: []string{"true"}}},
 				Containers:     []corev1.Container{{Name: "runtime", Image: testRunnerImage, Command: []string{"sleep", "3600"}}},
-				Volumes: []corev1.Volume{{Name: worktreeVolumeTestName, VolumeSource: corev1.VolumeSource{
-					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name},
-				}}},
+				Volumes: []corev1.Volume{{Name: worktreeVolumeTestName,
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}},
 			},
 		}
 		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
@@ -126,11 +123,9 @@ var _ = Describe("Worktree Controller", func() {
 
 	It("reuses the cloned Repository root for temporary Workspace Worktrees", func() {
 		worktree := &repositoriesv1alpha1.Worktree{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "generated-worktree",
-				Namespace: testNamespace,
-				Labels:    map[string]string{worktrees.GeneratedForLabel: generatedWorkspaceTestName},
-			},
+			Name:      "generated-worktree",
+			Namespace: testNamespace,
+			Labels:    map[string]string{worktrees.GeneratedForLabel: generatedWorkspaceTestName},
 			Spec: repositoriesv1alpha1.WorktreeSpec{
 				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "repository-parent"},
 				Branch:        "rc/generated-workspace/repository-parent",
@@ -243,7 +238,7 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
 
 		workloadPod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "worktree-workload", Namespace: testNamespace},
+			Name: "worktree-workload", Namespace: testNamespace,
 			Spec: corev1.PodSpec{
 				Containers: []corev1.Container{{
 					Name:    "workload",
@@ -252,9 +247,9 @@ var _ = Describe("Worktree Controller", func() {
 				}},
 				Volumes: []corev1.Volume{{
 					Name: worktreeVolumeTestName,
-					VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 						ClaimName: claim.Name,
-					}},
+					},
 				}},
 			},
 		}
@@ -488,11 +483,10 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
 
 		now := metav1.Now()
-		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
-			Name: "delete-referenced", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer},
-		}}
+		worktree := &repositoriesv1alpha1.Worktree{
+			Name: "delete-referenced", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: testDeveloperName, Namespace: testNamespace},
+			Name: testDeveloperName, Namespace: testNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
 				Name: testMountName, Path: testMountName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name},
 			}}},
@@ -517,9 +511,8 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
 
 		now := metav1.Now()
-		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
-			Name: "delete-in-use", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer},
-		}}
+		worktree := &repositoriesv1alpha1.Worktree{
+			Name: "delete-in-use", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}
 		writer := holdset.Holder{Kind: worktrees.KindWorkspace, Name: testDeveloperName, UID: testWorkspaceUID, Mode: worktrees.Write}
 		Expect(holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}})).To(Succeed())
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
@@ -543,9 +536,8 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
 
 		now := metav1.Now()
-		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
-			Name: "delete-available", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer},
-		}}
+		worktree := &repositoriesv1alpha1.Worktree{
+			Name: "delete-available", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 		reconciler := &WorktreeReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
 
@@ -571,11 +563,10 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
 
 		now := metav1.Now()
-		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
-			Name: "delete-mount-race", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer},
-		}}
+		worktree := &repositoriesv1alpha1.Worktree{
+			Name: "delete-mount-race", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "racing-developer", Namespace: testNamespace},
+			Name: "racing-developer", Namespace: testNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
 				Name: testMountName, Path: testMountName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name},
 			}}},
@@ -598,18 +589,17 @@ var _ = Describe("Worktree Controller", func() {
 		scheme := runtime.NewScheme()
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
 
-		worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
-			Name: "watched-worktree", Namespace: testNamespace, UID: "watched-worktree-uid",
-		}}
+		worktree := &repositoriesv1alpha1.Worktree{
+			Name: "watched-worktree", Namespace: testNamespace, UID: "watched-worktree-uid"}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 		reconciler := &WorktreeReconciler{Client: kubeClient, APIReader: kubeClient}
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: testDeveloperName, Namespace: testNamespace},
+			Name: testDeveloperName, Namespace: testNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
 				Name: testMountName, Path: testMountName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name},
 			}}},
 		}
-		request := reconcile.Request{NamespacedName: types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}}
+		request := reconcile.Request{Name: worktree.Name, Namespace: worktree.Namespace}
 
 		Expect(reconciler.worktreesForWorkspace(context.Background(), workspace)).To(ConsistOf(request))
 	})

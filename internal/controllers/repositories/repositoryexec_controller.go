@@ -176,13 +176,11 @@ func repositoryExecJob(
 	args := append([]string(nil), exec.Spec.Command[1:]...)
 
 	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      exec.Name,
-			Namespace: exec.Namespace,
-			Labels: map[string]string{
-				repositoryManagedByLabel: repositoryManagedByValue,
-				repositoryUIDLabel:       string(repository.UID),
-			},
+		Name:      exec.Name,
+		Namespace: exec.Namespace,
+		Labels: map[string]string{
+			repositoryManagedByLabel: repositoryManagedByValue,
+			repositoryUIDLabel:       string(repository.UID),
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            &backoffLimit,
@@ -213,9 +211,9 @@ func repositoryExecJob(
 					Volumes: []corev1.Volume{
 						{
 							Name: workerVolumeName,
-							VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+							PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 								ClaimName: repository.Status.VolumeClaimName,
-							}},
+							},
 						},
 					},
 				},

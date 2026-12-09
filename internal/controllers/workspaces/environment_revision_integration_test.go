@@ -70,7 +70,7 @@ type environmentFixture struct {
 }
 
 func newEnvironmentFixture() *environmentFixture {
-	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "environment-revisions-"}}
+	namespace := &corev1.Namespace{GenerateName: "environment-revisions-"}
 	Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 	DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
@@ -105,7 +105,7 @@ func newEnvironmentFixture() *environmentFixture {
 
 func (fixture *environmentFixture) createEnvironment(name string, mutate func(*workspacesv1alpha1.WorkspaceEnvironmentSpec)) *workspacesv1alpha1.WorkspaceEnvironment {
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: fixture.namespace},
+		Name: name, Namespace: fixture.namespace,
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			Image:   testRuntimeImage,
 			Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
@@ -178,11 +178,9 @@ func (fixture *environmentFixture) writePendingCommit(environment *workspacesv1a
 	data, err := json.Marshal(activation)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      workspacesv1alpha1.EnvironmentPendingCommitName(environment.Name),
-			Namespace: fixture.namespace,
-			Labels:    map[string]string{workspacesv1alpha1.EnvironmentLabel: environment.Name},
-		},
+		Name:      workspacesv1alpha1.EnvironmentPendingCommitName(environment.Name),
+		Namespace: fixture.namespace,
+		Labels:    map[string]string{workspacesv1alpha1.EnvironmentLabel: environment.Name},
 		Data: map[string]string{
 			workspacesv1alpha1.EnvironmentEnvSpecKey:    envSpec,
 			workspacesv1alpha1.EnvironmentActivationKey: string(data),
@@ -436,8 +434,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 	It("builds spec.envSpec once and skips the replay while the digest is unchanged", func() {
 		fixture := newEnvironmentFixture()
 		source := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "py-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
+			Name: "py-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		}
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
 
@@ -520,8 +518,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 	It("builds the overlays of a Prefix environment inside its directory and rejects an overlay mounted outside it", func() {
 		fixture := newEnvironmentFixture()
 		source := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "tools-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testPrefixEnvSpec("", "/opt/rc/envs/tools/web")},
+			Name: "tools-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testPrefixEnvSpec("", "/opt/rc/envs/tools/web")},
 		}
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
 
@@ -560,8 +558,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			}}
 		})
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "outside-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testPrefixEnvSpec("/opt/rc/envs/py", "")},
+			Name: "outside-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testPrefixEnvSpec("/opt/rc/envs/py", "")},
 		})).To(Succeed())
 
 		rejected := fixture.reconcile(outside)
@@ -578,8 +576,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 	It("reports the error of a build that failed outside a step", func() {
 		fixture := newEnvironmentFixture()
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "failing-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
+			Name: "failing-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		})).To(Succeed())
 		environment := fixture.createEnvironment("failing", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
@@ -614,8 +612,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 	It("reports the log tail of a failed step on Built and Ready until a new build starts", func() {
 		fixture := newEnvironmentFixture()
 		source := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "step-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
+			Name: "step-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		}
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
 
@@ -672,8 +670,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 	It("reads an activation too large for the termination log from the end of the build Pod's log", func() {
 		fixture := newEnvironmentFixture()
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "cuda-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
+			Name: "cuda-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		})).To(Succeed())
 		environment := fixture.createEnvironment("cuda", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
@@ -698,7 +696,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		fixture.reconciler.PodLogs = fakePodLogs{err: errors.New("the kubelet is unreachable")}
 		fixture.finishBuild(environment, report.ApplyTerminationLog{
-			ApplyResult:     report.ApplyResult{Steps: []report.BuildStepSummary{{Name: testCUDAStep, Status: report.StepStatusCompleted}}},
+			Steps:           []report.BuildStepSummary{{Name: testCUDAStep, Status: report.StepStatusCompleted}},
 			ActivationInLog: true,
 		})
 		_, err = fixture.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(environment)})
@@ -724,8 +722,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 	It("reports what a build Pod printed when its termination log holds no result", func() {
 		fixture := newEnvironmentFixture()
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "crash-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
+			Name: "crash-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		})).To(Succeed())
 		environment := fixture.createEnvironment("crash", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
@@ -760,8 +758,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		By("building an EnvSpec that fails")
 
 		source := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "later-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
+			Name: "later-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		}
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
 
@@ -814,8 +812,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 	It("retries a failed build of the same EnvSpec when spec.buildRequest increases, and never a build that succeeded", func() {
 		fixture := newEnvironmentFixture()
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "retry-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
+			Name: "retry-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		})).To(Succeed())
 		environment := fixture.createEnvironment("retry", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
@@ -861,8 +859,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 	It("retries a failure that looks transient automatically, after a backoff and a bounded number of times", func() {
 		fixture := newEnvironmentFixture()
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "flaky-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
+			Name: "flaky-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		})).To(Succeed())
 		environment := fixture.createEnvironment("flaky", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
@@ -944,8 +942,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		By("building the same EnvSpec from spec.envSpec")
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "built-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testRuntimeEnvSpec("")},
+			Name: "built-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testRuntimeEnvSpec("")},
 		})).To(Succeed())
 		built := fixture.createEnvironment("built", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
@@ -973,8 +971,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		By("building an EnvSpec whose runtime sets a working directory")
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "workdir-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testRuntimeEnvSpec("/workspace/proj")},
+			Name: "workdir-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testRuntimeEnvSpec("/workspace/proj")},
 		})).To(Succeed())
 		workdir := fixture.createEnvironment("workdir", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
@@ -993,8 +991,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 	It("reports a build that left the prefix empty and edits a Prefix environment at its prefix", func() {
 		fixture := newEnvironmentFixture()
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "empty-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
+			Name: "empty-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		})).To(Succeed())
 		environment := fixture.createEnvironment("empty", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.Scope = workspacesv1alpha1.EnvironmentScopePrefix
@@ -1027,8 +1025,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 	It("writes a committed EnvSpec back to spec.envSpec so it is never replayed stale", func() {
 		fixture := newEnvironmentFixture()
 		source := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "declared-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
+			Name: "declared-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		}
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
 
@@ -1076,8 +1074,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		fixture := newEnvironmentFixture()
 		environment := fixture.createEnvironment("taken", nil)
 		foreign := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: workspacesv1alpha1.EnvironmentEnvSpecName("taken"), Namespace: fixture.namespace},
-			Data:       map[string]string{"settings": "someone else's"},
+			Name: workspacesv1alpha1.EnvironmentEnvSpecName("taken"), Namespace: fixture.namespace,
+			Data: map[string]string{"settings": "someone else's"},
 		}
 		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
 		fixture.readyRevision(environment)
@@ -1120,8 +1118,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		fixture := newEnvironmentFixture()
 		declare := func(name, envSpec string) *workspacesv1alpha1.WorkspaceEnvironment {
 			Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: name + "-source", Namespace: fixture.namespace},
-				Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: envSpec},
+				Name: name + "-source", Namespace: fixture.namespace,
+				Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: envSpec},
 			})).To(Succeed())
 
 			return fixture.createEnvironment(name, func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
@@ -1173,8 +1171,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		By("building an EnvSpec Environment without spec.image")
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "default-image-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
+			Name: "default-image-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		})).To(Succeed())
 		declared := fixture.createEnvironment("default-image", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.Image = ""
@@ -1251,7 +1249,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		first := fixture.get(environment).Status.CurrentVolumeClaimName
 
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "pinned", Namespace: fixture.namespace},
+			Name: "pinned", Namespace: fixture.namespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: environment.Name}},
 			},
@@ -1322,8 +1320,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 	It("promotes a build Pod using the capture mode it started with even if spec.distribution changes mid-build", func() {
 		fixture := newEnvironmentFixture()
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "midbuild-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
+			Name: "midbuild-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		})).To(Succeed())
 		environment := fixture.createEnvironment("midbuild", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
@@ -1355,8 +1353,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 	It("replaces a stale unreferenced revision ConfigMap instead of promoting stale content", func() {
 		fixture := newEnvironmentFixture()
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "stale-envspec", Namespace: fixture.namespace},
-			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
+			Name: "stale-envspec", Namespace: fixture.namespace,
+			Data: map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		})).To(Succeed())
 		environment := fixture.createEnvironment("stale", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
@@ -1371,8 +1369,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		// status update followed by a spec.envSpec change.
 		immutable := true
 		staleConfigMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "stale-rev-1", Namespace: fixture.namespace},
-			Immutable:  &immutable,
+			Name: "stale-rev-1", Namespace: fixture.namespace,
+			Immutable: &immutable,
 			Data: map[string]string{
 				workspacesv1alpha1.EnvironmentEnvSpecKey: testSystemEnvSpec,
 			},

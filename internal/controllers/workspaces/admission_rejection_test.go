@@ -56,12 +56,10 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:       "quota",
-			Namespace:  testNamespace,
-			UID:        "quota-workspace-uid",
-			Finalizers: []string{workspaceFinalizer},
-		},
+		Name:       "quota",
+		Namespace:  testNamespace,
+		UID:        "quota-workspace-uid",
+		Finalizers: []string{workspaceFinalizer},
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			Image:        testRuntimeImage,
@@ -76,12 +74,10 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 
 	if homeBound {
 		objects = append(objects, &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            workspace.Name,
-				Namespace:       workspace.Namespace,
-				OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}},
-			},
-			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+			Name:            workspace.Name,
+			Namespace:       workspace.Namespace,
+			OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}},
+			Status:          corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		})
 	}
 
@@ -273,8 +269,8 @@ func TestHotMountHelperAdmissionRejectionIsReported(t *testing.T) {
 	t.Parallel()
 	fixture := newAdmissionFixture(t, true)
 	runtimePod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace, UID: types.UID("runtime-uid")},
-		Spec:       corev1.PodSpec{NodeName: "admission-node"},
+		Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace, UID: types.UID("runtime-uid"),
+		Spec: corev1.PodSpec{NodeName: "admission-node"},
 		Status: corev1.PodStatus{
 			Phase:      corev1.PodRunning,
 			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},

@@ -37,11 +37,11 @@ func TestWorktreeOwnershipTransitionsPreserveCheckout(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID}}
-	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID}, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "repo"}, Branch: "feature"}, Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "code-volume", WorktreePath: "/repository", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
+	workspace := &workspacesv1alpha1.Workspace{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID}
+	worktree := &repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "repo"}, Branch: "feature"}, Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "code-volume", WorktreePath: "/repository", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
 	worktrees.InitializeGenerated(workspace, worktree)
 	original := worktree.DeepCopy()
-	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "code-volume", Namespace: ownershipNamespace, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(worktree, repositoriesv1alpha1.SchemeGroupVersion.WithKind("Worktree"))}}}
+	claim := &corev1.PersistentVolumeClaim{Name: "code-volume", Namespace: ownershipNamespace, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(worktree, repositoriesv1alpha1.SchemeGroupVersion.WithKind("Worktree"))}}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree, claim).Build()
 	require.NoError(t, changeWorktreeOwnership(ctx, kube, ownershipNamespace, ownershipWorktreeName, ownershipWorkspaceName, false))
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
@@ -68,8 +68,8 @@ func TestWorktreeOwnershipRejectsUnsafeTransitions(t *testing.T) {
 			require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 			require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-			workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID, Finalizers: []string{"test/hold"}}}
-			worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID}, Status: repositoriesv1alpha1.WorktreeStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
+			workspace := &workspacesv1alpha1.Workspace{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID, Finalizers: []string{"test/hold"}}
+			worktree := &repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, Status: repositoriesv1alpha1.WorktreeStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
 			worktrees.InitializeGenerated(workspace, worktree)
 
 			now := metav1.Now()

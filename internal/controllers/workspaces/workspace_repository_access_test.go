@@ -36,14 +36,14 @@ func TestWorkspaceReleasesParentBeforeDependencyChecks(t *testing.T) {
 			}
 
 			parent := &repositoriesv1alpha1.Repository{
-				ObjectMeta: metav1.ObjectMeta{Name: "mounted-parent", Namespace: testNamespace, UID: "parent-uid", Generation: 1},
+				Name: "mounted-parent", Namespace: testNamespace, UID: "parent-uid", Generation: 1,
 				Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: "mounted-parent", Conditions: []metav1.Condition{{
 					Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1,
 				}}},
 			}
 
 			workspace := &workspacesv1alpha1.Workspace{
-				ObjectMeta: metav1.ObjectMeta{Name: "dependency-blocked", Namespace: testNamespace, UID: "workspace"},
+				Name: "dependency-blocked", Namespace: testNamespace, UID: "workspace",
 				Spec: workspacesv1alpha1.WorkspaceSpec{
 					Image:        testRuntimeImage,
 					DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
@@ -57,9 +57,9 @@ func TestWorkspaceReleasesParentBeforeDependencyChecks(t *testing.T) {
 				workspace.Spec.Mounts = append(workspace.Spec.Mounts, workspacesv1alpha1.WorkspaceMount{Name: "child-mount", Path: "child", WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "missing-child"}})
 			}
 
-			home := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: workspace.Name, Namespace: workspace.Namespace}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
+			home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
 			require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
-			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: workspace.Name, Namespace: workspace.Namespace}}
+			pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(parent, workspace, home, pod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 			gate := repositoryaccess.Gate{Client: c, Reader: c}
 			admission, err := gate.Acquire(ctx, parent, repositoryaccess.Holder(repositoryaccess.KindWorkspace, workspace, repositoryaccess.Mount), true)

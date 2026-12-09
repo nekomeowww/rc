@@ -34,14 +34,14 @@ func newMultiMountClient(t *testing.T, worktreeNames ...string) (client.Client, 
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, coordinationv1.AddToScheme(scheme))
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}
 	objects := make([]client.Object, 0, 1+len(worktreeNames))
 
 	objects = append(objects, workspace)
 
 	for _, name := range worktreeNames {
 		objects = append(objects, &repositoriesv1alpha1.Worktree{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testWorkspaceNamespace, UID: types.UID(name + "-uid")},
+			Name: name, Namespace: testWorkspaceNamespace, UID: types.UID(name + "-uid"),
 			Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: name + "-pvc", Conditions: []metav1.Condition{{
 				Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, Reason: testWorktreeReadyReason,
 			}}},

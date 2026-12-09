@@ -6,7 +6,6 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -21,11 +20,11 @@ func TestTranscriptResolverReadsEnvironmentDraftThenCurrent(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "environment", Namespace: transcriptTestNamespace},
-		Status:     workspacesv1alpha1.WorkspaceEnvironmentStatus{DraftVolumeClaimName: "draft", CurrentVolumeClaimName: "current"},
+		Name: "environment", Namespace: transcriptTestNamespace,
+		Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{DraftVolumeClaimName: "draft", CurrentVolumeClaimName: "current"},
 	}
 	process := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Namespace: transcriptTestNamespace},
+		Namespace: transcriptTestNamespace,
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment, Name: environment.Name},
 		},

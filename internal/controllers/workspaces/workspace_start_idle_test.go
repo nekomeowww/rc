@@ -32,9 +32,7 @@ func TestIdleDeadlineWaitsForAColdStart(t *testing.T) {
 
 	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			CreationTimestamp: metav1.NewTime(created),
-		},
+		CreationTimestamp: metav1.NewTime(created),
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			IdleTimeout:  &metav1.Duration{Duration: time.Minute},

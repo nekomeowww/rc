@@ -25,7 +25,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -46,11 +45,11 @@ func TestRuntimeResultReadsTheSupervisor(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "runtime", Namespace: testInventoryNamespace, UID: "runtime-uid"}}
+	pod := &corev1.Pod{Name: "runtime", Namespace: testInventoryNamespace, UID: "runtime-uid"}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).Build()
 	process := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: testInventoryNamespace},
-		Status:     workspacesv1alpha1.WorkspaceExecStatus{RuntimePodName: pod.Name, RuntimePodUID: string(pod.UID)},
+		Name: "job", Namespace: testInventoryNamespace,
+		Status: workspacesv1alpha1.WorkspaceExecStatus{RuntimePodName: pod.Name, RuntimePodUID: string(pod.UID)},
 	}
 
 	zero, five := int32(0), int32(5)

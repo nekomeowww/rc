@@ -65,7 +65,7 @@ func newNeedyHarness(t *testing.T, config Config, objects ...client.Object) *nee
 
 func (harness *needyHarness) reconcile() reconcile.Result {
 	harness.t.Helper()
-	result, err := harness.reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: needyDaemonName}})
+	result, err := harness.reconciler.Reconcile(context.Background(), reconcile.Request{Namespace: testNamespace, Name: needyDaemonName})
 	require.NoError(harness.t, err)
 
 	return result
@@ -305,8 +305,8 @@ func TestNeedyReplacesPrefixedSecrets(t *testing.T) {
 
 	prefixed := "needy-runner.ws-" + testExecutorName + "." + strings.Repeat("a", 64)
 	old := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: ExecutorSecretName(testExecutorName), Namespace: testNamespace},
-		Data:       map[string][]byte{CredentialKey: []byte(prefixed)},
+		Name: ExecutorSecretName(testExecutorName), Namespace: testNamespace,
+		Data: map[string][]byte{CredentialKey: []byte(prefixed)},
 	}
 	harness := newNeedyHarness(t, needyTestConfig(), executorWorkspace(), old)
 	harness.reconcile()

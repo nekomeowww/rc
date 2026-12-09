@@ -62,13 +62,11 @@ func inPlaceSpec(t *testing.T, system *envspec.SystemSpec) *envspec.EnvSpec {
 
 func preparedNodeFeature(dir string) feature.Prepared {
 	return feature.Prepared{
-		Feature: devcontainer.Feature{
-			Ref: inPlaceFeatureRef,
-			Metadata: &devcontainer.FeatureMetadata{
-				ID: inPlaceFeatureID,
-				ContainerEnv: map[string]string{
-					"NODE_HOME": "/usr/local/node",
-				},
+		Ref: inPlaceFeatureRef,
+		Metadata: &devcontainer.FeatureMetadata{
+			ID: inPlaceFeatureID,
+			ContainerEnv: map[string]string{
+				"NODE_HOME": "/usr/local/node",
 			},
 		},
 		Dir: dir,
@@ -279,20 +277,16 @@ func TestNewSystemPlan(t *testing.T) {
 		// a installsAfter b, so feature.Fetch returns b first.
 		prepared := []feature.Prepared{
 			{
-				Feature: devcontainer.Feature{
-					Ref: refB,
-					Metadata: &devcontainer.FeatureMetadata{
-						ID: "b",
-					},
+				Ref: refB,
+				Metadata: &devcontainer.FeatureMetadata{
+					ID: "b",
 				},
 				Dir: "/scratch/b",
 			},
 			{
-				Feature: devcontainer.Feature{
-					Ref: refA,
-					Metadata: &devcontainer.FeatureMetadata{
-						ID: "a",
-					},
+				Ref: refA,
+				Metadata: &devcontainer.FeatureMetadata{
+					ID: "a",
 				},
 				Dir: "/scratch/a",
 			},

@@ -50,7 +50,7 @@ var _ = Describe("Repository Controller", func() {
 		ctx := context.Background()
 		key := types.NamespacedName{Name: repositoryName, Namespace: testNamespace}
 		repository := &repositoriesv1alpha1.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: repositoryName, Namespace: testNamespace},
+			Name: repositoryName, Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.RepositorySpec{
 				Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testRemoteURL},
 				Storage: repositoriesv1alpha1.RepositoryStorageSpec{
@@ -136,7 +136,7 @@ var _ = Describe("Repository Controller", func() {
 		ctx := context.Background()
 		key := types.NamespacedName{Name: repositoryName, Namespace: testNamespace}
 		repository := &repositoriesv1alpha1.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: repositoryName, Namespace: testNamespace},
+			Name: repositoryName, Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.RepositorySpec{
 				Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testRemoteURL},
 				Storage: repositoriesv1alpha1.RepositoryStorageSpec{
@@ -161,8 +161,8 @@ var _ = Describe("Repository Controller", func() {
 
 		failAttempt := func(name, message string, finished time.Time) {
 			pod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}},
-				Spec:       *job.Spec.Template.Spec.DeepCopy(),
+				Name: name, Namespace: testNamespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name},
+				Spec: *job.Spec.Template.Spec.DeepCopy(),
 			}
 			Expect(controllerutil.SetControllerReference(job, pod, k8sClient.Scheme())).To(Succeed())
 			Expect(k8sClient.Create(ctx, pod)).To(Succeed())
@@ -222,7 +222,7 @@ var _ = Describe("Repository Controller", func() {
 		key := types.NamespacedName{Name: repositoryName, Namespace: testNamespace}
 		newRepository := func() *repositoriesv1alpha1.Repository {
 			return &repositoriesv1alpha1.Repository{
-				ObjectMeta: metav1.ObjectMeta{Name: repositoryName, Namespace: testNamespace},
+				Name: repositoryName, Namespace: testNamespace,
 				Spec: repositoriesv1alpha1.RepositorySpec{
 					Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testRemoteURL},
 					Storage: repositoriesv1alpha1.RepositoryStorageSpec{
@@ -285,7 +285,7 @@ var _ = Describe("Repository Controller", func() {
 
 		ctx := context.Background()
 		repository := &repositoriesv1alpha1.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: repositoryName, Namespace: testNamespace},
+			Name: repositoryName, Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.RepositorySpec{
 				Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testRemoteURL},
 				Storage: repositoriesv1alpha1.RepositoryStorageSpec{
@@ -310,8 +310,8 @@ var _ = Describe("Repository Controller", func() {
 		Expect(k8sClient.Status().Update(ctx, repository)).To(Succeed())
 
 		request := &repositoriesv1alpha1.RepositorySync{
-			ObjectMeta: metav1.ObjectMeta{Name: repositoryName + "-sync", Namespace: testNamespace},
-			Spec:       repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName}},
+			Name: repositoryName + "-sync", Namespace: testNamespace,
+			Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName}},
 		}
 		Expect(k8sClient.Create(ctx, request)).To(Succeed())
 		reconciler := &RepositorySyncReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: repositoryTestRunnerImage}
@@ -333,7 +333,7 @@ var _ = Describe("Repository Controller", func() {
 
 	It("rejects a non-positive parent volume size", func() {
 		repository := &repositoriesv1alpha1.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: "repository-zero-size", Namespace: testNamespace},
+			Name: "repository-zero-size", Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.RepositorySpec{
 				Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testRemoteURL},
 				Storage: repositoriesv1alpha1.RepositoryStorageSpec{
@@ -349,7 +349,7 @@ var _ = Describe("Repository Controller", func() {
 		const credentialName = "git-ssh"
 
 		repository := &repositoriesv1alpha1.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: "repository-bootstrap-ssh", Namespace: testNamespace, Generation: 1},
+			Name: "repository-bootstrap-ssh", Namespace: testNamespace, Generation: 1,
 			Spec: repositoriesv1alpha1.RepositorySpec{
 				Remote: repositoriesv1alpha1.RepositoryRemoteSpec{
 					URL: "ssh://git@example.test/repository.git",
@@ -386,7 +386,7 @@ var _ = Describe("Repository Controller", func() {
 
 	It("does not initialize submodules unless requested", func() {
 		repository := &repositoriesv1alpha1.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: "repository-bootstrap-without-submodules", Namespace: testNamespace, Generation: 1},
+			Name: "repository-bootstrap-without-submodules", Namespace: testNamespace, Generation: 1,
 			Spec: repositoriesv1alpha1.RepositorySpec{
 				Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testRemoteURL},
 				Storage: repositoriesv1alpha1.RepositoryStorageSpec{
@@ -404,7 +404,7 @@ var _ = Describe("Repository Controller", func() {
 
 	It("initializes direct submodules when requested", func() {
 		repository := &repositoriesv1alpha1.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: "repository-bootstrap-direct-submodules", Namespace: testNamespace, Generation: 1},
+			Name: "repository-bootstrap-direct-submodules", Namespace: testNamespace, Generation: 1,
 			Spec: repositoriesv1alpha1.RepositorySpec{
 				Remote:     repositoriesv1alpha1.RepositoryRemoteSpec{URL: testRemoteURL},
 				Submodules: &repositoriesv1alpha1.RepositorySubmodulesSpec{},
@@ -423,7 +423,7 @@ var _ = Describe("Repository Controller", func() {
 
 	It("initializes nested submodules recursively after synchronizing the checkout", func() {
 		repository := &repositoriesv1alpha1.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: "repository-bootstrap-submodules", Namespace: testNamespace, Generation: 1},
+			Name: "repository-bootstrap-submodules", Namespace: testNamespace, Generation: 1,
 			Spec: repositoriesv1alpha1.RepositorySpec{
 				Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testRemoteURL},
 				Submodules: &repositoriesv1alpha1.RepositorySubmodulesSpec{
@@ -464,7 +464,7 @@ var _ = Describe("Repository Controller", func() {
 		}
 		for index, ref := range validRefs {
 			repository := &repositoriesv1alpha1.Repository{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("repository-valid-ref-%d", index), Namespace: testNamespace},
+				Name: fmt.Sprintf("repository-valid-ref-%d", index), Namespace: testNamespace,
 				Spec: repositoriesv1alpha1.RepositorySpec{
 					Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testRemoteURL},
 					Ref:    ref,
@@ -479,7 +479,7 @@ var _ = Describe("Repository Controller", func() {
 		}
 
 		repository := &repositoriesv1alpha1.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: "repository-shorthand-ref", Namespace: testNamespace},
+			Name: "repository-shorthand-ref", Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.RepositorySpec{
 				Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: testRemoteURL},
 				Ref:    "main",
@@ -496,7 +496,7 @@ var _ = Describe("Repository Controller", func() {
 		ctx := context.Background()
 		insecureRemote := repositoriesv1alpha1.RepositoryRemoteSpec{URL: "http://git.example.test/repository.git"}
 		repository := &repositoriesv1alpha1.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: "repository-insecure-http", Namespace: testNamespace},
+			Name: "repository-insecure-http", Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.RepositorySpec{
 				Remote: insecureRemote,
 				Storage: repositoriesv1alpha1.RepositoryStorageSpec{
@@ -520,7 +520,7 @@ var _ = Describe("Repository Controller", func() {
 
 	It("rejects a Repository without a remote URL", func() {
 		repository := &repositoriesv1alpha1.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: "repository-missing-remote-url", Namespace: testNamespace},
+			Name: "repository-missing-remote-url", Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.RepositorySpec{
 				Storage: repositoriesv1alpha1.RepositoryStorageSpec{
 					StorageClassName: testStorageClassName,

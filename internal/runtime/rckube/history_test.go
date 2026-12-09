@@ -162,7 +162,7 @@ func TestPruneHistoryAppliesAgeCountAndTranscriptBounds(t *testing.T) {
 		requirements.NoError(os.MkdirAll(filepath.Join(stateDirectory, id), 0o700))
 		requirements.NoError(os.WriteFile(filepath.Join(stateDirectory, id, "owner.uid"), []byte(testProcessUID), 0o600))
 		requirements.NoError(os.WriteFile(filepath.Join(stateDirectory, id, "transcript.log"), []byte(id), 0o600))
-		entry := processruntime.HistoryEntry{State: processruntime.State{ID: id, UID: testProcessUID, Phase: phase}, Command: []string{testTrueCommand}}
+		entry := processruntime.HistoryEntry{ID: id, UID: testProcessUID, Phase: phase, Command: []string{testTrueCommand}}
 		started := now.Add(-completedAgo - time.Minute)
 		entry.StartedAt = &started
 
@@ -209,7 +209,7 @@ func TestPrepareTranscriptScopeRemovesInheritedRecords(t *testing.T) {
 	stateDirectory := t.TempDir()
 	requirements.NoError(PrepareTranscriptScope(stateDirectory, "source-uid"))
 	requirements.NoError(os.MkdirAll(filepath.Join(stateDirectory, "copied"), 0o700))
-	requirements.NoError(writeRecord(stateDirectory, processruntime.HistoryEntry{State: processruntime.State{ID: "copied", Phase: phaseExited}}))
+	requirements.NoError(writeRecord(stateDirectory, processruntime.HistoryEntry{ID: "copied", Phase: phaseExited}))
 
 	requirements.NoError(PrepareTranscriptScope(stateDirectory, "clone-uid"))
 	requirements.NoFileExists(filepath.Join(stateDirectory, "copied", recordFileName), "a clone does not inherit another target's history")

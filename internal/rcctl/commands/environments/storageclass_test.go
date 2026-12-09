@@ -23,7 +23,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	storagev1 "k8s.io/api/storage/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 )
@@ -38,9 +37,7 @@ const (
 
 func newTestStorageClass(name, provisioner string, isDefault bool) *storagev1.StorageClass {
 	class := &storagev1.StorageClass{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name,
-		},
+		Name:        name,
 		Provisioner: provisioner,
 	}
 	if isDefault {
@@ -54,9 +51,7 @@ func newTestStorageClass(name, provisioner string, isDefault bool) *storagev1.St
 
 func newTestCSIDriver() *storagev1.CSIDriver {
 	return &storagev1.CSIDriver{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: testCSIDriver,
-		},
+		Name: testCSIDriver,
 	}
 }
 
@@ -83,11 +78,9 @@ func TestResolveDefaultStorageClass(t *testing.T) {
 			objects: []runtime.Object{
 				newTestCSIDriver(),
 				&storagev1.StorageClass{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: testCSIClass,
-						Annotations: map[string]string{
-							betaDefaultStorageClassAnnotation: "true",
-						},
+					Name: testCSIClass,
+					Annotations: map[string]string{
+						betaDefaultStorageClassAnnotation: "true",
 					},
 					Provisioner: testCSIDriver,
 				},

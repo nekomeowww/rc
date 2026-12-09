@@ -59,7 +59,7 @@ func TestRunnerRejectsRepositoryRequirementMissingFromExistingWorkspace(t *testi
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: runnerTestExistingWorkspace, Namespace: runnerTestNamespace},
+		Name: runnerTestExistingWorkspace, Namespace: runnerTestNamespace,
 		Status: workspacesv1alpha1.WorkspaceStatus{Conditions: []metav1.Condition{{
 			Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, Reason: runnerTestWorkspaceReadyReason,
 		}}},
@@ -88,7 +88,7 @@ func TestRunnerCreatesTemporaryWorkspaceAndWorktreeForRepository(t *testing.T) {
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	repository := &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: "rc", Namespace: runnerTestNamespace},
+		Name: "rc", Namespace: runnerTestNamespace,
 		Spec: repositoriesv1alpha1.RepositorySpec{
 			Remote:  repositoriesv1alpha1.RepositoryRemoteSpec{URL: "https://github.com/nekomeowww/rc"},
 			Storage: repositoriesv1alpha1.RepositoryStorageSpec{StorageClassName: "clone-capable", Size: resource.MustParse("10Gi")},
@@ -99,7 +99,7 @@ func TestRunnerCreatesTemporaryWorkspaceAndWorktreeForRepository(t *testing.T) {
 		},
 	}
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "prepared", Namespace: runnerTestNamespace},
+		Name: "prepared", Namespace: runnerTestNamespace,
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			Image:   runnerTestImage,
 			Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: "clone-capable", Size: resource.MustParse("20Gi")},
@@ -148,7 +148,7 @@ func TestRunnerMarksTemporaryWorkspaceAndOwnsGeneratedWorktree(t *testing.T) {
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	repository := &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: "rc", Namespace: runnerTestNamespace},
+		Name: "rc", Namespace: runnerTestNamespace,
 		Status: repositoriesv1alpha1.RepositoryStatus{
 			Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, Reason: runnerTestStorageReadyReason}},
 		},
@@ -228,7 +228,7 @@ func TestRunnerUsesDefaultWorkspaceWhenNoCodeSourceIsSelected(t *testing.T) {
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	defaultWorkspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: runnerTestDefaultWorkspace, Namespace: runnerTestNamespace},
+		Name: runnerTestDefaultWorkspace, Namespace: runnerTestNamespace,
 		Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
 			Name: "rc", Path: "rc", WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "rc-main"},
 		}}},
@@ -284,7 +284,7 @@ func TestRunnerRejectsExistingTemporaryWorkspace(t *testing.T) {
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "temporary", Namespace: runnerTestNamespace},
+		Name: "temporary", Namespace: runnerTestNamespace,
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			RetentionPolicy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit,
 		},
@@ -312,7 +312,7 @@ func TestRunnerTreatsGPUResourcesAsRequirementsForExistingWorkspace(t *testing.T
 
 	gpuResource := corev1.ResourceName("nvidia.com/gpu")
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: runnerTestExistingWorkspace, Namespace: runnerTestNamespace},
+		Name: runnerTestExistingWorkspace, Namespace: runnerTestNamespace,
 		Spec: workspacesv1alpha1.WorkspaceSpec{Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
 			gpuResource: resource.MustParse("1"),
 		}}},
@@ -339,8 +339,8 @@ func TestRunnerTreatsCredentialsAsRequirementsForExistingWorkspace(t *testing.T)
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: runnerTestExistingWorkspace, Namespace: runnerTestNamespace},
-		Status:     workspacesv1alpha1.WorkspaceStatus{Conditions: []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, Reason: runnerTestWorkspaceReadyReason}}},
+		Name: runnerTestExistingWorkspace, Namespace: runnerTestNamespace,
+		Status: workspacesv1alpha1.WorkspaceStatus{Conditions: []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, Reason: runnerTestWorkspaceReadyReason}}},
 	}
 	runner := &Runner{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()}
 	_, err := runner.Prepare(context.Background(), RunRequest{Namespace: workspace.Namespace, Workspace: workspace.Name, CredentialRefs: []string{"github"}})
@@ -356,10 +356,10 @@ func TestRunnerCreatesWorkspaceBeforeGeneratedWorktrees(t *testing.T) {
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	repository := &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: "rc", Namespace: runnerTestNamespace},
-		Status:     repositoriesv1alpha1.RepositoryStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, Reason: runnerTestStorageReadyReason}}},
+		Name: "rc", Namespace: runnerTestNamespace,
+		Status: repositoriesv1alpha1.RepositoryStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, Reason: runnerTestStorageReadyReason}}},
 	}
-	conflict := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "generated-conflict", Namespace: runnerTestNamespace}}
+	conflict := &workspacesv1alpha1.Workspace{Name: "generated-conflict", Namespace: runnerTestNamespace}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository, conflict).Build()
 	runner := &Runner{Client: kubeClient, NameGenerator: func(string) string { return conflict.Name }}
 
@@ -381,13 +381,13 @@ func TestRunnerRollsBackTemporaryTopologyWhenWorktreeCreationFails(t *testing.T)
 
 	repositories := []client.Object{
 		&repositoriesv1alpha1.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: "first", Namespace: runnerTestNamespace},
+			Name: "first", Namespace: runnerTestNamespace,
 			Status: repositoriesv1alpha1.RepositoryStatus{Conditions: []metav1.Condition{{
 				Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, Reason: runnerTestStorageReadyReason,
 			}}},
 		},
 		&repositoriesv1alpha1.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: "second", Namespace: runnerTestNamespace},
+			Name: "second", Namespace: runnerTestNamespace,
 			Status: repositoriesv1alpha1.RepositoryStatus{Conditions: []metav1.Condition{{
 				Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, Reason: runnerTestStorageReadyReason,
 			}}},
@@ -469,7 +469,7 @@ func TestRunnerRejectsDeletingWorktreeBeforeCreatingWorkspace(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	now := metav1.Now()
-	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: "deleting", Namespace: runnerTestNamespace, DeletionTimestamp: &now, Finalizers: []string{"test/hold"}}, Status: repositoriesv1alpha1.WorktreeStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
+	worktree := &repositoriesv1alpha1.Worktree{Name: "deleting", Namespace: runnerTestNamespace, DeletionTimestamp: &now, Finalizers: []string{"test/hold"}, Status: repositoriesv1alpha1.WorktreeStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 	_, err := (&Runner{Client: kube}).Prepare(context.Background(), RunRequest{Create: true, Name: "new-workspace", Namespace: runnerTestNamespace, Worktrees: []MountRequest{{Name: worktree.Name}}})
 	require.ErrorContains(t, err, "is being deleted")
@@ -492,10 +492,10 @@ func TestRunnerRejectsPVCConflictBeforeCreatingTopology(t *testing.T) {
 			require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 			repository := &repositoriesv1alpha1.Repository{
-				ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: runnerTestNamespace},
-				Status:     repositoriesv1alpha1.RepositoryStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue}}},
+				Name: "source", Namespace: runnerTestNamespace,
+				Status: repositoriesv1alpha1.RepositoryStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue}}},
 			}
-			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: claimName, Namespace: runnerTestNamespace}}
+			claim := &corev1.PersistentVolumeClaim{Name: claimName, Namespace: runnerTestNamespace}
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository, claim).Build()
 			_, err := (&Runner{Client: kube}).Prepare(t.Context(), RunRequest{
 				Namespace: runnerTestNamespace, Create: true, Name: "blocked", Image: runnerTestImage,
@@ -539,7 +539,7 @@ func TestRunnerDarwinSkipsHomePVCPreflight(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, target.Created)
 	// Generated Worktrees still allocate PVCs, even for a Darwin Workspace.
-	err = runner.preflightTarget(t.Context(), target.Workspace, []*repositoriesv1alpha1.Worktree{{ObjectMeta: metav1.ObjectMeta{Name: "mounted", Namespace: runnerTestNamespace}}})
+	err = runner.preflightTarget(t.Context(), target.Workspace, []*repositoriesv1alpha1.Worktree{{Name: "mounted", Namespace: runnerTestNamespace}})
 	require.ErrorIs(t, err, denied)
 }
 
@@ -552,7 +552,7 @@ func TestRunnerTreatsGPURequestAsRequirementForExistingWorkspace(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: runnerTestExistingWorkspace, Namespace: runnerTestNamespace},
+		Name: runnerTestExistingWorkspace, Namespace: runnerTestNamespace,
 		Spec: workspacesv1alpha1.WorkspaceSpec{GPU: &workspacesv1alpha1.WorkspaceGPU{
 			Count:  1,
 			Memory: new(resource.MustParse("8Gi")),

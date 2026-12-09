@@ -5,7 +5,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -25,8 +24,8 @@ func TestCreationRejectsPVCConflictBeforeCreatingCR(t *testing.T) {
 			require.NoError(t, corev1.AddToScheme(scheme))
 			require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
-			source := &repositoriesv1alpha1.Repository{ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: repositoryTestNamespace}}
-			pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: kind + "-blocked", Namespace: repositoryTestNamespace}}
+			source := &repositoriesv1alpha1.Repository{Name: "source", Namespace: repositoryTestNamespace}
+			pvc := &corev1.PersistentVolumeClaim{Name: kind + "-blocked", Namespace: repositoryTestNamespace}
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(source, pvc).Build()
 
 			var err error
@@ -58,11 +57,10 @@ func TestCloneAcceptsTerminatingClaimOfDeletedRepository(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
-	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+	pvc := &corev1.PersistentVolumeClaim{
 		Name:       volumeclaim.Name(volumeclaim.Repository, "recloned", 0),
 		Namespace:  repositoryTestNamespace,
-		Finalizers: []string{"kubernetes.io/pvc-protection"},
-	}}
+		Finalizers: []string{"kubernetes.io/pvc-protection"}}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pvc).Build()
 	require.NoError(t, kube.Delete(t.Context(), pvc))
 

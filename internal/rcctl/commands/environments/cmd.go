@@ -202,11 +202,9 @@ func createEnvironment(
 	}
 
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      key.Name,
-			Namespace: key.Namespace,
-			Labels:    labels,
-		},
+		Name:      key.Name,
+		Namespace: key.Namespace,
+		Labels:    labels,
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			OS: osName, NodeSelector: options.placement.NodeSelector, Tolerations: tolerations,
 			Image:       options.image,
@@ -562,7 +560,7 @@ func newStopCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return nil
 			}
 
-			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: environment.Status.EditorPodName, Namespace: namespace}}
+			pod := &corev1.Pod{Name: environment.Status.EditorPodName, Namespace: namespace}
 
 			err = clusterClient.Kube.Delete(cmd.Context(), pod)
 			if client.IgnoreNotFound(err) != nil {
@@ -617,7 +615,7 @@ func deleteEnvironment(ctx context.Context, kube client.Client, key client.Objec
 		}
 	}
 
-	environment := &workspacesv1alpha1.WorkspaceEnvironment{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
+	environment := &workspacesv1alpha1.WorkspaceEnvironment{Name: key.Name, Namespace: key.Namespace}
 
 	wrapErr := kube.Delete(ctx, environment)
 	if wrapErr != nil {

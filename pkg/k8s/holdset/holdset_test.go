@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -41,7 +40,7 @@ func exclusiveWriter(existing []Holder, candidate Holder) []Holder {
 }
 
 func owner(name string) *corev1.ConfigMap {
-	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test", UID: types.UID(name + "-uid")}}
+	return &corev1.ConfigMap{Name: name, Namespace: "test", UID: types.UID(name + "-uid")}
 }
 
 func testScheme(t *testing.T) *runtime.Scheme {

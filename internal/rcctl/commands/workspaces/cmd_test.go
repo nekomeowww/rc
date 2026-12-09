@@ -64,11 +64,11 @@ func TestSetWorkspaceCredentialReferences(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, configsv1alpha1.AddToScheme(scheme), "register config API types")
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&configsv1alpha1.AgentCredential{ObjectMeta: metav1.ObjectMeta{Name: testPersonalAgentCredential, Namespace: testWorkspaceNamespace}},
-		&configsv1alpha1.AgentCredential{ObjectMeta: metav1.ObjectMeta{Name: testTeamAgentCredential, Namespace: testWorkspaceNamespace}},
-		&configsv1alpha1.Credential{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceCredential, Namespace: testWorkspaceNamespace}},
+		&configsv1alpha1.AgentCredential{Name: testPersonalAgentCredential, Namespace: testWorkspaceNamespace},
+		&configsv1alpha1.AgentCredential{Name: testTeamAgentCredential, Namespace: testWorkspaceNamespace},
+		&configsv1alpha1.Credential{Name: testWorkspaceCredential, Namespace: testWorkspaceNamespace},
 	).Build()
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}
 
 	err := setWorkspaceCredentialReferences(
 		context.Background(), kubeClient, workspace,
@@ -90,7 +90,7 @@ func TestSetWorkspaceCredentialReferencesRejectsMissingResource(t *testing.T) {
 	t.Run("AgentCredential", func(t *testing.T) {
 		t.Parallel()
 
-		workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}}
+		workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}
 		err := setWorkspaceCredentialReferences(context.Background(), kubeClient, workspace, []string{"missing"}, nil)
 
 		require.Error(t, err, "reject a missing AgentCredential")
@@ -101,7 +101,7 @@ func TestSetWorkspaceCredentialReferencesRejectsMissingResource(t *testing.T) {
 	t.Run("Credential", func(t *testing.T) {
 		t.Parallel()
 
-		workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}}
+		workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}
 		err := setWorkspaceCredentialReferences(context.Background(), kubeClient, workspace, nil, []string{"missing"})
 
 		require.Error(t, err, "reject a missing Credential")
@@ -114,8 +114,8 @@ func TestWorkspaceListItemsSortsByName(t *testing.T) {
 	t.Parallel()
 
 	items := workspaceListItems([]workspacesv1alpha1.Workspace{
-		{ObjectMeta: metav1.ObjectMeta{Name: "zeta"}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "alpha"}},
+		{Name: "zeta"},
+		{Name: "alpha"},
 	})
 
 	require.Len(t, items, 2, "retain every Workspace")
@@ -229,7 +229,7 @@ func TestWorkspaceListTableUsesHumanAgeAndWideMetadata(t *testing.T) {
 
 	now := time.Date(2026, time.September, 3, 12, 0, 0, 0, time.UTC)
 	table := workspaceListTable([]workspacesv1alpha1.Workspace{{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour))},
+		Name: testWorkspaceName, CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour)),
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState:    workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			RetentionPolicy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit,
@@ -282,9 +282,9 @@ func TestWorkspaceMountRepositoryAcceptsRepeatedAndCommaSeparatedAccessModes(t *
 func TestGeneratedWorkspaceWorktreeAccessModes(t *testing.T) {
 	t.Parallel()
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}
 	repository := &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: "rc", Namespace: testWorkspaceNamespace},
+		Name: "rc", Namespace: testWorkspaceNamespace,
 	}
 
 	t.Run("ReadWriteOnce", func(t *testing.T) {
@@ -336,7 +336,7 @@ func TestApplyWorkspaceMountValidatesConflictsBeforeStoppingProcesses(t *testing
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace},
+		Name: testWorkspaceName, Namespace: testWorkspaceNamespace,
 		Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
 			Name: testMountSource, Path: testMountSource, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: testMountSource},
 		}}},
@@ -368,7 +368,7 @@ func TestWorkspaceReadyForGenerationRejectsStaleReadyCondition(t *testing.T) {
 	t.Parallel()
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Generation: 2},
+		Generation: 2,
 		Status: workspacesv1alpha1.WorkspaceStatus{
 			ObservedGeneration: 1,
 			Conditions: []metav1.Condition{{
@@ -393,7 +393,7 @@ func TestApplyWorktreeMountValidatesWorktreeBeforeStoppingProcesses(t *testing.T
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
 	stopCalls := 0
 
@@ -414,7 +414,7 @@ func TestApplyWorkspaceMountValidatesPathBeforeStoppingProcesses(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
 	stopCalls := 0
 
@@ -433,10 +433,8 @@ func TestValidateWorkspaceMountRejectsInvalidPaths(t *testing.T) {
 	t.Parallel()
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      testWorkspaceName,
-			Namespace: testWorkspaceNamespace,
-		},
+		Name:      testWorkspaceName,
+		Namespace: testWorkspaceNamespace,
 	}
 
 	const mountWorktree = "mount-tree"
@@ -479,8 +477,8 @@ func TestApplyWorktreeMountValidatesReadyBeforeStoppingProcesses(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
-	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: "not-ready", Namespace: testWorkspaceNamespace}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}
+	worktree := &repositoriesv1alpha1.Worktree{Name: "not-ready", Namespace: testWorkspaceNamespace}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).Build()
 	stopCalls := 0
 
@@ -503,9 +501,9 @@ func TestApplyWorktreeMountWithActiveWriterPersistsIntentAndReportsWriter(t *tes
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 	require.NoError(t, coordinationv1.AddToScheme(scheme), "register coordination API types")
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: "in-use", Namespace: testWorkspaceNamespace, UID: testWorktreeUID, Generation: 1},
+		Name: "in-use", Namespace: testWorkspaceNamespace, UID: testWorktreeUID, Generation: 1,
 		Status: repositoriesv1alpha1.WorktreeStatus{ObservedGeneration: 1, VolumeClaimName: "in-use-pvc", Conditions: []metav1.Condition{{
 			Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1, Reason: testWorktreeReadyReason,
 		}}},
@@ -540,9 +538,9 @@ func TestApplyWorktreeMountRejectsStaleReadyBeforeStoppingProcesses(t *testing.T
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: "stale-ready", Namespace: testWorkspaceNamespace, UID: testWorktreeUID, Generation: 2},
+		Name: "stale-ready", Namespace: testWorkspaceNamespace, UID: testWorktreeUID, Generation: 2,
 		Status: repositoriesv1alpha1.WorktreeStatus{ObservedGeneration: 1, VolumeClaimName: "stale-pvc", Conditions: []metav1.Condition{{
 			Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1, Reason: testWorktreeReadyReason,
 		}}},
@@ -569,9 +567,9 @@ func TestApplyWorkspaceMountPreservesPartiallyStoppedProcesses(t *testing.T) {
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 	require.NoError(t, coordinationv1.AddToScheme(scheme), "register coordination API types")
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows}}
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: testReadyWorktreeName, Namespace: testWorkspaceNamespace, UID: testWorktreeUID},
+		Name: testReadyWorktreeName, Namespace: testWorkspaceNamespace, UID: testWorktreeUID,
 		Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: testReadyPVCName, Conditions: []metav1.Condition{{
 			Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, Reason: testWorktreeReadyReason,
 		}}},
@@ -601,9 +599,9 @@ func TestApplyWorkspaceMountPersistsIntentBeforeStoppingProcesses(t *testing.T) 
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 	require.NoError(t, coordinationv1.AddToScheme(scheme), "register coordination API types")
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: testReadyWorktreeName, Namespace: testWorkspaceNamespace, UID: testWorktreeUID},
+		Name: testReadyWorktreeName, Namespace: testWorkspaceNamespace, UID: testWorktreeUID,
 		Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: testReadyPVCName, Conditions: []metav1.Condition{{
 			Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, Reason: testWorktreeReadyReason,
 		}}},
@@ -636,10 +634,10 @@ func TestApplyHotWorktreeMountDoesNotStopProcesses(t *testing.T) {
 	require.NoError(t, coordinationv1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID},
+		Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID,
 	}
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: testReadyWorktreeName, Namespace: testWorkspaceNamespace, UID: testWorktreeUID},
+		Name: testReadyWorktreeName, Namespace: testWorkspaceNamespace, UID: testWorktreeUID,
 		Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: testReadyPVCName, Conditions: []metav1.Condition{{
 			Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, Reason: testWorktreeReadyReason,
 		}}},
@@ -664,7 +662,7 @@ func TestWaitEndsWithPendingMountWhenWorktreeIsInUse(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID, Generation: 3},
+		Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID, Generation: 3,
 		Status: workspacesv1alpha1.WorkspaceStatus{ObservedGeneration: 3, Conditions: []metav1.Condition{{
 			Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: 3,
 			Reason: reasonWorktreeInUse, Message: "Worktree code is held for writing by WorktreeExec/build",
@@ -690,12 +688,10 @@ func TestWaitFailsFastWhenAdmissionRejectsWorkspace(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:       testWorkspaceName,
-			Namespace:  testWorkspaceNamespace,
-			UID:        testWorkspaceUID,
-			Generation: 3,
-		},
+		Name:       testWorkspaceName,
+		Namespace:  testWorkspaceNamespace,
+		UID:        testWorkspaceUID,
+		Generation: 3,
 		Status: workspacesv1alpha1.WorkspaceStatus{
 			ObservedGeneration: 3,
 			Conditions: []metav1.Condition{{
@@ -806,9 +802,9 @@ func TestApplyWorkspaceMountRetriesUpdateConflicts(t *testing.T) {
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}
 	worktree := &repositoriesv1alpha1.Worktree{
-		ObjectMeta: metav1.ObjectMeta{Name: testReadyWorktreeName, Namespace: testWorkspaceNamespace, UID: testWorktreeUID},
+		Name: testReadyWorktreeName, Namespace: testWorkspaceNamespace, UID: testWorktreeUID,
 		Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: testReadyPVCName, Conditions: []metav1.Condition{{
 			Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, Reason: testWorktreeReadyReason,
 		}}},
@@ -843,7 +839,7 @@ func TestRemoveWorkspaceMountRetriesUpdateConflicts(t *testing.T) {
 
 	kept := workspacesv1alpha1.WorkspaceMount{Name: keptName, Path: keptName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: keptName}}
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace},
+		Name: testWorkspaceName, Namespace: testWorkspaceNamespace,
 		Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{
 			{Name: testMountSource, Path: testMountSource, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: testMountSource}},
 			kept,
@@ -869,7 +865,7 @@ func TestRemoveWorkspaceMountRetriesUpdateConflicts(t *testing.T) {
 
 func unschedulableTestWorkspace(message string) *workspacesv1alpha1.Workspace {
 	return &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID, Generation: 1},
+		Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID, Generation: 1,
 		Status: workspacesv1alpha1.WorkspaceStatus{ObservedGeneration: 1, Conditions: []metav1.Condition{{
 			Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: 1,
 			Reason: workspacesv1alpha1.WorkspaceReasonUnschedulable, Message: message,

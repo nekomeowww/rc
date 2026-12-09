@@ -31,7 +31,6 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
 )
@@ -216,9 +215,9 @@ func TestProcessListItemsFiltersAndSortsOldestFirst(t *testing.T) {
 
 func inventoryProcess(id, phase string, exitCode *int32, agent string) workspaceservice.InventoryProcess {
 	return workspaceservice.InventoryProcess{
-		Target:       workspaceservice.InventoryTarget{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: testDevelopmentName},
-		HistoryEntry: processruntime.HistoryEntry{State: processruntime.State{ID: id, Phase: phase, ExitCode: exitCode}},
-		Agent:        agent,
+		Target: workspaceservice.InventoryTarget{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: testDevelopmentName},
+		ID:     id, Phase: phase, ExitCode: exitCode,
+		Agent: agent,
 	}
 }
 
@@ -247,12 +246,12 @@ func TestSelectAgentCredentialsKeepsMixedWorkspaceSetAndSelectsCompatibleCredent
 	require.NoError(t, configsv1alpha1.AddToScheme(scheme), "register config API types")
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		&configsv1alpha1.AgentCredential{
-			ObjectMeta: metav1.ObjectMeta{Name: customCredential, Namespace: testDevelopmentName},
-			Spec:       configsv1alpha1.AgentCredentialSpec{Agent: configsv1alpha1.AgentType(customAgent)},
+			Name: customCredential, Namespace: testDevelopmentName,
+			Spec: configsv1alpha1.AgentCredentialSpec{Agent: configsv1alpha1.AgentType(customAgent)},
 		},
 		&configsv1alpha1.AgentCredential{
-			ObjectMeta: metav1.ObjectMeta{Name: testAgentCommand, Namespace: testDevelopmentName},
-			Spec:       configsv1alpha1.AgentCredentialSpec{Agent: configsv1alpha1.AgentTypeCodex},
+			Name: testAgentCommand, Namespace: testDevelopmentName,
+			Spec: configsv1alpha1.AgentCredentialSpec{Agent: configsv1alpha1.AgentTypeCodex},
 		},
 	).Build()
 
@@ -271,8 +270,8 @@ func TestSelectAgentCredentialsUsesExplicitCredentialForOrdinaryCommand(t *testi
 	scheme := runtime.NewScheme()
 	require.NoError(t, configsv1alpha1.AddToScheme(scheme), "register config API types")
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&configsv1alpha1.AgentCredential{
-		ObjectMeta: metav1.ObjectMeta{Name: testAgentCommand, Namespace: testDevelopmentName},
-		Spec:       configsv1alpha1.AgentCredentialSpec{Agent: configsv1alpha1.AgentTypeCodex},
+		Name: testAgentCommand, Namespace: testDevelopmentName,
+		Spec: configsv1alpha1.AgentCredentialSpec{Agent: configsv1alpha1.AgentTypeCodex},
 	}).Build()
 
 	names, selected, selectedType, err := selectAgentCredentials(
@@ -340,7 +339,7 @@ func TestRunRejectsConflictingRetentionBeforeConnecting(t *testing.T) {
 func TestRunLifecycleNotice(t *testing.T) {
 	t.Parallel()
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testDevelopmentName}}
+	workspace := &workspacesv1alpha1.Workspace{Name: testDevelopmentName}
 	message := runLifecycleNotice(workspace)
 	assert.Contains(t, message, "retention=Retain")
 	assert.NotContains(t, message, "Warning", "named retention is a supported default")
@@ -410,7 +409,7 @@ func TestWaitWorkspaceReadyFailsFastWhenAdmissionRejectsWorkspace(t *testing.T) 
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: testDevelopmentName, Namespace: "default"},
+		Name: testDevelopmentName, Namespace: "default",
 		Status: workspacesv1alpha1.WorkspaceStatus{Conditions: []metav1.Condition{{
 			Type:    workspacesv1alpha1.WorkspaceConditionReady,
 			Status:  metav1.ConditionFalse,

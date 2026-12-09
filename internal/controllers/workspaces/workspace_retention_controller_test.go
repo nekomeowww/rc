@@ -45,7 +45,7 @@ func TestTemporaryWorkspaceDeletionDoesNotDependOnRuntimeTopology(t *testing.T) 
 
 	completedAt := metav1.NewTime(time.Now().Add(-temporaryWorkspaceCleanupDelay - time.Second))
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "temporary", Namespace: testNamespace, Finalizers: []string{workspaceFinalizer}},
+		Name: "temporary", Namespace: testNamespace, Finalizers: []string{workspaceFinalizer},
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			RetentionPolicy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit,
 			Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{{
@@ -54,7 +54,7 @@ func TestTemporaryWorkspaceDeletionDoesNotDependOnRuntimeTopology(t *testing.T) 
 		},
 	}
 	process := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "finished", Namespace: workspace.Namespace},
+		Name: "finished", Namespace: workspace.Namespace,
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name},
 			Command:   []string{testTrueValue},
@@ -83,13 +83,13 @@ func TestTemporaryWorkspaceWaitsDuringTerminalGracePeriod(t *testing.T) {
 
 	completedAt := metav1.Now()
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "observing", Namespace: testNamespace, Finalizers: []string{workspaceFinalizer}},
+		Name: "observing", Namespace: testNamespace, Finalizers: []string{workspaceFinalizer},
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			RetentionPolicy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit,
 		},
 	}
 	process := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "finished", Namespace: workspace.Namespace},
+		Name: "finished", Namespace: workspace.Namespace,
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name},
 			Command:   []string{testTrueValue},
@@ -118,10 +118,8 @@ func TestAbandonedTemporaryWorkspaceDeletesWithoutWorkspaceExec(t *testing.T) {
 	requirements.NoError(corev1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "abandoned", Namespace: testNamespace, Finalizers: []string{workspaceFinalizer},
-			CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour)),
-		},
+		Name: "abandoned", Namespace: testNamespace, Finalizers: []string{workspaceFinalizer},
+		CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour)),
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			RetentionPolicy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit,
 		},
@@ -147,10 +145,8 @@ func TestNewTemporaryWorkspaceWaitsForWorkspaceExecCreation(t *testing.T) {
 	requirements.NoError(corev1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "starting", Namespace: testNamespace,
-			CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Minute)),
-		},
+		Name: "starting", Namespace: testNamespace,
+		CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Minute)),
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			RetentionPolicy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit,
 		},

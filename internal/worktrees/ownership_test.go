@@ -21,10 +21,10 @@ func TestReferenceBlockersUseIndexAndSkipFinishedDeletions(t *testing.T) {
 	now := metav1.Now()
 	mount := []workspacesv1alpha1.WorkspaceMount{{Name: "code", Path: "code", WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}
 	workspaces := []client.Object{
-		&workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "live", Namespace: worktree.Namespace}, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: mount}},
-		&workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "tearing-down", Namespace: worktree.Namespace, DeletionTimestamp: &now, Finalizers: []string{WorkspaceCleanupFinalizer}}, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: mount}},
-		&workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "gc-only", Namespace: worktree.Namespace, DeletionTimestamp: &now, Finalizers: []string{metav1.FinalizerDeleteDependents}}, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: mount}},
-		&workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: worktree.Namespace}},
+		&workspacesv1alpha1.Workspace{Name: "live", Namespace: worktree.Namespace, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: mount}},
+		&workspacesv1alpha1.Workspace{Name: "tearing-down", Namespace: worktree.Namespace, DeletionTimestamp: &now, Finalizers: []string{WorkspaceCleanupFinalizer}, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: mount}},
+		&workspacesv1alpha1.Workspace{Name: "gc-only", Namespace: worktree.Namespace, DeletionTimestamp: &now, Finalizers: []string{metav1.FinalizerDeleteDependents}, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: mount}},
+		&workspacesv1alpha1.Workspace{Name: "unrelated", Namespace: worktree.Namespace},
 	}
 	want := []string{"live", "tearing-down"}
 	unindexed := 0

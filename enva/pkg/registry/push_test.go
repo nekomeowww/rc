@@ -190,20 +190,16 @@ func TestAppendAndPush(t *testing.T) {
 			mutate.IndexMediaType(empty.Index, types.OCIImageIndex),
 			mutate.IndexAddendum{
 				Add: amd,
-				Descriptor: v1.Descriptor{
-					Platform: &v1.Platform{
-						OS:           testOSLinux,
-						Architecture: "amd64",
-					},
+				Platform: &v1.Platform{
+					OS:           testOSLinux,
+					Architecture: "amd64",
 				},
 			},
 			mutate.IndexAddendum{
 				Add: arm,
-				Descriptor: v1.Descriptor{
-					Platform: &v1.Platform{
-						OS:           testOSLinux,
-						Architecture: testArchARM64,
-					},
+				Platform: &v1.Platform{
+					OS:           testOSLinux,
+					Architecture: testArchARM64,
 				},
 			},
 		)

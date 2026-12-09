@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -69,10 +68,8 @@ func (importer *Importer) ImportAgent(ctx context.Context, request ImportAgentRe
 	}
 
 	agentCredential := &configsv1alpha1.AgentCredential{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      codexCredentialName,
-			Namespace: request.Namespace,
-		},
+		Name:      codexCredentialName,
+		Namespace: request.Namespace,
 	}
 
 	agentCredentialOperation, err := controllerutil.CreateOrUpdate(ctx, importer.client, agentCredential, func() error {
@@ -89,10 +86,8 @@ func (importer *Importer) ImportAgent(ctx context.Context, request ImportAgentRe
 	}
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      codexSecretName,
-			Namespace: request.Namespace,
-		},
+		Name:      codexSecretName,
+		Namespace: request.Namespace,
 	}
 
 	secretOperation, err := controllerutil.CreateOrUpdate(ctx, importer.client, secret, func() error {

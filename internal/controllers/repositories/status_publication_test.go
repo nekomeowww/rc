@@ -40,13 +40,13 @@ func runningWorktreeExec(t *testing.T, scheme *runtime.Scheme) (*repositoriesv1a
 	t.Helper()
 
 	exec := &repositoriesv1alpha1.WorktreeExec{
-		ObjectMeta: metav1.ObjectMeta{Name: statusExecName, Namespace: ownershipNamespace, UID: "exec-uid"},
-		Spec:       repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: ownershipWorktreeName}, Command: []string{statusNoopCommand}},
+		Name: statusExecName, Namespace: ownershipNamespace, UID: "exec-uid",
+		Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: ownershipWorktreeName}, Command: []string{statusNoopCommand}},
 		Status: repositoriesv1alpha1.WorktreeExecStatus{JobName: statusExecName, Conditions: []metav1.Condition{{
 			Type: repositoriesv1alpha1.WorktreeExecConditionSucceeded, Status: metav1.ConditionUnknown, Reason: "CommandRunning", LastTransitionTime: statusTime(0),
 		}}},
 	}
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: statusExecName, Namespace: ownershipNamespace}}
+	job := &batchv1.Job{Name: statusExecName, Namespace: ownershipNamespace}
 	require.NoError(t, controllerutil.SetControllerReference(exec, job, scheme))
 
 	return exec, job
@@ -158,13 +158,13 @@ func TestRepositoryExecCompletedAt(t *testing.T) {
 	scheme := ownershipScheme(t)
 	newExec := func(name string, conditions ...metav1.Condition) *repositoriesv1alpha1.RepositoryExec {
 		return &repositoriesv1alpha1.RepositoryExec{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ownershipNamespace, UID: types.UID(name + "-uid"), Finalizers: []string{repositoryOperationFinalizer}},
-			Spec:       repositoriesv1alpha1.RepositoryExecSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: statusParentName}, Command: []string{statusNoopCommand}},
-			Status:     repositoriesv1alpha1.RepositoryExecStatus{JobName: name, Conditions: conditions},
+			Name: name, Namespace: ownershipNamespace, UID: types.UID(name + "-uid"), Finalizers: []string{repositoryOperationFinalizer},
+			Spec:   repositoriesv1alpha1.RepositoryExecSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: statusParentName}, Command: []string{statusNoopCommand}},
+			Status: repositoriesv1alpha1.RepositoryExecStatus{JobName: name, Conditions: conditions},
 		}
 	}
 	running := newExec("running", metav1.Condition{Type: repositoriesv1alpha1.RepositoryExecConditionSucceeded, Status: metav1.ConditionUnknown, Reason: "CommandRunning", LastTransitionTime: statusTime(0)})
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: running.Name, Namespace: ownershipNamespace}, Status: batchv1.JobStatus{
+	job := &batchv1.Job{Name: running.Name, Namespace: ownershipNamespace, Status: batchv1.JobStatus{
 		CompletionTime: new(statusTime(3)),
 		Conditions:     []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: statusTime(3)}},
 	}}
@@ -215,22 +215,22 @@ func TestWorktreeDeletionBlockedNamesBlockers(t *testing.T) {
 	repository, worktree, claim := ownershipStorage(t)
 	worktree.Finalizers = append(worktree.Finalizers, foreignFinalizer)
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID},
-		Spec:       workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: ownershipWorktreeName}}}},
+		Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID,
+		Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: ownershipWorktreeName}}}},
 	}
 	// A legacy Lease from an older controller still blocks after the holders drain.
 	legacyWriter := "legacy-writer-uid"
 	lease := &coordinationv1.Lease{
-		ObjectMeta: metav1.ObjectMeta{Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: ownershipNamespace, Labels: map[string]string{worktrees.LegacyHolderLabel: "legacy-exec"}},
-		Spec:       coordinationv1.LeaseSpec{HolderIdentity: &legacyWriter},
+		Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: ownershipNamespace, Labels: map[string]string{worktrees.LegacyHolderLabel: "legacy-exec"},
+		Spec: coordinationv1.LeaseSpec{HolderIdentity: &legacyWriter},
 	}
 	writer := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "busy-exec", UID: "busy-exec-uid", Mode: worktrees.Write}
 	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
 
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "reader", Namespace: ownershipNamespace},
-		Spec:       corev1.PodSpec{Volumes: []corev1.Volume{{Name: statusVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}}},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		Name: "reader", Namespace: ownershipNamespace,
+		Spec:   corev1.PodSpec{Volumes: []corev1.Volume{{Name: statusVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	kube := indexedFake(scheme).
 		WithStatusSubresource(worktree, claim, pod).
@@ -307,7 +307,7 @@ func TestDirectPVCDeletionDoesNotPublishDeletionBlocked(t *testing.T) {
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, claim := ownershipStorage(t)
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "reader", Namespace: ownershipNamespace}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: statusVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}}}}
+	pod := &corev1.Pod{Name: "reader", Namespace: ownershipNamespace, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: statusVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}}}
 	kube := indexedFake(scheme).WithStatusSubresource(worktree, claim).WithObjects(worktree, claim, pod).Build()
 	require.NoError(t, kube.Delete(ctx, claim))
 	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
@@ -324,17 +324,17 @@ func TestRepositoryDeletionBlockedReportsGarbageCollectionWaits(t *testing.T) {
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	repository := &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: statusParentName, Namespace: ownershipNamespace, UID: "parent-uid", Finalizers: []string{metav1.FinalizerDeleteDependents}},
-		Spec:       repositoriesv1alpha1.RepositorySpec{Storage: repositoriesv1alpha1.RepositoryStorageSpec{Size: resource.MustParse("1Gi"), StorageClassName: ownershipStorageClass}},
-		Status:     repositoriesv1alpha1.RepositoryStatus{VolumeClaimName: statusParentName},
+		Name: statusParentName, Namespace: ownershipNamespace, UID: "parent-uid", Finalizers: []string{metav1.FinalizerDeleteDependents},
+		Spec:   repositoriesv1alpha1.RepositorySpec{Storage: repositoriesv1alpha1.RepositoryStorageSpec{Size: resource.MustParse("1Gi"), StorageClassName: ownershipStorageClass}},
+		Status: repositoriesv1alpha1.RepositoryStatus{VolumeClaimName: statusParentName},
 	}
 	claim := parentVolumeClaim(repository, statusParentName)
 	require.NoError(t, controllerutil.SetControllerReference(repository, claim, scheme))
 	claim.Finalizers = []string{"kubernetes.io/pvc-protection"}
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: testSyncPodName, Namespace: ownershipNamespace},
-		Spec:       corev1.PodSpec{Volumes: []corev1.Volume{{Name: workerVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: statusParentName}}}}},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		Name: testSyncPodName, Namespace: ownershipNamespace,
+		Spec:   corev1.PodSpec{Volumes: []corev1.Volume{{Name: workerVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: statusParentName}}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	kube := indexedFake(scheme).WithStatusSubresource(repository, claim, pod).WithObjects(repository, claim, pod).Build()
 	r := &RepositoryReconciler{Client: kube, APIReader: kube, Scheme: scheme, RunnerImage: ownershipRunnerImage}

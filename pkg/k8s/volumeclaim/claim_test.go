@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -96,7 +95,7 @@ func TestWorkspaceEnvironmentName(t *testing.T) {
 	assert.Empty(t, validation.IsDNS1123Subdomain(longLeft))
 
 	owner := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "a-b", Namespace: "team-a", UID: "ws-uid"},
+		Name: "a-b", Namespace: "team-a", UID: "ws-uid",
 	}
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -149,14 +148,14 @@ func TestResolvePreservesOwnedClaimsAndRejectsForeignReferences(t *testing.T) {
 			t.Parallel()
 
 			owner := &workspacesv1alpha1.Workspace{
-				ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: types.UID("current")},
+				Name: testName, Namespace: testNamespace, UID: types.UID("current"),
 			}
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
 			require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 			legacy := &corev1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{Name: legacyName(role, owner.Name, 1), Namespace: owner.Namespace},
+				Name: legacyName(role, owner.Name, 1), Namespace: owner.Namespace,
 			}
 			require.NoError(t, controllerutil.SetControllerReference(owner, legacy, scheme))
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(legacy).Build()
@@ -173,7 +172,7 @@ func TestResolvePreservesOwnedClaimsAndRejectsForeignReferences(t *testing.T) {
 			// A recorded arbitrary name catches recomputing CR-derived names,
 			// even when an owned legacy claim is also available for recovery.
 			recorded := &corev1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{Name: "recorded-storage", Namespace: owner.Namespace},
+				Name: "recorded-storage", Namespace: owner.Namespace,
 			}
 			require.NoError(t, controllerutil.SetControllerReference(owner, recorded, scheme))
 			require.NoError(t, kube.Create(t.Context(), recorded))
@@ -221,7 +220,7 @@ func TestPreflightRejectsOccupiedClaimsForEveryKind(t *testing.T) {
 			require.NoError(t, Preflight(t.Context(), kube, owner, scenario.role, scenario.revision))
 			claimName := Name(scenario.role, owner.GetName(), scenario.revision)
 			existing := &corev1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{Name: claimName, Namespace: owner.GetNamespace()},
+				Name: claimName, Namespace: owner.GetNamespace(),
 			}
 			require.NoError(t, kube.Create(t.Context(), existing))
 			err := Preflight(t.Context(), kube, owner, scenario.role, scenario.revision)
@@ -244,7 +243,7 @@ func TestResolvePropagatesReadFailures(t *testing.T) {
 			return denied
 		},
 	}).Build()
-	owner := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: "uid"}}
+	owner := &workspacesv1alpha1.Workspace{Name: testName, Namespace: testNamespace, UID: "uid"}
 	_, _, err := Resolve(t.Context(), kube, owner, WorkspaceHome, 0, "")
 	require.ErrorIs(t, err, denied)
 	require.ErrorIs(t, Preflight(t.Context(), kube, owner, WorkspaceHome, 0), denied)
@@ -258,19 +257,18 @@ func TestTerminatingClaimIsReportedSeparately(t *testing.T) {
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 
 	previous := &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: "previous"},
+		Name: testName, Namespace: testNamespace, UID: "previous",
 	}
-	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+	claim := &corev1.PersistentVolumeClaim{
 		Name:       Name(Repository, testName, 0),
 		Namespace:  testNamespace,
-		Finalizers: []string{"kubernetes.io/pvc-protection"},
-	}}
+		Finalizers: []string{"kubernetes.io/pvc-protection"}}
 	require.NoError(t, controllerutil.SetControllerReference(previous, claim, scheme))
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(claim).Build()
 	require.NoError(t, kube.Delete(t.Context(), claim))
 
 	current := &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: "current"},
+		Name: testName, Namespace: testNamespace, UID: "current",
 	}
 	err := Preflight(t.Context(), kube, current, Repository, 0)
 	require.True(t, IsConflict(err), "a terminating claim still cannot be used")
@@ -280,7 +278,7 @@ func TestTerminatingClaimIsReportedSeparately(t *testing.T) {
 	require.NotNil(t, found)
 
 	foreign := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: Name(Worktree, testName, 0), Namespace: testNamespace},
+		Name: Name(Worktree, testName, 0), Namespace: testNamespace,
 	}
 	require.NoError(t, kube.Create(t.Context(), foreign))
 	err = Preflight(t.Context(), kube, current, Worktree, 0)

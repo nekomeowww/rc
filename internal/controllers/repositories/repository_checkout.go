@@ -192,13 +192,11 @@ func repositoryCheckoutJob(
 	allowPrivilegeEscalation := false
 
 	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: repository.Namespace,
-			Labels: map[string]string{
-				"app.kubernetes.io/managed-by": "rc",
-				"rc.ayaka.io/repository":       repository.Name,
-			},
+		Name:      jobName,
+		Namespace: repository.Namespace,
+		Labels: map[string]string{
+			"app.kubernetes.io/managed-by": "rc",
+			"rc.ayaka.io/repository":       repository.Name,
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit: new(repositoryCheckoutBackoffLimit),
@@ -237,9 +235,9 @@ func repositoryCheckoutJob(
 					}},
 					Volumes: append([]corev1.Volume{{
 						Name: workerVolumeName,
-						VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 							ClaimName: repository.Status.VolumeClaimName,
-						}},
+						},
 					}}, auth.volumes...),
 				},
 			},
@@ -268,11 +266,11 @@ func repositoryCheckoutAuth(credential *configsv1alpha1.Credential) repositoryCh
 
 		auth.volumes = append(auth.volumes, corev1.Volume{
 			Name: volumeName,
-			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			Secret: &corev1.SecretVolumeSource{
 				SecretName:  reference.Name,
 				Items:       []corev1.KeyToPath{{Key: reference.Key, Path: "value"}},
 				DefaultMode: &secretMode,
-			}},
+			},
 		})
 		auth.mounts = append(auth.mounts, corev1.VolumeMount{
 			Name: volumeName, MountPath: path, SubPath: "value", ReadOnly: true,

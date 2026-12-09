@@ -29,9 +29,9 @@ func TestTerminalWorkspaceExecExpiresAfterResultWindow(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 
 	completed := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "result-window", Namespace: testNamespace, UID: "result-window-uid"}}
+	workspace := &workspacesv1alpha1.Workspace{Name: "result-window", Namespace: testNamespace, UID: "result-window-uid"}
 	process := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "result-window-exec", Namespace: testNamespace, UID: "result-window-exec-uid", Finalizers: []string{executionFinalizer}},
+		Name: "result-window-exec", Namespace: testNamespace, UID: "result-window-exec-uid", Finalizers: []string{executionFinalizer},
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name},
 			Command:   []string{"true"},
@@ -82,18 +82,18 @@ func TestHistoryRetentionPrunesRunningSupervisorHourly(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 
 	running := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "runtime", Namespace: testNamespace, UID: "history-runtime-uid"},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		Name: "runtime", Namespace: testNamespace, UID: "history-runtime-uid",
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	pending := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: testNamespace},
-		Status:     corev1.PodStatus{Phase: corev1.PodPending},
+		Name: "pending", Namespace: testNamespace,
+		Status: corev1.PodStatus{Phase: corev1.PodPending},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(running, pending).Build()
 	fakeClock := clocktesting.NewFakeClock(time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC))
 	pruner := &recordingHistoryPruner{}
 	retention := newHistoryRetention(kube, pruner, fakeClock)
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: testNamespace, UID: "ws-uid"}}
+	workspace := &workspacesv1alpha1.Workspace{Name: "ws", Namespace: testNamespace, UID: "ws-uid"}
 
 	require.Equal(t, historyPruneInterval, retention.reconcile(t.Context(), workspace, running.Name, nil))
 	require.Equal(t, 1, pruner.calls)
@@ -111,14 +111,14 @@ func TestHistoryRetentionPrunesRunningSupervisorHourly(t *testing.T) {
 	require.Equal(t, 10, pruner.policies[1].MaxEntries, "send the current spec")
 
 	replacement := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "replacement", Namespace: testNamespace, UID: "replacement-uid"},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		Name: "replacement", Namespace: testNamespace, UID: "replacement-uid",
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	require.NoError(t, kube.Create(t.Context(), replacement))
 	retention.reconcile(t.Context(), workspace, replacement.Name, nil)
 	require.Equal(t, 3, pruner.calls, "prune a replaced runtime at once")
 
-	stopped := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "stopped", Namespace: testNamespace, UID: "stopped-uid"}}
+	stopped := &workspacesv1alpha1.Workspace{Name: "stopped", Namespace: testNamespace, UID: "stopped-uid"}
 	require.Zero(t, retention.reconcile(t.Context(), stopped, "", nil), "a stopped machine has nothing to prune")
 	require.Zero(t, retention.reconcile(t.Context(), stopped, pending.Name, nil))
 	require.Equal(t, 3, pruner.calls)
@@ -134,8 +134,8 @@ func TestDeletingLastExecutionPreservesWorkspaceIdleClock(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 
 	completed := metav1.NewTime(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC))
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "idle-clock", Namespace: testNamespace, UID: "idle-clock-uid"}}
-	process := &workspacesv1alpha1.WorkspaceExec{ObjectMeta: metav1.ObjectMeta{Name: "last-result", Namespace: testNamespace, Finalizers: []string{executionFinalizer}}, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}}, Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseSucceeded, CompletedAt: &completed}}
+	workspace := &workspacesv1alpha1.Workspace{Name: "idle-clock", Namespace: testNamespace, UID: "idle-clock-uid"}
+	process := &workspacesv1alpha1.WorkspaceExec{Name: "last-result", Namespace: testNamespace, Finalizers: []string{executionFinalizer}, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}}, Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseSucceeded, CompletedAt: &completed}}
 	require.NoError(t, controllerutil.SetControllerReference(workspace, process, scheme))
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, process).WithStatusSubresource(workspace, process).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 	require.NoError(t, kube.Delete(ctx, process))

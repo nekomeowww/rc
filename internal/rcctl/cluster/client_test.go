@@ -22,7 +22,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -37,9 +36,9 @@ func TestClientSchemeDecodesAndOperatesOnLease(t *testing.T) {
 
 	holder := "workspace-uid"
 	want := &coordinationv1.Lease{
-		TypeMeta:   metav1.TypeMeta{APIVersion: coordinationv1.SchemeGroupVersion.String(), Kind: "Lease"},
-		ObjectMeta: metav1.ObjectMeta{Name: "worktree-write", Namespace: "default"},
-		Spec:       coordinationv1.LeaseSpec{HolderIdentity: &holder},
+		APIVersion: coordinationv1.SchemeGroupVersion.String(), Kind: "Lease",
+		Name: "worktree-write", Namespace: "default",
+		Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder},
 	}
 	codec := serializer.NewCodecFactory(scheme).LegacyCodec(coordinationv1.SchemeGroupVersion)
 	data, err := runtime.Encode(codec, want)

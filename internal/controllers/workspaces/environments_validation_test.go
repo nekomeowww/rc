@@ -8,7 +8,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
@@ -17,12 +16,12 @@ const testShellHookName = "aliases"
 
 var _ = Describe("Environments API", func() {
 	It("defaults an Environment's scope to Home and keeps it immutable", func() {
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "environment-scope-"}}
+		namespace := &corev1.Namespace{GenerateName: "environment-scope-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
 		environment := &workspacesv1alpha1.WorkspaceEnvironment{
-			ObjectMeta: metav1.ObjectMeta{Name: "py", Namespace: namespace.Name},
+			Name: "py", Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 				Image:   testLinuxImage,
 				Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
@@ -40,12 +39,12 @@ var _ = Describe("Environments API", func() {
 	})
 
 	It("requires every activation shell hook to set exactly one of path and name", func() {
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "environment-activation-"}}
+		namespace := &corev1.Namespace{GenerateName: "environment-activation-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
 		environment := &workspacesv1alpha1.WorkspaceEnvironment{
-			ObjectMeta: metav1.ObjectMeta{Name: "py", Namespace: namespace.Name},
+			Name: "py", Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 				Image:   testLinuxImage,
 				Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
@@ -76,12 +75,12 @@ var _ = Describe("Environments API", func() {
 	})
 
 	It("accepts unique environment names with at most one default per Workspace", func() {
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "workspace-environments-"}}
+		namespace := &corev1.Namespace{GenerateName: "workspace-environments-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
 		workspace := &workspacesv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: namespace.Name},
+			Name: "dev", Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{
 					{Name: testHomeEnvironment},

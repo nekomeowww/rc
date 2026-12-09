@@ -22,8 +22,8 @@ func admissionObjects(t *testing.T) (*runtime.Scheme, *workspacesv1alpha1.Worksp
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "development", UID: "workspace-uid"}}
-	process := &workspacesv1alpha1.WorkspaceExec{ObjectMeta: metav1.ObjectMeta{Name: "command", Namespace: workspace.Namespace, UID: "execution-uid", Finalizers: []string{"workspaces.rc.ayaka.io/workspace-exec"}}, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{"true"}}}
+	workspace := &workspacesv1alpha1.Workspace{Name: "dev", Namespace: "development", UID: "workspace-uid"}
+	process := &workspacesv1alpha1.WorkspaceExec{Name: "command", Namespace: workspace.Namespace, UID: "execution-uid", Finalizers: []string{"workspaces.rc.ayaka.io/workspace-exec"}, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{"true"}}}
 
 	return scheme, workspace, process
 }

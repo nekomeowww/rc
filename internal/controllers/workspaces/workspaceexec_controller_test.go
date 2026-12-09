@@ -91,7 +91,7 @@ func TestWorkspaceExecReconcileStartsCommandAtReadyWorkspace(t *testing.T) {
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testNamespace},
+		Name: testWorkspaceName, Namespace: testNamespace,
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DefaultWorkingDirectory: "/workspace/rc",
 			Env: []corev1.EnvVar{
@@ -107,11 +107,11 @@ func TestWorkspaceExecReconcileStartsCommandAtReadyWorkspace(t *testing.T) {
 		},
 	}
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testNamespace, UID: types.UID("runtime-pod-uid")},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		Name: testWorkspaceName, Namespace: testNamespace, UID: types.UID("runtime-pod-uid"),
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	process := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "codex-01k2example", Namespace: testNamespace, UID: types.UID("process-uid")},
+		Name: "codex-01k2example", Namespace: testNamespace, UID: types.UID("process-uid"),
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef:    workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name},
 			Command:      []string{agentTypeCodex, "implement the task"},
@@ -123,8 +123,8 @@ func TestWorkspaceExecReconcileStartsCommandAtReadyWorkspace(t *testing.T) {
 		},
 	}
 	processEnvironment := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: testProcessEnvSecret, Namespace: testNamespace},
-		Data:       map[string][]byte{"CI": []byte(testTrueValue)},
+		Name: testProcessEnvSecret, Namespace: testNamespace,
+		Data: map[string][]byte{"CI": []byte(testTrueValue)},
 	}
 	requirements.NoError(controllerutil.SetControllerReference(process, processEnvironment, scheme), "own environment Secret")
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
@@ -181,11 +181,11 @@ func TestProcessCredentialProjectsFilesAndEnvsIndependently(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testNamespace},
-		Spec:       workspacesv1alpha1.WorkspaceSpec{CredentialRefs: []workspacesv1alpha1.LocalReference{{Name: credentialName}}},
+		Name: testWorkspaceName, Namespace: testNamespace,
+		Spec: workspacesv1alpha1.WorkspaceSpec{CredentialRefs: []workspacesv1alpha1.LocalReference{{Name: credentialName}}},
 	}
 	credential := &configsv1alpha1.Credential{
-		ObjectMeta: metav1.ObjectMeta{Name: credentialName, Namespace: testNamespace},
+		Name: credentialName, Namespace: testNamespace,
 		Spec: configsv1alpha1.CredentialSpec{
 			Type: configsv1alpha1.CredentialTypeProcess,
 			Process: &configsv1alpha1.ProcessCredential{
@@ -197,12 +197,12 @@ func TestProcessCredentialProjectsFilesAndEnvsIndependently(t *testing.T) {
 		},
 	}
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "tool-auth-file", Namespace: testNamespace},
-		Data:       map[string][]byte{"data": []byte("raw\x00credential")},
+		Name: "tool-auth-file", Namespace: testNamespace,
+		Data: map[string][]byte{"data": []byte("raw\x00credential")},
 	}
 	process := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "tool-process", Namespace: testNamespace},
-		Spec:       workspacesv1alpha1.WorkspaceExecSpec{CredentialRefs: []workspacesv1alpha1.LocalReference{{Name: credentialName}}},
+		Name: "tool-process", Namespace: testNamespace,
+		Spec: workspacesv1alpha1.WorkspaceExecSpec{CredentialRefs: []workspacesv1alpha1.LocalReference{{Name: credentialName}}},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, credential, secret).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 	reconciler := &WorkspaceExecReconciler{
@@ -245,7 +245,7 @@ func TestSSHCredentialProjectsNativeConfiguration(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	credential := &configsv1alpha1.Credential{
-		ObjectMeta: metav1.ObjectMeta{Name: credentialName, Namespace: testNamespace},
+		Name: credentialName, Namespace: testNamespace,
 		Spec: configsv1alpha1.CredentialSpec{
 			Type: configsv1alpha1.CredentialTypeSSHPrivateKey,
 			SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{
@@ -256,19 +256,19 @@ func TestSSHCredentialProjectsNativeConfiguration(t *testing.T) {
 		},
 	}
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: credentialName, Namespace: testNamespace},
+		Name: credentialName, Namespace: testNamespace,
 		Data: map[string][]byte{
 			"ssh-privatekey": []byte("private-key"),
 			"known_hosts":    []byte("github.com ssh-ed25519 host-key"),
 		},
 	}
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testNamespace},
-		Spec:       workspacesv1alpha1.WorkspaceSpec{CredentialRefs: []workspacesv1alpha1.LocalReference{{Name: credentialName}}},
+		Name: testWorkspaceName, Namespace: testNamespace,
+		Spec: workspacesv1alpha1.WorkspaceSpec{CredentialRefs: []workspacesv1alpha1.LocalReference{{Name: credentialName}}},
 	}
 	process := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "ssh-process", Namespace: testNamespace},
-		Spec:       workspacesv1alpha1.WorkspaceExecSpec{CredentialRefs: []workspacesv1alpha1.LocalReference{{Name: credentialName}}},
+		Name: "ssh-process", Namespace: testNamespace,
+		Spec: workspacesv1alpha1.WorkspaceExecSpec{CredentialRefs: []workspacesv1alpha1.LocalReference{{Name: credentialName}}},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(credential, secret).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 	reconciler := &WorkspaceExecReconciler{
@@ -321,7 +321,7 @@ func TestTerminalWorkspaceExecReleasesOnlyItsOwnEnvironmentSecret(t *testing.T) 
 
 			now := metav1.Now()
 			process := &workspacesv1alpha1.WorkspaceExec{
-				ObjectMeta: metav1.ObjectMeta{Name: "codex-done", Namespace: testNamespace, UID: types.UID("process-uid"), Finalizers: []string{executionFinalizer}},
+				Name: "codex-done", Namespace: testNamespace, UID: types.UID("process-uid"), Finalizers: []string{executionFinalizer},
 				Spec: workspacesv1alpha1.WorkspaceExecSpec{
 					TargetRef:    workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: testWorkspaceName},
 					Command:      []string{agentTypeCodex},
@@ -330,7 +330,7 @@ func TestTerminalWorkspaceExecReleasesOnlyItsOwnEnvironmentSecret(t *testing.T) 
 				Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseSucceeded, CompletedAt: &now},
 			}
 
-			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testProcessEnvSecret, Namespace: testNamespace}}
+			secret := &corev1.Secret{Name: testProcessEnvSecret, Namespace: testNamespace}
 			if test.owned {
 				requirements.NoError(controllerutil.SetControllerReference(process, secret, scheme), "own environment Secret")
 			}
@@ -359,7 +359,7 @@ func TestRunningWorkspaceExecBecomesLostWhenOriginalPodDisappears(t *testing.T) 
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
 	process := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "codex-lost", Namespace: testNamespace, UID: types.UID("process-uid")},
+		Name: "codex-lost", Namespace: testNamespace, UID: types.UID("process-uid"),
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: testWorkspaceName},
 			Command:   []string{agentTypeCodex}, DesiredState: workspacesv1alpha1.WorkspaceExecDesiredStateRunning,
@@ -387,30 +387,29 @@ func TestRuntimePodEventEnqueuesBoundActiveWorkspaceExecs(t *testing.T) {
 	requirements.NoError(corev1.AddToScheme(scheme), "register core API types")
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+	pod := &corev1.Pod{
 		Name: "environment-editor", Namespace: testNamespace, UID: types.UID("replacement-pod-uid"),
-		Labels: map[string]string{environmentManagedByLabel: "environment"},
-	}}
+		Labels: map[string]string{environmentManagedByLabel: "environment"}}
 	running := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "running-on-replaced-pod", Namespace: testNamespace},
+		Name: "running-on-replaced-pod", Namespace: testNamespace,
 		Status: workspacesv1alpha1.WorkspaceExecStatus{
 			Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning, RuntimePodName: pod.Name, RuntimePodUID: "original-pod-uid",
 		},
 	}
 	starting := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "starting-on-runtime-pod", Namespace: testNamespace},
+		Name: "starting-on-runtime-pod", Namespace: testNamespace,
 		Status: workspacesv1alpha1.WorkspaceExecStatus{
 			Phase: workspacesv1alpha1.WorkspaceExecPhaseStarting, RuntimePodName: pod.Name, RuntimePodUID: string(pod.UID),
 		},
 	}
 	terminal := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "completed-on-runtime-pod", Namespace: testNamespace},
+		Name: "completed-on-runtime-pod", Namespace: testNamespace,
 		Status: workspacesv1alpha1.WorkspaceExecStatus{
 			Phase: workspacesv1alpha1.WorkspaceExecPhaseSucceeded, RuntimePodName: pod.Name, RuntimePodUID: string(pod.UID),
 		},
 	}
 	unrelated := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "running-elsewhere", Namespace: testNamespace},
+		Name: "running-elsewhere", Namespace: testNamespace,
 		Status: workspacesv1alpha1.WorkspaceExecStatus{
 			Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning, RuntimePodName: "another-runtime", RuntimePodUID: "another-pod-uid",
 		},
@@ -444,15 +443,12 @@ func TestDeletingActiveWorkspaceExecStopsOriginalRuntimeBeforeRemovingFinalizer(
 			requirements.NoError(corev1.AddToScheme(scheme), "register core API types")
 			requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 
-			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-				Name: testWorkspaceName, Namespace: testNamespace, UID: types.UID("runtime-pod-uid"),
-			}}
-			workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testNamespace, UID: "deleting-workspace-uid"}}
+			pod := &corev1.Pod{
+				Name: testWorkspaceName, Namespace: testNamespace, UID: types.UID("runtime-pod-uid")}
+			workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testNamespace, UID: "deleting-workspace-uid"}
 			process := &workspacesv1alpha1.WorkspaceExec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "codex-delete-" + strings.ToLower(string(phase)), Namespace: testNamespace,
-					UID: types.UID("process-uid"), Finalizers: []string{executionFinalizer},
-				},
+				Name: "codex-delete-" + strings.ToLower(string(phase)), Namespace: testNamespace,
+				UID: types.UID("process-uid"), Finalizers: []string{executionFinalizer},
 				Spec: workspacesv1alpha1.WorkspaceExecSpec{
 					TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
 						Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: testWorkspaceName,

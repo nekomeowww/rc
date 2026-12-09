@@ -32,7 +32,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -209,11 +208,9 @@ func newTestScheme(t *testing.T) *runtime.Scheme {
 // next commit, so waiting for it returns at once.
 func newTestEnvironment() (*workspacesv1alpha1.WorkspaceEnvironment, *corev1.ConfigMap) {
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "py",
-			Namespace: testNamespace,
-			UID:       "py-uid",
-		},
+		Name:      "py",
+		Namespace: testNamespace,
+		UID:       "py-uid",
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			Image:  "registry.example.com/runner:latest",
 			Commit: 1,
@@ -232,10 +229,8 @@ func newTestEnvironment() (*workspacesv1alpha1.WorkspaceEnvironment, *corev1.Con
 		},
 	}
 	revision := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "py-rev-2",
-			Namespace: testNamespace,
-		},
+		Name:      "py-rev-2",
+		Namespace: testNamespace,
 		Data: map[string]string{
 			workspacesv1alpha1.EnvironmentEnvSpecKey: "schemaVersion: envspec/v1\n",
 		},

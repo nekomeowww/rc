@@ -123,7 +123,7 @@ func TestRepositoryClientWaitReturnsWhenRepositoryIsReady(t *testing.T) {
 	t.Parallel()
 
 	repository := &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: repositoryTestName, Namespace: repositoryTestNamespace},
+		Name: repositoryTestName, Namespace: repositoryTestNamespace,
 		Status: repositoriesv1alpha1.RepositoryStatus{
 			VolumeClaimName: repositoryTestName,
 			Conditions: []metav1.Condition{{
@@ -146,7 +146,7 @@ func TestRepositoryClientWaitReturnsBootstrapFailure(t *testing.T) {
 	t.Parallel()
 
 	repository := &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: repositoryTestName, Namespace: repositoryTestNamespace},
+		Name: repositoryTestName, Namespace: repositoryTestNamespace,
 		Status: repositoriesv1alpha1.RepositoryStatus{
 			Conditions: []metav1.Condition{{
 				Type:    repositoriesv1alpha1.RepositoryConditionStorageReady,

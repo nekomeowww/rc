@@ -14,7 +14,7 @@ import (
 
 func syncTestRepository(status metav1.ConditionStatus, reason, message string) *repositoriesv1alpha1.Repository {
 	return &repositoriesv1alpha1.Repository{
-		ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: repositoryTestNamespace, UID: "source-uid"},
+		Name: "source", Namespace: repositoryTestNamespace, UID: "source-uid",
 		Status: repositoriesv1alpha1.RepositoryStatus{
 			Conditions: []metav1.Condition{{
 				Type:    repositoriesv1alpha1.RepositoryConditionStorageReady,
@@ -54,7 +54,7 @@ func TestSyncWaitUsesRequestResultWithoutJobLogs(t *testing.T) {
 func TestSyncWaitDoesNotAcceptPreviousRequest(t *testing.T) {
 	t.Parallel()
 
-	old := &repositoriesv1alpha1.RepositorySync{ObjectMeta: metav1.ObjectMeta{Name: "old", Namespace: repositoryTestNamespace}, Status: repositoriesv1alpha1.RepositorySyncStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositorySyncConditionSucceeded, Status: metav1.ConditionTrue}}}}
+	old := &repositoriesv1alpha1.RepositorySync{Name: "old", Namespace: repositoryTestNamespace, Status: repositoriesv1alpha1.RepositorySyncStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositorySyncConditionSucceeded, Status: metav1.ConditionTrue}}}}
 	c := syncTestClient(t, old, syncTestRepository(metav1.ConditionTrue, "RepositoryReady", ""))
 	service := SyncClient{Client: c}
 	request, err := service.Start(t.Context(), repositoryTestNamespace, "source")

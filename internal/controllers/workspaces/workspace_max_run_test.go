@@ -54,12 +54,10 @@ func (reader *stubActivityReader) LastActivity(ctx context.Context, _ processrun
 // runningWorkspace is Ready since readySince, with a running runtime Pod.
 func runningWorkspace(name string, readySince time.Time) (*workspacesv1alpha1.Workspace, *corev1.Pod) {
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              name,
-			Namespace:         testNamespace,
-			Finalizers:        []string{workspaceFinalizer},
-			CreationTimestamp: metav1.NewTime(readySince.Add(-time.Minute)),
-		},
+		Name:              name,
+		Namespace:         testNamespace,
+		Finalizers:        []string{workspaceFinalizer},
+		CreationTimestamp: metav1.NewTime(readySince.Add(-time.Minute)),
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 		},
@@ -76,8 +74,8 @@ func runningWorkspace(name string, readySince time.Time) (*workspacesv1alpha1.Wo
 		},
 	}
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		Name: name, Namespace: testNamespace,
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 
 	return workspace, pod
@@ -140,7 +138,7 @@ func TestRetentionStopsWorkspaceAtMaxRunDuration(t *testing.T) {
 	workspace, pod := runningWorkspace("runaway", readySince)
 	workspace.Spec.MaxRunDuration = &metav1.Duration{Duration: 2 * time.Hour}
 	process := &workspacesv1alpha1.WorkspaceExec{
-		ObjectMeta: metav1.ObjectMeta{Name: "busy", Namespace: testNamespace},
+		Name: "busy", Namespace: testNamespace,
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name},
 			Command:   []string{testTrueValue},

@@ -215,9 +215,8 @@ func TestEnvironmentWorkspaceKeepsItsCapturedImage(t *testing.T) {
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(environment, workspace).Build()
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testUpgradedRunnerImage}
 
-	resolved, reason, _, err := reconciler.resolveWorkspaceBase(context.Background(), workspace)
+	resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace)
 	requirements.NoError(err)
-	requirements.Empty(reason)
 	assert.Equal(t, testRuntimeImage, resolved.image, "an Environment clone keeps the image captured at creation")
 	assert.Empty(t, resolved.desiredImage, "spec.image and the base image do not apply to an Environment clone")
 	assert.False(t, resolved.imageChangePending())

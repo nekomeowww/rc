@@ -32,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -87,8 +88,8 @@ type WorkspaceExecReconciler struct {
 	// editor Pods run. Empty selects the official image of the controller
 	// version.
 	RCKubeImage string
-	// Now allows deterministic result-window tests; defaults to time.Now.
-	Now func() time.Time
+	// Clock supplies the current time for result-window expiry; defaults to clock.RealClock{}.
+	Clock clock.PassiveClock
 }
 
 // workspaceExecWorkers bounds concurrent reconciles. Each running execution
@@ -467,14 +468,19 @@ func (r *WorkspaceExecReconciler) finalizeWorkspaceExec(ctx context.Context, pro
 	return ctrl.Result{}, nil
 }
 
+func (r *WorkspaceExecReconciler) clock() clock.PassiveClock {
+	if r.Clock != nil {
+		return r.Clock
+	}
+
+	return clock.RealClock{}
+}
+
 // expireExecution deletes a terminal record once its result window ends. The
 // finalizer then preserves the target's idle clock. The supervisor keeps the
 // process record and transcript under its own retention.
 func (r *WorkspaceExecReconciler) expireExecution(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec) (ctrl.Result, error) {
-	now := time.Now()
-	if r.Now != nil {
-		now = r.Now()
-	}
+	now := r.clock().Now()
 
 	if remaining := process.Status.CompletedAt.Add(executionResultWindow).Sub(now); remaining > 0 {
 		return ctrl.Result{RequeueAfter: remaining}, nil

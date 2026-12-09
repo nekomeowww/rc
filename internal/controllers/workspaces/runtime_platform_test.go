@@ -70,21 +70,20 @@ func TestRuntimeOSValidationAndDefaultImage(t *testing.T) {
 	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
 	reconciler := &WorkspaceReconciler{Client: kube, APIReader: kube, RunnerImage: testLinuxImage, WindowsRunnerImage: "example/windows"}
 	workspace := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}}}
-	resolved, reason, _, err := reconciler.resolveWorkspaceBase(context.Background(), workspace)
+	resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace)
 	requirements.NoError(err)
-	requirements.Empty(reason)
 	assert.Equal(t, "example/windows", resolved.image)
 
 	workspace.Spec.NodeSelector = map[string]string{corev1.LabelOSStable: "linux"}
-	_, reason, _, err = reconciler.resolveWorkspaceBase(context.Background(), workspace)
-	requirements.NoError(err)
-	assert.Equal(t, "OSPlacementConflict", reason)
+	_, err = reconciler.resolveWorkspaceBase(context.Background(), workspace)
+	rej, ok := asPlanRejection(err)
+	requirements.True(ok)
+	assert.Equal(t, "OSPlacementConflict", rej.Reason)
 
 	workspace.Spec.NodeSelector = nil
 	workspace.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{{Name: "source", Path: "source"}}
-	_, reason, _, err = reconciler.resolveWorkspaceBase(context.Background(), workspace)
-	requirements.NoError(err)
-	assert.Empty(t, reason, "Windows mounts are resolved against their source PVCs")
+	_, err = reconciler.resolveWorkspaceBase(context.Background(), workspace)
+	requirements.NoError(err, "Windows mounts are resolved against their source PVCs")
 }
 
 func TestWindowsLinkedWorktreeMountPaths(t *testing.T) {
@@ -103,9 +102,8 @@ func TestWindowsLinkedWorktreeMountPaths(t *testing.T) {
 	require.NoError(t, err)
 
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace}, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "feature"}}}}}
-	resolved, reason, _, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform})
+	resolved, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform})
 	require.NoError(t, err)
-	require.Empty(t, reason)
 	// Git for Windows resolves the existing /mnt/... gitdir on drive C.
 	// Preserve that hidden volume root instead of rewriting shared Git metadata.
 	require.Len(t, resolved.volumeMounts, 2)
@@ -115,9 +113,8 @@ func TestWindowsLinkedWorktreeMountPaths(t *testing.T) {
 	require.Len(t, resolved.writeClaims, 1, "Windows retains the same exclusive Worktree lease")
 
 	workspace.Spec.Mounts[0].ReadOnly = true
-	resolved, reason, _, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform})
+	resolved, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform})
 	require.NoError(t, err)
-	require.Empty(t, reason)
 	assert.Empty(t, resolved.writeClaims)
 
 	for _, mount := range resolved.volumeMounts {
@@ -126,9 +123,10 @@ func TestWindowsLinkedWorktreeMountPaths(t *testing.T) {
 
 	for _, invalidPath := range []string{`..\escape`, `C:\escape`, "../escape"} {
 		workspace.Spec.Mounts[0].Path = invalidPath
-		_, reason, _, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform})
-		require.NoError(t, err)
-		assert.Equal(t, "InvalidMountPath", reason)
+		_, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform})
+		rej, ok := asPlanRejection(err)
+		require.True(t, ok)
+		assert.Equal(t, "InvalidMountPath", rej.Reason)
 	}
 }
 
@@ -149,9 +147,8 @@ func TestWindowsDeferredMountUsesMainRuntimeImage(t *testing.T) {
 	require.NoError(t, err)
 
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: string(corev1.Windows), Namespace: testNamespace}, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
-	resolved, reason, _, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform, image: "custom/windows"})
+	resolved, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform, image: "custom/windows"})
 	require.NoError(t, err)
-	require.Empty(t, reason)
 	require.Len(t, resolved.initializers, 1)
 	assert.Equal(t, "custom/windows", resolved.initializers[0].image)
 	assert.Empty(t, resolved.initializers[0].action.Command)
@@ -161,9 +158,11 @@ func TestWindowsDeferredMountUsesMainRuntimeImage(t *testing.T) {
 	require.NoError(t, err, "a custom Windows image must not require a Linux initializer image")
 
 	workspace.Spec.Mounts[0].ReadOnly = true
-	_, reason, _, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform})
-	require.NoError(t, err)
-	assert.Equal(t, "WorktreeNotReady", reason)
+	_, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &resolvedWorkspace{runtime: platform})
+	rej, ok := asPlanRejection(err)
+	require.True(t, ok)
+	assert.Equal(t, "WorktreeNotReady", rej.Reason)
+	assert.True(t, rej.Retryable)
 }
 
 func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
@@ -178,9 +177,8 @@ func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "xcode", Namespace: "development"},
 		Spec:       workspacesv1alpha1.WorkspaceSpec{OS: rcplatform.Darwin},
 	}
-	resolved, reason, _, err := reconciler.resolveWorkspaceBase(context.Background(), workspace)
+	resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace)
 	require.NoError(t, err)
-	assert.Empty(t, reason)
 	assert.Equal(t, "example/macos:26.3", resolved.image)
 	assert.Equal(t, "/Users/user/.local/share/rc/development/xcode", resolved.homeHostPath)
 	pod, err := workspaceRuntimePod(workspace, resolved)

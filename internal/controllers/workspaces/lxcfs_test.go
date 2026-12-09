@@ -73,9 +73,8 @@ func TestLXCFSDirAppliesOnlyToLinuxWorkspaces(t *testing.T) {
 					Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
 				},
 			}
-			resolved, reason, _, err := reconciler.resolveWorkspaceBase(context.Background(), workspace)
+			resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace)
 			requirements.NoError(err)
-			requirements.Empty(reason)
 
 			pod, err := workspaceRuntimePod(workspace, resolved)
 			requirements.NoError(err)
@@ -145,12 +144,14 @@ func TestLXCFSReservesMountNamePrefix(t *testing.T) {
 	reconciler := &WorkspaceReconciler{}
 	resolved := &resolvedWorkspace{runtime: testRCPlatform(t)}
 
-	_, reason, _, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, resolved)
-	require.NoError(t, err)
-	assert.NotEqual(t, "ReservedMountName", reason, "allow the name while LXCFS is disabled")
+	_, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, resolved)
+	rej, ok := asPlanRejection(err)
+	require.True(t, ok)
+	assert.NotEqual(t, "ReservedMountName", rej.Reason, "allow the name while LXCFS is disabled")
 
 	resolved.lxcfsDir = testLXCFSDir
-	_, reason, _, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, resolved)
-	require.NoError(t, err)
-	assert.Equal(t, "ReservedMountName", reason, "reject a mount name that collides with an LXCFS volume")
+	_, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, resolved)
+	rej, ok = asPlanRejection(err)
+	require.True(t, ok)
+	assert.Equal(t, "ReservedMountName", rej.Reason, "reject a mount name that collides with an LXCFS volume")
 }

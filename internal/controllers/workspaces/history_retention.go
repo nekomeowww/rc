@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -56,15 +57,20 @@ type historyRetention struct {
 	pruner HistoryPruner
 	mutex  sync.Mutex
 	pruned map[types.UID]time.Time
-	now    func() time.Time
+	clk    clock.PassiveClock
 }
 
-func newHistoryRetention(reader client.Reader, pruner HistoryPruner, now func() time.Time) *historyRetention {
-	if now == nil {
-		now = time.Now
+func newHistoryRetention(reader client.Reader, pruner HistoryPruner, clk clock.PassiveClock) *historyRetention {
+	if clk == nil {
+		clk = clock.RealClock{}
 	}
 
-	return &historyRetention{reader: reader, pruner: pruner, pruned: make(map[types.UID]time.Time), now: now}
+	return &historyRetention{
+		reader: reader,
+		pruner: pruner,
+		pruned: make(map[types.UID]time.Time),
+		clk:    clk,
+	}
 }
 
 // reconcile returns when the target needs its next pass. Zero means the target
@@ -89,7 +95,7 @@ func (retention *historyRetention) reconcile(ctx context.Context, target client.
 		return 0
 	}
 
-	now := retention.now()
+	now := retention.clk.Now()
 	retention.mutex.Lock()
 	last, seen := retention.pruned[pod.UID]
 	retention.mutex.Unlock()

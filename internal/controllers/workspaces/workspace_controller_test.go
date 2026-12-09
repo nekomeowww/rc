@@ -221,10 +221,8 @@ func TestWorkspaceMountsExplicitWorktreeMetadataAtStableVolumeRoot(t *testing.T)
 		}}},
 	}
 
-	resolved, reason, message, err := reconciler.resolveWorkspaceDependencies(ctx, workspace, &resolvedWorkspace{})
+	resolved, err := reconciler.resolveWorkspaceDependencies(ctx, workspace, &resolvedWorkspace{})
 	requirements.NoError(err)
-	assertions.Empty(reason)
-	assertions.Empty(message)
 	requirements.Len(resolved.volumeMounts, 2)
 	assertions.Equal(corev1.VolumeMount{Name: mountName, MountPath: "/workspace/source", SubPath: "worktree/explicit"}, resolved.volumeMounts[0])
 	assertions.Equal(corev1.VolumeMount{Name: mountName, MountPath: "/mnt/rc/worktrees/explicit"}, resolved.volumeMounts[1])

@@ -162,10 +162,10 @@ func compileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]proces
 // resolveWorkspaceServices compiles services and checks that each referenced
 // Secret and ConfigMap exists, so a missing one is reported on the Workspace
 // rather than as a runtime container that cannot start.
-func (r *WorkspaceReconciler) resolveWorkspaceServices(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) (string, string, error) {
+func (r *WorkspaceReconciler) resolveWorkspaceServices(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) error {
 	if workspace.Spec.Needy != nil && workspace.Spec.Needy.Executor != nil {
 		if r.NeedyImage == "" {
-			return reasonNeedyNotConfigured, "The manager has no needy image (--needy-image)", nil
+			return permanentRejection(reasonNeedyNotConfigured, "The manager has no needy image (--needy-image)")
 		}
 
 		resolved.needyImage = r.NeedyImage
@@ -173,7 +173,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceServices(ctx context.Context, work
 
 	services, environment, reason, message := compileWorkspaceServices(workspace)
 	if reason != "" {
-		return reason, message, nil
+		return permanentRejection(reason, message)
 	}
 
 	for _, variable := range environment {
@@ -200,14 +200,14 @@ func (r *WorkspaceReconciler) resolveWorkspaceServices(ctx context.Context, work
 		err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: workspace.Namespace}, object)
 		if err != nil {
 			if errors.IsNotFound(err) {
-				return notFoundReason, fmt.Sprintf("%s %s referenced by a service variable does not exist", kind, name), nil
+				return retryableRejection(notFoundReason, fmt.Sprintf("%s %s referenced by a service variable does not exist", kind, name))
 			}
 
-			return "", "", fmt.Errorf("get Workspace service %s: %w", kind, err)
+			return fmt.Errorf("get Workspace service %s: %w", kind, err)
 		}
 	}
 
 	resolved.services, resolved.serviceEnvironment = services, environment
 
-	return "", "", nil
+	return nil
 }

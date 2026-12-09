@@ -259,6 +259,8 @@ func assertGolden(t *testing.T, name string, actual []byte) {
 }
 
 func TestEnvironmentListTable(t *testing.T) {
+	t.Parallel()
+
 	kube := newInspectClient(t)
 	list := new(workspacesv1alpha1.WorkspaceEnvironmentList)
 	require.NoError(t, kube.List(context.Background(), list))
@@ -272,6 +274,8 @@ func TestEnvironmentListTable(t *testing.T) {
 }
 
 func TestListEnvironmentsPrintsStructuredOutput(t *testing.T) {
+	t.Parallel()
+
 	output := new(bytes.Buffer)
 
 	require.NoError(t, listEnvironments(context.Background(), output, newInspectClient(t), testNamespace, clioutput.Options{Format: clioutput.FormatJSON}))
@@ -284,7 +288,11 @@ func TestListEnvironmentsPrintsStructuredOutput(t *testing.T) {
 }
 
 func TestWriteEnvironment(t *testing.T) {
+	t.Parallel()
+
 	t.Run("details, revisions, and the pinned Workspaces hint", func(t *testing.T) {
+		t.Parallel()
+
 		output := new(bytes.Buffer)
 
 		require.NoError(t, writeEnvironment(context.Background(), output, newInspectClient(t), client.ObjectKey{Name: "py", Namespace: testNamespace}, clioutput.Options{}))
@@ -293,6 +301,8 @@ func TestWriteEnvironment(t *testing.T) {
 	})
 
 	t.Run("a blank revision awaiting its first build, without a hint", func(t *testing.T) {
+		t.Parallel()
+
 		output := new(bytes.Buffer)
 
 		require.NoError(t, writeEnvironment(context.Background(), output, newInspectClient(t), client.ObjectKey{Name: testUbuntuEnvironment, Namespace: testNamespace}, clioutput.Options{}))
@@ -302,6 +312,8 @@ func TestWriteEnvironment(t *testing.T) {
 	})
 
 	t.Run("structured output is the object alone", func(t *testing.T) {
+		t.Parallel()
+
 		output := new(bytes.Buffer)
 
 		require.NoError(t, writeEnvironment(context.Background(), output, newInspectClient(t), client.ObjectKey{Name: "py", Namespace: testNamespace}, clioutput.Options{Format: clioutput.FormatJSON}))
@@ -313,9 +325,13 @@ func TestWriteEnvironment(t *testing.T) {
 }
 
 func TestWriteRevisionEnvSpec(t *testing.T) {
+	t.Parallel()
+
 	key := client.ObjectKey{Name: "py", Namespace: testNamespace}
 
 	t.Run("the current revision by default", func(t *testing.T) {
+		t.Parallel()
+
 		output := new(bytes.Buffer)
 
 		require.NoError(t, writeRevisionEnvSpec(context.Background(), output, newInspectClient(t), key, 0))
@@ -324,6 +340,8 @@ func TestWriteRevisionEnvSpec(t *testing.T) {
 	})
 
 	t.Run("an older revision", func(t *testing.T) {
+		t.Parallel()
+
 		output := new(bytes.Buffer)
 
 		require.NoError(t, writeRevisionEnvSpec(context.Background(), output, newInspectClient(t), key, 2))
@@ -332,6 +350,8 @@ func TestWriteRevisionEnvSpec(t *testing.T) {
 	})
 
 	t.Run("names the revisions there are when one is missing", func(t *testing.T) {
+		t.Parallel()
+
 		err := writeRevisionEnvSpec(context.Background(), new(bytes.Buffer), newInspectClient(t), key, 1)
 
 		require.ErrorContains(t, err, "revision 1")
@@ -339,6 +359,8 @@ func TestWriteRevisionEnvSpec(t *testing.T) {
 	})
 
 	t.Run("fails when the revision stores no EnvSpec", func(t *testing.T) {
+		t.Parallel()
+
 		err := writeRevisionEnvSpec(context.Background(), new(bytes.Buffer), newInspectClient(t), client.ObjectKey{Name: testUbuntuEnvironment, Namespace: testNamespace}, 0)
 
 		require.ErrorContains(t, err, "stores no EnvSpec")

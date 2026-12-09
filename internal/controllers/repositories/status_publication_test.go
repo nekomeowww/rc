@@ -53,6 +53,8 @@ func runningWorktreeExec(t *testing.T, scheme *runtime.Scheme) (*repositoriesv1a
 }
 
 func TestWorktreeExecRecordsCompletedAtOnce(t *testing.T) {
+	t.Parallel()
+
 	for _, scenario := range []struct {
 		name   string
 		status batchv1.JobStatus
@@ -74,6 +76,8 @@ func TestWorktreeExecRecordsCompletedAtOnce(t *testing.T) {
 		},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			scheme := ownershipScheme(t)
 			exec, job := runningWorktreeExec(t, scheme)
@@ -104,6 +108,8 @@ func TestWorktreeExecRecordsCompletedAtOnce(t *testing.T) {
 }
 
 func TestWorktreeExecJobLostRecordsCompletedAt(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	exec, _ := runningWorktreeExec(t, scheme)
@@ -122,6 +128,8 @@ func TestWorktreeExecJobLostRecordsCompletedAt(t *testing.T) {
 }
 
 func TestWorktreeExecBackfillsCompletedAtFromSucceededCondition(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	exec, _ := runningWorktreeExec(t, scheme)
@@ -144,6 +152,8 @@ func TestWorktreeExecBackfillsCompletedAtFromSucceededCondition(t *testing.T) {
 }
 
 func TestRepositoryExecCompletedAt(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	newExec := func(name string, conditions ...metav1.Condition) *repositoriesv1alpha1.RepositoryExec {
@@ -198,6 +208,8 @@ func deletionBlocked(t *testing.T, kube client.Client, object client.Object) *me
 }
 
 func TestWorktreeDeletionBlockedNamesBlockers(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	repository, worktree, claim := ownershipStorage(t)
@@ -271,6 +283,8 @@ func TestWorktreeDeletionBlockedNamesBlockers(t *testing.T) {
 }
 
 func TestWorktreeDeletionBlockedWaitsForPendingVolume(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	repository, worktree, claim := ownershipStorage(t)
@@ -288,6 +302,8 @@ func TestWorktreeDeletionBlockedWaitsForPendingVolume(t *testing.T) {
 }
 
 func TestDirectPVCDeletionDoesNotPublishDeletionBlocked(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, claim := ownershipStorage(t)
@@ -303,6 +319,8 @@ func TestDirectPVCDeletionDoesNotPublishDeletionBlocked(t *testing.T) {
 }
 
 func TestRepositoryDeletionBlockedReportsGarbageCollectionWaits(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	repository := &repositoriesv1alpha1.Repository{

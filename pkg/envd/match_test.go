@@ -25,6 +25,8 @@ import (
 )
 
 func TestIsSimilarToHTTPRequest(t *testing.T) {
+	t.Parallel()
+
 	assert.False(t, IsSimilarToHTTPRequest(nil))
 
 	withToken := httptest.NewRequest(http.MethodGet, "/custom", nil)

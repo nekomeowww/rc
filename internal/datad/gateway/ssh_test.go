@@ -57,6 +57,8 @@ const (
 )
 
 func TestParseSSHUsername(t *testing.T) {
+	t.Parallel()
+
 	ns, ws, err := gateway.ParseSSHUsername("sandbox-1.team-a")
 	require.NoError(t, err)
 	assert.Equal(t, "team-a", ns)
@@ -101,7 +103,7 @@ func generateTestEd25519KeyPair(t *testing.T) (ssh.Signer, string, string) {
 	return signer, string(ssh.MarshalAuthorizedKey(sshPub)), keyPath
 }
 
-func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
+func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
 	tmp := t.TempDir()
 	homeDir := filepath.Join(tmp, "home")
 	workspaceDir := filepath.Join(tmp, "workspace")

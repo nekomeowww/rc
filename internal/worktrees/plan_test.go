@@ -56,6 +56,8 @@ func TestPlanClone(t *testing.T) {
 		{name: "RWOP cannot combine with RWO", override: &repositoriesv1alpha1.WorktreeStorageSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOncePod, corev1.ReadWriteOnce}}, wantReason: StorageInvalid},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			source, repository := planFixture()
 			if tt.request != "" {
 				source.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse(tt.request)
@@ -141,6 +143,8 @@ func TestPlanCloneRequiresObservedSource(t *testing.T) {
 		{name: "block source cannot host Git", change: func(p *corev1.PersistentVolumeClaim) { mode := corev1.PersistentVolumeBlock; p.Spec.VolumeMode = &mode }, reason: StorageInvalid},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			source, repository := planFixture()
 			tt.change(source)
 			plan, err := PlanClone(source, repository, nil)

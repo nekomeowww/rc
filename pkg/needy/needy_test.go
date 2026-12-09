@@ -30,6 +30,8 @@ import (
 const testWorkspaceRunner = "ws-dev"
 
 func TestComposeProfilePlacesEveryPart(t *testing.T) {
+	t.Parallel()
+
 	text := `extends: builtin:opencode
 actor:
   workspace:
@@ -64,6 +66,8 @@ commands:
 }
 
 func TestComposeProfileBuiltin(t *testing.T) {
+	t.Parallel()
+
 	composed, err := ComposeProfile(BuiltinProfile("codex"), "actor-1", nil)
 	require.NoError(t, err)
 
@@ -75,6 +79,8 @@ func TestComposeProfileBuiltin(t *testing.T) {
 }
 
 func TestComposeProfileRefusesUnsafeProfiles(t *testing.T) {
+	t.Parallel()
+
 	const parent = "extends: builtin:opencode\n"
 
 	cases := map[string]struct {
@@ -114,6 +120,8 @@ func TestComposeProfileRefusesUnsafeProfiles(t *testing.T) {
 	}
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			_, err := ComposeProfile(test.text, "actor-1", test.bindings)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), test.message)
@@ -122,6 +130,8 @@ func TestComposeProfileRefusesUnsafeProfiles(t *testing.T) {
 }
 
 func TestSecrets(t *testing.T) {
+	t.Parallel()
+
 	secret, err := NewSecret()
 	require.NoError(t, err)
 	assert.Len(t, secret, 43, "32 bytes in unpadded base64url")
@@ -142,12 +152,16 @@ func TestSecrets(t *testing.T) {
 }
 
 func TestMintedCredentials(t *testing.T) {
+	t.Parallel()
+
 	minted := "needy-runner.actor-1." + strings.Repeat("a", 64)
 	assert.True(t, IsMintedCredential(minted, "actor-1"))
 	assert.False(t, IsMintedCredential(minted, "actor"))
 }
 
 func TestDaemonAndRunnerCommands(t *testing.T) {
+	t.Parallel()
+
 	daemon := DaemonServeCommand(DaemonServeOptions{
 		ControlListen:     "tcp://0.0.0.0:7400",
 		GatewayListen:     "tcp://0.0.0.0:7401",
@@ -180,6 +194,8 @@ func TestDaemonAndRunnerCommands(t *testing.T) {
 }
 
 func TestStaticClients(t *testing.T) {
+	t.Parallel()
+
 	token, err := NewSecret()
 	require.NoError(t, err)
 
@@ -195,6 +211,8 @@ func TestStaticClients(t *testing.T) {
 }
 
 func TestRunnersFileIsSorted(t *testing.T) {
+	t.Parallel()
+
 	data, err := RunnersFile([]StaticRunner{
 		{
 			Name:           "ws-b",

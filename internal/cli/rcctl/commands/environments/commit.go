@@ -437,7 +437,7 @@ func runEditor(path string) error {
 		editor = []string{lo.Ternary(goruntime.GOOS == "windows", "notepad", "vi")}
 	}
 
-	process := exec.Command(editor[0], append(editor[1:], path)...)
+	process := exec.CommandContext(context.Background(), editor[0], append(editor[1:], path)...)
 	process.Stdin = os.Stdin
 	process.Stdout = os.Stdout
 	process.Stderr = os.Stderr

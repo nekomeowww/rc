@@ -31,6 +31,8 @@ func findings(report Report, code string) []Finding {
 }
 
 func TestCompletionTimeIsReadFromStatus(t *testing.T) {
+	t.Parallel()
+
 	succeeded := []metav1.Condition{condition(repositoriesv1alpha1.WorktreeExecConditionSucceeded, metav1.ConditionTrue, "Succeeded", "", time.Hour)}
 	completed := metav1.NewTime(auditNow.Add(-2 * time.Hour))
 	dated := &repositoriesv1alpha1.WorktreeExec{ObjectMeta: fixtureMeta("dated"), Status: repositoriesv1alpha1.WorktreeExecStatus{CompletedAt: &completed, Conditions: succeeded}}
@@ -50,6 +52,8 @@ func TestCompletionTimeIsReadFromStatus(t *testing.T) {
 }
 
 func TestStorageNameIsNeverGuessedFromObjectName(t *testing.T) {
+	t.Parallel()
+
 	// A PVC that happens to share the Workspace name must not be adopted as its
 	// storage, and an unpublished name must not become MissingStorage.
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta(testWorkspaceName)}
@@ -80,6 +84,8 @@ func TestStorageNameIsNeverGuessedFromObjectName(t *testing.T) {
 }
 
 func TestPublishedStorageAndRuntimeReasonsBecomeFindings(t *testing.T) {
+	t.Parallel()
+
 	lost := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta("lost"), Status: workspacesv1alpha1.WorkspaceStatus{HomeVolumeClaimName: "lost-home", RuntimePodName: "lost-runtime", Conditions: []metav1.Condition{
 		condition(workspacesv1alpha1.ConditionStorageReady, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, "home PVC is missing", time.Minute),
 		condition(workspacesv1alpha1.WorkspaceConditionReady, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, "replacing runtime Pod", time.Minute),
@@ -120,6 +126,8 @@ func TestPublishedStorageAndRuntimeReasonsBecomeFindings(t *testing.T) {
 }
 
 func TestReadyStatusIsTrustedForOwnershipButNotExistence(t *testing.T) {
+	t.Parallel()
+
 	// The controller judges ownership; doctor only checks that what status names exists.
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta(testWorkspaceName), Status: workspacesv1alpha1.WorkspaceStatus{HomeVolumeClaimName: "home", RuntimePodName: "runtime", Conditions: []metav1.Condition{
 		condition(workspacesv1alpha1.ConditionStorageReady, metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, "", time.Hour),
@@ -133,6 +141,8 @@ func TestReadyStatusIsTrustedForOwnershipButNotExistence(t *testing.T) {
 }
 
 func TestDeletionFindingsUseDeletionBlocked(t *testing.T) {
+	t.Parallel()
+
 	deleting := func(meta metav1.ObjectMeta, deletingFor time.Duration) metav1.ObjectMeta {
 		meta.Finalizers, meta.DeletionTimestamp = []string{"workspaces.rc.ayaka.io/cleanup"}, new(metav1.NewTime(auditNow.Add(-deletingFor)))
 		return meta

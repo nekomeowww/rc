@@ -50,6 +50,8 @@ func runEnvCommand(t *testing.T, args ...string) (string, error) {
 }
 
 func TestEnvApply(t *testing.T) {
+	t.Parallel()
+
 	if goruntime.GOOS == envspec.OSWindows.String() {
 		t.Skip("the steps of this test are POSIX shell scripts")
 	}
@@ -112,6 +114,8 @@ func TestEnvApply(t *testing.T) {
 	}
 
 	t.Run("replays the EnvSpec and writes the result next to the config", func(t *testing.T) {
+		t.Parallel()
+
 		config, home := newApplyConfig(t, `echo 'export HF_HOME=$HOME/.cache/hf' >> .bashrc`)
 
 		output, err := runEnvCommand(t, "apply", "--config", config)
@@ -135,6 +139,8 @@ func TestEnvApply(t *testing.T) {
 	})
 
 	t.Run("fails and writes the failing step to the result", func(t *testing.T) {
+		t.Parallel()
+
 		config, _ := newApplyConfig(t, "echo broken; exit 3")
 		resultFile := filepath.Join(t.TempDir(), "result.json")
 
@@ -149,6 +155,8 @@ func TestEnvApply(t *testing.T) {
 	})
 
 	t.Run("ends the output with the activation of mise tools too large for the termination log", func(t *testing.T) {
+		t.Parallel()
+
 		dir, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
 
@@ -222,6 +230,8 @@ esac
 	})
 
 	t.Run("writes the result to the termination log as well", func(t *testing.T) {
+		t.Parallel()
+
 		config, _ := newApplyConfig(t, "true")
 		terminationLog := filepath.Join(t.TempDir(), "termination-log")
 
@@ -242,6 +252,8 @@ esac
 	})
 
 	t.Run("replays once and records it in the marker", func(t *testing.T) {
+		t.Parallel()
+
 		config, home := newApplyConfig(t, `echo once >> .bashrc`)
 		marker := filepath.Join(t.TempDir(), ".rc", "applied")
 
@@ -258,6 +270,8 @@ esac
 	})
 
 	t.Run("creates the home it replays in", func(t *testing.T) {
+		t.Parallel()
+
 		config, home := newApplyConfig(t, `echo created >> .bashrc`)
 		require.NoError(t, os.RemoveAll(home))
 
@@ -268,6 +282,8 @@ esac
 	})
 
 	t.Run("leaves no marker when the replay fails", func(t *testing.T) {
+		t.Parallel()
+
 		config, _ := newApplyConfig(t, "exit 3")
 		marker := filepath.Join(t.TempDir(), "applied")
 
@@ -278,6 +294,8 @@ esac
 	})
 
 	t.Run("fails a replay that leaves the prefix empty", func(t *testing.T) {
+		t.Parallel()
+
 		prefix := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(prefix, "lost+found"), 0o755))
 		config, _ := newApplyConfig(t, "true")
@@ -298,6 +316,8 @@ esac
 }
 
 func TestEnvSeed(t *testing.T) {
+	t.Parallel()
+
 	newSource := func(t *testing.T) string {
 		t.Helper()
 
@@ -310,6 +330,8 @@ func TestEnvSeed(t *testing.T) {
 	}
 
 	t.Run("copies the source into the target and writes the marker", func(t *testing.T) {
+		t.Parallel()
+
 		source := newSource(t)
 		target := t.TempDir()
 
@@ -331,6 +353,8 @@ func TestEnvSeed(t *testing.T) {
 	})
 
 	t.Run("seeds a home only once", func(t *testing.T) {
+		t.Parallel()
+
 		source := newSource(t)
 		target := t.TempDir()
 		_, err := runEnvCommand(t, "seed", "--from", source, "--to", target)
@@ -344,6 +368,8 @@ func TestEnvSeed(t *testing.T) {
 	})
 
 	t.Run("seeds nothing from a missing source", func(t *testing.T) {
+		t.Parallel()
+
 		target := t.TempDir()
 
 		_, err := runEnvCommand(t, "seed", "--from", filepath.Join(t.TempDir(), "missing"), "--to", target)

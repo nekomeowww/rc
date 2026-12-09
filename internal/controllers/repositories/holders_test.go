@@ -56,6 +56,8 @@ func holdersOf(t *testing.T, reader client.Reader, worktree *repositoriesv1alpha
 }
 
 func TestUpgradeImportsLegacyWriteLeaseAndMountAnnotationWithoutDeadlock(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, claim := ownershipStorage(t)
@@ -105,6 +107,8 @@ func TestUpgradeImportsLegacyWriteLeaseAndMountAnnotationWithoutDeadlock(t *test
 }
 
 func TestUpgradeImportsRunningExecLeaseAndKeepsItsJob(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, _ := ownershipStorage(t)
@@ -137,6 +141,8 @@ func TestUpgradeImportsRunningExecLeaseAndKeepsItsJob(t *testing.T) {
 }
 
 func TestLegacyLeaseFromOldRcctlStillBlocksSecondWriter(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, _ := ownershipStorage(t)
@@ -167,6 +173,8 @@ func TestLegacyLeaseFromOldRcctlStillBlocksSecondWriter(t *testing.T) {
 }
 
 func TestLegacyLeaseOfUnwantedOwnerKeepsBlockingUntilGone(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, _ := ownershipStorage(t)
@@ -183,6 +191,8 @@ func TestLegacyLeaseOfUnwantedOwnerKeepsBlockingUntilGone(t *testing.T) {
 }
 
 func TestSweepNeverRemovesHolderWhosePodsRun(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, claim := ownershipStorage(t)
@@ -216,6 +226,8 @@ func TestSweepNeverRemovesHolderWhosePodsRun(t *testing.T) {
 }
 
 func TestRepositorySweepWaitsForParentConsumers(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	repository, _, _ := ownershipStorage(t)
@@ -248,6 +260,8 @@ func TestRepositorySweepWaitsForParentConsumers(t *testing.T) {
 }
 
 func TestForceDeletedWorkspaceHolderDoesNotDeadlockDeletion(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, _ := ownershipStorage(t)
@@ -270,6 +284,8 @@ func TestForceDeletedWorkspaceHolderDoesNotDeadlockDeletion(t *testing.T) {
 }
 
 func TestWorktreeStatusMirrorsHolders(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, claim := ownershipStorage(t)
@@ -327,6 +343,8 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 }
 
 func TestRepositoryStatusMirrorsAccessWithoutInvalidatingAdmission(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	repository, _, _ := ownershipStorage(t)

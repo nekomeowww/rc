@@ -25,6 +25,8 @@ import (
 // references resolve alike; each tree's root is replaced in needy's output
 // before comparing. Set NEEDY_KEEP=1 to keep the trees.
 func TestNeedyReadsReencodedProfilesTheSame(t *testing.T) {
+	t.Parallel()
+
 	bin := os.Getenv("NEEDY_BIN")
 	if bin == "" {
 		t.Skip("NEEDY_BIN is not set")
@@ -88,6 +90,8 @@ func TestNeedyReadsReencodedProfilesTheSame(t *testing.T) {
 
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			for _, args := range [][]string{
 				{"show", "-o", "json"},
 				{"show", "--resolved", "-o", "json"},

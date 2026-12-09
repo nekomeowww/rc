@@ -65,6 +65,8 @@ func (r *mapResolver) Resolve(_ context.Context, namespace, name string) (gatewa
 }
 
 func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
+	t.Parallel()
+
 	tmp := t.TempDir()
 	homeDir := filepath.Join(tmp, "home")
 	require.NoError(t, os.MkdirAll(homeDir, 0o755))

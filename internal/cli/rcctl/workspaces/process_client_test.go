@@ -48,8 +48,12 @@ func TestResultErrorRejectsEveryNonSuccessTerminalPhase(t *testing.T) {
 }
 
 func TestProcessClientRejectsDeletingOrFencedOwnerBeforeCreatingResources(t *testing.T) {
+	t.Parallel()
+
 	for _, deleting := range []bool{false, true} {
 		t.Run(strconv.FormatBool(deleting), func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))

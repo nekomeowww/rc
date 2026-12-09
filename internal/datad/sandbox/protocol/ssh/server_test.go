@@ -37,6 +37,8 @@ import (
 )
 
 func TestAuthorizedKeysParsingAndMatching(t *testing.T) {
+	t.Parallel()
+
 	pub1, _, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	sshPub1, err := ssh.NewPublicKey(pub1)
@@ -67,6 +69,8 @@ func TestAuthorizedKeysParsingAndMatching(t *testing.T) {
 }
 
 func TestIsValidEnvVar(t *testing.T) {
+	t.Parallel()
+
 	assert.True(t, isValidEnvVar("TERM", "xterm-256color"))
 	assert.True(t, isValidEnvVar("MY_CUSTOM_VAR", "hello=world"))
 	assert.False(t, isValidEnvVar("", "val"))
@@ -76,6 +80,8 @@ func TestIsValidEnvVar(t *testing.T) {
 }
 
 func TestServerEnforcesMTLSAndALPN(t *testing.T) {
+	t.Parallel()
+
 	tmp := t.TempDir()
 	td := spiffeid.RequireTrustDomainFromString("test.rc.internal")
 	ca := providerspiffe.NewTestCA(t, td)

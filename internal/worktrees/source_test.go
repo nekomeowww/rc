@@ -42,6 +42,8 @@ func TestCloneSourceName(t *testing.T) {
 		{name: "ambiguous", source: &corev1.TypedLocalObjectReference{Kind: cloneSourceKind, Name: expectedSourceName}, sourceRef: &corev1.TypedObjectReference{Kind: cloneSourceKind, Name: "different"}, wantError: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: namespace}, Spec: corev1.PersistentVolumeClaimSpec{DataSource: tt.source, DataSourceRef: tt.sourceRef}}
 			before := claim.DeepCopy()
 

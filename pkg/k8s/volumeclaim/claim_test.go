@@ -121,6 +121,8 @@ func TestNamesSeparateLegacyDerivedCollisions(t *testing.T) {
 			{role: EnvironmentDraft, revision: 2, suffix: "-draft-2"},
 		} {
 			t.Run(string(role)+"/"+string(environment.role), func(t *testing.T) {
+				t.Parallel()
+
 				derived := testName + environment.suffix
 				assert.Equal(
 					t,
@@ -144,6 +146,8 @@ func TestResolvePreservesOwnedClaimsAndRejectsForeignReferences(t *testing.T) {
 
 	for _, role := range []Role{Repository, Worktree, WorkspaceHome, EnvironmentCurrent, EnvironmentDraft} {
 		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+
 			owner := &workspacesv1alpha1.Workspace{
 				ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, UID: types.UID("current")},
 			}
@@ -205,6 +209,8 @@ func TestPreflightRejectsOccupiedClaimsForEveryKind(t *testing.T) {
 		{owner: &workspacesv1alpha1.WorkspaceEnvironment{}, role: EnvironmentCurrent, revision: 7},
 	} {
 		t.Run(string(scenario.role), func(t *testing.T) {
+			t.Parallel()
+
 			owner := scenario.owner
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))

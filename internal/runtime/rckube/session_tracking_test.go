@@ -206,6 +206,8 @@ func TestPrepareSessionBaseline(t *testing.T) {
 // TestSessionTrackingOnALargeHome checks that snapshotting and comparing a
 // home of 50,000 files stays fast.
 func TestSessionTrackingOnALargeHome(t *testing.T) {
+	t.Parallel()
+
 	if testing.Short() {
 		t.Skip("writes 50,000 files")
 	}

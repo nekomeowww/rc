@@ -34,6 +34,8 @@ import (
 )
 
 func TestHTTPGatewayIPRateLimitAndBandwidthShaping(t *testing.T) {
+	t.Parallel()
+
 	const accessToken = "rate-limit-token-0123456789abcdef"
 
 	payload := bytes.Repeat([]byte("a"), 512*1024) // 512 KiB
@@ -67,6 +69,8 @@ func TestHTTPGatewayIPRateLimitAndBandwidthShaping(t *testing.T) {
 	}
 
 	t.Run("PerIPRateLimitReturns429WhileExemptingHealthProbes", func(t *testing.T) {
+		t.Parallel()
+
 		gw := gateway.NewServer(resolver, nil, gateway.WithIPRateLimit(1, 2))
 		ts := httptest.NewServer(gw.Handler())
 		t.Cleanup(ts.Close)
@@ -97,6 +101,8 @@ func TestHTTPGatewayIPRateLimitAndBandwidthShaping(t *testing.T) {
 	})
 
 	t.Run("BandwidthShapingSmoothlyThrottlesWithoutDropping", func(t *testing.T) {
+		t.Parallel()
+
 		// 1 MiB/s limit on 256 KiB payload with 64 KiB burst -> ~192 KiB paced (~180ms+).
 		gw := gateway.NewServer(resolver, nil, gateway.WithBandwidthLimitBytesPerSec(1024*1024))
 		ts := httptest.NewServer(gw.Handler())

@@ -124,7 +124,7 @@ func readRequestBody(r *http.Request) ([]byte, error) {
 }
 
 func TestInitUnconfiguredAndDisabled(t *testing.T) {
-	t.Run("unconfigured env returns no-op and installs W3C propagator", func(t *testing.T) {
+	t.Run("unconfigured env returns no-op and installs W3C propagator", func(t *testing.T) { //nolint:paralleltest // parent test mutates process state
 		clearOTELEnv(t)
 		saveAndRestoreGlobals(t)
 
@@ -406,7 +406,7 @@ func TestInitServiceNameAndResourceAttributes(t *testing.T) {
 		return captured.Bytes()
 	}
 
-	t.Run("uses cfg.ServiceName and cfg.ServiceVersion when OTEL_SERVICE_NAME is unset", func(t *testing.T) {
+	t.Run("uses cfg.ServiceName and cfg.ServiceVersion when OTEL_SERVICE_NAME is unset", func(t *testing.T) { //nolint:paralleltest // parent test mutates process state
 		clearOTELEnv(t)
 		saveAndRestoreGlobals(t)
 
@@ -490,7 +490,7 @@ func TestInitServiceInstanceID(t *testing.T) {
 		return attrs
 	}
 
-	t.Run("defaults service.instance.id to a valid UUID when unset in env", func(t *testing.T) {
+	t.Run("defaults service.instance.id to a valid UUID when unset in env", func(t *testing.T) { //nolint:paralleltest // parent test mutates process state
 		clearOTELEnv(t)
 		saveAndRestoreGlobals(t)
 
@@ -503,7 +503,7 @@ func TestInitServiceInstanceID(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
-	t.Run("generates distinct service.instance.id values across Init calls", func(t *testing.T) {
+	t.Run("generates distinct service.instance.id values across Init calls", func(t *testing.T) { //nolint:paralleltest // parent test mutates process state
 		clearOTELEnv(t)
 		saveAndRestoreGlobals(t)
 
@@ -535,7 +535,7 @@ func TestInitServiceInstanceID(t *testing.T) {
 	})
 }
 
-func TestInjectAndExtractHTTPHeaders(t *testing.T) {
+func TestInjectAndExtractHTTPHeaders(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
 	saveAndRestoreGlobals(t)
 	otel.SetTextMapPropagator(telemetry.NewPropagator())
 
@@ -563,7 +563,7 @@ func TestInjectAndExtractHTTPHeaders(t *testing.T) {
 	assert.True(t, gotSC.IsSampled())
 }
 
-func TestTraceparentResponseMiddlewareAndHandler(t *testing.T) {
+func TestTraceparentResponseMiddlewareAndHandler(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
 	saveAndRestoreGlobals(t)
 
 	exporter := tracetest.NewInMemoryExporter()
@@ -575,7 +575,7 @@ func TestTraceparentResponseMiddlewareAndHandler(t *testing.T) {
 	otel.SetTracerProvider(tp)
 	otel.SetTextMapPropagator(telemetry.NewPropagator())
 
-	t.Run("Echo middleware writes active traceparent on traced request", func(t *testing.T) {
+	t.Run("Echo middleware writes active traceparent on traced request", func(t *testing.T) { //nolint:paralleltest // parent test mutates process state
 		e := echo.New()
 		e.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
 			TracerProvider: tp,
@@ -600,7 +600,7 @@ func TestTraceparentResponseMiddlewareAndHandler(t *testing.T) {
 		assert.Contains(t, respTP, "00-"+incomingTraceID+"-")
 	})
 
-	t.Run("Echo middleware omits traceparent when no active span", func(t *testing.T) {
+	t.Run("Echo middleware omits traceparent when no active span", func(t *testing.T) { //nolint:paralleltest // parent test mutates process state
 		e := echo.New()
 		e.Use(telemetry.TraceparentResponseMiddleware())
 		e.GET("/healthz", func(c *echo.Context) error {
@@ -615,7 +615,7 @@ func TestTraceparentResponseMiddlewareAndHandler(t *testing.T) {
 		assert.Empty(t, rec.Header().Get(telemetry.TraceparentHeader))
 	})
 
-	t.Run("net/http handler wrapper writes traceparent when span context is valid", func(t *testing.T) {
+	t.Run("net/http handler wrapper writes traceparent when span context is valid", func(t *testing.T) { //nolint:paralleltest // parent test mutates process state
 		h := telemetry.TraceparentResponseHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		}))

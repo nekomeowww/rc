@@ -133,17 +133,19 @@ func run() error {
 	supervisor := rckube.NewSupervisor(stateDir, 2*time.Second, rckube.WithRoots(homeDir, workspaceDir, runDir))
 	defer supervisor.Shutdown()
 
-	execdLn, err := net.Listen("tcp", "127.0.0.1:0")
+	var listenConfig net.ListenConfig
+
+	execdLn, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
 
-	envdLn, err := net.Listen("tcp", "127.0.0.1:0")
+	envdLn, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
 
-	gwLn, err := net.Listen("tcp", "127.0.0.1:0")
+	gwLn, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}

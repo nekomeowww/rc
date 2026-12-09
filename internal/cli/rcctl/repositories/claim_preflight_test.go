@@ -19,6 +19,8 @@ func TestCreationRejectsPVCConflictBeforeCreatingCR(t *testing.T) {
 
 	for _, kind := range []string{"repository", "worktree"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
 			require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))

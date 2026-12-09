@@ -38,6 +38,8 @@ const (
 )
 
 func TestNeedyPoliciesKeepActorsOutOfTheCluster(t *testing.T) {
+	t.Parallel()
+
 	config := needyTestConfig()
 	config.GatewayBlockCIDRs = []string{testClusterRange}
 	config.NetworkPolicies = true
@@ -73,6 +75,8 @@ func TestNeedyPoliciesKeepActorsOutOfTheCluster(t *testing.T) {
 }
 
 func TestActorProxyPolicy(t *testing.T) {
+	t.Parallel()
+
 	selected, err := actorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{
 		URL:         "socks5h://proxy:1080",
 		PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "proxy"}},
@@ -93,6 +97,8 @@ func TestActorProxyPolicy(t *testing.T) {
 }
 
 func TestActorRunsThroughItsProxy(t *testing.T) {
+	t.Parallel()
+
 	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
 	harness.reconciler.Config.NetworkPolicies = true
 	actor := harness.actor()
@@ -137,6 +143,8 @@ func TestActorRunsThroughItsProxy(t *testing.T) {
 }
 
 func TestNeedyKeepsNoPoliciesUnlessAsked(t *testing.T) {
+	t.Parallel()
+
 	harness := newNeedyHarness(t, needyTestConfig(), executorWorkspace())
 	harness.reconcile()
 
@@ -147,6 +155,8 @@ func TestNeedyKeepsNoPoliciesUnlessAsked(t *testing.T) {
 }
 
 func TestActorProxyWithoutPoliciesAddsNone(t *testing.T) {
+	t.Parallel()
+
 	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
 	actor := harness.actor()
 	actor.Spec.Proxy = &workspacesv1alpha1.ActorProxy{URL: "socks5h://203.0.113.10:1080"}

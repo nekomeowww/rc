@@ -65,7 +65,11 @@ func defaultCreateOptions() createOptions {
 }
 
 func TestCreateEnvironment(t *testing.T) {
+	t.Parallel()
+
 	t.Run("leaves the image to the controller and defaults the clone-capable StorageClass", func(t *testing.T) {
+		t.Parallel()
+
 		test := newCreateTest(t)
 
 		environment, err := test.run(defaultCreateOptions())
@@ -83,6 +87,8 @@ func TestCreateEnvironment(t *testing.T) {
 	})
 
 	t.Run("keeps an explicit image and StorageClass", func(t *testing.T) {
+		t.Parallel()
+
 		test := newCreateTest(t)
 		options := defaultCreateOptions()
 		options.image = "registry.example.com/runner:v1"
@@ -97,6 +103,8 @@ func TestCreateEnvironment(t *testing.T) {
 	})
 
 	t.Run("sets the scope, PATH entries, and shell hooks", func(t *testing.T) {
+		t.Parallel()
+
 		test := newCreateTest(t)
 		hook := filepath.Join(t.TempDir(), "greet.sh")
 		require.NoError(t, os.WriteFile(hook, []byte("echo hello\n"), 0o600))
@@ -174,6 +182,8 @@ func TestCreateEnvironment(t *testing.T) {
 		},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+
 			test := newCreateTest(t)
 			options := defaultCreateOptions()
 			scenario.change(t, &options)

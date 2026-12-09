@@ -63,7 +63,7 @@ func NewUnifiedTLSServer(httpHandler http.Handler, sshServer *SSHServer) *Unifie
 
 // Serve binds addr and serves unified TLS connections until ctx is cancelled.
 func (u *UnifiedTLSServer) Serve(ctx context.Context, addr string, tlsCfg *tls.Config) error {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen on unified tls gateway %s: %w", addr, err)
 	}

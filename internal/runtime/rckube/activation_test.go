@@ -343,7 +343,7 @@ func unsetForTest(t *testing.T, names ...string) {
 	}
 }
 
-func TestActivateProcessEnvironmentMatchesTheScripts(t *testing.T) {
+func TestActivateProcessEnvironmentMatchesTheScripts(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
 	shells := posixShells(t)
 
 	directory := writeTestActivation(t)

@@ -186,7 +186,7 @@ func ParseSSHUsername(raw string) (string, string, error) {
 
 // Serve binds addr and serves SSH proxy connections until ctx is cancelled.
 func (s *SSHServer) Serve(ctx context.Context, addr string) error {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen on ssh gateway %s: %w", addr, err)
 	}

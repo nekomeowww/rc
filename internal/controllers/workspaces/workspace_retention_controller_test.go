@@ -169,6 +169,8 @@ func TestNewTemporaryWorkspaceWaitsForWorkspaceExecCreation(t *testing.T) {
 
 // ROOT CAUSE: Suspension stopped compute but had no storage-retention stage.
 func TestSuspendedWorkspaceExpires(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))

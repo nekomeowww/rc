@@ -62,6 +62,8 @@ func ownershipStorage(t *testing.T) (*repositoriesv1alpha1.Repository, *reposito
 }
 
 func TestDirectLiveWorktreePVCDeletionConverges(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	repository, worktree, claim := ownershipStorage(t)
 	scheme := ownershipScheme(t)
@@ -83,6 +85,8 @@ func TestDirectLiveWorktreePVCDeletionConverges(t *testing.T) {
 }
 
 func TestDirectPVCDeletionWaitsForConsumerAndNeverReclones(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	_, worktree, claim := ownershipStorage(t)
 	scheme := ownershipScheme(t)
@@ -116,6 +120,8 @@ func TestDirectPVCDeletionWaitsForConsumerAndNeverReclones(t *testing.T) {
 }
 
 func TestDirectPVCDeletionIgnoresUnadmittedDesiredMount(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	_, worktree, claim := ownershipStorage(t)
 	scheme := ownershipScheme(t)
@@ -143,6 +149,8 @@ const (
 )
 
 func TestDeletingWorkspaceDoesNotBlockWorktreeGC(t *testing.T) {
+	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
@@ -166,6 +174,8 @@ func TestDeletingWorkspaceDoesNotBlockWorktreeGC(t *testing.T) {
 }
 
 func TestWorktreeGCWaitsForRuntimeCleanupAndWriterThenFinishes(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
@@ -196,11 +206,15 @@ func TestWorktreeGCWaitsForRuntimeCleanupAndWriterThenFinishes(t *testing.T) {
 }
 
 func TestWorktreeVolumeIsProtectedFromFirstCreation(t *testing.T) {
+	t.Parallel()
+
 	claim := worktreeVolumeClaim(&repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorktreeName, Namespace: ownershipNamespace}}, volumeclaim.Name(volumeclaim.Worktree, ownershipWorktreeName, 0), "repo", worktrees.Plan{StorageClassName: ownershipStorageClass, Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}}, false)
 	assert.Contains(t, claim.Finalizers, worktrees.VolumeProtectionFinalizer)
 }
 
 func TestWorktreeDeletionFinishesWhenGCRacesFinalizerPatch(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	_, worktree, _ := ownershipStorage(t)
 	now := metav1.Now()
@@ -234,6 +248,8 @@ func TestWorktreeDeletionFinishesWhenGCRacesFinalizerPatch(t *testing.T) {
 // while cleanup closes the Worktree keeps deletion waiting, and a deletion
 // Lease left by an older rcctl never stops cleanup from finishing.
 func TestWorktreeCleanupWaitsForWriterAdmittedDuringClose(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	_, worktree, _ := ownershipStorage(t)
 	now := metav1.Now()

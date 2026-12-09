@@ -222,6 +222,8 @@ func (harness *actorHarness) pod() *corev1.Pod {
 }
 
 func TestActorWaitsForTheDaemon(t *testing.T) {
+	t.Parallel()
+
 	// The token exists before the daemon is available.
 	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret())
 	result := harness.reconcile()
@@ -235,6 +237,8 @@ func TestActorWaitsForTheDaemon(t *testing.T) {
 }
 
 func TestActorWaitsForItsExecutorWorkspace(t *testing.T) {
+	t.Parallel()
+
 	plain := executorWorkspace()
 	plain.Spec.Needy = nil
 	harness := newActorHarness(t, plain, daemonClientSecret(), availableDaemon())
@@ -247,6 +251,8 @@ func TestActorWaitsForItsExecutorWorkspace(t *testing.T) {
 }
 
 func TestActorStartsARunOnItsOwnRunner(t *testing.T) {
+	t.Parallel()
+
 	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
 	harness.reconcile()
 
@@ -290,6 +296,8 @@ func TestActorStartsARunOnItsOwnRunner(t *testing.T) {
 }
 
 func TestActorWaitsForItsRunnerBeforeCheckingPlacement(t *testing.T) {
+	t.Parallel()
+
 	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
 	harness.daemon.offline[testActorRunner] = true
 	harness.daemon.placement = assert.AnError
@@ -311,6 +319,8 @@ func TestActorWaitsForItsRunnerBeforeCheckingPlacement(t *testing.T) {
 }
 
 func TestActorDoesNotCreateASecondRunAfterACrash(t *testing.T) {
+	t.Parallel()
+
 	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
 	harness.reconcile()
 
@@ -327,6 +337,8 @@ func TestActorDoesNotCreateASecondRunAfterACrash(t *testing.T) {
 }
 
 func TestActorRefusesAProfileThatPicksRunners(t *testing.T) {
+	t.Parallel()
+
 	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
 	actor := harness.actor()
 	actor.Spec.Profile.Inline = "actor:\n  runner: somewhere\n"
@@ -341,6 +353,8 @@ func TestActorRefusesAProfileThatPicksRunners(t *testing.T) {
 }
 
 func TestActorRevokesTheCredentialWhenPlacementFails(t *testing.T) {
+	t.Parallel()
+
 	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
 	harness.daemon.placement = assert.AnError
 	harness.reconcile()
@@ -358,6 +372,8 @@ func TestActorRevokesTheCredentialWhenPlacementFails(t *testing.T) {
 }
 
 func TestActorFollowsTheRunAndRevokesAfterThePodEnds(t *testing.T) {
+	t.Parallel()
+
 	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
 	harness.reconcile()
 
@@ -390,6 +406,8 @@ func TestActorFollowsTheRunAndRevokesAfterThePodEnds(t *testing.T) {
 }
 
 func TestActorDeletesALingeringRunnerPod(t *testing.T) {
+	t.Parallel()
+
 	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
 	harness.reconcile()
 	harness.daemon.runs[testRunID] = needy.Run{
@@ -409,6 +427,8 @@ func TestActorDeletesALingeringRunnerPod(t *testing.T) {
 }
 
 func TestActorStopsAtMaxRunDuration(t *testing.T) {
+	t.Parallel()
+
 	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
 	harness.reconcile()
 
@@ -427,6 +447,8 @@ func TestActorStopsAtMaxRunDuration(t *testing.T) {
 }
 
 func TestActorStopsWhenIdle(t *testing.T) {
+	t.Parallel()
+
 	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
 	actor := harness.actor()
 	actor.Spec.IdleTimeout = &metav1.Duration{Duration: 10 * time.Minute}
@@ -447,6 +469,8 @@ func TestActorStopsWhenIdle(t *testing.T) {
 }
 
 func TestDeletingALiveActorStopsItsRun(t *testing.T) {
+	t.Parallel()
+
 	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
 	harness.reconcile()
 

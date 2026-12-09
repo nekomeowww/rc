@@ -286,7 +286,7 @@ func (attempt *processStart) prepareCommand(ctx context.Context, request process
 		argv, requestEnvironment = ActivateShell(supervisor.shellActivation, argv, requestEnvironment)
 	}
 
-	command := exec.Command(argv[0], argv[1:]...)
+	command := exec.CommandContext(context.Background(), argv[0], argv[1:]...)
 	command.WaitDelay = supervisor.stopGrace
 
 	command.Dir = request.WorkingDirectory

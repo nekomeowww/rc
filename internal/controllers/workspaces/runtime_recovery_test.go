@@ -48,6 +48,8 @@ import (
 // controller treats all non-ready Pods as still starting and keeps their UID.
 // A bound execution must also become Lost without ever starting on a new UID.
 func TestWorkspaceTerminalRuntimeRecovery(t *testing.T) {
+	t.Parallel()
+
 	for _, phase := range []corev1.PodPhase{corev1.PodFailed, corev1.PodSucceeded} {
 		for _, active := range []bool{false, true} {
 			name := string(phase) + "/idle"
@@ -56,6 +58,8 @@ func TestWorkspaceTerminalRuntimeRecovery(t *testing.T) {
 			}
 
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
 				fixture := newRuntimeRecoveryFixture(t)
 				ctx, kubeClient, workspace, pod := fixture.ctx, fixture.client, fixture.workspace, fixture.pod
 				key := client.ObjectKeyFromObject(workspace)
@@ -127,8 +131,12 @@ func TestWorkspaceTerminalRuntimeRecovery(t *testing.T) {
 }
 
 func TestWorkspaceExecTerminalPodBecomesLost(t *testing.T) {
+	t.Parallel()
+
 	for _, phase := range []workspacesv1alpha1.WorkspaceExecPhase{workspacesv1alpha1.WorkspaceExecPhasePending, workspacesv1alpha1.WorkspaceExecPhaseStarting, workspacesv1alpha1.WorkspaceExecPhaseRunning} {
 		t.Run(string(phase), func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
@@ -268,6 +276,8 @@ func (fixture *runtimeRecoveryFixture) setPodReady(t *testing.T, uid string) *co
 }
 
 func TestRuntimeRecoveryWaitsForMountCleanupAndPodDeletion(t *testing.T) {
+	t.Parallel()
+
 	const recoveryMountName = "recovery-code"
 
 	fixture := newRuntimeRecoveryFixture(t)
@@ -319,6 +329,8 @@ func TestRuntimeRecoveryWaitsForMountCleanupAndPodDeletion(t *testing.T) {
 }
 
 func TestAbsentRuntimeKeepsWriterUntilOrphanMountIsGone(t *testing.T) {
+	t.Parallel()
+
 	fixture := newRuntimeRecoveryFixture(t)
 	worktree := fixture.admitWriter(t, "orphan-worktree")
 	helper := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
@@ -340,6 +352,8 @@ func TestAbsentRuntimeKeepsWriterUntilOrphanMountIsGone(t *testing.T) {
 }
 
 func TestTerminalRuntimeRecoveryPrecedesUnavailableDependencies(t *testing.T) {
+	t.Parallel()
+
 	const missingMount = "missing"
 
 	fixture := newRuntimeRecoveryFixture(t)
@@ -368,6 +382,8 @@ func (cached *podListLagClient) List(ctx context.Context, list client.ObjectList
 }
 
 func TestRuntimeReplacementReadsMountAbsenceFromAPI(t *testing.T) {
+	t.Parallel()
+
 	fixture := newRuntimeRecoveryFixture(t)
 	helper := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 		Name: "lagging-helper", Namespace: fixture.workspace.Namespace,
@@ -386,6 +402,8 @@ func TestRuntimeReplacementReadsMountAbsenceFromAPI(t *testing.T) {
 }
 
 func TestQueuedExecutionDoesNotBlockTerminalRuntimeReplacement(t *testing.T) {
+	t.Parallel()
+
 	fixture := newRuntimeRecoveryFixture(t)
 	queued := &workspacesv1alpha1.WorkspaceExec{
 		ObjectMeta: metav1.ObjectMeta{Name: "unbound", Namespace: fixture.workspace.Namespace},
@@ -405,8 +423,12 @@ func TestQueuedExecutionDoesNotBlockTerminalRuntimeReplacement(t *testing.T) {
 // A controller can stop between recording a terminal exit and deleting its Pod.
 // Re-observing API objects must finish recovery without a persistent retry policy.
 func TestTerminalRecoveryResumesAfterFailedWrite(t *testing.T) {
+	t.Parallel()
+
 	for _, stage := range []string{"status", "delete"} {
 		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+
 			fixture := newRuntimeRecoveryFixture(t)
 			fixture.pod.Status.Phase = corev1.PodFailed
 			require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.pod))
@@ -447,6 +469,8 @@ func TestTerminalRecoveryResumesAfterFailedWrite(t *testing.T) {
 }
 
 func TestTerminalRecoveryDeleteFencesReplacementUID(t *testing.T) {
+	t.Parallel()
+
 	fixture := newRuntimeRecoveryFixture(t)
 	fixture.pod.Status.Phase = corev1.PodFailed
 	require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.pod))
@@ -482,6 +506,8 @@ func TestTerminalRecoveryDeleteFencesReplacementUID(t *testing.T) {
 }
 
 func TestWorkspaceExecDoesNotStartWhenClaimedRuntimeTerminates(t *testing.T) {
+	t.Parallel()
+
 	fixture := newRuntimeRecoveryFixture(t)
 	fixture.setPodReady(t, "claimed-runtime")
 	fixture.reconcile(t)

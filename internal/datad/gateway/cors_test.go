@@ -32,6 +32,8 @@ import (
 )
 
 func TestHTTPGatewayCORS(t *testing.T) {
+	t.Parallel()
+
 	const (
 		allowedOrigin = "https://app.example.com"
 		deniedOrigin  = "https://evil.example.com"

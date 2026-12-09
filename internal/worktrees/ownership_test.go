@@ -15,6 +15,8 @@ import (
 )
 
 func TestReferenceBlockersUseIndexAndSkipFinishedDeletions(t *testing.T) {
+	t.Parallel()
+
 	scheme, worktree, _ := accessFixture(t)
 	now := metav1.Now()
 	mount := []workspacesv1alpha1.WorkspaceMount{{Name: "code", Path: "code", WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}

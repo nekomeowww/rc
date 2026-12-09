@@ -10,6 +10,8 @@ import (
 )
 
 func TestParse(t *testing.T) {
+	t.Parallel()
+
 	cases := map[string]Duration{
 		"0":         {},
 		"500ms":     {Nanoseconds: 500_000_000},
@@ -34,6 +36,8 @@ func TestParse(t *testing.T) {
 }
 
 func TestParseRefuses(t *testing.T) {
+	t.Parallel()
+
 	for _, text := range []string{
 		"",
 		" ",
@@ -54,6 +58,8 @@ func TestParseRefuses(t *testing.T) {
 }
 
 func TestStd(t *testing.T) {
+	t.Parallel()
+
 	got, err := Duration{Seconds: 90, Nanoseconds: 5}.Std()
 	require.NoError(t, err)
 	assert.Equal(t, 90*time.Second+5, got)

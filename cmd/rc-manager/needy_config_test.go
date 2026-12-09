@@ -28,6 +28,8 @@ import (
 )
 
 func TestNeedyConfigurationParsesKVMPlacement(t *testing.T) {
+	t.Parallel()
+
 	const kvmKey = "example.com/kvm"
 
 	config, err := (&managerflags.NeedyOptions{

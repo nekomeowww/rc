@@ -24,6 +24,8 @@ import (
 )
 
 func TestMountInsertedAfterFinalDeletionListIsNeverAdmitted(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, _ := ownershipStorage(t)
@@ -64,6 +66,8 @@ func TestMountInsertedAfterFinalDeletionListIsNeverAdmitted(t *testing.T) {
 // that an exec cannot start after Close, even when Close commits between the
 // exec's admission read and its write (the WorktreeExec CAS race).
 func TestExecCannotStartAfterClose(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, _ := ownershipStorage(t)
@@ -99,6 +103,8 @@ func TestExecCannotStartAfterClose(t *testing.T) {
 }
 
 func TestExecAdmittedBeforeCloseKeepsCleanupWaiting(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
 	_, worktree, _ := ownershipStorage(t)

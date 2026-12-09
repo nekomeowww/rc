@@ -107,6 +107,8 @@ func TestGatewaySPIFFEMTLSProxyAndPeerVerification(t *testing.T) {
 	gw := NewServer(resolver, gwSrc)
 
 	t.Run("valid SPIFFE mTLS request succeeds", func(t *testing.T) {
+		t.Parallel()
+
 		req := httptest.NewRequest(http.MethodGet, "/namespaces/team-a/workspaces/dev-1/health", nil)
 		rec := httptest.NewRecorder()
 		gw.Handler().ServeHTTP(rec, req)
@@ -117,6 +119,8 @@ func TestGatewaySPIFFEMTLSProxyAndPeerVerification(t *testing.T) {
 	})
 
 	t.Run("mismatched server SPIFFE ID is rejected with 502", func(t *testing.T) {
+		t.Parallel()
+
 		req := httptest.NewRequest(http.MethodGet, "/namespaces/team-a/workspaces/dev-spoofed/health", nil)
 		rec := httptest.NewRecorder()
 		gw.Handler().ServeHTTP(rec, req)

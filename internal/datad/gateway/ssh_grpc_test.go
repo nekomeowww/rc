@@ -174,6 +174,8 @@ func (f *fakeDataPlaneAuthPlugin) AuthenticateE2B(
 }
 
 func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
+	t.Parallel()
+
 	const testAuthority = "ws-abc.example.com"
 
 	tmp := t.TempDir()
@@ -342,6 +344,8 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 }
 
 func TestHTTPGatewayWithGRPCAuthExecdAndE2B(t *testing.T) {
+	t.Parallel()
+
 	const (
 		testAuthority = "ws-abc.example.com"
 		userAPIKey    = "user-api-key-0123456789abcdef"

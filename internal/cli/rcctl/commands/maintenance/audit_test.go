@@ -104,6 +104,8 @@ current-context: fixture
 }
 
 func TestDoctorReportsEvidence(t *testing.T) {
+	t.Parallel()
+
 	run := auditFixture(t)
 	out, err := run(doctorCommand, "-o", "json")
 	require.NoError(t, err)
@@ -132,6 +134,8 @@ func TestDoctorReportsEvidence(t *testing.T) {
 // TestPruneReportsBacklogReadOnly relies on the fixture server failing every
 // non-GET request: prune must never delete history itself.
 func TestDoctorRendersMissingRuntimeAndStorage(t *testing.T) {
+	t.Parallel()
+
 	run := configuredAuditFixture(t, auditFixtureOptions{edit: func(responses map[string]json.RawMessage) {
 		for _, path := range []string{"/api/v1/namespaces/audit/pods", "/api/v1/namespaces/audit/persistentvolumeclaims"} {
 			var list map[string]json.RawMessage

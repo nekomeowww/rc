@@ -29,6 +29,8 @@ import (
 )
 
 func TestWorkspaceNeedyExecutorService(t *testing.T) {
+	t.Parallel()
+
 	workspace := serviceWorkspace()
 	workspace.Spec.Needy = &workspacesv1alpha1.WorkspaceNeedy{Executor: &workspacesv1alpha1.WorkspaceNeedyExecutor{}}
 	services, environment, reason, _ := compileWorkspaceServices(workspace)

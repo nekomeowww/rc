@@ -74,6 +74,8 @@ func TestLifecycleIdleOrigins(t *testing.T) {
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 
 	t.Run("never executed or ready", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		// ROOT CAUSE: hasProcesses and topology resolution previously excluded
 		// zero-execution and unhealthy Workspaces from the idle decision entirely.
@@ -82,6 +84,8 @@ func TestLifecycleIdleOrigins(t *testing.T) {
 		assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateSuspended, persisted.Spec.DesiredState)
 	})
 	t.Run("fresh Ready grants usable time", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(now.Add(-10 * time.Minute))}}
 		persisted, delay := reconcileLifecycle(t, lifecycleClient(t, workspace), now)
@@ -89,6 +93,8 @@ func TestLifecycleIdleOrigins(t *testing.T) {
 		assert.Equal(t, 50*time.Minute, delay)
 	})
 	t.Run("completion survives history removal and restart", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		process := lifecycleExec(workspace, workspacesv1alpha1.WorkspaceExecPhaseSucceeded)
 		process.Status.CompletedAt = &metav1.Time{Time: now.Add(-10 * time.Minute)}
@@ -103,6 +109,8 @@ func TestLifecycleIdleOrigins(t *testing.T) {
 		assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateSuspended, persisted.Spec.DesiredState)
 	})
 	t.Run("disabled policy keeps retained machine", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		workspace.Spec.IdleTimeout = nil
 		workspace.Spec.DeleteAfterSuspended = nil
@@ -119,8 +127,12 @@ func TestLifecycleActiveExecutionsBlockEveryStage(t *testing.T) {
 
 	for _, phase := range []workspacesv1alpha1.WorkspaceExecPhase{"", workspacesv1alpha1.WorkspaceExecPhasePending, workspacesv1alpha1.WorkspaceExecPhaseRunning} {
 		t.Run(string(phase), func(t *testing.T) {
+			t.Parallel()
+
 			for _, stage := range []string{"suspend compute", "delete suspended", "delete temporary"} {
 				t.Run(stage, func(t *testing.T) {
+					t.Parallel()
+
 					workspace := lifecycleWorkspace(now)
 					if stage == "delete suspended" {
 						workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
@@ -170,6 +182,8 @@ func TestLifecycleSuspendedDeletionRequiresOptInAndConfirmation(t *testing.T) {
 	const resumedScenario = "resumed"
 	for _, scenario := range []string{"missing policy", "disabled", "stopping", "stale generation", resumedScenario} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			workspace := lifecycleWorkspace(now)
 			workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
 			workspace.Status.SuspendedAt = &metav1.Time{Time: now.Add(-2 * time.Hour)}
@@ -417,6 +431,8 @@ func TestRetentionRecoversFenceAfterRestartOrDeleteError(t *testing.T) {
 	now := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
 
 	t.Run("policy cancelled after crash", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		workspace.Status.ExecutionAdmissionClosed = true
 		workspace.Spec.IdleTimeout = nil
@@ -426,6 +442,8 @@ func TestRetentionRecoversFenceAfterRestartOrDeleteError(t *testing.T) {
 		assert.True(t, persisted.DeletionTimestamp.IsZero())
 	})
 	t.Run("active submission after crash", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		workspace.Status.ExecutionAdmissionClosed = true
 		persisted, _ := reconcileLifecycle(t, lifecycleClient(t, workspace, lifecycleExec(workspace, workspacesv1alpha1.WorkspaceExecPhasePending)), now)
@@ -433,6 +451,8 @@ func TestRetentionRecoversFenceAfterRestartOrDeleteError(t *testing.T) {
 		assert.True(t, persisted.DeletionTimestamp.IsZero())
 	})
 	t.Run("expired fence resumes deletion", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		workspace.Status.ExecutionAdmissionClosed = true
 		workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
@@ -441,6 +461,8 @@ func TestRetentionRecoversFenceAfterRestartOrDeleteError(t *testing.T) {
 		assert.False(t, persisted.DeletionTimestamp.IsZero())
 	})
 	t.Run("delete error reopens admission", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := lifecycleWorkspace(now)
 		workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
 		scheme := runtime.NewScheme()

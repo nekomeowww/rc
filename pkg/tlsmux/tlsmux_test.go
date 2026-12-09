@@ -200,6 +200,8 @@ func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 	})
 
 	t.Run("RoutesPlaintextSSHBeforeTLS", func(t *testing.T) {
+		t.Parallel()
+
 		conn, dialErr := net.Dial("tcp", ln.Addr().String())
 		require.NoError(t, dialErr)
 
@@ -214,6 +216,8 @@ func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 	})
 
 	t.Run("RoutesByALPNWithoutPeek", func(t *testing.T) {
+		t.Parallel()
+
 		conn, dialErr := tls.Dial("tcp", ln.Addr().String(), &tls.Config{
 			MinVersion: tls.VersionTLS13,
 			RootCAs:    pool,
@@ -233,6 +237,8 @@ func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 	})
 
 	t.Run("RoutesByPeekWhenALPNOmitted", func(t *testing.T) {
+		t.Parallel()
+
 		conn, dialErr := tls.Dial("tcp", ln.Addr().String(), &tls.Config{
 			MinVersion: tls.VersionTLS13,
 			RootCAs:    pool,
@@ -251,6 +257,8 @@ func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 	})
 
 	t.Run("FallsBackToHTTPServer", func(t *testing.T) {
+		t.Parallel()
+
 		client := &http.Client{
 			Transport: &http.Transport{
 				TLSClientConfig: &tls.Config{
@@ -276,6 +284,8 @@ func TestMuxRoutesByALPNPeekAndHTTPFallback(t *testing.T) {
 	})
 
 	t.Run("ClosesSilentSlowlorisConnectionAfterTimeout", func(t *testing.T) {
+		t.Parallel()
+
 		conn, dialErr := tls.Dial("tcp", ln.Addr().String(), &tls.Config{
 			MinVersion: tls.VersionTLS13,
 			RootCAs:    pool,

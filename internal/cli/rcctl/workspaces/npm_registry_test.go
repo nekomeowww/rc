@@ -97,21 +97,29 @@ func TestValidateNPMRegistryEnvironmentConflictsRejectsExplicitValues(t *testing
 	require.NoError(t, err)
 
 	t.Run("EnvNPM", func(t *testing.T) {
+		t.Parallel()
+
 		err := ValidateNPMRegistryEnvironmentConflicts(nil, []string{NPMRegistryEnvironmentName + "=other"}, registry)
 		require.Error(t, err)
 		assert.EqualError(t, err, "--npm-registry conflicts with --env value "+NPMRegistryEnvironmentName)
 	})
 	t.Run("EnvCorepack", func(t *testing.T) {
+		t.Parallel()
+
 		err := ValidateNPMRegistryEnvironmentConflicts(nil, []string{CorepackRegistryEnvironmentName + "=other"}, registry)
 		require.Error(t, err)
 		assert.EqualError(t, err, "--npm-registry conflicts with --env value "+CorepackRegistryEnvironmentName)
 	})
 	t.Run("EnvFile", func(t *testing.T) {
+		t.Parallel()
+
 		err := ValidateNPMRegistryEnvironmentConflicts([]map[string]string{{NPMRegistryEnvironmentName: "other"}}, nil, registry)
 		require.Error(t, err)
 		assert.EqualError(t, err, "--npm-registry conflicts with --env-file value "+NPMRegistryEnvironmentName)
 	})
 	t.Run("CaseDistinct", func(t *testing.T) {
+		t.Parallel()
+
 		err := ValidateNPMRegistryEnvironmentConflicts(nil, []string{"npm_config_registry=other"}, registry)
 		require.NoError(t, err, "preserve case-sensitive environment names for non-Windows targets")
 	})

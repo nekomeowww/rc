@@ -28,6 +28,8 @@ func readyWorkspaceWithMissingDependencies() *workspacesv1alpha1.Workspace {
 }
 
 func TestMissingRuntimeAndStorageOverrideStaleReady(t *testing.T) {
+	t.Parallel()
+
 	// ROOT CAUSE: only existing targets entered the graph. A status reference
 	// resolving to nothing was silently skipped, so stale Ready yielded no finding.
 	// Missing is justified only by a successful list of the target kind and scope.
@@ -41,6 +43,8 @@ func TestMissingRuntimeAndStorageOverrideStaleReady(t *testing.T) {
 		{missingStorageCode, pvcKind, workspace.Status.HomeVolumeClaimName},
 	} {
 		t.Run(expected.code, func(t *testing.T) {
+			t.Parallel()
+
 			finding := requireFinding(t, report, expected.code)
 			assert.Equal(t, "warning", finding.Severity)
 			assert.Equal(t, workspace.Name, finding.Resource.Name)
@@ -53,6 +57,8 @@ func TestMissingRuntimeAndStorageOverrideStaleReady(t *testing.T) {
 }
 
 func TestMissingDependenciesRemainUnknownWhenRBACHidesTargetKind(t *testing.T) {
+	t.Parallel()
+
 	base := fixtureClient(t, readyWorkspaceWithMissingDependencies())
 	kube := interceptor.NewClient(base, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 		switch list.(type) {
@@ -75,6 +81,8 @@ func TestMissingDependenciesRemainUnknownWhenRBACHidesTargetKind(t *testing.T) {
 }
 
 func TestUnrelatedRBACFailureDoesNotHideConfirmedMissingDependencies(t *testing.T) {
+	t.Parallel()
+
 	base := fixtureClient(t, readyWorkspaceWithMissingDependencies())
 	kube := interceptor.NewClient(base, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 		if _, ok := list.(*corev1.EventList); ok {
@@ -91,6 +99,8 @@ func TestUnrelatedRBACFailureDoesNotHideConfirmedMissingDependencies(t *testing.
 }
 
 func TestMissingDependencyCannotBeSatisfiedByAnotherNamespace(t *testing.T) {
+	t.Parallel()
+
 	workspace := readyWorkspaceWithMissingDependencies()
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: workspace.Status.RuntimePodName, Namespace: "other"}}
 	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: workspace.Status.HomeVolumeClaimName, Namespace: "other"}}
@@ -115,6 +125,8 @@ func requireFinding(t *testing.T, report Report, code string) Finding {
 }
 
 func TestExistingDependenciesAreNotReportedMissing(t *testing.T) {
+	t.Parallel()
+
 	workspace := readyWorkspaceWithMissingDependencies()
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: workspace.Status.RuntimePodName, Namespace: testNamespace}}
 	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: workspace.Status.HomeVolumeClaimName, Namespace: testNamespace}}
@@ -127,6 +139,8 @@ func TestExistingDependenciesAreNotReportedMissing(t *testing.T) {
 }
 
 func TestMissingCoverageNeverMeansMissingResource(t *testing.T) {
+	t.Parallel()
+
 	ref := Reference{Target: ObjectRef{APIVersion: "v1", Kind: podKind, Namespace: testNamespace, Name: "runtime"}, Relation: runtimeRelation}
 	inventory := Inventory{Namespace: testNamespace, Complete: true}
 	assert.Equal(t, "RuntimeUnknown", unresolvedDependency(Resource{}, ref, inventory).Code)

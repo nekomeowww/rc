@@ -25,6 +25,8 @@ import (
 )
 
 func TestReadyWorkspaceAdmitsCurrentMountsWithoutListingWorktrees(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 
 	scheme := runtime.NewScheme()
@@ -147,6 +149,8 @@ func TestReadyWorkspaceAdmitsCurrentMountsWithoutListingWorktrees(t *testing.T) 
 }
 
 func TestSuspendingWorkspaceReleasesClosedMount(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 
 	scheme := runtime.NewScheme()

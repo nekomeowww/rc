@@ -9,6 +9,8 @@ import (
 )
 
 func TestMaintenanceCommandsRegistered(t *testing.T) {
+	t.Parallel()
+
 	for _, name := range []string{"doctor"} {
 		command := NewCommand()
 		output := new(bytes.Buffer)

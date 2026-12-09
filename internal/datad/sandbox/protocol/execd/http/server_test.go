@@ -98,6 +98,8 @@ func startTestExecdServer(t *testing.T) (string, *http.Client, *rckube.Superviso
 }
 
 func TestExecdPingAndMTLSRejection(t *testing.T) {
+	t.Parallel()
+
 	baseURL, client, _, _ := startTestExecdServer(t)
 
 	resp, err := client.Get(baseURL + "/ping")
@@ -114,15 +116,17 @@ func TestExecdPingAndMTLSRejection(t *testing.T) {
 		},
 	}
 
-	resp, err = noCertClient.Get(baseURL + "/ping")
-	if resp != nil {
-		_ = resp.Body.Close()
+	noCertResp, err := noCertClient.Get(baseURL + "/ping")
+	if noCertResp != nil {
+		_ = noCertResp.Body.Close()
 	}
 
 	require.Error(t, err)
 }
 
 func TestExecdCommandsSSEBackgroundStatusAndLogs(t *testing.T) {
+	t.Parallel()
+
 	baseURL, client, supervisor, _ := startTestExecdServer(t)
 
 	// 1. Foreground SSE streaming command.
@@ -227,6 +231,8 @@ func TestExecdCommandsSSEBackgroundStatusAndLogs(t *testing.T) {
 }
 
 func TestExecdFilesAndDirectories(t *testing.T) {
+	t.Parallel()
+
 	baseURL, client, _, workspaceDir := startTestExecdServer(t)
 
 	// 1. Make directory.

@@ -98,7 +98,7 @@ func (s *Server) Serve(ctx context.Context, cfg Config) error {
 		cfg.ListenAddr = (&net.TCPAddr{Port: sshproto.DefaultPort}).String()
 	}
 
-	listener, err := net.Listen("tcp", cfg.ListenAddr)
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.ListenAddr)
 	if err != nil {
 		return fmt.Errorf("listen on ssh address %s: %w", cfg.ListenAddr, err)
 	}

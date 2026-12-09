@@ -250,6 +250,8 @@ func TestServeStartsServicesThatReportWork(t *testing.T) {
 // TestServeStartsServicesThatReportWork. It reports work, then waits to be
 // stopped.
 func TestServiceHelperProcess(t *testing.T) {
+	t.Parallel()
+
 	if os.Getenv(testServiceHelper) != testServiceTouch {
 		t.Skip("helper process for TestServeStartsServicesThatReportWork")
 	}
@@ -258,7 +260,6 @@ func TestServiceHelperProcess(t *testing.T) {
 	time.Sleep(time.Minute)
 }
 
-//nolint:paralleltest // Changes the process environment.
 func TestPrepareServicesResolvesAndRemovesContainerVariables(t *testing.T) {
 	source := processruntime.ServiceEnvironmentPrefix + "0"
 	t.Setenv(source, "synthetic-token")

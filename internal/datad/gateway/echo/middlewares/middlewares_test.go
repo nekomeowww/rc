@@ -32,6 +32,8 @@ import (
 )
 
 func TestNewCORS(t *testing.T) {
+	t.Parallel()
+
 	e := echo.New()
 	e.Use(middlewares.NewCORS([]string{"https://app.example.com"}, middlewares.NewCORSOptions().WithMaxAge(300)))
 	e.GET("/ping", func(c *echo.Context) error {
@@ -53,6 +55,8 @@ func TestNewCORS(t *testing.T) {
 }
 
 func TestNewRateLimit(t *testing.T) {
+	t.Parallel()
+
 	e := echo.New()
 	e.Use(middlewares.NewRateLimit(1, middlewares.NewRateLimitOptions().
 		WithBurst(2).
@@ -81,6 +85,8 @@ func TestNewRateLimit(t *testing.T) {
 }
 
 func TestNewBandwidthLimit(t *testing.T) {
+	t.Parallel()
+
 	payload := bytes.Repeat([]byte("x"), 256*1024) // 256 KiB
 	e := echo.New()
 	e.Use(middlewares.NewBandwidthLimit(1024*1024, middlewares.NewBandwidthLimitOptions().WithBurst(64*1024)))

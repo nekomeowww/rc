@@ -18,6 +18,8 @@ import (
 )
 
 func TestWorktreeClaimWatch(t *testing.T) {
+	t.Parallel()
+
 	// ROOT CAUSE:
 	// Every PVC event listed all Repositories and Worktrees in its namespace,
 	// while child PVCs also passed through a separate Owns handler. Route children
@@ -61,6 +63,8 @@ func TestWorktreeClaimWatch(t *testing.T) {
 		{name: "non-controller owner", namespace: worktree.Namespace, owner: &nonController},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			lists := 0
 			checked := interceptor.NewClient(c, interceptor.Funcs{
 				List: func(ctx context.Context, kubeClient client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {

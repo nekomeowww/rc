@@ -26,6 +26,8 @@ import (
 )
 
 func TestWorkspacePodDataPlaneOptIn(t *testing.T) {
+	t.Parallel()
+
 	rt, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
 

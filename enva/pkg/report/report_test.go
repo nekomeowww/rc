@@ -15,7 +15,11 @@ import (
 )
 
 func TestProgress(t *testing.T) {
+	t.Parallel()
+
 	t.Run("writes one JSON record per event", func(t *testing.T) {
+		t.Parallel()
+
 		var buf bytes.Buffer
 
 		progress := NewProgress(&buf)
@@ -54,6 +58,8 @@ func TestProgress(t *testing.T) {
 	})
 
 	t.Run("discards events without a writer", func(t *testing.T) {
+		t.Parallel()
+
 		NewProgress(nil).Emit(ProgressEvent{
 			Phase: PhaseTotal,
 		})
@@ -64,7 +70,11 @@ func TestProgress(t *testing.T) {
 }
 
 func TestEncodeTerminationLog(t *testing.T) {
+	t.Parallel()
+
 	t.Run("trims by priority to fit", func(t *testing.T) {
+		t.Parallel()
+
 		steps := make([]BuildStepSummary, 0, 30)
 		for i := range 30 {
 			steps = append(steps, BuildStepSummary{
@@ -114,6 +124,8 @@ func TestEncodeTerminationLog(t *testing.T) {
 	})
 
 	t.Run("leaves a small result unchanged", func(t *testing.T) {
+		t.Parallel()
+
 		res := BuildResult{
 			Outcome: OutcomeSucceeded,
 			ResolvedEnv: &envspec.ResolvedEnv{

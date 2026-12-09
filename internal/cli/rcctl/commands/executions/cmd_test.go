@@ -45,6 +45,8 @@ const testDevelopmentName = "dev"
 const testEnvironmentValue = "value"
 
 func TestRunCommandStopsParsingRcctlFlagsAtCommand(t *testing.T) {
+	t.Parallel()
+
 	command := newRunCommand(kubeconfig.NewFlags(), true)
 	require.NoError(t, command.ParseFlags([]string{testNameFlag, testDevelopmentName, testAgentCommand, "--dangerously-bypass-approvals-and-sandbox", testTaskArgument}))
 	require.Equal(t, testDevelopmentName, command.Flag("name").Value.String())
@@ -52,12 +54,16 @@ func TestRunCommandStopsParsingRcctlFlagsAtCommand(t *testing.T) {
 }
 
 func TestRunCommandAcceptsOptionalSeparator(t *testing.T) {
+	t.Parallel()
+
 	command := newRunCommand(kubeconfig.NewFlags(), true)
 	require.NoError(t, command.ParseFlags([]string{testNameFlag, testDevelopmentName, "--", testAgentCommand, testTaskArgument}))
 	require.Equal(t, []string{testAgentCommand, testTaskArgument}, command.Flags().Args())
 }
 
 func TestRunCommandAcceptsDetachFlag(t *testing.T) {
+	t.Parallel()
+
 	command := newRunCommand(kubeconfig.NewFlags(), true)
 	require.NoError(t, command.ParseFlags([]string{"-d", testNameFlag, testDevelopmentName, "--", testAgentCommand, testTaskArgument}))
 
@@ -68,6 +74,8 @@ func TestRunCommandAcceptsDetachFlag(t *testing.T) {
 }
 
 func TestExecCommandAcceptsDetachFlag(t *testing.T) {
+	t.Parallel()
+
 	command := newRunCommand(kubeconfig.NewFlags(), false)
 	err := command.ParseFlags([]string{"--detach", testDevelopmentName, "--", testAgentCommand, testTaskArgument})
 	require.NoError(t, err)
@@ -91,6 +99,8 @@ func TestNPMRegistryRoutingMatchesWorkspaceLifetime(t *testing.T) {
 	}
 
 	t.Run("ExistingWorkspace", func(t *testing.T) {
+		t.Parallel()
+
 		request := new(workspaceservice.RunRequest)
 		processEnvironment := map[string]string{"OTHER": testEnvironmentValue}
 
@@ -101,6 +111,8 @@ func TestNPMRegistryRoutingMatchesWorkspaceLifetime(t *testing.T) {
 		assert.Equal(t, "https://registry.example.com", processEnvironment[workspaceservice.CorepackRegistryEnvironmentName], "set Corepack for this WorkspaceExec")
 	})
 	t.Run("TemporaryWorkspace", func(t *testing.T) {
+		t.Parallel()
+
 		request := new(workspaceservice.RunRequest)
 		processEnvironment := map[string]string{
 			workspaceservice.NPMRegistryEnvironmentName:      "caller-npm",
@@ -318,6 +330,8 @@ func TestExecutionCommandsRejectRemovedCredentialAlias(t *testing.T) {
 }
 
 func TestRunRejectsConflictingRetentionBeforeConnecting(t *testing.T) {
+	t.Parallel()
+
 	command := newRunCommand(kubeconfig.NewFlags(), true)
 	command.SetArgs([]string{testRemoveFlag, testRetainFlag, "--", testAgentCommand})
 	require.ErrorContains(t, command.Execute(), "[rm retain]")
@@ -340,6 +354,8 @@ func TestRunLifecycleNotice(t *testing.T) {
 }
 
 func TestRunRejectsInvalidLifecycleBeforeConnecting(t *testing.T) {
+	t.Parallel()
+
 	command := newRunCommand(kubeconfig.NewFlags(), true)
 	command.SetArgs([]string{"--delete-after-suspended=-1h", "--", testAgentCommand})
 	require.EqualError(t, command.Execute(), "lifecycle durations must not be negative")
@@ -361,6 +377,8 @@ func TestRunFlagsToRetentionPolicy(t *testing.T) {
 		{name: "legacy rm false", flags: []string{"--rm=false"}, policy: workspacesv1alpha1.WorkspaceRetentionPolicyRetain},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+
 			cmd := &cobra.Command{}
 			options := runOptions{createWorkspace: true}
 			addRunFlags(cmd, &options)
@@ -373,6 +391,8 @@ func TestRunFlagsToRetentionPolicy(t *testing.T) {
 }
 
 func TestRunFlagsToWorkspaceClocks(t *testing.T) {
+	t.Parallel()
+
 	cmd := &cobra.Command{}
 	options := runOptions{createWorkspace: true}
 	addRunFlags(cmd, &options)

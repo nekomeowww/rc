@@ -33,10 +33,7 @@ linters:
     - maintidx
     - mnd
     - nilnil
-    - noctx
-    - paralleltest
     - testpackage
-    - tparallel
     - varnamelen
     - wrapcheck
 
@@ -108,7 +105,11 @@ linters:
         path: internal/*
       - linters:
           - dupl
+          - noctx
         path: _test\.go$
+      - linters:
+          - noctx
+        path: test/utils/
     paths:
       - third_party$
       - builtin$

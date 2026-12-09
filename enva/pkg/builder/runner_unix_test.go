@@ -56,7 +56,11 @@ func requireStopped(t *testing.T, pidFile string) {
 }
 
 func TestRunShellStepLeftovers(t *testing.T) {
+	t.Parallel()
+
 	t.Run("returns when a background process holds the output", func(t *testing.T) {
+		t.Parallel()
+
 		pidFile := filepath.Join(t.TempDir(), "pid")
 		out, took := runShellStep(t, "sleep 60 & echo $! > "+pidFile+"; echo done")
 
@@ -66,6 +70,8 @@ func TestRunShellStepLeftovers(t *testing.T) {
 	})
 
 	t.Run("stops a background process that closed the output", func(t *testing.T) {
+		t.Parallel()
+
 		pidFile := filepath.Join(t.TempDir(), "pid")
 		out, _ := runShellStep(t, "sleep 60 </dev/null >/dev/null 2>&1 & echo $! > "+pidFile)
 
@@ -85,7 +91,11 @@ func runHostStep(t *testing.T, s step.Step) (string, error) {
 }
 
 func TestRunHostStep(t *testing.T) {
+	t.Parallel()
+
 	t.Run("runs the script in its directory", func(t *testing.T) {
+		t.Parallel()
+
 		dir, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
 		out, err := runHostStep(t, step.Step{
@@ -98,6 +108,8 @@ func TestRunHostStep(t *testing.T) {
 	})
 
 	t.Run("runs args with no shell", func(t *testing.T) {
+		t.Parallel()
+
 		out, err := runHostStep(t, step.Step{
 			Name: "echo",
 			Args: []string{
@@ -110,6 +122,8 @@ func TestRunHostStep(t *testing.T) {
 	})
 
 	t.Run("stops on the first failing command", func(t *testing.T) {
+		t.Parallel()
+
 		out, err := runHostStep(t, step.Step{
 			Name:   "fail",
 			Script: "false\necho unreachable",
@@ -119,6 +133,8 @@ func TestRunHostStep(t *testing.T) {
 	})
 
 	t.Run("stops what the step left in its process group", func(t *testing.T) {
+		t.Parallel()
+
 		pidFile := filepath.Join(t.TempDir(), "pid")
 		_, err := runHostStep(t, step.Step{
 			Name:   "leftover",
@@ -131,6 +147,8 @@ func TestRunHostStep(t *testing.T) {
 	// RunShellStep stops every process below the caller, which in a
 	// long-lived caller such as rc-kube includes processes no step started.
 	t.Run("leaves the caller's other processes running", func(t *testing.T) {
+		t.Parallel()
+
 		other := exec.Command("sleep", "60")
 		require.NoError(t, other.Start())
 		t.Cleanup(func() {

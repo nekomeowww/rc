@@ -327,7 +327,7 @@ func (m *Mux) Handle(match Matcher, handler Handler) {
 
 // Serve binds addr and serves connections until ctx is cancelled.
 func (m *Mux) Serve(ctx context.Context, addr string) error {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", addr, err)
 	}

@@ -44,6 +44,8 @@ import (
 )
 
 func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
+	t.Parallel()
+
 	const subdomainHost = "k7x9m2p4q1ab.example.com"
 
 	tmp := t.TempDir()

@@ -53,7 +53,7 @@ func environmentMap(entries []string) map[string]string {
 	return values
 }
 
-func TestHideKubernetesEnvironmentRemovesInheritedVariables(t *testing.T) {
+func TestHideKubernetesEnvironmentRemovesInheritedVariables(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
 	assertions := assert.New(t)
 	setKubeletEnvironment(t)
 
@@ -74,7 +74,7 @@ func TestHideKubernetesEnvironmentRemovesInheritedVariables(t *testing.T) {
 	assertions.Equal("kept", values[testOrdinaryVariable], "keep other inherited variables")
 }
 
-func TestKubernetesEnvironmentStaysWithoutHide(t *testing.T) {
+func TestKubernetesEnvironmentStaysWithoutHide(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
 	assertions := assert.New(t)
 	setKubeletEnvironment(t)
 

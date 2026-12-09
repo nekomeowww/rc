@@ -105,6 +105,8 @@ func startTestEnvdServer(t *testing.T) (string, *http.Client, *rckube.Supervisor
 }
 
 func TestEnvdHealthInitAndMTLSRejection(t *testing.T) {
+	t.Parallel()
+
 	baseURL, client, _, _ := startTestEnvdServer(t)
 
 	resp, err := client.Get(baseURL + "/health")
@@ -129,15 +131,17 @@ func TestEnvdHealthInitAndMTLSRejection(t *testing.T) {
 		},
 	}
 
-	resp, err = noCertClient.Get(baseURL + "/health")
-	if resp != nil {
-		_ = resp.Body.Close()
+	noCertResp, err := noCertClient.Get(baseURL + "/health")
+	if noCertResp != nil {
+		_ = noCertResp.Body.Close()
 	}
 
 	require.Error(t, err)
 }
 
 func TestEnvdFilesRESTAndFilesystemRPC(t *testing.T) {
+	t.Parallel()
+
 	baseURL, client, _, homeDir := startTestEnvdServer(t)
 
 	// 1. Multipart multi-file upload with metadata.
@@ -247,6 +251,8 @@ func TestEnvdFilesRESTAndFilesystemRPC(t *testing.T) {
 }
 
 func TestEnvdProcessRPCAndActivity(t *testing.T) {
+	t.Parallel()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("uses POSIX shell utilities (/bin/sh, /bin/cat)")
 	}

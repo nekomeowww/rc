@@ -37,7 +37,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
-func TestGatewayTraceparentPropagationAndSkipper(t *testing.T) {
+func TestGatewayTraceparentPropagationAndSkipper(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
 	prevTP := otel.GetTracerProvider()
 	prevProp := otel.GetTextMapPropagator()
 

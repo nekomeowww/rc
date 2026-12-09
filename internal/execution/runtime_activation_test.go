@@ -80,7 +80,7 @@ func TestRuntimeActivationValidate(t *testing.T) {
 		{
 			name:       "InlineHookWithoutScript",
 			activation: RuntimeActivation{Home: Activation{ShellHooks: []ActivationShellHook{{Name: "hook"}}}},
-			message:    "activation shell hook has no script",
+			message:    "activation shell hook hook has no script", //nolint:dupword // hook is named "hook"
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {

@@ -72,6 +72,8 @@ func TestWrapAndResponses(t *testing.T) {
 	execdReg.ApplyTo(e)
 
 	t.Run("JSONOK", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ok", nil))
 		assert.Equal(t, http.StatusOK, rec.Code)
@@ -83,12 +85,16 @@ func TestWrapAndResponses(t *testing.T) {
 	})
 
 	t.Run("NoContent", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/empty", nil))
 		assert.Equal(t, http.StatusNoContent, rec.Code)
 	})
 
 	t.Run("Bytes", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/bytes", nil))
 		assert.Equal(t, http.StatusAccepted, rec.Code)
@@ -96,6 +102,8 @@ func TestWrapAndResponses(t *testing.T) {
 	})
 
 	t.Run("APIErrorWithHeader", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api-err", nil))
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
@@ -109,6 +117,8 @@ func TestWrapAndResponses(t *testing.T) {
 	})
 
 	t.Run("StandardErrorMapsTo500", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/std-err", nil))
 		assert.Equal(t, http.StatusInternalServerError, rec.Code)
@@ -120,6 +130,8 @@ func TestWrapAndResponses(t *testing.T) {
 	})
 
 	t.Run("DirectStreamNilNil", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stream", nil))
 		assert.Equal(t, http.StatusOK, rec.Code)
@@ -127,6 +139,8 @@ func TestWrapAndResponses(t *testing.T) {
 	})
 
 	t.Run("MountedHTTPHandler", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/rpc.Service/Call", nil))
 		assert.Equal(t, http.StatusOK, rec.Code)
@@ -134,6 +148,8 @@ func TestWrapAndResponses(t *testing.T) {
 	})
 
 	t.Run("ProtocolErrorMapperExecd", func(t *testing.T) {
+		t.Parallel()
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/execd-err", nil))
 		assert.Equal(t, http.StatusBadRequest, rec.Code)

@@ -21,7 +21,7 @@ func listenLocal(address string) (net.Listener, error) {
 		return nil, err
 	}
 
-	listener, err := net.Listen("unix", address)
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", address)
 	if err != nil {
 		return nil, err
 	}

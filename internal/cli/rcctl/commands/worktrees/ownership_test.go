@@ -29,6 +29,8 @@ const (
 )
 
 func TestWorktreeOwnershipTransitionsPreserveCheckout(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
@@ -55,8 +57,12 @@ func TestWorktreeOwnershipTransitionsPreserveCheckout(t *testing.T) {
 }
 
 func TestWorktreeOwnershipRejectsUnsafeTransitions(t *testing.T) {
+	t.Parallel()
+
 	for _, scenario := range []string{"deleting-owner", "deleting-worktree", "stale-owner-uid", "not-ready", "foreign-owner", "conflict"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			scheme := runtime.NewScheme()
 			require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
@@ -112,6 +118,8 @@ func TestWorktreeOwnershipRejectsUnsafeTransitions(t *testing.T) {
 }
 
 func TestWorktreeOwnershipCommandsRequireExplicitWorkspace(t *testing.T) {
+	t.Parallel()
+
 	root := &cobra.Command{Use: "rcctl"}
 	Register(root, kubeconfig.NewFlags())
 

@@ -70,8 +70,12 @@ func cloneStorageFixture(t *testing.T) (client.WithWatch, *repositoriesv1alpha1.
 // TestWorktreeCloneRecoversSourceAfterStatusWriteFailure reproduces the durable
 // PVC / missing Worktree status window, then restarts with a different parent.
 func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
+	t.Parallel()
+
 	for _, phase := range []corev1.PersistentVolumeClaimPhase{corev1.ClaimPending, corev1.ClaimBound} {
 		t.Run(string(phase), func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			c, repository, source, worktree := cloneStorageFixture(t)
 			// A source observation alone is not evidence that creation committed.
@@ -185,6 +189,8 @@ func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
 // TestWorktreeCloneRecoveryUsesCommittedClaim checks controller orchestration.
 // The dataSource/dataSourceRef field matrix belongs in worktreestorage/source_test.go.
 func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
+	t.Parallel()
+
 	for _, tt := range []struct {
 		name              string
 		configure         func(*corev1.PersistentVolumeClaim)
@@ -201,6 +207,8 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 		}, wantReason: cloneStorageTestSpecChangedReason},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			c, repository, source, worktree := cloneStorageFixture(t)
 			worktree.Spec.Storage = &repositoriesv1alpha1.WorktreeStorageSpec{StorageClassName: cloneStorageTestClass}
@@ -275,6 +283,8 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 // filesystem at the source size, so rc clones at the source size and then
 // expands the bound claim, which makes the kubelet grow the filesystem.
 func TestWorktreeCloneLargerThanSourceExpandsAfterBind(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	c, _, _, worktree := cloneStorageFixture(t)
 	require.NoError(t, c.Create(ctx, &storagev1.StorageClass{
@@ -327,6 +337,8 @@ func TestWorktreeCloneLargerThanSourceExpandsAfterBind(t *testing.T) {
 }
 
 func TestWorktreeCloneExpansionWaitsForCapacityOrReportsResizeErrors(t *testing.T) {
+	t.Parallel()
+
 	for name, tt := range map[string]struct {
 		status     corev1.PersistentVolumeClaimStatus
 		wantReason string
@@ -345,6 +357,8 @@ func TestWorktreeCloneExpansionWaitsForCapacityOrReportsResizeErrors(t *testing.
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			c, _, _, worktree := cloneStorageFixture(t)
 			require.NoError(t, c.Create(ctx, &storagev1.StorageClass{
@@ -379,11 +393,15 @@ func TestWorktreeCloneExpansionWaitsForCapacityOrReportsResizeErrors(t *testing.
 }
 
 func TestWorktreeCloneLargerThanSourceWithoutExpansionRequestsTheFullSize(t *testing.T) {
+	t.Parallel()
+
 	for name, class := range map[string]*storagev1.StorageClass{
 		"expansion disabled": {ObjectMeta: metav1.ObjectMeta{Name: cloneStorageTestClass}, Provisioner: testCSIProvisioner},
 		"class not found":    nil,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 
 			c, _, _, worktree := cloneStorageFixture(t)

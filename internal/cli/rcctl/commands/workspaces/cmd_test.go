@@ -88,6 +88,8 @@ func TestSetWorkspaceCredentialReferencesRejectsMissingResource(t *testing.T) {
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 
 	t.Run("AgentCredential", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}}
 		err := setWorkspaceCredentialReferences(context.Background(), kubeClient, workspace, []string{"missing"}, nil)
 
@@ -97,6 +99,8 @@ func TestSetWorkspaceCredentialReferencesRejectsMissingResource(t *testing.T) {
 	})
 
 	t.Run("Credential", func(t *testing.T) {
+		t.Parallel()
+
 		workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}}
 		err := setWorkspaceCredentialReferences(context.Background(), kubeClient, workspace, nil, []string{"missing"})
 
@@ -284,6 +288,8 @@ func TestGeneratedWorkspaceWorktreeAccessModes(t *testing.T) {
 	}
 
 	t.Run("ReadWriteOnce", func(t *testing.T) {
+		t.Parallel()
+
 		worktree := generatedWorkspaceWorktree(workspace, repository, "rc", []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce})
 
 		require.NotNil(t, worktree.Spec.Storage, "create a storage override for an explicit access mode")
@@ -293,6 +299,8 @@ func TestGeneratedWorkspaceWorktreeAccessModes(t *testing.T) {
 	})
 
 	t.Run("Multiple", func(t *testing.T) {
+		t.Parallel()
+
 		modes := []corev1.PersistentVolumeAccessMode{corev1.ReadOnlyMany, corev1.ReadWriteMany}
 		worktree := generatedWorkspaceWorktree(workspace, repository, "rc", modes)
 
@@ -301,6 +309,8 @@ func TestGeneratedWorkspaceWorktreeAccessModes(t *testing.T) {
 	})
 
 	t.Run("InheritSourceAccessModes", func(t *testing.T) {
+		t.Parallel()
+
 		worktree := generatedWorkspaceWorktree(workspace, repository, "rc", nil)
 
 		assert.Nil(t, worktree.Spec.Storage, "omit the override so the Worktree controller plans from the actual source PVC")

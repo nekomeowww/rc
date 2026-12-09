@@ -59,7 +59,7 @@ var (
 	k8sClient client.Client
 )
 
-func TestControllers(t *testing.T) {
+func TestControllers(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
 	RegisterFailHandler(Fail)
 
 	RunSpecs(t, "Controller Suite")

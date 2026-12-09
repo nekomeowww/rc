@@ -104,6 +104,8 @@ func TestWorktreeClientWaitReturnsStorageFailure(t *testing.T) {
 
 	for _, reason := range []string{worktrees.SizeTooSmall, worktrees.StorageInvalid, "VolumeClaimLost"} {
 		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+
 			scheme := runtime.NewScheme()
 			require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 

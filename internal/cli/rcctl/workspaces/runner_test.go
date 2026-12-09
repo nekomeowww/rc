@@ -442,6 +442,8 @@ func TestRunnerRetentionMatrix(t *testing.T) {
 		{name: "named", policy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit, temporary: true},
 	} {
 		t.Run(scenario.name+"/"+string(scenario.policy), func(t *testing.T) {
+			t.Parallel()
+
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
 			require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
@@ -460,6 +462,8 @@ func TestRunnerRetentionMatrix(t *testing.T) {
 }
 
 func TestRunnerRejectsDeletingWorktreeBeforeCreatingWorkspace(t *testing.T) {
+	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
@@ -480,6 +484,8 @@ func TestRunnerRejectsPVCConflictBeforeCreatingTopology(t *testing.T) {
 
 	for _, claimName := range []string{"workspace-blocked-home", "worktree-blocked-source"} {
 		t.Run(claimName, func(t *testing.T) {
+			t.Parallel()
+
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
 			require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))

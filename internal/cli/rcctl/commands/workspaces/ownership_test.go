@@ -36,8 +36,12 @@ const (
 // flag has no lifecycle effect. Fake clients do not run GC: owner identity is
 // asserted as the GC contract, separately from explicit CLI DELETE requests.
 func TestGeneratedWorktreeLifecycle(t *testing.T) {
+	t.Parallel()
+
 	for _, source := range []string{ownershipRunRepository, ownershipMountRepository, ownershipMountExisting, ownershipRunWorktree} {
 		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			scheme := runtime.NewScheme()
 			require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
@@ -127,6 +131,8 @@ func TestGeneratedWorktreeLifecycle(t *testing.T) {
 }
 
 func TestWorkspaceDeletionRetainsLegacyAndReusedNameResources(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
@@ -157,6 +163,8 @@ func TestWorkspaceDeletionRetainsLegacyAndReusedNameResources(t *testing.T) {
 }
 
 func TestWorkspaceDeletionRejectsSharedOwnedWorktreeBeforeStopping(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
@@ -181,6 +189,8 @@ func TestWorkspaceDeletionRejectsSharedOwnedWorktreeBeforeStopping(t *testing.T)
 }
 
 func TestWorkspaceDeletionWarnsAboutDeprecatedCascadeFlag(t *testing.T) {
+	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
@@ -198,6 +208,8 @@ func TestWorkspaceDeletionWarnsAboutDeprecatedCascadeFlag(t *testing.T) {
 }
 
 func TestWorkspaceDeletionRefreshesResourceVersionAfterStopping(t *testing.T) {
+	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))

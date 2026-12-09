@@ -117,6 +117,8 @@ func TestWithDirectoryInPath(t *testing.T) {
 }
 
 func TestImageServeWrapper(t *testing.T) {
+	t.Parallel()
+
 	if goruntime.GOOS == runtimeOSWindows {
 		t.Skip("only Linux images wrap rc-kube serve")
 	}

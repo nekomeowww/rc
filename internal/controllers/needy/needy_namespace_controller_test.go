@@ -76,6 +76,8 @@ func (harness *needyHarness) get(name string, object client.Object) error {
 }
 
 func TestNeedyDoesNothingInANamespaceWithoutNeedy(t *testing.T) {
+	t.Parallel()
+
 	plain := executorWorkspace()
 	plain.Spec.Needy = nil
 	harness := newNeedyHarness(t, needyTestConfig(), plain)
@@ -86,6 +88,8 @@ func TestNeedyDoesNothingInANamespaceWithoutNeedy(t *testing.T) {
 }
 
 func TestNeedyRunsADaemonForAnExecutorWorkspace(t *testing.T) {
+	t.Parallel()
+
 	workspace := executorWorkspace()
 	workspace.Spec.Needy.Executor.Labels = map[string]string{"tier": "build"}
 	harness := newNeedyHarness(t, needyTestConfig(), workspace)
@@ -152,6 +156,8 @@ func TestNeedyRunsADaemonForAnExecutorWorkspace(t *testing.T) {
 }
 
 func TestNeedyPlacesTheDaemonOnKVMAndKeepsItsState(t *testing.T) {
+	t.Parallel()
+
 	config := needyTestConfig()
 	config.DaemonKVM = true
 	config.DaemonStorageClass = "fast"
@@ -191,6 +197,8 @@ func TestNeedyPlacesTheDaemonOnKVMAndKeepsItsState(t *testing.T) {
 }
 
 func TestNeedyProvisionsTheManagerAsAStaticClient(t *testing.T) {
+	t.Parallel()
+
 	harness := newNeedyHarness(t, needyTestConfig(), executorWorkspace())
 	harness.reconcile()
 
@@ -225,6 +233,8 @@ func TestNeedyProvisionsTheManagerAsAStaticClient(t *testing.T) {
 }
 
 func TestNeedyScalesTheDaemonToZeroWhenUnused(t *testing.T) {
+	t.Parallel()
+
 	harness := newNeedyHarness(t, needyTestConfig(), executorWorkspace())
 	harness.reconcile()
 
@@ -280,6 +290,8 @@ func TestNeedyScalesTheDaemonToZeroWhenUnused(t *testing.T) {
 }
 
 func TestNeedyRunnerNamesAreDNSLabels(t *testing.T) {
+	t.Parallel()
+
 	assert.Equal(t, "ws-"+testExecutorName, WorkspaceRunnerName(testExecutorName))
 	long := WorkspaceRunnerName(strings.Repeat("a", 80))
 	assert.Len(t, long, validation.DNS1123LabelMaxLength)
@@ -289,6 +301,8 @@ func TestNeedyRunnerNamesAreDNSLabels(t *testing.T) {
 }
 
 func TestNeedyReplacesPrefixedSecrets(t *testing.T) {
+	t.Parallel()
+
 	prefixed := "needy-runner.ws-" + testExecutorName + "." + strings.Repeat("a", 64)
 	old := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: ExecutorSecretName(testExecutorName), Namespace: testNamespace},

@@ -28,8 +28,12 @@ func accessFixture(t *testing.T) (*runtime.Scheme, *repositoriesv1alpha1.Worktre
 }
 
 func TestMountAdmissionLosesCASRaceToDeletionFence(t *testing.T) {
+	t.Parallel()
+
 	for _, deleting := range []bool{false, true} {
 		t.Run(map[bool]string{false: "storage-fence", true: "kubernetes-delete"}[deleting], func(t *testing.T) {
+			t.Parallel()
+
 			scheme, worktree, workspace := accessFixture(t)
 			injected := false
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, workspace).WithInterceptorFuncs(interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
@@ -66,6 +70,8 @@ func TestMountAdmissionLosesCASRaceToDeletionFence(t *testing.T) {
 }
 
 func TestAdmittedCreatorSurvivesFenceUntilExplicitRelease(t *testing.T) {
+	t.Parallel()
+
 	scheme, worktree, workspace := accessFixture(t)
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, workspace).Build()
 	gate := MountAccess{Client: kube, Reader: kube}
@@ -96,6 +102,8 @@ func TestAdmittedCreatorSurvivesFenceUntilExplicitRelease(t *testing.T) {
 }
 
 func TestReleaseOnlyTouchesExplicitCandidatesAndPreservesOtherMounts(t *testing.T) {
+	t.Parallel()
+
 	scheme, removed, workspace := accessFixture(t)
 	kept := removed.DeepCopy()
 	kept.Name, kept.UID = "kept", "kept-uid"
@@ -136,6 +144,8 @@ func TestReleaseOnlyTouchesExplicitCandidatesAndPreservesOtherMounts(t *testing.
 }
 
 func TestLegacyMountAnnotationsAreReadAndMigratedOnWrite(t *testing.T) {
+	t.Parallel()
+
 	scheme, worktree, workspace := accessFixture(t)
 	worktree.Annotations = map[string]string{legacyMountHoldersAnnotation: `{"consumer-uid/consumer":true}`}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, workspace).Build()
@@ -161,6 +171,8 @@ func TestLegacyMountAnnotationsAreReadAndMigratedOnWrite(t *testing.T) {
 }
 
 func TestWritersAreExclusiveAndRetainDowngrades(t *testing.T) {
+	t.Parallel()
+
 	scheme, worktree, workspace := accessFixture(t)
 	other := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: workspace.Namespace, UID: "other-uid"}}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, workspace, other).Build()
@@ -188,6 +200,8 @@ func TestWritersAreExclusiveAndRetainDowngrades(t *testing.T) {
 }
 
 func TestAdmitReportsHeldWriterAfterDeletionStarts(t *testing.T) {
+	t.Parallel()
+
 	scheme, worktree, workspace := accessFixture(t)
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, workspace).Build()
 	gate := MountAccess{Client: kube, Reader: kube}

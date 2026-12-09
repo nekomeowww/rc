@@ -138,6 +138,7 @@ func prepareTestActivationDir(t *testing.T) string {
 	return directory
 }
 
+//nolint:paralleltest // prepareTestActivationDir calls t.Setenv
 func TestEnvaCommand(t *testing.T) {
 	directory := prepareTestActivationDir(t)
 

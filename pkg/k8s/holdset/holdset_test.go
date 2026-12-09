@@ -67,6 +67,8 @@ func annotationStore(c client.Client, target *corev1.ConfigMap) AnnotationStore 
 }
 
 func TestAcquireLosesCASRaceToClose(t *testing.T) {
+	t.Parallel()
+
 	target := owner("target")
 	injected := false
 
@@ -112,6 +114,8 @@ func TestAcquireLosesCASRaceToClose(t *testing.T) {
 }
 
 func TestAdmittedHolderSurvivesCloseUntilRelease(t *testing.T) {
+	t.Parallel()
+
 	target := owner("target")
 	kube := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(target).Build()
 	store := annotationStore(kube, target)
@@ -144,6 +148,8 @@ func TestAdmittedHolderSurvivesCloseUntilRelease(t *testing.T) {
 }
 
 func TestStoreTreatsAnotherIncarnationAsAbsent(t *testing.T) {
+	t.Parallel()
+
 	target := owner("target")
 	kube := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(target).Build()
 	stale := annotationStore(kube, target)
@@ -157,6 +163,8 @@ func TestStoreTreatsAnotherIncarnationAsAbsent(t *testing.T) {
 }
 
 func TestConcurrentWritersAdmitExactlyOne(t *testing.T) {
+	t.Parallel()
+
 	scheme := testScheme(t)
 	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
 	store := LeaseStore{
@@ -214,6 +222,8 @@ func TestConcurrentWritersAdmitExactlyOne(t *testing.T) {
 }
 
 func TestSweepRemovesOnlyStaleHolders(t *testing.T) {
+	t.Parallel()
+
 	target := owner("target")
 	kube := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(target).Build()
 
@@ -235,6 +245,8 @@ func TestSweepRemovesOnlyStaleHolders(t *testing.T) {
 }
 
 func TestSaveDropsLegacyAnnotations(t *testing.T) {
+	t.Parallel()
+
 	target := owner("target")
 	target.Annotations = map[string]string{"example.test/legacy": "{}", "unrelated": "kept"}
 	kube := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(target).Build()

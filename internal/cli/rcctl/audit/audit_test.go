@@ -64,6 +64,8 @@ func scanReport(t *testing.T, kube client.Client) Report {
 }
 
 func TestPartialVisibilityIsUnknown(t *testing.T) {
+	t.Parallel()
+
 	base := fixtureClient(t, terminalRecord("done"), &repositoriesv1alpha1.Worktree{ObjectMeta: fixtureMeta("idle")})
 	kube := interceptor.NewClient(base, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 		if _, ok := list.(*workspacesv1alpha1.WorkspaceList); ok {
@@ -82,6 +84,8 @@ func TestPartialVisibilityIsUnknown(t *testing.T) {
 }
 
 func TestWorktreeSafetyExcludesRecentExecLocksHoldersAndMounts(t *testing.T) {
+	t.Parallel()
+
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: fixtureMeta(testWorktree)}
 
 	for name, related := range map[string]client.Object{
@@ -90,6 +94,8 @@ func TestWorktreeSafetyExcludesRecentExecLocksHoldersAndMounts(t *testing.T) {
 		"recent-exec":     &repositoriesv1alpha1.WorktreeExec{ObjectMeta: fixtureMeta("exec"), Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: testWorktree}}, Status: repositoriesv1alpha1.WorktreeExecStatus{CompletedAt: new(metav1.NewTime(auditNow)), Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeExecConditionSucceeded, Status: metav1.ConditionFalse, LastTransitionTime: metav1.NewTime(auditNow)}}}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			report := scanReport(t, fixtureClient(t, worktree.DeepCopy(), related))
 			for _, finding := range report.Findings {
 				assert.NotEqual(t, "UnreferencedWorktree", finding.Code)
@@ -102,6 +108,8 @@ func TestWorktreeSafetyExcludesRecentExecLocksHoldersAndMounts(t *testing.T) {
 		"used-by": {UsedBy: []repositoriesv1alpha1.UsageReference{{Kind: worktreeExecKind, Name: "writer", UID: "writer-uid", Mode: "write"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			held := worktree.DeepCopy()
 			held.Status = status
 
@@ -114,6 +122,8 @@ func TestWorktreeSafetyExcludesRecentExecLocksHoldersAndMounts(t *testing.T) {
 }
 
 func TestStaleProvisioningEventCannotDiagnoseReplacementPVC(t *testing.T) {
+	t.Parallel()
+
 	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: fixtureMeta("pending"), Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending}}
 	event := &corev1.Event{ObjectMeta: fixtureMeta("event"), Reason: "ProvisioningFailed", InvolvedObject: corev1.ObjectReference{APIVersion: "v1", Kind: pvcKind, Namespace: testNamespace, Name: pvc.Name, UID: "previous-uid"}}
 
@@ -124,6 +134,8 @@ func TestStaleProvisioningEventCannotDiagnoseReplacementPVC(t *testing.T) {
 }
 
 func TestLongUnhealthyAndLargeStorageAreEvidenceNotDeletePermission(t *testing.T) {
+	t.Parallel()
+
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: fixtureMeta(testWorktree), Status: repositoriesv1alpha1.WorktreeStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionFalse, Reason: "BootstrapFailed", LastTransitionTime: metav1.NewTime(auditNow.Add(-time.Hour))}}}}
 	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: fixtureMeta(testWorktree), Spec: corev1.PersistentVolumeClaimSpec{Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("200Gi")}}}}
 	report := scanReport(t, fixtureClient(t, worktree, pvc))
@@ -139,6 +151,8 @@ func TestLongUnhealthyAndLargeStorageAreEvidenceNotDeletePermission(t *testing.T
 }
 
 func TestDataResourcesStayInDoctorOnly(t *testing.T) {
+	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta(testWorkspaceName), Spec: workspacesv1alpha1.WorkspaceSpec{OS: "darwin"}}
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: fixtureMeta(testWorktree), Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: testWorktree, Conditions: []metav1.Condition{
 		{Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionFalse, Reason: repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict, Message: "PVC is controlled by another object", LastTransitionTime: metav1.NewTime(auditNow)},
@@ -155,6 +169,8 @@ func TestDataResourcesStayInDoctorOnly(t *testing.T) {
 }
 
 func TestDoctorAttributesRepositoryHolders(t *testing.T) {
+	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta(testWorkspaceName)}
 	repository := &repositoriesv1alpha1.Repository{ObjectMeta: fixtureMeta("source")}
 	deleting := metav1.NewTime(auditNow.Add(-time.Minute))

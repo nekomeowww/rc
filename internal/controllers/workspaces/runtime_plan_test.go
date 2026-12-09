@@ -27,6 +27,8 @@ import (
 const runtimePlanPodName = "runtime"
 
 func TestTerminalRuntimePlanIgnoresOtherStates(t *testing.T) {
+	t.Parallel()
+
 	require.Nil(t, planTerminalRuntime(nil, false))
 
 	for _, phase := range []corev1.PodPhase{"", corev1.PodPending, corev1.PodRunning, corev1.PodUnknown} {
@@ -36,6 +38,8 @@ func TestTerminalRuntimePlanIgnoresOtherStates(t *testing.T) {
 }
 
 func TestTerminalRuntimePlanWaitsForBoundExecutions(t *testing.T) {
+	t.Parallel()
+
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: runtimePlanPodName, UID: "first"}, Status: corev1.PodStatus{Phase: corev1.PodFailed}}
 	before := pod.DeepCopy()
 	plan := planTerminalRuntime(pod, true)
@@ -47,6 +51,8 @@ func TestTerminalRuntimePlanWaitsForBoundExecutions(t *testing.T) {
 }
 
 func TestRuntimeDiagnosisRetainsGracefulEvictionAndInitializerExit(t *testing.T) {
+	t.Parallel()
+
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: runtimePlanPodName, UID: "uid"},
 		Spec:       corev1.PodSpec{NodeName: "disk-pressure-node"},

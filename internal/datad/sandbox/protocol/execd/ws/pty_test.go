@@ -33,6 +33,8 @@ import (
 )
 
 func TestWebSocketPTYInteractiveAndResize(t *testing.T) {
+	t.Parallel()
+
 	tmp := t.TempDir()
 	homeDir := filepath.Join(tmp, "home")
 	require.NoError(t, os.MkdirAll(homeDir, 0o755))

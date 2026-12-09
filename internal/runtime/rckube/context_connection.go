@@ -28,11 +28,7 @@ func (connection *contextConnection) Read(data []byte) (int, error) {
 		return n, connection.ctx.Err() //nolint:wrapcheck // preserve context cancellation error on net.Conn
 	}
 
-	if err != nil {
-		return n, fmt.Errorf("read: %w", err)
-	}
-
-	return n, nil
+	return n, err //nolint:wrapcheck // io.Reader contract requires returning bare io.EOF on net.Conn.
 }
 
 func (connection *contextConnection) Write(data []byte) (int, error) {
@@ -41,11 +37,7 @@ func (connection *contextConnection) Write(data []byte) (int, error) {
 		return n, connection.ctx.Err() //nolint:wrapcheck // preserve context cancellation error on net.Conn
 	}
 
-	if err != nil {
-		return n, fmt.Errorf("write: %w", err)
-	}
-
-	return n, nil
+	return n, err //nolint:wrapcheck // net.Conn.Write must preserve underlying transport errors.
 }
 
 func (connection *contextConnection) Close() error {

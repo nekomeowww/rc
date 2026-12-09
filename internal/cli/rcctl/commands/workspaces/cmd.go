@@ -33,11 +33,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/duration"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/transport/spdy"
 	"k8s.io/client-go/util/retry"
@@ -215,9 +212,9 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			// A Home environment provides the home volume; without one the
 			// Workspace keeps its own storage.
 			if (placement == nil || placement.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix) && osName != darwinOSName {
-				size, err := resource.ParseQuantity(options.size)
-				if err != nil || size.Sign() <= 0 {
-					return errors.New("parse --size: value must be a positive Kubernetes quantity")
+				size, err := command.ParsePositiveSize(options.size)
+				if err != nil {
+					return fmt.Errorf("parse --size: %w", err)
 				}
 
 				workspace.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: options.storageClass, Size: size}
@@ -1246,10 +1243,7 @@ func workspaceListTable(workspaces []workspacesv1alpha1.Workspace, now time.Time
 		ready := meta.IsStatusConditionTrue(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		environment := workspaceEnvironmentSummary(workspace.Spec.Environments)
 
-		age := "<unknown>"
-		if !workspace.CreationTimestamp.IsZero() {
-			age = duration.HumanDuration(now.Sub(workspace.CreationTimestamp.Time))
-		}
+		age := clioutput.FormatAge(workspace.CreationTimestamp.Time, now)
 
 		rows = append(rows, []any{
 			workspace.Name, clioutput.ValueOrDash(string(workspace.Spec.DesiredState)), ready, workspace.Spec.EffectiveRetentionPolicy(),
@@ -1522,7 +1516,7 @@ func waitWorkspaceReady(ctx context.Context, kubeClient client.Client, workspace
 func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace, generation int64, warn func(string)) error {
 	unschedulable := ""
 
-	err := wait.PollUntilContextCancel(ctx, 300*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+	err := command.WaitUntil(ctx, command.DefaultPollInterval, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.Workspace)
 
 		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)

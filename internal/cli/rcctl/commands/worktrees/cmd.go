@@ -207,8 +207,8 @@ func worktreeListRows(items []repositoriesv1alpha1.Worktree) []worktreeListRow {
 		worktree := &items[index]
 		rows = append(rows, worktreeListRow{
 			name: worktree.Name, ready: meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady),
-			repository: worktreeValueOrDash(worktree.Spec.RepositoryRef.Name), volume: worktreeValueOrDash(worktree.Status.VolumeClaimName),
-			path: worktreeValueOrDash(worktree.Status.WorktreePath),
+			repository: clioutput.ValueOrDash(worktree.Spec.RepositoryRef.Name), volume: clioutput.ValueOrDash(worktree.Status.VolumeClaimName),
+			path: clioutput.ValueOrDash(worktree.Status.WorktreePath),
 		})
 	}
 
@@ -271,14 +271,6 @@ func worktreeDetailFields(worktree *repositoriesv1alpha1.Worktree) []clioutput.F
 		{Name: "Bootstrap Job", Value: clioutput.ValueOrDash(worktree.Status.JobName)},
 		{Name: "Conditions", Value: clioutput.Conditions(worktree.Status.Conditions)},
 	}
-}
-
-func worktreeValueOrDash(value string) string {
-	if value == "" {
-		return "-"
-	}
-
-	return value
 }
 
 // NewCommand creates the Worktree command group.

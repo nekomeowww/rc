@@ -144,10 +144,11 @@ func TestWriteBuildLogs(t *testing.T) {
 		environment.Status.Build = &workspacesv1alpha1.EnvironmentBuildStatus{
 			PodName: testBuildPod,
 		}
-		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment, pod).Build()
+		subtestPod := pod.DeepCopy()
+		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment, subtestPod).Build()
 		output := new(bytes.Buffer)
 
-		require.NoError(t, writeBuildLogs(context.Background(), kube, kubernetesfake.NewClientset(pod), key, logsOptions{}, output))
+		require.NoError(t, writeBuildLogs(context.Background(), kube, kubernetesfake.NewClientset(subtestPod.DeepCopy()), key, logsOptions{}, output))
 
 		// The fake clientset answers every log request with "fake logs".
 		assert.Equal(t, "==> prepare <==\nfake logs==> run <==\nfake logs", output.String())
@@ -160,10 +161,11 @@ func TestWriteBuildLogs(t *testing.T) {
 		environment.Status.Build = &workspacesv1alpha1.EnvironmentBuildStatus{
 			PodName: testBuildPod,
 		}
-		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment, pod).Build()
+		subtestPod := pod.DeepCopy()
+		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment, subtestPod).Build()
 		output := new(bytes.Buffer)
 
-		require.NoError(t, writeBuildLogs(context.Background(), kube, kubernetesfake.NewClientset(pod), key, logsOptions{container: "run"}, output))
+		require.NoError(t, writeBuildLogs(context.Background(), kube, kubernetesfake.NewClientset(subtestPod.DeepCopy()), key, logsOptions{container: "run"}, output))
 
 		assert.Equal(t, "fake logs", output.String())
 	})

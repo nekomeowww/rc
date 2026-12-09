@@ -29,10 +29,7 @@ import (
 	"github.com/spf13/pflag"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/duration"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
@@ -621,16 +618,16 @@ func resolveWorktrees(ctx context.Context, kubeClient client.Client, namespace s
 }
 
 func temporaryStorage(options runOptions) (*workspacesv1alpha1.PersistentStorageSpec, error) {
-	size, err := resource.ParseQuantity(options.size)
-	if err != nil || size.Sign() <= 0 {
-		return nil, errors.New("parse --size: value must be a positive Kubernetes quantity")
+	size, err := command.ParsePositiveSize(options.size)
+	if err != nil {
+		return nil, fmt.Errorf("parse --size: %w", err)
 	}
 
 	return &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: options.storageClass, Size: size}, nil
 }
 
 func waitWorkspaceReady(ctx context.Context, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace) error {
-	return wait.PollUntilContextCancel(ctx, 300*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+	return command.WaitUntil(ctx, command.DefaultPollInterval, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.Workspace)
 
 		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)
@@ -914,15 +911,14 @@ func processListTable(processes []workspaceservice.InventoryProcess, includeName
 
 	rows := make([][]any, 0, len(processes))
 	for _, process := range processes {
-		exit := "-"
-		if process.ExitCode != nil {
-			exit = strconv.Itoa(int(*process.ExitCode))
+		exit := clioutput.PtrOrDash(process.ExitCode)
+
+		var startedAt time.Time
+		if process.StartedAt != nil {
+			startedAt = *process.StartedAt
 		}
 
-		age := "<unknown>"
-		if process.StartedAt != nil {
-			age = duration.HumanDuration(now.Sub(*process.StartedAt))
-		}
+		age := clioutput.FormatAge(startedAt, now)
 
 		row := make([]any, 0, len(columns))
 		if includeNamespace {
@@ -978,7 +974,7 @@ func historyDetailFields(process workspaceservice.InventoryProcess) []clioutput.
 		{Name: "Phase", Value: clioutput.ValueOrDash(process.DisplayPhase())},
 		{Name: "Started", Value: started},
 		{Name: "Completed", Value: completed},
-		{Name: "Exit code", Value: exitCodeOrDash(process.ExitCode)},
+		{Name: "Exit code", Value: clioutput.PtrOrDash(process.ExitCode)},
 		{Name: "Termination reason", Value: clioutput.ValueOrDash(process.Reason)},
 		{Name: "Record", Value: "supervisor history (no WorkspaceExec)"},
 	}
@@ -1003,7 +999,7 @@ func processDetailFields(process *workspacesv1alpha1.WorkspaceExec) []clioutput.
 		{Name: "Runtime Pod", Value: clioutput.ValueOrDash(process.Status.RuntimePodName)},
 		{Name: "Started", Value: clioutput.OptionalTimestamp(process.Status.StartedAt)},
 		{Name: "Completed", Value: clioutput.OptionalTimestamp(process.Status.CompletedAt)},
-		{Name: "Exit code", Value: exitCodeOrDash(process.Status.ExitCode)},
+		{Name: "Exit code", Value: clioutput.PtrOrDash(process.Status.ExitCode)},
 		{Name: "Termination reason", Value: clioutput.ValueOrDash(process.Status.TerminationReason)},
 		{Name: "Transcript", Value: clioutput.ValueOrDash(process.Status.TranscriptPath)},
 		{Name: "Conditions", Value: clioutput.Conditions(process.Status.Conditions)},
@@ -1048,14 +1044,6 @@ func processEnvironmentNames(environment []workspacesv1alpha1.ProcessEnvironment
 	}
 
 	return clioutput.ValueOrDash(strings.Join(names, ", "))
-}
-
-func exitCodeOrDash(exitCode *int32) string {
-	if exitCode == nil {
-		return "-"
-	}
-
-	return strconv.Itoa(int(*exitCode))
 }
 
 func processClient(kubeconfigFlags *kubeconfig.Flags) (*workspaceservice.ProcessClient, string, error) {

@@ -16,10 +16,28 @@ specific language governing permissions and limitations under the License.
 package command
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
+
+// ParsePositiveSize parses raw as a strictly positive Kubernetes resource quantity.
+func ParsePositiveSize(raw string) (resource.Quantity, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return resource.Quantity{}, errors.New("value must be a positive Kubernetes quantity")
+	}
+
+	quantity, err := resource.ParseQuantity(trimmed)
+	if err != nil || quantity.Sign() <= 0 {
+		return resource.Quantity{}, errors.New("value must be a positive Kubernetes quantity")
+	}
+
+	return quantity, nil
+}
 
 // ParseAccessModes validates PersistentVolumeClaim access modes supplied by a
 // repeatable StringSlice flag.

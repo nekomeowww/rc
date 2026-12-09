@@ -5,7 +5,6 @@ import (
 
 	"github.com/spf13/pflag"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // ComputeOptions holds the CPU and memory requests and limits of a Workspace
@@ -44,9 +43,9 @@ func (options *ComputeOptions) ResourceRequirements() (corev1.ResourceRequiremen
 			continue
 		}
 
-		quantity, err := resource.ParseQuantity(entry.value)
-		if err != nil || quantity.Sign() <= 0 {
-			return corev1.ResourceRequirements{}, fmt.Errorf("parse %s: value must be a positive Kubernetes quantity", entry.flag)
+		quantity, err := ParsePositiveSize(entry.value)
+		if err != nil {
+			return corev1.ResourceRequirements{}, fmt.Errorf("parse %s: %w", entry.flag, err)
 		}
 
 		if *entry.list == nil {

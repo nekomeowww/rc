@@ -17,7 +17,6 @@ limitations under the License.
 package environments
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -32,9 +31,7 @@ import (
 	"golang.org/x/term"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -176,9 +173,9 @@ func createEnvironment(
 		return nil, err
 	}
 
-	size, err := resource.ParseQuantity(options.size)
-	if err != nil || size.Sign() <= 0 {
-		return nil, errors.New("parse --size: value must be a positive Kubernetes quantity")
+	size, err := command.ParsePositiveSize(options.size)
+	if err != nil {
+		return nil, fmt.Errorf("parse --size: %w", err)
 	}
 
 	scope := workspacesv1alpha1.EnvironmentScope(options.scope)
@@ -614,7 +611,7 @@ func deleteEnvironment(ctx context.Context, kube client.Client, key client.Objec
 			return fmt.Errorf("refusing to delete WorkspaceEnvironment %q without confirmation: standard input is not a terminal; pass --yes", key.Name)
 		}
 
-		accepted, err := confirm(status, bufio.NewReader(input), fmt.Sprintf("Delete WorkspaceEnvironment %s with its revisions and volumes? [y/N] ", key.Name))
+		accepted, err := command.PromptConfirm(input, status, fmt.Sprintf("Delete WorkspaceEnvironment %s with its revisions and volumes? [y/N] ", key.Name))
 		if err != nil || !accepted {
 			return err
 		}
@@ -637,7 +634,7 @@ func newDefaultCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 }
 
 func waitEnvironmentReady(ctx context.Context, kubeClient client.Client, environment *workspacesv1alpha1.WorkspaceEnvironment) error {
-	return wait.PollUntilContextCancel(ctx, 300*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+	return command.WaitUntil(ctx, command.DefaultPollInterval, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.WorkspaceEnvironment)
 
 		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(environment), current)

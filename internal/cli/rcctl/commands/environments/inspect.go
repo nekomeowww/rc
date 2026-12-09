@@ -32,7 +32,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/duration"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -78,10 +77,7 @@ func environmentListTable(environments []workspacesv1alpha1.WorkspaceEnvironment
 	rows := make([][]any, 0, len(environments))
 
 	for _, environment := range environments {
-		age := "<unknown>"
-		if !environment.CreationTimestamp.IsZero() {
-			age = duration.HumanDuration(now.Sub(environment.CreationTimestamp.Time))
-		}
+		age := clioutput.FormatAge(environment.CreationTimestamp.Time, now)
 
 		rows = append(rows, []any{
 			environment.Name,

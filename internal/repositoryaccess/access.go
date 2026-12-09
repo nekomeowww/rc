@@ -188,7 +188,7 @@ func (g Gate) Acquire(ctx context.Context, repository *repositoriesv1alpha1.Repo
 
 	err = g.Reader.Get(ctx, client.ObjectKeyFromObject(repository), current)
 	if err != nil {
-		return Reserved, err
+		return Reserved, fmt.Errorf("get: %w", err)
 	}
 
 	condition := meta.FindStatusCondition(current.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
@@ -261,7 +261,7 @@ func (g Gate) consumersStopped(ctx context.Context, repository *repositoriesv1al
 
 		err := g.Reader.List(ctx, pods, client.InNamespace(repository.Namespace))
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("list: %w", err)
 		}
 
 		for _, pod := range pods.Items {
@@ -282,7 +282,7 @@ func (g Gate) consumersStopped(ctx context.Context, repository *repositoriesv1al
 
 		err := g.Reader.List(ctx, claims, client.InNamespace(repository.Namespace))
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("list: %w", err)
 		}
 
 		for _, claim := range claims.Items {

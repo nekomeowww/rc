@@ -348,30 +348,30 @@ func containerChangePath(local string) string {
 // toContainerAbs converts an OS absolute path (such as /home/user/.bashrc or
 // C:\Users\user\.bashrc) or a slash-absolute container path (/var/tmp/rc) to
 // a clean fspath.Abs. It returns false for relative paths and globs.
-func toContainerAbs(p string) (fspath.Abs, bool) {
-	if p == "" {
+func toContainerAbs(val string) (fspath.Abs, bool) {
+	if val == "" {
 		return fspath.Abs{}, false
 	}
 
-	if vol := filepath.VolumeName(p); vol != "" {
-		abs, err := fspath.NewAbsFromLocal(vol+string(filepath.Separator), filepath.Clean(p))
+	if vol := filepath.VolumeName(val); vol != "" {
+		abs, err := fspath.NewAbsFromLocal(vol+string(filepath.Separator), filepath.Clean(val))
 		return abs, err == nil
 	}
 
-	if hasDriveRoot(p) {
-		rest := strings.ReplaceAll(p[2:], `\`, "/")
+	if hasDriveRoot(val) {
+		rest := strings.ReplaceAll(val[2:], `\`, "/")
 		abs, err := fspath.NewAbs(slashpath.Clean(rest))
 
 		return abs, err == nil
 	}
 
-	if strings.HasPrefix(p, "/") {
-		abs, err := fspath.NewAbs(slashpath.Clean(p))
+	if strings.HasPrefix(val, "/") {
+		abs, err := fspath.NewAbs(slashpath.Clean(val))
 		return abs, err == nil
 	}
 
-	if filepath.IsAbs(p) {
-		abs, err := fspath.NewAbsFromLocal(string(filepath.Separator), filepath.Clean(p))
+	if filepath.IsAbs(val) {
+		abs, err := fspath.NewAbsFromLocal(string(filepath.Separator), filepath.Clean(val))
 		return abs, err == nil
 	}
 
@@ -402,7 +402,12 @@ func (snapshot *RootSnapshot) Save(path string) error {
 		return fmt.Errorf("encode snapshot: %w", err)
 	}
 
-	return file.Close()
+	wrapErr := file.Close()
+	if wrapErr != nil {
+		return fmt.Errorf("close: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // ReadRootSnapshot reads the snapshot that Save wrote to path. A missing

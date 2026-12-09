@@ -34,8 +34,6 @@ linters:
     - mnd
     - nilnil
     - testpackage
-    - varnamelen
-    - wrapcheck
 
     # Context-propagation rules with high false positives in K8s/CLI builders.
     - containedctx
@@ -53,6 +51,69 @@ linters:
       default-signifies-exhaustive: true
     nestif:
       min-complexity: 8
+    varnamelen:
+      max-distance: 20
+      min-name-length: 3
+      ignore-type-assert-ok: true
+      ignore-map-index-ok: true
+      ignore-chan-recv-ok: true
+      ignore-names:
+        - err
+        - ok
+        - id
+        - ns
+        - ip
+        - fd
+        - fs
+        - ch
+        - ln
+        - ca
+        - td
+        - ws
+        - gw
+        - tb
+        - mu
+        - wg
+        - fn
+        - op
+        - at
+        - to
+        - by
+        - in
+        - ev
+        - os
+        - kv
+        - wd
+        - i
+        - j
+        - k
+        - v
+        - n
+      ignore-decls:
+        - c echo.Context
+        - c *echo.Context
+        - w http.ResponseWriter
+        - r *http.Request
+        - w io.Writer
+        - r io.Reader
+        - b bytes.Buffer
+        - b strings.Builder
+        - f *os.File
+        - tr *tar.Reader
+        - tw *tar.Writer
+        - t *testing.T
+        - t testing.TB
+    wrapcheck:
+      ignore-package-globs:
+        - github.com/nekomeowww/rc/*
+      extra-ignore-sigs:
+        - client.IgnoreNotFound(
+        - connectrpc.com/connect/v2.NewError(
+        - retry.RetryOnConflict(
+        - wait.PollUntilContextCancel(
+        - echo.NewHTTPError(
+        - .WriteHTTP(
+        - .Complete(
     tagliatelle:
       case:
         rules:
@@ -106,6 +167,8 @@ linters:
       - linters:
           - dupl
           - noctx
+          - wrapcheck
+          - varnamelen
         path: _test\.go$
       - linters:
           - noctx

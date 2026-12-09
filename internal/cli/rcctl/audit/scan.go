@@ -64,7 +64,7 @@ func scanInventory(ctx context.Context, reader client.Reader, namespace string, 
 	for _, list := range evidenceLists() {
 		err := ctx.Err()
 		if err != nil {
-			return Inventory{}, err
+			return Inventory{}, fmt.Errorf("err: %w", err)
 		}
 
 		gvk := list.GetObjectKind().GroupVersionKind()
@@ -88,7 +88,7 @@ func scanInventory(ctx context.Context, reader client.Reader, namespace string, 
 				return nil
 			})
 			if err != nil {
-				return Inventory{}, err
+				return Inventory{}, fmt.Errorf("each list item: %w", err)
 			}
 		}
 
@@ -158,65 +158,65 @@ func (r *Resource) reference(api, kind, name, relation string) {
 	r.References = append(r.References, Reference{Target: ObjectRef{APIVersion: api, Kind: kind, Namespace: r.Namespace, Name: name}, Relation: relation})
 }
 
-func projectRC(r *Resource, object client.Object) {
-	switch o := object.(type) {
+func projectRC(res *Resource, object client.Object) {
+	switch opts := object.(type) {
 	case *repositoriesv1alpha1.Worktree:
-		r.Conditions, r.ObservedGeneration, r.Locked = o.Status.Conditions, o.Status.ObservedGeneration, o.Spec.Lock
-		r.reference(repoAPI, repositoryKind, o.Spec.RepositoryRef.Name, "source")
-		r.storage(o.Status.VolumeClaimName)
-		r.reference("batch/v1", jobKind, o.Status.JobName, "bootstrap")
-		r.holders(o.Status.UsedBy)
+		res.Conditions, res.ObservedGeneration, res.Locked = opts.Status.Conditions, opts.Status.ObservedGeneration, opts.Spec.Lock
+		res.reference(repoAPI, repositoryKind, opts.Spec.RepositoryRef.Name, "source")
+		res.storage(opts.Status.VolumeClaimName)
+		res.reference("batch/v1", jobKind, opts.Status.JobName, "bootstrap")
+		res.holders(opts.Status.UsedBy)
 	case *repositoriesv1alpha1.Repository:
-		r.Conditions, r.ObservedGeneration = o.Status.Conditions, o.Status.ObservedGeneration
-		r.storage(o.Status.VolumeClaimName)
+		res.Conditions, res.ObservedGeneration = opts.Status.Conditions, opts.Status.ObservedGeneration
+		res.storage(opts.Status.VolumeClaimName)
 
-		if o.Status.Access != nil {
-			r.holders(o.Status.Access.Holders)
+		if opts.Status.Access != nil {
+			res.holders(opts.Status.Access.Holders)
 		}
 	case *workspacesv1alpha1.Workspace:
-		r.Conditions, r.ObservedGeneration, r.Phase = o.Status.Conditions, o.Status.ObservedGeneration, string(o.Spec.DesiredState)
-		r.Lifecycle = o.Status.Lifecycle
+		res.Conditions, res.ObservedGeneration, res.Phase = opts.Status.Conditions, opts.Status.ObservedGeneration, string(opts.Spec.DesiredState)
+		res.Lifecycle = opts.Status.Lifecycle
 		// Darwin Workspaces use node-local host storage and publish no PVC.
-		if o.Spec.OS != corev1.OSName("darwin") {
-			r.storage(o.Status.HomeVolumeClaimName)
+		if opts.Spec.OS != corev1.OSName("darwin") {
+			res.storage(opts.Status.HomeVolumeClaimName)
 		}
 
-		r.reference("v1", podKind, o.Status.RuntimePodName, runtimeRelation)
+		res.reference("v1", podKind, opts.Status.RuntimePodName, runtimeRelation)
 
-		for _, mount := range o.Spec.Mounts {
+		for _, mount := range opts.Spec.Mounts {
 			if mount.WorktreeRef != nil {
-				r.reference(repoAPI, worktreeKind, mount.WorktreeRef.Name, mountRelation)
+				res.reference(repoAPI, worktreeKind, mount.WorktreeRef.Name, mountRelation)
 			}
 
 			if mount.RepositoryRef != nil {
-				r.reference(repoAPI, repositoryKind, mount.RepositoryRef.Name, mountRelation)
+				res.reference(repoAPI, repositoryKind, mount.RepositoryRef.Name, mountRelation)
 			}
 		}
 	case *workspacesv1alpha1.WorkspaceEnvironment:
-		r.Conditions, r.ObservedGeneration = o.Status.Conditions, o.Status.ObservedGeneration
-		r.reference("v1", pvcKind, o.Status.CurrentVolumeClaimName, pvcRelation)
-		r.reference("v1", pvcKind, o.Status.DraftVolumeClaimName, pvcRelation)
-		r.reference("v1", podKind, o.Status.EditorPodName, runtimeRelation)
+		res.Conditions, res.ObservedGeneration = opts.Status.Conditions, opts.Status.ObservedGeneration
+		res.reference("v1", pvcKind, opts.Status.CurrentVolumeClaimName, pvcRelation)
+		res.reference("v1", pvcKind, opts.Status.DraftVolumeClaimName, pvcRelation)
+		res.reference("v1", podKind, opts.Status.EditorPodName, runtimeRelation)
 	case *workspacesv1alpha1.WorkspaceExec:
-		r.Conditions, r.ObservedGeneration = o.Status.Conditions, o.Status.ObservedGeneration
-		r.Phase, r.CompletedAt, r.AttachedClients = string(o.Status.Phase), o.Status.CompletedAt, o.Status.AttachedClients
-		r.Terminal = o.Status.Phase.Terminal()
-		r.reference(workspaceAPI, string(o.Spec.TargetRef.Kind), o.Spec.TargetRef.Name, "execution")
+		res.Conditions, res.ObservedGeneration = opts.Status.Conditions, opts.Status.ObservedGeneration
+		res.Phase, res.CompletedAt, res.AttachedClients = string(opts.Status.Phase), opts.Status.CompletedAt, opts.Status.AttachedClients
+		res.Terminal = opts.Status.Phase.Terminal()
+		res.reference(workspaceAPI, string(opts.Spec.TargetRef.Kind), opts.Spec.TargetRef.Name, "execution")
 	case *repositoriesv1alpha1.WorktreeExec:
-		r.Conditions = o.Status.Conditions
-		r.reference(repoAPI, worktreeKind, o.Spec.WorktreeRef.Name, "execution")
-		r.reference("batch/v1", jobKind, o.Status.JobName, "execution-job")
-		projectResult(r, o.Status.CompletedAt)
+		res.Conditions = opts.Status.Conditions
+		res.reference(repoAPI, worktreeKind, opts.Spec.WorktreeRef.Name, "execution")
+		res.reference("batch/v1", jobKind, opts.Status.JobName, "execution-job")
+		projectResult(res, opts.Status.CompletedAt)
 	case *repositoriesv1alpha1.RepositoryExec:
-		r.Conditions = o.Status.Conditions
-		r.reference(repoAPI, repositoryKind, o.Spec.RepositoryRef.Name, "execution")
-		r.reference("batch/v1", jobKind, o.Status.JobName, "execution-job")
-		projectResult(r, o.Status.CompletedAt)
+		res.Conditions = opts.Status.Conditions
+		res.reference(repoAPI, repositoryKind, opts.Spec.RepositoryRef.Name, "execution")
+		res.reference("batch/v1", jobKind, opts.Status.JobName, "execution-job")
+		projectResult(res, opts.Status.CompletedAt)
 	case *repositoriesv1alpha1.RepositorySync:
-		r.Conditions = o.Status.Conditions
-		r.reference(repoAPI, repositoryKind, o.Spec.RepositoryRef.Name, "execution")
-		r.reference("batch/v1", jobKind, o.Status.JobName, "execution-job")
-		projectResult(r, o.Status.CompletedAt)
+		res.Conditions = opts.Status.Conditions
+		res.reference(repoAPI, repositoryKind, opts.Spec.RepositoryRef.Name, "execution")
+		res.reference("batch/v1", jobKind, opts.Status.JobName, "execution-job")
+		projectResult(res, opts.Status.CompletedAt)
 	}
 }
 
@@ -261,39 +261,39 @@ func projectResult(r *Resource, completedAt *metav1.Time) {
 	}
 }
 
-func projectKubernetes(r *Resource, object client.Object) {
-	switch o := object.(type) {
+func projectKubernetes(res *Resource, object client.Object) {
+	switch opts := object.(type) {
 	case *corev1.PersistentVolumeClaim:
-		r.Phase = string(o.Status.Phase)
+		res.Phase = string(opts.Status.Phase)
 
-		if q, ok := o.Spec.Resources.Requests[corev1.ResourceStorage]; ok {
+		if q, ok := opts.Spec.Resources.Requests[corev1.ResourceStorage]; ok {
 			n := q.Value()
-			r.RequestedBytes = &n
+			res.RequestedBytes = &n
 		}
 
-		if q, ok := o.Status.Capacity[corev1.ResourceStorage]; ok {
+		if q, ok := opts.Status.Capacity[corev1.ResourceStorage]; ok {
 			n := q.Value()
-			r.CapacityBytes = &n
+			res.CapacityBytes = &n
 		}
 
-		if o.Spec.StorageClassName != nil {
-			r.StorageClass = *o.Spec.StorageClassName
+		if opts.Spec.StorageClassName != nil {
+			res.StorageClass = *opts.Spec.StorageClassName
 		}
 	case *corev1.Pod:
-		r.Phase, r.Reason, r.Message = string(o.Status.Phase), o.Status.Reason, o.Status.Message
-		r.Terminal = o.Status.Phase == corev1.PodSucceeded || o.Status.Phase == corev1.PodFailed
-		projectVolumes(r, o.Spec.Volumes)
+		res.Phase, res.Reason, res.Message = string(opts.Status.Phase), opts.Status.Reason, opts.Status.Message
+		res.Terminal = opts.Status.Phase == corev1.PodSucceeded || opts.Status.Phase == corev1.PodFailed
+		projectVolumes(res, opts.Spec.Volumes)
 	case *batchv1.Job:
-		for _, c := range o.Status.Conditions {
+		for _, c := range opts.Status.Conditions {
 			if (c.Type == batchv1.JobComplete || c.Type == batchv1.JobFailed) && c.Status == corev1.ConditionTrue {
-				r.Terminal, r.Phase, r.CompletedAt = true, string(c.Type), &c.LastTransitionTime
+				res.Terminal, res.Phase, res.CompletedAt = true, string(c.Type), &c.LastTransitionTime
 			}
 		}
 
-		projectVolumes(r, o.Spec.Template.Spec.Volumes)
+		projectVolumes(res, opts.Spec.Template.Spec.Volumes)
 	case *corev1.Event:
-		r.Reason, r.Phase, r.Message = o.Reason, o.Type, o.Message
-		r.References = append(r.References, Reference{Relation: "event", Target: ObjectRef{APIVersion: o.InvolvedObject.APIVersion, Kind: o.InvolvedObject.Kind, Namespace: o.InvolvedObject.Namespace, Name: o.InvolvedObject.Name, UID: o.InvolvedObject.UID}})
+		res.Reason, res.Phase, res.Message = opts.Reason, opts.Type, opts.Message
+		res.References = append(res.References, Reference{Relation: "event", Target: ObjectRef{APIVersion: opts.InvolvedObject.APIVersion, Kind: opts.InvolvedObject.Kind, Namespace: opts.InvolvedObject.Namespace, Name: opts.InvolvedObject.Name, UID: opts.InvolvedObject.UID}})
 	}
 }
 

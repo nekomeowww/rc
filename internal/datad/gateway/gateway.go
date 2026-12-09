@@ -171,7 +171,7 @@ func WithMetrics(m *metrics.GatewayMetrics) ServerOption {
 
 // NewServer creates a Data Plane Gateway server using Echo routing.
 func NewServer(resolver Resolver, spiffeSource providerspiffe.X509Source, opts ...ServerOption) *Server {
-	s := &Server{
+	srv := &Server{
 		resolver:     resolver,
 		spiffeSource: spiffeSource,
 		now:          time.Now,
@@ -179,67 +179,67 @@ func NewServer(resolver Resolver, spiffeSource providerspiffe.X509Source, opts .
 
 	for _, opt := range opts {
 		if opt != nil {
-			opt(s)
+			opt(srv)
 		}
 	}
 
-	s.insecureTransport = newInsecureTransport()
-	if s.spiffeSource != nil {
-		s.spiffeTransport = newSPIFFETransport(s.spiffeSource)
+	srv.insecureTransport = newInsecureTransport()
+	if srv.spiffeSource != nil {
+		srv.spiffeTransport = newSPIFFETransport(srv.spiffeSource)
 	}
 
-	e := echo.New()
-	e.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
+	elem := echo.New()
+	elem.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
 		Propagators: telemetry.Propagator(),
 		Skipper: func(c *echo.Context) bool {
 			p := c.Request().URL.Path
 			return p == "/healthz" || p == "/readyz"
 		},
 	}))
-	e.Use(telemetry.TraceparentResponseMiddleware())
+	elem.Use(telemetry.TraceparentResponseMiddleware())
 
-	if len(s.corsAllowedOrigins) > 0 {
-		e.Use(middlewares.NewCORS(s.corsAllowedOrigins))
+	if len(srv.corsAllowedOrigins) > 0 {
+		elem.Use(middlewares.NewCORS(srv.corsAllowedOrigins))
 	}
 
-	if s.ipRateLimitRPS > 0 {
-		e.Use(middlewares.NewRateLimit(
-			s.ipRateLimitRPS,
+	if srv.ipRateLimitRPS > 0 {
+		elem.Use(middlewares.NewRateLimit(
+			srv.ipRateLimitRPS,
 			middlewares.NewRateLimitOptions().
-				WithBurst(s.ipRateLimitBurst).
+				WithBurst(srv.ipRateLimitBurst).
 				WithSkipPaths("/healthz", "/readyz"),
 		))
 	}
 
-	if s.bandwidthLimitBPS > 0 {
-		e.Use(middlewares.NewBandwidthLimit(
-			s.bandwidthLimitBPS,
+	if srv.bandwidthLimitBPS > 0 {
+		elem.Use(middlewares.NewBandwidthLimit(
+			srv.bandwidthLimitBPS,
 			middlewares.NewBandwidthLimitOptions().
 				WithSkipPaths("/healthz", "/readyz"),
 		))
 	}
 
-	e.GET("/healthz", echox.Wrap(func(_ *echo.Context) (echox.Response, error) {
+	elem.GET("/healthz", echox.Wrap(func(_ *echo.Context) (echox.Response, error) {
 		return echox.NoContentResponse{Status: http.StatusOK}, nil
 	}))
-	e.GET("/readyz", echox.Wrap(func(_ *echo.Context) (echox.Response, error) {
+	elem.GET("/readyz", echox.Wrap(func(_ *echo.Context) (echox.Response, error) {
 		return echox.NoContentResponse{Status: http.StatusOK}, nil
 	}))
 
-	ws := e.Group("/namespaces/:namespace/workspaces/:name")
-	ws.Any("/execd", s.proxyHandler(protocolExecd))
-	ws.Any("/execd/*", s.proxyHandler(protocolExecd))
-	ws.Any("/envd", s.proxyHandler(protocolEnvd))
-	ws.Any("/envd/*", s.proxyHandler(protocolEnvd))
-	ws.Any("/*", s.proxyHandler(protocolEnvd))
+	ws := elem.Group("/namespaces/:namespace/workspaces/:name")
+	ws.Any("/execd", srv.proxyHandler(protocolExecd))
+	ws.Any("/execd/*", srv.proxyHandler(protocolExecd))
+	ws.Any("/envd", srv.proxyHandler(protocolEnvd))
+	ws.Any("/envd/*", srv.proxyHandler(protocolEnvd))
+	ws.Any("/*", srv.proxyHandler(protocolEnvd))
 
-	if s.hostResolver != nil || s.httpAuth != nil {
-		e.Any("/*", s.hostProxyHandler())
+	if srv.hostResolver != nil || srv.httpAuth != nil {
+		elem.Any("/*", srv.hostProxyHandler())
 	}
 
-	s.echo = e
+	srv.echo = elem
 
-	return s
+	return srv
 }
 
 // Handler returns the root http.Handler for the gateway.
@@ -379,7 +379,11 @@ func (w *statusResponseWriter) Write(p []byte) (int, error) {
 		w.metrics.RecordIO(w.ctx, w.protocol, metrics.IODirectionTransmit, int64(n))
 	}
 
-	return n, err
+	if err != nil {
+		return n, fmt.Errorf("write: %w", err)
+	}
+
+	return n, nil
 }
 
 func (w *statusResponseWriter) Flush() {
@@ -675,7 +679,7 @@ func newSPIFFETransport(src providerspiffe.X509Source) http.RoundTripper {
 
 			rawConn, err := dialer.DialContext(ctx, network, dt.addr)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("dial context: %w", err)
 			}
 
 			tlsCfg := providerspiffe.MTLSClientConfig(src, dt.spiffeID, nil)
@@ -685,7 +689,7 @@ func newSPIFFETransport(src providerspiffe.X509Source) http.RoundTripper {
 			err = tlsConn.HandshakeContext(ctx)
 			if err != nil {
 				_ = rawConn.Close()
-				return nil, err
+				return nil, fmt.Errorf("handshake context: %w", err)
 			}
 
 			return tlsConn, nil
@@ -746,16 +750,16 @@ func SignFileURL(path, operation, username, token string, expiration int64) stri
 }
 
 func (s *Server) verifySignedFileURL(r *http.Request, token string) bool {
-	q := r.URL.Query()
+	query := r.URL.Query()
 
-	sig := q.Get("signature")
+	sig := query.Get("signature")
 	if sig == "" {
 		return false
 	}
 
 	var exp int64
 
-	if rawExp := q.Get("signature_expiration"); rawExp != "" {
+	if rawExp := query.Get("signature_expiration"); rawExp != "" {
 		parsed, err := strconv.ParseInt(rawExp, 10, 64)
 		if err != nil || parsed <= 0 {
 			return false
@@ -773,8 +777,8 @@ func (s *Server) verifySignedFileURL(r *http.Request, token string) bool {
 		op = "write"
 	}
 
-	path := q.Get("path")
-	user := q.Get("username")
+	path := query.Get("path")
+	user := query.Get("username")
 	expected := envd.SignFileURL(path, op, user, token, exp)
 
 	return subtle.ConstantTimeCompare([]byte(sig), []byte(expected)) == 1

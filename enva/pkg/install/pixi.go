@@ -35,14 +35,14 @@ var pixiBuildOnlyEnv = []string{
 // cache in t.CacheDir, so pixi hard-links packages from the cache. Its
 // activation is what `pixi shell-hook --json` reports.
 // Reference: https://github.com/prefix-dev/pixi/blob/v0.86.0/docs/reference/pixi_configuration.md#detached-environments
-func (i *Installer) installPixi(ctx context.Context, u plan.Unit, t Target) (_ *activation.Activation, err error) {
-	dir, err := projectDir(u, t)
+func (i *Installer) installPixi(ctx context.Context, unit plan.Unit, target Target) (_ *activation.Activation, err error) {
+	dir, err := projectDir(unit, target)
 	if err != nil {
 		return nil, err
 	}
 
 	manifest := pixi.ManifestFile
-	if _, ok := u.Inputs[manifest]; !ok {
+	if _, ok := unit.Inputs[manifest]; !ok {
 		manifest = pixi.PyProjectFile
 	}
 
@@ -50,7 +50,7 @@ func (i *Installer) installPixi(ctx context.Context, u plan.Unit, t Target) (_ *
 
 	configDir, err := os.MkdirTemp("", "enva-pixi-config-")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("mkdir temp: %w", err)
 	}
 
 	defer func() {
@@ -58,7 +58,7 @@ func (i *Installer) installPixi(ctx context.Context, u plan.Unit, t Target) (_ *
 	}()
 
 	config, err := toml.Marshal(map[string]string{
-		"detached-environments": t.Dir,
+		"detached-environments": target.Dir,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode pixi config: %w", err)
@@ -68,23 +68,23 @@ func (i *Installer) installPixi(ctx context.Context, u plan.Unit, t Target) (_ *
 
 	err = os.WriteFile(configFile, config, 0o644)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("write file: %w", err)
 	}
 
-	env := withEnv(t.Env, map[string]string{
+	env := withEnv(target.Env, map[string]string{
 		"PIXI_CONFIG_FILE":  configFile,
-		"PIXI_CACHE_DIR":    filepath.Join(t.CacheDir, "pixi"),
-		"RATTLER_CACHE_DIR": filepath.Join(t.CacheDir, "rattler"),
+		"PIXI_CACHE_DIR":    filepath.Join(target.CacheDir, "pixi"),
+		"RATTLER_CACHE_DIR": filepath.Join(target.CacheDir, "rattler"),
 	})
 
 	args := []string{
 		"install",
 	}
-	if u.LockFile != "" {
+	if unit.LockFile != "" {
 		args = append(args, "--locked")
 	}
 
-	args = append(args, "-e", u.Name, "--manifest-path", manifest)
+	args = append(args, "-e", unit.Name, "--manifest-path", manifest)
 
 	_, err = i.run(ctx, dir, env, "pixi", args...)
 	if err != nil {
@@ -95,7 +95,7 @@ func (i *Installer) installPixi(ctx context.Context, u plan.Unit, t Target) (_ *
 		"shell-hook",
 		"--json",
 		"-e",
-		u.Name,
+		unit.Name,
 		"--manifest-path",
 		manifest,
 	)

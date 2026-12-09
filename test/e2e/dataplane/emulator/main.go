@@ -78,7 +78,7 @@ func run() error {
 
 	tmpDir, err := os.MkdirTemp("", "rc-dataplane-e2e-*")
 	if err != nil {
-		return err
+		return fmt.Errorf("mkdir temp: %w", err)
 	}
 
 	defer func() { _ = os.RemoveAll(tmpDir) }()
@@ -92,7 +92,7 @@ func run() error {
 	for _, dir := range []string{homeDir, workspaceDir, stateDir, runDir} {
 		err := os.MkdirAll(dir, 0o755)
 		if err != nil {
-			return err
+			return fmt.Errorf("mkdir all: %w", err)
 		}
 	}
 
@@ -125,7 +125,7 @@ func run() error {
 
 	_, err = rand.Read(rawToken)
 	if err != nil {
-		return err
+		return fmt.Errorf("read: %w", err)
 	}
 
 	token := base64.RawURLEncoding.EncodeToString(rawToken)
@@ -137,17 +137,17 @@ func run() error {
 
 	execdLn, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
-		return err
+		return fmt.Errorf("listen: %w", err)
 	}
 
 	envdLn, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
-		return err
+		return fmt.Errorf("listen: %w", err)
 	}
 
 	gwLn, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
-		return err
+		return fmt.Errorf("listen: %w", err)
 	}
 
 	execdSrv := execdhttp.NewServer(supervisor, homeDir, workspaceDir, "")
@@ -207,7 +207,7 @@ func run() error {
 
 	err = json.NewEncoder(os.Stdout).Encode(info)
 	if err != nil {
-		return err
+		return fmt.Errorf("encode: %w", err)
 	}
 
 	<-ctx.Done()

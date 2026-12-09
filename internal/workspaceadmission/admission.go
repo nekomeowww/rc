@@ -51,7 +51,7 @@ func (g Gate) Admit(ctx context.Context, expected *workspacesv1alpha1.Workspace,
 
 	err := g.Reader.Get(ctx, client.ObjectKeyFromObject(expected), current)
 	if err != nil {
-		return err
+		return fmt.Errorf("get: %w", err)
 	}
 
 	if current.UID != expected.UID {
@@ -100,7 +100,7 @@ func (g Gate) Close(ctx context.Context, workspace *workspacesv1alpha1.Workspace
 
 	err := g.Reader.Get(ctx, client.ObjectKeyFromObject(workspace), confirmed)
 	if err != nil {
-		return err
+		return fmt.Errorf("get: %w", err)
 	}
 
 	if !confirmed.Status.ExecutionAdmissionClosed || confirmed.UID != workspace.UID || confirmed.ResourceVersion != workspace.ResourceVersion {

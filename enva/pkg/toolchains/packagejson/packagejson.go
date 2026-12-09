@@ -86,7 +86,7 @@ func (e *Engine) UnmarshalJSON(data []byte) error {
 
 		err := json.Unmarshal(data, &list)
 		if err != nil {
-			return err
+			return fmt.Errorf("unmarshal: %w", err)
 		}
 
 		if len(list) > 0 {
@@ -96,7 +96,12 @@ func (e *Engine) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 
-	return json.Unmarshal(data, (*engine)(e))
+	wrapErr := json.Unmarshal(data, (*engine)(e))
+	if wrapErr != nil {
+		return fmt.Errorf("unmarshal: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // VersionOf returns the version of the entry named name, or an empty string.
@@ -206,12 +211,17 @@ func yamlToJSON(data []byte) ([]byte, error) {
 
 	err := yaml.Unmarshal(data, &doc)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("unmarshal: %w", err)
 	}
 
 	if doc == nil {
 		return []byte("{}"), nil
 	}
 
-	return json.Marshal(doc)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }

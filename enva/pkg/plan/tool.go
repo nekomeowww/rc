@@ -53,41 +53,41 @@ func computeToolUnits(fsys fs.FS, dir string, results detect.Results, platform e
 
 	seen := make(map[string]bool)
 
-	for _, r := range results.FilterByGroup(detect.GroupTool) {
-		if r.Ignored != "" {
+	for _, res := range results.FilterByGroup(detect.GroupTool) {
+		if res.Ignored != "" {
 			continue
 		}
 
-		if len(r.Platforms) > 0 && !slices.ContainsFunc(r.Platforms, func(p string) bool {
+		if len(res.Platforms) > 0 && !slices.ContainsFunc(res.Platforms, func(p string) bool {
 			return slices.Contains(platforms, p)
 		}) {
 			continue
 		}
 
-		u := Unit{
+		unit := Unit{
 			Kind:          UnitKindTool,
 			Dir:           dir,
-			Name:          r.Name,
-			Version:       r.Version,
-			ProjectScoped: r.ResolvedAtBuild || plugins[r.Name],
+			Name:          res.Name,
+			Version:       res.Version,
+			ProjectScoped: res.ResolvedAtBuild || plugins[res.Name],
 		}
-		if seen[u.Tool()] {
+		if seen[unit.Tool()] {
 			continue
 		}
 
-		seen[u.Tool()] = true
+		seen[unit.Tool()] = true
 
 		var inputs []string
 
 		switch {
-		case u.ProjectScoped:
+		case unit.ProjectScoped:
 			inputs = configFiles
 			// A version file mise reads for the tool, such as .nvmrc, is
 			// named as the source.
-			if file, _, _ := strings.Cut(r.Source, " > "); !slices.Contains(inputs, file) {
+			if file, _, _ := strings.Cut(res.Source, " > "); !slices.Contains(inputs, file) {
 				inputs = append(slices.Clone(inputs), file)
 			}
-		case u.Tool() == rust.Name:
+		case unit.Tool() == rust.Name:
 			inputs = []string{
 				rust.ToolchainFile,
 				rust.LegacyToolchainFile,
@@ -99,8 +99,8 @@ func computeToolUnits(fsys fs.FS, dir string, results detect.Results, platform e
 			return units, err
 		}
 
-		u.Inputs = digests
-		units = append(units, u)
+		unit.Inputs = digests
+		units = append(units, unit)
 	}
 
 	return units, nil

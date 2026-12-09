@@ -86,8 +86,11 @@ func writeReview(w io.Writer, proposal *execution.EnvironmentProposal, scope wor
 	}
 
 	_, err := io.WriteString(w, b.String())
+	if err != nil {
+		return fmt.Errorf("write string: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 // reviewLine renders one line: the mark, the subject, and a note, which

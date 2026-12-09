@@ -19,7 +19,10 @@ limitations under the License.
 // close-safe queues, and singleflight-coalesced readiness pollers.
 package syncx
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 // Semaphore is a channel-backed counting semaphore limiting concurrent slots.
 type Semaphore struct {
@@ -52,7 +55,12 @@ func (s *Semaphore) TryAcquire() bool {
 func (s *Semaphore) Acquire(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		wrapErr := ctx.Err()
+		if wrapErr != nil {
+			return fmt.Errorf("err: %w", wrapErr)
+		}
+
+		return nil
 	default:
 	}
 
@@ -60,7 +68,12 @@ func (s *Semaphore) Acquire(ctx context.Context) error {
 	case s.slots <- struct{}{}:
 		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		wrapErr := ctx.Err()
+		if wrapErr != nil {
+			return fmt.Errorf("err: %w", wrapErr)
+		}
+
+		return nil
 	}
 }
 

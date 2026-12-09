@@ -514,7 +514,7 @@ func (s *Server) handleListDirectory(c *echo.Context) (echox.Response, error) {
 func (s *Server) listRecursive(dir string, currentDepth, maxDepth int, out *[]execd.FileInfo) error {
 	dirEntries, err := os.ReadDir(dir)
 	if err != nil {
-		return err
+		return fmt.Errorf("read dir: %w", err)
 	}
 
 	slices.SortFunc(dirEntries, func(a, b os.DirEntry) int {
@@ -591,7 +591,7 @@ func (s *Server) handleRemoveDirs(c *echo.Context) (echox.Response, error) {
 func (s *Server) statFileInfo(path string) (execd.FileInfo, error) {
 	linfo, err := os.Lstat(path)
 	if err != nil {
-		return execd.FileInfo{}, err
+		return execd.FileInfo{}, fmt.Errorf("lstat: %w", err)
 	}
 
 	entryType := "other"

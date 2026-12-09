@@ -19,12 +19,12 @@ func PrepareTranscriptScope(stateDirectory, scope string) error {
 
 	err := os.MkdirAll(stateDirectory, 0o700)
 	if err != nil {
-		return err
+		return fmt.Errorf("mkdir all: %w", err)
 	}
 
 	root, err := os.OpenRoot(stateDirectory)
 	if err != nil {
-		return err
+		return fmt.Errorf("open root: %w", err)
 	}
 
 	defer func() { _ = root.Close() }()
@@ -33,7 +33,7 @@ func PrepareTranscriptScope(stateDirectory, scope string) error {
 
 	previous, err := root.ReadFile(marker)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return fmt.Errorf("read file: %w", err)
 	}
 
 	if string(previous) == scope {
@@ -43,7 +43,7 @@ func PrepareTranscriptScope(stateDirectory, scope string) error {
 	if len(previous) > 0 {
 		directory, err := root.Open(".")
 		if err != nil {
-			return err
+			return fmt.Errorf("open: %w", err)
 		}
 
 		entries, readErr := directory.ReadDir(-1)
@@ -75,8 +75,13 @@ func PrepareTranscriptScope(stateDirectory, scope string) error {
 	// idempotent cleanup before any new process can write its own transcript.
 	err = root.WriteFile(".scope.tmp", []byte(scope), 0o600)
 	if err != nil {
-		return err
+		return fmt.Errorf("write file: %w", err)
 	}
 
-	return root.Rename(".scope.tmp", marker)
+	wrapErr := root.Rename(".scope.tmp", marker)
+	if wrapErr != nil {
+		return fmt.Errorf("rename: %w", wrapErr)
+	}
+
+	return nil
 }

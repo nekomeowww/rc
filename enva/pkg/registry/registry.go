@@ -76,25 +76,25 @@ type Client struct {
 // trusts the system CA pool unless opts say otherwise. It fails when the
 // Docker config or the CA file cannot be read.
 func New(opts ...Option) (*Client, error) {
-	var o options
+	var optsItem options
 
 	for _, opt := range opts {
 		if opt != nil {
-			opt(&o)
+			opt(&optsItem)
 		}
 	}
 
 	var nameOpts []name.Option
-	if o.insecure {
+	if optsItem.insecure {
 		nameOpts = append(nameOpts, name.Insecure)
 	}
 
 	var keychain authn.Keychain = authn.DefaultKeychain
 
-	if o.dockerConfigDir != "" {
-		cf, err := config.Load(o.dockerConfigDir)
+	if optsItem.dockerConfigDir != "" {
+		cf, err := config.Load(optsItem.dockerConfigDir)
 		if err != nil {
-			return nil, fmt.Errorf("load Docker config from %s: %w", o.dockerConfigDir, err)
+			return nil, fmt.Errorf("load Docker config from %s: %w", optsItem.dockerConfigDir, err)
 		}
 
 		keychain = dockerConfigKeychain{
@@ -104,8 +104,8 @@ func New(opts ...Option) (*Client, error) {
 
 	roundTripper := remote.DefaultTransport
 
-	if o.caFile != "" {
-		caTransport, err := newCATransport(o.caFile)
+	if optsItem.caFile != "" {
+		caTransport, err := newCATransport(optsItem.caFile)
 		if err != nil {
 			return nil, err
 		}
@@ -322,7 +322,7 @@ func (k dockerConfigKeychain) Resolve(target authn.Resource) (authn.Authenticato
 
 		cfg, err := k.config.GetAuthConfig(key)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("get auth config: %w", err)
 		}
 		// GetAuthConfig sets ServerAddress even when it finds nothing.
 		cfg.ServerAddress = ""

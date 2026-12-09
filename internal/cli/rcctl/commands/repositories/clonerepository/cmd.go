@@ -122,12 +122,16 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options cloneOpt
 
 	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "repository.repositories.rc.ayaka.io/%s created\n", repository.Name)
 	if err != nil {
-		return err
+		return fmt.Errorf("fprintf: %w", err)
 	}
 
 	if !options.wait {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), repository.Name)
-		return err
+		if err != nil {
+			return fmt.Errorf("fprintln: %w", err)
+		}
+
+		return nil
 	}
 
 	err = repositoryClient.Wait(cmd.Context(), repository, cmd.OutOrStdout())
@@ -143,8 +147,11 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options cloneOpt
 	}
 
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "repository/%s ready pvc/%s\n", current.Name, current.Status.VolumeClaimName)
+	if err != nil {
+		return fmt.Errorf("fprintf: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 func parseSize(value string) (resource.Quantity, error) {

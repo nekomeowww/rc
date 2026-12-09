@@ -186,28 +186,28 @@ func cloneFeature(f *DevContainerFeature) *DevContainerFeature {
 	}
 }
 
-func sanitizeUserSpaceForHash(u *UserSpec) *UserSpec {
-	if u == nil {
+func sanitizeUserSpaceForHash(unit *UserSpec) *UserSpec {
+	if unit == nil {
 		return nil
 	}
 
 	out := &UserSpec{
-		ToolManager: u.ToolManager,
-		Tools:       maps.Clone(u.Tools),
-		Files:       slices.Clone(u.Files),
+		ToolManager: unit.ToolManager,
+		Tools:       maps.Clone(unit.Tools),
+		Files:       slices.Clone(unit.Files),
 	}
 
-	if u.Dotfiles != nil {
-		cp := *u.Dotfiles
+	if unit.Dotfiles != nil {
+		cp := *unit.Dotfiles
 		out.Dotfiles = &cp
 	}
 
-	if len(u.Setup) > 0 {
-		out.Setup = sanitizeStepsForHash(u.Setup)
+	if len(unit.Setup) > 0 {
+		out.Setup = sanitizeStepsForHash(unit.Setup)
 	}
 
-	if len(u.Maintenance) > 0 {
-		out.Maintenance = sanitizeStepsForHash(u.Maintenance)
+	if len(unit.Maintenance) > 0 {
+		out.Maintenance = sanitizeStepsForHash(unit.Maintenance)
 	}
 
 	return out

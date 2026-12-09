@@ -339,7 +339,7 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 	if target.Created {
 		_, err := fmt.Fprintln(cmd.ErrOrStderr(), runLifecycleNotice(target.Workspace))
 		if err != nil {
-			return err
+			return fmt.Errorf("fprintln: %w", err)
 		}
 
 		indicator := progress.Start(cmd.ErrOrStderr(), "preparing Workspace...")
@@ -382,7 +382,7 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 
 	_, err = fmt.Fprintln(cmd.ErrOrStderr(), process.Name)
 	if err != nil {
-		return err
+		return fmt.Errorf("fprintln: %w", err)
 	}
 
 	indicator := progress.Start(cmd.ErrOrStderr(), "starting WorkspaceExec...")
@@ -635,7 +635,7 @@ func waitWorkspaceReady(ctx context.Context, kubeClient client.Client, workspace
 
 		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("get: %w", err)
 		}
 
 		if meta.IsStatusConditionTrue(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady) {
@@ -801,7 +801,7 @@ func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			for _, warning := range warnings {
 				_, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", warning)
 				if err != nil {
-					return err
+					return fmt.Errorf("fprintf: %w", err)
 				}
 			}
 

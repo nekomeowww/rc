@@ -125,7 +125,7 @@ func newBuildCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			case retried:
 				_, err := fmt.Fprintf(cmd.ErrOrStderr(), "The last build of this EnvSpec failed; building it again (build request %d)\n", request)
 				if err != nil {
-					return err
+					return fmt.Errorf("fprintf: %w", err)
 				}
 			case options.retry:
 				return fmt.Errorf("the last build of WorkspaceEnvironment %s did not fail, so there is nothing to retry", key.Name)
@@ -182,7 +182,7 @@ func retryFailedBuild(ctx context.Context, kube client.Client, key client.Object
 
 		err := kube.Get(ctx, key, environment)
 		if err != nil {
-			return err
+			return fmt.Errorf("get: %w", err)
 		}
 
 		request, retried = environment.Spec.BuildRequest, false
@@ -196,7 +196,7 @@ func retryFailedBuild(ctx context.Context, kube client.Client, key client.Object
 
 		err = kube.Update(ctx, environment)
 		if err != nil {
-			return err
+			return fmt.Errorf("update: %w", err)
 		}
 
 		request, retried = environment.Spec.BuildRequest, true
@@ -264,7 +264,7 @@ func setEnvSpec(ctx context.Context, kube client.Client, key client.ObjectKey, d
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		err := kube.Get(ctx, key, environment)
 		if err != nil {
-			return err
+			return fmt.Errorf("get: %w", err)
 		}
 
 		environment.Spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{
@@ -321,7 +321,7 @@ func waitForBuild(ctx context.Context, kube client.Client, key client.ObjectKey,
 
 		err := kube.Get(ctx, key, environment)
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("get: %w", err)
 		}
 
 		if build := environment.Status.Build; build != nil && build.EnvSpecDigest == digest && build.Request >= request {
@@ -335,7 +335,7 @@ func waitForBuild(ctx context.Context, kube client.Client, key client.ObjectKey,
 
 				_, err := fmt.Fprintf(w, "  %s %s\n", mark, step.Name)
 				if err != nil {
-					return false, err
+					return false, fmt.Errorf("fprintf: %w", err)
 				}
 			}
 		}
@@ -344,7 +344,11 @@ func waitForBuild(ctx context.Context, kube client.Client, key client.ObjectKey,
 		switch buildPhase(environment, digest, request) {
 		case workspacesv1alpha1.EnvironmentBuildPhaseSucceeded:
 			_, err := fmt.Fprintf(w, "Built revision %d of %s\n", environment.Status.CurrentRevision, key.Name)
-			return true, err
+			if err != nil {
+				return true, fmt.Errorf("fprintf: %w", err)
+			}
+
+			return true, nil
 		case workspacesv1alpha1.EnvironmentBuildPhaseFailed:
 			message := "the build failed"
 			if built != nil {
@@ -489,7 +493,7 @@ func writeBuildLogs(ctx context.Context, kube client.Client, clientset kubernete
 		if len(containers) > 1 {
 			_, err := fmt.Fprintf(w, "==> %s <==\n", container)
 			if err != nil {
-				return err
+				return fmt.Errorf("fprintf: %w", err)
 			}
 		}
 

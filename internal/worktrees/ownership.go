@@ -182,7 +182,12 @@ func EnsureVolumeProtection(ctx context.Context, kube client.Client, claim *core
 	before := claim.DeepCopy()
 	controllerutil.AddFinalizer(claim, VolumeProtectionFinalizer)
 
-	return kube.Patch(ctx, claim, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	wrapErr := kube.Patch(ctx, claim, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if wrapErr != nil {
+		return fmt.Errorf("patch: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // ReleaseVolumeProtection removes only rc's storage guard once the Worktree is

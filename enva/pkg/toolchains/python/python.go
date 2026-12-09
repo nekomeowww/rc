@@ -214,7 +214,7 @@ func versionFileSources(fsys fs.FS) ([]detect.VersionSource, error) {
 func packageManagers(fsys fs.FS, proj project) ([]detect.Result, error) {
 	var results []detect.Result
 
-	for _, m := range []struct {
+	for _, item := range []struct {
 		name  string
 		files []string
 	}{
@@ -244,20 +244,20 @@ func packageManagers(fsys fs.FS, proj project) ([]detect.Result, error) {
 			},
 		},
 	} {
-		source, err := detect.FindFirst(fsys, m.files...)
+		source, err := detect.FindFirst(fsys, item.files...)
 		if err != nil {
 			return nil, err
 		}
 
-		if _, ok := proj.Tool[m.name]; ok && source == "" {
-			source = ProjectFile + " > tool > " + m.name
+		if _, ok := proj.Tool[item.name]; ok && source == "" {
+			source = ProjectFile + " > tool > " + item.name
 		}
 
 		if source == "" {
 			continue
 		}
 
-		results = append(results, detect.Tool(m.name, detect.VersionSource{
+		results = append(results, detect.Tool(item.name, detect.VersionSource{
 			Version: DefaultPackageManagerVersion,
 			Source:  source,
 		}))

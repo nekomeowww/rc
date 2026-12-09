@@ -104,7 +104,7 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir, runtimeUser
 		}
 	}
 
-	s := &Server{
+	srv := &Server{
 		supervisor:   supervisor,
 		homeDir:      homeDir,
 		workspaceDir: workspaceDir,
@@ -112,41 +112,41 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir, runtimeUser
 		commands:     make(map[string]*commandRecord),
 	}
 
-	e := echo.New()
-	e.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
+	elem := echo.New()
+	elem.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
 		Propagators: telemetry.Propagator(),
 		Skipper: func(c *echo.Context) bool {
 			return c.Request().URL.Path == "/ping"
 		},
 	}))
-	e.Use(s.activityMiddleware)
+	elem.Use(srv.activityMiddleware)
 
 	reg := echox.NewRegister().WithErrorMapper(func(err error) error {
 		return execd.NewErrorFromAPIError(err)
 	})
-	reg.Handle(http.MethodGet, "/ping", s.handlePing)
-	reg.Handle(http.MethodPost, "/command", s.handleRunCommand)
-	reg.Handle(http.MethodDelete, "/command", s.handleInterruptCommand)
-	reg.Handle(http.MethodGet, "/command/status/:id", s.handleCommandStatus)
-	reg.Handle(http.MethodGet, "/command/:id/logs", s.handleCommandLogs)
+	reg.Handle(http.MethodGet, "/ping", srv.handlePing)
+	reg.Handle(http.MethodPost, "/command", srv.handleRunCommand)
+	reg.Handle(http.MethodDelete, "/command", srv.handleInterruptCommand)
+	reg.Handle(http.MethodGet, "/command/status/:id", srv.handleCommandStatus)
+	reg.Handle(http.MethodGet, "/command/:id/logs", srv.handleCommandLogs)
 
-	reg.Handle(http.MethodGet, "/files/info", s.handleFilesInfo)
-	reg.Handle(http.MethodDelete, "/files", s.handleRemoveFiles)
-	reg.Handle(http.MethodPost, "/files/permissions", s.handleChmodFiles)
-	reg.Handle(http.MethodPost, "/files/mv", s.handleRenameFiles)
-	reg.Handle(http.MethodGet, "/files/search", s.handleSearchFiles)
-	reg.Handle(http.MethodPost, "/files/replace", s.handleReplaceContent)
-	reg.Handle(http.MethodPost, "/files/upload", s.handleUploadFiles)
-	reg.Handle(http.MethodGet, "/files/download", s.handleDownloadFile)
-	reg.Handle(http.MethodGet, "/directories/list", s.handleListDirectory)
-	reg.Handle(http.MethodPost, "/directories", s.handleMakeDirs)
-	reg.Handle(http.MethodDelete, "/directories", s.handleRemoveDirs)
-	reg.Add(http.MethodGet, "/pty", echo.WrapHandler(execdws.NewHandler(supervisor, s.workspaceDir)))
-	reg.ApplyTo(e)
+	reg.Handle(http.MethodGet, "/files/info", srv.handleFilesInfo)
+	reg.Handle(http.MethodDelete, "/files", srv.handleRemoveFiles)
+	reg.Handle(http.MethodPost, "/files/permissions", srv.handleChmodFiles)
+	reg.Handle(http.MethodPost, "/files/mv", srv.handleRenameFiles)
+	reg.Handle(http.MethodGet, "/files/search", srv.handleSearchFiles)
+	reg.Handle(http.MethodPost, "/files/replace", srv.handleReplaceContent)
+	reg.Handle(http.MethodPost, "/files/upload", srv.handleUploadFiles)
+	reg.Handle(http.MethodGet, "/files/download", srv.handleDownloadFile)
+	reg.Handle(http.MethodGet, "/directories/list", srv.handleListDirectory)
+	reg.Handle(http.MethodPost, "/directories", srv.handleMakeDirs)
+	reg.Handle(http.MethodDelete, "/directories", srv.handleRemoveDirs)
+	reg.Add(http.MethodGet, "/pty", echo.WrapHandler(execdws.NewHandler(supervisor, srv.workspaceDir)))
+	reg.ApplyTo(elem)
 
-	s.echo = e
+	srv.echo = elem
 
-	return s
+	return srv
 }
 
 // Handler returns the root http.Handler.
@@ -205,7 +205,11 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 		return nil
 	}
 
-	return err
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+
+	return nil
 }
 
 func (s *Server) activityMiddleware(next echo.HandlerFunc) echo.HandlerFunc {

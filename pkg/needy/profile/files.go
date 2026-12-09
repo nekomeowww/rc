@@ -31,7 +31,7 @@ func (f Files) MarshalJSON() ([]byte, error) {
 	write := func(key string, value any) error {
 		data, err := json.Marshal(value)
 		if err != nil {
-			return err
+			return fmt.Errorf("marshal: %w", err)
 		}
 
 		if !first {
@@ -232,7 +232,7 @@ func (o OnConflict) MarshalJSON() ([]byte, error) {
 	for i, rule := range o {
 		value, err := json.Marshal(rule.Choice)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("marshal: %w", err)
 		}
 
 		if i > 0 {
@@ -259,7 +259,7 @@ func (o *OnConflict) UnmarshalJSON(data []byte) error {
 
 	token, err := decoder.Token()
 	if err != nil {
-		return err
+		return fmt.Errorf("token: %w", err)
 	}
 
 	if token != json.Delim('{') {
@@ -273,7 +273,7 @@ func (o *OnConflict) UnmarshalJSON(data []byte) error {
 	for decoder.More() {
 		keyToken, err := decoder.Token()
 		if err != nil {
-			return err
+			return fmt.Errorf("token: %w", err)
 		}
 
 		pattern, _ := keyToken.(string)
@@ -282,7 +282,7 @@ func (o *OnConflict) UnmarshalJSON(data []byte) error {
 
 		err = decoder.Decode(&raw)
 		if err != nil {
-			return err
+			return fmt.Errorf("decode: %w", err)
 		}
 
 		if isJSONNull(raw) {
@@ -320,12 +320,22 @@ func (c ConflictChoice) MarshalJSON() ([]byte, error) {
 			return nil, errors.New("a conflict choice sets exactly one of Name and Driver")
 		}
 
-		return json.Marshal(map[string]string{"driver": *c.Driver})
+		out, err := json.Marshal(map[string]string{"driver": *c.Driver})
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	}
 
 	switch c.Name {
 	case ConflictStore, ConflictRun, ConflictLines:
-		return json.Marshal(c.Name)
+		out, err := json.Marshal(c.Name)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	}
 
 	return nil, fmt.Errorf("unknown on-conflict choice %q", c.Name)
@@ -343,7 +353,7 @@ func (c *ConflictChoice) UnmarshalJSON(data []byte) error {
 
 		err := json.Unmarshal(data, &name)
 		if err != nil {
-			return err
+			return fmt.Errorf("unmarshal: %w", err)
 		}
 
 		switch name {
@@ -433,7 +443,7 @@ func (s *Side) UnmarshalJSON(data []byte) error {
 
 	err := json.Unmarshal(data, &text)
 	if err != nil {
-		return err
+		return fmt.Errorf("unmarshal: %w", err)
 	}
 
 	_, _, _, err = Side(text).Parse() //nolint:dogsled // only syntax validation error is needed

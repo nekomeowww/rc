@@ -93,7 +93,7 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 		}
 
 		if err != nil {
-			return "", "", "", err
+			return "", "", "", fmt.Errorf("get: %w", err)
 		}
 
 		key := ref.Key
@@ -124,7 +124,11 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 			return secretName, "", "", nil
 		}
 	} else if !apierrors.IsNotFound(getErr) {
-		return "", "", "", getErr
+		if getErr != nil {
+			return "", "", "", fmt.Errorf("get: %w", getErr)
+		}
+
+		return "", "", "", nil
 	}
 
 	rawToken := xo.RandomHashString(minDataPlaneAccessTokenSize)
@@ -142,25 +146,25 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 
 	err := controllerutil.SetControllerReference(workspace, secret, r.Scheme)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", fmt.Errorf("set controller reference: %w", err)
 	}
 
 	if apierrors.IsNotFound(getErr) {
 		createErr := r.Create(ctx, secret)
 		if createErr != nil && !apierrors.IsAlreadyExists(createErr) {
-			return "", "", "", createErr
+			return "", "", "", fmt.Errorf("create: %w", createErr)
 		}
 	} else {
 		existing.Data = secret.Data
 
 		err := controllerutil.SetControllerReference(workspace, existing, r.Scheme)
 		if err != nil {
-			return "", "", "", err
+			return "", "", "", fmt.Errorf("set controller reference: %w", err)
 		}
 
 		updateErr := r.Update(ctx, existing)
 		if updateErr != nil {
-			return "", "", "", updateErr
+			return "", "", "", fmt.Errorf("update: %w", updateErr)
 		}
 	}
 

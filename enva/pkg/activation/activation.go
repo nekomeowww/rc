@@ -40,7 +40,7 @@ type Activation struct {
 func Read(dir string) (*Activation, error) {
 	data, err := os.ReadFile(filepath.Join(dir, FileName))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read file: %w", err)
 	}
 
 	var a Activation
@@ -66,7 +66,12 @@ func (a *Activation) Write(dir string) error {
 		return fmt.Errorf("encode %s: %w", FileName, err)
 	}
 
-	return os.WriteFile(filepath.Join(dir, FileName), append(data, '\n'), 0o644)
+	wrapErr := os.WriteFile(filepath.Join(dir, FileName), append(data, '\n'), 0o644)
+	if wrapErr != nil {
+		return fmt.Errorf("write file: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // Apply returns env, a list of "key=value" entries, with the variables of

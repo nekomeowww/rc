@@ -108,7 +108,7 @@ func readCheckoutResult(ctx context.Context, reader client.Reader, job *batchv1.
 
 	err := reader.List(ctx, pods, client.InNamespace(job.Namespace), client.MatchingLabels{batchv1.JobNameLabel: job.Name})
 	if err != nil {
-		return checkoutResult{}, false, err
+		return checkoutResult{}, false, fmt.Errorf("list: %w", err)
 	}
 
 	var latest *corev1.ContainerStateTerminated
@@ -161,7 +161,7 @@ func repositoryCredential(ctx context.Context, reader client.Reader, repository 
 
 	err := reader.Get(ctx, key, credential)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get: %w", err)
 	}
 
 	return credential, nil

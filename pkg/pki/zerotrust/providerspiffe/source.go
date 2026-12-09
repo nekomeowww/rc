@@ -103,7 +103,12 @@ func (p *Provider) Close() error {
 		return nil
 	}
 
-	return p.source.Close()
+	wrapErr := p.source.Close()
+	if wrapErr != nil {
+		return fmt.Errorf("close: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // StaticSource is an in-memory X509Source backed by a fixed SVID and bundle set,
@@ -128,7 +133,7 @@ func (s *StaticSource) GetX509SVID() (*x509svid.SVID, error) {
 
 // GetX509BundleForTrustDomain returns the trust bundle for the given trust domain.
 func (s *StaticSource) GetX509BundleForTrustDomain(td spiffeid.TrustDomain) (*x509bundle.Bundle, error) {
-	return s.bundles.GetX509BundleForTrustDomain(td)
+	return s.bundles.GetX509BundleForTrustDomain(td) //nolint:wrapcheck // direct x509bundle.Source adapter
 }
 
 // Close is a no-op for StaticSource.

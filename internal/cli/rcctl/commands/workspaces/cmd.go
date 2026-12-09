@@ -252,7 +252,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace.workspaces.rc.ayaka.io/%s created\n", workspace.Name)
 			if err != nil {
-				return err
+				return fmt.Errorf("fprintf: %w", err)
 			}
 
 			if options.wait {
@@ -893,7 +893,7 @@ func newUnmountCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 			err = clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: args[0], Namespace: namespace}, workspace)
 			if err != nil {
-				return err
+				return fmt.Errorf("get: %w", err)
 			}
 
 			found := false
@@ -958,7 +958,7 @@ func newStateCommand(kubeconfigFlags *kubeconfig.Flags, running bool) *cobra.Com
 
 			err = clusterClient.Kube.Get(cmd.Context(), key, workspace)
 			if err != nil {
-				return err
+				return fmt.Errorf("get: %w", err)
 			}
 
 			if !running {
@@ -1011,7 +1011,7 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 			err = clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: args[0], Namespace: namespace}, workspace)
 			if err != nil {
-				return err
+				return fmt.Errorf("get: %w", err)
 			}
 
 			return deleteWorkspace(cmd, clusterClient.Kube, workspace, cmd.Flags().Changed("cascade-created-worktrees"),
@@ -1032,7 +1032,7 @@ func deleteWorkspace(cmd *cobra.Command, kubeClient client.Client, workspace *wo
 	if cascade {
 		_, err := fmt.Fprintln(cmd.ErrOrStderr(), "--cascade-created-worktrees is deprecated: Workspace-owned Worktrees always cascade; legacy label-only Worktrees are retained")
 		if err != nil {
-			return err
+			return fmt.Errorf("fprintln: %w", err)
 		}
 	}
 
@@ -1044,7 +1044,7 @@ func deleteWorkspace(cmd *cobra.Command, kubeClient client.Client, workspace *wo
 	for _, line := range report {
 		_, err := fmt.Fprintln(cmd.ErrOrStderr(), line)
 		if err != nil {
-			return err
+			return fmt.Errorf("fprintln: %w", err)
 		}
 	}
 
@@ -1083,7 +1083,7 @@ func deleteWorkspace(cmd *cobra.Command, kubeClient client.Client, workspace *wo
 
 	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s deletion requested\n", workspace.Name)
 	if err != nil {
-		return err
+		return fmt.Errorf("fprintf: %w", err)
 	}
 
 	return reportStoppedProcesses(cmd, stopped)
@@ -1094,7 +1094,7 @@ func reviewWorkspaceDeletion(ctx context.Context, kubeClient client.Client, work
 
 	err := kubeClient.List(ctx, list, client.InNamespace(workspace.Namespace))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list: %w", err)
 	}
 
 	slices.SortFunc(list.Items, func(a, b repositoriesv1alpha1.Worktree) int { return strings.Compare(a.Name, b.Name) })
@@ -1147,7 +1147,7 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 			err = clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: args[0], Namespace: namespace}, workspace)
 			if err != nil {
-				return err
+				return fmt.Errorf("get: %w", err)
 			}
 
 			if workspace.Status.RuntimePodName == "" {
@@ -1156,12 +1156,12 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 			roundTripper, upgrader, err := spdy.RoundTripperFor(clusterClient.Config)
 			if err != nil {
-				return err
+				return fmt.Errorf("round tripper for: %w", err)
 			}
 
 			serverURL, err := url.Parse(clusterClient.Config.Host)
 			if err != nil {
-				return err
+				return fmt.Errorf("parse: %w", err)
 			}
 
 			serverURL.Path = fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/portforward", namespace, workspace.Status.RuntimePodName)
@@ -1179,7 +1179,7 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 			forwarder, err := portforward.New(dialer, []string{port}, stop, ready, cmd.OutOrStdout(), cmd.ErrOrStderr())
 			if err != nil {
-				return err
+				return fmt.Errorf("new: %w", err)
 			}
 
 			return forwarder.ForwardPorts()
@@ -1212,7 +1212,7 @@ func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 			err = clusterClient.Kube.List(cmd.Context(), list, client.InNamespace(namespace))
 			if err != nil {
-				return err
+				return fmt.Errorf("list: %w", err)
 			}
 
 			list.Items = workspaceListItems(list.Items)
@@ -1473,7 +1473,7 @@ func stopForTopologyChange(ctx context.Context, clusterClient *cluster.Client, w
 
 	err := clusterClient.Kube.List(ctx, processes, client.InNamespace(workspace.Namespace))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list: %w", err)
 	}
 
 	stopped := make([]string, 0)
@@ -1527,7 +1527,7 @@ func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client,
 
 		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("get: %w", err)
 		}
 
 		if workspaceReadyForGeneration(current, generation) {
@@ -1611,13 +1611,17 @@ func finishTopologyChange(cmd *cobra.Command, kubeClient client.Client, result w
 		_, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: the Worktree is held for writing by %s; workspace/%s reports Ready=False reason %s until it is released (check: rcctl workspace get %s)\n",
 			strings.Join(result.writers, ", "), result.workspace.Name, reasonWorktreeInUse, result.workspace.Name)
 		if err != nil {
-			return err
+			return fmt.Errorf("fprintf: %w", err)
 		}
 	}
 
 	if noWait {
 		_, err := fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s topology updated; runtime reconciliation pending\n", result.workspace.Name)
-		return err
+		if err != nil {
+			return fmt.Errorf("fprintf: %w", err)
+		}
+
+		return nil
 	}
 
 	indicator := progress.Start(cmd.ErrOrStderr(), "waiting for Workspace mount update...")
@@ -1631,7 +1635,7 @@ func finishTopologyChange(cmd *cobra.Command, kubeClient client.Client, result w
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s topology updated; %s (check: rcctl workspace get %s)\n", result.workspace.Name, inUse.message, result.workspace.Name)
 		}
 
-		return err
+		return fmt.Errorf("fprintf: %w", err)
 	}
 
 	current := new(workspacesv1alpha1.Workspace)
@@ -1642,15 +1646,18 @@ func finishTopologyChange(cmd *cobra.Command, kubeClient client.Client, result w
 	}
 
 	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s runtime pod/%s Ready for generation %d\n", current.Name, current.Status.RuntimePodName, result.workspace.Generation)
+	if err != nil {
+		return fmt.Errorf("fprintf: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 func reportStoppedProcesses(cmd *cobra.Command, stopped []string) error {
 	for _, name := range stopped {
 		_, err := fmt.Fprintf(cmd.ErrOrStderr(), "execution/%s stopped\n", name)
 		if err != nil {
-			return err
+			return fmt.Errorf("fprintf: %w", err)
 		}
 	}
 

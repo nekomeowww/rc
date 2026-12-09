@@ -219,5 +219,9 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 		return nil //nolint:nilerr // graceful server shutdown
 	}
 
-	return err
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+
+	return nil
 }

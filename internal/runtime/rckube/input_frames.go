@@ -41,19 +41,23 @@ func writeInputFrames(output io.Writer, input io.Reader) error {
 
 			_, writeErr := output.Write(buffer[:4+count])
 			if writeErr != nil {
-				return writeErr
+				return fmt.Errorf("write: %w", writeErr)
 			}
 		}
 
 		if errors.Is(err, io.EOF) {
 			binary.BigEndian.PutUint32(buffer[:4], 0)
-			_, writeErr := output.Write(buffer[:4])
 
-			return writeErr
+			_, writeErr := output.Write(buffer[:4])
+			if writeErr != nil {
+				return fmt.Errorf("write: %w", writeErr)
+			}
+
+			return nil
 		}
 
 		if err != nil {
-			return err
+			return fmt.Errorf("read: %w", err)
 		}
 	}
 }
@@ -106,5 +110,9 @@ func (frames *inputFrameReader) Read(data []byte) (int, error) {
 		return count, io.ErrUnexpectedEOF
 	}
 
-	return count, err
+	if err != nil {
+		return count, fmt.Errorf("read: %w", err)
+	}
+
+	return count, nil
 }

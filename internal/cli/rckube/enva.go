@@ -180,8 +180,11 @@ func newEnvaEnvCommand(options *envaOptions) *cobra.Command {
 			}
 
 			_, err = io.WriteString(command.OutOrStdout(), diff.Format(format))
+			if err != nil {
+				return fmt.Errorf("write string: %w", err)
+			}
 
-			return err
+			return nil
 		},
 	}
 	command.Flags().StringVar(&shell, "shell", string(runtime.ShellFormatPOSIX), "Shell syntax for exports: posix (sh/bash/zsh), fish, or pwsh")
@@ -220,8 +223,11 @@ func newEnvaListCommand(options *envaOptions) *cobra.Command {
 			}
 
 			_, err = io.WriteString(command.OutOrStdout(), output.String())
+			if err != nil {
+				return fmt.Errorf("write string: %w", err)
+			}
 
-			return err
+			return nil
 		},
 	}
 	command.Flags().BoolVar(&asJSON, "json", false, "Output mounted environments as JSON")
@@ -280,8 +286,11 @@ func newEnvaStatusCommand(options *envaOptions) *cobra.Command {
 			}
 
 			_, err = io.WriteString(command.OutOrStdout(), output.String())
+			if err != nil {
+				return fmt.Errorf("write string: %w", err)
+			}
 
-			return err
+			return nil
 		},
 	}
 	command.Flags().BoolVar(&asJSON, "json", false, "Output status as JSON")
@@ -306,7 +315,12 @@ func writeEnvaJSON(writer io.Writer, value any) error {
 	encoder := json.NewEncoder(writer)
 	encoder.SetIndent("", "  ")
 
-	return encoder.Encode(value)
+	wrapErr := encoder.Encode(value)
+	if wrapErr != nil {
+		return fmt.Errorf("encode: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func runEnvaChild(command *cobra.Command, argv, childEnv []string) error {
@@ -316,7 +330,12 @@ func runEnvaChild(command *cobra.Command, argv, childEnv []string) error {
 	process.Stdout = command.OutOrStdout()
 	process.Stderr = command.ErrOrStderr()
 
-	return process.Run()
+	wrapErr := process.Run()
+	if wrapErr != nil {
+		return fmt.Errorf("run: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func parseEnvaShellArguments(arguments []string, dash int) (string, []string) {

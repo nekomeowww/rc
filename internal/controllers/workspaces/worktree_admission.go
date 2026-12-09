@@ -122,7 +122,7 @@ func (r *WorkspaceReconciler) verifyWriteClaims(ctx context.Context, workspace *
 				continue
 			}
 
-			return false, "", "", err
+			return false, "", "", fmt.Errorf("get: %w", err)
 		}
 
 		reason, message, err := r.legacyWriterConflict(ctx, workspace, worktree)
@@ -165,7 +165,7 @@ func (r *WorkspaceReconciler) workspaceUsesClaim(ctx context.Context, workspace 
 
 	err := r.APIReader.List(ctx, helpers, client.InNamespace(workspace.Namespace), client.MatchingLabels{workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue})
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("list: %w", err)
 	}
 
 	for _, candidate := range append([]corev1.Pod{*pod}, helpers.Items...) {
@@ -214,7 +214,7 @@ func (r *WorkspaceReconciler) workspacePodWriteClaims(ctx context.Context, pod *
 
 	err = r.APIReader.List(ctx, list, client.InNamespace(pod.Namespace))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list: %w", err)
 	}
 
 	claims := make([]workspaceWriteClaim, 0, len(leaseNames))
@@ -234,7 +234,7 @@ func (r *WorkspaceReconciler) hotMountsGone(ctx context.Context, workspace *work
 
 	err := r.APIReader.List(ctx, helpers, client.InNamespace(workspace.Namespace), client.MatchingLabels{workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue})
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("list: %w", err)
 	}
 
 	return len(helpers.Items) == 0, nil
@@ -250,7 +250,7 @@ func (r *WorkspaceReconciler) releaseWorktreeMounts(ctx context.Context, workspa
 
 	err := r.APIReader.List(ctx, candidates, client.InNamespace(workspace.Namespace))
 	if err != nil {
-		return err
+		return fmt.Errorf("list: %w", err)
 	}
 
 	err = r.worktreeAccess().Retain(ctx, workspace, candidates.Items, keep)
@@ -295,5 +295,10 @@ func (r *WorkspaceReconciler) releaseOldWorktreeMounts(ctx context.Context, work
 
 	pod.Annotations[annotation] = generation
 
-	return r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	wrapErr := r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if wrapErr != nil {
+		return fmt.Errorf("patch: %w", wrapErr)
+	}
+
+	return nil
 }

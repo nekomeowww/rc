@@ -127,7 +127,7 @@ func (r *ActorReconciler) Reconcile(ctx context.Context, request ctrl.Request) (
 	if controllerutil.AddFinalizer(&actor, actorFinalizer) {
 		err := r.Patch(ctx, &actor, patch)
 		if err != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, fmt.Errorf("patch: %w", err)
 		}
 	}
 
@@ -240,7 +240,7 @@ func (r *ActorReconciler) start(ctx context.Context, actor *workspacesv1alpha1.A
 		// for the run instead of creating a second one.
 		err := r.Status().Update(ctx, actor)
 		if err != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, fmt.Errorf("update: %w", err)
 		}
 	}
 
@@ -311,7 +311,7 @@ func (r *ActorReconciler) start(ctx context.Context, actor *workspacesv1alpha1.A
 
 	err = r.Status().Update(ctx, actor)
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("update: %w", err)
 	}
 
 	return ctrl.Result{RequeueAfter: actorPoll}, nil
@@ -354,7 +354,7 @@ func (r *ActorReconciler) follow(ctx context.Context, actor *workspacesv1alpha1.
 
 	err = r.Status().Update(ctx, actor)
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("update: %w", err)
 	}
 
 	if actor.Status.Phase.IsTerminal() {
@@ -459,7 +459,7 @@ func (r *ActorReconciler) cleanUp(ctx context.Context, actor *workspacesv1alpha1
 
 		err = r.Patch(ctx, actor, patch)
 		if err != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, fmt.Errorf("patch: %w", err)
 		}
 
 		logf.FromContext(ctx).Info("Revoked needy actor runner credential", "runner", actor.Status.RunnerName)
@@ -479,7 +479,7 @@ func (r *ActorReconciler) cleanUp(ctx context.Context, actor *workspacesv1alpha1
 
 	err = r.Delete(ctx, actor)
 	if err != nil && !apierrors.IsNotFound(err) {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("delete: %w", err)
 	}
 
 	return ctrl.Result{}, nil
@@ -496,7 +496,7 @@ func (r *ActorReconciler) endRunnerPod(ctx context.Context, actor *workspacesv1a
 	}
 
 	if err != nil {
-		return false, ctrl.Result{}, err
+		return false, ctrl.Result{}, fmt.Errorf("get: %w", err)
 	}
 
 	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
@@ -512,7 +512,7 @@ func (r *ActorReconciler) endRunnerPod(ctx context.Context, actor *workspacesv1a
 	if pod.DeletionTimestamp == nil {
 		err := r.Delete(ctx, &pod)
 		if err != nil && !apierrors.IsNotFound(err) {
-			return false, ctrl.Result{}, err
+			return false, ctrl.Result{}, fmt.Errorf("delete: %w", err)
 		}
 	}
 
@@ -562,7 +562,12 @@ func (r *ActorReconciler) finalize(ctx context.Context, actor *workspacesv1alpha
 	patch := client.MergeFrom(actor.DeepCopy())
 	controllerutil.RemoveFinalizer(actor, actorFinalizer)
 
-	return ctrl.Result{}, r.Patch(ctx, actor, patch)
+	err := r.Patch(ctx, actor, patch)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("remove actor finalizer: %w", err)
+	}
+
+	return ctrl.Result{}, nil
 }
 
 func (r *ActorReconciler) daemonGone(ctx context.Context, namespace string) bool {
@@ -608,7 +613,7 @@ func (r *ActorReconciler) executorRunners(ctx context.Context, actor *workspaces
 		}
 
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", "", fmt.Errorf("get: %w", err)
 		}
 
 		if workspace.Spec.Needy == nil || workspace.Spec.Needy.Executor == nil {
@@ -662,7 +667,7 @@ func (r *ActorReconciler) ensureRunnerCredential(ctx context.Context, actor *wor
 	}
 
 	if err != nil && !apierrors.IsNotFound(err) {
-		return false, err
+		return false, fmt.Errorf("get: %w", err)
 	}
 
 	callContext, cancel := context.WithTimeout(ctx, actorCallTimeout)
@@ -688,7 +693,7 @@ func (r *ActorReconciler) ensureRunnerCredential(ctx context.Context, actor *wor
 		return controllerutil.SetControllerReference(actor, secret, r.Scheme)
 	})
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("create or update: %w", err)
 	}
 
 	return true, nil
@@ -703,19 +708,23 @@ func (r *ActorReconciler) ensureRunnerPod(ctx context.Context, actor *workspaces
 	}
 
 	if !apierrors.IsNotFound(err) {
-		return nil, err
+		if err != nil {
+			return nil, fmt.Errorf("get: %w", err)
+		}
+
+		return nil, nil
 	}
 
 	desired := actorRunnerPod(actor, r.Config, proxy)
 
 	err = controllerutil.SetControllerReference(actor, desired, r.Scheme)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("set controller reference: %w", err)
 	}
 
 	err = r.Create(ctx, desired)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create: %w", err)
 	}
 
 	logf.FromContext(ctx).Info("Created needy actor runner Pod", "pod", desired.Name, "runner", runner)
@@ -875,14 +884,18 @@ func (r *ActorReconciler) ensureProxyPolicy(ctx context.Context, actor *workspac
 	}
 
 	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: actor.Namespace, Name: desired.Name}}
+
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, policy, func() error {
 		policy.Labels = desired.Labels
 		policy.Spec = desired.Spec
 
 		return controllerutil.SetControllerReference(actor, policy, r.Scheme)
 	})
+	if err != nil {
+		return fmt.Errorf("create or update: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 func (r *ActorReconciler) dial(ctx context.Context, namespace string) (needy.Daemon, error) {
@@ -894,7 +907,7 @@ func (r *ActorReconciler) dial(ctx context.Context, namespace string) (needy.Dae
 	}
 
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get: %w", err)
 	}
 
 	var secret corev1.Secret
@@ -905,7 +918,7 @@ func (r *ActorReconciler) dial(ctx context.Context, namespace string) (needy.Dae
 	}
 
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get: %w", err)
 	}
 
 	dialer := r.Dialer
@@ -932,7 +945,7 @@ func (r *ActorReconciler) wait(ctx context.Context, actor *workspacesv1alpha1.Ac
 	if setActorReady(actor, metav1.ConditionFalse, reason, message) || changed {
 		err := r.Status().Update(ctx, actor)
 		if err != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, fmt.Errorf("update: %w", err)
 		}
 	}
 
@@ -952,7 +965,7 @@ func (r *ActorReconciler) fail(ctx context.Context, actor *workspacesv1alpha1.Ac
 
 	err := r.Status().Update(ctx, actor)
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("update: %w", err)
 	}
 
 	return ctrl.Result{RequeueAfter: time.Second}, nil

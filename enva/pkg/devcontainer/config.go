@@ -76,13 +76,18 @@ func decodeJSONC(data []byte, v any) (err error) {
 
 	standard, err := hujson.Standardize(bytes.Clone(data))
 	if err != nil {
-		return err
+		return fmt.Errorf("standardize: %w", err)
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(standard))
 	dec.UseNumber()
 
-	return dec.Decode(v)
+	wrapErr := dec.Decode(v)
+	if wrapErr != nil {
+		return fmt.Errorf("decode: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // Raw returns the whole parsed document, for fields this package does not

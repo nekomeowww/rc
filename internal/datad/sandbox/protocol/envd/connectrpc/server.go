@@ -99,7 +99,7 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, runtimeUser string) *Serv
 		}
 	}
 
-	s := &Server{
+	srv := &Server{
 		supervisor:  supervisor,
 		homeDir:     homeDir,
 		runtimeUser: runtimeUser,
@@ -107,18 +107,18 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, runtimeUser string) *Serv
 		metadata:    make(map[string]map[string]string),
 	}
 
-	e := echo.New()
-	e.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
+	elem := echo.New()
+	elem.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
 		Propagators: telemetry.Propagator(),
 		Skipper: func(c *echo.Context) bool {
 			return c.Request().URL.Path == "/health"
 		},
 	}))
-	e.Use(s.activityMiddleware)
+	elem.Use(srv.activityMiddleware)
 
 	connectServer := connect.NewServer()
-	filesystemconnect.RegisterFilesystemHandler(connectServer, &filesystemHandler{server: s})
-	processconnect.RegisterProcessHandler(connectServer, &processHandler{server: s})
+	filesystemconnect.RegisterFilesystemHandler(connectServer, &filesystemHandler{server: srv})
+	processconnect.RegisterProcessHandler(connectServer, &processHandler{server: srv})
 
 	connectMux := http.NewServeMux()
 	connecthttp.Mount(connectMux, connectServer)
@@ -132,15 +132,15 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, runtimeUser string) *Serv
 	reg.Handle(http.MethodPost, "/init", func(_ *echo.Context) (echox.Response, error) {
 		return nil, apierrors.NotFound("endpoint not implemented")
 	})
-	reg.Handle(http.MethodGet, "/files", s.handleDownloadFile)
-	reg.Handle(http.MethodPost, "/files", s.handleUploadFiles)
+	reg.Handle(http.MethodGet, "/files", srv.handleDownloadFile)
+	reg.Handle(http.MethodPost, "/files", srv.handleUploadFiles)
 	reg.Mount("/"+filesystemconnect.FilesystemName, connectMux)
 	reg.Mount("/"+processconnect.ProcessName, connectMux)
-	reg.ApplyTo(e)
+	reg.ApplyTo(elem)
 
-	s.handler = e
+	srv.handler = elem
 
-	return s
+	return srv
 }
 
 // Handler returns the root http.Handler.
@@ -201,7 +201,11 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 		return nil
 	}
 
-	return err
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+
+	return nil
 }
 
 func (s *Server) activityMiddleware(next echo.HandlerFunc) echo.HandlerFunc {

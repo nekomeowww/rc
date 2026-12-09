@@ -61,7 +61,7 @@ func (r *RepositorySyncReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 			err := r.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Spec.RepositoryRef.Name}, repository)
 			if err != nil && !errors.IsNotFound(err) {
-				return ctrl.Result{}, err
+				return ctrl.Result{}, fmt.Errorf("get: %w", err)
 			}
 
 			if err == nil {
@@ -93,7 +93,7 @@ func (r *RepositorySyncReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 		err := r.Update(ctx, request)
 		if err != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, fmt.Errorf("update: %w", err)
 		}
 	}
 
@@ -105,7 +105,7 @@ func (r *RepositorySyncReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{}, r.setResult(ctx, request, metav1.ConditionFalse, "RepositoryNotFound", "Referenced Repository does not exist", nil)
 		}
 
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("get: %w", err)
 	}
 
 	job, state, err := observeOneShotJob(ctx, r.APIReader, request, request.Status.JobName)
@@ -170,7 +170,7 @@ func (r *RepositorySyncReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	err = controllerutil.SetControllerReference(request, job, r.Scheme)
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("set controller reference: %w", err)
 	}
 
 	request.Status.JobName = job.Name
@@ -336,7 +336,7 @@ func (r *RepositorySyncReconciler) setResult(ctx context.Context, request *repos
 
 		err := r.Get(ctx, client.ObjectKeyFromObject(request), current)
 		if err != nil {
-			return err
+			return fmt.Errorf("get: %w", err)
 		}
 
 		if condition := meta.FindStatusCondition(current.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded); condition != nil && condition.Status != metav1.ConditionUnknown {

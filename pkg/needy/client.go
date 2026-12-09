@@ -249,7 +249,12 @@ func (daemon *grpcDaemon) StopRun(ctx context.Context, id string, grace time.Dur
 }
 
 func (daemon *grpcDaemon) Close() error {
-	return daemon.connection.Close()
+	wrapErr := daemon.connection.Close()
+	if wrapErr != nil {
+		return fmt.Errorf("close: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func runOf(run *needyv1.Run) Run {

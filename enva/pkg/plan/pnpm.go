@@ -64,13 +64,13 @@ func computePNPMUnit(fsys fs.FS, dir string) (*Unit, error) {
 		return nil, nil
 	}
 
-	u := &Unit{
+	unit := &Unit{
 		Kind:   UnitKindPNPM,
 		Dir:    dir,
 		Inputs: inputs,
 	}
 	if locked {
-		u.LockFile = node.PNPMLockFile
+		unit.LockFile = node.PNPMLockFile
 	}
 
 	var members struct {
@@ -103,11 +103,11 @@ func computePNPMUnit(fsys fs.FS, dir string) (*Unit, error) {
 		}
 	}
 
-	u.NeedsSource = slices.ContainsFunc(members.Packages, func(p string) bool {
+	unit.NeedsSource = slices.ContainsFunc(members.Packages, func(p string) bool {
 		return path.Clean(p) != "."
 	}) || slices.ContainsFunc(lifecycleScripts, func(s string) bool {
 		return manifest.Scripts[s] != ""
 	})
 
-	return u, nil
+	return unit, nil
 }

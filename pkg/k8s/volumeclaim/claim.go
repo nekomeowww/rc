@@ -170,7 +170,7 @@ func Resolve(
 	}
 
 	if err != nil && !apierrors.IsNotFound(err) {
-		return "", nil, err
+		return "", nil, fmt.Errorf("get: %w", err)
 	}
 
 	name := Name(role, owner.GetName(), revision)

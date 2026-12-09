@@ -8,6 +8,7 @@ package jcs
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 
 	gowebpkijcs "github.com/gowebpki/jcs"
 )
@@ -21,13 +22,23 @@ func Canonicalize(v any) ([]byte, error) {
 
 	err := enc.Encode(v)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("encode: %w", err)
 	}
 
-	return gowebpkijcs.Transform(bytes.TrimSpace(buf.Bytes()))
+	out, err := gowebpkijcs.Transform(bytes.TrimSpace(buf.Bytes()))
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }
 
 // CanonicalizeBytes parses raw JSON bytes and re-emits them in RFC 8785 canonical form.
 func CanonicalizeBytes(raw []byte) ([]byte, error) {
-	return gowebpkijcs.Transform(raw)
+	out, err := gowebpkijcs.Transform(raw)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }

@@ -231,13 +231,17 @@ func writeProtocolResponse(connection net.Conn, response protocolResponse) error
 
 	data, err := json.Marshal(response)
 	if err != nil {
-		return err
+		return fmt.Errorf("marshal: %w", err)
 	}
 
 	data = append(data, '\n')
-	_, err = connection.Write(data)
 
-	return err
+	_, err = connection.Write(data)
+	if err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+
+	return nil
 }
 
 type cancelOnEOFReader struct {
@@ -251,5 +255,9 @@ func (reader *cancelOnEOFReader) Read(data []byte) (int, error) {
 		reader.cancel()
 	}
 
-	return count, err
+	if err != nil {
+		return count, fmt.Errorf("read: %w", err)
+	}
+
+	return count, nil
 }

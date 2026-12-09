@@ -329,7 +329,7 @@ func (h *filesystemHandler) GetWatcherEvents(ctx context.Context, req *fspb.GetW
 func (h *filesystemHandler) walkDepth(dir string, currentDepth, maxDepth int, out *[]*fspb.EntryInfo) error {
 	dirEntries, err := os.ReadDir(dir)
 	if err != nil {
-		return err
+		return fmt.Errorf("read dir: %w", err)
 	}
 
 	for _, item := range dirEntries {
@@ -356,29 +356,29 @@ func (h *filesystemHandler) walkDepth(dir string, currentDepth, maxDepth int, ou
 	return nil
 }
 
-func (s *Server) pumpWatcher(mw *managedWatcher) {
-	defer close(mw.done)
+func (s *Server) pumpWatcher(multiWriter *managedWatcher) {
+	defer close(multiWriter.done)
 
 	for {
 		select {
-		case ev, ok := <-mw.watcher.Events:
+		case ev, ok := <-multiWriter.watcher.Events:
 			if !ok {
 				return
 			}
 
-			if mw.recursive && ev.Has(fsnotify.Create) {
+			if multiWriter.recursive && ev.Has(fsnotify.Create) {
 				info, err := os.Stat(ev.Name)
 				if err == nil && info.IsDir() {
-					_ = addWatchRecursive(mw.watcher, ev.Name)
+					_ = addWatchRecursive(multiWriter.watcher, ev.Name)
 				}
 			}
 
-			if pbEv := s.toFilesystemEvent(mw.basePath, ev, mw.includeEntry); pbEv != nil {
-				mw.mu.Lock()
-				mw.events = append(mw.events, pbEv)
-				mw.mu.Unlock()
+			if pbEv := s.toFilesystemEvent(multiWriter.basePath, ev, multiWriter.includeEntry); pbEv != nil {
+				multiWriter.mu.Lock()
+				multiWriter.events = append(multiWriter.events, pbEv)
+				multiWriter.mu.Unlock()
 			}
-		case _, ok := <-mw.watcher.Errors:
+		case _, ok := <-multiWriter.watcher.Errors:
 			if !ok {
 				return
 			}
@@ -406,7 +406,7 @@ func (s *Server) closeAllWatchers() {
 func openFSWatcher(basePath string, recursive bool) (*fsnotify.Watcher, error) {
 	info, err := os.Stat(basePath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("stat: %w", err)
 	}
 
 	if !info.IsDir() {
@@ -415,7 +415,7 @@ func openFSWatcher(basePath string, recursive bool) (*fsnotify.Watcher, error) {
 
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("new watcher: %w", err)
 	}
 
 	if recursive {
@@ -426,14 +426,14 @@ func openFSWatcher(basePath string, recursive bool) (*fsnotify.Watcher, error) {
 
 	if err != nil {
 		_ = watcher.Close()
-		return nil, err
+		return nil, fmt.Errorf("add: %w", err)
 	}
 
 	return watcher, nil
 }
 
 func addWatchRecursive(watcher *fsnotify.Watcher, root string) error {
-	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	wrapErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -444,6 +444,11 @@ func addWatchRecursive(watcher *fsnotify.Watcher, root string) error {
 
 		return nil
 	})
+	if wrapErr != nil {
+		return fmt.Errorf("walk dir: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func (s *Server) toFilesystemEvent(basePath string, ev fsnotify.Event, includeEntry bool) *fspb.FilesystemEvent {
@@ -487,7 +492,7 @@ func (s *Server) toFilesystemEvent(basePath string, ev fsnotify.Event, includeEn
 func (s *Server) statEntry(path string) (*fspb.EntryInfo, error) {
 	linfo, err := os.Lstat(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("lstat: %w", err)
 	}
 
 	isSymlink := linfo.Mode()&os.ModeSymlink != 0

@@ -203,13 +203,13 @@ func (p *parser) parseFraction(off *int) (fraction, error) {
 
 loop:
 	for {
-		c, more := p.next()
+		cur, more := p.next()
 		if !more {
 			break
 		}
 
 		switch {
-		case c == '0':
+		case cur == '0':
 			denominator, err = checkedMulAdd(denominator, 10, 0)
 			if err != nil {
 				return fraction{}, err
@@ -221,7 +221,7 @@ loop:
 					return fraction{}, err
 				}
 			}
-		case c >= '1' && c <= '9':
+		case cur >= '1' && cur <= '9':
 			zeros = false
 
 			denominator, err = checkedMulAdd(denominator, 10, 0)
@@ -229,12 +229,12 @@ loop:
 				return fraction{}, err
 			}
 
-			numerator, err = checkedMulAdd(numerator, 10, uint64(c-'0'))
+			numerator, err = checkedMulAdd(numerator, 10, uint64(cur-'0'))
 			if err != nil {
 				return fraction{}, err
 			}
-		case unicode.IsSpace(c):
-		case isUnitRune(c):
+		case unicode.IsSpace(cur):
+		case isUnitRune(cur):
 			break loop
 		default:
 			return fraction{}, fmt.Errorf("invalid character at %d", *off)

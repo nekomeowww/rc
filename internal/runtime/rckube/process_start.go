@@ -151,7 +151,7 @@ func (attempt *processStart) openTranscript(ctx context.Context, request process
 
 	err := ctx.Err()
 	if err != nil {
-		return err
+		return fmt.Errorf("err: %w", err)
 	}
 
 	runtimeDirectory := filepath.Join(supervisor.runtimeRoot, "processes", request.ID)
@@ -179,7 +179,7 @@ func (attempt *processStart) openTranscript(ctx context.Context, request process
 
 	err = ctx.Err()
 	if err != nil {
-		return err
+		return fmt.Errorf("err: %w", err)
 	}
 
 	return nil
@@ -191,7 +191,7 @@ func (attempt *processStart) prepareCredentials(ctx context.Context, request pro
 
 	err := ctx.Err()
 	if err != nil {
-		return processCredentials{}, err
+		return processCredentials{}, fmt.Errorf("err: %w", err)
 	}
 
 	err = writeCredentialFiles(runtimeDirectory, request.CredentialFiles)
@@ -206,7 +206,7 @@ func (attempt *processStart) prepareCredentials(ctx context.Context, request pro
 
 	err = ctx.Err()
 	if err != nil {
-		return processCredentials{}, err
+		return processCredentials{}, fmt.Errorf("err: %w", err)
 	}
 
 	links, err := supervisor.prepareCredentialAliases(request.ID, runtimeDirectory, credentialsRoot, request.CredentialFiles)
@@ -218,7 +218,7 @@ func (attempt *processStart) prepareCredentials(ctx context.Context, request pro
 
 	err = ctx.Err()
 	if err != nil {
-		return processCredentials{}, err
+		return processCredentials{}, fmt.Errorf("err: %w", err)
 	}
 
 	links, err = supervisor.prepareCredentialMounts(request.ID, runtimeDirectory, request.CredentialMounts)
@@ -235,7 +235,7 @@ func (attempt *processStart) prepareCredentials(ctx context.Context, request pro
 
 	err = ctx.Err()
 	if err != nil {
-		return processCredentials{}, err
+		return processCredentials{}, fmt.Errorf("err: %w", err)
 	}
 
 	sshConfigLinks, err := supervisor.prepareSSHConfig(request.ID, runtimeDirectory, credentialsRoot, sshConfigPath, request.SSHConfigFragments)
@@ -257,7 +257,7 @@ func (attempt *processStart) prepareCredentials(ctx context.Context, request pro
 
 	err = ctx.Err()
 	if err != nil {
-		return processCredentials{}, err
+		return processCredentials{}, fmt.Errorf("err: %w", err)
 	}
 
 	agentLink, err := supervisor.prepareAgentHome(request.ID, runtimeDirectory, agentHome, request.CredentialFiles)
@@ -273,7 +273,7 @@ func (attempt *processStart) prepareCredentials(ctx context.Context, request pro
 func (attempt *processStart) prepareCommand(ctx context.Context, request processruntime.StartRequest, credentials processCredentials) (*exec.Cmd, error) {
 	err := ctx.Err()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("err: %w", err)
 	}
 
 	supervisor, process := attempt.supervisor, attempt.process

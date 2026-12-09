@@ -34,7 +34,7 @@ func ReadRemote(dir string) (string, error) {
 
 	info, err := os.Stat(gitDir)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("stat: %w", err)
 	}
 
 	if !info.IsDir() {
@@ -53,7 +53,7 @@ func ReadRemote(dir string) (string, error) {
 
 	config, err := os.ReadFile(filepath.Join(gitDir, "config"))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read file: %w", err)
 	}
 
 	var section string
@@ -88,7 +88,7 @@ func ReadRemote(dir string) (string, error) {
 func readGitPointer(base, name, prefix string) (string, error) {
 	data, err := os.ReadFile(name)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read file: %w", err)
 	}
 
 	target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), prefix)

@@ -2,6 +2,7 @@ package workspaces
 
 import (
 	"context"
+	"fmt"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -40,5 +41,10 @@ func (r *WorkspaceExecReconciler) preserveTargetIdleClock(ctx context.Context, p
 
 	*last = process.Status.CompletedAt.DeepCopy()
 
-	return r.Status().Update(ctx, target)
+	wrapErr := r.Status().Update(ctx, target)
+	if wrapErr != nil {
+		return fmt.Errorf("update: %w", wrapErr)
+	}
+
+	return nil
 }

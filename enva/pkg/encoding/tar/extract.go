@@ -23,9 +23,9 @@ import (
 // that verifies its content at the end, such as a registry layer checked
 // against its digest, reports a mismatch.
 func Extract(r io.Reader, destDir string) error {
-	br := bufio.NewReader(r)
+	bufReader := bufio.NewReader(r)
 
-	tr, closer, err := newReader(br)
+	tarReader, closer, err := newReader(bufReader)
 	if err != nil {
 		return err
 	}
@@ -56,7 +56,7 @@ func Extract(r io.Reader, destDir string) error {
 	}()
 
 	for {
-		hdr, err := tr.Next()
+		hdr, err := tarReader.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -79,13 +79,13 @@ func Extract(r io.Reader, destDir string) error {
 			return fmt.Errorf("tar entry %q: %w", hdr.Name, err)
 		}
 
-		err = extractEntry(tr, hdr, root, rel, localRel)
+		err = extractEntry(tarReader, hdr, root, rel, localRel)
 		if err != nil {
 			return err
 		}
 	}
 
-	_, err = io.Copy(io.Discard, br)
+	_, err = io.Copy(io.Discard, bufReader)
 	if err != nil {
 		return fmt.Errorf("read tar archive: %w", err)
 	}

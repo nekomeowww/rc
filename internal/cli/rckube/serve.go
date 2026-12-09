@@ -110,7 +110,7 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 
 	err = os.MkdirAll(rcnative.Current().Workspace, 0o755)
 	if err != nil {
-		return err
+		return fmt.Errorf("mkdir all: %w", err)
 	}
 
 	if opts.runtime.initializeActions != "" {

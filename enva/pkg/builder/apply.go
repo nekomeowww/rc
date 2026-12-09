@@ -302,14 +302,14 @@ func applySetup(
 	setup []envspec.LifecycleStep,
 	result *ApplyResult,
 ) error {
-	for i, ls := range setup {
-		name := cmp.Or(ls.Name, "setup-"+strconv.Itoa(i))
-		if ls.OS != "" && ls.OS != opts.OS {
+	for stepItem, lifecycleStep := range setup {
+		name := cmp.Or(lifecycleStep.Name, "setup-"+strconv.Itoa(stepItem))
+		if lifecycleStep.OS != "" && lifecycleStep.OS != opts.OS {
 			progress.Emit(report.ProgressEvent{
 				Phase:   report.PhaseBuildSteps,
 				Step:    name,
 				Status:  report.StepStatusSkipped,
-				Message: fmt.Sprintf("step runs on %s, not %s", ls.OS, opts.OS),
+				Message: fmt.Sprintf("step runs on %s, not %s", lifecycleStep.OS, opts.OS),
 			})
 			result.Steps = append(result.Steps, report.BuildStepSummary{
 				Name:   name,
@@ -319,27 +319,27 @@ func applySetup(
 			continue
 		}
 
-		env, err := resolveStepEnv(ls.Env, opts.Secrets)
+		env, err := resolveStepEnv(lifecycleStep.Env, opts.Secrets)
 		if err != nil {
-			return fmt.Errorf("userSpace.setup[%d]: %w", i, err)
+			return fmt.Errorf("userSpace.setup[%d]: %w", stepItem, err)
 		}
 
-		dir, err := opts.hostPath(ls.Workdir)
+		dir, err := opts.hostPath(lifecycleStep.Workdir)
 		if err != nil {
-			return fmt.Errorf("userSpace.setup[%d]: workdir %q: %w", i, ls.Workdir, err)
+			return fmt.Errorf("userSpace.setup[%d]: workdir %q: %w", stepItem, lifecycleStep.Workdir, err)
 		}
 
 		s := step.Step{
 			Name:   name,
-			Script: ls.Run,
+			Script: lifecycleStep.Run,
 			Dir:    dir,
 			Env:    env,
 		}
 		stepCtx, cancel := ctx, context.CancelFunc(func() {})
 
-		if ls.Timeout != "" {
+		if lifecycleStep.Timeout != "" {
 			// Validate checked that the timeout parses.
-			timeout, _ := time.ParseDuration(ls.Timeout)
+			timeout, _ := time.ParseDuration(lifecycleStep.Timeout)
 			stepCtx, cancel = context.WithTimeout(ctx, timeout)
 		}
 
@@ -369,16 +369,16 @@ func (b *Builder) applyOverlays(
 	result *ApplyResult,
 ) error {
 	certEnv := readCABundleEnv(opts)
-	for _, ov := range opts.Spec.Overlays {
-		name := "overlay-" + ov.Name
-		if !ov.Kind.Built() {
+	for _, overlay := range opts.Spec.Overlays {
+		name := "overlay-" + overlay.Name
+		if !overlay.Kind.Built() {
 			// TODO: pull the image of an oci or weights overlay into its
 			// mount path once replay on a host without ImageVolume needs it.
 			progress.Emit(report.ProgressEvent{
 				Phase:   report.PhaseBuildOverlays,
 				Step:    name,
 				Status:  report.StepStatusSkipped,
-				Message: fmt.Sprintf("overlay kind %s mounts an image", ov.Kind),
+				Message: fmt.Sprintf("overlay kind %s mounts an image", overlay.Kind),
 			})
 			result.Steps = append(result.Steps, report.BuildStepSummary{
 				Name:   name,
@@ -388,30 +388,30 @@ func (b *Builder) applyOverlays(
 			continue
 		}
 
-		ob, ok := b.overlayBuilders.Lookup(ov.Kind)
+		overlayBuilder, ok := b.overlayBuilders.Lookup(overlay.Kind)
 		if !ok {
-			return fmt.Errorf("overlay %s: kind %q is not supported yet", ov.Name, ov.Kind)
+			return fmt.Errorf("overlay %s: kind %q is not supported yet", overlay.Name, overlay.Kind)
 		}
 
-		replayer, ok := ob.(overlays.Replayer)
+		replayer, ok := overlayBuilder.(overlays.Replayer)
 		if !ok {
-			return fmt.Errorf("overlay %s: kind %q cannot be replayed on a host", ov.Name, ov.Kind)
+			return fmt.Errorf("overlay %s: kind %q cannot be replayed on a host", overlay.Name, overlay.Kind)
 		}
 
-		dir, err := opts.hostPath(ov.MountPathOrDefault())
+		dir, err := opts.hostPath(overlay.MountPathOrDefault())
 		if err != nil {
-			return fmt.Errorf("overlay %s: mount path %q: %w", ov.Name, ov.MountPathOrDefault(), err)
+			return fmt.Errorf("overlay %s: mount path %q: %w", overlay.Name, overlay.MountPathOrDefault(), err)
 		}
 
-		err = writeOverlayFiles(dir, ov, ob.Files(ov))
+		err = writeOverlayFiles(dir, overlay, overlayBuilder.Files(overlay))
 		if err != nil {
 			return err
 		}
 		// The tool comes from the tools directory where it is mounted,
 		// else from PATH, where a recorded setup step installed it.
-		toolsDir := resolveOverlayToolsDir(opts.ToolsDir, ob)
+		toolsDir := resolveOverlayToolsDir(opts.ToolsDir, overlayBuilder)
 		in := overlays.ReplayInput{
-			Overlay:  ov,
+			Overlay:  overlay,
 			Dir:      dir,
 			ToolsDir: toolsDir,
 			LockMode: opts.LockMode,
@@ -439,7 +439,7 @@ func (b *Builder) applyOverlays(
 		}
 
 		result.Overlays = append(result.Overlays, BuiltOverlay{
-			Name:       ov.Name,
+			Name:       overlay.Name,
 			Activation: activation,
 		})
 		addActivation(&result.Activation, activation)
@@ -465,32 +465,32 @@ func readCABundleEnv(opts Options) map[string]string {
 // writeUserFiles writes the userSpace files at their host paths, keeping
 // a file that exists unless the entry overwrites it.
 func writeUserFiles(opts Options, files []envspec.InlineFile) error {
-	for _, f := range files {
-		p, err := opts.hostPath(f.Path)
+	for _, fileSpec := range files {
+		val, err := opts.hostPath(fileSpec.Path)
 		if err != nil {
-			return fmt.Errorf("write %s: %w", f.Path, err)
+			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
 		}
 
-		_, err = os.Lstat(p)
-		if err == nil && !f.Overwrite {
+		_, err = os.Lstat(val)
+		if err == nil && !fileSpec.Overwrite {
 			continue
 		}
 		// Validate checked that the mode parses.
-		mode, _ := strconv.ParseUint(cmp.Or(f.Mode, envspec.DefaultInlineFileMode), 8, 32)
+		mode, _ := strconv.ParseUint(cmp.Or(fileSpec.Mode, envspec.DefaultInlineFileMode), 8, 32)
 
-		err = os.MkdirAll(filepath.Dir(p), 0o755)
+		err = os.MkdirAll(filepath.Dir(val), 0o755)
 		if err != nil {
-			return fmt.Errorf("write %s: %w", f.Path, err)
+			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
 		}
 
-		err = os.WriteFile(p, []byte(f.Content), fs.FileMode(mode))
+		err = os.WriteFile(val, []byte(fileSpec.Content), fs.FileMode(mode))
 		if err != nil {
-			return fmt.Errorf("write %s: %w", f.Path, err)
+			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
 		}
 		// WriteFile keeps the mode of a file it overwrites.
-		err = os.Chmod(p, fs.FileMode(mode))
+		err = os.Chmod(val, fs.FileMode(mode))
 		if err != nil {
-			return fmt.Errorf("write %s: %w", f.Path, err)
+			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
 		}
 	}
 
@@ -502,19 +502,19 @@ var defaultWorkdirAbs = fspath.MustNewAbs(envspec.DefaultWorkdir)
 // hostPath returns where the EnvSpec path p is on the host: ~ and
 // relative paths under opts.HomeDir, /workspace under opts.WorkspaceDir,
 // and other absolute paths under opts.Root. An empty p is opts.HomeDir.
-func (opts Options) hostPath(p string) (string, error) {
+func (opts Options) hostPath(val string) (string, error) {
 	switch {
-	case p == "" || p == "~":
+	case val == "" || val == "~":
 		return opts.HomeDir, nil
-	case strings.HasPrefix(p, "~/"):
-		rel, err := fspath.NewRel(strings.TrimPrefix(p, "~/"))
+	case strings.HasPrefix(val, "~/"):
+		rel, err := fspath.NewRel(strings.TrimPrefix(val, "~/"))
 		if err != nil {
 			return "", err
 		}
 
 		return rel.Localize(opts.HomeDir)
-	case strings.HasPrefix(p, "/"):
-		abs, err := fspath.NewAbs(p)
+	case strings.HasPrefix(val, "/"):
+		abs, err := fspath.NewAbs(val)
 		if err != nil {
 			return "", err
 		}
@@ -526,7 +526,7 @@ func (opts Options) hostPath(p string) (string, error) {
 
 		return abs.Localize(opts.Root)
 	default:
-		rel, err := fspath.NewRel(p)
+		rel, err := fspath.NewRel(val)
 		if err != nil {
 			return "", err
 		}

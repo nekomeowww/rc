@@ -463,20 +463,23 @@ func newTranscriptCommand() *cobra.Command {
 
 			root, err := os.OpenRoot(rcnative.Current().StateDirectory())
 			if err != nil {
-				return err
+				return fmt.Errorf("open root: %w", err)
 			}
 
 			defer func() { _ = root.Close() }()
 
 			file, err := root.Open(filepath.Join(processID, "transcript.log"))
 			if err != nil {
-				return err
+				return fmt.Errorf("open: %w", err)
 			}
 
 			defer func() { _ = file.Close() }()
 
 			_, err = io.Copy(command.OutOrStdout(), file)
+			if err != nil {
+				return fmt.Errorf("copy: %w", err)
+			}
 
-			return err
+			return nil
 		}}
 }

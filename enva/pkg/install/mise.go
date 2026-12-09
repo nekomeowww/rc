@@ -31,10 +31,10 @@ import (
 // CARGO_HOME is left to the caller, since cargo writes its registry there.
 // Reference: https://mise.jdx.dev/configuration/settings.html#shared_install_dirs
 // Reference: https://mise.jdx.dev/lang/rust.html
-func (i *Installer) installTool(ctx context.Context, u plan.Unit, t Target) (_ *activation.Activation, err error) {
+func (i *Installer) installTool(ctx context.Context, unit plan.Unit, target Target) (_ *activation.Activation, err error) {
 	scratch, err := os.MkdirTemp("", "enva-mise-")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("mkdir temp: %w", err)
 	}
 
 	defer func() {
@@ -42,8 +42,8 @@ func (i *Installer) installTool(ctx context.Context, u plan.Unit, t Target) (_ *
 	}()
 
 	vars := map[string]string{
-		"MISE_DATA_DIR":           t.Dir,
-		"MISE_CACHE_DIR":          filepath.Join(t.CacheDir, "mise"),
+		"MISE_DATA_DIR":           target.Dir,
+		"MISE_CACHE_DIR":          filepath.Join(target.CacheDir, "mise"),
 		"MISE_STATE_DIR":          filepath.Join(scratch, "state"),
 		"MISE_CONFIG_DIR":         filepath.Join(scratch, "config"),
 		"MISE_GLOBAL_CONFIG_FILE": filepath.Join(scratch, "config", "config.toml"),
@@ -51,8 +51,8 @@ func (i *Installer) installTool(ctx context.Context, u plan.Unit, t Target) (_ *
 	}
 
 	dir := filepath.Join(scratch, "work")
-	if u.ProjectScoped {
-		dir, err = projectDir(u, t)
+	if unit.ProjectScoped {
+		dir, err = projectDir(unit, target)
 		if err != nil {
 			return nil, err
 		}
@@ -61,21 +61,21 @@ func (i *Installer) installTool(ctx context.Context, u plan.Unit, t Target) (_ *
 	} else {
 		err := os.Mkdir(dir, 0o755)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("mkdir: %w", err)
 		}
 	}
 
-	isRust := u.Tool() == rust.Name
+	isRust := unit.Tool() == rust.Name
 	if isRust {
-		vars["RUSTUP_HOME"] = filepath.Join(t.Dir, "rustup")
-		vars["CARGO_HOME"] = filepath.Join(t.Dir, "cargo")
+		vars["RUSTUP_HOME"] = filepath.Join(target.Dir, "rustup")
+		vars["CARGO_HOME"] = filepath.Join(target.Dir, "cargo")
 	}
 
-	env := withEnv(t.Env, vars)
+	env := withEnv(target.Env, vars)
 
-	tool := u.Name
-	if u.Version != "" {
-		tool += "@" + u.Version
+	tool := unit.Name
+	if unit.Version != "" {
+		tool += "@" + unit.Version
 	}
 
 	_, err = i.run(ctx, dir, env, "mise", "install", tool)
@@ -97,11 +97,11 @@ func (i *Installer) installTool(ctx context.Context, u plan.Unit, t Target) (_ *
 
 	basePath, _ := activation.Lookup(env, pathVar)
 
-	a := &activation.Activation{
+	act := &activation.Activation{
 		Prepend: map[string][]string{
 			pathVar: prependedPaths(toolEnv[pathVar], basePath),
 			"MISE_SHARED_INSTALL_DIRS": {
-				filepath.Join(t.Dir, "installs"),
+				filepath.Join(target.Dir, "installs"),
 			},
 		},
 		Env: omitEnv(toolEnv, func(name string) bool {
@@ -112,15 +112,15 @@ func (i *Installer) installTool(ctx context.Context, u plan.Unit, t Target) (_ *
 		}),
 	}
 	if isRust {
-		a.Prepend[pathVar] = lo.Uniq(append([]string{
-			filepath.Join(t.Dir, "cargo", "bin"),
-		}, a.Prepend[pathVar]...))
-		if a.Env == nil {
-			a.Env = make(map[string]string)
+		act.Prepend[pathVar] = lo.Uniq(append([]string{
+			filepath.Join(target.Dir, "cargo", "bin"),
+		}, act.Prepend[pathVar]...))
+		if act.Env == nil {
+			act.Env = make(map[string]string)
 		}
 
-		a.Env["RUSTUP_HOME"] = vars["RUSTUP_HOME"]
+		act.Env["RUSTUP_HOME"] = vars["RUSTUP_HOME"]
 	}
 
-	return a, nil
+	return act, nil
 }

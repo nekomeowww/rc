@@ -31,7 +31,7 @@ func (s *SystemSpec) UnmarshalJSON(data []byte) error {
 
 	err := json.Unmarshal(trimmed, &raw)
 	if err != nil {
-		return err
+		return fmt.Errorf("unmarshal: %w", err)
 	}
 
 	for k := range raw {
@@ -49,7 +49,7 @@ func (s *SystemSpec) UnmarshalJSON(data []byte) error {
 
 	err = dec.Decode(&alias)
 	if err != nil {
-		return err
+		return fmt.Errorf("decode: %w", err)
 	}
 
 	*s = SystemSpec(alias)
@@ -73,12 +73,12 @@ func (s *SystemSpec) UnmarshalYAML(value *yaml.Node) error {
 
 	err := enc.Encode(value)
 	if err != nil {
-		return err
+		return fmt.Errorf("encode: %w", err)
 	}
 
 	err = enc.Close()
 	if err != nil {
-		return err
+		return fmt.Errorf("close: %w", err)
 	}
 
 	type systemAlias SystemSpec
@@ -90,7 +90,7 @@ func (s *SystemSpec) UnmarshalYAML(value *yaml.Node) error {
 
 	err = dec.Decode(&alias)
 	if err != nil {
-		return err
+		return fmt.Errorf("decode: %w", err)
 	}
 
 	*s = SystemSpec(alias)

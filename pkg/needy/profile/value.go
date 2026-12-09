@@ -30,7 +30,7 @@ func strictUnmarshal(data []byte, v any) error {
 
 	err := decoder.Decode(v)
 	if err != nil {
-		return err
+		return fmt.Errorf("decode: %w", err)
 	}
 
 	if decoder.More() {
@@ -123,7 +123,12 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 		return []byte(d.text), nil
 	}
 
-	return json.Marshal(d.text)
+	out, err := json.Marshal(d.text)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }
 
 // UnmarshalJSON reads a duration string or a number of seconds.
@@ -136,7 +141,7 @@ func (d *Duration) UnmarshalJSON(data []byte) error {
 
 		err := json.Unmarshal(data, &text)
 		if err != nil {
-			return err
+			return fmt.Errorf("unmarshal: %w", err)
 		}
 
 		_, _, err = durationFromString(text)
@@ -285,7 +290,7 @@ func (s ByteSize) Bytes() (uint64, error) {
 	if s.number {
 		n, err := strconv.ParseUint(s.text, 10, 64)
 		if err != nil {
-			return 0, err
+			return 0, fmt.Errorf("parse uint: %w", err)
 		}
 
 		return n * mib, nil
@@ -300,7 +305,12 @@ func (s ByteSize) MarshalJSON() ([]byte, error) {
 		return []byte(s.text), nil
 	}
 
-	return json.Marshal(s.text)
+	out, err := json.Marshal(s.text)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }
 
 // UnmarshalJSON reads a size string or a whole number of MiB.
@@ -313,7 +323,7 @@ func (s *ByteSize) UnmarshalJSON(data []byte) error {
 
 		err := json.Unmarshal(data, &text)
 		if err != nil {
-			return err
+			return fmt.Errorf("unmarshal: %w", err)
 		}
 
 		_, err = byteSizeFromString(text)
@@ -426,14 +436,24 @@ func (w Words) Values() []string {
 // MarshalJSON writes the words as written: a string, or a list.
 func (w Words) MarshalJSON() ([]byte, error) {
 	if w.isText {
-		return json.Marshal(w.text)
+		out, err := json.Marshal(w.text)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	}
 
 	if w.items == nil {
 		return []byte("[]"), nil
 	}
 
-	return json.Marshal(w.items)
+	out, err := json.Marshal(w.items)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }
 
 // UnmarshalJSON reads a list of words or one string.
@@ -446,7 +466,7 @@ func (w *Words) UnmarshalJSON(data []byte) error {
 
 		err := json.Unmarshal(data, &text)
 		if err != nil {
-			return err
+			return fmt.Errorf("unmarshal: %w", err)
 		}
 
 		*w = WordsFromString(text)
@@ -457,7 +477,7 @@ func (w *Words) UnmarshalJSON(data []byte) error {
 
 		err := json.Unmarshal(data, &items)
 		if err != nil {
-			return err
+			return fmt.Errorf("unmarshal: %w", err)
 		}
 
 		for _, item := range items {
@@ -486,8 +506,11 @@ func wordText(item json.RawMessage) (string, error) {
 		var word string
 
 		err := json.Unmarshal(item, &word)
+		if err != nil {
+			return word, fmt.Errorf("unmarshal: %w", err)
+		}
 
-		return word, err
+		return word, nil
 	case 't':
 		return string(bytes.TrimSpace(item)), nil
 	case '0':
@@ -498,7 +521,7 @@ func wordText(item json.RawMessage) (string, error) {
 
 		f, err := strconv.ParseFloat(literal, 64)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("parse float: %w", err)
 		}
 
 		return strconv.FormatFloat(f, 'f', -1, 64), nil

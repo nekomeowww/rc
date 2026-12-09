@@ -166,13 +166,13 @@ func runStep(
 	ctx context.Context,
 	opts Options,
 	progress *report.Progress,
-	s step.Step,
+	srv step.Step,
 ) (report.BuildStepSummary, *report.FailedStep, error) {
 	start := time.Now()
 
 	progress.Emit(report.ProgressEvent{
 		Phase:  report.PhaseBuildSteps,
-		Step:   s.Name,
+		Step:   srv.Name,
 		Status: report.StepStatusStarted,
 	})
 
@@ -184,7 +184,7 @@ func runStep(
 	out := utils.NewRedactWriter(io.MultiWriter(opts.LogWriter, tail), opts.Secrets)
 	// exec.Cmd uses the last value of a variable listed twice; MergeEnv
 	// lists each once, with the step's value.
-	err := opts.RunStep(ctx, s, utils.MergeEnv(opts.StepEnv, s.Env), out)
+	err := opts.RunStep(ctx, srv, utils.MergeEnv(opts.StepEnv, srv.Env), out)
 
 	flushErr := out.Flush()
 	if err == nil && flushErr != nil {
@@ -193,7 +193,7 @@ func runStep(
 
 	duration := time.Since(start)
 	summary := report.BuildStepSummary{
-		Name:       s.Name,
+		Name:       srv.Name,
 		Status:     report.StepStatusCompleted,
 		DurationMs: duration.Milliseconds(),
 	}
@@ -207,7 +207,7 @@ func runStep(
 		summary.Status = report.StepStatusFailed
 		summary.Error = redactedErr
 		failed = &report.FailedStep{
-			Name:    s.Name,
+			Name:    srv.Name,
 			Error:   redactedErr,
 			LogTail: tail.String(),
 		}
@@ -215,14 +215,14 @@ func runStep(
 
 	progress.Emit(report.ProgressEvent{
 		Phase:    report.PhaseBuildSteps,
-		Step:     s.Name,
+		Step:     srv.Name,
 		Status:   summary.Status,
 		Duration: duration,
 		Error:    summary.Error,
 	})
 
 	if err != nil {
-		return summary, failed, fmt.Errorf("step %s: %s", s.Name, redactedErr)
+		return summary, failed, fmt.Errorf("step %s: %s", srv.Name, redactedErr)
 	}
 
 	return summary, nil, nil

@@ -81,54 +81,54 @@ func New(opts ...Option) *Installer {
 // to t.Dir as activation.json, which it also returns. Installing into a
 // Dir that already holds the unit is cheap: every tool checks what is
 // installed first.
-func (i *Installer) Install(ctx context.Context, u plan.Unit, t Target) (*activation.Activation, error) {
-	err := u.Validate()
+func (i *Installer) Install(ctx context.Context, unit plan.Unit, target Target) (*activation.Activation, error) {
+	err := unit.Validate()
 	if err != nil {
 		return nil, err
 	}
 
 	paths := map[string]string{
-		"directory": t.Dir,
-		"cache":     t.CacheDir,
+		"directory": target.Dir,
+		"cache":     target.CacheDir,
 	}
-	if u.Kind != plan.UnitKindTool || u.ProjectScoped {
-		paths["checkout"] = t.Checkout
+	if unit.Kind != plan.UnitKindTool || unit.ProjectScoped {
+		paths["checkout"] = target.Checkout
 	}
 
 	for name, dir := range paths {
 		if !filepath.IsAbs(dir) {
-			return nil, fmt.Errorf("unit %s: %s path %q is not absolute", u.ID(), name, dir)
+			return nil, fmt.Errorf("unit %s: %s path %q is not absolute", unit.ID(), name, dir)
 		}
 	}
 
-	err = errors.Join(os.MkdirAll(t.Dir, 0o755), os.MkdirAll(t.CacheDir, 0o755))
+	err = errors.Join(os.MkdirAll(target.Dir, 0o755), os.MkdirAll(target.CacheDir, 0o755))
 	if err != nil {
-		return nil, fmt.Errorf("unit %s: %w", u.ID(), err)
+		return nil, fmt.Errorf("unit %s: %w", unit.ID(), err)
 	}
 
-	var a *activation.Activation
+	var act *activation.Activation
 
-	switch u.Kind {
+	switch unit.Kind {
 	case plan.UnitKindTool:
-		a, err = i.installTool(ctx, u, t)
+		act, err = i.installTool(ctx, unit, target)
 	case plan.UnitKindPixi:
-		a, err = i.installPixi(ctx, u, t)
+		act, err = i.installPixi(ctx, unit, target)
 	case plan.UnitKindUV:
-		a, err = i.installUV(ctx, u, t)
+		act, err = i.installUV(ctx, unit, target)
 	case plan.UnitKindPNPM:
-		a, err = i.installPNPM(ctx, u, t)
+		act, err = i.installPNPM(ctx, unit, target)
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("unit %s: %w", u.ID(), err)
+		return nil, fmt.Errorf("unit %s: %w", unit.ID(), err)
 	}
 
-	err = a.Write(t.Dir)
+	err = act.Write(target.Dir)
 	if err != nil {
-		return nil, fmt.Errorf("unit %s: %w", u.ID(), err)
+		return nil, fmt.Errorf("unit %s: %w", unit.ID(), err)
 	}
 
-	return a, nil
+	return act, nil
 }
 
 // projectDir returns the directory of u's project in t's checkout.

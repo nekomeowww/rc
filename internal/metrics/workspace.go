@@ -185,13 +185,13 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		meter = noop.NewMeterProvider().Meter(InstrumentationName)
 	}
 
-	m := &WorkspaceMetrics{
+	item := &WorkspaceMetrics{
 		meter: meter,
 	}
 
 	var err error
 
-	m.count, err = meter.Int64ObservableGauge(
+	item.count, err = meter.Int64ObservableGauge(
 		MetricWorkspaceCount,
 		metric.WithUnit("{workspace}"),
 		metric.WithDescription("Current number of Workspaces by phase and mode."),
@@ -200,7 +200,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceCount, err)
 	}
 
-	m.cpuLimit, err = meter.Float64ObservableGauge(
+	item.cpuLimit, err = meter.Float64ObservableGauge(
 		MetricWorkspaceCPULimit,
 		metric.WithUnit("{core}"),
 		metric.WithDescription("Total configured CPU limit across Workspaces by phase and mode."),
@@ -209,7 +209,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceCPULimit, err)
 	}
 
-	m.cpuRequest, err = meter.Float64ObservableGauge(
+	item.cpuRequest, err = meter.Float64ObservableGauge(
 		MetricWorkspaceCPURequest,
 		metric.WithUnit("{core}"),
 		metric.WithDescription("Total configured CPU request across Workspaces by phase and mode."),
@@ -218,7 +218,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceCPURequest, err)
 	}
 
-	m.memoryLimit, err = meter.Int64ObservableGauge(
+	item.memoryLimit, err = meter.Int64ObservableGauge(
 		MetricWorkspaceMemoryLimit,
 		metric.WithUnit("By"),
 		metric.WithDescription("Total configured memory limit across Workspaces by phase and mode."),
@@ -227,7 +227,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceMemoryLimit, err)
 	}
 
-	m.memoryRequest, err = meter.Int64ObservableGauge(
+	item.memoryRequest, err = meter.Int64ObservableGauge(
 		MetricWorkspaceMemoryRequest,
 		metric.WithUnit("By"),
 		metric.WithDescription("Total configured memory request across Workspaces by phase and mode."),
@@ -236,7 +236,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceMemoryRequest, err)
 	}
 
-	m.storageLimit, err = meter.Int64ObservableGauge(
+	item.storageLimit, err = meter.Int64ObservableGauge(
 		MetricWorkspaceStorageLimit,
 		metric.WithUnit("By"),
 		metric.WithDescription("Total configured storage capacity across Workspaces by phase and mode."),
@@ -245,7 +245,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceStorageLimit, err)
 	}
 
-	m.executionActive, err = meter.Int64ObservableGauge(
+	item.executionActive, err = meter.Int64ObservableGauge(
 		MetricWorkspaceExecutionAct,
 		metric.WithUnit("{execution}"),
 		metric.WithDescription("Current number of active executions across Workspaces by mode."),
@@ -254,7 +254,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceExecutionAct, err)
 	}
 
-	m.mountCount, err = meter.Int64ObservableGauge(
+	item.mountCount, err = meter.Int64ObservableGauge(
 		MetricWorkspaceMountCount,
 		metric.WithUnit("{mount}"),
 		metric.WithDescription("Current number of configured Workspace mounts by type and read-only mode."),
@@ -263,7 +263,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceMountCount, err)
 	}
 
-	m.secretCount, err = meter.Int64ObservableGauge(
+	item.secretCount, err = meter.Int64ObservableGauge(
 		MetricWorkspaceSecretCount,
 		metric.WithUnit("{secret}"),
 		metric.WithDescription("Current number of projected Workspace secrets and credentials by kind."),
@@ -272,7 +272,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceSecretCount, err)
 	}
 
-	m.starts, err = meter.Int64Counter(
+	item.starts, err = meter.Int64Counter(
 		MetricWorkspaceStarts,
 		metric.WithUnit("{start}"),
 		metric.WithDescription("Total number of Workspace start attempts by kind and outcome."),
@@ -281,7 +281,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceStarts, err)
 	}
 
-	m.startDuration, err = meter.Float64Histogram(
+	item.startDuration, err = meter.Float64Histogram(
 		MetricWorkspaceStartDuration,
 		metric.WithUnit("s"),
 		metric.WithDescription("Duration of Workspace start attempts in seconds."),
@@ -291,7 +291,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceStartDuration, err)
 	}
 
-	m.suspendDuration, err = meter.Float64Histogram(
+	item.suspendDuration, err = meter.Float64Histogram(
 		MetricWorkspaceSuspendDur,
 		metric.WithUnit("s"),
 		metric.WithDescription("Duration of Workspace suspension transitions in seconds."),
@@ -301,7 +301,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceSuspendDur, err)
 	}
 
-	m.stateDuration, err = meter.Float64Histogram(
+	item.stateDuration, err = meter.Float64Histogram(
 		MetricWorkspaceStateDuration,
 		metric.WithUnit("s"),
 		metric.WithDescription("Time spent by a Workspace in active or suspended state in seconds."),
@@ -311,7 +311,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceStateDuration, err)
 	}
 
-	return m, nil
+	return item, nil
 }
 
 type phaseModeKey struct {
@@ -346,7 +346,7 @@ func (m *WorkspaceMetrics) RegisterWorkspaceObserver(
 		return nil, errors.New("workspace snapshot function is required")
 	}
 
-	return m.meter.RegisterCallback(
+	return m.meter.RegisterCallback( //nolint:wrapcheck // direct delegation to OTel meter.RegisterCallback
 		func(ctx context.Context, obs metric.Observer) error {
 			snapshots, err := fn(ctx)
 			if err != nil {

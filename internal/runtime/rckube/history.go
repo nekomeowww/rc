@@ -67,7 +67,7 @@ func writeRecord(stateDirectory string, entry processruntime.HistoryEntry) error
 
 	root, err := os.OpenRoot(stateDirectory)
 	if err != nil {
-		return err
+		return fmt.Errorf("open root: %w", err)
 	}
 
 	defer func() { _ = root.Close() }()
@@ -79,7 +79,12 @@ func writeRecord(stateDirectory string, entry processruntime.HistoryEntry) error
 		return fmt.Errorf("write process record: %w", err)
 	}
 
-	return root.Rename(temporary, filepath.Join(entry.ID, recordFileName))
+	wrapErr := root.Rename(temporary, filepath.Join(entry.ID, recordFileName))
+	if wrapErr != nil {
+		return fmt.Errorf("rename: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func readRecord(root *os.Root, id string) (processruntime.HistoryEntry, bool, error) {
@@ -89,7 +94,7 @@ func readRecord(root *os.Root, id string) (processruntime.HistoryEntry, bool, er
 	}
 
 	if err != nil {
-		return processruntime.HistoryEntry{}, false, err
+		return processruntime.HistoryEntry{}, false, fmt.Errorf("read file: %w", err)
 	}
 
 	entry := processruntime.HistoryEntry{}
@@ -111,14 +116,14 @@ func readRecords(stateDirectory string) ([]processruntime.HistoryEntry, error) {
 	}
 
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open root: %w", err)
 	}
 
 	defer func() { _ = root.Close() }()
 
 	directory, err := root.Open(".")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open: %w", err)
 	}
 
 	entries, readErr := directory.ReadDir(-1)
@@ -296,7 +301,7 @@ func (supervisor *Supervisor) pruneHistory(policy processruntime.HistoryPolicy, 
 
 	root, err := os.OpenRoot(supervisor.stateDir)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("open root: %w", err)
 	}
 
 	defer func() { _ = root.Close() }()

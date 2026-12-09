@@ -22,7 +22,7 @@ import (
 // path, such as the project itself as an editable PyPI package.
 // Reference: https://github.com/prefix-dev/pixi/blob/v0.86.0/docs/reference/pixi_configuration.md#detached-environments
 func newPixiUnit(r detect.Result) (Unit, error) {
-	u := Unit{
+	unit := Unit{
 		Kind:          UnitKindPixi,
 		Dir:           r.Dir,
 		Name:          cmp.Or(r.EnvName, pixi.DefaultEnvName),
@@ -31,7 +31,7 @@ func newPixiUnit(r detect.Result) (Unit, error) {
 		PathDependent: true,
 	}
 	for name, content := range r.Files {
-		u.Inputs[name] = digest.FromString(content).String()
+		unit.Inputs[name] = digest.FromString(content).String()
 	}
 
 	manifest, ok := r.Files[pixi.ManifestFile]
@@ -54,9 +54,9 @@ func newPixiUnit(r detect.Result) (Unit, error) {
 		table, _ = tool["pixi"].(map[string]any)
 	}
 
-	u.NeedsSource = hasPathDependency(table)
+	unit.NeedsSource = hasPathDependency(table)
 
-	return u, nil
+	return unit, nil
 }
 
 // hasPathDependency reports whether a dependency table anywhere in the

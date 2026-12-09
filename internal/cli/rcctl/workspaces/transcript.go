@@ -29,7 +29,7 @@ func ResolveTranscriptVolume(ctx context.Context, reader client.Reader, process 
 
 		err := reader.Get(ctx, key, workspace)
 		if err != nil {
-			return volume, err
+			return volume, fmt.Errorf("get: %w", err)
 		}
 
 		volume.Claim, volume.Image = workspace.Status.HomeVolumeClaimName, workspace.Status.RuntimeImage
@@ -39,7 +39,7 @@ func ResolveTranscriptVolume(ctx context.Context, reader client.Reader, process 
 
 		err := reader.Get(ctx, key, environment)
 		if err != nil {
-			return volume, err
+			return volume, fmt.Errorf("get: %w", err)
 		}
 
 		volume.Claim, volume.Image = environment.Status.DraftVolumeClaimName, environment.EditorImage()

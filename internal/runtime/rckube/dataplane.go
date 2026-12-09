@@ -165,7 +165,7 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 
 	err := ctx.Err()
 	if err != nil {
-		return DataPlaneProcessInfo{}, nil, err
+		return DataPlaneProcessInfo{}, nil, fmt.Errorf("err: %w", err)
 	}
 
 	seq := supervisor.dataPlaneSeq.Add(1)
@@ -196,7 +196,7 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 
 	err = ctx.Err()
 	if err != nil {
-		return DataPlaneProcessInfo{}, nil, err
+		return DataPlaneProcessInfo{}, nil, fmt.Errorf("err: %w", err)
 	}
 
 	stateDirectory := fmt.Sprintf("%s/%s", supervisor.stateDir, request.ID)
@@ -341,8 +341,11 @@ func (supervisor *Supervisor) SendDataPlaneInput(pid uint32, tag string, data []
 	}
 
 	_, err = input.Write(data)
+	if err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 // CloseDataPlaneStdin closes standard input of a non-PTY Data Plane process.

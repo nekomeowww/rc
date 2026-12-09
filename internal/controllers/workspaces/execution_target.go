@@ -18,6 +18,7 @@ package workspaces
 
 import (
 	"context"
+	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -94,5 +95,10 @@ func (r *WorkspaceExecReconciler) ensureExecutionCompletedAt(ctx context.Context
 	now := metav1.Now()
 	process.Status.CompletedAt = &now
 
-	return r.Status().Update(ctx, process)
+	wrapErr := r.Status().Update(ctx, process)
+	if wrapErr != nil {
+		return fmt.Errorf("update: %w", wrapErr)
+	}
+
+	return nil
 }

@@ -50,7 +50,7 @@ func (r *WorkspaceReconciler) reconcileRuntimeRecovery(ctx context.Context, work
 	if apierrors.IsNotFound(err) {
 		return ctrl.Result{}, false, nil
 	} else if err != nil {
-		return ctrl.Result{}, true, err
+		return ctrl.Result{}, true, fmt.Errorf("get: %w", err)
 	}
 
 	if !metav1.IsControlledBy(pod, workspace) || !runtimePodTerminal(pod) {
@@ -61,7 +61,7 @@ func (r *WorkspaceReconciler) reconcileRuntimeRecovery(ctx context.Context, work
 
 	err = r.APIReader.List(ctx, processes, client.InNamespace(workspace.Namespace), client.MatchingFields{executionTargetIndex: workspace.Name})
 	if err != nil {
-		return ctrl.Result{}, true, err
+		return ctrl.Result{}, true, fmt.Errorf("list: %w", err)
 	}
 
 	bound := false
@@ -114,7 +114,7 @@ func (r *WorkspaceReconciler) persistTerminalRuntimePlan(ctx context.Context, wo
 
 	err := r.Get(ctx, client.ObjectKeyFromObject(workspace), current)
 	if err != nil {
-		return err
+		return fmt.Errorf("get: %w", err)
 	}
 
 	previous := current.DeepCopy()
@@ -138,7 +138,7 @@ func (r *WorkspaceReconciler) persistTerminalRuntimePlan(ctx context.Context, wo
 
 	err = r.Status().Update(ctx, current)
 	if err != nil {
-		return err
+		return fmt.Errorf("update: %w", err)
 	}
 
 	r.recordWorkspaceTransition(

@@ -149,7 +149,7 @@ func (a *IPAddr) UnmarshalJSON(data []byte) error {
 
 	err := json.Unmarshal(data, &text)
 	if err != nil {
-		return err
+		return fmt.Errorf("unmarshal: %w", err)
 	}
 
 	addr, err := netip.ParseAddr(text)
@@ -206,7 +206,7 @@ func (c *Cpus) UnmarshalJSON(data []byte) error {
 
 	f, err := strconv.ParseFloat(literal, 64)
 	if err != nil {
-		return err
+		return fmt.Errorf("parse float: %w", err)
 	}
 
 	err = checkCpus(f)
@@ -242,7 +242,12 @@ const unlimited = "unlimited"
 func (m MemorySwap) MarshalJSON() ([]byte, error) {
 	switch {
 	case m.Unlimited && m.Limit == nil:
-		return json.Marshal(unlimited)
+		out, err := json.Marshal(unlimited)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	case m.Limit != nil && !m.Unlimited:
 		return m.Limit.MarshalJSON()
 	}
@@ -301,7 +306,12 @@ func (u Ulimit) MarshalJSON() ([]byte, error) {
 	case u.Same != nil && u.Pair == nil:
 		return []byte(strconv.FormatInt(*u.Same, 10)), nil
 	case u.Pair != nil && u.Same == nil:
-		return json.Marshal(u.Pair)
+		out, err := json.Marshal(u.Pair)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	}
 
 	return nil, errors.New("a ulimit sets exactly one of Same and Pair")
@@ -392,7 +402,12 @@ func (m Mount) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 
-	return json.Marshal(plain(m))
+	out, err := json.Marshal(plain(m))
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }
 
 // UnmarshalJSON reads a mount, refusing keys its type does not take.
@@ -405,7 +420,7 @@ func (m *Mount) UnmarshalJSON(data []byte) error {
 
 	err := json.Unmarshal(data, &object)
 	if err != nil {
-		return err
+		return fmt.Errorf("unmarshal: %w", err)
 	}
 
 	rawType, ok := object["type"]
@@ -424,7 +439,7 @@ func (m *Mount) UnmarshalJSON(data []byte) error {
 
 	rest, err := json.Marshal(object)
 	if err != nil {
-		return err
+		return fmt.Errorf("marshal: %w", err)
 	}
 
 	mount := Mount{Type: mountType}
@@ -511,11 +526,21 @@ type Gpus struct {
 func (g Gpus) MarshalJSON() ([]byte, error) {
 	switch {
 	case g.All && g.Count == nil && g.Devices == nil:
-		return json.Marshal("all")
+		out, err := json.Marshal("all")
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	case g.Count != nil && !g.All && g.Devices == nil:
 		return []byte(strconv.FormatUint(uint64(*g.Count), 10)), nil
 	case g.Devices != nil && !g.All && g.Count == nil:
-		return json.Marshal(g.Devices)
+		out, err := json.Marshal(g.Devices)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	}
 
 	return nil, errors.New("gpus sets exactly one of All, Count and Devices")
@@ -551,7 +576,7 @@ func (g *Gpus) UnmarshalJSON(data []byte) error {
 
 		err := json.Unmarshal(data, &devices)
 		if err != nil {
-			return err
+			return fmt.Errorf("unmarshal: %w", err)
 		}
 
 		*g = Gpus{Devices: devices}

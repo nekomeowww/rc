@@ -125,7 +125,7 @@ func Detect(ctx context.Context, fsys fs.FS) (detect.Results, error) {
 	err = WalkNestedDirs(fsys, func(dir string) error {
 		sub, err := fs.Sub(fsys, dir)
 		if err != nil {
-			return err
+			return fmt.Errorf("sub: %w", err)
 		}
 
 		found, err := nested.Run(ctx, sub)
@@ -149,7 +149,7 @@ func Detect(ctx context.Context, fsys fs.FS) (detect.Results, error) {
 // directories that can hold a nested project. It skips hidden directories
 // and skippedDirs, and stops at the first error fn returns.
 func WalkNestedDirs(fsys fs.FS, fn func(dir string) error) error {
-	return fs.WalkDir(fsys, ".", func(dir string, d fs.DirEntry, err error) error {
+	wrapErr := fs.WalkDir(fsys, ".", func(dir string, d fs.DirEntry, err error) error {
 		if err != nil || !d.IsDir() || dir == "." {
 			return err
 		}
@@ -164,4 +164,9 @@ func WalkNestedDirs(fsys fs.FS, fn func(dir string) error) error {
 
 		return fn(dir)
 	})
+	if wrapErr != nil {
+		return fmt.Errorf("walk dir: %w", wrapErr)
+	}
+
+	return nil
 }

@@ -18,28 +18,28 @@ type Rel struct {
 // backslash, with ErrNotLocal for an absolute path, a volume, or a ".."
 // element, and with ErrNotClean for an empty path or one path.Clean would
 // change.
-func NewRel(s string) (Rel, error) {
-	if strings.ContainsAny(s, "\x00\\") {
-		return Rel{}, &Error{Path: s, Err: ErrForbidden}
+func NewRel(srv string) (Rel, error) {
+	if strings.ContainsAny(srv, "\x00\\") {
+		return Rel{}, &Error{Path: srv, Err: ErrForbidden}
 	}
 
-	if s == "" {
-		return Rel{}, &Error{Path: s, Err: ErrNotClean}
+	if srv == "" {
+		return Rel{}, &Error{Path: srv, Err: ErrNotClean}
 	}
 
-	if path.IsAbs(s) || hasVolume(s) || slices.Contains(strings.Split(s, "/"), "..") {
-		return Rel{}, &Error{Path: s, Err: ErrNotLocal}
+	if path.IsAbs(srv) || hasVolume(srv) || slices.Contains(strings.Split(srv, "/"), "..") {
+		return Rel{}, &Error{Path: srv, Err: ErrNotLocal}
 	}
 
-	if path.Clean(s) != s {
-		return Rel{}, &Error{Path: s, Err: ErrNotClean}
+	if path.Clean(srv) != srv {
+		return Rel{}, &Error{Path: srv, Err: ErrNotClean}
 	}
 
-	if s == "." {
+	if srv == "." {
 		return Rel{}, nil
 	}
 
-	return Rel{p: s}, nil
+	return Rel{p: srv}, nil
 }
 
 // MustNewRel is NewRel that panics on an invalid s. Use it for

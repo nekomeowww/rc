@@ -52,7 +52,7 @@ func newReader(br *bufio.Reader) (*archivetar.Reader, io.Closer, error) {
 // entry. It holds the whole content in memory, so it suits small archives,
 // such as the layers tests build.
 func ReadEntries(r io.Reader) (map[string]string, error) {
-	tr, closer, err := newReader(bufio.NewReader(r))
+	tarReader, closer, err := newReader(bufio.NewReader(r))
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func ReadEntries(r io.Reader) (map[string]string, error) {
 	entries := map[string]string{}
 
 	for {
-		hdr, err := tr.Next()
+		hdr, err := tarReader.Next()
 		if errors.Is(err, io.EOF) {
 			return entries, nil
 		}
@@ -73,7 +73,7 @@ func ReadEntries(r io.Reader) (map[string]string, error) {
 			return nil, fmt.Errorf("read tar header: %w", err)
 		}
 
-		body, err := io.ReadAll(tr)
+		body, err := io.ReadAll(tarReader)
 		if err != nil {
 			return nil, fmt.Errorf("read tar entry %q: %w", hdr.Name, err)
 		}
@@ -104,5 +104,10 @@ func WriteFiles(w io.Writer, files map[string]string) error {
 		}
 	}
 
-	return tw.Close()
+	wrapErr := tw.Close()
+	if wrapErr != nil {
+		return fmt.Errorf("close: %w", wrapErr)
+	}
+
+	return nil
 }

@@ -22,7 +22,7 @@ type Rule struct {
 func (r Rule) MarshalJSON() ([]byte, error) {
 	actions, err := json.Marshal(r.Actions)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("marshal: %w", err)
 	}
 
 	var b bytes.Buffer
@@ -33,7 +33,7 @@ func (r Rule) MarshalJSON() ([]byte, error) {
 	if r.When != nil {
 		when, err := json.Marshal(r.When)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("marshal: %w", err)
 		}
 
 		b.WriteString(`,"when":`)
@@ -91,7 +91,7 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 
 	rest, err := json.Marshal(object)
 	if err != nil {
-		return err
+		return fmt.Errorf("marshal: %w", err)
 	}
 
 	err = strictUnmarshal(rest, &rule.Actions)

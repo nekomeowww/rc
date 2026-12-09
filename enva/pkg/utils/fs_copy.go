@@ -2,6 +2,7 @@ package utils
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -12,7 +13,7 @@ import (
 func CopyFile(dst, src string, perm fs.FileMode) error {
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return fmt.Errorf("open: %w", err)
 	}
 
 	defer func() {
@@ -21,7 +22,7 @@ func CopyFile(dst, src string, perm fs.FileMode) error {
 
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
 	if err != nil {
-		return err
+		return fmt.Errorf("open file: %w", err)
 	}
 
 	_, err = io.Copy(out, in)

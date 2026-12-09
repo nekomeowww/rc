@@ -100,11 +100,26 @@ func (o OptionValue) Any() any {
 func (o OptionValue) MarshalJSON() ([]byte, error) {
 	switch o.kind {
 	case OptionKindString:
-		return json.Marshal(o.strVal)
+		out, err := json.Marshal(o.strVal)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	case OptionKindBool:
-		return json.Marshal(o.boolVal)
+		out, err := json.Marshal(o.boolVal)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	case OptionKindInt64:
-		return json.Marshal(o.intVal)
+		out, err := json.Marshal(o.intVal)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	default:
 		return nil, errors.New("option value has unset or unsupported kind")
 	}
@@ -119,7 +134,7 @@ func (o *OptionValue) UnmarshalJSON(data []byte) error {
 
 	err := dec.Decode(&raw)
 	if err != nil {
-		return err
+		return fmt.Errorf("decode: %w", err)
 	}
 
 	opt, err := optionValueFromDecoded(raw)
@@ -161,7 +176,7 @@ func (o *OptionValue) UnmarshalYAML(value *yaml.Node) error {
 
 		err := value.Decode(&b)
 		if err != nil {
-			return err
+			return fmt.Errorf("decode: %w", err)
 		}
 
 		*o = NewBoolOption(b)

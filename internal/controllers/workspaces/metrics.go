@@ -18,6 +18,7 @@ package workspaces
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -45,7 +46,7 @@ func RegisterWorkspaceMetricsObserver(
 
 		err := reader.List(ctx, list)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("list: %w", err)
 		}
 
 		snapshots := make([]metrics.WorkspaceSnapshot, 0, len(list.Items))

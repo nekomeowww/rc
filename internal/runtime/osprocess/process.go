@@ -114,7 +114,7 @@ func Start(command *exec.Cmd, options Options) (*Process, error) {
 
 			_ = input.Close()
 
-			return nil, err
+			return nil, fmt.Errorf("start: %w", err)
 		}
 
 		process.output = startOutputCopy(reader, options.Output)

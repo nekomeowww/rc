@@ -1,6 +1,8 @@
 package command
 
 import (
+	"fmt"
+
 	"github.com/spf13/pflag"
 	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -26,7 +28,7 @@ func (options *LabelOptions) Resolve() (map[string]string, error) {
 	}
 
 	if errs := metav1validation.ValidateLabels(labels, field.NewPath("--label")); len(errs) > 0 {
-		return nil, errs.ToAggregate()
+		return nil, fmt.Errorf("validate labels: %w", errs.ToAggregate())
 	}
 
 	if len(labels) == 0 {

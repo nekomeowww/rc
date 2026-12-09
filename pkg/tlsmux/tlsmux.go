@@ -68,13 +68,13 @@ func NewPeekedConn(conn net.Conn, bufSize int) *PeekedConn {
 
 // Peek returns the next n bytes without advancing the reader.
 func (c *PeekedConn) Peek(n int) ([]byte, error) {
-	return c.reader.Peek(n)
+	return c.reader.Peek(n) //nolint:wrapcheck // preserve io.EOF and bufio.Reader errors
 }
 
 // Read reads from the buffered reader, replaying any previously peeked bytes
 // before reading directly from the underlying net.Conn.
 func (c *PeekedConn) Read(p []byte) (int, error) {
-	return c.reader.Read(p)
+	return c.reader.Read(p) //nolint:wrapcheck // preserve io.EOF on net.Conn.Read
 }
 
 // ChanListener is an in-memory net.Listener that accepts connections enqueued

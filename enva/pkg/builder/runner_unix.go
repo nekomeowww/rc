@@ -64,42 +64,42 @@ func RunHostStep(ctx context.Context, s step.Step, env []string, out io.Writer) 
 // running with stop, which gets the group ID and returns what it stopped.
 func runUnixStep(
 	ctx context.Context,
-	s step.Step,
+	srv step.Step,
 	env []string,
 	out io.Writer,
 	stop func(pgid int) []string,
 ) error {
-	r, w, err := os.Pipe()
+	pipeReader, pipeWriter, err := os.Pipe()
 	if err != nil {
 		return fmt.Errorf("create output pipe: %w", err)
 	}
 
 	defer func() {
-		_ = r.Close()
+		_ = pipeReader.Close()
 	}()
 
 	copied := make(chan struct{})
 
 	go func() {
-		_, _ = io.Copy(out, r)
+		_, _ = io.Copy(out, pipeReader)
 
 		close(copied)
 	}()
 
-	args := s.Args
+	args := srv.Args
 	if len(args) == 0 {
 		args = []string{
 			"/bin/sh",
 			"-ec",
-			s.Script,
+			srv.Script,
 		}
 	}
 
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.Dir = s.Dir
+	cmd.Dir = srv.Dir
 	cmd.Env = env
-	cmd.Stdout = w
-	cmd.Stderr = w
+	cmd.Stdout = pipeWriter
+	cmd.Stderr = pipeWriter
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid: true,
 	}
@@ -107,7 +107,7 @@ func runUnixStep(
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	runErr := cmd.Start()
-	_ = w.Close()
+	_ = pipeWriter.Close()
 
 	var stopped []string
 
@@ -119,7 +119,7 @@ func runUnixStep(
 	select {
 	case <-copied:
 	case <-time.After(outputDrainTimeout):
-		_ = r.Close()
+		_ = pipeReader.Close()
 
 		<-copied
 	}
@@ -129,7 +129,11 @@ func runUnixStep(
 			pluralProcesses(len(stopped)), strings.Join(stopped, ", "))
 	}
 
-	return runErr
+	if runErr != nil {
+		return fmt.Errorf("wait: %w", runErr)
+	}
+
+	return nil
 }
 
 // stopProcessGroup stops the step's process group: SIGTERM, leftoverGrace

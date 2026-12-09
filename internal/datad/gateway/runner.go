@@ -294,7 +294,11 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 			return nil
 		}
 
-		return runErr
+		if runErr != nil {
+			return fmt.Errorf("listen and serve: %w", runErr)
+		}
+
+		return nil
 	})
 
 	err = registerSSHGateways(addServer, resolver, spiffeSource, gw.Handler(), sshGatewayOptions{

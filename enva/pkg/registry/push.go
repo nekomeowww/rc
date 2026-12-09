@@ -198,5 +198,10 @@ func newEmptyImage(platform ocispecs.Platform) (v1.Image, error) {
 	cfg.Architecture = platform.Architecture
 	cfg.Variant = platform.Variant
 
-	return mutate.ConfigFile(img, cfg)
+	updated, err := mutate.ConfigFile(img, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("mutate config file: %w", err)
+	}
+
+	return updated, nil
 }

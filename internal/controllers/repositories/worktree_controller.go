@@ -495,7 +495,7 @@ func (r *WorktreeReconciler) reconcileDelete(ctx context.Context, worktree *repo
 			})
 		}
 	} else if err != nil && !errors.IsNotFound(err) {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("get: %w", err)
 	}
 
 	// Remaining finalizers belong to others; do not leave a stale blocker.

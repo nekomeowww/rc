@@ -81,7 +81,7 @@ func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Clien
 	err = rawConn.SetDeadline(time.Now().Add(s.upstreamDialTimeout))
 	if err != nil {
 		_ = rawConn.Close()
-		return nil, err
+		return nil, fmt.Errorf("set deadline: %w", err)
 	}
 
 	clientCfg := &ssh.ClientConfig{

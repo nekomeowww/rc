@@ -17,9 +17,16 @@ limitations under the License.
 package output
 
 import (
+	"fmt"
+
 	"sigs.k8s.io/yaml"
 )
 
 func marshalYAML(object any) ([]byte, error) {
-	return yaml.Marshal(object)
+	out, err := yaml.Marshal(object)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }

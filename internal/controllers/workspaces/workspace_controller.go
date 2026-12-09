@@ -589,7 +589,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 			err := r.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: mount.RepositoryRef.Name}, repository)
 			if err != nil {
-				return ctrl.Result{}, err
+				return ctrl.Result{}, fmt.Errorf("get: %w", err)
 			}
 
 			admission, err := gate.Acquire(ctx, repository, holder, true)
@@ -1018,7 +1018,11 @@ func (r *WorkspaceReconciler) releaseClaims(ctx context.Context, workspace *work
 	if err == nil {
 		return nil
 	} else if !errors.IsNotFound(err) {
-		return err
+		if err != nil {
+			return fmt.Errorf("get: %w", err)
+		}
+
+		return nil
 	}
 
 	// removeHotMounts verifies helper and cleanup Pod absence through the API
@@ -1209,7 +1213,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 
 			err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: mount.WorktreeRef.Name}, captured)
 			if err != nil {
-				return nil, "", "", err
+				return nil, "", "", fmt.Errorf("get: %w", err)
 			}
 
 			if captured.Status.VolumeClaimName != volume.PersistentVolumeClaim.ClaimName || worktrees.MountsClosed(captured) {
@@ -1831,11 +1835,16 @@ func reconcileRole(ctx context.Context, kubeClient client.Client, desired *rbacv
 
 	err := kubeClient.Get(ctx, client.ObjectKeyFromObject(desired), current)
 	if errors.IsNotFound(err) {
-		return kubeClient.Create(ctx, desired)
+		wrapErr := kubeClient.Create(ctx, desired)
+		if wrapErr != nil {
+			return fmt.Errorf("create: %w", wrapErr)
+		}
+
+		return nil
 	}
 
 	if err != nil {
-		return err
+		return fmt.Errorf("get: %w", err)
 	}
 
 	if apiequality.Semantic.DeepEqual(current.Rules, desired.Rules) {
@@ -1844,7 +1853,12 @@ func reconcileRole(ctx context.Context, kubeClient client.Client, desired *rbacv
 
 	current.Rules = desired.Rules
 
-	return kubeClient.Update(ctx, current)
+	wrapErr := kubeClient.Update(ctx, current)
+	if wrapErr != nil {
+		return fmt.Errorf("update: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func reconcileRoleBinding(ctx context.Context, kubeClient client.Client, desired *rbacv1.RoleBinding) error {
@@ -1852,22 +1866,27 @@ func reconcileRoleBinding(ctx context.Context, kubeClient client.Client, desired
 
 	err := kubeClient.Get(ctx, client.ObjectKeyFromObject(desired), current)
 	if errors.IsNotFound(err) {
-		return kubeClient.Create(ctx, desired)
+		wrapErr := kubeClient.Create(ctx, desired)
+		if wrapErr != nil {
+			return fmt.Errorf("create: %w", wrapErr)
+		}
+
+		return nil
 	}
 
 	if err != nil {
-		return err
+		return fmt.Errorf("get: %w", err)
 	}
 
 	if !apiequality.Semantic.DeepEqual(current.RoleRef, desired.RoleRef) {
 		err := kubeClient.Delete(ctx, current)
 		if err != nil && !errors.IsNotFound(err) {
-			return err
+			return fmt.Errorf("delete: %w", err)
 		}
 
 		err = kubeClient.Create(ctx, desired)
 		if err != nil && !errors.IsAlreadyExists(err) {
-			return err
+			return fmt.Errorf("create: %w", err)
 		}
 
 		return nil
@@ -1879,7 +1898,12 @@ func reconcileRoleBinding(ctx context.Context, kubeClient client.Client, desired
 
 	current.Subjects = desired.Subjects
 
-	return kubeClient.Update(ctx, current)
+	wrapErr := kubeClient.Update(ctx, current)
+	if wrapErr != nil {
+		return fmt.Errorf("update: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func createIfMissing(ctx context.Context, kubeClient client.Client, object client.Object) error {
@@ -1891,10 +1915,19 @@ func createIfMissing(ctx context.Context, kubeClient client.Client, object clien
 	}
 
 	if !errors.IsNotFound(err) {
-		return err
+		if err != nil {
+			return fmt.Errorf("get: %w", err)
+		}
+
+		return nil
 	}
 
-	return kubeClient.Create(ctx, object)
+	wrapErr := kubeClient.Create(ctx, object)
+	if wrapErr != nil {
+		return fmt.Errorf("create: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func boolPointer(value bool) *bool {

@@ -164,8 +164,11 @@ func Update(ctx context.Context, store Store, change func(obj client.Object, s *
 
 		return store.Save(ctx, obj, current)
 	})
+	if err != nil {
+		return result, fmt.Errorf("on error: %w", err)
+	}
 
-	return result, err
+	return result, nil
 }
 
 // Acquire records candidate before it creates any consumer. Admission and
@@ -296,7 +299,7 @@ func Decode(obj client.Object, annotation string) (State, error) {
 func Encode(obj client.Object, annotation string, s State) error {
 	encoded, err := json.Marshal(s)
 	if err != nil {
-		return err
+		return fmt.Errorf("marshal: %w", err)
 	}
 
 	annotations := obj.GetAnnotations()

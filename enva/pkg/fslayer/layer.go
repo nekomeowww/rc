@@ -102,14 +102,14 @@ func writeWhiteout(tw *tar.Writer, rel string) error {
 
 // writeEntry writes one path and returns the bytes of file content written.
 func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (int64, error) {
-	p := filepath.Join(root, filepath.FromSlash(rel))
+	val := filepath.Join(root, filepath.FromSlash(rel))
 
-	info, err := os.Lstat(p)
+	info, err := os.Lstat(val)
 	if err != nil {
 		return 0, fmt.Errorf("stat %s: %w", rel, err)
 	}
 
-	st := statOf(info)
+	state := statOf(info)
 
 	// NOTICE: PAX keeps ModTime below the second, which archive/tar rounds
 	// away in other formats (`go doc archive/tar.Header`), so a layer keeps
@@ -118,13 +118,13 @@ func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (in
 	hdr := &tar.Header{
 		Name:    rel,
 		Mode:    tarMode(info.Mode()),
-		Uid:     int(st.uid),
-		Gid:     int(st.gid),
+		Uid:     int(state.uid),
+		Gid:     int(state.gid),
 		ModTime: info.ModTime(),
 		Format:  tar.FormatPAX,
 	}
 
-	xattrs, err := readXattrs(p)
+	xattrs, err := readXattrs(val)
 	if err != nil {
 		return 0, fmt.Errorf("read xattrs of %s: %w", rel, err)
 	} else if len(xattrs) > 0 {
@@ -140,7 +140,7 @@ func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (in
 	case mode.IsDir():
 		hdr.Typeflag = tar.TypeDir
 	case mode&fs.ModeSymlink != 0:
-		target, err := os.Readlink(p)
+		target, err := os.Readlink(val)
 		if err != nil {
 			return 0, fmt.Errorf("read symlink %s: %w", rel, err)
 		}
@@ -155,20 +155,20 @@ func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (in
 			hdr.Typeflag = tar.TypeChar
 		}
 
-		hdr.Devmajor, hdr.Devminor = st.devMajor, st.devMinor
+		hdr.Devmajor, hdr.Devminor = state.devMajor, state.devMinor
 	case mode.IsRegular():
 		key := inodeKey{
-			dev: st.dev,
-			ino: st.ino,
+			dev: state.dev,
+			ino: state.ino,
 		}
-		if first, ok := links[key]; ok && st.nlink > 1 {
+		if first, ok := links[key]; ok && state.nlink > 1 {
 			hdr.Typeflag = tar.TypeLink
 			hdr.Linkname = first
 
 			break
 		}
 
-		if st.nlink > 1 {
+		if state.nlink > 1 {
 			links[key] = rel
 		}
 
@@ -187,7 +187,7 @@ func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (in
 		return 0, nil
 	}
 
-	return copyFile(tw, p, rel, hdr.Size)
+	return copyFile(tw, val, rel, hdr.Size)
 }
 
 func copyFile(tw *tar.Writer, p, rel string, size int64) (int64, error) {

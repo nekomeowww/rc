@@ -379,8 +379,11 @@ func (supervisor *Supervisor) Logs(id string, output io.Writer) error {
 		defer func() { _ = file.Close() }()
 
 		_, copyErr := io.Copy(output, file)
+		if copyErr != nil {
+			return fmt.Errorf("copy: %w", copyErr)
+		}
 
-		return copyErr
+		return nil
 	}
 
 	process.mu.Lock()
@@ -392,8 +395,11 @@ func (supervisor *Supervisor) Logs(id string, output io.Writer) error {
 	}
 
 	_, err = output.Write(data)
+	if err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 // TranscriptAvailable validates a logs request before the streaming protocol
@@ -413,7 +419,11 @@ func (supervisor *Supervisor) TranscriptAvailable(id string) error {
 		return processruntime.ErrNotFound
 	}
 
-	return err
+	if err != nil {
+		return fmt.Errorf("stat: %w", err)
+	}
+
+	return nil
 }
 
 // Attach replays the raw transcript and then follows the raw PTY output. Input
@@ -434,7 +444,7 @@ func (supervisor *Supervisor) Attach(ctx context.Context, id string, clientID st
 func (supervisor *Supervisor) start(ctx context.Context, request processruntime.StartRequest, activity bool) (processruntime.State, error) {
 	err := ctx.Err()
 	if err != nil {
-		return processruntime.State{}, err
+		return processruntime.State{}, fmt.Errorf("err: %w", err)
 	}
 
 	if request.ID == "" || request.UID == "" {
@@ -462,7 +472,7 @@ func (supervisor *Supervisor) start(ctx context.Context, request processruntime.
 
 	err = ctx.Err()
 	if err != nil {
-		return processruntime.State{}, err
+		return processruntime.State{}, fmt.Errorf("err: %w", err)
 	}
 
 	if existing := supervisor.processes[request.ID]; existing != nil {
@@ -638,7 +648,11 @@ func (supervisor *Supervisor) openAttach(id string, clientID string, options pro
 func (session *attachSession) stream(ctx context.Context, input io.Reader, output io.Writer) error {
 	if session.client == nil {
 		_, err := output.Write(session.replay)
-		return err
+		if err != nil {
+			return fmt.Errorf("write: %w", err)
+		}
+
+		return nil
 	}
 
 	process, client := session.process, session.client
@@ -651,7 +665,7 @@ func (session *attachSession) stream(ctx context.Context, input io.Reader, outpu
 
 	_, err := output.Write(session.replay)
 	if err != nil {
-		return err
+		return fmt.Errorf("write: %w", err)
 	}
 
 	if input != nil {
@@ -670,7 +684,7 @@ func (session *attachSession) stream(ctx context.Context, input io.Reader, outpu
 		case data := <-client.data:
 			_, err := output.Write(data)
 			if err != nil {
-				return err
+				return fmt.Errorf("write: %w", err)
 			}
 		case <-client.done:
 			return ErrSlowClient
@@ -681,14 +695,19 @@ func (session *attachSession) stream(ctx context.Context, input io.Reader, outpu
 				case data := <-client.data:
 					_, err := output.Write(data)
 					if err != nil {
-						return err
+						return fmt.Errorf("write: %w", err)
 					}
 				default:
 					return nil
 				}
 			}
 		case <-ctx.Done():
-			return ctx.Err()
+			wrapErr := ctx.Err()
+			if wrapErr != nil {
+				return fmt.Errorf("err: %w", wrapErr)
+			}
+
+			return nil
 		}
 	}
 }
@@ -717,7 +736,12 @@ func (process *supervisedProcess) closeInputLocked() error {
 
 	process.inputClosed = true
 
-	return process.input.Close()
+	wrapErr := process.input.Close()
+	if wrapErr != nil {
+		return fmt.Errorf("close: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func (supervisor *Supervisor) process(id string) (*supervisedProcess, error) {
@@ -867,14 +891,14 @@ func (output processOutput) distribute(data, copyOfData []byte) ([]*attachClient
 			output.process.transcriptLen += int64(written)
 
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("write: %w", err)
 			}
 		}
 
 		if output.process.transcriptMax > 0 && len(toWrite) < len(data) {
 			_, err := output.process.transcript.WriteString("\n[rc-kube transcript truncated]\n")
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("write string: %w", err)
 			}
 
 			output.process.truncated = true
@@ -943,7 +967,7 @@ func (writer foregroundWriter) Write(data []byte) (int, error) {
 		_ = terminal.Resize(int(size.Cols), int(size.Rows))
 	}
 
-	return writer.target.Write(data)
+	return writer.target.Write(data) //nolint:wrapcheck // direct io.Writer adapter
 }
 
 func mergedEnvironment(overrides map[string]string) ([]string, error) {
@@ -1033,7 +1057,7 @@ func writeCredentialFiles(processDirectory string, files map[string][]byte) erro
 func copyCredentialDirectory(target string, source string) error {
 	sourceFS := os.DirFS(source)
 
-	return fs.WalkDir(sourceFS, ".", func(name string, entry fs.DirEntry, walkErr error) error {
+	wrapErr := fs.WalkDir(sourceFS, ".", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -1073,6 +1097,11 @@ func copyCredentialDirectory(target string, source string) error {
 
 		return nil
 	})
+	if wrapErr != nil {
+		return fmt.Errorf("walk dir: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func (supervisor *Supervisor) prepareCredentialAliases(processID string, processDirectory string, credentialsRoot string, files map[string][]byte) ([]string, error) {
@@ -1111,7 +1140,7 @@ func (supervisor *Supervisor) prepareCredentialAliases(processID string, process
 		err = supervisor.claimCredentialAliasLocked(processID, link, target, func() error {
 			err := os.RemoveAll(target)
 			if err != nil {
-				return err
+				return fmt.Errorf("remove all: %w", err)
 			}
 
 			err = copyCredentialDirectory(target, source)
@@ -1169,12 +1198,12 @@ func (supervisor *Supervisor) prepareCredentialMounts(processID string, processD
 		err = supervisor.claimCredentialAliasLocked(processID, mount.Target, target, func() error {
 			data, err := os.ReadFile(source)
 			if err != nil {
-				return err
+				return fmt.Errorf("read file: %w", err)
 			}
 
 			err = os.MkdirAll(filepath.Dir(target), 0o700)
 			if err != nil {
-				return err
+				return fmt.Errorf("mkdir all: %w", err)
 			}
 
 			return os.WriteFile(target, data, 0o600)
@@ -1258,7 +1287,7 @@ func (supervisor *Supervisor) prepareSSHConfig(processID string, processDirector
 		err := supervisor.claimCredentialAliasLocked(processID, link, target, func() error {
 			err := os.MkdirAll(targetDirectory, 0o700)
 			if err != nil {
-				return err
+				return fmt.Errorf("mkdir all: %w", err)
 			}
 
 			return os.WriteFile(target, []byte(content), 0o600)
@@ -1278,12 +1307,12 @@ func (supervisor *Supervisor) prepareSSHConfig(processID string, processDirector
 func ensureSSHConfigInclude(configPath string, includePattern string) error {
 	err := os.MkdirAll(filepath.Dir(configPath), 0o700)
 	if err != nil {
-		return err
+		return fmt.Errorf("mkdir all: %w", err)
 	}
 
 	data, err := os.ReadFile(configPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return fmt.Errorf("read file: %w", err)
 	}
 
 	managedBlock := "# rc: managed SSH Credential fragments\nHost *\n  Include " + includePattern + "\n"
@@ -1293,7 +1322,7 @@ func ensureSSHConfigInclude(configPath string, includePattern string) error {
 
 	file, err := os.OpenFile(configPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
-		return err
+		return fmt.Errorf("open file: %w", err)
 	}
 
 	defer func() { _ = file.Close() }()
@@ -1305,10 +1334,15 @@ func ensureSSHConfigInclude(configPath string, includePattern string) error {
 
 	_, err = file.WriteString(prefix + managedBlock)
 	if err != nil {
-		return err
+		return fmt.Errorf("write string: %w", err)
 	}
 
-	return file.Sync()
+	wrapErr := file.Sync()
+	if wrapErr != nil {
+		return fmt.Errorf("sync: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func (supervisor *Supervisor) prepareAgentHome(processID string, processDirectory string, agentHome string, files map[string][]byte) (string, error) {
@@ -1334,12 +1368,12 @@ func (supervisor *Supervisor) prepareAgentHome(processID string, processDirector
 	err = supervisor.claimCredentialAliasLocked(processID, link, target, func() error {
 		data, err := os.ReadFile(source)
 		if err != nil {
-			return err
+			return fmt.Errorf("read file: %w", err)
 		}
 
 		err = os.MkdirAll(filepath.Dir(target), 0o700)
 		if err != nil {
-			return err
+			return fmt.Errorf("mkdir all: %w", err)
 		}
 
 		return os.WriteFile(target, data, 0o600)
@@ -1365,10 +1399,14 @@ func (supervisor *Supervisor) claimCredentialAliasLocked(processID string, link 
 
 		err := os.Remove(link)
 		if err != nil {
-			return err
+			return fmt.Errorf("remove: %w", err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		if err != nil {
+			return fmt.Errorf("lstat: %w", err)
+		}
+
+		return nil
 	}
 
 	err = prepare()
@@ -1379,7 +1417,7 @@ func (supervisor *Supervisor) claimCredentialAliasLocked(processID string, link 
 	err = os.Symlink(target, link)
 	if err != nil {
 		_ = os.RemoveAll(target)
-		return err
+		return fmt.Errorf("symlink: %w", err)
 	}
 
 	supervisor.aliases[link] = &credentialAlias{target: target, owners: map[string]struct{}{processID: {}}}

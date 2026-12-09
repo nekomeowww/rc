@@ -122,7 +122,7 @@ func (client *Client) Logs(ctx context.Context, id string, output io.Writer) err
 
 	_, err = io.Copy(output, reader)
 	if err != nil {
-		return err
+		return fmt.Errorf("copy: %w", err)
 	}
 
 	if response.State.TranscriptTruncated {
@@ -170,7 +170,12 @@ func (client *Client) Attach(ctx context.Context, id string, clientID string, in
 	_, err = io.Copy(output, reader)
 
 	if ctx.Err() != nil {
-		return ctx.Err()
+		wrapErr := ctx.Err()
+		if wrapErr != nil {
+			return fmt.Errorf("err: %w", wrapErr)
+		}
+
+		return nil
 	}
 
 	if err == nil && response.State.TranscriptTruncated {
@@ -179,7 +184,11 @@ func (client *Client) Attach(ctx context.Context, id string, clientID string, in
 		return processruntime.ErrTranscriptTruncated
 	}
 
-	return err
+	if err != nil {
+		return fmt.Errorf("copy: %w", err)
+	}
+
+	return nil
 }
 
 // Ping verifies that initialization finished and the supervisor accepts requests.

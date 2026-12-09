@@ -87,48 +87,48 @@ func Init(ctx context.Context, cfg Config) (ShutdownFunc, error) {
 	}
 
 	var (
-		shutdowns []func(context.Context) error
-		tp        *sdktrace.TracerProvider
-		mp        *sdkmetric.MeterProvider
+		shutdowns  []func(context.Context) error
+		tracerProv *sdktrace.TracerProvider
+		meterProv  *sdkmetric.MeterProvider
 	)
 
 	if tracesEnabled {
-		tp, err = initTracerProvider(ctx, res)
+		tracerProv, err = initTracerProvider(ctx, res)
 		if err != nil {
 			return nil, fmt.Errorf("initialize OpenTelemetry tracer provider: %w", err)
 		}
 
-		if tp != nil {
-			shutdowns = append(shutdowns, tp.Shutdown)
+		if tracerProv != nil {
+			shutdowns = append(shutdowns, tracerProv.Shutdown)
 		}
 	}
 
 	if metricsEnabled {
-		mp, err = initMeterProvider(ctx, res)
+		meterProv, err = initMeterProvider(ctx, res)
 		if err != nil {
 			_ = runShutdowns(ctx, shutdowns)
 			return nil, fmt.Errorf("initialize OpenTelemetry meter provider: %w", err)
 		}
 
-		if mp != nil {
-			err := runtime.Start(runtime.WithMeterProvider(mp))
+		if meterProv != nil {
+			err := runtime.Start(runtime.WithMeterProvider(meterProv))
 			if err != nil {
-				shutdowns = append(shutdowns, mp.Shutdown)
+				shutdowns = append(shutdowns, meterProv.Shutdown)
 				_ = runShutdowns(ctx, shutdowns)
 
 				return nil, fmt.Errorf("start OpenTelemetry Go runtime metrics: %w", err)
 			}
 
-			shutdowns = append(shutdowns, mp.Shutdown)
+			shutdowns = append(shutdowns, meterProv.Shutdown)
 		}
 	}
 
-	if tp != nil {
-		otel.SetTracerProvider(tp)
+	if tracerProv != nil {
+		otel.SetTracerProvider(tracerProv)
 	}
 
-	if mp != nil {
-		otel.SetMeterProvider(mp)
+	if meterProv != nil {
+		otel.SetMeterProvider(meterProv)
 	}
 
 	if len(shutdowns) == 0 {
@@ -228,7 +228,7 @@ func buildResource(ctx context.Context, cfg Config) (*resource.Resource, error) 
 
 	res, err := resource.New(ctx, opts...)
 	if err != nil && !errors.Is(err, resource.ErrPartialResource) {
-		return nil, err
+		return nil, fmt.Errorf("new: %w", err)
 	}
 
 	return res, nil
@@ -240,7 +240,7 @@ func initTracerProvider(
 ) (*sdktrace.TracerProvider, error) {
 	exp, err := autoexport.NewSpanExporter(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("new span exporter: %w", err)
 	}
 
 	if autoexport.IsNoneSpanExporter(exp) {
@@ -259,7 +259,7 @@ func initMeterProvider(
 ) (*sdkmetric.MeterProvider, error) {
 	reader, err := autoexport.NewMetricReader(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("new metric reader: %w", err)
 	}
 
 	if autoexport.IsNoneMetricReader(reader) {

@@ -20,6 +20,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 
@@ -128,19 +129,19 @@ type throttledResponseWriter struct {
 	limiter *rate.Limiter
 }
 
-func (w *throttledResponseWriter) Write(p []byte) (int, error) {
+func (w *throttledResponseWriter) Write(val []byte) (int, error) {
 	burst := w.limiter.Burst()
 	total := 0
 
-	for len(p) > 0 {
-		chunk := p
+	for len(val) > 0 {
+		chunk := val
 		if len(chunk) > burst {
 			chunk = chunk[:burst]
 		}
 
 		err := w.limiter.WaitN(w.ctx, len(chunk))
 		if err != nil {
-			return total, err
+			return total, fmt.Errorf("wait n: %w", err)
 		}
 
 		n, err := w.ResponseWriter.Write(chunk)
@@ -148,10 +149,10 @@ func (w *throttledResponseWriter) Write(p []byte) (int, error) {
 		total += n
 
 		if err != nil {
-			return total, err
+			return total, fmt.Errorf("write: %w", err)
 		}
 
-		p = p[n:]
+		val = val[n:]
 	}
 
 	return total, nil
@@ -169,7 +170,7 @@ func (w *throttledResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) 
 		return nil, nil, errors.New("underlying ResponseWriter does not support hijacking")
 	}
 
-	return h.Hijack()
+	return h.Hijack() //nolint:wrapcheck // direct http.Hijacker adapter
 }
 
 func (w *throttledResponseWriter) Unwrap() http.ResponseWriter {

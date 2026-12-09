@@ -24,33 +24,33 @@ func capacity(bytes *int64) string {
 	return resource.NewQuantity(*bytes, resource.BinarySI).String()
 }
 
-func evidence(r audit.Resource) string {
-	parts := []string{"uid=" + string(r.UID), "rv=" + r.ResourceVersion}
-	for _, owner := range r.Owners {
+func evidence(res audit.Resource) string {
+	parts := []string{"uid=" + string(res.UID), "rv=" + res.ResourceVersion}
+	for _, owner := range res.Owners {
 		parts = append(parts, "owner="+owner.Kind+"/"+owner.Name+" uid="+string(owner.UID))
 	}
 
-	if r.DeletingAt != nil {
-		parts = append(parts, "deleting="+r.DeletingAt.String())
+	if res.DeletingAt != nil {
+		parts = append(parts, "deleting="+res.DeletingAt.String())
 	}
 
-	if len(r.Finalizers) > 0 {
-		parts = append(parts, "finalizers="+strings.Join(r.Finalizers, ","))
+	if len(res.Finalizers) > 0 {
+		parts = append(parts, "finalizers="+strings.Join(res.Finalizers, ","))
 	}
 
-	for _, holder := range r.Holders {
+	for _, holder := range res.Holders {
 		parts = append(parts, "holder="+holder.Kind+"/"+holder.Name+" mode="+holder.Mode)
 	}
 
-	if r.Lifecycle != nil {
-		parts = append(parts, fmt.Sprintf("active-executions=%d", r.Lifecycle.ActiveExecutions), "idle-suspend-at="+timestamp(r.Lifecycle.IdleSuspendAt), "delete-at="+timestamp(r.Lifecycle.DeleteAt))
+	if res.Lifecycle != nil {
+		parts = append(parts, fmt.Sprintf("active-executions=%d", res.Lifecycle.ActiveExecutions), "idle-suspend-at="+timestamp(res.Lifecycle.IdleSuspendAt), "delete-at="+timestamp(res.Lifecycle.DeleteAt))
 	}
 
-	if r.CapacityBytes != nil {
-		parts = append(parts, "bound-capacity="+capacity(r.CapacityBytes))
+	if res.CapacityBytes != nil {
+		parts = append(parts, "bound-capacity="+capacity(res.CapacityBytes))
 	}
 
-	for _, ref := range r.References {
+	for _, ref := range res.References {
 		parts = append(parts, ref.Relation+"="+objectName(ref.Target))
 	}
 

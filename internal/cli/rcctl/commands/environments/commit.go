@@ -127,6 +127,8 @@ func newCommitCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 // commitEnvironment proposes an EnvSpec from the files the edit session of
 // the environment at key, shows the review, and, once accepted, writes the
 // pending commit ConfigMap and requests the commit.
+//
+//nolint:gocyclo // linear interactive commit workflow with review/edit/confirm stages
 func commitEnvironment(
 	cmd *cobra.Command,
 	kube client.Client,
@@ -199,8 +201,11 @@ func commitEnvironment(
 		}
 
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "\n%s", data)
+		if err != nil {
+			return fmt.Errorf("fprintf: %w", err)
+		}
 
-		return err
+		return nil
 	}
 
 	prompts := bufio.NewReader(cmd.InOrStdin())
@@ -229,7 +234,11 @@ func commitEnvironment(
 
 		if !accepted {
 			_, err := fmt.Fprintln(cmd.ErrOrStderr(), "Commit cancelled")
-			return err
+			if err != nil {
+				return fmt.Errorf("fprintln: %w", err)
+			}
+
+			return nil
 		}
 	}
 
@@ -253,8 +262,11 @@ func commitEnvironment(
 	}
 
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Committed revision %d of %s\n", revision, key.Name)
+	if err != nil {
+		return fmt.Errorf("fprintf: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 // writeCommitWarnings warns about a system part that Workspaces cannot use:
@@ -278,8 +290,11 @@ func writeCommitWarnings(w io.Writer, environment *workspacesv1alpha1.WorkspaceE
 	}
 
 	_, err := fmt.Fprintf(w, "  ! %s\n", warning)
+	if err != nil {
+		return fmt.Errorf("fprintf: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 // readCurrentEnvSpec returns the EnvSpec of the current revision of
@@ -415,7 +430,7 @@ func editEnvSpec(status io.Writer, prompts *bufio.Reader, edit func(string) erro
 
 		_, err = fmt.Fprintf(status, "The edited EnvSpec is invalid:\n%v\n", parseErr)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("fprintf: %w", err)
 		}
 
 		again, err := confirm(status, prompts, "Edit it again? [y/N] ")
@@ -442,7 +457,12 @@ func runEditor(path string) error {
 	process.Stdout = os.Stdout
 	process.Stderr = os.Stderr
 
-	return process.Run()
+	wrapErr := process.Run()
+	if wrapErr != nil {
+		return fmt.Errorf("run: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // confirm asks question on status and reports whether the answer read from
@@ -450,7 +470,7 @@ func runEditor(path string) error {
 func confirm(status io.Writer, prompts *bufio.Reader, question string) (bool, error) {
 	_, err := fmt.Fprint(status, question)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("fprint: %w", err)
 	}
 
 	answer, err := prompts.ReadString('\n')
@@ -513,7 +533,7 @@ func requestCommit(ctx context.Context, kube client.Client, key client.ObjectKey
 
 		err := kube.Get(ctx, key, environment)
 		if err != nil {
-			return err
+			return fmt.Errorf("get: %w", err)
 		}
 
 		environment.Spec.Commit++
@@ -538,7 +558,7 @@ func waitCommitted(ctx context.Context, kube client.Client, key client.ObjectKey
 
 		err := kube.Get(ctx, key, current)
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("get: %w", err)
 		}
 
 		if current.Status.CommittedRequest >= requested {

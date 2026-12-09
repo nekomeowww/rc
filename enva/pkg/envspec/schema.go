@@ -2,6 +2,7 @@ package envspec
 
 import (
 	"encoding/json"
+	"fmt"
 
 	"github.com/invopop/jsonschema"
 )
@@ -17,5 +18,10 @@ func GenerateJSONSchema() ([]byte, error) {
 	schema.Title = "EnvSpec v1"
 	schema.Description = "Canonical single-container, deterministic filesystem and process-env recipe."
 
-	return json.MarshalIndent(schema, "", "  ")
+	out, err := json.MarshalIndent(schema, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }

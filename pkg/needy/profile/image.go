@@ -42,7 +42,12 @@ func (i Image) MarshalJSON() ([]byte, error) {
 			return nil, errors.New("an image sets exactly one of Reference and Definition")
 		}
 
-		return json.Marshal(i.Definition)
+		out, err := json.Marshal(i.Definition)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	}
 
 	err := checkImageReference(i.Reference)
@@ -50,7 +55,12 @@ func (i Image) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 
-	return json.Marshal(i.Reference)
+	out, err := json.Marshal(i.Reference)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }
 
 // UnmarshalJSON reads a reference string or a definition mapping.
@@ -63,7 +73,7 @@ func (i *Image) UnmarshalJSON(data []byte) error {
 
 		err := json.Unmarshal(data, &reference)
 		if err != nil {
-			return err
+			return fmt.Errorf("unmarshal: %w", err)
 		}
 
 		err = checkImageReference(reference)
@@ -164,10 +174,20 @@ func (h HookCommand) MarshalJSON() ([]byte, error) {
 			return nil, errors.New("a hook sets a shell command or a non-empty argv")
 		}
 
-		return json.Marshal(h.Argv)
+		out, err := json.Marshal(h.Argv)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	}
 
-	return json.Marshal(h.Shell)
+	out, err := json.Marshal(h.Shell)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }
 
 // UnmarshalJSON reads a shell command or a non-empty argv list.
@@ -178,7 +198,7 @@ func (h *HookCommand) UnmarshalJSON(data []byte) error {
 
 		err := json.Unmarshal(data, &shell)
 		if err != nil {
-			return err
+			return fmt.Errorf("unmarshal: %w", err)
 		}
 
 		*h = HookCommand{Shell: shell}
@@ -224,7 +244,12 @@ func (l Layer) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 
-	return json.Marshal(plain(l))
+	out, err := json.Marshal(plain(l))
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }
 
 // UnmarshalJSON reads a `run` or a `feature` layer.
@@ -286,9 +311,19 @@ type FeatureOption struct {
 func (o FeatureOption) MarshalJSON() ([]byte, error) {
 	switch {
 	case o.String != nil && o.Bool == nil && o.Int == nil:
-		return json.Marshal(*o.String)
+		out, err := json.Marshal(*o.String)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	case o.Bool != nil && o.String == nil && o.Int == nil:
-		return json.Marshal(*o.Bool)
+		out, err := json.Marshal(*o.Bool)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	case o.Int != nil && o.String == nil && o.Bool == nil:
 		return []byte(strconv.FormatInt(*o.Int, 10)), nil
 	}
@@ -306,7 +341,7 @@ func (o *FeatureOption) UnmarshalJSON(data []byte) error {
 
 		err := json.Unmarshal(data, &s)
 		if err != nil {
-			return err
+			return fmt.Errorf("unmarshal: %w", err)
 		}
 
 		*o = FeatureOption{String: &s}
@@ -317,7 +352,7 @@ func (o *FeatureOption) UnmarshalJSON(data []byte) error {
 
 		err := json.Unmarshal(data, &b)
 		if err != nil {
-			return err
+			return fmt.Errorf("unmarshal: %w", err)
 		}
 
 		*o = FeatureOption{Bool: &b}

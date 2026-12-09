@@ -3,6 +3,7 @@ package profile
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -40,12 +41,27 @@ func (r RunnerSelector) MarshalJSON() ([]byte, error) {
 
 	switch {
 	case r.Client:
-		return json.Marshal(runnerClient{Client: true})
+		out, err := json.Marshal(runnerClient{Client: true})
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	case r.Labels != nil:
-		return json.Marshal(runnerLabels{Labels: r.Labels})
+		out, err := json.Marshal(runnerLabels{Labels: r.Labels})
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	}
 
-	return json.Marshal(r.Name)
+	out, err := json.Marshal(r.Name)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }
 
 // UnmarshalJSON reads a runner's name, `{ labels }` or `{ client: true }`.
@@ -58,7 +74,7 @@ func (r *RunnerSelector) UnmarshalJSON(data []byte) error {
 	case '"':
 		err := json.Unmarshal(data, &selector.Name)
 		if err != nil {
-			return err
+			return fmt.Errorf("unmarshal: %w", err)
 		}
 	case '{':
 		var (

@@ -59,29 +59,29 @@ func WithParts(parts int) Option {
 // the lowest or highest match. A satisfying release always lies next to a
 // bound, so the candidates cover every constraint the grammars allow.
 func Resolve(system semver.System, constraint string, opts ...Option) (string, bool) {
-	o := options{
+	optsItem := options{
 		parts: 1,
 	}
 	for _, opt := range opts {
-		opt(&o)
+		opt(&optsItem)
 	}
 
-	c, err := system.ParseConstraint(strings.TrimSpace(constraint))
+	cur, err := system.ParseConstraint(strings.TrimSpace(constraint))
 	if err != nil {
 		return "", false
 	}
 
 	var match version
 
-	lowerBounded := !c.Match(version{}.String())
-	upperBounded := !c.Match(version{unbounded, 0, 0}.String())
+	lowerBounded := !cur.Match(version{}.String())
+	upperBounded := !cur.Match(version{unbounded, 0, 0}.String())
 
 	candidates := candidatesOf(constraint)
 
 	switch {
 	case lowerBounded:
 		i := slices.IndexFunc(candidates, func(v version) bool {
-			return c.Match(v.String())
+			return cur.Match(v.String())
 		})
 		if i < 0 {
 			return "", false
@@ -92,7 +92,7 @@ func Resolve(system semver.System, constraint string, opts ...Option) (string, b
 		found := false
 
 		for _, v := range slices.Backward(candidates) {
-			if c.Match(v.String()) {
+			if cur.Match(v.String()) {
 				match, found = v, true
 
 				break
@@ -106,8 +106,8 @@ func Resolve(system semver.System, constraint string, opts ...Option) (string, b
 		return "", false
 	}
 
-	for parts := o.parts; parts < 3; parts++ {
-		if c.Match(match.widen(parts).String()) {
+	for parts := optsItem.parts; parts < 3; parts++ {
+		if cur.Match(match.widen(parts).String()) {
 			return match.prefix(parts), true
 		}
 	}

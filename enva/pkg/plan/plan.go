@@ -56,14 +56,14 @@ func WithPlatform(platform envspec.PlatformSpec) Option {
 // A failing detector or an unreadable manifest does not stop the others:
 // Compute returns the units it planned together with the joined errors.
 func Compute(ctx context.Context, fsys fs.FS, opts ...Option) ([]Unit, error) {
-	o := options{
+	optsItem := options{
 		platform: envspec.PlatformSpec{
 			OS:   envspec.OSLinux,
 			Arch: envspec.ArchAMD64,
 		},
 	}
 	for _, opt := range opts {
-		opt(&o)
+		opt(&optsItem)
 	}
 
 	results, err := toolchains.Detect(ctx, fsys)
@@ -77,7 +77,7 @@ func Compute(ctx context.Context, fsys fs.FS, opts ...Option) ([]Unit, error) {
 		return r.Dir
 	})
 	for _, dir := range slices.Sorted(maps.Keys(byDir)) {
-		found, err := computeToolUnits(fsys, dir, byDir[dir], o.platform)
+		found, err := computeToolUnits(fsys, dir, byDir[dir], optsItem.platform)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", cmp.Or(dir, "."), err))
 		}

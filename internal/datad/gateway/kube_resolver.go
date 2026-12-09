@@ -18,6 +18,7 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"strconv"
 
@@ -63,7 +64,7 @@ func (r *KubernetesResolver) Resolve(ctx context.Context, namespace, name string
 			return Target{}, ErrNotFound
 		}
 
-		return Target{}, err
+		return Target{}, fmt.Errorf("get: %w", err)
 	}
 
 	if ws.Spec.DataPlane == nil || !ws.Spec.DataPlane.Enabled {
@@ -105,7 +106,7 @@ func (r *KubernetesResolver) Resolve(ctx context.Context, namespace, name string
 			return target, nil
 		}
 
-		return Target{}, err
+		return Target{}, fmt.Errorf("get: %w", err)
 	}
 
 	if pod.Status.PodIP == "" || !isPodReady(pod) {
@@ -157,7 +158,7 @@ func (r *KubernetesResolver) resolveAccessToken(
 			return "", nil
 		}
 
-		return "", err
+		return "", fmt.Errorf("get: %w", err)
 	}
 
 	return string(secret.Data[secretKey]), nil
@@ -188,7 +189,7 @@ func (r *KubernetesResolver) resolveSSHAuthorizedKeys(
 		err := r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ref.Name}, secret)
 		if err != nil {
 			if !apierrors.IsNotFound(err) {
-				return nil, err
+				return nil, fmt.Errorf("get: %w", err)
 			}
 
 			continue

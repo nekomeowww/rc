@@ -89,17 +89,17 @@ func (g graph) pvcs(root Resource) []Resource {
 	return result
 }
 
-func (g graph) worktreeBlockers(r Resource, inventory Inventory, policy Policy) []string {
+func (g graph) worktreeBlockers(res Resource, inventory Inventory, policy Policy) []string {
 	blockers := []string{}
-	if r.Locked {
+	if res.Locked {
 		blockers = append(blockers, "Worktree lock intent is set")
 	}
 
-	if !older(r.CreatedAt, inventory.ObservedAt.Time, policy.UnusedFor) {
+	if !older(res.CreatedAt, inventory.ObservedAt.Time, policy.UnusedFor) {
 		blockers = append(blockers, "Worktree age is recent or unknown")
 	}
 
-	for _, incoming := range g.incoming(r) {
+	for _, incoming := range g.incoming(res) {
 		source, _ := g.resolve(incoming.Target)
 		if source.Kind == workspaceKind && incoming.Relation == "referenced-by:mount" {
 			blockers = append(blockers, "Workspace mount: "+source.Namespace+"/"+source.Name)
@@ -110,7 +110,7 @@ func (g graph) worktreeBlockers(r Resource, inventory Inventory, policy Policy) 
 		}
 	}
 
-	for _, pvc := range g.pvcs(r) {
+	for _, pvc := range g.pvcs(res) {
 		for _, incoming := range g.incoming(pvc) {
 			source, _ := g.resolve(incoming.Target)
 			if (source.Kind == podKind || source.Kind == jobKind) && !source.Terminal {
@@ -120,10 +120,10 @@ func (g graph) worktreeBlockers(r Resource, inventory Inventory, policy Policy) 
 	}
 	// The Worktree controller publishes its hold set; age never establishes
 	// release. A True InUse also covers Pods outside the hold set.
-	if inUse := meta.FindStatusCondition(r.Conditions, repositoriesv1alpha1.WorktreeConditionInUse); inUse != nil && inUse.Status == metav1.ConditionTrue {
+	if inUse := meta.FindStatusCondition(res.Conditions, repositoriesv1alpha1.WorktreeConditionInUse); inUse != nil && inUse.Status == metav1.ConditionTrue {
 		blockers = append(blockers, "Worktree InUse ("+inUse.Reason+"): "+inUse.Message)
-	} else if len(r.Holders) > 0 {
-		blockers = append(blockers, "Worktree holders: "+holderList(r.Holders))
+	} else if len(res.Holders) > 0 {
+		blockers = append(blockers, "Worktree holders: "+holderList(res.Holders))
 	}
 
 	return blockers

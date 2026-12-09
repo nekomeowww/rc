@@ -53,7 +53,12 @@ func OpenOutputFile(dir, name string) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("%s in the output dir is a %s, not a regular file", name, describeMode(info.Mode()))
 	}
 
-	return root.Open(name)
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", name, err)
+	}
+
+	return file, nil
 }
 
 func describeMode(m fs.FileMode) string {

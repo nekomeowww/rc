@@ -105,7 +105,7 @@ func (r *WorkspaceReconciler) fetchEnvironments(ctx context.Context, workspace *
 
 		err := r.Get(ctx, types.NamespacedName{Name: entry.Name, Namespace: workspace.Namespace}, environment)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("get: %w", err)
 		}
 
 		environments = append(environments, *environment)

@@ -38,7 +38,7 @@ func Pack(output io.Writer, source string) error {
 
 	info, err := os.Lstat(source)
 	if err != nil {
-		return err
+		return fmt.Errorf("lstat: %w", err)
 	}
 
 	base := filepath.Base(source)
@@ -53,7 +53,12 @@ func Pack(output io.Writer, source string) error {
 			return err
 		}
 
-		return writer.Close()
+		wrapErr := writer.Close()
+		if wrapErr != nil {
+			return fmt.Errorf("close: %w", wrapErr)
+		}
+
+		return nil
 	}
 
 	err = filepath.WalkDir(source, func(name string, entry fs.DirEntry, walkErr error) error {
@@ -63,21 +68,26 @@ func Pack(output io.Writer, source string) error {
 
 		relative, err := filepath.Rel(source, name)
 		if err != nil {
-			return err
+			return fmt.Errorf("rel: %w", err)
 		}
 
 		info, err := entry.Info()
 		if err != nil {
-			return err
+			return fmt.Errorf("info: %w", err)
 		}
 
 		return packEntry(writer, name, path.Join(base, filepath.ToSlash(relative)), info)
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("walk dir: %w", err)
 	}
 
-	return writer.Close()
+	wrapErr := writer.Close()
+	if wrapErr != nil {
+		return fmt.Errorf("close: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func packEntry(writer *tar.Writer, name, archiveName string, info fs.FileInfo) error {
@@ -87,7 +97,7 @@ func packEntry(writer *tar.Writer, name, archiveName string, info fs.FileInfo) e
 	case info.Mode()&fs.ModeSymlink != 0:
 		target, err := os.Readlink(name)
 		if err != nil {
-			return err
+			return fmt.Errorf("readlink: %w", err)
 		}
 
 		link = target
@@ -98,7 +108,7 @@ func packEntry(writer *tar.Writer, name, archiveName string, info fs.FileInfo) e
 
 	header, err := tar.FileInfoHeader(info, link)
 	if err != nil {
-		return err
+		return fmt.Errorf("file info header: %w", err)
 	}
 
 	header.Name = archiveName
@@ -112,7 +122,7 @@ func packEntry(writer *tar.Writer, name, archiveName string, info fs.FileInfo) e
 
 	err = writer.WriteHeader(header)
 	if err != nil {
-		return err
+		return fmt.Errorf("write header: %w", err)
 	}
 
 	if !info.Mode().IsRegular() {
@@ -121,7 +131,7 @@ func packEntry(writer *tar.Writer, name, archiveName string, info fs.FileInfo) e
 
 	file, err := os.Open(name)
 	if err != nil {
-		return err
+		return fmt.Errorf("open: %w", err)
 	}
 
 	_, copyErr := io.Copy(writer, file)
@@ -143,7 +153,7 @@ func Unpack(input io.Reader, destination string) error {
 	}
 
 	if err != nil {
-		return err
+		return fmt.Errorf("next: %w", err)
 	}
 
 	top, _, _ := strings.Cut(strings.TrimSuffix(header.Name, "/"), "/")
@@ -174,7 +184,7 @@ func Unpack(input io.Reader, destination string) error {
 		}
 
 		if err != nil {
-			return err
+			return fmt.Errorf("next: %w", err)
 		}
 	}
 }
@@ -197,19 +207,24 @@ func unpackEntry(root *os.Root, reader *tar.Reader, header *tar.Header, top, roo
 	case tar.TypeDir:
 		err := root.MkdirAll(local, mode|0o700)
 		if err != nil {
-			return err
+			return fmt.Errorf("mkdir all: %w", err)
 		}
 
-		return root.Chmod(local, mode|0o700)
+		wrapErr := root.Chmod(local, mode|0o700)
+		if wrapErr != nil {
+			return fmt.Errorf("chmod: %w", wrapErr)
+		}
+
+		return nil
 	case tar.TypeReg:
 		err := root.MkdirAll(filepath.Dir(local), 0o755)
 		if err != nil {
-			return err
+			return fmt.Errorf("mkdir all: %w", err)
 		}
 
 		file, err := root.OpenFile(local, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
 		if err != nil {
-			return err
+			return fmt.Errorf("open file: %w", err)
 		}
 
 		_, copyErr := io.Copy(file, reader)
@@ -221,22 +236,32 @@ func unpackEntry(root *os.Root, reader *tar.Reader, header *tar.Header, top, roo
 
 		err = root.Chmod(local, mode)
 		if err != nil {
-			return err
+			return fmt.Errorf("chmod: %w", err)
 		}
 
-		return root.Chtimes(local, header.ModTime, header.ModTime)
+		wrapErr := root.Chtimes(local, header.ModTime, header.ModTime)
+		if wrapErr != nil {
+			return fmt.Errorf("chtimes: %w", wrapErr)
+		}
+
+		return nil
 	case tar.TypeSymlink:
 		err := root.MkdirAll(filepath.Dir(local), 0o755)
 		if err != nil {
-			return err
+			return fmt.Errorf("mkdir all: %w", err)
 		}
 
 		err = root.Remove(local)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			return fmt.Errorf("remove: %w", err)
 		}
 
-		return root.Symlink(header.Linkname, local)
+		wrapErr := root.Symlink(header.Linkname, local)
+		if wrapErr != nil {
+			return fmt.Errorf("symlink: %w", wrapErr)
+		}
+
+		return nil
 	default:
 		return fmt.Errorf("copy stream entry %q has unsupported type %q", header.Name, header.Typeflag)
 	}

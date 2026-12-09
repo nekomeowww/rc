@@ -74,63 +74,63 @@ type BuiltOverlay struct {
 func (b *Builder) resolveOverlays(ctx context.Context, opts Options) ([]PreparedOverlay, error) {
 	out := make([]PreparedOverlay, 0, len(opts.Spec.Overlays))
 
-	for _, ov := range opts.Spec.Overlays {
-		po := PreparedOverlay{
-			Overlay:   ov,
-			MountPath: ov.MountPathOrDefault(),
+	for _, overlay := range opts.Spec.Overlays {
+		planned := PreparedOverlay{
+			Overlay:   overlay,
+			MountPath: overlay.MountPathOrDefault(),
 		}
 		resolved := envspec.ResolvedOverlay{
-			Name:      ov.Name,
-			MountPath: po.MountPath,
-			Default:   ov.Default,
+			Name:      overlay.Name,
+			MountPath: planned.MountPath,
+			Default:   overlay.Default,
 		}
 
-		if !ov.Kind.Built() {
-			digest, err := b.registry.ResolveDigest(ctx, ov.Ref)
+		if !overlay.Kind.Built() {
+			digest, err := b.registry.ResolveDigest(ctx, overlay.Ref)
 			if err != nil {
-				return nil, fmt.Errorf("overlay %s: resolve %q: %w", ov.Name, ov.Ref, err)
+				return nil, fmt.Errorf("overlay %s: resolve %q: %w", overlay.Name, overlay.Ref, err)
 			}
 
-			resolved.Image, err = registry.PinDigest(ov.Ref, digest)
+			resolved.Image, err = registry.PinDigest(overlay.Ref, digest)
 			if err != nil {
-				return nil, fmt.Errorf("overlay %s: %w", ov.Name, err)
+				return nil, fmt.Errorf("overlay %s: %w", overlay.Name, err)
 			}
 
-			po.Resolved = &resolved
-			out = append(out, po)
+			planned.Resolved = &resolved
+			out = append(out, planned)
 
 			continue
 		}
 
-		ob, ok := b.overlayBuilders.Lookup(ov.Kind)
+		ob, ok := b.overlayBuilders.Lookup(overlay.Kind)
 		if !ok {
 			// TODO: Build nix overlays as layered /nix/store images once an
 			// owner names the slice (see the envspec references).
-			return nil, fmt.Errorf("overlay %s: kind %q is not supported yet", ov.Name, ov.Kind)
+			return nil, fmt.Errorf("overlay %s: kind %q is not supported yet", overlay.Name, overlay.Kind)
 		}
 
 		tools, err := toolsDigest(opts.ToolsDir, ob.Tools())
 		if err != nil {
-			return nil, fmt.Errorf("overlay %s: %w", ov.Name, err)
+			return nil, fmt.Errorf("overlay %s: %w", overlay.Name, err)
 		}
 
-		key, err := ov.ComputeBuildKey(opts.Spec.Platform, Version, tools)
+		key, err := overlay.ComputeBuildKey(opts.Spec.Platform, Version, tools)
 		if err != nil {
-			return nil, fmt.Errorf("overlay %s: %w", ov.Name, err)
+			return nil, fmt.Errorf("overlay %s: %w", overlay.Name, err)
 		}
 
-		repo := path.Join(opts.SetupRepository, ov.Name)
+		repo := path.Join(opts.SetupRepository, overlay.Name)
 
-		po.TagRef = repo + ":" + BuildKeyTagPrefix + envspec.ComputeScopedKey(key, opts.CacheScope)
+		planned.TagRef = repo + ":" + BuildKeyTagPrefix + envspec.ComputeScopedKey(key, opts.CacheScope)
 
 		if !opts.NoCache {
-			po.Resolved, err = b.findBuiltOverlay(ctx, repo, po.TagRef, resolved)
+			planned.Resolved, err = b.findBuiltOverlay(ctx, repo, planned.TagRef, resolved)
 			if err != nil {
-				return nil, fmt.Errorf("overlay %s: %w", ov.Name, err)
+				return nil, fmt.Errorf("overlay %s: %w", overlay.Name, err)
 			}
 		}
 
-		out = append(out, po)
+		out = append(out, planned)
 	}
 
 	return out, nil
@@ -301,19 +301,19 @@ func (b *Builder) buildOverlays(
 ) error {
 	toolsDir := filepath.Join(opts.PreparedDir, "bin")
 
-	for _, po := range prepared {
-		if po.Resolved != nil {
+	for _, planned := range prepared {
+		if planned.Resolved != nil {
 			continue
 		}
 
-		ob, ok := b.overlayBuilders.Lookup(po.Overlay.Kind)
+		overlayBuilder, ok := b.overlayBuilders.Lookup(planned.Overlay.Kind)
 		if !ok {
-			return fmt.Errorf("overlay %s: kind %q is not supported yet", po.Overlay.Name, po.Overlay.Kind)
+			return fmt.Errorf("overlay %s: kind %q is not supported yet", planned.Overlay.Name, planned.Overlay.Kind)
 		}
 
 		in := overlays.Input{
-			Overlay:    po.Overlay,
-			MountPath:  po.MountPath,
+			Overlay:    planned.Overlay,
+			MountPath:  planned.MountPath,
 			Root:       opts.Root,
 			ToolsDir:   toolsDir,
 			ScratchDir: opts.OutputDir,
@@ -324,27 +324,27 @@ func (b *Builder) buildOverlays(
 		// is not covered by the overlay key, so it must not reach the
 		// overlay image other environments reuse; at runtime the mounted
 		// overlay hides it anyway.
-		mountPath, err := fspath.NewAbs(po.MountPath)
+		mountPath, err := fspath.NewAbs(planned.MountPath)
 		if err != nil {
-			return fmt.Errorf("overlay %s: mount path %q: %w", po.Overlay.Name, po.MountPath, err)
+			return fmt.Errorf("overlay %s: mount path %q: %w", planned.Overlay.Name, planned.MountPath, err)
 		}
 
 		dir, err := mountPath.Localize(opts.Root)
 		if err != nil {
-			return fmt.Errorf("overlay %s: mount path %q: %w", po.Overlay.Name, po.MountPath, err)
+			return fmt.Errorf("overlay %s: mount path %q: %w", planned.Overlay.Name, planned.MountPath, err)
 		}
 
 		err = os.RemoveAll(dir)
 		if err != nil {
-			return fmt.Errorf("overlay %s: empty mount path: %w", po.Overlay.Name, err)
+			return fmt.Errorf("overlay %s: empty mount path: %w", planned.Overlay.Name, err)
 		}
 
-		err = writeOverlayFiles(dir, po.Overlay, ob.Files(po.Overlay))
+		err = writeOverlayFiles(dir, planned.Overlay, overlayBuilder.Files(planned.Overlay))
 		if err != nil {
 			return err
 		}
 
-		s := ob.InstallStep(in)
+		s := overlayBuilder.InstallStep(in)
 		s.Env = lo.Assign(s.Env, map[string]string{
 			"SSL_CERT_FILE": filepath.Join(toolsDir, overlays.CABundle),
 		})
@@ -357,29 +357,29 @@ func (b *Builder) buildOverlays(
 			return err
 		}
 
-		activation, err := ob.ReadActivation(in)
+		activation, err := overlayBuilder.ReadActivation(in)
 		if err != nil {
 			return err
 		}
 
 		err = removeDanglingSymlinks(opts.Root, dir)
 		if err != nil {
-			return fmt.Errorf("overlay %s: %w", po.Overlay.Name, err)
+			return fmt.Errorf("overlay %s: %w", planned.Overlay.Name, err)
 		}
 
 		layerOpts := fslayer.Options{
 			Root: dir,
 		}
 
-		layerFile := overlayLayerFile(po.Overlay.Name)
+		layerFile := overlayLayerFile(planned.Overlay.Name)
 
 		_, err = captureLayer(layerOpts, fslayer.Empty(dir), opts.OutputDir, layerFile)
 		if err != nil {
-			return fmt.Errorf("overlay %s: capture: %w", po.Overlay.Name, err)
+			return fmt.Errorf("overlay %s: capture: %w", planned.Overlay.Name, err)
 		}
 
 		run.Overlays = append(run.Overlays, BuiltOverlay{
-			Name:       po.Overlay.Name,
+			Name:       planned.Overlay.Name,
 			Activation: activation,
 		})
 	}
@@ -391,7 +391,7 @@ func (b *Builder) buildOverlays(
 // exist, so a read-only mount of the overlay never fails while it is
 // traversed. Absolute targets are resolved against root.
 func removeDanglingSymlinks(root, dir string) error {
-	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(val string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -400,24 +400,34 @@ func removeDanglingSymlinks(root, dir string) error {
 			return nil
 		}
 
-		target, err := os.Readlink(p)
+		target, err := os.Readlink(val)
 		if err != nil {
-			return err
+			return fmt.Errorf("readlink: %w", err)
 		}
 
 		if filepath.IsAbs(target) {
 			target = filepath.Join(root, target)
 		} else {
-			target = filepath.Join(filepath.Dir(p), target)
+			target = filepath.Join(filepath.Dir(val), target)
 		}
 
 		_, err = os.Stat(target)
 		if errors.Is(err, fs.ErrNotExist) {
-			return os.Remove(p)
+			removeErr := os.Remove(val)
+			if removeErr != nil {
+				return fmt.Errorf("remove dangling symlink: %w", removeErr)
+			}
+
+			return nil
 		}
 
 		return nil
 	})
+	if err != nil {
+		return fmt.Errorf("walk dangling symlinks: %w", err)
+	}
+
+	return nil
 }
 
 // publishOverlays pushes the built overlays as images of their own and
@@ -440,33 +450,33 @@ func (b *Builder) publishOverlays(
 
 	out := make([]envspec.ResolvedOverlay, 0, len(prepared.Overlays))
 
-	for _, po := range prepared.Overlays {
-		if po.Resolved != nil {
-			out = append(out, *po.Resolved)
+	for _, planned := range prepared.Overlays {
+		if planned.Resolved != nil {
+			out = append(out, *planned.Resolved)
 			continue
 		}
 
-		bo, ok := built[po.Overlay.Name]
+		built, ok := built[planned.Overlay.Name]
 		if !ok {
-			return nil, fmt.Errorf("overlay %s was not built", po.Overlay.Name)
+			return nil, fmt.Errorf("overlay %s was not built", planned.Overlay.Name)
 		}
 
 		label, err := json.Marshal(OverlayLabel{
 			SchemaVersion: envspec.SchemaVersionV1,
-			Name:          po.Overlay.Name,
-			Kind:          po.Overlay.Kind,
-			MountPath:     po.MountPath,
+			Name:          planned.Overlay.Name,
+			Kind:          planned.Overlay.Kind,
+			MountPath:     planned.MountPath,
 			Platform:      opts.Spec.Platform,
-			Activation:    bo.Activation,
+			Activation:    built.Activation,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("overlay %s: encode label: %w", po.Overlay.Name, err)
+			return nil, fmt.Errorf("overlay %s: encode label: %w", planned.Overlay.Name, err)
 		}
 
-		layerFile := overlayLayerFile(po.Overlay.Name)
+		layerFile := overlayLayerFile(planned.Overlay.Name)
 
 		digest, err := b.pusher.AppendAndPush(ctx, registry.PushRequest{
-			TargetRef: po.TagRef,
+			TargetRef: planned.TagRef,
 			Platform:  platform,
 			Layer: func() (io.ReadCloser, error) {
 				return OpenOutputFile(opts.OutputDir, layerFile)
@@ -474,23 +484,23 @@ func (b *Builder) publishOverlays(
 			Labels: map[string]string{
 				OverlayLabelKey: string(label),
 			},
-			Progress: newPushProgress(progress, report.PhaseBuildOverlaysPush, po.TagRef),
+			Progress: newPushProgress(progress, report.PhaseBuildOverlaysPush, planned.TagRef),
 		})
 		if err != nil {
-			return nil, fmt.Errorf("push overlay %s: %w", po.Overlay.Name, err)
+			return nil, fmt.Errorf("push overlay %s: %w", planned.Overlay.Name, err)
 		}
 
-		image, err := registry.PinDigest(po.TagRef, digest)
+		image, err := registry.PinDigest(planned.TagRef, digest)
 		if err != nil {
-			return nil, fmt.Errorf("overlay %s: %w", po.Overlay.Name, err)
+			return nil, fmt.Errorf("overlay %s: %w", planned.Overlay.Name, err)
 		}
 
 		out = append(out, envspec.ResolvedOverlay{
-			Name:       po.Overlay.Name,
+			Name:       planned.Overlay.Name,
 			Image:      image,
-			MountPath:  po.MountPath,
-			Default:    po.Overlay.Default,
-			Activation: bo.Activation,
+			MountPath:  planned.MountPath,
+			Default:    planned.Overlay.Default,
+			Activation: built.Activation,
 		})
 	}
 

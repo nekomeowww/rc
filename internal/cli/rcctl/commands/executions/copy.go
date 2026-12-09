@@ -102,7 +102,7 @@ func newCopyCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 			_, err = os.Lstat(source.path)
 			if err != nil {
-				return err
+				return fmt.Errorf("lstat: %w", err)
 			}
 
 			packed := make(chan error, 1)

@@ -312,7 +312,7 @@ func (processes *ProcessClient) Logs(ctx context.Context, process *workspacesv1a
 
 		err := processes.Kube.Get(ctx, client.ObjectKeyFromObject(helper), current)
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("get: %w", err)
 		}
 
 		return current.Status.Phase == corev1.PodRunning || current.Status.Phase == corev1.PodSucceeded || current.Status.Phase == corev1.PodFailed, nil
@@ -334,8 +334,11 @@ func (processes *ProcessClient) Logs(ctx context.Context, process *workspacesv1a
 	defer func() { _ = stream.Close() }()
 
 	_, err = io.Copy(output, stream)
+	if err != nil {
+		return fmt.Errorf("copy: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 func (processes *ProcessClient) WaitUntilAttachable(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec) (*workspacesv1alpha1.WorkspaceExec, error) {
@@ -530,7 +533,7 @@ func (processes *ProcessClient) waitEvery(ctx context.Context, process *workspac
 
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, fmt.Errorf("wait for process: %w", ctx.Err())
 		case <-time.After(delay):
 		}
 	}

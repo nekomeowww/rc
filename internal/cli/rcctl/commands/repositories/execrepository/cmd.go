@@ -69,12 +69,16 @@ func run(
 
 	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "repositoryexec.repositories.rc.ayaka.io/%s created\n", exec.Name)
 	if err != nil {
-		return err
+		return fmt.Errorf("fprintf: %w", err)
 	}
 
 	if !options.wait {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), exec.Name)
-		return err
+		if err != nil {
+			return fmt.Errorf("fprintln: %w", err)
+		}
+
+		return nil
 	}
 
 	return execClient.Wait(cmd.Context(), exec, cmd.OutOrStdout())

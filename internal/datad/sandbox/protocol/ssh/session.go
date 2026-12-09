@@ -204,12 +204,19 @@ func writeSessionChunk(sess charmssh.Session, chunk rckube.DataPlaneChunk, hasPT
 
 	if chunk.Kind == rckube.DataPlaneStreamStderr && !hasPTY {
 		_, err := sess.Stderr().Write(chunk.Data)
-		return err
+		if err != nil {
+			return fmt.Errorf("write: %w", err)
+		}
+
+		return nil
 	}
 
 	_, err := sess.Write(chunk.Data)
+	if err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 func drainSessionChunks(sess charmssh.Session, chunks <-chan rckube.DataPlaneChunk, hasPTY bool) {

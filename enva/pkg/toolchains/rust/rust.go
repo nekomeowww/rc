@@ -127,9 +127,9 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	}
 
 	var (
-		cargo    manifest
-		tc       toolchain
-		legacyTC toolchain
+		cargo         manifest
+		toolchainItem toolchain
+		legacyTC      toolchain
 	)
 
 	err = decode(fsys, ManifestFile, &cargo)
@@ -137,7 +137,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		return nil, err
 	}
 
-	err = decode(fsys, ToolchainFile, &tc)
+	err = decode(fsys, ToolchainFile, &toolchainItem)
 	if err != nil {
 		return nil, err
 	}
@@ -165,11 +165,11 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	edition := packageKey(cargo.Package.Edition, cargo.Workspace.Package.Edition, "edition")
 	sources := []detect.VersionSource{
 		{
-			Version: tc.Toolchain.Channel,
+			Version: toolchainItem.Toolchain.Channel,
 			Source:  ToolchainFile + " > toolchain > channel",
 		},
 		{
-			Version: tc.Toolchain.Version,
+			Version: toolchainItem.Toolchain.Version,
 			Source:  ToolchainFile + " > toolchain > version",
 		},
 		{

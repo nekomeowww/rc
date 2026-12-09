@@ -116,7 +116,7 @@ func Decode(data []byte) (*Profile, error) {
 func (p *Profile) Encode() ([]byte, error) {
 	data, err := json.Marshal(p)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("marshal: %w", err)
 	}
 
 	return jsonToYAML(data, p.Nulls)

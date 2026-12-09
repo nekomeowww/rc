@@ -64,7 +64,7 @@ func (c *SyncClient) Wait(ctx context.Context, request *repositoriesv1alpha1.Rep
 	err := wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		err := c.Get(ctx, client.ObjectKeyFromObject(request), current)
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("get: %w", err)
 		}
 
 		if current.UID != request.UID {

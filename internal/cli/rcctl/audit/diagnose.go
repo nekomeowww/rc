@@ -44,39 +44,39 @@ func diagnose(inventory Inventory, policy Policy) []Finding {
 	return findings
 }
 
-func resourceFindings(r Resource, g graph, inventory Inventory, policy Policy) []Finding {
+func resourceFindings(res Resource, depGraph graph, inventory Inventory, policy Policy) []Finding {
 	findings := []Finding{}
 
 	add := func(code, severity, message string, related ...ObjectRef) {
-		findings = append(findings, Finding{Code: code, Severity: severity, Resource: r.ObjectRef, Message: message, Related: related})
+		findings = append(findings, Finding{Code: code, Severity: severity, Resource: res.ObjectRef, Message: message, Related: related})
 	}
 
-	if r.DeletingAt != nil {
-		related := make([]ObjectRef, 0, len(r.References))
-		for _, ref := range g.incoming(r) {
+	if res.DeletingAt != nil {
+		related := make([]ObjectRef, 0, len(res.References))
+		for _, ref := range depGraph.incoming(res) {
 			related = append(related, ref.Target)
 		}
 
-		for _, ref := range r.References {
+		for _, ref := range res.References {
 			if ref.Relation == holderRelation {
 				related = append(related, ref.Target)
 			}
 		}
 
-		code, details := deletionEvidence(r, inventory.ObservedAt.Time, policy)
-		if len(r.Holders) > 0 {
-			details.WriteString("; holders=" + holderList(r.Holders))
+		code, details := deletionEvidence(res, inventory.ObservedAt.Time, policy)
+		if len(res.Holders) > 0 {
+			details.WriteString("; holders=" + holderList(res.Holders))
 		}
 
 		add(code, "warning", details.String(), related...)
 	}
 
-	if isRC(r) {
-		if r.ObservedGeneration < r.Generation {
+	if isRC(res) {
+		if res.ObservedGeneration < res.Generation {
 			add("StaleStatus", severityUnknown, "Status does not reflect the current spec generation")
 		}
 
-		for _, c := range r.Conditions {
+		for _, c := range res.Conditions {
 			if c.Type == readyCondition || c.Type == "StorageReady" || c.Type == "VolumeReady" {
 				if c.Status != metav1.ConditionTrue && older(c.LastTransitionTime, inventory.ObservedAt.Time, policy.UnhealthyFor) {
 					add("LongUnhealthy", "warning", c.Type+"="+string(c.Status)+": "+c.Reason+"; "+c.Message)
@@ -84,17 +84,17 @@ func resourceFindings(r Resource, g graph, inventory Inventory, policy Policy) [
 			}
 		}
 
-		findings = append(findings, dependencyFindings(r, g, inventory)...)
+		findings = append(findings, dependencyFindings(res, depGraph, inventory)...)
 	}
 
-	if r.Kind == worktreeKind && inventory.Complete && r.DeletingAt == nil && len(g.worktreeBlockers(r, inventory, policy)) == 0 {
+	if res.Kind == worktreeKind && inventory.Complete && res.DeletingAt == nil && len(depGraph.worktreeBlockers(res, inventory, policy)) == 0 {
 		add("UnreferencedWorktree", "warning", "No observed mounts, active/recent executions, live PVC consumers or holders; Git data safety remains unknown")
 	}
 
-	pvcFindings(r, g, policy, add)
+	pvcFindings(res, depGraph, policy, add)
 
-	if isHistory(r) && r.Terminal {
-		add("TerminalHistory", "info", "Terminal "+r.Phase+" record; retention and dependencies determine cleanup eligibility")
+	if isHistory(res) && res.Terminal {
+		add("TerminalHistory", "info", "Terminal "+res.Phase+" record; retention and dependencies determine cleanup eligibility")
 	}
 
 	return findings
@@ -146,7 +146,7 @@ func age(since metav1.Time, now time.Time) string {
 // published in StorageReady/VolumeReady and Ready. It keeps one direct
 // existence check of the PVC and Pod named in status: a stale Ready condition
 // from a controller that is down cannot establish that they exist.
-func dependencyFindings(r Resource, g graph, inventory Inventory) []Finding {
+func dependencyFindings(res Resource, graph graph, inventory Inventory) []Finding {
 	result := []Finding{}
 	// missing records relations the controller already reports as absent, so
 	// the existence check does not repeat them.
@@ -154,17 +154,17 @@ func dependencyFindings(r Resource, g graph, inventory Inventory) []Finding {
 	add := func(code, relation, message string) {
 		related := []ObjectRef{}
 
-		for _, ref := range r.References {
+		for _, ref := range res.References {
 			if ref.Relation == relation {
 				related = append(related, ref.Target)
 			}
 		}
 
 		missing[relation] = missing[relation] || code == missingStorageCode || code == missingRuntimeCode
-		result = append(result, Finding{Code: code, Severity: "warning", Resource: r.ObjectRef, Message: message, Related: related})
+		result = append(result, Finding{Code: code, Severity: "warning", Resource: res.ObjectRef, Message: message, Related: related})
 	}
 
-	if storage := storageCondition(r); storage != nil && storage.Status != metav1.ConditionTrue {
+	if storage := storageCondition(res); storage != nil && storage.Status != metav1.ConditionTrue {
 		switch storage.Reason {
 		case workspacesv1alpha1.ReasonVolumeClaimLost:
 			add(missingStorageCode, pvcRelation, storage.Type+"="+storage.Reason+": "+storage.Message)
@@ -173,13 +173,13 @@ func dependencyFindings(r Resource, g graph, inventory Inventory) []Finding {
 		}
 	}
 
-	if ready := meta.FindStatusCondition(r.Conditions, readyCondition); r.Kind == workspaceKind && ready != nil && ready.Status != metav1.ConditionTrue {
+	if ready := meta.FindStatusCondition(res.Conditions, readyCondition); res.Kind == workspaceKind && ready != nil && ready.Status != metav1.ConditionTrue {
 		switch ready.Reason {
 		case workspacesv1alpha1.WorkspaceReasonRuntimeMissing:
 			add(missingRuntimeCode, runtimeRelation, "Ready="+ready.Reason+": "+ready.Message)
 		case workspacesv1alpha1.WorkspaceReasonRuntimeTerminal:
 			detail := ready.Reason
-			if degraded := meta.FindStatusCondition(r.Conditions, workspacesv1alpha1.WorkspaceConditionDegraded); degraded != nil && degraded.Status == metav1.ConditionTrue {
+			if degraded := meta.FindStatusCondition(res.Conditions, workspacesv1alpha1.WorkspaceConditionDegraded); degraded != nil && degraded.Status == metav1.ConditionTrue {
 				detail = degraded.Reason
 			}
 
@@ -187,17 +187,17 @@ func dependencyFindings(r Resource, g graph, inventory Inventory) []Finding {
 		}
 	}
 
-	if r.StorageUnpublished && r.DeletingAt == nil && !missing[pvcRelation] {
-		result = append(result, Finding{Code: "StorageUnpublished", Severity: severityUnknown, Resource: r.ObjectRef, Message: "Status names no PVC; storage is unknown until the controller publishes it"})
+	if res.StorageUnpublished && res.DeletingAt == nil && !missing[pvcRelation] {
+		result = append(result, Finding{Code: "StorageUnpublished", Severity: severityUnknown, Resource: res.ObjectRef, Message: "Status names no PVC; storage is unknown until the controller publishes it"})
 	}
 
-	for _, ref := range r.References {
+	for _, ref := range res.References {
 		if (ref.Relation != pvcRelation && ref.Relation != runtimeRelation) || missing[ref.Relation] {
 			continue
 		}
 
-		if _, exists := g.resolve(ref.Target); !exists {
-			result = append(result, unresolvedDependency(r, ref, inventory))
+		if _, exists := graph.resolve(ref.Target); !exists {
+			result = append(result, unresolvedDependency(res, ref, inventory))
 		}
 	}
 
@@ -250,19 +250,19 @@ func (inventory Inventory) covers(ref ObjectRef) bool {
 
 // pvcFindings reports PVC evidence through the caller's add, keeping one
 // Finding constructor per resource.
-func pvcFindings(r Resource, g graph, policy Policy, add func(code, severity, message string, related ...ObjectRef)) {
-	if r.Kind != pvcKind {
+func pvcFindings(res Resource, g graph, policy Policy, add func(code, severity, message string, related ...ObjectRef)) {
+	if res.Kind != pvcKind {
 		return
 	}
 
-	if len(r.Owners) == 0 {
+	if len(res.Owners) == 0 {
 		add("UnverifiedPVCOwner", severityUnknown, "PVC has no owner reference; provenance and data lifetime cannot be inferred")
 	}
 
-	if r.Phase == "Pending" {
+	if res.Phase == "Pending" {
 		add("PendingPVC", "warning", "PVC is Pending; requested capacity is not provisioned backend usage")
 
-		for _, incoming := range g.incoming(r) {
+		for _, incoming := range g.incoming(res) {
 			event, _ := g.resolve(incoming.Target)
 			if event.Kind == "Event" && event.Reason == "ProvisioningFailed" {
 				add("ProvisioningFailure", "warning", "Pending PVC: "+event.Message, event.ObjectRef)
@@ -270,7 +270,7 @@ func pvcFindings(r Resource, g graph, policy Policy, add func(code, severity, me
 		}
 	}
 
-	if r.RequestedBytes != nil && *r.RequestedBytes >= policy.LargePVCBytes {
-		add("LargeStorageRequest", "info", fmt.Sprintf("PVC requests %d bytes; actual backend usage is unknown", *r.RequestedBytes))
+	if res.RequestedBytes != nil && *res.RequestedBytes >= policy.LargePVCBytes {
+		add("LargeStorageRequest", "info", fmt.Sprintf("PVC requests %d bytes; actual backend usage is unknown", *res.RequestedBytes))
 	}
 }

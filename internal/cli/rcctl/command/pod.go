@@ -42,11 +42,11 @@ func (options *RuntimePodOptions) Resolve() (*workspacesv1alpha1.WorkspacePodMet
 	}
 
 	if errs := metav1validation.ValidateLabels(labels, field.NewPath("--pod-label")); len(errs) > 0 {
-		return nil, "", errs.ToAggregate()
+		return nil, "", fmt.Errorf("validate pod labels: %w", errs.ToAggregate())
 	}
 
 	if errs := apivalidation.ValidateAnnotations(annotations, field.NewPath("--pod-annotation")); len(errs) > 0 {
-		return nil, "", errs.ToAggregate()
+		return nil, "", fmt.Errorf("validate pod annotations: %w", errs.ToAggregate())
 	}
 
 	if options.PriorityClass != "" {

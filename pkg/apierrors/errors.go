@@ -125,7 +125,7 @@ func (e *Error) GetMessage() string {
 // AsStatus converts e into a standard gRPC status error suitable for returning
 // from gRPC and grpc-gateway handlers.
 func (e *Error) AsStatus() error {
-	return status.Error(e.GetGRPCStatus(), e.GetMessage())
+	return status.Error(e.GetGRPCStatus(), e.GetMessage()) //nolint:wrapcheck // gRPC status error constructor
 }
 
 // WithCause attaches an underlying error and appends its text to Message when
@@ -186,13 +186,13 @@ func As(err error) (*Error, bool) {
 
 // FromGRPCStatus converts a gRPC status error into a canonical *Error.
 func FromGRPCStatus(err error) (*Error, bool) {
-	st, ok := status.FromError(err)
-	if !ok || st.Code() == codes.OK {
+	state, ok := status.FromError(err)
+	if !ok || state.Code() == codes.OK {
 		return nil, false
 	}
 
-	msg := st.Message()
-	switch st.Code() {
+	msg := state.Message()
+	switch state.Code() {
 	case codes.InvalidArgument:
 		return BadRequest(msg), true
 	case codes.Unauthenticated:
@@ -202,7 +202,7 @@ func FromGRPCStatus(err error) (*Error, bool) {
 	case codes.NotFound:
 		return NotFound(msg), true
 	case codes.AlreadyExists, codes.Aborted:
-		return Conflict(msg).WithGRPCStatus(st.Code()), true
+		return Conflict(msg).WithGRPCStatus(state.Code()), true
 	case codes.DeadlineExceeded:
 		return Timeout(msg), true
 	case codes.ResourceExhausted:
@@ -210,7 +210,7 @@ func FromGRPCStatus(err error) (*Error, bool) {
 	case codes.Unavailable:
 		return ServiceUnavailable(msg), true
 	default:
-		return Internal(msg).WithGRPCStatus(st.Code()), true
+		return Internal(msg).WithGRPCStatus(state.Code()), true
 	}
 }
 

@@ -164,7 +164,7 @@ func writeEnvironment(ctx context.Context, w io.Writer, kube client.Client, key 
 	if len(environment.Status.Revisions) > 0 {
 		_, err := fmt.Fprintln(w)
 		if err != nil {
-			return err
+			return fmt.Errorf("fprintln: %w", err)
 		}
 
 		err = options.PrintValue(w, environment.Status.Revisions, revisionTable(environment, pinned))
@@ -182,8 +182,11 @@ func writeEnvironment(ctx context.Context, w io.Writer, kube client.Client, key 
 
 	_, err = fmt.Fprintf(w, "\n%d %s pin an older revision; new Workspaces get revision %d.\n",
 		older, lo.Ternary(older == 1, "Workspace", "Workspaces"), environment.Status.CurrentRevision)
+	if err != nil {
+		return fmt.Errorf("fprintf: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 // countPinnedWorkspaces counts the Workspaces in the environment's namespace
@@ -535,8 +538,11 @@ func writeRevisionEnvSpec(ctx context.Context, w io.Writer, kube client.Client, 
 	}
 
 	_, err = w.Write(data)
+	if err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 // readEnvSpec returns the EnvSpec that revision, which has an envSpecRef,

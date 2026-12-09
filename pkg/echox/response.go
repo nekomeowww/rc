@@ -21,6 +21,7 @@ package echox
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 
@@ -98,10 +99,21 @@ func writeError(c *echo.Context, err error) error {
 
 	if apiErr, ok := apierrors.As(err); ok {
 		applyHeaders(c, apiErr.Headers)
-		return c.JSON(apiErr.GetStatus(), apiErr)
+
+		wrapErr := c.JSON(apiErr.GetStatus(), apiErr)
+		if wrapErr != nil {
+			return fmt.Errorf("json: %w", wrapErr)
+		}
+
+		return nil
 	}
 
-	return c.JSON(http.StatusInternalServerError, apierrors.Internal(err.Error()))
+	wrapErr := c.JSON(http.StatusInternalServerError, apierrors.Internal(err.Error()))
+	if wrapErr != nil {
+		return fmt.Errorf("json: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // JSONResponse writes a JSON-encoded payload with an HTTP status code.
@@ -127,7 +139,13 @@ func OK[T any](data T) JSONResponse[T] {
 // WriteTo writes the JSON payload to c.
 func (r JSONResponse[T]) WriteTo(c *echo.Context) error {
 	applyHeaders(c, r.Headers)
-	return c.JSON(r.Status, r.Data)
+
+	wrapErr := c.JSON(r.Status, r.Data)
+	if wrapErr != nil {
+		return fmt.Errorf("json: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // NoContentResponse writes a 204 No Content response.
@@ -147,7 +165,12 @@ func (r NoContentResponse) WriteTo(c *echo.Context) error {
 		status = http.StatusNoContent
 	}
 
-	return c.NoContent(status)
+	wrapErr := c.NoContent(status)
+	if wrapErr != nil {
+		return fmt.Errorf("no content: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // BytesResponse writes raw bytes with a Content-Type header.
@@ -170,7 +193,13 @@ func Bytes(status int, contentType string, data []byte) BytesResponse {
 // WriteTo writes the raw byte payload to c.
 func (r BytesResponse) WriteTo(c *echo.Context) error {
 	applyHeaders(c, r.Headers)
-	return c.Blob(r.Status, r.ContentType, r.Data)
+
+	wrapErr := c.Blob(r.Status, r.ContentType, r.Data)
+	if wrapErr != nil {
+		return fmt.Errorf("blob: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func applyHeaders(c *echo.Context, headers http.Header) {

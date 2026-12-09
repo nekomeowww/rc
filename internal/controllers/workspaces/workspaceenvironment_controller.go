@@ -111,12 +111,12 @@ func (logs clientsetPodLogs) OpenContainerLog(ctx context.Context, namespace, po
 func (r *WorkspaceEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	err := mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames)
 	if err != nil {
-		return err
+		return fmt.Errorf("index field: %w", err)
 	}
 
 	err = mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.WorkspaceEnvironment{}, environmentEnvSpecSourceIndex, environmentEnvSpecSourceNames)
 	if err != nil {
-		return err
+		return fmt.Errorf("index field: %w", err)
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -363,7 +363,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorLifecycle(ctx context.Co
 
 		err := r.Get(ctx, client.ObjectKeyFromObject(environment), current)
 		if err != nil {
-			return ctrl.Result{}, true, err
+			return ctrl.Result{}, true, fmt.Errorf("get: %w", err)
 		}
 
 		current.Status.EditorPodName = ""

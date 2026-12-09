@@ -76,7 +76,7 @@ func ComputeProposal(
 		return nil, errors.New("current envspec is nil")
 	}
 
-	o := newOptions(opts...)
+	optsItem := newOptions(opts...)
 
 	for _, c := range changes {
 		err := c.Validate()
@@ -95,10 +95,10 @@ func ComputeProposal(
 	fed := make(map[string]string)
 	overlays := make(map[string]string)
 
-	for _, dir := range detectionDirectories(changes, o) {
+	for _, dir := range detectionDirectories(changes, optsItem) {
 		err := ctx.Err()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("err: %w", err)
 		}
 
 		sub, err := fs.Sub(files, strings.TrimPrefix(dir, "/"))
@@ -116,7 +116,7 @@ func ComputeProposal(
 			continue
 		}
 
-		results, err := o.detect(ctx, sub)
+		results, err := optsItem.detect(ctx, sub)
 		if err != nil {
 			proposal.Warnings = append(proposal.Warnings, fmt.Sprintf("detection in %s failed in part: %v", dir, err))
 		}
@@ -144,7 +144,7 @@ func ComputeProposal(
 				continue
 			}
 
-			declaration, ok := proposal.declare(result, dir, o)
+			declaration, ok := proposal.declare(result, dir, optsItem)
 			if !ok {
 				continue
 			}
@@ -165,20 +165,20 @@ func ComputeProposal(
 		}
 	}
 
-	for _, p := range slices.Sorted(maps.Keys(changed)) {
-		c := changed[p]
+	for _, val := range slices.Sorted(maps.Keys(changed)) {
+		cur := changed[val]
 
 		var entry Entry
 
 		switch {
-		case c.Kind == ChangeKindDelete:
-			entry = Entry{Path: inlinePath(p, o.home), Reason: ReasonDeletedFile}
-		case declared[p] != "":
-			entry = Entry{Path: inlinePath(p, o.home), Reason: ReasonDeclared, Declaration: declared[p]}
-		case overlayOf(p, overlays) != "":
-			entry = Entry{Path: inlinePath(p, o.home), Reason: ReasonRebuilt, Declaration: overlayOf(p, overlays)}
+		case cur.Kind == ChangeKindDelete:
+			entry = Entry{Path: inlinePath(val, optsItem.home), Reason: ReasonDeletedFile}
+		case declared[val] != "":
+			entry = Entry{Path: inlinePath(val, optsItem.home), Reason: ReasonDeclared, Declaration: declared[val]}
+		case overlayOf(val, overlays) != "":
+			entry = Entry{Path: inlinePath(val, optsItem.home), Reason: ReasonRebuilt, Declaration: overlayOf(val, overlays)}
 		default:
-			proposed, ok, err := proposeFile(proposal.Spec, p, files, o.home)
+			proposed, ok, err := proposeFile(proposal.Spec, val, files, optsItem.home)
 			if err != nil {
 				return nil, err
 			}
@@ -188,10 +188,10 @@ func ComputeProposal(
 			}
 
 			entry = proposed
-			entry.Declaration = fed[p]
+			entry.Declaration = fed[val]
 		}
 
-		entry.Kind = c.Kind
+		entry.Kind = cur.Kind
 		proposal.Entries = append(proposal.Entries, entry)
 	}
 
@@ -360,18 +360,18 @@ func inlinePath(p, home string) string {
 // proposeFile adds the changed text file at p to spec as an inline file when
 // it can, and returns the entry that says what became of it. It reports
 // false for a path that is not a regular file.
-func proposeFile(spec *envspec.EnvSpec, p string, files fs.FS, home string) (Entry, bool, error) {
-	filePath := inlinePath(p, home)
+func proposeFile(spec *envspec.EnvSpec, val string, files fs.FS, home string) (Entry, bool, error) {
+	filePath := inlinePath(val, home)
 	entry := Entry{Path: filePath}
 
-	info, err := fs.Stat(files, strings.TrimPrefix(p, "/"))
+	info, err := fs.Stat(files, strings.TrimPrefix(val, "/"))
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		entry.Reason = ReasonMissingFile
 		return entry, true, nil
 	case err != nil:
-		return Entry{}, false, fmt.Errorf("stat %s: %w", p, err)
+		return Entry{}, false, fmt.Errorf("stat %s: %w", val, err)
 	case !info.Mode().IsRegular():
 		return Entry{}, false, nil
 	case envspec.ValidateInlineFilePath(filePath) != nil:
@@ -382,9 +382,9 @@ func proposeFile(spec *envspec.EnvSpec, p string, files fs.FS, home string) (Ent
 		return entry, true, nil
 	}
 
-	data, err := fs.ReadFile(files, strings.TrimPrefix(p, "/"))
+	data, err := fs.ReadFile(files, strings.TrimPrefix(val, "/"))
 	if err != nil {
-		return Entry{}, false, fmt.Errorf("read %s: %w", p, err)
+		return Entry{}, false, fmt.Errorf("read %s: %w", val, err)
 	}
 
 	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {

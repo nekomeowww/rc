@@ -53,7 +53,7 @@ func holderOwnerGone(ctx context.Context, reader client.Reader, namespace string
 			return true, nil
 		}
 
-		return false, err
+		return false, fmt.Errorf("get: %w", err)
 	}
 
 	return owner.GetUID() != holder.UID, nil

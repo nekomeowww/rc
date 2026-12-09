@@ -123,29 +123,29 @@ func ReadActivation(
 		return activation, append(warnings, err.Error())
 	}
 
-	for _, ov := range spec.Overlays {
+	for _, overlay := range spec.Overlays {
 		// TODO: derive the activation of overlays that mount an image once
 		// an editor Pod mounts them.
-		if !ov.Kind.Built() {
+		if !overlay.Kind.Built() {
 			continue
 		}
 
-		ob, ok := reg.Lookup(ov.Kind)
+		overlayBuilder, ok := reg.Lookup(overlay.Kind)
 
-		replayer, replays := ob.(overlays.Replayer)
+		replayer, replays := overlayBuilder.(overlays.Replayer)
 
 		if !ok || !replays {
-			warnings = append(warnings, fmt.Sprintf("overlay %s: the activation of kind %s cannot be derived", ov.Name, ov.Kind))
+			warnings = append(warnings, fmt.Sprintf("overlay %s: the activation of kind %s cannot be derived", overlay.Name, overlay.Kind))
 			continue
 		}
 
-		dir := filepath.Join(cmp.Or(cfg.root, "/"), filepath.FromSlash(ov.MountPathOrDefault()))
+		dir := filepath.Join(cmp.Or(cfg.root, "/"), filepath.FromSlash(overlay.MountPathOrDefault()))
 
 		_, err := os.Stat(dir)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf(
 				"overlay %s: %s is not installed here, so its activation is left out",
-				ov.Name,
+				overlay.Name,
 				dir,
 			))
 
@@ -153,9 +153,9 @@ func ReadActivation(
 		}
 
 		overlayActivation, err := replayer.ReadReplayActivation(ctx, overlays.ReplayInput{
-			Overlay:  ov,
+			Overlay:  overlay,
 			Dir:      dir,
-			ToolsDir: resolveOverlayToolsDir(cfg.toolsDir, ob),
+			ToolsDir: resolveOverlayToolsDir(cfg.toolsDir, overlayBuilder),
 		}, env)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("%v; its activation is left out", err))

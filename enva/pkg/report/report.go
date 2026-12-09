@@ -231,7 +231,7 @@ func encodeTerminationLogWithLimit(res BuildResult, limit int) ([]byte, error) {
 
 	data, err = json.Marshal(minimal)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("marshal: %w", err)
 	}
 
 	return data, nil

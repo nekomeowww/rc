@@ -78,7 +78,7 @@ func (r *WorktreeReconciler) prepareWorktreeCleanup(ctx context.Context, worktre
 
 	err = r.APIReader.List(ctx, pods, client.InNamespace(worktree.Namespace))
 	if err != nil {
-		return "", nil, err
+		return "", nil, fmt.Errorf("list: %w", err)
 	}
 
 	consumers := make([]string, 0)
@@ -215,7 +215,11 @@ func (r *WorktreeReconciler) reconcileStorageDeletion(ctx context.Context, workt
 
 		return ctrl.Result{RequeueAfter: worktreeRequeueDelay}, nil
 	} else if !errors.IsNotFound(err) {
-		return ctrl.Result{}, err
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("get: %w", err)
+		}
+
+		return ctrl.Result{}, nil
 	}
 
 	err = r.releaseClone(ctx, worktree)

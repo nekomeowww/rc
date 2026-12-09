@@ -145,7 +145,7 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 
 	err = r.APIReader.List(ctx, jobs, client.InNamespace(repository.Namespace))
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("list: %w", err)
 	}
 
 	for _, previous := range jobs.Items {

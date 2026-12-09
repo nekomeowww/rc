@@ -48,7 +48,11 @@ func newOwnershipCommand(flags *kubeconfig.Flags, adopt bool) *cobra.Command {
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "worktree/%s detached from workspace/%s; it will be retained independently\n", args[0], workspace)
 		}
 
-		return err
+		if err != nil {
+			return fmt.Errorf("fprintf: %w", err)
+		}
+
+		return nil
 	}}
 	cmd.Flags().StringVar(&workspace, "workspace", "", "Explicit Workspace owner (required; never uses the current default)")
 
@@ -63,14 +67,14 @@ func changeWorktreeOwnership(ctx context.Context, kube client.Client, namespace,
 
 	err := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, worktree)
 	if err != nil {
-		return err
+		return fmt.Errorf("get: %w", err)
 	}
 
 	workspace := new(workspacesv1alpha1.Workspace)
 
 	err = kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: workspaceName}, workspace)
 	if err != nil {
-		return err
+		return fmt.Errorf("get: %w", err)
 	}
 
 	if !workspace.DeletionTimestamp.IsZero() || !worktree.DeletionTimestamp.IsZero() {
@@ -101,7 +105,12 @@ func changeWorktreeOwnership(ctx context.Context, kube client.Client, namespace,
 
 	controllerutil.AddFinalizer(worktree, worktrees.DeletionFinalizer)
 
-	return kube.Patch(ctx, worktree, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	wrapErr := kube.Patch(ctx, worktree, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if wrapErr != nil {
+		return fmt.Errorf("patch: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func updateWorktreeOwnership(worktree *repositoriesv1alpha1.Worktree, workspace *workspacesv1alpha1.Workspace, adopt bool) error {

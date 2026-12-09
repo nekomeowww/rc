@@ -18,8 +18,14 @@ package output
 
 import (
 	"encoding/json"
+	"fmt"
 )
 
 func marshalJSON(object any) ([]byte, error) {
-	return json.MarshalIndent(object, "", "  ")
+	out, err := json.MarshalIndent(object, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return out, nil
 }

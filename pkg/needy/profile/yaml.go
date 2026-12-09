@@ -198,7 +198,7 @@ func convertMapping(node *yaml.Node, depth int) (*tree, error) {
 		return nil, fmt.Errorf("line %d: unsupported tag %s", node.Line, node.Tag)
 	}
 
-	t := &tree{mapping: true}
+	target := &tree{mapping: true}
 	seen := map[string]bool{}
 
 	for i := 0; i+1 < len(node.Content); i += 2 {
@@ -232,11 +232,11 @@ func convertMapping(node *yaml.Node, depth int) (*tree, error) {
 			return nil, err
 		}
 
-		t.keys = append(t.keys, key)
-		t.values = append(t.values, value)
+		target.keys = append(target.keys, key)
+		target.values = append(target.values, value)
 	}
 
-	return t, nil
+	return target, nil
 }
 
 // scalarJSON is a scalar as a JSON literal, typed as needy's YAML reader
@@ -538,44 +538,44 @@ func collectNulls(t *tree, path Path, nulls *[]Path) {
 	}
 }
 
-func writeJSON(b *bytes.Buffer, t *tree, strip bool) {
+func writeJSON(buf *bytes.Buffer, node *tree, strip bool) {
 	switch {
-	case t.mapping:
-		b.WriteByte('{')
+	case node.mapping:
+		buf.WriteByte('{')
 
 		first := true
 
-		for i, key := range t.keys {
-			if strip && t.values[i].isNull() {
+		for i, key := range node.keys {
+			if strip && node.values[i].isNull() {
 				continue
 			}
 
 			if !first {
-				b.WriteByte(',')
+				buf.WriteByte(',')
 			}
 
 			first = false
 
-			b.WriteString(quoteJSON(key))
-			b.WriteByte(':')
-			writeJSON(b, t.values[i], strip)
+			buf.WriteString(quoteJSON(key))
+			buf.WriteByte(':')
+			writeJSON(buf, node.values[i], strip)
 		}
 
-		b.WriteByte('}')
-	case t.isSeq:
-		b.WriteByte('[')
+		buf.WriteByte('}')
+	case node.isSeq:
+		buf.WriteByte('[')
 
-		for i, item := range t.items {
+		for i, item := range node.items {
 			if i > 0 {
-				b.WriteByte(',')
+				buf.WriteByte(',')
 			}
 
-			writeJSON(b, item, strip)
+			writeJSON(buf, item, strip)
 		}
 
-		b.WriteByte(']')
+		buf.WriteByte(']')
 	default:
-		b.WriteString(t.literal)
+		buf.WriteString(node.literal)
 	}
 }
 
@@ -602,12 +602,12 @@ func jsonToYAML(data []byte, nulls []Path) ([]byte, error) {
 
 	err = encoder.Encode(root)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("encode: %w", err)
 	}
 
 	err = encoder.Close()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("close: %w", err)
 	}
 
 	return b.Bytes(), nil
@@ -616,7 +616,7 @@ func jsonToYAML(data []byte, nulls []Path) ([]byte, error) {
 func jsonNode(decoder *json.Decoder) (*yaml.Node, error) {
 	token, err := decoder.Token()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("token: %w", err)
 	}
 
 	return jsonTokenNode(decoder, token)
@@ -632,7 +632,7 @@ func jsonTokenNode(decoder *json.Decoder, token json.Token) (*yaml.Node, error) 
 			for decoder.More() {
 				keyToken, err := decoder.Token()
 				if err != nil {
-					return nil, err
+					return nil, fmt.Errorf("token: %w", err)
 				}
 
 				key, _ := keyToken.(string)
@@ -647,7 +647,7 @@ func jsonTokenNode(decoder *json.Decoder, token json.Token) (*yaml.Node, error) 
 
 			_, err := decoder.Token()
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("token: %w", err)
 			}
 
 			return node, nil
@@ -665,7 +665,7 @@ func jsonTokenNode(decoder *json.Decoder, token json.Token) (*yaml.Node, error) 
 
 			_, err := decoder.Token()
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("token: %w", err)
 			}
 
 			return node, nil
@@ -704,16 +704,16 @@ func insertNull(node *yaml.Node, path Path) {
 	for i, element := range path {
 		last := i == len(path)-1
 
-		switch e := element.(type) {
+		switch elem := element.(type) {
 		case string:
 			if node.Kind != yaml.MappingNode {
 				return
 			}
 
-			next := mappingValue(node, e)
+			next := mappingValue(node, elem)
 			if last {
 				if next == nil {
-					node.Content = append(node.Content, stringNode(e), nullNode())
+					node.Content = append(node.Content, stringNode(elem), nullNode())
 				}
 
 				return
@@ -721,16 +721,16 @@ func insertNull(node *yaml.Node, path Path) {
 
 			if next == nil {
 				next = &yaml.Node{Kind: yaml.MappingNode, Tag: yamlTagMap}
-				node.Content = append(node.Content, stringNode(e), next)
+				node.Content = append(node.Content, stringNode(elem), next)
 			}
 
 			node = next
 		case int:
-			if last || node.Kind != yaml.SequenceNode || e < 0 || e >= len(node.Content) {
+			if last || node.Kind != yaml.SequenceNode || elem < 0 || elem >= len(node.Content) {
 				return
 			}
 
-			node = node.Content[e]
+			node = node.Content[elem]
 		default:
 			return
 		}

@@ -32,12 +32,16 @@ func NewCommand(flags *kubeconfig.Flags) *cobra.Command {
 
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "repositorysync.repositories.rc.ayaka.io/%s created\n", request.Name)
 			if err != nil {
-				return err
+				return fmt.Errorf("fprintf: %w", err)
 			}
 
 			if !wait {
 				_, err := fmt.Fprintln(cmd.OutOrStdout(), request.Name)
-				return err
+				if err != nil {
+					return fmt.Errorf("fprintln: %w", err)
+				}
+
+				return nil
 			}
 
 			result, err := service.Wait(cmd.Context(), request)
@@ -46,8 +50,11 @@ func NewCommand(flags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", args[0], result.Status.Commit)
+			if err != nil {
+				return fmt.Errorf("fprintf: %w", err)
+			}
 
-			return err
+			return nil
 		},
 	}
 	command.Flags().BoolVar(&wait, "wait", true, "Wait for this sync request and print the resolved commit")

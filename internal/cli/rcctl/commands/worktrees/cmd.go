@@ -79,7 +79,7 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "worktree.repositories.rc.ayaka.io/%s deletion requested\n", args[0])
 			if err != nil {
-				return err
+				return fmt.Errorf("fprintf: %w", err)
 			}
 
 			if len(holders) == 0 {
@@ -92,8 +92,11 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "deletion waits for %s to release it; check the DeletionBlocked condition with: kubectl get worktree %s -o wide\n", strings.Join(names, ", "), args[0])
+			if err != nil {
+				return fmt.Errorf("fprintf: %w", err)
+			}
 
-			return err
+			return nil
 		},
 	}
 
@@ -374,12 +377,16 @@ func runAdd(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options addOp
 
 	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "worktree.repositories.rc.ayaka.io/%s created\n", worktree.Name)
 	if err != nil {
-		return err
+		return fmt.Errorf("fprintf: %w", err)
 	}
 
 	if !options.wait {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), worktree.Name)
-		return err
+		if err != nil {
+			return fmt.Errorf("fprintln: %w", err)
+		}
+
+		return nil
 	}
 
 	err = worktreeClient.Wait(cmd.Context(), worktree, cmd.OutOrStdout())
@@ -395,8 +402,11 @@ func runAdd(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options addOp
 	}
 
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "worktree/%s ready pvc/%s path=%s\n", current.Name, current.Status.VolumeClaimName, current.Status.WorktreePath)
+	if err != nil {
+		return fmt.Errorf("fprintf: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 func parseSize(value string) (*resource.Quantity, error) {

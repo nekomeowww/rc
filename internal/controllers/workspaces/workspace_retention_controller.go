@@ -233,7 +233,12 @@ func (r *WorkspaceRetentionReconciler) recordActivity(ctx context.Context, works
 		return deadlines, nil
 	}
 
-	return deadlines, r.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	err := r.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
+		return deadlines, fmt.Errorf("patch workspace lifecycle status: %w", err)
+	}
+
+	return deadlines, nil
 }
 
 // recordRun starts the run clock at the first Ready of a run and clears it

@@ -24,6 +24,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net/url"
 	"testing"
@@ -48,7 +49,7 @@ type TestCA struct {
 func NewEphemeralCA(td spiffeid.TrustDomain) (*TestCA, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("generate key: %w", err)
 	}
 
 	now := time.Now().UTC()
@@ -64,12 +65,12 @@ func NewEphemeralCA(td spiffeid.TrustDomain) (*TestCA, error) {
 
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create certificate: %w", err)
 	}
 
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse certificate: %w", err)
 	}
 
 	return &TestCA{
@@ -105,19 +106,19 @@ func (c *TestCA) CertPEM() []byte {
 func (c *TestCA) IssueX509Source(id spiffeid.ID) (*StaticSource, error) {
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("generate key: %w", err)
 	}
 
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("int: %w", err)
 	}
 
 	serial.Add(serial, big.NewInt(2))
 
 	uri, err := url.Parse(id.String())
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse: %w", err)
 	}
 
 	now := time.Now().UTC()
@@ -132,12 +133,12 @@ func (c *TestCA) IssueX509Source(id spiffeid.ID) (*StaticSource, error) {
 
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.cert, &leafKey.PublicKey, c.key)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create certificate: %w", err)
 	}
 
 	leafCert, err := x509.ParseCertificate(der)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse certificate: %w", err)
 	}
 
 	svid := &x509svid.SVID{

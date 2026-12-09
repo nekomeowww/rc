@@ -81,7 +81,7 @@ func resourceQoSClass(resources corev1.ResourceRequirements) corev1.PodQOSClass 
 // conditions for status publication.
 func reconcileRuntimePodResources(
 	ctx context.Context,
-	c client.Client,
+	cur client.Client,
 	pod *corev1.Pod,
 	desired corev1.ResourceRequirements,
 ) (*corev1.ResourceRequirements, *metav1.Condition, error) {
@@ -119,7 +119,7 @@ func reconcileRuntimePodResources(
 			applyInPlaceResources(&pod.Spec.InitContainers[dockerIndex].Resources, desiredDocker)
 		}
 
-		err := c.SubResource("resize").Patch(ctx, pod, client.MergeFrom(before))
+		err := cur.SubResource("resize").Patch(ctx, pod, client.MergeFrom(before))
 		if err != nil {
 			if isResizeRejectedError(err) {
 				log.FromContext(ctx).Info("API server rejected in-place Pod resize", "pod", pod.Name, "message", err.Error())

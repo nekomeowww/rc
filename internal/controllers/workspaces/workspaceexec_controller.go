@@ -213,12 +213,12 @@ func (r *WorkspaceExecReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	err := mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames)
 	if err != nil {
-		return err
+		return fmt.Errorf("index field: %w", err)
 	}
 
 	err = mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.WorkspaceExec{}, executionPodIndex, executionPodNames)
 	if err != nil {
-		return err
+		return fmt.Errorf("index field: %w", err)
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -302,12 +302,12 @@ func (r *WorkspaceExecReconciler) startProcess(ctx context.Context, key types.Na
 		if !metav1.IsControlledBy(current, target.workspace) {
 			err := controllerutil.SetControllerReference(target.workspace, current, r.Scheme)
 			if err != nil {
-				return ctrl.Result{}, err
+				return ctrl.Result{}, fmt.Errorf("set controller reference: %w", err)
 			}
 
 			err = r.Update(ctx, current)
 			if err != nil {
-				return ctrl.Result{}, err
+				return ctrl.Result{}, fmt.Errorf("update: %w", err)
 			}
 		}
 	}
@@ -451,7 +451,7 @@ func (r *WorkspaceExecReconciler) finalizeWorkspaceExec(ctx context.Context, pro
 
 		err = r.Status().Update(ctx, process)
 		if err != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, fmt.Errorf("update: %w", err)
 		}
 	}
 
@@ -680,7 +680,7 @@ func (r *WorkspaceExecReconciler) resolveEnvVar(ctx context.Context, namespace s
 
 		err := r.Get(ctx, types.NamespacedName{Name: selector.Name, Namespace: namespace}, secret)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("get: %w", err)
 		}
 
 		value, ok := secret.Data[selector.Key]
@@ -698,7 +698,7 @@ func (r *WorkspaceExecReconciler) resolveEnvVar(ctx context.Context, namespace s
 
 		err := r.Get(ctx, types.NamespacedName{Name: selector.Name, Namespace: namespace}, configMap)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("get: %w", err)
 		}
 
 		value, ok := configMap.Data[selector.Key]
@@ -823,7 +823,7 @@ func (r *WorkspaceExecReconciler) resolveGenericCredential(ctx context.Context, 
 
 		err := r.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: namespace}, secret)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("get: %w", err)
 		}
 
 		data, ok := secret.Data[reference.Key]
@@ -943,7 +943,7 @@ func (r *WorkspaceExecReconciler) processStartRequest(ctx context.Context, proce
 
 	select {
 	case <-ctx.Done():
-		return processruntime.StartRequest{}, ctx.Err()
+		return processruntime.StartRequest{}, fmt.Errorf("prepare start request: %w", ctx.Err())
 	default:
 	}
 

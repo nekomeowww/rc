@@ -142,21 +142,21 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	}
 
 	var (
-		m  = &manifest{}
-		md toml.MetaData
+		item = &manifest{}
+		meta toml.MetaData
 	)
 
 	if file == ManifestFile {
-		md, err = toml.Decode(string(data), m)
+		meta, err = toml.Decode(string(data), item)
 	} else {
-		m, md, err = decodePyProject(data)
+		item, meta, err = decodePyProject(data)
 	}
 
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", file, err)
 	}
 
-	if m == nil {
+	if item == nil {
 		return nil, nil
 	}
 
@@ -164,12 +164,12 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		DefaultEnvName: {},
 	}
 
-	for name, prim := range m.Environments {
+	for name, prim := range item.Environments {
 		var env environment
 
-		err := md.PrimitiveDecode(prim, &env.Features)
+		err := meta.PrimitiveDecode(prim, &env.Features)
 		if err != nil {
-			err := md.PrimitiveDecode(prim, &env)
+			err := meta.PrimitiveDecode(prim, &env)
 			if err != nil {
 				return nil, fmt.Errorf("parse %s: environment %q: %w", ManifestFile, name, err)
 			}
@@ -210,11 +210,11 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		}
 
 		if !env.NoDefaultFeature {
-			features = append(features, m.feature)
+			features = append(features, item.feature)
 		}
 
 		for _, f := range env.Features {
-			features = append(features, m.Feature[f])
+			features = append(features, item.Feature[f])
 		}
 
 		var envName string
@@ -240,19 +240,23 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 // the project's dependencies and python added to the default feature as
 // pixi adds them. It returns a nil manifest without [tool.pixi].
 func decodePyProject(data []byte) (*manifest, toml.MetaData, error) {
-	var p pyproject
+	var val pyproject
 
-	md, err := toml.Decode(string(data), &p)
-	if err != nil || p.Tool.Pixi == nil {
-		return nil, md, err
+	meta, err := toml.Decode(string(data), &val)
+	if err != nil || val.Tool.Pixi == nil {
+		if err != nil {
+			return nil, meta, fmt.Errorf("decode: %w", err)
+		}
+
+		return nil, meta, nil
 	}
 
-	m := p.Tool.Pixi
+	m := val.Tool.Pixi
 	if m.PypiDependencies == nil {
 		m.PypiDependencies = make(map[string]toml.Primitive)
 	}
 
-	for _, req := range p.Project.Dependencies {
+	for _, req := range val.Project.Dependencies {
 		if match := requirementName.FindStringSubmatch(req); match != nil {
 			m.PypiDependencies[match[1]] = toml.Primitive{}
 		}
@@ -262,11 +266,11 @@ func decodePyProject(data []byte) (*manifest, toml.MetaData, error) {
 		m.Dependencies = make(map[string]toml.Primitive)
 	}
 
-	if _, ok := m.Dependencies["python"]; !ok && p.Project.RequiresPython != "" {
+	if _, ok := m.Dependencies["python"]; !ok && val.Project.RequiresPython != "" {
 		m.Dependencies["python"] = toml.Primitive{}
 	}
 
-	return m, md, nil
+	return m, meta, nil
 }
 
 // provides returns, sorted, the tools the dependencies of features install

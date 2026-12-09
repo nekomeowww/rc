@@ -160,12 +160,15 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "credential.configs.rc.ayaka.io/%s %s\n", result.CredentialName, result.CredentialOperation)
 		if err != nil {
-			return err
+			return fmt.Errorf("fprintf: %w", err)
 		}
 
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "secret/%s %s\n", result.SecretName, result.SecretOperation)
+		if err != nil {
+			return fmt.Errorf("fprintf: %w", err)
+		}
 
-		return err
+		return nil
 	}
 
 	if kind == credentialTypeProcess {
@@ -183,12 +186,15 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "credential.configs.rc.ayaka.io/%s %s\n", result.CredentialName, result.CredentialOperation)
 		if err != nil {
-			return err
+			return fmt.Errorf("fprintf: %w", err)
 		}
 
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "secret/%s %s\n", result.SecretName, result.SecretOperation)
+		if err != nil {
+			return fmt.Errorf("fprintf: %w", err)
+		}
 
-		return err
+		return nil
 	}
 
 	result, err := importer.ImportAgent(cmd.Context(), credentialservice.ImportAgentRequest{
@@ -202,12 +208,15 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "agentcredential.configs.rc.ayaka.io/%s %s\n", result.AgentCredentialName, result.AgentCredentialOperation)
 	if err != nil {
-		return err
+		return fmt.Errorf("fprintf: %w", err)
 	}
 
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "secret/%s %s\n", result.SecretName, result.SecretOperation)
+	if err != nil {
+		return fmt.Errorf("fprintf: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 func parseCredentialEnvironment(values []string) ([]configsv1alpha1.CredentialEnv, error) {

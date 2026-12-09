@@ -98,7 +98,12 @@ func (s Seed) MarshalJSON() ([]byte, error) {
 	case s.Int != nil && s.String == nil:
 		return []byte(strconv.FormatUint(*s.Int, 10)), nil
 	case s.String != nil && s.Int == nil:
-		return json.Marshal(*s.String)
+		out, err := json.Marshal(*s.String)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+
+		return out, nil
 	}
 
 	return nil, errors.New("a seed sets exactly one of Int and String")
@@ -114,7 +119,7 @@ func (s *Seed) UnmarshalJSON(data []byte) error {
 
 		err := json.Unmarshal(data, &text)
 		if err != nil {
-			return err
+			return fmt.Errorf("unmarshal: %w", err)
 		}
 
 		*s = Seed{String: &text}

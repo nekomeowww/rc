@@ -3,6 +3,7 @@ package utils
 import (
 	"bytes"
 	"cmp"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -72,7 +73,7 @@ func (r *RedactWriter) Write(p []byte) (int, error) {
 
 	_, err := r.replacer.WriteString(r.w, string(r.pending[:end+1]))
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("write string: %w", err)
 	}
 
 	r.pending = append(r.pending[:0], r.pending[end+1:]...)
@@ -89,7 +90,11 @@ func (r *RedactWriter) Flush() error {
 	_, err := r.replacer.WriteString(r.w, string(r.pending))
 	r.pending = r.pending[:0]
 
-	return err
+	if err != nil {
+		return fmt.Errorf("write string: %w", err)
+	}
+
+	return nil
 }
 
 // Redact returns s with the secret values replaced.

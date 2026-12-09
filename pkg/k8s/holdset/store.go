@@ -2,6 +2,7 @@ package holdset
 
 import (
 	"context"
+	"fmt"
 	"maps"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -39,7 +40,7 @@ func (s AnnotationStore) Load(ctx context.Context) (client.Object, State, error)
 			return nil, State{}, nil
 		}
 
-		return nil, State{}, err
+		return nil, State{}, fmt.Errorf("get: %w", err)
 	}
 
 	if s.UID != "" && obj.GetUID() != s.UID {
@@ -76,7 +77,12 @@ func (s AnnotationStore) Save(ctx context.Context, obj client.Object, state Stat
 
 	obj.SetAnnotations(annotations)
 
-	return s.Client.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	wrapErr := s.Client.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if wrapErr != nil {
+		return fmt.Errorf("patch: %w", wrapErr)
+	}
+
+	return nil
 }
 
 // LeaseStore keeps the hold set on a dedicated Lease, created on first use.
@@ -104,7 +110,7 @@ func (s LeaseStore) Load(ctx context.Context) (client.Object, State, error) {
 			return nil, State{}, nil
 		}
 
-		return nil, State{}, err
+		return nil, State{}, fmt.Errorf("get: %w", err)
 	}
 
 	decode := s.Decode
@@ -131,7 +137,12 @@ func (s LeaseStore) Save(ctx context.Context, obj client.Object, state State) er
 			return err
 		}
 
-		return s.Client.Create(ctx, lease)
+		wrapErr := s.Client.Create(ctx, lease)
+		if wrapErr != nil {
+			return fmt.Errorf("create: %w", wrapErr)
+		}
+
+		return nil
 	}
 
 	err := Encode(obj, s.Annotation, state)
@@ -139,5 +150,10 @@ func (s LeaseStore) Save(ctx context.Context, obj client.Object, state State) er
 		return err
 	}
 
-	return s.Client.Update(ctx, obj)
+	wrapErr := s.Client.Update(ctx, obj)
+	if wrapErr != nil {
+		return fmt.Errorf("update: %w", wrapErr)
+	}
+
+	return nil
 }

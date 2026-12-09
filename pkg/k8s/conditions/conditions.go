@@ -2,6 +2,7 @@
 package conditions
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -17,4 +18,65 @@ func ReadyAtGeneration(conds []metav1.Condition, condType string, generation, ob
 	condition := meta.FindStatusCondition(conds, condType)
 
 	return condition != nil && condition.Status == metav1.ConditionTrue && condition.ObservedGeneration >= generation
+}
+
+// Set updates or appends a metav1.Condition with the given generation, status,
+// reason, and message.
+func Set(
+	conds *[]metav1.Condition,
+	generation int64,
+	condType string,
+	status metav1.ConditionStatus,
+	reason string,
+	message string,
+) {
+	meta.SetStatusCondition(conds, metav1.Condition{
+		Type:               condType,
+		Status:             status,
+		ObservedGeneration: generation,
+		Reason:             reason,
+		Message:            message,
+	})
+}
+
+// FindTruePodCondition returns the matching PodCondition when its status is True.
+func FindTruePodCondition(pod *corev1.Pod, condType corev1.PodConditionType) (corev1.PodCondition, bool) {
+	if pod == nil {
+		return corev1.PodCondition{}, false
+	}
+
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == condType && condition.Status == corev1.ConditionTrue {
+			return condition, true
+		}
+	}
+
+	return corev1.PodCondition{}, false
+}
+
+// IsPodReady reports whether pod is Running with a True PodReady condition.
+func IsPodReady(pod *corev1.Pod) bool {
+	if pod == nil || pod.Status.Phase != corev1.PodRunning {
+		return false
+	}
+
+	_, ready := FindTruePodCondition(pod, corev1.PodReady)
+
+	return ready
+}
+
+// PodUnschedulable reports a Pod the scheduler could not place, along with the
+// scheduler's explanation message.
+func PodUnschedulable(pod *corev1.Pod) (string, bool) {
+	if pod == nil {
+		return "", false
+	}
+
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodScheduled {
+			return condition.Message, condition.Status == corev1.ConditionFalse && condition.Reason == corev1.PodReasonUnschedulable
+		}
+	}
+
+	return "", false
 }

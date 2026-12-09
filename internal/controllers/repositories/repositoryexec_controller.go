@@ -36,7 +36,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
-	"github.com/nekomeowww/rc/internal/runtime/platform"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )

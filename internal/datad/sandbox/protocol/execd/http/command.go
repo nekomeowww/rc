@@ -22,13 +22,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/labstack/echo/v5"
 
+	"github.com/nekomeowww/rc/internal/datad/sandbox"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/apierrors"
@@ -66,7 +66,7 @@ func (s *Server) handleRunCommand(c *echo.Context) (echox.Response, error) {
 		return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidRequestBody)
 	}
 
-	cwd := s.workspaceDir
+	cwd := s.env.WorkspaceDir
 	if strings.TrimSpace(req.Cwd) != "" {
 		cwd = s.resolvePath(req.Cwd)
 	}
@@ -372,11 +372,9 @@ func resolveCommand(req execd.RunCommandRequest) (string, []string, string, erro
 		return req.Argv[0], req.Argv[1:], strings.Join(req.Argv, " "), nil
 	}
 
-	if runtime.GOOS == "windows" {
-		return "cmd.exe", []string{"/C", req.Command}, req.Command, nil
-	}
+	cmd, args := (sandbox.RuntimeEnv{}).ExecShellCommand(req.Command)
 
-	return "/bin/sh", []string{"-c", req.Command}, req.Command, nil
+	return cmd, args, req.Command, nil
 }
 
 func writeChunkSSE(w http.ResponseWriter, flusher http.Flusher, chunk rckube.DataPlaneChunk) {

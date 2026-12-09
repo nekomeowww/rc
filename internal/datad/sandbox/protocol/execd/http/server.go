@@ -20,28 +20,22 @@ package execdhttp
 
 import (
 	"context"
-	"crypto/tls"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
-	"os"
 	"os/user"
-	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
-	echootel "github.com/labstack/echo-otel/v5"
 	"github.com/labstack/echo/v5"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
+	"github.com/nekomeowww/rc/internal/datad/sandbox"
 	execdws "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/ws"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
-	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
 // Config configures the in-Pod execd Data Plane server.
@@ -69,11 +63,10 @@ type commandRecord struct {
 
 // Server serves the OpenSandbox execd REST + SSE endpoints backed by a Supervisor.
 type Server struct {
-	supervisor   *rckube.Supervisor
-	homeDir      string
-	workspaceDir string
-	runtimeUser  string
-	echo         *echo.Echo
+	supervisor  *rckube.Supervisor
+	env         sandbox.RuntimeEnv
+	runtimeUser string
+	echo        *echo.Echo
 
 	cmdMu    sync.RWMutex
 	commands map[string]*commandRecord
@@ -81,21 +74,7 @@ type Server struct {
 
 // NewServer constructs an execd server bound to supervisor.
 func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir, runtimeUser string) *Server {
-	if homeDir == "" && supervisor != nil {
-		homeDir = supervisor.HomeDir()
-	}
-
-	if homeDir == "" {
-		homeDir, _ = os.UserHomeDir()
-	}
-
-	if workspaceDir == "" && supervisor != nil {
-		workspaceDir = supervisor.WorkspaceDir()
-	}
-
-	if workspaceDir == "" {
-		workspaceDir = homeDir
-	}
+	env := sandbox.NewRuntimeEnv(supervisor, homeDir, workspaceDir)
 
 	if runtimeUser == "" {
 		current, err := user.Current()
@@ -105,21 +84,15 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir, runtimeUser
 	}
 
 	srv := &Server{
-		supervisor:   supervisor,
-		homeDir:      homeDir,
-		workspaceDir: workspaceDir,
-		runtimeUser:  runtimeUser,
-		commands:     make(map[string]*commandRecord),
+		supervisor:  supervisor,
+		env:         env,
+		runtimeUser: runtimeUser,
+		commands:    make(map[string]*commandRecord),
 	}
 
 	elem := echo.New()
-	elem.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
-		Propagators: telemetry.Propagator(),
-		Skipper: func(c *echo.Context) bool {
-			return c.Request().URL.Path == "/ping"
-		},
-	}))
-	elem.Use(srv.activityMiddleware)
+	elem.Use(sandbox.OTelMiddleware("/ping"))
+	elem.Use(sandbox.ActivityMiddleware(supervisor, execd.VersionHeader, execd.Version, "/ping"))
 
 	reg := echox.NewRegister().WithErrorMapper(func(err error) error {
 		return execd.NewErrorFromAPIError(err)
@@ -141,7 +114,7 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir, runtimeUser
 	reg.Handle(http.MethodGet, "/directories/list", srv.handleListDirectory)
 	reg.Handle(http.MethodPost, "/directories", srv.handleMakeDirs)
 	reg.Handle(http.MethodDelete, "/directories", srv.handleRemoveDirs)
-	reg.Add(http.MethodGet, "/pty", echo.WrapHandler(execdws.NewHandler(supervisor, srv.workspaceDir)))
+	reg.Add(http.MethodGet, "/pty", echo.WrapHandler(execdws.NewHandler(supervisor, srv.env.WorkspaceDir)))
 	reg.ApplyTo(elem)
 
 	srv.echo = elem
@@ -170,70 +143,17 @@ func (s *Server) Serve(ctx context.Context, cfg Config) error {
 
 // ServeListener serves on an already-bound listener (useful for tests binding :0).
 func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg Config) error {
-	protocols := new(http.Protocols)
-	protocols.SetHTTP1(true)
-
-	if !cfg.Insecure {
-		if cfg.SPIFFESource == nil || cfg.AllowedClientSPIFFEID.IsZero() {
-			return errors.New("execd mTLS requires SPIFFESource and AllowedClientSPIFFEID")
-		}
-
-		tlsConfig := providerspiffe.MTLSServerConfig(cfg.SPIFFESource, cfg.AllowedClientSPIFFEID, nil)
-		listener = tls.NewListener(listener, tlsConfig)
-
-		protocols.SetHTTP2(true)
-	} else {
-		protocols.SetUnencryptedHTTP2(true)
-	}
-
-	httpServer := &http.Server{
-		Handler:           s.echo,
-		Protocols:         protocols,
-		ReadHeaderTimeout: 30 * time.Second,
-	}
-
-	shutdownDone := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		defer close(shutdownDone)
-
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-
-		_ = httpServer.Shutdown(shutdownCtx)
-	})
-
-	err := httpServer.Serve(listener)
-
-	if !stop() {
-		<-shutdownDone
-	}
-
-	if errors.Is(err, http.ErrServerClosed) || ctx.Err() != nil {
-		return nil //nolint:nilerr // Graceful shutdown on context cancellation returns nil.
-	}
-
-	if err != nil {
-		return fmt.Errorf("serve: %w", err)
-	}
-
-	return nil
-}
-
-func (s *Server) activityMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c *echo.Context) error {
-		c.Response().Header().Set(execd.VersionHeader, execd.Version)
-
-		isPing := c.Request().Method == http.MethodGet && c.Request().URL.Path == "/ping"
-		if !isPing && s.supervisor != nil {
-			s.supervisor.Touch(time.Now())
-
-			defer func() {
-				s.supervisor.Touch(time.Now())
-			}()
-		}
-
-		return next(c)
-	}
+	return sandbox.ServeHTTPListener(
+		ctx,
+		listener,
+		s.echo,
+		sandbox.TLSConfig{
+			SPIFFESource:          cfg.SPIFFESource,
+			AllowedClientSPIFFEID: cfg.AllowedClientSPIFFEID,
+			Insecure:              cfg.Insecure,
+		},
+		nil,
+	)
 }
 
 func (s *Server) handlePing(_ *echo.Context) (echox.Response, error) {
@@ -241,18 +161,5 @@ func (s *Server) handlePing(_ *echo.Context) (echox.Response, error) {
 }
 
 func (s *Server) resolvePath(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "~" {
-		return s.homeDir
-	}
-
-	if rest, ok := strings.CutPrefix(raw, "~/"); ok {
-		return filepath.Clean(filepath.Join(s.homeDir, rest))
-	}
-
-	if filepath.IsAbs(raw) {
-		return filepath.Clean(raw)
-	}
-
-	return filepath.Clean(filepath.Join(s.workspaceDir, raw))
+	return s.env.ResolvePath(raw)
 }

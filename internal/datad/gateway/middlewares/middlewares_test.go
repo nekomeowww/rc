@@ -27,7 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/nekomeowww/rc/internal/datad/gateway/echo/middlewares"
+	"github.com/nekomeowww/rc/internal/datad/gateway/middlewares"
 	"github.com/nekomeowww/rc/pkg/execd"
 )
 

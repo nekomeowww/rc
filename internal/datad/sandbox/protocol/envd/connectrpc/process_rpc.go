@@ -75,7 +75,7 @@ func (h *processHandler) Start(ctx context.Context, req *procpb.StartRequest, st
 		return connect.NewError(connect.CodeInvalidArgument, "process.cmd is required")
 	}
 
-	cwd := h.server.homeDir
+	cwd := h.server.env.HomeDir
 	if procCfg.Cwd != nil {
 		cwd = h.server.resolvePath(procCfg.GetCwd())
 	}

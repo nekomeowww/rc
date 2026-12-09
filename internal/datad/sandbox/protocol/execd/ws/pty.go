@@ -21,12 +21,12 @@ package execdws
 import (
 	"encoding/json"
 	"net/http"
-	"runtime"
 	"strconv"
 	"strings"
 
 	"github.com/coder/websocket"
 
+	"github.com/nekomeowww/rc/internal/datad/sandbox"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
@@ -38,15 +38,15 @@ type controlMessage struct {
 
 // Handler upgrades GET /pty requests to an interactive PTY WebSocket session.
 type Handler struct {
-	supervisor   *rckube.Supervisor
-	workspaceDir string
+	supervisor *rckube.Supervisor
+	env        sandbox.RuntimeEnv
 }
 
 // NewHandler creates a WebSocket PTY handler backed by supervisor.
 func NewHandler(supervisor *rckube.Supervisor, workspaceDir string) *Handler {
 	return &Handler{
-		supervisor:   supervisor,
-		workspaceDir: workspaceDir,
+		supervisor: supervisor,
+		env:        sandbox.NewRuntimeEnv(supervisor, "", workspaceDir),
 	}
 }
 
@@ -59,7 +59,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	cwd := strings.TrimSpace(q.Get("cwd"))
 	if cwd == "" {
-		cwd = h.workspaceDir
+		cwd = h.env.WorkspaceDir
 	}
 
 	cmd := strings.TrimSpace(q.Get("cmd"))
@@ -67,11 +67,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var args []string
 
 	if cmd == "" {
-		if runtime.GOOS == "windows" {
-			cmd = "cmd.exe"
-		} else {
-			cmd = "/bin/sh"
-		}
+		cmd = h.env.DefaultShell()
 	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{

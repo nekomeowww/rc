@@ -39,7 +39,7 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	ctrl "sigs.k8s.io/controller-runtime"
 
-	"github.com/nekomeowww/rc/internal/datad/gateway/echo/middlewares"
+	"github.com/nekomeowww/rc/internal/datad/gateway/middlewares"
 	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/pkg/apierrors"
 	"github.com/nekomeowww/rc/pkg/echox"

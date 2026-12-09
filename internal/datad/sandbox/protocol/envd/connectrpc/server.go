@@ -20,23 +20,18 @@ package envdconnectrpc
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"maps"
 	"net"
 	"net/http"
-	"os"
 	"os/user"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	echootel "github.com/labstack/echo-otel/v5"
 	"github.com/labstack/echo/v5"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"go.opentelemetry.io/otel"
@@ -46,12 +41,12 @@ import (
 
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/filesystem/filesystemconnect"
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/process/processconnect"
+	"github.com/nekomeowww/rc/internal/datad/sandbox"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/apierrors"
 	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
-	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
 const (
@@ -74,7 +69,7 @@ type Config struct {
 // Server serves the E2B envd REST and ConnectRPC endpoints backed by a Supervisor.
 type Server struct {
 	supervisor  *rckube.Supervisor
-	homeDir     string
+	env         sandbox.RuntimeEnv
 	runtimeUser string
 	handler     http.Handler
 
@@ -88,13 +83,8 @@ type Server struct {
 
 // NewServer constructs an envd server bound to supervisor.
 func NewServer(supervisor *rckube.Supervisor, homeDir, runtimeUser string) *Server {
-	if homeDir == "" && supervisor != nil {
-		homeDir = supervisor.HomeDir()
-	}
-
-	if homeDir == "" {
-		homeDir, _ = os.UserHomeDir()
-	}
+	env := sandbox.NewRuntimeEnv(supervisor, homeDir, "")
+	env.WorkspaceDir = env.HomeDir
 
 	if runtimeUser == "" {
 		current, err := user.Current()
@@ -105,20 +95,15 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, runtimeUser string) *Serv
 
 	srv := &Server{
 		supervisor:  supervisor,
-		homeDir:     homeDir,
+		env:         env,
 		runtimeUser: runtimeUser,
 		watchers:    make(map[string]*managedWatcher),
 		metadata:    make(map[string]map[string]string),
 	}
 
 	elem := echo.New()
-	elem.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
-		Propagators: telemetry.Propagator(),
-		Skipper: func(c *echo.Context) bool {
-			return c.Request().URL.Path == "/health"
-		},
-	}))
-	elem.Use(srv.activityMiddleware)
+	elem.Use(sandbox.OTelMiddleware("/health"))
+	elem.Use(sandbox.ActivityMiddleware(supervisor, envd.VersionHeader, envd.Version, "/health"))
 
 	connectServer := connect.NewServer(srv.otelInterceptor(), srv.authInterceptor())
 	filesystemconnect.RegisterFilesystemHandler(connectServer, &filesystemHandler{server: srv})
@@ -168,72 +153,17 @@ func (s *Server) Serve(ctx context.Context, cfg Config) error {
 
 // ServeListener serves on an already-bound listener (useful for tests binding :0).
 func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg Config) error {
-	protocols := new(http.Protocols)
-	protocols.SetHTTP1(true)
-
-	if !cfg.Insecure {
-		if cfg.SPIFFESource == nil || cfg.AllowedClientSPIFFEID.IsZero() {
-			return errors.New("data plane mTLS requires SPIFFESource and AllowedClientSPIFFEID")
-		}
-
-		tlsConfig := providerspiffe.MTLSServerConfig(cfg.SPIFFESource, cfg.AllowedClientSPIFFEID, nil)
-		listener = tls.NewListener(listener, tlsConfig)
-
-		protocols.SetHTTP2(true)
-	} else {
-		protocols.SetUnencryptedHTTP2(true)
-	}
-
-	httpServer := &http.Server{
-		Handler:           s.handler,
-		Protocols:         protocols,
-		ReadHeaderTimeout: 30 * time.Second,
-	}
-
-	shutdownDone := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		defer close(shutdownDone)
-
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-
-		_ = httpServer.Shutdown(shutdownCtx)
-
-		s.closeAllWatchers()
-	})
-
-	err := httpServer.Serve(listener)
-
-	if !stop() {
-		<-shutdownDone
-	}
-
-	if errors.Is(err, http.ErrServerClosed) || ctx.Err() != nil {
-		return nil //nolint:nilerr // Graceful shutdown on context cancellation returns nil.
-	}
-
-	if err != nil {
-		return fmt.Errorf("serve: %w", err)
-	}
-
-	return nil
-}
-
-func (s *Server) activityMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c *echo.Context) error {
-		c.Response().Header().Set(envd.VersionHeader, envd.Version)
-
-		isHealth := c.Request().Method == http.MethodGet && c.Request().URL.Path == "/health"
-		if !isHealth && s.supervisor != nil {
-			s.supervisor.Touch(time.Now())
-
-			defer func() {
-				s.supervisor.Touch(time.Now())
-			}()
-		}
-
-		return next(c)
-	}
+	return sandbox.ServeHTTPListener(
+		ctx,
+		listener,
+		s.handler,
+		sandbox.TLSConfig{
+			SPIFFESource:          cfg.SPIFFESource,
+			AllowedClientSPIFFEID: cfg.AllowedClientSPIFFEID,
+			Insecure:              cfg.Insecure,
+		},
+		s.closeAllWatchers,
+	)
 }
 
 // validateUser enforces the spec's user rule: empty, "user" (E2B default), or
@@ -334,20 +264,7 @@ func (s *Server) validateRPCUser(ctx context.Context) error {
 // - relative -> joined to homeDir
 // - absolute -> cleaned as-is
 func (s *Server) resolvePath(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "~" {
-		return s.homeDir
-	}
-
-	if after, ok := strings.CutPrefix(raw, "~/"); ok {
-		return filepath.Clean(filepath.Join(s.homeDir, after))
-	}
-
-	if filepath.IsAbs(raw) {
-		return filepath.Clean(raw)
-	}
-
-	return filepath.Clean(filepath.Join(s.homeDir, raw))
+	return s.env.ResolvePath(raw)
 }
 
 func (s *Server) setFileMetadata(path string, meta map[string]string) {

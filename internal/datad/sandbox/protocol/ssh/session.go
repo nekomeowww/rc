@@ -43,9 +43,9 @@ func (s *Server) handleSession(sess charmssh.Session) {
 	)
 
 	if rawCmd := strings.TrimSpace(sess.RawCommand()); rawCmd != "" {
-		cmd, args = execShellCommand(rawCmd)
+		cmd, args = s.env.ExecShellCommand(rawCmd)
 	} else {
-		cmd, args = defaultShellCommand()
+		cmd, args = s.defaultShellCommand()
 	}
 
 	envs := parseSessionEnv(sess.Environ())
@@ -80,7 +80,7 @@ func (s *Server) handleSession(sess charmssh.Session) {
 		Cmd:   cmd,
 		Args:  args,
 		Envs:  envs,
-		Cwd:   s.workspaceDir,
+		Cwd:   s.env.WorkspaceDir,
 		PTY:   hasPTY,
 		Cols:  ptyCols,
 		Rows:  ptyRows,
@@ -256,9 +256,9 @@ func isValidEnvVar(name, value string) bool {
 	return name != "" && !strings.ContainsAny(name, "=\x00") && !strings.ContainsRune(value, '\x00')
 }
 
-func defaultShellCommand() (string, []string) {
+func (s *Server) defaultShellCommand() (string, []string) {
 	if runtime.GOOS == osWindows {
-		return "cmd.exe", nil
+		return s.env.DefaultShell(), nil
 	}
 
 	_, err := os.Stat("/bin/bash")
@@ -266,15 +266,7 @@ func defaultShellCommand() (string, []string) {
 		return "/bin/bash", []string{"-l"}
 	}
 
-	return "/bin/sh", nil
-}
-
-func execShellCommand(command string) (string, []string) {
-	if runtime.GOOS == osWindows {
-		return "cmd.exe", []string{"/C", command}
-	}
-
-	return "/bin/sh", []string{"-c", command}
+	return s.env.DefaultShell(), nil
 }
 
 func mapSSHSignal(name string) (bool, bool) {

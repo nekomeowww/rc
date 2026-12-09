@@ -18,11 +18,9 @@ package datadssh
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"sync"
 	"time"
 
@@ -30,6 +28,7 @@ import (
 	"github.com/sourcegraph/conc/panics"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
+	"github.com/nekomeowww/rc/internal/datad/sandbox"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/sshproto"
@@ -63,33 +62,15 @@ type Config struct {
 // Server serves SSH (shell, exec, PTY, SFTP, direct-tcpip) inside rc-kube over
 // mTLS, backed by charm.land/ssh and rckube.Supervisor.
 type Server struct {
-	supervisor   *rckube.Supervisor
-	homeDir      string
-	workspaceDir string
+	supervisor *rckube.Supervisor
+	env        sandbox.RuntimeEnv
 }
 
 // NewServer creates an in-Pod SSH Data Plane server bound to supervisor.
 func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir string) *Server {
-	if homeDir == "" && supervisor != nil {
-		homeDir = supervisor.HomeDir()
-	}
-
-	if homeDir == "" {
-		homeDir, _ = os.UserHomeDir()
-	}
-
-	if workspaceDir == "" && supervisor != nil {
-		workspaceDir = supervisor.WorkspaceDir()
-	}
-
-	if workspaceDir == "" {
-		workspaceDir = homeDir
-	}
-
 	return &Server{
-		supervisor:   supervisor,
-		homeDir:      homeDir,
-		workspaceDir: workspaceDir,
+		supervisor: supervisor,
+		env:        sandbox.NewRuntimeEnv(supervisor, homeDir, workspaceDir),
 	}
 }
 
@@ -115,15 +96,18 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 		return err
 	}
 
-	if !cfg.Insecure {
-		if cfg.SPIFFESource == nil || cfg.AllowedClientSPIFFEID.IsZero() {
-			_ = listener.Close()
-			return errors.New("ssh data plane mTLS requires SPIFFESource and AllowedClientSPIFFEID")
-		}
-
-		tlsCfg := providerspiffe.MTLSServerConfig(cfg.SPIFFESource, cfg.AllowedClientSPIFFEID, []string{sshproto.ProtocolALPN})
-		listener = tls.NewListener(listener, tlsCfg)
+	wrappedListener, err := sandbox.WrapListener(listener, sandbox.TLSConfig{
+		SPIFFESource:          cfg.SPIFFESource,
+		AllowedClientSPIFFEID: cfg.AllowedClientSPIFFEID,
+		Insecure:              cfg.Insecure,
+		NextProtos:            []string{sshproto.ProtocolALPN},
+	})
+	if err != nil {
+		_ = listener.Close()
+		return err
 	}
+
+	listener = wrappedListener
 
 	handshakeTimeout := cfg.HandshakeTimeout
 	if handshakeTimeout <= 0 {

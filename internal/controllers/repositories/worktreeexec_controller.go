@@ -37,7 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/runtimepolicy"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -402,7 +402,7 @@ func worktreeExecJob(exec *repositoriesv1alpha1.WorktreeExec, worktree *reposito
 		Spec: batchv1.JobSpec{
 			BackoffLimit: &backoffLimit, TTLSecondsAfterFinished: &ttl,
 			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-				RestartPolicy: corev1.RestartPolicyNever, SecurityContext: runtimepolicy.AgentPodSecurityContext(),
+				RestartPolicy: corev1.RestartPolicyNever, SecurityContext: rcplatform.AgentPodSecurityContext(),
 				Containers: []corev1.Container{{
 					Name: "exec", Image: runnerImage, Command: []string{exec.Spec.Command[0]}, Args: append([]string(nil), exec.Spec.Command[1:]...), WorkingDir: workingDirectory,
 					SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &allowPrivilegeEscalation, Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{allCapabilitiesDrop}}},

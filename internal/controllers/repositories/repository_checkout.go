@@ -24,7 +24,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/runtimepolicy"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -219,7 +219,7 @@ func repositoryCheckoutJob(
 				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"rc.ayaka.io/repository": repository.Name}},
 				Spec: corev1.PodSpec{
 					RestartPolicy:   corev1.RestartPolicyNever,
-					SecurityContext: runtimepolicy.AgentPodSecurityContext(),
+					SecurityContext: rcplatform.AgentPodSecurityContext(),
 					Containers: []corev1.Container{{
 						Name:       repositoryCheckoutContainer,
 						Image:      runnerImage,

@@ -10,7 +10,6 @@ import (
 
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/runtimepolicy"
 )
 
 const (
@@ -224,7 +223,7 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 		// on an unreadable config, still reports the end of its log, where
 		// rc-kube prints its error.
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
-		SecurityContext:          runtimepolicy.ContainerSecurityContext(runtime.os),
+		SecurityContext:          ContainerSecurityContext(runtime.os),
 	}
 	if intent.MountPath != "" {
 		apply.Env = append(apply.Env, corev1.EnvVar{Name: processruntime.PrefixVariable, Value: mountPath})
@@ -326,7 +325,7 @@ func (runtime Runtime) captureContainers(
 			Name: name, Image: image,
 			Command:                  append([]string{executable, envCommand, "build", command, "--" + processruntime.EnvConfigFlag, config}, arguments...),
 			TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
-			SecurityContext:          runtimepolicy.ContainerSecurityContext(corev1.Linux),
+			SecurityContext:          ContainerSecurityContext(corev1.Linux),
 		}
 	}
 
@@ -345,7 +344,7 @@ func (runtime Runtime) captureContainers(
 		RunAsGroup:   &runAsRoot,
 		RunAsNonRoot: &runAsNonRoot,
 		Capabilities: &corev1.Capabilities{
-			Drop: []corev1.Capability{"ALL"},
+			Drop: []corev1.Capability{allCapabilities},
 			Add:  []corev1.Capability{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"},
 		},
 	}

@@ -32,8 +32,8 @@ func (s *Server) handleSFTP(sess charmssh.Session) {
 	}
 
 	opts := []sftp.ServerOption{}
-	if s.workspaceDir != "" {
-		opts = append(opts, sftp.WithServerWorkingDirectory(s.workspaceDir))
+	if s.env.WorkspaceDir != "" {
+		opts = append(opts, sftp.WithServerWorkingDirectory(s.env.WorkspaceDir))
 	}
 
 	server, err := sftp.NewServer(sess, opts...)

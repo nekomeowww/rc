@@ -8,8 +8,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
-
-	"github.com/nekomeowww/rc/internal/runtimepolicy"
 )
 
 const (
@@ -253,7 +251,7 @@ func dockerSidecarWiring(
 
 	args := []string{
 		"--host=" + DockerHostEnvValue,
-		fmt.Sprintf("--group=%d", runtimepolicy.AgentUserID),
+		fmt.Sprintf("--group=%d", AgentUserID),
 	}
 	if cfg.RegistryMirror != "" {
 		args = append(args, "--registry-mirror="+cfg.RegistryMirror)

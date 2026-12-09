@@ -45,7 +45,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
-	"github.com/nekomeowww/rc/internal/runtimepolicy"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -890,7 +890,7 @@ func worktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimName, ru
 				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{worktreeUIDLabel: string(worktree.UID)}},
 				Spec: corev1.PodSpec{
 					RestartPolicy:   corev1.RestartPolicyNever,
-					SecurityContext: runtimepolicy.AgentPodSecurityContext(),
+					SecurityContext: rcplatform.AgentPodSecurityContext(),
 					Containers: []corev1.Container{{
 						Name:       "bootstrap",
 						Image:      runnerImage,

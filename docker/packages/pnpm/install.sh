@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # renovate: datasource=npm depName=pnpm
-DEFAULT_PNPM_VERSION="12.26.0"
+DEFAULT_PNPM_VERSION="12.27.0"
 PNPM_VERSION="${PNPM_VERSION:-${DEFAULT_PNPM_VERSION}}"
 PREFIX="${PREFIX:-/usr/local}"
 

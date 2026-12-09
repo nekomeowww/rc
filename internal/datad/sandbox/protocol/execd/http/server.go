@@ -192,17 +192,24 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 		ReadHeaderTimeout: 30 * time.Second,
 	}
 
+	shutdownDone := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
+		defer close(shutdownDone)
+
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
 		_ = httpServer.Shutdown(shutdownCtx)
 	})
-	defer stop()
 
 	err := httpServer.Serve(listener)
+
+	if !stop() {
+		<-shutdownDone
+	}
+
 	if errors.Is(err, http.ErrServerClosed) || ctx.Err() != nil {
-		return nil
+		return nil //nolint:nilerr // Graceful shutdown on context cancellation returns nil.
 	}
 
 	if err != nil {

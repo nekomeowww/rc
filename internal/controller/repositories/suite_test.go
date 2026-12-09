@@ -36,7 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/v1alpha1"
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
 

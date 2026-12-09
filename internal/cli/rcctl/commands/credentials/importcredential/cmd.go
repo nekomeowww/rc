@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/v1alpha1"
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
 	credentialservice "github.com/nekomeowww/rc/internal/cli/rcctl/credentials"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"

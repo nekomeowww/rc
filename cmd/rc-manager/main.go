@@ -42,7 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/v1alpha1"
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	managerflags "github.com/nekomeowww/rc/internal/cli/manager"
 	"github.com/nekomeowww/rc/internal/controller"

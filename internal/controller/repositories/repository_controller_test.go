@@ -38,7 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/v1alpha1"
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 )
 
 const repositoryTestRunnerImage = "ghcr.io/example/rc/runner:test"

@@ -23,7 +23,7 @@ import (
 	"strings"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/v1alpha1"
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	"github.com/nekomeowww/rc/internal/runtimepolicy"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"

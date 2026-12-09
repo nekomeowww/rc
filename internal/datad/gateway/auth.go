@@ -29,6 +29,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/failsafe-go/failsafe-go"
+	"github.com/failsafe-go/failsafe-go/circuitbreaker"
 	"github.com/maypok86/otter/v2"
 	"github.com/spiffe/go-spiffe/v2/spiffegrpc/grpccredentials"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
@@ -36,8 +38,10 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"golang.org/x/crypto/ssh"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	authv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/auth/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
@@ -46,8 +50,11 @@ import (
 )
 
 const (
-	defaultGRPCAuthTimeout  = 3 * time.Second
-	defaultAuthCacheMaxSize = 4096
+	defaultGRPCAuthTimeout        = 3 * time.Second
+	defaultAuthCacheMaxSize       = 4096
+	defaultAuthCBFailureThreshold = uint(5)
+	defaultAuthCBSuccessThreshold = uint(1)
+	defaultAuthCBOpenDelay        = 10 * time.Second
 )
 
 // AuthResult identifies the local-cluster Workspace that an authenticated
@@ -130,16 +137,29 @@ func WithAuthInsecure(allow bool) GRPCAuthOption {
 	}
 }
 
+// WithAuthCircuitBreaker configures the consecutive backend-failure threshold
+// and open-state delay before half-open probing for outbound gRPC auth calls.
+// Zero or negative values fall back to defaults.
+func WithAuthCircuitBreaker(failureThreshold uint, openDelay time.Duration) GRPCAuthOption {
+	return func(a *GRPCDataPlaneAuthenticator) {
+		a.cbFailureThreshold = failureThreshold
+		a.cbOpenDelay = openDelay
+	}
+}
+
 // GRPCDataPlaneAuthenticator delegates SSH, execd, and E2B envd authentication
 // and Workspace routing to an external gRPC plugin implementing
 // datad.auth.v1alpha1.DataPlaneAuthService.
 type GRPCDataPlaneAuthenticator struct {
-	client        authv1alpha1.DataPlaneAuthServiceClient
-	timeout       time.Duration
-	cacheTTL      time.Duration
-	allowInsecure bool
-	now           func() time.Time
-	cache         *otter.Cache[string, AuthResult]
+	client             authv1alpha1.DataPlaneAuthServiceClient
+	timeout            time.Duration
+	cacheTTL           time.Duration
+	allowInsecure      bool
+	cbFailureThreshold uint
+	cbOpenDelay        time.Duration
+	now                func() time.Time
+	cache              *otter.Cache[string, AuthResult]
+	breaker            circuitbreaker.CircuitBreaker[any]
 }
 
 // NewGRPCDataPlaneAuthenticator creates a gRPC-backed authenticator with the
@@ -164,6 +184,25 @@ func NewGRPCDataPlaneAuthenticator(
 			opt(auth)
 		}
 	}
+
+	failureThreshold := auth.cbFailureThreshold
+	if failureThreshold == 0 {
+		failureThreshold = defaultAuthCBFailureThreshold
+	}
+
+	openDelay := auth.cbOpenDelay
+	if openDelay <= 0 {
+		openDelay = defaultAuthCBOpenDelay
+	}
+
+	auth.breaker = circuitbreaker.NewBuilder[any]().
+		HandleIf(func(_ any, err error) bool {
+			return isAuthBackendFailure(err)
+		}).
+		WithFailureThreshold(failureThreshold).
+		WithSuccessThreshold(defaultAuthCBSuccessThreshold).
+		WithDelay(openDelay).
+		Build()
 
 	if auth.cacheTTL > 0 {
 		auth.cache = otter.Must(&otter.Options[string, AuthResult]{
@@ -306,10 +345,14 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateSSH(ctx context.Context, req SS
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 
-	rpcCtx, cancel := context.WithTimeout(ctx, a.timeout)
-	defer cancel()
+	resp, err := failsafe.WithAny[*authv1alpha1.AuthenticateSSHResponse](a.breaker).
+		WithContext(ctx).
+		Get(func() (*authv1alpha1.AuthenticateSSHResponse, error) {
+			rpcCtx, cancel := context.WithTimeout(ctx, a.timeout)
+			defer cancel()
 
-	resp, err := a.client.AuthenticateSSH(rpcCtx, pbReq)
+			return a.client.AuthenticateSSH(rpcCtx, pbReq)
+		})
 	if err != nil || resp == nil {
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
@@ -329,18 +372,22 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateExecd(ctx context.Context, req 
 		return cached, nil
 	}
 
-	rpcCtx, cancel := context.WithTimeout(ctx, a.timeout)
-	defer cancel()
+	resp, err := failsafe.WithAny[*authv1alpha1.AuthenticateExecdResponse](a.breaker).
+		WithContext(ctx).
+		Get(func() (*authv1alpha1.AuthenticateExecdResponse, error) {
+			rpcCtx, cancel := context.WithTimeout(ctx, a.timeout)
+			defer cancel()
 
-	resp, err := a.client.AuthenticateExecd(rpcCtx, &authv1alpha1.AuthenticateExecdRequest{
-		Authority:   req.Authority,
-		Namespace:   req.Namespace,
-		Workspace:   req.Workspace,
-		AccessToken: req.AccessToken,
-		Method:      req.Method,
-		Path:        req.Path,
-		RemoteAddr:  req.RemoteAddr,
-	})
+			return a.client.AuthenticateExecd(rpcCtx, &authv1alpha1.AuthenticateExecdRequest{
+				Authority:   req.Authority,
+				Namespace:   req.Namespace,
+				Workspace:   req.Workspace,
+				AccessToken: req.AccessToken,
+				Method:      req.Method,
+				Path:        req.Path,
+				RemoteAddr:  req.RemoteAddr,
+			})
+		})
 	if err != nil || resp == nil {
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
@@ -367,23 +414,27 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateE2B(ctx context.Context, req E2
 		return cached, nil
 	}
 
-	rpcCtx, cancel := context.WithTimeout(ctx, a.timeout)
-	defer cancel()
+	resp, err := failsafe.WithAny[*authv1alpha1.AuthenticateE2BResponse](a.breaker).
+		WithContext(ctx).
+		Get(func() (*authv1alpha1.AuthenticateE2BResponse, error) {
+			rpcCtx, cancel := context.WithTimeout(ctx, a.timeout)
+			defer cancel()
 
-	resp, err := a.client.AuthenticateE2B(rpcCtx, &authv1alpha1.AuthenticateE2BRequest{
-		Authority:           req.Authority,
-		Namespace:           req.Namespace,
-		Workspace:           req.Workspace,
-		AccessToken:         req.AccessToken,
-		Method:              req.Method,
-		Path:                req.Path,
-		RemoteAddr:          req.RemoteAddr,
-		Signature:           req.Signature,
-		SignatureExpiration: req.SignatureExpiration,
-		FilePath:            req.FilePath,
-		Username:            req.Username,
-		Operation:           req.Operation,
-	})
+			return a.client.AuthenticateE2B(rpcCtx, &authv1alpha1.AuthenticateE2BRequest{
+				Authority:           req.Authority,
+				Namespace:           req.Namespace,
+				Workspace:           req.Workspace,
+				AccessToken:         req.AccessToken,
+				Method:              req.Method,
+				Path:                req.Path,
+				RemoteAddr:          req.RemoteAddr,
+				Signature:           req.Signature,
+				SignatureExpiration: req.SignatureExpiration,
+				FilePath:            req.FilePath,
+				Username:            req.Username,
+				Operation:           req.Operation,
+			})
+		})
 	if err != nil || resp == nil {
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
@@ -396,6 +447,30 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateE2B(ctx context.Context, req E2
 	a.storeCache(cacheKey, res)
 
 	return res, nil
+}
+
+func isAuthBackendFailure(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+
+	st, ok := status.FromError(err)
+	if !ok {
+		return true
+	}
+
+	switch st.Code() {
+	case codes.OK,
+		codes.Canceled,
+		codes.InvalidArgument,
+		codes.NotFound,
+		codes.PermissionDenied,
+		codes.Unauthenticated,
+		codes.FailedPrecondition:
+		return false
+	default:
+		return true
+	}
 }
 
 func validateAuthDecision(allowed bool, ns, ws, userID string) (AuthResult, error) {

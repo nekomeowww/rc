@@ -31,6 +31,7 @@ import (
 
 	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+	"github.com/nekomeowww/rc/pkg/ratelimit"
 	"github.com/nekomeowww/rc/pkg/sshproto"
 )
 
@@ -207,7 +208,7 @@ func proxyChannel(
 	downInWG.Go(func() {
 		dst := gwMetrics.CountingWriter(
 			ctx,
-			wrapThrottledWriter(ctx, upChan, bandwidthLimiter),
+			ratelimit.WrapThrottledWriter(ctx, upChan, bandwidthLimiter),
 			metrics.ProtocolSSH,
 			metrics.IODirectionReceive,
 		)
@@ -228,7 +229,7 @@ func proxyChannel(
 
 			dst := gwMetrics.CountingWriter(
 				ctx,
-				wrapThrottledWriter(ctx, downChan, bandwidthLimiter),
+				ratelimit.WrapThrottledWriter(ctx, downChan, bandwidthLimiter),
 				metrics.ProtocolSSH,
 				metrics.IODirectionTransmit,
 			)
@@ -239,7 +240,7 @@ func proxyChannel(
 
 			dst := gwMetrics.CountingWriter(
 				ctx,
-				wrapThrottledWriter(ctx, downChan.Stderr(), bandwidthLimiter),
+				ratelimit.WrapThrottledWriter(ctx, downChan.Stderr(), bandwidthLimiter),
 				metrics.ProtocolSSH,
 				metrics.IODirectionTransmit,
 			)

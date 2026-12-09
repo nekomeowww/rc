@@ -147,6 +147,39 @@ func TestServiceBackoffResetsAfterALongRun(t *testing.T) {
 	assert.NotContains(t, log.String(), "restarting in 40ms", "a run that lasted long enough restarts at the initial delay")
 }
 
+func TestServiceRestartsWithJitteredBackoff(t *testing.T) {
+	t.Parallel()
+
+	log := new(lockedBuffer)
+	supervisor := newServiceSupervisor(t, log, processruntime.Service{
+		Name:    testServiceName,
+		Command: []string{"sh", "-c", "exit 2"},
+	})
+	supervisor.serviceBackoff.jitterFactor = 0.2
+
+	ctx, cancel := context.WithCancel(t.Context())
+	wait := supervisor.runServices(ctx, testServiceEndpoint)
+
+	require.Eventually(t, func() bool {
+		return strings.Count(log.String(), "restarting in") >= 3
+	}, 5*time.Second, 10*time.Millisecond)
+	cancel()
+	wait()
+
+	lines := strings.Split(strings.TrimSpace(log.String()), "\n")
+	require.GreaterOrEqual(t, len(lines), 3)
+
+	for _, line := range lines[:3] {
+		_, delayText, found := strings.Cut(line, "restarting in ")
+		require.True(t, found)
+
+		delay, err := time.ParseDuration(delayText)
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, delay, 16*time.Millisecond)
+		assert.LessOrEqual(t, delay, 96*time.Millisecond)
+	}
+}
+
 func TestServiceReceivesWorkspaceEnvironmentAndEndpoint(t *testing.T) {
 	t.Parallel()
 	supervisor := newServiceSupervisor(t, new(lockedBuffer), processruntime.Service{

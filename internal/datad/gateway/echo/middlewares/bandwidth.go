@@ -18,20 +18,16 @@ package middlewares
 
 import (
 	"bufio"
-	"context"
 	"errors"
-	"fmt"
+	"io"
 	"net"
 	"net/http"
 
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
 	"golang.org/x/time/rate"
-)
 
-const (
-	minBandwidthBurst = 64 * 1024
-	maxBandwidthBurst = 4 * 1024 * 1024
+	"github.com/nekomeowww/rc/pkg/ratelimit"
 )
 
 // BandwidthLimitOptions configures optional parameters for NewBandwidthLimit.
@@ -89,7 +85,7 @@ func NewBandwidthLimit(bytesPerSec int64, opts ...*BandwidthLimitOptions) echo.M
 
 	burst := cfg.burst
 	if burst <= 0 {
-		burst = defaultBandwidthBurst(bytesPerSec)
+		burst = ratelimit.DefaultBandwidthBurst(bytesPerSec)
 	}
 
 	skipper := combineSkipper(cfg.skipper, cfg.skipPaths)
@@ -101,10 +97,10 @@ func NewBandwidthLimit(bytesPerSec int64, opts ...*BandwidthLimitOptions) echo.M
 			}
 
 			lim := rate.NewLimiter(rate.Limit(bytesPerSec), burst)
+			rw := c.Response()
 			tw := &throttledResponseWriter{
-				ResponseWriter: c.Response(),
-				ctx:            c.Request().Context(),
-				limiter:        lim,
+				ResponseWriter: rw,
+				throttled:      ratelimit.WrapThrottledWriter(c.Request().Context(), rw, lim),
 			}
 			c.SetResponse(tw)
 
@@ -113,49 +109,14 @@ func NewBandwidthLimit(bytesPerSec int64, opts ...*BandwidthLimitOptions) echo.M
 	}
 }
 
-func defaultBandwidthBurst(bytesPerSec int64) int {
-	burst := min(max(int(bytesPerSec/4), minBandwidthBurst), maxBandwidthBurst)
-	if int64(burst) > bytesPerSec {
-		burst = int(bytesPerSec)
-	}
-
-	return max(burst, 1)
-}
-
 type throttledResponseWriter struct {
 	http.ResponseWriter
 
-	ctx     context.Context
-	limiter *rate.Limiter
+	throttled io.Writer
 }
 
 func (w *throttledResponseWriter) Write(val []byte) (int, error) {
-	burst := w.limiter.Burst()
-	total := 0
-
-	for len(val) > 0 {
-		chunk := val
-		if len(chunk) > burst {
-			chunk = chunk[:burst]
-		}
-
-		err := w.limiter.WaitN(w.ctx, len(chunk))
-		if err != nil {
-			return total, fmt.Errorf("wait n: %w", err)
-		}
-
-		n, err := w.ResponseWriter.Write(chunk)
-
-		total += n
-
-		if err != nil {
-			return total, fmt.Errorf("write: %w", err)
-		}
-
-		val = val[n:]
-	}
-
-	return total, nil
+	return w.throttled.Write(val) //nolint:wrapcheck // direct io.Writer delegation to pkg/ratelimit.ThrottledWriter
 }
 
 func (w *throttledResponseWriter) Flush() {

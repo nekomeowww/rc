@@ -32,6 +32,7 @@ import (
 	authv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/auth/v1alpha1"
 	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+	"github.com/nekomeowww/rc/pkg/ratelimit"
 	"github.com/nekomeowww/rc/pkg/sshproto"
 	"github.com/nekomeowww/rc/pkg/syncx"
 )
@@ -518,7 +519,7 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 	go handleGatewayGlobalRequests(reqs)
 
 	chanSem := syncx.NewSemaphore(s.maxChannelsPerConn)
-	connBandwidthLimiter := newBandwidthLimiter(s.bandwidthLimitBPS)
+	connBandwidthLimiter := ratelimit.NewBandwidthLimiter(s.bandwidthLimitBPS)
 
 	var chanWG sync.WaitGroup
 

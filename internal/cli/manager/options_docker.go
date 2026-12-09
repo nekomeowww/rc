@@ -26,7 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/yaml"
 
-	workspacescontroller "github.com/nekomeowww/rc/internal/controller/workspaces"
+	workspacescontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
 )
 
 // DockerOptions configures on-demand DinD sidecar support for Workspaces.

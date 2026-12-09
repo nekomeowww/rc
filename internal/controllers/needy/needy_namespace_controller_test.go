@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package needy
 
 import (
 	"context"
@@ -43,10 +43,10 @@ import (
 type needyHarness struct {
 	t          *testing.T
 	client     client.Client
-	reconciler *NeedyReconciler
+	reconciler *Reconciler
 }
 
-func newNeedyHarness(t *testing.T, config NeedyConfig, objects ...client.Object) *needyHarness {
+func newNeedyHarness(t *testing.T, config Config, objects ...client.Object) *needyHarness {
 	t.Helper()
 	scheme := needyTestScheme(t)
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
@@ -54,7 +54,7 @@ func newNeedyHarness(t *testing.T, config NeedyConfig, objects ...client.Object)
 		t:      t,
 		client: kube,
 	}
-	harness.reconciler = &NeedyReconciler{
+	harness.reconciler = &Reconciler{
 		Client: kube,
 		Scheme: scheme,
 		Config: config,
@@ -93,7 +93,7 @@ func TestNeedyRunsADaemonForAnExecutorWorkspace(t *testing.T) {
 
 	var credential corev1.Secret
 	require.NoError(t, harness.get(testExecutorName+"-needy-runner", &credential))
-	value := string(credential.Data[needyCredentialKey])
+	value := string(credential.Data[CredentialKey])
 	assert.True(t, needy.IsSecret(value))
 	assert.Equal(t, testExecutorName, credential.OwnerReferences[0].Name)
 
@@ -141,7 +141,7 @@ func TestNeedyRunsADaemonForAnExecutorWorkspace(t *testing.T) {
 	// from before plain secrets is replaced.
 	harness.reconcile()
 	require.NoError(t, harness.get(testExecutorName+"-needy-runner", &credential))
-	assert.Equal(t, value, string(credential.Data[needyCredentialKey]))
+	assert.Equal(t, value, string(credential.Data[CredentialKey]))
 }
 
 func TestNeedyPlacesTheDaemonOnKVMAndKeepsItsState(t *testing.T) {
@@ -259,26 +259,26 @@ func TestNeedyScalesTheDaemonToZeroWhenUnused(t *testing.T) {
 }
 
 func TestNeedyRunnerNamesAreDNSLabels(t *testing.T) {
-	assert.Equal(t, "ws-"+testExecutorName, needyWorkspaceRunnerName(testExecutorName))
-	long := needyWorkspaceRunnerName(strings.Repeat("a", 80))
+	assert.Equal(t, "ws-"+testExecutorName, WorkspaceRunnerName(testExecutorName))
+	long := WorkspaceRunnerName(strings.Repeat("a", 80))
 	assert.Len(t, long, validation.DNS1123LabelMaxLength)
 	assert.Empty(t, validation.IsDNS1123Label(long))
-	assert.Equal(t, long, needyWorkspaceRunnerName(strings.Repeat("a", 80)), "the name is stable")
-	assert.NotEqual(t, long, needyWorkspaceRunnerName(strings.Repeat("a", 79)))
+	assert.Equal(t, long, WorkspaceRunnerName(strings.Repeat("a", 80)), "the name is stable")
+	assert.NotEqual(t, long, WorkspaceRunnerName(strings.Repeat("a", 79)))
 }
 
 func TestNeedyReplacesPrefixedSecrets(t *testing.T) {
 	prefixed := "needy-runner.ws-" + testExecutorName + "." + strings.Repeat("a", 64)
 	old := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: needyExecutorSecretName(testExecutorName), Namespace: testNamespace},
-		Data:       map[string][]byte{needyCredentialKey: []byte(prefixed)},
+		ObjectMeta: metav1.ObjectMeta{Name: ExecutorSecretName(testExecutorName), Namespace: testNamespace},
+		Data:       map[string][]byte{CredentialKey: []byte(prefixed)},
 	}
 	harness := newNeedyHarness(t, needyTestConfig(), executorWorkspace(), old)
 	harness.reconcile()
 
 	var credential corev1.Secret
-	require.NoError(t, harness.get(needyExecutorSecretName(testExecutorName), &credential))
-	value := string(credential.Data[needyCredentialKey])
+	require.NoError(t, harness.get(ExecutorSecretName(testExecutorName), &credential))
+	value := string(credential.Data[CredentialKey])
 	assert.NotEqual(t, prefixed, value)
 	assert.True(t, needy.IsSecret(value))
 }

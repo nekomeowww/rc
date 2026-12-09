@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package needy
 
 import (
 	"context"
@@ -88,7 +88,7 @@ var errNeedyDaemonNotReady = errors.New("the namespace's needy daemon is not rea
 type ActorReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
-	Config NeedyConfig
+	Config Config
 	// Dialer defaults to needy.GRPCDialer.
 	Dialer needy.Dialer
 	// DaemonAddress overrides the daemon's in-cluster address, for a manager
@@ -496,7 +496,7 @@ func (r *ActorReconciler) executorRunners(ctx context.Context, actor *workspaces
 		if workspace.Spec.Needy == nil || workspace.Spec.Needy.Executor == nil {
 			return nil, workspacesv1alpha1.ActorReasonExecutorNotReady, fmt.Sprintf("Workspace %s of executor %s does not set spec.needy.executor", workspace.Name, binding.Name), nil
 		}
-		runners[binding.Name] = needyWorkspaceRunnerName(workspace.Name)
+		runners[binding.Name] = WorkspaceRunnerName(workspace.Name)
 	}
 
 	return runners, "", "", nil
@@ -530,7 +530,7 @@ func (r *ActorReconciler) ensureRunnerCredential(ctx context.Context, actor *wor
 	key := types.NamespacedName{Namespace: actor.Namespace, Name: actorCredentialSecretName(actor)}
 	var existing corev1.Secret
 	err := r.Get(ctx, key, &existing)
-	if err == nil && needy.IsMintedCredential(string(existing.Data[needyCredentialKey]), runner) {
+	if err == nil && needy.IsMintedCredential(string(existing.Data[CredentialKey]), runner) {
 		return false, nil
 	}
 	if err != nil && !apierrors.IsNotFound(err) {
@@ -550,7 +550,7 @@ func (r *ActorReconciler) ensureRunnerCredential(ctx context.Context, actor *wor
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		secret.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentActor}
-		secret.Data = map[string][]byte{needyCredentialKey: []byte(credential)}
+		secret.Data = map[string][]byte{CredentialKey: []byte(credential)}
 
 		return controllerutil.SetControllerReference(actor, secret, r.Scheme)
 	}); err != nil {
@@ -584,11 +584,11 @@ func (r *ActorReconciler) ensureRunnerPod(ctx context.Context, actor *workspaces
 // actorRunnerPod runs the ephemeral actor runner. The runner never listens:
 // it dials the daemon's control port and gateway, and the VM has no network
 // interface. The credential stays in the runner and never enters the VM.
-func actorRunnerPod(actor *workspacesv1alpha1.Actor, config NeedyConfig, proxy *workspacesv1alpha1.ActorProxy) *corev1.Pod {
+func actorRunnerPod(actor *workspacesv1alpha1.Actor, config Config, proxy *workspacesv1alpha1.ActorProxy) *corev1.Pod {
 	options := needy.ActorRunnerOptions{
-		Address:        "tcp://" + needyDaemonAddress(actor.Namespace),
+		Address:        "tcp://" + DaemonAddress(actor.Namespace),
 		Gateway:        "tcp://" + needyGatewayAddress(actor.Namespace),
-		CredentialFile: actorCredentialDirectory + "/" + needyCredentialKey,
+		CredentialFile: actorCredentialDirectory + "/" + CredentialKey,
 		WorkDirectory:  needyDataDirectory + "/vm",
 	}
 	if proxy != nil {
@@ -758,7 +758,7 @@ func (r *ActorReconciler) dial(ctx context.Context, namespace string) (needy.Dae
 		dialer = needy.GRPCDialer{}
 	}
 
-	address := needyDaemonAddress(namespace)
+	address := DaemonAddress(namespace)
 	if r.DaemonAddress != nil {
 		address = r.DaemonAddress(namespace)
 	}

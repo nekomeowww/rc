@@ -28,7 +28,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/controller/workspaces/executionretention"
+	"github.com/nekomeowww/rc/internal/controllers/workspaces/executionretention"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )

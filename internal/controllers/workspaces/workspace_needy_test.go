@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
 )
 
 func TestWorkspaceNeedyExecutorService(t *testing.T) {
@@ -46,7 +47,7 @@ func TestWorkspaceNeedyExecutorService(t *testing.T) {
 		}
 	}
 	require.NotNil(t, credential)
-	assert.Equal(t, needyCredentialKey, credential.ValueFrom.SecretKeyRef.Key)
+	assert.Equal(t, needycontroller.CredentialKey, credential.ValueFrom.SecretKeyRef.Key)
 
 	workspace.Spec.Services[0].Name = needyExecutorServiceName
 	_, _, reason, _ = compileWorkspaceServices(workspace)

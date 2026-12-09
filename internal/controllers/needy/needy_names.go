@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package needy
 
 import (
 	"fmt"
@@ -34,8 +34,8 @@ const (
 	needyControlPort = 7400
 	// needyGatewayPort is the daemon's shared actor gateway.
 	needyGatewayPort = 7401
-	// needyCredentialKey is the credential in a runner Secret.
-	needyCredentialKey = "credential"
+	// CredentialKey is the credential key in a runner Secret.
+	CredentialKey = "credential"
 	// needyFilesSecretName holds the daemon's static runners and clients
 	// files, which hold only hashes.
 	needyFilesSecretName = "needy-daemon-files"
@@ -56,6 +56,8 @@ const (
 	// needyMetadataCIDR is the cloud metadata address, which no needy Pod may
 	// reach.
 	needyMetadataCIDR = "169.254.169.254/32"
+	// workspaceManagedByLabel identifies Pods owned by a Workspace.
+	workspaceManagedByLabel = "workspaces.rc.ayaka.io/workspace"
 )
 
 // Values of workspacesv1alpha1.NeedyComponentLabel.
@@ -66,8 +68,8 @@ const (
 	needyComponentActor    = "actor"
 )
 
-// needyDaemonAddress is the daemon's control address in a namespace.
-func needyDaemonAddress(namespace string) string {
+// DaemonAddress is the daemon's control address in a namespace.
+func DaemonAddress(namespace string) string {
 	return fmt.Sprintf("%s.%s.svc:%d", needyDaemonName, namespace, needyControlPort)
 }
 
@@ -76,13 +78,13 @@ func needyGatewayAddress(namespace string) string {
 	return fmt.Sprintf("%s.%s.svc:%d", needyDaemonName, namespace, needyGatewayPort)
 }
 
-// needyExecutorSecretName holds a Workspace's executor runner credential.
-func needyExecutorSecretName(workspace string) string {
+// ExecutorSecretName holds a Workspace's executor runner credential.
+func ExecutorSecretName(workspace string) string {
 	return workspace + "-needy-runner"
 }
 
-// needyWorkspaceRunnerName is the executor runner name of a Workspace.
-func needyWorkspaceRunnerName(workspace string) string {
+// WorkspaceRunnerName is the executor runner name of a Workspace.
+func WorkspaceRunnerName(workspace string) string {
 	return needyRunnerName("ws-", workspace)
 }
 

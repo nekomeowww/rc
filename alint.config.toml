@@ -32,7 +32,7 @@ safety = "./.alint/safety"
 
 # Controllers: reconciliation must converge.
 [[config.group]]
-files = ["internal/controller/**/*.go"]
+files = ["internal/controllers/**/*.go"]
 ignores = [
   "**/*_test.go",
 ]

@@ -9,7 +9,7 @@ cmd/rc-kube/main.go            In-Pod runtime daemon entry
 cmd/rcctl/main.go              CLI entry
 apis/<group>/<version>/*       CRD schemas (+kubebuilder markers) & generated SDKs
 pkg/k8s/*                      Native Kubernetes / controller-runtime primitives (conditions, holdset, volumeclaim)
-internal/controller/*          Control plane reconcilers & controller-only policies (repositories, workspaces, executionretention)
+internal/controllers/*         Control plane reconcilers (configs, repositories, workspaces, needy)
 internal/datad/*               Data Plane Gateway (manager) and sandbox protocol servers (rc-kube)
 internal/runtime/*             Pod spec builders & in-pod daemon runtime (platform, native, rckube, osprocess)
 internal/cli/*                 Binary-specific CLI commands, flags, and rcctl client wrappers (manager, rckube, rcctl/*)

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package needy
 
 import (
 	"context"
@@ -75,16 +75,16 @@ const (
 	needyFilesDirectory   = "/etc/needy/files"
 )
 
-// NeedyReconciler runs needy in each namespace that uses it: one daemon and
+// Reconciler runs needy in each namespace that uses it: one daemon and
 // its static runners and clients files. The runners file names every
 // executor Workspace; the clients file names the manager, whose token the
 // manager generates before the daemon starts. The daemon scales to zero
 // while no executor Workspace and no live Actor remain; its state volume
 // stays.
-type NeedyReconciler struct {
+type Reconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
-	Config NeedyConfig
+	Config Config
 	// Now defaults to time.Now.
 	Now func() time.Time
 }
@@ -99,7 +99,7 @@ const needyDaemonGrace = 10 * time.Minute
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile handles one namespace; the request name is always needyDaemonName.
-func (r *NeedyReconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
+func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
 	if !r.Config.IsEnabled() {
 		return ctrl.Result{}, nil
 	}
@@ -174,7 +174,7 @@ type needyUse struct {
 
 // needyUsers returns the namespace's executor Workspaces and whether an
 // Actor needs the daemon.
-func (r *NeedyReconciler) needyUsers(ctx context.Context, namespace string) (needyUse, error) {
+func (r *Reconciler) needyUsers(ctx context.Context, namespace string) (needyUse, error) {
 	workspaces, err := r.executorWorkspaces(ctx, namespace)
 	if err != nil {
 		return needyUse{}, err
@@ -207,7 +207,7 @@ func (r *NeedyReconciler) needyUsers(ctx context.Context, namespace string) (nee
 	return use, nil
 }
 
-func (r *NeedyReconciler) now() time.Time {
+func (r *Reconciler) now() time.Time {
 	if r.Now != nil {
 		return r.Now()
 	}
@@ -216,7 +216,7 @@ func (r *NeedyReconciler) now() time.Time {
 }
 
 // executorWorkspaces returns the namespace's executor Workspaces.
-func (r *NeedyReconciler) executorWorkspaces(ctx context.Context, namespace string) ([]workspacesv1alpha1.Workspace, error) {
+func (r *Reconciler) executorWorkspaces(ctx context.Context, namespace string) ([]workspacesv1alpha1.Workspace, error) {
 	var workspaceList workspacesv1alpha1.WorkspaceList
 	if err := r.List(ctx, &workspaceList, client.InNamespace(namespace)); err != nil {
 		return nil, fmt.Errorf("list Workspaces: %w", err)
@@ -233,9 +233,9 @@ func (r *NeedyReconciler) executorWorkspaces(ctx context.Context, namespace stri
 
 // ensureExecutorCredential keeps one credential per executor Workspace. The
 // Workspace owns its Secret, and the daemon learns only its hash.
-func (r *NeedyReconciler) ensureExecutorCredential(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (needy.StaticRunner, error) {
-	name := needyWorkspaceRunnerName(workspace.Name)
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: workspace.Namespace, Name: needyExecutorSecretName(workspace.Name)}}
+func (r *Reconciler) ensureExecutorCredential(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (needy.StaticRunner, error) {
+	name := WorkspaceRunnerName(workspace.Name)
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: workspace.Namespace, Name: ExecutorSecretName(workspace.Name)}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		if secret.Labels == nil {
 			secret.Labels = make(map[string]string)
@@ -244,12 +244,12 @@ func (r *NeedyReconciler) ensureExecutorCredential(ctx context.Context, workspac
 		secret.Labels[workspacesv1alpha1.NeedyWorkspaceLabel] = workspace.Name
 		// A credential from before plain secrets is replaced, which also
 		// moves the runner to the new form.
-		if !needy.IsSecret(string(secret.Data[needyCredentialKey])) {
+		if !needy.IsSecret(string(secret.Data[CredentialKey])) {
 			credential, err := needy.NewSecret()
 			if err != nil {
 				return err
 			}
-			secret.Data = map[string][]byte{needyCredentialKey: []byte(credential)}
+			secret.Data = map[string][]byte{CredentialKey: []byte(credential)}
 		}
 
 		return controllerutil.SetOwnerReference(workspace, secret, r.Scheme)
@@ -262,7 +262,7 @@ func (r *NeedyReconciler) ensureExecutorCredential(ctx context.Context, workspac
 
 	return needy.StaticRunner{
 		Name:           name,
-		CredentialHash: needy.Hash(string(secret.Data[needyCredentialKey])),
+		CredentialHash: needy.Hash(string(secret.Data[CredentialKey])),
 		Roles:          []needy.Role{needy.RoleExecutor},
 		Labels:         labels,
 	}, nil
@@ -270,7 +270,7 @@ func (r *NeedyReconciler) ensureExecutorCredential(ctx context.Context, workspac
 
 // ensureControllerClient keeps the manager's static admin token in a
 // Secret that only the manager reads, and returns its clients file entry.
-func (r *NeedyReconciler) ensureControllerClient(ctx context.Context, namespace string) (needy.StaticClient, error) {
+func (r *Reconciler) ensureControllerClient(ctx context.Context, namespace string) (needy.StaticClient, error) {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: needyClientSecretName}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		secret.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentClient}
@@ -296,7 +296,7 @@ func (r *NeedyReconciler) ensureControllerClient(ctx context.Context, namespace 
 
 // ensureFilesSecret writes the daemon's runners and clients files. They hold
 // only hashes, and the daemon reloads them when they change.
-func (r *NeedyReconciler) ensureFilesSecret(ctx context.Context, namespace string, runners []needy.StaticRunner, clients []needy.StaticClient) error {
+func (r *Reconciler) ensureFilesSecret(ctx context.Context, namespace string, runners []needy.StaticRunner, clients []needy.StaticClient) error {
 	runnersFile, err := needy.RunnersFile(runners)
 	if err != nil {
 		return err
@@ -321,7 +321,7 @@ func (r *NeedyReconciler) ensureFilesSecret(ctx context.Context, namespace strin
 	return nil
 }
 
-func (r *NeedyReconciler) ensureStateClaim(ctx context.Context, namespace string) error {
+func (r *Reconciler) ensureStateClaim(ctx context.Context, namespace string) error {
 	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: needyStateClaimName}}
 	err := r.Get(ctx, client.ObjectKeyFromObject(claim), claim)
 	if err == nil {
@@ -346,7 +346,7 @@ func (r *NeedyReconciler) ensureStateClaim(ctx context.Context, namespace string
 	return nil
 }
 
-func (r *NeedyReconciler) ensureDaemon(ctx context.Context, namespace string, replicas int32) error {
+func (r *Reconciler) ensureDaemon(ctx context.Context, namespace string, replicas int32) error {
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: needyDaemonName}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, deployment, func() error {
 		deployment.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentDaemon}
@@ -375,7 +375,7 @@ func needyDaemonSelector() map[string]string {
 // needyDaemonTemplate runs `needy daemon serve` with the flags that a shared
 // cluster needs: no host files, the static runners file, and the gateway
 // blocked from cluster ranges.
-func needyDaemonTemplate(config NeedyConfig) corev1.PodTemplateSpec {
+func needyDaemonTemplate(config Config) corev1.PodTemplateSpec {
 	serve := needy.DaemonServeCommand(needy.DaemonServeOptions{
 		ControlListen:     fmt.Sprintf("tcp://0.0.0.0:%d", needyControlPort),
 		GatewayListen:     fmt.Sprintf("tcp://0.0.0.0:%d", needyGatewayPort),
@@ -526,7 +526,7 @@ func needyEnvironment() []corev1.EnvVar {
 	}
 }
 
-func needyPodSecurityContext(config NeedyConfig, kvm bool) *corev1.PodSecurityContext {
+func needyPodSecurityContext(config Config, kvm bool) *corev1.PodSecurityContext {
 	security := &corev1.PodSecurityContext{
 		RunAsUser:    new(needyDaemonUser),
 		RunAsGroup:   new(needyDaemonUser),
@@ -549,7 +549,7 @@ func needyContainerSecurityContext() *corev1.SecurityContext {
 
 // applyNeedyKVM schedules a Pod on a KVM node and gives its first container
 // the KVM device.
-func applyNeedyKVM(spec *corev1.PodSpec, config NeedyConfig) {
+func applyNeedyKVM(spec *corev1.PodSpec, config Config) {
 	spec.NodeSelector = config.KVMNodeSelector
 	spec.Tolerations = config.KVMTolerations
 	if config.KVMGroup != 0 {
@@ -562,7 +562,7 @@ func applyNeedyKVM(spec *corev1.PodSpec, config NeedyConfig) {
 	container.Resources.Limits[config.KVMResource] = resource.MustParse("1")
 }
 
-func (r *NeedyReconciler) ensureService(ctx context.Context, namespace string) error {
+func (r *Reconciler) ensureService(ctx context.Context, namespace string) error {
 	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: needyDaemonName}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, service, func() error {
 		service.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentDaemon}
@@ -601,7 +601,7 @@ func needyNamespaceRequest(_ context.Context, object client.Object) []reconcile.
 }
 
 // SetupWithManager sets up the controller with the Manager.
-func (r *NeedyReconciler) SetupWithManager(mgr ctrl.Manager) error {
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	needyObjects := builder.WithPredicates(predicate.NewPredicateFuncs(func(object client.Object) bool {
 		_, managed := object.GetLabels()[workspacesv1alpha1.NeedyComponentLabel]
 		return managed

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package needy
 
 import (
 	"context"
@@ -45,7 +45,7 @@ const (
 // metadata address. Under a CNI that replaces kube-proxy a ClusterIP may be
 // rewritten to a node address before policy applies, so the node ranges
 // belong in config.GatewayBlockCIDRs too.
-func needyInternet(config NeedyConfig) networkingv1.NetworkPolicyPeer {
+func needyInternet(config Config) networkingv1.NetworkPolicyPeer {
 	except := append([]string{}, config.GatewayBlockCIDRs...)
 	except = append(except, needyMetadataCIDR)
 
@@ -81,7 +81,7 @@ func tcpOrUDP(protocol corev1.Protocol, port int32) networkingv1.NetworkPolicyPo
 // the internet, but not the cluster or the metadata address; the runner
 // refuses the same ranges for the addresses the actor names. Nothing dials
 // an actor runner Pod.
-func needyActorPolicy(config NeedyConfig, namespace string) *networkingv1.NetworkPolicy {
+func needyActorPolicy(config Config, namespace string) *networkingv1.NetworkPolicy {
 	return &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: namespace,
@@ -111,7 +111,7 @@ func needyActorPolicy(config NeedyConfig, namespace string) *networkingv1.Networ
 // needyDaemonPolicy admits the namespace's actor runners and executor
 // Workspaces, and the manager, to the daemon's control port. The daemon
 // itself dials only the internet: the base VM image and image layers.
-func needyDaemonPolicy(config NeedyConfig, namespace string) *networkingv1.NetworkPolicy {
+func needyDaemonPolicy(config Config, namespace string) *networkingv1.NetworkPolicy {
 	sources := []networkingv1.NetworkPolicyPeer{
 		{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentActor}}},
 		{PodSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
@@ -206,7 +206,7 @@ func actorProxyPolicy(actor *workspacesv1alpha1.Actor, proxy *workspacesv1alpha1
 	}, nil
 }
 
-func (r *NeedyReconciler) ensureNetworkPolicies(ctx context.Context, namespace string) error {
+func (r *Reconciler) ensureNetworkPolicies(ctx context.Context, namespace string) error {
 	for _, desired := range []*networkingv1.NetworkPolicy{
 		needyActorPolicy(r.Config, namespace),
 		needyDaemonPolicy(r.Config, namespace),

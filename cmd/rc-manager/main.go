@@ -41,13 +41,14 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	managerflags "github.com/nekomeowww/rc/internal/cli/manager"
-	"github.com/nekomeowww/rc/internal/controller"
-	repositoriescontroller "github.com/nekomeowww/rc/internal/controller/repositories"
-	workspacescontroller "github.com/nekomeowww/rc/internal/controller/workspaces"
+	configscontroller "github.com/nekomeowww/rc/internal/controllers/configs"
+	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
+	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
+	workspacescontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/metrics"
@@ -208,14 +209,14 @@ func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 		os.Exit(1)
 	}
 
-	if err := (&controller.AgentCredentialReconciler{
+	if err := (&configscontroller.AgentCredentialReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "agentcredential")
 		os.Exit(1)
 	}
-	if err := (&controller.CredentialReconciler{
+	if err := (&configscontroller.CredentialReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
@@ -339,7 +340,7 @@ func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 		setupLog.Error(err, "Failed to create controller", "controller", "repositories-repositorysync")
 		os.Exit(1)
 	}
-	if err := (&workspacescontroller.ActorReconciler{
+	if err := (&needycontroller.ActorReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 		Config: needyConfig,
@@ -347,7 +348,7 @@ func runManager(mgrOpts managerflags.Options, zapOpts zap.Options) error {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspaces-actor")
 		os.Exit(1)
 	}
-	if err := (&workspacescontroller.NeedyReconciler{
+	if err := (&needycontroller.Reconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 		Config: needyConfig,

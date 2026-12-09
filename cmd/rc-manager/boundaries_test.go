@@ -62,7 +62,7 @@ func TestPackageImportBoundaries(t *testing.T) {
 		t.Parallel()
 		assertNoPrefix(t,
 			listDeps(t, "./cmd/rc-kube"),
-			"github.com/nekomeowww/rc/internal/controller",
+			"github.com/nekomeowww/rc/internal/controllers/configs",
 			"github.com/nekomeowww/rc/internal/datad/gateway",
 			"github.com/nekomeowww/rc/internal/cli/rcctl",
 		)

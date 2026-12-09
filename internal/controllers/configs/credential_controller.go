@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package configs
 
 import (
 	"context"
@@ -27,34 +27,34 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 )
 
-// AgentCredentialReconciler reconciles a AgentCredential object
-type AgentCredentialReconciler struct {
+// CredentialReconciler reconciles a Credential object
+type CredentialReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 }
 
-// +kubebuilder:rbac:groups=configs.rc.ayaka.io,resources=agentcredentials,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=configs.rc.ayaka.io,resources=agentcredentials/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=configs.rc.ayaka.io,resources=agentcredentials/finalizers,verbs=update
+// +kubebuilder:rbac:groups=configs.rc.ayaka.io,resources=credentials,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=configs.rc.ayaka.io,resources=credentials/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=configs.rc.ayaka.io,resources=credentials/finalizers,verbs=update
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
-// TODO(secret-validation): Secret existence and agent credential payload
+// TODO(secret-validation): Secret existence and type-specific payload
 // validation are deferred because the current API only defines the reference;
 // implement them after the validation semantics are owner-approved.
 //
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.24.1/pkg/reconcile
-func (r *AgentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *CredentialReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	_ = logf.FromContext(ctx)
 
 	return ctrl.Result{}, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
-func (r *AgentCredentialReconciler) SetupWithManager(mgr ctrl.Manager) error {
+func (r *CredentialReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&configsv1alpha1.AgentCredential{}).
-		Named("agentcredential").
+		For(&configsv1alpha1.Credential{}).
+		Named("credential").
 		Complete(r)
 }

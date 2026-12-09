@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package needy
 
 import (
 	"context"
@@ -263,7 +263,7 @@ func TestActorStartsARunOnItsOwnRunner(t *testing.T) {
 
 	var credential corev1.Secret
 	require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testActorName + "-needy-runner"}, &credential))
-	assert.Equal(t, harness.daemon.credentials[testActorRunner], string(credential.Data[needyCredentialKey]))
+	assert.Equal(t, harness.daemon.credentials[testActorRunner], string(credential.Data[CredentialKey]))
 	assert.Equal(t, testActorName, credential.OwnerReferences[0].Name)
 
 	spec := harness.pod().Spec

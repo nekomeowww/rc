@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package needy
 
 import (
 	"testing"
@@ -31,14 +31,16 @@ import (
 )
 
 const (
+	testNamespace    = "development"
+	testTrueValue    = "true"
 	testExecutorName = "dev"
 	testKVMResource  = "example.com/kvm"
 	testNeedyImage   = "example.com/needy:1"
 	testKVMGroup     = int64(104)
 )
 
-func needyTestConfig() NeedyConfig {
-	return NeedyConfig{
+func needyTestConfig() Config {
+	return Config{
 		Image:           testNeedyImage,
 		KVMResource:     testKVMResource,
 		KVMNodeSelector: labels.Set{testKVMResource: testTrueValue},

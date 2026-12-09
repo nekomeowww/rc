@@ -477,7 +477,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		By("writing the same EnvSpec back, as rcctl env commit does")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(source), source)).To(Succeed())
-		source.Labels = map[string]string{"example.com/written-back": annotationTrue}
+		source.Labels = map[string]string{"example.com/written-back": testTrueValue}
 		Expect(k8sClient.Update(ctx, source)).To(Succeed())
 		unchanged := fixture.reconcile(environment)
 		Expect(fixture.get(environment).Status.Build.PodName).To(Equal("declared-build"), "an unchanged digest is not replayed")

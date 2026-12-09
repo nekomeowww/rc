@@ -14,16 +14,16 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package needy
 
 import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 )
 
-// NeedyConfig is the manager's needy configuration. needy is off while Image
+// Config is the manager's needy configuration. needy is off while Image
 // is empty.
-type NeedyConfig struct {
+type Config struct {
 	// Image provides needy at needy.ImageExecutable, a shell, and CA roots.
 	// The daemon and the actor runner run in it; Workspaces copy needy from
 	// it.
@@ -57,13 +57,13 @@ type NeedyConfig struct {
 }
 
 // IsEnabled reports whether the manager runs needy.
-func (config NeedyConfig) IsEnabled() bool {
+func (config Config) IsEnabled() bool {
 	return config.Image != ""
 }
 
 // ActorUnavailableReason says why Actors cannot run, or is empty when they
 // can.
-func (config NeedyConfig) ActorUnavailableReason() string {
+func (config Config) ActorUnavailableReason() string {
 	switch {
 	case !config.IsEnabled():
 		return "the manager has no needy image (--needy-image)"

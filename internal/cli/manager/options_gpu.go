@@ -20,7 +20,7 @@ import (
 	"github.com/spf13/pflag"
 	corev1 "k8s.io/api/core/v1"
 
-	workspacescontroller "github.com/nekomeowww/rc/internal/controller/workspaces"
+	workspacescontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
 )
 
 // GPUOptions configures the extended resource names mapped from spec.gpu.

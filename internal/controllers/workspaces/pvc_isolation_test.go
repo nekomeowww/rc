@@ -17,7 +17,7 @@ import (
 
 	repositories "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspaces "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	repositorycontrollers "github.com/nekomeowww/rc/internal/controller/repositories"
+	repositorycontrollers "github.com/nekomeowww/rc/internal/controllers/repositories"
 )
 
 const (

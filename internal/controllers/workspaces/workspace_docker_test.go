@@ -120,12 +120,12 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 			Scheme:    scheme,
 			Docker: DockerConfig{
 				RuntimeClass: "kata-runtime",
-				NodeSelector: labels.Set{"example.com/kvm": annotationTrue},
+				NodeSelector: labels.Set{"example.com/kvm": testTrueValue},
 				Tolerations: []corev1.Toleration{
 					{
 						Key:      "example.com/kvm",
 						Operator: corev1.TolerationOpEqual,
-						Value:    annotationTrue,
+						Value:    testTrueValue,
 						Effect:   corev1.TaintEffectNoSchedule,
 					},
 				},

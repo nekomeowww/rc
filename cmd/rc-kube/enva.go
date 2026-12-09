@@ -23,12 +23,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 
+	"github.com/nekomeowww/rc/enva/pkg/utils"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/internal/version"
@@ -324,7 +326,12 @@ func writeEnvaJSON(writer io.Writer, value any) error {
 }
 
 func runEnvaChild(command *cobra.Command, argv, childEnv []string) error {
-	process := exec.CommandContext(command.Context(), argv[0], argv[1:]...)
+	executable, err := resolveEnvaExecutable(argv[0], childEnv)
+	if err != nil {
+		return fmt.Errorf("run: %w", err)
+	}
+
+	process := exec.CommandContext(command.Context(), executable, argv[1:]...)
 	process.Env = childEnv
 	process.Stdin = command.InOrStdin()
 	process.Stdout = command.OutOrStdout()
@@ -336,6 +343,29 @@ func runEnvaChild(command *cobra.Command, argv, childEnv []string) error {
 	}
 
 	return nil
+}
+
+func resolveEnvaExecutable(name string, childEnv []string) (string, error) {
+	if strings.ContainsRune(name, filepath.Separator) || (filepath.Separator != '/' && strings.ContainsRune(name, '/')) {
+		return name, nil
+	}
+
+	_, pathList, _ := utils.LookupEnv(childEnv, "PATH")
+	for _, dir := range filepath.SplitList(pathList) {
+		if dir == "" {
+			continue
+		}
+
+		candidate, err := exec.LookPath(filepath.Join(dir, name))
+		if err == nil {
+			return candidate, nil
+		}
+	}
+
+	return "", &exec.Error{
+		Name: name,
+		Err:  exec.ErrNotFound,
+	}
 }
 
 func parseEnvaShellArguments(arguments []string, dash int) (string, []string) {

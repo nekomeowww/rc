@@ -305,3 +305,91 @@ func TestEnvaCommand(t *testing.T) {
 		assert.Equal(t, testEnvaPyName, os.Getenv("RC_ENV_ACTIVE"))
 	})
 }
+
+// ROOT CAUSE:
+//
+// runEnvaChild constructed exec.CommandContext(ctx, argv[0], argv[1:]...)
+// before setting process.Env = childEnv. Go's os/exec resolves argv[0] via
+// LookPath against the parent process's PATH at construction time, ignoring
+// childEnv's PATH.
+// Before the fix, `enva run <target> -- <tool>` failed with ErrNotFound for
+// tools only on the target environment's PATH, or silently executed a shadowed
+// binary from the caller's active environment instead of the target's.
+//
+// The fix resolves bare executable names against childEnv's PATH before
+// constructing the exec.Cmd.
+//
+//nolint:paralleltest // mutates process env via prepareTestActivationDir / t.Setenv
+func TestEnvaRunPathResolution(t *testing.T) {
+	if goruntime.GOOS == envspec.OSWindows.String() {
+		t.Skip("POSIX script test")
+	}
+
+	pyBin := filepath.Join(t.TempDir(), "py-bin")
+	jsBin := filepath.Join(t.TempDir(), "js-bin")
+	require.NoError(t, os.MkdirAll(pyBin, 0o755))
+	require.NoError(t, os.MkdirAll(jsBin, 0o755))
+
+	writeScript := func(dir, name, body string) {
+		t.Helper()
+
+		scriptPath := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(scriptPath, []byte("#!/bin/sh\n"+body+"\n"), 0o755))
+	}
+
+	writeScript(pyBin, "shared-tool", "printf 'from-py'")
+	writeScript(jsBin, "shared-tool", "printf 'from-js'")
+	writeScript(jsBin, "js-only-tool", "printf 'js-only'")
+
+	activationFile := filepath.Join(t.TempDir(), "input.json")
+	activation := processruntime.RuntimeActivation{
+		Default: testEnvaPyName,
+		Environments: []processruntime.EnvironmentActivation{
+			{
+				Name:   testEnvaPyName,
+				Prefix: filepath.Dir(pyBin),
+				Activation: processruntime.Activation{
+					PathPrepend: []string{pyBin},
+				},
+			},
+			{
+				Name:   testEnvaNodeName,
+				Prefix: filepath.Dir(jsBin),
+				Activation: processruntime.Activation{
+					PathPrepend: []string{jsBin},
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(activation)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(activationFile, raw, 0o600))
+
+	directory := t.TempDir()
+	t.Setenv("PATH", os.Getenv("PATH"))
+
+	for _, name := range []string{
+		"RC_ENV_DIR",
+		"RC_ENV_ACTIVE",
+		"RC_ENV_PREFIX",
+		"RC_ENV_HOME_ACTIVE",
+		"RC_ENV_SAVED_PATH",
+	} {
+		t.Setenv(name, "")
+		require.NoError(t, os.Unsetenv(name))
+	}
+
+	require.NoError(t, runtime.PrepareActivation(activationFile, directory))
+
+	t.Run("resolves tool present only in target environment PATH", func(t *testing.T) {
+		output, runErr := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "run", testEnvaNodeName, "--", "js-only-tool")
+		require.NoError(t, runErr)
+		assert.Equal(t, "js-only", output)
+	})
+
+	t.Run("prefers target environment binary over caller active environment", func(t *testing.T) {
+		output, runErr := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "run", testEnvaNodeName, "--", "shared-tool")
+		require.NoError(t, runErr)
+		assert.Equal(t, "from-js", output)
+	})
+}

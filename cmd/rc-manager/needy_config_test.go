@@ -29,7 +29,8 @@ import (
 
 func TestNeedyConfigurationParsesKVMPlacement(t *testing.T) {
 	const kvmKey = "example.com/kvm"
-	config, err := (managerflags.NeedyOptions{
+
+	config, err := (&managerflags.NeedyOptions{
 		Image:             "example.com/needy:1",
 		KVMResource:       kvmKey,
 		KVMNodeSelector:   kvmKey + "=true,zone=a",
@@ -52,10 +53,10 @@ func TestNeedyConfigurationParsesKVMPlacement(t *testing.T) {
 	}, config.KVMTolerations)
 	assert.Equal(t, []string{"10.0.0.0/8"}, config.GatewayBlockCIDRs)
 
-	_, err = (managerflags.NeedyOptions{KVMNodeSelector: "missing-value"}).Build()
+	_, err = (&managerflags.NeedyOptions{KVMNodeSelector: "missing-value"}).Build()
 	require.Error(t, err)
-	_, err = (managerflags.NeedyOptions{KVMTolerations: `[{"key":"a","unknown":1}]`}).Build()
+	_, err = (&managerflags.NeedyOptions{KVMTolerations: `[{"key":"a","unknown":1}]`}).Build()
 	require.Error(t, err)
-	_, err = (managerflags.NeedyOptions{GatewayBlockCIDRs: "not-a-cidr"}).Build()
+	_, err = (&managerflags.NeedyOptions{GatewayBlockCIDRs: "not-a-cidr"}).Build()
 	require.Error(t, err)
 }

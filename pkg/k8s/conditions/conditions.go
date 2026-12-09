@@ -13,6 +13,8 @@ func ReadyAtGeneration(conds []metav1.Condition, condType string, generation, ob
 	if observedGeneration < generation {
 		return false
 	}
+
 	condition := meta.FindStatusCondition(conds, condType)
+
 	return condition != nil && condition.Status == metav1.ConditionTrue && condition.ObservedGeneration >= generation
 }

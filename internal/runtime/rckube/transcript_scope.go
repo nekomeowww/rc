@@ -16,36 +16,48 @@ func PrepareTranscriptScope(stateDirectory, scope string) error {
 	if scope == "" {
 		return nil
 	}
+
 	if err := os.MkdirAll(stateDirectory, 0o700); err != nil {
 		return err
 	}
+
 	root, err := os.OpenRoot(stateDirectory)
 	if err != nil {
 		return err
 	}
+
 	defer func() { _ = root.Close() }()
+
 	const marker = ".scope"
+
 	previous, err := root.ReadFile(marker)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+
 	if string(previous) == scope {
 		return nil
 	}
+
 	if len(previous) > 0 {
 		directory, err := root.Open(".")
 		if err != nil {
 			return err
 		}
+
 		entries, readErr := directory.ReadDir(-1)
+
 		closeErr := directory.Close()
+
 		if err := errors.Join(readErr, closeErr); err != nil {
 			return err
 		}
+
 		for _, entry := range entries {
 			if !entry.IsDir() {
 				continue
 			}
+
 			if err := root.Remove(filepath.Join(entry.Name(), "transcript.log")); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("remove inherited transcript: %w", err)
 			}
@@ -60,5 +72,6 @@ func PrepareTranscriptScope(stateDirectory, scope string) error {
 	if err := root.WriteFile(".scope.tmp", []byte(scope), 0o600); err != nil {
 		return err
 	}
+
 	return root.Rename(".scope.tmp", marker)
 }

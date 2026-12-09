@@ -127,6 +127,7 @@ func NewSessionTracking(home string, opts ...SessionTrackingOption) SessionTrack
 	for _, opt := range opts {
 		opt(&tracking)
 	}
+
 	tracking.roots = lo.Uniq(tracking.roots)
 	tracking.ignore = newSessionIgnore(home, tracking.patterns)
 
@@ -168,16 +169,20 @@ func (tracking SessionTracking) TakeSnapshot() *RootSnapshot {
 		Roots:   slices.Clone(tracking.roots),
 		Entries: make(map[string]RootEntry),
 	}
+
 	var (
 		mu    sync.Mutex
 		count atomic.Int64
 		group errgroup.Group
 	)
+
 	group.SetLimit(goruntime.GOMAXPROCS(0))
 	// walk records the tree at directory into its own map and merges it.
 	walk := func(directory string) {
 		entries := make(map[string]RootEntry)
+
 		var unreadable []string
+
 		truncated := false
 		_ = filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
@@ -188,20 +193,25 @@ func (tracking SessionTracking) TakeSnapshot() *RootSnapshot {
 				// not exist, has nothing to record.
 				return nil
 			}
+
 			if tracking.skips(path) {
 				if entry.IsDir() {
 					return filepath.SkipDir
 				}
+
 				return nil
 			}
+
 			if count.Add(1) > int64(tracking.maxEntries) {
 				truncated = true
 				return filepath.SkipAll
 			}
+
 			info, err := entry.Info()
 			if err != nil {
 				return nil //nolint:nilerr // the path vanished during the walk
 			}
+
 			entries[path] = RootEntry{
 				Size:    lo.Ternary(info.Mode().IsRegular(), info.Size(), 0),
 				ModTime: info.ModTime().UnixNano(),
@@ -210,26 +220,33 @@ func (tracking SessionTracking) TakeSnapshot() *RootSnapshot {
 
 			return nil
 		})
+
 		mu.Lock()
 		defer mu.Unlock()
+
 		maps.Copy(snapshot.Entries, entries)
 		snapshot.Unreadable = append(snapshot.Unreadable, unreadable...)
 		snapshot.Truncated = snapshot.Truncated || truncated
 	}
+
 	for _, root := range tracking.roots {
 		children, err := os.ReadDir(root)
 		if errors.Is(err, fs.ErrPermission) {
 			snapshot.Unreadable = append(snapshot.Unreadable, root)
 		}
+
 		for _, child := range children {
 			path := filepath.Join(root, child.Name())
+
 			group.Go(func() error {
 				walk(path)
 				return nil
 			})
 		}
 	}
+
 	_ = group.Wait()
+
 	slices.Sort(snapshot.Unreadable)
 
 	return snapshot
@@ -257,12 +274,16 @@ func (tracking SessionTracking) ComputeChanges(baseline *RootSnapshot) (SessionC
 	if baseline.Truncated || after.Truncated {
 		return SessionChanges{}, fmt.Errorf("the edit session tracks more than %d paths, so its changes are unknown", tracking.maxEntries)
 	}
+
 	var changes []fsproposal.Change
+
 	for localPath, entry := range after.Entries {
 		if !entry.Mode.IsRegular() {
 			continue
 		}
+
 		previous, existed := baseline.Entries[localPath]
+
 		switch {
 		case !existed:
 			changes = append(changes, fsproposal.Change{
@@ -276,22 +297,28 @@ func (tracking SessionTracking) ComputeChanges(baseline *RootSnapshot) (SessionC
 			})
 		}
 	}
+
 	for localPath := range baseline.Entries {
 		if _, exists := after.Entries[localPath]; exists || tracking.skips(localPath) {
 			continue
 		}
 		// A deleted directory stands for what was below it.
 		_, parentExisted := baseline.Entries[filepath.Dir(localPath)]
+
 		_, parentExists := after.Entries[filepath.Dir(localPath)]
+
 		if parentExisted && !parentExists {
 			continue
 		}
+
 		changes = append(changes, fsproposal.Change{
 			Path: containerChangePath(localPath),
 			Kind: fsproposal.ChangeKindDelete,
 		})
 	}
+
 	slices.SortFunc(changes, func(a, b fsproposal.Change) int { return strings.Compare(a.Path, b.Path) })
+
 	unreadable := lo.Uniq(append(slices.Clone(baseline.Unreadable), after.Unreadable...))
 	slices.Sort(unreadable)
 
@@ -324,19 +351,24 @@ func toContainerAbs(p string) (fspath.Abs, bool) {
 	if p == "" {
 		return fspath.Abs{}, false
 	}
+
 	if vol := filepath.VolumeName(p); vol != "" {
 		abs, err := fspath.NewAbsFromLocal(vol+string(filepath.Separator), filepath.Clean(p))
 		return abs, err == nil
 	}
+
 	if hasDriveRoot(p) {
 		rest := strings.ReplaceAll(p[2:], `\`, "/")
 		abs, err := fspath.NewAbs(slashpath.Clean(rest))
+
 		return abs, err == nil
 	}
+
 	if strings.HasPrefix(p, "/") {
 		abs, err := fspath.NewAbs(slashpath.Clean(p))
 		return abs, err == nil
 	}
+
 	if filepath.IsAbs(p) {
 		abs, err := fspath.NewAbsFromLocal(string(filepath.Separator), filepath.Clean(p))
 		return abs, err == nil
@@ -356,10 +388,12 @@ func (snapshot *RootSnapshot) Save(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
 	}
+
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("open snapshot: %w", err)
 	}
+
 	if err := gob.NewEncoder(file).Encode(snapshot); err != nil {
 		_ = file.Close()
 		return fmt.Errorf("encode snapshot: %w", err)
@@ -375,9 +409,11 @@ func ReadRootSnapshot(path string) (*RootSnapshot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open snapshot: %w", err)
 	}
+
 	defer func() {
 		_ = file.Close()
 	}()
+
 	snapshot := new(RootSnapshot)
 	if err := gob.NewDecoder(file).Decode(snapshot); err != nil {
 		return nil, fmt.Errorf("decode snapshot: %w", err)

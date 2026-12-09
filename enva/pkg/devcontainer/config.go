@@ -136,21 +136,28 @@ func (c *Config) PostCreateCommands() []LifecycleCommand {
 // Reference: https://containers.dev/implementors/json_reference/#formatting-string-vs-array-properties
 func lifecycleCommands(hookName string, hook types.LifecycleHook) []LifecycleCommand {
 	names := slices.Sorted(maps.Keys(hook))
+
 	commands := make([]LifecycleCommand, 0, len(names))
+
 	for _, name := range names {
 		args := hook[name]
+
 		var run string
+
 		if len(args) == 1 {
 			run = strings.TrimSpace(args[0])
 		} else {
 			run = shellescape.QuoteCommand(args)
 		}
+
 		if run == "" {
 			continue
 		}
+
 		if name == "" {
 			name = hookName
 		}
+
 		commands = append(commands, LifecycleCommand{
 			Name: name,
 			Run:  run,
@@ -165,12 +172,15 @@ func lifecycleCommands(hookName string, hook types.LifecycleHook) []LifecycleCom
 // Reference: https://containers.dev/implementors/features/#devcontainer-json-properties
 func parseFeatures(raw map[string]any) ([]Feature, error) {
 	refs := slices.Sorted(maps.Keys(raw))
+
 	features := make([]Feature, 0, len(refs))
+
 	for _, ref := range refs {
 		options, err := parseFeatureOptions(raw[ref])
 		if err != nil {
 			return nil, fmt.Errorf("feature %q: %w", ref, err)
 		}
+
 		features = append(features, Feature{
 			Ref:     ref,
 			Options: options,
@@ -196,12 +206,15 @@ func parseFeatureOptions(raw any) (map[string]any, error) {
 		if len(v) == 0 {
 			return nil, nil
 		}
+
 		options := make(map[string]any, len(v))
+
 		for name, value := range v {
 			option, err := parseOptionValue(value)
 			if err != nil {
 				return nil, fmt.Errorf("option %q: %w", name, err)
 			}
+
 			options[name] = option
 		}
 
@@ -222,6 +235,7 @@ func parseOptionValue(raw any) (any, error) {
 		if strings.ContainsAny(s, ".eE") {
 			return nil, fmt.Errorf("%s is a float; only string, bool, or int64 are allowed", s)
 		}
+
 		n, err := strconv.ParseInt(s, 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("%s is not a valid int64: %w", s, err)

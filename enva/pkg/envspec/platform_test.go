@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPlatformSpec(t *testing.T) {
@@ -26,7 +27,7 @@ func TestPlatformSpec(t *testing.T) {
 
 		spec := minimalSpec()
 		spec.Platform.OS = ""
-		assert.NoError(t, spec.Validate())
+		require.NoError(t, spec.Validate())
 		assert.Empty(t, spec.Platform.ToOCI().OS)
 	})
 

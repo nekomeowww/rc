@@ -26,7 +26,7 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/onsi/ginkgo/v2" // nolint:revive,staticcheck
+	. "github.com/onsi/ginkgo/v2" //nolint:staticcheck
 	"github.com/onsi/gomega"
 )
 
@@ -54,6 +54,7 @@ func Run(cmd *exec.Cmd) (string, error) {
 	cmd.Env = append(os.Environ(), "GO111MODULE=on")
 	command := strings.Join(cmd.Args, " ")
 	_, _ = fmt.Fprintf(GinkgoWriter, "running: %q\n", command)
+
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return string(output), fmt.Errorf("%q failed with error %q: %w", command, string(output), err)
@@ -65,6 +66,7 @@ func Run(cmd *exec.Cmd) (string, error) {
 // UninstallCertManager uninstalls the cert manager
 func UninstallCertManager() {
 	url := fmt.Sprintf(certmanagerURLTmpl, certmanagerVersion)
+
 	cmd := exec.Command("kubectl", "delete", "-f", url)
 	if _, err := Run(cmd); err != nil {
 		warnError(err)
@@ -87,6 +89,7 @@ func UninstallCertManager() {
 // InstallCertManager installs the cert manager bundle.
 func InstallCertManager() error {
 	url := fmt.Sprintf(certmanagerURLTmpl, certmanagerVersion)
+
 	cmd := exec.Command("kubectl", "apply", "-f", url)
 	if _, err := Run(cmd); err != nil {
 		return err
@@ -100,6 +103,7 @@ func InstallCertManager() error {
 	)
 
 	_, err := Run(cmd)
+
 	return err
 }
 
@@ -118,6 +122,7 @@ func IsCertManagerCRDsInstalled() bool {
 
 	// Execute the kubectl command to get all CRDs
 	cmd := exec.Command("kubectl", "get", "crds")
+
 	output, err := Run(cmd)
 	if err != nil {
 		return false
@@ -142,13 +147,17 @@ func LoadImageToKindClusterWithName(name string) error {
 	if v, ok := os.LookupEnv("KIND_CLUSTER"); ok {
 		cluster = v
 	}
+
 	kindOptions := []string{"load", "docker-image", name, "--name", cluster}
+
 	kindBinary := defaultKindBinary
 	if v, ok := os.LookupEnv("KIND"); ok {
 		kindBinary = v
 	}
+
 	cmd := exec.Command(kindBinary, kindOptions...)
 	_, err := Run(cmd)
+
 	return err
 }
 
@@ -156,6 +165,7 @@ func LoadImageToKindClusterWithName(name string) error {
 // according to line breakers, and ignores the empty elements in it.
 func GetNonEmptyLines(output string) []string {
 	var res []string
+
 	elements := strings.SplitSeq(output, "\n")
 	for element := range elements {
 		if element != "" {
@@ -177,6 +187,7 @@ func GetProjectDir() (string, error) {
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
 			return dir, nil
 		}
+
 		if filepath.Dir(dir) == dir {
 			return wd, fmt.Errorf("failed to find go.mod above %q", wd)
 		}
@@ -187,11 +198,12 @@ func GetProjectDir() (string, error) {
 // of the target content. The target content may span multiple lines.
 func UncommentCode(filename, target, prefix string) error {
 	// false positive
-	// nolint:gosec
+	//nolint:gosec
 	content, err := os.ReadFile(filename)
 	if err != nil {
 		return fmt.Errorf("failed to read file %q: %w", filename, err)
 	}
+
 	strContent := string(content)
 
 	idx := strings.Index(strContent, target)
@@ -200,6 +212,7 @@ func UncommentCode(filename, target, prefix string) error {
 	}
 
 	out := new(bytes.Buffer)
+
 	_, err = out.Write(content[:idx])
 	if err != nil {
 		return fmt.Errorf("failed to write to output: %w", err)
@@ -209,6 +222,7 @@ func UncommentCode(filename, target, prefix string) error {
 	if !scanner.Scan() {
 		return nil
 	}
+
 	for {
 		if _, err = out.WriteString(strings.TrimPrefix(scanner.Text(), prefix)); err != nil {
 			return fmt.Errorf("failed to write to output: %w", err)
@@ -217,6 +231,7 @@ func UncommentCode(filename, target, prefix string) error {
 		if !scanner.Scan() {
 			break
 		}
+
 		if _, err = out.WriteString("\n"); err != nil {
 			return fmt.Errorf("failed to write to output: %w", err)
 		}
@@ -227,7 +242,7 @@ func UncommentCode(filename, target, prefix string) error {
 	}
 
 	// false positive
-	// nolint:gosec
+	//nolint:gosec
 	if err = os.WriteFile(filename, out.Bytes(), 0644); err != nil {
 		return fmt.Errorf("failed to write file %q: %w", filename, err)
 	}
@@ -256,14 +271,18 @@ func DeployManager(managerImage, runnerImage, rcKubeImage string) error {
 	if err != nil {
 		return err
 	}
+
 	if _, err := Run(exec.Command("make", "manifests", "kustomize")); err != nil {
 		return err
 	}
+
 	staging, err := os.MkdirTemp("", "rc-e2e-config-")
 	if err != nil {
 		return fmt.Errorf("failed to create a staging directory: %w", err)
 	}
+
 	defer func() { _ = os.RemoveAll(staging) }()
+
 	config := filepath.Join(staging, "config")
 	if err := os.CopyFS(config, os.DirFS(filepath.Join(dir, "config"))); err != nil {
 		return fmt.Errorf("failed to copy config: %w", err)
@@ -275,15 +294,20 @@ func DeployManager(managerImage, runnerImage, rcKubeImage string) error {
 		"runner="+runnerImage,
 		"rc-kube="+rcKubeImage,
 	)
+
 	edit.Dir = filepath.Join(config, "manager")
+
 	if output, err := edit.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to set the manager images: %w: %s", err, output)
 	}
+
 	manifest, err := exec.Command(kustomize, "build", filepath.Join(config, "default")).Output()
 	if err != nil {
 		return fmt.Errorf("failed to build the manager manifests: %w", err)
 	}
+
 	_, err = RunWithInput(exec.Command("kubectl", "apply", "-f", "-"), string(manifest))
+
 	return err
 }
 
@@ -328,7 +352,9 @@ func DumpNamespaceDiagnostics(managerNamespace string, namespaces ...string) {
 		"-c", "manager",
 		"--tail=400",
 	)
+
 	_, _ = fmt.Fprintf(GinkgoWriter, "Controller logs (err=%v):\n%s\n", err, logs)
+
 	for _, namespace := range namespaces {
 		resources, err := Kubectl("get", "workspaces,workspaceexecs,pods,pvc", "-n", namespace, "-o", "yaml")
 		_, _ = fmt.Fprintf(GinkgoWriter, "Resources in %s (err=%v):\n%s\n", namespace, err, resources)
@@ -342,6 +368,7 @@ func DumpNamespaceDiagnostics(managerNamespace string, namespaces ...string) {
 func Field(g gomega.Gomega, namespace, resource, name, jsonPath string) string {
 	output, err := GetJSONPath(namespace, resource, name, jsonPath)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
+
 	return output
 }
 
@@ -349,5 +376,6 @@ func Field(g gomega.Gomega, namespace, resource, name, jsonPath string) string {
 func ParseTime(g gomega.Gomega, value string) time.Time {
 	parsed, err := time.Parse(time.RFC3339, value)
 	g.Expect(err).NotTo(gomega.HaveOccurred(), "expected an RFC 3339 time, got %q", value)
+
 	return parsed
 }

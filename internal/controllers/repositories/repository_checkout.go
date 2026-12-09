@@ -78,15 +78,19 @@ type checkoutResult struct {
 
 func parseCheckoutResult(message string) checkoutResult {
 	lines := strings.Split(strings.TrimSpace(message), "\n")
+
 	result := checkoutResult{output: strings.TrimSpace(message)}
+
 	if commit := strings.TrimSpace(lines[0]); resolvedCommitPattern.MatchString(commit) {
 		result.commit = commit
 	}
+
 	for _, line := range lines[1:] {
 		failure, ok := strings.CutPrefix(strings.TrimSpace(line), repositorySubmoduleFailurePrefix)
 		if !ok {
 			continue
 		}
+
 		if commit, path, ok := strings.Cut(failure, " "); ok {
 			result.submoduleFailures = append(result.submoduleFailures, path+" at "+commit)
 		}
@@ -104,11 +108,14 @@ func readCheckoutResult(ctx context.Context, reader client.Reader, job *batchv1.
 	if err := reader.List(ctx, pods, client.InNamespace(job.Namespace), client.MatchingLabels{batchv1.JobNameLabel: job.Name}); err != nil {
 		return checkoutResult{}, false, err
 	}
+
 	var latest *corev1.ContainerStateTerminated
+
 	for _, pod := range pods.Items {
 		if !metav1.IsControlledBy(&pod, job) {
 			continue
 		}
+
 		for _, container := range pod.Status.ContainerStatuses {
 			end := container.State.Terminated
 			if container.Name == repositoryCheckoutContainer && end != nil && (latest == nil || latest.FinishedAt.Before(&end.FinishedAt)) {
@@ -116,6 +123,7 @@ func readCheckoutResult(ctx context.Context, reader client.Reader, job *batchv1.
 			}
 		}
 	}
+
 	if latest == nil {
 		return checkoutResult{}, false, nil
 	}
@@ -143,10 +151,12 @@ func repositoryCredential(ctx context.Context, reader client.Reader, repository 
 	}
 
 	credential := new(configsv1alpha1.Credential)
+
 	key := types.NamespacedName{
 		Name:      repository.Spec.Remote.CredentialRef.Name,
 		Namespace: repository.Namespace,
 	}
+
 	if err := reader.Get(ctx, key, credential); err != nil {
 		return nil, err
 	}
@@ -177,6 +187,7 @@ func repositoryCheckoutJob(
 	)
 	args = append(args, auth.headerArgs...)
 	allowPrivilegeEscalation := false
+
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      jobName,
@@ -251,6 +262,7 @@ func repositoryCheckoutAuth(credential *configsv1alpha1.Credential) repositoryCh
 	addSecret := func(purpose string, reference configsv1alpha1.SecretKeyReference) string {
 		volumeName := "credential-" + purpose
 		path := repositoryCredentialRoot + "/" + purpose
+
 		auth.volumes = append(auth.volumes, corev1.Volume{
 			Name: volumeName,
 			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
@@ -282,6 +294,7 @@ func repositoryCheckoutAuth(credential *configsv1alpha1.Credential) repositoryCh
 		auth.env = []corev1.EnvVar{{Name: "RC_GIT_TOKEN_FILE", Value: tokenPath}}
 	case configsv1alpha1.CredentialTypeHTTPHeaders:
 		auth.mode = checkoutAuthModeHeaders
+
 		for index, header := range credential.Spec.HTTPHeaders.Headers {
 			path := addSecret("http-header-"+strconv.Itoa(index), header.ValueRef)
 			auth.headerArgs = append(auth.headerArgs, header.Name, path)
@@ -305,6 +318,7 @@ func repositorySubmoduleMode(repository *repositoriesv1alpha1.Repository) submod
 	if repository.Spec.Submodules == nil {
 		return repositorySubmoduleModeNone
 	}
+
 	if repository.Spec.Submodules.Recursive {
 		return repositorySubmoduleModeRecursive
 	}

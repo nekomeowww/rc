@@ -131,9 +131,11 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		tc       toolchain
 		legacyTC toolchain
 	)
+
 	if err := decode(fsys, ManifestFile, &cargo); err != nil {
 		return nil, err
 	}
+
 	if err := decode(fsys, ToolchainFile, &tc); err != nil {
 		return nil, err
 	}
@@ -145,7 +147,9 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	var legacy string
+
 	if tomlTable.Match(data) {
 		if err := decode(fsys, LegacyToolchainFile, &legacyTC); err != nil {
 			return nil, err
@@ -188,11 +192,13 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 			Source:  ManifestFile + " > workspace > package > rust-version",
 		},
 	}
+
 	for _, name := range versionFiles {
 		version, err := versionfile.Read(fsys, name)
 		if err != nil {
 			return nil, err
 		}
+
 		sources = append(sources, detect.VersionSource{
 			Version: versionfile.FindNumber(version),
 			Source:  name,
@@ -218,6 +224,7 @@ func decode(fsys fs.FS, name string, v any) error {
 	if err != nil || !ok {
 		return err
 	}
+
 	if _, err := toml.Decode(string(data), v); err != nil {
 		return fmt.Errorf("parse %s: %w", name, err)
 	}

@@ -30,8 +30,11 @@ func TestOptionsAddFlagsAndBuild(t *testing.T) {
 
 	t.Run("parses defaults and builds valid feature configs", func(t *testing.T) {
 		t.Parallel()
+
 		fs := pflag.NewFlagSet("manager", pflag.ContinueOnError)
+
 		var opts Options
+
 		opts.AddFlags(fs)
 		require.NoError(t, fs.Parse(nil))
 
@@ -49,8 +52,11 @@ func TestOptionsAddFlagsAndBuild(t *testing.T) {
 
 	t.Run("parses Docker feature flags", func(t *testing.T) {
 		t.Parallel()
+
 		fs := pflag.NewFlagSet("manager", pflag.ContinueOnError)
+
 		var opts Options
+
 		opts.AddFlags(fs)
 		require.NoError(t, fs.Parse([]string{
 			"--docker-runtime-class=kata-clh-runtime-rs",
@@ -73,10 +79,11 @@ func TestOptionsAddFlagsAndBuild(t *testing.T) {
 
 	t.Run("rejects invalid needy and docker flags", func(t *testing.T) {
 		t.Parallel()
-		_, err := (NeedyOptions{DaemonKVM: true}).Build()
-		assert.ErrorContains(t, err, "--needy-daemon-kvm requires --needy-kvm-resource")
 
-		_, err = (DockerOptions{DefaultStorage: "not-a-size"}).Build()
-		assert.ErrorContains(t, err, "--docker-default-storage")
+		_, err := (&NeedyOptions{DaemonKVM: true}).Build()
+		require.ErrorContains(t, err, "--needy-daemon-kvm requires --needy-kvm-resource")
+
+		_, err = (&DockerOptions{DefaultStorage: "not-a-size"}).Build()
+		require.ErrorContains(t, err, "--docker-default-storage")
 	})
 }

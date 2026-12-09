@@ -97,9 +97,11 @@ func (runner *Runner) Prepare(ctx context.Context, request RunRequest) (RunTarge
 	if request.RetentionPolicy != "" && request.RetentionPolicy != workspacesv1alpha1.WorkspaceRetentionPolicyRetain && request.RetentionPolicy != workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit {
 		return RunTarget{}, fmt.Errorf("unsupported Workspace retention policy %q", request.RetentionPolicy)
 	}
+
 	if request.Create && request.Workspace != "" {
-		return RunTarget{}, fmt.Errorf("workspace selection and creation are mutually exclusive")
+		return RunTarget{}, errors.New("workspace selection and creation are mutually exclusive")
 	}
+
 	if request.Create {
 		return runner.createTarget(ctx, request)
 	}
@@ -108,34 +110,44 @@ func (runner *Runner) Prepare(ctx context.Context, request RunRequest) (RunTarge
 	if workspaceName == "" {
 		workspaceName = request.DefaultWorkspace
 	}
+
 	if workspaceName != "" {
 		workspace := new(workspacesv1alpha1.Workspace)
+
 		key := client.ObjectKey{Name: workspaceName, Namespace: request.Namespace}
+
 		if err := runner.Client.Get(ctx, key, workspace); err != nil {
 			if apierrors.IsNotFound(err) {
 				return RunTarget{}, fmt.Errorf("workspace %q does not exist", workspaceName)
 			}
+
 			return RunTarget{}, fmt.Errorf("get Workspace %q: %w", workspaceName, err)
 		}
+
 		if !workspace.DeletionTimestamp.IsZero() {
 			return RunTarget{}, fmt.Errorf("workspace %q is being deleted", workspace.Name)
 		}
+
 		if workspace.Spec.IsTemporary() {
 			return RunTarget{}, fmt.Errorf("workspace %q is temporary and cannot be selected for another run", workspaceName)
 		}
+
 		if ready := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady); ready == nil || ready.Status != metav1.ConditionTrue {
 			if ready != nil && ready.Reason != "" {
 				return RunTarget{}, fmt.Errorf("workspace %q is not Ready: %s: %s", workspaceName, ready.Reason, ready.Message)
 			}
+
 			return RunTarget{}, fmt.Errorf("workspace %q is not Ready", workspaceName)
 		}
+
 		if err := runner.validateExistingTarget(ctx, workspace, request); err != nil {
 			return RunTarget{}, err
 		}
 
 		return RunTarget{Workspace: workspace}, nil
 	}
-	return RunTarget{}, fmt.Errorf("select an existing Workspace with exec or create one with run")
+
+	return RunTarget{}, errors.New("select an existing Workspace with exec or create one with run")
 }
 
 func (runner *Runner) validateExistingTarget(ctx context.Context, workspace *workspacesv1alpha1.Workspace, request RunRequest) error {
@@ -150,61 +162,77 @@ func (runner *Runner) validateExistingTarget(ctx context.Context, workspace *wor
 			return fmt.Errorf("workspace %q does not use WorkspaceEnvironment %q", workspace.Name, request.Environment)
 		}
 	}
+
 	for _, requirement := range request.Repositories {
 		found := false
+
 		for _, mount := range workspace.Spec.Mounts {
 			if mount.RepositoryRef != nil && mount.RepositoryRef.Name == requirement.Name {
 				found = true
 				break
 			}
+
 			if mount.WorktreeRef == nil {
 				continue
 			}
+
 			worktree := new(repositoriesv1alpha1.Worktree)
+
 			key := client.ObjectKey{Name: mount.WorktreeRef.Name, Namespace: workspace.Namespace}
+
 			if err := runner.Client.Get(ctx, key, worktree); err != nil {
 				return fmt.Errorf("get Workspace mounted Worktree %q: %w", mount.WorktreeRef.Name, err)
 			}
+
 			if worktree.Spec.RepositoryRef.Name == requirement.Name {
 				found = true
 				break
 			}
 		}
+
 		if !found {
 			return fmt.Errorf("workspace %q does not have a mount derived from Repository %q", workspace.Name, requirement.Name)
 		}
 	}
+
 	for _, requirement := range request.Worktrees {
 		found := false
+
 		for _, mount := range workspace.Spec.Mounts {
 			if mount.WorktreeRef != nil && mount.WorktreeRef.Name == requirement.Name {
 				found = true
 				break
 			}
 		}
+
 		if !found {
 			return fmt.Errorf("workspace %q does not mount Worktree %q", workspace.Name, requirement.Name)
 		}
 	}
+
 	for _, requirement := range request.AgentCredentialRefs {
 		if !containsLocalReference(workspace.Spec.AgentCredentialRefs, requirement) {
 			return fmt.Errorf("workspace %q does not reference AgentCredential %q", workspace.Name, requirement)
 		}
 	}
+
 	for _, requirement := range request.CredentialRefs {
 		if !containsLocalReference(workspace.Spec.CredentialRefs, requirement) {
 			return fmt.Errorf("workspace %q does not reference Credential %q", workspace.Name, requirement)
 		}
 	}
+
 	for name, required := range request.Resources.Limits {
 		available, exists := workspace.Spec.Resources.Limits[name]
 		if !exists {
 			available, exists = workspace.Spec.Resources.Requests[name]
 		}
+
 		if !exists || available.Cmp(required) < 0 {
 			return fmt.Errorf("workspace %q does not provide requested resource %s=%s", workspace.Name, name, required.String())
 		}
 	}
+
 	if request.GPU != nil {
 		return validateGPURequirement(workspace, *request.GPU)
 	}
@@ -219,15 +247,19 @@ func validateGPURequirement(workspace *workspacesv1alpha1.Workspace, required wo
 	if available == nil {
 		available = new(workspacesv1alpha1.WorkspaceGPU)
 	}
+
 	if required.Count > available.Count {
 		return fmt.Errorf("workspace %q does not provide requested GPU count %d", workspace.Name, required.Count)
 	}
+
 	if required.Memory != nil && (available.Memory == nil || available.Memory.Cmp(*required.Memory) < 0) {
 		return fmt.Errorf("workspace %q does not provide requested GPU memory %s", workspace.Name, required.Memory.String())
 	}
+
 	if required.Cores > available.Cores {
 		return fmt.Errorf("workspace %q does not provide requested GPU cores %d", workspace.Name, required.Cores)
 	}
+
 	return nil
 }
 
@@ -245,41 +277,53 @@ func (runner *Runner) workspaceName(request RunRequest) string {
 	if request.Name != "" {
 		return request.Name
 	}
+
 	prefix := request.NamePrefix
 	if prefix == "" {
 		prefix = "workspace"
 	}
+
 	nameGenerator := runner.NameGenerator
 	if nameGenerator == nil {
 		nameGenerator = GenerateSortableName
 	}
+
 	return nameGenerator(prefix)
 }
 
 func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (target RunTarget, returnedErr error) {
 	workspaceName := runner.workspaceName(request)
+
 	environmentName := request.Environment
 	if environmentName == "" {
 		environmentName = request.DefaultEnvironment
 	}
+
 	if environmentName == "" && request.Storage == nil {
 		request.Storage = &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("20Gi")}
 	}
+
 	if environmentName != "" {
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
+
 		key := client.ObjectKey{Name: environmentName, Namespace: request.Namespace}
+
 		if err := runner.Client.Get(ctx, key, environment); err != nil {
 			return RunTarget{}, fmt.Errorf("get WorkspaceEnvironment %q: %w", environmentName, err)
 		}
+
 		if !meta.IsStatusConditionTrue(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady) {
 			return RunTarget{}, fmt.Errorf("workspace environment %q is not Ready", environmentName)
 		}
+
 		if request.OS == "" {
 			request.OS = environment.Spec.OS
 		}
+
 		if len(request.NodeSelector) == 0 {
 			request.NodeSelector = environment.Spec.NodeSelector
 		}
+
 		if len(request.Tolerations) == 0 {
 			request.Tolerations = environment.Spec.Tolerations
 		}
@@ -289,26 +333,35 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 	mountNames := make(map[string]struct{})
 	generatedWorktrees := make([]*repositoriesv1alpha1.Worktree, 0, len(request.Repositories))
 	createdWorktrees := make([]*repositoriesv1alpha1.Worktree, 0, len(request.Repositories))
+
 	var createdWorkspace *workspacesv1alpha1.Workspace
+
 	defer func() {
 		returnedErr = runner.rollbackTarget(ctx, createdWorkspace, createdWorktrees, returnedErr)
 	}()
+
 	for _, source := range request.Repositories {
 		repository := new(repositoriesv1alpha1.Repository)
+
 		key := client.ObjectKey{Name: source.Name, Namespace: request.Namespace}
+
 		if err := runner.Client.Get(ctx, key, repository); err != nil {
 			return RunTarget{}, fmt.Errorf("get Repository %q: %w", source.Name, err)
 		}
+
 		if !meta.IsStatusConditionTrue(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady) {
 			return RunTarget{}, fmt.Errorf("repository %q is not Ready", source.Name)
 		}
+
 		mountName, mountPath, err := normalizedMount(source)
 		if err != nil {
 			return RunTarget{}, err
 		}
+
 		if _, exists := mountNames[mountName]; exists {
 			return RunTarget{}, fmt.Errorf("mount name %q is selected more than once", mountName)
 		}
+
 		mountNames[mountName] = struct{}{}
 		worktreeName := boundedDNSName(workspaceName + "-" + mountName)
 		worktree := &repositoriesv1alpha1.Worktree{
@@ -325,26 +378,35 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 			Name: mountName, Path: mountPath, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name},
 		})
 	}
+
 	for _, source := range request.Worktrees {
 		worktree := new(repositoriesv1alpha1.Worktree)
+
 		key := client.ObjectKey{Name: source.Name, Namespace: request.Namespace}
+
 		if err := runner.Client.Get(ctx, key, worktree); err != nil {
 			return RunTarget{}, fmt.Errorf("get Worktree %q: %w", source.Name, err)
 		}
+
 		if worktrees.MountsClosed(worktree) {
 			return RunTarget{}, fmt.Errorf("worktree %q is being deleted", worktree.Name)
 		}
+
 		if !meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady) {
 			return RunTarget{}, fmt.Errorf("worktree %q is not Ready", source.Name)
 		}
+
 		mountName, mountPath, err := normalizedMount(source)
 		if err != nil {
 			return RunTarget{}, err
 		}
+
 		if _, exists := mountNames[mountName]; exists {
 			return RunTarget{}, fmt.Errorf("mount name %q is selected more than once", mountName)
 		}
+
 		mountNames[mountName] = struct{}{}
+
 		mounts = append(mounts, workspacesv1alpha1.WorkspaceMount{
 			Name: mountName, Path: mountPath, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}, ReadOnly: source.ReadOnly,
 		})
@@ -379,15 +441,19 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 			workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
 		}
 	}
+
 	if environmentName != "" {
 		workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: environmentName}}
 	}
+
 	for _, name := range request.AgentCredentialRefs {
 		workspace.Spec.AgentCredentialRefs = append(workspace.Spec.AgentCredentialRefs, workspacesv1alpha1.LocalReference{Name: name})
 	}
+
 	for _, name := range request.CredentialRefs {
 		workspace.Spec.CredentialRefs = append(workspace.Spec.CredentialRefs, workspacesv1alpha1.LocalReference{Name: name})
 	}
+
 	if err := runner.preflightTarget(ctx, workspace, generatedWorktrees); err != nil {
 		return RunTarget{}, err
 	}
@@ -395,12 +461,16 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 	if err := runner.Client.Create(ctx, workspace); err != nil {
 		return RunTarget{}, fmt.Errorf("create Workspace %q: %w", workspace.Name, err)
 	}
+
 	createdWorkspace = workspace
+
 	for _, worktree := range generatedWorktrees {
 		worktrees.InitializeGenerated(workspace, worktree)
+
 		if err := runner.Client.Create(ctx, worktree); err != nil {
 			return RunTarget{}, fmt.Errorf("create generated Worktree %q: %w", worktree.Name, err)
 		}
+
 		createdWorktrees = append(createdWorktrees, worktree)
 	}
 
@@ -415,11 +485,13 @@ func (runner *Runner) preflightTarget(ctx context.Context, workspace *workspaces
 			return err
 		}
 	}
+
 	for _, worktree := range targets {
 		if err := volumeclaim.Preflight(ctx, runner.Client, worktree, volumeclaim.Worktree, 0); err != nil {
 			return err
 		}
 	}
+
 	return nil
 }
 
@@ -427,12 +499,14 @@ func (runner *Runner) rollbackTarget(ctx context.Context, workspace *workspacesv
 	if cause == nil {
 		return nil
 	}
+
 	cleanupContext := context.WithoutCancel(ctx)
 	if workspace != nil {
 		if err := runner.Client.Delete(cleanupContext, workspace); err != nil && !apierrors.IsNotFound(err) {
 			cause = errors.Join(cause, fmt.Errorf("delete Workspace %q after preparation failed: %w", workspace.Name, err))
 		}
 	}
+
 	for _, worktree := range targets {
 		if err := runner.Client.Delete(cleanupContext, worktree); err != nil && !apierrors.IsNotFound(err) {
 			cause = errors.Join(cause, fmt.Errorf("delete generated Worktree %q after preparation failed: %w", worktree.Name, err))
@@ -450,12 +524,14 @@ func normalizedMount(source MountRequest) (string, string, error) {
 			mountName = mountName[slash+1:]
 		}
 	}
+
 	mountPath := source.Path
 	if mountPath == "" {
 		mountPath = mountName
 	}
+
 	if mountName == "" || mountPath == "" {
-		return "", "", fmt.Errorf("mount name and path cannot be empty")
+		return "", "", errors.New("mount name and path cannot be empty")
 	}
 
 	return mountName, mountPath, nil
@@ -466,7 +542,9 @@ func GenerateSortableName(prefix string) string {
 	if _, err := rand.Read(random); err != nil {
 		panic(fmt.Sprintf("read cryptographic randomness: %v", err))
 	}
+
 	timestamp := strconv.FormatInt(time.Now().UTC().UnixMilli(), 36)
+
 	return boundedDNSName(strings.ToLower(prefix) + "-" + timestamp + hex.EncodeToString(random))
 }
 

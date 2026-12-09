@@ -56,23 +56,30 @@ func validateWorkspacePodMetadata(metadata *workspacesv1alpha1.WorkspacePodMetad
 	if metadata == nil {
 		return "", ""
 	}
+
 	reserved := make([]string, 0)
+
 	for _, key := range slices.Sorted(maps.Keys(metadata.Labels)) {
 		if workspacesv1alpha1.IsReservedPodMetadataKey(key) {
 			reserved = append(reserved, "label "+key)
 		}
 	}
+
 	for _, key := range slices.Sorted(maps.Keys(metadata.Annotations)) {
 		if workspacesv1alpha1.IsReservedPodMetadataKey(key) {
 			reserved = append(reserved, "annotation "+key)
 		}
 	}
+
 	if len(reserved) > 0 {
 		return reasonReservedPodMetadataKey, fmt.Sprintf("spec.podMetadata uses keys reserved for rc (%s prefix): %s", workspacesv1alpha1.ReservedPodMetadataDomain, strings.Join(reserved, ", "))
 	}
+
 	path := field.NewPath("spec", "podMetadata")
 	errs := metav1validation.ValidateLabels(metadata.Labels, path.Child("labels"))
+
 	errs = append(errs, apivalidation.ValidateAnnotations(metadata.Annotations, path.Child("annotations"))...)
+
 	if len(errs) > 0 {
 		return reasonInvalidPodMetadata, errs.ToAggregate().Error()
 	}
@@ -90,6 +97,7 @@ func applyWorkspacePodMetadata(pod *corev1.Pod, metadata *workspacesv1alpha1.Wor
 		desiredLabels = metadata.Labels
 		desiredAnnotations = metadata.Annotations
 	}
+
 	previous := appliedPodMetadata{}
 	if encoded := pod.Annotations[workspacePodMetadataAnnotation]; encoded != "" {
 		// An unreadable record only loses stale-key cleanup; desired keys still apply.
@@ -99,26 +107,32 @@ func applyWorkspacePodMetadata(pod *corev1.Pod, metadata *workspacesv1alpha1.Wor
 	labels, appliedLabels, labelsChanged := mergePodMetadataKeys(pod.Labels, previous.Labels, desiredLabels)
 	annotations, appliedAnnotations, annotationsChanged := mergePodMetadataKeys(pod.Annotations, previous.Annotations, desiredAnnotations)
 	record := ""
+
 	if len(appliedLabels) > 0 || len(appliedAnnotations) > 0 {
 		encoded, err := json.Marshal(appliedPodMetadata{Labels: appliedLabels, Annotations: appliedAnnotations})
 		if err == nil {
 			record = string(encoded)
 		}
 	}
+
 	if annotations[workspacePodMetadataAnnotation] != record {
 		annotationsChanged = true
+
 		if record == "" {
 			delete(annotations, workspacePodMetadataAnnotation)
 		} else {
 			if annotations == nil {
 				annotations = make(map[string]string)
 			}
+
 			annotations[workspacePodMetadataAnnotation] = record
 		}
 	}
+
 	if labelsChanged {
 		pod.Labels = labels
 	}
+
 	if annotationsChanged {
 		pod.Annotations = annotations
 	}
@@ -132,30 +146,40 @@ func applyWorkspacePodMetadata(pod *corev1.Pod, metadata *workspacesv1alpha1.Wor
 func mergePodMetadataKeys(current map[string]string, previous []string, desired map[string]string) (map[string]string, []string, bool) {
 	merged := maps.Clone(current)
 	changed := false
+
 	for _, key := range previous {
 		if workspacesv1alpha1.IsReservedPodMetadataKey(key) {
 			continue
 		}
+
 		if _, keep := desired[key]; keep {
 			continue
 		}
+
 		if _, exists := merged[key]; exists {
 			delete(merged, key)
+
 			changed = true
 		}
 	}
+
 	applied := make([]string, 0, len(desired))
+
 	for _, key := range slices.Sorted(maps.Keys(desired)) {
 		if workspacesv1alpha1.IsReservedPodMetadataKey(key) {
 			continue
 		}
+
 		applied = append(applied, key)
+
 		if value, exists := merged[key]; exists && value == desired[key] {
 			continue
 		}
+
 		if merged == nil {
 			merged = make(map[string]string, len(desired))
 		}
+
 		merged[key] = desired[key]
 		changed = true
 	}
@@ -167,12 +191,15 @@ func mergePodMetadataKeys(current map[string]string, previous []string, desired 
 // runtime Pod in place. Pod metadata is mutable, so this never restarts it.
 func (r *WorkspaceReconciler) reconcileRuntimePodMetadata(ctx context.Context, workspace *workspacesv1alpha1.Workspace, pod *corev1.Pod) error {
 	before := pod.DeepCopy()
+
 	if !applyWorkspacePodMetadata(pod, workspace.Spec.PodMetadata) {
 		return nil
 	}
+
 	if err := r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("update Workspace runtime Pod metadata: %w", err)
 	}
+
 	logf.FromContext(ctx).Info("Updated Workspace runtime Pod metadata", "name", pod.Name)
 
 	return nil

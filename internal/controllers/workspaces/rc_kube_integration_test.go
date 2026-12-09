@@ -48,11 +48,13 @@ var _ = Describe("Injected rc-kube", func() {
 		resolved, reason, _, err = reconciler.resolveWorkspaceDependencies(ctx, workspace, resolved)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(reason).To(BeEmpty())
+
 		resolved.homeClaimName = workspace.Name
 
 		pod, err := workspaceRuntimePod(workspace, resolved)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Create(ctx, pod)).To(Succeed(), "the API server accepts the install container and its mounts")
+
 		stored := new(corev1.Pod)
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), stored)).To(Succeed())
 		Expect(stored.Spec.InitContainers[0].Name).To(Equal(rcplatform.RCKubeInstallContainerName))

@@ -69,27 +69,34 @@ func (c *Config) Validate() error {
 	} else if err := c.EnvSpec.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("envSpec: %w", err))
 	}
+
 	if !c.Platform.OS.Valid() {
 		errs = append(errs, fmt.Errorf("platform.os: %q is invalid", c.Platform.OS))
 	}
+
 	if !c.Platform.Arch.Valid() {
 		errs = append(errs, fmt.Errorf("platform.arch: %q is invalid", c.Platform.Arch))
 	}
+
 	if c.LockMode != "" && !c.LockMode.Valid() {
 		errs = append(errs, fmt.Errorf("lockMode: %q is invalid", c.LockMode))
 	}
+
 	if c.Only != "" && !c.Only.Valid() {
 		errs = append(errs, fmt.Errorf("only: %q is invalid", c.Only))
 	}
+
 	if c.Registry != nil {
 		if err := c.Registry.Validate(); err != nil {
 			errs = append(errs, fmt.Errorf("registry.%w", err))
 		}
 	}
+
 	for _, id := range slices.Sorted(maps.Keys(c.BuildSecretFiles)) {
 		if strings.TrimSpace(id) == "" {
 			errs = append(errs, errors.New("buildSecretFiles: contains an empty secret ID"))
 		}
+
 		if strings.TrimSpace(c.BuildSecretFiles[id]) == "" {
 			errs = append(errs, fmt.Errorf("buildSecretFiles[%q]: must name a file", id))
 		}
@@ -103,11 +110,13 @@ func (c *Config) Validate() error {
 // secret files are not mounted.
 func (c *Config) ReadBuildSecrets() (map[string][]byte, error) {
 	secrets := make(map[string][]byte, len(c.BuildSecretFiles))
+
 	for _, id := range slices.Sorted(maps.Keys(c.BuildSecretFiles)) {
 		value, err := os.ReadFile(c.BuildSecretFiles[id])
 		if err != nil {
 			return nil, fmt.Errorf("read build secret %q: %w", id, err)
 		}
+
 		secrets[id] = value
 	}
 

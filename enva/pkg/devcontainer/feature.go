@@ -88,6 +88,7 @@ func ParseFeatureMetadata(data []byte) (*FeatureMetadata, error) {
 	if err := decodeJSONC(data, &meta); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", FeatureMetadataFile, err)
 	}
+
 	if strings.TrimSpace(meta.ID) == "" {
 		return nil, fmt.Errorf("%s is missing required field \"id\"", FeatureMetadataFile)
 	}
@@ -107,15 +108,19 @@ func (m *FeatureMetadata) CheckAllowed() error {
 	if m.Privileged != nil && *m.Privileged {
 		violations = append(violations, "privileged")
 	}
+
 	if len(m.CapAdd) > 0 {
 		violations = append(violations, "capAdd")
 	}
+
 	if len(m.SecurityOpt) > 0 {
 		violations = append(violations, "securityOpt")
 	}
+
 	if len(m.Mounts) > 0 {
 		violations = append(violations, "mounts")
 	}
+
 	if strings.TrimSpace(m.Entrypoint) != "" {
 		violations = append(violations, "entrypoint")
 	}
@@ -188,12 +193,14 @@ func (f Feature) Dependencies() []string {
 // Reference: https://containers.dev/implementors/features/#option-resolution
 func (f Feature) OptionEnv() map[string]string {
 	env := make(map[string]string)
+
 	if f.Metadata != nil {
 		for optName, def := range f.Metadata.Options {
 			key := NormalizeOptionName(optName)
 			if key == "" || def.Default == "" {
 				continue
 			}
+
 			env[key] = string(def.Default)
 		}
 	}
@@ -203,6 +210,7 @@ func (f Feature) OptionEnv() map[string]string {
 		if key == "" {
 			continue
 		}
+
 		switch v := val.(type) {
 		case string:
 			env[key] = v

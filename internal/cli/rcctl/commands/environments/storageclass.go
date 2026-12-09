@@ -53,10 +53,12 @@ func resolveDefaultStorageClass(ctx context.Context, clientset kubernetes.Interf
 	if err != nil {
 		return "", fmt.Errorf("list StorageClasses to choose one; pass --storage-class: %w", err)
 	}
+
 	drivers, err := clientset.StorageV1().CSIDrivers().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return "", fmt.Errorf("list CSIDrivers to choose a StorageClass; pass --storage-class: %w", err)
 	}
+
 	csiDrivers := lo.SliceToMap(drivers.Items, func(driver storagev1.CSIDriver) (string, bool) {
 		return driver.Name, true
 	})
@@ -64,9 +66,11 @@ func resolveDefaultStorageClass(ctx context.Context, clientset kubernetes.Interf
 		return class.Name, csiDrivers[class.Provisioner]
 	})
 	slices.Sort(candidates)
+
 	defaults := lo.Filter(classes.Items, func(class storagev1.StorageClass, _ int) bool {
 		return class.Annotations[defaultStorageClassAnnotation] == "true" || class.Annotations[betaDefaultStorageClassAnnotation] == "true"
 	})
+
 	choose := "pass --storage-class with one of: " + strings.Join(candidates, ", ")
 	if len(candidates) == 0 {
 		choose = "no StorageClass is provisioned by a CSI driver; install a CSI driver that can clone volumes and pass --storage-class"
@@ -80,6 +84,7 @@ func resolveDefaultStorageClass(ctx context.Context, clientset kubernetes.Interf
 			return class.Name
 		})
 		slices.Sort(names)
+
 		return "", fmt.Errorf("--storage-class is not set and the cluster has several default StorageClasses (%s); %s", strings.Join(names, ", "), choose)
 	case !csiDrivers[defaults[0].Provisioner]:
 		return "", fmt.Errorf("--storage-class is not set and the default StorageClass %q cannot clone volumes: its provisioner %s is not a CSI driver; %s",

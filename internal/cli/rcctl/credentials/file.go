@@ -54,21 +54,26 @@ func (importer *Importer) ImportProcess(ctx context.Context, request ImportProce
 	if validationErrors := validation.IsDNS1123Subdomain(request.Name); len(validationErrors) > 0 {
 		return ProcessImportResult{}, fmt.Errorf("invalid Credential name %q: %s", request.Name, validationErrors[0])
 	}
+
 	if len(request.Data) == 0 {
 		return ProcessImportResult{}, errors.New("credential file is empty")
 	}
+
 	if len(request.Data) > corev1.MaxSecretSize {
 		return ProcessImportResult{}, fmt.Errorf("credential file exceeds the Kubernetes Secret limit of %d bytes", corev1.MaxSecretSize)
 	}
+
 	if err := ValidateMountPath(request.MountPath); err != nil {
 		return ProcessImportResult{}, err
 	}
+
 	secretName := request.Name + "-file"
 	if len(secretName) > 253 {
 		return ProcessImportResult{}, fmt.Errorf("credential name %q is too long for its Secret", request.Name)
 	}
 
 	credential := &configsv1alpha1.Credential{ObjectMeta: metav1.ObjectMeta{Name: request.Name, Namespace: request.Namespace}}
+
 	credentialOperation, err := controllerutil.CreateOrUpdate(ctx, importer.client, credential, func() error {
 		credential.Spec = configsv1alpha1.CredentialSpec{
 			Type: configsv1alpha1.CredentialTypeProcess,
@@ -79,6 +84,7 @@ func (importer *Importer) ImportProcess(ctx context.Context, request ImportProce
 				Envs: append([]configsv1alpha1.CredentialEnv(nil), request.Envs...),
 			},
 		}
+
 		return nil
 	})
 	if err != nil {
@@ -86,16 +92,22 @@ func (importer *Importer) ImportProcess(ctx context.Context, request ImportProce
 	}
 
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: request.Namespace}}
+
 	secretOperation, err := controllerutil.CreateOrUpdate(ctx, importer.client, secret, func() error {
 		if secret.Labels == nil {
 			secret.Labels = make(map[string]string)
 		}
+
 		secret.Labels[managedByLabelName] = managedByRCCTL
+
 		secret.Type = corev1.SecretTypeOpaque
+
 		if secret.Data == nil {
 			secret.Data = make(map[string][]byte)
 		}
+
 		secret.Data[fileCredentialSecretKey] = append([]byte(nil), request.Data...)
+
 		return controllerutil.SetControllerReference(credential, secret, importer.scheme)
 	})
 	if err != nil {

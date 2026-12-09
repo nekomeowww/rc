@@ -35,6 +35,7 @@ func TestBuilderReadReplayActivation(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(tools, "pixi"), []byte(fakeShellHook), 0o755))
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
+
 	in := overlays.ReplayInput{
 		Overlay: envspec.OverlayRef{
 			Name: "py",

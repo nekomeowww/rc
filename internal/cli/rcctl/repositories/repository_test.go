@@ -186,6 +186,7 @@ func TestRepositoryClientCloneSetsLabels(t *testing.T) {
 	})
 
 	require.NoError(t, err)
+
 	persisted := new(repositoriesv1alpha1.Repository)
 	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(repository), persisted))
 	assert.Equal(t, labels, persisted.Labels, "copy --label values into metadata.labels")

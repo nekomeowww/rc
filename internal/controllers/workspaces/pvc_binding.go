@@ -34,11 +34,13 @@ func bindsOnFirstConsumer(ctx context.Context, reader client.Reader, claim *core
 	if claim.Status.Phase != corev1.ClaimPending || claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName == "" {
 		return false, nil
 	}
+
 	class := new(storagev1.StorageClass)
 	if err := reader.Get(ctx, client.ObjectKey{Name: *claim.Spec.StorageClassName}, class); err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil
 		}
+
 		return false, fmt.Errorf("get StorageClass %s: %w", *claim.Spec.StorageClassName, err)
 	}
 

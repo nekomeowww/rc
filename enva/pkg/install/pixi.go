@@ -40,25 +40,30 @@ func (i *Installer) installPixi(ctx context.Context, u plan.Unit, t Target) (_ *
 	if err != nil {
 		return nil, err
 	}
+
 	manifest := pixi.ManifestFile
 	if _, ok := u.Inputs[manifest]; !ok {
 		manifest = pixi.PyProjectFile
 	}
+
 	manifest = filepath.Join(dir, manifest)
 
 	configDir, err := os.MkdirTemp("", "enva-pixi-config-")
 	if err != nil {
 		return nil, err
 	}
+
 	defer func() {
 		err = errors.Join(err, os.RemoveAll(configDir))
 	}()
+
 	config, err := toml.Marshal(map[string]string{
 		"detached-environments": t.Dir,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode pixi config: %w", err)
 	}
+
 	configFile := filepath.Join(configDir, "config.toml")
 	if err := os.WriteFile(configFile, config, 0o644); err != nil {
 		return nil, err
@@ -69,12 +74,14 @@ func (i *Installer) installPixi(ctx context.Context, u plan.Unit, t Target) (_ *
 		"PIXI_CACHE_DIR":    filepath.Join(t.CacheDir, "pixi"),
 		"RATTLER_CACHE_DIR": filepath.Join(t.CacheDir, "rattler"),
 	})
+
 	args := []string{
 		"install",
 	}
 	if u.LockFile != "" {
 		args = append(args, "--locked")
 	}
+
 	args = append(args, "-e", u.Name, "--manifest-path", manifest)
 	if _, err := i.run(ctx, dir, env, "pixi", args...); err != nil {
 		return nil, err
@@ -91,12 +98,15 @@ func (i *Installer) installPixi(ctx context.Context, u plan.Unit, t Target) (_ *
 	if err != nil {
 		return nil, err
 	}
+
 	var hook struct {
 		EnvironmentVariables map[string]string `json:"environment_variables"`
 	}
+
 	if err := json.Unmarshal(out, &hook); err != nil {
 		return nil, fmt.Errorf("decode pixi shell-hook output: %w", err)
 	}
+
 	basePath, _ := activation.Lookup(env, pathVar)
 
 	return &activation.Activation{

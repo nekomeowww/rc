@@ -15,9 +15,11 @@ const transcriptTestNamespace = "transcript-test"
 
 func TestTranscriptResolverReadsEnvironmentDraftThenCurrent(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "environment", Namespace: transcriptTestNamespace},
 		Status:     workspacesv1alpha1.WorkspaceEnvironmentStatus{DraftVolumeClaimName: "draft", CurrentVolumeClaimName: "current"},

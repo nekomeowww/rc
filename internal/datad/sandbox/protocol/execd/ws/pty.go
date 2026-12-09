@@ -60,13 +60,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	cols := parseUint16(q.Get("cols"), 80)
 	rows := parseUint16(q.Get("rows"), 24)
+
 	cwd := strings.TrimSpace(q.Get("cwd"))
 	if cwd == "" {
 		cwd = h.workspaceDir
 	}
 
 	cmd := strings.TrimSpace(q.Get("cmd"))
+
 	var args []string
+
 	if cmd == "" {
 		if runtime.GOOS == "windows" {
 			cmd = "cmd.exe"
@@ -79,6 +82,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+
 	defer func() { _ = conn.Close() }()
 
 	info, sub, err := h.supervisor.StartDataPlaneProcess(r.Context(), rckube.DataPlaneProcessConfig{
@@ -99,12 +103,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
+
 		for {
 			msgType, payload, readErr := conn.ReadMessage()
 			if readErr != nil {
 				_, _ = h.supervisor.Stop(info.ID)
 				return
 			}
+
 			if msgType == websocket.TextMessage && len(payload) > 0 && payload[0] == '{' {
 				var ctrl controlMessage
 				if json.Unmarshal(payload, &ctrl) == nil && ctrl.Type == "resize" && ctrl.Cols > 0 && ctrl.Rows > 0 {
@@ -112,6 +118,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 			}
+
 			if len(payload) > 0 {
 				_ = h.supervisor.SendDataPlaneInput(info.PID, "", payload)
 			}
@@ -150,9 +157,11 @@ func parseUint16(raw string, fallback uint16) uint16 {
 	if raw == "" {
 		return fallback
 	}
+
 	v, err := strconv.ParseUint(raw, 10, 16)
 	if err != nil || v == 0 {
 		return fallback
 	}
+
 	return uint16(v)
 }

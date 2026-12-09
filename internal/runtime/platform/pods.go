@@ -1,6 +1,7 @@
 package rcplatform
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -54,8 +55,9 @@ const (
 // and the read-only mount for the containers that run them.
 func rcKubeInjection(image string) (corev1.Container, corev1.Volume, corev1.VolumeMount, error) {
 	if image == "" {
-		return corev1.Container{}, corev1.Volume{}, corev1.VolumeMount{}, fmt.Errorf("linux runtime Pods require an rc-kube image")
+		return corev1.Container{}, corev1.Volume{}, corev1.VolumeMount{}, errors.New("linux runtime Pods require an rc-kube image")
 	}
+
 	install := corev1.Container{
 		Name:  RCKubeInstallContainerName,
 		Image: image,
@@ -259,8 +261,10 @@ func lxcfsVolumes(dir string) ([]corev1.Volume, []corev1.VolumeMount) {
 	if dir == "" {
 		return nil, nil
 	}
+
 	kind := corev1.HostPathFile
 	volumes := make([]corev1.Volume, 0, len(lxcfsFiles))
+
 	mounts := make([]corev1.VolumeMount, 0, len(lxcfsFiles))
 	for _, file := range lxcfsFiles {
 		name := LXCFSVolumePrefix + strings.ReplaceAll(strings.TrimPrefix(file, "/"), "/", "-")
@@ -286,38 +290,50 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	if err := validateWorkspacePodIntent(runtime.os, intent); err != nil {
 		return nil, err
 	}
+
 	if runtime.os == Darwin {
 		return runtime.darwinWorkspacePod(intent)
 	}
+
 	volumes := make([]corev1.Volume, 0, len(intent.AdditionalVolumes)+4)
+
 	volumes = append(volumes, corev1.Volume{Name: homeVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim}}})
 	if intent.HotMountRoot != "" {
 		if runtime.os != corev1.Linux {
-			return nil, fmt.Errorf("hot Worktree mounts require a Linux runtime")
+			return nil, errors.New("hot Worktree mounts require a Linux runtime")
 		}
+
 		kind := corev1.HostPathDirectoryOrCreate
 		volumes = append(volumes,
 			corev1.Volume{Name: "hot-worktrees", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: intent.HotMountRoot + "/visible", Type: &kind}}},
 			corev1.Volume{Name: "hot-worktree-roots", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: intent.HotMountRoot + "/roots", Type: &kind}}},
 		)
 	}
+
 	lxcfsVolumeList, lxcfsMounts := lxcfsVolumes(intent.LXCFSDir)
 	volumes = append(volumes, slices.Clone(intent.AdditionalVolumes)...)
 	volumes = append(volumes, lxcfsVolumeList...)
 	volumes = append(volumes, corev1.Volume{Name: runtimeVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
-	var initContainers []corev1.Container
-	var rcKubeMounts []corev1.VolumeMount
+
+	var (
+		initContainers []corev1.Container
+		rcKubeMounts   []corev1.VolumeMount
+	)
+
 	if runtime.os == corev1.Linux {
 		install, volume, mount, err := rcKubeInjection(intent.RCKubeImage)
 		if err != nil {
 			return nil, err
 		}
+
 		initContainers = append(initContainers, install)
 		volumes = append(volumes, volume)
+
 		rcKubeMounts = append(rcKubeMounts, mount)
 		if intent.SeedHome {
 			initContainers = append(initContainers, runtime.seedHome(intent.Image, mount))
 		}
+
 		if intent.NeedyImage != "" {
 			install, volume, mount := needyInjection(intent.NeedyImage)
 			initContainers = append(initContainers, install)
@@ -325,8 +341,10 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 			rcKubeMounts = append(rcKubeMounts, mount)
 		}
 	}
+
 	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+5)
 	mounts = append(mounts, corev1.VolumeMount{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)})
+
 	if intent.HotMountRoot != "" {
 		propagation := corev1.MountPropagationHostToContainer
 		mounts = append(mounts,
@@ -334,6 +352,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 			corev1.VolumeMount{Name: "hot-worktree-roots", MountPath: runtime.MountPath("/mnt/rc/worktrees"), MountPropagation: &propagation},
 		)
 	}
+
 	mounts = append(mounts, slices.Clone(intent.AdditionalMounts)...)
 	dockerSharedMounts := slices.Clone(mounts)
 	mounts = append(mounts, lxcfsMounts...)
@@ -356,9 +375,11 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	if runtime.os == corev1.Linux && !intent.AutomountToken {
 		runtimeFlags = []string{"--" + processruntime.HideKubernetesEnvironmentFlag}
 	}
+
 	lifecycleCommandLine := func(encoded string) []string {
 		command := []string{runtime.layout.executable, lifecycleCommand}
 		command = append(command, runtimeFlags...)
+
 		return append(command, actionsArgument, encoded)
 	}
 
@@ -366,10 +387,12 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		if initializer.Image == "" {
 			return nil, fmt.Errorf("workspace initializer %s has no runtime image", initializer.Name)
 		}
+
 		encoded, err := lifecycle.Encode([]lifecycle.Action{initializer.Action})
 		if err != nil {
 			return nil, fmt.Errorf("encode Workspace initializer %s: %w", initializer.Name, err)
 		}
+
 		initContainers = append(initContainers, corev1.Container{
 			Name: initializer.Name, Image: initializer.Image,
 			Command:      lifecycleCommandLine(encoded),
@@ -379,36 +402,44 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	}
 
 	var containerLifecycle *corev1.Lifecycle
+
 	if len(intent.BeforeStop) > 0 {
 		encoded, err := lifecycle.Encode(intent.BeforeStop)
 		if err != nil {
 			return nil, fmt.Errorf("encode Workspace beforeStop actions: %w", err)
 		}
+
 		containerLifecycle = &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{
 			Command: lifecycleCommandLine(encoded),
 		}}}
 	}
 
 	serveArgs := []string{socketArgument, runtime.layout.endpoint, stateDirectoryArgument, runtime.join(runtime.layout.home, ".rc", "processes")}
+
 	serveArgs = append(serveArgs, runtimeFlags...)
 	if intent.TranscriptScope != "" {
 		serveArgs = append(serveArgs, "--transcript-scope", intent.TranscriptScope)
 	}
+
 	if intent.ActivationFile != "" {
 		serveArgs = append(serveArgs, "--"+processruntime.ActivationFileFlag, intent.ActivationFile)
 	}
+
 	if len(intent.Services) > 0 {
 		encoded, err := processruntime.EncodeServices(intent.Services)
 		if err != nil {
 			return nil, fmt.Errorf("encode Workspace services: %w", err)
 		}
+
 		serveArgs = append(serveArgs, servicesArgument, encoded)
 	}
+
 	dpPorts, dpArgs, dpVolumes, dpMounts := runtime.dataPlanePodWiring(intent.DataPlane)
 	serveArgs = append(serveArgs, dpArgs...)
 	volumes = append(volumes, dpVolumes...)
 	mounts = append(mounts, dpMounts...)
 	runtimeEnv := append(slices.Clone(intent.ServiceEnvironment), dockerEnv...)
+
 	container := corev1.Container{
 		Name:            runtimeContainerName,
 		Image:           intent.Image,
@@ -428,16 +459,19 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		for _, initializer := range intent.Initializers {
 			actions = append(actions, initializer.Action)
 		}
+
 		if len(actions) > 0 {
 			encoded, err := lifecycle.Encode(actions)
 			if err != nil {
 				return nil, fmt.Errorf("encode Windows Workspace initializers: %w", err)
 			}
+
 			container.Args = append(container.Command, container.Args...)
 			container.Args = append(container.Args, "--initialize-actions", encoded)
 		} else {
 			container.Args = append(container.Command, container.Args...)
 		}
+
 		container.Command = nil
 		initContainers = nil
 	}
@@ -448,6 +482,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 			initContainers, []corev1.Container{container}, volumes),
 	}
 	pod.Spec.PriorityClassName = intent.PriorityClassName
+
 	if runtime.os == corev1.Linux {
 		// Do not add the other Services of the namespace to the environment
 		// of Workspace processes.
@@ -464,15 +499,20 @@ func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
 	if cfg == nil {
 		return nil, nil, nil, nil
 	}
-	var ports []corev1.ContainerPort
-	var args []string
-	var volumes []corev1.Volume
-	var mounts []corev1.VolumeMount
+
+	var (
+		ports   []corev1.ContainerPort
+		args    []string
+		volumes []corev1.Volume
+		mounts  []corev1.VolumeMount
+	)
+
 	if !cfg.DisableExecd {
 		ep := cfg.ExecdPort
 		if ep == 0 {
 			ep = execdPort
 		}
+
 		ports = append(ports, corev1.ContainerPort{
 			Name:          execdPortName,
 			ContainerPort: ep,
@@ -480,11 +520,13 @@ func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
 		})
 		args = append(args, "--execd-listen", fmt.Sprintf(":%d", ep))
 	}
+
 	if !cfg.DisableEnvd {
 		port := cfg.Port
 		if port == 0 {
 			port = dataPlanePort
 		}
+
 		ports = append(ports, corev1.ContainerPort{
 			Name:          dataPlanePortName,
 			ContainerPort: port,
@@ -492,11 +534,13 @@ func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
 		})
 		args = append(args, "--data-plane-listen", fmt.Sprintf(":%d", port))
 	}
+
 	if cfg.EnableSSH {
 		sp := cfg.SSHPort
 		if sp == 0 {
 			sp = sshPort
 		}
+
 		ports = append(ports, corev1.ContainerPort{
 			Name:          sshPortName,
 			ContainerPort: sp,
@@ -504,6 +548,7 @@ func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
 		})
 		args = append(args, "--ssh-listen", fmt.Sprintf(":%d", sp))
 	}
+
 	if cfg.Insecure {
 		args = append(args, "--data-plane-insecure")
 	} else if cfg.GatewaySPIFFEID != "" && runtime.os == corev1.Linux {
@@ -511,10 +556,12 @@ func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
 		if socketDir == "" {
 			socketDir = providerspiffe.DefaultSocketDir
 		}
+
 		socketFile := cfg.SPIFFESocketFile
 		if socketFile == "" {
 			socketFile = providerspiffe.DefaultSocketFile
 		}
+
 		readOnly := true
 		volumes = append(volumes, corev1.Volume{
 			Name: spiffeVolumeName,
@@ -535,44 +582,52 @@ func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
 			"--gateway-spiffe-id", cfg.GatewaySPIFFEID,
 		)
 	}
+
 	return ports, args, volumes, mounts
 }
 
 func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, error) {
 	if len(intent.Services) > 0 {
-		return nil, fmt.Errorf("darwin Workspace runtimes do not support services")
+		return nil, errors.New("darwin Workspace runtimes do not support services")
 	}
 	// TODO: a Darwin runtime mounts no ConfigMap to read an activation file
 	// from. Pass the activation another way once Darwin Workspaces support
 	// environments.
 	if intent.ActivationFile != "" {
-		return nil, fmt.Errorf("darwin Workspace runtimes do not support activation files")
+		return nil, errors.New("darwin Workspace runtimes do not support activation files")
 	}
+
 	if intent.HomeHostPath == "" {
-		return nil, fmt.Errorf("darwin Workspace home host path is required")
+		return nil, errors.New("darwin Workspace home host path is required")
 	}
+
 	hostPathType := corev1.HostPathDirectoryOrCreate
 	volumes := []corev1.Volume{{Name: homeVolumeName, VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{
 		Path: intent.HomeHostPath, Type: &hostPathType,
 	}}}}
 	mounts := []corev1.VolumeMount{{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)}}
+
 	actions := make([]lifecycle.Action, 0, len(intent.Initializers))
 	for _, initializer := range intent.Initializers {
 		actions = append(actions, initializer.Action)
 	}
+
 	encoded, err := lifecycle.Encode(actions)
 	if err != nil {
 		return nil, fmt.Errorf("encode Darwin Workspace initializers: %w", err)
 	}
+
 	stateDirectory := runtime.join(runtime.layout.home, ".rc", "processes")
 	logPath := runtime.join(runtime.layout.home, ".rc", "rc-kube.log")
 	quotedExec := shellescape.Quote(runtime.layout.executable)
 	quotedEndpoint := shellescape.Quote(runtime.layout.endpoint)
 	quotedStateDir := shellescape.Quote(stateDirectory)
+
 	startup := fmt.Sprintf("set -eu\nmkdir -p %s %s\n", shellescape.Quote(runtime.layout.run), quotedStateDir)
 	if len(actions) > 0 {
 		startup += fmt.Sprintf("%s %s %s %s\n", quotedExec, lifecycleCommand, actionsArgument, shellescape.Quote(encoded))
 	}
+
 	startup += fmt.Sprintf(
 		"if ! %[1]s health %[2]s %[3]s >/dev/null 2>&1; then\n  nohup %[1]s %[4]s %[2]s %[3]s %[5]s %[6]s >%[7]s 2>&1 </dev/null &\nfi\nattempt=0\nuntil %[1]s health %[2]s %[3]s >/dev/null 2>&1; do\n  attempt=$((attempt + 1))\n  [ \"$attempt\" -lt 8 ] || exit 1\n  sleep 1\ndone\n",
 		quotedExec,
@@ -587,15 +642,18 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Po
 	containerLifecycle := &corev1.Lifecycle{PostStart: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{
 		Command: []string{unixShellExecutable, "-c", startup},
 	}}}
+
 	if len(intent.BeforeStop) > 0 {
 		beforeStop, encodeErr := lifecycle.Encode(intent.BeforeStop)
 		if encodeErr != nil {
 			return nil, fmt.Errorf("encode Darwin Workspace beforeStop actions: %w", encodeErr)
 		}
+
 		containerLifecycle.PreStop = &corev1.LifecycleHandler{Exec: &corev1.ExecAction{
 			Command: []string{runtime.layout.executable, lifecycleCommand, actionsArgument, beforeStop},
 		}}
 	}
+
 	container := corev1.Container{
 		Name: runtimeContainerName, Image: intent.Image, Resources: intent.Resources,
 		Env: []corev1.EnvVar{{Name: darwinExecArgvEnv, Value: "1"}}, VolumeMounts: mounts, Lifecycle: containerLifecycle,
@@ -640,9 +698,12 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 		{Name: runtimeVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 	}
 	mounts := []corev1.VolumeMount{{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)}, {Name: runtimeVolumeName, MountPath: runtime.MountPath(runtime.layout.run)}}
+
 	var env []corev1.EnvVar
+
 	if intent.PrefixPath != "" {
 		prefixPath := runtime.MountPath(intent.PrefixPath)
+
 		volumes = append(volumes, corev1.Volume{Name: editorHomeVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 		mounts = []corev1.VolumeMount{
 			{Name: homeVolumeName, MountPath: prefixPath},
@@ -651,7 +712,9 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 		}
 		env = append(env, corev1.EnvVar{Name: processruntime.PrefixVariable, Value: prefixPath})
 	}
+
 	env = append(env, intent.Env...)
+
 	container := corev1.Container{
 		Name:            runtimeContainerName,
 		Image:           intent.Image,
@@ -667,7 +730,9 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 	if intent.TranscriptScope != "" {
 		container.Args = append(container.Args, "--transcript-scope", intent.TranscriptScope)
 	}
+
 	var initContainers []corev1.Container
+
 	if runtime.os == corev1.Windows {
 		// TODO: snapshot the files of Windows edit sessions once Windows
 		// editors run an injected rc-kube. Until then they run the rc-kube
@@ -682,10 +747,12 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 		runAsRoot, runAsRootGroup := int64(0), int64(0)
 		runAsNonRoot, disallowPrivilegeEscalation, allowPrivilegeEscalation := false, false, true
 		container.SecurityContext = &corev1.SecurityContext{AllowPrivilegeEscalation: &allowPrivilegeEscalation}
+
 		install, volume, mount, err := rcKubeInjection(intent.RCKubeImage)
 		if err != nil {
 			return nil, err
 		}
+
 		volumes = append(volumes, volume)
 		container.VolumeMounts = append(container.VolumeMounts, mount)
 		initContainers = []corev1.Container{install, {
@@ -723,8 +790,9 @@ type TranscriptPodIntent struct {
 // TranscriptReaderPod compiles a placement-correct, read-only helper Pod.
 func (runtime Runtime) TranscriptReaderPod(intent TranscriptPodIntent) (*corev1.Pod, error) {
 	if intent.ProcessID == "" {
-		return nil, fmt.Errorf("transcript process ID is required")
+		return nil, errors.New("transcript process ID is required")
 	}
+
 	automount := false
 	container := corev1.Container{
 		Name: "reader", Image: intent.Image,
@@ -733,6 +801,7 @@ func (runtime Runtime) TranscriptReaderPod(intent TranscriptPodIntent) (*corev1.
 		SecurityContext: runtimepolicy.ContainerSecurityContext(runtime.os),
 	}
 	volumes := []corev1.Volume{{Name: homeVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim, ReadOnly: true}}}}
+
 	return &corev1.Pod{
 		ObjectMeta: *intent.Metadata.DeepCopy(),
 		Spec:       runtime.podSpec("", &automount, corev1.RestartPolicyNever, nil, []corev1.Container{container}, volumes),
@@ -767,6 +836,7 @@ func (runtime Runtime) podSpec(serviceAccount string, automount *bool, restart c
 	if runtime.os != Darwin {
 		spec.OS = &corev1.PodOS{Name: runtime.os}
 	}
+
 	return spec
 }
 
@@ -793,6 +863,7 @@ func DefaultResizePolicy(policy []corev1.ContainerResizePolicy) []corev1.Contain
 func mapsClone(input map[string]string) map[string]string {
 	output := make(map[string]string, len(input))
 	maps.Copy(output, input)
+
 	return output
 }
 
@@ -800,5 +871,6 @@ func affinityClone(input *corev1.Affinity) *corev1.Affinity {
 	if input == nil {
 		return nil
 	}
+
 	return input.DeepCopy()
 }

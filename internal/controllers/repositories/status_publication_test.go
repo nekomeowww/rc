@@ -38,6 +38,7 @@ func statusTime(minute int) metav1.Time {
 
 func runningWorktreeExec(t *testing.T, scheme *runtime.Scheme) (*repositoriesv1alpha1.WorktreeExec, *batchv1.Job) {
 	t.Helper()
+
 	exec := &repositoriesv1alpha1.WorktreeExec{
 		ObjectMeta: metav1.ObjectMeta{Name: statusExecName, Namespace: ownershipNamespace, UID: "exec-uid"},
 		Spec:       repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: ownershipWorktreeName}, Command: []string{statusNoopCommand}},
@@ -47,6 +48,7 @@ func runningWorktreeExec(t *testing.T, scheme *runtime.Scheme) (*repositoriesv1a
 	}
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: statusExecName, Namespace: ownershipNamespace}}
 	require.NoError(t, controllerutil.SetControllerReference(exec, job, scheme))
+
 	return exec, job
 }
 
@@ -82,6 +84,7 @@ func TestWorktreeExecRecordsCompletedAtOnce(t *testing.T) {
 
 			_, err := r.Reconcile(ctx, request)
 			require.NoError(t, err)
+
 			current := new(repositoriesv1alpha1.WorktreeExec)
 			require.NoError(t, kube.Get(ctx, request.NamespacedName, current))
 			require.NotNil(t, current.Status.CompletedAt)
@@ -110,6 +113,7 @@ func TestWorktreeExecJobLostRecordsCompletedAt(t *testing.T) {
 
 	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)})
 	require.NoError(t, err)
+
 	current := new(repositoriesv1alpha1.WorktreeExec)
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(exec), current))
 	assert.True(t, meta.IsStatusConditionFalse(current.Status.Conditions, repositoriesv1alpha1.WorktreeExecConditionSucceeded))
@@ -129,9 +133,11 @@ func TestWorktreeExecBackfillsCompletedAtFromSucceededCondition(t *testing.T) {
 	for range 2 {
 		_, err := r.Reconcile(ctx, request)
 		require.NoError(t, err)
+
 		current := new(repositoriesv1alpha1.WorktreeExec)
 		require.NoError(t, kube.Get(ctx, request.NamespacedName, current))
 		require.NotNil(t, current.Status.CompletedAt)
+
 		want := statusTime(9)
 		assert.True(t, current.Status.CompletedAt.Equal(&want), "backfill keeps the original result time")
 	}
@@ -153,6 +159,7 @@ func TestRepositoryExecCompletedAt(t *testing.T) {
 		Conditions:     []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: statusTime(3)}},
 	}}
 	require.NoError(t, controllerutil.SetControllerReference(running, job, scheme))
+
 	legacy := newExec("legacy", metav1.Condition{Type: repositoriesv1alpha1.RepositoryExecConditionSucceeded, Status: metav1.ConditionFalse, Reason: "CommandFailed", LastTransitionTime: statusTime(4)})
 	legacy.Status.JobName = ""
 	kube := indexedFake(scheme).WithStatusSubresource(running, legacy, job).WithObjects(running, legacy, job).Build()
@@ -165,6 +172,7 @@ func TestRepositoryExecCompletedAt(t *testing.T) {
 		for range 2 {
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(scenario.exec)})
 			require.NoError(t, err)
+
 			current := new(repositoriesv1alpha1.RepositoryExec)
 			require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(scenario.exec), current))
 			require.NotNil(t, current.Status.CompletedAt, scenario.exec.Name)
@@ -176,13 +184,16 @@ func TestRepositoryExecCompletedAt(t *testing.T) {
 func deletionBlocked(t *testing.T, kube client.Client, object client.Object) *metav1.Condition {
 	t.Helper()
 	require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(object), object))
+
 	switch typed := object.(type) {
 	case *repositoriesv1alpha1.Worktree:
 		return meta.FindStatusCondition(typed.Status.Conditions, repositoriesv1alpha1.WorktreeConditionDeletionBlocked)
 	case *repositoriesv1alpha1.Repository:
 		return meta.FindStatusCondition(typed.Status.Conditions, repositoriesv1alpha1.RepositoryConditionDeletionBlocked)
 	}
+
 	t.Fatalf("unexpected object %T", object)
+
 	return nil
 }
 
@@ -203,6 +214,7 @@ func TestWorktreeDeletionBlockedNamesBlockers(t *testing.T) {
 	}
 	writer := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "busy-exec", UID: "busy-exec-uid", Mode: worktrees.Write}
 	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
+
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "reader", Namespace: ownershipNamespace},
 		Spec:       corev1.PodSpec{Volumes: []corev1.Volume{{Name: statusVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}}},
@@ -222,6 +234,7 @@ func TestWorktreeDeletionBlockedNamesBlockers(t *testing.T) {
 	assert.Nil(t, deletionBlocked(t, kube, worktree), "DeletionBlocked is written only while deleting")
 
 	require.NoError(t, kube.Delete(ctx, worktree))
+
 	steps := []struct {
 		reason  string
 		message string
@@ -252,6 +265,7 @@ func TestWorktreeDeletionBlockedNamesBlockers(t *testing.T) {
 		_, err = r.Reconcile(ctx, request)
 		require.NoError(t, err)
 	}
+
 	assert.Nil(t, deletionBlocked(t, kube, worktree))
 	assert.NotContains(t, worktree.Finalizers, worktreeDeletionFinalizer)
 }

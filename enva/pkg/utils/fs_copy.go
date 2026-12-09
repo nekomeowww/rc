@@ -14,6 +14,7 @@ func CopyFile(dst, src string, perm fs.FileMode) error {
 	if err != nil {
 		return err
 	}
+
 	defer func() {
 		_ = in.Close()
 	}()
@@ -22,6 +23,7 @@ func CopyFile(dst, src string, perm fs.FileMode) error {
 	if err != nil {
 		return err
 	}
+
 	_, err = io.Copy(out, in)
 
 	return errors.Join(err, out.Close())

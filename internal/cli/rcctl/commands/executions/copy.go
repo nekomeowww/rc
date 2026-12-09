@@ -63,17 +63,21 @@ func newCopyCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if (source.workspace == "") == (destination.workspace == "") {
 				return errors.New("exactly one of SOURCE and DESTINATION must be WORKSPACE:PATH")
 			}
+
 			remote := source
 			if remote.workspace == "" {
 				remote = destination
 			}
+
 			if remote.path == "" {
 				return fmt.Errorf("%s: name a path after the colon", remote.workspace)
 			}
+
 			processes, namespace, err := processClient(kubeconfigFlags)
 			if err != nil {
 				return err
 			}
+
 			target, err := processInventory(processes).RuntimeTarget(cmd.Context(), workspaceservice.InventoryTarget{
 				Namespace: namespace,
 				Kind:      workspacesv1alpha1.WorkspaceExecTargetWorkspace,
@@ -82,24 +86,33 @@ func newCopyCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
 			reader, writer := io.Pipe()
+
 			if source.workspace != "" {
 				go func() {
 					_ = writer.CloseWithError(processes.Runtime.CopyFrom(cmd.Context(), target, source.path, writer))
 				}()
+
 				err := filecopy.Unpack(reader, destination.path)
 				_ = reader.CloseWithError(err)
+
 				return err
 			}
+
 			if _, err := os.Lstat(source.path); err != nil {
 				return err
 			}
+
 			packed := make(chan error, 1)
+
 			go func() {
 				err := filecopy.Pack(writer, source.path)
 				packed <- err
+
 				_ = writer.CloseWithError(err)
 			}()
+
 			err = processes.Runtime.CopyTo(cmd.Context(), target, destination.path, reader)
 			_ = reader.CloseWithError(err)
 			// A local read failure truncates the stream; report it rather than
@@ -108,6 +121,7 @@ func newCopyCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if packErr := <-packed; packErr != nil && !errors.Is(packErr, io.ErrClosedPipe) && (err == nil || !errors.Is(packErr, err)) {
 				return fmt.Errorf("read %s: %w", source.path, packErr)
 			}
+
 			return err
 		},
 	}

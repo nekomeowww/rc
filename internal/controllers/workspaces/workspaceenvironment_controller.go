@@ -56,6 +56,7 @@ const (
 // WorkspaceEnvironmentReconciler reconciles committed Environment home state.
 type WorkspaceEnvironmentReconciler struct {
 	client.Client
+
 	// APIReader bypasses the informer cache for reads that must not lag behind
 	// a client write (such as the pending commit ConfigMap written just before
 	// spec.commit is incremented). Falls back to Client when nil.
@@ -97,12 +98,149 @@ type clientsetPodLogs struct {
 
 func (logs clientsetPodLogs) OpenContainerLog(ctx context.Context, namespace, pod, container string) (io.ReadCloser, error) {
 	tail := int64(applyResultLogTailLines)
+
 	stream, err := logs.clientset.CoreV1().Pods(namespace).GetLogs(pod, &corev1.PodLogOptions{Container: container, TailLines: &tail}).Stream(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("open the log of container %s of Pod %s: %w", container, pod, err)
 	}
 
 	return stream, nil
+}
+
+// SetupWithManager sets up the controller with the Manager.
+func (r *WorkspaceEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames); err != nil {
+		return err
+	}
+
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.WorkspaceEnvironment{}, environmentEnvSpecSourceIndex, environmentEnvSpecSourceNames); err != nil {
+		return err
+	}
+
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&workspacesv1alpha1.WorkspaceEnvironment{}).
+		Owns(&corev1.PersistentVolumeClaim{}).
+		Owns(&corev1.Pod{}).
+		Owns(&corev1.ConfigMap{}).
+		Watches(&workspacesv1alpha1.WorkspaceExec{}, handler.EnqueueRequestsFromMapFunc(environmentForProcess)).
+		// A Workspace that releases a pinned revision lets it be collected.
+		Watches(&workspacesv1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(environmentsForWorkspace)).
+		// A change to the EnvSpec ConfigMap of spec.envSpec starts a build.
+		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.environmentsForEnvSpecSource)).
+		Named("workspaces-workspaceenvironment").
+		Complete(r)
+}
+
+func (r *WorkspaceEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	// retryAfter is when a failed build that looks transient is retried.
+	var retryAfter time.Duration
+	defer func() {
+		if err == nil && retryAfter > 0 && (result.RequeueAfter == 0 || retryAfter < result.RequeueAfter) {
+			result.RequeueAfter = retryAfter
+		}
+	}()
+
+	log := logf.FromContext(ctx)
+
+	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
+	if err := r.Get(ctx, req.NamespacedName, environment); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+
+	if reason, message := r.checkEnvironmentRuntime(environment); reason != "" {
+		return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName,
+			environment.Status.CurrentRevision, environment.Status.CurrentImage, environment.Status.CurrentVolumeClaimName,
+			metav1.ConditionFalse, reason, message, nil)
+	}
+
+	commitHandled, err := r.reconcileEnvironmentCommit(ctx, environment)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if commitHandled {
+		return ctrl.Result{}, nil
+	}
+
+	result, handled, err := r.reconcileEditorLifecycle(ctx, environment)
+	if err != nil || handled {
+		return result, err
+	}
+
+	if environment.Spec.EnvSpec != nil {
+		var handled bool
+		if handled, retryAfter, err = r.reconcileEnvSpecEnvironment(ctx, environment); err != nil || handled {
+			return ctrl.Result{}, err
+		}
+	}
+
+	if err := r.reconcileEnvironmentActivation(ctx, environment); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	revision := environment.Status.CurrentRevision
+	if revision == 0 {
+		revision = 1
+	}
+
+	claimName, claim, err := volumeclaim.Resolve(ctx, r.Client, environment, volumeclaim.EnvironmentCurrent, revision, environment.Status.CurrentVolumeClaimName)
+	if volumeclaim.IsConflict(err) {
+		return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName, revision, environment.Status.CurrentImage, environment.Status.CurrentVolumeClaimName, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error(),
+			storageReadyCondition(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error()))
+	}
+
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("get WorkspaceEnvironment current PersistentVolumeClaim: %w", err)
+	}
+
+	committedImage := environment.Status.CurrentImage
+	if committedImage == "" {
+		committedImage = r.environmentImage(environment)
+	}
+
+	if claim == nil && environment.Status.CurrentVolumeClaimName != "" {
+		// A recorded current PVC holds the committed revision. Recreating it
+		// would silently replace committed content with an empty volume.
+		message := fmt.Sprintf("Environment current PVC %s is missing; restore it or recreate the Environment", claimName)
+
+		return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName, revision, committedImage, claimName, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message,
+			storageReadyCondition(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message))
+	}
+
+	if claim == nil {
+		claim = environmentVolumeClaim(environment, claimName, "")
+		if err := controllerutil.SetControllerReference(environment, claim, r.Scheme); err != nil {
+			return ctrl.Result{}, fmt.Errorf("set WorkspaceEnvironment owner on PersistentVolumeClaim: %w", err)
+		}
+
+		if err := r.Create(ctx, claim); err != nil {
+			return ctrl.Result{}, fmt.Errorf("create WorkspaceEnvironment current PersistentVolumeClaim: %w", err)
+		}
+
+		log.Info("Created WorkspaceEnvironment current PersistentVolumeClaim", "name", claim.Name)
+
+		return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName, revision, committedImage, claim.Name, metav1.ConditionFalse, "Provisioning", "Current volume is provisioning",
+			storageReadyCondition(metav1.ConditionFalse, "Provisioning", "Current volume is provisioning"))
+	}
+
+	if !environmentStorageShapeMatches(claim, environment.Spec.Storage) {
+		return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName, revision, committedImage, claim.Name, metav1.ConditionFalse, "VolumeClaimSpecChanged", "Changing committed Environment storage is not supported",
+			storageReadyCondition(metav1.ConditionFalse, "VolumeClaimSpecChanged", "Changing committed Environment storage is not supported"))
+	}
+
+	if claim.Status.Phase != corev1.ClaimBound {
+		if failureReason, failureMessage, failureErr := (&WorkspaceReconciler{Client: r.Client}).persistentVolumeClaimFailure(ctx, claim); failureErr != nil {
+			return ctrl.Result{}, failureErr
+		} else if failureReason != "" {
+			return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName, revision, committedImage, claim.Name, metav1.ConditionFalse, failureReason, failureMessage,
+				storageReadyCondition(metav1.ConditionFalse, failureReason, failureMessage))
+		}
+
+		return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName, revision, committedImage, claim.Name, metav1.ConditionFalse, "Provisioning", "Current volume is provisioning",
+			storageReadyCondition(metav1.ConditionFalse, "Provisioning", "Current volume is provisioning"))
+	}
+
+	return ctrl.Result{}, r.finalizeBoundEnvironment(ctx, req.NamespacedName, environment, revision, committedImage, claim)
 }
 
 // apiReader returns the uncached API reader when configured, falling back to
@@ -128,6 +266,7 @@ func (r *WorkspaceEnvironmentReconciler) checkEnvironmentRuntime(environment *wo
 	}}); err != nil {
 		return runtimePlatformCondition(err)
 	}
+
 	if r.environmentImage(environment) == "" {
 		return reasonImageRequired, "spec.image is empty and the controller has no runner image for this OS; set spec.image"
 	}
@@ -160,101 +299,6 @@ func (r *WorkspaceEnvironmentReconciler) environmentImage(environment *workspace
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch
 
-func (r *WorkspaceEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
-	// retryAfter is when a failed build that looks transient is retried.
-	var retryAfter time.Duration
-	defer func() {
-		if err == nil && retryAfter > 0 && (result.RequeueAfter == 0 || retryAfter < result.RequeueAfter) {
-			result.RequeueAfter = retryAfter
-		}
-	}()
-	log := logf.FromContext(ctx)
-	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-	if err := r.Get(ctx, req.NamespacedName, environment); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	if reason, message := r.checkEnvironmentRuntime(environment); reason != "" {
-		return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName,
-			environment.Status.CurrentRevision, environment.Status.CurrentImage, environment.Status.CurrentVolumeClaimName,
-			metav1.ConditionFalse, reason, message, nil)
-	}
-	commitHandled, err := r.reconcileEnvironmentCommit(ctx, environment)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if commitHandled {
-		return ctrl.Result{}, nil
-	}
-	result, handled, err := r.reconcileEditorLifecycle(ctx, environment)
-	if err != nil || handled {
-		return result, err
-	}
-	if environment.Spec.EnvSpec != nil {
-		var handled bool
-		if handled, retryAfter, err = r.reconcileEnvSpecEnvironment(ctx, environment); err != nil || handled {
-			return ctrl.Result{}, err
-		}
-	}
-
-	if err := r.reconcileEnvironmentActivation(ctx, environment); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	revision := environment.Status.CurrentRevision
-	if revision == 0 {
-		revision = 1
-	}
-	claimName, claim, err := volumeclaim.Resolve(ctx, r.Client, environment, volumeclaim.EnvironmentCurrent, revision, environment.Status.CurrentVolumeClaimName)
-	if volumeclaim.IsConflict(err) {
-		return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName, revision, environment.Status.CurrentImage, environment.Status.CurrentVolumeClaimName, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error(),
-			storageReadyCondition(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error()))
-	}
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("get WorkspaceEnvironment current PersistentVolumeClaim: %w", err)
-	}
-	committedImage := environment.Status.CurrentImage
-	if committedImage == "" {
-		committedImage = r.environmentImage(environment)
-	}
-
-	if claim == nil && environment.Status.CurrentVolumeClaimName != "" {
-		// A recorded current PVC holds the committed revision. Recreating it
-		// would silently replace committed content with an empty volume.
-		message := fmt.Sprintf("Environment current PVC %s is missing; restore it or recreate the Environment", claimName)
-		return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName, revision, committedImage, claimName, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message,
-			storageReadyCondition(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message))
-	}
-	if claim == nil {
-		claim = environmentVolumeClaim(environment, claimName, "")
-		if err := controllerutil.SetControllerReference(environment, claim, r.Scheme); err != nil {
-			return ctrl.Result{}, fmt.Errorf("set WorkspaceEnvironment owner on PersistentVolumeClaim: %w", err)
-		}
-		if err := r.Create(ctx, claim); err != nil {
-			return ctrl.Result{}, fmt.Errorf("create WorkspaceEnvironment current PersistentVolumeClaim: %w", err)
-		}
-		log.Info("Created WorkspaceEnvironment current PersistentVolumeClaim", "name", claim.Name)
-
-		return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName, revision, committedImage, claim.Name, metav1.ConditionFalse, "Provisioning", "Current volume is provisioning",
-			storageReadyCondition(metav1.ConditionFalse, "Provisioning", "Current volume is provisioning"))
-	}
-	if !environmentStorageShapeMatches(claim, environment.Spec.Storage) {
-		return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName, revision, committedImage, claim.Name, metav1.ConditionFalse, "VolumeClaimSpecChanged", "Changing committed Environment storage is not supported",
-			storageReadyCondition(metav1.ConditionFalse, "VolumeClaimSpecChanged", "Changing committed Environment storage is not supported"))
-	}
-	if claim.Status.Phase != corev1.ClaimBound {
-		if failureReason, failureMessage, failureErr := (&WorkspaceReconciler{Client: r.Client}).persistentVolumeClaimFailure(ctx, claim); failureErr != nil {
-			return ctrl.Result{}, failureErr
-		} else if failureReason != "" {
-			return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName, revision, committedImage, claim.Name, metav1.ConditionFalse, failureReason, failureMessage,
-				storageReadyCondition(metav1.ConditionFalse, failureReason, failureMessage))
-		}
-		return ctrl.Result{}, r.setEnvironmentStatus(ctx, req.NamespacedName, revision, committedImage, claim.Name, metav1.ConditionFalse, "Provisioning", "Current volume is provisioning",
-			storageReadyCondition(metav1.ConditionFalse, "Provisioning", "Current volume is provisioning"))
-	}
-
-	return ctrl.Result{}, r.finalizeBoundEnvironment(ctx, req.NamespacedName, environment, revision, committedImage, claim)
-}
-
 func (r *WorkspaceEnvironmentReconciler) finalizeBoundEnvironment(
 	ctx context.Context,
 	key types.NamespacedName,
@@ -267,13 +311,16 @@ func (r *WorkspaceEnvironmentReconciler) finalizeBoundEnvironment(
 	if err != nil {
 		return err
 	}
+
 	if err := r.setEnvironmentStatus(ctx, key, revision, committedImage, claim.Name, metav1.ConditionTrue, "EnvironmentReady", "Current Environment revision is ready",
 		storageReadyCondition(metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, fmt.Sprintf("Environment current PVC %s is bound", claim.Name))); err != nil {
 		return err
 	}
+
 	if err := r.setEnvironmentStorageResizeStatus(ctx, key, storageCapacity, storageResizeCond); err != nil {
 		return err
 	}
+
 	if err := r.reconcileSystemImageCondition(ctx, key); err != nil {
 		return err
 	}
@@ -285,16 +332,21 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorLifecycle(ctx context.Co
 	if environment.Status.EditorPodName == "" {
 		return ctrl.Result{}, false, nil
 	}
+
 	editor := new(corev1.Pod)
+
 	key := types.NamespacedName{Name: environment.Status.EditorPodName, Namespace: environment.Namespace}
+
 	if err := r.Get(ctx, key, editor); err != nil {
 		if !errors.IsNotFound(err) {
 			return ctrl.Result{}, true, fmt.Errorf("get Environment editor Pod: %w", err)
 		}
+
 		current := new(workspacesv1alpha1.WorkspaceEnvironment)
 		if err := r.Get(ctx, client.ObjectKeyFromObject(environment), current); err != nil {
 			return ctrl.Result{}, true, err
 		}
+
 		current.Status.EditorPodName = ""
 		current.Status.AllocatedResources = nil
 		meta.RemoveStatusCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionResourcesResizing)
@@ -302,16 +354,21 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorLifecycle(ctx context.Co
 			Type: workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady, Status: metav1.ConditionFalse,
 			ObservedGeneration: current.Generation, Reason: "EditorStopped", Message: "Environment draft is retained while the editor is stopped",
 		})
+
 		if err := r.Status().Update(ctx, current); err != nil {
 			return ctrl.Result{}, true, fmt.Errorf("clear stopped Environment editor status: %w", err)
 		}
+
 		return ctrl.Result{}, true, nil
 	}
+
 	expectedTopology, err := environmentEditorTopologyHash(environment)
 	if err != nil {
 		return ctrl.Result{}, true, err
 	}
+
 	editorTopology := editor.Annotations[environmentEditorTopologyAnnotation]
+
 	topologyChanged := (editorTopology != "" && editorTopology != expectedTopology) ||
 		(editorTopology == "" && environment.Status.ObservedGeneration < environment.Generation)
 	if topologyChanged {
@@ -319,48 +376,62 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorLifecycle(ctx context.Co
 		if err != nil {
 			return ctrl.Result{}, true, err
 		}
+
 		if active {
 			return ctrl.Result{}, true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), "RuntimeChangeBlocked", "Environment editor runtime changed while processes are active")
 		}
+
 		if err := r.Delete(ctx, editor); err != nil {
 			return ctrl.Result{}, true, fmt.Errorf("replace Environment editor Pod: %w", err)
 		}
+
 		return ctrl.Result{}, true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), "ReplacingEditor", "Environment editor Pod is restarting with updated runtime settings")
 	}
+
 	allocated, resizeCond, err := reconcileRuntimePodResources(ctx, r.Client, editor, environment.Spec.Resources)
 	if err != nil {
 		return ctrl.Result{}, true, err
 	}
+
 	if err := r.setEnvironmentResourceResizeStatus(ctx, client.ObjectKeyFromObject(environment), allocated, resizeCond); err != nil {
 		return ctrl.Result{}, true, err
 	}
+
 	if environment.Spec.EditorIdleTimeout == nil || environment.Spec.EditorIdleTimeout.Duration == 0 {
 		return ctrl.Result{}, false, nil
 	}
+
 	processes := new(workspacesv1alpha1.WorkspaceExecList)
 	if err := r.List(ctx, processes, client.InNamespace(environment.Namespace)); err != nil {
 		return ctrl.Result{}, true, fmt.Errorf("list Environment editor processes: %w", err)
 	}
+
 	lastCompletion := environment.Status.LastExecutionCompletedAt.DeepCopy()
+
 	for index := range processes.Items {
 		process := &processes.Items[index]
 		if process.Spec.TargetRef.Kind != workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment || process.Spec.TargetRef.Name != environment.Name {
 			continue
 		}
+
 		if !process.Status.Phase.Terminal() {
 			return ctrl.Result{}, false, nil
 		}
+
 		if process.Status.CompletedAt != nil && (lastCompletion == nil || process.Status.CompletedAt.After(lastCompletion.Time)) {
 			lastCompletion = process.Status.CompletedAt
 		}
 	}
+
 	if lastCompletion == nil {
 		return ctrl.Result{}, false, nil
 	}
+
 	deadline := lastCompletion.Add(environment.Spec.EditorIdleTimeout.Duration)
 	if time.Now().Before(deadline) {
 		return ctrl.Result{RequeueAfter: time.Until(deadline)}, true, nil
 	}
+
 	if err := r.Delete(ctx, editor); err != nil {
 		return ctrl.Result{}, true, fmt.Errorf("delete idle Environment editor Pod: %w", err)
 	}
@@ -373,12 +444,14 @@ func (r *WorkspaceEnvironmentReconciler) environmentHasActiveProcess(ctx context
 	if err := r.List(ctx, processes, client.InNamespace(environment.Namespace)); err != nil {
 		return false, fmt.Errorf("list Environment editor processes: %w", err)
 	}
+
 	for index := range processes.Items {
 		process := &processes.Items[index]
 		if process.Spec.TargetRef.Kind == workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment && process.Spec.TargetRef.Name == environment.Name && !process.Status.Phase.Terminal() {
 			return true, nil
 		}
 	}
+
 	return false, nil
 }
 
@@ -386,13 +459,16 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentCommit(ctx context.
 	if environment.Spec.Commit <= environment.Status.CommittedRequest {
 		return false, nil
 	}
+
 	if environment.Status.DraftVolumeClaimName == "" {
 		return true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), workspacesv1alpha1.EnvironmentReasonNoDraft, "Environment has no draft to commit")
 	}
+
 	processes := new(workspacesv1alpha1.WorkspaceExecList)
 	if err := r.List(ctx, processes, client.InNamespace(environment.Namespace)); err != nil {
 		return true, fmt.Errorf("list Environment draft processes: %w", err)
 	}
+
 	for index := range processes.Items {
 		process := &processes.Items[index]
 		if process.Spec.TargetRef.Kind == workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment && process.Spec.TargetRef.Name == environment.Name && !process.Status.Phase.Terminal() {
@@ -404,7 +480,9 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentCommit(ctx context.
 	// records into a new file and never proposes commands this commit took.
 	if environment.Status.EditorPodName != "" {
 		editor := new(corev1.Pod)
+
 		key := types.NamespacedName{Name: environment.Status.EditorPodName, Namespace: environment.Namespace}
+
 		if err := r.Get(ctx, key, editor); err == nil {
 			if err := r.Delete(ctx, editor); err != nil {
 				return true, fmt.Errorf("delete Environment editor Pod before commit: %w", err)
@@ -415,34 +493,45 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentCommit(ctx context.
 			return true, fmt.Errorf("get Environment editor Pod before commit: %w", err)
 		}
 	}
+
 	draft := new(corev1.PersistentVolumeClaim)
+
 	draftKey := types.NamespacedName{Name: environment.Status.DraftVolumeClaimName, Namespace: environment.Namespace}
+
 	if err := r.Get(ctx, draftKey, draft); err != nil {
 		if errors.IsNotFound(err) {
 			return true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), workspacesv1alpha1.EnvironmentReasonDraftMissing, "Environment draft volume does not exist")
 		}
+
 		return true, fmt.Errorf("get Environment draft PersistentVolumeClaim: %w", err)
 	}
+
 	if err := volumeclaim.CheckOwner(draft, environment); err != nil {
 		return true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), "VolumeClaimConflict", err.Error())
 	}
+
 	if draft.Status.Phase != corev1.ClaimBound {
 		return true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), "DraftNotReady", "Environment draft volume is not bound")
 	}
+
 	current := new(workspacesv1alpha1.WorkspaceEnvironment)
 	if err := r.Get(ctx, client.ObjectKeyFromObject(environment), current); err != nil {
 		return true, fmt.Errorf("re-fetch WorkspaceEnvironment before commit: %w", err)
 	}
+
 	ensureCurrentEnvironmentRevision(current)
 	revision := current.Status.CurrentRevision + 1
+
 	pending, content, capturedImage, accepted, err := r.resolveCommitContent(ctx, current, draft.Name, revision)
 	if err != nil || !accepted {
 		return true, err
 	}
+
 	entry, err := r.createEnvironmentRevision(ctx, current, revision, draft.Name, content)
 	if err != nil {
 		return true, err
 	}
+
 	entry.Image = capturedImage
 	// Delete the pending commit ConfigMap before updating CommittedRequest so
 	// a delete failure or crash cannot permanently strand it. If the
@@ -471,9 +560,11 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentCommit(ctx context.
 		Type: workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady, Status: metav1.ConditionFalse,
 		ObservedGeneration: current.Generation, Reason: "Committed", Message: "Environment draft was promoted",
 	})
+
 	if err := r.Status().Update(ctx, current); err != nil {
 		return true, fmt.Errorf("promote Environment draft: %w", err)
 	}
+
 	logf.FromContext(ctx).Info("Promoted WorkspaceEnvironment draft", "revision", revision, "envSpecDigest", entry.EnvSpecDigest)
 
 	// The previous current PVC stays as the volume of its revision until
@@ -493,32 +584,39 @@ func (r *WorkspaceEnvironmentReconciler) resolveCommitContent(
 	revision int64,
 ) (*corev1.ConfigMap, environmentRevisionContent, string, bool, error) {
 	pending := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: workspacesv1alpha1.EnvironmentPendingCommitName(current.Name), Namespace: current.Namespace}}
+
 	err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(pending), pending)
 	if err == nil {
 		content, capturedImage, accepted, err := r.acceptPendingCommit(ctx, current, draft, pending)
 		return pending, content, capturedImage, accepted, err
 	}
+
 	if !errors.IsNotFound(err) {
 		return nil, environmentRevisionContent{}, "", false, fmt.Errorf("get pending commit ConfigMap: %w", err)
 	}
 
 	existingRev := new(corev1.ConfigMap)
+
 	revErr := r.apiReader().Get(ctx, types.NamespacedName{Name: environmentRevisionConfigMapName(current.Name, revision), Namespace: current.Namespace}, existingRev)
+
 	if revErr == nil && metav1.IsControlledBy(existingRev, current) {
 		// An earlier promotion already persisted the revision ConfigMap
 		// and deleted the pending commit ConfigMap before status was updated.
 		content, err := decodeEnvironmentRevisionContent(existingRev)
 		return nil, content, "", err == nil, err
 	}
+
 	if revErr != nil && !errors.IsNotFound(revErr) {
 		return nil, environmentRevisionContent{}, "", false, fmt.Errorf("get existing revision ConfigMap: %w", revErr)
 	}
 
 	previous := findEnvironmentRevision(current.Status, current.Status.CurrentRevision)
+
 	content, err := r.fetchEnvironmentRevisionContent(ctx, current.Namespace, previous)
 	if err != nil {
 		return nil, environmentRevisionContent{}, "", false, err
 	}
+
 	var capturedImage string
 	if previous != nil {
 		capturedImage = previous.Image
@@ -540,10 +638,12 @@ func (r *WorkspaceEnvironmentReconciler) acceptPendingCommit(
 	pending *corev1.ConfigMap,
 ) (environmentRevisionContent, string, bool, error) {
 	key := client.ObjectKeyFromObject(current)
+
 	content, err := decodeEnvironmentRevisionContent(pending)
 	if err != nil {
 		return content, "", false, r.setEnvironmentDraftCondition(ctx, key, workspacesv1alpha1.EnvironmentReasonInvalidPendingCommit, err.Error())
 	}
+
 	if reason, message := checkEnvSpec(current, content.spec); reason != "" {
 		return content, "", false, r.setEnvironmentDraftCondition(ctx, key, reason, "The EnvSpec cannot be committed: "+message)
 	}
@@ -555,6 +655,7 @@ func (r *WorkspaceEnvironmentReconciler) acceptPendingCommit(
 		if err != nil || capturedImage == "" {
 			return content, "", false, err
 		}
+
 		if err := r.Get(ctx, key, current); err != nil {
 			return content, "", false, fmt.Errorf("re-fetch WorkspaceEnvironment after capturing its system part: %w", err)
 		}
@@ -565,11 +666,14 @@ func (r *WorkspaceEnvironmentReconciler) acceptPendingCommit(
 		if conflict, ok := stderrors.AsType[*envSpecConflictError](err); ok {
 			return content, "", false, r.setEnvironmentDraftCondition(ctx, key, workspacesv1alpha1.EnvironmentReasonEnvSpecConflict, conflict.Error())
 		}
+
 		return content, "", false, err
 	}
+
 	if err := r.Get(ctx, key, current); err != nil {
 		return content, "", false, fmt.Errorf("re-fetch WorkspaceEnvironment after writing its EnvSpec: %w", err)
 	}
+
 	ensureCurrentEnvironmentRevision(current)
 
 	return content, capturedImage, true, nil
@@ -599,41 +703,53 @@ func (r *WorkspaceEnvironmentReconciler) writeBackEnvSpec(ctx context.Context, e
 	if environment.Spec.EnvSpec != nil {
 		reference = environment.Spec.EnvSpec.ConfigMapRef
 	}
+
 	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: reference.Name, Namespace: environment.Namespace}}
+
 	if environment.Spec.EnvSpec == nil {
 		existing := new(corev1.ConfigMap)
+
 		err := r.Get(ctx, client.ObjectKeyFromObject(configMap), existing)
 		if err != nil && !errors.IsNotFound(err) {
 			return fmt.Errorf("get ConfigMap %s: %w", reference.Name, err)
 		}
+
 		if err == nil && !metav1.IsControlledBy(existing, environment) {
 			return &envSpecConflictError{configMap: reference.Name}
 		}
 	}
+
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, configMap, func() error {
 		if configMap.Data == nil {
 			configMap.Data = make(map[string]string)
 		}
+
 		delete(configMap.BinaryData, reference.Key)
+
 		configMap.Data[reference.Key] = string(envSpec)
 		if configMap.CreationTimestamp.IsZero() {
 			return controllerutil.SetControllerReference(environment, configMap, r.Scheme)
 		}
+
 		return nil
 	}); err != nil {
 		return fmt.Errorf("write the committed EnvSpec to ConfigMap %s: %w", reference.Name, err)
 	}
+
 	if environment.Spec.EnvSpec != nil {
 		return nil
 	}
+
 	updated := new(workspacesv1alpha1.WorkspaceEnvironment)
 	if err := r.Get(ctx, client.ObjectKeyFromObject(environment), updated); err != nil {
 		return fmt.Errorf("re-fetch WorkspaceEnvironment before selecting its EnvSpec: %w", err)
 	}
+
 	updated.Spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: reference}
 	if err := r.Update(ctx, updated); err != nil {
 		return fmt.Errorf("select the committed EnvSpec ConfigMap: %w", err)
 	}
+
 	logf.FromContext(ctx).Info("Selected the committed EnvSpec ConfigMap", "configMap", reference.Name)
 
 	return nil
@@ -644,10 +760,12 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentDraftCondition(ctx contex
 	if err := r.Get(ctx, key, current); err != nil {
 		return fmt.Errorf("re-fetch WorkspaceEnvironment before draft condition update: %w", err)
 	}
+
 	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
 		Type: workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady, Status: metav1.ConditionFalse,
 		ObservedGeneration: current.Generation, Reason: reason, Message: message,
 	})
+
 	if err := r.Status().Update(ctx, current); err != nil {
 		return fmt.Errorf("update WorkspaceEnvironment draft condition: %w", err)
 	}
@@ -658,6 +776,7 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentDraftCondition(ctx contex
 func environmentVolumeClaim(environment *workspacesv1alpha1.WorkspaceEnvironment, name string, source string) *corev1.PersistentVolumeClaim {
 	storage := environment.Spec.Storage
 	volumeMode := storage.VolumeModeOrDefault()
+
 	claim := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -686,6 +805,7 @@ func environmentClaimMatches(claim *corev1.PersistentVolumeClaim, storage worksp
 	if !environmentStorageMatches(claim, storage) {
 		return false
 	}
+
 	if source == "" {
 		return claim.Spec.DataSource == nil
 	}
@@ -697,16 +817,20 @@ func environmentStorageShapeMatches(claim *corev1.PersistentVolumeClaim, storage
 	if storage.StorageClassName != "" && (claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName != storage.StorageClassName) {
 		return false
 	}
+
 	if claim.Spec.VolumeMode == nil || *claim.Spec.VolumeMode != storage.VolumeModeOrDefault() {
 		return false
 	}
+
 	if !equalAccessModes(claim.Spec.AccessModes, storage.AccessModesOrDefault()) {
 		return false
 	}
+
 	quantity, ok := claim.Spec.Resources.Requests[corev1.ResourceStorage]
 	if !ok || storage.Size.Cmp(quantity) < 0 {
 		return false
 	}
+
 	return true
 }
 
@@ -714,7 +838,9 @@ func environmentStorageMatches(claim *corev1.PersistentVolumeClaim, storage work
 	if !environmentStorageShapeMatches(claim, storage) {
 		return false
 	}
+
 	quantity, ok := claim.Spec.Resources.Requests[corev1.ResourceStorage]
+
 	return ok && quantity.Cmp(storage.Size) == 0
 }
 
@@ -738,10 +864,12 @@ func environmentEditorTopologyHash(environment *workspacesv1alpha1.WorkspaceEnvi
 		ResourceQoSClass: resourceQoSClass(environment.Spec.Resources),
 		ResizePolicy:     environment.Spec.ResizePolicy,
 	}
-	data, err := json.Marshal(topology)
+
+	data, err := json.Marshal(topology) //nolint:musttag // topology hash preserves existing Go field names
 	if err != nil {
 		return "", fmt.Errorf("marshal WorkspaceEnvironment editor topology: %w", err)
 	}
+
 	sum := sha256.Sum256(data)
 
 	return hex.EncodeToString(sum[:]), nil
@@ -756,17 +884,23 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentStorageExpansion(
 	if err != nil {
 		return nil, nil, err
 	}
+
 	if environment.Status.DraftVolumeClaimName == "" {
 		return storageCapacity, storageResizeCond, nil
 	}
+
 	draft := new(corev1.PersistentVolumeClaim)
+
 	draftKey := types.NamespacedName{Name: environment.Status.DraftVolumeClaimName, Namespace: environment.Namespace}
+
 	if err := r.Get(ctx, draftKey, draft); err != nil {
 		if errors.IsNotFound(err) {
 			return storageCapacity, storageResizeCond, nil
 		}
+
 		return nil, nil, fmt.Errorf("get WorkspaceEnvironment draft PersistentVolumeClaim: %w", err)
 	}
+
 	if draft.Status.Phase == corev1.ClaimBound {
 		if _, _, err := reconcilePersistentVolumeClaimSize(ctx, r.Client, draft, environment.Spec.Storage.Size); err != nil {
 			return nil, nil, err
@@ -786,9 +920,11 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentStorageResizeStatus(
 	if err := r.Get(ctx, key, current); err != nil {
 		return fmt.Errorf("re-fetch WorkspaceEnvironment before storage resize status update: %w", err)
 	}
+
 	if capacity != nil {
 		current.Status.StorageCapacity = capacity
 	}
+
 	if condition != nil {
 		updated := *condition
 		updated.ObservedGeneration = current.Generation
@@ -796,6 +932,7 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentStorageResizeStatus(
 	} else {
 		meta.RemoveStatusCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionStorageResizing)
 	}
+
 	if err := r.Status().Update(ctx, current); err != nil {
 		return fmt.Errorf("update WorkspaceEnvironment storage resize status: %w", err)
 	}
@@ -813,7 +950,9 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentResourceResizeStatus(
 	if err := r.Get(ctx, key, current); err != nil {
 		return fmt.Errorf("re-fetch WorkspaceEnvironment before resource resize status update: %w", err)
 	}
+
 	current.Status.AllocatedResources = allocated
+
 	if condition != nil {
 		updated := *condition
 		updated.ObservedGeneration = current.Generation
@@ -821,6 +960,7 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentResourceResizeStatus(
 	} else {
 		meta.RemoveStatusCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionResourcesResizing)
 	}
+
 	if err := r.Status().Update(ctx, current); err != nil {
 		return fmt.Errorf("update WorkspaceEnvironment resource resize status: %w", err)
 	}
@@ -832,6 +972,7 @@ func equalAccessModes(left []corev1.PersistentVolumeAccessMode, right []corev1.P
 	if len(left) != len(right) {
 		return false
 	}
+
 	for index := range left {
 		if left[index] != right[index] {
 			return false
@@ -856,6 +997,7 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentStatus(
 	if err := r.Get(ctx, key, current); err != nil {
 		return fmt.Errorf("re-fetch WorkspaceEnvironment before status update: %w", err)
 	}
+
 	current.Status.ObservedGeneration = current.Generation
 	current.Status.CurrentRevision = revision
 	current.Status.CurrentImage = image
@@ -868,38 +1010,17 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentStatus(
 		Reason:             reason,
 		Message:            message,
 	})
+
 	if storage != nil {
 		storage.ObservedGeneration = current.Generation
 		meta.SetStatusCondition(&current.Status.Conditions, *storage)
 	}
+
 	if err := r.Status().Update(ctx, current); err != nil {
 		return fmt.Errorf("update WorkspaceEnvironment status: %w", err)
 	}
 
 	return nil
-}
-
-// SetupWithManager sets up the controller with the Manager.
-func (r *WorkspaceEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames); err != nil {
-		return err
-	}
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.WorkspaceEnvironment{}, environmentEnvSpecSourceIndex, environmentEnvSpecSourceNames); err != nil {
-		return err
-	}
-
-	return ctrl.NewControllerManagedBy(mgr).
-		For(&workspacesv1alpha1.WorkspaceEnvironment{}).
-		Owns(&corev1.PersistentVolumeClaim{}).
-		Owns(&corev1.Pod{}).
-		Owns(&corev1.ConfigMap{}).
-		Watches(&workspacesv1alpha1.WorkspaceExec{}, handler.EnqueueRequestsFromMapFunc(environmentForProcess)).
-		// A Workspace that releases a pinned revision lets it be collected.
-		Watches(&workspacesv1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(environmentsForWorkspace)).
-		// A change to the EnvSpec ConfigMap of spec.envSpec starts a build.
-		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.environmentsForEnvSpecSource)).
-		Named("workspaces-workspaceenvironment").
-		Complete(r)
 }
 
 func environmentsForWorkspace(_ context.Context, object client.Object) []reconcile.Request {
@@ -941,6 +1062,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvSpecEnvironment(
 	if retryAfter, err = r.reconcileEnvironmentBuild(ctx, req.NamespacedName); err != nil {
 		return true, 0, err
 	}
+
 	if err := r.Get(ctx, req.NamespacedName, environment); err != nil {
 		return true, 0, client.IgnoreNotFound(err)
 	}
@@ -948,11 +1070,13 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvSpecEnvironment(
 	// not from a blank volume. Until the next build starts, Ready repeats
 	// why the first one failed.
 	built := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt)
+
 	failed := built != nil && built.Status == metav1.ConditionFalse && built.Reason != reasonBuilding
 	if environment.Status.CurrentVolumeClaimName == "" {
 		if failed {
 			return true, retryAfter, r.setEnvironmentStatus(ctx, req.NamespacedName, 0, "", "", metav1.ConditionFalse, built.Reason, built.Message, nil)
 		}
+
 		return true, retryAfter, r.setEnvironmentStatus(ctx, req.NamespacedName, 0, "", "", metav1.ConditionFalse, workspacesv1alpha1.EnvironmentReasonAwaitingBuild,
 			"The first revision is being built from the EnvSpec", nil)
 	}
@@ -965,6 +1089,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvSpecEnvironment(
 			return true, retryAfter, r.setEnvironmentStatus(ctx, req.NamespacedName, status.CurrentRevision, status.CurrentImage, status.CurrentVolumeClaimName,
 				metav1.ConditionFalse, built.Reason, built.Message, nil)
 		}
+
 		return true, retryAfter, r.setEnvironmentStatus(ctx, req.NamespacedName, status.CurrentRevision, status.CurrentImage, status.CurrentVolumeClaimName,
 			metav1.ConditionFalse, workspacesv1alpha1.EnvironmentReasonAwaitingBuild, "The first revision of the EnvSpec is being built; the current revision is the blank one", nil)
 	}

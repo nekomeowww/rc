@@ -20,6 +20,7 @@ import (
 var _ = Describe("Environment clones created through spec.environmentRef", func() {
 	It("keep their home and image once spec.environmentRef is gone", func() {
 		Expect(repositoriesv1alpha1.AddToScheme(k8sClient.Scheme())).To(Succeed())
+
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "environment-migration-"}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
@@ -59,32 +60,38 @@ var _ = Describe("Environment clones created through spec.environmentRef", func(
 		runtimeImage := func() string {
 			pod := new(corev1.Pod)
 			Expect(k8sClient.Get(ctx, key, pod)).To(Succeed())
+
 			for _, container := range pod.Spec.Containers {
 				if container.Name == runtimeContainerName {
 					return container.Image
 				}
 			}
+
 			return ""
 		}
 
 		// Bind the cloned home volume: envtest has no provisioner.
 		reconcileWorkspace()
 		reconcileWorkspace()
+
 		home := new(corev1.PersistentVolumeClaim)
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: workspace.Status.HomeVolumeClaimName, Namespace: namespace.Name}, home)).To(Succeed())
 		home.Status.Phase = corev1.ClaimBound
 		Expect(k8sClient.Status().Update(ctx, home)).To(Succeed())
 		reconcileWorkspace()
 		Expect(runtimeImage()).To(Equal(testRuntimeImage))
+
 		before := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		Expect(before).NotTo(BeNil())
 
 		By("dropping the reference as the CRD upgrade prunes spec.environmentRef")
+
 		workspace.Spec.Environments = nil
 		Expect(k8sClient.Update(ctx, workspace)).To(Succeed())
 		workspace.Status.Environments = nil
 		Expect(k8sClient.Status().Update(ctx, workspace)).To(Succeed())
 		reconcileWorkspace()
+
 		ready := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		Expect(ready).NotTo(BeNil())
 		Expect(ready.Reason).NotTo(Equal("StorageRequired"), "the cloned home needs no spec.storage")
@@ -97,8 +104,10 @@ var _ = Describe("Environment clones created through spec.environmentRef", func(
 		Expect(k8sClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}})).To(Succeed())
 		Eventually(func() bool {
 			reconcileWorkspace()
+
 			pod := new(corev1.Pod)
 			err := k8sClient.Get(ctx, key, pod)
+
 			return err == nil && pod.DeletionTimestamp == nil
 		}).Should(BeTrue())
 		Expect(runtimeImage()).To(Equal(testRuntimeImage), "keep the image captured from the Environment, not the base image")

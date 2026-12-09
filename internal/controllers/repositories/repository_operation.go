@@ -27,10 +27,12 @@ const repositoryOperationFinalizer = "repositories.rc.ayaka.io/parent-access"
 func releaseRepositoryOperation(ctx context.Context, c client.Client, reader client.Reader, owner client.Object, repositoryName, key, jobName string) (bool, error) {
 	if jobName != "" {
 		job := new(batchv1.Job)
+
 		err := reader.Get(ctx, client.ObjectKey{Namespace: owner.GetNamespace(), Name: jobName}, job)
 		if err != nil && !errors.IsNotFound(err) {
 			return false, err
 		}
+
 		if err == nil && metav1.IsControlledBy(job, owner) {
 			if !owner.GetDeletionTimestamp().IsZero() {
 				if job.DeletionTimestamp.IsZero() {
@@ -39,11 +41,14 @@ func releaseRepositoryOperation(ctx context.Context, c client.Client, reader cli
 						return false, err
 					}
 				}
+
 				return false, nil
 			}
+
 			if !jobFinished(job) {
 				return false, nil
 			}
+
 			if job.Spec.TTLSecondsAfterFinished == nil {
 				job.Spec.TTLSecondsAfterFinished = new(execJobTTLSeconds)
 				if err := c.Update(ctx, job); err != nil {
@@ -51,26 +56,32 @@ func releaseRepositoryOperation(ctx context.Context, c client.Client, reader cli
 				}
 			}
 		}
+
 		pods := new(corev1.PodList)
 		if err := reader.List(ctx, pods, client.InNamespace(owner.GetNamespace()), client.MatchingLabels{batchv1.JobNameLabel: jobName}); err != nil {
 			return false, err
 		}
+
 		for _, pod := range pods.Items {
 			if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
 				return false, nil
 			}
 		}
 	}
+
 	if err := (repositoryaccess.Gate{Client: c, Reader: reader}).ReleaseNamed(ctx, client.ObjectKey{Namespace: owner.GetNamespace(), Name: repositoryName}, key); err != nil {
 		return false, err
 	}
+
 	if controllerutil.ContainsFinalizer(owner, repositoryOperationFinalizer) {
 		before := owner.DeepCopyObject().(client.Object)
 		controllerutil.RemoveFinalizer(owner, repositoryOperationFinalizer)
+
 		if err := c.Patch(ctx, owner, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 			return false, err
 		}
 	}
+
 	return true, nil
 }
 
@@ -87,6 +98,7 @@ func setRepositoryStorageReady(
 	lastUpdatedAt *metav1.Time,
 ) error {
 	key := client.ObjectKeyFromObject(repository)
+
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := new(repositoriesv1alpha1.Repository)
 
@@ -98,14 +110,18 @@ func setRepositoryStorageReady(
 		if current.UID != repository.UID || current.Generation != repository.Generation {
 			return nil
 		}
+
 		before := current.DeepCopy()
+
 		current.Status.ObservedGeneration = repository.Generation
 		if claimName != "" {
 			current.Status.VolumeClaimName = claimName
 		}
+
 		if lastUpdatedAt != nil {
 			current.Status.LastUpdatedAt = lastUpdatedAt.DeepCopy()
 		}
+
 		meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
 			Type:               repositoriesv1alpha1.RepositoryConditionStorageReady,
 			Status:             status,
@@ -113,6 +129,7 @@ func setRepositoryStorageReady(
 			Reason:             reason,
 			Message:            message,
 		})
+
 		if current.Status.ObservedGeneration == before.Status.ObservedGeneration &&
 			current.Status.VolumeClaimName == before.Status.VolumeClaimName &&
 			equality.Semantic.DeepEqual(current.Status.LastUpdatedAt, before.Status.LastUpdatedAt) &&
@@ -124,6 +141,7 @@ func setRepositoryStorageReady(
 		if err != nil {
 			return fmt.Errorf("patch Repository status: %w", err)
 		}
+
 		return nil
 	})
 }
@@ -133,15 +151,19 @@ func setRepositoryStorageReady(
 // the Repository has no submodule policy.
 func setRepositorySubmodulesReady(ctx context.Context, c client.Client, repository *repositoriesv1alpha1.Repository, failures []string) error {
 	key := client.ObjectKeyFromObject(repository)
+
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := new(repositoriesv1alpha1.Repository)
 		if err := c.Get(ctx, key, current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
+
 		if current.UID != repository.UID || current.Generation != repository.Generation {
 			return nil
 		}
+
 		before := current.DeepCopy()
+
 		switch {
 		case current.Spec.Submodules == nil:
 			meta.RemoveStatusCondition(&current.Status.Conditions, repositoriesv1alpha1.RepositoryConditionSubmodulesReady)
@@ -162,12 +184,15 @@ func setRepositorySubmodulesReady(ctx context.Context, c client.Client, reposito
 				Message:            submoduleFailureMessage(failures),
 			})
 		}
+
 		if slices.Equal(current.Status.Conditions, before.Status.Conditions) {
 			return nil
 		}
+
 		if err := c.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 			return fmt.Errorf("patch Repository submodule status: %w", err)
 		}
+
 		return nil
 	})
 }

@@ -72,9 +72,12 @@ func Resolve(system semver.System, constraint string, opts ...Option) (string, b
 	}
 
 	var match version
+
 	lowerBounded := !c.Match(version{}.String())
 	upperBounded := !c.Match(version{unbounded, 0, 0}.String())
+
 	candidates := candidatesOf(constraint)
+
 	switch {
 	case lowerBounded:
 		i := slices.IndexFunc(candidates, func(v version) bool {
@@ -83,9 +86,11 @@ func Resolve(system semver.System, constraint string, opts ...Option) (string, b
 		if i < 0 {
 			return "", false
 		}
+
 		match = candidates[i]
 	case upperBounded:
 		found := false
+
 		for _, v := range slices.Backward(candidates) {
 			if c.Match(v.String()) {
 				match, found = v, true
@@ -93,6 +98,7 @@ func Resolve(system semver.System, constraint string, opts ...Option) (string, b
 				break
 			}
 		}
+
 		if !found {
 			return "", false
 		}
@@ -105,6 +111,7 @@ func Resolve(system semver.System, constraint string, opts ...Option) (string, b
 			return match.prefix(parts), true
 		}
 	}
+
 	if slices.Contains(match[:], unbounded) {
 		return "", false
 	}
@@ -147,15 +154,19 @@ func candidatesOf(constraint string) []version {
 	candidates := []version{
 		{},
 	}
+
 	for _, token := range versionPattern.FindAllString(constraint, -1) {
 		var v version
+
 		for i, part := range strings.Split(token, ".") {
 			n, err := strconv.Atoi(part)
 			if err != nil || n >= unbounded {
 				return nil
 			}
+
 			v[i] = n
 		}
+
 		candidates = append(candidates,
 			v,
 			version{v[0], v[1], v[2] + 1},
@@ -165,13 +176,16 @@ func candidatesOf(constraint string) []version {
 		if v[2] > 0 {
 			candidates = append(candidates, version{v[0], v[1], v[2] - 1})
 		}
+
 		if v[1] > 0 {
 			candidates = append(candidates, version{v[0], v[1] - 1, unbounded})
 		}
+
 		if v[0] > 0 {
 			candidates = append(candidates, version{v[0] - 1, unbounded, unbounded})
 		}
 	}
+
 	slices.SortFunc(candidates, func(a, b version) int {
 		return cmp.Or(
 			cmp.Compare(a[0], b[0]),

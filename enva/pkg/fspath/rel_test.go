@@ -49,12 +49,15 @@ func TestNewRel(t *testing.T) {
 			r, err := NewRel(tc.in)
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err)
+
 				var pathErr *Error
+
 				require.ErrorAs(t, err, &pathErr)
 				assert.Equal(t, tc.in, pathErr.Path)
 
 				return
 			}
+
 			require.NoError(t, err)
 			assert.Equal(t, tc.in, r.String())
 		})
@@ -65,13 +68,17 @@ func TestMustNewRel(t *testing.T) {
 	t.Parallel()
 
 	assert.Equal(t, "a/b", MustNewRel("a/b").String())
+
 	var recovered any
+
 	func() {
 		defer func() {
 			recovered = recover()
 		}()
+
 		MustNewRel("../a")
 	}()
+
 	err, ok := recovered.(error)
 	require.True(t, ok, "expected MustNewRel to panic with an error, got %T", recovered)
 	require.ErrorIs(t, err, ErrNotLocal)
@@ -81,6 +88,7 @@ func TestRelZero(t *testing.T) {
 	t.Parallel()
 
 	var r Rel
+
 	assert.True(t, r.IsZero())
 	assert.Equal(t, ".", r.String())
 	assert.Equal(t, MustNewRel("."), r)
@@ -152,6 +160,7 @@ func TestRelText(t *testing.T) {
 	assert.JSONEq(t, `{"path":"a/b"}`, string(data))
 
 	var d doc
+
 	require.NoError(t, json.Unmarshal([]byte(`{"path":"x/y"}`), &d))
 	assert.Equal(t, "x/y", d.Path.String())
 

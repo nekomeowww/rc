@@ -50,6 +50,7 @@ func (r staticResolver) Resolve(_ context.Context, namespace, name string) (gate
 	if namespace == r.target.Namespace && name == r.target.Name {
 		return r.target, nil
 	}
+
 	return gateway.Target{}, gateway.ErrNotFound
 }
 
@@ -77,12 +78,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
+
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	homeDir := filepath.Join(tmpDir, "home")
 	workspaceDir := filepath.Join(tmpDir, "workspace")
 	stateDir := filepath.Join(tmpDir, "state")
+
 	runDir := filepath.Join(tmpDir, "run")
+
 	for _, dir := range []string{homeDir, workspaceDir, stateDir, runDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
@@ -90,20 +94,25 @@ func run() error {
 	}
 
 	td := spiffeid.RequireTrustDomainFromString("e2e.rc.internal")
+
 	ca, err := providerspiffe.NewEphemeralCA(td)
 	if err != nil {
 		return err
 	}
+
 	namespace, name := "demo", "sandbox"
 	gwID := spiffeid.RequireFromString("spiffe://e2e.rc.internal/ns/rc-system/sa/data-plane-gateway")
+
 	wsID, err := providerspiffe.WorkspaceID(td, namespace, name)
 	if err != nil {
 		return err
 	}
+
 	gwSrc, err := ca.IssueX509Source(gwID)
 	if err != nil {
 		return err
 	}
+
 	wsSrc, err := ca.IssueX509Source(wsID)
 	if err != nil {
 		return err
@@ -113,6 +122,7 @@ func run() error {
 	if _, err := rand.Read(rawToken); err != nil {
 		return err
 	}
+
 	token := base64.RawURLEncoding.EncodeToString(rawToken)
 
 	supervisor := rckube.NewSupervisor(stateDir, 2*time.Second, rckube.WithRoots(homeDir, workspaceDir, runDir))
@@ -122,10 +132,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+
 	envdLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
+
 	gwLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -165,15 +177,18 @@ func run() error {
 		},
 		gwSrc,
 	)
+
 	gwServer := &http.Server{
 		Handler:           gw.Handler(),
 		ReadHeaderTimeout: 30 * time.Second,
 	}
+
 	go func() {
 		_ = gwServer.Serve(gwLn)
 	}()
 
 	gwBase := "http://" + gwLn.Addr().String()
+
 	info := readyInfo{
 		GatewayURL:   gwBase,
 		ExecdURL:     fmt.Sprintf("%s/namespaces/%s/workspaces/%s/execd", gwBase, namespace, name),
@@ -187,8 +202,11 @@ func run() error {
 	}
 
 	<-ctx.Done()
+
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+
 	_ = gwServer.Shutdown(shutdownCtx)
+
 	return nil
 }

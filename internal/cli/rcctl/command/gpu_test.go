@@ -30,6 +30,7 @@ import (
 
 func TestGPUOptionsResolvesTheGPURequestAndRawResources(t *testing.T) {
 	t.Parallel()
+
 	options := GPUOptions{}
 	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	options.AddFlags(flags)
@@ -55,6 +56,7 @@ func TestGPUOptionsResolvesTheGPURequestAndRawResources(t *testing.T) {
 
 func TestGPUOptionsWithoutFlagsRequestsNothing(t *testing.T) {
 	t.Parallel()
+
 	options := GPUOptions{}
 	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	options.AddFlags(flags)
@@ -87,6 +89,7 @@ func TestGPUOptionsRejectsInvalidRequests(t *testing.T) {
 	for name, testCase := range testCases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+
 			options := GPUOptions{}
 			flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
 			options.AddFlags(flags)

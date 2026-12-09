@@ -2,7 +2,6 @@ package envspec
 
 import (
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -290,6 +289,7 @@ func TestNewFromDetection(t *testing.T) {
 		})
 
 		var incomplete *IncompleteError
+
 		require.ErrorAs(t, err, &incomplete)
 		assert.Equal(t, []Omission{
 			{
@@ -334,8 +334,10 @@ func TestNewFromDetection(t *testing.T) {
 		})
 		require.Error(t, err)
 		assert.Nil(t, spec)
+
 		var incomplete *IncompleteError
-		assert.False(t, errors.As(err, &incomplete))
+
+		assert.NotErrorAs(t, err, &incomplete)
 		assert.Contains(t, err.Error(), "overlays[0].files")
 	})
 
@@ -422,6 +424,7 @@ func TestNewFromDetection(t *testing.T) {
 		})
 
 		var incomplete *IncompleteError
+
 		require.ErrorAs(t, err, &incomplete)
 		assert.Equal(t, []Omission{
 			{

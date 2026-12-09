@@ -136,9 +136,11 @@ func WriteTerminationLog(path string, res BuildResult) error {
 	if err != nil {
 		return err
 	}
+
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return fmt.Errorf("write termination log %q: %w", path, err)
 	}
+
 	return nil
 }
 
@@ -157,10 +159,12 @@ func encodeTerminationLogWithLimit(res BuildResult, limit int) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("marshal build result: %w", err)
 		}
+
 		return data, nil
 	}
 
 	const ellipsis = "..."
+
 	data, err := fitTerminationLog(
 		limit,
 		marshal,
@@ -169,6 +173,7 @@ func encodeTerminationLogWithLimit(res BuildResult, limit int) ([]byte, error) {
 			if out.FailedStep == nil {
 				return false
 			}
+
 			return trimLogTail(&out.FailedStep.LogTail, excess)
 		},
 		// Step 3: trim oldest Steps one by one, recording OmittedSteps.
@@ -180,7 +185,9 @@ func encodeTerminationLogWithLimit(res BuildResult, limit int) ([]byte, error) {
 			if len(out.PhaseDurations) == 0 {
 				return false
 			}
+
 			out.PhaseDurations = nil
+
 			return true
 		},
 		// Step 5: truncate FailedStep.Error and top-level Error.
@@ -189,10 +196,12 @@ func encodeTerminationLogWithLimit(res BuildResult, limit int) ([]byte, error) {
 				out.FailedStep.Error = truncateTail(out.FailedStep.Error, 256, ellipsis)
 				return true
 			}
+
 			if len(out.Error) > 256 {
 				out.Error = truncateHead(out.Error, 256)
 				return true
 			}
+
 			return false
 		},
 		// Step 6: if still over limit (e.g., huge ResolvedEnv.Runtime or many overlays),
@@ -201,24 +210,29 @@ func encodeTerminationLogWithLimit(res BuildResult, limit int) ([]byte, error) {
 			if out.ResolvedEnv == nil {
 				return false
 			}
+
 			before := out.ResolvedEnv.Runtime
 			out.ResolvedEnv.Runtime = envspec.RuntimeSpec{}
+
 			return len(before.Env) > 0 || len(before.PathPrepend) > 0 || before.Workdir != "" || before.ShellHook != ""
 		},
 	)
 	if err != nil {
 		return nil, err
 	}
+
 	if len(data) <= limit {
 		return data, nil
 	}
 
 	// Step 7: hard fallback keeping phase + error + buildKey/image.
 	minimal := minimalBuildResult(out, limit)
+
 	data, err = json.Marshal(minimal)
 	if err != nil {
 		return nil, err
 	}
+
 	return data, nil
 }
 
@@ -231,6 +245,7 @@ func fitTerminationLog(limit int, marshal func() ([]byte, error), trimmers ...fu
 	if err != nil {
 		return nil, err
 	}
+
 	for _, trim := range trimmers {
 		for len(data) > limit && trim(len(data)-limit) {
 			data, err = marshal()
@@ -238,10 +253,12 @@ func fitTerminationLog(limit int, marshal func() ([]byte, error), trimmers ...fu
 				return nil, err
 			}
 		}
+
 		if len(data) <= limit {
 			return data, nil
 		}
 	}
+
 	return data, nil
 }
 
@@ -249,7 +266,9 @@ func trimLogTail(tail *string, excess int) bool {
 	if len(*tail) == 0 {
 		return false
 	}
+
 	const prefix = "...(truncated)\n"
+
 	raw := strings.TrimPrefix(*tail, prefix)
 	// Trim at least excess + prefix len, or halve remaining tail.
 	drop := max(excess+len(prefix), len(raw)/2)
@@ -257,7 +276,9 @@ func trimLogTail(tail *string, excess int) bool {
 		*tail = ""
 		return true
 	}
+
 	*tail = prefix + raw[drop:]
+
 	return true
 }
 
@@ -265,10 +286,13 @@ func trimOldestStep(steps *[]BuildStepSummary, omitted *int, minKeep int) bool {
 	if len(*steps) <= minKeep {
 		return false
 	}
+
 	*steps = (*steps)[1:]
+
 	if omitted != nil {
 		*omitted++
 	}
+
 	return true
 }
 
@@ -298,6 +322,7 @@ func minimalBuildResult(out BuildResult, limit int) BuildResult {
 			)
 		}
 	}
+
 	if out.FailedStep != nil {
 		minimal.FailedStep = &FailedStep{
 			Name:  truncateHead(out.FailedStep.Name, 128),
@@ -314,33 +339,41 @@ func cloneBuildResult(res BuildResult) BuildResult {
 		out.Steps = make([]BuildStepSummary, len(res.Steps))
 		copy(out.Steps, res.Steps)
 	}
+
 	if res.FailedStep != nil {
 		fsCopy := *res.FailedStep
 		out.FailedStep = &fsCopy
 	}
+
 	if len(res.PhaseDurations) > 0 {
 		out.PhaseDurations = make(map[Phase]int64, len(res.PhaseDurations))
 		maps.Copy(out.PhaseDurations, res.PhaseDurations)
 	}
+
 	if res.ResolvedEnv != nil {
 		envCopy := *res.ResolvedEnv
 		if len(res.ResolvedEnv.Overlays) > 0 {
 			envCopy.Overlays = make([]envspec.ResolvedOverlay, len(res.ResolvedEnv.Overlays))
 			copy(envCopy.Overlays, res.ResolvedEnv.Overlays)
 		}
+
 		out.ResolvedEnv = &envCopy
 	}
+
 	return out
 }
 
 func truncateHead(s string, maxLen int) string {
 	const suffix = "..."
+
 	if len(s) <= maxLen {
 		return s
 	}
+
 	if maxLen <= len(suffix) {
 		return s[:maxLen]
 	}
+
 	return strings.TrimSpace(s[:maxLen-len(suffix)]) + suffix
 }
 
@@ -348,8 +381,10 @@ func truncateTail(s string, maxLen int, prefix string) string {
 	if len(s) <= maxLen {
 		return s
 	}
+
 	if maxLen <= len(prefix) {
 		return s[len(s)-maxLen:]
 	}
+
 	return prefix + s[len(s)-(maxLen-len(prefix)):]
 }

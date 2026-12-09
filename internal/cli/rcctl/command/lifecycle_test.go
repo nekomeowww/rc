@@ -11,6 +11,7 @@ import (
 
 func TestLifecycleFlags(t *testing.T) {
 	t.Parallel()
+
 	for _, scenario := range []struct {
 		name     string
 		flags    []string
@@ -35,6 +36,7 @@ func TestLifecycleFlags(t *testing.T) {
 
 func TestLifecycleFlagsRejectNegativeDurations(t *testing.T) {
 	t.Parallel()
+
 	for _, flag := range []string{"idle-timeout", "delete-after-suspended"} {
 		t.Run(flag, func(t *testing.T) {
 			flags := pflag.NewFlagSet("lifecycle", pflag.ContinueOnError)

@@ -1,6 +1,7 @@
 package rcplatform
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -55,24 +56,29 @@ func SplitDockerResources(total corev1.ResourceRequirements) (corev1.ResourceReq
 		Requests: cloneResourceList(total.Requests),
 		Limits:   cloneResourceList(total.Limits),
 	}
+
 	var dockerRes corev1.ResourceRequirements
 
 	splitList := func(src corev1.ResourceList) (corev1.ResourceList, corev1.ResourceList) {
 		if len(src) == 0 {
 			return nil, nil
 		}
+
 		rt := cloneResourceList(src)
 		dk := corev1.ResourceList{}
+
 		if cpu, ok := src[corev1.ResourceCPU]; ok && !cpu.IsZero() {
 			share := dockerResourceShare(cpu.MilliValue(), dockerMinCPU.MilliValue(), dockerMaxCPU.MilliValue())
 			dk[corev1.ResourceCPU] = *resource.NewMilliQuantity(share, resource.DecimalSI)
 			rt[corev1.ResourceCPU] = *resource.NewMilliQuantity(cpu.MilliValue()-share, resource.DecimalSI)
 		}
+
 		if mem, ok := src[corev1.ResourceMemory]; ok && !mem.IsZero() {
 			share := dockerResourceShare(mem.Value(), dockerMinMemory.Value(), dockerMaxMemory.Value())
 			dk[corev1.ResourceMemory] = *resource.NewQuantity(share, resource.BinarySI)
 			rt[corev1.ResourceMemory] = *resource.NewQuantity(mem.Value()-share, resource.BinarySI)
 		}
+
 		if len(dk) == 0 {
 			return rt, nil
 		}
@@ -95,6 +101,7 @@ func dockerResourceShare(total, minShare, maxShare int64) int64 {
 	if total <= 1 {
 		return 0
 	}
+
 	half := total / 2
 	share := max(total/4, minShare)
 	share = min(share, maxShare, half)
@@ -106,6 +113,7 @@ func cloneResourceList(in corev1.ResourceList) corev1.ResourceList {
 	if len(in) == 0 {
 		return nil
 	}
+
 	out := make(corev1.ResourceList, len(in))
 	for k, v := range in {
 		out[k] = v.DeepCopy()
@@ -118,14 +126,17 @@ func validateWorkspacePodIntent(osName corev1.OSName, intent WorkspacePodIntent)
 	if osName == corev1.Linux {
 		return nil
 	}
+
 	if intent.LXCFSDir != "" {
-		return fmt.Errorf("LXCFS mounts require a Linux runtime")
+		return errors.New("LXCFS mounts require a Linux runtime")
 	}
+
 	if intent.SeedHome {
-		return fmt.Errorf("seeding a home from the runtime image requires a Linux runtime")
+		return errors.New("seeding a home from the runtime image requires a Linux runtime")
 	}
+
 	if intent.Docker != nil {
-		return fmt.Errorf("docker sidecar requires a Linux runtime")
+		return errors.New("docker sidecar requires a Linux runtime")
 	}
 
 	return nil
@@ -142,6 +153,7 @@ func attachDockerSidecar(
 	if intent.Docker == nil {
 		return intent.Resources, nil
 	}
+
 	runtimeResources, dockerResources := SplitDockerResources(intent.Resources)
 	sidecar, dockerVolumes, socketMount, dockerEnv := dockerSidecarWiring(
 		intent.Docker,
@@ -179,6 +191,7 @@ func dockerSidecarWiring(
 	}
 
 	var dataVolume corev1.Volume
+
 	switch {
 	case cfg.DataClaimName != "":
 		dataVolume = corev1.Volume{
@@ -214,10 +227,12 @@ func dockerSidecarWiring(
 		// back to vfs under Kata. Without a block StorageClass, guest tmpfs
 		// preserves native overlay2.
 		var sizeLimit *resource.Quantity
+
 		if cfg.EphemeralStorage != nil && !cfg.EphemeralStorage.IsZero() {
 			q := cfg.EphemeralStorage.DeepCopy()
 			sizeLimit = &q
 		}
+
 		dataVolume = corev1.Volume{
 			Name: dockerDataVolumeName,
 			VolumeSource: corev1.VolumeSource{

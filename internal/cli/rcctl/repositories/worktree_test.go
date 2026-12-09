@@ -21,6 +21,7 @@ import (
 
 func TestWorktreeClientWaitWritesBootstrapLogsBeforeReturningFailure(t *testing.T) {
 	t.Parallel()
+
 	worktree := &repositoriesv1alpha1.Worktree{
 		ObjectMeta: metav1.ObjectMeta{Name: execTestWorktree, Namespace: execTestNamespace},
 		Status: repositoriesv1alpha1.WorktreeStatus{
@@ -39,8 +40,10 @@ func TestWorktreeClientWaitWritesBootstrapLogsBeforeReturningFailure(t *testing.
 		Client: kubeClient,
 		writeLogs: func(_ context.Context, namespace, jobName string, _ io.Writer) ([]string, error) {
 			logsWritten = true
+
 			assert.Equal(t, worktree.Namespace, namespace)
 			assert.Equal(t, worktree.Status.JobName, jobName)
+
 			return []string{"feature-bootstrap-pod"}, nil
 		},
 	}
@@ -49,12 +52,13 @@ func TestWorktreeClientWaitWritesBootstrapLogsBeforeReturningFailure(t *testing.
 
 	require.Error(t, err)
 	assert.True(t, logsWritten, "write Bootstrap Pod logs")
-	assert.ErrorContains(t, err, `Worktree "`+execTestWorktree+`", Job "feature-bootstrap", Pod "feature-bootstrap-pod"`)
+	require.ErrorContains(t, err, `Worktree "`+execTestWorktree+`", Job "feature-bootstrap", Pod "feature-bootstrap-pod"`)
 	assert.ErrorContains(t, err, "Job reached its backoff limit")
 }
 
 func TestWorktreeExecClientStartPreservesArgv(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
@@ -72,6 +76,7 @@ func TestWorktreeExecClientStartPreservesArgv(t *testing.T) {
 
 func TestWorktreeExecClientWaitPreservesJobLostConditionWhenLogsAreGone(t *testing.T) {
 	t.Parallel()
+
 	exec := &repositoriesv1alpha1.WorktreeExec{
 		ObjectMeta: metav1.ObjectMeta{Name: "feature-exec", Namespace: execTestNamespace},
 		Status: repositoriesv1alpha1.WorktreeExecStatus{
@@ -90,23 +95,27 @@ func TestWorktreeExecClientWaitPreservesJobLostConditionWhenLogsAreGone(t *testi
 	err := execClient.Wait(context.Background(), exec, io.Discard)
 
 	require.Error(t, err)
-	assert.ErrorContains(t, err, "Command Job disappeared before its terminal result was recorded")
+	require.ErrorContains(t, err, "Command Job disappeared before its terminal result was recorded")
 	assert.ErrorContains(t, err, "has no Pods")
 }
 
 func TestWorktreeClientWaitReturnsStorageFailure(t *testing.T) {
 	t.Parallel()
+
 	for _, reason := range []string{worktrees.SizeTooSmall, worktrees.StorageInvalid, "VolumeClaimLost"} {
 		t.Run(reason, func(t *testing.T) {
 			scheme := runtime.NewScheme()
 			require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
 			worktree := &repositoriesv1alpha1.Worktree{
 				ObjectMeta: metav1.ObjectMeta{Name: "rejected-clone", Namespace: execTestNamespace},
 				Status:     repositoriesv1alpha1.WorktreeStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: "invalid clone storage"}}},
 			}
 			c := &WorktreeClient{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()}
+
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
+
 			err := c.Wait(ctx, worktree, io.Discard)
 			require.ErrorContains(t, err, "invalid clone storage")
 			assert.NotErrorIs(t, err, context.DeadlineExceeded, "CLI must fail promptly rather than wait for a PVC that cannot be created")
@@ -116,9 +125,11 @@ func TestWorktreeClientWaitReturnsStorageFailure(t *testing.T) {
 
 func TestWorktreeClientStartSetsLabels(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
 	repository := &repositoriesv1alpha1.Repository{ObjectMeta: metav1.ObjectMeta{Name: repositoryTestName, Namespace: repositoryTestNamespace}}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository).Build()
 	labels := map[string]string{
@@ -134,6 +145,7 @@ func TestWorktreeClientStartSetsLabels(t *testing.T) {
 	})
 
 	require.NoError(t, err)
+
 	persisted := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, kubeClient.Get(context.Background(), types.NamespacedName{Namespace: worktree.Namespace, Name: worktree.Name}, persisted))
 	assert.Equal(t, labels, persisted.Labels, "copy --label values into metadata.labels")

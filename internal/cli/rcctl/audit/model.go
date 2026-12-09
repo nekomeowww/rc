@@ -7,10 +7,10 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	repositories "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"k8s.io/apimachinery/pkg/types"
 
-	workspaces "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
 // Policy defines conservative diagnostic age and capacity thresholds. CLI
@@ -48,7 +48,8 @@ type Reference struct {
 // Resource is a credential-free projection of lifecycle evidence, not a raw CR.
 // References are outgoing; Owners retain the original Kubernetes owner contract.
 type Resource struct {
-	ObjectRef          `json:",inline"`
+	ObjectRef `json:",inline"`
+
 	CreatedAt          metav1.Time             `json:"createdAt"`
 	DeletingAt         *metav1.Time            `json:"deletingAt,omitempty"`
 	Finalizers         []string                `json:"finalizers,omitempty"`
@@ -70,10 +71,10 @@ type Resource struct {
 	// StorageUnpublished is set when the object owns a PVC but status names none.
 	StorageUnpublished bool `json:"storageUnpublished,omitempty"`
 	// Lifecycle is the Workspace's published suspension and deletion deadlines.
-	Lifecycle *workspaces.WorkspaceLifecycleStatus `json:"lifecycle,omitempty"`
+	Lifecycle *workspacesv1alpha1.WorkspaceLifecycleStatus `json:"lifecycle,omitempty"`
 	// Holders mirrors Worktree status.usedBy and Repository status.access,
 	// published by their controllers. Doctor reads it; it never decodes locks.
-	Holders []repositories.UsageReference `json:"holders,omitempty"`
+	Holders []repositoriesv1alpha1.UsageReference `json:"holders,omitempty"`
 }
 
 // Observation distinguishes an empty successful list from unavailable evidence.
@@ -121,18 +122,23 @@ type Summary struct {
 
 func summarize(inventory Inventory) Summary {
 	summary := Summary{Resources: len(inventory.Resources)}
+
 	for _, r := range inventory.Resources {
 		if isHistory(r) && r.Terminal {
 			summary.TerminalRecords++
 		}
+
 		if r.Kind != pvcKind {
 			continue
 		}
+
 		if r.RequestedBytes == nil {
 			summary.UnknownPVCRequests++
 			continue
 		}
+
 		summary.PVCRequestedBytes += *r.RequestedBytes
 	}
+
 	return summary
 }

@@ -67,10 +67,12 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	gemfile, _, err := detect.ReadFile(fsys, GemfileFile)
 	if err != nil {
 		return nil, err
 	}
+
 	lock, _, err := detect.ReadFile(fsys, GemfileLockFile)
 	if err != nil {
 		return nil, err
@@ -117,6 +119,7 @@ func gemfileVersion(gemfile string) string {
 		if !strings.HasPrefix(line, "ruby ") {
 			continue
 		}
+
 		match := quoted.FindStringSubmatch(line)
 		if match == nil {
 			return ""
@@ -136,11 +139,13 @@ func gemfileVersion(gemfile string) string {
 // License: MIT, see enva/third_party/railpack/LICENSE.
 func lockVersion(lock string) string {
 	found := false
+
 	for line := range strings.Lines(lock) {
 		line = strings.TrimSpace(line)
 		if found {
 			return versionfile.FindNumber(line)
 		}
+
 		found = line == "RUBY VERSION"
 	}
 

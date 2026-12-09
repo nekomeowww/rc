@@ -75,27 +75,35 @@ func (f *fakeRegistry) FetchImageLabels(context.Context, string) (map[string]str
 
 func (f *fakeRegistry) AppendAndPush(_ context.Context, req registry.PushRequest) (string, error) {
 	f.pushed = &req
+
 	f.layer = map[string]string{}
+
 	layer, err := req.Layer()
 	if err != nil {
 		return "", err
 	}
+
 	defer func() {
 		_ = layer.Close()
 	}()
+
 	reader := tar.NewReader(layer)
+
 	for {
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
 			return testPushDigest, nil
 		}
+
 		if err != nil {
 			return "", err
 		}
+
 		body, err := io.ReadAll(reader)
 		if err != nil {
 			return "", err
 		}
+
 		f.layer[header.Name] = string(body)
 	}
 }
@@ -126,6 +134,7 @@ func newBuildPod(t *testing.T) *buildPod {
 		reg:     &fakeRegistry{},
 	}
 	require.NoError(t, os.MkdirAll(pod.root, 0o755))
+
 	secretFile := filepath.Join(dir, "secret")
 	require.NoError(t, os.WriteFile(secretFile, []byte(testSecret), 0o600))
 	writeTestConfig(t, pod.config, &builder.Config{
@@ -174,10 +183,13 @@ func newBuildPod(t *testing.T) *buildPod {
 func (p *buildPod) runStep(_ context.Context, s step.Step, env []string, out io.Writer) error {
 	p.ran = append(p.ran, s)
 	assert.Contains(p.t, env, "NPM_TOKEN="+testSecret, "the run stage reads the build secrets")
+
 	_, _ = io.WriteString(out, "step "+s.Name+" output\n")
+
 	if s.Name == p.failStep {
 		return errors.New("exit status 2")
 	}
+
 	path := filepath.Join(p.root, testStepOutput)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -220,7 +232,9 @@ func (p *buildPod) buildResult() report.BuildResult {
 
 	data, err := os.ReadFile(p.termLog)
 	require.NoError(p.t, err)
+
 	var res report.BuildResult
+
 	require.NoError(p.t, json.Unmarshal(data, &res))
 
 	return res
@@ -288,7 +302,9 @@ func TestEnvBuild(t *testing.T) {
 		t.Parallel()
 
 		pod := newBuildPod(t)
+
 		var cfg builder.Config
+
 		data, err := os.ReadFile(pod.config)
 		require.NoError(t, err)
 		require.NoError(t, json.Unmarshal(data, &cfg))

@@ -5,7 +5,6 @@ package builder
 import (
 	"bytes"
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +23,7 @@ func runShellStep(t *testing.T, script string) (string, time.Duration) {
 	t.Helper()
 
 	var out bytes.Buffer
+
 	start := time.Now()
 	err := RunShellStep(context.Background(), step.Step{
 		Name:   "leftover",
@@ -46,10 +46,12 @@ func requireStopped(t *testing.T, pidFile string) {
 	if stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat")); err == nil {
 		_, fields, _ := strings.Cut(string(stat), ") ")
 		assert.True(t, strings.HasPrefix(fields, "Z"), "process %d still runs: %s", pid, stat)
+
 		return
 	}
+
 	err = syscall.Kill(pid, 0)
-	assert.True(t, errors.Is(err, syscall.ESRCH), "process %d still exists: %v", pid, err)
+	assert.ErrorIs(t, err, syscall.ESRCH, "process %d still exists: %v", pid, err)
 }
 
 func TestRunShellStepLeftovers(t *testing.T) {
@@ -75,6 +77,7 @@ func runHostStep(t *testing.T, s step.Step) (string, error) {
 	t.Helper()
 
 	var out bytes.Buffer
+
 	err := RunHostStep(context.Background(), s, os.Environ(), &out)
 
 	return out.String(), err

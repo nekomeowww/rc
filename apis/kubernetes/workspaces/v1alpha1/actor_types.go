@@ -276,7 +276,8 @@ type Actor struct {
 type ActorList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitzero"`
-	Items           []Actor `json:"items"`
+
+	Items []Actor `json:"items"`
 }
 
 func init() {

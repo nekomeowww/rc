@@ -33,14 +33,17 @@ func (r *Registry) Register(d Detector) error {
 	if d == nil {
 		return errors.New("detector is nil")
 	}
+
 	if d.Name() == "" {
 		return errors.New("detector has an empty name")
 	}
+
 	if slices.ContainsFunc(r.detectors, func(existing Detector) bool {
 		return existing.Name() == d.Name()
 	}) {
 		return fmt.Errorf("detector %q is already registered", d.Name())
 	}
+
 	r.detectors = append(r.detectors, d)
 
 	return nil
@@ -76,6 +79,7 @@ func (r *Registry) Run(ctx context.Context, fsys fs.FS) (Results, error) {
 		found []ranked
 		errs  []error
 	)
+
 	for i, d := range r.detectors {
 		if err := ctx.Err(); err != nil {
 			errs = append(errs, fmt.Errorf("detector %q: %w", d.Name(), err))
@@ -87,11 +91,13 @@ func (r *Registry) Run(ctx context.Context, fsys fs.FS) (Results, error) {
 			errs = append(errs, fmt.Errorf("detector %q: %w", d.Name(), err))
 			continue
 		}
+
 		for j, res := range results {
 			if err := res.validate(); err != nil {
 				errs = append(errs, fmt.Errorf("detector %q: %w", d.Name(), err))
 				continue
 			}
+
 			res.Detector = d.Name()
 			found = append(found, ranked{
 				Result:   res,
@@ -113,6 +119,7 @@ func (r *Registry) Run(ctx context.Context, fsys fs.FS) (Results, error) {
 	for _, f := range found {
 		out = append(out, f.Result)
 	}
+
 	out.ignoreProvidedTools()
 
 	return out, errors.Join(errs...)
@@ -123,12 +130,14 @@ func (r *Registry) Run(ctx context.Context, fsys fs.FS) (Results, error) {
 func (rs Results) ignoreProvidedTools() {
 	providedBy := make(map[string]string)
 	managers := make(map[string]bool)
+
 	for _, r := range rs {
 		switch r.Group {
 		case GroupOverlay:
 			if r.EnvName != "" {
 				continue
 			}
+
 			for _, tool := range r.Provides {
 				if _, ok := providedBy[tool]; !ok {
 					providedBy[tool] = r.Name
@@ -136,6 +145,7 @@ func (rs Results) ignoreProvidedTools() {
 			}
 		case GroupToolManager:
 			managers[r.Detector] = true
+		case GroupTool:
 		}
 	}
 
@@ -144,6 +154,7 @@ func (rs Results) ignoreProvidedTools() {
 		if r.Group != GroupTool || !ok || managers[r.Detector] {
 			continue
 		}
+
 		rs[i].Ignored = "provided by overlay " + overlay
 	}
 }

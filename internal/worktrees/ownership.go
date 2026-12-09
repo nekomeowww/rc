@@ -4,6 +4,7 @@ package worktrees
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -43,6 +44,7 @@ func InitializeGenerated(workspace *workspacesv1alpha1.Workspace, worktree *repo
 	if worktree.Labels == nil {
 		worktree.Labels = make(map[string]string)
 	}
+
 	worktree.Labels[GeneratedForLabel] = workspace.Name
 	controllerutil.AddFinalizer(worktree, DeletionFinalizer)
 }
@@ -60,10 +62,12 @@ func WorkspaceOwner(worktree *repositoriesv1alpha1.Worktree) *metav1.OwnerRefere
 	if owner == nil || owner.Kind != "Workspace" {
 		return nil
 	}
+
 	gv, err := schema.ParseGroupVersion(owner.APIVersion)
 	if err != nil || gv.Group != workspacesv1alpha1.SchemeGroupVersion.Group {
 		return nil
 	}
+
 	return owner
 }
 
@@ -86,6 +90,7 @@ func ReferenceBlockers(ctx context.Context, reader client.Reader, namespace, nam
 	if err := reader.List(ctx, workspaces, client.InNamespace(namespace), client.MatchingFields{WorkspaceWorktreeIndex: name}); err != nil {
 		return ListReferenceBlockers(ctx, reader, namespace, name)
 	}
+
 	return referenceBlockers(workspaces.Items, name), nil
 }
 
@@ -98,12 +103,14 @@ func WorkspaceWorktreeIndexValues(object client.Object) []string {
 	if !ok {
 		return nil
 	}
+
 	names := make([]string, 0, len(workspace.Spec.Mounts))
 	for _, mount := range workspace.Spec.Mounts {
 		if mount.WorktreeRef != nil && !slices.Contains(names, mount.WorktreeRef.Name) {
 			names = append(names, mount.WorktreeRef.Name)
 		}
 	}
+
 	return names
 }
 
@@ -114,15 +121,18 @@ func ListReferenceBlockers(ctx context.Context, reader client.Reader, namespace,
 	if err := reader.List(ctx, workspaces, client.InNamespace(namespace)); err != nil {
 		return nil, fmt.Errorf("list Workspace references for Worktree %q: %w", name, err)
 	}
+
 	return referenceBlockers(workspaces.Items, name), nil
 }
 
 func referenceBlockers(workspaces []workspacesv1alpha1.Workspace, name string) []string {
 	blockers := make([]string, 0)
+
 	for _, workspace := range workspaces {
 		if !workspace.DeletionTimestamp.IsZero() && !slices.Contains(workspace.Finalizers, WorkspaceCleanupFinalizer) {
 			continue
 		}
+
 		for _, mount := range workspace.Spec.Mounts {
 			if mount.WorktreeRef != nil && mount.WorktreeRef.Name == name {
 				blockers = append(blockers, workspace.Name)
@@ -130,7 +140,9 @@ func referenceBlockers(workspaces []workspacesv1alpha1.Workspace, name string) [
 			}
 		}
 	}
+
 	slices.Sort(blockers)
+
 	return blockers
 }
 
@@ -142,9 +154,11 @@ func ProtectVolume(ctx context.Context, kube client.Client, worktree *repositori
 	if err := kube.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: worktree.Status.VolumeClaimName}, claim); err != nil {
 		return fmt.Errorf("get Worktree volume before adoption: %w", err)
 	}
+
 	if !metav1.IsControlledBy(claim, worktree) || !claim.DeletionTimestamp.IsZero() {
-		return fmt.Errorf("worktree volume is deleting or has a different owner")
+		return errors.New("worktree volume is deleting or has a different owner")
 	}
+
 	return EnsureVolumeProtection(ctx, kube, claim)
 }
 
@@ -152,13 +166,16 @@ func ProtectVolume(ctx context.Context, kube client.Client, worktree *repositori
 // PVC cannot acquire new finalizers; Kubernetes rejects that transition.
 func EnsureVolumeProtection(ctx context.Context, kube client.Client, claim *corev1.PersistentVolumeClaim) error {
 	if !claim.DeletionTimestamp.IsZero() {
-		return fmt.Errorf("PVC deletion is in progress; reconcile storage deletion before protecting it")
+		return errors.New("PVC deletion is in progress; reconcile storage deletion before protecting it")
 	}
+
 	if controllerutil.ContainsFinalizer(claim, VolumeProtectionFinalizer) {
 		return nil
 	}
+
 	before := claim.DeepCopy()
 	controllerutil.AddFinalizer(claim, VolumeProtectionFinalizer)
+
 	return kube.Patch(ctx, claim, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 
@@ -168,7 +185,9 @@ func ReleaseVolumeProtection(ctx context.Context, kube client.Client, claim *cor
 	if !controllerutil.ContainsFinalizer(claim, VolumeProtectionFinalizer) {
 		return nil
 	}
+
 	before := claim.DeepCopy()
 	controllerutil.RemoveFinalizer(claim, VolumeProtectionFinalizer)
+
 	return client.IgnoreNotFound(kube.Patch(ctx, claim, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
 }

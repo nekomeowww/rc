@@ -25,8 +25,12 @@ import (
 
 func TestHotWorktreeTopologyIgnoresReadyWorktreeMounts(t *testing.T) {
 	t.Parallel()
-	const firstMount = "code"
-	const secondMount = "second"
+
+	const (
+		firstMount  = "code"
+		secondMount = "second"
+	)
+
 	workspace := &workspacesv1alpha1.Workspace{
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: firstMount, Path: firstMount}},
@@ -52,6 +56,7 @@ func TestHotWorktreeTopologyIgnoresReadyWorktreeMounts(t *testing.T) {
 
 func TestControllerUpgradeReplacesIdleWorkspaceRuntime(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -59,6 +64,7 @@ func TestControllerUpgradeReplacesIdleWorkspaceRuntime(t *testing.T) {
 	require.NoError(t, rbacv1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "upgrade", Namespace: testNamespace, UID: types.UID("upgrade-uid")},
 		Spec: workspacesv1alpha1.WorkspaceSpec{
@@ -85,6 +91,7 @@ func TestControllerUpgradeReplacesIdleWorkspaceRuntime(t *testing.T) {
 
 	_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)
+
 	newPod := new(corev1.Pod)
 	require.NoError(t, kubeClient.Get(ctx, key, newPod))
 	assert.Equal(t, workspaceRuntimePolicyVersion, newPod.Annotations[workspaceRuntimePolicyAnnotation])
@@ -93,7 +100,9 @@ func TestControllerUpgradeReplacesIdleWorkspaceRuntime(t *testing.T) {
 
 func TestHotWorktreeMountKeepsRuntimeAndActiveProcess(t *testing.T) {
 	t.Parallel()
+
 	const mountName = "new"
+
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -122,9 +131,11 @@ func TestHotWorktreeMountKeepsRuntimeAndActiveProcess(t *testing.T) {
 	key := client.ObjectKeyFromObject(workspace)
 	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)
+
 	runtimePod := new(corev1.Pod)
 	require.NoError(t, kubeClient.Get(ctx, key, runtimePod))
 	assert.Empty(t, runtimePod.Spec.Volumes[0].HostPath, "home stays a PVC")
+
 	runtimeUID := types.UID("runtime-uid")
 	runtimePod.UID = runtimeUID
 	runtimePod.Spec.NodeName = "node-a"
@@ -160,6 +171,7 @@ func TestHotWorktreeMountKeepsRuntimeAndActiveProcess(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, kubeClient.Get(ctx, key, runtimePod))
 	assert.Equal(t, runtimeUID, runtimePod.UID, "adding a Worktree retains the runtime Pod")
+
 	mount := hotWorktreeMount{name: mountName, worktree: worktree.Name, path: mountName, claimName: worktree.Name}
 	helper := new(corev1.Pod)
 	require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Name: hotMountHelperName(workspace, mount), Namespace: workspace.Namespace}, helper))
@@ -191,6 +203,7 @@ func TestHotWorktreeMountKeepsRuntimeAndActiveProcess(t *testing.T) {
 
 func TestHotWorktreePathsCannotOverlap(t *testing.T) {
 	t.Parallel()
+
 	mounts := []workspacesv1alpha1.WorkspaceMount{
 		{Name: "code", Path: "code", WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "first"}},
 		{Name: "nested", Path: "code/nested", WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "second"}},
@@ -201,10 +214,12 @@ func TestHotWorktreePathsCannotOverlap(t *testing.T) {
 
 func TestFailedHotMountCreatesCleanupPodWithoutPVC(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "mount-workspace", Namespace: testNamespace, UID: types.UID("workspace-uid")},
 	}
@@ -224,13 +239,16 @@ func TestFailedHotMountCreatesCleanupPodWithoutPVC(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, cleaned)
 	assert.Equal(t, "Cleaning up failed hot Worktree mount", message)
+
 	cleaner := new(corev1.Pod)
 	require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Name: helper.Name + "-clean", Namespace: testNamespace}, cleaner))
 	assert.Equal(t, "node-a", cleaner.Spec.NodeName)
 	assert.Len(t, cleaner.Spec.Volumes, 2, "cleanup does not require the failed Worktree PVC")
+
 	for _, volume := range cleaner.Spec.Volumes {
 		assert.NotNil(t, volume.HostPath)
 	}
+
 	cleaner.Status.Phase = corev1.PodSucceeded
 	require.NoError(t, kubeClient.Status().Update(ctx, cleaner))
 	cleaned, message, err = reconciler.cleanFailedHotMount(ctx, workspace, helper)
@@ -254,19 +272,23 @@ func TestExitedHotMountIsRemountedAfterCleanup(t *testing.T) {
 			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
 		},
 	}
+
 	const mountName = "code"
+
 	mount := hotWorktreeMount{name: mountName, worktree: mountName, path: mountName, claimName: mountName}
 	reconcileMounts := func() (bool, string, string) {
 		t.Helper()
 		// Active processes must not block restoring a mount that is already gone.
 		ready, reason, message, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, true)
 		require.NoError(t, err)
+
 		return ready, reason, message
 	}
 	helperKey := client.ObjectKey{Name: hotMountHelperName(fixture.workspace, mount), Namespace: fixture.workspace.Namespace}
 	cleanerKey := client.ObjectKey{Name: helperKey.Name + "-clean", Namespace: helperKey.Namespace}
 	setPhase := func(key client.ObjectKey, phase corev1.PodPhase, ready corev1.ConditionStatus) {
 		t.Helper()
+
 		pod := new(corev1.Pod)
 		require.NoError(t, fixture.client.Get(fixture.ctx, key, pod))
 		pod.Status.Phase = phase
@@ -277,10 +299,12 @@ func TestExitedHotMountIsRemountedAfterCleanup(t *testing.T) {
 	_, reason, _ := reconcileMounts()
 	require.Equal(t, "Mounting", reason)
 	setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
+
 	ready, _, _ := reconcileMounts()
 	require.True(t, ready)
 
 	setPhase(helperKey, corev1.PodSucceeded, corev1.ConditionFalse)
+
 	_, reason, _ = reconcileMounts()
 	require.Equal(t, "HotMountCleanup", reason)
 	setPhase(cleanerKey, corev1.PodSucceeded, corev1.ConditionFalse)
@@ -289,9 +313,11 @@ func TestExitedHotMountIsRemountedAfterCleanup(t *testing.T) {
 	assert.Equal(t, "HotMountFailed", reason)
 	assert.Equal(t, "Hot Worktree mount code exited; remounting", message)
 	require.Error(t, fixture.client.Get(fixture.ctx, helperKey, new(corev1.Pod)), "exited helper is deleted")
+
 	_, reason, _ = reconcileMounts()
 	assert.Equal(t, "Unmounting", reason)
 	require.Error(t, fixture.client.Get(fixture.ctx, cleanerKey, new(corev1.Pod)), "cleanup Pod of the exited helper is deleted")
+
 	_, reason, _ = reconcileMounts()
 	assert.Equal(t, "Mounting", reason)
 
@@ -300,6 +326,7 @@ func TestExitedHotMountIsRemountedAfterCleanup(t *testing.T) {
 	assert.Empty(t, helper.Status.Phase, "a new helper replaces the exited one")
 	assert.Equal(t, string(runtimePod.UID), helper.Annotations[hotMountRuntimeUIDAnnotation])
 	setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
+
 	ready, _, _ = reconcileMounts()
 	assert.True(t, ready)
 }

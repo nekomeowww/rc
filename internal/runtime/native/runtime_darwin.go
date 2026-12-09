@@ -4,6 +4,7 @@ package rcnative
 
 func current() Runtime {
 	const home = "/Volumes/My Shared Files/home"
+
 	return Runtime{
 		Home:      home,
 		Workspace: home + "/workspace",

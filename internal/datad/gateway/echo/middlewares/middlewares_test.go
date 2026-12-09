@@ -42,6 +42,7 @@ func TestNewCORS(t *testing.T) {
 	req.Header.Set("Origin", "https://app.example.com")
 	req.Header.Set("Access-Control-Request-Method", http.MethodPost)
 	req.Header.Set("Access-Control-Request-Headers", execd.AccessTokenHeader)
+
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 
@@ -65,6 +66,7 @@ func TestNewRateLimit(t *testing.T) {
 		req.RemoteAddr = "203.0.113.10:12345"
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, req)
+
 		return rec
 	}
 
@@ -90,7 +92,9 @@ func TestNewBandwidthLimit(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/download", nil)
 	rec := httptest.NewRecorder()
 	start := time.Now()
+
 	e.ServeHTTP(rec, req)
+
 	elapsed := time.Since(start)
 
 	require.Equal(t, http.StatusOK, rec.Code)

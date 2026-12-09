@@ -43,21 +43,27 @@ func (r *WorkspaceReconciler) reconcileRuntimeRecovery(ctx context.Context, work
 	if workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
 		return ctrl.Result{}, false, nil
 	}
+
 	pod := new(corev1.Pod)
+
 	err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(workspace), pod)
 	if apierrors.IsNotFound(err) {
 		return ctrl.Result{}, false, nil
 	} else if err != nil {
 		return ctrl.Result{}, true, err
 	}
+
 	if !metav1.IsControlledBy(pod, workspace) || !runtimePodTerminal(pod) {
 		return ctrl.Result{}, false, nil
 	}
+
 	processes := new(workspacesv1alpha1.WorkspaceExecList)
 	if err := r.APIReader.List(ctx, processes, client.InNamespace(workspace.Namespace), client.MatchingFields{executionTargetIndex: workspace.Name}); err != nil {
 		return ctrl.Result{}, true, err
 	}
+
 	bound := false
+
 	for i := range processes.Items {
 		process := &processes.Items[i]
 		if process.Status.RuntimePodName == pod.Name && process.Status.RuntimePodUID == string(pod.UID) && !process.Status.Phase.Terminal() {
@@ -65,10 +71,12 @@ func (r *WorkspaceReconciler) reconcileRuntimeRecovery(ctx context.Context, work
 			break
 		}
 	}
+
 	plan := planTerminalRuntime(pod, bound)
 	if err := r.persistTerminalRuntimePlan(ctx, workspace, plan); err != nil {
 		return ctrl.Result{}, true, err
 	}
+
 	result := ctrl.Result{RequeueAfter: workspaceDependencyRequeue}
 	if !plan.replace {
 		return result, true, nil
@@ -79,16 +87,19 @@ func (r *WorkspaceReconciler) reconcileRuntimeRecovery(ctx context.Context, work
 	if err != nil {
 		return result, true, err
 	}
+
 	if !removed {
 		plan.message += "; waiting for old Worktree mounts to unmount"
 		return result, true, r.persistTerminalRuntimePlan(ctx, workspace, plan)
 	}
+
 	if pod.DeletionTimestamp.IsZero() {
 		err = r.Delete(ctx, pod, client.Preconditions{UID: &pod.UID})
 		if err != nil && !apierrors.IsNotFound(err) {
 			return result, true, fmt.Errorf("delete terminal Workspace runtime Pod: %w", err)
 		}
 	}
+
 	return result, true, nil
 }
 
@@ -99,6 +110,7 @@ func (r *WorkspaceReconciler) persistTerminalRuntimePlan(ctx context.Context, wo
 	if err := r.Get(ctx, client.ObjectKeyFromObject(workspace), current); err != nil {
 		return err
 	}
+
 	previous := current.DeepCopy()
 	before := captureWorkspaceStatusSnapshot(current)
 	generation := reconciledGeneration(ctx, current)
@@ -113,12 +125,15 @@ func (r *WorkspaceReconciler) persistTerminalRuntimePlan(ctx context.Context, wo
 		Type: workspacesv1alpha1.WorkspaceConditionDegraded, Status: metav1.ConditionTrue,
 		ObservedGeneration: generation, Reason: plan.reason, Message: plan.message,
 	})
+
 	if apiequality.Semantic.DeepEqual(previous.Status, current.Status) {
 		return nil
 	}
+
 	if err := r.Status().Update(ctx, current); err != nil {
 		return err
 	}
+
 	r.recordWorkspaceTransition(
 		ctx,
 		client.ObjectKeyFromObject(workspace),
@@ -129,5 +144,6 @@ func (r *WorkspaceReconciler) persistTerminalRuntimePlan(ctx context.Context, wo
 		generation,
 		time.Now(),
 	)
+
 	return nil
 }

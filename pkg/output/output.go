@@ -43,12 +43,13 @@ func (options *Options) AddFlags(command *cobra.Command, allowWide bool) {
 	if allowWide {
 		formats = "table, wide, json, or yaml"
 	}
+
 	command.Flags().StringVarP(&options.Format, "output", "o", "", "Output format: "+formats)
 }
 
 // Validate rejects unsupported output formats. An empty format selects the
 // command's default human-readable representation.
-func (options Options) Validate(allowWide bool) error {
+func (options *Options) Validate(allowWide bool) error {
 	switch options.Format {
 	case "", FormatTable, FormatJSON, FormatYAML:
 		return nil
@@ -63,10 +64,11 @@ func (options Options) Validate(allowWide bool) error {
 
 // PrintList renders a list as a compact table, a wide table, or the original
 // Kubernetes object in a structured format.
-func (options Options) PrintList(writer io.Writer, object runtime.Object, scheme *runtime.Scheme, table Table) error {
+func (options *Options) PrintList(writer io.Writer, object runtime.Object, scheme *runtime.Scheme, table Table) error {
 	if err := options.Validate(true); err != nil {
 		return err
 	}
+
 	if options.isStructured() {
 		return options.writeObject(writer, object, scheme)
 	}
@@ -76,7 +78,7 @@ func (options Options) PrintList(writer io.Writer, object runtime.Object, scheme
 
 // PrintDetails renders a detailed human-readable view or the original
 // Kubernetes object in a structured format.
-func (options Options) PrintDetails(
+func (options *Options) PrintDetails(
 	writer io.Writer,
 	object runtime.Object,
 	scheme *runtime.Scheme,
@@ -85,6 +87,7 @@ func (options Options) PrintDetails(
 	if err := options.Validate(false); err != nil {
 		return err
 	}
+
 	if options.isStructured() {
 		return options.writeObject(writer, object, scheme)
 	}
@@ -94,10 +97,11 @@ func (options Options) PrintDetails(
 
 // PrintValueDetails renders a non-Kubernetes result as a detailed view or in a
 // structured format. The fields must derive from value.
-func (options Options) PrintValueDetails(writer io.Writer, value any, fields []Field) error {
+func (options *Options) PrintValueDetails(writer io.Writer, value any, fields []Field) error {
 	if err := options.Validate(false); err != nil {
 		return err
 	}
+
 	if options.isStructured() {
 		return options.writeValue(writer, value)
 	}
@@ -105,11 +109,25 @@ func (options Options) PrintValueDetails(writer io.Writer, value any, fields []F
 	return writeDetails(writer, fields)
 }
 
-func (options Options) isStructured() bool {
+// PrintValue renders a non-Kubernetes result using the same structured formats
+// and table layout as resource commands. The table must derive from value.
+func (options *Options) PrintValue(writer io.Writer, value any, table Table) error {
+	if err := options.Validate(true); err != nil {
+		return err
+	}
+
+	if options.isStructured() {
+		return options.writeValue(writer, value)
+	}
+
+	return writeTable(writer, table, options.Format == FormatWide)
+}
+
+func (options *Options) isStructured() bool {
 	return options.Format == FormatJSON || options.Format == FormatYAML
 }
 
-func (options Options) writeObject(writer io.Writer, object runtime.Object, scheme *runtime.Scheme) error {
+func (options *Options) writeObject(writer io.Writer, object runtime.Object, scheme *runtime.Scheme) error {
 	if err := restoreTypeMetadata(object, scheme); err != nil {
 		return err
 	}
@@ -117,23 +135,12 @@ func (options Options) writeObject(writer io.Writer, object runtime.Object, sche
 	return options.writeValue(writer, object)
 }
 
-// PrintValue renders a non-Kubernetes result using the same structured formats
-// and table layout as resource commands. The table must derive from value.
-func (options Options) PrintValue(writer io.Writer, value any, table Table) error {
-	if err := options.Validate(true); err != nil {
-		return err
-	}
-	if options.isStructured() {
-		return options.writeValue(writer, value)
-	}
-	return writeTable(writer, table, options.Format == FormatWide)
-}
-
-func (options Options) writeValue(writer io.Writer, object any) error {
+func (options *Options) writeValue(writer io.Writer, object any) error {
 	var (
 		data []byte
 		err  error
 	)
+
 	switch options.Format {
 	case FormatJSON:
 		data, err = marshalJSON(object)
@@ -142,12 +149,16 @@ func (options Options) writeValue(writer io.Writer, object any) error {
 	default:
 		return fmt.Errorf("output format %q is not structured", options.Format)
 	}
+
 	if err != nil {
 		return fmt.Errorf("marshal %s output: %w", options.Format, err)
 	}
+
 	terminated := make([]byte, 0, len(data)+1)
 	terminated = append(terminated, data...)
+
 	terminated = append(terminated, '\n')
+
 	if _, err := writer.Write(terminated); err != nil {
 		return fmt.Errorf("write %s output: %w", options.Format, err)
 	}

@@ -59,11 +59,11 @@ func (o *dataPlaneOptions) addFlags(fs *pflag.FlagSet) {
 		"Serve the Workspace Data Plane without mTLS (for local testing or exec bridges only)")
 }
 
-func (o dataPlaneOptions) enabled() bool {
+func (o *dataPlaneOptions) enabled() bool {
 	return o.execdListen != "" || o.dataPlaneListen != "" || o.sshListen != ""
 }
 
-func (o dataPlaneOptions) register(
+func (o *dataPlaneOptions) register(
 	ctx context.Context,
 	supervisor *runtime.Supervisor,
 	native rcnative.Runtime,
@@ -78,17 +78,22 @@ func (o dataPlaneOptions) register(
 		allowedClientID spiffeid.ID
 		cleanup         = func() {}
 	)
+
 	if !o.insecure {
 		parsedID, parseErr := spiffeid.FromString(strings.TrimSpace(o.gatewaySPIFFEID))
 		if parseErr != nil {
 			return nil, fmt.Errorf("parse --gateway-spiffe-id: %w", parseErr)
 		}
+
 		srcCtx, srcCancel := context.WithTimeout(ctx, 30*time.Second)
 		src, srcErr := providerspiffe.NewX509Source(srcCtx, o.spiffeSocket)
+
 		srcCancel()
+
 		if srcErr != nil {
 			return nil, srcErr
 		}
+
 		spiffeSource = src
 		allowedClientID = parsedID
 		cleanup = func() { _ = src.Close() }
@@ -104,10 +109,12 @@ func (o dataPlaneOptions) register(
 			HomeDir:               native.Home,
 			WorkspaceDir:          native.Workspace,
 		}
+
 		addServer(func(srvCtx context.Context) error {
 			return execdServer.Serve(srvCtx, execdCfg)
 		})
 	}
+
 	if o.dataPlaneListen != "" {
 		dpServer := envdconnectrpc.NewServer(supervisor, native.Home, "")
 		dpCfg := envdconnectrpc.Config{
@@ -117,10 +124,12 @@ func (o dataPlaneOptions) register(
 			Insecure:              o.insecure,
 			HomeDir:               native.Home,
 		}
+
 		addServer(func(srvCtx context.Context) error {
 			return dpServer.Serve(srvCtx, dpCfg)
 		})
 	}
+
 	if o.sshListen != "" {
 		sshServer := datadssh.NewServer(supervisor, native.Home, native.Workspace)
 		sshCfg := datadssh.Config{
@@ -131,6 +140,7 @@ func (o dataPlaneOptions) register(
 			HomeDir:               native.Home,
 			WorkspaceDir:          native.Workspace,
 		}
+
 		addServer(func(srvCtx context.Context) error {
 			return sshServer.Serve(srvCtx, sshCfg)
 		})

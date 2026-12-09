@@ -29,9 +29,11 @@ func worktreeModes(resolved *resolvedWorkspace) map[string]holdset.Mode {
 	for _, worktree := range resolved.worktreeMounts {
 		modes[worktree.Name] = worktrees.Read
 	}
+
 	for _, claim := range resolved.writeClaims {
 		modes[claim.worktree] = worktrees.Write
 	}
+
 	return modes
 }
 
@@ -46,25 +48,30 @@ func (r *WorkspaceReconciler) worktreeAccess() worktrees.MountAccess {
 func (r *WorkspaceReconciler) admitWorktreeMounts(ctx context.Context, workspace *workspacesv1alpha1.Workspace, targets []*repositoriesv1alpha1.Worktree, modes map[string]holdset.Mode) (string, string, error) {
 	ordered := slices.Clone(targets)
 	slices.SortFunc(ordered, func(left, right *repositoriesv1alpha1.Worktree) int { return strings.Compare(left.Name, right.Name) })
+
 	for _, worktree := range ordered {
 		mode := modes[worktree.Name]
 		if mode == "" {
 			mode = worktrees.Read
 		}
+
 		if mode == worktrees.Write {
 			if reason, message, err := r.legacyWriterConflict(ctx, workspace, worktree); err != nil || reason != "" {
 				return reason, message, err
 			}
 		}
+
 		result, err := r.worktreeAccess().Admit(ctx, worktree, workspace, worktrees.WorkspaceHolder(workspace, mode))
 		if err != nil {
 			return "", "", err
 		}
+
 		if !result.Admitted {
 			reason, message := refusal(worktree, result)
 			return reason, message, nil
 		}
 	}
+
 	return "", "", nil
 }
 
@@ -75,6 +82,7 @@ func (r *WorkspaceReconciler) legacyWriterConflict(ctx context.Context, workspac
 	if err != nil || legacy == nil || legacy.Holder == workspace.UID {
 		return "", "", err
 	}
+
 	return reasonWorktreeInUse, fmt.Sprintf("Worktree %s is held by legacy writer %q (Lease %s)", worktree.Name, legacy.Name, legacy.Lease.Name), nil
 }
 
@@ -83,10 +91,12 @@ func refusal(worktree *repositoriesv1alpha1.Worktree, result holdset.Result) (st
 	if len(result.Conflicts) == 0 {
 		return reasonWorktreeDeleting, "Worktree mount admission is closed"
 	}
+
 	holders := make([]string, 0, len(result.Conflicts))
 	for _, holder := range result.Conflicts {
 		holders = append(holders, holder.Kind+"/"+holder.Name)
 	}
+
 	return reasonWorktreeInUse, fmt.Sprintf("Worktree %s is held for writing by %s; the writable mount starts after it is released", worktree.Name, strings.Join(holders, ", "))
 }
 
@@ -99,35 +109,45 @@ func (r *WorkspaceReconciler) verifyWriteClaims(ctx context.Context, workspace *
 	for _, claim := range claims {
 		names = append(names, claim.worktree)
 	}
+
 	slices.Sort(names)
+
 	for _, name := range slices.Compact(names) {
 		worktree := new(repositoriesv1alpha1.Worktree)
 		if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: name}, worktree); err != nil {
 			if errors.IsNotFound(err) {
 				continue
 			}
+
 			return false, "", "", err
 		}
+
 		reason, message, err := r.legacyWriterConflict(ctx, workspace, worktree)
 		if err != nil {
 			return false, "", "", err
 		}
+
 		if reason == "" {
 			result, err := r.worktreeAccess().Admit(ctx, worktree, workspace, worktrees.WorkspaceHolder(workspace, worktrees.Write))
 			if err != nil {
 				return false, "", "", err
 			}
+
 			if result.Admitted || result.Held {
 				continue
 			}
+
 			reason, message = refusal(worktree, result)
 		}
+
 		inUse, err := r.workspaceUsesClaim(ctx, workspace, pod, worktree.Status.VolumeClaimName)
 		if err != nil {
 			return false, "", "", err
 		}
+
 		return inUse, reason, message, nil
 	}
+
 	return false, "", "", nil
 }
 
@@ -137,10 +157,12 @@ func (r *WorkspaceReconciler) workspaceUsesClaim(ctx context.Context, workspace 
 	if claimName == "" {
 		return false, nil
 	}
+
 	helpers := new(corev1.PodList)
 	if err := r.APIReader.List(ctx, helpers, client.InNamespace(workspace.Namespace), client.MatchingLabels{workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue}); err != nil {
 		return false, err
 	}
+
 	for _, candidate := range append([]corev1.Pod{*pod}, helpers.Items...) {
 		for _, volume := range candidate.Spec.Volumes {
 			if volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == claimName {
@@ -148,6 +170,7 @@ func (r *WorkspaceReconciler) workspaceUsesClaim(ctx context.Context, workspace 
 			}
 		}
 	}
+
 	return false, nil
 }
 
@@ -159,30 +182,38 @@ func (r *WorkspaceReconciler) workspacePodWriteClaims(ctx context.Context, pod *
 		if err := json.Unmarshal([]byte(encoded), &names); err != nil {
 			return nil, fmt.Errorf("decode Workspace runtime Pod write Worktrees: %w", err)
 		}
+
 		claims := make([]workspaceWriteClaim, 0, len(names))
 		for _, name := range names {
 			claims = append(claims, workspaceWriteClaim{worktree: name})
 		}
+
 		return claims, nil
 	}
+
 	encoded := pod.Annotations[legacyWorkspaceWriteClaimsAnnotation]
 	if encoded == "" {
 		return nil, nil
 	}
+
 	leaseNames := make([]string, 0)
 	if err := json.Unmarshal([]byte(encoded), &leaseNames); err != nil {
 		return nil, fmt.Errorf("decode Workspace runtime Pod write claims: %w", err)
 	}
+
 	list := new(repositoriesv1alpha1.WorktreeList)
 	if err := r.APIReader.List(ctx, list, client.InNamespace(pod.Namespace)); err != nil {
 		return nil, err
 	}
+
 	claims := make([]workspaceWriteClaim, 0, len(leaseNames))
+
 	for index := range list.Items {
 		if slices.Contains(leaseNames, worktrees.LegacyWriteLeaseName(&list.Items[index])) {
 			claims = append(claims, workspaceWriteClaim{worktree: list.Items[index].Name})
 		}
 	}
+
 	return claims, nil
 }
 
@@ -192,6 +223,7 @@ func (r *WorkspaceReconciler) hotMountsGone(ctx context.Context, workspace *work
 	if err := r.APIReader.List(ctx, helpers, client.InNamespace(workspace.Namespace), client.MatchingLabels{workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue}); err != nil {
 		return false, err
 	}
+
 	return len(helpers.Items) == 0, nil
 }
 
@@ -205,15 +237,19 @@ func (r *WorkspaceReconciler) releaseWorktreeMounts(ctx context.Context, workspa
 	if err := r.APIReader.List(ctx, candidates, client.InNamespace(workspace.Namespace)); err != nil {
 		return err
 	}
+
 	if err := r.worktreeAccess().Retain(ctx, workspace, candidates.Items, keep); err != nil {
 		return err
 	}
+
 	keepLeases := make(map[string]bool)
+
 	for index := range candidates.Items {
 		if keep[candidates.Items[index].Name] == worktrees.Write {
 			keepLeases[worktrees.LegacyWriteLeaseName(&candidates.Items[index])] = true
 		}
 	}
+
 	return worktrees.ReleaseLegacyWriteLeases(ctx, r.Client, r.APIReader, workspace.Namespace, workspace.Name, workspace.UID, keepLeases)
 }
 
@@ -224,17 +260,23 @@ func (r *WorkspaceReconciler) releaseWorktreeMounts(ctx context.Context, workspa
 // It releases unmounted Worktrees and downgrades writers that became read-only.
 func (r *WorkspaceReconciler) releaseOldWorktreeMounts(ctx context.Context, workspace *workspacesv1alpha1.Workspace, pod *corev1.Pod, keep map[string]holdset.Mode) error {
 	const annotation = "workspaces.rc.ayaka.io/worktree-mount-generation"
+
 	generation := strconv.FormatInt(workspace.Generation, 10)
 	if pod.Annotations[annotation] == generation {
 		return nil
 	}
+
 	if err := r.releaseWorktreeMounts(ctx, workspace, keep); err != nil {
 		return err
 	}
+
 	before := pod.DeepCopy()
+
 	if pod.Annotations == nil {
 		pod.Annotations = make(map[string]string)
 	}
+
 	pod.Annotations[annotation] = generation
+
 	return r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }

@@ -54,13 +54,16 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	signal, err := detect.FindFirst(fsys, Files...)
 	if err != nil {
 		return nil, err
 	}
+
 	if signal == "" && versionFile != "" {
 		signal = VersionFile
 	}
+
 	if signal == "" {
 		return nil, nil
 	}
@@ -69,6 +72,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if manifest == nil {
 		manifest = &packagejson.Manifest{}
 	}

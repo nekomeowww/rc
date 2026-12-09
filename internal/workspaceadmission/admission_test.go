@@ -13,15 +13,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	workspaces "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
-func admissionObjects(t *testing.T) (*runtime.Scheme, *workspaces.Workspace, *workspaces.WorkspaceExec) {
+func admissionObjects(t *testing.T) (*runtime.Scheme, *workspacesv1alpha1.Workspace, *workspacesv1alpha1.WorkspaceExec) {
 	t.Helper()
+
 	scheme := runtime.NewScheme()
-	require.NoError(t, workspaces.AddToScheme(scheme))
-	workspace := &workspaces.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "development", UID: "workspace-uid"}}
-	process := &workspaces.WorkspaceExec{ObjectMeta: metav1.ObjectMeta{Name: "command", Namespace: workspace.Namespace, UID: "execution-uid", Finalizers: []string{"workspaces.rc.ayaka.io/workspace-exec"}}, Spec: workspaces.WorkspaceExecSpec{TargetRef: workspaces.WorkspaceExecTargetReference{Kind: workspaces.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{"true"}}}
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "development", UID: "workspace-uid"}}
+	process := &workspacesv1alpha1.WorkspaceExec{ObjectMeta: metav1.ObjectMeta{Name: "command", Namespace: workspace.Namespace, UID: "execution-uid", Finalizers: []string{"workspaces.rc.ayaka.io/workspace-exec"}}, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{"true"}}}
+
 	return scheme, workspace, process
 }
 
@@ -29,25 +32,29 @@ func admissionObjects(t *testing.T) (*runtime.Scheme, *workspaces.Workspace, *wo
 // the conditional write even when it occurs after that read.
 func TestAdmissionConflictsWithClosureAfterRead(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	scheme, workspace, process := admissionObjects(t)
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(workspace, process).WithInterceptorFuncs(interceptor.Funcs{
 		SubResourceUpdate: func(ctx context.Context, kubeClient client.Client, subResource string, object client.Object, opts ...client.SubResourceUpdateOption) error {
-			current := new(workspaces.Workspace)
+			current := new(workspacesv1alpha1.Workspace)
 			require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current))
 			require.NoError(t, (Gate{Client: kubeClient, Reader: kubeClient}).Close(ctx, current))
+
 			return kubeClient.SubResource(subResource).Update(ctx, object, opts...)
 		},
 	}).Build()
 	err := (Gate{Client: kubeClient, Reader: kubeClient}).Admit(ctx, workspace, process)
 	require.True(t, apierrors.IsConflict(err), "%v", err)
-	current := new(workspaces.Workspace)
+
+	current := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current))
 	assert.True(t, current.Status.ExecutionAdmissionClosed)
 }
 
 func TestReopeningCancelsPreparedDeleteAndSurvivesRestart(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	scheme, workspace, process := admissionObjects(t)
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(workspace, process).Build()
@@ -64,6 +71,7 @@ func TestReopeningCancelsPreparedDeleteAndSurvivesRestart(t *testing.T) {
 
 func TestAdmissionCannotRetargetRecreatedOwner(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	scheme, workspace, process := admissionObjects(t)
 	replacement := workspace.DeepCopy()
@@ -71,21 +79,24 @@ func TestAdmissionCannotRetargetRecreatedOwner(t *testing.T) {
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(replacement, process).Build()
 	gate := Gate{Client: kubeClient, Reader: kubeClient}
 	require.ErrorIs(t, gate.Admit(ctx, workspace, process), ErrOwnerChanged)
+
 	controller := true
-	process.OwnerReferences = []metav1.OwnerReference{{APIVersion: workspaces.SchemeGroupVersion.String(), Kind: "Workspace", Name: workspace.Name, UID: workspace.UID, Controller: &controller}}
+	process.OwnerReferences = []metav1.OwnerReference{{APIVersion: workspacesv1alpha1.SchemeGroupVersion.String(), Kind: "Workspace", Name: workspace.Name, UID: workspace.UID, Controller: &controller}}
 	require.ErrorIs(t, gate.Admit(ctx, replacement, process), ErrOwnerChanged)
 }
 
 func TestCloseFailsWhenServerDoesNotPersistFence(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	scheme, workspace, _ := admissionObjects(t)
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(workspace).WithInterceptorFuncs(interceptor.Funcs{
 		SubResourcePatch: func(ctx context.Context, kubeClient client.Client, subResource string, object client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
 			// Model an old CRD pruning the new status field. Do not clear the caller's
 			// object: decoding an omitted field into it can retain the requested value.
-			persisted := object.DeepCopyObject().(*workspaces.Workspace)
+			persisted := object.DeepCopyObject().(*workspacesv1alpha1.Workspace)
 			persisted.Status.ExecutionAdmissionClosed = false
+
 			return kubeClient.SubResource(subResource).Update(ctx, persisted)
 		},
 	}).Build()

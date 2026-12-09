@@ -12,6 +12,7 @@ func SortByInstallOrder[T any](items []T, feature func(T) Feature) ([]T, error) 
 	for _, item := range items {
 		features = append(features, feature(item))
 	}
+
 	order, err := ComputeInstallOrder(features)
 	if err != nil {
 		return nil, err
@@ -54,16 +55,19 @@ func ComputeInstallOrder(features []Feature) ([]int, error) {
 				index[repo] = i
 			}
 		}
+
 		if id := f.ID(); id != "" {
 			if _, exists := index[id]; !exists {
 				index[id] = i
 			}
 		}
 	}
+
 	match := func(ref string) (int, bool) {
 		if i, ok := index[ref]; ok {
 			return i, true
 		}
+
 		i, ok := index[repository(ref)]
 
 		return i, ok
@@ -72,12 +76,14 @@ func ComputeInstallOrder(features []Feature) ([]int, error) {
 	adj := make([][]int, n)
 	inDegree := make([]int, n)
 	seenEdge := make(map[[2]int]struct{})
+
 	for target, f := range features {
 		for _, dep := range f.Dependencies() {
 			source, ok := match(dep)
 			if !ok || source == target {
 				continue
 			}
+
 			edge := [2]int{
 				source,
 				target,
@@ -85,7 +91,9 @@ func ComputeInstallOrder(features []Feature) ([]int, error) {
 			if _, dup := seenEdge[edge]; dup {
 				continue
 			}
+
 			seenEdge[edge] = struct{}{}
+
 			adj[source] = append(adj[source], target)
 			inDegree[target]++
 		}
@@ -94,6 +102,7 @@ func ComputeInstallOrder(features []Feature) ([]int, error) {
 	// Kahn's algorithm, always taking the smallest ready index so the order
 	// is deterministic.
 	ready := make([]int, 0, n)
+
 	for i := range n {
 		if inDegree[i] == 0 {
 			ready = append(ready, i)
@@ -101,10 +110,12 @@ func ComputeInstallOrder(features []Feature) ([]int, error) {
 	}
 
 	order := make([]int, 0, n)
+
 	for len(ready) > 0 {
 		slices.Sort(ready)
 		curr := ready[0]
 		ready = ready[1:]
+
 		order = append(order, curr)
 
 		for _, next := range adj[curr] {

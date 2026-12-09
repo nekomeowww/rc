@@ -41,10 +41,12 @@ func TestNewErrorFromAPIError(t *testing.T) {
 	rec := httptest.NewRecorder()
 	mapped.WriteHTTP(rec)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
-	assert.Equal(t, "req-1", rec.Header().Get("X-Request-Id"))
+	assert.Equal(t, "req-1", rec.Header().Get("X-Request-ID"))
+
 	var payload map[string]any
+
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
-	assert.Equal(t, float64(http.StatusNotFound), payload["code"])
+	assert.InDelta(t, float64(http.StatusNotFound), payload["code"], 0)
 	assert.Equal(t, "file missing", payload["message"])
 
 	plain := NewErrorFromAPIError(errors.New("unexpected"))

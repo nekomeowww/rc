@@ -159,17 +159,20 @@ func NewGRPCDataPlaneAuthenticator(
 	if timeout <= 0 {
 		timeout = defaultGRPCAuthTimeout
 	}
+
 	a := &GRPCDataPlaneAuthenticator{
 		client:  client,
 		timeout: timeout,
 		now:     time.Now,
 		cache:   make(map[string]authCacheEntry),
 	}
+
 	for _, opt := range opts {
 		if opt != nil {
 			opt(a)
 		}
 	}
+
 	return a
 }
 
@@ -189,6 +192,7 @@ func DialGRPCDataPlaneAuthenticator(
 	}
 
 	var probe GRPCDataPlaneAuthenticator
+
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&probe)
@@ -196,22 +200,26 @@ func DialGRPCDataPlaneAuthenticator(
 	}
 
 	var creds credentials.TransportCredentials
-	if strings.TrimSpace(caFile) != "" {
+
+	switch {
+	case strings.TrimSpace(caFile) != "":
 		caPEM, err := os.ReadFile(caFile)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read gRPC auth CA %s: %w", caFile, err)
 		}
+
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(caPEM) {
 			return nil, nil, fmt.Errorf("parse gRPC auth CA %s: no certificates found", caFile)
 		}
+
 		creds = credentials.NewTLS(&tls.Config{
 			MinVersion: tls.VersionTLS12,
 			RootCAs:    pool,
 		})
-	} else if probe.allowInsecure {
+	case probe.allowInsecure:
 		creds = insecure.NewCredentials()
-	} else {
+	default:
 		return nil, nil, errors.New("gRPC data plane auth requires a CA file, SPIFFE mTLS, or explicit WithAuthInsecure(true)")
 	}
 
@@ -230,13 +238,17 @@ func DialGRPCDataPlaneAuthenticatorWithSPIFFE(
 	if strings.TrimSpace(target) == "" {
 		return nil, nil, errors.New("gRPC data plane auth plugin target is required")
 	}
+
 	if src == nil {
 		return nil, nil, errors.New("SPIFFE X509Source is required for gRPC SPIFFE mTLS")
 	}
+
 	if serverID.IsZero() {
 		return nil, nil, errors.New("server SPIFFE ID is required for gRPC SPIFFE mTLS")
 	}
+
 	creds := grpccredentials.MTLSClientCredentials(src, src, tlsconfig.AuthorizeID(serverID))
+
 	return dialGRPCWithCreds(target, timeout, creds, opts...)
 }
 
@@ -256,7 +268,9 @@ func dialGRPCWithCreds(
 	if err != nil {
 		return nil, nil, fmt.Errorf("dial gRPC auth plugin %s: %w", target, err)
 	}
+
 	client := authv1alpha1.NewDataPlaneAuthServiceClient(conn)
+
 	return NewGRPCDataPlaneAuthenticator(client, timeout, opts...), conn, nil
 }
 
@@ -273,11 +287,13 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateSSH(ctx context.Context, req SS
 		RemoteAddr: req.RemoteAddr,
 		Method:     req.Method,
 	}
+
 	switch req.Method {
 	case authv1alpha1.SSHAuthMethod_SSH_AUTH_METHOD_PUBLIC_KEY:
 		if req.PublicKey == nil {
 			return AuthResult{}, sshproto.ErrUnauthorized
 		}
+
 		pbReq.PublicKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(req.PublicKey)))
 		pbReq.PublicKeyFingerprint = ssh.FingerprintSHA256(req.PublicKey)
 	case authv1alpha1.SSHAuthMethod_SSH_AUTH_METHOD_PASSWORD:
@@ -293,6 +309,7 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateSSH(ctx context.Context, req SS
 	if err != nil || resp == nil {
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
+
 	return validateAuthDecision(resp.GetAllowed(), resp.GetNamespace(), resp.GetWorkspace(), resp.GetUserId())
 }
 
@@ -323,11 +340,14 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateExecd(ctx context.Context, req 
 	if err != nil || resp == nil {
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
+
 	res, err := validateAuthDecision(resp.GetAllowed(), resp.GetNamespace(), resp.GetWorkspace(), resp.GetUserId())
 	if err != nil {
 		return AuthResult{}, err
 	}
+
 	a.storeCache(cacheKey, res)
+
 	return res, nil
 }
 
@@ -363,11 +383,14 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateE2B(ctx context.Context, req E2
 	if err != nil || resp == nil {
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
+
 	res, err := validateAuthDecision(resp.GetAllowed(), resp.GetNamespace(), resp.GetWorkspace(), resp.GetUserId())
 	if err != nil {
 		return AuthResult{}, err
 	}
+
 	a.storeCache(cacheKey, res)
+
 	return res, nil
 }
 
@@ -375,9 +398,11 @@ func validateAuthDecision(allowed bool, ns, ws, userID string) (AuthResult, erro
 	if !allowed {
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
+
 	if !dns1123LabelRegexp.MatchString(ns) || !dns1123LabelRegexp.MatchString(ws) {
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
+
 	return AuthResult{
 		Namespace: ns,
 		Workspace: ws,
@@ -389,6 +414,7 @@ func (a *GRPCDataPlaneAuthenticator) execdCacheKey(req ExecdAuthRequest) string 
 	if a.cacheTTL <= 0 {
 		return ""
 	}
+
 	return hashCacheParts(
 		protocolExecd,
 		req.Authority,
@@ -402,6 +428,7 @@ func (a *GRPCDataPlaneAuthenticator) e2bCacheKey(req E2BAuthRequest) string {
 	if a.cacheTTL <= 0 {
 		return ""
 	}
+
 	return hashCacheParts(
 		protocolEnvd,
 		req.Authority,
@@ -422,6 +449,7 @@ func hashCacheParts(parts ...string) string {
 		_, _ = h.Write([]byte(p))
 		_, _ = h.Write([]byte{0})
 	}
+
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -429,17 +457,21 @@ func (a *GRPCDataPlaneAuthenticator) lookupCache(key string) (AuthResult, bool) 
 	if a.cacheTTL <= 0 || key == "" {
 		return AuthResult{}, false
 	}
+
 	now := a.now()
 	a.cacheMu.Lock()
 	defer a.cacheMu.Unlock()
+
 	entry, ok := a.cache[key]
 	if !ok {
 		return AuthResult{}, false
 	}
+
 	if !now.Before(entry.expiresAt) {
 		delete(a.cache, key)
 		return AuthResult{}, false
 	}
+
 	return entry.result, true
 }
 
@@ -447,19 +479,23 @@ func (a *GRPCDataPlaneAuthenticator) storeCache(key string, result AuthResult) {
 	if a.cacheTTL <= 0 || key == "" {
 		return
 	}
+
 	now := a.now()
 	a.cacheMu.Lock()
 	defer a.cacheMu.Unlock()
+
 	if len(a.cache) >= defaultAuthCacheMaxSize {
 		for k, v := range a.cache {
 			if !now.Before(v.expiresAt) {
 				delete(a.cache, k)
 			}
 		}
+
 		if len(a.cache) >= defaultAuthCacheMaxSize {
 			clear(a.cache)
 		}
 	}
+
 	a.cache[key] = authCacheEntry{
 		result:    result,
 		expiresAt: now.Add(a.cacheTTL),

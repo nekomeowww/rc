@@ -65,9 +65,11 @@ func historyEntry(id, phase string, exitCode *int32, started time.Time, command 
 
 func inventoryFixture(t *testing.T, history podHistory) *ProcessInventory {
 	t.Helper()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	running := func(name string) *corev1.Pod {
 		return &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testInventoryNamespace},
@@ -137,6 +139,7 @@ func TestProcessInventoryAggregatesRunningSupervisors(t *testing.T) {
 	for _, process := range processes {
 		ids = append(ids, process.ID)
 	}
+
 	assertions.Equal([]string{"process-test", "codex-task", "process-server", "process-setup"}, ids, "oldest start first across machines; never WorkspaceExec records")
 	assertions.Equal("Failed", processes[0].DisplayPhase())
 	assertions.Equal("Succeeded", processes[1].DisplayPhase())

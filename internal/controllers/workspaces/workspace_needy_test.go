@@ -40,16 +40,19 @@ func TestWorkspaceNeedyExecutorService(t *testing.T) {
 		"--name ws-"+workspace.Name+" "+
 		"--credential-env "+needyCredentialVariable+" --roles executor --activity-hook /opt/rc/bin/rc-kube process touch",
 		strings.Join(service.Command, " "))
+
 	var credential *corev1.EnvVar
+
 	for i := range environment {
 		if source := environment[i].ValueFrom; source != nil && source.SecretKeyRef != nil && source.SecretKeyRef.Name == workspace.Name+"-needy-runner" {
 			credential = &environment[i]
 		}
 	}
+
 	require.NotNil(t, credential)
 	assert.Equal(t, needycontroller.CredentialKey, credential.ValueFrom.SecretKeyRef.Key)
 
 	workspace.Spec.Services[0].Name = needyExecutorServiceName
-	_, _, reason, _ = compileWorkspaceServices(workspace)
+	_, _, reason, _ = compileWorkspaceServices(workspace) //nolint:dogsled // test only inspects failure reason
 	assert.Equal(t, reasonInvalidServiceEnvironment, reason)
 }

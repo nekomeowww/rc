@@ -47,10 +47,12 @@ func GenerateEd25519Signer() (ssh.Signer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("generate Ed25519 host key: %w", err)
 	}
+
 	signer, err := ssh.NewSignerFromKey(priv)
 	if err != nil {
 		return nil, fmt.Errorf("create SSH signer from Ed25519 key: %w", err)
 	}
+
 	return signer, nil
 }
 
@@ -63,16 +65,20 @@ func LoadOrGenerateHostKey(path string) (ssh.Signer, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
+
 		return signer, true, nil
 	}
+
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, false, fmt.Errorf("read SSH host key %s: %w", path, err)
 	}
+
 	signer, err := ssh.ParsePrivateKey(raw)
 	if err != nil {
 		return nil, false, fmt.Errorf("parse SSH host key %s: %w", path, err)
 	}
+
 	return signer, false, nil
 }
 
@@ -80,19 +86,23 @@ func LoadOrGenerateHostKey(path string) (ssh.Signer, bool, error) {
 // blank lines, '#' comments, and malformed lines.
 func ParseAuthorizedKeys(entries []string) []ssh.PublicKey {
 	var keys []ssh.PublicKey
+
 	for _, entry := range entries {
 		for line := range strings.SplitSeq(entry, "\n") {
 			trimmed := strings.TrimSpace(line)
 			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 				continue
 			}
+
 			pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(trimmed))
 			if err != nil {
 				continue
 			}
+
 			keys = append(keys, pub)
 		}
 	}
+
 	return keys
 }
 
@@ -102,17 +112,21 @@ func MatchAuthorizedKey(candidate ssh.PublicKey, allowed []ssh.PublicKey) bool {
 	if candidate == nil || len(allowed) == 0 {
 		return false
 	}
+
 	candBytes := candidate.Marshal()
 	candType := candidate.Type()
 	matched := 0
+
 	for _, key := range allowed {
 		if key == nil {
 			continue
 		}
+
 		eq := subtle.ConstantTimeCompare(candBytes, key.Marshal())
 		if key.Type() == candType {
 			matched |= eq
 		}
 	}
+
 	return matched == 1
 }

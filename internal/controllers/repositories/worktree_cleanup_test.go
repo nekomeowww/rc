@@ -34,10 +34,12 @@ const (
 
 func ownershipScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
+
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, batchv1.AddToScheme, coordinationv1.AddToScheme, repositoriesv1alpha1.AddToScheme, workspacesv1alpha1.AddToScheme} {
 		require.NoError(t, add(scheme))
 	}
+
 	return scheme
 }
 
@@ -48,12 +50,14 @@ func indexedFake(scheme *runtime.Scheme) *fake.ClientBuilder {
 
 func ownershipStorage(t *testing.T) (*repositoriesv1alpha1.Repository, *repositoriesv1alpha1.Worktree, *corev1.PersistentVolumeClaim) {
 	t.Helper()
+
 	repository := &repositoriesv1alpha1.Repository{ObjectMeta: metav1.ObjectMeta{Name: "ownership-parent", Namespace: ownershipNamespace}, Spec: repositoriesv1alpha1.RepositorySpec{Storage: repositoriesv1alpha1.RepositoryStorageSpec{Size: resource.MustParse("1Gi"), StorageClassName: ownershipStorageClass}}, Status: repositoriesv1alpha1.RepositoryStatus{VolumeClaimName: "ownership-parent"}}
 	claimName := volumeclaim.Name(volumeclaim.Worktree, ownershipWorktreeName, 0)
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, Finalizers: []string{worktreeDeletionFinalizer}, Labels: map[string]string{worktrees.GeneratedForLabel: ownershipWorkspaceName}}, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Branch: "feature"}, Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: claimName, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}, {Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionTrue}}}}
 	claim := worktreeVolumeClaim(worktree, claimName, repository.Name, worktrees.Plan{StorageClassName: ownershipStorageClass, Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
 	require.NoError(t, controllerutil.SetControllerReference(worktree, claim, ownershipScheme(t)))
 	claim.Status.Phase = corev1.ClaimBound
+
 	return repository, worktree, claim
 }
 
@@ -71,6 +75,7 @@ func TestDirectLiveWorktreePVCDeletionConverges(t *testing.T) {
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 		require.NoError(t, err)
 	}
+
 	assert.True(t, apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(claim), new(corev1.PersistentVolumeClaim))), "unused directly deleted PVC must finish deleting")
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
 	assert.False(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady))
@@ -89,14 +94,17 @@ func TestDirectPVCDeletionWaitsForConsumerAndNeverReclones(t *testing.T) {
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
 	_, err := r.Reconcile(ctx, req)
 	require.NoError(t, err)
+
 	current := new(corev1.PersistentVolumeClaim)
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(claim), current))
 	assert.Contains(t, current.Finalizers, worktrees.VolumeProtectionFinalizer, "do not remove protection from an actual consumer")
 	require.NoError(t, kube.Delete(ctx, pod))
+
 	for range 3 {
 		_, err = r.Reconcile(ctx, req)
 		require.NoError(t, err)
 	}
+
 	assert.True(t, apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(claim), current)))
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
 	require.Equal(t, "VolumeDeleted", meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady).Reason)
@@ -114,11 +122,13 @@ func TestDirectPVCDeletionIgnoresUnadmittedDesiredMount(t *testing.T) {
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "suspended-consumer", Namespace: ownershipNamespace}, Spec: workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}, ReadOnly: true}}}}
 	kube := indexedFake(scheme).WithStatusSubresource(worktree, claim).WithObjects(worktree, claim, workspace).Build()
 	require.NoError(t, kube.Delete(ctx, claim))
+
 	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
 	for range 3 {
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 		require.NoError(t, err)
 	}
+
 	assert.True(t, apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(claim), new(corev1.PersistentVolumeClaim))))
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
 	assert.True(t, worktrees.MountsClosed(worktree))
@@ -138,6 +148,7 @@ func TestDeletingWorkspaceDoesNotBlockWorktreeGC(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, coordinationv1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
+
 	now := metav1.Now()
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID, DeletionTimestamp: &now, Finalizers: []string{metav1.FinalizerDeleteDependents}}, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: ownershipWorktreeName}}}}}
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}}
@@ -148,6 +159,7 @@ func TestDeletingWorkspaceDoesNotBlockWorktreeGC(t *testing.T) {
 	blockers, err := r.cleanupReferenceBlockers(context.Background(), worktree)
 	require.NoError(t, err)
 	assert.Empty(t, blockers)
+
 	result, err := r.reconcileDelete(context.Background(), worktree)
 	require.NoError(t, err)
 	assert.Zero(t, result.RequeueAfter)
@@ -160,6 +172,7 @@ func TestWorktreeGCWaitsForRuntimeCleanupAndWriterThenFinishes(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, coordinationv1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
+
 	now := metav1.Now()
 	owner := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID, DeletionTimestamp: &now, Finalizers: []string{worktrees.WorkspaceCleanupFinalizer, metav1.FinalizerDeleteDependents}}, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: ownershipWorktreeName}}}}}
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}}
@@ -204,6 +217,7 @@ func TestWorktreeDeletionFinishesWhenGCRacesFinalizerPatch(t *testing.T) {
 				latest.Finalizers = nil
 				require.NoError(t, c.Update(ctx, latest))
 			}
+
 			return c.Patch(ctx, obj, patch, opts...)
 		},
 	}).Build()
@@ -240,6 +254,7 @@ func TestWorktreeCleanupWaitsForWriterAdmittedDuringClose(t *testing.T) {
 				})
 				require.NoError(t, err)
 			}
+
 			return c.Patch(ctx, obj, patch, opts...)
 		},
 	}).Build()

@@ -86,6 +86,7 @@ func (e *Engine) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(data, &list); err != nil {
 			return err
 		}
+
 		if len(list) > 0 {
 			*e = Engine(list[0])
 		}
@@ -132,6 +133,7 @@ func (m *Manifest) packageManager() (string, string) {
 	if !ok {
 		return "", ""
 	}
+
 	version, _, _ := strings.Cut(rest, "+")
 
 	return strings.TrimSpace(name), strings.TrimSpace(version)
@@ -145,6 +147,7 @@ func Read(fsys fs.FS) (*Manifest, error) {
 		if err != nil {
 			return nil, err
 		}
+
 		if !ok {
 			continue
 		}
@@ -172,12 +175,14 @@ func Parse(name string, data []byte) (*Manifest, error) {
 	data = bytes.TrimPrefix(data, []byte("\ufeff"))
 
 	var err error
+
 	switch name {
 	case JSON5File:
 		data, err = hujson.Standardize(data)
 	case YAMLFile:
 		data, err = yamlToJSON(data)
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", name, err)
 	}
@@ -197,6 +202,7 @@ func yamlToJSON(data []byte) ([]byte, error) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, err
 	}
+
 	if doc == nil {
 		return []byte("{}"), nil
 	}

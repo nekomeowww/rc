@@ -2,6 +2,7 @@ package worktrees
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -70,21 +71,27 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
 			holders, err := runWorktreeDelete(cmd.Context(), clusterClient.Kube, namespace, args[0])
 			if err != nil {
 				return err
 			}
+
 			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "worktree.repositories.rc.ayaka.io/%s deletion requested\n", args[0]); err != nil {
 				return err
 			}
+
 			if len(holders) == 0 {
 				return nil
 			}
+
 			names := make([]string, 0, len(holders))
 			for _, holder := range holders {
 				names = append(names, holder.Kind+"/"+holder.Name)
 			}
+
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "deletion waits for %s to release it; check the DeletionBlocked condition with: kubectl get worktree %s -o wide\n", strings.Join(names, ", "), args[0])
+
 			return err
 		},
 	}
@@ -99,13 +106,17 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 // the DELETE so the caller can say what deletion will wait for.
 func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace string, name string) ([]holdset.Holder, error) {
 	worktree := new(repositoriesv1alpha1.Worktree)
+
 	key := client.ObjectKey{Namespace: namespace, Name: name}
+
 	if err := kubeClient.Get(ctx, key, worktree); err != nil {
 		return nil, fmt.Errorf("get Worktree %q: %w", name, err)
 	}
+
 	if !controllerutil.ContainsFinalizer(worktree, worktrees.DeletionFinalizer) {
 		before := worktree.DeepCopy()
 		controllerutil.AddFinalizer(worktree, worktrees.DeletionFinalizer)
+
 		if err := kubeClient.Patch(ctx, worktree, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 			return nil, fmt.Errorf("protect Worktree %q deletion: %w", name, err)
 		}
@@ -115,16 +126,20 @@ func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace 
 	if err != nil {
 		return nil, err
 	}
+
 	if len(blockers) > 0 {
 		return nil, mountedWorktreeError(name, blockers)
 	}
+
 	state, err := worktrees.Decode(worktree)
 	if err != nil {
 		return nil, err
 	}
+
 	if err := kubeClient.Delete(ctx, worktree, client.Preconditions{UID: &worktree.UID}); err != nil {
 		return nil, fmt.Errorf("delete Worktree %q: %w", name, err)
 	}
+
 	return state.Holders, nil
 }
 
@@ -132,6 +147,7 @@ func mountedWorktreeError(name string, blockers []string) error {
 	if len(blockers) == 1 {
 		return fmt.Errorf("worktree %q is mounted by Workspace %q; unmount it first", name, blockers[0])
 	}
+
 	return fmt.Errorf("worktree %q is mounted by Workspaces %q; unmount them first", name, strings.Join(blockers, `", "`))
 }
 
@@ -148,8 +164,11 @@ func runWorktreeList(ctx context.Context, writer io.Writer, kubeClient client.Cl
 	if err := kubeClient.List(ctx, list, client.InNamespace(namespace)); err != nil {
 		return fmt.Errorf("list Worktrees: %w", err)
 	}
+
 	list.Items = worktreeListItems(list.Items)
+
 	rows := make([][]any, 0, len(list.Items))
+
 	for _, row := range worktreeListRows(list.Items) {
 		rows = append(rows, []any{row.name, row.ready, row.repository, row.volume, row.path})
 	}
@@ -174,6 +193,7 @@ func worktreeListItems(input []repositoriesv1alpha1.Worktree) []repositoriesv1al
 
 func worktreeListRows(items []repositoriesv1alpha1.Worktree) []worktreeListRow {
 	rows := make([]worktreeListRow, 0, len(items))
+
 	for index := range items {
 		worktree := &items[index]
 		rows = append(rows, worktreeListRow{
@@ -182,6 +202,7 @@ func worktreeListRows(items []repositoriesv1alpha1.Worktree) []worktreeListRow {
 			path: worktreeValueOrDash(worktree.Status.WorktreePath),
 		})
 	}
+
 	slices.SortFunc(rows, func(left worktreeListRow, right worktreeListRow) int {
 		return strings.Compare(left.name, right.name)
 	})
@@ -193,15 +214,19 @@ func worktreeDetailFields(worktree *repositoriesv1alpha1.Worktree) []clioutput.F
 	storageClass := "-"
 	size := "-"
 	accessModes := "-"
+
 	if worktree.Spec.Storage != nil {
 		storageClass = clioutput.ValueOrDash(worktree.Spec.Storage.StorageClassName)
+
 		if worktree.Spec.Storage.Size != nil {
 			size = worktree.Spec.Storage.Size.String()
 		}
+
 		modes := make([]string, len(worktree.Spec.Storage.AccessModes))
 		for index, mode := range worktree.Spec.Storage.AccessModes {
 			modes[index] = string(mode)
 		}
+
 		accessModes = clioutput.ValueOrDash(strings.Join(modes, ", "))
 	}
 
@@ -283,7 +308,9 @@ func newAddCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	flags.StringSliceVar(&options.accessModes, "access-mode", nil, "Override child PVC access modes (repeat or comma-separate)")
 	flags.BoolVar(&options.wait, "wait", true, "Wait for the PVC clone and Git checkout bootstrap")
 	options.labels.AddFlags(flags)
+
 	_ = cmd.MarkFlagRequired("repo")
+
 	return cmd
 }
 
@@ -293,6 +320,7 @@ func runAdd(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options addOp
 			return fmt.Errorf("invalid Worktree name %q: %s", options.name, problems[0])
 		}
 	}
+
 	labels, err := options.labels.Resolve()
 	if err != nil {
 		return err
@@ -302,6 +330,7 @@ func runAdd(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options addOp
 	if err != nil {
 		return err
 	}
+
 	kubeClient := clusterClient.Kube
 
 	size, err := parseSize(options.size)
@@ -315,6 +344,7 @@ func runAdd(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options addOp
 	}
 
 	worktreeClient := &repositoryservice.WorktreeClient{Client: kubeClient, Kubernetes: clusterClient.Kubernetes}
+
 	worktree, err := worktreeClient.Start(cmd.Context(), repositoryservice.WorktreeAddRequest{
 		Namespace:    namespace,
 		Repository:   options.repository,
@@ -335,13 +365,16 @@ func runAdd(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options addOp
 	if err != nil {
 		return err
 	}
+
 	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "worktree.repositories.rc.ayaka.io/%s created\n", worktree.Name); err != nil {
 		return err
 	}
+
 	if !options.wait {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), worktree.Name)
 		return err
 	}
+
 	if err := worktreeClient.Wait(cmd.Context(), worktree, cmd.OutOrStdout()); err != nil {
 		return err
 	}
@@ -350,6 +383,7 @@ func runAdd(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options addOp
 	if err := kubeClient.Get(cmd.Context(), client.ObjectKeyFromObject(worktree), current); err != nil {
 		return fmt.Errorf("get ready Worktree: %w", err)
 	}
+
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "worktree/%s ready pvc/%s path=%s\n", current.Name, current.Status.VolumeClaimName, current.Status.WorktreePath)
 
 	return err
@@ -364,8 +398,9 @@ func parseSize(value string) (*resource.Quantity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse --size: %w", err)
 	}
+
 	if parsed.Sign() <= 0 {
-		return nil, fmt.Errorf("--size must be greater than zero")
+		return nil, errors.New("--size must be greater than zero")
 	}
 
 	return &parsed, nil

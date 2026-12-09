@@ -42,6 +42,7 @@ const (
 // uses RunHostStep.
 func RunShellStep(ctx context.Context, s step.Step, env []string, out io.Writer) error {
 	becomeSubreaper()
+
 	s.Dir = cmp.Or(s.Dir, "/")
 
 	return runUnixStep(ctx, s, env, out, stopLeftovers)
@@ -72,12 +73,16 @@ func runUnixStep(
 	if err != nil {
 		return fmt.Errorf("create output pipe: %w", err)
 	}
+
 	defer func() {
 		_ = r.Close()
 	}()
+
 	copied := make(chan struct{})
+
 	go func() {
 		_, _ = io.Copy(out, r)
+
 		close(copied)
 	}()
 
@@ -89,6 +94,7 @@ func runUnixStep(
 			s.Script,
 		}
 	}
+
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = s.Dir
 	cmd.Env = env
@@ -102,7 +108,9 @@ func runUnixStep(
 	}
 	runErr := cmd.Start()
 	_ = w.Close()
+
 	var stopped []string
+
 	if runErr == nil {
 		runErr = cmd.Wait()
 		stopped = stop(cmd.Process.Pid)
@@ -112,8 +120,10 @@ func runUnixStep(
 	case <-copied:
 	case <-time.After(outputDrainTimeout):
 		_ = r.Close()
+
 		<-copied
 	}
+
 	if len(stopped) > 0 {
 		_, _ = fmt.Fprintf(out, "Stopped %s the step left running: %s\n",
 			pluralProcesses(len(stopped)), strings.Join(stopped, ", "))
@@ -128,13 +138,16 @@ func stopProcessGroup(pgid int) []string {
 	if syscall.Kill(-pgid, 0) != nil {
 		return nil
 	}
+
 	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+
 	deadline := time.Now().Add(leftoverGrace)
 	for syscall.Kill(-pgid, 0) == nil {
 		if time.Now().After(deadline) {
 			_ = syscall.Kill(-pgid, syscall.SIGKILL)
 			break
 		}
+
 		time.Sleep(50 * time.Millisecond)
 	}
 

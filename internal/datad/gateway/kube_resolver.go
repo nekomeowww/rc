@@ -60,8 +60,10 @@ func (r *KubernetesResolver) Resolve(ctx context.Context, namespace, name string
 		if apierrors.IsNotFound(err) {
 			return Target{}, ErrNotFound
 		}
+
 		return Target{}, err
 	}
+
 	if ws.Spec.DataPlane == nil || !ws.Spec.DataPlane.Enabled {
 		return Target{}, ErrNotFound
 	}
@@ -79,12 +81,15 @@ func (r *KubernetesResolver) Resolve(ctx context.Context, namespace, name string
 	}
 	if ws.Spec.DataPlane.SSH != nil && ws.Spec.DataPlane.SSH.Enabled {
 		target.SSHEnabled = true
+
 		keys, keyErr := r.resolveSSHAuthorizedKeys(ctx, namespace, ws.Spec.DataPlane.SSH)
 		if keyErr != nil {
 			return Target{}, keyErr
 		}
+
 		target.SSHAuthorizedKeys = keys
 	}
+
 	if ws.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended || ws.Status.RuntimePodName == "" {
 		return target, nil
 	}
@@ -95,21 +100,26 @@ func (r *KubernetesResolver) Resolve(ctx context.Context, namespace, name string
 			target.State = "PodMissing"
 			return target, nil
 		}
+
 		return Target{}, err
 	}
+
 	if pod.Status.PodIP == "" || !isPodReady(pod) {
 		target.State = string(pod.Status.Phase)
 		return target, nil
 	}
 
 	r.populateEndpoints(&target, pod.Status.PodIP)
+
 	if !r.TrustDomain.IsZero() {
 		id, idErr := providerspiffe.WorkspaceID(r.TrustDomain, namespace, name)
 		if idErr != nil {
 			return Target{}, idErr
 		}
+
 		target.SPIFFEID = id
 	}
+
 	return target, nil
 }
 
@@ -120,24 +130,30 @@ func (r *KubernetesResolver) resolveAccessToken(
 ) (string, error) {
 	secretName := ""
 	secretKey := DefaultAccessTokenSecretKey
+
 	if ws.Spec.DataPlane.AccessTokenSecretRef != nil {
 		secretName = ws.Spec.DataPlane.AccessTokenSecretRef.Name
+
 		if ws.Spec.DataPlane.AccessTokenSecretRef.Key != "" {
 			secretKey = ws.Spec.DataPlane.AccessTokenSecretRef.Key
 		}
 	} else if ws.Status.DataPlane != nil {
 		secretName = ws.Status.DataPlane.AccessTokenSecretName
 	}
+
 	if secretName == "" {
 		return "", nil
 	}
+
 	secret := &corev1.Secret{}
 	if err := r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: secretName}, secret); err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", nil
 		}
+
 		return "", err
 	}
+
 	return string(secret.Data[secretKey]), nil
 }
 
@@ -150,25 +166,31 @@ func (r *KubernetesResolver) resolveSSHAuthorizedKeys(
 	if len(sshSpec.AuthorizedKeys) > 0 {
 		keys = append(keys, sshSpec.AuthorizedKeys...)
 	}
+
 	for _, ref := range sshSpec.AuthorizedKeysSecretRefs {
 		if ref.Name == "" {
 			continue
 		}
+
 		key := ref.Key
 		if key == "" {
 			key = DefaultAuthorizedKeysSecretKey
 		}
+
 		secret := &corev1.Secret{}
 		if err := r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ref.Name}, secret); err != nil {
 			if !apierrors.IsNotFound(err) {
 				return nil, err
 			}
+
 			continue
 		}
+
 		if raw := secret.Data[key]; len(raw) > 0 {
 			keys = append(keys, string(raw))
 		}
 	}
+
 	return keys, nil
 }
 
@@ -177,17 +199,22 @@ func (r *KubernetesResolver) populateEndpoints(target *Target, podIP string) {
 	if port == 0 {
 		port = envd.DefaultPort
 	}
+
 	execdPort := r.ExecdPort
 	if execdPort == 0 {
 		execdPort = execd.DefaultPort
 	}
+
 	sshPort := r.SSHPort
 	if sshPort == 0 {
 		sshPort = sshproto.DefaultPort
 	}
+
 	target.Ready = true
 	target.ExecdAddress = net.JoinHostPort(podIP, strconv.Itoa(int(execdPort)))
+
 	target.Address = net.JoinHostPort(podIP, strconv.Itoa(int(port)))
+
 	if target.SSHEnabled {
 		target.SSHAddress = net.JoinHostPort(podIP, strconv.Itoa(int(sshPort)))
 	}
@@ -199,5 +226,6 @@ func isPodReady(pod *corev1.Pod) bool {
 			return true
 		}
 	}
+
 	return false
 }

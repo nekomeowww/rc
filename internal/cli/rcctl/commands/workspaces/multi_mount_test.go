@@ -28,13 +28,17 @@ const (
 
 func newMultiMountClient(t *testing.T, worktreeNames ...string) (client.Client, *workspacesv1alpha1.Workspace) {
 	t.Helper()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, coordinationv1.AddToScheme(scheme))
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
 	objects := make([]client.Object, 0, 1+len(worktreeNames))
+
 	objects = append(objects, workspace)
+
 	for _, name := range worktreeNames {
 		objects = append(objects, &repositoriesv1alpha1.Worktree{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testWorkspaceNamespace, UID: types.UID(name + "-uid")},
@@ -57,6 +61,7 @@ func TestApplyWorktreeMountsAddsEveryWorktreeInOneUpdate(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Zero(t, stopCalls, "hot mounting ready Worktrees keeps running processes")
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
 	assert.Equal(t, []workspacesv1alpha1.WorkspaceMount{
@@ -82,6 +87,7 @@ func TestApplyWorktreeMountsLeavesTopologyUnchangedWhenOneWorktreeFails(t *testi
 		func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { return nil, nil })
 
 	require.ErrorContains(t, err, testMissingWorktree)
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
 	assert.Empty(t, persisted.Spec.Mounts, "mount all Worktrees or none")
@@ -89,6 +95,7 @@ func TestApplyWorktreeMountsLeavesTopologyUnchangedWhenOneWorktreeFails(t *testi
 
 func TestApplyWorktreeMountsRejectsConflictingArguments(t *testing.T) {
 	t.Parallel()
+
 	for name, scenario := range map[string]struct {
 		selectors []string
 		options   mountOptions
@@ -111,6 +118,7 @@ func TestApplyWorktreeMountsRejectsConflictingArguments(t *testing.T) {
 
 			require.ErrorContains(t, err, scenario.want)
 			assert.Zero(t, stopCalls)
+
 			persisted := new(workspacesv1alpha1.Workspace)
 			require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
 			assert.Empty(t, persisted.Spec.Mounts)
@@ -120,6 +128,7 @@ func TestApplyWorktreeMountsRejectsConflictingArguments(t *testing.T) {
 
 func TestMountWorktreeAcceptsSeveralWorktrees(t *testing.T) {
 	t.Parallel()
+
 	command := newMountCommand(kubeconfig.NewFlags())
 	worktree, _, err := command.Find([]string{"worktree"})
 	require.NoError(t, err)

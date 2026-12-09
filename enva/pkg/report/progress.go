@@ -63,17 +63,22 @@ func (p *Progress) Emit(ev ProgressEvent) {
 	if ev.Step != "" {
 		attrs = append(attrs, slog.String("step", ev.Step))
 	}
+
 	attrs = append(attrs, slog.String("status", string(ev.Status)))
 	if ev.Duration > 0 {
 		attrs = append(attrs, slog.Int64("durationMs", ev.Duration.Milliseconds()))
 	}
+
 	if ev.Total > 0 {
 		attrs = append(attrs, slog.Int64("current", ev.Current), slog.Int64("total", ev.Total))
 	}
+
 	level := slog.LevelInfo
+
 	if ev.Error != "" {
 		attrs = append(attrs, slog.String("error", ev.Error))
 	}
+
 	if ev.Status == StepStatusFailed {
 		level = slog.LevelError
 	}

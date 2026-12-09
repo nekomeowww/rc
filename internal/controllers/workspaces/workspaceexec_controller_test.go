@@ -157,8 +157,10 @@ func TestWorkspaceExecReconcileStartsCommandAtReadyWorkspace(t *testing.T) {
 	assertions.Equal(testWorkspaceName, persisted.Status.RuntimePodName, "publish runtime Pod name")
 	assertions.NotNil(persisted.Status.StartedAt, "record start time")
 	assertions.Equal(".rc/processes/codex-01k2example/transcript.log", persisted.Status.TranscriptPath, "publish transcript index")
+
 	err = kubeClient.Get(ctx, types.NamespacedName{Name: processEnvironment.Name, Namespace: testNamespace}, new(corev1.Secret))
 	assertions.True(apierrors.IsNotFound(err), "delete caller environment values once rc-kube owns the process")
+
 	persistedWorkspace := new(workspacesv1alpha1.Workspace)
 	requirements.NoError(kubeClient.Get(ctx, types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}, persistedWorkspace), "get unchanged Workspace")
 	assertions.Equal("workspace-default", persistedWorkspace.Spec.Env[0].Value, "process override does not mutate Workspace defaults")
@@ -166,8 +168,12 @@ func TestWorkspaceExecReconcileStartsCommandAtReadyWorkspace(t *testing.T) {
 
 func TestProcessCredentialProjectsFilesAndEnvsIndependently(t *testing.T) {
 	t.Parallel()
-	const credentialName = "tool-auth"
-	const mountPath = "/home/agent/.tool/credentials.json"
+
+	const (
+		credentialName = "tool-auth"
+		mountPath      = "/home/agent/.tool/credentials.json"
+	)
+
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme), "register core API types")
@@ -209,6 +215,7 @@ func TestProcessCredentialProjectsFilesAndEnvsIndependently(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, agentHome)
 	assert.Equal(t, []byte("raw\x00credential"), files["credentials/"+credentialName+"/files/0"])
+
 	projection, err := reconciler.resolveCredentialProjections(ctx, testNamespace, process.Spec.CredentialRefs)
 	require.NoError(t, err)
 	assert.Equal(t, []processruntime.CredentialMount{{Source: "credentials/" + credentialName + "/files/0", Target: mountPath}}, projection.mounts)
@@ -228,7 +235,9 @@ func TestProcessCredentialProjectsFilesAndEnvsIndependently(t *testing.T) {
 
 func TestSSHCredentialProjectsNativeConfiguration(t *testing.T) {
 	t.Parallel()
+
 	const credentialName = "github-ssh"
+
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme), "register core API types")
@@ -272,6 +281,7 @@ func TestSSHCredentialProjectsNativeConfiguration(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []byte("private-key"), files["credentials/"+credentialName+"/id"])
 	assert.Equal(t, []byte("github.com ssh-ed25519 host-key"), files["credentials/"+credentialName+"/known_hosts"])
+
 	projection, err := reconciler.resolveCredentialProjections(ctx, testNamespace, process.Spec.CredentialRefs)
 	require.NoError(t, err)
 	assert.Empty(t, projection.mounts)
@@ -288,13 +298,16 @@ func TestSSHCredentialProjectsNativeConfiguration(t *testing.T) {
 
 func testRCPlatform(t *testing.T) rcplatform.Runtime {
 	t.Helper()
+
 	platform, err := rcplatform.Resolve(rcplatform.Target{})
 	require.NoError(t, err)
+
 	return platform
 }
 
 func TestTerminalWorkspaceExecReleasesOnlyItsOwnEnvironmentSecret(t *testing.T) {
 	t.Parallel()
+
 	for _, test := range []struct {
 		name  string
 		owned bool
@@ -305,6 +318,7 @@ func TestTerminalWorkspaceExecReleasesOnlyItsOwnEnvironmentSecret(t *testing.T) 
 			scheme := runtime.NewScheme()
 			requirements.NoError(corev1.AddToScheme(scheme), "register core API types")
 			requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+
 			now := metav1.Now()
 			process := &workspacesv1alpha1.WorkspaceExec{
 				ObjectMeta: metav1.ObjectMeta{Name: "codex-done", Namespace: testNamespace, UID: types.UID("process-uid"), Finalizers: []string{executionFinalizer}},
@@ -315,15 +329,18 @@ func TestTerminalWorkspaceExecReleasesOnlyItsOwnEnvironmentSecret(t *testing.T) 
 				},
 				Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseSucceeded, CompletedAt: &now},
 			}
+
 			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testProcessEnvSecret, Namespace: testNamespace}}
 			if test.owned {
 				requirements.NoError(controllerutil.SetControllerReference(process, secret, scheme), "own environment Secret")
 			}
+
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(process).WithObjects(process, secret).Build()
 			reconciler := &WorkspaceExecReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Runtime: &recordingProcessRuntime{}}
 
 			_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(process)})
 			requirements.NoError(err, "reconcile terminal process")
+
 			err = kubeClient.Get(context.Background(), client.ObjectKeyFromObject(secret), new(corev1.Secret))
 			if test.owned {
 				requirements.True(apierrors.IsNotFound(err), "delete the Secret rcctl created for this execution")
@@ -340,6 +357,7 @@ func TestRunningWorkspaceExecBecomesLostWhenOriginalPodDisappears(t *testing.T) 
 	scheme := runtime.NewScheme()
 	requirements.NoError(corev1.AddToScheme(scheme), "register core API types")
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+
 	process := &workspacesv1alpha1.WorkspaceExec{
 		ObjectMeta: metav1.ObjectMeta{Name: "codex-lost", Namespace: testNamespace, UID: types.UID("process-uid")},
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
@@ -355,6 +373,7 @@ func TestRunningWorkspaceExecBecomesLostWhenOriginalPodDisappears(t *testing.T) 
 	requirements.NoError(err, "install WorkspaceExec finalizer")
 	_, err = reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
 	requirements.NoError(err, "reconcile missing original runtime")
+
 	persisted := new(workspacesv1alpha1.WorkspaceExec)
 	requirements.NoError(kubeClient.Get(context.Background(), key, persisted), "get lost process")
 	requirements.Equal(workspacesv1alpha1.WorkspaceExecPhaseLost, persisted.Status.Phase, "never attach a replacement runtime")

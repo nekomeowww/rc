@@ -31,15 +31,18 @@ var scpRemote = regexp.MustCompile(`^(?:[^@/]+@)?([^:/]+):([^/].*)$`)
 // cloned the repository.
 func ReadRemote(dir string) (string, error) {
 	gitDir := filepath.Join(dir, ".git")
+
 	info, err := os.Stat(gitDir)
 	if err != nil {
 		return "", err
 	}
+
 	if !info.IsDir() {
 		gitDir, err = readGitPointer(dir, gitDir, "gitdir: ")
 		if err != nil {
 			return "", err
 		}
+
 		common, err := readGitPointer(gitDir, filepath.Join(gitDir, "commondir"), "")
 		if err == nil {
 			gitDir = common
@@ -54,6 +57,7 @@ func ReadRemote(dir string) (string, error) {
 	}
 
 	var section string
+
 	scanner := bufio.NewScanner(bytes.NewReader(config))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -61,6 +65,7 @@ func ReadRemote(dir string) (string, error) {
 			section = line
 			continue
 		}
+
 		key, value, ok := strings.Cut(line, "=")
 		if !ok || section != `[remote "origin"]` || !strings.EqualFold(strings.TrimSpace(key), "url") {
 			continue
@@ -68,6 +73,7 @@ func ReadRemote(dir string) (string, error) {
 
 		return normalizeRemote(strings.Trim(strings.TrimSpace(value), `"`)), nil
 	}
+
 	if err := scanner.Err(); err != nil {
 		return "", fmt.Errorf("read git config: %w", err)
 	}
@@ -83,10 +89,12 @@ func readGitPointer(base, name, prefix string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
 	target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), prefix)
 	if !ok {
 		return "", fmt.Errorf("%s does not start with %q", name, prefix)
 	}
+
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(base, target)
 	}
@@ -98,18 +106,22 @@ func readGitPointer(base, name, prefix string) (string, error) {
 // string for a local path. See ReadRemote.
 func normalizeRemote(raw string) string {
 	host, repoPath := "", ""
+
 	if strings.Contains(raw, "://") {
 		u, err := url.Parse(raw)
 		if err != nil || u.Scheme == "file" {
 			return ""
 		}
+
 		host, repoPath = u.Hostname(), u.Path
 	} else if m := scpRemote.FindStringSubmatch(raw); m != nil && !filepath.IsAbs(raw) {
 		host, repoPath = m[1], m[2]
 	}
+
 	if host == "" {
 		return ""
 	}
+
 	repoPath = strings.TrimSuffix(strings.Trim(repoPath, "/"), ".git")
 
 	return strings.ToLower(host) + "/" + repoPath

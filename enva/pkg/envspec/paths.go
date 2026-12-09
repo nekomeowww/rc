@@ -16,6 +16,7 @@ func ValidateInlineFilePath(p string) error {
 	}
 
 	var relStr string
+
 	switch {
 	case strings.HasPrefix(p, "~/"):
 		relStr = strings.TrimPrefix(p, "~/")
@@ -44,14 +45,17 @@ func validateEnvPath(p string) error {
 	if p == "~" {
 		return nil
 	}
+
 	if rest, ok := strings.CutPrefix(p, "~/"); ok {
 		_, err := fspath.NewRel(rest)
 		return err
 	}
+
 	if strings.HasPrefix(p, "/") {
 		_, err := fspath.NewAbs(p)
 		return err
 	}
+
 	_, err := fspath.NewRel(p)
 
 	return err

@@ -16,6 +16,7 @@ import (
 func MergeEnv(environ []string, env map[string]string) []string {
 	keys := slices.Sorted(maps.Keys(env))
 	folded := make(map[string]string, len(env))
+
 	for _, k := range keys {
 		upper := strings.ToUpper(k)
 		if _, exists := folded[upper]; !exists {
@@ -25,9 +26,11 @@ func MergeEnv(environ []string, env map[string]string) []string {
 
 	out := make([]string, 0, len(environ)+len(env))
 	seen := make(map[string]struct{}, len(env))
+
 	for _, kv := range environ {
 		k, _, _ := strings.Cut(kv, "=")
 		matchedKey := k
+
 		v, ok := env[k]
 		if !ok {
 			if ek, foldOK := folded[strings.ToUpper(k)]; foldOK {
@@ -36,13 +39,16 @@ func MergeEnv(environ []string, env map[string]string) []string {
 				ok = true
 			}
 		}
+
 		if !ok {
 			out = append(out, kv)
 			continue
 		}
+
 		out = append(out, k+"="+v)
 		seen[matchedKey] = struct{}{}
 	}
+
 	for _, k := range keys {
 		if _, ok := seen[k]; !ok {
 			out = append(out, k+"="+env[k])

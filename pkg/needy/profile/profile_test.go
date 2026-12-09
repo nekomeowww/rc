@@ -16,23 +16,30 @@ import (
 // Recipes beside them are support files, not profiles.
 func fixtures(t *testing.T) []string {
 	t.Helper()
+
 	var names []string
+
 	err := filepath.WalkDir("testdata", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
+
 		if entry.IsDir() || !strings.HasSuffix(path, ".yaml") || strings.HasSuffix(path, ".recipe.yaml") {
 			return nil
 		}
+
 		rel, err := filepath.Rel("testdata", path)
 		if err != nil {
 			return err
 		}
+
 		names = append(names, rel)
+
 		return nil
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, names)
+
 	return names
 }
 
@@ -175,6 +182,7 @@ trace: { sinks: [] }
 
 	encoded, err := p.Encode()
 	require.NoError(t, err)
+
 	text := string(encoded)
 	for _, want := range []string{
 		"command: echo hi",
@@ -189,6 +197,7 @@ trace: { sinks: [] }
 	} {
 		assert.Contains(t, text, want)
 	}
+
 	for _, absent := range []string{"self_replace", "user:", "driver:", "key:", "on_full"} {
 		assert.NotContains(t, text, absent)
 	}
@@ -204,6 +213,7 @@ files:
     on-conflict: { z: run, a: { driver: " tool " }, m: lines }
 `))
 	require.NoError(t, err)
+
 	rules := p.Files.Mappings["s"].OnConflict
 	require.Len(t, rules, 3)
 	assert.Equal(t, "z", rules[0].Pattern)
@@ -213,6 +223,7 @@ files:
 
 	encoded, err := p.Encode()
 	require.NoError(t, err)
+
 	text := string(encoded)
 	assert.Less(t, strings.Index(text, "z: run"), strings.Index(text, "a:"))
 	assert.Less(t, strings.Index(text, "a:"), strings.Index(text, "m: lines"))
@@ -282,10 +293,12 @@ func TestDurations(t *testing.T) {
 		require.NoError(t, err, text)
 		assert.Equal(t, want, got, text)
 	}
+
 	for _, text := range []string{"", "s", "-1s", "1x", "1.s", "inf", "NaN", "1.5ns", "0x1p3"} {
 		_, err := ParseDuration(text)
-		assert.Error(t, err, text)
+		require.Error(t, err, text)
 	}
+
 	assert.Equal(t, "1m30s", NewDuration(90*time.Second).String())
 }
 
@@ -305,10 +318,12 @@ func TestByteSizes(t *testing.T) {
 		require.NoError(t, err, text)
 		assert.Equal(t, want, got, text)
 	}
+
 	for _, text := range []string{"", "1KiB", "MiB", "1..2G", "-1G"} {
 		_, err := ParseByteSize(text)
-		assert.Error(t, err, text)
+		require.Error(t, err, text)
 	}
+
 	got, err := NewByteSizeMiB(3).Bytes()
 	require.NoError(t, err)
 	assert.Equal(t, uint64(3<<20), got)

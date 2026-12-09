@@ -44,24 +44,31 @@ func capture(t *testing.T, root string, opts Options, change func()) (map[string
 	require.NoError(t, err)
 
 	var buf bytes.Buffer
+
 	_, err = WriteLayer(&buf, after, Diff(before, after))
 	require.NoError(t, err)
 
 	entries := map[string]layerEntry{}
+
 	var order []string
+
 	tr := tar.NewReader(&buf)
+
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
+
 		require.NoError(t, err)
 		body, err := io.ReadAll(tr)
 		require.NoError(t, err)
+
 		entries[hdr.Name] = layerEntry{
 			header: hdr,
 			body:   string(body),
 		}
+
 		order = append(order, hdr.Name)
 	}
 
@@ -134,6 +141,7 @@ func TestLayer(t *testing.T) {
 		})
 
 		assert.Contains(t, entries, "usr/share/doc/.wh.bash")
+
 		for name := range entries {
 			assert.False(t, strings.HasPrefix(name, "usr/share/doc/bash/"), name)
 			assert.NotContains(t, name, ".wh.copyright")
@@ -155,6 +163,7 @@ func TestLayer(t *testing.T) {
 		})
 
 		assert.Contains(t, entries, "opt/tool")
+
 		for name := range entries {
 			assert.False(t, strings.HasPrefix(name, "proc"), name)
 			assert.False(t, strings.HasPrefix(name, "rc"), name)
@@ -230,6 +239,7 @@ func TestLayer(t *testing.T) {
 		for i, name := range order {
 			pos[name] = i
 		}
+
 		for _, name := range order {
 			if parent := filepath.Dir(name); parent != "." {
 				p, ok := pos[parent]
@@ -248,11 +258,14 @@ func TestLayer(t *testing.T) {
 		require.NoError(t, err)
 		writeFile(t, root, "b/file", "b")
 		writeFile(t, root, "a/file", "a")
+
 		after, err := Take(opts)
 		require.NoError(t, err)
 
 		changes := Diff(before, after)
+
 		var first, second bytes.Buffer
+
 		_, err = WriteLayer(&first, after, changes)
 		require.NoError(t, err)
 		_, err = WriteLayer(&second, after, changes)
@@ -271,6 +284,7 @@ func TestLayer(t *testing.T) {
 		require.NoError(t, err)
 		writeFile(t, root, "etc/new", "new!")
 		require.NoError(t, os.Remove(filepath.Join(root, "etc/old")))
+
 		after, err := Take(opts)
 		require.NoError(t, err)
 

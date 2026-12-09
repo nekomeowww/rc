@@ -25,11 +25,13 @@ func (i Image) IsFile() bool {
 	if i.Definition != nil {
 		return false
 	}
+
 	for _, prefix := range []string{"./", "../", "/"} {
 		if strings.HasPrefix(i.Reference, prefix) {
 			return true
 		}
 	}
+
 	return strings.HasSuffix(i.Reference, ".yaml")
 }
 
@@ -39,11 +41,14 @@ func (i Image) MarshalJSON() ([]byte, error) {
 		if i.Reference != "" {
 			return nil, errors.New("an image sets exactly one of Reference and Definition")
 		}
+
 		return json.Marshal(i.Definition)
 	}
+
 	if err := checkImageReference(i.Reference); err != nil {
 		return nil, err
 	}
+
 	return json.Marshal(i.Reference)
 }
 
@@ -57,19 +62,25 @@ func (i *Image) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(data, &reference); err != nil {
 			return err
 		}
+
 		if err := checkImageReference(reference); err != nil {
 			return err
 		}
+
 		*i = Image{Reference: reference}
+
 		return nil
 	case '{':
 		var definition Definition
 		if err := strictUnmarshal(data, &definition); err != nil {
 			return err
 		}
+
 		*i = Image{Definition: &definition}
+
 		return nil
 	}
+
 	return fmt.Errorf(
 		"invalid image %s: expected an image reference, a path to an image file or an image definition",
 		data,
@@ -84,6 +95,7 @@ func checkImageReference(reference string) error {
 			reference,
 		)
 	}
+
 	return nil
 }
 
@@ -145,8 +157,10 @@ func (h HookCommand) MarshalJSON() ([]byte, error) {
 		if h.Shell != "" || len(h.Argv) == 0 {
 			return nil, errors.New("a hook sets a shell command or a non-empty argv")
 		}
+
 		return json.Marshal(h.Argv)
 	}
+
 	return json.Marshal(h.Shell)
 }
 
@@ -158,19 +172,25 @@ func (h *HookCommand) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(data, &shell); err != nil {
 			return err
 		}
+
 		*h = HookCommand{Shell: shell}
+
 		return nil
 	case '[':
 		var argv []string
 		if err := json.Unmarshal(data, &argv); err != nil {
 			return errors.New("data did not match any variant of untagged enum RawHookCommand")
 		}
+
 		if len(argv) == 0 {
 			return errors.New("hook argv array cannot be empty")
 		}
+
 		*h = HookCommand{Argv: argv}
+
 		return nil
 	}
+
 	return errors.New("data did not match any variant of untagged enum RawHookCommand")
 }
 
@@ -188,26 +208,33 @@ type Layer struct {
 // MarshalJSON writes the layer after checking its form.
 func (l Layer) MarshalJSON() ([]byte, error) {
 	type plain Layer
+
 	if err := l.check(); err != nil {
 		return nil, err
 	}
+
 	return json.Marshal(plain(l))
 }
 
 // UnmarshalJSON reads a `run` or a `feature` layer.
 func (l *Layer) UnmarshalJSON(data []byte) error {
 	type plain Layer
+
 	if isJSONNull(data) {
 		return nil
 	}
+
 	var p plain
 	if err := strictUnmarshal(data, &p); err != nil {
 		return err
 	}
+
 	if err := Layer(p).check(); err != nil {
 		return err
 	}
+
 	*l = Layer(p)
+
 	return nil
 }
 
@@ -226,6 +253,7 @@ func (l Layer) check() error {
 	case l.Run == nil:
 		return errors.New("a layer needs `run` or `feature`")
 	}
+
 	return nil
 }
 
@@ -250,6 +278,7 @@ func (o FeatureOption) MarshalJSON() ([]byte, error) {
 	case o.Int != nil && o.String == nil && o.Bool == nil:
 		return []byte(strconv.FormatInt(*o.Int, 10)), nil
 	}
+
 	return nil, errors.New("a feature option sets exactly one of String, Bool and Int")
 }
 
@@ -263,14 +292,18 @@ func (o *FeatureOption) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(data, &s); err != nil {
 			return err
 		}
+
 		*o = FeatureOption{String: &s}
+
 		return nil
 	case 't':
 		var b bool
 		if err := json.Unmarshal(data, &b); err != nil {
 			return err
 		}
+
 		*o = FeatureOption{Bool: &b}
+
 		return nil
 	case '0':
 		literal := strings.TrimSpace(string(data))
@@ -281,12 +314,16 @@ func (o *FeatureOption) UnmarshalJSON(data []byte) error {
 				literal,
 			)
 		}
+
 		n, err := strconv.ParseInt(literal, 10, 64)
 		if err != nil {
 			return fmt.Errorf("feature option integer %s is out of range", literal)
 		}
+
 		*o = FeatureOption{Int: &n}
+
 		return nil
 	}
+
 	return errors.New("expected a string, boolean, or integer feature option value")
 }

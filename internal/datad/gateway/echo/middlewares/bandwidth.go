@@ -73,11 +73,13 @@ func (o *BandwidthLimitOptions) WithSkipPaths(paths ...string) *BandwidthLimitOp
 // WebSocket upgrades continue working transparently.
 func NewBandwidthLimit(bytesPerSec int64, opts ...*BandwidthLimitOptions) echo.MiddlewareFunc {
 	cfg := NewBandwidthLimitOptions()
+
 	for _, opt := range opts {
 		if opt != nil {
 			cfg = opt
 		}
 	}
+
 	if bytesPerSec <= 0 {
 		return func(next echo.HandlerFunc) echo.HandlerFunc {
 			return next
@@ -88,6 +90,7 @@ func NewBandwidthLimit(bytesPerSec int64, opts ...*BandwidthLimitOptions) echo.M
 	if burst <= 0 {
 		burst = defaultBandwidthBurst(bytesPerSec)
 	}
+
 	skipper := combineSkipper(cfg.skipper, cfg.skipPaths)
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
@@ -95,6 +98,7 @@ func NewBandwidthLimit(bytesPerSec int64, opts ...*BandwidthLimitOptions) echo.M
 			if skipper != nil && skipper(c) {
 				return next(c)
 			}
+
 			lim := rate.NewLimiter(rate.Limit(bytesPerSec), burst)
 			tw := &throttledResponseWriter{
 				ResponseWriter: c.Response(),
@@ -102,6 +106,7 @@ func NewBandwidthLimit(bytesPerSec int64, opts ...*BandwidthLimitOptions) echo.M
 				limiter:        lim,
 			}
 			c.SetResponse(tw)
+
 			return next(c)
 		}
 	}
@@ -112,11 +117,13 @@ func defaultBandwidthBurst(bytesPerSec int64) int {
 	if int64(burst) > bytesPerSec {
 		burst = int(bytesPerSec)
 	}
+
 	return max(burst, 1)
 }
 
 type throttledResponseWriter struct {
 	http.ResponseWriter
+
 	ctx     context.Context
 	limiter *rate.Limiter
 }
@@ -124,21 +131,28 @@ type throttledResponseWriter struct {
 func (w *throttledResponseWriter) Write(p []byte) (int, error) {
 	burst := w.limiter.Burst()
 	total := 0
+
 	for len(p) > 0 {
 		chunk := p
 		if len(chunk) > burst {
 			chunk = chunk[:burst]
 		}
+
 		if err := w.limiter.WaitN(w.ctx, len(chunk)); err != nil {
 			return total, err
 		}
+
 		n, err := w.ResponseWriter.Write(chunk)
+
 		total += n
+
 		if err != nil {
 			return total, err
 		}
+
 		p = p[n:]
 	}
+
 	return total, nil
 }
 
@@ -153,6 +167,7 @@ func (w *throttledResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) 
 	if !ok {
 		return nil, nil, errors.New("underlying ResponseWriter does not support hijacking")
 	}
+
 	return h.Hijack()
 }
 

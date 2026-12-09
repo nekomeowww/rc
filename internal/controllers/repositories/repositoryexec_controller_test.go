@@ -44,6 +44,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 			repositoryName = "repository-for-exec"
 			runnerImage    = "ghcr.io/example/rc/runner:test"
 		)
+
 		ctx := context.Background()
 		repository := readyRepository(repositoryName)
 		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
@@ -114,6 +115,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 			execName       = "repository-exec-failed-parent"
 			repositoryName = "repository-failed-for-exec"
 		)
+
 		ctx := context.Background()
 		repository := readyRepository(repositoryName)
 		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
@@ -177,12 +179,14 @@ var _ = Describe("RepositoryExec Controller", func() {
 			execName       = "repository-exec-lost"
 			repositoryName = "repository-for-lost-exec"
 		)
+
 		ctx := context.Background()
 		repository := readyRepository(repositoryName)
 		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
 		repository.Status = readyRepositoryStatus(repositoryName)
 		Expect(k8sClient.Status().Update(ctx, repository)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
+
 		exec := &repositoriesv1alpha1.RepositoryExec{
 			ObjectMeta: metav1.ObjectMeta{Name: execName, Namespace: testNamespace},
 			Spec: repositoriesv1alpha1.RepositoryExecSpec{
@@ -202,8 +206,10 @@ var _ = Describe("RepositoryExec Controller", func() {
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 
 		Expect(err).NotTo(HaveOccurred())
+
 		job := new(batchv1.Job)
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, job))).To(BeTrue())
+
 		persisted := new(repositoriesv1alpha1.RepositoryExec)
 		Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
 		condition := meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.RepositoryExecConditionSucceeded)
@@ -217,12 +223,14 @@ var _ = Describe("RepositoryExec Controller", func() {
 			execName       = "repository-exec-create-unknown"
 			repositoryName = "repository-for-create-unknown"
 		)
+
 		ctx := context.Background()
 		repository := readyRepository(repositoryName)
 		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
 		repository.Status = readyRepositoryStatus(repositoryName)
 		Expect(k8sClient.Status().Update(ctx, repository)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
+
 		exec := &repositoriesv1alpha1.RepositoryExec{
 			ObjectMeta: metav1.ObjectMeta{Name: execName, Namespace: testNamespace},
 			Spec: repositoriesv1alpha1.RepositoryExecSpec{
@@ -247,9 +255,11 @@ var _ = Describe("RepositoryExec Controller", func() {
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 
 		Expect(err).To(MatchError(ContainSubstring(createErr.Error())))
+
 		reconciler.Client = k8sClient
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
+
 		persisted := new(repositoriesv1alpha1.RepositoryExec)
 		Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
 		condition := meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.RepositoryExecConditionSucceeded)
@@ -260,6 +270,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 
 type failingJobCreateClient struct {
 	client.Client
+
 	createErr     error
 	beforeFailure func()
 }
@@ -269,6 +280,7 @@ func (c *failingJobCreateClient) Create(ctx context.Context, object client.Objec
 		c.beforeFailure()
 		return c.createErr
 	}
+
 	return c.Client.Create(ctx, object, options...)
 }
 

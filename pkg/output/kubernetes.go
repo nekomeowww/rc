@@ -30,10 +30,12 @@ func restoreTypeMetadata(object runtime.Object, scheme *runtime.Scheme) error {
 	if !object.GetObjectKind().GroupVersionKind().Empty() {
 		return nil
 	}
+
 	gvk, err := apiutil.GVKForObject(object, scheme)
 	if err != nil {
 		return fmt.Errorf("resolve Kubernetes object type: %w", err)
 	}
+
 	object.GetObjectKind().SetGroupVersionKind(gvk)
 
 	return nil
@@ -71,15 +73,19 @@ func Conditions(conditions []metav1.Condition) string {
 	if len(conditions) == 0 {
 		return "-"
 	}
+
 	summaries := make([]string, 0, len(conditions))
+
 	for _, condition := range conditions {
 		summary := fmt.Sprintf("%s=%s", condition.Type, condition.Status)
 		if condition.Reason != "" {
 			summary += " (" + condition.Reason + ")"
 		}
+
 		if condition.Message != "" {
 			summary += ": " + condition.Message
 		}
+
 		summaries = append(summaries, summary)
 	}
 

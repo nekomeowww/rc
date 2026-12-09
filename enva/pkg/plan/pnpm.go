@@ -55,8 +55,11 @@ func computePNPMUnit(fsys fs.FS, dir string) (*Unit, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	_, locked := inputs[node.PNPMLockFile]
+
 	_, workspace := inputs[pnpmWorkspaceFile]
+
 	if !locked && !workspace {
 		return nil, nil
 	}
@@ -73,25 +76,31 @@ func computePNPMUnit(fsys fs.FS, dir string) (*Unit, error) {
 	var members struct {
 		Packages []string `yaml:"packages"`
 	}
+
 	data, _, err := detect.ReadFile(fsys, path.Join(dir, pnpmWorkspaceFile))
 	if err != nil {
 		return nil, err
 	}
+
 	if err := yaml.Unmarshal(data, &members); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", pnpmWorkspaceFile, err)
 	}
+
 	var manifest struct {
 		Scripts map[string]string `json:"scripts"`
 	}
+
 	data, ok, err := detect.ReadFile(fsys, path.Join(dir, packagejson.JSONFile))
 	if err != nil {
 		return nil, err
 	}
+
 	if ok {
 		if err := json.Unmarshal(data, &manifest); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", packagejson.JSONFile, err)
 		}
 	}
+
 	u.NeedsSource = slices.ContainsFunc(members.Packages, func(p string) bool {
 		return path.Clean(p) != "."
 	}) || slices.ContainsFunc(lifecycleScripts, func(s string) bool {

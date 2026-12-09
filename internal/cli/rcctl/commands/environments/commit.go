@@ -100,10 +100,12 @@ func newCommitCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			if err := options.output.Validate(false); err != nil {
 				return err
 			}
+
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
 				return err
 			}
+
 			proposer := podDraftProposer{
 				clusterClient: clusterClient,
 				status:        cmd.ErrOrStderr(),
@@ -133,14 +135,18 @@ func commitEnvironment(
 	options commitOptions,
 ) error {
 	ctx := cmd.Context()
+
 	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
+
 	if err := kube.Get(ctx, key, environment); err != nil {
 		return fmt.Errorf("get WorkspaceEnvironment: %w", err)
 	}
+
 	current, err := readCurrentEnvSpec(ctx, kube, environment)
 	if err != nil {
 		return err
 	}
+
 	proposal, err := proposer.Propose(ctx, environment, current)
 	if err != nil {
 		return err
@@ -154,54 +160,66 @@ func commitEnvironment(
 	} else if err := writeReview(cmd.OutOrStdout(), proposal, environment.Spec.Scope); err != nil {
 		return err
 	}
+
 	spec := proposal.Spec
 	if !structured {
 		if err := writeCommitWarnings(cmd.OutOrStdout(), environment, spec); err != nil {
 			return err
 		}
 	}
+
 	if environment.Spec.Scope != workspacesv1alpha1.EnvironmentScopePrefix && spec != nil && len(spec.Overlays) > 0 {
 		names := lo.Map(spec.Overlays, func(overlay envspec.OverlayRef, _ int) string { return overlay.Name })
+
 		return fmt.Errorf("WorkspaceEnvironment %s is a Home environment, and overlays %s install under %s, outside its home volume, so the revision would lose them; "+
 			"put them in a Prefix environment (a WorkspaceEnvironment with scope: Prefix), or drop them with --edit",
 			environment.Name, strings.Join(names, ", "), envspec.DefaultOverlayMountRoot)
 	}
+
 	if proposal.EmptyPrefix != "" && !options.dryRun {
 		return fmt.Errorf("the directory %s of Prefix environment %s is empty, so the commit would give Workspaces nothing; install into $%s and commit again",
 			proposal.EmptyPrefix, environment.Name, execution.PrefixVariable)
 	}
+
 	if options.dryRun {
 		if structured {
 			return nil
 		}
+
 		data, err := yaml.Marshal(spec)
 		if err != nil {
 			return fmt.Errorf("encode proposed EnvSpec: %w", err)
 		}
+
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "\n%s", data)
 
 		return err
 	}
 
 	prompts := bufio.NewReader(cmd.InOrStdin())
+
 	if options.edit {
 		if !terminal.IsInteractive() {
 			return errors.New("--edit needs a terminal: standard input is not a terminal")
 		}
+
 		spec, err = editEnvSpec(cmd.ErrOrStderr(), prompts, terminal.Edit, spec)
 		if err != nil {
 			return err
 		}
 	}
+
 	if !options.yes {
 		if !terminal.IsInteractive() {
 			return fmt.Errorf("refusing to commit WorkspaceEnvironment %q without confirmation: standard input is not a terminal; "+
 				"review with --dry-run, then pass --yes", key.Name)
 		}
+
 		accepted, err := confirm(cmd.ErrOrStderr(), prompts, fmt.Sprintf("Commit this EnvSpec to %s? [y/N] ", key.Name))
 		if err != nil {
 			return err
 		}
+
 		if !accepted {
 			_, err := fmt.Fprintln(cmd.ErrOrStderr(), "Commit cancelled")
 			return err
@@ -211,16 +229,21 @@ func commitEnvironment(
 	if err := writePendingCommit(ctx, kube, environment, spec, proposal.Activation); err != nil {
 		return err
 	}
+
 	requested, err := requestCommit(ctx, kube, key)
 	if err != nil {
 		return err
 	}
+
 	indicator := progress.Start(cmd.ErrOrStderr(), "committing Environment...")
 	revision, err := waitCommitted(ctx, kube, key, requested)
+
 	indicator.Stop()
+
 	if err != nil {
 		return err
 	}
+
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Committed revision %d of %s\n", revision, key.Name)
 
 	return err
@@ -233,7 +256,9 @@ func writeCommitWarnings(w io.Writer, environment *workspacesv1alpha1.WorkspaceE
 	if spec == nil || spec.System == nil || (len(spec.System.Packages) == 0 && len(spec.System.Layers) == 0) {
 		return nil
 	}
+
 	var warning string
+
 	switch {
 	case environment.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix:
 		warning = fmt.Sprintf("The EnvSpec changes the system, but Prefix environment %s never applies the system part; move it to the Home environment", environment.Name)
@@ -243,6 +268,7 @@ func writeCommitWarnings(w io.Writer, environment *workspacesv1alpha1.WorkspaceE
 	default:
 		return nil
 	}
+
 	_, err := fmt.Fprintf(w, "  ! %s\n", warning)
 
 	return err
@@ -283,6 +309,7 @@ func (p podDraftProposer) Propose(
 	// The draft runs in an editor Pod the controller creates, which
 	// injects rc-kube, so the platform's executable is the one it runs.
 	executable := platform.ProcessTarget(environment.Namespace, "", "").Executable
+
 	processCommand := []string{
 		executable,
 		"env",
@@ -295,6 +322,7 @@ func (p podDraftProposer) Propose(
 	} else {
 		processCommand = append(processCommand, "--base-image", environment.EditorImage())
 	}
+
 	processClient := &workspaceservice.ProcessClient{
 		Kube:    p.clusterClient.Kube,
 		Runtime: p.clusterClient.Processes,
@@ -311,6 +339,7 @@ func (p podDraftProposer) Propose(
 		NamePrefix: "env-propose",
 	}
 	output := new(bytes.Buffer)
+
 	streams := workspaceservice.AttachStreams{
 		Input:           bytes.NewReader(current),
 		Output:          output,
@@ -318,6 +347,7 @@ func (p podDraftProposer) Propose(
 		Lossless:        true,
 		CloseInputOnEOF: true,
 	}
+
 	if err := runDraftProcess(ctx, processClient, request, streams); err != nil {
 		return nil, fmt.Errorf("propose EnvSpec in Environment draft: %w: %s", err, strings.TrimSpace(output.String()))
 	}
@@ -337,17 +367,21 @@ func editEnvSpec(status io.Writer, prompts *bufio.Reader, edit func(string) erro
 	if err != nil {
 		return nil, fmt.Errorf("encode proposed EnvSpec: %w", err)
 	}
+
 	file, err := os.CreateTemp("", "rcctl-envspec-*.yaml")
 	if err != nil {
 		return nil, fmt.Errorf("create EnvSpec file to edit: %w", err)
 	}
+
 	defer func() {
 		_ = os.Remove(file.Name())
 	}()
+
 	_, err = file.Write(data)
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("write EnvSpec file to edit: %w", err)
 	}
@@ -356,21 +390,26 @@ func editEnvSpec(status io.Writer, prompts *bufio.Reader, edit func(string) erro
 		if err := edit(file.Name()); err != nil {
 			return nil, fmt.Errorf("edit EnvSpec: %w", err)
 		}
+
 		data, err := os.ReadFile(file.Name())
 		if err != nil {
 			return nil, fmt.Errorf("read edited EnvSpec: %w", err)
 		}
+
 		edited, parseErr := envspec.ParseYAML(data)
 		if parseErr == nil {
 			return edited, nil
 		}
+
 		if _, err := fmt.Fprintf(status, "The edited EnvSpec is invalid:\n%v\n", parseErr); err != nil {
 			return nil, err
 		}
+
 		again, err := confirm(status, prompts, "Edit it again? [y/N] ")
 		if err != nil {
 			return nil, err
 		}
+
 		if !again {
 			return nil, fmt.Errorf("edited EnvSpec is invalid: %w", parseErr)
 		}
@@ -384,6 +423,7 @@ func runEditor(path string) error {
 	if len(editor) == 0 {
 		editor = []string{lo.Ternary(goruntime.GOOS == "windows", "notepad", "vi")}
 	}
+
 	process := exec.Command(editor[0], append(editor[1:], path)...)
 	process.Stdin = os.Stdin
 	process.Stdout = os.Stdout
@@ -398,6 +438,7 @@ func confirm(status io.Writer, prompts *bufio.Reader, question string) (bool, er
 	if _, err := fmt.Fprint(status, question); err != nil {
 		return false, err
 	}
+
 	answer, err := prompts.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, fmt.Errorf("read answer: %w", err)
@@ -420,13 +461,16 @@ func writePendingCommit(
 	if err != nil {
 		return fmt.Errorf("encode EnvSpec: %w", err)
 	}
+
 	activationData, err := json.Marshal(activation)
 	if err != nil {
 		return fmt.Errorf("encode activation: %w", err)
 	}
+
 	configMap := &corev1.ConfigMap{}
 	configMap.Name = workspacesv1alpha1.EnvironmentPendingCommitName(environment.Name)
 	configMap.Namespace = environment.Namespace
+
 	_, err = controllerutil.CreateOrUpdate(ctx, kube, configMap, func() error {
 		configMap.Labels = lo.Assign(configMap.Labels, map[string]string{
 			workspacesv1alpha1.EnvironmentLabel: environment.Name,
@@ -449,11 +493,13 @@ func writePendingCommit(
 // returns the requested value.
 func requestCommit(ctx context.Context, kube client.Client, key client.ObjectKey) (int64, error) {
 	var requested int64
+
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
 		if err := kube.Get(ctx, key, environment); err != nil {
 			return err
 		}
+
 		environment.Spec.Commit++
 		requested = environment.Spec.Commit
 
@@ -470,15 +516,18 @@ func requestCommit(ctx context.Context, kube client.Client, key client.ObjectKey
 // and returns the revision it became, or until it rejected it.
 func waitCommitted(ctx context.Context, kube client.Client, key client.ObjectKey, requested int64) (int64, error) {
 	var revision int64
+
 	err := wait.PollUntilContextCancel(ctx, 300*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.WorkspaceEnvironment)
 		if err := kube.Get(ctx, key, current); err != nil {
 			return false, err
 		}
+
 		if current.Status.CommittedRequest >= requested {
 			revision = current.Status.CurrentRevision
 			return true, nil
 		}
+
 		condition := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
 		if condition != nil && condition.ObservedGeneration == current.Generation {
 			switch condition.Reason {

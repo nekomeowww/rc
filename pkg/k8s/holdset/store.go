@@ -36,16 +36,21 @@ func (s AnnotationStore) Load(ctx context.Context) (client.Object, State, error)
 		if apierrors.IsNotFound(err) {
 			return nil, State{}, nil
 		}
+
 		return nil, State{}, err
 	}
+
 	if s.UID != "" && obj.GetUID() != s.UID {
 		return nil, State{}, nil
 	}
+
 	decode := s.Decode
 	if decode == nil {
 		decode = func(obj client.Object) (State, error) { return Decode(obj, s.Annotation) }
 	}
+
 	state, err := decode(obj)
+
 	return obj, state, err
 }
 
@@ -54,15 +59,20 @@ func (s AnnotationStore) Save(ctx context.Context, obj client.Object, state Stat
 	if obj == nil {
 		return ErrAbsent
 	}
+
 	before := obj.DeepCopyObject().(client.Object)
+
 	if err := Encode(obj, s.Annotation, state); err != nil {
 		return err
 	}
+
 	annotations := obj.GetAnnotations()
 	for _, legacy := range s.Legacy {
 		delete(annotations, legacy)
 	}
+
 	obj.SetAnnotations(annotations)
+
 	return s.Client.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 
@@ -88,13 +98,17 @@ func (s LeaseStore) Load(ctx context.Context) (client.Object, State, error) {
 		if apierrors.IsNotFound(err) {
 			return nil, State{}, nil
 		}
+
 		return nil, State{}, err
 	}
+
 	decode := s.Decode
 	if decode == nil {
 		decode = func(obj client.Object) (State, error) { return Decode(obj, s.Annotation) }
 	}
+
 	state, err := decode(lease)
+
 	return lease, state, err
 }
 
@@ -109,10 +123,13 @@ func (s LeaseStore) Save(ctx context.Context, obj client.Object, state State) er
 		if err := Encode(lease, s.Annotation, state); err != nil {
 			return err
 		}
+
 		return s.Client.Create(ctx, lease)
 	}
+
 	if err := Encode(obj, s.Annotation, state); err != nil {
 		return err
 	}
+
 	return s.Client.Update(ctx, obj)
 }

@@ -22,7 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	repositories "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 )
 
 // FailedReason is the consumer reason for a Repository that cannot become
@@ -46,12 +46,13 @@ var failedStorageReasons = map[string]struct{}{
 // own. Consumers fail fast with this message instead of waiting. A condition
 // from an earlier generation is not a failure: the controller has not yet
 // observed the spec that may fix it.
-func Failure(repository *repositories.Repository) (string, bool) {
-	condition := meta.FindStatusCondition(repository.Status.Conditions, repositories.RepositoryConditionStorageReady)
+func Failure(repository *repositoriesv1alpha1.Repository) (string, bool) {
+	condition := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
 	if condition == nil || condition.Status != metav1.ConditionFalse || condition.ObservedGeneration != repository.Generation ||
 		repository.Status.ObservedGeneration != repository.Generation {
 		return "", false
 	}
+
 	if _, failed := failedStorageReasons[condition.Reason]; !failed {
 		return "", false
 	}

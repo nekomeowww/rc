@@ -28,16 +28,21 @@ func IsSimilarToHTTPRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
+
 	if r.Header.Get(AccessTokenHeader) != "" {
 		return true
 	}
+
 	if r.URL == nil {
 		return false
 	}
+
 	if r.URL.Query().Get("signature") != "" {
 		return true
 	}
+
 	path := r.URL.Path
+
 	switch {
 	case path == "/health",
 		path == "/init",

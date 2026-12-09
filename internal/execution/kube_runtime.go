@@ -74,14 +74,17 @@ func (runtime *KubeRuntime) Attach(ctx context.Context, target Target, id string
 	// byte stream so it does not introduce a second terminal line discipline.
 	command := append(bridgeCommand(target, "attach", id), runtimeClientIDFlag, clientID)
 	if options.Rows > 0 && options.Columns > 0 {
-		command = append(command, "--rows", fmt.Sprint(options.Rows), "--columns", fmt.Sprint(options.Columns))
+		command = append(command, "--rows", strconv.FormatUint(uint64(options.Rows), 10), "--columns", strconv.FormatUint(uint64(options.Columns), 10))
 	}
+
 	if options.Lossless {
 		command = append(command, "--lossless")
 	}
+
 	if options.CloseInputOnEOF {
 		command = append(command, "--close-input-on-eof")
 	}
+
 	return runtime.executor.Exec(ctx, target, command, input, output, errorOutput, false)
 }
 
@@ -92,7 +95,7 @@ func (runtime *KubeRuntime) Logs(ctx context.Context, target Target, id string, 
 }
 
 func (runtime *KubeRuntime) Resize(ctx context.Context, target Target, id string, clientID string, rows uint16, columns uint16) error {
-	command := append(bridgeCommand(target, "resize", id), runtimeClientIDFlag, clientID, "--rows", fmt.Sprint(rows), "--columns", fmt.Sprint(columns))
+	command := append(bridgeCommand(target, "resize", id), runtimeClientIDFlag, clientID, "--rows", strconv.FormatUint(uint64(rows), 10), "--columns", strconv.FormatUint(uint64(columns), 10))
 	return runtime.executor.Exec(ctx, target, command, nil, io.Discard, io.Discard, false)
 }
 
@@ -101,37 +104,38 @@ func bridgeCommand(target Target, arguments ...string) []string {
 	if executable == "" {
 		executable = runtimeBridgeCommand
 	}
+
 	endpoint := target.Endpoint
 	if endpoint == "" {
 		endpoint = DefaultSocketPath
 	}
+
 	command := []string{executable, runtimeProcessGroup}
 	command = append(command, arguments...)
+
 	return append(command, runtimeSocketFlag, endpoint)
 }
 
-func (runtime *KubeRuntime) stateCommand(ctx context.Context, target Target, command []string, input io.Reader) (State, error) {
+// List returns every process the target supervisor has recorded, newest first.
+func (runtime *KubeRuntime) List(ctx context.Context, target Target) ([]HistoryEntry, error) {
 	stdout := new(bytes.Buffer)
+
 	stderr := new(bytes.Buffer)
-	if err := runtime.executor.Exec(ctx, target, command, input, stdout, stderr, false); err != nil {
-		message := strings.TrimSpace(stderr.String())
-		if strings.Contains(message, ErrNotFound.Error()) {
-			return State{}, fmt.Errorf("%w: %s", ErrNotFound, message)
+
+	if err := runtime.executor.Exec(ctx, target, bridgeCommand(target, "list"), nil, stdout, stderr, false); err != nil {
+		if message := strings.TrimSpace(stderr.String()); message != "" {
+			return nil, fmt.Errorf("exec rc-kube bridge: %w: %s", err, message)
 		}
-		if message != "" {
-			return State{}, fmt.Errorf("exec rc-kube bridge: %w: %s", err, message)
-		}
-		return State{}, fmt.Errorf("exec rc-kube bridge: %w", err)
-	}
-	state := State{}
-	if err := json.NewDecoder(stdout).Decode(&state); err != nil {
-		if errors.Is(err, io.EOF) {
-			return State{}, errors.New("rc-kube bridge returned no process state")
-		}
-		return State{}, fmt.Errorf("decode rc-kube process state: %w", err)
+
+		return nil, fmt.Errorf("exec rc-kube bridge: %w", err)
 	}
 
-	return state, nil
+	entries := []HistoryEntry{}
+	if err := json.NewDecoder(stdout).Decode(&entries); err != nil {
+		return nil, fmt.Errorf("decode rc-kube process history: %w", err)
+	}
+
+	return entries, nil
 }
 
 // PruneHistory applies a retention policy to the target supervisor's finished
@@ -143,6 +147,7 @@ func (runtime *KubeRuntime) PruneHistory(ctx context.Context, target Target, pol
 		"--transcript-ttl", policy.TranscriptTTL.String(),
 	)
 	_, err := runtime.stateCommand(ctx, target, command, nil)
+
 	return err
 }
 
@@ -150,17 +155,22 @@ func (runtime *KubeRuntime) PruneHistory(ctx context.Context, target Target, pol
 // supervisor without the activity command returns ErrActivityUnsupported.
 func (runtime *KubeRuntime) LastActivity(ctx context.Context, target Target) (Activity, error) {
 	stdout := new(bytes.Buffer)
+
 	stderr := new(bytes.Buffer)
+
 	if err := runtime.executor.Exec(ctx, target, bridgeCommand(target, "activity"), nil, stdout, stderr, false); err != nil {
 		message := strings.TrimSpace(stderr.String())
 		if strings.Contains(message, `unknown command "activity"`) || strings.Contains(message, "unknown action") {
 			return Activity{}, ErrActivityUnsupported
 		}
+
 		if message != "" {
 			return Activity{}, fmt.Errorf("exec rc-kube bridge: %w: %s", err, message)
 		}
+
 		return Activity{}, fmt.Errorf("exec rc-kube bridge: %w", err)
 	}
+
 	activity := Activity{}
 	if err := json.NewDecoder(stdout).Decode(&activity); err != nil {
 		return Activity{}, fmt.Errorf("decode rc-kube activity: %w", err)
@@ -180,36 +190,50 @@ func (runtime *KubeRuntime) CopyTo(ctx context.Context, target Target, path stri
 	return runtime.copy(ctx, target, "copy-to", path, input, io.Discard)
 }
 
+func (runtime *KubeRuntime) stateCommand(ctx context.Context, target Target, command []string, input io.Reader) (State, error) {
+	stdout := new(bytes.Buffer)
+
+	stderr := new(bytes.Buffer)
+
+	if err := runtime.executor.Exec(ctx, target, command, input, stdout, stderr, false); err != nil {
+		message := strings.TrimSpace(stderr.String())
+		if strings.Contains(message, ErrNotFound.Error()) {
+			return State{}, fmt.Errorf("%w: %s", ErrNotFound, message)
+		}
+
+		if message != "" {
+			return State{}, fmt.Errorf("exec rc-kube bridge: %w: %s", err, message)
+		}
+
+		return State{}, fmt.Errorf("exec rc-kube bridge: %w", err)
+	}
+
+	state := State{}
+	if err := json.NewDecoder(stdout).Decode(&state); err != nil {
+		if errors.Is(err, io.EOF) {
+			return State{}, errors.New("rc-kube bridge returned no process state")
+		}
+
+		return State{}, fmt.Errorf("decode rc-kube process state: %w", err)
+	}
+
+	return state, nil
+}
+
 func (runtime *KubeRuntime) copy(ctx context.Context, target Target, action, path string, input io.Reader, output io.Writer) error {
 	executable := target.Executable
 	if executable == "" {
 		executable = runtimeBridgeCommand
 	}
+
 	stderr := new(bytes.Buffer)
 	if err := runtime.executor.Exec(ctx, target, []string{executable, action, path}, input, output, stderr, false); err != nil {
 		if message := strings.TrimSpace(stderr.String()); message != "" {
 			return fmt.Errorf("%s %s: %w: %s", action, path, err, message)
 		}
+
 		return fmt.Errorf("%s %s: %w", action, path, err)
 	}
 
 	return nil
-}
-
-// List returns every process the target supervisor has recorded, newest first.
-func (runtime *KubeRuntime) List(ctx context.Context, target Target) ([]HistoryEntry, error) {
-	stdout := new(bytes.Buffer)
-	stderr := new(bytes.Buffer)
-	if err := runtime.executor.Exec(ctx, target, bridgeCommand(target, "list"), nil, stdout, stderr, false); err != nil {
-		if message := strings.TrimSpace(stderr.String()); message != "" {
-			return nil, fmt.Errorf("exec rc-kube bridge: %w: %s", err, message)
-		}
-		return nil, fmt.Errorf("exec rc-kube bridge: %w", err)
-	}
-	entries := []HistoryEntry{}
-	if err := json.NewDecoder(stdout).Decode(&entries); err != nil {
-		return nil, fmt.Errorf("decode rc-kube process history: %w", err)
-	}
-
-	return entries, nil
 }

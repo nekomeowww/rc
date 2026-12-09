@@ -24,10 +24,12 @@ import (
 // against its digest, reports a mismatch.
 func Extract(r io.Reader, destDir string) error {
 	br := bufio.NewReader(r)
+
 	tr, closer, err := newReader(br)
 	if err != nil {
 		return err
 	}
+
 	defer func() {
 		_ = closer.Close()
 	}()
@@ -36,6 +38,7 @@ func Extract(r io.Reader, destDir string) error {
 	if err != nil {
 		return fmt.Errorf("resolve destination dir: %w", err)
 	}
+
 	if err := os.MkdirAll(absDest, 0o755); err != nil {
 		return fmt.Errorf("create destination dir: %w", err)
 	}
@@ -46,6 +49,7 @@ func Extract(r io.Reader, destDir string) error {
 	if err != nil {
 		return fmt.Errorf("open destination dir: %w", err)
 	}
+
 	defer func() {
 		_ = root.Close()
 	}()
@@ -55,6 +59,7 @@ func Extract(r io.Reader, destDir string) error {
 		if errors.Is(err, io.EOF) {
 			break
 		}
+
 		if err != nil {
 			return fmt.Errorf("read tar header: %w", err)
 		}
@@ -63,13 +68,16 @@ func Extract(r io.Reader, destDir string) error {
 		if err != nil {
 			return err
 		}
+
 		if rel.IsZero() {
 			continue
 		}
+
 		localRel, err := rel.Localize("")
 		if err != nil {
 			return fmt.Errorf("tar entry %q: %w", hdr.Name, err)
 		}
+
 		if err := extractEntry(tr, hdr, root, rel, localRel); err != nil {
 			return err
 		}
@@ -94,14 +102,17 @@ func extractEntry(tr *archivetar.Reader, hdr *archivetar.Header, root *os.Root, 
 		if err := root.MkdirAll(filepath.Dir(localRel), 0o755); err != nil {
 			return fmt.Errorf("create parent dir for %q: %w", hdr.Name, err)
 		}
+
 		f, err := root.OpenFile(localRel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fileMode(fs.FileMode(hdr.Mode)))
 		if err != nil {
 			return fmt.Errorf("create file %q: %w", hdr.Name, err)
 		}
+
 		if _, err := io.Copy(f, tr); err != nil {
 			_ = f.Close()
 			return fmt.Errorf("write file %q: %w", hdr.Name, err)
 		}
+
 		if err := f.Close(); err != nil {
 			return fmt.Errorf("close file %q: %w", hdr.Name, err)
 		}
@@ -109,10 +120,13 @@ func extractEntry(tr *archivetar.Reader, hdr *archivetar.Header, root *os.Root, 
 		if err := checkSymlinkTarget(rel, hdr.Linkname); err != nil {
 			return err
 		}
+
 		if err := root.MkdirAll(filepath.Dir(localRel), 0o755); err != nil {
 			return fmt.Errorf("create parent dir for symlink %q: %w", hdr.Name, err)
 		}
+
 		_ = root.Remove(localRel)
+
 		if err := root.Symlink(hdr.Linkname, localRel); err != nil {
 			return fmt.Errorf("create symlink %q -> %q: %w", hdr.Name, hdr.Linkname, err)
 		}
@@ -132,9 +146,11 @@ func parseEntryPath(entryName string) (fspath.Rel, error) {
 	if entryName == "" {
 		return fspath.Rel{}, fmt.Errorf("tar entry %q escapes destination directory", entryName)
 	}
+
 	if strings.ContainsAny(entryName, "\x00\\") {
 		return fspath.Rel{}, fmt.Errorf("tar entry %q contains forbidden character", entryName)
 	}
+
 	rel, err := fspath.NewRel(path.Clean(entryName))
 	if err != nil {
 		return fspath.Rel{}, fmt.Errorf("tar entry %q escapes destination directory: %w", entryName, err)
@@ -150,12 +166,15 @@ func checkSymlinkTarget(linkRel fspath.Rel, linkTarget string) error {
 	if linkTarget == "" {
 		return fmt.Errorf("tar symlink %q has empty target", linkRel)
 	}
+
 	if strings.ContainsAny(linkTarget, "\x00\\") {
 		return fmt.Errorf("tar symlink %q -> %q contains forbidden character", linkRel, linkTarget)
 	}
+
 	if strings.HasPrefix(linkTarget, "/") || filepath.IsAbs(linkTarget) || hasDriveVolume(linkTarget) {
 		return fmt.Errorf("tar symlink %q uses absolute target %q", linkRel, linkTarget)
 	}
+
 	resolved := path.Join(linkRel.Dir().String(), linkTarget)
 	if _, err := fspath.NewRel(resolved); err != nil {
 		return fmt.Errorf("tar symlink %q -> %q escapes destination directory: %w", linkRel, linkTarget, err)

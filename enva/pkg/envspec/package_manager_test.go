@@ -13,5 +13,6 @@ func TestPackageManagerOS(t *testing.T) {
 	for _, m := range append(slices.Clone(packageManagerValues), "") {
 		assert.Equal(t, OSLinux, m.OS(), "package manager %q", m)
 	}
+
 	assert.Equal(t, OS(""), PackageManager("brew").OS())
 }

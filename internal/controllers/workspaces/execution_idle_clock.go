@@ -13,14 +13,18 @@ func (r *WorkspaceExecReconciler) preserveTargetIdleClock(ctx context.Context, p
 	if process.Status.CompletedAt == nil {
 		return nil
 	}
+
 	target, err := readExecutionTarget(ctx, r.APIReader, process)
 	if err != nil || target == nil {
 		return err
 	}
+
 	if !target.GetDeletionTimestamp().IsZero() {
 		return nil
 	}
+
 	var last **metav1.Time
+
 	switch target := target.(type) {
 	case *workspacesv1alpha1.Workspace:
 		last = &target.Status.LastExecutionCompletedAt
@@ -29,9 +33,12 @@ func (r *WorkspaceExecReconciler) preserveTargetIdleClock(ctx context.Context, p
 	default:
 		return nil
 	}
+
 	if *last != nil && !process.Status.CompletedAt.After((*last).Time) {
 		return nil
 	}
+
 	*last = process.Status.CompletedAt.DeepCopy()
+
 	return r.Status().Update(ctx, target)
 }

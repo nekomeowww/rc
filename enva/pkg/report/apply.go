@@ -87,16 +87,21 @@ func encodeApplyTerminationLogWithLimit(res ApplyResult, limit int) ([]byte, err
 	if len(out.Steps) > MaxBuildResultSteps {
 		out.Steps = out.Steps[len(out.Steps)-MaxBuildResultSteps:]
 	}
+
 	log := ApplyTerminationLog{ApplyResult: out}
 	failed := log.Error != "" || log.FailedStep != nil
+
 	moveActivation := func() bool {
 		if log.ActivationInLog || log.Activation.IsZero() {
 			return false
 		}
+
 		log.Activation = Activation{}
 		log.ActivationInLog = true
+
 		return true
 	}
+
 	if failed {
 		// The controller reads the error of a failed replay, not what it
 		// would have activated, so the error keeps the room.
@@ -108,6 +113,7 @@ func encodeApplyTerminationLogWithLimit(res ApplyResult, limit int) ([]byte, err
 		if err != nil {
 			return nil, fmt.Errorf("encode apply result: %w", err)
 		}
+
 		return data, nil
 	}
 
@@ -118,6 +124,7 @@ func encodeApplyTerminationLogWithLimit(res ApplyResult, limit int) ([]byte, err
 			if failed {
 				return false
 			}
+
 			return trimOldestStep(&log.Steps, nil, 1)
 		},
 		func(int) bool {
@@ -127,6 +134,7 @@ func encodeApplyTerminationLogWithLimit(res ApplyResult, limit int) ([]byte, err
 			if log.FailedStep == nil {
 				return false
 			}
+
 			return trimLogTail(&log.FailedStep.LogTail, excess)
 		},
 		func(int) bool {
@@ -136,13 +144,16 @@ func encodeApplyTerminationLogWithLimit(res ApplyResult, limit int) ([]byte, err
 			if log.Error == "" {
 				return false
 			}
+
 			log.Error = log.Error[:max(0, len(log.Error)-excess)]
+
 			return true
 		},
 	)
 	if err != nil {
 		return nil, err
 	}
+
 	if len(data) > limit {
 		return nil, fmt.Errorf(
 			"apply result is %d bytes after trimming, more than the %d bytes of a termination log",
@@ -161,6 +172,7 @@ func WriteApplyTerminationLog(path string, res ApplyResult) error {
 	if err != nil {
 		return err
 	}
+
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return fmt.Errorf("write termination log: %w", err)
 	}
@@ -175,6 +187,7 @@ func WriteApplyResultRecord(w io.Writer, res ApplyResult) error {
 	if err != nil {
 		return fmt.Errorf("encode apply result: %w", err)
 	}
+
 	if _, err := fmt.Fprintf(w, "%s\n", data); err != nil {
 		return fmt.Errorf("print apply result: %w", err)
 	}
@@ -188,16 +201,20 @@ func WriteApplyResultRecord(w io.Writer, res ApplyResult) error {
 func ReadApplyResultRecord(log io.Reader) (*ApplyResult, error) {
 	scanner := bufio.NewScanner(log)
 	scanner.Buffer(make([]byte, 0, 64<<10), maxApplyResultRecordBytes)
+
 	var result *ApplyResult
+
 	for scanner.Scan() {
 		var record ApplyResultRecord
 		if json.Unmarshal(scanner.Bytes(), &record) == nil && record.ApplyResult != nil {
 			result = record.ApplyResult
 		}
 	}
+
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read the apply result from the log: %w", err)
 	}
+
 	if result == nil {
 		return nil, errors.New("the log has no apply result")
 	}
@@ -210,16 +227,20 @@ func cloneApplyResult(res ApplyResult) ApplyResult {
 	if len(res.Steps) > 0 {
 		out.Steps = slices.Clone(res.Steps)
 	}
+
 	if res.FailedStep != nil {
 		fsCopy := *res.FailedStep
 		out.FailedStep = &fsCopy
 	}
+
 	if len(res.Activation.PathPrepend) > 0 {
 		out.Activation.PathPrepend = slices.Clone(res.Activation.PathPrepend)
 	}
+
 	if len(res.Activation.Env) > 0 {
 		out.Activation.Env = maps.Clone(res.Activation.Env)
 	}
+
 	if len(res.Activation.ShellHooks) > 0 {
 		out.Activation.ShellHooks = slices.Clone(res.Activation.ShellHooks)
 	}

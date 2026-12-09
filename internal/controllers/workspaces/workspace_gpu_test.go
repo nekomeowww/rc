@@ -39,12 +39,15 @@ func TestRuntimePodRequestsGPUThroughConfiguredResourceNames(t *testing.T) {
 
 	pod := new(corev1.Pod)
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), pod))
+
 	var resources corev1.ResourceRequirements
+
 	for _, container := range pod.Spec.Containers {
 		if container.Name == runtimeContainerName {
 			resources = container.Resources
 		}
 	}
+
 	want := corev1.ResourceList{
 		testGPUResources.Count:  resource.MustParse("1"),
 		testGPUResources.Memory: resource.MustParse("1500"),
@@ -54,6 +57,7 @@ func TestRuntimePodRequestsGPUThroughConfiguredResourceNames(t *testing.T) {
 		assert.Zero(t, quantity.Cmp(resources.Limits[name]), "limit %s", name)
 		assert.Zero(t, quantity.Cmp(resources.Requests[name]), "request %s", name)
 	}
+
 	memory := resource.MustParse("8Gi")
 	assert.Zero(t, memory.Cmp(resources.Limits[corev1.ResourceMemory]), "keep spec.resources")
 	assert.NotContains(t, resources.Limits, corev1.ResourceName("nvidia.com/gpu"), "use only the configured names")
@@ -61,6 +65,7 @@ func TestRuntimePodRequestsGPUThroughConfiguredResourceNames(t *testing.T) {
 
 func TestWorkspaceResourcesRoundsGPUMemoryUpToMebibytes(t *testing.T) {
 	t.Parallel()
+
 	spec := workspacesv1alpha1.WorkspaceSpec{GPU: &workspacesv1alpha1.WorkspaceGPU{Memory: new(resource.MustParse("2G"))}}
 
 	defaults := DefaultGPUResourceNames()
@@ -73,6 +78,7 @@ func TestWorkspaceResourcesRoundsGPUMemoryUpToMebibytes(t *testing.T) {
 
 func TestWorkspaceResourcesWithoutGPUKeepsTheTopologyHash(t *testing.T) {
 	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{Resources: corev1.ResourceRequirements{
 		Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
 	}}}
@@ -93,9 +99,12 @@ func TestUnschedulableRuntimePodIsReported(t *testing.T) {
 	t.Parallel()
 	fixture := newAdmissionFixture(t, true)
 	fixture.reconcile(t)
+
 	pod := new(corev1.Pod)
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), pod))
+
 	const schedulerMessage = "0/15 nodes are available: 4 Insufficient nvidia.com/gpu, 11 node(s) had untolerated taint(s)."
+
 	pod.Status.Phase = corev1.PodPending
 	pod.Status.Conditions = []corev1.PodCondition{{
 		Type:    corev1.PodScheduled,

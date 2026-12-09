@@ -73,6 +73,7 @@ func (e *Error) Error() string {
 	if e == nil {
 		return ""
 	}
+
 	return e.Message
 }
 
@@ -81,6 +82,7 @@ func (e *Error) Unwrap() error {
 	if e == nil {
 		return nil
 	}
+
 	return e.Cause
 }
 
@@ -89,6 +91,7 @@ func (e *Error) GetStatus() int {
 	if e == nil || e.Status == 0 {
 		return http.StatusInternalServerError
 	}
+
 	return e.Status
 }
 
@@ -97,6 +100,7 @@ func (e *Error) GetGRPCStatus() codes.Code {
 	if e == nil || e.GRPCStatus == codes.OK {
 		return codes.Internal
 	}
+
 	return e.GRPCStatus
 }
 
@@ -105,6 +109,7 @@ func (e *Error) GetCode() Code {
 	if e == nil || e.Code == "" {
 		return CodeInternal
 	}
+
 	return e.Code
 }
 
@@ -113,6 +118,7 @@ func (e *Error) GetMessage() string {
 	if e == nil {
 		return ""
 	}
+
 	return e.Message
 }
 
@@ -128,12 +134,14 @@ func (e *Error) WithCause(err error) *Error {
 	if err == nil {
 		return e
 	}
+
 	e.Cause = err
 	if e.Message != "" {
 		e.Message = fmt.Sprintf("%s: %s", e.Message, err.Error())
 	} else {
 		e.Message = err.Error()
 	}
+
 	return e
 }
 
@@ -165,7 +173,9 @@ func (e *Error) WithHeader(key, value string) *Error {
 	if e.Headers == nil {
 		e.Headers = make(http.Header)
 	}
+
 	e.Headers.Set(key, value)
+
 	return e
 }
 
@@ -180,6 +190,7 @@ func FromGRPCStatus(err error) (*Error, bool) {
 	if !ok || st.Code() == codes.OK {
 		return nil, false
 	}
+
 	msg := st.Message()
 	switch st.Code() {
 	case codes.InvalidArgument:

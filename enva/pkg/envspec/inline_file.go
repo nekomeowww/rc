@@ -18,6 +18,7 @@ func (f InlineFile) validate(at fieldPath) error {
 	if err := ValidateInlineFilePath(f.Path); err != nil {
 		errs = append(errs, newFieldError(at.Field("path"), RulePath, "%v", err))
 	}
+
 	if f.Mode != "" {
 		if err := validateFileMode(f.Mode); err != nil {
 			errs = append(errs, newFieldError(at.Field("mode"), RuleFormat, "%v", err))
@@ -31,9 +32,11 @@ func validateFileMode(mode string) error {
 	if len(mode) < 3 || len(mode) > 4 {
 		return errors.New("mode " + strconv.Quote(mode) + " must be a 3- or 4-digit octal string")
 	}
+
 	parsed, err := strconv.ParseUint(mode, 8, 32)
 	if err != nil || parsed > 0o7777 {
 		return errors.New("mode " + strconv.Quote(mode) + " is not a valid octal file mode")
 	}
+
 	return nil
 }

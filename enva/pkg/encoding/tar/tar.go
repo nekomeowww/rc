@@ -31,8 +31,10 @@ func newReader(br *bufio.Reader) (*archivetar.Reader, io.Closer, error) {
 		if errors.Is(err, io.EOF) {
 			return nil, nil, errors.New("tar archive is empty")
 		}
+
 		return nil, nil, fmt.Errorf("read tar archive: %w", err)
 	}
+
 	if !bytes.Equal(magic, gzipMagic) {
 		return archivetar.NewReader(br), io.NopCloser(nil), nil
 	}
@@ -54,23 +56,28 @@ func ReadEntries(r io.Reader) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	defer func() {
 		_ = closer.Close()
 	}()
 
 	entries := map[string]string{}
+
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			return entries, nil
 		}
+
 		if err != nil {
 			return nil, fmt.Errorf("read tar header: %w", err)
 		}
+
 		body, err := io.ReadAll(tr)
 		if err != nil {
 			return nil, fmt.Errorf("read tar entry %q: %w", hdr.Name, err)
 		}
+
 		entries[hdr.Name] = string(body)
 	}
 }
@@ -89,6 +96,7 @@ func WriteFiles(w io.Writer, files map[string]string) error {
 		}); err != nil {
 			return fmt.Errorf("write tar header %q: %w", name, err)
 		}
+
 		if _, err := io.WriteString(tw, files[name]); err != nil {
 			return fmt.Errorf("write tar entry %q: %w", name, err)
 		}

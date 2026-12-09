@@ -19,6 +19,7 @@ package needy
 import (
 	"fmt"
 	"hash/fnv"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/rand"
@@ -102,9 +103,10 @@ func needyRunnerName(prefix, name string) string {
 	if len(prefix)+len(name) <= validation.DNS1123LabelMaxLength {
 		return prefix + name
 	}
+
 	hasher := fnv.New32a()
 	_, _ = hasher.Write([]byte(name))
-	suffix := "-" + rand.SafeEncodeString(fmt.Sprint(hasher.Sum32()))
+	suffix := "-" + rand.SafeEncodeString(strconv.FormatUint(uint64(hasher.Sum32()), 10))
 	keep := validation.DNS1123LabelMaxLength - len(prefix) - len(suffix)
 
 	return prefix + strings.TrimRight(name[:keep], "-") + suffix

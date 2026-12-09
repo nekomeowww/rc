@@ -43,12 +43,15 @@ func (b *Builder) Publish(
 	}
 
 	resolved, err := b.publish(ctx, opts.withDefaults(), prepared, run, result.PhaseDurations)
+
 	result.PhaseDurations[report.PhaseTotal] = sumDurations(result.PhaseDurations)
+
 	if err != nil {
 		result.Outcome = report.OutcomeFailed
 		if ctx.Err() != nil || (run != nil && run.Cancelled) {
 			result.Outcome = report.OutcomeCancelled
 		}
+
 		result.Error = err.Error()
 
 		return &PublishResult{
@@ -89,10 +92,13 @@ func (b *Builder) publish(
 	}
 
 	progress := report.NewProgress(opts.ProgressWriter)
+
 	digest := prepared.HitDigest
 	if digest == "" {
 		pushStart := time.Now()
+
 		var err error
+
 		digest, err = b.pusher.AppendAndPush(ctx, registry.PushRequest{
 			BaseRef:   prepared.BaseRef,
 			TargetRef: prepared.EnvTagRef,
@@ -106,20 +112,25 @@ func (b *Builder) publish(
 			Progress:   newPushProgress(progress, report.PhaseBuildPush, prepared.EnvTagRef),
 		})
 		phaseDurations[report.PhaseBuildPush] = time.Since(pushStart).Milliseconds()
+
 		if err != nil {
 			return nil, fmt.Errorf("push %s: %w", prepared.EnvTagRef, err)
 		}
 	}
+
 	image, err := registry.PinDigest(prepared.EnvRepo, digest)
 	if err != nil {
 		return nil, err
 	}
 
 	overlaysStart := time.Now()
+
 	resolvedOverlays, err := b.publishOverlays(ctx, opts, progress, prepared, run)
+
 	if run != nil && len(run.Overlays) > 0 {
 		phaseDurations[report.PhaseBuildOverlaysPush] = time.Since(overlaysStart).Milliseconds()
 	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +154,9 @@ func newPushProgress(progress *report.Progress, phase report.Phase, ref string) 
 		if update.Error != nil || (!done && time.Since(last) < pushProgressInterval) {
 			return
 		}
+
 		last = time.Now()
+
 		progress.Emit(report.ProgressEvent{
 			Phase:   phase,
 			Step:    ref,

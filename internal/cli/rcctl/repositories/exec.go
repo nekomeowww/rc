@@ -24,6 +24,7 @@ type ExecRequest struct {
 // ExecClient creates RepositoryExec resources and observes their results.
 type ExecClient struct {
 	client.Client
+
 	Kubernetes kubernetes.Interface
 }
 
@@ -58,6 +59,7 @@ func (c *ExecClient) Wait(ctx context.Context, exec *repositoriesv1alpha1.Reposi
 	if err != nil {
 		return err
 	}
+
 	if outcome.condition.Status != metav1.ConditionTrue {
 		return errors.Join(fmt.Errorf("repository exec failed: %s", outcome.condition.Message), outcome.logError)
 	}

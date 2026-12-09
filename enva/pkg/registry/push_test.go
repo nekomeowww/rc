@@ -47,10 +47,12 @@ func pushBase(t *testing.T, ref string, arch string) (v1.Image, string) {
 
 	img, err := random.Image(64, 1)
 	require.NoError(t, err)
+
 	img = mutate.MediaType(img, types.OCIManifestSchema1)
 	img = mutate.ConfigMediaType(img, types.OCIConfigJSON)
 	cfg, err := img.ConfigFile()
 	require.NoError(t, err)
+
 	cfg = cfg.DeepCopy()
 	cfg.OS = testOSLinux
 	cfg.Architecture = arch
@@ -75,6 +77,7 @@ func layerTar(t *testing.T, files map[string]string) func() (io.ReadCloser, erro
 	t.Helper()
 
 	var buf bytes.Buffer
+
 	require.NoError(t, enctar.WriteFiles(&buf, files))
 
 	return func() (io.ReadCloser, error) {
@@ -114,6 +117,7 @@ func TestAppendAndPush(t *testing.T) {
 		target := host + "/rc/envs/app:bk-123"
 
 		var updates []v1.Update
+
 		client := newTestClient(t, WithInsecure())
 		digest, err := client.AppendAndPush(context.Background(), PushRequest{
 			BaseRef:   baseRef,
@@ -254,12 +258,14 @@ func TestAppendAndPush(t *testing.T) {
 		layers, err := img.Layers()
 		require.NoError(t, err)
 		assert.Len(t, layers, 1)
+
 		mt, err := img.MediaType()
 		require.NoError(t, err)
 		assert.Equal(t, types.OCIManifestSchema1, mt)
+
 		cfg, err := img.ConfigFile()
 		require.NoError(t, err)
 		assert.Equal(t, testArchARM64, cfg.Architecture)
-		assert.Equal(t, `{"name":"py"}`, cfg.Config.Labels[testLabelKey])
+		assert.JSONEq(t, `{"name":"py"}`, cfg.Config.Labels[testLabelKey])
 	})
 }

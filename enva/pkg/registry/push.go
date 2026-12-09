@@ -67,6 +67,7 @@ func (c *Client) AppendAndPush(ctx context.Context, req PushRequest) (string, er
 		if err != nil {
 			return "", fmt.Errorf("parse base image ref %q: %w", req.BaseRef, err)
 		}
+
 		base, err = remote.Image(baseRef,
 			remote.Reuse(c.puller),
 			remote.WithContext(ctx),
@@ -86,6 +87,7 @@ func (c *Client) AppendAndPush(ctx context.Context, req PushRequest) (string, er
 	if mt, err := base.MediaType(); err == nil && mt == types.OCIManifestSchema1 {
 		layerType = types.OCILayer
 	}
+
 	layer, err := tarball.LayerFromOpener(req.Layer,
 		tarball.WithCompressionLevel(gzip.BestSpeed),
 		tarball.WithMediaType(layerType),
@@ -93,6 +95,7 @@ func (c *Client) AppendAndPush(ctx context.Context, req PushRequest) (string, er
 	if err != nil {
 		return "", fmt.Errorf("prepare layer: %w", err)
 	}
+
 	img, err := mutate.Append(base, mutate.Addendum{
 		Layer: layer,
 		History: v1.History{
@@ -108,20 +111,27 @@ func (c *Client) AppendAndPush(ctx context.Context, req PushRequest) (string, er
 	if err != nil {
 		return "", fmt.Errorf("read image config: %w", err)
 	}
+
 	cfg = cfg.DeepCopy()
+
 	cfg.Config.Env = utils.MergeEnv(cfg.Config.Env, req.Env)
+
 	if req.User != "" {
 		cfg.Config.User = req.User
 	}
+
 	if req.WorkingDir != "" {
 		cfg.Config.WorkingDir = req.WorkingDir
 	}
+
 	if len(req.Labels) > 0 {
 		if cfg.Config.Labels == nil {
 			cfg.Config.Labels = map[string]string{}
 		}
+
 		maps.Copy(cfg.Config.Labels, req.Labels)
 	}
+
 	img, err = mutate.ConfigFile(img, cfg)
 	if err != nil {
 		return "", fmt.Errorf("set image config: %w", err)
@@ -132,24 +142,31 @@ func (c *Client) AppendAndPush(ctx context.Context, req PushRequest) (string, er
 		remote.WithAuthFromKeychain(c.keychain),
 		remote.WithTransport(c.transport),
 	}
+
 	if req.Progress != nil {
 		// NOTICE: remote.Write closes updates when it returns, except when
 		// one of its options fails to apply, which none used here does.
 		// Reference: Push in
 		// https://github.com/google/go-containerregistry/blob/v0.22.1/pkg/v1/remote/write.go#L761-L770
 		updates := make(chan v1.Update, 16)
+
 		done := make(chan struct{})
+
 		go func() {
 			defer close(done)
+
 			for update := range updates {
 				req.Progress(update)
 			}
 		}()
+
 		defer func() {
 			<-done
 		}()
+
 		writeOpts = append(writeOpts, remote.WithProgress(updates))
 	}
+
 	if err := remote.Write(targetRef, img, writeOpts...); err != nil {
 		return "", fmt.Errorf("push %q: %w", req.TargetRef, err)
 	}
@@ -167,10 +184,12 @@ func (c *Client) AppendAndPush(ctx context.Context, req PushRequest) (string, er
 func newEmptyImage(platform ocispecs.Platform) (v1.Image, error) {
 	img := mutate.MediaType(empty.Image, types.OCIManifestSchema1)
 	img = mutate.ConfigMediaType(img, types.OCIConfigJSON)
+
 	cfg, err := img.ConfigFile()
 	if err != nil {
 		return nil, fmt.Errorf("read empty image config: %w", err)
 	}
+
 	cfg = cfg.DeepCopy()
 	cfg.OS = platform.OS
 	cfg.Architecture = platform.Architecture

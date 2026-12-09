@@ -60,10 +60,12 @@ func TestSupervisorRunsCommandOnceAndPersistsTranscript(t *testing.T) {
 		state, inspectErr := supervisor.Inspect(request.ID)
 		return inspectErr == nil && state.Phase == phaseExited
 	}, 3*time.Second, 10*time.Millisecond, "observe command exit")
+
 	finished, err := supervisor.Inspect(request.ID)
 	requirements.NoError(err, "inspect exited process")
 	requirements.NotNil(finished.ExitCode, "record exit code")
 	assertions.Equal(int32(7), *finished.ExitCode, "preserve child exit code")
+
 	owned, err := supervisor.process(request.ID)
 	requirements.NoError(err, "get retained process state")
 	owned.mu.Lock()
@@ -76,6 +78,7 @@ func TestSupervisorRunsCommandOnceAndPersistsTranscript(t *testing.T) {
 	assertions.Equal(finished.ExitCode, duplicate.ExitCode, "return original terminal state")
 
 	var transcript bytes.Buffer
+
 	requirements.NoError(supervisor.Logs(request.ID, &transcript), "read persistent transcript")
 	assertions.Equal("supervised output", transcript.String(), "persist exact command output")
 }
@@ -115,11 +118,13 @@ func TestSupervisorDoesNotConsumeIdentityWhenRequestFailsBeforeLaunch(t *testing
 	runtimeRoot := t.TempDir()
 	blocked := filepath.Join(runtimeRoot, "processes")
 	requirements.NoError(os.WriteFile(blocked, nil, 0o600))
+
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithRoots(t.TempDir(), t.TempDir(), runtimeRoot))
 	request := processruntime.StartRequest{ID: "retryable", UID: testProcessUID, Command: []string{testTrueCommand}}
 	_, err := supervisor.Start(t.Context(), request)
 	requirements.Error(err, "report pre-launch failure")
 	requirements.NoError(os.Remove(blocked))
+
 	_, err = supervisor.Start(t.Context(), request)
 	requirements.NoError(err, "retry same identity after no child was launched")
 }
@@ -144,7 +149,9 @@ func TestSupervisorRecordsMissingExecutableAsTerminalCommandFailure(t *testing.T
 	duplicate, err := supervisor.Start(t.Context(), request)
 	requirements.NoError(err, "duplicate start returns the retained command failure")
 	assertions.Equal(failed, duplicate, "do not retry a terminal command failure")
+
 	var transcript bytes.Buffer
+
 	requirements.NoError(supervisor.Logs(request.ID, &transcript), "read failed command transcript")
 	assertions.Contains(transcript.String(), "could not start", "make the failure visible through WorkspaceExec logs")
 }
@@ -160,12 +167,16 @@ func TestSupervisorBoundsPersistentTranscript(t *testing.T) {
 		state, inspectErr := supervisor.Inspect(request.ID)
 		return inspectErr == nil && state.Phase == phaseExited
 	}, 3*time.Second, 10*time.Millisecond, "wait for producer")
+
 	var transcript bytes.Buffer
+
 	requirements.NoError(supervisor.Logs(request.ID, &transcript), "read bounded transcript")
 	requirements.Equal("1234567890123456", transcript.String(), "serve recorded output only, up to the limit")
+
 	state, err := supervisor.Inspect(request.ID)
 	requirements.NoError(err)
 	requirements.True(state.TranscriptTruncated, "report truncation in state rather than in the output")
+
 	durable, err := os.ReadFile(filepath.Join(supervisor.stateDir, request.ID, "transcript.log"))
 	requirements.NoError(err)
 	requirements.Contains(string(durable), "[rc-kube transcript truncated]", "keep the notice in the durable file")
@@ -190,9 +201,12 @@ func TestSupervisorKeepsCredentialsOutOfPersistentState(t *testing.T) {
 		state, inspectErr := supervisor.Inspect(request.ID)
 		return inspectErr == nil && state.Phase == phaseExited
 	}, 3*time.Second, 10*time.Millisecond, "wait for credential consumer")
+
 	var transcript bytes.Buffer
+
 	requirements.NoError(supervisor.Logs(request.ID, &transcript), "read consumer output")
 	requirements.Equal("secret", transcript.String(), "expose the standard credentials directory")
+
 	_, err = os.Stat(filepath.Join(stateDirectory, request.ID, "credentials"))
 	requirements.ErrorIs(err, os.ErrNotExist, "persistent process state never stores credential files")
 	_, err = os.Stat(runtimeDirectory)
@@ -225,15 +239,19 @@ func TestSupervisorProjectsGenericCredentialsWithPrivatePermissions(t *testing.T
 	credentialDirectory, err := os.Stat(filepath.Join(credentialsRoot, "github"))
 	requirements.NoError(err, "stat projected credential directory")
 	assertions.Equal(os.FileMode(0o700), credentialDirectory.Mode().Perm(), "keep projected credential directory private")
+
 	identityFile, err := os.Stat(filepath.Join(credentialsRoot, "github", "id"))
 	requirements.NoError(err, "stat projected identity file")
 	assertions.Equal(os.FileMode(0o600), identityFile.Mode().Perm(), "keep projected identity file private")
+
 	knownHostsFile, err := os.Stat(filepath.Join(credentialsRoot, "github", "known_hosts"))
 	requirements.NoError(err, "stat projected known hosts file")
 	assertions.Equal(os.FileMode(0o600), knownHostsFile.Mode().Perm(), "keep projected known hosts file private")
+
 	nestedDirectory, err := os.Stat(filepath.Join(credentialsRoot, "github", "nested"))
 	requirements.NoError(err, "stat nested projected credential directory")
 	assertions.Equal(os.FileMode(0o700), nestedDirectory.Mode().Perm(), "keep nested projected credential directory private")
+
 	nestedFile, err := os.Stat(filepath.Join(credentialsRoot, "github", "nested", "token"))
 	requirements.NoError(err, "stat nested projected credential file")
 	assertions.Equal(os.FileMode(0o600), nestedFile.Mode().Perm(), "keep nested projected credential file private")
@@ -252,6 +270,7 @@ func TestSupervisorProjectsSSHConfigAndPreservesUserConfiguration(t *testing.T) 
 	sshConfigPath := filepath.Join(sshDirectory, "config")
 	requirements.NoError(os.MkdirAll(sshDirectory, 0o700), "create SSH directory")
 	requirements.NoError(os.WriteFile(sshConfigPath, []byte("Host existing\n  User existing\n"), 0o600), "create user SSH config")
+
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithRoots(home, t.TempDir(), runtimeRoot))
 	request := processruntime.StartRequest{
 		ID: "ssh-config", UID: testProcessUID,
@@ -277,7 +296,9 @@ func TestSupervisorProjectsSSHConfigAndPreservesUserConfiguration(t *testing.T) 
 		state, inspectErr := supervisor.Inspect(request.ID)
 		return inspectErr == nil && state.Phase == phaseExited
 	}, 3*time.Second, 10*time.Millisecond, "wait for SSH credential consumer")
+
 	var transcript bytes.Buffer
+
 	requirements.NoError(supervisor.Logs(request.ID, &transcript), "read SSH credential consumer output")
 	requirements.Contains(transcript.String(), "Host existing\n  User existing\n", "preserve user SSH configuration")
 	requirements.Contains(transcript.String(), "Host *\n  Include "+sshConfigPath+".d/*.conf\n", "load rc-managed SSH fragments")
@@ -317,9 +338,12 @@ func TestSupervisorProjectsWritableCredentialFileForProcessLifetime(t *testing.T
 		state, inspectErr := supervisor.Inspect(request.ID)
 		return inspectErr == nil && state.Phase == phaseExited
 	}, 3*time.Second, 10*time.Millisecond, "wait for native credential consumer")
+
 	var transcript bytes.Buffer
+
 	requirements.NoError(supervisor.Logs(request.ID, &transcript), "read native credential consumer output")
 	requirements.Equal("portable", transcript.String(), "read projected native credential file")
+
 	_, err = os.Lstat(mountPath)
 	requirements.ErrorIs(err, os.ErrNotExist, "remove native credential link after exit")
 	_, err = os.Stat(runtimeDirectory)
@@ -331,6 +355,7 @@ func TestSupervisorDoesNotReplaceExistingCredentialMountTarget(t *testing.T) {
 	requirements := require.New(t)
 	mountPath := filepath.Join(t.TempDir(), "credentials.json")
 	requirements.NoError(os.WriteFile(mountPath, []byte("user-data"), 0o600), "create existing target")
+
 	runtimeRoot := t.TempDir()
 	runtimeDirectory := filepath.Join(runtimeRoot, "processes", "credential-conflict")
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithRoots(t.TempDir(), t.TempDir(), runtimeRoot))
@@ -344,9 +369,11 @@ func TestSupervisorDoesNotReplaceExistingCredentialMountTarget(t *testing.T) {
 	requirements.NoError(err, "retain a rejected mount as a terminal outcome")
 	requirements.Equal(phaseExited, failed.Phase)
 	requirements.NotEmpty(failed.Reason)
+
 	data, err := os.ReadFile(mountPath)
 	requirements.NoError(err, "read preserved target")
 	requirements.Equal([]byte("user-data"), data, "preserve an existing user file")
+
 	_, err = os.Stat(runtimeDirectory)
 	requirements.ErrorIs(err, os.ErrNotExist, "clean temporary credential data after rejection")
 }
@@ -359,6 +386,7 @@ func TestSharedCredentialProjectionSurvivesAnotherProcessExit(t *testing.T) {
 	credentialsRoot := filepath.Join(runtimeRoot, "credentials")
 	supervisor := newTestSupervisor(t, stateDirectory, 100*time.Millisecond, WithRoots(t.TempDir(), t.TempDir(), runtimeRoot))
 	t.Cleanup(supervisor.Shutdown)
+
 	credentialFiles := map[string][]byte{testGitHubCredentialPath: []byte("secret")}
 	first := processruntime.StartRequest{
 		ID: "first", UID: "first-uid", Command: []string{"sh", "-c", "read -r proceed; cat \"$RC_CREDENTIALS_DIR/github/token\""},
@@ -378,11 +406,15 @@ func TestSharedCredentialProjectionSurvivesAnotherProcessExit(t *testing.T) {
 		state, inspectErr := supervisor.Inspect(second.ID)
 		return inspectErr == nil && state.Phase == phaseExited
 	}, 3*time.Second, 10*time.Millisecond, "wait for second process")
+
 	_, err = os.Stat(filepath.Join(credentialsRoot, "github", "token"))
 	requirements.NoError(err, "retain shared projection while first process is active")
+
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
+
 	var transcript bytes.Buffer
+
 	requirements.NoError(supervisor.Attach(ctx, first.ID, "release", bytes.NewBufferString("continue\n"), &transcript, processruntime.AttachOptions{}), "release first process after checking shared ownership")
 	requirements.Equal("secret", transcript.String(), "first process retains credential after second exits")
 }
@@ -399,6 +431,7 @@ func TestSupervisorRestartNeverRerunsPersistedProcessIdentity(t *testing.T) {
 		state, inspectErr := first.Inspect(request.ID)
 		return inspectErr == nil && state.Phase == phaseExited
 	}, 3*time.Second, 10*time.Millisecond, "wait for original process")
+
 	second := newTestSupervisor(t, stateDirectory, 100*time.Millisecond)
 	_, err = second.Start(t.Context(), request)
 	requirements.ErrorIs(err, processruntime.ErrNotFound, "persisted UID becomes lost instead of running twice")
@@ -410,8 +443,10 @@ func TestProcessOutputDisconnectsSlowClientInsteadOfDroppingBytes(t *testing.T) 
 	transcript, err := os.CreateTemp(t.TempDir(), "transcript-")
 	requirements.NoError(err, "create transcript")
 	t.Cleanup(func() { _ = transcript.Close() })
+
 	slow := &attachClient{data: make(chan []byte, 1), done: make(chan struct{})}
 	slow.data <- []byte("pending")
+
 	process := &supervisedProcess{transcript: transcript, clients: map[string]*attachClient{"slow": slow}}
 
 	_, err = (processOutput{process: process}).Write([]byte("new"))
@@ -428,32 +463,41 @@ func TestProcessOutputWaitsForLosslessClient(t *testing.T) {
 	transcript, err := os.CreateTemp(t.TempDir(), "transcript-")
 	requirements.NoError(err, "create transcript")
 	t.Cleanup(func() { _ = transcript.Close() })
+
 	pipe := &attachClient{data: make(chan []byte), done: make(chan struct{}), lossless: true}
 	process := &supervisedProcess{transcript: transcript, clients: map[string]*attachClient{"pipe": pipe}}
 
 	written := make(chan struct{})
+
 	go func() {
 		_, _ = (processOutput{process: process}).Write([]byte("chunk"))
+
 		close(written)
 	}()
+
 	select {
 	case <-written:
 		t.Fatal("a lossless client must hold output until it reads")
 	case <-time.After(50 * time.Millisecond):
 	}
+
 	process.mu.Lock()
 	process.mu.Unlock() //nolint:staticcheck // Prove the waiting writer does not hold the lock.
 	requirements.Equal([]byte("chunk"), <-pipe.data)
 	<-written
 
 	released := make(chan struct{})
+
 	go func() {
 		_, _ = (processOutput{process: process}).Write([]byte("unread"))
+
 		close(released)
 	}()
+
 	process.mu.Lock()
 	process.removeClientLocked("pipe", pipe)
 	process.mu.Unlock()
+
 	select {
 	case <-released:
 	case <-time.After(3 * time.Second):
@@ -469,6 +513,7 @@ func TestSupervisorDerivesPathsFromLogicalRequest(t *testing.T) {
 	runtimeRoot := t.TempDir()
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithRoots(home, workspace, runtimeRoot))
 	t.Cleanup(supervisor.Shutdown)
+
 	request := processruntime.StartRequest{
 		ID: "logical", UID: testProcessUID,
 		Command:           []string{"sh", "-c", `printf '%s\n%s\n%s\n' "$PWD" "$CODEX_HOME" "$RC_CREDENTIALS_DIR"; cat "$CODEX_HOME/auth.json"; cat "$RC_CREDENTIALS_DIR/github/token"`},
@@ -486,7 +531,9 @@ func TestSupervisorDerivesPathsFromLogicalRequest(t *testing.T) {
 		state, inspectErr := supervisor.Inspect(request.ID)
 		return inspectErr == nil && state.Phase == phaseExited
 	}, 3*time.Second, 10*time.Millisecond)
+
 	var transcript bytes.Buffer
+
 	requirements.NoError(supervisor.Logs(request.ID, &transcript))
 	assert.Contains(t, transcript.String(), home+"\n")
 	assert.Contains(t, transcript.String(), filepath.Join(home, ".rc", "agents", "codex", "default")+"\n")
@@ -497,12 +544,14 @@ func TestSupervisorDerivesPathsFromLogicalRequest(t *testing.T) {
 
 func TestRecentInputControlsSharedTerminalViewport(t *testing.T) {
 	t.Parallel()
+
 	process := &supervisedProcess{terminal: recordingTerminal{}, foregroundClient: "first"}
 	supervisor := &Supervisor{processes: map[string]*supervisedProcess{"process": process}}
 	require.NoError(t, supervisor.Resize("process", "second", 24, 80), "remember background client viewport")
 	require.Equal(t, "first", process.foregroundClient, "background resize does not steal foreground")
 
 	var input bytes.Buffer
+
 	_, err := (foregroundWriter{process: process, clientID: "second", target: &input}).Write([]byte("x"))
 	require.NoError(t, err, "write client input")
 	require.Equal(t, "second", process.foregroundClient, "most recent interaction becomes foreground")
@@ -524,7 +573,9 @@ func TestTerminalAttachStreamsRawPTYBytes(t *testing.T) {
 	}
 	_, err := supervisor.Start(t.Context(), request)
 	requirements.NoError(err, "start terminal process")
+
 	var attached bytes.Buffer
+
 	requirements.NoError(supervisor.Attach(context.Background(), request.ID, "viewer", nil, &attached, processruntime.AttachOptions{Rows: 24, Columns: 80}), "attach to live terminal stream")
 	requirements.Contains(attached.String(), "\x1b[31mraw-color\x1b[0m", "preserve the child PTY ANSI sequence byte-for-byte")
 }
@@ -539,7 +590,9 @@ func TestTerminalAttachAppliesInitialSizeBeforeForwardingInput(t *testing.T) {
 	}
 	_, err := supervisor.Start(t.Context(), request)
 	requirements.NoError(err, "start terminal process")
+
 	var attached bytes.Buffer
+
 	input := bytes.NewBufferString("continue\n")
 	requirements.NoError(supervisor.Attach(context.Background(), request.ID, "viewer", input, &attached, processruntime.AttachOptions{Rows: 42, Columns: 120}), "attach with local terminal size")
 	requirements.Contains(attached.String(), "42 120", "resize the child PTY before forwarding attached input")
@@ -559,7 +612,9 @@ func TestTerminalProcessDrainsPTYOutputBeforeExit(t *testing.T) {
 		state, inspectErr := supervisor.Inspect(request.ID)
 		return inspectErr == nil && state.Phase == phaseExited
 	}, 3*time.Second, 10*time.Millisecond, "wait for terminal process")
+
 	var transcript bytes.Buffer
+
 	requirements.NoError(supervisor.Logs(request.ID, &transcript), "read terminal transcript")
 	requirements.Contains(transcript.String(), "tail-marker", "drain output buffered by the PTY before reporting process exit")
 }

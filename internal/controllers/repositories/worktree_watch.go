@@ -42,10 +42,12 @@ func (r *WorktreeReconciler) worktreesForClaim(ctx context.Context, object clien
 	if owner == nil {
 		return nil
 	}
+
 	groupVersion, err := schema.ParseGroupVersion(owner.APIVersion)
 	if err != nil || groupVersion.Group != repositoriesv1alpha1.GroupVersion.Group {
 		return nil
 	}
+
 	key := client.ObjectKey{Namespace: object.GetNamespace(), Name: owner.Name}
 	switch owner.Kind {
 	case "Worktree":
@@ -64,9 +66,11 @@ func (r *WorktreeReconciler) worktreesForRepository(ctx context.Context, key cli
 	if err := r.List(ctx, worktrees, client.InNamespace(key.Namespace), client.MatchingFields{worktreeRepositoryIndex: key.Name}); err != nil {
 		return nil
 	}
+
 	requests := make([]ctrl.Request, 0, len(worktrees.Items))
 	for _, worktree := range worktrees.Items {
 		requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&worktree)})
 	}
+
 	return requests
 }

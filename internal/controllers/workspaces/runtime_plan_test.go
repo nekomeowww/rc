@@ -28,6 +28,7 @@ const runtimePlanPodName = "runtime"
 
 func TestTerminalRuntimePlanIgnoresOtherStates(t *testing.T) {
 	require.Nil(t, planTerminalRuntime(nil, false))
+
 	for _, phase := range []corev1.PodPhase{"", corev1.PodPending, corev1.PodRunning, corev1.PodUnknown} {
 		pod := &corev1.Pod{Status: corev1.PodStatus{Phase: phase}}
 		require.Nil(t, planTerminalRuntime(pod, false), "nonterminal lifecycle stays in Reconcile")
@@ -61,6 +62,7 @@ func TestRuntimeDiagnosisRetainsGracefulEvictionAndInitializerExit(t *testing.T)
 	require.Contains(t, plan.message, "ephemeral-storage")
 	require.Contains(t, plan.message, "exitCode=0")
 	require.Contains(t, plan.message, "disk-pressure-node")
+
 	pod.Status.Phase = corev1.PodFailed
 	pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: "initialize", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 17}}}}
 	plan = planTerminalRuntime(pod, false)

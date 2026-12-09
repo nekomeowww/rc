@@ -81,7 +81,9 @@ func newEnvironmentFixture() *environmentFixture {
 	Expect(informers.IndexField(ctx, &workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames)).To(Succeed())
 	cacheContext, stop := context.WithCancel(ctx)
 	DeferCleanup(stop)
+
 	go func() { _ = informers.Start(cacheContext) }()
+
 	Expect(informers.WaitForCacheSync(cacheContext)).To(BeTrue())
 	reader, err := client.New(cfg, client.Options{Scheme: k8sClient.Scheme(), Cache: &client.CacheOptions{
 		Reader:     informers,
@@ -112,6 +114,7 @@ func (fixture *environmentFixture) createEnvironment(name string, mutate func(*w
 	if mutate != nil {
 		mutate(&environment.Spec)
 	}
+
 	Expect(k8sClient.Create(ctx, environment)).To(Succeed())
 
 	return environment
@@ -216,6 +219,7 @@ func encodeTerminationLog(result any) string {
 // failBuildAt is failBuild for a build Pod that finished at finishedAt.
 func (fixture *environmentFixture) failBuildAt(environment *workspacesv1alpha1.WorkspaceEnvironment, result any, finishedAt time.Time) {
 	fixture.endBuild(environment, corev1.PodFailed, encodeTerminationLog(result))
+
 	pod := new(corev1.Pod)
 	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: environmentBuildName(environment.Name), Namespace: fixture.namespace}, pod)).To(Succeed())
 	pod.Status.ContainerStatuses[0].State.Terminated.FinishedAt = metav1.NewTime(finishedAt)
@@ -237,17 +241,21 @@ func (fixture *environmentFixture) awaitNewBuild(environment *workspacesv1alpha1
 	Eventually(func() types.UID {
 		claims := new(corev1.PersistentVolumeClaimList)
 		Expect(k8sClient.List(ctx, claims, client.InNamespace(fixture.namespace))).To(Succeed())
+
 		for index := range claims.Items {
 			if claim := &claims.Items[index]; claim.DeletionTimestamp != nil && len(claim.Finalizers) > 0 {
 				claim.Finalizers = nil
 				Expect(client.IgnoreNotFound(k8sClient.Update(ctx, claim))).To(Succeed())
 			}
 		}
+
 		fixture.reconcile(environment)
+
 		pod := new(corev1.Pod)
 		if err := k8sClient.Get(ctx, types.NamespacedName{Name: environmentBuildName(environment.Name), Namespace: fixture.namespace}, pod); err != nil {
 			return ""
 		}
+
 		return pod.UID
 	}).ShouldNot(BeElementOf(types.UID(""), uid))
 
@@ -259,10 +267,12 @@ func (fixture *environmentFixture) awaitNewBuild(environment *workspacesv1alpha1
 func (fixture *environmentFixture) endBuild(environment *workspacesv1alpha1.WorkspaceEnvironment, phase corev1.PodPhase, message string) {
 	pod := new(corev1.Pod)
 	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: environmentBuildName(environment.Name), Namespace: fixture.namespace}, pod)).To(Succeed())
+
 	exitCode := int32(0)
 	if phase == corev1.PodFailed {
 		exitCode = 1
 	}
+
 	pod.Status.Phase = phase
 	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
 		Name:  rcplatform.BuildApplyContainerName,
@@ -305,7 +315,9 @@ func testPrefixEnvSpec(pyMountPath, webMountPath string) string {
 
 		return entry + "    files:\n      pixi.toml: |\n        [workspace]\n        name = \"" + name + "\"\n        channels = [\"conda-forge\"]\n        platforms = [\"linux-64\"]\n"
 	}
+
 	spec := "schemaVersion: envspec/v1\nplatform:\n  os: linux\n  arch: amd64\nbase:\n  image: registry.example.com/library/ubuntu:24.04\noverlays:\n" + overlay("py", pyMountPath)
+
 	if webMountPath != "" {
 		spec += overlay("web", webMountPath)
 	}
@@ -376,10 +388,12 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(revision.Immutable).To(HaveValue(BeTrue()))
 		Expect(metav1.IsControlledBy(revision, committed)).To(BeTrue())
 		Expect(revision.Data[workspacesv1alpha1.EnvironmentEnvSpecKey]).To(Equal(testUserSpaceEnvSpec))
+
 		_, err = fixture.configMap(workspacesv1alpha1.EnvironmentPendingCommitName(environment.Name))
 		Expect(err).To(Satisfy(func(err error) bool { return client.IgnoreNotFound(err) == nil && err != nil }), "the pending commit is consumed")
 
 		By("changing spec.shellHooks after the commit")
+
 		changed := fixture.get(environment)
 		changed.Spec.ShellHooks[0].Script = "alias ll='ls -la'"
 		Expect(k8sClient.Update(ctx, changed)).To(Succeed())
@@ -411,6 +425,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(entry.EnvSpecRef).To(Equal(&workspacesv1alpha1.LocalReference{Name: "node-rev-3"}), "the revision owns its own copy")
 		Expect(entry.EnvSpecDigest).To(Equal(previous.EnvSpecDigest))
 		Expect(entry.Activation.PathPrepend).To(Equal([]string{testPixiPath, testCompanyPath}), "spec.pathPrepend is added once, not again on top of the previous revision's")
+
 		revision, err := fixture.configMap("node-rev-3")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(revision.Data[workspacesv1alpha1.EnvironmentEnvSpecKey]).To(Equal(testUserSpaceEnvSpec))
@@ -423,6 +438,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		}
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
+
 		environment := fixture.createEnvironment("declared", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: source.Name},
@@ -440,8 +456,10 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		built := meta.FindStatusCondition(building.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt)
 		Expect(built).NotTo(BeNil())
 		Expect(built.Reason).To(Equal(reasonBuilding))
+
 		config, err := fixture.configMap("declared-build")
 		Expect(err).NotTo(HaveOccurred())
+
 		var apply builder.Config
 		Expect(json.Unmarshal([]byte(config.Data[rcplatform.BuildApplyConfigKey]), &apply)).To(Succeed())
 		Expect(apply.Validate()).To(Succeed(), "rc-kube env apply accepts the rendered config")
@@ -479,6 +497,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(source), source)).To(Succeed())
 		source.Labels = map[string]string{"example.com/written-back": testTrueValue}
 		Expect(k8sClient.Update(ctx, source)).To(Succeed())
+
 		unchanged := fixture.reconcile(environment)
 		Expect(fixture.get(environment).Status.Build.PodName).To(Equal("declared-build"), "an unchanged digest is not replayed")
 		Expect(unchanged.Status.CurrentRevision).To(Equal(int64(1)))
@@ -503,6 +522,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testPrefixEnvSpec("", "/opt/rc/envs/tools/web")},
 		}
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
+
 		environment := fixture.createEnvironment("tools", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.Scope = workspacesv1alpha1.EnvironmentScopePrefix
 			spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
@@ -515,6 +535,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		config, err := fixture.configMap("tools-build")
 		Expect(err).NotTo(HaveOccurred())
+
 		var apply builder.Config
 		Expect(json.Unmarshal([]byte(config.Data[rcplatform.BuildApplyConfigKey]), &apply)).To(Succeed())
 		Expect(apply.Validate()).To(Succeed(), "rc-kube env apply accepts the rendered config")
@@ -522,11 +543,13 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(apply.EnvSpec.Overlays[0].MountPath).To(Equal("/opt/rc/envs/tools/py"), "an overlay without mountPath goes into the directory where the build Pod mounts the volume")
 		Expect(apply.EnvSpec.Overlays[1].MountPath).To(Equal("/opt/rc/envs/tools/web"))
 		Expect(apply.ToolDataDir).To(Equal("/opt/rc/envs/tools/.tools"), "a Prefix environment installs its tools into the prefix")
+
 		pod := new(corev1.Pod)
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "tools-build", Namespace: fixture.namespace}, pod)).To(Succeed())
 		Expect(pod.Spec.Containers[0].VolumeMounts).To(ContainElement(HaveField("MountPath", "/opt/rc/envs/tools")))
 
 		By("declaring an overlay outside the environment's directory")
+
 		outside := fixture.createEnvironment("outside", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.Scope = workspacesv1alpha1.EnvironmentScopePrefix
 			spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
@@ -542,6 +565,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		rejected := fixture.reconcile(outside)
 
 		Expect(buildPodExists(fixture, outside)).To(BeFalse(), "a build that cannot write its overlay never starts")
+
 		built := meta.FindStatusCondition(rejected.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt)
 		Expect(built).NotTo(BeNil())
 		Expect(built.Status).To(Equal(metav1.ConditionFalse))
@@ -572,6 +596,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(built.Message).To(Equal("The build Pod failed: overlay tools: mkdir /opt/rc/envs/tools: permission denied"))
 
 		By("failing with an error longer than a condition should carry")
+
 		long := fixture.createEnvironment("long", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.EnvSpec = environment.Spec.EnvSpec
 		})
@@ -591,6 +616,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		}
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
+
 		environment := fixture.createEnvironment("step", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: source.Name},
@@ -614,6 +640,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		built := meta.FindStatusCondition(failed.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt)
 		Expect(built.Reason).To(Equal(reasonBuildFailed))
 		Expect(built.Message).To(Equal(message))
+
 		ready := meta.FindStatusCondition(failed.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady)
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 		Expect(ready.Reason).To(Equal(reasonBuildFailed), "the first revision is not being built anymore")
@@ -631,6 +658,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			claim.Finalizers = nil
 			Expect(k8sClient.Update(ctx, claim)).To(Succeed())
 		}
+
 		Eventually(func() string {
 			current := fixture.reconcile(environment)
 			return meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady).Reason
@@ -650,10 +678,12 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			}}
 		})
 		fixture.reconcile(environment)
+
 		env := make(map[string]string, 100)
 		for index := range 100 {
 			env[fmt.Sprintf("CUDA_VARIABLE_%03d", index)] = "/opt/rc/envs/cuda/.pixi/envs/default/" + strings.Repeat("x", 40)
 		}
+
 		record, err := json.Marshal(report.ApplyResultRecord{ApplyResult: &report.ApplyResult{
 			Steps:      []report.BuildStepSummary{{Name: testCUDAStep, Status: report.StepStatusCompleted}},
 			Activation: report.Activation{Env: env, PathPrepend: []string{testPixiPath}},
@@ -661,6 +691,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		By("failing to read the log")
+
 		fixture.reconciler.PodLogs = fakePodLogs{err: errors.New("the kubelet is unreachable")}
 		fixture.finishBuild(environment, report.ApplyTerminationLog{
 			ApplyResult:     report.ApplyResult{Steps: []report.BuildStepSummary{{Name: testCUDAStep, Status: report.StepStatusCompleted}}},
@@ -668,6 +699,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		})
 		_, err = fixture.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(environment)})
 		Expect(err).To(HaveOccurred(), "the controller retries")
+
 		unread := fixture.get(environment)
 		Expect(unread.Status.CurrentRevision).To(BeZero(), "a revision without its activation is never recorded")
 		built := meta.FindStatusCondition(unread.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt)
@@ -675,6 +707,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(built.Message).To(ContainSubstring("the kubelet is unreachable"))
 
 		By("reading it")
+
 		fixture.reconciler.PodLogs = fakePodLogs{log: "{\"phase\":\"apply\"}\nstep output\n" + string(record) + "\n"}
 		promoted := fixture.reconcile(environment)
 
@@ -721,11 +754,13 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		blankClaim := blank.Status.CurrentVolumeClaimName
 
 		By("building an EnvSpec that fails")
+
 		source := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Name: "later-envspec", Namespace: fixture.namespace},
 			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		}
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
+
 		current := fixture.get(environment)
 		current.Spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: source.Name},
@@ -745,17 +780,20 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(source), source)).To(Succeed())
 		source.Data[workspacesv1alpha1.EnvironmentEnvSpecKey] = testUserSpaceEnvSpec + "    - name: more\n      run: true\n"
 		Expect(k8sClient.Update(ctx, source)).To(Succeed())
+
 		failedDigest := failed.Status.Build.EnvSpecDigest
 		Eventually(func() string {
 			// Stand in for the PVC protection controller, which envtest lacks.
 			claims := new(corev1.PersistentVolumeClaimList)
 			Expect(k8sClient.List(ctx, claims, client.InNamespace(fixture.namespace))).To(Succeed())
+
 			for index := range claims.Items {
 				if claim := &claims.Items[index]; claim.DeletionTimestamp != nil && len(claim.Finalizers) > 0 {
 					claim.Finalizers = nil
 					Expect(client.IgnoreNotFound(k8sClient.Update(ctx, claim))).To(Succeed())
 				}
 			}
+
 			return fixture.reconcile(environment).Status.Build.EnvSpecDigest
 		}).ShouldNot(Equal(failedDigest), "the changed EnvSpec starts a new build")
 		fixture.finishBuild(environment, builder.ApplyResult{Steps: []report.BuildStepSummary{{Name: testCUDAStep, Status: report.StepStatusCompleted}}})
@@ -763,6 +801,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		Expect(built.Status.CurrentRevision).To(Equal(int64(2)))
 		Expect(revisionNumbers(built.Status.Revisions)).To(Equal([]int64{2}), "nothing pins the blank revision, so it is collected at once")
+
 		claim := new(corev1.PersistentVolumeClaim)
 		err := k8sClient.Get(ctx, types.NamespacedName{Name: blankClaim, Namespace: fixture.namespace}, claim)
 		Expect(apierrors.IsNotFound(err) || claim.DeletionTimestamp != nil).To(BeTrue(), "the blank revision's volume is deleted")
@@ -784,14 +823,17 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		fixture.failBuild(environment, builder.ApplyResult{Error: "mise ERROR xcodegen is not available on linux"})
 		failed := fixture.reconcile(environment)
 		first := fixture.buildPod(environment)
+
 		Expect(meta.FindStatusCondition(failed.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt).Message).NotTo(ContainSubstring("retr"), "a failure that is not transient is not retried")
 		Expect(fixture.reconcile(environment).Status.Build.Phase).To(Equal(workspacesv1alpha1.EnvironmentBuildPhaseFailed))
 		Expect(fixture.buildPod(environment).UID).To(Equal(first.UID), "the same EnvSpec is not rebuilt by itself")
 
 		By("requesting a retry")
+
 		current := fixture.get(environment)
 		current.Spec.BuildRequest = 1
 		Expect(k8sClient.Update(ctx, current)).To(Succeed())
+
 		retried := fixture.awaitNewBuild(environment, first.UID)
 		building := fixture.get(environment)
 		Expect(building.Status.Build.Request).To(Equal(int64(1)))
@@ -802,9 +844,11 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(built.Status.CurrentRevision).To(Equal(int64(1)))
 
 		By("requesting another build of the EnvSpec that succeeded")
+
 		current = fixture.get(environment)
 		current.Spec.BuildRequest = 2
 		Expect(k8sClient.Update(ctx, current)).To(Succeed())
+
 		unchanged := fixture.reconcile(environment)
 		Expect(unchanged.Status.CurrentRevision).To(Equal(int64(1)), "a build that succeeded is not repeated")
 		Expect(meta.FindStatusCondition(unchanged.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt).Reason).To(Equal(reasonEnvSpecCurrent))
@@ -823,6 +867,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			}}
 		})
 		fixture.reconcile(environment)
+
 		broken := builder.ApplyResult{
 			Steps: []report.BuildStepSummary{{Name: testFailedBuildStep, Status: report.StepStatusFailed}},
 			FailedStep: &report.FailedStep{
@@ -836,19 +881,24 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		fixture.failBuildAt(environment, broken, time.Now())
 		_, err := fixture.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(environment)})
 		Expect(err).NotTo(HaveOccurred())
+
 		waiting := fixture.get(environment)
 		first := fixture.buildPod(environment)
+
 		Expect(meta.FindStatusCondition(waiting.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt).Message).To(
 			And(ContainSubstring("curl: (56)"), ContainSubstring("retried automatically"), ContainSubstring("attempt 2 of 3")))
 
 		By("failing long enough ago")
+
 		for attempt := int32(2); attempt <= maxEnvironmentBuildAttempts; attempt++ {
 			fixture.failBuildAt(environment, broken, time.Now().Add(-time.Hour))
 			pod := fixture.awaitNewBuild(environment, first.UID)
 			Expect(pod.Annotations[environmentBuildAttemptAnnotation]).To(Equal(strconv.Itoa(int(attempt))))
 			Expect(fixture.get(environment).Status.Build.Attempt).To(Equal(attempt))
+
 			first = pod
 		}
+
 		fixture.failBuildAt(environment, broken, time.Now().Add(-time.Hour))
 		exhausted := fixture.reconcile(environment)
 		Expect(fixture.buildPod(environment).UID).To(Equal(first.UID), "the attempts are bounded")
@@ -930,6 +980,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		})
 		refused := fixture.reconcile(workdir)
 		Expect(buildPodExists(fixture, workdir)).To(BeFalse())
+
 		condition := meta.FindStatusCondition(refused.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt)
 		Expect(condition.Reason).To(Equal(reasonUnsupportedRuntime))
 		Expect(condition.Message).To(ContainSubstring("runtime.workdir"))
@@ -962,6 +1013,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(built.Message).To(ContainSubstring("/opt/rc/envs/empty"))
 
 		By("editing a Prefix environment")
+
 		pod, err := environmentEditorPod(fixture.get(environment), "environment-empty-draft-1", testRCKubeImage)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(pod.Spec.Containers[0].Env).To(ContainElement(corev1.EnvVar{Name: execution.PrefixVariable, Value: "/opt/rc/envs/empty"}))
@@ -975,6 +1027,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: testUserSpaceEnvSpec},
 		}
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
+
 		declared := fixture.createEnvironment("declared", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: source.Name},
@@ -985,6 +1038,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		fixture.finishBuild(declared, builder.ApplyResult{})
 		fixture.reconcile(declared)
 		fixture.bind(fixture.get(declared).Status.CurrentVolumeClaimName)
+
 		edited := testUserSpaceEnvSpec + "    - name: edited\n      run: true\n"
 
 		fixture.commit(declared)
@@ -998,6 +1052,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(meta.FindStatusCondition(fixture.get(declared).Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt).Reason).To(Equal(reasonEnvSpecCurrent), "the committed EnvSpec is not replayed")
 
 		By("committing an Environment without spec.envSpec")
+
 		edit := fixture.createEnvironment("edit", nil)
 		fixture.readyRevision(edit)
 		fixture.commit(edit)
@@ -1045,6 +1100,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		before.Spec.PathPrepend = []string{testCompanyPath}
 		Expect(k8sClient.Update(ctx, before)).To(Succeed())
+
 		changed := fixture.reconcile(environment)
 
 		Expect(changed.Status.CurrentRevision).To(Equal(int64(2)))
@@ -1063,6 +1119,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: name + "-source", Namespace: fixture.namespace},
 				Data:       map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: envSpec},
 			})).To(Succeed())
+
 			return fixture.createEnvironment(name, func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 				spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: corev1.ConfigMapKeySelector{
 					LocalObjectReference: corev1.LocalObjectReference{Name: name + "-source"},
@@ -1073,6 +1130,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		builtCondition := func(environment *workspacesv1alpha1.WorkspaceEnvironment) *metav1.Condition {
 			current := fixture.reconcile(environment)
 			Expect(buildPodExists(fixture, environment)).To(BeFalse(), "nothing is built")
+
 			return meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt)
 		}
 
@@ -1085,6 +1143,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(fields.Message).To(ContainSubstring("userSpace.maintenance"))
 
 		By("committing overlays to a Home environment")
+
 		home := fixture.createEnvironment("home-commit", nil)
 		fixture.readyRevision(home)
 		fixture.commit(home)
@@ -1121,6 +1180,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			}}
 		})
 		fixture.reconcile(declared)
+
 		pod := new(corev1.Pod)
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "default-image-build", Namespace: fixture.namespace}, pod)).To(Succeed())
 		Expect(pod.Spec.Containers[0].Image).To(Equal(testDefaultRunnerImage))
@@ -1143,6 +1203,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		Expect(capturing.Status.CurrentRevision).To(Equal(int64(1)), "the commit waits for its image")
 		Expect(meta.FindStatusCondition(capturing.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady).Reason).To(Equal(reasonCapturingSystem))
+
 		pod := new(corev1.Pod)
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "captured-build", Namespace: fixture.namespace}, pod)).To(Succeed())
 		Expect(pod.Spec.InitContainers).To(ContainElement(HaveField("Name", rcplatform.BuildPublishContainerName)), "the system part is captured")
@@ -1150,10 +1211,12 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(capturing.Status.Build.PodName).To(Equal("captured-build"), "rcctl env logs follows the capture")
 
 		By("finishing the capture")
+
 		published, err := json.Marshal(report.BuildResult{Outcome: report.OutcomeSucceeded, ResolvedEnv: &envspec.ResolvedEnv{Image: "registry.example.com/envs/captured@sha256:abc"}})
 		Expect(err).NotTo(HaveOccurred())
 		applied, err := json.Marshal(builder.ApplyResult{})
 		Expect(err).NotTo(HaveOccurred())
+
 		pod.Status.Phase = corev1.PodSucceeded
 		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{
 			Name:  rcplatform.BuildPublishContainerName,
@@ -1164,6 +1227,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: string(applied)}},
 		}}
 		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+
 		committed := fixture.reconcile(environment)
 		fixture.reconcile(environment)
 
@@ -1171,6 +1235,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		entry := findEnvironmentRevision(committed.Status, 2)
 		Expect(entry.Image).To(Equal("registry.example.com/envs/captured@sha256:abc"))
 		Expect(entry.VolumeClaimName).To(Equal(draft))
+
 		condition := meta.FindStatusCondition(fixture.get(environment).Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionSystemChangesNeedImage)
 		Expect(condition.Status).To(Equal(metav1.ConditionFalse), "the image carries the system changes")
 	})
@@ -1236,6 +1301,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(condition.Message).To(ContainSubstring("set spec.distribution.image"))
 
 		By("committing a Prefix environment with the same EnvSpec")
+
 		prefix := fixture.createEnvironment("tools", func(spec *workspacesv1alpha1.WorkspaceEnvironmentSpec) {
 			spec.Scope = workspacesv1alpha1.EnvironmentScopePrefix
 		})
@@ -1316,6 +1382,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		promoted := fixture.reconcile(environment)
 		Expect(promoted.Status.CurrentRevision).To(Equal(int64(1)))
 		Expect(promoted.Status.Revisions[0].EnvSpecDigest).To(Equal(workspacesv1alpha1.ComputeEnvSpecDigest([]byte(testUserSpaceEnvSpec))))
+
 		stored, err := fixture.configMap("stale-rev-1")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(stored.Data[workspacesv1alpha1.EnvironmentEnvSpecKey]).To(Equal(testUserSpaceEnvSpec))

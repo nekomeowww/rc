@@ -15,6 +15,7 @@ func TestSplitDockerResources(t *testing.T) {
 
 	t.Run("preserves BestEffort when empty", func(t *testing.T) {
 		t.Parallel()
+
 		rt, dk := SplitDockerResources(corev1.ResourceRequirements{})
 		assert.Empty(t, rt.Requests)
 		assert.Empty(t, rt.Limits)
@@ -24,6 +25,7 @@ func TestSplitDockerResources(t *testing.T) {
 
 	t.Run("preserves Guaranteed QoS and exact sum", func(t *testing.T) {
 		t.Parallel()
+
 		total := corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{
 				corev1.ResourceCPU:    resource.MustParse("4"),
@@ -55,6 +57,7 @@ func TestSplitDockerResources(t *testing.T) {
 
 	t.Run("preserves Burstable invariant req <= lim and clamps large values", func(t *testing.T) {
 		t.Parallel()
+
 		total := corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{
 				corev1.ResourceCPU:    resource.MustParse("500m"),
@@ -85,6 +88,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 
 	t.Run("wires native sidecar with persistent PVC and split resources", func(t *testing.T) {
 		t.Parallel()
+
 		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
 			Metadata:    metav1.ObjectMeta{Name: "ws-docker", Namespace: "docker-ns"},
 			Image:       "ghcr.io/nekomeowww/rc/runner:latest",
@@ -111,12 +115,14 @@ func TestWorkspacePodDocker(t *testing.T) {
 		assert.Equal(t, runtimeClass, *pod.Spec.RuntimeClassName)
 
 		var sidecar *corev1.Container
+
 		for i := range pod.Spec.InitContainers {
 			if pod.Spec.InitContainers[i].Name == DockerContainerName {
 				sidecar = &pod.Spec.InitContainers[i]
 				break
 			}
 		}
+
 		require.NotNil(t, sidecar, "expected docker native sidecar in initContainers")
 		require.NotNil(t, sidecar.RestartPolicy)
 		assert.Equal(t, corev1.ContainerRestartPolicyAlways, *sidecar.RestartPolicy)
@@ -140,6 +146,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 		assert.Contains(t, main.Env, corev1.EnvVar{Name: "DOCKER_CONFIG", Value: "/home/agent/.docker"})
 
 		var sockVol, dataVol *corev1.Volume
+
 		for i := range pod.Spec.Volumes {
 			switch pod.Spec.Volumes[i].Name {
 			case dockerSocketVolumeName:
@@ -148,6 +155,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 				dataVol = &pod.Spec.Volumes[i]
 			}
 		}
+
 		require.NotNil(t, sockVol)
 		require.NotNil(t, sockVol.EmptyDir)
 		assert.Equal(t, corev1.StorageMediumMemory, sockVol.EmptyDir.Medium)
@@ -159,6 +167,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 
 	t.Run("uses Generic Ephemeral Volume when StorageClassName is set", func(t *testing.T) {
 		t.Parallel()
+
 		size := resource.MustParse("20Gi")
 		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
 			Metadata:    metav1.ObjectMeta{Name: "ws-eph", Namespace: "docker-ns"},
@@ -174,12 +183,14 @@ func TestWorkspacePodDocker(t *testing.T) {
 		require.NoError(t, err)
 
 		var dataVol *corev1.Volume
+
 		for i := range pod.Spec.Volumes {
 			if pod.Spec.Volumes[i].Name == dockerDataVolumeName {
 				dataVol = &pod.Spec.Volumes[i]
 				break
 			}
 		}
+
 		require.NotNil(t, dataVol)
 		require.NotNil(t, dataVol.Ephemeral)
 		require.NotNil(t, dataVol.Ephemeral.VolumeClaimTemplate)

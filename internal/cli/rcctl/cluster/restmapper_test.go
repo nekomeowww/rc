@@ -41,8 +41,10 @@ import (
 
 func TestRESTMapperMatchesEveryRCCustomResourceDefinition(t *testing.T) {
 	t.Parallel()
+
 	scheme, err := newScheme()
 	require.NoError(t, err, "build the rcctl Kubernetes scheme")
+
 	mapper := newRESTMapper(scheme, meta.NewDefaultRESTMapper(nil))
 	files, err := filepath.Glob(filepath.Join("..", "..", "..", "..", "config", "crd", "bases", "*.yaml"))
 	require.NoError(t, err, "list CRD manifests")
@@ -51,12 +53,15 @@ func TestRESTMapperMatchesEveryRCCustomResourceDefinition(t *testing.T) {
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		require.NoError(t, err, "read %s", file)
+
 		definition := new(apiextensionsv1.CustomResourceDefinition)
 		require.NoError(t, yaml.Unmarshal(data, definition), "decode %s", file)
+
 		wantScope := meta.RESTScopeNameNamespace
 		if definition.Spec.Scope == apiextensionsv1.ClusterScoped {
 			wantScope = meta.RESTScopeNameRoot
 		}
+
 		for _, version := range definition.Spec.Versions {
 			kind := schema.GroupKind{Group: definition.Spec.Group, Kind: definition.Spec.Names.Kind}
 			mapping, err := mapper.RESTMapping(kind, version.Name)
@@ -69,8 +74,10 @@ func TestRESTMapperMatchesEveryRCCustomResourceDefinition(t *testing.T) {
 
 func TestRESTMapperMapsBuiltInKinds(t *testing.T) {
 	t.Parallel()
+
 	scheme, err := newScheme()
 	require.NoError(t, err, "build the rcctl Kubernetes scheme")
+
 	mapper := newRESTMapper(scheme, meta.NewDefaultRESTMapper(nil))
 
 	for _, test := range []struct {
@@ -88,6 +95,7 @@ func TestRESTMapperMapsBuiltInKinds(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
+
 			mapping, err := mapper.RESTMapping(test.kind.GroupKind(), test.kind.Version)
 			require.NoError(t, err, "map without discovery")
 			assert.Equal(t, test.resource, mapping.Resource.Resource, "resource")
@@ -98,8 +106,10 @@ func TestRESTMapperMapsBuiltInKinds(t *testing.T) {
 
 func TestRESTMapperFallsBackForKindsOutsideTheScheme(t *testing.T) {
 	t.Parallel()
+
 	scheme, err := newScheme()
 	require.NoError(t, err, "build the rcctl Kubernetes scheme")
+
 	deployment := schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}
 	fallback := meta.NewDefaultRESTMapper(nil)
 	fallback.Add(deployment, meta.RESTScopeNamespace)
@@ -111,11 +121,14 @@ func TestRESTMapperFallsBackForKindsOutsideTheScheme(t *testing.T) {
 
 func TestClientSendsRequestsWithoutDiscoveryOverOneConnection(t *testing.T) {
 	t.Parallel()
+
 	var connections, discoveryRequests atomic.Int32
+
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/api" || request.URL.Path == "/apis" {
 			discoveryRequests.Add(1)
 		}
+
 		response.Header().Set("Content-Type", "application/json")
 		_, _ = response.Write([]byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"runtime","namespace":"rc-dev"}}`))
 	}))

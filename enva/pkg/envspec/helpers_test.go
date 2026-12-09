@@ -41,10 +41,13 @@ func minimalSpec() *EnvSpec {
 func fieldErrors(err error) []*FieldError {
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		errs := joined.Unwrap()
+
 		out := make([]*FieldError, 0, len(errs))
+
 		for _, e := range errs {
 			out = append(out, fieldErrors(e)...)
 		}
+
 		return out
 	}
 
@@ -62,11 +65,13 @@ func requireFieldError(t *testing.T, err error, path string, rule Rule) {
 	t.Helper()
 
 	require.Error(t, err)
+
 	for _, fe := range fieldErrors(err) {
 		if fe.Path == path && fe.Rule == rule {
 			assert.Contains(t, err.Error(), path+": ")
 			return
 		}
 	}
+
 	t.Fatalf("no %s error at %s in:\n%v", rule, path, err)
 }

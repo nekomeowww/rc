@@ -66,7 +66,7 @@ type RESTError struct {
 func WriteJSONError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(RESTError{
+	_ = json.NewEncoder(w).Encode(RESTError{ //nolint:errchkjson // best-effort HTTP error body write after WriteHeader
 		Message: message,
 		Code:    status,
 	})
@@ -78,11 +78,14 @@ func SignFileURL(path, operation, username, token string, expiration int64) stri
 	if username == "" {
 		username = DefaultUser
 	}
+
 	raw := fmt.Sprintf("%s:%s:%s:%s", path, operation, username, token)
 	if expiration > 0 {
 		raw = fmt.Sprintf("%s:%d", raw, expiration)
 	}
+
 	sum := sha256.Sum256([]byte(raw))
+
 	return "v1_" + base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
@@ -92,17 +95,21 @@ func NegotiateEncoding(accept string) (useGzip bool, err error) {
 	if accept == "" {
 		return false, nil
 	}
+
 	wantsGzip := false
 	acceptsIdentity := false
+
 	for part := range strings.SplitSeq(accept, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
 		}
+
 		encoding, params, _ := strings.Cut(part, ";")
 		encoding = strings.ToLower(strings.TrimSpace(encoding))
 		rejected := strings.Contains(strings.ReplaceAll(params, " ", ""), "q=0") &&
 			!strings.Contains(strings.ReplaceAll(params, " ", ""), "q=0.")
+
 		switch encoding {
 		case "gzip":
 			if !rejected {
@@ -114,52 +121,65 @@ func NegotiateEncoding(accept string) (useGzip bool, err error) {
 			}
 		}
 	}
+
 	if wantsGzip {
 		return true, nil
 	}
+
 	if acceptsIdentity {
 		return false, nil
 	}
+
 	return false, errors.New("no acceptable encoding found, supported: [identity, gzip]")
 }
 
 // ParseMetadataHeaders extracts and validates X-Metadata-* headers per envd.yaml.
 func ParseMetadataHeaders(header http.Header) (map[string]string, error) {
 	var result map[string]string
+
 	total := 0
+
 	for name, values := range header {
 		prefixLen := len(metadataHeaderPrefix)
 		if len(name) <= prefixLen || !strings.EqualFold(name[:prefixLen], metadataHeaderPrefix) {
 			continue
 		}
+
 		key := strings.ToLower(name[len(metadataHeaderPrefix):])
 		if len(key) == 0 || len(key) > maxMetadataKeyLen {
 			return nil, fmt.Errorf("invalid metadata key %q", key)
 		}
+
 		val := ""
 		if len(values) > 0 {
 			val = values[0]
 		}
+
 		if !isPrintableASCII(key) || !isPrintableASCII(val) {
 			return nil, fmt.Errorf("metadata key %q and value must be printable US-ASCII", key)
 		}
+
 		total += len(metadataXattrPrefix) + len(key) + len(val)
 		if total > maxMetadataTotalLen {
 			return nil, fmt.Errorf("total metadata exceeds %d bytes", maxMetadataTotalLen)
 		}
+
 		if result == nil {
 			result = make(map[string]string)
 		}
+
 		result[key] = val
 	}
+
 	return result, nil
 }
 
 func isPrintableASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] < 0x20 || s[i] > 0x7E {
 			return false
 		}
 	}
+
 	return true
 }

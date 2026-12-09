@@ -75,16 +75,20 @@ func ComputeProposal(
 	if current == nil {
 		return nil, errors.New("current envspec is nil")
 	}
+
 	o := newOptions(opts...)
+
 	for _, c := range changes {
 		if err := c.Validate(); err != nil {
 			return nil, err
 		}
 	}
+
 	changed := make(map[string]Change, len(changes))
 	for _, c := range changes {
 		changed[path.Clean(c.Path)] = c
 	}
+
 	proposal := &Proposal{Spec: cloneSpec(current)}
 	declared := make(map[string]string)
 	fed := make(map[string]string)
@@ -94,10 +98,12 @@ func ComputeProposal(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+
 		sub, err := fs.Sub(files, strings.TrimPrefix(dir, "/"))
 		if dir == "/" {
 			sub, err = files, nil
 		}
+
 		if err != nil {
 			return nil, fmt.Errorf("open %s: %w", dir, err)
 		}
@@ -106,39 +112,50 @@ func ComputeProposal(
 		if info, err := fs.Stat(sub, "."); err != nil || !info.IsDir() {
 			continue
 		}
+
 		results, err := o.detect(ctx, sub)
 		if err != nil {
 			proposal.Warnings = append(proposal.Warnings, fmt.Sprintf("detection in %s failed in part: %v", dir, err))
 		}
+
 		for _, result := range results {
 			// A nested project is detected in its own directory, which a
 			// change there adds to the directories detected.
 			if result.Dir != "" {
 				continue
 			}
+
 			source := ""
 			if result.Source != "" {
 				source = path.Join(dir, strings.SplitN(result.Source, " > ", 2)[0])
 			}
+
 			_, sourceChanged := changed[source]
+
 			filesChanged := slices.ContainsFunc(slices.Collect(maps.Keys(result.Files)), func(name string) bool {
 				_, found := changed[path.Join(dir, name)]
 				return found
 			})
+
 			if !sourceChanged && !filesChanged {
 				continue
 			}
+
 			declaration, ok := proposal.declare(result, dir, o)
 			if !ok {
 				continue
 			}
+
 			if result.Group == detect.GroupOverlay {
 				for name := range result.Files {
 					declared[path.Join(dir, name)] = declaration.String()
 				}
+
 				overlays[dir] = declaration.String()
+
 				continue
 			}
+
 			if source != "" {
 				fed[source] = declaration.String()
 			}
@@ -147,7 +164,9 @@ func ComputeProposal(
 
 	for _, p := range slices.Sorted(maps.Keys(changed)) {
 		c := changed[p]
+
 		var entry Entry
+
 		switch {
 		case c.Kind == ChangeKindDelete:
 			entry = Entry{Path: inlinePath(p, o.home), Reason: ReasonDeletedFile}
@@ -160,15 +179,19 @@ func ComputeProposal(
 			if err != nil {
 				return nil, err
 			}
+
 			if !ok {
 				continue
 			}
+
 			entry = proposed
 			entry.Declaration = fed[p]
 		}
+
 		entry.Kind = c.Kind
 		proposal.Entries = append(proposal.Entries, entry)
 	}
+
 	if err := proposal.Spec.Validate(); err != nil {
 		return nil, fmt.Errorf("proposed envspec is invalid: %w", err)
 	}
@@ -181,6 +204,7 @@ func ComputeProposal(
 // prefix, or one whose name another kind of overlay already has.
 func (proposal *Proposal) declare(result detect.Result, dir string, o options) (Declaration, bool) {
 	spec := proposal.Spec
+
 	declaration := Declaration{
 		Group:   result.Group,
 		Name:    result.Name,
@@ -188,6 +212,7 @@ func (proposal *Proposal) declare(result detect.Result, dir string, o options) (
 		Dir:     dir,
 		Source:  result.Source,
 	}
+
 	switch result.Group {
 	case detect.GroupOverlay:
 		prefix := path.Clean(o.prefix)
@@ -195,8 +220,10 @@ func (proposal *Proposal) declare(result detect.Result, dir string, o options) (
 			proposal.Warnings = append(proposal.Warnings, fmt.Sprintf(
 				"the %s project in %s needs a Prefix environment, which keeps overlays; its files are proposed as files",
 				result.Name, dir))
+
 			return Declaration{}, false
 		}
+
 		declaration.Kind = result.Name
 		declaration.Name = overlayName(dir, result.Name)
 		overlay := envspec.OverlayRef{
@@ -206,9 +233,11 @@ func (proposal *Proposal) declare(result detect.Result, dir string, o options) (
 			MountPath: dir,
 			Files:     result.Files,
 		}
+
 		index := slices.IndexFunc(spec.Overlays, func(existing envspec.OverlayRef) bool {
 			return existing.Name == overlay.Name
 		})
+
 		switch {
 		case index < 0:
 			spec.Overlays = append(spec.Overlays, overlay)
@@ -218,12 +247,14 @@ func (proposal *Proposal) declare(result detect.Result, dir string, o options) (
 			proposal.Warnings = append(proposal.Warnings, fmt.Sprintf(
 				"the %s project in %s is not declared: overlay %s is a %s overlay already",
 				result.Name, dir, overlay.Name, spec.Overlays[index].Kind))
+
 			return Declaration{}, false
 		}
 	case detect.GroupToolManager:
 		if spec.UserSpace == nil {
 			spec.UserSpace = &envspec.UserSpec{}
 		}
+
 		if spec.UserSpace.ToolManager == "" {
 			spec.UserSpace.ToolManager = envspec.ToolManager(result.Name)
 		}
@@ -231,13 +262,16 @@ func (proposal *Proposal) declare(result detect.Result, dir string, o options) (
 		if spec.UserSpace == nil {
 			spec.UserSpace = &envspec.UserSpec{}
 		}
+
 		if spec.UserSpace.Tools == nil {
 			spec.UserSpace.Tools = make(map[string]string)
 		}
+
 		spec.UserSpace.Tools[result.Name] = result.Version
 	default:
 		return Declaration{}, false
 	}
+
 	proposal.Declarations = append(proposal.Declarations, declaration)
 
 	return declaration, true
@@ -259,17 +293,20 @@ func overlayName(dir, kind string) string {
 // prefix, whose manifests may sit in a subdirectory such as .config.
 func detectionDirectories(changes []Change, o options) []string {
 	var dirs []string
+
 	for _, c := range changes {
 		if c.Kind != ChangeKindDelete {
 			dirs = append(dirs, path.Dir(path.Clean(c.Path)))
 		}
 	}
+
 	if len(dirs) > 0 {
 		dirs = append(dirs, path.Clean(o.home))
 		if o.prefix != "" {
 			dirs = append(dirs, path.Clean(o.prefix))
 		}
 	}
+
 	slices.Sort(dirs)
 
 	return slices.Compact(dirs)
@@ -293,7 +330,9 @@ func overlayOf(p string, overlays map[string]string) string {
 // and inline files without changing spec.
 func cloneSpec(spec *envspec.EnvSpec) *envspec.EnvSpec {
 	out := *spec
+
 	out.Overlays = slices.Clone(spec.Overlays)
+
 	if spec.UserSpace != nil {
 		userSpace := *spec.UserSpace
 		userSpace.Files = slices.Clone(userSpace.Files)
@@ -320,7 +359,9 @@ func inlinePath(p, home string) string {
 func proposeFile(spec *envspec.EnvSpec, p string, files fs.FS, home string) (Entry, bool, error) {
 	filePath := inlinePath(p, home)
 	entry := Entry{Path: filePath}
+
 	info, err := fs.Stat(files, strings.TrimPrefix(p, "/"))
+
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		entry.Reason = ReasonMissingFile
@@ -331,15 +372,17 @@ func proposeFile(spec *envspec.EnvSpec, p string, files fs.FS, home string) (Ent
 		return Entry{}, false, nil
 	case envspec.ValidateInlineFilePath(filePath) != nil:
 		entry.Reason = ReasonUnsupportedPath
-		return entry, true, nil
+		return entry, true, nil //nolint:nilerr // unsupported path is reported as an Entry reason rather than an error
 	case info.Size() > MaxFileBytes:
 		entry.Reason = ReasonLargeFile
 		return entry, true, nil
 	}
+
 	data, err := fs.ReadFile(files, strings.TrimPrefix(p, "/"))
 	if err != nil {
 		return Entry{}, false, fmt.Errorf("read %s: %w", p, err)
 	}
+
 	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 		entry.Reason = ReasonBinaryFile
 		return entry, true, nil
@@ -353,14 +396,17 @@ func proposeFile(spec *envspec.EnvSpec, p string, files fs.FS, home string) (Ent
 	if perm := info.Mode().Perm(); perm != 0 {
 		file.Mode = fmt.Sprintf("%04o", perm)
 	}
+
 	if spec.UserSpace == nil {
 		spec.UserSpace = &envspec.UserSpec{}
 	}
+
 	if i := slices.IndexFunc(spec.UserSpace.Files, func(f envspec.InlineFile) bool { return f.Path == filePath }); i >= 0 {
 		spec.UserSpace.Files[i] = file
 	} else {
 		spec.UserSpace.Files = append(spec.UserSpace.Files, file)
 	}
+
 	entry.Reason = ReasonFile
 
 	return entry, true, nil

@@ -24,6 +24,7 @@ const (
 
 func TestRCKubeInjectionTopologyHash(t *testing.T) {
 	t.Parallel()
+
 	for _, test := range []struct {
 		name string
 		os   corev1.OSName
@@ -47,14 +48,17 @@ func TestRCKubeInjectionTopologyHash(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
+
 			platform, err := rcplatform.Resolve(rcplatform.Target{OS: test.os})
 			require.NoError(t, err)
+
 			workspace := &workspacesv1alpha1.Workspace{}
 			resolved := &resolvedWorkspace{runtime: platform, image: testRunnerImage}
 
 			hash, err := workspaceTopologyHash(workspace, resolved)
 			require.NoError(t, err)
 			assert.Equal(t, test.hash, hash)
+
 			if test.os == corev1.Linux {
 				assert.NotEqual(t, testImageRCKubeTopologyHash, hash, "replace a runtime that runs the rc-kube of its image")
 			}
@@ -77,10 +81,12 @@ func installImage(t *testing.T, pod *corev1.Pod) string {
 
 func TestWorkspaceRuntimeInstallsTheRCKubeOfTheController(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{})
 
 	fixture.reconcile(t)
+
 	pod := new(corev1.Pod)
 	require.NoError(t, fixture.client.Get(ctx, fixture.key, pod))
 	assert.Equal(t, version.DefaultRCKubeImage(), installImage(t, pod), "without a configured image, use the image of the controller version")
@@ -90,11 +96,13 @@ func TestWorkspaceRuntimeInstallsTheRCKubeOfTheController(t *testing.T) {
 
 func TestRCKubeImageChangeKeepsRunningRuntime(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{})
 	fixture.reconciler.RCKubeImage = testRCKubeImage
 
 	fixture.reconcile(t)
+
 	pod := new(corev1.Pod)
 	require.NoError(t, fixture.client.Get(ctx, fixture.key, pod))
 	assert.Equal(t, testRCKubeImage, installImage(t, pod), "use the configured image")

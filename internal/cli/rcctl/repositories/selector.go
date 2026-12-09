@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -27,7 +28,7 @@ type repositorySelector struct {
 func ResolveRepository(ctx context.Context, kubeClient client.Client, namespace, input string) (*repositoriesv1alpha1.Repository, error) {
 	input = strings.TrimSpace(input)
 	if input == "" {
-		return nil, fmt.Errorf("repository selector must not be empty")
+		return nil, errors.New("repository selector must not be empty")
 	}
 
 	byName := new(repositoriesv1alpha1.Repository)
@@ -50,6 +51,7 @@ func ResolveRepository(ctx context.Context, kubeClient client.Client, namespace,
 	}
 
 	matches := make([]repositoriesv1alpha1.Repository, 0)
+
 	for index := range list.Items {
 		candidate := &list.Items[index]
 
@@ -70,11 +72,13 @@ func ResolveRepository(ctx context.Context, kubeClient client.Client, namespace,
 	if len(matches) == 1 {
 		return &matches[0], nil
 	}
+
 	if len(matches) > 1 {
 		names := make([]string, 0, len(matches))
 		for _, match := range matches {
 			names = append(names, match.Name)
 		}
+
 		slices.Sort(names)
 
 		return nil, fmt.Errorf("repository selector %q is ambiguous; matches %s", input, strings.Join(names, ", "))
@@ -90,13 +94,16 @@ func parseRepositorySelector(input string) (repositorySelector, error) {
 		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 			return repositorySelector{}, fmt.Errorf("invalid Git SSH selector %q", input)
 		}
+
 		return repositorySelector{host: strings.ToLower(parts[0]), path: normalizeRepositoryPath(parts[1]), hasHost: true}, nil
 	}
+
 	if strings.Contains(input, "://") {
 		parsed, err := url.Parse(input)
 		if err != nil || parsed.Hostname() == "" || parsed.Path == "" {
 			return repositorySelector{}, fmt.Errorf("invalid Git URL selector %q", input)
 		}
+
 		return repositorySelector{host: strings.ToLower(parsed.Hostname()), path: normalizeRepositoryPath(parsed.Path), hasHost: true}, nil
 	}
 

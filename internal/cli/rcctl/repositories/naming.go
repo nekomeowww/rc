@@ -39,6 +39,7 @@ func RepositoryName(remoteURL string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid Git URL %q: %w", remoteURL, err)
 	}
+
 	if !selector.hasHost || selector.host == "" || selector.path == "" {
 		return "", fmt.Errorf("invalid Git URL %q: repository URL must include a host and path", remoteURL)
 	}
@@ -48,15 +49,21 @@ func RepositoryName(remoteURL string) (string, error) {
 
 func normalizeRepositoryName(value string) string {
 	var builder strings.Builder
+
 	previousDash := false
+
 	for _, character := range strings.ToLower(value) {
 		if (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') {
 			builder.WriteRune(character)
+
 			previousDash = false
+
 			continue
 		}
+
 		if !previousDash {
 			builder.WriteByte('-')
+
 			previousDash = true
 		}
 	}
@@ -66,6 +73,7 @@ func normalizeRepositoryName(value string) string {
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(value)))[:12]
 		name = strings.Trim(name[:253-len(digest)-1], "-") + "-" + digest
 	}
+
 	if errors := validation.IsDNS1123Subdomain(name); len(errors) > 0 {
 		return "repository-" + fmt.Sprintf("%x", sha256.Sum256([]byte(value)))[:12]
 	}
@@ -75,15 +83,21 @@ func normalizeRepositoryName(value string) string {
 
 func normalizeWorktreeName(value string) string {
 	var builder strings.Builder
+
 	previousDash := false
+
 	for _, character := range strings.ToLower(value) {
 		if (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') {
 			builder.WriteRune(character)
+
 			previousDash = false
+
 			continue
 		}
+
 		if !previousDash {
 			builder.WriteByte('-')
+
 			previousDash = true
 		}
 	}
@@ -92,10 +106,12 @@ func normalizeWorktreeName(value string) string {
 	if name == "" {
 		name = "worktree-" + utilrand.String(6)
 	}
+
 	if len(name) > 253 {
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(value)))[:12]
 		name = strings.Trim(name[:253-len(digest)-1], "-") + "-" + digest
 	}
+
 	if errors := validation.IsDNS1123Subdomain(name); len(errors) > 0 {
 		return "worktree-" + utilrand.String(6)
 	}

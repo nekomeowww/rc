@@ -91,10 +91,12 @@ func (retries *admissionRetries) clock() time.Time {
 func (retries *admissionRetries) pending(key string) (time.Duration, bool) {
 	retries.mu.Lock()
 	defer retries.mu.Unlock()
+
 	entry, found := retries.entries[key]
 	if !found {
 		return 0, false
 	}
+
 	remaining := entry.retryAt.Sub(retries.clock())
 	if remaining <= 0 {
 		return 0, false
@@ -109,7 +111,9 @@ func (retries *admissionRetries) pending(key string) (time.Duration, bool) {
 func (retries *admissionRetries) record(key string) time.Duration {
 	retries.mu.Lock()
 	defer retries.mu.Unlock()
+
 	now := retries.clock()
+
 	if retries.entries == nil {
 		retries.entries = map[string]admissionRetryEntry{}
 	}
@@ -119,10 +123,12 @@ func (retries *admissionRetries) record(key string) time.Duration {
 			delete(retries.entries, name)
 		}
 	}
+
 	delay := admissionRetryInitial
 	if entry, found := retries.entries[key]; found {
 		delay = min(2*entry.delay, admissionRetryMax)
 	}
+
 	retries.entries[key] = admissionRetryEntry{delay: delay, retryAt: now.Add(delay)}
 
 	return delay
@@ -132,5 +138,6 @@ func (retries *admissionRetries) record(key string) time.Duration {
 func (retries *admissionRetries) clear(key string) {
 	retries.mu.Lock()
 	defer retries.mu.Unlock()
+
 	delete(retries.entries, key)
 }

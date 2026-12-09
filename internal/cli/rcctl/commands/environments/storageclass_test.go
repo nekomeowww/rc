@@ -62,6 +62,7 @@ func newTestCSIDriver() *storagev1.CSIDriver {
 
 func TestResolveDefaultStorageClass(t *testing.T) {
 	t.Parallel()
+
 	for _, scenario := range []struct {
 		name    string
 		objects []runtime.Object
@@ -148,12 +149,16 @@ func TestResolveDefaultStorageClass(t *testing.T) {
 			if len(scenario.errors) == 0 {
 				require.NoError(t, err)
 				assert.Equal(t, scenario.want, name)
+
 				return
 			}
+
 			require.Error(t, err)
+
 			for _, want := range scenario.errors {
-				assert.ErrorContains(t, err, want)
+				require.ErrorContains(t, err, want)
 			}
+
 			assert.ErrorContains(t, err, "--storage-class")
 		})
 	}

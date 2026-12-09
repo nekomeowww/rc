@@ -22,26 +22,34 @@ func NewCommand(flags *kubeconfig.Flags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
 			service := repositoryservice.SyncClient{Client: clusterClient.Kube}
+
 			request, err := service.Start(cmd.Context(), namespace, args[0])
 			if err != nil {
 				return err
 			}
+
 			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "repositorysync.repositories.rc.ayaka.io/%s created\n", request.Name); err != nil {
 				return err
 			}
+
 			if !wait {
 				_, err := fmt.Fprintln(cmd.OutOrStdout(), request.Name)
 				return err
 			}
+
 			result, err := service.Wait(cmd.Context(), request)
 			if err != nil {
 				return err
 			}
+
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", args[0], result.Status.Commit)
+
 			return err
 		},
 	}
 	command.Flags().BoolVar(&wait, "wait", true, "Wait for this sync request and print the resolved commit")
+
 	return command
 }

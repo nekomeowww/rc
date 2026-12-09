@@ -41,6 +41,7 @@ type WorktreeExecRequest struct {
 // WorktreeExecClient creates WorktreeExec resources and observes their Jobs.
 type WorktreeExecClient struct {
 	client.Client
+
 	Kubernetes kubernetes.Interface
 }
 
@@ -56,6 +57,7 @@ func (c *WorktreeExecClient) Start(ctx context.Context, request WorktreeExecRequ
 	if err := c.Create(ctx, exec); err != nil {
 		return nil, fmt.Errorf("create WorktreeExec: %w", err)
 	}
+
 	return exec, nil
 }
 
@@ -69,6 +71,7 @@ func (c *WorktreeExecClient) Wait(ctx context.Context, exec *repositoriesv1alpha
 	if err != nil {
 		return err
 	}
+
 	if outcome.condition.Status != metav1.ConditionTrue {
 		location := fmt.Sprintf("worktree exec %q", outcome.object.GetName())
 		if outcome.jobName != "" {
@@ -76,9 +79,12 @@ func (c *WorktreeExecClient) Wait(ctx context.Context, exec *repositoriesv1alpha
 			if len(outcome.podNames) > 0 {
 				location += fmt.Sprintf(", Pod %q", strings.Join(outcome.podNames, `", "`))
 			}
+
 			location += ")"
 		}
+
 		return errors.Join(fmt.Errorf("%s failed: %s", location, outcome.condition.Message), outcome.logError)
 	}
+
 	return outcome.logError
 }

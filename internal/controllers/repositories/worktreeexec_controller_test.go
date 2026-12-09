@@ -97,6 +97,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		scheme := runtime.NewScheme()
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
+
 		worktree := withHolders(readyWorktreeForExec(), workspaceWriter())
 		exec := worktreeExecWithRecordedJob()
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, exec).Build()
@@ -112,6 +113,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		scheme := runtime.NewScheme()
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
+
 		worktree := readyWorktreeForExec()
 		exec := worktreeExecWithRecordedJob()
 		workspaceHolder := testWorkspaceUID
@@ -136,6 +138,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		scheme := runtime.NewScheme()
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
+
 		exec := worktreeExecWithRecordedJob()
 		worktree := withHolders(readyWorktreeForExec(), execHolder(exec))
 		holder := string(exec.UID)
@@ -147,6 +150,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		reconciler := &WorktreeExecReconciler{Client: client, APIReader: client, Scheme: scheme}
 
 		Expect(reconciler.releaseClaim(context.Background(), exec)).To(Succeed())
+
 		persisted := new(coordinationv1.Lease)
 		err := client.Get(context.Background(), types.NamespacedName{Name: lease.Name, Namespace: lease.Namespace}, persisted)
 		Expect(apierrors.IsNotFound(err)).To(BeTrue())
@@ -157,6 +161,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		scheme := runtime.NewScheme()
 		Expect(clientgoscheme.AddToScheme(scheme)).To(Succeed())
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
+
 		worktree := readyWorktreeForExec()
 		exec := worktreeExecWithRecordedJob()
 		client := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&repositoriesv1alpha1.WorktreeExec{}).WithObjects(worktree, exec).Build()
@@ -165,8 +170,10 @@ var _ = Describe("WorktreeExec Job", func() {
 		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: clientObjectKey(exec)})
 
 		Expect(err).NotTo(HaveOccurred())
+
 		job := new(batchv1.Job)
 		Expect(apierrors.IsNotFound(client.Get(context.Background(), clientObjectKey(exec), job))).To(BeTrue())
+
 		persisted := new(repositoriesv1alpha1.WorktreeExec)
 		Expect(client.Get(context.Background(), clientObjectKey(exec), persisted)).To(Succeed())
 		condition := meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.WorktreeExecConditionSucceeded)
@@ -179,6 +186,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		scheme := runtime.NewScheme()
 		Expect(clientgoscheme.AddToScheme(scheme)).To(Succeed())
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
+
 		worktree := readyWorktreeForExec()
 		exec := worktreeExecWithRecordedJob()
 		job := runningWorktreeExecJob(scheme, exec)
@@ -188,6 +196,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: clientObjectKey(exec)})
 
 		Expect(err).NotTo(HaveOccurred())
+
 		holders := worktreeHolders(client, worktree)
 		Expect(holders).To(HaveLen(1))
 		Expect(holders[0].UID).To(Equal(exec.UID))
@@ -198,6 +207,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		scheme := runtime.NewScheme()
 		Expect(clientgoscheme.AddToScheme(scheme)).To(Succeed())
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
+
 		worktree := withHolders(readyWorktreeForExec(), workspaceWriter())
 		exec := worktreeExecWithRecordedJob()
 		job := runningWorktreeExecJob(scheme, exec)
@@ -207,8 +217,10 @@ var _ = Describe("WorktreeExec Job", func() {
 		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: clientObjectKey(exec)})
 
 		Expect(err).NotTo(HaveOccurred())
+
 		persistedJob := new(batchv1.Job)
 		Expect(apierrors.IsNotFound(client.Get(context.Background(), clientObjectKey(exec), persistedJob))).To(BeTrue())
+
 		persisted := new(repositoriesv1alpha1.WorktreeExec)
 		Expect(client.Get(context.Background(), clientObjectKey(exec), persisted)).To(Succeed())
 		condition := meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.WorktreeExecConditionSucceeded)
@@ -230,6 +242,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		scheme := runtime.NewScheme()
 		Expect(clientgoscheme.AddToScheme(scheme)).To(Succeed())
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
+
 		worktree := readyWorktreeForExec()
 		exec := worktreeExecWithRecordedJob()
 		exec.Status = repositoriesv1alpha1.WorktreeExecStatus{}
@@ -253,6 +266,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		_, err = reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: clientObjectKey(exec)})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(worktreeHolders(baseClient, worktree)).To(BeEmpty())
+
 		persisted := new(repositoriesv1alpha1.WorktreeExec)
 		Expect(baseClient.Get(context.Background(), clientObjectKey(exec), persisted)).To(Succeed())
 		condition := meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.WorktreeExecConditionSucceeded)
@@ -263,6 +277,7 @@ var _ = Describe("WorktreeExec Job", func() {
 	It("maps a Worktree holder change to waiting WorktreeExec resources", func() {
 		scheme := runtime.NewScheme()
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
+
 		worktree := readyWorktreeForExec()
 		exec := worktreeExecWithRecordedJob()
 		exec.Status = repositoriesv1alpha1.WorktreeExecStatus{}
@@ -277,6 +292,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		scheme := runtime.NewScheme()
 		Expect(clientgoscheme.AddToScheme(scheme)).To(Succeed())
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
+
 		exec := worktreeExecWithRecordedJob()
 		worktree := withHolders(readyWorktreeForExec(), execHolder(exec))
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
@@ -291,6 +307,7 @@ var _ = Describe("WorktreeExec Job", func() {
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(worktreeHolders(kubeClient, worktree)).To(HaveLen(1))
+
 		persisted := new(repositoriesv1alpha1.WorktreeExec)
 		Expect(kubeClient.Get(context.Background(), clientObjectKey(exec), persisted)).To(Succeed())
 		condition := meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.WorktreeExecConditionSucceeded)
@@ -333,6 +350,7 @@ func worktreeHolders(reader ctrlclient.Reader, worktree *repositoriesv1alpha1.Wo
 	ExpectWithOffset(1, reader.Get(context.Background(), clientObjectKey(worktree), current)).To(Succeed())
 	state, err := worktrees.Decode(current)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+
 	return state.Holders
 }
 
@@ -351,6 +369,7 @@ func worktreeExecWithRecordedJob() *repositoriesv1alpha1.WorktreeExec {
 func runningWorktreeExecJob(scheme *runtime.Scheme, exec *repositoriesv1alpha1.WorktreeExec) *batchv1.Job {
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: exec.Name, Namespace: exec.Namespace}}
 	Expect(controllerutil.SetControllerReference(exec, job, scheme)).To(Succeed())
+
 	return job
 }
 

@@ -20,6 +20,7 @@ import (
 
 func TestWorktreeDeletionWaitsForPendingClaim(t *testing.T) {
 	t.Parallel()
+
 	typedName := volumeclaim.Name(volumeclaim.Worktree, testWorktreeName, 0)
 	for _, scenario := range []struct {
 		name      string
@@ -34,6 +35,7 @@ func TestWorktreeDeletionWaitsForPendingClaim(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
 			kube, repository, _ := syncFixture(t)
+
 			worktree := &repositoriesv1alpha1.Worktree{
 				ObjectMeta: metav1.ObjectMeta{Name: testWorktreeName, Namespace: repository.Namespace, UID: "pending-worktree", Finalizers: []string{worktreeDeletionFinalizer}},
 				Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}},
@@ -41,15 +43,18 @@ func TestWorktreeDeletionWaitsForPendingClaim(t *testing.T) {
 			if scenario.recorded {
 				worktree.Status.VolumeClaimName = scenario.claimName
 			}
+
 			require.NoError(t, kube.Create(t.Context(), worktree))
 			gate := repositoryaccess.Gate{Client: kube, Reader: kube}
 			admission, err := gate.Acquire(t.Context(), repository, cloneHolder(worktree), true)
 			require.NoError(t, err)
 			require.Equal(t, repositoryaccess.Admitted, admission)
+
 			claim := worktreeVolumeClaim(worktree, scenario.claimName, repository.Status.VolumeClaimName, worktrees.Plan{StorageClassName: repository.Spec.Storage.StorageClassName, Size: repository.Spec.Storage.Size, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
 			require.NoError(t, controllerutil.SetControllerReference(worktree, claim, kube.Scheme()))
 			claim.Status.Phase = corev1.ClaimPending
 			require.NoError(t, kube.Create(t.Context(), claim))
+
 			if scenario.claimName != typedName && scenario.recorded {
 				// A Bound typed-name decoy must not override the recorded legacy claim.
 				decoy := claim.DeepCopy()
@@ -57,6 +62,7 @@ func TestWorktreeDeletionWaitsForPendingClaim(t *testing.T) {
 				decoy.Status.Phase = corev1.ClaimBound
 				require.NoError(t, kube.Create(t.Context(), decoy))
 			}
+
 			require.NoError(t, kube.Delete(t.Context(), worktree))
 			reconciler := &WorktreeReconciler{Client: kube, APIReader: kube, Scheme: kube.Scheme()}
 			request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
@@ -72,6 +78,7 @@ func TestWorktreeDeletionWaitsForPendingClaim(t *testing.T) {
 				busy, err := gate.Busy(t.Context(), repository, "other-writer")
 				require.NoError(t, err)
 				assert.True(t, busy, "retain the clone reservation while its PVC is Pending")
+
 				current := new(repositoriesv1alpha1.Worktree)
 				require.NoError(t, kube.Get(t.Context(), request.NamespacedName, current), "retain the deleting Worktree")
 				require.Contains(t, current.Finalizers, worktreeDeletionFinalizer)

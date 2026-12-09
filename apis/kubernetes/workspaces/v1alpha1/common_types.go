@@ -113,7 +113,7 @@ type PersistentStorageSpec struct {
 	VolumeMode *corev1.PersistentVolumeMode `json:"volumeMode,omitempty"`
 }
 
-func (storage PersistentStorageSpec) AccessModesOrDefault() []corev1.PersistentVolumeAccessMode {
+func (storage *PersistentStorageSpec) AccessModesOrDefault() []corev1.PersistentVolumeAccessMode {
 	if len(storage.AccessModes) == 0 {
 		return []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
 	}
@@ -121,7 +121,7 @@ func (storage PersistentStorageSpec) AccessModesOrDefault() []corev1.PersistentV
 	return append([]corev1.PersistentVolumeAccessMode(nil), storage.AccessModes...)
 }
 
-func (storage PersistentStorageSpec) VolumeModeOrDefault() corev1.PersistentVolumeMode {
+func (storage *PersistentStorageSpec) VolumeModeOrDefault() corev1.PersistentVolumeMode {
 	if storage.VolumeMode == nil {
 		return corev1.PersistentVolumeFilesystem
 	}

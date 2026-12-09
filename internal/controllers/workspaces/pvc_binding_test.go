@@ -41,6 +41,7 @@ import (
 
 func TestWorkspaceHomeReportsWaitForFirstConsumer(t *testing.T) {
 	t.Parallel()
+
 	for _, test := range []struct {
 		name      string
 		mode      storagev1.VolumeBindingMode
@@ -61,6 +62,7 @@ func TestWorkspaceHomeReportsWaitForFirstConsumer(t *testing.T) {
 			t.Parallel()
 			requirements := require.New(t)
 			ctx := context.Background()
+
 			scheme := runtime.NewScheme()
 			for _, add := range []func(*runtime.Scheme) error{
 				corev1.AddToScheme,
@@ -72,6 +74,7 @@ func TestWorkspaceHomeReportsWaitForFirstConsumer(t *testing.T) {
 			} {
 				requirements.NoError(add(scheme))
 			}
+
 			mode := test.mode
 			class := &storagev1.StorageClass{
 				ObjectMeta:        metav1.ObjectMeta{Name: "local-path"},
@@ -97,16 +100,19 @@ func TestWorkspaceHomeReportsWaitForFirstConsumer(t *testing.T) {
 			key := client.ObjectKeyFromObject(workspace)
 			reconcileWorkspace := func() {
 				t.Helper()
+
 				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				requirements.NoError(err)
 			}
 
 			reconcileWorkspace()
+
 			home := new(corev1.PersistentVolumeClaim)
 			requirements.NoError(kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "workspace-" + workspace.Name + "-home"}, home))
 			// The API server publishes Pending for a new claim; the fake client does not.
 			home.Status.Phase = corev1.ClaimPending
 			requirements.NoError(kubeClient.Status().Update(ctx, home))
+
 			for range 3 {
 				reconcileWorkspace()
 			}

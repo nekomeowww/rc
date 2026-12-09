@@ -29,12 +29,15 @@ func Policy(policy *workspacesv1alpha1.ExecutionRetentionPolicy) processruntime.
 	if policy == nil {
 		return resolved
 	}
+
 	if policy.TTLAfterFinished != nil && policy.TTLAfterFinished.Duration > 0 {
 		resolved.TTLAfterFinished = policy.TTLAfterFinished.Duration
 	}
+
 	if policy.MaxEntries > 0 {
 		resolved.MaxEntries = int(policy.MaxEntries)
 	}
+
 	if policy.TranscriptTTL != nil && policy.TranscriptTTL.Duration > 0 {
 		resolved.TranscriptTTL = policy.TranscriptTTL.Duration
 	}

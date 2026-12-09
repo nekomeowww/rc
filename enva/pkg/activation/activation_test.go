@@ -39,6 +39,7 @@ func TestActivation(t *testing.T) {
 
 		got, err := Read(dir)
 		require.NoError(t, err)
+
 		a.Version = CurrentVersion
 		assert.Equal(t, a, got)
 	})

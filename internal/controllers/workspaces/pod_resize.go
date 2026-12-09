@@ -46,6 +46,7 @@ var inPlaceResizableResources = []corev1.ResourceName{
 // place through the pods/resize subresource.
 func nonResizableResources(resources corev1.ResourceRequirements) corev1.ResourceRequirements {
 	copied := resources.DeepCopy()
+
 	return corev1.ResourceRequirements{
 		Requests: nilIfEmpty(lo.OmitByKeys(copied.Requests, inPlaceResizableResources)),
 		Limits:   nilIfEmpty(lo.OmitByKeys(copied.Limits, inPlaceResizableResources)),
@@ -95,25 +96,33 @@ func reconcileRuntimePodResources(
 		return container.Name == rcplatform.DockerContainerName
 	})
 	desiredRuntime := desired
+
 	var desiredDocker corev1.ResourceRequirements
+
 	if dockerIndex >= 0 {
 		desiredRuntime, desiredDocker = rcplatform.SplitDockerResources(desired)
 	}
 
 	container := &pod.Spec.Containers[index]
+
 	needsResize := !inPlaceResourcesEqual(container.Resources, desiredRuntime)
 	if dockerIndex >= 0 {
 		needsResize = needsResize || !inPlaceResourcesEqual(pod.Spec.InitContainers[dockerIndex].Resources, desiredDocker)
 	}
+
 	if needsResize {
 		before := pod.DeepCopy()
+
 		applyInPlaceResources(&container.Resources, desiredRuntime)
+
 		if dockerIndex >= 0 {
 			applyInPlaceResources(&pod.Spec.InitContainers[dockerIndex].Resources, desiredDocker)
 		}
+
 		if err := c.SubResource("resize").Patch(ctx, pod, client.MergeFrom(before)); err != nil {
 			if isResizeRejectedError(err) {
 				log.FromContext(ctx).Info("API server rejected in-place Pod resize", "pod", pod.Name, "message", err.Error())
+
 				return observedAllocatedResources(pod), &metav1.Condition{
 					Type:    workspacesv1alpha1.ConditionResourcesResizing,
 					Status:  metav1.ConditionFalse,
@@ -121,8 +130,10 @@ func reconcileRuntimePodResources(
 					Message: err.Error(),
 				}, nil
 			}
+
 			return nil, nil, fmt.Errorf("patch Pod %s resize subresource: %w", pod.Name, err)
 		}
+
 		log.FromContext(ctx).Info("Patched Pod resources in place", "pod", pod.Name)
 	}
 
@@ -189,11 +200,13 @@ func addResourceLists(dst, src corev1.ResourceList) {
 	if dst == nil || len(src) == 0 {
 		return
 	}
+
 	for _, name := range inPlaceResizableResources {
 		qty, ok := src[name]
 		if !ok {
 			continue
 		}
+
 		existing := dst[name]
 		existing.Add(qty)
 		dst[name] = existing
@@ -204,6 +217,7 @@ func observedPodResizeCondition(pod *corev1.Pod) *metav1.Condition {
 	if pending, found := findTruePodCondition(pod, corev1.PodResizePending); found {
 		reason := pending.Reason
 		status := metav1.ConditionTrue
+
 		switch {
 		case k8sresource.IsPodResizeInfeasible(pod):
 			reason = workspacesv1alpha1.ReasonResizeInfeasible
@@ -213,6 +227,7 @@ func observedPodResizeCondition(pod *corev1.Pod) *metav1.Condition {
 		case reason == "":
 			reason = workspacesv1alpha1.ReasonResizeInProgress
 		}
+
 		return &metav1.Condition{
 			Type:    workspacesv1alpha1.ConditionResourcesResizing,
 			Status:  status,
@@ -220,6 +235,7 @@ func observedPodResizeCondition(pod *corev1.Pod) *metav1.Condition {
 			Message: lo.CoalesceOrEmpty(pending.Message, "Pod resource resize is pending"),
 		}
 	}
+
 	if inProgress, found := findTruePodCondition(pod, corev1.PodResizeInProgress); found {
 		return &metav1.Condition{
 			Type:    workspacesv1alpha1.ConditionResourcesResizing,

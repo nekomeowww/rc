@@ -59,8 +59,10 @@ func TestEnvApply(t *testing.T) {
 
 		dir, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
+
 		home := filepath.Join(dir, "home")
 		require.NoError(t, os.MkdirAll(home, 0o755))
+
 		config := filepath.Join(dir, "config.json")
 		writeTestConfig(t, config, &builder.Config{
 			EnvSpec: &envspec.EnvSpec{
@@ -101,7 +103,9 @@ func TestEnvApply(t *testing.T) {
 
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
+
 		var result builder.ApplyResult
+
 		require.NoError(t, json.Unmarshal(data, &result))
 
 		return result
@@ -147,6 +151,7 @@ func TestEnvApply(t *testing.T) {
 	t.Run("ends the output with the activation of mise tools too large for the termination log", func(t *testing.T) {
 		dir, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
+
 		tools := filepath.Join(dir, "tools")
 		data := filepath.Join(dir, "prefix", "mise")
 		// A mise whose rust reports CARGO_HOME, RUSTUP_HOME, and the cargo
@@ -189,6 +194,7 @@ esac
 			ToolsDir:    tools,
 			ToolDataDir: data,
 		})
+
 		terminationLog := filepath.Join(t.TempDir(), "termination-log")
 
 		output, err := runEnvCommand(t, "apply", "--config", config, "--termination-log", terminationLog)
@@ -196,11 +202,16 @@ esac
 
 		logData, err := os.ReadFile(terminationLog)
 		require.NoError(t, err)
+
 		var decoded report.ApplyTerminationLog
+
 		require.NoError(t, json.Unmarshal(logData, &decoded))
 		assert.True(t, decoded.ActivationInLog)
+
 		lines := strings.Split(strings.TrimSpace(output), "\n")
+
 		var record report.ApplyResultRecord
+
 		require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &record))
 		require.NotNil(t, record.ApplyResult)
 		activation := record.ApplyResult.Activation
@@ -220,8 +231,11 @@ esac
 		result := readResult(t, terminationLog)
 		assert.Len(t, result.Steps, 2)
 		assert.NoFileExists(t, filepath.Join(filepath.Dir(config), applyResultFile), "a build Pod mounts the config read-only and reads the termination log")
+
 		lines := strings.Split(strings.TrimSpace(output), "\n")
+
 		var record report.ApplyResultRecord
+
 		require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &record), "the output ends with the whole result")
 		require.NotNil(t, record.ApplyResult)
 		assert.Len(t, record.ApplyResult.Steps, 2)
@@ -237,6 +251,7 @@ esac
 		}
 
 		assert.FileExists(t, marker)
+
 		bashrc, err := os.ReadFile(filepath.Join(home, ".bashrc"))
 		require.NoError(t, err)
 		assert.Equal(t, "once\n", string(bashrc), "the marker skips the second replay")
@@ -304,11 +319,14 @@ func TestEnvSeed(t *testing.T) {
 		bashrc, err := os.ReadFile(filepath.Join(target, ".bashrc"))
 		require.NoError(t, err)
 		assert.Equal(t, "export A=1\n", string(bashrc))
+
 		info, err := os.Stat(filepath.Join(target, ".config", "tool", "run"))
 		require.NoError(t, err)
+
 		if goruntime.GOOS != envspec.OSWindows.String() {
 			assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "keep the mode")
 		}
+
 		assert.FileExists(t, filepath.Join(target, filepath.FromSlash(seedMarker)))
 	})
 

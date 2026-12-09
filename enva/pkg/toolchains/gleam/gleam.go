@@ -41,6 +41,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil || signal == "" {
 		return nil, err
 	}
+
 	latest := detect.VersionSource{
 		Version: DefaultVersion,
 		Source:  signal,

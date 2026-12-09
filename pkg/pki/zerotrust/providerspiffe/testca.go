@@ -61,6 +61,7 @@ func NewEphemeralCA(td spiffeid.TrustDomain) (*TestCA, error) {
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 	}
+
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
 		return nil, err
@@ -81,10 +82,12 @@ func NewEphemeralCA(td spiffeid.TrustDomain) (*TestCA, error) {
 }
 
 // NewTestCA creates an in-memory SPIFFE CA for td, failing the test on error.
-func NewTestCA(t testing.TB, td spiffeid.TrustDomain) *TestCA {
-	t.Helper()
+func NewTestCA(tb testing.TB, td spiffeid.TrustDomain) *TestCA {
+	tb.Helper()
+
 	ca, err := NewEphemeralCA(td)
-	require.NoError(t, err)
+	require.NoError(tb, err)
+
 	return ca
 }
 
@@ -109,6 +112,7 @@ func (c *TestCA) IssueX509Source(id spiffeid.ID) (*StaticSource, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	serial.Add(serial, big.NewInt(2))
 
 	uri, err := url.Parse(id.String())
@@ -125,6 +129,7 @@ func (c *TestCA) IssueX509Source(id spiffeid.ID) (*StaticSource, error) {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 	}
+
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.cert, &leafKey.PublicKey, c.key)
 	if err != nil {
 		return nil, err
@@ -140,25 +145,28 @@ func (c *TestCA) IssueX509Source(id spiffeid.ID) (*StaticSource, error) {
 		Certificates: []*x509.Certificate{leafCert},
 		PrivateKey:   leafKey,
 	}
+
 	return NewStaticSource(svid, c.bundle), nil
 }
 
 // CreateX509Source mints an in-memory StaticSource for the given SPIFFE ID, failing the test on error.
-func (c *TestCA) CreateX509Source(t testing.TB, id spiffeid.ID) *StaticSource {
-	t.Helper()
+func (c *TestCA) CreateX509Source(tb testing.TB, id spiffeid.ID) *StaticSource {
+	tb.Helper()
+
 	src, err := c.IssueX509Source(id)
-	require.NoError(t, err)
+	require.NoError(tb, err)
+
 	return src
 }
 
 // IssueEdgeTLSKeyPair mints an external DNS server certificate (for testing edge TLS listeners).
-func (c *TestCA) IssueEdgeTLSKeyPair(t testing.TB, dnsName string) tls.Certificate {
-	t.Helper()
+func (c *TestCA) IssueEdgeTLSKeyPair(tb testing.TB, dnsName string) tls.Certificate {
+	tb.Helper()
 
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	serial.Add(serial, big.NewInt(2))
 
 	now := time.Now().UTC()
@@ -172,7 +180,7 @@ func (c *TestCA) IssueEdgeTLSKeyPair(t testing.TB, dnsName string) tls.Certifica
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.cert, &leafKey.PublicKey, c.key)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	return tls.Certificate{
 		Certificate: [][]byte{der},

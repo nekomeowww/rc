@@ -36,6 +36,7 @@ func TestEnvironmentPaths(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(string(tt.os), func(t *testing.T) {
 			t.Parallel()
+
 			runtime, err := Resolve(Target{OS: tt.os})
 			require.NoError(t, err)
 
@@ -49,8 +50,10 @@ func TestEnvironmentPaths(t *testing.T) {
 
 func TestLinuxWorkspacePodSeedsHomeFromItsImage(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
+
 	intent := testRCKubeIntent()
 	intent.SeedHome = true
 
@@ -81,6 +84,7 @@ func TestLinuxWorkspacePodSeedsHomeFromItsImage(t *testing.T) {
 
 func TestWorkspacePodWithoutHomeSeedSeedsNothing(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
@@ -88,6 +92,7 @@ func TestWorkspacePodWithoutHomeSeedSeedsNothing(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NotEmpty(t, pod.Spec.InitContainers, "Linux Workspace Pods still run the rc-kube install init container")
+
 	for _, container := range pod.Spec.InitContainers {
 		assert.NotEqual(t, SeedHomeContainerName, container.Name)
 	}
@@ -95,9 +100,11 @@ func TestWorkspacePodWithoutHomeSeedSeedsNothing(t *testing.T) {
 
 func TestNonLinuxWorkspacePodRejectsHomeSeed(t *testing.T) {
 	t.Parallel()
+
 	for _, os := range []corev1.OSName{corev1.Windows, Darwin} {
 		runtime, err := Resolve(Target{OS: os})
 		require.NoError(t, err)
+
 		intent := testRCKubeIntent()
 		intent.SeedHome = true
 
@@ -108,9 +115,11 @@ func TestNonLinuxWorkspacePodRejectsHomeSeed(t *testing.T) {
 
 func TestWorkspacePodPassesActivationFileToSupervisor(t *testing.T) {
 	t.Parallel()
+
 	for _, os := range []corev1.OSName{corev1.Linux, corev1.Windows} {
 		runtime, err := Resolve(Target{OS: os})
 		require.NoError(t, err)
+
 		intent := testRCKubeIntent()
 		intent.ActivationFile = runtime.EnvironmentConfigFile("activation.json")
 
@@ -119,11 +128,13 @@ func TestWorkspacePodPassesActivationFileToSupervisor(t *testing.T) {
 
 		args := pod.Spec.Containers[0].Args
 		index := -1
+
 		for i, arg := range args {
 			if arg == "--activation-file" {
 				index = i
 			}
 		}
+
 		require.GreaterOrEqual(t, index, 0, os)
 		require.Less(t, index+1, len(args))
 		assert.Equal(t, intent.ActivationFile, args[index+1], os)
@@ -136,8 +147,10 @@ func TestWorkspacePodPassesActivationFileToSupervisor(t *testing.T) {
 
 func TestDarwinWorkspacePodRejectsActivationFile(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: Darwin})
 	require.NoError(t, err)
+
 	intent := testRCKubeIntent()
 	intent.ActivationFile = "/run/rc/environments/activation.json"
 

@@ -22,9 +22,11 @@ func NewAbs(s string) (Abs, error) {
 	if strings.ContainsAny(s, "\x00\\") {
 		return Abs{}, &Error{Path: s, Err: ErrForbidden}
 	}
+
 	if !strings.HasPrefix(s, "/") {
 		return Abs{}, &Error{Path: s, Err: ErrNotAbsolute}
 	}
+
 	if path.Clean(s) != s {
 		return Abs{}, &Error{Path: s, Err: ErrNotClean}
 	}
@@ -51,6 +53,7 @@ func NewAbsFromLocal(root, local string) (Abs, error) {
 	if err != nil {
 		return Abs{}, &Error{Path: local, Err: ErrNotLocal}
 	}
+
 	r, err := NewRelFromLocal(rel)
 	if err != nil {
 		return Abs{}, &Error{Path: local, Err: ErrNotLocal}
@@ -97,6 +100,7 @@ func (a Abs) Rel(b Abs) (Rel, error) {
 	if !a.Contains(b) {
 		return Rel{}, &Error{Path: b.p, Err: ErrNotLocal}
 	}
+
 	if a.p == b.p {
 		return Rel{}, nil
 	}
@@ -128,10 +132,12 @@ func (a *Abs) UnmarshalText(text []byte) error {
 		*a = Abs{}
 		return nil
 	}
+
 	parsed, err := NewAbs(string(text))
 	if err != nil {
 		return err
 	}
+
 	*a = parsed
 
 	return nil

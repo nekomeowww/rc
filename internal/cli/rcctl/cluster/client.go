@@ -52,14 +52,17 @@ func New(config *rest.Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	httpClient, err := rest.HTTPClientFor(config)
 	if err != nil {
 		return nil, fmt.Errorf("create Kubernetes HTTP client: %w", err)
 	}
+
 	discoveryMapper, err := apiutil.NewDynamicRESTMapper(config, httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("create Kubernetes REST mapper: %w", err)
 	}
+
 	kubeClient, err := client.New(config, client.Options{
 		Scheme:     scheme,
 		HTTPClient: httpClient,
@@ -68,10 +71,12 @@ func New(config *rest.Config) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create Kubernetes client: %w", err)
 	}
+
 	clientset, err := kubernetes.NewForConfigAndClient(config, httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("create Kubernetes clientset: %w", err)
 	}
+
 	podExecutor, err := processruntime.NewKubernetesPodExecutor(config)
 	if err != nil {
 		return nil, err
@@ -87,6 +92,7 @@ func Connect(flags *kubeconfig.Flags) (*Client, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+
 	clusterClient, err := New(config)
 	if err != nil {
 		return nil, "", err

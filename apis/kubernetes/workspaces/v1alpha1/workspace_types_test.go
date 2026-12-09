@@ -25,8 +25,8 @@ import (
 func TestWorkspaceSpecEffectiveRetentionPolicy(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, WorkspaceRetentionPolicyRetain, (WorkspaceSpec{}).EffectiveRetentionPolicy(), "default to retaining a Workspace")
-	assert.Equal(t, WorkspaceRetentionPolicyDeleteAfterProcessesExit, (WorkspaceSpec{
+	assert.Equal(t, WorkspaceRetentionPolicyRetain, (&WorkspaceSpec{}).EffectiveRetentionPolicy(), "default to retaining a Workspace")
+	assert.Equal(t, WorkspaceRetentionPolicyDeleteAfterProcessesExit, (&WorkspaceSpec{
 		RetentionPolicy: WorkspaceRetentionPolicyDeleteAfterProcessesExit,
 	}).EffectiveRetentionPolicy(), "preserve an explicit temporary retention policy")
 }
@@ -34,8 +34,8 @@ func TestWorkspaceSpecEffectiveRetentionPolicy(t *testing.T) {
 func TestWorkspaceSpecIsTemporary(t *testing.T) {
 	t.Parallel()
 
-	assert.False(t, (WorkspaceSpec{}).IsTemporary(), "treat the default lifetime as retained")
-	assert.True(t, (WorkspaceSpec{
+	assert.False(t, (&WorkspaceSpec{}).IsTemporary(), "treat the default lifetime as retained")
+	assert.True(t, (&WorkspaceSpec{
 		RetentionPolicy: WorkspaceRetentionPolicyDeleteAfterProcessesExit,
 	}).IsTemporary(), "derive temporary lifetime from the retention policy")
 }

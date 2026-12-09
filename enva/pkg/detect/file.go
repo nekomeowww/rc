@@ -16,9 +16,11 @@ func ReadFile(fsys fs.FS, name string) ([]byte, bool, error) {
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return nil, false, nil
 	}
+
 	if err != nil {
 		return nil, false, fmt.Errorf("stat %s: %w", name, err)
 	}
+
 	if info.IsDir() {
 		return nil, false, nil
 	}

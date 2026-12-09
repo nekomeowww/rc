@@ -59,7 +59,9 @@ func Empty(root string) *Snapshot {
 // Take records the tree under opts.Root without following symlinks.
 func Take(opts Options) (*Snapshot, error) {
 	root := filepath.Clean(opts.Root)
+
 	skip := make(map[string]struct{}, len(opts.Skip))
+
 	for _, p := range opts.Skip {
 		if rel := relPath(p); rel != "" {
 			skip[rel] = struct{}{}
@@ -70,14 +72,17 @@ func Take(opts Options) (*Snapshot, error) {
 		root:    root,
 		entries: map[string]entry{},
 	}
+
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// Temporary files may vanish while the tree is walked.
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
+
 			return err
 		}
+
 		if p == root {
 			return nil
 		}
@@ -86,11 +91,13 @@ func Take(opts Options) (*Snapshot, error) {
 		if err != nil {
 			return err
 		}
+
 		rel = filepath.ToSlash(rel)
 		if _, ok := skip[rel]; ok {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
+
 			return nil
 		}
 		// A tar layer cannot hold sockets.
@@ -103,12 +110,15 @@ func Take(opts Options) (*Snapshot, error) {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
+
 			return err
 		}
+
 		e, err := newEntry(p, info)
 		if err != nil {
 			return err
 		}
+
 		snap.entries[rel] = e
 
 		return nil
@@ -122,6 +132,7 @@ func Take(opts Options) (*Snapshot, error) {
 
 func newEntry(p string, info fs.FileInfo) (entry, error) {
 	st := statOf(info)
+
 	e := entry{
 		mode:    info.Mode(),
 		size:    info.Size(),
@@ -130,13 +141,16 @@ func newEntry(p string, info fs.FileInfo) (entry, error) {
 		mtimeNs: info.ModTime().UnixNano(),
 		ctimeNs: st.ctimeNs,
 	}
+
 	if info.Mode()&fs.ModeSymlink != 0 {
 		target, err := os.Readlink(p)
 		if err != nil {
 			return entry{}, fmt.Errorf("read symlink %s: %w", p, err)
 		}
+
 		e.linkname = target
 	}
+
 	if !info.Mode().IsRegular() {
 		e.size = 0
 	}
@@ -175,8 +189,10 @@ type Change struct {
 // directory that became another type, are not reported as deleted.
 func Diff(before, after *Snapshot) []Change {
 	var changes []Change
+
 	for p, a := range after.entries {
 		b, ok := before.entries[p]
+
 		switch {
 		case !ok:
 			changes = append(changes, Change{
@@ -192,15 +208,18 @@ func Diff(before, after *Snapshot) []Change {
 	}
 
 	deleted := map[string]struct{}{}
+
 	for p := range before.entries {
 		if _, ok := after.entries[p]; !ok {
 			deleted[p] = struct{}{}
 		}
 	}
+
 	for p := range deleted {
 		if coveredByAncestor(p, deleted, after) {
 			continue
 		}
+
 		changes = append(changes, Change{
 			Path: p,
 			Kind: Deleted,
@@ -223,6 +242,7 @@ func coveredByAncestor(p string, deleted map[string]struct{}, after *Snapshot) b
 		if _, ok := deleted[anc]; ok {
 			return true
 		}
+
 		if e, ok := after.entries[anc]; ok && !e.mode.IsDir() {
 			return true
 		}

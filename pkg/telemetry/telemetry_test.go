@@ -72,6 +72,7 @@ const (
 
 func clearOTELEnv(t *testing.T) {
 	t.Helper()
+
 	for _, key := range []string{
 		envSDKDisabled,
 		envServiceName,
@@ -93,9 +94,11 @@ func clearOTELEnv(t *testing.T) {
 
 func saveAndRestoreGlobals(t *testing.T) {
 	t.Helper()
+
 	prevTP := otel.GetTracerProvider()
 	prevMP := otel.GetMeterProvider()
 	prevProp := otel.GetTextMapPropagator()
+
 	t.Cleanup(func() {
 		otel.SetTracerProvider(prevTP)
 		otel.SetMeterProvider(prevMP)
@@ -113,8 +116,10 @@ func readRequestBody(r *http.Request) ([]byte, error) {
 		defer func() {
 			_ = gz.Close()
 		}()
+
 		reader = gz
 	}
+
 	return io.ReadAll(reader)
 }
 
@@ -217,6 +222,7 @@ func TestInitAutoexportExporters(t *testing.T) {
 
 		shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
+
 		require.NoError(t, shutdown(shutdownCtx))
 		require.NoError(t, shutdown(shutdownCtx))
 	})
@@ -225,8 +231,11 @@ func TestInitAutoexportExporters(t *testing.T) {
 		clearOTELEnv(t)
 		saveAndRestoreGlobals(t)
 
-		var traceRequests atomic.Int32
-		var metricRequests atomic.Int32
+		var (
+			traceRequests  atomic.Int32
+			metricRequests atomic.Int32
+		)
+
 		collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case pathV1Traces:
@@ -234,6 +243,7 @@ func TestInitAutoexportExporters(t *testing.T) {
 			case pathV1Metrics:
 				metricRequests.Add(1)
 			}
+
 			w.WriteHeader(http.StatusOK)
 		}))
 		defer collector.Close()
@@ -256,6 +266,7 @@ func TestInitAutoexportExporters(t *testing.T) {
 
 		shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
+
 		require.NoError(t, shutdown(shutdownCtx))
 		// Shutdown must be idempotent.
 		require.NoError(t, shutdown(shutdownCtx))
@@ -271,8 +282,11 @@ func TestInitAutoexportExporters(t *testing.T) {
 		otel.SetTracerProvider(tracenoop.NewTracerProvider())
 		otel.SetMeterProvider(metricnoop.NewMeterProvider())
 
-		var traceRequests atomic.Int32
-		var metricRequests atomic.Int32
+		var (
+			traceRequests  atomic.Int32
+			metricRequests atomic.Int32
+		)
+
 		collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case pathV1Traces:
@@ -280,6 +294,7 @@ func TestInitAutoexportExporters(t *testing.T) {
 			case pathV1Metrics:
 				metricRequests.Add(1)
 			}
+
 			w.WriteHeader(http.StatusOK)
 		}))
 		defer collector.Close()
@@ -303,6 +318,7 @@ func TestInitAutoexportExporters(t *testing.T) {
 
 		shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
+
 		require.NoError(t, shutdown(shutdownCtx))
 
 		assert.GreaterOrEqual(t, traceRequests.Load(), int32(1))
@@ -349,8 +365,11 @@ func TestInitServiceNameAndResourceAttributes(t *testing.T) {
 	runTraceExport := func(t *testing.T, cfg telemetry.Config) []byte {
 		t.Helper()
 
-		var mu sync.Mutex
-		var captured bytes.Buffer
+		var (
+			mu       sync.Mutex
+			captured bytes.Buffer
+		)
+
 		collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == pathV1Traces {
 				body, err := readRequestBody(r)
@@ -360,6 +379,7 @@ func TestInitServiceNameAndResourceAttributes(t *testing.T) {
 					mu.Unlock()
 				}
 			}
+
 			w.WriteHeader(http.StatusOK)
 		}))
 		defer collector.Close()
@@ -377,10 +397,12 @@ func TestInitServiceNameAndResourceAttributes(t *testing.T) {
 
 		shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
+
 		require.NoError(t, shutdown(shutdownCtx))
 
 		mu.Lock()
 		defer mu.Unlock()
+
 		return captured.Bytes()
 	}
 
@@ -462,6 +484,7 @@ func TestInitServiceInstanceID(t *testing.T) {
 
 		shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
+
 		require.NoError(t, shutdown(shutdownCtx))
 
 		return attrs
@@ -493,6 +516,7 @@ func TestInitServiceInstanceID(t *testing.T) {
 
 		firstID := first[semconv.ServiceInstanceIDKey]
 		secondID := second[semconv.ServiceInstanceIDKey]
+
 		require.NotEmpty(t, firstID)
 		require.NotEmpty(t, secondID)
 		assert.NotEqual(t, firstID, secondID)
@@ -544,6 +568,7 @@ func TestTraceparentResponseMiddlewareAndHandler(t *testing.T) {
 
 	exporter := tracetest.NewInMemoryExporter()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+
 	t.Cleanup(func() {
 		_ = tp.Shutdown(context.Background())
 	})
@@ -562,8 +587,10 @@ func TestTraceparentResponseMiddlewareAndHandler(t *testing.T) {
 		})
 
 		const incomingTraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+
 		req := httptest.NewRequest(http.MethodGet, "/ping", nil)
-		req.Header.Set("traceparent", "00-"+incomingTraceID+"-00f067aa0ba902b7-01")
+		req.Header.Set("Traceparent", "00-"+incomingTraceID+"-00f067aa0ba902b7-01")
+
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, req)
 

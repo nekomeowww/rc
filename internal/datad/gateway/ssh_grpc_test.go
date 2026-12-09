@@ -49,6 +49,7 @@ import (
 
 type fakeDataPlaneAuthPlugin struct {
 	authv1alpha1.UnimplementedDataPlaneAuthServiceServer
+
 	allowedUser      string
 	allowedAuthority string
 	allowedPubKey    string
@@ -78,16 +79,20 @@ func (f *fakeDataPlaneAuthPlugin) AuthenticateSSH(
 			Workspace: testSSHWorkspace,
 		}, nil
 	}
+
 	if req.GetMethod() != authv1alpha1.SSHAuthMethod_SSH_AUTH_METHOD_PUBLIC_KEY {
 		return &authv1alpha1.AuthenticateSSHResponse{Allowed: false, DenyReason: "pubkey required"}, nil
 	}
+
 	if req.GetUsername() != f.allowedUser || req.GetAuthority() != f.allowedAuthority {
 		return &authv1alpha1.AuthenticateSSHResponse{Allowed: false, DenyReason: "unknown user or host"}, nil
 	}
+
 	if strings.TrimSpace(req.GetPublicKey()) != strings.TrimSpace(f.allowedPubKey) ||
 		!strings.HasPrefix(req.GetPublicKeyFingerprint(), "SHA256:") {
 		return &authv1alpha1.AuthenticateSSHResponse{Allowed: false, DenyReason: "key mismatch"}, nil
 	}
+
 	return &authv1alpha1.AuthenticateSSHResponse{
 		Allowed:   true,
 		Namespace: f.targetNamespace,
@@ -101,6 +106,7 @@ func (f *fakeDataPlaneAuthPlugin) AuthenticateExecd(
 	req *authv1alpha1.AuthenticateExecdRequest,
 ) (*authv1alpha1.AuthenticateExecdResponse, error) {
 	f.execdCalls.Add(1)
+
 	if req.GetAccessToken() == testBadPluginToken {
 		return &authv1alpha1.AuthenticateExecdResponse{
 			Allowed:   true,
@@ -108,15 +114,19 @@ func (f *fakeDataPlaneAuthPlugin) AuthenticateExecd(
 			Workspace: testSSHWorkspace,
 		}, nil
 	}
+
 	if req.GetAccessToken() != f.allowedAPIKey {
 		return &authv1alpha1.AuthenticateExecdResponse{Allowed: false, DenyReason: "invalid api key"}, nil
 	}
+
 	if req.GetNamespace() != "" && (req.GetNamespace() != f.targetNamespace || req.GetWorkspace() != f.targetWorkspace) {
 		return &authv1alpha1.AuthenticateExecdResponse{Allowed: false, DenyReason: "workspace mismatch"}, nil
 	}
+
 	if req.GetNamespace() == "" && req.GetAuthority() != f.allowedAuthority {
 		return &authv1alpha1.AuthenticateExecdResponse{Allowed: false, DenyReason: "unknown host"}, nil
 	}
+
 	return &authv1alpha1.AuthenticateExecdResponse{
 		Allowed:   true,
 		Namespace: f.targetNamespace,
@@ -130,6 +140,7 @@ func (f *fakeDataPlaneAuthPlugin) AuthenticateE2B(
 	req *authv1alpha1.AuthenticateE2BRequest,
 ) (*authv1alpha1.AuthenticateE2BResponse, error) {
 	f.e2bCalls.Add(1)
+
 	if req.GetAccessToken() == testBadPluginToken {
 		return &authv1alpha1.AuthenticateE2BResponse{
 			Allowed:   true,
@@ -137,18 +148,23 @@ func (f *fakeDataPlaneAuthPlugin) AuthenticateE2B(
 			Workspace: testSSHWorkspace,
 		}, nil
 	}
+
 	validToken := req.GetAccessToken() != "" && req.GetAccessToken() == f.allowedAPIKey
+
 	validSig := req.GetPath() == "/files" &&
 		req.GetSignature() != "" &&
 		req.GetSignature() == f.allowedSignature &&
 		req.GetFilePath() == "/workspace/hello.txt" &&
 		req.GetOperation() == "read"
+
 	if !validToken && !validSig {
 		return &authv1alpha1.AuthenticateE2BResponse{Allowed: false, DenyReason: "invalid credential"}, nil
 	}
+
 	if req.GetNamespace() == "" && req.GetAuthority() != f.allowedAuthority {
 		return &authv1alpha1.AuthenticateE2BResponse{Allowed: false, DenyReason: "unknown host"}, nil
 	}
+
 	return &authv1alpha1.AuthenticateE2BResponse{
 		Allowed:   true,
 		Namespace: f.targetNamespace,
@@ -163,6 +179,7 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 	tmp := t.TempDir()
 	homeDir := filepath.Join(tmp, "home")
 	workspaceDir := filepath.Join(tmp, "workspace")
+
 	require.NoError(t, os.MkdirAll(homeDir, 0o755))
 	require.NoError(t, os.MkdirAll(workspaceDir, 0o755))
 
@@ -186,8 +203,11 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 	podSSH := datadssh.NewServer(supervisor, homeDir, workspaceDir)
 	podLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+
 	ctx, cancel := context.WithCancel(context.Background())
+
 	podErrCh := make(chan error, 1)
+
 	go func() {
 		podErrCh <- podSSH.ServeListener(ctx, podLn, datadssh.Config{
 			SPIFFESource:          wsSrc,
@@ -203,7 +223,9 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 
 	grpcLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+
 	grpcServer := grpc.NewServer()
+
 	authv1alpha1.RegisterDataPlaneAuthServiceServer(grpcServer, &fakeDataPlaneAuthPlugin{
 		allowedUser:      "user",
 		allowedAuthority: testAuthority,
@@ -211,9 +233,11 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 		targetNamespace:  testSSHNamespace,
 		targetWorkspace:  testSSHWorkspace,
 	})
+
 	go func() {
 		_ = grpcServer.Serve(grpcLn)
 	}()
+
 	t.Cleanup(grpcServer.GracefulStop)
 
 	_, _, failClosedErr := gateway.DialGRPCDataPlaneAuthenticator(grpcLn.Addr().String(), 3*time.Second, "")
@@ -225,6 +249,7 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 
 	gwHostKey, err := sshproto.GenerateEd25519Signer()
 	require.NoError(t, err)
+
 	resolver := &mapResolver{
 		targets: map[string]gateway.Target{
 			testSSHTargetKey: {
@@ -248,13 +273,16 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 	unified := gateway.NewUnifiedTLSServer(http.NotFoundHandler(), sshGW)
 	gwLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+
 	gwErrCh := make(chan error, 1)
+
 	go func() {
 		gwErrCh <- unified.ServeListener(ctx, gwLn, &tls.Config{
 			Certificates: []tls.Certificate{edgeTLSKeyPair},
 			NextProtos:   []string{testSSHALPN},
 		})
 	}()
+
 	t.Cleanup(func() {
 		cancel()
 		require.NoError(t, <-gwErrCh)
@@ -273,6 +301,7 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 		if dialErr != nil {
 			return nil, dialErr
 		}
+
 		c, chans, reqs, sshErr := ssh.NewClientConn(tlsConn, sni, &ssh.ClientConfig{
 			User:            user,
 			Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
@@ -283,6 +312,7 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 			_ = tlsConn.Close()
 			return nil, sshErr
 		}
+
 		return ssh.NewClient(c, chans, reqs), nil
 	}
 
@@ -294,6 +324,7 @@ func TestSSHGatewayWithGRPCPluginAndTLSSNI(t *testing.T) {
 	out, err := sess.Output("echo grpc-sni-ok")
 	require.NoError(t, err)
 	assert.Contains(t, string(out), "grpc-sni-ok")
+
 	_ = sess.Close()
 	_ = client.Close()
 
@@ -343,11 +374,15 @@ func TestHTTPGatewayWithGRPCAuthExecdAndE2B(t *testing.T) {
 
 	grpcLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+
 	grpcServer := grpc.NewServer()
+
 	authv1alpha1.RegisterDataPlaneAuthServiceServer(grpcServer, plugin)
+
 	go func() {
 		_ = grpcServer.Serve(grpcLn)
 	}()
+
 	t.Cleanup(grpcServer.GracefulStop)
 
 	grpcAuth, grpcConn, err := gateway.DialGRPCDataPlaneAuthenticator(
@@ -380,19 +415,26 @@ func TestHTTPGatewayWithGRPCAuthExecdAndE2B(t *testing.T) {
 
 	doReq := func(method, url, host string, headers map[string]string) (int, string) {
 		t.Helper()
+
 		req, reqErr := http.NewRequestWithContext(context.Background(), method, url, nil)
 		require.NoError(t, reqErr)
+
 		if host != "" {
 			req.Host = host
 		}
+
 		for k, v := range headers {
 			req.Header.Set(k, v)
 		}
+
 		resp, doErr := http.DefaultClient.Do(req)
 		require.NoError(t, doErr)
+
 		defer func() { _ = resp.Body.Close() }()
+
 		body, readErr := io.ReadAll(resp.Body)
 		require.NoError(t, readErr)
+
 		return resp.StatusCode, string(body)
 	}
 

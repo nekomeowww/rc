@@ -40,9 +40,11 @@ func (a *Actor) checkComplete() error {
 	if a.Driver == nil {
 		return errors.New("missing field `driver`")
 	}
+
 	if a.Workspace != nil && a.Workspace.Path == nil {
 		return errors.New("workspace: missing field `path`")
 	}
+
 	if a.Network != nil {
 		for _, name := range sortedKeys(a.Network.Services) {
 			if a.Network.Services[name].URL == nil {
@@ -50,6 +52,7 @@ func (a *Actor) checkComplete() error {
 			}
 		}
 	}
+
 	return nil
 }
 
@@ -97,6 +100,7 @@ func (s Seed) MarshalJSON() ([]byte, error) {
 	case s.String != nil && s.Int == nil:
 		return json.Marshal(*s.String)
 	}
+
 	return nil, errors.New("a seed sets exactly one of Int and String")
 }
 
@@ -110,7 +114,9 @@ func (s *Seed) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(data, &text); err != nil {
 			return err
 		}
+
 		*s = Seed{String: &text}
+
 		return nil
 	case '0':
 		var n uint64
@@ -119,6 +125,7 @@ func (s *Seed) UnmarshalJSON(data []byte) error {
 			return nil
 		}
 	}
+
 	return fmt.Errorf("invalid seed %s: expected a non-negative integer or a string", data)
 }
 

@@ -41,6 +41,7 @@ func (s *Server) handleSession(sess charmssh.Session) {
 		cmd  string
 		args []string
 	)
+
 	if rawCmd := strings.TrimSpace(sess.RawCommand()); rawCmd != "" {
 		cmd, args = execShellCommand(rawCmd)
 	} else {
@@ -50,17 +51,21 @@ func (s *Server) handleSession(sess charmssh.Session) {
 	envs := parseSessionEnv(sess.Environ())
 	ptyReq, hasPTY := sess.Context().Value(ctxKeyPTYReq).(charmssh.Pty)
 	winCh, _ := sess.Context().Value(ctxKeyWinCh).(<-chan charmssh.Window)
+
 	var (
 		ptyCols uint16 = 80
 		ptyRows uint16 = 24
 	)
+
 	if hasPTY {
 		if ptyReq.Window.Width > 0 {
 			ptyCols = uint16(min(ptyReq.Window.Width, 65535))
 		}
+
 		if ptyReq.Window.Height > 0 {
 			ptyRows = uint16(min(ptyReq.Window.Height, 65535))
 		}
+
 		if ptyReq.Term != "" {
 			envs[envTerm] = ptyReq.Term
 		} else if envs[envTerm] == "" {
@@ -84,12 +89,15 @@ func (s *Server) handleSession(sess charmssh.Session) {
 	if err != nil {
 		_, _ = fmt.Fprintf(sess.Stderr(), "start process: %v\n", err)
 		_ = sess.Exit(127)
+
 		return
 	}
 	defer sub.Close()
 
 	sigCh := make(chan charmssh.Signal, 4)
+
 	sess.Signals(sigCh)
+
 	defer sess.Signals(nil)
 
 	go s.watchSessionControl(sessCtx, info.PID, winCh, sigCh, hasPTY)
@@ -112,6 +120,7 @@ func (s *Server) handleSession(sess charmssh.Session) {
 				_ = sess.Exit(normalizeExitCode(sub.Outcome().ExitCode))
 				return
 			}
+
 			if writeErr := writeSessionChunk(sess, chunk, hasPTY); writeErr != nil {
 				_, _ = s.supervisor.Stop(info.ID)
 				return
@@ -119,7 +128,9 @@ func (s *Server) handleSession(sess charmssh.Session) {
 		case <-sub.Exit():
 			drainSessionChunks(sess, sub.Chunks(), hasPTY)
 			s.supervisor.Touch(time.Now())
+
 			_ = sess.Exit(normalizeExitCode(sub.Outcome().ExitCode))
+
 			return
 		}
 	}
@@ -141,6 +152,7 @@ func (s *Server) watchSessionControl(
 				winCh = nil
 				continue
 			}
+
 			if hasPTY && win.Width > 0 && win.Height > 0 {
 				cols := uint16(min(win.Width, 65535))
 				rows := uint16(min(win.Height, 65535))
@@ -151,6 +163,7 @@ func (s *Server) watchSessionControl(
 				sigCh = nil
 				continue
 			}
+
 			if force, valid := mapSSHSignal(string(sig)); valid {
 				_ = s.supervisor.SendDataPlaneSignal(pid, "", force)
 			}
@@ -160,18 +173,22 @@ func (s *Server) watchSessionControl(
 
 func (s *Server) copySessionInput(sess charmssh.Session, pid uint32, hasPTY bool) {
 	buf := make([]byte, 32*1024)
+
 	for {
 		n, readErr := sess.Read(buf)
 		if n > 0 {
 			s.supervisor.Touch(time.Now())
+
 			if writeErr := s.supervisor.SendDataPlaneInput(pid, "", buf[:n]); writeErr != nil {
 				return
 			}
 		}
+
 		if readErr != nil {
 			if !hasPTY {
 				_ = s.supervisor.CloseDataPlaneStdin(pid, "")
 			}
+
 			return
 		}
 	}
@@ -181,11 +198,14 @@ func writeSessionChunk(sess charmssh.Session, chunk rckube.DataPlaneChunk, hasPT
 	if len(chunk.Data) == 0 {
 		return nil
 	}
+
 	if chunk.Kind == rckube.DataPlaneStreamStderr && !hasPTY {
 		_, err := sess.Stderr().Write(chunk.Data)
 		return err
 	}
+
 	_, err := sess.Write(chunk.Data)
+
 	return err
 }
 
@@ -196,6 +216,7 @@ func drainSessionChunks(sess charmssh.Session, chunks <-chan rckube.DataPlaneChu
 			if !ok {
 				return
 			}
+
 			if err := writeSessionChunk(sess, chunk, hasPTY); err != nil {
 				return
 			}
@@ -207,13 +228,16 @@ func drainSessionChunks(sess charmssh.Session, chunks <-chan rckube.DataPlaneChu
 
 func parseSessionEnv(entries []string) map[string]string {
 	envs := make(map[string]string, len(entries))
+
 	for _, entry := range entries {
 		name, value, ok := strings.Cut(entry, "=")
 		if !ok || !isValidEnvVar(name, value) {
 			continue
 		}
+
 		envs[name] = value
 	}
+
 	return envs
 }
 
@@ -225,9 +249,11 @@ func defaultShellCommand() (string, []string) {
 	if runtime.GOOS == osWindows {
 		return "cmd.exe", nil
 	}
+
 	if _, err := os.Stat("/bin/bash"); err == nil {
 		return "/bin/bash", []string{"-l"}
 	}
+
 	return "/bin/sh", nil
 }
 
@@ -235,6 +261,7 @@ func execShellCommand(command string) (string, []string) {
 	if runtime.GOOS == osWindows {
 		return "cmd.exe", []string{"/C", command}
 	}
+
 	return "/bin/sh", []string{"-c", command}
 }
 
@@ -253,5 +280,6 @@ func normalizeExitCode(code int32) int {
 	if code < 0 {
 		return 255
 	}
+
 	return int(code)
 }

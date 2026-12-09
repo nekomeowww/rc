@@ -23,9 +23,11 @@ const (
 
 func TestResolveOwnsOSPlacement(t *testing.T) {
 	t.Parallel()
+
 	selector := map[string]string{"pool": "desktop"}
 	runtime, err := Resolve(Target{OS: corev1.Windows, Placement: Placement{NodeSelector: selector}})
 	require.NoError(t, err)
+
 	selector["pool"] = "changed"
 
 	pod, err := runtime.TranscriptReaderPod(TranscriptPodIntent{
@@ -43,14 +45,17 @@ func TestResolveOwnsOSPlacement(t *testing.T) {
 
 func TestResolveRejectsPlacementConflict(t *testing.T) {
 	t.Parallel()
+
 	_, err := Resolve(Target{OS: corev1.Windows, Placement: Placement{NodeSelector: map[string]string{corev1.LabelOSStable: "linux"}}})
 	require.ErrorIs(t, err, ErrPlacementConflict)
 }
 
 func TestWindowsWorkspacePodIsRenderedOnce(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Windows})
 	require.NoError(t, err)
+
 	action := lifecycle.Action{Script: `New-Item -ItemType Directory C:\workspace\app`}
 	pod, err := runtime.WorkspacePod(WorkspacePodIntent{
 		Metadata: metav1.ObjectMeta{Name: testProcessName}, Image: testWindowsImage, HomeClaim: testProcessName,
@@ -72,8 +77,10 @@ func TestWindowsWorkspacePodIsRenderedOnce(t *testing.T) {
 
 func TestDarwinWorkspacePodUsesVMProviderContract(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: Darwin, Placement: Placement{Tolerations: []corev1.Toleration{{Key: "virtual-kubelet.io/provider", Value: "macos-vz", Operator: corev1.TolerationOpEqual, Effect: corev1.TaintEffectNoSchedule}}}})
 	require.NoError(t, err)
+
 	action := lifecycle.Action{Command: []string{"xcodebuild", "-version"}}
 	pod, err := runtime.WorkspacePod(WorkspacePodIntent{
 		Metadata: metav1.ObjectMeta{Name: "xcode", Namespace: "development"}, Image: "example/macos:26.3",
@@ -110,8 +117,10 @@ func TestDarwinWorkspacePodUsesVMProviderContract(t *testing.T) {
 
 func TestProcessCompilesLogicalRequest(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Windows})
 	require.NoError(t, err)
+
 	request := runtime.Process(ProcessIntent{
 		ID: testProcessName, Command: []string{"electron.exe"}, AgentProfile: &AgentProfile{Type: "codex"}, ExposeCredentials: true,
 	})
@@ -125,6 +134,7 @@ func TestProcessCompilesLogicalRequest(t *testing.T) {
 
 func TestWorkspacePodSetsPriorityClassOnlyWhenRequested(t *testing.T) {
 	t.Parallel()
+
 	for _, osName := range []corev1.OSName{
 		corev1.Linux,
 		corev1.Windows,
@@ -136,6 +146,7 @@ func TestWorkspacePodSetsPriorityClassOnlyWhenRequested(t *testing.T) {
 			requirements := require.New(t)
 			runtime, err := Resolve(Target{OS: osName})
 			requirements.NoError(err)
+
 			intent := WorkspacePodIntent{
 				Metadata:     metav1.ObjectMeta{Name: testProcessName},
 				Image:        testWindowsImage,
@@ -158,6 +169,7 @@ func TestWorkspacePodSetsPriorityClassOnlyWhenRequested(t *testing.T) {
 
 func TestWorkspacePodPassesServicesToSupervisor(t *testing.T) {
 	t.Parallel()
+
 	services := []processruntime.Service{
 		{
 			Name:            "agent",
@@ -191,6 +203,7 @@ func TestWorkspacePodPassesServicesToSupervisor(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
+
 			runtime, err := Resolve(Target{OS: testCase.os})
 			require.NoError(t, err)
 			pod, err := runtime.WorkspacePod(WorkspacePodIntent{
@@ -202,13 +215,16 @@ func TestWorkspacePodPassesServicesToSupervisor(t *testing.T) {
 				RCKubeImage:        testRCKubeImage,
 			})
 			require.NoError(t, err)
+
 			container := pod.Spec.Containers[0]
 			index := -1
+
 			for position, argument := range container.Args {
 				if argument == servicesArgument {
 					index = position
 				}
 			}
+
 			require.NotEqual(t, -1, index, "rc-kube serve receives the services argument")
 			require.Less(t, index+1, len(container.Args))
 			decoded, err := processruntime.DecodeServices(container.Args[index+1])
@@ -222,6 +238,7 @@ func TestWorkspacePodPassesServicesToSupervisor(t *testing.T) {
 
 func TestEditorPodHasNoPriorityClass(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{})
 	require.NoError(t, err)
 
@@ -238,6 +255,7 @@ func TestEditorPodHasNoPriorityClass(t *testing.T) {
 
 func TestWorkspacePodWithoutServicesIsUnchanged(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
 	pod, err := runtime.WorkspacePod(WorkspacePodIntent{
@@ -247,6 +265,7 @@ func TestWorkspacePodWithoutServicesIsUnchanged(t *testing.T) {
 		RCKubeImage: testRCKubeImage,
 	})
 	require.NoError(t, err)
+
 	container := pod.Spec.Containers[0]
 	assert.NotContains(t, container.Args, servicesArgument)
 	assert.Nil(t, container.Env)
@@ -254,6 +273,7 @@ func TestWorkspacePodWithoutServicesIsUnchanged(t *testing.T) {
 
 func TestDarwinWorkspacePodRejectsServices(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: Darwin})
 	require.NoError(t, err)
 	_, err = runtime.WorkspacePod(WorkspacePodIntent{
@@ -283,6 +303,7 @@ func TestShellQuotingInPodScripts(t *testing.T) {
 
 	t.Run("quotes Darwin postStart metacharacters for POSIX sh", func(t *testing.T) {
 		t.Parallel()
+
 		runtime := Runtime{
 			os: Darwin,
 			layout: layout{
@@ -325,6 +346,7 @@ func TestShellQuotingInPodScripts(t *testing.T) {
 
 	t.Run("quotes EnvironmentEditorPod sudoers rule for POSIX sh", func(t *testing.T) {
 		t.Parallel()
+
 		runtime, err := Resolve(Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
@@ -337,12 +359,14 @@ func TestShellQuotingInPodScripts(t *testing.T) {
 		require.NoError(t, err)
 
 		var sudoers *corev1.Container
+
 		for i := range pod.Spec.InitContainers {
 			if pod.Spec.InitContainers[i].Name == sudoersContainerName {
 				sudoers = &pod.Spec.InitContainers[i]
 				break
 			}
 		}
+
 		require.NotNil(t, sudoers)
 		require.Len(t, sudoers.Args, 1)
 		assert.Contains(t, sudoers.Args[0], shellescape.Quote(sudoersRule))

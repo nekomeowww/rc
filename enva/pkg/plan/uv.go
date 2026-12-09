@@ -47,23 +47,30 @@ func computeUVUnit(fsys fs.FS, dir string) (*Unit, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if _, ok := inputs[python.UVLockFile]; !ok {
 		return nil, nil
 	}
 
 	var project uvProject
+
 	data, _, err := detect.ReadFile(fsys, path.Join(dir, python.ProjectFile))
 	if err != nil {
 		return nil, err
 	}
+
 	if _, err := toml.Decode(string(data), &project); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", python.ProjectFile, err)
 	}
+
 	uv := project.Tool.UV
+
 	packaged := project.BuildSystem != nil
+
 	if uv.Package != nil {
 		packaged = *uv.Package
 	}
+
 	local := packaged || uv.Workspace != nil || hasLocalSource(uv.Sources)
 
 	return &Unit{
@@ -88,6 +95,7 @@ func hasLocalSource(sources map[string]any) bool {
 		if isLocal(source) {
 			return true
 		}
+
 		list, _ := source.([]map[string]any)
 		for _, s := range list {
 			if isLocal(s) {

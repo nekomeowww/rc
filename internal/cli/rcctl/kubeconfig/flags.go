@@ -63,20 +63,25 @@ func (flags *Flags) ResolveWithIdentity() (*rest.Config, string, string, error) 
 		if clientcmd.IsEmptyConfig(err) {
 			return nil, "", "", errors.New("no Kubernetes configuration found; set --kubeconfig or KUBECONFIG")
 		}
+
 		return nil, "", "", fmt.Errorf("load Kubernetes configuration: %w", err)
 	}
+
 	namespace, _, err := loader.Namespace()
 	if err != nil {
 		return nil, "", "", fmt.Errorf("resolve Kubernetes namespace: %w", err)
 	}
+
 	rawConfig, err := loader.RawConfig()
 	if err != nil {
 		return nil, "", "", fmt.Errorf("resolve Kubernetes context identity: %w", err)
 	}
+
 	contextName := flags.context
 	if contextName == "" {
 		contextName = rawConfig.CurrentContext
 	}
+
 	if contextName == "" {
 		contextName = "default"
 	}

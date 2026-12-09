@@ -84,15 +84,19 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir, runtimeUser
 	if homeDir == "" && supervisor != nil {
 		homeDir = supervisor.HomeDir()
 	}
+
 	if homeDir == "" {
 		homeDir, _ = os.UserHomeDir()
 	}
+
 	if workspaceDir == "" && supervisor != nil {
 		workspaceDir = supervisor.WorkspaceDir()
 	}
+
 	if workspaceDir == "" {
 		workspaceDir = homeDir
 	}
+
 	if runtimeUser == "" {
 		if current, err := user.Current(); err == nil {
 			runtimeUser = current.Username
@@ -140,6 +144,7 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir, runtimeUser
 	reg.ApplyTo(e)
 
 	s.echo = e
+
 	return s
 }
 
@@ -153,10 +158,12 @@ func (s *Server) Serve(ctx context.Context, cfg Config) error {
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = (&net.TCPAddr{Port: execd.DefaultPort}).String()
 	}
+
 	listener, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return fmt.Errorf("listen on execd address %s: %w", cfg.ListenAddr, err)
 	}
+
 	return s.ServeListener(ctx, listener, cfg)
 }
 
@@ -164,12 +171,15 @@ func (s *Server) Serve(ctx context.Context, cfg Config) error {
 func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg Config) error {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
+
 	if !cfg.Insecure {
 		if cfg.SPIFFESource == nil || cfg.AllowedClientSPIFFEID.IsZero() {
 			return errors.New("execd mTLS requires SPIFFESource and AllowedClientSPIFFEID")
 		}
+
 		tlsConfig := providerspiffe.MTLSServerConfig(cfg.SPIFFESource, cfg.AllowedClientSPIFFEID, nil)
 		listener = tls.NewListener(listener, tlsConfig)
+
 		protocols.SetHTTP2(true)
 	} else {
 		protocols.SetUnencryptedHTTP2(true)
@@ -184,6 +194,7 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 	stop := context.AfterFunc(ctx, func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+
 		_ = httpServer.Shutdown(shutdownCtx)
 	})
 	defer stop()
@@ -192,19 +203,23 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 	if errors.Is(err, http.ErrServerClosed) || ctx.Err() != nil {
 		return nil
 	}
+
 	return err
 }
 
 func (s *Server) activityMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		c.Response().Header().Set(execd.VersionHeader, execd.Version)
+
 		isPing := c.Request().Method == http.MethodGet && c.Request().URL.Path == "/ping"
 		if !isPing && s.supervisor != nil {
 			s.supervisor.Touch(time.Now())
+
 			defer func() {
 				s.supervisor.Touch(time.Now())
 			}()
 		}
+
 		return next(c)
 	}
 }
@@ -218,11 +233,14 @@ func (s *Server) resolvePath(raw string) string {
 	if raw == "" || raw == "~" {
 		return s.homeDir
 	}
+
 	if rest, ok := strings.CutPrefix(raw, "~/"); ok {
 		return filepath.Clean(filepath.Join(s.homeDir, rest))
 	}
+
 	if filepath.IsAbs(raw) {
 		return filepath.Clean(raw)
 	}
+
 	return filepath.Clean(filepath.Join(s.workspaceDir, raw))
 }

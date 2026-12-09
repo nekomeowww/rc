@@ -33,11 +33,12 @@ import (
 )
 
 // writeTestFile writes content to path under root, creating its directory.
-func writeTestFile(t testing.TB, root, path, content string) {
-	t.Helper()
+func writeTestFile(tb testing.TB, root, path, content string) {
+	tb.Helper()
+
 	full := filepath.Join(root, filepath.FromSlash(path))
-	require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
-	require.NoError(t, os.WriteFile(full, []byte(content), 0o644))
+	require.NoError(tb, os.MkdirAll(filepath.Dir(full), 0o755))
+	require.NoError(tb, os.WriteFile(full, []byte(content), 0o644))
 }
 
 // change is the fsproposal.Change of path under root.
@@ -81,9 +82,11 @@ func TestSessionTrackingComputeChanges(t *testing.T) {
 		changes, err := tracking.ComputeChanges(baseline)
 
 		require.NoError(t, err)
+
 		for _, c := range changes.Changes {
 			require.NoError(t, c.Validate(), "emitted change %+v must be a valid container path", c)
 		}
+
 		assert.Equal(t, []fsproposal.Change{
 			change(home, ".bashrc", fsproposal.ChangeKindModify),
 			change(home, "dotfiles/vimrc", fsproposal.ChangeKindCreate),
@@ -114,6 +117,7 @@ func TestSessionTrackingComputeChanges(t *testing.T) {
 		home := newTrackedHome(t)
 		prefix, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
+
 		tracking := NewSessionTracking(home, WithTrackedPrefix(prefix))
 		baseline := tracking.TakeSnapshot()
 
@@ -122,22 +126,27 @@ func TestSessionTrackingComputeChanges(t *testing.T) {
 		changes, err := tracking.ComputeChanges(baseline)
 
 		require.NoError(t, err)
+
 		for _, c := range changes.Changes {
 			require.NoError(t, c.Validate(), "emitted change %+v must be a valid container path", c)
 		}
+
 		assert.Equal(t, []fsproposal.Change{change(prefix, "pixi.toml", fsproposal.ChangeKindCreate)}, changes.Changes)
 	})
 
 	t.Run("skips what it cannot read and reports it", func(t *testing.T) {
 		t.Parallel()
+
 		if runtime.GOOS == runtimeOSWindows || os.Geteuid() == 0 {
 			t.Skip("permissions do not stop root, and Windows does not use mode bits")
 		}
+
 		home := newTrackedHome(t)
 		locked := filepath.Join(home, "locked")
 		writeTestFile(t, home, "locked/secret", "s")
 		require.NoError(t, os.Chmod(locked, 0o000))
 		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
 		tracking := NewSessionTracking(home)
 		baseline := tracking.TakeSnapshot()
 
@@ -152,6 +161,7 @@ func TestSessionTrackingComputeChanges(t *testing.T) {
 		home := newTrackedHome(t)
 		tracking := NewSessionTracking(home)
 		baseline := tracking.TakeSnapshot()
+
 		for index := range maxChanges + 2 {
 			writeTestFile(t, home, fmt.Sprintf("many/f%04d", index), "x")
 		}
@@ -199,27 +209,36 @@ func TestSessionTrackingOnALargeHome(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes 50,000 files")
 	}
+
 	if runtime.GOOS == runtimeOSWindows {
 		t.Skip("only Linux editor Pods track edit sessions")
 	}
+
 	home := t.TempDir()
+
 	for directory := range 500 {
 		for file := range 100 {
 			writeTestFile(t, home, fmt.Sprintf("d%03d/f%03d", directory, file), "x")
 		}
 	}
+
 	tracking := NewSessionTracking(home)
 	path := filepath.Join(t.TempDir(), "baseline.gob")
 
 	start := time.Now()
+
 	require.NoError(t, tracking.TakeSnapshot().Save(path))
+
 	begin := time.Since(start)
+
 	writeTestFile(t, home, "d000/new", "y")
+
 	start = time.Now()
 	baseline, err := ReadRootSnapshot(path)
 	require.NoError(t, err)
 	changes, err := tracking.ComputeChanges(baseline)
 	require.NoError(t, err)
+
 	end := time.Since(start)
 
 	// The timings depend on the machine, so they are logged, not asserted.
@@ -295,6 +314,7 @@ func TestSessionTrackingToContainerAbs(t *testing.T) {
 	for _, tc := range cases {
 		got, ok := toContainerAbs(tc.input)
 		assert.Equal(t, tc.ok, ok, "input %q", tc.input)
+
 		if tc.ok {
 			assert.Equal(t, tc.want, got.String(), "input %q", tc.input)
 		}

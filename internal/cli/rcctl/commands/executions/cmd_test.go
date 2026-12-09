@@ -75,6 +75,7 @@ func TestExecCommandAcceptsDetachFlag(t *testing.T) {
 
 func TestRunAndExecCommandsExposeNPMRegistry(t *testing.T) {
 	t.Parallel()
+
 	for _, tty := range []bool{true, false} {
 		command := newRunCommand(kubeconfig.NewFlags(), tty)
 		require.NotNil(t, command.Flag("npm-registry"), "run and exec share the registry flag")
@@ -83,6 +84,7 @@ func TestRunAndExecCommandsExposeNPMRegistry(t *testing.T) {
 
 func TestNPMRegistryRoutingMatchesWorkspaceLifetime(t *testing.T) {
 	t.Parallel()
+
 	registry := []corev1.EnvVar{
 		{Name: workspaceservice.NPMRegistryEnvironmentName, Value: "https://registry.example.com/"},
 		{Name: workspaceservice.CorepackRegistryEnvironmentName, Value: "https://registry.example.com"},
@@ -119,6 +121,7 @@ func TestNPMRegistryRoutingMatchesWorkspaceLifetime(t *testing.T) {
 
 func TestNPMRegistryRoutingWithoutFlagLeavesEnvironmentUnchanged(t *testing.T) {
 	t.Parallel()
+
 	request := &workspaceservice.RunRequest{Env: []corev1.EnvVar{{Name: "WORKSPACE_DEFAULT", Value: testEnvironmentValue}}}
 	processEnvironment := map[string]string{workspaceservice.NPMRegistryEnvironmentName: "caller-value"}
 
@@ -130,6 +133,7 @@ func TestNPMRegistryRoutingWithoutFlagLeavesEnvironmentUnchanged(t *testing.T) {
 
 func TestRunCleanupFlagsAreExplicit(t *testing.T) {
 	t.Parallel()
+
 	command := newRunCommand(kubeconfig.NewFlags(), true)
 	remove := command.Flag("rm")
 	require.NotNil(t, remove)
@@ -140,9 +144,11 @@ func TestRunCleanupFlagsAreExplicit(t *testing.T) {
 
 func TestExecRejectsWorkspaceCreationFlags(t *testing.T) {
 	t.Parallel()
+
 	for _, flag := range []string{"image", "size", "storage-class", "rm", "retain", "name", "temporary", "idle-timeout", "delete-after-suspended"} {
 		t.Run(flag, func(t *testing.T) {
 			t.Parallel()
+
 			command := newRunCommand(kubeconfig.NewFlags(), false)
 			err := command.ParseFlags([]string{"--" + flag, "value"})
 			require.Error(t, err, "exec cannot provision a Workspace")
@@ -152,6 +158,7 @@ func TestExecRejectsWorkspaceCreationFlags(t *testing.T) {
 
 func TestRuntimePodFlagsOnlyCreateWorkspaces(t *testing.T) {
 	t.Parallel()
+
 	for _, flag := range []string{"pod-label", "pod-annotation", "priority-class"} {
 		t.Run(flag, func(t *testing.T) {
 			t.Parallel()
@@ -163,6 +170,7 @@ func TestRuntimePodFlagsOnlyCreateWorkspaces(t *testing.T) {
 
 func TestExecPreservesCommandArguments(t *testing.T) {
 	t.Parallel()
+
 	command := newRunCommand(kubeconfig.NewFlags(), false)
 	require.NoError(t, command.ParseFlags([]string{"-it", testDevelopmentName, "--", "sh", "-c", "echo hello"}))
 	assert.Equal(t, []string{testDevelopmentName, "--", "sh", "-c", "echo hello"}, command.Flags().Args())
@@ -172,6 +180,7 @@ func TestExecPreservesCommandArguments(t *testing.T) {
 
 func TestExecRejectsMissingCommandBeforeConnecting(t *testing.T) {
 	t.Parallel()
+
 	command := newRunCommand(kubeconfig.NewFlags(), false)
 	command.SetArgs([]string{testDevelopmentName, "--"})
 	require.EqualError(t, command.Execute(), "exec requires WORKSPACE and COMMAND")
@@ -179,6 +188,7 @@ func TestExecRejectsMissingCommandBeforeConnecting(t *testing.T) {
 
 func TestProcessListItemsFiltersAndSortsOldestFirst(t *testing.T) {
 	t.Parallel()
+
 	processes := []workspaceservice.InventoryProcess{
 		inventoryProcess("codex-new", "Running", nil, "codex"),
 		inventoryProcess("process-old", "Running", nil, "codex"),
@@ -202,6 +212,7 @@ func inventoryProcess(id, phase string, exitCode *int32, agent string) workspace
 
 func TestProcessListAndGetCommandsExposeOutputFormats(t *testing.T) {
 	t.Parallel()
+
 	listCommand := newListCommand(kubeconfig.NewFlags())
 	getCommand := newInspectCommand(kubeconfig.NewFlags())
 
@@ -214,8 +225,12 @@ func TestProcessListAndGetCommandsExposeOutputFormats(t *testing.T) {
 
 func TestSelectAgentCredentialsKeepsMixedWorkspaceSetAndSelectsCompatibleCredential(t *testing.T) {
 	t.Parallel()
-	const customAgent = "custom-agent"
-	const customCredential = "custom-credential"
+
+	const (
+		customAgent      = "custom-agent"
+		customCredential = "custom-credential"
+	)
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, configsv1alpha1.AddToScheme(scheme), "register config API types")
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
@@ -240,6 +255,7 @@ func TestSelectAgentCredentialsKeepsMixedWorkspaceSetAndSelectsCompatibleCredent
 
 func TestSelectAgentCredentialsUsesExplicitCredentialForOrdinaryCommand(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, configsv1alpha1.AddToScheme(scheme), "register config API types")
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&configsv1alpha1.AgentCredential{
@@ -258,12 +274,14 @@ func TestSelectAgentCredentialsUsesExplicitCredentialForOrdinaryCommand(t *testi
 
 func TestProcessListFiltersPhase(t *testing.T) {
 	t.Parallel()
+
 	zero := int32(0)
 	processes := []workspaceservice.InventoryProcess{
 		inventoryProcess("running", "Running", nil, ""),
 		inventoryProcess("completed", "Exited", &zero, ""),
 		inventoryProcess("stopped", "Stopped", nil, ""),
 	}
+
 	cases := map[string]struct {
 		options listOptions
 		want    []string
@@ -276,10 +294,12 @@ func TestProcessListFiltersPhase(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+
 			ids := []string{}
 			for _, process := range processListItems(processes, tc.options) {
 				ids = append(ids, process.ID)
 			}
+
 			assert.Equal(t, tc.want, ids)
 		})
 	}
@@ -287,6 +307,7 @@ func TestProcessListFiltersPhase(t *testing.T) {
 
 func TestExecutionCommandsRejectRemovedCredentialAlias(t *testing.T) {
 	t.Parallel()
+
 	for _, createWorkspace := range []bool{true, false} {
 		cmd := newRunCommand(kubeconfig.NewFlags(), createWorkspace)
 		err := cmd.ParseFlags([]string{"--dangerously-include-credentials", "credential"})
@@ -304,10 +325,12 @@ func TestRunRejectsConflictingRetentionBeforeConnecting(t *testing.T) {
 
 func TestRunLifecycleNotice(t *testing.T) {
 	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testDevelopmentName}}
 	message := runLifecycleNotice(workspace)
 	assert.Contains(t, message, "retention=Retain")
 	assert.NotContains(t, message, "Warning", "named retention is a supported default")
+
 	workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
 	message = runLifecycleNotice(workspace)
 	assert.Contains(t, message, "retention=DeleteAfterProcessesExit")
@@ -324,6 +347,7 @@ func TestRunRejectsInvalidLifecycleBeforeConnecting(t *testing.T) {
 
 func TestRunFlagsToRetentionPolicy(t *testing.T) {
 	t.Parallel()
+
 	for _, scenario := range []struct {
 		name   string
 		flags  []string
@@ -361,8 +385,10 @@ func TestRunFlagsToWorkspaceClocks(t *testing.T) {
 
 func TestWaitWorkspaceReadyFailsFastWhenAdmissionRejectsWorkspace(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: testDevelopmentName, Namespace: "default"},
 		Status: workspacesv1alpha1.WorkspaceStatus{Conditions: []metav1.Condition{{
@@ -373,6 +399,7 @@ func TestWaitWorkspaceReadyFailsFastWhenAdmissionRejectsWorkspace(t *testing.T) 
 		}}},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
+
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 

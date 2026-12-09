@@ -35,33 +35,41 @@ import (
 // never followed. Owners are not recorded.
 func Pack(output io.Writer, source string) error {
 	source = filepath.Clean(source)
+
 	info, err := os.Lstat(source)
 	if err != nil {
 		return err
 	}
+
 	base := filepath.Base(source)
 	if base == "." || base == string(filepath.Separator) {
 		return fmt.Errorf("copy source %q has no name; name a file or directory inside it", source)
 	}
+
 	writer := tar.NewWriter(output)
 	if !info.IsDir() {
 		if err := packEntry(writer, source, base, info); err != nil {
 			return err
 		}
+
 		return writer.Close()
 	}
+
 	err = filepath.WalkDir(source, func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
+
 		relative, err := filepath.Rel(source, name)
 		if err != nil {
 			return err
 		}
+
 		info, err := entry.Info()
 		if err != nil {
 			return err
 		}
+
 		return packEntry(writer, name, path.Join(base, filepath.ToSlash(relative)), info)
 	})
 	if err != nil {
@@ -73,37 +81,47 @@ func Pack(output io.Writer, source string) error {
 
 func packEntry(writer *tar.Writer, name, archiveName string, info fs.FileInfo) error {
 	link := ""
+
 	switch {
 	case info.Mode()&fs.ModeSymlink != 0:
 		target, err := os.Readlink(name)
 		if err != nil {
 			return err
 		}
+
 		link = target
 	case info.Mode().IsRegular(), info.IsDir():
 	default:
 		return fmt.Errorf("cannot copy %s: only files, directories, and symbolic links are supported", name)
 	}
+
 	header, err := tar.FileInfoHeader(info, link)
 	if err != nil {
 		return err
 	}
+
 	header.Name = archiveName
 	if info.IsDir() {
 		header.Name += "/"
 	}
+
 	header.Uid, header.Gid, header.Uname, header.Gname = 0, 0, "", ""
+
 	header.Format = tar.FormatPAX
+
 	if err := writer.WriteHeader(header); err != nil {
 		return err
 	}
+
 	if !info.Mode().IsRegular() {
 		return nil
 	}
+
 	file, err := os.Open(name)
 	if err != nil {
 		return err
 	}
+
 	_, copyErr := io.Copy(writer, file)
 
 	return errors.Join(copyErr, file.Close())
@@ -116,31 +134,41 @@ func packEntry(writer *tar.Writer, name, archiveName string, info fs.FileInfo) e
 func Unpack(input io.Reader, destination string) error {
 	destination = filepath.Clean(destination)
 	reader := tar.NewReader(input)
+
 	header, err := reader.Next()
 	if errors.Is(err, io.EOF) {
 		return errors.New("copy stream is empty")
 	}
+
 	if err != nil {
 		return err
 	}
+
 	top, _, _ := strings.Cut(strings.TrimSuffix(header.Name, "/"), "/")
+
 	parent, rootName := filepath.Dir(destination), filepath.Base(destination)
+
 	if info, err := os.Stat(destination); err == nil && info.IsDir() {
 		parent, rootName = destination, top
 	}
+
 	root, err := os.OpenRoot(parent)
 	if err != nil {
 		return fmt.Errorf("open copy destination: %w", err)
 	}
+
 	defer func() { _ = root.Close() }()
+
 	for {
 		if err := unpackEntry(root, reader, header, top, rootName); err != nil {
 			return err
 		}
+
 		header, err = reader.Next()
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
+
 		if err != nil {
 			return err
 		}
@@ -149,44 +177,54 @@ func Unpack(input io.Reader, destination string) error {
 
 func unpackEntry(root *os.Root, reader *tar.Reader, header *tar.Header, top, rootName string) error {
 	name := strings.TrimSuffix(header.Name, "/")
+
 	rest, ok := strings.CutPrefix(name, top)
 	if !ok || (rest != "" && !strings.HasPrefix(rest, "/")) {
 		return fmt.Errorf("copy stream entry %q is outside its root %q", header.Name, top)
 	}
+
 	local, err := filepath.Localize(rootName + rest)
 	if err != nil {
 		return fmt.Errorf("copy stream entry %q: %w", header.Name, err)
 	}
+
 	mode := fs.FileMode(header.Mode).Perm()
 	switch header.Typeflag {
 	case tar.TypeDir:
 		if err := root.MkdirAll(local, mode|0o700); err != nil {
 			return err
 		}
+
 		return root.Chmod(local, mode|0o700)
 	case tar.TypeReg:
 		if err := root.MkdirAll(filepath.Dir(local), 0o755); err != nil {
 			return err
 		}
+
 		file, err := root.OpenFile(local, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
 		if err != nil {
 			return err
 		}
+
 		_, copyErr := io.Copy(file, reader)
 		if err := errors.Join(copyErr, file.Close()); err != nil {
 			return err
 		}
+
 		if err := root.Chmod(local, mode); err != nil {
 			return err
 		}
+
 		return root.Chtimes(local, header.ModTime, header.ModTime)
 	case tar.TypeSymlink:
 		if err := root.MkdirAll(filepath.Dir(local), 0o755); err != nil {
 			return err
 		}
+
 		if err := root.Remove(local); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+
 		return root.Symlink(header.Linkname, local)
 	default:
 		return fmt.Errorf("copy stream entry %q has unsupported type %q", header.Name, header.Typeflag)

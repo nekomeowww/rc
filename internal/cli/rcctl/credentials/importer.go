@@ -59,9 +59,11 @@ func (importer *Importer) ImportAgent(ctx context.Context, request ImportAgentRe
 	if !lo.Contains([]configsv1alpha1.AgentType{configsv1alpha1.AgentTypeCodex}, request.Agent) {
 		return ImportResult{}, fmt.Errorf("unsupported agent %q", request.Agent)
 	}
+
 	if len(request.Data) == 0 {
 		return ImportResult{}, errors.New("credential file is empty")
 	}
+
 	if len(request.Data) > corev1.MaxSecretSize {
 		return ImportResult{}, fmt.Errorf("credential file exceeds the Kubernetes Secret limit of %d bytes", corev1.MaxSecretSize)
 	}
@@ -72,12 +74,14 @@ func (importer *Importer) ImportAgent(ctx context.Context, request ImportAgentRe
 			Namespace: request.Namespace,
 		},
 	}
+
 	agentCredentialOperation, err := controllerutil.CreateOrUpdate(ctx, importer.client, agentCredential, func() error {
 		agentCredential.Spec.Agent = request.Agent
 		agentCredential.Spec.SecretKeyRef = configsv1alpha1.SecretKeyReference{
 			Name: codexSecretName,
 			Key:  codexSecretKey,
 		}
+
 		return nil
 	})
 	if err != nil {
@@ -90,13 +94,16 @@ func (importer *Importer) ImportAgent(ctx context.Context, request ImportAgentRe
 			Namespace: request.Namespace,
 		},
 	}
+
 	secretOperation, err := controllerutil.CreateOrUpdate(ctx, importer.client, secret, func() error {
 		if secret.Labels == nil {
 			secret.Labels = make(map[string]string)
 		}
 
 		secret.Labels[managedByLabelName] = managedByRCCTL
+
 		secret.Type = corev1.SecretTypeOpaque
+
 		if secret.Data == nil {
 			secret.Data = make(map[string][]byte)
 		}

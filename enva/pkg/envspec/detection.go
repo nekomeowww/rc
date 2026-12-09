@@ -71,6 +71,7 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 		overlays        = fieldPath("overlays")
 		defaultOverlays int
 	)
+
 	for _, r := range results.FilterByGroup(detect.GroupOverlay) {
 		kind := OverlayKind(r.Name)
 		if missing := slices.DeleteFunc(slices.Clone(kind.RequiredFiles()), func(name string) bool {
@@ -87,6 +88,7 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 					kind,
 				),
 			})
+
 			continue
 		}
 
@@ -100,6 +102,7 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 		if r.EnvName != "" {
 			overlay.Name = r.Name + "-" + r.EnvName
 		}
+
 		if overlay.filesBytes() > MaxOverlayFilesBytes && overlay.LockPath != "" {
 			lock := overlay.Files[overlay.LockPath]
 			omitted = append(omitted, Omission{
@@ -115,7 +118,9 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 			delete(overlay.Files, overlay.LockPath)
 			overlay.LockPath = ""
 		}
+
 		spec.Overlays = append(spec.Overlays, overlay)
+
 		if r.EnvName == "" {
 			defaultOverlays++
 		}
@@ -125,10 +130,12 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 		toolManager ToolManager
 		plugins     map[string]string
 	)
+
 	if managers := results.FilterByGroup(detect.GroupToolManager); len(managers) > 0 {
 		toolManager = ToolManager(managers[0].Name)
 		plugins = managers[0].Plugins
 	}
+
 	platforms := []string{
 		o.platform.OS.String(),
 		o.platform.OS.String() + "/" + o.platform.Arch.String(),
@@ -136,12 +143,14 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 
 	tools := make(map[string]string)
 	seen := make(map[string]bool)
+
 	for _, r := range results.FilterByGroup(detect.GroupTool) {
 		// A tool is ignored because the default environment of an overlay
 		// provides it, which holds only while that overlay is in the spec.
 		if (r.Ignored != "" && defaultOverlays > 0) || r.ResolvedAtBuild {
 			continue
 		}
+
 		if len(r.Platforms) > 0 && !slices.ContainsFunc(r.Platforms, func(p string) bool {
 			return slices.Contains(platforms, p)
 		}) {
@@ -153,10 +162,13 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 		if !ok {
 			key = r.Name
 		}
+
 		if seen[key] {
 			continue
 		}
+
 		seen[key] = true
+
 		if source, ok := plugins[r.Name]; ok {
 			omitted = append(omitted, Omission{
 				Field: fieldPath("userSpace").Field("tools").Key(r.Name).String(),
@@ -166,8 +178,10 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 					source,
 				),
 			})
+
 			continue
 		}
+
 		tools[r.Name] = r.Version
 	}
 
@@ -181,6 +195,7 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
+
 	if len(omitted) > 0 {
 		return spec, &IncompleteError{
 			Omissions: omitted,

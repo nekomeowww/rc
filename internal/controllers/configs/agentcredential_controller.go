@@ -30,6 +30,7 @@ import (
 // AgentCredentialReconciler reconciles a AgentCredential object
 type AgentCredentialReconciler struct {
 	client.Client
+
 	Scheme *runtime.Scheme
 }
 

@@ -106,6 +106,7 @@ type State struct {
 // It never contains environment values or credential data.
 type HistoryEntry struct {
 	State
+
 	Command          []string   `json:"command"`
 	WorkingDirectory string     `json:"workingDirectory,omitempty"`
 	TTY              bool       `json:"tty,omitempty"`

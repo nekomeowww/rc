@@ -28,12 +28,15 @@ func exclusiveWriter(existing []Holder, candidate Holder) []Holder {
 	if candidate.Mode != write {
 		return nil
 	}
+
 	var blocking []Holder
+
 	for _, holder := range existing {
 		if holder.Mode == write {
 			blocking = append(blocking, holder)
 		}
 	}
+
 	return blocking
 }
 
@@ -43,9 +46,11 @@ func owner(name string) *corev1.ConfigMap {
 
 func testScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, coordinationv1.AddToScheme(scheme))
+
 	return scheme
 }
 
@@ -64,7 +69,9 @@ func annotationStore(c client.Client, target *corev1.ConfigMap) AnnotationStore 
 func TestAcquireLosesCASRaceToClose(t *testing.T) {
 	target := owner("target")
 	injected := false
+
 	var store AnnotationStore
+
 	kube := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(target).WithInterceptorFuncs(interceptor.Funcs{
 		Patch: func(
 			ctx context.Context,
@@ -88,6 +95,7 @@ func TestAcquireLosesCASRaceToClose(t *testing.T) {
 				require.NoError(t, err)
 				require.Empty(t, remaining)
 			}
+
 			return c.Patch(ctx, obj, patch, opts...)
 		},
 	}).Build()
@@ -119,6 +127,7 @@ func TestAdmittedHolderSurvivesCloseUntilRelease(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, result.Admitted, "a closed set admits nothing new")
 	assert.True(t, result.Held, "the existing holder still holds its mode")
+
 	replacement := consumer
 	replacement.UID = "replacement-uid"
 	require.NoError(t, Release(t.Context(), store, replacement.Key()))
@@ -156,8 +165,11 @@ func TestConcurrentWritersAdmitExactlyOne(t *testing.T) {
 		Key:        client.ObjectKey{Namespace: "test", Name: "gate"},
 		Annotation: testAnnotation,
 	}
+
 	var workers sync.WaitGroup
+
 	winners := make(chan string, 2)
+
 	first, second := "first", "second"
 	for _, name := range []string{first, second} {
 		workers.Go(func() {
@@ -165,21 +177,26 @@ func TestConcurrentWritersAdmitExactlyOne(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
+
 			if result.Admitted {
 				winners <- name
 			}
 		})
 	}
+
 	workers.Wait()
 	close(winners)
+
 	admitted := make([]string, 0, 2)
 	for name := range winners {
 		admitted = append(admitted, name)
 	}
+
 	require.Len(t, admitted, 1, "the Lease create and update race must admit one writer")
 	reader, err := Acquire(t.Context(), store, HolderFor("ConfigMap", owner("reader"), read), exclusiveWriter)
 	require.NoError(t, err)
 	assert.True(t, reader.Admitted, "readers coexist with the writer")
+
 	loser := map[string]string{first: second, second: first}[admitted[0]]
 	blocked, err := Acquire(t.Context(), store, HolderFor("ConfigMap", owner(loser), write), exclusiveWriter)
 	require.NoError(t, err)
@@ -199,12 +216,14 @@ func TestConcurrentWritersAdmitExactlyOne(t *testing.T) {
 func TestSweepRemovesOnlyStaleHolders(t *testing.T) {
 	target := owner("target")
 	kube := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(target).Build()
+
 	store := annotationStore(kube, target)
 	for _, name := range []string{"gone", "live"} {
 		result, err := Acquire(t.Context(), store, HolderFor("ConfigMap", owner(name), read), exclusiveWriter)
 		require.NoError(t, err)
 		require.True(t, result.Admitted)
 	}
+
 	removed, err := Sweep(t.Context(), store, func(h Holder) (bool, error) { return h.Name == "gone", nil })
 	require.NoError(t, err)
 	require.Len(t, removed, 1)
@@ -222,6 +241,7 @@ func TestSaveDropsLegacyAnnotations(t *testing.T) {
 	store := annotationStore(kube, target)
 	_, err := Acquire(t.Context(), store, HolderFor("ConfigMap", owner("consumer"), read), exclusiveWriter)
 	require.NoError(t, err)
+
 	current := new(corev1.ConfigMap)
 	require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(target), current))
 	assert.NotContains(t, current.Annotations, "example.test/legacy")

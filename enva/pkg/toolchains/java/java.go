@@ -91,18 +91,22 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	maven, err := detect.FindFirst(fsys, MavenFiles...)
 	if err != nil {
 		return nil, err
 	}
+
 	versionFile, err := versionfile.Read(fsys, VersionFile)
 	if err != nil {
 		return nil, err
 	}
+
 	sdkman, _, err := detect.ReadFile(fsys, SDKManFile)
 	if err != nil {
 		return nil, err
 	}
+
 	sdkmanJava := sdkmanVersion(string(sdkman), Name)
 
 	signal := cmp.Or(gradle, maven, sourceOf(versionFile, VersionFile), sourceOf(sdkmanJava, SDKManFile))
@@ -114,15 +118,18 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		results   []detect.Result
 		legacyJDK string
 	)
+
 	switch {
 	case gradle != "":
 		tool, err := gradleTool(fsys, gradle)
 		if err != nil {
 			return nil, err
 		}
+
 		if major, err := strconv.Atoi(tool.Version); err == nil && major <= 5 {
 			legacyJDK = legacyGradleJDK
 		}
+
 		results = append(results, tool)
 	case maven != "":
 		results = append(results, detect.Tool(MavenName, detect.VersionSource{
@@ -164,6 +171,7 @@ func gradleTool(fsys fs.FS, signal string) (detect.Result, error) {
 	if err != nil {
 		return detect.Result{}, err
 	}
+
 	var version string
 	if match := wrapperPattern.FindStringSubmatch(string(data)); match != nil {
 		version = match[1]
@@ -196,6 +204,7 @@ func sdkmanVersion(sdkmanrc, name string) string {
 		if !ok || strings.TrimSpace(key) != name {
 			continue
 		}
+
 		major, _, _ := strings.Cut(versionfile.FindNumber(value), ".")
 
 		return major

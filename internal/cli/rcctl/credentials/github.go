@@ -3,6 +3,7 @@ package credentials
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -40,27 +41,30 @@ type GitHubImportResult struct {
 func (importer *Importer) ImportGitHub(ctx context.Context, request ImportGitHubRequest) (GitHubImportResult, error) {
 	hostname := strings.TrimSpace(request.Hostname)
 	if hostname == "" {
-		return GitHubImportResult{}, fmt.Errorf("GitHub hostname must not be empty")
+		return GitHubImportResult{}, errors.New("GitHub hostname must not be empty")
 	}
+
 	if strings.ContainsAny(hostname, "/?#") {
 		return GitHubImportResult{}, fmt.Errorf("invalid GitHub hostname %q", hostname)
 	}
 
 	token := strings.TrimSpace(request.Token)
 	if token == "" {
-		return GitHubImportResult{}, fmt.Errorf("GitHub token must not be empty")
+		return GitHubImportResult{}, errors.New("GitHub token must not be empty")
 	}
 
 	credentialName := request.Name
 	if credentialName == "" {
 		var err error
+
 		credentialName, err = githubCredentialName(hostname)
 		if err != nil {
 			return GitHubImportResult{}, err
 		}
 	}
-	if errors := validation.IsDNS1123Subdomain(credentialName); len(errors) > 0 {
-		return GitHubImportResult{}, fmt.Errorf("invalid Credential name %q: %s", credentialName, errors[0])
+
+	if errs := validation.IsDNS1123Subdomain(credentialName); len(errs) > 0 {
+		return GitHubImportResult{}, fmt.Errorf("invalid Credential name %q: %s", credentialName, errs[0])
 	}
 
 	secretName := credentialName + "-auth"
@@ -74,6 +78,7 @@ func (importer *Importer) ImportGitHub(ctx context.Context, request ImportGitHub
 			Namespace: request.Namespace,
 		},
 	}
+
 	credentialOperation, err := controllerutil.CreateOrUpdate(ctx, importer.client, credential, func() error {
 		credential.Spec = configsv1alpha1.CredentialSpec{
 			Type: configsv1alpha1.CredentialTypeHTTPBasicAuth,
@@ -85,6 +90,7 @@ func (importer *Importer) ImportGitHub(ctx context.Context, request ImportGitHub
 				},
 			},
 		}
+
 		return nil
 	})
 	if err != nil {
@@ -97,15 +103,20 @@ func (importer *Importer) ImportGitHub(ctx context.Context, request ImportGitHub
 			Namespace: request.Namespace,
 		},
 	}
+
 	secretOperation, err := controllerutil.CreateOrUpdate(ctx, importer.client, secret, func() error {
 		if secret.Labels == nil {
 			secret.Labels = make(map[string]string)
 		}
+
 		secret.Labels[managedByLabelName] = managedByRCCTL
+
 		secret.Type = corev1.SecretTypeOpaque
+
 		if secret.Data == nil {
 			secret.Data = make(map[string][]byte)
 		}
+
 		secret.Data[githubCredentialSecretKey] = []byte(token)
 
 		return controllerutil.SetControllerReference(credential, secret, importer.scheme)
@@ -125,15 +136,21 @@ func (importer *Importer) ImportGitHub(ctx context.Context, request ImportGitHub
 
 func githubCredentialName(hostname string) (string, error) {
 	var builder strings.Builder
+
 	previousDash := false
+
 	for _, character := range strings.ToLower(hostname) {
 		if (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') {
 			builder.WriteRune(character)
+
 			previousDash = false
+
 			continue
 		}
+
 		if !previousDash {
 			builder.WriteByte('-')
+
 			previousDash = true
 		}
 	}
@@ -143,8 +160,9 @@ func githubCredentialName(hostname string) (string, error) {
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(hostname)))[:12]
 		name = strings.Trim(name[:253-len(digest)-1], "-") + "-" + digest
 	}
-	if errors := validation.IsDNS1123Subdomain(name); len(errors) > 0 {
-		return "", fmt.Errorf("derive Credential name from GitHub hostname %q: %s", hostname, errors[0])
+
+	if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
+		return "", fmt.Errorf("derive Credential name from GitHub hostname %q: %s", hostname, errs[0])
 	}
 
 	return name, nil

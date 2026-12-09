@@ -22,6 +22,7 @@ func (b *Builder) Prepare(ctx context.Context, opts Options) (*PrepareResult, er
 	if b.registry == nil {
 		return nil, errors.New("in-place builder needs a registry client")
 	}
+
 	if err := opts.Spec.Validate(); err != nil {
 		return nil, fmt.Errorf("validate envspec: %w", err)
 	}
@@ -45,6 +46,7 @@ func (b *Builder) prepare(ctx context.Context, opts Options, prepared *PrepareRe
 	if opts.RegistryPrefix == "" {
 		return errors.New("registryPrefix must not be empty")
 	}
+
 	progress := report.NewProgress(opts.ProgressWriter)
 
 	baseRef, err := opts.Spec.Base.ResolveImageRef(nil)
@@ -58,30 +60,38 @@ func (b *Builder) prepare(ctx context.Context, opts Options, prepared *PrepareRe
 	if err != nil {
 		return fmt.Errorf("resolve base image digest for %q: %w", baseRef, err)
 	}
+
 	buildKey, err := opts.Spec.ComputeBuildKey(baseDigest, Version)
 	if err != nil {
 		return fmt.Errorf("compute buildKey: %w", err)
 	}
+
 	prepared.BuildKey = envspec.ComputeScopedKey(buildKey, opts.CacheScope)
+
 	prepared.ContentHash, err = opts.Spec.ComputeContentHash(prepared.BuildKey)
 	if err != nil {
 		return fmt.Errorf("compute contentHash: %w", err)
 	}
+
 	prepared.BaseRef, err = registry.PinDigest(baseRef, baseDigest)
 	if err != nil {
 		return err
 	}
+
 	prepared.EnvRepo = path.Join(opts.RegistryPrefix, "envs", opts.RepoName)
 	prepared.EnvTagRef = prepared.EnvRepo + ":" + BuildKeyTagPrefix + prepared.BuildKey
 
 	// The environment and the built overlays are looked up together, as
 	// the head_check phase.
 	headStart := time.Now()
+
 	prepared.HitDigest, err = b.findEnvironment(ctx, prepared.EnvTagRef, opts.NoCache, progress)
 	if err == nil {
 		prepared.Overlays, err = b.resolveOverlays(ctx, opts)
 	}
+
 	prepared.PhaseDurations[report.PhaseHeadCheck] = time.Since(headStart).Milliseconds()
+
 	if err != nil {
 		return err
 	}
@@ -90,6 +100,7 @@ func (b *Builder) prepare(ctx context.Context, opts Options, prepared *PrepareRe
 	if err := b.copyOverlayTools(prepared.Overlays, opts.ToolsDir, opts.CABundleFile, toolsDir); err != nil {
 		return err
 	}
+
 	if prepared.HitDigest != "" {
 		return nil
 	}
@@ -98,14 +109,18 @@ func (b *Builder) prepare(ctx context.Context, opts Options, prepared *PrepareRe
 	if len(features) == 0 {
 		return nil
 	}
+
 	fetchStart := time.Now()
+
 	progress.Emit(report.ProgressEvent{
 		Phase:   report.PhasePrefetchFeatures,
 		Status:  report.StepStatusStarted,
 		Message: fmt.Sprintf("fetching %d dev container feature(s)", len(features)),
 	})
+
 	prepared.Features, err = feature.Fetch(ctx, b.registry, features, filepath.Join(opts.PreparedDir, "features"))
 	prepared.PhaseDurations[report.PhasePrefetchFeatures] = time.Since(fetchStart).Milliseconds()
+
 	if err != nil {
 		return fmt.Errorf("fetch dev container features: %w", err)
 	}
@@ -126,19 +141,23 @@ func (b *Builder) findEnvironment(
 	}
 
 	start := time.Now()
+
 	progress.Emit(report.ProgressEvent{
 		Phase:   report.PhaseHeadCheck,
 		Step:    ref,
 		Status:  report.StepStatusStarted,
 		Message: "checking registry for pre-built artifact",
 	})
+
 	digest, found, err := b.registry.Head(ctx, ref)
 	if err != nil {
 		return "", fmt.Errorf("pre-build HEAD check %q: %w", ref, err)
 	}
+
 	if !found || digest == "" {
 		return "", nil
 	}
+
 	progress.Emit(report.ProgressEvent{
 		Phase:    report.PhaseHeadCheck,
 		Step:     ref,
@@ -156,7 +175,9 @@ func systemFeatures(spec *envspec.EnvSpec) []envspec.DevContainerFeature {
 	if spec.System == nil {
 		return nil
 	}
+
 	var features []envspec.DevContainerFeature
+
 	for _, layer := range spec.System.Layers {
 		if layer.Kind() == envspec.SystemLayerKindFeature {
 			features = append(features, *layer.Feature)

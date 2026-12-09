@@ -27,7 +27,7 @@ func (options *ComputeOptions) AddFlags(flags *pflag.FlagSet) {
 
 // ResourceRequirements converts the flags into container requests and limits.
 // Unset flags leave their resource out, so Kubernetes defaults apply.
-func (options ComputeOptions) ResourceRequirements() (corev1.ResourceRequirements, error) {
+func (options *ComputeOptions) ResourceRequirements() (corev1.ResourceRequirements, error) {
 	var requirements corev1.ResourceRequirements
 	for _, entry := range []struct {
 		flag  string
@@ -43,18 +43,24 @@ func (options ComputeOptions) ResourceRequirements() (corev1.ResourceRequirement
 		if entry.value == "" {
 			continue
 		}
+
 		quantity, err := resource.ParseQuantity(entry.value)
 		if err != nil || quantity.Sign() <= 0 {
 			return corev1.ResourceRequirements{}, fmt.Errorf("parse %s: value must be a positive Kubernetes quantity", entry.flag)
 		}
+
 		if *entry.list == nil {
 			*entry.list = make(corev1.ResourceList)
 		}
+
 		(*entry.list)[entry.name] = quantity
 	}
+
 	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
 		request, requested := requirements.Requests[name]
+
 		limit, limited := requirements.Limits[name]
+
 		if requested && limited && limit.Cmp(request) < 0 {
 			return corev1.ResourceRequirements{}, fmt.Errorf("%s limit %s is less than its request %s", name, limit.String(), request.String())
 		}

@@ -19,14 +19,16 @@ func (options *LabelOptions) AddFlags(flags *pflag.FlagSet) {
 
 // Resolve validates the flags before connecting to the cluster. It returns nil
 // when no label was given.
-func (options LabelOptions) Resolve() (map[string]string, error) {
+func (options *LabelOptions) Resolve() (map[string]string, error) {
 	labels, err := parsePodMetadataPairs("--label", options.Labels)
 	if err != nil {
 		return nil, err
 	}
+
 	if errs := metav1validation.ValidateLabels(labels, field.NewPath("--label")); len(errs) > 0 {
 		return nil, errs.ToAggregate()
 	}
+
 	if len(labels) == 0 {
 		return nil, nil
 	}

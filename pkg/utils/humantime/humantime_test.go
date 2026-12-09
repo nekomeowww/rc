@@ -46,10 +46,11 @@ func TestParseRefuses(t *testing.T) {
 		"0x1p3",
 	} {
 		_, err := Parse(text)
-		assert.Error(t, err, text)
+		require.Error(t, err, text)
 	}
+
 	_, err := Parse("18446744073709551616s")
-	assert.ErrorIs(t, err, ErrOverflow)
+	require.ErrorIs(t, err, ErrOverflow)
 }
 
 func TestStd(t *testing.T) {
@@ -63,7 +64,7 @@ func TestStd(t *testing.T) {
 	assert.Equal(t, time.Duration(math.MaxInt64), got)
 
 	_, err = Duration{Seconds: maxSeconds, Nanoseconds: 854_775_808}.Std()
-	assert.ErrorIs(t, err, ErrOverflow)
+	require.ErrorIs(t, err, ErrOverflow)
 	_, err = Duration{Seconds: 31_557_600_000}.Std()
-	assert.ErrorIs(t, err, ErrOverflow)
+	require.ErrorIs(t, err, ErrOverflow)
 }

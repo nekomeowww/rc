@@ -31,22 +31,26 @@ func TestOptionsValidateSupportedFormats(t *testing.T) {
 	t.Parallel()
 
 	for _, format := range []string{"", FormatTable, FormatJSON, FormatYAML} {
-		assert.NoError(t, (Options{Format: format}).Validate(false), "accept %q for every command", format)
+		require.NoError(t, (&Options{Format: format}).Validate(false), "accept %q for every command", format)
 	}
-	assert.NoError(t, (Options{Format: FormatWide}).Validate(true), "accept wide output for list commands")
-	err := (Options{Format: FormatWide}).Validate(false)
+
+	require.NoError(t, (&Options{Format: FormatWide}).Validate(true), "accept wide output for list commands")
+	err := (&Options{Format: FormatWide}).Validate(false)
 	require.Error(t, err, "reject wide output for detail commands")
 	assert.EqualError(t, err, `unsupported output format "wide"`)
 }
 
 func TestPrintDetailsDispatchesStructuredOutputAndRestoresTypeMetadata(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme), "register core Kubernetes types")
+
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "example"}}
+
 	var output bytes.Buffer
 
-	err := (Options{Format: FormatJSON}).PrintDetails(&output, pod, scheme, nil)
+	err := (&Options{Format: FormatJSON}).PrintDetails(&output, pod, scheme, nil)
 	require.NoError(t, err, "print a registered Kubernetes object")
 
 	assert.Contains(t, output.String(), `"apiVersion": "v1"`, "include the resolved API version")
@@ -55,9 +59,10 @@ func TestPrintDetailsDispatchesStructuredOutputAndRestoresTypeMetadata(t *testin
 
 func TestPrintListDispatchesWideTableOutput(t *testing.T) {
 	t.Parallel()
+
 	var output bytes.Buffer
 
-	err := (Options{Format: FormatWide}).PrintList(&output, nil, nil, Table{
+	err := (&Options{Format: FormatWide}).PrintList(&output, nil, nil, Table{
 		Columns: []Column{{Name: testNameHeader}, {Name: "DETAIL", Wide: true}},
 		Rows:    [][]any{{"example", "visible"}},
 	})

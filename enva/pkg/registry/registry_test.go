@@ -94,6 +94,7 @@ func TestPullLayer(t *testing.T) {
 		t.Parallel()
 
 		const featureType types.MediaType = "application/vnd.devcontainers.layer.v1+tar"
+
 		host := newTestRegistry(t)
 		ref := host + "/features/go:1"
 		other := static.NewLayer([]byte("other"), types.OCILayer)
@@ -112,6 +113,7 @@ func TestPullLayer(t *testing.T) {
 		got, err := layer.Digest()
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
+
 		rc, err := layer.Compressed()
 		require.NoError(t, err)
 		data, err := io.ReadAll(rc)
@@ -167,6 +169,7 @@ func TestDockerConfigKeychain(t *testing.T) {
 			}
 		}
 	}`), 0o600))
+
 	keychain := newTestClient(t, WithDockerConfigDir(dir)).keychain
 
 	t.Run("resolves the credentials of a registry", func(t *testing.T) {

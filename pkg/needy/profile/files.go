@@ -23,20 +23,27 @@ type Files struct {
 // MarshalJSON writes `ignore_file` and then each mapping by name.
 func (f Files) MarshalJSON() ([]byte, error) {
 	var b bytes.Buffer
+
 	b.WriteByte('{')
+
 	first := true
+
 	write := func(key string, value any) error {
 		data, err := json.Marshal(value)
 		if err != nil {
 			return err
 		}
+
 		if !first {
 			b.WriteByte(',')
 		}
+
 		first = false
+
 		b.WriteString(quoteJSON(key))
 		b.WriteByte(':')
 		b.Write(data)
+
 		return nil
 	}
 	if f.IgnoreFile != nil {
@@ -44,15 +51,19 @@ func (f Files) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
+
 	for _, name := range sortedKeys(f.Mappings) {
 		if name == ignoreFileKey {
 			return nil, errors.New("a file mapping cannot be named ignore_file")
 		}
+
 		if err := write(name, f.Mappings[name]); err != nil {
 			return nil, err
 		}
 	}
+
 	b.WriteByte('}')
+
 	return b.Bytes(), nil
 }
 
@@ -61,33 +72,44 @@ func (f *Files) UnmarshalJSON(data []byte) error {
 	if isJSONNull(data) {
 		return nil
 	}
+
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(data, &object); err != nil {
 		return fmt.Errorf("invalid files: expected file mappings by name: %w", err)
 	}
+
 	files := Files{Mappings: map[string]FileMapping{}}
+
 	for name, raw := range object {
 		if name == ignoreFileKey {
 			if isJSONNull(raw) {
 				continue
 			}
+
 			var ignore string
 			if err := json.Unmarshal(raw, &ignore); err != nil {
 				return fmt.Errorf("files.ignore_file: %w", err)
 			}
+
 			files.IgnoreFile = &ignore
+
 			continue
 		}
+
 		if isJSONNull(raw) {
 			continue
 		}
+
 		var mapping FileMapping
 		if err := strictUnmarshal(raw, &mapping); err != nil {
 			return fmt.Errorf("files.%s: %w", name, err)
 		}
+
 		files.Mappings[name] = mapping
 	}
+
 	*f = files
+
 	return nil
 }
 
@@ -122,6 +144,7 @@ func (m FileMapping) checkComplete() error {
 	case m.To == nil:
 		return errors.New("missing field `to`")
 	}
+
 	return nil
 }
 
@@ -195,20 +218,26 @@ const (
 // MarshalJSON writes the rules as a mapping in their order.
 func (o OnConflict) MarshalJSON() ([]byte, error) {
 	var b bytes.Buffer
+
 	b.WriteByte('{')
+
 	for i, rule := range o {
 		value, err := json.Marshal(rule.Choice)
 		if err != nil {
 			return nil, err
 		}
+
 		if i > 0 {
 			b.WriteByte(',')
 		}
+
 		b.WriteString(quoteJSON(rule.Pattern))
 		b.WriteByte(':')
 		b.Write(value)
 	}
+
 	b.WriteByte('}')
+
 	return b.Bytes(), nil
 }
 
@@ -217,37 +246,49 @@ func (o *OnConflict) UnmarshalJSON(data []byte) error {
 	if isJSONNull(data) {
 		return nil
 	}
+
 	decoder := json.NewDecoder(bytes.NewReader(data))
+
 	token, err := decoder.Token()
 	if err != nil {
 		return err
 	}
+
 	if token != json.Delim('{') {
 		return errors.New(
 			"invalid on-conflict: expected a map from patterns to `store`, `run`, `lines` or `{ driver: COMMAND }`",
 		)
 	}
+
 	rules := OnConflict{}
+
 	for decoder.More() {
 		keyToken, err := decoder.Token()
 		if err != nil {
 			return err
 		}
+
 		pattern, _ := keyToken.(string)
+
 		var raw json.RawMessage
 		if err := decoder.Decode(&raw); err != nil {
 			return err
 		}
+
 		if isJSONNull(raw) {
 			continue
 		}
+
 		var choice ConflictChoice
 		if err := choice.UnmarshalJSON(raw); err != nil {
 			return fmt.Errorf("on-conflict.%s: %w", pattern, err)
 		}
+
 		rules = append(rules, OnConflictRule{Pattern: pattern, Choice: choice})
 	}
+
 	*o = rules
+
 	return nil
 }
 
@@ -256,6 +297,7 @@ func (c ConflictChoice) Command() string {
 	if c.Driver == nil {
 		return ""
 	}
+
 	return strings.TrimSpace(*c.Driver)
 }
 
@@ -265,12 +307,15 @@ func (c ConflictChoice) MarshalJSON() ([]byte, error) {
 		if c.Name != "" {
 			return nil, errors.New("a conflict choice sets exactly one of Name and Driver")
 		}
+
 		return json.Marshal(map[string]string{"driver": *c.Driver})
 	}
+
 	switch c.Name {
 	case ConflictStore, ConflictRun, ConflictLines:
 		return json.Marshal(c.Name)
 	}
+
 	return nil, fmt.Errorf("unknown on-conflict choice %q", c.Name)
 }
 
@@ -286,28 +331,36 @@ func (c *ConflictChoice) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(data, &name); err != nil {
 			return err
 		}
+
 		switch name {
 		case ConflictStore, ConflictRun, ConflictLines:
 			*c = ConflictChoice{Name: name}
 			return nil
 		}
+
 		return fmt.Errorf("unknown on-conflict choice %q: use `store`, `run`, `lines` or `{ driver: COMMAND }`", name)
 	case '{':
 		var driver struct {
 			Driver *string `json:"driver"`
 		}
+
 		if err := strictUnmarshal(data, &driver); err != nil {
 			return err
 		}
+
 		if driver.Driver == nil {
 			return errors.New("missing field `driver`")
 		}
+
 		if strings.TrimSpace(*driver.Driver) == "" {
 			return errors.New("merge driver command must not be empty")
 		}
+
 		*c = ConflictChoice{Driver: driver.Driver}
+
 		return nil
 	}
+
 	return errors.New("expected `store`, `run`, `lines` or `{ driver: COMMAND }`")
 }
 
@@ -334,19 +387,24 @@ func (s Side) Parse() (SideKind, string, string, error) {
 	if path, ok := strings.CutPrefix(text, "host:"); ok {
 		return SideHost, "", path, nil
 	}
+
 	if path, ok := strings.CutPrefix(text, "actor:"); ok {
 		return SideActor, "", path, nil
 	}
+
 	if rest, ok := strings.CutPrefix(text, "executor:"); ok {
 		name, path, found := strings.Cut(rest, ":")
 		if !found {
 			return "", "", "", fmt.Errorf("executor side needs NAME:PATH: %q", text)
 		}
+
 		if name == "" {
 			return "", "", "", fmt.Errorf("executor side needs a name: %q", text)
 		}
+
 		return SideExecutor, name, path, nil
 	}
+
 	return "", "", "", fmt.Errorf("file side must start with host:, actor: or executor:: %q", text)
 }
 
@@ -355,13 +413,17 @@ func (s *Side) UnmarshalJSON(data []byte) error {
 	if isJSONNull(data) {
 		return nil
 	}
+
 	var text string
 	if err := json.Unmarshal(data, &text); err != nil {
 		return err
 	}
+
 	if _, _, _, err := Side(text).Parse(); err != nil {
 		return err
 	}
+
 	*s = Side(text)
+
 	return nil
 }

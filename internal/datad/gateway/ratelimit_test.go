@@ -41,8 +41,10 @@ func TestHTTPGatewayIPRateLimitAndBandwidthShaping(t *testing.T) {
 		if r.URL.Path == "/download" {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(payload)
+
 			return
 		}
+
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	}))
@@ -72,12 +74,15 @@ func TestHTTPGatewayIPRateLimitAndBandwidthShaping(t *testing.T) {
 		targetURL := ts.URL + "/namespaces/" + testSSHNamespace + "/workspaces/" + testSSHWorkspace + "/execd/ok"
 		doGet := func(u string) int {
 			t.Helper()
+
 			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, u, nil)
 			require.NoError(t, err)
 			req.Header.Set(execd.AccessTokenHeader, accessToken)
 			resp, err := http.DefaultClient.Do(req)
 			require.NoError(t, err)
+
 			defer func() { _ = resp.Body.Close() }()
+
 			return resp.StatusCode
 		}
 
@@ -109,9 +114,12 @@ func TestHTTPGatewayIPRateLimitAndBandwidthShaping(t *testing.T) {
 		start := time.Now()
 		resp, err := http.DefaultClient.Do(req)
 		require.NoError(t, err)
+
 		defer func() { _ = resp.Body.Close() }()
+
 		body, err := io.ReadAll(resp.Body)
 		require.NoError(t, err)
+
 		elapsed := time.Since(start)
 
 		assert.Equal(t, http.StatusOK, resp.StatusCode)

@@ -25,6 +25,7 @@ func NewCommand() *cobra.Command {
 	root.AddGroup(&cobra.Group{ID: command.ExecutionsGroup, Title: "Execution Commands:"})
 	kubeconfigFlags.AddFlags(root.PersistentFlags())
 	commands.Register(root, kubeconfigFlags)
+
 	return root
 }
 

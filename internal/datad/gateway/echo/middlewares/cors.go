@@ -116,6 +116,7 @@ func (o *CORSOptions) WithMaxAge(seconds int) *CORSOptions {
 // middleware.CORSWithConfig. Empty/whitespace origins are trimmed and ignored.
 func NewCORS(allowedOrigins []string, opts ...*CORSOptions) echo.MiddlewareFunc {
 	cfg := NewCORSOptions()
+
 	for _, opt := range opts {
 		if opt != nil {
 			cfg = opt
@@ -123,6 +124,7 @@ func NewCORS(allowedOrigins []string, opts ...*CORSOptions) echo.MiddlewareFunc 
 	}
 
 	cleaned := make([]string, 0, len(allowedOrigins))
+
 	for _, origin := range allowedOrigins {
 		if trimmed := strings.TrimSpace(origin); trimmed != "" {
 			cleaned = append(cleaned, trimmed)

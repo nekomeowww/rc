@@ -67,6 +67,7 @@ func (u *UnifiedTLSServer) Serve(ctx context.Context, addr string, tlsCfg *tls.C
 	if err != nil {
 		return fmt.Errorf("listen on unified tls gateway %s: %w", addr, err)
 	}
+
 	return u.ServeListener(ctx, ln, tlsCfg)
 }
 
@@ -76,6 +77,7 @@ func (u *UnifiedTLSServer) ServeListener(ctx context.Context, ln net.Listener, t
 		_ = ln.Close()
 		return errors.New("tls config is required for UnifiedTLSServer")
 	}
+
 	cloned := tlsCfg.Clone()
 	if len(cloned.NextProtos) == 0 {
 		cloned.NextProtos = []string{"h2", http11ALPN, sshALPN, sshproto.ProtocolALPN}

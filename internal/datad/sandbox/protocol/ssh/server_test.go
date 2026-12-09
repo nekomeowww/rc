@@ -82,6 +82,7 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 	gwID := spiffeid.RequireFromString("spiffe://test.rc.internal/ns/rc-system/sa/data-plane-gateway")
 	wsID, err := providerspiffe.WorkspaceID(td, "team-a", "ws-1")
 	require.NoError(t, err)
+
 	rogueID := spiffeid.RequireFromString("spiffe://test.rc.internal/ns/team-a/ws/rogue")
 
 	gwSrc := ca.CreateX509Source(t, gwID)
@@ -96,7 +97,9 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
+
 	errCh := make(chan error, 1)
+
 	go func() {
 		errCh <- srv.ServeListener(ctx, ln, Config{
 			SPIFFESource:          wsSrc,
@@ -106,6 +109,7 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 			HandshakeTimeout:      2 * time.Second,
 		})
 	}()
+
 	t.Cleanup(func() {
 		cancel()
 		require.NoError(t, <-errCh)
@@ -116,16 +120,18 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 	// 1. Plaintext TCP (no TLS) must be rejected.
 	plainConn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
 	require.NoError(t, err)
-	_, _, _, err = ssh.NewClientConn(plainConn, ln.Addr().String(), &ssh.ClientConfig{
+	_, _, _, err = ssh.NewClientConn(plainConn, ln.Addr().String(), &ssh.ClientConfig{ //nolint:dogsled // handshake failure test only checks err
 		User:            testUser,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // test
 		Timeout:         2 * time.Second,
 	})
 	require.Error(t, err, "plaintext SSH without mTLS must be rejected")
+
 	_ = plainConn.Close()
 
 	// 2. TLS with wrong ALPN ("h2") must fail ALPN negotiation or be closed.
 	wrongALPNCfg := providerspiffe.MTLSClientConfig(gwSrc, wsID, []string{"h2"})
+
 	wrongALPNConn, err := tls.Dial("tcp", ln.Addr().String(), wrongALPNCfg)
 	if err == nil {
 		_, _, _, sshErr := ssh.NewClientConn(wrongALPNConn, ln.Addr().String(), &ssh.ClientConfig{
@@ -134,6 +140,7 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 			Timeout:         2 * time.Second,
 		})
 		require.Error(t, sshErr, "mTLS with non-SSH ALPN must be rejected")
+
 		_ = wrongALPNConn.Close()
 	}
 
@@ -144,6 +151,7 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 		// Trust the CA, but present no client certificate.
 		InsecureSkipVerify: true, //nolint:gosec // test verifies server rejects missing client cert
 	}
+
 	noCertConn, err := tls.Dial("tcp", ln.Addr().String(), noClientCertCfg)
 	if err == nil {
 		// TLS 1.3 delivers client-cert rejection on first read.
@@ -151,11 +159,13 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 		_ = noCertConn.SetReadDeadline(time.Now().Add(2 * time.Second))
 		_, readErr := noCertConn.Read(buf)
 		require.Error(t, readErr, "TLS without client cert must be rejected")
+
 		_ = noCertConn.Close()
 	}
 
 	// 4. CA-signed client cert with wrong SPIFFE ID must be rejected.
 	wrongIDCfg := providerspiffe.MTLSClientConfig(rogueSrc, wsID, []string{sshproto.ProtocolALPN})
+
 	wrongIDConn, err := tls.Dial("tcp", ln.Addr().String(), wrongIDCfg)
 	if err == nil {
 		_, _, _, sshErr := ssh.NewClientConn(wrongIDConn, ln.Addr().String(), &ssh.ClientConfig{
@@ -164,6 +174,7 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 			Timeout:         2 * time.Second,
 		})
 		require.Error(t, sshErr, "mTLS client cert with non-gateway SPIFFE ID must be rejected")
+
 		_ = wrongIDConn.Close()
 	}
 }

@@ -65,17 +65,19 @@ func (o *DockerOptions) AddFlags(fs *pflag.FlagSet) {
 }
 
 // Build validates the Docker flags and returns a DockerConfig.
-func (o DockerOptions) Build() (workspacescontroller.DockerConfig, error) {
+func (o *DockerOptions) Build() (workspacescontroller.DockerConfig, error) {
 	selector, err := labels.ConvertSelectorToLabelsMap(o.NodeSelector)
 	if err != nil {
 		return workspacescontroller.DockerConfig{}, fmt.Errorf("--docker-node-selector: %w", err)
 	}
+
 	var parsedTolerations []corev1.Toleration
 	if strings.TrimSpace(o.Tolerations) != "" {
 		if err := yaml.UnmarshalStrict([]byte(o.Tolerations), &parsedTolerations); err != nil {
 			return workspacescontroller.DockerConfig{}, fmt.Errorf("--docker-tolerations: %w", err)
 		}
 	}
+
 	var parsedStorage resource.Quantity
 	if strings.TrimSpace(o.DefaultStorage) != "" {
 		parsedStorage, err = resource.ParseQuantity(o.DefaultStorage)

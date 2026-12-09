@@ -32,7 +32,9 @@ func LegacyWriteLeaseName(worktree *repositoriesv1alpha1.Worktree) string {
 	if identity == "" {
 		identity = worktree.Namespace + "/" + worktree.Name
 	}
+
 	sum := sha256.Sum256([]byte(identity))
+
 	return legacyLeasePrefix + hex.EncodeToString(sum[:10])
 }
 
@@ -60,7 +62,9 @@ func LegacyWriterOf(ctx context.Context, reader client.Reader, worktree *reposit
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: LegacyWriteLeaseName(worktree)}, lease); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
+
 	writer := &LegacyWriter{Lease: lease, Name: lease.Labels[LegacyHolderLabel]}
+
 	if lease.Spec.HolderIdentity != nil {
 		identity := *lease.Spec.HolderIdentity
 		if strings.HasPrefix(identity, legacyDeletePrefix) {
@@ -68,10 +72,12 @@ func LegacyWriterOf(ctx context.Context, reader client.Reader, worktree *reposit
 		} else {
 			writer.Holder = types.UID(identity)
 		}
+
 		if writer.Name == "" {
 			writer.Name = identity
 		}
 	}
+
 	return writer, nil
 }
 
@@ -84,14 +90,17 @@ func ReleaseLegacyWriteLeases(ctx context.Context, kube client.Client, reader cl
 	if err := reader.List(ctx, leases, client.InNamespace(namespace), client.MatchingLabels{LegacyHolderLabel: holderName}); err != nil {
 		return fmt.Errorf("list legacy Worktree write Leases: %w", err)
 	}
+
 	for index := range leases.Items {
 		lease := &leases.Items[index]
 		if keep[lease.Name] || lease.Spec.HolderIdentity == nil || *lease.Spec.HolderIdentity != string(holderUID) {
 			continue
 		}
+
 		if err := kube.Delete(ctx, lease, client.Preconditions{UID: &lease.UID}); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("release legacy Worktree write Lease: %w", err)
 		}
 	}
+
 	return nil
 }

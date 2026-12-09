@@ -24,9 +24,11 @@ func TestOpenOutputFile(t *testing.T) {
 
 		f, err := OpenOutputFile(dir, envLayerFile)
 		require.NoError(t, err)
+
 		defer func() {
 			_ = f.Close()
 		}()
+
 		body, err := io.ReadAll(f)
 		require.NoError(t, err)
 		assert.Equal(t, "layer", string(body))
@@ -48,17 +50,22 @@ func TestOpenOutputFile(t *testing.T) {
 
 		cases := map[string]func(t *testing.T, path string){
 			"symlink out of the dir": func(t *testing.T, path string) {
+				t.Helper()
 				require.NoError(t, os.Symlink(outside, path))
 			},
 			"symlink within the dir": func(t *testing.T, path string) {
+				t.Helper()
+
 				other := filepath.Join(filepath.Dir(path), "other")
 				require.NoError(t, os.WriteFile(other, []byte("x"), 0o644))
 				require.NoError(t, os.Symlink(other, path))
 			},
 			"directory": func(t *testing.T, path string) {
+				t.Helper()
 				require.NoError(t, os.Mkdir(path, 0o755))
 			},
 			"named pipe": func(t *testing.T, path string) {
+				t.Helper()
 				require.NoError(t, syscall.Mkfifo(path, 0o644))
 			},
 		}
@@ -94,21 +101,27 @@ func TestRun(t *testing.T) {
 		readDirContents := func(dir string) map[string][]byte {
 			entries, readErr := os.ReadDir(dir)
 			require.NoError(t, readErr)
+
 			contents := make(map[string][]byte, len(entries))
+
 			for _, entry := range entries {
 				if entry.IsDir() {
 					continue
 				}
+
 				data, fileErr := os.ReadFile(filepath.Join(dir, entry.Name()))
 				require.NoError(t, fileErr)
+
 				contents[entry.Name()] = data
 			}
+
 			return contents
 		}
 
 		builder, _, _, opts := newInPlaceTest(t, "")
 		prepared, err := builder.Prepare(t.Context(), opts)
 		require.NoError(t, err)
+
 		before := readDirContents(opts.PreparedDir)
 
 		_, err = builder.Run(t.Context(), opts, prepared)

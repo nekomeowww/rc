@@ -35,18 +35,23 @@ func newPixiUnit(r detect.Result) (Unit, error) {
 	}
 
 	manifest, ok := r.Files[pixi.ManifestFile]
+
 	file := pixi.ManifestFile
+
 	if !ok {
 		manifest, file = r.Files[pixi.PyProjectFile], pixi.PyProjectFile
 	}
+
 	var table map[string]any
 	if _, err := toml.Decode(manifest, &table); err != nil {
 		return Unit{}, fmt.Errorf("parse %s: %w", file, err)
 	}
+
 	if file == pixi.PyProjectFile {
 		tool, _ := table["tool"].(map[string]any)
 		table, _ = tool["pixi"].(map[string]any)
 	}
+
 	u.NeedsSource = hasPathDependency(table)
 
 	return u, nil
@@ -63,12 +68,15 @@ func hasPathDependency(table map[string]any) bool {
 		if !ok {
 			continue
 		}
+
 		if !strings.HasSuffix(key, "dependencies") {
 			if hasPathDependency(value) {
 				return true
 			}
+
 			continue
 		}
+
 		for _, spec := range value {
 			if spec, ok := spec.(map[string]any); ok && spec["path"] != nil {
 				return true

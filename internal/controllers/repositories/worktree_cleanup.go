@@ -37,20 +37,25 @@ type cleanupWait struct {
 // act on. Otherwise wait names what cleanup is waiting for.
 func (r *WorktreeReconciler) prepareWorktreeCleanup(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) (string, *cleanupWait, error) {
 	log := logf.FromContext(ctx)
+
 	remaining, err := (worktrees.MountAccess{Client: r.Client, Reader: r.APIReader}).Close(ctx, worktree)
 	if err != nil {
 		return "", nil, err
 	}
+
 	if wait := holderWait(remaining); wait != nil {
 		return "", wait, nil
 	}
+
 	if wait, err := r.cleanupReferenceWait(ctx, worktree); err != nil || wait != nil {
 		return "", wait, err
 	}
+
 	legacy, err := worktrees.LegacyWriterOf(ctx, r.APIReader, worktree)
 	if err != nil {
 		return "", nil, fmt.Errorf("check legacy Worktree write Lease: %w", err)
 	}
+
 	if legacy != nil {
 		if !legacy.Deletion {
 			log.Info("Worktree deletion is waiting for legacy writer", "worktree", worktree.Name, "holder", legacy.Name)
@@ -61,24 +66,30 @@ func (r *WorktreeReconciler) prepareWorktreeCleanup(ctx context.Context, worktre
 			return "", nil, fmt.Errorf("delete legacy Worktree deletion Lease: %w", err)
 		}
 	}
+
 	claimName, _, resolveErr := volumeclaim.Resolve(ctx, r.APIReader, worktree, volumeclaim.Worktree, 0, worktree.Status.VolumeClaimName)
 	if resolveErr != nil && claimName == "" {
 		return "", nil, resolveErr
 	}
+
 	pods := new(corev1.PodList)
 	if err := r.APIReader.List(ctx, pods, client.InNamespace(worktree.Namespace)); err != nil {
 		return "", nil, err
 	}
+
 	consumers := make([]string, 0)
+
 	for _, pod := range pods.Items {
 		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && podUsesPersistentVolumeClaim(&pod, claimName) {
 			consumers = append(consumers, pod.Name)
 		}
 	}
+
 	if len(consumers) > 0 {
 		slices.Sort(consumers)
 		return "", &cleanupWait{reason: repositoriesv1alpha1.DeletionBlockedReasonWaitingForPods, message: "Waiting for Pods using the Worktree volume to stop: " + strings.Join(consumers, ", ")}, nil
 	}
+
 	return claimName, nil, nil
 }
 
@@ -88,8 +99,11 @@ func holderWait(remaining []holdset.Holder) *cleanupWait {
 	if len(remaining) == 0 {
 		return nil
 	}
+
 	writers := make([]string, 0)
+
 	readers := make([]string, 0, len(remaining))
+
 	for _, holder := range remaining {
 		name := holder.Kind + "/" + holder.Name
 		if holder.Mode == worktrees.Write {
@@ -98,9 +112,11 @@ func holderWait(remaining []holdset.Holder) *cleanupWait {
 			readers = append(readers, name)
 		}
 	}
+
 	if len(writers) > 0 {
 		return &cleanupWait{reason: repositoriesv1alpha1.DeletionBlockedReasonWaitingForWriter, message: "Waiting for writers to release the Worktree: " + strings.Join(writers, ", ")}
 	}
+
 	return &cleanupWait{reason: repositoriesv1alpha1.DeletionBlockedReasonWaitingForMounts, message: "Waiting for admitted Workspace mounts to be released: " + strings.Join(readers, ", ")}
 }
 
@@ -111,6 +127,7 @@ func (r *WorktreeReconciler) cleanupReferenceWait(ctx context.Context, worktree 
 	if err != nil || len(blockers) == 0 {
 		return nil, err
 	}
+
 	return &cleanupWait{reason: repositoriesv1alpha1.DeletionBlockedReasonWaitingForMounts, message: "Waiting for Workspaces that mount this Worktree: " + strings.Join(blockers, ", ")}, nil
 }
 
@@ -122,10 +139,13 @@ func (r *WorktreeReconciler) setDeletionBlocked(ctx context.Context, worktree *r
 		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(worktree), current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
+
 		if current.UID != worktree.UID || current.DeletionTimestamp.IsZero() {
 			return nil
 		}
+
 		before := current.DeepCopy()
+
 		if wait == nil {
 			meta.RemoveStatusCondition(&current.Status.Conditions, repositoriesv1alpha1.WorktreeConditionDeletionBlocked)
 		} else {
@@ -134,9 +154,11 @@ func (r *WorktreeReconciler) setDeletionBlocked(ctx context.Context, worktree *r
 				ObservedGeneration: current.Generation, Reason: wait.reason, Message: wait.message,
 			})
 		}
+
 		if slices.Equal(current.Status.Conditions, before.Status.Conditions) {
 			return nil
 		}
+
 		return client.IgnoreNotFound(r.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
 	})
 }
@@ -150,6 +172,7 @@ func (r *WorktreeReconciler) cleanupReferenceBlockers(ctx context.Context, workt
 	if worktree.DeletionTimestamp.IsZero() {
 		return nil, nil
 	}
+
 	return worktrees.ReferenceBlockers(ctx, r.Client, worktree.Namespace, worktree.Name)
 }
 
@@ -161,27 +184,34 @@ func (r *WorktreeReconciler) reconcileStorageDeletion(ctx context.Context, workt
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+
 	if wait != nil {
 		return ctrl.Result{RequeueAfter: worktreeRequeueDelay}, r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleting", "Storage deletion requested; waiting for mounts, writers and Pods to stop")
 	}
+
 	claim := new(corev1.PersistentVolumeClaim)
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: claimName}, claim); err == nil {
 		if !metav1.IsControlledBy(claim, worktree) || claim.DeletionTimestamp.IsZero() {
 			return ctrl.Result{}, r.setStorageDeletionStatus(ctx, worktree, "VolumeDeletionFenced", "Storage admission is permanently closed; inspect the Worktree before replacing it")
 		}
+
 		if err := r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleting", "Storage deletion requested; waiting for PVC cleanup"); err != nil {
 			return ctrl.Result{}, err
 		}
+
 		if err := worktrees.ReleaseVolumeProtection(ctx, r.Client, claim); err != nil {
 			return ctrl.Result{}, err
 		}
+
 		return ctrl.Result{RequeueAfter: worktreeRequeueDelay}, nil
 	} else if !errors.IsNotFound(err) {
 		return ctrl.Result{}, err
 	}
+
 	if err := r.releaseClone(ctx, worktree); err != nil {
 		return ctrl.Result{}, err
 	}
+
 	return ctrl.Result{}, r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleted", "Storage was explicitly deleted; this Worktree will not recreate a checkout")
 }
 
@@ -191,14 +221,18 @@ func (r *WorktreeReconciler) setStorageDeletionStatus(ctx context.Context, workt
 		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(worktree), current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
+
 		before := current.DeepCopy()
+
 		current.Status.ObservedGeneration = current.Generation
 		for _, condition := range []string{repositoriesv1alpha1.WorktreeConditionReady, repositoriesv1alpha1.WorktreeConditionVolumeReady} {
 			meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{Type: condition, Status: metav1.ConditionFalse, ObservedGeneration: current.Generation, Reason: reason, Message: message})
 		}
+
 		if slices.Equal(current.Status.Conditions, before.Status.Conditions) {
 			return nil
 		}
+
 		return r.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	})
 }

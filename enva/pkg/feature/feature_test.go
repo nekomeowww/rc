@@ -103,6 +103,7 @@ func featureTar(t *testing.T, compress bool, files map[string]string) []byte {
 		require.NoError(t, tar.WriteFiles(&buf, files))
 		return buf.Bytes()
 	}
+
 	gzw := gzip.NewWriter(&buf)
 	require.NoError(t, tar.WriteFiles(gzw, files))
 	require.NoError(t, gzw.Close())

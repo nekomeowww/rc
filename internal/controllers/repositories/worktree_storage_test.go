@@ -39,12 +39,14 @@ const (
 
 func cloneStorageFixture(t *testing.T) (client.WithWatch, *repositoriesv1alpha1.Repository, *corev1.PersistentVolumeClaim, *repositoriesv1alpha1.Worktree) {
 	t.Helper()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, batchv1.AddToScheme(scheme))
 	require.NoError(t, coordinationv1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, storagev1.AddToScheme(scheme))
+
 	repository := &repositoriesv1alpha1.Repository{
 		ObjectMeta: metav1.ObjectMeta{Name: cloneStorageTestParent, Namespace: metav1.NamespaceDefault, UID: "parent-uid", Generation: 1},
 		Spec:       repositoriesv1alpha1.RepositorySpec{Storage: repositoriesv1alpha1.RepositoryStorageSpec{StorageClassName: cloneStorageTestClass, Size: resource.MustParse("60Gi")}},
@@ -61,6 +63,7 @@ func cloneStorageFixture(t *testing.T) (client.WithWatch, *repositoriesv1alpha1.
 		Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: cloneStorageTestParent}},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(worktree, source, repository).WithObjects(repository, source, worktree).Build()
+
 	return c, repository, source, worktree
 }
 
@@ -88,6 +91,7 @@ func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
 						statusWrites++
 						return stoppedBeforeStatus
 					}
+
 					return kubeClient.SubResource(subresource).Patch(ctx, object, patch, opts...)
 				},
 			})
@@ -95,6 +99,7 @@ func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
 			_, err := first.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			require.ErrorIs(t, err, stoppedBeforeStatus)
 			require.Equal(t, 1, statusWrites)
+
 			claim := new(corev1.PersistentVolumeClaim)
 			claimKey := client.ObjectKey{Namespace: worktree.Namespace, Name: volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)}
 			require.NoError(t, c.Get(ctx, claimKey, claim), "PVC creation must have succeeded before the simulated restart")
@@ -107,8 +112,10 @@ func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
 
 			repository.Status.VolumeClaimName = cloneStorageTestReplacement
 			require.NoError(t, c.Status().Update(ctx, repository))
+
 			claim.Status.Phase = phase
 			require.NoError(t, c.Status().Update(ctx, claim))
+
 			restarted := &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
 			for range 2 {
 				_, err = restarted.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -116,17 +123,21 @@ func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
 				require.NoError(t, c.Get(ctx, key, worktree))
 				condition := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
 				require.NotNil(t, condition)
+
 				wantReason := "Provisioning"
 				if phase == corev1.ClaimBound {
 					wantReason = "Initializing"
 				}
+
 				assert.Equal(t, wantReason, condition.Reason)
 				assert.Equal(t, source.Name, worktree.Status.SourceVolumeClaimName, "persist the child PVC's committed creation-time source")
 				assert.Equal(t, claim.Name, worktree.Status.VolumeClaimName)
 			}
+
 			persisted := new(corev1.PersistentVolumeClaim)
 			require.NoError(t, c.Get(ctx, claimKey, persisted))
 			assert.Equal(t, claim.Spec, persisted.Spec, "recovery must not rewrite or replace the independent child")
+
 			busy, err := (repositoryaccess.Gate{Client: c, Reader: c}).Busy(ctx, repository, "another-operation")
 			require.NoError(t, err)
 			assert.Equal(t, phase != corev1.ClaimBound, busy, "retain original admission until Bound, then release it despite the parent change")
@@ -135,6 +146,7 @@ func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
 			// Explicit child deletion must not authorize a fresh clone from today's
 			// parent. The live reader drives the durable deletion fence after restart.
 			require.NoError(t, c.Delete(ctx, persisted))
+
 			replacement := source.DeepCopy()
 			replacement.Name, replacement.ResourceVersion = cloneStorageTestReplacement, ""
 			require.NoError(t, c.Create(ctx, replacement))
@@ -144,14 +156,17 @@ func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
 						stale.DeepCopyInto(result)
 						return nil
 					}
+
 					return kubeClient.Get(ctx, key, object, opts...)
 				},
 			})
+
 			restarted = &WorktreeReconciler{Client: cached, APIReader: c, Scheme: c.Scheme()}
 			for range 3 {
 				_, err = restarted.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				require.NoError(t, err)
 			}
+
 			assert.True(t, apierrors.IsNotFound(c.Get(ctx, claimKey, new(corev1.PersistentVolumeClaim))))
 			require.NoError(t, c.Get(ctx, key, worktree))
 			ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
@@ -159,6 +174,7 @@ func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
 			assert.Equal(t, "VolumeDeleted", ready.Reason)
 			assert.Equal(t, source.Name, worktree.Status.SourceVolumeClaimName)
 			assert.True(t, meta.IsStatusConditionFalse(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady))
+
 			busy, err = (repositoryaccess.Gate{Client: c, Reader: c}).Busy(ctx, repository, "another-operation")
 			require.NoError(t, err)
 			assert.False(t, busy, "a deleted child must release its reservation")
@@ -195,10 +211,12 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 			claimName := volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)
 			claim := worktreeVolumeClaim(worktree, claimName, source.Name, plan, false)
 			require.NoError(t, controllerutil.SetControllerReference(worktree, claim, c.Scheme()))
+
 			claim.Status.Phase = corev1.ClaimBound
 			if tt.configure != nil {
 				tt.configure(claim)
 			}
+
 			require.NoError(t, c.Create(ctx, claim))
 			// Recovery starts from independently persisted objects; incorrect status
 			// from an earlier controller must not override the child's source record.
@@ -206,6 +224,7 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 			require.NoError(t, c.Status().Update(ctx, worktree))
 			require.NoError(t, c.Delete(ctx, repository))
 			require.NoError(t, c.Delete(ctx, source))
+
 			if tt.replaceRepository {
 				repository.UID, repository.ResourceVersion = "new-repository-incarnation", ""
 				repository.Spec.Storage.Size = resource.MustParse("90Gi")
@@ -213,6 +232,7 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 				repository.Status.VolumeClaimName = cloneStorageTestReplacement
 				require.NoError(t, c.Create(ctx, repository))
 			}
+
 			r := &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
 			key := client.ObjectKeyFromObject(worktree)
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -220,11 +240,14 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 			require.NoError(t, c.Get(ctx, key, worktree))
 			ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
 			require.NotNil(t, ready)
+
 			jobs := new(batchv1.JobList)
 			require.NoError(t, c.List(ctx, jobs, client.InNamespace(worktree.Namespace)))
+
 			if tt.wantReason != "" {
 				assert.Equal(t, tt.wantReason, ready.Reason)
 				assert.Empty(t, jobs.Items, "invalid or unowned storage must not be bootstrapped")
+
 				if tt.wantReason == repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict {
 					volumeReady := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady)
 					require.NotNil(t, volumeReady)
@@ -238,6 +261,7 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 				assert.True(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady))
 				assert.Len(t, jobs.Items, 1)
 			}
+
 			persisted := new(corev1.PersistentVolumeClaim)
 			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(claim), persisted))
 			assert.Equal(t, claim.Spec, persisted.Spec, "recovery must not rewrite the child")
@@ -258,6 +282,7 @@ func TestWorktreeCloneLargerThanSourceExpandsAfterBind(t *testing.T) {
 		Provisioner:          testCSIProvisioner,
 		AllowVolumeExpansion: new(true),
 	}))
+
 	worktree.Spec.Storage = &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantityPointer("80Gi")}
 	require.NoError(t, c.Update(ctx, worktree))
 	key := client.ObjectKeyFromObject(worktree)
@@ -265,15 +290,18 @@ func TestWorktreeCloneLargerThanSourceExpandsAfterBind(t *testing.T) {
 	claimKey := client.ObjectKey{Namespace: worktree.Namespace, Name: volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)}
 	reconcileReason := func() string {
 		t.Helper()
+
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 		require.NoError(t, c.Get(ctx, key, worktree))
 		ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
 		require.NotNil(t, ready)
+
 		return ready.Reason
 	}
 
 	assert.Equal(t, "Provisioning", reconcileReason())
+
 	claim := new(corev1.PersistentVolumeClaim)
 	require.NoError(t, c.Get(ctx, claimKey, claim))
 	assert.Equal(t, "60Gi", claim.Spec.Resources.Requests.Storage().String(), "clone at the source size")
@@ -324,12 +352,14 @@ func TestWorktreeCloneExpansionWaitsForCapacityOrReportsResizeErrors(t *testing.
 				Provisioner:          testCSIProvisioner,
 				AllowVolumeExpansion: new(true),
 			}))
+
 			worktree.Spec.Storage = &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantityPointer("80Gi")}
 			require.NoError(t, c.Update(ctx, worktree))
 			key := client.ObjectKeyFromObject(worktree)
 			reconciler := &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			require.NoError(t, err)
+
 			claim := new(corev1.PersistentVolumeClaim)
 			require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)}, claim))
 			claim.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("80Gi")
@@ -355,10 +385,13 @@ func TestWorktreeCloneLargerThanSourceWithoutExpansionRequestsTheFullSize(t *tes
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
+
 			c, _, _, worktree := cloneStorageFixture(t)
+
 			if class != nil {
 				require.NoError(t, c.Create(ctx, class))
 			}
+
 			worktree.Spec.Storage = &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantityPointer("80Gi")}
 			require.NoError(t, c.Update(ctx, worktree))
 			reconciler := &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}

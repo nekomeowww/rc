@@ -31,6 +31,7 @@ const (
 
 func TestAddHasNoPositionalArgumentsAndAcceptsGitStyleFlags(t *testing.T) {
 	t.Parallel()
+
 	command := newAddCommand(kubeconfig.NewFlags())
 	require.NoError(t, command.ParseFlags([]string{
 		"--repo", "gitlab.com/acme/tools",
@@ -71,6 +72,7 @@ func TestWorktreeListRowsReportStatusAndSortByName(t *testing.T) {
 
 func TestWorktreeListReturnsKubernetesAPIError(t *testing.T) {
 	t.Parallel()
+
 	kubeClient := fake.NewClientBuilder().WithScheme(runtime.NewScheme()).Build()
 
 	err := runWorktreeList(context.Background(), io.Discard, kubeClient, listTestNamespace, clioutput.Options{})
@@ -81,6 +83,7 @@ func TestWorktreeListReturnsKubernetesAPIError(t *testing.T) {
 
 func TestWorktreeListCommandHasAliasAndRejectsArguments(t *testing.T) {
 	t.Parallel()
+
 	command := newListCommand(kubeconfig.NewFlags())
 
 	assert.Contains(t, command.Aliases, "ls", "offer the conventional list alias")
@@ -90,6 +93,7 @@ func TestWorktreeListCommandHasAliasAndRejectsArguments(t *testing.T) {
 
 func TestWorktreeGetCommandRequiresNameAndSupportsStructuredOutput(t *testing.T) {
 	t.Parallel()
+
 	command := newGetCommand(kubeconfig.NewFlags())
 
 	require.NotNil(t, command.Flag("output"), "get accepts a structured output format")
@@ -99,6 +103,7 @@ func TestWorktreeGetCommandRequiresNameAndSupportsStructuredOutput(t *testing.T)
 
 func TestWorktreeDeleteCommandAliases(t *testing.T) {
 	t.Parallel()
+
 	command := newDeleteCommand(kubeconfig.NewFlags())
 
 	assert.Contains(t, command.Aliases, "remove", "offer the long deletion alias")
@@ -109,12 +114,12 @@ func TestWorktreeDeleteCommandAliases(t *testing.T) {
 
 func TestRunWorktreeDeleteRejectsMountedWorktree(t *testing.T) {
 	t.Parallel()
-	assertions := assert.New(t)
 	requirements := require.New(t)
 	scheme := runtime.NewScheme()
 	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	requirements.NoError(coordinationv1.AddToScheme(scheme), "register coordination API types")
+
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: testWorktreeName, Namespace: listTestNamespace}}
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: listTestNamespace},
@@ -127,7 +132,8 @@ func TestRunWorktreeDeleteRejectsMountedWorktree(t *testing.T) {
 	_, err := runWorktreeDelete(context.Background(), kubeClient, listTestNamespace, worktree.Name)
 
 	requirements.Error(err, "reject deletion while a Workspace references the Worktree")
-	assertions.ErrorContains(err, `mounted by Workspace "dev"`, "identify the blocking Workspace")
+	require.ErrorContains(t, err, `mounted by Workspace "dev"`, "identify the blocking Workspace")
+
 	persisted := new(repositoriesv1alpha1.Worktree)
 	requirements.NoError(kubeClient.Get(context.Background(), types.NamespacedName{
 		Name: worktree.Name, Namespace: worktree.Namespace,
@@ -136,15 +142,18 @@ func TestRunWorktreeDeleteRejectsMountedWorktree(t *testing.T) {
 
 func TestRunWorktreeDeleteRequestsProtectedDeletion(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	require.NoError(t, coordinationv1.AddToScheme(scheme), "register coordination API types")
+
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: testWorktreeName, Namespace: listTestNamespace}}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 
 	_, err := runWorktreeDelete(context.Background(), kubeClient, worktree.Namespace, worktree.Name)
 	require.NoError(t, err)
+
 	persisted := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, kubeClient.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted))
 	assert.False(t, persisted.DeletionTimestamp.IsZero(), "request deletion from the API server")
@@ -153,10 +162,12 @@ func TestRunWorktreeDeleteRequestsProtectedDeletion(t *testing.T) {
 
 func TestRunWorktreeDeleteWithActiveWriterDefersToControllerFence(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	require.NoError(t, coordinationv1.AddToScheme(scheme), "register coordination API types")
+
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{
 		Name: testWorktreeName, Namespace: listTestNamespace, UID: "worktree-uid",
 	}}
@@ -171,9 +182,11 @@ func TestRunWorktreeDeleteWithActiveWriterDefersToControllerFence(t *testing.T) 
 	require.NoError(t, err)
 	require.Len(t, holders, 1)
 	assert.Equal(t, "active-exec", holders[0].Name, "report what deletion waits for")
+
 	persisted := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, kubeClient.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted))
 	assert.False(t, persisted.DeletionTimestamp.IsZero())
+
 	leases := new(coordinationv1.LeaseList)
 	require.NoError(t, kubeClient.List(context.Background(), leases))
 	assert.Empty(t, leases.Items, "rcctl takes no deletion Lease")
@@ -181,6 +194,7 @@ func TestRunWorktreeDeleteWithActiveWriterDefersToControllerFence(t *testing.T) 
 
 func TestWorktreeExecRequiresDelimiterAndPreservesArguments(t *testing.T) {
 	t.Parallel()
+
 	command := newExecCommand(kubeconfig.NewFlags())
 	require.NoError(t, command.ParseFlags([]string{testWorktreeName, "--", testExecGit, testExecStatus, testExecShort}))
 	args := command.Flags().Args()
@@ -190,6 +204,7 @@ func TestWorktreeExecRequiresDelimiterAndPreservesArguments(t *testing.T) {
 
 func TestWorktreeExecRejectsMissingDelimiter(t *testing.T) {
 	t.Parallel()
+
 	command := newExecCommand(kubeconfig.NewFlags())
 	require.NoError(t, command.ParseFlags([]string{testWorktreeName, testExecGit, testExecStatus}))
 	assert.EqualError(t, exactCommandArgs(command, command.Flags().Args()), "expected exactly one Worktree name before --")
@@ -197,6 +212,7 @@ func TestWorktreeExecRejectsMissingDelimiter(t *testing.T) {
 
 func TestAddRejectsInvalidLabelsBeforeConnecting(t *testing.T) {
 	t.Parallel()
+
 	command := newAddCommand(kubeconfig.NewFlags())
 	command.SetArgs([]string{"--repo", "gitlab.com/acme/tools", "--detach", "-l", "rc.ayaka.io/owner=other"})
 	command.SetOut(io.Discard)

@@ -18,8 +18,10 @@ func TestWindowsGitSSHUsesOnlySelectedFragments(t *testing.T) {
 	root := t.TempDir()
 	selected := filepath.Join(root, "selected.conf")
 	unselected := filepath.Join(root, "unselected.conf")
+
 	require.NoError(t, os.WriteFile(selected, []byte("Host github.com\n  IdentityFile C:/run/rc/credentials/github/id\n"), 0o600))
 	require.NoError(t, os.WriteFile(unselected, []byte("Host private.example\n  User unselected\n"), 0o600))
+
 	environment := map[string]string{}
 	require.NoError(t, configureWindowsGitSSH(environment, root, []string{selected}))
 	config, err := os.ReadFile(filepath.Join(root, "git-ssh.conf"))
@@ -32,6 +34,7 @@ func TestWindowsGitSSHUsesOnlySelectedFragments(t *testing.T) {
 
 func TestWindowsGitSSHPreservesExplicitTransport(t *testing.T) {
 	t.Parallel()
+
 	for _, testCase := range []struct{ name, variable string }{
 		{name: "Command", variable: "GIT_SSH_COMMAND"},
 		{name: "MixedCaseCommand", variable: "Git_Ssh_Command"},

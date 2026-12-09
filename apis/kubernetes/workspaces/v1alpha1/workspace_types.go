@@ -549,7 +549,7 @@ type WorkspaceNeedyExecutor struct {
 }
 
 // EffectiveRetentionPolicy returns the API default for an omitted policy.
-func (spec WorkspaceSpec) EffectiveRetentionPolicy() WorkspaceRetentionPolicy {
+func (spec *WorkspaceSpec) EffectiveRetentionPolicy() WorkspaceRetentionPolicy {
 	if spec.RetentionPolicy == "" {
 		return WorkspaceRetentionPolicyRetain
 	}
@@ -558,7 +558,7 @@ func (spec WorkspaceSpec) EffectiveRetentionPolicy() WorkspaceRetentionPolicy {
 }
 
 // IsTemporary reports whether the Workspace has an invocation-scoped lifetime.
-func (spec WorkspaceSpec) IsTemporary() bool {
+func (spec *WorkspaceSpec) IsTemporary() bool {
 	return spec.EffectiveRetentionPolicy() == WorkspaceRetentionPolicyDeleteAfterProcessesExit
 }
 
@@ -762,7 +762,8 @@ type Workspace struct {
 type WorkspaceList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitzero"`
-	Items           []Workspace `json:"items"`
+
+	Items []Workspace `json:"items"`
 }
 
 func init() {

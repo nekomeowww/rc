@@ -45,10 +45,12 @@ func RegisterWorkspaceMetricsObserver(
 		if err := reader.List(ctx, list); err != nil {
 			return nil, err
 		}
+
 		snapshots := make([]metrics.WorkspaceSnapshot, 0, len(list.Items))
 		for i := range list.Items {
 			snapshots = append(snapshots, workspaceSnapshot(&list.Items[i]))
 		}
+
 		return snapshots, nil
 	})
 }
@@ -68,26 +70,33 @@ func workspaceSnapshot(ws *workspacesv1alpha1.Workspace) metrics.WorkspaceSnapsh
 		if cpu := ws.Spec.Resources.Limits.Cpu(); cpu != nil && !cpu.IsZero() {
 			snap.CPULimitCores = cpu.AsApproximateFloat64()
 		}
+
 		if mem := ws.Spec.Resources.Limits.Memory(); mem != nil && !mem.IsZero() {
 			snap.MemoryLimitBytes = mem.Value()
 		}
 	}
+
 	if ws.Spec.Resources.Requests != nil {
 		if cpu := ws.Spec.Resources.Requests.Cpu(); cpu != nil && !cpu.IsZero() {
 			snap.CPURequestCores = cpu.AsApproximateFloat64()
 		}
+
 		if mem := ws.Spec.Resources.Requests.Memory(); mem != nil && !mem.IsZero() {
 			snap.MemoryRequestBytes = mem.Value()
 		}
 	}
+
 	if ws.Spec.Storage != nil && !ws.Spec.Storage.Size.IsZero() {
 		snap.StorageLimitBytes = ws.Spec.Storage.Size.Value()
 	}
+
 	if ws.Status.Lifecycle != nil {
 		snap.ActiveExecutions = int64(ws.Status.Lifecycle.ActiveExecutions)
 	}
+
 	if len(ws.Spec.Mounts) > 0 {
 		snap.Mounts = make([]metrics.MountSnapshot, 0, len(ws.Spec.Mounts))
+
 		for _, mount := range ws.Spec.Mounts {
 			switch {
 			case mount.WorktreeRef != nil:
@@ -111,25 +120,32 @@ func workspaceMetricPhase(ws *workspacesv1alpha1.Workspace) string {
 	if !ws.DeletionTimestamp.IsZero() {
 		return metrics.WorkspacePhaseDeleting
 	}
+
 	ready := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 	if ready != nil && ready.Status == metav1.ConditionTrue {
 		return metrics.WorkspacePhaseRunning
 	}
+
 	if ready != nil && ready.Reason == reasonSuspended {
 		return metrics.WorkspacePhaseSuspended
 	}
+
 	if ws.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
 		if ready != nil && (ready.Reason == "Stopping" || ready.Reason == reasonUnmounting || ready.Reason == "ActiveProcesses") {
 			return metrics.WorkspacePhaseSuspending
 		}
+
 		return metrics.WorkspacePhaseSuspended
 	}
+
 	if meta.IsStatusConditionTrue(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDegraded) {
 		return metrics.WorkspacePhaseDegraded
 	}
+
 	if ready == nil {
 		return metrics.WorkspacePhasePending
 	}
+
 	switch ready.Reason {
 	case reasonStarting, reasonProvisioning, "Replacing", reasonUnmounting:
 		return metrics.WorkspacePhaseStarting
@@ -170,12 +186,15 @@ type workspaceMetricsTracker struct {
 func (t *workspaceMetricsTracker) markStart(key types.NamespacedName, kind string, startedAt time.Time, generation int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
 	if t.starts == nil {
 		t.starts = make(map[types.NamespacedName]startAttempt)
 	}
+
 	if existing, ok := t.starts[key]; ok && existing.generation == generation && existing.kind == kind {
 		return
 	}
+
 	t.starts[key] = startAttempt{
 		kind:       kind,
 		startedAt:  startedAt,
@@ -186,35 +205,43 @@ func (t *workspaceMetricsTracker) markStart(key types.NamespacedName, kind strin
 func (t *workspaceMetricsTracker) peekStart(key types.NamespacedName) (startAttempt, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
 	a, ok := t.starts[key]
+
 	return a, ok
 }
 
 func (t *workspaceMetricsTracker) popStart(key types.NamespacedName) (startAttempt, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
 	a, ok := t.starts[key]
 	if ok {
 		delete(t.starts, key)
 	}
+
 	return a, ok
 }
 
 func (t *workspaceMetricsTracker) clearStart(key types.NamespacedName) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
 	delete(t.starts, key)
 }
 
 func (t *workspaceMetricsTracker) markSuspend(key types.NamespacedName, startedAt time.Time, generation int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
 	if t.suspends == nil {
 		t.suspends = make(map[types.NamespacedName]suspendAttempt)
 	}
+
 	if existing, ok := t.suspends[key]; ok && existing.generation == generation {
 		return
 	}
+
 	t.suspends[key] = suspendAttempt{
 		startedAt:  startedAt,
 		generation: generation,
@@ -224,16 +251,19 @@ func (t *workspaceMetricsTracker) markSuspend(key types.NamespacedName, startedA
 func (t *workspaceMetricsTracker) popSuspend(key types.NamespacedName) (suspendAttempt, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
 	a, ok := t.suspends[key]
 	if ok {
 		delete(t.suspends, key)
 	}
+
 	return a, ok
 }
 
 func (t *workspaceMetricsTracker) delete(key types.NamespacedName) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
 	delete(t.starts, key)
 	delete(t.suspends, key)
 }
@@ -249,18 +279,22 @@ func captureWorkspaceStatusSnapshot(ws *workspacesv1alpha1.Workspace) workspaceS
 	snap := workspaceStatusSnapshot{
 		observedGeneration: ws.Status.ObservedGeneration,
 	}
+
 	if cond := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady); cond != nil {
 		copied := *cond
 		snap.ready = &copied
 	}
+
 	if ws.Status.SuspendedAt != nil {
 		copied := *ws.Status.SuspendedAt
 		snap.suspendedAt = &copied
 	}
+
 	if ws.Status.RunningSince != nil {
 		copied := *ws.Status.RunningSince
 		snap.runningSince = &copied
 	}
+
 	return snap
 }
 
@@ -290,6 +324,7 @@ func (r *WorkspaceReconciler) recordWorkspaceTransition(
 		case before.ready != nil && !before.ready.LastTransitionTime.IsZero():
 			r.Metrics.RecordStateDuration(ctx, metrics.WorkspaceStateSuspended, now.Sub(before.ready.LastTransitionTime.Time))
 		}
+
 		r.metricsTracker.markStart(key, metrics.WorkspaceStartKindResume, now, after.Generation)
 	}
 
@@ -328,12 +363,15 @@ func (r *WorkspaceReconciler) recordWorkspaceStartOnset(
 	if readyStatus != metav1.ConditionFalse || (reason != reasonStarting && reason != reasonProvisioning) {
 		return
 	}
+
 	if before.ready != nil && before.ready.Status == metav1.ConditionTrue {
 		return
 	}
+
 	if _, tracked := r.metricsTracker.peekStart(key); tracked {
 		return
 	}
+
 	r.metricsTracker.markStart(key, metrics.WorkspaceStartKindCold, now, after.Generation)
 }
 
@@ -341,9 +379,11 @@ func fallbackStartTransitionTime(before workspaceStatusSnapshot) (time.Time, boo
 	if before.ready == nil || before.ready.Status != metav1.ConditionFalse || before.ready.LastTransitionTime.IsZero() {
 		return time.Time{}, false
 	}
+
 	if before.ready.Reason != reasonStarting && before.ready.Reason != reasonProvisioning {
 		return time.Time{}, false
 	}
+
 	return before.ready.LastTransitionTime.Time, true
 }
 
@@ -356,8 +396,11 @@ func (r *WorkspaceReconciler) recordWorkspaceStartSuccess(
 	if before.ready != nil && before.ready.Status == metav1.ConditionTrue {
 		return
 	}
+
 	kind := metrics.WorkspaceStartKindCold
+
 	var duration time.Duration
+
 	if attempt, ok := r.metricsTracker.popStart(key); ok {
 		kind = attempt.kind
 		duration = now.Sub(attempt.startedAt)
@@ -366,6 +409,7 @@ func (r *WorkspaceReconciler) recordWorkspaceStartSuccess(
 	} else {
 		return
 	}
+
 	r.Metrics.RecordStart(ctx, kind, metrics.WorkspaceOutcomeSuccess, "", duration)
 }
 
@@ -380,11 +424,15 @@ func (r *WorkspaceReconciler) recordWorkspaceStartFailure(
 	if before.ready != nil && before.ready.Status == metav1.ConditionTrue {
 		return
 	}
+
 	if before.ready != nil && before.ready.Reason == reason && before.observedGeneration == generation {
 		return
 	}
+
 	kind := metrics.WorkspaceStartKindCold
+
 	var duration time.Duration
+
 	if attempt, ok := r.metricsTracker.peekStart(key); ok {
 		kind = attempt.kind
 		duration = now.Sub(attempt.startedAt)
@@ -393,6 +441,7 @@ func (r *WorkspaceReconciler) recordWorkspaceStartFailure(
 	} else {
 		return
 	}
+
 	r.Metrics.RecordStart(ctx, kind, metrics.WorkspaceOutcomeFailure, startFailureErrorType(reason), duration)
 }
 
@@ -409,13 +458,16 @@ func (r *WorkspaceReconciler) recordWorkspaceSuspended(
 	if !justSuspended {
 		return
 	}
+
 	r.metricsTracker.clearStart(key)
+
 	var suspendDuration time.Duration
 	if attempt, ok := r.metricsTracker.popSuspend(key); ok {
 		suspendDuration = now.Sub(attempt.startedAt)
 	} else if before.ready != nil && before.ready.Status == metav1.ConditionFalse && !before.ready.LastTransitionTime.IsZero() {
 		suspendDuration = now.Sub(before.ready.LastTransitionTime.Time)
 	}
+
 	r.Metrics.RecordSuspend(ctx, suspendTriggerFor(after), suspendDuration)
 
 	switch {
@@ -435,6 +487,7 @@ func suspendTriggerFor(ws *workspacesv1alpha1.Workspace) string {
 			return metrics.SuspendTriggerMaxRunDuration
 		}
 	}
+
 	return metrics.SuspendTriggerManual
 }
 

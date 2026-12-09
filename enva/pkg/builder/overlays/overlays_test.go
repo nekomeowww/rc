@@ -48,6 +48,7 @@ func TestRegistry(t *testing.T) {
 		b, ok := reg.Lookup(envspec.OverlayKindPixi)
 		assert.True(t, ok)
 		assert.Equal(t, envspec.OverlayKindPixi, b.Kind())
+
 		_, ok = reg.Lookup(envspec.OverlayKindNix)
 		assert.False(t, ok)
 	})

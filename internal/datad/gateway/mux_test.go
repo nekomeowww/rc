@@ -49,6 +49,7 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 	tmp := t.TempDir()
 	homeDir := filepath.Join(tmp, "home")
 	workspaceDir := filepath.Join(tmp, "workspace")
+
 	require.NoError(t, os.MkdirAll(homeDir, 0o755))
 	require.NoError(t, os.MkdirAll(workspaceDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(homeDir, "hello.txt"), []byte("from-dataplane"), 0o600))
@@ -78,7 +79,9 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
+
 	envdErrCh := make(chan error, 1)
+
 	go func() {
 		envdErrCh <- envdconnectrpc.NewServer(supervisor, homeDir, "agent").ServeListener(ctx, envdLn, envdconnectrpc.Config{
 			SPIFFESource:          wsSrc,
@@ -86,7 +89,9 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 			HomeDir:               homeDir,
 		})
 	}()
+
 	execdErrCh := make(chan error, 1)
+
 	go func() {
 		execdErrCh <- execdhttp.NewServer(supervisor, homeDir, workspaceDir, "agent").ServeListener(ctx, execdLn, execdhttp.Config{
 			SPIFFESource:          wsSrc,
@@ -95,7 +100,9 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 			WorkspaceDir:          workspaceDir,
 		})
 	}()
+
 	sshErrCh := make(chan error, 1)
+
 	go func() {
 		sshErrCh <- datadssh.NewServer(supervisor, homeDir, workspaceDir).ServeListener(ctx, sshLn, datadssh.Config{
 			SPIFFESource:          wsSrc,
@@ -133,6 +140,7 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 		if h == subdomainHost {
 			return testSSHNamespace, testSSHWorkspace, nil
 		}
+
 		return "", "", gateway.ErrNotFound
 	}
 
@@ -151,13 +159,16 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 	unified := gateway.NewUnifiedTLSServer(httpGW.Handler(), sshGW)
 	unifiedLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+
 	unifiedErrCh := make(chan error, 1)
+
 	go func() {
 		unifiedErrCh <- unified.ServeListener(ctx, unifiedLn, &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{edgeTLSKeyPair},
 		})
 	}()
+
 	t.Cleanup(func() {
 		cancel()
 		require.NoError(t, <-unifiedErrCh)
@@ -183,12 +194,14 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 		Timeout:         5 * time.Second,
 	})
 	require.NoError(t, err)
+
 	sshClient := ssh.NewClient(c, chans, reqs)
 	sess, err := sshClient.NewSession()
 	require.NoError(t, err)
 	out, err := sess.Output("echo peek-ssh-ok")
 	require.NoError(t, err)
 	assert.Contains(t, string(out), "peek-ssh-ok")
+
 	_ = sess.Close()
 	_ = sshClient.Close()
 
@@ -220,6 +233,7 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 	require.NoError(t, err)
 	body, err := io.ReadAll(envdFileResp.Body)
 	require.NoError(t, err)
+
 	_ = envdFileResp.Body.Close()
 	assert.Equal(t, http.StatusOK, envdFileResp.StatusCode)
 	assert.Equal(t, "from-dataplane", string(body))
@@ -263,12 +277,14 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 		Timeout:         5 * time.Second,
 	})
 	require.NoError(t, err)
+
 	wakeClient := ssh.NewClient(wc, wchans, wreqs)
 	wakeSess, err := wakeClient.NewSession()
 	require.NoError(t, err)
 	wakeOut, err := wakeSess.Output("echo woke-up-ok")
 	require.NoError(t, err)
 	assert.Contains(t, string(wakeOut), "woke-up-ok")
+
 	_ = wakeSess.Close()
 	_ = wakeClient.Close()
 }

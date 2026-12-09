@@ -28,17 +28,23 @@ import (
 // directories it uses.
 func newTestSupervisor(t *testing.T, stateDirectory string, stopGrace time.Duration, options ...SupervisorOption) *Supervisor {
 	t.Helper()
+
 	supervisor := NewSupervisor(stateDirectory, stopGrace, options...)
+
 	t.Cleanup(func() {
 		supervisor.mu.RLock()
+
 		ids := make([]string, 0, len(supervisor.processes))
+
 		for id, process := range supervisor.processes {
 			// Tests may insert a fake process without a native child.
 			if process.native != nil {
 				ids = append(ids, id)
 			}
 		}
+
 		supervisor.mu.RUnlock()
+
 		for _, id := range ids {
 			_, _ = supervisor.Stop(id)
 		}

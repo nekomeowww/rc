@@ -43,6 +43,7 @@ func (Detector) Name() string {
 // Detect looks for CMakeLists.txt and meson.build at the repository root.
 func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	var results []detect.Result
+
 	for _, system := range []struct {
 		tool string
 		file string
@@ -60,14 +61,17 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		if err != nil {
 			return nil, err
 		}
+
 		if found == "" {
 			continue
 		}
+
 		results = append(results, detect.Tool(system.tool, detect.VersionSource{
 			Version: DefaultVersion,
 			Source:  found,
 		}))
 	}
+
 	if len(results) == 0 {
 		return nil, nil
 	}

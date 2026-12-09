@@ -57,10 +57,12 @@ func (executor *KubernetesPodExecutor) Exec(ctx context.Context, target Target, 
 			Stderr:    errorOutput != nil,
 			TTY:       terminal,
 		}, scheme.ParameterCodec)
+
 	stream, err := remotecommand.NewSPDYExecutor(executor.config, "POST", request.URL())
 	if err != nil {
 		return fmt.Errorf("create Pod exec stream: %w", err)
 	}
+
 	if err := stream.StreamWithContext(ctx, remotecommand.StreamOptions{
 		Stdin: input, Stdout: output, Stderr: errorOutput, Tty: terminal,
 	}); err != nil {

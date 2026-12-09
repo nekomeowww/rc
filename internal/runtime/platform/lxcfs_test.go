@@ -34,6 +34,7 @@ func TestWorkspacePodWithoutLXCFSIsUnchanged(t *testing.T) {
 	for _, volume := range pod.Spec.Volumes {
 		assert.NotContains(t, volume.Name, "lxcfs", "add no LXCFS volume when the directory is empty")
 	}
+
 	for _, container := range append(pod.Spec.InitContainers, pod.Spec.Containers...) {
 		for _, mount := range container.VolumeMounts {
 			assert.NotContains(t, mount.Name, "lxcfs", "add no LXCFS mount when the directory is empty")
@@ -47,6 +48,7 @@ func TestLinuxWorkspacePodMountsLXCFSFiles(t *testing.T) {
 	requirements := require.New(t)
 	runtime, err := Resolve(Target{OS: corev1.Linux})
 	requirements.NoError(err)
+
 	intent := testLXCFSIntent()
 	intent.LXCFSDir = testLXCFSDir
 
@@ -64,22 +66,29 @@ func TestLinuxWorkspacePodMountsLXCFSFiles(t *testing.T) {
 		"lxcfs-proc-swaps":                    "/proc/swaps",
 		"lxcfs-sys-devices-system-cpu-online": "/sys/devices/system/cpu/online",
 	}
+
 	volumes := make(map[string]corev1.Volume)
 	for _, volume := range pod.Spec.Volumes {
 		volumes[volume.Name] = volume
 	}
+
 	requirements.Len(pod.Spec.Containers, 1)
+
 	mounts := make(map[string]corev1.VolumeMount)
 	for _, mount := range pod.Spec.Containers[0].VolumeMounts {
 		mounts[mount.Name] = mount
 	}
+
 	lxcfsVolumeCount := 0
+
 	for name := range volumes {
 		if strings.HasPrefix(name, "lxcfs-") {
 			lxcfsVolumeCount++
 		}
 	}
+
 	assertions.Equal(len(expectedFiles), lxcfsVolumeCount, "mount exactly the LXCFS file list")
+
 	for name, file := range expectedFiles {
 		volume, ok := volumes[name]
 		requirements.True(ok, "volume %s", name)
@@ -87,6 +96,7 @@ func TestLinuxWorkspacePodMountsLXCFSFiles(t *testing.T) {
 			Path: testLXCFSDir + file,
 			Type: &fileType,
 		}, volume.HostPath, "bind the LXCFS file and fail when it is missing")
+
 		mount, ok := mounts[name]
 		requirements.True(ok, "mount %s", name)
 		assertions.Equal(corev1.VolumeMount{
@@ -99,14 +109,17 @@ func TestLinuxWorkspacePodMountsLXCFSFiles(t *testing.T) {
 
 func TestNonLinuxWorkspacePodRejectsLXCFS(t *testing.T) {
 	t.Parallel()
+
 	for _, osName := range []corev1.OSName{
 		corev1.Windows,
 		Darwin,
 	} {
 		t.Run(string(osName), func(t *testing.T) {
 			t.Parallel()
+
 			runtime, err := Resolve(Target{OS: osName})
 			require.NoError(t, err)
+
 			intent := testLXCFSIntent()
 			intent.LXCFSDir = testLXCFSDir
 

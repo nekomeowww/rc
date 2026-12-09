@@ -126,12 +126,15 @@ func (Detector) Name() string {
 // repository root.
 func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	file, source := ManifestFile, ManifestFile
+
 	data, ok, err := detect.ReadFile(fsys, ManifestFile)
 	if err != nil {
 		return nil, err
 	}
+
 	if !ok {
 		file, source = PyProjectFile, PyProjectFile+" > tool > pixi"
+
 		if data, ok, err = detect.ReadFile(fsys, PyProjectFile); err != nil || !ok {
 			return nil, err
 		}
@@ -141,14 +144,17 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		m  = &manifest{}
 		md toml.MetaData
 	)
+
 	if file == ManifestFile {
 		md, err = toml.Decode(string(data), m)
 	} else {
 		m, md, err = decodePyProject(data)
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", file, err)
 	}
+
 	if m == nil {
 		return nil, nil
 	}
@@ -156,6 +162,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	envs := map[string]environment{
 		DefaultEnvName: {},
 	}
+
 	for name, prim := range m.Environments {
 		var env environment
 		if err := md.PrimitiveDecode(prim, &env.Features); err != nil {
@@ -163,17 +170,21 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 				return nil, fmt.Errorf("parse %s: environment %q: %w", ManifestFile, name, err)
 			}
 		}
+
 		envs[name] = env
 	}
 
 	files := map[string]string{
 		file: string(data),
 	}
+
 	lock, ok, err := detect.ReadFile(fsys, LockFile)
 	if err != nil {
 		return nil, err
 	}
+
 	var lockFile string
+
 	if ok {
 		files[LockFile] = string(lock)
 		lockFile = LockFile
@@ -186,14 +197,18 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	names = append([]string{DefaultEnvName}, names...)
 
 	results := make([]detect.Result, 0, len(names))
+
 	for _, name := range names {
 		env := envs[name]
+
 		features := []feature{
 			env.feature,
 		}
+
 		if !env.NoDefaultFeature {
 			features = append(features, m.feature)
 		}
+
 		for _, f := range env.Features {
 			features = append(features, m.Feature[f])
 		}
@@ -202,6 +217,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		if name != DefaultEnvName {
 			envName = name
 		}
+
 		results = append(results, detect.Result{
 			Group:    detect.GroupOverlay,
 			Name:     Name,
@@ -221,6 +237,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 // pixi adds them. It returns a nil manifest without [tool.pixi].
 func decodePyProject(data []byte) (*manifest, toml.MetaData, error) {
 	var p pyproject
+
 	md, err := toml.Decode(string(data), &p)
 	if err != nil || p.Tool.Pixi == nil {
 		return nil, md, err
@@ -230,14 +247,17 @@ func decodePyProject(data []byte) (*manifest, toml.MetaData, error) {
 	if m.PypiDependencies == nil {
 		m.PypiDependencies = make(map[string]toml.Primitive)
 	}
+
 	for _, req := range p.Project.Dependencies {
 		if match := requirementName.FindStringSubmatch(req); match != nil {
 			m.PypiDependencies[match[1]] = toml.Primitive{}
 		}
 	}
+
 	if m.Dependencies == nil {
 		m.Dependencies = make(map[string]toml.Primitive)
 	}
+
 	if _, ok := m.Dependencies["python"]; !ok && p.Project.RequiresPython != "" {
 		m.Dependencies["python"] = toml.Primitive{}
 	}
@@ -249,20 +269,24 @@ func decodePyProject(data []byte) (*manifest, toml.MetaData, error) {
 // on linux-64, under the names the other detectors use.
 func provides(features []feature) []string {
 	tools := make(map[string]struct{})
+
 	add := func(deps dependencies) {
 		for name := range deps.Dependencies {
 			tools[cmp.Or(toolNames[name], name)] = struct{}{}
 		}
+
 		for name := range deps.PypiDependencies {
 			tools[pypiSeparators.ReplaceAllString(strings.ToLower(name), "-")] = struct{}{}
 		}
 	}
 	for _, f := range features {
 		add(f.dependencies)
+
 		for _, selector := range linuxSelectors {
 			add(f.Target[selector])
 		}
 	}
+
 	if len(tools) == 0 {
 		return nil
 	}

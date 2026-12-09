@@ -42,10 +42,12 @@ func Read(dir string) (*Activation, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	var a Activation
 	if err := json.Unmarshal(data, &a); err != nil {
 		return nil, fmt.Errorf("decode %s: %w", FileName, err)
 	}
+
 	if a.Version != CurrentVersion {
 		return nil, fmt.Errorf("%s has version %d, want %d", FileName, a.Version, CurrentVersion)
 	}
@@ -56,6 +58,7 @@ func Read(dir string) (*Activation, error) {
 // Write writes a as the activation file of the artifact in dir.
 func (a *Activation) Write(dir string) error {
 	a.Version = CurrentVersion
+
 	data, err := json.MarshalIndent(a, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", FileName, err)
@@ -69,6 +72,7 @@ func (a *Activation) Write(dir string) error {
 // as the OS compares them: case-insensitively on Windows.
 func (a *Activation) Apply(env []string) []string {
 	out := slices.Clone(env)
+
 	set := func(name, value string) {
 		out = slices.DeleteFunc(out, func(kv string) bool {
 			key, _, _ := strings.Cut(kv, "=")
@@ -79,11 +83,13 @@ func (a *Activation) Apply(env []string) []string {
 	for _, name := range slices.Sorted(maps.Keys(a.Env)) {
 		set(name, a.Env[name])
 	}
+
 	for _, name := range slices.Sorted(maps.Keys(a.Prepend)) {
 		entries := slices.Clone(a.Prepend[name])
 		if current, ok := Lookup(out, name); ok && current != "" {
 			entries = append(entries, current)
 		}
+
 		set(name, strings.Join(entries, string(os.PathListSeparator)))
 	}
 

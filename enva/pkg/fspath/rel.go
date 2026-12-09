@@ -22,15 +22,19 @@ func NewRel(s string) (Rel, error) {
 	if strings.ContainsAny(s, "\x00\\") {
 		return Rel{}, &Error{Path: s, Err: ErrForbidden}
 	}
+
 	if s == "" {
 		return Rel{}, &Error{Path: s, Err: ErrNotClean}
 	}
+
 	if path.IsAbs(s) || hasVolume(s) || slices.Contains(strings.Split(s, "/"), "..") {
 		return Rel{}, &Error{Path: s, Err: ErrNotLocal}
 	}
+
 	if path.Clean(s) != s {
 		return Rel{}, &Error{Path: s, Err: ErrNotClean}
 	}
+
 	if s == "." {
 		return Rel{}, nil
 	}
@@ -121,10 +125,12 @@ func (r *Rel) UnmarshalText(text []byte) error {
 		*r = Rel{}
 		return nil
 	}
+
 	parsed, err := NewRel(string(text))
 	if err != nil {
 		return err
 	}
+
 	*r = parsed
 
 	return nil

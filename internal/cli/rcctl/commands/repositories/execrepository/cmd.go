@@ -28,6 +28,7 @@ func NewCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&commandOptions.wait, "wait", true, "Wait for completion and write command output")
+
 	return cmd
 }
 
@@ -35,6 +36,7 @@ func exactCommandArgs(cmd *cobra.Command, args []string) error {
 	if cmd.ArgsLenAtDash() != 1 {
 		return errors.New("expected exactly one Repository name before --")
 	}
+
 	if len(args) < 2 {
 		return errors.New("expected a command after --")
 	}
@@ -55,6 +57,7 @@ func run(
 	}
 
 	execClient := &repositoryservice.ExecClient{Client: clusterClient.Kube, Kubernetes: clusterClient.Kubernetes}
+
 	exec, err := execClient.Start(cmd.Context(), repositoryservice.ExecRequest{
 		Namespace:  namespace,
 		Repository: repositoryName,
@@ -63,9 +66,11 @@ func run(
 	if err != nil {
 		return err
 	}
+
 	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "repositoryexec.repositories.rc.ayaka.io/%s created\n", exec.Name); err != nil {
 		return err
 	}
+
 	if !options.wait {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), exec.Name)
 		return err

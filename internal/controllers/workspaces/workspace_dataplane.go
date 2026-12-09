@@ -68,6 +68,7 @@ func (r *WorkspaceReconciler) reconcileDataPlane(ctx context.Context, workspace 
 	if socketDir == "" {
 		socketDir = providerspiffe.DefaultSocketDir
 	}
+
 	podConfig := &rcplatform.WorkspaceDataPlanePodConfig{
 		SPIFFESocketDir:  socketDir,
 		SPIFFESocketFile: providerspiffe.DefaultSocketFile,
@@ -77,38 +78,46 @@ func (r *WorkspaceReconciler) reconcileDataPlane(ctx context.Context, workspace 
 	status := &workspacesv1alpha1.WorkspaceDataPlaneStatus{
 		AccessTokenSecretName: tokenSecretName,
 	}
+
 	return podConfig, status, "", "", nil
 }
 
 func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (string, string, string, error) {
 	if ref := workspace.Spec.DataPlane.AccessTokenSecretRef; ref != nil {
 		secret := &corev1.Secret{}
+
 		err := r.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: ref.Name}, secret)
 		if apierrors.IsNotFound(err) {
 			return "", workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
 				fmt.Sprintf("Data Plane access token Secret %s not found", ref.Name), nil
 		}
+
 		if err != nil {
 			return "", "", "", err
 		}
+
 		key := ref.Key
 		if key == "" {
 			key = gateway.DefaultAccessTokenSecretKey
 		}
+
 		token, exists := secret.Data[key]
 		if !exists {
 			return "", workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
 				fmt.Sprintf("Data Plane access token Secret %s is missing key %q", ref.Name, key), nil
 		}
+
 		if len(token) < minDataPlaneAccessTokenSize {
 			return "", workspacesv1alpha1.WorkspaceReasonInvalidAccessToken,
 				fmt.Sprintf("Data Plane access token in Secret %s/%s must be at least %d bytes", ref.Name, key, minDataPlaneAccessTokenSize), nil
 		}
+
 		return ref.Name, "", "", nil
 	}
 
 	secretName := dataPlaneTokenSecretName(workspace.Name)
 	existing := &corev1.Secret{}
+
 	getErr := r.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: secretName}, existing)
 	if getErr == nil {
 		if len(existing.Data[gateway.DefaultAccessTokenSecretKey]) >= minDataPlaneAccessTokenSize {
@@ -119,6 +128,7 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 	}
 
 	rawToken := xo.RandomHashString(minDataPlaneAccessTokenSize)
+
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      secretName,
@@ -132,6 +142,7 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 	if err := controllerutil.SetControllerReference(workspace, secret, r.Scheme); err != nil {
 		return "", "", "", err
 	}
+
 	if apierrors.IsNotFound(getErr) {
 		if createErr := r.Create(ctx, secret); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
 			return "", "", "", createErr
@@ -141,9 +152,11 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 		if err := controllerutil.SetControllerReference(workspace, existing, r.Scheme); err != nil {
 			return "", "", "", err
 		}
+
 		if updateErr := r.Update(ctx, existing); updateErr != nil {
 			return "", "", "", updateErr
 		}
 	}
+
 	return secretName, "", "", nil
 }

@@ -255,7 +255,8 @@ type WorkspaceExec struct {
 type WorkspaceExecList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitzero"`
-	Items           []WorkspaceExec `json:"items"`
+
+	Items []WorkspaceExec `json:"items"`
 }
 
 func init() {

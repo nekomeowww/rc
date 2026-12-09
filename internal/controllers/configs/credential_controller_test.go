@@ -57,6 +57,7 @@ var _ = Describe("Credential Controller", func() {
 
 		BeforeEach(func() {
 			By("creating the custom resource for the Kind Credential")
+
 			err := k8sClient.Get(ctx, typeNamespacedName, credential)
 			if err != nil && errors.IsNotFound(err) {
 				resource := &configsv1alpha1.Credential{
@@ -92,6 +93,7 @@ var _ = Describe("Credential Controller", func() {
 		})
 		It("should successfully reconcile the resource", func() {
 			By("Reconciling the created resource")
+
 			controllerReconciler := &CredentialReconciler{
 				Client: k8sClient,
 				Scheme: k8sClient.Scheme(),

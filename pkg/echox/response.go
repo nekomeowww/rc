@@ -73,11 +73,14 @@ func WrapWithErrorMapper(fn HandlerFunc, mapper ErrorMapper) echo.HandlerFunc {
 					err = mapped
 				}
 			}
+
 			return writeError(c, err)
 		}
+
 		if resp == nil {
 			return nil
 		}
+
 		return resp.WriteTo(c)
 	}
 }
@@ -86,14 +89,17 @@ func writeError(c *echo.Context, err error) error {
 	if errResp, ok := errors.AsType[ErrorResponse](err); ok {
 		return errResp.WriteTo(c)
 	}
+
 	if httpErr, ok := errors.AsType[HTTPWriterError](err); ok {
 		httpErr.WriteHTTP(c.Response())
 		return nil
 	}
+
 	if apiErr, ok := apierrors.As(err); ok {
 		applyHeaders(c, apiErr.Headers)
 		return c.JSON(apiErr.GetStatus(), apiErr)
 	}
+
 	return c.JSON(http.StatusInternalServerError, apierrors.Internal(err.Error()))
 }
 
@@ -139,6 +145,7 @@ func (r NoContentResponse) WriteTo(c *echo.Context) error {
 	if status == 0 {
 		status = http.StatusNoContent
 	}
+
 	return c.NoContent(status)
 }
 
@@ -169,5 +176,6 @@ func applyHeaders(c *echo.Context, headers http.Header) {
 	if len(headers) == 0 {
 		return
 	}
+
 	maps.Copy(c.Response().Header(), headers)
 }

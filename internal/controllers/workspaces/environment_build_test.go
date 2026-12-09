@@ -34,6 +34,7 @@ import (
 
 func TestPlacePrefixEnvSpec(t *testing.T) {
 	t.Parallel()
+
 	prefix := envspec.DefaultOverlayMountRoot + "/py"
 	spec := func(mountPaths ...string) *envspec.EnvSpec {
 		spec := new(envspec.EnvSpec)
@@ -43,6 +44,7 @@ func TestPlacePrefixEnvSpec(t *testing.T) {
 				MountPath: mountPath,
 			})
 		}
+
 		return spec
 	}
 
@@ -87,16 +89,20 @@ func TestPlacePrefixEnvSpec(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+
 			original := tt.spec.Overlays[0].MountPath
 
 			placed, err := placePrefixEnvSpec("py", tt.spec)
 
 			assert.Equal(t, original, tt.spec.Overlays[0].MountPath, "the input is not changed")
+
 			if tt.err != "" {
 				require.ErrorContains(t, err, tt.err)
 				return
 			}
+
 			require.NoError(t, err)
+
 			for index, mountPath := range tt.mountPaths {
 				assert.Equal(t, mountPath, placed.Overlays[index].MountPath)
 			}
@@ -109,6 +115,7 @@ func TestPlacePrefixEnvSpec(t *testing.T) {
 // to build them as they are in a Prefix environment.
 func TestCheckEnvSpecAcceptsDetectedEnvSpecs(t *testing.T) {
 	t.Parallel()
+
 	repositories := map[string]fstest.MapFS{
 		"mise": {
 			"mise.toml": {Data: []byte("[tools]\nnode = \"22\"\n\"npm:pnpm\" = \"9.15.0\"\npython = \"3.12\"\n")},
@@ -131,9 +138,11 @@ func TestCheckEnvSpecAcceptsDetectedEnvSpecs(t *testing.T) {
 			Scope: workspacesv1alpha1.EnvironmentScopePrefix,
 		},
 	}
+
 	for name, files := range repositories {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+
 			results, err := toolchains.Detect(context.Background(), files)
 			require.NoError(t, err)
 			require.NotEmpty(t, results)
@@ -142,6 +151,7 @@ func TestCheckEnvSpecAcceptsDetectedEnvSpecs(t *testing.T) {
 
 			reason, message := checkEnvSpec(environment, spec)
 			assert.Empty(t, reason, message)
+
 			placed, err := placePrefixEnvSpec(environment.Name, spec)
 			require.NoError(t, err)
 			require.NoError(t, placed.Validate())
@@ -154,6 +164,7 @@ const testFailedBuildStep = "tools"
 
 func TestEnvironmentBuildResultTransient(t *testing.T) {
 	t.Parallel()
+
 	failed := func(log string) environmentBuildResult {
 		return environmentBuildResult{apply: &report.ApplyResult{FailedStep: &report.FailedStep{Name: testFailedBuildStep, LogTail: log}}}
 	}
@@ -178,6 +189,7 @@ func TestEnvironmentBuildRetryDelay(t *testing.T) {
 // enva reports in status.build.steps.
 func TestEnvironmentBuildStepStatusesCoverEveryReportStatus(t *testing.T) {
 	t.Parallel()
+
 	statuses := []report.StepStatus{
 		report.StepStatusStarted,
 		report.StepStatusRunning,
@@ -190,5 +202,6 @@ func TestEnvironmentBuildStepStatusesCoverEveryReportStatus(t *testing.T) {
 	for _, status := range statuses {
 		assert.Contains(t, environmentBuildStepStatuses, status, "report status %s has no API status", status)
 	}
+
 	assert.Equal(t, workspacesv1alpha1.EnvironmentBuildStepStatusSkipped, environmentBuildStepStatuses[report.StepStatusSkipped])
 }

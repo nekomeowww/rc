@@ -31,6 +31,7 @@ func (s *SystemSpec) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(trimmed, &raw); err != nil {
 		return err
 	}
+
 	for k := range raw {
 		if strings.EqualFold(k, "dockerfile") {
 			return errDockerfileUnsupported()
@@ -38,13 +39,18 @@ func (s *SystemSpec) UnmarshalJSON(data []byte) error {
 	}
 
 	type systemAlias SystemSpec
+
 	var alias systemAlias
+
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
+
 	if err := dec.Decode(&alias); err != nil {
 		return err
 	}
+
 	*s = SystemSpec(alias)
+
 	return nil
 }
 
@@ -59,22 +65,29 @@ func (s *SystemSpec) UnmarshalYAML(value *yaml.Node) error {
 	}
 
 	var buf bytes.Buffer
+
 	enc := yaml.NewEncoder(&buf)
 	if err := enc.Encode(value); err != nil {
 		return err
 	}
+
 	if err := enc.Close(); err != nil {
 		return err
 	}
 
 	type systemAlias SystemSpec
+
 	var alias systemAlias
+
 	dec := yaml.NewDecoder(&buf)
 	dec.KnownFields(true)
+
 	if err := dec.Decode(&alias); err != nil {
 		return err
 	}
+
 	*s = SystemSpec(alias)
+
 	return nil
 }
 
@@ -90,14 +103,17 @@ func (s *SystemSpec) validate(at fieldPath) error {
 	if s.PackageManager != "" && !s.PackageManager.Valid() {
 		errs = append(errs, enumError(at.Field("packageManager"), packageManagerValues, s.PackageManager))
 	}
+
 	for i, pkg := range s.Packages {
 		if strings.TrimSpace(pkg) == "" {
 			errs = append(errs, newFieldError(at.Field("packages").Index(i), RuleRequired, "must not be empty"))
 		}
 	}
+
 	for i, layer := range s.Layers {
 		errs = append(errs, layer.validate(at.Field("layers").Index(i)))
 	}
+
 	errs = append(errs, validateEnvMap(at.Field("env"), s.Env))
 
 	return errors.Join(errs...)

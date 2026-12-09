@@ -29,6 +29,7 @@ const testNPMRegistryPathURL = "https://packages.example.com/npm"
 
 func TestNPMRegistryEnvironmentNormalizesURLs(t *testing.T) {
 	t.Parallel()
+
 	for _, testCase := range []struct {
 		name     string
 		input    string
@@ -44,6 +45,7 @@ func TestNPMRegistryEnvironmentNormalizesURLs(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
+
 			environment, err := NPMRegistryEnvironment(testCase.input)
 			require.NoError(t, err, "normalize a valid npm registry URL")
 			require.Len(t, environment, 2, "expand both registry environment variables")
@@ -55,6 +57,7 @@ func TestNPMRegistryEnvironmentNormalizesURLs(t *testing.T) {
 
 func TestNPMRegistryEnvironmentRejectsUnsafeURLs(t *testing.T) {
 	t.Parallel()
+
 	for _, testCase := range []struct {
 		name  string
 		input string
@@ -71,6 +74,7 @@ func TestNPMRegistryEnvironmentRejectsUnsafeURLs(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
+
 			_, err := NPMRegistryEnvironment(testCase.input)
 			require.Error(t, err, "reject an unsafe npm registry URL")
 			assert.EqualError(t, err, testCase.error)
@@ -80,6 +84,7 @@ func TestNPMRegistryEnvironmentRejectsUnsafeURLs(t *testing.T) {
 
 func TestNPMRegistryEnvironmentEmptyValueDoesNothing(t *testing.T) {
 	t.Parallel()
+
 	environment, err := NPMRegistryEnvironment("")
 	require.NoError(t, err)
 	assert.Nil(t, environment, "omit registry variables when the flag is empty")
@@ -87,6 +92,7 @@ func TestNPMRegistryEnvironmentEmptyValueDoesNothing(t *testing.T) {
 
 func TestValidateNPMRegistryEnvironmentConflictsRejectsExplicitValues(t *testing.T) {
 	t.Parallel()
+
 	registry, err := NPMRegistryEnvironment(testNPMRegistryURL)
 	require.NoError(t, err)
 
@@ -113,8 +119,10 @@ func TestValidateNPMRegistryEnvironmentConflictsRejectsExplicitValues(t *testing
 
 func TestAddNPMRegistryEnvironmentProducesUniqueNames(t *testing.T) {
 	t.Parallel()
+
 	registry, err := NPMRegistryEnvironment(testNPMRegistryURL)
 	require.NoError(t, err)
+
 	values := map[string]string{NPMRegistryEnvironmentName: "caller-value"}
 	AddNPMRegistryEnvironment(values, registry)
 	assert.Equal(t, map[string]string{

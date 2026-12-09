@@ -35,6 +35,7 @@ func (s *Server) handleSFTP(sess charmssh.Session) {
 	if s.workspaceDir != "" {
 		opts = append(opts, sftp.WithServerWorkingDirectory(s.workspaceDir))
 	}
+
 	server, err := sftp.NewServer(sess, opts...)
 	if err != nil {
 		_ = sess.Exit(1)
@@ -43,6 +44,7 @@ func (s *Server) handleSFTP(sess charmssh.Session) {
 
 	go func() {
 		<-sess.Context().Done()
+
 		_ = server.Close()
 	}()
 
@@ -52,5 +54,6 @@ func (s *Server) handleSFTP(sess charmssh.Session) {
 	} else {
 		_ = sess.Exit(0)
 	}
+
 	_ = server.Close()
 }

@@ -132,12 +132,14 @@ func TestEnvironmentPodResources(t *testing.T) {
 		assert.Equal(t, resources, pod.Spec.Containers[0].Resources)
 
 		var runContainer *corev1.Container
+
 		for index := range pod.Spec.InitContainers {
 			if pod.Spec.InitContainers[index].Name == buildRunContainerName {
 				runContainer = &pod.Spec.InitContainers[index]
 				break
 			}
 		}
+
 		require.NotNil(t, runContainer)
 		assert.Equal(t, resources, runContainer.Resources)
 	})

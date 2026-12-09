@@ -31,9 +31,11 @@ func TestReferenceBlockersUseIndexAndSkipFinishedDeletions(t *testing.T) {
 		WithInterceptorFuncs(interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			options := new(client.ListOptions)
 			options.ApplyOptions(opts)
+
 			if options.FieldSelector == nil {
 				unindexed++
 			}
+
 			return c.List(ctx, list, opts...)
 		}}).Build()
 

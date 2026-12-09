@@ -110,8 +110,10 @@ func TestComputeInstallOrder(t *testing.T) {
 			if tc.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErr)
+
 				return
 			}
+
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
@@ -149,6 +151,7 @@ func TestSortByInstallOrder(t *testing.T) {
 
 			Dir string
 		}
+
 		goFeature := fetched{
 			Feature: feature(testGoFeatureRef, "go", []string{
 				testCommonRepo,

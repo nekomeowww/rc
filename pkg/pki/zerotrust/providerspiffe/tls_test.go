@@ -51,13 +51,16 @@ func TestMTLSHandshakeAuthorizesIDAndALPN(t *testing.T) {
 		cliConn := tls.Client(c2, clientCfg)
 
 		srvErrCh := make(chan error, 1)
+
 		go func() {
 			err := srvConn.Handshake()
 			if err == nil {
 				// Complete post-handshake alert exchange.
 				var buf [1]byte
+
 				_, _ = srvConn.Read(buf[:])
 			}
+
 			srvErrCh <- err
 		}()
 
@@ -65,13 +68,17 @@ func TestMTLSHandshakeAuthorizesIDAndALPN(t *testing.T) {
 		if cliErr == nil {
 			_ = cliConn.Close()
 		}
+
 		srvErr := <-srvErrCh
+
 		if cliErr != nil {
 			return tls.ConnectionState{}, cliErr
 		}
+
 		if srvErr != nil {
 			return tls.ConnectionState{}, srvErr
 		}
+
 		return cliConn.ConnectionState(), nil
 	}
 

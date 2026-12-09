@@ -50,6 +50,7 @@ func startTestExecdServer(t *testing.T) (baseURL string, client *http.Client, su
 	workspaceDir = filepath.Join(tmp, "workspace")
 	stateDir := filepath.Join(tmp, "state")
 	runDir := filepath.Join(tmp, "run")
+
 	require.NoError(t, os.MkdirAll(homeDir, 0o755))
 	require.NoError(t, os.MkdirAll(workspaceDir, 0o755))
 
@@ -69,6 +70,7 @@ func startTestExecdServer(t *testing.T) (baseURL string, client *http.Client, su
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
+
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- srv.ServeListener(ctx, ln, execdhttp.Config{
@@ -78,6 +80,7 @@ func startTestExecdServer(t *testing.T) (baseURL string, client *http.Client, su
 			WorkspaceDir:          workspaceDir,
 		})
 	}()
+
 	t.Cleanup(func() {
 		cancel()
 		require.NoError(t, <-errCh)
@@ -90,6 +93,7 @@ func startTestExecdServer(t *testing.T) (baseURL string, client *http.Client, su
 			ForceAttemptHTTP2: true,
 		},
 	}
+
 	return "https://" + ln.Addr().String(), client, supervisor, workspaceDir
 }
 
@@ -98,7 +102,9 @@ func TestExecdPingAndMTLSRejection(t *testing.T) {
 
 	resp, err := client.Get(baseURL + "/ping")
 	require.NoError(t, err)
+
 	defer func() { _ = resp.Body.Close() }()
+
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, execd.Version, resp.Header.Get("X-Execd-Version"))
 
@@ -107,7 +113,12 @@ func TestExecdPingAndMTLSRejection(t *testing.T) {
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		},
 	}
-	_, err = noCertClient.Get(baseURL + "/ping")
+
+	resp, err = noCertClient.Get(baseURL + "/ping")
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+
 	require.Error(t, err)
 }
 
@@ -117,10 +128,12 @@ func TestExecdCommandsSSEBackgroundStatusAndLogs(t *testing.T) {
 	// 1. Foreground SSE streaming command.
 	fgCmd := "echo hello-stdout; echo hello-stderr >&2"
 	bgCmd := "echo line1; echo line2; sleep 30"
+
 	if runtime.GOOS == "windows" {
 		fgCmd = "echo hello-stdout & echo hello-stderr 1>&2"
 		bgCmd = "echo line1 & echo line2 & ping -n 30 127.0.0.1 >nul"
 	}
+
 	resp, err := client.Post(baseURL+"/command", "application/json", strings.NewReader(
 		`{"command": "`+fgCmd+`", "envs": {"FOO": "bar"}}`,
 	))
@@ -129,6 +142,7 @@ func TestExecdCommandsSSEBackgroundStatusAndLogs(t *testing.T) {
 	assert.Contains(t, resp.Header.Get("Content-Type"), "text/event-stream")
 
 	var events []map[string]any
+
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -138,7 +152,9 @@ func TestExecdCommandsSSEBackgroundStatusAndLogs(t *testing.T) {
 			events = append(events, ev)
 		}
 	}
+
 	_ = resp.Body.Close()
+
 	require.GreaterOrEqual(t, len(events), 3)
 	assert.Equal(t, "init", events[0]["type"])
 	assert.Equal(t, "execution_complete", events[len(events)-1]["type"])
@@ -149,33 +165,43 @@ func TestExecdCommandsSSEBackgroundStatusAndLogs(t *testing.T) {
 	))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, bgResp.StatusCode)
+
 	var bgID string
+
 	bgScanner := bufio.NewScanner(bgResp.Body)
 	for bgScanner.Scan() {
 		line := bgScanner.Text()
 		if strings.HasPrefix(line, "data: ") {
 			var ev map[string]any
 			require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev))
+
 			if ev["type"] == "init" {
 				bgID, _ = ev["text"].(string)
 			}
 		}
 	}
+
 	_ = bgResp.Body.Close()
+
 	require.NotEmpty(t, bgID)
 
 	// Poll logs with cursor until both lines appear.
-	var logsText string
-	var cursor string
+	var (
+		logsText string
+		cursor   string
+	)
+
 	require.Eventually(t, func() bool {
 		logResp, logErr := client.Get(baseURL + "/command/" + bgID + "/logs")
 		if logErr != nil || logResp.StatusCode != http.StatusOK {
 			return false
 		}
+
 		b, _ := io.ReadAll(logResp.Body)
-		cursor = logResp.Header.Get("EXECD-COMMANDS-TAIL-CURSOR")
+		cursor = logResp.Header.Get("Execd-Commands-Tail-Cursor")
 		_ = logResp.Body.Close()
 		logsText = string(b)
+
 		return strings.Contains(logsText, "line1") && strings.Contains(logsText, "line2")
 	}, 3*time.Second, 50*time.Millisecond)
 	assert.NotEmpty(t, cursor)
@@ -183,9 +209,11 @@ func TestExecdCommandsSSEBackgroundStatusAndLogs(t *testing.T) {
 	// Status should report running=true.
 	stResp, err := client.Get(baseURL + "/command/status/" + bgID)
 	require.NoError(t, err)
+
 	var status map[string]any
 	require.NoError(t, json.NewDecoder(stResp.Body).Decode(&status))
 	_ = stResp.Body.Close()
+
 	assert.Equal(t, true, status["running"])
 	assert.False(t, supervisor.LastActivity().IsZero())
 
@@ -193,6 +221,7 @@ func TestExecdCommandsSSEBackgroundStatusAndLogs(t *testing.T) {
 	delReq, _ := http.NewRequest(http.MethodDelete, baseURL+"/command?id="+bgID, nil)
 	delResp, err := client.Do(delReq)
 	require.NoError(t, err)
+
 	_ = delResp.Body.Close()
 	assert.Equal(t, http.StatusOK, delResp.StatusCode)
 }
@@ -203,11 +232,13 @@ func TestExecdFilesAndDirectories(t *testing.T) {
 	// 1. Make directory.
 	mkResp, err := client.Post(baseURL+"/directories", "application/json", strings.NewReader(`{"src":{"mode":755}}`))
 	require.NoError(t, err)
+
 	_ = mkResp.Body.Close()
 	require.Equal(t, http.StatusOK, mkResp.StatusCode)
 
 	// 2. Upload file via multipart metadata + file parts.
 	var body bytes.Buffer
+
 	mw := multipart.NewWriter(&body)
 	metaPart, err := mw.CreateFormField("metadata")
 	require.NoError(t, err)
@@ -223,15 +254,18 @@ func TestExecdFilesAndDirectories(t *testing.T) {
 	upReq.Header.Set("Content-Type", mw.FormDataContentType())
 	upResp, err := client.Do(upReq)
 	require.NoError(t, err)
+
 	_ = upResp.Body.Close()
 	require.Equal(t, http.StatusOK, upResp.StatusCode)
 
 	// 3. Search & Replace (verbose=true).
 	searchResp, err := client.Get(baseURL + "/files/search?path=src&pattern=*.txt")
 	require.NoError(t, err)
+
 	var found []map[string]any
 	require.NoError(t, json.NewDecoder(searchResp.Body).Decode(&found))
 	_ = searchResp.Body.Close()
+
 	require.Len(t, found, 1)
 	assert.Equal(t, filepath.Join(workspaceDir, "src", "app.txt"), found[0]["path"])
 
@@ -239,24 +273,30 @@ func TestExecdFilesAndDirectories(t *testing.T) {
 		"src/app.txt": {"old": "hello", "new": "hi"}
 	}`))
 	require.NoError(t, err)
+
 	var repResult map[string]map[string]int
 	require.NoError(t, json.NewDecoder(repResp.Body).Decode(&repResult))
 	_ = repResp.Body.Close()
+
 	assert.Equal(t, 2, repResult["src/app.txt"]["replacedCount"])
 
 	// 4. Line-based download (offset=2&limit=2).
 	dlResp, err := client.Get(baseURL + "/files/download?path=src/app.txt&offset=2&limit=2")
 	require.NoError(t, err)
+
 	dlBytes, _ := io.ReadAll(dlResp.Body)
 	_ = dlResp.Body.Close()
+
 	assert.Equal(t, "line2 world\nline3 hi\n", string(dlBytes))
 
 	// 5. List directory.
 	lsResp, err := client.Get(baseURL + "/directories/list?path=src&depth=1")
 	require.NoError(t, err)
+
 	var entries []map[string]any
 	require.NoError(t, json.NewDecoder(lsResp.Body).Decode(&entries))
 	_ = lsResp.Body.Close()
+
 	require.Len(t, entries, 1)
 	assert.Equal(t, "file", entries[0]["type"])
 }

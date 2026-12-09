@@ -65,14 +65,18 @@ func TestGatewaySPIFFEMTLSProxyAndPeerVerification(t *testing.T) {
 		protocols := new(http.Protocols)
 		protocols.SetHTTP1(true)
 		protocols.SetHTTP2(true)
+
 		srv := &http.Server{
 			Protocols: protocols,
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = w.Write([]byte("ok:" + r.URL.Path))
 			}),
 		}
+
 		go func() { _ = srv.Serve(tlsLn) }()
+
 		t.Cleanup(func() { _ = srv.Close() })
+
 		return ln.Addr().String()
 	}
 
@@ -174,5 +178,6 @@ func (r staticResolver) Resolve(_ context.Context, namespace, name string) (Targ
 	if t, ok := r[namespace+"/"+name]; ok {
 		return t, nil
 	}
+
 	return Target{}, ErrNotFound
 }

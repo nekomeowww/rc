@@ -46,29 +46,36 @@ func buildRuntimeActivation(
 	})
 
 	var activation processruntime.RuntimeActivation
+
 	homeName := ""
+
 	for _, reference := range workspace.Spec.Environments {
 		revision, isPinned := pinned[reference.Name]
 		if !isPinned {
 			continue
 		}
+
 		environment, found := byName[reference.Name]
 		if !found {
 			return processruntime.RuntimeActivation{}, fmt.Errorf("pinned WorkspaceEnvironment %s was not provided", reference.Name)
 		}
+
 		converted, err := convertActivation(environment, revision)
 		if err != nil {
 			return processruntime.RuntimeActivation{}, fmt.Errorf("WorkspaceEnvironment %s: %w", reference.Name, err)
 		}
+
 		if environment.Spec.Scope != workspacesv1alpha1.EnvironmentScopePrefix {
 			if homeName != "" {
 				return processruntime.RuntimeActivation{}, fmt.Errorf("WorkspaceEnvironments %s and %s are both Home environments", homeName, reference.Name)
 			}
+
 			homeName = reference.Name
 			activation.Home = converted
 			// The Home environment is always active, so default changes nothing.
 			continue
 		}
+
 		activation.Environments = append(activation.Environments, processruntime.EnvironmentActivation{
 			Name:       reference.Name,
 			Prefix:     prefixOf(reference.Name),
@@ -93,9 +100,11 @@ func convertActivation(environment workspacesv1alpha1.WorkspaceEnvironment, revi
 	if !found {
 		return processruntime.Activation{}, fmt.Errorf("pinned revision %d is not in status.revisions; %w", revision, errPinnedRevisionMissing)
 	}
+
 	if entry.Activation == nil {
 		return processruntime.Activation{}, nil
 	}
+
 	activation := processruntime.Activation{PathPrepend: slices.Clone(entry.Activation.PathPrepend)}
 	for _, variable := range entry.Activation.Env {
 		activation.Env = append(activation.Env, processruntime.ActivationVariable{
@@ -103,6 +112,7 @@ func convertActivation(environment workspacesv1alpha1.WorkspaceEnvironment, revi
 			Value: variable.Value,
 		})
 	}
+
 	for _, hook := range entry.Activation.ShellHooks {
 		activation.ShellHooks = append(activation.ShellHooks, processruntime.ActivationShellHook{
 			Path:   hook.Path,

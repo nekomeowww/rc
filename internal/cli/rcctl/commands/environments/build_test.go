@@ -62,6 +62,7 @@ func TestSetEnvSpec(t *testing.T) {
 			},
 			Key: workspacesv1alpha1.EnvironmentEnvSpecKey,
 		}, updated.Spec.EnvSpec.ConfigMapRef)
+
 		configMap := new(corev1.ConfigMap)
 		require.NoError(t, kube.Get(context.Background(), client.ObjectKey{Name: "py-envspec", Namespace: testNamespace}, configMap))
 		assert.Equal(t, testEnvSpec, configMap.Data[workspacesv1alpha1.EnvironmentEnvSpecKey])
@@ -164,12 +165,15 @@ func TestWriteBuildLogs(t *testing.T) {
 		pending.Status.Phase = corev1.PodPending
 		pending.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: testPrepareContainer, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}}}
 		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment, pending).WithStatusSubresource(pending).Build()
+
 		go func() {
 			time.Sleep(50 * time.Millisecond)
+
 			started := pending.DeepCopy()
 			started.Status.InitContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
 			_ = kube.Status().Update(context.Background(), started)
 		}()
+
 		output := new(bytes.Buffer)
 		start := time.Now()
 
@@ -214,6 +218,7 @@ func TestWaitForBuild(t *testing.T) {
 			Reason:  reason,
 			Message: message,
 		}}
+
 		return environment
 	}
 
@@ -242,6 +247,7 @@ func TestWaitForBuild(t *testing.T) {
 		environment := built(workspacesv1alpha1.EnvironmentBuildPhaseFailed, "BuildFailed", "an earlier failure")
 		environment.Status.Build.EnvSpecDigest = "sha256:earlier"
 		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment).Build()
+
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
 
@@ -254,6 +260,7 @@ func TestWaitForBuild(t *testing.T) {
 	t.Run("waits for a retry instead of taking the failure it retries", func(t *testing.T) {
 		environment := built(workspacesv1alpha1.EnvironmentBuildPhaseFailed, "BuildFailed", "curl: (56) GnuTLS recv error")
 		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment).Build()
+
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
 
@@ -279,6 +286,7 @@ func TestRetryFailedBuild(t *testing.T) {
 			EnvSpecDigest: digest,
 			Request:       2,
 		}
+
 		return environment
 	}
 
@@ -290,6 +298,7 @@ func TestRetryFailedBuild(t *testing.T) {
 
 		assert.True(t, retried)
 		assert.Equal(t, int64(3), request)
+
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
 		require.NoError(t, kube.Get(context.Background(), key, environment))
 		assert.Equal(t, int64(3), environment.Spec.BuildRequest)

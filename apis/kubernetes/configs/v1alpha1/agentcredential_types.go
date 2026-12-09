@@ -94,7 +94,8 @@ type AgentCredential struct {
 type AgentCredentialList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitzero"`
-	Items           []AgentCredential `json:"items"`
+
+	Items []AgentCredential `json:"items"`
 }
 
 func init() {

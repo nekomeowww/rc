@@ -98,6 +98,7 @@ func (s *DataPlaneSubscription) Chunks() <-chan DataPlaneChunk {
 	if s.sub == nil {
 		return nil
 	}
+
 	return s.sub.chunks
 }
 
@@ -116,6 +117,7 @@ func (s *DataPlaneSubscription) Close() {
 	if s.closed || s.sub == nil || s.process == nil {
 		return
 	}
+
 	s.closed = true
 	s.process.mu.Lock()
 	delete(s.process.dataPlaneSubs, s.id)
@@ -135,17 +137,21 @@ func (supervisor *Supervisor) WorkspaceDir() string {
 func (supervisor *Supervisor) hasRunningDataPlaneProcess() bool {
 	supervisor.mu.RLock()
 	defer supervisor.mu.RUnlock()
+
 	for _, process := range supervisor.processes {
 		if !process.isDataPlane {
 			continue
 		}
+
 		process.mu.Lock()
 		running := process.state.Phase == phaseRunning || process.state.Phase == phaseStarting
 		process.mu.Unlock()
+
 		if running {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -156,9 +162,11 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 	if cfg.Cmd == "" {
 		return DataPlaneProcessInfo{}, nil, errors.New("command is required")
 	}
+
 	if err := ctx.Err(); err != nil {
 		return DataPlaneProcessInfo{}, nil, err
 	}
+
 	seq := supervisor.dataPlaneSeq.Add(1)
 	id := fmt.Sprintf("%s%d_%d", dataPlaneIDPrefix, time.Now().UTC().UnixNano(), seq)
 
@@ -180,9 +188,11 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 	supervisor.Touch(time.Now())
 	supervisor.mu.Lock()
 	defer supervisor.mu.Unlock()
+
 	if supervisor.shuttingDown {
 		return DataPlaneProcessInfo{}, nil, ErrSupervisorClosed
 	}
+
 	if err := ctx.Err(); err != nil {
 		return DataPlaneProcessInfo{}, nil, err
 	}
@@ -191,7 +201,8 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 	if err := os.MkdirAll(stateDirectory, 0o700); err != nil {
 		return DataPlaneProcessInfo{}, nil, fmt.Errorf("create persistent process state directory: %w", err)
 	}
-	ownerPath := fmt.Sprintf("%s/owner.uid", stateDirectory)
+
+	ownerPath := stateDirectory + "/owner.uid"
 	if err := os.WriteFile(ownerPath, []byte(request.UID), 0o600); err != nil {
 		return DataPlaneProcessInfo{}, nil, fmt.Errorf("record persistent process ownership: %w", err)
 	}
@@ -218,6 +229,7 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 		dataPlaneSubs:    map[uint64]*dataPlaneSubscriber{1: sub},
 		nextDataPlaneID:  1,
 	}
+
 	attempt := &processStart{
 		supervisor: supervisor,
 		ownerPath:  ownerPath,
@@ -226,6 +238,7 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 	if _, err := attempt.runLocked(ctx, request); err != nil {
 		return DataPlaneProcessInfo{}, nil, err
 	}
+
 	if cfg.PTY && cfg.Cols > 0 && cfg.Rows > 0 && process.terminal != nil {
 		_ = process.terminal.Resize(int(cfg.Cols), int(cfg.Rows))
 	}
@@ -236,6 +249,7 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 		sub:     sub,
 		exit:    process.exit,
 	}
+
 	return process.dataPlaneInfo(), subscription, nil
 }
 
@@ -243,16 +257,20 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 func (supervisor *Supervisor) ListDataPlaneProcesses() []DataPlaneProcessInfo {
 	supervisor.mu.RLock()
 	defer supervisor.mu.RUnlock()
+
 	result := make([]DataPlaneProcessInfo, 0)
+
 	for _, process := range supervisor.processes {
 		if !process.isDataPlane {
 			continue
 		}
+
 		info := process.dataPlaneInfo()
 		if info.Running {
 			result = append(result, info)
 		}
 	}
+
 	return result
 }
 
@@ -263,18 +281,25 @@ func (supervisor *Supervisor) ConnectDataPlaneProcess(pid uint32, tag string) (D
 	if err != nil {
 		return DataPlaneProcessInfo{}, nil, err
 	}
+
 	process.mu.Lock()
 	replay := slices.Clone(process.dataPlaneLog)
 	running := process.state.Phase == phaseRunning || process.state.Phase == phaseStarting
-	var sub *dataPlaneSubscriber
-	var subID uint64
+
+	var (
+		sub   *dataPlaneSubscriber
+		subID uint64
+	)
+
 	if running {
 		process.nextDataPlaneID++
 		subID = process.nextDataPlaneID
+
 		sub = &dataPlaneSubscriber{chunks: make(chan DataPlaneChunk, 256)}
 		if process.dataPlaneSubs == nil {
 			process.dataPlaneSubs = make(map[uint64]*dataPlaneSubscriber)
 		}
+
 		process.dataPlaneSubs[subID] = sub
 	}
 	process.mu.Unlock()
@@ -294,16 +319,21 @@ func (supervisor *Supervisor) SendDataPlaneInput(pid uint32, tag string, data []
 	if err != nil {
 		return err
 	}
+
 	process.inputMu.Lock()
 	defer process.inputMu.Unlock()
+
 	process.mu.Lock()
 	input := process.input
 	closed := process.inputClosed
 	process.mu.Unlock()
+
 	if input == nil || closed {
 		return errors.New("process stdin is closed")
 	}
+
 	_, err = input.Write(data)
+
 	return err
 }
 
@@ -313,6 +343,7 @@ func (supervisor *Supervisor) CloseDataPlaneStdin(pid uint32, tag string) error 
 	if err != nil {
 		return err
 	}
+
 	return process.closeInput()
 }
 
@@ -323,20 +354,25 @@ func (supervisor *Supervisor) SendDataPlaneSignal(pid uint32, tag string, force 
 	if err != nil {
 		return err
 	}
+
 	process.mu.Lock()
 	native := process.native
+
 	running := process.state.Phase == phaseRunning || process.state.Phase == phaseStarting
 	if running {
 		process.stopRequested = true
 	}
 	process.mu.Unlock()
+
 	if !running || native == nil {
 		return nil
 	}
+
 	err = native.Stop(force)
 	if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH) {
 		return nil
 	}
+
 	return err
 }
 
@@ -346,38 +382,47 @@ func (supervisor *Supervisor) ResizeDataPlanePTY(pid uint32, tag string, cols, r
 	if err != nil {
 		return err
 	}
+
 	return supervisor.Resize(process.processID, "", rows, cols)
 }
 
 func (supervisor *Supervisor) findDataPlaneProcess(pid uint32, tag string) (*supervisedProcess, error) {
 	supervisor.mu.RLock()
 	defer supervisor.mu.RUnlock()
+
 	var fallback *supervisedProcess
+
 	for _, process := range supervisor.processes {
 		if !process.isDataPlane {
 			continue
 		}
+
 		process.mu.Lock()
 		matchesPID := pid != 0 && uint32(process.state.PID) == pid
 		matchesTag := tag != "" && process.dataPlaneTag == tag
 		running := process.state.Phase == phaseRunning || process.state.Phase == phaseStarting
 		process.mu.Unlock()
+
 		if matchesPID || matchesTag {
 			if running {
 				return process, nil
 			}
+
 			fallback = process
 		}
 	}
+
 	if fallback != nil {
 		return fallback, nil
 	}
+
 	return nil, processruntime.ErrNotFound
 }
 
 func (process *supervisedProcess) dataPlaneInfo() DataPlaneProcessInfo {
 	process.mu.Lock()
 	defer process.mu.Unlock()
+
 	info := DataPlaneProcessInfo{
 		ID:      process.processID,
 		PID:     uint32(process.state.PID),
@@ -387,19 +432,23 @@ func (process *supervisedProcess) dataPlaneInfo() DataPlaneProcessInfo {
 	if process.dataPlaneConfig != nil {
 		info.Config = *process.dataPlaneConfig
 	}
+
 	if !info.Running {
 		info.Exited = true
 		if process.state.ExitCode != nil {
 			info.ExitCode = *process.state.ExitCode
 		}
+
 		if info.ExitCode == 0 {
 			info.Status = "exit status 0"
 		} else {
 			info.Status = fmt.Sprintf("exit status %d", info.ExitCode)
 		}
+
 		if process.state.Reason != "" && !strings.EqualFold(process.state.Reason, phaseStopped) {
 			info.Error = process.state.Reason
 		}
 	}
+
 	return info
 }

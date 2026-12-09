@@ -46,12 +46,14 @@ type admissionFixture struct {
 
 func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 	t.Helper()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, coordinationv1.AddToScheme(scheme))
 	require.NoError(t, rbacv1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:       "quota",
@@ -68,7 +70,9 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 			},
 		},
 	}
+
 	objects := []client.Object{workspace}
+
 	if homeBound {
 		objects = append(objects, &corev1.PersistentVolumeClaim{
 			ObjectMeta: metav1.ObjectMeta{
@@ -79,6 +83,7 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		})
 	}
+
 	base := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(workspace, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}).
 		WithObjects(objects...).
@@ -98,26 +103,32 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 					return err
 				}
 			}
+
 			return c.Create(ctx, obj, opts...)
 		},
 	})
 	fixture.reconciler = &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
 	fixture.reconciler.admissionRetries.now = func() time.Time { return fixture.now }
+
 	return fixture
 }
 
 func (fixture *admissionFixture) reconcile(t *testing.T) reconcile.Result {
 	t.Helper()
+
 	result, err := fixture.reconciler.Reconcile(fixture.ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)})
 	require.NoError(t, err)
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), fixture.workspace))
+
 	return result
 }
 
 func (fixture *admissionFixture) ready(t *testing.T) *metav1.Condition {
 	t.Helper()
+
 	condition := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 	require.NotNil(t, condition)
+
 	return condition
 }
 
@@ -126,6 +137,7 @@ func rejectKind[T client.Object](groupResource schema.GroupResource, cause error
 		if _, matches := obj.(T); !matches {
 			return nil
 		}
+
 		return apierrors.NewForbidden(groupResource, obj.GetName(), cause)
 	}
 }
@@ -164,10 +176,12 @@ func TestRuntimePodAdmissionRejectionIsPublishedAndRetried(t *testing.T) {
 	result = fixture.reconcile(t)
 	assert.Equal(t, 2, fixture.creates)
 	assert.Equal(t, 2*admissionRetryInitial, result.RequeueAfter)
+
 	for range 6 {
 		fixture.now = fixture.now.Add(result.RequeueAfter)
 		result = fixture.reconcile(t)
 	}
+
 	assert.Equal(t, admissionRetryMax, result.RequeueAfter)
 
 	// Once the quota frees up, the next retry creates the Pod without user action.
@@ -178,6 +192,7 @@ func TestRuntimePodAdmissionRejectionIsPublishedAndRetried(t *testing.T) {
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), new(corev1.Pod)))
 	ready = fixture.ready(t)
 	assert.Equal(t, reasonStarting, ready.Reason, "a successful create clears AdmissionRejected")
+
 	_, pending := fixture.reconciler.admissionRetries.pending(admissionRetryKey(fixture.workspace, admissionObjectRuntimePod))
 	assert.False(t, pending)
 }
@@ -191,6 +206,7 @@ func TestRuntimePodAdmissionRejectionRetriesAtOnceAfterSpecChange(t *testing.T) 
 
 	fixture.workspace.Spec.DefaultWorkingDirectory = "/workspace/code"
 	require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
+
 	fixture.workspace.Generation++ // The fake client does not advance generation.
 	require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
 	fixture.reject = nil
@@ -206,6 +222,7 @@ func TestRuntimePodServerErrorStaysReconcileError(t *testing.T) {
 		if _, isPod := obj.(*corev1.Pod); !isPod {
 			return nil
 		}
+
 		return apierrors.NewInternalError(errors.New("failed calling webhook: connection refused"))
 	}
 
@@ -213,6 +230,7 @@ func TestRuntimePodServerErrorStaysReconcileError(t *testing.T) {
 
 	require.Error(t, err, "a server fault retries through the controller rate limiter")
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), fixture.workspace))
+
 	if ready := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady); ready != nil {
 		assert.NotEqual(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, ready.Reason)
 	}
@@ -221,7 +239,9 @@ func TestRuntimePodServerErrorStaysReconcileError(t *testing.T) {
 func TestHomeVolumeClaimAdmissionRejectionIsPublished(t *testing.T) {
 	t.Parallel()
 	fixture := newAdmissionFixture(t, false)
+
 	const storageQuota = "exceeded quota: storage, requested: requests.storage=1Gi, used: requests.storage=10Gi, limited: requests.storage=10Gi"
+
 	fixture.reject = rejectKind[*corev1.PersistentVolumeClaim](corev1.Resource(string(corev1.ResourcePersistentVolumeClaims)), errors.New(storageQuota))
 
 	result := fixture.reconcile(t)
@@ -229,6 +249,7 @@ func TestHomeVolumeClaimAdmissionRejectionIsPublished(t *testing.T) {
 	ready := fixture.ready(t)
 	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, ready.Reason)
 	assert.Contains(t, ready.Message, storageQuota)
+
 	storage := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageReady)
 	require.NotNil(t, storage)
 	assert.Equal(t, metav1.ConditionFalse, storage.Status)
@@ -258,7 +279,9 @@ func TestHotMountHelperAdmissionRejectionIsReported(t *testing.T) {
 		},
 	}
 	fixture.reject = rejectKind[*corev1.Pod](testPods, errors.New(`violates PodSecurity "baseline:latest": privileged`))
+
 	const mountName = "rejected"
+
 	mount := hotWorktreeMount{name: mountName, worktree: mountName, path: mountName, claimName: mountName}
 
 	ready, reason, message, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false)
@@ -272,9 +295,12 @@ func TestHotMountHelperAdmissionRejectionIsReported(t *testing.T) {
 
 func TestAdmissionRejectedClassifiesCreateErrors(t *testing.T) {
 	t.Parallel()
+
 	pods := testPods
 	terminating := apierrors.NewForbidden(pods, "runtime", errors.New("namespace is being terminated"))
+
 	terminating.ErrStatus.Details.Causes = []metav1.StatusCause{{Type: corev1.NamespaceTerminatingCause}}
+
 	for _, testCase := range []struct {
 		name     string
 		err      error
@@ -294,6 +320,7 @@ func TestAdmissionRejectedClassifiesCreateErrors(t *testing.T) {
 
 func TestAdmissionRejectionMessageIsBounded(t *testing.T) {
 	t.Parallel()
+
 	err := apierrors.NewForbidden(testPods, "runtime", errors.New(strings.Repeat("é", 4*admissionMessageLimit)))
 
 	message := admissionRejectionMessage("Workspace runtime Pod", err)

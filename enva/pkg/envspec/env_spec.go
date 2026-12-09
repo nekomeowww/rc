@@ -23,28 +23,36 @@ type EnvSpec struct {
 // ParseJSON decodes a JSON EnvSpec strictly (rejecting unknown fields and system.dockerfile) and validates it.
 func ParseJSON(data []byte) (*EnvSpec, error) {
 	var spec EnvSpec
+
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
+
 	if err := dec.Decode(&spec); err != nil {
 		return nil, fmt.Errorf("parse envspec json: %w", err)
 	}
+
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
+
 	return &spec, nil
 }
 
 // ParseYAML decodes a YAML EnvSpec strictly (rejecting unknown fields and system.dockerfile) and validates it.
 func ParseYAML(data []byte) (*EnvSpec, error) {
 	var spec EnvSpec
+
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
+
 	if err := dec.Decode(&spec); err != nil {
 		return nil, fmt.Errorf("parse envspec yaml: %w", err)
 	}
+
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
+
 	return &spec, nil
 }
 
@@ -63,15 +71,20 @@ func (s *EnvSpec) Validate() error {
 	}
 
 	var errs []error
+
 	errs = append(errs, s.Platform.validate("platform"))
+
 	errs = append(errs, s.Base.validate("base"))
+
 	if s.System != nil {
 		errs = append(errs, s.System.validate("system"))
 	}
+
 	errs = append(errs, validateOverlays("overlays", s.Overlays))
 	if s.UserSpace != nil {
 		errs = append(errs, s.UserSpace.validate("userSpace"))
 	}
+
 	errs = append(errs, s.Runtime.validate("runtime"))
 
 	return errors.Join(errs...)

@@ -32,6 +32,7 @@ func TestEncodeApplyTerminationLog(t *testing.T) {
 		assert.LessOrEqual(t, len(data), MaxTerminationLogBytes)
 
 		var decoded ApplyTerminationLog
+
 		require.NoError(t, json.Unmarshal(data, &decoded))
 		assert.Equal(t, ApplyFailureReasonEmptyPrefix, decoded.FailureReason)
 		assert.True(t, decoded.ActivationInLog)
@@ -45,6 +46,7 @@ func TestEncodeApplyTerminationLog(t *testing.T) {
 		for i := range 40 {
 			env[fmt.Sprintf("CUDA_VAR_%02d", i)] = strings.Repeat("v", 120)
 		}
+
 		res := ApplyResult{
 			Steps: []BuildStepSummary{
 				{Name: "overlay-py", Status: StepStatusCompleted},
@@ -58,6 +60,7 @@ func TestEncodeApplyTerminationLog(t *testing.T) {
 		assert.LessOrEqual(t, len(data), MaxTerminationLogBytes)
 
 		var decoded ApplyTerminationLog
+
 		require.NoError(t, json.Unmarshal(data, &decoded))
 		assert.True(t, decoded.ActivationInLog)
 		assert.True(t, decoded.Activation.IsZero())
@@ -79,6 +82,7 @@ func TestEncodeApplyTerminationLog(t *testing.T) {
 		assert.LessOrEqual(t, len(data), MaxTerminationLogBytes)
 
 		var decoded ApplyTerminationLog
+
 		require.NoError(t, json.Unmarshal(data, &decoded))
 		require.NotNil(t, decoded.FailedStep)
 		assert.Contains(t, decoded.FailedStep.LogTail, "FINAL_ERROR_LINE")
@@ -89,6 +93,7 @@ func TestWriteAndReadApplyResultRecord(t *testing.T) {
 	t.Parallel()
 
 	var buf bytes.Buffer
+
 	buf.WriteString("{\"phase\":\"build_steps\",\"step\":\"a\",\"status\":\"started\"}\n")
 	buf.WriteString("plain log line\n")
 

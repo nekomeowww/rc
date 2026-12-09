@@ -31,6 +31,7 @@ func NewSemaphore(limit int) *Semaphore {
 	if limit <= 0 {
 		limit = 1
 	}
+
 	return &Semaphore{
 		slots: make(chan struct{}, limit),
 	}
@@ -54,6 +55,7 @@ func (s *Semaphore) Acquire(ctx context.Context) error {
 		return ctx.Err()
 	default:
 	}
+
 	select {
 	case s.slots <- struct{}{}:
 		return nil

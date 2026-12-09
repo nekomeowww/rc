@@ -53,7 +53,9 @@ commands:
 	assert.Equal(t, "builtin:opencode", *decoded.Extends)
 	assert.Equal(t, &profile.RunnerSelector{Name: "actor-1"}, decoded.Actor.Runner)
 	require.NotNil(t, decoded.Actor.Workspace, "the profile's own settings are kept")
+
 	native := profile.ExecutorDriverNative
+
 	assert.Equal(t, &profile.RunnerSelector{Name: testWorkspaceRunner}, decoded.Executors["ws"].Runner)
 	assert.Equal(t, &native, decoded.Executors["ws"].Driver)
 	assert.Equal(t, &profile.RunnerSelector{Name: "ws-build"}, decoded.Executors["build"].Runner)
@@ -74,6 +76,7 @@ func TestComposeProfileBuiltin(t *testing.T) {
 
 func TestComposeProfileRefusesUnsafeProfiles(t *testing.T) {
 	const parent = "extends: builtin:opencode\n"
+
 	cases := map[string]struct {
 		text     string
 		bindings map[string]string
@@ -123,12 +126,14 @@ func TestSecrets(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, secret, 43, "32 bytes in unpadded base64url")
 	assert.True(t, IsSecret(secret))
+
 	other, err := NewSecret()
 	require.NoError(t, err)
 	assert.NotEqual(t, secret, other)
 
 	assert.False(t, IsSecret(""))
 	assert.False(t, IsSecret(secret[:40]), "fewer than 32 bytes")
+
 	prefixed := "needy-runner.ws-dev." + strings.Repeat("a", 64)
 	assert.False(t, IsSecret(prefixed), "a prefixed credential is not a plain secret")
 

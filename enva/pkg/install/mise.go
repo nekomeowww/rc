@@ -36,6 +36,7 @@ func (i *Installer) installTool(ctx context.Context, u plan.Unit, t Target) (_ *
 	if err != nil {
 		return nil, err
 	}
+
 	defer func() {
 		err = errors.Join(err, os.RemoveAll(scratch))
 	}()
@@ -48,38 +49,46 @@ func (i *Installer) installTool(ctx context.Context, u plan.Unit, t Target) (_ *
 		"MISE_GLOBAL_CONFIG_FILE": filepath.Join(scratch, "config", "config.toml"),
 		"MISE_YES":                "1",
 	}
+
 	dir := filepath.Join(scratch, "work")
 	if u.ProjectScoped {
 		dir, err = projectDir(u, t)
 		if err != nil {
 			return nil, err
 		}
+
 		vars["MISE_TRUSTED_CONFIG_PATHS"] = dir
 	} else if err := os.Mkdir(dir, 0o755); err != nil {
 		return nil, err
 	}
+
 	isRust := u.Tool() == rust.Name
 	if isRust {
 		vars["RUSTUP_HOME"] = filepath.Join(t.Dir, "rustup")
 		vars["CARGO_HOME"] = filepath.Join(t.Dir, "cargo")
 	}
+
 	env := withEnv(t.Env, vars)
 
 	tool := u.Name
 	if u.Version != "" {
 		tool += "@" + u.Version
 	}
+
 	if _, err := i.run(ctx, dir, env, "mise", "install", tool); err != nil {
 		return nil, err
 	}
+
 	out, err := i.run(ctx, dir, env, "mise", "env", "--json", tool)
 	if err != nil {
 		return nil, err
 	}
+
 	var toolEnv map[string]string
 	if err := json.Unmarshal(out, &toolEnv); err != nil {
 		return nil, fmt.Errorf("decode mise env output: %w", err)
 	}
+
 	basePath, _ := activation.Lookup(env, pathVar)
 
 	a := &activation.Activation{
@@ -103,6 +112,7 @@ func (i *Installer) installTool(ctx context.Context, u plan.Unit, t Target) (_ *
 		if a.Env == nil {
 			a.Env = make(map[string]string)
 		}
+
 		a.Env["RUSTUP_HOME"] = vars["RUSTUP_HOME"]
 	}
 

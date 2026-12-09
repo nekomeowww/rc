@@ -64,11 +64,14 @@ func writeRecord(stateDirectory string, entry processruntime.HistoryEntry) error
 	if err != nil {
 		return fmt.Errorf("encode process record: %w", err)
 	}
+
 	root, err := os.OpenRoot(stateDirectory)
 	if err != nil {
 		return err
 	}
+
 	defer func() { _ = root.Close() }()
+
 	temporary := filepath.Join(entry.ID, recordFileName+".tmp")
 	if err := root.WriteFile(temporary, data, 0o600); err != nil {
 		return fmt.Errorf("write process record: %w", err)
@@ -82,9 +85,11 @@ func readRecord(root *os.Root, id string) (processruntime.HistoryEntry, bool, er
 	if errors.Is(err, os.ErrNotExist) {
 		return processruntime.HistoryEntry{}, false, nil
 	}
+
 	if err != nil {
 		return processruntime.HistoryEntry{}, false, err
 	}
+
 	entry := processruntime.HistoryEntry{}
 	if err := json.Unmarshal(data, &entry); err != nil {
 		return processruntime.HistoryEntry{}, false, fmt.Errorf("decode process record %s: %w", id, err)
@@ -100,28 +105,38 @@ func readRecords(stateDirectory string) ([]processruntime.HistoryEntry, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+
 	if err != nil {
 		return nil, err
 	}
+
 	defer func() { _ = root.Close() }()
+
 	directory, err := root.Open(".")
 	if err != nil {
 		return nil, err
 	}
+
 	entries, readErr := directory.ReadDir(-1)
+
 	closeErr := directory.Close()
+
 	if err := errors.Join(readErr, closeErr); err != nil {
 		return nil, err
 	}
+
 	records := make([]processruntime.HistoryEntry, 0, len(entries))
+
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
+
 		record, found, err := readRecord(root, entry.Name())
 		if err != nil {
 			return nil, err
 		}
+
 		if found {
 			records = append(records, record)
 		}
@@ -137,14 +152,17 @@ func (supervisor *Supervisor) RecoverHistory(now time.Time) error {
 	if err != nil {
 		return err
 	}
+
 	for _, record := range records {
 		if historyTerminal(record.Phase) {
 			continue
 		}
+
 		record.Phase = phaseLost
 		record.Reason = reasonSupervisorRestarted
 		record.PID = 0
 		completed := now.UTC()
+
 		record.CompletedAt = &completed
 		if err := writeRecord(supervisor.stateDir, record); err != nil {
 			return err
@@ -161,15 +179,19 @@ func (supervisor *Supervisor) inspectRecord(id string) (processruntime.State, er
 	if filepath.Base(id) != id || id == "." || id == ".." {
 		return processruntime.State{}, processruntime.ErrNotFound
 	}
+
 	root, err := os.OpenRoot(supervisor.stateDir)
 	if err != nil {
 		return processruntime.State{}, processruntime.ErrNotFound
 	}
+
 	defer func() { _ = root.Close() }()
+
 	record, found, err := readRecord(root, id)
 	if err != nil {
 		return processruntime.State{}, err
 	}
+
 	if !found || (record.Phase != phaseExited && record.Phase != phaseStopped) {
 		return processruntime.State{}, processruntime.ErrNotFound
 	}
@@ -182,14 +204,17 @@ func (supervisor *Supervisor) inspectRecord(id string) (processruntime.State, er
 func (supervisor *Supervisor) List() ([]processruntime.HistoryEntry, error) {
 	supervisor.mu.RLock()
 	defer supervisor.mu.RUnlock()
+
 	records, err := readRecords(supervisor.stateDir)
 	if err != nil {
 		return nil, err
 	}
+
 	byID := make(map[string]int, len(records))
 	for index, record := range records {
 		byID[record.ID] = index
 	}
+
 	for id, process := range supervisor.processes {
 		process.mu.Lock()
 		live := processruntime.HistoryEntry{
@@ -201,16 +226,19 @@ func (supervisor *Supervisor) List() ([]processruntime.HistoryEntry, error) {
 			CompletedAt:      process.completedAt,
 		}
 		process.mu.Unlock()
+
 		if index, ok := byID[id]; ok {
 			records[index] = live
 		} else {
 			records = append(records, live)
 		}
 	}
+
 	slices.SortFunc(records, func(left, right processruntime.HistoryEntry) int {
 		if order := compareTimes(right.StartedAt, left.StartedAt); order != 0 {
 			return order
 		}
+
 		return cmp.Compare(left.ID, right.ID)
 	})
 
@@ -232,43 +260,60 @@ func (supervisor *Supervisor) pruneHistory(policy processruntime.HistoryPolicy, 
 	if policy.TTLAfterFinished <= 0 && policy.MaxEntries <= 0 && policy.TranscriptTTL <= 0 {
 		return 0, nil
 	}
+
 	supervisor.mu.Lock()
 	defer supervisor.mu.Unlock()
+
 	records, err := readRecords(supervisor.stateDir)
 	if err != nil {
 		return 0, err
 	}
+
 	finished := make([]processruntime.HistoryEntry, 0, len(records))
+
 	for _, record := range records {
 		if !historyTerminal(record.Phase) || record.CompletedAt == nil || matches != nil && !matches(record.ID) {
 			continue
 		}
+
 		if process := supervisor.processes[record.ID]; process != nil && !process.finished() {
 			continue
 		}
+
 		finished = append(finished, record)
 	}
+
 	slices.SortFunc(finished, func(left, right processruntime.HistoryEntry) int {
 		return compareTimes(right.CompletedAt, left.CompletedAt)
 	})
+
 	root, err := os.OpenRoot(supervisor.stateDir)
 	if err != nil {
 		return 0, err
 	}
+
 	defer func() { _ = root.Close() }()
+
 	removed := 0
+
 	for index, record := range finished {
 		age := now.Sub(*record.CompletedAt)
 		expired := policy.TTLAfterFinished > 0 && age > policy.TTLAfterFinished
+
 		overflow := policy.MaxEntries > 0 && index >= policy.MaxEntries
+
 		if expired || overflow {
 			if err := root.RemoveAll(record.ID); err != nil {
 				return removed, fmt.Errorf("remove process history %s: %w", record.ID, err)
 			}
+
 			delete(supervisor.processes, record.ID)
+
 			removed++
+
 			continue
 		}
+
 		if policy.TranscriptTTL > 0 && age > policy.TranscriptTTL {
 			if err := root.Remove(filepath.Join(record.ID, "transcript.log")); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return removed, fmt.Errorf("remove process transcript %s: %w", record.ID, err)

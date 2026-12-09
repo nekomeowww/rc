@@ -128,7 +128,7 @@ type ReplaceFileContentResult struct {
 }
 
 // ErrorResponse is the standard JSON error payload for execd HTTP endpoints.
-type ErrorResponse struct {
+type ErrorResponse struct { //nolint:errname // OpenSandbox execd wire payload type name
 	Status  int         `json:"-"`
 	Code    string      `json:"code"`
 	Message string      `json:"message"`
@@ -140,7 +140,7 @@ type ErrorResponse struct {
 func WriteError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(ErrorResponse{
+	_ = json.NewEncoder(w).Encode(ErrorResponse{ //nolint:errchkjson // best-effort HTTP error body write after WriteHeader
 		Code:    code,
 		Message: message,
 	})
@@ -152,7 +152,9 @@ func WriteSSE(w http.ResponseWriter, flusher http.Flusher, ev ServerStreamEvent)
 	if err != nil {
 		return
 	}
+
 	_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
+
 	flusher.Flush()
 }
 
@@ -163,6 +165,7 @@ func ToOctalInt(perm fs.FileMode) int {
 	if err != nil {
 		return 644
 	}
+
 	return val
 }
 
@@ -171,10 +174,12 @@ func ParseOctalMode(raw int, fallback fs.FileMode) (fs.FileMode, error) {
 	if raw == 0 {
 		return fallback, nil
 	}
+
 	parsed, err := strconv.ParseUint(strconv.Itoa(raw), 8, 32)
 	if err != nil {
 		return 0, fmt.Errorf("invalid octal mode %d", raw)
 	}
+
 	return fs.FileMode(parsed), nil
 }
 
@@ -184,9 +189,12 @@ func MatchGlob(pattern, relSlash, baseName string) bool {
 	if pattern == "**" || pattern == "*" {
 		return true
 	}
+
 	if ok, _ := doublestar.Match(pattern, relSlash); ok {
 		return true
 	}
+
 	ok, _ := doublestar.Match(pattern, baseName)
+
 	return ok
 }

@@ -30,14 +30,17 @@ func (r *WorkspaceReconciler) persistentVolumeClaimFailure(ctx context.Context, 
 	if err := r.List(ctx, events, client.InNamespace(claim.Namespace)); err != nil {
 		return "", "", fmt.Errorf("list PersistentVolumeClaim Events: %w", err)
 	}
+
 	for _, v := range slices.Backward(events.Items) {
 		event := &v
 		if event.Type != corev1.EventTypeWarning || event.InvolvedObject.Kind != persistentVolumeClaimKind || event.InvolvedObject.Name != claim.Name {
 			continue
 		}
+
 		if claim.UID != "" && event.InvolvedObject.UID != "" && event.InvolvedObject.UID != claim.UID {
 			continue
 		}
+
 		return "StorageProvisioningFailed", fmt.Sprintf("PersistentVolumeClaim provisioning failed: %s: %s", event.Reason, event.Message), nil
 	}
 

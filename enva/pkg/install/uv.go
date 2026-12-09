@@ -23,6 +23,7 @@ import (
 // Reference: https://docs.astral.sh/uv/concepts/python-versions/#requiring-or-disabling-managed-python-versions
 func (i *Installer) installUV(ctx context.Context, u plan.Unit, t Target) (*activation.Activation, error) {
 	venv := filepath.Join(t.Dir, "venv")
+
 	vars := map[string]string{
 		"UV_PROJECT_ENVIRONMENT": venv,
 		"UV_PYTHON_INSTALL_DIR":  filepath.Join(t.Dir, "python"),
@@ -33,17 +34,21 @@ func (i *Installer) installUV(ctx context.Context, u plan.Unit, t Target) (*acti
 	}) {
 		vars["UV_PYTHON_PREFERENCE"] = "only-managed"
 	}
+
 	env := withEnv(t.Env, vars)
+
 	args := []string{
 		"sync",
 	}
 	if u.LockFile != "" {
 		args = append(args, "--frozen")
 	}
+
 	dir, err := projectDir(u, t)
 	if err != nil {
 		return nil, err
 	}
+
 	if _, err := i.run(ctx, dir, env, "uv", args...); err != nil {
 		return nil, err
 	}

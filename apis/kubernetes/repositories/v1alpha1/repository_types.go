@@ -229,7 +229,8 @@ type Repository struct {
 type RepositoryList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitzero"`
-	Items           []Repository `json:"items"`
+
+	Items []Repository `json:"items"`
 }
 
 func init() {

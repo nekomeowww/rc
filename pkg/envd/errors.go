@@ -31,9 +31,11 @@ func NewErrorFromAPIError(err error) *RESTError {
 	if err == nil {
 		return nil
 	}
+
 	if existing, ok := errors.AsType[*RESTError](err); ok {
 		return existing
 	}
+
 	apiErr, ok := apierrors.As(err)
 	if !ok {
 		return &RESTError{
@@ -42,6 +44,7 @@ func NewErrorFromAPIError(err error) *RESTError {
 			Cause:   err,
 		}
 	}
+
 	return &RESTError{
 		Code:    apiErr.GetStatus(),
 		Message: apiErr.GetMessage(),
@@ -55,6 +58,7 @@ func (e *RESTError) Error() string {
 	if e == nil {
 		return ""
 	}
+
 	return e.Message
 }
 
@@ -63,6 +67,7 @@ func (e *RESTError) Unwrap() error {
 	if e == nil {
 		return nil
 	}
+
 	return e.Cause
 }
 
@@ -71,6 +76,7 @@ func (e *RESTError) GetStatus() int {
 	if e == nil || e.Code == 0 {
 		return http.StatusInternalServerError
 	}
+
 	return e.Code
 }
 
@@ -79,7 +85,8 @@ func (e *RESTError) WriteHTTP(w http.ResponseWriter) {
 	if len(e.Headers) > 0 {
 		maps.Copy(w.Header(), e.Headers)
 	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(e.GetStatus())
-	_ = json.NewEncoder(w).Encode(e)
+	_ = json.NewEncoder(w).Encode(e) //nolint:errchkjson // best-effort HTTP error body write after WriteHeader
 }

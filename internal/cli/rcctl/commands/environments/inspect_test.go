@@ -252,6 +252,7 @@ func assertGolden(t *testing.T, name string, actual []byte) {
 	if *updateGolden {
 		require.NoError(t, os.WriteFile(golden, actual, 0o644))
 	}
+
 	want, err := os.ReadFile(golden)
 	require.NoError(t, err)
 	assert.Equal(t, string(want), string(actual))
@@ -261,10 +262,11 @@ func TestEnvironmentListTable(t *testing.T) {
 	kube := newInspectClient(t)
 	list := new(workspacesv1alpha1.WorkspaceEnvironmentList)
 	require.NoError(t, kube.List(context.Background(), list))
+
 	output := new(bytes.Buffer)
 
 	table := environmentListTable(list.Items, testCreated.Add(72*time.Hour))
-	require.NoError(t, clioutput.Options{}.PrintList(output, list, kube.Scheme(), table))
+	require.NoError(t, (&clioutput.Options{}).PrintList(output, list, kube.Scheme(), table))
 
 	assertGolden(t, "list.golden", output.Bytes())
 }

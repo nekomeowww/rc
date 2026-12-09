@@ -42,6 +42,7 @@ func TestSemaphore(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
+
 	require.ErrorIs(t, sem.Acquire(ctx), context.DeadlineExceeded)
 
 	sem.Release()
@@ -102,13 +103,16 @@ func TestPollerCoalescesConcurrentWaiters(t *testing.T) {
 			assert.True(t, got)
 		})
 	}
+
 	wg.Wait()
 	// Coalesced polling should execute far fewer polls than 5 independent loops.
 	assert.Less(t, calls.Load(), int32(25))
 
 	// Terminal error aborts immediately.
 	errNotFound := errors.New("not found")
+
 	var attempt atomic.Int32
+
 	_, err := p.PollUntil(
 		context.Background(),
 		"ws-missing",
@@ -118,6 +122,7 @@ func TestPollerCoalescesConcurrentWaiters(t *testing.T) {
 			if attempt.Add(1) == 1 {
 				return false, nil
 			}
+
 			return false, errNotFound
 		},
 		func(v bool) bool { return v },

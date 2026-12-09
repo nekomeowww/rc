@@ -63,6 +63,7 @@ func newEnvBuildCommand(registries envRegistries, runStep builder.StepRunner, mo
 
 func newEnvBuildPrepareCommand(registries envRegistries) *cobra.Command {
 	var configFile string
+
 	command := &cobra.Command{
 		Use:   "prepare",
 		Short: "Resolve the build key, look the image up in the registry, and fetch features",
@@ -72,12 +73,15 @@ func newEnvBuildPrepareCommand(registries envRegistries) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
 			opts := builder.NewOptionsFromConfig(cfg)
 			opts.ProgressWriter = command.OutOrStdout()
+
 			reg, err := registries.OpenToPush(cfg)
 			if err != nil {
 				return err
 			}
+
 			b, err := builder.New(reg, reg)
 			if err != nil {
 				return err
@@ -104,6 +108,7 @@ func newEnvBuildPrepareCommand(registries envRegistries) *cobra.Command {
 
 func newEnvBuildRunCommand(runStep builder.StepRunner, mountPoints func() ([]string, error)) *cobra.Command {
 	var configFile string
+
 	command := &cobra.Command{
 		Use:   "run",
 		Short: "Run the steps as root in this container and capture what they changed",
@@ -113,22 +118,28 @@ func newEnvBuildRunCommand(runStep builder.StepRunner, mountPoints func() ([]str
 			if err != nil {
 				return err
 			}
+
 			var prepared builder.PrepareResult
 			if err := readJSONFile(filepath.Join(cfg.PreparedDir, prepareFile), &prepared); err != nil {
 				return err
 			}
+
 			if !prepared.NeedsRun() {
 				return nil
 			}
+
 			opts := builder.NewOptionsFromConfig(cfg)
+
 			opts.Secrets, err = cfg.ReadBuildSecrets()
 			if err != nil {
 				return err
 			}
+
 			mounts, err := mountPoints()
 			if err != nil {
 				return err
 			}
+
 			opts.Skip = append(opts.Skip, mounts...)
 			opts.RunStep = runStep
 			opts.StepEnv = os.Environ()
@@ -155,8 +166,11 @@ func newEnvBuildRunCommand(runStep builder.StepRunner, mountPoints func() ([]str
 }
 
 func newEnvBuildPublishCommand(registries envRegistries) *cobra.Command {
-	var configFile string
-	var terminationLog string
+	var (
+		configFile     string
+		terminationLog string
+	)
+
 	command := &cobra.Command{
 		Use:   "publish",
 		Short: "Push the captured layers and write the BuildResult termination log",
@@ -165,13 +179,16 @@ func newEnvBuildPublishCommand(registries envRegistries) *cobra.Command {
 			res := report.BuildResult{
 				Outcome: report.OutcomeFailed,
 			}
+
 			published, err := publishBuild(command, registries, configFile)
 			if published != nil {
 				res = published.BuildResult
 			}
+
 			if err != nil && res.Error == "" {
 				res.Error = err.Error()
 			}
+
 			if terminationLog != "" {
 				if writeErr := report.WriteTerminationLog(terminationLog, res); writeErr != nil {
 					return errors.Join(err, fmt.Errorf("write termination log: %w", writeErr))
@@ -194,6 +211,7 @@ func publishBuild(command *cobra.Command, registries envRegistries, configFile s
 	if err != nil {
 		return nil, err
 	}
+
 	var prepared builder.PrepareResult
 	if err := readJSONFile(filepath.Join(cfg.PreparedDir, prepareFile), &prepared); err != nil {
 		return nil, err
@@ -201,6 +219,7 @@ func publishBuild(command *cobra.Command, registries envRegistries, configFile s
 	// The run stage runs user code as root and owns the output dir, so
 	// run.json is opened like the layers: only as a regular file in it.
 	var run *builder.RunResult
+
 	f, err := builder.OpenOutputFile(cfg.OutputDir, runFile)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -209,18 +228,22 @@ func publishBuild(command *cobra.Command, registries envRegistries, configFile s
 		return nil, fmt.Errorf("read %s from the run stage: %w", runFile, err)
 	default:
 		run = new(builder.RunResult)
-		err := json.NewDecoder(f).Decode(run)
+		err := json.NewDecoder(f).Decode(run) //nolint:musttag // RunResult preserves Go field names in run.json
 		_ = f.Close()
+
 		if err != nil {
 			return nil, fmt.Errorf("decode %s: %w", runFile, err)
 		}
 	}
+
 	opts := builder.NewOptionsFromConfig(cfg)
 	opts.ProgressWriter = command.OutOrStdout()
+
 	reg, err := registries.OpenToPush(cfg)
 	if err != nil {
 		return nil, err
 	}
+
 	b, err := builder.New(reg, reg)
 	if err != nil {
 		return nil, err
@@ -236,6 +259,7 @@ func readBuildConfig(path string) (*builder.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if cfg.PreparedDir == "" || cfg.OutputDir == "" {
 		return nil, fmt.Errorf("builder config %s: preparedDir and outputDir must be set for a build stage", path)
 	}
@@ -250,6 +274,7 @@ func readJSONFile(path string, v any) error {
 	if err != nil {
 		return fmt.Errorf("read %s from the previous stage: %w", filepath.Base(path), err)
 	}
+
 	if err := json.Unmarshal(data, v); err != nil {
 		return fmt.Errorf("decode %s: %w", filepath.Base(path), err)
 	}

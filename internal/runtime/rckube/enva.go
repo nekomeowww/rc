@@ -19,6 +19,7 @@ package rckube
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -102,6 +103,7 @@ type EnvironmentDiff struct {
 // with eval / source / Invoke-Expression.
 func (diff EnvironmentDiff) Format(format ShellFormat) string {
 	var output strings.Builder
+
 	for _, key := range diff.Unset {
 		switch format {
 		case ShellFormatFish:
@@ -112,8 +114,10 @@ func (diff EnvironmentDiff) Format(format ShellFormat) string {
 			fmt.Fprintf(&output, "unset %s\n", key)
 		}
 	}
+
 	for _, key := range slices.Sorted(maps.Keys(diff.Set)) {
 		value := diff.Set[key]
+
 		switch format {
 		case ShellFormatFish:
 			fmt.Fprintf(&output, "set -gx %s %s\n", key, fishQuote(value))
@@ -138,6 +142,7 @@ type RuntimeEnvironments struct {
 // OpenRuntimeEnvironments reads and validates activation.json from directory.
 func OpenRuntimeEnvironments(directory string) (*RuntimeEnvironments, error) {
 	path := filepath.Join(directory, ActivationMetadataFileName)
+
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read activation metadata %s: %w", path, err)
@@ -147,6 +152,7 @@ func OpenRuntimeEnvironments(directory string) (*RuntimeEnvironments, error) {
 	if err := json.Unmarshal(data, &activation); err != nil {
 		return nil, fmt.Errorf("decode activation metadata %s: %w", path, err)
 	}
+
 	if err := activation.Validate(); err != nil {
 		return nil, fmt.Errorf("validate activation metadata %s: %w", path, err)
 	}
@@ -202,22 +208,26 @@ func (environments *RuntimeEnvironments) ResolveSpec(spec string) ([]processrunt
 	}
 
 	parts := strings.Split(trimmed, ",")
+
 	names := make([]string, 0, len(parts))
 	for _, part := range parts {
 		name := strings.TrimSpace(part)
 		if name == "" {
 			return nil, fmt.Errorf("empty environment name in %q", spec)
 		}
+
 		names = append(names, name)
 	}
 
 	uniqueNames := lo.Uniq(names)
+
 	resolved := make([]processruntime.EnvironmentActivation, 0, len(uniqueNames))
 	for _, name := range uniqueNames {
 		target, err := environments.Resolve(name)
 		if err != nil {
 			return nil, err
 		}
+
 		resolved = append(resolved, target)
 	}
 
@@ -244,21 +254,28 @@ func (environments *RuntimeEnvironments) BuildEnvironment(baseEnv []string, spec
 		if _, alreadySaved := savedInBatch[name]; alreadySaved {
 			return
 		}
+
 		savedInBatch[name] = struct{}{}
 		saveEnvVar(values, name)
 	}
 
-	var activeNames []string
-	var lastPrefix string
+	var (
+		activeNames []string
+		lastPrefix  string
+	)
+
 	for _, target := range targets {
 		for _, variable := range target.Activation.Env {
 			saveOnce(variable.Name)
 			values[variable.Name] = variable.Value
 		}
+
 		if len(target.Activation.PathPrepend) > 0 {
 			saveOnce("PATH")
+
 			values["PATH"] = prependPathEntries(values["PATH"], target.Activation.PathPrepend)
 		}
+
 		activeNames = append(activeNames, target.Name)
 		if target.Prefix != "" {
 			lastPrefix = target.Prefix
@@ -292,16 +309,19 @@ func (environments *RuntimeEnvironments) ComputeDiff(baseEnv []string, spec stri
 		Set:   make(map[string]string),
 		Unset: []string{},
 	}
+
 	for key, afterValue := range after {
 		if beforeValue, existed := before[key]; !existed || beforeValue != afterValue {
 			diff.Set[key] = afterValue
 		}
 	}
+
 	for key := range before {
 		if _, exists := after[key]; !exists {
 			diff.Unset = append(diff.Unset, key)
 		}
 	}
+
 	slices.Sort(diff.Unset)
 
 	return diff, nil
@@ -314,6 +334,7 @@ func (environments *RuntimeEnvironments) PrepareShell(baseEnv []string, spec str
 	if err != nil {
 		return nil, nil, err
 	}
+
 	if len(shellCommand) == 0 {
 		shellCommand = resolveDefaultShell()
 	}
@@ -341,7 +362,7 @@ func (environments *RuntimeEnvironments) unknownEnvironmentError(name string) er
 func (environments *RuntimeEnvironments) missingDefaultError() error {
 	available := environments.availableNames()
 	if len(available) == 0 {
-		return fmt.Errorf("no environment specified and no Prefix environments are mounted")
+		return errors.New("no environment specified and no Prefix environments are mounted")
 	}
 
 	return fmt.Errorf("no environment specified and no default environment is configured (available: %s)", strings.Join(available, ", "))
@@ -351,6 +372,7 @@ func resolveDefaultShell() []string {
 	if shell := strings.TrimSpace(os.Getenv("SHELL")); shell != "" {
 		return []string{shell}
 	}
+
 	if goruntime.GOOS == runtimeOSWindows {
 		if path, err := exec.LookPath("pwsh"); err == nil {
 			return []string{path}
@@ -358,6 +380,7 @@ func resolveDefaultShell() []string {
 
 		return []string{shellNamePowerShell}
 	}
+
 	for _, candidate := range []string{
 		"/bin/bash",
 		shellNameBash,
@@ -405,6 +428,7 @@ func deactivatePrevious(values map[string]string, mounted []processruntime.Envir
 		if _, alreadyRestored := restored[name]; alreadyRestored {
 			return
 		}
+
 		restored[name] = struct{}{}
 		restoreEnvVar(values, name)
 	}
@@ -416,12 +440,15 @@ func deactivatePrevious(values map[string]string, mounted []processruntime.Envir
 		if !ok {
 			continue
 		}
+
 		for _, variable := range previous.Activation.Env {
 			restoreOnce(variable.Name)
 		}
+
 		if len(previous.Activation.PathPrepend) > 0 {
 			if _, alreadyRestored := restored["PATH"]; !alreadyRestored {
 				restored["PATH"] = struct{}{}
+
 				if saved, ok := values[savedVariablePrefix+"PATH"]; ok {
 					values["PATH"] = saved
 					delete(values, savedVariablePrefix+"PATH")
@@ -431,6 +458,7 @@ func deactivatePrevious(values map[string]string, mounted []processruntime.Envir
 			}
 		}
 	}
+
 	delete(values, activeEnvironmentVariable)
 	delete(values, processruntime.PrefixVariable)
 }

@@ -43,12 +43,15 @@ func Conflicts(existing []holdset.Holder, candidate holdset.Holder) []holdset.Ho
 	if candidate.Mode != Write {
 		return nil
 	}
+
 	var blocking []holdset.Holder
+
 	for _, holder := range existing {
 		if holder.Mode == Write {
 			blocking = append(blocking, holder)
 		}
 	}
+
 	return blocking
 }
 
@@ -65,22 +68,28 @@ func Decode(worktree *repositoriesv1alpha1.Worktree) (holdset.State, error) {
 	if err != nil {
 		return holdset.State{}, err
 	}
+
 	if worktree.Annotations[legacyMountsClosedAnnotation] != "" {
 		state.Closed = true
 	}
+
 	if data := worktree.Annotations[legacyMountHoldersAnnotation]; data != "" {
 		tokens := make(map[string]bool)
 		if err := json.Unmarshal([]byte(data), &tokens); err != nil {
 			return holdset.State{}, fmt.Errorf("decode legacy Worktree mount holders: %w", err)
 		}
+
 		for token, held := range tokens {
 			uid, name, _ := strings.Cut(token, "/")
+
 			holder := holdset.Holder{Kind: KindWorkspace, Name: name, UID: types.UID(uid), Mode: Read, Since: worktree.CreationTimestamp}
+
 			if _, exists := state.Find(holder.Key()); held && uid != "" && !exists {
 				state.Put(holder)
 			}
 		}
 	}
+
 	return state, nil
 }
 
@@ -91,7 +100,9 @@ func MountsClosed(worktree *repositoriesv1alpha1.Worktree) bool {
 	if !worktree.DeletionTimestamp.IsZero() {
 		return true
 	}
+
 	state, err := Decode(worktree)
+
 	return err != nil || state.Closed
 }
 
@@ -129,30 +140,41 @@ func (g MountAccess) Admit(ctx context.Context, captured *repositoriesv1alpha1.W
 	if err := g.Reader.Get(ctx, client.ObjectKeyFromObject(owner), live); err != nil {
 		return holdset.Result{}, client.IgnoreNotFound(err)
 	}
+
 	if live.GetUID() != holder.UID || !live.GetDeletionTimestamp().IsZero() {
 		return holdset.Result{}, nil
 	}
+
 	var result holdset.Result
+
 	_, err := holdset.Update(ctx, g.Store(client.ObjectKeyFromObject(captured), captured.UID), func(obj client.Object, state *holdset.State) (bool, error) {
 		result = holdset.Result{}
+
 		if obj == nil {
 			return false, nil
 		}
+
 		current := obj.(*repositoriesv1alpha1.Worktree)
 		if current.Generation != captured.Generation || current.Status.VolumeClaimName != captured.Status.VolumeClaimName {
 			existing, found := state.Find(holder.Key())
 			result.Held = found && existing.Mode == holder.Mode
+
 			return false, nil
 		}
+
 		admission := *state
 		admission.Closed = admission.Closed || !current.DeletionTimestamp.IsZero()
+
 		var changed bool
+
 		result, changed = admission.Admit(holder, Conflicts)
 		if changed {
 			state.Holders = admission.Holders
 		}
+
 		return changed, nil
 	})
+
 	return result, err
 }
 
@@ -164,6 +186,7 @@ func (g MountAccess) Close(ctx context.Context, worktree *repositoriesv1alpha1.W
 	if err != nil {
 		return nil, fmt.Errorf("close Worktree admission: %w", err)
 	}
+
 	return remaining, nil
 }
 
@@ -180,11 +203,13 @@ func (g MountAccess) Release(ctx context.Context, key client.ObjectKey, uid type
 // path. keep contains names still used by the current topology; nil releases all.
 func (g MountAccess) ReleaseExcept(ctx context.Context, workspace *workspacesv1alpha1.Workspace, candidates []repositoriesv1alpha1.Worktree, keep map[string]bool) error {
 	modes := make(map[string]holdset.Mode, len(keep))
+
 	for name, kept := range keep {
 		if kept {
 			modes[name] = Write
 		}
 	}
+
 	return g.Retain(ctx, workspace, candidates, modes)
 }
 
@@ -193,14 +218,17 @@ func (g MountAccess) ReleaseExcept(ctx context.Context, workspace *workspacesv1a
 // upgrades: writes are admitted only through Admit.
 func (g MountAccess) Retain(ctx context.Context, workspace *workspacesv1alpha1.Workspace, candidates []repositoriesv1alpha1.Worktree, keep map[string]holdset.Mode) error {
 	key := WorkspaceHolder(workspace, Read).Key()
+
 	for _, worktree := range candidates {
 		if worktree.Namespace != workspace.Namespace {
 			continue
 		}
+
 		mode, kept := keep[worktree.Name]
 		if kept && mode == Write {
 			continue
 		}
+
 		if _, err := holdset.Update(ctx, g.Store(client.ObjectKeyFromObject(&worktree), worktree.UID), func(_ client.Object, state *holdset.State) (bool, error) {
 			existing, found := state.Find(key)
 			switch {
@@ -211,6 +239,7 @@ func (g MountAccess) Retain(ctx context.Context, workspace *workspacesv1alpha1.W
 			case existing.Mode == Write:
 				existing.Mode = Read
 				state.Put(existing)
+
 				return true, nil
 			default:
 				return false, nil
@@ -219,5 +248,6 @@ func (g MountAccess) Retain(ctx context.Context, workspace *workspacesv1alpha1.W
 			return err
 		}
 	}
+
 	return nil
 }

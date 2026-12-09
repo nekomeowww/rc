@@ -112,6 +112,7 @@ func Detect(ctx context.Context, fsys fs.FS) (detect.Results, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	nested, err := detect.NewRegistry(NestedDetectors()...)
 	if err != nil {
 		return nil, err
@@ -126,10 +127,12 @@ func Detect(ctx context.Context, fsys fs.FS) (detect.Results, error) {
 		if err != nil {
 			return err
 		}
+
 		found, err := nested.Run(ctx, sub)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", dir, err))
 		}
+
 		for _, r := range found {
 			r.Dir = dir
 			results = append(results, r)
@@ -150,9 +153,11 @@ func WalkNestedDirs(fsys fs.FS, fn func(dir string) error) error {
 		if err != nil || !d.IsDir() || dir == "." {
 			return err
 		}
+
 		if strings.HasPrefix(d.Name(), ".") || slices.Contains(skippedDirs, d.Name()) {
 			return fs.SkipDir
 		}
+
 		if strings.Count(dir, "/")+1 > MaxNestedDepth {
 			return fs.SkipDir
 		}

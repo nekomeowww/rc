@@ -33,15 +33,19 @@ import (
 
 func collectMetrics(t *testing.T, reader *sdkmetric.ManualReader) map[string]metricdata.Metrics {
 	t.Helper()
+
 	var rm metricdata.ResourceMetrics
+
 	require.NoError(t, reader.Collect(context.Background(), &rm))
 
 	out := make(map[string]metricdata.Metrics)
+
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
 			out[m.Name] = m
 		}
 	}
+
 	return out
 }
 
@@ -51,12 +55,14 @@ func findInt64DataPoint(
 	want ...attribute.KeyValue,
 ) (metricdata.DataPoint[int64], bool) {
 	t.Helper()
+
 	wantSet := attribute.NewSet(want...)
 	for _, dp := range dps {
 		if dp.Attributes.Equals(&wantSet) {
 			return dp, true
 		}
 	}
+
 	return metricdata.DataPoint[int64]{}, false
 }
 
@@ -66,12 +72,14 @@ func findFloat64DataPoint(
 	want ...attribute.KeyValue,
 ) (metricdata.DataPoint[float64], bool) {
 	t.Helper()
+
 	wantSet := attribute.NewSet(want...)
 	for _, dp := range dps {
 		if dp.Attributes.Equals(&wantSet) {
 			return dp, true
 		}
 	}
+
 	return metricdata.DataPoint[float64]{}, false
 }
 
@@ -81,12 +89,14 @@ func findHistogramDataPoint(
 	want ...attribute.KeyValue,
 ) (metricdata.HistogramDataPoint[float64], bool) {
 	t.Helper()
+
 	wantSet := attribute.NewSet(want...)
 	for _, dp := range dps {
 		if dp.Attributes.Equals(&wantSet) {
 			return dp, true
 		}
 	}
+
 	return metricdata.HistogramDataPoint[float64]{}, false
 }
 
@@ -95,6 +105,7 @@ func TestWorkspaceMetrics_ObserverAggregation(t *testing.T) {
 
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
 	t.Cleanup(func() {
 		assert.NoError(t, mp.Shutdown(context.Background()))
 	})
@@ -309,6 +320,7 @@ func TestWorkspaceMetrics_LifecycleRecorders(t *testing.T) {
 
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
 	t.Cleanup(func() {
 		assert.NoError(t, mp.Shutdown(context.Background()))
 	})
@@ -317,6 +329,7 @@ func TestWorkspaceMetrics_LifecycleRecorders(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx := context.Background()
+
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
@@ -333,6 +346,7 @@ func TestWorkspaceMetrics_LifecycleRecorders(t *testing.T) {
 			wm.RecordStateDuration(ctx, metrics.WorkspaceStateSuspended, 2*time.Hour)
 		})
 	}
+
 	wg.Wait()
 
 	collected := collectMetrics(t, reader)
@@ -430,6 +444,7 @@ func TestWorkspaceMetrics_NilSafe(t *testing.T) {
 	t.Parallel()
 
 	var wm *metrics.WorkspaceMetrics
+
 	ctx := context.Background()
 	wm.RecordStart(ctx, metrics.WorkspaceStartKindCold, metrics.WorkspaceOutcomeSuccess, "", time.Second)
 	wm.RecordSuspend(ctx, metrics.SuspendTriggerManual, time.Second)

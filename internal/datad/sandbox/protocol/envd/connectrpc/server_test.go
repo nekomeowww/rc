@@ -58,6 +58,7 @@ func startTestEnvdServer(t *testing.T) (baseURL string, client *http.Client, sup
 	workspaceDir := filepath.Join(tmp, "workspace")
 	stateDir := filepath.Join(tmp, "state")
 	runDir := filepath.Join(tmp, "run")
+
 	require.NoError(t, os.MkdirAll(homeDir, 0o755))
 	require.NoError(t, os.MkdirAll(workspaceDir, 0o755))
 
@@ -77,6 +78,7 @@ func startTestEnvdServer(t *testing.T) (baseURL string, client *http.Client, sup
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
+
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- srv.ServeListener(ctx, ln, envdconnectrpc.Config{
@@ -85,6 +87,7 @@ func startTestEnvdServer(t *testing.T) (baseURL string, client *http.Client, sup
 			HomeDir:               homeDir,
 		})
 	}()
+
 	t.Cleanup(func() {
 		cancel()
 		require.NoError(t, <-errCh)
@@ -97,6 +100,7 @@ func startTestEnvdServer(t *testing.T) (baseURL string, client *http.Client, sup
 			ForceAttemptHTTP2: true,
 		},
 	}
+
 	return "https://" + ln.Addr().String(), client, supervisor, homeDir
 }
 
@@ -105,13 +109,17 @@ func TestEnvdHealthInitAndMTLSRejection(t *testing.T) {
 
 	resp, err := client.Get(baseURL + "/health")
 	require.NoError(t, err)
+
 	defer func() { _ = resp.Body.Close() }()
+
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
 	assert.Equal(t, envd.Version, resp.Header.Get("X-Envd-Version"))
 
 	initResp, err := client.Post(baseURL+"/init", "application/json", strings.NewReader("{}"))
 	require.NoError(t, err)
+
 	defer func() { _ = initResp.Body.Close() }()
+
 	assert.Equal(t, http.StatusNotFound, initResp.StatusCode)
 
 	// Connection without client certificate must be refused by mTLS.
@@ -120,7 +128,12 @@ func TestEnvdHealthInitAndMTLSRejection(t *testing.T) {
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		},
 	}
-	_, err = noCertClient.Get(baseURL + "/health")
+
+	resp, err = noCertClient.Get(baseURL + "/health")
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+
 	require.Error(t, err)
 }
 
@@ -129,6 +142,7 @@ func TestEnvdFilesRESTAndFilesystemRPC(t *testing.T) {
 
 	// 1. Multipart multi-file upload with metadata.
 	var body bytes.Buffer
+
 	mw := multipart.NewWriter(&body)
 	p1, err := mw.CreateFormFile("file", "nested/hello.txt")
 	require.NoError(t, err)
@@ -147,9 +161,11 @@ func TestEnvdFilesRESTAndFilesystemRPC(t *testing.T) {
 	resp, err := client.Do(req)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
+
 	var uploaded []map[string]any
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&uploaded))
 	_ = resp.Body.Close()
+
 	require.Len(t, uploaded, 2)
 
 	// 2. Download with Accept-Encoding: gzip.
@@ -164,13 +180,16 @@ func TestEnvdFilesRESTAndFilesystemRPC(t *testing.T) {
 	require.NoError(t, err)
 	gotBytes, err := io.ReadAll(gz)
 	require.NoError(t, err)
+
 	_ = gz.Close()
 	_ = dlResp.Body.Close()
+
 	assert.Equal(t, "hello world", string(gotBytes))
 
 	// 3. Reject root user.
 	rootResp, err := client.Get(baseURL + "/files?path=nested/hello.txt&username=root")
 	require.NoError(t, err)
+
 	_ = rootResp.Body.Close()
 	assert.Equal(t, http.StatusUnauthorized, rootResp.StatusCode)
 
@@ -180,12 +199,13 @@ func TestEnvdFilesRESTAndFilesystemRPC(t *testing.T) {
 
 	statResp, err := fsClient.Stat(ctx, &fspb.StatRequest{Path: "~/nested/hello.txt"})
 	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(homeDir, "nested", "hello.txt"), statResp.Entry.Path)
-	assert.Equal(t, "unit-test", statResp.Entry.Metadata["source"])
+	assert.Equal(t, filepath.Join(homeDir, "nested", "hello.txt"), statResp.GetEntry().GetPath())
+	assert.Equal(t, "unit-test", statResp.GetEntry().GetMetadata()["source"])
 
 	// Reject root via Basic auth header on ConnectRPC.
 	rootCtx, rootCallInfo := connect.NewClientContext(ctx)
 	rootCallInfo.RequestHeader().Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("root:")))
+
 	_, err = fsClient.Stat(rootCtx, &fspb.StatRequest{Path: "~/nested/hello.txt"})
 	require.Error(t, err)
 	assert.Equal(t, connect.CodePermissionDenied, connect.CodeOf(err))
@@ -198,22 +218,23 @@ func TestEnvdFilesRESTAndFilesystemRPC(t *testing.T) {
 		IncludeEntry: true,
 	})
 	require.NoError(t, err)
-	require.NotEmpty(t, cwResp.WatcherId)
+	require.NotEmpty(t, cwResp.GetWatcherId())
 
 	require.NoError(t, os.WriteFile(filepath.Join(homeDir, "watched", "ping.txt"), []byte("pong"), 0o644))
 	require.Eventually(t, func() bool {
 		evResp, evErr := fsClient.GetWatcherEvents(ctx, &fspb.GetWatcherEventsRequest{
-			WatcherId: cwResp.WatcherId,
+			WatcherId: cwResp.GetWatcherId(),
 		})
-		return evErr == nil && len(evResp.Events) > 0
+
+		return evErr == nil && len(evResp.GetEvents()) > 0
 	}, 3*time.Second, 50*time.Millisecond)
 
-	_, err = fsClient.RemoveWatcher(ctx, &fspb.RemoveWatcherRequest{WatcherId: cwResp.WatcherId})
+	_, err = fsClient.RemoveWatcher(ctx, &fspb.RemoveWatcherRequest{WatcherId: cwResp.GetWatcherId()})
 	require.NoError(t, err)
 
 	listResp, err := fsClient.ListDir(ctx, &fspb.ListDirRequest{Path: "nested", Depth: 1})
 	require.NoError(t, err)
-	assert.Len(t, listResp.Entries, 2)
+	assert.Len(t, listResp.GetEntries(), 2)
 
 	_, err = fsClient.Move(ctx, &fspb.MoveRequest{
 		Source:      "nested/second.txt",
@@ -229,6 +250,7 @@ func TestEnvdProcessRPCAndActivity(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses POSIX shell utilities (/bin/sh, /bin/cat)")
 	}
+
 	baseURL, client, supervisor, _ := startTestEnvdServer(t)
 	procClient := processconnect.NewProcessClient(connect.NewClient(connecthttp.NewTransport(client, baseURL)))
 	ctx := context.Background()
@@ -241,21 +263,27 @@ func TestEnvdProcessRPCAndActivity(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+
 	defer func() { _ = stream.Close() }()
 
-	var stdout, stderr bytes.Buffer
-	var pid uint32
-	var endEvent *procpb.ProcessEvent_EndEvent
+	var (
+		stdout, stderr bytes.Buffer
+		pid            uint32
+		endEvent       *procpb.ProcessEvent_EndEvent
+	)
+
 	for {
 		msg, recvErr := stream.Receive()
 		if errors.Is(recvErr, io.EOF) {
 			break
 		}
+
 		require.NoError(t, recvErr)
+
 		ev := msg.GetEvent()
-		switch e := ev.Event.(type) {
+		switch e := ev.GetEvent().(type) {
 		case *procpb.ProcessEvent_Start:
-			pid = e.Start.Pid
+			pid = e.Start.GetPid()
 		case *procpb.ProcessEvent_Data:
 			stdout.Write(e.Data.GetStdout())
 			stderr.Write(e.Data.GetStderr())
@@ -263,12 +291,13 @@ func TestEnvdProcessRPCAndActivity(t *testing.T) {
 			endEvent = e.End
 		}
 	}
+
 	assert.NotZero(t, pid)
 	assert.Equal(t, "out-line\n", stdout.String())
 	assert.Equal(t, "err-line\n", stderr.String())
 	require.NotNil(t, endEvent)
-	assert.Equal(t, int32(0), endEvent.ExitCode)
-	assert.True(t, endEvent.Exited)
+	assert.Equal(t, int32(0), endEvent.GetExitCode())
+	assert.True(t, endEvent.GetExited())
 
 	// Verify supervisor recorded the envd_ process and activity.
 	entries, err := supervisor.List()
@@ -286,9 +315,12 @@ func TestEnvdProcessRPCAndActivity(t *testing.T) {
 		Stdin:   &stdinTrue,
 	})
 	require.NoError(t, err)
+
 	defer func() { _ = catStream.Close() }()
+
 	firstCatMsg, err := catStream.Receive()
 	require.NoError(t, err)
+
 	catPID := firstCatMsg.GetEvent().GetStart().GetPid()
 	require.NotZero(t, catPID)
 
@@ -303,16 +335,20 @@ func TestEnvdProcessRPCAndActivity(t *testing.T) {
 	require.NoError(t, err)
 
 	var catOut bytes.Buffer
+
 	for {
 		msg, recvErr := catStream.Receive()
 		if errors.Is(recvErr, io.EOF) {
 			break
 		}
+
 		require.NoError(t, recvErr)
+
 		if d := msg.GetEvent().GetData(); d != nil {
 			catOut.Write(d.GetStdout())
 		}
 	}
+
 	assert.Equal(t, "hello stdin\n", catOut.String())
 
 	// 3. PTY process + resize + signal.
@@ -321,16 +357,19 @@ func TestEnvdProcessRPCAndActivity(t *testing.T) {
 		Pty:     &procpb.PTY{Size: &procpb.PTY_Size{Cols: 80, Rows: 24}},
 	})
 	require.NoError(t, err)
+
 	defer func() { _ = ptyStream.Close() }()
+
 	firstPtyMsg, err := ptyStream.Receive()
 	require.NoError(t, err)
+
 	ptyPID := firstPtyMsg.GetEvent().GetStart().GetPid()
 	require.NotZero(t, ptyPID)
 
 	listResp, err := procClient.List(ctx, &procpb.ListRequest{})
 	require.NoError(t, err)
-	require.Len(t, listResp.Processes, 1)
-	assert.Equal(t, ptyPID, listResp.Processes[0].Pid)
+	require.Len(t, listResp.GetProcesses(), 1)
+	assert.Equal(t, ptyPID, listResp.GetProcesses()[0].GetPid())
 
 	_, err = procClient.Update(ctx, &procpb.UpdateRequest{
 		Process: &procpb.ProcessSelector{Selector: &procpb.ProcessSelector_Pid{Pid: ptyPID}},
@@ -343,11 +382,13 @@ func TestEnvdProcessRPCAndActivity(t *testing.T) {
 		Signal:  procpb.Signal_SIGNAL_SIGKILL,
 	})
 	require.NoError(t, err)
+
 	for {
 		_, recvErr := ptyStream.Receive()
 		if errors.Is(recvErr, io.EOF) {
 			break
 		}
+
 		require.NoError(t, recvErr)
 	}
 }

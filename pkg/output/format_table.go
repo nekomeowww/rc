@@ -67,6 +67,7 @@ func writeTable(writer io.Writer, value Table, wide bool) error {
 	if err != nil {
 		return err
 	}
+
 	if _, err := io.WriteString(writer, rendered+"\n"); err != nil {
 		return fmt.Errorf("write table output: %w", err)
 	}
@@ -76,11 +77,14 @@ func writeTable(writer io.Writer, value Table, wide bool) error {
 
 func renderTable(value Table, wide bool, maximumWidth int) (string, error) {
 	visible := make([]int, 0, len(value.Columns))
+
 	header := make(prettytable.Row, 0, len(value.Columns))
+
 	for index, column := range value.Columns {
 		if column.Wide && !wide {
 			continue
 		}
+
 		visible = append(visible, index)
 		header = append(header, column.Name)
 	}
@@ -89,18 +93,23 @@ func renderTable(value Table, wide bool, maximumWidth int) (string, error) {
 	if !value.NoHeader {
 		tableWriter.AppendHeader(header)
 	}
+
 	for rowIndex, row := range value.Rows {
 		if len(row) != len(value.Columns) {
 			return "", fmt.Errorf("table row %d has %d cells, want %d", rowIndex, len(row), len(value.Columns))
 		}
+
 		visibleRow := make(prettytable.Row, 0, len(visible))
 		for _, columnIndex := range visible {
 			visibleRow = append(visibleRow, normalizeCell(row[columnIndex]))
 		}
+
 		tableWriter.AppendRow(visibleRow)
 	}
+
 	tableWriter.SetColumnConfigs(tableColumnConfigs(value, visible, maximumWidth))
 	tableWriter.SuppressTrailingSpaces()
+
 	style := prettytable.StyleDefault
 	style.Options = prettytable.OptionsNoBordersAndSeparators
 	style.Box.PaddingLeft = ""
@@ -113,30 +122,38 @@ func renderTable(value Table, wide bool, maximumWidth int) (string, error) {
 func tableColumnConfigs(value Table, visible []int, maximumWidth int) []prettytable.ColumnConfig {
 	widths := make([]int, len(visible))
 	minimums := make([]int, len(visible))
+
 	flexible := make([]bool, len(visible))
+
 	for visibleIndex, columnIndex := range visible {
 		column := value.Columns[columnIndex]
 		widths[visibleIndex] = text.StringWidthWithoutEscSequences(column.Name)
+
 		for _, row := range value.Rows {
 			if columnIndex >= len(row) {
 				continue
 			}
+
 			cellWidth := text.StringWidthWithoutEscSequences(fmt.Sprint(normalizeCell(row[columnIndex])))
 			if cellWidth > widths[visibleIndex] {
 				widths[visibleIndex] = cellWidth
 			}
 		}
+
 		if column.MaxWidth > 0 && widths[visibleIndex] > column.MaxWidth {
 			widths[visibleIndex] = column.MaxWidth
 		}
+
 		minimums[visibleIndex] = max(column.MinWidth, text.StringWidthWithoutEscSequences(column.Name))
 		if widths[visibleIndex] < minimums[visibleIndex] {
 			widths[visibleIndex] = minimums[visibleIndex]
 		}
+
 		flexible[visibleIndex] = column.Flexible
 	}
 
 	shrinkFlexibleColumns(widths, minimums, flexible, maximumWidth)
+
 	configs := make([]prettytable.ColumnConfig, len(visible))
 	for index := range visible {
 		configs[index] = prettytable.ColumnConfig{
@@ -151,24 +168,31 @@ func shrinkFlexibleColumns(widths []int, minimums []int, flexible []bool, maximu
 	if maximumWidth <= 0 || len(widths) == 0 {
 		return
 	}
+
 	const columnSpacing = 2
+
 	excess := columnSpacing*(len(widths)-1) - maximumWidth
 	for _, width := range widths {
 		excess += width
 	}
+
 	for excess > 0 {
 		shrunk := false
+
 		for index := range widths {
 			if !flexible[index] || widths[index] <= minimums[index] {
 				continue
 			}
+
 			widths[index]--
 			excess--
 			shrunk = true
+
 			if excess == 0 {
 				break
 			}
 		}
+
 		if !shrunk {
 			return
 		}
@@ -197,6 +221,7 @@ func terminalWidth(writer io.Writer) int {
 	if !ok || !term.IsTerminal(int(file.Fd())) {
 		return 0
 	}
+
 	width, _, err := term.GetSize(int(file.Fd()))
 	if err != nil {
 		return 0

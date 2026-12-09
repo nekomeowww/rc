@@ -26,6 +26,7 @@ import (
 
 func TestActionRequiresExactlyOneExecutableForm(t *testing.T) {
 	t.Parallel()
+
 	for _, action := range []Action{{}, {Command: []string{"true"}, Script: "true"}, {Command: []string{""}}} {
 		err := Run(context.Background(), []Action{action}, nil, new(bytes.Buffer), new(bytes.Buffer))
 		assert.Error(t, err)

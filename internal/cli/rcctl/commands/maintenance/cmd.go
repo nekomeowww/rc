@@ -2,7 +2,7 @@
 package maintenance
 
 import (
-	"fmt"
+	"errors"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -35,13 +35,16 @@ func newDoctorCommand(flags *kubeconfig.Flags) *cobra.Command {
 		if err := options.output.Validate(true); err != nil {
 			return err
 		}
+
 		report, err := options.read(cmd, flags)
 		if err != nil {
 			return err
 		}
+
 		return options.output.PrintValue(cmd.OutOrStdout(), report, reportTable(report))
 	}
 	options.addFlags(cmd)
+
 	return cmd
 }
 
@@ -58,13 +61,16 @@ func (options *scanOptions) addFlags(cmd *cobra.Command) {
 func (options *scanOptions) read(cmd *cobra.Command, flags *kubeconfig.Flags) (audit.Report, error) {
 	quantity, err := resource.ParseQuantity(options.largePVC)
 	if err != nil || quantity.Sign() <= 0 {
-		return audit.Report{}, fmt.Errorf("--large-pvc must be a positive Kubernetes capacity quantity")
+		return audit.Report{}, errors.New("--large-pvc must be a positive Kubernetes capacity quantity")
 	}
+
 	options.policy.LargePVCBytes = quantity.Value()
+
 	connection, namespace, err := connect(flags, options.allNamespaces)
 	if err != nil {
 		return audit.Report{}, err
 	}
+
 	return audit.Scan(cmd.Context(), connection.Kube, namespace, options.policy, time.Now())
 }
 
@@ -75,8 +81,10 @@ func connect(flags *kubeconfig.Flags, allNamespaces bool) (*cluster.Client, stri
 	if err != nil {
 		return nil, "", err
 	}
+
 	if allNamespaces {
 		namespace = ""
 	}
+
 	return connection, namespace, nil
 }

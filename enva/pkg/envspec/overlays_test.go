@@ -14,6 +14,7 @@ const testOverlayFilesPath = "overlays[0].files"
 func overlaySpec(overlays ...OverlayRef) *EnvSpec {
 	spec := minimalSpec()
 	spec.Overlays = overlays
+
 	return spec
 }
 
@@ -304,6 +305,7 @@ func TestEnvSpecValidateOverlays(t *testing.T) {
 					require.NoError(t, err)
 					return
 				}
+
 				requireFieldError(t, err, c.wantPath, c.wantRule)
 			})
 		}

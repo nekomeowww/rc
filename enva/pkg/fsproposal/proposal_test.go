@@ -45,15 +45,18 @@ func modified(p string) Change {
 // summarize renders entries the way a review lists them.
 func summarize(entries []Entry) []string {
 	out := make([]string, 0, len(entries))
+
 	for _, e := range entries {
 		mark := "x"
 		if e.Kept() {
 			mark = "+"
 		}
+
 		line := mark + " " + e.Reason.String() + " " + e.Path
 		if e.Declaration != "" {
 			line += " (" + e.Declaration + ")"
 		}
+
 		out = append(out, line)
 	}
 
@@ -65,6 +68,7 @@ func summarize(entries []Entry) []string {
 // project, which only a Prefix environment can declare.
 func TestComputeProposalHome(t *testing.T) {
 	t.Parallel()
+
 	files := fstest.MapFS{
 		"home/user/.bashrc":                            {Data: []byte("export HF_HOME=$HOME/.cache/hf\n"), Mode: 0o644},
 		"home/user/.config/mise.toml":                  {Data: []byte(testMiseConfig), Mode: 0o644},
@@ -113,6 +117,7 @@ func TestComputeProposalHome(t *testing.T) {
 // rebuilt by it.
 func TestComputeProposalPrefix(t *testing.T) {
 	t.Parallel()
+
 	files := fstest.MapFS{
 		"opt/rc/envs/py/pixi.toml":                     {Data: []byte(testPixiManifest), Mode: 0o644},
 		"opt/rc/envs/py/pixi.lock":                     {Data: []byte(testPixiLock), Mode: 0o644},
@@ -163,6 +168,7 @@ func TestComputeProposalPrefix(t *testing.T) {
 
 func TestComputeProposalDeclaresOnlyChangedManifests(t *testing.T) {
 	t.Parallel()
+
 	files := fstest.MapFS{
 		"home/user/proj/mise.toml": {Data: []byte(testMiseConfig), Mode: 0o644},
 		"home/user/proj/README.md": {Data: []byte("# proj\n"), Mode: 0o644},

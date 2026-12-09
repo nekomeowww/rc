@@ -54,6 +54,7 @@ func TestWrapAndResponses(t *testing.T) {
 	reg.Handle(http.MethodGet, "/stream", func(c *echo.Context) (Response, error) {
 		c.Response().WriteHeader(http.StatusOK)
 		_, _ = c.Response().Write([]byte("streamed"))
+
 		return nil, nil
 	})
 	reg.Mount("/rpc.Service/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +75,9 @@ func TestWrapAndResponses(t *testing.T) {
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ok", nil))
 		assert.Equal(t, http.StatusOK, rec.Code)
+
 		var body map[string]string
+
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 		assert.Equal(t, "ok", body["status"])
 	})
@@ -97,7 +100,9 @@ func TestWrapAndResponses(t *testing.T) {
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api-err", nil))
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 		assert.Equal(t, "5", rec.Header().Get("Retry-After"))
+
 		var body apierrors.Error
+
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 		assert.Equal(t, http.StatusServiceUnavailable, body.Status)
 		assert.Equal(t, "warming up", body.Message)
@@ -107,7 +112,9 @@ func TestWrapAndResponses(t *testing.T) {
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/std-err", nil))
 		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
 		var body apierrors.Error
+
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 		assert.Equal(t, "boom", body.Message)
 	})
@@ -130,7 +137,9 @@ func TestWrapAndResponses(t *testing.T) {
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/execd-err", nil))
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
+
 		var body execd.ErrorResponse
+
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 		assert.Equal(t, execd.ErrorCodeInvalidRequest, body.Code)
 		assert.Equal(t, "bad cmd", body.Message)

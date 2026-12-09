@@ -36,6 +36,7 @@ const (
 
 func roundTrip(t *testing.T, source, destination string) {
 	t.Helper()
+
 	stream := new(bytes.Buffer)
 	require.NoError(t, Pack(stream, source))
 	require.NoError(t, Unpack(stream, destination))
@@ -46,11 +47,13 @@ func TestDirectoryRoundTrip(t *testing.T) {
 	requirements := require.New(t)
 	source := filepath.Join(t.TempDir(), "project")
 	requirements.NoError(os.MkdirAll(filepath.Join(source, "nested", "deeper"), 0o755))
+
 	payload := make([]byte, 3<<20)
 	_, err := rand.Read(payload)
 	requirements.NoError(err)
 	requirements.NoError(os.WriteFile(filepath.Join(source, "nested", "deeper", "blob.bin"), payload, 0o644))
 	requirements.NoError(os.WriteFile(filepath.Join(source, "run.sh"), []byte("#!/bin/sh\n"), 0o755))
+
 	if runtime.GOOS != osWindows {
 		requirements.NoError(os.Symlink("run.sh", filepath.Join(source, "link")))
 	}
@@ -61,10 +64,12 @@ func TestDirectoryRoundTrip(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(copied, "nested", "deeper", "blob.bin"))
 	requirements.NoError(err)
 	requirements.True(bytes.Equal(payload, data), "copy binary content exactly")
+
 	if runtime.GOOS != osWindows {
 		info, err := os.Stat(filepath.Join(copied, "run.sh"))
 		requirements.NoError(err)
 		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "keep the executable bit")
+
 		target, err := os.Readlink(filepath.Join(copied, "link"))
 		requirements.NoError(err)
 		assert.Equal(t, "run.sh", target, "keep symbolic links as links")
@@ -95,21 +100,27 @@ func TestFileRoundTrip(t *testing.T) {
 
 func archive(t *testing.T, headers ...tar.Header) *bytes.Buffer {
 	t.Helper()
+
 	stream := new(bytes.Buffer)
+
 	writer := tar.NewWriter(stream)
 	for _, header := range headers {
 		require.NoError(t, writer.WriteHeader(&header))
+
 		if header.Typeflag == tar.TypeReg {
 			_, err := writer.Write(make([]byte, header.Size))
 			require.NoError(t, err)
 		}
 	}
+
 	require.NoError(t, writer.Close())
+
 	return stream
 }
 
 func TestUnpackRejectsEntriesOutsideTheRoot(t *testing.T) {
 	t.Parallel()
+
 	for name, stream := range map[string]*bytes.Buffer{
 		"Parent": archive(t,
 			tar.Header{Name: testRoot, Typeflag: tar.TypeDir, Mode: 0o755},
@@ -131,9 +142,11 @@ func TestUnpackRejectsEntriesOutsideTheRoot(t *testing.T) {
 
 func TestUnpackNeverWritesThroughAnEscapingLink(t *testing.T) {
 	t.Parallel()
+
 	if runtime.GOOS == osWindows {
 		t.Skip("creating symbolic links needs privileges on Windows")
 	}
+
 	outside := t.TempDir()
 	stream := archive(t,
 		tar.Header{Name: testRoot, Typeflag: tar.TypeDir, Mode: 0o755},

@@ -39,6 +39,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
+
 	var cfg map[string]any
 	if _, err := toml.Decode(string(tools), &cfg); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", ToolsFile, err)

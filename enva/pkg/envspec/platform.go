@@ -35,6 +35,7 @@ func (p PlatformSpec) validate(at fieldPath) error {
 	if p.OS != "" && !p.OS.Valid() {
 		errs = append(errs, enumError(at.Field("os"), osValues, p.OS))
 	}
+
 	if !p.Arch.Valid() {
 		errs = append(errs, enumError(at.Field("arch"), archValues, p.Arch))
 	}

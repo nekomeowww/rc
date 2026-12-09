@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -26,9 +27,11 @@ func (c *SyncClient) Start(ctx context.Context, namespace, repository string) (*
 	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: repository}, parent); err != nil {
 		return nil, fmt.Errorf("get Repository %q: %w", repository, err)
 	}
+
 	if err := storageFailure(meta.FindStatusCondition(parent.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)); err != nil {
 		return nil, err
 	}
+
 	request := &repositoriesv1alpha1.RepositorySync{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:    namespace,
@@ -45,6 +48,7 @@ func (c *SyncClient) Start(ctx context.Context, namespace, repository string) (*
 	if err := c.Create(ctx, request); err != nil {
 		return nil, fmt.Errorf("create RepositorySync: %w", err)
 	}
+
 	return request, nil
 }
 
@@ -56,17 +60,22 @@ func (c *SyncClient) Wait(ctx context.Context, request *repositoriesv1alpha1.Rep
 		if err := c.Get(ctx, client.ObjectKeyFromObject(request), current); err != nil {
 			return false, err
 		}
+
 		if current.UID != request.UID {
-			return false, fmt.Errorf("RepositorySync was replaced")
+			return false, errors.New("RepositorySync was replaced")
 		}
+
 		condition := meta.FindStatusCondition(current.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
 		if condition == nil || condition.ObservedGeneration != current.Generation || condition.Status == metav1.ConditionUnknown {
 			return false, nil
 		}
+
 		if condition.Status != metav1.ConditionTrue {
 			return false, fmt.Errorf("repository sync failed (%s): %s", condition.Reason, condition.Message)
 		}
+
 		return true, nil
 	})
+
 	return current, err
 }

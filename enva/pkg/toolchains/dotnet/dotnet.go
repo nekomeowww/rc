@@ -72,6 +72,7 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("find %s: %w", ProjectPattern, err)
 	}
+
 	sdk, err := sdkVersion(fsys)
 	if err != nil {
 		return nil, err
@@ -83,9 +84,12 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	}
 
 	signal := GlobalFile
+
 	var framework detect.VersionSource
+
 	if len(projects) > 0 {
 		signal = projects[0]
+
 		if framework, err = frameworkVersion(fsys, projects[0]); err != nil {
 			return nil, err
 		}
@@ -114,10 +118,12 @@ func sdkVersion(fsys fs.FS) (string, error) {
 	if err != nil || !ok {
 		return "", err
 	}
+
 	data, err = hujson.Standardize(data)
 	if err != nil {
 		return "", fmt.Errorf("parse %s: %w", GlobalFile, err)
 	}
+
 	var g global
 	if err := json.Unmarshal(data, &g); err != nil {
 		return "", fmt.Errorf("parse %s: %w", GlobalFile, err)
@@ -131,6 +137,7 @@ func frameworkVersion(fsys fs.FS, name string) (detect.VersionSource, error) {
 	if err != nil {
 		return detect.VersionSource{}, err
 	}
+
 	var p project
 	if err := xml.Unmarshal(data, &p); err != nil {
 		return detect.VersionSource{}, fmt.Errorf("parse %s: %w", name, err)

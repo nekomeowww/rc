@@ -15,6 +15,7 @@ func TestTranscriptScopePreservesRestartsAndPrunesInheritedCopies(t *testing.T) 
 	require.NoError(t, os.MkdirAll(processDirectory, 0o700))
 	transcript := filepath.Join(processDirectory, "transcript.log")
 	owner := filepath.Join(processDirectory, "owner.uid")
+
 	require.NoError(t, os.WriteFile(transcript, []byte("source debug log"), 0o600))
 	require.NoError(t, os.WriteFile(owner, []byte("uid"), 0o600))
 	require.NoError(t, PrepareTranscriptScope(directory, "environment/draft-1"))

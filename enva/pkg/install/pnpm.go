@@ -30,16 +30,19 @@ func (i *Installer) installPNPM(ctx context.Context, u plan.Unit, t Target) (*ac
 		"PNPM_CONFIG_CACHE_DIR":          filepath.Join(t.Dir, "cache"),
 		"PNPM_CONFIG_VIRTUAL_STORE_TYPE": "global",
 	}
+
 	args := []string{
 		"install",
 	}
 	if u.LockFile != "" {
 		args = append(args, "--frozen-lockfile")
 	}
+
 	dir, err := projectDir(u, t)
 	if err != nil {
 		return nil, err
 	}
+
 	if _, err := i.run(ctx, dir, withEnv(t.Env, vars), "pnpm", args...); err != nil {
 		return nil, err
 	}

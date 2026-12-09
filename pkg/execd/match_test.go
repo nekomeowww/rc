@@ -28,7 +28,7 @@ func TestIsSimilarToHTTPRequest(t *testing.T) {
 	assert.False(t, IsSimilarToHTTPRequest(nil))
 
 	withToken := httptest.NewRequest(http.MethodGet, "/custom", nil)
-	withToken.Header.Set(AccessTokenHeader, "secret")
+	withToken.Header.Set(AccessTokenHeader, "secret") //nolint:canonicalheader // OpenSandbox execd wire header constant
 	assert.True(t, IsSimilarToHTTPRequest(withToken))
 
 	const testFilesPath = "/files?path=/tmp/a"

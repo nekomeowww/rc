@@ -55,20 +55,24 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	work, hasWork, err := workVersion(fsys)
 	if err != nil {
 		return nil, err
 	}
+
 	mod, hasMod, err := modVersion(fsys)
 	if err != nil {
 		return nil, err
 	}
+
 	mainFile, err := detect.FindFirst(fsys, MainFile)
 	if err != nil {
 		return nil, err
 	}
 
 	var signal string
+
 	switch {
 	case hasMod:
 		signal = ModFile
@@ -103,6 +107,7 @@ func workVersion(fsys fs.FS) (detect.VersionSource, bool, error) {
 	if err != nil || !ok {
 		return detect.VersionSource{}, ok, err
 	}
+
 	f, err := modfile.ParseWork(WorkFile, data, nil)
 	if err != nil {
 		return detect.VersionSource{}, true, fmt.Errorf("parse %s: %w", WorkFile, err)
@@ -116,6 +121,7 @@ func modVersion(fsys fs.FS) (detect.VersionSource, bool, error) {
 	if err != nil || !ok {
 		return detect.VersionSource{}, ok, err
 	}
+
 	f, err := modfile.Parse(ModFile, data, nil)
 	if err != nil {
 		return detect.VersionSource{}, true, fmt.Errorf("parse %s: %w", ModFile, err)
@@ -133,6 +139,7 @@ func directiveVersion(file string, toolchain *modfile.Toolchain, goDirective *mo
 			}
 		}
 	}
+
 	if goDirective != nil && goDirective.Version != "" {
 		return detect.VersionSource{
 			Version: goDirective.Version,
@@ -151,6 +158,7 @@ func toolchainVersion(name string) string {
 	if !ok {
 		return ""
 	}
+
 	version, _, _ = strings.Cut(version, "-")
 
 	return version

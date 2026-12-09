@@ -41,15 +41,18 @@ func (executor stateExecutor) Exec(_ context.Context, _ processruntime.Target, _
 
 func TestRuntimeResultReadsTheSupervisor(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "runtime", Namespace: testInventoryNamespace, UID: "runtime-uid"}}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).Build()
 	process := &workspacesv1alpha1.WorkspaceExec{
 		ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: testInventoryNamespace},
 		Status:     workspacesv1alpha1.WorkspaceExecStatus{RuntimePodName: pod.Name, RuntimePodUID: string(pod.UID)},
 	}
+
 	zero, five := int32(0), int32(5)
 	for name, test := range map[string]struct {
 		state processruntime.State
@@ -63,14 +66,18 @@ func TestRuntimeResultReadsTheSupervisor(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+
 			processes := &ProcessClient{Kube: kube, Runtime: processruntime.NewKubeRuntime(stateExecutor{state: test.state})}
 			known, result := processes.RuntimeResult(t.Context(), process)
 			require.Equal(t, test.known, known)
+
 			if test.code != 0 {
 				var exit *ProcessExitError
+
 				require.ErrorAs(t, result, &exit)
 				assert.Equal(t, test.code, exit.Code)
 			}
+
 			if name == "Succeeded" || name == supervisorPhaseRunning {
 				assert.NoError(t, result)
 			}

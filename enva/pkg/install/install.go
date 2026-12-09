@@ -85,6 +85,7 @@ func (i *Installer) Install(ctx context.Context, u plan.Unit, t Target) (*activa
 	if err := u.Validate(); err != nil {
 		return nil, err
 	}
+
 	paths := map[string]string{
 		"directory": t.Dir,
 		"cache":     t.CacheDir,
@@ -92,11 +93,13 @@ func (i *Installer) Install(ctx context.Context, u plan.Unit, t Target) (*activa
 	if u.Kind != plan.UnitKindTool || u.ProjectScoped {
 		paths["checkout"] = t.Checkout
 	}
+
 	for name, dir := range paths {
 		if !filepath.IsAbs(dir) {
 			return nil, fmt.Errorf("unit %s: %s path %q is not absolute", u.ID(), name, dir)
 		}
 	}
+
 	if err := errors.Join(os.MkdirAll(t.Dir, 0o755), os.MkdirAll(t.CacheDir, 0o755)); err != nil {
 		return nil, fmt.Errorf("unit %s: %w", u.ID(), err)
 	}
@@ -105,6 +108,7 @@ func (i *Installer) Install(ctx context.Context, u plan.Unit, t Target) (*activa
 		a   *activation.Activation
 		err error
 	)
+
 	switch u.Kind {
 	case plan.UnitKindTool:
 		a, err = i.installTool(ctx, u, t)
@@ -115,9 +119,11 @@ func (i *Installer) Install(ctx context.Context, u plan.Unit, t Target) (*activa
 	case plan.UnitKindPNPM:
 		a, err = i.installPNPM(ctx, u, t)
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("unit %s: %w", u.ID(), err)
 	}
+
 	if err := a.Write(t.Dir); err != nil {
 		return nil, fmt.Errorf("unit %s: %w", u.ID(), err)
 	}
@@ -130,6 +136,7 @@ func projectDir(u plan.Unit, t Target) (string, error) {
 	if u.Dir == "" {
 		return t.Checkout, nil
 	}
+
 	rel, err := fspath.NewRel(u.Dir)
 	if err != nil {
 		return "", fmt.Errorf("project dir %q: %w", u.Dir, err)

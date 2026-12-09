@@ -197,6 +197,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 	); err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceCount, err)
 	}
+
 	if m.cpuLimit, err = meter.Float64ObservableGauge(
 		MetricWorkspaceCPULimit,
 		metric.WithUnit("{core}"),
@@ -204,6 +205,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 	); err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceCPULimit, err)
 	}
+
 	if m.cpuRequest, err = meter.Float64ObservableGauge(
 		MetricWorkspaceCPURequest,
 		metric.WithUnit("{core}"),
@@ -211,6 +213,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 	); err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceCPURequest, err)
 	}
+
 	if m.memoryLimit, err = meter.Int64ObservableGauge(
 		MetricWorkspaceMemoryLimit,
 		metric.WithUnit("By"),
@@ -218,6 +221,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 	); err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceMemoryLimit, err)
 	}
+
 	if m.memoryRequest, err = meter.Int64ObservableGauge(
 		MetricWorkspaceMemoryRequest,
 		metric.WithUnit("By"),
@@ -225,6 +229,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 	); err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceMemoryRequest, err)
 	}
+
 	if m.storageLimit, err = meter.Int64ObservableGauge(
 		MetricWorkspaceStorageLimit,
 		metric.WithUnit("By"),
@@ -232,6 +237,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 	); err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceStorageLimit, err)
 	}
+
 	if m.executionActive, err = meter.Int64ObservableGauge(
 		MetricWorkspaceExecutionAct,
 		metric.WithUnit("{execution}"),
@@ -239,6 +245,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 	); err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceExecutionAct, err)
 	}
+
 	if m.mountCount, err = meter.Int64ObservableGauge(
 		MetricWorkspaceMountCount,
 		metric.WithUnit("{mount}"),
@@ -246,6 +253,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 	); err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceMountCount, err)
 	}
+
 	if m.secretCount, err = meter.Int64ObservableGauge(
 		MetricWorkspaceSecretCount,
 		metric.WithUnit("{secret}"),
@@ -253,6 +261,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 	); err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceSecretCount, err)
 	}
+
 	if m.starts, err = meter.Int64Counter(
 		MetricWorkspaceStarts,
 		metric.WithUnit("{start}"),
@@ -260,6 +269,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 	); err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceStarts, err)
 	}
+
 	if m.startDuration, err = meter.Float64Histogram(
 		MetricWorkspaceStartDuration,
 		metric.WithUnit("s"),
@@ -268,6 +278,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 	); err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceStartDuration, err)
 	}
+
 	if m.suspendDuration, err = meter.Float64Histogram(
 		MetricWorkspaceSuspendDur,
 		metric.WithUnit("s"),
@@ -276,6 +287,7 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 	); err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceSuspendDur, err)
 	}
+
 	if m.stateDuration, err = meter.Float64Histogram(
 		MetricWorkspaceStateDuration,
 		metric.WithUnit("s"),
@@ -315,6 +327,7 @@ func (m *WorkspaceMetrics) RegisterWorkspaceObserver(
 	if m == nil {
 		return nil, errors.New("workspace metrics is nil")
 	}
+
 	if fn == nil {
 		return nil, errors.New("workspace snapshot function is required")
 	}
@@ -336,6 +349,7 @@ func (m *WorkspaceMetrics) RegisterWorkspaceObserver(
 				if phase == "" {
 					phase = WorkspacePhaseUnknown
 				}
+
 				mode := snap.Mode
 				if mode == "" {
 					mode = WorkspaceModeDedicated
@@ -345,11 +359,13 @@ func (m *WorkspaceMetrics) RegisterWorkspaceObserver(
 					phase: phase,
 					mode:  mode,
 				}
+
 				totals, ok := byPhaseMode[key]
 				if !ok {
 					totals = &phaseModeTotals{}
 					byPhaseMode[key] = totals
 				}
+
 				totals.count++
 				totals.cpuLimit += snap.CPULimitCores
 				totals.cpuRequest += snap.CPURequestCores
@@ -363,6 +379,7 @@ func (m *WorkspaceMetrics) RegisterWorkspaceObserver(
 					if mount.Type == "" {
 						continue
 					}
+
 					mk := mountKey{
 						mountType: mount.Type,
 						readOnly:  mount.ReadOnly,
@@ -373,9 +390,11 @@ func (m *WorkspaceMetrics) RegisterWorkspaceObserver(
 				if snap.SecretCount > 0 {
 					secrets[SecretKindSecret] += snap.SecretCount
 				}
+
 				if snap.CredentialCount > 0 {
 					secrets[SecretKindCredential] += snap.CredentialCount
 				}
+
 				if snap.AgentCredentialCount > 0 {
 					secrets[SecretKindAgentCredential] += snap.AgentCredentialCount
 				}
@@ -450,12 +469,15 @@ func (m *WorkspaceMetrics) RecordStart(
 	if m == nil {
 		return
 	}
+
 	if kind == "" {
 		kind = WorkspaceStartKindCold
 	}
+
 	if outcome == "" {
 		outcome = WorkspaceOutcomeSuccess
 	}
+
 	if duration < 0 {
 		duration = 0
 	}
@@ -467,6 +489,7 @@ func (m *WorkspaceMetrics) RecordStart(
 	if errType != "" {
 		attrs = append(attrs, AttrErrorType.String(errType))
 	}
+
 	opt := metric.WithAttributeSet(attribute.NewSet(attrs...))
 	m.starts.Add(ctx, 1, opt)
 	m.startDuration.Record(ctx, duration.Seconds(), opt)
@@ -481,9 +504,11 @@ func (m *WorkspaceMetrics) RecordSuspend(
 	if m == nil {
 		return
 	}
+
 	if trigger == "" {
 		trigger = SuspendTriggerManual
 	}
+
 	if duration < 0 {
 		duration = 0
 	}
@@ -507,9 +532,11 @@ func (m *WorkspaceMetrics) RecordStateDuration(
 	if m == nil {
 		return
 	}
+
 	if state == "" {
 		return
 	}
+
 	if duration < 0 {
 		duration = 0
 	}

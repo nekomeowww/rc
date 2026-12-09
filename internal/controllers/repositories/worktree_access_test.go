@@ -46,6 +46,7 @@ func TestMountInsertedAfterFinalDeletionListIsNeverAdmitted(t *testing.T) {
 				require.NoError(t, err)
 				assert.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(workspace), new(corev1.Pod))), "a late direct-API mount must not create a runtime against a deleting Worktree")
 			}
+
 			return c.Patch(ctx, obj, patch, opts...)
 		},
 	}).Build()
@@ -78,6 +79,7 @@ func TestExecCannotStartAfterClose(t *testing.T) {
 				require.NoError(t, err)
 				require.Empty(t, remaining)
 			}
+
 			return c.Patch(ctx, obj, patch, opts...)
 		},
 	}).Build()
@@ -85,6 +87,7 @@ func TestExecCannotStartAfterClose(t *testing.T) {
 	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)})
 	require.NoError(t, err)
 	require.True(t, injected)
+
 	jobs := new(batchv1.JobList)
 	require.NoError(t, kube.List(ctx, jobs))
 	assert.Empty(t, jobs.Items, "admission after Close cannot reopen the Worktree")

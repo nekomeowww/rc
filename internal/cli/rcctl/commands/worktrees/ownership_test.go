@@ -34,6 +34,7 @@ func TestWorktreeOwnershipTransitionsPreserveCheckout(t *testing.T) {
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID}}
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID}, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "repo"}, Branch: "feature"}, Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "code-volume", WorktreePath: "/repository", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
 	worktrees.InitializeGenerated(workspace, worktree)
@@ -60,11 +61,14 @@ func TestWorktreeOwnershipRejectsUnsafeTransitions(t *testing.T) {
 			scheme := runtime.NewScheme()
 			require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 			require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 			workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID, Finalizers: []string{"test/hold"}}}
 			worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID}, Status: repositoriesv1alpha1.WorktreeStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
 			worktrees.InitializeGenerated(workspace, worktree)
+
 			now := metav1.Now()
 			adopt := false
+
 			switch scenario {
 			case "deleting-owner":
 				workspace.DeletionTimestamp = &now
@@ -78,20 +82,24 @@ func TestWorktreeOwnershipRejectsUnsafeTransitions(t *testing.T) {
 				worktree.OwnerReferences[0].UID = "foreign"
 				adopt = true
 			}
+
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).WithInterceptorFuncs(interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 				if scenario == "conflict" {
 					current := new(repositoriesv1alpha1.Worktree)
 					if err := c.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
 						return err
 					}
+
 					current.Labels["concurrent"] = "edit"
 					if err := c.Update(ctx, current); err != nil {
 						return err
 					}
 				}
+
 				return c.Patch(ctx, obj, patch, opts...)
 			}}).Build()
 			require.Error(t, changeWorktreeOwnership(ctx, kube, ownershipNamespace, ownershipWorktreeName, ownershipWorkspaceName, adopt))
+
 			current := new(repositoriesv1alpha1.Worktree)
 			require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), current))
 			assert.Equal(t, worktree.OwnerReferences, current.OwnerReferences)
@@ -102,6 +110,7 @@ func TestWorktreeOwnershipRejectsUnsafeTransitions(t *testing.T) {
 func TestWorktreeOwnershipCommandsRequireExplicitWorkspace(t *testing.T) {
 	root := &cobra.Command{Use: "rcctl"}
 	Register(root, kubeconfig.NewFlags())
+
 	for _, verb := range []string{"adopt", "detach"} {
 		cmd, _, err := root.Find([]string{"worktree", verb})
 		require.NoError(t, err)

@@ -20,6 +20,7 @@ var _ = Describe("Environments API", func() {
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "environment-scope-"}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
 		environment := &workspacesv1alpha1.WorkspaceEnvironment{
 			ObjectMeta: metav1.ObjectMeta{Name: "py", Namespace: namespace.Name},
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
@@ -42,6 +43,7 @@ var _ = Describe("Environments API", func() {
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "environment-activation-"}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
 		environment := &workspacesv1alpha1.WorkspaceEnvironment{
 			ObjectMeta: metav1.ObjectMeta{Name: "py", Namespace: namespace.Name},
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
@@ -77,6 +79,7 @@ var _ = Describe("Environments API", func() {
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "workspace-environments-"}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
 		workspace := &workspacesv1alpha1.Workspace{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: namespace.Name},
 			Spec: workspacesv1alpha1.WorkspaceSpec{

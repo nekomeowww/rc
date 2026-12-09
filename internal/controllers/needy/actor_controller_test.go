@@ -169,6 +169,7 @@ type actorHarness struct {
 func newActorHarness(t *testing.T, objects ...client.Object) *actorHarness {
 	t.Helper()
 	scheme := needyTestScheme(t)
+
 	objects = append(objects, testActor())
 	kube := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&workspacesv1alpha1.Actor{}, &corev1.Pod{}, &appsv1.Deployment{}).
@@ -202,7 +203,9 @@ func (harness *actorHarness) reconcile() reconcile.Result {
 
 func (harness *actorHarness) actor() *workspacesv1alpha1.Actor {
 	harness.t.Helper()
+
 	var actor workspacesv1alpha1.Actor
+
 	require.NoError(harness.t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testActorName}, &actor))
 
 	return &actor
@@ -210,7 +213,9 @@ func (harness *actorHarness) actor() *workspacesv1alpha1.Actor {
 
 func (harness *actorHarness) pod() *corev1.Pod {
 	harness.t.Helper()
+
 	var pod corev1.Pod
+
 	require.NoError(harness.t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testActorName + "-runner"}, &pod))
 
 	return &pod
@@ -256,12 +261,15 @@ func TestActorStartsARunOnItsOwnRunner(t *testing.T) {
 	assert.True(t, created.Terminal)
 	assert.Equal(t, "actor:"+testActorName, created.ProfileName)
 	assert.True(t, strings.HasPrefix(created.Name, testActorName+"-"))
+
 	var profile map[string]any
+
 	require.NoError(t, yaml.Unmarshal([]byte(created.ProfileYAML), &profile))
 	assert.Equal(t, testActorRunner, profile["actor"].(map[string]any)["runner"])
 	assert.Equal(t, "ws-"+testExecutorName, profile["executors"].(map[string]any)["ws"].(map[string]any)["runner"])
 
 	var credential corev1.Secret
+
 	require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testActorName + "-needy-runner"}, &credential))
 	assert.Equal(t, harness.daemon.credentials[testActorRunner], string(credential.Data[CredentialKey]))
 	assert.Equal(t, testActorName, credential.OwnerReferences[0].Name)
@@ -393,7 +401,9 @@ func TestActorDeletesALingeringRunnerPod(t *testing.T) {
 
 	harness.now = harness.now.Add(actorPodLinger)
 	harness.reconcile()
+
 	var pod corev1.Pod
+
 	err := harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testActorName + "-runner"}, &pod)
 	assert.True(t, apierrors.IsNotFound(err))
 }
@@ -446,6 +456,7 @@ func TestDeletingALiveActorStopsItsRun(t *testing.T) {
 	assert.Equal(t, []string{testActorRunner, testActorRunner}, harness.daemon.revoked)
 
 	var actor workspacesv1alpha1.Actor
+
 	err := harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testActorName}, &actor)
 	assert.True(t, apierrors.IsNotFound(err))
 }

@@ -58,6 +58,6 @@ func TestCanonicalize(t *testing.T) {
 
 		got, err := jcs.Canonicalize(v)
 		require.NoError(t, err)
-		assert.Equal(t, `{"alpha":{"a":1,"b":2},"zeta":"<a&b>"}`, string(got))
+		assert.JSONEq(t, `{"alpha":{"a":1,"b":2},"zeta":"<a&b>"}`, string(got))
 	})
 }

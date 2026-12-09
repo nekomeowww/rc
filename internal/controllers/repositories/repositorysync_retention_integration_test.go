@@ -28,6 +28,7 @@ var _ = Describe("RepositorySync retention", func() {
 		ctx := context.Background()
 		request := &repositoriesv1alpha1.RepositorySync{ObjectMeta: metav1.ObjectMeta{Name: "sync-retention-zero", Namespace: testNamespace, Finalizers: []string{repositoryOperationFinalizer}}, Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "retention-source"}, TTLSecondsAfterFinished: new(int32(0))}}
 		Expect(k8sClient.Create(ctx, request)).To(Succeed())
+
 		now := metav1.Now()
 		request.Status.CompletedAt = &now
 		request.Status.Conditions = []metav1.Condition{{Type: repositoriesv1alpha1.RepositorySyncConditionSucceeded, Status: metav1.ConditionFalse, Reason: "RepositoryNotFound", Message: "Repository does not exist", LastTransitionTime: now, ObservedGeneration: request.Generation}}

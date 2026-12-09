@@ -17,6 +17,7 @@ limitations under the License.
 package workspaces
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -38,25 +39,31 @@ func NPMRegistryEnvironment(value string) ([]corev1.EnvVar, error) {
 
 	parsed, err := url.Parse(value)
 	if err != nil {
-		return nil, fmt.Errorf("parse --npm-registry: invalid URL")
+		return nil, errors.New("parse --npm-registry: invalid URL")
 	}
+
 	if !strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https") {
-		return nil, fmt.Errorf("parse --npm-registry: scheme must be http or https")
+		return nil, errors.New("parse --npm-registry: scheme must be http or https")
 	}
+
 	if parsed.Hostname() == "" {
-		return nil, fmt.Errorf("parse --npm-registry: host is required")
+		return nil, errors.New("parse --npm-registry: host is required")
 	}
+
 	if parsed.User != nil {
-		return nil, fmt.Errorf("parse --npm-registry: userinfo is not allowed")
+		return nil, errors.New("parse --npm-registry: userinfo is not allowed")
 	}
+
 	if parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(value, "?") {
-		return nil, fmt.Errorf("parse --npm-registry: query is not allowed")
+		return nil, errors.New("parse --npm-registry: query is not allowed")
 	}
+
 	if parsed.Fragment != "" || strings.Contains(value, "#") {
-		return nil, fmt.Errorf("parse --npm-registry: fragment is not allowed")
+		return nil, errors.New("parse --npm-registry: fragment is not allowed")
 	}
 
 	corepackURL := strings.TrimRight(value, "/")
+
 	return []corev1.EnvVar{
 		{Name: NPMRegistryEnvironmentName, Value: corepackURL + "/"},
 		{Name: CorepackRegistryEnvironmentName, Value: corepackURL},
@@ -76,6 +83,7 @@ func ValidateNPMRegistryEnvironmentConflicts(files []map[string]string, explicit
 				return fmt.Errorf("--npm-registry conflicts with --env-file value %s", variable.Name)
 			}
 		}
+
 		for _, entry := range explicit {
 			name, _, _ := strings.Cut(entry, "=")
 			if name == variable.Name {
@@ -83,6 +91,7 @@ func ValidateNPMRegistryEnvironmentConflicts(files []map[string]string, explicit
 			}
 		}
 	}
+
 	return nil
 }
 

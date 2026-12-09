@@ -9,6 +9,7 @@ import (
 // including response and stream reads after DialContext has completed.
 type contextConnection struct {
 	net.Conn
+
 	ctx  context.Context
 	stop func() bool
 }
@@ -25,6 +26,7 @@ func (connection *contextConnection) Read(data []byte) (int, error) {
 	if err != nil && connection.ctx.Err() != nil {
 		return n, connection.ctx.Err()
 	}
+
 	return n, err
 }
 
@@ -33,6 +35,7 @@ func (connection *contextConnection) Write(data []byte) (int, error) {
 	if err != nil && connection.ctx.Err() != nil {
 		return n, connection.ctx.Err()
 	}
+
 	return n, err
 }
 

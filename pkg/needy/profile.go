@@ -17,6 +17,7 @@ limitations under the License.
 package needy
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -43,36 +44,45 @@ func ComposeProfile(text, actorRunner string, executorRunners map[string]string)
 	if err != nil {
 		return "", fmt.Errorf("profile is not valid: %w", err)
 	}
+
 	if decoded.Actor == nil {
 		decoded.Actor = &profile.Actor{}
 	}
+
 	if decoded.Actor.Runner != nil {
-		return "", fmt.Errorf("profile sets actor.runner; rc chooses the actor runner")
+		return "", errors.New("profile sets actor.runner; rc chooses the actor runner")
 	}
+
 	if decoded.Actor.Network != nil && len(decoded.Actor.Network.Services) > 0 {
-		return "", fmt.Errorf("profile sets actor.network.services, which bypasses the gateway's egress policy")
+		return "", errors.New("profile sets actor.network.services, which bypasses the gateway's egress policy")
 	}
+
 	decoded.Actor.Runner = &profile.RunnerSelector{Name: actorRunner}
 	for _, name := range slices.Sorted(maps.Keys(decoded.Executors)) {
 		if decoded.Executors[name].Runner != nil {
 			return "", fmt.Errorf("profile executor %s sets runner; rc chooses executor runners", name)
 		}
+
 		if _, bound := executorRunners[name]; !bound {
 			return "", fmt.Errorf("profile executor %s is not bound to a Workspace", name)
 		}
 	}
+
 	if decoded.Executors == nil && len(executorRunners) > 0 {
 		decoded.Executors = make(map[string]profile.Executor, len(executorRunners))
 	}
+
 	for name, runner := range executorRunners {
 		executor, named := decoded.Executors[name]
 		if !named {
 			native := profile.ExecutorDriverNative
 			executor.Driver = &native
 		}
+
 		executor.Runner = &profile.RunnerSelector{Name: runner}
 		decoded.Executors[name] = executor
 	}
+
 	data, err := decoded.Encode()
 	if err != nil {
 		return "", fmt.Errorf("render profile: %w", err)

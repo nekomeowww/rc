@@ -55,6 +55,7 @@ func workedExampleProposal(t *testing.T) *execution.EnvironmentProposal {
 	t.Helper()
 
 	const prefix = "/opt/rc/envs/py"
+
 	files := fstest.MapFS{
 		"opt/rc/envs/py/pixi.toml": {
 			Data: []byte("[workspace]\nname = \"py\"\nchannels = [\"conda-forge\"]\nplatforms = [\"linux-64\"]\n"),
@@ -126,6 +127,7 @@ func TestWriteReview(t *testing.T) {
 		if *updateGolden {
 			require.NoError(t, os.WriteFile(golden, output.Bytes(), 0o644))
 		}
+
 		want, err := os.ReadFile(golden)
 		require.NoError(t, err)
 		assert.Equal(t, string(want), output.String())
@@ -288,6 +290,7 @@ func (f fakeCommitTerminal) Edit(path string) error {
 	if f.edit == nil {
 		return nil
 	}
+
 	return f.edit(path)
 }
 
@@ -299,13 +302,16 @@ func (c *commitTest) run(t *testing.T, stdin string, options commitOptions, inte
 	cmd.SetIn(strings.NewReader(stdin))
 	cmd.SetOut(c.output)
 	cmd.SetErr(c.errors)
+
 	proposer := fakeDraftProposer{
 		propose: func(_ context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, current []byte) (*execution.EnvironmentProposal, error) {
 			assert.Equal(t, "py", environment.Name)
+
 			c.current = current
 			if c.proposal != nil {
 				return c.proposal, nil
 			}
+
 			return workedExampleProposal(t), nil
 		},
 	}
@@ -313,9 +319,11 @@ func (c *commitTest) run(t *testing.T, stdin string, options commitOptions, inte
 		interactive: interactive,
 		edit: func(path string) error {
 			c.edited = append(c.edited, path)
+
 			if edit == nil {
 				return nil
 			}
+
 			return edit(path)
 		},
 	}
@@ -359,7 +367,9 @@ func TestCommitEnvironment(t *testing.T) {
 		spec, err := envspec.ParseYAML([]byte(pending.Data[workspacesv1alpha1.EnvironmentEnvSpecKey]))
 		require.NoError(t, err)
 		assert.Equal(t, workedExampleProposal(t).Spec, spec)
+
 		var activation workspacesv1alpha1.EnvironmentActivation
+
 		require.NoError(t, json.Unmarshal([]byte(pending.Data[workspacesv1alpha1.EnvironmentActivationKey]), &activation))
 		assert.Equal(t, []string{"/opt/rc/envs/py/.pixi/envs/default/bin"}, activation.PathPrepend)
 	})
@@ -499,6 +509,7 @@ func TestCommitEnvironment(t *testing.T) {
 		c := newCommitTest(t)
 		cmd := &cobra.Command{}
 		cmd.SetContext(context.Background())
+
 		proposer := fakeDraftProposer{
 			propose: func(context.Context, *workspacesv1alpha1.WorkspaceEnvironment, []byte) (*execution.EnvironmentProposal, error) {
 				return nil, errors.New("session file is invalid")

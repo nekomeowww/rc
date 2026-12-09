@@ -61,9 +61,11 @@ func runEnvPropose(t *testing.T, root string, stdin string, args ...string) (*ex
 	command.SetIn(bytes.NewBufferString(stdin))
 	command.SetOut(output)
 	command.SetErr(output)
+
 	if err := command.ExecuteContext(context.Background()); err != nil {
 		return nil, err
 	}
+
 	proposal := new(execution.EnvironmentProposal)
 	require.NoError(t, json.Unmarshal(output.Bytes(), proposal), output.String())
 
@@ -80,6 +82,7 @@ func TestEnvPropose(t *testing.T) {
 			// EnvironmentEditorPod), and a proposal's paths are slash paths.
 			t.Skip("only Linux and macOS editor Pods take a baseline")
 		}
+
 		home, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
 		writeTestFile(t, filepath.Join(home, ".vimrc"), "set number\n")
@@ -118,6 +121,7 @@ func TestEnvPropose(t *testing.T) {
 		if goruntime.GOOS == envspec.OSWindows.String() {
 			t.Skip("only Linux and macOS editor Pods take a baseline, and the fake mise is a shell script")
 		}
+
 		home, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
 		baseline := newBaseline(t, home, "")
@@ -187,8 +191,12 @@ userSpace:
 		// puts directories.
 		root, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
-		const home = "/home/user"
-		const prefix = "/opt/rc/envs/py"
+
+		const (
+			home   = "/home/user"
+			prefix = "/opt/rc/envs/py"
+		)
+
 		require.NoError(t, os.MkdirAll(filepath.Join(root, home), 0o755))
 		require.NoError(t, os.MkdirAll(filepath.Join(root, prefix), 0o755))
 		t.Setenv(execution.PrefixVariable, prefix)
@@ -227,6 +235,7 @@ userSpace:
 	t.Run("derives the activation of installed overlays of the current EnvSpec", func(t *testing.T) {
 		root := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(root, "opt", "rc", "envs", "node", "tools", "node", "22.0.0", "bin"), 0o755))
+
 		current := `schemaVersion: envspec/v1
 platform:
   arch: amd64
@@ -248,6 +257,7 @@ overlays:
 		require.NoError(t, err)
 
 		prefix := filepath.Join(root, "opt", "rc", "envs", "node")
+
 		assert.Empty(t, proposal.Entries)
 		assert.Empty(t, proposal.Warnings)
 		assert.Equal(t, workspacesv1alpha1.EnvironmentActivation{

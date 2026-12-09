@@ -57,6 +57,7 @@ func TestEnvironmentExecParsesOptionsAfterEnvironmentName(t *testing.T) {
 
 func TestEnvironmentExecKeepsTheOptionsOfTheCommand(t *testing.T) {
 	t.Parallel()
+
 	command := newExecCommand(new(kubeconfig.Flags))
 
 	name, processCommand, err := parseProcessArgs(command, []string{
@@ -66,12 +67,15 @@ func TestEnvironmentExecKeepsTheOptionsOfTheCommand(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, testExecEnvironment, name)
 	assert.Equal(t, []string{"pixi", "add", testEnvFlag, "gpu", "--no-env-passthrough"}, processCommand, "the command's own options are not rcctl's")
+
 	environment, err := command.Flags().GetStringArray("env")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"A=1"}, environment)
+
 	cwd, err := command.Flags().GetString("cwd")
 	require.NoError(t, err)
 	assert.Equal(t, "/home/user/proj", cwd)
+
 	noPassthrough, err := command.Flags().GetBool(testNoPassthroughFlag)
 	require.NoError(t, err)
 	assert.False(t, noPassthrough)
@@ -79,9 +83,13 @@ func TestEnvironmentExecKeepsTheOptionsOfTheCommand(t *testing.T) {
 
 func TestDeleteEnvironmentConfirms(t *testing.T) {
 	t.Parallel()
+
 	key := client.ObjectKey{Name: "py", Namespace: testNamespace}
 	newKube := func(t *testing.T) client.Client {
+		t.Helper()
+
 		environment, _ := newTestEnvironment()
+
 		return fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment).Build()
 	}
 	exists := func(kube client.Client) bool {
@@ -122,6 +130,7 @@ func TestDeleteEnvironmentConfirms(t *testing.T) {
 
 func TestEnvironmentCreateRejectsInvalidLabelsBeforeConnecting(t *testing.T) {
 	t.Parallel()
+
 	command := newCreateCommand(kubeconfig.NewFlags())
 	command.SetArgs([]string{"prepared", "--image", "runner:latest", "--storage-class", "standard", "--label", "rc.ayaka.io/owner=other"})
 	command.SetOut(io.Discard)

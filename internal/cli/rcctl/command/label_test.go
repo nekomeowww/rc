@@ -8,13 +8,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func parseLabelFlags(t *testing.T, arguments ...string) LabelOptions {
+func parseLabelFlags(t *testing.T, arguments ...string) *LabelOptions {
 	t.Helper()
+
 	flags := pflag.NewFlagSet("label", pflag.ContinueOnError)
 	options := new(LabelOptions)
 	options.AddFlags(flags)
 	require.NoError(t, flags.Parse(arguments))
-	return *options
+
+	return options
 }
 
 func TestLabelOptionsResolveRepeatedLabels(t *testing.T) {
@@ -43,6 +45,7 @@ func TestLabelOptionsResolveOmitsEmptyLabels(t *testing.T) {
 
 func TestLabelOptionsRejectInvalidLabels(t *testing.T) {
 	t.Parallel()
+
 	for name, arguments := range map[string][]string{
 		"missing value separator": {"--label=team"},
 		"reserved key":            {"--label=workspaces.rc.ayaka.io/workspace=other"},
@@ -53,7 +56,7 @@ func TestLabelOptionsRejectInvalidLabels(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, err := parseLabelFlags(t, arguments...).Resolve()
-			assert.Error(t, err)
+			require.Error(t, err)
 		})
 	}
 }

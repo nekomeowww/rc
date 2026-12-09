@@ -52,14 +52,18 @@ func WriteLayer(w io.Writer, after *Snapshot, changes []Change) (Stats, error) {
 	slices.SortFunc(sorted, compareChanges)
 
 	var stats Stats
+
 	tw := tar.NewWriter(w)
 	links := map[inodeKey]string{}
+
 	for _, c := range sorted {
 		if c.Kind == Deleted {
 			if err := writeWhiteout(tw, c.Path); err != nil {
 				return stats, err
 			}
+
 			stats.Whiteouts++
+
 			continue
 		}
 
@@ -67,9 +71,11 @@ func WriteLayer(w io.Writer, after *Snapshot, changes []Change) (Stats, error) {
 		if err != nil {
 			return stats, err
 		}
+
 		stats.Entries++
 		stats.ContentBytes += n
 	}
+
 	if err := tw.Close(); err != nil {
 		return stats, fmt.Errorf("close layer: %w", err)
 	}
@@ -95,10 +101,12 @@ func writeWhiteout(tw *tar.Writer, rel string) error {
 // writeEntry writes one path and returns the bytes of file content written.
 func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (int64, error) {
 	p := filepath.Join(root, filepath.FromSlash(rel))
+
 	info, err := os.Lstat(p)
 	if err != nil {
 		return 0, fmt.Errorf("stat %s: %w", rel, err)
 	}
+
 	st := statOf(info)
 
 	// NOTICE: PAX keeps ModTime below the second, which archive/tar rounds
@@ -113,6 +121,7 @@ func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (in
 		ModTime: info.ModTime(),
 		Format:  tar.FormatPAX,
 	}
+
 	if xattrs, err := readXattrs(p); err != nil {
 		return 0, fmt.Errorf("read xattrs of %s: %w", rel, err)
 	} else if len(xattrs) > 0 {
@@ -123,6 +132,7 @@ func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (in
 	}
 
 	mode := info.Mode()
+
 	switch {
 	case mode.IsDir():
 		hdr.Typeflag = tar.TypeDir
@@ -131,6 +141,7 @@ func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (in
 		if err != nil {
 			return 0, fmt.Errorf("read symlink %s: %w", rel, err)
 		}
+
 		hdr.Typeflag = tar.TypeSymlink
 		hdr.Linkname = target
 	case mode&fs.ModeNamedPipe != 0:
@@ -140,6 +151,7 @@ func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (in
 		if mode&fs.ModeCharDevice != 0 {
 			hdr.Typeflag = tar.TypeChar
 		}
+
 		hdr.Devmajor, hdr.Devminor = st.devMajor, st.devMinor
 	case mode.IsRegular():
 		key := inodeKey{
@@ -149,11 +161,14 @@ func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (in
 		if first, ok := links[key]; ok && st.nlink > 1 {
 			hdr.Typeflag = tar.TypeLink
 			hdr.Linkname = first
+
 			break
 		}
+
 		if st.nlink > 1 {
 			links[key] = rel
 		}
+
 		hdr.Typeflag = tar.TypeReg
 		hdr.Size = info.Size()
 	default:
@@ -163,6 +178,7 @@ func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (in
 	if err := tw.WriteHeader(hdr); err != nil {
 		return 0, fmt.Errorf("write header for %s: %w", rel, err)
 	}
+
 	if hdr.Typeflag != tar.TypeReg {
 		return 0, nil
 	}
@@ -175,6 +191,7 @@ func copyFile(tw *tar.Writer, p, rel string, size int64) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("open %s: %w", rel, err)
 	}
+
 	defer func() {
 		_ = f.Close()
 	}()
@@ -194,9 +211,11 @@ func tarMode(m fs.FileMode) int64 {
 	if m&fs.ModeSetuid != 0 {
 		mode |= 0o4000
 	}
+
 	if m&fs.ModeSetgid != 0 {
 		mode |= 0o2000
 	}
+
 	if m&fs.ModeSticky != 0 {
 		mode |= 0o1000
 	}

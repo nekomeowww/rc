@@ -23,7 +23,7 @@ import (
 func TestOverlayFilesFollowEnvSpec(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, string(envspec.OverlayKindPixi), pixi.Name)
+	assert.Equal(t, pixi.Name, string(envspec.OverlayKindPixi))
 	assert.Equal(t, envspec.PixiManifestFile, pixi.ManifestFile)
 	assert.Equal(t, envspec.PixiLockFile, pixi.LockFile)
 	assert.Equal(t, []string{
@@ -32,7 +32,7 @@ func TestOverlayFilesFollowEnvSpec(t *testing.T) {
 	assert.Equal(t, []string{
 		pixi.LockFile,
 	}, envspec.OverlayKindPixi.OptionalFiles())
-	assert.Equal(t, string(envspec.OverlayKindProto), proto.Name)
+	assert.Equal(t, proto.Name, string(envspec.OverlayKindProto))
 	assert.Equal(t, envspec.ProtoToolsFile, proto.ToolsFile)
 	assert.Equal(t, []string{
 		proto.ToolsFile,

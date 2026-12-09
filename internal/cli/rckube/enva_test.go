@@ -54,9 +54,11 @@ func runEnvaCommand(t *testing.T, stdin io.Reader, args ...string) (string, erro
 	command.SetArgs(args)
 	command.SetOut(output)
 	command.SetErr(output)
+
 	if stdin != nil {
 		command.SetIn(stdin)
 	}
+
 	err := command.ExecuteContext(context.Background())
 
 	return output.String(), err
@@ -113,6 +115,7 @@ func prepareTestActivationDir(t *testing.T) string {
 	// PrepareActivation mutates the calling process env; isolate with t.Setenv
 	// and unset the test variables so they start absent rather than empty.
 	t.Setenv("PATH", os.Getenv("PATH"))
+
 	for _, name := range []string{
 		"RC_ENV_DIR",
 		"RC_ENV_ACTIVE",
@@ -129,6 +132,7 @@ func prepareTestActivationDir(t *testing.T) string {
 		t.Setenv(name, "")
 		require.NoError(t, os.Unsetenv(name))
 	}
+
 	require.NoError(t, runtime.PrepareActivation(activationFile, directory))
 
 	return directory
@@ -144,7 +148,9 @@ func TestEnvaCommand(t *testing.T) {
 
 		jsonOutput, err := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "list", testEnvaJSONFlag)
 		require.NoError(t, err)
+
 		var entries []envaListEntry
+
 		require.NoError(t, json.Unmarshal([]byte(jsonOutput), &entries))
 		require.Len(t, entries, 2)
 		assert.Equal(t, envaListEntry{
@@ -171,7 +177,9 @@ func TestEnvaCommand(t *testing.T) {
 
 		jsonOutput, err := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "status", testEnvaJSONFlag)
 		require.NoError(t, err)
+
 		var status envaStatusOutput
+
 		require.NoError(t, json.Unmarshal([]byte(jsonOutput), &status))
 		assert.Equal(t, []string{testEnvaPyName}, status.Active)
 		assert.Equal(t, testEnvaPyName, status.Default)
@@ -197,7 +205,9 @@ func TestEnvaCommand(t *testing.T) {
 
 		jsonOutput, err := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "env", testEnvaNodeName, testEnvaJSONFlag)
 		require.NoError(t, err)
+
 		var diff runtime.EnvironmentDiff
+
 		require.NoError(t, json.Unmarshal([]byte(jsonOutput), &diff))
 		assert.Equal(t, "javascript", diff.Set[testEnvaLangVar])
 		assert.Contains(t, diff.Unset, "ENVA_PY_ONLY")
@@ -211,6 +221,7 @@ func TestEnvaCommand(t *testing.T) {
 
 	skipWindows := func(t *testing.T) {
 		t.Helper()
+
 		if goruntime.GOOS == envspec.OSWindows.String() {
 			t.Skip("POSIX shell test")
 		}
@@ -271,10 +282,12 @@ func TestEnvaCommand(t *testing.T) {
 
 	t.Run("launches subshell with target environment active", func(t *testing.T) {
 		skipWindows(t)
+
 		bash, err := exec.LookPath("bash")
 		if err != nil {
 			t.Skip("bash not installed")
 		}
+
 		stdin := strings.NewReader("printf '%s|%s|%s\\n' \"$RC_ENV_ACTIVE\" \"$ENVA_TEST_LANG\" \"${ENVA_PY_ONLY:-unset}\"\nexit\n")
 		output, err := runEnvaCommand(
 			t,

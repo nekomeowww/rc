@@ -40,24 +40,30 @@ func computeToolUnits(fsys fs.FS, dir string, results detect.Results, platform e
 		platform.OS.String() + "/" + platform.Arch.String(),
 	}
 	plugins := make(map[string]bool)
+
 	for _, r := range results.FilterByGroup(detect.GroupToolManager) {
 		for name := range r.Plugins {
 			plugins[name] = true
 		}
 	}
+
 	configFiles := append(slices.Clone(mise.ConfigFiles), toolversions.File, miseLockFile)
 
 	var units []Unit
+
 	seen := make(map[string]bool)
+
 	for _, r := range results.FilterByGroup(detect.GroupTool) {
 		if r.Ignored != "" {
 			continue
 		}
+
 		if len(r.Platforms) > 0 && !slices.ContainsFunc(r.Platforms, func(p string) bool {
 			return slices.Contains(platforms, p)
 		}) {
 			continue
 		}
+
 		u := Unit{
 			Kind:          UnitKindTool,
 			Dir:           dir,
@@ -68,8 +74,11 @@ func computeToolUnits(fsys fs.FS, dir string, results detect.Results, platform e
 		if seen[u.Tool()] {
 			continue
 		}
+
 		seen[u.Tool()] = true
+
 		var inputs []string
+
 		switch {
 		case u.ProjectScoped:
 			inputs = configFiles
@@ -84,10 +93,12 @@ func computeToolUnits(fsys fs.FS, dir string, results detect.Results, platform e
 				rust.LegacyToolchainFile,
 			}
 		}
+
 		digests, err := digestInputs(fsys, dir, inputs...)
 		if err != nil {
 			return units, err
 		}
+
 		u.Inputs = digests
 		units = append(units, u)
 	}

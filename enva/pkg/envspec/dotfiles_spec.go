@@ -19,6 +19,7 @@ func (d *DotfilesSpec) validate(at fieldPath) error {
 	if strings.TrimSpace(d.Repository) == "" {
 		errs = append(errs, newFieldError(at.Field("repository"), RuleRequired, "must not be empty"))
 	}
+
 	if d.TargetPath != "" {
 		if err := validateEnvPath(d.TargetPath); err != nil {
 			errs = append(errs, newFieldError(at.Field("targetPath"), RulePath, "%v", err))

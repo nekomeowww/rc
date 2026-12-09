@@ -13,16 +13,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	workspaces "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
-func readyWorkspaceWithMissingDependencies() *workspaces.Workspace {
-	return &workspaces.Workspace{
+func readyWorkspaceWithMissingDependencies() *workspacesv1alpha1.Workspace {
+	return &workspacesv1alpha1.Workspace{
 		ObjectMeta: fixtureMeta("stale-ready"),
-		Spec:       workspaces.WorkspaceSpec{DesiredState: workspaces.WorkspaceDesiredStateRunning},
-		Status: workspaces.WorkspaceStatus{
+		Spec:       workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning},
+		Status: workspacesv1alpha1.WorkspaceStatus{
 			RuntimePodName: "lost-runtime", HomeVolumeClaimName: "lost-home",
-			Conditions: []metav1.Condition{{Type: workspaces.WorkspaceConditionReady, Status: metav1.ConditionTrue}},
+			Conditions: []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue}},
 		},
 	}
 }
@@ -35,6 +35,7 @@ func TestMissingRuntimeAndStorageOverrideStaleReady(t *testing.T) {
 	report, err := Scan(t.Context(), fixtureClient(t, workspace), testNamespace, DefaultPolicy(), auditNow)
 	require.NoError(t, err)
 	require.True(t, report.Inventory.Complete)
+
 	for _, expected := range []struct{ code, kind, name string }{
 		{missingRuntimeCode, podKind, workspace.Status.RuntimePodName},
 		{missingStorageCode, pvcKind, workspace.Status.HomeVolumeClaimName},
@@ -66,6 +67,7 @@ func TestMissingDependenciesRemainUnknownWhenRBACHidesTargetKind(t *testing.T) {
 	assert.False(t, report.Inventory.Complete)
 	assert.Equal(t, severityUnknown, requireFinding(t, report, "RuntimeUnknown").Severity)
 	assert.Equal(t, severityUnknown, requireFinding(t, report, "StorageUnknown").Severity)
+
 	for _, finding := range report.Findings {
 		assert.NotEqual(t, missingRuntimeCode, finding.Code)
 		assert.NotEqual(t, missingStorageCode, finding.Code)
@@ -78,6 +80,7 @@ func TestUnrelatedRBACFailureDoesNotHideConfirmedMissingDependencies(t *testing.
 		if _, ok := list.(*corev1.EventList); ok {
 			return assert.AnError
 		}
+
 		return c.List(ctx, list, opts...)
 	}})
 	report, err := Scan(t.Context(), kube, testNamespace, DefaultPolicy(), auditNow)
@@ -99,12 +102,15 @@ func TestMissingDependencyCannotBeSatisfiedByAnotherNamespace(t *testing.T) {
 
 func requireFinding(t *testing.T, report Report, code string) Finding {
 	t.Helper()
+
 	for _, finding := range report.Findings {
 		if finding.Code == code {
 			return finding
 		}
 	}
+
 	t.Fatalf("expected %s, findings: %+v", code, report.Findings)
+
 	return Finding{}
 }
 
@@ -114,6 +120,7 @@ func TestExistingDependenciesAreNotReportedMissing(t *testing.T) {
 	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: workspace.Status.HomeVolumeClaimName, Namespace: testNamespace}}
 	report, err := Scan(t.Context(), fixtureClient(t, workspace, pod, pvc), testNamespace, DefaultPolicy(), auditNow)
 	require.NoError(t, err)
+
 	for _, finding := range report.Findings {
 		assert.NotContains(t, []string{missingRuntimeCode, missingStorageCode, "RuntimeUnknown", "StorageUnknown"}, finding.Code)
 	}

@@ -88,15 +88,18 @@ func ReadActivation(
 	if spec == nil {
 		return activation, nil
 	}
+
 	cfg := readActivationConfig{
 		root:     "/",
 		toolsDir: DefaultToolsDir,
 	}
+
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
 		}
 	}
+
 	env := cfg.env
 	if env == nil {
 		env = os.Environ()
@@ -110,6 +113,7 @@ func ReadActivation(
 	} else {
 		addActivation(&activation, toolActivation)
 	}
+
 	if len(spec.Overlays) == 0 {
 		return activation, warnings
 	}
@@ -118,18 +122,23 @@ func ReadActivation(
 	if err != nil {
 		return activation, append(warnings, err.Error())
 	}
+
 	for _, ov := range spec.Overlays {
 		// TODO: derive the activation of overlays that mount an image once
 		// an editor Pod mounts them.
 		if !ov.Kind.Built() {
 			continue
 		}
+
 		ob, ok := reg.Lookup(ov.Kind)
+
 		replayer, replays := ob.(overlays.Replayer)
+
 		if !ok || !replays {
 			warnings = append(warnings, fmt.Sprintf("overlay %s: the activation of kind %s cannot be derived", ov.Name, ov.Kind))
 			continue
 		}
+
 		dir := filepath.Join(cmp.Or(cfg.root, "/"), filepath.FromSlash(ov.MountPathOrDefault()))
 		if _, err := os.Stat(dir); err != nil {
 			warnings = append(warnings, fmt.Sprintf(
@@ -137,8 +146,10 @@ func ReadActivation(
 				ov.Name,
 				dir,
 			))
+
 			continue
 		}
+
 		overlayActivation, err := replayer.ReadReplayActivation(ctx, overlays.ReplayInput{
 			Overlay:  ov,
 			Dir:      dir,
@@ -148,6 +159,7 @@ func ReadActivation(
 			warnings = append(warnings, fmt.Sprintf("%v; its activation is left out", err))
 			continue
 		}
+
 		addActivation(&activation, overlayActivation)
 	}
 
@@ -166,13 +178,16 @@ func ReadToolsActivation(
 	if spec == nil || spec.UserSpace == nil || len(spec.UserSpace.Tools) == 0 {
 		return nil, nil
 	}
+
 	if !toolManagerSupported(spec.UserSpace.ToolManager) {
 		return nil, fmt.Errorf("the activation of tool manager %s cannot be derived", spec.UserSpace.ToolManager)
 	}
+
 	binary, err := lookUpTool(toolsDir, misecli.Tool)
 	if err != nil {
 		return nil, err
 	}
+
 	if env == nil {
 		env = os.Environ()
 	}
@@ -202,6 +217,7 @@ func FindToolsDir(toolsDir, tool string) string {
 	if toolsDir == "" || tool == "" {
 		return ""
 	}
+
 	if _, err := exec.LookPath(filepath.Join(toolsDir, tool)); err == nil {
 		return toolsDir
 	}
@@ -214,6 +230,7 @@ func lookUpTool(toolsDir, tool string) (string, error) {
 	if dir := FindToolsDir(toolsDir, tool); dir != "" {
 		return filepath.Join(dir, tool), nil
 	}
+
 	found, err := exec.LookPath(tool)
 	if err != nil {
 		return "", fmt.Errorf("%s is not in %s or on PATH", tool, cmp.Or(toolsDir, "a tools directory"))
@@ -238,8 +255,10 @@ func addActivation(a *Activation, spec *envspec.ActivationSpec) {
 	if spec == nil {
 		return
 	}
+
 	a.PathPrepend = append(a.PathPrepend, spec.PathPrepend...)
 	addActivationEnv(a, spec.Env)
+
 	if spec.ShellHookPath != "" {
 		a.ShellHooks = append(a.ShellHooks, spec.ShellHookPath)
 	}
@@ -250,9 +269,11 @@ func addActivationEnv(a *Activation, env map[string]string) {
 	if len(env) == 0 {
 		return
 	}
+
 	if a.Env == nil {
 		a.Env = make(map[string]string)
 	}
+
 	maps.Copy(a.Env, env)
 }
 
@@ -263,6 +284,7 @@ func activate(environ []string, spec *envspec.ActivationSpec) []string {
 	if spec == nil {
 		return environ
 	}
+
 	key, value, _ := utils.LookupEnv(environ, "PATH")
 	pathList := slices.Concat(spec.PathPrepend, filepath.SplitList(value))
 

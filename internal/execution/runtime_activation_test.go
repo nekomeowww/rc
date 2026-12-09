@@ -25,6 +25,7 @@ import (
 
 func TestRuntimeActivationValidate(t *testing.T) {
 	t.Parallel()
+
 	for _, testCase := range []struct {
 		name       string
 		activation RuntimeActivation
@@ -79,11 +80,12 @@ func TestRuntimeActivationValidate(t *testing.T) {
 		{
 			name:       "InlineHookWithoutScript",
 			activation: RuntimeActivation{Home: Activation{ShellHooks: []ActivationShellHook{{Name: "hook"}}}},
-			message:    "activation shell hook hook has no script",
+			message:    "activation shell hook has no script",
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
+
 			err := testCase.activation.Validate()
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), testCase.message)

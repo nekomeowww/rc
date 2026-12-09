@@ -41,37 +41,50 @@ func writeReview(w io.Writer, proposal *execution.EnvironmentProposal, scope wor
 	if len(proposal.Entries) == 0 {
 		b.WriteString("  No files changed in this edit session.\n")
 	}
+
 	if len(proposal.Declarations) > 0 {
 		b.WriteString("  Declared from changed manifests:\n")
+
 		for _, declaration := range proposal.Declarations {
 			b.WriteString(reviewLine("✓", declaration.String(), "("+declarationSource(declaration)+")"))
 		}
 	}
+
 	var rebuilt []string
+
 	counts := make(map[string]int)
+
 	if len(proposal.Entries) > 0 {
 		b.WriteString("  Changed files:\n")
 	}
+
 	for _, entry := range proposal.Entries {
 		if entry.Reason == fsproposal.ReasonRebuilt {
 			if counts[entry.Declaration] == 0 {
 				rebuilt = append(rebuilt, entry.Declaration)
 			}
+
 			counts[entry.Declaration]++
+
 			continue
 		}
+
 		mark := "✗"
 		if entry.Kept() {
 			mark = "✓"
 		}
+
 		b.WriteString(reviewLine(mark, entry.Path, reviewNote(entry, scope)))
 	}
+
 	for _, declaration := range rebuilt {
 		b.WriteString(reviewLine("✓", fmt.Sprintf("%d files that %s installs", counts[declaration], declaration), "→ rebuilt by the replay"))
 	}
+
 	for _, warning := range proposal.Warnings {
 		b.WriteString("  ! " + warning + "\n")
 	}
+
 	_, err := io.WriteString(w, b.String())
 
 	return err
@@ -81,6 +94,7 @@ func writeReview(w io.Writer, proposal *execution.EnvironmentProposal, scope wor
 // starts at reviewNoteColumn when it is parenthesized.
 func reviewLine(mark, subject, note string) string {
 	line := "  " + mark + " " + subject
+
 	switch {
 	case note == "":
 	case strings.HasPrefix(note, "("):
@@ -111,6 +125,7 @@ func reviewNote(entry fsproposal.Entry, scope workspacesv1alpha1.EnvironmentScop
 		if entry.Declaration != "" {
 			return "→ kept as file, declares " + entry.Declaration
 		}
+
 		return "→ kept as file"
 	case fsproposal.ReasonBinaryFile:
 		return "(binary, only in the snapshot or image)"
@@ -120,6 +135,7 @@ func reviewNote(entry fsproposal.Entry, scope workspacesv1alpha1.EnvironmentScop
 		if scope == workspacesv1alpha1.EnvironmentScopePrefix {
 			return "(not declared by an overlay, only in the snapshot or image)"
 		}
+
 		return "(outside ~ and /workspace, only in the snapshot or image)"
 	case fsproposal.ReasonMissingFile:
 		return "(no longer exists)"

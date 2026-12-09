@@ -43,6 +43,7 @@ func TestSupervisorRetainsSSHPreparationFailure(t *testing.T) {
 	retried, err := supervisor.Start(t.Context(), request)
 	requirements.NoError(err)
 	assertions.Equal(failed, retried, "a duplicate request must not launch after a terminal outcome")
+
 	inspected, err := supervisor.Inspect(request.ID)
 	requirements.NoError(err)
 	assertions.Equal(failed, inspected)
@@ -56,6 +57,7 @@ func TestCancelledStartDoesNotClaimIdentity(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
+
 	directory := t.TempDir()
 	supervisor := newTestSupervisor(t, directory, time.Second)
 	request := processruntime.StartRequest{ID: "cancelled", UID: "cancelled-uid", Command: []string{missingStartCommand}}
@@ -84,23 +86,29 @@ func TestCancellationAfterPreparationRollsBackResources(t *testing.T) {
 	attempt := &processStart{supervisor: supervisor, ownerPath: ownerPath, process: &supervisedProcess{
 		state: processruntime.State{ID: request.ID, UID: request.UID}, processID: request.ID,
 	}}
+
 	supervisor.mu.Lock()
 	defer supervisor.mu.Unlock()
+
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+
 	command, err := attempt.prepare(ctx, request)
 	require.NoError(t, err)
+
 	credentialPath := filepath.Join(runtimeRoot, "credentials", "selected", "id")
 	require.FileExists(t, credentialPath)
 	cancel()
+
 	_, err = attempt.launchLocked(ctx, request, command)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Nil(t, attempt.process.native)
 	assert.Nil(t, attempt.process.transcript)
 	assert.NoFileExists(t, ownerPath)
 	assert.NoDirExists(t, attempt.process.runtimeDir)
+
 	_, err = os.Lstat(filepath.Dir(credentialPath))
-	assert.ErrorIs(t, err, os.ErrNotExist, "release the credential alias as well as its contents")
+	require.ErrorIs(t, err, os.ErrNotExist, "release the credential alias as well as its contents")
 	assert.Empty(t, supervisor.processes)
 	assert.Empty(t, supervisor.aliases)
 }
@@ -111,6 +119,7 @@ func TestStartRollbackCollectsCleanupErrors(t *testing.T) {
 	transcript, err := os.CreateTemp(directory, "transcript")
 	require.NoError(t, err)
 	require.NoError(t, transcript.Close())
+
 	ownerPath := filepath.Join(directory, "occupied-owner")
 	require.NoError(t, os.Mkdir(ownerPath, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(ownerPath, "keep"), nil, 0o600))
@@ -121,8 +130,8 @@ func TestStartRollbackCollectsCleanupErrors(t *testing.T) {
 	}
 	_, err = attempt.failLocked(context.Canceled, 125)
 	require.Error(t, err)
-	assert.ErrorIs(t, err, context.Canceled)
-	assert.ErrorIs(t, err, os.ErrClosed, "preserve transcript cleanup failure")
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, os.ErrClosed, "preserve transcript cleanup failure")
 	assert.ErrorIs(t, err, errors.Unwrap(removeErr), "attempt identity cleanup even when close fails")
 }
 

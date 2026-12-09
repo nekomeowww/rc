@@ -41,6 +41,7 @@ func TestBuildProcessEnvironmentExcludesRuntimeAndLocalPathValues(t *testing.T) 
 			if name == "TOKEN" {
 				return "selected", true
 			}
+
 			return "", false
 		},
 	})
@@ -82,6 +83,7 @@ func TestBuildProcessEnvironmentExcludesHostRuntimeAndFilesystemValues(t *testin
 	} {
 		assertions.NotContains(values, name, "exclude host-only environment variable %s", name)
 	}
+
 	assertions.Equal("development", values["AWS_PROFILE"], "preserve an ordinary caller setting")
 	assertions.Equal("http://proxy.example:8080", values["HTTP_PROXY"], "preserve an ordinary network setting")
 }
@@ -99,6 +101,7 @@ func TestBuildProcessEnvironmentExplicitlyRestoresExcludedHostVariable(t *testin
 
 func TestBuildProcessEnvironmentCanDisablePassthrough(t *testing.T) {
 	t.Parallel()
+
 	values, err := BuildProcessEnvironment(EnvironmentOptions{
 		Caller:        []string{"LANG=en_US.UTF-8"},
 		NoPassthrough: true,
@@ -112,6 +115,7 @@ func TestReadEnvironmentFilesDoesNotEchoSecretValueOnError(t *testing.T) {
 	t.Parallel()
 
 	const secretLiteral = "sk-synthetic-env-secret"
+
 	envPath := filepath.Join(t.TempDir(), "bad.env")
 	require.NoError(t, os.WriteFile(envPath, []byte("BAD-NAME="+secretLiteral+"\n"), 0o600))
 

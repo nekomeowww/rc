@@ -18,10 +18,12 @@ func (b BaseSpec) ResolveImageRef(presets map[string]string) (string, error) {
 	if image := strings.TrimSpace(b.Image); image != "" {
 		return image, nil
 	}
+
 	if strings.TrimSpace(b.Preset) != "" {
 		if image := strings.TrimSpace(presets[b.Preset]); image != "" {
 			return image, nil
 		}
+
 		return "", fmt.Errorf("base preset %q not found in BasePresets catalog", b.Preset)
 	}
 
@@ -30,12 +32,16 @@ func (b BaseSpec) ResolveImageRef(presets map[string]string) (string, error) {
 
 func (b BaseSpec) validate(at fieldPath) error {
 	hasPreset := strings.TrimSpace(b.Preset) != ""
+
 	hasImage := strings.TrimSpace(b.Image) != ""
+
 	if !hasPreset && !hasImage {
 		return newFieldError(at, RuleExclusive, "must specify either preset or image")
 	}
+
 	if hasPreset && hasImage {
 		return newFieldError(at, RuleExclusive, "must not specify both preset and image")
 	}
+
 	return nil
 }

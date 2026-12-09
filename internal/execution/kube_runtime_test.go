@@ -39,10 +39,13 @@ type recordingPodExecutor struct {
 
 func (executor *recordingPodExecutor) Exec(_ context.Context, target Target, command []string, input io.Reader, output io.Writer, _ io.Writer, _ bool) error {
 	executor.target = target
+
 	executor.command = append([]string(nil), command...)
+
 	if input != nil {
 		executor.input, _ = io.ReadAll(input)
 	}
+
 	return json.NewEncoder(output).Encode(executor.output)
 }
 
@@ -85,6 +88,7 @@ func TestKubeRuntimeAttachesWithInitialTerminalSize(t *testing.T) {
 
 func TestKubeRuntimeUsesWindowsTargetFromAnyHost(t *testing.T) {
 	t.Parallel()
+
 	executor := &recordingPodExecutor{output: State{ID: testProcessID, Phase: "Running"}}
 	runtime := NewKubeRuntime(executor)
 	target := Target{Namespace: "windows-test", Pod: "windows", Container: runtimeBridgeCommand, Executable: "rc-kube.exe", Endpoint: `\\.\pipe\rc-kube`}
@@ -93,6 +97,7 @@ func TestKubeRuntimeUsesWindowsTargetFromAnyHost(t *testing.T) {
 	require.Len(t, executor.command, 5)
 	assert.Equal(t, "rc-kube.exe", executor.command[0])
 	assert.Equal(t, `\\.\pipe\rc-kube`, executor.command[4])
+
 	err = runtime.Attach(context.Background(), target, testProcessID, "terminal-01", nil, io.Discard, io.Discard, AttachOptions{Rows: 24, Columns: 80})
 	require.NoError(t, err)
 	require.Len(t, executor.command, 12)
@@ -112,6 +117,7 @@ func (executor *historyPodExecutor) Exec(_ context.Context, _ Target, command []
 
 func TestKubeRuntimeListsHistoryThroughRcKubeBridge(t *testing.T) {
 	t.Parallel()
+
 	executor := &historyPodExecutor{entries: []HistoryEntry{{State: State{ID: testProcessID, Phase: "Exited"}, Command: []string{"pnpm", "test"}}}}
 	entries, err := NewKubeRuntime(executor).List(t.Context(), Target{})
 	require.NoError(t, err)
@@ -121,6 +127,7 @@ func TestKubeRuntimeListsHistoryThroughRcKubeBridge(t *testing.T) {
 
 func TestKubeRuntimePrunesHistoryWithPolicy(t *testing.T) {
 	t.Parallel()
+
 	executor := &recordingPodExecutor{}
 	policy := HistoryPolicy{TTLAfterFinished: 2160 * time.Hour, MaxEntries: 15000, TranscriptTTL: 336 * time.Hour}
 	require.NoError(t, NewKubeRuntime(executor).PruneHistory(t.Context(), Target{}, policy))
@@ -135,6 +142,7 @@ func TestKubeRuntimePrunesHistoryWithPolicy(t *testing.T) {
 
 func TestKubeRuntimeCopiesThroughRcKube(t *testing.T) {
 	t.Parallel()
+
 	executor := &recordingPodExecutor{}
 	runtime := NewKubeRuntime(executor)
 	target := Target{Executable: "copy-bridge"}

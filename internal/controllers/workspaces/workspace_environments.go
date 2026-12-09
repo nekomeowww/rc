@@ -105,6 +105,7 @@ func (r *WorkspaceReconciler) fetchEnvironments(ctx context.Context, workspace *
 		if err := r.Get(ctx, types.NamespacedName{Name: entry.Name, Namespace: workspace.Namespace}, environment); err != nil {
 			return nil, err
 		}
+
 		environments = append(environments, *environment)
 	}
 
@@ -117,24 +118,29 @@ func (r *WorkspaceReconciler) fetchEnvironments(ctx context.Context, workspace *
 // always active.
 func validateEnvironments(workspace *workspacesv1alpha1.Workspace, os corev1.OSName, environments []workspacesv1alpha1.WorkspaceEnvironment) (string, string) {
 	var homes []string
+
 	for index, environment := range environments {
 		platform, err := rcplatform.Resolve(rcplatform.Target{OS: environment.Spec.OS})
 		if err != nil {
 			return "UnsupportedOS", err.Error()
 		}
+
 		if platform.OS() != os {
 			return reasonEnvironmentOSMismatch, fmt.Sprintf("WorkspaceEnvironment %s is for %s, but the Workspace runs %s", environment.Name, platform.OS(), os)
 		}
+
 		if environment.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix {
 			continue
 		}
+
 		homes = append(homes, environment.Name)
 		if workspace.Spec.Environments[index].Default {
 			return reasonDefaultHomeEnvironment, fmt.Sprintf("WorkspaceEnvironment %s is a Home environment, which is always active; only a Prefix environment can be the default", environment.Name)
 		}
 	}
+
 	if len(homes) > 1 {
-		return reasonMultipleHomeEnvironments, fmt.Sprintf("A Workspace has at most one Home environment, but lists %s", strings.Join(homes, ", "))
+		return reasonMultipleHomeEnvironments, "A Workspace has at most one Home environment, but lists " + strings.Join(homes, ", ")
 	}
 
 	return "", ""
@@ -174,12 +180,15 @@ func homeImage(environment *workspacesv1alpha1.WorkspaceEnvironment, revision wo
 func resolveHomeEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, environment *workspacesv1alpha1.WorkspaceEnvironment) (string, string) {
 	resolved.environment = environment.Name
 	ready := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady)
+
 	current, found := environmentRevision(environment, environment.Status.CurrentRevision)
 	if ready == nil || ready.Status != metav1.ConditionTrue || !found {
 		return reasonEnvironmentNotReady, "Referenced WorkspaceEnvironment is not ready"
 	}
+
 	os := resolved.runtime.OS()
 	materialization := workspacesv1alpha1.EnvironmentMaterializationClone
+
 	switch {
 	case current.VolumeClaimName != "":
 		resolved.sourceClaimName = current.VolumeClaimName
@@ -188,22 +197,27 @@ func resolveHomeEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *r
 	default:
 		return reasonEnvironmentNotReady, fmt.Sprintf("WorkspaceEnvironment %s revision %d has no volume or image this Workspace can use", environment.Name, current.Revision)
 	}
+
 	resolved.storage = environment.Spec.Storage
 	if workspace.Spec.Storage != nil && workspace.Spec.Storage.Size.Cmp(environment.Spec.Storage.Size) > 0 {
 		resolved.storage.Size = workspace.Spec.Storage.Size.DeepCopy()
 	}
+
 	resolved.materialization = materialization
 	if resolved.image == "" {
 		resolved.image = homeImage(environment, current, os)
 		resolved.revision = current.Revision
+
 		return "", ""
 	}
+
 	if pinned, ok := lo.Find(workspace.Status.Environments, func(pinned workspacesv1alpha1.PinnedEnvironment) bool {
 		return pinned.Name == environment.Name
 	}); ok {
 		resolved.revision = pinned.Revision
 		resolved.materialization = lo.CoalesceOrEmpty(pinned.Materialization, workspacesv1alpha1.EnvironmentMaterializationClone)
 	}
+
 	resolved.outdated = resolved.revision != current.Revision || resolved.image != homeImage(environment, current, os)
 
 	return "", ""
@@ -229,19 +243,23 @@ func (r *WorkspaceReconciler) checkSystemReplay(ctx context.Context, workspace *
 	if !found || resolved.runtime.OS() != corev1.Linux || revision.Image != "" {
 		return "", "", nil
 	}
+
 	changesSystem := false
+
 	switch {
 	case revision.EnvSpecRef != nil:
 		spec, reason, message, err := r.fetchEnvSpec(ctx, workspace.Namespace, environment.Name, revision)
 		if err != nil || reason != "" {
 			return reason, message, err
 		}
+
 		changesSystem = spec.System != nil &&
 			(len(spec.System.Packages) > 0 || len(spec.System.Layers) > 0) &&
 			spec.System.PackageManager.OS() == envspec.OSLinux
 	case revision.Revision == environment.Status.CurrentRevision:
 		changesSystem = meta.IsStatusConditionTrue(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionSystemChangesNeedImage)
 	}
+
 	if !changesSystem {
 		return "", "", nil
 	}
@@ -259,7 +277,9 @@ func (r *WorkspaceReconciler) resolvePrefixEnvironments(ctx context.Context, wor
 		if environment.Spec.Scope != workspacesv1alpha1.EnvironmentScopePrefix {
 			continue
 		}
+
 		claimName := volumeclaim.WorkspaceEnvironmentName(workspace.Name, environment.Name)
+
 		pinned, isPinned := lo.Find(workspace.Status.Environments, func(pinned workspacesv1alpha1.PinnedEnvironment) bool {
 			return pinned.Name == environment.Name
 		})
@@ -271,23 +291,28 @@ func (r *WorkspaceReconciler) resolvePrefixEnvironments(ctx context.Context, wor
 			// A volume created before the pin was recorded keeps the revision
 			// it came from.
 			claim := new(corev1.PersistentVolumeClaim)
+
 			err := r.APIReader.Get(ctx, types.NamespacedName{Name: claimName, Namespace: workspace.Namespace}, claim)
 			if err != nil && !errors.IsNotFound(err) {
 				return "", "", fmt.Errorf("get Workspace environment PersistentVolumeClaim: %w", err)
 			}
+
 			if err == nil && metav1.IsControlledBy(claim, workspace) {
 				if revision, parseErr := strconv.ParseInt(claim.Annotations[workspaceRevisionAnnotation], 10, 64); parseErr == nil {
 					pinned.Revision = revision
 				}
 			}
+
 			if pinned.Revision == 0 {
 				return reasonEnvironmentNotReady, fmt.Sprintf("WorkspaceEnvironment %s has no revision yet", environment.Name), nil
 			}
 		}
+
 		revision, found := environmentRevision(environment, pinned.Revision)
 		if !found {
 			return reasonEnvironmentRevisionMissing, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s is not in its status.revisions", pinned.Revision, environment.Name), nil
 		}
+
 		if pinned.Materialization == "" {
 			switch {
 			case revision.VolumeClaimName != "":
@@ -299,16 +324,22 @@ func (r *WorkspaceReconciler) resolvePrefixEnvironments(ctx context.Context, wor
 			default:
 				return reasonEnvironmentNotReady, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s has no volume, image, or EnvSpec this Workspace can use", revision.Revision, environment.Name), nil
 			}
+
 			if pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationImage {
 				pinned.Image = revision.Image
 			} else {
 				pinned.VolumeClaimName = claimName
 			}
 		}
+
 		var spec *envspec.EnvSpec
+
 		if revision.EnvSpecRef != nil {
-			var reason, message string
-			var err error
+			var (
+				reason, message string
+				err             error
+			)
+
 			spec, reason, message, err = r.fetchEnvSpec(ctx, workspace.Namespace, environment.Name, revision)
 			if err != nil || reason != "" {
 				return reason, message, err
@@ -319,11 +350,14 @@ func (r *WorkspaceReconciler) resolvePrefixEnvironments(ctx context.Context, wor
 			if err != nil {
 				return reasonEnvironmentMountPathConflict, fmt.Sprintf("WorkspaceEnvironment %s cannot be mounted: %v", environment.Name, err), nil
 			}
+
 			spec = placed
 		}
+
 		if pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationReplay && spec == nil {
 			return reasonEnvironmentRevisionMissing, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s stores no EnvSpec to replay", revision.Revision, environment.Name), nil
 		}
+
 		resolved.prefixes = append(resolved.prefixes, prefixEnvironment{
 			pinned:          pinned,
 			sourceClaimName: revision.VolumeClaimName,
@@ -342,8 +376,10 @@ func (r *WorkspaceReconciler) fetchEnvSpec(ctx context.Context, namespace, envir
 		if errors.IsNotFound(err) {
 			return nil, reasonEnvironmentRevisionMissing, fmt.Sprintf("The EnvSpec of revision %d of WorkspaceEnvironment %s is missing", revision.Revision, environment), nil
 		}
+
 		return nil, "", "", fmt.Errorf("get WorkspaceEnvironment EnvSpec ConfigMap: %w", err)
 	}
+
 	spec, err := envspec.ParseYAML([]byte(configMap.Data[workspacesv1alpha1.EnvironmentEnvSpecKey]))
 	if err != nil {
 		return nil, reasonInvalidEnvironmentSpec, fmt.Sprintf("The EnvSpec of revision %d of WorkspaceEnvironment %s is invalid: %v", revision.Revision, environment, err), nil
@@ -359,6 +395,7 @@ func (resolved *resolvedWorkspace) mountEnvironments(workspace *workspacesv1alph
 	if len(workspace.Spec.Environments) == 0 {
 		return nil
 	}
+
 	runtime := resolved.runtime
 	for index, prefix := range resolved.prefixes {
 		name := prefix.pinned.Name
@@ -368,6 +405,7 @@ func (resolved *resolvedWorkspace) mountEnvironments(workspace *workspacesv1alph
 			MountPath: runtime.EnvironmentMountPath(name),
 			ReadOnly:  true,
 		}
+
 		switch prefix.pinned.Materialization {
 		case workspacesv1alpha1.EnvironmentMaterializationClone:
 			volume.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{
@@ -386,6 +424,7 @@ func (resolved *resolvedWorkspace) mountEnvironments(workspace *workspacesv1alph
 			// the volume.
 			volume.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{ClaimName: prefix.pinned.VolumeClaimName}
 			mount.ReadOnly = false
+
 			resolved.initializers = append(resolved.initializers, workspaceInitializer{
 				name:  fmt.Sprintf("rc-env-replay-%d", index),
 				image: resolved.image,
@@ -406,9 +445,11 @@ func (resolved *resolvedWorkspace) mountEnvironments(workspace *workspacesv1alph
 		default:
 			return fmt.Errorf("WorkspaceEnvironment %s has unknown materialization %q", name, prefix.pinned.Materialization)
 		}
+
 		resolved.volumes = append(resolved.volumes, volume)
 		resolved.volumeMounts = append(resolved.volumeMounts, mount)
 	}
+
 	replays := lo.ContainsBy(resolved.prefixes, func(prefix prefixEnvironment) bool {
 		return prefix.pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationReplay
 	})
@@ -429,6 +470,7 @@ func (resolved *resolvedWorkspace) mountEnvironments(workspace *workspacesv1alph
 			ReadOnly:  true,
 		})
 	}
+
 	resolved.volumes = append(resolved.volumes, corev1.Volume{
 		Name: environmentConfigVolumeName,
 		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
@@ -453,6 +495,7 @@ func (r *WorkspaceReconciler) materializeEnvironments(ctx context.Context, works
 	if len(workspace.Spec.Environments) == 0 {
 		return "", "", nil
 	}
+
 	if err := r.createEnvironmentClaims(ctx, workspace, resolved); err != nil {
 		return "", "", err
 	}
@@ -467,6 +510,7 @@ func (r *WorkspaceReconciler) reconcileEnvironmentConfigMap(ctx context.Context,
 	if len(workspace.Spec.Environments) == 0 {
 		return "", "", nil
 	}
+
 	data := make(map[string]string, len(resolved.prefixes)+1)
 	for _, prefix := range resolved.prefixes {
 		if prefix.pinned.Materialization != workspacesv1alpha1.EnvironmentMaterializationReplay {
@@ -493,6 +537,7 @@ func (r *WorkspaceReconciler) reconcileEnvironmentConfigMap(ctx context.Context,
 		if err != nil {
 			return "", "", fmt.Errorf("encode replay config of WorkspaceEnvironment %s: %w", prefix.pinned.Name, err)
 		}
+
 		data[environmentReplayConfigKey(prefix.pinned.Name)] = string(config)
 	}
 
@@ -503,16 +548,19 @@ func (r *WorkspaceReconciler) reconcileEnvironmentConfigMap(ctx context.Context,
 	case err != nil:
 		return reasonInvalidEnvironmentActivation, fmt.Sprintf("Could not render the environment activation: %v", err), nil
 	}
+
 	encoded, err := json.Marshal(activation)
 	if err != nil {
 		return "", "", fmt.Errorf("encode Workspace runtime activation: %w", err)
 	}
+
 	data[environmentActivationKey] = string(encoded)
 
 	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: environmentConfigMapName(workspace), Namespace: workspace.Namespace}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, configMap, func() error {
 		configMap.Labels = map[string]string{workspaceManagedByLabel: workspace.Name}
 		configMap.Data = data
+
 		return controllerutil.SetControllerReference(workspace, configMap, r.Scheme)
 	}); err != nil {
 		return "", "", fmt.Errorf("render Workspace environments ConfigMap: %w", err)
@@ -532,6 +580,7 @@ func (r *WorkspaceReconciler) createEnvironmentClaims(ctx context.Context, works
 			if err := r.createEnvironmentClaim(ctx, workspace, prefix); err != nil {
 				return err
 			}
+		case workspacesv1alpha1.EnvironmentMaterializationImage:
 		}
 	}
 
@@ -548,10 +597,13 @@ func (r *WorkspaceReconciler) createEnvironmentClaim(ctx context.Context, worksp
 	if err != nil {
 		return fmt.Errorf("get Workspace environment PersistentVolumeClaim: %w", err)
 	}
+
 	if existing != nil {
 		return nil
 	}
+
 	volumeMode := prefix.storage.VolumeModeOrDefault()
+
 	claim := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      prefix.pinned.VolumeClaimName,
@@ -577,9 +629,11 @@ func (r *WorkspaceReconciler) createEnvironmentClaim(ctx context.Context, worksp
 			Name: prefix.sourceClaimName,
 		}
 	}
+
 	if err := controllerutil.SetControllerReference(workspace, claim, r.Scheme); err != nil {
 		return fmt.Errorf("set Workspace owner on environment PersistentVolumeClaim: %w", err)
 	}
+
 	if err := r.Create(ctx, claim); err != nil && !errors.IsAlreadyExists(err) {
 		return fmt.Errorf("create Workspace environment PersistentVolumeClaim: %w", err)
 	}
@@ -594,38 +648,50 @@ func (r *WorkspaceReconciler) createEnvironmentClaim(ctx context.Context, worksp
 // bound yet, so the caller polls for its events.
 func (r *WorkspaceReconciler) checkEnvironmentClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) (string, string, bool, error) {
 	pending := false
+
 	for _, prefix := range resolved.prefixes {
 		if prefix.pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationImage {
 			continue
 		}
+
 		claim := new(corev1.PersistentVolumeClaim)
 		if err := r.APIReader.Get(ctx, types.NamespacedName{Name: prefix.pinned.VolumeClaimName, Namespace: workspace.Namespace}, claim); err != nil {
 			if errors.IsNotFound(err) {
 				if prefix.pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationClone && prefix.sourceClaimName == "" {
 					return workspacesv1alpha1.ReasonVolumeClaimLost, fmt.Sprintf("Volume %s of WorkspaceEnvironment %s is missing and its source revision PVC is unavailable; restore it or recreate the Workspace", prefix.pinned.VolumeClaimName, prefix.pinned.Name), false, nil
 				}
+
 				if createErr := r.createEnvironmentClaim(ctx, workspace, prefix); createErr != nil {
 					if volumeclaim.IsConflict(createErr) {
 						return workspacesv1alpha1.ReasonVolumeClaimConflict, createErr.Error(), false, nil
 					}
+
 					return "", "", false, createErr
 				}
+
 				pending = true
+
 				continue
 			}
+
 			return "", "", false, fmt.Errorf("get Workspace environment PersistentVolumeClaim: %w", err)
 		}
+
 		if claim.Status.Phase == corev1.ClaimBound {
 			continue
 		}
+
 		pending = true
+
 		reason, message, err := r.persistentVolumeClaimFailure(ctx, claim)
 		if err != nil {
 			return "", "", false, err
 		}
+
 		if reason != "" {
 			return reason, fmt.Sprintf("Volume %s of WorkspaceEnvironment %s: %s", claim.Name, prefix.pinned.Name, message), true, nil
 		}
+
 		if !claim.CreationTimestamp.IsZero() && time.Since(claim.CreationTimestamp.Time) > environmentClaimPendingTimeout {
 			return reasonEnvironmentVolumePending, fmt.Sprintf("Volume %s of WorkspaceEnvironment %s has been Pending for more than %s; check its StorageClass and events", claim.Name, prefix.pinned.Name, environmentClaimPendingTimeout), true, nil
 		}
@@ -660,6 +726,7 @@ func (resolved *resolvedWorkspace) pinEnvironments(workspace *workspacesv1alpha1
 	pins := lo.Filter(workspace.Status.Environments, func(pinned workspacesv1alpha1.PinnedEnvironment, _ int) bool {
 		return listed[pinned.Name]
 	})
+
 	pinned := lo.SliceToMap(pins, func(pin workspacesv1alpha1.PinnedEnvironment) (string, bool) { return pin.Name, true })
 	if resolved.environment != "" && resolved.homeClaimName != "" && !pinned[resolved.environment] {
 		pins = append(pins, workspacesv1alpha1.PinnedEnvironment{
@@ -670,6 +737,7 @@ func (resolved *resolvedWorkspace) pinEnvironments(workspace *workspacesv1alpha1
 			Materialization: resolved.materialization,
 		})
 	}
+
 	for _, prefix := range resolved.prefixes {
 		if !pinned[prefix.pinned.Name] {
 			pins = append(pins, prefix.pinned)

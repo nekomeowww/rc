@@ -70,10 +70,12 @@ func (Builder) ReadActivation(in overlays.Input) (*envspec.ActivationSpec, error
 	if err != nil {
 		return nil, fmt.Errorf("overlay %s: read mise env output: %w", in.Overlay.Name, err)
 	}
+
 	basePath, err := os.ReadFile(activationFile(in) + ".path")
 	if err != nil {
 		return nil, fmt.Errorf("overlay %s: read the PATH of mise env: %w", in.Overlay.Name, err)
 	}
+
 	activation, err := misecli.DecodeActivation(raw, string(basePath))
 	if err != nil {
 		return nil, fmt.Errorf("overlay %s: %w", in.Overlay.Name, err)

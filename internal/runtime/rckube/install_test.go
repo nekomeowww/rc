@@ -53,12 +53,14 @@ func TestInstallCopiesRCKubeAndTini(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join(target, name))
 		require.NoError(t, err)
 		assert.Equal(t, content, string(data))
+
 		if goruntime.GOOS != runtimeOSWindows {
 			info, err := os.Stat(filepath.Join(target, name))
 			require.NoError(t, err)
 			assert.Equal(t, installedMode, info.Mode().Perm(), "every user can run %s", name)
 		}
 	}
+
 	entries, err := os.ReadDir(target)
 	require.NoError(t, err)
 	assert.Len(t, entries, 3, "install rc-kube, tini, and enva symlink without temporary files")
@@ -80,6 +82,7 @@ func TestFindTiniPrefersTheTiniNextToRCKube(t *testing.T) {
 	if goruntime.GOOS == runtimeOSWindows {
 		t.Skip("tini runs only on Linux")
 	}
+
 	directory := t.TempDir()
 	executable := writeExecutable(t, filepath.Join(directory, "rc-kube"), "rc-kube binary")
 	sibling := writeExecutable(t, filepath.Join(directory, TiniName), "tini binary")
@@ -91,17 +94,20 @@ func TestFindTiniPrefersTheTiniNextToRCKube(t *testing.T) {
 	assert.Equal(t, sibling, found, "use the injected tini")
 
 	require.NoError(t, os.Remove(sibling))
+
 	found, err = FindTini(executable)
 	require.NoError(t, err)
 	assert.Equal(t, onPath, found, "an rc-kube in an image uses the tini of the image")
 
 	t.Setenv("PATH", t.TempDir())
+
 	_, err = FindTini(executable)
 	require.Error(t, err)
 }
 
 func TestWithDirectoryInPath(t *testing.T) {
 	t.Parallel()
+
 	separator := string(os.PathListSeparator)
 	imagePath := strings.Join([]string{"/usr/local/bin", "/usr/bin", "/bin"}, separator)
 
@@ -114,6 +120,7 @@ func TestImageServeWrapper(t *testing.T) {
 	if goruntime.GOOS == runtimeOSWindows {
 		t.Skip("only Linux images wrap rc-kube serve")
 	}
+
 	injected := t.TempDir()
 	executable := writeExecutable(t, filepath.Join(injected, "rc-kube"), "\x7fELF injected")
 	script := t.TempDir()

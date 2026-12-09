@@ -86,26 +86,35 @@ func compileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]proces
 				return nil, nil, reasonInvalidServiceEnvironment, fmt.Sprintf("Service name %s is reserved for spec.needy.executor", needyExecutorServiceName)
 			}
 		}
+
 		specified = append(slices.Clone(specified), needyExecutorService(workspace))
 	}
+
 	if len(specified) == 0 {
 		return nil, nil, "", ""
 	}
+
 	services := make([]processruntime.Service, 0, len(specified))
+
 	var containerEnvironment []corev1.EnvVar
+
 	for _, service := range specified {
 		variables := make(map[string]corev1.EnvVar, len(workspace.Spec.Env)+len(service.Env))
 		for _, variable := range workspace.Spec.Env {
 			variables[variable.Name] = variable
 		}
+
 		for _, variable := range service.Env {
 			variables[variable.Name] = variable
 		}
+
 		names := make([]string, 0, len(variables))
 		for name := range variables {
 			names = append(names, name)
 		}
+
 		slices.Sort(names)
+
 		compiled := processruntime.Service{
 			Name:             service.Name,
 			Command:          slices.Clone(service.Command),
@@ -114,28 +123,36 @@ func compileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]proces
 		if compiled.WorkingDirectory == "" {
 			compiled.WorkingDirectory = workspace.Spec.DefaultWorkingDirectory
 		}
+
 		for _, name := range names {
 			variable := variables[name]
 			if variable.ValueFrom == nil {
 				if compiled.Environment == nil {
 					compiled.Environment = make(map[string]string)
 				}
+
 				compiled.Environment[name] = variable.Value
+
 				continue
 			}
+
 			if variable.ValueFrom.SecretKeyRef == nil && variable.ValueFrom.ConfigMapKeyRef == nil {
 				return nil, nil, reasonInvalidServiceEnvironment, fmt.Sprintf("Service %s variable %s must come from a value, a Secret key, or a ConfigMap key", service.Name, name)
 			}
+
 			containerName := processruntime.ServiceEnvironmentPrefix + strconv.Itoa(len(containerEnvironment))
 			containerEnvironment = append(containerEnvironment, corev1.EnvVar{
 				Name:      containerName,
 				ValueFrom: variable.ValueFrom.DeepCopy(),
 			})
+
 			if compiled.EnvironmentFrom == nil {
 				compiled.EnvironmentFrom = make(map[string]string)
 			}
+
 			compiled.EnvironmentFrom[name] = containerName
 		}
+
 		services = append(services, compiled)
 	}
 
@@ -150,34 +167,45 @@ func (r *WorkspaceReconciler) resolveWorkspaceServices(ctx context.Context, work
 		if r.NeedyImage == "" {
 			return reasonNeedyNotConfigured, "The manager has no needy image (--needy-image)", nil
 		}
+
 		resolved.needyImage = r.NeedyImage
 	}
+
 	services, environment, reason, message := compileWorkspaceServices(workspace)
 	if reason != "" {
 		return reason, message, nil
 	}
+
 	for _, variable := range environment {
-		var object client.Object
-		var name, notFoundReason, kind string
+		var (
+			object                     client.Object
+			name, notFoundReason, kind string
+		)
+
 		switch source := variable.ValueFrom; {
 		case source.SecretKeyRef != nil:
 			if source.SecretKeyRef.Optional != nil && *source.SecretKeyRef.Optional {
 				continue
 			}
+
 			object, name, notFoundReason, kind = new(corev1.Secret), source.SecretKeyRef.Name, "SecretNotFound", "Secret"
 		default:
 			if source.ConfigMapKeyRef.Optional != nil && *source.ConfigMapKeyRef.Optional {
 				continue
 			}
+
 			object, name, notFoundReason, kind = new(corev1.ConfigMap), source.ConfigMapKeyRef.Name, "ConfigMapNotFound", "ConfigMap"
 		}
+
 		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: workspace.Namespace}, object); err != nil {
 			if errors.IsNotFound(err) {
 				return notFoundReason, fmt.Sprintf("%s %s referenced by a service variable does not exist", kind, name), nil
 			}
+
 			return "", "", fmt.Errorf("get Workspace service %s: %w", kind, err)
 		}
 	}
+
 	resolved.services, resolved.serviceEnvironment = services, environment
 
 	return "", "", nil

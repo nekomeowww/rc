@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,7 +24,9 @@ func (writer *stalledWriter) Write(data []byte) (int, error) {
 	writer.once.Do(func() { <-writer.release })
 	writer.mu.Lock()
 	defer writer.mu.Unlock()
+
 	writer.written += len(data)
+
 	return len(data), nil
 }
 
@@ -35,6 +36,7 @@ func TestWaitKeepsOutputThatASlowWriterHasNotReadYet(t *testing.T) {
 	// while the first write is blocked. The pipe holds all of it, so the
 	// child exits at once.
 	const size = 48 << 10
+
 	command := exec.Command("head", "-c", "49152", "/dev/zero")
 	command.WaitDelay = 20 * time.Millisecond
 	writer := &stalledWriter{release: make(chan struct{})}
@@ -52,12 +54,14 @@ func TestWaitKeepsOutputThatASlowWriterHasNotReadYet(t *testing.T) {
 	case <-time.After(25 * command.WaitDelay):
 		close(writer.release)
 	}
-	assert.NoError(t, <-waited, "the child exited cleanly and its output was read to the end")
+
+	require.NoError(t, <-waited, "the child exited cleanly and its output was read to the end")
 	require.Equal(t, size, writer.written, "a slow writer receives every byte the child wrote")
 }
 
 func TestWaitStopsReadingAPipeThatADescendantKeepsOpen(t *testing.T) {
 	t.Parallel()
+
 	command := exec.Command("sh", "-c", "sleep 30 & echo started")
 	command.WaitDelay = 50 * time.Millisecond
 	writer := &stalledWriter{release: make(chan struct{})}

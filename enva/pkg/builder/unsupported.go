@@ -17,9 +17,11 @@ func FindUnsupportedFields(spec *envspec.EnvSpec) []string {
 	if spec.Platform.Libc != "" {
 		fields = append(fields, "platform.libc")
 	}
+
 	if spec.Platform.CUDADriverMin != "" {
 		fields = append(fields, "platform.cudaDriverMin")
 	}
+
 	for index, overlay := range spec.Overlays {
 		// TODO: honor overlays[].default once activation selects a default
 		// overlay inside an environment; today a Workspace names its default
@@ -32,8 +34,10 @@ func FindUnsupportedFields(spec *envspec.EnvSpec) []string {
 		switch overlay.Kind {
 		case envspec.OverlayKindOCI, envspec.OverlayKindWeights, envspec.OverlayKindNix:
 			fields = append(fields, fmt.Sprintf("overlays[%d].kind", index))
+		default:
 		}
 	}
+
 	if spec.UserSpace != nil {
 		// TODO: honor userSpace.dotfiles once Apply clones a dotfiles
 		// repository, and userSpace.maintenance once Workspaces run
@@ -41,6 +45,7 @@ func FindUnsupportedFields(spec *envspec.EnvSpec) []string {
 		if spec.UserSpace.Dotfiles != nil {
 			fields = append(fields, "userSpace.dotfiles")
 		}
+
 		if len(spec.UserSpace.Maintenance) > 0 {
 			fields = append(fields, "userSpace.maintenance")
 		}

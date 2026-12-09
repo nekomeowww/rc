@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
-	"errors"
 	"io"
 	"testing"
 
@@ -29,9 +28,11 @@ import (
 
 func TestInputFramesRoundTrip(t *testing.T) {
 	t.Parallel()
+
 	payload := make([]byte, 3*maxInputFrame+17)
 	_, err := rand.Read(payload)
 	require.NoError(t, err)
+
 	stream := new(bytes.Buffer)
 	require.NoError(t, writeInputFrames(stream, bytes.NewReader(payload)))
 	stream.WriteString("ignored after the end")
@@ -43,6 +44,7 @@ func TestInputFramesRoundTrip(t *testing.T) {
 
 func TestInputFramesWithoutEndAreNotEndOfInput(t *testing.T) {
 	t.Parallel()
+
 	stream := new(bytes.Buffer)
 	require.NoError(t, writeInputFrames(stream, bytes.NewReader([]byte("partial"))))
 	stream.Truncate(stream.Len() - 4)
@@ -50,8 +52,9 @@ func TestInputFramesWithoutEndAreNotEndOfInput(t *testing.T) {
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF, "a dropped connection must not close the process input")
 
 	var header [4]byte
+
 	binary.BigEndian.PutUint32(header[:], maxInputFrame+1)
 	_, err = io.ReadAll(&inputFrameReader{reader: bytes.NewReader(header[:])})
 	require.Error(t, err)
-	require.False(t, errors.Is(err, io.EOF))
+	require.NotErrorIs(t, err, io.EOF)
 }

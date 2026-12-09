@@ -47,6 +47,7 @@ func (server *Server) Serve(ctx context.Context, socketPath string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer server.supervisor.Shutdown()
+
 	listener, err := listenLocal(socketPath)
 	if err != nil {
 		return fmt.Errorf("listen on rc-kube local endpoint: %w", err)
@@ -56,22 +57,30 @@ func (server *Server) Serve(ctx context.Context, socketPath string) error {
 	// service is never restarted.
 	waitForServices := server.supervisor.runServices(ctx, socketPath)
 	defer waitForServices()
+
 	var handlers sync.WaitGroup
+
 	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
+
 	defer func() {
 		cancel()
 		stop()
+
 		_ = listener.Close()
+
 		handlers.Wait()
 	}()
+
 	for {
 		connection, err := listener.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
+
 			return fmt.Errorf("accept rc-kube connection: %w", err)
 		}
+
 		handlers.Go(func() { server.handle(ctx, connection) })
 	}
 }
@@ -79,17 +88,21 @@ func (server *Server) Serve(ctx context.Context, socketPath string) error {
 func (server *Server) handle(serverContext context.Context, connection net.Conn) {
 	connection = bindConnectionContext(serverContext, connection)
 	defer func() { _ = connection.Close() }()
+
 	reader := bufio.NewReader(connection)
+
 	line, err := reader.ReadBytes('\n')
 	if err != nil {
 		_ = writeProtocolResponse(connection, protocolResponse{Error: err.Error(), Code: protocolCodeBadRequest})
 		return
 	}
+
 	request := new(protocolRequest)
 	if err := json.Unmarshal(line, request); err != nil {
 		_ = writeProtocolResponse(connection, protocolResponse{Error: err.Error(), Code: protocolCodeBadRequest})
 		return
 	}
+
 	if request.Version != protocolVersion {
 		_ = writeProtocolResponse(connection, protocolResponse{Error: "unsupported protocol version", Code: "version"})
 		return
@@ -103,6 +116,7 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 			_ = writeProtocolResponse(connection, protocolResponse{Error: "start request is required", Code: protocolCodeBadRequest})
 			return
 		}
+
 		state, err := server.supervisor.Start(serverContext, *request.Start)
 		server.writeState(connection, state, err)
 	case "inspect":
@@ -116,6 +130,7 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 			_ = writeProtocolResponse(connection, protocolResponse{Error: "history policy is required", Code: protocolCodeBadRequest})
 			return
 		}
+
 		_, err := server.supervisor.PruneHistory(*request.History, time.Now())
 		server.writeState(connection, processruntime.State{}, err)
 	case "touch":
@@ -126,6 +141,7 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 		if last := server.supervisor.LastActivity(); !last.IsZero() {
 			response.LastActivity = &last
 		}
+
 		_ = writeProtocolResponse(connection, response)
 	case "list":
 		entries, err := server.supervisor.List()
@@ -133,6 +149,7 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 			server.writeState(connection, processruntime.State{}, err)
 			return
 		}
+
 		_ = writeProtocolResponse(connection, protocolResponse{Entries: entries})
 	case "resize":
 		err := server.supervisor.Resize(request.ID, request.ClientID, request.Rows, request.Columns)
@@ -148,6 +165,7 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 		if err := writeProtocolResponse(connection, protocolResponse{State: state}); err != nil {
 			return
 		}
+
 		_ = server.supervisor.Logs(request.ID, connection)
 	case "attach":
 		options := processruntime.AttachOptions{
@@ -156,6 +174,7 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 			Lossless:        request.Lossless,
 			CloseInputOnEOF: request.CloseInputOnEOF,
 		}
+
 		session, state, err := server.supervisor.openAttach(request.ID, request.ClientID, options)
 		if err != nil {
 			server.writeState(connection, state, err)
@@ -166,6 +185,7 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 		if err := writeProtocolResponse(connection, protocolResponse{State: state}); err != nil {
 			return
 		}
+
 		attachContext, cancel := context.WithCancel(serverContext)
 		defer cancel()
 		// A closed connection ends the attach. With frames, only the end marker
@@ -174,6 +194,7 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 		if request.CloseInputOnEOF {
 			input = &inputFrameReader{reader: input}
 		}
+
 		if err := session.stream(attachContext, input, connection); errors.Is(err, ErrSlowClient) {
 			_, _ = fmt.Fprintf(connection, "\r\n[rc-kube: %s]\r\n", err)
 		}
@@ -187,21 +208,25 @@ func (server *Server) writeState(connection net.Conn, state processruntime.State
 		_ = writeProtocolResponse(connection, protocolResponse{State: state})
 		return
 	}
+
 	code := "internal"
 	if errors.Is(err, processruntime.ErrNotFound) {
 		code = "not_found"
 	} else if errors.Is(err, ErrProcessConflict) {
 		code = "conflict"
 	}
+
 	_ = writeProtocolResponse(connection, protocolResponse{Error: err.Error(), Code: code})
 }
 
 func writeProtocolResponse(connection net.Conn, response protocolResponse) error {
 	response.Version = protocolVersion
+
 	data, err := json.Marshal(response)
 	if err != nil {
 		return err
 	}
+
 	data = append(data, '\n')
 	_, err = connection.Write(data)
 

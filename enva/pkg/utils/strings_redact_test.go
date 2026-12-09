@@ -23,6 +23,7 @@ func TestRedactWriter(t *testing.T) {
 		t.Parallel()
 
 		var out strings.Builder
+
 		r := NewRedactWriter(&out, map[string][]byte{
 			"token": []byte("s3cr3t-value"),
 			"key":   []byte("-----BEGIN KEY-----\nabcdefgh\n-----END KEY-----\n"),
@@ -36,6 +37,7 @@ func TestRedactWriter(t *testing.T) {
 			_, err := r.Write([]byte(chunk))
 			require.NoError(t, err)
 		}
+
 		require.NoError(t, r.Flush())
 
 		assert.Equal(t, "token=*** ok\n***\n***\ntail without newline ***", out.String())

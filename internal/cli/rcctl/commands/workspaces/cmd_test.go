@@ -60,6 +60,7 @@ const (
 
 func TestSetWorkspaceCredentialReferences(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, configsv1alpha1.AddToScheme(scheme), "register config API types")
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
@@ -81,6 +82,7 @@ func TestSetWorkspaceCredentialReferences(t *testing.T) {
 
 func TestSetWorkspaceCredentialReferencesRejectsMissingResource(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, configsv1alpha1.AddToScheme(scheme), "register config API types")
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
@@ -90,7 +92,7 @@ func TestSetWorkspaceCredentialReferencesRejectsMissingResource(t *testing.T) {
 		err := setWorkspaceCredentialReferences(context.Background(), kubeClient, workspace, []string{"missing"}, nil)
 
 		require.Error(t, err, "reject a missing AgentCredential")
-		assert.ErrorContains(t, err, `get AgentCredential "missing"`, "identify the missing AgentCredential")
+		require.ErrorContains(t, err, `get AgentCredential "missing"`, "identify the missing AgentCredential")
 		assert.Empty(t, workspace.Spec.AgentCredentialRefs, "do not partially attach AgentCredentials")
 	})
 
@@ -99,13 +101,14 @@ func TestSetWorkspaceCredentialReferencesRejectsMissingResource(t *testing.T) {
 		err := setWorkspaceCredentialReferences(context.Background(), kubeClient, workspace, nil, []string{"missing"})
 
 		require.Error(t, err, "reject a missing Credential")
-		assert.ErrorContains(t, err, `get Credential "missing"`, "identify the missing Credential")
+		require.ErrorContains(t, err, `get Credential "missing"`, "identify the missing Credential")
 		assert.Empty(t, workspace.Spec.CredentialRefs, "do not partially attach Credentials")
 	})
 }
 
 func TestWorkspaceListItemsSortsByName(t *testing.T) {
 	t.Parallel()
+
 	items := workspaceListItems([]workspacesv1alpha1.Workspace{
 		{ObjectMeta: metav1.ObjectMeta{Name: "zeta"}},
 		{ObjectMeta: metav1.ObjectMeta{Name: "alpha"}},
@@ -118,6 +121,7 @@ func TestWorkspaceListItemsSortsByName(t *testing.T) {
 
 func TestWorkspaceDetailShowsRetentionPolicy(t *testing.T) {
 	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{
 		Spec: workspacesv1alpha1.WorkspaceSpec{RetentionPolicy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit},
 	}
@@ -129,6 +133,7 @@ func TestWorkspaceDetailShowsRetentionPolicy(t *testing.T) {
 
 func TestWorkspaceDetailShowsPublishedLifecycle(t *testing.T) {
 	t.Parallel()
+
 	deleteAt := metav1.NewTime(time.Date(2026, time.October, 7, 12, 0, 0, 0, time.UTC))
 	workspace := &workspacesv1alpha1.Workspace{Status: workspacesv1alpha1.WorkspaceStatus{
 		Lifecycle: &workspacesv1alpha1.WorkspaceLifecycleStatus{DeleteAt: &deleteAt, ActiveExecutions: 2},
@@ -143,6 +148,7 @@ func TestWorkspaceDetailShowsPublishedLifecycle(t *testing.T) {
 
 func TestWorkspaceCreateNPMRegistryWritesWorkspaceEnvironment(t *testing.T) {
 	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{}
 
 	err := applyWorkspaceNPMRegistry(workspace, "http://verdaccio.rc-system.svc.cluster.local:4873")
@@ -158,6 +164,7 @@ func TestWorkspaceCreateNPMRegistryWritesWorkspaceEnvironment(t *testing.T) {
 
 func TestWorkspaceDetailShowsEnvironmentVariableNames(t *testing.T) {
 	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{Env: []corev1.EnvVar{
 		{Name: "NPM_CONFIG_REGISTRY", Value: "https://registry.example.com/"},
 		{Name: "FROM_SECRET", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{Key: "value"}}},
@@ -170,6 +177,7 @@ func TestWorkspaceDetailShowsEnvironmentVariableNames(t *testing.T) {
 
 func TestWorkspaceDetailListsEnvironmentsAndPinnedRevisions(t *testing.T) {
 	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{
 		Spec: workspacesv1alpha1.WorkspaceSpec{Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{
 			{Name: "ubuntu-dev"},
@@ -193,6 +201,7 @@ const testServicesField = "Services"
 
 func TestWorkspaceDetailListsServices(t *testing.T) {
 	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{Services: []workspacesv1alpha1.WorkspaceService{
 		{
 			Name:    "agent",
@@ -213,6 +222,7 @@ func TestWorkspaceDetailListsServices(t *testing.T) {
 
 func TestWorkspaceListTableUsesHumanAgeAndWideMetadata(t *testing.T) {
 	t.Parallel()
+
 	now := time.Date(2026, time.September, 3, 12, 0, 0, 0, time.UTC)
 	table := workspaceListTable([]workspacesv1alpha1.Workspace{{
 		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour))},
@@ -230,6 +240,7 @@ func TestWorkspaceListTableUsesHumanAgeAndWideMetadata(t *testing.T) {
 
 func TestWorkspaceListAndGetCommandsExposeOutputFormats(t *testing.T) {
 	t.Parallel()
+
 	listCommand := newListCommand(kubeconfig.NewFlags())
 	getCommand := newGetCommand(kubeconfig.NewFlags())
 
@@ -242,6 +253,7 @@ func TestWorkspaceListAndGetCommandsExposeOutputFormats(t *testing.T) {
 
 func TestWorkspaceMountRepositoryAcceptsRepeatedAndCommaSeparatedAccessModes(t *testing.T) {
 	t.Parallel()
+
 	mountCommand := newMountCommand(kubeconfig.NewFlags())
 	repositoryCommand, _, err := mountCommand.Find([]string{"repo"})
 	require.NoError(t, err, "find the Repository mount command")
@@ -249,6 +261,7 @@ func TestWorkspaceMountRepositoryAcceptsRepeatedAndCommaSeparatedAccessModes(t *
 		"--access-mode", "ReadWriteOnce,ReadOnlyMany",
 		"--access-mode", "ReadWriteMany,ReadWriteOncePod",
 	}), "parse repeated and comma-separated access modes")
+
 	values, err := repositoryCommand.Flags().GetStringSlice("access-mode")
 	require.NoError(t, err, "read parsed access modes")
 
@@ -264,6 +277,7 @@ func TestWorkspaceMountRepositoryAcceptsRepeatedAndCommaSeparatedAccessModes(t *
 
 func TestGeneratedWorkspaceWorktreeAccessModes(t *testing.T) {
 	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}}
 	repository := &repositoriesv1alpha1.Repository{
 		ObjectMeta: metav1.ObjectMeta{Name: "rc", Namespace: testWorkspaceNamespace},
@@ -295,6 +309,7 @@ func TestGeneratedWorkspaceWorktreeAccessModes(t *testing.T) {
 
 func TestWorkspaceMountRepositoryRejectsInvalidAccessMode(t *testing.T) {
 	t.Parallel()
+
 	cmd := newMountCommand(kubeconfig.NewFlags())
 
 	err := mountRepository(cmd, kubeconfig.NewFlags(), "rc", mountOptions{accessModes: []string{"SingleNodeWriter"}})
@@ -309,6 +324,7 @@ func TestApplyWorkspaceMountValidatesConflictsBeforeStoppingProcesses(t *testing
 	requirements := require.New(t)
 	scheme := runtime.NewScheme()
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace},
 		Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
@@ -328,8 +344,9 @@ func TestApplyWorkspaceMountValidatesConflictsBeforeStoppingProcesses(t *testing
 	})
 
 	requirements.Error(err, "reject a duplicate mount name")
-	assertions.ErrorContains(err, "already exists", "identify the mount conflict")
+	require.ErrorContains(t, err, "already exists", "identify the mount conflict")
 	assertions.Zero(stopCalls, "do not stop processes before validation succeeds")
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	requirements.NoError(kubeClient.Get(context.Background(), types.NamespacedName{
 		Name: workspace.Name, Namespace: workspace.Namespace,
@@ -339,6 +356,7 @@ func TestApplyWorkspaceMountValidatesConflictsBeforeStoppingProcesses(t *testing
 
 func TestWorkspaceReadyForGenerationRejectsStaleReadyCondition(t *testing.T) {
 	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Generation: 2},
 		Status: workspacesv1alpha1.WorkspaceStatus{
@@ -364,6 +382,7 @@ func TestApplyWorktreeMountValidatesWorktreeBeforeStoppingProcesses(t *testing.T
 	scheme := runtime.NewScheme()
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
 	stopCalls := 0
@@ -375,14 +394,16 @@ func TestApplyWorktreeMountValidatesWorktreeBeforeStoppingProcesses(t *testing.T
 		})
 
 	requirements.Error(err, "reject a missing Worktree")
-	assertions.ErrorContains(err, "get Worktree", "identify Worktree lookup failure")
+	require.ErrorContains(t, err, "get Worktree", "identify Worktree lookup failure")
 	assertions.Zero(stopCalls, "do not stop processes before Worktree validation succeeds")
 }
 
 func TestApplyWorkspaceMountValidatesPathBeforeStoppingProcesses(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace}}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
 	stopCalls := 0
@@ -407,7 +428,9 @@ func TestValidateWorkspaceMountRejectsInvalidPaths(t *testing.T) {
 			Namespace: testWorkspaceNamespace,
 		},
 	}
+
 	const mountWorktree = "mount-tree"
+
 	for _, badPath := range []string{
 		"",
 		".",
@@ -429,6 +452,7 @@ func TestValidateWorkspaceMountRejectsInvalidPaths(t *testing.T) {
 		})
 		require.Error(t, err, "path %q", badPath)
 	}
+
 	require.NoError(t, validateWorkspaceMount(workspace, workspacesv1alpha1.WorkspaceMount{
 		Name: "valid",
 		Path: "repos/api",
@@ -440,9 +464,11 @@ func TestValidateWorkspaceMountRejectsInvalidPaths(t *testing.T) {
 
 func TestApplyWorktreeMountValidatesReadyBeforeStoppingProcesses(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: "not-ready", Namespace: testWorkspaceNamespace}}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).Build()
@@ -455,16 +481,18 @@ func TestApplyWorktreeMountValidatesReadyBeforeStoppingProcesses(t *testing.T) {
 		})
 
 	require.Error(t, err, "reject a Worktree without a ready child volume")
-	assert.ErrorContains(t, err, "is not Ready", "identify Worktree readiness")
+	require.ErrorContains(t, err, "is not Ready", "identify Worktree readiness")
 	assert.Zero(t, stopCalls, "do not stop processes before Worktree readiness validation succeeds")
 }
 
 func TestApplyWorktreeMountWithActiveWriterPersistsIntentAndReportsWriter(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 	require.NoError(t, coordinationv1.AddToScheme(scheme), "register coordination API types")
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
 	worktree := &repositoriesv1alpha1.Worktree{
 		ObjectMeta: metav1.ObjectMeta{Name: "in-use", Namespace: testWorkspaceNamespace, UID: testWorktreeUID, Generation: 1},
@@ -485,9 +513,11 @@ func TestApplyWorktreeMountWithActiveWriterPersistsIntentAndReportsWriter(t *tes
 	// as Ready=False WorktreeInUse and mounts once the writer releases it.
 	require.NoError(t, err)
 	assert.Equal(t, []string{"WorktreeExec/other-writer"}, result.writers, "identify the active writer for the hint")
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
 	require.Len(t, persisted.Spec.Mounts, 1, "persist mount intent")
+
 	leases := new(coordinationv1.LeaseList)
 	require.NoError(t, kubeClient.List(context.Background(), leases))
 	assert.Empty(t, leases.Items, "rcctl takes no reservation")
@@ -495,9 +525,11 @@ func TestApplyWorktreeMountWithActiveWriterPersistsIntentAndReportsWriter(t *tes
 
 func TestApplyWorktreeMountRejectsStaleReadyBeforeStoppingProcesses(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
 	worktree := &repositoriesv1alpha1.Worktree{
 		ObjectMeta: metav1.ObjectMeta{Name: "stale-ready", Namespace: testWorkspaceNamespace, UID: testWorktreeUID, Generation: 2},
@@ -515,16 +547,18 @@ func TestApplyWorktreeMountRejectsStaleReadyBeforeStoppingProcesses(t *testing.T
 		})
 
 	require.Error(t, err, "reject Ready=True from an older Worktree generation")
-	assert.ErrorContains(t, err, "is not Ready", "identify stale Worktree readiness")
+	require.ErrorContains(t, err, "is not Ready", "identify stale Worktree readiness")
 	assert.Zero(t, stopCalls, "do not stop processes for stale Worktree status")
 }
 
 func TestApplyWorkspaceMountPreservesPartiallyStoppedProcesses(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 	require.NoError(t, coordinationv1.AddToScheme(scheme), "register coordination API types")
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows}}
 	worktree := &repositoriesv1alpha1.Worktree{
 		ObjectMeta: metav1.ObjectMeta{Name: testReadyWorktreeName, Namespace: testWorkspaceNamespace, UID: testWorktreeUID},
@@ -543,6 +577,7 @@ func TestApplyWorkspaceMountPreservesPartiallyStoppedProcesses(t *testing.T) {
 
 	require.ErrorIs(t, err, stopErr)
 	assert.Equal(t, []string{"first-process"}, result.stoppedProcesses, "preserve successful stops for caller reporting")
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
 	assert.Empty(t, persisted.Spec.Mounts, "roll back topology when process shutdown is incomplete")
@@ -550,10 +585,12 @@ func TestApplyWorkspaceMountPreservesPartiallyStoppedProcesses(t *testing.T) {
 
 func TestApplyWorkspaceMountPersistsIntentBeforeStoppingProcesses(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 	require.NoError(t, coordinationv1.AddToScheme(scheme), "register coordination API types")
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
 	worktree := &repositoriesv1alpha1.Worktree{
 		ObjectMeta: metav1.ObjectMeta{Name: testReadyWorktreeName, Namespace: testWorkspaceNamespace, UID: testWorktreeUID},
@@ -569,9 +606,11 @@ func TestApplyWorkspaceMountPersistsIntentBeforeStoppingProcesses(t *testing.T) 
 			leases := new(coordinationv1.LeaseList)
 			require.NoError(t, kubeClient.List(ctx, leases))
 			assert.Empty(t, leases.Items, "rcctl takes no reservation; the controller admits the writer")
+
 			persisted := new(workspacesv1alpha1.Workspace)
 			require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), persisted))
 			assert.Equal(t, []workspacesv1alpha1.WorkspaceMount{mount}, persisted.Spec.Mounts, "persist topology intent before stopping processes")
+
 			return nil, nil
 		})
 
@@ -580,10 +619,12 @@ func TestApplyWorkspaceMountPersistsIntentBeforeStoppingProcesses(t *testing.T) 
 
 func TestApplyHotWorktreeMountDoesNotStopProcesses(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, coordinationv1.AddToScheme(scheme))
+
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID},
 	}
@@ -608,8 +649,10 @@ func TestApplyHotWorktreeMountDoesNotStopProcesses(t *testing.T) {
 
 func TestWaitEndsWithPendingMountWhenWorktreeIsInUse(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID, Generation: 3},
 		Status: workspacesv1alpha1.WorkspaceStatus{ObservedGeneration: 3, Conditions: []metav1.Condition{{
@@ -623,15 +666,19 @@ func TestWaitEndsWithPendingMountWhenWorktreeIsInUse(t *testing.T) {
 
 	// The mount is accepted; its admission waits for the other writer.
 	var inUse *worktreeInUseError
+
 	require.ErrorAs(t, err, &inUse)
 	assert.Contains(t, inUse.message, "WorktreeExec/build")
 }
 
 func TestWaitFailsFastWhenAdmissionRejectsWorkspace(t *testing.T) {
 	t.Parallel()
+
 	const quota = `Workspace runtime Pod was rejected by the API server: pods "dev" is forbidden: exceeded quota: compute`
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:       testWorkspaceName,
@@ -651,6 +698,7 @@ func TestWaitFailsFastWhenAdmissionRejectsWorkspace(t *testing.T) {
 		},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
+
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
@@ -658,12 +706,13 @@ func TestWaitFailsFastWhenAdmissionRejectsWorkspace(t *testing.T) {
 
 	require.Error(t, err)
 	require.NotErrorIs(t, err, context.DeadlineExceeded, "the wait ends at once instead of waiting silently")
-	assert.ErrorContains(t, err, "exceeded quota: compute")
+	require.ErrorContains(t, err, "exceeded quota: compute")
 	assert.ErrorContains(t, err, "rc keeps retrying")
 }
 
 func TestWorkspaceDetailShowsRuntimePodMetadataAndPriority(t *testing.T) {
 	t.Parallel()
+
 	workspace := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{
 		PriorityClassName: "workspace-high",
 		PodMetadata: &workspacesv1alpha1.WorkspacePodMetadata{
@@ -690,6 +739,7 @@ func TestWorkspaceDetailShowsRuntimePodMetadataAndPriority(t *testing.T) {
 
 func TestWorkspaceCreateRejectsInvalidLabelsAndComputeBeforeConnecting(t *testing.T) {
 	t.Parallel()
+
 	for name, arguments := range map[string][]string{
 		"reserved label":    {"--label", "workspaces.rc.ayaka.io/workspace=other"},
 		"invalid cpu":       {"--cpu", "fast"},
@@ -699,6 +749,7 @@ func TestWorkspaceCreateRejectsInvalidLabelsAndComputeBeforeConnecting(t *testin
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+
 			command := newCreateCommand(kubeconfig.NewFlags())
 			command.SetArgs(append([]string{testWorkspaceName}, arguments...))
 			command.SetOut(io.Discard)
@@ -719,7 +770,9 @@ func TestWorkspaceCreateRejectsInvalidLabelsAndComputeBeforeConnecting(t *testin
 // Update fails with a real optimistic-concurrency conflict.
 func conflictOnFirstWorkspaceUpdate(t *testing.T, label string) (interceptor.Funcs, *int) {
 	t.Helper()
+
 	updates := 0
+
 	return interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 		if _, ok := obj.(*workspacesv1alpha1.Workspace); ok {
 			updates++
@@ -730,6 +783,7 @@ func conflictOnFirstWorkspaceUpdate(t *testing.T, label string) (interceptor.Fun
 				require.NoError(t, c.Update(ctx, concurrent), "write Workspace as the concurrent writer")
 			}
 		}
+
 		return c.Update(ctx, obj, opts...)
 	}}, &updates
 }
@@ -741,6 +795,7 @@ func TestApplyWorkspaceMountRetriesUpdateConflicts(t *testing.T) {
 	scheme := runtime.NewScheme()
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	requirements.NoError(repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
+
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}}
 	worktree := &repositoriesv1alpha1.Worktree{
 		ObjectMeta: metav1.ObjectMeta{Name: testReadyWorktreeName, Namespace: testWorkspaceNamespace, UID: testWorktreeUID},
@@ -759,6 +814,7 @@ func TestApplyWorkspaceMountRetriesUpdateConflicts(t *testing.T) {
 
 	requirements.NoError(err, "retry the mount after an update conflict")
 	assertions.Equal(2, *updates, "write the Workspace again after the conflict")
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	requirements.NoError(kubeClient.Get(t.Context(), client.ObjectKeyFromObject(workspace), persisted), "read Workspace after mount")
 	assertions.Equal([]workspacesv1alpha1.WorkspaceMount{mount}, persisted.Spec.Mounts, "persist the mount")
@@ -772,7 +828,9 @@ func TestRemoveWorkspaceMountRetriesUpdateConflicts(t *testing.T) {
 	requirements := require.New(t)
 	scheme := runtime.NewScheme()
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
+
 	const keptName = "kept"
+
 	kept := workspacesv1alpha1.WorkspaceMount{Name: keptName, Path: keptName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: keptName}}
 	workspace := &workspacesv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceName, Namespace: testWorkspaceNamespace},
@@ -789,6 +847,7 @@ func TestRemoveWorkspaceMountRetriesUpdateConflicts(t *testing.T) {
 	requirements.NoError(err, "retry the unmount after an update conflict")
 	assertions.Equal(2, *updates, "write the Workspace again after the conflict")
 	assertions.Equal([]workspacesv1alpha1.WorkspaceMount{kept}, updated.Spec.Mounts, "return the Workspace without the mount")
+
 	persisted := new(workspacesv1alpha1.Workspace)
 	requirements.NoError(kubeClient.Get(t.Context(), client.ObjectKeyFromObject(workspace), persisted), "read Workspace after unmount")
 	assertions.Equal([]workspacesv1alpha1.WorkspaceMount{kept}, persisted.Spec.Mounts, "persist the remaining mounts")
@@ -814,8 +873,10 @@ const testSchedulerMessage = "Workspace runtime Pod cannot be scheduled: 0/3 nod
 // node joins, so the wait warns once and keeps going.
 func TestWaitWarnsOnceAndKeepsWaitingWhileTheRuntimePodCannotBeScheduled(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	workspace := unschedulableTestWorkspace(testSchedulerMessage)
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).WithStatusSubresource(workspace).Build()
 	warnings := make(chan string, 8)
@@ -832,12 +893,15 @@ func TestWaitWarnsOnceAndKeepsWaitingWhileTheRuntimePodCannotBeScheduled(t *test
 	case <-time.After(5 * time.Second):
 		t.Fatal("no warning while the runtime Pod cannot be scheduled")
 	}
+
 	time.Sleep(time.Second) // Several polls see the same condition.
+
 	select {
 	case err := <-done:
 		t.Fatalf("the wait ended while the runtime Pod was unschedulable: %v", err)
 	default:
 	}
+
 	current := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(workspace), current))
 	current.Status.Conditions[0].Status = metav1.ConditionTrue
@@ -850,21 +914,25 @@ func TestWaitWarnsOnceAndKeepsWaitingWhileTheRuntimePodCannotBeScheduled(t *test
 	case <-time.After(5 * time.Second):
 		t.Fatal("the wait did not end after the Workspace became Ready")
 	}
+
 	assert.Empty(t, warnings, "warn only once")
 }
 
 func TestWaitThatEndsWhileUnschedulableReportsTheSchedulerMessage(t *testing.T) {
 	t.Parallel()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
 	workspace := unschedulableTestWorkspace(testSchedulerMessage)
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
+
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 
 	err := waitWorkspaceGenerationReady(ctx, kubeClient, workspace, 1, nil)
 
 	require.ErrorIs(t, err, context.DeadlineExceeded, "wait until the command's own deadline")
-	assert.ErrorContains(t, err, "Insufficient example.com/gpu", "fail with the scheduler's explanation")
+	require.ErrorContains(t, err, "Insufficient example.com/gpu", "fail with the scheduler's explanation")
 	assert.NotContains(t, err.Error(), "runtime failed", "an unschedulable Pod has not failed")
 }

@@ -106,30 +106,37 @@ func NewSSHServer(resolver Resolver, spiffeSource providerspiffe.X509Source, cfg
 	if resolver == nil {
 		return nil, errors.New("resolver is required")
 	}
+
 	hostKey := cfg.HostKey
 	if hostKey == nil {
 		var err error
+
 		hostKey, err = sshproto.GenerateEd25519Signer()
 		if err != nil {
 			return nil, err
 		}
 	}
+
 	maxConns := cfg.MaxConnections
 	if maxConns <= 0 {
 		maxConns = defaultSSHMaxConnections
 	}
+
 	maxChans := cfg.MaxChannelsPerConn
 	if maxChans <= 0 {
 		maxChans = defaultSSHMaxChannelsPerConn
 	}
+
 	handshakeTimeout := cfg.HandshakeTimeout
 	if handshakeTimeout <= 0 {
 		handshakeTimeout = defaultSSHHandshakeTimeout
 	}
+
 	upstreamDialTimeout := cfg.UpstreamDialTimeout
 	if upstreamDialTimeout <= 0 {
 		upstreamDialTimeout = defaultSSHUpstreamDialTimeout
 	}
+
 	return &SSHServer{
 		resolver:            resolver,
 		spiffeSource:        spiffeSource,
@@ -158,18 +165,22 @@ func ParseSSHUsername(raw string) (namespace, workspace string, err error) {
 	if raw == "" || len(raw) > 256 {
 		return "", "", errors.New("invalid ssh username")
 	}
+
 	target := raw
 	if at := strings.LastIndex(raw, "@"); at >= 0 {
 		target = raw[at+1:]
 	}
+
 	parts := strings.Split(target, ".")
 	if len(parts) != 2 {
 		return "", "", fmt.Errorf("invalid ssh target %q: expected <workspace>.<namespace>", target)
 	}
+
 	workspace, namespace = parts[0], parts[1]
 	if !dns1123LabelRegexp.MatchString(workspace) || !dns1123LabelRegexp.MatchString(namespace) {
 		return "", "", fmt.Errorf("invalid ssh target %q: workspace and namespace must be DNS-1123 labels", target)
 	}
+
 	return namespace, workspace, nil
 }
 
@@ -179,6 +190,7 @@ func (s *SSHServer) Serve(ctx context.Context, addr string) error {
 	if err != nil {
 		return fmt.Errorf("listen on ssh gateway %s: %w", addr, err)
 	}
+
 	return s.ServeListener(ctx, ln)
 }
 
@@ -188,8 +200,10 @@ func (s *SSHServer) ServeListener(ctx context.Context, ln net.Listener) error {
 
 	serveCtx, serveCancel := context.WithCancel(ctx)
 	defer serveCancel()
+
 	go func() {
 		<-serveCtx.Done()
+
 		_ = ln.Close()
 	}()
 
@@ -202,19 +216,24 @@ func (s *SSHServer) ServeListener(ctx context.Context, ln net.Listener) error {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
+
 			continue
 		}
 
 		if !sem.TryAcquire() {
 			s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeCapacityExceeded, metrics.AuthMethodNone)
+
 			_ = rawConn.Close()
+
 			continue
 		}
 
 		wg.Add(1)
+
 		go func(c net.Conn) {
 			defer wg.Done()
 			defer sem.Release()
+
 			s.HandleAuthenticatedTransportConn(ctx, c, s.defaultAuthority)
 		}(rawConn)
 	}
@@ -228,18 +247,32 @@ type authResolveCache struct {
 	fetched bool
 }
 
+// HandleAuthenticatedTransportConn handles a connection whose outer TLS layer
+// (if any) has already been terminated and whose SNI authority has already been
+// extracted (for example by UnifiedTLSServer).
+func (s *SSHServer) HandleAuthenticatedTransportConn(ctx context.Context, conn net.Conn, authority string) {
+	if authority == "" {
+		authority = s.defaultAuthority
+	}
+
+	s.handleConnWithAuthority(ctx, conn, authority)
+}
+
 func (s *SSHServer) resolveForAuth(ctx context.Context, cache *authResolveCache, ns, name string) (Target, error) {
 	k := ns + "/" + name
+
 	cache.mu.Lock()
 	if cache.fetched && cache.key == k {
 		t, err := cache.target, cache.err
 		cache.mu.Unlock()
+
 		return t, err
 	}
 	cache.mu.Unlock()
 
 	authCtx, cancel := context.WithTimeout(ctx, s.handshakeTimeout)
 	defer cancel()
+
 	t, err := s.resolver.Resolve(authCtx, ns, name)
 
 	cache.mu.Lock()
@@ -248,6 +281,7 @@ func (s *SSHServer) resolveForAuth(ctx context.Context, cache *authResolveCache,
 	cache.err = err
 	cache.fetched = true
 	cache.mu.Unlock()
+
 	return t, err
 }
 
@@ -260,7 +294,9 @@ func (s *SSHServer) serverConfig(ctx context.Context, cache *authResolveCache, a
 	if s.allowPasswordAuth {
 		cfg.PasswordCallback = s.passwordCallback(ctx, cache, authority)
 	}
+
 	cfg.AddHostKey(s.hostKey)
+
 	return cfg
 }
 
@@ -277,6 +313,7 @@ func (s *SSHServer) publicKeyCallback(ctx context.Context, cache *authResolveCac
 			if err != nil {
 				return nil, sshproto.ErrUnauthorized
 			}
+
 			return &ssh.Permissions{
 				Extensions: map[string]string{
 					sshPermNamespaceKey:  res.Namespace,
@@ -291,14 +328,17 @@ func (s *SSHServer) publicKeyCallback(ctx context.Context, cache *authResolveCac
 		if err != nil {
 			return nil, sshproto.ErrUnauthorized
 		}
+
 		target, err := s.resolveForAuth(ctx, cache, ns, name)
 		if err != nil || !target.SSHEnabled || len(target.SSHAuthorizedKeys) == 0 {
 			return nil, sshproto.ErrUnauthorized
 		}
+
 		allowed := sshproto.ParseAuthorizedKeys(target.SSHAuthorizedKeys)
 		if !sshproto.MatchAuthorizedKey(key, allowed) {
 			return nil, sshproto.ErrUnauthorized
 		}
+
 		return &ssh.Permissions{
 			Extensions: map[string]string{
 				sshPermNamespaceKey:  ns,
@@ -322,6 +362,7 @@ func (s *SSHServer) passwordCallback(ctx context.Context, cache *authResolveCach
 			if err != nil {
 				return nil, sshproto.ErrUnauthorized
 			}
+
 			return &ssh.Permissions{
 				Extensions: map[string]string{
 					sshPermNamespaceKey:  res.Namespace,
@@ -336,13 +377,16 @@ func (s *SSHServer) passwordCallback(ctx context.Context, cache *authResolveCach
 		if err != nil {
 			return nil, sshproto.ErrUnauthorized
 		}
+
 		target, err := s.resolveForAuth(ctx, cache, ns, name)
 		if err != nil || !target.SSHEnabled || len(target.AccessToken) < minSSHPasswordTokenLength {
 			return nil, sshproto.ErrUnauthorized
 		}
+
 		if subtle.ConstantTimeCompare(password, []byte(target.AccessToken)) != 1 {
 			return nil, sshproto.ErrUnauthorized
 		}
+
 		return &ssh.Permissions{
 			Extensions: map[string]string{
 				sshPermNamespaceKey:  ns,
@@ -351,16 +395,6 @@ func (s *SSHServer) passwordCallback(ctx context.Context, cache *authResolveCach
 			},
 		}, nil
 	}
-}
-
-// HandleAuthenticatedTransportConn handles a connection whose outer TLS layer
-// (if any) has already been terminated and whose SNI authority has already been
-// extracted (for example by UnifiedTLSServer).
-func (s *SSHServer) HandleAuthenticatedTransportConn(ctx context.Context, conn net.Conn, authority string) {
-	if authority == "" {
-		authority = s.defaultAuthority
-	}
-	s.handleConnWithAuthority(ctx, conn, authority)
 }
 
 func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Conn, authority string) {
@@ -380,12 +414,15 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 
 	handshakeStart := time.Now()
 	cache := &authResolveCache{}
+
 	serverConn, chans, reqs, err := ssh.NewServerConn(rawConn, s.serverConfig(ctx, cache, authority))
 	s.metrics.RecordConnectionDuration(ctx, metrics.ProtocolSSH, metrics.PhaseHandshake, time.Since(handshakeStart))
+
 	if err != nil {
 		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeAuthFailed, metrics.AuthMethodNone)
 		return
 	}
+
 	defer func() { _ = serverConn.Close() }()
 
 	_ = rawConn.SetDeadline(time.Time{})
@@ -394,12 +431,16 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeAuthFailed, metrics.AuthMethodUnknown)
 		return
 	}
+
 	authMethod := serverConn.Permissions.Extensions[sshPermAuthMethodKey]
 	if authMethod == "" {
 		authMethod = metrics.AuthMethodUnknown
 	}
+
 	ns := serverConn.Permissions.Extensions[sshPermNamespaceKey]
+
 	name := serverConn.Permissions.Extensions[sshPermWorkspaceKey]
+
 	if ns == "" || name == "" {
 		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeInvalidTarget, authMethod)
 		return
@@ -410,10 +451,12 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 
 	go func() {
 		<-connCtx.Done()
+
 		_ = serverConn.Close()
 	}()
 
 	upstreamStart := time.Now()
+
 	target, err := s.resolveForAuth(connCtx, cache, ns, name)
 	if err == nil && target.SSHEnabled && (!target.Ready || target.SSHAddress == "") && s.waitReadyTimeout > 0 {
 		waited, waitErr := s.waiter.PollUntil(
@@ -435,24 +478,31 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 			target = waited
 		}
 	}
+
 	if err != nil || !target.SSHEnabled || !target.Ready || target.SSHAddress == "" {
 		s.metrics.RecordConnectionDuration(ctx, metrics.ProtocolSSH, metrics.PhaseUpstreamConnect, time.Since(upstreamStart))
 		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeNotReady, authMethod)
 		rejectAndClose(rawConn, serverConn, chans, reqs, "workspace is not ready for ssh")
+
 		return
 	}
 
 	upstreamClient, err := s.dialUpstream(connCtx, target)
 	s.metrics.RecordConnectionDuration(ctx, metrics.ProtocolSSH, metrics.PhaseUpstreamConnect, time.Since(upstreamStart))
+
 	if err != nil {
 		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeUpstreamError, authMethod)
 		rejectAndClose(rawConn, serverConn, chans, reqs, "failed to connect to workspace ssh runtime")
+
 		return
 	}
+
 	defer func() { _ = upstreamClient.Close() }()
 
 	s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeSuccess, authMethod)
+
 	sessionStart := time.Now()
+
 	defer func() {
 		s.metrics.RecordConnectionDuration(ctx, metrics.ProtocolSSH, metrics.PhaseSession, time.Since(sessionStart))
 	}()
@@ -460,6 +510,7 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 	// Tear down the downstream client if the upstream Pod connection dies.
 	go func() {
 		_ = upstreamClient.Wait()
+
 		connCancel()
 	}()
 
@@ -467,6 +518,7 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 
 	chanSem := syncx.NewSemaphore(s.maxChannelsPerConn)
 	connBandwidthLimiter := newBandwidthLimiter(s.bandwidthLimitBPS)
+
 	var chanWG sync.WaitGroup
 
 	for newChan := range chans {
@@ -476,10 +528,13 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 				_ = newChan.Reject(ssh.ResourceShortage, "too many concurrent channels")
 				continue
 			}
+
 			chanWG.Add(1)
+
 			go func(nc ssh.NewChannel) {
 				defer chanWG.Done()
 				defer chanSem.Release()
+
 				proxyChannel(connCtx, nc, upstreamClient, connBandwidthLimiter, s.metrics)
 			}(newChan)
 		default:
@@ -490,6 +545,7 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 	// Close upstream BEFORE waiting for proxyChannel goroutines so abrupt
 	// downstream disconnects immediately release upstream channels and slots.
 	_ = upstreamClient.Close()
+
 	connCancel()
 	chanWG.Wait()
 }

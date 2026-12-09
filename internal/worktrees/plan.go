@@ -61,11 +61,15 @@ func PlanClone(source *corev1.PersistentVolumeClaim, repository *repositoriesv1a
 	if source == nil || source.Status.Phase != corev1.ClaimBound || !source.DeletionTimestamp.IsZero() {
 		return Plan{}, &PlanError{Reason: SourceNotReady, Message: "Source PVC must exist, be Bound, and not be deleting before cloning"}
 	}
+
 	request := source.Spec.Resources.Requests[corev1.ResourceStorage]
+
 	capacity := source.Status.Capacity[corev1.ResourceStorage]
+
 	if request.Sign() <= 0 || capacity.Sign() <= 0 {
 		return Plan{}, &PlanError{Reason: SourceNotReady, Message: "Source PVC must report a positive storage request and status capacity before cloning"}
 	}
+
 	if source.Spec.StorageClassName == nil || *source.Spec.StorageClassName == "" {
 		return Plan{}, &PlanError{Reason: StorageInvalid, Message: "Source PVC must have a StorageClass for dynamic CSI cloning"}
 	}
@@ -83,6 +87,7 @@ func PlanClone(source *corev1.PersistentVolumeClaim, repository *repositoriesv1a
 	if capacity.Cmp(minimum) > 0 {
 		minimum = capacity.DeepCopy()
 	}
+
 	plan := Plan{
 		StorageClassName: *source.Spec.StorageClassName,
 		Size:             minimum.DeepCopy(),
@@ -92,23 +97,29 @@ func PlanClone(source *corev1.PersistentVolumeClaim, repository *repositoriesv1a
 	if repository.Spec.Storage.Size.Cmp(plan.Size) > 0 {
 		plan.Size = repository.Spec.Storage.Size.DeepCopy()
 	}
+
 	if override != nil {
 		if override.StorageClassName != "" {
 			plan.StorageClassName = override.StorageClassName
 		}
+
 		if override.Size != nil {
 			if override.Size.Cmp(minimum) < 0 {
 				return Plan{}, &PlanError{Reason: SizeTooSmall, Message: fmt.Sprintf("Requested clone size %s is smaller than source minimum %s (request %s, capacity %s); recreate the Worktree with size at least %s or omit size", override.Size.String(), minimum.String(), request.String(), capacity.String(), minimum.String())}
 			}
+
 			plan.Size = override.Size.DeepCopy()
 		}
+
 		if len(override.AccessModes) > 0 {
 			plan.AccessModes = slices.Clone(override.AccessModes)
 		}
 	}
+
 	if err := validateAccessModes(plan.AccessModes); err != nil {
 		return Plan{}, err
 	}
+
 	return plan, nil
 }
 
@@ -116,6 +127,7 @@ func PlanClone(source *corev1.PersistentVolumeClaim, repository *repositoriesv1a
 // without claiming knowledge of any particular driver's supported modes.
 func validateAccessModes(modes []corev1.PersistentVolumeAccessMode) *PlanError {
 	writable := false
+
 	for _, mode := range modes {
 		switch mode {
 		case corev1.ReadWriteOnce, corev1.ReadWriteMany, corev1.ReadWriteOncePod:
@@ -125,11 +137,14 @@ func validateAccessModes(modes []corev1.PersistentVolumeAccessMode) *PlanError {
 			return &PlanError{Reason: StorageInvalid, Message: fmt.Sprintf("Unsupported PVC access mode %q", mode)}
 		}
 	}
+
 	if !writable {
 		return &PlanError{Reason: StorageInvalid, Message: "Worktree requires a writable access mode to initialize its Git checkout"}
 	}
+
 	if slices.Contains(modes, corev1.ReadWriteOncePod) && len(modes) > 1 {
 		return &PlanError{Reason: StorageInvalid, Message: "ReadWriteOncePod cannot be combined with other PVC access modes"}
 	}
+
 	return nil
 }

@@ -45,6 +45,7 @@ func mountPaths(mounts []corev1.VolumeMount) []string {
 
 func TestEnvironmentBuildPodReplaysIntoTheHome(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
@@ -68,6 +69,7 @@ func TestEnvironmentBuildPodReplaysIntoTheHome(t *testing.T) {
 		RCKubeDirectory,
 		EnvToolsDirectory,
 	}, mountPaths(apply.VolumeMounts))
+
 	tools, found := lo.Find(pod.Spec.Volumes, func(volume corev1.Volume) bool { return volume.Image != nil })
 	require.True(t, found, "the tools come from an image volume")
 	assert.Equal(t, testEnvToolsImage, tools.Image.Reference)
@@ -84,8 +86,10 @@ func TestEnvironmentBuildPodReplaysIntoTheHome(t *testing.T) {
 
 func TestEnvironmentBuildPodMountsAPrefixVolumeOverItsPrefix(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
+
 	intent := testBuildIntent()
 	intent.MountPath = testPrefixPath
 
@@ -96,6 +100,7 @@ func TestEnvironmentBuildPodMountsAPrefixVolumeOverItsPrefix(t *testing.T) {
 	assert.Equal(t, homeVolumeName, mounts[0].Name)
 	assert.Equal(t, testPrefixPath, mounts[0].MountPath)
 	assert.Contains(t, mountPaths(mounts), testLinuxHome, "the home is scratch space")
+
 	apply := pod.Spec.Containers[0]
 	assert.Contains(t, apply.Env, corev1.EnvVar{Name: "RC_ENV_PREFIX", Value: testPrefixPath}, "setup steps find the prefix")
 	assert.Equal(t, []string{"--prefix", testPrefixPath}, apply.Command[len(apply.Command)-2:], "a build that leaves the prefix empty fails")
@@ -103,8 +108,10 @@ func TestEnvironmentBuildPodMountsAPrefixVolumeOverItsPrefix(t *testing.T) {
 
 func TestEnvironmentBuildPodIsolatesTheCaptureStages(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
+
 	intent := testBuildIntent()
 	intent.Capture = &BuildCapture{PushSecret: testBuildPushSecret}
 
@@ -113,9 +120,13 @@ func TestEnvironmentBuildPodIsolatesTheCaptureStages(t *testing.T) {
 
 	names := lo.Map(pod.Spec.InitContainers, func(container corev1.Container, _ int) string { return container.Name })
 	require.Equal(t, []string{RCKubeInstallContainerName, "prepare", "run", BuildPublishContainerName}, names)
+
 	prepare, run, publish := pod.Spec.InitContainers[1], pod.Spec.InitContainers[2], pod.Spec.InitContainers[3]
-	const pushDirectory = "/run/rc/build/docker"
-	const secretFile = "/run/rc/build/secrets/" + testBuildSecretID
+
+	const (
+		pushDirectory = "/run/rc/build/docker"
+		secretFile    = "/run/rc/build/secrets/" + testBuildSecretID
+	)
 
 	assert.Equal(t, testRCKubeImage, prepare.Image)
 	assert.Contains(t, mountPaths(prepare.VolumeMounts), pushDirectory)
@@ -139,19 +150,24 @@ func TestEnvironmentBuildPodIsolatesTheCaptureStages(t *testing.T) {
 	assert.True(t, output.ReadOnly, "publish only reads what the run stage wrote")
 
 	secretVolumes := 0
+
 	for _, volume := range pod.Spec.Volumes {
 		if volume.Secret == nil {
 			continue
 		}
+
 		secretVolumes++
+
 		require.NotNil(t, volume.Secret.DefaultMode, "secret volume %s must restrict file permissions", volume.Name)
 		assert.Equal(t, int32(0o400), *volume.Secret.DefaultMode, "secret volume %s must be owner-read-only", volume.Name)
 	}
+
 	assert.Equal(t, 2, secretVolumes, "expected both build secret and push secret volumes")
 }
 
 func TestEnvironmentBuildPodOnWindows(t *testing.T) {
 	t.Parallel()
+
 	runtime, err := Resolve(Target{OS: corev1.Windows})
 	require.NoError(t, err)
 
@@ -178,9 +194,11 @@ func TestEnvironmentBuildPodOnWindows(t *testing.T) {
 // rc-kube's own error line, in the container's termination message.
 func TestEnvironmentBuildPodReportsTheEndOfALogWithoutATerminationLog(t *testing.T) {
 	t.Parallel()
+
 	for _, os := range []corev1.OSName{corev1.Linux, corev1.Windows} {
 		runtime, err := Resolve(Target{OS: os})
 		require.NoError(t, err)
+
 		intent := testBuildIntent()
 		if os == corev1.Linux {
 			intent.Capture = &BuildCapture{PushSecret: testBuildPushSecret}
@@ -190,13 +208,17 @@ func TestEnvironmentBuildPodReportsTheEndOfALogWithoutATerminationLog(t *testing
 		require.NoError(t, err)
 
 		checked := 0
+
 		for _, container := range append(slices.Clone(pod.Spec.InitContainers), pod.Spec.Containers...) {
 			if container.Name == RCKubeInstallContainerName {
 				continue
 			}
+
 			checked++
+
 			assert.Equal(t, corev1.TerminationMessageFallbackToLogsOnError, container.TerminationMessagePolicy, "%s container %s", os, container.Name)
 		}
+
 		assert.Positive(t, checked, "%s build Pod must have at least one checked build container", os)
 	}
 }

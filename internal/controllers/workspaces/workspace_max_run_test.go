@@ -47,6 +47,7 @@ type stubActivityReader struct {
 func (reader *stubActivityReader) LastActivity(ctx context.Context, _ processruntime.Target) (processruntime.Activity, error) {
 	reader.calls++
 	_, reader.deadline = ctx.Deadline()
+
 	return reader.activity, reader.err
 }
 
@@ -78,20 +79,25 @@ func runningWorkspace(name string, readySince time.Time) (*workspacesv1alpha1.Wo
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
 		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
 	}
+
 	return workspace, pod
 }
 
 func newRetentionTestClient(t *testing.T, objects ...client.Object) client.Client {
 	t.Helper()
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	require.NoError(t, corev1.AddToScheme(scheme), "register core API types")
+
 	statusObjects := make([]client.Object, 0, len(objects))
+
 	for _, object := range objects {
 		if _, ok := object.(*corev1.Pod); !ok {
 			statusObjects = append(statusObjects, object)
 		}
 	}
+
 	return fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
@@ -102,6 +108,7 @@ func newRetentionTestClient(t *testing.T, objects ...client.Object) client.Clien
 
 func TestLifecycleMaxRunIgnoresActiveExecutions(t *testing.T) {
 	t.Parallel()
+
 	started := metav1.NewTime(time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC))
 	workspace := &workspacesv1alpha1.Workspace{
 		Spec: workspacesv1alpha1.WorkspaceSpec{
@@ -127,6 +134,7 @@ func TestLifecycleMaxRunIgnoresActiveExecutions(t *testing.T) {
 
 func TestRetentionStopsWorkspaceAtMaxRunDuration(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	readySince := time.Now().Add(-3 * time.Hour)
 	workspace, pod := runningWorkspace("runaway", readySince)
@@ -160,6 +168,7 @@ func TestRetentionStopsWorkspaceAtMaxRunDuration(t *testing.T) {
 
 func TestRetentionPostponesIdleSuspensionForRuntimeActivity(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	workspace, pod := runningWorkspace("agent", time.Now().Add(-2*time.Hour))
 	workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Hour}
@@ -198,6 +207,7 @@ func TestRetentionSuspendsIdleWorkspaceWithoutRuntimeActivity(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
+
 			ctx := context.Background()
 			workspace, pod := runningWorkspace("idle", time.Now().Add(-2*time.Hour))
 			workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Hour}
@@ -218,6 +228,7 @@ func TestRetentionSuspendsIdleWorkspaceWithoutRuntimeActivity(t *testing.T) {
 
 func TestRetentionKeepsWorkspaceWhenActivityCannotBeRead(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	workspace, pod := runningWorkspace("unreachable", time.Now().Add(-2*time.Hour))
 	workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Hour}
@@ -238,6 +249,7 @@ func TestRetentionKeepsWorkspaceWhenActivityCannotBeRead(t *testing.T) {
 
 func TestRetentionBoundsTheActivityQuery(t *testing.T) {
 	t.Parallel()
+
 	ctx := context.Background()
 	workspace, pod := runningWorkspace("silent", time.Now().Add(-2*time.Hour))
 	workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Hour}

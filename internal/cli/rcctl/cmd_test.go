@@ -60,6 +60,7 @@ func TestCommandTreeContainsWorktreeExecAndDelete(t *testing.T) {
 	for name, testCase := range testCases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+
 			command := NewCommand()
 			output := new(bytes.Buffer)
 			command.SetOut(output)
@@ -92,6 +93,7 @@ func TestCommandTreeContainsRepositoryClone(t *testing.T) {
 
 func TestCommandTreeContainsWorkspaceRuntimeCommands(t *testing.T) {
 	t.Parallel()
+
 	command := NewCommand()
 	output := new(bytes.Buffer)
 	command.SetOut(output)
@@ -101,11 +103,13 @@ func TestCommandTreeContainsWorkspaceRuntimeCommands(t *testing.T) {
 	require.NoError(t, command.Execute(), "render root help")
 	assert.Contains(t, output.String(), "env")
 	assert.Contains(t, output.String(), "workspace")
+
 	for _, name := range []string{"run", "exec", "ps", "attach", "logs", "stop", "inspect", "rm"} {
 		found, _, err := command.Find([]string{name})
 		require.NoError(t, err)
 		assert.Equal(t, name, found.Name())
 	}
+
 	_, _, err := command.Find([]string{"agent"})
 	require.Error(t, err, "remove the agent command group")
 }
@@ -121,6 +125,7 @@ func TestCommandTreeContainsGPUFlags(t *testing.T) {
 	for name, arguments := range testCases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+
 			command := NewCommand()
 			output := new(bytes.Buffer)
 			command.SetOut(output)

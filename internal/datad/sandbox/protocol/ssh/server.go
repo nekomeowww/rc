@@ -72,15 +72,19 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir string) *Ser
 	if homeDir == "" && supervisor != nil {
 		homeDir = supervisor.HomeDir()
 	}
+
 	if homeDir == "" {
 		homeDir, _ = os.UserHomeDir()
 	}
+
 	if workspaceDir == "" && supervisor != nil {
 		workspaceDir = supervisor.WorkspaceDir()
 	}
+
 	if workspaceDir == "" {
 		workspaceDir = homeDir
 	}
+
 	return &Server{
 		supervisor:   supervisor,
 		homeDir:      homeDir,
@@ -93,10 +97,12 @@ func (s *Server) Serve(ctx context.Context, cfg Config) error {
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = (&net.TCPAddr{Port: sshproto.DefaultPort}).String()
 	}
+
 	listener, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return fmt.Errorf("listen on ssh address %s: %w", cfg.ListenAddr, err)
 	}
+
 	return s.ServeListener(ctx, listener, cfg)
 }
 
@@ -113,6 +119,7 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 			_ = listener.Close()
 			return errors.New("ssh data plane mTLS requires SPIFFESource and AllowedClientSPIFFEID")
 		}
+
 		tlsCfg := providerspiffe.MTLSServerConfig(cfg.SPIFFESource, cfg.AllowedClientSPIFFEID, []string{sshproto.ProtocolALPN})
 		listener = tls.NewListener(listener, tlsCfg)
 	}
@@ -127,16 +134,22 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 		sessionClosing bool
 		sessionWG      sync.WaitGroup
 	)
+
 	runTrackedSession := func(sess charmssh.Session, fn func(charmssh.Session)) {
 		sessionMu.Lock()
 		if sessionClosing {
 			sessionMu.Unlock()
+
 			_ = sess.Exit(1)
+
 			return
 		}
+
 		sessionWG.Add(1)
 		sessionMu.Unlock()
+
 		defer sessionWG.Done()
+
 		fn(sess)
 	}
 
@@ -160,6 +173,7 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 			if winCh != nil {
 				sess.Context().SetValue(ctxKeyWinCh, winCh)
 			}
+
 			return true
 		},
 		LocalPortForwardingCallback: func(_ charmssh.Context, _ string, _ uint32) bool {
@@ -180,23 +194,29 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 	shutdownDone := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(shutdownDone)
+
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+
 		if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {
 			_ = srv.Close()
 		}
 	})
 
 	err = srv.Serve(listener)
+
 	if !stop() {
 		<-shutdownDone
 	}
+
 	sessionMu.Lock()
 	sessionClosing = true
 	sessionMu.Unlock()
 	sessionWG.Wait()
+
 	if errors.Is(err, charmssh.ErrServerClosed) || errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
-		return nil
+		return nil //nolint:nilerr // graceful server shutdown
 	}
+
 	return err
 }

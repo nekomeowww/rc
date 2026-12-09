@@ -70,11 +70,17 @@ func writeFakeTools(t *testing.T, tools map[string]string) string {
 	t.Helper()
 
 	bin := t.TempDir()
+
 	for name, script := range tools {
 		record := `{ printf '%s' "$(basename "$0")"; for a in "$@"; do printf ' %s' "$a"; done; printf ' | cwd=%s' "$PWD"`
+
+		var recordSb75 strings.Builder
 		for _, envName := range fakeLogEnv {
-			record += ` ; [ -n "$` + envName + `" ] && printf ' ` + envName + `=%s' "$` + envName + `"`
+			recordSb75.WriteString(` ; [ -n "$` + envName + `" ] && printf ' ` + envName + `=%s' "$` + envName + `"`)
 		}
+
+		record += recordSb75.String()
+
 		record += `; echo; } >> "$FAKE_LOG"`
 		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+record+"\n"+script+"\n"), 0o755))
 	}
@@ -93,8 +99,10 @@ func setup(t *testing.T, bin string) (Target, string) {
 	tempDir := func() string {
 		dir, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
+
 		return dir
 	}
+
 	checkout := tempDir()
 	for _, dir := range []string{
 		"py",
@@ -159,6 +167,7 @@ func TestInstallWithFakeTools(t *testing.T) {
 		project := filepath.Join(target.Checkout, "py")
 		lines := readLog(t, logFile)
 		require.Len(t, lines, 2)
+
 		manifest := filepath.Join(project, "pixi.toml")
 		assert.Contains(t, lines[0], "pixi install --locked -e default --manifest-path "+manifest+" | cwd="+project)
 		assert.Contains(t, lines[0], "PIXI_CACHE_DIR="+filepath.Join(target.CacheDir, "pixi"))
@@ -176,6 +185,7 @@ func TestInstallWithFakeTools(t *testing.T) {
 				"CONDA_PREFIX": env,
 			},
 		}, a)
+
 		written, err := activation.Read(target.Dir)
 		require.NoError(t, err)
 		assert.Equal(t, a, written)
@@ -351,6 +361,7 @@ func TestInstallWithFakeTools(t *testing.T) {
 		target, _ := setup(t, failingBin)
 
 		var output bytes.Buffer
+
 		_, err := New(WithOutput(&output)).Install(t.Context(), plan.Unit{
 			Kind: plan.UnitKindUV,
 		}, target)

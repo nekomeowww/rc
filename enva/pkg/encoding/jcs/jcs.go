@@ -15,11 +15,14 @@ import (
 // Canonicalize serializes any JSON-encodable Go value according to RFC 8785.
 func Canonicalize(v any) ([]byte, error) {
 	var buf bytes.Buffer
+
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
+
 	if err := enc.Encode(v); err != nil {
 		return nil, err
 	}
+
 	return gowebpkijcs.Transform(bytes.TrimSpace(buf.Bytes()))
 }
 

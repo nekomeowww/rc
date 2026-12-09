@@ -23,20 +23,24 @@ func (s LifecycleStep) validate(at fieldPath) error {
 	if strings.TrimSpace(s.Run) == "" {
 		errs = append(errs, newFieldError(at.Field("run"), RuleRequired, "must not be empty"))
 	}
+
 	if s.OS != "" && !s.OS.Valid() {
 		errs = append(errs, enumError(at.Field("os"), osValues, s.OS))
 	}
+
 	if s.Workdir != "" {
 		if err := validateEnvPath(s.Workdir); err != nil {
 			errs = append(errs, newFieldError(at.Field("workdir"), RulePath, "%v", err))
 		}
 	}
+
 	if s.Timeout != "" {
 		d, err := time.ParseDuration(s.Timeout)
 		if err != nil || d <= 0 {
 			errs = append(errs, newFieldError(at.Field("timeout"), RuleFormat, "%q must be a positive duration", s.Timeout))
 		}
 	}
+
 	errs = append(errs, validateEnvMap(at.Field("env"), s.Env))
 
 	return errors.Join(errs...)

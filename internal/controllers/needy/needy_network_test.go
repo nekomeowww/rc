@@ -46,6 +46,7 @@ func TestNeedyPoliciesKeepActorsOutOfTheCluster(t *testing.T) {
 	harness.reconcile()
 
 	var actor networkingv1.NetworkPolicy
+
 	require.NoError(t, harness.get(needyActorPolicyName, &actor))
 	assert.Equal(t, map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentActor}, actor.Spec.PodSelector.MatchLabels)
 	assert.ElementsMatch(t, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}, actor.Spec.PolicyTypes)
@@ -54,12 +55,14 @@ func TestNeedyPoliciesKeepActorsOutOfTheCluster(t *testing.T) {
 	require.NotNil(t, internet)
 	assert.Equal(t, "0.0.0.0/0", internet.CIDR)
 	assert.Equal(t, []string{testClusterRange, needyMetadataCIDR}, internet.Except)
+
 	daemon := actor.Spec.Egress[1]
 	assert.Equal(t, needyDaemonSelector(), daemon.To[0].PodSelector.MatchLabels)
 	assert.Equal(t, int32(needyControlPort), daemon.Ports[0].Port.IntVal)
 	assert.Len(t, actor.Spec.Egress, 3, "the internet, the daemon's control port, and DNS; no gateway port")
 
 	var daemonPolicy networkingv1.NetworkPolicy
+
 	require.NoError(t, harness.get(needyDaemonPolicyName, &daemonPolicy))
 	sources := daemonPolicy.Spec.Ingress[0].From
 	require.Len(t, sources, 3)
@@ -107,12 +110,15 @@ func TestActorRunsThroughItsProxy(t *testing.T) {
 	assert.Equal(t, testActorName, pod.Labels[workspacesv1alpha1.NeedyActorLabel])
 	command := strings.Join(pod.Spec.Containers[0].Command, " ")
 	assert.Contains(t, command, "--gateway-upstream socks5h://203.0.113.10:1080 --gateway-upstream-credentials-file /etc/needy/proxy/credentials")
+
 	var volume *corev1.Volume
+
 	for i := range pod.Spec.Volumes {
 		if pod.Spec.Volumes[i].Name == actorProxyVolume {
 			volume = &pod.Spec.Volumes[i]
 		}
 	}
+
 	require.NotNil(t, volume)
 	assert.Equal(t, testProxySecret, volume.Secret.SecretName)
 	assert.Equal(t, []corev1.KeyToPath{
@@ -124,6 +130,7 @@ func TestActorRunsThroughItsProxy(t *testing.T) {
 	assert.Equal(t, int32(0o440), *volume.Secret.DefaultMode)
 
 	var policy networkingv1.NetworkPolicy
+
 	require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testActorName + "-needy-proxy"}, &policy))
 	assert.Equal(t, "203.0.113.10/32", policy.Spec.Egress[0].To[0].IPBlock.CIDR)
 	assert.Equal(t, testActorName, policy.OwnerReferences[0].Name)
@@ -134,6 +141,7 @@ func TestNeedyKeepsNoPoliciesUnlessAsked(t *testing.T) {
 	harness.reconcile()
 
 	var policies networkingv1.NetworkPolicyList
+
 	require.NoError(t, harness.client.List(context.Background(), &policies))
 	assert.Empty(t, policies.Items)
 }
@@ -146,7 +154,9 @@ func TestActorProxyWithoutPoliciesAddsNone(t *testing.T) {
 	harness.reconcile()
 
 	assert.Contains(t, strings.Join(harness.pod().Spec.Containers[0].Command, " "), "--gateway-upstream socks5h://203.0.113.10:1080")
+
 	var policies networkingv1.NetworkPolicyList
+
 	require.NoError(t, harness.client.List(context.Background(), &policies))
 	assert.Empty(t, policies.Items, "an Egress policy for the proxy alone would cut the Pod off from the daemon")
 }

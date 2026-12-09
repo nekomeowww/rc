@@ -30,6 +30,7 @@ var _ = Describe("Worktree PVC watch", func() {
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "worktree-watch-"}}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
 		scheme := runtime.NewScheme()
 		Expect(clientgoscheme.AddToScheme(scheme)).To(Succeed())
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
@@ -41,11 +42,15 @@ var _ = Describe("Worktree PVC watch", func() {
 			HealthProbeBindAddress: "0",
 		})
 		Expect(err).NotTo(HaveOccurred())
+
 		r := &WorktreeReconciler{Client: mgr.GetClient(), Scheme: scheme, RunnerImage: syncTestRunnerImage}
 		Expect(r.SetupWithManager(mgr)).To(Succeed())
+
 		managerCtx, stop := context.WithCancel(ctx)
+
 		done := make(chan error, 1)
 		go func() { done <- mgr.Start(managerCtx) }()
+
 		DeferCleanup(func() {
 			stop()
 			Eventually(done, time.Second*10).Should(Receive(Succeed()))
@@ -62,6 +67,7 @@ var _ = Describe("Worktree PVC watch", func() {
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
 		source.Status = corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound, Capacity: source.Spec.Resources.Requests.DeepCopy()}
 		Expect(k8sClient.Status().Update(ctx, source)).To(Succeed())
+
 		worktree := &repositoriesv1alpha1.Worktree{
 			ObjectMeta: metav1.ObjectMeta{Name: "watch-child", Namespace: namespace.Name},
 			Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Branch: "main"},

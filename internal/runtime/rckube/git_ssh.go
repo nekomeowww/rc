@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"al.essio.dev/pkg/shellescape"
 )
 
 // configureWindowsGitSSH gives Git's bundled OpenSSH a process-owned config.
@@ -50,7 +52,7 @@ func configureWindowsGitSSH(environment map[string]string, runtimeDirectory stri
 		return fmt.Errorf("write Git SSH credential configuration: %w", err)
 	}
 	// Git interprets GIT_SSH_COMMAND with a shell, including on Windows.
-	quotedPath := "'" + strings.ReplaceAll(filepath.ToSlash(configPath), "'", "'\"'\"'") + "'"
+	quotedPath := shellescape.Quote(filepath.ToSlash(configPath))
 	environment["GIT_SSH_COMMAND"] = "ssh -F " + quotedPath
 
 	return nil

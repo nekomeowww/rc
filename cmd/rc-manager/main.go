@@ -26,6 +26,7 @@ import (
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
+	"github.com/KimMachineGun/automemlimit/memlimit"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel"
 	"k8s.io/client-go/kubernetes"
@@ -82,6 +83,8 @@ func newScheme() *runtime.Scheme {
 //   - DataPlane: --data-plane-gateway-spiffe-id, --data-plane-spiffe-socket-dir
 //   - Docker:    --docker-*
 func main() {
+	_, _ = memlimit.Set(memlimit.WithProvider(memlimit.FromCgroup))
+
 	var mgrOpts managerflags.Options
 
 	zapOpts := zap.Options{

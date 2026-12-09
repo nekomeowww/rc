@@ -21,9 +21,9 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"sync"
 	"time"
 
+	"github.com/maypok86/otter/v2"
 	"golang.org/x/time/rate"
 )
 
@@ -34,20 +34,28 @@ const (
 	maxBandwidthBurst   = 4 * 1024 * 1024
 )
 
-type ipLimiterEntry struct {
-	limiter  *rate.Limiter
-	lastSeen time.Time
+// funcClock adapts a testable now func() time.Time to otter.Clock without
+// spawning background cleanup goroutines (Tick returns nil so expiration runs
+// lazily on reads/writes and CleanUp).
+type funcClock struct {
+	now func() time.Time
+}
+
+func (c funcClock) NowNano() int64 {
+	return c.now().UnixNano()
+}
+
+func (c funcClock) Tick(_ time.Duration) <-chan time.Time {
+	return nil
 }
 
 // ipRateLimiter enforces a bounded per-client-IP token bucket for incoming
 // HTTP requests or SSH connection handshakes.
 type ipRateLimiter struct {
-	rps   rate.Limit
-	burst int
-	now   func() time.Time
-
-	mu      sync.Mutex
-	entries map[string]*ipLimiterEntry
+	rps     rate.Limit
+	burst   int
+	now     func() time.Time
+	entries *otter.Cache[string, *rate.Limiter]
 }
 
 func newIPRateLimiter(rps float64, burst int) *ipRateLimiter {
@@ -59,12 +67,22 @@ func newIPRateLimiter(rps float64, burst int) *ipRateLimiter {
 		burst = max(int(rps), 1)
 	}
 
-	return &ipRateLimiter{
-		rps:     rate.Limit(rps),
-		burst:   burst,
-		now:     time.Now,
-		entries: make(map[string]*ipLimiterEntry),
+	limiter := &ipRateLimiter{
+		rps:   rate.Limit(rps),
+		burst: burst,
+		now:   time.Now,
 	}
+	limiter.entries = otter.Must(&otter.Options[string, *rate.Limiter]{
+		MaximumSize:      ipLimiterMaxEntries,
+		ExpiryCalculator: otter.ExpiryAccessing[string, *rate.Limiter](ipLimiterIdleTTL),
+		Clock: funcClock{
+			now: func() time.Time {
+				return limiter.now()
+			},
+		},
+	})
+
+	return limiter
 }
 
 func (l *ipRateLimiter) Allow(remoteAddr string) bool {
@@ -75,31 +93,10 @@ func (l *ipRateLimiter) Allow(remoteAddr string) bool {
 	ip := extractClientIP(remoteAddr)
 	now := l.now()
 
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if entry, ok := l.entries[ip]; ok {
-		entry.lastSeen = now
-		return entry.limiter.AllowN(now, 1)
-	}
-
-	if len(l.entries) >= ipLimiterMaxEntries {
-		cutoff := now.Add(-ipLimiterIdleTTL)
-		for k, v := range l.entries {
-			if v.lastSeen.Before(cutoff) {
-				delete(l.entries, k)
-			}
-		}
-
-		if len(l.entries) >= ipLimiterMaxEntries {
-			clear(l.entries)
-		}
-	}
-
-	lim := rate.NewLimiter(l.rps, l.burst)
-	l.entries[ip] = &ipLimiterEntry{
-		limiter:  lim,
-		lastSeen: now,
+	lim, ok := l.entries.GetIfPresent(ip)
+	if !ok {
+		lim = rate.NewLimiter(l.rps, l.burst)
+		lim, _ = l.entries.SetIfAbsent(ip, lim)
 	}
 
 	return lim.AllowN(now, 1)

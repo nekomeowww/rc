@@ -39,6 +39,10 @@ import (
 	echootel "github.com/labstack/echo-otel/v5"
 	"github.com/labstack/echo/v5"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/filesystem/filesystemconnect"
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/process/processconnect"
@@ -116,7 +120,7 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, runtimeUser string) *Serv
 	}))
 	elem.Use(srv.activityMiddleware)
 
-	connectServer := connect.NewServer()
+	connectServer := connect.NewServer(srv.otelInterceptor(), srv.authInterceptor())
 	filesystemconnect.RegisterFilesystemHandler(connectServer, &filesystemHandler{server: srv})
 	processconnect.RegisterProcessHandler(connectServer, &processHandler{server: srv})
 
@@ -242,6 +246,48 @@ func (s *Server) validateUser(requested string) error {
 	}
 
 	return fmt.Errorf("user %q is not allowed", requested)
+}
+
+func (s *Server) authInterceptor() connect.ServerInterceptor {
+	return func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			err := s.validateRPCUser(ctx)
+			if err != nil {
+				return err
+			}
+
+			return next(ctx, spec, stream)
+		}
+	}
+}
+
+// NOTICE: connectrpc.com/otelconnect targets Connect v1 while rc uses Connect v2.
+// Replace with upstream otelconnect once a Connect v2 release is available.
+func (s *Server) otelInterceptor() connect.ServerInterceptor {
+	tracer := otel.Tracer("rc/datad/envd")
+
+	return func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			ctx, span := tracer.Start(
+				ctx,
+				spec.Procedure,
+				trace.WithSpanKind(trace.SpanKindServer),
+				trace.WithAttributes(
+					attribute.String("rpc.system", "connect_rpc"),
+					attribute.String("rpc.method", spec.Procedure),
+				),
+			)
+			defer span.End()
+
+			err := next(ctx, spec, stream)
+			if err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+			}
+
+			return err
+		}
+	}
 }
 
 // validateRPCUser extracts and validates the Basic auth user from ConnectRPC headers.

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	charmssh "charm.land/ssh"
+	"github.com/sourcegraph/conc/panics"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
@@ -150,7 +151,14 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 
 		defer sessionWG.Done()
 
-		fn(sess)
+		var catcher panics.Catcher
+		catcher.Try(func() {
+			fn(sess)
+		})
+
+		if catcher.Recovered() != nil {
+			_ = sess.Exit(1)
+		}
 	}
 
 	// Inner SSH connections arrive exclusively over the mTLS channel verified by

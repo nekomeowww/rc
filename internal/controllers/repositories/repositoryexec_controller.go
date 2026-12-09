@@ -38,6 +38,7 @@ import (
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/runtimepolicy"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -116,13 +117,9 @@ func (r *RepositoryExecReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 	}
 
-	if !controllerutil.ContainsFinalizer(exec, repositoryOperationFinalizer) {
-		controllerutil.AddFinalizer(exec, repositoryOperationFinalizer)
-
-		err := r.Update(ctx, exec)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("update: %w", err)
-		}
+	_, err = reconcilex.EnsureFinalizer(ctx, r.Client, exec, repositoryOperationFinalizer)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 
 	job, jobState, err := observeOneShotJob(ctx, r.APIReader, exec, exec.Status.JobName)

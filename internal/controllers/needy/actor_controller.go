@@ -45,6 +45,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	needyv1 "github.com/nekomeowww/rc/apis/sdk/go/needy/v1"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
@@ -123,12 +124,9 @@ func (r *ActorReconciler) Reconcile(ctx context.Context, request ctrl.Request) (
 	// Finalizers are patched: an update sends the whole spec, and the API
 	// server compares it with the stored one for immutability, including
 	// fields that only the typed object spells out.
-	patch := client.MergeFrom(actor.DeepCopy())
-	if controllerutil.AddFinalizer(&actor, actorFinalizer) {
-		err := r.Patch(ctx, &actor, patch)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("patch: %w", err)
-		}
+	_, err = reconcilex.EnsureFinalizer(ctx, r.Client, &actor, actorFinalizer)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("patch: %w", err)
 	}
 
 	if actor.Status.Phase.IsTerminal() {
@@ -559,10 +557,7 @@ func (r *ActorReconciler) finalize(ctx context.Context, actor *workspacesv1alpha
 		}
 	}
 
-	patch := client.MergeFrom(actor.DeepCopy())
-	controllerutil.RemoveFinalizer(actor, actorFinalizer)
-
-	err := r.Patch(ctx, actor, patch)
+	_, err := reconcilex.RemoveFinalizer(ctx, r.Client, actor, actorFinalizer)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("remove actor finalizer: %w", err)
 	}

@@ -17,7 +17,6 @@ limitations under the License.
 package middlewares
 
 import (
-	"net"
 	"net/http"
 	"slices"
 	"time"
@@ -26,6 +25,7 @@ import (
 	"github.com/labstack/echo/v5/middleware"
 
 	"github.com/nekomeowww/rc/pkg/apierrors"
+	"github.com/nekomeowww/rc/pkg/ratelimit"
 )
 
 const (
@@ -141,10 +141,8 @@ func NewRateLimit(rps float64, opts ...*RateLimitOptions) echo.MiddlewareFunc {
 
 func defaultClientIPExtractor(c *echo.Context) (string, error) {
 	remoteAddr := c.Request().RemoteAddr
-
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err == nil && host != "" {
-		return host, nil
+	if ip := ratelimit.ExtractClientIP(remoteAddr); ip != "" && ip != remoteAddr {
+		return ip, nil
 	}
 
 	return c.RealIP(), nil

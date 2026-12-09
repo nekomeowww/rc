@@ -45,6 +45,7 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -379,34 +380,32 @@ func (r *WorkspaceExecReconciler) handleWorkspaceExecLifecycle(ctx context.Conte
 		return result, true, err
 	}
 
-	if controllerutil.ContainsFinalizer(process, executionFinalizer) {
-		if process.Status.Phase.Terminal() {
-			err := r.releaseProcessEnvironment(ctx, process)
-			if err != nil {
-				return ctrl.Result{}, true, err
-			}
-
-			err = r.ensureExecutionCompletedAt(ctx, process)
-			if err != nil {
-				return ctrl.Result{}, true, err
-			}
-
-			result, err := r.expireExecution(ctx, process)
-
-			return result, true, err
-		}
-
-		return ctrl.Result{}, false, nil
-	}
-
-	controllerutil.AddFinalizer(process, executionFinalizer)
-
-	err := r.Update(ctx, process)
+	added, err := reconcilex.EnsureFinalizer(ctx, r.Client, process, executionFinalizer)
 	if err != nil {
 		return ctrl.Result{}, true, fmt.Errorf("add WorkspaceExec finalizer: %w", err)
 	}
 
-	return ctrl.Result{RequeueAfter: time.Millisecond}, true, nil
+	if added {
+		return ctrl.Result{RequeueAfter: time.Millisecond}, true, nil
+	}
+
+	if process.Status.Phase.Terminal() {
+		err := r.releaseProcessEnvironment(ctx, process)
+		if err != nil {
+			return ctrl.Result{}, true, err
+		}
+
+		err = r.ensureExecutionCompletedAt(ctx, process)
+		if err != nil {
+			return ctrl.Result{}, true, err
+		}
+
+		result, err := r.expireExecution(ctx, process)
+
+		return result, true, err
+	}
+
+	return ctrl.Result{}, false, nil
 }
 
 func (r *WorkspaceExecReconciler) finalizeWorkspaceExec(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec) (ctrl.Result, error) {
@@ -460,9 +459,7 @@ func (r *WorkspaceExecReconciler) finalizeWorkspaceExec(ctx context.Context, pro
 		return ctrl.Result{}, err
 	}
 
-	controllerutil.RemoveFinalizer(process, executionFinalizer)
-
-	err = r.Update(ctx, process)
+	_, err = reconcilex.RemoveFinalizer(ctx, r.Client, process, executionFinalizer)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("remove WorkspaceExec finalizer: %w", err)
 	}

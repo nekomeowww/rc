@@ -18,6 +18,7 @@ package rckube
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -25,6 +26,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/failsafe-go/failsafe-go"
+	"github.com/failsafe-go/failsafe-go/retrypolicy"
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 )
@@ -46,13 +50,19 @@ const (
 // run that lasted at least reset starts the next delay from initial again.
 type serviceBackoff struct {
 	initial, max, reset time.Duration
+	jitterFactor        float64
 }
 
-var defaultServiceBackoff = serviceBackoff{
-	initial: time.Second,
-	max:     time.Minute,
-	reset:   time.Minute,
-}
+var (
+	defaultServiceBackoff = serviceBackoff{
+		initial:      time.Second,
+		max:          time.Minute,
+		reset:        time.Minute,
+		jitterFactor: 0.2,
+	}
+	errServiceExited = errors.New("service exited")
+	errServiceReset  = errors.New("service backoff reset")
+)
 
 // WithServices sets the resident processes that Serve starts once it listens
 // and keeps running until it returns. Restart notices go to log.
@@ -131,32 +141,72 @@ func (supervisor *Supervisor) runServices(ctx context.Context, endpoint string) 
 // Always: every exit, successful or not, starts a new run after a delay.
 func (supervisor *Supervisor) keepServiceRunning(ctx context.Context, service processruntime.Service, endpoint string) {
 	backoff := supervisor.serviceBackoff
-	delay := backoff.initial
+	logRestart := func(event failsafe.ExecutionScheduledEvent[string]) {
+		_, _ = fmt.Fprintf(
+			supervisor.serviceLog,
+			"rc-kube: service %s %s; restarting in %s\n",
+			service.Name,
+			event.LastResult(),
+			event.Delay,
+		)
+	}
+
+	retryBuilder := retrypolicy.NewBuilder[string]().
+		WithMaxRetries(-1).
+		WithBackoff(backoff.initial, backoff.max).
+		HandleErrors(errServiceExited).
+		OnRetryScheduled(logRestart)
+	if backoff.jitterFactor > 0 {
+		retryBuilder = retryBuilder.WithJitterFactor(backoff.jitterFactor)
+	}
+
+	policy := retryBuilder.Build()
+
+	resetBuilder := retrypolicy.NewBuilder[string]().
+		WithMaxRetries(1).
+		WithDelay(backoff.initial).
+		HandleErrors(errServiceExited).
+		OnRetryScheduled(logRestart)
+	if backoff.jitterFactor > 0 {
+		resetBuilder = resetBuilder.WithJitterFactor(backoff.jitterFactor)
+	}
+
+	resetPolicy := resetBuilder.Build()
 
 	for ctx.Err() == nil {
-		started := time.Now()
+		var resetOutcome string
 
-		outcome := supervisor.runService(ctx, service, endpoint, started)
+		_, err := failsafe.With(policy).WithContext(ctx).Get(func() (string, error) {
+			started := time.Now()
 
-		if ctx.Err() != nil {
+			outcome := supervisor.runService(ctx, service, endpoint, started)
+			if ctx.Err() != nil {
+				return outcome, ctx.Err()
+			}
+
+			if time.Since(started) >= backoff.reset {
+				resetOutcome = outcome
+				return outcome, errServiceReset
+			}
+
+			return outcome, errServiceExited
+		})
+		if ctx.Err() != nil || !errors.Is(err, errServiceReset) {
 			return
 		}
 
-		if time.Since(started) >= backoff.reset {
-			delay = backoff.initial
-		}
+		// Wait one initial (jittered) delay before starting a fresh backoff
+		// sequence from attempt 1.
+		_, _ = failsafe.With(resetPolicy).WithContext(ctx).Get(func() (string, error) {
+			if resetOutcome != "" {
+				outcome := resetOutcome
+				resetOutcome = ""
 
-		_, _ = fmt.Fprintf(supervisor.serviceLog, "rc-kube: service %s %s; restarting in %s\n", service.Name, outcome, delay)
+				return outcome, errServiceExited
+			}
 
-		timer := time.NewTimer(delay)
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		}
-
-		delay = min(delay*2, backoff.max)
+			return "", nil
+		})
 	}
 }
 

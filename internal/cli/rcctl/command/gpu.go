@@ -66,9 +66,9 @@ func (options *GPUOptions) Resolve(flags *pflag.FlagSet) (*workspacesv1alpha1.Wo
 	}
 
 	if flags.Changed("gpu-vram") {
-		quantity, err := resource.ParseQuantity(options.VRAM)
-		if err != nil || quantity.Sign() <= 0 {
-			return nil, corev1.ResourceRequirements{}, errors.New("parse --gpu-vram: value must be a positive Kubernetes quantity")
+		quantity, err := ParsePositiveSize(options.VRAM)
+		if err != nil {
+			return nil, corev1.ResourceRequirements{}, fmt.Errorf("parse --gpu-vram: %w", err)
 		}
 
 		gpu.Memory = &quantity
@@ -116,9 +116,9 @@ func (options *GPUOptions) Resolve(flags *pflag.FlagSet) (*workspacesv1alpha1.Wo
 }
 
 func positiveWholeQuantity(flag string, value string) (resource.Quantity, error) {
-	quantity, err := resource.ParseQuantity(value)
-	if err != nil || quantity.Sign() <= 0 {
-		return resource.Quantity{}, fmt.Errorf("parse %s: value must be a positive Kubernetes quantity", flag)
+	quantity, err := ParsePositiveSize(value)
+	if err != nil {
+		return resource.Quantity{}, fmt.Errorf("parse %s: %w", flag, err)
 	}
 
 	if _, exact := quantity.AsInt64(); !exact {

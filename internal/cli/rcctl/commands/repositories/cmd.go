@@ -125,8 +125,8 @@ func repositoryListRows(repositories []repositoriesv1alpha1.Repository) []reposi
 
 		rows = append(rows, repositoryListRow{
 			name: repository.Name, ready: meta.IsStatusConditionTrue(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady),
-			remote: valueOrDash(repository.Spec.Remote.URL), ref: valueOrDash(repository.Spec.Ref),
-			volume: valueOrDash(repository.Status.VolumeClaimName), updated: updated,
+			remote: clioutput.ValueOrDash(repository.Spec.Remote.URL), ref: clioutput.ValueOrDash(repository.Spec.Ref),
+			volume: clioutput.ValueOrDash(repository.Status.VolumeClaimName), updated: updated,
 		})
 	}
 
@@ -167,12 +167,4 @@ func repositoryDetailFields(repository *repositoriesv1alpha1.Repository) []cliou
 		{Name: "Last updated", Value: clioutput.OptionalTimestamp(repository.Status.LastUpdatedAt)},
 		{Name: "Conditions", Value: clioutput.Conditions(repository.Status.Conditions)},
 	}
-}
-
-func valueOrDash(value string) string {
-	if value == "" {
-		return "-"
-	}
-
-	return value
 }

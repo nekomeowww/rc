@@ -8,13 +8,14 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
@@ -105,107 +106,69 @@ func setRepositoryStorageReady(
 	claimName string,
 	lastUpdatedAt *metav1.Time,
 ) error {
-	key := client.ObjectKeyFromObject(repository)
+	return reconcilex.PatchStatusOnConflict(
+		ctx,
+		cur,
+		cur.Status(),
+		client.ObjectKeyFromObject(repository),
+		func() *repositoriesv1alpha1.Repository { return new(repositoriesv1alpha1.Repository) },
+		func(current *repositoriesv1alpha1.Repository) (bool, error) {
+			if current.UID != repository.UID || current.Generation != repository.Generation {
+				return false, nil
+			}
 
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		current := new(repositoriesv1alpha1.Repository)
+			before := current.Status.DeepCopy()
 
-		err := cur.Get(ctx, key, current)
-		if err != nil {
-			return client.IgnoreNotFound(err)
-		}
+			current.Status.ObservedGeneration = repository.Generation
+			if claimName != "" {
+				current.Status.VolumeClaimName = claimName
+			}
 
-		if current.UID != repository.UID || current.Generation != repository.Generation {
-			return nil
-		}
+			if lastUpdatedAt != nil {
+				current.Status.LastUpdatedAt = lastUpdatedAt.DeepCopy()
+			}
 
-		before := current.DeepCopy()
+			conditions.Set(&current.Status.Conditions, current.Generation, repositoriesv1alpha1.RepositoryConditionStorageReady, status, reason, message)
 
-		current.Status.ObservedGeneration = repository.Generation
-		if claimName != "" {
-			current.Status.VolumeClaimName = claimName
-		}
-
-		if lastUpdatedAt != nil {
-			current.Status.LastUpdatedAt = lastUpdatedAt.DeepCopy()
-		}
-
-		meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
-			Type:               repositoriesv1alpha1.RepositoryConditionStorageReady,
-			Status:             status,
-			ObservedGeneration: current.Generation,
-			Reason:             reason,
-			Message:            message,
-		})
-
-		if current.Status.ObservedGeneration == before.Status.ObservedGeneration &&
-			current.Status.VolumeClaimName == before.Status.VolumeClaimName &&
-			equality.Semantic.DeepEqual(current.Status.LastUpdatedAt, before.Status.LastUpdatedAt) &&
-			slices.Equal(current.Status.Conditions, before.Status.Conditions) {
-			return nil
-		}
-
-		err = cur.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-		if err != nil {
-			return fmt.Errorf("patch Repository status: %w", err)
-		}
-
-		return nil
-	})
+			return current.Status.ObservedGeneration != before.ObservedGeneration ||
+				current.Status.VolumeClaimName != before.VolumeClaimName ||
+				!equality.Semantic.DeepEqual(current.Status.LastUpdatedAt, before.LastUpdatedAt) ||
+				!slices.Equal(current.Status.Conditions, before.Conditions), nil
+		},
+		reconcilex.WithOptimisticLock(),
+	)
 }
 
 // setRepositorySubmodulesReady records the submodule outcome of a checkout of
 // the captured Repository UID and generation. The condition is removed when
 // the Repository has no submodule policy.
 func setRepositorySubmodulesReady(ctx context.Context, cur client.Client, repository *repositoriesv1alpha1.Repository, failures []string) error {
-	key := client.ObjectKeyFromObject(repository)
+	return reconcilex.PatchStatusOnConflict(
+		ctx,
+		cur,
+		cur.Status(),
+		client.ObjectKeyFromObject(repository),
+		func() *repositoriesv1alpha1.Repository { return new(repositoriesv1alpha1.Repository) },
+		func(current *repositoriesv1alpha1.Repository) (bool, error) {
+			if current.UID != repository.UID || current.Generation != repository.Generation {
+				return false, nil
+			}
 
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		current := new(repositoriesv1alpha1.Repository)
+			before := append([]metav1.Condition(nil), current.Status.Conditions...)
 
-		err := cur.Get(ctx, key, current)
-		if err != nil {
-			return client.IgnoreNotFound(err)
-		}
+			switch {
+			case current.Spec.Submodules == nil:
+				meta.RemoveStatusCondition(&current.Status.Conditions, repositoriesv1alpha1.RepositoryConditionSubmodulesReady)
+			case len(failures) == 0:
+				conditions.Set(&current.Status.Conditions, current.Generation, repositoriesv1alpha1.RepositoryConditionSubmodulesReady, metav1.ConditionTrue, "SubmodulesUpdated", "Every submodule is at its recorded commit")
+			default:
+				conditions.Set(&current.Status.Conditions, current.Generation, repositoriesv1alpha1.RepositoryConditionSubmodulesReady, metav1.ConditionFalse, "SubmoduleUpdateFailed", submoduleFailureMessage(failures))
+			}
 
-		if current.UID != repository.UID || current.Generation != repository.Generation {
-			return nil
-		}
-
-		before := current.DeepCopy()
-
-		switch {
-		case current.Spec.Submodules == nil:
-			meta.RemoveStatusCondition(&current.Status.Conditions, repositoriesv1alpha1.RepositoryConditionSubmodulesReady)
-		case len(failures) == 0:
-			meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
-				Type:               repositoriesv1alpha1.RepositoryConditionSubmodulesReady,
-				Status:             metav1.ConditionTrue,
-				ObservedGeneration: current.Generation,
-				Reason:             "SubmodulesUpdated",
-				Message:            "Every submodule is at its recorded commit",
-			})
-		default:
-			meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
-				Type:               repositoriesv1alpha1.RepositoryConditionSubmodulesReady,
-				Status:             metav1.ConditionFalse,
-				ObservedGeneration: current.Generation,
-				Reason:             "SubmoduleUpdateFailed",
-				Message:            submoduleFailureMessage(failures),
-			})
-		}
-
-		if slices.Equal(current.Status.Conditions, before.Status.Conditions) {
-			return nil
-		}
-
-		err = cur.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-		if err != nil {
-			return fmt.Errorf("patch Repository submodule status: %w", err)
-		}
-
-		return nil
-	})
+			return !slices.Equal(current.Status.Conditions, before), nil
+		},
+		reconcilex.WithOptimisticLock(),
+	)
 }
 
 func submoduleFailureMessage(failures []string) string {

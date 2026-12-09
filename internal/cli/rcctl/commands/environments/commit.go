@@ -28,7 +28,6 @@ import (
 	"os/exec"
 	goruntime "runtime"
 	"strings"
-	"time"
 
 	"github.com/samber/lo"
 	"github.com/spf13/cobra"
@@ -36,7 +35,6 @@ import (
 	"golang.org/x/term"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -44,6 +42,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/cluster"
+	"github.com/nekomeowww/rc/internal/cli/rcctl/command"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/cli/rcctl/progress"
 	workspaceservice "github.com/nekomeowww/rc/internal/cli/rcctl/workspaces"
@@ -227,7 +226,7 @@ func commitEnvironment(
 				"review with --dry-run, then pass --yes", key.Name)
 		}
 
-		accepted, err := confirm(cmd.ErrOrStderr(), prompts, fmt.Sprintf("Commit this EnvSpec to %s? [y/N] ", key.Name))
+		accepted, err := command.PromptConfirm(prompts, cmd.ErrOrStderr(), fmt.Sprintf("Commit this EnvSpec to %s? [y/N] ", key.Name))
 		if err != nil {
 			return err
 		}
@@ -433,7 +432,7 @@ func editEnvSpec(status io.Writer, prompts *bufio.Reader, edit func(string) erro
 			return nil, fmt.Errorf("fprintf: %w", err)
 		}
 
-		again, err := confirm(status, prompts, "Edit it again? [y/N] ")
+		again, err := command.PromptConfirm(prompts, status, "Edit it again? [y/N] ")
 		if err != nil {
 			return nil, err
 		}
@@ -463,22 +462,6 @@ func runEditor(path string) error {
 	}
 
 	return nil
-}
-
-// confirm asks question on status and reports whether the answer read from
-// prompts is yes.
-func confirm(status io.Writer, prompts *bufio.Reader, question string) (bool, error) {
-	_, err := fmt.Fprint(status, question)
-	if err != nil {
-		return false, fmt.Errorf("fprint: %w", err)
-	}
-
-	answer, err := prompts.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return false, fmt.Errorf("read answer: %w", err)
-	}
-
-	return lo.Contains([]string{"y", "yes"}, strings.ToLower(strings.TrimSpace(answer))), nil
 }
 
 // writePendingCommit creates or replaces the pending commit ConfigMap of
@@ -553,7 +536,7 @@ func requestCommit(ctx context.Context, kube client.Client, key client.ObjectKey
 func waitCommitted(ctx context.Context, kube client.Client, key client.ObjectKey, requested int64) (int64, error) {
 	var revision int64
 
-	err := wait.PollUntilContextCancel(ctx, 300*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+	err := command.WaitUntil(ctx, command.DefaultPollInterval, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.WorkspaceEnvironment)
 
 		err := kube.Get(ctx, key, current)

@@ -17,21 +17,17 @@ limitations under the License.
 package gateway
 
 import (
-	"context"
-	"fmt"
-	"io"
-	"net"
 	"time"
 
 	"github.com/maypok86/otter/v2"
 	"golang.org/x/time/rate"
+
+	"github.com/nekomeowww/rc/pkg/ratelimit"
 )
 
 const (
 	ipLimiterMaxEntries = 4096
 	ipLimiterIdleTTL    = 5 * time.Minute
-	minBandwidthBurst   = 64 * 1024
-	maxBandwidthBurst   = 4 * 1024 * 1024
 )
 
 // funcClock adapts a testable now func() time.Time to otter.Clock without
@@ -90,7 +86,7 @@ func (l *ipRateLimiter) Allow(remoteAddr string) bool {
 		return true
 	}
 
-	ip := extractClientIP(remoteAddr)
+	ip := ratelimit.ExtractClientIP(remoteAddr)
 	now := l.now()
 
 	lim, ok := l.entries.GetIfPresent(ip)
@@ -100,75 +96,4 @@ func (l *ipRateLimiter) Allow(remoteAddr string) bool {
 	}
 
 	return lim.AllowN(now, 1)
-}
-
-func extractClientIP(remoteAddr string) string {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err == nil && host != "" {
-		return host
-	}
-
-	return remoteAddr
-}
-
-func newBandwidthLimiter(bytesPerSec int64) *rate.Limiter {
-	if bytesPerSec <= 0 {
-		return nil
-	}
-
-	burst := min(max(int(bytesPerSec/4), minBandwidthBurst), maxBandwidthBurst)
-	if int64(burst) > bytesPerSec {
-		burst = int(bytesPerSec)
-	}
-
-	burst = max(burst, 1)
-
-	return rate.NewLimiter(rate.Limit(bytesPerSec), burst)
-}
-
-type throttledWriter struct {
-	ctx     context.Context
-	w       io.Writer
-	limiter *rate.Limiter
-}
-
-func wrapThrottledWriter(ctx context.Context, w io.Writer, limiter *rate.Limiter) io.Writer {
-	if limiter == nil || w == nil {
-		return w
-	}
-
-	return &throttledWriter{
-		ctx:     ctx,
-		w:       w,
-		limiter: limiter,
-	}
-}
-
-func (t *throttledWriter) Write(val []byte) (int, error) {
-	burst := t.limiter.Burst()
-	total := 0
-
-	for len(val) > 0 {
-		chunk := val
-		if len(chunk) > burst {
-			chunk = chunk[:burst]
-		}
-
-		err := t.limiter.WaitN(t.ctx, len(chunk))
-		if err != nil {
-			return total, fmt.Errorf("wait n: %w", err)
-		}
-
-		n, err := t.w.Write(chunk)
-
-		total += n
-
-		if err != nil {
-			return total, fmt.Errorf("write: %w", err)
-		}
-
-		val = val[n:]
-	}
-
-	return total, nil
 }

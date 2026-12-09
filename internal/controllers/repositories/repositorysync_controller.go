@@ -9,13 +9,14 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -88,13 +89,9 @@ func (r *RepositorySyncReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return r.expire(ctx, request, terminal)
 	}
 
-	if !controllerutil.ContainsFinalizer(request, repositoryOperationFinalizer) {
-		controllerutil.AddFinalizer(request, repositoryOperationFinalizer)
-
-		err := r.Update(ctx, request)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("update: %w", err)
-		}
+	_, err = reconcilex.EnsureFinalizer(ctx, r.Client, request, repositoryOperationFinalizer)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 
 	repository := new(repositoriesv1alpha1.Repository)
@@ -331,37 +328,34 @@ func (r *RepositorySyncReconciler) setParent(ctx context.Context, request *repos
 }
 
 func (r *RepositorySyncReconciler) setResult(ctx context.Context, request *repositoriesv1alpha1.RepositorySync, status metav1.ConditionStatus, reason, message string, completed *metav1.Time) error {
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		current := new(repositoriesv1alpha1.RepositorySync)
+	return reconcilex.PatchStatusOnConflict(
+		ctx,
+		r.Client,
+		r.Status(),
+		client.ObjectKeyFromObject(request),
+		func() *repositoriesv1alpha1.RepositorySync { return new(repositoriesv1alpha1.RepositorySync) },
+		func(current *repositoriesv1alpha1.RepositorySync) (bool, error) {
+			if condition := meta.FindStatusCondition(current.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded); condition != nil && condition.Status != metav1.ConditionUnknown {
+				return false, nil
+			}
 
-		err := r.Get(ctx, client.ObjectKeyFromObject(request), current)
-		if err != nil {
-			return fmt.Errorf("get: %w", err)
-		}
+			before := current.Status.DeepCopy()
+			current.Status.JobName = request.Status.JobName
+			current.Status.RepositoryGeneration = request.Status.RepositoryGeneration
+			current.Status.RepositoryUID = request.Status.RepositoryUID
+			current.Status.Commit = request.Status.Commit
 
-		if condition := meta.FindStatusCondition(current.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded); condition != nil && condition.Status != metav1.ConditionUnknown {
-			return nil
-		}
+			current.Status.CompletedAt = completed
 
-		before := current.DeepCopy()
-		current.Status.JobName = request.Status.JobName
-		current.Status.RepositoryGeneration = request.Status.RepositoryGeneration
-		current.Status.RepositoryUID = request.Status.RepositoryUID
-		current.Status.Commit = request.Status.Commit
+			if status != metav1.ConditionUnknown && completed == nil {
+				now := metav1.Now()
+				current.Status.CompletedAt = &now
+			}
 
-		current.Status.CompletedAt = completed
+			conditions.Set(&current.Status.Conditions, current.Generation, repositoriesv1alpha1.RepositorySyncConditionSucceeded, status, reason, message)
 
-		if status != metav1.ConditionUnknown && completed == nil {
-			now := metav1.Now()
-			current.Status.CompletedAt = &now
-		}
-
-		meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{Type: repositoriesv1alpha1.RepositorySyncConditionSucceeded, Status: status, Reason: reason, Message: message, ObservedGeneration: current.Generation})
-
-		if equality.Semantic.DeepEqual(before.Status, current.Status) {
-			return nil
-		}
-
-		return r.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-	})
+			return !equality.Semantic.DeepEqual(*before, current.Status), nil
+		},
+		reconcilex.WithOptimisticLock(),
+	)
 }

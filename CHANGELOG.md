@@ -1,0 +1,18 @@
+# Changelog
+
+## [0.35.0](https://github.com/nekomeowww/rc/compare/v0.34.2...v0.35.0) (2026-12-09)
+
+
+### Features
+
+* **workspaces:** add on-demand Docker daemon (DinD sidecar) support ([#293](https://github.com/nekomeowww/rc/issues/293)) ([faf9470](https://github.com/nekomeowww/rc/commit/faf947022e7a7e8ab9600cf2a0934415a397aaa5))
+* **workspaces:** support in-place Pod resize and online PVC expansion ([#286](https://github.com/nekomeowww/rc/issues/286)) ([2b11ffe](https://github.com/nekomeowww/rc/commit/2b11ffef7c11c7716f809de76ca42d3cc8fc7cb3))
+
+
+### Bug Fixes
+
+* **deps:** update deps.dev/util/semver digest to 8151369 ([#296](https://github.com/nekomeowww/rc/issues/296)) ([208356d](https://github.com/nekomeowww/rc/commit/208356d11bf62defecf3f21018a74b96ae72f194))
+* **deps:** update module github.com/jedib0t/go-pretty/v6 to v6.9.5 ([#299](https://github.com/nekomeowww/rc/issues/299)) ([d07a35d](https://github.com/nekomeowww/rc/commit/d07a35d83b3ebe4dcba25c3bccde437c7e66b88c))
+* **deps:** update onsi test dependencies ([#300](https://github.com/nekomeowww/rc/issues/300)) ([cd287e3](https://github.com/nekomeowww/rc/commit/cd287e375d5ef3a9bf717c1bfdba22fcc5eddbe8))
+* **safety:** redact secret values from step errors and malformed env errors ([#304](https://github.com/nekomeowww/rc/issues/304)) ([6fba70c](https://github.com/nekomeowww/rc/commit/6fba70cd5c58678450400f4369dcc795f36480b7))
+* **safety:** replace environment-specific and private identifiers ([#303](https://github.com/nekomeowww/rc/issues/303)) ([1f6bd18](https://github.com/nekomeowww/rc/commit/1f6bd183664329e0e3a5b03924bc1006991d6b7b))

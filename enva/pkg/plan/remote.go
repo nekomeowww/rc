@@ -74,7 +74,8 @@ func ReadRemote(dir string) (string, error) {
 		return normalizeRemote(strings.Trim(strings.TrimSpace(value), `"`)), nil
 	}
 
-	if err := scanner.Err(); err != nil {
+	err = scanner.Err()
+	if err != nil {
 		return "", fmt.Errorf("read git config: %w", err)
 	}
 

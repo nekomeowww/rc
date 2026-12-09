@@ -43,11 +43,11 @@ import (
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
-func startTestExecdServer(t *testing.T) (baseURL string, client *http.Client, supervisor *rckube.Supervisor, workspaceDir string) {
+func startTestExecdServer(t *testing.T) (string, *http.Client, *rckube.Supervisor, string) {
 	t.Helper()
 	tmp := t.TempDir()
 	homeDir := filepath.Join(tmp, "home")
-	workspaceDir = filepath.Join(tmp, "workspace")
+	workspaceDir := filepath.Join(tmp, "workspace")
 	stateDir := filepath.Join(tmp, "state")
 	runDir := filepath.Join(tmp, "run")
 
@@ -62,7 +62,7 @@ func startTestExecdServer(t *testing.T) (baseURL string, client *http.Client, su
 	gwSrc := ca.CreateX509Source(t, gwID)
 	wsSrc := ca.CreateX509Source(t, wsID)
 
-	supervisor = rckube.NewSupervisor(stateDir, 2*time.Second, rckube.WithRoots(homeDir, workspaceDir, runDir))
+	supervisor := rckube.NewSupervisor(stateDir, 2*time.Second, rckube.WithRoots(homeDir, workspaceDir, runDir))
 	t.Cleanup(supervisor.Shutdown)
 
 	srv := execdhttp.NewServer(supervisor, homeDir, workspaceDir, "agent")
@@ -87,7 +87,7 @@ func startTestExecdServer(t *testing.T) (baseURL string, client *http.Client, su
 	})
 
 	tlsCfg := providerspiffe.MTLSClientConfig(gwSrc, wsID, nil)
-	client = &http.Client{
+	client := &http.Client{
 		Transport: &http.Transport{
 			TLSClientConfig:   tlsCfg,
 			ForceAttemptHTTP2: true,

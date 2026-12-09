@@ -39,7 +39,8 @@ func (environment EnvironmentActivation) Validate() error {
 		return fmt.Errorf("environment name %q is invalid: %s", environment.Name, problems[0])
 	}
 
-	if err := environment.Activation.Validate(); err != nil {
+	err := environment.Activation.Validate()
+	if err != nil {
 		return fmt.Errorf("environment %s: %w", environment.Name, err)
 	}
 

@@ -65,7 +65,8 @@ func (options *Options) Validate(allowWide bool) error {
 // PrintList renders a list as a compact table, a wide table, or the original
 // Kubernetes object in a structured format.
 func (options *Options) PrintList(writer io.Writer, object runtime.Object, scheme *runtime.Scheme, table Table) error {
-	if err := options.Validate(true); err != nil {
+	err := options.Validate(true)
+	if err != nil {
 		return err
 	}
 
@@ -84,7 +85,8 @@ func (options *Options) PrintDetails(
 	scheme *runtime.Scheme,
 	fields []Field,
 ) error {
-	if err := options.Validate(false); err != nil {
+	err := options.Validate(false)
+	if err != nil {
 		return err
 	}
 
@@ -98,7 +100,8 @@ func (options *Options) PrintDetails(
 // PrintValueDetails renders a non-Kubernetes result as a detailed view or in a
 // structured format. The fields must derive from value.
 func (options *Options) PrintValueDetails(writer io.Writer, value any, fields []Field) error {
-	if err := options.Validate(false); err != nil {
+	err := options.Validate(false)
+	if err != nil {
 		return err
 	}
 
@@ -112,7 +115,8 @@ func (options *Options) PrintValueDetails(writer io.Writer, value any, fields []
 // PrintValue renders a non-Kubernetes result using the same structured formats
 // and table layout as resource commands. The table must derive from value.
 func (options *Options) PrintValue(writer io.Writer, value any, table Table) error {
-	if err := options.Validate(true); err != nil {
+	err := options.Validate(true)
+	if err != nil {
 		return err
 	}
 
@@ -128,7 +132,8 @@ func (options *Options) isStructured() bool {
 }
 
 func (options *Options) writeObject(writer io.Writer, object runtime.Object, scheme *runtime.Scheme) error {
-	if err := restoreTypeMetadata(object, scheme); err != nil {
+	err := restoreTypeMetadata(object, scheme)
+	if err != nil {
 		return err
 	}
 
@@ -159,7 +164,8 @@ func (options *Options) writeValue(writer io.Writer, object any) error {
 
 	terminated = append(terminated, '\n')
 
-	if _, err := writer.Write(terminated); err != nil {
+	_, err = writer.Write(terminated)
+	if err != nil {
 		return fmt.Errorf("write %s output: %w", options.Format, err)
 	}
 

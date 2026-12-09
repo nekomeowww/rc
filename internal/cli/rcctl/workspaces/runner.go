@@ -111,12 +111,13 @@ func (runner *Runner) Prepare(ctx context.Context, request RunRequest) (RunTarge
 		workspaceName = request.DefaultWorkspace
 	}
 
-	if workspaceName != "" {
+	if workspaceName != "" { //nolint:nestif // legacy multi-step branch
 		workspace := new(workspacesv1alpha1.Workspace)
 
 		key := client.ObjectKey{Name: workspaceName, Namespace: request.Namespace}
 
-		if err := runner.Client.Get(ctx, key, workspace); err != nil {
+		err := runner.Client.Get(ctx, key, workspace)
+		if err != nil {
 			if apierrors.IsNotFound(err) {
 				return RunTarget{}, fmt.Errorf("workspace %q does not exist", workspaceName)
 			}
@@ -140,7 +141,8 @@ func (runner *Runner) Prepare(ctx context.Context, request RunRequest) (RunTarge
 			return RunTarget{}, fmt.Errorf("workspace %q is not Ready", workspaceName)
 		}
 
-		if err := runner.validateExistingTarget(ctx, workspace, request); err != nil {
+		err = runner.validateExistingTarget(ctx, workspace, request)
+		if err != nil {
 			return RunTarget{}, err
 		}
 
@@ -180,7 +182,8 @@ func (runner *Runner) validateExistingTarget(ctx context.Context, workspace *wor
 
 			key := client.ObjectKey{Name: mount.WorktreeRef.Name, Namespace: workspace.Namespace}
 
-			if err := runner.Client.Get(ctx, key, worktree); err != nil {
+			err := runner.Client.Get(ctx, key, worktree)
+			if err != nil {
 				return fmt.Errorf("get Workspace mounted Worktree %q: %w", mount.WorktreeRef.Name, err)
 			}
 
@@ -291,6 +294,7 @@ func (runner *Runner) workspaceName(request RunRequest) string {
 	return nameGenerator(prefix)
 }
 
+//nolint:nonamedreturns // returnedErr is checked in defer cleanup
 func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (target RunTarget, returnedErr error) {
 	workspaceName := runner.workspaceName(request)
 
@@ -308,7 +312,8 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 
 		key := client.ObjectKey{Name: environmentName, Namespace: request.Namespace}
 
-		if err := runner.Client.Get(ctx, key, environment); err != nil {
+		err := runner.Client.Get(ctx, key, environment)
+		if err != nil {
 			return RunTarget{}, fmt.Errorf("get WorkspaceEnvironment %q: %w", environmentName, err)
 		}
 
@@ -345,7 +350,8 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 
 		key := client.ObjectKey{Name: source.Name, Namespace: request.Namespace}
 
-		if err := runner.Client.Get(ctx, key, repository); err != nil {
+		err := runner.Client.Get(ctx, key, repository)
+		if err != nil {
 			return RunTarget{}, fmt.Errorf("get Repository %q: %w", source.Name, err)
 		}
 
@@ -384,7 +390,8 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 
 		key := client.ObjectKey{Name: source.Name, Namespace: request.Namespace}
 
-		if err := runner.Client.Get(ctx, key, worktree); err != nil {
+		err := runner.Client.Get(ctx, key, worktree)
+		if err != nil {
 			return RunTarget{}, fmt.Errorf("get Worktree %q: %w", source.Name, err)
 		}
 
@@ -454,11 +461,13 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 		workspace.Spec.CredentialRefs = append(workspace.Spec.CredentialRefs, workspacesv1alpha1.LocalReference{Name: name})
 	}
 
-	if err := runner.preflightTarget(ctx, workspace, generatedWorktrees); err != nil {
+	err := runner.preflightTarget(ctx, workspace, generatedWorktrees)
+	if err != nil {
 		return RunTarget{}, err
 	}
 
-	if err := runner.Client.Create(ctx, workspace); err != nil {
+	err = runner.Client.Create(ctx, workspace)
+	if err != nil {
 		return RunTarget{}, fmt.Errorf("create Workspace %q: %w", workspace.Name, err)
 	}
 
@@ -467,7 +476,8 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 	for _, worktree := range generatedWorktrees {
 		worktrees.InitializeGenerated(workspace, worktree)
 
-		if err := runner.Client.Create(ctx, worktree); err != nil {
+		err := runner.Client.Create(ctx, worktree)
+		if err != nil {
 			return RunTarget{}, fmt.Errorf("create generated Worktree %q: %w", worktree.Name, err)
 		}
 
@@ -481,13 +491,15 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 // runtime, so an occupied generated Worktree claim cannot leave a Workspace.
 func (runner *Runner) preflightTarget(ctx context.Context, workspace *workspacesv1alpha1.Workspace, targets []*repositoriesv1alpha1.Worktree) error {
 	if workspace.Spec.OS != rcplatform.Darwin {
-		if err := volumeclaim.Preflight(ctx, runner.Client, workspace, volumeclaim.WorkspaceHome, 0); err != nil {
+		err := volumeclaim.Preflight(ctx, runner.Client, workspace, volumeclaim.WorkspaceHome, 0)
+		if err != nil {
 			return err
 		}
 	}
 
 	for _, worktree := range targets {
-		if err := volumeclaim.Preflight(ctx, runner.Client, worktree, volumeclaim.Worktree, 0); err != nil {
+		err := volumeclaim.Preflight(ctx, runner.Client, worktree, volumeclaim.Worktree, 0)
+		if err != nil {
 			return err
 		}
 	}
@@ -502,13 +514,15 @@ func (runner *Runner) rollbackTarget(ctx context.Context, workspace *workspacesv
 
 	cleanupContext := context.WithoutCancel(ctx)
 	if workspace != nil {
-		if err := runner.Client.Delete(cleanupContext, workspace); err != nil && !apierrors.IsNotFound(err) {
+		err := runner.Client.Delete(cleanupContext, workspace)
+		if err != nil && !apierrors.IsNotFound(err) {
 			cause = errors.Join(cause, fmt.Errorf("delete Workspace %q after preparation failed: %w", workspace.Name, err))
 		}
 	}
 
 	for _, worktree := range targets {
-		if err := runner.Client.Delete(cleanupContext, worktree); err != nil && !apierrors.IsNotFound(err) {
+		err := runner.Client.Delete(cleanupContext, worktree)
+		if err != nil && !apierrors.IsNotFound(err) {
 			cause = errors.Join(cause, fmt.Errorf("delete generated Worktree %q after preparation failed: %w", worktree.Name, err))
 		}
 	}
@@ -539,7 +553,9 @@ func normalizedMount(source MountRequest) (string, string, error) {
 
 func GenerateSortableName(prefix string) string {
 	random := make([]byte, 4)
-	if _, err := rand.Read(random); err != nil {
+
+	_, err := rand.Read(random)
+	if err != nil {
 		panic(fmt.Sprintf("read cryptographic randomness: %v", err))
 	}
 

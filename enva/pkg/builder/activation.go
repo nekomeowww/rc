@@ -140,7 +140,9 @@ func ReadActivation(
 		}
 
 		dir := filepath.Join(cmp.Or(cfg.root, "/"), filepath.FromSlash(ov.MountPathOrDefault()))
-		if _, err := os.Stat(dir); err != nil {
+
+		_, err := os.Stat(dir)
+		if err != nil {
 			warnings = append(warnings, fmt.Sprintf(
 				"overlay %s: %s is not installed here, so its activation is left out",
 				ov.Name,
@@ -218,7 +220,8 @@ func FindToolsDir(toolsDir, tool string) string {
 		return ""
 	}
 
-	if _, err := exec.LookPath(filepath.Join(toolsDir, tool)); err == nil {
+	_, err := exec.LookPath(filepath.Join(toolsDir, tool))
+	if err == nil {
 		return toolsDir
 	}
 

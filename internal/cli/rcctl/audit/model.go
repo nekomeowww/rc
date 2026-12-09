@@ -18,7 +18,7 @@ import (
 type Policy struct {
 	UnusedFor     time.Duration `json:"unusedFor"`
 	UnhealthyFor  time.Duration `json:"unhealthyFor"`
-	LargePVCBytes int64         `json:"largePVCBytes"`
+	LargePVCBytes int64         `json:"largePVCBytes"` //nolint:tagliatelle // PVC initialism
 }
 
 // DefaultPolicy retains recent activity for seven days and diagnoses unhealthy
@@ -117,7 +117,7 @@ type Summary struct {
 	Resources          int   `json:"resources"`
 	TerminalRecords    int   `json:"terminalRecords"`
 	PVCRequestedBytes  int64 `json:"pvcRequestedBytes"`
-	UnknownPVCRequests int   `json:"unknownPVCRequests"`
+	UnknownPVCRequests int   `json:"unknownPVCRequests"` //nolint:tagliatelle // PVC initialism
 }
 
 func summarize(inventory Inventory) Summary {

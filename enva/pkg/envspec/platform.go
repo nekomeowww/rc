@@ -14,9 +14,9 @@ import (
 // arch, not architecture, and adds libc and CUDA constraints. Use ToOCI to
 // convert it to the OCI form.
 type PlatformSpec struct {
-	OS            OS     `json:"os,omitempty" yaml:"os,omitempty"`
-	Arch          Arch   `json:"arch" yaml:"arch"`
-	Libc          string `json:"libc,omitempty" yaml:"libc,omitempty"`
+	OS            OS     `json:"os,omitempty"            yaml:"os,omitempty"`
+	Arch          Arch   `json:"arch"                    yaml:"arch"`
+	Libc          string `json:"libc,omitempty"          yaml:"libc,omitempty"`
 	CUDADriverMin string `json:"cudaDriverMin,omitempty" yaml:"cudaDriverMin,omitempty"`
 }
 

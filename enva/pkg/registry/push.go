@@ -84,7 +84,9 @@ func (c *Client) AppendAndPush(ctx context.Context, req PushRequest) (string, er
 
 	// The layer takes the media type family of the base manifest.
 	layerType := types.DockerLayer
-	if mt, err := base.MediaType(); err == nil && mt == types.OCIManifestSchema1 {
+
+	mt, err := base.MediaType()
+	if err == nil && mt == types.OCIManifestSchema1 {
 		layerType = types.OCILayer
 	}
 
@@ -167,7 +169,8 @@ func (c *Client) AppendAndPush(ctx context.Context, req PushRequest) (string, er
 		writeOpts = append(writeOpts, remote.WithProgress(updates))
 	}
 
-	if err := remote.Write(targetRef, img, writeOpts...); err != nil {
+	err = remote.Write(targetRef, img, writeOpts...)
+	if err != nil {
 		return "", fmt.Errorf("push %q: %w", req.TargetRef, err)
 	}
 

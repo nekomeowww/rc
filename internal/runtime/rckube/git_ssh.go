@@ -44,7 +44,9 @@ func configureWindowsGitSSH(environment map[string]string, runtimeDirectory stri
 	}
 
 	configPath := filepath.Join(runtimeDirectory, "git-ssh.conf")
-	if err := os.WriteFile(configPath, []byte(config.String()), 0o600); err != nil {
+
+	err := os.WriteFile(configPath, []byte(config.String()), 0o600)
+	if err != nil {
 		return fmt.Errorf("write Git SSH credential configuration: %w", err)
 	}
 	// Git interprets GIT_SSH_COMMAND with a shell, including on Windows.

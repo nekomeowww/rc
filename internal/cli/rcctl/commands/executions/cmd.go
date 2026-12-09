@@ -205,7 +205,8 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 			return err
 		}
 
-		if err := workspaceservice.ValidateNPMRegistryEnvironmentConflicts(files, options.environmentVars, registryEnvironment); err != nil {
+		err := workspaceservice.ValidateNPMRegistryEnvironmentConflicts(files, options.environmentVars, registryEnvironment)
+		if err != nil {
 			return err
 		}
 
@@ -329,18 +330,22 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 		cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 30*time.Second)
 		defer cancel()
 
-		if err := client.IgnoreNotFound(clusterClient.Kube.Delete(cleanupContext, target.Workspace)); err != nil {
+		err := client.IgnoreNotFound(clusterClient.Kube.Delete(cleanupContext, target.Workspace))
+		if err != nil {
 			returnedErr = errors.Join(returnedErr, fmt.Errorf("delete new Workspace %q: %w", target.Workspace.Name, err))
 		}
 	}()
 
 	if target.Created {
-		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), runLifecycleNotice(target.Workspace)); err != nil {
+		_, err := fmt.Fprintln(cmd.ErrOrStderr(), runLifecycleNotice(target.Workspace))
+		if err != nil {
 			return err
 		}
 
 		indicator := progress.Start(cmd.ErrOrStderr(), "preparing Workspace...")
-		if err := waitWorkspaceReady(cmd.Context(), clusterClient.Kube, target.Workspace); err != nil {
+
+		err = waitWorkspaceReady(cmd.Context(), clusterClient.Kube, target.Workspace)
+		if err != nil {
 			indicator.Stop()
 			return err
 		}
@@ -375,7 +380,8 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 
 	cleanupTemporaryOnReturn = false
 
-	if _, err := fmt.Fprintln(cmd.ErrOrStderr(), process.Name); err != nil {
+	_, err = fmt.Fprintln(cmd.ErrOrStderr(), process.Name)
+	if err != nil {
 		return err
 	}
 
@@ -393,7 +399,8 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 	}
 
 	if ready.Status.Phase.Terminal() {
-		if err := processClient.Logs(cmd.Context(), ready, cmd.OutOrStdout(), cmd.ErrOrStderr()); err != nil {
+		err := processClient.Logs(cmd.Context(), ready, cmd.OutOrStdout(), cmd.ErrOrStderr())
+		if err != nil {
 			return err
 		}
 	} else {
@@ -407,7 +414,8 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 			streams.Input, streams.CloseInputOnEOF = cmd.InOrStdin(), true
 		}
 
-		if err := processClient.Attach(cmd.Context(), ready, streams); err != nil && cmd.Context().Err() == nil {
+		err := processClient.Attach(cmd.Context(), ready, streams)
+		if err != nil && cmd.Context().Err() == nil {
 			return err
 		}
 	}
@@ -432,7 +440,8 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 // targetRequest translates CLI creation intent once, before any cluster access.
 // It preserves the legacy explicit --rm=false form alongside --retain.
 func (options runOptions) targetRequest(flags *pflag.FlagSet) (workspaceservice.RunRequest, error) {
-	if err := options.lifecycle.Validate(); err != nil {
+	err := options.lifecycle.Validate()
+	if err != nil {
 		return workspaceservice.RunRequest{}, err
 	}
 
@@ -512,7 +521,9 @@ func selectAgentCredentials(ctx context.Context, kubeClient client.Client, names
 
 		for _, name := range explicit {
 			credential := new(configsv1alpha1.AgentCredential)
-			if err := kubeClient.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, credential); err != nil {
+
+			err := kubeClient.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, credential)
+			if err != nil {
 				return nil, "", "", fmt.Errorf("get AgentCredential %q: %w", name, err)
 			}
 
@@ -535,7 +546,9 @@ func selectAgentCredentials(ctx context.Context, kubeClient client.Client, names
 	}
 
 	list := new(configsv1alpha1.AgentCredentialList)
-	if err := kubeClient.List(ctx, list, client.InNamespace(namespace)); err != nil {
+
+	err := kubeClient.List(ctx, list, client.InNamespace(namespace))
+	if err != nil {
 		return nil, "", "", fmt.Errorf("list compatible AgentCredentials: %w", err)
 	}
 
@@ -584,7 +597,9 @@ func resolveWorktrees(ctx context.Context, kubeClient client.Client, namespace s
 		}
 
 		worktree := new(repositoriesv1alpha1.Worktree)
-		if err := kubeClient.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, worktree); err != nil {
+
+		err := kubeClient.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, worktree)
+		if err != nil {
 			return nil, fmt.Errorf("get Worktree %q: %w", name, err)
 		}
 
@@ -617,7 +632,9 @@ func temporaryStorage(options runOptions) (*workspacesv1alpha1.PersistentStorage
 func waitWorkspaceReady(ctx context.Context, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace) error {
 	return wait.PollUntilContextCancel(ctx, 300*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.Workspace)
-		if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current); err != nil {
+
+		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)
+		if err != nil {
 			return false, err
 		}
 
@@ -657,7 +674,9 @@ func newAttachCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			streams := workspaceservice.AttachStreams{Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(), ErrorOutput: cmd.ErrOrStderr()}
-			if err := processClient.Attach(cmd.Context(), process, streams); err != nil {
+
+			err = processClient.Attach(cmd.Context(), process, streams)
+			if err != nil {
 				return fmt.Errorf("cannot connect to original WorkspaceExec %s: %w", process.Name, err)
 			}
 
@@ -715,7 +734,8 @@ func newStopCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
-			if err := processClient.Stop(cmd.Context(), process); err != nil {
+			err = processClient.Stop(cmd.Context(), process)
+			if err != nil {
 				return err
 			}
 
@@ -757,7 +777,8 @@ func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "ps", Short: "List running processes", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := options.output.Validate(true); err != nil {
+			err := options.output.Validate(true)
+			if err != nil {
 				return err
 			}
 
@@ -778,7 +799,8 @@ func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			for _, warning := range warnings {
-				if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", warning); err != nil {
+				_, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", warning)
+				if err != nil {
 					return err
 				}
 			}
@@ -807,7 +829,8 @@ func newInspectCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "inspect ID", Short: "Show a process record", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := options.Validate(false); err != nil {
+			err := options.Validate(false)
+			if err != nil {
 				return err
 			}
 

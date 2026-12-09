@@ -252,7 +252,9 @@ func (fixture *environmentFixture) awaitNewBuild(environment *workspacesv1alpha1
 		fixture.reconcile(environment)
 
 		pod := new(corev1.Pod)
-		if err := k8sClient.Get(ctx, types.NamespacedName{Name: environmentBuildName(environment.Name), Namespace: fixture.namespace}, pod); err != nil {
+
+		err := k8sClient.Get(ctx, types.NamespacedName{Name: environmentBuildName(environment.Name), Namespace: fixture.namespace}, pod)
+		if err != nil {
 			return ""
 		}
 
@@ -654,7 +656,9 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		fixture.reconcile(environment)
 		// Stand in for the PVC protection controller, which envtest lacks.
 		claim := new(corev1.PersistentVolumeClaim)
-		if err := k8sClient.Get(ctx, types.NamespacedName{Name: "environment-step-build-1", Namespace: fixture.namespace}, claim); err == nil {
+
+		err := k8sClient.Get(ctx, types.NamespacedName{Name: "environment-step-build-1", Namespace: fixture.namespace}, claim)
+		if err == nil {
 			claim.Finalizers = nil
 			Expect(k8sClient.Update(ctx, claim)).To(Succeed())
 		}

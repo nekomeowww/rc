@@ -119,11 +119,14 @@ func (r *overlayRunner) run(_ context.Context, s step.Step, _ []string, out io.W
 
 	for rel, body := range r.files[s.Name] {
 		p := filepath.Join(r.root, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+
+		err := os.MkdirAll(filepath.Dir(p), 0o755)
+		if err != nil {
 			return err
 		}
 
-		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		err = os.WriteFile(p, []byte(body), 0o755)
+		if err != nil {
 			return err
 		}
 	}

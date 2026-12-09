@@ -75,7 +75,8 @@ func (r ApplyResult) Report() report.ApplyResult {
 //
 // opts.Only limits the replay to system or to the rest.
 func (b *Builder) Apply(ctx context.Context, opts Options) (*ApplyResult, error) {
-	if err := opts.Spec.Validate(); err != nil {
+	err := opts.Spec.Validate()
+	if err != nil {
 		return nil, fmt.Errorf("validate envspec: %w", err)
 	}
 
@@ -123,7 +124,9 @@ func (b *Builder) Apply(ctx context.Context, opts Options) (*ApplyResult, error)
 	}
 
 	result := &ApplyResult{}
-	if err := b.apply(ctx, opts, result); err != nil {
+
+	err = b.apply(ctx, opts, result)
+	if err != nil {
 		result.Error = err.Error()
 		result.Cancelled = ctx.Err() != nil
 
@@ -154,7 +157,8 @@ func (b *Builder) apply(ctx context.Context, opts Options, result *ApplyResult) 
 	}
 
 	if opts.Spec.UserSpace != nil {
-		if err := writeUserFiles(opts, opts.Spec.UserSpace.Files); err != nil {
+		err := writeUserFiles(opts, opts.Spec.UserSpace.Files)
+		if err != nil {
 			return err
 		}
 
@@ -167,7 +171,9 @@ func (b *Builder) apply(ctx context.Context, opts Options, result *ApplyResult) 
 		// Setup steps and overlays run with the tools, as a shell of the
 		// environment does.
 		opts.StepEnv = activate(opts.StepEnv, activation)
-		if err := applySetup(ctx, opts, progress, opts.Spec.UserSpace.Setup, result); err != nil {
+
+		err = applySetup(ctx, opts, progress, opts.Spec.UserSpace.Setup, result)
+		if err != nil {
 			return err
 		}
 	}
@@ -259,7 +265,8 @@ func applyTools(
 	}
 	// mise runs in the scratch directory, which a config may name without
 	// creating it.
-	if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
+	err = os.MkdirAll(opts.OutputDir, 0o755)
+	if err != nil {
 		return nil, fmt.Errorf("userSpace.tools: create scratch dir: %w", err)
 	}
 
@@ -396,7 +403,8 @@ func (b *Builder) applyOverlays(
 			return fmt.Errorf("overlay %s: mount path %q: %w", ov.Name, ov.MountPathOrDefault(), err)
 		}
 
-		if err := writeOverlayFiles(dir, ov, ob.Files(ov)); err != nil {
+		err = writeOverlayFiles(dir, ov, ob.Files(ov))
+		if err != nil {
 			return err
 		}
 		// The tool comes from the tools directory where it is mounted,
@@ -444,7 +452,8 @@ func (b *Builder) applyOverlays(
 // the tools of the tools directory may not trust the host's CA store, and
 // on hosts without the tools directory they use the host's own.
 func readCABundleEnv(opts Options) map[string]string {
-	if _, err := os.Stat(opts.CABundleFile); err != nil {
+	_, err := os.Stat(opts.CABundleFile)
+	if err != nil {
 		return nil
 	}
 
@@ -462,20 +471,25 @@ func writeUserFiles(opts Options, files []envspec.InlineFile) error {
 			return fmt.Errorf("write %s: %w", f.Path, err)
 		}
 
-		if _, err := os.Lstat(p); err == nil && !f.Overwrite {
+		_, err = os.Lstat(p)
+		if err == nil && !f.Overwrite {
 			continue
 		}
 		// Validate checked that the mode parses.
 		mode, _ := strconv.ParseUint(cmp.Or(f.Mode, envspec.DefaultInlineFileMode), 8, 32)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+
+		err = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err != nil {
 			return fmt.Errorf("write %s: %w", f.Path, err)
 		}
 
-		if err := os.WriteFile(p, []byte(f.Content), fs.FileMode(mode)); err != nil {
+		err = os.WriteFile(p, []byte(f.Content), fs.FileMode(mode))
+		if err != nil {
 			return fmt.Errorf("write %s: %w", f.Path, err)
 		}
 		// WriteFile keeps the mode of a file it overwrites.
-		if err := os.Chmod(p, fs.FileMode(mode)); err != nil {
+		err = os.Chmod(p, fs.FileMode(mode))
+		if err != nil {
 			return fmt.Errorf("write %s: %w", f.Path, err)
 		}
 	}
@@ -505,7 +519,8 @@ func (opts Options) hostPath(p string) (string, error) {
 			return "", err
 		}
 
-		if rel, err := defaultWorkdirAbs.Rel(abs); err == nil {
+		rel, err := defaultWorkdirAbs.Rel(abs)
+		if err == nil {
 			return rel.Localize(opts.WorkspaceDir)
 		}
 

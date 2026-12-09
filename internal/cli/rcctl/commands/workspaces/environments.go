@@ -58,7 +58,9 @@ func resolveEnvironments(
 
 	for _, name := range names {
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-		if err := kube.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, environment); err != nil {
+
+		err := kube.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, environment)
+		if err != nil {
 			return nil, nil, fmt.Errorf("get WorkspaceEnvironment %q: %w", name, err)
 		}
 

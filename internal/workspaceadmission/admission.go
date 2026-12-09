@@ -48,7 +48,9 @@ func Check(workspace *workspacesv1alpha1.Workspace) error {
 // No caller may start the runtime when admission returns an error.
 func (g Gate) Admit(ctx context.Context, expected *workspacesv1alpha1.Workspace, process *workspacesv1alpha1.WorkspaceExec) error {
 	current := new(workspacesv1alpha1.Workspace)
-	if err := g.Reader.Get(ctx, client.ObjectKeyFromObject(expected), current); err != nil {
+
+	err := g.Reader.Get(ctx, client.ObjectKeyFromObject(expected), current)
+	if err != nil {
 		return err
 	}
 
@@ -61,14 +63,16 @@ func (g Gate) Admit(ctx context.Context, expected *workspacesv1alpha1.Workspace,
 		return ErrOwnerChanged
 	}
 
-	if err := Check(current); err != nil {
+	err = Check(current)
+	if err != nil {
 		return err
 	}
 	// Keep this conditional Update even though status is unchanged: its
 	// resourceVersion check orders admission against fence closure. Successful
 	// no-op updates need not increment resourceVersion; the already persisted
 	// execution protects the runtime in the post-closure active scan.
-	if err := g.Client.Status().Update(ctx, current); err != nil {
+	err = g.Client.Status().Update(ctx, current)
+	if err != nil {
 		return fmt.Errorf("admit Workspace execution: %w", err)
 	}
 
@@ -84,7 +88,8 @@ func (g Gate) Close(ctx context.Context, workspace *workspacesv1alpha1.Workspace
 
 		workspace.Status.ExecutionAdmissionClosed = true
 
-		if err := g.Client.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+		err := g.Client.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		if err != nil {
 			return fmt.Errorf("close Workspace execution admission: %w", err)
 		}
 	}
@@ -92,7 +97,9 @@ func (g Gate) Close(ctx context.Context, workspace *workspacesv1alpha1.Workspace
 	// decoding cannot leave an unpersisted value from the request in memory.
 	// Do not replace the closed snapshot or its DELETE precondition with this read.
 	confirmed := new(workspacesv1alpha1.Workspace)
-	if err := g.Reader.Get(ctx, client.ObjectKeyFromObject(workspace), confirmed); err != nil {
+
+	err := g.Reader.Get(ctx, client.ObjectKeyFromObject(workspace), confirmed)
+	if err != nil {
 		return err
 	}
 
@@ -109,7 +116,9 @@ func (g Gate) Close(ctx context.Context, workspace *workspacesv1alpha1.Workspace
 // concurrent DELETE prepared under the old closed state.
 func (g Gate) Reopen(ctx context.Context, expected *workspacesv1alpha1.Workspace) error {
 	current := new(workspacesv1alpha1.Workspace)
-	if err := g.Reader.Get(ctx, client.ObjectKeyFromObject(expected), current); err != nil {
+
+	err := g.Reader.Get(ctx, client.ObjectKeyFromObject(expected), current)
+	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
 
@@ -121,7 +130,8 @@ func (g Gate) Reopen(ctx context.Context, expected *workspacesv1alpha1.Workspace
 
 	current.Status.ExecutionAdmissionClosed = false
 
-	if err := g.Client.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+	err = g.Client.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
 		return fmt.Errorf("reopen Workspace execution admission: %w", err)
 	}
 

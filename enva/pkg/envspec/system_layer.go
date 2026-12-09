@@ -7,10 +7,10 @@ import (
 
 // SystemLayer represents a single ordered build step: either a Dev Container Feature or a shell run command.
 type SystemLayer struct {
-	Name    string               `json:"name,omitempty" yaml:"name,omitempty"`
+	Name    string               `json:"name,omitempty"    yaml:"name,omitempty"`
 	Feature *DevContainerFeature `json:"feature,omitempty" yaml:"feature,omitempty"`
-	Run     string               `json:"run,omitempty" yaml:"run,omitempty"`
-	Env     map[string]EnvValue  `json:"env,omitempty" yaml:"env,omitempty"`
+	Run     string               `json:"run,omitempty"     yaml:"run,omitempty"`
+	Env     map[string]EnvValue  `json:"env,omitempty"     yaml:"env,omitempty"`
 }
 
 // Kind returns what the layer installs, or "" when it names neither a

@@ -20,13 +20,13 @@ import (
 // OverlayKind.RequiredFiles and OverlayKind.OptionalFiles
 // list the input files of each kind.
 type OverlayRef struct {
-	Name      string      `json:"name" yaml:"name" jsonschema:"minLength=1,maxLength=63,pattern=^[a-z0-9][a-z0-9._-]*$"`
-	Kind      OverlayKind `json:"kind" yaml:"kind"`
-	Ref       string      `json:"ref,omitempty" yaml:"ref,omitempty"`
-	LockPath  string      `json:"lockPath,omitempty" yaml:"lockPath,omitempty"`
-	EnvName   string      `json:"envName,omitempty" yaml:"envName,omitempty"`
+	Name      string      `json:"name"                jsonschema:"minLength=1,maxLength=63,pattern=^[a-z0-9][a-z0-9._-]*$" yaml:"name"`
+	Kind      OverlayKind `json:"kind"                yaml:"kind"`
+	Ref       string      `json:"ref,omitempty"       yaml:"ref,omitempty"`
+	LockPath  string      `json:"lockPath,omitempty"  yaml:"lockPath,omitempty"`
+	EnvName   string      `json:"envName,omitempty"   yaml:"envName,omitempty"`
 	MountPath string      `json:"mountPath,omitempty" yaml:"mountPath,omitempty"`
-	Default   bool        `json:"default,omitempty" yaml:"default,omitempty"`
+	Default   bool        `json:"default,omitempty"   yaml:"default,omitempty"`
 	// Files holds the inputs of a built overlay by relative path, such as
 	// pixi.toml and pixi.lock. They are written into the overlay before it is
 	// built and stay in it.

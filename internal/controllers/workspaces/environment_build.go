@@ -147,7 +147,8 @@ func checkEnvSpec(environment *workspacesv1alpha1.WorkspaceEnvironment, spec *en
 		return reasonUnsupportedEnvSpecFields, "it sets fields that rc does not apply: " + strings.Join(fields, ", ") + "; remove them"
 	}
 
-	if err := validateEnvSpecRuntime(spec); err != nil {
+	err := validateEnvSpecRuntime(spec)
+	if err != nil {
 		return reasonUnsupportedRuntime, err.Error()
 	}
 
@@ -463,7 +464,9 @@ func (result environmentBuildResult) applyStatus(build *workspacesv1alpha1.Envir
 // EnvSpec changes or the build Pod is deleted.
 func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentBuild(ctx context.Context, key types.NamespacedName) (time.Duration, error) {
 	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-	if err := r.Get(ctx, key, environment); err != nil {
+
+	err := r.Get(ctx, key, environment)
+	if err != nil {
 		return 0, client.IgnoreNotFound(err)
 	}
 
@@ -474,7 +477,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentBuild(ctx context.C
 	reference := environment.Spec.EnvSpec.ConfigMapRef
 	source := new(corev1.ConfigMap)
 
-	err := r.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: environment.Namespace}, source)
+	err = r.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: environment.Namespace}, source)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return 0, fmt.Errorf("get EnvSpec ConfigMap: %w", err)
 	}
@@ -505,12 +508,14 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentBuild(ctx context.C
 	}
 
 	if environment.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix {
-		if spec, err = placePrefixEnvSpec(environment.Name, spec); err != nil {
+		spec, err = placePrefixEnvSpec(environment.Name, spec)
+		if err != nil {
 			build := &workspacesv1alpha1.EnvironmentBuildStatus{Phase: workspacesv1alpha1.EnvironmentBuildPhaseFailed, BuildKey: digest, EnvSpecDigest: digest, Request: environment.Spec.BuildRequest}
 			return 0, r.setEnvironmentBuildStatus(ctx, key, build, metav1.ConditionFalse, reasonOverlayOutsidePrefix, "The EnvSpec cannot be built: "+err.Error())
 		}
 
-		if err := spec.Validate(); err != nil {
+		err := spec.Validate()
+		if err != nil {
 			build := &workspacesv1alpha1.EnvironmentBuildStatus{Phase: workspacesv1alpha1.EnvironmentBuildPhaseFailed, BuildKey: digest, EnvSpecDigest: digest, Request: environment.Spec.BuildRequest}
 			return 0, r.setEnvironmentBuildStatus(ctx, key, build, metav1.ConditionFalse, reasonInvalidEnvSpec, err.Error())
 		}
@@ -548,7 +553,9 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentBuild(ctx context.C
 		}
 
 		message := fmt.Sprintf("Retrying the failed build of this EnvSpec for build request %d", environment.Spec.BuildRequest)
-		if err := r.setEnvironmentBuildStatus(ctx, key, retry, metav1.ConditionFalse, reasonBuilding, message); err != nil {
+
+		err := r.setEnvironmentBuildStatus(ctx, key, retry, metav1.ConditionFalse, reasonBuilding, message)
+		if err != nil {
 			return 0, err
 		}
 
@@ -597,11 +604,13 @@ func (r *WorkspaceEnvironmentReconciler) startEnvironmentBuild(
 		// What an interrupted build left must not leak into this one. The
 		// claim of a recorded revision is never reused, as revisions only
 		// take numbers above the current one.
-		if err := volumeclaim.CheckOwner(claim, environment); err != nil {
+		err := volumeclaim.CheckOwner(claim, environment)
+		if err != nil {
 			return r.setEnvironmentBuildStatus(ctx, client.ObjectKeyFromObject(environment), nil, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
 		}
 
-		if err := r.Delete(ctx, claim); client.IgnoreNotFound(err) != nil {
+		err = r.Delete(ctx, claim)
+		if client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("delete stale build PersistentVolumeClaim: %w", err)
 		}
 
@@ -615,11 +624,14 @@ func (r *WorkspaceEnvironmentReconciler) startEnvironmentBuild(
 	claim = environmentVolumeClaim(environment, claimName, "")
 
 	claim.Annotations = map[string]string{environmentBuildDigestAnnotation: digest}
-	if err := controllerutil.SetControllerReference(environment, claim, r.Scheme); err != nil {
+
+	err = controllerutil.SetControllerReference(environment, claim, r.Scheme)
+	if err != nil {
 		return fmt.Errorf("set WorkspaceEnvironment owner on build PersistentVolumeClaim: %w", err)
 	}
 
-	if err := r.Create(ctx, claim); err != nil {
+	err = r.Create(ctx, claim)
+	if err != nil {
 		return fmt.Errorf("create build PersistentVolumeClaim: %w", err)
 	}
 
@@ -669,7 +681,8 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentBuildPod(
 	}
 
 	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: environment.Namespace}}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, configMap, func() error {
+
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, configMap, func() error {
 		configMap.Labels = map[string]string{environmentManagedByLabel: environment.Name}
 
 		configMap.Data = make(map[string]string, len(configs))
@@ -683,7 +696,8 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentBuildPod(
 		}
 
 		return controllerutil.SetControllerReference(environment, configMap, r.Scheme)
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, fmt.Errorf("write build ConfigMap: %w", err)
 	}
 
@@ -731,11 +745,13 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentBuildPod(
 		return nil, fmt.Errorf("build WorkspaceEnvironment build Pod: %w", err)
 	}
 
-	if err := controllerutil.SetControllerReference(environment, pod, r.Scheme); err != nil {
+	err = controllerutil.SetControllerReference(environment, pod, r.Scheme)
+	if err != nil {
 		return nil, fmt.Errorf("set WorkspaceEnvironment owner on build Pod: %w", err)
 	}
 
-	if err := r.Create(ctx, pod); err != nil {
+	err = r.Create(ctx, pod)
+	if err != nil {
 		return nil, fmt.Errorf("create WorkspaceEnvironment build Pod: %w", err)
 	}
 
@@ -763,7 +779,8 @@ func (r *WorkspaceEnvironmentReconciler) captureCommittedSystem(
 	switch {
 	case err == nil && pod.Annotations[environmentCommitAnnotation] != request:
 		// The kept Pod of an earlier build or capture makes room.
-		if err := r.deleteEnvironmentBuild(ctx, environment, pod); err != nil {
+		err := r.deleteEnvironmentBuild(ctx, environment, pod)
+		if err != nil {
 			return "", err
 		}
 
@@ -812,7 +829,9 @@ func (r *WorkspaceEnvironmentReconciler) captureCommittedSystem(
 		result.applyStatus(build)
 
 		build.Phase = workspacesv1alpha1.EnvironmentBuildPhaseSucceeded
-		if err := r.setEnvironmentBuildStatus(ctx, key, build, metav1.ConditionTrue, reasonBuildSucceeded, "Captured the system part of commit "+request); err != nil {
+
+		err = r.setEnvironmentBuildStatus(ctx, key, build, metav1.ConditionTrue, reasonBuildSucceeded, "Captured the system part of commit "+request)
+		if err != nil {
 			return "", err
 		}
 
@@ -827,7 +846,8 @@ func (r *WorkspaceEnvironmentReconciler) captureCommittedSystem(
 			message += ": " + detail
 		}
 
-		if err := r.setEnvironmentBuildStatus(ctx, key, build, metav1.ConditionFalse, reasonBuildFailed, message); err != nil {
+		err := r.setEnvironmentBuildStatus(ctx, key, build, metav1.ConditionFalse, reasonBuildFailed, message)
+		if err != nil {
 			return "", err
 		}
 
@@ -837,7 +857,8 @@ func (r *WorkspaceEnvironmentReconciler) captureCommittedSystem(
 	default:
 	}
 
-	if err := r.setEnvironmentBuildStatus(ctx, key, build, metav1.ConditionFalse, reasonBuilding, "Capturing the system part of commit "+request+" in Pod "+pod.Name); err != nil {
+	err = r.setEnvironmentBuildStatus(ctx, key, build, metav1.ConditionFalse, reasonBuilding, "Capturing the system part of commit "+request+" in Pod "+pod.Name)
+	if err != nil {
 		return "", err
 	}
 
@@ -889,7 +910,9 @@ func (r *WorkspaceEnvironmentReconciler) promoteEnvironmentBuild(
 
 			message := fmt.Sprintf("Pod %s built the EnvSpec, but its activation, too large for a termination log, could not be read from the end of the %s container's log: %v",
 				pod.Name, rcplatform.BuildApplyContainerName, err)
-			if statusErr := r.setEnvironmentBuildStatus(ctx, key, build, metav1.ConditionFalse, reasonBuildFailed, message); statusErr != nil {
+
+			statusErr := r.setEnvironmentBuildStatus(ctx, key, build, metav1.ConditionFalse, reasonBuildFailed, message)
+			if statusErr != nil {
 				return statusErr
 			}
 
@@ -904,7 +927,9 @@ func (r *WorkspaceEnvironmentReconciler) promoteEnvironmentBuild(
 	content.activation = newEnvironmentActivation(result.apply.Activation)
 
 	current := new(workspacesv1alpha1.WorkspaceEnvironment)
-	if err := r.Get(ctx, key, current); err != nil {
+
+	err = r.Get(ctx, key, current)
+	if err != nil {
 		return fmt.Errorf("re-fetch WorkspaceEnvironment before build promotion: %w", err)
 	}
 
@@ -932,7 +957,8 @@ func (r *WorkspaceEnvironmentReconciler) promoteEnvironmentBuild(
 		ObservedGeneration: current.Generation, Reason: reasonBuildSucceeded, Message: fmt.Sprintf("Revision %d was built from the EnvSpec", revision),
 	})
 
-	if err := r.Status().Update(ctx, current); err != nil {
+	err = r.Status().Update(ctx, current)
+	if err != nil {
 		return fmt.Errorf("record built WorkspaceEnvironment revision: %w", err)
 	}
 
@@ -941,7 +967,9 @@ func (r *WorkspaceEnvironmentReconciler) promoteEnvironmentBuild(
 	// The finished build Pod stays, so its logs can be read, until the
 	// next build replaces it.
 	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: environmentBuildName(environment.Name), Namespace: environment.Namespace}}
-	if err := r.deleteOwned(ctx, current, configMap); err != nil {
+
+	err = r.deleteOwned(ctx, current, configMap)
+	if err != nil {
 		return fmt.Errorf("delete build ConfigMap: %w", err)
 	}
 
@@ -955,7 +983,8 @@ func (r *WorkspaceEnvironmentReconciler) deleteEnvironmentBuild(ctx context.Cont
 		return fmt.Errorf("build Pod %s is not owned by WorkspaceEnvironment %s", pod.Name, environment.Name)
 	}
 
-	if err := client.IgnoreNotFound(r.Delete(ctx, pod)); err != nil {
+	err := client.IgnoreNotFound(r.Delete(ctx, pod))
+	if err != nil {
 		return fmt.Errorf("delete outdated build Pod: %w", err)
 	}
 
@@ -965,7 +994,9 @@ func (r *WorkspaceEnvironmentReconciler) deleteEnvironmentBuild(ctx context.Cont
 	}
 
 	claim := new(corev1.PersistentVolumeClaim)
-	if err := r.Get(ctx, types.NamespacedName{Name: claimName, Namespace: environment.Namespace}, claim); err != nil {
+
+	err = r.Get(ctx, types.NamespacedName{Name: claimName, Namespace: environment.Namespace}, claim)
+	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
 
@@ -987,7 +1018,9 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentBuildStatus(
 	message string,
 ) error {
 	current := new(workspacesv1alpha1.WorkspaceEnvironment)
-	if err := r.Get(ctx, key, current); err != nil {
+
+	err := r.Get(ctx, key, current)
+	if err != nil {
 		return fmt.Errorf("re-fetch WorkspaceEnvironment before build status update: %w", err)
 	}
 
@@ -1005,7 +1038,8 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentBuildStatus(
 		return nil
 	}
 
-	if err := r.Status().Update(ctx, updated); err != nil {
+	err = r.Status().Update(ctx, updated)
+	if err != nil {
 		return fmt.Errorf("update WorkspaceEnvironment build status: %w", err)
 	}
 
@@ -1018,7 +1052,9 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentBuildStatus(
 // changes, which Workspaces then refuse.
 func (r *WorkspaceEnvironmentReconciler) reconcileSystemImageCondition(ctx context.Context, key types.NamespacedName) error {
 	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-	if err := r.Get(ctx, key, environment); err != nil {
+
+	err := r.Get(ctx, key, environment)
+	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
 
@@ -1058,7 +1094,8 @@ func (r *WorkspaceEnvironmentReconciler) reconcileSystemImageCondition(ctx conte
 		return nil
 	}
 
-	if err := r.Status().Update(ctx, updated); err != nil {
+	err = r.Status().Update(ctx, updated)
+	if err != nil {
 		return fmt.Errorf("update WorkspaceEnvironment SystemChangesNeedImage condition: %w", err)
 	}
 
@@ -1171,8 +1208,10 @@ func (r *WorkspaceEnvironmentReconciler) retryTransientEnvironmentBuild(
 		Phase: workspacesv1alpha1.EnvironmentBuildPhasePending, BuildKey: build.BuildKey, EnvSpecDigest: build.EnvSpecDigest,
 		Request: build.Request, Attempt: attempt + 1,
 	}
-	if err := r.setEnvironmentBuildStatus(ctx, key, retry, metav1.ConditionFalse, reasonBuilding, fmt.Sprintf(
-		"%s; this looks transient, so the build is retried automatically (attempt %d of %d)", message, attempt+1, maxEnvironmentBuildAttempts)); err != nil {
+
+	err := r.setEnvironmentBuildStatus(ctx, key, retry, metav1.ConditionFalse, reasonBuilding, fmt.Sprintf(
+		"%s; this looks transient, so the build is retried automatically (attempt %d of %d)", message, attempt+1, maxEnvironmentBuildAttempts))
+	if err != nil {
 		return 0, err
 	}
 

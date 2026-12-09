@@ -82,7 +82,8 @@ func computePNPMUnit(fsys fs.FS, dir string) (*Unit, error) {
 		return nil, err
 	}
 
-	if err := yaml.Unmarshal(data, &members); err != nil {
+	err = yaml.Unmarshal(data, &members)
+	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", pnpmWorkspaceFile, err)
 	}
 
@@ -96,7 +97,8 @@ func computePNPMUnit(fsys fs.FS, dir string) (*Unit, error) {
 	}
 
 	if ok {
-		if err := json.Unmarshal(data, &manifest); err != nil {
+		err := json.Unmarshal(data, &manifest)
+		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", packagejson.JSONFile, err)
 		}
 	}

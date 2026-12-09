@@ -110,7 +110,9 @@ func (a oneShotStatusAdapter[T]) setAt(
 ) error {
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := a.newObject()
-		if err := kubeClient.Get(ctx, key, current); err != nil {
+
+		err := kubeClient.Get(ctx, key, current)
+		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
 
@@ -151,7 +153,8 @@ func (a oneShotStatusAdapter[T]) setAt(
 			return nil
 		}
 
-		if err := kubeClient.Status().Patch(ctx, current, client.MergeFrom(before)); err != nil {
+		err = kubeClient.Status().Patch(ctx, current, client.MergeFrom(before))
+		if err != nil {
 			return fmt.Errorf("patch %s status: %w", a.resourceKind, err)
 		}
 
@@ -165,7 +168,9 @@ func (a oneShotStatusAdapter[T]) setAt(
 func (a oneShotStatusAdapter[T]) backfillCompletedAt(ctx context.Context, kubeClient client.Client, key client.ObjectKey) error {
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := a.newObject()
-		if err := kubeClient.Get(ctx, key, current); err != nil {
+
+		err := kubeClient.Get(ctx, key, current)
+		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
 
@@ -185,7 +190,8 @@ func (a oneShotStatusAdapter[T]) backfillCompletedAt(ctx context.Context, kubeCl
 
 		*completedAt = condition.LastTransitionTime.DeepCopy()
 
-		if err := kubeClient.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+		err = kubeClient.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		if err != nil {
 			return fmt.Errorf("backfill %s completion time: %w", a.resourceKind, err)
 		}
 

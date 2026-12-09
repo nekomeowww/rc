@@ -97,7 +97,8 @@ func newCommitCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			"--dry-run only prints the review.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := options.output.Validate(false); err != nil {
+			err := options.output.Validate(false)
+			if err != nil {
 				return err
 			}
 
@@ -138,7 +139,8 @@ func commitEnvironment(
 
 	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
 
-	if err := kube.Get(ctx, key, environment); err != nil {
+	err := kube.Get(ctx, key, environment)
+	if err != nil {
 		return fmt.Errorf("get WorkspaceEnvironment: %w", err)
 	}
 
@@ -154,16 +156,21 @@ func commitEnvironment(
 
 	structured := options.output.Format == clioutput.FormatJSON || options.output.Format == clioutput.FormatYAML
 	if structured {
-		if err := options.output.PrintValueDetails(cmd.OutOrStdout(), proposal, nil); err != nil {
+		err := options.output.PrintValueDetails(cmd.OutOrStdout(), proposal, nil)
+		if err != nil {
 			return err
 		}
-	} else if err := writeReview(cmd.OutOrStdout(), proposal, environment.Spec.Scope); err != nil {
-		return err
+	} else {
+		err := writeReview(cmd.OutOrStdout(), proposal, environment.Spec.Scope)
+		if err != nil {
+			return err
+		}
 	}
 
 	spec := proposal.Spec
 	if !structured {
-		if err := writeCommitWarnings(cmd.OutOrStdout(), environment, spec); err != nil {
+		err := writeCommitWarnings(cmd.OutOrStdout(), environment, spec)
+		if err != nil {
 			return err
 		}
 	}
@@ -226,7 +233,8 @@ func commitEnvironment(
 		}
 	}
 
-	if err := writePendingCommit(ctx, kube, environment, spec, proposal.Activation); err != nil {
+	err = writePendingCommit(ctx, kube, environment, spec, proposal.Activation)
+	if err != nil {
 		return err
 	}
 
@@ -348,12 +356,15 @@ func (p podDraftProposer) Propose(
 		CloseInputOnEOF: true,
 	}
 
-	if err := runDraftProcess(ctx, processClient, request, streams); err != nil {
+	err = runDraftProcess(ctx, processClient, request, streams)
+	if err != nil {
 		return nil, fmt.Errorf("propose EnvSpec in Environment draft: %w: %s", err, strings.TrimSpace(output.String()))
 	}
 
 	proposal := new(execution.EnvironmentProposal)
-	if err := json.Unmarshal(output.Bytes(), proposal); err != nil {
+
+	err = json.Unmarshal(output.Bytes(), proposal)
+	if err != nil {
 		return nil, fmt.Errorf("decode proposed EnvSpec: %w", err)
 	}
 
@@ -387,7 +398,8 @@ func editEnvSpec(status io.Writer, prompts *bufio.Reader, edit func(string) erro
 	}
 
 	for {
-		if err := edit(file.Name()); err != nil {
+		err := edit(file.Name())
+		if err != nil {
 			return nil, fmt.Errorf("edit EnvSpec: %w", err)
 		}
 
@@ -401,7 +413,8 @@ func editEnvSpec(status io.Writer, prompts *bufio.Reader, edit func(string) erro
 			return edited, nil
 		}
 
-		if _, err := fmt.Fprintf(status, "The edited EnvSpec is invalid:\n%v\n", parseErr); err != nil {
+		_, err = fmt.Fprintf(status, "The edited EnvSpec is invalid:\n%v\n", parseErr)
+		if err != nil {
 			return nil, err
 		}
 
@@ -435,7 +448,8 @@ func runEditor(path string) error {
 // confirm asks question on status and reports whether the answer read from
 // prompts is yes.
 func confirm(status io.Writer, prompts *bufio.Reader, question string) (bool, error) {
-	if _, err := fmt.Fprint(status, question); err != nil {
+	_, err := fmt.Fprint(status, question)
+	if err != nil {
 		return false, err
 	}
 
@@ -496,7 +510,9 @@ func requestCommit(ctx context.Context, kube client.Client, key client.ObjectKey
 
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-		if err := kube.Get(ctx, key, environment); err != nil {
+
+		err := kube.Get(ctx, key, environment)
+		if err != nil {
 			return err
 		}
 
@@ -519,7 +535,9 @@ func waitCommitted(ctx context.Context, kube client.Client, key client.ObjectKey
 
 	err := wait.PollUntilContextCancel(ctx, 300*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.WorkspaceEnvironment)
-		if err := kube.Get(ctx, key, current); err != nil {
+
+		err := kube.Get(ctx, key, current)
+		if err != nil {
 			return false, err
 		}
 

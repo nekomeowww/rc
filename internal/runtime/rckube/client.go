@@ -73,7 +73,8 @@ func (client *Client) LastActivity(ctx context.Context) (time.Time, error) {
 
 	defer func() { _ = connection.Close() }()
 
-	if err := responseError(response); err != nil {
+	err = responseError(response)
+	if err != nil {
 		return time.Time{}, err
 	}
 
@@ -93,7 +94,8 @@ func (client *Client) List(ctx context.Context) ([]processruntime.HistoryEntry, 
 
 	defer func() { _ = connection.Close() }()
 
-	if err := responseError(response); err != nil {
+	err = responseError(response)
+	if err != nil {
 		return nil, err
 	}
 
@@ -113,11 +115,13 @@ func (client *Client) Logs(ctx context.Context, id string, output io.Writer) err
 
 	defer func() { _ = connection.Close() }()
 
-	if err := responseError(response); err != nil {
+	err = responseError(response)
+	if err != nil {
 		return err
 	}
 
-	if _, err := io.Copy(output, reader); err != nil {
+	_, err = io.Copy(output, reader)
+	if err != nil {
 		return err
 	}
 
@@ -147,7 +151,8 @@ func (client *Client) Attach(ctx context.Context, id string, clientID string, in
 
 	defer func() { _ = connection.Close() }()
 
-	if err := responseError(response); err != nil {
+	err = responseError(response)
+	if err != nil {
 		return err
 	}
 
@@ -191,7 +196,8 @@ func (client *Client) stateRequest(ctx context.Context, request protocolRequest)
 
 	defer func() { _ = connection.Close() }()
 
-	if err := responseError(response); err != nil {
+	err = responseError(response)
+	if err != nil {
 		return processruntime.State{}, err
 	}
 
@@ -213,7 +219,8 @@ func (client *Client) open(ctx context.Context, request protocolRequest) (net.Co
 		return nil, nil, protocolResponse{}, fmt.Errorf("encode rc-kube request: %w", err)
 	}
 
-	if _, err := connection.Write(append(data, '\n')); err != nil {
+	_, err = connection.Write(append(data, '\n'))
+	if err != nil {
 		_ = connection.Close()
 		return nil, nil, protocolResponse{}, fmt.Errorf("write rc-kube request: %w", err)
 	}
@@ -227,7 +234,9 @@ func (client *Client) open(ctx context.Context, request protocolRequest) (net.Co
 	}
 
 	response := protocolResponse{}
-	if err := json.Unmarshal(line, &response); err != nil {
+
+	err = json.Unmarshal(line, &response)
+	if err != nil {
 		_ = connection.Close()
 		return nil, nil, protocolResponse{}, fmt.Errorf("decode rc-kube response: %w", err)
 	}

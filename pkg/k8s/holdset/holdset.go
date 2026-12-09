@@ -284,7 +284,8 @@ func Decode(obj client.Object, annotation string) (State, error) {
 		return s, nil
 	}
 
-	if err := json.Unmarshal([]byte(value), &s); err != nil {
+	err := json.Unmarshal([]byte(value), &s)
+	if err != nil {
 		return State{}, fmt.Errorf("decode hold set %s: %w", annotation, err)
 	}
 

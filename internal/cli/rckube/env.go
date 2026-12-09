@@ -105,7 +105,8 @@ func newEnvApplyCommand(registries envRegistries) *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			if markerFile != "" {
-				if _, err := os.Stat(markerFile); err == nil {
+				_, err := os.Stat(markerFile)
+				if err == nil {
 					return nil
 				}
 			}
@@ -117,7 +118,8 @@ func newEnvApplyCommand(registries envRegistries) *cobra.Command {
 			// A config may name a scratch home, such as for an environment
 			// that keeps no writes outside its own directory.
 			if cfg.HomeDir != "" {
-				if err := os.MkdirAll(cfg.HomeDir, 0o755); err != nil {
+				err := os.MkdirAll(cfg.HomeDir, 0o755)
+				if err != nil {
 					return fmt.Errorf("create home %s: %w", cfg.HomeDir, err)
 				}
 			}
@@ -153,7 +155,8 @@ func newEnvApplyCommand(registries envRegistries) *cobra.Command {
 
 			result, err := b.Apply(command.Context(), opts)
 			if err == nil && prefix != "" {
-				if err = checkPrefix(prefix); err != nil {
+				err = checkPrefix(prefix)
+				if err != nil {
 					if errors.Is(err, errEmptyPrefix) {
 						result.FailureReason = report.ApplyFailureReasonEmptyPrefix
 					}
@@ -162,26 +165,31 @@ func newEnvApplyCommand(registries envRegistries) *cobra.Command {
 				}
 			}
 
-			if result != nil {
+			if result != nil { //nolint:nestif // legacy multi-step branch
 				// A build Pod mounts the config read-only and reads the result
 				// from the termination log, so the default file is only
 				// written without one.
 				if resultFile != "" || terminationLog == "" {
 					path := cmp.Or(resultFile, filepath.Join(filepath.Dir(configFile), applyResultFile))
-					if writeErr := writeJSONFile(path, result); writeErr != nil {
+
+					writeErr := writeJSONFile(path, result)
+					if writeErr != nil {
 						return errors.Join(err, writeErr)
 					}
 				}
 
 				if terminationLog != "" {
 					applyReport := result.Report()
-					if writeErr := report.WriteApplyTerminationLog(terminationLog, applyReport); writeErr != nil {
+
+					writeErr := report.WriteApplyTerminationLog(terminationLog, applyReport)
+					if writeErr != nil {
 						return errors.Join(err, writeErr)
 					}
 					// The whole result ends the output, which the controller
 					// reads when the termination log could not hold the
 					// activation. Nothing is printed after it.
-					if writeErr := report.WriteApplyResultRecord(command.OutOrStdout(), applyReport); writeErr != nil {
+					writeErr = report.WriteApplyResultRecord(command.OutOrStdout(), applyReport)
+					if writeErr != nil {
 						return errors.Join(err, writeErr)
 					}
 				}
@@ -237,7 +245,9 @@ func newEnvSeedCommand() *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			marker := filepath.Join(target, filepath.FromSlash(seedMarker))
-			if _, err := os.Stat(marker); err == nil {
+
+			_, err := os.Stat(marker)
+			if err == nil {
 				return nil
 			}
 
@@ -247,7 +257,8 @@ func newEnvSeedCommand() *cobra.Command {
 			}
 
 			for _, entry := range entries {
-				if err := copyEntry(filepath.Join(source, entry.Name()), target); err != nil {
+				err := copyEntry(filepath.Join(source, entry.Name()), target)
+				if err != nil {
 					return fmt.Errorf("seed %s: %w", entry.Name(), err)
 				}
 			}
@@ -279,11 +290,13 @@ func copyEntry(source, target string) error {
 
 // writeMarker creates the empty marker file at path and its directory.
 func writeMarker(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err != nil {
 		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
 	}
 
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
+	err = os.WriteFile(path, nil, 0o644)
+	if err != nil {
 		return fmt.Errorf("write marker %s: %w", path, err)
 	}
 
@@ -302,11 +315,14 @@ func readBuilderConfig(path string) (*builder.Config, error) {
 	decoder.DisallowUnknownFields()
 
 	cfg := new(builder.Config)
-	if err := decoder.Decode(cfg); err != nil {
+
+	err = decoder.Decode(cfg)
+	if err != nil {
 		return nil, fmt.Errorf("decode builder config %s: %w", path, err)
 	}
 
-	if err := cfg.Validate(); err != nil {
+	err = cfg.Validate()
+	if err != nil {
 		return nil, fmt.Errorf("builder config %s: %w", path, err)
 	}
 
@@ -348,11 +364,13 @@ func writeJSONFile(path string, v any) error {
 		return fmt.Errorf("encode %s: %w", filepath.Base(path), err)
 	}
 	// The next stage may run as another user.
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	err = os.MkdirAll(filepath.Dir(path), 0o755)
+	if err != nil {
 		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
 	}
 
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	err = os.WriteFile(path, data, 0o644)
+	if err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 

@@ -114,7 +114,9 @@ func parseDocument(data []byte) (*tree, error) {
 	}
 
 	var extra yaml.Node
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+
+	err = decoder.Decode(&extra)
+	if !errors.Is(err, io.EOF) {
 		return nil, errors.New("invalid YAML: a profile is one document")
 	}
 
@@ -598,11 +600,13 @@ func jsonToYAML(data []byte, nulls []Path) ([]byte, error) {
 	encoder := yaml.NewEncoder(&b)
 	encoder.SetIndent(2)
 
-	if err := encoder.Encode(root); err != nil {
+	err = encoder.Encode(root)
+	if err != nil {
 		return nil, err
 	}
 
-	if err := encoder.Close(); err != nil {
+	err = encoder.Close()
+	if err != nil {
 		return nil, err
 	}
 
@@ -641,7 +645,8 @@ func jsonTokenNode(decoder *json.Decoder, token json.Token) (*yaml.Node, error) 
 				node.Content = append(node.Content, stringNode(key), value)
 			}
 
-			if _, err := decoder.Token(); err != nil {
+			_, err := decoder.Token()
+			if err != nil {
 				return nil, err
 			}
 
@@ -658,7 +663,8 @@ func jsonTokenNode(decoder *json.Decoder, token json.Token) (*yaml.Node, error) 
 				node.Content = append(node.Content, item)
 			}
 
-			if _, err := decoder.Token(); err != nil {
+			_, err := decoder.Token()
+			if err != nil {
 				return nil, err
 			}
 

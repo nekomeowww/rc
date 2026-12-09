@@ -342,7 +342,8 @@ type stallAfterExitWriter struct {
 
 func (writer *stallAfterExitWriter) Write(data []byte) (int, error) {
 	if !writer.stalled {
-		if _, err := os.Stat(writer.marker); err == nil {
+		_, err := os.Stat(writer.marker)
+		if err == nil {
 			writer.stalled = true
 			time.Sleep(writer.stall)
 		}

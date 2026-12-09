@@ -23,7 +23,8 @@ func (b *Builder) Prepare(ctx context.Context, opts Options) (*PrepareResult, er
 		return nil, errors.New("in-place builder needs a registry client")
 	}
 
-	if err := opts.Spec.Validate(); err != nil {
+	err := opts.Spec.Validate()
+	if err != nil {
 		return nil, fmt.Errorf("validate envspec: %w", err)
 	}
 
@@ -31,7 +32,9 @@ func (b *Builder) Prepare(ctx context.Context, opts Options) (*PrepareResult, er
 		LockMode:       opts.LockMode,
 		PhaseDurations: make(map[report.Phase]int64),
 	}
-	if err := b.prepare(ctx, opts.withDefaults(), prepared); err != nil {
+
+	err = b.prepare(ctx, opts.withDefaults(), prepared)
+	if err != nil {
 		prepared.Error = err.Error()
 		return prepared, err
 	}
@@ -97,7 +100,9 @@ func (b *Builder) prepare(ctx context.Context, opts Options, prepared *PrepareRe
 	}
 
 	toolsDir := filepath.Join(opts.PreparedDir, "bin")
-	if err := b.copyOverlayTools(prepared.Overlays, opts.ToolsDir, opts.CABundleFile, toolsDir); err != nil {
+
+	err = b.copyOverlayTools(prepared.Overlays, opts.ToolsDir, opts.CABundleFile, toolsDir)
+	if err != nil {
 		return err
 	}
 

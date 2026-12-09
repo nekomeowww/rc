@@ -8,11 +8,11 @@ import (
 
 // LifecycleStep describes an initialization or maintenance shell step.
 type LifecycleStep struct {
-	Name    string              `json:"name,omitempty" yaml:"name,omitempty"`
+	Name    string              `json:"name,omitempty"    yaml:"name,omitempty"`
 	Workdir string              `json:"workdir,omitempty" yaml:"workdir,omitempty"`
 	Timeout string              `json:"timeout,omitempty" yaml:"timeout,omitempty"`
-	Env     map[string]EnvValue `json:"env,omitempty" yaml:"env,omitempty"`
-	Run     string              `json:"run" yaml:"run"`
+	Env     map[string]EnvValue `json:"env,omitempty"     yaml:"env,omitempty"`
+	Run     string              `json:"run"               yaml:"run"`
 	// OS gates the step to one operating system, so one EnvSpec can be
 	// replayed on several. A step without it runs on every OS.
 	OS OS `json:"os,omitempty" yaml:"os,omitempty"`
@@ -29,7 +29,8 @@ func (s LifecycleStep) validate(at fieldPath) error {
 	}
 
 	if s.Workdir != "" {
-		if err := validateEnvPath(s.Workdir); err != nil {
+		err := validateEnvPath(s.Workdir)
+		if err != nil {
 			errs = append(errs, newFieldError(at.Field("workdir"), RulePath, "%v", err))
 		}
 	}

@@ -27,7 +27,9 @@ import (
 
 func (r *WorkspaceReconciler) persistentVolumeClaimFailure(ctx context.Context, claim *corev1.PersistentVolumeClaim) (string, string, error) {
 	events := new(corev1.EventList)
-	if err := r.List(ctx, events, client.InNamespace(claim.Namespace)); err != nil {
+
+	err := r.List(ctx, events, client.InNamespace(claim.Namespace))
+	if err != nil {
 		return "", "", fmt.Errorf("list PersistentVolumeClaim Events: %w", err)
 	}
 

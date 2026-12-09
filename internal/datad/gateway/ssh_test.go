@@ -403,7 +403,8 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) {
 	require.Error(t, err, "password auth must be rejected by default (pubkey-only)")
 
 	// 7. Real OpenSSH CLI (`ssh -i <ed25519-key>`) smoke test when `ssh` is installed.
-	if sshBin, lookErr := exec.LookPath("ssh"); lookErr == nil && runtime.GOOS != testOSWindows {
+	sshBin, lookErr := exec.LookPath("ssh")
+	if lookErr == nil && runtime.GOOS != testOSWindows {
 		host, port, splitErr := net.SplitHostPort(gwLn.Addr().String())
 		require.NoError(t, splitErr)
 

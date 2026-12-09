@@ -98,7 +98,8 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir, runtimeUser
 	}
 
 	if runtimeUser == "" {
-		if current, err := user.Current(); err == nil {
+		current, err := user.Current()
+		if err == nil {
 			runtimeUser = current.Username
 		}
 	}

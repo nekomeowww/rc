@@ -52,7 +52,8 @@ func Install(executable, directory string) error {
 		filepath.Join(filepath.Dir(executable), TiniName),
 	}
 	for _, source := range sources {
-		if err := installFile(source, filepath.Join(directory, filepath.Base(source))); err != nil {
+		err := installFile(source, filepath.Join(directory, filepath.Base(source)))
+		if err != nil {
 			return err
 		}
 	}
@@ -71,11 +72,13 @@ func installSymlink(linkTarget, target string) error {
 	_ = tmp.Close()
 	_ = os.Remove(tmpPath)
 
-	if err := os.Symlink(linkTarget, tmpPath); err != nil {
+	err = os.Symlink(linkTarget, tmpPath)
+	if err != nil {
 		return fmt.Errorf("create symlink %s -> %s: %w", target, linkTarget, err)
 	}
 
-	if err := os.Rename(tmpPath, target); err != nil {
+	err = os.Rename(tmpPath, target)
+	if err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("install symlink %s: %w", target, err)
 	}
@@ -105,19 +108,23 @@ func installFile(source, target string) (err error) {
 		}
 	}()
 
-	if _, err = io.Copy(output, input); err != nil {
+	_, err = io.Copy(output, input)
+	if err != nil {
 		return fmt.Errorf("copy %s: %w", source, err)
 	}
 
-	if err = output.Chmod(installedMode); err != nil {
+	err = output.Chmod(installedMode)
+	if err != nil {
 		return fmt.Errorf("set the mode of %s: %w", target, err)
 	}
 
-	if err = output.Close(); err != nil {
+	err = output.Close()
+	if err != nil {
 		return fmt.Errorf("write %s: %w", target, err)
 	}
 
-	if err = os.Rename(output.Name(), target); err != nil {
+	err = os.Rename(output.Name(), target)
+	if err != nil {
 		return fmt.Errorf("install %s: %w", target, err)
 	}
 
@@ -128,7 +135,9 @@ func installFile(source, target string) (err error) {
 // installed without tini next to it uses the tini on PATH.
 func FindTini(executable string) (string, error) {
 	sibling := filepath.Join(filepath.Dir(executable), TiniName)
-	if info, err := os.Stat(sibling); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+
+	info, err := os.Stat(sibling)
+	if err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
 		return sibling, nil
 	}
 
@@ -199,7 +208,9 @@ func isScript(name string) bool {
 	defer func() { _ = file.Close() }()
 
 	header := make([]byte, 2)
-	if _, err := io.ReadFull(file, header); err != nil {
+
+	_, err = io.ReadFull(file, header)
+	if err != nil {
 		return false
 	}
 

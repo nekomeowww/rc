@@ -99,7 +99,9 @@ func ReadActivation(ctx context.Context, in Input, env []string) (*envspec.Activ
 // before basePath, and every other variable as is.
 func DecodeActivation(raw []byte, basePath string) (*envspec.ActivationSpec, error) {
 	var vars map[string]string
-	if err := json.Unmarshal(raw, &vars); err != nil {
+
+	err := json.Unmarshal(raw, &vars)
+	if err != nil {
 		return nil, fmt.Errorf("decode mise env output: %w", err)
 	}
 

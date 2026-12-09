@@ -57,7 +57,9 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 	}
 
 	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil {
+
+	err := json.Unmarshal(data, &object)
+	if err != nil {
 		return fmt.Errorf("invalid command rule: %w", err)
 	}
 
@@ -77,7 +79,9 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 	if raw, ok := object["when"]; ok {
 		if !isJSONNull(raw) {
 			rule.When = &When{}
-			if err := strictUnmarshal(raw, rule.When); err != nil {
+
+			err := strictUnmarshal(raw, rule.When)
+			if err != nil {
 				return fmt.Errorf("when: %w", err)
 			}
 		}
@@ -90,7 +94,8 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	if err := strictUnmarshal(rest, &rule.Actions); err != nil {
+	err = strictUnmarshal(rest, &rule.Actions)
+	if err != nil {
 		return err
 	}
 
@@ -195,7 +200,9 @@ func (r *Resolver) UnmarshalJSON(data []byte) error {
 	}
 
 	var w written
-	if err := strictUnmarshal(data, &w); err != nil {
+
+	err := strictUnmarshal(data, &w)
+	if err != nil {
 		return err
 	}
 

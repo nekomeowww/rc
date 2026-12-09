@@ -120,7 +120,9 @@ func newEnvBuildRunCommand(runStep builder.StepRunner, mountPoints func() ([]str
 			}
 
 			var prepared builder.PrepareResult
-			if err := readJSONFile(filepath.Join(cfg.PreparedDir, prepareFile), &prepared); err != nil {
+
+			err = readJSONFile(filepath.Join(cfg.PreparedDir, prepareFile), &prepared)
+			if err != nil {
 				return err
 			}
 
@@ -190,7 +192,8 @@ func newEnvBuildPublishCommand(registries envRegistries) *cobra.Command {
 			}
 
 			if terminationLog != "" {
-				if writeErr := report.WriteTerminationLog(terminationLog, res); writeErr != nil {
+				writeErr := report.WriteTerminationLog(terminationLog, res)
+				if writeErr != nil {
 					return errors.Join(err, fmt.Errorf("write termination log: %w", writeErr))
 				}
 			}
@@ -213,7 +216,9 @@ func publishBuild(command *cobra.Command, registries envRegistries, configFile s
 	}
 
 	var prepared builder.PrepareResult
-	if err := readJSONFile(filepath.Join(cfg.PreparedDir, prepareFile), &prepared); err != nil {
+
+	err = readJSONFile(filepath.Join(cfg.PreparedDir, prepareFile), &prepared)
+	if err != nil {
 		return nil, err
 	}
 	// The run stage runs user code as root and owns the output dir, so
@@ -275,7 +280,8 @@ func readJSONFile(path string, v any) error {
 		return fmt.Errorf("read %s from the previous stage: %w", filepath.Base(path), err)
 	}
 
-	if err := json.Unmarshal(data, v); err != nil {
+	err = json.Unmarshal(data, v)
+	if err != nil {
 		return fmt.Errorf("decode %s: %w", filepath.Base(path), err)
 	}
 

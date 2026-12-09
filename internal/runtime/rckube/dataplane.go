@@ -163,7 +163,8 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 		return DataPlaneProcessInfo{}, nil, errors.New("command is required")
 	}
 
-	if err := ctx.Err(); err != nil {
+	err := ctx.Err()
+	if err != nil {
 		return DataPlaneProcessInfo{}, nil, err
 	}
 
@@ -193,17 +194,22 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 		return DataPlaneProcessInfo{}, nil, ErrSupervisorClosed
 	}
 
-	if err := ctx.Err(); err != nil {
+	err = ctx.Err()
+	if err != nil {
 		return DataPlaneProcessInfo{}, nil, err
 	}
 
 	stateDirectory := fmt.Sprintf("%s/%s", supervisor.stateDir, request.ID)
-	if err := os.MkdirAll(stateDirectory, 0o700); err != nil {
+
+	err = os.MkdirAll(stateDirectory, 0o700)
+	if err != nil {
 		return DataPlaneProcessInfo{}, nil, fmt.Errorf("create persistent process state directory: %w", err)
 	}
 
 	ownerPath := stateDirectory + "/owner.uid"
-	if err := os.WriteFile(ownerPath, []byte(request.UID), 0o600); err != nil {
+
+	err = os.WriteFile(ownerPath, []byte(request.UID), 0o600)
+	if err != nil {
 		return DataPlaneProcessInfo{}, nil, fmt.Errorf("record persistent process ownership: %w", err)
 	}
 
@@ -235,7 +241,9 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 		ownerPath:  ownerPath,
 		process:    process,
 	}
-	if _, err := attempt.runLocked(ctx, request); err != nil {
+
+	_, err = attempt.runLocked(ctx, request)
+	if err != nil {
 		return DataPlaneProcessInfo{}, nil, err
 	}
 

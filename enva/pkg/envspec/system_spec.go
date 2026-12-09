@@ -13,8 +13,8 @@ import (
 // SystemSpec describes immutable image-build mutations layered onto the base image.
 type SystemSpec struct {
 	PackageManager PackageManager `json:"packageManager,omitempty" yaml:"packageManager,omitempty"`
-	Packages       []string       `json:"packages,omitempty" yaml:"packages,omitempty"`
-	Layers         []SystemLayer  `json:"layers,omitempty" yaml:"layers,omitempty"`
+	Packages       []string       `json:"packages,omitempty"       yaml:"packages,omitempty"`
+	Layers         []SystemLayer  `json:"layers,omitempty"         yaml:"layers,omitempty"`
 	// NOTICE: there is no Dockerfile source: the in-place builder runs shell
 	// steps, not a Dockerfile frontend (see docs/adr/0014-build-envspecs-with-workspace-setup-jobs.md).
 	Env map[string]EnvValue `json:"env,omitempty" yaml:"env,omitempty"`
@@ -28,7 +28,9 @@ func (s *SystemSpec) UnmarshalJSON(data []byte) error {
 	}
 
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &raw); err != nil {
+
+	err := json.Unmarshal(trimmed, &raw)
+	if err != nil {
 		return err
 	}
 
@@ -45,7 +47,8 @@ func (s *SystemSpec) UnmarshalJSON(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 
-	if err := dec.Decode(&alias); err != nil {
+	err = dec.Decode(&alias)
+	if err != nil {
 		return err
 	}
 
@@ -67,11 +70,14 @@ func (s *SystemSpec) UnmarshalYAML(value *yaml.Node) error {
 	var buf bytes.Buffer
 
 	enc := yaml.NewEncoder(&buf)
-	if err := enc.Encode(value); err != nil {
+
+	err := enc.Encode(value)
+	if err != nil {
 		return err
 	}
 
-	if err := enc.Close(); err != nil {
+	err = enc.Close()
+	if err != nil {
 		return err
 	}
 
@@ -82,7 +88,8 @@ func (s *SystemSpec) UnmarshalYAML(value *yaml.Node) error {
 	dec := yaml.NewDecoder(&buf)
 	dec.KnownFields(true)
 
-	if err := dec.Decode(&alias); err != nil {
+	err = dec.Decode(&alias)
+	if err != nil {
 		return err
 	}
 

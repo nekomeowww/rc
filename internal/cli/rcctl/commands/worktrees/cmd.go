@@ -77,7 +77,8 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
-			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "worktree.repositories.rc.ayaka.io/%s deletion requested\n", args[0]); err != nil {
+			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "worktree.repositories.rc.ayaka.io/%s deletion requested\n", args[0])
+			if err != nil {
 				return err
 			}
 
@@ -109,7 +110,8 @@ func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace 
 
 	key := client.ObjectKey{Namespace: namespace, Name: name}
 
-	if err := kubeClient.Get(ctx, key, worktree); err != nil {
+	err := kubeClient.Get(ctx, key, worktree)
+	if err != nil {
 		return nil, fmt.Errorf("get Worktree %q: %w", name, err)
 	}
 
@@ -117,7 +119,8 @@ func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace 
 		before := worktree.DeepCopy()
 		controllerutil.AddFinalizer(worktree, worktrees.DeletionFinalizer)
 
-		if err := kubeClient.Patch(ctx, worktree, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+		err := kubeClient.Patch(ctx, worktree, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		if err != nil {
 			return nil, fmt.Errorf("protect Worktree %q deletion: %w", name, err)
 		}
 	}
@@ -136,7 +139,8 @@ func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace 
 		return nil, err
 	}
 
-	if err := kubeClient.Delete(ctx, worktree, client.Preconditions{UID: &worktree.UID}); err != nil {
+	err = kubeClient.Delete(ctx, worktree, client.Preconditions{UID: &worktree.UID})
+	if err != nil {
 		return nil, fmt.Errorf("delete Worktree %q: %w", name, err)
 	}
 
@@ -161,7 +165,9 @@ func newGetCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 func runWorktreeList(ctx context.Context, writer io.Writer, kubeClient client.Client, namespace string, options clioutput.Options) error {
 	list := new(repositoriesv1alpha1.WorktreeList)
-	if err := kubeClient.List(ctx, list, client.InNamespace(namespace)); err != nil {
+
+	err := kubeClient.List(ctx, list, client.InNamespace(namespace))
+	if err != nil {
 		return fmt.Errorf("list Worktrees: %w", err)
 	}
 
@@ -366,7 +372,8 @@ func runAdd(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options addOp
 		return err
 	}
 
-	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "worktree.repositories.rc.ayaka.io/%s created\n", worktree.Name); err != nil {
+	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "worktree.repositories.rc.ayaka.io/%s created\n", worktree.Name)
+	if err != nil {
 		return err
 	}
 
@@ -375,12 +382,15 @@ func runAdd(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options addOp
 		return err
 	}
 
-	if err := worktreeClient.Wait(cmd.Context(), worktree, cmd.OutOrStdout()); err != nil {
+	err = worktreeClient.Wait(cmd.Context(), worktree, cmd.OutOrStdout())
+	if err != nil {
 		return err
 	}
 
 	current := new(repositoriesv1alpha1.Worktree)
-	if err := kubeClient.Get(cmd.Context(), client.ObjectKeyFromObject(worktree), current); err != nil {
+
+	err = kubeClient.Get(cmd.Context(), client.ObjectKeyFromObject(worktree), current)
+	if err != nil {
 		return fmt.Errorf("get ready Worktree: %w", err)
 	}
 

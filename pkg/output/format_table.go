@@ -68,7 +68,8 @@ func writeTable(writer io.Writer, value Table, wide bool) error {
 		return err
 	}
 
-	if _, err := io.WriteString(writer, rendered+"\n"); err != nil {
+	_, err = io.WriteString(writer, rendered+"\n")
+	if err != nil {
 		return fmt.Errorf("write table output: %w", err)
 	}
 

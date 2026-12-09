@@ -56,7 +56,8 @@ func (r *WorkspaceReconciler) admitWorktreeMounts(ctx context.Context, workspace
 		}
 
 		if mode == worktrees.Write {
-			if reason, message, err := r.legacyWriterConflict(ctx, workspace, worktree); err != nil || reason != "" {
+			reason, message, err := r.legacyWriterConflict(ctx, workspace, worktree)
+			if err != nil || reason != "" {
 				return reason, message, err
 			}
 		}
@@ -114,7 +115,9 @@ func (r *WorkspaceReconciler) verifyWriteClaims(ctx context.Context, workspace *
 
 	for _, name := range slices.Compact(names) {
 		worktree := new(repositoriesv1alpha1.Worktree)
-		if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: name}, worktree); err != nil {
+
+		err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: name}, worktree)
+		if err != nil {
 			if errors.IsNotFound(err) {
 				continue
 			}
@@ -159,7 +162,9 @@ func (r *WorkspaceReconciler) workspaceUsesClaim(ctx context.Context, workspace 
 	}
 
 	helpers := new(corev1.PodList)
-	if err := r.APIReader.List(ctx, helpers, client.InNamespace(workspace.Namespace), client.MatchingLabels{workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue}); err != nil {
+
+	err := r.APIReader.List(ctx, helpers, client.InNamespace(workspace.Namespace), client.MatchingLabels{workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue})
+	if err != nil {
 		return false, err
 	}
 
@@ -179,7 +184,9 @@ func (r *WorkspaceReconciler) workspaceUsesClaim(ctx context.Context, workspace 
 func (r *WorkspaceReconciler) workspacePodWriteClaims(ctx context.Context, pod *corev1.Pod) ([]workspaceWriteClaim, error) {
 	if encoded := pod.Annotations[workspaceWriteWorktreesAnnotation]; encoded != "" {
 		names := make([]string, 0)
-		if err := json.Unmarshal([]byte(encoded), &names); err != nil {
+
+		err := json.Unmarshal([]byte(encoded), &names)
+		if err != nil {
 			return nil, fmt.Errorf("decode Workspace runtime Pod write Worktrees: %w", err)
 		}
 
@@ -197,12 +204,16 @@ func (r *WorkspaceReconciler) workspacePodWriteClaims(ctx context.Context, pod *
 	}
 
 	leaseNames := make([]string, 0)
-	if err := json.Unmarshal([]byte(encoded), &leaseNames); err != nil {
+
+	err := json.Unmarshal([]byte(encoded), &leaseNames)
+	if err != nil {
 		return nil, fmt.Errorf("decode Workspace runtime Pod write claims: %w", err)
 	}
 
 	list := new(repositoriesv1alpha1.WorktreeList)
-	if err := r.APIReader.List(ctx, list, client.InNamespace(pod.Namespace)); err != nil {
+
+	err = r.APIReader.List(ctx, list, client.InNamespace(pod.Namespace))
+	if err != nil {
 		return nil, err
 	}
 
@@ -220,7 +231,9 @@ func (r *WorkspaceReconciler) workspacePodWriteClaims(ctx context.Context, pod *
 // hotMountsGone verifies teardown outside the cache before releasing admission.
 func (r *WorkspaceReconciler) hotMountsGone(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
 	helpers := new(corev1.PodList)
-	if err := r.APIReader.List(ctx, helpers, client.InNamespace(workspace.Namespace), client.MatchingLabels{workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue}); err != nil {
+
+	err := r.APIReader.List(ctx, helpers, client.InNamespace(workspace.Namespace), client.MatchingLabels{workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue})
+	if err != nil {
 		return false, err
 	}
 
@@ -234,11 +247,14 @@ func (r *WorkspaceReconciler) hotMountsGone(ctx context.Context, workspace *work
 // releases all, including legacy write Leases created by older controllers.
 func (r *WorkspaceReconciler) releaseWorktreeMounts(ctx context.Context, workspace *workspacesv1alpha1.Workspace, keep map[string]holdset.Mode) error {
 	candidates := new(repositoriesv1alpha1.WorktreeList)
-	if err := r.APIReader.List(ctx, candidates, client.InNamespace(workspace.Namespace)); err != nil {
+
+	err := r.APIReader.List(ctx, candidates, client.InNamespace(workspace.Namespace))
+	if err != nil {
 		return err
 	}
 
-	if err := r.worktreeAccess().Retain(ctx, workspace, candidates.Items, keep); err != nil {
+	err = r.worktreeAccess().Retain(ctx, workspace, candidates.Items, keep)
+	if err != nil {
 		return err
 	}
 
@@ -266,7 +282,8 @@ func (r *WorkspaceReconciler) releaseOldWorktreeMounts(ctx context.Context, work
 		return nil
 	}
 
-	if err := r.releaseWorktreeMounts(ctx, workspace, keep); err != nil {
+	err := r.releaseWorktreeMounts(ctx, workspace, keep)
+	if err != nil {
 		return err
 	}
 

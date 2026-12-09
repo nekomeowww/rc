@@ -48,7 +48,8 @@ func run() int {
 		prefix = runtime.EnvaName
 	}
 
-	if err := command.ExecuteContext(ctx); err != nil {
+	err := command.ExecuteContext(ctx)
+	if err != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			return exitErr.ExitCode()
 		}

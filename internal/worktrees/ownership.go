@@ -87,7 +87,9 @@ func IsOwnedBy(worktree *repositoriesv1alpha1.Worktree, workspace *workspacesv1a
 // index, such as a direct API client, falls back to ListReferenceBlockers.
 func ReferenceBlockers(ctx context.Context, reader client.Reader, namespace, name string) ([]string, error) {
 	workspaces := new(workspacesv1alpha1.WorkspaceList)
-	if err := reader.List(ctx, workspaces, client.InNamespace(namespace), client.MatchingFields{WorkspaceWorktreeIndex: name}); err != nil {
+
+	err := reader.List(ctx, workspaces, client.InNamespace(namespace), client.MatchingFields{WorkspaceWorktreeIndex: name})
+	if err != nil {
 		return ListReferenceBlockers(ctx, reader, namespace, name)
 	}
 
@@ -118,7 +120,9 @@ func WorkspaceWorktreeIndexValues(object client.Object) []string {
 // index: it lists every Workspace in the namespace.
 func ListReferenceBlockers(ctx context.Context, reader client.Reader, namespace, name string) ([]string, error) {
 	workspaces := new(workspacesv1alpha1.WorkspaceList)
-	if err := reader.List(ctx, workspaces, client.InNamespace(namespace)); err != nil {
+
+	err := reader.List(ctx, workspaces, client.InNamespace(namespace))
+	if err != nil {
 		return nil, fmt.Errorf("list Workspace references for Worktree %q: %w", name, err)
 	}
 
@@ -151,7 +155,9 @@ func referenceBlockers(workspaces []workspacesv1alpha1.Workspace, name string) [
 // a safe adoption target. Metadata patches use resourceVersion preconditions.
 func ProtectVolume(ctx context.Context, kube client.Client, worktree *repositoriesv1alpha1.Worktree) error {
 	claim := new(corev1.PersistentVolumeClaim)
-	if err := kube.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: worktree.Status.VolumeClaimName}, claim); err != nil {
+
+	err := kube.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: worktree.Status.VolumeClaimName}, claim)
+	if err != nil {
 		return fmt.Errorf("get Worktree volume before adoption: %w", err)
 	}
 

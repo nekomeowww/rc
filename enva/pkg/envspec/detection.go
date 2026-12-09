@@ -192,7 +192,8 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 		}
 	}
 
-	if err := spec.Validate(); err != nil {
+	err := spec.Validate()
+	if err != nil {
 		return nil, err
 	}
 

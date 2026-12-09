@@ -48,7 +48,8 @@ func Pack(output io.Writer, source string) error {
 
 	writer := tar.NewWriter(output)
 	if !info.IsDir() {
-		if err := packEntry(writer, source, base, info); err != nil {
+		err := packEntry(writer, source, base, info)
+		if err != nil {
 			return err
 		}
 
@@ -109,7 +110,8 @@ func packEntry(writer *tar.Writer, name, archiveName string, info fs.FileInfo) e
 
 	header.Format = tar.FormatPAX
 
-	if err := writer.WriteHeader(header); err != nil {
+	err = writer.WriteHeader(header)
+	if err != nil {
 		return err
 	}
 
@@ -148,7 +150,8 @@ func Unpack(input io.Reader, destination string) error {
 
 	parent, rootName := filepath.Dir(destination), filepath.Base(destination)
 
-	if info, err := os.Stat(destination); err == nil && info.IsDir() {
+	info, err := os.Stat(destination)
+	if err == nil && info.IsDir() {
 		parent, rootName = destination, top
 	}
 
@@ -160,7 +163,8 @@ func Unpack(input io.Reader, destination string) error {
 	defer func() { _ = root.Close() }()
 
 	for {
-		if err := unpackEntry(root, reader, header, top, rootName); err != nil {
+		err := unpackEntry(root, reader, header, top, rootName)
+		if err != nil {
 			return err
 		}
 
@@ -191,13 +195,15 @@ func unpackEntry(root *os.Root, reader *tar.Reader, header *tar.Header, top, roo
 	mode := fs.FileMode(header.Mode).Perm()
 	switch header.Typeflag {
 	case tar.TypeDir:
-		if err := root.MkdirAll(local, mode|0o700); err != nil {
+		err := root.MkdirAll(local, mode|0o700)
+		if err != nil {
 			return err
 		}
 
 		return root.Chmod(local, mode|0o700)
 	case tar.TypeReg:
-		if err := root.MkdirAll(filepath.Dir(local), 0o755); err != nil {
+		err := root.MkdirAll(filepath.Dir(local), 0o755)
+		if err != nil {
 			return err
 		}
 
@@ -207,21 +213,26 @@ func unpackEntry(root *os.Root, reader *tar.Reader, header *tar.Header, top, roo
 		}
 
 		_, copyErr := io.Copy(file, reader)
-		if err := errors.Join(copyErr, file.Close()); err != nil {
+
+		err = errors.Join(copyErr, file.Close())
+		if err != nil {
 			return err
 		}
 
-		if err := root.Chmod(local, mode); err != nil {
+		err = root.Chmod(local, mode)
+		if err != nil {
 			return err
 		}
 
 		return root.Chtimes(local, header.ModTime, header.ModTime)
 	case tar.TypeSymlink:
-		if err := root.MkdirAll(filepath.Dir(local), 0o755); err != nil {
+		err := root.MkdirAll(filepath.Dir(local), 0o755)
+		if err != nil {
 			return err
 		}
 
-		if err := root.Remove(local); err != nil && !errors.Is(err, os.ErrNotExist) {
+		err = root.Remove(local)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 

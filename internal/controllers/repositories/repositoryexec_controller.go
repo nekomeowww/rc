@@ -96,11 +96,13 @@ func (r *RepositoryExecReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	succeeded := meta.FindStatusCondition(exec.Status.Conditions, repositoriesv1alpha1.RepositoryExecConditionSucceeded)
 	if succeeded != nil && succeeded.Status != metav1.ConditionUnknown && exec.Status.CompletedAt == nil {
-		if err := repositoryExecStatus.backfillCompletedAt(ctx, r.Client, req.NamespacedName); err != nil {
+		err := repositoryExecStatus.backfillCompletedAt(ctx, r.Client, req.NamespacedName)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 		// The finalizer release below uses an optimistic lock on this object.
-		if err := r.APIReader.Get(ctx, req.NamespacedName, exec); err != nil {
+		err = r.APIReader.Get(ctx, req.NamespacedName, exec)
+		if err != nil {
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
 	}
@@ -117,7 +119,8 @@ func (r *RepositoryExecReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if !controllerutil.ContainsFinalizer(exec, repositoryOperationFinalizer) {
 		controllerutil.AddFinalizer(exec, repositoryOperationFinalizer)
 
-		if err := r.Update(ctx, exec); err != nil {
+		err := r.Update(ctx, exec)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -174,11 +177,14 @@ func (r *RepositoryExecReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	job = repositoryExecJob(exec, repository, r.RunnerImage)
-	if err := controllerutil.SetControllerReference(exec, job, r.Scheme); err != nil {
+
+	err = controllerutil.SetControllerReference(exec, job, r.Scheme)
+	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("set RepositoryExec owner on Job: %w", err)
 	}
 
-	if err := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "JobScheduled", "Command Job is scheduled for creation", job.Name); err != nil {
+	err = r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "JobScheduled", "Command Job is scheduled for creation", job.Name)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 

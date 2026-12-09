@@ -190,110 +190,124 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 	}
 
 	var err error
-	if m.count, err = meter.Int64ObservableGauge(
+
+	m.count, err = meter.Int64ObservableGauge(
 		MetricWorkspaceCount,
 		metric.WithUnit("{workspace}"),
 		metric.WithDescription("Current number of Workspaces by phase and mode."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceCount, err)
 	}
 
-	if m.cpuLimit, err = meter.Float64ObservableGauge(
+	m.cpuLimit, err = meter.Float64ObservableGauge(
 		MetricWorkspaceCPULimit,
 		metric.WithUnit("{core}"),
 		metric.WithDescription("Total configured CPU limit across Workspaces by phase and mode."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceCPULimit, err)
 	}
 
-	if m.cpuRequest, err = meter.Float64ObservableGauge(
+	m.cpuRequest, err = meter.Float64ObservableGauge(
 		MetricWorkspaceCPURequest,
 		metric.WithUnit("{core}"),
 		metric.WithDescription("Total configured CPU request across Workspaces by phase and mode."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceCPURequest, err)
 	}
 
-	if m.memoryLimit, err = meter.Int64ObservableGauge(
+	m.memoryLimit, err = meter.Int64ObservableGauge(
 		MetricWorkspaceMemoryLimit,
 		metric.WithUnit("By"),
 		metric.WithDescription("Total configured memory limit across Workspaces by phase and mode."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceMemoryLimit, err)
 	}
 
-	if m.memoryRequest, err = meter.Int64ObservableGauge(
+	m.memoryRequest, err = meter.Int64ObservableGauge(
 		MetricWorkspaceMemoryRequest,
 		metric.WithUnit("By"),
 		metric.WithDescription("Total configured memory request across Workspaces by phase and mode."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceMemoryRequest, err)
 	}
 
-	if m.storageLimit, err = meter.Int64ObservableGauge(
+	m.storageLimit, err = meter.Int64ObservableGauge(
 		MetricWorkspaceStorageLimit,
 		metric.WithUnit("By"),
 		metric.WithDescription("Total configured storage capacity across Workspaces by phase and mode."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceStorageLimit, err)
 	}
 
-	if m.executionActive, err = meter.Int64ObservableGauge(
+	m.executionActive, err = meter.Int64ObservableGauge(
 		MetricWorkspaceExecutionAct,
 		metric.WithUnit("{execution}"),
 		metric.WithDescription("Current number of active executions across Workspaces by mode."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceExecutionAct, err)
 	}
 
-	if m.mountCount, err = meter.Int64ObservableGauge(
+	m.mountCount, err = meter.Int64ObservableGauge(
 		MetricWorkspaceMountCount,
 		metric.WithUnit("{mount}"),
 		metric.WithDescription("Current number of configured Workspace mounts by type and read-only mode."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceMountCount, err)
 	}
 
-	if m.secretCount, err = meter.Int64ObservableGauge(
+	m.secretCount, err = meter.Int64ObservableGauge(
 		MetricWorkspaceSecretCount,
 		metric.WithUnit("{secret}"),
 		metric.WithDescription("Current number of projected Workspace secrets and credentials by kind."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceSecretCount, err)
 	}
 
-	if m.starts, err = meter.Int64Counter(
+	m.starts, err = meter.Int64Counter(
 		MetricWorkspaceStarts,
 		metric.WithUnit("{start}"),
 		metric.WithDescription("Total number of Workspace start attempts by kind and outcome."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceStarts, err)
 	}
 
-	if m.startDuration, err = meter.Float64Histogram(
+	m.startDuration, err = meter.Float64Histogram(
 		MetricWorkspaceStartDuration,
 		metric.WithUnit("s"),
 		metric.WithDescription("Duration of Workspace start attempts in seconds."),
 		metric.WithExplicitBucketBoundaries(workspaceStartDurationBuckets...),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceStartDuration, err)
 	}
 
-	if m.suspendDuration, err = meter.Float64Histogram(
+	m.suspendDuration, err = meter.Float64Histogram(
 		MetricWorkspaceSuspendDur,
 		metric.WithUnit("s"),
 		metric.WithDescription("Duration of Workspace suspension transitions in seconds."),
 		metric.WithExplicitBucketBoundaries(workspaceSuspendDurationBuckets...),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceSuspendDur, err)
 	}
 
-	if m.stateDuration, err = meter.Float64Histogram(
+	m.stateDuration, err = meter.Float64Histogram(
 		MetricWorkspaceStateDuration,
 		metric.WithUnit("s"),
 		metric.WithDescription("Time spent by a Workspace in active or suspended state in seconds."),
 		metric.WithExplicitBucketBoundaries(workspaceStateDurationBuckets...),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceStateDuration, err)
 	}
 

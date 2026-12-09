@@ -58,7 +58,8 @@ func WriteLayer(w io.Writer, after *Snapshot, changes []Change) (Stats, error) {
 
 	for _, c := range sorted {
 		if c.Kind == Deleted {
-			if err := writeWhiteout(tw, c.Path); err != nil {
+			err := writeWhiteout(tw, c.Path)
+			if err != nil {
 				return stats, err
 			}
 
@@ -76,7 +77,8 @@ func WriteLayer(w io.Writer, after *Snapshot, changes []Change) (Stats, error) {
 		stats.ContentBytes += n
 	}
 
-	if err := tw.Close(); err != nil {
+	err := tw.Close()
+	if err != nil {
 		return stats, fmt.Errorf("close layer: %w", err)
 	}
 
@@ -122,7 +124,8 @@ func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (in
 		Format:  tar.FormatPAX,
 	}
 
-	if xattrs, err := readXattrs(p); err != nil {
+	xattrs, err := readXattrs(p)
+	if err != nil {
 		return 0, fmt.Errorf("read xattrs of %s: %w", rel, err)
 	} else if len(xattrs) > 0 {
 		hdr.PAXRecords = make(map[string]string, len(xattrs))
@@ -175,7 +178,8 @@ func writeEntry(tw *tar.Writer, root, rel string, links map[inodeKey]string) (in
 		return 0, fmt.Errorf("unsupported file type %s at %s", mode.Type(), rel)
 	}
 
-	if err := tw.WriteHeader(hdr); err != nil {
+	err = tw.WriteHeader(hdr)
+	if err != nil {
 		return 0, fmt.Errorf("write header for %s: %w", rel, err)
 	}
 

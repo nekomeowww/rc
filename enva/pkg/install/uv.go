@@ -49,7 +49,8 @@ func (i *Installer) installUV(ctx context.Context, u plan.Unit, t Target) (*acti
 		return nil, err
 	}
 
-	if _, err := i.run(ctx, dir, env, "uv", args...); err != nil {
+	_, err = i.run(ctx, dir, env, "uv", args...)
+	if err != nil {
 		return nil, err
 	}
 

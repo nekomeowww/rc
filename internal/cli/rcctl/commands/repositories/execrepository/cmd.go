@@ -67,7 +67,8 @@ func run(
 		return err
 	}
 
-	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "repositoryexec.repositories.rc.ayaka.io/%s created\n", exec.Name); err != nil {
+	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "repositoryexec.repositories.rc.ayaka.io/%s created\n", exec.Name)
+	if err != nil {
 		return err
 	}
 

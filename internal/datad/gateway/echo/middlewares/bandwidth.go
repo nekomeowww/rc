@@ -138,7 +138,8 @@ func (w *throttledResponseWriter) Write(p []byte) (int, error) {
 			chunk = chunk[:burst]
 		}
 
-		if err := w.limiter.WaitN(w.ctx, len(chunk)); err != nil {
+		err := w.limiter.WaitN(w.ctx, len(chunk))
+		if err != nil {
 			return total, err
 		}
 

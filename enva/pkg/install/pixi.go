@@ -65,7 +65,9 @@ func (i *Installer) installPixi(ctx context.Context, u plan.Unit, t Target) (_ *
 	}
 
 	configFile := filepath.Join(configDir, "config.toml")
-	if err := os.WriteFile(configFile, config, 0o644); err != nil {
+
+	err = os.WriteFile(configFile, config, 0o644)
+	if err != nil {
 		return nil, err
 	}
 
@@ -83,7 +85,9 @@ func (i *Installer) installPixi(ctx context.Context, u plan.Unit, t Target) (_ *
 	}
 
 	args = append(args, "-e", u.Name, "--manifest-path", manifest)
-	if _, err := i.run(ctx, dir, env, "pixi", args...); err != nil {
+
+	_, err = i.run(ctx, dir, env, "pixi", args...)
+	if err != nil {
 		return nil, err
 	}
 
@@ -100,10 +104,11 @@ func (i *Installer) installPixi(ctx context.Context, u plan.Unit, t Target) (_ *
 	}
 
 	var hook struct {
-		EnvironmentVariables map[string]string `json:"environment_variables"`
+		EnvironmentVariables map[string]string `json:"environment_variables"` //nolint:tagliatelle // pixi shell-hook --json schema
 	}
 
-	if err := json.Unmarshal(out, &hook); err != nil {
+	err = json.Unmarshal(out, &hook)
+	if err != nil {
 		return nil, fmt.Errorf("decode pixi shell-hook output: %w", err)
 	}
 

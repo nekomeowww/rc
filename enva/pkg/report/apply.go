@@ -173,7 +173,8 @@ func WriteApplyTerminationLog(path string, res ApplyResult) error {
 		return err
 	}
 
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	err = os.WriteFile(path, data, 0o644)
+	if err != nil {
 		return fmt.Errorf("write termination log: %w", err)
 	}
 
@@ -188,7 +189,8 @@ func WriteApplyResultRecord(w io.Writer, res ApplyResult) error {
 		return fmt.Errorf("encode apply result: %w", err)
 	}
 
-	if _, err := fmt.Fprintf(w, "%s\n", data); err != nil {
+	_, err = fmt.Fprintf(w, "%s\n", data)
+	if err != nil {
 		return fmt.Errorf("print apply result: %w", err)
 	}
 
@@ -211,7 +213,8 @@ func ReadApplyResultRecord(log io.Reader) (*ApplyResult, error) {
 		}
 	}
 
-	if err := scanner.Err(); err != nil {
+	err := scanner.Err()
+	if err != nil {
 		return nil, fmt.Errorf("read the apply result from the log: %w", err)
 	}
 

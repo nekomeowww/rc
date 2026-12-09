@@ -156,7 +156,8 @@ func (t *throttledWriter) Write(p []byte) (int, error) {
 			chunk = chunk[:burst]
 		}
 
-		if err := t.limiter.WaitN(t.ctx, len(chunk)); err != nil {
+		err := t.limiter.WaitN(t.ctx, len(chunk))
+		if err != nil {
 			return total, err
 		}
 

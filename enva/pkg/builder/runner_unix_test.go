@@ -43,7 +43,8 @@ func requireStopped(t *testing.T, pidFile string) {
 	require.NoError(t, err)
 	// A stopped process stays a zombie when an earlier RunShellStep made
 	// the test a child subreaper, which RunHostStep does not reap.
-	if stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat")); err == nil {
+	stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err == nil {
 		_, fields, _ := strings.Cut(string(stat), ") ")
 		assert.True(t, strings.HasPrefix(fields, "Z"), "process %d still runs: %s", pid, stat)
 

@@ -79,7 +79,8 @@ func ComputeProposal(
 	o := newOptions(opts...)
 
 	for _, c := range changes {
-		if err := c.Validate(); err != nil {
+		err := c.Validate()
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -95,7 +96,8 @@ func ComputeProposal(
 	overlays := make(map[string]string)
 
 	for _, dir := range detectionDirectories(changes, o) {
-		if err := ctx.Err(); err != nil {
+		err := ctx.Err()
+		if err != nil {
 			return nil, err
 		}
 
@@ -109,7 +111,8 @@ func ComputeProposal(
 		}
 		// A home or prefix that the session never created holds nothing to
 		// detect.
-		if info, err := fs.Stat(sub, "."); err != nil || !info.IsDir() {
+		info, err := fs.Stat(sub, ".")
+		if err != nil || !info.IsDir() {
 			continue
 		}
 
@@ -192,7 +195,8 @@ func ComputeProposal(
 		proposal.Entries = append(proposal.Entries, entry)
 	}
 
-	if err := proposal.Spec.Validate(); err != nil {
+	err := proposal.Spec.Validate()
+	if err != nil {
 		return nil, fmt.Errorf("proposed envspec is invalid: %w", err)
 	}
 

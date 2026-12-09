@@ -100,7 +100,8 @@ func newCopyCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
-			if _, err := os.Lstat(source.path); err != nil {
+			_, err = os.Lstat(source.path)
+			if err != nil {
 				return err
 			}
 
@@ -118,7 +119,8 @@ func newCopyCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			// A local read failure truncates the stream; report it rather than
 			// the remote unpack error it caused. A write failure only echoes the
 			// remote error that closed the pipe.
-			if packErr := <-packed; packErr != nil && !errors.Is(packErr, io.ErrClosedPipe) && (err == nil || !errors.Is(packErr, err)) {
+			packErr := <-packed
+			if packErr != nil && !errors.Is(packErr, io.ErrClosedPipe) && (err == nil || !errors.Is(packErr, err)) {
 				return fmt.Errorf("read %s: %w", source.path, packErr)
 			}
 

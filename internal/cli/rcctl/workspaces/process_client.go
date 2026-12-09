@@ -101,9 +101,11 @@ func (err *ProcessTerminationError) ExitCode() int { return 1 }
 // state, or cannot be reached; callers then wait for the record.
 // The supervisor knows the exit as soon as it happens, while the record waits
 // for the controller's next observation.
-func (processes *ProcessClient) RuntimeResult(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec) (known bool, result error) {
+func (processes *ProcessClient) RuntimeResult(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec) (bool, error) {
 	pod := new(corev1.Pod)
-	if err := processes.Kube.Get(ctx, client.ObjectKey{Namespace: process.Namespace, Name: process.Status.RuntimePodName}, pod); err != nil || string(pod.UID) != process.Status.RuntimePodUID {
+
+	err := processes.Kube.Get(ctx, client.ObjectKey{Namespace: process.Namespace, Name: process.Status.RuntimePodName}, pod)
+	if err != nil || string(pod.UID) != process.Status.RuntimePodUID {
 		return false, nil //nolint:nilerr // unreachable Pod means runtime result is not yet known
 	}
 
@@ -212,11 +214,13 @@ func (processes *ProcessClient) Start(ctx context.Context, request ProcessStartR
 	}
 	// This reference pins the chosen owner UID for name-reuse safety. It is a
 	// cleanup edge, not admission: the controller must still cross the fence.
-	if err := controllerutil.SetControllerReference(owner, process, processes.Kube.Scheme()); err != nil {
+	err = controllerutil.SetControllerReference(owner, process, processes.Kube.Scheme())
+	if err != nil {
 		return nil, fmt.Errorf("set process target owner on WorkspaceExec: %w", err)
 	}
 
-	if err := processes.Kube.Create(ctx, process); err != nil {
+	err = processes.Kube.Create(ctx, process)
+	if err != nil {
 		return nil, fmt.Errorf("create WorkspaceExec: %w", err)
 	}
 
@@ -231,11 +235,14 @@ func (processes *ProcessClient) Start(ctx context.Context, request ProcessStartR
 			Immutable:  boolValuePointer(true),
 			Data:       data,
 		}
-		if err := controllerutil.SetControllerReference(process, secret, processes.Kube.Scheme()); err != nil {
+
+		err := controllerutil.SetControllerReference(process, secret, processes.Kube.Scheme())
+		if err != nil {
 			return nil, fmt.Errorf("set WorkspaceExec owner on environment Secret: %w", err)
 		}
 
-		if err := processes.Kube.Create(ctx, secret); err != nil {
+		err = processes.Kube.Create(ctx, secret)
+		if err != nil {
 			return nil, fmt.Errorf("create WorkspaceExec environment Secret: %w", err)
 		}
 	}
@@ -252,7 +259,8 @@ func (processes *ProcessClient) Logs(ctx context.Context, process *workspacesv1a
 
 		key := types.NamespacedName{Name: process.Status.RuntimePodName, Namespace: process.Namespace}
 
-		if err := processes.Kube.Get(ctx, key, pod); err == nil && string(pod.UID) == process.Status.RuntimePodUID {
+		err := processes.Kube.Get(ctx, key, pod)
+		if err == nil && string(pod.UID) == process.Status.RuntimePodUID {
 			platform, platformErr := rcplatform.FromPod(pod)
 			if platformErr != nil {
 				return fmt.Errorf("resolve log runtime platform: %w", platformErr)
@@ -287,24 +295,29 @@ func (processes *ProcessClient) Logs(ctx context.Context, process *workspacesv1a
 		return fmt.Errorf("build WorkspaceExec log helper Pod: %w", err)
 	}
 
-	if err := controllerutil.SetControllerReference(process, helper, processes.Kube.Scheme()); err != nil {
+	err = controllerutil.SetControllerReference(process, helper, processes.Kube.Scheme())
+	if err != nil {
 		return fmt.Errorf("set WorkspaceExec owner on log helper Pod: %w", err)
 	}
 
-	if err := processes.Kube.Create(ctx, helper); err != nil {
+	err = processes.Kube.Create(ctx, helper)
+	if err != nil {
 		return fmt.Errorf("create WorkspaceExec log helper Pod: %w", err)
 	}
 
 	defer func() { _ = processes.Kube.Delete(context.Background(), helper) }()
 
-	if err := wait.PollUntilContextCancel(ctx, 300*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+	err = wait.PollUntilContextCancel(ctx, 300*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current := new(corev1.Pod)
-		if err := processes.Kube.Get(ctx, client.ObjectKeyFromObject(helper), current); err != nil {
+
+		err := processes.Kube.Get(ctx, client.ObjectKeyFromObject(helper), current)
+		if err != nil {
 			return false, err
 		}
 
 		return current.Status.Phase == corev1.PodRunning || current.Status.Phase == corev1.PodSucceeded || current.Status.Phase == corev1.PodFailed, nil
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("wait for WorkspaceExec log helper Pod: %w", err)
 	}
 
@@ -348,14 +361,18 @@ func (processes *ProcessClient) WaitUntilTerminal(ctx context.Context, process *
 
 func (processes *ProcessClient) Resolve(ctx context.Context, namespace string, idOrPrefix string) (*workspacesv1alpha1.WorkspaceExec, error) {
 	exact := new(workspacesv1alpha1.WorkspaceExec)
-	if err := processes.Kube.Get(ctx, types.NamespacedName{Name: idOrPrefix, Namespace: namespace}, exact); err == nil {
+
+	err := processes.Kube.Get(ctx, types.NamespacedName{Name: idOrPrefix, Namespace: namespace}, exact)
+	if err == nil {
 		return exact, nil
 	} else if !apierrors.IsNotFound(err) {
 		return nil, fmt.Errorf("get WorkspaceExec %q: %w", idOrPrefix, err)
 	}
 
 	list := new(workspacesv1alpha1.WorkspaceExecList)
-	if err := processes.Kube.List(ctx, list, client.InNamespace(namespace)); err != nil {
+
+	err = processes.Kube.List(ctx, list, client.InNamespace(namespace))
+	if err != nil {
 		return nil, fmt.Errorf("list WorkspaceExecs: %w", err)
 	}
 
@@ -384,7 +401,9 @@ func (processes *ProcessClient) Attach(ctx context.Context, process *workspacesv
 	}
 
 	pod := new(corev1.Pod)
-	if err := processes.Kube.Get(ctx, client.ObjectKey{Namespace: process.Namespace, Name: process.Status.RuntimePodName}, pod); err != nil {
+
+	err := processes.Kube.Get(ctx, client.ObjectKey{Namespace: process.Namespace, Name: process.Status.RuntimePodName}, pod)
+	if err != nil {
 		return fmt.Errorf("get attach runtime Pod: %w", err)
 	}
 
@@ -417,12 +436,16 @@ func (processes *ProcessClient) Attach(ctx context.Context, process *workspacesv
 
 func (processes *ProcessClient) Stop(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec) error {
 	current := new(workspacesv1alpha1.WorkspaceExec)
-	if err := processes.Kube.Get(ctx, client.ObjectKeyFromObject(process), current); err != nil {
+
+	err := processes.Kube.Get(ctx, client.ObjectKeyFromObject(process), current)
+	if err != nil {
 		return fmt.Errorf("re-fetch WorkspaceExec before stop: %w", err)
 	}
 
 	current.Spec.DesiredState = workspacesv1alpha1.WorkspaceExecDesiredStateStopped
-	if err := processes.Kube.Update(ctx, current); err != nil {
+
+	err = processes.Kube.Update(ctx, current)
+	if err != nil {
 		return fmt.Errorf("request WorkspaceExec stop: %w", err)
 	}
 
@@ -435,18 +458,23 @@ func (processes *ProcessClient) processOwner(ctx context.Context, namespace stri
 	switch target.Kind {
 	case workspacesv1alpha1.WorkspaceExecTargetWorkspace:
 		workspace := new(workspacesv1alpha1.Workspace)
-		if err := processes.Kube.Get(ctx, key, workspace); err != nil {
+
+		err := processes.Kube.Get(ctx, key, workspace)
+		if err != nil {
 			return nil, fmt.Errorf("get WorkspaceExec Workspace owner: %w", err)
 		}
 
-		if err := workspaceadmission.Check(workspace); err != nil {
+		err = workspaceadmission.Check(workspace)
+		if err != nil {
 			return nil, err
 		}
 
 		return workspace, nil
 	case workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment:
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-		if err := processes.Kube.Get(ctx, key, environment); err != nil {
+
+		err := processes.Kube.Get(ctx, key, environment)
+		if err != nil {
 			return nil, fmt.Errorf("get WorkspaceExec WorkspaceEnvironment owner: %w", err)
 		}
 
@@ -480,7 +508,9 @@ func (processes *ProcessClient) waitEvery(ctx context.Context, process *workspac
 
 	for {
 		current := new(workspacesv1alpha1.WorkspaceExec)
-		if err := processes.Kube.Get(ctx, client.ObjectKeyFromObject(process), current); err != nil {
+
+		err := processes.Kube.Get(ctx, client.ObjectKeyFromObject(process), current)
+		if err != nil {
 			return nil, fmt.Errorf("get WorkspaceExec: %w", err)
 		}
 

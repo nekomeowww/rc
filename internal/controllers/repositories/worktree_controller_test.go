@@ -624,7 +624,8 @@ type workspaceMountRaceClient struct {
 
 // Patch injects a Workspace mount right after the deletion fence commits.
 func (c *workspaceMountRaceClient) Patch(ctx context.Context, object client.Object, patch client.Patch, options ...client.PatchOption) error {
-	if err := c.Client.Patch(ctx, object, patch, options...); err != nil {
+	err := c.Client.Patch(ctx, object, patch, options...)
+	if err != nil {
 		return err
 	}
 

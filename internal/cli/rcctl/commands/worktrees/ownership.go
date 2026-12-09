@@ -37,7 +37,8 @@ func newOwnershipCommand(flags *kubeconfig.Flags, adopt bool) *cobra.Command {
 			return err
 		}
 
-		if err := changeWorktreeOwnership(cmd.Context(), clusterClient.Kube, namespace, args[0], workspace, adopt); err != nil {
+		err = changeWorktreeOwnership(cmd.Context(), clusterClient.Kube, namespace, args[0], workspace, adopt)
+		if err != nil {
 			return err
 		}
 
@@ -59,12 +60,16 @@ func newOwnershipCommand(flags *kubeconfig.Flags, adopt bool) *cobra.Command {
 // ownership changes rather than overwriting a newer object.
 func changeWorktreeOwnership(ctx context.Context, kube client.Client, namespace, name, workspaceName string, adopt bool) error {
 	worktree := new(repositoriesv1alpha1.Worktree)
-	if err := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, worktree); err != nil {
+
+	err := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, worktree)
+	if err != nil {
 		return err
 	}
 
 	workspace := new(workspacesv1alpha1.Workspace)
-	if err := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: workspaceName}, workspace); err != nil {
+
+	err = kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: workspaceName}, workspace)
+	if err != nil {
 		return err
 	}
 
@@ -82,12 +87,14 @@ func changeWorktreeOwnership(ctx context.Context, kube client.Client, namespace,
 
 	before := worktree.DeepCopy()
 
-	if err := updateWorktreeOwnership(worktree, workspace, adopt); err != nil {
+	err = updateWorktreeOwnership(worktree, workspace, adopt)
+	if err != nil {
 		return err
 	}
 
 	if adopt {
-		if err := worktrees.ProtectVolume(ctx, kube, worktree); err != nil {
+		err := worktrees.ProtectVolume(ctx, kube, worktree)
+		if err != nil {
 			return err
 		}
 	}

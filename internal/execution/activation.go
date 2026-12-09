@@ -35,7 +35,8 @@ type Activation struct {
 // Validate checks every variable and hook, and rejects a variable set twice.
 func (activation Activation) Validate() error {
 	for _, variable := range activation.Env {
-		if err := variable.Validate(); err != nil {
+		err := variable.Validate()
+		if err != nil {
 			return err
 		}
 	}
@@ -50,7 +51,8 @@ func (activation Activation) Validate() error {
 	}
 
 	for _, hook := range activation.ShellHooks {
-		if err := hook.Validate(); err != nil {
+		err := hook.Validate()
+		if err != nil {
 			return err
 		}
 	}

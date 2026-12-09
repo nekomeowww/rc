@@ -55,7 +55,8 @@ func NewCommand() *cobra.Command {
 		// Before any subcommand runs, so every process that serve or lifecycle
 		// starts inherits this PATH and none inherits the removed variables.
 		PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
-			if err := addExecutableDirectoryToPath(); err != nil {
+			err := addExecutableDirectoryToPath()
+			if err != nil {
 				return err
 			}
 
@@ -104,11 +105,13 @@ func resolveCopyPath(native rcnative.Runtime, name string) (string, error) {
 }
 
 func localizeContainerPath(native rcnative.Runtime, abs fspath.Abs) (string, error) {
-	if rel, err := containerWorkspaceAbs.Rel(abs); err == nil {
+	rel, err := containerWorkspaceAbs.Rel(abs)
+	if err == nil {
 		return rel.Localize(native.Workspace)
 	}
 
-	if rel, err := containerHomeAbs.Rel(abs); err == nil {
+	rel, err = containerHomeAbs.Rel(abs)
+	if err == nil {
 		return rel.Localize(native.Home)
 	}
 
@@ -219,7 +222,9 @@ func newStartCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			request := processruntime.StartRequest{}
-			if err := json.NewDecoder(command.InOrStdin()).Decode(&request); err != nil {
+
+			err := json.NewDecoder(command.InOrStdin()).Decode(&request)
+			if err != nil {
 				return fmt.Errorf("decode start request: %w", err)
 			}
 
@@ -268,7 +273,8 @@ func newPruneHistoryCommand() *cobra.Command {
 		Short: "Apply a retention policy to finished process records",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			if err := runtime.NewClient(socketPath).PruneHistory(command.Context(), policy); err != nil {
+			err := runtime.NewClient(socketPath).PruneHistory(command.Context(), policy)
+			if err != nil {
 				return err
 			}
 
@@ -293,7 +299,8 @@ func newTouchCommand() *cobra.Command {
 			"The controller reads the last report before an idle suspension and postpones it when the report is newer.",
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			if err := runtime.NewClient(socketPath).Touch(command.Context()); err != nil {
+			err := runtime.NewClient(socketPath).Touch(command.Context())
+			if err != nil {
 				return err
 			}
 

@@ -159,10 +159,11 @@ func lockFlag(overlay envspec.OverlayRef, mode envspec.LockMode) string {
 // output raw.
 func decodeShellHook(overlayName string, raw []byte) (map[string]string, error) {
 	var hook struct {
-		EnvironmentVariables map[string]string `json:"environment_variables"`
+		EnvironmentVariables map[string]string `json:"environment_variables"` //nolint:tagliatelle // pixi shell-hook --json schema
 	}
 
-	if err := json.Unmarshal(raw, &hook); err != nil {
+	err := json.Unmarshal(raw, &hook)
+	if err != nil {
 		return nil, fmt.Errorf("overlay %s: decode pixi shell-hook output: %w", overlayName, err)
 	}
 

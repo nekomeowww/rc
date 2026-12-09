@@ -56,9 +56,11 @@ func waitForJobExecution[T client.Object](
 ) (jobExecutionOutcome[T], error) {
 	var result T
 
-	if err := wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+	err := wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current := newObject()
-		if err := kubeClient.Get(ctx, key, current); err != nil {
+
+		err := kubeClient.Get(ctx, key, current)
+		if err != nil {
 			return false, fmt.Errorf("get %s: %w", resourceKind, err)
 		}
 
@@ -72,7 +74,8 @@ func waitForJobExecution[T client.Object](
 		result = current
 
 		return true, nil
-	}); err != nil {
+	})
+	if err != nil {
 		return jobExecutionOutcome[T]{}, err
 	}
 

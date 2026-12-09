@@ -54,7 +54,9 @@ func (c *WorktreeExecClient) Start(ctx context.Context, request WorktreeExecRequ
 			Command:     append([]string(nil), request.Command...),
 		},
 	}
-	if err := c.Create(ctx, exec); err != nil {
+
+	err := c.Create(ctx, exec)
+	if err != nil {
 		return nil, fmt.Errorf("create WorktreeExec: %w", err)
 	}
 

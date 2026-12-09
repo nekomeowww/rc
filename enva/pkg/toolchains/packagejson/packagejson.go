@@ -83,7 +83,9 @@ func (e *Engine) UnmarshalJSON(data []byte) error {
 	data = bytes.TrimSpace(data)
 	if len(data) > 0 && data[0] == '[' {
 		var list []engine
-		if err := json.Unmarshal(data, &list); err != nil {
+
+		err := json.Unmarshal(data, &list)
+		if err != nil {
 			return err
 		}
 
@@ -190,7 +192,9 @@ func Parse(name string, data []byte) (*Manifest, error) {
 	m := &Manifest{
 		File: name,
 	}
-	if err := json.Unmarshal(data, m); err != nil {
+
+	err = json.Unmarshal(data, m)
+	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", name, err)
 	}
 
@@ -199,7 +203,9 @@ func Parse(name string, data []byte) (*Manifest, error) {
 
 func yamlToJSON(data []byte) ([]byte, error) {
 	var doc any
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+
+	err := yaml.Unmarshal(data, &doc)
+	if err != nil {
 		return nil, err
 	}
 

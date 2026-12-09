@@ -63,7 +63,9 @@ func (r *WorktreeReconciler) worktreesForClaim(ctx context.Context, object clien
 // shared by Repository events and its owned source PVC events.
 func (r *WorktreeReconciler) worktreesForRepository(ctx context.Context, key client.ObjectKey) []ctrl.Request {
 	worktrees := new(repositoriesv1alpha1.WorktreeList)
-	if err := r.List(ctx, worktrees, client.InNamespace(key.Namespace), client.MatchingFields{worktreeRepositoryIndex: key.Name}); err != nil {
+
+	err := r.List(ctx, worktrees, client.InNamespace(key.Namespace), client.MatchingFields{worktreeRepositoryIndex: key.Name})
+	if err != nil {
 		return nil
 	}
 

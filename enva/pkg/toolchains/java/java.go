@@ -126,7 +126,8 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 			return nil, err
 		}
 
-		if major, err := strconv.Atoi(tool.Version); err == nil && major <= 5 {
+		major, err := strconv.Atoi(tool.Version)
+		if err == nil && major <= 5 {
 			legacyJDK = legacyGradleJDK
 		}
 

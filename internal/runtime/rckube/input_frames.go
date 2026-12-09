@@ -39,7 +39,8 @@ func writeInputFrames(output io.Writer, input io.Reader) error {
 		if count > 0 {
 			binary.BigEndian.PutUint32(buffer[:4], uint32(count))
 
-			if _, writeErr := output.Write(buffer[:4+count]); writeErr != nil {
+			_, writeErr := output.Write(buffer[:4+count])
+			if writeErr != nil {
 				return writeErr
 			}
 		}
@@ -72,7 +73,9 @@ func (frames *inputFrameReader) Read(data []byte) (int, error) {
 
 	if frames.remaining == 0 {
 		var header [4]byte
-		if _, err := io.ReadFull(frames.reader, header[:]); err != nil {
+
+		_, err := io.ReadFull(frames.reader, header[:])
+		if err != nil {
 			if errors.Is(err, io.EOF) {
 				err = io.ErrUnexpectedEOF
 			}

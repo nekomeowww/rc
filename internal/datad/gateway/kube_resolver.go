@@ -56,7 +56,9 @@ type KubernetesResolver struct {
 // Resolve looks up the Workspace, its access token Secret, and its runtime Pod IP.
 func (r *KubernetesResolver) Resolve(ctx context.Context, namespace, name string) (Target, error) {
 	ws := &workspacesv1alpha1.Workspace{}
-	if err := r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, ws); err != nil {
+
+	err := r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, ws)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return Target{}, ErrNotFound
 		}
@@ -95,7 +97,9 @@ func (r *KubernetesResolver) Resolve(ctx context.Context, namespace, name string
 	}
 
 	pod := &corev1.Pod{}
-	if err := r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ws.Status.RuntimePodName}, pod); err != nil {
+
+	err = r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ws.Status.RuntimePodName}, pod)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			target.State = "PodMissing"
 			return target, nil
@@ -146,7 +150,9 @@ func (r *KubernetesResolver) resolveAccessToken(
 	}
 
 	secret := &corev1.Secret{}
-	if err := r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: secretName}, secret); err != nil {
+
+	err := r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: secretName}, secret)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", nil
 		}
@@ -178,7 +184,9 @@ func (r *KubernetesResolver) resolveSSHAuthorizedKeys(
 		}
 
 		secret := &corev1.Secret{}
-		if err := r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ref.Name}, secret); err != nil {
+
+		err := r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ref.Name}, secret)
+		if err != nil {
 			if !apierrors.IsNotFound(err) {
 				return nil, err
 			}

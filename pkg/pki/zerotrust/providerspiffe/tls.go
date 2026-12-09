@@ -49,7 +49,8 @@ func MTLSServerConfig(src X509Source, allowedClientID spiffeid.ID, nextProtos []
 		prevVerify := cfg.VerifyConnection
 		cfg.VerifyConnection = func(state tls.ConnectionState) error {
 			if prevVerify != nil {
-				if err := prevVerify(state); err != nil {
+				err := prevVerify(state)
+				if err != nil {
 					return err
 				}
 			}

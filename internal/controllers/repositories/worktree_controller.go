@@ -106,11 +106,13 @@ func (r *WorktreeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return stderrors.New("worktree runner image must not be empty")
 	}
 
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &repositoriesv1alpha1.Worktree{}, worktreeRepositoryIndex, worktreeRepositoryIndexValues); err != nil {
+	err := mgr.GetFieldIndexer().IndexField(context.Background(), &repositoriesv1alpha1.Worktree{}, worktreeRepositoryIndex, worktreeRepositoryIndexValues)
+	if err != nil {
 		return fmt.Errorf("index Worktrees by Repository: %w", err)
 	}
 
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.Workspace{}, worktrees.WorkspaceWorktreeIndex, worktrees.WorkspaceWorktreeIndexValues); err != nil {
+	err = mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.Workspace{}, worktrees.WorkspaceWorktreeIndex, worktrees.WorkspaceWorktreeIndexValues)
+	if err != nil {
 		return fmt.Errorf("index Workspaces by mounted Worktree: %w", err)
 	}
 
@@ -127,7 +129,9 @@ func (r *WorktreeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			}
 
 			worktrees := new(repositoriesv1alpha1.WorktreeList)
-			if err := r.List(ctx, worktrees, client.InNamespace(pod.Namespace)); err != nil {
+
+			err := r.List(ctx, worktrees, client.InNamespace(pod.Namespace))
+			if err != nil {
 				return nil
 			}
 
@@ -161,15 +165,19 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 	// Both creation evidence and child existence must be read outside the cache;
 	// a stale pre-creation Worktree must not authorize replacing a lost child.
 	worktree := new(repositoriesv1alpha1.Worktree)
-	if err := r.APIReader.Get(ctx, req.NamespacedName, worktree); err != nil {
+
+	err := r.APIReader.Get(ctx, req.NamespacedName, worktree)
+	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	// Migration and stale-holder repair run before deletion too: a holder
 	// whose owner was force-deleted must not deadlock the finalizer.
-	if changed, err := r.reconcileWorktreeHolders(ctx, worktree); err != nil {
+	changed, err := r.reconcileWorktreeHolders(ctx, worktree)
+	if err != nil {
 		return ctrl.Result{}, err
 	} else if changed {
-		if err := r.APIReader.Get(ctx, req.NamespacedName, worktree); err != nil {
+		err := r.APIReader.Get(ctx, req.NamespacedName, worktree)
+		if err != nil {
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
 	}
@@ -182,7 +190,8 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		before := worktree.DeepCopy()
 		controllerutil.AddFinalizer(worktree, worktreeDeletionFinalizer)
 
-		if err := r.Patch(ctx, worktree, client.MergeFrom(before)); err != nil {
+		err := r.Patch(ctx, worktree, client.MergeFrom(before))
+		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("add Worktree deletion finalizer: %w", err)
 		}
 	}
@@ -205,11 +214,12 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict, err.Error(), worktree.Status.VolumeClaimName, worktree.Status.SourceVolumeClaimName, worktreePath)
 	}
 
-	if claim == nil {
+	if claim == nil { //nolint:nestif // legacy multi-step branch
 		// A recorded child is durable creation evidence. Its loss must not silently
 		// authorize a new clone from today's Repository under the same Worktree.
 		if worktree.Status.VolumeClaimName != "" {
-			if err := r.releaseClone(ctx, worktree); err != nil {
+			err := r.releaseClone(ctx, worktree)
+			if err != nil {
 				return ctrl.Result{}, err
 			}
 
@@ -236,7 +246,8 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		// drop any reservation so it cannot block the RepositorySync that fixes it.
 		// The Repository watch resumes creation once the parent recovers.
 		if message, failed := repositoryaccess.Failure(repository); failed {
-			if err := r.releaseClone(ctx, worktree); err != nil {
+			err := r.releaseClone(ctx, worktree)
+			if err != nil {
 				return ctrl.Result{}, err
 			}
 
@@ -257,7 +268,8 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 
 		sourceKey := types.NamespacedName{Name: repository.Status.VolumeClaimName, Namespace: worktree.Namespace}
 
-		if err := r.APIReader.Get(ctx, sourceKey, source); err != nil {
+		err = r.APIReader.Get(ctx, sourceKey, source)
+		if err != nil {
 			if !errors.IsNotFound(err) {
 				return ctrl.Result{}, fmt.Errorf("get clone source PVC: %w", err)
 			}
@@ -269,7 +281,8 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		if planErr != nil {
 			// No child was created: rejected planning must not retain a reservation
 			// that would prevent Repository sync or expansion from making progress.
-			if err := r.releaseClone(ctx, worktree); err != nil {
+			err := r.releaseClone(ctx, worktree)
+			if err != nil {
 				return ctrl.Result{}, err
 			}
 
@@ -316,7 +329,8 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "VolumeClaimSpecChanged", sourceErr.Error(), claim.Name, "", worktreePath)
 	}
 
-	if err := worktrees.EnsureVolumeProtection(ctx, r.Client, claim); err != nil {
+	err = worktrees.EnsureVolumeProtection(ctx, r.Client, claim)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -329,7 +343,8 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 	}
 	// A Bound CSI clone is an independent volume. Pending claims retain admission
 	// through source capture. See https://kubernetes.io/docs/concepts/storage/volume-pvc-datasource/
-	if err := r.releaseClone(ctx, worktree); err != nil {
+	err = r.releaseClone(ctx, worktree)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -340,7 +355,8 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 
 			claim.Spec.Resources.Requests[corev1.ResourceStorage] = target
 
-			if err := r.Patch(ctx, claim, client.MergeFrom(before)); err != nil {
+			err := r.Patch(ctx, claim, client.MergeFrom(before))
+			if err != nil {
 				return ctrl.Result{}, fmt.Errorf("expand Worktree PersistentVolumeClaim: %w", err)
 			}
 
@@ -352,11 +368,13 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		}
 	}
 
-	if err := r.setWorktreeVolumeReady(ctx, worktree, claim.Name, sourceClaimName, worktreePath); err != nil {
+	err = r.setWorktreeVolumeReady(ctx, worktree, claim.Name, sourceClaimName, worktreePath)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	if err := r.labelWorktreePods(ctx, worktree, claim.Name); err != nil {
+	err = r.labelWorktreePods(ctx, worktree, claim.Name)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -371,7 +389,8 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 
 		legacyKey := types.NamespacedName{Name: worktreeBootstrapJobName(worktree), Namespace: worktree.Namespace}
 
-		if err := r.Get(ctx, legacyKey, legacyJob); errors.IsNotFound(err) {
+		err := r.Get(ctx, legacyKey, legacyJob)
+		if errors.IsNotFound(err) {
 			return ctrl.Result{}, r.reconcileWorkspaceBootstrap(ctx, worktree, claim.Name, sourceClaimName, worktreePath)
 		} else if err != nil {
 			return ctrl.Result{}, fmt.Errorf("get legacy generated Worktree bootstrap Job: %w", err)
@@ -453,7 +472,8 @@ func (r *WorktreeReconciler) reconcileDelete(ctx context.Context, worktree *repo
 
 	claimKey := client.ObjectKey{Namespace: worktree.Namespace, Name: claimName}
 
-	if err := r.APIReader.Get(ctx, claimKey, claim); err == nil && metav1.IsControlledBy(claim, worktree) {
+	err = r.APIReader.Get(ctx, claimKey, claim)
+	if err == nil && metav1.IsControlledBy(claim, worktree) {
 		if claim.DeletionTimestamp.IsZero() && claim.Status.Phase != corev1.ClaimBound {
 			return ctrl.Result{RequeueAfter: worktreeRequeueDelay}, r.setDeletionBlocked(ctx, worktree, &cleanupWait{
 				reason:  repositoriesv1alpha1.DeletionBlockedReasonWaitingForVolume,
@@ -463,7 +483,8 @@ func (r *WorktreeReconciler) reconcileDelete(ctx context.Context, worktree *repo
 		// Foreground GC has already cancelled a terminating claim. It cannot bind
 		// now: release our guard, then wait for PVC/provisioner cleanup instead of
 		// waiting forever for ClaimBound. Keep the source reservation until absent.
-		if err := worktrees.ReleaseVolumeProtection(ctx, r.Client, claim); err != nil {
+		err := worktrees.ReleaseVolumeProtection(ctx, r.Client, claim)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -479,20 +500,24 @@ func (r *WorktreeReconciler) reconcileDelete(ctx context.Context, worktree *repo
 
 	// Remaining finalizers belong to others; do not leave a stale blocker.
 	if meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionDeletionBlocked) != nil {
-		if err := r.setDeletionBlocked(ctx, worktree, nil); err != nil {
+		err := r.setDeletionBlocked(ctx, worktree, nil)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 
-	if err := r.releaseClone(ctx, worktree); err != nil {
+	err = r.releaseClone(ctx, worktree)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	key := client.ObjectKeyFromObject(worktree)
 
-	if err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+	err = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := new(repositoriesv1alpha1.Worktree)
-		if err := r.APIReader.Get(ctx, key, current); err != nil {
+
+		err := r.APIReader.Get(ctx, key, current)
+		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
 
@@ -500,7 +525,8 @@ func (r *WorktreeReconciler) reconcileDelete(ctx context.Context, worktree *repo
 		controllerutil.RemoveFinalizer(current, worktreeDeletionFinalizer)
 		// Foreground GC can complete deletion after the GET; absence is success.
 		return client.IgnoreNotFound(r.Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
-	}); err != nil {
+	})
+	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("remove Worktree deletion finalizer: %w", err)
 	}
 
@@ -548,7 +574,9 @@ func (r *WorktreeReconciler) reconcileWorkspaceBootstrap(ctx context.Context, wo
 	}
 
 	pods := new(corev1.PodList)
-	if err := r.List(ctx, pods, client.InNamespace(worktree.Namespace)); err != nil {
+
+	err := r.List(ctx, pods, client.InNamespace(worktree.Namespace))
+	if err != nil {
 		return fmt.Errorf("list Pods while observing Workspace Worktree initialization: %w", err)
 	}
 
@@ -717,7 +745,9 @@ func worktreeClaimExpanding(claim *corev1.PersistentVolumeClaim, target resource
 // allowVolumeExpansion. A missing class does not allow it.
 func allowsVolumeExpansion(ctx context.Context, reader client.Reader, name string) (bool, error) {
 	class := new(storagev1.StorageClass)
-	if err := reader.Get(ctx, client.ObjectKey{Name: name}, class); err != nil {
+
+	err := reader.Get(ctx, client.ObjectKey{Name: name}, class)
+	if err != nil {
 		if errors.IsNotFound(err) {
 			return false, nil
 		}
@@ -773,7 +803,9 @@ func (r *WorktreeReconciler) labelWorktreePods(ctx context.Context, worktree *re
 	}
 
 	pods := new(corev1.PodList)
-	if err := r.List(ctx, pods, client.InNamespace(worktree.Namespace)); err != nil {
+
+	err := r.List(ctx, pods, client.InNamespace(worktree.Namespace))
+	if err != nil {
 		return fmt.Errorf("list Worktree workload Pods: %w", err)
 	}
 
@@ -803,7 +835,9 @@ func (r *WorktreeReconciler) labelWorktreePods(ctx context.Context, worktree *re
 		}
 
 		pod.Labels[worktreeUIDLabel] = worktreeUID
-		if err := r.Patch(ctx, pod, client.MergeFrom(before)); err != nil {
+
+		err := r.Patch(ctx, pod, client.MergeFrom(before))
+		if err != nil {
 			return fmt.Errorf("label Worktree workload Pod %q: %w", pod.Name, err)
 		}
 	}
@@ -919,7 +953,9 @@ func (r *WorktreeReconciler) setWorktreeVolumeReady(ctx context.Context, worktre
 
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := new(repositoriesv1alpha1.Worktree)
-		if err := r.Get(ctx, key, current); err != nil {
+
+		err := r.Get(ctx, key, current)
+		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
 
@@ -941,7 +977,8 @@ func (r *WorktreeReconciler) setWorktreeVolumeReady(ctx context.Context, worktre
 			return nil
 		}
 
-		if err := r.Status().Patch(ctx, current, client.MergeFrom(before)); err != nil {
+		err = r.Status().Patch(ctx, current, client.MergeFrom(before))
+		if err != nil {
 			return fmt.Errorf("patch Worktree volume-ready status: %w", err)
 		}
 

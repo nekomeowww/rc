@@ -47,7 +47,8 @@ func (f Files) MarshalJSON() ([]byte, error) {
 		return nil
 	}
 	if f.IgnoreFile != nil {
-		if err := write(ignoreFileKey, *f.IgnoreFile); err != nil {
+		err := write(ignoreFileKey, *f.IgnoreFile)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -57,7 +58,8 @@ func (f Files) MarshalJSON() ([]byte, error) {
 			return nil, errors.New("a file mapping cannot be named ignore_file")
 		}
 
-		if err := write(name, f.Mappings[name]); err != nil {
+		err := write(name, f.Mappings[name])
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -74,7 +76,9 @@ func (f *Files) UnmarshalJSON(data []byte) error {
 	}
 
 	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil {
+
+	err := json.Unmarshal(data, &object)
+	if err != nil {
 		return fmt.Errorf("invalid files: expected file mappings by name: %w", err)
 	}
 
@@ -87,7 +91,9 @@ func (f *Files) UnmarshalJSON(data []byte) error {
 			}
 
 			var ignore string
-			if err := json.Unmarshal(raw, &ignore); err != nil {
+
+			err := json.Unmarshal(raw, &ignore)
+			if err != nil {
 				return fmt.Errorf("files.ignore_file: %w", err)
 			}
 
@@ -101,7 +107,9 @@ func (f *Files) UnmarshalJSON(data []byte) error {
 		}
 
 		var mapping FileMapping
-		if err := strictUnmarshal(raw, &mapping); err != nil {
+
+		err := strictUnmarshal(raw, &mapping)
+		if err != nil {
 			return fmt.Errorf("files.%s: %w", name, err)
 		}
 
@@ -271,7 +279,9 @@ func (o *OnConflict) UnmarshalJSON(data []byte) error {
 		pattern, _ := keyToken.(string)
 
 		var raw json.RawMessage
-		if err := decoder.Decode(&raw); err != nil {
+
+		err = decoder.Decode(&raw)
+		if err != nil {
 			return err
 		}
 
@@ -280,7 +290,9 @@ func (o *OnConflict) UnmarshalJSON(data []byte) error {
 		}
 
 		var choice ConflictChoice
-		if err := choice.UnmarshalJSON(raw); err != nil {
+
+		err = choice.UnmarshalJSON(raw)
+		if err != nil {
 			return fmt.Errorf("on-conflict.%s: %w", pattern, err)
 		}
 
@@ -328,7 +340,9 @@ func (c *ConflictChoice) UnmarshalJSON(data []byte) error {
 		return nil
 	case '"':
 		var name string
-		if err := json.Unmarshal(data, &name); err != nil {
+
+		err := json.Unmarshal(data, &name)
+		if err != nil {
 			return err
 		}
 
@@ -344,7 +358,8 @@ func (c *ConflictChoice) UnmarshalJSON(data []byte) error {
 			Driver *string `json:"driver"`
 		}
 
-		if err := strictUnmarshal(data, &driver); err != nil {
+		err := strictUnmarshal(data, &driver)
+		if err != nil {
 			return err
 		}
 
@@ -415,11 +430,14 @@ func (s *Side) UnmarshalJSON(data []byte) error {
 	}
 
 	var text string
-	if err := json.Unmarshal(data, &text); err != nil {
+
+	err := json.Unmarshal(data, &text)
+	if err != nil {
 		return err
 	}
 
-	if _, _, _, err := Side(text).Parse(); err != nil {
+	_, _, _, err = Side(text).Parse() //nolint:dogsled // only syntax validation error is needed
+	if err != nil {
 		return err
 	}
 

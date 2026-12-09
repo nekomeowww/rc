@@ -85,7 +85,9 @@ func ParseFeatureMetadata(data []byte) (*FeatureMetadata, error) {
 	}
 
 	var meta FeatureMetadata
-	if err := decodeJSONC(data, &meta); err != nil {
+
+	err := decodeJSONC(data, &meta)
+	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", FeatureMetadataFile, err)
 	}
 

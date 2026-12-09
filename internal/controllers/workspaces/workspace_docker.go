@@ -205,11 +205,14 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 			},
 			Spec: pvcSpec,
 		}
-		if err := controllerutil.SetControllerReference(workspace, claim, r.Scheme); err != nil {
+
+		err := controllerutil.SetControllerReference(workspace, claim, r.Scheme)
+		if err != nil {
 			return "", "", "", fmt.Errorf("set Workspace owner on Docker PVC: %w", err)
 		}
 
-		if err := r.Create(ctx, claim); err != nil {
+		err = r.Create(ctx, claim)
+		if err != nil {
 			return "", "", "", fmt.Errorf("create Workspace Docker PVC %s: %w", claimName, err)
 		}
 
@@ -225,13 +228,15 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 	}
 
 	if claim.Status.Phase != corev1.ClaimBound {
-		if failureReason, failureMessage, failureErr := r.persistentVolumeClaimFailure(ctx, claim); failureErr != nil {
+		failureReason, failureMessage, failureErr := r.persistentVolumeClaimFailure(ctx, claim)
+		if failureErr != nil {
 			return "", "", "", failureErr
 		} else if failureReason != "" {
 			return "", failureReason, failureMessage, nil
 		}
 
-		if unsupported, err := bindsOnFirstConsumer(ctx, r.APIReader, claim); err != nil {
+		unsupported, err := bindsOnFirstConsumer(ctx, r.APIReader, claim)
+		if err != nil {
 			return "", "", "", err
 		} else if unsupported {
 			message := fmt.Sprintf("StorageClass %s binds a volume only when a Pod uses it (WaitForFirstConsumer); use a StorageClass that binds immediately for spec.docker.volume", lo.FromPtr(claim.Spec.StorageClassName))
@@ -241,7 +246,8 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 		return claimName, reasonDockerVolumeProvisioning, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName), nil
 	}
 
-	if _, _, resizeErr := reconcilePersistentVolumeClaimSize(ctx, r.Client, claim, spec.Size); resizeErr != nil {
+	_, _, resizeErr := reconcilePersistentVolumeClaimSize(ctx, r.Client, claim, spec.Size)
+	if resizeErr != nil {
 		return "", "", "", resizeErr
 	}
 

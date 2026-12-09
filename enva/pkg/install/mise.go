@@ -58,8 +58,11 @@ func (i *Installer) installTool(ctx context.Context, u plan.Unit, t Target) (_ *
 		}
 
 		vars["MISE_TRUSTED_CONFIG_PATHS"] = dir
-	} else if err := os.Mkdir(dir, 0o755); err != nil {
-		return nil, err
+	} else {
+		err := os.Mkdir(dir, 0o755)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	isRust := u.Tool() == rust.Name
@@ -75,7 +78,8 @@ func (i *Installer) installTool(ctx context.Context, u plan.Unit, t Target) (_ *
 		tool += "@" + u.Version
 	}
 
-	if _, err := i.run(ctx, dir, env, "mise", "install", tool); err != nil {
+	_, err = i.run(ctx, dir, env, "mise", "install", tool)
+	if err != nil {
 		return nil, err
 	}
 
@@ -85,7 +89,9 @@ func (i *Installer) installTool(ctx context.Context, u plan.Unit, t Target) (_ *
 	}
 
 	var toolEnv map[string]string
-	if err := json.Unmarshal(out, &toolEnv); err != nil {
+
+	err = json.Unmarshal(out, &toolEnv)
+	if err != nil {
 		return nil, fmt.Errorf("decode mise env output: %w", err)
 	}
 

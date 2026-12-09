@@ -38,6 +38,8 @@ var (
 )
 
 // WorkspaceDockerPodConfig configures the per-Workspace DinD Native Sidecar.
+//
+//nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
 type WorkspaceDockerPodConfig struct {
 	Image            string
 	RegistryMirror   string             `json:",omitempty"`

@@ -83,7 +83,8 @@ func (o *NeedyOptions) Build() (needycontroller.Config, error) {
 
 	var parsedTolerations []corev1.Toleration
 	if strings.TrimSpace(o.KVMTolerations) != "" {
-		if err := yaml.UnmarshalStrict([]byte(o.KVMTolerations), &parsedTolerations); err != nil {
+		err := yaml.UnmarshalStrict([]byte(o.KVMTolerations), &parsedTolerations)
+		if err != nil {
 			return needycontroller.Config{}, fmt.Errorf("--needy-kvm-tolerations: %w", err)
 		}
 	}
@@ -102,7 +103,8 @@ func (o *NeedyOptions) Build() (needycontroller.Config, error) {
 
 	for cidr := range strings.SplitSeq(o.GatewayBlockCIDRs, ",") {
 		if cidr = strings.TrimSpace(cidr); cidr != "" {
-			if _, _, err := net.ParseCIDR(cidr); err != nil {
+			_, _, err := net.ParseCIDR(cidr)
+			if err != nil {
 				return needycontroller.Config{}, fmt.Errorf("--needy-gateway-block-cidrs: %w", err)
 			}
 

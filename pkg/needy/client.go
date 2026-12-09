@@ -196,7 +196,9 @@ func (daemon *grpcDaemon) MintRunnerCredential(ctx context.Context, name string,
 
 func (daemon *grpcDaemon) RevokeRunnerCredential(ctx context.Context, name string) error {
 	request := &needyv1.RevokeRunnerCredentialRequest{Name: name}
-	if _, err := daemon.runners.RevokeRunnerCredential(ctx, request); err != nil {
+
+	_, err := daemon.runners.RevokeRunnerCredential(ctx, request)
+	if err != nil {
 		return fmt.Errorf("revoke runner credential %s: %w", name, classify(err))
 	}
 
@@ -237,7 +239,9 @@ func (daemon *grpcDaemon) GetRun(ctx context.Context, id string) (Run, error) {
 
 func (daemon *grpcDaemon) StopRun(ctx context.Context, id string, grace time.Duration) error {
 	graceMs := grace.Milliseconds()
-	if _, err := daemon.runs.StopRun(ctx, &needyv1.StopRunRequest{RunId: id, GraceMs: &graceMs}); err != nil {
+
+	_, err := daemon.runs.StopRun(ctx, &needyv1.StopRunRequest{RunId: id, GraceMs: &graceMs})
+	if err != nil {
 		return fmt.Errorf("stop run %s: %w", id, classify(err))
 	}
 

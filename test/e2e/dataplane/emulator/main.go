@@ -54,6 +54,7 @@ func (r staticResolver) Resolve(_ context.Context, namespace, name string) (gate
 	return gateway.Target{}, gateway.ErrNotFound
 }
 
+//nolint:tagliatelle // emulator readiness JSON contract consumed by e2e scripts
 type readyInfo struct {
 	GatewayURL   string `json:"gatewayUrl"`
 	ExecdURL     string `json:"execdUrl"`
@@ -64,7 +65,8 @@ type readyInfo struct {
 }
 
 func main() {
-	if err := run(); err != nil {
+	err := run()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "dataplane emulator: %v\n", err)
 		os.Exit(1)
 	}
@@ -88,7 +90,8 @@ func run() error {
 	runDir := filepath.Join(tmpDir, "run")
 
 	for _, dir := range []string{homeDir, workspaceDir, stateDir, runDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		err := os.MkdirAll(dir, 0o755)
+		if err != nil {
 			return err
 		}
 	}
@@ -119,7 +122,9 @@ func run() error {
 	}
 
 	rawToken := make([]byte, 32)
-	if _, err := rand.Read(rawToken); err != nil {
+
+	_, err = rand.Read(rawToken)
+	if err != nil {
 		return err
 	}
 
@@ -197,7 +202,9 @@ func run() error {
 		HomeDir:      homeDir,
 		WorkspaceDir: workspaceDir,
 	}
-	if err := json.NewEncoder(os.Stdout).Encode(info); err != nil {
+
+	err = json.NewEncoder(os.Stdout).Encode(info)
+	if err != nil {
 		return err
 	}
 

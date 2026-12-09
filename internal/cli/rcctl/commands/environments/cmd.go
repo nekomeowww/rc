@@ -115,11 +115,13 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			"Without --storage-class, it uses the cluster's default StorageClass when a CSI driver provisions it, so it can " +
 			"clone volumes, and otherwise fails naming the StorageClasses that can.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, _, err := options.placement.Resolve(); err != nil {
+			_, _, err := options.placement.Resolve()
+			if err != nil {
 				return err
 			}
 
-			if _, err := options.labels.Resolve(); err != nil {
+			_, err = options.labels.Resolve()
+			if err != nil {
 				return err
 			}
 
@@ -196,7 +198,8 @@ func createEnvironment(
 			return nil, err
 		}
 
-		if _, err := fmt.Fprintf(status, "Using StorageClass %s, the cluster's default\n", storageClass); err != nil {
+		_, err := fmt.Fprintf(status, "Using StorageClass %s, the cluster's default\n", storageClass)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -220,15 +223,18 @@ func createEnvironment(
 		environment.Spec.EditorIdleTimeout = &metav1.Duration{Duration: options.idleTimeout}
 	}
 
-	if err := volumeclaim.Preflight(ctx, kube, environment, volumeclaim.EnvironmentCurrent, 1); err != nil {
+	err = volumeclaim.Preflight(ctx, kube, environment, volumeclaim.EnvironmentCurrent, 1)
+	if err != nil {
 		return nil, err
 	}
 
-	if err := kube.Create(ctx, environment); err != nil {
+	err = kube.Create(ctx, environment)
+	if err != nil {
 		return nil, fmt.Errorf("create WorkspaceEnvironment: %w", err)
 	}
 
-	if _, err := fmt.Fprintf(status, "workspaceenvironment.workspaces.rc.ayaka.io/%s created\n", environment.Name); err != nil {
+	_, err = fmt.Fprintf(status, "workspaceenvironment.workspaces.rc.ayaka.io/%s created\n", environment.Name)
+	if err != nil {
 		return nil, err
 	}
 
@@ -383,7 +389,9 @@ func parseProcessArgs(cmd *cobra.Command, args []string) (string, []string, erro
 	}
 
 	cmd.DisableFlagParsing = false
-	if err := cmd.ParseFlags(flagArgs); err != nil {
+
+	err := cmd.ParseFlags(flagArgs)
+	if err != nil {
 		return "", nil, err
 	}
 
@@ -414,7 +422,9 @@ func runEnvironmentProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags
 	}
 
 	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-	if err := clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: name, Namespace: namespace}, environment); err != nil {
+
+	err = clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: name, Namespace: namespace}, environment)
+	if err != nil {
 		return fmt.Errorf("get WorkspaceEnvironment: %w", err)
 	}
 
@@ -479,7 +489,8 @@ func runDraftProcess(
 		return err
 	}
 
-	if _, err := fmt.Fprintln(streams.ErrorOutput, process.Name); err != nil {
+	_, err = fmt.Fprintln(streams.ErrorOutput, process.Name)
+	if err != nil {
 		return err
 	}
 
@@ -493,11 +504,15 @@ func runDraftProcess(
 	}
 
 	if ready.Status.Phase.Terminal() {
-		if err := processClient.Logs(ctx, ready, streams.Output, streams.ErrorOutput); err != nil {
+		err := processClient.Logs(ctx, ready, streams.Output, streams.ErrorOutput)
+		if err != nil {
 			return err
 		}
-	} else if err := processClient.Attach(ctx, ready, streams); err != nil && ctx.Err() == nil {
-		return err
+	} else {
+		err := processClient.Attach(ctx, ready, streams)
+		if err != nil && ctx.Err() == nil {
+			return err
+		}
 	}
 
 	finished := ready
@@ -521,7 +536,9 @@ func newStopCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			processes := new(workspacesv1alpha1.WorkspaceExecList)
-			if err := clusterClient.Kube.List(cmd.Context(), processes, client.InNamespace(namespace)); err != nil {
+
+			err = clusterClient.Kube.List(cmd.Context(), processes, client.InNamespace(namespace))
+			if err != nil {
 				return err
 			}
 
@@ -533,7 +550,9 @@ func newStopCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-			if err := clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: args[0], Namespace: namespace}, environment); err != nil {
+
+			err = clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: args[0], Namespace: namespace}, environment)
+			if err != nil {
 				return err
 			}
 
@@ -542,7 +561,9 @@ func newStopCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: environment.Status.EditorPodName, Namespace: namespace}}
-			if err := clusterClient.Kube.Delete(cmd.Context(), pod); client.IgnoreNotFound(err) != nil {
+
+			err = clusterClient.Kube.Delete(cmd.Context(), pod)
+			if client.IgnoreNotFound(err) != nil {
 				return fmt.Errorf("delete Environment editor Pod: %w", err)
 			}
 
@@ -608,7 +629,9 @@ func newDefaultCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 func waitEnvironmentReady(ctx context.Context, kubeClient client.Client, environment *workspacesv1alpha1.WorkspaceEnvironment) error {
 	return wait.PollUntilContextCancel(ctx, 300*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.WorkspaceEnvironment)
-		if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(environment), current); err != nil {
+
+		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(environment), current)
+		if err != nil {
 			return false, err
 		}
 

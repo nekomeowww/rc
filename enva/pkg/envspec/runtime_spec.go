@@ -9,17 +9,18 @@ import (
 
 // RuntimeSpec describes runtime process environment, PATH prepends, and interactive shell hooks.
 type RuntimeSpec struct {
-	Workdir     string              `json:"workdir,omitempty" yaml:"workdir,omitempty"`
-	Env         map[string]EnvValue `json:"env,omitempty" yaml:"env,omitempty"`
+	Workdir     string              `json:"workdir,omitempty"     yaml:"workdir,omitempty"`
+	Env         map[string]EnvValue `json:"env,omitempty"         yaml:"env,omitempty"`
 	PathPrepend []string            `json:"pathPrepend,omitempty" yaml:"pathPrepend,omitempty"`
-	ShellHook   string              `json:"shellHook,omitempty" yaml:"shellHook,omitempty"`
+	ShellHook   string              `json:"shellHook,omitempty"   yaml:"shellHook,omitempty"`
 }
 
 func (r RuntimeSpec) validate(at fieldPath) error {
 	var errs []error
 
 	if r.Workdir != "" {
-		if _, err := fspath.NewAbs(r.Workdir); err != nil {
+		_, err := fspath.NewAbs(r.Workdir)
+		if err != nil {
 			errs = append(errs, newFieldError(at.Field("workdir"), RulePath, "%v", err))
 		}
 	}

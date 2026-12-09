@@ -33,7 +33,8 @@ func (attempt *processStart) runLocked(ctx context.Context, request processrunti
 }
 
 func (attempt *processStart) launchLocked(ctx context.Context, request processruntime.StartRequest, command *exec.Cmd) (processruntime.State, error) {
-	if err := ctx.Err(); err != nil {
+	err := ctx.Err()
+	if err != nil {
 		return attempt.failLocked(err, 125)
 	}
 	// The start context governs preparation, not the lifetime of a launched
@@ -132,7 +133,8 @@ type processCredentials struct {
 // deliberately runs without the cancelled context so temporary credentials are
 // still released before the caller receives an outcome.
 func (attempt *processStart) prepare(ctx context.Context, request processruntime.StartRequest) (*exec.Cmd, error) {
-	if err := attempt.openTranscript(ctx, request); err != nil {
+	err := attempt.openTranscript(ctx, request)
+	if err != nil {
 		return nil, err
 	}
 
@@ -147,7 +149,8 @@ func (attempt *processStart) prepare(ctx context.Context, request processruntime
 func (attempt *processStart) openTranscript(ctx context.Context, request processruntime.StartRequest) error {
 	supervisor, process := attempt.supervisor, attempt.process
 
-	if err := ctx.Err(); err != nil {
+	err := ctx.Err()
+	if err != nil {
 		return err
 	}
 
@@ -155,12 +158,15 @@ func (attempt *processStart) openTranscript(ctx context.Context, request process
 
 	process.runtimeDir = runtimeDirectory
 
-	if err := os.MkdirAll(runtimeDirectory, 0o700); err != nil {
+	err = os.MkdirAll(runtimeDirectory, 0o700)
+	if err != nil {
 		return fmt.Errorf("create temporary process runtime directory: %w", err)
 	}
 
 	transcriptPath := filepath.Join(filepath.Dir(attempt.ownerPath), "transcript.log")
-	if err := os.MkdirAll(filepath.Dir(transcriptPath), 0o700); err != nil {
+
+	err = os.MkdirAll(filepath.Dir(transcriptPath), 0o700)
+	if err != nil {
 		return fmt.Errorf("create transcript directory: %w", err)
 	}
 
@@ -171,7 +177,8 @@ func (attempt *processStart) openTranscript(ctx context.Context, request process
 
 	process.transcript, process.transcriptPath = transcript, transcriptPath
 
-	if err := ctx.Err(); err != nil {
+	err = ctx.Err()
+	if err != nil {
 		return err
 	}
 
@@ -182,11 +189,13 @@ func (attempt *processStart) prepareCredentials(ctx context.Context, request pro
 	supervisor, process := attempt.supervisor, attempt.process
 	runtimeDirectory := process.runtimeDir
 
-	if err := ctx.Err(); err != nil {
+	err := ctx.Err()
+	if err != nil {
 		return processCredentials{}, err
 	}
 
-	if err := writeCredentialFiles(runtimeDirectory, request.CredentialFiles); err != nil {
+	err = writeCredentialFiles(runtimeDirectory, request.CredentialFiles)
+	if err != nil {
 		return processCredentials{}, err
 	}
 
@@ -195,7 +204,8 @@ func (attempt *processStart) prepareCredentials(ctx context.Context, request pro
 		credentialsRoot = filepath.Join(supervisor.runtimeRoot, "credentials")
 	}
 
-	if err := ctx.Err(); err != nil {
+	err = ctx.Err()
+	if err != nil {
 		return processCredentials{}, err
 	}
 
@@ -206,7 +216,8 @@ func (attempt *processStart) prepareCredentials(ctx context.Context, request pro
 
 	process.credentialLinks = append(process.credentialLinks, links...)
 
-	if err := ctx.Err(); err != nil {
+	err = ctx.Err()
+	if err != nil {
 		return processCredentials{}, err
 	}
 
@@ -222,7 +233,8 @@ func (attempt *processStart) prepareCredentials(ctx context.Context, request pro
 		sshConfigPath = filepath.Join(supervisor.homeDir, ".ssh", "config")
 	}
 
-	if err := ctx.Err(); err != nil {
+	err = ctx.Err()
+	if err != nil {
 		return processCredentials{}, err
 	}
 
@@ -243,7 +255,8 @@ func (attempt *processStart) prepareCredentials(ctx context.Context, request pro
 		agentHome = filepath.Join(supervisor.homeDir, ".rc", "agents", request.Agent.Type, credential)
 	}
 
-	if err := ctx.Err(); err != nil {
+	err = ctx.Err()
+	if err != nil {
 		return processCredentials{}, err
 	}
 
@@ -258,7 +271,8 @@ func (attempt *processStart) prepareCredentials(ctx context.Context, request pro
 }
 
 func (attempt *processStart) prepareCommand(ctx context.Context, request processruntime.StartRequest, credentials processCredentials) (*exec.Cmd, error) {
-	if err := ctx.Err(); err != nil {
+	err := ctx.Err()
+	if err != nil {
 		return nil, err
 	}
 
@@ -292,7 +306,8 @@ func (attempt *processStart) prepareCommand(ctx context.Context, request process
 	}
 
 	if runtime.GOOS == runtimeOSWindows {
-		if err := configureWindowsGitSSH(processEnvironment, runtimeDirectory, sshConfigLinks); err != nil {
+		err := configureWindowsGitSSH(processEnvironment, runtimeDirectory, sshConfigLinks)
+		if err != nil {
 			return nil, err
 		}
 	}

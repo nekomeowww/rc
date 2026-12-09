@@ -84,7 +84,9 @@ func copyFeatures(features []feature.Prepared, dir string) ([]feature.Prepared, 
 
 	for i, pf := range features {
 		dst := filepath.Join(dir, filepath.Base(pf.Dir))
-		if err := os.CopyFS(dst, os.DirFS(pf.Dir)); err != nil && !errors.Is(err, fs.ErrExist) {
+
+		err := os.CopyFS(dst, os.DirFS(pf.Dir))
+		if err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, fmt.Errorf("copy feature %s: %w", pf.Ref, err)
 		}
 

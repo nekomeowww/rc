@@ -95,7 +95,8 @@ func (s *Server) handleRemoveFiles(c *echo.Context) (echox.Response, error) {
 			return nil, apierrors.BadRequest(fmt.Sprintf("path %q is a directory; use DELETE /directories", resolved)).WithCode(codeIsDirectory)
 		}
 
-		if err := os.Remove(resolved); err != nil {
+		err = os.Remove(resolved)
+		if err != nil {
 			return nil, apierrors.Internal(err.Error()).WithCode("REMOVE_FAILED")
 		}
 	}
@@ -105,7 +106,9 @@ func (s *Server) handleRemoveFiles(c *echo.Context) (echox.Response, error) {
 
 func (s *Server) handleChmodFiles(c *echo.Context) (echox.Response, error) {
 	var body map[string]execd.Permission
-	if err := json.NewDecoder(c.Request().Body).Decode(&body); err != nil {
+
+	err := json.NewDecoder(c.Request().Body).Decode(&body)
+	if err != nil {
 		return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidRequestBody)
 	}
 
@@ -117,7 +120,8 @@ func (s *Server) handleChmodFiles(c *echo.Context) (echox.Response, error) {
 			return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidMode)
 		}
 
-		if err := os.Chmod(resolved, mode); err != nil {
+		err = os.Chmod(resolved, mode)
+		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil, apierrors.NotFound(err.Error()).WithCode(codeFileNotFound)
 			}
@@ -131,7 +135,9 @@ func (s *Server) handleChmodFiles(c *echo.Context) (echox.Response, error) {
 
 func (s *Server) handleRenameFiles(c *echo.Context) (echox.Response, error) {
 	var items []execd.RenameFileItem
-	if err := json.NewDecoder(c.Request().Body).Decode(&items); err != nil {
+
+	err := json.NewDecoder(c.Request().Body).Decode(&items)
+	if err != nil {
 		return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidRequestBody)
 	}
 
@@ -146,7 +152,8 @@ func (s *Server) handleRenameFiles(c *echo.Context) (echox.Response, error) {
 
 		dst := s.resolvePath(item.Dest)
 
-		if err := os.Rename(src, dst); err != nil {
+		err := os.Rename(src, dst)
+		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil, apierrors.NotFound(err.Error()).WithCode(codeFileNotFound)
 			}
@@ -220,7 +227,9 @@ func (s *Server) handleSearchFiles(c *echo.Context) (echox.Response, error) {
 
 func (s *Server) handleReplaceContent(c *echo.Context) (echox.Response, error) {
 	var body map[string]execd.ReplaceFileContentItem
-	if err := json.NewDecoder(c.Request().Body).Decode(&body); err != nil {
+
+	err := json.NewDecoder(c.Request().Body).Decode(&body)
+	if err != nil {
 		return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidRequestBody)
 	}
 
@@ -254,7 +263,9 @@ func (s *Server) handleReplaceContent(c *echo.Context) (echox.Response, error) {
 
 		if count > 0 {
 			updated := strings.ReplaceAll(original, item.Old, item.New)
-			if err := os.WriteFile(resolved, []byte(updated), stat.Mode().Perm()); err != nil {
+
+			err := os.WriteFile(resolved, []byte(updated), stat.Mode().Perm())
+			if err != nil {
 				return nil, apierrors.Internal(err.Error()).WithCode(codeReplaceFailed)
 			}
 		}
@@ -290,7 +301,9 @@ func (s *Server) handleUploadFiles(c *echo.Context) (echox.Response, error) {
 		switch part.FormName() {
 		case "metadata":
 			var meta execd.FileMetadata
-			if decErr := json.NewDecoder(part).Decode(&meta); decErr != nil {
+
+			decErr := json.NewDecoder(part).Decode(&meta)
+			if decErr != nil {
 				_ = part.Close()
 				return nil, apierrors.BadRequest(decErr.Error()).WithCode("INVALID_METADATA")
 			}
@@ -317,7 +330,9 @@ func (s *Server) handleUploadFiles(c *echo.Context) (echox.Response, error) {
 			}
 
 			resolved := s.resolvePath(targetRaw)
-			if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
+
+			err := os.MkdirAll(filepath.Dir(resolved), 0o755)
+			if err != nil {
 				_ = part.Close()
 				return nil, apierrors.Internal(err.Error()).WithCode(codeUploadFailed)
 			}
@@ -334,7 +349,8 @@ func (s *Server) handleUploadFiles(c *echo.Context) (echox.Response, error) {
 				return nil, apierrors.Internal(err.Error()).WithCode(codeUploadFailed)
 			}
 
-			if _, copyErr := io.Copy(out, part); copyErr != nil {
+			_, copyErr := io.Copy(out, part)
+			if copyErr != nil {
 				_ = out.Close()
 				_ = part.Close()
 
@@ -389,7 +405,7 @@ func (s *Server) handleDownloadFile(c *echo.Context) (echox.Response, error) {
 
 	defer func() { _ = file.Close() }()
 
-	if hasLineParams {
+	if hasLineParams { //nolint:nestif // legacy multi-step branch
 		offset := 1
 
 		if rawOffset != "" {
@@ -486,7 +502,8 @@ func (s *Server) handleListDirectory(c *echo.Context) (echox.Response, error) {
 
 	entries := make([]execd.FileInfo, 0)
 	if depth > 0 {
-		if err := s.listRecursive(resolved, 1, depth, &entries); err != nil {
+		err := s.listRecursive(resolved, 1, depth, &entries)
+		if err != nil {
 			return nil, apierrors.Internal(err.Error()).WithCode("LIST_FAILED")
 		}
 	}
@@ -518,7 +535,8 @@ func (s *Server) listRecursive(dir string, currentDepth, maxDepth int, out *[]ex
 
 		*out = append(*out, fi)
 		if fi.Type == "directory" && currentDepth < maxDepth {
-			if err := s.listRecursive(full, currentDepth+1, maxDepth, out); err != nil {
+			err := s.listRecursive(full, currentDepth+1, maxDepth, out)
+			if err != nil {
 				return err
 			}
 		}
@@ -529,7 +547,9 @@ func (s *Server) listRecursive(dir string, currentDepth, maxDepth int, out *[]ex
 
 func (s *Server) handleMakeDirs(c *echo.Context) (echox.Response, error) {
 	var body map[string]execd.Permission
-	if err := json.NewDecoder(c.Request().Body).Decode(&body); err != nil {
+
+	err := json.NewDecoder(c.Request().Body).Decode(&body)
+	if err != nil {
 		return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidRequestBody)
 	}
 
@@ -541,7 +561,8 @@ func (s *Server) handleMakeDirs(c *echo.Context) (echox.Response, error) {
 			return nil, apierrors.BadRequest(err.Error()).WithCode(codeInvalidMode)
 		}
 
-		if err := os.MkdirAll(resolved, mode); err != nil {
+		err = os.MkdirAll(resolved, mode)
+		if err != nil {
 			return nil, apierrors.Internal(err.Error()).WithCode("MKDIR_FAILED")
 		}
 	}
@@ -557,7 +578,9 @@ func (s *Server) handleRemoveDirs(c *echo.Context) (echox.Response, error) {
 
 	for _, raw := range paths {
 		resolved := s.resolvePath(raw)
-		if err := os.RemoveAll(resolved); err != nil {
+
+		err := os.RemoveAll(resolved)
+		if err != nil {
 			return nil, apierrors.Internal(err.Error()).WithCode("RMDIR_FAILED")
 		}
 	}

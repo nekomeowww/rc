@@ -39,7 +39,8 @@ func (i *Installer) run(ctx context.Context, dir string, env []string, name stri
 
 	cmd.Stderr = io.MultiWriter(&stderr, i.output)
 
-	if err := cmd.Run(); err != nil {
+	err = cmd.Run()
+	if err != nil {
 		tail := stderr.Bytes()
 		tail = tail[max(0, len(tail)-stderrTail):]
 
@@ -58,7 +59,8 @@ func lookPath(name string, env []string) (string, error) {
 			continue
 		}
 
-		if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+		path, err := exec.LookPath(filepath.Join(dir, name))
+		if err == nil {
 			return path, nil
 		}
 	}

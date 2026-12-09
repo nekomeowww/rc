@@ -43,7 +43,8 @@ func (i *Installer) installPNPM(ctx context.Context, u plan.Unit, t Target) (*ac
 		return nil, err
 	}
 
-	if _, err := i.run(ctx, dir, withEnv(t.Env, vars), "pnpm", args...); err != nil {
+	_, err = i.run(ctx, dir, withEnv(t.Env, vars), "pnpm", args...)
+	if err != nil {
 		return nil, err
 	}
 

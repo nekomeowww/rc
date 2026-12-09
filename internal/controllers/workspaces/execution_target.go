@@ -59,7 +59,8 @@ func readExecutionTarget(ctx context.Context, reader client.Reader, process *wor
 		return nil, nil
 	}
 
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: process.Namespace, Name: process.Spec.TargetRef.Name}, target); err != nil {
+	err := reader.Get(ctx, client.ObjectKey{Namespace: process.Namespace, Name: process.Spec.TargetRef.Name}, target)
+	if err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
 

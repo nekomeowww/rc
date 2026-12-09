@@ -146,7 +146,9 @@ func (a *IPAddr) UnmarshalJSON(data []byte) error {
 	}
 
 	var text string
-	if err := json.Unmarshal(data, &text); err != nil {
+
+	err := json.Unmarshal(data, &text)
+	if err != nil {
 		return err
 	}
 
@@ -167,7 +169,8 @@ type Cpus struct {
 
 // NewCpus is n CPUs.
 func NewCpus(n float64) (Cpus, error) {
-	if err := checkCpus(n); err != nil {
+	err := checkCpus(n)
+	if err != nil {
 		return Cpus{}, err
 	}
 
@@ -206,7 +209,8 @@ func (c *Cpus) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	if err := checkCpus(f); err != nil {
+	err = checkCpus(f)
+	if err != nil {
 		return err
 	}
 
@@ -254,14 +258,18 @@ func (m *MemorySwap) UnmarshalJSON(data []byte) error {
 
 	if jsonKind(data) == '"' {
 		var text string
-		if err := json.Unmarshal(data, &text); err == nil && text == unlimited {
+
+		err := json.Unmarshal(data, &text)
+		if err == nil && text == unlimited {
 			*m = MemorySwap{Unlimited: true}
 			return nil
 		}
 	}
 
 	var size ByteSize
-	if err := size.UnmarshalJSON(data); err != nil {
+
+	err := size.UnmarshalJSON(data)
+	if err != nil {
 		return fmt.Errorf("%w, or unlimited", err)
 	}
 
@@ -379,7 +387,8 @@ type tmpfsMount struct {
 func (m Mount) MarshalJSON() ([]byte, error) {
 	type plain Mount
 
-	if err := m.check(); err != nil {
+	err := m.check()
+	if err != nil {
 		return nil, err
 	}
 
@@ -393,7 +402,9 @@ func (m *Mount) UnmarshalJSON(data []byte) error {
 	}
 
 	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil {
+
+	err := json.Unmarshal(data, &object)
+	if err != nil {
 		return err
 	}
 
@@ -404,7 +415,7 @@ func (m *Mount) UnmarshalJSON(data []byte) error {
 
 	var mountType MountType
 
-	err := unmarshalEnum(rawType, &mountType, "mount type", MountTypeBind, MountTypeVolume, MountTypeTmpfs)
+	err = unmarshalEnum(rawType, &mountType, "mount type", MountTypeBind, MountTypeVolume, MountTypeTmpfs)
 	if err != nil {
 		return err
 	}
@@ -423,7 +434,9 @@ func (m *Mount) UnmarshalJSON(data []byte) error {
 	switch mountType {
 	case MountTypeBind:
 		var b bindMount
-		if err := strictUnmarshal(rest, &b); err != nil {
+
+		err := strictUnmarshal(rest, &b)
+		if err != nil {
 			return err
 		}
 
@@ -434,14 +447,18 @@ func (m *Mount) UnmarshalJSON(data []byte) error {
 		mount.Source, target, mount.ReadOnly = b.Source, b.Target, b.ReadOnly
 	case MountTypeVolume:
 		var v volumeMount
-		if err := strictUnmarshal(rest, &v); err != nil {
+
+		err := strictUnmarshal(rest, &v)
+		if err != nil {
 			return err
 		}
 
 		mount.Source, target, mount.ReadOnly = v.Source, v.Target, v.ReadOnly
 	case MountTypeTmpfs:
 		var t tmpfsMount
-		if err := strictUnmarshal(rest, &t); err != nil {
+
+		err := strictUnmarshal(rest, &t)
+		if err != nil {
 			return err
 		}
 
@@ -531,7 +548,9 @@ func (g *Gpus) UnmarshalJSON(data []byte) error {
 		return nil
 	case '[':
 		devices := []string{}
-		if err := json.Unmarshal(data, &devices); err != nil {
+
+		err := json.Unmarshal(data, &devices)
+		if err != nil {
 			return err
 		}
 
@@ -567,7 +586,9 @@ func (d *Device) UnmarshalJSON(data []byte) error {
 	}
 
 	var p plain
-	if err := strictUnmarshal(data, &p); err != nil {
+
+	err := strictUnmarshal(data, &p)
+	if err != nil {
 		return err
 	}
 

@@ -28,7 +28,8 @@ func strictUnmarshal(data []byte, v any) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 
-	if err := decoder.Decode(v); err != nil {
+	err := decoder.Decode(v)
+	if err != nil {
 		return err
 	}
 
@@ -77,7 +78,8 @@ func NewDuration(d time.Duration) Duration {
 
 // ParseDuration checks text the way needy reads a duration string.
 func ParseDuration(text string) (Duration, error) {
-	if _, _, err := durationFromString(text); err != nil {
+	_, _, err := durationFromString(text)
+	if err != nil {
 		return Duration{}, err
 	}
 
@@ -131,11 +133,14 @@ func (d *Duration) UnmarshalJSON(data []byte) error {
 		return nil
 	case '"':
 		var text string
-		if err := json.Unmarshal(data, &text); err != nil {
+
+		err := json.Unmarshal(data, &text)
+		if err != nil {
 			return err
 		}
 
-		if _, _, err := durationFromString(text); err != nil {
+		_, _, err = durationFromString(text)
+		if err != nil {
 			return err
 		}
 
@@ -144,7 +149,9 @@ func (d *Duration) UnmarshalJSON(data []byte) error {
 		return nil
 	case '0':
 		literal := string(bytes.TrimSpace(data))
-		if _, _, err := durationFromNumber(literal); err != nil {
+
+		_, _, err := durationFromNumber(literal)
+		if err != nil {
 			return err
 		}
 
@@ -162,7 +169,8 @@ func (d *Duration) UnmarshalJSON(data []byte) error {
 func durationFromNumber(literal string) (uint64, uint32, error) {
 	if isIntegerLiteral(literal) {
 		if strings.HasPrefix(literal, "-") {
-			if n, err := strconv.ParseInt(literal, 10, 64); err == nil && n == 0 {
+			n, err := strconv.ParseInt(literal, 10, 64)
+			if err == nil && n == 0 {
 				return 0, 0, nil
 			}
 
@@ -259,7 +267,8 @@ func NewByteSizeMiB(n uint64) ByteSize {
 
 // ParseByteSize checks text the way needy reads a size string.
 func ParseByteSize(text string) (ByteSize, error) {
-	if _, err := byteSizeFromString(text); err != nil {
+	_, err := byteSizeFromString(text)
+	if err != nil {
 		return ByteSize{}, err
 	}
 
@@ -301,11 +310,14 @@ func (s *ByteSize) UnmarshalJSON(data []byte) error {
 		return nil
 	case '"':
 		var text string
-		if err := json.Unmarshal(data, &text); err != nil {
+
+		err := json.Unmarshal(data, &text)
+		if err != nil {
 			return err
 		}
 
-		if _, err := byteSizeFromString(text); err != nil {
+		_, err = byteSizeFromString(text)
+		if err != nil {
 			return err
 		}
 
@@ -314,7 +326,9 @@ func (s *ByteSize) UnmarshalJSON(data []byte) error {
 		return nil
 	case '0':
 		literal := string(bytes.TrimSpace(data))
-		if _, err := strconv.ParseUint(literal, 10, 64); err != nil || !isIntegerLiteral(literal) {
+
+		_, err := strconv.ParseUint(literal, 10, 64)
+		if err != nil || !isIntegerLiteral(literal) {
 			return fmt.Errorf("invalid size %s: expected a size such as 512MiB or 16GiB, or a number of MiB", literal)
 		}
 
@@ -429,7 +443,9 @@ func (w *Words) UnmarshalJSON(data []byte) error {
 		return nil
 	case '"':
 		var text string
-		if err := json.Unmarshal(data, &text); err != nil {
+
+		err := json.Unmarshal(data, &text)
+		if err != nil {
 			return err
 		}
 
@@ -438,12 +454,15 @@ func (w *Words) UnmarshalJSON(data []byte) error {
 		return nil
 	case '[':
 		var items []json.RawMessage
-		if err := json.Unmarshal(data, &items); err != nil {
+
+		err := json.Unmarshal(data, &items)
+		if err != nil {
 			return err
 		}
 
 		for _, item := range items {
-			if _, err := wordText(item); err != nil {
+			_, err := wordText(item)
+			if err != nil {
 				return err
 			}
 		}

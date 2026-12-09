@@ -30,7 +30,8 @@ func NewCommand(flags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
-			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "repositorysync.repositories.rc.ayaka.io/%s created\n", request.Name); err != nil {
+			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "repositorysync.repositories.rc.ayaka.io/%s created\n", request.Name)
+			if err != nil {
 				return err
 			}
 

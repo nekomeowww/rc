@@ -216,12 +216,14 @@ func (r *Reconciler) ensureNetworkPolicies(ctx context.Context, namespace string
 		needyDaemonPolicy(r.Config, namespace),
 	} {
 		policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: desired.Name}}
-		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, policy, func() error {
+
+		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, policy, func() error {
 			policy.Labels = desired.Labels
 			policy.Spec = desired.Spec
 
 			return nil
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("ensure NetworkPolicy %s: %w", desired.Name, err)
 		}
 	}

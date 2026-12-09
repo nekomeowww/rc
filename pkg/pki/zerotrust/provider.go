@@ -60,7 +60,8 @@ func ReloadingExternalServerTLSConfig(
 	}
 
 	go func() {
-		if startErr := watcher.Start(ctx); startErr != nil && !errors.Is(startErr, context.Canceled) {
+		startErr := watcher.Start(ctx)
+		if startErr != nil && !errors.Is(startErr, context.Canceled) {
 			ctrl.Log.WithName("data-plane-tls").Error(startErr, "External TLS certwatcher stopped", "certFile", certFile)
 		}
 	}()

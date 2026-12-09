@@ -87,7 +87,8 @@ func newSessionIgnore(home string, patterns []string) sessionIgnore {
 		}
 
 		if !ignore.home.IsZero() {
-			if rel, err := ignore.home.Rel(abs); err == nil && !rel.IsZero() {
+			rel, err := ignore.home.Rel(abs)
+			if err == nil && !rel.IsZero() {
 				ignore.patterns = append(ignore.patterns, escapeGlob(rel.String()))
 				continue
 			}

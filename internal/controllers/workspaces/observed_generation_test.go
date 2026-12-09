@@ -56,7 +56,8 @@ func TestWorkspaceStatusObservesTheGenerationItReconciled(t *testing.T) {
 		WithObjects(workspace).Build()
 	reads := 0
 	kubeClient := interceptor.NewClient(base, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-		if err := c.Get(ctx, key, obj, opts...); err != nil {
+		err := c.Get(ctx, key, obj, opts...)
+		if err != nil {
 			return err
 		}
 

@@ -11,13 +11,13 @@ import (
 
 // EnvSpec is a strictly single-container, deterministic filesystem and process-env recipe.
 type EnvSpec struct {
-	SchemaVersion SchemaVersion `json:"schemaVersion" yaml:"schemaVersion"`
-	Platform      PlatformSpec  `json:"platform" yaml:"platform"`
-	Base          BaseSpec      `json:"base" yaml:"base"`
-	System        *SystemSpec   `json:"system,omitempty" yaml:"system,omitempty"`
-	Overlays      []OverlayRef  `json:"overlays,omitempty" yaml:"overlays,omitempty"`
+	SchemaVersion SchemaVersion `json:"schemaVersion"       yaml:"schemaVersion"`
+	Platform      PlatformSpec  `json:"platform"            yaml:"platform"`
+	Base          BaseSpec      `json:"base"                yaml:"base"`
+	System        *SystemSpec   `json:"system,omitempty"    yaml:"system,omitempty"`
+	Overlays      []OverlayRef  `json:"overlays,omitempty"  yaml:"overlays,omitempty"`
 	UserSpace     *UserSpec     `json:"userSpace,omitempty" yaml:"userSpace,omitempty"`
-	Runtime       RuntimeSpec   `json:"runtime,omitempty" yaml:"runtime,omitempty"`
+	Runtime       RuntimeSpec   `json:"runtime,omitempty"   yaml:"runtime,omitempty"`
 }
 
 // ParseJSON decodes a JSON EnvSpec strictly (rejecting unknown fields and system.dockerfile) and validates it.
@@ -27,11 +27,13 @@ func ParseJSON(data []byte) (*EnvSpec, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 
-	if err := dec.Decode(&spec); err != nil {
+	err := dec.Decode(&spec)
+	if err != nil {
 		return nil, fmt.Errorf("parse envspec json: %w", err)
 	}
 
-	if err := spec.Validate(); err != nil {
+	err = spec.Validate()
+	if err != nil {
 		return nil, err
 	}
 
@@ -45,11 +47,13 @@ func ParseYAML(data []byte) (*EnvSpec, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 
-	if err := dec.Decode(&spec); err != nil {
+	err := dec.Decode(&spec)
+	if err != nil {
 		return nil, fmt.Errorf("parse envspec yaml: %w", err)
 	}
 
-	if err := spec.Validate(); err != nil {
+	err = spec.Validate()
+	if err != nil {
 		return nil, err
 	}
 

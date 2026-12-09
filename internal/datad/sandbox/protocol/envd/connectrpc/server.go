@@ -93,7 +93,8 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, runtimeUser string) *Serv
 	}
 
 	if runtimeUser == "" {
-		if current, err := user.Current(); err == nil {
+		current, err := user.Current()
+		if err == nil {
 			runtimeUser = current.Username
 		}
 	}
@@ -261,7 +262,9 @@ func (s *Server) validateRPCUser(ctx context.Context) error {
 	}
 
 	username, _, _ := strings.Cut(string(decoded), ":")
-	if err := s.validateUser(username); err != nil {
+
+	err = s.validateUser(username)
+	if err != nil {
 		return connect.NewError(connect.CodePermissionDenied, err.Error())
 	}
 

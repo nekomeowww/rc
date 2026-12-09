@@ -24,11 +24,14 @@ type SyncClient struct{ client.Client }
 // also deletes requests that never finished.
 func (c *SyncClient) Start(ctx context.Context, namespace, repository string) (*repositoriesv1alpha1.RepositorySync, error) {
 	parent := new(repositoriesv1alpha1.Repository)
-	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: repository}, parent); err != nil {
+
+	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: repository}, parent)
+	if err != nil {
 		return nil, fmt.Errorf("get Repository %q: %w", repository, err)
 	}
 
-	if err := storageFailure(meta.FindStatusCondition(parent.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)); err != nil {
+	err = storageFailure(meta.FindStatusCondition(parent.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady))
+	if err != nil {
 		return nil, err
 	}
 
@@ -45,7 +48,9 @@ func (c *SyncClient) Start(ctx context.Context, namespace, repository string) (*
 		},
 		Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository}},
 	}
-	if err := c.Create(ctx, request); err != nil {
+
+	err = c.Create(ctx, request)
+	if err != nil {
 		return nil, fmt.Errorf("create RepositorySync: %w", err)
 	}
 
@@ -57,7 +62,8 @@ func (c *SyncClient) Start(ctx context.Context, namespace, repository string) (*
 func (c *SyncClient) Wait(ctx context.Context, request *repositoriesv1alpha1.RepositorySync) (*repositoriesv1alpha1.RepositorySync, error) {
 	current := new(repositoriesv1alpha1.RepositorySync)
 	err := wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
-		if err := c.Get(ctx, client.ObjectKeyFromObject(request), current); err != nil {
+		err := c.Get(ctx, client.ObjectKeyFromObject(request), current)
+		if err != nil {
 			return false, err
 		}
 

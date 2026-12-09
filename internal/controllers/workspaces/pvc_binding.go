@@ -36,7 +36,9 @@ func bindsOnFirstConsumer(ctx context.Context, reader client.Reader, claim *core
 	}
 
 	class := new(storagev1.StorageClass)
-	if err := reader.Get(ctx, client.ObjectKey{Name: *claim.Spec.StorageClassName}, class); err != nil {
+
+	err := reader.Get(ctx, client.ObjectKey{Name: *claim.Spec.StorageClassName}, class)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil
 		}

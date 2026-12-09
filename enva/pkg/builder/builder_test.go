@@ -381,11 +381,14 @@ func (r *scriptedRunner) run(_ context.Context, s step.Step, _ []string, out io.
 
 	for rel, body := range r.write {
 		p := filepath.Join(r.root, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+
+		err := os.MkdirAll(filepath.Dir(p), 0o755)
+		if err != nil {
 			return err
 		}
 
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		err = os.WriteFile(p, []byte(body), 0o644)
+		if err != nil {
 			return err
 		}
 	}

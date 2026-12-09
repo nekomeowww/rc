@@ -45,12 +45,14 @@ type RuntimeActivation struct {
 // Validate checks every activation and requires Default to name a Prefix
 // environment.
 func (activation RuntimeActivation) Validate() error {
-	if err := activation.Home.Validate(); err != nil {
+	err := activation.Home.Validate()
+	if err != nil {
 		return fmt.Errorf("home environment: %w", err)
 	}
 
 	for _, environment := range activation.Environments {
-		if err := environment.Validate(); err != nil {
+		err := environment.Validate()
+		if err != nil {
 			return err
 		}
 	}

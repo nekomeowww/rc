@@ -57,7 +57,8 @@ func NewCommand(scheme *runtime.Scheme) *cobra.Command {
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			if err := runGateway(opts, zapOpts, scheme); err != nil {
+			err := runGateway(opts, zapOpts, scheme)
+			if err != nil {
 				return fmt.Errorf("data-plane-gateway: %w", err)
 			}
 
@@ -90,7 +91,8 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer shutdownCancel()
 
-		if shutdownErr := shutdownTelemetry(shutdownCtx); shutdownErr != nil {
+		shutdownErr := shutdownTelemetry(shutdownCtx)
+		if shutdownErr != nil {
 			log.Error(shutdownErr, "Failed to shut down OpenTelemetry")
 		}
 	}()
@@ -295,7 +297,7 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 		return runErr
 	})
 
-	if err := registerSSHGateways(addServer, resolver, spiffeSource, gw.Handler(), sshGatewayOptions{
+	err = registerSSHGateways(addServer, resolver, spiffeSource, gw.Handler(), sshGatewayOptions{
 		listenAddr:        opts.ssh.listenAddr,
 		unifiedTLSListen:  opts.ssh.unifiedTLSListen,
 		tlsCertFile:       opts.ssh.tlsCertFile,
@@ -310,7 +312,8 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 		bandwidthLimitBPS: bandwidthLimitBPS,
 		upstreamPort:      opts.upstream.sshPort,
 		metrics:           gwMetrics,
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 

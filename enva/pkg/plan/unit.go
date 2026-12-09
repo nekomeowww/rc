@@ -100,7 +100,8 @@ func (u Unit) Validate() error {
 	}
 
 	if u.Dir != "" {
-		if _, err := fspath.NewRel(u.Dir); err != nil {
+		_, err := fspath.NewRel(u.Dir)
+		if err != nil {
 			return fmt.Errorf("unit %s has directory %q outside the repository: %w", u.ID(), u.Dir, err)
 		}
 	}
@@ -116,7 +117,8 @@ func (u Unit) Validate() error {
 	var errs []error
 
 	for _, name := range slices.Sorted(maps.Keys(u.Inputs)) {
-		if rel, err := fspath.NewRel(name); err != nil || rel.IsZero() {
+		rel, err := fspath.NewRel(name)
+		if err != nil || rel.IsZero() {
 			errs = append(errs, fmt.Errorf("unit %s has input %q outside its directory", u.ID(), name))
 		}
 

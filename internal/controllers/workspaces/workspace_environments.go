@@ -102,7 +102,9 @@ func (r *WorkspaceReconciler) fetchEnvironments(ctx context.Context, workspace *
 	environments := make([]workspacesv1alpha1.WorkspaceEnvironment, 0, len(workspace.Spec.Environments))
 	for _, entry := range workspace.Spec.Environments {
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-		if err := r.Get(ctx, types.NamespacedName{Name: entry.Name, Namespace: workspace.Namespace}, environment); err != nil {
+
+		err := r.Get(ctx, types.NamespacedName{Name: entry.Name, Namespace: workspace.Namespace}, environment)
+		if err != nil {
 			return nil, err
 		}
 
@@ -298,7 +300,8 @@ func (r *WorkspaceReconciler) resolvePrefixEnvironments(ctx context.Context, wor
 			}
 
 			if err == nil && metav1.IsControlledBy(claim, workspace) {
-				if revision, parseErr := strconv.ParseInt(claim.Annotations[workspaceRevisionAnnotation], 10, 64); parseErr == nil {
+				revision, parseErr := strconv.ParseInt(claim.Annotations[workspaceRevisionAnnotation], 10, 64)
+				if parseErr == nil {
 					pinned.Revision = revision
 				}
 			}
@@ -372,7 +375,9 @@ func (r *WorkspaceReconciler) resolvePrefixEnvironments(ctx context.Context, wor
 // fetchEnvSpec reads the EnvSpec that a revision of environment stores.
 func (r *WorkspaceReconciler) fetchEnvSpec(ctx context.Context, namespace, environment string, revision workspacesv1alpha1.EnvironmentRevision) (*envspec.EnvSpec, string, string, error) {
 	configMap := new(corev1.ConfigMap)
-	if err := r.Get(ctx, types.NamespacedName{Name: revision.EnvSpecRef.Name, Namespace: namespace}, configMap); err != nil {
+
+	err := r.Get(ctx, types.NamespacedName{Name: revision.EnvSpecRef.Name, Namespace: namespace}, configMap)
+	if err != nil {
 		if errors.IsNotFound(err) {
 			return nil, reasonEnvironmentRevisionMissing, fmt.Sprintf("The EnvSpec of revision %d of WorkspaceEnvironment %s is missing", revision.Revision, environment), nil
 		}
@@ -496,7 +501,8 @@ func (r *WorkspaceReconciler) materializeEnvironments(ctx context.Context, works
 		return "", "", nil
 	}
 
-	if err := r.createEnvironmentClaims(ctx, workspace, resolved); err != nil {
+	err := r.createEnvironmentClaims(ctx, workspace, resolved)
+	if err != nil {
 		return "", "", err
 	}
 
@@ -557,12 +563,14 @@ func (r *WorkspaceReconciler) reconcileEnvironmentConfigMap(ctx context.Context,
 	data[environmentActivationKey] = string(encoded)
 
 	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: environmentConfigMapName(workspace), Namespace: workspace.Namespace}}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, configMap, func() error {
+
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, configMap, func() error {
 		configMap.Labels = map[string]string{workspaceManagedByLabel: workspace.Name}
 		configMap.Data = data
 
 		return controllerutil.SetControllerReference(workspace, configMap, r.Scheme)
-	}); err != nil {
+	})
+	if err != nil {
 		return "", "", fmt.Errorf("render Workspace environments ConfigMap: %w", err)
 	}
 
@@ -577,7 +585,8 @@ func (r *WorkspaceReconciler) createEnvironmentClaims(ctx context.Context, works
 	for _, prefix := range resolved.prefixes {
 		switch prefix.pinned.Materialization {
 		case workspacesv1alpha1.EnvironmentMaterializationClone, workspacesv1alpha1.EnvironmentMaterializationReplay:
-			if err := r.createEnvironmentClaim(ctx, workspace, prefix); err != nil {
+			err := r.createEnvironmentClaim(ctx, workspace, prefix)
+			if err != nil {
 				return err
 			}
 		case workspacesv1alpha1.EnvironmentMaterializationImage:
@@ -630,11 +639,13 @@ func (r *WorkspaceReconciler) createEnvironmentClaim(ctx context.Context, worksp
 		}
 	}
 
-	if err := controllerutil.SetControllerReference(workspace, claim, r.Scheme); err != nil {
+	err = controllerutil.SetControllerReference(workspace, claim, r.Scheme)
+	if err != nil {
 		return fmt.Errorf("set Workspace owner on environment PersistentVolumeClaim: %w", err)
 	}
 
-	if err := r.Create(ctx, claim); err != nil && !errors.IsAlreadyExists(err) {
+	err = r.Create(ctx, claim)
+	if err != nil && !errors.IsAlreadyExists(err) {
 		return fmt.Errorf("create Workspace environment PersistentVolumeClaim: %w", err)
 	}
 
@@ -655,13 +666,16 @@ func (r *WorkspaceReconciler) checkEnvironmentClaims(ctx context.Context, worksp
 		}
 
 		claim := new(corev1.PersistentVolumeClaim)
-		if err := r.APIReader.Get(ctx, types.NamespacedName{Name: prefix.pinned.VolumeClaimName, Namespace: workspace.Namespace}, claim); err != nil {
+
+		err := r.APIReader.Get(ctx, types.NamespacedName{Name: prefix.pinned.VolumeClaimName, Namespace: workspace.Namespace}, claim)
+		if err != nil { //nolint:nestif // legacy multi-step branch
 			if errors.IsNotFound(err) {
 				if prefix.pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationClone && prefix.sourceClaimName == "" {
 					return workspacesv1alpha1.ReasonVolumeClaimLost, fmt.Sprintf("Volume %s of WorkspaceEnvironment %s is missing and its source revision PVC is unavailable; restore it or recreate the Workspace", prefix.pinned.VolumeClaimName, prefix.pinned.Name), false, nil
 				}
 
-				if createErr := r.createEnvironmentClaim(ctx, workspace, prefix); createErr != nil {
+				createErr := r.createEnvironmentClaim(ctx, workspace, prefix)
+				if createErr != nil {
 					if volumeclaim.IsConflict(createErr) {
 						return workspacesv1alpha1.ReasonVolumeClaimConflict, createErr.Error(), false, nil
 					}

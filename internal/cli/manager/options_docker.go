@@ -73,7 +73,8 @@ func (o *DockerOptions) Build() (workspacescontroller.DockerConfig, error) {
 
 	var parsedTolerations []corev1.Toleration
 	if strings.TrimSpace(o.Tolerations) != "" {
-		if err := yaml.UnmarshalStrict([]byte(o.Tolerations), &parsedTolerations); err != nil {
+		err := yaml.UnmarshalStrict([]byte(o.Tolerations), &parsedTolerations)
+		if err != nil {
 			return workspacescontroller.DockerConfig{}, fmt.Errorf("--docker-tolerations: %w", err)
 		}
 	}

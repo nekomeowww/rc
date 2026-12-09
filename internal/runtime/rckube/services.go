@@ -106,7 +106,8 @@ func PrepareServices(encoded string) ([]processruntime.Service, error) {
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
 		if strings.HasPrefix(strings.ToUpper(name), processruntime.ServiceEnvironmentPrefix) {
-			if err := os.Unsetenv(name); err != nil {
+			err := os.Unsetenv(name)
+			if err != nil {
 				return nil, fmt.Errorf("remove service variable %s: %w", name, err)
 			}
 		}
@@ -182,7 +183,9 @@ func (supervisor *Supervisor) runService(ctx context.Context, service processrun
 		DefaultDirectory: processruntime.DefaultDirectoryWorkspace,
 		Environment:      environment,
 	}
-	if _, err := supervisor.start(ctx, request, false); err != nil {
+
+	_, err := supervisor.start(ctx, request, false)
+	if err != nil {
 		return fmt.Sprintf("could not start: %v", err)
 	}
 

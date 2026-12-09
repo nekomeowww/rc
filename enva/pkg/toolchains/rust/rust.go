@@ -132,11 +132,13 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		legacyTC toolchain
 	)
 
-	if err := decode(fsys, ManifestFile, &cargo); err != nil {
+	err = decode(fsys, ManifestFile, &cargo)
+	if err != nil {
 		return nil, err
 	}
 
-	if err := decode(fsys, ToolchainFile, &tc); err != nil {
+	err = decode(fsys, ToolchainFile, &tc)
+	if err != nil {
 		return nil, err
 	}
 
@@ -151,7 +153,8 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	var legacy string
 
 	if tomlTable.Match(data) {
-		if err := decode(fsys, LegacyToolchainFile, &legacyTC); err != nil {
+		err := decode(fsys, LegacyToolchainFile, &legacyTC)
+		if err != nil {
 			return nil, err
 		}
 	} else if versions := versionfile.Parse(data); len(versions) > 0 {
@@ -225,7 +228,8 @@ func decode(fsys fs.FS, name string, v any) error {
 		return err
 	}
 
-	if _, err := toml.Decode(string(data), v); err != nil {
+	_, err = toml.Decode(string(data), v)
+	if err != nil {
 		return fmt.Errorf("parse %s: %w", name, err)
 	}
 

@@ -44,7 +44,8 @@ const (
 // Callers must provide an uncached client.Reader. Unavailable lists become
 // unknown observations; cancellation and invalid policy are returned as errors.
 func Scan(ctx context.Context, reader client.Reader, namespace string, policy Policy, now time.Time) (Report, error) {
-	if err := validatePolicy(policy); err != nil {
+	err := validatePolicy(policy)
+	if err != nil {
 		return Report{}, err
 	}
 
@@ -61,28 +62,34 @@ func scanInventory(ctx context.Context, reader client.Reader, namespace string, 
 	inventory := Inventory{Namespace: namespace, ObservedAt: metav1.NewTime(now.UTC().Truncate(time.Second)), Complete: true, Resources: []Resource{}, Coverage: []Observation{}}
 
 	for _, list := range evidenceLists() {
-		if err := ctx.Err(); err != nil {
+		err := ctx.Err()
+		if err != nil {
 			return Inventory{}, err
 		}
 
 		gvk := list.GetObjectKind().GroupVersionKind()
 
 		observation := Observation{Kind: strings.TrimSuffix(gvk.Kind, "List"), APIVersion: gvk.GroupVersion().String(), Complete: true}
-		if err := reader.List(ctx, list, client.InNamespace(namespace)); err != nil {
+
+		err = reader.List(ctx, list, client.InNamespace(namespace))
+		if err != nil {
 			observation.Complete = false
 			observation.Error = err.Error()
 			inventory.Complete = false
-		} else if err := meta.EachListItem(list, func(object runtime.Object) error {
-			resource, ok := object.(client.Object)
-			if !ok {
-				return fmt.Errorf("unexpected inventory object %T", object)
+		} else {
+			err = meta.EachListItem(list, func(object runtime.Object) error {
+				resource, ok := object.(client.Object)
+				if !ok {
+					return fmt.Errorf("unexpected inventory object %T", object)
+				}
+
+				inventory.Resources = append(inventory.Resources, project(resource, observation.APIVersion, observation.Kind))
+
+				return nil
+			})
+			if err != nil {
+				return Inventory{}, err
 			}
-
-			inventory.Resources = append(inventory.Resources, project(resource, observation.APIVersion, observation.Kind))
-
-			return nil
-		}); err != nil {
-			return Inventory{}, err
 		}
 
 		inventory.Coverage = append(inventory.Coverage, observation)

@@ -139,21 +139,27 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 			gateway.DefaultAccessTokenSecretKey: []byte(rawToken),
 		},
 	}
-	if err := controllerutil.SetControllerReference(workspace, secret, r.Scheme); err != nil {
+
+	err := controllerutil.SetControllerReference(workspace, secret, r.Scheme)
+	if err != nil {
 		return "", "", "", err
 	}
 
 	if apierrors.IsNotFound(getErr) {
-		if createErr := r.Create(ctx, secret); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
+		createErr := r.Create(ctx, secret)
+		if createErr != nil && !apierrors.IsAlreadyExists(createErr) {
 			return "", "", "", createErr
 		}
 	} else {
 		existing.Data = secret.Data
-		if err := controllerutil.SetControllerReference(workspace, existing, r.Scheme); err != nil {
+
+		err := controllerutil.SetControllerReference(workspace, existing, r.Scheme)
+		if err != nil {
 			return "", "", "", err
 		}
 
-		if updateErr := r.Update(ctx, existing); updateErr != nil {
+		updateErr := r.Update(ctx, existing)
+		if updateErr != nil {
 			return "", "", "", updateErr
 		}
 	}

@@ -165,7 +165,8 @@ func (b *Builder) findBuiltOverlay(
 
 	var label OverlayLabel
 	if raw := labels[OverlayLabelKey]; raw != "" {
-		if err := json.Unmarshal([]byte(raw), &label); err != nil {
+		err := json.Unmarshal([]byte(raw), &label)
+		if err != nil {
 			return nil, fmt.Errorf("decode %s label: %w", OverlayLabelKey, err)
 		}
 	}
@@ -201,17 +202,20 @@ func (b *Builder) copyOverlayTools(prepared []PreparedOverlay, srcDir, caBundle,
 
 	slices.Sort(tools)
 
-	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+	err := os.MkdirAll(dstDir, 0o755)
+	if err != nil {
 		return fmt.Errorf("create tools dir: %w", err)
 	}
 
 	for _, tool := range slices.Compact(tools) {
-		if err := utils.CopyFile(filepath.Join(dstDir, tool), filepath.Join(srcDir, tool), 0o755); err != nil {
+		err := utils.CopyFile(filepath.Join(dstDir, tool), filepath.Join(srcDir, tool), 0o755)
+		if err != nil {
 			return fmt.Errorf("copy %s: %w", tool, err)
 		}
 	}
 
-	if err := utils.CopyFile(filepath.Join(dstDir, overlays.CABundle), caBundle, 0o644); err != nil {
+	err = utils.CopyFile(filepath.Join(dstDir, overlays.CABundle), caBundle, 0o644)
+	if err != nil {
 		return fmt.Errorf("copy CA bundle: %w", err)
 	}
 
@@ -270,11 +274,13 @@ func writeOverlayFiles(dir string, ov envspec.OverlayRef, files map[string]strin
 			return fmt.Errorf("overlay %s: file name %q: %w", ov.Name, name, err)
 		}
 
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		err = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err != nil {
 			return fmt.Errorf("overlay %s: %w", ov.Name, err)
 		}
 
-		if err := os.WriteFile(p, []byte(files[name]), 0o644); err != nil {
+		err = os.WriteFile(p, []byte(files[name]), 0o644)
+		if err != nil {
 			return fmt.Errorf("overlay %s: write %s: %w", ov.Name, name, err)
 		}
 	}
@@ -328,11 +334,13 @@ func (b *Builder) buildOverlays(
 			return fmt.Errorf("overlay %s: mount path %q: %w", po.Overlay.Name, po.MountPath, err)
 		}
 
-		if err := os.RemoveAll(dir); err != nil {
+		err = os.RemoveAll(dir)
+		if err != nil {
 			return fmt.Errorf("overlay %s: empty mount path: %w", po.Overlay.Name, err)
 		}
 
-		if err := writeOverlayFiles(dir, po.Overlay, ob.Files(po.Overlay)); err != nil {
+		err = writeOverlayFiles(dir, po.Overlay, ob.Files(po.Overlay))
+		if err != nil {
 			return err
 		}
 
@@ -354,7 +362,8 @@ func (b *Builder) buildOverlays(
 			return err
 		}
 
-		if err := removeDanglingSymlinks(opts.Root, dir); err != nil {
+		err = removeDanglingSymlinks(opts.Root, dir)
+		if err != nil {
 			return fmt.Errorf("overlay %s: %w", po.Overlay.Name, err)
 		}
 
@@ -364,7 +373,8 @@ func (b *Builder) buildOverlays(
 
 		layerFile := overlayLayerFile(po.Overlay.Name)
 
-		if _, err := captureLayer(layerOpts, fslayer.Empty(dir), opts.OutputDir, layerFile); err != nil {
+		_, err = captureLayer(layerOpts, fslayer.Empty(dir), opts.OutputDir, layerFile)
+		if err != nil {
 			return fmt.Errorf("overlay %s: capture: %w", po.Overlay.Name, err)
 		}
 
@@ -401,7 +411,8 @@ func removeDanglingSymlinks(root, dir string) error {
 			target = filepath.Join(filepath.Dir(p), target)
 		}
 
-		if _, err := os.Stat(target); errors.Is(err, fs.ErrNotExist) {
+		_, err = os.Stat(target)
+		if errors.Is(err, fs.ErrNotExist) {
 			return os.Remove(p)
 		}
 

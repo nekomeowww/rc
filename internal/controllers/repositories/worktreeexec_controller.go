@@ -81,14 +81,17 @@ type WorktreeExecReconciler struct {
 // holder. Workspace runtimes with writable mounts take the same holder mode.
 func (r *WorktreeExecReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	exec := new(repositoriesv1alpha1.WorktreeExec)
-	if err := r.Get(ctx, req.NamespacedName, exec); err != nil {
+
+	err := r.Get(ctx, req.NamespacedName, exec)
+	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
 	condition := meta.FindStatusCondition(exec.Status.Conditions, repositoriesv1alpha1.WorktreeExecConditionSucceeded)
 	if condition != nil && condition.Status != metav1.ConditionUnknown {
 		if exec.Status.CompletedAt == nil {
-			if err := worktreeExecStatus.backfillCompletedAt(ctx, r.Client, req.NamespacedName); err != nil {
+			err := worktreeExecStatus.backfillCompletedAt(ctx, r.Client, req.NamespacedName)
+			if err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -141,14 +144,16 @@ func (r *WorktreeExecReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 
 		if !podsGone {
-			if err := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "StoppingAfterJobLost", "Command Job disappeared; waiting for its Pods to stop", exec.Status.JobName); err != nil {
+			err := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "StoppingAfterJobLost", "Command Job disappeared; waiting for its Pods to stop", exec.Status.JobName)
+			if err != nil {
 				return ctrl.Result{}, err
 			}
 
 			return ctrl.Result{RequeueAfter: worktreeExecDependencyRequeue}, nil
 		}
 
-		if err := r.releaseClaim(ctx, exec); err != nil {
+		err = r.releaseClaim(ctx, exec)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -165,7 +170,8 @@ func (r *WorktreeExecReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	worktree, err := r.readyWorktree(ctx, exec)
 	if err != nil {
 		if errors.Is(err, errWorktreeNotReady) {
-			if statusErr := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "WorktreeNotReady", err.Error(), ""); statusErr != nil {
+			statusErr := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "WorktreeNotReady", err.Error(), "")
+			if statusErr != nil {
 				return ctrl.Result{}, statusErr
 			}
 
@@ -181,7 +187,8 @@ func (r *WorktreeExecReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	if !acquired {
-		if err := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "WaitingForWorktree", "Another runtime or exec is using the Worktree", ""); err != nil {
+		err := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "WaitingForWorktree", "Another runtime or exec is using the Worktree", "")
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -213,7 +220,8 @@ func (r *WorktreeExecReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *WorktreeExecReconciler) createClaimedJob(ctx context.Context, exec *repositoriesv1alpha1.WorktreeExec, worktree *repositoriesv1alpha1.Worktree) (ctrl.Result, error) {
 	current, err := r.readyWorktree(ctx, exec)
 	if err != nil || current.UID != worktree.UID {
-		if releaseErr := r.releaseClaim(ctx, exec); releaseErr != nil {
+		releaseErr := r.releaseClaim(ctx, exec)
+		if releaseErr != nil {
 			return ctrl.Result{}, releaseErr
 		}
 
@@ -221,17 +229,21 @@ func (r *WorktreeExecReconciler) createClaimedJob(ctx context.Context, exec *rep
 	}
 
 	job := worktreeExecJob(exec, worktree, r.RunnerImage)
-	if err := controllerutil.SetControllerReference(exec, job, r.Scheme); err != nil {
+
+	err = controllerutil.SetControllerReference(exec, job, r.Scheme)
+	if err != nil {
 		_ = r.releaseClaim(ctx, exec)
 		return ctrl.Result{}, fmt.Errorf("set WorktreeExec owner on Job: %w", err)
 	}
 
-	if err := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "JobScheduled", "Command Job is scheduled for creation", job.Name); err != nil {
+	err = r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "JobScheduled", "Command Job is scheduled for creation", job.Name)
+	if err != nil {
 		_ = r.releaseClaim(ctx, exec)
 		return ctrl.Result{}, err
 	}
 
-	if err := r.Create(ctx, job); err != nil {
+	err = r.Create(ctx, job)
+	if err != nil {
 		// Creation errors can be ambiguous. Keep both the durable Job marker and
 		// the holder until the next observation proves whether the Job exists.
 		return ctrl.Result{}, fmt.Errorf("create Worktree Exec Job: %w", err)
@@ -244,7 +256,9 @@ func (r *WorktreeExecReconciler) createClaimedJob(ctx context.Context, exec *rep
 
 func (r *WorktreeExecReconciler) stopLostJobPods(ctx context.Context, exec *repositoriesv1alpha1.WorktreeExec) (bool, error) {
 	pods := new(corev1.PodList)
-	if err := r.List(ctx, pods, client.InNamespace(exec.Namespace), client.MatchingLabels{"job-name": exec.Status.JobName}); err != nil {
+
+	err := r.List(ctx, pods, client.InNamespace(exec.Namespace), client.MatchingLabels{"job-name": exec.Status.JobName})
+	if err != nil {
 		return false, fmt.Errorf("list Pods for lost Worktree Exec Job: %w", err)
 	}
 
@@ -256,7 +270,9 @@ func (r *WorktreeExecReconciler) stopLostJobPods(ctx context.Context, exec *repo
 
 	for index := range pods.Items {
 		pod := &pods.Items[index]
-		if err := r.Delete(ctx, pod, &client.DeleteOptions{PropagationPolicy: &foreground}); err != nil && !apierrors.IsNotFound(err) {
+
+		err := r.Delete(ctx, pod, &client.DeleteOptions{PropagationPolicy: &foreground})
+		if err != nil && !apierrors.IsNotFound(err) {
 			return false, fmt.Errorf("stop Pod %q for lost Worktree Exec Job: %w", pod.Name, err)
 		}
 	}
@@ -272,7 +288,9 @@ func (r *WorktreeExecReconciler) stopJobAndFail(
 	message string,
 ) error {
 	foreground := metav1.DeletePropagationForeground
-	if err := r.Delete(ctx, job, &client.DeleteOptions{PropagationPolicy: &foreground}); err != nil && !apierrors.IsNotFound(err) {
+
+	err := r.Delete(ctx, job, &client.DeleteOptions{PropagationPolicy: &foreground})
+	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("stop Worktree Exec Job safely: %w", err)
 	}
 
@@ -305,7 +323,8 @@ func (r *WorktreeExecReconciler) readyWorktree(ctx context.Context, exec *reposi
 
 	key := types.NamespacedName{Name: exec.Spec.WorktreeRef.Name, Namespace: exec.Namespace}
 
-	if err := r.APIReader.Get(ctx, key, worktree); err != nil {
+	err := r.APIReader.Get(ctx, key, worktree)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, errors.New("referenced Worktree does not exist")
 		}
@@ -349,7 +368,9 @@ func (r *WorktreeExecReconciler) acquireClaim(ctx context.Context, exec *reposit
 // and deletes a legacy write Lease an older controller created for it.
 func (r *WorktreeExecReconciler) releaseClaim(ctx context.Context, exec *repositoriesv1alpha1.WorktreeExec) error {
 	key := client.ObjectKey{Namespace: exec.Namespace, Name: exec.Spec.WorktreeRef.Name}
-	if err := r.access().Release(ctx, key, "", execHolder(exec).Key()); err != nil {
+
+	err := r.access().Release(ctx, key, "", execHolder(exec).Key())
+	if err != nil {
 		return fmt.Errorf("release Worktree writer: %w", err)
 	}
 
@@ -395,7 +416,8 @@ func worktreeExecJob(exec *repositoriesv1alpha1.WorktreeExec, worktree *reposito
 
 func (r *WorktreeExecReconciler) reflectJobStatus(ctx context.Context, exec *repositoriesv1alpha1.WorktreeExec, job *batchv1.Job) error {
 	if status, reason, message, terminal := terminalJobOutcome(job); terminal {
-		if err := r.releaseClaim(ctx, exec); err != nil {
+		err := r.releaseClaim(ctx, exec)
+		if err != nil {
 			return err
 		}
 
@@ -411,7 +433,9 @@ func (r *WorktreeExecReconciler) setSucceeded(ctx context.Context, exec *reposit
 
 func (r *WorktreeExecReconciler) execsForWorktree(ctx context.Context, object client.Object) []reconcile.Request {
 	execs := new(repositoriesv1alpha1.WorktreeExecList)
-	if err := r.List(ctx, execs, client.InNamespace(object.GetNamespace())); err != nil {
+
+	err := r.List(ctx, execs, client.InNamespace(object.GetNamespace()))
+	if err != nil {
 		return nil
 	}
 
@@ -434,7 +458,9 @@ func (r *WorktreeExecReconciler) execsForJobPod(ctx context.Context, object clie
 	}
 
 	execs := new(repositoriesv1alpha1.WorktreeExecList)
-	if err := r.List(ctx, execs, client.InNamespace(object.GetNamespace())); err != nil {
+
+	err := r.List(ctx, execs, client.InNamespace(object.GetNamespace()))
+	if err != nil {
 		return nil
 	}
 

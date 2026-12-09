@@ -33,21 +33,26 @@ func (r *WorkspaceReconciler) moveToDesiredImage(ctx context.Context, workspace 
 		return nil
 	}
 
-	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(workspace), new(corev1.Pod)); err == nil {
+	err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(workspace), new(corev1.Pod))
+	if err == nil {
 		return nil
 	} else if !errors.IsNotFound(err) {
 		return fmt.Errorf("get Workspace runtime Pod before an image change: %w", err)
 	}
 
 	current := new(workspacesv1alpha1.Workspace)
-	if err := r.Get(ctx, client.ObjectKeyFromObject(workspace), current); err != nil {
+
+	err = r.Get(ctx, client.ObjectKeyFromObject(workspace), current)
+	if err != nil {
 		return fmt.Errorf("re-fetch Workspace before an image change: %w", err)
 	}
 
 	previous := current.Status.RuntimeImage
 
 	current.Status.RuntimeImage = resolved.desiredImage
-	if err := r.Status().Update(ctx, current); err != nil {
+
+	err = r.Status().Update(ctx, current)
+	if err != nil {
 		return fmt.Errorf("record Workspace runtime image: %w", err)
 	}
 

@@ -29,7 +29,8 @@ func realTarget(t *testing.T, tool string, files map[string]string) Target {
 		t.Skipf("set %s=1 to run the real %s", realToolsEnv, tool)
 	}
 
-	if _, err := exec.LookPath(tool); err != nil {
+	_, err := exec.LookPath(tool)
+	if err != nil {
 		t.Skipf("%s is not on PATH", tool)
 	}
 

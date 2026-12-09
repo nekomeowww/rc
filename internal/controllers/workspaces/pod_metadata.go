@@ -196,7 +196,8 @@ func (r *WorkspaceReconciler) reconcileRuntimePodMetadata(ctx context.Context, w
 		return nil
 	}
 
-	if err := r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+	err := r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
 		return fmt.Errorf("update Workspace runtime Pod metadata: %w", err)
 	}
 

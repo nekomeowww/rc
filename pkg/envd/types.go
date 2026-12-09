@@ -90,7 +90,7 @@ func SignFileURL(path, operation, username, token string, expiration int64) stri
 }
 
 // NegotiateEncoding parses Accept-Encoding for GET /files, supporting identity and gzip.
-func NegotiateEncoding(accept string) (useGzip bool, err error) {
+func NegotiateEncoding(accept string) (bool, error) {
 	accept = strings.TrimSpace(accept)
 	if accept == "" {
 		return false, nil

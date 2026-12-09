@@ -29,7 +29,9 @@ type WorkspaceEnvironmentRetentionReconciler struct {
 // Reconcile applies history retention on the editor's running supervisor.
 func (r *WorkspaceEnvironmentRetentionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	target := new(workspacesv1alpha1.WorkspaceEnvironment)
-	if err := r.Get(ctx, req.NamespacedName, target); err != nil {
+
+	err := r.Get(ctx, req.NamespacedName, target)
+	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 

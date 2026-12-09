@@ -42,7 +42,9 @@ func RegisterWorkspaceMetricsObserver(
 ) (metric.Registration, error) {
 	return wm.RegisterWorkspaceObserver(func(ctx context.Context) ([]metrics.WorkspaceSnapshot, error) {
 		list := new(workspacesv1alpha1.WorkspaceList)
-		if err := reader.List(ctx, list); err != nil {
+
+		err := reader.List(ctx, list)
+		if err != nil {
 			return nil, err
 		}
 

@@ -116,7 +116,8 @@ func PlanClone(source *corev1.PersistentVolumeClaim, repository *repositoriesv1a
 		}
 	}
 
-	if err := validateAccessModes(plan.AccessModes); err != nil {
+	err := validateAccessModes(plan.AccessModes)
+	if err != nil {
 		return Plan{}, err
 	}
 

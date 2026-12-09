@@ -56,7 +56,9 @@ func Decode(encoded string) ([]Action, error) {
 	}
 
 	actions := make([]Action, 0)
-	if err := json.Unmarshal(data, &actions); err != nil {
+
+	err = json.Unmarshal(data, &actions)
+	if err != nil {
 		return nil, fmt.Errorf("unmarshal lifecycle actions: %w", err)
 	}
 
@@ -76,7 +78,8 @@ func Run(ctx context.Context, actions []Action, stdin io.Reader, stdout, stderr 
 
 		command.Stderr = stderr
 
-		if err := command.Run(); err != nil {
+		err = command.Run()
+		if err != nil {
 			return fmt.Errorf("run lifecycle action %d: %w", index+1, err)
 		}
 	}

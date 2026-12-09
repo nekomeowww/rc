@@ -9,9 +9,9 @@ import (
 // EnvValue unifies literal env vars and secret references with UI metadata.
 // Label is UI-only and excluded from buildKey and contentHash.
 type EnvValue struct {
-	Type  EnvValueType `json:"type" yaml:"type"`
+	Type  EnvValueType `json:"type"            yaml:"type"`
 	Label string       `json:"label,omitempty" yaml:"label,omitempty"`
-	Value string       `json:"value" yaml:"value" jsonschema:"minLength=1"`
+	Value string       `json:"value"           jsonschema:"minLength=1" yaml:"value"`
 }
 
 func (v EnvValue) validate(at fieldPath) error {

@@ -149,11 +149,14 @@ func OpenRuntimeEnvironments(directory string) (*RuntimeEnvironments, error) {
 	}
 
 	var activation processruntime.RuntimeActivation
-	if err := json.Unmarshal(data, &activation); err != nil {
+
+	err = json.Unmarshal(data, &activation)
+	if err != nil {
 		return nil, fmt.Errorf("decode activation metadata %s: %w", path, err)
 	}
 
-	if err := activation.Validate(); err != nil {
+	err = activation.Validate()
+	if err != nil {
 		return nil, fmt.Errorf("validate activation metadata %s: %w", path, err)
 	}
 
@@ -374,7 +377,8 @@ func resolveDefaultShell() []string {
 	}
 
 	if goruntime.GOOS == runtimeOSWindows {
-		if path, err := exec.LookPath("pwsh"); err == nil {
+		path, err := exec.LookPath("pwsh")
+		if err == nil {
 			return []string{path}
 		}
 
@@ -386,7 +390,8 @@ func resolveDefaultShell() []string {
 		shellNameBash,
 		"/bin/sh",
 	} {
-		if path, err := exec.LookPath(candidate); err == nil {
+		path, err := exec.LookPath(candidate)
+		if err == nil {
 			return []string{path}
 		}
 	}

@@ -48,7 +48,7 @@ func Start(command *exec.Cmd, options Options) (*Process, error) {
 
 	process := &Process{command: command}
 
-	if options.TTY {
+	if options.TTY { //nolint:nestif // legacy multi-step branch
 		processTerminal, err := startTerminal(command)
 		if err != nil {
 			return nil, err

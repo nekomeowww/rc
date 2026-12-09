@@ -137,7 +137,8 @@ func WriteTerminationLog(path string, res BuildResult) error {
 		return err
 	}
 
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	err = os.WriteFile(path, data, 0o644)
+	if err != nil {
 		return fmt.Errorf("write termination log %q: %w", path, err)
 	}
 

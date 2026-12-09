@@ -98,7 +98,8 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 	kubeClient := interceptor.NewClient(base, interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if fixture.reject != nil {
-				if err := fixture.reject(obj); err != nil {
+				err := fixture.reject(obj)
+				if err != nil {
 					fixture.creates++
 					return err
 				}

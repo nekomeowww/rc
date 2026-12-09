@@ -47,7 +47,8 @@ func Run(cmd *exec.Cmd) (string, error) {
 	dir, _ := GetProjectDir()
 	cmd.Dir = dir
 
-	if err := os.Chdir(cmd.Dir); err != nil {
+	err := os.Chdir(cmd.Dir)
+	if err != nil {
 		_, _ = fmt.Fprintf(GinkgoWriter, "chdir dir: %q\n", err)
 	}
 
@@ -68,7 +69,9 @@ func UninstallCertManager() {
 	url := fmt.Sprintf(certmanagerURLTmpl, certmanagerVersion)
 
 	cmd := exec.Command("kubectl", "delete", "-f", url)
-	if _, err := Run(cmd); err != nil {
+
+	_, err := Run(cmd)
+	if err != nil {
 		warnError(err)
 	}
 
@@ -80,7 +83,9 @@ func UninstallCertManager() {
 	for _, lease := range kubeSystemLeases {
 		cmd = exec.Command("kubectl", "delete", "lease", lease,
 			"-n", "kube-system", "--ignore-not-found", "--force", "--grace-period=0")
-		if _, err := Run(cmd); err != nil {
+
+		_, err := Run(cmd)
+		if err != nil {
 			warnError(err)
 		}
 	}
@@ -91,7 +96,9 @@ func InstallCertManager() error {
 	url := fmt.Sprintf(certmanagerURLTmpl, certmanagerVersion)
 
 	cmd := exec.Command("kubectl", "apply", "-f", url)
-	if _, err := Run(cmd); err != nil {
+
+	_, err := Run(cmd)
+	if err != nil {
 		return err
 	}
 	// Wait for cert-manager-webhook to be ready, which can take time if cert-manager
@@ -102,7 +109,7 @@ func InstallCertManager() error {
 		"--timeout", "5m",
 	)
 
-	_, err := Run(cmd)
+	_, err = Run(cmd)
 
 	return err
 }
@@ -184,7 +191,8 @@ func GetProjectDir() (string, error) {
 	}
 	// Suites live in nested directories under test/, so walk up to go.mod.
 	for dir := wd; ; dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+		_, err := os.Stat(filepath.Join(dir, "go.mod"))
+		if err == nil {
 			return dir, nil
 		}
 
@@ -224,7 +232,8 @@ func UncommentCode(filename, target, prefix string) error {
 	}
 
 	for {
-		if _, err = out.WriteString(strings.TrimPrefix(scanner.Text(), prefix)); err != nil {
+		_, err = out.WriteString(strings.TrimPrefix(scanner.Text(), prefix))
+		if err != nil {
 			return fmt.Errorf("failed to write to output: %w", err)
 		}
 		// Avoid writing a newline in case the previous line was the last in target.
@@ -232,18 +241,21 @@ func UncommentCode(filename, target, prefix string) error {
 			break
 		}
 
-		if _, err = out.WriteString("\n"); err != nil {
+		_, err = out.WriteString("\n")
+		if err != nil {
 			return fmt.Errorf("failed to write to output: %w", err)
 		}
 	}
 
-	if _, err = out.Write(content[idx+len(target):]); err != nil {
+	_, err = out.Write(content[idx+len(target):])
+	if err != nil {
 		return fmt.Errorf("failed to write to output: %w", err)
 	}
 
 	// false positive
 	//nolint:gosec
-	if err = os.WriteFile(filename, out.Bytes(), 0644); err != nil {
+	err = os.WriteFile(filename, out.Bytes(), 0644)
+	if err != nil {
 		return fmt.Errorf("failed to write file %q: %w", filename, err)
 	}
 
@@ -272,7 +284,8 @@ func DeployManager(managerImage, runnerImage, rcKubeImage string) error {
 		return err
 	}
 
-	if _, err := Run(exec.Command("make", "manifests", "kustomize")); err != nil {
+	_, err = Run(exec.Command("make", "manifests", "kustomize"))
+	if err != nil {
 		return err
 	}
 
@@ -284,7 +297,9 @@ func DeployManager(managerImage, runnerImage, rcKubeImage string) error {
 	defer func() { _ = os.RemoveAll(staging) }()
 
 	config := filepath.Join(staging, "config")
-	if err := os.CopyFS(config, os.DirFS(filepath.Join(dir, "config"))); err != nil {
+
+	err = os.CopyFS(config, os.DirFS(filepath.Join(dir, "config")))
+	if err != nil {
 		return fmt.Errorf("failed to copy config: %w", err)
 	}
 
@@ -297,7 +312,8 @@ func DeployManager(managerImage, runnerImage, rcKubeImage string) error {
 
 	edit.Dir = filepath.Join(config, "manager")
 
-	if output, err := edit.CombinedOutput(); err != nil {
+	output, err := edit.CombinedOutput()
+	if err != nil {
 		return fmt.Errorf("failed to set the manager images: %w: %s", err, output)
 	}
 

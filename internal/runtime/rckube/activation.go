@@ -154,15 +154,19 @@ func PrepareActivation(path, directory string, opts ...ActivationOption) error {
 	}
 
 	var activation processruntime.RuntimeActivation
-	if err := json.Unmarshal(data, &activation); err != nil {
+
+	err = json.Unmarshal(data, &activation)
+	if err != nil {
 		return fmt.Errorf("unmarshal runtime activation: %w", err)
 	}
 
-	if err := activation.Validate(); err != nil {
+	err = activation.Validate()
+	if err != nil {
 		return fmt.Errorf("validate runtime activation: %w", err)
 	}
 
-	if err := writeActivationScripts(directory, activation, opts...); err != nil {
+	err = writeActivationScripts(directory, activation, opts...)
+	if err != nil {
 		return err
 	}
 
@@ -186,18 +190,22 @@ func writeActivationScripts(directory string, activation processruntime.RuntimeA
 		opt(&options)
 	}
 
-	if err := os.RemoveAll(directory); err != nil {
+	err := os.RemoveAll(directory)
+	if err != nil {
 		return fmt.Errorf("remove activation directory: %w", err)
 	}
 
 	names := lo.Map(activation.Environments, func(environment processruntime.EnvironmentActivation, _ int) string { return environment.Name })
 	write := func(content []byte, parts ...string) error {
 		path := filepath.Join(append([]string{directory}, parts...)...)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+
+		err := os.MkdirAll(filepath.Dir(path), 0o755)
+		if err != nil {
 			return fmt.Errorf("create activation directory: %w", err)
 		}
 
-		if err := os.WriteFile(path, content, 0o644); err != nil {
+		err = os.WriteFile(path, content, 0o644)
+		if err != nil {
 			return fmt.Errorf("write %s: %w", path, err)
 		}
 
@@ -205,7 +213,9 @@ func writeActivationScripts(directory string, activation processruntime.RuntimeA
 	}
 	render := func(name string, data activationScript, parts ...string) error {
 		var content bytes.Buffer
-		if err := activationTemplates.ExecuteTemplate(&content, name+".tmpl", data); err != nil {
+
+		err := activationTemplates.ExecuteTemplate(&content, name+".tmpl", data)
+		if err != nil {
 			return fmt.Errorf("render %s: %w", name, err)
 		}
 
@@ -226,7 +236,9 @@ func writeActivationScripts(directory string, activation processruntime.RuntimeA
 				// NOTICE: inline hooks are POSIX shell source (see
 				// EnvironmentShellHook.script), so PowerShell does not run them.
 				hookParts := append(slices.Clone(parts), "hooks", strconv.Itoa(index)+".sh")
-				if err := write([]byte(hook.Script), hookParts...); err != nil {
+
+				err := write([]byte(hook.Script), hookParts...)
+				if err != nil {
 					return err
 				}
 
@@ -235,7 +247,9 @@ func writeActivationScripts(directory string, activation processruntime.RuntimeA
 		}
 
 		data.ShellHooks = posixHooks
-		if err := render("hooks.sh", data, append(slices.Clone(parts), "hooks.sh")...); err != nil {
+
+		err := render("hooks.sh", data, append(slices.Clone(parts), "hooks.sh")...)
+		if err != nil {
 			return err
 		}
 
@@ -249,15 +263,19 @@ func writeActivationScripts(directory string, activation processruntime.RuntimeA
 		Activation: activation.Home,
 		Names:      names,
 	}
-	if err := renderHooks(home, "home"); err != nil {
+
+	err = renderHooks(home, "home")
+	if err != nil {
 		return err
 	}
 
-	if err := render("home.sh", home, "home", "activate.sh"); err != nil {
+	err = render("home.sh", home, "home", "activate.sh")
+	if err != nil {
 		return err
 	}
 
-	if err := render("home.ps1", home, "home", "activate.ps1"); err != nil {
+	err = render("home.ps1", home, "home", "activate.ps1")
+	if err != nil {
 		return err
 	}
 
@@ -269,12 +287,15 @@ func writeActivationScripts(directory string, activation processruntime.RuntimeA
 			Activation: environment.Activation,
 			Names:      names,
 		}
-		if err := renderHooks(data, "envs", environment.Name); err != nil {
+
+		err := renderHooks(data, "envs", environment.Name)
+		if err != nil {
 			return err
 		}
 
 		for _, script := range []string{"activate.sh", "activate.ps1"} {
-			if err := render(script, data, "envs", environment.Name, script); err != nil {
+			err := render(script, data, "envs", environment.Name, script)
+			if err != nil {
 				return err
 			}
 		}
@@ -284,11 +305,13 @@ func writeActivationScripts(directory string, activation processruntime.RuntimeA
 
 	profile.RCPath = options.rcPath
 
-	if err := render("profile.sh", profile, ProfileScriptName); err != nil {
+	err = render("profile.sh", profile, ProfileScriptName)
+	if err != nil {
 		return err
 	}
 
-	if err := render("profile.ps1", home, PowerShellProfileScriptName); err != nil {
+	err = render("profile.ps1", home, PowerShellProfileScriptName)
+	if err != nil {
 		return err
 	}
 
@@ -297,7 +320,8 @@ func writeActivationScripts(directory string, activation processruntime.RuntimeA
 		return fmt.Errorf("marshal runtime activation metadata: %w", err)
 	}
 
-	if err := write(metadata, ActivationMetadataFileName); err != nil {
+	err = write(metadata, ActivationMetadataFileName)
+	if err != nil {
 		return err
 	}
 
@@ -311,7 +335,8 @@ func writeActivationScripts(directory string, activation processruntime.RuntimeA
 		"shell-zprofile": {ShellDirectoryName, zshDirectoryName, ".zprofile"},
 		"shell-zshrc":    {ShellDirectoryName, zshDirectoryName, ".zshrc"},
 	} {
-		if err := render(name, shells, parts...); err != nil {
+		err := render(name, shells, parts...)
+		if err != nil {
 			return err
 		}
 	}
@@ -340,27 +365,32 @@ func activateProcessEnvironment(directory string, activation processruntime.Runt
 	}
 
 	for _, variable := range activation.Home.Env {
-		if err := os.Setenv(variable.Name, variable.Value); err != nil {
+		err := os.Setenv(variable.Name, variable.Value)
+		if err != nil {
 			return fmt.Errorf("set %s: %w", variable.Name, err)
 		}
 	}
 
 	if len(activation.Home.PathPrepend) > 0 {
-		if err := prependPath(activation.Home.PathPrepend); err != nil {
+		err := prependPath(activation.Home.PathPrepend)
+		if err != nil {
 			return fmt.Errorf("set PATH: %w", err)
 		}
 	}
 
-	if err := os.Setenv(homeActiveVariable, "1"); err != nil {
+	err := os.Setenv(homeActiveVariable, "1")
+	if err != nil {
 		return fmt.Errorf("set %s: %w", homeActiveVariable, err)
 	}
 
-	if err := os.Setenv(ActivationDirectoryVariable, directory); err != nil {
+	err = os.Setenv(ActivationDirectoryVariable, directory)
+	if err != nil {
 		return fmt.Errorf("set %s: %w", ActivationDirectoryVariable, err)
 	}
 
 	if _, found := os.LookupEnv("ENV"); !found && runtime.GOOS != runtimeOSWindows {
-		if err := os.Setenv("ENV", filepath.Join(directory, ProfileScriptName)); err != nil {
+		err := os.Setenv("ENV", filepath.Join(directory, ProfileScriptName))
+		if err != nil {
 			return fmt.Errorf("set ENV: %w", err)
 		}
 	}
@@ -380,31 +410,37 @@ func activateProcessEnvironment(directory string, activation processruntime.Runt
 		return os.Unsetenv(savedVariablePrefix + name)
 	}
 	for _, variable := range environment.Activation.Env {
-		if err := save(variable.Name); err != nil {
+		err := save(variable.Name)
+		if err != nil {
 			return fmt.Errorf("save %s: %w", variable.Name, err)
 		}
 
-		if err := os.Setenv(variable.Name, variable.Value); err != nil {
+		err = os.Setenv(variable.Name, variable.Value)
+		if err != nil {
 			return fmt.Errorf("set %s: %w", variable.Name, err)
 		}
 	}
 
 	if len(environment.Activation.PathPrepend) > 0 {
-		if err := save("PATH"); err != nil {
+		err := save("PATH")
+		if err != nil {
 			return fmt.Errorf("save PATH: %w", err)
 		}
 
-		if err := prependPath(environment.Activation.PathPrepend); err != nil {
+		err = prependPath(environment.Activation.PathPrepend)
+		if err != nil {
 			return fmt.Errorf("set PATH: %w", err)
 		}
 	}
 
-	if err := os.Setenv(activeEnvironmentVariable, environment.Name); err != nil {
+	err = os.Setenv(activeEnvironmentVariable, environment.Name)
+	if err != nil {
 		return fmt.Errorf("set %s: %w", activeEnvironmentVariable, err)
 	}
 
 	if environment.Prefix != "" {
-		if err := os.Setenv(processruntime.PrefixVariable, environment.Prefix); err != nil {
+		err := os.Setenv(processruntime.PrefixVariable, environment.Prefix)
+		if err != nil {
 			return fmt.Errorf("set %s: %w", processruntime.PrefixVariable, err)
 		}
 	}

@@ -51,7 +51,9 @@ func (s *Server) handleRunCommand(c *echo.Context) (echox.Response, error) {
 	r := c.Request()
 
 	var req execd.RunCommandRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+
+	err := json.NewDecoder(r.Body).Decode(&req)
+	if err != nil {
 		return nil, apierrors.BadRequest("decode request").WithCause(err).WithCode(codeInvalidRequestBody)
 	}
 
@@ -246,7 +248,8 @@ func (s *Server) handleInterruptCommand(c *echo.Context) (echox.Response, error)
 		return nil, apierrors.BadRequest("id query parameter is required").WithCode(codeMissingQueryParam)
 	}
 
-	if _, err := s.supervisor.Stop(id); err != nil {
+	_, err := s.supervisor.Stop(id)
+	if err != nil {
 		if errors.Is(err, processruntime.ErrNotFound) {
 			return nil, apierrors.NotFound(fmt.Sprintf("command %q not found", id)).WithCode(codeCommandNotFound)
 		}
@@ -321,7 +324,9 @@ func (s *Server) handleCommandLogs(c *echo.Context) (echox.Response, error) {
 	}
 
 	var buf bytes.Buffer
-	if err := s.supervisor.Logs(id, &buf); err != nil {
+
+	err := s.supervisor.Logs(id, &buf)
+	if err != nil {
 		if errors.Is(err, processruntime.ErrNotFound) {
 			return nil, apierrors.NotFound(fmt.Sprintf("command %q not found", id)).WithCode(codeCommandNotFound)
 		}

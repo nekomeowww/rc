@@ -62,7 +62,9 @@ func reconcilePersistentVolumeClaimSize(
 		}
 
 		claim.Spec.Resources.Requests[corev1.ResourceStorage] = desired.DeepCopy()
-		if err := c.Patch(ctx, claim, client.MergeFrom(before)); err != nil {
+
+		err := c.Patch(ctx, claim, client.MergeFrom(before))
+		if err != nil {
 			if isPVCResizeRejectedError(err) {
 				log.FromContext(ctx).Info("API server rejected PersistentVolumeClaim expansion", "pvc", claim.Name, "message", err.Error())
 

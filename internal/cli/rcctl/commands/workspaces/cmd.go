@@ -123,7 +123,8 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "create NAME", Short: "Create a persistent Workspace", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := options.lifecycle.Validate(); err != nil {
+			err := options.lifecycle.Validate()
+			if err != nil {
 				return err
 			}
 
@@ -186,7 +187,9 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 					PriorityClassName:  priorityClass,
 				},
 			}
-			if err := applyWorkspaceNPMRegistry(workspace, options.npmRegistry); err != nil {
+
+			err = applyWorkspaceNPMRegistry(workspace, options.npmRegistry)
+			if err != nil {
 				return err
 			}
 
@@ -220,7 +223,8 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				workspace.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: options.storageClass, Size: size}
 			}
 
-			if err := setWorkspaceCredentialReferences(cmd.Context(), clusterClient.Kube, workspace, options.agentCredentials, options.credentials); err != nil {
+			err = setWorkspaceCredentialReferences(cmd.Context(), clusterClient.Kube, workspace, options.agentCredentials, options.credentials)
+			if err != nil {
 				return err
 			}
 
@@ -235,16 +239,19 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			if osName != darwinOSName {
-				if err := volumeclaim.Preflight(cmd.Context(), clusterClient.Kube, workspace, volumeclaim.WorkspaceHome, 0); err != nil {
+				err := volumeclaim.Preflight(cmd.Context(), clusterClient.Kube, workspace, volumeclaim.WorkspaceHome, 0)
+				if err != nil {
 					return err
 				}
 			}
 
-			if err := clusterClient.Kube.Create(cmd.Context(), workspace); err != nil {
+			err = clusterClient.Kube.Create(cmd.Context(), workspace)
+			if err != nil {
 				return fmt.Errorf("create Workspace: %w", err)
 			}
 
-			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "workspace.workspaces.rc.ayaka.io/%s created\n", workspace.Name); err != nil {
+			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace.workspaces.rc.ayaka.io/%s created\n", workspace.Name)
+			if err != nil {
 				return err
 			}
 
@@ -306,7 +313,9 @@ func setWorkspaceCredentialReferences(
 	agentCredentialRefs := make([]workspacesv1alpha1.LocalReference, 0, len(agentCredentialNames))
 	for _, name := range agentCredentialNames {
 		credential := new(configsv1alpha1.AgentCredential)
-		if err := kubeClient.Get(ctx, client.ObjectKey{Name: name, Namespace: workspace.Namespace}, credential); err != nil {
+
+		err := kubeClient.Get(ctx, client.ObjectKey{Name: name, Namespace: workspace.Namespace}, credential)
+		if err != nil {
 			return fmt.Errorf("get AgentCredential %q: %w", name, err)
 		}
 
@@ -316,7 +325,9 @@ func setWorkspaceCredentialReferences(
 	credentialRefs := make([]workspacesv1alpha1.LocalReference, 0, len(credentialNames))
 	for _, name := range credentialNames {
 		credential := new(configsv1alpha1.Credential)
-		if err := kubeClient.Get(ctx, client.ObjectKey{Name: name, Namespace: workspace.Namespace}, credential); err != nil {
+
+		err := kubeClient.Get(ctx, client.ObjectKey{Name: name, Namespace: workspace.Namespace}, credential)
+		if err != nil {
 			return fmt.Errorf("get Credential %q: %w", name, err)
 		}
 
@@ -414,7 +425,9 @@ func mountRepository(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, sele
 	}
 
 	mount := workspacesv1alpha1.WorkspaceMount{Name: mountName, Path: mountPath}
-	if err := validateWorkspaceMount(workspace, mount); err != nil {
+
+	err = validateWorkspaceMount(workspace, mount)
+	if err != nil {
 		return err
 	}
 
@@ -423,16 +436,21 @@ func mountRepository(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, sele
 		mount.ReadOnly = true
 	} else {
 		worktree := generatedWorkspaceWorktree(workspace, repository, mountName, accessModes)
-		if err := volumeclaim.Preflight(cmd.Context(), clusterClient.Kube, worktree, volumeclaim.Worktree, 0); err != nil {
+
+		err := volumeclaim.Preflight(cmd.Context(), clusterClient.Kube, worktree, volumeclaim.Worktree, 0)
+		if err != nil {
 			return err
 		}
 
-		if err := clusterClient.Kube.Create(cmd.Context(), worktree); err != nil {
+		err = clusterClient.Kube.Create(cmd.Context(), worktree)
+		if err != nil {
 			return fmt.Errorf("create mounted Worktree: %w", err)
 		}
 
 		worktreeClient := &repositoryservice.WorktreeClient{Client: clusterClient.Kube, Kubernetes: clusterClient.Kubernetes}
-		if err := worktreeClient.Wait(cmd.Context(), worktree, cmd.OutOrStdout()); err != nil {
+
+		err = worktreeClient.Wait(cmd.Context(), worktree, cmd.OutOrStdout())
+		if err != nil {
 			return cleanupGeneratedWorktree(cmd.Context(), clusterClient.Kube, worktree, err)
 		}
 
@@ -448,7 +466,9 @@ func mountRepository(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, sele
 
 		if mount.WorktreeRef != nil {
 			worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: mount.WorktreeRef.Name, Namespace: namespace}}
-			if cleanupErr := clusterClient.Kube.Delete(cmd.Context(), worktree); cleanupErr != nil {
+
+			cleanupErr := clusterClient.Kube.Delete(cmd.Context(), worktree)
+			if cleanupErr != nil {
 				return errors.Join(err, fmt.Errorf("delete generated Worktree after mount failure: %w", cleanupErr))
 			}
 		}
@@ -549,7 +569,9 @@ func applyWorktreeMounts(
 		}
 
 		worktree := new(repositoriesv1alpha1.Worktree)
-		if err := kubeClient.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, worktree); err != nil {
+
+		err := kubeClient.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, worktree)
+		if err != nil {
 			return workspaceMountResult{}, fmt.Errorf("get Worktree %q: %w", name, err)
 		}
 
@@ -622,24 +644,29 @@ func applyWorkspaceMounts(
 	// validate, and append again when the update loses that race.
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current = new(workspacesv1alpha1.Workspace)
-		if err := kubeClient.Get(ctx, key, current); err != nil {
+
+		err := kubeClient.Get(ctx, key, current)
+		if err != nil {
 			return fmt.Errorf("get Workspace before mount: %w", err)
 		}
 		// Validating against the growing list also rejects two new mounts that
 		// share a name or path.
 		for _, mount := range mounts {
-			if err := validateWorkspaceMount(current, mount); err != nil {
+			err := validateWorkspaceMount(current, mount)
+			if err != nil {
 				return err
 			}
 
-			if err := validateWorkspaceMountSource(ctx, kubeClient, current, mount); err != nil {
+			err = validateWorkspaceMountSource(ctx, kubeClient, current, mount)
+			if err != nil {
 				return err
 			}
 
 			current.Spec.Mounts = append(current.Spec.Mounts, mount)
 		}
 
-		if err := kubeClient.Update(ctx, current); err != nil {
+		err = kubeClient.Update(ctx, current)
+		if err != nil {
 			return fmt.Errorf("update Workspace mounts: %w", err)
 		}
 
@@ -649,7 +676,8 @@ func applyWorkspaceMounts(
 		return workspaceMountResult{}, err
 	}
 
-	if err := kubeClient.Get(ctx, key, current); err != nil {
+	err = kubeClient.Get(ctx, key, current)
+	if err != nil {
 		return workspaceMountResult{}, fmt.Errorf("get updated Workspace generation: %w", err)
 	}
 
@@ -657,7 +685,8 @@ func applyWorkspaceMounts(
 
 	hot := current.Spec.OS == "" || current.Spec.OS == corev1.Linux
 	for _, mount := range mounts {
-		if err := validateWorkspaceMountSource(ctx, kubeClient, current, mount); err != nil {
+		err := validateWorkspaceMountSource(ctx, kubeClient, current, mount)
+		if err != nil {
 			return workspaceMountResult{}, rollbackWorkspaceMounts(ctx, kubeClient, key, mounts, err)
 		}
 
@@ -678,7 +707,9 @@ func applyWorkspaceMounts(
 		}
 
 		worktree := new(repositoriesv1alpha1.Worktree)
-		if err := kubeClient.Get(ctx, client.ObjectKey{Name: mount.WorktreeRef.Name, Namespace: current.Namespace}, worktree); err != nil {
+
+		err = kubeClient.Get(ctx, client.ObjectKey{Name: mount.WorktreeRef.Name, Namespace: current.Namespace}, worktree)
+		if err != nil {
 			return workspaceMountResult{}, rollbackWorkspaceMounts(ctx, kubeClient, key, mounts, err)
 		}
 
@@ -708,7 +739,9 @@ func otherWorktreeWriters(ctx context.Context, kubeClient client.Client, workspa
 	}
 
 	worktree := new(repositoriesv1alpha1.Worktree)
-	if err := kubeClient.Get(ctx, client.ObjectKey{Name: mount.WorktreeRef.Name, Namespace: workspace.Namespace}, worktree); err != nil {
+
+	err := kubeClient.Get(ctx, client.ObjectKey{Name: mount.WorktreeRef.Name, Namespace: workspace.Namespace}, worktree)
+	if err != nil {
 		return nil, fmt.Errorf("get Worktree %q holders: %w", mount.WorktreeRef.Name, err)
 	}
 
@@ -736,7 +769,9 @@ func rollbackWorkspaceMounts(
 	cause error,
 ) error {
 	names := lo.Map(mounts, func(mount workspacesv1alpha1.WorkspaceMount, _ int) string { return mount.Name })
-	if _, err := removeWorkspaceMounts(ctx, kubeClient, key, names...); err != nil {
+
+	_, err := removeWorkspaceMounts(ctx, kubeClient, key, names...)
+	if err != nil {
 		return errors.Join(cause, fmt.Errorf("roll back Workspace mount: %w", err))
 	}
 
@@ -752,7 +787,9 @@ func removeWorkspaceMounts(ctx context.Context, kubeClient client.Client, key cl
 
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current = new(workspacesv1alpha1.Workspace)
-		if err := kubeClient.Get(ctx, key, current); err != nil {
+
+		err := kubeClient.Get(ctx, key, current)
+		if err != nil {
 			return fmt.Errorf("get Workspace before unmount: %w", err)
 		}
 
@@ -764,7 +801,9 @@ func removeWorkspaceMounts(ctx context.Context, kubeClient client.Client, key cl
 		}
 
 		current.Spec.Mounts = mounts
-		if err := kubeClient.Update(ctx, current); err != nil {
+
+		err = kubeClient.Update(ctx, current)
+		if err != nil {
 			return fmt.Errorf("update Workspace mounts: %w", err)
 		}
 
@@ -782,7 +821,9 @@ func validateWorkspaceMountSource(ctx context.Context, kubeClient client.Client,
 		repository := new(repositoriesv1alpha1.Repository)
 
 		key := client.ObjectKey{Name: mount.RepositoryRef.Name, Namespace: workspace.Namespace}
-		if err := kubeClient.Get(ctx, key, repository); err != nil {
+
+		err := kubeClient.Get(ctx, key, repository)
+		if err != nil {
 			return fmt.Errorf("get mounted Repository %q: %w", mount.RepositoryRef.Name, err)
 		}
 
@@ -800,7 +841,9 @@ func validateWorkspaceMountSource(ctx context.Context, kubeClient client.Client,
 	worktree := new(repositoriesv1alpha1.Worktree)
 
 	key := client.ObjectKey{Name: mount.WorktreeRef.Name, Namespace: workspace.Namespace}
-	if err := kubeClient.Get(ctx, key, worktree); err != nil {
+
+	err := kubeClient.Get(ctx, key, worktree)
+	if err != nil {
 		return fmt.Errorf("get mounted Worktree %q: %w", mount.WorktreeRef.Name, err)
 	}
 
@@ -824,7 +867,8 @@ func validateWorkspaceMountSource(ctx context.Context, kubeClient client.Client,
 }
 
 func cleanupGeneratedWorktree(ctx context.Context, kubeClient client.Client, worktree *repositoriesv1alpha1.Worktree, cause error) error {
-	if err := kubeClient.Delete(ctx, worktree); err != nil && !apierrors.IsNotFound(err) {
+	err := kubeClient.Delete(ctx, worktree)
+	if err != nil && !apierrors.IsNotFound(err) {
 		return errors.Join(cause, fmt.Errorf("delete generated Worktree after bootstrap failure: %w", err))
 	}
 
@@ -846,7 +890,9 @@ func newUnmountCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			workspace := new(workspacesv1alpha1.Workspace)
-			if err := clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: args[0], Namespace: namespace}, workspace); err != nil {
+
+			err = clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: args[0], Namespace: namespace}, workspace)
+			if err != nil {
 				return err
 			}
 
@@ -873,7 +919,8 @@ func newUnmountCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return topologyChangeFailure(cmd, stopped, err)
 			}
 
-			if err := clusterClient.Kube.Get(cmd.Context(), client.ObjectKeyFromObject(current), current); err != nil {
+			err = clusterClient.Kube.Get(cmd.Context(), client.ObjectKeyFromObject(current), current)
+			if err != nil {
 				return topologyChangeFailure(cmd, stopped, fmt.Errorf("get updated Workspace generation: %w", err))
 			}
 
@@ -908,7 +955,9 @@ func newStateCommand(kubeconfigFlags *kubeconfig.Flags, running bool) *cobra.Com
 			workspace := new(workspacesv1alpha1.Workspace)
 
 			key := client.ObjectKey{Name: args[0], Namespace: namespace}
-			if err := clusterClient.Kube.Get(cmd.Context(), key, workspace); err != nil {
+
+			err = clusterClient.Kube.Get(cmd.Context(), key, workspace)
+			if err != nil {
 				return err
 			}
 
@@ -918,12 +967,15 @@ func newStateCommand(kubeconfigFlags *kubeconfig.Flags, running bool) *cobra.Com
 					return topologyChangeFailure(cmd, stopped, err)
 				}
 
-				if err := clusterClient.Kube.Get(cmd.Context(), key, workspace); err != nil {
+				err = clusterClient.Kube.Get(cmd.Context(), key, workspace)
+				if err != nil {
 					return topologyChangeFailure(cmd, stopped, err)
 				}
 
 				workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
-				if err := clusterClient.Kube.Update(cmd.Context(), workspace); err != nil {
+
+				err = clusterClient.Kube.Update(cmd.Context(), workspace)
+				if err != nil {
 					return topologyChangeFailure(cmd, stopped, err)
 				}
 
@@ -956,7 +1008,9 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			workspace := new(workspacesv1alpha1.Workspace)
-			if err := clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: args[0], Namespace: namespace}, workspace); err != nil {
+
+			err = clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: args[0], Namespace: namespace}, workspace)
+			if err != nil {
 				return err
 			}
 
@@ -976,7 +1030,8 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 // Kubernetes GC cascade through owner UIDs. Labels never authorize a DELETE.
 func deleteWorkspace(cmd *cobra.Command, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace, cascade bool, stop workspaceStopper) error {
 	if cascade {
-		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), "--cascade-created-worktrees is deprecated: Workspace-owned Worktrees always cascade; legacy label-only Worktrees are retained"); err != nil {
+		_, err := fmt.Fprintln(cmd.ErrOrStderr(), "--cascade-created-worktrees is deprecated: Workspace-owned Worktrees always cascade; legacy label-only Worktrees are retained")
+		if err != nil {
 			return err
 		}
 	}
@@ -987,7 +1042,8 @@ func deleteWorkspace(cmd *cobra.Command, kubeClient client.Client, workspace *wo
 	}
 
 	for _, line := range report {
-		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), line); err != nil {
+		_, err := fmt.Fprintln(cmd.ErrOrStderr(), line)
+		if err != nil {
 			return err
 		}
 	}
@@ -998,7 +1054,9 @@ func deleteWorkspace(cmd *cobra.Command, kubeClient client.Client, workspace *wo
 	}
 
 	current := new(workspacesv1alpha1.Workspace)
-	if err := kubeClient.Get(cmd.Context(), client.ObjectKeyFromObject(workspace), current); err != nil {
+
+	err = kubeClient.Get(cmd.Context(), client.ObjectKeyFromObject(workspace), current)
+	if err != nil {
 		return topologyChangeFailure(cmd, stopped, err)
 	}
 
@@ -1017,11 +1075,14 @@ func deleteWorkspace(cmd *cobra.Command, kubeClient client.Client, workspace *wo
 	// UID and resourceVersion preconditions prevent deleting a replacement or
 	// a Workspace changed after the refreshed ownership report.
 	uid, version := current.UID, current.ResourceVersion
-	if err := kubeClient.Delete(cmd.Context(), current, client.PropagationPolicy(metav1.DeletePropagationBackground), client.Preconditions{UID: &uid, ResourceVersion: &version}); err != nil {
+
+	err = kubeClient.Delete(cmd.Context(), current, client.PropagationPolicy(metav1.DeletePropagationBackground), client.Preconditions{UID: &uid, ResourceVersion: &version})
+	if err != nil {
 		return topologyChangeFailure(cmd, stopped, err)
 	}
 
-	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s deletion requested\n", workspace.Name); err != nil {
+	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s deletion requested\n", workspace.Name)
+	if err != nil {
 		return err
 	}
 
@@ -1030,7 +1091,9 @@ func deleteWorkspace(cmd *cobra.Command, kubeClient client.Client, workspace *wo
 
 func reviewWorkspaceDeletion(ctx context.Context, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace) ([]string, error) {
 	list := new(repositoriesv1alpha1.WorktreeList)
-	if err := kubeClient.List(ctx, list, client.InNamespace(workspace.Namespace)); err != nil {
+
+	err := kubeClient.List(ctx, list, client.InNamespace(workspace.Namespace))
+	if err != nil {
 		return nil, err
 	}
 
@@ -1081,7 +1144,9 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			workspace := new(workspacesv1alpha1.Workspace)
-			if err := clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: args[0], Namespace: namespace}, workspace); err != nil {
+
+			err = clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Name: args[0], Namespace: namespace}, workspace)
+			if err != nil {
 				return err
 			}
 
@@ -1133,7 +1198,8 @@ func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "list", Aliases: []string{"ls"}, Short: "List Workspaces in the current namespace", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := options.output.Validate(true); err != nil {
+			err := options.output.Validate(true)
+			if err != nil {
 				return err
 			}
 
@@ -1143,7 +1209,9 @@ func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			list := new(workspacesv1alpha1.WorkspaceList)
-			if err := clusterClient.Kube.List(cmd.Context(), list, client.InNamespace(namespace)); err != nil {
+
+			err = clusterClient.Kube.List(cmd.Context(), list, client.InNamespace(namespace))
+			if err != nil {
 				return err
 			}
 
@@ -1391,7 +1459,9 @@ func selectedWorkspace(ctx context.Context, kubeClient client.Client, namespace 
 	}
 
 	workspace := new(workspacesv1alpha1.Workspace)
-	if err := kubeClient.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, workspace); err != nil {
+
+	err := kubeClient.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, workspace)
+	if err != nil {
 		return nil, fmt.Errorf("get Workspace %q: %w", name, err)
 	}
 
@@ -1400,7 +1470,9 @@ func selectedWorkspace(ctx context.Context, kubeClient client.Client, namespace 
 
 func stopForTopologyChange(ctx context.Context, clusterClient *cluster.Client, workspace *workspacesv1alpha1.Workspace, force bool) ([]string, error) {
 	processes := new(workspacesv1alpha1.WorkspaceExecList)
-	if err := clusterClient.Kube.List(ctx, processes, client.InNamespace(workspace.Namespace)); err != nil {
+
+	err := clusterClient.Kube.List(ctx, processes, client.InNamespace(workspace.Namespace))
+	if err != nil {
 		return nil, err
 	}
 
@@ -1418,13 +1490,16 @@ func stopForTopologyChange(ctx context.Context, clusterClient *cluster.Client, w
 			return stopped, fmt.Errorf("workspace %q has active WorkspaceExec %q; use --force", workspace.Name, process.Name)
 		}
 
-		if err := processClient.Stop(ctx, process); err != nil {
+		err := processClient.Stop(ctx, process)
+		if err != nil {
 			slices.Sort(stopped)
 			return stopped, err
 		}
 
 		stopped = append(stopped, process.Name)
-		if _, err := processClient.WaitUntilTerminal(ctx, process); err != nil {
+
+		_, err = processClient.WaitUntilTerminal(ctx, process)
+		if err != nil {
 			slices.Sort(stopped)
 			return stopped, err
 		}
@@ -1449,7 +1524,9 @@ func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client,
 
 	err := wait.PollUntilContextCancel(ctx, 300*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.Workspace)
-		if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current); err != nil {
+
+		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)
+		if err != nil {
 			return false, err
 		}
 
@@ -1525,13 +1602,15 @@ func (e *worktreeInUseError) Error() string {
 }
 
 func finishTopologyChange(cmd *cobra.Command, kubeClient client.Client, result workspaceMountResult, noWait bool) error {
-	if err := reportStoppedProcesses(cmd, result.stoppedProcesses); err != nil {
+	err := reportStoppedProcesses(cmd, result.stoppedProcesses)
+	if err != nil {
 		return err
 	}
 
 	if len(result.writers) > 0 {
-		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: the Worktree is held for writing by %s; workspace/%s reports Ready=False reason %s until it is released (check: rcctl workspace get %s)\n",
-			strings.Join(result.writers, ", "), result.workspace.Name, reasonWorktreeInUse, result.workspace.Name); err != nil {
+		_, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: the Worktree is held for writing by %s; workspace/%s reports Ready=False reason %s until it is released (check: rcctl workspace get %s)\n",
+			strings.Join(result.writers, ", "), result.workspace.Name, reasonWorktreeInUse, result.workspace.Name)
+		if err != nil {
 			return err
 		}
 	}
@@ -1544,7 +1623,8 @@ func finishTopologyChange(cmd *cobra.Command, kubeClient client.Client, result w
 	indicator := progress.Start(cmd.ErrOrStderr(), "waiting for Workspace mount update...")
 	defer indicator.Stop()
 
-	if err := waitWorkspaceGenerationReady(cmd.Context(), kubeClient, result.workspace, result.workspace.Generation, indicator.Warn); err != nil {
+	err = waitWorkspaceGenerationReady(cmd.Context(), kubeClient, result.workspace, result.workspace.Generation, indicator.Warn)
+	if err != nil {
 		if inUse, ok := errors.AsType[*worktreeInUseError](err); ok {
 			indicator.Stop()
 
@@ -1555,18 +1635,21 @@ func finishTopologyChange(cmd *cobra.Command, kubeClient client.Client, result w
 	}
 
 	current := new(workspacesv1alpha1.Workspace)
-	if err := kubeClient.Get(cmd.Context(), client.ObjectKeyFromObject(result.workspace), current); err != nil {
+
+	err = kubeClient.Get(cmd.Context(), client.ObjectKeyFromObject(result.workspace), current)
+	if err != nil {
 		return fmt.Errorf("get ready Workspace runtime: %w", err)
 	}
 
-	_, err := fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s runtime pod/%s Ready for generation %d\n", current.Name, current.Status.RuntimePodName, result.workspace.Generation)
+	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s runtime pod/%s Ready for generation %d\n", current.Name, current.Status.RuntimePodName, result.workspace.Generation)
 
 	return err
 }
 
 func reportStoppedProcesses(cmd *cobra.Command, stopped []string) error {
 	for _, name := range stopped {
-		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "execution/%s stopped\n", name); err != nil {
+		_, err := fmt.Fprintf(cmd.ErrOrStderr(), "execution/%s stopped\n", name)
+		if err != nil {
 			return err
 		}
 	}
@@ -1575,7 +1658,8 @@ func reportStoppedProcesses(cmd *cobra.Command, stopped []string) error {
 }
 
 func topologyChangeFailure(cmd *cobra.Command, stopped []string, cause error) error {
-	if err := reportStoppedProcesses(cmd, stopped); err != nil {
+	err := reportStoppedProcesses(cmd, stopped)
+	if err != nil {
 		return errors.Join(cause, err)
 	}
 

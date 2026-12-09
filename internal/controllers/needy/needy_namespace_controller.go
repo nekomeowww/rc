@@ -141,12 +141,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 		return ctrl.Result{}, err
 	}
 
-	if err := r.ensureFilesSecret(ctx, namespace, runners, []needy.StaticClient{controller}); err != nil {
+	err = r.ensureFilesSecret(ctx, namespace, runners, []needy.StaticClient{controller})
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	if r.Config.DaemonStorageClass != "" {
-		if err := r.ensureStateClaim(ctx, namespace); err != nil {
+		err := r.ensureStateClaim(ctx, namespace)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -156,16 +158,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 		replicas = 1
 	}
 
-	if err := r.ensureDaemon(ctx, namespace, replicas); err != nil {
+	err = r.ensureDaemon(ctx, namespace, replicas)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	if err := r.ensureService(ctx, namespace); err != nil {
+	err = r.ensureService(ctx, namespace)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	if r.Config.NetworkPolicies {
-		if err := r.ensureNetworkPolicies(ctx, namespace); err != nil {
+		err := r.ensureNetworkPolicies(ctx, namespace)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -218,7 +223,9 @@ func (r *Reconciler) needyUsers(ctx context.Context, namespace string) (needyUse
 	use := needyUse{workspaces: workspaces}
 
 	var actors workspacesv1alpha1.ActorList
-	if err := r.List(ctx, &actors, client.InNamespace(namespace)); err != nil {
+
+	err = r.List(ctx, &actors, client.InNamespace(namespace))
+	if err != nil {
 		return needyUse{}, fmt.Errorf("list Actors: %w", err)
 	}
 
@@ -259,7 +266,9 @@ func (r *Reconciler) now() time.Time {
 // executorWorkspaces returns the namespace's executor Workspaces.
 func (r *Reconciler) executorWorkspaces(ctx context.Context, namespace string) ([]workspacesv1alpha1.Workspace, error) {
 	var workspaceList workspacesv1alpha1.WorkspaceList
-	if err := r.List(ctx, &workspaceList, client.InNamespace(namespace)); err != nil {
+
+	err := r.List(ctx, &workspaceList, client.InNamespace(namespace))
+	if err != nil {
 		return nil, fmt.Errorf("list Workspaces: %w", err)
 	}
 
@@ -319,7 +328,8 @@ func (r *Reconciler) ensureExecutorCredential(ctx context.Context, workspace *wo
 // Secret that only the manager reads, and returns its clients file entry.
 func (r *Reconciler) ensureControllerClient(ctx context.Context, namespace string) (needy.StaticClient, error) {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: needyClientSecretName}}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
+
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		secret.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentClient}
 		if !needy.IsSecret(string(secret.Data[needyClientTokenKey])) {
 			token, err := needy.NewSecret()
@@ -331,7 +341,8 @@ func (r *Reconciler) ensureControllerClient(ctx context.Context, namespace strin
 		}
 
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		return needy.StaticClient{}, fmt.Errorf("ensure needy client Secret: %w", err)
 	}
 
@@ -356,7 +367,8 @@ func (r *Reconciler) ensureFilesSecret(ctx context.Context, namespace string, ru
 	}
 
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: needyFilesSecretName}}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
+
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		secret.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentDaemon}
 		secret.Data = map[string][]byte{
 			needyRunnersFileKey: runnersFile,
@@ -364,7 +376,8 @@ func (r *Reconciler) ensureFilesSecret(ctx context.Context, namespace string, ru
 		}
 
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("ensure needy daemon files Secret: %w", err)
 	}
 
@@ -394,7 +407,8 @@ func (r *Reconciler) ensureStateClaim(ctx context.Context, namespace string) err
 		},
 	}
 
-	if err := r.Create(ctx, claim); err != nil && !apierrors.IsAlreadyExists(err) {
+	err = r.Create(ctx, claim)
+	if err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("create needy daemon state claim: %w", err)
 	}
 

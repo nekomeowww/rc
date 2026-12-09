@@ -75,7 +75,9 @@ func worktreeInUse(holders []holdset.Holder, consumers []string) (metav1.Conditi
 func (r *WorktreeReconciler) publishUsage(ctx context.Context, key client.ObjectKey) error {
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := new(repositoriesv1alpha1.Worktree)
-		if err := r.APIReader.Get(ctx, key, current); err != nil {
+
+		err := r.APIReader.Get(ctx, key, current)
+		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
 
@@ -88,7 +90,9 @@ func (r *WorktreeReconciler) publishUsage(ctx context.Context, key client.Object
 
 		if len(state.Holders) == 0 && current.Status.VolumeClaimName != "" {
 			pods := new(corev1.PodList)
-			if err := r.List(ctx, pods, client.InNamespace(current.Namespace)); err != nil {
+
+			err := r.List(ctx, pods, client.InNamespace(current.Namespace))
+			if err != nil {
 				return fmt.Errorf("list Pods using the Worktree volume: %w", err)
 			}
 
@@ -121,7 +125,9 @@ func (r *WorktreeReconciler) publishUsage(ctx context.Context, key client.Object
 func (r *RepositoryReconciler) publishAccess(ctx context.Context, key client.ObjectKey) error {
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := new(repositoriesv1alpha1.Repository)
-		if err := r.APIReader.Get(ctx, key, current); err != nil {
+
+		err := r.APIReader.Get(ctx, key, current)
+		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
 

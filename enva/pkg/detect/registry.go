@@ -18,7 +18,8 @@ type Registry struct {
 func NewRegistry(detectors ...Detector) (*Registry, error) {
 	r := &Registry{}
 	for _, d := range detectors {
-		if err := r.Register(d); err != nil {
+		err := r.Register(d)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -81,7 +82,8 @@ func (r *Registry) Run(ctx context.Context, fsys fs.FS) (Results, error) {
 	)
 
 	for i, d := range r.detectors {
-		if err := ctx.Err(); err != nil {
+		err := ctx.Err()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("detector %q: %w", d.Name(), err))
 			continue
 		}
@@ -93,7 +95,8 @@ func (r *Registry) Run(ctx context.Context, fsys fs.FS) (Results, error) {
 		}
 
 		for j, res := range results {
-			if err := res.validate(); err != nil {
+			err := res.validate()
+			if err != nil {
 				errs = append(errs, fmt.Errorf("detector %q: %w", d.Name(), err))
 				continue
 			}

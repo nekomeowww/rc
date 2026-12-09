@@ -27,7 +27,8 @@ func validateOverlays(at fieldPath, overlays []OverlayRef) error {
 		seen[ov.Name] = struct{}{}
 	}
 
-	if err := errors.Join(errs...); err != nil {
+	err := errors.Join(errs...)
+	if err != nil {
 		// The mount paths of overlays with an invalid name or mount path are
 		// not meaningful, so nesting is checked only between valid overlays.
 		return err

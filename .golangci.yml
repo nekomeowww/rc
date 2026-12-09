@@ -28,19 +28,13 @@ linters:
     - gomodguard_v2
     - gosec
     - grouper
-    - inamedparam
     - interfacebloat
     - ireturn
     - maintidx
     - mnd
-    - nestif
     - nilnil
     - noctx
-    - noinlineerr
-    - nonamedreturns
     - paralleltest
-    - tagalign
-    - tagliatelle
     - testpackage
     - tparallel
     - varnamelen
@@ -60,6 +54,13 @@ linters:
   settings:
     exhaustive:
       default-signifies-exhaustive: true
+    nestif:
+      min-complexity: 8
+    tagliatelle:
+      case:
+        rules:
+          json: goCamel
+          yaml: goCamel
     importas:
       alias:
         - pkg: k8s.io/api/(\w+)/(v[\w\d]+)
@@ -99,6 +100,9 @@ linters:
       - linters:
           - gochecknoinits
         path: apis/kubernetes/*
+      - linters:
+          - tagliatelle
+        path: pkg/(execd|needy)/.*
       - linters:
           - dupl
         path: internal/*

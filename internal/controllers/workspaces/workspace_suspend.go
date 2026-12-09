@@ -21,19 +21,23 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 		return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "ActiveProcesses", "Workspace cannot suspend while processes are active")
 	}
 
-	if removed, err := r.removeHotMounts(ctx, workspace); err != nil {
+	removed, err := r.removeHotMounts(ctx, workspace)
+	if err != nil {
 		return ctrl.Result{}, err
 	} else if !removed {
 		return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "Unmounting", "Workspace Worktree mounts are stopping")
 	}
 
 	pod := new(corev1.Pod)
-	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(workspace), pod); err == nil {
+
+	err = r.APIReader.Get(ctx, client.ObjectKeyFromObject(workspace), pod)
+	if err == nil {
 		if !metav1.IsControlledBy(pod, workspace) {
 			return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "RuntimePodConflict", "A Pod with the Workspace runtime name exists but is not owned by this Workspace")
 		}
 
-		if err := r.Delete(ctx, pod); err != nil {
+		err := r.Delete(ctx, pod)
+		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("delete suspended Workspace runtime Pod: %w", err)
 		}
 
@@ -44,7 +48,8 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 		return ctrl.Result{}, fmt.Errorf("get suspended Workspace runtime Pod: %w", err)
 	}
 
-	if err := r.releaseClaims(ctx, workspace); err != nil {
+	err = r.releaseClaims(ctx, workspace)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 

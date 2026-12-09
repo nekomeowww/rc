@@ -106,7 +106,8 @@ func Decode(lease client.Object) (holdset.State, error) {
 		return holdset.State{}, nil
 	}
 
-	if err := json.Unmarshal([]byte(value), &probe); err != nil {
+	err := json.Unmarshal([]byte(value), &probe)
+	if err != nil {
 		return holdset.State{}, fmt.Errorf("decode Repository reservation: %w", err)
 	}
 
@@ -115,7 +116,9 @@ func Decode(lease client.Object) (holdset.State, error) {
 	}
 
 	tokens := map[string]bool{}
-	if err := json.Unmarshal(probe.Holders, &tokens); err != nil {
+
+	err = json.Unmarshal(probe.Holders, &tokens)
+	if err != nil {
 		return holdset.State{}, fmt.Errorf("decode legacy Repository reservation: %w", err)
 	}
 
@@ -182,7 +185,9 @@ func (g Gate) Acquire(ctx context.Context, repository *repositoriesv1alpha1.Repo
 	}
 
 	current := new(repositoriesv1alpha1.Repository)
-	if err := g.Reader.Get(ctx, client.ObjectKeyFromObject(repository), current); err != nil {
+
+	err = g.Reader.Get(ctx, client.ObjectKeyFromObject(repository), current)
+	if err != nil {
 		return Reserved, err
 	}
 
@@ -237,7 +242,9 @@ func (g Gate) Release(ctx context.Context, repository *repositoriesv1alpha1.Repo
 // by an owner's spec. Earlier incarnations' Leases are garbage collected with them.
 func (g Gate) ReleaseNamed(ctx context.Context, repository client.ObjectKey, key string) error {
 	current := new(repositoriesv1alpha1.Repository)
-	if err := g.Reader.Get(ctx, repository, current); err != nil {
+
+	err := g.Reader.Get(ctx, repository, current)
+	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
 
@@ -251,7 +258,9 @@ func (g Gate) consumersStopped(ctx context.Context, repository *repositoriesv1al
 	// Direct Kubernetes access is outside this protocol; rc never deletes it.
 	if mode == Write || mode == Clone {
 		pods := new(corev1.PodList)
-		if err := g.Reader.List(ctx, pods, client.InNamespace(repository.Namespace)); err != nil {
+
+		err := g.Reader.List(ctx, pods, client.InNamespace(repository.Namespace))
+		if err != nil {
 			return false, err
 		}
 
@@ -270,7 +279,9 @@ func (g Gate) consumersStopped(ctx context.Context, repository *repositoriesv1al
 
 	if mode == Write {
 		claims := new(corev1.PersistentVolumeClaimList)
-		if err := g.Reader.List(ctx, claims, client.InNamespace(repository.Namespace)); err != nil {
+
+		err := g.Reader.List(ctx, claims, client.InNamespace(repository.Namespace))
+		if err != nil {
 			return false, err
 		}
 

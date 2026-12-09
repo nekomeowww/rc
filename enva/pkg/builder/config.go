@@ -66,8 +66,11 @@ func (c *Config) Validate() error {
 	var errs []error
 	if c.EnvSpec == nil {
 		errs = append(errs, errors.New("envSpec: must be set"))
-	} else if err := c.EnvSpec.Validate(); err != nil {
-		errs = append(errs, fmt.Errorf("envSpec: %w", err))
+	} else {
+		err := c.EnvSpec.Validate()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("envSpec: %w", err))
+		}
 	}
 
 	if !c.Platform.OS.Valid() {
@@ -87,7 +90,8 @@ func (c *Config) Validate() error {
 	}
 
 	if c.Registry != nil {
-		if err := c.Registry.Validate(); err != nil {
+		err := c.Registry.Validate()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("registry.%w", err))
 		}
 	}

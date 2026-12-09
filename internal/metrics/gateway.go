@@ -135,61 +135,69 @@ func NewGatewayMetrics(meter metric.Meter) (*GatewayMetrics, error) {
 	m := &GatewayMetrics{}
 
 	var err error
-	if m.connectionActive, err = meter.Int64UpDownCounter(
+
+	m.connectionActive, err = meter.Int64UpDownCounter(
 		MetricDatadConnectionActive,
 		metric.WithUnit("{connection}"),
 		metric.WithDescription("Current number of active Data Plane Gateway connections by protocol."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadConnectionActive, err)
 	}
 
-	if m.connections, err = meter.Int64Counter(
+	m.connections, err = meter.Int64Counter(
 		MetricDatadConnections,
 		metric.WithUnit("{connection}"),
 		metric.WithDescription("Total number of Data Plane Gateway connections by protocol, outcome, and auth method."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadConnections, err)
 	}
 
-	if m.connectionDuration, err = meter.Float64Histogram(
+	m.connectionDuration, err = meter.Float64Histogram(
 		MetricDatadConnectionDuration,
 		metric.WithUnit("s"),
 		metric.WithDescription("Duration of Data Plane Gateway connection phases in seconds."),
 		metric.WithExplicitBucketBoundaries(gatewayConnectionDurationBuckets...),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadConnectionDuration, err)
 	}
 
-	if m.requests, err = meter.Int64Counter(
+	m.requests, err = meter.Int64Counter(
 		MetricDatadRequests,
 		metric.WithUnit("{request}"),
 		metric.WithDescription("Total number of Data Plane Gateway requests by protocol, status, and request type."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadRequests, err)
 	}
 
-	if m.requestDuration, err = meter.Float64Histogram(
+	m.requestDuration, err = meter.Float64Histogram(
 		MetricDatadRequestDuration,
 		metric.WithUnit("s"),
 		metric.WithDescription("Duration of Data Plane Gateway requests in seconds."),
 		metric.WithExplicitBucketBoundaries(gatewayRequestDurationBuckets...),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadRequestDuration, err)
 	}
 
-	if m.sshChannelActive, err = meter.Int64UpDownCounter(
+	m.sshChannelActive, err = meter.Int64UpDownCounter(
 		MetricDatadSSHChannelActive,
 		metric.WithUnit("{channel}"),
 		metric.WithDescription("Current number of active SSH channels proxied through the Data Plane Gateway."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadSSHChannelActive, err)
 	}
 
-	if m.ioBytes, err = meter.Int64Counter(
+	m.ioBytes, err = meter.Int64Counter(
 		MetricDatadIO,
 		metric.WithUnit("By"),
 		metric.WithDescription("Total bytes transferred through the Data Plane Gateway by protocol and direction."),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadIO, err)
 	}
 

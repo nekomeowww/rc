@@ -8,8 +8,8 @@ import (
 
 // BaseSpec selects the base Runner Image by catalog preset or explicit OCI image reference.
 type BaseSpec struct {
-	Preset string `json:"preset,omitempty" yaml:"preset,omitempty" jsonschema:"minLength=1"`
-	Image  string `json:"image,omitempty" yaml:"image,omitempty" jsonschema:"minLength=1"`
+	Preset string `json:"preset,omitempty" jsonschema:"minLength=1" yaml:"preset,omitempty"`
+	Image  string `json:"image,omitempty"  jsonschema:"minLength=1" yaml:"image,omitempty"`
 }
 
 // ResolveImageRef resolves the image reference the EnvSpec builds on: its base

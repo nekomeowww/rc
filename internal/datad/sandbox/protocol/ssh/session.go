@@ -104,7 +104,8 @@ func (s *Server) handleSession(sess charmssh.Session) {
 	go s.copySessionInput(sess, info.PID, hasPTY)
 
 	for _, chunk := range sub.Replay() {
-		if writeErr := writeSessionChunk(sess, chunk, hasPTY); writeErr != nil {
+		writeErr := writeSessionChunk(sess, chunk, hasPTY)
+		if writeErr != nil {
 			_, _ = s.supervisor.Stop(info.ID)
 			return
 		}
@@ -121,7 +122,8 @@ func (s *Server) handleSession(sess charmssh.Session) {
 				return
 			}
 
-			if writeErr := writeSessionChunk(sess, chunk, hasPTY); writeErr != nil {
+			writeErr := writeSessionChunk(sess, chunk, hasPTY)
+			if writeErr != nil {
 				_, _ = s.supervisor.Stop(info.ID)
 				return
 			}
@@ -179,7 +181,8 @@ func (s *Server) copySessionInput(sess charmssh.Session, pid uint32, hasPTY bool
 		if n > 0 {
 			s.supervisor.Touch(time.Now())
 
-			if writeErr := s.supervisor.SendDataPlaneInput(pid, "", buf[:n]); writeErr != nil {
+			writeErr := s.supervisor.SendDataPlaneInput(pid, "", buf[:n])
+			if writeErr != nil {
 				return
 			}
 		}
@@ -217,7 +220,8 @@ func drainSessionChunks(sess charmssh.Session, chunks <-chan rckube.DataPlaneChu
 				return
 			}
 
-			if err := writeSessionChunk(sess, chunk, hasPTY); err != nil {
+			err := writeSessionChunk(sess, chunk, hasPTY)
+			if err != nil {
 				return
 			}
 		default:
@@ -250,7 +254,8 @@ func defaultShellCommand() (string, []string) {
 		return "cmd.exe", nil
 	}
 
-	if _, err := os.Stat("/bin/bash"); err == nil {
+	_, err := os.Stat("/bin/bash")
+	if err == nil {
 		return "/bin/bash", []string{"-l"}
 	}
 
@@ -265,7 +270,7 @@ func execShellCommand(command string) (string, []string) {
 	return "/bin/sh", []string{"-c", command}
 }
 
-func mapSSHSignal(name string) (force bool, ok bool) {
+func mapSSHSignal(name string) (bool, bool) {
 	switch name {
 	case "KILL":
 		return true, true

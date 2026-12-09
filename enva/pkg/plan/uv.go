@@ -59,7 +59,8 @@ func computeUVUnit(fsys fs.FS, dir string) (*Unit, error) {
 		return nil, err
 	}
 
-	if _, err := toml.Decode(string(data), &project); err != nil {
+	_, err = toml.Decode(string(data), &project)
+	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", python.ProjectFile, err)
 	}
 

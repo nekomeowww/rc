@@ -44,7 +44,9 @@ func Read(dir string) (*Activation, error) {
 	}
 
 	var a Activation
-	if err := json.Unmarshal(data, &a); err != nil {
+
+	err = json.Unmarshal(data, &a)
+	if err != nil {
 		return nil, fmt.Errorf("decode %s: %w", FileName, err)
 	}
 

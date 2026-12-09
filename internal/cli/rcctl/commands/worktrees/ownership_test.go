@@ -86,12 +86,16 @@ func TestWorktreeOwnershipRejectsUnsafeTransitions(t *testing.T) {
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).WithInterceptorFuncs(interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 				if scenario == "conflict" {
 					current := new(repositoriesv1alpha1.Worktree)
-					if err := c.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
+
+					err := c.Get(ctx, client.ObjectKeyFromObject(obj), current)
+					if err != nil {
 						return err
 					}
 
 					current.Labels["concurrent"] = "edit"
-					if err := c.Update(ctx, current); err != nil {
+
+					err = c.Update(ctx, current)
+					if err != nil {
 						return err
 					}
 				}

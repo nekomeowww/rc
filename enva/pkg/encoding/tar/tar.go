@@ -88,16 +88,18 @@ func ReadEntries(r io.Reader) (map[string]string, error) {
 func WriteFiles(w io.Writer, files map[string]string) error {
 	tw := archivetar.NewWriter(w)
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		if err := tw.WriteHeader(&archivetar.Header{
+		err := tw.WriteHeader(&archivetar.Header{
 			Name:     name,
 			Typeflag: archivetar.TypeReg,
 			Mode:     0o644,
 			Size:     int64(len(files[name])),
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("write tar header %q: %w", name, err)
 		}
 
-		if _, err := io.WriteString(tw, files[name]); err != nil {
+		_, err = io.WriteString(tw, files[name])
+		if err != nil {
 			return fmt.Errorf("write tar entry %q: %w", name, err)
 		}
 	}

@@ -32,7 +32,8 @@ func newDoctorCommand(flags *kubeconfig.Flags) *cobra.Command {
 	options := &scanOptions{policy: audit.DefaultPolicy()}
 	cmd := &cobra.Command{Use: doctorCommand, Short: "Audit rc references, storage, runtime health and deletion blockers (read-only)", Args: cobra.NoArgs}
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
-		if err := options.output.Validate(true); err != nil {
+		err := options.output.Validate(true)
+		if err != nil {
 			return err
 		}
 

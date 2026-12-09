@@ -89,7 +89,8 @@ func (c *WorktreeClient) Start(ctx context.Context, request WorktreeAddRequest) 
 		}
 	}
 
-	if err := volumeclaim.Preflight(ctx, c.Client, worktree, volumeclaim.Worktree, 0); err != nil {
+	err = volumeclaim.Preflight(ctx, c.Client, worktree, volumeclaim.Worktree, 0)
+	if err != nil {
 		return nil, err
 	}
 
@@ -107,7 +108,9 @@ func (c *WorktreeClient) Wait(ctx context.Context, worktree *repositoriesv1alpha
 
 	err := wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current := new(repositoriesv1alpha1.Worktree)
-		if err := c.Get(ctx, client.ObjectKeyFromObject(worktree), current); err != nil {
+
+		err := c.Get(ctx, client.ObjectKeyFromObject(worktree), current)
+		if err != nil {
 			return false, fmt.Errorf("get Worktree: %w", err)
 		}
 

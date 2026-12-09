@@ -108,7 +108,8 @@ func newScheme() (*runtime.Scheme, error) {
 		"configs": configsv1alpha1.AddToScheme, "repositories": repositoriesv1alpha1.AddToScheme,
 		"workspaces": workspacesv1alpha1.AddToScheme,
 	} {
-		if err := add(scheme); err != nil {
+		err := add(scheme)
+		if err != nil {
 			return nil, fmt.Errorf("register %s API types: %w", name, err)
 		}
 	}

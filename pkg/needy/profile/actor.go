@@ -111,7 +111,9 @@ func (s *Seed) UnmarshalJSON(data []byte) error {
 		return nil
 	case '"':
 		var text string
-		if err := json.Unmarshal(data, &text); err != nil {
+
+		err := json.Unmarshal(data, &text)
+		if err != nil {
 			return err
 		}
 
@@ -120,7 +122,9 @@ func (s *Seed) UnmarshalJSON(data []byte) error {
 		return nil
 	case '0':
 		var n uint64
-		if err := json.Unmarshal(data, &n); err == nil {
+
+		err := json.Unmarshal(data, &n)
+		if err == nil {
 			*s = Seed{Int: &n}
 			return nil
 		}

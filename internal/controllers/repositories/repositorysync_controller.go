@@ -46,14 +46,16 @@ func (r *RepositorySyncReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Request status and Job existence must reflect completed API writes, not
 	// informer delivery order. This preserves at-most-once execution.
 	request := new(repositoriesv1alpha1.RepositorySync)
-	if err := r.APIReader.Get(ctx, req.NamespacedName, request); err != nil {
+
+	err := r.APIReader.Get(ctx, req.NamespacedName, request)
+	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
 	holder := repositoryaccess.Holder(repositoryaccess.KindRepositorySync, request, repositoryaccess.Write)
 
 	terminal := meta.FindStatusCondition(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
-	if !request.DeletionTimestamp.IsZero() || (terminal != nil && terminal.Status != metav1.ConditionUnknown) {
+	if !request.DeletionTimestamp.IsZero() || (terminal != nil && terminal.Status != metav1.ConditionUnknown) { //nolint:nestif // legacy multi-step branch
 		if !request.DeletionTimestamp.IsZero() && request.Status.JobName != "" && (terminal == nil || terminal.Status == metav1.ConditionUnknown) {
 			repository := new(repositoriesv1alpha1.Repository)
 
@@ -63,7 +65,8 @@ func (r *RepositorySyncReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			}
 
 			if err == nil {
-				if err := r.setParent(ctx, request, repository, metav1.ConditionFalse, repositorySyncFailed, "Sync request was deleted", nil); err != nil {
+				err := r.setParent(ctx, request, repository, metav1.ConditionFalse, repositorySyncFailed, "Sync request was deleted", nil)
+				if err != nil {
 					return ctrl.Result{}, err
 				}
 			}
@@ -88,13 +91,16 @@ func (r *RepositorySyncReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if !controllerutil.ContainsFinalizer(request, repositoryOperationFinalizer) {
 		controllerutil.AddFinalizer(request, repositoryOperationFinalizer)
 
-		if err := r.Update(ctx, request); err != nil {
+		err := r.Update(ctx, request)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 
 	repository := new(repositoriesv1alpha1.Repository)
-	if err := r.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Spec.RepositoryRef.Name}, repository); err != nil {
+
+	err = r.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Spec.RepositoryRef.Name}, repository)
+	if err != nil {
 		if errors.IsNotFound(err) {
 			return ctrl.Result{}, r.setResult(ctx, request, metav1.ConditionFalse, "RepositoryNotFound", "Referenced Repository does not exist", nil)
 		}
@@ -115,7 +121,8 @@ func (r *RepositorySyncReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 		return ctrl.Result{}, r.complete(ctx, request, repository, job)
 	case oneShotJobLost:
-		if err := r.setParent(ctx, request, repository, metav1.ConditionFalse, repositorySyncFailed, "Sync Job disappeared before its result was recorded", nil); err != nil {
+		err := r.setParent(ctx, request, repository, metav1.ConditionFalse, repositorySyncFailed, "Sync Job disappeared before its result was recorded", nil)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -160,7 +167,9 @@ func (r *RepositorySyncReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	// Retain the Job until the result is recorded, even across controller outages.
 	job = repositoryCheckoutJob(repository, request.Name, r.RunnerImage, credential)
-	if err := controllerutil.SetControllerReference(request, job, r.Scheme); err != nil {
+
+	err = controllerutil.SetControllerReference(request, job, r.Scheme)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -169,15 +178,18 @@ func (r *RepositorySyncReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	request.Status.RepositoryUID = string(repository.UID)
 
-	if err := r.setResult(ctx, request, metav1.ConditionUnknown, "JobScheduled", "Sync Job is scheduled for creation", nil); err != nil {
+	err = r.setResult(ctx, request, metav1.ConditionUnknown, "JobScheduled", "Sync Job is scheduled for creation", nil)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	if err := r.setParent(ctx, request, repository, metav1.ConditionFalse, "SyncRunning", "Repository synchronization is running", nil); err != nil {
+	err = r.setParent(ctx, request, repository, metav1.ConditionFalse, "SyncRunning", "Repository synchronization is running", nil)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	if err := r.Create(ctx, job); err != nil {
+	err = r.Create(ctx, job)
+	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("create Repository sync Job: %w", err)
 	}
 
@@ -275,7 +287,8 @@ func (r *RepositorySyncReconciler) complete(ctx context.Context, request *reposi
 		completed = &now
 	}
 
-	if err := r.setParent(ctx, request, repository, status, parentReason, message, completed); err != nil {
+	err = r.setParent(ctx, request, repository, status, parentReason, message, completed)
+	if err != nil {
 		return err
 	}
 
@@ -284,7 +297,8 @@ func (r *RepositorySyncReconciler) complete(ctx context.Context, request *reposi
 
 		captured.Generation = request.Status.RepositoryGeneration
 
-		if err := setRepositorySubmodulesReady(ctx, r.Client, captured, result.submoduleFailures); err != nil {
+		err := setRepositorySubmodulesReady(ctx, r.Client, captured, result.submoduleFailures)
+		if err != nil {
 			return err
 		}
 	}
@@ -293,7 +307,8 @@ func (r *RepositorySyncReconciler) complete(ctx context.Context, request *reposi
 		message += "; " + submoduleFailureMessage(result.submoduleFailures)
 	}
 
-	if err := r.setResult(ctx, request, status, reason, message, completed); err != nil {
+	err = r.setResult(ctx, request, status, reason, message, completed)
+	if err != nil {
 		return err
 	}
 
@@ -318,7 +333,9 @@ func (r *RepositorySyncReconciler) setParent(ctx context.Context, request *repos
 func (r *RepositorySyncReconciler) setResult(ctx context.Context, request *repositoriesv1alpha1.RepositorySync, status metav1.ConditionStatus, reason, message string, completed *metav1.Time) error {
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := new(repositoriesv1alpha1.RepositorySync)
-		if err := r.Get(ctx, client.ObjectKeyFromObject(request), current); err != nil {
+
+		err := r.Get(ctx, client.ObjectKeyFromObject(request), current)
+		if err != nil {
 			return err
 		}
 

@@ -68,7 +68,9 @@ func runRepositoryDelete(ctx context.Context, kubeClient client.Client, namespac
 	repository := &repositoriesv1alpha1.Repository{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 	}
-	if err := kubeClient.Delete(ctx, repository); err != nil {
+
+	err := kubeClient.Delete(ctx, repository)
+	if err != nil {
 		return fmt.Errorf("delete Repository: %w", err)
 	}
 
@@ -77,7 +79,9 @@ func runRepositoryDelete(ctx context.Context, kubeClient client.Client, namespac
 
 func runRepositoryList(ctx context.Context, writer io.Writer, kubeClient client.Client, namespace string, options clioutput.Options) error {
 	list := new(repositoriesv1alpha1.RepositoryList)
-	if err := kubeClient.List(ctx, list, client.InNamespace(namespace)); err != nil {
+
+	err := kubeClient.List(ctx, list, client.InNamespace(namespace))
+	if err != nil {
 		return fmt.Errorf("list Repositories: %w", err)
 	}
 

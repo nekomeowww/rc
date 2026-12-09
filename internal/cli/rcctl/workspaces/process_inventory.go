@@ -49,7 +49,7 @@ const (
 
 // HistoryLister reads the process history of one supervisor.
 type HistoryLister interface {
-	List(context.Context, processruntime.Target) ([]processruntime.HistoryEntry, error)
+	List(ctx context.Context, target processruntime.Target) ([]processruntime.HistoryEntry, error)
 }
 
 // InventoryTarget is one machine whose supervisor the inventory asked.
@@ -132,7 +132,8 @@ func (inventory *ProcessInventory) List(ctx context.Context, request InventoryRe
 
 	for _, target := range targets {
 		pending.Go(func() {
-			if acquireErr := sem.Acquire(ctx); acquireErr != nil {
+			acquireErr := sem.Acquire(ctx)
+			if acquireErr != nil {
 				mutex.Lock()
 
 				warnings = append(warnings, InventoryWarning{Target: target.InventoryTarget, Err: acquireErr})
@@ -231,7 +232,9 @@ func (inventory *ProcessInventory) targets(ctx context.Context, request Inventor
 	}
 
 	workspaces := new(workspacesv1alpha1.WorkspaceList)
-	if err := inventory.Kube.List(ctx, workspaces, options...); err != nil {
+
+	err := inventory.Kube.List(ctx, workspaces, options...)
+	if err != nil {
 		return nil, fmt.Errorf("list Workspaces: %w", err)
 	}
 
@@ -250,7 +253,9 @@ func (inventory *ProcessInventory) targets(ctx context.Context, request Inventor
 
 	if request.Workspace == "" {
 		environments := new(workspacesv1alpha1.WorkspaceEnvironmentList)
-		if err := inventory.Kube.List(ctx, environments, options...); err != nil {
+
+		err := inventory.Kube.List(ctx, environments, options...)
+		if err != nil {
 			return nil, fmt.Errorf("list WorkspaceEnvironments: %w", err)
 		}
 
@@ -268,7 +273,9 @@ func (inventory *ProcessInventory) targets(ctx context.Context, request Inventor
 		}
 
 		pod := new(corev1.Pod)
-		if err := inventory.Kube.Get(ctx, client.ObjectKey{Namespace: machine.Namespace, Name: pods[index]}, pod); err != nil {
+
+		err := inventory.Kube.Get(ctx, client.ObjectKey{Namespace: machine.Namespace, Name: pods[index]}, pod)
+		if err != nil {
 			if apierrors.IsNotFound(err) {
 				continue
 			}

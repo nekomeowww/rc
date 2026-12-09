@@ -32,7 +32,9 @@ type AnnotationStore struct {
 // Load reads the object outside the cache.
 func (s AnnotationStore) Load(ctx context.Context) (client.Object, State, error) {
 	obj := s.New()
-	if err := s.Reader.Get(ctx, s.Key, obj); err != nil {
+
+	err := s.Reader.Get(ctx, s.Key, obj)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, State{}, nil
 		}
@@ -62,7 +64,8 @@ func (s AnnotationStore) Save(ctx context.Context, obj client.Object, state Stat
 
 	before := obj.DeepCopyObject().(client.Object)
 
-	if err := Encode(obj, s.Annotation, state); err != nil {
+	err := Encode(obj, s.Annotation, state)
+	if err != nil {
 		return err
 	}
 
@@ -94,7 +97,9 @@ type LeaseStore struct {
 // Load reads the Lease outside the cache.
 func (s LeaseStore) Load(ctx context.Context) (client.Object, State, error) {
 	lease := new(coordinationv1.Lease)
-	if err := s.Reader.Get(ctx, s.Key, lease); err != nil {
+
+	err := s.Reader.Get(ctx, s.Key, lease)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, State{}, nil
 		}
@@ -120,14 +125,17 @@ func (s LeaseStore) Save(ctx context.Context, obj client.Object, state State) er
 			Name: s.Key.Name, Namespace: s.Key.Namespace,
 			Labels: maps.Clone(s.Labels), OwnerReferences: s.OwnerReferences,
 		}}
-		if err := Encode(lease, s.Annotation, state); err != nil {
+
+		err := Encode(lease, s.Annotation, state)
+		if err != nil {
 			return err
 		}
 
 		return s.Client.Create(ctx, lease)
 	}
 
-	if err := Encode(obj, s.Annotation, state); err != nil {
+	err := Encode(obj, s.Annotation, state)
+	if err != nil {
 		return err
 	}
 

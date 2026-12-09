@@ -105,7 +105,9 @@ func parseCheckoutResult(message string) checkoutResult {
 // cleanup.
 func readCheckoutResult(ctx context.Context, reader client.Reader, job *batchv1.Job) (checkoutResult, bool, error) {
 	pods := new(corev1.PodList)
-	if err := reader.List(ctx, pods, client.InNamespace(job.Namespace), client.MatchingLabels{batchv1.JobNameLabel: job.Name}); err != nil {
+
+	err := reader.List(ctx, pods, client.InNamespace(job.Namespace), client.MatchingLabels{batchv1.JobNameLabel: job.Name})
+	if err != nil {
 		return checkoutResult{}, false, err
 	}
 
@@ -157,7 +159,8 @@ func repositoryCredential(ctx context.Context, reader client.Reader, repository 
 		Namespace: repository.Namespace,
 	}
 
-	if err := reader.Get(ctx, key, credential); err != nil {
+	err := reader.Get(ctx, key, credential)
+	if err != nil {
 		return nil, err
 	}
 

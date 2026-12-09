@@ -154,7 +154,8 @@ func BaselineFile() string {
 // a restart of the editor's rc-kube. `rc-kube env propose` compares it with
 // the end of the session.
 func PrepareSessionBaseline(path string, tracking SessionTracking) error {
-	if _, err := os.Stat(path); err == nil {
+	_, err := os.Stat(path)
+	if err == nil {
 		return nil
 	}
 
@@ -385,7 +386,8 @@ func hasDriveRoot(p string) bool {
 
 // Save writes the snapshot to path, creating its directory.
 func (snapshot *RootSnapshot) Save(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err != nil {
 		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
 	}
 
@@ -394,7 +396,8 @@ func (snapshot *RootSnapshot) Save(path string) error {
 		return fmt.Errorf("open snapshot: %w", err)
 	}
 
-	if err := gob.NewEncoder(file).Encode(snapshot); err != nil {
+	err = gob.NewEncoder(file).Encode(snapshot)
+	if err != nil {
 		_ = file.Close()
 		return fmt.Errorf("encode snapshot: %w", err)
 	}
@@ -415,7 +418,9 @@ func ReadRootSnapshot(path string) (*RootSnapshot, error) {
 	}()
 
 	snapshot := new(RootSnapshot)
-	if err := gob.NewDecoder(file).Decode(snapshot); err != nil {
+
+	err = gob.NewDecoder(file).Decode(snapshot)
+	if err != nil {
 		return nil, fmt.Errorf("decode snapshot: %w", err)
 	}
 

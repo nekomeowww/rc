@@ -45,7 +45,8 @@ func newExecCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
-			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "worktreeexec.repositories.rc.ayaka.io/%s created\n", exec.Name); err != nil {
+			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "worktreeexec.repositories.rc.ayaka.io/%s created\n", exec.Name)
+			if err != nil {
 				return err
 			}
 

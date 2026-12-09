@@ -82,7 +82,8 @@ func New(opts ...Option) *Installer {
 // Dir that already holds the unit is cheap: every tool checks what is
 // installed first.
 func (i *Installer) Install(ctx context.Context, u plan.Unit, t Target) (*activation.Activation, error) {
-	if err := u.Validate(); err != nil {
+	err := u.Validate()
+	if err != nil {
 		return nil, err
 	}
 
@@ -100,14 +101,12 @@ func (i *Installer) Install(ctx context.Context, u plan.Unit, t Target) (*activa
 		}
 	}
 
-	if err := errors.Join(os.MkdirAll(t.Dir, 0o755), os.MkdirAll(t.CacheDir, 0o755)); err != nil {
+	err = errors.Join(os.MkdirAll(t.Dir, 0o755), os.MkdirAll(t.CacheDir, 0o755))
+	if err != nil {
 		return nil, fmt.Errorf("unit %s: %w", u.ID(), err)
 	}
 
-	var (
-		a   *activation.Activation
-		err error
-	)
+	var a *activation.Activation
 
 	switch u.Kind {
 	case plan.UnitKindTool:
@@ -124,7 +123,8 @@ func (i *Installer) Install(ctx context.Context, u plan.Unit, t Target) (*activa
 		return nil, fmt.Errorf("unit %s: %w", u.ID(), err)
 	}
 
-	if err := a.Write(t.Dir); err != nil {
+	err = a.Write(t.Dir)
+	if err != nil {
 		return nil, fmt.Errorf("unit %s: %w", u.ID(), err)
 	}
 

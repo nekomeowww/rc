@@ -33,7 +33,8 @@ func ResolveRepository(ctx context.Context, kubeClient client.Client, namespace,
 
 	byName := new(repositoriesv1alpha1.Repository)
 	if len(validation.IsDNS1123Subdomain(input)) == 0 {
-		if err := kubeClient.Get(ctx, types.NamespacedName{Name: input, Namespace: namespace}, byName); err == nil {
+		err := kubeClient.Get(ctx, types.NamespacedName{Name: input, Namespace: namespace}, byName)
+		if err == nil {
 			return byName, nil
 		} else if !apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("get Repository %q: %w", input, err)
@@ -46,7 +47,9 @@ func ResolveRepository(ctx context.Context, kubeClient client.Client, namespace,
 	}
 
 	list := new(repositoriesv1alpha1.RepositoryList)
-	if err := kubeClient.List(ctx, list, client.InNamespace(namespace)); err != nil {
+
+	err = kubeClient.List(ctx, list, client.InNamespace(namespace))
+	if err != nil {
 		return nil, fmt.Errorf("list Repositories while resolving %q: %w", input, err)
 	}
 

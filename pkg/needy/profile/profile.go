@@ -88,18 +88,23 @@ func Decode(data []byte) (*Profile, error) {
 	// an unknown key is refused even when its value is null; and without
 	// them, so that a null map entry does not become an empty value.
 	var check Profile
-	if err := strictUnmarshal(full, &check); err != nil {
+
+	err = strictUnmarshal(full, &check)
+	if err != nil {
 		return nil, fmt.Errorf("invalid profile: %w", err)
 	}
 
 	var p Profile
-	if err := strictUnmarshal(stripped, &p); err != nil {
+
+	err = strictUnmarshal(stripped, &p)
+	if err != nil {
 		return nil, fmt.Errorf("invalid profile: %w", err)
 	}
 
 	p.Nulls = nulls
 	if p.Extends == nil {
-		if err := p.checkComplete(); err != nil {
+		err := p.checkComplete()
+		if err != nil {
 			return nil, fmt.Errorf("invalid profile: %w", err)
 		}
 	}
@@ -124,13 +129,15 @@ func (p *Profile) checkComplete() error {
 		return errors.New("missing field `actor`")
 	}
 
-	if err := p.Actor.checkComplete(); err != nil {
+	err := p.Actor.checkComplete()
+	if err != nil {
 		return fmt.Errorf("actor.%w", err)
 	}
 
 	if p.Files != nil {
 		for _, name := range sortedKeys(p.Files.Mappings) {
-			if err := p.Files.Mappings[name].checkComplete(); err != nil {
+			err := p.Files.Mappings[name].checkComplete()
+			if err != nil {
 				return fmt.Errorf("files.%s.%w", name, err)
 			}
 		}
@@ -138,7 +145,8 @@ func (p *Profile) checkComplete() error {
 
 	if p.Chaos != nil {
 		for _, name := range sortedKeys(p.Chaos.Faults) {
-			if err := p.Chaos.Faults[name].Check(); err != nil {
+			err := p.Chaos.Faults[name].Check()
+			if err != nil {
 				return fmt.Errorf("chaos.faults.%s: %w", name, err)
 			}
 		}
@@ -165,7 +173,9 @@ func unmarshalEnum[T ~string](data []byte, target *T, what string, allowed ...T)
 	}
 
 	var text string
-	if err := json.Unmarshal(data, &text); err != nil {
+
+	err := json.Unmarshal(data, &text)
+	if err != nil {
 		return fmt.Errorf("invalid %s %s: expected a string", what, bytes.TrimSpace(data))
 	}
 

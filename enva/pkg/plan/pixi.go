@@ -43,7 +43,9 @@ func newPixiUnit(r detect.Result) (Unit, error) {
 	}
 
 	var table map[string]any
-	if _, err := toml.Decode(manifest, &table); err != nil {
+
+	_, err := toml.Decode(manifest, &table)
+	if err != nil {
 		return Unit{}, fmt.Errorf("parse %s: %w", file, err)
 	}
 

@@ -334,7 +334,8 @@ func (s *Server) instrumentedProxy(
 	status := http.StatusOK
 
 	if err != nil {
-		if apiErr, ok := errors.AsType[*apierrors.Error](err); ok && apiErr.Status > 0 {
+		apiErr, ok := errors.AsType[*apierrors.Error](err)
+		if ok && apiErr.Status > 0 {
 			status = apiErr.Status
 		} else {
 			status = http.StatusInternalServerError
@@ -438,7 +439,8 @@ func (s *Server) authenticateHTTP(r *http.Request, protocol, namespace, workspac
 		}
 	}
 
-	if host, _, err := net.SplitHostPort(authority); err == nil {
+	host, _, err := net.SplitHostPort(authority)
+	if err == nil {
 		authority = host
 	}
 
@@ -472,7 +474,8 @@ func (s *Server) authenticateHTTP(r *http.Request, protocol, namespace, workspac
 		req.Signature = q.Get("signature")
 
 		if rawExp := q.Get("signature_expiration"); rawExp != "" {
-			if parsed, err := strconv.ParseInt(rawExp, 10, 64); err == nil {
+			parsed, err := strconv.ParseInt(rawExp, 10, 64)
+			if err == nil {
 				req.SignatureExpiration = parsed
 			}
 		}
@@ -678,7 +681,9 @@ func newSPIFFETransport(src providerspiffe.X509Source) http.RoundTripper {
 			tlsCfg := providerspiffe.MTLSClientConfig(src, dt.spiffeID, nil)
 
 			tlsConn := tls.Client(rawConn, tlsCfg)
-			if err := tlsConn.HandshakeContext(ctx); err != nil {
+
+			err = tlsConn.HandshakeContext(ctx)
+			if err != nil {
 				_ = rawConn.Close()
 				return nil, err
 			}

@@ -75,7 +75,9 @@ func Decode(worktree *repositoriesv1alpha1.Worktree) (holdset.State, error) {
 
 	if data := worktree.Annotations[legacyMountHoldersAnnotation]; data != "" {
 		tokens := make(map[string]bool)
-		if err := json.Unmarshal([]byte(data), &tokens); err != nil {
+
+		err := json.Unmarshal([]byte(data), &tokens)
+		if err != nil {
 			return holdset.State{}, fmt.Errorf("decode legacy Worktree mount holders: %w", err)
 		}
 
@@ -137,7 +139,9 @@ func (g MountAccess) Store(key client.ObjectKey, uid types.UID) holdset.Annotati
 // only after confirming that the owner's consumers have stopped.
 func (g MountAccess) Admit(ctx context.Context, captured *repositoriesv1alpha1.Worktree, owner client.Object, holder holdset.Holder) (holdset.Result, error) {
 	live := owner.DeepCopyObject().(client.Object)
-	if err := g.Reader.Get(ctx, client.ObjectKeyFromObject(owner), live); err != nil {
+
+	err := g.Reader.Get(ctx, client.ObjectKeyFromObject(owner), live)
+	if err != nil {
 		return holdset.Result{}, client.IgnoreNotFound(err)
 	}
 
@@ -147,7 +151,7 @@ func (g MountAccess) Admit(ctx context.Context, captured *repositoriesv1alpha1.W
 
 	var result holdset.Result
 
-	_, err := holdset.Update(ctx, g.Store(client.ObjectKeyFromObject(captured), captured.UID), func(obj client.Object, state *holdset.State) (bool, error) {
+	_, err = holdset.Update(ctx, g.Store(client.ObjectKeyFromObject(captured), captured.UID), func(obj client.Object, state *holdset.State) (bool, error) {
 		result = holdset.Result{}
 
 		if obj == nil {
@@ -229,7 +233,7 @@ func (g MountAccess) Retain(ctx context.Context, workspace *workspacesv1alpha1.W
 			continue
 		}
 
-		if _, err := holdset.Update(ctx, g.Store(client.ObjectKeyFromObject(&worktree), worktree.UID), func(_ client.Object, state *holdset.State) (bool, error) {
+		_, err := holdset.Update(ctx, g.Store(client.ObjectKeyFromObject(&worktree), worktree.UID), func(_ client.Object, state *holdset.State) (bool, error) {
 			existing, found := state.Find(key)
 			switch {
 			case !found:
@@ -244,7 +248,8 @@ func (g MountAccess) Retain(ctx context.Context, workspace *workspacesv1alpha1.W
 			default:
 				return false, nil
 			}
-		}); err != nil && !apierrors.IsNotFound(err) {
+		})
+		if err != nil && !apierrors.IsNotFound(err) {
 			return err
 		}
 	}

@@ -483,7 +483,8 @@ func TestApply(t *testing.T) {
 	t.Run("fails on tools without mise", func(t *testing.T) {
 		t.Parallel()
 
-		if _, err := exec.LookPath("mise"); err == nil {
+		_, err := exec.LookPath("mise")
+		if err == nil {
 			t.Skip("mise is on PATH")
 		}
 

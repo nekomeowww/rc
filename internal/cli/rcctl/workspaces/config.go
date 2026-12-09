@@ -26,7 +26,7 @@ import (
 )
 
 type Defaults struct {
-	Workspace   string `json:"workspace,omitempty" yaml:"workspace,omitempty"`
+	Workspace   string `json:"workspace,omitempty"   yaml:"workspace,omitempty"`
 	Environment string `json:"environment,omitempty" yaml:"environment,omitempty"`
 }
 
@@ -97,7 +97,9 @@ func (store DefaultStore) load() (defaultsFile, error) {
 	}
 
 	config := defaultsFile{}
-	if err := yaml.Unmarshal(data, &config); err != nil {
+
+	err = yaml.Unmarshal(data, &config)
+	if err != nil {
 		return defaultsFile{}, fmt.Errorf("decode rc XDG config: %w", err)
 	}
 
@@ -115,7 +117,9 @@ func (store DefaultStore) save(config defaultsFile) error {
 	}
 
 	directory := filepath.Dir(store.Path)
-	if err := os.MkdirAll(directory, 0o700); err != nil {
+
+	err = os.MkdirAll(directory, 0o700)
+	if err != nil {
 		return fmt.Errorf("create rc XDG config directory: %w", err)
 	}
 
@@ -128,21 +132,25 @@ func (store DefaultStore) save(config defaultsFile) error {
 
 	defer func() { _ = os.Remove(temporaryPath) }()
 
-	if err := temporary.Chmod(0o600); err != nil {
+	err = temporary.Chmod(0o600)
+	if err != nil {
 		_ = temporary.Close()
 		return fmt.Errorf("restrict temporary rc XDG config: %w", err)
 	}
 
-	if _, err := temporary.Write(data); err != nil {
+	_, err = temporary.Write(data)
+	if err != nil {
 		_ = temporary.Close()
 		return fmt.Errorf("write temporary rc XDG config: %w", err)
 	}
 
-	if err := temporary.Close(); err != nil {
+	err = temporary.Close()
+	if err != nil {
 		return fmt.Errorf("close temporary rc XDG config: %w", err)
 	}
 
-	if err := os.Rename(temporaryPath, store.Path); err != nil {
+	err = os.Rename(temporaryPath, store.Path)
+	if err != nil {
 		return fmt.Errorf("replace rc XDG config: %w", err)
 	}
 

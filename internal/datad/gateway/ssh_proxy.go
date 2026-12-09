@@ -43,7 +43,7 @@ func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Clien
 		err     error
 	)
 
-	if target.Insecure {
+	if target.Insecure { //nolint:nestif // legacy multi-step branch
 		dialer := &net.Dialer{Timeout: s.upstreamDialTimeout}
 
 		rawConn, err = dialer.DialContext(dialCtx, "tcp", target.SSHAddress)
@@ -78,7 +78,8 @@ func (s *SSHServer) dialUpstream(ctx context.Context, target Target) (*ssh.Clien
 		}
 	}
 
-	if err := rawConn.SetDeadline(time.Now().Add(s.upstreamDialTimeout)); err != nil {
+	err = rawConn.SetDeadline(time.Now().Add(s.upstreamDialTimeout))
+	if err != nil {
 		_ = rawConn.Close()
 		return nil, err
 	}

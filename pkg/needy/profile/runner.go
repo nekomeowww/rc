@@ -33,7 +33,8 @@ type runnerClient struct {
 
 // MarshalJSON writes the selector in its written form.
 func (r RunnerSelector) MarshalJSON() ([]byte, error) {
-	if err := r.check(); err != nil {
+	err := r.check()
+	if err != nil {
 		return nil, err
 	}
 
@@ -55,7 +56,8 @@ func (r *RunnerSelector) UnmarshalJSON(data []byte) error {
 	case 'n':
 		return nil
 	case '"':
-		if err := json.Unmarshal(data, &selector.Name); err != nil {
+		err := json.Unmarshal(data, &selector.Name)
+		if err != nil {
 			return err
 		}
 	case '{':
@@ -79,7 +81,8 @@ func (r *RunnerSelector) UnmarshalJSON(data []byte) error {
 		return errRunnerSelector
 	}
 
-	if err := selector.check(); err != nil {
+	err := selector.check()
+	if err != nil {
 		return err
 	}
 

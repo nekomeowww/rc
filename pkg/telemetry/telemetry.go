@@ -111,7 +111,8 @@ func Init(ctx context.Context, cfg Config) (ShutdownFunc, error) {
 		}
 
 		if mp != nil {
-			if err := runtime.Start(runtime.WithMeterProvider(mp)); err != nil {
+			err := runtime.Start(runtime.WithMeterProvider(mp))
+			if err != nil {
 				shutdowns = append(shutdowns, mp.Shutdown)
 				_ = runShutdowns(ctx, shutdowns)
 
@@ -156,7 +157,8 @@ func runShutdowns(ctx context.Context, fns []func(context.Context) error) error 
 	var errs []error
 
 	for _, fn := range slices.Backward(fns) {
-		if err := fn(ctx); err != nil {
+		err := fn(ctx)
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}

@@ -109,7 +109,9 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 	log := logf.FromContext(ctx)
 
 	repository := new(repositoriesv1alpha1.Repository)
-	if err := r.Get(ctx, req.NamespacedName, repository); err != nil {
+
+	err := r.Get(ctx, req.NamespacedName, repository)
+	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
@@ -117,7 +119,8 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 		return r.reconcileDeletionBlocked(ctx, repository)
 	}
 	// A reservation whose owner was force-deleted would block writers forever.
-	if err := r.sweepRepositoryHolders(ctx, repository); err != nil {
+	err = r.sweepRepositoryHolders(ctx, repository)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -125,7 +128,8 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 
 	holder := repositoryaccess.Holder(repositoryaccess.KindRepository, repository, repositoryaccess.Write)
 
-	if busy, err := gate.Busy(ctx, repository, holder.Key()); err != nil {
+	busy, err := gate.Busy(ctx, repository, holder.Key())
+	if err != nil {
 		return ctrl.Result{}, err
 	} else if busy {
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
@@ -138,7 +142,9 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 	}
 
 	jobs := new(batchv1.JobList)
-	if err := r.APIReader.List(ctx, jobs, client.InNamespace(repository.Namespace)); err != nil {
+
+	err = r.APIReader.List(ctx, jobs, client.InNamespace(repository.Namespace))
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -209,10 +215,11 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 		return ctrl.Result{}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "Expanding", "Parent volume is expanding", claim.Name, nil)
 	}
 
-	if ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady); ready != nil &&
+	if ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady); ready != nil && //nolint:nestif // legacy multi-step branch
 		ready.Status == metav1.ConditionTrue && repository.Status.ObservedGeneration == repository.Generation &&
 		claim.Status.Phase == corev1.ClaimBound {
-		if err := gate.Release(ctx, repository, holder.Key()); err != nil {
+		err := gate.Release(ctx, repository, holder.Key())
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -224,7 +231,7 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 		completedJob := new(batchv1.Job)
 		jobKey := types.NamespacedName{Name: repositoryBootstrapJobName(repository), Namespace: repository.Namespace}
 
-		err := r.Get(ctx, jobKey, completedJob)
+		err = r.Get(ctx, jobKey, completedJob)
 		if err == nil {
 			if completionTime := completedJob.Status.CompletionTime; completionTime != nil {
 				if condition := jobCondition(completedJob, batchv1.JobComplete); condition != nil && condition.Status == corev1.ConditionTrue {
@@ -237,7 +244,8 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 						return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 					}
 
-					if err := setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionTrue, "RepositoryReady", "Repository Git content is ready", claim.Name, completionTime); err != nil {
+					err = setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionTrue, "RepositoryReady", "Repository Git content is ready", claim.Name, completionTime)
+					if err != nil {
 						return ctrl.Result{}, err
 					}
 
@@ -275,11 +283,14 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 		}
 
 		job = repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), r.RunnerImage, credential)
-		if err := controllerutil.SetControllerReference(repository, job, r.Scheme); err != nil {
+
+		err = controllerutil.SetControllerReference(repository, job, r.Scheme)
+		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("set Repository owner on bootstrap Job: %w", err)
 		}
 
-		if err := r.Create(ctx, job); err != nil {
+		err = r.Create(ctx, job)
+		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("create Repository bootstrap Job: %w", err)
 		}
 
@@ -316,12 +327,14 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 			message = "Repository bootstrap Job failed"
 		}
 
-		if err := setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "BootstrapFailed", message, claim.Name, nil); err != nil {
+		err = setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "BootstrapFailed", message, claim.Name, nil)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 
 		if found {
-			if err := setRepositorySubmodulesReady(ctx, r.Client, repository, result.submoduleFailures); err != nil {
+			err := setRepositorySubmodulesReady(ctx, r.Client, repository, result.submoduleFailures)
+			if err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -335,12 +348,14 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 			return ctrl.Result{}, err
 		}
 
-		if err := setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionTrue, "RepositoryReady", "Repository Git content is ready", claim.Name, job.Status.CompletionTime); err != nil {
+		err = setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionTrue, "RepositoryReady", "Repository Git content is ready", claim.Name, job.Status.CompletionTime)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 
 		if found {
-			if err := setRepositorySubmodulesReady(ctx, r.Client, repository, result.submoduleFailures); err != nil {
+			err := setRepositorySubmodulesReady(ctx, r.Client, repository, result.submoduleFailures)
+			if err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -375,7 +390,8 @@ func (r *RepositoryReconciler) reconcileDeletionBlocked(ctx context.Context, rep
 		return ctrl.Result{}, err
 	}
 
-	if err := r.setDeletionBlocked(ctx, repository, wait); err != nil {
+	err = r.setDeletionBlocked(ctx, repository, wait)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -393,7 +409,9 @@ func (r *RepositoryReconciler) repositoryDeletionWait(ctx context.Context, repos
 	}
 
 	pods := new(corev1.PodList)
-	if err := r.APIReader.List(ctx, pods, client.InNamespace(repository.Namespace)); err != nil {
+
+	err := r.APIReader.List(ctx, pods, client.InNamespace(repository.Namespace))
+	if err != nil {
 		return nil, fmt.Errorf("list Pods using deleting Repository volume: %w", err)
 	}
 
@@ -413,7 +431,7 @@ func (r *RepositoryReconciler) repositoryDeletionWait(ctx context.Context, repos
 
 	claim := new(corev1.PersistentVolumeClaim)
 
-	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: repository.Namespace, Name: claimName}, claim)
+	err = r.APIReader.Get(ctx, client.ObjectKey{Namespace: repository.Namespace, Name: claimName}, claim)
 	if errors.IsNotFound(err) {
 		return nil, nil
 	}
@@ -434,7 +452,9 @@ func (r *RepositoryReconciler) repositoryDeletionWait(ctx context.Context, repos
 func (r *RepositoryReconciler) setDeletionBlocked(ctx context.Context, repository *repositoriesv1alpha1.Repository, wait *cleanupWait) error {
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := new(repositoriesv1alpha1.Repository)
-		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(repository), current); err != nil {
+
+		err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(repository), current)
+		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
 

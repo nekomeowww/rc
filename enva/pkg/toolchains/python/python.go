@@ -128,12 +128,16 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	}
 
 	var proj project
-	if err := decode(fsys, ProjectFile, &proj); err != nil {
+
+	err = decode(fsys, ProjectFile, &proj)
+	if err != nil {
 		return nil, err
 	}
 
 	var pip pipfile
-	if err := decode(fsys, PipfileFile, &pip); err != nil {
+
+	err = decode(fsys, PipfileFile, &pip)
+	if err != nil {
 		return nil, err
 	}
 
@@ -268,7 +272,8 @@ func decode(fsys fs.FS, name string, v any) error {
 		return err
 	}
 
-	if _, err := toml.Decode(string(data), v); err != nil {
+	_, err = toml.Decode(string(data), v)
+	if err != nil {
 		return fmt.Errorf("parse %s: %w", name, err)
 	}
 

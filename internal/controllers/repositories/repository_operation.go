@@ -25,7 +25,7 @@ const repositoryOperationFinalizer = "repositories.rc.ayaka.io/parent-access"
 // parent. A lost Job alone is not proof that its Pods have stopped. Deletion
 // uses foreground propagation, then removes the operation's finalizer last.
 func releaseRepositoryOperation(ctx context.Context, c client.Client, reader client.Reader, owner client.Object, repositoryName, key, jobName string) (bool, error) {
-	if jobName != "" {
+	if jobName != "" { //nolint:nestif // legacy multi-step branch
 		job := new(batchv1.Job)
 
 		err := reader.Get(ctx, client.ObjectKey{Namespace: owner.GetNamespace(), Name: jobName}, job)
@@ -37,7 +37,9 @@ func releaseRepositoryOperation(ctx context.Context, c client.Client, reader cli
 			if !owner.GetDeletionTimestamp().IsZero() {
 				if job.DeletionTimestamp.IsZero() {
 					policy := metav1.DeletePropagationForeground
-					if err := c.Delete(ctx, job, &client.DeleteOptions{PropagationPolicy: &policy}); err != nil && !errors.IsNotFound(err) {
+
+					err := c.Delete(ctx, job, &client.DeleteOptions{PropagationPolicy: &policy})
+					if err != nil && !errors.IsNotFound(err) {
 						return false, err
 					}
 				}
@@ -51,14 +53,18 @@ func releaseRepositoryOperation(ctx context.Context, c client.Client, reader cli
 
 			if job.Spec.TTLSecondsAfterFinished == nil {
 				job.Spec.TTLSecondsAfterFinished = new(execJobTTLSeconds)
-				if err := c.Update(ctx, job); err != nil {
+
+				err := c.Update(ctx, job)
+				if err != nil {
 					return false, err
 				}
 			}
 		}
 
 		pods := new(corev1.PodList)
-		if err := reader.List(ctx, pods, client.InNamespace(owner.GetNamespace()), client.MatchingLabels{batchv1.JobNameLabel: jobName}); err != nil {
+
+		err = reader.List(ctx, pods, client.InNamespace(owner.GetNamespace()), client.MatchingLabels{batchv1.JobNameLabel: jobName})
+		if err != nil {
 			return false, err
 		}
 
@@ -69,7 +75,8 @@ func releaseRepositoryOperation(ctx context.Context, c client.Client, reader cli
 		}
 	}
 
-	if err := (repositoryaccess.Gate{Client: c, Reader: reader}).ReleaseNamed(ctx, client.ObjectKey{Namespace: owner.GetNamespace(), Name: repositoryName}, key); err != nil {
+	err := (repositoryaccess.Gate{Client: c, Reader: reader}).ReleaseNamed(ctx, client.ObjectKey{Namespace: owner.GetNamespace(), Name: repositoryName}, key)
+	if err != nil {
 		return false, err
 	}
 
@@ -77,7 +84,8 @@ func releaseRepositoryOperation(ctx context.Context, c client.Client, reader cli
 		before := owner.DeepCopyObject().(client.Object)
 		controllerutil.RemoveFinalizer(owner, repositoryOperationFinalizer)
 
-		if err := c.Patch(ctx, owner, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+		err := c.Patch(ctx, owner, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		if err != nil {
 			return false, err
 		}
 	}
@@ -154,7 +162,9 @@ func setRepositorySubmodulesReady(ctx context.Context, c client.Client, reposito
 
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := new(repositoriesv1alpha1.Repository)
-		if err := c.Get(ctx, key, current); err != nil {
+
+		err := c.Get(ctx, key, current)
+		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
 
@@ -189,7 +199,8 @@ func setRepositorySubmodulesReady(ctx context.Context, c client.Client, reposito
 			return nil
 		}
 
-		if err := c.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+		err = c.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		if err != nil {
 			return fmt.Errorf("patch Repository submodule status: %w", err)
 		}
 

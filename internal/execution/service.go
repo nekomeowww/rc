@@ -60,7 +60,9 @@ func DecodeServices(encoded string) ([]Service, error) {
 	}
 
 	var services []Service
-	if err := json.Unmarshal(data, &services); err != nil {
+
+	err = json.Unmarshal(data, &services)
+	if err != nil {
 		return nil, fmt.Errorf("unmarshal services: %w", err)
 	}
 

@@ -42,7 +42,9 @@ type LifecycleCommand struct {
 // trailing commas (JSONC), and its Feature references.
 func Parse(data []byte) (*Config, error) {
 	var raw config.DevContainerConfig
-	if err := decodeJSONC(data, &raw); err != nil {
+
+	err := decodeJSONC(data, &raw)
+	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", ConfigFile, err)
 	}
 

@@ -7,20 +7,23 @@ import (
 
 // InlineFile describes a non-sensitive configuration file materialized under ~/* or /workspace/*.
 type InlineFile struct {
-	Path      string `json:"path" yaml:"path" jsonschema:"minLength=3"`
-	Content   string `json:"content" yaml:"content"`
-	Mode      string `json:"mode,omitempty" yaml:"mode,omitempty" jsonschema:"pattern=^[0-7]{3,4}$"`
+	Path      string `json:"path"                jsonschema:"minLength=3"          yaml:"path"`
+	Content   string `json:"content"             yaml:"content"`
+	Mode      string `json:"mode,omitempty"      jsonschema:"pattern=^[0-7]{3,4}$" yaml:"mode,omitempty"`
 	Overwrite bool   `json:"overwrite,omitempty" yaml:"overwrite,omitempty"`
 }
 
 func (f InlineFile) validate(at fieldPath) error {
 	var errs []error
-	if err := ValidateInlineFilePath(f.Path); err != nil {
+
+	err := ValidateInlineFilePath(f.Path)
+	if err != nil {
 		errs = append(errs, newFieldError(at.Field("path"), RulePath, "%v", err))
 	}
 
 	if f.Mode != "" {
-		if err := validateFileMode(f.Mode); err != nil {
+		err := validateFileMode(f.Mode)
+		if err != nil {
 			errs = append(errs, newFieldError(at.Field("mode"), RuleFormat, "%v", err))
 		}
 	}

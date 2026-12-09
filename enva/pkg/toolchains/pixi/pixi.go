@@ -135,7 +135,8 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 	if !ok {
 		file, source = PyProjectFile, PyProjectFile+" > tool > pixi"
 
-		if data, ok, err = detect.ReadFile(fsys, PyProjectFile); err != nil || !ok {
+		data, ok, err = detect.ReadFile(fsys, PyProjectFile)
+		if err != nil || !ok {
 			return nil, err
 		}
 	}
@@ -165,8 +166,11 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 
 	for name, prim := range m.Environments {
 		var env environment
-		if err := md.PrimitiveDecode(prim, &env.Features); err != nil {
-			if err := md.PrimitiveDecode(prim, &env); err != nil {
+
+		err := md.PrimitiveDecode(prim, &env.Features)
+		if err != nil {
+			err := md.PrimitiveDecode(prim, &env)
+			if err != nil {
 				return nil, fmt.Errorf("parse %s: environment %q: %w", ManifestFile, name, err)
 			}
 		}

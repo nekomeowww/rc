@@ -36,7 +36,8 @@ type processHandler struct {
 }
 
 func (h *processHandler) List(ctx context.Context, _ *procpb.ListRequest) (*procpb.ListResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -74,7 +75,8 @@ func (h *processHandler) List(ctx context.Context, _ *procpb.ListRequest) (*proc
 }
 
 func (h *processHandler) Start(ctx context.Context, req *procpb.StartRequest, stream processconnect.ProcessStartServerStream) error {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return err
 	}
 
@@ -121,7 +123,8 @@ func (h *processHandler) Start(ctx context.Context, req *procpb.StartRequest, st
 }
 
 func (h *processHandler) Connect(ctx context.Context, req *procpb.ConnectRequest, stream processconnect.ProcessConnectServerStream) error {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return err
 	}
 
@@ -142,7 +145,8 @@ func (h *processHandler) Connect(ctx context.Context, req *procpb.ConnectRequest
 }
 
 func (h *processHandler) Update(ctx context.Context, req *procpb.UpdateRequest) (*procpb.UpdateResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -153,7 +157,9 @@ func (h *processHandler) Update(ctx context.Context, req *procpb.UpdateRequest) 
 
 	if ptyCfg := req.GetPty(); ptyCfg != nil && ptyCfg.GetSize() != nil {
 		sz := ptyCfg.GetSize()
-		if err := h.server.supervisor.ResizeDataPlanePTY(pid, tag, uint16(sz.GetCols()), uint16(sz.GetRows())); err != nil {
+
+		err := h.server.supervisor.ResizeDataPlanePTY(pid, tag, uint16(sz.GetCols()), uint16(sz.GetRows()))
+		if err != nil {
 			return nil, mapProcessError(err)
 		}
 	}
@@ -162,7 +168,8 @@ func (h *processHandler) Update(ctx context.Context, req *procpb.UpdateRequest) 
 }
 
 func (h *processHandler) SendInput(ctx context.Context, req *procpb.SendInputRequest) (*procpb.SendInputResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -172,7 +179,9 @@ func (h *processHandler) SendInput(ctx context.Context, req *procpb.SendInputReq
 	}
 
 	data := extractInputBytes(req.GetInput())
-	if err := h.server.supervisor.SendDataPlaneInput(pid, tag, data); err != nil {
+
+	err = h.server.supervisor.SendDataPlaneInput(pid, tag, data)
+	if err != nil {
 		return nil, mapProcessError(err)
 	}
 
@@ -180,7 +189,8 @@ func (h *processHandler) SendInput(ctx context.Context, req *procpb.SendInputReq
 }
 
 func (h *processHandler) StreamInput(ctx context.Context, stream processconnect.ProcessStreamInputServerStream) (*procpb.StreamInputResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -215,7 +225,9 @@ func (h *processHandler) StreamInput(ctx context.Context, stream processconnect.
 			}
 
 			data := extractInputBytes(ev.Data.GetInput())
-			if err := h.server.supervisor.SendDataPlaneInput(pid, tag, data); err != nil {
+
+			err := h.server.supervisor.SendDataPlaneInput(pid, tag, data)
+			if err != nil {
 				return nil, mapProcessError(err)
 			}
 		case *procpb.StreamInputRequest_Keepalive:
@@ -227,7 +239,8 @@ func (h *processHandler) StreamInput(ctx context.Context, stream processconnect.
 }
 
 func (h *processHandler) CloseStdin(ctx context.Context, req *procpb.CloseStdinRequest) (*procpb.CloseStdinResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -236,7 +249,8 @@ func (h *processHandler) CloseStdin(ctx context.Context, req *procpb.CloseStdinR
 		return nil, err
 	}
 
-	if err := h.server.supervisor.CloseDataPlaneStdin(pid, tag); err != nil {
+	err = h.server.supervisor.CloseDataPlaneStdin(pid, tag)
+	if err != nil {
 		return nil, mapProcessError(err)
 	}
 
@@ -244,7 +258,8 @@ func (h *processHandler) CloseStdin(ctx context.Context, req *procpb.CloseStdinR
 }
 
 func (h *processHandler) SendSignal(ctx context.Context, req *procpb.SendSignalRequest) (*procpb.SendSignalResponse, error) {
-	if err := h.server.validateRPCUser(ctx); err != nil {
+	err := h.server.validateRPCUser(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -254,7 +269,9 @@ func (h *processHandler) SendSignal(ctx context.Context, req *procpb.SendSignalR
 	}
 
 	force := req.GetSignal() == procpb.Signal_SIGNAL_SIGKILL
-	if err := h.server.supervisor.SendDataPlaneSignal(pid, tag, force); err != nil {
+
+	err = h.server.supervisor.SendDataPlaneSignal(pid, tag, force)
+	if err != nil {
 		return nil, mapProcessError(err)
 	}
 
@@ -262,16 +279,18 @@ func (h *processHandler) SendSignal(ctx context.Context, req *procpb.SendSignalR
 }
 
 func streamProcessEvents(ctx context.Context, info rckube.DataPlaneProcessInfo, sub *rckube.DataPlaneSubscription, send func(*procpb.ProcessEvent) error) error {
-	if err := send(&procpb.ProcessEvent{
+	err := send(&procpb.ProcessEvent{
 		Event: &procpb.ProcessEvent_Start{
 			Start: &procpb.ProcessEvent_StartEvent{Pid: info.PID},
 		},
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 
 	for _, chunk := range sub.Replay() {
-		if err := send(chunkToEvent(chunk)); err != nil {
+		err := send(chunkToEvent(chunk))
+		if err != nil {
 			return err
 		}
 	}
@@ -288,20 +307,23 @@ func streamProcessEvents(ctx context.Context, info rckube.DataPlaneProcessInfo, 
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if err := send(&procpb.ProcessEvent{
+			err := send(&procpb.ProcessEvent{
 				Event: &procpb.ProcessEvent_Keepalive{Keepalive: &procpb.ProcessEvent_KeepAlive{}},
-			}); err != nil {
+			})
+			if err != nil {
 				return err
 			}
 		case chunk := <-sub.Chunks():
-			if err := send(chunkToEvent(chunk)); err != nil {
+			err := send(chunkToEvent(chunk))
+			if err != nil {
 				return err
 			}
 		case <-sub.Exit():
 			for {
 				select {
 				case chunk := <-sub.Chunks():
-					if err := send(chunkToEvent(chunk)); err != nil {
+					err := send(chunkToEvent(chunk))
+					if err != nil {
 						return err
 					}
 				default:

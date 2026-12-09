@@ -17,7 +17,8 @@ func PrepareTranscriptScope(stateDirectory, scope string) error {
 		return nil
 	}
 
-	if err := os.MkdirAll(stateDirectory, 0o700); err != nil {
+	err := os.MkdirAll(stateDirectory, 0o700)
+	if err != nil {
 		return err
 	}
 
@@ -49,7 +50,8 @@ func PrepareTranscriptScope(stateDirectory, scope string) error {
 
 		closeErr := directory.Close()
 
-		if err := errors.Join(readErr, closeErr); err != nil {
+		err = errors.Join(readErr, closeErr)
+		if err != nil {
 			return err
 		}
 
@@ -58,18 +60,21 @@ func PrepareTranscriptScope(stateDirectory, scope string) error {
 				continue
 			}
 
-			if err := root.Remove(filepath.Join(entry.Name(), "transcript.log")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			err := root.Remove(filepath.Join(entry.Name(), "transcript.log"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("remove inherited transcript: %w", err)
 			}
 			// An inherited record describes another target's process.
-			if err := root.Remove(filepath.Join(entry.Name(), recordFileName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			err = root.Remove(filepath.Join(entry.Name(), recordFileName))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("remove inherited process record: %w", err)
 			}
 		}
 	}
 	// Publish only after pruning succeeds. A crash before this rename repeats
 	// idempotent cleanup before any new process can write its own transcript.
-	if err := root.WriteFile(".scope.tmp", []byte(scope), 0o600); err != nil {
+	err = root.WriteFile(".scope.tmp", []byte(scope), 0o600)
+	if err != nil {
 		return err
 	}
 

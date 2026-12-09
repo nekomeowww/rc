@@ -73,11 +73,12 @@ func (options cloneOptions) validate() error {
 		return errors.New("--continue-on-submodule-failure requires --with-submodules or --recursive-submodules")
 	}
 
-	if _, err := options.labels.Resolve(); err != nil {
+	_, err := options.labels.Resolve()
+	if err != nil {
 		return err
 	}
 
-	_, err := parseSize(options.size)
+	_, err = parseSize(options.size)
 
 	return err
 }
@@ -119,7 +120,8 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options cloneOpt
 		return err
 	}
 
-	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "repository.repositories.rc.ayaka.io/%s created\n", repository.Name); err != nil {
+	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "repository.repositories.rc.ayaka.io/%s created\n", repository.Name)
+	if err != nil {
 		return err
 	}
 
@@ -128,12 +130,15 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options cloneOpt
 		return err
 	}
 
-	if err := repositoryClient.Wait(cmd.Context(), repository, cmd.OutOrStdout()); err != nil {
+	err = repositoryClient.Wait(cmd.Context(), repository, cmd.OutOrStdout())
+	if err != nil {
 		return err
 	}
 
 	current := new(repositoriesv1alpha1.Repository)
-	if err := kubeClient.Get(cmd.Context(), client.ObjectKeyFromObject(repository), current); err != nil {
+
+	err = kubeClient.Get(cmd.Context(), client.ObjectKeyFromObject(repository), current)
+	if err != nil {
 		return fmt.Errorf("get ready Repository: %w", err)
 	}
 

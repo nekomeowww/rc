@@ -47,7 +47,8 @@ func (flags *Flags) ResolveWithIdentity() (*rest.Config, string, string, error) 
 	// explicit-path errors instead of silently falling back to another cluster.
 	// https://github.com/BaizeAI/dataset/blob/298e3ce6a397fd63f48052d656a70a52ba17befa/pkg/clients/kubeconfig.go#L10-L41
 	if flags.kubeconfig == "" && flags.context == "" {
-		if config, err := rest.InClusterConfig(); err == nil {
+		config, err := rest.InClusterConfig()
+		if err == nil {
 			return rest.AddUserAgent(config, "rcctl"), flags.inClusterNamespace(), "in-cluster", nil
 		}
 	}

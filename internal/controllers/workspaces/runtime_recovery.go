@@ -58,7 +58,9 @@ func (r *WorkspaceReconciler) reconcileRuntimeRecovery(ctx context.Context, work
 	}
 
 	processes := new(workspacesv1alpha1.WorkspaceExecList)
-	if err := r.APIReader.List(ctx, processes, client.InNamespace(workspace.Namespace), client.MatchingFields{executionTargetIndex: workspace.Name}); err != nil {
+
+	err = r.APIReader.List(ctx, processes, client.InNamespace(workspace.Namespace), client.MatchingFields{executionTargetIndex: workspace.Name})
+	if err != nil {
 		return ctrl.Result{}, true, err
 	}
 
@@ -73,7 +75,9 @@ func (r *WorkspaceReconciler) reconcileRuntimeRecovery(ctx context.Context, work
 	}
 
 	plan := planTerminalRuntime(pod, bound)
-	if err := r.persistTerminalRuntimePlan(ctx, workspace, plan); err != nil {
+
+	err = r.persistTerminalRuntimePlan(ctx, workspace, plan)
+	if err != nil {
 		return ctrl.Result{}, true, err
 	}
 
@@ -107,7 +111,9 @@ func (r *WorkspaceReconciler) reconcileRuntimeRecovery(ctx context.Context, work
 // No retry history is needed: the Pod and executions are re-observed on restart.
 func (r *WorkspaceReconciler) persistTerminalRuntimePlan(ctx context.Context, workspace *workspacesv1alpha1.Workspace, plan *terminalRuntimePlan) error {
 	current := new(workspacesv1alpha1.Workspace)
-	if err := r.Get(ctx, client.ObjectKeyFromObject(workspace), current); err != nil {
+
+	err := r.Get(ctx, client.ObjectKeyFromObject(workspace), current)
+	if err != nil {
 		return err
 	}
 
@@ -130,7 +136,8 @@ func (r *WorkspaceReconciler) persistTerminalRuntimePlan(ctx context.Context, wo
 		return nil
 	}
 
-	if err := r.Status().Update(ctx, current); err != nil {
+	err = r.Status().Update(ctx, current)
+	if err != nil {
 		return err
 	}
 

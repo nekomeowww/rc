@@ -141,7 +141,9 @@ func NewRateLimit(rps float64, opts ...*RateLimitOptions) echo.MiddlewareFunc {
 
 func defaultClientIPExtractor(c *echo.Context) (string, error) {
 	remoteAddr := c.Request().RemoteAddr
-	if host, _, err := net.SplitHostPort(remoteAddr); err == nil && host != "" {
+
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err == nil && host != "" {
 		return host, nil
 	}
 

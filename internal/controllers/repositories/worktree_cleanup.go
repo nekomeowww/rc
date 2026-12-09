@@ -47,7 +47,8 @@ func (r *WorktreeReconciler) prepareWorktreeCleanup(ctx context.Context, worktre
 		return "", wait, nil
 	}
 
-	if wait, err := r.cleanupReferenceWait(ctx, worktree); err != nil || wait != nil {
+	wait, err := r.cleanupReferenceWait(ctx, worktree)
+	if err != nil || wait != nil {
 		return "", wait, err
 	}
 
@@ -62,7 +63,8 @@ func (r *WorktreeReconciler) prepareWorktreeCleanup(ctx context.Context, worktre
 			return "", &cleanupWait{reason: repositoriesv1alpha1.DeletionBlockedReasonWaitingForWriter, message: fmt.Sprintf("Waiting for writer %q to release legacy write Lease %s", legacy.Name, legacy.Lease.Name)}, nil
 		}
 		// The old deletion protocol's own Lease grants nothing; the fence is closed.
-		if err := r.Delete(ctx, legacy.Lease, client.Preconditions{UID: &legacy.Lease.UID}); err != nil && !errors.IsNotFound(err) {
+		err := r.Delete(ctx, legacy.Lease, client.Preconditions{UID: &legacy.Lease.UID})
+		if err != nil && !errors.IsNotFound(err) {
 			return "", nil, fmt.Errorf("delete legacy Worktree deletion Lease: %w", err)
 		}
 	}
@@ -73,7 +75,9 @@ func (r *WorktreeReconciler) prepareWorktreeCleanup(ctx context.Context, worktre
 	}
 
 	pods := new(corev1.PodList)
-	if err := r.APIReader.List(ctx, pods, client.InNamespace(worktree.Namespace)); err != nil {
+
+	err = r.APIReader.List(ctx, pods, client.InNamespace(worktree.Namespace))
+	if err != nil {
 		return "", nil, err
 	}
 
@@ -136,7 +140,9 @@ func (r *WorktreeReconciler) cleanupReferenceWait(ctx context.Context, worktree 
 func (r *WorktreeReconciler) setDeletionBlocked(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, wait *cleanupWait) error {
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := new(repositoriesv1alpha1.Worktree)
-		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(worktree), current); err != nil {
+
+		err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(worktree), current)
+		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
 
@@ -190,16 +196,20 @@ func (r *WorktreeReconciler) reconcileStorageDeletion(ctx context.Context, workt
 	}
 
 	claim := new(corev1.PersistentVolumeClaim)
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: claimName}, claim); err == nil {
+
+	err = r.APIReader.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: claimName}, claim)
+	if err == nil {
 		if !metav1.IsControlledBy(claim, worktree) || claim.DeletionTimestamp.IsZero() {
 			return ctrl.Result{}, r.setStorageDeletionStatus(ctx, worktree, "VolumeDeletionFenced", "Storage admission is permanently closed; inspect the Worktree before replacing it")
 		}
 
-		if err := r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleting", "Storage deletion requested; waiting for PVC cleanup"); err != nil {
+		err := r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleting", "Storage deletion requested; waiting for PVC cleanup")
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 
-		if err := worktrees.ReleaseVolumeProtection(ctx, r.Client, claim); err != nil {
+		err = worktrees.ReleaseVolumeProtection(ctx, r.Client, claim)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -208,7 +218,8 @@ func (r *WorktreeReconciler) reconcileStorageDeletion(ctx context.Context, workt
 		return ctrl.Result{}, err
 	}
 
-	if err := r.releaseClone(ctx, worktree); err != nil {
+	err = r.releaseClone(ctx, worktree)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -218,7 +229,9 @@ func (r *WorktreeReconciler) reconcileStorageDeletion(ctx context.Context, workt
 func (r *WorktreeReconciler) setStorageDeletionStatus(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, reason, message string) error {
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := new(repositoriesv1alpha1.Worktree)
-		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(worktree), current); err != nil {
+
+		err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(worktree), current)
+		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
 

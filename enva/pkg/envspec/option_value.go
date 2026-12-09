@@ -116,7 +116,9 @@ func (o *OptionValue) UnmarshalJSON(data []byte) error {
 	dec.UseNumber()
 
 	var raw any
-	if err := dec.Decode(&raw); err != nil {
+
+	err := dec.Decode(&raw)
+	if err != nil {
 		return err
 	}
 
@@ -156,7 +158,9 @@ func (o *OptionValue) UnmarshalYAML(value *yaml.Node) error {
 		return nil
 	case "!!bool":
 		var b bool
-		if err := value.Decode(&b); err != nil {
+
+		err := value.Decode(&b)
+		if err != nil {
 			return err
 		}
 
@@ -165,7 +169,9 @@ func (o *OptionValue) UnmarshalYAML(value *yaml.Node) error {
 		return nil
 	case "!!int":
 		var n int64
-		if err := value.Decode(&n); err != nil {
+
+		err := value.Decode(&n)
+		if err != nil {
 			return fmt.Errorf("feature option integer out of int64 range: %w", err)
 		}
 

@@ -82,7 +82,9 @@ func decodeEnvironmentRevisionContent(configMap *corev1.ConfigMap) (environmentR
 	content.spec = spec
 	if data := configMap.Data[workspacesv1alpha1.EnvironmentActivationKey]; data != "" {
 		content.activation = new(workspacesv1alpha1.EnvironmentActivation)
-		if err := json.Unmarshal([]byte(data), content.activation); err != nil {
+
+		err := json.Unmarshal([]byte(data), content.activation)
+		if err != nil {
 			return environmentRevisionContent{}, fmt.Errorf("ConfigMap %s: decode %s: %w", configMap.Name, workspacesv1alpha1.EnvironmentActivationKey, err)
 		}
 	}
@@ -273,14 +275,17 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentRevision(
 		configMap.Data[workspacesv1alpha1.EnvironmentActivationKey] = string(data)
 	}
 
-	if err := controllerutil.SetControllerReference(environment, configMap, r.Scheme); err != nil {
+	err := controllerutil.SetControllerReference(environment, configMap, r.Scheme)
+	if err != nil {
 		return workspacesv1alpha1.EnvironmentRevision{}, fmt.Errorf("set WorkspaceEnvironment owner on revision ConfigMap: %w", err)
 	}
 
-	err := r.Create(ctx, configMap)
-	if apierrors.IsAlreadyExists(err) {
+	err = r.Create(ctx, configMap)
+	if apierrors.IsAlreadyExists(err) { //nolint:nestif // legacy multi-step branch
 		existing := new(corev1.ConfigMap)
-		if err := r.Get(ctx, client.ObjectKeyFromObject(configMap), existing); err != nil {
+
+		err := r.Get(ctx, client.ObjectKeyFromObject(configMap), existing)
+		if err != nil {
 			return workspacesv1alpha1.EnvironmentRevision{}, fmt.Errorf("get revision ConfigMap: %w", err)
 		}
 
@@ -291,11 +296,13 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentRevision(
 		if !maps.Equal(existing.Data, configMap.Data) {
 			// An earlier interrupted promotion left a stale immutable ConfigMap
 			// for this unrecorded revision number; replace it with the new content.
-			if err := r.Delete(ctx, existing); err != nil && !apierrors.IsNotFound(err) {
+			err := r.Delete(ctx, existing)
+			if err != nil && !apierrors.IsNotFound(err) {
 				return workspacesv1alpha1.EnvironmentRevision{}, fmt.Errorf("delete stale revision ConfigMap: %w", err)
 			}
 
-			if err := r.Create(ctx, configMap); err != nil {
+			err = r.Create(ctx, configMap)
+			if err != nil {
 				return workspacesv1alpha1.EnvironmentRevision{}, fmt.Errorf("recreate revision ConfigMap: %w", err)
 			}
 		}
@@ -317,7 +324,8 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentRevision(
 // Workspaces pinned to the current revision keep theirs. environment is
 // refreshed first and holds the recorded status afterwards.
 func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentActivation(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment) error {
-	if err := r.Get(ctx, client.ObjectKeyFromObject(environment), environment); err != nil {
+	err := r.Get(ctx, client.ObjectKeyFromObject(environment), environment)
+	if err != nil {
 		return fmt.Errorf("re-fetch WorkspaceEnvironment before its activation: %w", err)
 	}
 
@@ -347,7 +355,9 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentActivation(ctx cont
 	recordEnvironmentRevision(&environment.Status, entry)
 
 	environment.Status.Activation = entry.Activation.DeepCopy()
-	if err := r.Status().Update(ctx, environment); err != nil {
+
+	err = r.Status().Update(ctx, environment)
+	if err != nil {
 		return fmt.Errorf("record WorkspaceEnvironment activation revision: %w", err)
 	}
 
@@ -364,7 +374,9 @@ func (r *WorkspaceEnvironmentReconciler) fetchEnvironmentRevisionContent(ctx con
 	}
 
 	configMap := new(corev1.ConfigMap)
-	if err := r.Get(ctx, types.NamespacedName{Name: entry.EnvSpecRef.Name, Namespace: namespace}, configMap); err != nil {
+
+	err := r.Get(ctx, types.NamespacedName{Name: entry.EnvSpecRef.Name, Namespace: namespace}, configMap)
+	if err != nil {
 		return environmentRevisionContent{}, fmt.Errorf("get revision %d ConfigMap: %w", entry.Revision, err)
 	}
 
@@ -376,7 +388,9 @@ func (r *WorkspaceEnvironmentReconciler) fetchEnvironmentRevisionContent(ctx con
 // volume claims that only they use. It never collects the current revision.
 func (r *WorkspaceEnvironmentReconciler) collectEnvironmentRevisions(ctx context.Context, key types.NamespacedName) error {
 	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-	if err := r.Get(ctx, key, environment); err != nil {
+
+	err := r.Get(ctx, key, environment)
+	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
 
@@ -393,7 +407,9 @@ func (r *WorkspaceEnvironmentReconciler) collectEnvironmentRevisions(ctx context
 	}
 
 	workspaces := new(workspacesv1alpha1.WorkspaceList)
-	if err := r.List(ctx, workspaces, client.InNamespace(environment.Namespace), client.MatchingFields{environmentReferenceIndex: environment.Name}); err != nil {
+
+	err = r.List(ctx, workspaces, client.InNamespace(environment.Namespace), client.MatchingFields{environmentReferenceIndex: environment.Name})
+	if err != nil {
 		return fmt.Errorf("list Workspaces of WorkspaceEnvironment: %w", err)
 	}
 
@@ -423,7 +439,9 @@ func (r *WorkspaceEnvironmentReconciler) collectEnvironmentRevisions(ctx context
 	for _, entry := range collected {
 		if entry.EnvSpecRef != nil {
 			configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: entry.EnvSpecRef.Name, Namespace: environment.Namespace}}
-			if err := r.deleteOwned(ctx, environment, configMap); err != nil {
+
+			err := r.deleteOwned(ctx, environment, configMap)
+			if err != nil {
 				return fmt.Errorf("delete revision %d ConfigMap: %w", entry.Revision, err)
 			}
 		}
@@ -437,7 +455,8 @@ func (r *WorkspaceEnvironmentReconciler) collectEnvironmentRevisions(ctx context
 			}
 
 			if err == nil && volumeclaim.CheckOwner(claim, environment) == nil {
-				if err := r.Delete(ctx, claim); client.IgnoreNotFound(err) != nil {
+				err := r.Delete(ctx, claim)
+				if client.IgnoreNotFound(err) != nil {
 					return fmt.Errorf("delete revision %d PersistentVolumeClaim: %w", entry.Revision, err)
 				}
 			}
@@ -445,7 +464,9 @@ func (r *WorkspaceEnvironmentReconciler) collectEnvironmentRevisions(ctx context
 	}
 
 	environment.Status.Revisions = kept
-	if err := r.Status().Update(ctx, environment); err != nil {
+
+	err = r.Status().Update(ctx, environment)
+	if err != nil {
 		return fmt.Errorf("remove collected WorkspaceEnvironment revisions: %w", err)
 	}
 
@@ -457,7 +478,8 @@ func (r *WorkspaceEnvironmentReconciler) collectEnvironmentRevisions(ctx context
 // deleteOwned deletes object when environment controls it. A missing object
 // is already deleted, and one that another owner controls is left alone.
 func (r *WorkspaceEnvironmentReconciler) deleteOwned(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, object client.Object) error {
-	if err := r.Get(ctx, client.ObjectKeyFromObject(object), object); err != nil {
+	err := r.Get(ctx, client.ObjectKeyFromObject(object), object)
+	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
 

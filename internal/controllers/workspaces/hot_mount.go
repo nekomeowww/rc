@@ -187,17 +187,20 @@ func (r *WorkspaceReconciler) cleanFailedHotMount(ctx context.Context, workspace
 
 	key := client.ObjectKey{Name: helper.Name + "-clean", Namespace: workspace.Namespace}
 
-	if err := r.APIReader.Get(ctx, key, cleaner); errors.IsNotFound(err) {
+	err := r.APIReader.Get(ctx, key, cleaner)
+	if errors.IsNotFound(err) {
 		cleaner, err = hotMountCleanupPod(workspace, helper, r.RunnerImage)
 		if err != nil {
 			return false, "", err
 		}
 
-		if err := controllerutil.SetControllerReference(workspace, cleaner, r.Scheme); err != nil {
+		err := controllerutil.SetControllerReference(workspace, cleaner, r.Scheme)
+		if err != nil {
 			return false, "", fmt.Errorf("set Workspace owner on hot Worktree cleanup Pod: %w", err)
 		}
 
-		if err := r.Create(ctx, cleaner); err != nil {
+		err = r.Create(ctx, cleaner)
+		if err != nil {
 			return false, "", fmt.Errorf("create hot Worktree cleanup Pod: %w", err)
 		}
 
@@ -245,7 +248,8 @@ func (r *WorkspaceReconciler) settleExitedHotMount(ctx context.Context, workspac
 	// Worktree PVC); it is replaced once per requeue today. Add a per-mount
 	// backoff when such a crash loop is observed.
 	if helper.DeletionTimestamp.IsZero() {
-		if err := r.Delete(ctx, helper, client.Preconditions{UID: &helper.UID}); err != nil && !errors.IsNotFound(err) {
+		err := r.Delete(ctx, helper, client.Preconditions{UID: &helper.UID})
+		if err != nil && !errors.IsNotFound(err) {
 			return "", "", fmt.Errorf("delete exited hot Worktree mount Pod: %w", err)
 		}
 	}
@@ -329,9 +333,11 @@ func hotMountHelperPod(workspace *workspacesv1alpha1.Workspace, runtime *corev1.
 
 func (r *WorkspaceReconciler) removeOrphanHotMountCleanups(ctx context.Context, workspace *workspacesv1alpha1.Workspace, helpers *corev1.PodList) (bool, string, error) {
 	cleanupPods := new(corev1.PodList)
-	if err := r.APIReader.List(ctx, cleanupPods, client.InNamespace(workspace.Namespace), client.MatchingLabels{
+
+	err := r.APIReader.List(ctx, cleanupPods, client.InNamespace(workspace.Namespace), client.MatchingLabels{
 		workspaceManagedByLabel: workspace.Name, hotMountCleanupLabel: hotMountLabelValue,
-	}); err != nil {
+	})
+	if err != nil {
 		return false, "", fmt.Errorf("list hot Worktree cleanup Pods: %w", err)
 	}
 
@@ -353,7 +359,8 @@ func (r *WorkspaceReconciler) removeOrphanHotMountCleanups(ctx context.Context, 
 
 		if !found {
 			if cleaner.DeletionTimestamp.IsZero() {
-				if err := r.Delete(ctx, cleaner); err != nil && !errors.IsNotFound(err) {
+				err := r.Delete(ctx, cleaner)
+				if err != nil && !errors.IsNotFound(err) {
 					return false, "", fmt.Errorf("delete hot Worktree cleanup Pod: %w", err)
 				}
 			}
@@ -367,9 +374,11 @@ func (r *WorkspaceReconciler) removeOrphanHotMountCleanups(ctx context.Context, 
 
 func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace *workspacesv1alpha1.Workspace, runtime *corev1.Pod, desired []hotWorktreeMount, active bool) (bool, string, string, error) {
 	listed := new(corev1.PodList)
-	if err := r.APIReader.List(ctx, listed, client.InNamespace(workspace.Namespace), client.MatchingLabels{
+
+	err := r.APIReader.List(ctx, listed, client.InNamespace(workspace.Namespace), client.MatchingLabels{
 		workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue,
-	}); err != nil {
+	})
+	if err != nil {
 		return false, "", "", fmt.Errorf("list hot Worktree mount Pods: %w", err)
 	}
 
@@ -413,7 +422,8 @@ func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace 
 			}
 
 			if pod.DeletionTimestamp.IsZero() {
-				if err := r.Delete(ctx, pod); err != nil && !errors.IsNotFound(err) {
+				err := r.Delete(ctx, pod)
+				if err != nil && !errors.IsNotFound(err) {
 					return false, "", "", fmt.Errorf("delete hot Worktree mount Pod: %w", err)
 				}
 			}
@@ -442,11 +452,13 @@ func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace 
 				return false, "", "", err
 			}
 
-			if err := controllerutil.SetControllerReference(workspace, pod, r.Scheme); err != nil {
+			err = controllerutil.SetControllerReference(workspace, pod, r.Scheme)
+			if err != nil {
 				return false, "", "", fmt.Errorf("set Workspace owner on hot Worktree mount Pod: %w", err)
 			}
 
-			if err := r.Create(ctx, pod); err != nil {
+			err = r.Create(ctx, pod)
+			if err != nil {
 				if admissionRejected(err) {
 					return false, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, admissionRejectionMessage(fmt.Sprintf("Hot Worktree mount %s Pod", mount.name), err), nil
 				}

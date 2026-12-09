@@ -187,7 +187,9 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 		}
 
 		var cfg config
-		if _, err := toml.Decode(string(data), &cfg); err != nil {
+
+		_, err = toml.Decode(string(data), &cfg)
+		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", name, err)
 		}
 

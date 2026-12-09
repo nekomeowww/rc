@@ -119,7 +119,8 @@ func reconcileRuntimePodResources(
 			applyInPlaceResources(&pod.Spec.InitContainers[dockerIndex].Resources, desiredDocker)
 		}
 
-		if err := c.SubResource("resize").Patch(ctx, pod, client.MergeFrom(before)); err != nil {
+		err := c.SubResource("resize").Patch(ctx, pod, client.MergeFrom(before))
+		if err != nil {
 			if isResizeRejectedError(err) {
 				log.FromContext(ctx).Info("API server rejected in-place Pod resize", "pod", pod.Name, "message", err.Error())
 

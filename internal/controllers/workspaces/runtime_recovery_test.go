@@ -495,13 +495,16 @@ func TestWorkspaceExecDoesNotStartWhenClaimedRuntimeTerminates(t *testing.T) {
 	require.NoError(t, fixture.client.Create(fixture.ctx, process))
 	claimClient := interceptor.NewClient(fixture.client, interceptor.Funcs{
 		SubResourceUpdate: func(ctx context.Context, c client.Client, subresource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-			if err := c.SubResource(subresource).Update(ctx, obj, opts...); err != nil {
+			err := c.SubResource(subresource).Update(ctx, obj, opts...)
+			if err != nil {
 				return err
 			}
 
 			if execution, ok := obj.(*workspacesv1alpha1.WorkspaceExec); ok && execution.Status.Phase == workspacesv1alpha1.WorkspaceExecPhaseStarting {
 				currentPod := new(corev1.Pod)
-				if err := c.Get(ctx, client.ObjectKeyFromObject(fixture.pod), currentPod); err != nil {
+
+				err := c.Get(ctx, client.ObjectKeyFromObject(fixture.pod), currentPod)
+				if err != nil {
 					return err
 				}
 

@@ -91,11 +91,12 @@ func (options options) validate() error {
 			return errors.New("flag --mount-path is required")
 		}
 
-		if err := credentialservice.ValidateMountPath(options.mountPath); err != nil {
+		err := credentialservice.ValidateMountPath(options.mountPath)
+		if err != nil {
 			return err
 		}
 
-		_, err := parseCredentialEnvironment(options.environment)
+		_, err = parseCredentialEnvironment(options.environment)
 
 		return err
 	case credentialTypeGitHub:
@@ -157,7 +158,8 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 			return err
 		}
 
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "credential.configs.rc.ayaka.io/%s %s\n", result.CredentialName, result.CredentialOperation); err != nil {
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "credential.configs.rc.ayaka.io/%s %s\n", result.CredentialName, result.CredentialOperation)
+		if err != nil {
 			return err
 		}
 
@@ -179,7 +181,8 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 			return err
 		}
 
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "credential.configs.rc.ayaka.io/%s %s\n", result.CredentialName, result.CredentialOperation); err != nil {
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "credential.configs.rc.ayaka.io/%s %s\n", result.CredentialName, result.CredentialOperation)
+		if err != nil {
 			return err
 		}
 
@@ -197,7 +200,8 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 		return err
 	}
 
-	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "agentcredential.configs.rc.ayaka.io/%s %s\n", result.AgentCredentialName, result.AgentCredentialOperation); err != nil {
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "agentcredential.configs.rc.ayaka.io/%s %s\n", result.AgentCredentialName, result.AgentCredentialOperation)
+	if err != nil {
 		return err
 	}
 

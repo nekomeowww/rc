@@ -98,7 +98,9 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 	}
 
 	request := new(protocolRequest)
-	if err := json.Unmarshal(line, request); err != nil {
+
+	err = json.Unmarshal(line, request)
+	if err != nil {
 		_ = writeProtocolResponse(connection, protocolResponse{Error: err.Error(), Code: protocolCodeBadRequest})
 		return
 	}
@@ -155,14 +157,17 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 		err := server.supervisor.Resize(request.ID, request.ClientID, request.Rows, request.Columns)
 		server.writeState(connection, processruntime.State{}, err)
 	case "logs":
-		if err := server.supervisor.TranscriptAvailable(request.ID); err != nil {
+		err := server.supervisor.TranscriptAvailable(request.ID)
+		if err != nil {
 			server.writeState(connection, processruntime.State{}, err)
 			return
 		}
 		// A missing state only means no live or recorded process; the
 		// transcript itself was found above.
 		state, _ := server.supervisor.Inspect(request.ID)
-		if err := writeProtocolResponse(connection, protocolResponse{State: state}); err != nil {
+
+		err = writeProtocolResponse(connection, protocolResponse{State: state})
+		if err != nil {
 			return
 		}
 
@@ -182,7 +187,8 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 		}
 		// The state comes from the same read as the replay, so the client knows
 		// whether the replay it is about to receive is complete.
-		if err := writeProtocolResponse(connection, protocolResponse{State: state}); err != nil {
+		err = writeProtocolResponse(connection, protocolResponse{State: state})
+		if err != nil {
 			return
 		}
 
@@ -195,7 +201,8 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 			input = &inputFrameReader{reader: input}
 		}
 
-		if err := session.stream(attachContext, input, connection); errors.Is(err, ErrSlowClient) {
+		err = session.stream(attachContext, input, connection)
+		if errors.Is(err, ErrSlowClient) {
 			_, _ = fmt.Fprintf(connection, "\r\n[rc-kube: %s]\r\n", err)
 		}
 	default:

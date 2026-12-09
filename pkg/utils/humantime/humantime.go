@@ -135,7 +135,8 @@ func (p *parser) parse() (Duration, error) {
 
 			switch {
 			case c >= '0' && c <= '9':
-				if err := addDurationUnit(&out, p.src[start:off], n, frac); err != nil {
+				err := addDurationUnit(&out, p.src[start:off], n, frac)
+				if err != nil {
 					return Duration{}, err
 				}
 
@@ -157,7 +158,8 @@ func (p *parser) parse() (Duration, error) {
 			continue
 		}
 
-		if err := addDurationUnit(&out, p.src[start:off], n, frac); err != nil {
+		err := addDurationUnit(&out, p.src[start:off], n, frac)
+		if err != nil {
 			return Duration{}, err
 		}
 
@@ -208,23 +210,27 @@ loop:
 
 		switch {
 		case c == '0':
-			if denominator, err = checkedMulAdd(denominator, 10, 0); err != nil {
+			denominator, err = checkedMulAdd(denominator, 10, 0)
+			if err != nil {
 				return fraction{}, err
 			}
 
 			if !zeros {
-				if numerator, err = checkedMulAdd(numerator, 10, 0); err != nil {
+				numerator, err = checkedMulAdd(numerator, 10, 0)
+				if err != nil {
 					return fraction{}, err
 				}
 			}
 		case c >= '1' && c <= '9':
 			zeros = false
 
-			if denominator, err = checkedMulAdd(denominator, 10, 0); err != nil {
+			denominator, err = checkedMulAdd(denominator, 10, 0)
+			if err != nil {
 				return fraction{}, err
 			}
 
-			if numerator, err = checkedMulAdd(numerator, 10, uint64(c-'0')); err != nil {
+			numerator, err = checkedMulAdd(numerator, 10, uint64(c-'0'))
+			if err != nil {
 				return fraction{}, err
 			}
 		case unicode.IsSpace(c):
@@ -341,7 +347,8 @@ func addDurationUnit(out *Duration, unit []rune, n uint64, frac *fraction) error
 		return err
 	}
 
-	if err := addDuration(out, secs, nanos); err != nil {
+	err = addDuration(out, secs, nanos)
+	if err != nil {
 		return err
 	}
 

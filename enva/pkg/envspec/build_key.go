@@ -48,7 +48,8 @@ type contentHashPayload struct {
 // feature tag, a newer package version, or a rotated secret value still
 // hits the image built before; a build with --no-cache picks them up.
 func (s *EnvSpec) ComputeBuildKey(baseDigest, builderVersion string) (string, error) {
-	if err := s.Validate(); err != nil {
+	err := s.Validate()
+	if err != nil {
 		return "", err
 	}
 
@@ -80,7 +81,8 @@ func (s *EnvSpec) ComputeBuildKey(baseDigest, builderVersion string) (string, er
 // SHA256("envspec.content.v1:" + JCS(buildKey, userSpace, runtime)).
 // It excludes EnvValue.Label and never contains plaintext secret bytes.
 func (s *EnvSpec) ComputeContentHash(buildKey string) (string, error) {
-	if err := s.Validate(); err != nil {
+	err := s.Validate()
+	if err != nil {
 		return "", err
 	}
 

@@ -161,7 +161,7 @@ func NewSSHServer(resolver Resolver, spiffeSource providerspiffe.X509Source, cfg
 //   - "<user>@<workspace>.<namespace>"
 //
 // Both workspace and namespace are strictly validated as DNS-1123 labels.
-func ParseSSHUsername(raw string) (namespace, workspace string, err error) {
+func ParseSSHUsername(raw string) (string, string, error) {
 	if raw == "" || len(raw) > 256 {
 		return "", "", errors.New("invalid ssh username")
 	}
@@ -176,7 +176,7 @@ func ParseSSHUsername(raw string) (namespace, workspace string, err error) {
 		return "", "", fmt.Errorf("invalid ssh target %q: expected <workspace>.<namespace>", target)
 	}
 
-	workspace, namespace = parts[0], parts[1]
+	workspace, namespace := parts[0], parts[1]
 	if !dns1123LabelRegexp.MatchString(workspace) || !dns1123LabelRegexp.MatchString(namespace) {
 		return "", "", fmt.Errorf("invalid ssh target %q: workspace and namespace must be DNS-1123 labels", target)
 	}
@@ -408,7 +408,8 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 		return
 	}
 
-	if err := rawConn.SetDeadline(time.Now().Add(s.handshakeTimeout)); err != nil {
+	err := rawConn.SetDeadline(time.Now().Add(s.handshakeTimeout))
+	if err != nil {
 		return
 	}
 

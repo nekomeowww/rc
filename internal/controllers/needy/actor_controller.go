@@ -111,7 +111,9 @@ type ActorReconciler struct {
 // terminal phases.
 func (r *ActorReconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
 	var actor workspacesv1alpha1.Actor
-	if err := r.Get(ctx, request.NamespacedName, &actor); err != nil {
+
+	err := r.Get(ctx, request.NamespacedName, &actor)
+	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
@@ -123,7 +125,8 @@ func (r *ActorReconciler) Reconcile(ctx context.Context, request ctrl.Request) (
 	// fields that only the typed object spells out.
 	patch := client.MergeFrom(actor.DeepCopy())
 	if controllerutil.AddFinalizer(&actor, actorFinalizer) {
-		if err := r.Patch(ctx, &actor, patch); err != nil {
+		err := r.Patch(ctx, &actor, patch)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -214,7 +217,8 @@ func (r *ActorReconciler) start(ctx context.Context, actor *workspacesv1alpha1.A
 
 	proxy := actor.Spec.Proxy
 
-	if err := r.ensureProxyPolicy(ctx, actor, proxy); err != nil {
+	err = r.ensureProxyPolicy(ctx, actor, proxy)
+	if err != nil {
 		return r.fail(ctx, actor, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
 	}
 
@@ -234,7 +238,8 @@ func (r *ActorReconciler) start(ctx context.Context, actor *workspacesv1alpha1.A
 		setActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonWaitingForRunner, "Waiting for the actor runner to connect")
 		// Publish Starting before CreateRun, so a retry after a crash looks
 		// for the run instead of creating a second one.
-		if err := r.Status().Update(ctx, actor); err != nil {
+		err := r.Status().Update(ctx, actor)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -304,7 +309,8 @@ func (r *ActorReconciler) start(ctx context.Context, actor *workspacesv1alpha1.A
 	actor.Status.StartedAt = &now
 	r.publishRun(actor, run)
 
-	if err := r.Status().Update(ctx, actor); err != nil {
+	err = r.Status().Update(ctx, actor)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -346,7 +352,8 @@ func (r *ActorReconciler) follow(ctx context.Context, actor *workspacesv1alpha1.
 
 	r.publishRun(actor, run)
 
-	if err := r.Status().Update(ctx, actor); err != nil {
+	err = r.Status().Update(ctx, actor)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -433,7 +440,8 @@ func (r *ActorReconciler) cleanUp(ctx context.Context, actor *workspacesv1alpha1
 	}
 
 	if actor.Status.RunnerName != "" && actor.Annotations[actorCredentialRevokedAnnotation] == "" {
-		if err := r.revoke(ctx, actor); err != nil {
+		err := r.revoke(ctx, actor)
+		if err != nil {
 			if errors.Is(err, errNeedyDaemonNotReady) {
 				return ctrl.Result{RequeueAfter: needyDaemonPoll}, nil
 			}
@@ -448,7 +456,9 @@ func (r *ActorReconciler) cleanUp(ctx context.Context, actor *workspacesv1alpha1
 		}
 
 		actor.Annotations[actorCredentialRevokedAnnotation] = annotationTrue
-		if err := r.Patch(ctx, actor, patch); err != nil {
+
+		err = r.Patch(ctx, actor, patch)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -467,7 +477,8 @@ func (r *ActorReconciler) cleanUp(ctx context.Context, actor *workspacesv1alpha1
 
 	logf.FromContext(ctx).Info("Deleting completed Actor")
 
-	if err := r.Delete(ctx, actor); err != nil && !apierrors.IsNotFound(err) {
+	err = r.Delete(ctx, actor)
+	if err != nil && !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, err
 	}
 
@@ -499,7 +510,8 @@ func (r *ActorReconciler) endRunnerPod(ctx context.Context, actor *workspacesv1a
 	}
 
 	if pod.DeletionTimestamp == nil {
-		if err := r.Delete(ctx, &pod); err != nil && !apierrors.IsNotFound(err) {
+		err := r.Delete(ctx, &pod)
+		if err != nil && !apierrors.IsNotFound(err) {
 			return false, ctrl.Result{}, err
 		}
 	}
@@ -541,7 +553,8 @@ func (r *ActorReconciler) finalize(ctx context.Context, actor *workspacesv1alpha
 	}
 
 	if actor.Status.RunnerName != "" && actor.Annotations[actorCredentialRevokedAnnotation] == "" {
-		if err := r.revoke(ctx, actor); err != nil && !errors.Is(err, errNeedyDaemonNotReady) {
+		err := r.revoke(ctx, actor)
+		if err != nil && !errors.Is(err, errNeedyDaemonNotReady) {
 			return ctrl.Result{}, err
 		}
 	}
@@ -573,7 +586,8 @@ func (r *ActorReconciler) revoke(ctx context.Context, actor *workspacesv1alpha1.
 	callContext, cancel := context.WithTimeout(ctx, actorCallTimeout)
 	defer cancel()
 
-	if err := daemon.RevokeRunnerCredential(callContext, actor.Status.RunnerName); err != nil && !errors.Is(err, needy.ErrNotFound) {
+	err = daemon.RevokeRunnerCredential(callContext, actor.Status.RunnerName)
+	if err != nil && !errors.Is(err, needy.ErrNotFound) {
 		return err
 	}
 
@@ -618,7 +632,9 @@ func (r *ActorReconciler) profileText(ctx context.Context, actor *workspacesv1al
 		var configMap corev1.ConfigMap
 
 		reference := profile.ConfigMapKeyRef
-		if err := r.Get(ctx, types.NamespacedName{Namespace: actor.Namespace, Name: reference.Name}, &configMap); err != nil {
+
+		err := r.Get(ctx, types.NamespacedName{Namespace: actor.Namespace, Name: reference.Name}, &configMap)
+		if err != nil {
 			return "", "", fmt.Errorf("read profile ConfigMap %s: %w", reference.Name, err)
 		}
 
@@ -653,7 +669,8 @@ func (r *ActorReconciler) ensureRunnerCredential(ctx context.Context, actor *wor
 	defer cancel()
 	// A credential minted before a crash, but never stored, still holds the
 	// name; revoking it first lets the name be minted again.
-	if err := daemon.RevokeRunnerCredential(callContext, runner); err != nil && !errors.Is(err, needy.ErrNotFound) {
+	err = daemon.RevokeRunnerCredential(callContext, runner)
+	if err != nil && !errors.Is(err, needy.ErrNotFound) {
 		return false, err
 	}
 
@@ -663,12 +680,14 @@ func (r *ActorReconciler) ensureRunnerCredential(ctx context.Context, actor *wor
 	}
 
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
+
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		secret.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentActor}
 		secret.Data = map[string][]byte{CredentialKey: []byte(credential)}
 
 		return controllerutil.SetControllerReference(actor, secret, r.Scheme)
-	}); err != nil {
+	})
+	if err != nil {
 		return false, err
 	}
 
@@ -688,11 +707,14 @@ func (r *ActorReconciler) ensureRunnerPod(ctx context.Context, actor *workspaces
 	}
 
 	desired := actorRunnerPod(actor, r.Config, proxy)
-	if err := controllerutil.SetControllerReference(actor, desired, r.Scheme); err != nil {
+
+	err = controllerutil.SetControllerReference(actor, desired, r.Scheme)
+	if err != nil {
 		return nil, err
 	}
 
-	if err := r.Create(ctx, desired); err != nil {
+	err = r.Create(ctx, desired)
+	if err != nil {
 		return nil, err
 	}
 
@@ -908,7 +930,8 @@ func (r *ActorReconciler) wait(ctx context.Context, actor *workspacesv1alpha1.Ac
 
 	actor.Status.ObservedGeneration = actor.Generation
 	if setActorReady(actor, metav1.ConditionFalse, reason, message) || changed {
-		if err := r.Status().Update(ctx, actor); err != nil {
+		err := r.Status().Update(ctx, actor)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -927,7 +950,8 @@ func (r *ActorReconciler) fail(ctx context.Context, actor *workspacesv1alpha1.Ac
 	actor.Status.CompletedAt = &now
 	setActorReady(actor, metav1.ConditionFalse, reason, message)
 
-	if err := r.Status().Update(ctx, actor); err != nil {
+	err := r.Status().Update(ctx, actor)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -978,7 +1002,9 @@ func (r *ActorReconciler) now() time.Time {
 // Workspace or the daemon's Deployment changes.
 func (r *ActorReconciler) waitingActors(ctx context.Context, object client.Object) []reconcile.Request {
 	var actors workspacesv1alpha1.ActorList
-	if err := r.List(ctx, &actors, client.InNamespace(object.GetNamespace())); err != nil {
+
+	err := r.List(ctx, &actors, client.InNamespace(object.GetNamespace()))
+	if err != nil {
 		return nil
 	}
 

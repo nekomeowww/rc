@@ -56,7 +56,8 @@ func Fetch(
 		return nil, errors.New("feature cache directory must not be empty")
 	}
 
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+	err := os.MkdirAll(cacheDir, 0o755)
+	if err != nil {
 		return nil, fmt.Errorf("create feature cache dir: %w", err)
 	}
 
@@ -100,7 +101,9 @@ func fetchOne(
 	dir := filepath.Join(cacheDir, digest.Hex)
 
 	metaPath := filepath.Join(dir, devcontainer.FeatureMetadataFile)
-	if _, err := os.Stat(metaPath); errors.Is(err, os.ErrNotExist) {
+
+	_, err = os.Stat(metaPath)
+	if errors.Is(err, os.ErrNotExist) {
 		// The layer is read as stored, not decompressed by its media type:
 		// Feature layers are usually plain POSIX tar even when their title
 		// annotation ends in ".tgz", and tar.Extract detects gzip itself.
@@ -109,7 +112,8 @@ func fetchOne(
 			return Prepared{}, fmt.Errorf("extract feature %q: %w", feat.Ref, err)
 		}
 
-		if err := errors.Join(tar.Extract(rc, dir), rc.Close()); err != nil {
+		err = errors.Join(tar.Extract(rc, dir), rc.Close())
+		if err != nil {
 			// A layer whose content does not match its digest leaves no
 			// directory behind.
 			return Prepared{}, fmt.Errorf("extract feature %q: %w", feat.Ref, errors.Join(err, os.RemoveAll(dir)))
@@ -126,7 +130,8 @@ func fetchOne(
 		return Prepared{}, fmt.Errorf("feature %q: %w", feat.Ref, err)
 	}
 
-	if err := meta.CheckAllowed(); err != nil {
+	err = meta.CheckAllowed()
+	if err != nil {
 		return Prepared{}, err
 	}
 

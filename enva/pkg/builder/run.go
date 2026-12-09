@@ -33,7 +33,9 @@ func (b *Builder) Run(ctx context.Context, opts Options, prepared *PrepareResult
 	run := &RunResult{
 		PhaseDurations: make(map[report.Phase]int64),
 	}
-	if err := b.run(ctx, opts.withDefaults(), prepared, run); err != nil {
+
+	err := b.run(ctx, opts.withDefaults(), prepared, run)
+	if err != nil {
 		run.Error = err.Error()
 		run.Cancelled = ctx.Err() != nil
 
@@ -47,7 +49,9 @@ func (b *Builder) Run(ctx context.Context, opts Options, prepared *PrepareResult
 // overlay left to build.
 func (b *Builder) run(ctx context.Context, opts Options, prepared *PrepareResult, run *RunResult) error {
 	progress := report.NewProgress(opts.ProgressWriter)
-	if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
+
+	err := os.MkdirAll(opts.OutputDir, 0o755)
+	if err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
 	// The run stage reads the prepared dir read-only, and Dev Container
@@ -58,7 +62,8 @@ func (b *Builder) run(ctx context.Context, opts Options, prepared *PrepareResult
 	}
 
 	if prepared.HitDigest == "" {
-		if err := buildEnvironmentLayer(ctx, opts, progress, features, prepared.Overlays, run); err != nil {
+		err := buildEnvironmentLayer(ctx, opts, progress, features, prepared.Overlays, run)
+		if err != nil {
 			return err
 		}
 	}
@@ -180,7 +185,9 @@ func runStep(
 	// exec.Cmd uses the last value of a variable listed twice; MergeEnv
 	// lists each once, with the step's value.
 	err := opts.RunStep(ctx, s, utils.MergeEnv(opts.StepEnv, s.Env), out)
-	if flushErr := out.Flush(); err == nil && flushErr != nil {
+
+	flushErr := out.Flush()
+	if err == nil && flushErr != nil {
 		err = flushErr
 	}
 

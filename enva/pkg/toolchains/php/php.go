@@ -65,7 +65,8 @@ func (Detector) Detect(_ context.Context, fsys fs.FS) ([]detect.Result, error) {
 
 	var manifest composer
 	if ok {
-		if err := json.Unmarshal(data, &manifest); err != nil {
+		err := json.Unmarshal(data, &manifest)
+		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", ComposerFile, err)
 		}
 	}

@@ -90,7 +90,8 @@ func (options *GPUOptions) Resolve(flags *pflag.FlagSet) (*workspacesv1alpha1.Wo
 			return nil, corev1.ResourceRequirements{}, fmt.Errorf("parse --gpu-resource %q: expected NAME=QUANTITY", value)
 		}
 
-		if err := validateExtendedResourceName(name); err != nil {
+		err := validateExtendedResourceName(name)
+		if err != nil {
 			return nil, corev1.ResourceRequirements{}, fmt.Errorf("parse --gpu-resource %q: %w", value, err)
 		}
 

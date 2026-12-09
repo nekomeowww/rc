@@ -191,7 +191,9 @@ func (p *buildPod) runStep(_ context.Context, s step.Step, env []string, out io.
 	}
 
 	path := filepath.Join(p.root, testStepOutput)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err != nil {
 		return err
 	}
 

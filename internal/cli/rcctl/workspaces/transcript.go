@@ -26,7 +26,9 @@ func ResolveTranscriptVolume(ctx context.Context, reader client.Reader, process 
 	switch process.Spec.TargetRef.Kind {
 	case workspacesv1alpha1.WorkspaceExecTargetWorkspace:
 		workspace := new(workspacesv1alpha1.Workspace)
-		if err := reader.Get(ctx, key, workspace); err != nil {
+
+		err := reader.Get(ctx, key, workspace)
+		if err != nil {
 			return volume, err
 		}
 
@@ -34,7 +36,9 @@ func ResolveTranscriptVolume(ctx context.Context, reader client.Reader, process 
 		target = rcplatform.Target{OS: workspace.Spec.OS, Placement: rcplatform.Placement{NodeSelector: workspace.Spec.NodeSelector, Tolerations: workspace.Spec.Tolerations, Affinity: workspace.Spec.Affinity, RuntimeClassName: workspace.Spec.RuntimeClassName}}
 	case workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment:
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-		if err := reader.Get(ctx, key, environment); err != nil {
+
+		err := reader.Get(ctx, key, environment)
+		if err != nil {
 			return volume, err
 		}
 

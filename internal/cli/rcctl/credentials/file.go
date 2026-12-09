@@ -63,7 +63,8 @@ func (importer *Importer) ImportProcess(ctx context.Context, request ImportProce
 		return ProcessImportResult{}, fmt.Errorf("credential file exceeds the Kubernetes Secret limit of %d bytes", corev1.MaxSecretSize)
 	}
 
-	if err := ValidateMountPath(request.MountPath); err != nil {
+	err := ValidateMountPath(request.MountPath)
+	if err != nil {
 		return ProcessImportResult{}, err
 	}
 

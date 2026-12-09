@@ -62,7 +62,8 @@ func runEnvPropose(t *testing.T, root string, stdin string, args ...string) (*ex
 	command.SetOut(output)
 	command.SetErr(output)
 
-	if err := command.ExecuteContext(context.Background()); err != nil {
+	err := command.ExecuteContext(context.Background())
+	if err != nil {
 		return nil, err
 	}
 

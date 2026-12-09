@@ -197,7 +197,8 @@ func (r *WorkspaceReconciler) resolveWorkspaceServices(ctx context.Context, work
 			object, name, notFoundReason, kind = new(corev1.ConfigMap), source.ConfigMapKeyRef.Name, "ConfigMapNotFound", "ConfigMap"
 		}
 
-		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: workspace.Namespace}, object); err != nil {
+		err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: workspace.Namespace}, object)
+		if err != nil {
 			if errors.IsNotFound(err) {
 				return notFoundReason, fmt.Sprintf("%s %s referenced by a service variable does not exist", kind, name), nil
 			}

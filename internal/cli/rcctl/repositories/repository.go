@@ -114,11 +114,13 @@ func (c *RepositoryClient) Clone(ctx context.Context, request CloneRequest) (*re
 
 	// A PVC still terminating after the previous Repository of this name was
 	// deleted is not a conflict: the controller waits until it is gone.
-	if err := volumeclaim.Preflight(ctx, c.Client, repository, volumeclaim.Repository, 0); err != nil && !volumeclaim.IsTerminating(err) {
+	err = volumeclaim.Preflight(ctx, c.Client, repository, volumeclaim.Repository, 0)
+	if err != nil && !volumeclaim.IsTerminating(err) {
 		return nil, err
 	}
 
-	if err := c.Create(ctx, repository); err != nil {
+	err = c.Create(ctx, repository)
+	if err != nil {
 		return nil, fmt.Errorf("create Repository: %w", err)
 	}
 
@@ -131,7 +133,9 @@ func (c *RepositoryClient) Wait(ctx context.Context, repository *repositoriesv1a
 
 	err := wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current := new(repositoriesv1alpha1.Repository)
-		if err := c.Get(ctx, client.ObjectKeyFromObject(repository), current); err != nil {
+
+		err := c.Get(ctx, client.ObjectKeyFromObject(repository), current)
+		if err != nil {
 			return false, fmt.Errorf("get Repository: %w", err)
 		}
 
@@ -140,7 +144,8 @@ func (c *RepositoryClient) Wait(ctx context.Context, repository *repositoriesv1a
 			return false, nil
 		}
 
-		if err := storageFailure(condition); err != nil {
+		err = storageFailure(condition)
+		if err != nil {
 			return false, err
 		}
 

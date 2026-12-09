@@ -69,7 +69,8 @@ func WrapWithErrorMapper(fn HandlerFunc, mapper ErrorMapper) echo.HandlerFunc {
 		resp, err := fn(c)
 		if err != nil {
 			if mapper != nil {
-				if mapped := mapper(err); mapped != nil {
+				mapped := mapper(err)
+				if mapped != nil {
 					err = mapped
 				}
 			}

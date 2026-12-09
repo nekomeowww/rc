@@ -39,7 +39,8 @@ func Extract(r io.Reader, destDir string) error {
 		return fmt.Errorf("resolve destination dir: %w", err)
 	}
 
-	if err := os.MkdirAll(absDest, 0o755); err != nil {
+	err = os.MkdirAll(absDest, 0o755)
+	if err != nil {
 		return fmt.Errorf("create destination dir: %w", err)
 	}
 	// Every write goes through os.Root, which refuses to resolve a path
@@ -78,12 +79,14 @@ func Extract(r io.Reader, destDir string) error {
 			return fmt.Errorf("tar entry %q: %w", hdr.Name, err)
 		}
 
-		if err := extractEntry(tr, hdr, root, rel, localRel); err != nil {
+		err = extractEntry(tr, hdr, root, rel, localRel)
+		if err != nil {
 			return err
 		}
 	}
 
-	if _, err := io.Copy(io.Discard, br); err != nil {
+	_, err = io.Copy(io.Discard, br)
+	if err != nil {
 		return fmt.Errorf("read tar archive: %w", err)
 	}
 
@@ -95,11 +98,13 @@ func Extract(r io.Reader, destDir string) error {
 func extractEntry(tr *archivetar.Reader, hdr *archivetar.Header, root *os.Root, rel fspath.Rel, localRel string) error {
 	switch hdr.Typeflag {
 	case archivetar.TypeDir:
-		if err := root.MkdirAll(localRel, 0o755); err != nil {
+		err := root.MkdirAll(localRel, 0o755)
+		if err != nil {
 			return fmt.Errorf("create dir %q: %w", hdr.Name, err)
 		}
 	case archivetar.TypeReg:
-		if err := root.MkdirAll(filepath.Dir(localRel), 0o755); err != nil {
+		err := root.MkdirAll(filepath.Dir(localRel), 0o755)
+		if err != nil {
 			return fmt.Errorf("create parent dir for %q: %w", hdr.Name, err)
 		}
 
@@ -108,26 +113,31 @@ func extractEntry(tr *archivetar.Reader, hdr *archivetar.Header, root *os.Root, 
 			return fmt.Errorf("create file %q: %w", hdr.Name, err)
 		}
 
-		if _, err := io.Copy(f, tr); err != nil {
+		_, err = io.Copy(f, tr)
+		if err != nil {
 			_ = f.Close()
 			return fmt.Errorf("write file %q: %w", hdr.Name, err)
 		}
 
-		if err := f.Close(); err != nil {
+		err = f.Close()
+		if err != nil {
 			return fmt.Errorf("close file %q: %w", hdr.Name, err)
 		}
 	case archivetar.TypeSymlink:
-		if err := checkSymlinkTarget(rel, hdr.Linkname); err != nil {
+		err := checkSymlinkTarget(rel, hdr.Linkname)
+		if err != nil {
 			return err
 		}
 
-		if err := root.MkdirAll(filepath.Dir(localRel), 0o755); err != nil {
+		err = root.MkdirAll(filepath.Dir(localRel), 0o755)
+		if err != nil {
 			return fmt.Errorf("create parent dir for symlink %q: %w", hdr.Name, err)
 		}
 
 		_ = root.Remove(localRel)
 
-		if err := root.Symlink(hdr.Linkname, localRel); err != nil {
+		err = root.Symlink(hdr.Linkname, localRel)
+		if err != nil {
 			return fmt.Errorf("create symlink %q -> %q: %w", hdr.Name, hdr.Linkname, err)
 		}
 	case archivetar.TypeXHeader, archivetar.TypeXGlobalHeader, archivetar.TypeGNULongName, archivetar.TypeGNULongLink:
@@ -176,7 +186,9 @@ func checkSymlinkTarget(linkRel fspath.Rel, linkTarget string) error {
 	}
 
 	resolved := path.Join(linkRel.Dir().String(), linkTarget)
-	if _, err := fspath.NewRel(resolved); err != nil {
+
+	_, err := fspath.NewRel(resolved)
+	if err != nil {
 		return fmt.Errorf("tar symlink %q -> %q escapes destination directory: %w", linkRel, linkTarget, err)
 	}
 

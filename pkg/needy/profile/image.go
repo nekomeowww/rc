@@ -45,7 +45,8 @@ func (i Image) MarshalJSON() ([]byte, error) {
 		return json.Marshal(i.Definition)
 	}
 
-	if err := checkImageReference(i.Reference); err != nil {
+	err := checkImageReference(i.Reference)
+	if err != nil {
 		return nil, err
 	}
 
@@ -59,11 +60,14 @@ func (i *Image) UnmarshalJSON(data []byte) error {
 		return nil
 	case '"':
 		var reference string
-		if err := json.Unmarshal(data, &reference); err != nil {
+
+		err := json.Unmarshal(data, &reference)
+		if err != nil {
 			return err
 		}
 
-		if err := checkImageReference(reference); err != nil {
+		err = checkImageReference(reference)
+		if err != nil {
 			return err
 		}
 
@@ -72,7 +76,9 @@ func (i *Image) UnmarshalJSON(data []byte) error {
 		return nil
 	case '{':
 		var definition Definition
-		if err := strictUnmarshal(data, &definition); err != nil {
+
+		err := strictUnmarshal(data, &definition)
+		if err != nil {
 			return err
 		}
 
@@ -169,7 +175,9 @@ func (h *HookCommand) UnmarshalJSON(data []byte) error {
 	switch jsonKind(data) {
 	case '"':
 		var shell string
-		if err := json.Unmarshal(data, &shell); err != nil {
+
+		err := json.Unmarshal(data, &shell)
+		if err != nil {
 			return err
 		}
 
@@ -178,7 +186,9 @@ func (h *HookCommand) UnmarshalJSON(data []byte) error {
 		return nil
 	case '[':
 		var argv []string
-		if err := json.Unmarshal(data, &argv); err != nil {
+
+		err := json.Unmarshal(data, &argv)
+		if err != nil {
 			return errors.New("data did not match any variant of untagged enum RawHookCommand")
 		}
 
@@ -209,7 +219,8 @@ type Layer struct {
 func (l Layer) MarshalJSON() ([]byte, error) {
 	type plain Layer
 
-	if err := l.check(); err != nil {
+	err := l.check()
+	if err != nil {
 		return nil, err
 	}
 
@@ -225,11 +236,14 @@ func (l *Layer) UnmarshalJSON(data []byte) error {
 	}
 
 	var p plain
-	if err := strictUnmarshal(data, &p); err != nil {
+
+	err := strictUnmarshal(data, &p)
+	if err != nil {
 		return err
 	}
 
-	if err := Layer(p).check(); err != nil {
+	err = Layer(p).check()
+	if err != nil {
 		return err
 	}
 
@@ -289,7 +303,9 @@ func (o *FeatureOption) UnmarshalJSON(data []byte) error {
 		return nil
 	case '"':
 		var s string
-		if err := json.Unmarshal(data, &s); err != nil {
+
+		err := json.Unmarshal(data, &s)
+		if err != nil {
 			return err
 		}
 
@@ -298,7 +314,9 @@ func (o *FeatureOption) UnmarshalJSON(data []byte) error {
 		return nil
 	case 't':
 		var b bool
-		if err := json.Unmarshal(data, &b); err != nil {
+
+		err := json.Unmarshal(data, &b)
+		if err != nil {
 			return err
 		}
 

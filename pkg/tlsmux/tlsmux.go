@@ -425,7 +425,8 @@ func (m *Mux) ServeListener(ctx context.Context, ln net.Listener) error {
 func (m *Mux) dispatch(ctx context.Context, rawConn net.Conn) {
 	deadline := time.Now().Add(m.handshakeTimeout)
 	if len(m.plaintextRoutes) > 0 {
-		if err := rawConn.SetDeadline(deadline); err != nil {
+		err := rawConn.SetDeadline(deadline)
+		if err != nil {
 			_ = rawConn.Close()
 			return
 		}
@@ -456,12 +457,15 @@ func (m *Mux) dispatch(ctx context.Context, rawConn net.Conn) {
 	}
 
 	tlsConn := tls.Server(rawConn, m.tlsConfig)
-	if err := tlsConn.SetDeadline(deadline); err != nil {
+
+	err := tlsConn.SetDeadline(deadline)
+	if err != nil {
 		_ = tlsConn.Close()
 		return
 	}
 
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
+	err = tlsConn.HandshakeContext(ctx)
+	if err != nil {
 		_ = tlsConn.Close()
 		return
 	}

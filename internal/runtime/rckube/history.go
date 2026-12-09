@@ -73,7 +73,9 @@ func writeRecord(stateDirectory string, entry processruntime.HistoryEntry) error
 	defer func() { _ = root.Close() }()
 
 	temporary := filepath.Join(entry.ID, recordFileName+".tmp")
-	if err := root.WriteFile(temporary, data, 0o600); err != nil {
+
+	err = root.WriteFile(temporary, data, 0o600)
+	if err != nil {
 		return fmt.Errorf("write process record: %w", err)
 	}
 
@@ -91,7 +93,9 @@ func readRecord(root *os.Root, id string) (processruntime.HistoryEntry, bool, er
 	}
 
 	entry := processruntime.HistoryEntry{}
-	if err := json.Unmarshal(data, &entry); err != nil {
+
+	err = json.Unmarshal(data, &entry)
+	if err != nil {
 		return processruntime.HistoryEntry{}, false, fmt.Errorf("decode process record %s: %w", id, err)
 	}
 
@@ -121,7 +125,8 @@ func readRecords(stateDirectory string) ([]processruntime.HistoryEntry, error) {
 
 	closeErr := directory.Close()
 
-	if err := errors.Join(readErr, closeErr); err != nil {
+	err = errors.Join(readErr, closeErr)
+	if err != nil {
 		return nil, err
 	}
 
@@ -164,7 +169,9 @@ func (supervisor *Supervisor) RecoverHistory(now time.Time) error {
 		completed := now.UTC()
 
 		record.CompletedAt = &completed
-		if err := writeRecord(supervisor.stateDir, record); err != nil {
+
+		err := writeRecord(supervisor.stateDir, record)
+		if err != nil {
 			return err
 		}
 	}
@@ -303,7 +310,8 @@ func (supervisor *Supervisor) pruneHistory(policy processruntime.HistoryPolicy, 
 		overflow := policy.MaxEntries > 0 && index >= policy.MaxEntries
 
 		if expired || overflow {
-			if err := root.RemoveAll(record.ID); err != nil {
+			err := root.RemoveAll(record.ID)
+			if err != nil {
 				return removed, fmt.Errorf("remove process history %s: %w", record.ID, err)
 			}
 
@@ -315,7 +323,8 @@ func (supervisor *Supervisor) pruneHistory(policy processruntime.HistoryPolicy, 
 		}
 
 		if policy.TranscriptTTL > 0 && age > policy.TranscriptTTL {
-			if err := root.Remove(filepath.Join(record.ID, "transcript.log")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			err := root.Remove(filepath.Join(record.ID, "transcript.log"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return removed, fmt.Errorf("remove process transcript %s: %w", record.ID, err)
 			}
 		}

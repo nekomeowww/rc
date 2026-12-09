@@ -39,7 +39,9 @@ import (
 
 func (s *Server) handleDownloadFile(c *echo.Context) (echox.Response, error) {
 	w, r := c.Response(), c.Request()
-	if err := s.validateUser(r.URL.Query().Get("username")); err != nil {
+
+	err := s.validateUser(r.URL.Query().Get("username"))
+	if err != nil {
 		return nil, apierrors.Unauthorized(err.Error())
 	}
 
@@ -95,7 +97,9 @@ func (s *Server) handleDownloadFile(c *echo.Context) (echox.Response, error) {
 
 func (s *Server) handleUploadFiles(c *echo.Context) (echox.Response, error) {
 	r := c.Request()
-	if err := s.validateUser(r.URL.Query().Get("username")); err != nil {
+
+	err := s.validateUser(r.URL.Query().Get("username"))
+	if err != nil {
 		return nil, apierrors.Unauthorized(err.Error())
 	}
 
@@ -188,12 +192,15 @@ func (s *Server) handleMultipartUpload(r *http.Request, meta map[string]string) 
 }
 
 func (s *Server) writeUploadedFile(resolved string, body io.Reader, meta map[string]string) (envd.RESTEntryInfo, error) {
-	if info, err := os.Stat(resolved); err == nil && info.IsDir() {
+	info, err := os.Stat(resolved)
+	if err == nil && info.IsDir() {
 		return envd.RESTEntryInfo{}, apierrors.BadRequest(fmt.Sprintf("path %q is a directory", resolved))
 	}
 
 	parent := filepath.Dir(resolved)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
+
+	err = os.MkdirAll(parent, 0o755)
+	if err != nil {
 		return envd.RESTEntryInfo{}, apiErrorForFSError(fmt.Sprintf("create parent directory %q", parent), err)
 	}
 
@@ -202,12 +209,14 @@ func (s *Server) writeUploadedFile(resolved string, body io.Reader, meta map[str
 		return envd.RESTEntryInfo{}, apiErrorForFSError(fmt.Sprintf("open %q for write", resolved), err)
 	}
 
-	if _, err := io.Copy(file, body); err != nil {
+	_, err = io.Copy(file, body)
+	if err != nil {
 		_ = file.Close()
 		return envd.RESTEntryInfo{}, apiErrorForFSError(fmt.Sprintf("write %q", resolved), err)
 	}
 
-	if err := file.Close(); err != nil {
+	err = file.Close()
+	if err != nil {
 		return envd.RESTEntryInfo{}, apiErrorForFSError(fmt.Sprintf("close %q", resolved), err)
 	}
 
@@ -234,7 +243,8 @@ func apiErrorForFSError(contextMsg string, err error) *apierrors.Error {
 // paths in the multipart filename field.
 func multipartPartFilename(part *multipart.Part) string {
 	if cd := part.Header.Get("Content-Disposition"); cd != "" {
-		if _, params, err := mime.ParseMediaType(cd); err == nil {
+		_, params, err := mime.ParseMediaType(cd)
+		if err == nil {
 			if name := params["filename"]; name != "" {
 				return name
 			}

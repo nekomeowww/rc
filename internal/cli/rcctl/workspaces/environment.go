@@ -191,12 +191,14 @@ func ReadEnvironmentFiles(paths []string) ([]map[string]string, error) {
 			values[name] = value
 		}
 
-		if err := scanner.Err(); err != nil {
+		err = scanner.Err()
+		if err != nil {
 			_ = file.Close()
 			return nil, fmt.Errorf("read env file %s: %w", path, err)
 		}
 
-		if err := file.Close(); err != nil {
+		err = file.Close()
+		if err != nil {
 			return nil, fmt.Errorf("close env file %s: %w", path, err)
 		}
 

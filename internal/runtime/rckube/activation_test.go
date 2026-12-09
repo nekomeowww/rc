@@ -196,7 +196,8 @@ func posixShells(t *testing.T) []string {
 	var shells []string
 
 	for _, shell := range []string{testShellBash, testShellZsh, "sh", testShellDash} {
-		if path, err := exec.LookPath(shell); err == nil {
+		path, err := exec.LookPath(shell)
+		if err == nil {
 			shells = append(shells, path)
 		}
 	}

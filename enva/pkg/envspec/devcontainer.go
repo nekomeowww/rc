@@ -90,7 +90,8 @@ func NewFromDevcontainer(cfg *devcontainer.Config, opts ...Option) (*EnvSpec, er
 		}
 	}
 
-	if err := spec.Validate(); err != nil {
+	err := spec.Validate()
+	if err != nil {
 		return nil, err
 	}
 

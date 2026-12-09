@@ -209,7 +209,9 @@ func lookup(
 	name string,
 ) (*corev1.PersistentVolumeClaim, error) {
 	claim := new(corev1.PersistentVolumeClaim)
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: owner.GetNamespace(), Name: name}, claim); err != nil {
+
+	err := reader.Get(ctx, client.ObjectKey{Namespace: owner.GetNamespace(), Name: name}, claim)
+	if err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
 
@@ -221,7 +223,8 @@ func lookup(
 // Callers choose the role/revision and skip resources that do not allocate PVCs.
 // This is advisory: controllers recheck ownership because creation can race.
 func Preflight(ctx context.Context, reader client.Reader, owner client.Object, role Role, revision int64) error {
-	if _, err := lookup(ctx, reader, owner, Name(role, owner.GetName(), revision)); err != nil {
+	_, err := lookup(ctx, reader, owner, Name(role, owner.GetName(), revision))
+	if err != nil {
 		return fmt.Errorf("PVC preflight for %s/%s: %w", owner.GetNamespace(), owner.GetName(), err)
 	}
 

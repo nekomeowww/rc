@@ -47,7 +47,8 @@ func holderOwnerGone(ctx context.Context, reader client.Reader, namespace string
 		return false, nil
 	}
 
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: holder.Name}, owner); err != nil {
+	err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: holder.Name}, owner)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return true, nil
 		}
@@ -67,7 +68,9 @@ func claimInUse(ctx context.Context, reader client.Reader, namespace, claimName 
 	}
 
 	pods := new(corev1.PodList)
-	if err := reader.List(ctx, pods, client.InNamespace(namespace)); err != nil {
+
+	err := reader.List(ctx, pods, client.InNamespace(namespace))
+	if err != nil {
 		return false, fmt.Errorf("list Pods before sweeping holders: %w", err)
 	}
 
@@ -125,7 +128,7 @@ func (r *WorktreeReconciler) importLegacyWriter(ctx context.Context, worktree *r
 	store := (worktrees.MountAccess{Client: r.Client, Reader: r.APIReader}).Store(client.ObjectKeyFromObject(worktree), worktree.UID)
 	imported, held := false, false
 
-	if _, err := holdset.Update(ctx, store, func(obj client.Object, state *holdset.State) (bool, error) {
+	_, err = holdset.Update(ctx, store, func(obj client.Object, state *holdset.State) (bool, error) {
 		imported, held = false, false
 
 		if obj == nil {
@@ -155,7 +158,8 @@ func (r *WorktreeReconciler) importLegacyWriter(ctx context.Context, worktree *r
 		imported, held = true, true
 
 		return true, nil
-	}); err != nil {
+	})
+	if err != nil {
 		return false, fmt.Errorf("import legacy Worktree writer: %w", err)
 	}
 
@@ -163,7 +167,8 @@ func (r *WorktreeReconciler) importLegacyWriter(ctx context.Context, worktree *r
 		return false, nil
 	}
 
-	if err := r.Delete(ctx, legacy.Lease, client.Preconditions{UID: &legacy.Lease.UID, ResourceVersion: &legacy.Lease.ResourceVersion}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+	err = r.Delete(ctx, legacy.Lease, client.Preconditions{UID: &legacy.Lease.UID, ResourceVersion: &legacy.Lease.ResourceVersion})
+	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 		return imported, fmt.Errorf("delete imported legacy Worktree write Lease: %w", err)
 	}
 
@@ -182,7 +187,9 @@ func (r *WorktreeReconciler) legacyWriterWanted(ctx context.Context, worktree *r
 	switch holder.Kind {
 	case worktrees.KindWorkspace:
 		workspace := new(workspacesv1alpha1.Workspace)
-		if err := r.APIReader.Get(ctx, key, workspace); err != nil || workspace.UID != holder.UID {
+
+		err := r.APIReader.Get(ctx, key, workspace)
+		if err != nil || workspace.UID != holder.UID {
 			return false, client.IgnoreNotFound(err)
 		}
 
@@ -195,7 +202,9 @@ func (r *WorktreeReconciler) legacyWriterWanted(ctx context.Context, worktree *r
 		return false, nil
 	case worktrees.KindWorktreeExec:
 		exec := new(repositoriesv1alpha1.WorktreeExec)
-		if err := r.APIReader.Get(ctx, key, exec); err != nil || exec.UID != holder.UID {
+
+		err := r.APIReader.Get(ctx, key, exec)
+		if err != nil || exec.UID != holder.UID {
 			return false, client.IgnoreNotFound(err)
 		}
 
@@ -225,7 +234,8 @@ func (r *WorktreeReconciler) sweepWorktreeHolders(ctx context.Context, worktree 
 		}
 
 		if !checked {
-			if inUse, err = claimInUse(ctx, r.APIReader, worktree.Namespace, worktree.Status.VolumeClaimName); err != nil {
+			inUse, err = claimInUse(ctx, r.APIReader, worktree.Namespace, worktree.Status.VolumeClaimName)
+			if err != nil {
 				return false, err
 			}
 
@@ -259,7 +269,8 @@ func (r *RepositoryReconciler) sweepRepositoryHolders(ctx context.Context, repos
 		}
 
 		if !checked {
-			if stopped, err = gate.ConsumersStopped(ctx, repository); err != nil {
+			stopped, err = gate.ConsumersStopped(ctx, repository)
+			if err != nil {
 				return false, err
 			}
 

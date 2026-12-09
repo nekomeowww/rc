@@ -38,7 +38,7 @@ const (
 
 // PodExecutor is the Kubernetes Pod exec system boundary.
 type PodExecutor interface {
-	Exec(context.Context, Target, []string, io.Reader, io.Writer, io.Writer, bool) error
+	Exec(ctx context.Context, target Target, command []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, tty bool) error
 }
 
 // KubeRuntime reaches rc-kube through a short-lived Pod exec bridge.
@@ -122,7 +122,8 @@ func (runtime *KubeRuntime) List(ctx context.Context, target Target) ([]HistoryE
 
 	stderr := new(bytes.Buffer)
 
-	if err := runtime.executor.Exec(ctx, target, bridgeCommand(target, "list"), nil, stdout, stderr, false); err != nil {
+	err := runtime.executor.Exec(ctx, target, bridgeCommand(target, "list"), nil, stdout, stderr, false)
+	if err != nil {
 		if message := strings.TrimSpace(stderr.String()); message != "" {
 			return nil, fmt.Errorf("exec rc-kube bridge: %w: %s", err, message)
 		}
@@ -131,7 +132,9 @@ func (runtime *KubeRuntime) List(ctx context.Context, target Target) ([]HistoryE
 	}
 
 	entries := []HistoryEntry{}
-	if err := json.NewDecoder(stdout).Decode(&entries); err != nil {
+
+	err = json.NewDecoder(stdout).Decode(&entries)
+	if err != nil {
 		return nil, fmt.Errorf("decode rc-kube process history: %w", err)
 	}
 
@@ -158,7 +161,8 @@ func (runtime *KubeRuntime) LastActivity(ctx context.Context, target Target) (Ac
 
 	stderr := new(bytes.Buffer)
 
-	if err := runtime.executor.Exec(ctx, target, bridgeCommand(target, "activity"), nil, stdout, stderr, false); err != nil {
+	err := runtime.executor.Exec(ctx, target, bridgeCommand(target, "activity"), nil, stdout, stderr, false)
+	if err != nil {
 		message := strings.TrimSpace(stderr.String())
 		if strings.Contains(message, `unknown command "activity"`) || strings.Contains(message, "unknown action") {
 			return Activity{}, ErrActivityUnsupported
@@ -172,7 +176,9 @@ func (runtime *KubeRuntime) LastActivity(ctx context.Context, target Target) (Ac
 	}
 
 	activity := Activity{}
-	if err := json.NewDecoder(stdout).Decode(&activity); err != nil {
+
+	err = json.NewDecoder(stdout).Decode(&activity)
+	if err != nil {
 		return Activity{}, fmt.Errorf("decode rc-kube activity: %w", err)
 	}
 
@@ -195,7 +201,8 @@ func (runtime *KubeRuntime) stateCommand(ctx context.Context, target Target, com
 
 	stderr := new(bytes.Buffer)
 
-	if err := runtime.executor.Exec(ctx, target, command, input, stdout, stderr, false); err != nil {
+	err := runtime.executor.Exec(ctx, target, command, input, stdout, stderr, false)
+	if err != nil {
 		message := strings.TrimSpace(stderr.String())
 		if strings.Contains(message, ErrNotFound.Error()) {
 			return State{}, fmt.Errorf("%w: %s", ErrNotFound, message)
@@ -209,7 +216,9 @@ func (runtime *KubeRuntime) stateCommand(ctx context.Context, target Target, com
 	}
 
 	state := State{}
-	if err := json.NewDecoder(stdout).Decode(&state); err != nil {
+
+	err = json.NewDecoder(stdout).Decode(&state)
+	if err != nil {
 		if errors.Is(err, io.EOF) {
 			return State{}, errors.New("rc-kube bridge returned no process state")
 		}
@@ -227,7 +236,9 @@ func (runtime *KubeRuntime) copy(ctx context.Context, target Target, action, pat
 	}
 
 	stderr := new(bytes.Buffer)
-	if err := runtime.executor.Exec(ctx, target, []string{executable, action, path}, input, output, stderr, false); err != nil {
+
+	err := runtime.executor.Exec(ctx, target, []string{executable, action, path}, input, output, stderr, false)
+	if err != nil {
 		if message := strings.TrimSpace(stderr.String()); message != "" {
 			return fmt.Errorf("%s %s: %w: %s", action, path, err, message)
 		}

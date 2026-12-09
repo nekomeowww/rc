@@ -70,7 +70,8 @@ func (r *RedactWriter) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 
-	if _, err := r.replacer.WriteString(r.w, string(r.pending[:end+1])); err != nil {
+	_, err := r.replacer.WriteString(r.w, string(r.pending[:end+1]))
+	if err != nil {
 		return 0, err
 	}
 

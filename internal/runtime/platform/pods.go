@@ -222,9 +222,9 @@ type WorkspaceDataPlanePodConfig struct {
 	DisableExecd     bool
 	DisableEnvd      bool
 	EnableSSH        bool
-	SPIFFESocketDir  string `json:",omitempty"`
-	SPIFFESocketFile string `json:",omitempty"`
-	GatewaySPIFFEID  string `json:",omitempty"`
+	SPIFFESocketDir  string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
+	SPIFFESocketFile string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
+	GatewaySPIFFEID  string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
 	Insecure         bool
 }
 
@@ -287,7 +287,8 @@ func lxcfsVolumes(dir string) ([]corev1.Volume, []corev1.VolumeMount) {
 
 // WorkspacePod compiles a final Pod without post-construction platform rewrites.
 func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, error) {
-	if err := validateWorkspacePodIntent(runtime.os, intent); err != nil {
+	err := validateWorkspacePodIntent(runtime.os, intent)
+	if err != nil {
 		return nil, err
 	}
 

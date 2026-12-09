@@ -8,6 +8,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/utils/clock"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
@@ -67,8 +68,8 @@ func admissionRetryKey(workspace *workspacesv1alpha1.Workspace, object admission
 // controller retries at once, then backs off again.
 type admissionRetries struct {
 	mu sync.Mutex
-	// now is replaceable in tests; nil means time.Now.
-	now     func() time.Time
+	// clk is replaceable in tests; nil means clock.RealClock{}.
+	clk     clock.PassiveClock
 	entries map[string]admissionRetryEntry
 }
 
@@ -77,12 +78,12 @@ type admissionRetryEntry struct {
 	retryAt time.Time
 }
 
-func (retries *admissionRetries) clock() time.Time {
-	if retries.now != nil {
-		return retries.now()
+func (retries *admissionRetries) now() time.Time {
+	if retries.clk != nil {
+		return retries.clk.Now()
 	}
 
-	return time.Now()
+	return clock.RealClock{}.Now()
 }
 
 // pending returns the remaining wait when the last create for key was
@@ -97,7 +98,7 @@ func (retries *admissionRetries) pending(key string) (time.Duration, bool) {
 		return 0, false
 	}
 
-	remaining := entry.retryAt.Sub(retries.clock())
+	remaining := entry.retryAt.Sub(retries.now())
 	if remaining <= 0 {
 		return 0, false
 	}
@@ -112,7 +113,7 @@ func (retries *admissionRetries) record(key string) time.Duration {
 	retries.mu.Lock()
 	defer retries.mu.Unlock()
 
-	now := retries.clock()
+	now := retries.now()
 
 	if retries.entries == nil {
 		retries.entries = map[string]admissionRetryEntry{}

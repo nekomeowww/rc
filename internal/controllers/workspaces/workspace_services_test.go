@@ -140,16 +140,16 @@ func TestResolveWorkspaceServicesReportsMissingReferences(t *testing.T) {
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
 	resolved := &resolvedWorkspace{}
 
-	reason, message, err := reconciler.resolveWorkspaceServices(ctx, serviceWorkspace(), resolved)
-	require.NoError(t, err)
-	assert.Equal(t, "SecretNotFound", reason, "report a missing Secret on the Workspace instead of a stuck container")
-	assert.Contains(t, message, testServiceSecret)
+	err := reconciler.resolveWorkspaceServices(ctx, serviceWorkspace(), resolved)
+	rej, ok := asPlanRejection(err)
+	require.True(t, ok)
+	assert.Equal(t, "SecretNotFound", rej.Reason, "report a missing Secret on the Workspace instead of a stuck container")
+	assert.True(t, rej.Retryable)
+	assert.Contains(t, rej.Message, testServiceSecret)
 
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testServiceSecret, Namespace: testNamespace}}
 	require.NoError(t, kubeClient.Create(ctx, secret))
-	reason, _, err = reconciler.resolveWorkspaceServices(ctx, serviceWorkspace(), resolved)
-	require.NoError(t, err)
-	assert.Empty(t, reason)
+	require.NoError(t, reconciler.resolveWorkspaceServices(ctx, serviceWorkspace(), resolved))
 	assert.Len(t, resolved.services, 1)
 	assert.Len(t, resolved.serviceEnvironment, 2)
 }

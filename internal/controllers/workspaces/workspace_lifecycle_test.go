@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -57,7 +58,7 @@ func reconcileLifecycle(t *testing.T, kubeClient client.Client, now time.Time) (
 
 	key := client.ObjectKey{Namespace: testNamespace, Name: "lifecycle"}
 	// Construct a fresh reconciler each time: all deadlines must survive restart.
-	result, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Now: func() time.Time { return now }}).Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
+	result, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(now)}).Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)
 
 	persisted := new(workspacesv1alpha1.Workspace)
@@ -229,7 +230,7 @@ func TestLifecycleUsesAuthoritativeExecutionState(t *testing.T) {
 
 		return c.List(ctx, list, opts...)
 	}})
-	_, err := (&WorkspaceRetentionReconciler{Client: cache, APIReader: authoritative, Now: func() time.Time { return now }}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+	_, err := (&WorkspaceRetentionReconciler{Client: cache, APIReader: authoritative, Clock: clocktesting.NewFakeClock(now)}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 	require.NoError(t, err)
 
 	persisted := new(workspacesv1alpha1.Workspace)
@@ -307,7 +308,7 @@ func TestLifecycleDeletePreconditionProtectsConcurrentPolicyEdit(t *testing.T) {
 			return kubeClient.Delete(ctx, object, opts...)
 		},
 	}).Build()
-	_, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Now: func() time.Time { return now }}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+	_, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(now)}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 	require.True(t, apierrors.IsConflict(err), "do not delete with a stale resource version: %v", err)
 
 	persisted := new(workspacesv1alpha1.Workspace)
@@ -407,7 +408,7 @@ func TestAutomaticDeletionLosesToExecutionAdmissionBeforeClosure(t *testing.T) {
 			return kubeClient.SubResource(subResource).Patch(ctx, object, patch, opts...)
 		},
 	}).Build()
-	_, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Now: func() time.Time { return now }}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+	_, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(now)}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 	require.True(t, err == nil || apierrors.IsConflict(err), "%v", err)
 	require.True(t, intercepted)
 
@@ -473,7 +474,7 @@ func TestRetentionRecoversFenceAfterRestartOrDeleteError(t *testing.T) {
 				return errors.New("injected delete failure")
 			},
 		}).Build()
-		_, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Now: func() time.Time { return now }}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		_, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(now)}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.ErrorContains(t, err, "injected delete failure")
 
 		persisted := new(workspacesv1alpha1.Workspace)

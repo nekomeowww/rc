@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -38,7 +39,7 @@ type admissionFixture struct {
 	client     client.WithWatch
 	reconciler *WorkspaceReconciler
 	workspace  *workspacesv1alpha1.Workspace
-	now        time.Time
+	clock      *clocktesting.FakeClock
 	// reject, when set, is returned for creates of matching objects.
 	reject  func(client.Object) error
 	creates int
@@ -93,7 +94,7 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 		ctx:       context.Background(),
 		client:    base,
 		workspace: workspace,
-		now:       time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC),
+		clock:     clocktesting.NewFakeClock(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)),
 	}
 	kubeClient := interceptor.NewClient(base, interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
@@ -108,8 +109,8 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 			return c.Create(ctx, obj, opts...)
 		},
 	})
-	fixture.reconciler = &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
-	fixture.reconciler.admissionRetries.now = func() time.Time { return fixture.now }
+	fixture.reconciler = &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage, Clock: fixture.clock}
+	fixture.reconciler.admissionRetries.clk = fixture.clock
 
 	return fixture
 }
@@ -166,20 +167,20 @@ func TestRuntimePodAdmissionRejectionIsPublishedAndRetried(t *testing.T) {
 	assert.Empty(t, fixture.workspace.Status.RuntimePodName, "no runtime Pod was created")
 
 	// An unrelated event inside the backoff does not repeat the create.
-	fixture.now = fixture.now.Add(2 * time.Second)
+	fixture.clock.Step(2 * time.Second)
 	result = fixture.reconcile(t)
 	assert.Equal(t, 1, fixture.creates)
 	assert.Equal(t, admissionRetryInitial-2*time.Second, result.RequeueAfter)
 	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, fixture.ready(t).Reason)
 
 	// A still-exhausted quota doubles the wait, up to the bound.
-	fixture.now = fixture.now.Add(admissionRetryInitial)
+	fixture.clock.Step(admissionRetryInitial)
 	result = fixture.reconcile(t)
 	assert.Equal(t, 2, fixture.creates)
 	assert.Equal(t, 2*admissionRetryInitial, result.RequeueAfter)
 
 	for range 6 {
-		fixture.now = fixture.now.Add(result.RequeueAfter)
+		fixture.clock.Step(result.RequeueAfter)
 		result = fixture.reconcile(t)
 	}
 
@@ -187,7 +188,7 @@ func TestRuntimePodAdmissionRejectionIsPublishedAndRetried(t *testing.T) {
 
 	// Once the quota frees up, the next retry creates the Pod without user action.
 	fixture.reject = nil
-	fixture.now = fixture.now.Add(result.RequeueAfter)
+	fixture.clock.Step(result.RequeueAfter)
 	fixture.reconcile(t)
 
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), new(corev1.Pod)))
@@ -259,7 +260,7 @@ func TestHomeVolumeClaimAdmissionRejectionIsPublished(t *testing.T) {
 	assert.Empty(t, fixture.workspace.Status.HomeVolumeClaimName, "a rejected home is not recorded, so it is not reported as lost later")
 
 	fixture.reject = nil
-	fixture.now = fixture.now.Add(result.RequeueAfter)
+	fixture.clock.Step(result.RequeueAfter)
 	fixture.reconcile(t)
 
 	assert.Equal(t, "Provisioning", fixture.ready(t).Reason)

@@ -28,6 +28,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -65,8 +66,8 @@ type WorkspaceRetentionReconciler struct {
 	// calls served by a resident agent. It is asked only before an idle
 	// suspension, never polled. Nil disables the check.
 	Activity ActivityReader
-	// Now allows deterministic deadline and restart tests; defaults to time.Now.
-	Now func() time.Time
+	// Clock supplies the current time for deadline evaluation; defaults to clock.RealClock{}.
+	Clock clock.PassiveClock
 
 	retention     *historyRetention
 	retentionOnce sync.Once
@@ -108,10 +109,7 @@ func (r *WorkspaceRetentionReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{}, err
 	}
 
-	now := time.Now()
-	if r.Now != nil {
-		now = r.Now()
-	}
+	now := r.clock().Now()
 
 	deadlines, err := r.recordActivity(ctx, workspace, processes, now)
 	if err != nil {
@@ -160,7 +158,7 @@ func (r *WorkspaceRetentionReconciler) Reconcile(ctx context.Context, req ctrl.R
 		lifecycleResult = ctrl.Result{RequeueAfter: deadlines.requeueAfter(now)}
 	}
 
-	r.retentionOnce.Do(func() { r.retention = newHistoryRetention(r.APIReader, r.History, r.Now) })
+	r.retentionOnce.Do(func() { r.retention = newHistoryRetention(r.APIReader, r.History, r.clock()) })
 	historyResult := ctrl.Result{RequeueAfter: r.retention.reconcile(ctx, workspace, workspace.Status.RuntimePodName, workspace.Spec.ExecutionRetention)}
 
 	return earlierResult(lifecycleResult, historyResult), nil
@@ -178,6 +176,14 @@ func (r *WorkspaceRetentionReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		Owns(&corev1.Pod{}).
 		Named("workspaces-workspace-retention").
 		Complete(r)
+}
+
+func (r *WorkspaceRetentionReconciler) clock() clock.PassiveClock {
+	if r.Clock != nil {
+		return r.Clock
+	}
+
+	return clock.RealClock{}
 }
 
 // recordActivity advances the durable clocks and publishes status.lifecycle

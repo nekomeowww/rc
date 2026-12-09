@@ -49,7 +49,7 @@ func TestPackageImportBoundaries(t *testing.T) {
 		}
 	}
 
-	t.Run("rc-manager does not depend on in-pod runtime, sandbox servers, or rcctl", func(t *testing.T) {
+	t.Run("rc-manager does not depend on in-pod runtime, sandbox servers, rcctl, or retired internal/cli", func(t *testing.T) {
 		t.Parallel()
 		assertNoPrefix(t,
 			listDeps(t, "./cmd/rc-manager"),
@@ -57,16 +57,29 @@ func TestPackageImportBoundaries(t *testing.T) {
 			"github.com/nekomeowww/rc/internal/runtime/osprocess",
 			"github.com/nekomeowww/rc/internal/datad/sandbox",
 			"github.com/nekomeowww/rc/internal/rcctl",
+			"github.com/nekomeowww/rc/internal/cli",
 		)
 	})
 
-	t.Run("rc-kube does not depend on controllers, gateway, or rcctl", func(t *testing.T) {
+	t.Run("rc-kube does not depend on controllers, gateway, rcctl, or retired internal/cli", func(t *testing.T) {
 		t.Parallel()
 		assertNoPrefix(t,
 			listDeps(t, "./cmd/rc-kube"),
 			"github.com/nekomeowww/rc/internal/controllers/configs",
 			"github.com/nekomeowww/rc/internal/datad/gateway",
 			"github.com/nekomeowww/rc/internal/rcctl",
+			"github.com/nekomeowww/rc/internal/cli",
+		)
+	})
+
+	t.Run("rcctl does not depend on controllers, gateway, sandbox servers, or retired internal/cli", func(t *testing.T) {
+		t.Parallel()
+		assertNoPrefix(t,
+			listDeps(t, "./cmd/rcctl"),
+			"github.com/nekomeowww/rc/internal/controllers",
+			"github.com/nekomeowww/rc/internal/datad/gateway",
+			"github.com/nekomeowww/rc/internal/datad/sandbox",
+			"github.com/nekomeowww/rc/internal/cli",
 		)
 	})
 

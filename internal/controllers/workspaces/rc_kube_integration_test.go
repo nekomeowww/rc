@@ -42,12 +42,10 @@ var _ = Describe("Injected rc-kube", func() {
 			},
 		}
 		reconciler := &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, RunnerImage: testRunnerImage, RCKubeImage: testRCKubeImage}
-		resolved, reason, _, err := reconciler.resolveWorkspaceBase(ctx, workspace)
+		resolved, err := reconciler.resolveWorkspaceBase(ctx, workspace)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(reason).To(BeEmpty())
-		resolved, reason, _, err = reconciler.resolveWorkspaceDependencies(ctx, workspace, resolved)
+		resolved, err = reconciler.resolveWorkspaceDependencies(ctx, workspace, resolved)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(reason).To(BeEmpty())
 
 		resolved.homeClaimName = workspace.Name
 

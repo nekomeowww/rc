@@ -230,13 +230,31 @@ lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
 lint-config: golangci-lint ## Verify golangci-lint linter configuration
 	"$(GOLANGCI_LINT)" config verify
 
+# Architecture governance and metrics targets (opt-in; not part of make lint).
+GODA ?= go run github.com/loov/goda@latest
+GOCOGNIT ?= go run github.com/uudashr/gocognit/cmd/gocognit@latest
+ARCH_COGNIT_TOP ?= 20
+
+.PHONY: lint-arch
+lint-arch: ## Enforce package and binary import boundaries.
+	go test -count=1 -run TestPackageImportBoundaries ./cmd/rc-manager
+
+.PHONY: arch-metrics
+arch-metrics: lint-arch ## Report package dependency graph stats (goda) and top cognitive complexity hotspots (gocognit).
+	@echo "==> Package dependency metrics (goda)"
+	$(GODA) stat ./cmd/rc-manager ./cmd/rc-kube ./cmd/rcctl
+	@echo "==> Shared internal packages across binaries (goda)"
+	$(GODA) list 'shared(./cmd/rc-manager, ./cmd/rc-kube, ./cmd/rcctl) & github.com/nekomeowww/rc/internal/...'
+	@echo "==> Top $(ARCH_COGNIT_TOP) cognitive complexity hotspots (gocognit)"
+	$(GOCOGNIT) -top $(ARCH_COGNIT_TOP) -ignore '_test\.go$$' ./cmd ./internal ./pkg
+
 ##@ Build
 
 .PHONY: build
 build: manifests generate fmt vet ## Build manager, rcctl, and rc-kube binaries.
 	go build -o bin/manager ./cmd/rc-manager
-	go build -o bin/rcctl cmd/rcctl/main.go
-	go build -o bin/rc-kube cmd/rc-kube/main.go
+	go build -o bin/rcctl ./cmd/rcctl
+	go build -o bin/rc-kube ./cmd/rc-kube
 
 .PHONY: build-windows
 build-windows: ## Cross-compile the Windows amd64 runtime binaries for image staging.

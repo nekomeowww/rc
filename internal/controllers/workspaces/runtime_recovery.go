@@ -19,7 +19,6 @@ package workspaces
 import (
 	"context"
 	"fmt"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -149,7 +148,7 @@ func (r *WorkspaceReconciler) persistTerminalRuntimePlan(ctx context.Context, wo
 		metav1.ConditionFalse,
 		workspacesv1alpha1.WorkspaceReasonRuntimeTerminal,
 		generation,
-		time.Now(),
+		r.clock().Now(),
 	)
 
 	return nil

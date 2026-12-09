@@ -10,6 +10,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -40,8 +41,8 @@ func TestTerminalWorkspaceExecExpiresAfterResultWindow(t *testing.T) {
 	require.NoError(t, controllerutil.SetControllerReference(workspace, process, scheme))
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, process).WithObjects(workspace, process).
 		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-	now := completed.Add(4 * time.Minute)
-	r := &WorkspaceExecReconciler{Client: kube, APIReader: kube, Scheme: scheme, Now: func() time.Time { return now }}
+	fakeClock := clocktesting.NewFakeClock(completed.Add(4 * time.Minute))
+	r := &WorkspaceExecReconciler{Client: kube, APIReader: kube, Scheme: scheme, Clock: fakeClock}
 	key := client.ObjectKeyFromObject(process)
 
 	result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -49,7 +50,7 @@ func TestTerminalWorkspaceExecExpiresAfterResultWindow(t *testing.T) {
 	require.Equal(t, 6*time.Minute, result.RequeueAfter, "wait for the rest of the result window")
 	require.NoError(t, kube.Get(ctx, key, process), "keep the record while its caller may read the result")
 
-	now = completed.Add(executionResultWindow)
+	fakeClock.SetTime(completed.Add(executionResultWindow))
 
 	for range 2 {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -89,20 +90,21 @@ func TestHistoryRetentionPrunesRunningSupervisorHourly(t *testing.T) {
 		Status:     corev1.PodStatus{Phase: corev1.PodPending},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(running, pending).Build()
-	now := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
+	fakeClock := clocktesting.NewFakeClock(time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC))
 	pruner := &recordingHistoryPruner{}
-	retention := newHistoryRetention(kube, pruner, func() time.Time { return now })
+	retention := newHistoryRetention(kube, pruner, fakeClock)
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: testNamespace, UID: "ws-uid"}}
 
 	require.Equal(t, historyPruneInterval, retention.reconcile(t.Context(), workspace, running.Name, nil))
 	require.Equal(t, 1, pruner.calls)
 	require.Equal(t, executionretention.Policy(nil), pruner.policies[0], "retention is on by default")
 
-	now = now.Add(20 * time.Minute)
+	fakeClock.Step(20 * time.Minute)
 	require.Equal(t, 40*time.Minute, retention.reconcile(t.Context(), workspace, running.Name, nil))
 	require.Equal(t, 1, pruner.calls, "prune at most once per interval")
 
-	now = now.Add(time.Hour)
+	fakeClock.Step(time.Hour)
+
 	maxEntries := int32(10)
 	retention.reconcile(t.Context(), workspace, running.Name, &workspacesv1alpha1.ExecutionRetentionPolicy{MaxEntries: maxEntries})
 	require.Equal(t, 2, pruner.calls)

@@ -38,7 +38,7 @@ func TestRenderTableSelectsColumnsAndSnipsLongCells(t *testing.T) {
 			{Name: testCommandHeader, MaxWidth: 8},
 			{Name: "CLIENTS", Wide: true},
 		},
-		Rows: [][]any{{"process", "运行很长的命令", 2}},
+		Rows: [][]any{{"process", "运行很长的命令", 2}}, //nolint:gosmopolitan // intentional CJK wide-character test fixture
 	}
 
 	compact, err := renderTable(value, false, 0)
@@ -47,7 +47,7 @@ func TestRenderTableSelectsColumnsAndSnipsLongCells(t *testing.T) {
 	require.NoError(t, err, "render wide table")
 
 	assert.NotContains(t, compact, "CLIENTS", "omit wide-only columns from compact output")
-	assert.Contains(t, compact, "运行很…", "snip a wide-character cell by display width")
+	assert.Contains(t, compact, "运行很…", "snip a wide-character cell by display width") //nolint:gosmopolitan // intentional CJK wide-character test fixture
 	assert.Contains(t, wide, "CLIENTS", "include wide-only columns in wide output")
 }
 

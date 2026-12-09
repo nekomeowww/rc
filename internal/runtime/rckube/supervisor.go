@@ -18,12 +18,9 @@ package rckube
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +34,7 @@ import (
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/runtime/osprocess"
+	"github.com/nekomeowww/rc/pkg/syncx"
 )
 
 // ErrProcessConflict reports an attempt to reuse one rc ID for another UID.
@@ -49,19 +47,22 @@ var ErrSupervisorClosed = errors.New("supervisor is shutting down")
 var ErrSlowClient = errors.New("attach client was disconnected because it could not keep up with process output")
 
 const (
-	runtimeOSWindows             = "windows"
-	phaseStarting                = "Starting"
-	phaseRunning                 = "Running"
-	phaseExited                  = "Exited"
-	phaseStopped                 = "Stopped"
-	sshIdentityFilePlaceholder   = "${identityFile}"
-	sshKnownHostsFilePlaceholder = "${knownHostsFile}"
+	runtimeOSWindows = "windows"
+	phaseStarting    = "Starting"
+	phaseRunning     = "Running"
+	phaseExited      = "Exited"
+	phaseStopped     = "Stopped"
 )
 
 type terminalSize struct{ Rows, Cols uint16 }
 
 // attachClient receives process output. done closes when the client leaves or
 // is dropped, so senders never write to a closed channel.
+//
+// NOTICE: Control-plane attach intentionally retains custom fan-out rather than
+// pkg/syncx.Broadcaster. Lossless clients require blocking backpressure outside
+// process.mu, and lossy clients are evicted with ErrSlowClient when their buffer
+// fills instead of silently dropping chunks.
 type attachClient struct {
 	data     chan []byte
 	done     chan struct{}
@@ -124,13 +125,12 @@ type supervisedProcess struct {
 	completedAt      *time.Time
 
 	// Data Plane (envd) metadata and typed stream subscribers.
-	isDataPlane     bool
-	dataPlaneTag    string
-	dataPlaneConfig *DataPlaneProcessConfig
-	dataPlaneSubs   map[uint64]*dataPlaneSubscriber
-	nextDataPlaneID uint64
-	dataPlaneLog    []DataPlaneChunk
-	dataPlaneLogLen int64
+	isDataPlane          bool
+	dataPlaneTag         string
+	dataPlaneConfig      *DataPlaneProcessConfig
+	dataPlaneBroadcaster *syncx.Broadcaster[DataPlaneChunk]
+	dataPlaneLog         []DataPlaneChunk
+	dataPlaneLogLen      int64
 }
 
 // Supervisor owns child processes independently of attach connections.
@@ -160,11 +160,6 @@ type Supervisor struct {
 	// shellActivation is the activation directory whose scripts the
 	// interactive shells it starts read, see ActivateShell.
 	shellActivation string
-}
-
-type credentialAlias struct {
-	target string
-	owners map[string]struct{}
 }
 
 // SupervisorOption changes a supervisor resource bound.
@@ -787,6 +782,11 @@ func (process *supervisedProcess) wait() {
 	completed := time.Now().UTC()
 	process.completedAt = &completed
 	_ = process.recordLocked()
+	// NOTICE: dataPlaneBroadcaster.Close() is intentionally not called here.
+	// DataPlaneSubscription callers observe process termination via Exit() and
+	// drain Chunks() with a non-blocking select loop without checking channel
+	// closure; closing subscriber channels on exit would cause those loops to
+	// spin on zero-value chunks. Each subscriber unsubscribes via Close().
 	close(process.exit)
 	process.mu.Unlock()
 }
@@ -828,16 +828,6 @@ func (process *supervisedProcess) readWholeTranscriptLocked() ([]byte, error) {
 	}
 
 	return data, nil
-}
-
-func (process *supervisedProcess) cleanupCredentials() {
-	if process.supervisor != nil {
-		process.supervisor.mu.Lock()
-		process.supervisor.releaseCredentialAliasesLocked(process.processID, process.credentialLinks, process.agentCredentialLink)
-		process.supervisor.mu.Unlock()
-	}
-
-	_ = os.RemoveAll(process.runtimeDir)
 }
 
 type processOutput struct {
@@ -922,11 +912,8 @@ func (output processOutput) distribute(data, copyOfData []byte) ([]*attachClient
 			output.process.dataPlaneLogLen += int64(len(copyOfData))
 		}
 
-		for _, sub := range output.process.dataPlaneSubs {
-			select {
-			case sub.chunks <- chunk:
-			default:
-			}
+		if output.process.dataPlaneBroadcaster != nil {
+			output.process.dataPlaneBroadcaster.Publish(chunk)
 		}
 	}
 
@@ -1024,445 +1011,6 @@ func mergedEnvironment(overrides map[string]string) ([]string, error) {
 	}
 
 	return environment, nil
-}
-
-func writeCredentialFiles(processDirectory string, files map[string][]byte) error {
-	root, err := os.OpenRoot(processDirectory)
-	if err != nil {
-		return fmt.Errorf("open process credential root: %w", err)
-	}
-
-	defer func() { _ = root.Close() }()
-
-	for name, data := range files {
-		localName, err := filepath.Localize(name)
-		if err != nil {
-			return fmt.Errorf("credential path %q must be a portable relative path: %w", name, err)
-		}
-
-		err = root.MkdirAll(filepath.Dir(localName), 0o700)
-		if err != nil {
-			return fmt.Errorf("create credential directory: %w", err)
-		}
-
-		err = root.WriteFile(localName, data, 0o600)
-		if err != nil {
-			return fmt.Errorf("write credential file: %w", err)
-		}
-	}
-
-	return nil
-}
-
-func copyCredentialDirectory(target string, source string) error {
-	sourceFS := os.DirFS(source)
-
-	wrapErr := fs.WalkDir(sourceFS, ".", func(name string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-
-		destination, err := safeChildPath(target, filepath.FromSlash(name))
-		if err != nil {
-			return err
-		}
-
-		if entry.IsDir() {
-			err := os.MkdirAll(destination, 0o700)
-			if err != nil {
-				return fmt.Errorf("create private credential directory: %w", err)
-			}
-
-			return nil
-		}
-
-		info, err := entry.Info()
-		if err != nil {
-			return fmt.Errorf("inspect credential file: %w", err)
-		}
-
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("credential path %q is not a regular file", name)
-		}
-
-		data, err := fs.ReadFile(sourceFS, name)
-		if err != nil {
-			return fmt.Errorf("read credential file: %w", err)
-		}
-
-		err = os.WriteFile(destination, data, 0o600)
-		if err != nil {
-			return fmt.Errorf("write private credential file: %w", err)
-		}
-
-		return nil
-	})
-	if wrapErr != nil {
-		return fmt.Errorf("walk dir: %w", wrapErr)
-	}
-
-	return nil
-}
-
-func (supervisor *Supervisor) prepareCredentialAliases(processID string, processDirectory string, credentialsRoot string, files map[string][]byte) ([]string, error) {
-	if credentialsRoot == "" {
-		return nil, nil
-	}
-
-	err := os.MkdirAll(credentialsRoot, 0o700)
-	if err != nil {
-		return nil, fmt.Errorf("create generic credentials root: %w", err)
-	}
-
-	credentialNames := make(map[string]struct{})
-	links := make([]string, 0)
-
-	for name := range files {
-		parts := strings.Split(filepath.ToSlash(name), "/")
-		if len(parts) >= 2 && parts[0] == "credentials" {
-			credentialNames[parts[1]] = struct{}{}
-		}
-	}
-
-	for name := range credentialNames {
-		source, err := safeChildPath(processDirectory, filepath.Join("credentials", name))
-		if err != nil {
-			return nil, err
-		}
-
-		link, err := safeChildPath(credentialsRoot, name)
-		if err != nil {
-			return nil, err
-		}
-
-		target := filepath.Join(filepath.Dir(credentialsRoot), "credential-sets", name)
-
-		err = supervisor.claimCredentialAliasLocked(processID, link, target, func() error {
-			err := os.RemoveAll(target)
-			if err != nil {
-				return fmt.Errorf("remove all: %w", err)
-			}
-
-			err = copyCredentialDirectory(target, source)
-			if err != nil {
-				_ = os.RemoveAll(target)
-				return err
-			}
-
-			return nil
-		})
-		if err != nil {
-			return nil, fmt.Errorf("project generic credential directory: %w", err)
-		}
-
-		links = append(links, link)
-	}
-
-	return links, nil
-}
-
-func (supervisor *Supervisor) prepareCredentialMounts(processID string, processDirectory string, mounts []processruntime.CredentialMount) ([]string, error) {
-	links := make([]string, 0, len(mounts))
-
-	completed := false
-
-	defer func() {
-		if !completed {
-			supervisor.releaseCredentialAliasesLocked(processID, links, "")
-		}
-	}()
-
-	for _, mount := range mounts {
-		source, err := safeChildPath(processDirectory, mount.Source)
-		if err != nil {
-			return nil, fmt.Errorf("resolve credential mount source: %w", err)
-		}
-
-		if !filepath.IsAbs(mount.Target) || filepath.Clean(mount.Target) != mount.Target || mount.Target == string(filepath.Separator) {
-			return nil, fmt.Errorf("credential mount target %q must be a clean absolute file path", mount.Target)
-		}
-
-		err = os.MkdirAll(filepath.Dir(mount.Target), 0o700)
-		if err != nil {
-			return nil, fmt.Errorf("create credential mount directory: %w", err)
-		}
-
-		sum := sha256.Sum256([]byte(mount.Target))
-		targetDirectory := filepath.Join(filepath.Dir(processDirectory), "credential-mounts", hex.EncodeToString(sum[:10]))
-
-		target, err := safeChildPath(targetDirectory, filepath.Base(mount.Target))
-		if err != nil {
-			return nil, err
-		}
-
-		err = supervisor.claimCredentialAliasLocked(processID, mount.Target, target, func() error {
-			data, err := os.ReadFile(source)
-			if err != nil {
-				return fmt.Errorf("read file: %w", err)
-			}
-
-			err = os.MkdirAll(filepath.Dir(target), 0o700)
-			if err != nil {
-				return fmt.Errorf("mkdir all: %w", err)
-			}
-
-			return os.WriteFile(target, data, 0o600)
-		})
-		if err != nil {
-			return nil, fmt.Errorf("project credential file to %s: %w", mount.Target, err)
-		}
-
-		links = append(links, mount.Target)
-	}
-
-	completed = true
-
-	return links, nil
-}
-
-func (supervisor *Supervisor) prepareSSHConfig(processID string, processDirectory string, credentialsRoot string, configPath string, fragments map[string]string) ([]string, error) {
-	if len(fragments) == 0 {
-		return nil, nil
-	}
-
-	if credentialsRoot == "" {
-		return nil, errors.New("SSH config fragments require a credentials root")
-	}
-
-	if !filepath.IsAbs(configPath) || filepath.Clean(configPath) != configPath || configPath == string(filepath.Separator) {
-		return nil, fmt.Errorf("SSH config path %q must be a clean absolute file path", configPath)
-	}
-
-	fragmentDirectory := configPath + ".d"
-
-	includePattern := filepath.ToSlash(filepath.Join(fragmentDirectory, "*.conf"))
-
-	err := ensureSSHConfigInclude(configPath, includePattern)
-	if err != nil {
-		return nil, fmt.Errorf("ensure managed SSH config include: %w", err)
-	}
-
-	err = os.MkdirAll(fragmentDirectory, 0o700)
-	if err != nil {
-		return nil, fmt.Errorf("create managed SSH config fragment directory: %w", err)
-	}
-
-	names := make([]string, 0, len(fragments))
-	for name := range fragments {
-		names = append(names, name)
-	}
-
-	slices.Sort(names)
-	links := make([]string, 0, len(names))
-
-	completed := false
-
-	defer func() {
-		if !completed {
-			supervisor.releaseCredentialAliasesLocked(processID, links, "")
-		}
-	}()
-
-	for _, name := range names {
-		if filepath.Base(name) != name || name == "." || name == ".." {
-			return nil, fmt.Errorf("SSH config fragment name %q must be one safe path segment", name)
-		}
-
-		identityFile := filepath.ToSlash(filepath.Join(credentialsRoot, name, "id"))
-		knownHostsFile := filepath.ToSlash(filepath.Join(credentialsRoot, name, "known_hosts"))
-		content := strings.ReplaceAll(fragments[name], sshIdentityFilePlaceholder, identityFile)
-
-		content = strings.ReplaceAll(content, sshKnownHostsFilePlaceholder, knownHostsFile)
-
-		if !strings.HasSuffix(content, "\n") {
-			content += "\n"
-		}
-
-		link := filepath.Join(fragmentDirectory, "rc-"+name+".conf")
-		sum := sha256.Sum256([]byte(link))
-		targetDirectory := filepath.Join(filepath.Dir(processDirectory), "ssh-config-fragments", hex.EncodeToString(sum[:10]))
-
-		target := filepath.Join(targetDirectory, filepath.Base(link))
-
-		err := supervisor.claimCredentialAliasLocked(processID, link, target, func() error {
-			err := os.MkdirAll(targetDirectory, 0o700)
-			if err != nil {
-				return fmt.Errorf("mkdir all: %w", err)
-			}
-
-			return os.WriteFile(target, []byte(content), 0o600)
-		})
-		if err != nil {
-			return nil, fmt.Errorf("project SSH config fragment %s: %w", name, err)
-		}
-
-		links = append(links, link)
-	}
-
-	completed = true
-
-	return links, nil
-}
-
-func ensureSSHConfigInclude(configPath string, includePattern string) error {
-	err := os.MkdirAll(filepath.Dir(configPath), 0o700)
-	if err != nil {
-		return fmt.Errorf("mkdir all: %w", err)
-	}
-
-	data, err := os.ReadFile(configPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("read file: %w", err)
-	}
-
-	managedBlock := "# rc: managed SSH Credential fragments\nHost *\n  Include " + includePattern + "\n"
-	if strings.Contains(string(data), managedBlock) {
-		return nil
-	}
-
-	file, err := os.OpenFile(configPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("open file: %w", err)
-	}
-
-	defer func() { _ = file.Close() }()
-
-	prefix := ""
-	if len(data) > 0 && data[len(data)-1] != '\n' {
-		prefix = "\n"
-	}
-
-	_, err = file.WriteString(prefix + managedBlock)
-	if err != nil {
-		return fmt.Errorf("write string: %w", err)
-	}
-
-	wrapErr := file.Sync()
-	if wrapErr != nil {
-		return fmt.Errorf("sync: %w", wrapErr)
-	}
-
-	return nil
-}
-
-func (supervisor *Supervisor) prepareAgentHome(processID string, processDirectory string, agentHome string, files map[string][]byte) (string, error) {
-	if agentHome == "" {
-		return "", nil
-	}
-
-	err := os.MkdirAll(agentHome, 0o700)
-	if err != nil {
-		return "", fmt.Errorf("create Agent home: %w", err)
-	}
-
-	if _, ok := files["agent/auth.json"]; !ok {
-		return "", nil
-	}
-
-	source := filepath.Join(processDirectory, "agent", "auth.json")
-	link := filepath.Join(agentHome, "auth.json")
-	sum := sha256.Sum256([]byte(agentHome))
-
-	target := filepath.Join(filepath.Dir(processDirectory), "agent-credentials", hex.EncodeToString(sum[:10]), "auth.json")
-
-	err = supervisor.claimCredentialAliasLocked(processID, link, target, func() error {
-		data, err := os.ReadFile(source)
-		if err != nil {
-			return fmt.Errorf("read file: %w", err)
-		}
-
-		err = os.MkdirAll(filepath.Dir(target), 0o700)
-		if err != nil {
-			return fmt.Errorf("mkdir all: %w", err)
-		}
-
-		return os.WriteFile(target, data, 0o600)
-	})
-	if err != nil {
-		return "", fmt.Errorf("project Agent credential: %w", err)
-	}
-
-	return link, nil
-}
-
-func (supervisor *Supervisor) claimCredentialAliasLocked(processID string, link string, target string, prepare func() error) error {
-	if existing := supervisor.aliases[link]; existing != nil {
-		existing.owners[processID] = struct{}{}
-		return nil
-	}
-
-	info, err := os.Lstat(link)
-	if err == nil {
-		if info.Mode()&os.ModeSymlink == 0 {
-			return fmt.Errorf("credential projection target %s already exists and is not a symbolic link", link)
-		}
-
-		err := os.Remove(link)
-		if err != nil {
-			return fmt.Errorf("remove: %w", err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		if err != nil {
-			return fmt.Errorf("lstat: %w", err)
-		}
-
-		return nil
-	}
-
-	err = prepare()
-	if err != nil {
-		return err
-	}
-
-	err = os.Symlink(target, link)
-	if err != nil {
-		_ = os.RemoveAll(target)
-		return fmt.Errorf("symlink: %w", err)
-	}
-
-	supervisor.aliases[link] = &credentialAlias{target: target, owners: map[string]struct{}{processID: {}}}
-
-	return nil
-}
-
-func (supervisor *Supervisor) releaseCredentialAliasesLocked(processID string, credentialLinks []string, agentCredentialLink string) {
-	links := append([]string(nil), credentialLinks...)
-	if agentCredentialLink != "" {
-		links = append(links, agentCredentialLink)
-	}
-
-	for _, link := range links {
-		alias := supervisor.aliases[link]
-		if alias == nil {
-			continue
-		}
-
-		delete(alias.owners, processID)
-
-		if len(alias.owners) != 0 {
-			continue
-		}
-
-		target, err := os.Readlink(link)
-		if err == nil && target == alias.target {
-			_ = os.Remove(link)
-		}
-
-		_ = os.RemoveAll(alias.target)
-
-		delete(supervisor.aliases, link)
-	}
-}
-
-func safeChildPath(parent string, name string) (string, error) {
-	path := filepath.Join(parent, name)
-
-	relative, err := filepath.Rel(parent, path)
-	if err != nil || relative == ".." || filepath.IsAbs(relative) || len(relative) >= 3 && relative[:3] == ".."+string(filepath.Separator) {
-		return "", fmt.Errorf("credential path %q escapes process directory", name)
-	}
-
-	return path, nil
 }
 
 func cloneState(state processruntime.State) processruntime.State {

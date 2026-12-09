@@ -28,9 +28,13 @@ import (
 	"time"
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/pkg/syncx"
 )
 
-const dataPlaneIDPrefix = "envd_"
+const (
+	dataPlaneIDPrefix             = "envd_"
+	dataPlaneSubscriberBufferSize = 256
+)
 
 // DataPlaneStreamKind identifies the output stream of a Data Plane process chunk.
 type DataPlaneStreamKind uint8
@@ -73,19 +77,14 @@ type DataPlaneProcessInfo struct {
 	Error    string
 }
 
-type dataPlaneSubscriber struct {
-	chunks chan DataPlaneChunk
-}
-
 // DataPlaneSubscription receives typed output chunks from a Data Plane process
 // until the process exits or Close is called.
 type DataPlaneSubscription struct {
-	process *supervisedProcess
-	id      uint64
-	sub     *dataPlaneSubscriber
-	replay  []DataPlaneChunk
-	exit    <-chan struct{}
-	closed  bool
+	process     *supervisedProcess
+	chunks      <-chan DataPlaneChunk
+	unsubscribe func()
+	replay      []DataPlaneChunk
+	exit        <-chan struct{}
 }
 
 // Replay returns output chunks recorded before the subscription opened.
@@ -95,11 +94,7 @@ func (s *DataPlaneSubscription) Replay() []DataPlaneChunk {
 
 // Chunks returns the live output channel.
 func (s *DataPlaneSubscription) Chunks() <-chan DataPlaneChunk {
-	if s.sub == nil {
-		return nil
-	}
-
-	return s.sub.chunks
+	return s.chunks
 }
 
 // Exit closes when the supervised process finishes.
@@ -114,14 +109,9 @@ func (s *DataPlaneSubscription) Outcome() DataPlaneProcessInfo {
 
 // Close unregisters this subscriber.
 func (s *DataPlaneSubscription) Close() {
-	if s.closed || s.sub == nil || s.process == nil {
-		return
+	if s.unsubscribe != nil {
+		s.unsubscribe()
 	}
-
-	s.closed = true
-	s.process.mu.Lock()
-	delete(s.process.dataPlaneSubs, s.id)
-	s.process.mu.Unlock()
 }
 
 // HomeDir returns the supervisor's configured home directory.
@@ -217,23 +207,23 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 	cfgCopy.Args = slices.Clone(cfg.Args)
 	cfgCopy.Envs = maps.Clone(cfg.Envs)
 
-	sub := &dataPlaneSubscriber{chunks: make(chan DataPlaneChunk, 256)}
+	broadcaster := syncx.NewBroadcaster[DataPlaneChunk](dataPlaneSubscriberBufferSize)
+	chunks, unsubscribe := broadcaster.Subscribe()
 	process := &supervisedProcess{
-		state:            processruntime.State{ID: request.ID, UID: request.UID, Phase: phaseStarting},
-		exit:             make(chan struct{}),
-		clients:          make(map[string]*attachClient),
-		clientSizes:      make(map[string]terminalSize),
-		transcriptMax:    supervisor.maxLog,
-		supervisor:       supervisor,
-		processID:        request.ID,
-		command:          slices.Clone(request.Command),
-		workingDirectory: request.WorkingDirectory,
-		tty:              request.TTY,
-		isDataPlane:      true,
-		dataPlaneTag:     cfg.Tag,
-		dataPlaneConfig:  &cfgCopy,
-		dataPlaneSubs:    map[uint64]*dataPlaneSubscriber{1: sub},
-		nextDataPlaneID:  1,
+		state:                processruntime.State{ID: request.ID, UID: request.UID, Phase: phaseStarting},
+		exit:                 make(chan struct{}),
+		clients:              make(map[string]*attachClient),
+		clientSizes:          make(map[string]terminalSize),
+		transcriptMax:        supervisor.maxLog,
+		supervisor:           supervisor,
+		processID:            request.ID,
+		command:              slices.Clone(request.Command),
+		workingDirectory:     request.WorkingDirectory,
+		tty:                  request.TTY,
+		isDataPlane:          true,
+		dataPlaneTag:         cfg.Tag,
+		dataPlaneConfig:      &cfgCopy,
+		dataPlaneBroadcaster: broadcaster,
 	}
 
 	attempt := &processStart{
@@ -244,6 +234,7 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 
 	_, err = attempt.runLocked(ctx, request)
 	if err != nil {
+		unsubscribe()
 		return DataPlaneProcessInfo{}, nil, err
 	}
 
@@ -252,10 +243,10 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 	}
 
 	subscription := &DataPlaneSubscription{
-		process: process,
-		id:      1,
-		sub:     sub,
-		exit:    process.exit,
+		process:     process,
+		chunks:      chunks,
+		unsubscribe: unsubscribe,
+		exit:        process.exit,
 	}
 
 	return process.dataPlaneInfo(), subscription, nil
@@ -295,29 +286,21 @@ func (supervisor *Supervisor) ConnectDataPlaneProcess(pid uint32, tag string) (D
 	running := process.state.Phase == phaseRunning || process.state.Phase == phaseStarting
 
 	var (
-		sub   *dataPlaneSubscriber
-		subID uint64
+		chunks      <-chan DataPlaneChunk
+		unsubscribe func()
 	)
 
-	if running {
-		process.nextDataPlaneID++
-		subID = process.nextDataPlaneID
-
-		sub = &dataPlaneSubscriber{chunks: make(chan DataPlaneChunk, 256)}
-		if process.dataPlaneSubs == nil {
-			process.dataPlaneSubs = make(map[uint64]*dataPlaneSubscriber)
-		}
-
-		process.dataPlaneSubs[subID] = sub
+	if running && process.dataPlaneBroadcaster != nil {
+		chunks, unsubscribe = process.dataPlaneBroadcaster.Subscribe()
 	}
 	process.mu.Unlock()
 
 	return process.dataPlaneInfo(), &DataPlaneSubscription{
-		process: process,
-		id:      subID,
-		sub:     sub,
-		replay:  replay,
-		exit:    process.exit,
+		process:     process,
+		chunks:      chunks,
+		unsubscribe: unsubscribe,
+		replay:      replay,
+		exit:        process.exit,
 	}, nil
 }
 

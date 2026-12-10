@@ -81,8 +81,43 @@ type ActorProfile struct {
 	Inline string `json:"inline,omitempty"`
 }
 
-// ActorExecutor binds one executor of the profile to a Workspace that serves
-// as a needy executor (spec.needy.executor).
+// ActorExecutorEndpoint runs a per-Actor isolated bridge Pod that serves an
+// RBEP executor endpoint (e.g. lh device bridge). Its environment variables
+// stay strictly inside the bridge Pod and are never injected into the Actor VM.
+type ActorExecutorEndpoint struct {
+	// image is the container image running the RBEP bridge.
+	// +required
+	Image string `json:"image"`
+
+	// command overrides the container entrypoint.
+	// +optional
+	Command []string `json:"command,omitempty"`
+
+	// args are passed to the bridge container.
+	// +optional
+	Args []string `json:"args,omitempty"`
+
+	// env is injected into the bridge container (e.g. relay URL and tokens via
+	// secretKeyRef). Strictly isolated to the bridge Pod and never injected
+	// into the Actor VM.
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// port is the TCP port the bridge container listens on (defaults to 7788).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	// +optional
+	Port int32 `json:"port,omitempty"`
+
+	// resources of the bridge Pod.
+	// +optional
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+}
+
+// ActorExecutor binds one executor of the profile to either a Workspace that
+// serves as a needy executor (spec.needy.executor) or a per-Actor isolated
+// bridge Pod (endpoint).
+// +kubebuilder:validation:XValidation:rule="(has(self.workspaceRef) ? 1 : 0) + (has(self.endpoint) ? 1 : 0) == 1",message="exactly one of workspaceRef and endpoint must be set"
 type ActorExecutor struct {
 	// name is the executor's name in the profile's executors map.
 	// +kubebuilder:validation:Pattern="^[A-Za-z0-9_-]+$"
@@ -91,8 +126,13 @@ type ActorExecutor struct {
 	Name string `json:"name"`
 
 	// workspaceRef names a Workspace in the Actor's namespace.
-	// +required
-	WorkspaceRef corev1.LocalObjectReference `json:"workspaceRef"`
+	// +optional
+	WorkspaceRef *corev1.LocalObjectReference `json:"workspaceRef,omitempty"`
+
+	// endpoint runs a per-Actor isolated bridge Pod serving an RBEP executor
+	// endpoint.
+	// +optional
+	Endpoint *ActorExecutorEndpoint `json:"endpoint,omitempty"`
 }
 
 // ActorProxy sends the actor's internet traffic through a SOCKS5 proxy.
@@ -140,6 +180,13 @@ type ActorSpec struct {
 	// +kubebuilder:validation:MaxItems=64
 	// +optional
 	Args []string `json:"args,omitempty"`
+
+	// env injects environment variables into the actor's driving program.
+	// Values may be literals or valueFrom.secretKeyRef references to Secrets
+	// in the Actor's namespace; rc resolves them in-memory when creating the
+	// needy run so secret values are never stored in plaintext in the Actor CR.
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
 
 	// terminal runs the driving program on a terminal, so a client can attach
 	// to it with `needy run attach`. Leave it unset for headless agents.

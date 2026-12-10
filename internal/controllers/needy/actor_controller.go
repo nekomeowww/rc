@@ -600,6 +600,10 @@ func (r *ActorReconciler) executorRunners(ctx context.Context, actor *workspaces
 	runners := make(map[string]string, len(actor.Spec.Executors))
 
 	for _, binding := range actor.Spec.Executors {
+		if binding.WorkspaceRef == nil || binding.WorkspaceRef.Name == "" {
+			return nil, workspacesv1alpha1.ActorReasonExecutorNotReady, fmt.Sprintf("Executor %s does not set workspaceRef", binding.Name), nil
+		}
+
 		var workspace workspacesv1alpha1.Workspace
 
 		err := r.Get(ctx, types.NamespacedName{Namespace: actor.Namespace, Name: binding.WorkspaceRef.Name}, &workspace)

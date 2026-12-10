@@ -135,7 +135,7 @@ func testActor() *workspacesv1alpha1.Actor {
 			Executors: []workspacesv1alpha1.ActorExecutor{
 				{
 					Name:         "ws",
-					WorkspaceRef: corev1.LocalObjectReference{Name: testExecutorName},
+					WorkspaceRef: &corev1.LocalObjectReference{Name: testExecutorName},
 				},
 			},
 			Terminal:       true,

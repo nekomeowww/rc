@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	awslib "github.com/aws/aws-sdk-go-v2/aws"
@@ -16,7 +17,14 @@ import (
 	"github.com/samber/lo"
 )
 
-const archiveSessionDurationSeconds = int32(900)
+const (
+	archiveSessionDurationSeconds = int32(900)
+	maxRoleSessionNameSuffixLen   = 53 // len("rc-archive-") + 53 == 64 (AWS STS max)
+)
+
+// invalidSessionNameChars matches any run of characters outside the AWS STS
+// RoleSessionName allowed character set ([\w+=,.@-]).
+var invalidSessionNameChars = regexp.MustCompile(`[^\w+=,.@-]+`)
 
 // S3Credentials holds short-lived STS or static S3 access credentials.
 type S3Credentials struct {
@@ -272,20 +280,10 @@ func buildPrefixSessionPolicy(bucket, cleanPrefix string) ([]byte, error) {
 }
 
 func sanitizeSessionName(s string) string {
-	var b strings.Builder
-
-	for _, r := range s {
-		switch {
-		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('-')
-		}
-
-		if b.Len() >= 50 {
-			break
-		}
+	clean := invalidSessionNameChars.ReplaceAllString(s, "-")
+	if len(clean) > maxRoleSessionNameSuffixLen {
+		return clean[:maxRoleSessionNameSuffixLen]
 	}
 
-	return b.String()
+	return clean
 }

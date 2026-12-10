@@ -126,27 +126,27 @@ type resolvedWorkspace struct {
 	prefixes     []prefixEnvironment
 	// activationFile is the runtime activation file that rc-kube reads,
 	// and empty for a Workspace without environments.
-	activationFile       string
-	revision             int64
-	storage              workspacesv1alpha1.PersistentStorageSpec
-	sourceClaimName      string
-	homeClaimName        string
-	volumeMounts         []corev1.VolumeMount
-	volumes              []corev1.Volume
-	hotMounts            []hotWorktreeMount
-	staticWorktreeMounts []workspacesv1alpha1.WorkspaceMount
-	outdated             bool
-	serviceAccount       string
-	automountSAToken     bool
-	writeClaims          []workspaceWriteClaim
-	worktreeMounts       []*repositoriesv1alpha1.Worktree
-	initializers         []workspaceInitializer
-	beforeStop           []lifecycle.Action
+	activationFile        string
+	revision              int64
+	storage               workspacesv1alpha1.PersistentStorageSpec
+	sourceClaimName       string
+	homeClaimName         string
+	volumeMounts          []corev1.VolumeMount
+	volumes               []corev1.Volume
+	hotMounts             []hotWorktreeMount
+	staticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
+	outdated              bool
+	serviceAccount        string
+	automountSAToken      bool
+	writeClaims           []workspaceWriteClaim
+	worktreeMounts        []*repositoriesv1alpha1.Worktree
+	initializers          []workspaceInitializer
+	beforeStop            []lifecycle.Action
 	services              []processruntime.Service
 	serviceEnvironment    []corev1.EnvVar
 	credentialMounts      []corev1.VolumeMount
 	credentialEnvironment []corev1.EnvVar
-	homeHostPath         string
+	homeHostPath          string
 	// lxcfsDir is the controller LXCFS directory for a Linux runtime, and
 	// empty for other operating systems or when LXCFS is disabled.
 	lxcfsDir string
@@ -1533,8 +1533,8 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		Resources:         workspaceResources(workspace.Spec, resolved.gpuResources),
 		ResizePolicy:      workspace.Spec.ResizePolicy,
 		AdditionalVolumes: resolved.volumes, AdditionalMounts: resolved.volumeMounts,
-		AdditionalEnv:     resolved.credentialEnvironment,
-		Initializers:      initializers, BeforeStop: resolved.beforeStop,
+		AdditionalEnv: resolved.credentialEnvironment,
+		Initializers:  initializers, BeforeStop: resolved.beforeStop,
 		PriorityClassName: workspace.Spec.PriorityClassName,
 		Services:          resolved.services, ServiceEnvironment: resolved.serviceEnvironment,
 		LXCFSDir:    resolved.lxcfsDir,

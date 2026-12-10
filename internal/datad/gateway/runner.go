@@ -199,10 +199,20 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 		return fmt.Errorf("initialize gateway metrics: %w", err)
 	}
 
+	var (
+		httpAuth HTTPAuthenticator
+		sshAuth  SSHAuthenticator
+	)
+
+	if grpcAuth != nil {
+		httpAuth = grpcAuth
+		sshAuth = grpcAuth
+	}
+
 	bandwidthLimitBPS := int64(opts.http.bandwidthLimitMBPS * 1024 * 1024)
 	gw := NewServer(resolver, spiffeSource, buildHTTPServerOptions(
 		opts.ssh.waitReadyTimeout,
-		grpcAuth,
+		httpAuth,
 		opts.http.corsAllowedOrigins,
 		opts.http.ipRateLimitRPS,
 		opts.http.ipRateLimitBurst,
@@ -310,7 +320,7 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 		defaultAuthority:  opts.ssh.defaultAuthority,
 		allowPasswordAuth: opts.ssh.allowPasswordAuth,
 		waitReadyTimeout:  opts.ssh.waitReadyTimeout,
-		authenticator:     grpcAuth,
+		authenticator:     sshAuth,
 		ipRateLimitRPS:    opts.http.ipRateLimitRPS,
 		ipRateLimitBurst:  opts.http.ipRateLimitBurst,
 		bandwidthLimitBPS: bandwidthLimitBPS,

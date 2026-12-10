@@ -320,7 +320,7 @@ func dialGRPCWithCreds(
 // AuthenticateSSH calls DataPlaneAuthService.AuthenticateSSH. Any RPC error,
 // denied response, or invalid Kubernetes label fails closed.
 func (a *GRPCDataPlaneAuthenticator) AuthenticateSSH(ctx context.Context, req SSHAuthRequest) (AuthResult, error) {
-	if a.client == nil {
+	if a == nil || a.client == nil {
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 
@@ -363,7 +363,7 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateSSH(ctx context.Context, req SS
 // AuthenticateExecd calls DataPlaneAuthService.AuthenticateExecd. Positive
 // decisions may be cached briefly when WithAuthCacheTTL is configured.
 func (a *GRPCDataPlaneAuthenticator) AuthenticateExecd(ctx context.Context, req ExecdAuthRequest) (AuthResult, error) {
-	if a.client == nil {
+	if a == nil || a.client == nil {
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 
@@ -405,7 +405,7 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateExecd(ctx context.Context, req 
 // AuthenticateE2B calls DataPlaneAuthService.AuthenticateE2B. Positive
 // decisions may be cached briefly when WithAuthCacheTTL is configured.
 func (a *GRPCDataPlaneAuthenticator) AuthenticateE2B(ctx context.Context, req E2BAuthRequest) (AuthResult, error) {
-	if a.client == nil {
+	if a == nil || a.client == nil {
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 

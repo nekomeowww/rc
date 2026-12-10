@@ -27,9 +27,9 @@ import (
 )
 
 // bindsOnFirstConsumer reports a Pending claim whose StorageClass binds it
-// only after a Pod that uses it is scheduled, such as local-path. rc waits for
-// Bound before creating that Pod, so such a claim never binds. A claim without
-// a class name, or with a class that no longer exists, is not reported.
+// only after a Pod that uses it is scheduled (WaitForFirstConsumer), such as
+// TopoLVM or local-path. A claim without a class name, or with a class that no
+// longer exists, is not reported.
 func bindsOnFirstConsumer(ctx context.Context, reader client.Reader, claim *corev1.PersistentVolumeClaim) (bool, error) {
 	if claim.Status.Phase != corev1.ClaimPending || claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName == "" {
 		return false, nil

@@ -1,0 +1,525 @@
+package workspaces
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	testingclock "k8s.io/utils/clock/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+)
+
+type fakeStorageArchiveClient struct {
+	mintedPrefixes  []string
+	deletedPrefixes []string
+}
+
+func (f *fakeStorageArchiveClient) MintScopedCredentials(_ context.Context, _, _, prefix string) (*ArchiveCredentials, error) {
+	f.mintedPrefixes = append(f.mintedPrefixes, prefix)
+
+	return &ArchiveCredentials{
+		AccessKeyID:     "ASIATESTACCESSKEY",
+		SecretAccessKey: "test-secret-key",
+		SessionToken:    "test-session-token",
+	}, nil
+}
+
+func (f *fakeStorageArchiveClient) DeletePrefix(_ context.Context, _, _, prefix string) error {
+	f.deletedPrefixes = append(f.deletedPrefixes, prefix)
+
+	return nil
+}
+
+func newArchiveTestScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{
+		corev1.AddToScheme,
+		batchv1.AddToScheme,
+		coordinationv1.AddToScheme,
+		rbacv1.AddToScheme,
+		storagev1.AddToScheme,
+		repositoriesv1alpha1.AddToScheme,
+		workspacesv1alpha1.AddToScheme,
+	} {
+		require.NoError(t, add(scheme))
+	}
+
+	return scheme
+}
+
+func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	scheme := newArchiveTestScheme(t)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	clk := testingclock.NewFakeClock(now)
+
+	mode := storagev1.VolumeBindingWaitForFirstConsumer
+	sc := &storagev1.StorageClass{
+		ObjectMeta:        metav1.ObjectMeta{Name: "topolvm-thin"},
+		Provisioner:       "topolvm.io",
+		VolumeBindingMode: &mode,
+	}
+
+	workspace := &workspacesv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "arch-ws",
+			Namespace: testNamespace,
+			UID:       types.UID("arch-ws-uid"),
+		},
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			Image:        testRuntimeImage,
+			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+			Storage: &workspacesv1alpha1.PersistentStorageSpec{
+				StorageClassName: sc.Name,
+				Size:             resource.MustParse("20Gi"),
+				Archive: &workspacesv1alpha1.StorageArchiveSpec{
+					Enabled:        true,
+					AfterSuspended: &metav1.Duration{Duration: time.Hour},
+				},
+			},
+		},
+		Status: workspacesv1alpha1.WorkspaceStatus{
+			HomeVolumeClaimName: "workspace-arch-ws-home",
+			SuspendedAt:         &metav1.Time{Time: now},
+		},
+	}
+
+	homePVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "workspace-arch-ws-home",
+			Namespace: testNamespace,
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       "Workspace",
+					Name:       workspace.Name,
+					UID:        workspace.UID,
+					Controller: boolPointer(true),
+				},
+			},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			StorageClassName: &sc.Name,
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceStorage: resource.MustParse("20Gi"),
+				},
+			},
+		},
+		Status: corev1.PersistentVolumeClaimStatus{
+			Phase: corev1.ClaimBound,
+		},
+	}
+
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(workspace, homePVC, &batchv1.Job{}).
+		WithObjects(sc, workspace, homePVC).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		Build()
+
+	archiveClient := &fakeStorageArchiveClient{}
+	reconciler := &WorkspaceReconciler{
+		Client:      kubeClient,
+		APIReader:   kubeClient,
+		Scheme:      scheme,
+		RunnerImage: testRunnerImage,
+		Clock:       clk,
+		StorageArchive: StorageArchiveConfig{
+			ClusterName:        "dev-use2",
+			DefaultBucket:      "example-workspace-archives",
+			DefaultRegion:      "us-east-2",
+			RepoPasswordSecret: "test-hmac-secret",
+		},
+		StorageArchiveClient: archiveClient,
+	}
+	key := client.ObjectKeyFromObject(workspace)
+
+	// 1. Suspended within 1h: creates Hold Pod with do-not-disrupt and keeps PVC.
+	{
+		res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		assert.Greater(t, res.RequeueAfter, time.Duration(0), "requeues until archiveAfterSuspended elapses")
+
+		holdPod := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveHoldPodName(workspace)}, holdPod))
+		assert.Equal(t, "true", holdPod.Annotations[karpenterDoNotDisruptKey])
+
+		require.NoError(t, kubeClient.Get(ctx, key, workspace))
+		require.NotNil(t, workspace.Status.StorageArchive)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended, workspace.Status.StorageArchive.State)
+	}
+
+	// 2. Advance clock past 1h: removes Hold Pod, then creates Archive Job + scoped STS Secret.
+	{
+		clk.Step(61 * time.Minute)
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		// Hold Pod deleted; next reconcile creates STS Secret + Archive Job.
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		job := new(batchv1.Job)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveJobName(workspace)}, job))
+		assert.Equal(t, "true", job.Spec.Template.Annotations[karpenterDoNotDisruptKey])
+		assert.Contains(t, archiveClient.mintedPrefixes, "dev-use2/"+testNamespace+"/"+workspace.Name)
+
+		secret := new(corev1.Secret)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}, secret))
+
+		// Mark Archive Job succeeded -> controller deletes Secret, Job, and local PVC.
+		job.Status.Succeeded = 1
+		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+		require.NoError(t, kubeClient.Status().Update(ctx, job))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: homePVC.Name}, new(corev1.PersistentVolumeClaim))
+		assert.True(t, apierrors.IsNotFound(err), "local PVC is deleted after verified S3 archive")
+
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}, new(corev1.Secret))
+		assert.True(t, apierrors.IsNotFound(err), "temporary STS Secret is deleted after archive")
+
+		require.NoError(t, kubeClient.Get(ctx, key, workspace))
+		require.NotNil(t, workspace.Status.StorageArchive)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, workspace.Status.StorageArchive.State)
+	}
+
+	// 3. Wake from Archived: recreates empty PVC and injects restore-home initContainer with STS Secret isolated from main container.
+	{
+		require.NoError(t, kubeClient.Get(ctx, key, workspace))
+		workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
+		require.NoError(t, kubeClient.Update(ctx, workspace))
+
+		// First reconcile recreates empty home PVC; second creates runtime Pod with restore initContainer.
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		recreatedPVC := new(corev1.PersistentVolumeClaim)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: homePVC.Name}, recreatedPVC))
+		recreatedPVC.Status.Phase = corev1.ClaimPending
+		require.NoError(t, kubeClient.Status().Update(ctx, recreatedPVC))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		pod := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, key, pod))
+		require.NotEmpty(t, pod.Spec.InitContainers)
+		assert.Equal(t, archiveRestoreInitName, pod.Spec.InitContainers[0].Name)
+		assert.NotEmpty(t, pod.Spec.InitContainers[0].EnvFrom, "restore initContainer mounts temporary STS Secret")
+		for _, c := range pod.Spec.Containers {
+			for _, ef := range c.EnvFrom {
+				if ef.SecretRef != nil {
+					assert.NotEqual(t, archiveCredsSecretName(workspace), ef.SecretRef.Name, "main container must never see archive STS credentials")
+				}
+			}
+		}
+	}
+
+	// 4. Delete Workspace: cleans up S3 archive prefix before removing finalizer.
+	{
+		require.NoError(t, kubeClient.Delete(ctx, workspace))
+		for range 5 {
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			require.NoError(t, err)
+		}
+		assert.Contains(t, archiveClient.deletedPrefixes, "dev-use2/"+testNamespace+"/"+workspace.Name)
+	}
+}
+
+func TestWorkspaceStorageArchiveRejectsEmptyRepoPasswordSecret(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	scheme := newArchiveTestScheme(t)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	clk := testingclock.NewFakeClock(now)
+
+	mode := storagev1.VolumeBindingWaitForFirstConsumer
+	sc := &storagev1.StorageClass{
+		ObjectMeta:        metav1.ObjectMeta{Name: "topolvm-thin"},
+		Provisioner:       "topolvm.io",
+		VolumeBindingMode: &mode,
+	}
+
+	suspendedAt := metav1.NewTime(now.Add(-2 * time.Hour))
+	workspace := &workspacesv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "empty-secret-ws",
+			Namespace: testNamespace,
+			UID:       types.UID("empty-secret-uid"),
+		},
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			Image:        "alpine:3.20",
+			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+			Storage: &workspacesv1alpha1.PersistentStorageSpec{
+				StorageClassName: "topolvm-thin",
+				Size:             resource.MustParse("1Gi"),
+				Archive: &workspacesv1alpha1.StorageArchiveSpec{
+					Enabled: true,
+				},
+			},
+		},
+		Status: workspacesv1alpha1.WorkspaceStatus{
+			HomeVolumeClaimName: "workspace-empty-secret-ws-home",
+			SuspendedAt:         &suspendedAt,
+		},
+	}
+
+	homePVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "workspace-empty-secret-ws-home",
+			Namespace: testNamespace,
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       "Workspace",
+					Name:       workspace.Name,
+					UID:        workspace.UID,
+					Controller: boolPointer(true),
+				},
+			},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			StorageClassName: &sc.Name,
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceStorage: resource.MustParse("1Gi"),
+				},
+			},
+		},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	}
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(workspace, homePVC, &batchv1.Job{}).
+		WithObjects(sc, workspace, homePVC).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		Build()
+
+	archiveClient := &fakeStorageArchiveClient{}
+	reconciler := &WorkspaceReconciler{
+		Client:    kubeClient,
+		APIReader: kubeClient,
+		Scheme:    scheme,
+		Clock:     clk,
+		StorageArchive: StorageArchiveConfig{
+			ClusterName:        "dev-use2",
+			DefaultBucket:      "workspace-archives-bucket",
+			DefaultRegion:      "us-east-2",
+			RepoPasswordSecret: "",
+		},
+		StorageArchiveClient: archiveClient,
+	}
+
+	key := client.ObjectKeyFromObject(workspace)
+	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	require.NoError(t, kubeClient.Get(ctx, key, workspace))
+	require.NotNil(t, workspace.Status.StorageArchive)
+	assert.Contains(t, workspace.Status.StorageArchive.LastError, "RC_ARCHIVE_REPO_PASSWORD_SECRET")
+
+	err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}, new(corev1.Secret))
+	assert.True(t, apierrors.IsNotFound(err), "must not create credentials Secret when repo password secret is empty")
+	assert.Empty(t, archiveClient.mintedPrefixes)
+}
+
+func TestWorkspaceStorageArchiveWakeCancelsInFlightJob(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	scheme := newArchiveTestScheme(t)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	clk := testingclock.NewFakeClock(now)
+
+	mode := storagev1.VolumeBindingWaitForFirstConsumer
+	sc := &storagev1.StorageClass{
+		ObjectMeta:        metav1.ObjectMeta{Name: "topolvm-thin"},
+		Provisioner:       "topolvm.io",
+		VolumeBindingMode: &mode,
+	}
+
+	workspace := &workspacesv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "wake-race-ws",
+			Namespace: testNamespace,
+			UID:       types.UID("wake-race-uid"),
+		},
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			Image:        "alpine:3.20",
+			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			Storage: &workspacesv1alpha1.PersistentStorageSpec{
+				StorageClassName: "topolvm-thin",
+				Size:             resource.MustParse("1Gi"),
+				Archive: &workspacesv1alpha1.StorageArchiveSpec{
+					Enabled: true,
+				},
+			},
+		},
+		Status: workspacesv1alpha1.WorkspaceStatus{
+			HomeVolumeClaimName: "workspace-wake-race-ws-home",
+			StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+				State: workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving,
+			},
+		},
+	}
+
+	homePVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "workspace-wake-race-ws-home",
+			Namespace: testNamespace,
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       "Workspace",
+					Name:       workspace.Name,
+					UID:        workspace.UID,
+					Controller: boolPointer(true),
+				},
+			},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			StorageClassName: &sc.Name,
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceStorage: resource.MustParse("1Gi"),
+				},
+			},
+		},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	}
+
+	inFlightJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      archiveJobName(workspace),
+			Namespace: testNamespace,
+		},
+		Status: batchv1.JobStatus{
+			Succeeded: 1,
+		},
+	}
+
+	credsSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      archiveCredsSecretName(workspace),
+			Namespace: testNamespace,
+		},
+	}
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(workspace, homePVC, &batchv1.Job{}).
+		WithObjects(sc, workspace, homePVC, inFlightJob, credsSecret).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		Build()
+
+	reconciler := &WorkspaceReconciler{
+		Client:    kubeClient,
+		APIReader: kubeClient,
+		Scheme:    scheme,
+		Clock:     clk,
+		StorageArchive: StorageArchiveConfig{
+			ClusterName:        "dev-use2",
+			DefaultBucket:      "workspace-archives-bucket",
+			DefaultRegion:      "us-east-2",
+			RepoPasswordSecret: "test-hmac-secret",
+		},
+		StorageArchiveClient: &fakeStorageArchiveClient{},
+	}
+
+	key := client.ObjectKeyFromObject(workspace)
+
+	// First reconcile cancels the in-flight/stale archive Job and deletes the temp Secret before creating the runtime Pod.
+	res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+	assert.Positive(t, res.RequeueAfter)
+
+	err = kubeClient.Get(ctx, client.ObjectKeyFromObject(inFlightJob), new(batchv1.Job))
+	assert.True(t, apierrors.IsNotFound(err), "stale archive Job must be deleted on wake")
+
+	err = kubeClient.Get(ctx, client.ObjectKeyFromObject(credsSecret), new(corev1.Secret))
+	assert.True(t, apierrors.IsNotFound(err), "archive creds Secret must be deleted when cancelling archive Job")
+
+	err = kubeClient.Get(ctx, key, new(corev1.Pod))
+	assert.True(t, apierrors.IsNotFound(err), "runtime Pod must wait until archive Job is gone")
+
+	// Second reconcile now proceeds to create the runtime Pod cleanly.
+	_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	pod := new(corev1.Pod)
+	require.NoError(t, kubeClient.Get(ctx, key, pod))
+	assert.Equal(t, workspace.Name, pod.Name)
+}
+
+func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
+	t.Parallel()
+
+	workspace := &workspacesv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "env-ws",
+			Namespace: testNamespace,
+		},
+	}
+	cfg := StorageArchiveConfig{
+		Endpoint:   "http://s3.example.com:9000/",
+		KopiaImage: "kopia/kopia:0.22.3",
+	}
+
+	job := buildArchivePushJob(workspace, "workspace-env-ws-home", cfg, "my-bucket", "us-east-2", "cluster/ns/env-ws")
+	require.NotNil(t, job.Spec.ActiveDeadlineSeconds)
+	assert.Equal(t, archiveJobActiveDeadlineSeconds, *job.Spec.ActiveDeadlineSeconds)
+
+	c := job.Spec.Template.Spec.Containers[0]
+	envMap := make(map[string]string, len(c.Env))
+	for _, e := range c.Env {
+		envMap[e.Name] = e.Value
+	}
+	assert.Equal(t, "my-bucket", envMap["ARCHIVE_BUCKET"])
+	assert.Equal(t, "us-east-2", envMap["ARCHIVE_REGION"])
+	assert.Equal(t, "cluster/ns/env-ws/", envMap["ARCHIVE_PREFIX"])
+	assert.Equal(t, "s3.example.com:9000", envMap["ARCHIVE_ENDPOINT"])
+	assert.Equal(t, "true", envMap["ARCHIVE_DISABLE_TLS"])
+
+	pod := &corev1.Pod{}
+	injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
+		bucket:     "my-bucket",
+		region:     "us-east-2",
+		endpoint:   "http://s3.example.com:9000/",
+		prefix:     "cluster/ns/env-ws",
+		snapshotID: "snap-abc123",
+		secretName: archiveCredsSecretName(workspace),
+		kopiaImage: "kopia/kopia:0.22.3",
+	})
+	require.Len(t, pod.Spec.InitContainers, 1)
+	initEnv := make(map[string]string, len(pod.Spec.InitContainers[0].Env))
+	for _, e := range pod.Spec.InitContainers[0].Env {
+		initEnv[e.Name] = e.Value
+	}
+	assert.Equal(t, "snap-abc123", initEnv["ARCHIVE_SNAPSHOT_ID"])
+}

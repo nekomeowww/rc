@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/samber/lo"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -131,6 +132,9 @@ type resolvedWorkspace struct {
 	storage               workspacesv1alpha1.PersistentStorageSpec
 	sourceClaimName       string
 	homeClaimName         string
+	homeClaimMissing      bool
+	restoreArchive        *archiveRestorePlan
+	storageArchiveStatus  *workspacesv1alpha1.WorkspaceStorageArchiveStatus
 	volumeMounts          []corev1.VolumeMount
 	volumes               []corev1.Volume
 	hotMounts             []hotWorktreeMount
@@ -245,6 +249,11 @@ type WorkspaceReconciler struct {
 	// Docker holds the cluster-level settings for Workspaces that enable
 	// spec.docker. Empty disables Docker Workspaces.
 	Docker DockerConfig
+	// StorageArchive holds cluster-level defaults for S3 kopia archiving.
+	StorageArchive StorageArchiveConfig
+	// StorageArchiveClient mints scoped STS credentials and cleans up S3
+	// prefixes on Workspace deletion.
+	StorageArchiveClient StorageArchiveClient
 	// Metrics records OpenTelemetry Workspace lifecycle metrics when non-nil.
 	Metrics *metrics.WorkspaceMetrics
 	// Clock supplies the current time for status timestamps and transition
@@ -264,6 +273,7 @@ type WorkspaceReconciler struct {
 // +kubebuilder:rbac:groups=repositories.rc.ayaka.io,resources=repositories,verbs=get;list;watch
 // +kubebuilder:rbac:groups=repositories.rc.ayaka.io,resources=worktrees,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims;pods;serviceaccounts;configmaps;secrets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods/exec;pods/log;pods/portforward,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods/resize,verbs=update;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=get;list;watch
@@ -335,118 +345,125 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 		resolved.homeClaimName = claimName
 
-		if home == nil && workspace.Status.HomeVolumeClaimName != "" {
-			// A recorded home is durable creation evidence. Recreating it would
-			// silently replace home state and transcripts with an empty or newer clone.
-			message := fmt.Sprintf("Workspace home PVC %s is missing; restore it or recreate the Workspace", claimName)
-			resolved.setStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message)
+		archived := isStorageArchived(workspace)
+		if home == nil && archived && workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
+			// Home PVC was intentionally deleted after verified S3 archiving.
+			resolved.homeClaimMissing = true
+			resolved.setStorage(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
+		} else {
+			if home == nil && workspace.Status.HomeVolumeClaimName != "" && !archived {
+				// A recorded home is durable creation evidence. Recreating it would
+				// silently replace home state and transcripts with an empty or newer clone.
+				message := fmt.Sprintf("Workspace home PVC %s is missing; restore it or recreate the Workspace", claimName)
+				resolved.setStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message)
 
-			return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message)
-		}
-
-		if home == nil {
-			retryKey := admissionRetryKey(workspace, admissionObjectHome)
-			if retryAfter, pending := r.admissionRetries.pending(retryKey); pending {
-				return ctrl.Result{RequeueAfter: retryAfter}, nil
+				return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message)
 			}
 
-			resolved.setStorage(metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning")
-
-			home = workspaceHomeVolumeClaim(workspace, resolved)
-
-			err := controllerutil.SetControllerReference(workspace, home, r.Scheme)
-			if err != nil {
-				return ctrl.Result{}, fmt.Errorf("set Workspace owner on home PersistentVolumeClaim: %w", err)
-			}
-
-			err = r.Create(ctx, home)
-			if err != nil {
-				if !admissionRejected(err) {
-					return ctrl.Result{}, fmt.Errorf("create Workspace home PersistentVolumeClaim: %w", err)
+			if home == nil {
+				retryKey := admissionRetryKey(workspace, admissionObjectHome)
+				if retryAfter, pending := r.admissionRetries.pending(retryKey); pending {
+					return ctrl.Result{RequeueAfter: retryAfter}, nil
 				}
 
-				message := admissionRejectionMessage("Workspace home PersistentVolumeClaim", err)
-				log.Info("API server rejected Workspace home PersistentVolumeClaim", "name", home.Name, "message", err.Error())
-				resolved.setStorage(metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message)
-				// A recorded home name is creation evidence; a missing recorded
-				// home is reported as lost. Record it only once the PVC exists.
-				resolved.homeClaimName = ""
+				resolved.setStorage(metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning")
 
-				return ctrl.Result{RequeueAfter: r.admissionRetries.record(retryKey)}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message)
-			}
+				home = workspaceHomeVolumeClaim(workspace, resolved)
 
-			r.admissionRetries.clear(retryKey)
-			log.Info("Created Workspace home PersistentVolumeClaim", "name", home.Name)
-
-			return ctrl.Result{}, r.reportHomeProvisioning(ctx, workspace, resolved)
-		}
-		// A home holds the Home environment it was created from, so another
-		// Home environment cannot take it over.
-		if rej, ok := asPlanRejection(planHomeEnvironmentMatch(home, resolved)); ok {
-			return r.publishPlanRejection(ctx, req.NamespacedName, nil, rej)
-		}
-		// The home records the image and revision it was created from. It is
-		// the creation evidence when status has not recorded them yet, including
-		// a home cloned before status.environments existed.
-		unpinned := resolved.environment != "" && !lo.ContainsBy(workspace.Status.Environments, func(pinned workspacesv1alpha1.PinnedEnvironment) bool {
-			return pinned.Name == resolved.environment
-		})
-		if (workspace.Status.RuntimeImage == "" || unpinned) && home.Annotations[workspaceImageAnnotation] != "" {
-			resolved.image = home.Annotations[workspaceImageAnnotation]
-
-			revision, parseErr := strconv.ParseInt(home.Annotations[workspaceRevisionAnnotation], 10, 64)
-			if parseErr == nil {
-				resolved.revision = revision
-			}
-
-			if resolved.environment != "" {
-				resolved.materialization = workspacesv1alpha1.EnvironmentMaterializationClone
-				if home.Spec.DataSource == nil {
-					resolved.materialization = workspacesv1alpha1.EnvironmentMaterializationImage
+				err := controllerutil.SetControllerReference(workspace, home, r.Scheme)
+				if err != nil {
+					return ctrl.Result{}, fmt.Errorf("set Workspace owner on home PersistentVolumeClaim: %w", err)
 				}
 
-				environment, _ := lo.Find(resolved.environments, func(environment workspacesv1alpha1.WorkspaceEnvironment) bool {
-					return environment.Name == resolved.environment
-				})
-				current, _ := environmentRevision(&environment, environment.Status.CurrentRevision)
-				resolved.outdated = resolved.revision != current.Revision || resolved.image != homeImage(&environment, current, resolved.runtime.OS())
+				err = r.Create(ctx, home)
+				if err != nil {
+					if !admissionRejected(err) {
+						return ctrl.Result{}, fmt.Errorf("create Workspace home PersistentVolumeClaim: %w", err)
+					}
+
+					message := admissionRejectionMessage("Workspace home PersistentVolumeClaim", err)
+					log.Info("API server rejected Workspace home PersistentVolumeClaim", "name", home.Name, "message", err.Error())
+					resolved.setStorage(metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message)
+					// A recorded home name is creation evidence; a missing recorded
+					// home is reported as lost. Record it only once the PVC exists.
+					resolved.homeClaimName = ""
+
+					return ctrl.Result{RequeueAfter: r.admissionRetries.record(retryKey)}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message)
+				}
+
+				r.admissionRetries.clear(retryKey)
+				log.Info("Created Workspace home PersistentVolumeClaim", "name", home.Name)
+
+				return ctrl.Result{}, r.reportHomeProvisioning(ctx, workspace, resolved)
+			}
+			// A home holds the Home environment it was created from, so another
+			// Home environment cannot take it over.
+			if rej, ok := asPlanRejection(planHomeEnvironmentMatch(home, resolved)); ok {
+				return r.publishPlanRejection(ctx, req.NamespacedName, nil, rej)
+			}
+			// The home records the image and revision it was created from. It is
+			// the creation evidence when status has not recorded them yet, including
+			// a home cloned before status.environments existed.
+			unpinned := resolved.environment != "" && !lo.ContainsBy(workspace.Status.Environments, func(pinned workspacesv1alpha1.PinnedEnvironment) bool {
+				return pinned.Name == resolved.environment
+			})
+			if (workspace.Status.RuntimeImage == "" || unpinned) && home.Annotations[workspaceImageAnnotation] != "" {
+				resolved.image = home.Annotations[workspaceImageAnnotation]
+
+				revision, parseErr := strconv.ParseInt(home.Annotations[workspaceRevisionAnnotation], 10, 64)
+				if parseErr == nil {
+					resolved.revision = revision
+				}
+
+				if resolved.environment != "" {
+					resolved.materialization = workspacesv1alpha1.EnvironmentMaterializationClone
+					if home.Spec.DataSource == nil {
+						resolved.materialization = workspacesv1alpha1.EnvironmentMaterializationImage
+					}
+
+					environment, _ := lo.Find(resolved.environments, func(environment workspacesv1alpha1.WorkspaceEnvironment) bool {
+						return environment.Name == resolved.environment
+					})
+					current, _ := environmentRevision(&environment, environment.Status.CurrentRevision)
+					resolved.outdated = resolved.revision != current.Revision || resolved.image != homeImage(&environment, current, resolved.runtime.OS())
+				}
+			}
+
+			if home.Status.Phase != corev1.ClaimBound {
+				failureReason, failureMessage, failureErr := r.persistentVolumeClaimFailure(ctx, home)
+				if failureErr != nil {
+					return ctrl.Result{}, failureErr
+				} else if failureReason != "" {
+					resolved.setStorage(metav1.ConditionFalse, failureReason, failureMessage)
+					return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, failureReason, failureMessage)
+				}
+
+				waitForConsumer, err := bindsOnFirstConsumer(ctx, r.APIReader, home)
+				if err != nil {
+					return ctrl.Result{}, err
+				} else if waitForConsumer {
+					// WaitForFirstConsumer StorageClasses (such as TopoLVM or local-path)
+					// bind only once a Pod mounts the claim; proceed so the runtime Pod
+					// can be created and trigger binding.
+					resolved.setStorage(metav1.ConditionFalse, "WaitingForFirstConsumer", fmt.Sprintf("Workspace home PVC %s is waiting for a consumer Pod to bind", home.Name))
+				} else {
+					resolved.setStorage(metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning")
+
+					return ctrl.Result{}, r.reportHomeProvisioning(ctx, workspace, resolved)
+				}
+			} else {
+				resolved.setStorage(metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, fmt.Sprintf("Workspace home PVC %s is bound", home.Name))
+
+				capacity, resizeCond, resizeErr := reconcilePersistentVolumeClaimSize(ctx, r.Client, home, resolved.storage.Size)
+				if resizeErr != nil {
+					return ctrl.Result{}, resizeErr
+				}
+
+				resolved.homeStorageCapacity = capacity
+				resolved.storageResizing = resizeCond
+				resolved.storageResizingEvaluated = true
 			}
 		}
-
-		if home.Status.Phase != corev1.ClaimBound {
-			failureReason, failureMessage, failureErr := r.persistentVolumeClaimFailure(ctx, home)
-			if failureErr != nil {
-				return ctrl.Result{}, failureErr
-			} else if failureReason != "" {
-				resolved.setStorage(metav1.ConditionFalse, failureReason, failureMessage)
-				return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, failureReason, failureMessage)
-			}
-			// Report a class that would wait forever instead of Provisioning.
-			unsupported, err := bindsOnFirstConsumer(ctx, r.APIReader, home)
-			if err != nil {
-				return ctrl.Result{}, err
-			} else if unsupported {
-				message := fmt.Sprintf("StorageClass %s binds a volume only when a Pod uses it (WaitForFirstConsumer); recreate the Workspace with a StorageClass that binds immediately", *home.Spec.StorageClassName)
-				resolved.setStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonWaitForFirstConsumerUnsupported, message)
-
-				return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.ReasonWaitForFirstConsumerUnsupported, message)
-			}
-
-			resolved.setStorage(metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning")
-
-			return ctrl.Result{}, r.reportHomeProvisioning(ctx, workspace, resolved)
-		}
-
-		resolved.setStorage(metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, fmt.Sprintf("Workspace home PVC %s is bound", home.Name))
-
-		capacity, resizeCond, resizeErr := reconcilePersistentVolumeClaimSize(ctx, r.Client, home, resolved.storage.Size)
-		if resizeErr != nil {
-			return ctrl.Result{}, resizeErr
-		}
-
-		resolved.homeStorageCapacity = capacity
-		resolved.storageResizing = resizeCond
-		resolved.storageResizingEvaluated = true
 	}
 
 	resolved, err = r.resolveWorkspaceDependencies(ctx, workspace, resolved)
@@ -600,10 +617,31 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 		}
 
+		removedHold, err := r.deleteArchiveHoldPod(ctx, workspace)
+		if err != nil {
+			return ctrl.Result{}, err
+		} else if !removedHold {
+			return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Stopping warm-suspend hold Pod before wake")
+		}
+
+		if archiveEnabled(workspace) {
+			removedJob, err := r.deleteArchivePushJob(ctx, workspace)
+			if err != nil {
+				return ctrl.Result{}, err
+			} else if !removedJob {
+				return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Cancelling in-flight archive Job before wake")
+			}
+		}
+
+		if err := r.prepareArchiveRestore(ctx, workspace, resolved); err != nil {
+			return ctrl.Result{}, err
+		}
+
 		pod, err = workspaceRuntimePod(workspace, resolved)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		injectArchiveRestoreInitContainer(pod, resolved.restoreArchive)
 
 		err = controllerutil.SetControllerReference(workspace, pod, r.Scheme)
 		if err != nil {
@@ -671,7 +709,20 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if lost {
 		// A Worktree this runtime already writes is held by someone else: stop
 		// writing before anything else. This cannot happen through admission.
-		if resolved.runtime.OS() == corev1.Linux {
+		if archiveEnabled(workspace) {
+		if err := r.deleteArchiveCredsSecret(ctx, workspace); err != nil {
+			return ctrl.Result{}, err
+		}
+		resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+			State: workspacesv1alpha1.WorkspaceStorageArchiveStateActive,
+		}
+		if workspace.Status.StorageArchive != nil {
+			resolved.storageArchiveStatus.SnapshotID = workspace.Status.StorageArchive.SnapshotID
+			resolved.storageArchiveStatus.ArchivedAt = workspace.Status.StorageArchive.ArchivedAt
+		}
+	}
+
+	if resolved.runtime.OS() == corev1.Linux {
 			removed, err := r.removeHotMounts(ctx, workspace)
 			if err != nil {
 				return ctrl.Result{}, err
@@ -768,6 +819,19 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return result, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Workspace runtime Pod is starting")
 	}
 
+	if archiveEnabled(workspace) {
+		if err := r.deleteArchiveCredsSecret(ctx, workspace); err != nil {
+			return ctrl.Result{}, err
+		}
+		resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+			State: workspacesv1alpha1.WorkspaceStorageArchiveStateActive,
+		}
+		if workspace.Status.StorageArchive != nil {
+			resolved.storageArchiveStatus.SnapshotID = workspace.Status.StorageArchive.SnapshotID
+			resolved.storageArchiveStatus.ArchivedAt = workspace.Status.StorageArchive.ArchivedAt
+		}
+	}
+
 	if resolved.runtime.OS() == corev1.Linux {
 		reason, message, err := r.admitWorktreeMounts(ctx, workspace, resolved.worktreeMounts, worktreeModes(resolved))
 		if err != nil {
@@ -832,6 +896,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.ConfigMap{}).
+		Owns(&batchv1.Job{}).
 		Watches(&workspacesv1alpha1.WorkspaceExec{}, handler.EnqueueRequestsFromMapFunc(workspaceForProcess)).
 		Watches(&workspacesv1alpha1.WorkspaceEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForEnvironment)).
 		Watches(&repositoriesv1alpha1.Worktree{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForWorktree)).
@@ -943,6 +1008,10 @@ func (r *WorkspaceReconciler) finalizeWorkspace(ctx context.Context, workspace *
 
 	err = r.releaseClaims(ctx, workspace)
 	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if err := r.cleanupWorkspaceArchive(ctx, workspace); err != nil {
 		return ctrl.Result{}, err
 	}
 	// Another finalizer may keep the object after ours is gone; do not leave a
@@ -1868,6 +1937,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 	if resolved != nil {
 		current.Status.DataPlane = resolved.dataPlaneStatus
 		applyDockerStatus(current, resolved)
+		applyStorageArchiveStatus(current, resolved)
 	}
 
 	if current.Spec.OS == rcplatform.Darwin {

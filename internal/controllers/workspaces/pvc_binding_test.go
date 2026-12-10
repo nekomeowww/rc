@@ -39,22 +39,25 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
-func TestWorkspaceHomeReportsWaitForFirstConsumer(t *testing.T) {
+func TestWorkspaceHomeWaitForFirstConsumer(t *testing.T) {
 	t.Parallel()
 
 	for _, test := range []struct {
 		name      string
 		mode      storagev1.VolumeBindingMode
+		wantPod   bool
 		wantState string
 	}{
 		{
-			name:      "WaitForFirstConsumerReportsUnsupported",
+			name:      "WaitForFirstConsumerCreatesRuntimePod",
 			mode:      storagev1.VolumeBindingWaitForFirstConsumer,
-			wantState: workspacesv1alpha1.ReasonWaitForFirstConsumerUnsupported,
+			wantPod:   true,
+			wantState: "WaitingForFirstConsumer",
 		},
 		{
 			name:      "ImmediateWaitsForBound",
 			mode:      storagev1.VolumeBindingImmediate,
+			wantPod:   false,
 			wantState: "Provisioning",
 		},
 	} {
@@ -118,7 +121,11 @@ func TestWorkspaceHomeReportsWaitForFirstConsumer(t *testing.T) {
 			}
 
 			err := kubeClient.Get(ctx, key, new(corev1.Pod))
-			requirements.True(apierrors.IsNotFound(err), "create the runtime only after the home volume binds")
+			if test.wantPod {
+				requirements.NoError(err, "create the runtime Pod so WaitForFirstConsumer binds the home volume")
+			} else {
+				requirements.True(apierrors.IsNotFound(err), "create the runtime only after an Immediate home volume binds")
+			}
 			requirements.NoError(kubeClient.Get(ctx, key, workspace))
 			storage := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.ConditionStorageReady)
 			requirements.NotNil(storage)

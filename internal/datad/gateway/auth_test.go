@@ -214,4 +214,19 @@ func TestGRPCAuthCircuitBreaker(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, testSSHWorkspace, res.Workspace)
 	})
+
+	t.Run("nil receiver fails closed without panicking", func(t *testing.T) {
+		t.Parallel()
+
+		var auth *gateway.GRPCDataPlaneAuthenticator
+
+		_, err := auth.AuthenticateSSH(t.Context(), gateway.SSHAuthRequest{})
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+
+		_, err = auth.AuthenticateExecd(t.Context(), gateway.ExecdAuthRequest{})
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+
+		_, err = auth.AuthenticateE2B(t.Context(), gateway.E2BAuthRequest{})
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+	})
 }

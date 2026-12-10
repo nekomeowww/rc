@@ -29,7 +29,7 @@ import (
 const (
 	testArchiveStorageClass = "topolvm-thin"
 	testArchiveProvisioner  = "topolvm.io"
-	testArchiveCluster      = "dev-use2"
+	testArchiveCluster      = "example-cluster"
 	testArchiveRegion       = "us-east-2"
 	testArchiveKind         = "Workspace"
 )
@@ -150,7 +150,7 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 		RunnerImage: testRunnerImage,
 		Clock:       clk,
 		StorageArchive: StorageArchiveConfig{
-			ClusterName:        "dev-use2",
+			ClusterName:        testArchiveCluster,
 			DefaultBucket:      "example-workspace-archives",
 			DefaultRegion:      "us-east-2",
 			RepoPasswordSecret: "test-hmac-secret",
@@ -185,10 +185,13 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveHoldPodName(workspace)}, new(corev1.Pod))
+		assert.True(t, apierrors.IsNotFound(err), "warm-suspend hold Pod must be deleted before running archive Job")
+
 		job := new(batchv1.Job)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveJobName(workspace)}, job))
 		assert.Equal(t, "true", job.Spec.Template.Annotations[karpenterDoNotDisruptKey])
-		assert.Contains(t, archiveClient.mintedPrefixes, "dev-use2/"+testNamespace+"/"+workspace.Name)
+		assert.Contains(t, archiveClient.mintedPrefixes, testArchiveCluster+"/"+testNamespace+"/"+workspace.Name)
 
 		secret := new(corev1.Secret)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}, secret))
@@ -235,6 +238,7 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 		require.NotEmpty(t, pod.Spec.InitContainers)
 		assert.Equal(t, archiveRestoreInitName, pod.Spec.InitContainers[0].Name)
 		assert.NotEmpty(t, pod.Spec.InitContainers[0].EnvFrom, "restore initContainer mounts temporary STS Secret")
+		require.NotEmpty(t, pod.Spec.Containers, "runtime Pod must have at least one main container")
 
 		for _, c := range pod.Spec.Containers {
 			for _, ef := range c.EnvFrom {
@@ -254,7 +258,7 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 			require.NoError(t, err)
 		}
 
-		assert.Contains(t, archiveClient.deletedPrefixes, "dev-use2/"+testNamespace+"/"+workspace.Name)
+		assert.Contains(t, archiveClient.deletedPrefixes, testArchiveCluster+"/"+testNamespace+"/"+workspace.Name)
 	}
 }
 
@@ -485,7 +489,14 @@ func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
 		KopiaImage: "kopia/kopia:0.22.3",
 	}
 
-	job := buildArchivePushJob(workspace, "workspace-env-ws-home", cfg, "my-bucket", testArchiveRegion, "cluster/ns/env-ws")
+	target := archiveTarget{
+		bucket:   "my-bucket",
+		region:   testArchiveRegion,
+		prefix:   "cluster/ns/env-ws",
+		endpoint: "http://s3.example.com:9000/",
+	}
+
+	job := buildArchivePushJob(workspace, "workspace-env-ws-home", cfg, target)
 	require.NotNil(t, job.Spec.ActiveDeadlineSeconds)
 	assert.Equal(t, archiveJobActiveDeadlineSeconds, *job.Spec.ActiveDeadlineSeconds)
 
@@ -502,13 +513,12 @@ func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
 	assert.Equal(t, "s3.example.com:9000", envMap["ARCHIVE_ENDPOINT"])
 	assert.Equal(t, "true", envMap["ARCHIVE_DISABLE_TLS"])
 
+	restoreTarget := target
+	restoreTarget.snapshotID = "snap-abc123"
+
 	pod := &corev1.Pod{}
 	injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
-		bucket:     "my-bucket",
-		region:     testArchiveRegion,
-		endpoint:   "http://s3.example.com:9000/",
-		prefix:     "cluster/ns/env-ws",
-		snapshotID: "snap-abc123",
+		target:     restoreTarget,
 		secretName: archiveCredsSecretName(workspace),
 		kopiaImage: "kopia/kopia:0.22.3",
 	})

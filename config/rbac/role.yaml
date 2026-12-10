@@ -172,6 +172,7 @@ rules:
   - storageclasses
   verbs:
   - get
+  - list
 - apiGroups:
   - workspaces.rc.ayaka.io
   resources:

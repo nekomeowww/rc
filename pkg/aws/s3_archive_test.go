@@ -8,10 +8,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStaticS3ArchiveClientMintScopedCredentials(t *testing.T) {
+func TestNewS3ArchiveClientWithStaticCredentials(t *testing.T) {
 	t.Parallel()
 
-	client, err := NewStaticS3ArchiveClient(context.Background(), "garage", "http://s3.example.com:9000", "AKIAEXAMPLE", "secret-example")
+	client, err := NewS3ArchiveClient(
+		context.Background(),
+		WithRegion("garage"),
+		WithEndpoint("http://s3.example.com:9000"),
+		WithStaticCredentials("AKIAEXAMPLE", "secret-example"),
+	)
 	require.NoError(t, err)
 
 	creds, err := client.MintScopedCredentials(context.Background(), "default", "cluster/ns/ws")
@@ -19,6 +24,15 @@ func TestStaticS3ArchiveClientMintScopedCredentials(t *testing.T) {
 	assert.Equal(t, "AKIAEXAMPLE", creds.AccessKeyID)
 	assert.Equal(t, "secret-example", creds.SecretAccessKey)
 	assert.Empty(t, creds.SessionToken)
+}
+
+func TestBuildPrefixSessionPolicy(t *testing.T) {
+	t.Parallel()
+
+	raw, err := buildPrefixSessionPolicy("example-bucket", "cluster/ns/ws")
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "arn:aws:s3:::example-bucket/cluster/ns/ws/*")
+	assert.Contains(t, string(raw), "cluster/ns/ws/*")
 }
 
 func TestSanitizeSessionName(t *testing.T) {

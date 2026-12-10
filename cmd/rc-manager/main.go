@@ -252,27 +252,16 @@ func runManager(mgrOpts Options, zapOpts zap.Options) error {
 		}
 	}
 
-	archiveConfig := workspacescontroller.StorageArchiveConfigFromEnv()
+	archiveConfig, err := workspacescontroller.LoadStorageArchiveConfigFromEnv()
+	if err != nil {
+		setupLog.Error(err, "Invalid storage archive configuration")
+		os.Exit(1)
+	}
 
-	var archiveClient workspacescontroller.StorageArchiveClient
-	if archiveConfig.AccessRoleARN != "" {
-		archiveClient, err = workspacescontroller.NewAWSStorageArchiveClient(context.Background(), archiveConfig.DefaultRegion, archiveConfig.AccessRoleARN)
-		if err != nil {
-			setupLog.Error(err, "Unable to initialize AWS storage archive client")
-			os.Exit(1)
-		}
-	} else if archiveConfig.StaticAccessKeyID != "" && archiveConfig.StaticSecretAccessKey != "" {
-		archiveClient, err = workspacescontroller.NewStaticStorageArchiveClient(
-			context.Background(),
-			archiveConfig.DefaultRegion,
-			archiveConfig.Endpoint,
-			archiveConfig.StaticAccessKeyID,
-			archiveConfig.StaticSecretAccessKey,
-		)
-		if err != nil {
-			setupLog.Error(err, "Unable to initialize static S3 storage archive client")
-			os.Exit(1)
-		}
+	archiveClient, err := archiveConfig.NewClient(context.Background())
+	if err != nil {
+		setupLog.Error(err, "Unable to initialize storage archive client")
+		os.Exit(1)
 	}
 
 	err = reconcilex.RegisterAll(

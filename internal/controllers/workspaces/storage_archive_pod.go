@@ -1,8 +1,6 @@
 package workspaces
 
 import (
-	"strings"
-
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -14,8 +12,7 @@ import (
 const (
 	archiveJobActiveDeadlineSeconds = int64(1800)
 
-	archivePushScript = `set -eu
-set -- --override-hostname=workspace --override-username=rc --no-check-for-updates \
+	kopiaConnectPreamble = `set -- --override-hostname=workspace --override-username=rc --no-check-for-updates \
   --bucket="$ARCHIVE_BUCKET" --region="$ARCHIVE_REGION" --prefix="$ARCHIVE_PREFIX"
 if [ -n "${ARCHIVE_ENDPOINT:-}" ]; then
   set -- "$@" --endpoint="$ARCHIVE_ENDPOINT"
@@ -23,7 +20,9 @@ fi
 if [ "${ARCHIVE_DISABLE_TLS:-}" = "true" ]; then
   set -- "$@" --disable-tls
 fi
-kopia repository connect s3 "$@" || kopia repository create s3 "$@"
+`
+
+	archivePushScript = "set -eu\n" + kopiaConnectPreamble + `kopia repository connect s3 "$@" || kopia repository create s3 "$@"
 kopia policy set --global \
   --compression=zstd-fastest \
   --keep-latest=2 \
@@ -48,15 +47,7 @@ fi
 if [ -f "$ARCHIVE_RESTORE_MARKER" ]; then
   exit 0
 fi
-set -- --override-hostname=workspace --override-username=rc --no-check-for-updates \
-  --bucket="$ARCHIVE_BUCKET" --region="$ARCHIVE_REGION" --prefix="$ARCHIVE_PREFIX"
-if [ -n "${ARCHIVE_ENDPOINT:-}" ]; then
-  set -- "$@" --endpoint="$ARCHIVE_ENDPOINT"
-fi
-if [ "${ARCHIVE_DISABLE_TLS:-}" = "true" ]; then
-  set -- "$@" --disable-tls
-fi
-kopia repository connect s3 "$@"
+` + kopiaConnectPreamble + `kopia repository connect s3 "$@"
 snap_id="${ARCHIVE_SNAPSHOT_ID:-}"
 if [ -z "$snap_id" ] || [ "$snap_id" = "latest" ]; then
   snap_id="$(kopia snapshot list --all --json | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | tail -n 1)"
@@ -68,25 +59,8 @@ touch "$ARCHIVE_RESTORE_MARKER"
 `
 )
 
-func normalizeArchiveEndpoint(endpoint string, disableTLS bool) (string, bool) {
-	tlsDisabled := disableTLS
-	if endpoint == "" {
-		return "", tlsDisabled
-	}
-
-	ep := endpoint
-	if trimmed, ok := strings.CutPrefix(ep, "http://"); ok {
-		ep = trimmed
-		tlsDisabled = true
-	} else {
-		ep = strings.TrimPrefix(ep, "https://")
-	}
-
-	return strings.TrimRight(ep, "/"), tlsDisabled
-}
-
-func kopiaTargetEnv(bucket, region, prefix, endpoint string, disableTLS bool, snapshotID string) []corev1.EnvVar {
-	host, tlsDisabled := normalizeArchiveEndpoint(endpoint, disableTLS)
+func (t archiveTarget) kopiaEnv() []corev1.EnvVar {
+	host, tlsDisabled := t.normalizedEndpoint()
 
 	env := []corev1.EnvVar{
 		{
@@ -107,15 +81,15 @@ func kopiaTargetEnv(bucket, region, prefix, endpoint string, disableTLS bool, sn
 		},
 		{
 			Name:  "ARCHIVE_BUCKET",
-			Value: bucket,
+			Value: t.bucket,
 		},
 		{
 			Name:  "ARCHIVE_REGION",
-			Value: region,
+			Value: t.region,
 		},
 		{
 			Name:  "ARCHIVE_PREFIX",
-			Value: prefix + "/",
+			Value: t.prefix + "/",
 		},
 		{
 			Name:  "ARCHIVE_HOME_DIR",
@@ -140,10 +114,10 @@ func kopiaTargetEnv(bucket, region, prefix, endpoint string, disableTLS bool, sn
 		})
 	}
 
-	if snapshotID != "" {
+	if t.snapshotID != "" {
 		env = append(env, corev1.EnvVar{
 			Name:  "ARCHIVE_SNAPSHOT_ID",
-			Value: snapshotID,
+			Value: t.snapshotID,
 		})
 	}
 
@@ -163,6 +137,37 @@ func kopiaContainerResources() corev1.ResourceRequirements {
 	}
 }
 
+func archivePodMeta(workspace *workspacesv1alpha1.Workspace, name string) metav1.ObjectMeta {
+	return metav1.ObjectMeta{
+		Name:      name,
+		Namespace: workspace.Namespace,
+		Labels: map[string]string{
+			workspaceManagedByLabel: workspace.Name,
+		},
+		Annotations: map[string]string{
+			karpenterDoNotDisruptKey: hotMountLabelValue,
+		},
+	}
+}
+
+func archiveHomeVolume(homeClaimName string, readOnly bool) corev1.Volume {
+	return corev1.Volume{
+		Name: archiveHomeVolumeName,
+		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+			ClaimName: homeClaimName,
+			ReadOnly:  readOnly,
+		},
+	}
+}
+
+func archiveHomeMount(readOnly bool) corev1.VolumeMount {
+	return corev1.VolumeMount{
+		Name:      archiveHomeVolumeName,
+		MountPath: archiveHomeMountPath,
+		ReadOnly:  readOnly,
+	}
+}
+
 func buildArchiveHoldPod(
 	workspace *workspacesv1alpha1.Workspace,
 	homeClaimName string,
@@ -171,14 +176,7 @@ func buildArchiveHoldPod(
 	gracePeriod := int64(0)
 
 	return &corev1.Pod{
-		Name:      archiveHoldPodName(workspace),
-		Namespace: workspace.Namespace,
-		Labels: map[string]string{
-			workspaceManagedByLabel: workspace.Name,
-		},
-		Annotations: map[string]string{
-			karpenterDoNotDisruptKey: hotMountLabelValue,
-		},
+		ObjectMeta: archivePodMeta(workspace, archiveHoldPodName(workspace)),
 		Spec: corev1.PodSpec{
 			RestartPolicy:                 corev1.RestartPolicyAlways,
 			TerminationGracePeriodSeconds: &gracePeriod,
@@ -200,24 +198,10 @@ func buildArchiveHoldPod(
 							corev1.ResourceMemory: resource.MustParse("16Mi"),
 						},
 					},
-					VolumeMounts: []corev1.VolumeMount{
-						{
-							Name:      archiveHomeVolumeName,
-							MountPath: archiveHomeMountPath,
-							ReadOnly:  true,
-						},
-					},
+					VolumeMounts: []corev1.VolumeMount{archiveHomeMount(true)},
 				},
 			},
-			Volumes: []corev1.Volume{
-				{
-					Name: archiveHomeVolumeName,
-					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-						ClaimName: homeClaimName,
-						ReadOnly:  true,
-					},
-				},
-			},
+			Volumes: []corev1.Volume{archiveHomeVolume(homeClaimName, true)},
 		},
 	}
 }
@@ -226,10 +210,12 @@ func buildArchivePushJob(
 	workspace *workspacesv1alpha1.Workspace,
 	homeClaimName string,
 	cfg StorageArchiveConfig,
-	bucket, region, prefix string,
+	target archiveTarget,
 ) *batchv1.Job {
 	backoffLimit := int32(2)
 	activeDeadline := archiveJobActiveDeadlineSeconds
+	pushTarget := target
+	pushTarget.snapshotID = ""
 
 	return &batchv1.Job{
 		Name:      archiveJobName(workspace),
@@ -241,14 +227,7 @@ func buildArchivePushJob(
 			BackoffLimit:          &backoffLimit,
 			ActiveDeadlineSeconds: &activeDeadline,
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{
-						workspaceManagedByLabel: workspace.Name,
-					},
-					Annotations: map[string]string{
-						karpenterDoNotDisruptKey: hotMountLabelValue,
-					},
-				},
+				ObjectMeta: archivePodMeta(workspace, ""),
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyOnFailure,
 					AutomountServiceAccountToken: boolPointer(false),
@@ -260,7 +239,7 @@ func buildArchivePushJob(
 							Name:      "kopia-archive",
 							Image:     cfg.kopiaImage(),
 							Command:   []string{"/bin/sh", "-c", archivePushScript},
-							Env:       kopiaTargetEnv(bucket, region, prefix, cfg.Endpoint, cfg.DisableTLS, ""),
+							Env:       pushTarget.kopiaEnv(),
 							Resources: kopiaContainerResources(),
 							EnvFrom: []corev1.EnvFromSource{
 								{
@@ -269,24 +248,10 @@ func buildArchivePushJob(
 									},
 								},
 							},
-							VolumeMounts: []corev1.VolumeMount{
-								{
-									Name:      archiveHomeVolumeName,
-									MountPath: archiveHomeMountPath,
-									ReadOnly:  true,
-								},
-							},
+							VolumeMounts: []corev1.VolumeMount{archiveHomeMount(true)},
 						},
 					},
-					Volumes: []corev1.Volume{
-						{
-							Name: archiveHomeVolumeName,
-							PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-								ClaimName: homeClaimName,
-								ReadOnly:  true,
-							},
-						},
-					},
+					Volumes: []corev1.Volume{archiveHomeVolume(homeClaimName, true)},
 				},
 			},
 		},
@@ -302,7 +267,7 @@ func injectArchiveRestoreInitContainer(pod *corev1.Pod, plan *archiveRestorePlan
 		Name:      archiveRestoreInitName,
 		Image:     plan.kopiaImage,
 		Command:   []string{"/bin/sh", "-c", archiveRestoreScript},
-		Env:       kopiaTargetEnv(plan.bucket, plan.region, plan.prefix, plan.endpoint, plan.disableTLS, plan.snapshotID),
+		Env:       plan.target.kopiaEnv(),
 		Resources: kopiaContainerResources(),
 		SecurityContext: &corev1.SecurityContext{
 			AllowPrivilegeEscalation: boolPointer(false),
@@ -317,12 +282,7 @@ func injectArchiveRestoreInitContainer(pod *corev1.Pod, plan *archiveRestorePlan
 				},
 			},
 		},
-		VolumeMounts: []corev1.VolumeMount{
-			{
-				Name:      archiveHomeVolumeName,
-				MountPath: archiveHomeMountPath,
-			},
-		},
+		VolumeMounts: []corev1.VolumeMount{archiveHomeMount(false)},
 	}
 
 	// Prepend before user initializers so restored home files exist first.

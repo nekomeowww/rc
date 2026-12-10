@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.38.0](https://github.com/nekomeowww/rc/compare/v0.37.0...v0.38.0) (2026-12-10)
+
+
+### Features
+
+* **api:** add Workspace storage archive spec, status, and CRD manifests ([#336](https://github.com/nekomeowww/rc/issues/336)) ([95780a1](https://github.com/nekomeowww/rc/commit/95780a1e891f238ad46df176d0bdf180ed13e768))
+* **workspaces:** support WaitForFirstConsumer and S3 kopia storage archiving ([#334](https://github.com/nekomeowww/rc/issues/334)) ([3fb8ff3](https://github.com/nekomeowww/rc/commit/3fb8ff3b37bde5600add6e3537342d19903a9dc4))
+
 ## [0.37.0](https://github.com/nekomeowww/rc/compare/v0.36.1...v0.37.0) (2026-12-10)
 
 

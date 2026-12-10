@@ -11,7 +11,10 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
-const kubeconfigFlagName = "--kubeconfig"
+const (
+	kubeconfigFlagName = "--kubeconfig"
+	contextFlagName    = "--context"
+)
 
 func TestResolveUsesExplicitKubeconfigOverrides(t *testing.T) {
 	t.Parallel()
@@ -41,7 +44,7 @@ func TestResolveUsesExplicitKubeconfigOverrides(t *testing.T) {
 	flags.AddFlags(flagSet)
 	require.NoError(t, flagSet.Parse([]string{
 		kubeconfigFlagName, kubeconfigPath,
-		"--context", contextName,
+		contextFlagName, contextName,
 		"--namespace", "from-flag",
 	}), "parse kubeconfig flags")
 
@@ -91,4 +94,52 @@ func TestResolveRejectsMissingExplicitKubeconfig(t *testing.T) {
 	require.Error(t, err, "an explicit missing path must not fall back")
 	assert.Nil(t, config)
 	assert.Empty(t, namespace)
+}
+
+func TestConnectionArgsIncludesActiveOverridesAndNamespace(t *testing.T) {
+	t.Parallel()
+
+	const (
+		kubeconfigPath = "/tmp/kubeconfig"
+		contextName    = "dev-cluster"
+	)
+
+	flags := NewFlags()
+	flagSet := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	flags.AddFlags(flagSet)
+	require.NoError(t, flagSet.Parse([]string{
+		kubeconfigFlagName,
+		kubeconfigPath,
+		contextFlagName,
+		contextName,
+	}))
+
+	assert.Equal(t, []string{
+		kubeconfigFlagName,
+		kubeconfigPath,
+		contextFlagName,
+		contextName,
+		"-n",
+		"workspace-ns",
+	}, flags.ConnectionArgs("workspace-ns"))
+
+	require.NoError(t, flagSet.Parse([]string{
+		"-n",
+		"flag-ns",
+	}))
+	assert.Equal(t, []string{
+		kubeconfigFlagName,
+		kubeconfigPath,
+		contextFlagName,
+		contextName,
+		"-n",
+		"flag-ns",
+	}, flags.ConnectionArgs("workspace-ns"))
+
+	var nilFlags *Flags
+	assert.Equal(t, []string{
+		"-n",
+		"fallback-ns",
+	}, nilFlags.ConnectionArgs("fallback-ns"))
+	assert.Empty(t, nilFlags.ConnectionArgs(""))
 }

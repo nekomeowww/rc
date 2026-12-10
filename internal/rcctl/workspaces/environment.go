@@ -41,6 +41,7 @@ var excludedCallerEnvironment = map[string]struct{}{
 	"CDPATH":         {}, "CLASSPATH": {}, "FPATH": {}, "GOPATH": {}, "GOROOT": {},
 	"INFOPATH": {}, "MANPATH": {}, "PERL5LIB": {}, "PYTHONHOME": {}, "PYTHONPATH": {},
 	"RUBYLIB": {}, "BUN_INSTALL": {}, "CURL_CA_BUNDLE": {}, "REQUESTS_CA_BUNDLE": {},
+	"OSC7577_TOKEN": {},
 }
 
 var excludedCallerEnvironmentPrefixes = []string{

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.39.0](https://github.com/nekomeowww/rc/compare/v0.38.1...v0.39.0) (2026-12-10)
+
+
+### Features
+
+* **api:** add ActorSpec.Env and ActorExecutor.Endpoint CRD fields ([#339](https://github.com/nekomeowww/rc/issues/339)) ([13f99fc](https://github.com/nekomeowww/rc/commit/13f99fcd61686fe8a3c61a6029452b644df14801))
+* **needy:** reconcile ActorSpec.Env and isolated per-Actor Endpoint Bridge Pods ([#322](https://github.com/nekomeowww/rc/issues/322)) ([8e135af](https://github.com/nekomeowww/rc/commit/8e135af40ef2e7f74e05d0d230efd09d1b51a8ec))
+* **needy:** support host_fs and executor endpoint in profile package ([#340](https://github.com/nekomeowww/rc/issues/340)) ([4643837](https://github.com/nekomeowww/rc/commit/4643837e1ed552578e0c385ff856d00b55df8259))
+
 ## [0.38.1](https://github.com/nekomeowww/rc/compare/v0.38.0...v0.38.1) (2026-12-10)
 
 

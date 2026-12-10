@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -111,6 +112,58 @@ type PersistentStorageSpec struct {
 	// +kubebuilder:validation:Enum=Filesystem
 	// +optional
 	VolumeMode *corev1.PersistentVolumeMode `json:"volumeMode,omitempty"`
+
+	// archive configures incremental S3 archiving (kopia) of the home volume
+	// while the Workspace is suspended.
+	// +optional
+	Archive *StorageArchiveSpec `json:"archive,omitempty"`
+}
+
+// WorkspaceStorageArchiveState reports the archive lifecycle state of a
+// Workspace home volume.
+type WorkspaceStorageArchiveState string
+
+const (
+	WorkspaceStorageArchiveStateActive        WorkspaceStorageArchiveState = "Active"
+	WorkspaceStorageArchiveStateWarmSuspended WorkspaceStorageArchiveState = "WarmSuspended"
+	WorkspaceStorageArchiveStateArchiving     WorkspaceStorageArchiveState = "Archiving"
+	WorkspaceStorageArchiveStateArchived      WorkspaceStorageArchiveState = "Archived"
+	WorkspaceStorageArchiveStateRestoring     WorkspaceStorageArchiveState = "Restoring"
+)
+
+// StorageArchiveSpec configures kopia archiving of a suspended home volume to
+// an object-storage backend.
+type StorageArchiveSpec struct {
+	// enabled turns on warm-suspend hold and kopia archiving for the home volume.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+
+	// afterSuspended is how long a suspended Workspace keeps its local PVC warm
+	// before archiving and deleting the local PVC. Defaults to 1h when omitted;
+	// zero archives immediately on suspend.
+	// +optional
+	AfterSuspended *metav1.Duration `json:"afterSuspended,omitempty"`
+
+	// prefix overrides the object-store key prefix for this Workspace's kopia
+	// repository. When omitted, defaults to "<cluster>/<namespace>/<workspace>".
+	// +optional
+	Prefix string `json:"prefix,omitempty"`
+
+	// s3 configures an AWS S3 or S3-compatible (such as Garage, MinIO, or R2)
+	// archive target. When omitted, cluster-level controller defaults apply.
+	// +optional
+	S3 *S3ArchiveTarget `json:"s3,omitempty"`
+}
+
+// S3ArchiveTarget configures an S3 or S3-compatible archive bucket.
+type S3ArchiveTarget struct {
+	// bucket overrides the controller default S3 bucket.
+	// +optional
+	Bucket string `json:"bucket,omitempty"`
+
+	// region overrides the controller default AWS region for the archive bucket.
+	// +optional
+	Region string `json:"region,omitempty"`
 }
 
 func (storage *PersistentStorageSpec) AccessModesOrDefault() []corev1.PersistentVolumeAccessMode {

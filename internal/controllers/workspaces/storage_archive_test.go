@@ -26,6 +26,14 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
+const (
+	testArchiveStorageClass = "topolvm-thin"
+	testArchiveProvisioner  = "topolvm.io"
+	testArchiveCluster      = "dev-use2"
+	testArchiveRegion       = "us-east-2"
+	testArchiveKind         = "Workspace"
+)
+
 type fakeStorageArchiveClient struct {
 	mintedPrefixes  []string
 	deletedPrefixes []string
@@ -76,17 +84,15 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 
 	mode := storagev1.VolumeBindingWaitForFirstConsumer
 	sc := &storagev1.StorageClass{
-		ObjectMeta:        metav1.ObjectMeta{Name: "topolvm-thin"},
-		Provisioner:       "topolvm.io",
+		Name:              testArchiveStorageClass,
+		Provisioner:       testArchiveProvisioner,
 		VolumeBindingMode: &mode,
 	}
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "arch-ws",
-			Namespace: testNamespace,
-			UID:       types.UID("arch-ws-uid"),
-		},
+		Name:      "arch-ws",
+		Namespace: testNamespace,
+		UID:       types.UID("arch-ws-uid"),
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Image:        testRuntimeImage,
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
@@ -106,17 +112,15 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 	}
 
 	homePVC := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "workspace-arch-ws-home",
-			Namespace: testNamespace,
-			OwnerReferences: []metav1.OwnerReference{
-				{
-					APIVersion: workspacesv1alpha1.GroupVersion.String(),
-					Kind:       "Workspace",
-					Name:       workspace.Name,
-					UID:        workspace.UID,
-					Controller: boolPointer(true),
-				},
+		Name:      "workspace-arch-ws-home",
+		Namespace: testNamespace,
+		OwnerReferences: []metav1.OwnerReference{
+			{
+				APIVersion: workspacesv1alpha1.GroupVersion.String(),
+				Kind:       testArchiveKind,
+				Name:       workspace.Name,
+				UID:        workspace.UID,
+				Controller: boolPointer(true),
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -173,6 +177,7 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 	// 2. Advance clock past 1h: removes Hold Pod, then creates Archive Job + scoped STS Secret.
 	{
 		clk.Step(61 * time.Minute)
+
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 
@@ -230,6 +235,7 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 		require.NotEmpty(t, pod.Spec.InitContainers)
 		assert.Equal(t, archiveRestoreInitName, pod.Spec.InitContainers[0].Name)
 		assert.NotEmpty(t, pod.Spec.InitContainers[0].EnvFrom, "restore initContainer mounts temporary STS Secret")
+
 		for _, c := range pod.Spec.Containers {
 			for _, ef := range c.EnvFrom {
 				if ef.SecretRef != nil {
@@ -242,10 +248,12 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 	// 4. Delete Workspace: cleans up S3 archive prefix before removing finalizer.
 	{
 		require.NoError(t, kubeClient.Delete(ctx, workspace))
+
 		for range 5 {
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			require.NoError(t, err)
 		}
+
 		assert.Contains(t, archiveClient.deletedPrefixes, "dev-use2/"+testNamespace+"/"+workspace.Name)
 	}
 }
@@ -260,23 +268,21 @@ func TestWorkspaceStorageArchiveRejectsEmptyRepoPasswordSecret(t *testing.T) {
 
 	mode := storagev1.VolumeBindingWaitForFirstConsumer
 	sc := &storagev1.StorageClass{
-		ObjectMeta:        metav1.ObjectMeta{Name: "topolvm-thin"},
-		Provisioner:       "topolvm.io",
+		Name:              testArchiveStorageClass,
+		Provisioner:       testArchiveProvisioner,
 		VolumeBindingMode: &mode,
 	}
 
 	suspendedAt := metav1.NewTime(now.Add(-2 * time.Hour))
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "empty-secret-ws",
-			Namespace: testNamespace,
-			UID:       types.UID("empty-secret-uid"),
-		},
+		Name:      "empty-secret-ws",
+		Namespace: testNamespace,
+		UID:       types.UID("empty-secret-uid"),
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Image:        "alpine:3.20",
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
 			Storage: &workspacesv1alpha1.PersistentStorageSpec{
-				StorageClassName: "topolvm-thin",
+				StorageClassName: testArchiveStorageClass,
 				Size:             resource.MustParse("1Gi"),
 				Archive: &workspacesv1alpha1.StorageArchiveSpec{
 					Enabled: true,
@@ -290,17 +296,15 @@ func TestWorkspaceStorageArchiveRejectsEmptyRepoPasswordSecret(t *testing.T) {
 	}
 
 	homePVC := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "workspace-empty-secret-ws-home",
-			Namespace: testNamespace,
-			OwnerReferences: []metav1.OwnerReference{
-				{
-					APIVersion: workspacesv1alpha1.GroupVersion.String(),
-					Kind:       "Workspace",
-					Name:       workspace.Name,
-					UID:        workspace.UID,
-					Controller: boolPointer(true),
-				},
+		Name:      "workspace-empty-secret-ws-home",
+		Namespace: testNamespace,
+		OwnerReferences: []metav1.OwnerReference{
+			{
+				APIVersion: workspacesv1alpha1.GroupVersion.String(),
+				Kind:       testArchiveKind,
+				Name:       workspace.Name,
+				UID:        workspace.UID,
+				Controller: boolPointer(true),
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -328,9 +332,9 @@ func TestWorkspaceStorageArchiveRejectsEmptyRepoPasswordSecret(t *testing.T) {
 		Scheme:    scheme,
 		Clock:     clk,
 		StorageArchive: StorageArchiveConfig{
-			ClusterName:        "dev-use2",
+			ClusterName:        testArchiveCluster,
 			DefaultBucket:      "workspace-archives-bucket",
-			DefaultRegion:      "us-east-2",
+			DefaultRegion:      testArchiveRegion,
 			RepoPasswordSecret: "",
 		},
 		StorageArchiveClient: archiveClient,
@@ -359,22 +363,20 @@ func TestWorkspaceStorageArchiveWakeCancelsInFlightJob(t *testing.T) {
 
 	mode := storagev1.VolumeBindingWaitForFirstConsumer
 	sc := &storagev1.StorageClass{
-		ObjectMeta:        metav1.ObjectMeta{Name: "topolvm-thin"},
-		Provisioner:       "topolvm.io",
+		Name:              testArchiveStorageClass,
+		Provisioner:       testArchiveProvisioner,
 		VolumeBindingMode: &mode,
 	}
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "wake-race-ws",
-			Namespace: testNamespace,
-			UID:       types.UID("wake-race-uid"),
-		},
+		Name:      "wake-race-ws",
+		Namespace: testNamespace,
+		UID:       types.UID("wake-race-uid"),
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Image:        "alpine:3.20",
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			Storage: &workspacesv1alpha1.PersistentStorageSpec{
-				StorageClassName: "topolvm-thin",
+				StorageClassName: testArchiveStorageClass,
 				Size:             resource.MustParse("1Gi"),
 				Archive: &workspacesv1alpha1.StorageArchiveSpec{
 					Enabled: true,
@@ -390,17 +392,15 @@ func TestWorkspaceStorageArchiveWakeCancelsInFlightJob(t *testing.T) {
 	}
 
 	homePVC := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "workspace-wake-race-ws-home",
-			Namespace: testNamespace,
-			OwnerReferences: []metav1.OwnerReference{
-				{
-					APIVersion: workspacesv1alpha1.GroupVersion.String(),
-					Kind:       "Workspace",
-					Name:       workspace.Name,
-					UID:        workspace.UID,
-					Controller: boolPointer(true),
-				},
+		Name:      "workspace-wake-race-ws-home",
+		Namespace: testNamespace,
+		OwnerReferences: []metav1.OwnerReference{
+			{
+				APIVersion: workspacesv1alpha1.GroupVersion.String(),
+				Kind:       testArchiveKind,
+				Name:       workspace.Name,
+				UID:        workspace.UID,
+				Controller: boolPointer(true),
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -415,20 +415,16 @@ func TestWorkspaceStorageArchiveWakeCancelsInFlightJob(t *testing.T) {
 	}
 
 	inFlightJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      archiveJobName(workspace),
-			Namespace: testNamespace,
-		},
+		Name:      archiveJobName(workspace),
+		Namespace: testNamespace,
 		Status: batchv1.JobStatus{
 			Succeeded: 1,
 		},
 	}
 
 	credsSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      archiveCredsSecretName(workspace),
-			Namespace: testNamespace,
-		},
+		Name:      archiveCredsSecretName(workspace),
+		Namespace: testNamespace,
 	}
 
 	kubeClient := fake.NewClientBuilder().
@@ -444,9 +440,9 @@ func TestWorkspaceStorageArchiveWakeCancelsInFlightJob(t *testing.T) {
 		Scheme:    scheme,
 		Clock:     clk,
 		StorageArchive: StorageArchiveConfig{
-			ClusterName:        "dev-use2",
+			ClusterName:        testArchiveCluster,
 			DefaultBucket:      "workspace-archives-bucket",
-			DefaultRegion:      "us-east-2",
+			DefaultRegion:      testArchiveRegion,
 			RepoPasswordSecret: "test-hmac-secret",
 		},
 		StorageArchiveClient: &fakeStorageArchiveClient{},
@@ -481,27 +477,27 @@ func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
 	t.Parallel()
 
 	workspace := &workspacesv1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "env-ws",
-			Namespace: testNamespace,
-		},
+		Name:      "env-ws",
+		Namespace: testNamespace,
 	}
 	cfg := StorageArchiveConfig{
 		Endpoint:   "http://s3.example.com:9000/",
 		KopiaImage: "kopia/kopia:0.22.3",
 	}
 
-	job := buildArchivePushJob(workspace, "workspace-env-ws-home", cfg, "my-bucket", "us-east-2", "cluster/ns/env-ws")
+	job := buildArchivePushJob(workspace, "workspace-env-ws-home", cfg, "my-bucket", testArchiveRegion, "cluster/ns/env-ws")
 	require.NotNil(t, job.Spec.ActiveDeadlineSeconds)
 	assert.Equal(t, archiveJobActiveDeadlineSeconds, *job.Spec.ActiveDeadlineSeconds)
 
 	c := job.Spec.Template.Spec.Containers[0]
 	envMap := make(map[string]string, len(c.Env))
+
 	for _, e := range c.Env {
 		envMap[e.Name] = e.Value
 	}
+
 	assert.Equal(t, "my-bucket", envMap["ARCHIVE_BUCKET"])
-	assert.Equal(t, "us-east-2", envMap["ARCHIVE_REGION"])
+	assert.Equal(t, testArchiveRegion, envMap["ARCHIVE_REGION"])
 	assert.Equal(t, "cluster/ns/env-ws/", envMap["ARCHIVE_PREFIX"])
 	assert.Equal(t, "s3.example.com:9000", envMap["ARCHIVE_ENDPOINT"])
 	assert.Equal(t, "true", envMap["ARCHIVE_DISABLE_TLS"])
@@ -509,7 +505,7 @@ func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
 	pod := &corev1.Pod{}
 	injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
 		bucket:     "my-bucket",
-		region:     "us-east-2",
+		region:     testArchiveRegion,
 		endpoint:   "http://s3.example.com:9000/",
 		prefix:     "cluster/ns/env-ws",
 		snapshotID: "snap-abc123",
@@ -517,9 +513,12 @@ func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
 		kopiaImage: "kopia/kopia:0.22.3",
 	})
 	require.Len(t, pod.Spec.InitContainers, 1)
+
 	initEnv := make(map[string]string, len(pod.Spec.InitContainers[0].Env))
+
 	for _, e := range pod.Spec.InitContainers[0].Env {
 		initEnv[e.Name] = e.Value
 	}
+
 	assert.Equal(t, "snap-abc123", initEnv["ARCHIVE_SNAPSHOT_ID"])
 }

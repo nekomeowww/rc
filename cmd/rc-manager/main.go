@@ -253,6 +253,7 @@ func runManager(mgrOpts Options, zapOpts zap.Options) error {
 	}
 
 	archiveConfig := workspacescontroller.StorageArchiveConfigFromEnv()
+
 	var archiveClient workspacescontroller.StorageArchiveClient
 	if archiveConfig.AccessRoleARN != "" {
 		archiveClient, err = workspacescontroller.NewAWSStorageArchiveClient(context.Background(), archiveConfig.DefaultRegion, archiveConfig.AccessRoleARN)

@@ -3,6 +3,7 @@ package workspaces
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -68,11 +69,13 @@ func NewStaticStorageArchiveClient(ctx context.Context, region, endpoint, access
 	}
 
 	s3Opts := []func(*s3.Options){}
+
 	if endpoint != "" {
 		endpointURL := endpoint
 		if !strings.HasPrefix(endpointURL, "http://") && !strings.HasPrefix(endpointURL, "https://") {
 			endpointURL = "https://" + endpointURL
 		}
+
 		s3Opts = append(s3Opts, func(o *s3.Options) {
 			o.BaseEndpoint = aws.String(endpointURL)
 			o.UsePathStyle = true
@@ -98,8 +101,9 @@ func (c *AWSStorageArchiveClient) MintScopedCredentials(ctx context.Context, buc
 			SecretAccessKey: c.staticSecretKey,
 		}, nil
 	}
+
 	if c.accessRoleARN == "" {
-		return nil, fmt.Errorf("archive access role ARN is required")
+		return nil, errors.New("archive access role ARN is required")
 	}
 
 	cleanPrefix := strings.Trim(prefix, "/")
@@ -109,7 +113,7 @@ func (c *AWSStorageArchiveClient) MintScopedCredentials(ctx context.Context, buc
 			{
 				"Effect":   "Allow",
 				"Action":   []string{"s3:ListBucket"},
-				"Resource": fmt.Sprintf("arn:aws:s3:::%s", bucket),
+				"Resource": "arn:aws:s3:::" + bucket,
 				"Condition": map[string]any{
 					"StringLike": map[string]any{
 						"s3:prefix": []string{
@@ -138,6 +142,7 @@ func (c *AWSStorageArchiveClient) MintScopedCredentials(ctx context.Context, buc
 
 	sessionName := "rc-archive-" + sanitizeSessionName(cleanPrefix)
 	duration := archiveSessionDurationSeconds
+
 	out, err := c.stsClient.AssumeRole(ctx, &sts.AssumeRoleInput{
 		RoleArn:         aws.String(c.accessRoleARN),
 		RoleSessionName: aws.String(sessionName),
@@ -149,7 +154,7 @@ func (c *AWSStorageArchiveClient) MintScopedCredentials(ctx context.Context, buc
 	}
 
 	if out.Credentials == nil {
-		return nil, fmt.Errorf("STS AssumeRole returned nil credentials")
+		return nil, errors.New("STS AssumeRole returned nil credentials")
 	}
 
 	return &ArchiveCredentials{
@@ -214,7 +219,8 @@ func StorageArchiveConfigFromEnv() StorageArchiveConfig {
 		RepoPasswordSecret:    os.Getenv("RC_ARCHIVE_REPO_PASSWORD_SECRET"),
 	}
 	if raw := os.Getenv("RC_ARCHIVE_AFTER_SUSPENDED"); raw != "" {
-		if d, err := time.ParseDuration(raw); err == nil {
+		d, err := time.ParseDuration(raw)
+		if err == nil {
 			cfg.DefaultAfterSuspended = d
 		}
 	}
@@ -224,6 +230,7 @@ func StorageArchiveConfigFromEnv() StorageArchiveConfig {
 
 func sanitizeSessionName(s string) string {
 	var b strings.Builder
+
 	for _, r := range s {
 		switch {
 		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.':
@@ -231,6 +238,7 @@ func sanitizeSessionName(s string) string {
 		default:
 			b.WriteByte('-')
 		}
+
 		if b.Len() >= 50 {
 			break
 		}

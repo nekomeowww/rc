@@ -126,6 +126,7 @@ func TestWorkspaceHomeWaitForFirstConsumer(t *testing.T) {
 			} else {
 				requirements.True(apierrors.IsNotFound(err), "create the runtime only after an Immediate home volume binds")
 			}
+
 			requirements.NoError(kubeClient.Get(ctx, key, workspace))
 			storage := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.ConditionStorageReady)
 			requirements.NotNil(storage)

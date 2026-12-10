@@ -68,15 +68,15 @@ touch "$ARCHIVE_RESTORE_MARKER"
 `
 )
 
-func normalizeArchiveEndpoint(endpoint string, disableTLS bool) (host string, tlsDisabled bool) {
-	tlsDisabled = disableTLS
+func normalizeArchiveEndpoint(endpoint string, disableTLS bool) (string, bool) {
+	tlsDisabled := disableTLS
 	if endpoint == "" {
 		return "", tlsDisabled
 	}
 
 	ep := endpoint
-	if strings.HasPrefix(ep, "http://") {
-		ep = strings.TrimPrefix(ep, "http://")
+	if trimmed, ok := strings.CutPrefix(ep, "http://"); ok {
+		ep = trimmed
 		tlsDisabled = true
 	} else {
 		ep = strings.TrimPrefix(ep, "https://")
@@ -87,6 +87,7 @@ func normalizeArchiveEndpoint(endpoint string, disableTLS bool) (host string, tl
 
 func kopiaTargetEnv(bucket, region, prefix, endpoint string, disableTLS bool, snapshotID string) []corev1.EnvVar {
 	host, tlsDisabled := normalizeArchiveEndpoint(endpoint, disableTLS)
+
 	env := []corev1.EnvVar{
 		{
 			Name:  "KOPIA_CONFIG_PATH",
@@ -131,12 +132,14 @@ func kopiaTargetEnv(bucket, region, prefix, endpoint string, disableTLS bool, sn
 			Value: host,
 		})
 	}
+
 	if tlsDisabled {
 		env = append(env, corev1.EnvVar{
 			Name:  "ARCHIVE_DISABLE_TLS",
-			Value: "true",
+			Value: hotMountLabelValue,
 		})
 	}
+
 	if snapshotID != "" {
 		env = append(env, corev1.EnvVar{
 			Name:  "ARCHIVE_SNAPSHOT_ID",
@@ -168,15 +171,13 @@ func buildArchiveHoldPod(
 	gracePeriod := int64(0)
 
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      archiveHoldPodName(workspace),
-			Namespace: workspace.Namespace,
-			Labels: map[string]string{
-				workspaceManagedByLabel: workspace.Name,
-			},
-			Annotations: map[string]string{
-				karpenterDoNotDisruptKey: "true",
-			},
+		Name:      archiveHoldPodName(workspace),
+		Namespace: workspace.Namespace,
+		Labels: map[string]string{
+			workspaceManagedByLabel: workspace.Name,
+		},
+		Annotations: map[string]string{
+			karpenterDoNotDisruptKey: hotMountLabelValue,
 		},
 		Spec: corev1.PodSpec{
 			RestartPolicy:                 corev1.RestartPolicyAlways,
@@ -211,11 +212,9 @@ func buildArchiveHoldPod(
 			Volumes: []corev1.Volume{
 				{
 					Name: archiveHomeVolumeName,
-					VolumeSource: corev1.VolumeSource{
-						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-							ClaimName: homeClaimName,
-							ReadOnly:  true,
-						},
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+						ClaimName: homeClaimName,
+						ReadOnly:  true,
 					},
 				},
 			},
@@ -233,12 +232,10 @@ func buildArchivePushJob(
 	activeDeadline := archiveJobActiveDeadlineSeconds
 
 	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      archiveJobName(workspace),
-			Namespace: workspace.Namespace,
-			Labels: map[string]string{
-				workspaceManagedByLabel: workspace.Name,
-			},
+		Name:      archiveJobName(workspace),
+		Namespace: workspace.Namespace,
+		Labels: map[string]string{
+			workspaceManagedByLabel: workspace.Name,
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit:          &backoffLimit,
@@ -249,7 +246,7 @@ func buildArchivePushJob(
 						workspaceManagedByLabel: workspace.Name,
 					},
 					Annotations: map[string]string{
-						karpenterDoNotDisruptKey: "true",
+						karpenterDoNotDisruptKey: hotMountLabelValue,
 					},
 				},
 				Spec: corev1.PodSpec{
@@ -268,9 +265,7 @@ func buildArchivePushJob(
 							EnvFrom: []corev1.EnvFromSource{
 								{
 									SecretRef: &corev1.SecretEnvSource{
-										LocalObjectReference: corev1.LocalObjectReference{
-											Name: archiveCredsSecretName(workspace),
-										},
+										Name: archiveCredsSecretName(workspace),
 									},
 								},
 							},
@@ -286,11 +281,9 @@ func buildArchivePushJob(
 					Volumes: []corev1.Volume{
 						{
 							Name: archiveHomeVolumeName,
-							VolumeSource: corev1.VolumeSource{
-								PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-									ClaimName: homeClaimName,
-									ReadOnly:  true,
-								},
+							PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+								ClaimName: homeClaimName,
+								ReadOnly:  true,
 							},
 						},
 					},
@@ -320,9 +313,7 @@ func injectArchiveRestoreInitContainer(pod *corev1.Pod, plan *archiveRestorePlan
 		EnvFrom: []corev1.EnvFromSource{
 			{
 				SecretRef: &corev1.SecretEnvSource{
-					LocalObjectReference: corev1.LocalObjectReference{
-						Name: plan.secretName,
-					},
+					Name: plan.secretName,
 				},
 			},
 		},

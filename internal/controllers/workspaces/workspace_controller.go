@@ -441,7 +441,9 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 				waitForConsumer, err := bindsOnFirstConsumer(ctx, r.APIReader, home)
 				if err != nil {
 					return ctrl.Result{}, err
-				} else if waitForConsumer {
+				}
+
+				if waitForConsumer {
 					// WaitForFirstConsumer StorageClasses (such as TopoLVM or local-path)
 					// bind only once a Pod mounts the claim; proceed so the runtime Pod
 					// can be created and trigger binding.
@@ -633,7 +635,8 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 		}
 
-		if err := r.prepareArchiveRestore(ctx, workspace, resolved); err != nil {
+		err = r.prepareArchiveRestore(ctx, workspace, resolved)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -641,6 +644,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+
 		injectArchiveRestoreInitContainer(pod, resolved.restoreArchive)
 
 		err = controllerutil.SetControllerReference(workspace, pod, r.Scheme)
@@ -709,20 +713,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if lost {
 		// A Worktree this runtime already writes is held by someone else: stop
 		// writing before anything else. This cannot happen through admission.
-		if archiveEnabled(workspace) {
-		if err := r.deleteArchiveCredsSecret(ctx, workspace); err != nil {
-			return ctrl.Result{}, err
-		}
-		resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
-			State: workspacesv1alpha1.WorkspaceStorageArchiveStateActive,
-		}
-		if workspace.Status.StorageArchive != nil {
-			resolved.storageArchiveStatus.SnapshotID = workspace.Status.StorageArchive.SnapshotID
-			resolved.storageArchiveStatus.ArchivedAt = workspace.Status.StorageArchive.ArchivedAt
-		}
-	}
-
-	if resolved.runtime.OS() == corev1.Linux {
+		if resolved.runtime.OS() == corev1.Linux {
 			removed, err := r.removeHotMounts(ctx, workspace)
 			if err != nil {
 				return ctrl.Result{}, err
@@ -820,9 +811,11 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	if archiveEnabled(workspace) {
-		if err := r.deleteArchiveCredsSecret(ctx, workspace); err != nil {
+		err = r.deleteArchiveCredsSecret(ctx, workspace)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
+
 		resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 			State: workspacesv1alpha1.WorkspaceStorageArchiveStateActive,
 		}
@@ -1011,7 +1004,8 @@ func (r *WorkspaceReconciler) finalizeWorkspace(ctx context.Context, workspace *
 		return ctrl.Result{}, err
 	}
 
-	if err := r.cleanupWorkspaceArchive(ctx, workspace); err != nil {
+	err = r.cleanupWorkspaceArchive(ctx, workspace)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 	// Another finalizer may keep the object after ours is gone; do not leave a

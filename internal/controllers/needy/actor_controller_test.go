@@ -17,7 +17,12 @@ limitations under the License.
 package needy
 
 import (
+	"bytes"
 	"context"
+	"io"
+	"net"
+	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,9 +34,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/yaml"
 
@@ -41,16 +48,21 @@ import (
 )
 
 const (
-	testActorName   = "review"
-	testActorUID    = "0123abcd-89ab-cdef-0123-456789abcdef"
-	testActorRunner = "actor-0123abcd89ab"
-	testRunID       = "run-1"
+	testActorName     = "review"
+	testActorUID      = "0123abcd-89ab-cdef-0123-456789abcdef"
+	testActorRunner   = "actor-0123abcd89ab"
+	testRunID         = "run-1"
+	testBridgeExec    = "device"
+	testBridgeImage   = "registry.example.invalid/bridge-cli:latest"
+	testBridgePodIP   = "10.244.1.42"
+	testBridgeProfile = "extends: builtin:opencode\ncommands:\n  - { match: \"**\", to: device }\n"
 )
 
 // fakeDaemon records calls and serves runs from a map.
 type fakeDaemon struct {
 	runs        map[string]needy.Run
 	created     []needy.RunSpec
+	checked     []string
 	minted      []string
 	revoked     []string
 	stopped     []string
@@ -71,7 +83,9 @@ func (daemon *fakeDaemon) Dial(context.Context, string, string) (needy.Daemon, e
 	return daemon, nil
 }
 
-func (daemon *fakeDaemon) CheckPlacement(context.Context, string) error {
+func (daemon *fakeDaemon) CheckPlacement(_ context.Context, profileYAML string) error {
+	daemon.checked = append(daemon.checked, profileYAML)
+
 	return daemon.placement
 }
 
@@ -483,4 +497,655 @@ func TestDeletingALiveActorStopsItsRun(t *testing.T) {
 
 	err := harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testActorName}, &actor)
 	assert.True(t, apierrors.IsNotFound(err))
+}
+
+func TestActorResolvesLiteralAndSecretEnv(t *testing.T) {
+	t.Parallel()
+
+	apiKeySecret := &corev1.Secret{
+		Name:      "llm-keys",
+		Namespace: testNamespace,
+		Data: map[string][]byte{
+			"anthropic": []byte("sk-ant-secret-123"),
+		},
+	}
+
+	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon(), apiKeySecret)
+	actor := harness.actor()
+	actor.Spec.Profile.Inline = "extends: builtin:opencode\nactor:\n  env:\n    PROFILE_VAR: from-profile\ncommands:\n  - { match: \"**\", to: ws }\n"
+	optionalTrue := true
+	actor.Spec.Env = []corev1.EnvVar{
+		{Name: "PLAIN_VAR", Value: "hello"},
+		{
+			Name: "ANTHROPIC_API_KEY",
+			ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					Name: "llm-keys",
+					Key:  "anthropic",
+				},
+			},
+		},
+		{
+			Name: "OPTIONAL_VAR",
+			ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					Name:     "missing-optional",
+					Key:      "nope",
+					Optional: &optionalTrue,
+				},
+			},
+		},
+	}
+	require.NoError(t, harness.client.Update(context.Background(), actor))
+
+	harness.reconcile()
+
+	require.Len(t, harness.daemon.created, 1)
+
+	var profile map[string]any
+
+	require.NoError(t, yaml.Unmarshal([]byte(harness.daemon.created[0].ProfileYAML), &profile))
+	actorEnv := profile["actor"].(map[string]any)["env"].(map[string]any)
+	assert.Equal(t, "from-profile", actorEnv["PROFILE_VAR"])
+	assert.Equal(t, "hello", actorEnv["PLAIN_VAR"])
+	assert.Equal(t, "sk-ant-secret-123", actorEnv["ANTHROPIC_API_KEY"])
+	assert.NotContains(t, actorEnv, "OPTIONAL_VAR")
+
+	// Secret value must never be persisted on the Actor CR itself.
+	stored := harness.actor()
+	for _, envVar := range stored.Spec.Env {
+		assert.NotEqual(t, "sk-ant-secret-123", envVar.Value)
+	}
+}
+
+func TestActorFailsWhenRequiredEnvSecretIsMissing(t *testing.T) {
+	t.Parallel()
+
+	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
+	actor := harness.actor()
+	actor.Spec.Env = []corev1.EnvVar{
+		{
+			Name: "MISSING_SECRET",
+			ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					Name: "does-not-exist",
+					Key:  "token",
+				},
+			},
+		},
+	}
+	require.NoError(t, harness.client.Update(context.Background(), actor))
+
+	harness.reconcile()
+
+	updated := harness.actor()
+	assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, updated.Status.Phase)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonInvalidProfile, updated.Status.Conditions[0].Reason)
+	assert.Empty(t, harness.daemon.created)
+}
+
+func TestActorRunsWithEndpointBridgePod(t *testing.T) {
+	t.Parallel()
+
+	actorEnvSecret := &corev1.Secret{
+		Name:      "actor-env",
+		Namespace: testNamespace,
+		Data:      map[string][]byte{"model-key": []byte("actor-only-key")},
+	}
+
+	harness := newActorHarness(t, daemonClientSecret(), availableDaemon(), actorEnvSecret)
+	actor := harness.actor()
+	actor.Spec.Profile.Inline = testBridgeProfile
+	actor.Spec.Env = []corev1.EnvVar{
+		{
+			Name: "MODEL_API_KEY",
+			ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					Name: "actor-env",
+					Key:  "model-key",
+				},
+			},
+		},
+	}
+	actor.Spec.Executors = []workspacesv1alpha1.ActorExecutor{
+		{
+			Name: testBridgeExec,
+			Endpoint: &workspacesv1alpha1.ActorExecutorEndpoint{
+				Image:   testBridgeImage,
+				Command: []string{"bridge-cli"},
+				Args:    []string{"device", "bridge", "--listen", "0.0.0.0:7788"},
+				Env: []corev1.EnvVar{
+					{Name: "BRIDGE_RELAY_URL", Value: "wss://gateway.example.invalid"},
+					{
+						Name: "BRIDGE_CLIENT_TOKEN",
+						ValueFrom: &corev1.EnvVarSource{
+							SecretKeyRef: &corev1.SecretKeySelector{
+								Name: "bridge-creds",
+								Key:  "client-token",
+							},
+						},
+					},
+					{
+						Name: "BRIDGE_SESSION_TOKEN",
+						ValueFrom: &corev1.EnvVarSource{
+							SecretKeyRef: &corev1.SecretKeySelector{
+								Name: "bridge-creds",
+								Key:  "session-token",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	require.NoError(t, harness.client.Update(context.Background(), actor))
+
+	// First reconcile creates the Bridge Pod and waits for it to become Ready with a PodIP.
+	result := harness.reconcile()
+	assert.Positive(t, result.RequeueAfter)
+	assert.Equal(t, workspacesv1alpha1.ActorPhasePending, harness.actor().Status.Phase)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, harness.actor().Status.Conditions[0].Reason)
+	assert.Empty(t, harness.daemon.created)
+	assert.Empty(t, harness.daemon.minted)
+
+	bridgePodName := actorBridgePodName(testActor(), testBridgeExec)
+
+	var bridgePod corev1.Pod
+
+	require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: bridgePodName}, &bridgePod))
+	require.Len(t, bridgePod.OwnerReferences, 1)
+	assert.Equal(t, testActorName, bridgePod.OwnerReferences[0].Name)
+	assert.True(t, *bridgePod.OwnerReferences[0].Controller)
+	assert.Equal(t, workspacesv1alpha1.NeedyComponentBridge, bridgePod.Labels[workspacesv1alpha1.NeedyComponentLabel])
+	assert.Equal(t, testActorName, bridgePod.Labels[workspacesv1alpha1.NeedyActorLabel])
+	assert.Equal(t, testBridgeExec, bridgePod.Labels[workspacesv1alpha1.NeedyExecutorLabel])
+
+	// Verify hardened securityContext and Pod spec.
+	require.NotNil(t, bridgePod.Spec.AutomountServiceAccountToken)
+	assert.False(t, *bridgePod.Spec.AutomountServiceAccountToken)
+	require.NotNil(t, bridgePod.Spec.SecurityContext)
+	require.NotNil(t, bridgePod.Spec.SecurityContext.RunAsUser)
+	assert.Equal(t, int64(1000), *bridgePod.Spec.SecurityContext.RunAsUser)
+	require.NotNil(t, bridgePod.Spec.SecurityContext.RunAsGroup)
+	assert.Equal(t, int64(1000), *bridgePod.Spec.SecurityContext.RunAsGroup)
+	assert.True(t, *bridgePod.Spec.SecurityContext.RunAsNonRoot)
+	require.Len(t, bridgePod.Spec.Containers, 1)
+
+	container := bridgePod.Spec.Containers[0]
+	assert.Equal(t, testBridgeImage, container.Image)
+	assert.Equal(t, []string{"bridge-cli"}, container.Command)
+	assert.Equal(t, []string{"device", "bridge", "--listen", "0.0.0.0:7788"}, container.Args)
+	require.Len(t, container.Ports, 1)
+	assert.Equal(t, int32(7788), container.Ports[0].ContainerPort)
+	assert.Equal(t, needyBridgePortName, container.Ports[0].Name)
+	assert.Nil(t, container.ReadinessProbe, "bridge Pod must not use a TCPSocket ReadinessProbe (Cilium drops host-originated probes under strict Ingress NetworkPolicies)")
+	require.NotNil(t, container.SecurityContext)
+	assert.False(t, *container.SecurityContext.AllowPrivilegeEscalation)
+	assert.True(t, *container.SecurityContext.RunAsNonRoot)
+	assert.Equal(t, []corev1.Capability{"ALL"}, container.SecurityContext.Capabilities.Drop)
+	require.Len(t, container.Env, 3)
+	assert.Equal(t, "BRIDGE_RELAY_URL", container.Env[0].Name)
+	assert.Equal(t, "BRIDGE_CLIENT_TOKEN", container.Env[1].Name)
+	assert.Equal(t, "BRIDGE_SESSION_TOKEN", container.Env[2].Name)
+
+	// PodRunning + PodIP without the bridge container Running must still wait.
+	bridgePod.Status.Phase = corev1.PodRunning
+	bridgePod.Status.PodIP = testBridgePodIP
+	bridgePod.Status.ContainerStatuses = []corev1.ContainerStatus{
+		{
+			Name:  actorBridgeContainer,
+			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+		},
+	}
+	require.NoError(t, harness.client.Status().Update(context.Background(), &bridgePod))
+
+	result = harness.reconcile()
+	assert.Positive(t, result.RequeueAfter)
+	assert.Equal(t, workspacesv1alpha1.ActorPhasePending, harness.actor().Status.Phase)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, harness.actor().Status.Conditions[0].Reason)
+	assert.Empty(t, harness.daemon.created)
+
+	// Mark the bridge container Running with a PodIP and reconcile again.
+	bridgePod.Status.ContainerStatuses = []corev1.ContainerStatus{
+		{
+			Name:  actorBridgeContainer,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		},
+	}
+	require.NoError(t, harness.client.Status().Update(context.Background(), &bridgePod))
+
+	harness.reconcile()
+
+	assert.Equal(t, workspacesv1alpha1.ActorPhaseRunning, harness.actor().Status.Phase)
+	require.Len(t, harness.daemon.checked, 1)
+	assert.NotContains(t, harness.daemon.checked[0], "actor-only-key", "placement check must not include resolved Secret env values")
+	require.Len(t, harness.daemon.created, 1)
+
+	var profile map[string]any
+
+	require.NoError(t, yaml.Unmarshal([]byte(harness.daemon.created[0].ProfileYAML), &profile))
+
+	// Executor must have endpoint set and runner NOT set.
+	deviceExec := profile["executors"].(map[string]any)[testBridgeExec].(map[string]any)
+	assert.Equal(t, actorBridgeEndpoint(testBridgePodIP, 7788), deviceExec["endpoint"])
+	assert.True(t, strings.HasPrefix(deviceExec["endpoint"].(string), "exec:node -e "))
+	assert.NotContains(t, deviceExec, "runner")
+
+	// Bridge env vars must NEVER appear in actor.env or on the actor runner Pod.
+	actorEnv := profile["actor"].(map[string]any)["env"].(map[string]any)
+	assert.Equal(t, "actor-only-key", actorEnv["MODEL_API_KEY"])
+	assert.NotContains(t, actorEnv, "BRIDGE_RELAY_URL")
+	assert.NotContains(t, actorEnv, "BRIDGE_CLIENT_TOKEN")
+	assert.NotContains(t, actorEnv, "BRIDGE_SESSION_TOKEN")
+
+	runnerPod := harness.pod()
+	for _, envVar := range runnerPod.Spec.Containers[0].Env {
+		assert.False(t, strings.HasPrefix(envVar.Name, "BRIDGE_"), "bridge env must never be on actor runner Pod")
+	}
+
+	// When the run finishes, cleanup deletes the Bridge Pod immediately even while
+	// the runner Pod is still lingering.
+	exit := int32(0)
+	harness.daemon.runs[testRunID] = needy.Run{
+		ID:         testRunID,
+		State:      needyv1.RunState_RUN_STATE_FINISHED,
+		ActorState: needyv1.ActorState_ACTOR_STATE_EXITED,
+		ExitCode:   &exit,
+	}
+	harness.reconcile()
+	assert.Equal(t, workspacesv1alpha1.ActorPhaseSucceeded, harness.actor().Status.Phase)
+
+	runnerPod.Status.Phase = corev1.PodRunning
+	require.NoError(t, harness.client.Status().Update(context.Background(), runnerPod))
+	harness.reconcile()
+
+	err := harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: bridgePodName}, &bridgePod)
+	assert.True(t, apierrors.IsNotFound(err), "bridge Pod should be deleted immediately when Actor completes, without waiting for actorPodLinger")
+}
+
+func TestActorFailsWhenBridgePodFails(t *testing.T) {
+	t.Parallel()
+
+	harness := newActorHarness(t, daemonClientSecret(), availableDaemon())
+	actor := harness.actor()
+	actor.Spec.Executors = []workspacesv1alpha1.ActorExecutor{
+		{
+			Name: testBridgeExec,
+			Endpoint: &workspacesv1alpha1.ActorExecutorEndpoint{
+				Image: testBridgeImage,
+				Port:  8899,
+			},
+		},
+	}
+	require.NoError(t, harness.client.Update(context.Background(), actor))
+
+	harness.reconcile()
+
+	var bridgePod corev1.Pod
+
+	bridgePodName := actorBridgePodName(testActor(), testBridgeExec)
+	require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: bridgePodName}, &bridgePod))
+	assert.Equal(t, int32(8899), bridgePod.Spec.Containers[0].Ports[0].ContainerPort)
+
+	bridgePod.Status.Phase = corev1.PodFailed
+	require.NoError(t, harness.client.Status().Update(context.Background(), &bridgePod))
+
+	harness.reconcile()
+	assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, harness.actor().Status.Phase)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, harness.actor().Status.Conditions[0].Reason)
+	assert.Empty(t, harness.daemon.created)
+}
+
+func TestActorRejectsForeignBridgePod(t *testing.T) {
+	t.Parallel()
+
+	bridgePodName := actorBridgePodName(testActor(), testBridgeExec)
+	foreignPod := &corev1.Pod{
+		Name:      bridgePodName,
+		Namespace: testNamespace,
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			PodIP: "10.244.1.99",
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name:  actorBridgeContainer,
+					State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+				},
+			},
+		},
+	}
+
+	harness := newActorHarness(t, daemonClientSecret(), availableDaemon(), foreignPod)
+	actor := harness.actor()
+	actor.Spec.Executors = []workspacesv1alpha1.ActorExecutor{
+		{
+			Name: testBridgeExec,
+			Endpoint: &workspacesv1alpha1.ActorExecutorEndpoint{
+				Image: testBridgeImage,
+			},
+		},
+	}
+	require.NoError(t, harness.client.Update(context.Background(), actor))
+
+	harness.reconcile()
+
+	updated := harness.actor()
+	assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, updated.Status.Phase)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, updated.Status.Conditions[0].Reason)
+	assert.Contains(t, updated.Status.Message, "not controlled by Actor")
+	assert.Empty(t, harness.daemon.created)
+
+	// Cleanup must NOT delete a Pod that is not owned by this Actor.
+	harness.reconcile()
+
+	var stillThere corev1.Pod
+	require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: bridgePodName}, &stillThere))
+}
+
+func TestActorWaitsForTerminatingBridgePod(t *testing.T) {
+	t.Parallel()
+
+	now := metav1.NewTime(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
+	bridgePodName := actorBridgePodName(testActor(), testBridgeExec)
+	terminatingPod := &corev1.Pod{
+		Name:              bridgePodName,
+		Namespace:         testNamespace,
+		DeletionTimestamp: &now,
+		Finalizers:        []string{"test.example.com/hold"},
+		OwnerReferences: []metav1.OwnerReference{
+			{
+				APIVersion: workspacesv1alpha1.GroupVersion.String(),
+				Kind:       "Actor",
+				Name:       testActorName,
+				UID:        testActorUID,
+				Controller: new(true),
+			},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			PodIP: testBridgePodIP,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name:  actorBridgeContainer,
+					State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+				},
+			},
+		},
+	}
+
+	harness := newActorHarness(t, daemonClientSecret(), availableDaemon(), terminatingPod)
+	actor := harness.actor()
+	actor.Spec.Executors = []workspacesv1alpha1.ActorExecutor{
+		{
+			Name: testBridgeExec,
+			Endpoint: &workspacesv1alpha1.ActorExecutorEndpoint{
+				Image: testBridgeImage,
+			},
+		},
+	}
+	require.NoError(t, harness.client.Update(context.Background(), actor))
+
+	result := harness.reconcile()
+	assert.Positive(t, result.RequeueAfter)
+	assert.Equal(t, workspacesv1alpha1.ActorPhasePending, harness.actor().Status.Phase)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, harness.actor().Status.Conditions[0].Reason)
+	assert.Empty(t, harness.daemon.created)
+}
+
+func TestEnsureBridgePodHandlesAlreadyExists(t *testing.T) {
+	t.Parallel()
+
+	scheme := needyTestScheme(t)
+	actor := testActor()
+	actor.Spec.Executors = []workspacesv1alpha1.ActorExecutor{
+		{
+			Name: testBridgeExec,
+			Endpoint: &workspacesv1alpha1.ActorExecutorEndpoint{
+				Image: testBridgeImage,
+			},
+		},
+	}
+
+	bridgePodName := actorBridgePodName(testActor(), testBridgeExec)
+	kube := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&workspacesv1alpha1.Actor{}, &corev1.Pod{}, &appsv1.Deployment{}).
+		WithObjects(actor, daemonClientSecret(), availableDaemon()).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if pod, ok := obj.(*corev1.Pod); ok && pod.Name == bridgePodName {
+					return apierrors.NewAlreadyExists(schema.GroupResource{Resource: "pods"}, pod.Name)
+				}
+
+				return c.Create(ctx, obj, opts...)
+			},
+		}).Build()
+
+	daemon := newFakeDaemon()
+	reconciler := &ActorReconciler{
+		Client: kube,
+		Scheme: scheme,
+		Config: needyTestConfig(),
+		Dialer: daemon,
+		Now: func() time.Time {
+			return time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+		},
+	}
+
+	result, err := reconciler.Reconcile(context.Background(), reconcile.Request{Namespace: testNamespace, Name: testActorName})
+	require.NoError(t, err)
+	assert.Positive(t, result.RequeueAfter)
+	assert.Empty(t, daemon.created)
+
+	var updated workspacesv1alpha1.Actor
+	require.NoError(t, kube.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testActorName}, &updated))
+	assert.Equal(t, workspacesv1alpha1.ActorPhasePending, updated.Status.Phase)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, updated.Status.Conditions[0].Reason)
+}
+
+func TestActorFailsWhenBridgePodDiesWhileRunning(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name   string
+		mutate func(t *testing.T, harness *actorHarness, pod *corev1.Pod)
+	}{
+		{
+			name: "bridge pod failed",
+			mutate: func(t *testing.T, harness *actorHarness, pod *corev1.Pod) {
+				t.Helper()
+
+				pod.Status.Phase = corev1.PodFailed
+				require.NoError(t, harness.client.Status().Update(context.Background(), pod))
+			},
+		},
+		{
+			name: "bridge pod disappeared",
+			mutate: func(t *testing.T, harness *actorHarness, pod *corev1.Pod) {
+				t.Helper()
+				require.NoError(t, harness.client.Delete(context.Background(), pod))
+			},
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			harness := newActorHarness(t, daemonClientSecret(), availableDaemon())
+			actor := harness.actor()
+			actor.Spec.Profile.Inline = testBridgeProfile
+			actor.Spec.Executors = []workspacesv1alpha1.ActorExecutor{
+				{
+					Name: testBridgeExec,
+					Endpoint: &workspacesv1alpha1.ActorExecutorEndpoint{
+						Image: testBridgeImage,
+					},
+				},
+			}
+			require.NoError(t, harness.client.Update(context.Background(), actor))
+
+			// Create Bridge Pod and bring it Ready.
+			harness.reconcile()
+
+			bridgePodName := actorBridgePodName(testActor(), testBridgeExec)
+
+			var bridgePod corev1.Pod
+			require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: bridgePodName}, &bridgePod))
+
+			bridgePod.Status.Phase = corev1.PodRunning
+			bridgePod.Status.PodIP = testBridgePodIP
+			bridgePod.Status.ContainerStatuses = []corev1.ContainerStatus{
+				{
+					Name:  actorBridgeContainer,
+					State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+				},
+			}
+			require.NoError(t, harness.client.Status().Update(context.Background(), &bridgePod))
+
+			// Start run.
+			harness.reconcile()
+			assert.Equal(t, workspacesv1alpha1.ActorPhaseRunning, harness.actor().Status.Phase)
+
+			// Kill or delete the Bridge Pod while the run is still live.
+			testCase.mutate(t, harness, &bridgePod)
+
+			harness.reconcile()
+
+			updated := harness.actor()
+			assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, updated.Status.Phase)
+			assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, updated.Status.Conditions[0].Reason)
+			assert.Contains(t, updated.Status.Message, "terminated unexpectedly")
+			assert.Equal(t, []string{testRunID}, harness.daemon.stopped)
+		})
+	}
+}
+
+func TestActorFinalizeDeletesBridgePod(t *testing.T) {
+	t.Parallel()
+
+	harness := newActorHarness(t, daemonClientSecret(), availableDaemon())
+	actor := harness.actor()
+	actor.Spec.Profile.Inline = testBridgeProfile
+	actor.Spec.Executors = []workspacesv1alpha1.ActorExecutor{
+		{
+			Name: testBridgeExec,
+			Endpoint: &workspacesv1alpha1.ActorExecutorEndpoint{
+				Image: testBridgeImage,
+			},
+		},
+	}
+	require.NoError(t, harness.client.Update(context.Background(), actor))
+
+	harness.reconcile()
+
+	bridgePodName := actorBridgePodName(testActor(), testBridgeExec)
+
+	var bridgePod corev1.Pod
+	require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: bridgePodName}, &bridgePod))
+
+	bridgePod.Status.Phase = corev1.PodRunning
+	bridgePod.Status.PodIP = testBridgePodIP
+	bridgePod.Status.ContainerStatuses = []corev1.ContainerStatus{
+		{
+			Name:  actorBridgeContainer,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		},
+	}
+	require.NoError(t, harness.client.Status().Update(context.Background(), &bridgePod))
+
+	harness.reconcile()
+	assert.Equal(t, workspacesv1alpha1.ActorPhaseRunning, harness.actor().Status.Phase)
+
+	require.NoError(t, harness.client.Delete(context.Background(), harness.actor()))
+
+	harness.reconcile()
+
+	assert.Equal(t, []string{testRunID}, harness.daemon.stopped)
+
+	err := harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: bridgePodName}, &bridgePod)
+	assert.True(t, apierrors.IsNotFound(err), "finalize should delete the bridge Pod")
+}
+
+func TestActorBridgePodNameIncorporatesUID(t *testing.T) {
+	t.Parallel()
+
+	first := testActor()
+	first.UID = "11111111-1111-1111-1111-111111111111"
+
+	second := testActor()
+	second.UID = "22222222-2222-2222-2222-222222222222"
+
+	firstName := actorBridgePodName(first, testBridgeExec)
+	secondName := actorBridgePodName(second, testBridgeExec)
+
+	assert.NotEqual(t, firstName, secondName, "recreated Actor with same name and new UID must not collide with terminating bridge Pod")
+	assert.Equal(t, firstName, actorBridgePodName(first, testBridgeExec), "name must remain deterministic for the same Actor UID")
+	assert.LessOrEqual(t, len(firstName), 63)
+	assert.LessOrEqual(t, len(secondName), 63)
+}
+
+func TestActorBridgeDialScriptRetriesUntilListenerBinds(t *testing.T) {
+	t.Parallel()
+
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not available in PATH")
+	}
+
+	// Reserve a free loopback port, then close it so initial dial attempts fail
+	// with ECONNREFUSED until the delayed listener binds.
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	addr := probe.Addr().(*net.TCPAddr)
+	require.NoError(t, probe.Close())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, nodeBin, "-e", actorBridgeDialScript, "127.0.0.1", strconv.Itoa(addr.Port))
+	cmd.Stdin = strings.NewReader("hello bridge\n")
+
+	var stdout, stderr bytes.Buffer
+
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	require.NoError(t, cmd.Start())
+
+	// Start the TCP listener 300ms after the dial script begins so the script
+	// must survive at least one ECONNREFUSED retry.
+	time.Sleep(300 * time.Millisecond)
+
+	listener, err := net.Listen("tcp", addr.String())
+	require.NoError(t, err)
+
+	defer func() {
+		_ = listener.Close()
+	}()
+
+	serverErr := make(chan error, 1)
+
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			serverErr <- acceptErr
+			return
+		}
+
+		defer func() {
+			_ = conn.Close()
+		}()
+
+		received, readErr := io.ReadAll(conn)
+		if readErr != nil {
+			serverErr <- readErr
+			return
+		}
+
+		_, writeErr := conn.Write(append([]byte("ack: "), received...))
+		serverErr <- writeErr
+	}()
+
+	require.NoError(t, cmd.Wait(), "stderr: %s", stderr.String())
+	require.NoError(t, <-serverErr)
+	assert.Equal(t, "ack: hello bridge\n", stdout.String())
 }

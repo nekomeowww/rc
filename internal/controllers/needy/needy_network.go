@@ -18,6 +18,7 @@ package needy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -36,6 +37,7 @@ import (
 const (
 	needyActorPolicyName  = "needy-actor"
 	needyDaemonPolicyName = "needy-daemon"
+	needyBridgePolicyName = "needy-bridge"
 	// managerPodLabel and managerPodValue select the manager's Pods.
 	managerPodLabel = "control-plane"
 	managerPodValue = "controller-manager"
@@ -73,6 +75,23 @@ func tcpOrUDP(protocol corev1.Protocol, port int32) networkingv1.NetworkPolicyPo
 	return networkingv1.NetworkPolicyPort{
 		Protocol: &protocol,
 		Port:     &value,
+	}
+}
+
+func tcpNamedPort(name string) networkingv1.NetworkPolicyPort {
+	protocol := corev1.ProtocolTCP
+	value := intstr.FromString(name)
+
+	return networkingv1.NetworkPolicyPort{
+		Protocol: &protocol,
+		Port:     &value,
+	}
+}
+
+func needyBridgePorts() []networkingv1.NetworkPolicyPort {
+	return []networkingv1.NetworkPolicyPort{
+		tcpOrUDP(corev1.ProtocolTCP, needyBridgeDefaultPort),
+		tcpNamedPort(needyBridgePortName),
 	}
 }
 
@@ -146,6 +165,46 @@ func needyDaemonPolicy(config Config, namespace string) *networkingv1.NetworkPol
 				{
 					To: []networkingv1.NetworkPolicyPeer{needyInternet(config)},
 				},
+				{
+					To: []networkingv1.NetworkPolicyPeer{
+						{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentBridge}}},
+					},
+					Ports: needyBridgePorts(),
+				},
+				needyDNSRule(),
+			},
+		},
+	}
+}
+
+// needyBridgePolicy confines per-Actor RBEP bridge Pods in a namespace.
+// Only the namespace's needy daemon may dial a bridge Pod (Actor Pods cannot
+// reach it), and the bridge Pod may dial cluster DNS and the public internet
+// (excluding cluster CIDRs and the cloud metadata address) to reach external
+// relays.
+func needyBridgePolicy(config Config, namespace string) *networkingv1.NetworkPolicy {
+	return &networkingv1.NetworkPolicy{
+		Namespace: namespace,
+		Name:      needyBridgePolicyName,
+		Labels:    map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentBridge},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentBridge}},
+			PolicyTypes: []networkingv1.PolicyType{
+				networkingv1.PolicyTypeIngress,
+				networkingv1.PolicyTypeEgress,
+			},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{
+				{
+					From: []networkingv1.NetworkPolicyPeer{
+						{PodSelector: &metav1.LabelSelector{MatchLabels: needyDaemonSelector()}},
+					},
+					Ports: needyBridgePorts(),
+				},
+			},
+			Egress: []networkingv1.NetworkPolicyEgressRule{
+				{
+					To: []networkingv1.NetworkPolicyPeer{needyInternet(config)},
+				},
 				needyDNSRule(),
 			},
 		},
@@ -163,12 +222,19 @@ func actorProxyPolicyName(actor *workspacesv1alpha1.Actor) string {
 func actorProxyPolicy(actor *workspacesv1alpha1.Actor, proxy *workspacesv1alpha1.ActorProxy) (*networkingv1.NetworkPolicy, error) {
 	parsed, err := url.Parse(proxy.URL)
 	if err != nil {
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
+			return nil, fmt.Errorf("parse proxy URL: %w", urlErr.Err)
+		}
+
 		return nil, fmt.Errorf("parse proxy URL: %w", err)
 	}
 
 	port, err := strconv.ParseInt(parsed.Port(), 10, 32)
 	if err != nil || port <= 0 || port > 65535 {
-		return nil, fmt.Errorf("proxy URL %s has no valid port", proxy.URL)
+		sanitized := *parsed
+		sanitized.User = nil
+
+		return nil, fmt.Errorf("proxy URL %s has no valid port", sanitized.String())
 	}
 
 	var peer networkingv1.NetworkPolicyPeer
@@ -208,6 +274,7 @@ func (r *Reconciler) ensureNetworkPolicies(ctx context.Context, namespace string
 	for _, desired := range []*networkingv1.NetworkPolicy{
 		needyActorPolicy(r.Config, namespace),
 		needyDaemonPolicy(r.Config, namespace),
+		needyBridgePolicy(r.Config, namespace),
 	} {
 		policy := &networkingv1.NetworkPolicy{Namespace: namespace, Name: desired.Name}
 

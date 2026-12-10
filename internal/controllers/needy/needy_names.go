@@ -24,6 +24,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
 // How rc names and places needy in a namespace. pkg/needy knows needy's
@@ -35,6 +37,10 @@ const (
 	needyControlPort = 7400
 	// needyGatewayPort is the daemon's shared actor gateway.
 	needyGatewayPort = 7401
+	// needyBridgeDefaultPort is the default TCP port for per-Actor bridge Pods.
+	needyBridgeDefaultPort = 7788
+	// needyBridgePortName is the named TCP containerPort on bridge Pods.
+	needyBridgePortName = "bridge"
 	// CredentialKey is the credential key in a runner Secret.
 	CredentialKey = "credential"
 	// needyFilesSecretName holds the daemon's static runners and clients
@@ -67,6 +73,7 @@ const (
 	needyComponentClient   = "client"
 	needyComponentExecutor = "executor"
 	needyComponentActor    = "actor"
+	needyComponentBridge   = workspacesv1alpha1.NeedyComponentBridge
 )
 
 // DaemonAddress is the daemon's control address in a namespace.
@@ -110,4 +117,38 @@ func needyRunnerName(prefix, name string) string {
 	keep := validation.DNS1123LabelMaxLength - len(prefix) - len(suffix)
 
 	return prefix + strings.TrimRight(name[:keep], "-") + suffix
+}
+
+// actorBridgePodName names the per-Actor bridge Pod for one endpoint executor.
+// Incorporating the Actor UID prevents a recreated Actor with the same name
+// from colliding with a terminating bridge Pod. The executor name is normalized
+// to a lowercase DNS-1123 label fragment so names with uppercase letters or
+// underscores produce a valid Pod name.
+func actorBridgePodName(actor *workspacesv1alpha1.Actor, executorName string) string {
+	sanitized := strings.ToLower(strings.ReplaceAll(executorName, "_", "-"))
+	sanitized = strings.Trim(sanitized, "-")
+	prefix := actor.Name + "-bridge-"
+
+	if actor.UID == "" && sanitized != "" && sanitized == executorName && len(prefix)+len(sanitized) <= validation.DNS1123LabelMaxLength {
+		return prefix + sanitized
+	}
+
+	hasher := fnv.New32a()
+	_, _ = hasher.Write([]byte(actor.Name))
+	_, _ = hasher.Write([]byte{0})
+
+	if actor.UID != "" {
+		_, _ = hasher.Write([]byte(actor.UID))
+		_, _ = hasher.Write([]byte{0})
+	}
+
+	_, _ = hasher.Write([]byte(executorName))
+	suffix := "-" + rand.SafeEncodeString(strconv.FormatUint(uint64(hasher.Sum32()), 10))
+
+	base := prefix + sanitized
+	if maxBase := validation.DNS1123LabelMaxLength - len(suffix); len(base) > maxBase {
+		base = base[:maxBase]
+	}
+
+	return strings.TrimRight(base, "-") + suffix
 }

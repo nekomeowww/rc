@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.36.1](https://github.com/nekomeowww/rc/compare/v0.36.0...v0.36.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **gateway:** avoid passing typed-nil authenticator to HTTP and SSH servers ([#330](https://github.com/nekomeowww/rc/issues/330)) ([a70d882](https://github.com/nekomeowww/rc/commit/a70d882ed83cbfd557293fe24ba0451e052eff3b))
+
 ## [0.36.0](https://github.com/nekomeowww/rc/compare/v0.35.1...v0.36.0) (2026-12-10)
 
 

@@ -123,12 +123,14 @@ func (c StorageArchiveConfig) resolveTarget(workspace *workspacesv1alpha1.Worksp
 	prefix := ""
 
 	if spec != nil {
-		if spec.Bucket != "" {
-			bucket = spec.Bucket
-		}
+		if spec.S3 != nil {
+			if spec.S3.Bucket != "" {
+				bucket = spec.S3.Bucket
+			}
 
-		if spec.Region != "" {
-			region = spec.Region
+			if spec.S3.Region != "" {
+				region = spec.S3.Region
+			}
 		}
 
 		if spec.Prefix != "" {

@@ -16,6 +16,9 @@
 # Re-include the activation scripts rc-kube embeds.
 !internal/runtime/rckube/activation/*.tmpl
 
+# Re-include the kopia archive/restore scripts the workspace controller embeds.
+!internal/controllers/workspaces/scripts/*.sh
+
 # Re-include shared image package installers and Wayland runner runtime files.
 !docker/packages/**
 !docker/images/runner-wayland/rootfs/**

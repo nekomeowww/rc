@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -111,6 +112,48 @@ type PersistentStorageSpec struct {
 	// +kubebuilder:validation:Enum=Filesystem
 	// +optional
 	VolumeMode *corev1.PersistentVolumeMode `json:"volumeMode,omitempty"`
+
+	// archive configures incremental S3 archiving (kopia) of the home volume
+	// while the Workspace is suspended.
+	// +optional
+	Archive *StorageArchiveSpec `json:"archive,omitempty"`
+}
+
+// WorkspaceStorageArchiveState reports the archive lifecycle state of a
+// Workspace home volume.
+type WorkspaceStorageArchiveState string
+
+const (
+	WorkspaceStorageArchiveStateActive        WorkspaceStorageArchiveState = "Active"
+	WorkspaceStorageArchiveStateWarmSuspended WorkspaceStorageArchiveState = "WarmSuspended"
+	WorkspaceStorageArchiveStateArchiving     WorkspaceStorageArchiveState = "Archiving"
+	WorkspaceStorageArchiveStateArchived      WorkspaceStorageArchiveState = "Archived"
+	WorkspaceStorageArchiveStateRestoring     WorkspaceStorageArchiveState = "Restoring"
+)
+
+// StorageArchiveSpec configures S3 kopia archiving of a suspended home volume.
+type StorageArchiveSpec struct {
+	// enabled turns on warm-suspend hold and S3 kopia archiving for the home volume.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+
+	// afterSuspended is how long a suspended Workspace keeps its local PVC warm
+	// before archiving to S3 and deleting the local PVC. Defaults to 1h when
+	// omitted; zero archives immediately on suspend.
+	// +optional
+	AfterSuspended *metav1.Duration `json:"afterSuspended,omitempty"`
+
+	// bucket overrides the controller default S3 bucket.
+	// +optional
+	Bucket string `json:"bucket,omitempty"`
+
+	// prefix overrides the S3 key prefix for this Workspace's kopia repository.
+	// +optional
+	Prefix string `json:"prefix,omitempty"`
+
+	// region overrides the controller default AWS region for the archive bucket.
+	// +optional
+	Region string `json:"region,omitempty"`
 }
 
 func (storage *PersistentStorageSpec) AccessModesOrDefault() []corev1.PersistentVolumeAccessMode {

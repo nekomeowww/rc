@@ -633,6 +633,26 @@ type PinnedEnvironment struct {
 	Materialization EnvironmentMaterialization `json:"materialization,omitempty"`
 }
 
+// WorkspaceStorageArchiveStatus reports the S3 kopia archive state of a
+// Workspace home volume.
+type WorkspaceStorageArchiveStatus struct {
+	// state is the current archive lifecycle state.
+	// +optional
+	State WorkspaceStorageArchiveState `json:"state,omitempty"`
+
+	// snapshotID records the latest verified kopia snapshot identifier.
+	// +optional
+	SnapshotID string `json:"snapshotID,omitempty"`
+
+	// archivedAt is when the latest verified S3 archive completed.
+	// +optional
+	ArchivedAt *metav1.Time `json:"archivedAt,omitempty"`
+
+	// lastError records the latest archive or restore failure message.
+	// +optional
+	LastError string `json:"lastError,omitempty"`
+}
+
 // WorkspaceStatus defines the observed state of Workspace.
 type WorkspaceStatus struct {
 	// lifecycle publishes the automatic suspension and deletion deadlines.
@@ -712,6 +732,10 @@ type WorkspaceStatus struct {
 	// dataPlane publishes the Secret names backing the Workspace Data Plane.
 	// +optional
 	DataPlane *WorkspaceDataPlaneStatus `json:"dataPlane,omitempty"`
+
+	// storageArchive publishes the S3 kopia archive state of the home volume.
+	// +optional
+	StorageArchive *WorkspaceStorageArchiveStatus `json:"storageArchive,omitempty"`
 
 	// conditions represent the current state of the Workspace resource.
 	// Each condition has a unique type and reflects the status of a specific aspect of the resource.

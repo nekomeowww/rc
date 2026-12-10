@@ -1157,6 +1157,34 @@ spec:
                         items:
                           type: string
                         type: array
+                      archive:
+                        description: |-
+                          archive configures incremental S3 archiving (kopia) of the home volume
+                          while the Workspace is suspended.
+                        properties:
+                          afterSuspended:
+                            description: |-
+                              afterSuspended is how long a suspended Workspace keeps its local PVC warm
+                              before archiving to S3 and deleting the local PVC. Defaults to 1h when
+                              omitted; zero archives immediately on suspend.
+                            type: string
+                          bucket:
+                            description: bucket overrides the controller default S3
+                              bucket.
+                            type: string
+                          enabled:
+                            description: enabled turns on warm-suspend hold and S3
+                              kopia archiving for the home volume.
+                            type: boolean
+                          prefix:
+                            description: prefix overrides the S3 key prefix for this
+                              Workspace's kopia repository.
+                            type: string
+                          region:
+                            description: region overrides the controller default AWS
+                              region for the archive bucket.
+                            type: string
+                        type: object
                       size:
                         anyOf:
                         - type: integer
@@ -2021,6 +2049,33 @@ spec:
                     items:
                       type: string
                     type: array
+                  archive:
+                    description: |-
+                      archive configures incremental S3 archiving (kopia) of the home volume
+                      while the Workspace is suspended.
+                    properties:
+                      afterSuspended:
+                        description: |-
+                          afterSuspended is how long a suspended Workspace keeps its local PVC warm
+                          before archiving to S3 and deleting the local PVC. Defaults to 1h when
+                          omitted; zero archives immediately on suspend.
+                        type: string
+                      bucket:
+                        description: bucket overrides the controller default S3 bucket.
+                        type: string
+                      enabled:
+                        description: enabled turns on warm-suspend hold and S3 kopia
+                          archiving for the home volume.
+                        type: boolean
+                      prefix:
+                        description: prefix overrides the S3 key prefix for this Workspace's
+                          kopia repository.
+                        type: string
+                      region:
+                        description: region overrides the controller default AWS region
+                          for the archive bucket.
+                        type: string
+                    type: object
                   size:
                     anyOf:
                     - type: integer
@@ -2381,6 +2436,27 @@ spec:
                 description: runtimePodName is the active runtime Pod when desiredState
                   is Running.
                 type: string
+              storageArchive:
+                description: storageArchive publishes the S3 kopia archive state of
+                  the home volume.
+                properties:
+                  archivedAt:
+                    description: archivedAt is when the latest verified S3 archive
+                      completed.
+                    format: date-time
+                    type: string
+                  lastError:
+                    description: lastError records the latest archive or restore failure
+                      message.
+                    type: string
+                  snapshotID:
+                    description: snapshotID records the latest verified kopia snapshot
+                      identifier.
+                    type: string
+                  state:
+                    description: state is the current archive lifecycle state.
+                    type: string
+                type: object
               suspendedAt:
                 description: |-
                   suspendedAt starts the storage grace period after the runtime is confirmed

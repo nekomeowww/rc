@@ -411,6 +411,33 @@ spec:
                     items:
                       type: string
                     type: array
+                  archive:
+                    description: |-
+                      archive configures incremental S3 archiving (kopia) of the home volume
+                      while the Workspace is suspended.
+                    properties:
+                      afterSuspended:
+                        description: |-
+                          afterSuspended is how long a suspended Workspace keeps its local PVC warm
+                          before archiving to S3 and deleting the local PVC. Defaults to 1h when
+                          omitted; zero archives immediately on suspend.
+                        type: string
+                      bucket:
+                        description: bucket overrides the controller default S3 bucket.
+                        type: string
+                      enabled:
+                        description: enabled turns on warm-suspend hold and S3 kopia
+                          archiving for the home volume.
+                        type: boolean
+                      prefix:
+                        description: prefix overrides the S3 key prefix for this Workspace's
+                          kopia repository.
+                        type: string
+                      region:
+                        description: region overrides the controller default AWS region
+                          for the archive bucket.
+                        type: string
+                    type: object
                   size:
                     anyOf:
                     - type: integer

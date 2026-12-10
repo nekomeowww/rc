@@ -55,7 +55,7 @@ packages=(
   # Core CLI, shell, archive, and process utilities
   bash btop ca-certificates curl git git-lfs gzip htop
   openssh-client openssh-sftp-server procps ripgrep sudo tar tini tmux
-  unzip wget xz-utils zip
+  unzip vim wget xz-utils zip
 
   # Native build toolchain
   build-essential cmake pkg-config python3

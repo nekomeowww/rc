@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.1](https://github.com/nekomeowww/rc/compare/v0.38.0...v0.38.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **docker:** include embedded workspace archive scripts in .dockerignore ([#338](https://github.com/nekomeowww/rc/issues/338)) ([b55f242](https://github.com/nekomeowww/rc/commit/b55f242475cde79bd104bc220cf508d522ddb99d))
+
 ## [0.38.0](https://github.com/nekomeowww/rc/compare/v0.37.0...v0.38.0) (2026-12-10)
 
 

@@ -72,6 +72,37 @@ func TestNeedyPoliciesKeepActorsOutOfTheCluster(t *testing.T) {
 	assert.Equal(t, workspaceManagedByLabel, sources[1].PodSelector.MatchExpressions[0].Key)
 	assert.Equal(t, "rc-system", sources[2].NamespaceSelector.MatchLabels[corev1.LabelMetadataName])
 	assert.Equal(t, int32(needyControlPort), daemonPolicy.Spec.Ingress[0].Ports[0].Port.IntVal)
+
+	// Daemon egress must allow reaching bridge Pods in addition to internet and DNS.
+	require.Len(t, daemonPolicy.Spec.Egress, 3)
+	bridgeEgress := daemonPolicy.Spec.Egress[1]
+	require.Len(t, bridgeEgress.To, 1)
+	assert.Equal(t, map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentBridge}, bridgeEgress.To[0].PodSelector.MatchLabels)
+	require.Len(t, bridgeEgress.Ports, 2)
+	assert.Equal(t, int32(needyBridgeDefaultPort), bridgeEgress.Ports[0].Port.IntVal)
+	assert.Equal(t, needyBridgePortName, bridgeEgress.Ports[1].Port.StrVal)
+
+	// Bridge policy allows ingress ONLY from needy-daemon (blocking Actor Pods)
+	// and egress only to the public internet (excluding cluster/metadata CIDRs) and DNS.
+	var bridgePolicy networkingv1.NetworkPolicy
+
+	require.NoError(t, harness.get(needyBridgePolicyName, &bridgePolicy))
+	assert.Equal(t, map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentBridge}, bridgePolicy.Spec.PodSelector.MatchLabels)
+	assert.ElementsMatch(t, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}, bridgePolicy.Spec.PolicyTypes)
+	require.Len(t, bridgePolicy.Spec.Ingress, 1)
+	require.Len(t, bridgePolicy.Spec.Ingress[0].From, 1)
+	assert.Equal(t, needyDaemonSelector(), bridgePolicy.Spec.Ingress[0].From[0].PodSelector.MatchLabels)
+	assert.NotEqual(t, needyComponentActor, bridgePolicy.Spec.Ingress[0].From[0].PodSelector.MatchLabels[workspacesv1alpha1.NeedyComponentLabel])
+	require.Len(t, bridgePolicy.Spec.Ingress[0].Ports, 2)
+	assert.Equal(t, int32(needyBridgeDefaultPort), bridgePolicy.Spec.Ingress[0].Ports[0].Port.IntVal)
+	assert.Equal(t, needyBridgePortName, bridgePolicy.Spec.Ingress[0].Ports[1].Port.StrVal)
+
+	require.Len(t, bridgePolicy.Spec.Egress, 2)
+	bridgeInternet := bridgePolicy.Spec.Egress[0].To[0].IPBlock
+	require.NotNil(t, bridgeInternet)
+	assert.Equal(t, "0.0.0.0/0", bridgeInternet.CIDR)
+	assert.Equal(t, []string{testClusterRange, needyMetadataCIDR}, bridgeInternet.Except)
+	assert.Equal(t, map[string]string{"k8s-app": "kube-dns"}, bridgePolicy.Spec.Egress[1].To[0].PodSelector.MatchLabels)
 }
 
 func TestActorProxyPolicy(t *testing.T) {
@@ -94,6 +125,12 @@ func TestActorProxyPolicy(t *testing.T) {
 	external, err := actorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{URL: "socks5h://proxy.example.com:1080"})
 	require.NoError(t, err)
 	assert.Nil(t, external, "a proxy on the internet is reachable under the actor policy")
+
+	_, err = actorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{URL: "socks5h://proxy-user:super-secret@proxy.example.invalid"})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "proxy-user")
+	assert.NotContains(t, err.Error(), "super-secret")
+	assert.Contains(t, err.Error(), "proxy.example.invalid")
 }
 
 func TestActorRunsThroughItsProxy(t *testing.T) {

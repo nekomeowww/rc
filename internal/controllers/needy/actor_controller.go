@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,6 +57,7 @@ const (
 	actorCredentialRevokedAnnotation = "workspaces.rc.ayaka.io/needy-credential-revoked"
 	annotationTrue                   = "true"
 	actorRunnerContainer             = "runner"
+	actorBridgeContainer             = "bridge"
 	// actorCredentialDirectory holds the runner credential. It is not under
 	// /var/run, which is /run in many images, where needy keeps its sockets.
 	actorCredentialDirectory = "/etc/needy/credential"
@@ -77,9 +79,19 @@ const (
 	actorPodLinger = time.Minute
 	// actorDefaultMaxRunDuration applies when the API default is absent.
 	actorDefaultMaxRunDuration = 2 * time.Hour
+	// actorBridgeDialScript relays stdio to a bridge Pod's TCP listener.
+	// needy's connector_from_address accepts only exec: and unix: today, and
+	// needy's executor-base image ships node (and python3) rather than nc.
+	// It retries transient ECONNREFUSED/EHOSTUNREACH errors (200ms backoff up
+	// to 15s) while the bridge container finishes binding its listener.
+	actorBridgeDialScript = `const net=require("net"),host=process.argv[1],port=+process.argv[2],deadline=Date.now()+15000;process.stdout.on("error",()=>process.exit(0));(function dial(){let ok=false;const s=net.connect(port,host,()=>{ok=true;process.stdin.pipe(s);s.pipe(process.stdout);s.on("close",()=>{process.stdin.destroy();process.stdout.end()})});s.on("error",e=>{if(!ok&&(e.code==="ECONNREFUSED"||e.code==="EHOSTUNREACH")&&Date.now()<deadline){s.destroy();setTimeout(dial,200);return}process.exit(1)})})()`
 )
 
-var errNeedyDaemonNotReady = errors.New("the namespace's needy daemon is not ready")
+var (
+	errNeedyDaemonNotReady = errors.New("the namespace's needy daemon is not ready")
+	errActorInvalidEnv     = errors.New("invalid actor env")
+	errBridgePodConflict   = errors.New("bridge Pod is not owned by this Actor")
+)
 
 // ActorReconciler runs one needy run per Actor: it mints the actor runner's
 // credential, starts the ephemeral runner Pod on a KVM node, creates the run
@@ -181,9 +193,13 @@ func (r *ActorReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *ActorReconciler) start(ctx context.Context, actor *workspacesv1alpha1.Actor, daemon needy.Daemon) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	executors, reason, message, err := r.executorRunners(ctx, actor)
+	executors, reason, message, failed, err := r.resolveExecutors(ctx, actor)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+
+	if failed {
+		return r.fail(ctx, actor, reason, message)
 	}
 
 	if reason != "" {
@@ -195,16 +211,21 @@ func (r *ActorReconciler) start(ctx context.Context, actor *workspacesv1alpha1.A
 		return r.fail(ctx, actor, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
 	}
 
-	runner := needyActorRunnerName(string(actor.UID))
-
-	executorBindings := make(map[string]needy.ExecutorBinding, len(executors))
-	for name, executorRunner := range executors {
-		executorBindings[name] = needy.ExecutorBinding{Runner: executorRunner}
+	actorEnv, err := r.resolveActorEnv(ctx, actor)
+	if errors.Is(err, errActorInvalidEnv) {
+		return r.fail(ctx, actor, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
 	}
+
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	runner := needyActorRunnerName(string(actor.UID))
 
 	profile, err := needy.ComposeProfile(text, needy.ProfileOptions{
 		ActorRunner: runner,
-		Executors:   executorBindings,
+		ActorEnv:    actorEnv,
+		Executors:   executors,
 	})
 	if err != nil {
 		return r.fail(ctx, actor, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
@@ -263,8 +284,16 @@ func (r *ActorReconciler) start(ctx context.Context, actor *workspacesv1alpha1.A
 		return ctrl.Result{RequeueAfter: needyDaemonPoll}, nil
 	}
 
+	placementProfile, err := needy.ComposeProfile(text, needy.ProfileOptions{
+		ActorRunner: runner,
+		Executors:   executors,
+	})
+	if err != nil {
+		return r.fail(ctx, actor, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
+	}
+
 	checkContext, cancel := context.WithTimeout(ctx, actorCallTimeout)
-	err = daemon.CheckPlacement(checkContext, profile)
+	err = daemon.CheckPlacement(checkContext, placementProfile)
 
 	cancel()
 
@@ -338,6 +367,28 @@ func (r *ActorReconciler) follow(ctx context.Context, actor *workspacesv1alpha1.
 		return ctrl.Result{RequeueAfter: needyDaemonPoll}, nil
 	case err != nil:
 		return ctrl.Result{}, err
+	}
+
+	if !run.IsTerminal() {
+		failure, err := r.bridgePodFailure(ctx, actor)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+
+		if failure != "" {
+			stopContext, cancel := context.WithTimeout(ctx, actorCallTimeout)
+			stopErr := daemon.StopRun(stopContext, run.ID, actorStopGrace)
+
+			cancel()
+
+			if stopErr != nil && !errors.Is(stopErr, needy.ErrNotFound) {
+				return ctrl.Result{}, stopErr
+			}
+
+			logf.FromContext(ctx).Info("Stopped needy run after bridge Pod terminated", "run", run.ID, "message", failure)
+
+			return r.fail(ctx, actor, workspacesv1alpha1.ActorReasonExecutorNotReady, failure)
+		}
 	}
 
 	if !run.IsTerminal() && actor.Status.StopReason == "" {
@@ -440,6 +491,11 @@ func (r *ActorReconciler) publishRun(actor *workspacesv1alpha1.Actor, run needy.
 // credential is revoked only after the Pod has ended, because an ephemeral
 // runner whose credential is refused exits with an error.
 func (r *ActorReconciler) cleanUp(ctx context.Context, actor *workspacesv1alpha1.Actor) (ctrl.Result, error) {
+	err := r.deleteBridgePods(ctx, actor)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	ended, result, err := r.endRunnerPod(ctx, actor)
 	if err != nil || !ended {
 		return result, err
@@ -558,6 +614,11 @@ func (r *ActorReconciler) finalize(ctx context.Context, actor *workspacesv1alpha
 		}
 	}
 
+	err := r.deleteBridgePods(ctx, actor)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	if actor.Status.RunnerName != "" && actor.Annotations[actorCredentialRevokedAnnotation] == "" {
 		err := r.revoke(ctx, actor)
 		if err != nil && !errors.Is(err, errNeedyDaemonNotReady) {
@@ -565,7 +626,7 @@ func (r *ActorReconciler) finalize(ctx context.Context, actor *workspacesv1alpha
 		}
 	}
 
-	_, err := reconcilex.RemoveFinalizer(ctx, r.Client, actor, actorFinalizer)
+	_, err = reconcilex.RemoveFinalizer(ctx, r.Client, actor, actorFinalizer)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("remove actor finalizer: %w", err)
 	}
@@ -602,35 +663,368 @@ func (r *ActorReconciler) revoke(ctx context.Context, actor *workspacesv1alpha1.
 	return nil
 }
 
-// executorRunners maps the Actor's executor bindings to runner names. Every
-// bound Workspace must serve as a needy executor.
-func (r *ActorReconciler) executorRunners(ctx context.Context, actor *workspacesv1alpha1.Actor) (map[string]string, string, string, error) {
-	runners := make(map[string]string, len(actor.Spec.Executors))
-
+// deleteBridgePods deletes any per-Actor bridge Pods owned by this Actor.
+func (r *ActorReconciler) deleteBridgePods(ctx context.Context, actor *workspacesv1alpha1.Actor) error {
 	for _, binding := range actor.Spec.Executors {
-		if binding.WorkspaceRef == nil || binding.WorkspaceRef.Name == "" {
-			return nil, workspacesv1alpha1.ActorReasonExecutorNotReady, fmt.Sprintf("Executor %s does not set workspaceRef", binding.Name), nil
+		if binding.Endpoint == nil {
+			continue
 		}
 
-		var workspace workspacesv1alpha1.Workspace
+		name := actorBridgePodName(actor, binding.Name)
 
-		err := r.Get(ctx, types.NamespacedName{Namespace: actor.Namespace, Name: binding.WorkspaceRef.Name}, &workspace)
+		var pod corev1.Pod
+
+		err := r.Get(ctx, types.NamespacedName{Namespace: actor.Namespace, Name: name}, &pod)
 		if apierrors.IsNotFound(err) {
-			return nil, workspacesv1alpha1.ActorReasonExecutorNotReady, fmt.Sprintf("Workspace %s of executor %s does not exist", binding.WorkspaceRef.Name, binding.Name), nil
+			continue
 		}
 
 		if err != nil {
-			return nil, "", "", fmt.Errorf("get: %w", err)
+			return fmt.Errorf("get bridge Pod %s: %w", name, err)
 		}
 
-		if workspace.Spec.Needy == nil || workspace.Spec.Needy.Executor == nil {
-			return nil, workspacesv1alpha1.ActorReasonExecutorNotReady, fmt.Sprintf("Workspace %s of executor %s does not set spec.needy.executor", workspace.Name, binding.Name), nil
+		if !metav1.IsControlledBy(&pod, actor) {
+			continue
 		}
 
-		runners[binding.Name] = WorkspaceRunnerName(workspace.Name)
+		if pod.DeletionTimestamp != nil {
+			continue
+		}
+
+		err = r.Delete(ctx, &pod)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete bridge Pod %s: %w", pod.Name, err)
+		}
 	}
 
-	return runners, "", "", nil
+	return nil
+}
+
+// bridgePodFailure reports whether any endpoint bridge Pod for this Actor has
+// terminated or disappeared while the run is active.
+func (r *ActorReconciler) bridgePodFailure(ctx context.Context, actor *workspacesv1alpha1.Actor) (string, error) {
+	for _, binding := range actor.Spec.Executors {
+		if binding.Endpoint == nil {
+			continue
+		}
+
+		name := actorBridgePodName(actor, binding.Name)
+
+		var pod corev1.Pod
+
+		err := r.Get(ctx, types.NamespacedName{Namespace: actor.Namespace, Name: name}, &pod)
+		if apierrors.IsNotFound(err) {
+			return fmt.Sprintf("Executor %s bridge Pod %s terminated unexpectedly (Pod not found)", binding.Name, name), nil
+		}
+
+		if err != nil {
+			return "", fmt.Errorf("get bridge Pod %s: %w", name, err)
+		}
+
+		if !metav1.IsControlledBy(&pod, actor) {
+			return fmt.Sprintf("Executor %s bridge Pod %s is not owned by Actor %s", binding.Name, name, actor.Name), nil
+		}
+
+		if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
+			return fmt.Sprintf("Executor %s bridge Pod %s terminated unexpectedly (%s)", binding.Name, name, pod.Status.Phase), nil
+		}
+	}
+
+	return "", nil
+}
+
+// resolveExecutors maps each Actor executor binding to either a Workspace
+// runner name or a per-Actor bridge Pod endpoint.
+func (r *ActorReconciler) resolveExecutors(ctx context.Context, actor *workspacesv1alpha1.Actor) (map[string]needy.ExecutorBinding, string, string, bool, error) {
+	bindings := make(map[string]needy.ExecutorBinding, len(actor.Spec.Executors))
+
+	var (
+		waitReason  string
+		waitMessage string
+	)
+
+	for _, binding := range actor.Spec.Executors {
+		switch {
+		case (binding.WorkspaceRef == nil) == (binding.Endpoint == nil):
+			return nil, workspacesv1alpha1.ActorReasonInvalidProfile, fmt.Sprintf("Executor %s must set exactly one of workspaceRef and endpoint", binding.Name), true, nil
+
+		case binding.WorkspaceRef != nil:
+			var workspace workspacesv1alpha1.Workspace
+
+			err := r.Get(ctx, types.NamespacedName{Namespace: actor.Namespace, Name: binding.WorkspaceRef.Name}, &workspace)
+			if apierrors.IsNotFound(err) {
+				if waitReason == "" {
+					waitReason = workspacesv1alpha1.ActorReasonExecutorNotReady
+					waitMessage = fmt.Sprintf("Workspace %s of executor %s does not exist", binding.WorkspaceRef.Name, binding.Name)
+				}
+
+				continue
+			}
+
+			if err != nil {
+				return nil, "", "", false, fmt.Errorf("get: %w", err)
+			}
+
+			if workspace.Spec.Needy == nil || workspace.Spec.Needy.Executor == nil {
+				if waitReason == "" {
+					waitReason = workspacesv1alpha1.ActorReasonExecutorNotReady
+					waitMessage = fmt.Sprintf("Workspace %s of executor %s does not set spec.needy.executor", workspace.Name, binding.Name)
+				}
+
+				continue
+			}
+
+			bindings[binding.Name] = needy.ExecutorBinding{Runner: WorkspaceRunnerName(workspace.Name)}
+
+		case binding.Endpoint != nil:
+			pod, err := r.ensureBridgePod(ctx, actor, binding)
+			if errors.Is(err, errBridgePodConflict) {
+				return nil, workspacesv1alpha1.ActorReasonExecutorNotReady, err.Error(), true, nil
+			}
+
+			if err != nil {
+				return nil, "", "", false, err
+			}
+
+			if pod == nil || pod.DeletionTimestamp != nil {
+				if waitReason == "" {
+					waitReason = workspacesv1alpha1.ActorReasonExecutorNotReady
+
+					if pod != nil {
+						waitMessage = fmt.Sprintf("Waiting for terminating bridge Pod %s of executor %s to finish deleting", pod.Name, binding.Name)
+					} else {
+						waitMessage = fmt.Sprintf("Waiting for bridge Pod %s of executor %s to be ready", actorBridgePodName(actor, binding.Name), binding.Name)
+					}
+				}
+
+				continue
+			}
+
+			if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
+				return nil, workspacesv1alpha1.ActorReasonExecutorNotReady, fmt.Sprintf("Bridge Pod %s of executor %s ended before the run started", pod.Name, binding.Name), true, nil
+			}
+
+			if !isBridgePodRunning(pod) {
+				if waitReason == "" {
+					waitReason = workspacesv1alpha1.ActorReasonExecutorNotReady
+					waitMessage = fmt.Sprintf("Waiting for bridge Pod %s of executor %s to be running", pod.Name, binding.Name)
+				}
+
+				continue
+			}
+
+			port := actorBridgePort(binding.Endpoint)
+			bindings[binding.Name] = needy.ExecutorBinding{
+				Endpoint: actorBridgeEndpoint(pod.Status.PodIP, port),
+			}
+		}
+	}
+
+	if waitReason != "" {
+		return nil, waitReason, waitMessage, false, nil
+	}
+
+	return bindings, "", "", false, nil
+}
+
+// resolveActorEnv resolves Actor.Spec.Env (literal values and SecretKeyRef in
+// the Actor's namespace) in-memory so secret values are never stored in the CRD.
+func (r *ActorReconciler) resolveActorEnv(ctx context.Context, actor *workspacesv1alpha1.Actor) (map[string]string, error) {
+	if len(actor.Spec.Env) == 0 {
+		return nil, nil
+	}
+
+	env := make(map[string]string, len(actor.Spec.Env))
+	secrets := make(map[string]*corev1.Secret)
+
+	for _, item := range actor.Spec.Env {
+		if item.Name == "" {
+			return nil, fmt.Errorf("%w: env entry has empty name", errActorInvalidEnv)
+		}
+
+		if item.ValueFrom == nil {
+			env[item.Name] = item.Value
+			continue
+		}
+
+		ref := item.ValueFrom.SecretKeyRef
+		if ref == nil {
+			return nil, fmt.Errorf("%w: env %s only supports literal value or valueFrom.secretKeyRef", errActorInvalidEnv, item.Name)
+		}
+
+		optional := ref.Optional != nil && *ref.Optional
+
+		secret, cached := secrets[ref.Name]
+		if !cached {
+			var fetched corev1.Secret
+
+			err := r.Get(ctx, types.NamespacedName{Namespace: actor.Namespace, Name: ref.Name}, &fetched)
+			if apierrors.IsNotFound(err) {
+				if optional {
+					continue
+				}
+
+				return nil, fmt.Errorf("%w: env %s Secret %s not found", errActorInvalidEnv, item.Name, ref.Name)
+			}
+
+			if err != nil {
+				return nil, fmt.Errorf("read env Secret %s: %w", ref.Name, err)
+			}
+
+			secret = &fetched
+			secrets[ref.Name] = secret
+		}
+
+		value, found := secret.Data[ref.Key]
+		if !found {
+			if optional {
+				continue
+			}
+
+			return nil, fmt.Errorf("%w: env %s Secret %s has no key %s", errActorInvalidEnv, item.Name, ref.Name, ref.Key)
+		}
+
+		env[item.Name] = string(value)
+	}
+
+	return env, nil
+}
+
+func (r *ActorReconciler) ensureBridgePod(ctx context.Context, actor *workspacesv1alpha1.Actor, binding workspacesv1alpha1.ActorExecutor) (*corev1.Pod, error) {
+	name := actorBridgePodName(actor, binding.Name)
+
+	var pod corev1.Pod
+
+	err := r.Get(ctx, types.NamespacedName{Namespace: actor.Namespace, Name: name}, &pod)
+	if err == nil {
+		if !metav1.IsControlledBy(&pod, actor) {
+			return nil, fmt.Errorf("%w: bridge Pod %s is not controlled by Actor %s", errBridgePodConflict, name, actor.Name)
+		}
+
+		return &pod, nil
+	}
+
+	if !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("get bridge Pod %s: %w", name, err)
+	}
+
+	desired := actorBridgePod(actor, binding)
+
+	err = controllerutil.SetControllerReference(actor, desired, r.Scheme)
+	if err != nil {
+		return nil, fmt.Errorf("set controller reference on bridge Pod %s: %w", name, err)
+	}
+
+	err = r.Create(ctx, desired)
+	if apierrors.IsAlreadyExists(err) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("create bridge Pod %s: %w", name, err)
+	}
+
+	logf.FromContext(ctx).Info("Created needy executor bridge Pod", "pod", desired.Name, "executor", binding.Name)
+
+	return desired, nil
+}
+
+// actorBridgePod constructs a per-Actor isolated bridge Pod for an RBEP
+// endpoint executor. Bridge credentials in endpoint.Env stay strictly inside
+// this Pod and are never passed to the Actor runner or VM.
+func actorBridgePod(actor *workspacesv1alpha1.Actor, binding workspacesv1alpha1.ActorExecutor) *corev1.Pod {
+	endpoint := binding.Endpoint
+	port := actorBridgePort(endpoint)
+	automount := false
+	deadline := int64((actorMaxRunDuration(actor) + actorStartGrace).Seconds())
+
+	env := make([]corev1.EnvVar, len(endpoint.Env))
+	for i := range endpoint.Env {
+		env[i] = *endpoint.Env[i].DeepCopy()
+	}
+
+	return &corev1.Pod{
+		Namespace: actor.Namespace,
+		Name:      actorBridgePodName(actor, binding.Name),
+		Labels: map[string]string{
+			workspacesv1alpha1.NeedyComponentLabel: needyComponentBridge,
+			workspacesv1alpha1.NeedyActorLabel:     actor.Name,
+			workspacesv1alpha1.NeedyExecutorLabel:  binding.Name,
+			appNameLabel:                           needyAppName,
+		},
+		Annotations: map[string]string{"karpenter.sh/do-not-disrupt": annotationTrue},
+		Spec: corev1.PodSpec{
+			RestartPolicy:                 corev1.RestartPolicyNever,
+			AutomountServiceAccountToken:  &automount,
+			ActiveDeadlineSeconds:         &deadline,
+			TerminationGracePeriodSeconds: new(int64(30)),
+			SecurityContext: &corev1.PodSecurityContext{
+				RunAsUser:    new(needyDaemonUser),
+				RunAsGroup:   new(needyDaemonUser),
+				RunAsNonRoot: new(true),
+				SeccompProfile: &corev1.SeccompProfile{
+					Type: corev1.SeccompProfileTypeRuntimeDefault,
+				},
+			},
+			Containers: []corev1.Container{
+				{
+					Name:      actorBridgeContainer,
+					Image:     endpoint.Image,
+					Command:   slices.Clone(endpoint.Command),
+					Args:      slices.Clone(endpoint.Args),
+					Env:       env,
+					Resources: *endpoint.Resources.DeepCopy(),
+					Ports: []corev1.ContainerPort{
+						{
+							Name:          needyBridgePortName,
+							ContainerPort: port,
+							Protocol:      corev1.ProtocolTCP,
+						},
+					},
+					// NOTICE: Do not attach a TCPSocket ReadinessProbe here. Under Cilium with
+					// strict Ingress NetworkPolicies (needy-bridge admits only needy-daemon Pods),
+					// kubelet's host-originated TCPSocket probes are dropped and deadlock the Pod
+					// in NotReady. An Exec probe would couple bridge Pods to a specific shell or
+					// runtime in the image. Instead, the controller waits for the bridge container
+					// to reach Running and actorBridgeDialScript retries transient dial errors.
+					SecurityContext: &corev1.SecurityContext{
+						AllowPrivilegeEscalation: new(false),
+						RunAsNonRoot:             new(true),
+						Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{corev1.Capability("ALL")}},
+						SeccompProfile: &corev1.SeccompProfile{
+							Type: corev1.SeccompProfileTypeRuntimeDefault,
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func actorBridgePort(endpoint *workspacesv1alpha1.ActorExecutorEndpoint) int32 {
+	if endpoint != nil && endpoint.Port > 0 {
+		return endpoint.Port
+	}
+
+	return needyBridgeDefaultPort
+}
+
+func actorBridgeEndpoint(podIP string, port int32) string {
+	return fmt.Sprintf("exec:node -e '%s' %s %d", actorBridgeDialScript, podIP, port)
+}
+
+func isBridgePodRunning(pod *corev1.Pod) bool {
+	if pod.Status.Phase != corev1.PodRunning || pod.Status.PodIP == "" {
+		return false
+	}
+
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name == actorBridgeContainer && status.State.Running != nil {
+			return true
+		}
+	}
+
+	return false
 }
 
 // profileText returns the profile YAML and the name needy records for it.

@@ -12,6 +12,14 @@ import (
 const (
 	archiveJobActiveDeadlineSeconds = int64(1800)
 
+	// kopiaConnectPreamble builds the positional argument list ("$@") shared by
+	// both archive push and restore scripts in POSIX /bin/sh (dash in the kopia
+	// image, so pipefail is intentionally omitted).
+	//   - --override-hostname/--override-username pin every Job and Workspace Pod
+	//     to the same logical kopia source (rc@workspace) so incremental
+	//     deduplication and snapshot lookup work across ephemeral Pod names.
+	//   - All dynamic target values come from env vars rather than Go string
+	//     interpolation to avoid shell injection.
 	kopiaConnectPreamble = `set -- --override-hostname=workspace --override-username=rc --no-check-for-updates \
   --bucket="$ARCHIVE_BUCKET" --region="$ARCHIVE_REGION" --prefix="$ARCHIVE_PREFIX"
 if [ -n "${ARCHIVE_ENDPOINT:-}" ]; then
@@ -22,6 +30,13 @@ if [ "${ARCHIVE_DISABLE_TLS:-}" = "true" ]; then
 fi
 `
 
+	// archivePushScript runs inside the archive Job Pod to back up the suspended
+	// Workspace's /home PVC to S3:
+	//  1. Connects to the per-Workspace kopia repo, initializing it on first run.
+	//  2. Applies global policy (zstd-fastest compression, keep only the latest 2
+	//     snapshots, and exclude rebuildable package/download caches).
+	//  3. Creates an incremental snapshot and writes the resulting snapshot ID to
+	//     /dev/termination-log so the controller can store it for direct restore.
 	archivePushScript = "set -eu\n" + kopiaConnectPreamble + `kopia repository connect s3 "$@" || kopia repository create s3 "$@"
 kopia policy set --global \
   --compression=zstd-fastest \
@@ -43,6 +58,14 @@ if [ -n "$snap_id" ]; then
 fi
 `
 
+	// archiveRestoreScript runs as the first initContainer of a waking Workspace
+	// Pod to repopulate a freshly created /home PVC from S3:
+	//  1. Exits immediately if $ARCHIVE_RESTORE_MARKER exists so container
+	//     restarts never re-download or overwrite new user writes.
+	//  2. Connects to the kopia repo and restores directly by $ARCHIVE_SNAPSHOT_ID
+	//     (skipping an extra `kopia snapshot list` round-trip when known).
+	//  3. Uses --skip-owners because the initContainer runs as the non-root
+	//     Workspace UID and cannot chown restored files, then writes the marker.
 	archiveRestoreScript = `set -eu
 if [ -f "$ARCHIVE_RESTORE_MARKER" ]; then
   exit 0

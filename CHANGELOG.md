@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.37.0](https://github.com/nekomeowww/rc/compare/v0.36.1...v0.37.0) (2026-12-10)
+
+
+### Features
+
+* **rcctl:** support OSC 7577 program resume and scrub OSC7577_TOKEN ([#331](https://github.com/nekomeowww/rc/issues/331)) ([261b853](https://github.com/nekomeowww/rc/commit/261b85331c73e61de640f1760f502b11ee748ce6))
+* **workspaces:** project AgentCredentialRefs and CredentialRefs into Workspace Pod ([#333](https://github.com/nekomeowww/rc/issues/333)) ([1418581](https://github.com/nekomeowww/rc/commit/141858168a088640eae7cd4eda3caa93bb31e0f6))
+
 ## [0.36.1](https://github.com/nekomeowww/rc/compare/v0.36.0...v0.36.1) (2026-12-10)
 
 

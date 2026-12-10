@@ -26,4 +26,11 @@ const (
 	NeedyWorkspaceLabel = "rc.ayaka.io/workspace"
 	// NeedyActorLabel names the Actor of an actor runner Pod.
 	NeedyActorLabel = "rc.ayaka.io/actor"
+	// NeedyExecutorLabel names the executor that a bridge Pod serves.
+	NeedyExecutorLabel = "rc.ayaka.io/executor"
+)
+
+// Values of NeedyComponentLabel.
+const (
+	NeedyComponentBridge = "bridge"
 )

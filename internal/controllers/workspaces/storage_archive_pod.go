@@ -1,6 +1,8 @@
 package workspaces
 
 import (
+	_ "embed"
+
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -9,78 +11,24 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
-const (
-	archiveJobActiveDeadlineSeconds = int64(1800)
+const archiveJobActiveDeadlineSeconds = int64(1800)
 
-	// kopiaConnectPreamble builds the positional argument list ("$@") shared by
-	// both archive push and restore scripts in POSIX /bin/sh (dash in the kopia
-	// image, so pipefail is intentionally omitted).
-	//   - --override-hostname/--override-username pin every Job and Workspace Pod
-	//     to the same logical kopia source (rc@workspace) so incremental
-	//     deduplication and snapshot lookup work across ephemeral Pod names.
-	//   - All dynamic target values come from env vars rather than Go string
-	//     interpolation to avoid shell injection.
-	kopiaConnectPreamble = `set -- --override-hostname=workspace --override-username=rc --no-check-for-updates \
-  --bucket="$ARCHIVE_BUCKET" --region="$ARCHIVE_REGION" --prefix="$ARCHIVE_PREFIX"
-if [ -n "${ARCHIVE_ENDPOINT:-}" ]; then
-  set -- "$@" --endpoint="$ARCHIVE_ENDPOINT"
-fi
-if [ "${ARCHIVE_DISABLE_TLS:-}" = "true" ]; then
-  set -- "$@" --disable-tls
-fi
-`
+//go:embed scripts/kopia_connect.sh
+var kopiaConnectScript string
 
-	// archivePushScript runs inside the archive Job Pod to back up the suspended
-	// Workspace's /home PVC to S3:
-	//  1. Connects to the per-Workspace kopia repo, initializing it on first run.
-	//  2. Applies global policy (zstd-fastest compression, keep only the latest 2
-	//     snapshots, and exclude rebuildable package/download caches).
-	//  3. Creates an incremental snapshot and writes the resulting snapshot ID to
-	//     /dev/termination-log so the controller can store it for direct restore.
-	archivePushScript = "set -eu\n" + kopiaConnectPreamble + `kopia repository connect s3 "$@" || kopia repository create s3 "$@"
-kopia policy set --global \
-  --compression=zstd-fastest \
-  --keep-latest=2 \
-  --keep-hourly=0 \
-  --keep-daily=0 \
-  --keep-weekly=0 \
-  --keep-monthly=0 \
-  --keep-annual=0 \
-  --add-ignore=.cache \
-  --add-ignore=.npm/_cacache \
-  --add-ignore=.pnpm-store \
-  --add-ignore=.cargo/registry/cache \
-  --add-ignore=__pycache__ >/dev/null 2>&1 || true
-out="$(kopia snapshot create "$ARCHIVE_HOME_DIR" --json)"
-snap_id="$(printf '%s\n' "$out" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | tail -n 1)"
-if [ -n "$snap_id" ]; then
-  printf '%s' "$snap_id" > /dev/termination-log
-fi
-`
+//go:embed scripts/kopia_push.sh
+var kopiaPushScript string
 
-	// archiveRestoreScript runs as the first initContainer of a waking Workspace
-	// Pod to repopulate a freshly created /home PVC from S3:
-	//  1. Exits immediately if $ARCHIVE_RESTORE_MARKER exists so container
-	//     restarts never re-download or overwrite new user writes.
-	//  2. Connects to the kopia repo and restores directly by $ARCHIVE_SNAPSHOT_ID
-	//     (skipping an extra `kopia snapshot list` round-trip when known).
-	//  3. Uses --skip-owners because the initContainer runs as the non-root
-	//     Workspace UID and cannot chown restored files, then writes the marker.
-	archiveRestoreScript = `set -eu
-if [ -f "$ARCHIVE_RESTORE_MARKER" ]; then
-  exit 0
-fi
-` + kopiaConnectPreamble + `kopia repository connect s3 "$@"
-snap_id="${ARCHIVE_SNAPSHOT_ID:-}"
-if [ -z "$snap_id" ] || [ "$snap_id" = "latest" ]; then
-  snap_id="$(kopia snapshot list --all --json | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | tail -n 1)"
-fi
-if [ -n "$snap_id" ]; then
-  kopia snapshot restore --skip-owners --parallel=16 "$snap_id" "$ARCHIVE_HOME_DIR"
-fi
-touch "$ARCHIVE_RESTORE_MARKER"
-`
-)
+//go:embed scripts/kopia_restore.sh
+var kopiaRestoreScript string
+
+func archivePushCommand() string {
+	return "set -eu\n" + kopiaConnectScript + kopiaPushScript
+}
+
+func archiveRestoreCommand() string {
+	return "set -eu\nif [ -f \"$ARCHIVE_RESTORE_MARKER\" ]; then\n  exit 0\nfi\n" + kopiaConnectScript + kopiaRestoreScript
+}
 
 func (t archiveTarget) kopiaEnv() []corev1.EnvVar {
 	host, tlsDisabled := t.normalizedEndpoint()
@@ -261,7 +209,7 @@ func buildArchivePushJob(
 						{
 							Name:      "kopia-archive",
 							Image:     cfg.kopiaImage(),
-							Command:   []string{"/bin/sh", "-c", archivePushScript},
+							Command:   []string{"/bin/sh", "-c", archivePushCommand()},
 							Env:       pushTarget.kopiaEnv(),
 							Resources: kopiaContainerResources(),
 							EnvFrom: []corev1.EnvFromSource{
@@ -289,7 +237,7 @@ func injectArchiveRestoreInitContainer(pod *corev1.Pod, plan *archiveRestorePlan
 	initContainer := corev1.Container{
 		Name:      archiveRestoreInitName,
 		Image:     plan.kopiaImage,
-		Command:   []string{"/bin/sh", "-c", archiveRestoreScript},
+		Command:   []string{"/bin/sh", "-c", archiveRestoreCommand()},
 		Env:       plan.target.kopiaEnv(),
 		Resources: kopiaContainerResources(),
 		SecurityContext: &corev1.SecurityContext{

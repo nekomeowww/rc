@@ -1165,25 +1165,32 @@ spec:
                           afterSuspended:
                             description: |-
                               afterSuspended is how long a suspended Workspace keeps its local PVC warm
-                              before archiving to S3 and deleting the local PVC. Defaults to 1h when
-                              omitted; zero archives immediately on suspend.
-                            type: string
-                          bucket:
-                            description: bucket overrides the controller default S3
-                              bucket.
+                              before archiving and deleting the local PVC. Defaults to 1h when omitted;
+                              zero archives immediately on suspend.
                             type: string
                           enabled:
-                            description: enabled turns on warm-suspend hold and S3
-                              kopia archiving for the home volume.
+                            description: enabled turns on warm-suspend hold and kopia
+                              archiving for the home volume.
                             type: boolean
                           prefix:
-                            description: prefix overrides the S3 key prefix for this
-                              Workspace's kopia repository.
+                            description: |-
+                              prefix overrides the object-store key prefix for this Workspace's kopia
+                              repository. When omitted, defaults to "<cluster>/<namespace>/<workspace>".
                             type: string
-                          region:
-                            description: region overrides the controller default AWS
-                              region for the archive bucket.
-                            type: string
+                          s3:
+                            description: |-
+                              s3 configures an AWS S3 or S3-compatible (such as Garage, MinIO, or R2)
+                              archive target. When omitted, cluster-level controller defaults apply.
+                            properties:
+                              bucket:
+                                description: bucket overrides the controller default
+                                  S3 bucket.
+                                type: string
+                              region:
+                                description: region overrides the controller default
+                                  AWS region for the archive bucket.
+                                type: string
+                            type: object
                         type: object
                       size:
                         anyOf:
@@ -2057,24 +2064,32 @@ spec:
                       afterSuspended:
                         description: |-
                           afterSuspended is how long a suspended Workspace keeps its local PVC warm
-                          before archiving to S3 and deleting the local PVC. Defaults to 1h when
-                          omitted; zero archives immediately on suspend.
-                        type: string
-                      bucket:
-                        description: bucket overrides the controller default S3 bucket.
+                          before archiving and deleting the local PVC. Defaults to 1h when omitted;
+                          zero archives immediately on suspend.
                         type: string
                       enabled:
-                        description: enabled turns on warm-suspend hold and S3 kopia
+                        description: enabled turns on warm-suspend hold and kopia
                           archiving for the home volume.
                         type: boolean
                       prefix:
-                        description: prefix overrides the S3 key prefix for this Workspace's
-                          kopia repository.
+                        description: |-
+                          prefix overrides the object-store key prefix for this Workspace's kopia
+                          repository. When omitted, defaults to "<cluster>/<namespace>/<workspace>".
                         type: string
-                      region:
-                        description: region overrides the controller default AWS region
-                          for the archive bucket.
-                        type: string
+                      s3:
+                        description: |-
+                          s3 configures an AWS S3 or S3-compatible (such as Garage, MinIO, or R2)
+                          archive target. When omitted, cluster-level controller defaults apply.
+                        properties:
+                          bucket:
+                            description: bucket overrides the controller default S3
+                              bucket.
+                            type: string
+                          region:
+                            description: region overrides the controller default AWS
+                              region for the archive bucket.
+                            type: string
+                        type: object
                     type: object
                   size:
                     anyOf:

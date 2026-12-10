@@ -27,7 +27,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const testWorkspaceRunner = "ws-dev"
+const (
+	testWorkspaceRunner = "ws-dev"
+	testActorRunnerName = "actor-1"
+)
 
 func TestComposeProfilePlacesEveryPart(t *testing.T) {
 	t.Parallel()
@@ -43,9 +46,16 @@ commands:
   - match: "**"
     to: ws
 `
-	composed, err := ComposeProfile(text, "actor-1", map[string]string{
-		"ws":    testWorkspaceRunner,
-		"build": "ws-build",
+	composed, err := ComposeProfile(text, ProfileOptions{
+		ActorRunner: testActorRunnerName,
+		ActorEnv: map[string]string{
+			"API_KEY": "secret-val",
+		},
+		Executors: map[string]ExecutorBinding{
+			"ws":     {Runner: testWorkspaceRunner},
+			"build":  {Runner: "ws-build"},
+			"bridge": {Endpoint: "exec:nc 192.0.2.5 7788"},
+		},
 	})
 	require.NoError(t, err)
 
@@ -53,28 +63,33 @@ commands:
 	require.NoError(t, err)
 	require.NotNil(t, decoded.Extends)
 	assert.Equal(t, "builtin:opencode", *decoded.Extends)
-	assert.Equal(t, &profile.RunnerSelector{Name: "actor-1"}, decoded.Actor.Runner)
+	assert.Equal(t, &profile.RunnerSelector{Name: testActorRunnerName}, decoded.Actor.Runner)
+	assert.Equal(t, map[string]string{"API_KEY": "secret-val"}, decoded.Actor.Env)
 	require.NotNil(t, decoded.Actor.Workspace, "the profile's own settings are kept")
 
 	native := profile.ExecutorDriverNative
 
 	assert.Equal(t, &profile.RunnerSelector{Name: testWorkspaceRunner}, decoded.Executors["ws"].Runner)
+	assert.Nil(t, decoded.Executors["ws"].Endpoint)
 	assert.Equal(t, &native, decoded.Executors["ws"].Driver)
 	assert.Equal(t, &profile.RunnerSelector{Name: "ws-build"}, decoded.Executors["build"].Runner)
 	assert.Equal(t, &native, decoded.Executors["build"].Driver, "a binding the profile does not name is native")
+	assert.Nil(t, decoded.Executors["bridge"].Runner, "an endpoint executor must not set runner")
+	require.NotNil(t, decoded.Executors["bridge"].Endpoint)
+	assert.Equal(t, "exec:nc 192.0.2.5 7788", *decoded.Executors["bridge"].Endpoint)
 	assert.Len(t, decoded.Commands, 1)
 }
 
 func TestComposeProfileBuiltin(t *testing.T) {
 	t.Parallel()
 
-	composed, err := ComposeProfile(BuiltinProfile("codex"), "actor-1", nil)
+	composed, err := ComposeProfile(BuiltinProfile("codex"), ProfileOptions{ActorRunner: testActorRunnerName})
 	require.NoError(t, err)
 
 	decoded, err := profile.Decode([]byte(composed))
 	require.NoError(t, err)
 	assert.Equal(t, "builtin:codex", *decoded.Extends)
-	assert.Equal(t, &profile.RunnerSelector{Name: "actor-1"}, decoded.Actor.Runner)
+	assert.Equal(t, &profile.RunnerSelector{Name: testActorRunnerName}, decoded.Actor.Runner)
 	assert.Empty(t, decoded.Executors)
 }
 
@@ -85,7 +100,7 @@ func TestComposeProfileRefusesUnsafeProfiles(t *testing.T) {
 
 	cases := map[string]struct {
 		text     string
-		bindings map[string]string
+		bindings map[string]ExecutorBinding
 		message  string
 	}{
 		"actor runner": {
@@ -98,8 +113,13 @@ func TestComposeProfileRefusesUnsafeProfiles(t *testing.T) {
 		},
 		"executor runner": {
 			text:     parent + "executors:\n  ws:\n    runner: somewhere\n",
-			bindings: map[string]string{"ws": testWorkspaceRunner},
+			bindings: map[string]ExecutorBinding{"ws": {Runner: testWorkspaceRunner}},
 			message:  "executor ws sets runner",
+		},
+		"executor endpoint": {
+			text:     parent + "executors:\n  ws:\n    endpoint: exec:sh\n",
+			bindings: map[string]ExecutorBinding{"ws": {Endpoint: "exec:nc 192.0.2.5 7788"}},
+			message:  "executor ws sets endpoint",
 		},
 		"unbound executor": {
 			text:    parent + "executors:\n  ws:\n    driver: native\n",
@@ -122,7 +142,10 @@ func TestComposeProfileRefusesUnsafeProfiles(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := ComposeProfile(test.text, "actor-1", test.bindings)
+			_, err := ComposeProfile(test.text, ProfileOptions{
+				ActorRunner: testActorRunnerName,
+				Executors:   test.bindings,
+			})
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), test.message)
 		})

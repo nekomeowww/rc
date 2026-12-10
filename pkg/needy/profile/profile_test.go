@@ -84,10 +84,12 @@ func TestDecodeRefusesUnknownKeys(t *testing.T) {
 		"executor null key": actorOnly + "executors: { x: { bogus: ~ } }\n",
 		"mount": actorOnly +
 			"executors: { x: { container: { mounts: [{ type: tmpfs, target: /t, read_only: true }] } } }\n",
-		"ulimit":       actorOnly + "executors: { x: { container: { ulimits: { n: { soft: 1, hard: 2, x: 3 } } } } }\n",
-		"rule action":  actorOnly + "commands: [{ match: x, bogus: 1 }]\n",
-		"rule when":    actorOnly + "commands: [{ match: x, when: { script: y } }]\n",
-		"file mapping": actorOnly + "files: { a: { mode: mount, from: 'host:a', to: 'actor:b', bogus: 1 } }\n",
+		"ulimit":           actorOnly + "executors: { x: { container: { ulimits: { n: { soft: 1, hard: 2, x: 3 } } } } }\n",
+		"rule action":      actorOnly + "commands: [{ match: x, bogus: 1 }]\n",
+		"rule when":        actorOnly + "commands: [{ match: x, when: { script: y } }]\n",
+		"file mapping":     actorOnly + "files: { a: { mode: mount, from: 'host:a', to: 'actor:b', bogus: 1 } }\n",
+		"host_fs":          actorOnly + "host_fs: { bogus: 1 }\n",
+		"host_fs null key": actorOnly + "host_fs: { bogus: null }\n",
 		"on-conflict": actorOnly +
 			"files: { a: { mode: sync, from: 'host:a', to: 'actor:b', on-conflict: { x: { driver: d, y: 1 } } } }\n",
 		"fault":            actorOnly + "chaos: { faults: { a: { exec: x, exit: 1, bogus: 1 } } }\n",
@@ -147,6 +149,13 @@ func TestDecodeRefusesWrongTypes(t *testing.T) {
 		"two documents":          actorOnly + "---\nactor: { driver: macos-vz }\n",
 		"integer mapping key":    "actor: { driver: macos-vz, env: { 1: a } }\n",
 		"unsupported custom tag": "actor: { driver: !custom macos-vz }\n",
+		"host_fs string":         actorOnly + "host_fs: local\n",
+		"host_fs number":         actorOnly + "host_fs: 1\n",
+		"host_fs list":           actorOnly + "host_fs: []\n",
+		"host_fs mode":           actorOnly + "host_fs: { mode: mirror }\n",
+		"host_fs tmp":            actorOnly + "host_fs: { tmp: shared }\n",
+		"host_fs cwd":            actorOnly + "host_fs: { cwd: home }\n",
+		"host_fs exclude_preset": actorOnly + "host_fs: { exclude_preset: strict }\n",
 	}
 	for name, text := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -243,8 +252,15 @@ files:
 	require.NoError(t, err)
 
 	text := string(encoded)
-	assert.Less(t, strings.Index(text, "z: run"), strings.Index(text, "a:"))
-	assert.Less(t, strings.Index(text, "a:"), strings.Index(text, "m: lines"))
+	zIdx := strings.Index(text, "z: run")
+	aIdx := strings.Index(text, "a:")
+	mIdx := strings.Index(text, "m: lines")
+
+	require.GreaterOrEqual(t, zIdx, 0)
+	require.GreaterOrEqual(t, aIdx, 0)
+	require.GreaterOrEqual(t, mIdx, 0)
+	assert.Less(t, zIdx, aIdx)
+	assert.Less(t, aIdx, mIdx)
 }
 
 func TestEncodeQuotesStringsNeedyWouldReadAsOtherTypes(t *testing.T) {
@@ -392,4 +408,134 @@ func TestPlainScalarsResolveAsNeedyReadsThem(t *testing.T) {
 		require.NoError(t, err, plain)
 		assert.Equal(t, want, got, plain)
 	}
+}
+
+func TestHostFS(t *testing.T) {
+	t.Parallel()
+
+	t.Run("boolean false", func(t *testing.T) {
+		t.Parallel()
+
+		p, err := Decode([]byte(actorOnly + "host_fs: false\n"))
+		require.NoError(t, err)
+		require.NotNil(t, p.HostFS)
+		require.NotNil(t, p.HostFS.Bool)
+		assert.False(t, *p.HostFS.Bool)
+		assert.Nil(t, p.HostFS.Table)
+
+		encoded, err := p.Encode()
+		require.NoError(t, err)
+		assert.Contains(t, string(encoded), "host_fs: false")
+
+		again, err := Decode(encoded)
+		require.NoError(t, err)
+		assert.Equal(t, p, again)
+	})
+
+	t.Run("boolean true", func(t *testing.T) {
+		t.Parallel()
+
+		p, err := Decode([]byte(actorOnly + "host_fs: true\n"))
+		require.NoError(t, err)
+		require.NotNil(t, p.HostFS)
+		require.NotNil(t, p.HostFS.Bool)
+		assert.True(t, *p.HostFS.Bool)
+		assert.Nil(t, p.HostFS.Table)
+
+		encoded, err := p.Encode()
+		require.NoError(t, err)
+		assert.Contains(t, string(encoded), "host_fs: true")
+
+		again, err := Decode(encoded)
+		require.NoError(t, err)
+		assert.Equal(t, p, again)
+	})
+
+	t.Run("full mapping", func(t *testing.T) {
+		t.Parallel()
+
+		p, err := Decode([]byte(`actor: { driver: linux-firecracker }
+executors:
+  local: { driver: native }
+host_fs:
+  enabled: true
+  from: executor:local
+  mode: identity
+  writable: false
+  tmp: private-tmp
+  cwd: workspace
+  roots: ["/Users", "/Volumes"]
+  read_only: ["/Applications", "/opt/homebrew"]
+  exclude_preset: minimal
+  exclude: ["~/.secret"]
+`))
+		require.NoError(t, err)
+		require.NotNil(t, p.HostFS)
+		assert.Nil(t, p.HostFS.Bool)
+		require.NotNil(t, p.HostFS.Table)
+
+		tbl := p.HostFS.Table
+		require.NotNil(t, tbl.Enabled)
+		assert.True(t, *tbl.Enabled)
+		require.NotNil(t, tbl.From)
+		assert.Equal(t, "executor:local", *tbl.From)
+		require.NotNil(t, tbl.Mode)
+		assert.Equal(t, HostFSModeIdentity, *tbl.Mode)
+		require.NotNil(t, tbl.Writable)
+		assert.False(t, *tbl.Writable)
+		require.NotNil(t, tbl.Tmp)
+		assert.Equal(t, HostFSTmpModePrivateTmp, *tbl.Tmp)
+		require.NotNil(t, tbl.CWD)
+		assert.Equal(t, HostFSCWDModeWorkspace, *tbl.CWD)
+		assert.Equal(t, []string{"/Users", "/Volumes"}, tbl.Roots)
+		assert.Equal(t, []string{"/Applications", "/opt/homebrew"}, tbl.ReadOnly)
+		require.NotNil(t, tbl.ExcludePreset)
+		assert.Equal(t, ExcludePresetMinimal, *tbl.ExcludePreset)
+		assert.Equal(t, []string{"~/.secret"}, tbl.Exclude)
+
+		encoded, err := p.Encode()
+		require.NoError(t, err)
+
+		again, err := Decode(encoded)
+		require.NoError(t, err, "re-encoded profile:\n%s", encoded)
+		assert.Equal(t, p, again)
+	})
+
+	t.Run("partial mapping keeps presence", func(t *testing.T) {
+		t.Parallel()
+
+		p, err := Decode([]byte(actorOnly + "host_fs: { cwd: workspace, roots: [] }\n"))
+		require.NoError(t, err)
+		require.NotNil(t, p.HostFS)
+		require.NotNil(t, p.HostFS.Table)
+		assert.Nil(t, p.HostFS.Table.Enabled)
+		assert.Nil(t, p.HostFS.Table.From)
+		assert.Nil(t, p.HostFS.Table.Writable)
+		require.NotNil(t, p.HostFS.Table.CWD)
+		assert.Equal(t, HostFSCWDModeWorkspace, *p.HostFS.Table.CWD)
+		assert.NotNil(t, p.HostFS.Table.Roots)
+		assert.Empty(t, p.HostFS.Table.Roots)
+
+		encoded, err := p.Encode()
+		require.NoError(t, err)
+
+		text := string(encoded)
+		assert.Contains(t, text, "cwd: workspace")
+		assert.Contains(t, text, "roots: []")
+		assert.NotContains(t, text, "enabled:")
+		assert.NotContains(t, text, "writable:")
+	})
+
+	t.Run("null clears parent in extends", func(t *testing.T) {
+		t.Parallel()
+
+		p, err := Decode([]byte("extends: base.yaml\nhost_fs: null\n"))
+		require.NoError(t, err)
+		assert.Nil(t, p.HostFS)
+		assert.Equal(t, []Path{{"host_fs"}}, p.Nulls)
+
+		encoded, err := p.Encode()
+		require.NoError(t, err)
+		assert.Contains(t, string(encoded), "host_fs: null")
+	})
 }

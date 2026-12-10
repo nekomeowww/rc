@@ -197,7 +197,15 @@ func (r *ActorReconciler) start(ctx context.Context, actor *workspacesv1alpha1.A
 
 	runner := needyActorRunnerName(string(actor.UID))
 
-	profile, err := needy.ComposeProfile(text, runner, executors)
+	executorBindings := make(map[string]needy.ExecutorBinding, len(executors))
+	for name, executorRunner := range executors {
+		executorBindings[name] = needy.ExecutorBinding{Runner: executorRunner}
+	}
+
+	profile, err := needy.ComposeProfile(text, needy.ProfileOptions{
+		ActorRunner: runner,
+		Executors:   executorBindings,
+	})
 	if err != nil {
 		return r.fail(ctx, actor, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
 	}

@@ -126,25 +126,27 @@ type resolvedWorkspace struct {
 	prefixes     []prefixEnvironment
 	// activationFile is the runtime activation file that rc-kube reads,
 	// and empty for a Workspace without environments.
-	activationFile       string
-	revision             int64
-	storage              workspacesv1alpha1.PersistentStorageSpec
-	sourceClaimName      string
-	homeClaimName        string
-	volumeMounts         []corev1.VolumeMount
-	volumes              []corev1.Volume
-	hotMounts            []hotWorktreeMount
-	staticWorktreeMounts []workspacesv1alpha1.WorkspaceMount
-	outdated             bool
-	serviceAccount       string
-	automountSAToken     bool
-	writeClaims          []workspaceWriteClaim
-	worktreeMounts       []*repositoriesv1alpha1.Worktree
-	initializers         []workspaceInitializer
-	beforeStop           []lifecycle.Action
-	services             []processruntime.Service
-	serviceEnvironment   []corev1.EnvVar
-	homeHostPath         string
+	activationFile        string
+	revision              int64
+	storage               workspacesv1alpha1.PersistentStorageSpec
+	sourceClaimName       string
+	homeClaimName         string
+	volumeMounts          []corev1.VolumeMount
+	volumes               []corev1.Volume
+	hotMounts             []hotWorktreeMount
+	staticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
+	outdated              bool
+	serviceAccount        string
+	automountSAToken      bool
+	writeClaims           []workspaceWriteClaim
+	worktreeMounts        []*repositoriesv1alpha1.Worktree
+	initializers          []workspaceInitializer
+	beforeStop            []lifecycle.Action
+	services              []processruntime.Service
+	serviceEnvironment    []corev1.EnvVar
+	credentialMounts      []corev1.VolumeMount
+	credentialEnvironment []corev1.EnvVar
+	homeHostPath          string
 	// lxcfsDir is the controller LXCFS directory for a Linux runtime, and
 	// empty for other operating systems or when LXCFS is disabled.
 	lxcfsDir string
@@ -1298,6 +1300,11 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 		resolved.volumeMounts = append(resolved.volumeMounts, corev1.VolumeMount{Name: volumeName, MountPath: resolved.runtime.SecretMountPath(reference.Name), ReadOnly: true})
 	}
 
+	err = r.resolveWorkspaceCredentials(ctx, workspace, resolved)
+	if err != nil {
+		return resolved, err
+	}
+
 	initializers, beforeStop, err := planWorkspaceLifecycle(workspace.Spec.Lifecycle, resolved.image)
 	if err != nil {
 		return nil, err
@@ -1526,7 +1533,8 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		Resources:         workspaceResources(workspace.Spec, resolved.gpuResources),
 		ResizePolicy:      workspace.Spec.ResizePolicy,
 		AdditionalVolumes: resolved.volumes, AdditionalMounts: resolved.volumeMounts,
-		Initializers: initializers, BeforeStop: resolved.beforeStop,
+		AdditionalEnv: resolved.credentialEnvironment,
+		Initializers:  initializers, BeforeStop: resolved.beforeStop,
 		PriorityClassName: workspace.Spec.PriorityClassName,
 		Services:          resolved.services, ServiceEnvironment: resolved.serviceEnvironment,
 		LXCFSDir:    resolved.lxcfsDir,
@@ -1624,6 +1632,10 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		// Workspaces without environments keep their hash.
 		Environments       []workspacesv1alpha1.WorkspaceEnvironmentReference `json:",omitempty"`
 		PrefixEnvironments []workspacesv1alpha1.PinnedEnvironment             `json:",omitempty"`
+		// CredentialMounts and CredentialEnvironment are omitted when empty,
+		// so Workspaces without projected credentials keep their hash.
+		CredentialMounts      []corev1.VolumeMount `json:",omitempty"`
+		CredentialEnvironment []corev1.EnvVar      `json:",omitempty"`
 	}{
 		RuntimePolicy: workspaceRuntimePolicyVersion, OS: resolved.runtime.OS(),
 		Image: resolved.image, Mounts: mounts, ConfigMapRefs: workspace.Spec.ConfigMapRefs,
@@ -1642,6 +1654,8 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		PrefixEnvironments: lo.Map(resolved.prefixes, func(prefix prefixEnvironment, _ int) workspacesv1alpha1.PinnedEnvironment {
 			return prefix.pinned
 		}),
+		CredentialMounts:      resolved.credentialMounts,
+		CredentialEnvironment: resolved.credentialEnvironment,
 	}
 	if resolved.runtime.OS() == corev1.Linux {
 		topology.RCKube = rcplatform.RCKubeDirectory

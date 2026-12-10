@@ -199,6 +199,24 @@ func (runtime Runtime) SecretMountPath(name string) string {
 	return runtime.join(runtime.layout.run, "secrets", name)
 }
 
+// AgentCredentialMountPath returns the runtime-owned file mount path for one
+// agent credential type (for example "codex" -> "<home>/.codex/auth.json").
+// Returns ok=false for unrecognized agent types.
+func (runtime Runtime) AgentCredentialMountPath(agent string) (string, bool) {
+	switch agent {
+	case "codex":
+		return runtime.join(runtime.layout.home, ".codex", "auth.json"), true
+	default:
+		return "", false
+	}
+}
+
+// SSHCredentialMountPath returns the runtime-owned path under <home>/.ssh for
+// one projected SSH credential file.
+func (runtime Runtime) SSHCredentialMountPath(filename string) string {
+	return runtime.join(runtime.layout.home, ".ssh", filename)
+}
+
 // ProcessTarget identifies the rc-kube bridge inside an existing Pod.
 func (runtime Runtime) ProcessTarget(namespace, pod, container string) processruntime.Target {
 	return processruntime.Target{

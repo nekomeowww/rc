@@ -178,6 +178,7 @@ type WorkspacePodIntent struct {
 	ResizePolicy      []corev1.ContainerResizePolicy
 	AdditionalVolumes []corev1.Volume
 	AdditionalMounts  []corev1.VolumeMount
+	AdditionalEnv     []corev1.EnvVar
 	Initializers      []Initializer
 	BeforeStop        []lifecycle.Action
 	// PriorityClassName is set only on the long-lived Workspace runtime Pod.
@@ -438,7 +439,8 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	serveArgs = append(serveArgs, dpArgs...)
 	volumes = append(volumes, dpVolumes...)
 	mounts = append(mounts, dpMounts...)
-	runtimeEnv := append(slices.Clone(intent.ServiceEnvironment), dockerEnv...)
+	runtimeEnv := append(slices.Clone(intent.ServiceEnvironment), intent.AdditionalEnv...)
+	runtimeEnv = append(runtimeEnv, dockerEnv...)
 
 	container := corev1.Container{
 		Name:            runtimeContainerName,

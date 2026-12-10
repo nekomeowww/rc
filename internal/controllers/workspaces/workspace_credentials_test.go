@@ -1,0 +1,276 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package workspaces
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+)
+
+func TestResolveWorkspaceCredentials(t *testing.T) {
+	t.Parallel()
+
+	const (
+		codexAuthKey     = "auth.json"
+		sshSecretName    = "bot-ssh-secret"
+		sshKnownHostsKey = "known_hosts"
+		httpBearerKey    = "bearer"
+		sharedSecretName = "shared-secret"
+		conflictToolPath = "/home/agent/.tool-conflict"
+	)
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, configsv1alpha1.AddToScheme(scheme))
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	newResolved := func(t *testing.T) *resolvedWorkspace {
+		t.Helper()
+
+		rt, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+		require.NoError(t, err)
+
+		return &resolvedWorkspace{
+			runtime:     rt,
+			image:       "example.com/runner:latest",
+			rcKubeImage: "example.com/rc-kube:latest",
+		}
+	}
+
+	t.Run("projects ordered AgentCredential, Process Credential, and SSHPrivateKey Credential into Pod", func(t *testing.T) {
+		t.Parallel()
+
+		codexPrimarySecret := &corev1.Secret{
+			Name: "codex-primary-secret", Namespace: testNamespace,
+			Data: map[string][]byte{codexAuthKey: []byte(`{"token":"primary"}`)},
+		}
+		codexBackupSecret := &corev1.Secret{
+			Name: "codex-backup-secret", Namespace: testNamespace,
+			Data: map[string][]byte{codexAuthKey: []byte(`{"token":"backup"}`)},
+		}
+		processSecret := &corev1.Secret{
+			Name: "tool-secret", Namespace: testNamespace,
+			Data: map[string][]byte{"config.toml": []byte("key=value")},
+		}
+		sshSecret := &corev1.Secret{
+			Name: sshSecretName, Namespace: testNamespace,
+			Data: map[string][]byte{
+				"id_ed25519":     []byte("PRIVATE-KEY"),
+				sshKnownHostsKey: []byte("github.com ssh-ed25519 AAAA"),
+			},
+		}
+		httpSecret := &corev1.Secret{
+			Name: "http-secret", Namespace: testNamespace,
+			Data: map[string][]byte{httpBearerKey: []byte("bearer-token")},
+		}
+
+		codexPrimary := &configsv1alpha1.AgentCredential{
+			Name: "codex-primary", Namespace: testNamespace,
+			Spec: configsv1alpha1.AgentCredentialSpec{
+				Agent:        configsv1alpha1.AgentTypeCodex,
+				SecretKeyRef: configsv1alpha1.SecretKeyReference{Name: "codex-primary-secret", Key: codexAuthKey},
+			},
+		}
+		codexBackup := &configsv1alpha1.AgentCredential{
+			Name: "codex-backup", Namespace: testNamespace,
+			Spec: configsv1alpha1.AgentCredentialSpec{
+				Agent:        configsv1alpha1.AgentTypeCodex,
+				SecretKeyRef: configsv1alpha1.SecretKeyReference{Name: "codex-backup-secret", Key: codexAuthKey},
+			},
+		}
+		processCred := &configsv1alpha1.Credential{
+			Name: "tool-cred", Namespace: testNamespace,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeProcess,
+				Process: &configsv1alpha1.ProcessCredential{
+					Files: []configsv1alpha1.CredentialFile{
+						{
+							DataRef:   configsv1alpha1.SecretKeyReference{Name: "tool-secret", Key: "config.toml"},
+							MountPath: "/home/agent/.config/tool/config.toml",
+						},
+					},
+					Envs: []configsv1alpha1.CredentialEnv{
+						{Name: "TOOL_MODE", Value: "ci"},
+					},
+				},
+			},
+		}
+		sshCred := &configsv1alpha1.Credential{
+			Name: "bot-ssh", Namespace: testNamespace,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeSSHPrivateKey,
+				SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{
+					PrivateKeyRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: "id_ed25519"},
+					KnownHostsRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: sshKnownHostsKey},
+				},
+			},
+		}
+		httpCred := &configsv1alpha1.Credential{
+			Name: "http-cred", Namespace: testNamespace,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeHTTPBearerToken,
+				HTTPBearerToken: &configsv1alpha1.HTTPBearerTokenCredential{
+					TokenRef: configsv1alpha1.SecretKeyReference{Name: "http-secret", Key: httpBearerKey},
+				},
+			},
+		}
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name: "ws-creds", Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				AgentCredentialRefs: []workspacesv1alpha1.LocalReference{
+					{Name: "codex-primary"},
+					{Name: "codex-backup"},
+				},
+				CredentialRefs: []workspacesv1alpha1.LocalReference{
+					{Name: "tool-cred"},
+					{Name: "bot-ssh"},
+					{Name: "http-cred"},
+				},
+			},
+		}
+
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(
+				codexPrimarySecret, codexBackupSecret, processSecret, sshSecret, httpSecret,
+				codexPrimary, codexBackup, processCred, sshCred, httpCred, ws,
+			).
+			Build()
+		r := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
+		resolved := newResolved(t)
+
+		require.NoError(t, r.resolveWorkspaceCredentials(t.Context(), ws, resolved))
+
+		pod, err := workspaceRuntimePod(ws, resolved)
+		require.NoError(t, err)
+
+		mountsByPath := make(map[string]corev1.VolumeMount)
+		for _, m := range pod.Spec.Containers[0].VolumeMounts {
+			mountsByPath[m.MountPath] = m
+		}
+
+		volumesByName := make(map[string]corev1.Volume)
+		for _, v := range pod.Spec.Volumes {
+			volumesByName[v.Name] = v
+		}
+
+		// First codex AgentCredential wins and is mounted read-only with 0600 permissions.
+		codexMount, ok := mountsByPath["/home/agent/.codex/auth.json"]
+		require.True(t, ok, "codex auth.json mount must exist")
+		assert.True(t, codexMount.ReadOnly)
+		assert.Equal(t, codexAuthKey, codexMount.SubPath)
+
+		codexVol := volumesByName[codexMount.Name]
+		require.NotNil(t, codexVol.Secret)
+		assert.Equal(t, "codex-primary-secret", codexVol.Secret.SecretName)
+		require.NotNil(t, codexVol.Secret.DefaultMode)
+		assert.Equal(t, int32(0o600), *codexVol.Secret.DefaultMode)
+
+		// Process Credential file & env are projected.
+		procMount, ok := mountsByPath["/home/agent/.config/tool/config.toml"]
+		require.True(t, ok, "process credential file mount must exist")
+		assert.True(t, procMount.ReadOnly)
+		assert.Equal(t, "data", procMount.SubPath)
+		assert.Contains(t, pod.Spec.Containers[0].Env, corev1.EnvVar{Name: "TOOL_MODE", Value: "ci"})
+
+		// SSHPrivateKey Credential key & known_hosts are projected under ~/.ssh.
+		sshKeyMount, ok := mountsByPath["/home/agent/.ssh/bot-ssh"]
+		require.True(t, ok, "ssh private key mount must exist")
+		assert.True(t, sshKeyMount.ReadOnly)
+		assert.Equal(t, "id_key", sshKeyMount.SubPath)
+
+		sshKHMount, ok := mountsByPath["/home/agent/.ssh/bot-ssh.known_hosts"]
+		require.True(t, ok, "ssh known_hosts mount must exist")
+		assert.True(t, sshKHMount.ReadOnly)
+		assert.Equal(t, sshKnownHostsKey, sshKHMount.SubPath)
+
+		// Exactly 4 credential mounts (codex primary, process file, ssh key, ssh known_hosts).
+		assert.Len(t, resolved.credentialMounts, 4)
+	})
+
+	t.Run("returns retryable rejection when AgentCredential is missing", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name: "ws-missing", Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				AgentCredentialRefs: []workspacesv1alpha1.LocalReference{{Name: "missing-codex"}},
+			},
+		}
+
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
+		r := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
+
+		err := r.resolveWorkspaceCredentials(t.Context(), ws, newResolved(t))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "missing-codex")
+	})
+
+	t.Run("rejects conflicting Process Credential mount paths", func(t *testing.T) {
+		t.Parallel()
+
+		secret := &corev1.Secret{
+			Name: sharedSecretName, Namespace: testNamespace,
+			Data: map[string][]byte{"a": []byte("1"), "b": []byte("2")},
+		}
+		credA := &configsv1alpha1.Credential{
+			Name: "cred-a", Namespace: testNamespace,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeProcess,
+				Process: &configsv1alpha1.ProcessCredential{
+					Files: []configsv1alpha1.CredentialFile{
+						{DataRef: configsv1alpha1.SecretKeyReference{Name: sharedSecretName, Key: "a"}, MountPath: conflictToolPath},
+					},
+				},
+			},
+		}
+		credB := &configsv1alpha1.Credential{
+			Name: "cred-b", Namespace: testNamespace,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeProcess,
+				Process: &configsv1alpha1.ProcessCredential{
+					Files: []configsv1alpha1.CredentialFile{
+						{DataRef: configsv1alpha1.SecretKeyReference{Name: sharedSecretName, Key: "b"}, MountPath: conflictToolPath},
+					},
+				},
+			},
+		}
+		ws := &workspacesv1alpha1.Workspace{
+			Name: "ws-conflict", Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				CredentialRefs: []workspacesv1alpha1.LocalReference{{Name: "cred-a"}, {Name: "cred-b"}},
+			},
+		}
+
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, credA, credB, ws).Build()
+		r := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
+
+		err := r.resolveWorkspaceCredentials(t.Context(), ws, newResolved(t))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), conflictToolPath)
+	})
+}

@@ -47,6 +47,8 @@ type Profile struct {
 	Commands []Rule `json:"commands,omitzero"`
 	// Files are the named file mappings.
 	Files *Files `json:"files,omitzero"`
+	// HostFS projects an executor's filesystem into the actor at identical paths.
+	HostFS *HostFS `json:"host_fs,omitzero"`
 	// RunFiles are the mappings this run uses; empty means all of them.
 	RunFiles []string `json:"run_files,omitzero"`
 	// Chaos holds the named, deterministic faults.

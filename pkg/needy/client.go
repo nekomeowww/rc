@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	needyv1 "github.com/nekomeowww/rc/apis/sdk/go/needy/v1"
+	"github.com/nekomeowww/rc/pkg/needy/profile"
 )
 
 // RunSpec is what rc sends to create a run.
@@ -151,8 +152,27 @@ func (daemon *grpcDaemon) CheckPlacement(ctx context.Context, profileYAML string
 		problems = append(problems, "the actor is not placed on its actor runner")
 	}
 
+	var endpointExecutors map[string]struct{}
+
+	decoded, decodeErr := profile.Decode([]byte(profileYAML))
+	if decodeErr == nil {
+		for name, executor := range decoded.Executors {
+			if executor.Endpoint != nil && *executor.Endpoint != "" {
+				if endpointExecutors == nil {
+					endpointExecutors = make(map[string]struct{})
+				}
+
+				endpointExecutors[name] = struct{}{}
+			}
+		}
+	}
+
 	for name, placement := range response.GetExecutors() {
 		if placement.GetRunner() == "" {
+			if _, isEndpoint := endpointExecutors[name]; isEndpoint {
+				continue
+			}
+
 			problems = append(problems, fmt.Sprintf("executor %s would run on the daemon", name))
 		}
 	}

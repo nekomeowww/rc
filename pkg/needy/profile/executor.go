@@ -15,6 +15,9 @@ type Executor struct {
 	// Runner is the runner the executor runs on; the control host when
 	// absent.
 	Runner *RunnerSelector `json:"runner,omitzero"`
+	// Endpoint connects the executor to an external RBEP bridge (such as
+	// `exec:<command>` or `unix:<path>`) instead of running on a runner.
+	Endpoint *string `json:"endpoint,omitzero"`
 	// Driver is what the runner creates for it; `native` when absent.
 	Driver *ExecutorDriver `json:"driver,omitzero"`
 	// Container is the container's image and run options, for

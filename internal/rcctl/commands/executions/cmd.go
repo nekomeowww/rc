@@ -405,7 +405,8 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 			Output:      cmd.OutOrStdout(),
 			ErrorOutput: cmd.ErrOrStderr(),
 			// This caller consumes the output, so it must receive every byte.
-			Lossless: true,
+			Lossless:      true,
+			ResumeCommand: workspaceservice.BuildAttachResumeCommand(kubeconfigFlags.ConnectionArgs(ready.Namespace), ready.Name),
 		}
 		if options.interactive {
 			streams.Input, streams.CloseInputOnEOF = cmd.InOrStdin(), true
@@ -670,7 +671,12 @@ func newAttachCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return fmt.Errorf("cannot connect to WorkspaceExec %s in phase %s", process.Name, process.Status.Phase)
 			}
 
-			streams := workspaceservice.AttachStreams{Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(), ErrorOutput: cmd.ErrOrStderr()}
+			streams := workspaceservice.AttachStreams{
+				Input:         cmd.InOrStdin(),
+				Output:        cmd.OutOrStdout(),
+				ErrorOutput:   cmd.ErrOrStderr(),
+				ResumeCommand: workspaceservice.BuildAttachResumeCommand(kubeconfigFlags.ConnectionArgs(process.Namespace), process.Name),
+			}
 
 			err = processClient.Attach(cmd.Context(), process, streams)
 			if err != nil {

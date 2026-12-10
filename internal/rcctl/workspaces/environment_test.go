@@ -111,6 +111,20 @@ func TestBuildProcessEnvironmentCanDisablePassthrough(t *testing.T) {
 	assert.Equal(t, map[string]string{"LANG": "zh_CN.UTF-8"}, values)
 }
 
+func TestBuildProcessEnvironmentScrubsOSC7577Token(t *testing.T) {
+	t.Parallel()
+
+	values, err := BuildProcessEnvironment(EnvironmentOptions{
+		Caller: []string{
+			"LC_ALL=C.UTF-8",
+			"OSC7577_TOKEN=dummy-token-replace-me",
+		},
+	})
+	require.NoError(t, err, "build process environment")
+	assert.Equal(t, "C.UTF-8", values["LC_ALL"], "preserve ordinary caller values")
+	assert.NotContains(t, values, "OSC7577_TOKEN", "scrub local PTY OSC 7577 resume token from remote process env")
+}
+
 func TestReadEnvironmentFilesDoesNotEchoSecretValueOnError(t *testing.T) {
 	t.Parallel()
 

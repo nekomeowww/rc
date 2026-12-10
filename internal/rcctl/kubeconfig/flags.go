@@ -33,6 +33,32 @@ func (flags *Flags) AddFlags(flagSet *pflag.FlagSet) {
 	flagSet.StringVarP(&flags.namespace, "namespace", "n", "", "Namespace for the request")
 }
 
+// ConnectionArgs returns explicit CLI flags needed to target the same cluster
+// and namespace when re-invoking rcctl (for example from a terminal resume command).
+func (flags *Flags) ConnectionArgs(namespace string) []string {
+	var args []string
+
+	if flags != nil {
+		if flags.kubeconfig != "" {
+			args = append(args, "--kubeconfig", flags.kubeconfig)
+		}
+
+		if flags.context != "" {
+			args = append(args, "--context", flags.context)
+		}
+
+		if flags.namespace != "" {
+			namespace = flags.namespace
+		}
+	}
+
+	if namespace != "" {
+		args = append(args, "-n", namespace)
+	}
+
+	return args
+}
+
 // Resolve loads a REST config and namespace using explicit flags, in-cluster
 // configuration, KUBECONFIG, and the default kubeconfig in that order.
 func (flags *Flags) Resolve() (*rest.Config, string, error) {

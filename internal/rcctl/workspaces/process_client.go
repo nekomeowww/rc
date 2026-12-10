@@ -429,12 +429,21 @@ func (processes *ProcessClient) Attach(ctx context.Context, process *workspacesv
 
 	defer cleanup()
 
-	return processes.Runtime.Attach(ctx, target, process.Name, clientID, streams.Input, streams.Output, streams.ErrorOutput, processruntime.AttachOptions{
+	resumeReporter := processes.emitOSC7577Resume(process, streams)
+
+	err = processes.Runtime.Attach(ctx, target, process.Name, clientID, streams.Input, streams.Output, streams.ErrorOutput, processruntime.AttachOptions{
 		Rows:            rows,
 		Columns:         columns,
 		Lossless:        streams.Lossless && !process.Spec.TTY,
 		CloseInputOnEOF: streams.CloseInputOnEOF && !process.Spec.TTY,
 	})
+	if err != nil {
+		return err
+	}
+
+	_ = resumeReporter.Clear(streams.Output)
+
+	return nil
 }
 
 func (processes *ProcessClient) Stop(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec) error {
@@ -554,6 +563,59 @@ type AttachStreams struct {
 	Lossless bool
 	// CloseInputOnEOF closes the process's input when Input ends.
 	CloseInputOnEOF bool
+	// ResumeCommand is an optional argv reported via OSC 7577 while attached
+	// to a local TTY. When empty, Attach defaults to rcctl attach <process>.
+	ResumeCommand []string
+}
+
+func (processes *ProcessClient) emitOSC7577Resume(process *workspacesv1alpha1.WorkspaceExec, streams AttachStreams) *OSC7577Reporter {
+	if !process.Spec.TTY || !isTerminalReader(streams.Input) || !isTerminalWriter(streams.Output) {
+		return nil
+	}
+
+	reporter := NewOSC7577ReporterFromEnv()
+	if reporter == nil {
+		return nil
+	}
+
+	argv := streams.ResumeCommand
+	if len(argv) == 0 {
+		var connectionArgs []string
+		if process.Namespace != "" {
+			connectionArgs = []string{
+				"-n",
+				process.Namespace,
+			}
+		}
+
+		argv = BuildAttachResumeCommand(connectionArgs, process.Name)
+	}
+
+	cwd := ""
+
+	workingDirectory, err := os.Getwd()
+	if err == nil && isAbsoluteOSC7577Path(workingDirectory) && isValidOSC7577Text(workingDirectory) {
+		cwd = workingDirectory
+	}
+
+	// Program resumption is a terminal hint; ignore reporting errors so attach
+	// is never disrupted by unreportable arguments or terminal write errors.
+	err = reporter.Report(streams.Output, argv, cwd)
+	if err != nil {
+		return nil
+	}
+
+	return reporter
+}
+
+func isTerminalReader(r io.Reader) bool {
+	file, ok := r.(*os.File)
+	return ok && term.IsTerminal(int(file.Fd()))
+}
+
+func isTerminalWriter(w io.Writer) bool {
+	file, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(file.Fd()))
 }
 
 func (processes *ProcessClient) prepareLocalTerminal(ctx context.Context, target processruntime.Target, process *workspacesv1alpha1.WorkspaceExec, clientID string, input io.Reader) (uint16, uint16, func(), error) {

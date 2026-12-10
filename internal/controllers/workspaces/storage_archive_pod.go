@@ -1,0 +1,263 @@
+package workspaces
+
+import (
+	_ "embed"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+)
+
+const archiveJobActiveDeadlineSeconds = int64(1800)
+
+//go:embed scripts/kopia_connect.sh
+var kopiaConnectScript string
+
+//go:embed scripts/kopia_push.sh
+var kopiaPushScript string
+
+//go:embed scripts/kopia_restore.sh
+var kopiaRestoreScript string
+
+func archivePushCommand() string {
+	return "set -eu\n" + kopiaConnectScript + kopiaPushScript
+}
+
+func archiveRestoreCommand() string {
+	return "set -eu\nif [ -f \"$ARCHIVE_RESTORE_MARKER\" ]; then\n  exit 0\nfi\n" + kopiaConnectScript + kopiaRestoreScript
+}
+
+func (t archiveTarget) kopiaEnv() []corev1.EnvVar {
+	host, tlsDisabled := t.normalizedEndpoint()
+
+	env := []corev1.EnvVar{
+		{
+			Name:  "KOPIA_CONFIG_PATH",
+			Value: "/tmp/kopia/repository.config",
+		},
+		{
+			Name:  "KOPIA_CACHE_DIRECTORY",
+			Value: "/tmp/kopia/cache",
+		},
+		{
+			Name:  "KOPIA_LOG_DIR",
+			Value: "/tmp/kopia/logs",
+		},
+		{
+			Name:  "KOPIA_CHECK_FOR_UPDATES",
+			Value: "false",
+		},
+		{
+			Name:  "ARCHIVE_BUCKET",
+			Value: t.bucket,
+		},
+		{
+			Name:  "ARCHIVE_REGION",
+			Value: t.region,
+		},
+		{
+			Name:  "ARCHIVE_PREFIX",
+			Value: t.prefix + "/",
+		},
+		{
+			Name:  "ARCHIVE_HOME_DIR",
+			Value: archiveHomeMountPath,
+		},
+		{
+			Name:  "ARCHIVE_RESTORE_MARKER",
+			Value: archiveRestoreMarkerPath,
+		},
+	}
+	if host != "" {
+		env = append(env, corev1.EnvVar{
+			Name:  "ARCHIVE_ENDPOINT",
+			Value: host,
+		})
+	}
+
+	if tlsDisabled {
+		env = append(env, corev1.EnvVar{
+			Name:  "ARCHIVE_DISABLE_TLS",
+			Value: hotMountLabelValue,
+		})
+	}
+
+	if t.snapshotID != "" {
+		env = append(env, corev1.EnvVar{
+			Name:  "ARCHIVE_SNAPSHOT_ID",
+			Value: t.snapshotID,
+		})
+	}
+
+	return env
+}
+
+func kopiaContainerResources() corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("100m"),
+			corev1.ResourceMemory: resource.MustParse("256Mi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("2"),
+			corev1.ResourceMemory: resource.MustParse("1Gi"),
+		},
+	}
+}
+
+func archivePodMeta(workspace *workspacesv1alpha1.Workspace, name string) metav1.ObjectMeta {
+	return metav1.ObjectMeta{
+		Name:      name,
+		Namespace: workspace.Namespace,
+		Labels: map[string]string{
+			workspaceManagedByLabel: workspace.Name,
+		},
+		Annotations: map[string]string{
+			karpenterDoNotDisruptKey: hotMountLabelValue,
+		},
+	}
+}
+
+func archiveHomeVolume(homeClaimName string, readOnly bool) corev1.Volume {
+	return corev1.Volume{
+		Name: archiveHomeVolumeName,
+		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+			ClaimName: homeClaimName,
+			ReadOnly:  readOnly,
+		},
+	}
+}
+
+func archiveHomeMount(readOnly bool) corev1.VolumeMount {
+	return corev1.VolumeMount{
+		Name:      archiveHomeVolumeName,
+		MountPath: archiveHomeMountPath,
+		ReadOnly:  readOnly,
+	}
+}
+
+func buildArchiveHoldPod(
+	workspace *workspacesv1alpha1.Workspace,
+	homeClaimName string,
+	cfg StorageArchiveConfig,
+) *corev1.Pod {
+	gracePeriod := int64(0)
+
+	return &corev1.Pod{
+		ObjectMeta: archivePodMeta(workspace, archiveHoldPodName(workspace)),
+		Spec: corev1.PodSpec{
+			RestartPolicy:                 corev1.RestartPolicyAlways,
+			TerminationGracePeriodSeconds: &gracePeriod,
+			AutomountServiceAccountToken:  boolPointer(false),
+			NodeSelector:                  workspace.Spec.NodeSelector,
+			Tolerations:                   workspace.Spec.Tolerations,
+			Affinity:                      workspace.Spec.Affinity,
+			Containers: []corev1.Container{
+				{
+					Name:  "hold",
+					Image: cfg.holdImage(),
+					Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{
+							corev1.ResourceCPU:    resource.MustParse("1m"),
+							corev1.ResourceMemory: resource.MustParse("4Mi"),
+						},
+						Limits: corev1.ResourceList{
+							corev1.ResourceCPU:    resource.MustParse("10m"),
+							corev1.ResourceMemory: resource.MustParse("16Mi"),
+						},
+					},
+					VolumeMounts: []corev1.VolumeMount{archiveHomeMount(true)},
+				},
+			},
+			Volumes: []corev1.Volume{archiveHomeVolume(homeClaimName, true)},
+		},
+	}
+}
+
+func buildArchivePushJob(
+	workspace *workspacesv1alpha1.Workspace,
+	homeClaimName string,
+	cfg StorageArchiveConfig,
+	target archiveTarget,
+) *batchv1.Job {
+	backoffLimit := int32(2)
+	activeDeadline := archiveJobActiveDeadlineSeconds
+	pushTarget := target
+	pushTarget.snapshotID = ""
+
+	return &batchv1.Job{
+		Name:      archiveJobName(workspace),
+		Namespace: workspace.Namespace,
+		Labels: map[string]string{
+			workspaceManagedByLabel: workspace.Name,
+		},
+		Spec: batchv1.JobSpec{
+			BackoffLimit:          &backoffLimit,
+			ActiveDeadlineSeconds: &activeDeadline,
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: archivePodMeta(workspace, ""),
+				Spec: corev1.PodSpec{
+					RestartPolicy:                corev1.RestartPolicyOnFailure,
+					AutomountServiceAccountToken: boolPointer(false),
+					NodeSelector:                 workspace.Spec.NodeSelector,
+					Tolerations:                  workspace.Spec.Tolerations,
+					Affinity:                     workspace.Spec.Affinity,
+					Containers: []corev1.Container{
+						{
+							Name:      "kopia-archive",
+							Image:     cfg.kopiaImage(),
+							Command:   []string{"/bin/sh", "-c", archivePushCommand()},
+							Env:       pushTarget.kopiaEnv(),
+							Resources: kopiaContainerResources(),
+							EnvFrom: []corev1.EnvFromSource{
+								{
+									SecretRef: &corev1.SecretEnvSource{
+										Name: archiveCredsSecretName(workspace),
+									},
+								},
+							},
+							VolumeMounts: []corev1.VolumeMount{archiveHomeMount(true)},
+						},
+					},
+					Volumes: []corev1.Volume{archiveHomeVolume(homeClaimName, true)},
+				},
+			},
+		},
+	}
+}
+
+func injectArchiveRestoreInitContainer(pod *corev1.Pod, plan *archiveRestorePlan) {
+	if plan == nil {
+		return
+	}
+
+	initContainer := corev1.Container{
+		Name:      archiveRestoreInitName,
+		Image:     plan.kopiaImage,
+		Command:   []string{"/bin/sh", "-c", archiveRestoreCommand()},
+		Env:       plan.target.kopiaEnv(),
+		Resources: kopiaContainerResources(),
+		SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: boolPointer(false),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+			},
+		},
+		EnvFrom: []corev1.EnvFromSource{
+			{
+				SecretRef: &corev1.SecretEnvSource{
+					Name: plan.secretName,
+				},
+			},
+		},
+		VolumeMounts: []corev1.VolumeMount{archiveHomeMount(false)},
+	}
+
+	// Prepend before user initializers so restored home files exist first.
+	// Note: archive credentials are only referenced via EnvFrom on this
+	// initContainer and are never exposed to the main Workspace container.
+	pod.Spec.InitContainers = append([]corev1.Container{initContainer}, pod.Spec.InitContainers...)
+}

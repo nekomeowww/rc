@@ -53,5 +53,5 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 		return ctrl.Result{}, err
 	}
 
-	return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, reasonSuspended, "Workspace runtime is suspended")
+	return r.reconcileSuspendedArchive(ctx, workspace, resolved)
 }

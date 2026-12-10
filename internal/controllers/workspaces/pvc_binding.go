@@ -26,13 +26,23 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// bindsOnFirstConsumer reports a Pending claim whose StorageClass binds it
-// only after a Pod that uses it is scheduled, such as local-path. rc waits for
-// Bound before creating that Pod, so such a claim never binds. A claim without
-// a class name, or with a class that no longer exists, is not reported.
+const (
+	defaultStorageClassAnnotation     = "storageclass.kubernetes.io/is-default-class"
+	betaDefaultStorageClassAnnotation = "storageclass.beta.kubernetes.io/is-default-class"
+)
+
+// bindsOnFirstConsumer reports a Pending claim whose effective StorageClass
+// binds only after a Pod that uses it is scheduled (WaitForFirstConsumer), such
+// as TopoLVM or local-path. When the claim omits storageClassName, the cluster
+// default StorageClass is inspected so Workspaces on default-WFFC clusters do
+// not deadlock waiting for a volume before creating the consumer Pod.
 func bindsOnFirstConsumer(ctx context.Context, reader client.Reader, claim *corev1.PersistentVolumeClaim) (bool, error) {
-	if claim.Status.Phase != corev1.ClaimPending || claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName == "" {
+	if claim.Status.Phase != corev1.ClaimPending {
 		return false, nil
+	}
+
+	if claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName == "" {
+		return defaultStorageClassBindsOnFirstConsumer(ctx, reader)
 	}
 
 	class := new(storagev1.StorageClass)
@@ -46,5 +56,28 @@ func bindsOnFirstConsumer(ctx context.Context, reader client.Reader, claim *core
 		return false, fmt.Errorf("get StorageClass %s: %w", *claim.Spec.StorageClassName, err)
 	}
 
-	return class.VolumeBindingMode != nil && *class.VolumeBindingMode == storagev1.VolumeBindingWaitForFirstConsumer, nil
+	return isWaitForFirstConsumer(class), nil
+}
+
+func defaultStorageClassBindsOnFirstConsumer(ctx context.Context, reader client.Reader) (bool, error) {
+	classes := new(storagev1.StorageClassList)
+
+	err := reader.List(ctx, classes)
+	if err != nil {
+		return false, fmt.Errorf("list StorageClasses for default binding mode: %w", err)
+	}
+
+	for i := range classes.Items {
+		sc := &classes.Items[i]
+		if sc.Annotations[defaultStorageClassAnnotation] == hotMountLabelValue ||
+			sc.Annotations[betaDefaultStorageClassAnnotation] == hotMountLabelValue {
+			return isWaitForFirstConsumer(sc), nil
+		}
+	}
+
+	return false, nil
+}
+
+func isWaitForFirstConsumer(class *storagev1.StorageClass) bool {
+	return class.VolumeBindingMode != nil && *class.VolumeBindingMode == storagev1.VolumeBindingWaitForFirstConsumer
 }

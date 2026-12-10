@@ -60,6 +60,7 @@ rules:
   - delete
   - get
   - list
+  - patch
   - update
   - watch
 - apiGroups:
@@ -171,6 +172,7 @@ rules:
   - storageclasses
   verbs:
   - get
+  - list
 - apiGroups:
   - workspaces.rc.ayaka.io
   resources:

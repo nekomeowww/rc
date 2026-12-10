@@ -233,12 +233,12 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 			return "", failureReason, failureMessage, nil
 		}
 
-		unsupported, err := bindsOnFirstConsumer(ctx, r.APIReader, claim)
+		waitForConsumer, err := bindsOnFirstConsumer(ctx, r.APIReader, claim)
 		if err != nil {
 			return "", "", "", err
-		} else if unsupported {
-			message := fmt.Sprintf("StorageClass %s binds a volume only when a Pod uses it (WaitForFirstConsumer); use a StorageClass that binds immediately for spec.docker.volume", lo.FromPtr(claim.Spec.StorageClassName))
-			return "", workspacesv1alpha1.ReasonWaitForFirstConsumerUnsupported, message, nil
+		} else if waitForConsumer {
+			// WaitForFirstConsumer claims bind once the Workspace Pod is scheduled.
+			return claimName, "", "", nil
 		}
 
 		return claimName, reasonDockerVolumeProvisioning, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName), nil

@@ -252,6 +252,18 @@ func runManager(mgrOpts Options, zapOpts zap.Options) error {
 		}
 	}
 
+	archiveConfig, err := workspacescontroller.LoadStorageArchiveConfigFromEnv()
+	if err != nil {
+		setupLog.Error(err, "Invalid storage archive configuration")
+		os.Exit(1)
+	}
+
+	archiveClient, err := archiveConfig.NewClient(context.Background())
+	if err != nil {
+		setupLog.Error(err, "Unable to initialize storage archive client")
+		os.Exit(1)
+	}
+
 	err = reconcilex.RegisterAll(
 		mgr,
 		reconcilex.Registration{
@@ -321,6 +333,8 @@ func runManager(mgrOpts Options, zapOpts zap.Options) error {
 				DataPlaneGatewaySPIFFEID: mgrOpts.DataPlane.GatewaySPIFFEID,
 				DataPlaneSPIFFESocketDir: mgrOpts.DataPlane.SPIFFESocketDir,
 				Docker:                   dockerConfig,
+				StorageArchive:           archiveConfig,
+				StorageArchiveClient:     archiveClient,
 				GPUResources:             mgrOpts.GPU.Build(),
 				Metrics:                  workspaceMetrics,
 			}).SetupWithManager,

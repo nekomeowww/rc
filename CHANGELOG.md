@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.36.0](https://github.com/nekomeowww/rc/compare/v0.35.1...v0.36.0) (2026-12-10)
+
+
+### Features
+
+* **images:** install vim in the workspace runner ([#328](https://github.com/nekomeowww/rc/issues/328)) ([6fffd9c](https://github.com/nekomeowww/rc/commit/6fffd9c6ecfb2a326ddce3cf829fef06128530c2))
+
+
+### Bug Fixes
+
+* **deps:** update module golang.org/x/sys to v0.51.0 ([#326](https://github.com/nekomeowww/rc/issues/326)) ([b20bba1](https://github.com/nekomeowww/rc/commit/b20bba1d75f840efa61f06aab0887473345a431c))
+
 ## [0.35.1](https://github.com/nekomeowww/rc/compare/v0.35.0...v0.35.1) (2026-12-09)
 
 

@@ -57,9 +57,9 @@ type dockerLazyOptions struct {
 //     systemd init. Conceptually equivalent to systemd's docker.socket +
 //     systemd-socket-proxyd, Podman's socket-activated API service, and
 //     OrbStack's lazy Docker socket proxy:
-//     - https://www.freedesktop.org/software/systemd/man/latest/systemd-socket-proxyd.html
-//     - https://docs.docker.com/engine/daemon/systemd/
-//     - https://docs.podman.io/en/latest/markdown/podman-system-service.1.html
+//   - https://www.freedesktop.org/software/systemd/man/latest/systemd-socket-proxyd.html
+//   - https://docs.docker.com/engine/daemon/systemd/
+//   - https://docs.podman.io/en/latest/markdown/podman-system-service.1.html
 //   - On container start, it binds the public socket (--listen) immediately so
 //     the Pod passes its startupProbe without waiting for dockerd or formatting
 //     any backing block device, keeping idle Workspaces at ~0 dockerd memory.

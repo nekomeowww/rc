@@ -9,8 +9,10 @@ import (
 	"strings"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
@@ -216,26 +218,30 @@ type WorkspacePodIntent struct {
 // WorkspaceDataPlanePodConfig configures the in-Pod mTLS Data Plane listeners
 // (OpenSandbox execd on 44772, E2B envd on 49983, and optional SSH on 2222).
 type WorkspaceDataPlanePodConfig struct {
-	ExecdPort        int32
-	Port             int32
-	SSHPort          int32
-	DisableExecd     bool
-	DisableEnvd      bool
-	EnableSSH        bool
-	SPIFFESocketDir  string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
-	SPIFFESocketFile string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
-	GatewaySPIFFEID  string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
-	Insecure         bool
+	ExecdPort            int32
+	Port                 int32
+	SSHPort              int32
+	DisableExecd         bool
+	DisableEnvd          bool
+	EnableSSH            bool
+	SPIFFESocketDir      string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
+	SPIFFESocketFile     string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
+	GatewaySPIFFEID      string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
+	PodCertificateSigner string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
+	Insecure             bool
 }
 
 const (
-	spiffeVolumeName  = "spiffe-workload-api"
-	execdPortName     = "execd"
-	execdPort         = int32(44772)
-	dataPlanePortName = "envd"
-	dataPlanePort     = int32(49983)
-	sshPortName       = "ssh"
-	sshPort           = int32(2222)
+	spiffeVolumeName                   = "spiffe-workload-api"
+	podCertificateKeyType              = "ECDSAP256"
+	podCertificateMaxExpirationSeconds = int32(86400)
+	spiffeTrustDomainLabelKey          = "spiffe.io/trust-domain"
+	execdPortName                      = "execd"
+	execdPort                          = int32(44772)
+	dataPlanePortName                  = "envd"
+	dataPlanePort                      = int32(49983)
+	sshPortName                        = "ssh"
+	sshPort                            = int32(2222)
 )
 
 // LXCFSVolumePrefix starts the name of every LXCFS volume in a Workspace Pod.
@@ -436,7 +442,11 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		serveArgs = append(serveArgs, servicesArgument, encoded)
 	}
 
-	dpPorts, dpArgs, dpVolumes, dpMounts := runtime.dataPlanePodWiring(intent.DataPlane)
+	dpPorts, dpArgs, dpVolumes, dpMounts, err := runtime.dataPlanePodWiring(intent.DataPlane)
+	if err != nil {
+		return nil, err
+	}
+
 	serveArgs = append(serveArgs, dpArgs...)
 	volumes = append(volumes, dpVolumes...)
 	mounts = append(mounts, dpMounts...)
@@ -497,10 +507,10 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 }
 
 func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
-	[]corev1.ContainerPort, []string, []corev1.Volume, []corev1.VolumeMount,
+	[]corev1.ContainerPort, []string, []corev1.Volume, []corev1.VolumeMount, error,
 ) {
 	if cfg == nil {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 
 	var (
@@ -555,36 +565,92 @@ func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
 	if cfg.Insecure {
 		args = append(args, "--data-plane-insecure")
 	} else if cfg.GatewaySPIFFEID != "" && runtime.os == corev1.Linux {
-		socketDir := cfg.SPIFFESocketDir
-		if socketDir == "" {
-			socketDir = providerspiffe.DefaultSocketDir
+		vol, mount, spiffeArgs, err := dataPlaneSPIFFEWiring(cfg)
+		if err != nil {
+			return nil, nil, nil, nil, err
 		}
 
-		socketFile := cfg.SPIFFESocketFile
-		if socketFile == "" {
-			socketFile = providerspiffe.DefaultSocketFile
-		}
-
-		readOnly := true
-		volumes = append(volumes, corev1.Volume{
-			Name: spiffeVolumeName,
-			CSI: &corev1.CSIVolumeSource{
-				Driver:   providerspiffe.CSIDriverName,
-				ReadOnly: &readOnly,
-			},
-		})
-		mounts = append(mounts, corev1.VolumeMount{
-			Name:      spiffeVolumeName,
-			MountPath: socketDir,
-			ReadOnly:  true,
-		})
-		args = append(args,
-			"--spiffe-socket", providerspiffe.SocketAddr(socketDir, socketFile),
-			"--gateway-spiffe-id", cfg.GatewaySPIFFEID,
-		)
+		volumes = append(volumes, vol)
+		mounts = append(mounts, mount)
+		args = append(args, spiffeArgs...)
 	}
 
-	return ports, args, volumes, mounts
+	return ports, args, volumes, mounts, nil
+}
+
+func dataPlaneSPIFFEWiring(cfg *WorkspaceDataPlanePodConfig) (
+	corev1.Volume, corev1.VolumeMount, []string, error,
+) {
+	socketDir := cfg.SPIFFESocketDir
+	if socketDir == "" {
+		socketDir = providerspiffe.DefaultSocketDir
+	}
+
+	mount := corev1.VolumeMount{
+		Name:      spiffeVolumeName,
+		MountPath: socketDir,
+		ReadOnly:  true,
+	}
+
+	if signer := strings.TrimSpace(cfg.PodCertificateSigner); signer != "" {
+		gwID, err := spiffeid.FromString(strings.TrimSpace(cfg.GatewaySPIFFEID))
+		if err != nil {
+			return corev1.Volume{}, corev1.VolumeMount{}, nil, fmt.Errorf("parse data plane gateway SPIFFE ID: %w", err)
+		}
+
+		trustDomain := gwID.TrustDomain().Name()
+		vol := corev1.Volume{
+			Name: spiffeVolumeName,
+			Projected: &corev1.ProjectedVolumeSource{
+				Sources: []corev1.VolumeProjection{
+					{
+						PodCertificate: &corev1.PodCertificateProjection{
+							SignerName:           signer,
+							KeyType:              podCertificateKeyType,
+							CredentialBundlePath: providerspiffe.CredentialBundleFile,
+							MaxExpirationSeconds: ptr.To(podCertificateMaxExpirationSeconds),
+						},
+					},
+					{
+						ClusterTrustBundle: &corev1.ClusterTrustBundleProjection{
+							SignerName: ptr.To(signer),
+							LabelSelector: &metav1.LabelSelector{
+								MatchLabels: map[string]string{
+									spiffeTrustDomainLabelKey: trustDomain,
+								},
+							},
+							Path: trustDomain + providerspiffe.TrustBundleFileSuffix,
+						},
+					},
+				},
+			},
+		}
+		args := []string{
+			"--spiffe-credential-dir", socketDir,
+			"--gateway-spiffe-id", cfg.GatewaySPIFFEID,
+		}
+
+		return vol, mount, args, nil
+	}
+
+	socketFile := cfg.SPIFFESocketFile
+	if socketFile == "" {
+		socketFile = providerspiffe.DefaultSocketFile
+	}
+
+	vol := corev1.Volume{
+		Name: spiffeVolumeName,
+		CSI: &corev1.CSIVolumeSource{
+			Driver:   providerspiffe.CSIDriverName,
+			ReadOnly: ptr.To(true),
+		},
+	}
+	args := []string{
+		"--spiffe-socket", providerspiffe.SocketAddr(socketDir, socketFile),
+		"--gateway-spiffe-id", cfg.GatewaySPIFFEID,
+	}
+
+	return vol, mount, args, nil
 }
 
 func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, error) {

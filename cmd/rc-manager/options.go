@@ -19,7 +19,7 @@ limitations under the License.
 //   - Runtime   (options_runtime.go):   --runner-image, --windows/darwin-runner-image, --darwin-workspace-root, --lxcfs-dir, --rc-kube-image, --env-tools-image
 //   - GPU       (options_gpu.go):       --gpu-resource, --gpu-memory-resource, --gpu-cores-resource
 //   - Needy     (options_needy.go):     --needy-*
-//   - DataPlane (options_dataplane.go): --data-plane-gateway-spiffe-id, --data-plane-spiffe-socket-dir
+//   - DataPlane (options_dataplane.go): --data-plane-gateway-spiffe-id, --data-plane-spiffe-socket-dir, --data-plane-pod-certificate-signer
 //   - Docker    (options_docker.go):    --docker-*
 
 package main

@@ -25,6 +25,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+const (
+	testDataPlaneRunnerImage = "example.com/runner:latest"
+	testDataPlaneRCKubeImage = "example.com/rc-kube:latest"
+)
+
 func TestWorkspacePodDataPlaneOptIn(t *testing.T) {
 	t.Parallel()
 
@@ -33,9 +38,9 @@ func TestWorkspacePodDataPlaneOptIn(t *testing.T) {
 
 	baseIntent := WorkspacePodIntent{
 		Metadata:    metav1.ObjectMeta{Name: "demo", Namespace: "team-a"},
-		Image:       "example.com/runner:latest",
+		Image:       testDataPlaneRunnerImage,
 		HomeClaim:   "demo-home",
-		RCKubeImage: "example.com/rc-kube:latest",
+		RCKubeImage: testDataPlaneRCKubeImage,
 	}
 
 	withoutDP, err := rt.WorkspacePod(baseIntent)
@@ -95,4 +100,85 @@ func TestWorkspacePodDataPlaneOptIn(t *testing.T) {
 	assert.Equal(t, int32(2222), withSSH.Spec.Containers[0].Ports[2].ContainerPort)
 	assert.Contains(t, withSSH.Spec.Containers[0].Args, "--ssh-listen")
 	assert.Contains(t, withSSH.Spec.Containers[0].Args, ":2222")
+}
+
+func TestWorkspacePodDataPlanePodCertificateProjection(t *testing.T) {
+	t.Parallel()
+
+	rt, err := Resolve(Target{OS: corev1.Linux})
+	require.NoError(t, err)
+
+	const (
+		gwID   = "spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway"
+		signer = "spiffe.io/spire"
+	)
+
+	intent := WorkspacePodIntent{
+		Metadata:    metav1.ObjectMeta{Name: "demo", Namespace: "team-a"},
+		Image:       testDataPlaneRunnerImage,
+		HomeClaim:   "demo-home",
+		RCKubeImage: testDataPlaneRCKubeImage,
+		DataPlane: &WorkspaceDataPlanePodConfig{
+			GatewaySPIFFEID:      gwID,
+			PodCertificateSigner: signer,
+		},
+	}
+
+	pod, err := rt.WorkspacePod(intent)
+	require.NoError(t, err)
+
+	args := pod.Spec.Containers[0].Args
+	assert.Contains(t, args, "--spiffe-credential-dir")
+	assert.Contains(t, args, "/spiffe-workload-api")
+	assert.Contains(t, args, "--gateway-spiffe-id")
+	assert.Contains(t, args, gwID)
+	assert.NotContains(t, args, "--spiffe-socket")
+
+	var spiffeVol *corev1.Volume
+
+	for i := range pod.Spec.Volumes {
+		if pod.Spec.Volumes[i].Name == spiffeVolumeName {
+			spiffeVol = &pod.Spec.Volumes[i]
+			break
+		}
+	}
+
+	require.NotNil(t, spiffeVol, "expected spiffe-workload-api volume")
+	assert.Nil(t, spiffeVol.CSI, "projected volume must not use csi.spiffe.io")
+	require.NotNil(t, spiffeVol.Projected)
+	require.Len(t, spiffeVol.Projected.Sources, 2)
+
+	podCert := spiffeVol.Projected.Sources[0].PodCertificate
+	require.NotNil(t, podCert)
+	assert.Equal(t, signer, podCert.SignerName)
+	assert.Equal(t, "ECDSAP256", podCert.KeyType)
+	assert.Equal(t, "credential-bundle.private-key.x509.pem", podCert.CredentialBundlePath)
+	require.NotNil(t, podCert.MaxExpirationSeconds)
+	assert.Equal(t, int32(86400), *podCert.MaxExpirationSeconds)
+
+	trustBundle := spiffeVol.Projected.Sources[1].ClusterTrustBundle
+	require.NotNil(t, trustBundle)
+	require.NotNil(t, trustBundle.SignerName)
+	assert.Equal(t, signer, *trustBundle.SignerName)
+	require.NotNil(t, trustBundle.LabelSelector)
+	assert.Equal(t, map[string]string{"spiffe.io/trust-domain": "cluster.example.com"}, trustBundle.LabelSelector.MatchLabels)
+	assert.Equal(t, "cluster.example.com.spiffe-trust-bundle.x509.pem", trustBundle.Path)
+
+	foundMount := false
+
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if m.Name == spiffeVolumeName && m.MountPath == "/spiffe-workload-api" && m.ReadOnly {
+			foundMount = true
+		}
+	}
+
+	assert.True(t, foundMount, "expected read-only mount at /spiffe-workload-api")
+
+	invalidIntent := intent
+	invalidIntent.DataPlane = &WorkspaceDataPlanePodConfig{
+		GatewaySPIFFEID:      "not-a-spiffe-id",
+		PodCertificateSigner: signer,
+	}
+	_, err = rt.WorkspacePod(invalidIntent)
+	require.Error(t, err)
 }

@@ -20,8 +20,9 @@ import "github.com/spf13/pflag"
 
 // DataPlaneOptions configures SPIFFE/SPIRE mTLS for the Workspace Data Plane.
 type DataPlaneOptions struct {
-	GatewaySPIFFEID string
-	SPIFFESocketDir string
+	GatewaySPIFFEID      string
+	SPIFFESocketDir      string
+	PodCertificateSigner string
 }
 
 // AddFlags binds the --data-plane-* flags onto fs.
@@ -30,5 +31,8 @@ func (o *DataPlaneOptions) AddFlags(fs *pflag.FlagSet) {
 		"SPIFFE ID of the Data Plane Gateway (for example spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway). "+
 			"Required when any Workspace enables spec.dataPlane.")
 	fs.StringVar(&o.SPIFFESocketDir, "data-plane-spiffe-socket-dir", "",
-		"Mount directory for the csi.spiffe.io Workload API volume inside Workspace Pods (defaults to /spiffe-workload-api).")
+		"Mount directory for the SPIFFE credential volume inside Workspace Pods (defaults to /spiffe-workload-api).")
+	fs.StringVar(&o.PodCertificateSigner, "data-plane-pod-certificate-signer", "",
+		"Optional Kubernetes PodCertificateRequest / ClusterTrustBundle signer name (for example spiffe.io/spire) "+
+			"to deliver SPIFFE credentials via projected volumes instead of csi.spiffe.io.")
 }

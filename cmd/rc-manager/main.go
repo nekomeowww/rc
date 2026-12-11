@@ -80,7 +80,7 @@ func newScheme() *runtime.Scheme {
 //     --lxcfs-dir, --rc-kube-image, --env-tools-image
 //   - GPU:       --gpu-resource, --gpu-memory-resource, --gpu-cores-resource
 //   - Needy:     --needy-*
-//   - DataPlane: --data-plane-gateway-spiffe-id, --data-plane-spiffe-socket-dir
+//   - DataPlane: --data-plane-gateway-spiffe-id, --data-plane-spiffe-socket-dir, --data-plane-pod-certificate-signer
 //   - Docker:    --docker-*
 func main() {
 	_, _ = memlimit.Set(memlimit.WithProvider(memlimit.FromCgroup))
@@ -330,8 +330,9 @@ func runManager(mgrOpts Options, zapOpts zap.Options) error {
 				RCKubeImage:              mgrOpts.Runtime.RCKubeImage,
 				EnvToolsImage:            mgrOpts.Runtime.EnvToolsImage,
 				NeedyImage:               needyConfig.Image,
-				DataPlaneGatewaySPIFFEID: mgrOpts.DataPlane.GatewaySPIFFEID,
-				DataPlaneSPIFFESocketDir: mgrOpts.DataPlane.SPIFFESocketDir,
+				DataPlaneGatewaySPIFFEID:      mgrOpts.DataPlane.GatewaySPIFFEID,
+				DataPlaneSPIFFESocketDir:      mgrOpts.DataPlane.SPIFFESocketDir,
+				DataPlanePodCertificateSigner: mgrOpts.DataPlane.PodCertificateSigner,
 				Docker:                   dockerConfig,
 				StorageArchive:           archiveConfig,
 				StorageArchiveClient:     archiveClient,

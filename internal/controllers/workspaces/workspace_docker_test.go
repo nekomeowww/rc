@@ -173,7 +173,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 			Namespace: testNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				NodeSelector: map[string]string{
-					"example.com/pool": "default",
+					"example.com/pool": "standard",
 					"example.com/zone": "zone-a",
 				},
 				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},

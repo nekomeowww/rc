@@ -210,6 +210,7 @@ func dockerSidecarWiring(
 				ClaimName: cfg.DataClaimName,
 			},
 		}
+		useBlockMode = cfg.BlockVolume
 	case cfg.StorageClassName != "" && cfg.EphemeralStorage != nil && !cfg.EphemeralStorage.IsZero():
 		sc := cfg.StorageClassName
 		pvcSpec := corev1.PersistentVolumeClaimSpec{
@@ -305,9 +306,15 @@ func dockerSidecarWiring(
 			)
 		}
 
+		// Run docker-init (tini) -> dockerd directly instead of
+		// dockerd-entrypoint.sh: avoids ~16s of dind/modprobe/iptables shell
+		// probes inside Kata microVMs and does not open an unauthenticated
+		// tcp://0.0.0.0:2375 listener.
 		args = append(args,
 			"--",
-			"dockerd-entrypoint.sh",
+			"docker-init",
+			"--",
+			"dockerd",
 			"--host=unix://"+DockerUpstreamSocketPath,
 			fmt.Sprintf("--group=%d", AgentUserID),
 		)
@@ -342,7 +349,7 @@ func dockerSidecarWiring(
 
 			args = append(
 				[]string{
-					`mkdir -p "$1"; if ! blkid "$2" 2>/dev/null | grep -q TYPE=; then mkfs.ext4 -F -q "$2"; fi; mount -t ext4 "$2" "$1"; shift 2; exec dockerd-entrypoint.sh "$@"`,
+					`mkdir -p "$1"; if ! blkid "$2" 2>/dev/null | grep -q TYPE=; then mkfs.ext4 -F -q -E nodiscard,lazy_itable_init=1,lazy_journal_init=1 "$2"; fi; mount -t ext4 "$2" "$1"; shift 2; exec docker-init -- dockerd "$@"`,
 					"rc-docker-block",
 					dockerDataMountPath,
 					dockerBlockDevicePath,

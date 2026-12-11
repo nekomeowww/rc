@@ -49,6 +49,10 @@ func workspaceDockerClaimName(workspaceName string) string {
 	return workspaceName + "-docker"
 }
 
+func workspaceDockerEphemeralClaimName(workspaceName string) string {
+	return workspaceName + "-docker-ephemeral"
+}
+
 // reconcileWorkspaceDocker validates spec.docker, merges the manager's VM
 // placement onto resolved.runtime, skips LXCFS (KVM/Kata nodes do not run
 // LXCFS and the guest VM provides its own /proc), and provisions an optional
@@ -99,7 +103,8 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		Lazy:           r.Docker.Lazy,
 	}
 
-	if workspace.Spec.Docker.Volume != nil {
+	switch {
+	case workspace.Spec.Docker.Volume != nil:
 		claimName, reason, message, err := r.reconcileDockerPVC(ctx, workspace, *workspace.Spec.Docker.Volume)
 		if err != nil {
 			return "", "", err
@@ -111,11 +116,25 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 
 		podCfg.DataClaimName = claimName
 		resolved.dockerClaimName = claimName
-	} else {
-		defaultSize := r.Docker.EffectiveDefaultStorage()
-		podCfg.StorageClassName = r.Docker.StorageClass
-		podCfg.EphemeralStorage = &defaultSize
+	case r.Docker.StorageClass != "":
+		// Pre-create an ephemeral PVC synchronously before the Pod instead of
+		// using Kubernetes Generic Ephemeral Volumes, whose asynchronous PVC
+		// controller causes kube-scheduler to hit a 1s->2s->4s backoff on every
+		// create and warm wake. The PVC is deleted when the Workspace suspends.
+		claimName, reason, message, err := r.reconcileEphemeralDockerPVC(ctx, workspace)
+		if err != nil {
+			return "", "", err
+		}
+
+		if reason != "" {
+			return reason, message, nil
+		}
+
+		podCfg.DataClaimName = claimName
 		podCfg.BlockVolume = r.Docker.UseBlockVolume()
+	default:
+		defaultSize := r.Docker.EffectiveDefaultStorage()
+		podCfg.EphemeralStorage = &defaultSize
 	}
 
 	resolved.docker = podCfg
@@ -255,6 +274,117 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 	}
 
 	return claimName, "", "", nil
+}
+
+func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
+	ctx context.Context,
+	workspace *workspacesv1alpha1.Workspace,
+) (string, string, string, error) {
+	claimName := workspaceDockerEphemeralClaimName(workspace.Name)
+	claim := new(corev1.PersistentVolumeClaim)
+
+	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: claimName}, claim)
+	if errors.IsNotFound(err) {
+		sc := r.Docker.StorageClass
+		defaultSize := r.Docker.EffectiveDefaultStorage()
+		pvcSpec := corev1.PersistentVolumeClaimSpec{
+			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			StorageClassName: &sc,
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceStorage: defaultSize,
+				},
+			},
+		}
+
+		if r.Docker.UseBlockVolume() {
+			blockMode := corev1.PersistentVolumeBlock
+			pvcSpec.VolumeMode = &blockMode
+		}
+
+		claim = &corev1.PersistentVolumeClaim{
+			Name:      claimName,
+			Namespace: workspace.Namespace,
+			Labels: map[string]string{
+				workspaceManagedByLabel: workspace.Name,
+			},
+			Spec: pvcSpec,
+		}
+
+		err := controllerutil.SetControllerReference(workspace, claim, r.Scheme)
+		if err != nil {
+			return "", "", "", fmt.Errorf("set Workspace owner on ephemeral Docker PVC: %w", err)
+		}
+
+		err = r.Create(ctx, claim)
+		if err != nil {
+			return "", "", "", fmt.Errorf("create ephemeral Docker PVC %s: %w", claimName, err)
+		}
+
+		logf.FromContext(ctx).Info("Created ephemeral Workspace Docker PVC", "name", claimName)
+
+		waitForConsumer, bindErr := bindsOnFirstConsumer(ctx, r.APIReader, claim)
+		if bindErr != nil {
+			return "", "", "", bindErr
+		} else if waitForConsumer {
+			return claimName, "", "", nil
+		}
+
+		return claimName, reasonDockerVolumeProvisioning, fmt.Sprintf("Ephemeral Docker PVC %s is provisioning", claimName), nil
+	} else if err != nil {
+		return "", "", "", fmt.Errorf("get ephemeral Docker PVC %s: %w", claimName, err)
+	}
+
+	if !metav1.IsControlledBy(claim, workspace) {
+		return "", reasonDockerVolumeConflict, fmt.Sprintf("PersistentVolumeClaim %s exists but is not owned by this Workspace", claim.Name), nil
+	}
+
+	if !claim.DeletionTimestamp.IsZero() {
+		return "", reasonDockerVolumeProvisioning, fmt.Sprintf("Previous ephemeral Docker PVC %s is terminating", claimName), nil
+	}
+
+	if claim.Status.Phase != corev1.ClaimBound {
+		failureReason, failureMessage, failureErr := r.persistentVolumeClaimFailure(ctx, claim)
+		if failureErr != nil {
+			return "", "", "", failureErr
+		} else if failureReason != "" {
+			return "", failureReason, failureMessage, nil
+		}
+
+		waitForConsumer, bindErr := bindsOnFirstConsumer(ctx, r.APIReader, claim)
+		if bindErr != nil {
+			return "", "", "", bindErr
+		} else if waitForConsumer {
+			return claimName, "", "", nil
+		}
+
+		return "", reasonDockerVolumeProvisioning, fmt.Sprintf("Ephemeral Docker PVC %s is waiting to bind", claimName), nil
+	}
+
+	return claimName, "", "", nil
+}
+
+func (r *WorkspaceReconciler) deleteEphemeralDockerPVC(ctx context.Context, workspace *workspacesv1alpha1.Workspace) error {
+	claimName := workspaceDockerEphemeralClaimName(workspace.Name)
+	claim := new(corev1.PersistentVolumeClaim)
+
+	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: claimName}, claim)
+	if errors.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("get ephemeral Docker PVC %s: %w", claimName, err)
+	}
+
+	if !metav1.IsControlledBy(claim, workspace) {
+		return nil
+	}
+
+	err = r.Delete(ctx, claim)
+	if err != nil && !errors.IsNotFound(err) {
+		return fmt.Errorf("delete ephemeral Docker PVC %s: %w", claimName, err)
+	}
+
+	return nil
 }
 
 func applyDockerStatus(current *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) {

@@ -48,6 +48,11 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 		return ctrl.Result{}, fmt.Errorf("get suspended Workspace runtime Pod: %w", err)
 	}
 
+	err = r.deleteEphemeralDockerPVC(ctx, workspace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	err = r.releaseClaims(ctx, workspace)
 	if err != nil {
 		return ctrl.Result{}, err

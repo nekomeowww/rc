@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.41.1](https://github.com/nekomeowww/rc/compare/v0.41.0...v0.41.1) (2026-12-11)
+
+
+### Performance Improvements
+
+* **docker,workspaces:** cut first-docker boot to ~2.2s and warm wake by ~4-5s ([#347](https://github.com/nekomeowww/rc/issues/347)) ([f32fd4a](https://github.com/nekomeowww/rc/commit/f32fd4aefe1df78c2cb1650116d4e271acdd10ce))
+
 ## [0.41.0](https://github.com/nekomeowww/rc/compare/v0.40.0...v0.41.0) (2026-12-11)
 
 

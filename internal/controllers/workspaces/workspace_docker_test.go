@@ -119,16 +119,19 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 			},
 		}
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
+
+		const testKVMKey = "example.com/kvm"
+
 		r := &WorkspaceReconciler{
 			Client:    fakeClient,
 			APIReader: fakeClient,
 			Scheme:    scheme,
 			Docker: DockerConfig{
 				RuntimeClass: "kata-runtime",
-				NodeSelector: labels.Set{"example.com/kvm": testTrueValue},
+				NodeSelector: labels.Set{testKVMKey: testTrueValue},
 				Tolerations: []corev1.Toleration{
 					{
-						Key:      "example.com/kvm",
+						Key:      testKVMKey,
 						Operator: corev1.TolerationOpEqual,
 						Value:    testTrueValue,
 						Effect:   corev1.TaintEffectNoSchedule,
@@ -158,6 +161,47 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		assert.Equal(t, "ws-3-docker", resolved.docker.DataClaimName)
 		assert.Equal(t, "ws-3-docker", resolved.dockerClaimName)
 		assert.Empty(t, resolved.lxcfsDir)
+	})
+
+	t.Run("ControllerNodeSelectorOverridesWorkspaceAndPropagatesToArchive", func(t *testing.T) {
+		t.Parallel()
+
+		const testKVMKey = "example.com/kvm"
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "ws-4",
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				NodeSelector: map[string]string{
+					"example.com/pool": "standard",
+					"example.com/zone": "zone-a",
+				},
+				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
+			},
+		}
+		cfg := DockerConfig{
+			RuntimeClass: "kata-clh-runtime-rs",
+			NodeSelector: labels.Set{"example.com/pool": "kvm"},
+			Tolerations: []corev1.Toleration{
+				{
+					Key:      testKVMKey,
+					Operator: corev1.TolerationOpEqual,
+					Value:    testTrueValue,
+					Effect:   corev1.TaintEffectNoSchedule,
+				},
+			},
+		}
+
+		placement := effectiveArchivePlacement(ws, cfg)
+		assert.Equal(t, "kvm", placement.NodeSelector["example.com/pool"])
+		assert.Equal(t, "zone-a", placement.NodeSelector["example.com/zone"])
+		require.Len(t, placement.Tolerations, 1)
+		assert.Equal(t, testKVMKey, placement.Tolerations[0].Key)
+
+		hold := buildArchiveHoldPod(ws, "ws-4-home", StorageArchiveConfig{}, placement)
+		assert.Equal(t, "kvm", hold.Spec.NodeSelector["example.com/pool"])
+		assert.Equal(t, placement.Tolerations, hold.Spec.Tolerations)
+		assert.Nil(t, hold.Spec.RuntimeClassName, "Hold Pod stays on default container runtime")
 	})
 }
 

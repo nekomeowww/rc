@@ -364,6 +364,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		intent,
 		runtime.MountPath(runtime.layout.home),
 		dockerSharedMounts,
+		rcKubeMounts,
 		&initContainers,
 		&volumes,
 		&mounts,

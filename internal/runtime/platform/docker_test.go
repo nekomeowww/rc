@@ -198,4 +198,56 @@ func TestWorkspacePodDocker(t *testing.T) {
 		assert.Equal(t, "gp3", *dataVol.Ephemeral.VolumeClaimTemplate.Spec.StorageClassName)
 		assert.Equal(t, size, dataVol.Ephemeral.VolumeClaimTemplate.Spec.Resources.Requests[corev1.ResourceStorage])
 	})
+
+	t.Run("LazyAndBlockEphemeralVolume", func(t *testing.T) {
+		t.Parallel()
+
+		size := resource.MustParse("20Gi")
+		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
+			Metadata:    metav1.ObjectMeta{Name: "ws-lazy", Namespace: "docker-lazy-ns"},
+			Image:       "example.com/runner:latest",
+			HomeClaim:   "ws-lazy-home",
+			RCKubeImage: "example.com/rc-kube:latest",
+			Docker: &WorkspaceDockerPodConfig{
+				Image:            "example.com/dind:27",
+				StorageClassName: "topolvm-thin",
+				EphemeralStorage: &size,
+				BlockVolume:      true,
+				Lazy:             true,
+			},
+		})
+		require.NoError(t, err)
+
+		var dataVol *corev1.Volume
+
+		for i := range pod.Spec.Volumes {
+			if pod.Spec.Volumes[i].Name == dockerDataVolumeName {
+				dataVol = &pod.Spec.Volumes[i]
+				break
+			}
+		}
+
+		require.NotNil(t, dataVol)
+		require.NotNil(t, dataVol.Ephemeral)
+		require.NotNil(t, dataVol.Ephemeral.VolumeClaimTemplate.Spec.VolumeMode)
+		assert.Equal(t, corev1.PersistentVolumeBlock, *dataVol.Ephemeral.VolumeClaimTemplate.Spec.VolumeMode)
+
+		var sidecar *corev1.Container
+
+		for i := range pod.Spec.InitContainers {
+			if pod.Spec.InitContainers[i].Name == DockerContainerName {
+				sidecar = &pod.Spec.InitContainers[i]
+				break
+			}
+		}
+
+		require.NotNil(t, sidecar)
+		assert.Equal(t, []string{RCKubeExecutable, "docker-lazy"}, sidecar.Command)
+		assert.Contains(t, sidecar.Args, "--block-device="+dockerBlockDevicePath)
+		assert.Contains(t, sidecar.Args, "--mount-path="+dockerDataMountPath)
+		require.Len(t, sidecar.VolumeDevices, 1)
+		assert.Equal(t, dockerBlockDevicePath, sidecar.VolumeDevices[0].DevicePath)
+		require.NotNil(t, sidecar.StartupProbe)
+		assert.Equal(t, []string{"test", "-S", DockerSocketPath}, sidecar.StartupProbe.Exec.Command)
+	})
 }

@@ -19,12 +19,16 @@ const (
 	DockerSocketDir = "/run/rc/docker"
 	// DockerSocketPath is the Unix domain socket dockerd listens on.
 	DockerSocketPath = DockerSocketDir + "/docker.sock"
+	// DockerUpstreamSocketPath is the internal Unix domain socket dockerd
+	// listens on when lazy socket activation is enabled.
+	DockerUpstreamSocketPath = DockerSocketDir + "/dockerd.sock"
 	// DockerHostEnvValue is exported as DOCKER_HOST inside the Workspace.
 	DockerHostEnvValue = "unix://" + DockerSocketPath
 
 	dockerSocketVolumeName = "rc-docker-sock"
 	dockerDataVolumeName   = "rc-docker-data"
 	dockerDataMountPath    = "/var/lib/docker"
+	dockerBlockDevicePath  = "/dev/docker-data"
 	dockerSocketSizeBytes  = 64 << 20
 )
 
@@ -44,6 +48,8 @@ type WorkspaceDockerPodConfig struct {
 	DataClaimName    string             `json:",omitempty"`
 	StorageClassName string             `json:",omitempty"`
 	EphemeralStorage *resource.Quantity `json:",omitempty"`
+	BlockVolume      bool               `json:",omitempty"`
+	Lazy             bool               `json:",omitempty"`
 }
 
 // SplitDockerResources partitions a Workspace's total CPU and memory budget
@@ -146,6 +152,7 @@ func attachDockerSidecar(
 	intent WorkspacePodIntent,
 	homeDir string,
 	sharedMounts []corev1.VolumeMount,
+	rcKubeMounts []corev1.VolumeMount,
 	initContainers *[]corev1.Container,
 	volumes *[]corev1.Volume,
 	mounts *[]corev1.VolumeMount,
@@ -161,6 +168,7 @@ func attachDockerSidecar(
 		dockerResources,
 		intent.ResizePolicy,
 		sharedMounts,
+		rcKubeMounts,
 	)
 	*initContainers = append(*initContainers, sidecar)
 	*volumes = append(*volumes, dockerVolumes...)
@@ -175,6 +183,7 @@ func dockerSidecarWiring(
 	dockerResources corev1.ResourceRequirements,
 	resizePolicy []corev1.ContainerResizePolicy,
 	sharedMounts []corev1.VolumeMount,
+	rcKubeMounts []corev1.VolumeMount,
 ) (corev1.Container, []corev1.Volume, corev1.VolumeMount, []corev1.EnvVar) {
 	socketSize := resource.NewQuantity(dockerSocketSizeBytes, resource.BinarySI)
 	// NOTICE: Kata microVMs back standard emptyDir with virtiofs, which does
@@ -188,7 +197,10 @@ func dockerSidecarWiring(
 		},
 	}
 
-	var dataVolume corev1.Volume
+	var (
+		dataVolume   corev1.Volume
+		useBlockMode bool
+	)
 
 	switch {
 	case cfg.DataClaimName != "":
@@ -200,19 +212,29 @@ func dockerSidecarWiring(
 		}
 	case cfg.StorageClassName != "" && cfg.EphemeralStorage != nil && !cfg.EphemeralStorage.IsZero():
 		sc := cfg.StorageClassName
+		pvcSpec := corev1.PersistentVolumeClaimSpec{
+			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			StorageClassName: &sc,
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceStorage: cfg.EphemeralStorage.DeepCopy(),
+				},
+			},
+		}
+
+		if cfg.BlockVolume {
+			// NOTICE: Kata passes Filesystem PVCs over virtiofs, where overlay2
+			// falls back to vfs. Block mode attaches the volume via virtio-blk
+			// so the guest formats and mounts native ext4 for overlay2.
+			pvcSpec.VolumeMode = ptr.To(corev1.PersistentVolumeBlock)
+			useBlockMode = true
+		}
+
 		dataVolume = corev1.Volume{
 			Name: dockerDataVolumeName,
 			Ephemeral: &corev1.EphemeralVolumeSource{
 				VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{
-					Spec: corev1.PersistentVolumeClaimSpec{
-						AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-						StorageClassName: &sc,
-						Resources: corev1.VolumeResourceRequirements{
-							Requests: corev1.ResourceList{
-								corev1.ResourceStorage: cfg.EphemeralStorage.DeepCopy(),
-							},
-						},
-					},
+					Spec: pvcSpec,
 				},
 			},
 		}
@@ -241,40 +263,97 @@ func dockerSidecarWiring(
 		MountPath: DockerSocketDir,
 	}
 
-	args := []string{
-		"--host=" + DockerHostEnvValue,
-		fmt.Sprintf("--group=%d", AgentUserID),
-	}
-	if cfg.RegistryMirror != "" {
-		args = append(args, "--registry-mirror="+cfg.RegistryMirror)
-	}
+	sidecarMounts := make([]corev1.VolumeMount, 0, len(sharedMounts)+len(rcKubeMounts)+2)
+	sidecarMounts = append(sidecarMounts, socketMount)
 
-	sidecarMounts := make([]corev1.VolumeMount, 0, len(sharedMounts)+2)
-	sidecarMounts = append(sidecarMounts,
-		socketMount,
-		corev1.VolumeMount{
+	var volumeDevices []corev1.VolumeDevice
+	if useBlockMode {
+		volumeDevices = []corev1.VolumeDevice{
+			{
+				Name:       dockerDataVolumeName,
+				DevicePath: dockerBlockDevicePath,
+			},
+		}
+	} else {
+		sidecarMounts = append(sidecarMounts, corev1.VolumeMount{
 			Name:      dockerDataVolumeName,
 			MountPath: dockerDataMountPath,
-		},
-	)
+		})
+	}
+
 	sidecarMounts = append(sidecarMounts, slices.Clone(sharedMounts)...)
 
-	restartAlways := corev1.ContainerRestartPolicyAlways
-	sidecar := corev1.Container{
-		Name:          DockerContainerName,
-		Image:         cfg.Image,
-		RestartPolicy: &restartAlways,
-		Env: []corev1.EnvVar{
-			{
-				Name:  "DOCKER_TLS_CERTDIR",
-				Value: "",
+	var (
+		command      []string
+		args         []string
+		startupProbe *corev1.Probe
+	)
+
+	if cfg.Lazy {
+		sidecarMounts = append(sidecarMounts, slices.Clone(rcKubeMounts)...)
+		command = []string{RCKubeExecutable, "docker-lazy"}
+		args = []string{
+			"--listen=" + DockerSocketPath,
+			"--upstream=" + DockerUpstreamSocketPath,
+			fmt.Sprintf("--group=%d", AgentUserID),
+		}
+
+		if useBlockMode {
+			args = append(args,
+				"--block-device="+dockerBlockDevicePath,
+				"--mount-path="+dockerDataMountPath,
+			)
+		}
+
+		args = append(args,
+			"--",
+			"dockerd-entrypoint.sh",
+			"--host=unix://"+DockerUpstreamSocketPath,
+			fmt.Sprintf("--group=%d", AgentUserID),
+		)
+
+		if cfg.RegistryMirror != "" {
+			args = append(args, "--registry-mirror="+cfg.RegistryMirror)
+		}
+
+		startupProbe = &corev1.Probe{
+			Exec: &corev1.ExecAction{
+				Command: []string{
+					"test",
+					"-S",
+					DockerSocketPath,
+				},
 			},
-		},
-		Args:         args,
-		Resources:    dockerResources,
-		ResizePolicy: DefaultResizePolicy(resizePolicy),
-		VolumeMounts: sidecarMounts,
-		StartupProbe: &corev1.Probe{
+			PeriodSeconds:    1,
+			TimeoutSeconds:   2,
+			FailureThreshold: 30,
+		}
+	} else {
+		dockerdArgs := []string{
+			"--host=" + DockerHostEnvValue,
+			fmt.Sprintf("--group=%d", AgentUserID),
+		}
+		if cfg.RegistryMirror != "" {
+			dockerdArgs = append(dockerdArgs, "--registry-mirror="+cfg.RegistryMirror)
+		}
+
+		if useBlockMode {
+			command = []string{"sh", "-ec"}
+
+			args = append(
+				[]string{
+					`mkdir -p "$1"; if ! blkid "$2" 2>/dev/null | grep -q TYPE=; then mkfs.ext4 -F -q "$2"; fi; mount -t ext4 "$2" "$1"; shift 2; exec dockerd-entrypoint.sh "$@"`,
+					"rc-docker-block",
+					dockerDataMountPath,
+					dockerBlockDevicePath,
+				},
+				dockerdArgs...,
+			)
+		} else {
+			args = dockerdArgs
+		}
+
+		startupProbe = &corev1.Probe{
 			Exec: &corev1.ExecAction{
 				Command: []string{
 					"docker",
@@ -286,7 +365,27 @@ func dockerSidecarWiring(
 			PeriodSeconds:    2,
 			TimeoutSeconds:   5,
 			FailureThreshold: 60,
+		}
+	}
+
+	restartAlways := corev1.ContainerRestartPolicyAlways
+	sidecar := corev1.Container{
+		Name:          DockerContainerName,
+		Image:         cfg.Image,
+		RestartPolicy: &restartAlways,
+		Command:       command,
+		Env: []corev1.EnvVar{
+			{
+				Name:  "DOCKER_TLS_CERTDIR",
+				Value: "",
+			},
 		},
+		Args:          args,
+		Resources:     dockerResources,
+		ResizePolicy:  DefaultResizePolicy(resizePolicy),
+		VolumeMounts:  sidecarMounts,
+		VolumeDevices: volumeDevices,
+		StartupProbe:  startupProbe,
 		// NOTICE: dockerd requires root and privileged inside its container
 		// (overriding the Pod-level non-root AgentPodSecurityContext); the
 		// controller enforces a VM-isolated RuntimeClass (such as Kata) so

@@ -496,7 +496,7 @@ func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
 		endpoint: "http://s3.example.com:9000/",
 	}
 
-	job := buildArchivePushJob(workspace, "workspace-env-ws-home", cfg, target)
+	job := buildArchivePushJob(workspace, "workspace-env-ws-home", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
 	require.NotNil(t, job.Spec.ActiveDeadlineSeconds)
 	assert.Equal(t, archiveJobActiveDeadlineSeconds, *job.Spec.ActiveDeadlineSeconds)
 

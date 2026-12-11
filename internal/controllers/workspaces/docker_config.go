@@ -27,6 +27,13 @@ const (
 	DefaultDockerDinDImage = "docker:27-dind"
 	// DefaultDockerStorageSize is the default /var/lib/docker ephemeral size.
 	DefaultDockerStorageSize = "20Gi"
+	// DockerStorageVolumeModeFilesystem mounts ephemeral /var/lib/docker as a
+	// Kubernetes Filesystem PVC.
+	DockerStorageVolumeModeFilesystem = "filesystem"
+	// DockerStorageVolumeModeBlock attaches ephemeral /var/lib/docker as a raw
+	// Kubernetes Block PVC formatted as ext4 inside the guest microVM so
+	// overlay2 works natively under Kata.
+	DockerStorageVolumeModeBlock = "block"
 )
 
 // DockerConfig holds the cluster-level settings for Workspaces that enable
@@ -48,11 +55,23 @@ type DockerConfig struct {
 	// StorageClass backs ephemeral /var/lib/docker Generic Ephemeral Volumes
 	// when spec.docker.volume is omitted. Empty falls back to guest tmpfs.
 	StorageClass string
+	// StorageVolumeMode controls whether ephemeral /var/lib/docker PVCs use
+	// Filesystem ("filesystem", default) or Block ("block").
+	StorageVolumeMode string
 	// DefaultStorage sizes ephemeral /var/lib/docker volumes when
 	// spec.docker.volume is omitted.
 	DefaultStorage resource.Quantity
 	// RegistryMirror is passed to dockerd as --registry-mirror when set.
 	RegistryMirror string
+	// Lazy defers starting dockerd (and formatting any Block volume) until the
+	// first client connects to /run/rc/docker/docker.sock via rc-kube docker-lazy.
+	Lazy bool
+}
+
+// UseBlockVolume reports whether ephemeral /var/lib/docker volumes should use
+// Kubernetes Block volumeMode.
+func (config DockerConfig) UseBlockVolume() bool {
+	return config.StorageVolumeMode == DockerStorageVolumeModeBlock
 }
 
 // IsEnabled reports whether the controller allows Workspaces to enable spec.docker.

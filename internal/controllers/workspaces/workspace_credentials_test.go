@@ -210,6 +210,24 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 
 		// Exactly 4 credential mounts (codex primary, process file, ssh key, ssh known_hosts).
 		assert.Len(t, resolved.credentialMounts, 4)
+
+		// prepare-home-mounts creates nested parent directories as UID 1000 before SubPath mounts.
+		prepare := findInitContainer(pod, rcplatform.PrepareHomeMountsContainerName)
+		require.NotNil(t, prepare, "prepare-home-mounts init container must exist for nested home credentials")
+		assert.Equal(t, []string{
+			"mkdir",
+			"-p",
+			"--",
+			"/home/agent/.codex",
+			"/home/agent/.config/tool",
+			"/home/agent/.ssh",
+		}, prepare.Command)
+		assert.Equal(t, []corev1.VolumeMount{
+			{
+				Name:      "home",
+				MountPath: "/home/agent",
+			},
+		}, prepare.VolumeMounts)
 	})
 
 	t.Run("returns retryable rejection when AgentCredential is missing", func(t *testing.T) {

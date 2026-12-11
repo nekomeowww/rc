@@ -23,6 +23,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -192,6 +193,12 @@ func TestFileX509SourceReloadsAtomicSymlinkRotation(t *testing.T) {
 	// Atomically rotate ..data -> ..v2 (same rename pattern kubelet uses).
 	tmpLink := filepath.Join(credDir, "..data_tmp")
 	require.NoError(t, os.Symlink("..v2", tmpLink))
+
+	if runtime.GOOS == "windows" {
+		// Windows os.Rename cannot atomically replace an existing directory symlink.
+		require.NoError(t, os.Remove(dataLink))
+	}
+
 	require.NoError(t, os.Rename(tmpLink, dataLink))
 
 	require.Eventually(t, func() bool {

@@ -359,7 +359,7 @@ func proxyUnixPair(a, b net.Conn) {
 }
 
 func prepareExt4BlockDevice(ctx context.Context, devicePath, mountPath string) error {
-	if isMountPoint(mountPath) {
+	if isExt4MountPoint(mountPath) {
 		return nil
 	}
 
@@ -387,7 +387,7 @@ func prepareExt4BlockDevice(ctx context.Context, devicePath, mountPath string) e
 }
 
 func unmountPath(mountPath string) error {
-	if !isMountPoint(mountPath) {
+	if !isExt4MountPoint(mountPath) {
 		return nil
 	}
 
@@ -402,7 +402,11 @@ func unmountPath(mountPath string) error {
 	return nil
 }
 
-func isMountPoint(mountPath string) bool {
+// isExt4MountPoint reports whether mountPath already has an ext4 filesystem
+// mounted on it. Checking the fstype (rather than any mount) avoids being
+// fooled by the anonymous virtiofs VOLUME that docker:27-dind pre-mounts at
+// /var/lib/docker under Kata.
+func isExt4MountPoint(mountPath string) bool {
 	data, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
 		return false
@@ -412,8 +416,20 @@ func isMountPoint(mountPath string) bool {
 
 	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) >= 5 && fields[4] == clean {
-			return true
+		if len(fields) < 5 || fields[4] != clean {
+			continue
+		}
+
+		// In /proc/self/mountinfo, fields after the "-" separator are:
+		// fstype, mount source, super options.
+		for i := 6; i < len(fields)-1; i++ {
+			if fields[i] == "-" {
+				if fields[i+1] == "ext4" {
+					return true
+				}
+
+				break
+			}
 		}
 	}
 

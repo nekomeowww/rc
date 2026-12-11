@@ -159,6 +159,67 @@ func (runtime Runtime) seedHome(image string, rcKubeMount corev1.VolumeMount) co
 	}
 }
 
+// PrepareHomeMountsContainerName creates missing parent directories under the
+// Linux home volume as the unprivileged agent user before any container mounts
+// nested volumes (such as projected credential SubPath files) into them.
+//
+// NOTICE: When a container mounts a SubPath file (for example
+// /home/agent/.codex/auth.json) onto a brand-new home PVC before its parent
+// directory exists, the container runtime creates the parent directory as
+// root:root 0755, leaving it unwritable by UID 1000 (agent) even when Pod
+// fsGroup=1000 is set.
+const PrepareHomeMountsContainerName = "prepare-home-mounts"
+
+// homeMountParentDirs returns the sorted, deduplicated parent directories
+// strictly inside homeDir for mounts targeting paths nested under homeDir.
+func homeMountParentDirs(homeDir string, mounts []corev1.VolumeMount) []string {
+	cleanHome := path.Clean(homeDir)
+	homePrefix := cleanHome + "/"
+
+	var dirs []string
+
+	for _, mount := range mounts {
+		cleanMount := path.Clean(mount.MountPath)
+		if !strings.HasPrefix(cleanMount, homePrefix) {
+			continue
+		}
+
+		parent := path.Dir(cleanMount)
+		if !strings.HasPrefix(parent, homePrefix) {
+			continue
+		}
+
+		dirs = append(dirs, parent)
+	}
+
+	if len(dirs) == 0 {
+		return nil
+	}
+
+	slices.Sort(dirs)
+
+	return slices.Compact(dirs)
+}
+
+func (runtime Runtime) prepareHomeMounts(image string, dirs []string) corev1.Container {
+	command := make([]string, 0, len(dirs)+3)
+	command = append(command, "mkdir", "-p", "--")
+	command = append(command, dirs...)
+
+	return corev1.Container{
+		Name:    PrepareHomeMountsContainerName,
+		Image:   image,
+		Command: command,
+		VolumeMounts: []corev1.VolumeMount{
+			{
+				Name:      homeVolumeName,
+				MountPath: runtime.MountPath(runtime.layout.home),
+			},
+		},
+		SecurityContext: ContainerSecurityContext(runtime.os),
+	}
+}
+
 // Initializer runs one lifecycle action before the runtime becomes ready.
 type Initializer struct {
 	Name, Image string
@@ -340,6 +401,10 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 			initContainers = append(initContainers, install)
 			volumes = append(volumes, volume)
 			rcKubeMounts = append(rcKubeMounts, mount)
+		}
+
+		if dirs := homeMountParentDirs(runtime.layout.home, intent.AdditionalMounts); len(dirs) > 0 {
+			initContainers = append(initContainers, runtime.prepareHomeMounts(intent.Image, dirs))
 		}
 	}
 

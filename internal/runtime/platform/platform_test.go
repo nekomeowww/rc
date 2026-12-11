@@ -373,3 +373,150 @@ func TestShellQuotingInPodScripts(t *testing.T) {
 		assert.NotContains(t, sudoers.Args[0], `"`+sudoersRule+`"`)
 	})
 }
+
+// ROOT CAUSE:
+//
+// When a Linux Workspace Pod projects SubPath credential files (such as
+// /home/agent/.codex/auth.json or /home/agent/.ssh/<name>) into a brand-new
+// home PVC, the container runtime creates any missing parent directories as
+// root:root 0755 while setting up container mounts. Even with Pod fsGroup=1000,
+// UID 1000 (agent) cannot write sibling state files inside those directories.
+//
+// Before the fix, WorkspacePod mounted the home PVC and nested SubPath volumes
+// directly on the runtime container (and docker/initializer containers) with no
+// prior init container creating those parent directories as UID 1000.
+//
+// The fix inserts an unprivileged prepare-home-mounts init container that
+// mounts only the home PVC and runs mkdir -p for each nested parent directory
+// before any container with SubPath mounts starts.
+func TestPrepareHomeMounts(t *testing.T) {
+	t.Parallel()
+
+	const testRunnerImage = "example/linux-runner:latest"
+
+	t.Run("creates nested home mount parents before docker sidecar and initializers", func(t *testing.T) {
+		t.Parallel()
+
+		runtime, err := Resolve(Target{OS: corev1.Linux})
+		require.NoError(t, err)
+
+		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
+			Metadata:    metav1.ObjectMeta{Name: "ws-creds", Namespace: testNamespace},
+			Image:       testRunnerImage,
+			HomeClaim:   "ws-creds-home",
+			RCKubeImage: testRCKubeImage,
+			AdditionalMounts: []corev1.VolumeMount{
+				{
+					Name:      "agent-cred-0",
+					MountPath: "/home/agent/.codex/auth.json",
+					SubPath:   "auth.json",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "cred-0-ssh-key",
+					MountPath: "/home/agent/.ssh/bot-ssh",
+					SubPath:   "id_key",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "cred-0-ssh-kh",
+					MountPath: "/home/agent/.ssh/bot-ssh.known_hosts",
+					SubPath:   "known_hosts",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "cred-1-file-0",
+					MountPath: "/home/agent/.config/tool/config.toml",
+					SubPath:   "data",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "direct-home-file",
+					MountPath: "/home/agent/.netrc",
+					SubPath:   "netrc",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "outside-home",
+					MountPath: "/run/rc/secrets/api-key",
+					SubPath:   "api-key",
+					ReadOnly:  true,
+				},
+			},
+			Docker: &WorkspaceDockerPodConfig{
+				Image: "example.com/docker:dind",
+			},
+			Initializers: []Initializer{
+				{
+					Name:   "init-step",
+					Image:  testRunnerImage,
+					Action: lifecycle.Action{Command: []string{"echo", "ok"}},
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		names := make([]string, 0, len(pod.Spec.InitContainers))
+		for _, container := range pod.Spec.InitContainers {
+			names = append(names, container.Name)
+		}
+
+		assert.Equal(t, []string{
+			RCKubeInstallContainerName,
+			PrepareHomeMountsContainerName,
+			DockerContainerName,
+			"init-step",
+		}, names)
+
+		prepare := pod.Spec.InitContainers[1]
+		assert.Equal(t, testRunnerImage, prepare.Image)
+		assert.Equal(t, []string{
+			"mkdir",
+			"-p",
+			"--",
+			"/home/agent/.codex",
+			"/home/agent/.config/tool",
+			"/home/agent/.ssh",
+		}, prepare.Command)
+		assert.Equal(t, []corev1.VolumeMount{
+			{
+				Name:      homeVolumeName,
+				MountPath: "/home/agent",
+			},
+		}, prepare.VolumeMounts)
+		assert.Equal(t, ContainerSecurityContext(corev1.Linux), prepare.SecurityContext)
+	})
+
+	t.Run("omits prepare-home-mounts when no nested home mounts exist", func(t *testing.T) {
+		t.Parallel()
+
+		runtime, err := Resolve(Target{OS: corev1.Linux})
+		require.NoError(t, err)
+
+		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
+			Metadata:    metav1.ObjectMeta{Name: "ws-plain", Namespace: testNamespace},
+			Image:       testRunnerImage,
+			HomeClaim:   "ws-plain-home",
+			RCKubeImage: testRCKubeImage,
+			AdditionalMounts: []corev1.VolumeMount{
+				{
+					Name:      "direct-home-file",
+					MountPath: "/home/agent/.netrc",
+					SubPath:   "netrc",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "outside-home",
+					MountPath: "/etc/tool/config.toml",
+					SubPath:   "config.toml",
+					ReadOnly:  true,
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		for _, container := range pod.Spec.InitContainers {
+			assert.NotEqual(t, PrepareHomeMountsContainerName, container.Name)
+		}
+	})
+}

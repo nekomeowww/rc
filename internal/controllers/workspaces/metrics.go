@@ -502,8 +502,8 @@ func startFailureErrorType(reason string) string {
 	switch reason {
 	case workspacesv1alpha1.WorkspaceReasonAdmissionRejected:
 		return "admission_rejected"
-	case workspacesv1alpha1.WorkspaceReasonUnschedulable:
-		return "unschedulable"
+	// Transient Unschedulable is expected during scale-to-zero / Karpenter node
+	// provisioning and is not a terminal start failure.
 	case reasonInitializationFailed:
 		return "initialization_failed"
 	case workspacesv1alpha1.WorkspaceReasonRuntimeTerminal:

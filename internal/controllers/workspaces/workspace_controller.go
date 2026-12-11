@@ -133,6 +133,7 @@ type resolvedWorkspace struct {
 	sourceClaimName       string
 	homeClaimName         string
 	homeClaimMissing      bool
+	homeClaimUnbound      bool
 	restoreArchive        *archiveRestorePlan
 	storageArchiveStatus  *workspacesv1alpha1.WorkspaceStorageArchiveStatus
 	volumeMounts          []corev1.VolumeMount
@@ -396,6 +397,9 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 				return ctrl.Result{}, r.reportHomeProvisioning(ctx, workspace, resolved)
 			}
+
+			resolved.homeClaimUnbound = home.Status.Phase != corev1.ClaimBound
+
 			// A home holds the Home environment it was created from, so another
 			// Home environment cannot take it over.
 			if rej, ok := asPlanRejection(planHomeEnvironmentMatch(home, resolved)); ok {

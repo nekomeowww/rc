@@ -532,3 +532,201 @@ func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
 
 	assert.Equal(t, "snap-abc123", initEnv["ARCHIVE_SNAPSHOT_ID"])
 }
+
+func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	scheme := newArchiveTestScheme(t)
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	clk := testingclock.NewFakeClock(now)
+
+	wffc := storagev1.VolumeBindingWaitForFirstConsumer
+	sc := &storagev1.StorageClass{
+		Name:              testArchiveStorageClass,
+		Provisioner:       testArchiveProvisioner,
+		VolumeBindingMode: &wffc,
+	}
+
+	t.Run("NoPriorSnapshotLeavesPendingPVCUnbound", func(t *testing.T) {
+		t.Parallel()
+
+		suspendedAt := metav1.NewTime(now.Add(-2 * time.Hour))
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:       "unbound-new-ws",
+			Namespace:  testNamespace,
+			UID:        "uid-unbound-new",
+			Finalizers: []string{workspaceFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:        testRuntimeImage,
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size:             resource.MustParse("20Gi"),
+					StorageClassName: sc.Name,
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						Enabled:        true,
+						AfterSuspended: &metav1.Duration{Duration: time.Hour},
+					},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: "workspace-unbound-new-ws-home",
+				SuspendedAt:         &suspendedAt,
+			},
+		}
+
+		homePVC := &corev1.PersistentVolumeClaim{
+			Name:      "workspace-unbound-new-ws-home",
+			Namespace: testNamespace,
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       testArchiveKind,
+					Name:       workspace.Name,
+					UID:        workspace.UID,
+					Controller: boolPointer(true),
+				},
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				StorageClassName: &sc.Name,
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("20Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimPending,
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
+			WithStatusSubresource(workspace, homePVC, &batchv1.Job{}).
+			WithObjects(sc, workspace, homePVC).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		reconciler := &WorkspaceReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Clock:     clk,
+			StorageArchive: StorageArchiveConfig{
+				ClusterName:        testArchiveCluster,
+				DefaultBucket:      "unbound-archives-bucket",
+				DefaultRegion:      testArchiveRegion,
+				RepoPasswordSecret: "unbound-hmac-secret",
+			},
+			StorageArchiveClient: &fakeStorageArchiveClient{},
+		}
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		require.NoError(t, err)
+
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveHoldPodName(workspace)}, new(corev1.Pod))
+		assert.True(t, apierrors.IsNotFound(err), "must not create archive-hold Pod for unbound Pending PVC")
+
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveJobName(workspace)}, new(batchv1.Job))
+		assert.True(t, apierrors.IsNotFound(err), "must not create archive-push Job for unbound Pending PVC")
+
+		pvc := new(corev1.PersistentVolumeClaim)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(homePVC), pvc))
+		assert.Equal(t, corev1.ClaimPending, pvc.Status.Phase)
+	})
+
+	t.Run("PriorSnapshotRestoresArchivedStateAndDeletesUnusedPendingPVC", func(t *testing.T) {
+		t.Parallel()
+
+		archivedAt := metav1.NewTime(now.Add(-24 * time.Hour))
+		suspendedAt := metav1.NewTime(now.Add(-10 * time.Minute))
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:       "unbound-snap-ws",
+			Namespace:  testNamespace,
+			UID:        "uid-unbound-snap",
+			Finalizers: []string{workspaceFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:        testRuntimeImage,
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size:             resource.MustParse("20Gi"),
+					StorageClassName: sc.Name,
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						Enabled:        true,
+						AfterSuspended: &metav1.Duration{Duration: time.Hour},
+					},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: "workspace-unbound-snap-ws-home",
+				SuspendedAt:         &suspendedAt,
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State:      workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended,
+					SnapshotID: "snap-keep-me",
+					ArchivedAt: &archivedAt,
+				},
+			},
+		}
+
+		homePVC := &corev1.PersistentVolumeClaim{
+			Name:      "workspace-unbound-snap-ws-home",
+			Namespace: testNamespace,
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       testArchiveKind,
+					Name:       workspace.Name,
+					UID:        workspace.UID,
+					Controller: boolPointer(true),
+				},
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				StorageClassName: &sc.Name,
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("20Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimPending,
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
+			WithStatusSubresource(workspace, homePVC, &batchv1.Job{}).
+			WithObjects(sc, workspace, homePVC).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		reconciler := &WorkspaceReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Clock:     clk,
+			StorageArchive: StorageArchiveConfig{
+				ClusterName:        testArchiveCluster,
+				DefaultBucket:      "unbound-archives-bucket",
+				DefaultRegion:      testArchiveRegion,
+				RepoPasswordSecret: "unbound-hmac-secret",
+			},
+			StorageArchiveClient: &fakeStorageArchiveClient{},
+		}
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		require.NoError(t, err)
+
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveHoldPodName(workspace)}, new(corev1.Pod))
+		assert.True(t, apierrors.IsNotFound(err), "must not create archive-hold Pod for unbound Pending PVC")
+
+		err = kubeClient.Get(ctx, client.ObjectKeyFromObject(homePVC), new(corev1.PersistentVolumeClaim))
+		assert.True(t, apierrors.IsNotFound(err), "unused Pending PVC must be deleted when restoring Archived state")
+
+		updated := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), updated))
+		require.NotNil(t, updated.Status.StorageArchive)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, updated.Status.StorageArchive.State)
+		assert.Equal(t, "snap-keep-me", updated.Status.StorageArchive.SnapshotID)
+		require.NotNil(t, updated.Status.StorageArchive.ArchivedAt)
+		assert.True(t, archivedAt.Equal(updated.Status.StorageArchive.ArchivedAt))
+	})
+}

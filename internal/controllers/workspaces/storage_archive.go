@@ -297,6 +297,14 @@ func (r *WorkspaceReconciler) reconcileSuspendedArchive(
 		return r.reconcileArchivedCleanup(ctx, workspace, resolved)
 	}
 
+	// Never create read-only archive-hold or archive-push Pods against an
+	// unbound (e.g. WaitForFirstConsumer Pending) PVC: becoming the first
+	// consumer binds a brand-new unformatted volume that fails read-only mount
+	// and risks overwriting a prior S3 snapshot with an empty disk.
+	if resolved.homeClaimUnbound {
+		return r.reconcileUnboundSuspendedArchive(ctx, workspace, resolved)
+	}
+
 	now := r.clock().Now()
 
 	suspendedAt := now
@@ -368,6 +376,54 @@ func (r *WorkspaceReconciler) reconcileArchivedCleanup(
 	return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, reasonSuspended, "Workspace home volume is archived in S3")
 }
 
+func (r *WorkspaceReconciler) reconcileUnboundSuspendedArchive(
+	ctx context.Context,
+	workspace *workspacesv1alpha1.Workspace,
+	resolved *resolvedWorkspace,
+) (ctrl.Result, error) {
+	_, err := r.deleteArchiveHoldPod(ctx, workspace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	_, err = r.deleteArchivePushJob(ctx, workspace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	err = r.deleteArchiveCredsSecret(ctx, workspace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	// If a prior S3 snapshot exists (e.g. a wake attempt created a fresh
+	// Pending PVC and then suspended before the runtime Pod ever scheduled),
+	// restore Archived state and remove the unused Pending PVC.
+	if workspace.Status.StorageArchive != nil && workspace.Status.StorageArchive.SnapshotID != "" {
+		if resolved.homeClaimName != "" {
+			claim := new(corev1.PersistentVolumeClaim)
+			claim.Name = resolved.homeClaimName
+			claim.Namespace = workspace.Namespace
+
+			err = r.Delete(ctx, claim)
+			if err != nil && !apierrors.IsNotFound(err) {
+				return ctrl.Result{}, fmt.Errorf("delete unused unbound home PVC: %w", err)
+			}
+		}
+
+		resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+			State:      workspacesv1alpha1.WorkspaceStorageArchiveStateArchived,
+			SnapshotID: workspace.Status.StorageArchive.SnapshotID,
+			ArchivedAt: workspace.Status.StorageArchive.ArchivedAt.DeepCopy(),
+		}
+		resolved.setStorage(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
+
+		return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, reasonSuspended, "Workspace home volume is archived in S3")
+	}
+
+	return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, reasonSuspended, "Workspace runtime is suspended")
+}
+
 func (r *WorkspaceReconciler) reconcileWarmSuspend(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
@@ -412,6 +468,10 @@ func (r *WorkspaceReconciler) setArchivingRequeue(
 ) (ctrl.Result, error) {
 	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 		State: workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving,
+	}
+	if workspace.Status.StorageArchive != nil {
+		resolved.storageArchiveStatus.SnapshotID = workspace.Status.StorageArchive.SnapshotID
+		resolved.storageArchiveStatus.ArchivedAt = workspace.Status.StorageArchive.ArchivedAt.DeepCopy()
 	}
 
 	return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "Archiving", message)

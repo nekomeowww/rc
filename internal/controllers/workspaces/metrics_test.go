@@ -265,7 +265,8 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 		},
 	}
 
-	// 1. Starting -> Unschedulable (recorded once, repeated reconcile ignored) -> Ready (cold start)
+	// 1. Starting -> Unschedulable (transient scale-up wait, must NOT record failure)
+	//    -> AdmissionRejected (recorded once, repeated reconcile ignored) -> Ready (cold start)
 	before := captureWorkspaceStatusSnapshot(ws)
 	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 1, t0.Add(2*time.Second))
 	ws.Status.ObservedGeneration = 1
@@ -278,12 +279,16 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 	}
 
 	before = captureWorkspaceStatusSnapshot(ws)
-	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonUnschedulable, 1, t0.Add(5*time.Second))
+	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonUnschedulable, 1, t0.Add(4*time.Second))
 	ws.Status.Conditions[0].Reason = workspacesv1alpha1.WorkspaceReasonUnschedulable
 
-	// Repeated reconcile while still Unschedulable on same generation -> must NOT double-count.
 	before = captureWorkspaceStatusSnapshot(ws)
-	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonUnschedulable, 1, t0.Add(8*time.Second))
+	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, 1, t0.Add(5*time.Second))
+	ws.Status.Conditions[0].Reason = workspacesv1alpha1.WorkspaceReasonAdmissionRejected
+
+	// Repeated reconcile while still AdmissionRejected on same generation -> must NOT double-count.
+	before = captureWorkspaceStatusSnapshot(ws)
+	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, 1, t0.Add(8*time.Second))
 
 	// Now transitions to Ready=True at t0+12s.
 	before = captureWorkspaceStatusSnapshot(ws)
@@ -343,7 +348,7 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 
 	collected := collectControllerMetrics(t, reader)
 
-	// Starts: 1 cold success, 1 cold failure (unschedulable), 1 resume success
+	// Starts: 1 cold success, 1 cold failure (admission_rejected), 1 resume success (0 unschedulable failures)
 	startsDPs := collected[metrics.MetricWorkspaceStarts].Data.(metricdata.Sum[int64]).DataPoints
 	coldOK, found := findCtrlInt64DP(
 		t,
@@ -359,10 +364,19 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 		startsDPs,
 		metrics.AttrWorkspaceStartKind.String(metrics.WorkspaceStartKindCold),
 		metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeFailure),
-		metrics.AttrErrorType.String("unschedulable"),
+		metrics.AttrErrorType.String("admission_rejected"),
 	)
 	require.True(t, found)
 	assert.Equal(t, int64(1), coldFail.Value)
+
+	_, unschedulableFound := findCtrlInt64DP(
+		t,
+		startsDPs,
+		metrics.AttrWorkspaceStartKind.String(metrics.WorkspaceStartKindCold),
+		metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeFailure),
+		metrics.AttrErrorType.String("unschedulable"),
+	)
+	assert.False(t, unschedulableFound, "transient Unschedulable must not be counted as start failure")
 
 	resumeOK, found := findCtrlInt64DP(
 		t,
@@ -644,7 +658,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		}
 
 		before := captureWorkspaceStatusSnapshot(ws)
-		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonUnschedulable, 2, now)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, 2, now)
 
 		collected := collectControllerMetrics(t, reader)
 		_, hasStartDur := collected[metrics.MetricWorkspaceStartDuration]
@@ -679,7 +693,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		}
 
 		before := captureWorkspaceStatusSnapshot(ws)
-		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonUnschedulable, 2, startedAt.Add(8*time.Second))
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, 2, startedAt.Add(8*time.Second))
 
 		collected := collectControllerMetrics(t, reader)
 		startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints
@@ -688,7 +702,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 			startDurDPs,
 			metrics.AttrWorkspaceStartKind.String(metrics.WorkspaceStartKindCold),
 			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeFailure),
-			metrics.AttrErrorType.String("unschedulable"),
+			metrics.AttrErrorType.String("admission_rejected"),
 		)
 		require.True(t, found)
 		assert.Equal(t, uint64(1), failDur.Count)

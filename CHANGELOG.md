@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.44.0](https://github.com/nekomeowww/rc/compare/v0.43.0...v0.44.0) (2026-12-11)
+
+
+### Features
+
+* **dataplane:** support SPIFFE Filesystem Delivery and PodCertificate projected volumes ([#349](https://github.com/nekomeowww/rc/issues/349)) ([0732265](https://github.com/nekomeowww/rc/commit/0732265a8872a6973b1ab499df475bc9cd922f8a))
+
+
+### Bug Fixes
+
+* **platform:** pre-create home mount parent dirs as runner user ([#362](https://github.com/nekomeowww/rc/issues/362)) ([a117a84](https://github.com/nekomeowww/rc/commit/a117a8427d024f36452891c1348abfdd58d1dae1))
+
 ## [0.43.0](https://github.com/nekomeowww/rc/compare/v0.42.0...v0.43.0) (2026-12-11)
 
 

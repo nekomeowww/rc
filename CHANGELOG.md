@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.40.0](https://github.com/nekomeowww/rc/compare/v0.39.0...v0.40.0) (2026-12-11)
+
+
+### Features
+
+* **docker:** add lazy socket activation, Block volumeMode, and archive placement propagation ([#343](https://github.com/nekomeowww/rc/issues/343)) ([5867f2e](https://github.com/nekomeowww/rc/commit/5867f2ea3d0052a56b5d2128d28a83065b625fd4))
+
 ## [0.39.0](https://github.com/nekomeowww/rc/compare/v0.38.1...v0.39.0) (2026-12-10)
 
 

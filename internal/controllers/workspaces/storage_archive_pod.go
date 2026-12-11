@@ -9,6 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 const archiveJobActiveDeadlineSeconds = int64(1800)
@@ -139,10 +140,23 @@ func archiveHomeMount(readOnly bool) corev1.VolumeMount {
 	}
 }
 
+func effectiveArchivePlacement(workspace *workspacesv1alpha1.Workspace, dockerCfg DockerConfig) rcplatform.Placement {
+	if workspaceDockerEnabled(workspace) {
+		return mergeDockerPlacement(workspace, dockerCfg)
+	}
+
+	return rcplatform.Placement{
+		NodeSelector: workspace.Spec.NodeSelector,
+		Tolerations:  workspace.Spec.Tolerations,
+		Affinity:     workspace.Spec.Affinity,
+	}
+}
+
 func buildArchiveHoldPod(
 	workspace *workspacesv1alpha1.Workspace,
 	homeClaimName string,
 	cfg StorageArchiveConfig,
+	placement rcplatform.Placement,
 ) *corev1.Pod {
 	gracePeriod := int64(0)
 
@@ -152,9 +166,9 @@ func buildArchiveHoldPod(
 			RestartPolicy:                 corev1.RestartPolicyAlways,
 			TerminationGracePeriodSeconds: &gracePeriod,
 			AutomountServiceAccountToken:  boolPointer(false),
-			NodeSelector:                  workspace.Spec.NodeSelector,
-			Tolerations:                   workspace.Spec.Tolerations,
-			Affinity:                      workspace.Spec.Affinity,
+			NodeSelector:                  placement.NodeSelector,
+			Tolerations:                   placement.Tolerations,
+			Affinity:                      placement.Affinity,
 			Containers: []corev1.Container{
 				{
 					Name:  "hold",
@@ -182,6 +196,7 @@ func buildArchivePushJob(
 	homeClaimName string,
 	cfg StorageArchiveConfig,
 	target archiveTarget,
+	placement rcplatform.Placement,
 ) *batchv1.Job {
 	backoffLimit := int32(2)
 	activeDeadline := archiveJobActiveDeadlineSeconds
@@ -202,9 +217,9 @@ func buildArchivePushJob(
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyOnFailure,
 					AutomountServiceAccountToken: boolPointer(false),
-					NodeSelector:                 workspace.Spec.NodeSelector,
-					Tolerations:                  workspace.Spec.Tolerations,
-					Affinity:                     workspace.Spec.Affinity,
+					NodeSelector:                 placement.NodeSelector,
+					Tolerations:                  placement.Tolerations,
+					Affinity:                     placement.Affinity,
 					Containers: []corev1.Container{
 						{
 							Name:      "kopia-archive",

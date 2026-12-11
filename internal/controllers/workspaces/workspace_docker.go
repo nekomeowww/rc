@@ -96,6 +96,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	podCfg := &rcplatform.WorkspaceDockerPodConfig{
 		Image:          r.Docker.EffectiveDinDImage(),
 		RegistryMirror: r.Docker.RegistryMirror,
+		Lazy:           r.Docker.Lazy,
 	}
 
 	if workspace.Spec.Docker.Volume != nil {
@@ -114,6 +115,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		defaultSize := r.Docker.EffectiveDefaultStorage()
 		podCfg.StorageClassName = r.Docker.StorageClass
 		podCfg.EphemeralStorage = &defaultSize
+		podCfg.BlockVolume = r.Docker.UseBlockVolume()
 	}
 
 	resolved.docker = podCfg
@@ -122,9 +124,12 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 }
 
 func mergeDockerPlacement(workspace *workspacesv1alpha1.Workspace, cfg DockerConfig) rcplatform.Placement {
+	// Controller-configured --docker-node-selector wins over conflicting keys on
+	// workspace.Spec.NodeSelector (for example, overriding a default node-pool
+	// label with the cluster's VM/KVM node pool).
 	nodeSelector := make(map[string]string, len(workspace.Spec.NodeSelector)+len(cfg.NodeSelector))
-	maps.Copy(nodeSelector, cfg.NodeSelector)
 	maps.Copy(nodeSelector, workspace.Spec.NodeSelector)
+	maps.Copy(nodeSelector, cfg.NodeSelector)
 
 	tolerations := make([]corev1.Toleration, 0, len(cfg.Tolerations)+len(workspace.Spec.Tolerations))
 

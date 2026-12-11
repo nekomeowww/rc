@@ -475,7 +475,7 @@ func (r *WorkspaceReconciler) startArchivePushJob(
 		return ctrl.Result{}, err
 	}
 
-	job := buildArchivePushJob(workspace, resolved.homeClaimName, r.StorageArchive, target)
+	job := buildArchivePushJob(workspace, resolved.homeClaimName, r.StorageArchive, target, effectiveArchivePlacement(workspace, r.Docker))
 
 	err = controllerutil.SetControllerReference(workspace, job, r.Scheme)
 	if err != nil {
@@ -589,7 +589,7 @@ func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspac
 		return fmt.Errorf("get archive hold Pod: %w", err)
 	}
 
-	hold := buildArchiveHoldPod(workspace, homeClaimName, r.StorageArchive)
+	hold := buildArchiveHoldPod(workspace, homeClaimName, r.StorageArchive, effectiveArchivePlacement(workspace, r.Docker))
 
 	err = controllerutil.SetControllerReference(workspace, hold, r.Scheme)
 	if err != nil {

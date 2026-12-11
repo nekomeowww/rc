@@ -80,7 +80,7 @@ func newScheme() *runtime.Scheme {
 //     --lxcfs-dir, --rc-kube-image, --env-tools-image
 //   - GPU:       --gpu-resource, --gpu-memory-resource, --gpu-cores-resource
 //   - Needy:     --needy-*
-//   - DataPlane: --data-plane-gateway-spiffe-id, --data-plane-spiffe-socket-dir
+//   - DataPlane: --data-plane-gateway-spiffe-id, --data-plane-spiffe-socket-dir, --data-plane-pod-certificate-signer
 //   - Docker:    --docker-*
 func main() {
 	_, _ = memlimit.Set(memlimit.WithProvider(memlimit.FromCgroup))
@@ -320,23 +320,24 @@ func runManager(mgrOpts Options, zapOpts zap.Options) error {
 		reconcilex.Registration{
 			Name: "workspaces-workspace",
 			Setup: (&workspacescontroller.WorkspaceReconciler{
-				Client:                   mgr.GetClient(),
-				Scheme:                   mgr.GetScheme(),
-				RunnerImage:              mgrOpts.Runtime.RunnerImage,
-				WindowsRunnerImage:       mgrOpts.Runtime.WindowsRunnerImage,
-				DarwinRunnerImage:        mgrOpts.Runtime.DarwinRunnerImage,
-				DarwinWorkspaceRoot:      mgrOpts.Runtime.DarwinWorkspaceRoot,
-				LXCFSDir:                 mgrOpts.Runtime.LXCFSDir,
-				RCKubeImage:              mgrOpts.Runtime.RCKubeImage,
-				EnvToolsImage:            mgrOpts.Runtime.EnvToolsImage,
-				NeedyImage:               needyConfig.Image,
-				DataPlaneGatewaySPIFFEID: mgrOpts.DataPlane.GatewaySPIFFEID,
-				DataPlaneSPIFFESocketDir: mgrOpts.DataPlane.SPIFFESocketDir,
-				Docker:                   dockerConfig,
-				StorageArchive:           archiveConfig,
-				StorageArchiveClient:     archiveClient,
-				GPUResources:             mgrOpts.GPU.Build(),
-				Metrics:                  workspaceMetrics,
+				Client:                        mgr.GetClient(),
+				Scheme:                        mgr.GetScheme(),
+				RunnerImage:                   mgrOpts.Runtime.RunnerImage,
+				WindowsRunnerImage:            mgrOpts.Runtime.WindowsRunnerImage,
+				DarwinRunnerImage:             mgrOpts.Runtime.DarwinRunnerImage,
+				DarwinWorkspaceRoot:           mgrOpts.Runtime.DarwinWorkspaceRoot,
+				LXCFSDir:                      mgrOpts.Runtime.LXCFSDir,
+				RCKubeImage:                   mgrOpts.Runtime.RCKubeImage,
+				EnvToolsImage:                 mgrOpts.Runtime.EnvToolsImage,
+				NeedyImage:                    needyConfig.Image,
+				DataPlaneGatewaySPIFFEID:      mgrOpts.DataPlane.GatewaySPIFFEID,
+				DataPlaneSPIFFESocketDir:      mgrOpts.DataPlane.SPIFFESocketDir,
+				DataPlanePodCertificateSigner: mgrOpts.DataPlane.PodCertificateSigner,
+				Docker:                        dockerConfig,
+				StorageArchive:                archiveConfig,
+				StorageArchiveClient:          archiveClient,
+				GPUResources:                  mgrOpts.GPU.Build(),
+				Metrics:                       workspaceMetrics,
 			}).SetupWithManager,
 		},
 		reconcilex.Registration{

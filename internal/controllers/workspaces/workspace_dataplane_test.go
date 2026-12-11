@@ -133,3 +133,40 @@ func TestReconcileDataPlaneRequiresGatewaySPIFFEID(t *testing.T) {
 	_, _, _, _, err := reconciler.reconcileDataPlane(context.Background(), workspace) //nolint:dogsled // test only inspects error
 	require.ErrorContains(t, err, "data plane gateway SPIFFE ID is not configured")
 }
+
+func TestReconcileDataPlanePodCertificateSigner(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	workspace := &workspacesv1alpha1.Workspace{
+		Name:      "demo-pcr",
+		Namespace: testTenantA,
+		UID:       "ws-uid-pcr",
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			DataPlane: &workspacesv1alpha1.WorkspaceDataPlaneSpec{
+				Enabled: true,
+			},
+		},
+	}
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(workspace).
+		Build()
+
+	reconciler := &WorkspaceReconciler{
+		Client:                        kubeClient,
+		Scheme:                        scheme,
+		DataPlaneGatewaySPIFFEID:      "spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway",
+		DataPlanePodCertificateSigner: " spiffe.io/spire ",
+	}
+
+	podCfg, _, reason, _, err := reconciler.reconcileDataPlane(t.Context(), workspace)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+	require.NotNil(t, podCfg)
+	require.Equal(t, "spiffe.io/spire", podCfg.PodCertificateSigner)
+}

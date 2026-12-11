@@ -244,9 +244,13 @@ type WorkspaceReconciler struct {
 	// DataPlaneGatewaySPIFFEID is the SPIFFE ID of the Data Plane Gateway
 	// authorized to connect to Workspace Data Plane Pods over csi.spiffe.io mTLS.
 	DataPlaneGatewaySPIFFEID string
-	// DataPlaneSPIFFESocketDir overrides the csi.spiffe.io mount path inside
+	// DataPlaneSPIFFESocketDir overrides the SPIFFE volume mount path inside
 	// Workspace Pods (defaults to /spiffe-workload-api).
 	DataPlaneSPIFFESocketDir string
+	// DataPlanePodCertificateSigner, when non-empty, delivers SPIFFE credentials
+	// via Kubernetes PodCertificateRequest and ClusterTrustBundle projected
+	// volumes instead of the csi.spiffe.io CSI driver.
+	DataPlanePodCertificateSigner string
 	// Docker holds the cluster-level settings for Workspaces that enable
 	// spec.docker. Empty disables Docker Workspaces.
 	Docker DockerConfig

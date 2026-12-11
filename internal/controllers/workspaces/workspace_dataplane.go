@@ -69,10 +69,11 @@ func (r *WorkspaceReconciler) reconcileDataPlane(ctx context.Context, workspace 
 	}
 
 	podConfig := &rcplatform.WorkspaceDataPlanePodConfig{
-		SPIFFESocketDir:  socketDir,
-		SPIFFESocketFile: providerspiffe.DefaultSocketFile,
-		GatewaySPIFFEID:  gatewayID,
-		EnableSSH:        workspace.Spec.DataPlane.SSH != nil && workspace.Spec.DataPlane.SSH.Enabled,
+		SPIFFESocketDir:      socketDir,
+		SPIFFESocketFile:     providerspiffe.DefaultSocketFile,
+		GatewaySPIFFEID:      gatewayID,
+		PodCertificateSigner: strings.TrimSpace(r.DataPlanePodCertificateSigner),
+		EnableSSH:            workspace.Spec.DataPlane.SSH != nil && workspace.Spec.DataPlane.SSH.Enabled,
 	}
 	status := &workspacesv1alpha1.WorkspaceDataPlaneStatus{
 		AccessTokenSecretName: tokenSecretName,

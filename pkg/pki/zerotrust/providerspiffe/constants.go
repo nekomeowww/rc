@@ -37,6 +37,12 @@ const (
 	DefaultSocketFile = "spire-agent.sock"
 	// DefaultSocketAddr is the default Workload API socket endpoint URI.
 	DefaultSocketAddr = "unix://" + DefaultSocketDir + "/" + DefaultSocketFile
+	// CredentialBundleFile is the SPIFFE Filesystem Delivery filename containing
+	// the PEM-encoded X.509-SVID certificate chain and private key.
+	CredentialBundleFile = "credential-bundle.private-key.x509.pem"
+	// TrustBundleFileSuffix is the SPIFFE Filesystem Delivery filename suffix for
+	// trust domain X.509 CA bundles (<trust-domain>.spiffe-trust-bundle.x509.pem).
+	TrustBundleFileSuffix = ".spiffe-trust-bundle.x509.pem"
 )
 
 // SocketAddr returns the unix:// URI for the given socket directory and filename.

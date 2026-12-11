@@ -34,14 +34,16 @@ import (
 )
 
 // dataPlaneOptions configures the in-Pod mTLS Data Plane listeners
-// (OpenSandbox execd, E2B envd, and SSH) and SPIFFE Workload API auth.
+// (OpenSandbox execd, E2B envd, and SSH) and SPIFFE Workload API or
+// SPIFFE Filesystem Delivery auth.
 type dataPlaneOptions struct {
-	execdListen     string
-	dataPlaneListen string
-	sshListen       string
-	spiffeSocket    string
-	gatewaySPIFFEID string
-	insecure        bool
+	execdListen         string
+	dataPlaneListen     string
+	sshListen           string
+	spiffeSocket        string
+	spiffeCredentialDir string
+	gatewaySPIFFEID     string
+	insecure            bool
 }
 
 func (o *dataPlaneOptions) addFlags(fs *pflag.FlagSet) {
@@ -53,6 +55,8 @@ func (o *dataPlaneOptions) addFlags(fs *pflag.FlagSet) {
 		"Optional TCP address for the mTLS SSH Data Plane (for example :2222)")
 	fs.StringVar(&o.spiffeSocket, "spiffe-socket", providerspiffe.DefaultSocketAddr,
 		"SPIFFE Workload API socket URI for Data Plane mTLS")
+	fs.StringVar(&o.spiffeCredentialDir, "spiffe-credential-dir", "",
+		"Directory containing SPIFFE Filesystem Delivery credentials (credential-bundle.private-key.x509.pem and *.spiffe-trust-bundle.x509.pem); overrides --spiffe-socket when set")
 	fs.StringVar(&o.gatewaySPIFFEID, "gateway-spiffe-id", "",
 		"Expected SPIFFE ID of the Data Plane Gateway allowed to connect over mTLS")
 	fs.BoolVar(&o.insecure, "data-plane-insecure", false,
@@ -85,10 +89,19 @@ func (o *dataPlaneOptions) register(
 			return nil, fmt.Errorf("parse --gateway-spiffe-id: %w", parseErr)
 		}
 
-		srcCtx, srcCancel := context.WithTimeout(ctx, 30*time.Second)
-		src, srcErr := providerspiffe.NewX509Source(srcCtx, o.spiffeSocket)
+		var (
+			src    providerspiffe.X509Source
+			srcErr error
+		)
 
-		srcCancel()
+		if credDir := strings.TrimSpace(o.spiffeCredentialDir); credDir != "" {
+			src, srcErr = providerspiffe.NewFileX509Source(ctx, credDir)
+		} else {
+			srcCtx, srcCancel := context.WithTimeout(ctx, 30*time.Second)
+			src, srcErr = providerspiffe.NewX509Source(srcCtx, o.spiffeSocket)
+
+			srcCancel()
+		}
 
 		if srcErr != nil {
 			return nil, srcErr

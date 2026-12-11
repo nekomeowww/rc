@@ -306,10 +306,12 @@ func dockerSidecarWiring(
 			)
 		}
 
-		// Run docker-init (tini) -> dockerd directly instead of
-		// dockerd-entrypoint.sh: avoids ~16s of dind/modprobe/iptables shell
-		// probes inside Kata microVMs and does not open an unauthenticated
-		// tcp://0.0.0.0:2375 listener.
+		// WORKAROUND: Invoke `docker-init -- dockerd` directly instead of
+		// `dockerd-entrypoint.sh`. Inside a Kata microVM, dockerd-entrypoint.sh
+		// spends ~16s in shell dind/modprobe/iptables probes and also binds an
+		// unauthenticated tcp://0.0.0.0:2375 listener when DOCKER_TLS_CERTDIR is
+		// empty. Starting dockerd under docker-init (tini) preserves zombie
+		// reaping while cutting first-activation boot from ~18.5s to ~2.1s.
 		args = append(args,
 			"--",
 			"docker-init",

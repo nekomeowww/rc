@@ -822,6 +822,9 @@ func (runtime Runtime) imageExecutable() string {
 	return runtime.layout.executable
 }
 
+// NOTICE: StartupProbe polls every 1s during container boot so Workspaces
+// become Ready immediately without waiting for ReadinessProbe's 5s interval,
+// while keeping steady-state probe overhead unchanged once started.
 func (runtime Runtime) startupProbe() *corev1.Probe {
 	return &corev1.Probe{
 		Exec: &corev1.ExecAction{

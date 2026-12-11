@@ -117,10 +117,12 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		podCfg.DataClaimName = claimName
 		resolved.dockerClaimName = claimName
 	case r.Docker.StorageClass != "":
-		// Pre-create an ephemeral PVC synchronously before the Pod instead of
-		// using Kubernetes Generic Ephemeral Volumes, whose asynchronous PVC
-		// controller causes kube-scheduler to hit a 1s->2s->4s backoff on every
-		// create and warm wake. The PVC is deleted when the Workspace suspends.
+		// WORKAROUND: Pre-create an ephemeral PVC synchronously before the Pod
+		// instead of using Kubernetes Generic Ephemeral Volumes. Because K8s's
+		// ephemeral-volume-controller creates the PVC asynchronously after Pod
+		// creation, kube-scheduler fails the initial scheduling attempt and
+		// enters a 1s->2s->4s backoff (~5s lost on every create and warm wake).
+		// deleteEphemeralDockerPVC removes this PVC on suspend to reclaim space.
 		claimName, reason, message, err := r.reconcileEphemeralDockerPVC(ctx, workspace)
 		if err != nil {
 			return "", "", err

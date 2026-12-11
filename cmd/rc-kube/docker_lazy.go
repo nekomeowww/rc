@@ -405,9 +405,11 @@ func prepareExt4BlockDevice(ctx context.Context, devicePath, mountPath string) e
 		return fmt.Errorf("mkdir %s: %w", mountPath, err)
 	}
 
-	// BusyBox blkid prints nothing (and exits 0) for unformatted block devices,
-	// while formatted devices include TYPE="<fs>". Skip full-device discard and
-	// defer inode/journal zeroing so formatting a 20Gi thin LV takes ~50ms.
+	// NOTICE: BusyBox blkid prints nothing (and exits 0) for unformatted block
+	// devices, while formatted devices include TYPE="<fs>".
+	// WORKAROUND: Passing -E nodiscard,lazy_itable_init=1,lazy_journal_init=1
+	// skips full-device BLKDISCARD and upfront inode/journal zeroing on thin LVs,
+	// cutting 20Gi ext4 format latency from ~0.5s+ down to ~50ms.
 	blkidOut, _ := exec.CommandContext(ctx, "blkid", devicePath).CombinedOutput()
 	if !bytes.Contains(blkidOut, []byte("TYPE=")) {
 		mkfsOut, mkfsErr := exec.CommandContext(

@@ -210,6 +210,7 @@ func dockerSidecarWiring(
 				ClaimName: cfg.DataClaimName,
 			},
 		}
+		useBlockMode = cfg.BlockVolume
 	case cfg.StorageClassName != "" && cfg.EphemeralStorage != nil && !cfg.EphemeralStorage.IsZero():
 		sc := cfg.StorageClassName
 		pvcSpec := corev1.PersistentVolumeClaimSpec{
@@ -305,9 +306,17 @@ func dockerSidecarWiring(
 			)
 		}
 
+		// WORKAROUND: Invoke `docker-init -- dockerd` directly instead of
+		// `dockerd-entrypoint.sh`. Inside a Kata microVM, dockerd-entrypoint.sh
+		// spends ~16s in shell dind/modprobe/iptables probes and also binds an
+		// unauthenticated tcp://0.0.0.0:2375 listener when DOCKER_TLS_CERTDIR is
+		// empty. Starting dockerd under docker-init (tini) preserves zombie
+		// reaping while cutting first-activation boot from ~18.5s to ~2.1s.
 		args = append(args,
 			"--",
-			"dockerd-entrypoint.sh",
+			"docker-init",
+			"--",
+			"dockerd",
 			"--host=unix://"+DockerUpstreamSocketPath,
 			fmt.Sprintf("--group=%d", AgentUserID),
 		)
@@ -342,7 +351,7 @@ func dockerSidecarWiring(
 
 			args = append(
 				[]string{
-					`mkdir -p "$1"; if ! blkid "$2" 2>/dev/null | grep -q TYPE=; then mkfs.ext4 -F -q "$2"; fi; mount -t ext4 "$2" "$1"; shift 2; exec dockerd-entrypoint.sh "$@"`,
+					`mkdir -p "$1"; if ! blkid "$2" 2>/dev/null | grep -q TYPE=; then mkfs.ext4 -F -q -E nodiscard,lazy_itable_init=1,lazy_journal_init=1 "$2"; fi; mount -t ext4 "$2" "$1"; shift 2; exec docker-init -- dockerd "$@"`,
 					"rc-docker-block",
 					dockerDataMountPath,
 					dockerBlockDevicePath,

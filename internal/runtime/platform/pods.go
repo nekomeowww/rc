@@ -454,6 +454,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		ResizePolicy:    DefaultResizePolicy(intent.ResizePolicy),
 		VolumeMounts:    mounts,
 		Lifecycle:       containerLifecycle,
+		StartupProbe:    runtime.startupProbe(),
 		ReadinessProbe:  runtime.readinessProbe(),
 		SecurityContext: ContainerSecurityContext(runtime.os),
 	}
@@ -724,6 +725,7 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 		ResizePolicy:    DefaultResizePolicy(intent.ResizePolicy),
 		Command:         []string{runtime.layout.executable, serveCommand},
 		Args:            []string{socketArgument, runtime.layout.endpoint, stateDirectoryArgument, runtime.join(runtime.layout.home, ".rc", "processes")},
+		StartupProbe:    runtime.startupProbe(),
 		ReadinessProbe:  runtime.readinessProbe(),
 		VolumeMounts:    mounts,
 		SecurityContext: ContainerSecurityContext(runtime.os),
@@ -818,6 +820,20 @@ func (runtime Runtime) imageExecutable() string {
 	}
 
 	return runtime.layout.executable
+}
+
+// NOTICE: StartupProbe polls every 1s during container boot so Workspaces
+// become Ready immediately without waiting for ReadinessProbe's 5s interval,
+// while keeping steady-state probe overhead unchanged once started.
+func (runtime Runtime) startupProbe() *corev1.Probe {
+	return &corev1.Probe{
+		Exec: &corev1.ExecAction{
+			Command: []string{runtime.layout.executable, "health", socketArgument, runtime.layout.endpoint},
+		},
+		PeriodSeconds:    1,
+		TimeoutSeconds:   2,
+		FailureThreshold: 60,
+	}
 }
 
 func (runtime Runtime) readinessProbe() *corev1.Probe {

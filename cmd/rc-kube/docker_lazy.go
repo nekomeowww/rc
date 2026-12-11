@@ -49,6 +49,27 @@ type dockerLazyOptions struct {
 	readyTimeout time.Duration
 }
 
+// newDockerLazyCommand returns the `rc-kube docker-lazy` subcommand.
+//
+// Design:
+//   - Implements user-space Unix socket activation for DinD sidecars running in
+//     minimal containers (such as Alpine-based docker:27-dind) that have no
+//     systemd init. Conceptually equivalent to systemd's docker.socket +
+//     systemd-socket-proxyd, Podman's socket-activated API service, and
+//     OrbStack's lazy Docker socket proxy:
+//     - https://www.freedesktop.org/software/systemd/man/latest/systemd-socket-proxyd.html
+//     - https://docs.docker.com/engine/daemon/systemd/
+//     - https://docs.podman.io/en/latest/markdown/podman-system-service.1.html
+//   - On container start, it binds the public socket (--listen) immediately so
+//     the Pod passes its startupProbe without waiting for dockerd or formatting
+//     any backing block device, keeping idle Workspaces at ~0 dockerd memory.
+//   - On the first client connection, it serializes optional ext4 block-device
+//     setup (--block-device -> --mount-path) and spawns dockerd on an internal
+//     socket (--upstream), then transparently proxies every connection.
+//   - Once started, dockerd stays alive until the sidecar receives SIGTERM
+//     (Workspace suspension/shutdown) so long-running background containers
+//     (such as `docker compose up -d` databases) are never killed while the
+//     Workspace is active.
 func newDockerLazyCommand() *cobra.Command {
 	opts := dockerLazyOptions{
 		group:        1000,
@@ -338,6 +359,10 @@ func waitForUnixSocket(ctx context.Context, socketPath string, exitCh <-chan err
 	}
 }
 
+// proxyUnixPair copies bytes bidirectionally between the client and upstream
+// Unix domain sockets. Calling CloseWrite on EOF propagates half-closed streams
+// cleanly, which is required by Docker's HTTP connection hijacking (`docker
+// exec -it`, `docker attach`, `docker build` streaming).
 func proxyUnixPair(a, b net.Conn) {
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -358,6 +383,18 @@ func proxyUnixPair(a, b net.Conn) {
 	wg.Wait()
 }
 
+// prepareExt4BlockDevice formats devicePath as ext4 (if unformatted) and mounts
+// it onto mountPath.
+//
+// Why Block volumeMode + in-guest mkfs.ext4 is required under Kata Containers:
+//   - Kubernetes Filesystem PVCs are mounted on the host and shared into Kata
+//     microVMs over virtiofs, where Docker's overlay2 driver fails and silently
+//     falls back to vfs. Passing a Kubernetes Block PVC attaches the volume via
+//     virtio-blk so the guest mounts native ext4 and runs overlay2 on disk.
+//   - The stock docker:27-dind image declares `VOLUME /var/lib/docker`, so
+//     containerd/Kata pre-mounts an anonymous virtiofs volume there; checking
+//     specifically for an ext4 mount (isExt4MountPoint) ensures we shadow that
+//     virtiofs mount with the real block device.
 func prepareExt4BlockDevice(ctx context.Context, devicePath, mountPath string) error {
 	if isExt4MountPoint(mountPath) {
 		return nil

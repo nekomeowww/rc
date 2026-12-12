@@ -17,6 +17,7 @@ limitations under the License.
 package rckube
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"maps"
@@ -171,10 +172,29 @@ func TestDiffOOMProcesses(t *testing.T) {
 	})
 }
 
+type oomLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *oomLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.Write(p)
+}
+
+func (b *oomLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.String()
+}
+
 func TestOOMWatcherDetectsKillsAndLogsNotice(t *testing.T) {
 	t.Parallel()
 
-	log := new(lockedBuffer)
+	log := new(oomLogBuffer)
 	reader := &fakeOOMReader{
 		count: 0,
 		procs: map[int]OOMProcess{
@@ -225,7 +245,7 @@ func TestOOMWatcherDetectsKillsAndLogsNotice(t *testing.T) {
 func TestOOMRingBufferCapsAtMaxEvents(t *testing.T) {
 	t.Parallel()
 
-	log := new(lockedBuffer)
+	log := new(oomLogBuffer)
 	supervisor := newTestSupervisor(
 		t,
 		t.TempDir(),

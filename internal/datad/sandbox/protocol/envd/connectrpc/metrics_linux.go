@@ -145,7 +145,9 @@ func readDiskUsage(path string) (uint64, uint64) {
 	}
 
 	var stat syscall.Statfs_t
-	if err := syscall.Statfs(path, &stat); err != nil {
+
+	err := syscall.Statfs(path, &stat)
+	if err != nil {
 		return 0, 0
 	}
 

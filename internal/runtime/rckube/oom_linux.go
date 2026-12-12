@@ -71,24 +71,6 @@ func (reader *linuxOOMReader) ReadOOMKillCount() (uint64, error) {
 	return 0, errors.New("cgroup oom_kill counter not found")
 }
 
-func (reader *linuxOOMReader) oomFileCandidates(cgroupInfo string) []string {
-	var paths []string
-
-	if relV2 := parseProcSelfCgroupV2Path(cgroupInfo); relV2 != "" {
-		paths = append(paths, filepath.Join(reader.cgroupRoot, relV2, "memory.events"))
-	}
-
-	paths = append(paths, filepath.Join(reader.cgroupRoot, "memory.events"))
-
-	if relV1 := parseProcSelfCgroupV1MemoryPath(cgroupInfo); relV1 != "" {
-		paths = append(paths, filepath.Join(reader.cgroupRoot, "memory", relV1, "memory.oom_control"))
-	}
-
-	paths = append(paths, filepath.Join(reader.cgroupRoot, "memory", "memory.oom_control"))
-
-	return paths
-}
-
 func (reader *linuxOOMReader) SnapshotProcesses() (map[int]OOMProcess, error) {
 	entries, err := os.ReadDir(reader.procRoot)
 	if err != nil {
@@ -102,7 +84,8 @@ func (reader *linuxOOMReader) SnapshotProcesses() (map[int]OOMProcess, error) {
 			continue
 		}
 
-		if _, err := strconv.Atoi(entry.Name()); err != nil {
+		_, err = strconv.Atoi(entry.Name())
+		if err != nil {
 			continue
 		}
 
@@ -120,4 +103,22 @@ func (reader *linuxOOMReader) SnapshotProcesses() (map[int]OOMProcess, error) {
 	}
 
 	return procs, nil
+}
+
+func (reader *linuxOOMReader) oomFileCandidates(cgroupInfo string) []string {
+	var paths []string
+
+	if relV2 := parseProcSelfCgroupV2Path(cgroupInfo); relV2 != "" {
+		paths = append(paths, filepath.Join(reader.cgroupRoot, relV2, "memory.events"))
+	}
+
+	paths = append(paths, filepath.Join(reader.cgroupRoot, "memory.events"))
+
+	if relV1 := parseProcSelfCgroupV1MemoryPath(cgroupInfo); relV1 != "" {
+		paths = append(paths, filepath.Join(reader.cgroupRoot, "memory", relV1, "memory.oom_control"))
+	}
+
+	paths = append(paths, filepath.Join(reader.cgroupRoot, "memory", "memory.oom_control"))
+
+	return paths
 }

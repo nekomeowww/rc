@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.45.1](https://github.com/nekomeowww/rc/compare/v0.45.0...v0.45.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **deps:** update deps.dev/util/semver digest to d305aa4 ([#359](https://github.com/nekomeowww/rc/issues/359)) ([5ad1871](https://github.com/nekomeowww/rc/commit/5ad1871f2bf12d86f34647f2dddc94f8f86025b4))
+* **deps:** update go patch dependencies ([#355](https://github.com/nekomeowww/rc/issues/355)) ([d9a8492](https://github.com/nekomeowww/rc/commit/d9a84927d2f038688a9b023b2a8c05ea237b044f))
+* **deps:** update golang.org/x dependencies ([#356](https://github.com/nekomeowww/rc/issues/356)) ([0bd19c1](https://github.com/nekomeowww/rc/commit/0bd19c132eb8e2a8f297360e9d7c55754f89fc01))
+* **deps:** update grpc and protobuf dependencies ([#357](https://github.com/nekomeowww/rc/issues/357)) ([7fac8a7](https://github.com/nekomeowww/rc/commit/7fac8a772b749e8c9f19e78ef98046044527855e))
+* **deps:** update module github.com/moby/sys/mountinfo to v0.8.0 ([#358](https://github.com/nekomeowww/rc/issues/358)) ([80349e5](https://github.com/nekomeowww/rc/commit/80349e5989bf4fee188d1d0268332090ba139ac1))
+* **workspaces:** skip S3 archive when suspending in Restoring state ([#371](https://github.com/nekomeowww/rc/issues/371)) ([e6bf279](https://github.com/nekomeowww/rc/commit/e6bf27928ac2259f847884fae293a40513b075dc))
+
 ## [0.45.0](https://github.com/nekomeowww/rc/compare/v0.44.1...v0.45.0) (2026-12-12)
 
 

@@ -55,12 +55,16 @@ func requireStopped(t *testing.T, pidFile string) {
 	assert.ErrorIs(t, err, syscall.ESRCH, "process %d still exists: %v", pid, err)
 }
 
+//nolint:paralleltest // RunShellStep stops and reaps all descendants of the test process.
 func TestRunShellStepLeftovers(t *testing.T) {
-	t.Parallel()
-
+	// ROOT CAUSE:
+	//
+	// On Linux, RunShellStep becomes a child subreaper and stopLeftovers stops
+	// and reaps every descendant of the test process. Running this test or its
+	// subtests in parallel let one subtest reap another subtest's leftover
+	// process (missing the "the step left running" log) or reap a concurrent
+	// RunHostStep child before cmd.Wait ("wait: waitid: no child processes").
 	t.Run("returns when a background process holds the output", func(t *testing.T) {
-		t.Parallel()
-
 		pidFile := filepath.Join(t.TempDir(), "pid")
 		out, took := runShellStep(t, "sleep 60 & echo $! > "+pidFile+"; echo done")
 
@@ -70,8 +74,6 @@ func TestRunShellStepLeftovers(t *testing.T) {
 	})
 
 	t.Run("stops a background process that closed the output", func(t *testing.T) {
-		t.Parallel()
-
 		pidFile := filepath.Join(t.TempDir(), "pid")
 		out, _ := runShellStep(t, "sleep 60 </dev/null >/dev/null 2>&1 & echo $! > "+pidFile)
 

@@ -91,6 +91,19 @@ func TestWindowsSubprocess(t *testing.T) {
 			panic(err)
 		}
 	}
+
+	if mode == "copy-credential" {
+		data, err := os.ReadFile(filepath.Join(os.Getenv("RC_TEST_AGENT_HOME"), "auth.json"))
+		if err != nil {
+			panic(err)
+		}
+
+		err = os.WriteFile(os.Getenv("RC_TEST_MARKER"), data, 0o600)
+		if err != nil {
+			panic(err)
+		}
+	}
+
 	time.Sleep(time.Minute)
 }
 
@@ -113,18 +126,26 @@ func TestWindowsEnvironmentOverridesAreCaseInsensitive(t *testing.T) {
 func TestWindowsAgentCredentialLifetime(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
+	executable, err := os.Executable()
+	requirements.NoError(err)
 	home := t.TempDir()
 	agentHome := filepath.Join(home, ".rc", "agents", "codex", "default")
 	marker := filepath.Join(t.TempDir(), "credential-read")
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithRoots(home, t.TempDir(), t.TempDir()))
 	t.Cleanup(supervisor.Shutdown)
+	// Use the test binary fixture instead of powershell.exe so Windows CI runs
+	// do not time out waiting for PowerShell/.NET cold startup under load.
 	request := processruntime.StartRequest{
 		ID: "credential", UID: "credential-uid", Agent: &processruntime.AgentRef{Type: "codex"},
 		CredentialFiles: map[string][]byte{"agent/auth.json": []byte(`{"test":"fixture"}`)},
-		Command:         []string{"powershell.exe", "-NoProfile", "-Command", "Copy-Item (Join-Path $env:RC_TEST_AGENT_HOME 'auth.json') $env:RC_TEST_MARKER; Start-Sleep -Seconds 60"},
-		Environment:     map[string]string{"RC_TEST_AGENT_HOME": agentHome, "RC_TEST_MARKER": marker},
+		Command:         []string{executable, "-test.run=^TestWindowsSubprocess$"},
+		Environment: map[string]string{
+			"RC_TEST_CHILD":      "copy-credential",
+			"RC_TEST_AGENT_HOME": agentHome,
+			"RC_TEST_MARKER":     marker,
+		},
 	}
-	_, err := supervisor.Start(t.Context(), request)
+	_, err = supervisor.Start(t.Context(), request)
 	requirements.NoError(err)
 	requirements.Eventually(func() bool {
 		data, err := os.ReadFile(marker)

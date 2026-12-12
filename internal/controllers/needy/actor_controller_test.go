@@ -1098,7 +1098,10 @@ func TestActorBridgeDialScriptRetriesUntilListenerBinds(t *testing.T) {
 	addr := probe.Addr().(*net.TCPAddr)
 	require.NoError(t, probe.Close())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Allow headroom above actorBridgeDialScript's 15s internal retry deadline:
+	// on loaded Windows CI runners, node cold-start plus TCP loopback SYN
+	// retransmission before ECONNREFUSED can exceed 10s.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, nodeBin, "-e", actorBridgeDialScript, "127.0.0.1", strconv.Itoa(addr.Port))

@@ -2,6 +2,9 @@ package workspaces
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -649,7 +653,7 @@ func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
 
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(workspace, homePVC, &batchv1.Job{}).
-			WithObjects(sc, workspace, homePVC).
+			WithObjects(sc.DeepCopy(), workspace, homePVC).
 			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
 			Build()
 
@@ -741,7 +745,7 @@ func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
 
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(workspace, homePVC, &batchv1.Job{}).
-			WithObjects(sc, workspace, homePVC).
+			WithObjects(sc.DeepCopy(), workspace, homePVC).
 			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
 			Build()
 
@@ -775,5 +779,230 @@ func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
 		assert.Equal(t, "snap-keep-me", updated.Status.StorageArchive.SnapshotID)
 		require.NotNil(t, updated.Status.StorageArchive.ArchivedAt)
 		assert.True(t, archivedAt.Equal(updated.Status.StorageArchive.ArchivedAt))
+	})
+}
+
+// ROOT CAUSE:
+//
+// When an Archived Workspace wakes, prepareArchiveRestore sets
+// Status.StorageArchive.State to Restoring (keeping the prior SnapshotID and
+// ArchivedAt) and creates a WaitForFirstConsumer home PVC. Once the runtime Pod
+// is scheduled onto a node, that empty PVC transitions to ClaimBound even if
+// the restore-home initContainer has not run yet (for example due to
+// FailedCreatePodSandBox, timeout, eviction, or early suspend). Previously,
+// reconcileSuspendedArchive only guarded isStorageArchived and
+// resolved.homeClaimUnbound, so suspending while State == Restoring with a
+// Bound PVC fell through to reconcileWarmSuspend/reconcileArchiveJob and
+// archived the empty PVC over the prior S3 snapshot.
+//
+// reconcileSuspendedArchive now guards State == Restoring alongside unbound
+// PVCs: it cleans up archive helper resources, deletes the incomplete local
+// PVC, and reverts Status.StorageArchive to Archived preserving the prior
+// SnapshotID and ArchivedAt without creating a hold Pod or archive Job.
+func TestStorageArchiveSuspend(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	scheme := newArchiveTestScheme(t)
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := testingclock.NewFakeClock(now)
+
+	wffc := storagev1.VolumeBindingWaitForFirstConsumer
+	sc := &storagev1.StorageClass{
+		Name:              testArchiveStorageClass,
+		Provisioner:       testArchiveProvisioner,
+		VolumeBindingMode: &wffc,
+	}
+
+	t.Run("reverts restoring workspace with bound PVC to archived without creating hold pod or archive job", func(t *testing.T) {
+		t.Parallel()
+
+		archivedAt := metav1.NewTime(now.Add(-24 * time.Hour))
+		suspendedAt := metav1.NewTime(now.Add(-2 * time.Hour))
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:       "restoring-bound-ws",
+			Namespace:  testNamespace,
+			UID:        types.UID("uid-restoring-bound"),
+			Finalizers: []string{workspaceFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:        testRuntimeImage,
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size:             resource.MustParse("20Gi"),
+					StorageClassName: sc.Name,
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						Enabled:        true,
+						AfterSuspended: &metav1.Duration{Duration: time.Hour},
+					},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: "workspace-restoring-bound-ws-home",
+				SuspendedAt:         &suspendedAt,
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State:      workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
+					SnapshotID: "snap-prior-good",
+					ArchivedAt: &archivedAt,
+				},
+			},
+		}
+
+		homePVC := &corev1.PersistentVolumeClaim{
+			Name:      "workspace-restoring-bound-ws-home",
+			Namespace: testNamespace,
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       testArchiveKind,
+					Name:       workspace.Name,
+					UID:        workspace.UID,
+					Controller: boolPointer(true),
+				},
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				StorageClassName: &sc.Name,
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("20Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+			},
+		}
+
+		credsSecret := &corev1.Secret{
+			Name:      archiveCredsSecretName(workspace),
+			Namespace: testNamespace,
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(workspace, homePVC, &batchv1.Job{}).
+			WithObjects(sc.DeepCopy(), workspace, homePVC, credsSecret).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		archiveClient := &fakeStorageArchiveClient{}
+		reconciler := &WorkspaceReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Clock:     clk,
+			StorageArchive: StorageArchiveConfig{
+				ClusterName:        testArchiveCluster,
+				DefaultBucket:      "restoring-archives-bucket",
+				DefaultRegion:      testArchiveRegion,
+				RepoPasswordSecret: "restoring-hmac-secret",
+			},
+			StorageArchiveClient: archiveClient,
+		}
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		require.NoError(t, err)
+
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveHoldPodName(workspace)}, new(corev1.Pod))
+		assert.True(t, apierrors.IsNotFound(err), "must not create archive-hold Pod when suspending a Restoring Workspace")
+
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveJobName(workspace)}, new(batchv1.Job))
+		assert.True(t, apierrors.IsNotFound(err), "must not create archive-push Job when suspending a Restoring Workspace")
+
+		err = kubeClient.Get(ctx, client.ObjectKeyFromObject(credsSecret), new(corev1.Secret))
+		assert.True(t, apierrors.IsNotFound(err), "archive creds Secret must be cleaned up")
+
+		err = kubeClient.Get(ctx, client.ObjectKeyFromObject(homePVC), new(corev1.PersistentVolumeClaim))
+		assert.True(t, apierrors.IsNotFound(err), "incomplete bound home PVC must be deleted when reverting to Archived")
+
+		assert.Empty(t, archiveClient.mintedPrefixes, "must not mint credentials for an archive push")
+
+		updated := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), updated))
+		require.NotNil(t, updated.Status.StorageArchive)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, updated.Status.StorageArchive.State)
+		assert.Equal(t, "snap-prior-good", updated.Status.StorageArchive.SnapshotID)
+		require.NotNil(t, updated.Status.StorageArchive.ArchivedAt)
+		assert.True(t, archivedAt.Equal(updated.Status.StorageArchive.ArchivedAt))
+
+		storageCond := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageReady)
+		require.NotNil(t, storageCond)
+		assert.Equal(t, metav1.ConditionTrue, storageCond.Status)
+		assert.Equal(t, "Archived", storageCond.Reason)
+	})
+}
+
+func TestArchivePushScript(t *testing.T) {
+	t.Parallel()
+
+	assert.Contains(t, kopiaPushScript, "--keep-latest=5")
+
+	runPushScript := func(t *testing.T, homeDir string, existingSnapshotsJSON string) (string, string, error) {
+		t.Helper()
+
+		binDir := t.TempDir()
+		logFile := filepath.Join(binDir, "kopia.log")
+		stubPath := filepath.Join(binDir, "kopia")
+		stubScript := `#!/bin/sh
+printf '%s\n' "$*" >> "` + logFile + `"
+if [ "$1" = "snapshot" ] && [ "$2" = "list" ]; then
+  printf '%s\n' '` + existingSnapshotsJSON + `'
+  exit 0
+fi
+if [ "$1" = "snapshot" ] && [ "$2" = "create" ]; then
+  printf '{}\n'
+  exit 0
+fi
+exit 0
+`
+		require.NoError(t, os.WriteFile(stubPath, []byte(stubScript), 0o755))
+
+		cmd := exec.Command("/bin/sh", "-c", archivePushCommand())
+		cmd.Env = []string{
+			"PATH=" + binDir + ":" + os.Getenv("PATH"),
+			"ARCHIVE_BUCKET=test-bucket",
+			"ARCHIVE_REGION=us-east-2",
+			"ARCHIVE_PREFIX=cluster/ns/ws/",
+			"ARCHIVE_HOME_DIR=" + homeDir,
+		}
+
+		out, err := cmd.CombinedOutput()
+		logBytes, _ := os.ReadFile(logFile)
+
+		return string(out), string(logBytes), err
+	}
+
+	t.Run("refuses to archive empty home over existing snapshot", func(t *testing.T) {
+		t.Parallel()
+
+		homeDir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(homeDir, "lost+found"), 0o755))
+
+		out, kopiaLog, err := runPushScript(t, homeDir, `[{"id":"snap-existing-1"}]`)
+		require.Error(t, err)
+		assert.Contains(t, out, "refusing to archive empty")
+		assert.Contains(t, out, "snap-existing-1")
+		assert.NotContains(t, kopiaLog, "snapshot create")
+	})
+
+	t.Run("allows initial snapshot of empty home when repo has no snapshots", func(t *testing.T) {
+		t.Parallel()
+
+		homeDir := t.TempDir()
+		_, kopiaLog, err := runPushScript(t, homeDir, `[]`)
+		require.NoError(t, err)
+		assert.Contains(t, kopiaLog, "snapshot create")
+	})
+
+	t.Run("archives home containing dotfiles over existing snapshot", func(t *testing.T) {
+		t.Parallel()
+
+		homeDir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(homeDir, "lost+found"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(homeDir, ".bashrc"), []byte("# bashrc\n"), 0o600))
+
+		_, kopiaLog, err := runPushScript(t, homeDir, `[{"id":"snap-existing-1"}]`)
+		require.NoError(t, err)
+		assert.Contains(t, kopiaLog, "snapshot create")
+		assert.NotContains(t, kopiaLog, "snapshot list")
 	})
 }

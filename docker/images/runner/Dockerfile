@@ -89,8 +89,10 @@ RUN --mount=type=bind,source=docker/packages/corepack,target=/tmp/rc-pkg-corepac
 RUN --mount=type=bind,source=docker/packages/lobehub-cli,target=/tmp/rc-pkg-lobehub-cli,readonly \
   /tmp/rc-pkg-lobehub-cli/install.sh
 
-# Configure unprivileged runtime users and container-local cache directory.
-# Keep rebuildable tool caches on container-local storage, not the home PVC.
+# Configure unprivileged runtime users and home-backed cache directory.
+# Keeping caches under /home/agent/.cache keeps pnpm/tool stores on the same
+# filesystem as repositories (enabling hardlinks and fast local storage IOPS)
+# while kopia archiving already excludes .cache.
 RUN <<'EOF'
 set -eu
 usermod --login agent --home /home/agent --move-home --shell /bin/bash node
@@ -98,7 +100,7 @@ groupmod --new-name agent node
 groupadd --gid 65532 rc
 useradd --uid 65532 --gid 65532 --create-home --shell /bin/bash rc
 git config --system --add safe.directory '*'
-install -d -m 0700 -o 1000 -g 1000 /tmp/cache
+install -d -m 0700 -o 1000 -g 1000 /home/agent/.cache
 EOF
 
 # Source the rc-env profile stub that rc-kube writes at Pod start (see
@@ -123,10 +125,10 @@ COPY --from=tools /out/proto /usr/local/bin/proto
 COPY --from=tools /out/proto-shim /usr/local/bin/proto-shim
 
 ENV SHELL="/bin/bash" \
-    XDG_CACHE_HOME="/tmp/cache"
+    XDG_CACHE_HOME="/home/agent/.cache"
 
 USER 1000:1000
-RUN test -w /tmp/cache
+RUN test -w /home/agent/.cache
 WORKDIR /workspace
 
 ENTRYPOINT ["rc-kube"]

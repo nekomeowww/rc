@@ -151,9 +151,11 @@ type Supervisor struct {
 	maxLog       int64
 	aliases      map[string]*credentialAlias
 	// services are started by Serve and kept running until it returns.
-	services       []processruntime.Service
-	serviceLog     io.Writer
-	serviceBackoff serviceBackoff
+	services        []processruntime.Service
+	serviceLog      io.Writer
+	serviceBackoff  serviceBackoff
+	serviceStatusMu sync.RWMutex
+	serviceStatuses map[string]*ServiceStatus
 
 	dataPlaneSeq atomic.Uint64
 
@@ -189,9 +191,15 @@ func WithRoots(home, workspace, runtimeRoot string) SupervisorOption {
 // NewSupervisor creates a process owner whose durable records live in stateDir.
 func NewSupervisor(stateDir string, stopGrace time.Duration, options ...SupervisorOption) *Supervisor {
 	supervisor := &Supervisor{
-		stateDir: stateDir, runtimeRoot: filepath.Join(os.TempDir(), "rc-kube"), stopGrace: stopGrace,
-		processes: make(map[string]*supervisedProcess), maxLog: 64 << 20, aliases: make(map[string]*credentialAlias),
-		serviceLog: io.Discard, serviceBackoff: defaultServiceBackoff,
+		stateDir:        stateDir,
+		runtimeRoot:     filepath.Join(os.TempDir(), "rc-kube"),
+		stopGrace:       stopGrace,
+		processes:       make(map[string]*supervisedProcess),
+		maxLog:          64 << 20,
+		aliases:         make(map[string]*credentialAlias),
+		serviceLog:      io.Discard,
+		serviceBackoff:  defaultServiceBackoff,
+		serviceStatuses: make(map[string]*ServiceStatus),
 	}
 	for _, option := range options {
 		option(supervisor)

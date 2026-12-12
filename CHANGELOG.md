@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.45.0](https://github.com/nekomeowww/rc/compare/v0.44.1...v0.45.0) (2026-12-12)
+
+
+### Features
+
+* **docker:** bump bundled @openai/codex to 0.177.3 ([#366](https://github.com/nekomeowww/rc/issues/366)) ([abe7273](https://github.com/nekomeowww/rc/commit/abe7273eb52143bbb6700ee4d2d1e436e67b7276))
+
 ## [0.44.1](https://github.com/nekomeowww/rc/compare/v0.44.0...v0.44.1) (2026-12-12)
 
 

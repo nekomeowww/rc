@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	al.essio.dev/pkg/shellescape v1.6.1
-	deps.dev/util/semver v0.0.0-20261207225659-8151369c7f65
+	deps.dev/util/semver v0.0.0-20261210221507-d305aa4f6a17
 	github.com/BurntSushi/toml v1.6.0
 	github.com/docker/cli v29.10.2+incompatible
 	github.com/google/go-containerregistry v0.22.1

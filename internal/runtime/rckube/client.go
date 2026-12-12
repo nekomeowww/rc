@@ -197,6 +197,28 @@ func (client *Client) Ping(ctx context.Context) error {
 	return err
 }
 
+// Diagnostics returns managed service statuses and cgroup OOM telemetry from
+// the local supervisor.
+func (client *Client) Diagnostics(ctx context.Context) (Diagnostics, error) {
+	connection, _, response, err := client.open(ctx, protocolRequest{Action: "diagnostics"})
+	if err != nil {
+		return Diagnostics{}, err
+	}
+
+	defer func() { _ = connection.Close() }()
+
+	err = responseError(response)
+	if err != nil {
+		return Diagnostics{}, err
+	}
+
+	if response.Diagnostics == nil {
+		return Diagnostics{}, nil
+	}
+
+	return *response.Diagnostics, nil
+}
+
 func (client *Client) stateRequest(ctx context.Context, request protocolRequest) (processruntime.State, error) {
 	connection, _, response, err := client.open(ctx, request)
 	if err != nil {

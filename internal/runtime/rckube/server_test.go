@@ -452,3 +452,53 @@ func TestSupervisorActivityNeverMovesBackward(t *testing.T) {
 
 	assert.True(t, supervisor.LastActivity().Equal(later), "an earlier report keeps the later activity")
 }
+
+func TestUnixServerDiagnosticsAction(t *testing.T) {
+	t.Parallel()
+
+	reader := &fakeOOMReader{
+		count: 0,
+		procs: map[int]OOMProcess{
+			99: {PID: 99, PPID: 1, Comm: "hog", RSSBytes: 128 << 20},
+		},
+	}
+
+	_, client := startTestServer(
+		t,
+		WithServices([]processruntime.Service{
+			{
+				Name:    "worker",
+				Command: []string{"sh", "-c", testServiceSleepCommand},
+			},
+		}, new(lockedBuffer)),
+		WithOOMPollInterval(10*time.Millisecond),
+		withOOMReader(reader),
+	)
+
+	require.Eventually(t, func() bool {
+		return reader.readCount() >= 1
+	}, 2*time.Second, 5*time.Millisecond)
+
+	reader.setState(1, map[int]OOMProcess{})
+
+	var diagnostics Diagnostics
+
+	require.Eventually(t, func() bool {
+		var err error
+
+		diagnostics, err = client.Diagnostics(t.Context())
+		if err != nil {
+			return false
+		}
+
+		return len(diagnostics.Services) == 1 &&
+			diagnostics.Services[0].Name == "worker" &&
+			diagnostics.Services[0].State == ServiceStateRunning &&
+			diagnostics.OOM.TotalKills == 1
+	}, 3*time.Second, 15*time.Millisecond)
+
+	assert.Positive(t, diagnostics.Services[0].PID)
+	require.Len(t, diagnostics.OOM.Kills, 1)
+	require.Len(t, diagnostics.OOM.Kills[0].Processes, 1)
+	assert.Equal(t, "hog", diagnostics.OOM.Kills[0].Processes[0].Comm)
+}

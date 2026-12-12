@@ -34,12 +34,13 @@ import (
 )
 
 const (
-	testServiceName     = "agent"
-	testServiceEndpoint = "/run/rc/test.sock"
-	testServiceHelper   = "RC_TEST_SERVICE"
-	testServiceTouch    = "touch"
-	testServiceVariable = "MODE"
-	testServiceValue    = "service"
+	testServiceName         = "agent"
+	testServiceEndpoint     = "/run/rc/test.sock"
+	testServiceHelper       = "RC_TEST_SERVICE"
+	testServiceTouch        = "touch"
+	testServiceVariable     = "MODE"
+	testServiceValue        = "service"
+	testServiceSleepCommand = "exec sleep 30"
 )
 
 // lockedBuffer is a service log that tests read while services write.
@@ -225,7 +226,7 @@ func TestServicesStopOnShutdownAndAreNotRestarted(t *testing.T) {
 	log := new(lockedBuffer)
 	supervisor := newServiceSupervisor(t, log, processruntime.Service{
 		Name:    testServiceName,
-		Command: []string{"sh", "-c", "exec sleep 30"},
+		Command: []string{"sh", "-c", testServiceSleepCommand},
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	wait := supervisor.runServices(ctx, testServiceEndpoint)
@@ -322,4 +323,138 @@ func TestPrepareServicesResolvesAndRemovesContainerVariables(t *testing.T) {
 	empty, err := PrepareServices("")
 	require.NoError(t, err)
 	assert.Empty(t, empty)
+}
+
+func TestServiceStatusTrackingLifecycle(t *testing.T) {
+	t.Parallel()
+
+	t.Run("tracks running state, deterministic ordering, deep copy, and shutdown", func(t *testing.T) {
+		t.Parallel()
+
+		supervisor := newServiceSupervisor(
+			t,
+			new(lockedBuffer),
+			processruntime.Service{
+				Name:    "zeta",
+				Command: []string{"sh", "-c", testServiceSleepCommand},
+			},
+			processruntime.Service{
+				Name:    "alpha",
+				Command: []string{"sh", "-c", testServiceSleepCommand},
+			},
+		)
+
+		initial := supervisor.ServiceStatuses()
+		require.Len(t, initial, 2)
+		assert.Equal(t, "alpha", initial[0].Name)
+		assert.Equal(t, ServiceStateStarting, initial[0].State)
+		assert.Equal(t, "zeta", initial[1].Name)
+		assert.Equal(t, ServiceStateStarting, initial[1].State)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		wait := supervisor.runServices(ctx, testServiceEndpoint)
+
+		require.Eventually(t, func() bool {
+			statuses := supervisor.ServiceStatuses()
+
+			return len(statuses) == 2 &&
+				statuses[0].State == ServiceStateRunning &&
+				statuses[0].PID > 0 &&
+				statuses[0].LastStartedAt != nil &&
+				statuses[1].State == ServiceStateRunning &&
+				statuses[1].PID > 0 &&
+				statuses[1].LastStartedAt != nil
+		}, 3*time.Second, 10*time.Millisecond)
+
+		// Verify returned snapshot is a deep copy.
+		snapshot := supervisor.ServiceStatuses()
+		origStarted := *snapshot[0].LastStartedAt
+		*snapshot[0].LastStartedAt = time.Time{}
+
+		fresh := supervisor.ServiceStatuses()
+		require.NotNil(t, fresh[0].LastStartedAt)
+		assert.True(t, fresh[0].LastStartedAt.Equal(origStarted))
+
+		cancel()
+		wait()
+
+		stopped := supervisor.ServiceStatuses()
+		require.Len(t, stopped, 2)
+
+		for _, status := range stopped {
+			assert.Equal(t, ServiceStateStopped, status.State)
+			assert.Zero(t, status.PID)
+			assert.NotNil(t, status.LastExitedAt)
+		}
+	})
+
+	t.Run("tracks crash-loop restarts, exit code, and consecutive failures", func(t *testing.T) {
+		t.Parallel()
+
+		supervisor := newServiceSupervisor(t, new(lockedBuffer), processruntime.Service{
+			Name:    testServiceName,
+			Command: []string{"sh", "-c", "exit 7"},
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		wait := supervisor.runServices(ctx, testServiceEndpoint)
+
+		var observed ServiceStatus
+
+		require.Eventually(t, func() bool {
+			statuses := supervisor.ServiceStatuses()
+			if len(statuses) != 1 ||
+				statuses[0].Restarts < 3 ||
+				statuses[0].ConsecutiveFailures < 3 ||
+				statuses[0].State != ServiceStateRestarting {
+				return false
+			}
+
+			observed = statuses[0]
+
+			return true
+		}, 5*time.Second, 10*time.Millisecond)
+
+		assert.Equal(t, ServiceStateRestarting, observed.State)
+		assert.Zero(t, observed.PID)
+		require.NotNil(t, observed.LastExitCode)
+		assert.Equal(t, 7, *observed.LastExitCode)
+		assert.Equal(t, "exited with code 7", observed.LastOutcome)
+		assert.NotNil(t, observed.LastStartedAt)
+		assert.NotNil(t, observed.LastExitedAt)
+
+		cancel()
+		wait()
+
+		stopped := supervisor.ServiceStatuses()
+		require.Len(t, stopped, 1)
+		assert.Equal(t, ServiceStateStopped, stopped[0].State)
+		assert.Zero(t, stopped[0].PID)
+	})
+
+	t.Run("resets consecutive failures when run exceeds backoff reset", func(t *testing.T) {
+		t.Parallel()
+
+		supervisor := newServiceSupervisor(t, new(lockedBuffer), processruntime.Service{
+			Name:    testServiceName,
+			Command: []string{"sh", "-c", "exit 2"},
+		})
+		supervisor.serviceBackoff.reset = 0
+
+		ctx, cancel := context.WithCancel(t.Context())
+		wait := supervisor.runServices(ctx, testServiceEndpoint)
+
+		require.Eventually(t, func() bool {
+			statuses := supervisor.ServiceStatuses()
+			return len(statuses) == 1 && statuses[0].Restarts >= 3
+		}, 5*time.Second, 10*time.Millisecond)
+
+		statuses := supervisor.ServiceStatuses()
+		require.Len(t, statuses, 1)
+		assert.GreaterOrEqual(t, statuses[0].Restarts, uint64(3))
+		assert.Equal(t, uint64(1), statuses[0].ConsecutiveFailures)
+
+		cancel()
+		wait()
+	})
 }

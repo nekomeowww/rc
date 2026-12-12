@@ -58,6 +58,9 @@ func (server *Server) Serve(ctx context.Context, socketPath string) error {
 	waitForServices := server.supervisor.runServices(ctx, socketPath)
 	defer waitForServices()
 
+	waitForOOM := server.supervisor.runOOMWatcher(ctx)
+	defer waitForOOM()
+
 	var handlers sync.WaitGroup
 
 	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
@@ -145,6 +148,9 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 		}
 
 		_ = writeProtocolResponse(connection, response)
+	case "diagnostics":
+		diagnostics := server.supervisor.Diagnostics()
+		_ = writeProtocolResponse(connection, protocolResponse{Diagnostics: &diagnostics})
 	case "list":
 		entries, err := server.supervisor.List()
 		if err != nil {

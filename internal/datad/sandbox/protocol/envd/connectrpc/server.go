@@ -102,8 +102,8 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, runtimeUser string) *Serv
 	}
 
 	elem := echo.New()
-	elem.Use(sandbox.OTelMiddleware("/health"))
-	elem.Use(sandbox.ActivityMiddleware(supervisor, envd.VersionHeader, envd.Version, "/health"))
+	elem.Use(sandbox.OTelMiddleware("/health", "/metrics"))
+	elem.Use(sandbox.ActivityMiddleware(supervisor, envd.VersionHeader, envd.Version, "/health", "/metrics"))
 
 	connectServer := connect.NewServer(srv.otelInterceptor(), srv.authInterceptor())
 	filesystemconnect.RegisterFilesystemHandler(connectServer, &filesystemHandler{server: srv})
@@ -118,6 +118,7 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, runtimeUser string) *Serv
 	reg.Handle(http.MethodGet, "/health", func(_ *echo.Context) (echox.Response, error) {
 		return echox.NoContent(), nil
 	})
+	reg.Handle(http.MethodGet, "/metrics", srv.handleMetrics)
 	reg.Handle(http.MethodPost, "/init", func(_ *echo.Context) (echox.Response, error) {
 		return nil, apierrors.NotFound("endpoint not implemented")
 	})

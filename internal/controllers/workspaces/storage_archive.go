@@ -263,6 +263,11 @@ func isStorageArchived(workspace *workspacesv1alpha1.Workspace) bool {
 		workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchived
 }
 
+func isStorageRestoring(workspace *workspacesv1alpha1.Workspace) bool {
+	return workspace.Status.StorageArchive != nil &&
+		workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring
+}
+
 func archiveHoldPodName(workspace *workspacesv1alpha1.Workspace) string {
 	return workspace.Name + archiveHoldPodSuffix
 }
@@ -298,10 +303,12 @@ func (r *WorkspaceReconciler) reconcileSuspendedArchive(
 	}
 
 	// Never create read-only archive-hold or archive-push Pods against an
-	// unbound (e.g. WaitForFirstConsumer Pending) PVC: becoming the first
-	// consumer binds a brand-new unformatted volume that fails read-only mount
-	// and risks overwriting a prior S3 snapshot with an empty disk.
-	if resolved.homeClaimUnbound {
+	// unbound (e.g. WaitForFirstConsumer Pending) PVC or an incompletely
+	// restored PVC (State == Restoring): an unbound PVC binds a brand-new
+	// unformatted volume that fails read-only mount, and an unrestored PVC
+	// (even if already Bound) risks overwriting a prior S3 snapshot with an
+	// empty disk.
+	if resolved.homeClaimUnbound || isStorageRestoring(workspace) {
 		return r.reconcileUnboundSuspendedArchive(ctx, workspace, resolved)
 	}
 
@@ -396,9 +403,10 @@ func (r *WorkspaceReconciler) reconcileUnboundSuspendedArchive(
 		return ctrl.Result{}, err
 	}
 
-	// If a prior S3 snapshot exists (e.g. a wake attempt created a fresh
-	// Pending PVC and then suspended before the runtime Pod ever scheduled),
-	// restore Archived state and remove the unused Pending PVC.
+	// If a prior S3 snapshot exists (e.g. a wake attempt created a fresh PVC
+	// and then suspended before the runtime Pod scheduled or before
+	// restore-home completed), restore Archived state and remove the unused or
+	// incomplete local PVC.
 	if workspace.Status.StorageArchive != nil && workspace.Status.StorageArchive.SnapshotID != "" {
 		if resolved.homeClaimName != "" {
 			claim := new(corev1.PersistentVolumeClaim)
@@ -407,7 +415,7 @@ func (r *WorkspaceReconciler) reconcileUnboundSuspendedArchive(
 
 			err = r.Delete(ctx, claim)
 			if err != nil && !apierrors.IsNotFound(err) {
-				return ctrl.Result{}, fmt.Errorf("delete unused unbound home PVC: %w", err)
+				return ctrl.Result{}, fmt.Errorf("delete unrestored home PVC: %w", err)
 			}
 		}
 

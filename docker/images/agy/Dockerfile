@@ -69,12 +69,10 @@ EOF
 USER 1000:1000
 
 # Keep caches under /home/agent/.cache so pnpm hardlinks on the same filesystem
-# as repositories (kopia archiving already excludes .cache). Scale V8's heap
-# limit to the container memory limit instead of capping at V8's 4 GiB default.
+# as repositories (kopia archiving already excludes .cache).
 ENV PATH="/opt/agy/bin:${PATH}" \
     XDG_CACHE_HOME="/home/agent/.cache" \
-    pnpm_config_store_dir="/home/agent/.cache/pnpm/store" \
-    NODE_OPTIONS="--max-old-space-size-percentage=65"
+    pnpm_config_store_dir="/home/agent/.cache/pnpm/store"
 
 RUN <<'EOF'
 set -eu

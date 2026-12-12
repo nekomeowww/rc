@@ -533,6 +533,53 @@ func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
 	assert.Equal(t, "snap-abc123", initEnv["ARCHIVE_SNAPSHOT_ID"])
 }
 
+func TestArchiveHelperPodsKeepPVCRWAndMountRO(t *testing.T) {
+	t.Parallel()
+
+	workspace := &workspacesv1alpha1.Workspace{
+		Name:      "ro-test-ws",
+		Namespace: testNamespace,
+	}
+	homeClaim := "workspace-ro-test-ws-home"
+	cfg := StorageArchiveConfig{}
+	placement := effectiveArchivePlacement(workspace, DockerConfig{})
+
+	t.Run("ArchiveHoldPod", func(t *testing.T) {
+		t.Parallel()
+
+		hold := buildArchiveHoldPod(workspace, homeClaim, cfg, placement)
+		require.Len(t, hold.Spec.Volumes, 1)
+		require.NotNil(t, hold.Spec.Volumes[0].PersistentVolumeClaim)
+		assert.Equal(t, homeClaim, hold.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
+		assert.False(t, hold.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly, "PVC source must stay RW to avoid XFS RO superblock reuse on fast wake")
+
+		require.Len(t, hold.Spec.Containers, 1)
+		require.Len(t, hold.Spec.Containers[0].VolumeMounts, 1)
+		assert.True(t, hold.Spec.Containers[0].VolumeMounts[0].ReadOnly, "container VolumeMount must stay RO")
+	})
+
+	t.Run("ArchivePushJob", func(t *testing.T) {
+		t.Parallel()
+
+		target := archiveTarget{
+			bucket: "my-bucket",
+			region: testArchiveRegion,
+			prefix: "cluster/ns/ro-test-ws",
+		}
+
+		job := buildArchivePushJob(workspace, homeClaim, cfg, target, placement)
+		podSpec := job.Spec.Template.Spec
+		require.Len(t, podSpec.Volumes, 1)
+		require.NotNil(t, podSpec.Volumes[0].PersistentVolumeClaim)
+		assert.Equal(t, homeClaim, podSpec.Volumes[0].PersistentVolumeClaim.ClaimName)
+		assert.False(t, podSpec.Volumes[0].PersistentVolumeClaim.ReadOnly, "PVC source must stay RW to avoid XFS RO superblock reuse on fast wake")
+
+		require.Len(t, podSpec.Containers, 1)
+		require.Len(t, podSpec.Containers[0].VolumeMounts, 1)
+		assert.True(t, podSpec.Containers[0].VolumeMounts[0].ReadOnly, "container VolumeMount must stay RO")
+	})
+}
+
 func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
 	t.Parallel()
 

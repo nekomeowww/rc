@@ -122,12 +122,18 @@ func archivePodMeta(workspace *workspacesv1alpha1.Workspace, name string) metav1
 	}
 }
 
-func archiveHomeVolume(homeClaimName string, readOnly bool) corev1.Volume {
+// NOTICE: Keep PersistentVolumeClaim.ReadOnly false and enforce read-only
+// access on the container VolumeMount instead. Setting ReadOnly on the PVC
+// source mounts the underlying block device's XFS superblock read-only; on a
+// fast wake, CSI NodePublishVolume(RW) for the runtime Pod can overlap with
+// NodeUnpublishVolume(RO) for the terminating helper Pod, causing the kernel
+// to reuse the RO superblock and leave the runtime Pod's home mount EROFS.
+func archiveHomeVolume(homeClaimName string) corev1.Volume {
 	return corev1.Volume{
 		Name: archiveHomeVolumeName,
 		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 			ClaimName: homeClaimName,
-			ReadOnly:  readOnly,
+			ReadOnly:  false,
 		},
 	}
 }
@@ -186,7 +192,7 @@ func buildArchiveHoldPod(
 					VolumeMounts: []corev1.VolumeMount{archiveHomeMount(true)},
 				},
 			},
-			Volumes: []corev1.Volume{archiveHomeVolume(homeClaimName, true)},
+			Volumes: []corev1.Volume{archiveHomeVolume(homeClaimName)},
 		},
 	}
 }
@@ -237,7 +243,7 @@ func buildArchivePushJob(
 							VolumeMounts: []corev1.VolumeMount{archiveHomeMount(true)},
 						},
 					},
-					Volumes: []corev1.Volume{archiveHomeVolume(homeClaimName, true)},
+					Volumes: []corev1.Volume{archiveHomeVolume(homeClaimName)},
 				},
 			},
 		},

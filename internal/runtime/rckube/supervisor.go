@@ -161,6 +161,12 @@ type Supervisor struct {
 	serviceStatusMu sync.RWMutex
 	serviceStatuses map[string]*ServiceStatus
 
+	oomMu           sync.RWMutex
+	oomTotalKills   uint64
+	oomKills        []OOMKill
+	oomPollInterval time.Duration
+	oomReader       oomReader
+
 	dataPlaneSeq atomic.Uint64
 
 	// shellActivation is the activation directory whose scripts the
@@ -204,6 +210,8 @@ func NewSupervisor(stateDir string, stopGrace time.Duration, options ...Supervis
 		serviceLog:      io.Discard,
 		serviceBackoff:  defaultServiceBackoff,
 		serviceStatuses: make(map[string]*ServiceStatus),
+		oomPollInterval: defaultOOMPollInterval,
+		oomReader:       newPlatformOOMReader(),
 	}
 	for _, option := range options {
 		option(supervisor)

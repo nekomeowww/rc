@@ -49,7 +49,8 @@ type protocolResponse struct {
 	Entries []processruntime.HistoryEntry `json:"entries,omitempty"`
 	// LastActivity answers the activity action. Nil means no activity was
 	// recorded since the supervisor started.
-	LastActivity *time.Time `json:"lastActivity,omitempty"`
-	Error        string     `json:"error,omitempty"`
-	Code         string     `json:"code,omitempty"`
+	LastActivity *time.Time   `json:"lastActivity,omitempty"`
+	Diagnostics  *Diagnostics `json:"diagnostics,omitempty"`
+	Error        string       `json:"error,omitempty"`
+	Code         string       `json:"code,omitempty"`
 }

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.46.0](https://github.com/nekomeowww/rc/compare/v0.45.1...v0.46.0) (2026-12-12)
+
+
+### Features
+
+* **images:** move Linux cache and pnpm store under /home/agent/.cache ([#375](https://github.com/nekomeowww/rc/issues/375)) ([cb791bd](https://github.com/nekomeowww/rc/commit/cb791bd396b168750eb1791a789fe2fe74d02ef3))
+
+
+### Bug Fixes
+
+* **deps:** update k8s.io/utils digest to 0fdc4ec ([#373](https://github.com/nekomeowww/rc/issues/373)) ([c3cb36d](https://github.com/nekomeowww/rc/commit/c3cb36d92e5cc71a8360bbd22354127a3670a0f5))
+
 ## [0.45.1](https://github.com/nekomeowww/rc/compare/v0.45.0...v0.45.1) (2026-12-12)
 
 

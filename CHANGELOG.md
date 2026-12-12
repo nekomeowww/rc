@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.1](https://github.com/nekomeowww/rc/compare/v0.44.0...v0.44.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **workspaces:** keep helper Pod PVC volumes RW to avoid XFS RO race ([#364](https://github.com/nekomeowww/rc/issues/364)) ([66eec0a](https://github.com/nekomeowww/rc/commit/66eec0adaffb6ee85ac9d461a805f3b49d2055c0))
+
 ## [0.44.0](https://github.com/nekomeowww/rc/compare/v0.43.0...v0.44.0) (2026-12-11)
 
 

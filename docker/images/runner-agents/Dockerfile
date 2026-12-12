@@ -76,25 +76,24 @@ ln -sfn /opt/agents/bin/codex /usr/local/bin/codex
 ln -sfn /opt/agents/bin/pnpm /usr/local/bin/pnpm
 ln -sfn /opt/agents/bin/pnpx /usr/local/bin/pnpx
 install -d -m 0700 -o agent -g agent \
-  /tmp/cache \
-  /tmp/cache/pnpm \
-  /tmp/cache/pnpm/store \
-  /tmp/cache/pnpm/virtual
+  /home/agent/.cache \
+  /home/agent/.cache/pnpm \
+  /home/agent/.cache/pnpm/store \
+  /home/agent/.cache/pnpm/virtual
 EOF
 USER 1000:1000
 
-# Repeat the cache default for older/custom RUNNER_IMAGE bases. pnpm 11+ no
-# longer reads store settings from npmrc; use explicit install flags as documented
-# in skills/use-rc/SKILL.md (https://pnpm.io/settings).
+# Keep caches under /home/agent/.cache so pnpm hardlinks on the same filesystem
+# as repositories (kopia archiving already excludes .cache).
 ENV PATH="/opt/agents/bin:${PATH}" \
-    XDG_CACHE_HOME="/tmp/cache" \
-    pnpm_config_store_dir="/tmp/cache/pnpm/store"
+    XDG_CACHE_HOME="/home/agent/.cache" \
+    pnpm_config_store_dir="/home/agent/.cache/pnpm/store"
 
 RUN <<'EOF'
 set -eu
-test -w /tmp/cache/pnpm/store
-test -w /tmp/cache/pnpm/virtual
-test "$(pnpm config get storeDir)" = "/tmp/cache/pnpm/store"
+test -w /home/agent/.cache/pnpm/store
+test -w /home/agent/.cache/pnpm/virtual
+test "$(pnpm config get storeDir)" = "/home/agent/.cache/pnpm/store"
 agy --version
 claude --version
 codex --version

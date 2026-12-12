@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 	"time"
 
@@ -935,6 +936,10 @@ func TestArchivePushScript(t *testing.T) {
 	t.Parallel()
 
 	assert.Contains(t, kopiaPushScript, "--keep-latest=5")
+
+	if goruntime.GOOS == "windows" {
+		t.Skip("POSIX /bin/sh archive script runs in Linux containers only")
+	}
 
 	runPushScript := func(t *testing.T, homeDir string, existingSnapshotsJSON string) (string, string, error) {
 		t.Helper()

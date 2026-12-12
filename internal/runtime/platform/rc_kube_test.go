@@ -267,5 +267,11 @@ func TestLinuxTranscriptReaderUsesImageRCKube(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, pod.Spec.InitContainers)
+	require.Len(t, pod.Spec.Volumes, 1)
+	require.NotNil(t, pod.Spec.Volumes[0].PersistentVolumeClaim)
+	assert.False(t, pod.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly)
+	require.Len(t, pod.Spec.Containers, 1)
+	require.Len(t, pod.Spec.Containers[0].VolumeMounts, 1)
+	assert.True(t, pod.Spec.Containers[0].VolumeMounts[0].ReadOnly)
 	assert.Equal(t, []string{"rc-kube", transcriptCommand, testProcessName}, pod.Spec.Containers[0].Command)
 }

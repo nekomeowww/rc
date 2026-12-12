@@ -39,6 +39,9 @@ func TestResolveOwnsOSPlacement(t *testing.T) {
 	assert.Equal(t, "windows", pod.Spec.NodeSelector[corev1.LabelOSStable])
 	assert.Equal(t, "desktop", pod.Spec.NodeSelector["pool"])
 	assert.False(t, *pod.Spec.AutomountServiceAccountToken)
+	require.Len(t, pod.Spec.Volumes, 1)
+	require.NotNil(t, pod.Spec.Volumes[0].PersistentVolumeClaim)
+	assert.False(t, pod.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly)
 	assert.True(t, pod.Spec.Containers[0].VolumeMounts[0].ReadOnly)
 	assert.Equal(t, []string{windowsExecutable, "transcript", "codex-01"}, pod.Spec.Containers[0].Command)
 }

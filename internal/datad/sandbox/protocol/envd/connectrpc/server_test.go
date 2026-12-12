@@ -139,6 +139,31 @@ func TestEnvdHealthInitAndMTLSRejection(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestEnvdMetricsAndNoActivityTouch(t *testing.T) {
+	t.Parallel()
+
+	baseURL, client, supervisor, _ := startTestEnvdServer(t)
+
+	require.True(t, supervisor.LastActivity().IsZero(), "fresh supervisor should have zero activity")
+
+	resp, err := client.Get(baseURL + "/metrics")
+	require.NoError(t, err)
+
+	defer func() { _ = resp.Body.Close() }()
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, envd.Version, resp.Header.Get(envd.VersionHeader))
+
+	var metrics envdconnectrpc.MetricsResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&metrics))
+
+	assert.Positive(t, metrics.Timestamp)
+	assert.Equal(t, runtime.NumCPU(), metrics.CPUCount)
+	assert.Empty(t, metrics.OOMKills)
+
+	assert.True(t, supervisor.LastActivity().IsZero(), "scraping /metrics must not touch supervisor activity")
+}
+
 func TestEnvdFilesRESTAndFilesystemRPC(t *testing.T) {
 	t.Parallel()
 

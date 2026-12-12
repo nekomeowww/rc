@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"time"
 
 	echootel "github.com/labstack/echo-otel/v5"
@@ -188,14 +189,16 @@ func ServeHTTPListener(
 
 // ActivityMiddleware returns an Echo middleware that stamps versionHeader and
 // keeps the supervisor marked active for the full duration of non-skipped requests.
-func (h *Host) ActivityMiddleware(versionHeader, versionValue, skipPath string) echo.MiddlewareFunc {
+func (h *Host) ActivityMiddleware(versionHeader, versionValue string, skipPaths ...string) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			if versionHeader != "" {
 				c.Response().Header().Set(versionHeader, versionValue)
 			}
 
-			isSkipped := skipPath != "" && c.Request().Method == http.MethodGet && c.Request().URL.Path == skipPath
+			path := c.Request().URL.Path
+			isSkipped := path != "" && c.Request().Method == http.MethodGet && slices.Contains(skipPaths, path)
+
 			if !isSkipped && h.supervisor != nil {
 				end := h.supervisor.BeginActivity()
 				defer end()
@@ -207,18 +210,19 @@ func (h *Host) ActivityMiddleware(versionHeader, versionValue, skipPath string) 
 }
 
 // ActivityMiddleware returns an Echo middleware that stamps versionHeader and
-// touches supervisor before and after requests whose GET path is not skipPath.
-func ActivityMiddleware(supervisor *rckube.Supervisor, versionHeader, versionValue, skipPath string) echo.MiddlewareFunc {
-	return NewHost(supervisor).ActivityMiddleware(versionHeader, versionValue, skipPath)
+// touches supervisor before and after requests whose GET path is not in skipPaths.
+func ActivityMiddleware(supervisor *rckube.Supervisor, versionHeader, versionValue string, skipPaths ...string) echo.MiddlewareFunc {
+	return NewHost(supervisor).ActivityMiddleware(versionHeader, versionValue, skipPaths...)
 }
 
 // OTelMiddleware returns an Echo OpenTelemetry middleware configured with the
-// shared propagator, skipping requests to skipPath when non-empty.
-func OTelMiddleware(skipPath string) echo.MiddlewareFunc {
+// shared propagator, skipping requests whose path is in skipPaths.
+func OTelMiddleware(skipPaths ...string) echo.MiddlewareFunc {
 	return echootel.NewMiddlewareWithConfig(echootel.Config{
 		Propagators: telemetry.Propagator(),
 		Skipper: func(c *echo.Context) bool {
-			return skipPath != "" && c.Request().URL.Path == skipPath
+			path := c.Request().URL.Path
+			return path != "" && slices.Contains(skipPaths, path)
 		},
 	})
 }

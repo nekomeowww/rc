@@ -23,7 +23,7 @@ catalogs:
       version: 7.0.2
     ws:
       specifier: ^8.18.0
-      version: 8.23.1
+      version: 8.23.2
   vitest:
     vitest:
       specifier: ^5.0.0
@@ -53,7 +53,7 @@ importers:
         version: 2.67.1
       ws:
         specifier: 'catalog:'
-        version: 8.23.1
+        version: 8.23.2
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -703,8 +703,8 @@ packages:
     engines: {node: '>=20.11'}
     hasBin: true
 
-  ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+  ws@8.23.2:
+    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -1162,6 +1162,6 @@ snapshots:
 
   why-is-node-running@3.2.1: {}
 
-  ws@8.23.1: {}
+  ws@8.23.2: {}
 
   yallist@5.0.0: {}

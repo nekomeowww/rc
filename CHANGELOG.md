@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.47.0](https://github.com/nekomeowww/rc/compare/v0.46.0...v0.47.0) (2026-12-13)
+
+
+### Features
+
+* **images:** install jq in the Linux workspace runners ([#382](https://github.com/nekomeowww/rc/issues/382)) ([c7b1fa4](https://github.com/nekomeowww/rc/commit/c7b1fa443768700c1e568143657dc89baa8cfb57))
+* **rc-kube:** track managed service lifecycle and restart status ([#379](https://github.com/nekomeowww/rc/issues/379)) ([4d84d5b](https://github.com/nekomeowww/rc/commit/4d84d5b98677abc7788e1c16f70191c77a36c9d0))
+
+
+### Bug Fixes
+
+* **workspaces,datad:** widen start timeout to 1h and track in-flight dataplane activity ([#383](https://github.com/nekomeowww/rc/issues/383)) ([7ac0887](https://github.com/nekomeowww/rc/commit/7ac0887d8ac7af8b89000ced5faedf6c877c4ed7))
+* **workspaces:** harden start metrics, archive recovery, and unschedulable archive toleration ([#384](https://github.com/nekomeowww/rc/issues/384)) ([ea094b5](https://github.com/nekomeowww/rc/commit/ea094b59a4eb996d26e9169c83c1f7630acf4696))
+
 ## [0.46.0](https://github.com/nekomeowww/rc/compare/v0.45.1...v0.46.0) (2026-12-12)
 
 

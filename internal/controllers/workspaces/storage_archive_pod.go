@@ -158,6 +158,30 @@ func effectiveArchivePlacement(workspace *workspacesv1alpha1.Workspace, dockerCf
 	}
 }
 
+func archiveTolerations(base []corev1.Toleration) []corev1.Toleration {
+	unschedulable := corev1.Toleration{
+		Key:      corev1.TaintNodeUnschedulable,
+		Operator: corev1.TolerationOpExists,
+		Effect:   corev1.TaintEffectNoSchedule,
+	}
+
+	out := make([]corev1.Toleration, 0, len(base)+1)
+	hasUnschedulable := false
+
+	for _, tol := range base {
+		out = append(out, tol)
+		if tol.Key == unschedulable.Key && (tol.Effect == "" || tol.Effect == unschedulable.Effect) {
+			hasUnschedulable = true
+		}
+	}
+
+	if !hasUnschedulable {
+		out = append(out, unschedulable)
+	}
+
+	return out
+}
+
 func buildArchiveHoldPod(
 	workspace *workspacesv1alpha1.Workspace,
 	homeClaimName string,
@@ -173,7 +197,7 @@ func buildArchiveHoldPod(
 			TerminationGracePeriodSeconds: &gracePeriod,
 			AutomountServiceAccountToken:  boolPointer(false),
 			NodeSelector:                  placement.NodeSelector,
-			Tolerations:                   placement.Tolerations,
+			Tolerations:                   archiveTolerations(placement.Tolerations),
 			Affinity:                      placement.Affinity,
 			Containers: []corev1.Container{
 				{
@@ -224,7 +248,7 @@ func buildArchivePushJob(
 					RestartPolicy:                corev1.RestartPolicyOnFailure,
 					AutomountServiceAccountToken: boolPointer(false),
 					NodeSelector:                 placement.NodeSelector,
-					Tolerations:                  placement.Tolerations,
+					Tolerations:                  archiveTolerations(placement.Tolerations),
 					Affinity:                     placement.Affinity,
 					Containers: []corev1.Container{
 						{

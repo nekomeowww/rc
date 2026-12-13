@@ -930,6 +930,126 @@ func TestStorageArchiveSuspend(t *testing.T) {
 		assert.Equal(t, metav1.ConditionTrue, storageCond.Status)
 		assert.Equal(t, "Archived", storageCond.Reason)
 	})
+
+	// ROOT CAUSE:
+	//
+	// When a Workspace is in StorageArchive.State == Restoring with a valid
+	// SnapshotID and its incomplete restore PVC is deleted (e.g. node loss or
+	// status-update race after deleting the unrestored PVC), workspace_controller
+	// checked only isStorageArchived(workspace) and reported VolumeClaimLost.
+	//
+	// A Restoring Workspace with a durable S3 SnapshotID must revert to Archived
+	// when Suspended (and recreate the PVC when Running) rather than bricking in
+	// VolumeClaimLost.
+	t.Run("reverts restoring workspace with missing PVC to archived instead of VolumeClaimLost", func(t *testing.T) {
+		t.Parallel()
+
+		archivedAt := metav1.NewTime(now.Add(-2 * time.Hour))
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:      "restoring-missing-pvc-ws",
+			Namespace: testNamespace,
+			UID:       types.UID("uid-restoring-missing-pvc-ws"),
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:        "ubuntu:24.04",
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size:             resource.MustParse("20Gi"),
+					StorageClassName: testArchiveStorageClass,
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						Enabled: true,
+					},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: "workspace-restoring-missing-pvc-ws-home",
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State:      workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
+					SnapshotID: "snap-prior-good",
+					ArchivedAt: &archivedAt,
+				},
+			},
+		}
+
+		credsSecret := &corev1.Secret{
+			Name:      archiveCredsSecretName(workspace),
+			Namespace: testNamespace,
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(workspace, &batchv1.Job{}).
+			WithObjects(sc.DeepCopy(), workspace, credsSecret).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		reconciler := &WorkspaceReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Clock:     clk,
+			StorageArchive: StorageArchiveConfig{
+				ClusterName:        testArchiveCluster,
+				DefaultBucket:      "restoring-archives-bucket",
+				DefaultRegion:      testArchiveRegion,
+				RepoPasswordSecret: "restoring-hmac-secret",
+			},
+			StorageArchiveClient: &fakeStorageArchiveClient{},
+		}
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		require.NoError(t, err)
+
+		updated := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), updated))
+		require.NotNil(t, updated.Status.StorageArchive)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, updated.Status.StorageArchive.State)
+		assert.Equal(t, "snap-prior-good", updated.Status.StorageArchive.SnapshotID)
+
+		storageCond := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageReady)
+		require.NotNil(t, storageCond)
+		assert.Equal(t, metav1.ConditionTrue, storageCond.Status)
+		assert.Equal(t, "Archived", storageCond.Reason)
+	})
+
+	// ROOT CAUSE:
+	//
+	// buildArchivePushJob only copied Workspace tolerations and omitted
+	// node.kubernetes.io/unschedulable:NoSchedule. Cordoning a node with bound
+	// node-local TopoLVM PVCs prevented archive-push Jobs from scheduling onto
+	// that node to drain and archive the volumes to S3.
+	t.Run("archive-push Job tolerates unschedulable nodes", func(t *testing.T) {
+		t.Parallel()
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:      "cordon-archive-ws",
+			Namespace: testNamespace,
+			UID:       types.UID("uid-cordon-archive-ws"),
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image: "ubuntu:24.04",
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size:             resource.MustParse("20Gi"),
+					StorageClassName: testArchiveStorageClass,
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						Enabled: true,
+					},
+				},
+			},
+		}
+
+		cfg := StorageArchiveConfig{
+			ClusterName:   testArchiveCluster,
+			DefaultBucket: "test-bucket",
+			DefaultRegion: testArchiveRegion,
+		}
+		target := cfg.resolveTarget(workspace)
+		job := buildArchivePushJob(workspace, "workspace-cordon-archive-ws-home", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
+
+		assert.Contains(t, job.Spec.Template.Spec.Tolerations, corev1.Toleration{
+			Key:      corev1.TaintNodeUnschedulable,
+			Operator: corev1.TolerationOpExists,
+			Effect:   corev1.TaintEffectNoSchedule,
+		})
+	})
 }
 
 func TestArchivePushScript(t *testing.T) {

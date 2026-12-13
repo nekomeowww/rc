@@ -200,7 +200,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 		hold := buildArchiveHoldPod(ws, "ws-4-home", StorageArchiveConfig{}, placement)
 		assert.Equal(t, "kvm", hold.Spec.NodeSelector["example.com/pool"])
-		assert.Equal(t, placement.Tolerations, hold.Spec.Tolerations)
+		assert.Equal(t, archiveTolerations(placement.Tolerations), hold.Spec.Tolerations)
 		assert.Nil(t, hold.Spec.RuntimeClassName, "Hold Pod stays on default container runtime")
 	})
 }

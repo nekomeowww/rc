@@ -36,12 +36,14 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 			return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "RuntimePodConflict", "A Pod with the Workspace runtime name exists but is not owned by this Workspace")
 		}
 
-		err := r.Delete(ctx, pod)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("delete suspended Workspace runtime Pod: %w", err)
-		}
+		if pod.DeletionTimestamp.IsZero() {
+			err := r.Delete(ctx, pod)
+			if err != nil && !errors.IsNotFound(err) {
+				return ctrl.Result{}, fmt.Errorf("delete suspended Workspace runtime Pod: %w", err)
+			}
 
-		logf.FromContext(ctx).Info("Deleted Workspace runtime Pod", "name", pod.Name)
+			logf.FromContext(ctx).Info("Deleted Workspace runtime Pod", "name", pod.Name)
+		}
 
 		return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "Stopping", "Workspace runtime Pod is stopping")
 	} else if !errors.IsNotFound(err) {

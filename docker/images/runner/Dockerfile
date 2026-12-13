@@ -53,7 +53,7 @@ LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
 RUN bash -eu <<'EOF'
 packages=(
   # Core CLI, shell, archive, and process utilities
-  bash btop ca-certificates curl git git-lfs gzip htop
+  bash btop ca-certificates curl git git-lfs gzip htop jq
   openssh-client openssh-sftp-server procps ripgrep sudo tar tini tmux
   unzip vim wget xz-utils zip
 

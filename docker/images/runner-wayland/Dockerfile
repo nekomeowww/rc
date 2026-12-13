@@ -102,7 +102,7 @@ COPY --from=node-runtime /usr/local/ /usr/local/
 RUN bash -eu <<'EOF'
 packages=(
   # Core CLI, shell, archive, and process utilities
-  bash btop ca-certificates curl git git-lfs gzip htop
+  bash btop ca-certificates curl git git-lfs gzip htop jq
   openssh-client openssh-sftp-server procps ripgrep sudo tar tmux
   unzip wget xz-utils zip
 

@@ -72,7 +72,7 @@ func TestIdleDeadlineKeepsALongerIdleTimeoutWhileStarting(t *testing.T) {
 	workspace := &workspacesv1alpha1.Workspace{
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
-			IdleTimeout:  &metav1.Duration{Duration: time.Hour},
+			IdleTimeout:  &metav1.Duration{Duration: 2 * time.Hour},
 		},
 		Status: workspacesv1alpha1.WorkspaceStatus{
 			LastActivityTime: &metav1.Time{Time: created},
@@ -81,5 +81,5 @@ func TestIdleDeadlineKeepsALongerIdleTimeoutWhileStarting(t *testing.T) {
 
 	deadlines := lifecycleDeadlines(workspace, workspaceProcesses{})
 	require.NotNil(t, deadlines.idleSuspendAt)
-	assert.Equal(t, created.Add(time.Hour), *deadlines.idleSuspendAt)
+	assert.Equal(t, created.Add(2*time.Hour), *deadlines.idleSuspendAt)
 }

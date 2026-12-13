@@ -27,6 +27,7 @@ import (
 	charmssh "charm.land/ssh"
 	"github.com/sourcegraph/conc/panics"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
+	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/nekomeowww/rc/internal/datad/sandbox"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
@@ -173,7 +174,7 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 		},
 		ChannelHandlers: map[string]charmssh.ChannelHandler{
 			"session":      charmssh.DefaultSessionHandler,
-			"direct-tcpip": charmssh.DirectTCPIPHandler,
+			"direct-tcpip": s.handleDirectTCPIP,
 		},
 		SubsystemHandlers: map[string]charmssh.SubsystemHandler{
 			"sftp": func(sess charmssh.Session) {
@@ -213,6 +214,53 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)
+	}
+
+	return nil
+}
+
+func (s *Server) handleDirectTCPIP(srv *charmssh.Server, conn *gossh.ServerConn, newChan gossh.NewChannel, ctx charmssh.Context) {
+	if s.supervisor == nil {
+		charmssh.DirectTCPIPHandler(srv, conn, newChan, ctx)
+		return
+	}
+
+	charmssh.DirectTCPIPHandler(srv, conn, activityNewChannel{
+		NewChannel: newChan,
+		supervisor: s.supervisor,
+	}, ctx)
+}
+
+type activityNewChannel struct {
+	gossh.NewChannel
+
+	supervisor *rckube.Supervisor
+}
+
+func (c activityNewChannel) Accept() (gossh.Channel, <-chan *gossh.Request, error) {
+	ch, reqs, err := c.NewChannel.Accept()
+	if err != nil {
+		return nil, nil, fmt.Errorf("accept direct-tcpip channel: %w", err)
+	}
+
+	return activityChannel{
+		Channel: ch,
+		end:     c.supervisor.BeginActivity(),
+	}, reqs, nil
+}
+
+type activityChannel struct {
+	gossh.Channel
+
+	end func()
+}
+
+func (c activityChannel) Close() error {
+	c.end()
+
+	err := c.Channel.Close()
+	if err != nil {
+		return fmt.Errorf("close direct-tcpip channel: %w", err)
 	}
 
 	return nil

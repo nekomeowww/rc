@@ -19,7 +19,6 @@ package datadssh
 import (
 	"errors"
 	"io"
-	"time"
 
 	charmssh "charm.land/ssh"
 	"github.com/pkg/sftp"
@@ -27,8 +26,8 @@ import (
 
 func (s *Server) handleSFTP(sess charmssh.Session) {
 	if s.supervisor != nil {
-		s.supervisor.Touch(time.Now())
-		defer s.supervisor.Touch(time.Now())
+		end := s.supervisor.BeginActivity()
+		defer end()
 	}
 
 	opts := []sftp.ServerOption{}

@@ -187,7 +187,7 @@ func ServeHTTPListener(
 }
 
 // ActivityMiddleware returns an Echo middleware that stamps versionHeader and
-// touches the supervisor before and after non-skipped requests.
+// keeps the supervisor marked active for the full duration of non-skipped requests.
 func (h *Host) ActivityMiddleware(versionHeader, versionValue, skipPath string) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
@@ -197,11 +197,8 @@ func (h *Host) ActivityMiddleware(versionHeader, versionValue, skipPath string) 
 
 			isSkipped := skipPath != "" && c.Request().Method == http.MethodGet && c.Request().URL.Path == skipPath
 			if !isSkipped && h.supervisor != nil {
-				h.supervisor.Touch(time.Now())
-
-				defer func() {
-					h.supervisor.Touch(time.Now())
-				}()
+				end := h.supervisor.BeginActivity()
+				defer end()
 			}
 
 			return next(c)

@@ -139,6 +139,10 @@ type Supervisor struct {
 	// started work. It lives only in memory: a new runtime is fresh activity
 	// to the controller anyway.
 	lastActivity atomic.Int64
+	// activeActivities counts in-flight operations (streaming HTTP/RPC calls,
+	// SFTP sessions, SSH port forwards) that should keep the runtime active
+	// even when no Data Plane child process is running.
+	activeActivities atomic.Int64
 
 	mu           sync.RWMutex
 	shuttingDown bool
@@ -213,11 +217,29 @@ func (supervisor *Supervisor) Touch(now time.Time) {
 	}
 }
 
+// BeginActivity marks an in-flight runtime operation (such as a streaming
+// request, SFTP session, or SSH port forward) as active until the returned
+// release function is called. The release function is idempotent.
+func (supervisor *Supervisor) BeginActivity() func() {
+	supervisor.activeActivities.Add(1)
+	supervisor.Touch(time.Now())
+
+	var once sync.Once
+
+	return func() {
+		once.Do(func() {
+			supervisor.Touch(time.Now())
+			supervisor.activeActivities.Add(-1)
+		})
+	}
+}
+
 // LastActivity returns the last recorded activity, or the zero time when
 // nothing was recorded since the supervisor started. While any Data Plane
-// process is running, it reports the current time so idle suspension waits.
+// process or in-flight activity is running, it reports the current time so
+// idle suspension waits.
 func (supervisor *Supervisor) LastActivity() time.Time {
-	if supervisor.hasRunningDataPlaneProcess() {
+	if supervisor.hasRunningDataPlaneProcess() || supervisor.activeActivities.Load() > 0 {
 		now := time.Now()
 		supervisor.Touch(now)
 

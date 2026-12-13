@@ -181,6 +181,58 @@ func TestActivityMiddleware(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "1.0.0", rec.Header().Get("X-Protocol-Version"))
 	assert.True(t, supervisor.LastActivity().After(initial), "non-skipped request should touch supervisor activity")
+
+	t.Run("InFlightRequestKeepsActivityAdvancing", func(t *testing.T) {
+		t.Parallel()
+
+		streamTmp := t.TempDir()
+		streamSupervisor := rckube.NewSupervisor(
+			filepath.Join(streamTmp, "state"),
+			2*time.Second,
+			rckube.WithRoots(filepath.Join(streamTmp, "home"), filepath.Join(streamTmp, "workspace"), filepath.Join(streamTmp, "run")),
+		)
+		t.Cleanup(streamSupervisor.Shutdown)
+
+		streamEcho := echo.New()
+		streamEcho.Use(sandbox.ActivityMiddleware(streamSupervisor, "X-Protocol-Version", "1.0.0", "/health"))
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan struct{})
+
+		streamEcho.GET("/stream", func(c *echo.Context) error {
+			close(started)
+			<-release
+
+			return c.NoContent(http.StatusOK)
+		})
+
+		go func() {
+			defer close(done)
+
+			streamRec := httptest.NewRecorder()
+			streamEcho.ServeHTTP(streamRec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/stream", nil))
+			assert.Equal(t, http.StatusOK, streamRec.Code)
+		}()
+
+		<-started
+
+		first := streamSupervisor.LastActivity()
+
+		time.Sleep(10 * time.Millisecond)
+
+		second := streamSupervisor.LastActivity()
+		assert.True(t, second.After(first), "in-flight request should keep advancing supervisor activity")
+
+		close(release)
+		<-done
+
+		settled := streamSupervisor.LastActivity()
+
+		time.Sleep(10 * time.Millisecond)
+
+		assert.Equal(t, settled, streamSupervisor.LastActivity(), "activity should stop advancing after request ends")
+	})
 }
 
 func TestRuntimeEnv(t *testing.T) {

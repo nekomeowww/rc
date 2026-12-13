@@ -198,7 +198,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		require.Len(t, placement.Tolerations, 1)
 		assert.Equal(t, testKVMKey, placement.Tolerations[0].Key)
 
-		hold := buildArchiveHoldPod(ws, "ws-4-home", StorageArchiveConfig{}, placement)
+		hold := buildArchiveHoldPod(ws, "ws-4-home", false, StorageArchiveConfig{}, placement)
 		assert.Equal(t, "kvm", hold.Spec.NodeSelector["example.com/pool"])
 		assert.Equal(t, archiveTolerations(placement.Tolerations), hold.Spec.Tolerations)
 		assert.Nil(t, hold.Spec.RuntimeClassName, "Hold Pod stays on default container runtime")

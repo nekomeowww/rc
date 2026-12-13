@@ -135,6 +135,7 @@ type resolvedWorkspace struct {
 	homeClaimName         string
 	homeClaimMissing      bool
 	homeClaimUnbound      bool
+	homeBlockVolume       bool
 	restoreArchive        *archiveRestorePlan
 	storageArchiveStatus  *workspacesv1alpha1.WorkspaceStorageArchiveStatus
 	volumeMounts          []corev1.VolumeMount
@@ -408,6 +409,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 
 			resolved.homeClaimUnbound = home.Status.Phase != corev1.ClaimBound
+			resolved.homeBlockVolume = home.Spec.VolumeMode != nil && *home.Spec.VolumeMode == corev1.PersistentVolumeBlock
 
 			// A home holds the Home environment it was created from, so another
 			// Home environment cannot take it over.
@@ -1628,8 +1630,9 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		Docker:      resolved.docker,
 		// The home of a Workspace that received its Home environment as an
 		// image starts empty, not as a clone.
-		SeedHome:       resolved.materialization == workspacesv1alpha1.EnvironmentMaterializationImage,
-		ActivationFile: resolved.activationFile,
+		SeedHome:        resolved.materialization == workspacesv1alpha1.EnvironmentMaterializationImage,
+		HomeBlockVolume: resolved.homeBlockVolume,
+		ActivationFile:  resolved.activationFile,
 	})
 	if err != nil {
 		return nil, err

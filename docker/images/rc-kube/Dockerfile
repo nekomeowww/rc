@@ -69,12 +69,17 @@ rm -f /tmp/tini
 EOF
 
 # ------------------------------------------------------------------------------
-# Stage 3: Final scratch rc-kube image
+# Stage 3: Final rc-kube image
 # ------------------------------------------------------------------------------
-FROM scratch AS rc-kube
+# Alpine with e2fsprogs and util-linux-misc lets rc-kube mount-block format,
+# resize, and mount Block-mode PVCs (virtio-blk under Kata and archive Jobs)
+# regardless of what tools the Workspace image ships.
+FROM alpine:3.21 AS rc-kube
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="rc-kube"
+
+RUN apk add --no-cache e2fsprogs e2fsprogs-extra util-linux-misc
 
 COPY --from=builder /out/rc-kube /usr/local/bin/rc-kube
 COPY --from=tini-downloader /out/tini /usr/local/bin/tini

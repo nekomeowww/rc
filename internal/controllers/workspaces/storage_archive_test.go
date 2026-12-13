@@ -29,6 +29,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/podvolume"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 const (
@@ -501,7 +503,7 @@ func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
 		endpoint: "http://s3.example.com:9000/",
 	}
 
-	job := buildArchivePushJob(workspace, "workspace-env-ws-home", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
+	job := buildArchivePushJob(workspace, "workspace-env-ws-home", false, "rc-kube:latest", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
 	require.NotNil(t, job.Spec.ActiveDeadlineSeconds)
 	assert.Equal(t, archiveJobActiveDeadlineSeconds, *job.Spec.ActiveDeadlineSeconds)
 
@@ -552,7 +554,7 @@ func TestArchiveHelperPodsKeepPVCRWAndMountRO(t *testing.T) {
 	t.Run("ArchiveHoldPod", func(t *testing.T) {
 		t.Parallel()
 
-		hold := buildArchiveHoldPod(workspace, homeClaim, cfg, placement)
+		hold := buildArchiveHoldPod(workspace, homeClaim, false, cfg, placement)
 		require.Len(t, hold.Spec.Volumes, 1)
 		require.NotNil(t, hold.Spec.Volumes[0].PersistentVolumeClaim)
 		assert.Equal(t, homeClaim, hold.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
@@ -572,7 +574,7 @@ func TestArchiveHelperPodsKeepPVCRWAndMountRO(t *testing.T) {
 			prefix: "cluster/ns/ro-test-ws",
 		}
 
-		job := buildArchivePushJob(workspace, homeClaim, cfg, target, placement)
+		job := buildArchivePushJob(workspace, homeClaim, false, "rc-kube:latest", cfg, target, placement)
 		podSpec := job.Spec.Template.Spec
 		require.Len(t, podSpec.Volumes, 1)
 		require.NotNil(t, podSpec.Volumes[0].PersistentVolumeClaim)
@@ -1042,7 +1044,7 @@ func TestStorageArchiveSuspend(t *testing.T) {
 			DefaultRegion: testArchiveRegion,
 		}
 		target := cfg.resolveTarget(workspace)
-		job := buildArchivePushJob(workspace, "workspace-cordon-archive-ws-home", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
+		job := buildArchivePushJob(workspace, "workspace-cordon-archive-ws-home", false, "rc-kube:latest", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
 
 		assert.Contains(t, job.Spec.Template.Spec.Tolerations, corev1.Toleration{
 			Key:      corev1.TaintNodeUnschedulable,
@@ -1129,5 +1131,84 @@ exit 0
 		require.NoError(t, err)
 		assert.Contains(t, kopiaLog, "snapshot create")
 		assert.NotContains(t, kopiaLog, "snapshot list")
+	})
+}
+
+func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
+	t.Parallel()
+
+	workspace := &workspacesv1alpha1.Workspace{
+		Name:      "block-ws",
+		Namespace: testNamespace,
+	}
+	homeClaim := "workspace-block-ws-home"
+	cfg := StorageArchiveConfig{}
+	placement := effectiveArchivePlacement(workspace, DockerConfig{})
+	target := archiveTarget{
+		bucket:     "block-bucket",
+		region:     testArchiveRegion,
+		prefix:     "cluster/ns/block-ws",
+		snapshotID: "snap-block-1",
+	}
+
+	expectedBlock := podvolume.BlockMount{Name: archiveHomeVolumeName, PVCVolumeName: archiveHomeVolumeName}
+
+	t.Run("ArchiveHoldPodUsesBlockDevice", func(t *testing.T) {
+		t.Parallel()
+
+		hold := buildArchiveHoldPod(workspace, homeClaim, true, cfg, placement)
+		require.Len(t, hold.Spec.Containers, 1)
+		assert.Empty(t, hold.Spec.Containers[0].VolumeMounts)
+		require.Len(t, hold.Spec.Containers[0].VolumeDevices, 1)
+		assert.Equal(t, archiveHomeVolumeName, hold.Spec.Containers[0].VolumeDevices[0].Name)
+		assert.Equal(t, expectedBlock.DevicePath(), hold.Spec.Containers[0].VolumeDevices[0].DevicePath)
+	})
+
+	t.Run("ArchivePushJobUsesMountHomeReadOnly", func(t *testing.T) {
+		t.Parallel()
+
+		job := buildArchivePushJob(workspace, homeClaim, true, "rc-kube:latest", cfg, target, placement)
+		spec := job.Spec.Template.Spec
+		require.Len(t, spec.InitContainers, 1)
+		assert.Equal(t, expectedBlock.ContainerName(), spec.InitContainers[0].Name)
+		assert.Contains(t, spec.InitContainers[0].Args, "--read-only")
+		require.Len(t, spec.Containers, 1)
+		require.Len(t, spec.Containers[0].VolumeMounts, 1)
+		assert.Equal(t, expectedBlock.BridgeVolumeName(), spec.Containers[0].VolumeMounts[0].Name)
+		assert.True(t, spec.Containers[0].VolumeMounts[0].ReadOnly)
+	})
+
+	t.Run("ArchiveRestoreInitContainerFollowsMountHome", func(t *testing.T) {
+		t.Parallel()
+
+		pod := &corev1.Pod{
+			Spec: corev1.PodSpec{
+				InitContainers: []corev1.Container{
+					{Name: rcplatform.RCKubeInstallContainerName},
+					{Name: expectedBlock.ContainerName()},
+					{Name: rcplatform.SeedHomeContainerName},
+				},
+			},
+		}
+
+		injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
+			target:          target,
+			secretName:      archiveCredsSecretName(workspace),
+			kopiaImage:      defaultArchiveKopiaImage,
+			homeBlockVolume: true,
+		})
+
+		require.Len(t, pod.Spec.InitContainers, 4)
+		assert.Equal(t, rcplatform.RCKubeInstallContainerName, pod.Spec.InitContainers[0].Name)
+		assert.Equal(t, expectedBlock.ContainerName(), pod.Spec.InitContainers[1].Name)
+		assert.Equal(t, archiveRestoreInitName, pod.Spec.InitContainers[2].Name)
+		assert.Equal(t, rcplatform.SeedHomeContainerName, pod.Spec.InitContainers[3].Name)
+
+		restore := pod.Spec.InitContainers[2]
+		require.Len(t, restore.VolumeMounts, 1)
+		assert.Equal(t, expectedBlock.BridgeVolumeName(), restore.VolumeMounts[0].Name)
+		assert.Equal(t, runtimeBlockHomeParentPath, restore.VolumeMounts[0].MountPath)
+		require.NotNil(t, restore.VolumeMounts[0].MountPropagation)
+		assert.Equal(t, corev1.MountPropagationHostToContainer, *restore.VolumeMounts[0].MountPropagation)
 	})
 }

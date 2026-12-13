@@ -163,9 +163,10 @@ func (t archiveTarget) normalizedEndpoint() (string, bool) {
 }
 
 type archiveRestorePlan struct {
-	target     archiveTarget
-	secretName string
-	kopiaImage string
+	target          archiveTarget
+	secretName      string
+	kopiaImage      string
+	homeBlockVolume bool
 }
 
 func (c StorageArchiveConfig) kopiaImage() string {
@@ -438,7 +439,7 @@ func (r *WorkspaceReconciler) reconcileWarmSuspend(
 	resolved *resolvedWorkspace,
 	remaining time.Duration,
 ) (ctrl.Result, error) {
-	err := r.ensureArchiveHoldPod(ctx, workspace, resolved.homeClaimName)
+	err := r.ensureArchiveHoldPod(ctx, workspace, resolved.homeClaimName, resolved.homeBlockVolume)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -543,7 +544,7 @@ func (r *WorkspaceReconciler) startArchivePushJob(
 		return ctrl.Result{}, err
 	}
 
-	job := buildArchivePushJob(workspace, resolved.homeClaimName, r.StorageArchive, target, effectiveArchivePlacement(workspace, r.Docker))
+	job := buildArchivePushJob(workspace, resolved.homeClaimName, resolved.homeBlockVolume, resolved.rcKubeImage, r.StorageArchive, target, effectiveArchivePlacement(workspace, r.Docker))
 
 	err = controllerutil.SetControllerReference(workspace, job, r.Scheme)
 	if err != nil {
@@ -629,7 +630,7 @@ func (r *WorkspaceReconciler) failArchiveJob(
 		return ctrl.Result{}, err
 	}
 
-	err = r.ensureArchiveHoldPod(ctx, workspace, resolved.homeClaimName)
+	err = r.ensureArchiveHoldPod(ctx, workspace, resolved.homeClaimName, resolved.homeBlockVolume)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("restore archive hold Pod after failed archive Job: %w", err)
 	}
@@ -642,7 +643,7 @@ func (r *WorkspaceReconciler) failArchiveJob(
 	return ctrl.Result{RequeueAfter: 30 * time.Second}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "ArchiveFailed", resolved.storageArchiveStatus.LastError)
 }
 
-func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspace *workspacesv1alpha1.Workspace, homeClaimName string) error {
+func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspace *workspacesv1alpha1.Workspace, homeClaimName string, homeBlockVolume bool) error {
 	if homeClaimName == "" {
 		return nil
 	}
@@ -657,7 +658,7 @@ func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspac
 		return fmt.Errorf("get archive hold Pod: %w", err)
 	}
 
-	hold := buildArchiveHoldPod(workspace, homeClaimName, r.StorageArchive, effectiveArchivePlacement(workspace, r.Docker))
+	hold := buildArchiveHoldPod(workspace, homeClaimName, homeBlockVolume, r.StorageArchive, effectiveArchivePlacement(workspace, r.Docker))
 
 	err = controllerutil.SetControllerReference(workspace, hold, r.Scheme)
 	if err != nil {
@@ -843,9 +844,10 @@ func (r *WorkspaceReconciler) prepareArchiveRestore(
 	}
 
 	resolved.restoreArchive = &archiveRestorePlan{
-		target:     target,
-		secretName: archiveCredsSecretName(workspace),
-		kopiaImage: r.StorageArchive.kopiaImage(),
+		target:          target,
+		secretName:      archiveCredsSecretName(workspace),
+		kopiaImage:      r.StorageArchive.kopiaImage(),
+		homeBlockVolume: resolved.homeBlockVolume,
 	}
 	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 		State:      workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,

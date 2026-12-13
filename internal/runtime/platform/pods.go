@@ -16,6 +16,7 @@ import (
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
+	"github.com/nekomeowww/rc/internal/podvolume"
 	"github.com/nekomeowww/rc/pkg/needy"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
@@ -137,7 +138,21 @@ const seedHomeMountPath = "/mnt/rc/seed-home"
 
 // seedHome returns the init container that seeds the home volume from the
 // home of image once; rc-kube env seed records that in the volume.
-func (runtime Runtime) seedHome(image string, rcKubeMount corev1.VolumeMount) corev1.Container {
+func (runtime Runtime) seedHome(image string, rcKubeMount corev1.VolumeMount, homeBlock *podvolume.BlockMount) corev1.Container {
+	targetDir := seedHomeMountPath
+	homeMount := corev1.VolumeMount{
+		Name:      homeVolumeName,
+		MountPath: seedHomeMountPath,
+	}
+
+	if homeBlock != nil {
+		// Mount the shared Bidirectional parent at seedHomeMountPath so the
+		// ext4 filesystem mounted at <parent>/<base> is visible without
+		// shadowing the image's /home/agent source directory.
+		homeMount = homeBlock.ConsumerMountAt(seedHomeMountPath, false)
+		targetDir = path.Join(seedHomeMountPath, path.Base(runtime.layout.home))
+	}
+
 	return corev1.Container{
 		Name:  SeedHomeContainerName,
 		Image: image,
@@ -148,13 +163,10 @@ func (runtime Runtime) seedHome(image string, rcKubeMount corev1.VolumeMount) co
 			"--" + processruntime.EnvSeedSourceFlag,
 			runtime.layout.home,
 			"--" + processruntime.EnvSeedTargetFlag,
-			seedHomeMountPath,
+			targetDir,
 		},
 		VolumeMounts: []corev1.VolumeMount{
-			{
-				Name:      homeVolumeName,
-				MountPath: seedHomeMountPath,
-			},
+			homeMount,
 			rcKubeMount,
 		},
 		SecurityContext: ContainerSecurityContext(runtime.os),
@@ -203,7 +215,7 @@ func homeMountParentDirs(homeDir string, mounts []corev1.VolumeMount) []string {
 	return slices.Compact(dirs)
 }
 
-func (runtime Runtime) prepareHomeMounts(image string, dirs []string) corev1.Container {
+func (runtime Runtime) prepareHomeMounts(image string, dirs []string, homeMount corev1.VolumeMount) corev1.Container {
 	command := make([]string, 0, len(dirs)+3)
 	command = append(command, "mkdir", "-p", "--")
 	command = append(command, dirs...)
@@ -213,10 +225,7 @@ func (runtime Runtime) prepareHomeMounts(image string, dirs []string) corev1.Con
 		Image:   image,
 		Command: command,
 		VolumeMounts: []corev1.VolumeMount{
-			{
-				Name:      homeVolumeName,
-				MountPath: runtime.MountPath(runtime.layout.home),
-			},
+			homeMount,
 		},
 		SecurityContext: ContainerSecurityContext(runtime.os),
 	}
@@ -274,6 +283,10 @@ type WorkspacePodIntent struct {
 	// first start of a Linux runtime, for a home that does not come from a
 	// cloned volume.
 	SeedHome bool
+	// HomeBlockVolume attaches the home PVC as a raw block device (virtio-blk
+	// under Kata) and mounts ext4 inside the Pod via a mount-home Native
+	// Sidecar, avoiding virtiofs small-file overhead. Linux only.
+	HomeBlockVolume bool
 }
 
 // WorkspaceDataPlanePodConfig configures the in-Pod mTLS Data Plane listeners
@@ -388,6 +401,8 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		rcKubeMounts   []corev1.VolumeMount
 	)
 
+	homeMount := corev1.VolumeMount{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)}
+
 	if runtime.os == corev1.Linux {
 		install, volume, mount, err := rcKubeInjection(intent.RCKubeImage)
 		if err != nil {
@@ -398,8 +413,27 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		volumes = append(volumes, volume)
 
 		rcKubeMounts = append(rcKubeMounts, mount)
+
+		var homeBlock *podvolume.BlockMount
+
+		if intent.HomeBlockVolume {
+			bm := podvolume.BlockMount{
+				Name:          homeVolumeName,
+				PVCVolumeName: homeVolumeName,
+				MountPath:     runtime.MountPath(runtime.layout.home),
+				RCKubeImage:   intent.RCKubeImage,
+				UID:           AgentUserID,
+				GID:           AgentUserID,
+			}
+			homeBlock = &bm
+			mountHomeSidecar, homeMountVolume := bm.Sidecar()
+			initContainers = append(initContainers, mountHomeSidecar)
+			volumes = append(volumes, homeMountVolume)
+			homeMount = bm.ConsumerMount(false)
+		}
+
 		if intent.SeedHome {
-			initContainers = append(initContainers, runtime.seedHome(intent.Image, mount))
+			initContainers = append(initContainers, runtime.seedHome(intent.Image, mount, homeBlock))
 		}
 
 		if intent.NeedyImage != "" {
@@ -410,12 +444,12 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		}
 
 		if dirs := homeMountParentDirs(runtime.layout.home, intent.AdditionalMounts); len(dirs) > 0 {
-			initContainers = append(initContainers, runtime.prepareHomeMounts(intent.Image, dirs))
+			initContainers = append(initContainers, runtime.prepareHomeMounts(intent.Image, dirs, homeMount))
 		}
 	}
 
 	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+5)
-	mounts = append(mounts, corev1.VolumeMount{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)})
+	mounts = append(mounts, homeMount)
 
 	if intent.HotMountRoot != "" {
 		propagation := corev1.MountPropagationHostToContainer

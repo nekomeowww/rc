@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/nekomeowww/rc/internal/podvolume"
 )
 
 func TestWorkspacePodHomeBlockVolume(t *testing.T) {
@@ -31,7 +33,9 @@ func TestWorkspacePodHomeBlockVolume(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Verify rc-home-mount guest tmpfs volume exists alongside home PVC volume.
+	expectedBlock := podvolume.BlockMount{Name: homeVolumeName, PVCVolumeName: homeVolumeName, MountPath: "/home/agent"}
+
+	// Verify rc-mount-home guest tmpfs volume exists alongside home PVC volume.
 	var hasHomePVC, hasHomeMount bool
 
 	for _, v := range pod.Spec.Volumes {
@@ -39,27 +43,27 @@ func TestWorkspacePodHomeBlockVolume(t *testing.T) {
 			hasHomePVC = true
 		}
 
-		if v.Name == HomeMountVolumeName && v.EmptyDir != nil && v.EmptyDir.Medium == corev1.StorageMediumMemory {
+		if v.Name == expectedBlock.BridgeVolumeName() && v.EmptyDir != nil && v.EmptyDir.Medium == corev1.StorageMediumMemory {
 			hasHomeMount = true
 		}
 	}
 
 	assert.True(t, hasHomePVC, "home PVC volume should be attached")
-	assert.True(t, hasHomeMount, "guest tmpfs rc-home-mount volume should be attached")
+	assert.True(t, hasHomeMount, "guest tmpfs bridge volume should be attached")
 
 	// Verify mount-home native sidecar runs after rc-kube-install and before seed-home and prepare-home-mounts.
 	require.GreaterOrEqual(t, len(pod.Spec.InitContainers), 4)
 	assert.Equal(t, RCKubeInstallContainerName, pod.Spec.InitContainers[0].Name)
 	mountHome := pod.Spec.InitContainers[1]
-	assert.Equal(t, MountHomeContainerName, mountHome.Name)
+	assert.Equal(t, expectedBlock.ContainerName(), mountHome.Name)
 	require.NotNil(t, mountHome.RestartPolicy)
 	assert.Equal(t, corev1.ContainerRestartPolicyAlways, *mountHome.RestartPolicy)
 	assert.Equal(t, "rc-kube:latest", mountHome.Image)
 	require.Len(t, mountHome.VolumeDevices, 1)
 	assert.Equal(t, homeVolumeName, mountHome.VolumeDevices[0].Name)
-	assert.Equal(t, HomeBlockDevicePath, mountHome.VolumeDevices[0].DevicePath)
+	assert.Equal(t, expectedBlock.DevicePath(), mountHome.VolumeDevices[0].DevicePath)
 	require.Len(t, mountHome.VolumeMounts, 1)
-	assert.Equal(t, HomeMountVolumeName, mountHome.VolumeMounts[0].Name)
+	assert.Equal(t, expectedBlock.BridgeVolumeName(), mountHome.VolumeMounts[0].Name)
 	assert.Equal(t, "/home", mountHome.VolumeMounts[0].MountPath)
 	require.NotNil(t, mountHome.VolumeMounts[0].MountPropagation)
 	assert.Equal(t, corev1.MountPropagationBidirectional, *mountHome.VolumeMounts[0].MountPropagation)
@@ -71,10 +75,10 @@ func TestWorkspacePodHomeBlockVolume(t *testing.T) {
 	require.NotNil(t, seed.VolumeMounts[0].MountPropagation)
 	assert.Equal(t, corev1.MountPropagationHostToContainer, *seed.VolumeMounts[0].MountPropagation)
 
-	// Verify main runtime container mounts rc-home-mount at /home with HostToContainer (and remains non-privileged).
+	// Verify main runtime container mounts bridge volume at /home with HostToContainer (and remains non-privileged).
 	require.Len(t, pod.Spec.Containers, 1)
 	main := pod.Spec.Containers[0]
-	assert.Equal(t, HomeMountVolumeName, main.VolumeMounts[0].Name)
+	assert.Equal(t, expectedBlock.BridgeVolumeName(), main.VolumeMounts[0].Name)
 	assert.Equal(t, "/home", main.VolumeMounts[0].MountPath)
 	require.NotNil(t, main.VolumeMounts[0].MountPropagation)
 	assert.Equal(t, corev1.MountPropagationHostToContainer, *main.VolumeMounts[0].MountPropagation)

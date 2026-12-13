@@ -81,7 +81,7 @@ func NewCommand() *cobra.Command {
 		newEnvCommand(),
 		NewEnvaCommand(),
 		newDockerLazyCommand(),
-		newMountHomeCommand(),
+		newMountBlockCommand(),
 	)
 
 	return root

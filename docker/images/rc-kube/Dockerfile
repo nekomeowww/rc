@@ -71,9 +71,9 @@ EOF
 # ------------------------------------------------------------------------------
 # Stage 3: Final rc-kube image
 # ------------------------------------------------------------------------------
-# Alpine with e2fsprogs and util-linux-misc lets rc-kube mount-home format,
-# resize, and mount Block-mode home PVCs (virtio-blk under Kata and runc
-# archive/restore Jobs) regardless of what tools the Workspace image ships.
+# Alpine with e2fsprogs and util-linux-misc lets rc-kube mount-block format,
+# resize, and mount Block-mode PVCs (virtio-blk under Kata and archive Jobs)
+# regardless of what tools the Workspace image ships.
 FROM alpine:3.21 AS rc-kube
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \

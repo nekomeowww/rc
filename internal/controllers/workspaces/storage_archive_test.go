@@ -29,6 +29,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
@@ -1150,6 +1151,8 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 		snapshotID: "snap-block-1",
 	}
 
+	expectedBlock := podvolume.BlockMount{Name: archiveHomeVolumeName, PVCVolumeName: archiveHomeVolumeName}
+
 	t.Run("ArchiveHoldPodUsesBlockDevice", func(t *testing.T) {
 		t.Parallel()
 
@@ -1158,7 +1161,7 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 		assert.Empty(t, hold.Spec.Containers[0].VolumeMounts)
 		require.Len(t, hold.Spec.Containers[0].VolumeDevices, 1)
 		assert.Equal(t, archiveHomeVolumeName, hold.Spec.Containers[0].VolumeDevices[0].Name)
-		assert.Equal(t, rcplatform.HomeBlockDevicePath, hold.Spec.Containers[0].VolumeDevices[0].DevicePath)
+		assert.Equal(t, expectedBlock.DevicePath(), hold.Spec.Containers[0].VolumeDevices[0].DevicePath)
 	})
 
 	t.Run("ArchivePushJobUsesMountHomeReadOnly", func(t *testing.T) {
@@ -1167,11 +1170,11 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 		job := buildArchivePushJob(workspace, homeClaim, true, "rc-kube:latest", cfg, target, placement)
 		spec := job.Spec.Template.Spec
 		require.Len(t, spec.InitContainers, 1)
-		assert.Equal(t, rcplatform.MountHomeContainerName, spec.InitContainers[0].Name)
+		assert.Equal(t, expectedBlock.ContainerName(), spec.InitContainers[0].Name)
 		assert.Contains(t, spec.InitContainers[0].Args, "--read-only")
 		require.Len(t, spec.Containers, 1)
 		require.Len(t, spec.Containers[0].VolumeMounts, 1)
-		assert.Equal(t, rcplatform.HomeMountVolumeName, spec.Containers[0].VolumeMounts[0].Name)
+		assert.Equal(t, expectedBlock.BridgeVolumeName(), spec.Containers[0].VolumeMounts[0].Name)
 		assert.True(t, spec.Containers[0].VolumeMounts[0].ReadOnly)
 	})
 
@@ -1182,7 +1185,7 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 			Spec: corev1.PodSpec{
 				InitContainers: []corev1.Container{
 					{Name: rcplatform.RCKubeInstallContainerName},
-					{Name: rcplatform.MountHomeContainerName},
+					{Name: expectedBlock.ContainerName()},
 					{Name: rcplatform.SeedHomeContainerName},
 				},
 			},
@@ -1197,13 +1200,13 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 
 		require.Len(t, pod.Spec.InitContainers, 4)
 		assert.Equal(t, rcplatform.RCKubeInstallContainerName, pod.Spec.InitContainers[0].Name)
-		assert.Equal(t, rcplatform.MountHomeContainerName, pod.Spec.InitContainers[1].Name)
+		assert.Equal(t, expectedBlock.ContainerName(), pod.Spec.InitContainers[1].Name)
 		assert.Equal(t, archiveRestoreInitName, pod.Spec.InitContainers[2].Name)
 		assert.Equal(t, rcplatform.SeedHomeContainerName, pod.Spec.InitContainers[3].Name)
 
 		restore := pod.Spec.InitContainers[2]
 		require.Len(t, restore.VolumeMounts, 1)
-		assert.Equal(t, rcplatform.HomeMountVolumeName, restore.VolumeMounts[0].Name)
+		assert.Equal(t, expectedBlock.BridgeVolumeName(), restore.VolumeMounts[0].Name)
 		assert.Equal(t, runtimeBlockHomeParentPath, restore.VolumeMounts[0].MountPath)
 		require.NotNil(t, restore.VolumeMounts[0].MountPropagation)
 		assert.Equal(t, corev1.MountPropagationHostToContainer, *restore.VolumeMounts[0].MountPropagation)

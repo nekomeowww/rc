@@ -17,7 +17,6 @@ limitations under the License.
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -26,12 +25,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/nekomeowww/rc/internal/runtime/blockdev"
 )
 
 const (
@@ -383,103 +383,15 @@ func proxyUnixPair(a, b net.Conn) {
 	wg.Wait()
 }
 
-// prepareExt4BlockDevice formats devicePath as ext4 (if unformatted) and mounts
-// it onto mountPath.
-//
-// Why Block volumeMode + in-guest mkfs.ext4 is required under Kata Containers:
-//   - Kubernetes Filesystem PVCs are mounted on the host and shared into Kata
-//     microVMs over virtiofs, where Docker's overlay2 driver fails and silently
-//     falls back to vfs. Passing a Kubernetes Block PVC attaches the volume via
-//     virtio-blk so the guest mounts native ext4 and runs overlay2 on disk.
-//   - The stock docker:27-dind image declares `VOLUME /var/lib/docker`, so
-//     containerd/Kata pre-mounts an anonymous virtiofs volume there; checking
-//     specifically for an ext4 mount (isExt4MountPoint) ensures we shadow that
-//     virtiofs mount with the real block device.
 func prepareExt4BlockDevice(ctx context.Context, devicePath, mountPath string) error {
-	if isExt4MountPoint(mountPath) {
-		return nil
-	}
-
-	err := os.MkdirAll(mountPath, 0o755)
-	if err != nil {
-		return fmt.Errorf("mkdir %s: %w", mountPath, err)
-	}
-
-	// NOTICE: BusyBox blkid prints nothing (and exits 0) for unformatted block
-	// devices, while formatted devices include TYPE="<fs>".
-	// WORKAROUND: Passing -E nodiscard,lazy_itable_init=1,lazy_journal_init=1
-	// skips full-device BLKDISCARD and upfront inode/journal zeroing on thin LVs,
-	// cutting 20Gi ext4 format latency from ~0.5s+ down to ~50ms.
-	blkidOut, _ := exec.CommandContext(ctx, "blkid", devicePath).CombinedOutput()
-	if !bytes.Contains(blkidOut, []byte("TYPE=")) {
-		mkfsOut, mkfsErr := exec.CommandContext(
-			ctx,
-			"mkfs.ext4",
-			"-F",
-			"-q",
-			"-E",
-			"nodiscard,lazy_itable_init=1,lazy_journal_init=1",
-			devicePath,
-		).CombinedOutput()
-		if mkfsErr != nil {
-			return fmt.Errorf("mkfs.ext4 %s: %w (%s)", devicePath, mkfsErr, strings.TrimSpace(string(mkfsOut)))
-		}
-	}
-
-	mountOut, mountErr := exec.CommandContext(ctx, "mount", "-t", "ext4", devicePath, mountPath).CombinedOutput()
-	if mountErr != nil {
-		return fmt.Errorf("mount %s on %s: %w (%s)", devicePath, mountPath, mountErr, strings.TrimSpace(string(mountOut)))
-	}
-
-	return nil
+	return blockdev.PrepareExt4(ctx, blockdev.Ext4Options{
+		DevicePath: devicePath,
+		MountPath:  mountPath,
+		UID:        -1,
+		GID:        -1,
+	})
 }
 
 func unmountPath(mountPath string) error {
-	if !isExt4MountPoint(mountPath) {
-		return nil
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), defaultDockerLazyShutdownTimeout)
-	defer cancel()
-
-	err := exec.CommandContext(ctx, "umount", mountPath).Run()
-	if err != nil {
-		return fmt.Errorf("umount %s: %w", mountPath, err)
-	}
-
-	return nil
-}
-
-// isExt4MountPoint reports whether mountPath already has an ext4 filesystem
-// mounted on it. Checking the fstype (rather than any mount) avoids being
-// fooled by the anonymous virtiofs VOLUME that docker:27-dind pre-mounts at
-// /var/lib/docker under Kata.
-func isExt4MountPoint(mountPath string) bool {
-	data, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		return false
-	}
-
-	clean := filepath.Clean(mountPath)
-
-	for line := range strings.SplitSeq(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 5 || fields[4] != clean {
-			continue
-		}
-
-		// In /proc/self/mountinfo, fields after the "-" separator are:
-		// fstype, mount source, super options.
-		for i := 6; i < len(fields)-1; i++ {
-			if fields[i] == "-" {
-				if fields[i+1] == "ext4" {
-					return true
-				}
-
-				break
-			}
-		}
-	}
-
-	return false
+	return blockdev.UnmountExt4(mountPath, defaultDockerLazyShutdownTimeout)
 }

@@ -25,31 +25,33 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nekomeowww/rc/internal/runtime/blockdev"
 )
 
-func TestMountHomeRunnerLifecycle(t *testing.T) {
+func TestMountBlockRunnerLifecycle(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	readyFile := filepath.Join(dir, ".rc-home-ready")
+	readyFile := filepath.Join(dir, ".rc-mount-home-ready")
 	mountPath := filepath.Join(dir, "agent")
 
 	ctx, cancel := context.WithCancel(context.Background())
 
 	var (
-		mountedOpts   mountHomeOptions
+		mountedOpts   blockdev.Ext4Options
 		unmountedPath string
 	)
 
-	runner := &mountHomeRunner{
-		opts: mountHomeOptions{
-			blockDevice: "/dev/rc-home",
+	runner := &mountBlockRunner{
+		opts: mountBlockOptions{
+			blockDevice: "/dev/rc-block-home",
 			mountPath:   mountPath,
 			readyFile:   readyFile,
 			uid:         1000,
 			gid:         1000,
 		},
-		mountFn: func(_ context.Context, opts mountHomeOptions) error {
+		mountFn: func(_ context.Context, opts blockdev.Ext4Options) error {
 			mountedOpts = opts
 			return nil
 		},
@@ -68,35 +70,35 @@ func TestMountHomeRunnerLifecycle(t *testing.T) {
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(readyFile)
 		return err == nil
-	}, defaultMountHomeShutdownTimeout, defaultDockerLazyPollInterval, "ready file should be written after mount")
+	}, blockdev.DefaultUnmountTimeout, defaultDockerLazyPollInterval, "ready file should be written after mount")
 
 	cancel()
 	require.NoError(t, <-done)
 
-	assert.Equal(t, "/dev/rc-home", mountedOpts.blockDevice)
-	assert.Equal(t, mountPath, mountedOpts.mountPath)
-	assert.Equal(t, 1000, mountedOpts.uid)
-	assert.Equal(t, 1000, mountedOpts.gid)
+	assert.Equal(t, "/dev/rc-block-home", mountedOpts.DevicePath)
+	assert.Equal(t, mountPath, mountedOpts.MountPath)
+	assert.Equal(t, 1000, mountedOpts.UID)
+	assert.Equal(t, 1000, mountedOpts.GID)
 	assert.Equal(t, mountPath, unmountedPath)
 
 	_, err := os.Stat(readyFile)
 	assert.True(t, os.IsNotExist(err), "ready file should be removed on shutdown")
 }
 
-func TestMountHomeRunnerMountFailure(t *testing.T) {
+func TestMountBlockRunnerMountFailure(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	readyFile := filepath.Join(dir, ".rc-home-ready")
+	readyFile := filepath.Join(dir, ".rc-mount-home-ready")
 	unmountCalled := false
 
-	runner := &mountHomeRunner{
-		opts: mountHomeOptions{
-			blockDevice: "/dev/rc-home",
+	runner := &mountBlockRunner{
+		opts: mountBlockOptions{
+			blockDevice: "/dev/rc-block-home",
 			mountPath:   filepath.Join(dir, "agent"),
 			readyFile:   readyFile,
 		},
-		mountFn: func(_ context.Context, _ mountHomeOptions) error {
+		mountFn: func(_ context.Context, _ blockdev.Ext4Options) error {
 			return errors.New("mkfs failed")
 		},
 		unmountFn: func(_ string) error {

@@ -9,6 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
@@ -220,12 +221,11 @@ func buildArchiveHoldPod(
 		},
 	}
 	if homeBlockVolume {
-		holdContainer.VolumeDevices = []corev1.VolumeDevice{
-			{
-				Name:       archiveHomeVolumeName,
-				DevicePath: rcplatform.HomeBlockDevicePath,
-			},
+		bm := podvolume.BlockMount{
+			Name:          archiveHomeVolumeName,
+			PVCVolumeName: archiveHomeVolumeName,
 		}
+		holdContainer.VolumeDevices = []corev1.VolumeDevice{bm.RawDevice()}
 	} else {
 		holdContainer.VolumeMounts = []corev1.VolumeMount{archiveHomeMount(true)}
 	}
@@ -267,18 +267,20 @@ func buildArchivePushJob(
 	env := pushTarget.kopiaEnv()
 
 	if homeBlockVolume {
-		mountSidecar, mountVol := rcplatform.BuildMountHomeSidecar(
-			rcKubeImage,
-			archiveHomeVolumeName,
-			archiveHomeBlockParentPath,
-			archiveHomeBlockMountPath,
-			rcplatform.AgentUserID,
-			rcplatform.AgentUserID,
-			true,
-		)
+		bm := podvolume.BlockMount{
+			Name:           archiveHomeVolumeName,
+			PVCVolumeName:  archiveHomeVolumeName,
+			MountPath:      archiveHomeBlockMountPath,
+			MountParentDir: archiveHomeBlockParentPath,
+			RCKubeImage:    rcKubeImage,
+			UID:            rcplatform.AgentUserID,
+			GID:            rcplatform.AgentUserID,
+			ReadOnly:       true,
+		}
+		mountSidecar, mountVol := bm.Sidecar()
 		initContainers = append(initContainers, mountSidecar)
 		volumes = append(volumes, mountVol)
-		homeMount = rcplatform.HomeBlockVolumeMount(archiveHomeBlockParentPath, true)
+		homeMount = bm.ConsumerMount(true)
 		env = pushTarget.kopiaEnvForPaths(archiveHomeBlockMountPath, archiveHomeBlockRestoreMarkerPath)
 	}
 
@@ -332,8 +334,15 @@ func injectArchiveRestoreInitContainer(pod *corev1.Pod, plan *archiveRestorePlan
 	homeMount := archiveHomeMount(false)
 	env := plan.target.kopiaEnv()
 
+	homeBlock := podvolume.BlockMount{
+		Name:           archiveHomeVolumeName,
+		PVCVolumeName:  archiveHomeVolumeName,
+		MountPath:      runtimeBlockHomeMountPath,
+		MountParentDir: runtimeBlockHomeParentPath,
+	}
+
 	if plan.homeBlockVolume {
-		homeMount = rcplatform.HomeBlockVolumeMount(runtimeBlockHomeParentPath, false)
+		homeMount = homeBlock.ConsumerMount(false)
 		env = plan.target.kopiaEnvForPaths(runtimeBlockHomeMountPath, runtimeBlockHomeRestoreMarkerPath)
 	}
 
@@ -368,7 +377,7 @@ func injectArchiveRestoreInitContainer(pod *corev1.Pod, plan *archiveRestorePlan
 
 	if plan.homeBlockVolume {
 		for i, c := range pod.Spec.InitContainers {
-			if c.Name == rcplatform.MountHomeContainerName {
+			if c.Name == homeBlock.ContainerName() {
 				insertAt = i + 1
 				break
 			}

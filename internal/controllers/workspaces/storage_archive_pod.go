@@ -158,6 +158,30 @@ func effectiveArchivePlacement(workspace *workspacesv1alpha1.Workspace, dockerCf
 	}
 }
 
+func archiveTolerations(base []corev1.Toleration) []corev1.Toleration {
+	unschedulable := corev1.Toleration{
+		Key:      corev1.TaintNodeUnschedulable,
+		Operator: corev1.TolerationOpExists,
+		Effect:   corev1.TaintEffectNoSchedule,
+	}
+
+	out := make([]corev1.Toleration, 0, len(base)+1)
+	hasUnschedulable := false
+
+	for _, tol := range base {
+		out = append(out, tol)
+		if tol.Key == unschedulable.Key && (tol.Effect == "" || tol.Effect == unschedulable.Effect) {
+			hasUnschedulable = true
+		}
+	}
+
+	if !hasUnschedulable {
+		out = append(out, unschedulable)
+	}
+
+	return out
+}
+
 func buildArchiveHoldPod(
 	workspace *workspacesv1alpha1.Workspace,
 	homeClaimName string,
@@ -173,7 +197,7 @@ func buildArchiveHoldPod(
 			TerminationGracePeriodSeconds: &gracePeriod,
 			AutomountServiceAccountToken:  boolPointer(false),
 			NodeSelector:                  placement.NodeSelector,
-			Tolerations:                   placement.Tolerations,
+			Tolerations:                   archiveTolerations(placement.Tolerations),
 			Affinity:                      placement.Affinity,
 			Containers: []corev1.Container{
 				{
@@ -224,7 +248,7 @@ func buildArchivePushJob(
 					RestartPolicy:                corev1.RestartPolicyOnFailure,
 					AutomountServiceAccountToken: boolPointer(false),
 					NodeSelector:                 placement.NodeSelector,
-					Tolerations:                  placement.Tolerations,
+					Tolerations:                  archiveTolerations(placement.Tolerations),
 					Affinity:                     placement.Affinity,
 					Containers: []corev1.Container{
 						{
@@ -250,35 +274,60 @@ func buildArchivePushJob(
 	}
 }
 
-func injectArchiveRestoreInitContainer(pod *corev1.Pod, plan *archiveRestorePlan) {
-	if plan == nil {
-		return
-	}
+func buildArchiveRestoreJob(
+	workspace *workspacesv1alpha1.Workspace,
+	homeClaimName string,
+	cfg StorageArchiveConfig,
+	target archiveTarget,
+	placement rcplatform.Placement,
+) *batchv1.Job {
+	backoffLimit := int32(2)
+	activeDeadline := archiveJobActiveDeadlineSeconds
 
-	initContainer := corev1.Container{
-		Name:      archiveRestoreInitName,
-		Image:     plan.kopiaImage,
-		Command:   []string{"/bin/sh", "-c", archiveRestoreCommand()},
-		Env:       plan.target.kopiaEnv(),
-		Resources: kopiaContainerResources(),
-		SecurityContext: &corev1.SecurityContext{
-			AllowPrivilegeEscalation: boolPointer(false),
-			Capabilities: &corev1.Capabilities{
-				Drop: []corev1.Capability{"ALL"},
-			},
+	return &batchv1.Job{
+		Name:      archiveRestoreJobName(workspace),
+		Namespace: workspace.Namespace,
+		Labels: map[string]string{
+			workspaceManagedByLabel: workspace.Name,
 		},
-		EnvFrom: []corev1.EnvFromSource{
-			{
-				SecretRef: &corev1.SecretEnvSource{
-					Name: plan.secretName,
+		Spec: batchv1.JobSpec{
+			BackoffLimit:          &backoffLimit,
+			ActiveDeadlineSeconds: &activeDeadline,
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: archivePodMeta(workspace, ""),
+				Spec: corev1.PodSpec{
+					RestartPolicy:                corev1.RestartPolicyOnFailure,
+					AutomountServiceAccountToken: boolPointer(false),
+					SecurityContext:              rcplatform.AgentPodSecurityContext(),
+					NodeSelector:                 placement.NodeSelector,
+					Tolerations:                  placement.Tolerations,
+					Affinity:                     placement.Affinity,
+					Containers: []corev1.Container{
+						{
+							Name:      archiveRestoreInitName,
+							Image:     cfg.kopiaImage(),
+							Command:   []string{"/bin/sh", "-c", archiveRestoreCommand()},
+							Env:       target.kopiaEnv(),
+							Resources: kopiaContainerResources(),
+							SecurityContext: &corev1.SecurityContext{
+								AllowPrivilegeEscalation: boolPointer(false),
+								Capabilities: &corev1.Capabilities{
+									Drop: []corev1.Capability{"ALL"},
+								},
+							},
+							EnvFrom: []corev1.EnvFromSource{
+								{
+									SecretRef: &corev1.SecretEnvSource{
+										Name: archiveCredsSecretName(workspace),
+									},
+								},
+							},
+							VolumeMounts: []corev1.VolumeMount{archiveHomeMount(false)},
+						},
+					},
+					Volumes: []corev1.Volume{archiveHomeVolume(homeClaimName)},
 				},
 			},
 		},
-		VolumeMounts: []corev1.VolumeMount{archiveHomeMount(false)},
 	}
-
-	// Prepend before user initializers so restored home files exist first.
-	// Note: archive credentials are only referenced via EnvFrom on this
-	// initContainer and are never exposed to the main Workspace container.
-	pod.Spec.InitContainers = append([]corev1.Container{initContainer}, pod.Spec.InitContainers...)
 }

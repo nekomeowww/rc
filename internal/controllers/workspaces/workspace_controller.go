@@ -92,6 +92,7 @@ const (
 	persistentVolumeClaimKind            = "PersistentVolumeClaim"
 	reasonTargetNotReady                 = "TargetNotReady"
 	reasonStarting                       = "Starting"
+	reasonNotReady                       = "NotReady"
 	reasonInitializationFailed           = "InitializationFailed"
 	reasonUnmounting                     = "Unmounting"
 	reasonSuspended                      = "Suspended"
@@ -134,7 +135,6 @@ type resolvedWorkspace struct {
 	homeClaimName         string
 	homeClaimMissing      bool
 	homeClaimUnbound      bool
-	restoreArchive        *archiveRestorePlan
 	storageArchiveStatus  *workspacesv1alpha1.WorkspaceStorageArchiveStatus
 	volumeMounts          []corev1.VolumeMount
 	volumes               []corev1.Volume
@@ -351,12 +351,16 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		resolved.homeClaimName = claimName
 
 		archived := isStorageArchived(workspace)
-		if home == nil && archived && workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
-			// Home PVC was intentionally deleted after verified S3 archiving.
+
+		recoverableFromArchive := archived || (isStorageRestoring(workspace) && workspace.Status.StorageArchive.SnapshotID != "")
+		if home == nil && recoverableFromArchive && workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
+			// Home PVC was intentionally deleted after verified S3 archiving,
+			// or an incomplete restore PVC disappeared while a durable S3
+			// snapshot is still available to revert to Archived.
 			resolved.homeClaimMissing = true
 			resolved.setStorage(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
 		} else {
-			if home == nil && workspace.Status.HomeVolumeClaimName != "" && !archived {
+			if home == nil && workspace.Status.HomeVolumeClaimName != "" && !recoverableFromArchive {
 				// A recorded home is durable creation evidence. Recreating it would
 				// silently replace home state and transcripts with an empty or newer clone.
 				message := fmt.Sprintf("Workspace home PVC %s is missing; restore it or recreate the Workspace", claimName)
@@ -643,17 +647,17 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 		}
 
-		err = r.prepareArchiveRestore(ctx, workspace, resolved)
+		restoring, err := r.reconcileArchiveRestore(ctx, workspace, resolved)
 		if err != nil {
 			return ctrl.Result{}, err
+		} else if restoring {
+			return ctrl.Result{}, nil
 		}
 
 		pod, err = workspaceRuntimePod(workspace, resolved)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-
-		injectArchiveRestoreInitContainer(pod, resolved.restoreArchive)
 
 		err = controllerutil.SetControllerReference(workspace, pod, r.Scheme)
 		if err != nil {
@@ -813,6 +817,14 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 		if reason != "" {
 			return result, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reason, message)
+		}
+
+		// Distinguish a readiness probe flap on an already-running Pod from a
+		// fresh Pod startup so metrics and callers do not misclassify transient
+		// unhealthiness as a new cold start.
+		previousReady := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		if previousReady != nil && (previousReady.Status == metav1.ConditionTrue || previousReady.Reason == reasonNotReady) {
+			return result, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonNotReady, "Workspace runtime Pod is not ready")
 		}
 
 		return result, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Workspace runtime Pod is starting")
@@ -1914,24 +1926,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 	// Ready=False transition times are shared by Stopping and Suspended. Track
 	// confirmed suspension separately; reset on resume or a new spec generation.
 	previousReady := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-	if readyStatus == metav1.ConditionTrue && (previousReady == nil || previousReady.Status != metav1.ConditionTrue) {
-		stamp := metav1.NewTime(now)
-		current.Status.LastActivityTime = &stamp
-	}
-
-	if reason == reasonSuspended {
-		if current.Status.SuspendedAt == nil || previousReady == nil || previousReady.Reason != reasonSuspended || current.Status.ObservedGeneration != current.Generation {
-			stamp := metav1.NewTime(now)
-			current.Status.SuspendedAt = &stamp
-		}
-	} else if current.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended {
-		if current.Status.SuspendedAt != nil {
-			stamp := metav1.NewTime(now)
-			current.Status.LastActivityTime = &stamp
-		}
-
-		current.Status.SuspendedAt = nil
-	}
+	updateWorkspaceLifecycleTimestamps(current, previousReady, readyStatus, reason, now)
 
 	generation := reconciledGeneration(ctx, current)
 
@@ -1962,7 +1957,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 			current.Status.RuntimePodName = ""
 			current.Status.AllocatedResources = nil
 			meta.RemoveStatusCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionResourcesResizing)
-		} else if readyStatus == metav1.ConditionTrue || slices.Contains([]string{reasonStarting, workspacesv1alpha1.WorkspaceReasonUnschedulable}, reason) {
+		} else if readyStatus == metav1.ConditionTrue || slices.Contains([]string{reasonStarting, reasonNotReady, workspacesv1alpha1.WorkspaceReasonUnschedulable}, reason) {
 			current.Status.RuntimePodName = current.Name
 		}
 
@@ -2019,6 +2014,41 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 	r.recordWorkspaceTransition(ctx, key, before, current, readyStatus, reason, generation, r.clock().Now())
 
 	return nil
+}
+
+func updateWorkspaceLifecycleTimestamps(
+	current *workspacesv1alpha1.Workspace,
+	previousReady *metav1.Condition,
+	readyStatus metav1.ConditionStatus,
+	reason string,
+	now time.Time,
+) {
+	if readyStatus == metav1.ConditionTrue && (previousReady == nil || previousReady.Status != metav1.ConditionTrue) {
+		stamp := metav1.NewTime(now)
+		current.Status.LastActivityTime = &stamp
+	}
+
+	if reason == reasonSuspended {
+		wasAlreadySuspended := current.Status.SuspendedAt != nil &&
+			previousReady != nil &&
+			(previousReady.Reason == reasonSuspended || isSuspendedArchiveReason(previousReady.Reason)) &&
+			current.Status.ObservedGeneration == current.Generation
+		if !wasAlreadySuspended {
+			stamp := metav1.NewTime(now)
+			current.Status.SuspendedAt = &stamp
+		}
+
+		return
+	}
+
+	if current.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended {
+		if current.Status.SuspendedAt != nil {
+			stamp := metav1.NewTime(now)
+			current.Status.LastActivityTime = &stamp
+		}
+
+		current.Status.SuspendedAt = nil
+	}
 }
 
 func applyWorkspaceResizeStatus(current *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, generation int64) {

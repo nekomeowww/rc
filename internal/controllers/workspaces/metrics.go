@@ -156,6 +156,7 @@ func workspaceMetricPhase(ws *workspacesv1alpha1.Workspace) string {
 		workspacesv1alpha1.WorkspaceReasonAdmissionRejected,
 		workspacesv1alpha1.WorkspaceReasonRuntimeTerminal,
 		reasonInitializationFailed,
+		reasonNotReady,
 		"RuntimePodConflict",
 		workspacesv1alpha1.ReasonVolumeClaimConflict,
 		workspacesv1alpha1.ReasonVolumeClaimLost,
@@ -167,9 +168,10 @@ func workspaceMetricPhase(ws *workspacesv1alpha1.Workspace) string {
 }
 
 type startAttempt struct {
-	kind       string
-	startedAt  time.Time
-	generation int64
+	kind             string
+	startedAt        time.Time
+	generation       int64
+	recordedFailures map[string]struct{}
 }
 
 type suspendAttempt struct {
@@ -212,6 +214,32 @@ func (t *workspaceMetricsTracker) peekStart(key types.NamespacedName) (startAtte
 	a, ok := t.starts[key]
 
 	return a, ok
+}
+
+// markStartFailure records errType on an active start attempt and returns
+// (attempt, true) on the first occurrence for that error type, or (zero, false)
+// if already recorded or no start attempt is tracked.
+func (t *workspaceMetricsTracker) markStartFailure(key types.NamespacedName, errType string) (startAttempt, bool, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	a, ok := t.starts[key]
+	if !ok {
+		return startAttempt{}, false, false
+	}
+
+	if a.recordedFailures == nil {
+		a.recordedFailures = make(map[string]struct{})
+	}
+
+	if _, seen := a.recordedFailures[errType]; seen {
+		return a, true, false
+	}
+
+	a.recordedFailures[errType] = struct{}{}
+	t.starts[key] = a
+
+	return a, true, true
 }
 
 func (t *workspaceMetricsTracker) popStart(key types.NamespacedName) (startAttempt, bool) {
@@ -319,7 +347,8 @@ func (r *WorkspaceReconciler) recordWorkspaceTransition(
 
 	// Resuming from a confirmed suspension: record how long it stayed suspended
 	// and mark the beginning of the resume start attempt.
-	wasSuspended := before.suspendedAt != nil || (before.ready != nil && before.ready.Reason == reasonSuspended)
+	wasSuspended := before.suspendedAt != nil ||
+		(before.ready != nil && (before.ready.Reason == reasonSuspended || isSuspendedArchiveReason(before.ready.Reason)))
 	if wasSuspended && !desiredSuspended && reason != reasonSuspended {
 		switch {
 		case before.suspendedAt != nil:
@@ -336,23 +365,39 @@ func (r *WorkspaceReconciler) recordWorkspaceTransition(
 	}
 
 	if readyStatus == metav1.ConditionTrue {
-		r.recordWorkspaceStartSuccess(ctx, key, before, now)
+		r.recordWorkspaceStartSuccess(ctx, key, before, after, now)
 		return
 	}
 
 	if !desiredSuspended && isStartFailureReason(reason) {
-		r.recordWorkspaceStartFailure(ctx, key, before, reason, generation, now)
+		r.recordWorkspaceStartFailure(ctx, key, before, after, reason, generation, now)
 		return
 	}
 
 	if desiredSuspended && reason != reasonSuspended {
-		r.metricsTracker.markSuspend(key, now, after.Generation)
+		if before.suspendedAt == nil && (before.ready == nil || !isSuspendedArchiveReason(before.ready.Reason)) {
+			r.metricsTracker.markSuspend(key, now, after.Generation)
+		}
+
 		return
 	}
 
 	if reason == reasonSuspended {
 		r.recordWorkspaceSuspended(ctx, key, before, after, now)
 	}
+}
+
+func isSuspendedArchiveReason(reason string) bool {
+	return reason == "Archiving" || reason == "ArchiveFailed" || reason == "ArchiveConfigInvalid"
+}
+
+func fallbackStartKind(after *workspacesv1alpha1.Workspace) string {
+	if after != nil && after.Status.StorageArchive != nil &&
+		after.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring {
+		return metrics.WorkspaceStartKindResume
+	}
+
+	return metrics.WorkspaceStartKindCold
 }
 
 func (r *WorkspaceReconciler) recordWorkspaceStartOnset(
@@ -394,13 +439,14 @@ func (r *WorkspaceReconciler) recordWorkspaceStartSuccess(
 	ctx context.Context,
 	key types.NamespacedName,
 	before workspaceStatusSnapshot,
+	after *workspacesv1alpha1.Workspace,
 	now time.Time,
 ) {
 	if before.ready != nil && before.ready.Status == metav1.ConditionTrue {
 		return
 	}
 
-	kind := metrics.WorkspaceStartKindCold
+	kind := fallbackStartKind(after)
 
 	var duration time.Duration
 
@@ -420,6 +466,7 @@ func (r *WorkspaceReconciler) recordWorkspaceStartFailure(
 	ctx context.Context,
 	key types.NamespacedName,
 	before workspaceStatusSnapshot,
+	after *workspacesv1alpha1.Workspace,
 	reason string,
 	generation int64,
 	now time.Time,
@@ -432,11 +479,16 @@ func (r *WorkspaceReconciler) recordWorkspaceStartFailure(
 		return
 	}
 
-	kind := metrics.WorkspaceStartKindCold
+	errType := startFailureErrorType(reason)
+	kind := fallbackStartKind(after)
 
 	var duration time.Duration
 
-	if attempt, ok := r.metricsTracker.peekStart(key); ok {
+	if attempt, tracked, firstForErr := r.metricsTracker.markStartFailure(key, errType); tracked {
+		if !firstForErr {
+			return
+		}
+
 		kind = attempt.kind
 		duration = now.Sub(attempt.startedAt)
 	} else if startedAt, ok := fallbackStartTransitionTime(before); ok {
@@ -445,7 +497,7 @@ func (r *WorkspaceReconciler) recordWorkspaceStartFailure(
 		return
 	}
 
-	r.Metrics.RecordStart(ctx, kind, metrics.WorkspaceOutcomeFailure, startFailureErrorType(reason), duration)
+	r.Metrics.RecordStart(ctx, kind, metrics.WorkspaceOutcomeFailure, errType, duration)
 }
 
 func (r *WorkspaceReconciler) recordWorkspaceSuspended(
@@ -455,9 +507,16 @@ func (r *WorkspaceReconciler) recordWorkspaceSuspended(
 	after *workspacesv1alpha1.Workspace,
 	now time.Time,
 ) {
+	alreadyArchivedOrSuspended := before.suspendedAt != nil &&
+		before.ready != nil &&
+		(before.ready.Reason == reasonSuspended || isSuspendedArchiveReason(before.ready.Reason))
+	if alreadyArchivedOrSuspended {
+		return
+	}
+
 	justSuspended := before.suspendedAt == nil ||
 		before.ready == nil ||
-		before.ready.Reason != reasonSuspended
+		(before.ready.Reason != reasonSuspended && !isSuspendedArchiveReason(before.ready.Reason))
 	if !justSuspended {
 		return
 	}

@@ -833,4 +833,159 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		assert.Equal(t, uint64(1), coldDurRestarted.Count)
 		assert.InDelta(t, 9.0, coldDurRestarted.Sum, 1e-6)
 	})
+
+	// ROOT CAUSE:
+	//
+	// When a running Pod's readiness probe flaps (Ready=True -> False -> True),
+	// workspace_controller set Reason="Starting", causing recordWorkspaceStartOnset
+	// and fallbackStartTransitionTime to record fake cold starts in Prometheus.
+	// Also, initContainer CrashLoopBackOff (InitializationFailed -> Starting ->
+	// InitializationFailed) recorded duplicate initialization_failed metrics, and
+	// Suspended -> Archiving -> Suspended double-counted RecordSuspend.
+	t.Run("does not record duplicate initialization_failed across CrashLoopBackOff cycles", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		ctx := context.Background()
+
+		suspendedAt := metav1.NewTime(t0.Add(-10 * time.Minute))
+		ws := &workspacesv1alpha1.Workspace{
+			Name:       key.Name,
+			Namespace:  key.Namespace,
+			Generation: 2,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				SuspendedAt: &suspendedAt,
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						Reason:             reasonSuspended,
+						LastTransitionTime: suspendedAt,
+					},
+				},
+			},
+		}
+
+		// Resume onset
+		before := captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 2, t0)
+		ws.Status.SuspendedAt = nil
+		ws.Status.Conditions[0].Reason = reasonStarting
+		ws.Status.Conditions[0].LastTransitionTime = metav1.NewTime(t0)
+
+		// Init failure #1
+		before = captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonInitializationFailed, 2, t0.Add(30*time.Second))
+		ws.Status.Conditions[0].Reason = reasonInitializationFailed
+		ws.Status.ObservedGeneration = 2
+
+		// Kubelet restarts initContainer -> flips back to Starting
+		before = captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 2, t0.Add(40*time.Second))
+		ws.Status.Conditions[0].Reason = reasonStarting
+
+		// Init failure #2 on the same start attempt
+		before = captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonInitializationFailed, 2, t0.Add(90*time.Second))
+
+		collected := collectControllerMetrics(t, reader)
+		failDP, found := findCtrlInt64DP(
+			t,
+			collected[metrics.MetricWorkspaceStarts].Data.(metricdata.Sum[int64]).DataPoints,
+			metrics.AttrWorkspaceStartKind.String(metrics.WorkspaceStartKindResume),
+			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeFailure),
+			metrics.AttrErrorType.String("initialization_failed"),
+		)
+		require.True(t, found)
+		assert.Equal(t, int64(1), failDP.Value, "must record initialization_failed once per start attempt")
+	})
+
+	t.Run("does not double-count suspend duration when Archiving completes", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		ctx := context.Background()
+
+		suspendedAt := metav1.NewTime(t0)
+		ws := &workspacesv1alpha1.Workspace{
+			Name:       key.Name,
+			Namespace:  key.Namespace,
+			Generation: 3,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				SuspendedAt: &suspendedAt,
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						Reason:             reasonSuspended,
+						LastTransitionTime: suspendedAt,
+					},
+				},
+			},
+		}
+
+		// Transition already-suspended Workspace into Archiving, then back to Suspended.
+		before := captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, "Archiving", 3, t0.Add(time.Hour))
+		ws.Status.Conditions[0].Reason = "Archiving"
+
+		before = captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonSuspended, 3, t0.Add(time.Hour+15*time.Second))
+
+		collected := collectControllerMetrics(t, reader)
+		_, hasSuspendDur := collected[metrics.MetricWorkspaceSuspendDur]
+		assert.False(t, hasSuspendDur, "completing S3 archive on an already-suspended Workspace must not record a second suspend")
+	})
+
+	t.Run("does not record fake cold start when running Pod readiness probe flaps", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		ctx := context.Background()
+
+		// Workspace is already Ready=True (running).
+		ws := &workspacesv1alpha1.Workspace{
+			Name:       key.Name,
+			Namespace:  key.Namespace,
+			Generation: 4,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionTrue,
+						Reason:             testWorkspaceReadyReason,
+						LastTransitionTime: metav1.NewTime(t0),
+					},
+				},
+			},
+		}
+
+		// Reconcile 1: readiness probe fails while Pod is running (controller emits Reason=NotReady).
+		before := captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonNotReady, 4, t0.Add(10*time.Minute))
+		ws.Status.Conditions[0].Status = metav1.ConditionFalse
+		ws.Status.Conditions[0].Reason = reasonNotReady
+		ws.Status.Conditions[0].LastTransitionTime = metav1.NewTime(t0.Add(10 * time.Minute))
+
+		// Reconcile 2: another reconcile while still NotReady must not mark a cold start.
+		before = captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonNotReady, 4, t0.Add(10*time.Minute+5*time.Second))
+
+		// Reconcile 3: readiness probe recovers 25s later.
+		before = captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionTrue, testWorkspaceReadyReason, 4, t0.Add(10*time.Minute+25*time.Second))
+
+		collected := collectControllerMetrics(t, reader)
+		_, hasStarts := collected[metrics.MetricWorkspaceStarts]
+		assert.False(t, hasStarts, "readiness probe flap on an already-running Pod must not record a fake cold start")
+	})
 }

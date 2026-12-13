@@ -214,6 +214,90 @@ globalDefault: false
 			"--timeout=3m")
 		Expect(err).NotTo(HaveOccurred())
 	})
+
+	It("reports NotReady instead of Starting when a running Pod readiness probe flaps", func() {
+		const name = "readiness-flap"
+		Expect(utils.KubectlApply(utils.WorkspaceManifest(workspaceNamespace, name, fakeImage, storageClassName,
+			placement))).To(Succeed())
+		waitReady(workspaceNamespace, name, timeoutShort)
+		uid := podUID(name)
+
+		By("simulating a readiness probe failure on the running Pod")
+		_, err := utils.Kubectl("patch", "pod", podName(name), "-n", workspaceNamespace,
+			"--subresource=status", "--type=merge",
+			"-p", `{"status":{"conditions":[{"type":"Ready","status":"False","reason":"ContainersNotReady"}]}}`)
+		Expect(err).NotTo(HaveOccurred())
+
+		Eventually(func(g Gomega) {
+			g.Expect(readyStatus(g, workspaceNamespace, name)).To(Equal("False"))
+			g.Expect(utils.Field(g, workspaceNamespace, "workspace", name,
+				"{.status.conditions[?(@.type=='Ready')].reason}")).To(Equal("NotReady"))
+		}).WithTimeout(timeoutShort).WithPolling(pollInterval).Should(Succeed())
+
+		By("restoring Pod readiness and verifying recovery without replacing the Pod")
+		_, err = utils.Kubectl("patch", "pod", podName(name), "-n", workspaceNamespace,
+			"--subresource=status", "--type=merge",
+			"-p", `{"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
+		Expect(err).NotTo(HaveOccurred())
+
+		waitReady(workspaceNamespace, name, timeoutShort)
+		Expect(podUID(name)).To(Equal(uid), "readiness flap must not replace the Pod")
+	})
+
+	It("deletes a terminating runtime Pod only once during suspension", func() {
+		const (
+			name      = "suspend-once"
+			finalizer = "e2e.example.com/hold-terminating"
+		)
+		Expect(utils.KubectlApply(utils.WorkspaceManifest(workspaceNamespace, name, fakeImage, storageClassName,
+			placement))).To(Succeed())
+		waitReady(workspaceNamespace, name, timeoutShort)
+
+		pod := podName(name)
+
+		By("holding the runtime Pod in Terminating with a temporary finalizer")
+		_, err := utils.Kubectl("patch", "pod", pod, "-n", workspaceNamespace, "--type=json",
+			"-p", fmt.Sprintf(`[{"op":"add","path":"/metadata/finalizers","value":[%q]}]`, finalizer))
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			_, _ = utils.Kubectl("patch", "pod", pod, "-n", workspaceNamespace, "--type=merge",
+				"-p", `{"metadata":{"finalizers":null}}`)
+		})
+
+		By("requesting suspension and letting multiple reconciles run while the Pod is Terminating")
+		_, err = utils.Kubectl("patch", "workspace", name, "-n", workspaceNamespace, "--type=merge",
+			"-p", `{"spec":{"desiredState":"Suspended"}}`)
+		Expect(err).NotTo(HaveOccurred())
+
+		Eventually(func(g Gomega) {
+			g.Expect(utils.Field(g, workspaceNamespace, "workspace", name,
+				"{.status.conditions[?(@.type=='Ready')].reason}")).To(Equal("Stopping"))
+			g.Expect(utils.Field(g, workspaceNamespace, "pod", podName(name),
+				"{.metadata.deletionTimestamp}")).NotTo(BeEmpty())
+		}).WithTimeout(timeoutShort).WithPolling(pollInterval).Should(Succeed())
+
+		// Allow several 2s dependency requeues while the Pod remains Terminating.
+		time.Sleep(5 * time.Second)
+
+		By("releasing the finalizer and waiting for confirmed suspension")
+		_, err = utils.Kubectl("patch", "pod", podName(name), "-n", workspaceNamespace, "--type=merge",
+			"-p", `{"metadata":{"finalizers":null}}`)
+		Expect(err).NotTo(HaveOccurred())
+		waitSuspended(workspaceNamespace, name)
+
+		logs, err := utils.Kubectl("logs", "-n", managerNamespace, "deployment/rc-controller-manager")
+		Expect(err).NotTo(HaveOccurred())
+
+		deleteLogs := 0
+
+		for line := range strings.SplitSeq(logs, "\n") {
+			if strings.Contains(line, "Deleted Workspace runtime Pod") && strings.Contains(line, fmt.Sprintf(`"name": %q`, name)) {
+				deleteLogs++
+			}
+		}
+
+		Expect(deleteLogs).To(Equal(1), "controller must issue Pod delete only once while terminating")
+	})
 })
 
 func scaleName(index int) string {

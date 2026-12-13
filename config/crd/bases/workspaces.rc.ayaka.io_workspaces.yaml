@@ -1215,9 +1215,12 @@ spec:
                       volumeMode:
                         description: |-
                           volumeMode controls whether the volume is exposed as a filesystem or a
-                          block device. Workspace runtime volumes require Filesystem.
+                          block device. Defaults to Filesystem when omitted. Block mode attaches
+                          the raw block device (virtio-blk under Kata) and mounts ext4 inside the
+                          runtime Pod, avoiding virtiofs small-file overhead.
                         enum:
                         - Filesystem
+                        - Block
                         type: string
                     required:
                     - size
@@ -2114,9 +2117,12 @@ spec:
                   volumeMode:
                     description: |-
                       volumeMode controls whether the volume is exposed as a filesystem or a
-                      block device. Workspace runtime volumes require Filesystem.
+                      block device. Defaults to Filesystem when omitted. Block mode attaches
+                      the raw block device (virtio-blk under Kata) and mounts ext4 inside the
+                      runtime Pod, avoiding virtiofs small-file overhead.
                     enum:
                     - Filesystem
+                    - Block
                     type: string
                 required:
                 - size

@@ -135,7 +135,7 @@ type resolvedWorkspace struct {
 	homeClaimName         string
 	homeClaimMissing      bool
 	homeClaimUnbound      bool
-	restoreArchive        *archiveRestorePlan
+	homeBlockVolume       bool
 	storageArchiveStatus  *workspacesv1alpha1.WorkspaceStorageArchiveStatus
 	volumeMounts          []corev1.VolumeMount
 	volumes               []corev1.Volume
@@ -408,6 +408,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 
 			resolved.homeClaimUnbound = home.Status.Phase != corev1.ClaimBound
+			resolved.homeBlockVolume = home.Spec.VolumeMode != nil && *home.Spec.VolumeMode == corev1.PersistentVolumeBlock
 
 			// A home holds the Home environment it was created from, so another
 			// Home environment cannot take it over.
@@ -646,19 +647,24 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			} else if !removedJob {
 				return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Cancelling in-flight archive Job before wake")
 			}
-		}
 
-		err = r.prepareArchiveRestore(ctx, workspace, resolved)
-		if err != nil {
-			return ctrl.Result{}, err
+			restoreResult, handled, err := r.reconcileArchiveRestoreJob(ctx, workspace, resolved)
+			if err != nil || handled {
+				return restoreResult, err
+			}
+
+			removedRestore, err := r.deleteArchiveRestoreJob(ctx, workspace)
+			if err != nil {
+				return ctrl.Result{}, err
+			} else if !removedRestore {
+				return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Waiting for S3 archive restore Job to finish cleanup")
+			}
 		}
 
 		pod, err = workspaceRuntimePod(workspace, resolved)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-
-		injectArchiveRestoreInitContainer(pod, resolved.restoreArchive)
 
 		err = controllerutil.SetControllerReference(workspace, pod, r.Scheme)
 		if err != nil {
@@ -1628,8 +1634,9 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		Docker:      resolved.docker,
 		// The home of a Workspace that received its Home environment as an
 		// image starts empty, not as a clone.
-		SeedHome:       resolved.materialization == workspacesv1alpha1.EnvironmentMaterializationImage,
-		ActivationFile: resolved.activationFile,
+		SeedHome:        resolved.materialization == workspacesv1alpha1.EnvironmentMaterializationImage,
+		HomeBlockVolume: resolved.homeBlockVolume,
+		ActivationFile:  resolved.activationFile,
 	})
 	if err != nil {
 		return nil, err

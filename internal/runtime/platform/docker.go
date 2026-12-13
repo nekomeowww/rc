@@ -145,6 +145,10 @@ func validateWorkspacePodIntent(osName corev1.OSName, intent WorkspacePodIntent)
 		return errors.New("docker sidecar requires a Linux runtime")
 	}
 
+	if intent.HomeBlockVolume {
+		return errors.New("block-mode home volumes require a Linux runtime")
+	}
+
 	return nil
 }
 

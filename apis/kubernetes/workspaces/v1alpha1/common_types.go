@@ -108,8 +108,10 @@ type PersistentStorageSpec struct {
 	AccessModes []corev1.PersistentVolumeAccessMode `json:"accessModes,omitempty"`
 
 	// volumeMode controls whether the volume is exposed as a filesystem or a
-	// block device. Workspace runtime volumes require Filesystem.
-	// +kubebuilder:validation:Enum=Filesystem
+	// block device. Defaults to Filesystem when omitted. Block mode attaches
+	// the raw block device (virtio-blk under Kata) and mounts ext4 inside the
+	// runtime Pod, avoiding virtiofs small-file overhead.
+	// +kubebuilder:validation:Enum=Filesystem;Block
 	// +optional
 	VolumeMode *corev1.PersistentVolumeMode `json:"volumeMode,omitempty"`
 

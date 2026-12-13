@@ -68,7 +68,20 @@ func NewCommand() *cobra.Command {
 		},
 	}
 	root.PersistentFlags().BoolVar(&hideKubernetesEnvironment, processruntime.HideKubernetesEnvironmentFlag, false, "Remove the KUBERNETES_* variables from the environment of started processes")
-	root.AddCommand(newServeCommand(), newProcessCommand(), newLifecycleCommand(), newHealthCommand(), newTranscriptCommand(), newCopyFromCommand(), newCopyToCommand(), newInstallCommand(), newEnvCommand(), NewEnvaCommand(), newDockerLazyCommand())
+	root.AddCommand(
+		newServeCommand(),
+		newProcessCommand(),
+		newLifecycleCommand(),
+		newHealthCommand(),
+		newDiagnosticsCommand(),
+		newTranscriptCommand(),
+		newCopyFromCommand(),
+		newCopyToCommand(),
+		newInstallCommand(),
+		newEnvCommand(),
+		NewEnvaCommand(),
+		newDockerLazyCommand(),
+	)
 
 	return root
 }
@@ -447,6 +460,38 @@ func newHealthCommand() *cobra.Command {
 
 			return runtime.NewClient(address).Ping(ctx)
 		}}
+	command.Flags().StringVar(&address, "socket", defaultEndpoint(), "Local supervisor endpoint")
+
+	return command
+}
+
+func newDiagnosticsCommand() *cobra.Command {
+	var address string
+
+	command := &cobra.Command{
+		Use:   "diagnostics",
+		Short: "Print local supervisor service health and OOM telemetry as JSON",
+		Args:  cobra.NoArgs,
+		RunE: func(command *cobra.Command, _ []string) error {
+			ctx, cancel := context.WithTimeout(command.Context(), 2*time.Second)
+			defer cancel()
+
+			diagnostics, err := runtime.NewClient(address).Diagnostics(ctx)
+			if err != nil {
+				return err
+			}
+
+			encoder := json.NewEncoder(command.OutOrStdout())
+			encoder.SetIndent("", "  ")
+
+			err = encoder.Encode(diagnostics)
+			if err != nil {
+				return fmt.Errorf("encode diagnostics: %w", err)
+			}
+
+			return nil
+		},
+	}
 	command.Flags().StringVar(&address, "socket", defaultEndpoint(), "Local supervisor endpoint")
 
 	return command

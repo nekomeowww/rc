@@ -25,7 +25,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"path"
 	"strings"
 	"time"
 )
@@ -208,7 +208,7 @@ func IsExt4MountPoint(mountPath string) bool {
 }
 
 func parseMountInfoExt4(mountInfo, mountPath string) bool {
-	clean := filepath.Clean(mountPath)
+	clean := path.Clean(mountPath)
 
 	for line := range strings.SplitSeq(mountInfo, "\n") {
 		fields := strings.Fields(line)

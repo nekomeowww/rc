@@ -17,12 +17,14 @@ limitations under the License.
 package rckube
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -64,6 +66,33 @@ var (
 	errServiceReset  = errors.New("service backoff reset")
 )
 
+// ServiceState describes the lifecycle state of a managed resident service.
+type ServiceState string
+
+const (
+	// ServiceStateStarting indicates the service has not yet started its first run.
+	ServiceStateStarting ServiceState = "starting"
+	// ServiceStateRunning indicates the service process is currently running.
+	ServiceStateRunning ServiceState = "running"
+	// ServiceStateRestarting indicates the service exited and is waiting to restart.
+	ServiceStateRestarting ServiceState = "restarting"
+	// ServiceStateStopped indicates the service was stopped on supervisor shutdown.
+	ServiceStateStopped ServiceState = "stopped"
+)
+
+// ServiceStatus reports health and restart telemetry for one managed service.
+type ServiceStatus struct {
+	Name                string       `json:"name"`
+	State               ServiceState `json:"state"`
+	PID                 int          `json:"pid,omitempty"`
+	Restarts            uint64       `json:"restarts"`
+	ConsecutiveFailures uint64       `json:"consecutiveFailures"`
+	LastExitCode        *int         `json:"lastExitCode,omitempty"`
+	LastOutcome         string       `json:"lastOutcome,omitempty"`
+	LastStartedAt       *time.Time   `json:"lastStartedAt,omitempty"`
+	LastExitedAt        *time.Time   `json:"lastExitedAt,omitempty"`
+}
+
 // WithServices sets the resident processes that Serve starts once it listens
 // and keeps running until it returns. Restart notices go to log.
 func WithServices(services []processruntime.Service, log io.Writer) SupervisorOption {
@@ -72,7 +101,136 @@ func WithServices(services []processruntime.Service, log io.Writer) SupervisorOp
 		if log != nil {
 			supervisor.serviceLog = log
 		}
+
+		supervisor.serviceStatusMu.Lock()
+		supervisor.serviceStatuses = make(map[string]*ServiceStatus, len(services))
+
+		for _, service := range services {
+			supervisor.serviceStatuses[service.Name] = &ServiceStatus{
+				Name:  service.Name,
+				State: ServiceStateStarting,
+			}
+		}
+
+		supervisor.serviceStatusMu.Unlock()
 	}
+}
+
+// ServiceStatuses returns a deterministic, deep-copied snapshot of all managed
+// service statuses sorted by service name.
+func (supervisor *Supervisor) ServiceStatuses() []ServiceStatus {
+	supervisor.serviceStatusMu.RLock()
+	defer supervisor.serviceStatusMu.RUnlock()
+
+	if len(supervisor.serviceStatuses) == 0 {
+		return nil
+	}
+
+	statuses := make([]ServiceStatus, 0, len(supervisor.serviceStatuses))
+	for _, status := range supervisor.serviceStatuses {
+		statuses = append(statuses, cloneServiceStatus(*status))
+	}
+
+	slices.SortFunc(statuses, func(first, second ServiceStatus) int {
+		return cmp.Compare(first.Name, second.Name)
+	})
+
+	return statuses
+}
+
+func cloneServiceStatus(status ServiceStatus) ServiceStatus {
+	if status.LastExitCode != nil {
+		code := *status.LastExitCode
+		status.LastExitCode = &code
+	}
+
+	if status.LastStartedAt != nil {
+		startedAt := *status.LastStartedAt
+		status.LastStartedAt = &startedAt
+	}
+
+	if status.LastExitedAt != nil {
+		exitedAt := *status.LastExitedAt
+		status.LastExitedAt = &exitedAt
+	}
+
+	return status
+}
+
+func (supervisor *Supervisor) ensureServiceStatusLocked(name string) *ServiceStatus {
+	if supervisor.serviceStatuses == nil {
+		supervisor.serviceStatuses = make(map[string]*ServiceStatus)
+	}
+
+	status, exists := supervisor.serviceStatuses[name]
+	if !exists {
+		status = &ServiceStatus{
+			Name:  name,
+			State: ServiceStateStarting,
+		}
+		supervisor.serviceStatuses[name] = status
+	}
+
+	return status
+}
+
+func (supervisor *Supervisor) recordServiceStarted(name string, pid int, startedAt time.Time) {
+	started := startedAt.UTC()
+
+	supervisor.serviceStatusMu.Lock()
+	defer supervisor.serviceStatusMu.Unlock()
+
+	status := supervisor.ensureServiceStatusLocked(name)
+	status.State = ServiceStateRunning
+	status.PID = pid
+	status.LastStartedAt = &started
+}
+
+func (supervisor *Supervisor) recordServiceExited(name string, exitCode *int, outcome string, exitedAt time.Time, resetFailures bool) {
+	exited := exitedAt.UTC()
+
+	supervisor.serviceStatusMu.Lock()
+	defer supervisor.serviceStatusMu.Unlock()
+
+	status := supervisor.ensureServiceStatusLocked(name)
+	status.State = ServiceStateRestarting
+	status.PID = 0
+	status.Restarts++
+
+	if resetFailures {
+		status.ConsecutiveFailures = 1
+	} else {
+		status.ConsecutiveFailures++
+	}
+
+	if exitCode != nil {
+		code := *exitCode
+		status.LastExitCode = &code
+	} else {
+		status.LastExitCode = nil
+	}
+
+	status.LastOutcome = outcome
+	status.LastExitedAt = &exited
+}
+
+func (supervisor *Supervisor) recordServiceStopped(name string, exitedAt time.Time) {
+	exited := exitedAt.UTC()
+
+	supervisor.serviceStatusMu.Lock()
+	defer supervisor.serviceStatusMu.Unlock()
+
+	status := supervisor.ensureServiceStatusLocked(name)
+	if status.State == ServiceStateStopped {
+		return
+	}
+
+	if status.State == ServiceStateRunning || status.LastExitedAt == nil {
+		status.LastExitedAt = &exited
+	}
+
+	status.State = ServiceStateStopped
+	status.PID = 0
 }
 
 // PrepareServices decodes the services argument and resolves each value that
@@ -173,18 +331,28 @@ func (supervisor *Supervisor) keepServiceRunning(ctx context.Context, service pr
 
 	resetPolicy := resetBuilder.Build()
 
+	defer func() {
+		if ctx.Err() != nil {
+			supervisor.recordServiceStopped(service.Name, time.Now())
+		}
+	}()
+
 	for ctx.Err() == nil {
 		var resetOutcome string
 
 		_, err := failsafe.With(policy).WithContext(ctx).Get(func() (string, error) {
 			started := time.Now()
 
-			outcome := supervisor.runService(ctx, service, endpoint, started)
+			outcome, exitCode := supervisor.runService(ctx, service, endpoint, started)
 			if ctx.Err() != nil {
+				supervisor.recordServiceStopped(service.Name, time.Now())
 				return outcome, ctx.Err()
 			}
 
-			if time.Since(started) >= backoff.reset {
+			reset := time.Since(started) >= backoff.reset
+			supervisor.recordServiceExited(service.Name, exitCode, outcome, time.Now(), reset)
+
+			if reset {
 				resetOutcome = outcome
 				return outcome, errServiceReset
 			}
@@ -212,8 +380,8 @@ func (supervisor *Supervisor) keepServiceRunning(ctx context.Context, service pr
 
 // runService starts one run and waits for it to exit or for ctx to end, in
 // which case it stops the run with the supervisor stop grace. It returns how
-// the run ended.
-func (supervisor *Supervisor) runService(ctx context.Context, service processruntime.Service, endpoint string, now time.Time) string {
+// the run ended along with the exit code when known.
+func (supervisor *Supervisor) runService(ctx context.Context, service processruntime.Service, endpoint string, now time.Time) (string, *int) {
 	id := serviceIDPrefix + service.Name + "_" + now.UTC().Format("20060102T150405.000000000Z")
 
 	environment := maps.Clone(service.Environment)
@@ -234,35 +402,38 @@ func (supervisor *Supervisor) runService(ctx context.Context, service processrun
 		Environment:      environment,
 	}
 
-	_, err := supervisor.start(ctx, request, false)
+	startedState, err := supervisor.start(ctx, request, false)
 	if err != nil {
-		return fmt.Sprintf("could not start: %v", err)
+		return fmt.Sprintf("could not start: %v", err), nil
 	}
+
+	supervisor.recordServiceStarted(service.Name, startedState.PID, now)
 
 	defer supervisor.pruneServiceRuns(service.Name)
 
 	process, err := supervisor.process(id)
 	if err != nil {
-		return "was removed"
+		return "was removed", nil
 	}
 
 	select {
 	case <-process.exit:
 	case <-ctx.Done():
 		_, _ = supervisor.Stop(id)
-		return "stopped"
+		return "stopped", nil
 	}
 
 	state, err := supervisor.Inspect(id)
 	if err != nil || state.ExitCode == nil {
-		return "exited"
+		return "exited", nil
 	}
 
+	exitCode := int(*state.ExitCode)
 	if state.Reason != "" && state.PID == 0 {
-		return "could not start: " + state.Reason
+		return "could not start: " + state.Reason, &exitCode
 	}
 
-	return fmt.Sprintf("exited with code %d", *state.ExitCode)
+	return fmt.Sprintf("exited with code %d", *state.ExitCode), &exitCode
 }
 
 // pruneServiceRuns keeps the newest finished runs of one service.

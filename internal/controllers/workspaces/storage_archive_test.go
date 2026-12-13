@@ -220,13 +220,13 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 		assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, workspace.Status.StorageArchive.State)
 	}
 
-	// 3. Wake from Archived: recreates empty PVC, runs standalone host (runc) archive-restore Job with STS Secret isolated from runtime Pod, then creates runtime Pod once restore completes.
+	// 3. Wake from Archived: recreates empty PVC and injects restore-home initContainer with STS Secret isolated from main container.
 	{
 		require.NoError(t, kubeClient.Get(ctx, key, workspace))
 		workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
 		require.NoError(t, kubeClient.Update(ctx, workspace))
 
-		// First reconcile recreates empty home PVC; second creates standalone archive-restore Job (no RuntimeClassName).
+		// First reconcile recreates empty home PVC; second creates runtime Pod with restore initContainer.
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 
@@ -238,29 +238,11 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 
-		restoreJob := new(batchv1.Job)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}, restoreJob))
-		assert.Nil(t, restoreJob.Spec.Template.Spec.RuntimeClassName, "archive-restore Job must run on host runc rather than Kata")
-		require.Len(t, restoreJob.Spec.Template.Spec.Containers, 1)
-		assert.Equal(t, archiveRestoreInitName, restoreJob.Spec.Template.Spec.Containers[0].Name)
-		assert.NotEmpty(t, restoreJob.Spec.Template.Spec.Containers[0].EnvFrom, "restore Job mounts temporary STS Secret")
-		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, key, new(corev1.Pod))), "runtime Pod must wait until archive-restore Job completes")
-
-		// Simulate archive-restore Job completion and PVC bound -> next reconcile deletes restore Job & creds Secret and creates runtime Pod.
-		recreatedPVC.Status.Phase = corev1.ClaimBound
-		require.NoError(t, kubeClient.Status().Update(ctx, recreatedPVC))
-		restoreJob.Status.Succeeded = 1
-		restoreJob.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
-		require.NoError(t, kubeClient.Status().Update(ctx, restoreJob))
-
-		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-		require.NoError(t, err)
-
-		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKeyFromObject(restoreJob), new(batchv1.Job))), "completed restore Job must be deleted")
-		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}, new(corev1.Secret))), "temporary STS Secret must be deleted after restore")
-
 		pod := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(ctx, key, pod))
+		require.NotEmpty(t, pod.Spec.InitContainers)
+		assert.Equal(t, archiveRestoreInitName, pod.Spec.InitContainers[0].Name)
+		assert.NotEmpty(t, pod.Spec.InitContainers[0].EnvFrom, "restore initContainer mounts temporary STS Secret")
 		require.NotEmpty(t, pod.Spec.Containers, "runtime Pod must have at least one main container")
 
 		for _, c := range pod.Spec.Containers {
@@ -539,25 +521,21 @@ func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
 	restoreTarget := target
 	restoreTarget.snapshotID = "snap-abc123"
 
-	restoreJob := buildArchiveRestoreJob(
-		workspace,
-		"workspace-env-ws-home",
-		StorageArchiveConfig{KopiaImage: "kopia/kopia:0.22.3"},
-		restoreTarget,
-		effectiveArchivePlacement(workspace, DockerConfig{}),
-	)
-	require.Len(t, restoreJob.Spec.Template.Spec.Containers, 1)
-	assert.Nil(t, restoreJob.Spec.Template.Spec.RuntimeClassName, "restore Job runs on host runc")
-	require.NotNil(t, restoreJob.Spec.Template.Spec.SecurityContext)
-	require.NotNil(t, restoreJob.Spec.Template.Spec.SecurityContext.RunAsUser)
+	pod := &corev1.Pod{}
+	injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
+		target:     restoreTarget,
+		secretName: archiveCredsSecretName(workspace),
+		kopiaImage: "kopia/kopia:0.22.3",
+	})
+	require.Len(t, pod.Spec.InitContainers, 1)
 
-	restoreEnv := make(map[string]string, len(restoreJob.Spec.Template.Spec.Containers[0].Env))
+	initEnv := make(map[string]string, len(pod.Spec.InitContainers[0].Env))
 
-	for _, e := range restoreJob.Spec.Template.Spec.Containers[0].Env {
-		restoreEnv[e.Name] = e.Value
+	for _, e := range pod.Spec.InitContainers[0].Env {
+		initEnv[e.Name] = e.Value
 	}
 
-	assert.Equal(t, "snap-abc123", restoreEnv["ARCHIVE_SNAPSHOT_ID"])
+	assert.Equal(t, "snap-abc123", initEnv["ARCHIVE_SNAPSHOT_ID"])
 }
 
 func TestArchiveHelperPodsKeepPVCRWAndMountRO(t *testing.T) {
@@ -1071,47 +1049,6 @@ func TestStorageArchiveSuspend(t *testing.T) {
 			Operator: corev1.TolerationOpExists,
 			Effect:   corev1.TaintEffectNoSchedule,
 		})
-	})
-
-	// ROOT CAUSE:
-	//
-	// WorkspaceRetentionReconciler enforced idle = max(idleTimeout, 15m) while
-	// Ready != True, killing long S3 archive restores at 15m00s, deleting the
-	// half-restored PVC, and resetting state to Archived in an infinite loop.
-	t.Run("does not compute idleSuspendAt while S3 archive restore is actively running", func(t *testing.T) {
-		t.Parallel()
-
-		startedAt := metav1.NewTime(now.Add(-20 * time.Minute))
-		workspace := &workspacesv1alpha1.Workspace{
-			Name:      "restoring-active-ws",
-			Namespace: testNamespace,
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
-				IdleTimeout:  &metav1.Duration{Duration: 5 * time.Minute},
-			},
-			Status: workspacesv1alpha1.WorkspaceStatus{
-				LastActivityTime: &startedAt,
-				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
-					State:      workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
-					SnapshotID: "snap-large",
-				},
-				Conditions: []metav1.Condition{
-					{
-						Type:   workspacesv1alpha1.WorkspaceConditionReady,
-						Status: metav1.ConditionFalse,
-						Reason: reasonStarting,
-					},
-				},
-			},
-		}
-
-		deadlines := lifecycleDeadlines(workspace, workspaceProcesses{})
-		assert.Nil(t, deadlines.idleSuspendAt, "active S3 restore must not be killed by idleTimeout")
-
-		// Once restore fails (InitializationFailed), normal idle timeout resumes so it cleans up.
-		workspace.Status.Conditions[0].Reason = reasonInitializationFailed
-		failedDeadlines := lifecycleDeadlines(workspace, workspaceProcesses{})
-		require.NotNil(t, failedDeadlines.idleSuspendAt, "failed S3 restore should remain eligible for idle suspension")
 	})
 }
 

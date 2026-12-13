@@ -74,11 +74,6 @@ func idleAndDeleteDeadlines(workspace *workspacesv1alpha1.Workspace, processes w
 		return workspaceDeadlines{deleteAt: &deadline}
 	case workspace.Spec.IdleTimeout == nil || workspace.Spec.IdleTimeout.Duration <= 0 || workspace.Status.LastActivityTime == nil:
 		return workspaceDeadlines{}
-	case workspaceArchiveRestoring(workspace):
-		// Do not idle-suspend a Workspace while its S3 home archive restore is
-		// actively running; the restore Job's ActiveDeadlineSeconds bounds the
-		// restore and Ready=True restarts the idle clock afterward.
-		return workspaceDeadlines{}
 	default:
 		idle := workspace.Spec.IdleTimeout.Duration
 		if workspaceStarting(workspace) {
@@ -104,22 +99,6 @@ func workspaceStarting(workspace *workspacesv1alpha1.Workspace) bool {
 	ready := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 
 	return ready == nil || ready.Status != metav1.ConditionTrue
-}
-
-// workspaceArchiveRestoring reports a waking Workspace whose S3 home archive
-// restore is actively in progress (not yet failed).
-func workspaceArchiveRestoring(workspace *workspacesv1alpha1.Workspace) bool {
-	if workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
-		return false
-	}
-
-	if !isStorageRestoring(workspace) {
-		return false
-	}
-
-	ready := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-
-	return ready == nil || ready.Reason != reasonInitializationFailed
 }
 
 // suspendedDeletionEnabled requires the opt-in and a confirmed suspension at

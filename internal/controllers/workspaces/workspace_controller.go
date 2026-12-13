@@ -135,6 +135,7 @@ type resolvedWorkspace struct {
 	homeClaimName         string
 	homeClaimMissing      bool
 	homeClaimUnbound      bool
+	restoreArchive        *archiveRestorePlan
 	storageArchiveStatus  *workspacesv1alpha1.WorkspaceStorageArchiveStatus
 	volumeMounts          []corev1.VolumeMount
 	volumes               []corev1.Volume
@@ -647,17 +648,17 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 		}
 
-		restoring, err := r.reconcileArchiveRestore(ctx, workspace, resolved)
+		err = r.prepareArchiveRestore(ctx, workspace, resolved)
 		if err != nil {
 			return ctrl.Result{}, err
-		} else if restoring {
-			return ctrl.Result{}, nil
 		}
 
 		pod, err = workspaceRuntimePod(workspace, resolved)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+
+		injectArchiveRestoreInitContainer(pod, resolved.restoreArchive)
 
 		err = controllerutil.SetControllerReference(workspace, pod, r.Scheme)
 		if err != nil {

@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pkg/sftp"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -183,4 +184,145 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 
 		_ = wrongIDConn.Close()
 	}
+}
+
+func TestDirectTCPIPAndSFTPKeepsActivityAdvancing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("DirectTCPIP", func(t *testing.T) {
+		t.Parallel()
+
+		tmp := t.TempDir()
+		supervisor := rckube.NewSupervisor(filepath.Join(tmp, "state"), 2*time.Second, rckube.WithRoots(tmp, tmp, filepath.Join(tmp, "run")))
+		t.Cleanup(supervisor.Shutdown)
+
+		srv := NewServer(supervisor, tmp, tmp)
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(context.Background())
+
+		errCh := make(chan error, 1)
+
+		go func() {
+			errCh <- srv.ServeListener(ctx, ln, Config{
+				Insecure:         true,
+				HomeDir:          tmp,
+				WorkspaceDir:     tmp,
+				HandshakeTimeout: 2 * time.Second,
+			})
+		}()
+
+		t.Cleanup(func() {
+			cancel()
+			require.NoError(t, <-errCh)
+		})
+
+		targetLn, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = targetLn.Close() })
+
+		accepted := make(chan net.Conn, 1)
+
+		go func() {
+			conn, acceptErr := targetLn.Accept()
+			if acceptErr == nil {
+				accepted <- conn
+			}
+		}()
+
+		client, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
+			User:            "test",
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // test
+			Timeout:         2 * time.Second,
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = client.Close() })
+
+		fwdConn, err := client.Dial("tcp", targetLn.Addr().String())
+		require.NoError(t, err)
+
+		serverSide := <-accepted
+
+		t.Cleanup(func() { _ = serverSide.Close() })
+
+		first := supervisor.LastActivity()
+
+		time.Sleep(15 * time.Millisecond)
+
+		second := supervisor.LastActivity()
+		assert.True(t, second.After(first), "open direct-tcpip tunnel should keep advancing supervisor activity")
+
+		require.NoError(t, fwdConn.Close())
+		require.NoError(t, serverSide.Close())
+
+		require.Eventually(t, func() bool {
+			settled := supervisor.LastActivity()
+
+			time.Sleep(15 * time.Millisecond)
+
+			return settled.Equal(supervisor.LastActivity())
+		}, time.Second, 20*time.Millisecond, "activity should stop advancing after direct-tcpip tunnel closes")
+	})
+
+	t.Run("SFTP", func(t *testing.T) {
+		t.Parallel()
+
+		tmp := t.TempDir()
+		supervisor := rckube.NewSupervisor(filepath.Join(tmp, "state"), 2*time.Second, rckube.WithRoots(tmp, tmp, filepath.Join(tmp, "run")))
+		t.Cleanup(supervisor.Shutdown)
+
+		srv := NewServer(supervisor, tmp, tmp)
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(context.Background())
+
+		errCh := make(chan error, 1)
+
+		go func() {
+			errCh <- srv.ServeListener(ctx, ln, Config{
+				Insecure:         true,
+				HomeDir:          tmp,
+				WorkspaceDir:     tmp,
+				HandshakeTimeout: 2 * time.Second,
+			})
+		}()
+
+		t.Cleanup(func() {
+			cancel()
+			require.NoError(t, <-errCh)
+		})
+
+		client, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
+			User:            "test",
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // test
+			Timeout:         2 * time.Second,
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = client.Close() })
+
+		sftpClient, err := sftp.NewClient(client)
+		require.NoError(t, err)
+
+		_, err = sftpClient.ReadDir(".")
+		require.NoError(t, err)
+
+		first := supervisor.LastActivity()
+
+		time.Sleep(15 * time.Millisecond)
+
+		second := supervisor.LastActivity()
+		assert.True(t, second.After(first), "open SFTP session should keep advancing supervisor activity")
+
+		require.NoError(t, sftpClient.Close())
+
+		require.Eventually(t, func() bool {
+			settled := supervisor.LastActivity()
+
+			time.Sleep(15 * time.Millisecond)
+
+			return settled.Equal(supervisor.LastActivity())
+		}, time.Second, 20*time.Millisecond, "activity should stop advancing after SFTP session closes")
+	})
 }

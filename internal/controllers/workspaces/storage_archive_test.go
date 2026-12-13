@@ -1044,7 +1044,7 @@ func TestStorageArchiveSuspend(t *testing.T) {
 			DefaultRegion: testArchiveRegion,
 		}
 		target := cfg.resolveTarget(workspace)
-		job := buildArchivePushJob(workspace, "workspace-cordon-archive-ws-home", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
+		job := buildArchivePushJob(workspace, "workspace-cordon-archive-ws-home", false, "rc-kube:latest", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
 
 		assert.Contains(t, job.Spec.Template.Spec.Tolerations, corev1.Toleration{
 			Key:      corev1.TaintNodeUnschedulable,

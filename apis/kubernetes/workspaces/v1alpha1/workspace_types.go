@@ -301,6 +301,17 @@ type WorkspaceSpec struct {
 	// +optional
 	Image string `json:"image,omitempty"`
 
+	// imagePullPolicy controls when kubelet pulls the Workspace runtime image.
+	// When omitted, Kubernetes applies its default pull policy based on the tag.
+	// +kubebuilder:validation:Enum=Always;Never;IfNotPresent
+	// +optional
+	ImagePullPolicy corev1.PullPolicy `json:"imagePullPolicy,omitempty"`
+
+	// imagePullSecrets lists Secrets in the same namespace used to pull private
+	// images for the Workspace runtime Pod and its archive helper Pods/Jobs.
+	// +optional
+	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
+
 	// storage is required for a blank Workspace. When cloning a Home
 	// environment, storage may be omitted to inherit the environment's storage
 	// shape, or set with a size at least as large as the environment's size.

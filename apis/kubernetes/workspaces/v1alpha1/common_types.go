@@ -155,6 +155,47 @@ type StorageArchiveSpec struct {
 	// archive target. When omitted, cluster-level controller defaults apply.
 	// +optional
 	S3 *S3ArchiveTarget `json:"s3,omitempty"`
+
+	// image optionally overrides the kopia container image used by the
+	// restore-home initContainer and archive-push Job. When omitted, the
+	// controller's RC_ARCHIVE_KOPIA_IMAGE default applies.
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// imagePullPolicy controls when kubelet pulls the kopia archive/restore
+	// image. When omitted, Kubernetes applies its default pull policy.
+	// +kubebuilder:validation:Enum=Always;Never;IfNotPresent
+	// +optional
+	ImagePullPolicy corev1.PullPolicy `json:"imagePullPolicy,omitempty"`
+
+	// imagePullSecrets lists additional Secrets in the same namespace used to
+	// pull the archive/restore image. These are merged with any
+	// Workspace.spec.imagePullSecrets.
+	// +optional
+	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
+
+	// env supplies additional or overriding environment variables for the kopia
+	// restore-home initContainer and archive-push Job container (for example
+	// GOMEMLIMIT, GOGC, or KOPIA_* tuning variables). Entries with the same
+	// name override controller-generated defaults.
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// resources optionally overrides the compute requests and limits of the
+	// kopia restore-home initContainer and archive-push Job container. Omitted
+	// keys fall back to the controller's RC_ARCHIVE_KOPIA_* defaults.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// restoreParallel optionally overrides the kopia snapshot restore
+	// concurrency (--parallel) for this Workspace. When omitted, the
+	// controller's RC_ARCHIVE_RESTORE_PARALLEL default applies.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=64
+	// +optional
+	RestoreParallel *int32 `json:"restoreParallel,omitempty"`
 }
 
 // S3ArchiveTarget configures an S3 or S3-compatible archive bucket.

@@ -136,6 +136,7 @@ type resolvedWorkspace struct {
 	homeClaimMissing      bool
 	homeClaimUnbound      bool
 	homeBlockVolume       bool
+	restoreArchive        *archiveRestorePlan
 	storageArchiveStatus  *workspacesv1alpha1.WorkspaceStorageArchiveStatus
 	volumeMounts          []corev1.VolumeMount
 	volumes               []corev1.Volume
@@ -647,24 +648,19 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			} else if !removedJob {
 				return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Cancelling in-flight archive Job before wake")
 			}
+		}
 
-			restoreResult, handled, err := r.reconcileArchiveRestoreJob(ctx, workspace, resolved)
-			if err != nil || handled {
-				return restoreResult, err
-			}
-
-			removedRestore, err := r.deleteArchiveRestoreJob(ctx, workspace)
-			if err != nil {
-				return ctrl.Result{}, err
-			} else if !removedRestore {
-				return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Waiting for S3 archive restore Job to finish cleanup")
-			}
+		err = r.prepareArchiveRestore(ctx, workspace, resolved)
+		if err != nil {
+			return ctrl.Result{}, err
 		}
 
 		pod, err = workspaceRuntimePod(workspace, resolved)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+
+		injectArchiveRestoreInitContainer(pod, resolved.restoreArchive)
 
 		err = controllerutil.SetControllerReference(workspace, pod, r.Scheme)
 		if err != nil {

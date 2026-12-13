@@ -7,19 +7,21 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 const (
-	archiveJobActiveDeadlineSeconds        = int64(1800)
-	archiveRestoreJobActiveDeadlineSeconds = int64(3600)
+	archiveJobActiveDeadlineSeconds = int64(1800)
 
 	archiveHomeBlockParentPath        = "/mnt/rc-home"
 	archiveHomeBlockMountPath         = "/mnt/rc-home/home"
 	archiveHomeBlockRestoreMarkerPath = "/mnt/rc-home/home/.rc-archive-restored"
+
+	runtimeBlockHomeParentPath        = "/home"
+	runtimeBlockHomeMountPath         = "/home/agent"
+	runtimeBlockHomeRestoreMarkerPath = "/home/agent/.rc-archive-restored"
 )
 
 //go:embed scripts/kopia_connect.sh
@@ -322,101 +324,60 @@ func buildArchivePushJob(
 	}
 }
 
-// buildArchiveRestoreJob builds a standalone non-Kata (runc) Job that restores
-// the Workspace's S3 kopia snapshot into the home PVC before the runtime Pod
-// starts. Running restore outside the Kata microVM avoids virtiofs small-file
-// overhead for Filesystem PVCs and keeps STS archive credentials completely
-// isolated from the Workspace runtime Pod.
-func buildArchiveRestoreJob(
-	workspace *workspacesv1alpha1.Workspace,
-	homeClaimName string,
-	homeBlockVolume bool,
-	rcKubeImage string,
-	cfg StorageArchiveConfig,
-	target archiveTarget,
-	placement rcplatform.Placement,
-) *batchv1.Job {
-	backoffLimit := int32(2)
-	activeDeadline := archiveRestoreJobActiveDeadlineSeconds
-
-	volumes := []corev1.Volume{archiveHomeVolume(homeClaimName)}
-
-	var initContainers []corev1.Container
-
-	homeMount := archiveHomeMount(false)
-	env := target.kopiaEnv()
-
-	var podSecurityContext *corev1.PodSecurityContext
-
-	if homeBlockVolume {
-		mountSidecar, mountVol := rcplatform.BuildMountHomeSidecar(
-			rcKubeImage,
-			archiveHomeVolumeName,
-			archiveHomeBlockParentPath,
-			archiveHomeBlockMountPath,
-			rcplatform.AgentUserID,
-			rcplatform.AgentUserID,
-			false,
-		)
-		initContainers = append(initContainers, mountSidecar)
-		volumes = append(volumes, mountVol)
-		homeMount = rcplatform.HomeBlockVolumeMount(archiveHomeBlockParentPath, false)
-		env = target.kopiaEnvForPaths(archiveHomeBlockMountPath, archiveHomeBlockRestoreMarkerPath)
-	} else {
-		fsGroup := rcplatform.AgentUserID
-		podSecurityContext = &corev1.PodSecurityContext{
-			FSGroup: &fsGroup,
-		}
+func injectArchiveRestoreInitContainer(pod *corev1.Pod, plan *archiveRestorePlan) {
+	if plan == nil {
+		return
 	}
 
-	return &batchv1.Job{
-		Name:      archiveRestoreJobName(workspace),
-		Namespace: workspace.Namespace,
-		Labels: map[string]string{
-			workspaceManagedByLabel: workspace.Name,
+	homeMount := archiveHomeMount(false)
+	env := plan.target.kopiaEnv()
+
+	if plan.homeBlockVolume {
+		homeMount = rcplatform.HomeBlockVolumeMount(runtimeBlockHomeParentPath, false)
+		env = plan.target.kopiaEnvForPaths(runtimeBlockHomeMountPath, runtimeBlockHomeRestoreMarkerPath)
+	}
+
+	initContainer := corev1.Container{
+		Name:      archiveRestoreInitName,
+		Image:     plan.kopiaImage,
+		Command:   []string{"/bin/sh", "-c", archiveRestoreCommand()},
+		Env:       env,
+		Resources: kopiaContainerResources(),
+		SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: boolPointer(false),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+			},
 		},
-		Spec: batchv1.JobSpec{
-			BackoffLimit:          &backoffLimit,
-			ActiveDeadlineSeconds: &activeDeadline,
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: archivePodMeta(workspace, ""),
-				Spec: corev1.PodSpec{
-					RestartPolicy:                corev1.RestartPolicyOnFailure,
-					AutomountServiceAccountToken: boolPointer(false),
-					SecurityContext:              podSecurityContext,
-					NodeSelector:                 placement.NodeSelector,
-					Tolerations:                  placement.Tolerations,
-					Affinity:                     placement.Affinity,
-					InitContainers:               initContainers,
-					Containers: []corev1.Container{
-						{
-							Name:      archiveRestoreInitName,
-							Image:     cfg.kopiaImage(),
-							Command:   []string{"/bin/sh", "-c", archiveRestoreCommand()},
-							Env:       env,
-							Resources: kopiaContainerResources(),
-							SecurityContext: &corev1.SecurityContext{
-								RunAsNonRoot:             ptr.To(true),
-								RunAsUser:                ptr.To(rcplatform.AgentUserID),
-								RunAsGroup:               ptr.To(rcplatform.AgentUserID),
-								AllowPrivilegeEscalation: boolPointer(false),
-								Capabilities: &corev1.Capabilities{
-									Drop: []corev1.Capability{"ALL"},
-								},
-							},
-							EnvFrom: []corev1.EnvFromSource{
-								{
-									SecretRef: &corev1.SecretEnvSource{
-										Name: archiveCredsSecretName(workspace),
-									},
-								},
-							},
-							VolumeMounts: []corev1.VolumeMount{homeMount},
-						},
-					},
-					Volumes: volumes,
+		EnvFrom: []corev1.EnvFromSource{
+			{
+				SecretRef: &corev1.SecretEnvSource{
+					Name: plan.secretName,
 				},
 			},
 		},
+		VolumeMounts: []corev1.VolumeMount{homeMount},
 	}
+
+	// For Block-mode home volumes, insert restore-home right after mount-home
+	// so the virtio-blk ext4 filesystem is mounted before kopia restores into it.
+	// For Filesystem volumes, prepend before all other initContainers.
+	// Note: archive credentials are only referenced via EnvFrom on this
+	// initContainer and are never exposed to the main Workspace container.
+	insertAt := 0
+
+	if plan.homeBlockVolume {
+		for i, c := range pod.Spec.InitContainers {
+			if c.Name == rcplatform.MountHomeContainerName {
+				insertAt = i + 1
+				break
+			}
+		}
+	}
+
+	updated := make([]corev1.Container, 0, len(pod.Spec.InitContainers)+1)
+	updated = append(updated, pod.Spec.InitContainers[:insertAt]...)
+	updated = append(updated, initContainer)
+	updated = append(updated, pod.Spec.InitContainers[insertAt:]...)
+	pod.Spec.InitContainers = updated
 }

@@ -74,11 +74,6 @@ func idleAndDeleteDeadlines(workspace *workspacesv1alpha1.Workspace, processes w
 		return workspaceDeadlines{deleteAt: &deadline}
 	case workspace.Spec.IdleTimeout == nil || workspace.Spec.IdleTimeout.Duration <= 0 || workspace.Status.LastActivityTime == nil:
 		return workspaceDeadlines{}
-	case isStorageRestoring(workspace):
-		// Never idle-suspend a Workspace while its standalone S3 restore Job
-		// is actively repopulating the home PVC; the Job's own deadline bounds
-		// restoration time.
-		return workspaceDeadlines{}
 	default:
 		idle := workspace.Spec.IdleTimeout.Duration
 		if workspaceStarting(workspace) {

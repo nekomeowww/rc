@@ -221,13 +221,13 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 		assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, workspace.Status.StorageArchive.State)
 	}
 
-	// 3. Wake from Archived: recreates empty PVC, runs standalone non-Kata restore Job, then creates runtime Pod without STS creds.
+	// 3. Wake from Archived: recreates empty PVC and injects restore-home initContainer with STS Secret isolated from main container.
 	{
 		require.NoError(t, kubeClient.Get(ctx, key, workspace))
 		workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
 		require.NoError(t, kubeClient.Update(ctx, workspace))
 
-		// First reconcile recreates empty home PVC; second creates standalone runc restore Job.
+		// First reconcile recreates empty home PVC; second creates runtime Pod with restore initContainer.
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 
@@ -239,41 +239,12 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 
-		restoreJob := new(batchv1.Job)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}, restoreJob))
-		assert.Nil(t, restoreJob.Spec.Template.Spec.RuntimeClassName, "restore Job runs as plain runc without Kata RuntimeClass")
-		require.Len(t, restoreJob.Spec.Template.Spec.Containers, 1)
-		assert.Equal(t, archiveRestoreInitName, restoreJob.Spec.Template.Spec.Containers[0].Name)
-		assert.NotEmpty(t, restoreJob.Spec.Template.Spec.Containers[0].EnvFrom, "restore Job mounts temporary STS Secret")
-
-		// Runtime Pod must not exist while restore Job is running.
-		err = kubeClient.Get(ctx, key, new(corev1.Pod))
-		assert.True(t, apierrors.IsNotFound(err), "runtime Pod waits for standalone restore Job to complete")
-
-		// Mark restore Job succeeded -> controller transitions Active, cleans up Job & Secret, and creates runtime Pod on next turn.
-		restoreJob.Status.Succeeded = 1
-		restoreJob.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
-		require.NoError(t, kubeClient.Status().Update(ctx, restoreJob))
-
-		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-		require.NoError(t, err)
-
-		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}, new(batchv1.Job))
-		assert.True(t, apierrors.IsNotFound(err), "restore Job is deleted after completion")
-
-		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}, new(corev1.Secret))
-		assert.True(t, apierrors.IsNotFound(err), "temporary STS Secret is deleted after restore")
-
-		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-		require.NoError(t, err)
-
 		pod := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(ctx, key, pod))
+		require.NotEmpty(t, pod.Spec.InitContainers)
+		assert.Equal(t, archiveRestoreInitName, pod.Spec.InitContainers[0].Name)
+		assert.NotEmpty(t, pod.Spec.InitContainers[0].EnvFrom, "restore initContainer mounts temporary STS Secret")
 		require.NotEmpty(t, pod.Spec.Containers, "runtime Pod must have at least one main container")
-
-		for _, c := range pod.Spec.InitContainers {
-			assert.NotEqual(t, archiveRestoreInitName, c.Name, "runtime Pod must not inject restore-home initContainer")
-		}
 
 		for _, c := range pod.Spec.Containers {
 			for _, ef := range c.EnvFrom {
@@ -551,14 +522,17 @@ func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
 	restoreTarget := target
 	restoreTarget.snapshotID = "snap-abc123"
 
-	restoreJob := buildArchiveRestoreJob(workspace, "workspace-env-ws-home", false, "rc-kube:latest", cfg, restoreTarget, effectiveArchivePlacement(workspace, DockerConfig{}))
-	require.NotNil(t, restoreJob.Spec.ActiveDeadlineSeconds)
-	assert.Equal(t, archiveRestoreJobActiveDeadlineSeconds, *restoreJob.Spec.ActiveDeadlineSeconds)
-	require.Len(t, restoreJob.Spec.Template.Spec.Containers, 1)
+	pod := &corev1.Pod{}
+	injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
+		target:     restoreTarget,
+		secretName: archiveCredsSecretName(workspace),
+		kopiaImage: "kopia/kopia:0.22.3",
+	})
+	require.Len(t, pod.Spec.InitContainers, 1)
 
-	initEnv := make(map[string]string, len(restoreJob.Spec.Template.Spec.Containers[0].Env))
+	initEnv := make(map[string]string, len(pod.Spec.InitContainers[0].Env))
 
-	for _, e := range restoreJob.Spec.Template.Spec.Containers[0].Env {
+	for _, e := range pod.Spec.InitContainers[0].Env {
 		initEnv[e.Name] = e.Value
 	}
 
@@ -1192,7 +1166,6 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 
 		job := buildArchivePushJob(workspace, homeClaim, true, "rc-kube:latest", cfg, target, placement)
 		spec := job.Spec.Template.Spec
-		assert.Nil(t, spec.RuntimeClassName)
 		require.Len(t, spec.InitContainers, 1)
 		assert.Equal(t, rcplatform.MountHomeContainerName, spec.InitContainers[0].Name)
 		assert.Contains(t, spec.InitContainers[0].Args, "--read-only")
@@ -1202,41 +1175,37 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 		assert.True(t, spec.Containers[0].VolumeMounts[0].ReadOnly)
 	})
 
-	t.Run("ArchiveRestoreJobUsesMountHomeReadWrite", func(t *testing.T) {
+	t.Run("ArchiveRestoreInitContainerFollowsMountHome", func(t *testing.T) {
 		t.Parallel()
 
-		job := buildArchiveRestoreJob(workspace, homeClaim, true, "rc-kube:latest", cfg, target, placement)
-		spec := job.Spec.Template.Spec
-		assert.Nil(t, spec.RuntimeClassName)
-		require.Len(t, spec.InitContainers, 1)
-		assert.Equal(t, rcplatform.MountHomeContainerName, spec.InitContainers[0].Name)
-		assert.NotContains(t, spec.InitContainers[0].Args, "--read-only")
-		require.Len(t, spec.Containers, 1)
-		require.Len(t, spec.Containers[0].VolumeMounts, 1)
-		assert.Equal(t, rcplatform.HomeMountVolumeName, spec.Containers[0].VolumeMounts[0].Name)
-		assert.False(t, spec.Containers[0].VolumeMounts[0].ReadOnly)
-	})
-}
-
-func TestIdleDeadlinePausedWhileRestoringFromS3(t *testing.T) {
-	t.Parallel()
-
-	now := time.Date(2026, 12, 13, 15, 0, 0, 0, time.UTC)
-	lastActivity := metav1.NewTime(now.Add(-20 * time.Minute))
-	workspace := &workspacesv1alpha1.Workspace{
-		Spec: workspacesv1alpha1.WorkspaceSpec{
-			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
-			IdleTimeout:  &metav1.Duration{Duration: 5 * time.Minute},
-		},
-		Status: workspacesv1alpha1.WorkspaceStatus{
-			LastActivityTime: &lastActivity,
-			StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
-				State:      workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
-				SnapshotID: "snap-1",
+		pod := &corev1.Pod{
+			Spec: corev1.PodSpec{
+				InitContainers: []corev1.Container{
+					{Name: rcplatform.RCKubeInstallContainerName},
+					{Name: rcplatform.MountHomeContainerName},
+					{Name: rcplatform.SeedHomeContainerName},
+				},
 			},
-		},
-	}
+		}
 
-	deadlines := idleAndDeleteDeadlines(workspace, workspaceProcesses{})
-	assert.Nil(t, deadlines.idleSuspendAt, "must not idle-suspend while restoring from S3")
+		injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
+			target:          target,
+			secretName:      archiveCredsSecretName(workspace),
+			kopiaImage:      defaultArchiveKopiaImage,
+			homeBlockVolume: true,
+		})
+
+		require.Len(t, pod.Spec.InitContainers, 4)
+		assert.Equal(t, rcplatform.RCKubeInstallContainerName, pod.Spec.InitContainers[0].Name)
+		assert.Equal(t, rcplatform.MountHomeContainerName, pod.Spec.InitContainers[1].Name)
+		assert.Equal(t, archiveRestoreInitName, pod.Spec.InitContainers[2].Name)
+		assert.Equal(t, rcplatform.SeedHomeContainerName, pod.Spec.InitContainers[3].Name)
+
+		restore := pod.Spec.InitContainers[2]
+		require.Len(t, restore.VolumeMounts, 1)
+		assert.Equal(t, rcplatform.HomeMountVolumeName, restore.VolumeMounts[0].Name)
+		assert.Equal(t, runtimeBlockHomeParentPath, restore.VolumeMounts[0].MountPath)
+		require.NotNil(t, restore.VolumeMounts[0].MountPropagation)
+		assert.Equal(t, corev1.MountPropagationHostToContainer, *restore.VolumeMounts[0].MountPropagation)
+	})
 }

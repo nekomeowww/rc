@@ -27,6 +27,7 @@ import (
 // supervisorOptions configures the core process supervisor and transcript store.
 type supervisorOptions struct {
 	socketPath         string
+	healthListen       string
 	stateDirectory     string
 	transcriptScope    string
 	stopGrace          time.Duration
@@ -36,6 +37,8 @@ type supervisorOptions struct {
 func (o *supervisorOptions) addFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.socketPath, "socket", rcnative.Current().Endpoint,
 		"Local Unix socket or Windows named pipe")
+	fs.StringVar(&o.healthListen, "health-listen", "",
+		"Optional TCP address for the HTTP /healthz probe listener (for example :18080)")
 	fs.StringVar(&o.transcriptScope, "transcript-scope", "",
 		"Persistent target identity used to discard inherited transcript copies")
 	fs.StringVar(&o.stateDirectory, "state-dir", rcnative.Current().StateDirectory(),

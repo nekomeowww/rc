@@ -25,6 +25,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
@@ -35,11 +36,18 @@ const protocolCodeBadRequest = "bad_request"
 // Server exposes one Supervisor over an OS-local endpoint.
 type Server struct {
 	supervisor *Supervisor
+	ready      atomic.Bool
 }
 
 // NewServer creates a local protocol server.
 func NewServer(supervisor *Supervisor) *Server {
 	return &Server{supervisor: supervisor}
+}
+
+// Ready reports whether the local supervisor endpoint is bound and accepting
+// connections.
+func (server *Server) Ready() bool {
+	return server.ready.Load()
 }
 
 // Serve accepts local protocol requests until ctx is cancelled.
@@ -52,6 +60,9 @@ func (server *Server) Serve(ctx context.Context, socketPath string) error {
 	if err != nil {
 		return fmt.Errorf("listen on rc-kube local endpoint: %w", err)
 	}
+
+	server.ready.Store(true)
+	defer server.ready.Store(false)
 	// Services start once the endpoint accepts their activity reports. Their
 	// wait runs after ctx is cancelled below and before Shutdown, so a stopped
 	// service is never restarted.

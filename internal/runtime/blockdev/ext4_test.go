@@ -47,7 +47,7 @@ func TestExt4NeedsResize(t *testing.T) {
 	t.Run("defaults to true when device path cannot be probed", func(t *testing.T) {
 		t.Parallel()
 
-		assert.True(t, ext4NeedsResize(filepath.Join(t.TempDir(), "missing.img")))
+		assert.True(t, ext4NeedsResize(filepath.Join(t.TempDir(), "missing.img"), nil))
 	})
 
 	t.Run("defaults to true for unformatted image", func(t *testing.T) {
@@ -56,7 +56,7 @@ func TestExt4NeedsResize(t *testing.T) {
 		imgPath := filepath.Join(t.TempDir(), "blank.img")
 		require.NoError(t, os.WriteFile(imgPath, make([]byte, 64<<10), 0o600))
 
-		assert.True(t, ext4NeedsResize(imgPath))
+		assert.True(t, ext4NeedsResize(imgPath, nil))
 	})
 
 	t.Run("detects unchanged and expanded ext4 image", func(t *testing.T) {
@@ -76,10 +76,13 @@ func TestExt4NeedsResize(t *testing.T) {
 		out, err := exec.CommandContext(context.Background(), mkfsPath, "-F", "-q", imgPath).CombinedOutput()
 		require.NoError(t, err, "mkfs.ext4 output: %s", string(out))
 
-		assert.False(t, ext4NeedsResize(imgPath), "freshly formatted image matching device size should skip resize2fs")
+		info, err := probeBlockDevice(imgPath)
+		require.NoError(t, err)
+		assert.Equal(t, ext4FSType, info.Name)
+		assert.False(t, ext4NeedsResize(imgPath, info), "freshly formatted image matching device size should skip resize2fs")
 
 		require.NoError(t, os.Truncate(imgPath, 32<<20))
-		assert.True(t, ext4NeedsResize(imgPath), "expanded image should trigger resize2fs")
+		assert.True(t, ext4NeedsResize(imgPath, nil), "expanded image should trigger resize2fs")
 	})
 }
 

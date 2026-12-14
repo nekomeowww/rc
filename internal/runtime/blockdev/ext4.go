@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/siderolabs/go-blockdevice/v2/blkid"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
@@ -81,50 +82,25 @@ func PrepareExt4(ctx context.Context, opts Ext4Options) error {
 		return fmt.Errorf("mkdir %s: %w", opts.MountPath, err)
 	}
 
-	formattedFresh := false
+	var (
+		probeInfo      *blkid.Info
+		formattedFresh bool
+	)
 
 	if !opts.ReadOnly {
-		// NOTICE: BusyBox blkid prints nothing (and exits 0) for unformatted
-		// block devices, while util-linux blkid exits 2; checking for "TYPE="
-		// handles both implementations consistently.
-		blkidOut, _ := exec.CommandContext(ctx, "blkid", opts.DevicePath).CombinedOutput()
-		if !bytes.Contains(blkidOut, []byte("TYPE=")) {
-			err = verifyNoUnexpectedSignature(ctx, opts.DevicePath)
-			if err != nil {
-				return err
-			}
-
-			mkfsOut, mkfsErr := exec.CommandContext(
-				ctx,
-				"mkfs.ext4",
-				"-F",
-				"-q",
-				"-E",
-				"nodiscard,lazy_itable_init=1,lazy_journal_init=1",
-				opts.DevicePath,
-			).CombinedOutput()
-			if mkfsErr != nil {
-				return fmt.Errorf("mkfs.ext4 %s: %w (%s)", opts.DevicePath, mkfsErr, strings.TrimSpace(string(mkfsOut)))
-			}
-
-			formattedFresh = true
+		probeInfo, formattedFresh, err = ensureExt4Formatted(ctx, opts.DevicePath)
+		if err != nil {
+			return err
 		}
 	}
 
-	mountArgs := []string{"-t", ext4FSType}
-	if opts.ReadOnly {
-		mountArgs = append(mountArgs, "-o", "ro,noload")
-	}
-
-	mountArgs = append(mountArgs, opts.DevicePath, opts.MountPath)
-
-	mountOut, mountErr := exec.CommandContext(ctx, "mount", mountArgs...).CombinedOutput()
-	if mountErr != nil {
-		return fmt.Errorf("mount %s on %s: %w (%s)", opts.DevicePath, opts.MountPath, mountErr, strings.TrimSpace(string(mountOut)))
+	err = mountExt4(ctx, opts.DevicePath, opts.MountPath, opts.ReadOnly)
+	if err != nil {
+		return err
 	}
 
 	if !opts.ReadOnly {
-		if !formattedFresh && ext4NeedsResize(opts.DevicePath) {
+		if !formattedFresh && ext4NeedsResize(opts.DevicePath, probeInfo) {
 			resizePath, lookErr := exec.LookPath("resize2fs")
 			if lookErr == nil {
 				_, _ = exec.CommandContext(ctx, resizePath, opts.DevicePath).CombinedOutput()
@@ -141,6 +117,52 @@ func PrepareExt4(ctx context.Context, opts Ext4Options) error {
 	}
 
 	return nil
+}
+
+// ensureExt4Formatted checks whether devicePath already holds a filesystem and
+// formats it as ext4 when blank, returning any probed ext4 metadata and whether
+// a fresh mkfs.ext4 was performed.
+//
+// NOTICE: Fast-path in-process filesystem probe via siderolabs/go-blockdevice
+// skips spawning blkid completely on warm wakes of already-formatted ext4
+// volumes and reuses the probed device/filesystem sizes for the resize check.
+// When the probe fails or detects a non-ext4 filesystem, we fall back to the
+// blkid CLI so non-ext4 volumes (such as XFS) are detected and never
+// accidentally formatted.
+// Reference: https://github.com/siderolabs/go-blockdevice/blob/v2.0.37/blkid/blkid.go
+func ensureExt4Formatted(ctx context.Context, devicePath string) (*blkid.Info, bool, error) {
+	info, err := probeBlockDevice(devicePath)
+	if err == nil && info.Name == ext4FSType {
+		return info, false, nil
+	}
+
+	// NOTICE: BusyBox blkid prints nothing (and exits 0) for unformatted
+	// block devices, while util-linux blkid exits 2; checking for "TYPE="
+	// handles both implementations consistently.
+	blkidOut, _ := exec.CommandContext(ctx, "blkid", devicePath).CombinedOutput()
+	if bytes.Contains(blkidOut, []byte("TYPE=")) {
+		return nil, false, nil
+	}
+
+	err = verifyNoUnexpectedSignature(ctx, devicePath)
+	if err != nil {
+		return nil, false, err
+	}
+
+	mkfsOut, mkfsErr := exec.CommandContext(
+		ctx,
+		"mkfs.ext4",
+		"-F",
+		"-q",
+		"-E",
+		"nodiscard,lazy_itable_init=1,lazy_journal_init=1",
+		devicePath,
+	).CombinedOutput()
+	if mkfsErr != nil {
+		return nil, false, fmt.Errorf("mkfs.ext4 %s: %w (%s)", devicePath, mkfsErr, strings.TrimSpace(string(mkfsOut)))
+	}
+
+	return nil, true, nil
 }
 
 // verifyNoUnexpectedSignature checks wipefs --no-act when available and refuses
@@ -251,9 +273,17 @@ func parseMountInfoExt4(mountInfo, mountPath string) bool {
 // ext4NeedsResize reports whether devicePath is larger than its ext4
 // filesystem and therefore needs online resize2fs. Any probe failure defaults
 // to true so volume expansions are never missed.
-func ext4NeedsResize(devicePath string) bool {
-	info, err := probeBlockDevice(devicePath)
-	if err != nil || info.Name != ext4FSType || info.Size == 0 || info.ProbedSize == 0 {
+func ext4NeedsResize(devicePath string, info *blkid.Info) bool {
+	if info == nil {
+		var err error
+
+		info, err = probeBlockDevice(devicePath)
+		if err != nil {
+			return true
+		}
+	}
+
+	if info.Name != ext4FSType || info.Size == 0 || info.ProbedSize == 0 {
 		return true
 	}
 

@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
@@ -54,6 +55,12 @@ const (
 	// envCommand runs the rc-kube env subcommands.
 	envCommand        = "env"
 	transcriptCommand = "transcript"
+	// HealthPort is the TCP port where Linux rc-kube serve exposes /healthz
+	// for Kubelet HTTPGet StartupProbe and ReadinessProbe checks.
+	HealthPort = int32(18080)
+	// HealthPath is the HTTP path served by rc-kube's health listener.
+	HealthPath           = "/healthz"
+	healthListenArgument = "--health-listen"
 )
 
 // rcKubeInjection returns what a Linux Pod needs to run the rc-kube of the
@@ -534,6 +541,9 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	}
 
 	serveArgs := []string{socketArgument, runtime.layout.endpoint, stateDirectoryArgument, runtime.join(runtime.layout.home, ".rc", "processes")}
+	if runtime.os == corev1.Linux {
+		serveArgs = append(serveArgs, healthListenArgument, fmt.Sprintf(":%d", HealthPort))
+	}
 
 	serveArgs = append(serveArgs, runtimeFlags...)
 	if intent.TranscriptScope != "" {
@@ -930,8 +940,8 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 		container.Command = nil
 	} else {
 		// The injected rc-kube has the flag, so Linux editors always take a
-		// baseline of the session.
-		container.Args = append(container.Args, "--"+processruntime.EditSessionFlag)
+		// baseline of the session and expose the HTTP /healthz probe listener.
+		container.Args = append(container.Args, "--"+processruntime.EditSessionFlag, healthListenArgument, fmt.Sprintf(":%d", HealthPort))
 		runAsRoot, runAsRootGroup := int64(0), int64(0)
 		runAsNonRoot, disallowPrivilegeEscalation, allowPrivilegeEscalation := false, false, true
 		container.SecurityContext = &corev1.SecurityContext{AllowPrivilegeEscalation: &allowPrivilegeEscalation}
@@ -1025,10 +1035,29 @@ func runtimeEmptyDir(osName corev1.OSName) *corev1.EmptyDirVolumeSource {
 	return &corev1.EmptyDirVolumeSource{}
 }
 
-// NOTICE: Both StartupProbe and ReadinessProbe poll every 1s so Workspaces
-// become Ready immediately after rc-kube serves its socket without waiting for
-// a multi-second ReadinessProbe tick.
+// NOTICE: On Linux, StartupProbe and ReadinessProbe use HTTPGet on /healthz
+// instead of Exec (`rc-kube health`). Kubelet Exec probes traverse
+// CRI -> containerd-shim -> kata-agent and fork/exec the ~30MB Go rc-kube
+// binary on every 1s tick inside Kata microVMs, adding CPU jitter and
+// multi-hundred-millisecond readiness latency. HTTPGet hits an in-process
+// handler with zero process spawning and only returns 200 OK once the Unix
+// supervisor socket is bound. Host is left empty so Kubelet dials the Pod IP.
+// Non-Linux Pods (Windows) retain Exec probes because they run the image's own
+// rc-kube binary rather than the controller-injected binary.
 func (runtime Runtime) startupProbe() *corev1.Probe {
+	if runtime.os == corev1.Linux {
+		return &corev1.Probe{
+			HTTPGet: &corev1.HTTPGetAction{
+				Path:   HealthPath,
+				Port:   intstr.FromInt32(HealthPort),
+				Scheme: corev1.URISchemeHTTP,
+			},
+			PeriodSeconds:    1,
+			TimeoutSeconds:   1,
+			FailureThreshold: 60,
+		}
+	}
+
 	return &corev1.Probe{
 		Exec: &corev1.ExecAction{
 			Command: []string{runtime.layout.executable, "health", socketArgument, runtime.layout.endpoint},
@@ -1040,9 +1069,25 @@ func (runtime Runtime) startupProbe() *corev1.Probe {
 }
 
 func (runtime Runtime) readinessProbe() *corev1.Probe {
-	return &corev1.Probe{Exec: &corev1.ExecAction{
-		Command: []string{runtime.layout.executable, "health", socketArgument, runtime.layout.endpoint},
-	}, PeriodSeconds: 1, TimeoutSeconds: 3}
+	if runtime.os == corev1.Linux {
+		return &corev1.Probe{
+			HTTPGet: &corev1.HTTPGetAction{
+				Path:   HealthPath,
+				Port:   intstr.FromInt32(HealthPort),
+				Scheme: corev1.URISchemeHTTP,
+			},
+			PeriodSeconds:  1,
+			TimeoutSeconds: 1,
+		}
+	}
+
+	return &corev1.Probe{
+		Exec: &corev1.ExecAction{
+			Command: []string{runtime.layout.executable, "health", socketArgument, runtime.layout.endpoint},
+		},
+		PeriodSeconds:  1,
+		TimeoutSeconds: 3,
+	}
 }
 
 func (runtime Runtime) podSpec(serviceAccount string, automount *bool, restart corev1.RestartPolicy, init []corev1.Container, containers []corev1.Container, volumes []corev1.Volume) corev1.PodSpec {

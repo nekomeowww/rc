@@ -136,6 +136,9 @@ func TestWorkspacePodDocker(t *testing.T) {
 		assert.Contains(t, sidecar.Args, "--host="+DockerHostEnvValue)
 		assert.Contains(t, sidecar.Args, "--group=1000")
 		assert.Contains(t, sidecar.Args, "--registry-mirror=https://mirror.example.com")
+		require.NotNil(t, sidecar.StartupProbe, "eager docker sidecar keeps StartupProbe so dockerd is ready before rc-kube starts")
+		require.NotNil(t, sidecar.StartupProbe.Exec)
+		assert.Equal(t, []string{"docker", "-H", DockerHostEnvValue, "info"}, sidecar.StartupProbe.Exec.Command)
 		assert.Equal(t, int64(500), sidecar.Resources.Limits.Cpu().MilliValue())
 		assert.Equal(t, int64(1<<30), sidecar.Resources.Limits.Memory().Value())
 
@@ -247,7 +250,6 @@ func TestWorkspacePodDocker(t *testing.T) {
 		assert.Contains(t, sidecar.Args, "--mount-path="+dockerDataMountPath)
 		require.Len(t, sidecar.VolumeDevices, 1)
 		assert.Equal(t, dockerBlockDevicePath, sidecar.VolumeDevices[0].DevicePath)
-		require.NotNil(t, sidecar.StartupProbe)
-		assert.Equal(t, []string{"test", "-S", DockerSocketPath}, sidecar.StartupProbe.Exec.Command)
+		assert.Nil(t, sidecar.StartupProbe, "lazy docker sidecar must omit StartupProbe so KEP-753 does not block rc-kube startup")
 	})
 }

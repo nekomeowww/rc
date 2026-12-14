@@ -139,6 +139,9 @@ RUN --mount=type=bind,source=docker/packages/corepack,target=/tmp/rc-pkg-corepac
 RUN --mount=type=bind,source=docker/packages/lobehub-cli,target=/tmp/rc-pkg-lobehub-cli,readonly \
   /tmp/rc-pkg-lobehub-cli/install.sh
 
+RUN --mount=type=bind,source=docker/packages/agent-browser,target=/tmp/rc-pkg-agent-browser,readonly \
+  /tmp/rc-pkg-agent-browser/install.sh
+
 RUN <<'EOF'
 set -eu
 usermod --login agent --home /home/agent --move-home --shell /bin/bash ubuntu

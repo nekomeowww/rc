@@ -89,6 +89,9 @@ RUN --mount=type=bind,source=docker/packages/corepack,target=/tmp/rc-pkg-corepac
 RUN --mount=type=bind,source=docker/packages/lobehub-cli,target=/tmp/rc-pkg-lobehub-cli,readonly \
   /tmp/rc-pkg-lobehub-cli/install.sh
 
+RUN --mount=type=bind,source=docker/packages/agent-browser,target=/tmp/rc-pkg-agent-browser,readonly \
+  /tmp/rc-pkg-agent-browser/install.sh
+
 # Configure unprivileged runtime users and home-backed cache directory.
 # Keeping caches under /home/agent/.cache keeps pnpm/tool stores on the same
 # filesystem as repositories (enabling hardlinks and fast local storage IOPS)
@@ -128,7 +131,12 @@ ENV SHELL="/bin/bash" \
     XDG_CACHE_HOME="/home/agent/.cache"
 
 USER 1000:1000
-RUN test -w /home/agent/.cache
+RUN <<'EOF'
+set -eu
+test -w /home/agent/.cache
+agent-browser --version
+chromium --version
+EOF
 WORKDIR /workspace
 
 ENTRYPOINT ["rc-kube"]

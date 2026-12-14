@@ -11,6 +11,7 @@ import (
 	"al.essio.dev/pkg/shellescape"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
@@ -39,6 +40,10 @@ const (
 	servicesArgument     = "--services"
 	// rcKubeVolumeName is the emptyDir that holds the injected rc-kube.
 	rcKubeVolumeName = "rc-kube-bin"
+	// rcKubeVolumeSizeLimit caps the guest-tmpfs emptyDir holding rc-kube and tini.
+	rcKubeVolumeSizeLimit = 128 << 20
+	// runtimeVolumeSizeLimit caps the guest-tmpfs emptyDir holding sockets and runtime state.
+	runtimeVolumeSizeLimit = 64 << 20
 	// RCKubeInstallContainerName is the first init container of a Linux
 	// runtime Pod. It copies rc-kube and tini into RCKubeDirectory.
 	RCKubeInstallContainerName = "rc-kube-install"
@@ -77,8 +82,11 @@ func rcKubeInjection(image string) (corev1.Container, corev1.Volume, corev1.Volu
 		SecurityContext: ContainerSecurityContext(corev1.Linux),
 	}
 	volume := corev1.Volume{
-		Name:     rcKubeVolumeName,
-		EmptyDir: &corev1.EmptyDirVolumeSource{},
+		Name: rcKubeVolumeName,
+		EmptyDir: &corev1.EmptyDirVolumeSource{
+			Medium:    corev1.StorageMediumMemory,
+			SizeLimit: resource.NewQuantity(rcKubeVolumeSizeLimit, resource.BinarySI),
+		},
 	}
 	mount := corev1.VolumeMount{
 		Name:      rcKubeVolumeName,
@@ -396,7 +404,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	lxcfsVolumeList, lxcfsMounts := lxcfsVolumes(intent.LXCFSDir)
 	volumes = append(volumes, slices.Clone(intent.AdditionalVolumes)...)
 	volumes = append(volumes, lxcfsVolumeList...)
-	volumes = append(volumes, corev1.Volume{Name: runtimeVolumeName, EmptyDir: &corev1.EmptyDirVolumeSource{}})
+	volumes = append(volumes, corev1.Volume{Name: runtimeVolumeName, EmptyDir: runtimeEmptyDir(runtime.os)})
 
 	var (
 		initContainers []corev1.Container
@@ -411,27 +419,29 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 			return nil, err
 		}
 
-		initContainers = append(initContainers, install)
 		volumes = append(volumes, volume)
-
 		rcKubeMounts = append(rcKubeMounts, mount)
 
 		var homeBlock *podvolume.BlockMount
 
 		if intent.HomeBlockVolume {
 			bm := podvolume.BlockMount{
-				Name:          homeVolumeName,
-				PVCVolumeName: homeVolumeName,
-				MountPath:     runtime.MountPath(runtime.layout.home),
-				RCKubeImage:   intent.RCKubeImage,
-				UID:           AgentUserID,
-				GID:           AgentUserID,
+				Name:              homeVolumeName,
+				PVCVolumeName:     homeVolumeName,
+				MountPath:         runtime.MountPath(runtime.layout.home),
+				RCKubeImage:       intent.RCKubeImage,
+				UID:               AgentUserID,
+				GID:               AgentUserID,
+				InstallDir:        RCKubeDirectory,
+				InstallVolumeName: rcKubeVolumeName,
 			}
 			homeBlock = &bm
 			mountHomeSidecar, homeMountVolume := bm.Sidecar()
 			initContainers = append(initContainers, mountHomeSidecar)
 			volumes = append(volumes, homeMountVolume)
 			homeMount = bm.ConsumerMount(false)
+		} else {
+			initContainers = append(initContainers, install)
 		}
 
 		if intent.SeedHome {
@@ -872,7 +882,7 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 	automount := false
 	volumes := []corev1.Volume{
 		{Name: homeVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim}},
-		{Name: runtimeVolumeName, EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		{Name: runtimeVolumeName, EmptyDir: runtimeEmptyDir(runtime.os)},
 	}
 	mounts := []corev1.VolumeMount{{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)}, {Name: runtimeVolumeName, MountPath: runtime.MountPath(runtime.layout.run)}}
 
@@ -1002,9 +1012,22 @@ func (runtime Runtime) imageExecutable() string {
 	return runtime.layout.executable
 }
 
-// NOTICE: StartupProbe polls every 1s during container boot so Workspaces
-// become Ready immediately without waiting for ReadinessProbe's 5s interval,
-// while keeping steady-state probe overhead unchanged once started.
+// runtimeEmptyDir backs rc-runtime with guest tmpfs on Linux so sockets and
+// exec probes avoid virtiofs overhead under Kata microVMs.
+func runtimeEmptyDir(osName corev1.OSName) *corev1.EmptyDirVolumeSource {
+	if osName == corev1.Linux {
+		return &corev1.EmptyDirVolumeSource{
+			Medium:    corev1.StorageMediumMemory,
+			SizeLimit: resource.NewQuantity(runtimeVolumeSizeLimit, resource.BinarySI),
+		}
+	}
+
+	return &corev1.EmptyDirVolumeSource{}
+}
+
+// NOTICE: Both StartupProbe and ReadinessProbe poll every 1s so Workspaces
+// become Ready immediately after rc-kube serves its socket without waiting for
+// a multi-second ReadinessProbe tick.
 func (runtime Runtime) startupProbe() *corev1.Probe {
 	return &corev1.Probe{
 		Exec: &corev1.ExecAction{
@@ -1019,7 +1042,7 @@ func (runtime Runtime) startupProbe() *corev1.Probe {
 func (runtime Runtime) readinessProbe() *corev1.Probe {
 	return &corev1.Probe{Exec: &corev1.ExecAction{
 		Command: []string{runtime.layout.executable, "health", socketArgument, runtime.layout.endpoint},
-	}, PeriodSeconds: 5, TimeoutSeconds: 3}
+	}, PeriodSeconds: 1, TimeoutSeconds: 3}
 }
 
 func (runtime Runtime) podSpec(serviceAccount string, automount *bool, restart corev1.RestartPolicy, init []corev1.Container, containers []corev1.Container, volumes []corev1.Volume) corev1.PodSpec {

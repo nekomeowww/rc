@@ -383,7 +383,12 @@ func (r *WorkspaceReconciler) reconcileSuspendedArchive(
 	resolved *resolvedWorkspace,
 ) (ctrl.Result, error) {
 	if !archiveEnabled(workspace) || resolved.runtime.OS() != corev1.Linux {
-		err := r.cleanupDisabledArchiveArtifacts(ctx, workspace)
+		err := r.deleteEphemeralDockerPVC(ctx, workspace)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+
+		err = r.cleanupDisabledArchiveArtifacts(ctx, workspace)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -482,6 +487,11 @@ func (r *WorkspaceReconciler) reconcileArchivedCleanup(
 		logf.FromContext(ctx).Info("Deleted archived Workspace home PVC", "pvc", resolved.homeClaimName)
 	}
 
+	err = r.deleteEphemeralDockerPVC(ctx, workspace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	resolved.storageArchiveStatus = workspace.Status.StorageArchive.DeepCopy()
 	resolved.setStorage(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
 
@@ -509,6 +519,11 @@ func (r *WorkspaceReconciler) reconcileUnboundSuspendedArchive(
 	}
 
 	err = r.deleteArchiveCredsSecret(ctx, workspace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	err = r.deleteEphemeralDockerPVC(ctx, workspace)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -724,6 +739,11 @@ func (r *WorkspaceReconciler) completeArchiveJob(
 		}
 
 		logf.FromContext(ctx).Info("Deleted archived Workspace home PVC", "pvc", resolved.homeClaimName)
+	}
+
+	err = r.deleteEphemeralDockerPVC(ctx, workspace)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 
 	return ctrl.Result{}, nil

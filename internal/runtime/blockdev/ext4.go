@@ -21,13 +21,32 @@ package blockdev
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
 	"strings"
 	"time"
+)
+
+const (
+	// ext4SuperblockOffset and ext4SuperblockSize locate the primary ext4
+	// superblock on disk.
+	ext4SuperblockOffset = 1024
+	ext4SuperblockSize   = 1024
+	ext4SuperblockMagic  = 0xEF53
+	// ext4FeatureIncompat64Bit indicates s_blocks_count_hi holds the upper 32
+	// bits of the filesystem block count.
+	ext4FeatureIncompat64Bit = 0x80
+	// ext4MaxLogBlockSize caps block sizes at 64 KiB (1024 << 6).
+	ext4MaxLogBlockSize = 6
+	// ext4ResizeSlackBytes tolerates minor stripe/block-group alignment
+	// rounding between the raw block device and ext4's formatted block count
+	// while still catching any PVC expansion.
+	ext4ResizeSlackBytes = 4 << 20
 )
 
 // DefaultUnmountTimeout bounds sync and umount on container shutdown.
@@ -112,7 +131,7 @@ func PrepareExt4(ctx context.Context, opts Ext4Options) error {
 	}
 
 	if !opts.ReadOnly {
-		if !formattedFresh {
+		if !formattedFresh && ext4NeedsResize(opts.DevicePath) {
 			resizePath, lookErr := exec.LookPath("resize2fs")
 			if lookErr == nil {
 				_, _ = exec.CommandContext(ctx, resizePath, opts.DevicePath).CombinedOutput()
@@ -230,4 +249,80 @@ func parseMountInfoExt4(mountInfo, mountPath string) bool {
 	}
 
 	return false
+}
+
+// ext4NeedsResize reports whether devicePath is larger than its ext4
+// filesystem and therefore needs online resize2fs. Any probe failure defaults
+// to true so volume expansions are never missed.
+func ext4NeedsResize(devicePath string) bool {
+	deviceBytes, err := blockDeviceSizeBytes(devicePath)
+	if err != nil || deviceBytes == 0 {
+		return true
+	}
+
+	fsBytes, blockSize, err := readExt4SuperblockSizeBytes(devicePath)
+	if err != nil || fsBytes == 0 {
+		return true
+	}
+
+	return deviceExceedsFilesystem(deviceBytes, fsBytes, blockSize)
+}
+
+func readExt4SuperblockSizeBytes(devicePath string) (uint64, uint64, error) {
+	f, err := os.Open(devicePath)
+	if err != nil {
+		return 0, 0, fmt.Errorf("open ext4 superblock %s: %w", devicePath, err)
+	}
+
+	defer func() { _ = f.Close() }()
+
+	sb := make([]byte, ext4SuperblockSize)
+
+	_, err = f.ReadAt(sb, ext4SuperblockOffset)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, 0, fmt.Errorf("read ext4 superblock %s: %w", devicePath, err)
+	}
+
+	return parseExt4SuperblockSizeBytes(sb)
+}
+
+func parseExt4SuperblockSizeBytes(sb []byte) (uint64, uint64, error) {
+	if len(sb) < 0x154 {
+		return 0, 0, errors.New("ext4 superblock too short")
+	}
+
+	if magic := binary.LittleEndian.Uint16(sb[0x38:0x3A]); magic != ext4SuperblockMagic {
+		return 0, 0, fmt.Errorf("unexpected ext4 superblock magic 0x%x", magic)
+	}
+
+	logBlockSize := binary.LittleEndian.Uint32(sb[0x18:0x1C])
+	if logBlockSize > ext4MaxLogBlockSize {
+		return 0, 0, fmt.Errorf("unexpected ext4 s_log_block_size %d", logBlockSize)
+	}
+
+	blockSize := uint64(1024) << logBlockSize
+	blocksLo := uint64(binary.LittleEndian.Uint32(sb[0x04:0x08]))
+	totalBlocks := blocksLo
+
+	incompat := binary.LittleEndian.Uint32(sb[0x60:0x64])
+	if incompat&ext4FeatureIncompat64Bit != 0 {
+		blocksHi := uint64(binary.LittleEndian.Uint32(sb[0x150:0x154]))
+		totalBlocks |= blocksHi << 32
+	}
+
+	if totalBlocks == 0 {
+		return 0, 0, errors.New("ext4 superblock reports zero blocks")
+	}
+
+	return totalBlocks * blockSize, blockSize, nil
+}
+
+func deviceExceedsFilesystem(deviceBytes, fsBytes, blockSize uint64) bool {
+	if deviceBytes <= fsBytes {
+		return false
+	}
+
+	slack := max(blockSize, uint64(ext4ResizeSlackBytes))
+
+	return deviceBytes-fsBytes > slack
 }

@@ -139,6 +139,7 @@ type resolvedWorkspace struct {
 	homeClaimMissing       bool
 	homeClaimUnbound       bool
 	homeBlockVolume        bool
+	homeReadWriteOncePod   bool
 	restoreArchive         *archiveRestorePlan
 	storageArchiveStatus   *workspacesv1alpha1.WorkspaceStorageArchiveStatus
 	volumeMounts           []corev1.VolumeMount
@@ -298,7 +299,7 @@ type WorkspaceReconciler struct {
 // +kubebuilder:rbac:groups="",resources=pods/exec;pods/log;pods/portforward,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods/resize,verbs=update;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=get;list;watch
-// +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list
+// +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaceexecs/status,verbs=get;list;watch;create;update;patch;delete
@@ -431,6 +432,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 			resolved.homeClaimUnbound = home.Status.Phase != corev1.ClaimBound
 			resolved.homeBlockVolume = home.Spec.VolumeMode != nil && *home.Spec.VolumeMode == corev1.PersistentVolumeBlock
+			resolved.homeReadWriteOncePod = slices.Contains(home.Spec.AccessModes, corev1.ReadWriteOncePod)
 
 			// A home holds the Home environment it was created from, so another
 			// Home environment cannot take it over.
@@ -474,7 +476,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 					return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, failureReason, failureMessage)
 				}
 
-				waitForConsumer, err := bindsOnFirstConsumer(ctx, r.APIReader, home)
+				waitForConsumer, err := bindsOnFirstConsumer(ctx, r.Client, home)
 				if err != nil {
 					return ctrl.Result{}, err
 				}
@@ -658,7 +660,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		removedHold, err := r.deleteArchiveHoldPod(ctx, workspace)
 		if err != nil {
 			return ctrl.Result{}, err
-		} else if !removedHold {
+		} else if !removedHold && (!resolved.homeBlockVolume || resolved.homeReadWriteOncePod) {
 			return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Stopping warm-suspend hold Pod before wake")
 		}
 
@@ -854,9 +856,12 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	if archiveEnabled(workspace) {
-		err = r.deleteArchiveCredsSecret(ctx, workspace)
-		if err != nil {
-			return ctrl.Result{}, err
+		if isStorageRestoring(workspace) ||
+			(workspace.Status.StorageArchive != nil && workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving) {
+			err = r.deleteArchiveCredsSecret(ctx, workspace)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 
 		resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
@@ -1883,81 +1888,138 @@ func podReady(pod *corev1.Pod) bool {
 	return k8sconditions.IsPodReady(pod)
 }
 
+func workspaceAccessRoleRules() []rbacv1.PolicyRule {
+	return []rbacv1.PolicyRule{
+		// Nested rcctl creation preflights PVC ownership without changing storage.
+		{
+			APIGroups: []string{""},
+			Resources: []string{"persistentvolumeclaims"},
+			Verbs:     []string{verbGet},
+		},
+		{
+			APIGroups: []string{"workspaces.rc.ayaka.io"},
+			Resources: []string{"workspaceenvironments", "workspaces", "workspaceexecs", "workspaceexecs/status"},
+			Verbs:     []string{verbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, verbDelete},
+		},
+		{
+			APIGroups: []string{"repositories.rc.ayaka.io"},
+			Resources: []string{"repositories", "repositoryexecs", "repositorysyncs", "worktrees"},
+			Verbs:     []string{verbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, verbDelete},
+		},
+		{
+			APIGroups: []string{"configs.rc.ayaka.io"},
+			Resources: []string{"credentials", "agentcredentials"},
+			Verbs:     []string{verbGet, verbList},
+		},
+		{
+			APIGroups: []string{""},
+			Resources: []string{"secrets"},
+			Verbs:     []string{verbCreate},
+		},
+		{
+			APIGroups: []string{""},
+			Resources: []string{"configmaps", "pods", "pods/log", "pods/exec", "pods/portforward"},
+			Verbs:     []string{verbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, verbDelete},
+		},
+	}
+}
+
 func (r *WorkspaceReconciler) ensureWorkspaceAccess(ctx context.Context, namespace string) error {
 	applyOpts := []client.ApplyOption{
 		client.FieldOwner(workspaceAccessFieldOwner),
 		client.ForceOwnership,
 	}
+	key := client.ObjectKey{Namespace: namespace, Name: defaultWorkspaceServiceAccount}
 
-	serviceAccount := corev1ac.ServiceAccount(defaultWorkspaceServiceAccount, namespace)
+	existingSA := new(corev1.ServiceAccount)
 
-	err := r.Apply(ctx, serviceAccount, applyOpts...)
-	if err != nil {
-		return fmt.Errorf("ensure Workspace ServiceAccount: %w", err)
+	err := r.Get(ctx, key, existingSA)
+	if errors.IsNotFound(err) {
+		serviceAccount := corev1ac.ServiceAccount(defaultWorkspaceServiceAccount, namespace)
+
+		err = r.Apply(ctx, serviceAccount, applyOpts...)
+		if err != nil {
+			return fmt.Errorf("ensure Workspace ServiceAccount: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("get Workspace ServiceAccount: %w", err)
 	}
 
-	role := rbacv1ac.Role(defaultWorkspaceServiceAccount, namespace).WithRules(
-		// Nested rcctl creation preflights PVC ownership without changing storage.
-		rbacv1ac.PolicyRule().WithAPIGroups("").WithResources("persistentvolumeclaims").WithVerbs(verbGet),
-		rbacv1ac.PolicyRule().
-			WithAPIGroups("workspaces.rc.ayaka.io").
-			WithResources("workspaceenvironments", "workspaces", "workspaceexecs", "workspaceexecs/status").
-			WithVerbs(verbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, verbDelete),
-		rbacv1ac.PolicyRule().
-			WithAPIGroups("repositories.rc.ayaka.io").
-			WithResources("repositories", "repositoryexecs", "repositorysyncs", "worktrees").
-			WithVerbs(verbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, verbDelete),
-		rbacv1ac.PolicyRule().
-			WithAPIGroups("configs.rc.ayaka.io").
-			WithResources("credentials", "agentcredentials").
-			WithVerbs(verbGet, verbList),
-		rbacv1ac.PolicyRule().
-			WithAPIGroups("").
-			WithResources("secrets").
-			WithVerbs(verbCreate),
-		rbacv1ac.PolicyRule().
-			WithAPIGroups("").
-			WithResources("configmaps", "pods", "pods/log", "pods/exec", "pods/portforward").
-			WithVerbs(verbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, verbDelete),
-	)
+	desiredRules := workspaceAccessRoleRules()
+	existingRole := new(rbacv1.Role)
 
-	err = r.Apply(ctx, role, applyOpts...)
-	if err != nil {
-		return fmt.Errorf("ensure Workspace Role: %w", err)
+	err = r.Get(ctx, key, existingRole)
+	if errors.IsNotFound(err) || (err == nil && !apiequality.Semantic.DeepEqual(existingRole.Rules, desiredRules)) {
+		ruleConfigs := make([]*rbacv1ac.PolicyRuleApplyConfiguration, 0, len(desiredRules))
+		for _, rule := range desiredRules {
+			ruleConfigs = append(ruleConfigs, rbacv1ac.PolicyRule().
+				WithAPIGroups(rule.APIGroups...).
+				WithResources(rule.Resources...).
+				WithVerbs(rule.Verbs...))
+		}
+
+		role := rbacv1ac.Role(defaultWorkspaceServiceAccount, namespace).WithRules(ruleConfigs...)
+
+		err = r.Apply(ctx, role, applyOpts...)
+		if err != nil {
+			return fmt.Errorf("ensure Workspace Role: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("get Workspace Role: %w", err)
 	}
 
-	roleBinding := rbacv1ac.RoleBinding(defaultWorkspaceServiceAccount, namespace).
-		WithRoleRef(
-			rbacv1ac.RoleRef().
-				WithAPIGroup(rbacv1.GroupName).
-				WithKind("Role").
-				WithName(defaultWorkspaceServiceAccount),
-		).
-		WithSubjects(
-			rbacv1ac.Subject().
-				WithKind("ServiceAccount").
-				WithName(defaultWorkspaceServiceAccount).
-				WithNamespace(namespace),
-		)
-
-	err = r.Apply(ctx, roleBinding, applyOpts...)
-	if errors.IsInvalid(err) {
-		// RoleBinding.roleRef is immutable; recreate if an existing binding points elsewhere.
-		existing := &rbacv1.RoleBinding{
+	desiredRoleRef := rbacv1.RoleRef{
+		APIGroup: rbacv1.GroupName,
+		Kind:     "Role",
+		Name:     defaultWorkspaceServiceAccount,
+	}
+	desiredSubjects := []rbacv1.Subject{
+		{
+			Kind:      "ServiceAccount",
 			Name:      defaultWorkspaceServiceAccount,
 			Namespace: namespace,
-		}
-
-		delErr := r.Delete(ctx, existing)
-		if delErr != nil && !errors.IsNotFound(delErr) {
-			return fmt.Errorf("delete drifted Workspace RoleBinding: %w", delErr)
-		}
-
-		err = r.Apply(ctx, roleBinding, applyOpts...)
+		},
 	}
 
-	if err != nil {
-		return fmt.Errorf("ensure Workspace RoleBinding: %w", err)
+	existingRB := new(rbacv1.RoleBinding)
+
+	err = r.Get(ctx, key, existingRB)
+	if errors.IsNotFound(err) || (err == nil && (existingRB.RoleRef != desiredRoleRef || !apiequality.Semantic.DeepEqual(existingRB.Subjects, desiredSubjects))) {
+		roleBinding := rbacv1ac.RoleBinding(defaultWorkspaceServiceAccount, namespace).
+			WithRoleRef(
+				rbacv1ac.RoleRef().
+					WithAPIGroup(desiredRoleRef.APIGroup).
+					WithKind(desiredRoleRef.Kind).
+					WithName(desiredRoleRef.Name),
+			).
+			WithSubjects(
+				rbacv1ac.Subject().
+					WithKind(desiredSubjects[0].Kind).
+					WithName(desiredSubjects[0].Name).
+					WithNamespace(desiredSubjects[0].Namespace),
+			)
+
+		err = r.Apply(ctx, roleBinding, applyOpts...)
+		if errors.IsInvalid(err) {
+			// RoleBinding.roleRef is immutable; recreate if an existing binding points elsewhere.
+			existing := &rbacv1.RoleBinding{
+				Name:      defaultWorkspaceServiceAccount,
+				Namespace: namespace,
+			}
+
+			delErr := r.Delete(ctx, existing)
+			if delErr != nil && !errors.IsNotFound(delErr) {
+				return fmt.Errorf("delete drifted Workspace RoleBinding: %w", delErr)
+			}
+
+			err = r.Apply(ctx, roleBinding, applyOpts...)
+		}
+
+		if err != nil {
+			return fmt.Errorf("ensure Workspace RoleBinding: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("get Workspace RoleBinding: %w", err)
 	}
 
 	return nil

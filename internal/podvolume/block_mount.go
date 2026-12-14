@@ -58,6 +58,13 @@ type BlockMount struct {
 	GID int64
 	// ReadOnly mounts the block device read-only without formatting or resizing.
 	ReadOnly bool
+	// InstallDir, when non-empty, passes --install-dir to `rc-kube mount-block`
+	// so the sidecar copies rc-kube and tini before signaling readiness,
+	// avoiding a separate rc-kube-install initContainer.
+	InstallDir string
+	// InstallVolumeName is the Pod.Spec.Volumes entry mounted writable at
+	// InstallDir when InstallDir is non-empty.
+	InstallVolumeName string
 }
 
 // ContainerName returns the deterministic Native Sidecar name for this volume.
@@ -128,6 +135,25 @@ func (m BlockMount) Sidecar() (corev1.Container, corev1.Volume) {
 	bidirectional := corev1.MountPropagationBidirectional
 	restartAlways := corev1.ContainerRestartPolicyAlways
 
+	volumeMounts := []corev1.VolumeMount{
+		{
+			Name:             m.BridgeVolumeName(),
+			MountPath:        parentDir,
+			MountPropagation: &bidirectional,
+		},
+	}
+
+	if m.InstallDir != "" {
+		args = append(args, "--install-dir="+m.InstallDir)
+
+		if m.InstallVolumeName != "" {
+			volumeMounts = append(volumeMounts, corev1.VolumeMount{
+				Name:      m.InstallVolumeName,
+				MountPath: m.InstallDir,
+			})
+		}
+	}
+
 	sidecar := corev1.Container{
 		Name:          m.ContainerName(),
 		Image:         m.RCKubeImage,
@@ -140,18 +166,11 @@ func (m BlockMount) Sidecar() (corev1.Container, corev1.Volume) {
 				corev1.ResourceMemory: resource.MustParse("32Mi"),
 			},
 			Limits: corev1.ResourceList{
-				corev1.ResourceCPU:    resource.MustParse("200m"),
 				corev1.ResourceMemory: resource.MustParse("128Mi"),
 			},
 		},
 		VolumeDevices: []corev1.VolumeDevice{m.RawDevice()},
-		VolumeMounts: []corev1.VolumeMount{
-			{
-				Name:             m.BridgeVolumeName(),
-				MountPath:        parentDir,
-				MountPropagation: &bidirectional,
-			},
-		},
+		VolumeMounts:  volumeMounts,
 		StartupProbe: &corev1.Probe{
 			Exec: &corev1.ExecAction{
 				Command: []string{

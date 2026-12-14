@@ -173,6 +173,7 @@ rules:
   verbs:
   - get
   - list
+  - watch
 - apiGroups:
   - workspaces.rc.ayaka.io
   resources:

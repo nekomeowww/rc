@@ -240,6 +240,10 @@ func storageArchiveConfigFromManagerConfig(cfg managerconfig.StorageArchiveConfi
 		out.DefaultAfterSuspended = cfg.AfterSuspended.Duration
 	}
 
+	if cfg.SessionDuration != nil {
+		out.SessionDuration = cfg.SessionDuration.Duration
+	}
+
 	if cfg.RestoreParallel != nil {
 		out.RestoreParallel = *cfg.RestoreParallel
 	}

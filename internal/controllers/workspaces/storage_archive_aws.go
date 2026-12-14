@@ -2,6 +2,7 @@ package workspaces
 
 import (
 	"context"
+	"time"
 
 	pkgaws "github.com/nekomeowww/rc/pkg/aws"
 )
@@ -24,8 +25,8 @@ func NewAWSStorageArchiveClient(ctx context.Context, opts ...pkgaws.S3ArchiveCli
 }
 
 // MintScopedCredentials mints prefix-scoped S3 credentials via pkg/aws.
-func (c *AWSStorageArchiveClient) MintScopedCredentials(ctx context.Context, bucket, _, prefix string) (*ArchiveCredentials, error) {
-	creds, err := c.client.MintScopedCredentials(ctx, bucket, prefix)
+func (c *AWSStorageArchiveClient) MintScopedCredentials(ctx context.Context, bucket, _, prefix string, sessionDuration time.Duration) (*ArchiveCredentials, error) {
+	creds, err := c.client.MintScopedCredentials(ctx, bucket, prefix, sessionDuration)
 	if err != nil {
 		return nil, err
 	}
@@ -34,6 +35,7 @@ func (c *AWSStorageArchiveClient) MintScopedCredentials(ctx context.Context, buc
 		AccessKeyID:     creds.AccessKeyID,
 		SecretAccessKey: creds.SecretAccessKey,
 		SessionToken:    creds.SessionToken,
+		Expiration:      creds.Expiration,
 	}, nil
 }
 

@@ -257,6 +257,10 @@ func applyExplicitArchiveEnv(envCfg workspacescontroller.StorageArchiveConfig, d
 		dst.AfterSuspended = &metav1.Duration{Duration: envCfg.DefaultAfterSuspended}
 	}
 
+	if _, ok := os.LookupEnv("RC_ARCHIVE_SESSION_DURATION"); ok {
+		dst.SessionDuration = &metav1.Duration{Duration: envCfg.SessionDuration}
+	}
+
 	if _, ok := os.LookupEnv("RC_ARCHIVE_KOPIA_IMAGE"); ok {
 		dst.KopiaImage = envCfg.KopiaImage
 	}

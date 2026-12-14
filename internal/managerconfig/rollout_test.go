@@ -216,6 +216,18 @@ func TestRolloutValidationRejectsInvalidConfigs(t *testing.T) {
 			name: "InvalidRuntimeClassGlob",
 			yaml: "rollouts:\n  lxcfsDir:\n    default: /var/lib/lxcfs\n    rules:\n      - name: bad-rc\n        matchRuntimeClasses: [\"[unclosed\"]\n        value: \"\"\n",
 		},
+		{
+			name: "InvalidCELSyntax",
+			yaml: "rollouts:\n  lxcfsDir:\n    default: /var/lib/lxcfs\n    rules:\n      - name: bad-cel\n        when: 'runtimeClass =='\n        value: \"\"\n",
+		},
+		{
+			name: "InvalidCELUnknownVariable",
+			yaml: "rollouts:\n  lxcfsDir:\n    default: /var/lib/lxcfs\n    rules:\n      - name: bad-var\n        when: 'unknownVar == \"x\"'\n        value: \"\"\n",
+		},
+		{
+			name: "InvalidCELNonBoolOutput",
+			yaml: "rollouts:\n  lxcfsDir:\n    default: /var/lib/lxcfs\n    rules:\n      - name: bad-type\n        when: 'runtimeClass'\n        value: \"\"\n",
+		},
 	}
 
 	for _, tc := range cases {
@@ -311,6 +323,87 @@ rollouts:
 	assert.Equal(t, "skip-kata=disabled", kataDecisions.ActiveDecisions[string(RolloutFlagLXCFSDir)])
 	assert.Equal(t, "/var/lib/lxcfs", gvisorCfg.Runtime.LXCFSDir, "non-matching RuntimeClass keeps default lxcfsDir")
 	assert.Empty(t, gvisorDecisions.ActiveDecisions)
+}
+
+func TestRolloutCELWhenExpression(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+runtime:
+  lxcfsDir: /var/lib/lxcfs
+rollouts:
+  lxcfsDir:
+    default: /var/lib/lxcfs
+    rules:
+      - name: skip-vm-or-optout
+        when: 'runtimeClass.startsWith("kata-") || ("rc.ayaka.io/disable-lxcfs" in labels && labels["rc.ayaka.io/disable-lxcfs"] == "true")'
+        value: ""
+  homeVolumeMode:
+    default: Filesystem
+    rules:
+      - name: canary-and-cel
+        matchNamespaces: ["tenant-*"]
+        when: '"tier" in labels && labels["tier"] == "fast" && !("legacy" in annotations)'
+        value: Block
+`)
+
+	store, err := NewStore(ManagerConfig{}, raw, "rv-1")
+	require.NoError(t, err)
+
+	cfg := store.Current().Config
+
+	const (
+		testNamespaceTenant = "tenant-1"
+		testTierFast        = "fast"
+		testBoolTrue        = "true"
+	)
+
+	t.Run("MatchesRuntimeClassPrefix", func(t *testing.T) {
+		t.Parallel()
+
+		eff, dec := cfg.ResolveForWorkspace(EvalContext{
+			Namespace:    testNamespaceTenant,
+			Name:         "ws-cel-1",
+			RuntimeClass: "kata-clh-runtime-rs",
+		})
+		assert.Empty(t, eff.Runtime.LXCFSDir)
+		assert.Equal(t, "skip-vm-or-optout=disabled", dec.ActiveDecisions[string(RolloutFlagLXCFSDir)])
+	})
+
+	t.Run("MatchesOptOutLabelWithNilAnnotations", func(t *testing.T) {
+		t.Parallel()
+
+		eff, dec := cfg.ResolveForWorkspace(EvalContext{
+			Namespace:    testNamespaceTenant,
+			Name:         "ws-cel-2",
+			RuntimeClass: "gvisor",
+			Labels:       map[string]string{"rc.ayaka.io/disable-lxcfs": testBoolTrue},
+		})
+		assert.Empty(t, eff.Runtime.LXCFSDir)
+		assert.Equal(t, "skip-vm-or-optout=disabled", dec.ActiveDecisions[string(RolloutFlagLXCFSDir)])
+	})
+
+	t.Run("CombinesStructuredMatchersAndCEL", func(t *testing.T) {
+		t.Parallel()
+
+		_, fastDec := cfg.ResolveForWorkspace(EvalContext{
+			Namespace: testNamespaceTenant,
+			Name:      "ws-fast",
+			Labels:    map[string]string{"tier": testTierFast},
+		})
+		assert.Equal(t, "Block", fastDec.HomeVolumeMode.Value)
+		assert.Equal(t, "canary-and-cel", fastDec.HomeVolumeMode.MatchedRule)
+
+		_, legacyDec := cfg.ResolveForWorkspace(EvalContext{
+			Namespace:   testNamespaceTenant,
+			Name:        "ws-legacy",
+			Labels:      map[string]string{"tier": testTierFast},
+			Annotations: map[string]string{"legacy": testBoolTrue},
+		})
+		assert.Equal(t, "Filesystem", legacyDec.HomeVolumeMode.Value)
+		assert.True(t, legacyDec.HomeVolumeMode.IsDefault())
+	})
 }
 
 //nolint:paralleltest // uses goleak.VerifyNone which requires exclusive process goroutine visibility

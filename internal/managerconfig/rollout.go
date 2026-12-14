@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/cel-go/cel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	corev1 "k8s.io/api/core/v1"
@@ -161,11 +162,17 @@ type RolloutRule[T any] struct {
 	MatchRuntimeClasses []string          `json:"matchRuntimeClasses,omitempty"`
 	MatchLabels         map[string]string `json:"matchLabels,omitempty"`
 	MatchAnnotations    map[string]string `json:"matchAnnotations,omitempty"`
+	// When is an optional CEL boolean expression evaluated against namespace,
+	// name, uid, runtimeClass, labels, and annotations (ANDed with structured
+	// matchers above).
+	When string `json:"when,omitempty"`
 	// Percentage in [0, 100]. Nil means 100% of matching targets.
 	Percentage *int `json:"percentage,omitempty"`
 	// BucketBy selects the stable hash key parsed by parseBucketBy.
 	BucketBy string `json:"bucketBy,omitempty"`
 	Value    T      `json:"value"`
+
+	compiledWhen cel.Program `json:"-"`
 }
 
 // RolloutSpec defines an ordered list of targeting/percentage rules with a
@@ -292,6 +299,13 @@ func (s RolloutSpec[T]) Validate(fldPath *field.Path) field.ErrorList {
 				errs = append(errs, field.Invalid(rulePath.Child("matchRuntimeClasses").Index(j), pattern, fmt.Sprintf("invalid glob pattern: %v", err)))
 			}
 		}
+
+		if strings.TrimSpace(rule.When) != "" {
+			_, err := compileWhenExpression(rule.When)
+			if err != nil {
+				errs = append(errs, field.Invalid(rulePath.Child("when"), rule.When, err.Error()))
+			}
+		}
 	}
 
 	return errs
@@ -312,9 +326,11 @@ func (s RolloutSpec[T]) Clone() RolloutSpec[T] {
 				MatchRuntimeClasses: slices.Clone(r.MatchRuntimeClasses),
 				MatchLabels:         maps.Clone(r.MatchLabels),
 				MatchAnnotations:    maps.Clone(r.MatchAnnotations),
+				When:                r.When,
 				Percentage:          clonePtr(r.Percentage),
 				BucketBy:            r.BucketBy,
 				Value:               r.Value,
+				compiledWhen:        r.compiledWhen,
 			}
 		}
 	}
@@ -327,6 +343,10 @@ func (s RolloutSpec[T]) Clone() RolloutSpec[T] {
 func (s RolloutSpec[T]) Evaluate(flagKey string, ctx EvalContext) Decision[T] {
 	for _, rule := range s.Rules {
 		if !matchesRule(rule.MatchNamespaces, rule.MatchRuntimeClasses, rule.MatchLabels, rule.MatchAnnotations, ctx) {
+			continue
+		}
+
+		if !evalWhenExpression(rule.compiledWhen, rule.When, ctx) {
 			continue
 		}
 

@@ -36,18 +36,20 @@ const (
 	defaultArchiveKopiaMemoryLimit   = "2Gi"
 	defaultArchiveRestoreParallel    = 8
 
-	archiveHoldPodSuffix       = "-archive-hold"
-	archiveJobSuffix           = "-archive-push"
-	archiveCredsSecretSuffix   = "-archive-creds"
-	archiveRestoreInitName     = "restore-home"
-	archiveHomeVolumeName      = "home"
-	archiveHomeMountPath       = "/home"
-	archiveRestoreMarkerPath   = "/home/.rc-archive-restored"
-	karpenterDoNotDisruptKey   = "karpenter.sh/do-not-disrupt"
-	archiveSecretKeyAccessKey  = "AWS_ACCESS_KEY_ID"
-	archiveSecretKeySecretKey  = "AWS_SECRET_ACCESS_KEY"
-	archiveSecretKeySessionTok = "AWS_SESSION_TOKEN"
-	archiveSecretKeyRepoPass   = "KOPIA_PASSWORD"
+	archiveHoldPodSuffix            = "-archive-hold"
+	archiveJobSuffix                = "-archive-push"
+	archiveCredsSecretSuffix        = "-archive-creds"
+	archiveCredsExpiresAtAnnotation = "workspaces.rc.ayaka.io/creds-expires-at"
+	archiveCredsRefreshMargin       = 10 * time.Minute
+	archiveRestoreInitName          = "restore-home"
+	archiveHomeVolumeName           = "home"
+	archiveHomeMountPath            = "/home"
+	archiveRestoreMarkerPath        = "/home/.rc-archive-restored"
+	karpenterDoNotDisruptKey        = "karpenter.sh/do-not-disrupt"
+	archiveSecretKeyAccessKey       = "AWS_ACCESS_KEY_ID"
+	archiveSecretKeySecretKey       = "AWS_SECRET_ACCESS_KEY"
+	archiveSecretKeySessionTok      = "AWS_SESSION_TOKEN"
+	archiveSecretKeyRepoPass        = "KOPIA_PASSWORD"
 )
 
 // ArchiveCredentials are short-lived AWS STS or static S3 credentials scoped to
@@ -56,12 +58,13 @@ type ArchiveCredentials struct {
 	AccessKeyID     string
 	SecretAccessKey string
 	SessionToken    string
+	Expiration      time.Time
 }
 
 // StorageArchiveClient abstracts credential minting and object-prefix cleanup
 // so the Workspace controller stays cloud-agnostic and testable.
 type StorageArchiveClient interface {
-	MintScopedCredentials(ctx context.Context, bucket, region, prefix string) (*ArchiveCredentials, error)
+	MintScopedCredentials(ctx context.Context, bucket, region, prefix string, sessionDuration time.Duration) (*ArchiveCredentials, error)
 	DeletePrefix(ctx context.Context, bucket, region, prefix string) error
 }
 
@@ -85,6 +88,7 @@ type StorageArchiveConfig struct {
 	KopiaCPULimit         *resource.Quantity
 	KopiaMemoryLimit      *resource.Quantity
 	RestoreParallel       int
+	SessionDuration       time.Duration
 }
 
 // LoadStorageArchiveConfigFromEnv parses RC_ARCHIVE_* environment variables and
@@ -142,6 +146,15 @@ func LoadStorageArchiveConfigFromEnv() (StorageArchiveConfig, error) {
 		cfg.RestoreParallel = n
 	}
 
+	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_SESSION_DURATION")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < 15*time.Minute || d > 12*time.Hour || d%time.Second != 0 {
+			return StorageArchiveConfig{}, fmt.Errorf("parse RC_ARCHIVE_SESSION_DURATION %q: must be a whole-second duration between 15m and 12h", raw)
+		}
+
+		cfg.SessionDuration = d
+	}
+
 	return cfg, nil
 }
 
@@ -168,6 +181,9 @@ func (c StorageArchiveConfig) NewClient(ctx context.Context) (StorageArchiveClie
 
 	if hasRole {
 		opts = append(opts, pkgaws.WithAccessRoleARN(c.AccessRoleARN))
+		if c.SessionDuration > 0 {
+			opts = append(opts, pkgaws.WithSessionDuration(c.SessionDuration))
+		}
 	} else {
 		opts = append(opts, pkgaws.WithStaticCredentials(c.StaticAccessKeyID, c.StaticSecretAccessKey))
 	}
@@ -218,6 +234,14 @@ func (c StorageArchiveConfig) restoreParallel() int {
 	}
 
 	return defaultArchiveRestoreParallel
+}
+
+func (c StorageArchiveConfig) sessionDuration() time.Duration {
+	if c.SessionDuration > 0 {
+		return c.SessionDuration
+	}
+
+	return pkgaws.DefaultArchiveSessionDuration
 }
 
 func (c StorageArchiveConfig) kopiaImage() string {
@@ -592,7 +616,7 @@ func (r *WorkspaceReconciler) startArchivePushJob(
 	target archiveTarget,
 	repoPass string,
 ) (ctrl.Result, error) {
-	err := r.ensureArchiveCredsSecret(ctx, workspace, target, repoPass)
+	_, err := r.ensureArchiveCredsSecret(ctx, workspace, target, repoPass)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -797,38 +821,56 @@ func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
 	workspace *workspacesv1alpha1.Workspace,
 	target archiveTarget,
 	repoPass string,
-) error {
+) (time.Time, error) {
 	if r.StorageArchiveClient == nil {
-		return errors.New("storage archive client is not configured")
+		return time.Time{}, errors.New("storage archive client is not configured")
 	}
 
-	creds, err := r.StorageArchiveClient.MintScopedCredentials(ctx, target.bucket, target.region, target.prefix)
+	sessionDuration := r.managerConfig(ctx).storageArchive.sessionDuration()
+
+	creds, err := r.StorageArchiveClient.MintScopedCredentials(ctx, target.bucket, target.region, target.prefix, sessionDuration)
 	if err != nil {
-		return fmt.Errorf("mint scoped archive STS credentials: %w", err)
+		return time.Time{}, fmt.Errorf("mint scoped archive STS credentials: %w", err)
 	}
 
-	data := map[string]string{
-		archiveSecretKeyAccessKey: creds.AccessKeyID,
-		archiveSecretKeySecretKey: creds.SecretAccessKey,
-		archiveSecretKeyRepoPass:  repoPass,
+	data := map[string][]byte{
+		archiveSecretKeyAccessKey: []byte(creds.AccessKeyID),
+		archiveSecretKeySecretKey: []byte(creds.SecretAccessKey),
+		archiveSecretKeyRepoPass:  []byte(repoPass),
 	}
+
+	var (
+		annotations map[string]string
+		expiresAt   time.Time
+	)
+
 	if creds.SessionToken != "" {
-		data[archiveSecretKeySessionTok] = creds.SessionToken
+		data[archiveSecretKeySessionTok] = []byte(creds.SessionToken)
+
+		expiresAt = creds.Expiration.UTC()
+		if expiresAt.IsZero() {
+			expiresAt = r.clock().Now().UTC().Add(sessionDuration)
+		}
+
+		annotations = map[string]string{
+			archiveCredsExpiresAtAnnotation: expiresAt.Format(time.RFC3339),
+		}
 	}
 
 	secret := &corev1.Secret{
-		Name:      archiveCredsSecretName(workspace),
-		Namespace: workspace.Namespace,
+		Name:        archiveCredsSecretName(workspace),
+		Namespace:   workspace.Namespace,
+		Annotations: annotations,
 		Labels: map[string]string{
 			workspaceManagedByLabel: workspace.Name,
 		},
-		Type:       corev1.SecretTypeOpaque,
-		StringData: data,
+		Type: corev1.SecretTypeOpaque,
+		Data: data,
 	}
 
 	err = controllerutil.SetControllerReference(workspace, secret, r.Scheme)
 	if err != nil {
-		return fmt.Errorf("set Workspace owner on archive creds Secret: %w", err)
+		return time.Time{}, fmt.Errorf("set Workspace owner on archive creds Secret: %w", err)
 	}
 
 	existing := new(corev1.Secret)
@@ -837,22 +879,160 @@ func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
 	if apierrors.IsNotFound(err) {
 		err = r.Create(ctx, secret)
 		if err != nil {
-			return fmt.Errorf("create archive creds Secret: %w", err)
+			return time.Time{}, fmt.Errorf("create archive creds Secret: %w", err)
 		}
 
-		return nil
+		return expiresAt, nil
 	} else if err != nil {
-		return fmt.Errorf("get archive creds Secret: %w", err)
+		return time.Time{}, fmt.Errorf("get archive creds Secret: %w", err)
 	}
 
-	existing.StringData = secret.StringData
+	existing.Data = secret.Data
+	existing.StringData = nil
+
+	if expiresAt.IsZero() {
+		delete(existing.Annotations, archiveCredsExpiresAtAnnotation)
+	} else {
+		if existing.Annotations == nil {
+			existing.Annotations = map[string]string{}
+		}
+
+		existing.Annotations[archiveCredsExpiresAtAnnotation] = expiresAt.Format(time.RFC3339)
+	}
 
 	err = r.Update(ctx, existing)
 	if err != nil {
-		return fmt.Errorf("update archive creds Secret: %w", err)
+		return time.Time{}, fmt.Errorf("update archive creds Secret: %w", err)
 	}
 
-	return nil
+	return expiresAt, nil
+}
+
+// ensureArchiveRestoreCredsFresh refreshes the scoped STS credentials Secret
+// while a Workspace is restoring and its restore-home initContainer has not yet
+// exited 0. This recovers restores delayed by node provisioning, image pulls,
+// or large snapshots that outlive the initial STS token.
+func (r *WorkspaceReconciler) ensureArchiveRestoreCredsFresh(
+	ctx context.Context,
+	workspace *workspacesv1alpha1.Workspace,
+	resolved *resolvedWorkspace,
+	pod *corev1.Pod,
+) (time.Duration, error) {
+	if !archiveEnabled(workspace) || !isStorageRestoring(workspace) || resolved.runtime.OS() != corev1.Linux {
+		return 0, nil
+	}
+
+	if !podHasRestoreInitContainer(pod) || archiveRestoreInitSucceeded(pod) {
+		return 0, nil
+	}
+
+	secret := new(corev1.Secret)
+	key := client.ObjectKey{Namespace: workspace.Namespace, Name: archiveCredsSecretName(workspace)}
+
+	err := r.APIReader.Get(ctx, key, secret)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return 0, fmt.Errorf("get archive creds Secret: %w", err)
+	}
+
+	now := r.clock().Now().UTC()
+
+	if err == nil {
+		expiresAt, hasExpiry := archiveCredsExpiresAt(secret)
+		if !hasExpiry && !secretHasSessionToken(secret) {
+			return 0, nil
+		}
+
+		if hasExpiry {
+			refreshAt := expiresAt.Add(-archiveCredsRefreshMargin)
+			if now.Before(refreshAt) {
+				return refreshAt.Sub(now), nil
+			}
+		}
+	}
+
+	archiveCfg := r.managerConfig(ctx).storageArchive
+
+	target := archiveCfg.resolveTarget(workspace)
+	if target.bucket == "" {
+		return 0, errors.New("storage archive bucket is not configured")
+	}
+
+	repoPass, err := archiveCfg.deriveRepoPassword(workspace)
+	if err != nil {
+		return 0, err
+	}
+
+	expiresAt, err := r.ensureArchiveCredsSecret(ctx, workspace, target, repoPass)
+	if err != nil {
+		return 0, err
+	}
+
+	logf.FromContext(ctx).Info("Refreshed archive restore STS credentials Secret", "secret", key.Name)
+
+	if expiresAt.IsZero() {
+		return 0, nil
+	}
+
+	if delay := expiresAt.Add(-archiveCredsRefreshMargin).Sub(now); delay > 0 {
+		return delay, nil
+	}
+
+	return workspaceDependencyRequeue, nil
+}
+
+func podHasRestoreInitContainer(pod *corev1.Pod) bool {
+	if pod == nil {
+		return false
+	}
+
+	for i := range pod.Spec.InitContainers {
+		if pod.Spec.InitContainers[i].Name == archiveRestoreInitName {
+			return true
+		}
+	}
+
+	return false
+}
+
+func archiveRestoreInitSucceeded(pod *corev1.Pod) bool {
+	if pod == nil {
+		return false
+	}
+
+	for i := range pod.Status.InitContainerStatuses {
+		status := &pod.Status.InitContainerStatuses[i]
+		if status.Name == archiveRestoreInitName {
+			return status.State.Terminated != nil && status.State.Terminated.ExitCode == 0
+		}
+	}
+
+	return false
+}
+
+func archiveCredsExpiresAt(secret *corev1.Secret) (time.Time, bool) {
+	if secret == nil || secret.Annotations == nil {
+		return time.Time{}, false
+	}
+
+	raw := strings.TrimSpace(secret.Annotations[archiveCredsExpiresAtAnnotation])
+	if raw == "" {
+		return time.Time{}, false
+	}
+
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+
+	return parsed.UTC(), true
+}
+
+func secretHasSessionToken(secret *corev1.Secret) bool {
+	if secret == nil {
+		return false
+	}
+
+	return len(secret.Data[archiveSecretKeySessionTok]) > 0 || secret.StringData[archiveSecretKeySessionTok] != ""
 }
 
 func (r *WorkspaceReconciler) deleteArchiveCredsSecret(ctx context.Context, workspace *workspacesv1alpha1.Workspace) error {
@@ -890,12 +1070,12 @@ func (r *WorkspaceReconciler) prepareArchiveRestore(
 		return errors.New("storage archive bucket is not configured")
 	}
 
-	repoPass, err := r.StorageArchive.deriveRepoPassword(workspace)
+	repoPass, err := archiveCfg.deriveRepoPassword(workspace)
 	if err != nil {
 		return err
 	}
 
-	err = r.ensureArchiveCredsSecret(ctx, workspace, target, repoPass)
+	_, err = r.ensureArchiveCredsSecret(ctx, workspace, target, repoPass)
 	if err != nil {
 		return err
 	}

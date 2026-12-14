@@ -806,13 +806,18 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	resolved.managerConfigOutdated = podRuntimeConfigOutdated(pod, r.managerConfig(ctx).runtimeConfigHash)
 
+	requeueAfter, err := r.ensureArchiveRestoreCredsFresh(ctx, workspace, resolved, pod)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	if failureReason, failureMessage := workspaceInitializationFailure(pod); failureReason != "" {
-		return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, failureReason, failureMessage)
+		return ctrl.Result{RequeueAfter: requeueAfter}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, failureReason, failureMessage)
 	}
 
 	if schedulerMessage, unschedulable := podUnschedulable(pod); unschedulable {
 		message := "Workspace runtime Pod cannot be scheduled: " + schedulerMessage
-		return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonUnschedulable, message)
+		return ctrl.Result{RequeueAfter: requeueAfter}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonUnschedulable, message)
 	}
 
 	if !podReady(pod) {
@@ -823,8 +828,8 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			return ctrl.Result{}, err
 		}
 
-		result := ctrl.Result{}
-		if pending {
+		result := ctrl.Result{RequeueAfter: requeueAfter}
+		if pending && (result.RequeueAfter == 0 || workspaceDependencyRequeue < result.RequeueAfter) {
 			result.RequeueAfter = workspaceDependencyRequeue
 		}
 

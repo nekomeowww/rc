@@ -2,6 +2,7 @@ package workspaces
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
@@ -38,16 +40,25 @@ const (
 	testArchiveProvisioner  = "topolvm.io"
 	testArchiveCluster      = "example-cluster"
 	testArchiveRegion       = "us-east-2"
+	testArchiveBucket       = "workspace-archives-bucket"
+	testArchiveHMACSecret   = "test-hmac-secret"
 	testArchiveKind         = "Workspace"
 )
 
 type fakeStorageArchiveClient struct {
 	mintedPrefixes  []string
+	mintedDurations []time.Duration
 	deletedPrefixes []string
+	mintFunc        func(prefix string, call int) (*ArchiveCredentials, error)
 }
 
-func (f *fakeStorageArchiveClient) MintScopedCredentials(_ context.Context, _, _, prefix string) (*ArchiveCredentials, error) {
+func (f *fakeStorageArchiveClient) MintScopedCredentials(_ context.Context, _, _, prefix string, sessionDuration time.Duration) (*ArchiveCredentials, error) {
 	f.mintedPrefixes = append(f.mintedPrefixes, prefix)
+	f.mintedDurations = append(f.mintedDurations, sessionDuration)
+
+	if f.mintFunc != nil {
+		return f.mintFunc(prefix, len(f.mintedPrefixes))
+	}
 
 	return &ArchiveCredentials{
 		AccessKeyID:     "ASIATESTACCESSKEY",
@@ -160,7 +171,7 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 			ClusterName:        testArchiveCluster,
 			DefaultBucket:      "example-workspace-archives",
 			DefaultRegion:      "us-east-2",
-			RepoPasswordSecret: "test-hmac-secret",
+			RepoPasswordSecret: testArchiveHMACSecret,
 		},
 		StorageArchiveClient: archiveClient,
 	}
@@ -344,7 +355,7 @@ func TestWorkspaceStorageArchiveRejectsEmptyRepoPasswordSecret(t *testing.T) {
 		Clock:     clk,
 		StorageArchive: StorageArchiveConfig{
 			ClusterName:        testArchiveCluster,
-			DefaultBucket:      "workspace-archives-bucket",
+			DefaultBucket:      testArchiveBucket,
 			DefaultRegion:      testArchiveRegion,
 			RepoPasswordSecret: "",
 		},
@@ -452,9 +463,9 @@ func TestWorkspaceStorageArchiveWakeCancelsInFlightJob(t *testing.T) {
 		Clock:     clk,
 		StorageArchive: StorageArchiveConfig{
 			ClusterName:        testArchiveCluster,
-			DefaultBucket:      "workspace-archives-bucket",
+			DefaultBucket:      testArchiveBucket,
 			DefaultRegion:      testArchiveRegion,
-			RepoPasswordSecret: "test-hmac-secret",
+			RepoPasswordSecret: testArchiveHMACSecret,
 		},
 		StorageArchiveClient: &fakeStorageArchiveClient{},
 	}
@@ -1446,4 +1457,336 @@ func TestWorkspaceImagePullOptions(t *testing.T) {
 	assert.Empty(t, defaultPod.Spec.Containers[0].ImagePullPolicy)
 	assert.Empty(t, defaultPod.Spec.ImagePullSecrets)
 	assert.NotEqual(t, hashWithPullOpts, defaultPod.Annotations[workspaceTopologyAnnotation], "topology hash should reflect pull policy/secret changes")
+}
+
+func TestStorageArchiveSessionDurationConfig(t *testing.T) {
+	assert.Equal(t, time.Hour, (StorageArchiveConfig{}).sessionDuration(), "default STS session duration is 1 hour")
+
+	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "2h")
+
+	cfg, err := LoadStorageArchiveConfigFromEnv()
+	require.NoError(t, err)
+	assert.Equal(t, 2*time.Hour, cfg.SessionDuration)
+	assert.Equal(t, 2*time.Hour, cfg.sessionDuration())
+
+	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "10m")
+
+	_, err = LoadStorageArchiveConfigFromEnv()
+	require.Error(t, err)
+
+	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "13h")
+
+	_, err = LoadStorageArchiveConfigFromEnv()
+	require.Error(t, err)
+
+	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "15m500ms")
+
+	_, err = LoadStorageArchiveConfigFromEnv()
+	require.Error(t, err)
+}
+
+func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
+	t.Parallel()
+
+	newRestoreFixture := func(t *testing.T, now time.Time) (
+		*testingclock.FakeClock,
+		*workspacesv1alpha1.Workspace,
+		*fakeStorageArchiveClient,
+		client.Client,
+		*WorkspaceReconciler,
+	) {
+		t.Helper()
+
+		scheme := newArchiveTestScheme(t)
+		clk := testingclock.NewFakeClock(now)
+
+		mode := storagev1.VolumeBindingWaitForFirstConsumer
+		sc := &storagev1.StorageClass{
+			Name:              testArchiveStorageClass,
+			Provisioner:       testArchiveProvisioner,
+			VolumeBindingMode: &mode,
+		}
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:      "restore-sts-ws",
+			Namespace: testNamespace,
+			UID:       types.UID("restore-sts-uid"),
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:        testRuntimeImage,
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: sc.Name,
+					Size:             resource.MustParse("20Gi"),
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						Enabled: true,
+					},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: "workspace-restore-sts-ws-home",
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State:      workspacesv1alpha1.WorkspaceStorageArchiveStateArchived,
+					SnapshotID: "snap-restore-1",
+				},
+			},
+		}
+
+		homePVC := &corev1.PersistentVolumeClaim{
+			Name:      "workspace-restore-sts-ws-home",
+			Namespace: testNamespace,
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       testArchiveKind,
+					Name:       workspace.Name,
+					UID:        workspace.UID,
+					Controller: boolPointer(true),
+				},
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				StorageClassName: &sc.Name,
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("20Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(workspace, homePVC, &batchv1.Job{}).
+			WithObjects(sc, workspace, homePVC).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		archiveClient := &fakeStorageArchiveClient{
+			mintFunc: func(_ string, call int) (*ArchiveCredentials, error) {
+				return &ArchiveCredentials{
+					AccessKeyID:     fmt.Sprintf("ASIATEST%d", call),
+					SecretAccessKey: fmt.Sprintf("secret-%d", call),
+					SessionToken:    fmt.Sprintf("token-%d", call),
+					Expiration:      clk.Now().UTC().Add(time.Hour),
+				}, nil
+			},
+		}
+
+		reconciler := &WorkspaceReconciler{
+			Client:      kubeClient,
+			APIReader:   kubeClient,
+			Scheme:      scheme,
+			RunnerImage: testRunnerImage,
+			Clock:       clk,
+			StorageArchive: StorageArchiveConfig{
+				ClusterName:        testArchiveCluster,
+				DefaultBucket:      testArchiveBucket,
+				DefaultRegion:      testArchiveRegion,
+				RepoPasswordSecret: testArchiveHMACSecret,
+			},
+			StorageArchiveClient: archiveClient,
+		}
+
+		return clk, workspace, archiveClient, kubeClient, reconciler
+	}
+
+	t.Run("RefreshesWhenExpiringWithinMarginAndOnCrashLoopBackOff", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+		clk, workspace, archiveClient, kubeClient, reconciler := newRestoreFixture(t, start)
+		key := client.ObjectKeyFromObject(workspace)
+
+		// Initial reconcile creates the runtime Pod with restore-home and mints STS token #1 (expires 13:00).
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.Len(t, archiveClient.mintedPrefixes, 1)
+
+		secret := new(corev1.Secret)
+		secretKey := client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}
+		require.NoError(t, kubeClient.Get(ctx, secretKey, secret))
+		assert.Equal(t, "token-1", string(secret.Data[archiveSecretKeySessionTok]))
+		assert.Equal(t, start.Add(time.Hour).Format(time.RFC3339), secret.Annotations[archiveCredsExpiresAtAnnotation])
+
+		// 10 minutes later (50m left > 10m margin): must NOT re-mint, and should requeue at refresh margin (40m).
+		clk.Step(10 * time.Minute)
+
+		res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		assert.Len(t, archiveClient.mintedPrefixes, 1, "fresh STS token should not be re-minted")
+		assert.Equal(t, 40*time.Minute, res.RequeueAfter)
+
+		// Advance to 52 minutes (8m left <= 10m margin) while restore-home is still waiting.
+		clk.Step(42 * time.Minute)
+
+		pod := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, key, pod))
+		pod.Status.Phase = corev1.PodPending
+		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{
+			{
+				Name: archiveRestoreInitName,
+				State: corev1.ContainerState{
+					Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"},
+				},
+			},
+		}
+		require.NoError(t, kubeClient.Status().Update(ctx, pod))
+
+		res, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.Len(t, archiveClient.mintedPrefixes, 2, "expiring STS token must be refreshed")
+		assert.Equal(t, 50*time.Minute, res.RequeueAfter)
+
+		require.NoError(t, kubeClient.Get(ctx, secretKey, secret))
+		assert.Equal(t, "token-2", string(secret.Data[archiveSecretKeySessionTok]))
+		assert.Equal(t, clk.Now().UTC().Add(time.Hour).Format(time.RFC3339), secret.Annotations[archiveCredsExpiresAtAnnotation])
+
+		// Advance past token #2 expiry and put restore-home into CrashLoopBackOff (exit code 1).
+		clk.Step(65 * time.Minute)
+
+		require.NoError(t, kubeClient.Get(ctx, key, pod))
+		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{
+			{
+				Name: archiveRestoreInitName,
+				State: corev1.ContainerState{
+					Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"},
+				},
+				LastTerminationState: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{ExitCode: 1},
+				},
+			},
+		}
+		require.NoError(t, kubeClient.Status().Update(ctx, pod))
+
+		res, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.Len(t, archiveClient.mintedPrefixes, 3, "expired STS token must be refreshed during CrashLoopBackOff")
+		assert.Equal(t, 50*time.Minute, res.RequeueAfter)
+
+		require.NoError(t, kubeClient.Get(ctx, secretKey, secret))
+		assert.Equal(t, "token-3", string(secret.Data[archiveSecretKeySessionTok]))
+	})
+
+	t.Run("RecreatesMissingCredsSecretWhileRestoring", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+		_, workspace, archiveClient, kubeClient, reconciler := newRestoreFixture(t, start)
+		key := client.ObjectKeyFromObject(workspace)
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.Len(t, archiveClient.mintedPrefixes, 1)
+
+		secretKey := client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}
+		secret := new(corev1.Secret)
+		require.NoError(t, kubeClient.Get(ctx, secretKey, secret))
+		require.NoError(t, kubeClient.Delete(ctx, secret))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.Len(t, archiveClient.mintedPrefixes, 2)
+
+		recreated := new(corev1.Secret)
+		require.NoError(t, kubeClient.Get(ctx, secretKey, recreated))
+		assert.Equal(t, "token-2", string(recreated.Data[archiveSecretKeySessionTok]))
+	})
+
+	t.Run("SkipsRefreshAfterRestoreInitSucceeded", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+		clk, workspace, archiveClient, kubeClient, reconciler := newRestoreFixture(t, start)
+		key := client.ObjectKeyFromObject(workspace)
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.Len(t, archiveClient.mintedPrefixes, 1)
+
+		clk.Step(2 * time.Hour)
+
+		pod := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, key, pod))
+		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{
+			{
+				Name: archiveRestoreInitName,
+				State: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{ExitCode: 0},
+				},
+			},
+		}
+		require.NoError(t, kubeClient.Status().Update(ctx, pod))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		assert.Len(t, archiveClient.mintedPrefixes, 1, "completed restore-home must not trigger STS refresh")
+	})
+
+	t.Run("SkipsRefreshForStaticCredentials", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+		clk, workspace, archiveClient, kubeClient, reconciler := newRestoreFixture(t, start)
+		archiveClient.mintFunc = func(_ string, _ int) (*ArchiveCredentials, error) {
+			return &ArchiveCredentials{
+				AccessKeyID:     "AKIASTATIC",
+				SecretAccessKey: "static-secret",
+			}, nil
+		}
+
+		key := client.ObjectKeyFromObject(workspace)
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.Len(t, archiveClient.mintedPrefixes, 1)
+
+		secret := new(corev1.Secret)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}, secret))
+		assert.Empty(t, secret.Annotations[archiveCredsExpiresAtAnnotation])
+
+		clk.Step(2 * time.Hour)
+
+		res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		assert.Len(t, archiveClient.mintedPrefixes, 1, "static credentials must never be refreshed")
+		assert.Zero(t, res.RequeueAfter)
+	})
+
+	t.Run("HotReloadedManagerConfigUpdatesMintSessionDuration", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+		clk, workspace, archiveClient, kubeClient, reconciler := newRestoreFixture(t, start)
+
+		initialYAML := "storageArchive:\n  clusterName: example-cluster\n  bucket: workspace-archives-bucket\n  region: us-east-2\n"
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte(initialYAML), "rv-1")
+		require.NoError(t, err)
+
+		reconciler.Config = store
+		key := client.ObjectKeyFromObject(workspace)
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.Equal(t, []time.Duration{time.Hour}, archiveClient.mintedDurations)
+
+		// Hot-reload sessionDuration to 2h and advance past refresh margin.
+		_, err = store.ReloadFromYAML([]byte(initialYAML+"  sessionDuration: 2h\n"), "rv-2")
+		require.NoError(t, err)
+
+		clk.Step(55 * time.Minute)
+
+		pod := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, key, pod))
+		pod.Status.Phase = corev1.PodPending
+		require.NoError(t, kubeClient.Status().Update(ctx, pod))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		assert.Equal(t, []time.Duration{time.Hour, 2 * time.Hour}, archiveClient.mintedDurations)
+	})
 }

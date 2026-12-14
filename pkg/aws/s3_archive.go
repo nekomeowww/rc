@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	awslib "github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -18,9 +19,18 @@ import (
 )
 
 const (
-	archiveSessionDurationSeconds = int32(900)
-	maxRoleSessionNameSuffixLen   = 53 // len("rc-archive-") + 53 == 64 (AWS STS max)
+	// DefaultArchiveSessionDuration is the default AWS STS session lifetime for
+	// scoped archive/restore credentials (1 hour, matching the default IAM role
+	// max session duration).
+	DefaultArchiveSessionDuration = time.Hour
+
+	defaultArchiveSessionDurationSeconds = int32(DefaultArchiveSessionDuration / time.Second)
+	maxRoleSessionNameSuffixLen          = 53 // len("rc-archive-") + 53 == 64 (AWS STS max)
 )
+
+type stsAssumeRoleAPI interface {
+	AssumeRole(ctx context.Context, params *sts.AssumeRoleInput, optFns ...func(*sts.Options)) (*sts.AssumeRoleOutput, error)
+}
 
 // invalidSessionNameChars matches any run of characters outside the AWS STS
 // RoleSessionName allowed character set ([\w+=,.@-]).
@@ -31,6 +41,7 @@ type S3Credentials struct {
 	AccessKeyID     string
 	SecretAccessKey string
 	SessionToken    string
+	Expiration      time.Time
 }
 
 type s3ArchiveClientOptions struct {
@@ -39,6 +50,7 @@ type s3ArchiveClientOptions struct {
 	endpoint        string
 	staticAccessKey string
 	staticSecretKey string
+	sessionDuration time.Duration
 }
 
 // S3ArchiveClientOption configures S3ArchiveClient construction.
@@ -75,15 +87,24 @@ func WithStaticCredentials(accessKeyID, secretAccessKey string) S3ArchiveClientO
 	}
 }
 
+// WithSessionDuration configures the AWS STS AssumeRole session duration.
+// Non-positive values fall back to DefaultArchiveSessionDuration (1 hour).
+func WithSessionDuration(duration time.Duration) S3ArchiveClientOption {
+	return func(o *s3ArchiveClientOptions) {
+		o.sessionDuration = duration
+	}
+}
+
 // S3ArchiveClient mints prefix-scoped STS credentials for S3 archive Jobs and
 // restore initContainers, and deletes S3 prefixes when Workspaces are removed.
 type S3ArchiveClient struct {
-	accessRoleARN   string
-	defaultRegion   string
-	staticAccessKey string
-	staticSecretKey string
-	stsClient       *sts.Client
-	s3Client        *s3.Client
+	accessRoleARN          string
+	defaultRegion          string
+	staticAccessKey        string
+	staticSecretKey        string
+	sessionDurationSeconds int32
+	stsClient              stsAssumeRoleAPI
+	s3Client               *s3.Client
 }
 
 // NewS3ArchiveClient initializes an S3 archive client using functional options.
@@ -135,12 +156,18 @@ func NewS3ArchiveClient(ctx context.Context, opts ...S3ArchiveClientOption) (*S3
 		})
 	}
 
+	sessionDurationSeconds := defaultArchiveSessionDurationSeconds
+	if cfgOpts.sessionDuration > 0 {
+		sessionDurationSeconds = int32(cfgOpts.sessionDuration / time.Second)
+	}
+
 	client := &S3ArchiveClient{
-		accessRoleARN:   cfgOpts.accessRoleARN,
-		defaultRegion:   region,
-		staticAccessKey: cfgOpts.staticAccessKey,
-		staticSecretKey: cfgOpts.staticSecretKey,
-		s3Client:        s3.NewFromConfig(cfg, s3Opts...),
+		accessRoleARN:          cfgOpts.accessRoleARN,
+		defaultRegion:          region,
+		staticAccessKey:        cfgOpts.staticAccessKey,
+		staticSecretKey:        cfgOpts.staticSecretKey,
+		sessionDurationSeconds: sessionDurationSeconds,
+		s3Client:               s3.NewFromConfig(cfg, s3Opts...),
 	}
 	if !useStatic {
 		client.stsClient = sts.NewFromConfig(cfg)
@@ -151,9 +178,11 @@ func NewS3ArchiveClient(ctx context.Context, opts ...S3ArchiveClientOption) (*S3
 
 // MintScopedCredentials assumes the configured access role with an inline
 // session policy restricting all S3 access to the single Workspace prefix.
-// When configured with static credentials for S3-compatible endpoints, it
-// returns the static key pair directly.
-func (c *S3ArchiveClient) MintScopedCredentials(ctx context.Context, bucket, prefix string) (*S3Credentials, error) {
+// When sessionDuration is positive it overrides the client's default session
+// duration for this call, allowing hot-reloaded configuration to take effect
+// immediately. When configured with static credentials for S3-compatible
+// endpoints, it returns the static key pair directly.
+func (c *S3ArchiveClient) MintScopedCredentials(ctx context.Context, bucket, prefix string, sessionDuration time.Duration) (*S3Credentials, error) {
 	if c.accessRoleARN == "" && c.staticAccessKey != "" && c.staticSecretKey != "" {
 		return &S3Credentials{
 			AccessKeyID:     c.staticAccessKey,
@@ -173,7 +202,15 @@ func (c *S3ArchiveClient) MintScopedCredentials(ctx context.Context, bucket, pre
 	}
 
 	sessionName := "rc-archive-" + sanitizeSessionName(cleanPrefix)
-	duration := archiveSessionDurationSeconds
+
+	duration := c.sessionDurationSeconds
+	if sessionDuration > 0 {
+		duration = int32(sessionDuration / time.Second)
+	}
+
+	if duration <= 0 {
+		duration = defaultArchiveSessionDurationSeconds
+	}
 
 	out, err := c.stsClient.AssumeRole(ctx, &sts.AssumeRoleInput{
 		RoleArn:         awslib.String(c.accessRoleARN),
@@ -189,10 +226,16 @@ func (c *S3ArchiveClient) MintScopedCredentials(ctx context.Context, bucket, pre
 		return nil, errors.New("STS AssumeRole returned nil credentials")
 	}
 
+	var expiration time.Time
+	if out.Credentials.Expiration != nil {
+		expiration = out.Credentials.Expiration.UTC()
+	}
+
 	return &S3Credentials{
 		AccessKeyID:     awslib.ToString(out.Credentials.AccessKeyId),
 		SecretAccessKey: awslib.ToString(out.Credentials.SecretAccessKey),
 		SessionToken:    awslib.ToString(out.Credentials.SessionToken),
+		Expiration:      expiration,
 	}, nil
 }
 

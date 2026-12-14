@@ -272,3 +272,48 @@ func TestConfigMapReconcilerHotReloadAndWarningEvent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, DefaultWorkspaceStartTimeout, store.Current().Config.Lifecycle.WorkspaceStartTimeout.Duration)
 }
+
+func TestStorageArchiveSessionDurationValidation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("DefaultIsOneHour", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := DefaultConfig()
+		require.NotNil(t, cfg.StorageArchive.SessionDuration)
+		assert.Equal(t, time.Hour, cfg.StorageArchive.SessionDuration.Duration)
+	})
+
+	t.Run("ValidReloadUpdatesSessionDuration", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := NewStore(ManagerConfig{}, nil, "")
+		require.NoError(t, err)
+		assert.Equal(t, time.Hour, store.Current().Config.StorageArchive.SessionDuration.Duration)
+
+		snap, err := store.ReloadFromYAML([]byte("storageArchive:\n  sessionDuration: 2h\n"), "rv-1")
+		require.NoError(t, err)
+		require.NotNil(t, snap.Config.StorageArchive.SessionDuration)
+		assert.Equal(t, 2*time.Hour, snap.Config.StorageArchive.SessionDuration.Duration)
+	})
+
+	t.Run("RejectsOutOfRangeOrSubsecondValues", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name string
+			yaml string
+		}{
+			{name: "BelowMinimum", yaml: "storageArchive:\n  sessionDuration: 10m\n"},
+			{name: "AboveMaximum", yaml: "storageArchive:\n  sessionDuration: 13h\n"},
+			{name: "Subsecond", yaml: "storageArchive:\n  sessionDuration: 15m500ms\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				_, err := NewStore(ManagerConfig{}, []byte(tc.yaml), "rv-bad")
+				require.Error(t, err)
+			})
+		}
+	})
+}

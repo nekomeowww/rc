@@ -23,6 +23,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -168,19 +169,28 @@ func validateNeedy(cfg NeedyConfig, p *field.Path) field.ErrorList {
 	return errs
 }
 
-func validateStorageArchive(cfg StorageArchiveConfig, p *field.Path) field.ErrorList {
+func validateStorageArchive(cfg StorageArchiveConfig, fldPath *field.Path) field.ErrorList {
 	var errs field.ErrorList
 
 	if cfg.AfterSuspended != nil && cfg.AfterSuspended.Duration < 0 {
-		errs = append(errs, field.Invalid(p.Child("afterSuspended"), cfg.AfterSuspended.Duration.String(), "must be non-negative"))
+		errs = append(errs, field.Invalid(fldPath.Child("afterSuspended"), cfg.AfterSuspended.Duration.String(), "must be non-negative"))
+	}
+
+	if cfg.SessionDuration != nil {
+		dur := cfg.SessionDuration.Duration
+		if dur < MinArchiveSessionDuration || dur > MaxArchiveSessionDuration {
+			errs = append(errs, field.Invalid(fldPath.Child("sessionDuration"), dur.String(), "must be between 15m and 12h"))
+		} else if dur%time.Second != 0 {
+			errs = append(errs, field.Invalid(fldPath.Child("sessionDuration"), dur.String(), "must be a whole number of seconds"))
+		}
 	}
 
 	if cfg.RestoreParallel != nil && *cfg.RestoreParallel <= 0 {
-		errs = append(errs, field.Invalid(p.Child("restoreParallel"), *cfg.RestoreParallel, "must be positive"))
+		errs = append(errs, field.Invalid(fldPath.Child("restoreParallel"), *cfg.RestoreParallel, "must be positive"))
 	}
 
 	if cfg.KopiaResources != nil {
-		rp := p.Child("kopiaResources")
+		rp := fldPath.Child("kopiaResources")
 		if cfg.KopiaResources.CPURequest != nil && cfg.KopiaResources.CPURequest.Sign() <= 0 {
 			errs = append(errs, field.Invalid(rp.Child("cpuRequest"), cfg.KopiaResources.CPURequest.String(), "must be positive"))
 		}
@@ -222,6 +232,7 @@ func cloneConfig(in ManagerConfig) ManagerConfig {
 
 	out.StorageArchive.DisableTLS = clonePtr(in.StorageArchive.DisableTLS)
 	out.StorageArchive.AfterSuspended = clonePtr(in.StorageArchive.AfterSuspended)
+	out.StorageArchive.SessionDuration = clonePtr(in.StorageArchive.SessionDuration)
 	out.StorageArchive.RestoreParallel = clonePtr(in.StorageArchive.RestoreParallel)
 
 	if in.StorageArchive.KopiaResources != nil {
@@ -385,6 +396,10 @@ func mergeStorageArchive(dst *StorageArchiveConfig, src StorageArchiveConfig) {
 
 	if src.AfterSuspended != nil {
 		dst.AfterSuspended = clonePtr(src.AfterSuspended)
+	}
+
+	if src.SessionDuration != nil {
+		dst.SessionDuration = clonePtr(src.SessionDuration)
 	}
 
 	if src.KopiaImage != "" {

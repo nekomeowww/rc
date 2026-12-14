@@ -54,6 +54,14 @@ const (
 	// before a temporary Workspace is deleted.
 	DefaultTemporaryWorkspaceCleanupDelay = 5 * time.Minute
 
+	// DefaultArchiveSessionDuration is the default AWS STS AssumeRole session
+	// lifetime for scoped archive/restore credentials.
+	DefaultArchiveSessionDuration = time.Hour
+	// MinArchiveSessionDuration and MaxArchiveSessionDuration match AWS STS
+	// AssumeRole DurationSeconds limits (900s to 43200s).
+	MinArchiveSessionDuration = 15 * time.Minute
+	MaxArchiveSessionDuration = 12 * time.Hour
+
 	// DefaultDockerDinDImage is the default Docker-in-Docker sidecar image.
 	DefaultDockerDinDImage = "docker:28-dind"
 	// DefaultDockerStorageSize is the default ephemeral Docker volume size.
@@ -131,6 +139,7 @@ type StorageArchiveConfig struct {
 	DisableTLS      *bool                    `json:"disableTLS,omitempty"`
 	AccessRoleARN   string                   `json:"accessRoleARN,omitempty"` //nolint:tagliatelle // AWS ARN acronym casing
 	AfterSuspended  *metav1.Duration         `json:"afterSuspended,omitempty"`
+	SessionDuration *metav1.Duration         `json:"sessionDuration,omitempty"`
 	KopiaImage      string                   `json:"kopiaImage,omitempty"`
 	HoldImage       string                   `json:"holdImage,omitempty"`
 	RestoreParallel *int                     `json:"restoreParallel,omitempty"`
@@ -186,7 +195,8 @@ func DefaultConfig() ManagerConfig {
 			NetworkPolicies:   new(false),
 		},
 		StorageArchive: StorageArchiveConfig{
-			DisableTLS: new(false),
+			DisableTLS:      new(false),
+			SessionDuration: &metav1.Duration{Duration: DefaultArchiveSessionDuration},
 		},
 		GPU: GPUConfig{
 			Resource:       DefaultGPUResource,

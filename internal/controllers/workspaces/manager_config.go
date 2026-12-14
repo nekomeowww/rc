@@ -97,7 +97,7 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 	)
 
 	if workspace != nil {
-		evalCtx := rolloutEvalContext(workspace)
+		evalCtx := rolloutEvalContext(workspace, cfg.Docker.RuntimeClass)
 		effective, decisions := cfg.ResolveForWorkspace(evalCtx)
 		cfg = effective
 		runtimeHash = effective.RuntimeConfigHash()
@@ -131,13 +131,21 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 	}
 }
 
-func rolloutEvalContext(workspace *workspacesv1alpha1.Workspace) managerconfig.EvalContext {
+func rolloutEvalContext(workspace *workspacesv1alpha1.Workspace, dockerRuntimeClass string) managerconfig.EvalContext {
+	runtimeClass := ""
+	if workspace.Spec.RuntimeClassName != nil {
+		runtimeClass = *workspace.Spec.RuntimeClassName
+	} else if workspaceDockerEnabled(workspace) {
+		runtimeClass = dockerRuntimeClass
+	}
+
 	return managerconfig.EvalContext{
-		Namespace:   workspace.Namespace,
-		Name:        workspace.Name,
-		UID:         string(workspace.UID),
-		Labels:      workspace.Labels,
-		Annotations: workspace.Annotations,
+		Namespace:    workspace.Namespace,
+		Name:         workspace.Name,
+		UID:          string(workspace.UID),
+		RuntimeClass: runtimeClass,
+		Labels:       workspace.Labels,
+		Annotations:  workspace.Annotations,
 	}
 }
 

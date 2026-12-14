@@ -26,6 +26,15 @@ data:
       afterSuspended: 24h
       restoreParallel: 4
     rollouts:
+      lxcfsDir:
+        default: /var/lib/lxcfs
+        rules:
+          - name: skip-kata-microvm
+            matchRuntimeClasses: ["kata-*"]
+            value: ""
+          - name: skip-opt-out-label
+            when: '"rc.ayaka.io/disable-lxcfs" in labels && labels["rc.ayaka.io/disable-lxcfs"] == "true"'
+            value: ""
       homeVolumeMode:
         default: Filesystem
         rules:
@@ -36,6 +45,24 @@ data:
             percentage: 10
             bucketBy: namespace
             value: Block
+      dockerStorageVolumeMode:
+        default: filesystem
+        rules:
+          - name: canary-docker-block
+            matchNamespaces: ["canary-*"]
+            value: block
+      archiveRestoreParallel:
+        default: 4
+        rules:
+          - name: fast-restore-canary
+            matchNamespaces: ["canary-*"]
+            value: 8
+      archiveAfterSuspended:
+        default: 24h
+        rules:
+          - name: aggressive-archive-dev
+            matchNamespaces: ["dev-*"]
+            value: 2h
       features:
         dockerLazy:
           default: false

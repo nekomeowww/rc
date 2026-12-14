@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	al.essio.dev/pkg/shellescape v1.6.1
-	cel.dev/cel-go v0.32.0
+	cel.dev/cel-go v0.33.4
 	charm.land/ssh v0.4.3
 	connectrpc.com/connect/v2 v2.2.0
 	github.com/KimMachineGun/automemlimit v1.0.2

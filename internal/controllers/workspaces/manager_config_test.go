@@ -243,3 +243,62 @@ rollouts:
 		assert.NotEqual(t, prodCfg.runtimeConfigHash, canaryCfg.runtimeConfigHash)
 	})
 }
+
+func TestRolloutLXCFSDirResolvesEffectiveDockerRuntimeClass(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+runtime:
+  lxcfsDir: /var/lib/lxcfs
+docker:
+  runtimeClass: kata-clh-runtime-rs
+rollouts:
+  lxcfsDir:
+    default: /var/lib/lxcfs
+    rules:
+      - name: skip-kata
+        matchRuntimeClasses: ["kata-*"]
+        value: ""
+`)
+
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, raw, "rv-1")
+	require.NoError(t, err)
+
+	rec := &WorkspaceReconciler{Config: store}
+
+	t.Run("ImplicitKataViaDockerSkipsLXCFS", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "ws-docker-kata",
+			Namespace: "tenant-1",
+			UID:       "uid-docker-kata",
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
+			},
+		}
+
+		cfg := rec.managerConfig(rec.withReconciledManagerConfig(context.Background(), ws))
+		assert.Empty(t, cfg.lxcfsDir, "Workspace inheriting docker.runtimeClass=kata-clh-runtime-rs must skip LXCFS")
+		assert.Equal(t, "skip-kata=disabled", cfg.rolloutDecisions[string(managerconfig.RolloutFlagLXCFSDir)])
+	})
+
+	t.Run("ExplicitGVisorKeepsLXCFS", func(t *testing.T) {
+		t.Parallel()
+
+		gvisor := "gvisor"
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "ws-gvisor",
+			Namespace: "tenant-1",
+			UID:       "uid-gvisor",
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				RuntimeClassName: &gvisor,
+			},
+		}
+
+		cfg := rec.managerConfig(rec.withReconciledManagerConfig(context.Background(), ws))
+		assert.Equal(t, "/var/lib/lxcfs", cfg.lxcfsDir)
+		assert.Empty(t, cfg.rolloutDecisions)
+	})
+}

@@ -26,6 +26,12 @@ data:
       afterSuspended: 24h
       restoreParallel: 4
     rollouts:
+      lxcfsDir:
+        default: /var/lib/lxcfs
+        rules:
+          - name: skip-kata-microvm
+            matchRuntimeClasses: ["kata-*"]
+            value: ""
       homeVolumeMode:
         default: Filesystem
         rules:

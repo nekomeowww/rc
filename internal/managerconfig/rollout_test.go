@@ -208,6 +208,14 @@ func TestRolloutValidationRejectsInvalidConfigs(t *testing.T) {
 			name: "EmptyRunnerImageValue",
 			yaml: "rollouts:\n  runnerImage:\n    rules:\n      - name: empty-image\n        matchNamespaces: [\"canary-*\"]\n        value: \"\"\n",
 		},
+		{
+			name: "RelativeLXCFSDir",
+			yaml: "rollouts:\n  lxcfsDir:\n    default: var/lib/lxcfs\n",
+		},
+		{
+			name: "InvalidRuntimeClassGlob",
+			yaml: "rollouts:\n  lxcfsDir:\n    default: /var/lib/lxcfs\n    rules:\n      - name: bad-rc\n        matchRuntimeClasses: [\"[unclosed\"]\n        value: \"\"\n",
+		},
 	}
 
 	for _, tc := range cases {
@@ -263,6 +271,46 @@ rollouts:
 	assert.Equal(t, baseCfg.RuntimeConfigHash(), prodCfg.RuntimeConfigHash(), "unmatched cohort keeps base runtimeConfigHash")
 	assert.NotEqual(t, prodCfg.RuntimeConfigHash(), canaryCfg.RuntimeConfigHash(), "matched cohort gets distinct runtimeConfigHash")
 	assert.Empty(t, prodDecisions.ActiveDecisions)
+}
+
+func TestRolloutMatchRuntimeClassesAndLXCFSDir(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+runtime:
+  lxcfsDir: /var/lib/lxcfs
+rollouts:
+  lxcfsDir:
+    default: /var/lib/lxcfs
+    rules:
+      - name: skip-kata
+        matchRuntimeClasses: ["kata-*"]
+        value: ""
+`)
+
+	store, err := NewStore(ManagerConfig{}, raw, "rv-1")
+	require.NoError(t, err)
+
+	baseCfg := store.Current().Config
+
+	kataCfg, kataDecisions := baseCfg.ResolveForWorkspace(EvalContext{
+		Namespace:    "tenant-1",
+		Name:         "ws-kata",
+		UID:          "u-kata",
+		RuntimeClass: "kata-clh-runtime-rs",
+	})
+	gvisorCfg, gvisorDecisions := baseCfg.ResolveForWorkspace(EvalContext{
+		Namespace:    "tenant-1",
+		Name:         "ws-gvisor",
+		UID:          "u-gvisor",
+		RuntimeClass: "gvisor",
+	})
+
+	assert.Empty(t, kataCfg.Runtime.LXCFSDir, "matching kata-* rule must explicitly disable lxcfsDir")
+	assert.Equal(t, "skip-kata=disabled", kataDecisions.ActiveDecisions[string(RolloutFlagLXCFSDir)])
+	assert.Equal(t, "/var/lib/lxcfs", gvisorCfg.Runtime.LXCFSDir, "non-matching RuntimeClass keeps default lxcfsDir")
+	assert.Empty(t, gvisorDecisions.ActiveDecisions)
 }
 
 //nolint:paralleltest // uses goleak.VerifyNone which requires exclusive process goroutine visibility

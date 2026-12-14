@@ -45,6 +45,10 @@ const (
 	RolloutFlagRunnerImage RolloutFlagKey = "runnerImage"
 	// RolloutFlagRCKubeImage controls the default rc-kube injector image.
 	RolloutFlagRCKubeImage RolloutFlagKey = "rcKubeImage"
+	// RolloutFlagLXCFSDir controls the host LXCFS directory bind-mounted into
+	// Linux Workspace Pods. An empty value disables LXCFS mounts (for example
+	// on MicroVM RuntimeClasses such as Kata).
+	RolloutFlagLXCFSDir RolloutFlagKey = "lxcfsDir"
 	// RolloutFeatureDockerLazy is the boolean feature flag key under
 	// rollouts.features for lazy Docker sidecar startup.
 	RolloutFeatureDockerLazy RolloutFlagKey = "dockerLazy"
@@ -127,11 +131,12 @@ func (b bucketSelector) resolve(ctx EvalContext) string {
 // EvalContext carries the stable attributes of one Workspace for deterministic
 // progressive rollout evaluation.
 type EvalContext struct {
-	Namespace   string
-	Name        string
-	UID         string
-	Labels      map[string]string
-	Annotations map[string]string
+	Namespace    string
+	Name         string
+	UID          string
+	RuntimeClass string
+	Labels       map[string]string
+	Annotations  map[string]string
 }
 
 // Decision records the chosen rollout value together with the rule and bucket
@@ -151,10 +156,11 @@ func (d Decision[T]) IsDefault() bool {
 // RolloutRule matches a cohort of Workspaces and optionally samples by
 // deterministic percentage.
 type RolloutRule[T any] struct {
-	Name             string            `json:"name"`
-	MatchNamespaces  []string          `json:"matchNamespaces,omitempty"`
-	MatchLabels      map[string]string `json:"matchLabels,omitempty"`
-	MatchAnnotations map[string]string `json:"matchAnnotations,omitempty"`
+	Name                string            `json:"name"`
+	MatchNamespaces     []string          `json:"matchNamespaces,omitempty"`
+	MatchRuntimeClasses []string          `json:"matchRuntimeClasses,omitempty"`
+	MatchLabels         map[string]string `json:"matchLabels,omitempty"`
+	MatchAnnotations    map[string]string `json:"matchAnnotations,omitempty"`
 	// Percentage in [0, 100]. Nil means 100% of matching targets.
 	Percentage *int `json:"percentage,omitempty"`
 	// BucketBy selects the stable hash key parsed by parseBucketBy.
@@ -175,6 +181,7 @@ type RolloutsConfig struct {
 	HomeVolumeMode *RolloutSpec[string]         `json:"homeVolumeMode,omitempty"`
 	RunnerImage    *RolloutSpec[string]         `json:"runnerImage,omitempty"`
 	RCKubeImage    *RolloutSpec[string]         `json:"rcKubeImage,omitempty"`
+	LXCFSDir       *RolloutSpec[string]         `json:"lxcfsDir,omitempty"`
 	Features       map[string]RolloutSpec[bool] `json:"features,omitempty"`
 }
 
@@ -198,6 +205,7 @@ type ResolvedRollouts struct {
 	HomeVolumeMode  Decision[string]
 	RunnerImage     Decision[string]
 	RCKubeImage     Decision[string]
+	LXCFSDir        Decision[string]
 	DockerLazy      Decision[bool]
 	ActiveDecisions map[string]string
 	Evaluations     []RolloutEvaluation
@@ -257,24 +265,31 @@ func (s RolloutSpec[T]) Validate(fldPath *field.Path) field.ErrorList {
 	var errs field.ErrorList
 
 	for i, rule := range s.Rules {
-		rp := fldPath.Child("rules").Index(i)
+		rulePath := fldPath.Child("rules").Index(i)
 		if strings.TrimSpace(rule.Name) == "" {
-			errs = append(errs, field.Required(rp.Child("name"), "rule name is required"))
+			errs = append(errs, field.Required(rulePath.Child("name"), "rule name is required"))
 		}
 
 		if rule.Percentage != nil && (*rule.Percentage < 0 || *rule.Percentage > 100) {
-			errs = append(errs, field.Invalid(rp.Child("percentage"), *rule.Percentage, "must be between 0 and 100"))
+			errs = append(errs, field.Invalid(rulePath.Child("percentage"), *rule.Percentage, "must be between 0 and 100"))
 		}
 
 		_, err := parseBucketBy(rule.BucketBy)
 		if err != nil {
-			errs = append(errs, field.Invalid(rp.Child("bucketBy"), rule.BucketBy, err.Error()))
+			errs = append(errs, field.Invalid(rulePath.Child("bucketBy"), rule.BucketBy, err.Error()))
 		}
 
 		for j, pattern := range rule.MatchNamespaces {
 			_, err := path.Match(pattern, "sample")
 			if err != nil {
-				errs = append(errs, field.Invalid(rp.Child("matchNamespaces").Index(j), pattern, fmt.Sprintf("invalid glob pattern: %v", err)))
+				errs = append(errs, field.Invalid(rulePath.Child("matchNamespaces").Index(j), pattern, fmt.Sprintf("invalid glob pattern: %v", err)))
+			}
+		}
+
+		for j, pattern := range rule.MatchRuntimeClasses {
+			_, err := path.Match(pattern, "sample")
+			if err != nil {
+				errs = append(errs, field.Invalid(rulePath.Child("matchRuntimeClasses").Index(j), pattern, fmt.Sprintf("invalid glob pattern: %v", err)))
 			}
 		}
 	}
@@ -292,13 +307,14 @@ func (s RolloutSpec[T]) Clone() RolloutSpec[T] {
 		out.Rules = make([]RolloutRule[T], len(s.Rules))
 		for i, r := range s.Rules {
 			out.Rules[i] = RolloutRule[T]{
-				Name:             r.Name,
-				MatchNamespaces:  slices.Clone(r.MatchNamespaces),
-				MatchLabels:      maps.Clone(r.MatchLabels),
-				MatchAnnotations: maps.Clone(r.MatchAnnotations),
-				Percentage:       clonePtr(r.Percentage),
-				BucketBy:         r.BucketBy,
-				Value:            r.Value,
+				Name:                r.Name,
+				MatchNamespaces:     slices.Clone(r.MatchNamespaces),
+				MatchRuntimeClasses: slices.Clone(r.MatchRuntimeClasses),
+				MatchLabels:         maps.Clone(r.MatchLabels),
+				MatchAnnotations:    maps.Clone(r.MatchAnnotations),
+				Percentage:          clonePtr(r.Percentage),
+				BucketBy:            r.BucketBy,
+				Value:               r.Value,
 			}
 		}
 	}
@@ -310,7 +326,7 @@ func (s RolloutSpec[T]) Clone() RolloutSpec[T] {
 // or Default when no rule matches.
 func (s RolloutSpec[T]) Evaluate(flagKey string, ctx EvalContext) Decision[T] {
 	for _, rule := range s.Rules {
-		if !matchesRule(rule.MatchNamespaces, rule.MatchLabels, rule.MatchAnnotations, ctx) {
+		if !matchesRule(rule.MatchNamespaces, rule.MatchRuntimeClasses, rule.MatchLabels, rule.MatchAnnotations, ctx) {
 			continue
 		}
 
@@ -335,7 +351,10 @@ func (s RolloutSpec[T]) Evaluate(flagKey string, ctx EvalContext) Decision[T] {
 // EvaluateString evaluates a string rollout flag against ctx, returning
 // fallback when no rollout spec is configured or the chosen value is empty.
 func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, ctx EvalContext) Decision[string] {
-	var spec *RolloutSpec[string]
+	var (
+		spec       *RolloutSpec[string]
+		allowEmpty bool
+	)
 
 	switch flagKey {
 	case RolloutFlagHomeVolumeMode:
@@ -344,6 +363,9 @@ func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, c
 		spec = c.Rollouts.RunnerImage
 	case RolloutFlagRCKubeImage:
 		spec = c.Rollouts.RCKubeImage
+	case RolloutFlagLXCFSDir:
+		spec = c.Rollouts.LXCFSDir
+		allowEmpty = true
 	case RolloutFeatureDockerLazy:
 		// Boolean feature flag; evaluated via EvaluateBool.
 	}
@@ -353,7 +375,7 @@ func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, c
 	}
 
 	decision := spec.Evaluate(string(flagKey), ctx)
-	if strings.TrimSpace(decision.Value) == "" {
+	if !allowEmpty && strings.TrimSpace(decision.Value) == "" {
 		decision.Value = fallback
 	}
 
@@ -382,6 +404,7 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 	homeVolumeMode := c.EvaluateString(RolloutFlagHomeVolumeMode, "", ctx)
 	runnerImage := c.EvaluateString(RolloutFlagRunnerImage, effective.Runtime.RunnerImage, ctx)
 	rcKubeImage := c.EvaluateString(RolloutFlagRCKubeImage, effective.Runtime.RCKubeImage, ctx)
+	lxcfsDir := c.EvaluateString(RolloutFlagLXCFSDir, effective.Runtime.LXCFSDir, ctx)
 
 	defaultDockerLazy := false
 	if effective.Docker.Lazy != nil {
@@ -396,6 +419,10 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 
 	if rcKubeImage.Value != "" {
 		effective.Runtime.RCKubeImage = rcKubeImage.Value
+	}
+
+	if c.Rollouts.LXCFSDir != nil {
+		effective.Runtime.LXCFSDir = lxcfsDir.Value
 	}
 
 	_, dockerLazyConfigured := c.Rollouts.Features[string(RolloutFeatureDockerLazy)]
@@ -435,6 +462,21 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 		}
 	}
 
+	if c.Rollouts.LXCFSDir != nil {
+		flag := string(RolloutFlagLXCFSDir)
+
+		variant := lxcfsDir.Value
+		if variant == "" {
+			variant = "disabled"
+		}
+
+		evaluations = append(evaluations, RolloutEvaluation{Flag: flag, Rule: lxcfsDir.MatchedRule, Variant: variant})
+
+		if !lxcfsDir.IsDefault() {
+			active[flag] = formatRuleValue(lxcfsDir.MatchedRule, variant)
+		}
+	}
+
 	if dockerLazyConfigured {
 		flag := FeatureFlagKey(RolloutFeatureDockerLazy)
 		variant := strconv.FormatBool(dockerLazy.Value)
@@ -453,6 +495,7 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 		HomeVolumeMode:  homeVolumeMode,
 		RunnerImage:     runnerImage,
 		RCKubeImage:     rcKubeImage,
+		LXCFSDir:        lxcfsDir,
 		DockerLazy:      dockerLazy,
 		ActiveDecisions: active,
 		Evaluations:     evaluations,
@@ -490,6 +533,21 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 
 	if cfg.RCKubeImage != nil {
 		errs = append(errs, validateNonEmptyStringRollout(cfg.RCKubeImage, fldPath.Child("rcKubeImage"))...)
+	}
+
+	if cfg.LXCFSDir != nil {
+		lp := fldPath.Child("lxcfsDir")
+		errs = append(errs, cfg.LXCFSDir.Validate(lp)...)
+
+		if cfg.LXCFSDir.Default != "" && !path.IsAbs(cfg.LXCFSDir.Default) {
+			errs = append(errs, field.Invalid(lp.Child("default"), cfg.LXCFSDir.Default, "must be empty or an absolute path"))
+		}
+
+		for i, r := range cfg.LXCFSDir.Rules {
+			if r.Value != "" && !path.IsAbs(r.Value) {
+				errs = append(errs, field.Invalid(lp.Child("rules").Index(i).Child("value"), r.Value, "must be empty or an absolute path"))
+			}
+		}
 	}
 
 	if len(cfg.Features) > 0 {
@@ -553,6 +611,11 @@ func cloneRollouts(in RolloutsConfig) RolloutsConfig {
 		out.RCKubeImage = &cp
 	}
 
+	if in.LXCFSDir != nil {
+		cp := in.LXCFSDir.Clone()
+		out.LXCFSDir = &cp
+	}
+
 	if len(in.Features) > 0 {
 		out.Features = make(map[string]RolloutSpec[bool], len(in.Features))
 		for k, v := range in.Features {
@@ -579,6 +642,11 @@ func mergeRollouts(dst *RolloutsConfig, src RolloutsConfig) {
 		dst.RCKubeImage = &cp
 	}
 
+	if src.LXCFSDir != nil {
+		cp := src.LXCFSDir.Clone()
+		dst.LXCFSDir = &cp
+	}
+
 	if len(src.Features) > 0 {
 		if dst.Features == nil {
 			dst.Features = make(map[string]RolloutSpec[bool], len(src.Features))
@@ -590,21 +658,13 @@ func mergeRollouts(dst *RolloutsConfig, src RolloutsConfig) {
 	}
 }
 
-func matchesRule(namespaces []string, labels, annotations map[string]string, ctx EvalContext) bool {
-	if len(namespaces) > 0 {
-		matchedNS := false
+func matchesRule(namespaces, runtimeClasses []string, labels, annotations map[string]string, ctx EvalContext) bool {
+	if !matchesAnyGlob(namespaces, ctx.Namespace) {
+		return false
+	}
 
-		for _, pattern := range namespaces {
-			ok, err := path.Match(pattern, ctx.Namespace)
-			if err == nil && ok {
-				matchedNS = true
-				break
-			}
-		}
-
-		if !matchedNS {
-			return false
-		}
+	if !matchesAnyGlob(runtimeClasses, ctx.RuntimeClass) {
+		return false
 	}
 
 	for k, want := range labels {
@@ -620,6 +680,21 @@ func matchesRule(namespaces []string, labels, annotations map[string]string, ctx
 	}
 
 	return true
+}
+
+func matchesAnyGlob(patterns []string, value string) bool {
+	if len(patterns) == 0 {
+		return true
+	}
+
+	for _, pattern := range patterns {
+		ok, err := path.Match(pattern, value)
+		if err == nil && ok {
+			return true
+		}
+	}
+
+	return false
 }
 
 func deterministicBucket(flagKey, bucketBy string, ctx EvalContext) int {

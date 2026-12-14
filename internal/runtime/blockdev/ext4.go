@@ -28,16 +28,19 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 const (
 	// ext4FSType is the Linux filesystem type name for ext4 volumes.
 	ext4FSType = "ext4"
-	// ext4ResizeSlackBytes tolerates minor stripe/block-group alignment
-	// rounding between the raw block device and ext4's formatted block count
-	// while still catching any PVC expansion.
-	ext4ResizeSlackBytes = 4 << 20
 )
+
+// ext4ResizeSlack tolerates minor stripe/block-group alignment rounding between
+// the raw block device and ext4's formatted block count while still catching
+// any PVC expansion.
+var ext4ResizeSlack = resource.MustParse("4Mi")
 
 // DefaultUnmountTimeout bounds sync and umount on container shutdown.
 const DefaultUnmountTimeout = 15 * time.Second
@@ -262,7 +265,7 @@ func deviceExceedsFilesystem(deviceBytes, fsBytes, blockSize uint64) bool {
 		return false
 	}
 
-	slack := max(blockSize, uint64(ext4ResizeSlackBytes))
+	slack := max(blockSize, uint64(ext4ResizeSlack.Value()))
 
 	return deviceBytes-fsBytes > slack
 }

@@ -1,0 +1,112 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package managerconfig
+
+import (
+	"fmt"
+	"sync"
+	"sync/atomic"
+)
+
+// Snapshot is an immutable, validated view of the effective manager configuration.
+type Snapshot struct {
+	Generation        uint64
+	ResourceVersion   string
+	Config            ManagerConfig
+	RuntimeConfigHash string
+}
+
+// Store holds the active ManagerConfig Snapshot and supports lock-free reads
+// alongside serialized, validated hot reloads.
+type Store struct {
+	mu              sync.Mutex
+	base            ManagerConfig
+	explicitOverlay ManagerConfig
+	current         atomic.Pointer[Snapshot]
+	onUpdate        func(prev, next *Snapshot)
+}
+
+// NewStore builds a Store with precedence: defaults < initialYAML < explicitOverlay.
+// It fails fast if initialYAML or the resolved configuration is invalid.
+func NewStore(explicitOverlay ManagerConfig, initialYAML []byte, initialRV string) (*Store, error) {
+	store := &Store{
+		base:            DefaultConfig(),
+		explicitOverlay: cloneConfig(explicitOverlay),
+	}
+
+	_, err := store.ReloadFromYAML(initialYAML, initialRV)
+	if err != nil {
+		return nil, err
+	}
+
+	return store, nil
+}
+
+// SetOnUpdate registers a callback invoked after every successful reload.
+func (s *Store) SetOnUpdate(fn func(prev, next *Snapshot)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.onUpdate = fn
+}
+
+// Current returns the active immutable Snapshot without locking.
+func (s *Store) Current() *Snapshot {
+	return s.current.Load()
+}
+
+// ReloadFromYAML decodes raw YAML, merges defaults < YAML < explicitOverlay,
+// validates the result, and atomically swaps the active Snapshot.
+// On error, the previous Snapshot remains active untouched.
+func (s *Store) ReloadFromYAML(raw []byte, resourceVersion string) (*Snapshot, error) {
+	fromYAML, err := DecodeYAML(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	merged := Merge(s.base, fromYAML)
+	merged = Merge(merged, s.explicitOverlay)
+
+	if errs := merged.Validate(); len(errs) > 0 {
+		return nil, fmt.Errorf("invalid manager config: %w", errs.ToAggregate())
+	}
+
+	prev := s.current.Load()
+
+	var gen uint64 = 1
+	if prev != nil {
+		gen = prev.Generation + 1
+	}
+
+	next := &Snapshot{
+		Generation:        gen,
+		ResourceVersion:   resourceVersion,
+		Config:            merged,
+		RuntimeConfigHash: merged.RuntimeConfigHash(),
+	}
+
+	s.current.Store(next)
+
+	if prev != nil && s.onUpdate != nil {
+		s.onUpdate(prev, next)
+	}
+
+	return next, nil
+}

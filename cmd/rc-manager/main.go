@@ -28,7 +28,11 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	"github.com/KimMachineGun/automemlimit/memlimit"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"go.opentelemetry.io/otel"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
@@ -36,6 +40,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -51,6 +56,7 @@ import (
 	workspacescontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -98,8 +104,8 @@ func main() {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return runManager(mgrOpts, zapOpts)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runManager(cmd.Flags(), mgrOpts, zapOpts)
 		},
 	}
 	mgrOpts.AddFlags(rootCmd.Flags())
@@ -117,7 +123,7 @@ func main() {
 	}
 }
 
-func runManager(mgrOpts Options, zapOpts zap.Options) error {
+func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) error {
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
 
 	shutdownTelemetry, err := telemetry.Init(context.Background(), telemetry.Config{
@@ -264,9 +270,20 @@ func runManager(mgrOpts Options, zapOpts zap.Options) error {
 		os.Exit(1)
 	}
 
-	err = reconcilex.RegisterAll(
-		mgr,
-		reconcilex.Registration{
+	explicitOverlay, err := BuildExplicitOverlay(flags, mgrOpts, archiveConfig)
+	if err != nil {
+		setupLog.Error(err, "Invalid explicit manager configuration")
+		os.Exit(1)
+	}
+
+	cfgRuntime, err := initManagerConfig(mgr, mgrOpts.Config, explicitOverlay)
+	if err != nil {
+		setupLog.Error(err, "Failed to initialize manager configuration")
+		os.Exit(1)
+	}
+
+	registrations := []reconcilex.Registration{
+		{
 			Name: "agentcredential",
 			Setup: (&configscontroller.AgentCredentialReconciler{
 				Client: mgr.GetClient(),
@@ -338,6 +355,8 @@ func runManager(mgrOpts Options, zapOpts zap.Options) error {
 				StorageArchiveClient:          archiveClient,
 				GPUResources:                  mgrOpts.GPU.Build(),
 				Metrics:                       workspaceMetrics,
+				Config:                        cfgRuntime.store,
+				ConfigReloadEvents:            cfgRuntime.reloadEvents,
 			}).SetupWithManager,
 		},
 		reconcilex.Registration{
@@ -346,6 +365,7 @@ func runManager(mgrOpts Options, zapOpts zap.Options) error {
 				Client:   mgr.GetClient(),
 				History:  processRuntime,
 				Activity: processRuntime,
+				Config:   cfgRuntime.store,
 			}).SetupWithManager,
 		},
 		reconcilex.Registration{
@@ -388,7 +408,7 @@ func runManager(mgrOpts Options, zapOpts zap.Options) error {
 				Config: needyConfig,
 			}).SetupWithManager,
 		},
-		reconcilex.Registration{
+		{
 			Name: "workspaces-needy",
 			Setup: (&needycontroller.Reconciler{
 				Client: mgr.GetClient(),
@@ -396,7 +416,23 @@ func runManager(mgrOpts Options, zapOpts zap.Options) error {
 				Config: needyConfig,
 			}).SetupWithManager,
 		},
-	)
+	}
+
+	if cfgRuntime.watchConfigMap {
+		registrations = append(registrations, reconcilex.Registration{
+			Name: "rc-manager-config",
+			Setup: (&managerconfig.ConfigMapReconciler{
+				Client:    mgr.GetClient(),
+				Namespace: cfgRuntime.namespace,
+				Name:      mgrOpts.Config.ConfigMapName,
+				Key:       mgrOpts.Config.ConfigMapKey,
+				Store:     cfgRuntime.store,
+				Metrics:   cfgRuntime.reloadMetrics,
+			}).SetupWithManager,
+		})
+	}
+
+	err = reconcilex.RegisterAll(mgr, registrations...)
 	if err != nil {
 		setupLog.Error(err, "Failed to create controller")
 		os.Exit(1)
@@ -432,4 +468,95 @@ func runManager(mgrOpts Options, zapOpts zap.Options) error {
 	flushTelemetry()
 
 	return nil
+}
+
+type managerConfigRuntime struct {
+	store          *managerconfig.Store
+	reloadMetrics  *managerconfig.ReloadMetrics
+	reloadEvents   chan event.GenericEvent
+	watchConfigMap bool
+	namespace      string
+}
+
+func initManagerConfig(
+	mgr ctrl.Manager,
+	cfgOpts ConfigOptions,
+	explicitOverlay managerconfig.ManagerConfig,
+) (managerConfigRuntime, error) {
+	podNamespace := os.Getenv("POD_NAMESPACE")
+
+	var (
+		initialConfigYAML []byte
+		initialConfigRV   string
+	)
+
+	watchConfigMap := cfgOpts.ConfigMapName != "" && podNamespace != ""
+	if watchConfigMap {
+		configMap := new(corev1.ConfigMap)
+
+		getErr := mgr.GetAPIReader().Get(context.Background(), types.NamespacedName{
+			Namespace: podNamespace,
+			Name:      cfgOpts.ConfigMapName,
+		}, configMap)
+		switch {
+		case getErr == nil:
+			initialConfigYAML = managerconfig.ExtractConfigYAML(configMap, cfgOpts.ConfigMapKey)
+			initialConfigRV = configMap.ResourceVersion
+		case apierrors.IsNotFound(getErr) && !cfgOpts.ConfigMapRequired:
+			setupLog.Info("Manager ConfigMap not found at startup; using defaults and CLI/env overrides until created",
+				"namespace", podNamespace, "name", cfgOpts.ConfigMapName)
+		default:
+			return managerConfigRuntime{}, fmt.Errorf("load startup manager ConfigMap %s/%s: %w", podNamespace, cfgOpts.ConfigMapName, getErr)
+		}
+	}
+
+	configStore, err := managerconfig.NewStore(explicitOverlay, initialConfigYAML, initialConfigRV)
+	if err != nil {
+		return managerConfigRuntime{}, fmt.Errorf("build manager config store: %w", err)
+	}
+
+	reloadMetrics, err := managerconfig.NewReloadMetrics(otel.Meter(metrics.InstrumentationName))
+	if err != nil {
+		return managerConfigRuntime{}, fmt.Errorf("initialize config reload metrics: %w", err)
+	}
+
+	configReloadEvents := make(chan event.GenericEvent, 256)
+
+	configStore.SetOnUpdate(func(prev, next *managerconfig.Snapshot) {
+		if prev.RuntimeConfigHash == next.RuntimeConfigHash {
+			return
+		}
+
+		listCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		var wsList workspacesv1alpha1.WorkspaceList
+
+		listErr := mgr.GetClient().List(listCtx, &wsList)
+		if listErr != nil {
+			setupLog.Error(listErr, "Failed to list Workspaces after manager config reload")
+			return
+		}
+
+		for i := range wsList.Items {
+			ws := &wsList.Items[i]
+			if ws.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateRunning {
+				continue
+			}
+
+			select {
+			case configReloadEvents <- event.GenericEvent{Object: ws}:
+			default:
+				setupLog.Info("Config reload event buffer full; skipping immediate enqueue", "workspace", ws.Namespace+"/"+ws.Name)
+			}
+		}
+	})
+
+	return managerConfigRuntime{
+		store:          configStore,
+		reloadMetrics:  reloadMetrics,
+		reloadEvents:   configReloadEvents,
+		watchConfigMap: watchConfigMap,
+		namespace:      podNamespace,
+	}, nil
 }

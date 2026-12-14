@@ -1,0 +1,274 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package managerconfig
+
+import (
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/goleak"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+func TestDecodeYAMLRejectsUnknownFields(t *testing.T) {
+	t.Parallel()
+
+	_, err := DecodeYAML([]byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+runtime:
+  runnerImage: registry.example.com/rc/runner:1.0.0
+  unknownTypoField: oops
+`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknownTypoField")
+
+	_, err = DecodeYAML([]byte(`
+storageArchive:
+  staticSecretAccessKey: must-not-be-allowed-in-configmap
+`))
+	require.Error(t, err, "secret credentials must be rejected by UnmarshalStrict")
+}
+
+func TestStorePrecedenceDefaultsConfigMapExplicit(t *testing.T) {
+	t.Parallel()
+
+	explicit := ManagerConfig{
+		Runtime: RuntimeConfig{
+			RCKubeImage: "registry.example.com/rc/rc-kube:from-flag",
+		},
+	}
+
+	cmYAML := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+runtime:
+  runnerImage: registry.example.com/rc/runner:from-cm
+  rcKubeImage: registry.example.com/rc/rc-kube:from-cm
+lifecycle:
+  workspaceStartTimeout: 2h
+docker:
+  runtimeClass: kata-runtime
+  storageVolumeMode: block
+  tolerations:
+    - key: example.com/kvm
+      operator: Equal
+      value: "true"
+      effect: NoSchedule
+storageArchive:
+  afterSuspended: 24h
+  restoreParallel: 4
+`)
+
+	store, err := NewStore(explicit, cmYAML, "rv-1")
+	require.NoError(t, err)
+
+	snap := store.Current()
+	require.NotNil(t, snap)
+	assert.Equal(t, uint64(1), snap.Generation)
+	assert.Equal(t, "rv-1", snap.ResourceVersion)
+	assert.Equal(t, "registry.example.com/rc/runner:from-cm", snap.Config.Runtime.RunnerImage, "ConfigMap overrides default")
+	assert.Equal(t, "registry.example.com/rc/rc-kube:from-flag", snap.Config.Runtime.RCKubeImage, "explicit CLI flag overrides ConfigMap")
+	assert.Equal(t, 2*time.Hour, snap.Config.Lifecycle.WorkspaceStartTimeout.Duration)
+	assert.Equal(t, 24*time.Hour, snap.Config.StorageArchive.AfterSuspended.Duration)
+	assert.Equal(t, 4, *snap.Config.StorageArchive.RestoreParallel)
+	require.Len(t, snap.Config.Docker.Tolerations, 1)
+	assert.Equal(t, "example.com/kvm", snap.Config.Docker.Tolerations[0].Key)
+}
+
+func TestStoreValidateErrors(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "UnsupportedAPIVersion",
+			yaml: `apiVersion: config.rc.ayaka.io/v99`,
+			want: "apiVersion",
+		},
+		{
+			name: "NonPositiveStartTimeout",
+			yaml: "lifecycle:\n  workspaceStartTimeout: 0s\n",
+			want: "workspaceStartTimeout",
+		},
+		{
+			name: "InvalidDockerVolumeMode",
+			yaml: "docker:\n  storageVolumeMode: raw\n",
+			want: "storageVolumeMode",
+		},
+		{
+			name: "InvalidCIDR",
+			yaml: "needy:\n  gatewayBlockCIDRs:\n    - not-a-cidr\n",
+			want: "gatewayBlockCIDRs",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := NewStore(ManagerConfig{}, []byte(tc.yaml), "rv-bad")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+func TestStoreHotReloadKeepLastKnownGoodAndConcurrentReads(t *testing.T) {
+	t.Parallel()
+
+	store, err := NewStore(ManagerConfig{}, nil, "rv-0")
+	require.NoError(t, err)
+
+	var (
+		updatesMu sync.Mutex
+		updates   []uint64
+	)
+
+	store.SetOnUpdate(func(_, next *Snapshot) {
+		updatesMu.Lock()
+
+		updates = append(updates, next.Generation)
+
+		updatesMu.Unlock()
+	})
+
+	initialHash := store.Current().RuntimeConfigHash
+
+	var (
+		wg    sync.WaitGroup
+		reads atomic.Int64
+	)
+
+	stop := make(chan struct{})
+
+	for range 4 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					snap := store.Current()
+					assert.NotNil(t, snap)
+					assert.NotEmpty(t, snap.RuntimeConfigHash)
+					reads.Add(1)
+				}
+			}
+		})
+	}
+
+	require.Eventually(t, func() bool {
+		return reads.Load() > 0
+	}, time.Second, time.Millisecond, "concurrent readers must observe snapshots before reload")
+
+	snap2, err := store.ReloadFromYAML([]byte("runtime:\n  rcKubeImage: registry.example.com/rc/rc-kube:0.48.0\n"), "rv-2")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), snap2.Generation)
+	assert.NotEqual(t, initialHash, snap2.RuntimeConfigHash)
+
+	_, err = store.ReloadFromYAML([]byte("lifecycle:\n  workspaceStartTimeout: -5m\n"), "rv-3")
+	require.Error(t, err)
+	assert.Equal(t, uint64(2), store.Current().Generation, "invalid reload must keep last known good snapshot")
+	assert.Equal(t, "registry.example.com/rc/rc-kube:0.48.0", store.Current().Config.Runtime.RCKubeImage)
+
+	close(stop)
+	wg.Wait()
+
+	updatesMu.Lock()
+	assert.Equal(t, []uint64{2}, updates)
+	updatesMu.Unlock()
+}
+
+//nolint:paralleltest // goleak.VerifyNone observes goroutines across the test process.
+func TestConfigMapReconcilerHotReloadAndWarningEvent(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	const testNamespace = "rc-system"
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	cm := &corev1.ConfigMap{
+		Name:            DefaultConfigMapName,
+		Namespace:       testNamespace,
+		ResourceVersion: "1",
+		Data: map[string]string{
+			DefaultConfigMapKey: "lifecycle:\n  workspaceStartTimeout: 2h\n",
+		},
+	}
+
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm).Build()
+
+	store, err := NewStore(ManagerConfig{}, nil, "")
+	require.NoError(t, err)
+
+	recorder := events.NewFakeRecorder(10)
+
+	rec := &ConfigMapReconciler{
+		Client:    cl,
+		Namespace: testNamespace,
+		Name:      DefaultConfigMapName,
+		Key:       DefaultConfigMapKey,
+		Store:     store,
+		Recorder:  recorder,
+	}
+
+	req := ctrl.Request{Namespace: testNamespace, Name: DefaultConfigMapName}
+
+	_, err = rec.Reconcile(t.Context(), req)
+	require.NoError(t, err)
+	assert.Equal(t, 2*time.Hour, store.Current().Config.Lifecycle.WorkspaceStartTimeout.Duration)
+
+	select {
+	case ev := <-recorder.Events:
+		assert.Contains(t, ev, eventReasonConfigReloaded)
+	case <-time.After(time.Second):
+		require.FailNow(t, "expected ConfigReloaded event to be emitted")
+	}
+
+	// Push invalid YAML -> must keep 2h and emit Warning event without returning requeue error.
+	cm.Data[DefaultConfigMapKey] = "unknownField: boom\n"
+	require.NoError(t, cl.Update(t.Context(), cm))
+
+	_, err = rec.Reconcile(t.Context(), req)
+	require.NoError(t, err)
+	assert.Equal(t, 2*time.Hour, store.Current().Config.Lifecycle.WorkspaceStartTimeout.Duration)
+
+	select {
+	case ev := <-recorder.Events:
+		assert.Contains(t, ev, eventReasonConfigReloadFailed)
+	case <-time.After(time.Second):
+		require.FailNow(t, "expected ConfigReloadFailed warning event to be emitted")
+	}
+
+	// Delete ConfigMap -> reverts to built-in default (1h).
+	require.NoError(t, cl.Delete(t.Context(), cm))
+
+	_, err = rec.Reconcile(t.Context(), req)
+	require.NoError(t, err)
+	assert.Equal(t, DefaultWorkspaceStartTimeout, store.Current().Config.Lifecycle.WorkspaceStartTimeout.Duration)
+}

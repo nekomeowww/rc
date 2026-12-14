@@ -43,7 +43,7 @@ RUN --mount=type=bind,source=docker/packages/proto,target=/tmp/rc-pkg-proto,read
 # ------------------------------------------------------------------------------
 # Stage 3: Final Linux Workspace runner image
 # ------------------------------------------------------------------------------
-FROM node:26.14.0-trixie-slim AS runner
+FROM node:26.15.0-trixie-slim AS runner
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="rc runner"

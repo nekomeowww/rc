@@ -4,7 +4,7 @@ param(
     # renovate: datasource=node-version depName=node
     [string]$NodeVersion = '26.13.1',
     # renovate: datasource=python-version depName=python
-    [string]$PythonVersion = '3.14.10',
+    [string]$PythonVersion = '3.14.11',
     # renovate: datasource=github-releases depName=Kitware/CMake extractVersion=^v(?<version>.*)$
     [string]$CMakeVersion = '4.5.1'
 )

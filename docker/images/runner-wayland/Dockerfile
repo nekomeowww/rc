@@ -43,7 +43,7 @@ RUN --mount=type=bind,source=docker/packages/proto,target=/tmp/rc-pkg-proto,read
 # ------------------------------------------------------------------------------
 # Stage 3: Node.js runtime layer
 # ------------------------------------------------------------------------------
-FROM node:26.14.0-trixie-slim AS node-runtime
+FROM node:26.15.0-trixie-slim AS node-runtime
 
 # ------------------------------------------------------------------------------
 # Stage 4: Build patched xdg-desktop-portal-wlr (0.8.4 + shm/build patches)

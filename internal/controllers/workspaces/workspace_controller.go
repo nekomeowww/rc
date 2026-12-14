@@ -1674,9 +1674,9 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 	resources := workspaceResources(workspace.Spec, resolved.gpuResources)
 
 	topology := struct {
-		RuntimePolicy    string
-		OS               corev1.OSName
-		Image            string
+		RuntimePolicy string
+		OS            corev1.OSName
+		Image         string
 		// ImagePullPolicy and ImagePullSecrets are omitted when empty so
 		// existing runtime Pods keep their hash and are not replaced.
 		ImagePullPolicy  corev1.PullPolicy             `json:",omitempty"`

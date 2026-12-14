@@ -43,6 +43,12 @@ var kopiaPushScript string
 //go:embed scripts/kopia_restore.sh
 var kopiaRestoreScript string
 
+//go:embed scripts/block_push.sh
+var blockPushScript string
+
+//go:embed scripts/block_restore.sh
+var blockRestoreScript string
+
 func archivePushCommand() string {
 	return "set -eu\n" + kopiaConnectScript + kopiaPushScript
 }
@@ -107,6 +113,51 @@ func (t archiveTarget) kopiaEnvForPaths(homeDir, markerPath string) []corev1.Env
 	}
 
 	if t.snapshotID != "" {
+		env = append(env, corev1.EnvVar{
+			Name:  "ARCHIVE_SNAPSHOT_ID",
+			Value: t.snapshotID,
+		})
+	}
+
+	return env
+}
+
+func (t archiveTarget) blockEnv(devicePath string, includeSnapshotID bool) []corev1.EnvVar {
+	env := []corev1.EnvVar{
+		{
+			Name:  "ARCHIVE_BUCKET",
+			Value: t.bucket,
+		},
+		{
+			Name:  "ARCHIVE_REGION",
+			Value: t.region,
+		},
+		{
+			Name:  "ARCHIVE_PREFIX",
+			Value: t.prefix,
+		},
+		{
+			Name:  "ARCHIVE_BLOCK_DEVICE",
+			Value: devicePath,
+		},
+	}
+
+	if endpointURL := t.endpointURL(); endpointURL != "" {
+		env = append(env, corev1.EnvVar{
+			Name:  "ARCHIVE_ENDPOINT_URL",
+			Value: endpointURL,
+		})
+	}
+
+	_, tlsDisabled := t.normalizedEndpoint()
+	if tlsDisabled {
+		env = append(env, corev1.EnvVar{
+			Name:  "ARCHIVE_DISABLE_TLS",
+			Value: hotMountLabelValue,
+		})
+	}
+
+	if includeSnapshotID && t.snapshotID != "" {
 		env = append(env, corev1.EnvVar{
 			Name:  "ARCHIVE_SNAPSHOT_ID",
 			Value: t.snapshotID,
@@ -226,6 +277,24 @@ func (c resolvedArchiveContainer) envFor(target archiveTarget, homeDir, markerPa
 	}
 
 	return mergeEnvVars(env, c.envOverrides)
+}
+
+func (c resolvedArchiveContainer) blockEnvFor(target archiveTarget, devicePath string, includeSnapshotID bool) []corev1.EnvVar {
+	return mergeEnvVars(target.blockEnv(devicePath, includeSnapshotID), c.envOverrides)
+}
+
+func blockArchiveSecurityContext() *corev1.SecurityContext {
+	rootID := int64(0)
+
+	return &corev1.SecurityContext{
+		RunAsNonRoot:             boolPointer(false),
+		RunAsUser:                &rootID,
+		RunAsGroup:               &rootID,
+		AllowPrivilegeEscalation: boolPointer(false),
+		Capabilities: &corev1.Capabilities{
+			Drop: []corev1.Capability{"ALL"},
+		},
+	}
 }
 
 func archivePodMeta(workspace *workspacesv1alpha1.Workspace, name string) metav1.ObjectMeta {
@@ -429,6 +498,10 @@ func buildArchivePushJob(
 	target archiveTarget,
 	placement rcplatform.Placement,
 ) *batchv1.Job {
+	if cfg.useExt4BlockPush(homeBlockVolume) {
+		return buildBlockArchivePushJob(workspace, homeClaimName, cfg, target, placement)
+	}
+
 	backoffLimit := int32(2)
 	activeDeadline := archiveJobActiveDeadlineSeconds
 	pushTarget := target
@@ -513,6 +586,68 @@ func buildArchivePushJob(
 	}
 }
 
+func buildBlockArchivePushJob(
+	workspace *workspacesv1alpha1.Workspace,
+	homeClaimName string,
+	cfg StorageArchiveConfig,
+	target archiveTarget,
+	placement rcplatform.Placement,
+) *batchv1.Job {
+	backoffLimit := int32(2)
+	activeDeadline := archiveJobActiveDeadlineSeconds
+	pushTarget := target
+	pushTarget.snapshotID = ""
+
+	blockMount := podvolume.BlockMount{
+		Name:          archiveHomeVolumeName,
+		PVCVolumeName: archiveHomeVolumeName,
+	}
+	resolved := resolveArchiveContainer(cfg, cfg.blockArchiveImage(), workspace.Spec.ImagePullSecrets, archiveOverrideSpec(workspace))
+
+	return &batchv1.Job{
+		Name:      archiveJobName(workspace),
+		Namespace: workspace.Namespace,
+		Labels: map[string]string{
+			workspaceManagedByLabel: workspace.Name,
+		},
+		Spec: batchv1.JobSpec{
+			BackoffLimit:          &backoffLimit,
+			ActiveDeadlineSeconds: &activeDeadline,
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: archivePodMeta(workspace, ""),
+				Spec: corev1.PodSpec{
+					RestartPolicy:                corev1.RestartPolicyOnFailure,
+					AutomountServiceAccountToken: boolPointer(false),
+					ImagePullSecrets:             resolved.imagePullSecrets,
+					NodeSelector:                 placement.NodeSelector,
+					Tolerations:                  archiveTolerations(placement.Tolerations),
+					Affinity:                     placement.Affinity,
+					Containers: []corev1.Container{
+						{
+							Name:            archiveBlockPushContainerName,
+							Image:           resolved.image,
+							ImagePullPolicy: resolved.imagePullPolicy,
+							Command:         []string{hotMountShell, "-c", blockPushScript},
+							Env:             resolved.blockEnvFor(pushTarget, blockMount.DevicePath(), false),
+							Resources:       resolved.resources,
+							SecurityContext: blockArchiveSecurityContext(),
+							EnvFrom: []corev1.EnvFromSource{
+								{
+									SecretRef: &corev1.SecretEnvSource{
+										Name: archiveCredsSecretName(workspace),
+									},
+								},
+							},
+							VolumeDevices: []corev1.VolumeDevice{blockMount.RawDevice()},
+						},
+					},
+					Volumes: []corev1.Volume{archiveHomeVolume(homeClaimName)},
+				},
+			},
+		},
+	}
+}
+
 func buildArchiveRestoreContainer(
 	resolved resolvedArchiveContainer,
 	target archiveTarget,
@@ -557,6 +692,10 @@ func buildArchiveRestoreJob(
 	target archiveTarget,
 	placement rcplatform.Placement,
 ) *batchv1.Job {
+	if useExt4BlockRestore(target.snapshotID, homeBlockVolume) {
+		return buildBlockArchiveRestoreJob(workspace, homeClaimName, cfg, target, placement)
+	}
+
 	backoffLimit := int32(2)
 	activeDeadline := archiveJobActiveDeadlineSeconds
 
@@ -615,6 +754,66 @@ func buildArchiveRestoreJob(
 					InitContainers:               initContainers,
 					Containers:                   []corev1.Container{restoreContainer},
 					Volumes:                      volumes,
+				},
+			},
+		},
+	}
+}
+
+func buildBlockArchiveRestoreJob(
+	workspace *workspacesv1alpha1.Workspace,
+	homeClaimName string,
+	cfg StorageArchiveConfig,
+	target archiveTarget,
+	placement rcplatform.Placement,
+) *batchv1.Job {
+	backoffLimit := int32(2)
+	activeDeadline := archiveJobActiveDeadlineSeconds
+
+	blockMount := podvolume.BlockMount{
+		Name:          archiveHomeVolumeName,
+		PVCVolumeName: archiveHomeVolumeName,
+	}
+	resolved := resolveArchiveContainer(cfg, cfg.blockArchiveImage(), workspace.Spec.ImagePullSecrets, archiveOverrideSpec(workspace))
+
+	return &batchv1.Job{
+		Name:      archiveRestoreJobName(workspace),
+		Namespace: workspace.Namespace,
+		Labels: map[string]string{
+			workspaceManagedByLabel: workspace.Name,
+		},
+		Spec: batchv1.JobSpec{
+			BackoffLimit:          &backoffLimit,
+			ActiveDeadlineSeconds: &activeDeadline,
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: archivePodMeta(workspace, ""),
+				Spec: corev1.PodSpec{
+					RestartPolicy:                corev1.RestartPolicyOnFailure,
+					AutomountServiceAccountToken: boolPointer(false),
+					ImagePullSecrets:             resolved.imagePullSecrets,
+					NodeSelector:                 placement.NodeSelector,
+					Tolerations:                  slices.Clone(placement.Tolerations),
+					Affinity:                     placement.Affinity,
+					Containers: []corev1.Container{
+						{
+							Name:            archiveBlockRestoreContainerName,
+							Image:           resolved.image,
+							ImagePullPolicy: resolved.imagePullPolicy,
+							Command:         []string{hotMountShell, "-c", blockRestoreScript},
+							Env:             resolved.blockEnvFor(target, blockMount.DevicePath(), true),
+							Resources:       resolved.resources,
+							SecurityContext: blockArchiveSecurityContext(),
+							EnvFrom: []corev1.EnvFromSource{
+								{
+									SecretRef: &corev1.SecretEnvSource{
+										Name: archiveCredsSecretName(workspace),
+									},
+								},
+							},
+							VolumeDevices: []corev1.VolumeDevice{blockMount.RawDevice()},
+						},
+					},
+					Volumes: []corev1.Volume{archiveHomeVolume(homeClaimName)},
 				},
 			},
 		},

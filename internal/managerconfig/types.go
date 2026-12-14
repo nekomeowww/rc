@@ -69,6 +69,13 @@ const (
 	// batch/v1 Job before creating the Workspace runtime Pod.
 	ArchiveRestoreModeJob = "job"
 
+	// ArchiveFormatKopia uses file-level incremental Kopia snapshots (default).
+	ArchiveFormatKopia = "kopia"
+	// ArchiveFormatExt4Block streams allocated ext4 blocks via partclone.ext4 + zstd
+	// directly from/to raw Block PVCs, achieving O(allocated blocks) restore time
+	// independent of inode count.
+	ArchiveFormatExt4Block = "ext4-block"
+
 	// DefaultDockerDinDImage is the default Docker-in-Docker sidecar image.
 	DefaultDockerDinDImage = "docker:28-dind"
 	// DefaultDockerStorageSize is the default ephemeral Docker volume size.
@@ -139,19 +146,21 @@ type NeedyConfig struct {
 
 // StorageArchiveConfig configures non-secret S3/Kopia home-volume archiving settings.
 type StorageArchiveConfig struct {
-	ClusterName     string                   `json:"clusterName,omitempty"`
-	Bucket          string                   `json:"bucket,omitempty"`
-	Region          string                   `json:"region,omitempty"`
-	Endpoint        string                   `json:"endpoint,omitempty"`
-	DisableTLS      *bool                    `json:"disableTLS,omitempty"`
-	AccessRoleARN   string                   `json:"accessRoleARN,omitempty"` //nolint:tagliatelle // AWS ARN acronym casing
-	AfterSuspended  *metav1.Duration         `json:"afterSuspended,omitempty"`
-	SessionDuration *metav1.Duration         `json:"sessionDuration,omitempty"`
-	KopiaImage      string                   `json:"kopiaImage,omitempty"`
-	HoldImage       string                   `json:"holdImage,omitempty"`
-	RestoreParallel *int                     `json:"restoreParallel,omitempty"`
-	RestoreMode     string                   `json:"restoreMode,omitempty"`
-	KopiaResources  *KopiaResourceQuantities `json:"kopiaResources,omitempty"`
+	ClusterName       string                   `json:"clusterName,omitempty"`
+	Bucket            string                   `json:"bucket,omitempty"`
+	Region            string                   `json:"region,omitempty"`
+	Endpoint          string                   `json:"endpoint,omitempty"`
+	DisableTLS        *bool                    `json:"disableTLS,omitempty"`
+	AccessRoleARN     string                   `json:"accessRoleARN,omitempty"` //nolint:tagliatelle // AWS ARN acronym casing
+	AfterSuspended    *metav1.Duration         `json:"afterSuspended,omitempty"`
+	SessionDuration   *metav1.Duration         `json:"sessionDuration,omitempty"`
+	KopiaImage        string                   `json:"kopiaImage,omitempty"`
+	BlockArchiveImage string                   `json:"blockArchiveImage,omitempty"`
+	HoldImage         string                   `json:"holdImage,omitempty"`
+	Format            string                   `json:"format,omitempty"`
+	RestoreParallel   *int                     `json:"restoreParallel,omitempty"`
+	RestoreMode       string                   `json:"restoreMode,omitempty"`
+	KopiaResources    *KopiaResourceQuantities `json:"kopiaResources,omitempty"`
 }
 
 // KopiaResourceQuantities configures resource requests and limits for Kopia jobs.
@@ -205,6 +214,7 @@ func DefaultConfig() ManagerConfig {
 		StorageArchive: StorageArchiveConfig{
 			DisableTLS:      new(false),
 			SessionDuration: &metav1.Duration{Duration: DefaultArchiveSessionDuration},
+			Format:          ArchiveFormatKopia,
 			RestoreMode:     ArchiveRestoreModePod,
 		},
 		GPU: GPUConfig{

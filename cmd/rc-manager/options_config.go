@@ -265,8 +265,16 @@ func applyExplicitArchiveEnv(envCfg workspacescontroller.StorageArchiveConfig, d
 		dst.KopiaImage = envCfg.KopiaImage
 	}
 
+	if _, ok := os.LookupEnv("RC_ARCHIVE_BLOCK_ARCHIVE_IMAGE"); ok {
+		dst.BlockArchiveImage = envCfg.BlockArchiveImage
+	}
+
 	if _, ok := os.LookupEnv("RC_ARCHIVE_HOLD_IMAGE"); ok {
 		dst.HoldImage = envCfg.HoldImage
+	}
+
+	if _, ok := os.LookupEnv("RC_ARCHIVE_FORMAT"); ok {
+		dst.Format = envCfg.Format
 	}
 
 	if _, ok := os.LookupEnv("RC_ARCHIVE_RESTORE_PARALLEL"); ok {

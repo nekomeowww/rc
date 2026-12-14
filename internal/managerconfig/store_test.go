@@ -438,3 +438,125 @@ rollouts:
 		}
 	})
 }
+
+func TestStorageArchiveFormatAndRollout(t *testing.T) {
+	t.Parallel()
+
+	t.Run("DefaultIsKopia", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := DefaultConfig()
+		assert.Equal(t, ArchiveFormatKopia, cfg.StorageArchive.Format)
+	})
+
+	t.Run("ValidReloadUpdatesFormatAndBlockArchiveImage", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := NewStore(ManagerConfig{}, nil, "")
+		require.NoError(t, err)
+		assert.Equal(t, ArchiveFormatKopia, store.Current().Config.StorageArchive.Format)
+
+		snap, err := store.ReloadFromYAML([]byte("storageArchive:\n  format: ext4-block\n  blockArchiveImage: example.com/block-archive:v1\n"), "rv-1")
+		require.NoError(t, err)
+		assert.Equal(t, ArchiveFormatExt4Block, snap.Config.StorageArchive.Format)
+		assert.Equal(t, "example.com/block-archive:v1", snap.Config.StorageArchive.BlockArchiveImage)
+
+		snap, err = store.ReloadFromYAML([]byte("storageArchive:\n  format: kopia\n"), "rv-2")
+		require.NoError(t, err)
+		assert.Equal(t, ArchiveFormatKopia, snap.Config.StorageArchive.Format)
+	})
+
+	t.Run("RolloutEvaluatesRuntimeClassAndCEL", func(t *testing.T) {
+		t.Parallel()
+
+		yamlCfg := `
+apiVersion: config.rc.ayaka.io/v1alpha1
+storageArchive:
+  format: kopia
+rollouts:
+  archiveFormat:
+    rules:
+      - name: kata-block-archive
+        matchRuntimeClasses: ["kata-clh"]
+        value: ext4-block
+      - name: labeled-block-archive
+        when: 'labels["archive-format"] == "ext4-block"'
+        value: ext4-block
+`
+		store, err := NewStore(ManagerConfig{}, []byte(yamlCfg), "rv-1")
+		require.NoError(t, err)
+
+		const ns = "ns-archive"
+
+		cfg := store.Current().Config
+
+		kataCfg, kataDec := cfg.ResolveForWorkspace(EvalContext{
+			Namespace:    ns,
+			Name:         "ws-archive-kata",
+			UID:          "uid-kata",
+			RuntimeClass: "kata-clh",
+		})
+		assert.Equal(t, ArchiveFormatExt4Block, kataCfg.StorageArchive.Format)
+		assert.Equal(t, ArchiveFormatExt4Block, kataDec.ArchiveFormat.Value)
+		assert.Equal(t, "kata-block-archive", kataDec.ArchiveFormat.MatchedRule)
+		assert.Equal(t, "kata-block-archive=ext4-block", kataDec.ActiveDecisions[string(RolloutFlagArchiveFormat)])
+
+		celCfg, celDec := cfg.ResolveForWorkspace(EvalContext{
+			Namespace: ns,
+			Name:      "ws-cel",
+			UID:       "uid-cel",
+			Labels:    map[string]string{"archive-format": "ext4-block"},
+		})
+		assert.Equal(t, ArchiveFormatExt4Block, celCfg.StorageArchive.Format)
+		assert.Equal(t, "labeled-block-archive=ext4-block", celDec.ActiveDecisions[string(RolloutFlagArchiveFormat)])
+
+		defaultCfg, defaultDec := cfg.ResolveForWorkspace(EvalContext{
+			Namespace:    ns,
+			Name:         "ws-default",
+			UID:          "uid-default",
+			RuntimeClass: "gvisor",
+		})
+		assert.Equal(t, ArchiveFormatKopia, defaultCfg.StorageArchive.Format)
+		assert.True(t, defaultDec.ArchiveFormat.IsDefault())
+		assert.NotContains(t, defaultDec.ActiveDecisions, string(RolloutFlagArchiveFormat))
+	})
+
+	t.Run("RejectsInvalidArchiveFormatValues", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name    string
+			yaml    string
+			wantErr string
+		}{
+			{
+				name:    "InvalidBaseFormat",
+				yaml:    "storageArchive:\n  format: tar\n",
+				wantErr: "storageArchive.format",
+			},
+			{
+				name:    "InvalidRolloutDefault",
+				yaml:    "rollouts:\n  archiveFormat:\n    default: tar\n",
+				wantErr: "rollouts.archiveFormat.default",
+			},
+			{
+				name:    "InvalidRolloutRuleValue",
+				yaml:    "rollouts:\n  archiveFormat:\n    rules:\n      - name: bad\n        matchRuntimeClasses: [\"kata-clh\"]\n        value: raw\n",
+				wantErr: "rollouts.archiveFormat.rules[0].value",
+			},
+			{
+				name:    "EmptyRolloutRuleValue",
+				yaml:    "rollouts:\n  archiveFormat:\n    rules:\n      - name: empty\n        matchRuntimeClasses: [\"kata-clh\"]\n        value: \"\"\n",
+				wantErr: "rollouts.archiveFormat.rules[0].value",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				_, err := NewStore(ManagerConfig{}, []byte(tc.yaml), "rv-bad")
+				require.Error(t, err)
+				assert.ErrorContains(t, err, tc.wantErr)
+			})
+		}
+	})
+}

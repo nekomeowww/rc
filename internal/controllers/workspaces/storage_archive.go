@@ -30,12 +30,17 @@ import (
 const (
 	defaultArchiveAfterSuspended     = time.Hour
 	defaultArchiveKopiaImage         = "kopia/kopia:0.22.3"
+	defaultArchiveBlockImage         = "ghcr.io/nekomeowww/rc/block-archive:latest"
 	defaultArchiveHoldImage          = "registry.k8s.io/pause:3.10"
 	defaultArchiveKopiaCPURequest    = "100m"
 	defaultArchiveKopiaMemoryRequest = "256Mi"
 	defaultArchiveKopiaCPULimit      = "2"
 	defaultArchiveKopiaMemoryLimit   = "2Gi"
 	defaultArchiveRestoreParallel    = 8
+
+	archiveExt4BlockSnapshotPrefix   = "ext4-block:"
+	archiveBlockPushContainerName    = "block-archive"
+	archiveBlockRestoreContainerName = "block-restore"
 
 	archiveHoldPodSuffix            = "-archive-hold"
 	archiveJobSuffix                = "-archive-push"
@@ -82,7 +87,9 @@ type StorageArchiveConfig struct {
 	StaticAccessKeyID     string
 	StaticSecretAccessKey string
 	KopiaImage            string
+	BlockArchiveImage     string
 	HoldImage             string
+	Format                string
 	RepoPasswordSecret    string
 	DefaultAfterSuspended time.Duration
 	KopiaCPURequest       *resource.Quantity
@@ -107,6 +114,7 @@ func LoadStorageArchiveConfigFromEnv() (StorageArchiveConfig, error) {
 		StaticAccessKeyID:     os.Getenv("RC_ARCHIVE_STATIC_ACCESS_KEY_ID"),
 		StaticSecretAccessKey: os.Getenv("RC_ARCHIVE_STATIC_SECRET_ACCESS_KEY"),
 		KopiaImage:            os.Getenv("RC_ARCHIVE_KOPIA_IMAGE"),
+		BlockArchiveImage:     os.Getenv("RC_ARCHIVE_BLOCK_ARCHIVE_IMAGE"),
 		HoldImage:             os.Getenv("RC_ARCHIVE_HOLD_IMAGE"),
 		RepoPasswordSecret:    os.Getenv("RC_ARCHIVE_REPO_PASSWORD_SECRET"),
 	}
@@ -155,6 +163,14 @@ func LoadStorageArchiveConfigFromEnv() (StorageArchiveConfig, error) {
 		}
 
 		cfg.RestoreMode = raw
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_FORMAT")); raw != "" {
+		if raw != managerconfig.ArchiveFormatKopia && raw != managerconfig.ArchiveFormatExt4Block {
+			return StorageArchiveConfig{}, fmt.Errorf("parse RC_ARCHIVE_FORMAT %q: must be %q or %q", raw, managerconfig.ArchiveFormatKopia, managerconfig.ArchiveFormatExt4Block)
+		}
+
+		cfg.Format = raw
 	}
 
 	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_SESSION_DURATION")); raw != "" {
@@ -230,6 +246,19 @@ func (t archiveTarget) normalizedEndpoint() (string, bool) {
 	return strings.TrimRight(ep, "/"), tlsDisabled
 }
 
+func (t archiveTarget) endpointURL() string {
+	host, tlsDisabled := t.normalizedEndpoint()
+	if host == "" {
+		return ""
+	}
+
+	if tlsDisabled {
+		return "http://" + host
+	}
+
+	return "https://" + host
+}
+
 type archiveRestorePlan struct {
 	target          archiveTarget
 	secretName      string
@@ -265,6 +294,34 @@ func (c StorageArchiveConfig) kopiaImage() string {
 	}
 
 	return defaultArchiveKopiaImage
+}
+
+func (c StorageArchiveConfig) blockArchiveImage() string {
+	if c.BlockArchiveImage != "" {
+		return c.BlockArchiveImage
+	}
+
+	return defaultArchiveBlockImage
+}
+
+// NOTICE: Block-level persistence ("ext4-block") follows the architecture used
+// by E2B, Sandbox0, and Fly Sprites: streaming only allocated ext4 blocks via
+// partclone.ext4 + multi-core zstd makes archive/restore O(allocated ext4
+// blocks) instead of O(inode count), eliminating the 100k-1M small-file
+// restore cliff (e.g. node_modules) without needing a mount-home sidecar.
+// Snapshot format is encoded in Status.StorageArchive.SnapshotID via the
+// "ext4-block:" prefix so clusters can roll out ext4-block progressively with
+// zero CRD changes and zero-loss compatibility for legacy Kopia snapshots.
+func (c StorageArchiveConfig) useExt4BlockPush(homeBlockVolume bool) bool {
+	return homeBlockVolume && c.Format == managerconfig.ArchiveFormatExt4Block
+}
+
+func isExt4BlockSnapshot(snapshotID string) bool {
+	return strings.HasPrefix(snapshotID, archiveExt4BlockSnapshotPrefix)
+}
+
+func useExt4BlockRestore(snapshotID string, homeBlockVolume bool) bool {
+	return homeBlockVolume && isExt4BlockSnapshot(snapshotID)
 }
 
 func (c StorageArchiveConfig) holdImage() string {
@@ -608,9 +665,15 @@ func (r *WorkspaceReconciler) reconcileArchiveJob(
 		return r.setArchiveConfigInvalid(ctx, workspace, resolved, "storage archive bucket is not configured")
 	}
 
-	repoPass, passErr := archiveCfg.deriveRepoPassword(workspace)
-	if passErr != nil {
-		return r.setArchiveConfigInvalid(ctx, workspace, resolved, passErr.Error())
+	var repoPass string
+
+	if !archiveCfg.useExt4BlockPush(resolved.homeBlockVolume) || strings.TrimSpace(archiveCfg.RepoPasswordSecret) != "" {
+		var passErr error
+
+		repoPass, passErr = archiveCfg.deriveRepoPassword(workspace)
+		if passErr != nil {
+			return r.setArchiveConfigInvalid(ctx, workspace, resolved, passErr.Error())
+		}
 	}
 
 	removedHold, err := r.deleteArchiveHoldPod(ctx, workspace)
@@ -887,7 +950,9 @@ func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
 	data := map[string][]byte{
 		archiveSecretKeyAccessKey: []byte(creds.AccessKeyID),
 		archiveSecretKeySecretKey: []byte(creds.SecretAccessKey),
-		archiveSecretKeyRepoPass:  []byte(repoPass),
+	}
+	if repoPass != "" {
+		data[archiveSecretKeyRepoPass] = []byte(repoPass)
 	}
 
 	var (
@@ -1015,9 +1080,14 @@ func (r *WorkspaceReconciler) refreshArchiveRestoreCredsSecret(
 		return 0, errors.New("storage archive bucket is not configured")
 	}
 
-	repoPass, err := archiveCfg.deriveRepoPassword(workspace)
-	if err != nil {
-		return 0, err
+	var repoPass string
+
+	isBlockRestore := workspace.Status.StorageArchive != nil && isExt4BlockSnapshot(workspace.Status.StorageArchive.SnapshotID)
+	if !isBlockRestore || strings.TrimSpace(archiveCfg.RepoPasswordSecret) != "" {
+		repoPass, err = archiveCfg.deriveRepoPassword(workspace)
+		if err != nil {
+			return 0, err
+		}
 	}
 
 	expiresAt, err := r.ensureArchiveCredsSecret(ctx, workspace, target, repoPass)
@@ -1149,12 +1219,14 @@ func (r *WorkspaceReconciler) reconcileArchiveRestoreJob(
 
 	archiveCfg := r.managerConfig(ctx).storageArchive
 
+	useBlockRestore := useExt4BlockRestore(workspace.Status.StorageArchive.SnapshotID, resolved.homeBlockVolume)
+
 	job := new(batchv1.Job)
 	jobKey := client.ObjectKey{Namespace: workspace.Namespace, Name: archiveRestoreJobName(workspace)}
 
 	err := r.APIReader.Get(ctx, jobKey, job)
 	if apierrors.IsNotFound(err) {
-		if !archiveCfg.useRestoreJob() {
+		if !archiveCfg.useRestoreJob() && !useBlockRestore {
 			return ctrl.Result{}, false, nil
 		}
 
@@ -1208,9 +1280,16 @@ func (r *WorkspaceReconciler) startArchiveRestoreJob(
 		return ctrl.Result{}, errors.New("storage archive bucket is not configured")
 	}
 
-	repoPass, err := archiveCfg.deriveRepoPassword(workspace)
-	if err != nil {
-		return ctrl.Result{}, err
+	var (
+		repoPass string
+		err      error
+	)
+
+	if !useExt4BlockRestore(target.snapshotID, resolved.homeBlockVolume) || strings.TrimSpace(archiveCfg.RepoPasswordSecret) != "" {
+		repoPass, err = archiveCfg.deriveRepoPassword(workspace)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	_, err = r.ensureArchiveCredsSecret(ctx, workspace, target, repoPass)
@@ -1317,6 +1396,10 @@ func (r *WorkspaceReconciler) prepareArchiveRestore(
 		return errors.New("storage archive bucket is not configured")
 	}
 
+	if isExt4BlockSnapshot(target.snapshotID) && !resolved.homeBlockVolume {
+		return errors.New("cannot restore ext4-block archive snapshot onto a Filesystem home PVC")
+	}
+
 	repoPass, err := archiveCfg.deriveRepoPassword(workspace)
 	if err != nil {
 		return err
@@ -1419,7 +1502,37 @@ func (r *WorkspaceReconciler) readArchiveJobSnapshotID(ctx context.Context, job 
 		return "latest"
 	}
 
-	return strings.TrimSpace(term.Message)
+	candidate := strings.TrimSpace(term.Message)
+	if !isValidArchiveSnapshotID(candidate) {
+		return "latest"
+	}
+
+	return candidate
+}
+
+// isValidArchiveSnapshotID restricts persisted SnapshotID values to safe
+// Kopia or ext4-block identifiers so unexpected container termination output
+// (which could include secret-derived text) is never echoed into Workspace.Status.
+func isValidArchiveSnapshotID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+
+	body := strings.TrimPrefix(id, archiveExt4BlockSnapshotPrefix)
+	if body == "" {
+		return false
+	}
+
+	for i := range len(body) {
+		ch := body[i]
+
+		isAlphaNum := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+		if !isAlphaNum && ch != '-' && ch != '_' {
+			return false
+		}
+	}
+
+	return true
 }
 
 // readArchiveJobFailureReason reports only the exit code and container Reason

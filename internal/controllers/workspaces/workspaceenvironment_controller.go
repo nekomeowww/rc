@@ -387,26 +387,9 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorLifecycle(ctx context.Co
 		return ctrl.Result{}, true, err
 	}
 
-	editorTopology := editor.Annotations[environmentEditorTopologyAnnotation]
-
-	topologyChanged := (editorTopology != "" && editorTopology != expectedTopology) ||
-		(editorTopology == "" && environment.Status.ObservedGeneration < environment.Generation)
-	if topologyChanged {
-		active, err := r.environmentHasActiveProcess(ctx, environment)
-		if err != nil {
-			return ctrl.Result{}, true, err
-		}
-
-		if active {
-			return ctrl.Result{}, true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), "RuntimeChangeBlocked", "Environment editor runtime changed while processes are active")
-		}
-
-		err = r.Delete(ctx, editor)
-		if err != nil {
-			return ctrl.Result{}, true, fmt.Errorf("replace Environment editor Pod: %w", err)
-		}
-
-		return ctrl.Result{}, true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), "ReplacingEditor", "Environment editor Pod is restarting with updated runtime settings")
+	replaced, err := r.reconcileEditorPodReplacement(ctx, environment, editor, expectedTopology)
+	if err != nil || replaced {
+		return ctrl.Result{}, true, err
 	}
 
 	allocated, resizeCond, err := reconcileRuntimePodResources(ctx, r.Client, editor, environment.Spec.Resources)
@@ -462,6 +445,48 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorLifecycle(ctx context.Co
 	}
 
 	return ctrl.Result{}, true, nil
+}
+
+func (r *WorkspaceEnvironmentReconciler) reconcileEditorPodReplacement(
+	ctx context.Context,
+	environment *workspacesv1alpha1.WorkspaceEnvironment,
+	editor *corev1.Pod,
+	expectedTopology string,
+) (bool, error) {
+	editorTopology := editor.Annotations[environmentEditorTopologyAnnotation]
+	topologyChanged := (editorTopology != "" && editorTopology != expectedTopology) ||
+		(editorTopology == "" && environment.Status.ObservedGeneration < environment.Generation)
+	replaceForResources := !topologyChanged && podRequiresReplacementForResources(editor, environment.Spec.Resources)
+
+	if !topologyChanged && !replaceForResources {
+		return false, nil
+	}
+
+	active, err := r.environmentHasActiveProcess(ctx, environment)
+	if err != nil {
+		return false, err
+	}
+
+	if active {
+		blockedMessage := "Environment editor runtime changed while processes are active"
+		if replaceForResources {
+			blockedMessage = "Environment editor resources changed while processes are active"
+		}
+
+		return true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), "RuntimeChangeBlocked", blockedMessage)
+	}
+
+	err = r.Delete(ctx, editor)
+	if err != nil {
+		return false, fmt.Errorf("replace Environment editor Pod: %w", err)
+	}
+
+	replacingMessage := "Environment editor Pod is restarting with updated runtime settings"
+	if replaceForResources {
+		replacingMessage = "Environment editor Pod is restarting with updated compute resources"
+	}
+
+	return true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), "ReplacingEditor", replacingMessage)
 }
 
 func (r *WorkspaceEnvironmentReconciler) environmentHasActiveProcess(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment) (bool, error) {

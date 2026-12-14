@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -56,21 +57,43 @@ func resourceQoSClass(resources corev1.ResourceRequirements) corev1.PodQOSClass 
 	return class
 }
 
-// reconcileRuntimePodResources applies in-place cpu and memory updates to the
-// runtime container (and the docker native sidecar when present) through the
-// pods/resize subresource, and reads the Pod's allocated resources and resize
-// conditions for status publication.
-func reconcileRuntimePodResources(
-	ctx context.Context,
-	cur client.Client,
+// runtimeClassRequiresPodReplacementForResize reports whether pods using
+// runtimeClassName run inside a microVM runtime (such as Kata Containers)
+// where Kubernetes in-place pods/resize updates container cgroups without
+// hotplugging or shrinking guest VM physical memory and vCPUs.
+func runtimeClassRequiresPodReplacementForResize(runtimeClassName *string) bool {
+	if runtimeClassName == nil {
+		return false
+	}
+
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(*runtimeClassName)), "kata")
+}
+
+// podRequiresReplacementForResources reports whether changing the pod's
+// resizable compute resources must replace the pod instead of patching
+// pods/resize in place.
+func podRequiresReplacementForResources(pod *corev1.Pod, desired corev1.ResourceRequirements) bool {
+	if !runtimeClassRequiresPodReplacementForResize(pod.Spec.RuntimeClassName) {
+		return false
+	}
+
+	index, dockerIndex, desiredRuntime, desiredDocker, found := desiredInPlacePodResources(pod, desired)
+	if !found {
+		return false
+	}
+
+	return podNeedsInPlaceResize(pod, index, dockerIndex, desiredRuntime, desiredDocker)
+}
+
+func desiredInPlacePodResources(
 	pod *corev1.Pod,
 	desired corev1.ResourceRequirements,
-) (*corev1.ResourceRequirements, *metav1.Condition, error) {
+) (int, int, corev1.ResourceRequirements, corev1.ResourceRequirements, bool) {
 	index := slices.IndexFunc(pod.Spec.Containers, func(container corev1.Container) bool {
 		return container.Name == runtimeContainerName
 	})
 	if index < 0 {
-		return nil, nil, nil
+		return -1, -1, corev1.ResourceRequirements{}, corev1.ResourceRequirements{}, false
 	}
 
 	dockerIndex := slices.IndexFunc(pod.Spec.InitContainers, func(container corev1.Container) bool {
@@ -84,14 +107,42 @@ func reconcileRuntimePodResources(
 		desiredRuntime, desiredDocker = rcplatform.SplitDockerResources(desired)
 	}
 
-	container := &pod.Spec.Containers[index]
+	return index, dockerIndex, desiredRuntime, desiredDocker, true
+}
 
-	needsResize := !podresize.InPlaceResourcesEqual(container.Resources, desiredRuntime)
+func podNeedsInPlaceResize(
+	pod *corev1.Pod,
+	runtimeIndex int,
+	dockerIndex int,
+	desiredRuntime corev1.ResourceRequirements,
+	desiredDocker corev1.ResourceRequirements,
+) bool {
+	needsResize := !podresize.InPlaceResourcesEqual(pod.Spec.Containers[runtimeIndex].Resources, desiredRuntime)
 	if dockerIndex >= 0 {
 		needsResize = needsResize || !podresize.InPlaceResourcesEqual(pod.Spec.InitContainers[dockerIndex].Resources, desiredDocker)
 	}
 
-	if needsResize {
+	return needsResize
+}
+
+// reconcileRuntimePodResources applies in-place cpu and memory updates to the
+// runtime container (and the docker native sidecar when present) through the
+// pods/resize subresource, and reads the Pod's allocated resources and resize
+// conditions for status publication.
+func reconcileRuntimePodResources(
+	ctx context.Context,
+	cur client.Client,
+	pod *corev1.Pod,
+	desired corev1.ResourceRequirements,
+) (*corev1.ResourceRequirements, *metav1.Condition, error) {
+	index, dockerIndex, desiredRuntime, desiredDocker, found := desiredInPlacePodResources(pod, desired)
+	if !found {
+		return nil, nil, nil
+	}
+
+	container := &pod.Spec.Containers[index]
+
+	if podNeedsInPlaceResize(pod, index, dockerIndex, desiredRuntime, desiredDocker) {
 		before := pod.DeepCopy()
 
 		podresize.ApplyInPlaceResources(&container.Resources, desiredRuntime)

@@ -25,6 +25,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,6 +45,7 @@ const (
 	testResizeWorkspaceName  = "resize-ws"
 	testResizeHomeClaimName  = "resize-ws-home"
 	testResizeRunnerImageRef = "resize-runner:latest"
+	testResizeDockerImageRef = "resize-docker:latest"
 )
 
 func TestWorkspaceTopologyHashInPlaceResources(t *testing.T) {
@@ -404,4 +406,268 @@ func TestWorkspaceEnvironmentInPlaceEditorResize(t *testing.T) {
 	require.NoError(t, kubeClient.Get(ctx, key, updatedEnv))
 	require.NotNil(t, updatedEnv.Status.AllocatedResources)
 	assert.Equal(t, resource.MustParse("2"), updatedEnv.Status.AllocatedResources.Limits[corev1.ResourceCPU])
+}
+
+func TestRuntimeClassRequiresPodReplacementForResize(t *testing.T) {
+	t.Parallel()
+
+	ptr := func(s string) *string { return &s }
+
+	assert.False(t, runtimeClassRequiresPodReplacementForResize(nil))
+	assert.False(t, runtimeClassRequiresPodReplacementForResize(ptr("")))
+	assert.False(t, runtimeClassRequiresPodReplacementForResize(ptr("runc")))
+	assert.False(t, runtimeClassRequiresPodReplacementForResize(ptr("gvisor")))
+	assert.True(t, runtimeClassRequiresPodReplacementForResize(ptr("kata")))
+	assert.True(t, runtimeClassRequiresPodReplacementForResize(ptr("kata-clh-runtime-rs")))
+	assert.True(t, runtimeClassRequiresPodReplacementForResize(ptr("kata-qemu")))
+	assert.True(t, runtimeClassRequiresPodReplacementForResize(ptr("  Kata-Runtime  ")))
+}
+
+func TestWorkspaceKataPodResizeReplacesPod(t *testing.T) {
+	t.Parallel()
+
+	kataClass := "kata-clh-runtime-rs"
+
+	buildFixture := func(
+		t *testing.T,
+		desiredResources corev1.ResourceRequirements,
+		podResources corev1.ResourceRequirements,
+		extraObjects ...client.Object,
+	) (client.Client, *WorkspaceReconciler, *workspacesv1alpha1.Workspace, *corev1.Pod) {
+		t.Helper()
+
+		scheme := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(scheme))
+		require.NoError(t, coordinationv1.AddToScheme(scheme))
+		require.NoError(t, rbacv1.AddToScheme(scheme))
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+		require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:       testResizeWorkspaceName,
+			Namespace:  testNamespace,
+			UID:        types.UID("workspace-uid"),
+			Generation: 2,
+			Finalizers: []string{workspaceFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				OS:               corev1.Linux,
+				DesiredState:     workspacesv1alpha1.WorkspaceDesiredStateRunning,
+				Image:            testResizeRunnerImageRef,
+				RuntimeClassName: &kataClass,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("20Gi"),
+				},
+				Resources: desiredResources,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: testResizeHomeClaimName,
+				RuntimePodName:      testResizeWorkspaceName,
+				RuntimeImage:        testResizeRunnerImageRef,
+			},
+		}
+
+		home := &corev1.PersistentVolumeClaim{
+			Name:      testResizeHomeClaimName,
+			Namespace: testNamespace,
+			Labels:    map[string]string{workspaceManagedByLabel: workspace.Name},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("20Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+				Capacity: corev1.ResourceList{
+					corev1.ResourceStorage: resource.MustParse("20Gi"),
+				},
+			},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
+
+		runtimePlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+		require.NoError(t, err)
+
+		resolved := &resolvedWorkspace{
+			runtime:          runtimePlatform,
+			image:            testResizeRunnerImageRef,
+			homeClaimName:    testResizeHomeClaimName,
+			serviceAccount:   defaultWorkspaceServiceAccount,
+			automountSAToken: true,
+			rcKubeImage:      testRCKubeImage,
+		}
+		topology, err := workspaceTopologyHash(workspace, resolved)
+		require.NoError(t, err)
+
+		podRuntime, podDocker := rcplatform.SplitDockerResources(podResources)
+		restartAlways := corev1.ContainerRestartPolicyAlways
+
+		pod := &corev1.Pod{
+			Name:      testResizeWorkspaceName,
+			Namespace: testNamespace,
+			UID:       types.UID("kata-pod-uid"),
+			Annotations: map[string]string{
+				workspaceTopologyAnnotation:      topology,
+				workspaceRuntimePolicyAnnotation: workspaceRuntimePolicyVersion,
+			},
+			Spec: corev1.PodSpec{
+				RuntimeClassName: &kataClass,
+				InitContainers: []corev1.Container{
+					{
+						Name:          rcplatform.DockerContainerName,
+						Image:         testResizeDockerImageRef,
+						RestartPolicy: &restartAlways,
+						Resources:     podDocker,
+					},
+				},
+				Containers: []corev1.Container{
+					{
+						Name:      runtimeContainerName,
+						Image:     testResizeRunnerImageRef,
+						Resources: podRuntime,
+					},
+				},
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					{
+						Type:   corev1.PodReady,
+						Status: corev1.ConditionTrue,
+					},
+				},
+				InitContainerStatuses: []corev1.ContainerStatus{
+					{
+						Name:      rcplatform.DockerContainerName,
+						Ready:     true,
+						Resources: podDocker.DeepCopy(),
+					},
+				},
+				ContainerStatuses: []corev1.ContainerStatus{
+					{
+						Name:      runtimeContainerName,
+						Ready:     true,
+						Resources: podRuntime.DeepCopy(),
+					},
+				},
+			},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(workspace, pod, scheme))
+
+		objects := append([]client.Object{workspace, home, pod}, extraObjects...)
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithStatusSubresource(objects...).
+			WithObjects(objects...).
+			Build()
+
+		reconciler := &WorkspaceReconciler{
+			Client:      kubeClient,
+			APIReader:   kubeClient,
+			Scheme:      scheme,
+			RunnerImage: testResizeRunnerImageRef,
+			RCKubeImage: testRCKubeImage,
+		}
+
+		return kubeClient, reconciler, workspace, pod
+	}
+
+	smallResources := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("500m"),
+			corev1.ResourceMemory: resource.MustParse("1Gi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("2"),
+			corev1.ResourceMemory: resource.MustParse("2Gi"),
+		},
+	}
+	largeResources := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("500m"),
+			corev1.ResourceMemory: resource.MustParse("4Gi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("4"),
+			corev1.ResourceMemory: resource.MustParse("8Gi"),
+		},
+	}
+
+	t.Run("ReplacesPodWhenResourcesChange", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		kubeClient, reconciler, workspace, pod := buildFixture(t, largeResources, smallResources)
+		key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
+
+		_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		err = kubeClient.Get(ctx, client.ObjectKeyFromObject(pod), new(corev1.Pod))
+		assert.True(t, apierrors.IsNotFound(err), "Kata Pod must be deleted and recreated when resources change")
+
+		updatedWorkspace := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, kubeClient.Get(ctx, key, updatedWorkspace))
+
+		ready := meta.FindStatusCondition(updatedWorkspace.Status.Conditions, workspacesv1alpha1.ConditionReady)
+		require.NotNil(t, ready)
+		assert.Equal(t, metav1.ConditionFalse, ready.Status)
+		assert.Equal(t, "Replacing", ready.Reason)
+		assert.Equal(t, "Workspace runtime Pod resources changed", ready.Message)
+	})
+
+	t.Run("KeepsPodWhenResourcesUnchanged", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		kubeClient, reconciler, workspace, pod := buildFixture(t, largeResources, largeResources)
+		key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
+
+		_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		existingPod := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(pod), existingPod))
+		assert.Equal(t, types.UID("kata-pod-uid"), existingPod.UID, "Kata Pod must not be replaced when resources already match")
+	})
+
+	t.Run("BlocksReplacementWhenExecutionIsActive", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		activeExec := &workspacesv1alpha1.WorkspaceExec{
+			Name:      "active-exec",
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+					Name: testResizeWorkspaceName,
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceExecStatus{
+				Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning,
+			},
+		}
+
+		kubeClient, reconciler, workspace, pod := buildFixture(t, largeResources, smallResources, activeExec)
+		key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
+
+		_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		existingPod := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(pod), existingPod))
+		assert.Equal(t, types.UID("kata-pod-uid"), existingPod.UID, "Kata Pod must not be deleted while an execution is active")
+
+		updatedWorkspace := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, kubeClient.Get(ctx, key, updatedWorkspace))
+
+		ready := meta.FindStatusCondition(updatedWorkspace.Status.Conditions, workspacesv1alpha1.ConditionReady)
+		require.NotNil(t, ready)
+		assert.Equal(t, metav1.ConditionFalse, ready.Status)
+		assert.Equal(t, "TopologyChangeBlocked", ready.Reason)
+		assert.Equal(t, "Workspace resources changed while processes are active", ready.Message)
+	})
 }

@@ -29,7 +29,7 @@ const rolloutCELCostLimit = 1000
 
 var rolloutCELEnv = sync.OnceValues(func() (*cel.Env, error) {
 	return cel.NewEnv(
-		cel.Variable("namespace", cel.StringType),
+		cel.Variable("workspace", cel.MapType(cel.StringType, cel.DynType)),
 		cel.Variable("name", cel.StringType),
 		cel.Variable("uid", cel.StringType),
 		cel.Variable("runtimeClass", cel.StringType),
@@ -90,7 +90,14 @@ func evalWhenExpression(prog cel.Program, expr string, ctx EvalContext) bool {
 	}
 
 	out, _, err := prog.Eval(map[string]any{
-		"namespace":    ctx.Namespace,
+		"workspace": map[string]any{
+			"namespace":    ctx.Namespace,
+			"name":         ctx.Name,
+			"uid":          ctx.UID,
+			"runtimeClass": ctx.RuntimeClass,
+			"labels":       labels,
+			"annotations":  annotations,
+		},
 		"name":         ctx.Name,
 		"uid":          ctx.UID,
 		"runtimeClass": ctx.RuntimeClass,

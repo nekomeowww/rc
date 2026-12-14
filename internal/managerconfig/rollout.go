@@ -176,9 +176,10 @@ type RolloutRule[T any] struct {
 	MatchRuntimeClasses []string          `json:"matchRuntimeClasses,omitempty"`
 	MatchLabels         map[string]string `json:"matchLabels,omitempty"`
 	MatchAnnotations    map[string]string `json:"matchAnnotations,omitempty"`
-	// When is an optional CEL boolean expression evaluated against namespace,
-	// name, uid, runtimeClass, labels, and annotations (ANDed with structured
-	// matchers above).
+	// When is an optional CEL boolean expression evaluated against workspace
+	// (with fields namespace, name, uid, runtimeClass, labels, annotations) and
+	// top-level shorthands name, uid, runtimeClass, labels, annotations (ANDed
+	// with structured matchers above).
 	When string `json:"when,omitempty"`
 	// Percentage in [0, 100]. Nil means 100% of matching targets.
 	Percentage *int `json:"percentage,omitempty"`

@@ -356,7 +356,7 @@ rollouts:
     rules:
       - name: canary-and-cel
         matchNamespaces: ["tenant-*"]
-        when: '"tier" in labels && labels["tier"] == "fast" && !("legacy" in annotations)'
+        when: 'workspace.namespace.startsWith("tenant-") && "tier" in labels && labels["tier"] == "fast" && !("legacy" in annotations)'
         value: Block
 `)
 

@@ -41,9 +41,9 @@ const (
 	// rcKubeVolumeName is the emptyDir that holds the injected rc-kube.
 	rcKubeVolumeName = "rc-kube-bin"
 	// rcKubeVolumeSizeLimit caps the guest-tmpfs emptyDir holding rc-kube and tini.
-	rcKubeVolumeSizeLimit = 128 << 20
+	rcKubeVolumeSizeLimit = "128Mi"
 	// runtimeVolumeSizeLimit caps the guest-tmpfs emptyDir holding sockets and runtime state.
-	runtimeVolumeSizeLimit = 64 << 20
+	runtimeVolumeSizeLimit = "64Mi"
 	// RCKubeInstallContainerName is the first init container of a Linux
 	// runtime Pod. It copies rc-kube and tini into RCKubeDirectory.
 	RCKubeInstallContainerName = "rc-kube-install"
@@ -85,7 +85,7 @@ func rcKubeInjection(image string) (corev1.Container, corev1.Volume, corev1.Volu
 		Name: rcKubeVolumeName,
 		EmptyDir: &corev1.EmptyDirVolumeSource{
 			Medium:    corev1.StorageMediumMemory,
-			SizeLimit: resource.NewQuantity(rcKubeVolumeSizeLimit, resource.BinarySI),
+			SizeLimit: ptr.To(resource.MustParse(rcKubeVolumeSizeLimit)),
 		},
 	}
 	mount := corev1.VolumeMount{
@@ -1018,7 +1018,7 @@ func runtimeEmptyDir(osName corev1.OSName) *corev1.EmptyDirVolumeSource {
 	if osName == corev1.Linux {
 		return &corev1.EmptyDirVolumeSource{
 			Medium:    corev1.StorageMediumMemory,
-			SizeLimit: resource.NewQuantity(runtimeVolumeSizeLimit, resource.BinarySI),
+			SizeLimit: ptr.To(resource.MustParse(runtimeVolumeSizeLimit)),
 		}
 	}
 

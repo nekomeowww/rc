@@ -47,11 +47,11 @@ func TestWorkspacePodHomeBlockVolume(t *testing.T) {
 			hasHomeMount = true
 		}
 
-		if v.Name == rcKubeVolumeName && v.EmptyDir != nil && v.EmptyDir.Medium == corev1.StorageMediumMemory && v.EmptyDir.SizeLimit != nil && v.EmptyDir.SizeLimit.Value() == rcKubeVolumeSizeLimit {
+		if v.Name == rcKubeVolumeName && v.EmptyDir != nil && v.EmptyDir.Medium == corev1.StorageMediumMemory && v.EmptyDir.SizeLimit != nil && v.EmptyDir.SizeLimit.String() == rcKubeVolumeSizeLimit {
 			hasRCKubeMem = true
 		}
 
-		if v.Name == runtimeVolumeName && v.EmptyDir != nil && v.EmptyDir.Medium == corev1.StorageMediumMemory && v.EmptyDir.SizeLimit != nil && v.EmptyDir.SizeLimit.Value() == runtimeVolumeSizeLimit {
+		if v.Name == runtimeVolumeName && v.EmptyDir != nil && v.EmptyDir.Medium == corev1.StorageMediumMemory && v.EmptyDir.SizeLimit != nil && v.EmptyDir.SizeLimit.String() == runtimeVolumeSizeLimit {
 			hasRuntimeMem = true
 		}
 	}

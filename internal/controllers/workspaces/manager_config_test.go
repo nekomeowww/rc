@@ -17,6 +17,8 @@ limitations under the License.
 package workspaces
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 func TestRetentionReconcilerReadsHotReloadedStartTimeout(t *testing.T) {
@@ -84,4 +87,159 @@ func TestPodRuntimeConfigOutdatedDetection(t *testing.T) {
 	updatedHash := store.Current().RuntimeConfigHash
 	assert.NotEqual(t, initialHash, updatedHash)
 	assert.True(t, podRuntimeConfigOutdated(pod, updatedHash), "changing runtime defaults marks running Pod as outdated")
+}
+
+func TestDockerLazyToggleDoesNotChangeTopologyHash(t *testing.T) {
+	t.Parallel()
+
+	workspace := &workspacesv1alpha1.Workspace{
+		Name:      "ws-docker",
+		Namespace: "tenant-a",
+	}
+
+	resolvedLazyOff := &resolvedWorkspace{
+		runtime: testRCPlatform(t),
+		image:   testRunnerImage,
+		docker: &rcplatform.WorkspaceDockerPodConfig{
+			Image: "docker:28-dind",
+			Lazy:  false,
+		},
+	}
+
+	resolvedLazyOn := &resolvedWorkspace{
+		runtime: testRCPlatform(t),
+		image:   testRunnerImage,
+		docker: &rcplatform.WorkspaceDockerPodConfig{
+			Image: "docker:28-dind",
+			Lazy:  true,
+		},
+	}
+
+	hashOff, err := workspaceTopologyHash(workspace, resolvedLazyOff)
+	require.NoError(t, err)
+
+	hashOn, err := workspaceTopologyHash(workspace, resolvedLazyOn)
+	require.NoError(t, err)
+
+	assert.Equal(t, hashOff, hashOn, "toggling docker.lazy must not change workspaceTopologyHash or replace running Pods")
+}
+
+func TestRolloutHomeVolumeModeAndPodAttribution(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+rollouts:
+  homeVolumeMode:
+    default: Filesystem
+    rules:
+      - name: canary-block
+        matchNamespaces: ["canary-*"]
+        value: Block
+  features:
+    dockerLazy:
+      default: false
+      rules:
+        - name: canary-lazy
+          matchNamespaces: ["canary-*"]
+          value: true
+`)
+
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, raw, "rv-1")
+	require.NoError(t, err)
+
+	rec := &WorkspaceReconciler{Config: store}
+
+	const canaryNS = "canary-1"
+
+	t.Run("RolloutAppliesWhenSpecVolumeModeUnset", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "ws-canary",
+			Namespace: canaryNS,
+			UID:       "uid-canary",
+		}
+		ctx := rec.withReconciledManagerConfig(context.Background(), ws)
+		cfg := rec.managerConfig(ctx)
+
+		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode)
+		assert.True(t, cfg.docker.Lazy)
+
+		resolved := &resolvedWorkspace{
+			runtime:                testRCPlatform(t),
+			image:                  cfg.runnerImage,
+			rcKubeImage:            cfg.rcKubeImage,
+			homeClaimName:          "ws-canary-home",
+			runtimeConfigHash:      cfg.runtimeConfigHash,
+			rolloutDecisions:       cfg.rolloutDecisions,
+			homeVolumeModeOverride: cfg.homeVolumeMode,
+		}
+
+		claim := workspaceHomeVolumeClaim(ws, resolved)
+		require.NotNil(t, claim.Spec.VolumeMode)
+		assert.Equal(t, corev1.PersistentVolumeBlock, *claim.Spec.VolumeMode)
+
+		pod, err := workspaceRuntimePod(ws, resolved)
+		require.NoError(t, err)
+
+		rawAnn := pod.Annotations[workspaceRolloutsAnnotation]
+		require.NotEmpty(t, rawAnn, "non-default rollout decisions must be stamped on runtime Pod")
+
+		var decoded map[string]string
+		require.NoError(t, json.Unmarshal([]byte(rawAnn), &decoded))
+		assert.Equal(t, "canary-block=Block", decoded[string(managerconfig.RolloutFlagHomeVolumeMode)])
+		assert.Equal(t, "canary-lazy=true", decoded[managerconfig.FeatureFlagKey(managerconfig.RolloutFeatureDockerLazy)])
+	})
+
+	t.Run("ExplicitSpecVolumeModeWinsOverRollout", func(t *testing.T) {
+		t.Parallel()
+
+		explicitFS := corev1.PersistentVolumeFilesystem
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "ws-explicit",
+			Namespace: canaryNS,
+			UID:       "uid-explicit",
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					VolumeMode: &explicitFS,
+				},
+			},
+		}
+		ctx := rec.withReconciledManagerConfig(context.Background(), ws)
+		cfg := rec.managerConfig(ctx)
+
+		resolved := &resolvedWorkspace{
+			runtime:                testRCPlatform(t),
+			image:                  cfg.runnerImage,
+			homeClaimName:          "ws-explicit-home",
+			storage:                workspacesv1alpha1.PersistentStorageSpec{VolumeMode: &explicitFS},
+			homeVolumeModeOverride: cfg.homeVolumeMode,
+		}
+
+		claim := workspaceHomeVolumeClaim(ws, resolved)
+		require.NotNil(t, claim.Spec.VolumeMode)
+		assert.Equal(t, corev1.PersistentVolumeFilesystem, *claim.Spec.VolumeMode, "explicit spec.storage.volumeMode must override rollout")
+	})
+
+	t.Run("UnmatchedCohortStaysCurrentOnCanaryRollout", func(t *testing.T) {
+		t.Parallel()
+
+		prodWS := &workspacesv1alpha1.Workspace{
+			Name:      "ws-prod",
+			Namespace: "prod-1",
+			UID:       "uid-prod",
+		}
+		canaryWS := &workspacesv1alpha1.Workspace{
+			Name:      "ws-canary",
+			Namespace: canaryNS,
+			UID:       "uid-canary",
+		}
+
+		prodCfg := rec.managerConfig(rec.withReconciledManagerConfig(context.Background(), prodWS))
+		canaryCfg := rec.managerConfig(rec.withReconciledManagerConfig(context.Background(), canaryWS))
+
+		assert.Empty(t, prodCfg.rolloutDecisions)
+		assert.NotEqual(t, prodCfg.runtimeConfigHash, canaryCfg.runtimeConfigHash)
+	})
 }

@@ -75,6 +75,7 @@ type ManagerConfig struct {
 	StorageArchive StorageArchiveConfig `json:"storageArchive,omitempty"`
 	GPU            GPUConfig            `json:"gpu,omitempty"`
 	DataPlane      DataPlaneConfig      `json:"dataPlane,omitempty"`
+	Rollouts       RolloutsConfig       `json:"rollouts,omitempty"`
 }
 
 // RuntimeConfig configures default images and host runtime directories.
@@ -207,13 +208,17 @@ func (c ManagerConfig) RuntimeConfigHash() string {
 		NeedyImg  string          `json:"needyImage"`
 	}
 
-	payload, err := json.Marshal(hashInput{
+	return shortJSONHash(hashInput{
 		Runtime:   c.Runtime,
 		Docker:    c.Docker,
 		DataPlane: c.DataPlane,
 		GPU:       c.GPU,
 		NeedyImg:  c.Needy.Image,
 	})
+}
+
+func shortJSONHash(v any) string {
+	payload, err := json.Marshal(v)
 	if err != nil {
 		return ""
 	}

@@ -25,3 +25,22 @@ data:
     storageArchive:
       afterSuspended: 24h
       restoreParallel: 4
+    rollouts:
+      homeVolumeMode:
+        default: Filesystem
+        rules:
+          - name: canary-namespaces
+            matchNamespaces: ["canary-*", "dev-*"]
+            value: Block
+          - name: gradual-block
+            percentage: 10
+            bucketBy: namespace
+            value: Block
+      features:
+        dockerLazy:
+          default: false
+          rules:
+            - name: gradual-lazy-docker
+              percentage: 25
+              bucketBy: workspace.uid
+              value: true

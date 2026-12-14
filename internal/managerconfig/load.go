@@ -76,6 +76,7 @@ func Merge(base, overlay ManagerConfig) ManagerConfig {
 	mergeStorageArchive(&out.StorageArchive, overlay.StorageArchive)
 	mergeGPU(&out.GPU, overlay.GPU)
 	mergeDataPlane(&out.DataPlane, overlay.DataPlane)
+	mergeRollouts(&out.Rollouts, overlay.Rollouts)
 
 	return out
 }
@@ -93,6 +94,7 @@ func (c ManagerConfig) Validate() field.ErrorList {
 	errs = append(errs, validateDocker(c.Docker, field.NewPath("docker"))...)
 	errs = append(errs, validateNeedy(c.Needy, field.NewPath("needy"))...)
 	errs = append(errs, validateStorageArchive(c.StorageArchive, field.NewPath("storageArchive"))...)
+	errs = append(errs, validateRollouts(c.Rollouts, field.NewPath("rollouts"))...)
 
 	return errs
 }
@@ -230,6 +232,8 @@ func cloneConfig(in ManagerConfig) ManagerConfig {
 			MemoryLimit:   cloneQuantity(in.StorageArchive.KopiaResources.MemoryLimit),
 		}
 	}
+
+	out.Rollouts = cloneRollouts(in.Rollouts)
 
 	return out
 }

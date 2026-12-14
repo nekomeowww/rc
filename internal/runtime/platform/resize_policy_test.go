@@ -144,3 +144,18 @@ func TestEnvironmentPodResources(t *testing.T) {
 		assert.Equal(t, resources, runContainer.Resources)
 	})
 }
+
+func TestRuntimeClassRequiresPodRebuildForResize(t *testing.T) {
+	t.Parallel()
+
+	ptr := func(s string) *string { return &s }
+
+	assert.False(t, RuntimeClassRequiresPodRebuildForResize(nil))
+	assert.False(t, RuntimeClassRequiresPodRebuildForResize(ptr("")))
+	assert.False(t, RuntimeClassRequiresPodRebuildForResize(ptr("runc")))
+	assert.False(t, RuntimeClassRequiresPodRebuildForResize(ptr("gvisor")))
+	assert.True(t, RuntimeClassRequiresPodRebuildForResize(ptr("kata")))
+	assert.True(t, RuntimeClassRequiresPodRebuildForResize(ptr("kata-clh-runtime-rs")))
+	assert.True(t, RuntimeClassRequiresPodRebuildForResize(ptr("kata-qemu")))
+	assert.True(t, RuntimeClassRequiresPodRebuildForResize(ptr("  Kata-Runtime  ")))
+}

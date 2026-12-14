@@ -131,36 +131,36 @@ type resolvedWorkspace struct {
 	prefixes     []prefixEnvironment
 	// activationFile is the runtime activation file that rc-kube reads,
 	// and empty for a Workspace without environments.
-	activationFile        string
-	revision              int64
-	storage               workspacesv1alpha1.PersistentStorageSpec
-	sourceClaimName       string
-	homeClaimName         string
-	homeClaimMissing      bool
-	homeClaimUnbound      bool
-	homeBlockVolume       bool
-	restoreArchive        *archiveRestorePlan
-	storageArchiveStatus  *workspacesv1alpha1.WorkspaceStorageArchiveStatus
-	volumeMounts          []corev1.VolumeMount
-	volumes               []corev1.Volume
-	hotMounts             []hotWorktreeMount
-	staticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
+	activationFile         string
+	revision               int64
+	storage                workspacesv1alpha1.PersistentStorageSpec
+	sourceClaimName        string
+	homeClaimName          string
+	homeClaimMissing       bool
+	homeClaimUnbound       bool
+	homeBlockVolume        bool
+	restoreArchive         *archiveRestorePlan
+	storageArchiveStatus   *workspacesv1alpha1.WorkspaceStorageArchiveStatus
+	volumeMounts           []corev1.VolumeMount
+	volumes                []corev1.Volume
+	hotMounts              []hotWorktreeMount
+	staticWorktreeMounts   []workspacesv1alpha1.WorkspaceMount
 	outdated               bool
 	managerConfigOutdated  bool
 	runtimeConfigHash      string
 	rolloutDecisions       map[string]string
 	homeVolumeModeOverride corev1.PersistentVolumeMode
-	serviceAccount        string
-	automountSAToken      bool
-	writeClaims           []workspaceWriteClaim
-	worktreeMounts        []*repositoriesv1alpha1.Worktree
-	initializers          []workspaceInitializer
-	beforeStop            []lifecycle.Action
-	services              []processruntime.Service
-	serviceEnvironment    []corev1.EnvVar
-	credentialMounts      []corev1.VolumeMount
-	credentialEnvironment []corev1.EnvVar
-	homeHostPath          string
+	serviceAccount         string
+	automountSAToken       bool
+	writeClaims            []workspaceWriteClaim
+	worktreeMounts         []*repositoriesv1alpha1.Worktree
+	initializers           []workspaceInitializer
+	beforeStop             []lifecycle.Action
+	services               []processruntime.Service
+	serviceEnvironment     []corev1.EnvVar
+	credentialMounts       []corev1.VolumeMount
+	credentialEnvironment  []corev1.EnvVar
+	homeHostPath           string
 	// lxcfsDir is the controller LXCFS directory for a Linux runtime, and
 	// empty for other operating systems or when LXCFS is disabled.
 	lxcfsDir string

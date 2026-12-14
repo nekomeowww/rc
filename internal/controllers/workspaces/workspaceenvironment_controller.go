@@ -456,7 +456,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorPodReplacement(
 	editorTopology := editor.Annotations[environmentEditorTopologyAnnotation]
 	topologyChanged := (editorTopology != "" && editorTopology != expectedTopology) ||
 		(editorTopology == "" && environment.Status.ObservedGeneration < environment.Generation)
-	replaceForResources := !topologyChanged && podRequiresReplacementForResources(editor, environment.Spec.Resources)
+	replaceForResources := !topologyChanged && isPodRebuildRequiredForResourcesChanges(editor, environment.Spec.Resources)
 
 	if !topologyChanged && !replaceForResources {
 		return false, nil
@@ -476,9 +476,11 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorPodReplacement(
 		return true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), "RuntimeChangeBlocked", blockedMessage)
 	}
 
-	err = r.Delete(ctx, editor)
-	if err != nil {
-		return false, fmt.Errorf("replace Environment editor Pod: %w", err)
+	if editor.DeletionTimestamp == nil {
+		err = r.Delete(ctx, editor)
+		if err != nil && !errors.IsNotFound(err) {
+			return false, fmt.Errorf("replace Environment editor Pod: %w", err)
+		}
 	}
 
 	replacingMessage := "Environment editor Pod is restarting with updated runtime settings"

@@ -1057,6 +1057,18 @@ func DefaultResizePolicy(policy []corev1.ContainerResizePolicy) []corev1.Contain
 	return slices.Clone(policy)
 }
 
+// RuntimeClassRequiresPodRebuildForResize reports whether pods using
+// runtimeClassName run inside a microVM runtime (such as Kata Containers)
+// where Kubernetes in-place pods/resize updates container cgroups without
+// hotplugging or shrinking guest VM physical memory and vCPUs.
+func RuntimeClassRequiresPodRebuildForResize(runtimeClassName *string) bool {
+	if runtimeClassName == nil {
+		return false
+	}
+
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(*runtimeClassName)), "kata")
+}
+
 func mapsClone(input map[string]string) map[string]string {
 	output := make(map[string]string, len(input))
 	maps.Copy(output, input)

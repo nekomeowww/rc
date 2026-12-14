@@ -781,37 +781,10 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	desiredResources := workspaceResources(workspace.Spec, resolved.gpuResources)
-	topologyChanged := pod.Annotations[workspaceTopologyAnnotation] != expectedTopology
-	replaceForResources := !topologyChanged && podRequiresReplacementForResources(pod, desiredResources)
 
-	if topologyChanged || replaceForResources {
-		if active {
-			blockedMessage := "Workspace topology changed while processes are active"
-			if replaceForResources {
-				blockedMessage = "Workspace resources changed while processes are active"
-			}
-
-			return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, "TopologyChangeBlocked", blockedMessage)
-		}
-
-		removed, err := r.removeHotMounts(ctx, workspace)
-		if err != nil {
-			return ctrl.Result{}, err
-		} else if !removed {
-			return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, "Unmounting", "Workspace Worktree mounts are stopping")
-		}
-
-		err = r.Delete(ctx, pod)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("replace Workspace runtime Pod: %w", err)
-		}
-
-		replacingMessage := "Workspace runtime Pod topology changed"
-		if replaceForResources {
-			replacingMessage = "Workspace runtime Pod resources changed"
-		}
-
-		return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, "Replacing", replacingMessage)
+	result, replaced, err := r.reconcileRuntimePodReplacement(ctx, req.NamespacedName, workspace, resolved, pod, expectedTopology, desiredResources, active)
+	if err != nil || replaced {
+		return result, err
 	}
 
 	reason, message, err := r.reconcileEnvironmentConfigMap(ctx, workspace, resolved)

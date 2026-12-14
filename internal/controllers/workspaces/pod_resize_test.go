@@ -39,13 +39,16 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
 
 const (
-	testResizeWorkspaceName  = "resize-ws"
-	testResizeHomeClaimName  = "resize-ws-home"
-	testResizeRunnerImageRef = "resize-runner:latest"
-	testResizeDockerImageRef = "resize-docker:latest"
+	testResizeWorkspaceName       = "resize-ws"
+	testResizeHomeClaimName       = "resize-ws-home"
+	testResizeRunnerImageRef      = "resize-runner:latest"
+	testResizeDockerImageRef      = "resize-docker:latest"
+	testResizeKataRuntimeClass    = "kata-clh-test"
+	testResizeNonKataRuntimeClass = "runc"
 )
 
 func TestWorkspaceTopologyHashInPlaceResources(t *testing.T) {
@@ -408,25 +411,103 @@ func TestWorkspaceEnvironmentInPlaceEditorResize(t *testing.T) {
 	assert.Equal(t, resource.MustParse("2"), updatedEnv.Status.AllocatedResources.Limits[corev1.ResourceCPU])
 }
 
-func TestRuntimeClassRequiresPodReplacementForResize(t *testing.T) {
+func TestIsPodRebuildRequiredForResourcesChanges(t *testing.T) {
 	t.Parallel()
 
-	ptr := func(s string) *string { return &s }
+	kataClass := testResizeKataRuntimeClass
+	nonKataClass := testResizeNonKataRuntimeClass
 
-	assert.False(t, runtimeClassRequiresPodReplacementForResize(nil))
-	assert.False(t, runtimeClassRequiresPodReplacementForResize(ptr("")))
-	assert.False(t, runtimeClassRequiresPodReplacementForResize(ptr("runc")))
-	assert.False(t, runtimeClassRequiresPodReplacementForResize(ptr("gvisor")))
-	assert.True(t, runtimeClassRequiresPodReplacementForResize(ptr("kata")))
-	assert.True(t, runtimeClassRequiresPodReplacementForResize(ptr("kata-clh-runtime-rs")))
-	assert.True(t, runtimeClassRequiresPodReplacementForResize(ptr("kata-qemu")))
-	assert.True(t, runtimeClassRequiresPodReplacementForResize(ptr("  Kata-Runtime  ")))
+	small := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("500m"),
+			corev1.ResourceMemory: resource.MustParse("1Gi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("2"),
+			corev1.ResourceMemory: resource.MustParse("2Gi"),
+		},
+	}
+	large := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("500m"),
+			corev1.ResourceMemory: resource.MustParse("4Gi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("4"),
+			corev1.ResourceMemory: resource.MustParse("8Gi"),
+		},
+	}
+
+	t.Run("FalseForNonKataRuntimeClass", func(t *testing.T) {
+		t.Parallel()
+
+		pod := &corev1.Pod{
+			Spec: corev1.PodSpec{
+				RuntimeClassName: &nonKataClass,
+				Containers: []corev1.Container{
+					{
+						Name:      runtimeContainerName,
+						Resources: small,
+					},
+				},
+			},
+		}
+		assert.False(t, isPodRebuildRequiredForResourcesChanges(pod, large))
+	})
+
+	t.Run("FalseWhenRuntimeContainerMissing", func(t *testing.T) {
+		t.Parallel()
+
+		pod := &corev1.Pod{
+			Spec: corev1.PodSpec{
+				RuntimeClassName: &kataClass,
+			},
+		}
+		assert.False(t, isPodRebuildRequiredForResourcesChanges(pod, large))
+	})
+
+	t.Run("TrueForKataPodWithoutDockerWhenMemoryChanges", func(t *testing.T) {
+		t.Parallel()
+
+		pod := &corev1.Pod{
+			Spec: corev1.PodSpec{
+				RuntimeClassName: &kataClass,
+				Containers: []corev1.Container{
+					{
+						Name:      runtimeContainerName,
+						Resources: small,
+					},
+				},
+			},
+		}
+		assert.True(t, isPodRebuildRequiredForResourcesChanges(pod, large))
+	})
+
+	t.Run("FalseWhenOnlyNonResizableResourcesDiffer", func(t *testing.T) {
+		t.Parallel()
+
+		withEphemeral := small.DeepCopy()
+		withEphemeral.Limits[corev1.ResourceEphemeralStorage] = resource.MustParse("20Gi")
+
+		pod := &corev1.Pod{
+			Spec: corev1.PodSpec{
+				RuntimeClassName: &kataClass,
+				Containers: []corev1.Container{
+					{
+						Name:      runtimeContainerName,
+						Resources: small,
+					},
+				},
+			},
+		}
+		assert.False(t, isPodRebuildRequiredForResourcesChanges(pod, *withEphemeral))
+	})
 }
 
 func TestWorkspaceKataPodResizeReplacesPod(t *testing.T) {
 	t.Parallel()
 
-	kataClass := "kata-clh-runtime-rs"
+	kataClass := testResizeKataRuntimeClass
 
 	buildFixture := func(
 		t *testing.T,
@@ -660,6 +741,7 @@ func TestWorkspaceKataPodResizeReplacesPod(t *testing.T) {
 		existingPod := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(pod), existingPod))
 		assert.Equal(t, types.UID("kata-pod-uid"), existingPod.UID, "Kata Pod must not be deleted while an execution is active")
+		assert.True(t, podresize.InPlaceResourcesEqual(pod.Spec.Containers[0].Resources, existingPod.Spec.Containers[0].Resources), "Kata Pod resources must not be patched in place while replacement is blocked")
 
 		updatedWorkspace := new(workspacesv1alpha1.Workspace)
 		require.NoError(t, kubeClient.Get(ctx, key, updatedWorkspace))

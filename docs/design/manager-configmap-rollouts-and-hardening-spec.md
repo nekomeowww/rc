@@ -33,7 +33,7 @@ This additive spec extends the base design in two ways:
 
 - Running a separate feature-flag control plane, database, or Web UI in Phase 1.
 - Per-request random sampling that can flip a running `Workspace` back and forth between incompatible storage or runtime shapes.
-- Replacing `Workspace.Spec` explicit caller overrides: when a caller (for example `devices-api`) explicitly sets a field on `Workspace.Spec`, explicit spec values continue to win unless a rollout explicitly governs controller-side defaults.
+- Replacing `Workspace.Spec` explicit caller overrides: when an upstream API caller explicitly sets a field on `Workspace.Spec`, explicit spec values continue to win unless a rollout explicitly governs controller-side defaults.
 
 ---
 
@@ -116,7 +116,7 @@ rollouts:
       # 2. Monotonic percentage canary scoped by namespace glob
       - name: canary-10pct
         matchNamespaces:
-          - "lobe-iaas-w-*"
+          - "tenant-*"
         percentage: 10
         bucketBy: annotation:example.com/principal-id
         value: Block

@@ -18,9 +18,7 @@ package managerconfig
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"maps"
@@ -35,21 +33,96 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
+// RolloutFlagKey identifies a typed progressive rollout flag.
+type RolloutFlagKey string
+
 const (
 	// RolloutFlagHomeVolumeMode controls the default home PVC VolumeMode
 	// ("Filesystem" or "Block") when Workspace.Spec.Storage.VolumeMode is unset.
-	RolloutFlagHomeVolumeMode = "homeVolumeMode"
+	RolloutFlagHomeVolumeMode RolloutFlagKey = "homeVolumeMode"
 	// RolloutFlagRunnerImage controls the default Linux runner image when
 	// Workspace.Spec.Image is unset.
-	RolloutFlagRunnerImage = "runnerImage"
+	RolloutFlagRunnerImage RolloutFlagKey = "runnerImage"
 	// RolloutFlagRCKubeImage controls the default rc-kube injector image.
-	RolloutFlagRCKubeImage = "rcKubeImage"
+	RolloutFlagRCKubeImage RolloutFlagKey = "rcKubeImage"
 	// RolloutFeatureDockerLazy is the boolean feature flag key under
 	// rollouts.features for lazy Docker sidecar startup.
-	RolloutFeatureDockerLazy = "dockerLazy"
+	RolloutFeatureDockerLazy RolloutFlagKey = "dockerLazy"
 
-	rolloutRuleDefault = "default"
+	rolloutFeaturePrefix = "features."
+	rolloutRuleDefault   = "default"
 )
+
+// FeatureFlagKey formats a boolean feature flag name into its canonical
+// namespaced key ("features.<name>").
+func FeatureFlagKey(name RolloutFlagKey) string {
+	trimmed := strings.TrimPrefix(string(name), rolloutFeaturePrefix)
+
+	return rolloutFeaturePrefix + trimmed
+}
+
+type bucketKind int
+
+const (
+	bucketWorkspaceUID bucketKind = iota
+	bucketWorkspaceName
+	bucketNamespace
+	bucketLabel
+	bucketAnnotation
+)
+
+type bucketSelector struct {
+	kind bucketKind
+	key  string
+}
+
+func parseBucketBy(raw string) (bucketSelector, error) {
+	switch {
+	case raw == "", raw == "workspace.uid":
+		return bucketSelector{kind: bucketWorkspaceUID}, nil
+	case raw == "workspace.name":
+		return bucketSelector{kind: bucketWorkspaceName}, nil
+	case raw == "namespace":
+		return bucketSelector{kind: bucketNamespace}, nil
+	case strings.HasPrefix(raw, "label:"):
+		key := strings.TrimPrefix(raw, "label:")
+		if strings.TrimSpace(key) == "" || key != strings.TrimSpace(key) {
+			return bucketSelector{}, errors.New("label bucket key must be non-empty without surrounding whitespace")
+		}
+
+		return bucketSelector{kind: bucketLabel, key: key}, nil
+	case strings.HasPrefix(raw, "annotation:"):
+		key := strings.TrimPrefix(raw, "annotation:")
+		if strings.TrimSpace(key) == "" || key != strings.TrimSpace(key) {
+			return bucketSelector{}, errors.New("annotation bucket key must be non-empty without surrounding whitespace")
+		}
+
+		return bucketSelector{kind: bucketAnnotation, key: key}, nil
+	default:
+		return bucketSelector{}, errors.New(`must be one of "", "workspace.uid", "workspace.name", "namespace", "label:<key>", or "annotation:<key>"`)
+	}
+}
+
+func (b bucketSelector) resolve(ctx EvalContext) string {
+	switch b.kind {
+	case bucketWorkspaceUID:
+		if ctx.UID != "" {
+			return ctx.UID
+		}
+
+		return ctx.Namespace + "/" + ctx.Name
+	case bucketWorkspaceName:
+		return ctx.Namespace + "/" + ctx.Name
+	case bucketNamespace:
+		return ctx.Namespace
+	case bucketLabel:
+		return ctx.Labels[b.key]
+	case bucketAnnotation:
+		return ctx.Annotations[b.key]
+	default:
+		return ctx.UID
+	}
+}
 
 // EvalContext carries the stable attributes of one Workspace for deterministic
 // progressive rollout evaluation.
@@ -84,8 +157,7 @@ type RolloutRule[T any] struct {
 	MatchAnnotations map[string]string `json:"matchAnnotations,omitempty"`
 	// Percentage in [0, 100]. Nil means 100% of matching targets.
 	Percentage *int `json:"percentage,omitempty"`
-	// BucketBy selects the stable hash key: "workspace.uid" (default),
-	// "workspace.name", "namespace", "label:<key>", or "annotation:<key>".
+	// BucketBy selects the stable hash key parsed by parseBucketBy.
 	BucketBy string `json:"bucketBy,omitempty"`
 	Value    T      `json:"value"`
 }
@@ -110,8 +182,15 @@ type RolloutsConfig struct {
 // external feature-flag backend (such as OpenFeature) can replace the built-in
 // ConfigMap evaluator without changing controller call sites.
 type RolloutEvaluator interface {
-	EvaluateString(flagKey, fallback string, ctx EvalContext) Decision[string]
-	EvaluateBool(flagKey string, fallback bool, ctx EvalContext) Decision[bool]
+	EvaluateString(flagKey RolloutFlagKey, fallback string, ctx EvalContext) Decision[string]
+	EvaluateBool(flagKey RolloutFlagKey, fallback bool, ctx EvalContext) Decision[bool]
+}
+
+// RolloutEvaluation records a single evaluated rollout flag for metrics export.
+type RolloutEvaluation struct {
+	Flag    string
+	Rule    string
+	Variant string
 }
 
 // ResolvedRollouts captures all rollout decisions evaluated for one Workspace.
@@ -121,6 +200,19 @@ type ResolvedRollouts struct {
 	RCKubeImage     Decision[string]
 	DockerLazy      Decision[bool]
 	ActiveDecisions map[string]string
+	Evaluations     []RolloutEvaluation
+}
+
+// RecordMetrics emits OTel evaluation counters for every configured rollout
+// flag evaluated for the Workspace.
+func (r ResolvedRollouts) RecordMetrics(ctx context.Context, metrics *RolloutMetrics) {
+	if metrics == nil {
+		return
+	}
+
+	for _, ev := range r.Evaluations {
+		metrics.Record(ctx, ev.Flag, ev.Rule, ev.Variant)
+	}
 }
 
 // RolloutMetrics records OpenTelemetry metrics for rollout evaluations.
@@ -174,12 +266,9 @@ func (s RolloutSpec[T]) Validate(fldPath *field.Path) field.ErrorList {
 			errs = append(errs, field.Invalid(rp.Child("percentage"), *rule.Percentage, "must be between 0 and 100"))
 		}
 
-		if !validBucketBy(rule.BucketBy) {
-			errs = append(errs, field.Invalid(
-				rp.Child("bucketBy"),
-				rule.BucketBy,
-				`must be one of "", "workspace.uid", "workspace.name", "namespace", "label:<key>", or "annotation:<key>"`,
-			))
+		_, err := parseBucketBy(rule.BucketBy)
+		if err != nil {
+			errs = append(errs, field.Invalid(rp.Child("bucketBy"), rule.BucketBy, err.Error()))
 		}
 
 		for j, pattern := range rule.MatchNamespaces {
@@ -245,7 +334,7 @@ func (s RolloutSpec[T]) Evaluate(flagKey string, ctx EvalContext) Decision[T] {
 
 // EvaluateString evaluates a string rollout flag against ctx, returning
 // fallback when no rollout spec is configured or the chosen value is empty.
-func (c ManagerConfig) EvaluateString(flagKey, fallback string, ctx EvalContext) Decision[string] {
+func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, ctx EvalContext) Decision[string] {
 	var spec *RolloutSpec[string]
 
 	switch flagKey {
@@ -255,13 +344,15 @@ func (c ManagerConfig) EvaluateString(flagKey, fallback string, ctx EvalContext)
 		spec = c.Rollouts.RunnerImage
 	case RolloutFlagRCKubeImage:
 		spec = c.Rollouts.RCKubeImage
+	case RolloutFeatureDockerLazy:
+		// Boolean feature flag; evaluated via EvaluateBool.
 	}
 
 	if spec == nil {
 		return Decision[string]{Value: fallback, MatchedRule: rolloutRuleDefault, Bucket: -1}
 	}
 
-	decision := spec.Evaluate(flagKey, ctx)
+	decision := spec.Evaluate(string(flagKey), ctx)
 	if strings.TrimSpace(decision.Value) == "" {
 		decision.Value = fallback
 	}
@@ -271,20 +362,20 @@ func (c ManagerConfig) EvaluateString(flagKey, fallback string, ctx EvalContext)
 
 // EvaluateBool evaluates a boolean feature flag under rollouts.features against
 // ctx, returning fallback when the flag is not configured.
-func (c ManagerConfig) EvaluateBool(flagKey string, fallback bool, ctx EvalContext) Decision[bool] {
-	key := strings.TrimPrefix(flagKey, "features.")
+func (c ManagerConfig) EvaluateBool(flagKey RolloutFlagKey, fallback bool, ctx EvalContext) Decision[bool] {
+	rawName := strings.TrimPrefix(string(flagKey), rolloutFeaturePrefix)
 
-	spec, ok := c.Rollouts.Features[key]
+	spec, ok := c.Rollouts.Features[rawName]
 	if !ok {
 		return Decision[bool]{Value: fallback, MatchedRule: rolloutRuleDefault, Bucket: -1}
 	}
 
-	return spec.Evaluate("features."+key, ctx)
+	return spec.Evaluate(FeatureFlagKey(flagKey), ctx)
 }
 
 // ResolveForWorkspace evaluates all configured rollouts for a single Workspace
 // and returns the effective ManagerConfig (for computing per-Workspace
-// RuntimeConfigHash) together with the evaluated decisions.
+// RuntimeConfigHash) together with the evaluated decisions and metric records.
 func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, ResolvedRollouts) {
 	effective := cloneConfig(c)
 
@@ -307,28 +398,51 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 		effective.Runtime.RCKubeImage = rcKubeImage.Value
 	}
 
-	if c.Rollouts.Features != nil {
-		if _, ok := c.Rollouts.Features[RolloutFeatureDockerLazy]; ok {
-			lazy := dockerLazy.Value
-			effective.Docker.Lazy = &lazy
-		}
+	_, dockerLazyConfigured := c.Rollouts.Features[string(RolloutFeatureDockerLazy)]
+	if dockerLazyConfigured {
+		lazy := dockerLazy.Value
+		effective.Docker.Lazy = &lazy
 	}
 
 	active := make(map[string]string)
-	if !homeVolumeMode.IsDefault() && homeVolumeMode.Value != "" {
-		active[RolloutFlagHomeVolumeMode] = homeVolumeMode.MatchedRule + "=" + homeVolumeMode.Value
+
+	var evaluations []RolloutEvaluation
+
+	if c.Rollouts.HomeVolumeMode != nil {
+		flag := string(RolloutFlagHomeVolumeMode)
+		evaluations = append(evaluations, RolloutEvaluation{Flag: flag, Rule: homeVolumeMode.MatchedRule, Variant: homeVolumeMode.Value})
+
+		if !homeVolumeMode.IsDefault() && homeVolumeMode.Value != "" {
+			active[flag] = formatRuleValue(homeVolumeMode.MatchedRule, homeVolumeMode.Value)
+		}
 	}
 
-	if !runnerImage.IsDefault() && runnerImage.Value != "" {
-		active[RolloutFlagRunnerImage] = runnerImage.MatchedRule
+	if c.Rollouts.RunnerImage != nil {
+		flag := string(RolloutFlagRunnerImage)
+		evaluations = append(evaluations, RolloutEvaluation{Flag: flag, Rule: runnerImage.MatchedRule, Variant: runnerImage.Value})
+
+		if !runnerImage.IsDefault() && runnerImage.Value != "" {
+			active[flag] = runnerImage.MatchedRule
+		}
 	}
 
-	if !rcKubeImage.IsDefault() && rcKubeImage.Value != "" {
-		active[RolloutFlagRCKubeImage] = rcKubeImage.MatchedRule
+	if c.Rollouts.RCKubeImage != nil {
+		flag := string(RolloutFlagRCKubeImage)
+		evaluations = append(evaluations, RolloutEvaluation{Flag: flag, Rule: rcKubeImage.MatchedRule, Variant: rcKubeImage.Value})
+
+		if !rcKubeImage.IsDefault() && rcKubeImage.Value != "" {
+			active[flag] = rcKubeImage.MatchedRule
+		}
 	}
 
-	if !dockerLazy.IsDefault() {
-		active["features."+RolloutFeatureDockerLazy] = dockerLazy.MatchedRule + "=" + strconv.FormatBool(dockerLazy.Value)
+	if dockerLazyConfigured {
+		flag := FeatureFlagKey(RolloutFeatureDockerLazy)
+		variant := strconv.FormatBool(dockerLazy.Value)
+		evaluations = append(evaluations, RolloutEvaluation{Flag: flag, Rule: dockerLazy.MatchedRule, Variant: variant})
+
+		if !dockerLazy.IsDefault() {
+			active[flag] = formatRuleValue(dockerLazy.MatchedRule, variant)
+		}
 	}
 
 	if len(active) == 0 {
@@ -341,20 +455,18 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 		RCKubeImage:     rcKubeImage,
 		DockerLazy:      dockerLazy,
 		ActiveDecisions: active,
+		Evaluations:     evaluations,
 	}
 }
 
 // RolloutsHash returns a deterministic short hash of the RolloutsConfig so the
 // reload hook can detect rollout-only changes and re-evaluate affected Workspaces.
 func (c ManagerConfig) RolloutsHash() string {
-	payload, err := json.Marshal(c.Rollouts)
-	if err != nil {
-		return ""
-	}
+	return shortJSONHash(c.Rollouts)
+}
 
-	sum := sha256.Sum256(payload)
-
-	return hex.EncodeToString(sum[:8])
+func formatRuleValue(rule, value string) string {
+	return rule + "=" + value
 }
 
 func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
@@ -362,39 +474,22 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 
 	if cfg.HomeVolumeMode != nil {
 		hp := fldPath.Child("homeVolumeMode")
-		errs = append(errs, cfg.HomeVolumeMode.Validate(hp)...)
+		errs = append(errs, validateNonEmptyStringRollout(cfg.HomeVolumeMode, hp)...)
 		errs = append(errs, validateVolumeModeValue(hp.Child("default"), cfg.HomeVolumeMode.Default)...)
 
 		for i, r := range cfg.HomeVolumeMode.Rules {
-			if strings.TrimSpace(r.Value) == "" {
-				errs = append(errs, field.Required(hp.Child("rules").Index(i).Child("value"), "value is required"))
-				continue
+			if strings.TrimSpace(r.Value) != "" {
+				errs = append(errs, validateVolumeModeValue(hp.Child("rules").Index(i).Child("value"), r.Value)...)
 			}
-
-			errs = append(errs, validateVolumeModeValue(hp.Child("rules").Index(i).Child("value"), r.Value)...)
 		}
 	}
 
 	if cfg.RunnerImage != nil {
-		rp := fldPath.Child("runnerImage")
-		errs = append(errs, cfg.RunnerImage.Validate(rp)...)
-
-		for i, r := range cfg.RunnerImage.Rules {
-			if strings.TrimSpace(r.Value) == "" {
-				errs = append(errs, field.Required(rp.Child("rules").Index(i).Child("value"), "value is required"))
-			}
-		}
+		errs = append(errs, validateNonEmptyStringRollout(cfg.RunnerImage, fldPath.Child("runnerImage"))...)
 	}
 
 	if cfg.RCKubeImage != nil {
-		kp := fldPath.Child("rcKubeImage")
-		errs = append(errs, cfg.RCKubeImage.Validate(kp)...)
-
-		for i, r := range cfg.RCKubeImage.Rules {
-			if strings.TrimSpace(r.Value) == "" {
-				errs = append(errs, field.Required(kp.Child("rules").Index(i).Child("value"), "value is required"))
-			}
-		}
+		errs = append(errs, validateNonEmptyStringRollout(cfg.RCKubeImage, fldPath.Child("rcKubeImage"))...)
 	}
 
 	if len(cfg.Features) > 0 {
@@ -413,6 +508,18 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 	return errs
 }
 
+func validateNonEmptyStringRollout(spec *RolloutSpec[string], fldPath *field.Path) field.ErrorList {
+	errs := spec.Validate(fldPath)
+
+	for i, r := range spec.Rules {
+		if strings.TrimSpace(r.Value) == "" {
+			errs = append(errs, field.Required(fldPath.Child("rules").Index(i).Child("value"), "value is required"))
+		}
+	}
+
+	return errs
+}
+
 func validateVolumeModeValue(p *field.Path, value string) field.ErrorList {
 	if value == "" ||
 		value == string(corev1.PersistentVolumeFilesystem) ||
@@ -425,22 +532,6 @@ func validateVolumeModeValue(p *field.Path, value string) field.ErrorList {
 			string(corev1.PersistentVolumeFilesystem),
 			string(corev1.PersistentVolumeBlock),
 		}),
-	}
-}
-
-func validBucketBy(bucketBy string) bool {
-	switch {
-	case bucketBy == "",
-		bucketBy == "workspace.uid",
-		bucketBy == "workspace.name",
-		bucketBy == "namespace":
-		return true
-	case strings.HasPrefix(bucketBy, "label:"):
-		return strings.TrimSpace(strings.TrimPrefix(bucketBy, "label:")) != ""
-	case strings.HasPrefix(bucketBy, "annotation:"):
-		return strings.TrimSpace(strings.TrimPrefix(bucketBy, "annotation:")) != ""
-	default:
-		return false
 	}
 }
 
@@ -532,7 +623,12 @@ func matchesRule(namespaces []string, labels, annotations map[string]string, ctx
 }
 
 func deterministicBucket(flagKey, bucketBy string, ctx EvalContext) int {
-	key := resolveBucketKey(bucketBy, ctx)
+	selector, err := parseBucketBy(bucketBy)
+	if err != nil {
+		selector = bucketSelector{kind: bucketWorkspaceUID}
+	}
+
+	key := selector.resolve(ctx)
 
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(flagKey))
@@ -540,25 +636,4 @@ func deterministicBucket(flagKey, bucketBy string, ctx EvalContext) int {
 	_, _ = h.Write([]byte(key))
 
 	return int(h.Sum64() % 100)
-}
-
-func resolveBucketKey(bucketBy string, ctx EvalContext) string {
-	switch {
-	case bucketBy == "" || bucketBy == "workspace.uid":
-		if ctx.UID != "" {
-			return ctx.UID
-		}
-
-		return ctx.Namespace + "/" + ctx.Name
-	case bucketBy == "workspace.name":
-		return ctx.Namespace + "/" + ctx.Name
-	case bucketBy == "namespace":
-		return ctx.Namespace
-	case strings.HasPrefix(bucketBy, "label:"):
-		return ctx.Labels[strings.TrimPrefix(bucketBy, "label:")]
-	case strings.HasPrefix(bucketBy, "annotation:"):
-		return ctx.Annotations[strings.TrimPrefix(bucketBy, "annotation:")]
-	default:
-		return ctx.UID
-	}
 }

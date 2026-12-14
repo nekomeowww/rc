@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -55,7 +57,7 @@ func TestRolloutDeterministicMonotonicBucketing(t *testing.T) {
 
 		for i := range 500 {
 			uid := fmt.Sprintf("ws-uid-%04d", i)
-			d := spec.Evaluate(RolloutFlagHomeVolumeMode, EvalContext{Namespace: "tenant-a", Name: uid, UID: uid})
+			d := spec.Evaluate(string(RolloutFlagHomeVolumeMode), EvalContext{Namespace: "tenant-a", Name: uid, UID: uid})
 			enrolled[uid] = d.Value == string(corev1.PersistentVolumeBlock)
 		}
 
@@ -133,7 +135,7 @@ func TestRolloutCohortTargetingAndBucketKeys(t *testing.T) {
 	t.Run("NamespaceGlobMatch", func(t *testing.T) {
 		t.Parallel()
 
-		d := spec.Evaluate(RolloutFlagHomeVolumeMode, EvalContext{Namespace: "canary-team-1", Name: "ws-1"})
+		d := spec.Evaluate(string(RolloutFlagHomeVolumeMode), EvalContext{Namespace: "canary-team-1", Name: "ws-1"})
 		assert.Equal(t, modeBlock, d.Value)
 		assert.Equal(t, "canary-ns", d.MatchedRule)
 		assert.Equal(t, -1, d.Bucket)
@@ -142,7 +144,7 @@ func TestRolloutCohortTargetingAndBucketKeys(t *testing.T) {
 	t.Run("LabelMatch", func(t *testing.T) {
 		t.Parallel()
 
-		d := spec.Evaluate(RolloutFlagHomeVolumeMode, EvalContext{
+		d := spec.Evaluate(string(RolloutFlagHomeVolumeMode), EvalContext{
 			Namespace: prodNS,
 			Name:      "ws-2",
 			Labels:    map[string]string{"rc.ayaka.io/storage-tier": "fast"},
@@ -154,7 +156,7 @@ func TestRolloutCohortTargetingAndBucketKeys(t *testing.T) {
 	t.Run("AnnotationMatch", func(t *testing.T) {
 		t.Parallel()
 
-		d := spec.Evaluate(RolloutFlagHomeVolumeMode, EvalContext{
+		d := spec.Evaluate(string(RolloutFlagHomeVolumeMode), EvalContext{
 			Namespace:   prodNS,
 			Name:        "ws-3",
 			Labels:      map[string]string{"tenant": "acme"},
@@ -169,7 +171,7 @@ func TestRolloutCohortTargetingAndBucketKeys(t *testing.T) {
 	t.Run("FallbackDefault", func(t *testing.T) {
 		t.Parallel()
 
-		d := spec.Evaluate(RolloutFlagHomeVolumeMode, EvalContext{Namespace: prodNS, Name: "ws-4"})
+		d := spec.Evaluate(string(RolloutFlagHomeVolumeMode), EvalContext{Namespace: prodNS, Name: "ws-4"})
 		assert.Equal(t, modeFS, d.Value)
 		assert.True(t, d.IsDefault())
 	})
@@ -254,8 +256,8 @@ rollouts:
 	assert.Equal(t, "registry.example.com/rc/runner:canary", canaryCfg.Runtime.RunnerImage)
 	require.NotNil(t, canaryCfg.Docker.Lazy)
 	assert.True(t, *canaryCfg.Docker.Lazy)
-	assert.Equal(t, "canary-runner", canaryDecisions.ActiveDecisions[RolloutFlagRunnerImage])
-	assert.Equal(t, "canary-lazy=true", canaryDecisions.ActiveDecisions["features."+RolloutFeatureDockerLazy])
+	assert.Equal(t, "canary-runner", canaryDecisions.ActiveDecisions[string(RolloutFlagRunnerImage)])
+	assert.Equal(t, "canary-lazy=true", canaryDecisions.ActiveDecisions[FeatureFlagKey(RolloutFeatureDockerLazy)])
 
 	assert.Equal(t, baseCfg.Runtime.RunnerImage, prodCfg.Runtime.RunnerImage)
 	assert.Equal(t, baseCfg.RuntimeConfigHash(), prodCfg.RuntimeConfigHash(), "unmatched cohort keeps base runtimeConfigHash")
@@ -319,11 +321,13 @@ func TestLiveConfigMapHotReloadIsolatedCache(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	recorder := events.NewFakeRecorder(16)
 	rec := &ConfigMapReconciler{
 		Namespace: testNS,
 		Name:      cmName,
 		Key:       DefaultConfigMapKey,
 		Store:     store,
+		Recorder:  recorder,
 	}
 	require.NoError(t, rec.SetupWithManager(mgr))
 
@@ -347,12 +351,24 @@ func TestLiveConfigMapHotReloadIsolatedCache(t *testing.T) {
 
 	genAfterValid := store.Current().Generation
 
-	// Invalid YAML keeps last-known-good Snapshot.
+	// Invalid YAML emits ConfigReloadFailed and keeps last-known-good Snapshot.
 	bad := updated.DeepCopy()
 	bad.Data[DefaultConfigMapKey] = "rollouts:\n  homeVolumeMode:\n    default: NotAValidMode\n"
 	require.NoError(t, directClient.Update(ctx, bad))
 
-	time.Sleep(300 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		for {
+			select {
+			case ev := <-recorder.Events:
+				if strings.Contains(ev, eventReasonConfigReloadFailed) {
+					return true
+				}
+			default:
+				return false
+			}
+		}
+	}, 5*time.Second, 20*time.Millisecond, "reconciler must process and reject invalid YAML")
+
 	assert.Equal(t, genAfterValid, store.Current().Generation)
 	assert.Equal(t, "registry.example.com/rc/runner:v2", store.Current().Config.Runtime.RunnerImage)
 

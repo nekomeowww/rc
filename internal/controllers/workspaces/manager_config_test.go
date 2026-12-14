@@ -188,8 +188,8 @@ rollouts:
 
 		var decoded map[string]string
 		require.NoError(t, json.Unmarshal([]byte(rawAnn), &decoded))
-		assert.Equal(t, "canary-block=Block", decoded[managerconfig.RolloutFlagHomeVolumeMode])
-		assert.Equal(t, "canary-lazy=true", decoded["features."+managerconfig.RolloutFeatureDockerLazy])
+		assert.Equal(t, "canary-block=Block", decoded[string(managerconfig.RolloutFlagHomeVolumeMode)])
+		assert.Equal(t, "canary-lazy=true", decoded[managerconfig.FeatureFlagKey(managerconfig.RolloutFeatureDockerLazy)])
 	})
 
 	t.Run("ExplicitSpecVolumeModeWinsOverRollout", func(t *testing.T) {

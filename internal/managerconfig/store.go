@@ -80,12 +80,12 @@ func (s *Store) ReloadFromYAML(raw []byte, resourceVersion string) (*Snapshot, e
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	merged := Merge(s.base, fromYAML)
 	merged = Merge(merged, s.explicitOverlay)
 
 	if errs := merged.Validate(); len(errs) > 0 {
+		s.mu.Unlock()
 		return nil, fmt.Errorf("invalid manager config: %w", errs.ToAggregate())
 	}
 
@@ -105,9 +105,11 @@ func (s *Store) ReloadFromYAML(raw []byte, resourceVersion string) (*Snapshot, e
 	}
 
 	s.current.Store(next)
+	onUpdate := s.onUpdate
+	s.mu.Unlock()
 
-	if prev != nil && s.onUpdate != nil {
-		s.onUpdate(prev, next)
+	if prev != nil && onUpdate != nil {
+		onUpdate(prev, next)
 	}
 
 	return next, nil

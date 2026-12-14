@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
-	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -108,7 +107,7 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 			homeVolumeMode = corev1.PersistentVolumeMode(decisions.HomeVolumeMode.Value)
 		}
 
-		r.recordRolloutMetrics(ctx, snap.Config.Rollouts, decisions)
+		decisions.RecordMetrics(ctx, r.RolloutMetrics)
 	}
 
 	return reconciledManagerConfig{
@@ -139,32 +138,6 @@ func rolloutEvalContext(workspace *workspacesv1alpha1.Workspace) managerconfig.E
 		UID:         string(workspace.UID),
 		Labels:      workspace.Labels,
 		Annotations: workspace.Annotations,
-	}
-}
-
-func (r *WorkspaceReconciler) recordRolloutMetrics(
-	ctx context.Context,
-	rollouts managerconfig.RolloutsConfig,
-	decisions managerconfig.ResolvedRollouts,
-) {
-	if r.RolloutMetrics == nil {
-		return
-	}
-
-	if rollouts.HomeVolumeMode != nil {
-		r.RolloutMetrics.Record(ctx, managerconfig.RolloutFlagHomeVolumeMode, decisions.HomeVolumeMode.MatchedRule, decisions.HomeVolumeMode.Value)
-	}
-
-	if rollouts.RunnerImage != nil {
-		r.RolloutMetrics.Record(ctx, managerconfig.RolloutFlagRunnerImage, decisions.RunnerImage.MatchedRule, decisions.RunnerImage.Value)
-	}
-
-	if rollouts.RCKubeImage != nil {
-		r.RolloutMetrics.Record(ctx, managerconfig.RolloutFlagRCKubeImage, decisions.RCKubeImage.MatchedRule, decisions.RCKubeImage.Value)
-	}
-
-	if _, ok := rollouts.Features[managerconfig.RolloutFeatureDockerLazy]; ok {
-		r.RolloutMetrics.Record(ctx, "features."+managerconfig.RolloutFeatureDockerLazy, decisions.DockerLazy.MatchedRule, strconv.FormatBool(decisions.DockerLazy.Value))
 	}
 }
 

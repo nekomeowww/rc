@@ -208,13 +208,17 @@ func (c ManagerConfig) RuntimeConfigHash() string {
 		NeedyImg  string          `json:"needyImage"`
 	}
 
-	payload, err := json.Marshal(hashInput{
+	return shortJSONHash(hashInput{
 		Runtime:   c.Runtime,
 		Docker:    c.Docker,
 		DataPlane: c.DataPlane,
 		GPU:       c.GPU,
 		NeedyImg:  c.Needy.Image,
 	})
+}
+
+func shortJSONHash(v any) string {
+	payload, err := json.Marshal(v)
 	if err != nil {
 		return ""
 	}

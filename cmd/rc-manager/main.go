@@ -290,14 +290,14 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				Scheme: mgr.GetScheme(),
 			}).SetupWithManager,
 		},
-		reconcilex.Registration{
+		{
 			Name: "credential",
 			Setup: (&configscontroller.CredentialReconciler{
 				Client: mgr.GetClient(),
 				Scheme: mgr.GetScheme(),
 			}).SetupWithManager,
 		},
-		reconcilex.Registration{
+		{
 			Name: "repositories-repository",
 			Setup: (&repositoriescontroller.RepositoryReconciler{
 				Client:      mgr.GetClient(),
@@ -305,7 +305,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				RunnerImage: mgrOpts.Runtime.RunnerImage,
 			}).SetupWithManager,
 		},
-		reconcilex.Registration{
+		{
 			Name: "repositories-repositoryexec",
 			Setup: (&repositoriescontroller.RepositoryExecReconciler{
 				Client:      mgr.GetClient(),
@@ -313,7 +313,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				RunnerImage: mgrOpts.Runtime.RunnerImage,
 			}).SetupWithManager,
 		},
-		reconcilex.Registration{
+		{
 			Name: "repositories-worktree",
 			Setup: (&repositoriescontroller.WorktreeReconciler{
 				Client:      mgr.GetClient(),
@@ -321,7 +321,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				RunnerImage: mgrOpts.Runtime.RunnerImage,
 			}).SetupWithManager,
 		},
-		reconcilex.Registration{
+		{
 			Name: "workspaces-workspaceenvironment",
 			Setup: (&workspacescontroller.WorkspaceEnvironmentReconciler{
 				Client:             mgr.GetClient(),
@@ -334,7 +334,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				PodLogs:            workspacescontroller.NewPodLogReader(clientset),
 			}).SetupWithManager,
 		},
-		reconcilex.Registration{
+		{
 			Name: "workspaces-workspace",
 			Setup: (&workspacescontroller.WorkspaceReconciler{
 				Client:                        mgr.GetClient(),
@@ -359,7 +359,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				ConfigReloadEvents:            cfgRuntime.reloadEvents,
 			}).SetupWithManager,
 		},
-		reconcilex.Registration{
+		{
 			Name: "workspaces-workspace-retention",
 			Setup: (&workspacescontroller.WorkspaceRetentionReconciler{
 				Client:   mgr.GetClient(),
@@ -368,14 +368,14 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				Config:   cfgRuntime.store,
 			}).SetupWithManager,
 		},
-		reconcilex.Registration{
+		{
 			Name: "workspaces-environment-retention",
 			Setup: (&workspacescontroller.WorkspaceEnvironmentRetentionReconciler{
 				Client:  mgr.GetClient(),
 				History: processRuntime,
 			}).SetupWithManager,
 		},
-		reconcilex.Registration{
+		{
 			Name: "workspaces-workspaceexec",
 			Setup: (&workspacescontroller.WorkspaceExecReconciler{
 				Client:      mgr.GetClient(),
@@ -384,7 +384,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				RCKubeImage: mgrOpts.Runtime.RCKubeImage,
 			}).SetupWithManager,
 		},
-		reconcilex.Registration{
+		{
 			Name: "repositories-worktreeexec",
 			Setup: (&repositoriescontroller.WorktreeExecReconciler{
 				Client:      mgr.GetClient(),
@@ -392,7 +392,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				RunnerImage: mgrOpts.Runtime.RunnerImage,
 			}).SetupWithManager,
 		},
-		reconcilex.Registration{
+		{
 			Name: "repositories-repositorysync",
 			Setup: (&repositoriescontroller.RepositorySyncReconciler{
 				RunnerImage: mgrOpts.Runtime.RunnerImage,
@@ -400,7 +400,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				Scheme:      mgr.GetScheme(),
 			}).SetupWithManager,
 		},
-		reconcilex.Registration{
+		{
 			Name: "workspaces-actor",
 			Setup: (&needycontroller.ActorReconciler{
 				Client: mgr.GetClient(),

@@ -75,6 +75,7 @@ type ManagerConfig struct {
 	StorageArchive StorageArchiveConfig `json:"storageArchive,omitempty"`
 	GPU            GPUConfig            `json:"gpu,omitempty"`
 	DataPlane      DataPlaneConfig      `json:"dataPlane,omitempty"`
+	Rollouts       RolloutsConfig       `json:"rollouts,omitempty"`
 }
 
 // RuntimeConfig configures default images and host runtime directories.

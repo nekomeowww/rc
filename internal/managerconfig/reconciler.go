@@ -25,11 +25,15 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
 const (
@@ -113,6 +117,10 @@ func (m *ReloadMetrics) recordError(ctx context.Context) {
 type ConfigMapReconciler struct {
 	client.Client
 
+	// Reader overrides Client when reading the watched ConfigMap.
+	// SetupWithManager wires this to a dedicated namespaced cache filtered to
+	// Namespace/Name so primary manager ConfigMap watches remain untouched.
+	Reader    client.Reader
 	Namespace string
 	Name      string
 	Key       string
@@ -133,7 +141,7 @@ func (r *ConfigMapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	configMap := new(corev1.ConfigMap)
 
-	err := r.Get(ctx, req.NamespacedName, configMap)
+	err := r.reader().Get(ctx, req.NamespacedName, configMap)
 	if apierrors.IsNotFound(err) {
 		snap, reloadErr := r.Store.ReloadFromYAML(nil, "")
 		if reloadErr != nil {
@@ -194,19 +202,52 @@ func (r *ConfigMapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return ctrl.Result{}, nil
 }
 
-// SetupWithManager registers the ConfigMap watcher scoped exclusively to Namespace/Name.
+// SetupWithManager registers a dedicated namespaced ConfigMap cache filtered
+// server-side to Namespace/Name so hot reload never triggers a cluster-wide
+// ConfigMap list/watch or truncates controllers watching user ConfigMaps.
 func (r *ConfigMapReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Recorder == nil {
 		r.Recorder = mgr.GetEventRecorder("rc-manager-config")
 	}
 
-	target := predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		return obj.GetNamespace() == r.Namespace && obj.GetName() == r.Name
+	configCache, err := cache.New(mgr.GetConfig(), cache.Options{
+		Scheme: mgr.GetScheme(),
+		DefaultNamespaces: map[string]cache.Config{
+			r.Namespace: {
+				FieldSelector: fields.OneTermEqualSelector("metadata.name", r.Name),
+			},
+		},
 	})
+	if err != nil {
+		return fmt.Errorf("create dedicated manager config cache: %w", err)
+	}
 
-	return ctrl.NewControllerManagedBy(mgr).
-		For(&corev1.ConfigMap{}).
-		WithEventFilter(target).
-		Named("rc-manager-config").
-		Complete(r)
+	err = mgr.Add(configCache)
+	if err != nil {
+		return fmt.Errorf("register manager config cache: %w", err)
+	}
+
+	r.Reader = configCache
+
+	ctrlInst, err := controller.New("rc-manager-config", mgr, controller.Options{
+		Reconciler: r,
+	})
+	if err != nil {
+		return fmt.Errorf("create manager config controller: %w", err)
+	}
+
+	err = ctrlInst.Watch(source.Kind(configCache, &corev1.ConfigMap{}, &handler.TypedEnqueueRequestForObject[*corev1.ConfigMap]{}))
+	if err != nil {
+		return fmt.Errorf("watch manager ConfigMap: %w", err)
+	}
+
+	return nil
+}
+
+func (r *ConfigMapReconciler) reader() client.Reader {
+	if r.Reader != nil {
+		return r.Reader
+	}
+
+	return r.Client
 }

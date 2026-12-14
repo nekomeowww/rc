@@ -7,7 +7,13 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps"]
     resourceNames: ["rc-manager-config"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    # Kubernetes RBAC ignores or rejects resourceNames on collection list/watch
+    # requests (Informer List returns 403 Forbidden). Scope via Role namespace
+    # plus server-side fieldSelector metadata.name=<name> instead.
+    verbs: ["list", "watch"]
   - apiGroups: ["", "events.k8s.io"]
     resources: ["events"]
     verbs: ["create", "patch"]

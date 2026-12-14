@@ -356,6 +356,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				GPUResources:                  mgrOpts.GPU.Build(),
 				Metrics:                       workspaceMetrics,
 				Config:                        cfgRuntime.store,
+				RolloutMetrics:                cfgRuntime.rolloutMetrics,
 				ConfigReloadEvents:            cfgRuntime.reloadEvents,
 			}).SetupWithManager,
 		},
@@ -473,6 +474,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 type managerConfigRuntime struct {
 	store          *managerconfig.Store
 	reloadMetrics  *managerconfig.ReloadMetrics
+	rolloutMetrics *managerconfig.RolloutMetrics
 	reloadEvents   chan event.GenericEvent
 	watchConfigMap bool
 	namespace      string
@@ -520,10 +522,15 @@ func initManagerConfig(
 		return managerConfigRuntime{}, fmt.Errorf("initialize config reload metrics: %w", err)
 	}
 
+	rolloutMetrics, err := managerconfig.NewRolloutMetrics(otel.Meter(metrics.InstrumentationName))
+	if err != nil {
+		return managerConfigRuntime{}, fmt.Errorf("initialize rollout metrics: %w", err)
+	}
+
 	configReloadEvents := make(chan event.GenericEvent, 256)
 
 	configStore.SetOnUpdate(func(prev, next *managerconfig.Snapshot) {
-		if prev.RuntimeConfigHash == next.RuntimeConfigHash {
+		if prev.RuntimeConfigHash == next.RuntimeConfigHash && prev.RolloutsHash == next.RolloutsHash {
 			return
 		}
 
@@ -555,6 +562,7 @@ func initManagerConfig(
 	return managerConfigRuntime{
 		store:          configStore,
 		reloadMetrics:  reloadMetrics,
+		rolloutMetrics: rolloutMetrics,
 		reloadEvents:   configReloadEvents,
 		watchConfigMap: watchConfigMap,
 		namespace:      podNamespace,

@@ -18,12 +18,15 @@ package workspaces
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"slices"
+	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 )
 
@@ -32,7 +35,10 @@ const (
 	// hash active when a Workspace Pod was created. When hot reload changes the
 	// hash, running Workspaces are marked Outdated without evicting their Pods.
 	workspaceRuntimeConfigHashAnnotation = "workspaces.rc.ayaka.io/runtime-config-hash"
-	reasonManagerConfigChanged           = "ManagerConfigChanged"
+	// workspaceRolloutsAnnotation records non-default progressive rollout
+	// decisions active when a Workspace Pod was created for A/B attribution.
+	workspaceRolloutsAnnotation = "workspaces.rc.ayaka.io/rollouts"
+	reasonManagerConfigChanged  = "ManagerConfigChanged"
 )
 
 type reconciledManagerConfigKey struct{}
@@ -43,6 +49,8 @@ type reconciledManagerConfigKey struct{}
 // runtime-config-hash stamping.
 type reconciledManagerConfig struct {
 	runtimeConfigHash             string
+	rolloutDecisions              map[string]string
+	homeVolumeMode                corev1.PersistentVolumeMode
 	runnerImage                   string
 	windowsRunnerImage            string
 	darwinRunnerImage             string
@@ -59,8 +67,8 @@ type reconciledManagerConfig struct {
 	storageArchive                StorageArchiveConfig
 }
 
-func (r *WorkspaceReconciler) withReconciledManagerConfig(ctx context.Context) context.Context {
-	return context.WithValue(ctx, reconciledManagerConfigKey{}, r.resolveManagerConfig())
+func (r *WorkspaceReconciler) withReconciledManagerConfig(ctx context.Context, workspace *workspacesv1alpha1.Workspace) context.Context {
+	return context.WithValue(ctx, reconciledManagerConfigKey{}, r.resolveManagerConfig(ctx, workspace))
 }
 
 func (r *WorkspaceReconciler) managerConfig(ctx context.Context) reconciledManagerConfig {
@@ -68,10 +76,10 @@ func (r *WorkspaceReconciler) managerConfig(ctx context.Context) reconciledManag
 		return pinned
 	}
 
-	return r.resolveManagerConfig()
+	return r.resolveManagerConfig(ctx, nil)
 }
 
-func (r *WorkspaceReconciler) resolveManagerConfig() reconciledManagerConfig {
+func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspace *workspacesv1alpha1.Workspace) reconciledManagerConfig {
 	if r.Config == nil {
 		return r.staticManagerConfig()
 	}
@@ -82,9 +90,31 @@ func (r *WorkspaceReconciler) resolveManagerConfig() reconciledManagerConfig {
 	}
 
 	cfg := snap.Config
+	runtimeHash := snap.RuntimeConfigHash
+
+	var (
+		homeVolumeMode   corev1.PersistentVolumeMode
+		rolloutDecisions map[string]string
+	)
+
+	if workspace != nil {
+		evalCtx := rolloutEvalContext(workspace)
+		effective, decisions := cfg.ResolveForWorkspace(evalCtx)
+		cfg = effective
+		runtimeHash = effective.RuntimeConfigHash()
+		rolloutDecisions = decisions.ActiveDecisions
+
+		if decisions.HomeVolumeMode.Value != "" {
+			homeVolumeMode = corev1.PersistentVolumeMode(decisions.HomeVolumeMode.Value)
+		}
+
+		r.recordRolloutMetrics(ctx, snap.Config.Rollouts, decisions)
+	}
 
 	return reconciledManagerConfig{
-		runtimeConfigHash:             snap.RuntimeConfigHash,
+		runtimeConfigHash:             runtimeHash,
+		rolloutDecisions:              rolloutDecisions,
+		homeVolumeMode:                homeVolumeMode,
 		runnerImage:                   cfg.Runtime.RunnerImage,
 		windowsRunnerImage:            cfg.Runtime.WindowsRunnerImage,
 		darwinRunnerImage:             cfg.Runtime.DarwinRunnerImage,
@@ -100,6 +130,55 @@ func (r *WorkspaceReconciler) resolveManagerConfig() reconciledManagerConfig {
 		docker:                        dockerConfigFromManagerConfig(cfg.Docker),
 		storageArchive:                storageArchiveConfigFromManagerConfig(cfg.StorageArchive, r.StorageArchive),
 	}
+}
+
+func rolloutEvalContext(workspace *workspacesv1alpha1.Workspace) managerconfig.EvalContext {
+	return managerconfig.EvalContext{
+		Namespace:   workspace.Namespace,
+		Name:        workspace.Name,
+		UID:         string(workspace.UID),
+		Labels:      workspace.Labels,
+		Annotations: workspace.Annotations,
+	}
+}
+
+func (r *WorkspaceReconciler) recordRolloutMetrics(
+	ctx context.Context,
+	rollouts managerconfig.RolloutsConfig,
+	decisions managerconfig.ResolvedRollouts,
+) {
+	if r.RolloutMetrics == nil {
+		return
+	}
+
+	if rollouts.HomeVolumeMode != nil {
+		r.RolloutMetrics.Record(ctx, managerconfig.RolloutFlagHomeVolumeMode, decisions.HomeVolumeMode.MatchedRule, decisions.HomeVolumeMode.Value)
+	}
+
+	if rollouts.RunnerImage != nil {
+		r.RolloutMetrics.Record(ctx, managerconfig.RolloutFlagRunnerImage, decisions.RunnerImage.MatchedRule, decisions.RunnerImage.Value)
+	}
+
+	if rollouts.RCKubeImage != nil {
+		r.RolloutMetrics.Record(ctx, managerconfig.RolloutFlagRCKubeImage, decisions.RCKubeImage.MatchedRule, decisions.RCKubeImage.Value)
+	}
+
+	if _, ok := rollouts.Features[managerconfig.RolloutFeatureDockerLazy]; ok {
+		r.RolloutMetrics.Record(ctx, "features."+managerconfig.RolloutFeatureDockerLazy, decisions.DockerLazy.MatchedRule, strconv.FormatBool(decisions.DockerLazy.Value))
+	}
+}
+
+func marshalRolloutDecisions(decisions map[string]string) string {
+	if len(decisions) == 0 {
+		return ""
+	}
+
+	encoded, err := json.Marshal(decisions)
+	if err != nil {
+		return ""
+	}
+
+	return string(encoded)
 }
 
 func (r *WorkspaceReconciler) staticManagerConfig() reconciledManagerConfig {

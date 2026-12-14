@@ -28,6 +28,7 @@ type Snapshot struct {
 	ResourceVersion   string
 	Config            ManagerConfig
 	RuntimeConfigHash string
+	RolloutsHash      string
 }
 
 // Store holds the active ManagerConfig Snapshot and supports lock-free reads
@@ -100,6 +101,7 @@ func (s *Store) ReloadFromYAML(raw []byte, resourceVersion string) (*Snapshot, e
 		ResourceVersion:   resourceVersion,
 		Config:            merged,
 		RuntimeConfigHash: merged.RuntimeConfigHash(),
+		RolloutsHash:      merged.RolloutsHash(),
 	}
 
 	s.current.Store(next)

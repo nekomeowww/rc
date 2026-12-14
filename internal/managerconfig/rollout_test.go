@@ -1,0 +1,361 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package managerconfig
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/goleak"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/clientcmd"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
+)
+
+func TestRolloutDeterministicMonotonicBucketing(t *testing.T) {
+	t.Parallel()
+
+	evalAt := func(pct int) map[string]bool {
+		spec := RolloutSpec[string]{
+			Default: string(corev1.PersistentVolumeFilesystem),
+			Rules: []RolloutRule[string]{
+				{
+					Name:       "gradual",
+					Percentage: &pct,
+					BucketBy:   "workspace.uid",
+					Value:      string(corev1.PersistentVolumeBlock),
+				},
+			},
+		}
+
+		enrolled := make(map[string]bool, 500)
+
+		for i := range 500 {
+			uid := fmt.Sprintf("ws-uid-%04d", i)
+			d := spec.Evaluate(RolloutFlagHomeVolumeMode, EvalContext{Namespace: "tenant-a", Name: uid, UID: uid})
+			enrolled[uid] = d.Value == string(corev1.PersistentVolumeBlock)
+		}
+
+		return enrolled
+	}
+
+	p0 := evalAt(0)
+	p10 := evalAt(10)
+	p25 := evalAt(25)
+	p50 := evalAt(50)
+	p100 := evalAt(100)
+
+	countTrue := func(m map[string]bool) int {
+		n := 0
+
+		for _, v := range m {
+			if v {
+				n++
+			}
+		}
+
+		return n
+	}
+
+	assert.Zero(t, countTrue(p0), "0% enrolls nobody")
+	assert.Equal(t, 500, countTrue(p100), "100% enrolls everybody")
+	assert.Greater(t, countTrue(p10), 20, "10% enrolls roughly 50/500")
+	assert.Less(t, countTrue(p10), 85, "10% enrolls roughly 50/500")
+
+	for uid, in10 := range p10 {
+		if in10 {
+			assert.True(t, p25[uid], "monotonicity: 10%% cohort must stay enrolled at 25%% (%s)", uid)
+			assert.True(t, p50[uid], "monotonicity: 10%% cohort must stay enrolled at 50%% (%s)", uid)
+		}
+
+		if p25[uid] {
+			assert.True(t, p50[uid], "monotonicity: 25%% cohort must stay enrolled at 50%% (%s)", uid)
+		}
+	}
+}
+
+func TestRolloutCohortTargetingAndBucketKeys(t *testing.T) {
+	t.Parallel()
+
+	const (
+		modeBlock = string(corev1.PersistentVolumeBlock)
+		modeFS    = string(corev1.PersistentVolumeFilesystem)
+		prodNS    = "prod-1"
+	)
+
+	pct100 := 100
+	spec := RolloutSpec[string]{
+		Default: modeFS,
+		Rules: []RolloutRule[string]{
+			{
+				Name:            "canary-ns",
+				MatchNamespaces: []string{"canary-*", "dev-*"},
+				Value:           modeBlock,
+			},
+			{
+				Name:        "opt-in-label",
+				MatchLabels: map[string]string{"rc.ayaka.io/storage-tier": "fast"},
+				Value:       modeBlock,
+			},
+			{
+				Name:             "opt-in-annotation",
+				MatchAnnotations: map[string]string{"rc.ayaka.io/canary": "true"},
+				Percentage:       &pct100,
+				BucketBy:         "label:tenant",
+				Value:            modeBlock,
+			},
+		},
+	}
+
+	t.Run("NamespaceGlobMatch", func(t *testing.T) {
+		t.Parallel()
+
+		d := spec.Evaluate(RolloutFlagHomeVolumeMode, EvalContext{Namespace: "canary-team-1", Name: "ws-1"})
+		assert.Equal(t, modeBlock, d.Value)
+		assert.Equal(t, "canary-ns", d.MatchedRule)
+		assert.Equal(t, -1, d.Bucket)
+	})
+
+	t.Run("LabelMatch", func(t *testing.T) {
+		t.Parallel()
+
+		d := spec.Evaluate(RolloutFlagHomeVolumeMode, EvalContext{
+			Namespace: prodNS,
+			Name:      "ws-2",
+			Labels:    map[string]string{"rc.ayaka.io/storage-tier": "fast"},
+		})
+		assert.Equal(t, modeBlock, d.Value)
+		assert.Equal(t, "opt-in-label", d.MatchedRule)
+	})
+
+	t.Run("AnnotationMatch", func(t *testing.T) {
+		t.Parallel()
+
+		d := spec.Evaluate(RolloutFlagHomeVolumeMode, EvalContext{
+			Namespace:   prodNS,
+			Name:        "ws-3",
+			Labels:      map[string]string{"tenant": "acme"},
+			Annotations: map[string]string{"rc.ayaka.io/canary": "true"},
+		})
+		assert.Equal(t, modeBlock, d.Value)
+		assert.Equal(t, "opt-in-annotation", d.MatchedRule)
+		assert.GreaterOrEqual(t, d.Bucket, 0)
+		assert.Less(t, d.Bucket, 100)
+	})
+
+	t.Run("FallbackDefault", func(t *testing.T) {
+		t.Parallel()
+
+		d := spec.Evaluate(RolloutFlagHomeVolumeMode, EvalContext{Namespace: prodNS, Name: "ws-4"})
+		assert.Equal(t, modeFS, d.Value)
+		assert.True(t, d.IsDefault())
+	})
+}
+
+func TestRolloutValidationRejectsInvalidConfigs(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "PercentageOutOfBounds",
+			yaml: "rollouts:\n  homeVolumeMode:\n    default: Filesystem\n    rules:\n      - name: bad\n        percentage: 101\n        value: Block\n",
+		},
+		{
+			name: "EmptyRuleName",
+			yaml: "rollouts:\n  homeVolumeMode:\n    default: Filesystem\n    rules:\n      - name: \"\"\n        value: Block\n",
+		},
+		{
+			name: "InvalidVolumeMode",
+			yaml: "rollouts:\n  homeVolumeMode:\n    default: InvalidMode\n",
+		},
+		{
+			name: "InvalidGlobPattern",
+			yaml: "rollouts:\n  homeVolumeMode:\n    default: Filesystem\n    rules:\n      - name: bad-glob\n        matchNamespaces: [\"[unclosed\"]\n        value: Block\n",
+		},
+		{
+			name: "InvalidBucketBy",
+			yaml: "rollouts:\n  homeVolumeMode:\n    default: Filesystem\n    rules:\n      - name: bad-bucket\n        bucketBy: invalid-key\n        value: Block\n",
+		},
+		{
+			name: "EmptyRunnerImageValue",
+			yaml: "rollouts:\n  runnerImage:\n    rules:\n      - name: empty-image\n        matchNamespaces: [\"canary-*\"]\n        value: \"\"\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			store, err := NewStore(ManagerConfig{}, nil, "rv-1")
+			require.NoError(t, err)
+
+			beforeGen := store.Current().Generation
+			_, err = store.ReloadFromYAML([]byte(tc.yaml), "rv-2")
+			require.Error(t, err)
+			assert.Equal(t, beforeGen, store.Current().Generation, "invalid rollout YAML must keep previous snapshot")
+		})
+	}
+}
+
+func TestResolveForWorkspaceIsolatesCohortHashes(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+rollouts:
+  runnerImage:
+    rules:
+      - name: canary-runner
+        matchNamespaces: ["canary-*"]
+        value: registry.example.com/rc/runner:canary
+  features:
+    dockerLazy:
+      default: false
+      rules:
+        - name: canary-lazy
+          matchNamespaces: ["canary-*"]
+          value: true
+`)
+
+	store, err := NewStore(ManagerConfig{}, raw, "rv-1")
+	require.NoError(t, err)
+
+	baseCfg := store.Current().Config
+
+	canaryCfg, canaryDecisions := baseCfg.ResolveForWorkspace(EvalContext{Namespace: "canary-1", Name: "ws-1", UID: "u1"})
+	prodCfg, prodDecisions := baseCfg.ResolveForWorkspace(EvalContext{Namespace: "prod-1", Name: "ws-2", UID: "u2"})
+
+	assert.Equal(t, "registry.example.com/rc/runner:canary", canaryCfg.Runtime.RunnerImage)
+	require.NotNil(t, canaryCfg.Docker.Lazy)
+	assert.True(t, *canaryCfg.Docker.Lazy)
+	assert.Equal(t, "canary-runner", canaryDecisions.ActiveDecisions[RolloutFlagRunnerImage])
+	assert.Equal(t, "canary-lazy=true", canaryDecisions.ActiveDecisions["features."+RolloutFeatureDockerLazy])
+
+	assert.Equal(t, baseCfg.Runtime.RunnerImage, prodCfg.Runtime.RunnerImage)
+	assert.Equal(t, baseCfg.RuntimeConfigHash(), prodCfg.RuntimeConfigHash(), "unmatched cohort keeps base runtimeConfigHash")
+	assert.NotEqual(t, prodCfg.RuntimeConfigHash(), canaryCfg.RuntimeConfigHash(), "matched cohort gets distinct runtimeConfigHash")
+	assert.Empty(t, prodDecisions.ActiveDecisions)
+}
+
+//nolint:paralleltest // uses goleak.VerifyNone which requires exclusive process goroutine visibility
+func TestLiveConfigMapHotReloadIsolatedCache(t *testing.T) {
+	kubeconfigPath := os.Getenv("RC_LIVE_KUBECONFIG")
+	if kubeconfigPath == "" {
+		t.Skip("set RC_LIVE_KUBECONFIG to run live ConfigMap hot-reload integration test")
+	}
+
+	defer goleak.VerifyNone(
+		t,
+		goleak.IgnoreAnyFunction("net/http/internal/http2.(*ClientConn).readLoop"),
+	)
+
+	restCfg, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
+	require.NoError(t, err)
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+
+	directClient, err := client.New(restCfg, client.Options{Scheme: scheme})
+	require.NoError(t, err)
+
+	testNS := fmt.Sprintf("rc-cfg-it-%d", time.Now().UnixNano()%1_000_000)
+	cmName := "rc-manager-config"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	ns := &corev1.Namespace{Name: testNS}
+	require.NoError(t, directClient.Create(ctx, ns))
+
+	defer func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+
+		_ = directClient.Delete(cleanupCtx, ns)
+	}()
+
+	cm := &corev1.ConfigMap{
+		Name:      cmName,
+		Namespace: testNS,
+		Data: map[string]string{
+			DefaultConfigMapKey: "apiVersion: config.rc.ayaka.io/v1alpha1\nruntime:\n  runnerImage: registry.example.com/rc/runner:v1\n",
+		},
+	}
+	require.NoError(t, directClient.Create(ctx, cm))
+
+	store, err := NewStore(ManagerConfig{}, ExtractConfigYAML(cm, DefaultConfigMapKey), cm.ResourceVersion)
+	require.NoError(t, err)
+
+	mgr, err := ctrl.NewManager(restCfg, ctrl.Options{
+		Scheme:                 scheme,
+		Metrics:                server.Options{BindAddress: "0"},
+		HealthProbeBindAddress: "0",
+	})
+	require.NoError(t, err)
+
+	rec := &ConfigMapReconciler{
+		Namespace: testNS,
+		Name:      cmName,
+		Key:       DefaultConfigMapKey,
+		Store:     store,
+	}
+	require.NoError(t, rec.SetupWithManager(mgr))
+
+	mgrCtx, mgrCancel := context.WithCancel(ctx)
+	mgrDone := make(chan error, 1)
+
+	go func() {
+		mgrDone <- mgr.Start(mgrCtx)
+	}()
+
+	require.True(t, mgr.GetCache().WaitForCacheSync(ctx))
+
+	// Valid hot reload updates Snapshot in place.
+	updated := cm.DeepCopy()
+	updated.Data[DefaultConfigMapKey] = "apiVersion: config.rc.ayaka.io/v1alpha1\nruntime:\n  runnerImage: registry.example.com/rc/runner:v2\nrollouts:\n  homeVolumeMode:\n    default: Filesystem\n    rules:\n      - name: canary\n        matchNamespaces: [\"canary-*\"]\n        value: Block\n"
+	require.NoError(t, directClient.Update(ctx, updated))
+
+	require.Eventually(t, func() bool {
+		return store.Current().Config.Runtime.RunnerImage == "registry.example.com/rc/runner:v2"
+	}, 5*time.Second, 20*time.Millisecond)
+
+	genAfterValid := store.Current().Generation
+
+	// Invalid YAML keeps last-known-good Snapshot.
+	bad := updated.DeepCopy()
+	bad.Data[DefaultConfigMapKey] = "rollouts:\n  homeVolumeMode:\n    default: NotAValidMode\n"
+	require.NoError(t, directClient.Update(ctx, bad))
+
+	time.Sleep(300 * time.Millisecond)
+	assert.Equal(t, genAfterValid, store.Current().Generation)
+	assert.Equal(t, "registry.example.com/rc/runner:v2", store.Current().Config.Runtime.RunnerImage)
+
+	mgrCancel()
+	require.NoError(t, <-mgrDone)
+}

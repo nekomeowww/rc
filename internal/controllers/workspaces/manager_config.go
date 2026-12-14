@@ -248,6 +248,10 @@ func storageArchiveConfigFromManagerConfig(cfg managerconfig.StorageArchiveConfi
 		out.RestoreParallel = *cfg.RestoreParallel
 	}
 
+	if cfg.RestoreMode != "" {
+		out.RestoreMode = cfg.RestoreMode
+	}
+
 	if cfg.KopiaResources != nil {
 		out.KopiaCPURequest = cfg.KopiaResources.CPURequest
 		out.KopiaMemoryRequest = cfg.KopiaResources.MemoryRequest

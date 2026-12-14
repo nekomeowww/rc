@@ -317,3 +317,124 @@ func TestStorageArchiveSessionDurationValidation(t *testing.T) {
 		}
 	})
 }
+
+func TestStorageArchiveRestoreModeAndRollout(t *testing.T) {
+	t.Parallel()
+
+	t.Run("DefaultIsPod", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := DefaultConfig()
+		assert.Equal(t, ArchiveRestoreModePod, cfg.StorageArchive.RestoreMode)
+	})
+
+	t.Run("ValidReloadUpdatesRestoreMode", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := NewStore(ManagerConfig{}, nil, "")
+		require.NoError(t, err)
+		assert.Equal(t, ArchiveRestoreModePod, store.Current().Config.StorageArchive.RestoreMode)
+
+		snap, err := store.ReloadFromYAML([]byte("storageArchive:\n  restoreMode: job\n"), "rv-1")
+		require.NoError(t, err)
+		assert.Equal(t, ArchiveRestoreModeJob, snap.Config.StorageArchive.RestoreMode)
+
+		snap, err = store.ReloadFromYAML([]byte("storageArchive:\n  restoreMode: pod\n"), "rv-2")
+		require.NoError(t, err)
+		assert.Equal(t, ArchiveRestoreModePod, snap.Config.StorageArchive.RestoreMode)
+	})
+
+	t.Run("RolloutEvaluatesRuntimeClassAndHotReloads", func(t *testing.T) {
+		t.Parallel()
+
+		yamlCfg := `
+apiVersion: config.rc.ayaka.io/v1alpha1
+storageArchive:
+  restoreMode: pod
+rollouts:
+  archiveRestoreMode:
+    rules:
+      - name: gvisor-runc-restore
+        matchRuntimeClasses: ["gvisor"]
+        value: job
+      - name: labeled-cel-restore
+        when: 'labels["restore-fast"] == "enabled"'
+        value: job
+`
+		store, err := NewStore(ManagerConfig{}, []byte(yamlCfg), "rv-1")
+		require.NoError(t, err)
+
+		const restoreNS = "ns-restore"
+
+		cfg := store.Current().Config
+
+		gvisorCfg, gvisorDec := cfg.ResolveForWorkspace(EvalContext{
+			Namespace:    restoreNS,
+			Name:         "restore-gvisor",
+			UID:          "uid-1",
+			RuntimeClass: "gvisor",
+		})
+		assert.Equal(t, ArchiveRestoreModeJob, gvisorCfg.StorageArchive.RestoreMode)
+		assert.Equal(t, ArchiveRestoreModeJob, gvisorDec.ArchiveRestoreMode.Value)
+		assert.Equal(t, "gvisor-runc-restore", gvisorDec.ArchiveRestoreMode.MatchedRule)
+		assert.Equal(t, "gvisor-runc-restore=job", gvisorDec.ActiveDecisions[string(RolloutFlagArchiveRestoreMode)])
+
+		celCfg, celDec := cfg.ResolveForWorkspace(EvalContext{
+			Namespace: restoreNS,
+			Name:      "restore-cel",
+			UID:       "uid-2",
+			Labels:    map[string]string{"restore-fast": "enabled"},
+		})
+		assert.Equal(t, ArchiveRestoreModeJob, celCfg.StorageArchive.RestoreMode)
+		assert.Equal(t, "labeled-cel-restore=job", celDec.ActiveDecisions[string(RolloutFlagArchiveRestoreMode)])
+
+		kataCfg, kataDec := cfg.ResolveForWorkspace(EvalContext{
+			Namespace:    restoreNS,
+			Name:         "restore-kata",
+			UID:          "uid-3",
+			RuntimeClass: "kata-clh",
+		})
+		assert.Equal(t, ArchiveRestoreModePod, kataCfg.StorageArchive.RestoreMode)
+		assert.True(t, kataDec.ArchiveRestoreMode.IsDefault())
+		assert.NotContains(t, kataDec.ActiveDecisions, string(RolloutFlagArchiveRestoreMode))
+	})
+
+	t.Run("RejectsInvalidRestoreModeValues", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name    string
+			yaml    string
+			wantErr string
+		}{
+			{
+				name:    "InvalidBaseRestoreMode",
+				yaml:    "storageArchive:\n  restoreMode: sidecar\n",
+				wantErr: "storageArchive.restoreMode",
+			},
+			{
+				name:    "InvalidRolloutDefault",
+				yaml:    "rollouts:\n  archiveRestoreMode:\n    default: invalid\n",
+				wantErr: "rollouts.archiveRestoreMode.default",
+			},
+			{
+				name:    "InvalidRolloutRuleValue",
+				yaml:    "rollouts:\n  archiveRestoreMode:\n    rules:\n      - name: bad\n        matchRuntimeClasses: [\"gvisor\"]\n        value: invalid\n",
+				wantErr: "rollouts.archiveRestoreMode.rules[0].value",
+			},
+			{
+				name:    "EmptyRolloutRuleValue",
+				yaml:    "rollouts:\n  archiveRestoreMode:\n    rules:\n      - name: empty\n        matchRuntimeClasses: [\"gvisor\"]\n        value: \"\"\n",
+				wantErr: "rollouts.archiveRestoreMode.rules[0].value",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				_, err := NewStore(ManagerConfig{}, []byte(tc.yaml), "rv-bad")
+				require.Error(t, err)
+				assert.ErrorContains(t, err, tc.wantErr)
+			})
+		}
+	})
+}

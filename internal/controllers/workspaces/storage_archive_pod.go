@@ -25,6 +25,10 @@ const (
 	archiveHomeBlockMountPath         = "/mnt/rc-home/home"
 	archiveHomeBlockRestoreMarkerPath = "/mnt/rc-home/home/.rc-archive-restored"
 
+	archiveKopiaTmpVolumeName = "kopia-tmp"
+	archiveKopiaTmpMountPath  = "/tmp/kopia"
+	archiveKopiaTmpSizeLimit  = "512Mi"
+
 	runtimeBlockHomeParentPath        = "/home"
 	runtimeBlockHomeMountPath         = "/home/agent"
 	runtimeBlockHomeRestoreMarkerPath = "/home/agent/.rc-archive-restored"
@@ -261,6 +265,25 @@ func archiveHomeMount(readOnly bool) corev1.VolumeMount {
 	}
 }
 
+func archiveKopiaTmpVolume() corev1.Volume {
+	sizeLimit := resource.MustParse(archiveKopiaTmpSizeLimit)
+
+	return corev1.Volume{
+		Name: archiveKopiaTmpVolumeName,
+		EmptyDir: &corev1.EmptyDirVolumeSource{
+			Medium:    corev1.StorageMediumMemory,
+			SizeLimit: &sizeLimit,
+		},
+	}
+}
+
+func archiveKopiaTmpMount() corev1.VolumeMount {
+	return corev1.VolumeMount{
+		Name:      archiveKopiaTmpVolumeName,
+		MountPath: archiveKopiaTmpMountPath,
+	}
+}
+
 func effectiveArchivePlacement(workspace *workspacesv1alpha1.Workspace, dockerCfg DockerConfig) rcplatform.Placement {
 	if workspaceDockerEnabled(workspace) {
 		return mergeDockerPlacement(workspace, dockerCfg)
@@ -411,7 +434,10 @@ func buildArchivePushJob(
 	pushTarget := target
 	pushTarget.snapshotID = ""
 
-	volumes := []corev1.Volume{archiveHomeVolume(homeClaimName)}
+	volumes := []corev1.Volume{
+		archiveHomeVolume(homeClaimName),
+		archiveKopiaTmpVolume(),
+	}
 
 	var initContainers []corev1.Container
 
@@ -464,7 +490,7 @@ func buildArchivePushJob(
 							Name:            "kopia-archive",
 							Image:           resolved.image,
 							ImagePullPolicy: resolved.imagePullPolicy,
-							Command:         []string{"/bin/sh", "-c", archivePushCommand()},
+							Command:         []string{hotMountShell, "-c", archivePushCommand()},
 							Env:             resolved.envFor(pushTarget, homeDir, markerPath, false),
 							Resources:       resolved.resources,
 							EnvFrom: []corev1.EnvFromSource{
@@ -474,10 +500,121 @@ func buildArchivePushJob(
 									},
 								},
 							},
-							VolumeMounts: []corev1.VolumeMount{homeMount},
+							VolumeMounts: []corev1.VolumeMount{
+								homeMount,
+								archiveKopiaTmpMount(),
+							},
 						},
 					},
 					Volumes: volumes,
+				},
+			},
+		},
+	}
+}
+
+func buildArchiveRestoreContainer(
+	resolved resolvedArchiveContainer,
+	target archiveTarget,
+	secretName string,
+	homeMount corev1.VolumeMount,
+	homeDir string,
+	markerPath string,
+) corev1.Container {
+	return corev1.Container{
+		Name:            archiveRestoreInitName,
+		Image:           resolved.image,
+		ImagePullPolicy: resolved.imagePullPolicy,
+		Command:         []string{hotMountShell, "-c", archiveRestoreCommand()},
+		Env:             resolved.envFor(target, homeDir, markerPath, true),
+		Resources:       resolved.resources,
+		SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: boolPointer(false),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+			},
+		},
+		EnvFrom: []corev1.EnvFromSource{
+			{
+				SecretRef: &corev1.SecretEnvSource{
+					Name: secretName,
+				},
+			},
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			homeMount,
+			archiveKopiaTmpMount(),
+		},
+	}
+}
+
+func buildArchiveRestoreJob(
+	workspace *workspacesv1alpha1.Workspace,
+	homeClaimName string,
+	homeBlockVolume bool,
+	rcKubeImage string,
+	cfg StorageArchiveConfig,
+	target archiveTarget,
+	placement rcplatform.Placement,
+) *batchv1.Job {
+	backoffLimit := int32(2)
+	activeDeadline := archiveJobActiveDeadlineSeconds
+
+	volumes := []corev1.Volume{
+		archiveHomeVolume(homeClaimName),
+		archiveKopiaTmpVolume(),
+	}
+
+	var initContainers []corev1.Container
+
+	homeMount := archiveHomeMount(false)
+	homeDir := archiveHomeMountPath
+	markerPath := archiveRestoreMarkerPath
+
+	if homeBlockVolume {
+		bm := podvolume.BlockMount{
+			Name:           archiveHomeVolumeName,
+			PVCVolumeName:  archiveHomeVolumeName,
+			MountPath:      archiveHomeBlockMountPath,
+			MountParentDir: archiveHomeBlockParentPath,
+			RCKubeImage:    rcKubeImage,
+			UID:            rcplatform.AgentUserID,
+			GID:            rcplatform.AgentUserID,
+			ReadOnly:       false,
+		}
+		mountSidecar, mountVol := bm.Sidecar()
+		initContainers = append(initContainers, mountSidecar)
+		volumes = append(volumes, mountVol)
+		homeMount = bm.ConsumerMount(false)
+		homeDir = archiveHomeBlockMountPath
+		markerPath = archiveHomeBlockRestoreMarkerPath
+	}
+
+	resolved := resolveArchiveContainer(cfg, "", workspace.Spec.ImagePullSecrets, archiveOverrideSpec(workspace))
+	restoreContainer := buildArchiveRestoreContainer(resolved, target, archiveCredsSecretName(workspace), homeMount, homeDir, markerPath)
+
+	return &batchv1.Job{
+		Name:      archiveRestoreJobName(workspace),
+		Namespace: workspace.Namespace,
+		Labels: map[string]string{
+			workspaceManagedByLabel: workspace.Name,
+		},
+		Spec: batchv1.JobSpec{
+			BackoffLimit:          &backoffLimit,
+			ActiveDeadlineSeconds: &activeDeadline,
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: archivePodMeta(workspace, ""),
+				Spec: corev1.PodSpec{
+					RestartPolicy:                corev1.RestartPolicyOnFailure,
+					AutomountServiceAccountToken: boolPointer(false),
+					SecurityContext:              rcplatform.AgentPodSecurityContext(),
+					ImagePullSecrets:             resolved.imagePullSecrets,
+					NodeSelector:                 placement.NodeSelector,
+					Tolerations:                  slices.Clone(placement.Tolerations),
+					Affinity:                     placement.Affinity,
+					InitContainers:               initContainers,
+					Containers:                   []corev1.Container{restoreContainer},
+					Volumes:                      volumes,
 				},
 			},
 		},
@@ -507,28 +644,12 @@ func injectArchiveRestoreInitContainer(pod *corev1.Pod, plan *archiveRestorePlan
 	}
 
 	resolved := resolveArchiveContainer(plan.config, plan.kopiaImage, pod.Spec.ImagePullSecrets, plan.override)
+	initContainer := buildArchiveRestoreContainer(resolved, plan.target, plan.secretName, homeMount, homeDir, markerPath)
 
-	initContainer := corev1.Container{
-		Name:            archiveRestoreInitName,
-		Image:           resolved.image,
-		ImagePullPolicy: resolved.imagePullPolicy,
-		Command:         []string{"/bin/sh", "-c", archiveRestoreCommand()},
-		Env:             resolved.envFor(plan.target, homeDir, markerPath, true),
-		Resources:       resolved.resources,
-		SecurityContext: &corev1.SecurityContext{
-			AllowPrivilegeEscalation: boolPointer(false),
-			Capabilities: &corev1.Capabilities{
-				Drop: []corev1.Capability{"ALL"},
-			},
-		},
-		EnvFrom: []corev1.EnvFromSource{
-			{
-				SecretRef: &corev1.SecretEnvSource{
-					Name: plan.secretName,
-				},
-			},
-		},
-		VolumeMounts: []corev1.VolumeMount{homeMount},
+	if !slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
+		return v.Name == archiveKopiaTmpVolumeName
+	}) {
+		pod.Spec.Volumes = append(pod.Spec.Volumes, archiveKopiaTmpVolume())
 	}
 
 	// For Block-mode home volumes, insert restore-home right after mount-home

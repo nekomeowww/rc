@@ -26,6 +26,7 @@ import (
 	testingclock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
@@ -587,14 +588,17 @@ func TestArchiveHelperPodsKeepPVCRWAndMountRO(t *testing.T) {
 
 		job := buildArchivePushJob(workspace, homeClaim, false, "rc-kube:latest", cfg, target, placement)
 		podSpec := job.Spec.Template.Spec
-		require.Len(t, podSpec.Volumes, 1)
+		require.Len(t, podSpec.Volumes, 2)
 		require.NotNil(t, podSpec.Volumes[0].PersistentVolumeClaim)
 		assert.Equal(t, homeClaim, podSpec.Volumes[0].PersistentVolumeClaim.ClaimName)
 		assert.False(t, podSpec.Volumes[0].PersistentVolumeClaim.ReadOnly, "PVC source must stay RW to avoid XFS RO superblock reuse on fast wake")
+		require.NotNil(t, podSpec.Volumes[1].EmptyDir)
+		assert.Equal(t, corev1.StorageMediumMemory, podSpec.Volumes[1].EmptyDir.Medium)
 
 		require.Len(t, podSpec.Containers, 1)
-		require.Len(t, podSpec.Containers[0].VolumeMounts, 1)
+		require.Len(t, podSpec.Containers[0].VolumeMounts, 2)
 		assert.True(t, podSpec.Containers[0].VolumeMounts[0].ReadOnly, "container VolumeMount must stay RO")
+		assert.Equal(t, archiveKopiaTmpMountPath, podSpec.Containers[0].VolumeMounts[1].MountPath)
 	})
 }
 
@@ -1184,9 +1188,10 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 		assert.Equal(t, expectedBlock.ContainerName(), spec.InitContainers[0].Name)
 		assert.Contains(t, spec.InitContainers[0].Args, "--read-only")
 		require.Len(t, spec.Containers, 1)
-		require.Len(t, spec.Containers[0].VolumeMounts, 1)
+		require.Len(t, spec.Containers[0].VolumeMounts, 2)
 		assert.Equal(t, expectedBlock.BridgeVolumeName(), spec.Containers[0].VolumeMounts[0].Name)
 		assert.True(t, spec.Containers[0].VolumeMounts[0].ReadOnly)
+		assert.Equal(t, archiveKopiaTmpMountPath, spec.Containers[0].VolumeMounts[1].MountPath)
 	})
 
 	t.Run("ArchiveRestoreInitContainerFollowsMountHome", func(t *testing.T) {
@@ -1216,11 +1221,12 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 		assert.Equal(t, rcplatform.SeedHomeContainerName, pod.Spec.InitContainers[3].Name)
 
 		restore := pod.Spec.InitContainers[2]
-		require.Len(t, restore.VolumeMounts, 1)
+		require.Len(t, restore.VolumeMounts, 2)
 		assert.Equal(t, expectedBlock.BridgeVolumeName(), restore.VolumeMounts[0].Name)
 		assert.Equal(t, runtimeBlockHomeParentPath, restore.VolumeMounts[0].MountPath)
 		require.NotNil(t, restore.VolumeMounts[0].MountPropagation)
 		assert.Equal(t, corev1.MountPropagationHostToContainer, *restore.VolumeMounts[0].MountPropagation)
+		assert.Equal(t, archiveKopiaTmpMountPath, restore.VolumeMounts[1].MountPath)
 	})
 }
 
@@ -1788,5 +1794,441 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 		assert.Equal(t, []time.Duration{time.Hour, 2 * time.Hour}, archiveClient.mintedDurations)
+	})
+}
+
+func TestArchiveKopiaScriptAndTmpfsTuning(t *testing.T) {
+	t.Parallel()
+
+	t.Run("RestoreScriptDisablesContentCache", func(t *testing.T) {
+		t.Parallel()
+
+		cmd := archiveRestoreCommand()
+		assert.Contains(t, cmd, "kopia repository connect s3 --content-cache-size-mb=64")
+	})
+
+	t.Run("PushScriptSetsPolicyOnlyOnCreateAndIgnoresCacheDirs", func(t *testing.T) {
+		t.Parallel()
+
+		cmd := archivePushCommand()
+		assert.Contains(t, cmd, "if ! kopia repository connect s3 \"$@\"; then")
+		assert.Contains(t, cmd, "kopia repository create s3 \"$@\"")
+		assert.Contains(t, cmd, "--ignore-cache-dirs=true")
+	})
+
+	t.Run("MemoryEmptyDirMountedOnPushRestoreInitAndRestoreJob", func(t *testing.T) {
+		t.Parallel()
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:      "ws-tuning",
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{Enabled: true},
+				},
+			},
+		}
+		target := archiveTarget{
+			bucket:     "example-bucket",
+			region:     testArchiveRegion,
+			prefix:     "example-cluster/default/ws-tuning",
+			snapshotID: "snap-123",
+		}
+		cfg := StorageArchiveConfig{DefaultBucket: "example-bucket", DefaultRegion: testArchiveRegion}
+		placement := rcplatform.Placement{
+			NodeSelector: map[string]string{"pool": "devices"},
+		}
+		expectedLimit := resource.MustParse(archiveKopiaTmpSizeLimit)
+
+		assertKopiaTmpfs := func(t *testing.T, volumes []corev1.Volume, mounts []corev1.VolumeMount) {
+			t.Helper()
+
+			var foundVol *corev1.Volume
+
+			for i := range volumes {
+				if volumes[i].Name == archiveKopiaTmpVolumeName {
+					foundVol = &volumes[i]
+					break
+				}
+			}
+
+			require.NotNil(t, foundVol, "kopia-tmp volume must be present")
+			require.NotNil(t, foundVol.EmptyDir)
+			assert.Equal(t, corev1.StorageMediumMemory, foundVol.EmptyDir.Medium)
+			require.NotNil(t, foundVol.EmptyDir.SizeLimit)
+			assert.True(t, expectedLimit.Equal(*foundVol.EmptyDir.SizeLimit))
+
+			var foundMount *corev1.VolumeMount
+
+			for i := range mounts {
+				if mounts[i].Name == archiveKopiaTmpVolumeName {
+					foundMount = &mounts[i]
+					break
+				}
+			}
+
+			require.NotNil(t, foundMount, "kopia-tmp mount must be present")
+			assert.Equal(t, archiveKopiaTmpMountPath, foundMount.MountPath)
+		}
+
+		pushJob := buildArchivePushJob(workspace, "ws-tuning-home", false, "rc-kube:latest", cfg, target, placement)
+		assertKopiaTmpfs(t, pushJob.Spec.Template.Spec.Volumes, pushJob.Spec.Template.Spec.Containers[0].VolumeMounts)
+
+		restoreJob := buildArchiveRestoreJob(workspace, "ws-tuning-home", false, "rc-kube:latest", cfg, target, placement)
+		assertKopiaTmpfs(t, restoreJob.Spec.Template.Spec.Volumes, restoreJob.Spec.Template.Spec.Containers[0].VolumeMounts)
+
+		pod := &corev1.Pod{}
+		injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
+			target:     target,
+			secretName: archiveCredsSecretName(workspace),
+			kopiaImage: defaultArchiveKopiaImage,
+			config:     cfg,
+		})
+		assertKopiaTmpfs(t, pod.Spec.Volumes, pod.Spec.InitContainers[0].VolumeMounts)
+	})
+}
+
+func TestStandaloneRuncArchiveRestoreJobLifecycle(t *testing.T) {
+	t.Parallel()
+
+	newArchivedWorkspaceFixture := func(
+		t *testing.T,
+		name string,
+		runtimeClass string,
+		volumeMode corev1.PersistentVolumeMode,
+		configYAML string,
+	) (*testingclock.FakeClock, *workspacesv1alpha1.Workspace, *fakeStorageArchiveClient, client.Client, *WorkspaceReconciler) {
+		t.Helper()
+
+		scheme := newArchiveTestScheme(t)
+		now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+		clk := testingclock.NewFakeClock(now)
+		archivedAt := metav1.NewTime(now.Add(-2 * time.Hour))
+
+		var rcPtr *string
+		if runtimeClass != "" {
+			rcPtr = new(runtimeClass)
+		}
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:       name,
+			Namespace:  testNamespace,
+			UID:        types.UID("uid-" + name),
+			Finalizers: []string{workspaceFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				RuntimeClassName: rcPtr,
+				NodeSelector:     map[string]string{"topology.kubernetes.io/zone": "us-east-2a"},
+				Tolerations: []corev1.Toleration{
+					{Key: "workload", Operator: corev1.TolerationOpEqual, Value: "devices", Effect: corev1.TaintEffectNoSchedule},
+				},
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size:       resource.MustParse("10Gi"),
+					VolumeMode: &volumeMode,
+					Archive:    &workspacesv1alpha1.StorageArchiveSpec{Enabled: true},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: name + "-home",
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State:      workspacesv1alpha1.WorkspaceStorageArchiveStateArchived,
+					SnapshotID: "snap-abc123",
+					ArchivedAt: &archivedAt,
+				},
+			},
+		}
+
+		pvc := &corev1.PersistentVolumeClaim{
+			Name:      name + "-home",
+			Namespace: testNamespace,
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				VolumeMode:  &volumeMode,
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("10Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+			},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(workspace, pvc, scheme))
+
+		archiveClient := &fakeStorageArchiveClient{
+			mintFunc: func(_ string, attempt int) (*ArchiveCredentials, error) {
+				return &ArchiveCredentials{
+					AccessKeyID:     fmt.Sprintf("ASIA%d", attempt),
+					SecretAccessKey: fmt.Sprintf("secret-%d", attempt),
+					SessionToken:    fmt.Sprintf("token-%d", attempt),
+					Expiration:      clk.Now().Add(time.Hour),
+				}, nil
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(&workspacesv1alpha1.Workspace{}, &batchv1.Job{}, &corev1.Pod{}, &corev1.PersistentVolumeClaim{}).
+			WithObjects(workspace, pvc).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte(configYAML), "rv-1")
+		require.NoError(t, err)
+
+		reconciler := &WorkspaceReconciler{
+			Client:               kubeClient,
+			APIReader:            kubeClient,
+			Scheme:               scheme,
+			RunnerImage:          "example.com/rc-runner:latest",
+			RCKubeImage:          "example.com/rc-kube-archive:latest",
+			Clock:                clk,
+			Config:               store,
+			StorageArchive:       StorageArchiveConfig{RepoPasswordSecret: "test-repo-pass"},
+			StorageArchiveClient: archiveClient,
+		}
+
+		return clk, workspace, archiveClient, kubeClient, reconciler
+	}
+
+	const gvisorJobRolloutYAML = `
+apiVersion: config.rc.ayaka.io/v1alpha1
+storageArchive:
+  clusterName: example-cluster
+  bucket: example-bucket
+  region: us-east-2
+  restoreMode: pod
+rollouts:
+  archiveRestoreMode:
+    rules:
+      - name: gvisor-runc-restore
+        matchRuntimeClasses: ["gvisor"]
+        value: job
+`
+
+	t.Run("FilesystemHomePVCFullLifecycle", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		clk, workspace, archiveClient, kubeClient, reconciler := newArchivedWorkspaceFixture(
+			t,
+			"ws-job-fs",
+			"gvisor",
+			corev1.PersistentVolumeFilesystem,
+			gvisorJobRolloutYAML,
+		)
+		key := client.ObjectKeyFromObject(workspace)
+
+		// 1. Wake from Archived -> creates standalone runc Job, no runtime Pod yet.
+		res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		assert.Equal(t, workspaceDependencyRequeue, res.RequeueAfter)
+
+		job := new(batchv1.Job)
+		jobKey := client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}
+		require.NoError(t, kubeClient.Get(ctx, jobKey, job))
+		assert.Nil(t, job.Spec.Template.Spec.RuntimeClassName, "restore Job must run on native host runc")
+		assert.Equal(t, map[string]string{"topology.kubernetes.io/zone": "us-east-2a"}, job.Spec.Template.Spec.NodeSelector)
+		require.Len(t, job.Spec.Template.Spec.Tolerations, 1)
+		assert.Equal(t, "workload", job.Spec.Template.Spec.Tolerations[0].Key)
+		require.NotNil(t, job.Spec.Template.Spec.SecurityContext)
+		require.NotNil(t, job.Spec.Template.Spec.SecurityContext.RunAsUser)
+		assert.Equal(t, rcplatform.AgentUserID, *job.Spec.Template.Spec.SecurityContext.RunAsUser)
+		assert.Empty(t, job.Spec.Template.Spec.InitContainers)
+		require.Len(t, job.Spec.Template.Spec.Containers, 1)
+		assert.Equal(t, archiveRestoreInitName, job.Spec.Template.Spec.Containers[0].Name)
+
+		pod := new(corev1.Pod)
+		err = kubeClient.Get(ctx, key, pod)
+		assert.True(t, apierrors.IsNotFound(err), "runtime Pod must not be created while restore Job is running")
+
+		secret := new(corev1.Secret)
+		secretKey := client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}
+		require.NoError(t, kubeClient.Get(ctx, secretKey, secret))
+		assert.Len(t, archiveClient.mintedPrefixes, 1)
+
+		// 2. Advance clock past STS refresh margin -> refreshes creds while Job is still running.
+		clk.Step(55 * time.Minute)
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		assert.Len(t, archiveClient.mintedPrefixes, 2, "expiring STS creds must be refreshed while restore Job runs")
+
+		// 3. Complete restore Job -> deletes Job + creds Secret, transitions to Active, creates runtime Pod WITHOUT restore-home.
+		require.NoError(t, kubeClient.Get(ctx, jobKey, job))
+		job.Status.Succeeded = 1
+		job.Status.Conditions = []batchv1.JobCondition{
+			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+		}
+		require.NoError(t, kubeClient.Status().Update(ctx, job))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		err = kubeClient.Get(ctx, jobKey, new(batchv1.Job))
+		assert.True(t, apierrors.IsNotFound(err), "completed restore Job must be deleted")
+
+		err = kubeClient.Get(ctx, secretKey, new(corev1.Secret))
+		assert.True(t, apierrors.IsNotFound(err), "creds Secret must be deleted after restore Job completes")
+
+		require.NoError(t, kubeClient.Get(ctx, key, pod))
+		require.NotNil(t, pod.Spec.RuntimeClassName)
+		assert.Equal(t, "gvisor", *pod.Spec.RuntimeClassName)
+		assert.False(t, podHasRestoreInitContainer(pod), "runtime Pod must NOT have restore-home initContainer after restore Job completed")
+
+		updatedWS := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, kubeClient.Get(ctx, key, updatedWS))
+		require.NotNil(t, updatedWS.Status.StorageArchive)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateActive, updatedWS.Status.StorageArchive.State)
+		assert.Equal(t, "snap-abc123", updatedWS.Status.StorageArchive.SnapshotID)
+	})
+
+	t.Run("BlockHomePVCFullLifecycle", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		_, workspace, _, kubeClient, reconciler := newArchivedWorkspaceFixture(
+			t,
+			"ws-job-block",
+			"gvisor",
+			corev1.PersistentVolumeBlock,
+			gvisorJobRolloutYAML,
+		)
+		key := client.ObjectKeyFromObject(workspace)
+
+		// 1. Wake creates standalone runc Job with RW mount-home sidecar.
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		job := new(batchv1.Job)
+		jobKey := client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}
+		require.NoError(t, kubeClient.Get(ctx, jobKey, job))
+		assert.Nil(t, job.Spec.Template.Spec.RuntimeClassName)
+		require.Len(t, job.Spec.Template.Spec.InitContainers, 1)
+		assert.Equal(t, "mount-home", job.Spec.Template.Spec.InitContainers[0].Name)
+		assert.NotContains(t, job.Spec.Template.Spec.InitContainers[0].Args, "--read-only", "restore Job mount-home sidecar must mount RW")
+
+		require.Len(t, job.Spec.Template.Spec.Containers, 1)
+		restoreContainer := job.Spec.Template.Spec.Containers[0]
+		assert.Equal(t, archiveRestoreInitName, restoreContainer.Name)
+		require.Len(t, restoreContainer.VolumeMounts, 2)
+		assert.False(t, restoreContainer.VolumeMounts[0].ReadOnly)
+		assert.Equal(t, archiveKopiaTmpMountPath, restoreContainer.VolumeMounts[1].MountPath)
+
+		// 2. Complete Job -> runtime Pod created without restore-home.
+		job.Status.Succeeded = 1
+		job.Status.Conditions = []batchv1.JobCondition{
+			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+		}
+		require.NoError(t, kubeClient.Status().Update(ctx, job))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		pod := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, key, pod))
+		assert.False(t, podHasRestoreInitContainer(pod))
+	})
+
+	t.Run("SuspendMidRestoreCancelsJobDeletesPartialPVCAndReturnsToArchived", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		_, workspace, _, kubeClient, reconciler := newArchivedWorkspaceFixture(
+			t,
+			"ws-job-suspend",
+			"gvisor",
+			corev1.PersistentVolumeFilesystem,
+			gvisorJobRolloutYAML,
+		)
+		key := client.ObjectKeyFromObject(workspace)
+
+		// Start restore Job.
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		jobKey := client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}
+		require.NoError(t, kubeClient.Get(ctx, jobKey, new(batchv1.Job)))
+
+		// Suspend mid-restore.
+		require.NoError(t, kubeClient.Get(ctx, key, workspace))
+		workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+		require.NoError(t, kubeClient.Update(ctx, workspace))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, jobKey, new(batchv1.Job))), "restore Job must be deleted on suspend")
+		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}, new(corev1.Secret))), "creds Secret must be deleted on suspend")
+		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: workspace.Name + "-home"}, new(corev1.PersistentVolumeClaim))), "partial PVC must be deleted on suspend")
+
+		require.NoError(t, kubeClient.Get(ctx, key, workspace))
+		require.NotNil(t, workspace.Status.StorageArchive)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, workspace.Status.StorageArchive.State)
+		assert.Equal(t, "snap-abc123", workspace.Status.StorageArchive.SnapshotID)
+	})
+
+	t.Run("RestoreJobFailureReportsDegradedAndRecreatesOnRetry", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		_, workspace, _, kubeClient, reconciler := newArchivedWorkspaceFixture(
+			t,
+			"ws-job-fail",
+			"gvisor",
+			corev1.PersistentVolumeFilesystem,
+			gvisorJobRolloutYAML,
+		)
+		key := client.ObjectKeyFromObject(workspace)
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		job := new(batchv1.Job)
+		jobKey := client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}
+		require.NoError(t, kubeClient.Get(ctx, jobKey, job))
+		job.Status.Conditions = []batchv1.JobCondition{
+			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
+		}
+		require.NoError(t, kubeClient.Status().Update(ctx, job))
+
+		res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		assert.Equal(t, 30*time.Second, res.RequeueAfter)
+		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, jobKey, new(batchv1.Job))), "failed restore Job must be deleted for retry")
+
+		require.NoError(t, kubeClient.Get(ctx, key, workspace))
+		require.NotNil(t, workspace.Status.StorageArchive)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring, workspace.Status.StorageArchive.State)
+		assert.Contains(t, workspace.Status.StorageArchive.LastError, "archive restore Job failed")
+
+		// Next reconcile recreates the restore Job.
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.NoError(t, kubeClient.Get(ctx, jobKey, new(batchv1.Job)))
+	})
+
+	t.Run("DefaultPodModeRemainsUnchanged", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		_, workspace, _, kubeClient, reconciler := newArchivedWorkspaceFixture(
+			t,
+			"ws-pod-mode",
+			"kata-clh",
+			corev1.PersistentVolumeFilesystem,
+			gvisorJobRolloutYAML,
+		)
+		key := client.ObjectKeyFromObject(workspace)
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}, new(batchv1.Job))), "pod mode must not create restore Job")
+
+		pod := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, key, pod))
+		assert.True(t, podHasRestoreInitContainer(pod), "pod mode must inject restore-home initContainer")
 	})
 }

@@ -273,6 +273,10 @@ func applyExplicitArchiveEnv(envCfg workspacescontroller.StorageArchiveConfig, d
 		dst.RestoreParallel = new(envCfg.RestoreParallel)
 	}
 
+	if _, ok := os.LookupEnv("RC_ARCHIVE_RESTORE_MODE"); ok {
+		dst.RestoreMode = envCfg.RestoreMode
+	}
+
 	if envCfg.KopiaCPURequest != nil || envCfg.KopiaMemoryRequest != nil ||
 		envCfg.KopiaCPULimit != nil || envCfg.KopiaMemoryLimit != nil {
 		dst.KopiaResources = &managerconfig.KopiaResourceQuantities{

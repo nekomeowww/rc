@@ -61,6 +61,9 @@ const (
 	RolloutFlagArchiveKopiaImage RolloutFlagKey = "archiveKopiaImage"
 	// RolloutFlagArchiveRestoreParallel controls Kopia restore parallelism.
 	RolloutFlagArchiveRestoreParallel RolloutFlagKey = "archiveRestoreParallel"
+	// RolloutFlagArchiveRestoreMode controls whether S3 archive restores run
+	// inside the waking runtime Pod ("pod") or a standalone runc Job ("job").
+	RolloutFlagArchiveRestoreMode RolloutFlagKey = "archiveRestoreMode"
 	// RolloutFlagArchiveAfterSuspended controls the default idle delay after
 	// suspend before archiving a Workspace home volume.
 	RolloutFlagArchiveAfterSuspended RolloutFlagKey = "archiveAfterSuspended"
@@ -218,6 +221,7 @@ type RolloutsConfig struct {
 	DockerStorageVolumeMode *RolloutSpec[string]          `json:"dockerStorageVolumeMode,omitempty"`
 	ArchiveKopiaImage       *RolloutSpec[string]          `json:"archiveKopiaImage,omitempty"`
 	ArchiveRestoreParallel  *RolloutSpec[int]             `json:"archiveRestoreParallel,omitempty"`
+	ArchiveRestoreMode      *RolloutSpec[string]          `json:"archiveRestoreMode,omitempty"`
 	ArchiveAfterSuspended   *RolloutSpec[metav1.Duration] `json:"archiveAfterSuspended,omitempty"`
 	Features                map[string]RolloutSpec[bool]  `json:"features,omitempty"`
 }
@@ -247,6 +251,7 @@ type ResolvedRollouts struct {
 	DockerStorageVolumeMode Decision[string]
 	ArchiveKopiaImage       Decision[string]
 	ArchiveRestoreParallel  Decision[int]
+	ArchiveRestoreMode      Decision[string]
 	ArchiveAfterSuspended   Decision[metav1.Duration]
 	DockerLazy              Decision[bool]
 	ActiveDecisions         map[string]string
@@ -459,6 +464,8 @@ func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, c
 		spec = c.Rollouts.DockerStorageVolumeMode
 	case RolloutFlagArchiveKopiaImage:
 		spec = c.Rollouts.ArchiveKopiaImage
+	case RolloutFlagArchiveRestoreMode:
+		spec = c.Rollouts.ArchiveRestoreMode
 	case RolloutFlagArchiveRestoreParallel, RolloutFlagArchiveAfterSuspended, RolloutFeatureDockerLazy:
 		// Non-string rollout flags; evaluated via typed helpers.
 	}
@@ -565,7 +572,7 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 	}
 
 	dockerDinDImage, dockerStorageVolumeMode, dockerLazy := c.resolveDockerRollouts(&effective.Docker, ctx, &rec)
-	archiveKopiaImage, archiveRestoreParallel, archiveAfterSuspended := c.resolveArchiveRollouts(&effective.StorageArchive, ctx, &rec)
+	archiveDec := c.resolveArchiveRollouts(&effective.StorageArchive, ctx, &rec)
 
 	return effective, ResolvedRollouts{
 		HomeVolumeMode:          homeVolumeMode,
@@ -574,9 +581,10 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 		LXCFSDir:                lxcfsDir,
 		DockerDinDImage:         dockerDinDImage,
 		DockerStorageVolumeMode: dockerStorageVolumeMode,
-		ArchiveKopiaImage:       archiveKopiaImage,
-		ArchiveRestoreParallel:  archiveRestoreParallel,
-		ArchiveAfterSuspended:   archiveAfterSuspended,
+		ArchiveKopiaImage:       archiveDec.kopiaImage,
+		ArchiveRestoreParallel:  archiveDec.restoreParallel,
+		ArchiveRestoreMode:      archiveDec.restoreMode,
+		ArchiveAfterSuspended:   archiveDec.afterSuspended,
 		DockerLazy:              dockerLazy,
 		ActiveDecisions:         rec.active,
 		Evaluations:             rec.evaluations,
@@ -607,12 +615,20 @@ func (c ManagerConfig) resolveDockerRollouts(
 	return dindImage, storageMode, dockerLazy
 }
 
+type archiveRolloutDecisions struct {
+	kopiaImage      Decision[string]
+	restoreParallel Decision[int]
+	restoreMode     Decision[string]
+	afterSuspended  Decision[metav1.Duration]
+}
+
 func (c ManagerConfig) resolveArchiveRollouts(
 	dst *StorageArchiveConfig,
 	ctx EvalContext,
 	rec *rolloutRecorder,
-) (Decision[string], Decision[int], Decision[metav1.Duration]) {
+) archiveRolloutDecisions {
 	kopiaImage := c.applyStringRollout(RolloutFlagArchiveKopiaImage, c.Rollouts.ArchiveKopiaImage != nil, &dst.KopiaImage, ctx, rec, false)
+	restoreMode := c.applyStringRollout(RolloutFlagArchiveRestoreMode, c.Rollouts.ArchiveRestoreMode != nil, &dst.RestoreMode, ctx, rec, true)
 
 	defaultParallel := 0
 	if dst.RestoreParallel != nil {
@@ -644,7 +660,12 @@ func (c ManagerConfig) resolveArchiveRollouts(
 		rec.record(string(RolloutFlagArchiveAfterSuspended), afterSuspended.MatchedRule, afterSuspended.Value.Duration.String(), afterSuspended.IsDefault(), true)
 	}
 
-	return kopiaImage, restoreParallel, afterSuspended
+	return archiveRolloutDecisions{
+		kopiaImage:      kopiaImage,
+		restoreParallel: restoreParallel,
+		restoreMode:     restoreMode,
+		afterSuspended:  afterSuspended,
+	}
 }
 
 // RolloutsHash returns a deterministic short hash of the RolloutsConfig so the
@@ -690,6 +711,7 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 	errs = append(errs, validateRolloutValues(cfg.DockerStorageVolumeMode, fldPath.Child("dockerStorageVolumeMode"), validateRequiredEnum(validateDockerVolumeModeValue))...)
 	errs = append(errs, validateNonEmptyStringRollout(cfg.ArchiveKopiaImage, fldPath.Child("archiveKopiaImage"))...)
 	errs = append(errs, validateRolloutValues(cfg.ArchiveRestoreParallel, fldPath.Child("archiveRestoreParallel"), validatePositiveInt)...)
+	errs = append(errs, validateRolloutValues(cfg.ArchiveRestoreMode, fldPath.Child("archiveRestoreMode"), validateRequiredEnum(validateArchiveRestoreModeValue))...)
 	errs = append(errs, validateRolloutValues(cfg.ArchiveAfterSuspended, fldPath.Child("archiveAfterSuspended"), validateNonNegativeDuration)...)
 
 	if len(cfg.Features) > 0 {
@@ -777,6 +799,21 @@ func validateDockerVolumeModeValue(fldPath *field.Path, value string) field.Erro
 	}
 }
 
+func validateArchiveRestoreModeValue(fldPath *field.Path, value string) field.ErrorList {
+	if value == "" ||
+		value == ArchiveRestoreModePod ||
+		value == ArchiveRestoreModeJob {
+		return nil
+	}
+
+	return field.ErrorList{
+		field.NotSupported(fldPath, value, []string{
+			ArchiveRestoreModePod,
+			ArchiveRestoreModeJob,
+		}),
+	}
+}
+
 func validateVolumeModeValue(p *field.Path, value string) field.ErrorList {
 	if value == "" ||
 		value == string(corev1.PersistentVolumeFilesystem) ||
@@ -818,6 +855,7 @@ func cloneRollouts(in RolloutsConfig) RolloutsConfig {
 		DockerStorageVolumeMode: cloneRolloutSpecPtr(in.DockerStorageVolumeMode),
 		ArchiveKopiaImage:       cloneRolloutSpecPtr(in.ArchiveKopiaImage),
 		ArchiveRestoreParallel:  cloneRolloutSpecPtr(in.ArchiveRestoreParallel),
+		ArchiveRestoreMode:      cloneRolloutSpecPtr(in.ArchiveRestoreMode),
 		ArchiveAfterSuspended:   cloneRolloutSpecPtr(in.ArchiveAfterSuspended),
 	}
 
@@ -840,6 +878,7 @@ func mergeRollouts(dst *RolloutsConfig, src RolloutsConfig) {
 	mergeRolloutSpecPtr(&dst.DockerStorageVolumeMode, src.DockerStorageVolumeMode)
 	mergeRolloutSpecPtr(&dst.ArchiveKopiaImage, src.ArchiveKopiaImage)
 	mergeRolloutSpecPtr(&dst.ArchiveRestoreParallel, src.ArchiveRestoreParallel)
+	mergeRolloutSpecPtr(&dst.ArchiveRestoreMode, src.ArchiveRestoreMode)
 	mergeRolloutSpecPtr(&dst.ArchiveAfterSuspended, src.ArchiveAfterSuspended)
 
 	if len(src.Features) > 0 {

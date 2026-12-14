@@ -155,6 +155,7 @@ func (c *RolloutsConfig) compile() error {
 		compileRolloutRules(c.DockerStorageVolumeMode),
 		compileRolloutRules(c.ArchiveKopiaImage),
 		compileRolloutRules(c.ArchiveRestoreParallel),
+		compileRolloutRules(c.ArchiveRestoreMode),
 		compileRolloutRules(c.ArchiveAfterSuspended),
 	)
 	if err != nil {

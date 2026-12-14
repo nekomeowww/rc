@@ -62,6 +62,13 @@ const (
 	MinArchiveSessionDuration = 15 * time.Minute
 	MaxArchiveSessionDuration = 12 * time.Hour
 
+	// ArchiveRestoreModePod injects restore-home as an initContainer on the
+	// waking Workspace runtime Pod (default).
+	ArchiveRestoreModePod = "pod"
+	// ArchiveRestoreModeJob runs restore-home in a standalone native runc
+	// batch/v1 Job before creating the Workspace runtime Pod.
+	ArchiveRestoreModeJob = "job"
+
 	// DefaultDockerDinDImage is the default Docker-in-Docker sidecar image.
 	DefaultDockerDinDImage = "docker:28-dind"
 	// DefaultDockerStorageSize is the default ephemeral Docker volume size.
@@ -143,6 +150,7 @@ type StorageArchiveConfig struct {
 	KopiaImage      string                   `json:"kopiaImage,omitempty"`
 	HoldImage       string                   `json:"holdImage,omitempty"`
 	RestoreParallel *int                     `json:"restoreParallel,omitempty"`
+	RestoreMode     string                   `json:"restoreMode,omitempty"`
 	KopiaResources  *KopiaResourceQuantities `json:"kopiaResources,omitempty"`
 }
 
@@ -197,6 +205,7 @@ func DefaultConfig() ManagerConfig {
 		StorageArchive: StorageArchiveConfig{
 			DisableTLS:      new(false),
 			SessionDuration: &metav1.Duration{Duration: DefaultArchiveSessionDuration},
+			RestoreMode:     ArchiveRestoreModePod,
 		},
 		GPU: GPUConfig{
 			Resource:       DefaultGPUResource,

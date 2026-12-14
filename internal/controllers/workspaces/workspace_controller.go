@@ -671,6 +671,11 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 		}
 
+		result, handled, err := r.reconcileArchiveRestoreJob(ctx, workspace, resolved)
+		if handled || err != nil {
+			return result, err
+		}
+
 		err = r.prepareArchiveRestore(ctx, workspace, resolved)
 		if err != nil {
 			return ctrl.Result{}, err

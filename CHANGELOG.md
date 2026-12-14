@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.50.0](https://github.com/nekomeowww/rc/compare/v0.49.0...v0.50.0) (2026-12-14)
+
+
+### Features
+
+* **manager:** support matchRuntimeClasses, rollouts.lxcfsDir, and CEL when rules ([#403](https://github.com/nekomeowww/rc/issues/403)) ([a7595c0](https://github.com/nekomeowww/rc/commit/a7595c0fc04275e93413f5e2be7ca7d882a5e06e))
+
+
+### Bug Fixes
+
+* **deps:** migrate cel-go import path to cel.dev/cel-go v0.32.0 ([#405](https://github.com/nekomeowww/rc/issues/405)) ([f51119b](https://github.com/nekomeowww/rc/commit/f51119b921a7184a9f74f4eb061bd25d2336a1e0))
+
 ## [0.49.0](https://github.com/nekomeowww/rc/compare/v0.48.0...v0.49.0) (2026-12-14)
 
 

@@ -42,7 +42,7 @@ const (
 	testNSCanary           = "canary-1"
 	testNSTenant           = "tenant-1"
 	testWSFirst            = "ws-1"
-	testRuntimeClassKata   = "kata-clh-runtime-rs"
+	testRuntimeClassKata   = "kata-example"
 	testRuntimeClassGVisor = "gvisor"
 )
 

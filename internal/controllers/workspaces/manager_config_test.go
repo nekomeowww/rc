@@ -252,7 +252,7 @@ apiVersion: config.rc.ayaka.io/v1alpha1
 runtime:
   lxcfsDir: /var/lib/lxcfs
 docker:
-  runtimeClass: kata-clh-runtime-rs
+  runtimeClass: kata-example
 rollouts:
   lxcfsDir:
     default: /var/lib/lxcfs
@@ -280,7 +280,7 @@ rollouts:
 		}
 
 		cfg := rec.managerConfig(rec.withReconciledManagerConfig(context.Background(), ws))
-		assert.Empty(t, cfg.lxcfsDir, "Workspace inheriting docker.runtimeClass=kata-clh-runtime-rs must skip LXCFS")
+		assert.Empty(t, cfg.lxcfsDir, "Workspace inheriting docker.runtimeClass=kata-example must skip LXCFS")
 		assert.Equal(t, "skip-kata=disabled", cfg.rolloutDecisions[string(managerconfig.RolloutFlagLXCFSDir)])
 	})
 

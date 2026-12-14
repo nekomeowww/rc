@@ -26,7 +26,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/jedib0t/go-pretty/v6 v6.9.6
 	github.com/labstack/echo-otel/v5 v5.0.0
-	github.com/labstack/echo/v5 v5.4.7
+	github.com/labstack/echo/v5 v5.5.0
 	github.com/maypok86/otter/v2 v2.4.0
 	github.com/nekomeowww/bo v1.1.1
 	github.com/nekomeowww/rc/enva v0.0.0

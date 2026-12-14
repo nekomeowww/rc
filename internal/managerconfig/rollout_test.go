@@ -228,6 +228,18 @@ func TestRolloutValidationRejectsInvalidConfigs(t *testing.T) {
 			name: "InvalidCELNonBoolOutput",
 			yaml: "rollouts:\n  lxcfsDir:\n    default: /var/lib/lxcfs\n    rules:\n      - name: bad-type\n        when: 'runtimeClass'\n        value: \"\"\n",
 		},
+		{
+			name: "InvalidDockerStorageVolumeMode",
+			yaml: "rollouts:\n  dockerStorageVolumeMode:\n    default: invalid\n",
+		},
+		{
+			name: "NonPositiveArchiveRestoreParallel",
+			yaml: "rollouts:\n  archiveRestoreParallel:\n    default: 4\n    rules:\n      - name: bad-parallel\n        matchNamespaces: [\"canary-*\"]\n        value: 0\n",
+		},
+		{
+			name: "NegativeArchiveAfterSuspended",
+			yaml: "rollouts:\n  archiveAfterSuspended:\n    default: -1h\n",
+		},
 	}
 
 	for _, tc := range cases {
@@ -404,6 +416,72 @@ rollouts:
 		assert.Equal(t, "Filesystem", legacyDec.HomeVolumeMode.Value)
 		assert.True(t, legacyDec.HomeVolumeMode.IsDefault())
 	})
+}
+
+func TestRolloutDockerAndArchiveFlags(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+rollouts:
+  dockerDinDImage:
+    rules:
+      - name: dind-next
+        matchNamespaces: ["canary-*"]
+        value: docker:29-dind
+  dockerStorageVolumeMode:
+    default: filesystem
+    rules:
+      - name: docker-block
+        matchNamespaces: ["canary-*"]
+        value: block
+  archiveKopiaImage:
+    rules:
+      - name: kopia-next
+        matchNamespaces: ["canary-*"]
+        value: registry.example.com/kopia:next
+  archiveRestoreParallel:
+    default: 4
+    rules:
+      - name: fast-restore
+        matchNamespaces: ["canary-*"]
+        value: 12
+  archiveAfterSuspended:
+    default: 24h
+    rules:
+      - name: quick-archive
+        matchNamespaces: ["canary-*"]
+        value: 2h
+`)
+
+	store, err := NewStore(ManagerConfig{}, raw, "rv-1")
+	require.NoError(t, err)
+
+	cfg := store.Current().Config
+
+	canaryCfg, canaryDec := cfg.ResolveForWorkspace(EvalContext{Namespace: "canary-1", Name: "ws-canary"})
+	prodCfg, prodDec := cfg.ResolveForWorkspace(EvalContext{Namespace: "prod-1", Name: "ws-prod"})
+
+	assert.Equal(t, "docker:29-dind", canaryCfg.Docker.DinDImage)
+	assert.Equal(t, DockerStorageVolumeModeBlock, canaryCfg.Docker.StorageVolumeMode)
+	assert.Equal(t, "registry.example.com/kopia:next", canaryCfg.StorageArchive.KopiaImage)
+	require.NotNil(t, canaryCfg.StorageArchive.RestoreParallel)
+	assert.Equal(t, 12, *canaryCfg.StorageArchive.RestoreParallel)
+	require.NotNil(t, canaryCfg.StorageArchive.AfterSuspended)
+	assert.Equal(t, 2*time.Hour, canaryCfg.StorageArchive.AfterSuspended.Duration)
+	assert.Equal(t, "dind-next", canaryDec.ActiveDecisions[string(RolloutFlagDockerDinDImage)])
+	assert.Equal(t, "docker-block=block", canaryDec.ActiveDecisions[string(RolloutFlagDockerStorageVolumeMode)])
+	assert.Equal(t, "kopia-next", canaryDec.ActiveDecisions[string(RolloutFlagArchiveKopiaImage)])
+	assert.Equal(t, "fast-restore=12", canaryDec.ActiveDecisions[string(RolloutFlagArchiveRestoreParallel)])
+	assert.Equal(t, "quick-archive=2h0m0s", canaryDec.ActiveDecisions[string(RolloutFlagArchiveAfterSuspended)])
+
+	assert.Equal(t, DefaultDockerDinDImage, prodCfg.Docker.DinDImage)
+	assert.Equal(t, DockerStorageVolumeModeFilesystem, prodCfg.Docker.StorageVolumeMode)
+	require.NotNil(t, prodCfg.StorageArchive.RestoreParallel)
+	assert.Equal(t, 4, *prodCfg.StorageArchive.RestoreParallel)
+	require.NotNil(t, prodCfg.StorageArchive.AfterSuspended)
+	assert.Equal(t, 24*time.Hour, prodCfg.StorageArchive.AfterSuspended.Duration)
+	assert.Empty(t, prodDec.ActiveDecisions)
 }
 
 //nolint:paralleltest // uses goleak.VerifyNone which requires exclusive process goroutine visibility

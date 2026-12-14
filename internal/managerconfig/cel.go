@@ -144,6 +144,11 @@ func (c *RolloutsConfig) compile() error {
 		compileRolloutRules(c.RunnerImage),
 		compileRolloutRules(c.RCKubeImage),
 		compileRolloutRules(c.LXCFSDir),
+		compileRolloutRules(c.DockerDinDImage),
+		compileRolloutRules(c.DockerStorageVolumeMode),
+		compileRolloutRules(c.ArchiveKopiaImage),
+		compileRolloutRules(c.ArchiveRestoreParallel),
+		compileRolloutRules(c.ArchiveAfterSuspended),
 	)
 	if err != nil {
 		return err

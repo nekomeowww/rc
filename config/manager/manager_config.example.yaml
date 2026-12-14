@@ -45,6 +45,24 @@ data:
             percentage: 10
             bucketBy: namespace
             value: Block
+      dockerStorageVolumeMode:
+        default: filesystem
+        rules:
+          - name: canary-docker-block
+            matchNamespaces: ["canary-*"]
+            value: block
+      archiveRestoreParallel:
+        default: 4
+        rules:
+          - name: fast-restore-canary
+            matchNamespaces: ["canary-*"]
+            value: 8
+      archiveAfterSuspended:
+        default: 24h
+        rules:
+          - name: aggressive-archive-dev
+            matchNamespaces: ["dev-*"]
+            value: 2h
       features:
         dockerLazy:
           default: false

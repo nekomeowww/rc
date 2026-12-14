@@ -31,6 +31,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -50,6 +51,19 @@ const (
 	// Linux Workspace Pods. An empty value disables LXCFS mounts (for example
 	// on MicroVM RuntimeClasses such as Kata).
 	RolloutFlagLXCFSDir RolloutFlagKey = "lxcfsDir"
+	// RolloutFlagDockerDinDImage controls the Docker-in-Docker sidecar image.
+	RolloutFlagDockerDinDImage RolloutFlagKey = "dockerDinDImage"
+	// RolloutFlagDockerStorageVolumeMode controls whether Docker storage uses
+	// "filesystem" or "block".
+	RolloutFlagDockerStorageVolumeMode RolloutFlagKey = "dockerStorageVolumeMode"
+	// RolloutFlagArchiveKopiaImage controls the Kopia image used for home
+	// volume snapshot archive and restore Jobs.
+	RolloutFlagArchiveKopiaImage RolloutFlagKey = "archiveKopiaImage"
+	// RolloutFlagArchiveRestoreParallel controls Kopia restore parallelism.
+	RolloutFlagArchiveRestoreParallel RolloutFlagKey = "archiveRestoreParallel"
+	// RolloutFlagArchiveAfterSuspended controls the default idle delay after
+	// suspend before archiving a Workspace home volume.
+	RolloutFlagArchiveAfterSuspended RolloutFlagKey = "archiveAfterSuspended"
 	// RolloutFeatureDockerLazy is the boolean feature flag key under
 	// rollouts.features for lazy Docker sidecar startup.
 	RolloutFeatureDockerLazy RolloutFlagKey = "dockerLazy"
@@ -185,11 +199,16 @@ type RolloutSpec[T any] struct {
 // RolloutsConfig configures cohort-targeted and percentage-based progressive
 // rollouts inside config.rc.ayaka.io/v1alpha1.
 type RolloutsConfig struct {
-	HomeVolumeMode *RolloutSpec[string]         `json:"homeVolumeMode,omitempty"`
-	RunnerImage    *RolloutSpec[string]         `json:"runnerImage,omitempty"`
-	RCKubeImage    *RolloutSpec[string]         `json:"rcKubeImage,omitempty"`
-	LXCFSDir       *RolloutSpec[string]         `json:"lxcfsDir,omitempty"`
-	Features       map[string]RolloutSpec[bool] `json:"features,omitempty"`
+	HomeVolumeMode          *RolloutSpec[string]          `json:"homeVolumeMode,omitempty"`
+	RunnerImage             *RolloutSpec[string]          `json:"runnerImage,omitempty"`
+	RCKubeImage             *RolloutSpec[string]          `json:"rcKubeImage,omitempty"`
+	LXCFSDir                *RolloutSpec[string]          `json:"lxcfsDir,omitempty"`
+	DockerDinDImage         *RolloutSpec[string]          `json:"dockerDinDImage,omitempty"`
+	DockerStorageVolumeMode *RolloutSpec[string]          `json:"dockerStorageVolumeMode,omitempty"`
+	ArchiveKopiaImage       *RolloutSpec[string]          `json:"archiveKopiaImage,omitempty"`
+	ArchiveRestoreParallel  *RolloutSpec[int]             `json:"archiveRestoreParallel,omitempty"`
+	ArchiveAfterSuspended   *RolloutSpec[metav1.Duration] `json:"archiveAfterSuspended,omitempty"`
+	Features                map[string]RolloutSpec[bool]  `json:"features,omitempty"`
 }
 
 // RolloutEvaluator is the narrow evaluation seam used by controllers so an
@@ -209,13 +228,18 @@ type RolloutEvaluation struct {
 
 // ResolvedRollouts captures all rollout decisions evaluated for one Workspace.
 type ResolvedRollouts struct {
-	HomeVolumeMode  Decision[string]
-	RunnerImage     Decision[string]
-	RCKubeImage     Decision[string]
-	LXCFSDir        Decision[string]
-	DockerLazy      Decision[bool]
-	ActiveDecisions map[string]string
-	Evaluations     []RolloutEvaluation
+	HomeVolumeMode          Decision[string]
+	RunnerImage             Decision[string]
+	RCKubeImage             Decision[string]
+	LXCFSDir                Decision[string]
+	DockerDinDImage         Decision[string]
+	DockerStorageVolumeMode Decision[string]
+	ArchiveKopiaImage       Decision[string]
+	ArchiveRestoreParallel  Decision[int]
+	ArchiveAfterSuspended   Decision[metav1.Duration]
+	DockerLazy              Decision[bool]
+	ActiveDecisions         map[string]string
+	Evaluations             []RolloutEvaluation
 }
 
 // RecordMetrics emits OTel evaluation counters for every configured rollout
@@ -386,8 +410,14 @@ func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, c
 	case RolloutFlagLXCFSDir:
 		spec = c.Rollouts.LXCFSDir
 		allowEmpty = true
-	case RolloutFeatureDockerLazy:
-		// Boolean feature flag; evaluated via EvaluateBool.
+	case RolloutFlagDockerDinDImage:
+		spec = c.Rollouts.DockerDinDImage
+	case RolloutFlagDockerStorageVolumeMode:
+		spec = c.Rollouts.DockerStorageVolumeMode
+	case RolloutFlagArchiveKopiaImage:
+		spec = c.Rollouts.ArchiveKopiaImage
+	case RolloutFlagArchiveRestoreParallel, RolloutFlagArchiveAfterSuspended, RolloutFeatureDockerLazy:
+		// Non-string rollout flags; evaluated via typed helpers.
 	}
 
 	if spec == nil {
@@ -415,111 +445,184 @@ func (c ManagerConfig) EvaluateBool(flagKey RolloutFlagKey, fallback bool, ctx E
 	return spec.Evaluate(FeatureFlagKey(flagKey), ctx)
 }
 
+type rolloutRecorder struct {
+	active      map[string]string
+	evaluations []RolloutEvaluation
+}
+
+func (r *rolloutRecorder) record(flag, rule, variant string, isDefault, includeValue bool) {
+	r.evaluations = append(r.evaluations, RolloutEvaluation{
+		Flag:    flag,
+		Rule:    rule,
+		Variant: variant,
+	})
+
+	if isDefault || variant == "" {
+		return
+	}
+
+	if r.active == nil {
+		r.active = make(map[string]string)
+	}
+
+	if includeValue {
+		r.active[flag] = formatRuleValue(rule, variant)
+		return
+	}
+
+	r.active[flag] = rule
+}
+
 // ResolveForWorkspace evaluates all configured rollouts for a single Workspace
 // and returns the effective ManagerConfig (for computing per-Workspace
 // RuntimeConfigHash) together with the evaluated decisions and metric records.
 func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, ResolvedRollouts) {
 	effective := cloneConfig(c)
 
-	homeVolumeMode := c.EvaluateString(RolloutFlagHomeVolumeMode, "", ctx)
-	runnerImage := c.EvaluateString(RolloutFlagRunnerImage, effective.Runtime.RunnerImage, ctx)
-	rcKubeImage := c.EvaluateString(RolloutFlagRCKubeImage, effective.Runtime.RCKubeImage, ctx)
-	lxcfsDir := c.EvaluateString(RolloutFlagLXCFSDir, effective.Runtime.LXCFSDir, ctx)
+	var rec rolloutRecorder
 
-	defaultDockerLazy := false
-	if effective.Docker.Lazy != nil {
-		defaultDockerLazy = *effective.Docker.Lazy
+	homeVolumeMode := c.EvaluateString(RolloutFlagHomeVolumeMode, "", ctx)
+	if c.Rollouts.HomeVolumeMode != nil {
+		rec.record(string(RolloutFlagHomeVolumeMode), homeVolumeMode.MatchedRule, homeVolumeMode.Value, homeVolumeMode.IsDefault(), true)
 	}
 
-	dockerLazy := c.EvaluateBool(RolloutFeatureDockerLazy, defaultDockerLazy, ctx)
-
+	runnerImage := c.EvaluateString(RolloutFlagRunnerImage, effective.Runtime.RunnerImage, ctx)
 	if runnerImage.Value != "" {
 		effective.Runtime.RunnerImage = runnerImage.Value
 	}
 
+	if c.Rollouts.RunnerImage != nil {
+		rec.record(string(RolloutFlagRunnerImage), runnerImage.MatchedRule, runnerImage.Value, runnerImage.IsDefault(), false)
+	}
+
+	rcKubeImage := c.EvaluateString(RolloutFlagRCKubeImage, effective.Runtime.RCKubeImage, ctx)
 	if rcKubeImage.Value != "" {
 		effective.Runtime.RCKubeImage = rcKubeImage.Value
 	}
 
+	if c.Rollouts.RCKubeImage != nil {
+		rec.record(string(RolloutFlagRCKubeImage), rcKubeImage.MatchedRule, rcKubeImage.Value, rcKubeImage.IsDefault(), false)
+	}
+
+	lxcfsDir := c.EvaluateString(RolloutFlagLXCFSDir, effective.Runtime.LXCFSDir, ctx)
 	if c.Rollouts.LXCFSDir != nil {
 		effective.Runtime.LXCFSDir = lxcfsDir.Value
-	}
-
-	_, dockerLazyConfigured := c.Rollouts.Features[string(RolloutFeatureDockerLazy)]
-	if dockerLazyConfigured {
-		lazy := dockerLazy.Value
-		effective.Docker.Lazy = &lazy
-	}
-
-	active := make(map[string]string)
-
-	var evaluations []RolloutEvaluation
-
-	if c.Rollouts.HomeVolumeMode != nil {
-		flag := string(RolloutFlagHomeVolumeMode)
-		evaluations = append(evaluations, RolloutEvaluation{Flag: flag, Rule: homeVolumeMode.MatchedRule, Variant: homeVolumeMode.Value})
-
-		if !homeVolumeMode.IsDefault() && homeVolumeMode.Value != "" {
-			active[flag] = formatRuleValue(homeVolumeMode.MatchedRule, homeVolumeMode.Value)
-		}
-	}
-
-	if c.Rollouts.RunnerImage != nil {
-		flag := string(RolloutFlagRunnerImage)
-		evaluations = append(evaluations, RolloutEvaluation{Flag: flag, Rule: runnerImage.MatchedRule, Variant: runnerImage.Value})
-
-		if !runnerImage.IsDefault() && runnerImage.Value != "" {
-			active[flag] = runnerImage.MatchedRule
-		}
-	}
-
-	if c.Rollouts.RCKubeImage != nil {
-		flag := string(RolloutFlagRCKubeImage)
-		evaluations = append(evaluations, RolloutEvaluation{Flag: flag, Rule: rcKubeImage.MatchedRule, Variant: rcKubeImage.Value})
-
-		if !rcKubeImage.IsDefault() && rcKubeImage.Value != "" {
-			active[flag] = rcKubeImage.MatchedRule
-		}
-	}
-
-	if c.Rollouts.LXCFSDir != nil {
-		flag := string(RolloutFlagLXCFSDir)
 
 		variant := lxcfsDir.Value
 		if variant == "" {
 			variant = "disabled"
 		}
 
-		evaluations = append(evaluations, RolloutEvaluation{Flag: flag, Rule: lxcfsDir.MatchedRule, Variant: variant})
-
-		if !lxcfsDir.IsDefault() {
-			active[flag] = formatRuleValue(lxcfsDir.MatchedRule, variant)
-		}
+		rec.record(string(RolloutFlagLXCFSDir), lxcfsDir.MatchedRule, variant, lxcfsDir.IsDefault(), true)
 	}
 
-	if dockerLazyConfigured {
-		flag := FeatureFlagKey(RolloutFeatureDockerLazy)
-		variant := strconv.FormatBool(dockerLazy.Value)
-		evaluations = append(evaluations, RolloutEvaluation{Flag: flag, Rule: dockerLazy.MatchedRule, Variant: variant})
-
-		if !dockerLazy.IsDefault() {
-			active[flag] = formatRuleValue(dockerLazy.MatchedRule, variant)
-		}
-	}
-
-	if len(active) == 0 {
-		active = nil
-	}
+	dockerDinDImage, dockerStorageVolumeMode, dockerLazy := c.resolveDockerRollouts(&effective.Docker, ctx, &rec)
+	archiveKopiaImage, archiveRestoreParallel, archiveAfterSuspended := c.resolveArchiveRollouts(&effective.StorageArchive, ctx, &rec)
 
 	return effective, ResolvedRollouts{
-		HomeVolumeMode:  homeVolumeMode,
-		RunnerImage:     runnerImage,
-		RCKubeImage:     rcKubeImage,
-		LXCFSDir:        lxcfsDir,
-		DockerLazy:      dockerLazy,
-		ActiveDecisions: active,
-		Evaluations:     evaluations,
+		HomeVolumeMode:          homeVolumeMode,
+		RunnerImage:             runnerImage,
+		RCKubeImage:             rcKubeImage,
+		LXCFSDir:                lxcfsDir,
+		DockerDinDImage:         dockerDinDImage,
+		DockerStorageVolumeMode: dockerStorageVolumeMode,
+		ArchiveKopiaImage:       archiveKopiaImage,
+		ArchiveRestoreParallel:  archiveRestoreParallel,
+		ArchiveAfterSuspended:   archiveAfterSuspended,
+		DockerLazy:              dockerLazy,
+		ActiveDecisions:         rec.active,
+		Evaluations:             rec.evaluations,
 	}
+}
+
+func (c ManagerConfig) resolveDockerRollouts(
+	dst *DockerConfig,
+	ctx EvalContext,
+	rec *rolloutRecorder,
+) (Decision[string], Decision[string], Decision[bool]) {
+	dindImage := c.EvaluateString(RolloutFlagDockerDinDImage, dst.DinDImage, ctx)
+	if dindImage.Value != "" {
+		dst.DinDImage = dindImage.Value
+	}
+
+	if c.Rollouts.DockerDinDImage != nil {
+		rec.record(string(RolloutFlagDockerDinDImage), dindImage.MatchedRule, dindImage.Value, dindImage.IsDefault(), false)
+	}
+
+	storageMode := c.EvaluateString(RolloutFlagDockerStorageVolumeMode, dst.StorageVolumeMode, ctx)
+	if storageMode.Value != "" {
+		dst.StorageVolumeMode = storageMode.Value
+	}
+
+	if c.Rollouts.DockerStorageVolumeMode != nil {
+		rec.record(string(RolloutFlagDockerStorageVolumeMode), storageMode.MatchedRule, storageMode.Value, storageMode.IsDefault(), true)
+	}
+
+	defaultLazy := false
+	if dst.Lazy != nil {
+		defaultLazy = *dst.Lazy
+	}
+
+	dockerLazy := c.EvaluateBool(RolloutFeatureDockerLazy, defaultLazy, ctx)
+	if _, configured := c.Rollouts.Features[string(RolloutFeatureDockerLazy)]; configured {
+		lazy := dockerLazy.Value
+		dst.Lazy = &lazy
+
+		rec.record(FeatureFlagKey(RolloutFeatureDockerLazy), dockerLazy.MatchedRule, strconv.FormatBool(dockerLazy.Value), dockerLazy.IsDefault(), true)
+	}
+
+	return dindImage, storageMode, dockerLazy
+}
+
+func (c ManagerConfig) resolveArchiveRollouts(
+	dst *StorageArchiveConfig,
+	ctx EvalContext,
+	rec *rolloutRecorder,
+) (Decision[string], Decision[int], Decision[metav1.Duration]) {
+	kopiaImage := c.EvaluateString(RolloutFlagArchiveKopiaImage, dst.KopiaImage, ctx)
+	if kopiaImage.Value != "" {
+		dst.KopiaImage = kopiaImage.Value
+	}
+
+	if c.Rollouts.ArchiveKopiaImage != nil {
+		rec.record(string(RolloutFlagArchiveKopiaImage), kopiaImage.MatchedRule, kopiaImage.Value, kopiaImage.IsDefault(), false)
+	}
+
+	defaultParallel := 0
+	if dst.RestoreParallel != nil {
+		defaultParallel = *dst.RestoreParallel
+	}
+
+	restoreParallel := Decision[int]{Value: defaultParallel, MatchedRule: rolloutRuleDefault, Bucket: -1}
+	if c.Rollouts.ArchiveRestoreParallel != nil {
+		restoreParallel = c.Rollouts.ArchiveRestoreParallel.Evaluate(string(RolloutFlagArchiveRestoreParallel), ctx)
+		if restoreParallel.Value <= 0 {
+			restoreParallel.Value = defaultParallel
+		}
+
+		if restoreParallel.Value > 0 {
+			val := restoreParallel.Value
+			dst.RestoreParallel = &val
+		}
+
+		rec.record(string(RolloutFlagArchiveRestoreParallel), restoreParallel.MatchedRule, strconv.Itoa(restoreParallel.Value), restoreParallel.IsDefault(), true)
+	}
+
+	var defaultAfter metav1.Duration
+	if dst.AfterSuspended != nil {
+		defaultAfter = *dst.AfterSuspended
+	}
+
+	afterSuspended := Decision[metav1.Duration]{Value: defaultAfter, MatchedRule: rolloutRuleDefault, Bucket: -1}
+	if c.Rollouts.ArchiveAfterSuspended != nil {
+		afterSuspended = c.Rollouts.ArchiveAfterSuspended.Evaluate(string(RolloutFlagArchiveAfterSuspended), ctx)
+		val := afterSuspended.Value
+		dst.AfterSuspended = &val
+
+		rec.record(string(RolloutFlagArchiveAfterSuspended), afterSuspended.MatchedRule, afterSuspended.Value.Duration.String(), afterSuspended.IsDefault(), true)
+	}
+
+	return kopiaImage, restoreParallel, afterSuspended
 }
 
 // RolloutsHash returns a deterministic short hash of the RolloutsConfig so the
@@ -570,6 +673,56 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 		}
 	}
 
+	if cfg.DockerDinDImage != nil {
+		errs = append(errs, validateNonEmptyStringRollout(cfg.DockerDinDImage, fldPath.Child("dockerDinDImage"))...)
+	}
+
+	if cfg.DockerStorageVolumeMode != nil {
+		dp := fldPath.Child("dockerStorageVolumeMode")
+		errs = append(errs, validateNonEmptyStringRollout(cfg.DockerStorageVolumeMode, dp)...)
+		errs = append(errs, validateDockerVolumeModeValue(dp.Child("default"), cfg.DockerStorageVolumeMode.Default)...)
+
+		for i, r := range cfg.DockerStorageVolumeMode.Rules {
+			if strings.TrimSpace(r.Value) != "" {
+				errs = append(errs, validateDockerVolumeModeValue(dp.Child("rules").Index(i).Child("value"), r.Value)...)
+			}
+		}
+	}
+
+	if cfg.ArchiveKopiaImage != nil {
+		errs = append(errs, validateNonEmptyStringRollout(cfg.ArchiveKopiaImage, fldPath.Child("archiveKopiaImage"))...)
+	}
+
+	if cfg.ArchiveRestoreParallel != nil {
+		ap := fldPath.Child("archiveRestoreParallel")
+		errs = append(errs, cfg.ArchiveRestoreParallel.Validate(ap)...)
+
+		if cfg.ArchiveRestoreParallel.Default < 0 {
+			errs = append(errs, field.Invalid(ap.Child("default"), cfg.ArchiveRestoreParallel.Default, "must be non-negative"))
+		}
+
+		for i, r := range cfg.ArchiveRestoreParallel.Rules {
+			if r.Value <= 0 {
+				errs = append(errs, field.Invalid(ap.Child("rules").Index(i).Child("value"), r.Value, "must be positive"))
+			}
+		}
+	}
+
+	if cfg.ArchiveAfterSuspended != nil {
+		sp := fldPath.Child("archiveAfterSuspended")
+		errs = append(errs, cfg.ArchiveAfterSuspended.Validate(sp)...)
+
+		if cfg.ArchiveAfterSuspended.Default.Duration < 0 {
+			errs = append(errs, field.Invalid(sp.Child("default"), cfg.ArchiveAfterSuspended.Default.Duration.String(), "must be non-negative"))
+		}
+
+		for i, r := range cfg.ArchiveAfterSuspended.Rules {
+			if r.Value.Duration < 0 {
+				errs = append(errs, field.Invalid(sp.Child("rules").Index(i).Child("value"), r.Value.Duration.String(), "must be non-negative"))
+			}
+		}
+	}
+
 	if len(cfg.Features) > 0 {
 		fp := fldPath.Child("features")
 
@@ -596,6 +749,21 @@ func validateNonEmptyStringRollout(spec *RolloutSpec[string], fldPath *field.Pat
 	}
 
 	return errs
+}
+
+func validateDockerVolumeModeValue(fldPath *field.Path, value string) field.ErrorList {
+	if value == "" ||
+		value == DockerStorageVolumeModeFilesystem ||
+		value == DockerStorageVolumeModeBlock {
+		return nil
+	}
+
+	return field.ErrorList{
+		field.NotSupported(fldPath, value, []string{
+			DockerStorageVolumeModeFilesystem,
+			DockerStorageVolumeModeBlock,
+		}),
+	}
 }
 
 func validateVolumeModeValue(p *field.Path, value string) field.ErrorList {
@@ -636,6 +804,31 @@ func cloneRollouts(in RolloutsConfig) RolloutsConfig {
 		out.LXCFSDir = &cp
 	}
 
+	if in.DockerDinDImage != nil {
+		cp := in.DockerDinDImage.Clone()
+		out.DockerDinDImage = &cp
+	}
+
+	if in.DockerStorageVolumeMode != nil {
+		cp := in.DockerStorageVolumeMode.Clone()
+		out.DockerStorageVolumeMode = &cp
+	}
+
+	if in.ArchiveKopiaImage != nil {
+		cp := in.ArchiveKopiaImage.Clone()
+		out.ArchiveKopiaImage = &cp
+	}
+
+	if in.ArchiveRestoreParallel != nil {
+		cp := in.ArchiveRestoreParallel.Clone()
+		out.ArchiveRestoreParallel = &cp
+	}
+
+	if in.ArchiveAfterSuspended != nil {
+		cp := in.ArchiveAfterSuspended.Clone()
+		out.ArchiveAfterSuspended = &cp
+	}
+
 	if len(in.Features) > 0 {
 		out.Features = make(map[string]RolloutSpec[bool], len(in.Features))
 		for k, v := range in.Features {
@@ -665,6 +858,31 @@ func mergeRollouts(dst *RolloutsConfig, src RolloutsConfig) {
 	if src.LXCFSDir != nil {
 		cp := src.LXCFSDir.Clone()
 		dst.LXCFSDir = &cp
+	}
+
+	if src.DockerDinDImage != nil {
+		cp := src.DockerDinDImage.Clone()
+		dst.DockerDinDImage = &cp
+	}
+
+	if src.DockerStorageVolumeMode != nil {
+		cp := src.DockerStorageVolumeMode.Clone()
+		dst.DockerStorageVolumeMode = &cp
+	}
+
+	if src.ArchiveKopiaImage != nil {
+		cp := src.ArchiveKopiaImage.Clone()
+		dst.ArchiveKopiaImage = &cp
+	}
+
+	if src.ArchiveRestoreParallel != nil {
+		cp := src.ArchiveRestoreParallel.Clone()
+		dst.ArchiveRestoreParallel = &cp
+	}
+
+	if src.ArchiveAfterSuspended != nil {
+		cp := src.ArchiveAfterSuspended.Clone()
+		dst.ArchiveAfterSuspended = &cp
 	}
 
 	if len(src.Features) > 0 {

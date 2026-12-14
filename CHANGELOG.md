@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.49.0](https://github.com/nekomeowww/rc/compare/v0.48.0...v0.49.0) (2026-12-14)
+
+
+### Features
+
+* **manager:** harden ConfigMap hot reload and add progressive rollouts ([#397](https://github.com/nekomeowww/rc/issues/397)) ([8c17514](https://github.com/nekomeowww/rc/commit/8c17514f1bb9aa3b0062f1eee53e6e037007c972))
+
 ## [0.48.0](https://github.com/nekomeowww/rc/compare/v0.47.0...v0.48.0) (2026-12-14)
 
 

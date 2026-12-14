@@ -1,4 +1,4 @@
-//go:build linux
+//go:build unix
 
 /*
 Copyright 2026.
@@ -20,26 +20,15 @@ package blockdev
 
 import (
 	"fmt"
-	"os"
 
-	"golang.org/x/sys/unix"
+	"github.com/siderolabs/go-blockdevice/v2/blkid"
 )
 
-// blockDeviceSizeBytes returns the raw size in bytes of devicePath via
-// BLKGETSIZE64 so PrepareExt4 can skip invoking resize2fs when the ext4
-// filesystem already fills the block device.
-func blockDeviceSizeBytes(devicePath string) (uint64, error) {
-	f, err := os.Open(devicePath)
+func probeBlockDevice(devicePath string) (*blkid.Info, error) {
+	info, err := blkid.ProbePath(devicePath, blkid.WithSkipLocking(true))
 	if err != nil {
-		return 0, fmt.Errorf("open block device %s: %w", devicePath, err)
+		return nil, fmt.Errorf("probe block device %s: %w", devicePath, err)
 	}
 
-	defer func() { _ = f.Close() }()
-
-	size, err := unix.IoctlGetUint64(int(f.Fd()), unix.BLKGETSIZE64)
-	if err != nil {
-		return 0, fmt.Errorf("BLKGETSIZE64 %s: %w", devicePath, err)
-	}
-
-	return size, nil
+	return info, nil
 }

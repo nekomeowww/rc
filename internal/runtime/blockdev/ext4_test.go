@@ -2,8 +2,8 @@ package blockdev
 
 import (
 	"context"
-	"encoding/binary"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -41,62 +41,45 @@ func TestPrepareExt4RejectsEmptyPaths(t *testing.T) {
 	require.EqualError(t, err, "device path and mount path must be set")
 }
 
-func TestParseExt4SuperblockSizeBytes(t *testing.T) {
+func TestExt4NeedsResize(t *testing.T) {
 	t.Parallel()
 
-	t.Run("Valid32BitSuperblock", func(t *testing.T) {
+	t.Run("defaults to true when device path cannot be probed", func(t *testing.T) {
 		t.Parallel()
 
-		sb := make([]byte, ext4SuperblockSize)
-		binary.LittleEndian.PutUint16(sb[0x38:0x3A], ext4SuperblockMagic)
-		binary.LittleEndian.PutUint32(sb[0x18:0x1C], 2)       // 4096-byte blocks
-		binary.LittleEndian.PutUint32(sb[0x04:0x08], 2621440) // 10 GiB
-
-		fsBytes, blockSize, err := parseExt4SuperblockSizeBytes(sb)
-		require.NoError(t, err)
-		assert.Equal(t, uint64(4096), blockSize)
-		assert.Equal(t, uint64(10<<30), fsBytes)
+		assert.True(t, ext4NeedsResize(filepath.Join(t.TempDir(), "missing.img")))
 	})
 
-	t.Run("Valid64BitSuperblock", func(t *testing.T) {
+	t.Run("defaults to true for unformatted image", func(t *testing.T) {
 		t.Parallel()
 
-		sb := make([]byte, ext4SuperblockSize)
-		binary.LittleEndian.PutUint16(sb[0x38:0x3A], ext4SuperblockMagic)
-		binary.LittleEndian.PutUint32(sb[0x18:0x1C], 2) // 4096-byte blocks
-		binary.LittleEndian.PutUint32(sb[0x60:0x64], ext4FeatureIncompat64Bit)
-		binary.LittleEndian.PutUint32(sb[0x04:0x08], 0)
-		binary.LittleEndian.PutUint32(sb[0x150:0x154], 1) // 2^32 blocks * 4096 = 16 TiB
+		imgPath := filepath.Join(t.TempDir(), "blank.img")
+		require.NoError(t, os.WriteFile(imgPath, make([]byte, 64<<10), 0o600))
 
-		fsBytes, blockSize, err := parseExt4SuperblockSizeBytes(sb)
-		require.NoError(t, err)
-		assert.Equal(t, uint64(4096), blockSize)
-		assert.Equal(t, uint64(1<<32)*4096, fsBytes)
+		assert.True(t, ext4NeedsResize(imgPath))
 	})
 
-	t.Run("InvalidMagic", func(t *testing.T) {
+	t.Run("detects unchanged and expanded ext4 image", func(t *testing.T) {
 		t.Parallel()
 
-		sb := make([]byte, ext4SuperblockSize)
-		_, _, err := parseExt4SuperblockSizeBytes(sb)
-		require.Error(t, err)
-	})
-
-	t.Run("ReadsFromImageFileOffset1024", func(t *testing.T) {
-		t.Parallel()
+		mkfsPath, err := exec.LookPath("mkfs.ext4")
+		if err != nil {
+			t.Skip("mkfs.ext4 not available in PATH")
+		}
 
 		imgPath := filepath.Join(t.TempDir(), "disk.img")
-		buf := make([]byte, ext4SuperblockOffset+ext4SuperblockSize)
-		sb := buf[ext4SuperblockOffset:]
-		binary.LittleEndian.PutUint16(sb[0x38:0x3A], ext4SuperblockMagic)
-		binary.LittleEndian.PutUint32(sb[0x18:0x1C], 2)
-		binary.LittleEndian.PutUint32(sb[0x04:0x08], 1310720) // 5 GiB
-		require.NoError(t, os.WriteFile(imgPath, buf, 0o600))
-
-		fsBytes, blockSize, err := readExt4SuperblockSizeBytes(imgPath)
+		f, err := os.Create(imgPath)
 		require.NoError(t, err)
-		assert.Equal(t, uint64(4096), blockSize)
-		assert.Equal(t, uint64(5<<30), fsBytes)
+		require.NoError(t, f.Truncate(16<<20))
+		require.NoError(t, f.Close())
+
+		out, err := exec.CommandContext(context.Background(), mkfsPath, "-F", "-q", imgPath).CombinedOutput()
+		require.NoError(t, err, "mkfs.ext4 output: %s", string(out))
+
+		assert.False(t, ext4NeedsResize(imgPath), "freshly formatted image matching device size should skip resize2fs")
+
+		require.NoError(t, os.Truncate(imgPath, 32<<20))
+		assert.True(t, ext4NeedsResize(imgPath), "expanded image should trigger resize2fs")
 	})
 }
 

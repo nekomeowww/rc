@@ -37,12 +37,22 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
+const (
+	testNSProd             = "prod-1"
+	testNSCanary           = "canary-1"
+	testNSTenant           = "tenant-1"
+	testWSFirst            = "ws-1"
+	testRuntimeClassKata   = "kata-clh-runtime-rs"
+	testRuntimeClassGVisor = "gvisor"
+)
+
 func TestRolloutDeterministicMonotonicBucketing(t *testing.T) {
 	t.Parallel()
 
 	evalAt := func(pct int) map[string]bool {
+		defaultFS := string(corev1.PersistentVolumeFilesystem)
 		spec := RolloutSpec[string]{
-			Default: string(corev1.PersistentVolumeFilesystem),
+			Default: &defaultFS,
 			Rules: []RolloutRule[string]{
 				{
 					Name:       "gradual",
@@ -105,12 +115,12 @@ func TestRolloutCohortTargetingAndBucketKeys(t *testing.T) {
 	const (
 		modeBlock = string(corev1.PersistentVolumeBlock)
 		modeFS    = string(corev1.PersistentVolumeFilesystem)
-		prodNS    = "prod-1"
 	)
 
 	pct100 := 100
+	defaultFS := modeFS
 	spec := RolloutSpec[string]{
-		Default: modeFS,
+		Default: &defaultFS,
 		Rules: []RolloutRule[string]{
 			{
 				Name:            "canary-ns",
@@ -135,7 +145,7 @@ func TestRolloutCohortTargetingAndBucketKeys(t *testing.T) {
 	t.Run("NamespaceGlobMatch", func(t *testing.T) {
 		t.Parallel()
 
-		d := spec.Evaluate(string(RolloutFlagHomeVolumeMode), EvalContext{Namespace: "canary-team-1", Name: "ws-1"})
+		d := spec.Evaluate(string(RolloutFlagHomeVolumeMode), EvalContext{Namespace: "canary-team-1", Name: testWSFirst})
 		assert.Equal(t, modeBlock, d.Value)
 		assert.Equal(t, "canary-ns", d.MatchedRule)
 		assert.Equal(t, -1, d.Bucket)
@@ -145,7 +155,7 @@ func TestRolloutCohortTargetingAndBucketKeys(t *testing.T) {
 		t.Parallel()
 
 		d := spec.Evaluate(string(RolloutFlagHomeVolumeMode), EvalContext{
-			Namespace: prodNS,
+			Namespace: testNSProd,
 			Name:      "ws-2",
 			Labels:    map[string]string{"rc.ayaka.io/storage-tier": "fast"},
 		})
@@ -157,7 +167,7 @@ func TestRolloutCohortTargetingAndBucketKeys(t *testing.T) {
 		t.Parallel()
 
 		d := spec.Evaluate(string(RolloutFlagHomeVolumeMode), EvalContext{
-			Namespace:   prodNS,
+			Namespace:   testNSProd,
 			Name:        "ws-3",
 			Labels:      map[string]string{"tenant": "acme"},
 			Annotations: map[string]string{"rc.ayaka.io/canary": "true"},
@@ -171,7 +181,7 @@ func TestRolloutCohortTargetingAndBucketKeys(t *testing.T) {
 	t.Run("FallbackDefault", func(t *testing.T) {
 		t.Parallel()
 
-		d := spec.Evaluate(string(RolloutFlagHomeVolumeMode), EvalContext{Namespace: prodNS, Name: "ws-4"})
+		d := spec.Evaluate(string(RolloutFlagHomeVolumeMode), EvalContext{Namespace: testNSProd, Name: "ws-4"})
 		assert.Equal(t, modeFS, d.Value)
 		assert.True(t, d.IsDefault())
 	})
@@ -282,8 +292,8 @@ rollouts:
 
 	baseCfg := store.Current().Config
 
-	canaryCfg, canaryDecisions := baseCfg.ResolveForWorkspace(EvalContext{Namespace: "canary-1", Name: "ws-1", UID: "u1"})
-	prodCfg, prodDecisions := baseCfg.ResolveForWorkspace(EvalContext{Namespace: "prod-1", Name: "ws-2", UID: "u2"})
+	canaryCfg, canaryDecisions := baseCfg.ResolveForWorkspace(EvalContext{Namespace: testNSCanary, Name: testWSFirst, UID: "u1"})
+	prodCfg, prodDecisions := baseCfg.ResolveForWorkspace(EvalContext{Namespace: testNSProd, Name: "ws-2", UID: "u2"})
 
 	assert.Equal(t, "registry.example.com/rc/runner:canary", canaryCfg.Runtime.RunnerImage)
 	require.NotNil(t, canaryCfg.Docker.Lazy)
@@ -319,16 +329,16 @@ rollouts:
 	baseCfg := store.Current().Config
 
 	kataCfg, kataDecisions := baseCfg.ResolveForWorkspace(EvalContext{
-		Namespace:    "tenant-1",
+		Namespace:    testNSTenant,
 		Name:         "ws-kata",
 		UID:          "u-kata",
-		RuntimeClass: "kata-clh-runtime-rs",
+		RuntimeClass: testRuntimeClassKata,
 	})
 	gvisorCfg, gvisorDecisions := baseCfg.ResolveForWorkspace(EvalContext{
-		Namespace:    "tenant-1",
+		Namespace:    testNSTenant,
 		Name:         "ws-gvisor",
 		UID:          "u-gvisor",
-		RuntimeClass: "gvisor",
+		RuntimeClass: testRuntimeClassGVisor,
 	})
 
 	assert.Empty(t, kataCfg.Runtime.LXCFSDir, "matching kata-* rule must explicitly disable lxcfsDir")
@@ -366,18 +376,17 @@ rollouts:
 	cfg := store.Current().Config
 
 	const (
-		testNamespaceTenant = "tenant-1"
-		testTierFast        = "fast"
-		testBoolTrue        = "true"
+		testTierFast = "fast"
+		testBoolTrue = "true"
 	)
 
 	t.Run("MatchesRuntimeClassPrefix", func(t *testing.T) {
 		t.Parallel()
 
 		eff, dec := cfg.ResolveForWorkspace(EvalContext{
-			Namespace:    testNamespaceTenant,
+			Namespace:    testNSTenant,
 			Name:         "ws-cel-1",
-			RuntimeClass: "kata-clh-runtime-rs",
+			RuntimeClass: testRuntimeClassKata,
 		})
 		assert.Empty(t, eff.Runtime.LXCFSDir)
 		assert.Equal(t, "skip-vm-or-optout=disabled", dec.ActiveDecisions[string(RolloutFlagLXCFSDir)])
@@ -387,9 +396,9 @@ rollouts:
 		t.Parallel()
 
 		eff, dec := cfg.ResolveForWorkspace(EvalContext{
-			Namespace:    testNamespaceTenant,
+			Namespace:    testNSTenant,
 			Name:         "ws-cel-2",
-			RuntimeClass: "gvisor",
+			RuntimeClass: testRuntimeClassGVisor,
 			Labels:       map[string]string{"rc.ayaka.io/disable-lxcfs": testBoolTrue},
 		})
 		assert.Empty(t, eff.Runtime.LXCFSDir)
@@ -400,7 +409,7 @@ rollouts:
 		t.Parallel()
 
 		_, fastDec := cfg.ResolveForWorkspace(EvalContext{
-			Namespace: testNamespaceTenant,
+			Namespace: testNSTenant,
 			Name:      "ws-fast",
 			Labels:    map[string]string{"tier": testTierFast},
 		})
@@ -408,7 +417,7 @@ rollouts:
 		assert.Equal(t, "canary-and-cel", fastDec.HomeVolumeMode.MatchedRule)
 
 		_, legacyDec := cfg.ResolveForWorkspace(EvalContext{
-			Namespace:   testNamespaceTenant,
+			Namespace:   testNSTenant,
 			Name:        "ws-legacy",
 			Labels:      map[string]string{"tier": testTierFast},
 			Annotations: map[string]string{"legacy": testBoolTrue},
@@ -459,8 +468,8 @@ rollouts:
 
 	cfg := store.Current().Config
 
-	canaryCfg, canaryDec := cfg.ResolveForWorkspace(EvalContext{Namespace: "canary-1", Name: "ws-canary"})
-	prodCfg, prodDec := cfg.ResolveForWorkspace(EvalContext{Namespace: "prod-1", Name: "ws-prod"})
+	canaryCfg, canaryDec := cfg.ResolveForWorkspace(EvalContext{Namespace: testNSCanary, Name: "ws-canary"})
+	prodCfg, prodDec := cfg.ResolveForWorkspace(EvalContext{Namespace: testNSProd, Name: "ws-prod"})
 
 	assert.Equal(t, "docker:29-dind", canaryCfg.Docker.DinDImage)
 	assert.Equal(t, DockerStorageVolumeModeBlock, canaryCfg.Docker.StorageVolumeMode)
@@ -482,6 +491,218 @@ rollouts:
 	require.NotNil(t, prodCfg.StorageArchive.AfterSuspended)
 	assert.Equal(t, 24*time.Hour, prodCfg.StorageArchive.AfterSuspended.Duration)
 	assert.Empty(t, prodDec.ActiveDecisions)
+}
+
+func TestRolloutConfigPatternsMatrix(t *testing.T) {
+	t.Parallel()
+
+	t.Run("OmittedDefaultFallsBackToBaseSection", func(t *testing.T) {
+		t.Parallel()
+
+		raw := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+runtime:
+  lxcfsDir: /var/lib/lxcfs
+docker:
+  lazy: true
+storageArchive:
+  afterSuspended: 24h
+  restoreParallel: 8
+rollouts:
+  lxcfsDir:
+    rules:
+      - name: skip-kata
+        matchRuntimeClasses: ["kata-*"]
+        value: ""
+  archiveAfterSuspended:
+    rules:
+      - name: dev-quick
+        matchNamespaces: ["dev-*"]
+        value: 1h
+  archiveRestoreParallel:
+    rules:
+      - name: dev-parallel
+        matchNamespaces: ["dev-*"]
+        value: 16
+  features:
+    dockerLazy:
+      rules:
+        - name: dev-eager
+          matchNamespaces: ["dev-*"]
+          value: false
+`)
+
+		store, err := NewStore(ManagerConfig{}, raw, "rv-1")
+		require.NoError(t, err)
+
+		prodCfg, _ := store.Current().Config.ResolveForWorkspace(EvalContext{
+			Namespace:    testNSProd,
+			Name:         "ws-prod",
+			RuntimeClass: testRuntimeClassGVisor,
+		})
+		assert.Equal(t, "/var/lib/lxcfs", prodCfg.Runtime.LXCFSDir, "omitted rollout default must keep runtime.lxcfsDir")
+		require.NotNil(t, prodCfg.Docker.Lazy)
+		assert.True(t, *prodCfg.Docker.Lazy, "omitted rollout default must keep docker.lazy")
+		require.NotNil(t, prodCfg.StorageArchive.AfterSuspended)
+		assert.Equal(t, 24*time.Hour, prodCfg.StorageArchive.AfterSuspended.Duration, "omitted rollout default must keep storageArchive.afterSuspended")
+		require.NotNil(t, prodCfg.StorageArchive.RestoreParallel)
+		assert.Equal(t, 8, *prodCfg.StorageArchive.RestoreParallel, "omitted rollout default must keep storageArchive.restoreParallel")
+	})
+
+	t.Run("ExplicitZeroDefaultOverridesBaseSection", func(t *testing.T) {
+		t.Parallel()
+
+		raw := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+runtime:
+  lxcfsDir: /var/lib/lxcfs
+docker:
+  lazy: true
+storageArchive:
+  afterSuspended: 24h
+rollouts:
+  lxcfsDir:
+    default: ""
+    rules:
+      - name: gvisor-only
+        matchRuntimeClasses: ["gvisor"]
+        value: /var/lib/lxcfs
+  archiveAfterSuspended:
+    default: 0s
+  features:
+    dockerLazy:
+      default: false
+`)
+
+		store, err := NewStore(ManagerConfig{}, raw, "rv-1")
+		require.NoError(t, err)
+
+		kataCfg, _ := store.Current().Config.ResolveForWorkspace(EvalContext{
+			Namespace:    testNSProd,
+			Name:         "ws-kata",
+			RuntimeClass: testRuntimeClassKata,
+		})
+		assert.Empty(t, kataCfg.Runtime.LXCFSDir, "explicit default \"\" disables lxcfsDir")
+		require.NotNil(t, kataCfg.Docker.Lazy)
+		assert.False(t, *kataCfg.Docker.Lazy, "explicit default false overrides docker.lazy")
+		require.NotNil(t, kataCfg.StorageArchive.AfterSuspended)
+		assert.Equal(t, time.Duration(0), kataCfg.StorageArchive.AfterSuspended.Duration, "explicit default 0s overrides storageArchive.afterSuspended")
+
+		gvisorCfg, _ := store.Current().Config.ResolveForWorkspace(EvalContext{
+			Namespace:    testNSProd,
+			Name:         "ws-gvisor",
+			RuntimeClass: testRuntimeClassGVisor,
+		})
+		assert.Equal(t, "/var/lib/lxcfs", gvisorCfg.Runtime.LXCFSDir)
+	})
+
+	t.Run("RuleFallthroughAndMissingBucketLabelDistribution", func(t *testing.T) {
+		t.Parallel()
+
+		raw := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+rollouts:
+  homeVolumeMode:
+    default: Filesystem
+    rules:
+      - name: disabled-first-rule
+        matchNamespaces: ["tenant-*"]
+        percentage: 0
+        value: Block
+      - name: fifty-percent-by-missing-label
+        matchNamespaces: ["tenant-*"]
+        percentage: 50
+        bucketBy: label:missing-tenant-key
+        value: Block
+`)
+
+		store, err := NewStore(ManagerConfig{}, raw, "rv-1")
+		require.NoError(t, err)
+
+		enrolled := 0
+
+		for i := range 200 {
+			uid := fmt.Sprintf("uid-%03d", i)
+
+			_, dec := store.Current().Config.ResolveForWorkspace(EvalContext{
+				Namespace: testNSTenant,
+				Name:      uid,
+				UID:       uid,
+			})
+			if dec.HomeVolumeMode.Value == string(corev1.PersistentVolumeBlock) {
+				enrolled++
+			}
+		}
+
+		assert.Greater(t, enrolled, 60, "missing bucketBy label must fall back to UID and distribute rather than clumping to 0%%")
+		assert.Less(t, enrolled, 140, "missing bucketBy label must fall back to UID and distribute rather than clumping to 100%%")
+	})
+
+	t.Run("ArchiveOnlyRolloutDoesNotChangeRuntimeConfigHash", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := NewStore(ManagerConfig{}, nil, "rv-1")
+		require.NoError(t, err)
+
+		beforeHash := store.Current().Config.RuntimeConfigHash()
+
+		_, err = store.ReloadFromYAML([]byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+rollouts:
+  archiveAfterSuspended:
+    rules:
+      - name: quick
+        matchNamespaces: ["canary-*"]
+        value: 1h
+  archiveRestoreParallel:
+    rules:
+      - name: fast
+        matchNamespaces: ["canary-*"]
+        value: 16
+`), "rv-2")
+		require.NoError(t, err)
+
+		canaryCfg, _ := store.Current().Config.ResolveForWorkspace(EvalContext{Namespace: testNSCanary, Name: testWSFirst})
+		assert.Equal(t, beforeHash, canaryCfg.RuntimeConfigHash(), "archive-only rollouts must not mark running Pods Outdated")
+
+		// Removing rollouts cleanly reverts to defaults.
+		_, err = store.ReloadFromYAML([]byte("apiVersion: config.rc.ayaka.io/v1alpha1\n"), "rv-3")
+		require.NoError(t, err)
+
+		revertedCfg, revertedDec := store.Current().Config.ResolveForWorkspace(EvalContext{Namespace: testNSCanary, Name: testWSFirst})
+		assert.Nil(t, revertedCfg.StorageArchive.RestoreParallel)
+		assert.Empty(t, revertedDec.ActiveDecisions)
+	})
+
+	t.Run("CELMatchesRegexInListAndMissingKeySafety", func(t *testing.T) {
+		t.Parallel()
+
+		raw := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+rollouts:
+  lxcfsDir:
+    default: /var/lib/lxcfs
+    rules:
+      - name: regex-or-list
+        when: 'workspace.runtimeClass.matches("^kata-.*") || workspace.namespace in ["canary-1", "dev-1"]'
+        value: ""
+      - name: missing-key-safe
+        when: 'labels["nonexistent"] == "yes"'
+        value: ""
+`)
+
+		store, err := NewStore(ManagerConfig{}, raw, "rv-1")
+		require.NoError(t, err)
+
+		c1, _ := store.Current().Config.ResolveForWorkspace(EvalContext{Namespace: testNSProd, RuntimeClass: testRuntimeClassKata})
+		assert.Empty(t, c1.Runtime.LXCFSDir)
+
+		c2, _ := store.Current().Config.ResolveForWorkspace(EvalContext{Namespace: "dev-1", RuntimeClass: testRuntimeClassGVisor})
+		assert.Empty(t, c2.Runtime.LXCFSDir)
+
+		c3, _ := store.Current().Config.ResolveForWorkspace(EvalContext{Namespace: testNSProd, RuntimeClass: testRuntimeClassGVisor})
+		assert.Equal(t, "/var/lib/lxcfs", c3.Runtime.LXCFSDir)
+	})
 }
 
 //nolint:paralleltest // uses goleak.VerifyNone which requires exclusive process goroutine visibility

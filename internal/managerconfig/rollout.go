@@ -123,23 +123,32 @@ func parseBucketBy(raw string) (bucketSelector, error) {
 }
 
 func (b bucketSelector) resolve(ctx EvalContext) string {
+	fallback := ctx.UID
+	if fallback == "" {
+		fallback = ctx.Namespace + "/" + ctx.Name
+	}
+
 	switch b.kind {
 	case bucketWorkspaceUID:
-		if ctx.UID != "" {
-			return ctx.UID
-		}
-
-		return ctx.Namespace + "/" + ctx.Name
+		return fallback
 	case bucketWorkspaceName:
 		return ctx.Namespace + "/" + ctx.Name
 	case bucketNamespace:
 		return ctx.Namespace
 	case bucketLabel:
-		return ctx.Labels[b.key]
+		if v := ctx.Labels[b.key]; v != "" {
+			return v
+		}
+
+		return fallback
 	case bucketAnnotation:
-		return ctx.Annotations[b.key]
+		if v := ctx.Annotations[b.key]; v != "" {
+			return v
+		}
+
+		return fallback
 	default:
-		return ctx.UID
+		return fallback
 	}
 }
 
@@ -190,10 +199,11 @@ type RolloutRule[T any] struct {
 	compiledWhen cel.Program `json:"-"`
 }
 
-// RolloutSpec defines an ordered list of targeting/percentage rules with a
-// fallback Default value.
+// RolloutSpec defines an ordered list of targeting/percentage rules with an
+// optional fallback Default value. When Default is nil (omitted in YAML),
+// evaluation falls back to the base ManagerConfig field.
 type RolloutSpec[T any] struct {
-	Default T                `json:"default"`
+	Default *T               `json:"default,omitempty"`
 	Rules   []RolloutRule[T] `json:"rules,omitempty"`
 }
 
@@ -339,7 +349,7 @@ func (s RolloutSpec[T]) Validate(fldPath *field.Path) field.ErrorList {
 // Clone returns a deep copy of the RolloutSpec.
 func (s RolloutSpec[T]) Clone() RolloutSpec[T] {
 	out := RolloutSpec[T]{
-		Default: s.Default,
+		Default: clonePtr(s.Default),
 	}
 
 	if len(s.Rules) > 0 {
@@ -364,8 +374,16 @@ func (s RolloutSpec[T]) Clone() RolloutSpec[T] {
 }
 
 // Evaluate walks Rules in order and returns the first matching rule's value,
-// or Default when no rule matches.
+// or Default (or the zero value of T when Default is nil) when no rule matches.
 func (s RolloutSpec[T]) Evaluate(flagKey string, ctx EvalContext) Decision[T] {
+	var zero T
+
+	return s.EvaluateWithFallback(flagKey, zero, ctx)
+}
+
+// EvaluateWithFallback walks Rules in order and returns the first matching
+// rule's value, Default when non-nil, or fallback when Default is omitted.
+func (s RolloutSpec[T]) EvaluateWithFallback(flagKey string, fallback T, ctx EvalContext) Decision[T] {
 	for _, rule := range s.Rules {
 		if !matchesRule(rule.MatchNamespaces, rule.MatchRuntimeClasses, rule.MatchLabels, rule.MatchAnnotations, ctx) {
 			continue
@@ -390,11 +408,15 @@ func (s RolloutSpec[T]) Evaluate(flagKey string, ctx EvalContext) Decision[T] {
 		}
 	}
 
-	return Decision[T]{Value: s.Default, MatchedRule: rolloutRuleDefault, Bucket: -1}
+	if s.Default != nil {
+		return Decision[T]{Value: *s.Default, MatchedRule: rolloutRuleDefault, Bucket: -1}
+	}
+
+	return Decision[T]{Value: fallback, MatchedRule: rolloutRuleDefault, Bucket: -1}
 }
 
 // EvaluateString evaluates a string rollout flag against ctx, returning
-// fallback when no rollout spec is configured or the chosen value is empty.
+// fallback when no rollout spec is configured or Default is omitted.
 func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, ctx EvalContext) Decision[string] {
 	var (
 		spec       *RolloutSpec[string]
@@ -425,7 +447,7 @@ func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, c
 		return Decision[string]{Value: fallback, MatchedRule: rolloutRuleDefault, Bucket: -1}
 	}
 
-	decision := spec.Evaluate(string(flagKey), ctx)
+	decision := spec.EvaluateWithFallback(string(flagKey), fallback, ctx)
 	if !allowEmpty && strings.TrimSpace(decision.Value) == "" {
 		decision.Value = fallback
 	}
@@ -434,7 +456,7 @@ func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, c
 }
 
 // EvaluateBool evaluates a boolean feature flag under rollouts.features against
-// ctx, returning fallback when the flag is not configured.
+// ctx, returning fallback when the flag is not configured or Default is omitted.
 func (c ManagerConfig) EvaluateBool(flagKey RolloutFlagKey, fallback bool, ctx EvalContext) Decision[bool] {
 	rawName := strings.TrimPrefix(string(flagKey), rolloutFeaturePrefix)
 
@@ -443,7 +465,7 @@ func (c ManagerConfig) EvaluateBool(flagKey RolloutFlagKey, fallback bool, ctx E
 		return Decision[bool]{Value: fallback, MatchedRule: rolloutRuleDefault, Bucket: -1}
 	}
 
-	return spec.Evaluate(FeatureFlagKey(flagKey), ctx)
+	return spec.EvaluateWithFallback(FeatureFlagKey(flagKey), fallback, ctx)
 }
 
 type rolloutRecorder struct {
@@ -596,11 +618,7 @@ func (c ManagerConfig) resolveArchiveRollouts(
 
 	restoreParallel := Decision[int]{Value: defaultParallel, MatchedRule: rolloutRuleDefault, Bucket: -1}
 	if c.Rollouts.ArchiveRestoreParallel != nil {
-		restoreParallel = c.Rollouts.ArchiveRestoreParallel.Evaluate(string(RolloutFlagArchiveRestoreParallel), ctx)
-		if restoreParallel.Value <= 0 {
-			restoreParallel.Value = defaultParallel
-		}
-
+		restoreParallel = c.Rollouts.ArchiveRestoreParallel.EvaluateWithFallback(string(RolloutFlagArchiveRestoreParallel), defaultParallel, ctx)
 		if restoreParallel.Value > 0 {
 			val := restoreParallel.Value
 			dst.RestoreParallel = &val
@@ -616,7 +634,7 @@ func (c ManagerConfig) resolveArchiveRollouts(
 
 	afterSuspended := Decision[metav1.Duration]{Value: defaultAfter, MatchedRule: rolloutRuleDefault, Bucket: -1}
 	if c.Rollouts.ArchiveAfterSuspended != nil {
-		afterSuspended = c.Rollouts.ArchiveAfterSuspended.Evaluate(string(RolloutFlagArchiveAfterSuspended), ctx)
+		afterSuspended = c.Rollouts.ArchiveAfterSuspended.EvaluateWithFallback(string(RolloutFlagArchiveAfterSuspended), defaultAfter, ctx)
 		val := afterSuspended.Value
 		dst.AfterSuspended = &val
 
@@ -642,7 +660,10 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 	if cfg.HomeVolumeMode != nil {
 		hp := fldPath.Child("homeVolumeMode")
 		errs = append(errs, validateNonEmptyStringRollout(cfg.HomeVolumeMode, hp)...)
-		errs = append(errs, validateVolumeModeValue(hp.Child("default"), cfg.HomeVolumeMode.Default)...)
+
+		if cfg.HomeVolumeMode.Default != nil {
+			errs = append(errs, validateVolumeModeValue(hp.Child("default"), *cfg.HomeVolumeMode.Default)...)
+		}
 
 		for i, r := range cfg.HomeVolumeMode.Rules {
 			if strings.TrimSpace(r.Value) != "" {
@@ -663,8 +684,8 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 		lp := fldPath.Child("lxcfsDir")
 		errs = append(errs, cfg.LXCFSDir.Validate(lp)...)
 
-		if cfg.LXCFSDir.Default != "" && !path.IsAbs(cfg.LXCFSDir.Default) {
-			errs = append(errs, field.Invalid(lp.Child("default"), cfg.LXCFSDir.Default, "must be empty or an absolute path"))
+		if cfg.LXCFSDir.Default != nil && *cfg.LXCFSDir.Default != "" && !path.IsAbs(*cfg.LXCFSDir.Default) {
+			errs = append(errs, field.Invalid(lp.Child("default"), *cfg.LXCFSDir.Default, "must be empty or an absolute path"))
 		}
 
 		for i, r := range cfg.LXCFSDir.Rules {
@@ -674,6 +695,27 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 		}
 	}
 
+	errs = append(errs, validateDockerAndArchiveRollouts(cfg, fldPath)...)
+
+	if len(cfg.Features) > 0 {
+		fp := fldPath.Child("features")
+
+		for name, spec := range cfg.Features {
+			if strings.TrimSpace(name) == "" {
+				errs = append(errs, field.Required(fp, "feature flag name must not be empty"))
+				continue
+			}
+
+			errs = append(errs, spec.Validate(fp.Key(name))...)
+		}
+	}
+
+	return errs
+}
+
+func validateDockerAndArchiveRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+
 	if cfg.DockerDinDImage != nil {
 		errs = append(errs, validateNonEmptyStringRollout(cfg.DockerDinDImage, fldPath.Child("dockerDinDImage"))...)
 	}
@@ -681,7 +723,10 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 	if cfg.DockerStorageVolumeMode != nil {
 		dp := fldPath.Child("dockerStorageVolumeMode")
 		errs = append(errs, validateNonEmptyStringRollout(cfg.DockerStorageVolumeMode, dp)...)
-		errs = append(errs, validateDockerVolumeModeValue(dp.Child("default"), cfg.DockerStorageVolumeMode.Default)...)
+
+		if cfg.DockerStorageVolumeMode.Default != nil {
+			errs = append(errs, validateDockerVolumeModeValue(dp.Child("default"), *cfg.DockerStorageVolumeMode.Default)...)
+		}
 
 		for i, r := range cfg.DockerStorageVolumeMode.Rules {
 			if strings.TrimSpace(r.Value) != "" {
@@ -698,8 +743,8 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 		ap := fldPath.Child("archiveRestoreParallel")
 		errs = append(errs, cfg.ArchiveRestoreParallel.Validate(ap)...)
 
-		if cfg.ArchiveRestoreParallel.Default < 0 {
-			errs = append(errs, field.Invalid(ap.Child("default"), cfg.ArchiveRestoreParallel.Default, "must be non-negative"))
+		if cfg.ArchiveRestoreParallel.Default != nil && *cfg.ArchiveRestoreParallel.Default <= 0 {
+			errs = append(errs, field.Invalid(ap.Child("default"), *cfg.ArchiveRestoreParallel.Default, "must be positive"))
 		}
 
 		for i, r := range cfg.ArchiveRestoreParallel.Rules {
@@ -713,7 +758,7 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 		sp := fldPath.Child("archiveAfterSuspended")
 		errs = append(errs, cfg.ArchiveAfterSuspended.Validate(sp)...)
 
-		if cfg.ArchiveAfterSuspended.Default.Duration < 0 {
+		if cfg.ArchiveAfterSuspended.Default != nil && cfg.ArchiveAfterSuspended.Default.Duration < 0 {
 			errs = append(errs, field.Invalid(sp.Child("default"), cfg.ArchiveAfterSuspended.Default.Duration.String(), "must be non-negative"))
 		}
 
@@ -721,19 +766,6 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 			if r.Value.Duration < 0 {
 				errs = append(errs, field.Invalid(sp.Child("rules").Index(i).Child("value"), r.Value.Duration.String(), "must be non-negative"))
 			}
-		}
-	}
-
-	if len(cfg.Features) > 0 {
-		fp := fldPath.Child("features")
-
-		for name, spec := range cfg.Features {
-			if strings.TrimSpace(name) == "" {
-				errs = append(errs, field.Required(fp, "feature flag name must not be empty"))
-				continue
-			}
-
-			errs = append(errs, spec.Validate(fp.Key(name))...)
 		}
 	}
 

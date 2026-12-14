@@ -43,6 +43,17 @@ func NonResizableResources(resources corev1.ResourceRequirements) corev1.Resourc
 	}
 }
 
+// ResizableOnlyResources returns a copy of resources containing only CPU and
+// memory requests and limits (suitable for PodSpec.Resources under KEP-2837).
+func ResizableOnlyResources(resources corev1.ResourceRequirements) corev1.ResourceRequirements {
+	copied := resources.DeepCopy()
+
+	return corev1.ResourceRequirements{
+		Requests: nilIfEmpty(lo.PickByKeys(copied.Requests, ResizableResources)),
+		Limits:   nilIfEmpty(lo.PickByKeys(copied.Limits, ResizableResources)),
+	}
+}
+
 // ComputeContainerQoS evaluates the Kubernetes QoS class implied by a single
 // container's resource requirements (BestEffort, Burstable, or Guaranteed).
 func ComputeContainerQoS(resources corev1.ResourceRequirements) corev1.PodQOSClass {

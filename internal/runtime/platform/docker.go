@@ -8,6 +8,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
+
+	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
 
 const (
@@ -25,8 +27,11 @@ const (
 	// DockerHostEnvValue is exported as DOCKER_HOST inside the Workspace.
 	DockerHostEnvValue = "unix://" + DockerSocketPath
 
+	// DockerDataVolumeName is the Pod volume name for /var/lib/docker storage.
+	DockerDataVolumeName = "rc-docker-data"
+
 	dockerSocketVolumeName = "rc-docker-sock"
-	dockerDataVolumeName   = "rc-docker-data"
+	dockerDataVolumeName   = DockerDataVolumeName
 	dockerDataMountPath    = "/var/lib/docker"
 	dockerBlockDevicePath  = "/dev/docker-data"
 	dockerSocketSizeBytes  = 64 << 20
@@ -153,6 +158,7 @@ func validateWorkspacePodIntent(osName corev1.OSName, intent WorkspacePodIntent)
 }
 
 func attachDockerSidecar(
+	osName corev1.OSName,
 	intent WorkspacePodIntent,
 	homeDir string,
 	sharedMounts []corev1.VolumeMount,
@@ -161,11 +167,25 @@ func attachDockerSidecar(
 	volumes *[]corev1.Volume,
 	mounts *[]corev1.VolumeMount,
 ) (corev1.ResourceRequirements, []corev1.EnvVar) {
+	usePodLevel := intent.PodLevelResources && osName == corev1.Linux
 	if intent.Docker == nil {
+		if usePodLevel {
+			return podresize.NonResizableResources(intent.Resources), nil
+		}
+
 		return intent.Resources, nil
 	}
 
-	runtimeResources, dockerResources := SplitDockerResources(intent.Resources)
+	var runtimeResources, dockerResources corev1.ResourceRequirements
+	if usePodLevel {
+		// Under KEP-2837 PodLevelResources, CPU and memory are enforced at
+		// pod.Spec.Resources so rc-kube and dockerd share one elastic cgroup
+		// pool; only non-resizable resources (such as GPUs) remain on rc-kube.
+		runtimeResources = podresize.NonResizableResources(intent.Resources)
+	} else {
+		runtimeResources, dockerResources = SplitDockerResources(intent.Resources)
+	}
+
 	sidecar, dockerVolumes, socketMount, dockerEnv := dockerSidecarWiring(
 		intent.Docker,
 		homeDir,

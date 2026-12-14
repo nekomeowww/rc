@@ -2749,6 +2749,19 @@ spec:
                       type: string
                   type: object
                 type: array
+              warmPoolRef:
+                description: |-
+                  warmPoolRef claims a pre-warmed Linux runtime Pod and Home PVC from the
+                  named WorkspaceWarmPool in the same namespace when starting a new
+                  Workspace, falling back to cold start when the pool is empty.
+                properties:
+                  name:
+                    description: name is the metadata.name of the referenced resource.
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
             type: object
             x-kubernetes-validations:
             - message: Darwin Workspaces do not support services

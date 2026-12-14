@@ -121,14 +121,26 @@ func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
 }
 
 type podResourceResizePlan struct {
+	podLevel       bool
 	runtimeIndex   int
 	dockerIndex    int
+	desiredPod     corev1.ResourceRequirements
 	desiredRuntime corev1.ResourceRequirements
 	desiredDocker  corev1.ResourceRequirements
 	needsResize    bool
 }
 
 func planPodResourceResize(pod *corev1.Pod, desired corev1.ResourceRequirements) (podResourceResizePlan, bool) {
+	if pod.Spec.Resources != nil {
+		desiredPod := podresize.ResizableOnlyResources(desired)
+
+		return podResourceResizePlan{
+			podLevel:    true,
+			desiredPod:  desiredPod,
+			needsResize: !podresize.InPlaceResourcesEqual(*pod.Spec.Resources, desiredPod),
+		}, true
+	}
+
 	runtimeIndex := slices.IndexFunc(pod.Spec.Containers, func(container corev1.Container) bool {
 		return container.Name == runtimeContainerName
 	})
@@ -179,10 +191,14 @@ func reconcileRuntimePodResources(
 	if plan.needsResize {
 		before := pod.DeepCopy()
 
-		podresize.ApplyInPlaceResources(&pod.Spec.Containers[plan.runtimeIndex].Resources, plan.desiredRuntime)
+		if plan.podLevel {
+			podresize.ApplyInPlaceResources(pod.Spec.Resources, plan.desiredPod)
+		} else {
+			podresize.ApplyInPlaceResources(&pod.Spec.Containers[plan.runtimeIndex].Resources, plan.desiredRuntime)
 
-		if plan.dockerIndex >= 0 {
-			podresize.ApplyInPlaceResources(&pod.Spec.InitContainers[plan.dockerIndex].Resources, plan.desiredDocker)
+			if plan.dockerIndex >= 0 {
+				podresize.ApplyInPlaceResources(&pod.Spec.InitContainers[plan.dockerIndex].Resources, plan.desiredDocker)
+			}
 		}
 
 		err := cur.SubResource("resize").Patch(ctx, pod, client.MergeFrom(before))
@@ -208,6 +224,10 @@ func reconcileRuntimePodResources(
 }
 
 func observedAllocatedResources(pod *corev1.Pod) *corev1.ResourceRequirements {
+	if pod.Spec.Resources != nil {
+		return observedPodLevelAllocatedResources(pod)
+	}
+
 	status, found := lo.Find(pod.Status.ContainerStatuses, func(status corev1.ContainerStatus) bool {
 		return status.Name == runtimeContainerName
 	})
@@ -224,6 +244,43 @@ func observedAllocatedResources(pod *corev1.Pod) *corev1.ResourceRequirements {
 	}
 
 	return total
+}
+
+func observedPodLevelAllocatedResources(pod *corev1.Pod) *corev1.ResourceRequirements {
+	if pod.Status.Resources == nil {
+		return nil
+	}
+
+	total := pod.Status.Resources.DeepCopy()
+
+	status, found := lo.Find(pod.Status.ContainerStatuses, func(status corev1.ContainerStatus) bool {
+		return status.Name == runtimeContainerName
+	})
+	if !found || status.Resources == nil {
+		return total
+	}
+
+	nonResizable := podresize.NonResizableResources(*status.Resources)
+	total.Requests = mergeResourceLists(total.Requests, nonResizable.Requests)
+	total.Limits = mergeResourceLists(total.Limits, nonResizable.Limits)
+
+	return total
+}
+
+func mergeResourceLists(dst, src corev1.ResourceList) corev1.ResourceList {
+	if len(src) == 0 {
+		return dst
+	}
+
+	if dst == nil {
+		dst = corev1.ResourceList{}
+	}
+
+	for k, v := range src {
+		dst[k] = v.DeepCopy()
+	}
+
+	return dst
 }
 
 func observedPodResizeCondition(pod *corev1.Pod) *metav1.Condition {

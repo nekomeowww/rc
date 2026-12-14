@@ -45,7 +45,7 @@ func (r *WorkspaceReconciler) reconcileRuntimeRecovery(ctx context.Context, work
 
 	pod := new(corev1.Pod)
 
-	err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(workspace), pod)
+	err := r.APIReader.Get(ctx, workspaceRuntimePodKey(workspace), pod)
 	if apierrors.IsNotFound(err) {
 		return ctrl.Result{}, false, nil
 	} else if err != nil {

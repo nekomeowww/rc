@@ -30,7 +30,7 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 
 	pod := new(corev1.Pod)
 
-	err = r.APIReader.Get(ctx, client.ObjectKeyFromObject(workspace), pod)
+	err = r.APIReader.Get(ctx, workspaceRuntimePodKey(workspace), pod)
 	if err == nil {
 		if !metav1.IsControlledBy(pod, workspace) {
 			return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "RuntimePodConflict", "A Pod with the Workspace runtime name exists but is not owned by this Workspace")

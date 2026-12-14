@@ -33,7 +33,7 @@ func (r *WorkspaceReconciler) moveToDesiredImage(ctx context.Context, workspace 
 		return nil
 	}
 
-	err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(workspace), new(corev1.Pod))
+	err := r.APIReader.Get(ctx, workspaceRuntimePodKey(workspace), new(corev1.Pod))
 	if err == nil {
 		return nil
 	} else if !errors.IsNotFound(err) {

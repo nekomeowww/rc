@@ -108,6 +108,11 @@ func applyExplicitRuntime(explicit map[string]bool, opts RuntimeOptions, dst *ma
 	if explicit["env-tools-image"] {
 		dst.EnvToolsImage = opts.EnvToolsImage
 	}
+
+	if explicit["enable-pod-level-resources"] {
+		enabled := opts.PodLevelResources
+		dst.PodLevelResources = &enabled
+	}
 }
 
 func applyExplicitGPU(explicit map[string]bool, opts GPUOptions, dst *managerconfig.GPUConfig) {

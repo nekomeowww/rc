@@ -109,6 +109,7 @@ type RuntimeConfig struct {
 	LXCFSDir            string `json:"lxcfsDir,omitempty"`
 	RCKubeImage         string `json:"rcKubeImage,omitempty"`
 	EnvToolsImage       string `json:"envToolsImage,omitempty"`
+	PodLevelResources   *bool  `json:"podLevelResources,omitempty"`
 }
 
 // LifecycleConfig configures automatic Workspace retention deadlines.

@@ -344,6 +344,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				DarwinRunnerImage:             mgrOpts.Runtime.DarwinRunnerImage,
 				DarwinWorkspaceRoot:           mgrOpts.Runtime.DarwinWorkspaceRoot,
 				LXCFSDir:                      mgrOpts.Runtime.LXCFSDir,
+				PodLevelResources:             mgrOpts.Runtime.PodLevelResources,
 				RCKubeImage:                   mgrOpts.Runtime.RCKubeImage,
 				EnvToolsImage:                 mgrOpts.Runtime.EnvToolsImage,
 				NeedyImage:                    needyConfig.Image,
@@ -358,6 +359,19 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				Config:                        cfgRuntime.store,
 				RolloutMetrics:                cfgRuntime.rolloutMetrics,
 				ConfigReloadEvents:            cfgRuntime.reloadEvents,
+			}).SetupWithManager,
+		},
+		{
+			Name: "workspaces-warmpool",
+			Setup: (&workspacescontroller.WorkspaceWarmPoolReconciler{
+				Client:            mgr.GetClient(),
+				Scheme:            mgr.GetScheme(),
+				RunnerImage:       mgrOpts.Runtime.RunnerImage,
+				LXCFSDir:          mgrOpts.Runtime.LXCFSDir,
+				PodLevelResources: mgrOpts.Runtime.PodLevelResources,
+				RCKubeImage:       mgrOpts.Runtime.RCKubeImage,
+				Docker:            dockerConfig,
+				Config:            cfgRuntime.store,
 			}).SetupWithManager,
 		},
 		{

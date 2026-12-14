@@ -182,6 +182,7 @@ rules:
   - workspaceexecs
   - workspaceexecs/status
   - workspaces
+  - workspacewarmpools
   verbs:
   - create
   - delete
@@ -197,6 +198,7 @@ rules:
   - workspaceenvironments/finalizers
   - workspaceexecs/finalizers
   - workspaces/finalizers
+  - workspacewarmpools/finalizers
   verbs:
   - update
 - apiGroups:
@@ -205,6 +207,7 @@ rules:
   - actors/status
   - workspaceenvironments/status
   - workspaces/status
+  - workspacewarmpools/status
   verbs:
   - get
   - patch

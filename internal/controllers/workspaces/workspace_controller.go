@@ -162,6 +162,7 @@ type resolvedWorkspace struct {
 	credentialMounts       []corev1.VolumeMount
 	credentialEnvironment  []corev1.EnvVar
 	homeHostPath           string
+	podLevelResources      bool
 	// lxcfsDir is the controller LXCFS directory for a Linux runtime, and
 	// empty for other operating systems or when LXCFS is disabled.
 	lxcfsDir string
@@ -238,6 +239,10 @@ type WorkspaceReconciler struct {
 	// Linux runtime Pods bind-mount the LXCFS /proc and /sys views. Empty
 	// disables LXCFS.
 	LXCFSDir string
+	// PodLevelResources places Linux Workspace CPU and memory requests/limits
+	// on pod.Spec.Resources (KEP-2837) so runtime and DinD sidecar containers
+	// share one elastic cgroup pool.
+	PodLevelResources bool
 	// RCKubeImage provides the rc-kube and tini that Linux runtime Pods run.
 	// Empty selects the official image of the controller version.
 	RCKubeImage string
@@ -359,6 +364,15 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	err = r.moveToDesiredImage(ctx, workspace, resolved)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+
+	claimed, claimErr := r.tryClaimWarmPoolPod(ctx, workspace, resolved)
+	if claimErr != nil {
+		return ctrl.Result{}, claimErr
+	}
+
+	if claimed {
+		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 	}
 
 	if resolved.runtime.OS() != rcplatform.Darwin { //nolint:nestif // legacy multi-step branch
@@ -574,7 +588,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	pod := new(corev1.Pod)
 
-	err = r.APIReader.Get(ctx, req.NamespacedName, pod)
+	err = r.APIReader.Get(ctx, workspaceRuntimePodKey(workspace), pod)
 	if errors.IsNotFound(err) { //nolint:nestif // legacy multi-step branch
 		// A runtime that was Ready vanished without the controller deleting it.
 		// Publish the loss once; the next pass creates the replacement.
@@ -734,6 +748,21 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	expectedTopology, err := workspaceTopologyHash(workspace, resolved)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+
+	if pod.Annotations[warmPoolAdoptedTopologyPendingAnnotation] == warmPoolTopologyPendingValue {
+		before := pod.DeepCopy()
+		if pod.Annotations == nil {
+			pod.Annotations = map[string]string{}
+		}
+
+		pod.Annotations[workspaceTopologyAnnotation] = expectedTopology
+		delete(pod.Annotations, warmPoolAdoptedTopologyPendingAnnotation)
+
+		err = r.Patch(ctx, pod, client.MergeFrom(before))
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("stamp adopted warm Pod topology: %w", err)
+		}
 	}
 
 	if !pod.DeletionTimestamp.IsZero() {
@@ -1031,7 +1060,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(ctx context.Context, workspace *
 
 	pod := new(corev1.Pod)
 
-	err = r.APIReader.Get(ctx, client.ObjectKeyFromObject(workspace), pod)
+	err = r.APIReader.Get(ctx, workspaceRuntimePodKey(workspace), pod)
 	if err == nil {
 		if metav1.IsControlledBy(pod, workspace) {
 			err := r.Delete(ctx, pod)
@@ -1123,7 +1152,7 @@ func namedList(names []string) string {
 // hot-mount helpers are absent, the Workspace releases parent mounts and every
 // Worktree holder. Helper cleanup is checked before relinquishing a writer.
 func (r *WorkspaceReconciler) releaseClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace) error {
-	err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(workspace), new(corev1.Pod))
+	err := r.APIReader.Get(ctx, workspaceRuntimePodKey(workspace), new(corev1.Pod))
 	if err == nil {
 		return nil
 	} else if !errors.IsNotFound(err) {
@@ -1191,6 +1220,7 @@ func (r *WorkspaceReconciler) controllerPolicy(ctx context.Context) workspaceCon
 		DarwinRunnerImage:   cfg.darwinRunnerImage,
 		DarwinWorkspaceRoot: cfg.darwinWorkspaceRoot,
 		LXCFSDir:            cfg.lxcfsDir,
+		PodLevelResources:   cfg.podLevelResources,
 		RCKubeImage:         cfg.rcKubeImage,
 		EnvToolsImage:       cfg.envToolsImage,
 		GPUResources:        cfg.gpuResources,
@@ -1663,6 +1693,7 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		TranscriptScope: "workspace/" + string(workspace.UID),
 		ServiceAccount:  resolved.serviceAccount, AutomountToken: resolved.automountSAToken,
 		Resources:         workspaceResources(workspace.Spec, resolved.gpuResources),
+		PodLevelResources: resolved.podLevelResources,
 		ResizePolicy:      workspace.Spec.ResizePolicy,
 		AdditionalVolumes: resolved.volumes, AdditionalMounts: resolved.volumeMounts,
 		AdditionalEnv: resolved.credentialEnvironment,
@@ -1767,6 +1798,8 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		// LXCFSDir is omitted when empty, so a controller without LXCFS keeps
 		// the hash of existing runtime Pods and does not replace them.
 		LXCFSDir string `json:",omitempty"`
+		// PodLevelResources is omitted when false, keeping existing Pod hashes unchanged.
+		PodLevelResources bool `json:",omitempty"`
 		// RCKube is where a Linux runtime runs rc-kube from. It is not the
 		// rc-kube image: a controller upgrade does not replace running Pods.
 		// Adding the field replaced each idle Linux runtime once, so Pods
@@ -1797,10 +1830,11 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		Affinity: workspace.Spec.Affinity, RuntimeClassName: workspace.Spec.RuntimeClassName, Lifecycle: workspace.Spec.Lifecycle,
 		PriorityClassName: workspace.Spec.PriorityClassName,
 		Services:          resolved.services, ServiceEnvironment: resolved.serviceEnvironment,
-		LXCFSDir:     resolved.lxcfsDir,
-		DataPlane:    resolved.dataPlane,
-		Docker:       dockerTopology,
-		Environments: activeEnvironments,
+		LXCFSDir:          resolved.lxcfsDir,
+		PodLevelResources: resolved.podLevelResources,
+		DataPlane:         resolved.dataPlane,
+		Docker:            dockerTopology,
+		Environments:      activeEnvironments,
 		PrefixEnvironments: lo.Map(resolved.prefixes, func(prefix prefixEnvironment, _ int) workspacesv1alpha1.PinnedEnvironment {
 			return prefix.pinned
 		}),
@@ -2077,12 +2111,18 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 		}
 
 		current.Status.Environments = resolved.pinEnvironments(current)
-		if reason == reasonSuspended {
+
+		switch {
+		case reason == reasonSuspended || reason == workspacesv1alpha1.WorkspaceReasonRuntimeMissing || reason == "Replacing":
 			current.Status.RuntimePodName = ""
 			current.Status.AllocatedResources = nil
 			meta.RemoveStatusCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionResourcesResizing)
-		} else if readyStatus == metav1.ConditionTrue || slices.Contains([]string{reasonStarting, reasonNotReady, workspacesv1alpha1.WorkspaceReasonUnschedulable}, reason) {
+		case reason == reasonStarting:
 			current.Status.RuntimePodName = current.Name
+		case readyStatus == metav1.ConditionTrue || slices.Contains([]string{reasonNotReady, workspacesv1alpha1.WorkspaceReasonUnschedulable}, reason):
+			if current.Status.RuntimePodName == "" {
+				current.Status.RuntimePodName = current.Name
+			}
 		}
 
 		applyWorkspaceResizeStatus(current, resolved, generation)

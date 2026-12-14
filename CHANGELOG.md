@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.48.0](https://github.com/nekomeowww/rc/compare/v0.47.0...v0.48.0) (2026-12-14)
+
+
+### Features
+
+* **envd:** add E2B-compatible GET /metrics endpoint ([#381](https://github.com/nekomeowww/rc/issues/381)) ([979dc56](https://github.com/nekomeowww/rc/commit/979dc56cd676f3c5e72f5dea6b1da69f9ab0ffa3))
+* **images:** install agent-browser and Chromium in Linux workspace runners ([#389](https://github.com/nekomeowww/rc/issues/389)) ([56b5007](https://github.com/nekomeowww/rc/commit/56b50079a45f8a81edd066b6fd29700890fecade))
+* **rc-kube:** add cgroupfs OOM watcher and diagnostics CLI ([#380](https://github.com/nekomeowww/rc/issues/380)) ([3434b5a](https://github.com/nekomeowww/rc/commit/3434b5a872cf35fe08a56a6dd4b8bd0dd84a366b))
+* **workspaces:** expose archive & runtime image/pull/env/resource options ([#390](https://github.com/nekomeowww/rc/issues/390)) ([df45314](https://github.com/nekomeowww/rc/commit/df453149d260c9bb7c86aab3b7e7ee9463ce265e))
+* **workspaces:** support Block-mode home PVC (virtio-blk) via podvolume & blockdev ([#385](https://github.com/nekomeowww/rc/issues/385)) ([235d9b1](https://github.com/nekomeowww/rc/commit/235d9b1acca018a41056b033be060495e7438ec0))
+
+
+### Bug Fixes
+
+* **deps:** update go patch dependencies ([#392](https://github.com/nekomeowww/rc/issues/392)) ([7b8fd8f](https://github.com/nekomeowww/rc/commit/7b8fd8f0f0deffe32b27af14d1f4e97e729fd507))
+
 ## [0.47.0](https://github.com/nekomeowww/rc/compare/v0.46.0...v0.47.0) (2026-12-13)
 
 

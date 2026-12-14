@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,9 +27,14 @@ import (
 )
 
 const (
-	defaultArchiveAfterSuspended = time.Hour
-	defaultArchiveKopiaImage     = "kopia/kopia:0.22.3"
-	defaultArchiveHoldImage      = "registry.k8s.io/pause:3.10"
+	defaultArchiveAfterSuspended     = time.Hour
+	defaultArchiveKopiaImage         = "kopia/kopia:0.22.3"
+	defaultArchiveHoldImage          = "registry.k8s.io/pause:3.10"
+	defaultArchiveKopiaCPURequest    = "100m"
+	defaultArchiveKopiaMemoryRequest = "256Mi"
+	defaultArchiveKopiaCPULimit      = "2"
+	defaultArchiveKopiaMemoryLimit   = "2Gi"
+	defaultArchiveRestoreParallel    = 8
 
 	archiveHoldPodSuffix       = "-archive-hold"
 	archiveJobSuffix           = "-archive-push"
@@ -73,6 +80,11 @@ type StorageArchiveConfig struct {
 	HoldImage             string
 	RepoPasswordSecret    string
 	DefaultAfterSuspended time.Duration
+	KopiaCPURequest       *resource.Quantity
+	KopiaMemoryRequest    *resource.Quantity
+	KopiaCPULimit         *resource.Quantity
+	KopiaMemoryLimit      *resource.Quantity
+	RestoreParallel       int
 }
 
 // LoadStorageArchiveConfigFromEnv parses RC_ARCHIVE_* environment variables and
@@ -99,6 +111,35 @@ func LoadStorageArchiveConfigFromEnv() (StorageArchiveConfig, error) {
 		}
 
 		cfg.DefaultAfterSuspended = d
+	}
+
+	qtyFields := []struct {
+		env  string
+		dest **resource.Quantity
+	}{
+		{"RC_ARCHIVE_KOPIA_CPU_REQUEST", &cfg.KopiaCPURequest},
+		{"RC_ARCHIVE_KOPIA_MEMORY_REQUEST", &cfg.KopiaMemoryRequest},
+		{"RC_ARCHIVE_KOPIA_CPU_LIMIT", &cfg.KopiaCPULimit},
+		{"RC_ARCHIVE_KOPIA_MEMORY_LIMIT", &cfg.KopiaMemoryLimit},
+	}
+	for _, field := range qtyFields {
+		if raw := strings.TrimSpace(os.Getenv(field.env)); raw != "" {
+			qty, err := resource.ParseQuantity(raw)
+			if err != nil || qty.Sign() <= 0 {
+				return StorageArchiveConfig{}, fmt.Errorf("parse %s %q: must be a positive Kubernetes quantity", field.env, raw)
+			}
+
+			*field.dest = &qty
+		}
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_RESTORE_PARALLEL")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return StorageArchiveConfig{}, fmt.Errorf("parse RC_ARCHIVE_RESTORE_PARALLEL %q: must be a positive integer", raw)
+		}
+
+		cfg.RestoreParallel = n
 	}
 
 	return cfg, nil
@@ -167,6 +208,16 @@ type archiveRestorePlan struct {
 	secretName      string
 	kopiaImage      string
 	homeBlockVolume bool
+	config          StorageArchiveConfig
+	override        *workspacesv1alpha1.StorageArchiveSpec
+}
+
+func (c StorageArchiveConfig) restoreParallel() int {
+	if c.RestoreParallel > 0 {
+		return c.RestoreParallel
+	}
+
+	return defaultArchiveRestoreParallel
 }
 
 func (c StorageArchiveConfig) kopiaImage() string {
@@ -848,6 +899,8 @@ func (r *WorkspaceReconciler) prepareArchiveRestore(
 		secretName:      archiveCredsSecretName(workspace),
 		kopiaImage:      r.StorageArchive.kopiaImage(),
 		homeBlockVolume: resolved.homeBlockVolume,
+		config:          r.StorageArchive,
+		override:        workspace.Spec.Storage.Archive,
 	}
 	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 		State:      workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,

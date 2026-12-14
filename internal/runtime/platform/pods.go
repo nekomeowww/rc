@@ -241,6 +241,8 @@ type Initializer struct {
 type WorkspacePodIntent struct {
 	Metadata          metav1.ObjectMeta
 	Image, HomeClaim  string
+	ImagePullPolicy   corev1.PullPolicy
+	ImagePullSecrets  []corev1.LocalObjectReference
 	HomeHostPath      string
 	TranscriptScope   string
 	HotMountRoot      string
@@ -555,6 +557,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	container := corev1.Container{
 		Name:            runtimeContainerName,
 		Image:           intent.Image,
+		ImagePullPolicy: intent.ImagePullPolicy,
 		Command:         []string{runtime.layout.executable, serveCommand},
 		Args:            serveArgs,
 		Ports:           dpPorts,
@@ -595,6 +598,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 			initContainers, []corev1.Container{container}, volumes),
 	}
 	pod.Spec.PriorityClassName = intent.PriorityClassName
+	pod.Spec.ImagePullSecrets = slices.Clone(intent.ImagePullSecrets)
 
 	if runtime.os == corev1.Linux {
 		// Do not add the other Services of the namespace to the environment
@@ -822,14 +826,20 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Po
 	}
 
 	container := corev1.Container{
-		Name: runtimeContainerName, Image: intent.Image, Resources: intent.Resources,
-		Env: []corev1.EnvVar{{Name: darwinExecArgvEnv, Value: "1"}}, VolumeMounts: mounts, Lifecycle: containerLifecycle,
+		Name:            runtimeContainerName,
+		Image:           intent.Image,
+		ImagePullPolicy: intent.ImagePullPolicy,
+		Resources:       intent.Resources,
+		Env:             []corev1.EnvVar{{Name: darwinExecArgvEnv, Value: "1"}},
+		VolumeMounts:    mounts,
+		Lifecycle:       containerLifecycle,
 	}
 	pod := &corev1.Pod{ObjectMeta: *intent.Metadata.DeepCopy(), Spec: runtime.podSpec(
 		intent.ServiceAccount, &intent.AutomountToken, corev1.RestartPolicyAlways, nil,
 		[]corev1.Container{container}, volumes,
 	)}
 	pod.Spec.PriorityClassName = intent.PriorityClassName
+	pod.Spec.ImagePullSecrets = slices.Clone(intent.ImagePullSecrets)
 
 	return pod, nil
 }

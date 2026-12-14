@@ -1212,3 +1212,238 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 		assert.Equal(t, corev1.MountPropagationHostToContainer, *restore.VolumeMounts[0].MountPropagation)
 	})
 }
+
+func TestStorageArchiveKopiaResourcesConfig(t *testing.T) {
+	t.Run("LoadsCustomResourcesAndParallelFromEnv", func(t *testing.T) {
+		t.Setenv("RC_ARCHIVE_KOPIA_CPU_REQUEST", "500m")
+		t.Setenv("RC_ARCHIVE_KOPIA_MEMORY_REQUEST", "1Gi")
+		t.Setenv("RC_ARCHIVE_KOPIA_CPU_LIMIT", "4")
+		t.Setenv("RC_ARCHIVE_KOPIA_MEMORY_LIMIT", "4Gi")
+		t.Setenv("RC_ARCHIVE_RESTORE_PARALLEL", "12")
+
+		cfg, err := LoadStorageArchiveConfigFromEnv()
+		require.NoError(t, err)
+		require.NotNil(t, cfg.KopiaCPURequest)
+		require.NotNil(t, cfg.KopiaMemoryRequest)
+		require.NotNil(t, cfg.KopiaCPULimit)
+		require.NotNil(t, cfg.KopiaMemoryLimit)
+		assert.Equal(t, 12, cfg.RestoreParallel)
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:      "res-test-ws",
+			Namespace: testNamespace,
+		}
+		target := archiveTarget{
+			bucket:     "res-test-bucket",
+			region:     testArchiveRegion,
+			prefix:     "cluster/ns/res-test-ws/",
+			snapshotID: "snap-1",
+		}
+
+		pod := &corev1.Pod{}
+		injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
+			target:     target,
+			secretName: archiveCredsSecretName(workspace),
+			kopiaImage: defaultArchiveKopiaImage,
+			config:     cfg,
+		})
+		require.Len(t, pod.Spec.InitContainers, 1)
+		initRes := pod.Spec.InitContainers[0].Resources
+		assert.Equal(t, "500m", initRes.Requests.Cpu().String())
+		assert.Equal(t, "1Gi", initRes.Requests.Memory().String())
+		assert.Equal(t, "4", initRes.Limits.Cpu().String())
+		assert.Equal(t, "4Gi", initRes.Limits.Memory().String())
+
+		initEnv := make(map[string]string, len(pod.Spec.InitContainers[0].Env))
+		for _, e := range pod.Spec.InitContainers[0].Env {
+			initEnv[e.Name] = e.Value
+		}
+
+		assert.Equal(t, "3276MiB", initEnv["GOMEMLIMIT"])
+		assert.Equal(t, "12", initEnv["ARCHIVE_RESTORE_PARALLEL"])
+
+		job := buildArchivePushJob(workspace, "workspace-res-test-ws-home", false, "", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
+		require.Len(t, job.Spec.Template.Spec.Containers, 1)
+		pushRes := job.Spec.Template.Spec.Containers[0].Resources
+		assert.Equal(t, "4Gi", pushRes.Limits.Memory().String())
+
+		pushEnv := make(map[string]string, len(job.Spec.Template.Spec.Containers[0].Env))
+		for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+			pushEnv[e.Name] = e.Value
+		}
+
+		assert.Equal(t, "3276MiB", pushEnv["GOMEMLIMIT"])
+		assert.Empty(t, pushEnv["ARCHIVE_RESTORE_PARALLEL"])
+	})
+
+	t.Run("RejectsInvalidParallel", func(t *testing.T) {
+		t.Setenv("RC_ARCHIVE_RESTORE_PARALLEL", "0")
+
+		_, err := LoadStorageArchiveConfigFromEnv()
+		require.Error(t, err)
+	})
+}
+
+func TestStorageArchiveCRDOverrides(t *testing.T) {
+	t.Parallel()
+
+	envMemLim := resource.MustParse("2Gi")
+	cfg := StorageArchiveConfig{
+		KopiaMemoryLimit: &envMemLim,
+		RestoreParallel:  8,
+	}
+	parallel := int32(24)
+
+	const (
+		wsPullSecret      = "workspace-pull-secret"
+		sharedPullSecret  = "shared-pull-secret"
+		archivePullSecret = "archive-pull-secret"
+	)
+
+	expectedPullSecrets := []corev1.LocalObjectReference{
+		{Name: wsPullSecret},
+		{Name: sharedPullSecret},
+		{Name: archivePullSecret},
+	}
+
+	override := &workspacesv1alpha1.StorageArchiveSpec{
+		Enabled:         true,
+		Image:           "registry.example.com/custom-kopia:0.23.0",
+		ImagePullPolicy: corev1.PullAlways,
+		ImagePullSecrets: []corev1.LocalObjectReference{
+			{Name: sharedPullSecret},
+			{Name: archivePullSecret},
+		},
+		Env: []corev1.EnvVar{
+			{
+				Name:  "GOMEMLIMIT",
+				Value: "6000MiB",
+			},
+			{
+				Name:  "GOGC",
+				Value: "50",
+			},
+		},
+		RestoreParallel: &parallel,
+		Resources: &corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceMemory: resource.MustParse("2Gi"),
+			},
+			Limits: corev1.ResourceList{
+				corev1.ResourceMemory: resource.MustParse("8Gi"),
+			},
+		},
+	}
+	workspace := &workspacesv1alpha1.Workspace{
+		Name:      "crd-override-ws",
+		Namespace: testNamespace,
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			ImagePullSecrets: []corev1.LocalObjectReference{
+				{Name: wsPullSecret},
+				{Name: sharedPullSecret},
+			},
+			Storage: &workspacesv1alpha1.PersistentStorageSpec{
+				Size:    resource.MustParse("80Gi"),
+				Archive: override,
+			},
+		},
+	}
+	target := archiveTarget{
+		bucket:     "res-test-bucket",
+		region:     testArchiveRegion,
+		prefix:     "cluster/ns/crd-override-ws/",
+		snapshotID: "snap-override",
+	}
+
+	pod := &corev1.Pod{
+		Spec: corev1.PodSpec{
+			ImagePullSecrets: workspace.Spec.ImagePullSecrets,
+		},
+	}
+	injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
+		target:     target,
+		secretName: archiveCredsSecretName(workspace),
+		kopiaImage: defaultArchiveKopiaImage,
+		config:     cfg,
+		override:   override,
+	})
+	require.Len(t, pod.Spec.InitContainers, 1)
+	initC := pod.Spec.InitContainers[0]
+	assert.Equal(t, "registry.example.com/custom-kopia:0.23.0", initC.Image)
+	assert.Equal(t, corev1.PullAlways, initC.ImagePullPolicy)
+	assert.Equal(t, expectedPullSecrets, pod.Spec.ImagePullSecrets, "restore Pod inherits workspace pull secrets and dedupes archive secrets")
+
+	initRes := initC.Resources
+	assert.Equal(t, "100m", initRes.Requests.Cpu().String(), "omitted CPU request falls back to default")
+	assert.Equal(t, "2Gi", initRes.Requests.Memory().String())
+	assert.Equal(t, "8Gi", initRes.Limits.Memory().String())
+
+	initEnv := make(map[string]string, len(initC.Env))
+	for _, e := range initC.Env {
+		initEnv[e.Name] = e.Value
+	}
+
+	assert.Equal(t, "6000MiB", initEnv["GOMEMLIMIT"], "explicit env overrides auto-derived GOMEMLIMIT")
+	assert.Equal(t, "50", initEnv["GOGC"])
+	assert.Equal(t, "24", initEnv["ARCHIVE_RESTORE_PARALLEL"])
+
+	job := buildArchivePushJob(workspace, "workspace-crd-override-ws-home", false, "", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
+	require.Len(t, job.Spec.Template.Spec.Containers, 1)
+	pushC := job.Spec.Template.Spec.Containers[0]
+	assert.Equal(t, "registry.example.com/custom-kopia:0.23.0", pushC.Image)
+	assert.Equal(t, corev1.PullAlways, pushC.ImagePullPolicy)
+	assert.Equal(t, "8Gi", pushC.Resources.Limits.Memory().String())
+	assert.Equal(t, expectedPullSecrets, job.Spec.Template.Spec.ImagePullSecrets)
+
+	pushEnv := make(map[string]string, len(pushC.Env))
+	for _, e := range pushC.Env {
+		pushEnv[e.Name] = e.Value
+	}
+
+	assert.Equal(t, "6000MiB", pushEnv["GOMEMLIMIT"])
+	assert.Equal(t, "50", pushEnv["GOGC"])
+
+	holdPod := buildArchiveHoldPod(workspace, "workspace-crd-override-ws-home", false, cfg, effectiveArchivePlacement(workspace, DockerConfig{}))
+	assert.Equal(t, expectedPullSecrets, holdPod.Spec.ImagePullSecrets)
+}
+
+func TestWorkspaceImagePullOptions(t *testing.T) {
+	t.Parallel()
+
+	workspace := &workspacesv1alpha1.Workspace{
+		Name:      "pull-options-ws",
+		Namespace: testNamespace,
+		UID:       types.UID("uid-pull-options"),
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			Image:           "registry.example.com/workspace:v1",
+			ImagePullPolicy: corev1.PullIfNotPresent,
+			ImagePullSecrets: []corev1.LocalObjectReference{
+				{Name: "regcred"},
+			},
+		},
+	}
+	resolved := &resolvedWorkspace{
+		image:         workspace.Spec.Image,
+		homeClaimName: "workspace-pull-options-ws-home",
+		rcKubeImage:   "registry.example.com/rc-kube:v1",
+	}
+
+	pod, err := workspaceRuntimePod(workspace, resolved)
+	require.NoError(t, err)
+	require.Len(t, pod.Spec.Containers, 1)
+	assert.Equal(t, corev1.PullIfNotPresent, pod.Spec.Containers[0].ImagePullPolicy)
+	assert.Equal(t, []corev1.LocalObjectReference{{Name: "regcred"}}, pod.Spec.ImagePullSecrets)
+
+	hashWithPullOpts := pod.Annotations[workspaceTopologyAnnotation]
+	require.NotEmpty(t, hashWithPullOpts)
+
+	workspaceDefault := workspace.DeepCopy()
+	workspaceDefault.Spec.ImagePullPolicy = ""
+	workspaceDefault.Spec.ImagePullSecrets = nil
+
+	defaultPod, err := workspaceRuntimePod(workspaceDefault, resolved)
+	require.NoError(t, err)
+	assert.Empty(t, defaultPod.Spec.Containers[0].ImagePullPolicy)
+	assert.Empty(t, defaultPod.Spec.ImagePullSecrets)
+	assert.NotEqual(t, hashWithPullOpts, defaultPod.Annotations[workspaceTopologyAnnotation], "topology hash should reflect pull policy/secret changes")
+}

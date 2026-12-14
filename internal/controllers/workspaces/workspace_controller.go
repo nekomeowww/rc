@@ -1612,7 +1612,9 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 				workspaceWriteWorktreesAnnotation: string(writeClaims),
 				workspaceRuntimePolicyAnnotation:  workspaceRuntimePolicyVersion,
 			},
-		}, Image: resolved.image, HomeClaim: resolved.homeClaimName, HomeHostPath: resolved.homeHostPath,
+		}, Image: resolved.image, ImagePullPolicy: workspace.Spec.ImagePullPolicy,
+		ImagePullSecrets: workspace.Spec.ImagePullSecrets,
+		HomeClaim:        resolved.homeClaimName, HomeHostPath: resolved.homeHostPath,
 		HotMountRoot:    hotMountRoot,
 		TranscriptScope: "workspace/" + string(workspace.UID),
 		ServiceAccount:  resolved.serviceAccount, AutomountToken: resolved.automountSAToken,
@@ -1672,9 +1674,13 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 	resources := workspaceResources(workspace.Spec, resolved.gpuResources)
 
 	topology := struct {
-		RuntimePolicy    string
-		OS               corev1.OSName
-		Image            string
+		RuntimePolicy string
+		OS            corev1.OSName
+		Image         string
+		// ImagePullPolicy and ImagePullSecrets are omitted when empty so
+		// existing runtime Pods keep their hash and are not replaced.
+		ImagePullPolicy  corev1.PullPolicy             `json:",omitempty"`
+		ImagePullSecrets []corev1.LocalObjectReference `json:",omitempty"`
 		Mounts           []workspacesv1alpha1.WorkspaceMount
 		ConfigMapRefs    []workspacesv1alpha1.LocalReference
 		SecretRefs       []workspacesv1alpha1.LocalReference
@@ -1725,7 +1731,9 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		CredentialEnvironment []corev1.EnvVar      `json:",omitempty"`
 	}{
 		RuntimePolicy: workspaceRuntimePolicyVersion, OS: resolved.runtime.OS(),
-		Image: resolved.image, Mounts: mounts, ConfigMapRefs: workspace.Spec.ConfigMapRefs,
+		Image: resolved.image, ImagePullPolicy: workspace.Spec.ImagePullPolicy,
+		ImagePullSecrets: workspace.Spec.ImagePullSecrets,
+		Mounts:           mounts, ConfigMapRefs: workspace.Spec.ConfigMapRefs,
 		SecretRefs: workspace.Spec.SecretRefs, AgentCredentials: workspace.Spec.AgentCredentialRefs,
 		Credentials: workspace.Spec.CredentialRefs, ServiceAccount: resolved.serviceAccount, HomeHostPath: resolved.homeHostPath,
 		AutomountSAToken: resolved.automountSAToken, Resources: nonResizableResources(resources),

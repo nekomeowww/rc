@@ -12,6 +12,6 @@ if [ -z "$snap_id" ] || [ "$snap_id" = "latest" ]; then
   snap_id="$(kopia snapshot list --all --json | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | tail -n 1)"
 fi
 if [ -n "$snap_id" ]; then
-  kopia snapshot restore --skip-owners --parallel=16 "$snap_id" "$ARCHIVE_HOME_DIR"
+  kopia snapshot restore --skip-owners --parallel="${ARCHIVE_RESTORE_PARALLEL:-8}" "$snap_id" "$ARCHIVE_HOME_DIR"
 fi
 touch "$ARCHIVE_RESTORE_MARKER"

@@ -2,7 +2,12 @@ package workspaces
 
 import (
 	_ "embed"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 
+	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -40,10 +45,6 @@ func archivePushCommand() string {
 
 func archiveRestoreCommand() string {
 	return "set -eu\nif [ -f \"$ARCHIVE_RESTORE_MARKER\" ]; then\n  exit 0\nfi\n" + kopiaConnectScript + kopiaRestoreScript
-}
-
-func (t archiveTarget) kopiaEnv() []corev1.EnvVar {
-	return t.kopiaEnvForPaths(archiveHomeMountPath, archiveRestoreMarkerPath)
 }
 
 func (t archiveTarget) kopiaEnvForPaths(homeDir, markerPath string) []corev1.EnvVar {
@@ -111,17 +112,116 @@ func (t archiveTarget) kopiaEnvForPaths(homeDir, markerPath string) []corev1.Env
 	return env
 }
 
-func kopiaContainerResources() corev1.ResourceRequirements {
-	return corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("100m"),
-			corev1.ResourceMemory: resource.MustParse("256Mi"),
-		},
-		Limits: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("2"),
-			corev1.ResourceMemory: resource.MustParse("1Gi"),
-		},
+// resolvedArchiveContainer holds the effective kopia container settings after
+// merging controller defaults with per-Workspace StorageArchiveSpec overrides.
+type resolvedArchiveContainer struct {
+	image            string
+	imagePullPolicy  corev1.PullPolicy
+	imagePullSecrets []corev1.LocalObjectReference
+	resources        corev1.ResourceRequirements
+	restoreParallel  int
+	envOverrides     []corev1.EnvVar
+}
+
+func resolveArchiveContainer(
+	cfg StorageArchiveConfig,
+	fallbackImage string,
+	basePullSecrets []corev1.LocalObjectReference,
+	override *workspacesv1alpha1.StorageArchiveSpec,
+) resolvedArchiveContainer {
+	image := fallbackImage
+	if image == "" {
+		image = cfg.kopiaImage()
 	}
+
+	cpuReq := resource.MustParse(defaultArchiveKopiaCPURequest)
+	if cfg.KopiaCPURequest != nil {
+		cpuReq = *cfg.KopiaCPURequest
+	}
+
+	memReq := resource.MustParse(defaultArchiveKopiaMemoryRequest)
+	if cfg.KopiaMemoryRequest != nil {
+		memReq = *cfg.KopiaMemoryRequest
+	}
+
+	cpuLim := resource.MustParse(defaultArchiveKopiaCPULimit)
+	if cfg.KopiaCPULimit != nil {
+		cpuLim = *cfg.KopiaCPULimit
+	}
+
+	memLim := resource.MustParse(defaultArchiveKopiaMemoryLimit)
+	if cfg.KopiaMemoryLimit != nil {
+		memLim = *cfg.KopiaMemoryLimit
+	}
+
+	requests := corev1.ResourceList{
+		corev1.ResourceCPU:    cpuReq,
+		corev1.ResourceMemory: memReq,
+	}
+	limits := corev1.ResourceList{
+		corev1.ResourceCPU:    cpuLim,
+		corev1.ResourceMemory: memLim,
+	}
+
+	resolved := resolvedArchiveContainer{
+		image:            image,
+		imagePullSecrets: mergeImagePullSecrets(basePullSecrets),
+		resources: corev1.ResourceRequirements{
+			Requests: requests,
+			Limits:   limits,
+		},
+		restoreParallel: cfg.restoreParallel(),
+	}
+	if override == nil {
+		return resolved
+	}
+
+	if img := strings.TrimSpace(override.Image); img != "" {
+		resolved.image = img
+	}
+
+	resolved.imagePullPolicy = override.ImagePullPolicy
+	resolved.imagePullSecrets = mergeImagePullSecrets(basePullSecrets, override.ImagePullSecrets)
+	resolved.envOverrides = override.Env
+
+	if override.RestoreParallel != nil && *override.RestoreParallel > 0 {
+		resolved.restoreParallel = int(*override.RestoreParallel)
+	}
+
+	if override.Resources != nil {
+		for k, v := range override.Resources.Requests {
+			resolved.resources.Requests[k] = v.DeepCopy()
+		}
+
+		for k, v := range override.Resources.Limits {
+			resolved.resources.Limits[k] = v.DeepCopy()
+		}
+	}
+
+	return resolved
+}
+
+func (c resolvedArchiveContainer) envFor(target archiveTarget, homeDir, markerPath string, includeRestoreParallel bool) []corev1.EnvVar {
+	env := target.kopiaEnvForPaths(homeDir, markerPath)
+
+	if memLim, ok := c.resources.Limits[corev1.ResourceMemory]; ok {
+		softLimitBytes := memLim.Value() * 4 / 5
+		if softLimitMiB := softLimitBytes / (1024 * 1024); softLimitMiB > 0 {
+			env = append(env, corev1.EnvVar{
+				Name:  "GOMEMLIMIT",
+				Value: fmt.Sprintf("%dMiB", softLimitMiB),
+			})
+		}
+	}
+
+	if includeRestoreParallel {
+		env = append(env, corev1.EnvVar{
+			Name:  "ARCHIVE_RESTORE_PARALLEL",
+			Value: strconv.Itoa(c.restoreParallel),
+		})
+	}
+
+	return mergeEnvVars(env, c.envOverrides)
 }
 
 func archivePodMeta(workspace *workspacesv1alpha1.Workspace, name string) metav1.ObjectMeta {
@@ -197,6 +297,56 @@ func archiveTolerations(base []corev1.Toleration) []corev1.Toleration {
 	return out
 }
 
+func archiveOverrideSpec(workspace *workspacesv1alpha1.Workspace) *workspacesv1alpha1.StorageArchiveSpec {
+	if workspace != nil && workspace.Spec.Storage != nil {
+		return workspace.Spec.Storage.Archive
+	}
+
+	return nil
+}
+
+func mergeImagePullSecrets(lists ...[]corev1.LocalObjectReference) []corev1.LocalObjectReference {
+	combined := slices.Concat(lists...)
+	nonEmpty := lo.Filter(combined, func(ref corev1.LocalObjectReference, _ int) bool {
+		return ref.Name != ""
+	})
+
+	merged := lo.UniqBy(nonEmpty, func(ref corev1.LocalObjectReference) string {
+		return ref.Name
+	})
+	if len(merged) == 0 {
+		return nil
+	}
+
+	return merged
+}
+
+func mergeEnvVars(base, overrides []corev1.EnvVar) []corev1.EnvVar {
+	if len(overrides) == 0 {
+		return base
+	}
+
+	out := slices.Clone(base)
+	indexByName := make(map[string]int, len(out))
+
+	for i, entry := range out {
+		indexByName[entry.Name] = i
+	}
+
+	for _, entry := range overrides {
+		if idx, exists := indexByName[entry.Name]; exists {
+			out[idx] = *entry.DeepCopy()
+
+			continue
+		}
+
+		indexByName[entry.Name] = len(out)
+		out = append(out, *entry.DeepCopy())
+	}
+
+	return out
+}
+
 func buildArchiveHoldPod(
 	workspace *workspacesv1alpha1.Workspace,
 	homeClaimName string,
@@ -205,6 +355,7 @@ func buildArchiveHoldPod(
 	placement rcplatform.Placement,
 ) *corev1.Pod {
 	gracePeriod := int64(0)
+	resolved := resolveArchiveContainer(cfg, "", workspace.Spec.ImagePullSecrets, archiveOverrideSpec(workspace))
 
 	holdContainer := corev1.Container{
 		Name:  "hold",
@@ -236,6 +387,7 @@ func buildArchiveHoldPod(
 			RestartPolicy:                 corev1.RestartPolicyAlways,
 			TerminationGracePeriodSeconds: &gracePeriod,
 			AutomountServiceAccountToken:  boolPointer(false),
+			ImagePullSecrets:              resolved.imagePullSecrets,
 			NodeSelector:                  placement.NodeSelector,
 			Tolerations:                   archiveTolerations(placement.Tolerations),
 			Affinity:                      placement.Affinity,
@@ -264,7 +416,8 @@ func buildArchivePushJob(
 	var initContainers []corev1.Container
 
 	homeMount := archiveHomeMount(true)
-	env := pushTarget.kopiaEnv()
+	homeDir := archiveHomeMountPath
+	markerPath := archiveRestoreMarkerPath
 
 	if homeBlockVolume {
 		bm := podvolume.BlockMount{
@@ -281,8 +434,11 @@ func buildArchivePushJob(
 		initContainers = append(initContainers, mountSidecar)
 		volumes = append(volumes, mountVol)
 		homeMount = bm.ConsumerMount(true)
-		env = pushTarget.kopiaEnvForPaths(archiveHomeBlockMountPath, archiveHomeBlockRestoreMarkerPath)
+		homeDir = archiveHomeBlockMountPath
+		markerPath = archiveHomeBlockRestoreMarkerPath
 	}
+
+	resolved := resolveArchiveContainer(cfg, "", workspace.Spec.ImagePullSecrets, archiveOverrideSpec(workspace))
 
 	return &batchv1.Job{
 		Name:      archiveJobName(workspace),
@@ -298,17 +454,19 @@ func buildArchivePushJob(
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyOnFailure,
 					AutomountServiceAccountToken: boolPointer(false),
+					ImagePullSecrets:             resolved.imagePullSecrets,
 					NodeSelector:                 placement.NodeSelector,
 					Tolerations:                  archiveTolerations(placement.Tolerations),
 					Affinity:                     placement.Affinity,
 					InitContainers:               initContainers,
 					Containers: []corev1.Container{
 						{
-							Name:      "kopia-archive",
-							Image:     cfg.kopiaImage(),
-							Command:   []string{"/bin/sh", "-c", archivePushCommand()},
-							Env:       env,
-							Resources: kopiaContainerResources(),
+							Name:            "kopia-archive",
+							Image:           resolved.image,
+							ImagePullPolicy: resolved.imagePullPolicy,
+							Command:         []string{"/bin/sh", "-c", archivePushCommand()},
+							Env:             resolved.envFor(pushTarget, homeDir, markerPath, false),
+							Resources:       resolved.resources,
 							EnvFrom: []corev1.EnvFromSource{
 								{
 									SecretRef: &corev1.SecretEnvSource{
@@ -332,7 +490,8 @@ func injectArchiveRestoreInitContainer(pod *corev1.Pod, plan *archiveRestorePlan
 	}
 
 	homeMount := archiveHomeMount(false)
-	env := plan.target.kopiaEnv()
+	homeDir := archiveHomeMountPath
+	markerPath := archiveRestoreMarkerPath
 
 	homeBlock := podvolume.BlockMount{
 		Name:           archiveHomeVolumeName,
@@ -343,15 +502,19 @@ func injectArchiveRestoreInitContainer(pod *corev1.Pod, plan *archiveRestorePlan
 
 	if plan.homeBlockVolume {
 		homeMount = homeBlock.ConsumerMount(false)
-		env = plan.target.kopiaEnvForPaths(runtimeBlockHomeMountPath, runtimeBlockHomeRestoreMarkerPath)
+		homeDir = runtimeBlockHomeMountPath
+		markerPath = runtimeBlockHomeRestoreMarkerPath
 	}
 
+	resolved := resolveArchiveContainer(plan.config, plan.kopiaImage, pod.Spec.ImagePullSecrets, plan.override)
+
 	initContainer := corev1.Container{
-		Name:      archiveRestoreInitName,
-		Image:     plan.kopiaImage,
-		Command:   []string{"/bin/sh", "-c", archiveRestoreCommand()},
-		Env:       env,
-		Resources: kopiaContainerResources(),
+		Name:            archiveRestoreInitName,
+		Image:           resolved.image,
+		ImagePullPolicy: resolved.imagePullPolicy,
+		Command:         []string{"/bin/sh", "-c", archiveRestoreCommand()},
+		Env:             resolved.envFor(plan.target, homeDir, markerPath, true),
+		Resources:       resolved.resources,
 		SecurityContext: &corev1.SecurityContext{
 			AllowPrivilegeEscalation: boolPointer(false),
 			Capabilities: &corev1.Capabilities{
@@ -384,9 +547,6 @@ func injectArchiveRestoreInitContainer(pod *corev1.Pod, plan *archiveRestorePlan
 		}
 	}
 
-	updated := make([]corev1.Container, 0, len(pod.Spec.InitContainers)+1)
-	updated = append(updated, pod.Spec.InitContainers[:insertAt]...)
-	updated = append(updated, initContainer)
-	updated = append(updated, pod.Spec.InitContainers[insertAt:]...)
-	pod.Spec.InitContainers = updated
+	pod.Spec.InitContainers = slices.Insert(pod.Spec.InitContainers, insertAt, initContainer)
+	pod.Spec.ImagePullSecrets = resolved.imagePullSecrets
 }

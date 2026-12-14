@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.50.1](https://github.com/nekomeowww/rc/compare/v0.50.0...v0.50.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **workspaces:** replace Kata runtime Pods instead of in-place resize ([#408](https://github.com/nekomeowww/rc/issues/408)) ([8294cf5](https://github.com/nekomeowww/rc/commit/8294cf515ffa874b57b9cad77a106341a0d92df0))
+
 ## [0.50.0](https://github.com/nekomeowww/rc/compare/v0.49.0...v0.50.0) (2026-12-14)
 
 

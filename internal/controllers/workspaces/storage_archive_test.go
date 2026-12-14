@@ -1804,7 +1804,7 @@ func TestArchiveKopiaScriptAndTmpfsTuning(t *testing.T) {
 		t.Parallel()
 
 		cmd := archiveRestoreCommand()
-		assert.Contains(t, cmd, "kopia repository connect s3 --content-cache-size-mb=0")
+		assert.Contains(t, cmd, "kopia repository connect s3 --content-cache-size-mb=64")
 	})
 
 	t.Run("PushScriptSetsPolicyOnlyOnCreateAndIgnoresCacheDirs", func(t *testing.T) {

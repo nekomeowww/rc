@@ -1,0 +1,224 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package managerconfig
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/nekomeowww/rc/internal/version"
+)
+
+const (
+	// DefaultGPUResource is the default GPU count extended resource name.
+	DefaultGPUResource = "nvidia.com/gpu"
+	// DefaultGPUMemoryResource is the default GPU memory extended resource name.
+	DefaultGPUMemoryResource = "nvidia.com/gpumem"
+	// DefaultGPUCoresResource is the default GPU cores extended resource name.
+	DefaultGPUCoresResource = "nvidia.com/gpucores"
+	// APIVersionV1Alpha1 is the supported ManagerConfig schema version.
+	APIVersionV1Alpha1 = "config.rc.ayaka.io/v1alpha1"
+
+	// DefaultConfigMapName is the default ConfigMap name watched by rc-manager.
+	DefaultConfigMapName = "rc-manager-config"
+	// DefaultConfigMapKey is the default data key inside the ConfigMap.
+	DefaultConfigMapKey = "config.yaml"
+
+	// DefaultWorkspaceStartTimeout is the minimum idle grace period before a
+	// starting Workspace becomes Ready.
+	DefaultWorkspaceStartTimeout = time.Hour
+	// DefaultTemporaryWorkspaceStartTimeout bounds how long a temporary
+	// Workspace may remain without executions before cleanup.
+	DefaultTemporaryWorkspaceStartTimeout = 15 * time.Minute
+	// DefaultTemporaryWorkspaceCleanupDelay is the post-completion grace period
+	// before a temporary Workspace is deleted.
+	DefaultTemporaryWorkspaceCleanupDelay = 5 * time.Minute
+
+	// DefaultDockerDinDImage is the default Docker-in-Docker sidecar image.
+	DefaultDockerDinDImage = "docker:28-dind"
+	// DefaultDockerStorageSize is the default ephemeral Docker volume size.
+	DefaultDockerStorageSize = "20Gi"
+	// DockerStorageVolumeModeFilesystem mounts Docker storage as a filesystem.
+	DockerStorageVolumeModeFilesystem = "filesystem"
+	// DockerStorageVolumeModeBlock attaches Docker storage as a raw block device.
+	DockerStorageVolumeModeBlock = "block"
+)
+
+// ManagerConfig is the structured cluster-level configuration for rc-controller-manager.
+// Secret credentials are intentionally excluded and always sourced from Secret env vars.
+type ManagerConfig struct {
+	APIVersion     string               `json:"apiVersion,omitempty"`
+	Runtime        RuntimeConfig        `json:"runtime,omitempty"`
+	Lifecycle      LifecycleConfig      `json:"lifecycle,omitempty"`
+	Docker         DockerConfig         `json:"docker,omitempty"`
+	Needy          NeedyConfig          `json:"needy,omitempty"`
+	StorageArchive StorageArchiveConfig `json:"storageArchive,omitempty"`
+	GPU            GPUConfig            `json:"gpu,omitempty"`
+	DataPlane      DataPlaneConfig      `json:"dataPlane,omitempty"`
+}
+
+// RuntimeConfig configures default images and host runtime directories.
+type RuntimeConfig struct {
+	RunnerImage         string `json:"runnerImage,omitempty"`
+	WindowsRunnerImage  string `json:"windowsRunnerImage,omitempty"`
+	DarwinRunnerImage   string `json:"darwinRunnerImage,omitempty"`
+	DarwinWorkspaceRoot string `json:"darwinWorkspaceRoot,omitempty"`
+	LXCFSDir            string `json:"lxcfsDir,omitempty"`
+	RCKubeImage         string `json:"rcKubeImage,omitempty"`
+	EnvToolsImage       string `json:"envToolsImage,omitempty"`
+}
+
+// LifecycleConfig configures automatic Workspace retention deadlines.
+type LifecycleConfig struct {
+	WorkspaceStartTimeout          *metav1.Duration `json:"workspaceStartTimeout,omitempty"`
+	TemporaryWorkspaceStartTimeout *metav1.Duration `json:"temporaryWorkspaceStartTimeout,omitempty"`
+	TemporaryWorkspaceCleanupDelay *metav1.Duration `json:"temporaryWorkspaceCleanupDelay,omitempty"`
+}
+
+// DockerConfig configures cluster-level Docker-in-Docker sidecar behavior.
+type DockerConfig struct {
+	RuntimeClass              string              `json:"runtimeClass,omitempty"`
+	AllowUnsafeDefaultRuntime *bool               `json:"allowUnsafeDefaultRuntime,omitempty"`
+	DinDImage                 string              `json:"dindImage,omitempty"`
+	NodeSelector              map[string]string   `json:"nodeSelector,omitempty"`
+	Tolerations               []corev1.Toleration `json:"tolerations,omitempty"`
+	StorageClass              string              `json:"storageClass,omitempty"`
+	StorageVolumeMode         string              `json:"storageVolumeMode,omitempty"`
+	DefaultStorage            *resource.Quantity  `json:"defaultStorage,omitempty"`
+	RegistryMirror            string              `json:"registryMirror,omitempty"`
+	Lazy                      *bool               `json:"lazy,omitempty"`
+}
+
+// NeedyConfig configures Needy executor Workspaces and Actors.
+type NeedyConfig struct {
+	Image              string              `json:"image,omitempty"`
+	KVMResource        string              `json:"kvmResource,omitempty"`
+	KVMNodeSelector    map[string]string   `json:"kvmNodeSelector,omitempty"`
+	KVMTolerations     []corev1.Toleration `json:"kvmTolerations,omitempty"`
+	DaemonKVM          *bool               `json:"daemonKvm,omitempty"`
+	DaemonStorageClass string              `json:"daemonStorageClass,omitempty"`
+	GatewayBlockCIDRs  []string            `json:"gatewayBlockCIDRs,omitempty"` //nolint:tagliatelle // Kubernetes acronym casing
+	NetworkPolicies    *bool               `json:"networkPolicies,omitempty"`
+}
+
+// StorageArchiveConfig configures non-secret S3/Kopia home-volume archiving settings.
+type StorageArchiveConfig struct {
+	ClusterName     string                   `json:"clusterName,omitempty"`
+	Bucket          string                   `json:"bucket,omitempty"`
+	Region          string                   `json:"region,omitempty"`
+	Endpoint        string                   `json:"endpoint,omitempty"`
+	DisableTLS      *bool                    `json:"disableTLS,omitempty"`
+	AccessRoleARN   string                   `json:"accessRoleARN,omitempty"` //nolint:tagliatelle // AWS ARN acronym casing
+	AfterSuspended  *metav1.Duration         `json:"afterSuspended,omitempty"`
+	KopiaImage      string                   `json:"kopiaImage,omitempty"`
+	HoldImage       string                   `json:"holdImage,omitempty"`
+	RestoreParallel *int                     `json:"restoreParallel,omitempty"`
+	KopiaResources  *KopiaResourceQuantities `json:"kopiaResources,omitempty"`
+}
+
+// KopiaResourceQuantities configures resource requests and limits for Kopia jobs.
+type KopiaResourceQuantities struct {
+	CPURequest    *resource.Quantity `json:"cpuRequest,omitempty"`
+	MemoryRequest *resource.Quantity `json:"memoryRequest,omitempty"`
+	CPULimit      *resource.Quantity `json:"cpuLimit,omitempty"`
+	MemoryLimit   *resource.Quantity `json:"memoryLimit,omitempty"`
+}
+
+// GPUConfig names extended resources requested by spec.gpu.
+type GPUConfig struct {
+	Resource       string `json:"resource,omitempty"`
+	MemoryResource string `json:"memoryResource,omitempty"`
+	CoresResource  string `json:"coresResource,omitempty"`
+}
+
+// DataPlaneConfig configures in-Pod mTLS Data Plane identity delivery.
+type DataPlaneConfig struct {
+	GatewaySPIFFEID      string `json:"gatewaySPIFFEID,omitempty"` //nolint:tagliatelle // SPIFFE ID acronym casing
+	SPIFFESocketDir      string `json:"spiffeSocketDir,omitempty"`
+	PodCertificateSigner string `json:"podCertificateSigner,omitempty"`
+}
+
+// DefaultConfig returns a ManagerConfig populated with built-in defaults.
+func DefaultConfig() ManagerConfig {
+	return ManagerConfig{
+		APIVersion: APIVersionV1Alpha1,
+		Runtime: RuntimeConfig{
+			RunnerImage:   "ghcr.io/nekomeowww/rc/runner:latest",
+			RCKubeImage:   version.DefaultRCKubeImage(),
+			EnvToolsImage: version.DefaultEnvToolsImage(),
+		},
+		Lifecycle: LifecycleConfig{
+			WorkspaceStartTimeout:          &metav1.Duration{Duration: DefaultWorkspaceStartTimeout},
+			TemporaryWorkspaceStartTimeout: &metav1.Duration{Duration: DefaultTemporaryWorkspaceStartTimeout},
+			TemporaryWorkspaceCleanupDelay: &metav1.Duration{Duration: DefaultTemporaryWorkspaceCleanupDelay},
+		},
+		Docker: DockerConfig{
+			AllowUnsafeDefaultRuntime: new(false),
+			DinDImage:                 DefaultDockerDinDImage,
+			StorageVolumeMode:         DockerStorageVolumeModeFilesystem,
+			DefaultStorage:            new(resource.MustParse(DefaultDockerStorageSize)),
+			Lazy:                      new(false),
+		},
+		Needy: NeedyConfig{
+			DaemonKVM:         new(false),
+			GatewayBlockCIDRs: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
+			NetworkPolicies:   new(false),
+		},
+		StorageArchive: StorageArchiveConfig{
+			DisableTLS: new(false),
+		},
+		GPU: GPUConfig{
+			Resource:       DefaultGPUResource,
+			MemoryResource: DefaultGPUMemoryResource,
+			CoresResource:  DefaultGPUCoresResource,
+		},
+	}
+}
+
+// RuntimeConfigHash returns a short deterministic hash of fields that affect
+// newly constructed Workspace Pods. Changes to this hash mark running
+// Workspaces as Outdated without evicting them.
+func (c ManagerConfig) RuntimeConfigHash() string {
+	type hashInput struct {
+		Runtime   RuntimeConfig   `json:"runtime"`
+		Docker    DockerConfig    `json:"docker"`
+		DataPlane DataPlaneConfig `json:"dataPlane"`
+		GPU       GPUConfig       `json:"gpu"`
+		NeedyImg  string          `json:"needyImage"`
+	}
+
+	payload, err := json.Marshal(hashInput{
+		Runtime:   c.Runtime,
+		Docker:    c.Docker,
+		DataPlane: c.DataPlane,
+		GPU:       c.GPU,
+		NeedyImg:  c.Needy.Image,
+	})
+	if err != nil {
+		return ""
+	}
+
+	sum := sha256.Sum256(payload)
+
+	return hex.EncodeToString(sum[:8])
+}

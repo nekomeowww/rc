@@ -29,6 +29,7 @@ import "github.com/spf13/pflag"
 // Options aggregates all feature flag groups accepted by the controller manager.
 type Options struct {
 	Server    ServerOptions
+	Config    ConfigOptions
 	Runtime   RuntimeOptions
 	GPU       GPUOptions
 	Needy     NeedyOptions
@@ -39,6 +40,7 @@ type Options struct {
 // AddFlags binds every feature flag group onto fs.
 func (o *Options) AddFlags(fs *pflag.FlagSet) {
 	o.Server.AddFlags(fs)
+	o.Config.AddFlags(fs)
 	o.Runtime.AddFlags(fs)
 	o.GPU.AddFlags(fs)
 	o.Needy.AddFlags(fs)

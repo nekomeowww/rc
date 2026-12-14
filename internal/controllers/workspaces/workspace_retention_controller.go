@@ -36,6 +36,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
 )
@@ -69,6 +70,8 @@ type WorkspaceRetentionReconciler struct {
 	Activity ActivityReader
 	// Clock supplies the current time for deadline evaluation; defaults to clock.RealClock{}.
 	Clock clock.PassiveClock
+	// Config supplies hot-reloaded lifecycle deadlines when non-nil.
+	Config *managerconfig.Store
 
 	retention     *historyRetention
 	retentionOnce sync.Once
@@ -187,6 +190,33 @@ func (r *WorkspaceRetentionReconciler) clock() clock.PassiveClock {
 	return clock.RealClock{}
 }
 
+func (r *WorkspaceRetentionReconciler) lifecycleTimeouts() lifecycleTimeouts {
+	timeouts := defaultLifecycleTimeouts()
+	if r.Config == nil {
+		return timeouts
+	}
+
+	snap := r.Config.Current()
+	if snap == nil {
+		return timeouts
+	}
+
+	lc := snap.Config.Lifecycle
+	if lc.WorkspaceStartTimeout != nil && lc.WorkspaceStartTimeout.Duration > 0 {
+		timeouts.startTimeout = lc.WorkspaceStartTimeout.Duration
+	}
+
+	if lc.TemporaryWorkspaceStartTimeout != nil && lc.TemporaryWorkspaceStartTimeout.Duration > 0 {
+		timeouts.tempStartTimeout = lc.TemporaryWorkspaceStartTimeout.Duration
+	}
+
+	if lc.TemporaryWorkspaceCleanupDelay != nil && lc.TemporaryWorkspaceCleanupDelay.Duration > 0 {
+		timeouts.tempCleanupDelay = lc.TemporaryWorkspaceCleanupDelay.Duration
+	}
+
+	return timeouts
+}
+
 // recordActivity advances the durable clocks and publishes status.lifecycle
 // in one optimistic patch, written only on change. Activity also advances when
 // execution history is later deleted. Attach is deliberately not activity: an
@@ -232,7 +262,7 @@ func (r *WorkspaceRetentionReconciler) recordActivity(ctx context.Context, works
 		workspace.Status.SuspendedAt = &stamp
 	}
 
-	deadlines := lifecycleDeadlines(workspace, processes)
+	deadlines := lifecycleDeadlinesWithTimeouts(workspace, processes, r.lifecycleTimeouts())
 
 	workspace.Status.Lifecycle = deadlines.status(processes.active, before.Status.Lifecycle)
 

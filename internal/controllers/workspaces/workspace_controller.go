@@ -46,14 +46,17 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/metrics"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
@@ -143,6 +146,8 @@ type resolvedWorkspace struct {
 	hotMounts             []hotWorktreeMount
 	staticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
 	outdated              bool
+	managerConfigOutdated bool
+	runtimeConfigHash     string
 	serviceAccount        string
 	automountSAToken      bool
 	writeClaims           []workspaceWriteClaim
@@ -266,6 +271,11 @@ type WorkspaceReconciler struct {
 	// Clock supplies the current time for status timestamps and transition
 	// metrics; defaults to clock.RealClock{}.
 	Clock clock.PassiveClock
+	// Config supplies hot-reloaded cluster-level defaults when non-nil.
+	Config *managerconfig.Store
+	// ConfigReloadEvents wakes the reconciler to re-evaluate Outdated when
+	// hot-reloaded runtime defaults change.
+	ConfigReloadEvents <-chan event.GenericEvent
 
 	// admissionRetries backs off creates the API server rejected; see
 	// admission_rejection.go. The zero value is ready to use.
@@ -301,6 +311,8 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	ctx = withReconciledGeneration(ctx, workspace.Generation)
+
+	ctx = r.withReconciledManagerConfig(ctx)
 	if !workspace.DeletionTimestamp.IsZero() {
 		return r.finalizeWorkspace(ctx, workspace)
 	}
@@ -333,6 +345,8 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+
+	resolved.runtimeConfigHash = r.managerConfig(ctx).runtimeConfigHash
 
 	err = r.moveToDesiredImage(ctx, workspace, resolved)
 	if err != nil {
@@ -796,6 +810,8 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	resolved.resourcesResizingChecked = true
 
+	resolved.managerConfigOutdated = podRuntimeConfigOutdated(pod, r.managerConfig(ctx).runtimeConfigHash)
+
 	if failureReason, failureMessage := workspaceInitializationFailure(pod); failureReason != "" {
 		return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, failureReason, failureMessage)
 	}
@@ -907,7 +923,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 
-	return ctrl.NewControllerManagedBy(mgr).
+	builder := ctrl.NewControllerManagedBy(mgr).
 		For(&workspacesv1alpha1.Workspace{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&corev1.Pod{}).
@@ -915,7 +931,12 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&batchv1.Job{}).
 		Watches(&workspacesv1alpha1.WorkspaceExec{}, handler.EnqueueRequestsFromMapFunc(workspaceForProcess)).
 		Watches(&workspacesv1alpha1.WorkspaceEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForEnvironment)).
-		Watches(&repositoriesv1alpha1.Worktree{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForWorktree)).
+		Watches(&repositoriesv1alpha1.Worktree{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForWorktree))
+	if r.ConfigReloadEvents != nil {
+		builder = builder.WatchesRawSource(source.Channel(r.ConfigReloadEvents, &handler.EnqueueRequestForObject{}))
+	}
+
+	return builder.
 		Named("workspaces-workspace").
 		Complete(r)
 }
@@ -1152,16 +1173,18 @@ func (r *WorkspaceReconciler) clock() clock.PassiveClock {
 	return clock.RealClock{}
 }
 
-func (r *WorkspaceReconciler) controllerPolicy() workspaceControllerPolicy {
+func (r *WorkspaceReconciler) controllerPolicy(ctx context.Context) workspaceControllerPolicy {
+	cfg := r.managerConfig(ctx)
+
 	return workspaceControllerPolicy{
-		RunnerImage:         r.RunnerImage,
-		WindowsRunnerImage:  r.WindowsRunnerImage,
-		DarwinRunnerImage:   r.DarwinRunnerImage,
-		DarwinWorkspaceRoot: r.DarwinWorkspaceRoot,
-		LXCFSDir:            r.LXCFSDir,
-		RCKubeImage:         r.RCKubeImage,
-		EnvToolsImage:       r.EnvToolsImage,
-		GPUResources:        r.GPUResources,
+		RunnerImage:         cfg.runnerImage,
+		WindowsRunnerImage:  cfg.windowsRunnerImage,
+		DarwinRunnerImage:   cfg.darwinRunnerImage,
+		DarwinWorkspaceRoot: cfg.darwinWorkspaceRoot,
+		LXCFSDir:            cfg.lxcfsDir,
+		RCKubeImage:         cfg.rcKubeImage,
+		EnvToolsImage:       cfg.envToolsImage,
+		GPUResources:        cfg.gpuResources,
 	}
 }
 
@@ -1175,7 +1198,7 @@ func (r *WorkspaceReconciler) publishPlanRejection(ctx context.Context, key type
 }
 
 func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (*resolvedWorkspace, error) {
-	policy := r.controllerPolicy()
+	policy := r.controllerPolicy(ctx)
 
 	resolved, err := planWorkspacePlatform(workspace, policy)
 	if err != nil {
@@ -1483,7 +1506,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceMount(ctx context.Context, namespa
 
 			initializer = &workspaceInitializer{
 				name:   worktrees.ContainerName(worktree.Namespace, worktree.Name, worktree.UID),
-				image:  r.RunnerImage,
+				image:  r.managerConfig(ctx).runnerImage,
 				action: worktrees.Action(worktree.Spec.Branch, volumeMount.MountPath),
 			}
 			if platform.OS() == corev1.Windows {
@@ -1602,16 +1625,21 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		podLabels["workspaces.rc.ayaka.io/data-plane"] = "true"
 	}
 
+	podAnnotations := map[string]string{
+		workspaceTopologyAnnotation:       topology,
+		workspaceWriteWorktreesAnnotation: string(writeClaims),
+		workspaceRuntimePolicyAnnotation:  workspaceRuntimePolicyVersion,
+	}
+	if resolved.runtimeConfigHash != "" {
+		podAnnotations[workspaceRuntimeConfigHashAnnotation] = resolved.runtimeConfigHash
+	}
+
 	pod, err := platform.WorkspacePod(rcplatform.WorkspacePodIntent{
 		Metadata: metav1.ObjectMeta{
-			Name:      workspace.Name,
-			Namespace: workspace.Namespace,
-			Labels:    podLabels,
-			Annotations: map[string]string{
-				workspaceTopologyAnnotation:       topology,
-				workspaceWriteWorktreesAnnotation: string(writeClaims),
-				workspaceRuntimePolicyAnnotation:  workspaceRuntimePolicyVersion,
-			},
+			Name:        workspace.Name,
+			Namespace:   workspace.Namespace,
+			Labels:      podLabels,
+			Annotations: podAnnotations,
 		}, Image: resolved.image, ImagePullPolicy: workspace.Spec.ImagePullPolicy,
 		ImagePullSecrets: workspace.Spec.ImagePullSecrets,
 		HomeClaim:        resolved.homeClaimName, HomeHostPath: resolved.homeHostPath,
@@ -1992,6 +2020,10 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 			outdatedStatus = metav1.ConditionTrue
 			outdatedReason = workspacesv1alpha1.WorkspaceReasonImageChangePending
 			outdatedMessage = fmt.Sprintf("Workspace moves to image %s at its next start", resolved.desiredImage)
+		case resolved.managerConfigOutdated:
+			outdatedStatus = metav1.ConditionTrue
+			outdatedReason = reasonManagerConfigChanged
+			outdatedMessage = "Manager runtime defaults changed; updated settings apply at the next start"
 		}
 
 		meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{

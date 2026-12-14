@@ -187,7 +187,7 @@ func (r *WorkspaceReconciler) cleanFailedHotMount(ctx context.Context, workspace
 
 	err := r.APIReader.Get(ctx, key, cleaner)
 	if errors.IsNotFound(err) {
-		cleaner, err = hotMountCleanupPod(workspace, helper, r.RunnerImage)
+		cleaner, err = hotMountCleanupPod(workspace, helper, r.managerConfig(ctx).runnerImage)
 		if err != nil {
 			return false, "", err
 		}
@@ -443,7 +443,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace 
 
 		pod, exists := current[name]
 		if !exists {
-			pod, err := hotMountHelperPod(workspace, runtime, mount, r.RunnerImage)
+			pod, err := hotMountHelperPod(workspace, runtime, mount, r.managerConfig(ctx).runnerImage)
 			if err != nil {
 				return false, "", "", err
 			}

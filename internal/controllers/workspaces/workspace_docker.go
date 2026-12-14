@@ -66,7 +66,9 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		return "", "", nil
 	}
 
-	if reason := r.Docker.UnavailableReason(); reason != "" {
+	dockerCfg := r.managerConfig(ctx).docker
+
+	if reason := dockerCfg.UnavailableReason(); reason != "" {
 		return reasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil
 	}
 
@@ -74,15 +76,15 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		return reasonDockerUnavailable, "Docker is supported only on Linux Workspaces", nil
 	}
 
-	if requestedRuntimeClass := lo.FromPtr(workspace.Spec.RuntimeClassName); r.Docker.RuntimeClass != "" && requestedRuntimeClass != "" && requestedRuntimeClass != r.Docker.RuntimeClass {
+	if requestedRuntimeClass := lo.FromPtr(workspace.Spec.RuntimeClassName); dockerCfg.RuntimeClass != "" && requestedRuntimeClass != "" && requestedRuntimeClass != dockerCfg.RuntimeClass {
 		return reasonInvalidDockerRuntimeClass, fmt.Sprintf(
 			"Workspace spec.runtimeClassName %q conflicts with controller --docker-runtime-class %q",
 			requestedRuntimeClass,
-			r.Docker.RuntimeClass,
+			dockerCfg.RuntimeClass,
 		), nil
 	}
 
-	mergedPlacement := mergeDockerPlacement(workspace, r.Docker)
+	mergedPlacement := mergeDockerPlacement(workspace, dockerCfg)
 
 	mergedRuntime, err := rcplatform.Resolve(rcplatform.Target{
 		OS:        resolved.runtime.OS(),
@@ -98,9 +100,9 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	resolved.lxcfsDir = ""
 
 	podCfg := &rcplatform.WorkspaceDockerPodConfig{
-		Image:          r.Docker.EffectiveDinDImage(),
-		RegistryMirror: r.Docker.RegistryMirror,
-		Lazy:           r.Docker.Lazy,
+		Image:          dockerCfg.EffectiveDinDImage(),
+		RegistryMirror: dockerCfg.RegistryMirror,
+		Lazy:           dockerCfg.Lazy,
 	}
 
 	switch {
@@ -116,7 +118,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 
 		podCfg.DataClaimName = claimName
 		resolved.dockerClaimName = claimName
-	case r.Docker.StorageClass != "":
+	case dockerCfg.StorageClass != "":
 		// WORKAROUND: Pre-create an ephemeral PVC synchronously before the Pod
 		// instead of using Kubernetes Generic Ephemeral Volumes. Because K8s's
 		// ephemeral-volume-controller creates the PVC asynchronously after Pod
@@ -133,9 +135,9 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		}
 
 		podCfg.DataClaimName = claimName
-		podCfg.BlockVolume = r.Docker.UseBlockVolume()
+		podCfg.BlockVolume = dockerCfg.UseBlockVolume()
 	default:
-		defaultSize := r.Docker.EffectiveDefaultStorage()
+		defaultSize := dockerCfg.EffectiveDefaultStorage()
 		podCfg.EphemeralStorage = &defaultSize
 	}
 
@@ -190,12 +192,14 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 		claimName = workspaceDockerClaimName(workspace.Name)
 	}
 
-	if spec.StorageClassName == "" && r.Docker.StorageClass != "" {
-		spec.StorageClassName = r.Docker.StorageClass
+	dockerCfg := r.managerConfig(ctx).docker
+
+	if spec.StorageClassName == "" && dockerCfg.StorageClass != "" {
+		spec.StorageClassName = dockerCfg.StorageClass
 	}
 
 	if spec.Size.IsZero() {
-		spec.Size = r.Docker.EffectiveDefaultStorage()
+		spec.Size = dockerCfg.EffectiveDefaultStorage()
 	}
 
 	claim := new(corev1.PersistentVolumeClaim)
@@ -287,8 +291,9 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 
 	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: claimName}, claim)
 	if errors.IsNotFound(err) {
-		sc := r.Docker.StorageClass
-		defaultSize := r.Docker.EffectiveDefaultStorage()
+		dockerCfg := r.managerConfig(ctx).docker
+		sc := dockerCfg.StorageClass
+		defaultSize := dockerCfg.EffectiveDefaultStorage()
 		pvcSpec := corev1.PersistentVolumeClaimSpec{
 			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 			StorageClassName: &sc,
@@ -299,7 +304,7 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 			},
 		}
 
-		if r.Docker.UseBlockVolume() {
+		if dockerCfg.UseBlockVolume() {
 			blockMode := corev1.PersistentVolumeBlock
 			pvcSpec.VolumeMode = &blockMode
 		}

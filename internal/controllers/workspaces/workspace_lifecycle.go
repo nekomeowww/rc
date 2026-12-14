@@ -21,12 +21,30 @@ type workspaceDeadlines struct {
 	recheck time.Duration
 }
 
+type lifecycleTimeouts struct {
+	startTimeout     time.Duration
+	tempStartTimeout time.Duration
+	tempCleanupDelay time.Duration
+}
+
+func defaultLifecycleTimeouts() lifecycleTimeouts {
+	return lifecycleTimeouts{
+		startTimeout:     workspaceStartTimeout,
+		tempStartTimeout: temporaryWorkspaceStartTimeout,
+		tempCleanupDelay: temporaryWorkspaceCleanupDelay,
+	}
+}
+
 // lifecycleDeadlines is the single place that derives the automatic deadlines
 // from persisted clocks. Active executions block every stage except the
 // maximum run. Callers persist lastActivityTime, runningSince, and a legacy
 // suspendedAt stamp first.
 func lifecycleDeadlines(workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses) workspaceDeadlines {
-	deadlines := idleAndDeleteDeadlines(workspace, processes)
+	return lifecycleDeadlinesWithTimeouts(workspace, processes, defaultLifecycleTimeouts())
+}
+
+func lifecycleDeadlinesWithTimeouts(workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses, timeouts lifecycleTimeouts) workspaceDeadlines {
+	deadlines := idleAndDeleteDeadlines(workspace, processes, timeouts)
 	deadlines.maxRunSuspendAt = maxRunDeadline(workspace)
 
 	return deadlines
@@ -44,23 +62,23 @@ func maxRunDeadline(workspace *workspacesv1alpha1.Workspace) *time.Time {
 	return &deadline
 }
 
-func idleAndDeleteDeadlines(workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses) workspaceDeadlines {
+func idleAndDeleteDeadlines(workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses, timeouts lifecycleTimeouts) workspaceDeadlines {
 	if processes.active > 0 {
 		return workspaceDeadlines{}
 	}
 
 	switch {
 	case workspace.Spec.IsTemporary():
-		deadline := workspace.CreationTimestamp.Add(temporaryWorkspaceStartTimeout)
+		deadline := workspace.CreationTimestamp.Add(timeouts.tempStartTimeout)
 
 		if processes.any {
 			// Fail closed until terminal status includes an authoritative completion
 			// time; creation/Ready timestamps cannot measure the terminal grace period.
 			if processes.lastCompletion == nil {
-				return workspaceDeadlines{recheck: temporaryWorkspaceCleanupDelay}
+				return workspaceDeadlines{recheck: timeouts.tempCleanupDelay}
 			}
 
-			deadline = processes.lastCompletion.Add(temporaryWorkspaceCleanupDelay)
+			deadline = processes.lastCompletion.Add(timeouts.tempCleanupDelay)
 		}
 
 		return workspaceDeadlines{deleteAt: &deadline}
@@ -81,7 +99,7 @@ func idleAndDeleteDeadlines(workspace *workspacesv1alpha1.Workspace, processes w
 			// volume) is not idle time. Grant at least the start timeout so a
 			// short idleTimeout cannot suspend a Workspace before it is ever
 			// Ready; Ready=True restarts the idle clock.
-			idle = max(idle, workspaceStartTimeout)
+			idle = max(idle, timeouts.startTimeout)
 		}
 
 		deadline := workspace.Status.LastActivityTime.Add(idle)

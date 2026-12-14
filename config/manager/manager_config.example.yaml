@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rc-manager-config
+  namespace: rc-system
+data:
+  config.yaml: |
+    apiVersion: config.rc.ayaka.io/v1alpha1
+    runtime:
+      runnerImage: ghcr.io/nekomeowww/rc/runner:latest
+      rcKubeImage: ghcr.io/nekomeowww/rc/rc-kube:latest
+      envToolsImage: ghcr.io/nekomeowww/rc/env-tools:latest
+      lxcfsDir: /var/lib/lxcfs
+    lifecycle:
+      workspaceStartTimeout: 1h
+      temporaryWorkspaceStartTimeout: 15m
+      temporaryWorkspaceCleanupDelay: 5m
+    docker:
+      runtimeClass: kata-runtime
+      dindImage: docker:28-dind
+      storageClass: topolvm-thin
+      storageVolumeMode: block
+      defaultStorage: 20Gi
+      lazy: true
+    storageArchive:
+      afterSuspended: 24h
+      restoreParallel: 4

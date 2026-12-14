@@ -371,7 +371,7 @@ func (r *WorkspaceReconciler) reconcileSuspendedArchive(
 		suspendedAt = workspace.Status.SuspendedAt.Time
 	}
 
-	after := r.StorageArchive.afterSuspended(workspace.Spec.Storage.Archive)
+	after := r.managerConfig(ctx).storageArchive.afterSuspended(workspace.Spec.Storage.Archive)
 	elapsed := now.Sub(suspendedAt)
 	archivingInProgress := workspace.Status.StorageArchive != nil &&
 		workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving
@@ -543,12 +543,14 @@ func (r *WorkspaceReconciler) reconcileArchiveJob(
 	resolved *resolvedWorkspace,
 	now time.Time,
 ) (ctrl.Result, error) {
-	target := r.StorageArchive.resolveTarget(workspace)
+	archiveCfg := r.managerConfig(ctx).storageArchive
+
+	target := archiveCfg.resolveTarget(workspace)
 	if target.bucket == "" {
 		return r.setArchiveConfigInvalid(ctx, workspace, resolved, "storage archive bucket is not configured")
 	}
 
-	repoPass, passErr := r.StorageArchive.deriveRepoPassword(workspace)
+	repoPass, passErr := archiveCfg.deriveRepoPassword(workspace)
 	if passErr != nil {
 		return r.setArchiveConfigInvalid(ctx, workspace, resolved, passErr.Error())
 	}
@@ -595,7 +597,8 @@ func (r *WorkspaceReconciler) startArchivePushJob(
 		return ctrl.Result{}, err
 	}
 
-	job := buildArchivePushJob(workspace, resolved.homeClaimName, resolved.homeBlockVolume, resolved.rcKubeImage, r.StorageArchive, target, effectiveArchivePlacement(workspace, r.Docker))
+	mgrCfg := r.managerConfig(ctx)
+	job := buildArchivePushJob(workspace, resolved.homeClaimName, resolved.homeBlockVolume, resolved.rcKubeImage, mgrCfg.storageArchive, target, effectiveArchivePlacement(workspace, mgrCfg.docker))
 
 	err = controllerutil.SetControllerReference(workspace, job, r.Scheme)
 	if err != nil {
@@ -709,7 +712,8 @@ func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspac
 		return fmt.Errorf("get archive hold Pod: %w", err)
 	}
 
-	hold := buildArchiveHoldPod(workspace, homeClaimName, homeBlockVolume, r.StorageArchive, effectiveArchivePlacement(workspace, r.Docker))
+	mgrCfg := r.managerConfig(ctx)
+	hold := buildArchiveHoldPod(workspace, homeClaimName, homeBlockVolume, mgrCfg.storageArchive, effectiveArchivePlacement(workspace, mgrCfg.docker))
 
 	err = controllerutil.SetControllerReference(workspace, hold, r.Scheme)
 	if err != nil {
@@ -879,7 +883,9 @@ func (r *WorkspaceReconciler) prepareArchiveRestore(
 		return nil
 	}
 
-	target := r.StorageArchive.resolveTarget(workspace)
+	archiveCfg := r.managerConfig(ctx).storageArchive
+
+	target := archiveCfg.resolveTarget(workspace)
 	if target.bucket == "" {
 		return errors.New("storage archive bucket is not configured")
 	}
@@ -897,9 +903,9 @@ func (r *WorkspaceReconciler) prepareArchiveRestore(
 	resolved.restoreArchive = &archiveRestorePlan{
 		target:          target,
 		secretName:      archiveCredsSecretName(workspace),
-		kopiaImage:      r.StorageArchive.kopiaImage(),
+		kopiaImage:      archiveCfg.kopiaImage(),
 		homeBlockVolume: resolved.homeBlockVolume,
-		config:          r.StorageArchive,
+		config:          archiveCfg,
 		override:        workspace.Spec.Storage.Archive,
 	}
 	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
@@ -932,7 +938,9 @@ func (r *WorkspaceReconciler) cleanupWorkspaceArchive(ctx context.Context, works
 	}
 
 	if archiveEnabled(workspace) && r.StorageArchiveClient != nil {
-		target := r.StorageArchive.resolveTarget(workspace)
+		archiveCfg := r.managerConfig(ctx).storageArchive
+
+		target := archiveCfg.resolveTarget(workspace)
 		if target.bucket != "" {
 			err = r.StorageArchiveClient.DeletePrefix(ctx, target.bucket, target.region, target.prefix)
 			if err != nil {

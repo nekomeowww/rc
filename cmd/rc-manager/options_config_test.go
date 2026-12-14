@@ -1,0 +1,57 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"testing"
+
+	"github.com/spf13/pflag"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	workspacescontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
+	"github.com/nekomeowww/rc/internal/managerconfig"
+)
+
+func TestBuildExplicitOverlayOnlyOverridesPassedFlags(t *testing.T) {
+	t.Parallel()
+
+	var opts Options
+
+	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	opts.AddFlags(fs)
+
+	err := fs.Parse([]string{"--rc-kube-image=registry.example.com/rc/rc-kube:explicit"})
+	require.NoError(t, err)
+
+	overlay, err := BuildExplicitOverlay(fs, opts, workspacescontroller.StorageArchiveConfig{})
+	require.NoError(t, err)
+
+	assert.Equal(t, "registry.example.com/rc/rc-kube:explicit", overlay.Runtime.RCKubeImage)
+	assert.Empty(t, overlay.Runtime.RunnerImage, "unpassed flags must stay empty so ConfigMap values win")
+
+	store, err := managerconfig.NewStore(
+		overlay,
+		[]byte("runtime:\n  runnerImage: registry.example.com/rc/runner:from-cm\n  rcKubeImage: registry.example.com/rc/rc-kube:from-cm\n"),
+		"rv-1",
+	)
+	require.NoError(t, err)
+
+	snap := store.Current()
+	assert.Equal(t, "registry.example.com/rc/runner:from-cm", snap.Config.Runtime.RunnerImage)
+	assert.Equal(t, "registry.example.com/rc/rc-kube:explicit", snap.Config.Runtime.RCKubeImage)
+}

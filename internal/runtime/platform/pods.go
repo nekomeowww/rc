@@ -19,12 +19,15 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	"github.com/nekomeowww/rc/internal/podvolume"
+	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/needy"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 const (
-	homeVolumeName    = "home"
+	// HomeVolumeName is the Pod volume name for a Workspace's Home PVC.
+	HomeVolumeName    = "home"
+	homeVolumeName    = HomeVolumeName
 	runtimeVolumeName = "rc-runtime"
 	// editorHomeVolumeName is the scratch home of a Prefix environment's
 	// editor Pod.
@@ -264,6 +267,7 @@ type WorkspacePodIntent struct {
 	ServiceAccount    string
 	AutomountToken    bool
 	Resources         corev1.ResourceRequirements
+	PodLevelResources bool
 	ResizePolicy      []corev1.ContainerResizePolicy
 	AdditionalVolumes []corev1.Volume
 	AdditionalMounts  []corev1.VolumeMount
@@ -485,6 +489,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	mounts = append(mounts, rcKubeMounts...)
 
 	runtimeResources, dockerEnv := attachDockerSidecar(
+		runtime.os,
 		intent,
 		runtime.MountPath(runtime.layout.home),
 		dockerSharedMounts,
@@ -625,9 +630,21 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		// of Workspace processes.
 		enableServiceLinks := false
 		pod.Spec.EnableServiceLinks = &enableServiceLinks
+		applyPodLevelResources(pod, intent)
 	}
 
 	return pod, nil
+}
+
+func applyPodLevelResources(pod *corev1.Pod, intent WorkspacePodIntent) {
+	if !intent.PodLevelResources {
+		return
+	}
+
+	podRes := podresize.ResizableOnlyResources(intent.Resources)
+	if len(podRes.Requests) > 0 || len(podRes.Limits) > 0 {
+		pod.Spec.Resources = &podRes
+	}
 }
 
 func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (

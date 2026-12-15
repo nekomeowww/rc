@@ -471,6 +471,12 @@ type WorkspaceSpec struct {
 	// running inside a VM-isolated RuntimeClass). Linux Workspaces only.
 	// +optional
 	Docker *WorkspaceDockerSpec `json:"docker,omitempty"`
+
+	// warmPoolRef claims a pre-warmed Linux runtime Pod and Home PVC from the
+	// named WorkspaceWarmPool in the same namespace when starting a new
+	// Workspace, falling back to cold start when the pool is empty.
+	// +optional
+	WarmPoolRef *LocalReference `json:"warmPoolRef,omitempty"`
 }
 
 // WorkspaceDockerSpec configures the per-Workspace Docker daemon.

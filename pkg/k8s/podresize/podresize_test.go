@@ -118,4 +118,9 @@ func TestApplyAndCompareInPlaceResources(t *testing.T) {
 	nonResizable := podresize.NonResizableResources(target)
 	assert.Equal(t, resource.MustParse("1"), nonResizable.Limits[corev1.ResourceName("nvidia.com/gpu")])
 	assert.NotContains(t, nonResizable.Limits, corev1.ResourceCPU)
+
+	resizableOnly := podresize.ResizableOnlyResources(target)
+	assert.Equal(t, resource.MustParse("2"), resizableOnly.Limits[corev1.ResourceCPU])
+	assert.Equal(t, resource.MustParse("4Gi"), resizableOnly.Limits[corev1.ResourceMemory])
+	assert.NotContains(t, resizableOnly.Limits, corev1.ResourceName("nvidia.com/gpu"))
 }

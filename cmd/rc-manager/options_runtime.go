@@ -32,6 +32,7 @@ type RuntimeOptions struct {
 	LXCFSDir            string
 	RCKubeImage         string
 	EnvToolsImage       string
+	PodLevelResources   bool
 }
 
 // AddFlags binds the Workspace runtime and image flags onto fs.
@@ -54,4 +55,7 @@ func (o *RuntimeOptions) AddFlags(fs *pflag.FlagSet) {
 		"The image that provides pixi, proto, and a CA bundle under /opt/rc/env-tools "+
 			"to Linux WorkspaceEnvironment build Pods. "+
 			"Empty selects the default, the official image of this controller version.")
+	fs.BoolVar(&o.PodLevelResources, "enable-pod-level-resources", false,
+		"Place Linux Workspace CPU and memory requests/limits on pod.spec.resources (KEP-2837, K8s 1.34+) "+
+			"so runtime and DinD sidecar containers share one elastic cgroup pool instead of static splitting.")
 }

@@ -55,6 +55,7 @@ type reconciledManagerConfig struct {
 	darwinRunnerImage             string
 	darwinWorkspaceRoot           string
 	lxcfsDir                      string
+	podLevelResources             bool
 	rcKubeImage                   string
 	envToolsImage                 string
 	needyImage                    string
@@ -119,6 +120,7 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 		darwinRunnerImage:             cfg.Runtime.DarwinRunnerImage,
 		darwinWorkspaceRoot:           cfg.Runtime.DarwinWorkspaceRoot,
 		lxcfsDir:                      cfg.Runtime.LXCFSDir,
+		podLevelResources:             cfg.Runtime.PodLevelResources != nil && *cfg.Runtime.PodLevelResources,
 		rcKubeImage:                   cfg.Runtime.RCKubeImage,
 		envToolsImage:                 cfg.Runtime.EnvToolsImage,
 		needyImage:                    cfg.Needy.Image,
@@ -169,6 +171,7 @@ func (r *WorkspaceReconciler) staticManagerConfig() reconciledManagerConfig {
 		darwinRunnerImage:             r.DarwinRunnerImage,
 		darwinWorkspaceRoot:           r.DarwinWorkspaceRoot,
 		lxcfsDir:                      r.LXCFSDir,
+		podLevelResources:             r.PodLevelResources,
 		rcKubeImage:                   r.RCKubeImage,
 		envToolsImage:                 r.EnvToolsImage,
 		needyImage:                    r.NeedyImage,

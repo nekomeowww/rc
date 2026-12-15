@@ -216,6 +216,7 @@ func validateStorageArchive(cfg StorageArchiveConfig, fldPath *field.Path) field
 
 func cloneConfig(in ManagerConfig) ManagerConfig {
 	out := in
+	out.Runtime.PodLevelResources = clonePtr(in.Runtime.PodLevelResources)
 	out.Lifecycle = LifecycleConfig{
 		WorkspaceStartTimeout:          clonePtr(in.Lifecycle.WorkspaceStartTimeout),
 		TemporaryWorkspaceStartTimeout: clonePtr(in.Lifecycle.TemporaryWorkspaceStartTimeout),
@@ -279,6 +280,10 @@ func mergeRuntime(dst *RuntimeConfig, src RuntimeConfig) {
 
 	if src.EnvToolsImage != "" {
 		dst.EnvToolsImage = src.EnvToolsImage
+	}
+
+	if src.PodLevelResources != nil {
+		dst.PodLevelResources = clonePtr(src.PodLevelResources)
 	}
 }
 

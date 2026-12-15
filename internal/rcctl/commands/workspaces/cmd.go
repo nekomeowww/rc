@@ -321,18 +321,27 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 }
 
 func parseWorkspaceVolumeMode(raw string) (*corev1.PersistentVolumeMode, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "":
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return nil, nil
-	case "filesystem":
-		mode := corev1.PersistentVolumeFilesystem
-		return &mode, nil
-	case "block":
-		mode := corev1.PersistentVolumeBlock
-		return &mode, nil
-	default:
-		return nil, fmt.Errorf("invalid --volume-mode %q: must be Filesystem or Block", raw)
 	}
+
+	for _, allowed := range []corev1.PersistentVolumeMode{
+		corev1.PersistentVolumeFilesystem,
+		corev1.PersistentVolumeBlock,
+	} {
+		if strings.EqualFold(trimmed, string(allowed)) {
+			mode := allowed
+			return &mode, nil
+		}
+	}
+
+	return nil, fmt.Errorf(
+		"invalid --volume-mode %q: must be %s or %s",
+		raw,
+		corev1.PersistentVolumeFilesystem,
+		corev1.PersistentVolumeBlock,
+	)
 }
 
 func applyWorkspaceNPMRegistry(workspace *workspacesv1alpha1.Workspace, value string) error {

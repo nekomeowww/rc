@@ -767,5 +767,42 @@ defaults:
 		require.NotNil(t, envLegacy.Storage)
 		assert.Equal(t, "block-sc", envLegacy.Storage.StorageClassName)
 		assert.Equal(t, "Filesystem", envLegacy.Storage.VolumeMode)
+
+		// Unrelated env/rule edits must not change RuntimeConfigHash for an unaffected Workspace.
+		rawUpdated := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+docker:
+  runtimeClass: kata-runtime
+defaults:
+  workspace:
+    image: ghcr.io/example/runner:1.0.0
+    storage:
+      storageClassName: block-sc
+      volumeMode: Block
+    docker:
+      enabled: true
+    warmPoolRef:
+      name: pool-default
+  env:
+    storage:
+      storageClassName: other-sc
+      volumeMode: Filesystem
+  rules:
+    - name: gpu-no-kata-dind
+      when: 'workspace.labels["profile"] == "gpu"'
+      workspace:
+        docker:
+          enabled: false
+        warmPoolRef:
+          name: pool-gpu
+`)
+		store2, err := NewStore(ManagerConfig{}, rawUpdated, "rv-3")
+		require.NoError(t, err)
+
+		effDefault2, _ := store2.Current().Config.ResolveForWorkspace(EvalContext{
+			Namespace: testDevNamespace,
+			Name:      "ws-1",
+		})
+		assert.Equal(t, effDefault.RuntimeConfigHash(), effDefault2.RuntimeConfigHash())
 	})
 }

@@ -128,17 +128,10 @@ func compileRolloutRules[T any](spec *RolloutSpec[T]) error {
 	}
 
 	for i := range spec.Rules {
-		if strings.TrimSpace(spec.Rules[i].When) == "" {
-			spec.Rules[i].compiledWhen = nil
-			continue
-		}
-
-		prog, err := compileWhenExpression(spec.Rules[i].When)
+		err := compileRuleMatcher(&spec.Rules[i].RuleMatcher)
 		if err != nil {
-			return fmt.Errorf("rule %q: %w", spec.Rules[i].Name, err)
+			return err
 		}
-
-		spec.Rules[i].compiledWhen = prog
 	}
 
 	return nil

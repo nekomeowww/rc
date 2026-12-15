@@ -134,6 +134,10 @@ type DockerConfig struct {
 	Lazy                      *bool               `json:"lazy,omitempty"`
 }
 
+func (c DockerConfig) allowsDefaultEnabled() bool {
+	return c.RuntimeClass != "" || (c.AllowUnsafeDefaultRuntime != nil && *c.AllowUnsafeDefaultRuntime)
+}
+
 // NeedyConfig configures Needy executor Workspaces and Actors.
 type NeedyConfig struct {
 	Image              string              `json:"image,omitempty"`

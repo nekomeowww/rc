@@ -96,7 +96,7 @@ func (c ManagerConfig) Validate() field.ErrorList {
 	errs = append(errs, validateDocker(c.Docker, field.NewPath("docker"))...)
 	errs = append(errs, validateNeedy(c.Needy, field.NewPath("needy"))...)
 	errs = append(errs, validateStorageArchive(c.StorageArchive, field.NewPath("storageArchive"))...)
-	errs = append(errs, validateDefaults(c.Defaults, c.Docker, field.NewPath("defaults"))...)
+	errs = append(errs, c.Defaults.validate(field.NewPath("defaults"), c.Docker)...)
 	errs = append(errs, validateRollouts(c.Rollouts, field.NewPath("rollouts"))...)
 
 	return errs

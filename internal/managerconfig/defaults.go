@@ -17,16 +17,153 @@ limitations under the License.
 package managerconfig
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 
 	"cel.dev/cel-go/cel"
-	"k8s.io/apimachinery/pkg/api/resource"
+	"dario.cat/mergo"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
+
+// RuleMatcher holds the shared targeting, CEL `when`, and percentage bucketing
+// fields embedded by both RolloutRule and DefaultRule.
+type RuleMatcher struct {
+	Name                string            `json:"name"`
+	MatchNamespaces     []string          `json:"matchNamespaces,omitempty"`
+	MatchRuntimeClasses []string          `json:"matchRuntimeClasses,omitempty"`
+	MatchLabels         map[string]string `json:"matchLabels,omitempty"`
+	MatchAnnotations    map[string]string `json:"matchAnnotations,omitempty"`
+	// When is an optional CEL boolean expression evaluated against workspace/env
+	// metadata (namespace, name, uid, runtimeClass, labels, annotations) and
+	// top-level shorthands (ANDed with the structured matchers above).
+	When string `json:"when,omitempty"`
+	// Percentage in [0, 100]. Nil means 100% of matching targets.
+	Percentage *int `json:"percentage,omitempty"`
+	// BucketBy selects the stable hash key parsed by parseBucketBy.
+	BucketBy string `json:"bucketBy,omitempty"`
+
+	compiledWhen cel.Program `json:"-"`
+}
+
+func (m RuleMatcher) validate(fldPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+
+	if strings.TrimSpace(m.Name) == "" {
+		errs = append(errs, field.Required(fldPath.Child("name"), "rule name is required"))
+	}
+
+	if m.Percentage != nil && (*m.Percentage < 0 || *m.Percentage > 100) {
+		errs = append(errs, field.Invalid(fldPath.Child("percentage"), *m.Percentage, "must be between 0 and 100"))
+	}
+
+	_, err := parseBucketBy(m.BucketBy)
+	if err != nil {
+		errs = append(errs, field.Invalid(fldPath.Child("bucketBy"), m.BucketBy, err.Error()))
+	}
+
+	errs = append(errs, validateGlobPatterns(m.MatchNamespaces, fldPath.Child("matchNamespaces"))...)
+	errs = append(errs, validateGlobPatterns(m.MatchRuntimeClasses, fldPath.Child("matchRuntimeClasses"))...)
+
+	if strings.TrimSpace(m.When) != "" {
+		_, err := compileWhenExpression(m.When)
+		if err != nil {
+			errs = append(errs, field.Invalid(fldPath.Child("when"), m.When, err.Error()))
+		}
+	}
+
+	return errs
+}
+
+func validateGlobPatterns(patterns []string, fldPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+
+	for i, pattern := range patterns {
+		_, err := path.Match(pattern, "sample")
+		if err != nil {
+			errs = append(errs, field.Invalid(fldPath.Index(i), pattern, fmt.Sprintf("invalid glob pattern: %v", err)))
+		}
+	}
+
+	return errs
+}
+
+func compileRuleMatcher(m *RuleMatcher) error {
+	if strings.TrimSpace(m.When) == "" {
+		m.compiledWhen = nil
+		return nil
+	}
+
+	prog, err := compileWhenExpression(m.When)
+	if err != nil {
+		return fmt.Errorf("rule %q: %w", m.Name, err)
+	}
+
+	m.compiledWhen = prog
+
+	return nil
+}
+
+func (m RuleMatcher) matches(ctx EvalContext) bool {
+	if len(m.MatchNamespaces) > 0 && !matchesAnyGlob(m.MatchNamespaces, ctx.Namespace) {
+		return false
+	}
+
+	if len(m.MatchRuntimeClasses) > 0 && !matchesAnyGlob(m.MatchRuntimeClasses, ctx.RuntimeClass) {
+		return false
+	}
+
+	for k, want := range m.MatchLabels {
+		if ctx.Labels[k] != want {
+			return false
+		}
+	}
+
+	for k, want := range m.MatchAnnotations {
+		if ctx.Annotations[k] != want {
+			return false
+		}
+	}
+
+	return evalWhenExpression(m.compiledWhen, m.When, ctx)
+}
+
+func (m RuleMatcher) matchBucket(flagKey string, ctx EvalContext) (bool, int) {
+	if !m.matches(ctx) {
+		return false, -1
+	}
+
+	if m.Percentage == nil {
+		return true, -1
+	}
+
+	pct := *m.Percentage
+	if pct <= 0 {
+		return false, -1
+	}
+
+	bucket := deterministicBucket(flagKey, m.BucketBy, ctx)
+
+	return bucket < pct, bucket
+}
+
+func (m RuleMatcher) clone() RuleMatcher {
+	return RuleMatcher{
+		Name:                m.Name,
+		MatchNamespaces:     slices.Clone(m.MatchNamespaces),
+		MatchRuntimeClasses: slices.Clone(m.MatchRuntimeClasses),
+		MatchLabels:         maps.Clone(m.MatchLabels),
+		MatchAnnotations:    maps.Clone(m.MatchAnnotations),
+		When:                m.When,
+		Percentage:          clonePtr(m.Percentage),
+		BucketBy:            m.BucketBy,
+		compiledWhen:        m.compiledWhen,
+	}
+}
 
 // DefaultsConfig declares resource-shaped cluster defaults for Workspaces and
 // WorkspaceEnvironments, plus ordered conditional rules (`when` CEL expressions
@@ -55,9 +192,20 @@ type EnvDefaults struct {
 
 // StorageDefaults mirrors PersistentStorageSpec fields that can be defaulted.
 type StorageDefaults struct {
-	StorageClassName string             `json:"storageClassName,omitempty"`
-	VolumeMode       string             `json:"volumeMode,omitempty"`
-	Size             *resource.Quantity `json:"size,omitempty"`
+	StorageClassName string `json:"storageClassName,omitempty"`
+	VolumeMode       string `json:"volumeMode,omitempty"`
+}
+
+func (c WorkspaceDefaults) isEmpty() bool {
+	return c.Image == "" &&
+		c.RuntimeClassName == "" &&
+		c.Storage == nil &&
+		c.Docker == nil &&
+		c.WarmPoolRef == nil
+}
+
+func (c EnvDefaults) isEmpty() bool {
+	return c.Storage == nil
 }
 
 // DockerDefaults mirrors WorkspaceDockerSpec fields that can be defaulted.
@@ -71,40 +219,35 @@ type LocalReferenceDefault struct {
 }
 
 // DefaultRule conditionally overlays Workspace and/or Env defaults when its
-// structured matchers, optional `when` CEL expression, and optional percentage
-// bucket match.
+// embedded RuleMatcher and optional percentage bucket match.
 type DefaultRule struct {
-	Name                string            `json:"name"`
-	MatchNamespaces     []string          `json:"matchNamespaces,omitempty"`
-	MatchRuntimeClasses []string          `json:"matchRuntimeClasses,omitempty"`
-	MatchLabels         map[string]string `json:"matchLabels,omitempty"`
-	MatchAnnotations    map[string]string `json:"matchAnnotations,omitempty"`
-	// When is an optional CEL boolean expression evaluated against workspace/env
-	// metadata (namespace, name, uid, runtimeClass, labels, annotations).
-	When       string            `json:"when,omitempty"`
-	Percentage *int              `json:"percentage,omitempty"`
-	BucketBy   string            `json:"bucketBy,omitempty"`
-	Workspace  WorkspaceDefaults `json:"workspace,omitempty"`
-	Env        EnvDefaults       `json:"env,omitempty"`
+	RuleMatcher
 
-	compiledWhen cel.Program `json:"-"`
+	Workspace WorkspaceDefaults `json:"workspace,omitempty"`
+	Env       EnvDefaults       `json:"env,omitempty"`
 }
 
 // ResolveWorkspace evaluates base Workspace defaults overlaid by all matching
 // conditional rules in order, returning the effective WorkspaceDefaults and the
 // names of matched rules.
 func (c DefaultsConfig) ResolveWorkspace(ctx EvalContext) (WorkspaceDefaults, []string) {
-	effective := cloneWorkspaceDefaults(c.Workspace)
+	var effective WorkspaceDefaults
+
+	mergeStruct(&effective, c.Workspace)
 
 	var matched []string
 
 	for i := range c.Rules {
 		rule := &c.Rules[i]
-		if !rule.matches(ctx) {
+		if rule.Workspace.isEmpty() {
 			continue
 		}
 
-		mergeWorkspaceDefaults(&effective, rule.Workspace)
+		if ok, _ := rule.matchBucket("defaults."+rule.Name, ctx); !ok {
+			continue
+		}
+
+		mergeStruct(&effective, rule.Workspace)
 		matched = append(matched, rule.Name)
 	}
 
@@ -115,141 +258,50 @@ func (c DefaultsConfig) ResolveWorkspace(ctx EvalContext) (WorkspaceDefaults, []
 // matching conditional rules in order, returning the effective EnvDefaults and
 // the names of matched rules.
 func (c DefaultsConfig) ResolveEnv(ctx EvalContext) (EnvDefaults, []string) {
-	effective := cloneEnvDefaults(c.Env)
+	var effective EnvDefaults
+
+	mergeStruct(&effective, c.Env)
 
 	var matched []string
 
 	for i := range c.Rules {
 		rule := &c.Rules[i]
-		if !rule.matches(ctx) {
+		if rule.Env.isEmpty() {
 			continue
 		}
 
-		mergeEnvDefaults(&effective, rule.Env)
+		if ok, _ := rule.matchBucket("defaults."+rule.Name, ctx); !ok {
+			continue
+		}
+
+		mergeStruct(&effective, rule.Env)
 		matched = append(matched, rule.Name)
 	}
 
 	return effective, matched
 }
 
-func (r *DefaultRule) matches(ctx EvalContext) bool {
-	if len(r.MatchNamespaces) > 0 && !matchesAnyGlob(r.MatchNamespaces, ctx.Namespace) {
-		return false
-	}
+func (c DefaultsConfig) validate(fldPath *field.Path, dockerCfg DockerConfig) field.ErrorList {
+	errs := make(field.ErrorList, 0, len(c.Rules))
 
-	if len(r.MatchRuntimeClasses) > 0 && !matchesAnyGlob(r.MatchRuntimeClasses, ctx.RuntimeClass) {
-		return false
-	}
+	errs = append(errs, c.Workspace.validate(fldPath.Child("workspace"), dockerCfg)...)
+	errs = append(errs, c.Env.validate(fldPath.Child("env"))...)
 
-	for k, want := range r.MatchLabels {
-		if ctx.Labels[k] != want {
-			return false
-		}
-	}
-
-	for k, want := range r.MatchAnnotations {
-		if ctx.Annotations[k] != want {
-			return false
-		}
-	}
-
-	if !evalWhenExpression(r.compiledWhen, r.When, ctx) {
-		return false
-	}
-
-	if r.Percentage == nil {
-		return true
-	}
-
-	pct := *r.Percentage
-	if pct <= 0 {
-		return false
-	}
-
-	return deterministicBucket("defaults."+r.Name, r.BucketBy, ctx) < pct
-}
-
-func compileDefaults(c *DefaultsConfig) error {
-	if c == nil {
-		return nil
-	}
-
-	for i := range c.Rules {
-		if strings.TrimSpace(c.Rules[i].When) == "" {
-			c.Rules[i].compiledWhen = nil
-			continue
-		}
-
-		prog, err := compileWhenExpression(c.Rules[i].When)
-		if err != nil {
-			return fmt.Errorf("defaults rule %q: %w", c.Rules[i].Name, err)
-		}
-
-		c.Rules[i].compiledWhen = prog
-	}
-
-	return nil
-}
-
-func validateDefaults(cfg DefaultsConfig, dockerCfg DockerConfig, fldPath *field.Path) field.ErrorList {
-	var errs field.ErrorList
-
-	errs = append(errs, validateWorkspaceDefaults(cfg.Workspace, dockerCfg, fldPath.Child("workspace"))...)
-	errs = append(errs, validateEnvDefaults(cfg.Env, fldPath.Child("env"))...)
-
-	for i, rule := range cfg.Rules {
-		rulePath := fldPath.Child("rules").Index(i)
-		if strings.TrimSpace(rule.Name) == "" {
-			errs = append(errs, field.Required(rulePath.Child("name"), "rule name is required"))
-		}
-
-		if rule.Percentage != nil && (*rule.Percentage < 0 || *rule.Percentage > 100) {
-			errs = append(errs, field.Invalid(rulePath.Child("percentage"), *rule.Percentage, "must be between 0 and 100"))
-		}
-
-		_, err := parseBucketBy(rule.BucketBy)
-		if err != nil {
-			errs = append(errs, field.Invalid(rulePath.Child("bucketBy"), rule.BucketBy, err.Error()))
-		}
-
-		for j, pattern := range rule.MatchNamespaces {
-			_, err := path.Match(pattern, "sample")
-			if err != nil {
-				errs = append(errs, field.Invalid(rulePath.Child("matchNamespaces").Index(j), pattern, fmt.Sprintf("invalid glob pattern: %v", err)))
-			}
-		}
-
-		for j, pattern := range rule.MatchRuntimeClasses {
-			_, err := path.Match(pattern, "sample")
-			if err != nil {
-				errs = append(errs, field.Invalid(rulePath.Child("matchRuntimeClasses").Index(j), pattern, fmt.Sprintf("invalid glob pattern: %v", err)))
-			}
-		}
-
-		if strings.TrimSpace(rule.When) != "" {
-			_, err := compileWhenExpression(rule.When)
-			if err != nil {
-				errs = append(errs, field.Invalid(rulePath.Child("when"), rule.When, err.Error()))
-			}
-		}
-
-		errs = append(errs, validateWorkspaceDefaults(rule.Workspace, dockerCfg, rulePath.Child("workspace"))...)
-		errs = append(errs, validateEnvDefaults(rule.Env, rulePath.Child("env"))...)
+	for i, rule := range c.Rules {
+		errs = append(errs, rule.validate(fldPath.Child("rules").Index(i), dockerCfg)...)
 	}
 
 	return errs
 }
 
-func validateWorkspaceDefaults(cfg WorkspaceDefaults, dockerCfg DockerConfig, fldPath *field.Path) field.ErrorList {
+func (c WorkspaceDefaults) validate(fldPath *field.Path, dockerCfg DockerConfig) field.ErrorList {
 	var errs field.ErrorList
 
-	if cfg.Storage != nil {
-		errs = append(errs, validateStorageDefaults(*cfg.Storage, fldPath.Child("storage"))...)
+	if c.Storage != nil {
+		errs = append(errs, c.Storage.validate(fldPath.Child("storage"))...)
 	}
 
-	if cfg.Docker != nil && cfg.Docker.Enabled != nil && *cfg.Docker.Enabled &&
-		strings.TrimSpace(dockerCfg.RuntimeClass) == "" &&
-		(dockerCfg.AllowUnsafeDefaultRuntime == nil || !*dockerCfg.AllowUnsafeDefaultRuntime) {
+	if c.Docker != nil && c.Docker.Enabled != nil && *c.Docker.Enabled && !dockerCfg.allowsDefaultEnabled() {
 		errs = append(errs, field.Invalid(
 			fldPath.Child("docker", "enabled"),
 			true,
@@ -260,158 +312,107 @@ func validateWorkspaceDefaults(cfg WorkspaceDefaults, dockerCfg DockerConfig, fl
 	return errs
 }
 
-func validateEnvDefaults(cfg EnvDefaults, fldPath *field.Path) field.ErrorList {
-	if cfg.Storage == nil {
+func (c EnvDefaults) validate(fldPath *field.Path) field.ErrorList {
+	if c.Storage == nil {
 		return nil
 	}
 
-	return validateStorageDefaults(*cfg.Storage, fldPath.Child("storage"))
+	return c.Storage.validate(fldPath.Child("storage"))
 }
 
-func validateStorageDefaults(cfg StorageDefaults, fldPath *field.Path) field.ErrorList {
-	var errs field.ErrorList
-
-	if cfg.VolumeMode != "" {
-		errs = append(errs, validateVolumeModeValue(fldPath.Child("volumeMode"), cfg.VolumeMode)...)
+func (c StorageDefaults) validate(fldPath *field.Path) field.ErrorList {
+	if c.VolumeMode == "" {
+		return nil
 	}
 
-	if cfg.Size != nil && cfg.Size.Sign() <= 0 {
-		errs = append(errs, field.Invalid(fldPath.Child("size"), cfg.Size.String(), "must be a positive Kubernetes quantity"))
-	}
+	return validateVolumeModeValue(fldPath.Child("volumeMode"), c.VolumeMode)
+}
+
+func (r DefaultRule) validate(fldPath *field.Path, dockerCfg DockerConfig) field.ErrorList {
+	errs := r.RuleMatcher.validate(fldPath)
+	errs = append(errs, r.Workspace.validate(fldPath.Child("workspace"), dockerCfg)...)
+	errs = append(errs, r.Env.validate(fldPath.Child("env"))...)
 
 	return errs
 }
 
-func cloneDefaults(in DefaultsConfig) DefaultsConfig {
-	out := DefaultsConfig{
-		Workspace: cloneWorkspaceDefaults(in.Workspace),
-		Env:       cloneEnvDefaults(in.Env),
+func compileDefaults(c *DefaultsConfig) error {
+	if c == nil {
+		return nil
 	}
+
+	for i := range c.Rules {
+		err := compileRuleMatcher(&c.Rules[i].RuleMatcher)
+		if err != nil {
+			return fmt.Errorf("defaults: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func cloneDefaults(in DefaultsConfig) DefaultsConfig {
+	var out DefaultsConfig
+
+	mergeStruct(&out.Workspace, in.Workspace)
+	mergeStruct(&out.Env, in.Env)
 
 	if in.Rules != nil {
 		out.Rules = make([]DefaultRule, len(in.Rules))
 		for i, rule := range in.Rules {
-			out.Rules[i] = DefaultRule{
-				Name:                rule.Name,
-				MatchNamespaces:     slices.Clone(rule.MatchNamespaces),
-				MatchRuntimeClasses: slices.Clone(rule.MatchRuntimeClasses),
-				MatchLabels:         maps.Clone(rule.MatchLabels),
-				MatchAnnotations:    maps.Clone(rule.MatchAnnotations),
-				When:                rule.When,
-				Percentage:          clonePtr(rule.Percentage),
-				BucketBy:            rule.BucketBy,
-				Workspace:           cloneWorkspaceDefaults(rule.Workspace),
-				Env:                 cloneEnvDefaults(rule.Env),
-				compiledWhen:        rule.compiledWhen,
-			}
+			out.Rules[i].RuleMatcher = rule.clone()
+			mergeStruct(&out.Rules[i].Workspace, rule.Workspace)
+			mergeStruct(&out.Rules[i].Env, rule.Env)
 		}
 	}
 
 	return out
-}
-
-func cloneWorkspaceDefaults(in WorkspaceDefaults) WorkspaceDefaults {
-	out := in
-	out.Storage = cloneStorageDefaults(in.Storage)
-
-	if in.Docker != nil {
-		out.Docker = &DockerDefaults{
-			Enabled: clonePtr(in.Docker.Enabled),
-		}
-	}
-
-	if in.WarmPoolRef != nil {
-		out.WarmPoolRef = &LocalReferenceDefault{
-			Name: in.WarmPoolRef.Name,
-		}
-	}
-
-	return out
-}
-
-func cloneEnvDefaults(in EnvDefaults) EnvDefaults {
-	return EnvDefaults{
-		Storage: cloneStorageDefaults(in.Storage),
-	}
-}
-
-func cloneStorageDefaults(in *StorageDefaults) *StorageDefaults {
-	if in == nil {
-		return nil
-	}
-
-	return &StorageDefaults{
-		StorageClassName: in.StorageClassName,
-		VolumeMode:       in.VolumeMode,
-		Size:             cloneQuantity(in.Size),
-	}
 }
 
 func mergeDefaults(dst *DefaultsConfig, src DefaultsConfig) {
-	mergeWorkspaceDefaults(&dst.Workspace, src.Workspace)
-	mergeEnvDefaults(&dst.Env, src.Env)
+	mergeStruct(&dst.Workspace, src.Workspace)
+	mergeStruct(&dst.Env, src.Env)
 
 	if src.Rules != nil {
 		dst.Rules = cloneDefaults(src).Rules
 	}
 }
 
-func mergeWorkspaceDefaults(dst *WorkspaceDefaults, src WorkspaceDefaults) {
-	if src.Image != "" {
-		dst.Image = src.Image
+// mergeStruct overlays non-zero fields from src onto dst using dario.cat/mergo.
+// Deep-copying src via JSON first prevents pointer aliasing across nested
+// struct pointers when multiple Resolve calls reuse the same base defaults.
+func mergeStruct[T any](dst *T, src T) {
+	var copied T
+
+	raw, err := json.Marshal(src)
+	if err == nil {
+		_ = json.Unmarshal(raw, &copied)
 	}
 
-	if src.RuntimeClassName != "" {
-		dst.RuntimeClassName = src.RuntimeClassName
-	}
-
-	if src.Storage != nil {
-		if dst.Storage == nil {
-			dst.Storage = &StorageDefaults{}
-		}
-
-		mergeStorageDefaults(dst.Storage, *src.Storage)
-	}
-
-	if src.Docker != nil {
-		if dst.Docker == nil {
-			dst.Docker = &DockerDefaults{}
-		}
-
-		if src.Docker.Enabled != nil {
-			dst.Docker.Enabled = clonePtr(src.Docker.Enabled)
-		}
-	}
-
-	if src.WarmPoolRef != nil && src.WarmPoolRef.Name != "" {
-		dst.WarmPoolRef = &LocalReferenceDefault{
-			Name: src.WarmPoolRef.Name,
-		}
-	}
+	_ = mergo.Merge(dst, copied, mergo.WithOverride, mergo.WithTransformers(defaultsMerger{}))
 }
 
-func mergeEnvDefaults(dst *EnvDefaults, src EnvDefaults) {
-	if src.Storage == nil {
-		return
+type defaultsMerger struct{}
+
+var boolPtrType = reflect.TypeFor[*bool]()
+
+func (defaultsMerger) Transformer(typ reflect.Type) func(dst, src reflect.Value) error {
+	if typ != boolPtrType {
+		return nil
 	}
 
-	if dst.Storage == nil {
-		dst.Storage = &StorageDefaults{}
-	}
+	return func(dst, src reflect.Value) error {
+		if src.IsNil() {
+			return nil
+		}
 
-	mergeStorageDefaults(dst.Storage, *src.Storage)
-}
+		b, ok := reflect.TypeAssert[*bool](src)
+		if !ok {
+			return nil
+		}
 
-func mergeStorageDefaults(dst *StorageDefaults, src StorageDefaults) {
-	if src.StorageClassName != "" {
-		dst.StorageClassName = src.StorageClassName
-	}
+		dst.Set(reflect.ValueOf(clonePtr(b)))
 
-	if src.VolumeMode != "" {
-		dst.VolumeMode = src.VolumeMode
-	}
-
-	if src.Size != nil {
-		dst.Size = cloneQuantity(src.Size)
+		return nil
 	}
 }

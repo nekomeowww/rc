@@ -1,0 +1,21 @@
+name = "external-knowledge-provenance"
+builtInAgent = "basic-structured"
+instruction = """
+Principle:
+Hard-coded external knowledge — on-disk filesystem or binary format offsets, magic numbers, bitmasks, kernel or syscall numeric constants, and third-party protocol wire values or lookup tables — must carry a pinned permalink where it is defined so future readers can verify it against the authoritative source.
+
+Report a finding when the reviewed file defines any of the following without a nearby pinned provenance link (an immutable commit/tag URL, versioned spec section, RFC/man-page reference, or dated archive URL; never a moving branch like `main` or `master`):
+- Binary or on-disk layout constants (magic numbers, byte offsets, header lengths, feature bitmasks) parsed or emitted directly.
+- Kernel, OS, or ioctl numeric constants and bitflags defined manually instead of imported from a library.
+- Third-party protocol wire constants, media types, external annotations, or lookup tables copied from an external specification or upstream project.
+
+Anchor the finding on the first constant, declaration, or table that lacks provenance. Ask for a pinned permalink (`// Source:` / `// Reference:`) or replacement with a maintained library.
+
+Do not report:
+- Project-internal constants, defaults, timeouts, buffer sizes, alignment slack thresholds, or tuning knobs owned by this codebase.
+- Values imported from the standard library or a third-party dependency.
+- Standard CLI command invocations, well-known Linux/POSIX paths (such as `/proc/self/mountinfo`), or self-explanatory flag strings.
+- Explanatory prose comments (`NOTICE:`, `WORKAROUND:`) describing runtime behavior rather than defining hard-coded external constants, binary layouts, or copied tables.
+- Constants or blocks that already have a pinned permalink or specification/man-page citation directly above them.
+- Generated code and tests.
+"""

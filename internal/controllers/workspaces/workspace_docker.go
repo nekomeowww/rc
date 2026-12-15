@@ -124,7 +124,10 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		// ephemeral-volume-controller creates the PVC asynchronously after Pod
 		// creation, kube-scheduler fails the initial scheduling attempt and
 		// enters a 1s->2s->4s backoff (~5s lost on every create and warm wake).
-		// deleteEphemeralDockerPVC removes this PVC on suspend to reclaim space.
+		// When storageArchive is enabled, this PVC is retained during
+		// WarmSuspended so warm wakes reuse it without reprovisioning, and is
+		// deleted once archiving completes (or immediately on suspend when
+		// archiving is disabled).
 		claimName, reason, message, err := r.reconcileEphemeralDockerPVC(ctx, workspace)
 		if err != nil {
 			return "", "", err
@@ -263,7 +266,7 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 			return "", failureReason, failureMessage, nil
 		}
 
-		waitForConsumer, err := bindsOnFirstConsumer(ctx, r.APIReader, claim)
+		waitForConsumer, err := bindsOnFirstConsumer(ctx, r.Client, claim)
 		if err != nil {
 			return "", "", "", err
 		} else if waitForConsumer {
@@ -330,7 +333,7 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 
 		logf.FromContext(ctx).Info("Created ephemeral Workspace Docker PVC", "name", claimName)
 
-		waitForConsumer, bindErr := bindsOnFirstConsumer(ctx, r.APIReader, claim)
+		waitForConsumer, bindErr := bindsOnFirstConsumer(ctx, r.Client, claim)
 		if bindErr != nil {
 			return "", "", "", bindErr
 		} else if waitForConsumer {
@@ -358,7 +361,7 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 			return "", failureReason, failureMessage, nil
 		}
 
-		waitForConsumer, bindErr := bindsOnFirstConsumer(ctx, r.APIReader, claim)
+		waitForConsumer, bindErr := bindsOnFirstConsumer(ctx, r.Client, claim)
 		if bindErr != nil {
 			return "", "", "", bindErr
 		} else if waitForConsumer {

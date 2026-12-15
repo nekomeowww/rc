@@ -523,7 +523,9 @@ Go naming follows [Effective Go](https://go.dev/doc/effective_go#names) and the 
 
 ## Provenance of Hard-coded and Copied Data
 
-rc implements other projects' protocols and formats, so it carries values that come from somewhere else: E2B `envd` and OpenSandbox `execd` wire constants and payloads, Kubernetes and OCI media types and annotations, Dev Container schema fields, image references and digests, upstream quirks, and copied test fixtures and tables. A reader must be able to tell where each one came from and check it again.
+rc implements other projects' protocols and formats, so it carries values that come from somewhere else: E2B `envd` and OpenSandbox `execd` wire constants and payloads, Kubernetes and OCI media types and annotations, Dev Container schema fields, image references and digests, on-disk filesystem and binary layouts (byte offsets, bitmasks, magic numbers), kernel and syscall constants, upstream quirks, and copied community specifications, designs, guidelines, test fixtures, and tables.
+
+Before hand-coding an external format, on-disk layout, or OS/kernel interface, prefer a vetted library or standard-library implementation first. When a hard-coded external value, layout, or copied design is still required, a reader must be able to tell where each one came from and verify it directly.
 
 Every such value, table, file, or copied snippet carries its provenance where it is defined: a comment directly above it, a header comment in a data file, or a `SOURCES.md` next to a directory of fixtures.
 

@@ -27,6 +27,7 @@ safety = "./.alint/safety"
 "design/typed-enums" = "warn"
 "design/api-shape" = "warn"
 "design/readable-flow" = "warn"
+"design/external-knowledge-provenance" = "warn"
 "safety/secret-handling" = "error"
 "safety/no-private-data" = "error"
 

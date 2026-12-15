@@ -26,12 +26,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nekomeowww/rc/internal/runtime/blockdev"
+	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
 type mountBlockOptions struct {
 	blockDevice string
 	mountPath   string
 	readyFile   string
+	installDir  string
 	uid         int
 	gid         int
 	readOnly    bool
@@ -39,6 +41,7 @@ type mountBlockOptions struct {
 
 type mountBlockRunner struct {
 	opts       mountBlockOptions
+	installFn  func(targetDir string) error
 	mountFn    func(ctx context.Context, opts blockdev.Ext4Options) error
 	unmountFn  func(mountPath string) error
 	removeFile func(path string) error
@@ -70,6 +73,7 @@ func newMountBlockCommand() *cobra.Command {
 	cmd.Flags().StringVar(&opts.blockDevice, "block-device", "", "Raw block device path to format (if empty) and mount")
 	cmd.Flags().StringVar(&opts.mountPath, "mount-path", "", "Mount point inside the Bidirectional shared mount parent")
 	cmd.Flags().StringVar(&opts.readyFile, "ready-file", "", "Optional marker file created once --mount-path is mounted")
+	cmd.Flags().StringVar(&opts.installDir, "install-dir", "", "Optional directory to install rc-kube and tini into before signaling readiness")
 	cmd.Flags().IntVar(&opts.uid, "uid", opts.uid, "Optional UID to chown --mount-path to when writable")
 	cmd.Flags().IntVar(&opts.gid, "gid", opts.gid, "Optional GID to chown --mount-path to when writable")
 	cmd.Flags().BoolVar(&opts.readOnly, "read-only", false, "Mount the block device read-only without formatting or resizing")
@@ -86,7 +90,15 @@ func runMountBlock(ctx context.Context, opts mountBlockOptions) error {
 	}
 
 	r := &mountBlockRunner{
-		opts:    opts,
+		opts: opts,
+		installFn: func(targetDir string) error {
+			executable, err := os.Executable()
+			if err != nil {
+				return fmt.Errorf("resolve rc-kube executable: %w", err)
+			}
+
+			return runtime.Install(executable, targetDir)
+		},
 		mountFn: blockdev.PrepareExt4,
 		unmountFn: func(mountPath string) error {
 			return blockdev.UnmountExt4(mountPath, blockdev.DefaultUnmountTimeout)
@@ -98,6 +110,13 @@ func runMountBlock(ctx context.Context, opts mountBlockOptions) error {
 }
 
 func (r *mountBlockRunner) run(ctx context.Context) error {
+	if r.opts.installDir != "" && r.installFn != nil {
+		err := r.installFn(r.opts.installDir)
+		if err != nil {
+			return fmt.Errorf("install rc-kube into %s: %w", r.opts.installDir, err)
+		}
+	}
+
 	err := r.mountFn(ctx, blockdev.Ext4Options{
 		DevicePath: r.opts.blockDevice,
 		MountPath:  r.opts.mountPath,

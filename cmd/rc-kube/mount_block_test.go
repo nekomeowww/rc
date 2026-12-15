@@ -29,6 +29,8 @@ import (
 	"github.com/nekomeowww/rc/internal/runtime/blockdev"
 )
 
+const testMountBlockDevice = "/dev/rc-block-home"
+
 func TestMountBlockRunnerLifecycle(t *testing.T) {
 	t.Parallel()
 
@@ -45,7 +47,7 @@ func TestMountBlockRunnerLifecycle(t *testing.T) {
 
 	runner := &mountBlockRunner{
 		opts: mountBlockOptions{
-			blockDevice: "/dev/rc-block-home",
+			blockDevice: testMountBlockDevice,
 			mountPath:   mountPath,
 			readyFile:   readyFile,
 			uid:         1000,
@@ -75,7 +77,7 @@ func TestMountBlockRunnerLifecycle(t *testing.T) {
 	cancel()
 	require.NoError(t, <-done)
 
-	assert.Equal(t, "/dev/rc-block-home", mountedOpts.DevicePath)
+	assert.Equal(t, testMountBlockDevice, mountedOpts.DevicePath)
 	assert.Equal(t, mountPath, mountedOpts.MountPath)
 	assert.Equal(t, 1000, mountedOpts.UID)
 	assert.Equal(t, 1000, mountedOpts.GID)
@@ -94,7 +96,7 @@ func TestMountBlockRunnerMountFailure(t *testing.T) {
 
 	runner := &mountBlockRunner{
 		opts: mountBlockOptions{
-			blockDevice: "/dev/rc-block-home",
+			blockDevice: testMountBlockDevice,
 			mountPath:   filepath.Join(dir, "agent"),
 			readyFile:   readyFile,
 		},
@@ -115,4 +117,93 @@ func TestMountBlockRunnerMountFailure(t *testing.T) {
 
 	_, statErr := os.Stat(readyFile)
 	assert.True(t, os.IsNotExist(statErr))
+}
+
+func TestMountBlockRunnerInstallDir(t *testing.T) {
+	t.Parallel()
+
+	t.Run("InstallsBeforeMountingAndWritingReadyFile", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		readyFile := filepath.Join(dir, ".rc-mount-home-ready")
+		installDir := filepath.Join(dir, "bin")
+
+		ctx, cancel := context.WithCancel(context.Background())
+
+		var events []string
+
+		runner := &mountBlockRunner{
+			opts: mountBlockOptions{
+				blockDevice: testMountBlockDevice,
+				mountPath:   filepath.Join(dir, "agent"),
+				readyFile:   readyFile,
+				installDir:  installDir,
+			},
+			installFn: func(targetDir string) error {
+				assert.Equal(t, installDir, targetDir)
+
+				events = append(events, "install")
+
+				return nil
+			},
+			mountFn: func(_ context.Context, _ blockdev.Ext4Options) error {
+				events = append(events, "mount")
+				return nil
+			},
+			unmountFn: func(_ string) error {
+				events = append(events, "unmount")
+				return nil
+			},
+			removeFile: os.Remove,
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			done <- runner.run(ctx)
+		}()
+
+		require.Eventually(t, func() bool {
+			_, err := os.Stat(readyFile)
+			return err == nil
+		}, blockdev.DefaultUnmountTimeout, defaultDockerLazyPollInterval)
+
+		cancel()
+		require.NoError(t, <-done)
+		assert.Equal(t, []string{"install", "mount", "unmount"}, events)
+	})
+
+	t.Run("InstallFailureAbortsBeforeMount", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		readyFile := filepath.Join(dir, ".rc-mount-home-ready")
+		mountCalled := false
+
+		runner := &mountBlockRunner{
+			opts: mountBlockOptions{
+				blockDevice: testMountBlockDevice,
+				mountPath:   filepath.Join(dir, "agent"),
+				readyFile:   readyFile,
+				installDir:  filepath.Join(dir, "bin"),
+			},
+			installFn: func(_ string) error {
+				return errors.New("copy failed")
+			},
+			mountFn: func(_ context.Context, _ blockdev.Ext4Options) error {
+				mountCalled = true
+				return nil
+			},
+			unmountFn:  func(_ string) error { return nil },
+			removeFile: os.Remove,
+		}
+
+		err := runner.run(context.Background())
+		require.Error(t, err)
+		require.ErrorContains(t, err, "copy failed")
+		assert.False(t, mountCalled)
+
+		_, statErr := os.Stat(readyFile)
+		assert.True(t, os.IsNotExist(statErr))
+	})
 }

@@ -28,7 +28,19 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
 )
+
+const (
+	// ext4FSType is the Linux filesystem type name for ext4 volumes.
+	ext4FSType = "ext4"
+)
+
+// ext4ResizeSlack tolerates minor stripe/block-group alignment rounding between
+// the raw block device and ext4's formatted block count while still catching
+// any PVC expansion.
+var ext4ResizeSlack = resource.MustParse("4Mi")
 
 // DefaultUnmountTimeout bounds sync and umount on container shutdown.
 const DefaultUnmountTimeout = 15 * time.Second
@@ -99,7 +111,7 @@ func PrepareExt4(ctx context.Context, opts Ext4Options) error {
 		}
 	}
 
-	mountArgs := []string{"-t", "ext4"}
+	mountArgs := []string{"-t", ext4FSType}
 	if opts.ReadOnly {
 		mountArgs = append(mountArgs, "-o", "ro,noload")
 	}
@@ -112,7 +124,7 @@ func PrepareExt4(ctx context.Context, opts Ext4Options) error {
 	}
 
 	if !opts.ReadOnly {
-		if !formattedFresh {
+		if !formattedFresh && ext4NeedsResize(opts.DevicePath) {
 			resizePath, lookErr := exec.LookPath("resize2fs")
 			if lookErr == nil {
 				_, _ = exec.CommandContext(ctx, resizePath, opts.DevicePath).CombinedOutput()
@@ -207,6 +219,10 @@ func IsExt4MountPoint(mountPath string) bool {
 	return parseMountInfoExt4(string(data), mountPath)
 }
 
+// Source: https://www.kernel.org/doc/html/v6.12/filesystems/proc.html#proc-pid-mountinfo-information-about-mounts
+// Reference: proc_pid_mountinfo(5) — field 5 (index 4) is the mount point,
+// optional tagged fields start at index 6 and terminate at "-", followed by
+// filesystem type, mount source, and super options.
 func parseMountInfoExt4(mountInfo, mountPath string) bool {
 	clean := path.Clean(mountPath)
 
@@ -220,7 +236,7 @@ func parseMountInfoExt4(mountInfo, mountPath string) bool {
 		// fstype, mount source, super options.
 		for i := 6; i < len(fields)-1; i++ {
 			if fields[i] == "-" {
-				if fields[i+1] == "ext4" {
+				if fields[i+1] == ext4FSType {
 					return true
 				}
 
@@ -230,4 +246,26 @@ func parseMountInfoExt4(mountInfo, mountPath string) bool {
 	}
 
 	return false
+}
+
+// ext4NeedsResize reports whether devicePath is larger than its ext4
+// filesystem and therefore needs online resize2fs. Any probe failure defaults
+// to true so volume expansions are never missed.
+func ext4NeedsResize(devicePath string) bool {
+	info, err := probeBlockDevice(devicePath)
+	if err != nil || info.Name != ext4FSType || info.Size == 0 || info.ProbedSize == 0 {
+		return true
+	}
+
+	return deviceExceedsFilesystem(info.Size, info.ProbedSize, uint64(info.FilesystemBlockSize))
+}
+
+func deviceExceedsFilesystem(deviceBytes, fsBytes, blockSize uint64) bool {
+	if deviceBytes <= fsBytes {
+		return false
+	}
+
+	slack := max(blockSize, uint64(ext4ResizeSlack.Value()))
+
+	return deviceBytes-fsBytes > slack
 }

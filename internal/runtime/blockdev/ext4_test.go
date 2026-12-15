@@ -2,6 +2,9 @@ package blockdev
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -36,4 +39,57 @@ func TestPrepareExt4RejectsEmptyPaths(t *testing.T) {
 	err := PrepareExt4(context.Background(), Ext4Options{})
 	require.Error(t, err)
 	require.EqualError(t, err, "device path and mount path must be set")
+}
+
+func TestExt4NeedsResize(t *testing.T) {
+	t.Parallel()
+
+	t.Run("defaults to true when device path cannot be probed", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, ext4NeedsResize(filepath.Join(t.TempDir(), "missing.img")))
+	})
+
+	t.Run("defaults to true for unformatted image", func(t *testing.T) {
+		t.Parallel()
+
+		imgPath := filepath.Join(t.TempDir(), "blank.img")
+		require.NoError(t, os.WriteFile(imgPath, make([]byte, 64<<10), 0o600))
+
+		assert.True(t, ext4NeedsResize(imgPath))
+	})
+
+	t.Run("detects unchanged and expanded ext4 image", func(t *testing.T) {
+		t.Parallel()
+
+		mkfsPath, err := exec.LookPath("mkfs.ext4")
+		if err != nil {
+			t.Skip("mkfs.ext4 not available in PATH")
+		}
+
+		imgPath := filepath.Join(t.TempDir(), "disk.img")
+		f, err := os.Create(imgPath)
+		require.NoError(t, err)
+		require.NoError(t, f.Truncate(16<<20))
+		require.NoError(t, f.Close())
+
+		out, err := exec.CommandContext(context.Background(), mkfsPath, "-F", "-q", imgPath).CombinedOutput()
+		require.NoError(t, err, "mkfs.ext4 output: %s", string(out))
+
+		assert.False(t, ext4NeedsResize(imgPath), "freshly formatted image matching device size should skip resize2fs")
+
+		require.NoError(t, os.Truncate(imgPath, 32<<20))
+		assert.True(t, ext4NeedsResize(imgPath), "expanded image should trigger resize2fs")
+	})
+}
+
+func TestDeviceExceedsFilesystem(t *testing.T) {
+	t.Parallel()
+
+	const gib = uint64(1 << 30)
+
+	assert.False(t, deviceExceedsFilesystem(10*gib, 10*gib, 4096), "exact match skips resize2fs")
+	assert.False(t, deviceExceedsFilesystem(10*gib+2<<20, 10*gib, 4096), "within 4 MiB alignment slack skips resize2fs")
+	assert.False(t, deviceExceedsFilesystem(9*gib, 10*gib, 4096), "smaller device skips resize2fs")
+	assert.True(t, deviceExceedsFilesystem(11*gib, 10*gib, 4096), "expanded PVC runs resize2fs")
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
@@ -93,8 +94,24 @@ func TestLinuxWorkspacePodRunsInjectedRCKube(t *testing.T) {
 	container := pod.Spec.Containers[0]
 	assertions.Equal(testWindowsImage, container.Image, "the runtime keeps the Workspace image")
 	assertions.Equal([]string{"/opt/rc/bin/rc-kube", serveCommand}, container.Command)
-	assertions.Equal([]string{socketArgument, "/run/rc/rc-kube.sock"}, container.ReadinessProbe.Exec.Command[2:], "keep the socket path")
-	assertions.Equal(RCKubeExecutable, container.ReadinessProbe.Exec.Command[0])
+	assertions.Contains(container.Args, healthListenArgument, "Linux rc-kube enables the HTTP /healthz listener")
+	assertions.Contains(container.Args, ":18080")
+	requirements.NotNil(container.StartupProbe)
+	assertions.Nil(container.StartupProbe.Exec, "Linux StartupProbe must avoid Exec forks inside Kata microVMs")
+	requirements.NotNil(container.StartupProbe.HTTPGet)
+	assertions.Equal(HealthPath, container.StartupProbe.HTTPGet.Path)
+	assertions.Equal(intstr.FromInt32(HealthPort), container.StartupProbe.HTTPGet.Port)
+	assertions.Empty(container.StartupProbe.HTTPGet.Host, "Host must be empty so Kubelet dials PodIP")
+	assertions.Equal(int32(1), container.StartupProbe.PeriodSeconds)
+	assertions.Equal(int32(1), container.StartupProbe.TimeoutSeconds)
+	requirements.NotNil(container.ReadinessProbe)
+	assertions.Nil(container.ReadinessProbe.Exec, "Linux ReadinessProbe must avoid Exec forks inside Kata microVMs")
+	requirements.NotNil(container.ReadinessProbe.HTTPGet)
+	assertions.Equal(HealthPath, container.ReadinessProbe.HTTPGet.Path)
+	assertions.Equal(intstr.FromInt32(HealthPort), container.ReadinessProbe.HTTPGet.Port)
+	assertions.Empty(container.ReadinessProbe.HTTPGet.Host)
+	assertions.Equal(int32(1), container.ReadinessProbe.PeriodSeconds)
+	assertions.Equal(int32(1), container.ReadinessProbe.TimeoutSeconds)
 	assertions.Equal(RCKubeExecutable, container.Lifecycle.PreStop.Exec.Command[0])
 	assertions.Contains(container.Args, "/home/agent/.rc/processes", "keep the state directory")
 
@@ -189,7 +206,12 @@ func TestLinuxEditorPodRunsInjectedRCKube(t *testing.T) {
 	container := pod.Spec.Containers[0]
 	assertions.Equal(RCKubeExecutable, container.Command[0])
 	assertions.Contains(container.Args, "--"+processruntime.EditSessionFlag, "the editor snapshots the files of its session")
-	assertions.Equal(RCKubeExecutable, container.ReadinessProbe.Exec.Command[0])
+	assertions.Contains(container.Args, healthListenArgument)
+	requirements.NotNil(container.ReadinessProbe)
+	assertions.Nil(container.ReadinessProbe.Exec)
+	requirements.NotNil(container.ReadinessProbe.HTTPGet)
+	assertions.Equal(HealthPath, container.ReadinessProbe.HTTPGet.Path)
+	assertions.Equal(intstr.FromInt32(HealthPort), container.ReadinessProbe.HTTPGet.Port)
 	mount := findRCKubeMount(container)
 	requirements.NotNil(mount)
 	assertions.True(mount.ReadOnly)

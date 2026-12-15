@@ -329,18 +329,15 @@ func dockerSidecarWiring(
 			args = append(args, "--registry-mirror="+cfg.RegistryMirror)
 		}
 
-		startupProbe = &corev1.Probe{
-			Exec: &corev1.ExecAction{
-				Command: []string{
-					"test",
-					"-S",
-					DockerSocketPath,
-				},
-			},
-			PeriodSeconds:    1,
-			TimeoutSeconds:   2,
-			FailureThreshold: 30,
-		}
+		// NOTICE: Intentionally omit StartupProbe in lazy mode. Per Kubernetes
+		// KEP-753 (Native Sidecars), Kubelet blocks starting the main rc-kube
+		// container until every native sidecar's StartupProbe succeeds. Because
+		// docker-lazy binds /run/rc/docker/docker.sock in milliseconds and only
+		// starts dockerd on the first client connection (and rc-kube never
+		// dials DOCKER_HOST at startup), omitting StartupProbe lets Kubelet
+		// start rc-kube immediately in parallel without waiting for a 1s
+		// Exec probe tick over CRI -> kata-agent.
+		// Reference: https://github.com/kubernetes/enhancements/tree/release-1.33/keps/sig-node/753-sidecar-containers#startup
 	} else {
 		dockerdArgs := []string{
 			"--host=" + DockerHostEnvValue,

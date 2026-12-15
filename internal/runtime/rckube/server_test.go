@@ -502,3 +502,37 @@ func TestUnixServerDiagnosticsAction(t *testing.T) {
 	require.Len(t, diagnostics.OOM.Kills[0].Processes, 1)
 	assert.Equal(t, "hog", diagnostics.OOM.Kills[0].Processes[0].Comm)
 }
+
+func TestServerReadyLifecycle(t *testing.T) {
+	t.Parallel()
+
+	socketFile, err := os.CreateTemp("/tmp", "rc-kube-ready-*.sock")
+	require.NoError(t, err)
+
+	socketPath := socketFile.Name()
+	require.NoError(t, socketFile.Close())
+	require.NoError(t, os.Remove(socketPath))
+	t.Cleanup(func() { _ = os.Remove(socketPath) })
+
+	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond)
+	server := NewServer(supervisor)
+
+	assert.False(t, server.Ready(), "server must not report ready before Serve binds the socket")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- server.Serve(ctx, socketPath)
+	}()
+
+	require.Eventually(t, server.Ready, 2*time.Second, 5*time.Millisecond, "server must report ready once socket is bound")
+	require.NoError(t, NewClient(socketPath).Ping(ctx), "Ping must succeed once Ready() is true")
+
+	cancel()
+
+	require.NoError(t, <-done)
+	assert.False(t, server.Ready(), "server must clear Ready() after shutdown")
+}

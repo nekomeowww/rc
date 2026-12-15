@@ -31,10 +31,11 @@ import (
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcservices "github.com/nekomeowww/rc/internal/services"
 )
 
 // Supported `rc-kube serve` feature flag groups:
-//   - Supervisor (serve_supervisor.go): --socket, --state-dir, --transcript-scope, --stop-grace, --max-transcript-bytes
+//   - Supervisor (serve_supervisor.go): --socket, --health-listen, --state-dir, --transcript-scope, --stop-grace, --max-transcript-bytes
 //   - Runtime    (serve_runtime.go):    --initialize-actions, --services, --activation-file, --edit-session
 //   - DataPlane  (serve_dataplane.go):  --execd-listen, --data-plane-listen, --ssh-listen, --spiffe-socket, --gateway-spiffe-id, --data-plane-insecure
 type serveOptions struct {
@@ -198,8 +199,19 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 	}
 	defer cleanupDataPlane()
 
+	supervisorServer := runtime.NewServer(supervisor)
+
+	if opts.supervisor.healthListen != "" {
+		opsServer := rcservices.New(
+			opts.supervisor.healthListen,
+			rcservices.WithReadinessCheck(supervisorServer.Ready),
+		)
+
+		addServer(opsServer.Start)
+	}
+
 	addServer(func(ctx context.Context) error {
-		return runtime.NewServer(supervisor).Serve(ctx, opts.supervisor.socketPath)
+		return supervisorServer.Serve(ctx, opts.supervisor.socketPath)
 	})
 
 	app.Start()

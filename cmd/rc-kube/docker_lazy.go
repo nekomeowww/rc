@@ -60,9 +60,11 @@ type dockerLazyOptions struct {
 //   - https://www.freedesktop.org/software/systemd/man/latest/systemd-socket-proxyd.html
 //   - https://docs.docker.com/engine/daemon/systemd/
 //   - https://docs.podman.io/en/latest/markdown/podman-system-service.1.html
-//   - On container start, it binds the public socket (--listen) immediately so
-//     the Pod passes its startupProbe without waiting for dockerd or formatting
-//     any backing block device, keeping idle Workspaces at ~0 dockerd memory.
+//   - On container start, it binds the public socket (--listen) immediately in
+//     milliseconds without waiting for dockerd or formatting any backing block
+//     device, keeping idle Workspaces at ~0 dockerd memory and allowing the
+//     Pod's main rc-kube container to start without blocking on a KEP-753
+//     StartupProbe.
 //   - On the first client connection, it serializes optional ext4 block-device
 //     setup (--block-device -> --mount-path) and spawns dockerd on an internal
 //     socket (--upstream), then transparently proxies every connection.

@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.51.0](https://github.com/nekomeowww/rc/compare/v0.50.1...v0.51.0) (2026-12-15)
+
+
+### Features
+
+* **workspaces:** add PodLevelResources and WorkspaceWarmPool support ([#420](https://github.com/nekomeowww/rc/issues/420)) ([d0fa3b4](https://github.com/nekomeowww/rc/commit/d0fa3b4e85732b31a67cb24342c09c238908c2f6))
+
+
+### Bug Fixes
+
+* **deps:** update aws-sdk-go-v2 monorepo ([#424](https://github.com/nekomeowww/rc/issues/424)) ([9f5380b](https://github.com/nekomeowww/rc/commit/9f5380b406bd71060bc621647059cc6a2c634904))
+* **deps:** update github.com/tailscale/hujson digest to 8cf2fc3 ([#422](https://github.com/nekomeowww/rc/issues/422)) ([501dfc7](https://github.com/nekomeowww/rc/commit/501dfc73a11a077f23ca4342ee93751a6c3be6d5))
+* **deps:** update module github.com/aws/aws-sdk-go-v2/service/s3 to v1.119.0 ([#428](https://github.com/nekomeowww/rc/issues/428)) ([5b2ca39](https://github.com/nekomeowww/rc/commit/5b2ca394cbe69bb954778e1dd96019c13fe5b215))
+* **deps:** update module github.com/labstack/echo/v5 to v5.5.0 ([#413](https://github.com/nekomeowww/rc/issues/413)) ([b5f9b2b](https://github.com/nekomeowww/rc/commit/b5f9b2b791203eee2ebefe5886ad7842df98a1a8))
+* **deps:** update module github.com/onsi/ginkgo/v2 to v2.37.0 ([#414](https://github.com/nekomeowww/rc/issues/414)) ([c659b99](https://github.com/nekomeowww/rc/commit/c659b9967cd593a1814b76c0e70ef4909c0ba525))
+* **workspaces:** make archive STS sessionDuration configurable and auto-refresh expiring restore creds ([#411](https://github.com/nekomeowww/rc/issues/411)) ([975c035](https://github.com/nekomeowww/rc/commit/975c0353e98714fad0dc3a10533f77eb7bec2cc2))
+
+
+### Performance Improvements
+
+* **workspaces:** add progressive ext4-block archive and restore format ([#419](https://github.com/nekomeowww/rc/issues/419)) ([a6a779e](https://github.com/nekomeowww/rc/commit/a6a779e000611d06fe7de04f64a539f8d9d3e344))
+* **workspaces:** eliminate warm-wake exec probes, lazy DinD startup gating, and blockdev forks ([#418](https://github.com/nekomeowww/rc/issues/418)) ([5841cbb](https://github.com/nekomeowww/rc/commit/5841cbbeecd9af8166c4e746a19d6702d33ac779))
+* **workspaces:** kopia tmpfs/cache tuning and progressive standalone runc restore Job ([#416](https://github.com/nekomeowww/rc/issues/416)) ([78bdd43](https://github.com/nekomeowww/rc/commit/78bdd43ce9b0489f007f9d9e29eeabaea6955c29))
+* **workspaces:** optimize warm-wake and DinD startup latency ([#417](https://github.com/nekomeowww/rc/issues/417)) ([43128a9](https://github.com/nekomeowww/rc/commit/43128a97dc4db363d382a96883cffd048f7ba1ad))
+
 ## [0.50.1](https://github.com/nekomeowww/rc/compare/v0.50.0...v0.50.1) (2026-12-14)
 
 

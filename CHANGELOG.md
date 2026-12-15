@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.52.0](https://github.com/nekomeowww/rc/compare/v0.51.1...v0.52.0) (2026-12-15)
+
+
+### Features
+
+* **images:** add block-archive image for ext4-block archive/restore ([#434](https://github.com/nekomeowww/rc/issues/434)) ([7d377e8](https://github.com/nekomeowww/rc/commit/7d377e8b70b10277b38a6a143c0131bab8e361b1))
+* **managerconfig,rcctl:** add resource-shaped defaults with when rules and rcctl flags ([#436](https://github.com/nekomeowww/rc/issues/436)) ([0f51dad](https://github.com/nekomeowww/rc/commit/0f51dad30bca547748ded2a00d406f94c9d5c472))
+
+
+### Bug Fixes
+
+* **metrics:** avoid recording stale Ready=False LastTransitionTime as suspend duration ([#435](https://github.com/nekomeowww/rc/issues/435)) ([faeadcc](https://github.com/nekomeowww/rc/commit/faeadcc3008d71d345d13af15e1b1fe24e916af6))
+
 ## [0.51.1](https://github.com/nekomeowww/rc/compare/v0.51.0...v0.51.1) (2026-12-15)
 
 

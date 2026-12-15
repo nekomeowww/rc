@@ -264,6 +264,36 @@ func storageArchiveConfigFromManagerConfig(cfg managerconfig.StorageArchiveConfi
 		out.KopiaMemoryLimit = cfg.KopiaResources.MemoryLimit
 	}
 
+	if cfg.Kopia != nil {
+		if cfg.Kopia.Image != "" {
+			out.KopiaImage = cfg.Kopia.Image
+		}
+
+		if cfg.Kopia.Resources != nil {
+			out.KopiaResources = cfg.Kopia.Resources.DeepCopy()
+		}
+
+		if cfg.Kopia.ContentCacheMB != nil {
+			out.KopiaContentCacheMB = *cfg.Kopia.ContentCacheMB
+		}
+
+		if cfg.Kopia.MetadataCacheMB != nil {
+			out.KopiaMetadataCacheMB = *cfg.Kopia.MetadataCacheMB
+		}
+
+		if cfg.Kopia.TmpfsSize != nil {
+			out.KopiaTmpfsSize = cfg.Kopia.TmpfsSize
+		}
+
+		if len(cfg.Kopia.ExtraArgs) > 0 {
+			out.KopiaExtraArgs = cfg.Kopia.ExtraArgs
+		}
+
+		if len(cfg.Kopia.ExtraEnvs) > 0 {
+			out.KopiaExtraEnvs = cfg.Kopia.ExtraEnvs
+		}
+	}
+
 	return out
 }
 

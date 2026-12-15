@@ -560,3 +560,102 @@ rollouts:
 		}
 	})
 }
+
+func TestStorageArchiveKopiaCacheAndTmpfsReload(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ValidHotReloadAndClone", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := NewStore(ManagerConfig{}, nil, "")
+		require.NoError(t, err)
+
+		yamlCfg := `
+apiVersion: config.rc.ayaka.io/v1alpha1
+storageArchive:
+  kopia:
+    image: kopia/kopia:0.22.3
+    contentCacheMB: 96
+    metadataCacheMB: 256
+    tmpfsSize: 2Gi
+    extraArgs:
+      - --max-list-cache-duration=1m
+    extraEnvs:
+      - name: KOPIA_LOG_LEVEL
+        value: warning
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+      limits:
+        cpu: "4"
+        memory: 8Gi
+`
+		snap, err := store.ReloadFromYAML([]byte(yamlCfg), "rv-1")
+		require.NoError(t, err)
+		require.NotNil(t, snap.Config.StorageArchive.Kopia)
+		require.NotNil(t, snap.Config.StorageArchive.Kopia.ContentCacheMB)
+		require.NotNil(t, snap.Config.StorageArchive.Kopia.MetadataCacheMB)
+		require.NotNil(t, snap.Config.StorageArchive.Kopia.TmpfsSize)
+		require.NotNil(t, snap.Config.StorageArchive.Kopia.Resources)
+		assert.Equal(t, "kopia/kopia:0.22.3", snap.Config.StorageArchive.Kopia.Image)
+		assert.Equal(t, 96, *snap.Config.StorageArchive.Kopia.ContentCacheMB)
+		assert.Equal(t, 256, *snap.Config.StorageArchive.Kopia.MetadataCacheMB)
+		assert.Equal(t, "2Gi", snap.Config.StorageArchive.Kopia.TmpfsSize.String())
+		memLim := snap.Config.StorageArchive.Kopia.Resources.Limits["memory"]
+		assert.Equal(t, "8Gi", memLim.String())
+		assert.Equal(t, []string{"--max-list-cache-duration=1m"}, snap.Config.StorageArchive.Kopia.ExtraArgs)
+		require.Len(t, snap.Config.StorageArchive.Kopia.ExtraEnvs, 1)
+		assert.Equal(t, "KOPIA_LOG_LEVEL", snap.Config.StorageArchive.Kopia.ExtraEnvs[0].Name)
+		assert.Equal(t, "warning", snap.Config.StorageArchive.Kopia.ExtraEnvs[0].Value)
+	})
+
+	t.Run("RejectsNonPositiveValues", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name    string
+			yaml    string
+			wantErr string
+		}{
+			{
+				name:    "ZeroContentCache",
+				yaml:    "storageArchive:\n  kopia:\n    contentCacheMB: 0\n",
+				wantErr: "storageArchive.kopia.contentCacheMB",
+			},
+			{
+				name:    "NegativeMetadataCache",
+				yaml:    "storageArchive:\n  kopia:\n    metadataCacheMB: -16\n",
+				wantErr: "storageArchive.kopia.metadataCacheMB",
+			},
+			{
+				name:    "ZeroTmpfsSize",
+				yaml:    "storageArchive:\n  kopia:\n    tmpfsSize: 0\n",
+				wantErr: "storageArchive.kopia.tmpfsSize",
+			},
+			{
+				name:    "ZeroMemoryLimit",
+				yaml:    "storageArchive:\n  kopia:\n    resources:\n      limits:\n        memory: 0\n",
+				wantErr: "storageArchive.kopia.resources.limits[memory]",
+			},
+			{
+				name:    "EmptyExtraArg",
+				yaml:    "storageArchive:\n  kopia:\n    extraArgs:\n      - \"\"\n",
+				wantErr: "storageArchive.kopia.extraArgs[0]",
+			},
+			{
+				name:    "MissingExtraEnvName",
+				yaml:    "storageArchive:\n  kopia:\n    extraEnvs:\n      - value: foo\n",
+				wantErr: "storageArchive.kopia.extraEnvs[0].name",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				_, err := NewStore(ManagerConfig{}, []byte(tc.yaml), "rv-bad")
+				require.Error(t, err)
+				assert.ErrorContains(t, err, tc.wantErr)
+			})
+		}
+	})
+}

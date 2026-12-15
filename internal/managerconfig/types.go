@@ -155,16 +155,31 @@ type StorageArchiveConfig struct {
 	AccessRoleARN     string                   `json:"accessRoleARN,omitempty"` //nolint:tagliatelle // AWS ARN acronym casing
 	AfterSuspended    *metav1.Duration         `json:"afterSuspended,omitempty"`
 	SessionDuration   *metav1.Duration         `json:"sessionDuration,omitempty"`
-	KopiaImage        string                   `json:"kopiaImage,omitempty"`
+	Kopia             *KopiaConfig             `json:"kopia,omitempty"`
+	KopiaImage        string                   `json:"kopiaImage,omitempty"` // Deprecated: use Kopia.Image.
 	BlockArchiveImage string                   `json:"blockArchiveImage,omitempty"`
 	HoldImage         string                   `json:"holdImage,omitempty"`
 	Format            string                   `json:"format,omitempty"`
 	RestoreParallel   *int                     `json:"restoreParallel,omitempty"`
 	RestoreMode       string                   `json:"restoreMode,omitempty"`
-	KopiaResources    *KopiaResourceQuantities `json:"kopiaResources,omitempty"`
+	KopiaResources    *KopiaResourceQuantities `json:"kopiaResources,omitempty"` // Deprecated: use Kopia.Resources.
+}
+
+// KopiaConfig configures Kopia-specific image, resource, cache, tmpfs, and
+// extra CLI/environment settings.
+type KopiaConfig struct {
+	Image           string                       `json:"image,omitempty"`
+	Resources       *corev1.ResourceRequirements `json:"resources,omitempty"`
+	ContentCacheMB  *int                         `json:"contentCacheMB,omitempty"`  //nolint:tagliatelle // MB unit acronym casing
+	MetadataCacheMB *int                         `json:"metadataCacheMB,omitempty"` //nolint:tagliatelle // MB unit acronym casing
+	TmpfsSize       *resource.Quantity           `json:"tmpfsSize,omitempty"`
+	ExtraArgs       []string                     `json:"extraArgs,omitempty"`
+	ExtraEnvs       []corev1.EnvVar              `json:"extraEnvs,omitempty"`
 }
 
 // KopiaResourceQuantities configures resource requests and limits for Kopia jobs.
+//
+// Deprecated: use KopiaConfig.Resources (*corev1.ResourceRequirements).
 type KopiaResourceQuantities struct {
 	CPURequest    *resource.Quantity `json:"cpuRequest,omitempty"`
 	MemoryRequest *resource.Quantity `json:"memoryRequest,omitempty"`

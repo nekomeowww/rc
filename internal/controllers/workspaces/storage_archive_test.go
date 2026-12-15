@@ -1800,11 +1800,79 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 func TestArchiveKopiaScriptAndTmpfsTuning(t *testing.T) {
 	t.Parallel()
 
-	t.Run("RestoreScriptDisablesContentCache", func(t *testing.T) {
+	t.Run("RestoreScriptBoundsContentAndMetadataCachesAndDisablesFileLogging", func(t *testing.T) {
 		t.Parallel()
 
 		cmd := archiveRestoreCommand()
-		assert.Contains(t, cmd, "kopia repository connect s3 --content-cache-size-mb=64")
+		assert.Contains(t, cmd, "--disable-file-logging")
+		assert.Contains(t, cmd, `--content-cache-size-mb="${ARCHIVE_KOPIA_CONTENT_CACHE_MB:-64}"`)
+		assert.Contains(t, cmd, `--content-cache-size-limit-mb="${ARCHIVE_KOPIA_CONTENT_CACHE_MB:-64}"`)
+		assert.Contains(t, cmd, `--metadata-cache-size-mb="${ARCHIVE_KOPIA_METADATA_CACHE_MB:-128}"`)
+		assert.Contains(t, cmd, `--metadata-cache-size-limit-mb="${ARCHIVE_KOPIA_METADATA_CACHE_MB:-128}"`)
+		assert.Contains(t, cmd, `kopia repository connect s3 "$@"`)
+		assert.Contains(t, cmd, `kopia snapshot restore --disable-file-logging`)
+	})
+
+	t.Run("ConfigurableKopiaCacheAndTmpfsSize", func(t *testing.T) {
+		t.Parallel()
+
+		customTmpfs := resource.MustParse("2Gi")
+		cfg := StorageArchiveConfig{
+			DefaultBucket:        "custom-cache-bucket",
+			DefaultRegion:        testArchiveRegion,
+			KopiaContentCacheMB:  96,
+			KopiaMetadataCacheMB: 256,
+			KopiaTmpfsSize:       &customTmpfs,
+			KopiaExtraArgs:       []string{"--max-list-cache-duration=2m"},
+			KopiaExtraEnvs: []corev1.EnvVar{
+				{Name: "GOMEMLIMIT", Value: "3072MiB"},
+				{Name: "KOPIA_CUSTOM_FLAG", Value: "enabled"},
+			},
+		}
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:      "ws-custom-cache",
+			Namespace: testNamespace,
+		}
+		target := archiveTarget{
+			bucket:     "custom-cache-bucket",
+			region:     testArchiveRegion,
+			prefix:     "example-cluster/default/ws-custom-cache",
+			snapshotID: "snap-456",
+		}
+		placement := rcplatform.Placement{
+			NodeSelector: map[string]string{"archive-pool": "workers"},
+		}
+
+		restoreJob := buildArchiveRestoreJob(workspace, "ws-custom-cache-home", false, "rc-kube:latest", cfg, target, placement)
+
+		var foundVol *corev1.Volume
+
+		for i := range restoreJob.Spec.Template.Spec.Volumes {
+			if restoreJob.Spec.Template.Spec.Volumes[i].Name == archiveKopiaTmpVolumeName {
+				foundVol = &restoreJob.Spec.Template.Spec.Volumes[i]
+				break
+			}
+		}
+
+		require.NotNil(t, foundVol)
+		require.NotNil(t, foundVol.EmptyDir)
+		require.NotNil(t, foundVol.EmptyDir.SizeLimit)
+		assert.True(t, customTmpfs.Equal(*foundVol.EmptyDir.SizeLimit))
+
+		container := restoreJob.Spec.Template.Spec.Containers[0]
+		require.Len(t, container.Command, 4)
+		assert.Equal(t, "--", container.Command[3])
+		assert.Equal(t, []string{"--max-list-cache-duration=2m"}, container.Args)
+
+		envMap := make(map[string]string)
+		for _, e := range container.Env {
+			envMap[e.Name] = e.Value
+		}
+
+		assert.Equal(t, "96", envMap["ARCHIVE_KOPIA_CONTENT_CACHE_MB"])
+		assert.Equal(t, "256", envMap["ARCHIVE_KOPIA_METADATA_CACHE_MB"])
+		assert.Equal(t, "3072MiB", envMap["GOMEMLIMIT"])
+		assert.Equal(t, "enabled", envMap["KOPIA_CUSTOM_FLAG"])
 	})
 
 	t.Run("PushScriptSetsPolicyOnlyOnCreateAndIgnoresCacheDirs", func(t *testing.T) {

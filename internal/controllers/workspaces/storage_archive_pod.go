@@ -27,7 +27,7 @@ const (
 
 	archiveKopiaTmpVolumeName = "kopia-tmp"
 	archiveKopiaTmpMountPath  = "/tmp/kopia"
-	archiveKopiaTmpSizeLimit  = "512Mi"
+	archiveKopiaTmpSizeLimit  = defaultArchiveKopiaTmpfsSize
 
 	runtimeBlockHomeParentPath        = "/home"
 	runtimeBlockHomeMountPath         = "/home/agent"
@@ -170,12 +170,16 @@ func (t archiveTarget) blockEnv(devicePath string, includeSnapshotID bool) []cor
 // resolvedArchiveContainer holds the effective kopia container settings after
 // merging controller defaults with per-Workspace StorageArchiveSpec overrides.
 type resolvedArchiveContainer struct {
-	image            string
-	imagePullPolicy  corev1.PullPolicy
-	imagePullSecrets []corev1.LocalObjectReference
-	resources        corev1.ResourceRequirements
-	restoreParallel  int
-	envOverrides     []corev1.EnvVar
+	image                string
+	imagePullPolicy      corev1.PullPolicy
+	imagePullSecrets     []corev1.LocalObjectReference
+	resources            corev1.ResourceRequirements
+	restoreParallel      int
+	kopiaContentCacheMB  int
+	kopiaMetadataCacheMB int
+	kopiaExtraArgs       []string
+	kopiaExtraEnvs       []corev1.EnvVar
+	envOverrides         []corev1.EnvVar
 }
 
 func resolveArchiveContainer(
@@ -218,6 +222,16 @@ func resolveArchiveContainer(
 		corev1.ResourceMemory: memLim,
 	}
 
+	if cfg.KopiaResources != nil {
+		for k, v := range cfg.KopiaResources.Requests {
+			requests[k] = v.DeepCopy()
+		}
+
+		for k, v := range cfg.KopiaResources.Limits {
+			limits[k] = v.DeepCopy()
+		}
+	}
+
 	resolved := resolvedArchiveContainer{
 		image:            image,
 		imagePullSecrets: mergeImagePullSecrets(basePullSecrets),
@@ -225,7 +239,11 @@ func resolveArchiveContainer(
 			Requests: requests,
 			Limits:   limits,
 		},
-		restoreParallel: cfg.restoreParallel(),
+		restoreParallel:      cfg.restoreParallel(),
+		kopiaContentCacheMB:  cfg.kopiaContentCacheMB(),
+		kopiaMetadataCacheMB: cfg.kopiaMetadataCacheMB(),
+		kopiaExtraArgs:       slices.Clone(cfg.KopiaExtraArgs),
+		kopiaExtraEnvs:       cfg.KopiaExtraEnvs,
 	}
 	if override == nil {
 		return resolved
@@ -269,6 +287,17 @@ func (c resolvedArchiveContainer) envFor(target archiveTarget, homeDir, markerPa
 		}
 	}
 
+	env = append(env,
+		corev1.EnvVar{
+			Name:  "ARCHIVE_KOPIA_CONTENT_CACHE_MB",
+			Value: strconv.Itoa(c.kopiaContentCacheMB),
+		},
+		corev1.EnvVar{
+			Name:  "ARCHIVE_KOPIA_METADATA_CACHE_MB",
+			Value: strconv.Itoa(c.kopiaMetadataCacheMB),
+		},
+	)
+
 	if includeRestoreParallel {
 		env = append(env, corev1.EnvVar{
 			Name:  "ARCHIVE_RESTORE_PARALLEL",
@@ -276,7 +305,17 @@ func (c resolvedArchiveContainer) envFor(target archiveTarget, homeDir, markerPa
 		})
 	}
 
+	env = mergeEnvVars(env, c.kopiaExtraEnvs)
+
 	return mergeEnvVars(env, c.envOverrides)
+}
+
+func kopiaCommandAndArgs(script string, extraArgs []string) ([]string, []string) {
+	if len(extraArgs) == 0 {
+		return []string{hotMountShell, "-c", script}, nil
+	}
+
+	return []string{hotMountShell, "-c", script, "--"}, slices.Clone(extraArgs)
 }
 
 func (c resolvedArchiveContainer) blockEnvFor(target archiveTarget, devicePath string, includeSnapshotID bool) []corev1.EnvVar {
@@ -334,8 +373,8 @@ func archiveHomeMount(readOnly bool) corev1.VolumeMount {
 	}
 }
 
-func archiveKopiaTmpVolume() corev1.Volume {
-	sizeLimit := resource.MustParse(archiveKopiaTmpSizeLimit)
+func archiveKopiaTmpVolume(cfg StorageArchiveConfig) corev1.Volume {
+	sizeLimit := cfg.kopiaTmpfsSize()
 
 	return corev1.Volume{
 		Name: archiveKopiaTmpVolumeName,
@@ -509,7 +548,7 @@ func buildArchivePushJob(
 
 	volumes := []corev1.Volume{
 		archiveHomeVolume(homeClaimName),
-		archiveKopiaTmpVolume(),
+		archiveKopiaTmpVolume(cfg),
 	}
 
 	var initContainers []corev1.Container
@@ -538,6 +577,7 @@ func buildArchivePushJob(
 	}
 
 	resolved := resolveArchiveContainer(cfg, "", workspace.Spec.ImagePullSecrets, archiveOverrideSpec(workspace))
+	pushCmd, pushArgs := kopiaCommandAndArgs(archivePushCommand(), resolved.kopiaExtraArgs)
 
 	return &batchv1.Job{
 		Name:      archiveJobName(workspace),
@@ -563,7 +603,8 @@ func buildArchivePushJob(
 							Name:            "kopia-archive",
 							Image:           resolved.image,
 							ImagePullPolicy: resolved.imagePullPolicy,
-							Command:         []string{hotMountShell, "-c", archivePushCommand()},
+							Command:         pushCmd,
+							Args:            pushArgs,
 							Env:             resolved.envFor(pushTarget, homeDir, markerPath, false),
 							Resources:       resolved.resources,
 							EnvFrom: []corev1.EnvFromSource{
@@ -656,11 +697,14 @@ func buildArchiveRestoreContainer(
 	homeDir string,
 	markerPath string,
 ) corev1.Container {
+	restoreCmd, restoreArgs := kopiaCommandAndArgs(archiveRestoreCommand(), resolved.kopiaExtraArgs)
+
 	return corev1.Container{
 		Name:            archiveRestoreInitName,
 		Image:           resolved.image,
 		ImagePullPolicy: resolved.imagePullPolicy,
-		Command:         []string{hotMountShell, "-c", archiveRestoreCommand()},
+		Command:         restoreCmd,
+		Args:            restoreArgs,
 		Env:             resolved.envFor(target, homeDir, markerPath, true),
 		Resources:       resolved.resources,
 		SecurityContext: &corev1.SecurityContext{
@@ -701,7 +745,7 @@ func buildArchiveRestoreJob(
 
 	volumes := []corev1.Volume{
 		archiveHomeVolume(homeClaimName),
-		archiveKopiaTmpVolume(),
+		archiveKopiaTmpVolume(cfg),
 	}
 
 	var initContainers []corev1.Container
@@ -848,7 +892,7 @@ func injectArchiveRestoreInitContainer(pod *corev1.Pod, plan *archiveRestorePlan
 	if !slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
 		return v.Name == archiveKopiaTmpVolumeName
 	}) {
-		pod.Spec.Volumes = append(pod.Spec.Volumes, archiveKopiaTmpVolume())
+		pod.Spec.Volumes = append(pod.Spec.Volumes, archiveKopiaTmpVolume(plan.config))
 	}
 
 	// For Block-mode home volumes, insert restore-home right after mount-home

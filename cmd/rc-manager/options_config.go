@@ -21,6 +21,8 @@ import (
 	"os"
 
 	"github.com/spf13/pflag"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacescontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
@@ -267,7 +269,7 @@ func applyExplicitArchiveEnv(envCfg workspacescontroller.StorageArchiveConfig, d
 	}
 
 	if _, ok := os.LookupEnv("RC_ARCHIVE_KOPIA_IMAGE"); ok {
-		dst.KopiaImage = envCfg.KopiaImage
+		ensureKopiaConfig(dst).Image = envCfg.KopiaImage
 	}
 
 	if _, ok := os.LookupEnv("RC_ARCHIVE_BLOCK_ARCHIVE_IMAGE"); ok {
@@ -290,13 +292,58 @@ func applyExplicitArchiveEnv(envCfg workspacescontroller.StorageArchiveConfig, d
 		dst.RestoreMode = envCfg.RestoreMode
 	}
 
-	if envCfg.KopiaCPURequest != nil || envCfg.KopiaMemoryRequest != nil ||
-		envCfg.KopiaCPULimit != nil || envCfg.KopiaMemoryLimit != nil {
-		dst.KopiaResources = &managerconfig.KopiaResourceQuantities{
-			CPURequest:    envCfg.KopiaCPURequest,
-			MemoryRequest: envCfg.KopiaMemoryRequest,
-			CPULimit:      envCfg.KopiaCPULimit,
-			MemoryLimit:   envCfg.KopiaMemoryLimit,
-		}
+	if res := kopiaEnvResourceRequirements(envCfg); res != nil {
+		ensureKopiaConfig(dst).Resources = res
 	}
+
+	if _, ok := os.LookupEnv("RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB"); ok {
+		ensureKopiaConfig(dst).ContentCacheMB = new(envCfg.KopiaContentCacheMB)
+	}
+
+	if _, ok := os.LookupEnv("RC_ARCHIVE_KOPIA_METADATA_CACHE_MB"); ok {
+		ensureKopiaConfig(dst).MetadataCacheMB = new(envCfg.KopiaMetadataCacheMB)
+	}
+
+	if envCfg.KopiaTmpfsSize != nil {
+		ensureKopiaConfig(dst).TmpfsSize = envCfg.KopiaTmpfsSize
+	}
+}
+
+func kopiaEnvResourceRequirements(envCfg workspacescontroller.StorageArchiveConfig) *corev1.ResourceRequirements {
+	requests := resourceListFromCPUAndMemory(envCfg.KopiaCPURequest, envCfg.KopiaMemoryRequest)
+	limits := resourceListFromCPUAndMemory(envCfg.KopiaCPULimit, envCfg.KopiaMemoryLimit)
+
+	if len(requests) == 0 && len(limits) == 0 {
+		return nil
+	}
+
+	return &corev1.ResourceRequirements{
+		Requests: requests,
+		Limits:   limits,
+	}
+}
+
+func resourceListFromCPUAndMemory(cpu, mem *resource.Quantity) corev1.ResourceList {
+	if cpu == nil && mem == nil {
+		return nil
+	}
+
+	list := corev1.ResourceList{}
+	if cpu != nil {
+		list[corev1.ResourceCPU] = cpu.DeepCopy()
+	}
+
+	if mem != nil {
+		list[corev1.ResourceMemory] = mem.DeepCopy()
+	}
+
+	return list
+}
+
+func ensureKopiaConfig(dst *managerconfig.StorageArchiveConfig) *managerconfig.KopiaConfig {
+	if dst.Kopia == nil {
+		dst.Kopia = &managerconfig.KopiaConfig{}
+	}
+
+	return dst.Kopia
 }

@@ -192,23 +192,83 @@ func validateStorageArchive(cfg StorageArchiveConfig, fldPath *field.Path) field
 	errs = append(errs, validateArchiveFormatValue(fldPath.Child("format"), cfg.Format)...)
 	errs = append(errs, validateArchiveRestoreModeValue(fldPath.Child("restoreMode"), cfg.RestoreMode)...)
 
-	if cfg.KopiaResources != nil {
-		rp := fldPath.Child("kopiaResources")
-		if cfg.KopiaResources.CPURequest != nil && cfg.KopiaResources.CPURequest.Sign() <= 0 {
-			errs = append(errs, field.Invalid(rp.Child("cpuRequest"), cfg.KopiaResources.CPURequest.String(), "must be positive"))
+	errs = append(errs, validateKopiaResources(cfg.KopiaResources, fldPath.Child("kopiaResources"))...)
+
+	if cfg.Kopia != nil {
+		kopiaPath := fldPath.Child("kopia")
+		errs = append(errs, validateResourceRequirements(cfg.Kopia.Resources, kopiaPath.Child("resources"))...)
+
+		if cfg.Kopia.ContentCacheMB != nil && *cfg.Kopia.ContentCacheMB <= 0 {
+			errs = append(errs, field.Invalid(kopiaPath.Child("contentCacheMB"), *cfg.Kopia.ContentCacheMB, "must be positive"))
 		}
 
-		if cfg.KopiaResources.MemoryRequest != nil && cfg.KopiaResources.MemoryRequest.Sign() <= 0 {
-			errs = append(errs, field.Invalid(rp.Child("memoryRequest"), cfg.KopiaResources.MemoryRequest.String(), "must be positive"))
+		if cfg.Kopia.MetadataCacheMB != nil && *cfg.Kopia.MetadataCacheMB <= 0 {
+			errs = append(errs, field.Invalid(kopiaPath.Child("metadataCacheMB"), *cfg.Kopia.MetadataCacheMB, "must be positive"))
 		}
 
-		if cfg.KopiaResources.CPULimit != nil && cfg.KopiaResources.CPULimit.Sign() <= 0 {
-			errs = append(errs, field.Invalid(rp.Child("cpuLimit"), cfg.KopiaResources.CPULimit.String(), "must be positive"))
+		if cfg.Kopia.TmpfsSize != nil && cfg.Kopia.TmpfsSize.Sign() <= 0 {
+			errs = append(errs, field.Invalid(kopiaPath.Child("tmpfsSize"), cfg.Kopia.TmpfsSize.String(), "must be positive"))
 		}
 
-		if cfg.KopiaResources.MemoryLimit != nil && cfg.KopiaResources.MemoryLimit.Sign() <= 0 {
-			errs = append(errs, field.Invalid(rp.Child("memoryLimit"), cfg.KopiaResources.MemoryLimit.String(), "must be positive"))
+		for i, arg := range cfg.Kopia.ExtraArgs {
+			if arg == "" {
+				errs = append(errs, field.Invalid(kopiaPath.Child("extraArgs").Index(i), arg, "must be non-empty"))
+			}
 		}
+
+		for i, env := range cfg.Kopia.ExtraEnvs {
+			if strings.TrimSpace(env.Name) == "" {
+				errs = append(errs, field.Required(kopiaPath.Child("extraEnvs").Index(i).Child("name"), "env var name is required"))
+			}
+		}
+	}
+
+	return errs
+}
+
+func validateResourceRequirements(res *corev1.ResourceRequirements, fldPath *field.Path) field.ErrorList {
+	if res == nil {
+		return nil
+	}
+
+	var errs field.ErrorList
+
+	for name, qty := range res.Requests {
+		if qty.Sign() <= 0 {
+			errs = append(errs, field.Invalid(fldPath.Child("requests").Key(string(name)), qty.String(), "must be positive"))
+		}
+	}
+
+	for name, qty := range res.Limits {
+		if qty.Sign() <= 0 {
+			errs = append(errs, field.Invalid(fldPath.Child("limits").Key(string(name)), qty.String(), "must be positive"))
+		}
+	}
+
+	return errs
+}
+
+func validateKopiaResources(res *KopiaResourceQuantities, fldPath *field.Path) field.ErrorList {
+	if res == nil {
+		return nil
+	}
+
+	var errs field.ErrorList
+
+	if res.CPURequest != nil && res.CPURequest.Sign() <= 0 {
+		errs = append(errs, field.Invalid(fldPath.Child("cpuRequest"), res.CPURequest.String(), "must be positive"))
+	}
+
+	if res.MemoryRequest != nil && res.MemoryRequest.Sign() <= 0 {
+		errs = append(errs, field.Invalid(fldPath.Child("memoryRequest"), res.MemoryRequest.String(), "must be positive"))
+	}
+
+	if res.CPULimit != nil && res.CPULimit.Sign() <= 0 {
+		errs = append(errs, field.Invalid(fldPath.Child("cpuLimit"), res.CPULimit.String(), "must be positive"))
+	}
+
+	if res.MemoryLimit != nil && res.MemoryLimit.Sign() <= 0 {
+		errs = append(errs, field.Invalid(fldPath.Child("memoryLimit"), res.MemoryLimit.String(), "must be positive"))
 	}
 
 	return errs
@@ -238,13 +298,17 @@ func cloneConfig(in ManagerConfig) ManagerConfig {
 	out.StorageArchive.AfterSuspended = clonePtr(in.StorageArchive.AfterSuspended)
 	out.StorageArchive.SessionDuration = clonePtr(in.StorageArchive.SessionDuration)
 	out.StorageArchive.RestoreParallel = clonePtr(in.StorageArchive.RestoreParallel)
+	out.StorageArchive.KopiaResources = cloneKopiaResources(in.StorageArchive.KopiaResources)
 
-	if in.StorageArchive.KopiaResources != nil {
-		out.StorageArchive.KopiaResources = &KopiaResourceQuantities{
-			CPURequest:    cloneQuantity(in.StorageArchive.KopiaResources.CPURequest),
-			MemoryRequest: cloneQuantity(in.StorageArchive.KopiaResources.MemoryRequest),
-			CPULimit:      cloneQuantity(in.StorageArchive.KopiaResources.CPULimit),
-			MemoryLimit:   cloneQuantity(in.StorageArchive.KopiaResources.MemoryLimit),
+	if in.StorageArchive.Kopia != nil {
+		out.StorageArchive.Kopia = &KopiaConfig{
+			Image:           in.StorageArchive.Kopia.Image,
+			Resources:       cloneResourceRequirements(in.StorageArchive.Kopia.Resources),
+			ContentCacheMB:  clonePtr(in.StorageArchive.Kopia.ContentCacheMB),
+			MetadataCacheMB: clonePtr(in.StorageArchive.Kopia.MetadataCacheMB),
+			TmpfsSize:       cloneQuantity(in.StorageArchive.Kopia.TmpfsSize),
+			ExtraArgs:       slices.Clone(in.StorageArchive.Kopia.ExtraArgs),
+			ExtraEnvs:       cloneEnvVars(in.StorageArchive.Kopia.ExtraEnvs),
 		}
 	}
 
@@ -434,26 +498,128 @@ func mergeStorageArchive(dst *StorageArchiveConfig, src StorageArchiveConfig) {
 		dst.RestoreMode = src.RestoreMode
 	}
 
-	if src.KopiaResources != nil {
-		if dst.KopiaResources == nil {
-			dst.KopiaResources = &KopiaResourceQuantities{}
+	mergeKopiaResources(&dst.KopiaResources, src.KopiaResources)
+
+	if src.Kopia != nil {
+		if dst.Kopia == nil {
+			dst.Kopia = &KopiaConfig{}
 		}
 
-		if src.KopiaResources.CPURequest != nil {
-			dst.KopiaResources.CPURequest = cloneQuantity(src.KopiaResources.CPURequest)
+		if src.Kopia.Image != "" {
+			dst.Kopia.Image = src.Kopia.Image
 		}
 
-		if src.KopiaResources.MemoryRequest != nil {
-			dst.KopiaResources.MemoryRequest = cloneQuantity(src.KopiaResources.MemoryRequest)
+		mergeResourceRequirements(&dst.Kopia.Resources, src.Kopia.Resources)
+
+		if src.Kopia.ContentCacheMB != nil {
+			dst.Kopia.ContentCacheMB = clonePtr(src.Kopia.ContentCacheMB)
 		}
 
-		if src.KopiaResources.CPULimit != nil {
-			dst.KopiaResources.CPULimit = cloneQuantity(src.KopiaResources.CPULimit)
+		if src.Kopia.MetadataCacheMB != nil {
+			dst.Kopia.MetadataCacheMB = clonePtr(src.Kopia.MetadataCacheMB)
 		}
 
-		if src.KopiaResources.MemoryLimit != nil {
-			dst.KopiaResources.MemoryLimit = cloneQuantity(src.KopiaResources.MemoryLimit)
+		if src.Kopia.TmpfsSize != nil {
+			dst.Kopia.TmpfsSize = cloneQuantity(src.Kopia.TmpfsSize)
 		}
+
+		if src.Kopia.ExtraArgs != nil {
+			dst.Kopia.ExtraArgs = slices.Clone(src.Kopia.ExtraArgs)
+		}
+
+		if src.Kopia.ExtraEnvs != nil {
+			dst.Kopia.ExtraEnvs = cloneEnvVars(src.Kopia.ExtraEnvs)
+		}
+	}
+}
+
+func cloneEnvVars(in []corev1.EnvVar) []corev1.EnvVar {
+	if in == nil {
+		return nil
+	}
+
+	out := make([]corev1.EnvVar, len(in))
+	for i := range in {
+		out[i] = *in[i].DeepCopy()
+	}
+
+	return out
+}
+
+func cloneResourceRequirements(in *corev1.ResourceRequirements) *corev1.ResourceRequirements {
+	if in == nil {
+		return nil
+	}
+
+	return in.DeepCopy()
+}
+
+func mergeResourceRequirements(dst **corev1.ResourceRequirements, src *corev1.ResourceRequirements) {
+	if src == nil {
+		return
+	}
+
+	if *dst == nil {
+		*dst = &corev1.ResourceRequirements{}
+	}
+
+	if len(src.Requests) > 0 {
+		if (*dst).Requests == nil {
+			(*dst).Requests = corev1.ResourceList{}
+		}
+
+		for k, v := range src.Requests {
+			(*dst).Requests[k] = v.DeepCopy()
+		}
+	}
+
+	if len(src.Limits) > 0 {
+		if (*dst).Limits == nil {
+			(*dst).Limits = corev1.ResourceList{}
+		}
+
+		for k, v := range src.Limits {
+			(*dst).Limits[k] = v.DeepCopy()
+		}
+	}
+}
+
+func cloneKopiaResources(in *KopiaResourceQuantities) *KopiaResourceQuantities {
+	if in == nil {
+		return nil
+	}
+
+	return &KopiaResourceQuantities{
+		CPURequest:    cloneQuantity(in.CPURequest),
+		MemoryRequest: cloneQuantity(in.MemoryRequest),
+		CPULimit:      cloneQuantity(in.CPULimit),
+		MemoryLimit:   cloneQuantity(in.MemoryLimit),
+	}
+}
+
+func mergeKopiaResources(dst **KopiaResourceQuantities, src *KopiaResourceQuantities) {
+	if src == nil {
+		return
+	}
+
+	if *dst == nil {
+		*dst = &KopiaResourceQuantities{}
+	}
+
+	if src.CPURequest != nil {
+		(*dst).CPURequest = cloneQuantity(src.CPURequest)
+	}
+
+	if src.MemoryRequest != nil {
+		(*dst).MemoryRequest = cloneQuantity(src.MemoryRequest)
+	}
+
+	if src.CPULimit != nil {
+		(*dst).CPULimit = cloneQuantity(src.CPULimit)
+	}
+
+	if src.MemoryLimit != nil {
+		(*dst).MemoryLimit = cloneQuantity(src.MemoryLimit)
 	}
 }
 

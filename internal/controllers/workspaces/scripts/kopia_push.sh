@@ -8,7 +8,7 @@
 #     /dev/termination-log so the controller can store it for direct restore.
 if ! kopia repository connect s3 "$@"; then
   kopia repository create s3 "$@"
-  kopia policy set --global \
+  kopia policy set --global --disable-file-logging \
     --compression=zstd-fastest \
     --keep-latest=5 \
     --keep-hourly=0 \
@@ -25,13 +25,13 @@ if ! kopia repository connect s3 "$@"; then
 fi
 has_entries="$(ls -A "$ARCHIVE_HOME_DIR" | grep -vx 'lost+found' | head -n 1 || true)"
 if [ -z "$has_entries" ]; then
-  existing_snap="$(kopia snapshot list --all --json | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  existing_snap="$(kopia snapshot list --all --json --disable-file-logging | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
   if [ -n "$existing_snap" ]; then
     echo "refusing to archive empty $ARCHIVE_HOME_DIR over existing snapshot $existing_snap" >&2
     exit 1
   fi
 fi
-out="$(kopia snapshot create "$ARCHIVE_HOME_DIR" --json)"
+out="$(kopia snapshot create "$ARCHIVE_HOME_DIR" --json --disable-file-logging)"
 snap_id="$(printf '%s\n' "$out" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | tail -n 1)"
 if [ -n "$snap_id" ]; then
   printf '%s' "$snap_id" > /dev/termination-log

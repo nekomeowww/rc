@@ -573,18 +573,29 @@ func TestStorageArchiveKopiaCacheAndTmpfsReload(t *testing.T) {
 		yamlCfg := `
 apiVersion: config.rc.ayaka.io/v1alpha1
 storageArchive:
-  kopiaContentCacheMB: 96
-  kopiaMetadataCacheMB: 256
-  kopiaTmpfsSize: 2Gi
+  kopia:
+    image: kopia/kopia:0.22.3
+    contentCacheMB: 96
+    metadataCacheMB: 256
+    tmpfsSize: 2Gi
+    resources:
+      cpuRequest: 200m
+      memoryRequest: 512Mi
+      cpuLimit: "4"
+      memoryLimit: 8Gi
 `
 		snap, err := store.ReloadFromYAML([]byte(yamlCfg), "rv-1")
 		require.NoError(t, err)
-		require.NotNil(t, snap.Config.StorageArchive.KopiaContentCacheMB)
-		require.NotNil(t, snap.Config.StorageArchive.KopiaMetadataCacheMB)
-		require.NotNil(t, snap.Config.StorageArchive.KopiaTmpfsSize)
-		assert.Equal(t, 96, *snap.Config.StorageArchive.KopiaContentCacheMB)
-		assert.Equal(t, 256, *snap.Config.StorageArchive.KopiaMetadataCacheMB)
-		assert.Equal(t, "2Gi", snap.Config.StorageArchive.KopiaTmpfsSize.String())
+		require.NotNil(t, snap.Config.StorageArchive.Kopia)
+		require.NotNil(t, snap.Config.StorageArchive.Kopia.ContentCacheMB)
+		require.NotNil(t, snap.Config.StorageArchive.Kopia.MetadataCacheMB)
+		require.NotNil(t, snap.Config.StorageArchive.Kopia.TmpfsSize)
+		require.NotNil(t, snap.Config.StorageArchive.Kopia.Resources)
+		assert.Equal(t, "kopia/kopia:0.22.3", snap.Config.StorageArchive.Kopia.Image)
+		assert.Equal(t, 96, *snap.Config.StorageArchive.Kopia.ContentCacheMB)
+		assert.Equal(t, 256, *snap.Config.StorageArchive.Kopia.MetadataCacheMB)
+		assert.Equal(t, "2Gi", snap.Config.StorageArchive.Kopia.TmpfsSize.String())
+		assert.Equal(t, "8Gi", snap.Config.StorageArchive.Kopia.Resources.MemoryLimit.String())
 	})
 
 	t.Run("RejectsNonPositiveValues", func(t *testing.T) {
@@ -597,18 +608,23 @@ storageArchive:
 		}{
 			{
 				name:    "ZeroContentCache",
-				yaml:    "storageArchive:\n  kopiaContentCacheMB: 0\n",
-				wantErr: "storageArchive.kopiaContentCacheMB",
+				yaml:    "storageArchive:\n  kopia:\n    contentCacheMB: 0\n",
+				wantErr: "storageArchive.kopia.contentCacheMB",
 			},
 			{
 				name:    "NegativeMetadataCache",
-				yaml:    "storageArchive:\n  kopiaMetadataCacheMB: -16\n",
-				wantErr: "storageArchive.kopiaMetadataCacheMB",
+				yaml:    "storageArchive:\n  kopia:\n    metadataCacheMB: -16\n",
+				wantErr: "storageArchive.kopia.metadataCacheMB",
 			},
 			{
 				name:    "ZeroTmpfsSize",
-				yaml:    "storageArchive:\n  kopiaTmpfsSize: 0\n",
-				wantErr: "storageArchive.kopiaTmpfsSize",
+				yaml:    "storageArchive:\n  kopia:\n    tmpfsSize: 0\n",
+				wantErr: "storageArchive.kopia.tmpfsSize",
+			},
+			{
+				name:    "ZeroMemoryLimit",
+				yaml:    "storageArchive:\n  kopia:\n    resources:\n      memoryLimit: 0\n",
+				wantErr: "storageArchive.kopia.resources.memoryLimit",
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

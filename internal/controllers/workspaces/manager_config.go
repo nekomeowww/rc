@@ -264,16 +264,40 @@ func storageArchiveConfigFromManagerConfig(cfg managerconfig.StorageArchiveConfi
 		out.KopiaMemoryLimit = cfg.KopiaResources.MemoryLimit
 	}
 
-	if cfg.KopiaContentCacheMB != nil {
-		out.KopiaContentCacheMB = *cfg.KopiaContentCacheMB
-	}
+	if cfg.Kopia != nil {
+		if cfg.Kopia.Image != "" {
+			out.KopiaImage = cfg.Kopia.Image
+		}
 
-	if cfg.KopiaMetadataCacheMB != nil {
-		out.KopiaMetadataCacheMB = *cfg.KopiaMetadataCacheMB
-	}
+		if cfg.Kopia.Resources != nil {
+			if cfg.Kopia.Resources.CPURequest != nil {
+				out.KopiaCPURequest = cfg.Kopia.Resources.CPURequest
+			}
 
-	if cfg.KopiaTmpfsSize != nil {
-		out.KopiaTmpfsSize = cfg.KopiaTmpfsSize
+			if cfg.Kopia.Resources.MemoryRequest != nil {
+				out.KopiaMemoryRequest = cfg.Kopia.Resources.MemoryRequest
+			}
+
+			if cfg.Kopia.Resources.CPULimit != nil {
+				out.KopiaCPULimit = cfg.Kopia.Resources.CPULimit
+			}
+
+			if cfg.Kopia.Resources.MemoryLimit != nil {
+				out.KopiaMemoryLimit = cfg.Kopia.Resources.MemoryLimit
+			}
+		}
+
+		if cfg.Kopia.ContentCacheMB != nil {
+			out.KopiaContentCacheMB = *cfg.Kopia.ContentCacheMB
+		}
+
+		if cfg.Kopia.MetadataCacheMB != nil {
+			out.KopiaMetadataCacheMB = *cfg.Kopia.MetadataCacheMB
+		}
+
+		if cfg.Kopia.TmpfsSize != nil {
+			out.KopiaTmpfsSize = cfg.Kopia.TmpfsSize
+		}
 	}
 
 	return out

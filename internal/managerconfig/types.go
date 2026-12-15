@@ -147,24 +147,31 @@ type NeedyConfig struct {
 
 // StorageArchiveConfig configures non-secret S3/Kopia home-volume archiving settings.
 type StorageArchiveConfig struct {
-	ClusterName          string                   `json:"clusterName,omitempty"`
-	Bucket               string                   `json:"bucket,omitempty"`
-	Region               string                   `json:"region,omitempty"`
-	Endpoint             string                   `json:"endpoint,omitempty"`
-	DisableTLS           *bool                    `json:"disableTLS,omitempty"`
-	AccessRoleARN        string                   `json:"accessRoleARN,omitempty"` //nolint:tagliatelle // AWS ARN acronym casing
-	AfterSuspended       *metav1.Duration         `json:"afterSuspended,omitempty"`
-	SessionDuration      *metav1.Duration         `json:"sessionDuration,omitempty"`
-	KopiaImage           string                   `json:"kopiaImage,omitempty"`
-	BlockArchiveImage    string                   `json:"blockArchiveImage,omitempty"`
-	HoldImage            string                   `json:"holdImage,omitempty"`
-	Format               string                   `json:"format,omitempty"`
-	RestoreParallel      *int                     `json:"restoreParallel,omitempty"`
-	RestoreMode          string                   `json:"restoreMode,omitempty"`
-	KopiaResources       *KopiaResourceQuantities `json:"kopiaResources,omitempty"`
-	KopiaContentCacheMB  *int                     `json:"kopiaContentCacheMB,omitempty"`  //nolint:tagliatelle // MB unit acronym casing
-	KopiaMetadataCacheMB *int                     `json:"kopiaMetadataCacheMB,omitempty"` //nolint:tagliatelle // MB unit acronym casing
-	KopiaTmpfsSize       *resource.Quantity       `json:"kopiaTmpfsSize,omitempty"`
+	ClusterName       string                   `json:"clusterName,omitempty"`
+	Bucket            string                   `json:"bucket,omitempty"`
+	Region            string                   `json:"region,omitempty"`
+	Endpoint          string                   `json:"endpoint,omitempty"`
+	DisableTLS        *bool                    `json:"disableTLS,omitempty"`
+	AccessRoleARN     string                   `json:"accessRoleARN,omitempty"` //nolint:tagliatelle // AWS ARN acronym casing
+	AfterSuspended    *metav1.Duration         `json:"afterSuspended,omitempty"`
+	SessionDuration   *metav1.Duration         `json:"sessionDuration,omitempty"`
+	Kopia             *KopiaConfig             `json:"kopia,omitempty"`
+	KopiaImage        string                   `json:"kopiaImage,omitempty"` // Deprecated: use Kopia.Image.
+	BlockArchiveImage string                   `json:"blockArchiveImage,omitempty"`
+	HoldImage         string                   `json:"holdImage,omitempty"`
+	Format            string                   `json:"format,omitempty"`
+	RestoreParallel   *int                     `json:"restoreParallel,omitempty"`
+	RestoreMode       string                   `json:"restoreMode,omitempty"`
+	KopiaResources    *KopiaResourceQuantities `json:"kopiaResources,omitempty"` // Deprecated: use Kopia.Resources.
+}
+
+// KopiaConfig configures Kopia-specific image, resource, cache, and tmpfs settings.
+type KopiaConfig struct {
+	Image           string                   `json:"image,omitempty"`
+	Resources       *KopiaResourceQuantities `json:"resources,omitempty"`
+	ContentCacheMB  *int                     `json:"contentCacheMB,omitempty"`  //nolint:tagliatelle // MB unit acronym casing
+	MetadataCacheMB *int                     `json:"metadataCacheMB,omitempty"` //nolint:tagliatelle // MB unit acronym casing
+	TmpfsSize       *resource.Quantity       `json:"tmpfsSize,omitempty"`
 }
 
 // KopiaResourceQuantities configures resource requests and limits for Kopia jobs.

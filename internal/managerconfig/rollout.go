@@ -635,7 +635,18 @@ func (c ManagerConfig) resolveArchiveRollouts(
 	ctx EvalContext,
 	rec *rolloutRecorder,
 ) archiveRolloutDecisions {
-	kopiaImage := c.applyStringRollout(RolloutFlagArchiveKopiaImage, c.Rollouts.ArchiveKopiaImage != nil, &dst.KopiaImage, ctx, rec, false)
+	baseKopiaImage := dst.KopiaImage
+	if dst.Kopia != nil && dst.Kopia.Image != "" {
+		baseKopiaImage = dst.Kopia.Image
+	}
+
+	kopiaImage := c.applyStringRollout(RolloutFlagArchiveKopiaImage, c.Rollouts.ArchiveKopiaImage != nil, &baseKopiaImage, ctx, rec, false)
+	if !kopiaImage.IsDefault() || c.Rollouts.ArchiveKopiaImage != nil {
+		dst.KopiaImage = baseKopiaImage
+		if dst.Kopia != nil {
+			dst.Kopia.Image = baseKopiaImage
+		}
+	}
 	restoreMode := c.applyStringRollout(RolloutFlagArchiveRestoreMode, c.Rollouts.ArchiveRestoreMode != nil, &dst.RestoreMode, ctx, rec, true)
 	format := c.applyStringRollout(RolloutFlagArchiveFormat, c.Rollouts.ArchiveFormat != nil, &dst.Format, ctx, rec, true)
 

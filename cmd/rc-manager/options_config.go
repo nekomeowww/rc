@@ -267,7 +267,7 @@ func applyExplicitArchiveEnv(envCfg workspacescontroller.StorageArchiveConfig, d
 	}
 
 	if _, ok := os.LookupEnv("RC_ARCHIVE_KOPIA_IMAGE"); ok {
-		dst.KopiaImage = envCfg.KopiaImage
+		ensureKopiaConfig(dst).Image = envCfg.KopiaImage
 	}
 
 	if _, ok := os.LookupEnv("RC_ARCHIVE_BLOCK_ARCHIVE_IMAGE"); ok {
@@ -292,7 +292,7 @@ func applyExplicitArchiveEnv(envCfg workspacescontroller.StorageArchiveConfig, d
 
 	if envCfg.KopiaCPURequest != nil || envCfg.KopiaMemoryRequest != nil ||
 		envCfg.KopiaCPULimit != nil || envCfg.KopiaMemoryLimit != nil {
-		dst.KopiaResources = &managerconfig.KopiaResourceQuantities{
+		ensureKopiaConfig(dst).Resources = &managerconfig.KopiaResourceQuantities{
 			CPURequest:    envCfg.KopiaCPURequest,
 			MemoryRequest: envCfg.KopiaMemoryRequest,
 			CPULimit:      envCfg.KopiaCPULimit,
@@ -301,14 +301,22 @@ func applyExplicitArchiveEnv(envCfg workspacescontroller.StorageArchiveConfig, d
 	}
 
 	if _, ok := os.LookupEnv("RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB"); ok {
-		dst.KopiaContentCacheMB = new(envCfg.KopiaContentCacheMB)
+		ensureKopiaConfig(dst).ContentCacheMB = new(envCfg.KopiaContentCacheMB)
 	}
 
 	if _, ok := os.LookupEnv("RC_ARCHIVE_KOPIA_METADATA_CACHE_MB"); ok {
-		dst.KopiaMetadataCacheMB = new(envCfg.KopiaMetadataCacheMB)
+		ensureKopiaConfig(dst).MetadataCacheMB = new(envCfg.KopiaMetadataCacheMB)
 	}
 
 	if envCfg.KopiaTmpfsSize != nil {
-		dst.KopiaTmpfsSize = envCfg.KopiaTmpfsSize
+		ensureKopiaConfig(dst).TmpfsSize = envCfg.KopiaTmpfsSize
 	}
+}
+
+func ensureKopiaConfig(dst *managerconfig.StorageArchiveConfig) *managerconfig.KopiaConfig {
+	if dst.Kopia == nil {
+		dst.Kopia = &managerconfig.KopiaConfig{}
+	}
+
+	return dst.Kopia
 }

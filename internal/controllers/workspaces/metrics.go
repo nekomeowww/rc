@@ -559,7 +559,7 @@ func (r *WorkspaceReconciler) resolveSuspendDuration(
 	if before.ready.Status == metav1.ConditionFalse &&
 		!before.ready.LastTransitionTime.IsZero() &&
 		before.runningSince != nil &&
-		before.ready.LastTransitionTime.Time.After(before.runningSince.Time) {
+		before.ready.LastTransitionTime.After(before.runningSince.Time) {
 		return now.Sub(before.ready.LastTransitionTime.Time), true
 	}
 

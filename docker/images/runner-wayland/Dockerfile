@@ -3,7 +3,7 @@
 # ------------------------------------------------------------------------------
 # Stage 1: Build rcctl and rc-kube binaries
 # ------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM golang:1.27.4 AS rc-binaries
+FROM --platform=$BUILDPLATFORM golang:1.27.5 AS rc-binaries
 
 ARG TARGETOS
 ARG TARGETARCH

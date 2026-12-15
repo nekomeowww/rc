@@ -8,7 +8,7 @@ set -euo pipefail
 # proto-shim and tools layout handling in enva/pkg/builder/overlays/proto when
 # bumping.
 # renovate: datasource=github-releases depName=moonrepo/proto extractVersion=^v(?<version>.*)$
-DEFAULT_PROTO_VERSION="0.64.2"
+DEFAULT_PROTO_VERSION="0.65.0"
 PROTO_VERSION="${PROTO_VERSION:-${DEFAULT_PROTO_VERSION}}"
 : "${TARGETARCH:?TARGETARCH must be set (amd64 or arm64)}"
 OUT_DIR="${OUT_DIR:-/out}"

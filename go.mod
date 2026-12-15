@@ -72,6 +72,7 @@ require (
 
 require (
 	cel.dev/expr v0.26.0 // indirect
+	dario.cat/mergo v1.0.2 // indirect
 	deps.dev/util/semver v0.0.0-20261210221507-d305aa4f6a17 // indirect
 	entgo.io/ent v0.14.6 // indirect
 	github.com/AlecAivazis/survey/v2 v2.3.7 // indirect

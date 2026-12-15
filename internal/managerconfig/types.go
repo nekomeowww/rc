@@ -97,6 +97,7 @@ type ManagerConfig struct {
 	StorageArchive StorageArchiveConfig `json:"storageArchive,omitempty"`
 	GPU            GPUConfig            `json:"gpu,omitempty"`
 	DataPlane      DataPlaneConfig      `json:"dataPlane,omitempty"`
+	Defaults       DefaultsConfig       `json:"defaults,omitempty"`
 	Rollouts       RolloutsConfig       `json:"rollouts,omitempty"`
 }
 
@@ -131,6 +132,10 @@ type DockerConfig struct {
 	DefaultStorage            *resource.Quantity  `json:"defaultStorage,omitempty"`
 	RegistryMirror            string              `json:"registryMirror,omitempty"`
 	Lazy                      *bool               `json:"lazy,omitempty"`
+}
+
+func (c DockerConfig) allowsDefaultEnabled() bool {
+	return c.RuntimeClass != "" || (c.AllowUnsafeDefaultRuntime != nil && *c.AllowUnsafeDefaultRuntime)
 }
 
 // NeedyConfig configures Needy executor Workspaces and Actors.
@@ -251,6 +256,7 @@ func (c ManagerConfig) RuntimeConfigHash() string {
 		DataPlane DataPlaneConfig `json:"dataPlane"`
 		GPU       GPUConfig       `json:"gpu"`
 		NeedyImg  string          `json:"needyImage"`
+		Defaults  DefaultsConfig  `json:"defaults"`
 	}
 
 	return shortJSONHash(hashInput{
@@ -259,6 +265,7 @@ func (c ManagerConfig) RuntimeConfigHash() string {
 		DataPlane: c.DataPlane,
 		GPU:       c.GPU,
 		NeedyImg:  c.Needy.Image,
+		Defaults:  c.Defaults,
 	})
 }
 

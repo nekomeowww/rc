@@ -21,13 +21,10 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
-	"maps"
 	"path"
-	"slices"
 	"strconv"
 	"strings"
 
-	"cel.dev/cel-go/cel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	corev1 "k8s.io/api/core/v1"
@@ -185,23 +182,9 @@ func (d Decision[T]) IsDefault() bool {
 // RolloutRule matches a cohort of Workspaces and optionally samples by
 // deterministic percentage.
 type RolloutRule[T any] struct {
-	Name                string            `json:"name"`
-	MatchNamespaces     []string          `json:"matchNamespaces,omitempty"`
-	MatchRuntimeClasses []string          `json:"matchRuntimeClasses,omitempty"`
-	MatchLabels         map[string]string `json:"matchLabels,omitempty"`
-	MatchAnnotations    map[string]string `json:"matchAnnotations,omitempty"`
-	// When is an optional CEL boolean expression evaluated against workspace
-	// (with fields namespace, name, uid, runtimeClass, labels, annotations) and
-	// top-level shorthands name, uid, runtimeClass, labels, annotations (ANDed
-	// with structured matchers above).
-	When string `json:"when,omitempty"`
-	// Percentage in [0, 100]. Nil means 100% of matching targets.
-	Percentage *int `json:"percentage,omitempty"`
-	// BucketBy selects the stable hash key parsed by parseBucketBy.
-	BucketBy string `json:"bucketBy,omitempty"`
-	Value    T      `json:"value"`
+	RuleMatcher
 
-	compiledWhen cel.Program `json:"-"`
+	Value T `json:"value"`
 }
 
 // RolloutSpec defines an ordered list of targeting/percentage rules with an
@@ -258,6 +241,7 @@ type ResolvedRollouts struct {
 	ArchiveFormat           Decision[string]
 	ArchiveAfterSuspended   Decision[metav1.Duration]
 	DockerLazy              Decision[bool]
+	WorkspaceDefaults       WorkspaceDefaults
 	ActiveDecisions         map[string]string
 	Evaluations             []RolloutEvaluation
 }
@@ -313,43 +297,10 @@ func (m *RolloutMetrics) Record(ctx context.Context, flag, rule, variant string)
 
 // Validate checks rule names, namespace globs, bucketBy syntax, and percentage bounds.
 func (s RolloutSpec[T]) Validate(fldPath *field.Path) field.ErrorList {
-	var errs field.ErrorList
+	errs := make(field.ErrorList, 0, len(s.Rules))
 
 	for i, rule := range s.Rules {
-		rulePath := fldPath.Child("rules").Index(i)
-		if strings.TrimSpace(rule.Name) == "" {
-			errs = append(errs, field.Required(rulePath.Child("name"), "rule name is required"))
-		}
-
-		if rule.Percentage != nil && (*rule.Percentage < 0 || *rule.Percentage > 100) {
-			errs = append(errs, field.Invalid(rulePath.Child("percentage"), *rule.Percentage, "must be between 0 and 100"))
-		}
-
-		_, err := parseBucketBy(rule.BucketBy)
-		if err != nil {
-			errs = append(errs, field.Invalid(rulePath.Child("bucketBy"), rule.BucketBy, err.Error()))
-		}
-
-		for j, pattern := range rule.MatchNamespaces {
-			_, err := path.Match(pattern, "sample")
-			if err != nil {
-				errs = append(errs, field.Invalid(rulePath.Child("matchNamespaces").Index(j), pattern, fmt.Sprintf("invalid glob pattern: %v", err)))
-			}
-		}
-
-		for j, pattern := range rule.MatchRuntimeClasses {
-			_, err := path.Match(pattern, "sample")
-			if err != nil {
-				errs = append(errs, field.Invalid(rulePath.Child("matchRuntimeClasses").Index(j), pattern, fmt.Sprintf("invalid glob pattern: %v", err)))
-			}
-		}
-
-		if strings.TrimSpace(rule.When) != "" {
-			_, err := compileWhenExpression(rule.When)
-			if err != nil {
-				errs = append(errs, field.Invalid(rulePath.Child("when"), rule.When, err.Error()))
-			}
-		}
+		errs = append(errs, rule.validate(fldPath.Child("rules").Index(i))...)
 	}
 
 	return errs
@@ -365,16 +316,8 @@ func (s RolloutSpec[T]) Clone() RolloutSpec[T] {
 		out.Rules = make([]RolloutRule[T], len(s.Rules))
 		for i, r := range s.Rules {
 			out.Rules[i] = RolloutRule[T]{
-				Name:                r.Name,
-				MatchNamespaces:     slices.Clone(r.MatchNamespaces),
-				MatchRuntimeClasses: slices.Clone(r.MatchRuntimeClasses),
-				MatchLabels:         maps.Clone(r.MatchLabels),
-				MatchAnnotations:    maps.Clone(r.MatchAnnotations),
-				When:                r.When,
-				Percentage:          clonePtr(r.Percentage),
-				BucketBy:            r.BucketBy,
-				Value:               r.Value,
-				compiledWhen:        r.compiledWhen,
+				RuleMatcher: r.clone(),
+				Value:       r.Value,
 			}
 		}
 	}
@@ -390,49 +333,11 @@ func (s RolloutSpec[T]) Evaluate(flagKey string, ctx EvalContext) Decision[T] {
 	return s.EvaluateWithFallback(flagKey, zero, ctx)
 }
 
-func (r RolloutRule[T]) matches(ctx EvalContext) bool {
-	if !matchesAnyGlob(r.MatchNamespaces, ctx.Namespace) {
-		return false
-	}
-
-	if !matchesAnyGlob(r.MatchRuntimeClasses, ctx.RuntimeClass) {
-		return false
-	}
-
-	for k, want := range r.MatchLabels {
-		if ctx.Labels[k] != want {
-			return false
-		}
-	}
-
-	for k, want := range r.MatchAnnotations {
-		if ctx.Annotations[k] != want {
-			return false
-		}
-	}
-
-	return evalWhenExpression(r.compiledWhen, r.When, ctx)
-}
-
 // EvaluateWithFallback walks Rules in order and returns the first matching
 // rule's value, Default when non-nil, or fallback when Default is omitted.
 func (s RolloutSpec[T]) EvaluateWithFallback(flagKey string, fallback T, ctx EvalContext) Decision[T] {
 	for _, rule := range s.Rules {
-		if !rule.matches(ctx) {
-			continue
-		}
-
-		if rule.Percentage == nil {
-			return Decision[T]{Value: rule.Value, MatchedRule: rule.Name, Bucket: -1}
-		}
-
-		pct := *rule.Percentage
-		if pct <= 0 {
-			continue
-		}
-
-		bucket := deterministicBucket(flagKey, rule.BucketBy, ctx)
-		if bucket < pct {
+		if ok, bucket := rule.matchBucket(flagKey, ctx); ok {
 			return Decision[T]{Value: rule.Value, MatchedRule: rule.Name, Bucket: bucket}
 		}
 	}
@@ -557,7 +462,25 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 
 	var rec rolloutRecorder
 
-	homeVolumeMode := c.EvaluateString(RolloutFlagHomeVolumeMode, "", ctx)
+	wsDefaults, matchedDefaultRules := c.Defaults.ResolveWorkspace(ctx)
+	// Normalize effective.Defaults to this Workspace's resolved defaults so
+	// RuntimeConfigHash does not flip unrelated Workspaces Outdated when
+	// defaults.env or non-matching defaults.rules change.
+	effective.Defaults = DefaultsConfig{Workspace: wsDefaults}
+	if wsDefaults.Image != "" {
+		effective.Runtime.RunnerImage = wsDefaults.Image
+	}
+
+	if len(matchedDefaultRules) > 0 {
+		rec.record("defaults", strings.Join(matchedDefaultRules, ","), strings.Join(matchedDefaultRules, ","), false, false)
+	}
+
+	defaultHomeVolumeMode := ""
+	if wsDefaults.Storage != nil && wsDefaults.Storage.VolumeMode != "" {
+		defaultHomeVolumeMode = wsDefaults.Storage.VolumeMode
+	}
+
+	homeVolumeMode := c.EvaluateString(RolloutFlagHomeVolumeMode, defaultHomeVolumeMode, ctx)
 	if c.Rollouts.HomeVolumeMode != nil {
 		rec.record(string(RolloutFlagHomeVolumeMode), homeVolumeMode.MatchedRule, homeVolumeMode.Value, homeVolumeMode.IsDefault(), true)
 	}
@@ -593,6 +516,7 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 		ArchiveFormat:           archiveDec.format,
 		ArchiveAfterSuspended:   archiveDec.afterSuspended,
 		DockerLazy:              dockerLazy,
+		WorkspaceDefaults:       wsDefaults,
 		ActiveDecisions:         rec.active,
 		Evaluations:             rec.evaluations,
 	}

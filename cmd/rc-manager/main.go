@@ -332,6 +332,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				RunnerImage:        mgrOpts.Runtime.RunnerImage,
 				WindowsRunnerImage: mgrOpts.Runtime.WindowsRunnerImage,
 				PodLogs:            workspacescontroller.NewPodLogReader(clientset),
+				Config:             cfgRuntime.store,
 			}).SetupWithManager,
 		},
 		{

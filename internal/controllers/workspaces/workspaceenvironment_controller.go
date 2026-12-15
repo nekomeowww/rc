@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -75,6 +76,7 @@ type WorkspaceEnvironmentReconciler struct {
 	// PodLogs reads the end of a build Pod's log, where `rc-kube env apply`
 	// prints an activation too large for its termination log.
 	PodLogs PodLogReader
+	Config  *managerconfig.Store
 }
 
 // applyResultLogTailLines is how much of the end of a build Pod's log
@@ -216,7 +218,7 @@ func (r *WorkspaceEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl
 	}
 
 	if claim == nil {
-		claim = environmentVolumeClaim(environment, claimName, "")
+		claim = environmentVolumeClaimWithDefaults(environment, claimName, "", r.resolvedEnvDefaults(environment))
 
 		err := controllerutil.SetControllerReference(environment, claim, r.Scheme)
 		if err != nil {
@@ -848,9 +850,51 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentDraftCondition(ctx contex
 	return nil
 }
 
+func (r *WorkspaceEnvironmentReconciler) resolvedEnvDefaults(environment *workspacesv1alpha1.WorkspaceEnvironment) managerconfig.EnvDefaults {
+	if r.Config == nil {
+		return managerconfig.EnvDefaults{}
+	}
+
+	snap := r.Config.Current()
+	if snap == nil {
+		return managerconfig.EnvDefaults{}
+	}
+
+	evalCtx := managerconfig.EvalContext{
+		Namespace:   environment.Namespace,
+		Name:        environment.Name,
+		UID:         string(environment.UID),
+		Labels:      environment.Labels,
+		Annotations: environment.Annotations,
+	}
+	defaults, _ := snap.Config.Defaults.ResolveEnv(evalCtx)
+
+	return defaults
+}
+
 func environmentVolumeClaim(environment *workspacesv1alpha1.WorkspaceEnvironment, name string, source string) *corev1.PersistentVolumeClaim {
+	return environmentVolumeClaimWithDefaults(environment, name, source, managerconfig.EnvDefaults{})
+}
+
+func environmentVolumeClaimWithDefaults(
+	environment *workspacesv1alpha1.WorkspaceEnvironment,
+	name string,
+	source string,
+	defaults managerconfig.EnvDefaults,
+) *corev1.PersistentVolumeClaim {
 	storage := environment.Spec.Storage
 	volumeMode := storage.VolumeModeOrDefault()
+	storageClassName := storage.StorageClassName
+
+	if defaults.Storage != nil {
+		if storage.VolumeMode == nil && defaults.Storage.VolumeMode != "" {
+			volumeMode = corev1.PersistentVolumeMode(defaults.Storage.VolumeMode)
+		}
+
+		if storageClassName == "" && defaults.Storage.StorageClassName != "" {
+			storageClassName = defaults.Storage.StorageClassName
+		}
+	}
 
 	claim := &corev1.PersistentVolumeClaim{
 		Name:      name,
@@ -860,7 +904,7 @@ func environmentVolumeClaim(environment *workspacesv1alpha1.WorkspaceEnvironment
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      storage.AccessModesOrDefault(),
-			StorageClassName: storageClassNamePointer(storage.StorageClassName),
+			StorageClassName: storageClassNamePointer(storageClassName),
 			VolumeMode:       &volumeMode,
 			Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{corev1.ResourceStorage: storage.Size},

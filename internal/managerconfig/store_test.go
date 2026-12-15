@@ -659,3 +659,150 @@ storageArchive:
 		}
 	})
 }
+
+func TestDefaultsConfigAndRules(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects defaults.workspace.docker.enabled without runtimeClass or unsafe flag", func(t *testing.T) {
+		t.Parallel()
+
+		raw := []byte("defaults:\n  workspace:\n    docker:\n      enabled: true\n")
+		_, err := NewStore(ManagerConfig{}, raw, "rv-1")
+		require.Error(t, err)
+		require.ErrorContains(t, err, "defaults.workspace.docker.enabled")
+	})
+
+	t.Run("rejects invalid volumeMode and invalid CEL when expression", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := NewStore(ManagerConfig{}, []byte("defaults:\n  env:\n    storage:\n      volumeMode: Raw\n"), "rv-bad-vm")
+		require.Error(t, err)
+		require.ErrorContains(t, err, "defaults.env.storage.volumeMode")
+
+		_, err = NewStore(ManagerConfig{}, []byte("defaults:\n  rules:\n    - name: bad-cel\n      when: '1 + 2'\n"), "rv-bad-cel")
+		require.Error(t, err)
+		require.ErrorContains(t, err, "defaults.rules[0].when")
+	})
+
+	t.Run("resolves workspace and env defaults with conditional when rules", func(t *testing.T) {
+		t.Parallel()
+
+		raw := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+docker:
+  runtimeClass: kata-runtime
+defaults:
+  workspace:
+    image: ghcr.io/example/runner:1.0.0
+    storage:
+      storageClassName: block-sc
+      volumeMode: Block
+    docker:
+      enabled: true
+    warmPoolRef:
+      name: pool-default
+  env:
+    storage:
+      storageClassName: block-sc
+      volumeMode: Block
+  rules:
+    - name: gpu-no-kata-dind
+      when: 'workspace.labels["profile"] == "gpu"'
+      workspace:
+        docker:
+          enabled: false
+        warmPoolRef:
+          name: pool-gpu
+    - name: env-fs-override
+      when: 'env.namespace == "legacy-envs"'
+      env:
+        storage:
+          volumeMode: Filesystem
+`)
+		store, err := NewStore(ManagerConfig{}, raw, "rv-2")
+		require.NoError(t, err)
+
+		cfg := store.Current().Config
+
+		const testDevNamespace = "dev"
+
+		// Default Linux Workspace inherits base defaults.
+		effDefault, decDefault := cfg.ResolveForWorkspace(EvalContext{
+			Namespace: testDevNamespace,
+			Name:      "ws-1",
+		})
+		assert.Equal(t, "ghcr.io/example/runner:1.0.0", effDefault.Runtime.RunnerImage)
+		assert.Equal(t, "Block", decDefault.HomeVolumeMode.Value)
+		require.NotNil(t, decDefault.WorkspaceDefaults.Storage)
+		assert.Equal(t, "block-sc", decDefault.WorkspaceDefaults.Storage.StorageClassName)
+		require.NotNil(t, decDefault.WorkspaceDefaults.Docker)
+		require.NotNil(t, decDefault.WorkspaceDefaults.Docker.Enabled)
+		assert.True(t, *decDefault.WorkspaceDefaults.Docker.Enabled)
+		require.NotNil(t, decDefault.WorkspaceDefaults.WarmPoolRef)
+		assert.Equal(t, "pool-default", decDefault.WorkspaceDefaults.WarmPoolRef.Name)
+
+		// GPU-labeled Workspace matches the when rule, overriding docker.enabled=false and warmPoolRef
+		// while preserving storage defaults from defaults.workspace.
+		_, decGPU := cfg.ResolveForWorkspace(EvalContext{
+			Namespace: testDevNamespace,
+			Name:      "ws-gpu",
+			Labels:    map[string]string{"profile": "gpu"},
+		})
+		require.NotNil(t, decGPU.WorkspaceDefaults.Docker)
+		require.NotNil(t, decGPU.WorkspaceDefaults.Docker.Enabled)
+		assert.False(t, *decGPU.WorkspaceDefaults.Docker.Enabled)
+		require.NotNil(t, decGPU.WorkspaceDefaults.WarmPoolRef)
+		assert.Equal(t, "pool-gpu", decGPU.WorkspaceDefaults.WarmPoolRef.Name)
+		assert.Equal(t, "Block", decGPU.HomeVolumeMode.Value)
+
+		// Env defaults + env when rule.
+		envDefault, matchedDefault := cfg.Defaults.ResolveEnv(EvalContext{Namespace: testDevNamespace, Name: "e1"})
+		assert.Empty(t, matchedDefault)
+		require.NotNil(t, envDefault.Storage)
+		assert.Equal(t, "block-sc", envDefault.Storage.StorageClassName)
+		assert.Equal(t, "Block", envDefault.Storage.VolumeMode)
+
+		envLegacy, matchedLegacy := cfg.Defaults.ResolveEnv(EvalContext{Namespace: "legacy-envs", Name: "e2"})
+		assert.Equal(t, []string{"env-fs-override"}, matchedLegacy)
+		require.NotNil(t, envLegacy.Storage)
+		assert.Equal(t, "block-sc", envLegacy.Storage.StorageClassName)
+		assert.Equal(t, "Filesystem", envLegacy.Storage.VolumeMode)
+
+		// Unrelated env/rule edits must not change RuntimeConfigHash for an unaffected Workspace.
+		rawUpdated := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+docker:
+  runtimeClass: kata-runtime
+defaults:
+  workspace:
+    image: ghcr.io/example/runner:1.0.0
+    storage:
+      storageClassName: block-sc
+      volumeMode: Block
+    docker:
+      enabled: true
+    warmPoolRef:
+      name: pool-default
+  env:
+    storage:
+      storageClassName: other-sc
+      volumeMode: Filesystem
+  rules:
+    - name: gpu-no-kata-dind
+      when: 'workspace.labels["profile"] == "gpu"'
+      workspace:
+        docker:
+          enabled: false
+        warmPoolRef:
+          name: pool-gpu
+`)
+		store2, err := NewStore(ManagerConfig{}, rawUpdated, "rv-3")
+		require.NoError(t, err)
+
+		effDefault2, _ := store2.Current().Config.ResolveForWorkspace(EvalContext{
+			Namespace: testDevNamespace,
+			Name:      "ws-1",
+		})
+		assert.Equal(t, effDefault.RuntimeConfigHash(), effDefault2.RuntimeConfigHash())
+	})
+}

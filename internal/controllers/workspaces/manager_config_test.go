@@ -167,14 +167,14 @@ rollouts:
 		assert.True(t, cfg.docker.Lazy)
 
 		resolved := &resolvedWorkspace{
-			runtime:                testRCPlatform(t),
-			image:                  cfg.runnerImage,
-			rcKubeImage:            cfg.rcKubeImage,
-			homeClaimName:          "ws-canary-home",
-			runtimeConfigHash:      cfg.runtimeConfigHash,
-			rolloutDecisions:       cfg.rolloutDecisions,
-			homeVolumeModeOverride: cfg.homeVolumeMode,
+			runtime:           testRCPlatform(t),
+			image:             cfg.runnerImage,
+			rcKubeImage:       cfg.rcKubeImage,
+			homeClaimName:     "ws-canary-home",
+			runtimeConfigHash: cfg.runtimeConfigHash,
+			rolloutDecisions:  cfg.rolloutDecisions,
 		}
+		applyHomeStorageDefaults(&resolved.storage, cfg)
 
 		claim := workspaceHomeVolumeClaim(ws, resolved)
 		require.NotNil(t, claim.Spec.VolumeMode)
@@ -210,12 +210,12 @@ rollouts:
 		cfg := rec.managerConfig(ctx)
 
 		resolved := &resolvedWorkspace{
-			runtime:                testRCPlatform(t),
-			image:                  cfg.runnerImage,
-			homeClaimName:          "ws-explicit-home",
-			storage:                workspacesv1alpha1.PersistentStorageSpec{VolumeMode: &explicitFS},
-			homeVolumeModeOverride: cfg.homeVolumeMode,
+			runtime:       testRCPlatform(t),
+			image:         cfg.runnerImage,
+			homeClaimName: "ws-explicit-home",
+			storage:       workspacesv1alpha1.PersistentStorageSpec{VolumeMode: &explicitFS},
 		}
+		applyHomeStorageDefaults(&resolved.storage, cfg)
 
 		claim := workspaceHomeVolumeClaim(ws, resolved)
 		require.NotNil(t, claim.Spec.VolumeMode)

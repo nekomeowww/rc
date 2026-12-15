@@ -41,8 +41,12 @@ const (
 	reasonDockerVolumeProvisioning  = "DockerVolumeProvisioning"
 )
 
-func workspaceDockerEnabled(workspace *workspacesv1alpha1.Workspace) bool {
-	return workspace.Spec.Docker != nil && workspace.Spec.Docker.Enabled
+func workspaceDockerEnabled(workspace *workspacesv1alpha1.Workspace, dockerCfg DockerConfig) bool {
+	if workspace.Spec.Docker != nil {
+		return workspace.Spec.Docker.Enabled
+	}
+
+	return dockerCfg.DefaultEnabled
 }
 
 func workspaceDockerClaimName(workspaceName string) string {
@@ -62,11 +66,16 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
 ) (string, string, error) {
-	if !workspaceDockerEnabled(workspace) {
+	dockerCfg := r.managerConfig(ctx).docker
+	if !workspaceDockerEnabled(workspace, dockerCfg) {
 		return "", "", nil
 	}
 
-	dockerCfg := r.managerConfig(ctx).docker
+	// Non-Linux Workspaces silently ignore the cluster-wide DefaultEnabled
+	// flag unless the user explicitly requested spec.docker.enabled=true.
+	if workspace.Spec.Docker == nil && resolved.runtime.OS() != corev1.Linux {
+		return "", "", nil
+	}
 
 	if reason := dockerCfg.UnavailableReason(); reason != "" {
 		return reasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil
@@ -106,7 +115,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	}
 
 	switch {
-	case workspace.Spec.Docker.Volume != nil:
+	case workspace.Spec.Docker != nil && workspace.Spec.Docker.Volume != nil:
 		claimName, reason, message, err := r.reconcileDockerPVC(ctx, workspace, *workspace.Spec.Docker.Volume)
 		if err != nil {
 			return "", "", err
@@ -432,7 +441,7 @@ func applyDockerStatus(current *workspacesv1alpha1.Workspace, resolved *resolved
 		return
 	}
 
-	if !workspaceDockerEnabled(current) || current.Spec.Docker.Volume == nil {
+	if current.Spec.Docker == nil || !current.Spec.Docker.Enabled || current.Spec.Docker.Volume == nil {
 		current.Status.DockerVolumeClaimName = ""
 	}
 }

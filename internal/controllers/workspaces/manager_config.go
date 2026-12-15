@@ -50,12 +50,15 @@ type reconciledManagerConfig struct {
 	runtimeConfigHash             string
 	rolloutDecisions              map[string]string
 	homeVolumeMode                corev1.PersistentVolumeMode
+	defaultHomeStorageClass       string
 	runnerImage                   string
 	windowsRunnerImage            string
 	darwinRunnerImage             string
 	darwinWorkspaceRoot           string
 	lxcfsDir                      string
 	podLevelResources             bool
+	defaultWarmPool               string
+	defaultRuntimeClassName       string
 	rcKubeImage                   string
 	envToolsImage                 string
 	needyImage                    string
@@ -95,32 +98,49 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 	var (
 		homeVolumeMode   corev1.PersistentVolumeMode
 		rolloutDecisions map[string]string
+		wsDefaults       = cfg.Defaults.Workspace
 	)
 
 	if workspace != nil {
-		evalCtx := rolloutEvalContext(workspace, cfg.Docker.RuntimeClass)
+		evalCtx := rolloutEvalContext(workspace, dockerConfigFromManagerConfig(cfg.Docker, cfg.Defaults.Workspace), cfg.Defaults.Workspace.RuntimeClassName)
 		effective, decisions := cfg.ResolveForWorkspace(evalCtx)
 		cfg = effective
 		runtimeHash = effective.RuntimeConfigHash()
 		rolloutDecisions = decisions.ActiveDecisions
+		wsDefaults = decisions.WorkspaceDefaults
 
 		if decisions.HomeVolumeMode.Value != "" {
 			homeVolumeMode = corev1.PersistentVolumeMode(decisions.HomeVolumeMode.Value)
 		}
 
 		decisions.RecordMetrics(ctx, r.RolloutMetrics)
+	} else if wsDefaults.Storage != nil && wsDefaults.Storage.VolumeMode != "" {
+		homeVolumeMode = corev1.PersistentVolumeMode(wsDefaults.Storage.VolumeMode)
+	}
+
+	defaultHomeStorageClass := ""
+	if wsDefaults.Storage != nil {
+		defaultHomeStorageClass = wsDefaults.Storage.StorageClassName
+	}
+
+	defaultWarmPool := ""
+	if wsDefaults.WarmPoolRef != nil {
+		defaultWarmPool = wsDefaults.WarmPoolRef.Name
 	}
 
 	return reconciledManagerConfig{
 		runtimeConfigHash:             runtimeHash,
 		rolloutDecisions:              rolloutDecisions,
 		homeVolumeMode:                homeVolumeMode,
+		defaultHomeStorageClass:       defaultHomeStorageClass,
 		runnerImage:                   cfg.Runtime.RunnerImage,
 		windowsRunnerImage:            cfg.Runtime.WindowsRunnerImage,
 		darwinRunnerImage:             cfg.Runtime.DarwinRunnerImage,
 		darwinWorkspaceRoot:           cfg.Runtime.DarwinWorkspaceRoot,
 		lxcfsDir:                      cfg.Runtime.LXCFSDir,
 		podLevelResources:             cfg.Runtime.PodLevelResources != nil && *cfg.Runtime.PodLevelResources,
+		defaultWarmPool:               defaultWarmPool,
+		defaultRuntimeClassName:       wsDefaults.RuntimeClassName,
 		rcKubeImage:                   cfg.Runtime.RCKubeImage,
 		envToolsImage:                 cfg.Runtime.EnvToolsImage,
 		needyImage:                    cfg.Needy.Image,
@@ -128,17 +148,21 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 		dataPlaneGatewaySPIFFEID:      cfg.DataPlane.GatewaySPIFFEID,
 		dataPlaneSPIFFESocketDir:      cfg.DataPlane.SPIFFESocketDir,
 		dataPlanePodCertificateSigner: cfg.DataPlane.PodCertificateSigner,
-		docker:                        dockerConfigFromManagerConfig(cfg.Docker),
+		docker:                        dockerConfigFromManagerConfig(cfg.Docker, wsDefaults),
 		storageArchive:                storageArchiveConfigFromManagerConfig(cfg.StorageArchive, r.StorageArchive),
 	}
 }
 
-func rolloutEvalContext(workspace *workspacesv1alpha1.Workspace, dockerRuntimeClass string) managerconfig.EvalContext {
-	runtimeClass := ""
-	if workspace.Spec.RuntimeClassName != nil {
+func rolloutEvalContext(workspace *workspacesv1alpha1.Workspace, dockerCfg DockerConfig, defaultRuntimeClass string) managerconfig.EvalContext {
+	var runtimeClass string
+
+	switch {
+	case workspace.Spec.RuntimeClassName != nil:
 		runtimeClass = *workspace.Spec.RuntimeClassName
-	} else if workspaceDockerEnabled(workspace) {
-		runtimeClass = dockerRuntimeClass
+	case workspaceDockerEnabled(workspace, dockerCfg):
+		runtimeClass = dockerCfg.RuntimeClass
+	default:
+		runtimeClass = defaultRuntimeClass
 	}
 
 	return managerconfig.EvalContext{
@@ -192,7 +216,7 @@ func gpuResourcesFromManagerConfig(cfg managerconfig.GPUConfig) GPUResourceNames
 	}
 }
 
-func dockerConfigFromManagerConfig(cfg managerconfig.DockerConfig) DockerConfig {
+func dockerConfigFromManagerConfig(cfg managerconfig.DockerConfig, wsDefaults managerconfig.WorkspaceDefaults) DockerConfig {
 	out := DockerConfig{
 		RuntimeClass:      cfg.RuntimeClass,
 		DinDImage:         cfg.DinDImage,
@@ -200,6 +224,10 @@ func dockerConfigFromManagerConfig(cfg managerconfig.DockerConfig) DockerConfig 
 		StorageVolumeMode: cfg.StorageVolumeMode,
 		RegistryMirror:    cfg.RegistryMirror,
 		Tolerations:       slices.Clone(cfg.Tolerations),
+	}
+
+	if wsDefaults.Docker != nil && wsDefaults.Docker.Enabled != nil {
+		out.DefaultEnabled = *wsDefaults.Docker.Enabled
 	}
 
 	if cfg.AllowUnsafeDefaultRuntime != nil {

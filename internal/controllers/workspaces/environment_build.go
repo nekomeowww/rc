@@ -621,7 +621,7 @@ func (r *WorkspaceEnvironmentReconciler) startEnvironmentBuild(
 		return fmt.Errorf("get build PersistentVolumeClaim: %w", err)
 	}
 
-	claim = environmentVolumeClaim(environment, claimName, "")
+	claim = environmentVolumeClaimWithDefaults(environment, claimName, "", r.resolvedEnvDefaults(environment))
 
 	claim.Annotations = map[string]string{environmentBuildDigestAnnotation: digest}
 

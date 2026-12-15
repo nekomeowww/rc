@@ -393,7 +393,7 @@ func archiveKopiaTmpMount() corev1.VolumeMount {
 }
 
 func effectiveArchivePlacement(workspace *workspacesv1alpha1.Workspace, dockerCfg DockerConfig) rcplatform.Placement {
-	if workspaceDockerEnabled(workspace) {
+	if workspaceDockerEnabled(workspace, dockerCfg) {
 		return mergeDockerPlacement(workspace, dockerCfg)
 	}
 

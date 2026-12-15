@@ -30,6 +30,7 @@ const rolloutCELCostLimit = 1000
 var rolloutCELEnv = sync.OnceValues(func() (*cel.Env, error) {
 	return cel.NewEnv(
 		cel.Variable("workspace", cel.MapType(cel.StringType, cel.DynType)),
+		cel.Variable("env", cel.MapType(cel.StringType, cel.DynType)),
 		cel.Variable("name", cel.StringType),
 		cel.Variable("uid", cel.StringType),
 		cel.Variable("runtimeClass", cel.StringType),
@@ -89,15 +90,18 @@ func evalWhenExpression(prog cel.Program, expr string, ctx EvalContext) bool {
 		annotations = map[string]string{}
 	}
 
+	target := map[string]any{
+		"namespace":    ctx.Namespace,
+		"name":         ctx.Name,
+		"uid":          ctx.UID,
+		"runtimeClass": ctx.RuntimeClass,
+		"labels":       labels,
+		"annotations":  annotations,
+	}
+
 	out, _, err := prog.Eval(map[string]any{
-		"workspace": map[string]any{
-			"namespace":    ctx.Namespace,
-			"name":         ctx.Name,
-			"uid":          ctx.UID,
-			"runtimeClass": ctx.RuntimeClass,
-			"labels":       labels,
-			"annotations":  annotations,
-		},
+		"workspace":    target,
+		"env":          target,
 		"name":         ctx.Name,
 		"uid":          ctx.UID,
 		"runtimeClass": ctx.RuntimeClass,
@@ -124,17 +128,10 @@ func compileRolloutRules[T any](spec *RolloutSpec[T]) error {
 	}
 
 	for i := range spec.Rules {
-		if strings.TrimSpace(spec.Rules[i].When) == "" {
-			spec.Rules[i].compiledWhen = nil
-			continue
-		}
-
-		prog, err := compileWhenExpression(spec.Rules[i].When)
+		err := compileRuleMatcher(&spec.Rules[i].RuleMatcher)
 		if err != nil {
-			return fmt.Errorf("rule %q: %w", spec.Rules[i].Name, err)
+			return err
 		}
-
-		spec.Rules[i].compiledWhen = prog
 	}
 
 	return nil

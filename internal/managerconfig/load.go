@@ -77,6 +77,7 @@ func Merge(base, overlay ManagerConfig) ManagerConfig {
 	mergeStorageArchive(&out.StorageArchive, overlay.StorageArchive)
 	mergeGPU(&out.GPU, overlay.GPU)
 	mergeDataPlane(&out.DataPlane, overlay.DataPlane)
+	mergeDefaults(&out.Defaults, overlay.Defaults)
 	mergeRollouts(&out.Rollouts, overlay.Rollouts)
 
 	return out
@@ -95,6 +96,7 @@ func (c ManagerConfig) Validate() field.ErrorList {
 	errs = append(errs, validateDocker(c.Docker, field.NewPath("docker"))...)
 	errs = append(errs, validateNeedy(c.Needy, field.NewPath("needy"))...)
 	errs = append(errs, validateStorageArchive(c.StorageArchive, field.NewPath("storageArchive"))...)
+	errs = append(errs, c.Defaults.validate(field.NewPath("defaults"), c.Docker)...)
 	errs = append(errs, validateRollouts(c.Rollouts, field.NewPath("rollouts"))...)
 
 	return errs
@@ -136,21 +138,21 @@ func validateLifecycle(cfg LifecycleConfig, p *field.Path) field.ErrorList {
 	return errs
 }
 
-func validateDocker(cfg DockerConfig, p *field.Path) field.ErrorList {
+func validateDocker(cfg DockerConfig, fldPath *field.Path) field.ErrorList {
 	var errs field.ErrorList
 
 	if cfg.StorageVolumeMode != "" &&
 		cfg.StorageVolumeMode != DockerStorageVolumeModeFilesystem &&
 		cfg.StorageVolumeMode != DockerStorageVolumeModeBlock {
 		errs = append(errs, field.NotSupported(
-			p.Child("storageVolumeMode"),
+			fldPath.Child("storageVolumeMode"),
 			cfg.StorageVolumeMode,
 			[]string{DockerStorageVolumeModeFilesystem, DockerStorageVolumeModeBlock},
 		))
 	}
 
 	if cfg.DefaultStorage != nil && cfg.DefaultStorage.Sign() <= 0 {
-		errs = append(errs, field.Invalid(p.Child("defaultStorage"), cfg.DefaultStorage.String(), "must be a positive Kubernetes quantity"))
+		errs = append(errs, field.Invalid(fldPath.Child("defaultStorage"), cfg.DefaultStorage.String(), "must be a positive Kubernetes quantity"))
 	}
 
 	return errs
@@ -312,6 +314,7 @@ func cloneConfig(in ManagerConfig) ManagerConfig {
 		}
 	}
 
+	out.Defaults = cloneDefaults(in.Defaults)
 	out.Rollouts = cloneRollouts(in.Rollouts)
 
 	return out

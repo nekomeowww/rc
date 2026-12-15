@@ -67,7 +67,10 @@ type createOptions struct {
 	defaultEnv       string
 	image            string
 	storageClass     string
+	volumeMode       string
 	size             string
+	docker           bool
+	warmPool         string
 	agentCredentials []string
 	credentials      []string
 	defaultCwd       string
@@ -144,8 +147,21 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return errors.New("darwin Workspaces do not support --env")
 			}
 
-			if osName == darwinOSName && (cmd.Flags().Changed("size") || cmd.Flags().Changed("storage-class")) {
-				return errors.New("darwin Workspaces use the controller's host-path root; --size and --storage-class are unsupported")
+			if osName == darwinOSName && (cmd.Flags().Changed("size") || cmd.Flags().Changed("storage-class") || cmd.Flags().Changed("volume-mode")) {
+				return errors.New("darwin Workspaces use the controller's host-path root; --size, --storage-class, and --volume-mode are unsupported")
+			}
+
+			if osName == darwinOSName && options.docker {
+				return errors.New("darwin Workspaces do not support --docker")
+			}
+
+			if osName == darwinOSName && strings.TrimSpace(options.warmPool) != "" {
+				return errors.New("darwin Workspaces do not support --warm-pool")
+			}
+
+			volumeMode, err := parseWorkspaceVolumeMode(options.volumeMode)
+			if err != nil {
+				return err
 			}
 
 			gpu, resources, err := options.gpu.Resolve(cmd.Flags())
@@ -185,6 +201,14 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				},
 			}
 
+			if cmd.Flags().Changed("docker") {
+				workspace.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: options.docker}
+			}
+
+			if warmPool := strings.TrimSpace(options.warmPool); warmPool != "" {
+				workspace.Spec.WarmPoolRef = &workspacesv1alpha1.LocalReference{Name: warmPool}
+			}
+
 			err = applyWorkspaceNPMRegistry(workspace, options.npmRegistry)
 			if err != nil {
 				return err
@@ -217,7 +241,11 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 					return fmt.Errorf("parse --size: %w", err)
 				}
 
-				workspace.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: options.storageClass, Size: size}
+				workspace.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: options.storageClass,
+					Size:             size,
+					VolumeMode:       volumeMode,
+				}
 			}
 
 			err = setWorkspaceCredentialReferences(cmd.Context(), clusterClient.Kube, workspace, options.agentCredentials, options.credentials)
@@ -273,7 +301,10 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	options.runtimePod.AddFlags(cmd.Flags())
 	cmd.Flags().StringVar(&options.image, "image", "", "Runner image for a blank Workspace")
 	cmd.Flags().StringVar(&options.storageClass, "storage-class", "", "StorageClass for a blank Workspace")
+	cmd.Flags().StringVar(&options.volumeMode, "volume-mode", "", "Home volume mode for a blank Workspace: Filesystem or Block (defaults to cluster policy)")
 	cmd.Flags().StringVar(&options.size, "size", "20Gi", "Home volume size for a blank Workspace")
+	cmd.Flags().BoolVar(&options.docker, "docker", false, "Enable isolated Docker-in-Docker sidecar (pass --docker=false to opt out of cluster default)")
+	cmd.Flags().StringVar(&options.warmPool, "warm-pool", "", "Same-namespace WorkspaceWarmPool name to claim a pre-warmed Pod from")
 	cmd.Flags().StringArrayVar(&options.agentCredentials, "agent-credential", nil, "Ordered AgentCredential names available to processes; repeat")
 	cmd.Flags().StringArrayVar(&options.credentials, "credential", nil, "Credential names available to processes; repeat")
 	cmd.Flags().StringVar(&options.defaultCwd, "cwd", "", "Default process working directory")
@@ -287,6 +318,30 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	options.labels.AddFlags(cmd.Flags())
 
 	return cmd
+}
+
+func parseWorkspaceVolumeMode(raw string) (*corev1.PersistentVolumeMode, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+
+	for _, allowed := range []corev1.PersistentVolumeMode{
+		corev1.PersistentVolumeFilesystem,
+		corev1.PersistentVolumeBlock,
+	} {
+		if strings.EqualFold(trimmed, string(allowed)) {
+			mode := allowed
+			return &mode, nil
+		}
+	}
+
+	return nil, fmt.Errorf(
+		"invalid --volume-mode %q: must be %s or %s",
+		raw,
+		corev1.PersistentVolumeFilesystem,
+		corev1.PersistentVolumeBlock,
+	)
 }
 
 func applyWorkspaceNPMRegistry(workspace *workspacesv1alpha1.Workspace, value string) error {

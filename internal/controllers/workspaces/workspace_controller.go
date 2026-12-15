@@ -131,38 +131,37 @@ type resolvedWorkspace struct {
 	prefixes     []prefixEnvironment
 	// activationFile is the runtime activation file that rc-kube reads,
 	// and empty for a Workspace without environments.
-	activationFile         string
-	revision               int64
-	storage                workspacesv1alpha1.PersistentStorageSpec
-	sourceClaimName        string
-	homeClaimName          string
-	homeClaimMissing       bool
-	homeClaimUnbound       bool
-	homeBlockVolume        bool
-	homeReadWriteOncePod   bool
-	restoreArchive         *archiveRestorePlan
-	storageArchiveStatus   *workspacesv1alpha1.WorkspaceStorageArchiveStatus
-	volumeMounts           []corev1.VolumeMount
-	volumes                []corev1.Volume
-	hotMounts              []hotWorktreeMount
-	staticWorktreeMounts   []workspacesv1alpha1.WorkspaceMount
-	outdated               bool
-	managerConfigOutdated  bool
-	runtimeConfigHash      string
-	rolloutDecisions       map[string]string
-	homeVolumeModeOverride corev1.PersistentVolumeMode
-	serviceAccount         string
-	automountSAToken       bool
-	writeClaims            []workspaceWriteClaim
-	worktreeMounts         []*repositoriesv1alpha1.Worktree
-	initializers           []workspaceInitializer
-	beforeStop             []lifecycle.Action
-	services               []processruntime.Service
-	serviceEnvironment     []corev1.EnvVar
-	credentialMounts       []corev1.VolumeMount
-	credentialEnvironment  []corev1.EnvVar
-	homeHostPath           string
-	podLevelResources      bool
+	activationFile        string
+	revision              int64
+	storage               workspacesv1alpha1.PersistentStorageSpec
+	sourceClaimName       string
+	homeClaimName         string
+	homeClaimMissing      bool
+	homeClaimUnbound      bool
+	homeBlockVolume       bool
+	homeReadWriteOncePod  bool
+	restoreArchive        *archiveRestorePlan
+	storageArchiveStatus  *workspacesv1alpha1.WorkspaceStorageArchiveStatus
+	volumeMounts          []corev1.VolumeMount
+	volumes               []corev1.Volume
+	hotMounts             []hotWorktreeMount
+	staticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
+	outdated              bool
+	managerConfigOutdated bool
+	runtimeConfigHash     string
+	rolloutDecisions      map[string]string
+	serviceAccount        string
+	automountSAToken      bool
+	writeClaims           []workspaceWriteClaim
+	worktreeMounts        []*repositoriesv1alpha1.Worktree
+	initializers          []workspaceInitializer
+	beforeStop            []lifecycle.Action
+	services              []processruntime.Service
+	serviceEnvironment    []corev1.EnvVar
+	credentialMounts      []corev1.VolumeMount
+	credentialEnvironment []corev1.EnvVar
+	homeHostPath          string
+	podLevelResources     bool
 	// lxcfsDir is the controller LXCFS directory for a Linux runtime, and
 	// empty for other operating systems or when LXCFS is disabled.
 	lxcfsDir string
@@ -359,7 +358,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	mgrCfg := r.managerConfig(ctx)
 	resolved.runtimeConfigHash = mgrCfg.runtimeConfigHash
 	resolved.rolloutDecisions = mgrCfg.rolloutDecisions
-	resolved.homeVolumeModeOverride = mgrCfg.homeVolumeMode
+	applyHomeStorageDefaults(&resolved.storage, mgrCfg)
 
 	err = r.moveToDesiredImage(ctx, workspace, resolved)
 	if err != nil {
@@ -1589,11 +1588,19 @@ func (r *WorkspaceReconciler) resolveWorkspaceMount(ctx context.Context, namespa
 	return volume, volumeMount, nil, nil, permanentRejection("InvalidMount", fmt.Sprintf("Mount %s has no source", mount.Name))
 }
 
+func applyHomeStorageDefaults(storage *workspacesv1alpha1.PersistentStorageSpec, cfg reconciledManagerConfig) {
+	if storage.VolumeMode == nil && cfg.homeVolumeMode != "" {
+		mode := cfg.homeVolumeMode
+		storage.VolumeMode = &mode
+	}
+
+	if storage.StorageClassName == "" && cfg.defaultHomeStorageClass != "" {
+		storage.StorageClassName = cfg.defaultHomeStorageClass
+	}
+}
+
 func workspaceHomeVolumeClaim(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) *corev1.PersistentVolumeClaim {
 	volumeMode := resolved.storage.VolumeModeOrDefault()
-	if resolved.storage.VolumeMode == nil && resolved.homeVolumeModeOverride != "" {
-		volumeMode = resolved.homeVolumeModeOverride
-	}
 
 	claim := &corev1.PersistentVolumeClaim{
 		Name:      resolved.homeClaimName,

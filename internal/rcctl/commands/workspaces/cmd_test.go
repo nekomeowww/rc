@@ -942,3 +942,35 @@ func TestWaitThatEndsWhileUnschedulableReportsTheSchedulerMessage(t *testing.T) 
 	require.ErrorContains(t, err, "Insufficient example.com/gpu", "fail with the scheduler's explanation")
 	assert.NotContains(t, err.Error(), "runtime failed", "an unschedulable Pod has not failed")
 }
+
+func TestParseWorkspaceVolumeMode(t *testing.T) {
+	t.Parallel()
+
+	mode, err := parseWorkspaceVolumeMode("")
+	require.NoError(t, err)
+	assert.Nil(t, mode)
+
+	mode, err = parseWorkspaceVolumeMode("block")
+	require.NoError(t, err)
+	require.NotNil(t, mode)
+	assert.Equal(t, corev1.PersistentVolumeBlock, *mode)
+
+	mode, err = parseWorkspaceVolumeMode("Filesystem")
+	require.NoError(t, err)
+	require.NotNil(t, mode)
+	assert.Equal(t, corev1.PersistentVolumeFilesystem, *mode)
+
+	_, err = parseWorkspaceVolumeMode("raw")
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "must be Filesystem or Block")
+}
+
+func TestCreateCommandFlagsIncludeDockerWarmPoolAndVolumeMode(t *testing.T) {
+	t.Parallel()
+
+	cmd := newCreateCommand(&kubeconfig.Flags{})
+
+	for _, flagName := range []string{"docker", "warm-pool", "volume-mode"} {
+		assert.NotNil(t, cmd.Flags().Lookup(flagName), "expected flag --%s on workspace create", flagName)
+	}
+}

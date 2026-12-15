@@ -24,13 +24,13 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/version"
 	pkgaws "github.com/nekomeowww/rc/pkg/aws"
 )
 
 const (
 	defaultArchiveAfterSuspended     = time.Hour
 	defaultArchiveKopiaImage         = "kopia/kopia:0.22.3"
-	defaultArchiveBlockImage         = "ghcr.io/nekomeowww/rc/block-archive:latest"
 	defaultArchiveHoldImage          = "registry.k8s.io/pause:3.10"
 	defaultArchiveKopiaCPURequest    = "100m"
 	defaultArchiveKopiaMemoryRequest = "256Mi"
@@ -353,7 +353,7 @@ func (c StorageArchiveConfig) blockArchiveImage() string {
 		return c.BlockArchiveImage
 	}
 
-	return defaultArchiveBlockImage
+	return version.DefaultBlockArchiveImage()
 }
 
 // NOTICE: Block-level persistence ("ext4-block") follows the architecture used

@@ -50,3 +50,24 @@ func EnvToolsImage(release string) string {
 
 	return EnvToolsRepository + ":" + tag
 }
+
+// BlockArchiveRepository is the official image repository of the block-archive
+// image, which streams ext4-block archives between raw Block PVCs and S3.
+const BlockArchiveRepository = "ghcr.io/nekomeowww/rc/block-archive"
+
+// DefaultBlockArchiveImage returns the official block-archive image for this
+// build: the tag of its release, or "latest" for a development build.
+func DefaultBlockArchiveImage() string {
+	return BlockArchiveImage(Version)
+}
+
+// BlockArchiveImage returns the official block-archive image for one release
+// version. An empty version selects "latest".
+func BlockArchiveImage(release string) string {
+	tag := release
+	if tag == "" {
+		tag = "latest"
+	}
+
+	return BlockArchiveRepository + ":" + tag
+}

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.52.1](https://github.com/nekomeowww/rc/compare/v0.52.0...v0.52.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **rcctl:** treat DockerVolumeProvisioning and Restoring as transient readiness reasons ([#443](https://github.com/nekomeowww/rc/issues/443)) ([e1a79ef](https://github.com/nekomeowww/rc/commit/e1a79ef42b4044da162b92f26baead1ecdc1a261))
+
 ## [0.52.0](https://github.com/nekomeowww/rc/compare/v0.51.1...v0.52.0) (2026-12-15)
 
 

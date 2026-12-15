@@ -560,3 +560,64 @@ rollouts:
 		}
 	})
 }
+
+func TestStorageArchiveKopiaCacheAndTmpfsReload(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ValidHotReloadAndClone", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := NewStore(ManagerConfig{}, nil, "")
+		require.NoError(t, err)
+
+		yamlCfg := `
+apiVersion: config.rc.ayaka.io/v1alpha1
+storageArchive:
+  kopiaContentCacheMB: 96
+  kopiaMetadataCacheMB: 256
+  kopiaTmpfsSize: 2Gi
+`
+		snap, err := store.ReloadFromYAML([]byte(yamlCfg), "rv-1")
+		require.NoError(t, err)
+		require.NotNil(t, snap.Config.StorageArchive.KopiaContentCacheMB)
+		require.NotNil(t, snap.Config.StorageArchive.KopiaMetadataCacheMB)
+		require.NotNil(t, snap.Config.StorageArchive.KopiaTmpfsSize)
+		assert.Equal(t, 96, *snap.Config.StorageArchive.KopiaContentCacheMB)
+		assert.Equal(t, 256, *snap.Config.StorageArchive.KopiaMetadataCacheMB)
+		assert.Equal(t, "2Gi", snap.Config.StorageArchive.KopiaTmpfsSize.String())
+	})
+
+	t.Run("RejectsNonPositiveValues", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name    string
+			yaml    string
+			wantErr string
+		}{
+			{
+				name:    "ZeroContentCache",
+				yaml:    "storageArchive:\n  kopiaContentCacheMB: 0\n",
+				wantErr: "storageArchive.kopiaContentCacheMB",
+			},
+			{
+				name:    "NegativeMetadataCache",
+				yaml:    "storageArchive:\n  kopiaMetadataCacheMB: -16\n",
+				wantErr: "storageArchive.kopiaMetadataCacheMB",
+			},
+			{
+				name:    "ZeroTmpfsSize",
+				yaml:    "storageArchive:\n  kopiaTmpfsSize: 0\n",
+				wantErr: "storageArchive.kopiaTmpfsSize",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				_, err := NewStore(ManagerConfig{}, []byte(tc.yaml), "rv-bad")
+				require.Error(t, err)
+				assert.ErrorContains(t, err, tc.wantErr)
+			})
+		}
+	})
+}

@@ -159,9 +159,12 @@ type StorageArchiveConfig struct {
 	BlockArchiveImage string                   `json:"blockArchiveImage,omitempty"`
 	HoldImage         string                   `json:"holdImage,omitempty"`
 	Format            string                   `json:"format,omitempty"`
-	RestoreParallel   *int                     `json:"restoreParallel,omitempty"`
-	RestoreMode       string                   `json:"restoreMode,omitempty"`
-	KopiaResources    *KopiaResourceQuantities `json:"kopiaResources,omitempty"`
+	RestoreParallel      *int                     `json:"restoreParallel,omitempty"`
+	RestoreMode          string                   `json:"restoreMode,omitempty"`
+	KopiaResources       *KopiaResourceQuantities `json:"kopiaResources,omitempty"`
+	KopiaContentCacheMB  *int                     `json:"kopiaContentCacheMB,omitempty"`  //nolint:tagliatelle // MB unit acronym casing
+	KopiaMetadataCacheMB *int                     `json:"kopiaMetadataCacheMB,omitempty"` //nolint:tagliatelle // MB unit acronym casing
+	KopiaTmpfsSize       *resource.Quantity       `json:"kopiaTmpfsSize,omitempty"`
 }
 
 // KopiaResourceQuantities configures resource requests and limits for Kopia jobs.

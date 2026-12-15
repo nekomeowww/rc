@@ -299,4 +299,16 @@ func applyExplicitArchiveEnv(envCfg workspacescontroller.StorageArchiveConfig, d
 			MemoryLimit:   envCfg.KopiaMemoryLimit,
 		}
 	}
+
+	if _, ok := os.LookupEnv("RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB"); ok {
+		dst.KopiaContentCacheMB = new(envCfg.KopiaContentCacheMB)
+	}
+
+	if _, ok := os.LookupEnv("RC_ARCHIVE_KOPIA_METADATA_CACHE_MB"); ok {
+		dst.KopiaMetadataCacheMB = new(envCfg.KopiaMetadataCacheMB)
+	}
+
+	if envCfg.KopiaTmpfsSize != nil {
+		dst.KopiaTmpfsSize = envCfg.KopiaTmpfsSize
+	}
 }

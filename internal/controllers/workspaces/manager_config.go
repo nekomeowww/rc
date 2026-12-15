@@ -264,6 +264,18 @@ func storageArchiveConfigFromManagerConfig(cfg managerconfig.StorageArchiveConfi
 		out.KopiaMemoryLimit = cfg.KopiaResources.MemoryLimit
 	}
 
+	if cfg.KopiaContentCacheMB != nil {
+		out.KopiaContentCacheMB = *cfg.KopiaContentCacheMB
+	}
+
+	if cfg.KopiaMetadataCacheMB != nil {
+		out.KopiaMetadataCacheMB = *cfg.KopiaMetadataCacheMB
+	}
+
+	if cfg.KopiaTmpfsSize != nil {
+		out.KopiaTmpfsSize = cfg.KopiaTmpfsSize
+	}
+
 	return out
 }
 

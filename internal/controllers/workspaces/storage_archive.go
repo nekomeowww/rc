@@ -37,6 +37,9 @@ const (
 	defaultArchiveKopiaCPULimit      = "2"
 	defaultArchiveKopiaMemoryLimit   = "2Gi"
 	defaultArchiveRestoreParallel    = 8
+	defaultArchiveKopiaContentCache  = 64
+	defaultArchiveKopiaMetadataCache = 128
+	defaultArchiveKopiaTmpfsSize     = "1Gi"
 
 	archiveExt4BlockSnapshotPrefix   = "ext4-block:"
 	archiveBlockPushContainerName    = "block-archive"
@@ -96,6 +99,9 @@ type StorageArchiveConfig struct {
 	KopiaMemoryRequest    *resource.Quantity
 	KopiaCPULimit         *resource.Quantity
 	KopiaMemoryLimit      *resource.Quantity
+	KopiaContentCacheMB   int
+	KopiaMetadataCacheMB  int
+	KopiaTmpfsSize        *resource.Quantity
 	RestoreParallel       int
 	RestoreMode           string
 	SessionDuration       time.Duration
@@ -136,6 +142,7 @@ func LoadStorageArchiveConfigFromEnv() (StorageArchiveConfig, error) {
 		{"RC_ARCHIVE_KOPIA_MEMORY_REQUEST", &cfg.KopiaMemoryRequest},
 		{"RC_ARCHIVE_KOPIA_CPU_LIMIT", &cfg.KopiaCPULimit},
 		{"RC_ARCHIVE_KOPIA_MEMORY_LIMIT", &cfg.KopiaMemoryLimit},
+		{"RC_ARCHIVE_KOPIA_TMPFS_SIZE", &cfg.KopiaTmpfsSize},
 	}
 	for _, field := range qtyFields {
 		if raw := strings.TrimSpace(os.Getenv(field.env)); raw != "" {
@@ -155,6 +162,24 @@ func LoadStorageArchiveConfigFromEnv() (StorageArchiveConfig, error) {
 		}
 
 		cfg.RestoreParallel = n
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return StorageArchiveConfig{}, fmt.Errorf("parse RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB %q: must be a positive integer", raw)
+		}
+
+		cfg.KopiaContentCacheMB = n
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_KOPIA_METADATA_CACHE_MB")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return StorageArchiveConfig{}, fmt.Errorf("parse RC_ARCHIVE_KOPIA_METADATA_CACHE_MB %q: must be a positive integer", raw)
+		}
+
+		cfg.KopiaMetadataCacheMB = n
 	}
 
 	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_RESTORE_MODE")); raw != "" {
@@ -274,6 +299,30 @@ func (c StorageArchiveConfig) restoreParallel() int {
 	}
 
 	return defaultArchiveRestoreParallel
+}
+
+func (c StorageArchiveConfig) kopiaContentCacheMB() int {
+	if c.KopiaContentCacheMB > 0 {
+		return c.KopiaContentCacheMB
+	}
+
+	return defaultArchiveKopiaContentCache
+}
+
+func (c StorageArchiveConfig) kopiaMetadataCacheMB() int {
+	if c.KopiaMetadataCacheMB > 0 {
+		return c.KopiaMetadataCacheMB
+	}
+
+	return defaultArchiveKopiaMetadataCache
+}
+
+func (c StorageArchiveConfig) kopiaTmpfsSize() resource.Quantity {
+	if c.KopiaTmpfsSize != nil && c.KopiaTmpfsSize.Sign() > 0 {
+		return c.KopiaTmpfsSize.DeepCopy()
+	}
+
+	return resource.MustParse(defaultArchiveKopiaTmpfsSize)
 }
 
 func (c StorageArchiveConfig) useRestoreJob() bool {

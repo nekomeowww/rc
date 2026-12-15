@@ -211,6 +211,18 @@ func validateStorageArchive(cfg StorageArchiveConfig, fldPath *field.Path) field
 		}
 	}
 
+	if cfg.KopiaContentCacheMB != nil && *cfg.KopiaContentCacheMB <= 0 {
+		errs = append(errs, field.Invalid(fldPath.Child("kopiaContentCacheMB"), *cfg.KopiaContentCacheMB, "must be positive"))
+	}
+
+	if cfg.KopiaMetadataCacheMB != nil && *cfg.KopiaMetadataCacheMB <= 0 {
+		errs = append(errs, field.Invalid(fldPath.Child("kopiaMetadataCacheMB"), *cfg.KopiaMetadataCacheMB, "must be positive"))
+	}
+
+	if cfg.KopiaTmpfsSize != nil && cfg.KopiaTmpfsSize.Sign() <= 0 {
+		errs = append(errs, field.Invalid(fldPath.Child("kopiaTmpfsSize"), cfg.KopiaTmpfsSize.String(), "must be positive"))
+	}
+
 	return errs
 }
 
@@ -238,6 +250,9 @@ func cloneConfig(in ManagerConfig) ManagerConfig {
 	out.StorageArchive.AfterSuspended = clonePtr(in.StorageArchive.AfterSuspended)
 	out.StorageArchive.SessionDuration = clonePtr(in.StorageArchive.SessionDuration)
 	out.StorageArchive.RestoreParallel = clonePtr(in.StorageArchive.RestoreParallel)
+	out.StorageArchive.KopiaContentCacheMB = clonePtr(in.StorageArchive.KopiaContentCacheMB)
+	out.StorageArchive.KopiaMetadataCacheMB = clonePtr(in.StorageArchive.KopiaMetadataCacheMB)
+	out.StorageArchive.KopiaTmpfsSize = cloneQuantity(in.StorageArchive.KopiaTmpfsSize)
 
 	if in.StorageArchive.KopiaResources != nil {
 		out.StorageArchive.KopiaResources = &KopiaResourceQuantities{
@@ -454,6 +469,18 @@ func mergeStorageArchive(dst *StorageArchiveConfig, src StorageArchiveConfig) {
 		if src.KopiaResources.MemoryLimit != nil {
 			dst.KopiaResources.MemoryLimit = cloneQuantity(src.KopiaResources.MemoryLimit)
 		}
+	}
+
+	if src.KopiaContentCacheMB != nil {
+		dst.KopiaContentCacheMB = clonePtr(src.KopiaContentCacheMB)
+	}
+
+	if src.KopiaMetadataCacheMB != nil {
+		dst.KopiaMetadataCacheMB = clonePtr(src.KopiaMetadataCacheMB)
+	}
+
+	if src.KopiaTmpfsSize != nil {
+		dst.KopiaTmpfsSize = cloneQuantity(src.KopiaTmpfsSize)
 	}
 }
 

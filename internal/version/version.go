@@ -10,6 +10,8 @@ package version
 var Version string
 
 // RCKubeRepository is the official image repository of the rc-kube image.
+const defaultImageTag = "latest"
+
 const RCKubeRepository = "ghcr.io/nekomeowww/rc/rc-kube"
 
 // DefaultRCKubeImage returns the official rc-kube image for this build: the
@@ -23,7 +25,7 @@ func DefaultRCKubeImage() string {
 func RCKubeImage(release string) string {
 	tag := release
 	if tag == "" {
-		tag = "latest"
+		tag = defaultImageTag
 	}
 
 	return RCKubeRepository + ":" + tag
@@ -45,8 +47,29 @@ func DefaultEnvToolsImage() string {
 func EnvToolsImage(release string) string {
 	tag := release
 	if tag == "" {
-		tag = "latest"
+		tag = defaultImageTag
 	}
 
 	return EnvToolsRepository + ":" + tag
+}
+
+// BlockArchiveRepository is the official image repository of the block-archive
+// image, which streams ext4-block archives between raw Block PVCs and S3.
+const BlockArchiveRepository = "ghcr.io/nekomeowww/rc/block-archive"
+
+// DefaultBlockArchiveImage returns the official block-archive image for this
+// build: the tag of its release, or "latest" for a development build.
+func DefaultBlockArchiveImage() string {
+	return BlockArchiveImage(Version)
+}
+
+// BlockArchiveImage returns the official block-archive image for one release
+// version. An empty version selects "latest".
+func BlockArchiveImage(release string) string {
+	tag := release
+	if tag == "" {
+		tag = defaultImageTag
+	}
+
+	return BlockArchiveRepository + ":" + tag
 }

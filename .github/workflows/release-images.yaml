@@ -54,6 +54,7 @@ jobs:
             {"component":"controller","platforms":"linux/amd64,linux/arm64"},
             {"component":"rc-kube","platforms":"linux/amd64,linux/arm64"},
             {"component":"env-tools","platforms":"linux/amd64,linux/arm64"},
+            {"component":"block-archive","platforms":"linux/amd64,linux/arm64"},
             {"component":"runner","platforms":"linux/amd64,linux/arm64"}
           ]'
           extra='[

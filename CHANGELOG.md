@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.51.1](https://github.com/nekomeowww/rc/compare/v0.51.0...v0.51.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **archive:** bound Kopia metadata cache, disable file logs, and expose tmpfs/cache config ([#431](https://github.com/nekomeowww/rc/issues/431)) ([49461bb](https://github.com/nekomeowww/rc/commit/49461bbe6f0bbbef9a2fa3f7bd09934fe9a0012f))
+
 ## [0.51.0](https://github.com/nekomeowww/rc/compare/v0.50.1...v0.51.0) (2026-12-15)
 
 

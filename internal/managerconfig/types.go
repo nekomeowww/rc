@@ -165,13 +165,16 @@ type StorageArchiveConfig struct {
 	KopiaResources    *KopiaResourceQuantities `json:"kopiaResources,omitempty"` // Deprecated: use Kopia.Resources.
 }
 
-// KopiaConfig configures Kopia-specific image, resource, cache, and tmpfs settings.
+// KopiaConfig configures Kopia-specific image, resource, cache, tmpfs, and
+// extra CLI/environment settings.
 type KopiaConfig struct {
 	Image           string                   `json:"image,omitempty"`
 	Resources       *KopiaResourceQuantities `json:"resources,omitempty"`
 	ContentCacheMB  *int                     `json:"contentCacheMB,omitempty"`  //nolint:tagliatelle // MB unit acronym casing
 	MetadataCacheMB *int                     `json:"metadataCacheMB,omitempty"` //nolint:tagliatelle // MB unit acronym casing
 	TmpfsSize       *resource.Quantity       `json:"tmpfsSize,omitempty"`
+	ExtraArgs       []string                 `json:"extraArgs,omitempty"`
+	ExtraEnvs       []corev1.EnvVar          `json:"extraEnvs,omitempty"`
 }
 
 // KopiaResourceQuantities configures resource requests and limits for Kopia jobs.

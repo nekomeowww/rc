@@ -1823,6 +1823,11 @@ func TestArchiveKopiaScriptAndTmpfsTuning(t *testing.T) {
 			KopiaContentCacheMB:  96,
 			KopiaMetadataCacheMB: 256,
 			KopiaTmpfsSize:       &customTmpfs,
+			KopiaExtraArgs:       []string{"--max-list-cache-duration=2m"},
+			KopiaExtraEnvs: []corev1.EnvVar{
+				{Name: "GOMEMLIMIT", Value: "3072MiB"},
+				{Name: "KOPIA_CUSTOM_FLAG", Value: "enabled"},
+			},
 		}
 		workspace := &workspacesv1alpha1.Workspace{
 			Name:      "ws-custom-cache",
@@ -1854,13 +1859,20 @@ func TestArchiveKopiaScriptAndTmpfsTuning(t *testing.T) {
 		require.NotNil(t, foundVol.EmptyDir.SizeLimit)
 		assert.True(t, customTmpfs.Equal(*foundVol.EmptyDir.SizeLimit))
 
+		container := restoreJob.Spec.Template.Spec.Containers[0]
+		require.Len(t, container.Command, 4)
+		assert.Equal(t, "--", container.Command[3])
+		assert.Equal(t, []string{"--max-list-cache-duration=2m"}, container.Args)
+
 		envMap := make(map[string]string)
-		for _, e := range restoreJob.Spec.Template.Spec.Containers[0].Env {
+		for _, e := range container.Env {
 			envMap[e.Name] = e.Value
 		}
 
 		assert.Equal(t, "96", envMap["ARCHIVE_KOPIA_CONTENT_CACHE_MB"])
 		assert.Equal(t, "256", envMap["ARCHIVE_KOPIA_METADATA_CACHE_MB"])
+		assert.Equal(t, "3072MiB", envMap["GOMEMLIMIT"])
+		assert.Equal(t, "enabled", envMap["KOPIA_CUSTOM_FLAG"])
 	})
 
 	t.Run("PushScriptSetsPolicyOnlyOnCreateAndIgnoresCacheDirs", func(t *testing.T) {

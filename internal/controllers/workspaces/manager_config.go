@@ -298,6 +298,14 @@ func storageArchiveConfigFromManagerConfig(cfg managerconfig.StorageArchiveConfi
 		if cfg.Kopia.TmpfsSize != nil {
 			out.KopiaTmpfsSize = cfg.Kopia.TmpfsSize
 		}
+
+		if len(cfg.Kopia.ExtraArgs) > 0 {
+			out.KopiaExtraArgs = cfg.Kopia.ExtraArgs
+		}
+
+		if len(cfg.Kopia.ExtraEnvs) > 0 {
+			out.KopiaExtraEnvs = cfg.Kopia.ExtraEnvs
+		}
 	}
 
 	return out

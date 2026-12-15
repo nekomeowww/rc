@@ -578,6 +578,11 @@ storageArchive:
     contentCacheMB: 96
     metadataCacheMB: 256
     tmpfsSize: 2Gi
+    extraArgs:
+      - --max-list-cache-duration=1m
+    extraEnvs:
+      - name: KOPIA_LOG_LEVEL
+        value: warning
     resources:
       cpuRequest: 200m
       memoryRequest: 512Mi
@@ -596,6 +601,10 @@ storageArchive:
 		assert.Equal(t, 256, *snap.Config.StorageArchive.Kopia.MetadataCacheMB)
 		assert.Equal(t, "2Gi", snap.Config.StorageArchive.Kopia.TmpfsSize.String())
 		assert.Equal(t, "8Gi", snap.Config.StorageArchive.Kopia.Resources.MemoryLimit.String())
+		assert.Equal(t, []string{"--max-list-cache-duration=1m"}, snap.Config.StorageArchive.Kopia.ExtraArgs)
+		require.Len(t, snap.Config.StorageArchive.Kopia.ExtraEnvs, 1)
+		assert.Equal(t, "KOPIA_LOG_LEVEL", snap.Config.StorageArchive.Kopia.ExtraEnvs[0].Name)
+		assert.Equal(t, "warning", snap.Config.StorageArchive.Kopia.ExtraEnvs[0].Value)
 	})
 
 	t.Run("RejectsNonPositiveValues", func(t *testing.T) {
@@ -625,6 +634,16 @@ storageArchive:
 				name:    "ZeroMemoryLimit",
 				yaml:    "storageArchive:\n  kopia:\n    resources:\n      memoryLimit: 0\n",
 				wantErr: "storageArchive.kopia.resources.memoryLimit",
+			},
+			{
+				name:    "EmptyExtraArg",
+				yaml:    "storageArchive:\n  kopia:\n    extraArgs:\n      - \"\"\n",
+				wantErr: "storageArchive.kopia.extraArgs[0]",
+			},
+			{
+				name:    "MissingExtraEnvName",
+				yaml:    "storageArchive:\n  kopia:\n    extraEnvs:\n      - value: foo\n",
+				wantErr: "storageArchive.kopia.extraEnvs[0].name",
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

@@ -209,6 +209,18 @@ func validateStorageArchive(cfg StorageArchiveConfig, fldPath *field.Path) field
 		if cfg.Kopia.TmpfsSize != nil && cfg.Kopia.TmpfsSize.Sign() <= 0 {
 			errs = append(errs, field.Invalid(kp.Child("tmpfsSize"), cfg.Kopia.TmpfsSize.String(), "must be positive"))
 		}
+
+		for i, arg := range cfg.Kopia.ExtraArgs {
+			if arg == "" {
+				errs = append(errs, field.Invalid(kp.Child("extraArgs").Index(i), arg, "must be non-empty"))
+			}
+		}
+
+		for i, env := range cfg.Kopia.ExtraEnvs {
+			if strings.TrimSpace(env.Name) == "" {
+				errs = append(errs, field.Required(kp.Child("extraEnvs").Index(i).Child("name"), "env var name is required"))
+			}
+		}
 	}
 
 	return errs
@@ -273,6 +285,8 @@ func cloneConfig(in ManagerConfig) ManagerConfig {
 			ContentCacheMB:  clonePtr(in.StorageArchive.Kopia.ContentCacheMB),
 			MetadataCacheMB: clonePtr(in.StorageArchive.Kopia.MetadataCacheMB),
 			TmpfsSize:       cloneQuantity(in.StorageArchive.Kopia.TmpfsSize),
+			ExtraArgs:       slices.Clone(in.StorageArchive.Kopia.ExtraArgs),
+			ExtraEnvs:       cloneEnvVars(in.StorageArchive.Kopia.ExtraEnvs),
 		}
 	}
 
@@ -486,7 +500,28 @@ func mergeStorageArchive(dst *StorageArchiveConfig, src StorageArchiveConfig) {
 		if src.Kopia.TmpfsSize != nil {
 			dst.Kopia.TmpfsSize = cloneQuantity(src.Kopia.TmpfsSize)
 		}
+
+		if src.Kopia.ExtraArgs != nil {
+			dst.Kopia.ExtraArgs = slices.Clone(src.Kopia.ExtraArgs)
+		}
+
+		if src.Kopia.ExtraEnvs != nil {
+			dst.Kopia.ExtraEnvs = cloneEnvVars(src.Kopia.ExtraEnvs)
+		}
 	}
+}
+
+func cloneEnvVars(in []corev1.EnvVar) []corev1.EnvVar {
+	if in == nil {
+		return nil
+	}
+
+	out := make([]corev1.EnvVar, len(in))
+	for i := range in {
+		out[i] = *in[i].DeepCopy()
+	}
+
+	return out
 }
 
 func cloneKopiaResources(in *KopiaResourceQuantities) *KopiaResourceQuantities {

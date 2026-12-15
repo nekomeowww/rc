@@ -177,6 +177,8 @@ type resolvedArchiveContainer struct {
 	restoreParallel      int
 	kopiaContentCacheMB  int
 	kopiaMetadataCacheMB int
+	kopiaExtraArgs       []string
+	kopiaExtraEnvs       []corev1.EnvVar
 	envOverrides         []corev1.EnvVar
 }
 
@@ -230,6 +232,8 @@ func resolveArchiveContainer(
 		restoreParallel:      cfg.restoreParallel(),
 		kopiaContentCacheMB:  cfg.kopiaContentCacheMB(),
 		kopiaMetadataCacheMB: cfg.kopiaMetadataCacheMB(),
+		kopiaExtraArgs:       slices.Clone(cfg.KopiaExtraArgs),
+		kopiaExtraEnvs:       cfg.KopiaExtraEnvs,
 	}
 	if override == nil {
 		return resolved
@@ -291,7 +295,17 @@ func (c resolvedArchiveContainer) envFor(target archiveTarget, homeDir, markerPa
 		})
 	}
 
+	env = mergeEnvVars(env, c.kopiaExtraEnvs)
+
 	return mergeEnvVars(env, c.envOverrides)
+}
+
+func kopiaCommandAndArgs(script string, extraArgs []string) ([]string, []string) {
+	if len(extraArgs) == 0 {
+		return []string{hotMountShell, "-c", script}, nil
+	}
+
+	return []string{hotMountShell, "-c", script, "--"}, slices.Clone(extraArgs)
 }
 
 func (c resolvedArchiveContainer) blockEnvFor(target archiveTarget, devicePath string, includeSnapshotID bool) []corev1.EnvVar {
@@ -553,6 +567,7 @@ func buildArchivePushJob(
 	}
 
 	resolved := resolveArchiveContainer(cfg, "", workspace.Spec.ImagePullSecrets, archiveOverrideSpec(workspace))
+	pushCmd, pushArgs := kopiaCommandAndArgs(archivePushCommand(), resolved.kopiaExtraArgs)
 
 	return &batchv1.Job{
 		Name:      archiveJobName(workspace),
@@ -578,7 +593,8 @@ func buildArchivePushJob(
 							Name:            "kopia-archive",
 							Image:           resolved.image,
 							ImagePullPolicy: resolved.imagePullPolicy,
-							Command:         []string{hotMountShell, "-c", archivePushCommand()},
+							Command:         pushCmd,
+							Args:            pushArgs,
 							Env:             resolved.envFor(pushTarget, homeDir, markerPath, false),
 							Resources:       resolved.resources,
 							EnvFrom: []corev1.EnvFromSource{
@@ -671,11 +687,14 @@ func buildArchiveRestoreContainer(
 	homeDir string,
 	markerPath string,
 ) corev1.Container {
+	restoreCmd, restoreArgs := kopiaCommandAndArgs(archiveRestoreCommand(), resolved.kopiaExtraArgs)
+
 	return corev1.Container{
 		Name:            archiveRestoreInitName,
 		Image:           resolved.image,
 		ImagePullPolicy: resolved.imagePullPolicy,
-		Command:         []string{hotMountShell, "-c", archiveRestoreCommand()},
+		Command:         restoreCmd,
+		Args:            restoreArgs,
 		Env:             resolved.envFor(target, homeDir, markerPath, true),
 		Resources:       resolved.resources,
 		SecurityContext: &corev1.SecurityContext{

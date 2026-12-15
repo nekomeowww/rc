@@ -102,6 +102,8 @@ type StorageArchiveConfig struct {
 	KopiaContentCacheMB   int
 	KopiaMetadataCacheMB  int
 	KopiaTmpfsSize        *resource.Quantity
+	KopiaExtraArgs        []string
+	KopiaExtraEnvs        []corev1.EnvVar
 	RestoreParallel       int
 	RestoreMode           string
 	SessionDuration       time.Duration

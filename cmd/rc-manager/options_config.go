@@ -312,6 +312,7 @@ func applyExplicitArchiveEnv(envCfg workspacescontroller.StorageArchiveConfig, d
 func kopiaEnvResourceRequirements(envCfg workspacescontroller.StorageArchiveConfig) *corev1.ResourceRequirements {
 	requests := resourceListFromCPUAndMemory(envCfg.KopiaCPURequest, envCfg.KopiaMemoryRequest)
 	limits := resourceListFromCPUAndMemory(envCfg.KopiaCPULimit, envCfg.KopiaMemoryLimit)
+
 	if len(requests) == 0 && len(limits) == 0 {
 		return nil
 	}

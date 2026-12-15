@@ -647,6 +647,7 @@ func (c ManagerConfig) resolveArchiveRollouts(
 			dst.Kopia.Image = baseKopiaImage
 		}
 	}
+
 	restoreMode := c.applyStringRollout(RolloutFlagArchiveRestoreMode, c.Rollouts.ArchiveRestoreMode != nil, &dst.RestoreMode, ctx, rec, true)
 	format := c.applyStringRollout(RolloutFlagArchiveFormat, c.Rollouts.ArchiveFormat != nil, &dst.Format, ctx, rec, true)
 

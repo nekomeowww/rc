@@ -195,30 +195,30 @@ func validateStorageArchive(cfg StorageArchiveConfig, fldPath *field.Path) field
 	errs = append(errs, validateKopiaResources(cfg.KopiaResources, fldPath.Child("kopiaResources"))...)
 
 	if cfg.Kopia != nil {
-		kp := fldPath.Child("kopia")
-		errs = append(errs, validateResourceRequirements(cfg.Kopia.Resources, kp.Child("resources"))...)
+		kopiaPath := fldPath.Child("kopia")
+		errs = append(errs, validateResourceRequirements(cfg.Kopia.Resources, kopiaPath.Child("resources"))...)
 
 		if cfg.Kopia.ContentCacheMB != nil && *cfg.Kopia.ContentCacheMB <= 0 {
-			errs = append(errs, field.Invalid(kp.Child("contentCacheMB"), *cfg.Kopia.ContentCacheMB, "must be positive"))
+			errs = append(errs, field.Invalid(kopiaPath.Child("contentCacheMB"), *cfg.Kopia.ContentCacheMB, "must be positive"))
 		}
 
 		if cfg.Kopia.MetadataCacheMB != nil && *cfg.Kopia.MetadataCacheMB <= 0 {
-			errs = append(errs, field.Invalid(kp.Child("metadataCacheMB"), *cfg.Kopia.MetadataCacheMB, "must be positive"))
+			errs = append(errs, field.Invalid(kopiaPath.Child("metadataCacheMB"), *cfg.Kopia.MetadataCacheMB, "must be positive"))
 		}
 
 		if cfg.Kopia.TmpfsSize != nil && cfg.Kopia.TmpfsSize.Sign() <= 0 {
-			errs = append(errs, field.Invalid(kp.Child("tmpfsSize"), cfg.Kopia.TmpfsSize.String(), "must be positive"))
+			errs = append(errs, field.Invalid(kopiaPath.Child("tmpfsSize"), cfg.Kopia.TmpfsSize.String(), "must be positive"))
 		}
 
 		for i, arg := range cfg.Kopia.ExtraArgs {
 			if arg == "" {
-				errs = append(errs, field.Invalid(kp.Child("extraArgs").Index(i), arg, "must be non-empty"))
+				errs = append(errs, field.Invalid(kopiaPath.Child("extraArgs").Index(i), arg, "must be non-empty"))
 			}
 		}
 
 		for i, env := range cfg.Kopia.ExtraEnvs {
 			if strings.TrimSpace(env.Name) == "" {
-				errs = append(errs, field.Required(kp.Child("extraEnvs").Index(i).Child("name"), "env var name is required"))
+				errs = append(errs, field.Required(kopiaPath.Child("extraEnvs").Index(i).Child("name"), "env var name is required"))
 			}
 		}
 	}

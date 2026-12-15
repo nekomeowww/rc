@@ -178,6 +178,7 @@ type KopiaConfig struct {
 }
 
 // KopiaResourceQuantities configures resource requests and limits for Kopia jobs.
+//
 // Deprecated: use KopiaConfig.Resources (*corev1.ResourceRequirements).
 type KopiaResourceQuantities struct {
 	CPURequest    *resource.Quantity `json:"cpuRequest,omitempty"`

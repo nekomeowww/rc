@@ -156,6 +156,7 @@ func (c *RolloutsConfig) compile() error {
 		compileRolloutRules(c.ArchiveKopiaImage),
 		compileRolloutRules(c.ArchiveRestoreParallel),
 		compileRolloutRules(c.ArchiveRestoreMode),
+		compileRolloutRules(c.ArchiveFormat),
 		compileRolloutRules(c.ArchiveAfterSuspended),
 	)
 	if err != nil {

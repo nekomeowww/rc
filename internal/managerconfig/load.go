@@ -189,6 +189,7 @@ func validateStorageArchive(cfg StorageArchiveConfig, fldPath *field.Path) field
 		errs = append(errs, field.Invalid(fldPath.Child("restoreParallel"), *cfg.RestoreParallel, "must be positive"))
 	}
 
+	errs = append(errs, validateArchiveFormatValue(fldPath.Child("format"), cfg.Format)...)
 	errs = append(errs, validateArchiveRestoreModeValue(fldPath.Child("restoreMode"), cfg.RestoreMode)...)
 
 	if cfg.KopiaResources != nil {
@@ -408,8 +409,16 @@ func mergeStorageArchive(dst *StorageArchiveConfig, src StorageArchiveConfig) {
 		dst.KopiaImage = src.KopiaImage
 	}
 
+	if src.BlockArchiveImage != "" {
+		dst.BlockArchiveImage = src.BlockArchiveImage
+	}
+
 	if src.HoldImage != "" {
 		dst.HoldImage = src.HoldImage
+	}
+
+	if src.Format != "" {
+		dst.Format = src.Format
 	}
 
 	if src.RestoreParallel != nil {

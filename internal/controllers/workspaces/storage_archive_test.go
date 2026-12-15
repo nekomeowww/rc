@@ -2232,3 +2232,467 @@ rollouts:
 		assert.True(t, podHasRestoreInitContainer(pod), "pod mode must inject restore-home initContainer")
 	})
 }
+
+func TestExt4BlockArchivePushAndRestore(t *testing.T) {
+	t.Parallel()
+
+	envMap := func(envs []corev1.EnvVar) map[string]string {
+		out := make(map[string]string, len(envs))
+		for _, e := range envs {
+			out[e.Name] = e.Value
+		}
+
+		return out
+	}
+
+	newBlockFixture := func(
+		t *testing.T,
+		name string,
+		desired workspacesv1alpha1.WorkspaceDesiredState,
+		volumeMode corev1.PersistentVolumeMode,
+		archiveStatus *workspacesv1alpha1.WorkspaceStorageArchiveStatus,
+		configYAML string,
+	) (*workspacesv1alpha1.Workspace, client.Client, *WorkspaceReconciler) {
+		t.Helper()
+
+		scheme := newArchiveTestScheme(t)
+		now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+		clk := testingclock.NewFakeClock(now)
+		suspendedAt := metav1.NewTime(now.Add(-2 * time.Hour))
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:       name,
+			Namespace:  testNamespace,
+			UID:        types.UID("uid-" + name),
+			Finalizers: []string{workspaceFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				RuntimeClassName: new("kata-clh"),
+				DesiredState:     desired,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size:       resource.MustParse("10Gi"),
+					VolumeMode: &volumeMode,
+					Archive:    &workspacesv1alpha1.StorageArchiveSpec{Enabled: true},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: name + "-home",
+				StorageArchive:      archiveStatus,
+			},
+		}
+		if desired == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
+			workspace.Status.SuspendedAt = &suspendedAt
+		}
+
+		pvc := &corev1.PersistentVolumeClaim{
+			Name:      name + "-home",
+			Namespace: testNamespace,
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				VolumeMode:  &volumeMode,
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("10Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+			},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(workspace, pvc, scheme))
+
+		archiveClient := &fakeStorageArchiveClient{
+			mintFunc: func(_ string, attempt int) (*ArchiveCredentials, error) {
+				return &ArchiveCredentials{
+					AccessKeyID:     fmt.Sprintf("ASIA%d", attempt),
+					SecretAccessKey: fmt.Sprintf("secret-%d", attempt),
+					SessionToken:    fmt.Sprintf("token-%d", attempt),
+					Expiration:      clk.Now().Add(time.Hour),
+				}, nil
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(&workspacesv1alpha1.Workspace{}, &batchv1.Job{}, &corev1.Pod{}, &corev1.PersistentVolumeClaim{}).
+			WithObjects(workspace, pvc).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte(configYAML), "rv-1")
+		require.NoError(t, err)
+
+		reconciler := &WorkspaceReconciler{
+			Client:               kubeClient,
+			APIReader:            kubeClient,
+			Scheme:               scheme,
+			RunnerImage:          "example.com/rc-runner:latest",
+			RCKubeImage:          "example.com/rc-kube-archive:latest",
+			Clock:                clk,
+			Config:               store,
+			StorageArchive:       StorageArchiveConfig{RepoPasswordSecret: "test-repo-pass"},
+			StorageArchiveClient: archiveClient,
+		}
+
+		return workspace, kubeClient, reconciler
+	}
+
+	const blockFormatRolloutYAML = `
+apiVersion: config.rc.ayaka.io/v1alpha1
+storageArchive:
+  clusterName: example-cluster
+  bucket: example-bucket
+  region: us-east-2
+  endpoint: http://s3.example.com:9000
+  blockArchiveImage: example.com/block-archive:v1
+  format: kopia
+  restoreMode: pod
+rollouts:
+  archiveFormat:
+    rules:
+      - name: kata-ext4-block
+        matchRuntimeClasses: ["kata-clh"]
+        value: ext4-block
+`
+
+	t.Run("PushJobRendersRawBlockWithoutMountHomeSidecar", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		workspace, kubeClient, reconciler := newBlockFixture(
+			t,
+			"ws-block-push",
+			workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+			corev1.PersistentVolumeBlock,
+			nil,
+			blockFormatRolloutYAML,
+		)
+		key := client.ObjectKeyFromObject(workspace)
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		job := new(batchv1.Job)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveJobName(workspace)}, job))
+		assert.Nil(t, job.Spec.Template.Spec.RuntimeClassName, "ext4-block push Job must run on native runc")
+		assert.Empty(t, job.Spec.Template.Spec.InitContainers, "ext4-block push Job must not attach mount-home sidecar")
+		require.Len(t, job.Spec.Template.Spec.Volumes, 1, "ext4-block push Job must only attach home PVC volume")
+		assert.Equal(t, archiveHomeVolumeName, job.Spec.Template.Spec.Volumes[0].Name)
+
+		require.Len(t, job.Spec.Template.Spec.Containers, 1)
+		c := job.Spec.Template.Spec.Containers[0]
+		assert.Equal(t, archiveBlockPushContainerName, c.Name)
+		assert.Equal(t, "example.com/block-archive:v1", c.Image)
+		assert.Empty(t, c.VolumeMounts)
+		require.Len(t, c.VolumeDevices, 1)
+		assert.Equal(t, "/dev/rc-block-home", c.VolumeDevices[0].DevicePath)
+		require.NotNil(t, c.SecurityContext)
+		require.NotNil(t, c.SecurityContext.RunAsUser)
+		assert.Zero(t, *c.SecurityContext.RunAsUser)
+		require.NotNil(t, c.SecurityContext.AllowPrivilegeEscalation)
+		assert.False(t, *c.SecurityContext.AllowPrivilegeEscalation)
+		require.NotNil(t, c.SecurityContext.Capabilities)
+		assert.Equal(t, blockArchiveSecurityContext().Capabilities.Drop, c.SecurityContext.Capabilities.Drop)
+
+		envs := envMap(c.Env)
+		assert.Equal(t, "example-bucket", envs["ARCHIVE_BUCKET"])
+		assert.Equal(t, "us-east-2", envs["ARCHIVE_REGION"])
+		assert.Equal(t, "example-cluster/"+testNamespace+"/ws-block-push", envs["ARCHIVE_PREFIX"])
+		assert.Equal(t, "/dev/rc-block-home", envs["ARCHIVE_BLOCK_DEVICE"])
+		assert.Equal(t, "http://s3.example.com:9000", envs["ARCHIVE_ENDPOINT_URL"])
+		assert.Equal(t, "true", envs["ARCHIVE_DISABLE_TLS"])
+	})
+
+	t.Run("PushJobFallsBackToKopiaForFilesystemPVC", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		workspace, kubeClient, reconciler := newBlockFixture(
+			t,
+			"ws-fs-fallback",
+			workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+			corev1.PersistentVolumeFilesystem,
+			nil,
+			blockFormatRolloutYAML,
+		)
+		key := client.ObjectKeyFromObject(workspace)
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		job := new(batchv1.Job)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveJobName(workspace)}, job))
+		require.Len(t, job.Spec.Template.Spec.Containers, 1)
+		c := job.Spec.Template.Spec.Containers[0]
+		assert.Equal(t, "kopia-archive", c.Name, "Filesystem PVC must fall back to kopia even when format=ext4-block")
+		assert.Empty(t, c.VolumeDevices)
+		assert.Len(t, c.VolumeMounts, 2)
+	})
+
+	t.Run("RestoreJobRendersRawBlockForExt4BlockSnapshotEvenInPodMode", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		archivedAt := metav1.NewTime(time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC))
+		workspace, kubeClient, reconciler := newBlockFixture(
+			t,
+			"ws-block-restore",
+			workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			corev1.PersistentVolumeBlock,
+			&workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+				State:      workspacesv1alpha1.WorkspaceStorageArchiveStateArchived,
+				SnapshotID: "ext4-block:20261214T100000Z",
+				ArchivedAt: &archivedAt,
+			},
+			blockFormatRolloutYAML,
+		)
+		key := client.ObjectKeyFromObject(workspace)
+
+		// 1. Wake creates standalone runc block-restore Job even though restoreMode is "pod".
+		res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		assert.Equal(t, workspaceDependencyRequeue, res.RequeueAfter)
+
+		job := new(batchv1.Job)
+		jobKey := client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}
+		require.NoError(t, kubeClient.Get(ctx, jobKey, job))
+		assert.Nil(t, job.Spec.Template.Spec.RuntimeClassName)
+		assert.Nil(t, job.Spec.Template.Spec.SecurityContext, "block restore Job must not inherit non-root AgentPodSecurityContext")
+		assert.Empty(t, job.Spec.Template.Spec.InitContainers, "block restore Job must not attach mount-home sidecar")
+		require.Len(t, job.Spec.Template.Spec.Volumes, 1)
+
+		require.Len(t, job.Spec.Template.Spec.Containers, 1)
+		c := job.Spec.Template.Spec.Containers[0]
+		assert.Equal(t, archiveBlockRestoreContainerName, c.Name)
+		assert.Equal(t, "example.com/block-archive:v1", c.Image)
+		assert.Empty(t, c.VolumeMounts)
+		require.Len(t, c.VolumeDevices, 1)
+		assert.Equal(t, "/dev/rc-block-home", c.VolumeDevices[0].DevicePath)
+
+		envs := envMap(c.Env)
+		assert.Equal(t, "ext4-block:20261214T100000Z", envs["ARCHIVE_SNAPSHOT_ID"])
+		assert.Equal(t, "/dev/rc-block-home", envs["ARCHIVE_BLOCK_DEVICE"])
+
+		// 2. Complete restore Job -> deletes Job and launches runtime Pod without restore-home.
+		job.Status.Succeeded = 1
+		job.Status.Conditions = []batchv1.JobCondition{
+			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+		}
+		require.NoError(t, kubeClient.Status().Update(ctx, job))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		pod := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, key, pod))
+		assert.False(t, podHasRestoreInitContainer(pod))
+	})
+
+	t.Run("LegacyKopiaSnapshotRestoresViaKopiaWhenFormatIsExt4Block", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		archivedAt := metav1.NewTime(time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC))
+		workspace, kubeClient, reconciler := newBlockFixture(
+			t,
+			"ws-legacy-kopia",
+			workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			corev1.PersistentVolumeBlock,
+			&workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+				State:      workspacesv1alpha1.WorkspaceStorageArchiveStateArchived,
+				SnapshotID: "snap-legacy-kopia-123",
+				ArchivedAt: &archivedAt,
+			},
+			blockFormatRolloutYAML,
+		)
+		key := client.ObjectKeyFromObject(workspace)
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		// restoreMode is "pod" and snapshot is legacy kopia -> must restore via kopia initContainer (zero data loss).
+		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}, new(batchv1.Job))))
+
+		pod := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, key, pod))
+		assert.True(t, podHasRestoreInitContainer(pod), "legacy Kopia snapshot must restore via Kopia even when format=ext4-block")
+	})
+
+	t.Run("BlockPushAndRestoreScriptsExecuteWithStubs", func(t *testing.T) {
+		t.Parallel()
+
+		if goruntime.GOOS == string(corev1.Windows) {
+			t.Skip("POSIX shell script test requires Unix /bin/sh")
+		}
+
+		writeStub := func(t *testing.T, dir, name, body string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755))
+		}
+
+		t.Run("PushSuccessWithRepairedFsckAndCustomEndpoint", func(t *testing.T) {
+			t.Parallel()
+
+			tmpDir := t.TempDir()
+			binDir := filepath.Join(tmpDir, "bin")
+			require.NoError(t, os.MkdirAll(binDir, 0o755))
+
+			s3Out := filepath.Join(tmpDir, "uploaded.pcl.zst")
+			awsArgsFile := filepath.Join(tmpDir, "aws.args")
+			termLog := filepath.Join(tmpDir, "termination-log")
+
+			// e2fsck exits 1 (errors repaired) -> must succeed.
+			writeStub(t, binDir, "e2fsck", "exit 1")
+			writeStub(t, binDir, "partclone.ext4", `printf 'PARTCLONE-EXT4-PAYLOAD'`)
+			writeStub(t, binDir, "zstd", `cat`)
+			writeStub(t, binDir, "aws", fmt.Sprintf(`if [ "$2" = "cp" ]; then printf '%%s\n' "$*" > %q; cat > %q; fi`, awsArgsFile, s3Out))
+
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", blockPushScript)
+
+			cmd.Env = append(os.Environ(),
+				"PATH="+binDir+":"+os.Getenv("PATH"),
+				"ARCHIVE_BUCKET=example-bucket",
+				"ARCHIVE_REGION=us-east-2",
+				"ARCHIVE_PREFIX=cluster/ns/ws/",
+				"ARCHIVE_BLOCK_DEVICE=/dev/rc-block-home",
+				"ARCHIVE_SNAPSHOT_ID=20261214T120000Z",
+				"ARCHIVE_ENDPOINT_URL=http://s3.example.com:9000",
+				"ARCHIVE_DISABLE_TLS=true",
+				"ARCHIVE_TERMINATION_LOG="+termLog,
+			)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "block_push.sh output: %s", string(out))
+
+			uploaded, err := os.ReadFile(s3Out)
+			require.NoError(t, err)
+			assert.Equal(t, "PARTCLONE-EXT4-PAYLOAD", string(uploaded))
+
+			awsArgs, err := os.ReadFile(awsArgsFile)
+			require.NoError(t, err)
+			assert.Contains(t, string(awsArgs), "s3 cp - s3://example-bucket/cluster/ns/ws/ext4-block/20261214T120000Z.pcl.zst")
+			assert.Contains(t, string(awsArgs), "--endpoint-url http://s3.example.com:9000")
+			assert.Contains(t, string(awsArgs), "--no-verify-ssl")
+
+			termData, err := os.ReadFile(termLog)
+			require.NoError(t, err)
+			assert.Equal(t, "ext4-block:20261214T120000Z", string(termData))
+		})
+
+		t.Run("PushFailsWhenFsckExitCodeAtLeast4", func(t *testing.T) {
+			t.Parallel()
+
+			tmpDir := t.TempDir()
+			binDir := filepath.Join(tmpDir, "bin")
+			require.NoError(t, os.MkdirAll(binDir, 0o755))
+
+			termLog := filepath.Join(tmpDir, "termination-log")
+
+			writeStub(t, binDir, "e2fsck", "exit 4")
+			writeStub(t, binDir, "partclone.ext4", "exit 0")
+			writeStub(t, binDir, "zstd", "cat")
+			writeStub(t, binDir, "aws", "cat >/dev/null")
+
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", blockPushScript)
+
+			cmd.Env = append(os.Environ(),
+				"PATH="+binDir+":"+os.Getenv("PATH"),
+				"ARCHIVE_BUCKET=example-bucket",
+				"ARCHIVE_REGION=us-east-2",
+				"ARCHIVE_PREFIX=cluster/ns/ws",
+				"ARCHIVE_SNAPSHOT_ID=20261214T120000Z",
+				"ARCHIVE_TERMINATION_LOG="+termLog,
+			)
+			err := cmd.Run()
+			require.Error(t, err)
+
+			_, statErr := os.Stat(termLog)
+			assert.True(t, os.IsNotExist(statErr), "termination log must not be written on e2fsck failure")
+		})
+
+		t.Run("PushFailsWhenPartcloneFailsMidPipeline", func(t *testing.T) {
+			t.Parallel()
+
+			tmpDir := t.TempDir()
+			binDir := filepath.Join(tmpDir, "bin")
+			require.NoError(t, os.MkdirAll(binDir, 0o755))
+
+			termLog := filepath.Join(tmpDir, "termination-log")
+
+			writeStub(t, binDir, "e2fsck", "exit 0")
+			writeStub(t, binDir, "partclone.ext4", "exit 1")
+			writeStub(t, binDir, "zstd", "cat")
+			writeStub(t, binDir, "aws", "cat >/dev/null")
+
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", blockPushScript)
+
+			cmd.Env = append(os.Environ(),
+				"PATH="+binDir+":"+os.Getenv("PATH"),
+				"ARCHIVE_BUCKET=example-bucket",
+				"ARCHIVE_REGION=us-east-2",
+				"ARCHIVE_PREFIX=cluster/ns/ws",
+				"ARCHIVE_SNAPSHOT_ID=20261214T120000Z",
+				"ARCHIVE_TERMINATION_LOG="+termLog,
+			)
+			err := cmd.Run()
+			require.Error(t, err)
+
+			_, statErr := os.Stat(termLog)
+			assert.True(t, os.IsNotExist(statErr), "termination log must not be written when partclone fails")
+		})
+
+		t.Run("RestoreSuccessAndPipelineFailureDetection", func(t *testing.T) {
+			t.Parallel()
+
+			tmpDir := t.TempDir()
+			binDir := filepath.Join(tmpDir, "bin")
+			require.NoError(t, os.MkdirAll(binDir, 0o755))
+
+			restoredOut := filepath.Join(tmpDir, "restored.img")
+			awsArgsFile := filepath.Join(tmpDir, "aws-restore.args")
+
+			writeStub(t, binDir, "aws", fmt.Sprintf(`printf '%%s\n' "$*" > %q; printf 'RESTORED-BLOCK-DATA'`, awsArgsFile))
+			writeStub(t, binDir, "zstd", "cat")
+			writeStub(t, binDir, "partclone.ext4", fmt.Sprintf(`cat > %q`, restoredOut))
+
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", blockRestoreScript)
+
+			cmd.Env = append(os.Environ(),
+				"PATH="+binDir+":"+os.Getenv("PATH"),
+				"ARCHIVE_BUCKET=example-bucket",
+				"ARCHIVE_REGION=us-east-2",
+				"ARCHIVE_PREFIX=cluster/ns/ws",
+				"ARCHIVE_BLOCK_DEVICE=/dev/rc-block-home",
+				"ARCHIVE_SNAPSHOT_ID=ext4-block:20261214T120000Z",
+				"ARCHIVE_ENDPOINT_URL=https://s3.example.com",
+			)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "block_restore.sh output: %s", string(out))
+
+			restored, err := os.ReadFile(restoredOut)
+			require.NoError(t, err)
+			assert.Equal(t, "RESTORED-BLOCK-DATA", string(restored))
+
+			awsArgs, err := os.ReadFile(awsArgsFile)
+			require.NoError(t, err)
+			assert.Contains(t, string(awsArgs), "s3 cp s3://example-bucket/cluster/ns/ws/ext4-block/20261214T120000Z.pcl.zst -")
+			assert.Contains(t, string(awsArgs), "--endpoint-url https://s3.example.com")
+
+			// Fail aws s3 cp mid-pipeline -> must fail restore.
+			writeStub(t, binDir, "aws", "exit 1")
+			failCmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", blockRestoreScript)
+			failCmd.Env = cmd.Env
+			require.Error(t, failCmd.Run())
+		})
+	})
+
+	t.Run("ValidatesSnapshotIDFormat", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, isValidArchiveSnapshotID("ext4-block:20261214T120000Z"))
+		assert.True(t, isValidArchiveSnapshotID("c0cc6df9a8ef3019cfed509a04cf3bf9"))
+		assert.False(t, isValidArchiveSnapshotID(""))
+		assert.False(t, isValidArchiveSnapshotID("ext4-block:"))
+		assert.False(t, isValidArchiveSnapshotID("AWS_SECRET_ACCESS_KEY=leaked"))
+		assert.False(t, isValidArchiveSnapshotID("snap with spaces"))
+	})
+}

@@ -64,6 +64,8 @@ const (
 	// RolloutFlagArchiveRestoreMode controls whether S3 archive restores run
 	// inside the waking runtime Pod ("pod") or a standalone runc Job ("job").
 	RolloutFlagArchiveRestoreMode RolloutFlagKey = "archiveRestoreMode"
+	// RolloutFlagArchiveFormat controls the S3 archive format ("kopia" or "ext4-block").
+	RolloutFlagArchiveFormat RolloutFlagKey = "archiveFormat"
 	// RolloutFlagArchiveAfterSuspended controls the default idle delay after
 	// suspend before archiving a Workspace home volume.
 	RolloutFlagArchiveAfterSuspended RolloutFlagKey = "archiveAfterSuspended"
@@ -222,6 +224,7 @@ type RolloutsConfig struct {
 	ArchiveKopiaImage       *RolloutSpec[string]          `json:"archiveKopiaImage,omitempty"`
 	ArchiveRestoreParallel  *RolloutSpec[int]             `json:"archiveRestoreParallel,omitempty"`
 	ArchiveRestoreMode      *RolloutSpec[string]          `json:"archiveRestoreMode,omitempty"`
+	ArchiveFormat           *RolloutSpec[string]          `json:"archiveFormat,omitempty"`
 	ArchiveAfterSuspended   *RolloutSpec[metav1.Duration] `json:"archiveAfterSuspended,omitempty"`
 	Features                map[string]RolloutSpec[bool]  `json:"features,omitempty"`
 }
@@ -252,6 +255,7 @@ type ResolvedRollouts struct {
 	ArchiveKopiaImage       Decision[string]
 	ArchiveRestoreParallel  Decision[int]
 	ArchiveRestoreMode      Decision[string]
+	ArchiveFormat           Decision[string]
 	ArchiveAfterSuspended   Decision[metav1.Duration]
 	DockerLazy              Decision[bool]
 	ActiveDecisions         map[string]string
@@ -466,6 +470,8 @@ func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, c
 		spec = c.Rollouts.ArchiveKopiaImage
 	case RolloutFlagArchiveRestoreMode:
 		spec = c.Rollouts.ArchiveRestoreMode
+	case RolloutFlagArchiveFormat:
+		spec = c.Rollouts.ArchiveFormat
 	case RolloutFlagArchiveRestoreParallel, RolloutFlagArchiveAfterSuspended, RolloutFeatureDockerLazy:
 		// Non-string rollout flags; evaluated via typed helpers.
 	}
@@ -584,6 +590,7 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 		ArchiveKopiaImage:       archiveDec.kopiaImage,
 		ArchiveRestoreParallel:  archiveDec.restoreParallel,
 		ArchiveRestoreMode:      archiveDec.restoreMode,
+		ArchiveFormat:           archiveDec.format,
 		ArchiveAfterSuspended:   archiveDec.afterSuspended,
 		DockerLazy:              dockerLazy,
 		ActiveDecisions:         rec.active,
@@ -619,6 +626,7 @@ type archiveRolloutDecisions struct {
 	kopiaImage      Decision[string]
 	restoreParallel Decision[int]
 	restoreMode     Decision[string]
+	format          Decision[string]
 	afterSuspended  Decision[metav1.Duration]
 }
 
@@ -629,6 +637,7 @@ func (c ManagerConfig) resolveArchiveRollouts(
 ) archiveRolloutDecisions {
 	kopiaImage := c.applyStringRollout(RolloutFlagArchiveKopiaImage, c.Rollouts.ArchiveKopiaImage != nil, &dst.KopiaImage, ctx, rec, false)
 	restoreMode := c.applyStringRollout(RolloutFlagArchiveRestoreMode, c.Rollouts.ArchiveRestoreMode != nil, &dst.RestoreMode, ctx, rec, true)
+	format := c.applyStringRollout(RolloutFlagArchiveFormat, c.Rollouts.ArchiveFormat != nil, &dst.Format, ctx, rec, true)
 
 	defaultParallel := 0
 	if dst.RestoreParallel != nil {
@@ -664,6 +673,7 @@ func (c ManagerConfig) resolveArchiveRollouts(
 		kopiaImage:      kopiaImage,
 		restoreParallel: restoreParallel,
 		restoreMode:     restoreMode,
+		format:          format,
 		afterSuspended:  afterSuspended,
 	}
 }
@@ -712,6 +722,7 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 	errs = append(errs, validateNonEmptyStringRollout(cfg.ArchiveKopiaImage, fldPath.Child("archiveKopiaImage"))...)
 	errs = append(errs, validateRolloutValues(cfg.ArchiveRestoreParallel, fldPath.Child("archiveRestoreParallel"), validatePositiveInt)...)
 	errs = append(errs, validateRolloutValues(cfg.ArchiveRestoreMode, fldPath.Child("archiveRestoreMode"), validateRequiredEnum(validateArchiveRestoreModeValue))...)
+	errs = append(errs, validateRolloutValues(cfg.ArchiveFormat, fldPath.Child("archiveFormat"), validateRequiredEnum(validateArchiveFormatValue))...)
 	errs = append(errs, validateRolloutValues(cfg.ArchiveAfterSuspended, fldPath.Child("archiveAfterSuspended"), validateNonNegativeDuration)...)
 
 	if len(cfg.Features) > 0 {
@@ -814,6 +825,21 @@ func validateArchiveRestoreModeValue(fldPath *field.Path, value string) field.Er
 	}
 }
 
+func validateArchiveFormatValue(fldPath *field.Path, value string) field.ErrorList {
+	if value == "" ||
+		value == ArchiveFormatKopia ||
+		value == ArchiveFormatExt4Block {
+		return nil
+	}
+
+	return field.ErrorList{
+		field.NotSupported(fldPath, value, []string{
+			ArchiveFormatKopia,
+			ArchiveFormatExt4Block,
+		}),
+	}
+}
+
 func validateVolumeModeValue(p *field.Path, value string) field.ErrorList {
 	if value == "" ||
 		value == string(corev1.PersistentVolumeFilesystem) ||
@@ -856,6 +882,7 @@ func cloneRollouts(in RolloutsConfig) RolloutsConfig {
 		ArchiveKopiaImage:       cloneRolloutSpecPtr(in.ArchiveKopiaImage),
 		ArchiveRestoreParallel:  cloneRolloutSpecPtr(in.ArchiveRestoreParallel),
 		ArchiveRestoreMode:      cloneRolloutSpecPtr(in.ArchiveRestoreMode),
+		ArchiveFormat:           cloneRolloutSpecPtr(in.ArchiveFormat),
 		ArchiveAfterSuspended:   cloneRolloutSpecPtr(in.ArchiveAfterSuspended),
 	}
 
@@ -879,6 +906,7 @@ func mergeRollouts(dst *RolloutsConfig, src RolloutsConfig) {
 	mergeRolloutSpecPtr(&dst.ArchiveKopiaImage, src.ArchiveKopiaImage)
 	mergeRolloutSpecPtr(&dst.ArchiveRestoreParallel, src.ArchiveRestoreParallel)
 	mergeRolloutSpecPtr(&dst.ArchiveRestoreMode, src.ArchiveRestoreMode)
+	mergeRolloutSpecPtr(&dst.ArchiveFormat, src.ArchiveFormat)
 	mergeRolloutSpecPtr(&dst.ArchiveAfterSuspended, src.ArchiveAfterSuspended)
 
 	if len(src.Features) > 0 {

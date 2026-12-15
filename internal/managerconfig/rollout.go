@@ -258,6 +258,7 @@ type ResolvedRollouts struct {
 	ArchiveFormat           Decision[string]
 	ArchiveAfterSuspended   Decision[metav1.Duration]
 	DockerLazy              Decision[bool]
+	WorkspaceDefaults       WorkspaceDefaults
 	ActiveDecisions         map[string]string
 	Evaluations             []RolloutEvaluation
 }
@@ -557,7 +558,21 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 
 	var rec rolloutRecorder
 
-	homeVolumeMode := c.EvaluateString(RolloutFlagHomeVolumeMode, "", ctx)
+	wsDefaults, matchedDefaultRules := c.Defaults.ResolveWorkspace(ctx)
+	if wsDefaults.Image != "" {
+		effective.Runtime.RunnerImage = wsDefaults.Image
+	}
+
+	if len(matchedDefaultRules) > 0 {
+		rec.record("defaults", strings.Join(matchedDefaultRules, ","), strings.Join(matchedDefaultRules, ","), false, false)
+	}
+
+	defaultHomeVolumeMode := ""
+	if wsDefaults.Storage != nil && wsDefaults.Storage.VolumeMode != "" {
+		defaultHomeVolumeMode = wsDefaults.Storage.VolumeMode
+	}
+
+	homeVolumeMode := c.EvaluateString(RolloutFlagHomeVolumeMode, defaultHomeVolumeMode, ctx)
 	if c.Rollouts.HomeVolumeMode != nil {
 		rec.record(string(RolloutFlagHomeVolumeMode), homeVolumeMode.MatchedRule, homeVolumeMode.Value, homeVolumeMode.IsDefault(), true)
 	}
@@ -593,6 +608,7 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 		ArchiveFormat:           archiveDec.format,
 		ArchiveAfterSuspended:   archiveDec.afterSuspended,
 		DockerLazy:              dockerLazy,
+		WorkspaceDefaults:       wsDefaults,
 		ActiveDecisions:         rec.active,
 		Evaluations:             rec.evaluations,
 	}

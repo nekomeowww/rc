@@ -77,6 +77,7 @@ func Merge(base, overlay ManagerConfig) ManagerConfig {
 	mergeStorageArchive(&out.StorageArchive, overlay.StorageArchive)
 	mergeGPU(&out.GPU, overlay.GPU)
 	mergeDataPlane(&out.DataPlane, overlay.DataPlane)
+	mergeDefaults(&out.Defaults, overlay.Defaults)
 	mergeRollouts(&out.Rollouts, overlay.Rollouts)
 
 	return out
@@ -95,6 +96,7 @@ func (c ManagerConfig) Validate() field.ErrorList {
 	errs = append(errs, validateDocker(c.Docker, field.NewPath("docker"))...)
 	errs = append(errs, validateNeedy(c.Needy, field.NewPath("needy"))...)
 	errs = append(errs, validateStorageArchive(c.StorageArchive, field.NewPath("storageArchive"))...)
+	errs = append(errs, validateDefaults(c.Defaults, c.Docker, field.NewPath("defaults"))...)
 	errs = append(errs, validateRollouts(c.Rollouts, field.NewPath("rollouts"))...)
 
 	return errs
@@ -138,16 +140,6 @@ func validateLifecycle(cfg LifecycleConfig, p *field.Path) field.ErrorList {
 
 func validateDocker(cfg DockerConfig, fldPath *field.Path) field.ErrorList {
 	var errs field.ErrorList
-
-	if cfg.DefaultEnabled != nil && *cfg.DefaultEnabled &&
-		strings.TrimSpace(cfg.RuntimeClass) == "" &&
-		(cfg.AllowUnsafeDefaultRuntime == nil || !*cfg.AllowUnsafeDefaultRuntime) {
-		errs = append(errs, field.Invalid(
-			fldPath.Child("defaultEnabled"),
-			true,
-			"requires docker.runtimeClass or docker.allowUnsafeDefaultRuntime",
-		))
-	}
 
 	if cfg.StorageVolumeMode != "" &&
 		cfg.StorageVolumeMode != DockerStorageVolumeModeFilesystem &&
@@ -292,7 +284,6 @@ func cloneConfig(in ManagerConfig) ManagerConfig {
 		TemporaryWorkspaceStartTimeout: clonePtr(in.Lifecycle.TemporaryWorkspaceStartTimeout),
 		TemporaryWorkspaceCleanupDelay: clonePtr(in.Lifecycle.TemporaryWorkspaceCleanupDelay),
 	}
-	out.Docker.DefaultEnabled = clonePtr(in.Docker.DefaultEnabled)
 	out.Docker.AllowUnsafeDefaultRuntime = clonePtr(in.Docker.AllowUnsafeDefaultRuntime)
 	out.Docker.Lazy = clonePtr(in.Docker.Lazy)
 	out.Docker.DefaultStorage = cloneQuantity(in.Docker.DefaultStorage)
@@ -323,6 +314,7 @@ func cloneConfig(in ManagerConfig) ManagerConfig {
 		}
 	}
 
+	out.Defaults = cloneDefaults(in.Defaults)
 	out.Rollouts = cloneRollouts(in.Rollouts)
 
 	return out
@@ -360,10 +352,6 @@ func mergeRuntime(dst *RuntimeConfig, src RuntimeConfig) {
 	if src.PodLevelResources != nil {
 		dst.PodLevelResources = clonePtr(src.PodLevelResources)
 	}
-
-	if src.DefaultWarmPool != "" {
-		dst.DefaultWarmPool = src.DefaultWarmPool
-	}
 }
 
 func mergeLifecycle(dst *LifecycleConfig, src LifecycleConfig) {
@@ -381,10 +369,6 @@ func mergeLifecycle(dst *LifecycleConfig, src LifecycleConfig) {
 }
 
 func mergeDocker(dst *DockerConfig, src DockerConfig) {
-	if src.DefaultEnabled != nil {
-		dst.DefaultEnabled = clonePtr(src.DefaultEnabled)
-	}
-
 	if src.RuntimeClass != "" {
 		dst.RuntimeClass = src.RuntimeClass
 	}

@@ -286,12 +286,17 @@ func (r *WorkspaceWarmPoolReconciler) resolvedConfig() warmPoolRuntimeConfig {
 		if snap := r.Config.Current(); snap != nil {
 			cfg := snap.Config
 
+			runnerImage := cfg.Runtime.RunnerImage
+			if cfg.Defaults.Workspace.Image != "" {
+				runnerImage = cfg.Defaults.Workspace.Image
+			}
+
 			return warmPoolRuntimeConfig{
-				runnerImage:       cfg.Runtime.RunnerImage,
+				runnerImage:       runnerImage,
 				rcKubeImage:       rcKubeImageOrDefault(cfg.Runtime.RCKubeImage),
 				lxcfsDir:          cfg.Runtime.LXCFSDir,
 				podLevelResources: cfg.Runtime.PodLevelResources != nil && *cfg.Runtime.PodLevelResources,
-				docker:            dockerConfigFromManagerConfig(cfg.Docker),
+				docker:            dockerConfigFromManagerConfig(cfg.Docker, cfg.Defaults.Workspace),
 			}
 		}
 	}

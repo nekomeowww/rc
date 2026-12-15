@@ -89,7 +89,13 @@ func (s *Store) ReloadFromYAML(raw []byte, resourceVersion string) (*Snapshot, e
 		return nil, fmt.Errorf("invalid manager config: %w", errs.ToAggregate())
 	}
 
-	compileErr := merged.Rollouts.compile()
+	compileErr := compileDefaults(&merged.Defaults)
+	if compileErr != nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("compile defaults CEL expressions: %w", compileErr)
+	}
+
+	compileErr = merged.Rollouts.compile()
 	if compileErr != nil {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("compile rollout CEL expressions: %w", compileErr)

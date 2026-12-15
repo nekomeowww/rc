@@ -988,4 +988,91 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		_, hasStarts := collected[metrics.MetricWorkspaceStarts]
 		assert.False(t, hasStarts, "readiness probe flap on an already-running Pod must not record a fake cold start")
 	})
+
+	t.Run("does not record stale multi-day Ready=False LastTransitionTime as suspend duration", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		ctx := context.Background()
+
+		// Workspace originally suspended 6 days ago, tried to wake (Ready stayed False
+		// so LastTransitionTime stayed 6 days old), then timed out and returned to
+		// Suspended after a controller restart (no in-memory suspend tracker entry).
+		staleFalseAt := metav1.NewTime(t0)
+		timedOutAt := t0.Add(6 * 24 * time.Hour)
+		ws := &workspacesv1alpha1.Workspace{
+			Name:       key.Name,
+			Namespace:  key.Namespace,
+			Generation: 5,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Lifecycle: &workspacesv1alpha1.WorkspaceLifecycleStatus{
+					LastAutomaticSuspendReason: workspacesv1alpha1.WorkspaceAutomaticSuspendIdle,
+				},
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						Reason:             reasonStarting,
+						LastTransitionTime: staleFalseAt,
+					},
+				},
+			},
+		}
+
+		before := captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonSuspended, 5, timedOutAt)
+
+		collected := collectControllerMetrics(t, reader)
+		_, hasSuspendDur := collected[metrics.MetricWorkspaceSuspendDur]
+		assert.False(t, hasSuspendDur, "must not subtract stale 6-day Ready=False LastTransitionTime as suspend duration")
+	})
+
+	t.Run("falls back to Ready=False LastTransitionTime when controller restarts mid-suspend from Running", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		ctx := context.Background()
+
+		runningSince := metav1.NewTime(t0)
+		suspendingAt := metav1.NewTime(t0.Add(10 * time.Minute))
+		suspendedAt := t0.Add(10*time.Minute + 3*time.Second)
+		ws := &workspacesv1alpha1.Workspace{
+			Name:       key.Name,
+			Namespace:  key.Namespace,
+			Generation: 6,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				RunningSince: &runningSince,
+				Lifecycle: &workspacesv1alpha1.WorkspaceLifecycleStatus{
+					LastAutomaticSuspendReason: workspacesv1alpha1.WorkspaceAutomaticSuspendIdle,
+				},
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						Reason:             reasonNotReady,
+						LastTransitionTime: suspendingAt,
+					},
+				},
+			},
+		}
+
+		before := captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonSuspended, 6, suspendedAt)
+
+		collected := collectControllerMetrics(t, reader)
+		suspDur, found := findCtrlHistDP(
+			t,
+			collected[metrics.MetricWorkspaceSuspendDur].Data.(metricdata.Histogram[float64]).DataPoints,
+			metrics.AttrWorkspaceSuspendTrigger.String(metrics.SuspendTriggerIdle),
+		)
+		require.True(t, found)
+		assert.Equal(t, uint64(1), suspDur.Count)
+		assert.InDelta(t, 3.0, suspDur.Sum, 1e-6)
+	})
 }

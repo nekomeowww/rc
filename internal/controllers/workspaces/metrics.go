@@ -523,14 +523,9 @@ func (r *WorkspaceReconciler) recordWorkspaceSuspended(
 
 	r.metricsTracker.clearStart(key)
 
-	var suspendDuration time.Duration
-	if attempt, ok := r.metricsTracker.popSuspend(key); ok {
-		suspendDuration = now.Sub(attempt.startedAt)
-	} else if before.ready != nil && before.ready.Status == metav1.ConditionFalse && !before.ready.LastTransitionTime.IsZero() {
-		suspendDuration = now.Sub(before.ready.LastTransitionTime.Time)
+	if suspendDuration, ok := r.resolveSuspendDuration(key, before, now); ok {
+		r.Metrics.RecordSuspend(ctx, suspendTriggerFor(after), suspendDuration)
 	}
-
-	r.Metrics.RecordSuspend(ctx, suspendTriggerFor(after), suspendDuration)
 
 	switch {
 	case before.runningSince != nil:
@@ -538,6 +533,37 @@ func (r *WorkspaceReconciler) recordWorkspaceSuspended(
 	case before.ready != nil && before.ready.Status == metav1.ConditionTrue && !before.ready.LastTransitionTime.IsZero():
 		r.Metrics.RecordStateDuration(ctx, metrics.WorkspaceStateActive, now.Sub(before.ready.LastTransitionTime.Time))
 	}
+}
+
+func (r *WorkspaceReconciler) resolveSuspendDuration(
+	key types.NamespacedName,
+	before workspaceStatusSnapshot,
+	now time.Time,
+) (time.Duration, bool) {
+	if attempt, ok := r.metricsTracker.popSuspend(key); ok {
+		return now.Sub(attempt.startedAt), true
+	}
+
+	if before.ready == nil {
+		return 0, false
+	}
+
+	if before.ready.Status == metav1.ConditionTrue {
+		return 0, true
+	}
+
+	// Only fall back to Ready=False LastTransitionTime when the Workspace was
+	// genuinely running and transitioned Ready True->False after runningSince.
+	// Otherwise LastTransitionTime can be days old from a prior
+	// Suspended -> Starting -> Suspended cycle where Status stayed False.
+	if before.ready.Status == metav1.ConditionFalse &&
+		!before.ready.LastTransitionTime.IsZero() &&
+		before.runningSince != nil &&
+		before.ready.LastTransitionTime.Time.After(before.runningSince.Time) {
+		return now.Sub(before.ready.LastTransitionTime.Time), true
+	}
+
+	return 0, false
 }
 
 func suspendTriggerFor(ws *workspacesv1alpha1.Workspace) string {

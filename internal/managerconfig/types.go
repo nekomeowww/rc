@@ -147,18 +147,18 @@ type NeedyConfig struct {
 
 // StorageArchiveConfig configures non-secret S3/Kopia home-volume archiving settings.
 type StorageArchiveConfig struct {
-	ClusterName       string                   `json:"clusterName,omitempty"`
-	Bucket            string                   `json:"bucket,omitempty"`
-	Region            string                   `json:"region,omitempty"`
-	Endpoint          string                   `json:"endpoint,omitempty"`
-	DisableTLS        *bool                    `json:"disableTLS,omitempty"`
-	AccessRoleARN     string                   `json:"accessRoleARN,omitempty"` //nolint:tagliatelle // AWS ARN acronym casing
-	AfterSuspended    *metav1.Duration         `json:"afterSuspended,omitempty"`
-	SessionDuration   *metav1.Duration         `json:"sessionDuration,omitempty"`
-	KopiaImage        string                   `json:"kopiaImage,omitempty"`
-	BlockArchiveImage string                   `json:"blockArchiveImage,omitempty"`
-	HoldImage         string                   `json:"holdImage,omitempty"`
-	Format            string                   `json:"format,omitempty"`
+	ClusterName          string                   `json:"clusterName,omitempty"`
+	Bucket               string                   `json:"bucket,omitempty"`
+	Region               string                   `json:"region,omitempty"`
+	Endpoint             string                   `json:"endpoint,omitempty"`
+	DisableTLS           *bool                    `json:"disableTLS,omitempty"`
+	AccessRoleARN        string                   `json:"accessRoleARN,omitempty"` //nolint:tagliatelle // AWS ARN acronym casing
+	AfterSuspended       *metav1.Duration         `json:"afterSuspended,omitempty"`
+	SessionDuration      *metav1.Duration         `json:"sessionDuration,omitempty"`
+	KopiaImage           string                   `json:"kopiaImage,omitempty"`
+	BlockArchiveImage    string                   `json:"blockArchiveImage,omitempty"`
+	HoldImage            string                   `json:"holdImage,omitempty"`
+	Format               string                   `json:"format,omitempty"`
 	RestoreParallel      *int                     `json:"restoreParallel,omitempty"`
 	RestoreMode          string                   `json:"restoreMode,omitempty"`
 	KopiaResources       *KopiaResourceQuantities `json:"kopiaResources,omitempty"`

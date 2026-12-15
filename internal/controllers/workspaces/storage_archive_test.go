@@ -1818,7 +1818,7 @@ func TestArchiveKopiaScriptAndTmpfsTuning(t *testing.T) {
 
 		customTmpfs := resource.MustParse("2Gi")
 		cfg := StorageArchiveConfig{
-			DefaultBucket:        "example-bucket",
+			DefaultBucket:        "custom-cache-bucket",
 			DefaultRegion:        testArchiveRegion,
 			KopiaContentCacheMB:  96,
 			KopiaMetadataCacheMB: 256,
@@ -1829,23 +1829,26 @@ func TestArchiveKopiaScriptAndTmpfsTuning(t *testing.T) {
 			Namespace: testNamespace,
 		}
 		target := archiveTarget{
-			bucket:     "example-bucket",
+			bucket:     "custom-cache-bucket",
 			region:     testArchiveRegion,
 			prefix:     "example-cluster/default/ws-custom-cache",
 			snapshotID: "snap-456",
 		}
 		placement := rcplatform.Placement{
-			NodeSelector: map[string]string{"pool": "devices"},
+			NodeSelector: map[string]string{"archive-pool": "workers"},
 		}
 
 		restoreJob := buildArchiveRestoreJob(workspace, "ws-custom-cache-home", false, "rc-kube:latest", cfg, target, placement)
+
 		var foundVol *corev1.Volume
+
 		for i := range restoreJob.Spec.Template.Spec.Volumes {
 			if restoreJob.Spec.Template.Spec.Volumes[i].Name == archiveKopiaTmpVolumeName {
 				foundVol = &restoreJob.Spec.Template.Spec.Volumes[i]
 				break
 			}
 		}
+
 		require.NotNil(t, foundVol)
 		require.NotNil(t, foundVol.EmptyDir)
 		require.NotNil(t, foundVol.EmptyDir.SizeLimit)
@@ -1855,6 +1858,7 @@ func TestArchiveKopiaScriptAndTmpfsTuning(t *testing.T) {
 		for _, e := range restoreJob.Spec.Template.Spec.Containers[0].Env {
 			envMap[e.Name] = e.Value
 		}
+
 		assert.Equal(t, "96", envMap["ARCHIVE_KOPIA_CONTENT_CACHE_MB"])
 		assert.Equal(t, "256", envMap["ARCHIVE_KOPIA_METADATA_CACHE_MB"])
 	})

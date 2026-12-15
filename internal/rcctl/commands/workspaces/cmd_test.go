@@ -974,3 +974,22 @@ func TestCreateCommandFlagsIncludeDockerWarmPoolAndVolumeMode(t *testing.T) {
 		assert.NotNil(t, cmd.Flags().Lookup(flagName), "expected flag --%s on workspace create", flagName)
 	}
 }
+
+// ROOT CAUSE:
+//
+// workspaceReadinessTransient omitted DockerVolumeProvisioning and Restoring,
+// so `rcctl workspace create --wait` (and start --wait) aborted with
+// "runtime failed" as soon as the controller set Ready=False while an ephemeral
+// or persistent Docker PVC was binding or an archived Home volume was restoring.
+//
+// Treating both reasons as transient keeps the wait polling until the Workspace
+// becomes Ready.
+func TestWorkspaceReadinessTransientReasons(t *testing.T) {
+	t.Parallel()
+
+	for _, reason := range []string{"DockerVolumeProvisioning", "Restoring", "Provisioning", "Starting"} {
+		assert.True(t, workspaceReadinessTransient(reason), "expected %q to be transient", reason)
+	}
+
+	assert.False(t, workspaceReadinessTransient("DockerUnavailable"))
+}

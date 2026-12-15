@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # renovate: datasource=npm depName=agent-browser
-DEFAULT_AGENT_BROWSER_VERSION="0.45.0"
+DEFAULT_AGENT_BROWSER_VERSION="0.45.1"
 AGENT_BROWSER_VERSION="${AGENT_BROWSER_VERSION:-${DEFAULT_AGENT_BROWSER_VERSION}}"
 PREFIX="${PREFIX:-/usr/local}"
 BROWSER_HOME="${AGENT_BROWSER_HOME:-/opt/agent-browser}"

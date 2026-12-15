@@ -1625,7 +1625,17 @@ func admissionRejectedError(workspace, message string) error {
 
 func workspaceReadinessTransient(reason string) bool {
 	switch reason {
-	case "Provisioning", "Starting", "Replacing", "Stopping", "Mounting", "Unmounting", "WorktreeNotReady", "RepositoryNotReady", reasonWorktreeInUse:
+	case "Provisioning",
+		"DockerVolumeProvisioning",
+		"Restoring",
+		"Starting",
+		"Replacing",
+		"Stopping",
+		"Mounting",
+		"Unmounting",
+		"WorktreeNotReady",
+		"RepositoryNotReady",
+		reasonWorktreeInUse:
 		return true
 	default:
 		return false

@@ -275,6 +275,7 @@ func TestWorkspaceWarmPoolKataBlockAndTemplateRollover(t *testing.T) {
 	wsMismatch := &workspacesv1alpha1.Workspace{
 		Name: "ws-kata-4c", Namespace: testNamespace, UID: "ws-4c-uid",
 		Spec: workspacesv1alpha1.WorkspaceSpec{
+			Docker:      &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
 			Image:       testRunnerImage,
 			WarmPoolRef: &workspacesv1alpha1.LocalReference{Name: pool.Name},
 			Storage:     &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},

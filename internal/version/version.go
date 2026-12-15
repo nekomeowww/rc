@@ -10,6 +10,8 @@ package version
 var Version string
 
 // RCKubeRepository is the official image repository of the rc-kube image.
+const defaultImageTag = "latest"
+
 const RCKubeRepository = "ghcr.io/nekomeowww/rc/rc-kube"
 
 // DefaultRCKubeImage returns the official rc-kube image for this build: the
@@ -23,7 +25,7 @@ func DefaultRCKubeImage() string {
 func RCKubeImage(release string) string {
 	tag := release
 	if tag == "" {
-		tag = "latest"
+		tag = defaultImageTag
 	}
 
 	return RCKubeRepository + ":" + tag
@@ -45,7 +47,7 @@ func DefaultEnvToolsImage() string {
 func EnvToolsImage(release string) string {
 	tag := release
 	if tag == "" {
-		tag = "latest"
+		tag = defaultImageTag
 	}
 
 	return EnvToolsRepository + ":" + tag
@@ -66,7 +68,7 @@ func DefaultBlockArchiveImage() string {
 func BlockArchiveImage(release string) string {
 	tag := release
 	if tag == "" {
-		tag = "latest"
+		tag = defaultImageTag
 	}
 
 	return BlockArchiveRepository + ":" + tag

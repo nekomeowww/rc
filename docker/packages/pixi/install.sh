@@ -7,7 +7,7 @@ set -euo pipefail
 # NOTICE: env-tools built overlays are keyed by binary digest; recheck pixi
 # shell-hook variables in enva/pkg/builder/overlays/pixi when bumping.
 # renovate: datasource=github-releases depName=prefix-dev/pixi extractVersion=^v(?<version>.*)$
-DEFAULT_PIXI_VERSION="0.86.0"
+DEFAULT_PIXI_VERSION="0.87.0"
 PIXI_VERSION="${PIXI_VERSION:-${DEFAULT_PIXI_VERSION}}"
 : "${TARGETARCH:?TARGETARCH must be set (amd64 or arm64)}"
 OUT_DIR="${OUT_DIR:-/out}"

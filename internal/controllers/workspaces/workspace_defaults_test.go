@@ -17,6 +17,7 @@ limitations under the License.
 package workspaces
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -165,4 +166,21 @@ func TestWorkspaceDefaultWarmPoolAndPoolDockerDefault(t *testing.T) {
 		ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
 		assert.False(t, warmPodMatchesWorkspace(candidate, ws, resolved, res, defaultOn))
 	})
+}
+
+// ROOT CAUSE:
+//
+// WorkspaceDockerSpec.Enabled previously had `json:"enabled,omitempty"` alongside
+// `+kubebuilder:default=true`. When a Go client (such as `rcctl workspace create --docker=false`)
+// serialized `&WorkspaceDockerSpec{Enabled: false}`, Go omitted `enabled` and emitted `{}`,
+// causing the Kubernetes API server to default `spec.docker.enabled` back to `true`.
+//
+// Removing `omitempty` from `Enabled` guarantees `"enabled":false` is emitted on the wire
+// whenever `spec.docker` is non-nil, while `spec.docker == nil` remains omitted.
+func TestWorkspaceDockerSpecJSONPreservesExplicitFalse(t *testing.T) {
+	t.Parallel()
+
+	raw, err := json.Marshal(&workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"enabled":false}`, string(raw))
 }

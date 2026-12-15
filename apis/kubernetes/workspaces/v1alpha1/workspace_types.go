@@ -481,10 +481,14 @@ type WorkspaceSpec struct {
 
 // WorkspaceDockerSpec configures the per-Workspace Docker daemon.
 type WorkspaceDockerSpec struct {
+	// NOTICE: omit `omitempty` so Go clients and controllers serializing
+	// &WorkspaceDockerSpec{Enabled: false} emit `"enabled":false` on the wire
+	// instead of `{}` (which Kubernetes CRD defaulting would turn into `enabled: true`).
+
 	// enabled turns on the in-Pod Docker daemon and exports DOCKER_HOST.
 	// +kubebuilder:default=true
 	// +optional
-	Enabled bool `json:"enabled,omitempty"`
+	Enabled bool `json:"enabled"`
 
 	// volume configures persistent /var/lib/docker storage. When set, the
 	// controller provisions a Workspace-owned PersistentVolumeClaim retained

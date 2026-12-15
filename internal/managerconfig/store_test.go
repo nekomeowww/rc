@@ -659,3 +659,29 @@ storageArchive:
 		}
 	})
 }
+
+func TestDockerDefaultEnabledAndDefaultWarmPool(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects docker.defaultEnabled without runtimeClass or unsafe flag", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := NewStore(ManagerConfig{}, []byte("docker:\n  defaultEnabled: true\n"), "rv-1")
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "docker.defaultEnabled")
+	})
+
+	t.Run("accepts docker.defaultEnabled with runtimeClass and runtime.defaultWarmPool", func(t *testing.T) {
+		t.Parallel()
+
+		raw := []byte("runtime:\n  defaultWarmPool: pool-default\ndocker:\n  defaultEnabled: true\n  runtimeClass: kata-runtime\n")
+		store, err := NewStore(ManagerConfig{}, raw, "rv-2")
+		require.NoError(t, err)
+
+		cfg := store.Current().Config
+		assert.Equal(t, "pool-default", cfg.Runtime.DefaultWarmPool)
+		require.NotNil(t, cfg.Docker.DefaultEnabled)
+		assert.True(t, *cfg.Docker.DefaultEnabled)
+		assert.Equal(t, "kata-runtime", cfg.Docker.RuntimeClass)
+	})
+}

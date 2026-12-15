@@ -136,21 +136,31 @@ func validateLifecycle(cfg LifecycleConfig, p *field.Path) field.ErrorList {
 	return errs
 }
 
-func validateDocker(cfg DockerConfig, p *field.Path) field.ErrorList {
+func validateDocker(cfg DockerConfig, fldPath *field.Path) field.ErrorList {
 	var errs field.ErrorList
+
+	if cfg.DefaultEnabled != nil && *cfg.DefaultEnabled &&
+		strings.TrimSpace(cfg.RuntimeClass) == "" &&
+		(cfg.AllowUnsafeDefaultRuntime == nil || !*cfg.AllowUnsafeDefaultRuntime) {
+		errs = append(errs, field.Invalid(
+			fldPath.Child("defaultEnabled"),
+			true,
+			"requires docker.runtimeClass or docker.allowUnsafeDefaultRuntime",
+		))
+	}
 
 	if cfg.StorageVolumeMode != "" &&
 		cfg.StorageVolumeMode != DockerStorageVolumeModeFilesystem &&
 		cfg.StorageVolumeMode != DockerStorageVolumeModeBlock {
 		errs = append(errs, field.NotSupported(
-			p.Child("storageVolumeMode"),
+			fldPath.Child("storageVolumeMode"),
 			cfg.StorageVolumeMode,
 			[]string{DockerStorageVolumeModeFilesystem, DockerStorageVolumeModeBlock},
 		))
 	}
 
 	if cfg.DefaultStorage != nil && cfg.DefaultStorage.Sign() <= 0 {
-		errs = append(errs, field.Invalid(p.Child("defaultStorage"), cfg.DefaultStorage.String(), "must be a positive Kubernetes quantity"))
+		errs = append(errs, field.Invalid(fldPath.Child("defaultStorage"), cfg.DefaultStorage.String(), "must be a positive Kubernetes quantity"))
 	}
 
 	return errs
@@ -282,6 +292,7 @@ func cloneConfig(in ManagerConfig) ManagerConfig {
 		TemporaryWorkspaceStartTimeout: clonePtr(in.Lifecycle.TemporaryWorkspaceStartTimeout),
 		TemporaryWorkspaceCleanupDelay: clonePtr(in.Lifecycle.TemporaryWorkspaceCleanupDelay),
 	}
+	out.Docker.DefaultEnabled = clonePtr(in.Docker.DefaultEnabled)
 	out.Docker.AllowUnsafeDefaultRuntime = clonePtr(in.Docker.AllowUnsafeDefaultRuntime)
 	out.Docker.Lazy = clonePtr(in.Docker.Lazy)
 	out.Docker.DefaultStorage = cloneQuantity(in.Docker.DefaultStorage)
@@ -349,6 +360,10 @@ func mergeRuntime(dst *RuntimeConfig, src RuntimeConfig) {
 	if src.PodLevelResources != nil {
 		dst.PodLevelResources = clonePtr(src.PodLevelResources)
 	}
+
+	if src.DefaultWarmPool != "" {
+		dst.DefaultWarmPool = src.DefaultWarmPool
+	}
 }
 
 func mergeLifecycle(dst *LifecycleConfig, src LifecycleConfig) {
@@ -366,6 +381,10 @@ func mergeLifecycle(dst *LifecycleConfig, src LifecycleConfig) {
 }
 
 func mergeDocker(dst *DockerConfig, src DockerConfig) {
+	if src.DefaultEnabled != nil {
+		dst.DefaultEnabled = clonePtr(src.DefaultEnabled)
+	}
+
 	if src.RuntimeClass != "" {
 		dst.RuntimeClass = src.RuntimeClass
 	}

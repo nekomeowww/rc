@@ -110,6 +110,7 @@ type RuntimeConfig struct {
 	RCKubeImage         string `json:"rcKubeImage,omitempty"`
 	EnvToolsImage       string `json:"envToolsImage,omitempty"`
 	PodLevelResources   *bool  `json:"podLevelResources,omitempty"`
+	DefaultWarmPool     string `json:"defaultWarmPool,omitempty"`
 }
 
 // LifecycleConfig configures automatic Workspace retention deadlines.
@@ -121,6 +122,7 @@ type LifecycleConfig struct {
 
 // DockerConfig configures cluster-level Docker-in-Docker sidecar behavior.
 type DockerConfig struct {
+	DefaultEnabled            *bool               `json:"defaultEnabled,omitempty"`
 	RuntimeClass              string              `json:"runtimeClass,omitempty"`
 	AllowUnsafeDefaultRuntime *bool               `json:"allowUnsafeDefaultRuntime,omitempty"`
 	DinDImage                 string              `json:"dindImage,omitempty"`
@@ -216,6 +218,7 @@ func DefaultConfig() ManagerConfig {
 			TemporaryWorkspaceCleanupDelay: &metav1.Duration{Duration: DefaultTemporaryWorkspaceCleanupDelay},
 		},
 		Docker: DockerConfig{
+			DefaultEnabled:            new(false),
 			AllowUnsafeDefaultRuntime: new(false),
 			DinDImage:                 DefaultDockerDinDImage,
 			StorageVolumeMode:         DockerStorageVolumeModeFilesystem,

@@ -40,6 +40,10 @@ const (
 // spec.docker. Docker support is off until RuntimeClass is set (or
 // AllowUnsafeDefaultRuntime is explicitly enabled for local development).
 type DockerConfig struct {
+	// DefaultEnabled enables Docker-in-Docker automatically for Linux Workspaces
+	// and WorkspaceWarmPools that omit spec.docker. Setting spec.docker.enabled
+	// to false explicitly opts out of the cluster default.
+	DefaultEnabled bool
 	// RuntimeClass is the VM-isolated RuntimeClass (for example
 	// kata-runtime) forced onto Workspaces that enable spec.docker.
 	RuntimeClass string

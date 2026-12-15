@@ -56,6 +56,7 @@ type reconciledManagerConfig struct {
 	darwinWorkspaceRoot           string
 	lxcfsDir                      string
 	podLevelResources             bool
+	defaultWarmPool               string
 	rcKubeImage                   string
 	envToolsImage                 string
 	needyImage                    string
@@ -98,7 +99,7 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 	)
 
 	if workspace != nil {
-		evalCtx := rolloutEvalContext(workspace, cfg.Docker.RuntimeClass)
+		evalCtx := rolloutEvalContext(workspace, dockerConfigFromManagerConfig(cfg.Docker))
 		effective, decisions := cfg.ResolveForWorkspace(evalCtx)
 		cfg = effective
 		runtimeHash = effective.RuntimeConfigHash()
@@ -121,6 +122,7 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 		darwinWorkspaceRoot:           cfg.Runtime.DarwinWorkspaceRoot,
 		lxcfsDir:                      cfg.Runtime.LXCFSDir,
 		podLevelResources:             cfg.Runtime.PodLevelResources != nil && *cfg.Runtime.PodLevelResources,
+		defaultWarmPool:               cfg.Runtime.DefaultWarmPool,
 		rcKubeImage:                   cfg.Runtime.RCKubeImage,
 		envToolsImage:                 cfg.Runtime.EnvToolsImage,
 		needyImage:                    cfg.Needy.Image,
@@ -133,12 +135,12 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 	}
 }
 
-func rolloutEvalContext(workspace *workspacesv1alpha1.Workspace, dockerRuntimeClass string) managerconfig.EvalContext {
+func rolloutEvalContext(workspace *workspacesv1alpha1.Workspace, dockerCfg DockerConfig) managerconfig.EvalContext {
 	runtimeClass := ""
 	if workspace.Spec.RuntimeClassName != nil {
 		runtimeClass = *workspace.Spec.RuntimeClassName
-	} else if workspaceDockerEnabled(workspace) {
-		runtimeClass = dockerRuntimeClass
+	} else if workspaceDockerEnabled(workspace, dockerCfg) {
+		runtimeClass = dockerCfg.RuntimeClass
 	}
 
 	return managerconfig.EvalContext{
@@ -200,6 +202,10 @@ func dockerConfigFromManagerConfig(cfg managerconfig.DockerConfig) DockerConfig 
 		StorageVolumeMode: cfg.StorageVolumeMode,
 		RegistryMirror:    cfg.RegistryMirror,
 		Tolerations:       slices.Clone(cfg.Tolerations),
+	}
+
+	if cfg.DefaultEnabled != nil {
+		out.DefaultEnabled = *cfg.DefaultEnabled
 	}
 
 	if cfg.AllowUnsafeDefaultRuntime != nil {

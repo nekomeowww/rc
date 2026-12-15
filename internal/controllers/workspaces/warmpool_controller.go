@@ -320,7 +320,7 @@ func (r *WorkspaceWarmPoolReconciler) createWarmPod(
 		return fmt.Errorf("warm pool %s has no image configured", pool.Name)
 	}
 
-	dockerEnabled := pool.Spec.Docker != nil && pool.Spec.Docker.Enabled
+	dockerEnabled := warmPoolDockerEnabled(pool, cfg.docker)
 	if dockerEnabled && !cfg.docker.IsEnabled() {
 		return fmt.Errorf("warm pool %s requested docker but cluster docker is disabled", pool.Name)
 	}
@@ -535,7 +535,7 @@ func warmPoolTemplateHash(pool *workspacesv1alpha1.WorkspaceWarmPool, cfg warmPo
 		image = cfg.runnerImage
 	}
 
-	dockerEnabled := pool.Spec.Docker != nil && pool.Spec.Docker.Enabled
+	dockerEnabled := warmPoolDockerEnabled(pool, cfg.docker)
 
 	payload := struct {
 		Image             string
@@ -618,12 +618,28 @@ func randomSuffix(n int) string {
 	return hex.EncodeToString(buf)[:n]
 }
 
+func warmPoolDockerEnabled(pool *workspacesv1alpha1.WorkspaceWarmPool, dockerCfg DockerConfig) bool {
+	if pool.Spec.Docker != nil {
+		return pool.Spec.Docker.Enabled
+	}
+
+	return dockerCfg.DefaultEnabled
+}
+
+func workspaceWarmPoolName(workspace *workspacesv1alpha1.Workspace, defaultWarmPool string) string {
+	if workspace.Spec.WarmPoolRef != nil && workspace.Spec.WarmPoolRef.Name != "" {
+		return workspace.Spec.WarmPoolRef.Name
+	}
+
+	return defaultWarmPool
+}
+
 // workspaceEligibleForWarmPool reports whether workspace uses only fields
 // compatible with pre-warmed Pods; Workspaces needing custom init, DataPlane,
 // Environments, Credentials, Services, persistent Docker volumes, or custom
 // scheduling fall back to cold start.
-func workspaceEligibleForWarmPool(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) bool {
-	if workspace.Spec.WarmPoolRef == nil || workspace.Spec.WarmPoolRef.Name == "" {
+func workspaceEligibleForWarmPool(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, defaultWarmPool string) bool {
+	if workspaceWarmPoolName(workspace, defaultWarmPool) == "" {
 		return false
 	}
 
@@ -668,6 +684,7 @@ func warmPodMatchesWorkspace(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
 	desiredResources corev1.ResourceRequirements,
+	dockerCfg DockerConfig,
 ) bool {
 	if len(candidate.Spec.Containers) == 0 {
 		return false
@@ -677,7 +694,7 @@ func warmPodMatchesWorkspace(
 		return false
 	}
 
-	wantDocker := workspaceDockerEnabled(workspace)
+	wantDocker := workspaceDockerEnabled(workspace, dockerCfg)
 	hasDocker := slices.ContainsFunc(candidate.Spec.InitContainers, func(c corev1.Container) bool {
 		return c.Name == rcplatform.DockerContainerName
 	})
@@ -723,7 +740,10 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
 ) (bool, error) {
-	if !workspaceEligibleForWarmPool(workspace, resolved) {
+	mgrCfg := r.managerConfig(ctx)
+
+	poolName := workspaceWarmPoolName(workspace, mgrCfg.defaultWarmPool)
+	if !workspaceEligibleForWarmPool(workspace, resolved, mgrCfg.defaultWarmPool) {
 		return false, nil
 	}
 
@@ -746,7 +766,7 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 	err = r.APIReader.List(ctx, candidates,
 		client.InNamespace(workspace.Namespace),
 		client.MatchingLabels{
-			warmPoolNameLabel:  workspace.Spec.WarmPoolRef.Name,
+			warmPoolNameLabel:  poolName,
 			warmPoolStateLabel: warmPoolStateAvailable,
 		},
 	)
@@ -760,7 +780,7 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 			continue
 		}
 
-		if !warmPodMatchesWorkspace(&candidate, workspace, resolved, desiredResources) {
+		if !warmPodMatchesWorkspace(&candidate, workspace, resolved, desiredResources, mgrCfg.docker) {
 			continue
 		}
 
@@ -892,7 +912,7 @@ func (r *WorkspaceReconciler) finalizeWarmPodClaim(
 
 	logf.FromContext(ctx).Info("Claimed warm pool Pod for Workspace",
 		"workspace", workspace.Name,
-		"pool", workspace.Spec.WarmPoolRef.Name,
+		"pool", candidate.Labels[warmPoolNameLabel],
 		"pod", candidate.Name,
 		"homePVC", homePVCName)
 

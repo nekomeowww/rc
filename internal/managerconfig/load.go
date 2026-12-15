@@ -196,7 +196,7 @@ func validateStorageArchive(cfg StorageArchiveConfig, fldPath *field.Path) field
 
 	if cfg.Kopia != nil {
 		kp := fldPath.Child("kopia")
-		errs = append(errs, validateKopiaResources(cfg.Kopia.Resources, kp.Child("resources"))...)
+		errs = append(errs, validateResourceRequirements(cfg.Kopia.Resources, kp.Child("resources"))...)
 
 		if cfg.Kopia.ContentCacheMB != nil && *cfg.Kopia.ContentCacheMB <= 0 {
 			errs = append(errs, field.Invalid(kp.Child("contentCacheMB"), *cfg.Kopia.ContentCacheMB, "must be positive"))
@@ -220,6 +220,28 @@ func validateStorageArchive(cfg StorageArchiveConfig, fldPath *field.Path) field
 			if strings.TrimSpace(env.Name) == "" {
 				errs = append(errs, field.Required(kp.Child("extraEnvs").Index(i).Child("name"), "env var name is required"))
 			}
+		}
+	}
+
+	return errs
+}
+
+func validateResourceRequirements(res *corev1.ResourceRequirements, fldPath *field.Path) field.ErrorList {
+	if res == nil {
+		return nil
+	}
+
+	var errs field.ErrorList
+
+	for name, qty := range res.Requests {
+		if qty.Sign() <= 0 {
+			errs = append(errs, field.Invalid(fldPath.Child("requests").Key(string(name)), qty.String(), "must be positive"))
+		}
+	}
+
+	for name, qty := range res.Limits {
+		if qty.Sign() <= 0 {
+			errs = append(errs, field.Invalid(fldPath.Child("limits").Key(string(name)), qty.String(), "must be positive"))
 		}
 	}
 
@@ -281,7 +303,7 @@ func cloneConfig(in ManagerConfig) ManagerConfig {
 	if in.StorageArchive.Kopia != nil {
 		out.StorageArchive.Kopia = &KopiaConfig{
 			Image:           in.StorageArchive.Kopia.Image,
-			Resources:       cloneKopiaResources(in.StorageArchive.Kopia.Resources),
+			Resources:       cloneResourceRequirements(in.StorageArchive.Kopia.Resources),
 			ContentCacheMB:  clonePtr(in.StorageArchive.Kopia.ContentCacheMB),
 			MetadataCacheMB: clonePtr(in.StorageArchive.Kopia.MetadataCacheMB),
 			TmpfsSize:       cloneQuantity(in.StorageArchive.Kopia.TmpfsSize),
@@ -487,7 +509,7 @@ func mergeStorageArchive(dst *StorageArchiveConfig, src StorageArchiveConfig) {
 			dst.Kopia.Image = src.Kopia.Image
 		}
 
-		mergeKopiaResources(&dst.Kopia.Resources, src.Kopia.Resources)
+		mergeResourceRequirements(&dst.Kopia.Resources, src.Kopia.Resources)
 
 		if src.Kopia.ContentCacheMB != nil {
 			dst.Kopia.ContentCacheMB = clonePtr(src.Kopia.ContentCacheMB)
@@ -522,6 +544,44 @@ func cloneEnvVars(in []corev1.EnvVar) []corev1.EnvVar {
 	}
 
 	return out
+}
+
+func cloneResourceRequirements(in *corev1.ResourceRequirements) *corev1.ResourceRequirements {
+	if in == nil {
+		return nil
+	}
+
+	return in.DeepCopy()
+}
+
+func mergeResourceRequirements(dst **corev1.ResourceRequirements, src *corev1.ResourceRequirements) {
+	if src == nil {
+		return
+	}
+
+	if *dst == nil {
+		*dst = &corev1.ResourceRequirements{}
+	}
+
+	if len(src.Requests) > 0 {
+		if (*dst).Requests == nil {
+			(*dst).Requests = corev1.ResourceList{}
+		}
+
+		for k, v := range src.Requests {
+			(*dst).Requests[k] = v.DeepCopy()
+		}
+	}
+
+	if len(src.Limits) > 0 {
+		if (*dst).Limits == nil {
+			(*dst).Limits = corev1.ResourceList{}
+		}
+
+		for k, v := range src.Limits {
+			(*dst).Limits[k] = v.DeepCopy()
+		}
+	}
 }
 
 func cloneKopiaResources(in *KopiaResourceQuantities) *KopiaResourceQuantities {

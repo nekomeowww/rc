@@ -21,6 +21,7 @@ import (
 	"os"
 
 	"github.com/spf13/pflag"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacescontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
@@ -292,12 +293,30 @@ func applyExplicitArchiveEnv(envCfg workspacescontroller.StorageArchiveConfig, d
 
 	if envCfg.KopiaCPURequest != nil || envCfg.KopiaMemoryRequest != nil ||
 		envCfg.KopiaCPULimit != nil || envCfg.KopiaMemoryLimit != nil {
-		ensureKopiaConfig(dst).Resources = &managerconfig.KopiaResourceQuantities{
-			CPURequest:    envCfg.KopiaCPURequest,
-			MemoryRequest: envCfg.KopiaMemoryRequest,
-			CPULimit:      envCfg.KopiaCPULimit,
-			MemoryLimit:   envCfg.KopiaMemoryLimit,
+		res := &corev1.ResourceRequirements{}
+		if envCfg.KopiaCPURequest != nil || envCfg.KopiaMemoryRequest != nil {
+			res.Requests = corev1.ResourceList{}
+			if envCfg.KopiaCPURequest != nil {
+				res.Requests[corev1.ResourceCPU] = envCfg.KopiaCPURequest.DeepCopy()
+			}
+
+			if envCfg.KopiaMemoryRequest != nil {
+				res.Requests[corev1.ResourceMemory] = envCfg.KopiaMemoryRequest.DeepCopy()
+			}
 		}
+
+		if envCfg.KopiaCPULimit != nil || envCfg.KopiaMemoryLimit != nil {
+			res.Limits = corev1.ResourceList{}
+			if envCfg.KopiaCPULimit != nil {
+				res.Limits[corev1.ResourceCPU] = envCfg.KopiaCPULimit.DeepCopy()
+			}
+
+			if envCfg.KopiaMemoryLimit != nil {
+				res.Limits[corev1.ResourceMemory] = envCfg.KopiaMemoryLimit.DeepCopy()
+			}
+		}
+
+		ensureKopiaConfig(dst).Resources = res
 	}
 
 	if _, ok := os.LookupEnv("RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB"); ok {

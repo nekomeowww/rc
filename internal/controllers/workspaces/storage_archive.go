@@ -99,6 +99,7 @@ type StorageArchiveConfig struct {
 	KopiaMemoryRequest    *resource.Quantity
 	KopiaCPULimit         *resource.Quantity
 	KopiaMemoryLimit      *resource.Quantity
+	KopiaResources        *corev1.ResourceRequirements
 	KopiaContentCacheMB   int
 	KopiaMetadataCacheMB  int
 	KopiaTmpfsSize        *resource.Quantity

@@ -584,10 +584,12 @@ storageArchive:
       - name: KOPIA_LOG_LEVEL
         value: warning
     resources:
-      cpuRequest: 200m
-      memoryRequest: 512Mi
-      cpuLimit: "4"
-      memoryLimit: 8Gi
+      requests:
+        cpu: 200m
+        memory: 512Mi
+      limits:
+        cpu: "4"
+        memory: 8Gi
 `
 		snap, err := store.ReloadFromYAML([]byte(yamlCfg), "rv-1")
 		require.NoError(t, err)
@@ -600,7 +602,8 @@ storageArchive:
 		assert.Equal(t, 96, *snap.Config.StorageArchive.Kopia.ContentCacheMB)
 		assert.Equal(t, 256, *snap.Config.StorageArchive.Kopia.MetadataCacheMB)
 		assert.Equal(t, "2Gi", snap.Config.StorageArchive.Kopia.TmpfsSize.String())
-		assert.Equal(t, "8Gi", snap.Config.StorageArchive.Kopia.Resources.MemoryLimit.String())
+		memLim := snap.Config.StorageArchive.Kopia.Resources.Limits["memory"]
+		assert.Equal(t, "8Gi", memLim.String())
 		assert.Equal(t, []string{"--max-list-cache-duration=1m"}, snap.Config.StorageArchive.Kopia.ExtraArgs)
 		require.Len(t, snap.Config.StorageArchive.Kopia.ExtraEnvs, 1)
 		assert.Equal(t, "KOPIA_LOG_LEVEL", snap.Config.StorageArchive.Kopia.ExtraEnvs[0].Name)
@@ -632,8 +635,8 @@ storageArchive:
 			},
 			{
 				name:    "ZeroMemoryLimit",
-				yaml:    "storageArchive:\n  kopia:\n    resources:\n      memoryLimit: 0\n",
-				wantErr: "storageArchive.kopia.resources.memoryLimit",
+				yaml:    "storageArchive:\n  kopia:\n    resources:\n      limits:\n        memory: 0\n",
+				wantErr: "storageArchive.kopia.resources.limits[memory]",
 			},
 			{
 				name:    "EmptyExtraArg",

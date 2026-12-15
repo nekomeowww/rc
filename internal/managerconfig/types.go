@@ -168,16 +168,17 @@ type StorageArchiveConfig struct {
 // KopiaConfig configures Kopia-specific image, resource, cache, tmpfs, and
 // extra CLI/environment settings.
 type KopiaConfig struct {
-	Image           string                   `json:"image,omitempty"`
-	Resources       *KopiaResourceQuantities `json:"resources,omitempty"`
-	ContentCacheMB  *int                     `json:"contentCacheMB,omitempty"`  //nolint:tagliatelle // MB unit acronym casing
-	MetadataCacheMB *int                     `json:"metadataCacheMB,omitempty"` //nolint:tagliatelle // MB unit acronym casing
-	TmpfsSize       *resource.Quantity       `json:"tmpfsSize,omitempty"`
-	ExtraArgs       []string                 `json:"extraArgs,omitempty"`
-	ExtraEnvs       []corev1.EnvVar          `json:"extraEnvs,omitempty"`
+	Image           string                       `json:"image,omitempty"`
+	Resources       *corev1.ResourceRequirements `json:"resources,omitempty"`
+	ContentCacheMB  *int                         `json:"contentCacheMB,omitempty"`  //nolint:tagliatelle // MB unit acronym casing
+	MetadataCacheMB *int                         `json:"metadataCacheMB,omitempty"` //nolint:tagliatelle // MB unit acronym casing
+	TmpfsSize       *resource.Quantity           `json:"tmpfsSize,omitempty"`
+	ExtraArgs       []string                     `json:"extraArgs,omitempty"`
+	ExtraEnvs       []corev1.EnvVar              `json:"extraEnvs,omitempty"`
 }
 
 // KopiaResourceQuantities configures resource requests and limits for Kopia jobs.
+// Deprecated: use KopiaConfig.Resources (*corev1.ResourceRequirements).
 type KopiaResourceQuantities struct {
 	CPURequest    *resource.Quantity `json:"cpuRequest,omitempty"`
 	MemoryRequest *resource.Quantity `json:"memoryRequest,omitempty"`

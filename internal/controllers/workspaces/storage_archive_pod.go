@@ -222,6 +222,16 @@ func resolveArchiveContainer(
 		corev1.ResourceMemory: memLim,
 	}
 
+	if cfg.KopiaResources != nil {
+		for k, v := range cfg.KopiaResources.Requests {
+			requests[k] = v.DeepCopy()
+		}
+
+		for k, v := range cfg.KopiaResources.Limits {
+			limits[k] = v.DeepCopy()
+		}
+	}
+
 	resolved := resolvedArchiveContainer{
 		image:            image,
 		imagePullSecrets: mergeImagePullSecrets(basePullSecrets),

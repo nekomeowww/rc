@@ -182,7 +182,7 @@ require (
 	github.com/sirupsen/logrus v1.10.2 // indirect
 	github.com/skevetter/devpod v0.26.3 // indirect
 	github.com/skevetter/log v0.0.0-20260106023547-bfd26ab1367c // indirect
-	github.com/tailscale/hujson v0.0.0-20261208193648-91791f591629 // indirect
+	github.com/tailscale/hujson v0.0.0-20261214173757-8cf2fc3ee7af // indirect
 	github.com/tonistiigi/go-csvvalue v0.0.0-20240814133006-030d3b2625d0 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect

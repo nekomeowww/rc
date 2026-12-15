@@ -17,7 +17,7 @@ require (
 	github.com/samber/lo v1.53.0
 	github.com/skevetter/devpod v0.26.3
 	github.com/stretchr/testify v1.12.1
-	github.com/tailscale/hujson v0.0.0-20261208193648-91791f591629
+	github.com/tailscale/hujson v0.0.0-20261214173757-8cf2fc3ee7af
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/mod v0.44.0
 	golang.org/x/sys v0.51.0

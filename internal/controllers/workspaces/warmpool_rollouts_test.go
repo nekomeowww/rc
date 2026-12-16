@@ -180,7 +180,6 @@ func TestWorkspaceWarmPoolBlockHomeVolumeAndClaim(t *testing.T) {
 		rolloutTestRunner = "example.com/rc-runner:v1"
 	)
 
-	mountHomeName := podvolume.BlockMount{Name: rcplatform.HomeVolumeName}.ContainerName()
 	bridgeVolName := podvolume.BlockMount{Name: rcplatform.HomeVolumeName}.BridgeVolumeName()
 
 	rawCfg := []byte(`
@@ -220,164 +219,230 @@ rollouts:
 		},
 	}
 
-	pool := &workspacesv1alpha1.WorkspaceWarmPool{
-		Name:       "pool-kata-block",
-		Namespace:  testNamespace,
-		UID:        "pool-kata-block-uid",
-		Generation: 1,
-		Spec: workspacesv1alpha1.WorkspaceWarmPoolSpec{
-			Replicas:         1,
-			RuntimeClassName: ptr.To(kataRC),
-			Storage: workspacesv1alpha1.PersistentStorageSpec{
-				StorageClassName: "block-sc",
-				Size:             resource.MustParse("1Gi"),
-			},
-			Resources: res,
-		},
-	}
-
-	wsFS := &workspacesv1alpha1.Workspace{
-		Name:      "ws-kata-fs",
-		Namespace: testNamespace,
-		UID:       "ws-kata-fs-uid",
-		Spec: workspacesv1alpha1.WorkspaceSpec{
-			Image:            rolloutTestRunner,
-			RuntimeClassName: ptr.To(kataRC),
-			WarmPoolRef:      &workspacesv1alpha1.LocalReference{Name: pool.Name},
-			Storage: &workspacesv1alpha1.PersistentStorageSpec{
-				Size:       resource.MustParse("1Gi"),
-				VolumeMode: ptr.To(corev1.PersistentVolumeFilesystem),
-			},
-			Resources: res,
-		},
-	}
-
-	wsBlock := &workspacesv1alpha1.Workspace{
-		Name:      "ws-kata-block",
-		Namespace: testNamespace,
-		UID:       "ws-kata-block-uid",
-		Spec: workspacesv1alpha1.WorkspaceSpec{
-			Image:            rolloutTestRunner,
-			RuntimeClassName: ptr.To(kataRC),
-			WarmPoolRef:      &workspacesv1alpha1.LocalReference{Name: pool.Name},
-			Storage: &workspacesv1alpha1.PersistentStorageSpec{
-				Size: resource.MustParse("1Gi"),
-			},
-			Resources: res,
-		},
-	}
-
-	cli := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(pool, wsFS, wsBlock).
-		WithObjects(pool, wsFS, wsBlock).
-		Build()
-
-	poolReconciler := &WorkspaceWarmPoolReconciler{
-		Client:    cli,
-		APIReader: cli,
-		Scheme:    scheme,
-		Config:    store,
-	}
-
-	_, err = poolReconciler.Reconcile(ctx, ctrl.Request{Namespace: testNamespace, Name: pool.Name})
-	require.NoError(t, err)
-
-	pods := new(corev1.PodList)
-	require.NoError(t, cli.List(ctx, pods, client.InNamespace(testNamespace), client.MatchingLabels{
-		warmPoolNameLabel:  pool.Name,
-		warmPoolStateLabel: warmPoolStateAvailable,
-	}))
-	require.Len(t, pods.Items, 1)
-
-	warmPod := pods.Items[0].DeepCopy()
-	require.NotNil(t, warmPod.Spec.RuntimeClassName)
-	assert.Equal(t, kataRC, *warmPod.Spec.RuntimeClassName)
-	assert.False(t, podHasLXCFSMounts(warmPod), "kata warm Pod must skip lxcfs mounts")
-	assert.True(t, podHasBlockHomeVolume(warmPod), "kata warm Pod must include mount-home initContainer for Block home PVC")
-
-	var (
-		hasMountHome bool
-		hasBridgeVol bool
-	)
-
-	for _, initContainer := range warmPod.Spec.InitContainers {
-		if initContainer.Name == mountHomeName {
-			hasMountHome = true
-		}
-	}
-
-	for _, vol := range warmPod.Spec.Volumes {
-		if vol.Name == bridgeVolName {
-			hasBridgeVol = true
-		}
-	}
-
-	assert.True(t, hasMountHome, "warm Pod must have mount-home initContainer")
-	assert.True(t, hasBridgeVol, "warm Pod must have rc-mount-home bridge volume")
-
-	homePVCName := podHomeClaimName(warmPod)
-	require.NotEmpty(t, homePVCName)
-
-	homePVC := new(corev1.PersistentVolumeClaim)
-	require.NoError(t, cli.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: homePVCName}, homePVC))
-	require.NotNil(t, homePVC.Spec.VolumeMode)
-	assert.Equal(t, corev1.PersistentVolumeBlock, *homePVC.Spec.VolumeMode, "warm home PVC must use Block VolumeMode")
-
-	// Mark warm Pod Ready for claim.
-	warmPod.Status.Phase = corev1.PodRunning
-	warmPod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
-	require.NoError(t, cli.Status().Update(ctx, warmPod))
-
-	wsReconciler := &WorkspaceReconciler{
-		Client:    cli,
-		APIReader: cli,
-		Scheme:    scheme,
-		Config:    store,
-	}
-
 	platform, err := rcplatform.Resolve(rcplatform.Target{
 		OS:        corev1.Linux,
 		Placement: rcplatform.Placement{RuntimeClassName: ptr.To(kataRC)},
 	})
 	require.NoError(t, err)
 
-	// Workspace explicitly requesting Filesystem must NOT claim the Block warm Pod.
-	fsCtx := wsReconciler.withReconciledManagerConfig(ctx, wsFS)
-	fsResolved := &resolvedWorkspace{
-		runtime: platform,
-		image:   rolloutTestRunner,
-		storage: *wsFS.Spec.Storage.DeepCopy(),
+	newPool := func() *workspacesv1alpha1.WorkspaceWarmPool {
+		return &workspacesv1alpha1.WorkspaceWarmPool{
+			Name:       "pool-kata-block",
+			Namespace:  testNamespace,
+			UID:        "pool-kata-block-uid",
+			Generation: 1,
+			Spec: workspacesv1alpha1.WorkspaceWarmPoolSpec{
+				Replicas:         1,
+				RuntimeClassName: ptr.To(kataRC),
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: "block-sc",
+					Size:             resource.MustParse("1Gi"),
+				},
+				Resources: res,
+			},
+		}
 	}
-	applyHomeStorageDefaults(&fsResolved.storage, wsReconciler.managerConfig(fsCtx))
 
-	claimed, err := wsReconciler.tryClaimWarmPoolPod(fsCtx, wsFS, fsResolved)
-	require.NoError(t, err)
-	assert.False(t, claimed, "Filesystem Workspace must not claim a Block warm Pod")
+	t.Run("WarmPoolCreatesBlockHomePodAndPVC", func(t *testing.T) {
+		t.Parallel()
 
-	// Matching Kata Workspace (resolved to Block via rollouts.homeVolumeMode) claims the Block warm Pod.
-	blockCtx := wsReconciler.withReconciledManagerConfig(ctx, wsBlock)
-	blockResolved := &resolvedWorkspace{
-		runtime: platform,
-		image:   rolloutTestRunner,
-		storage: *wsBlock.Spec.Storage.DeepCopy(),
-	}
-	applyHomeStorageDefaults(&blockResolved.storage, wsReconciler.managerConfig(blockCtx))
+		pool := newPool()
+		cli := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(pool).
+			WithObjects(pool).
+			Build()
 
-	claimed, err = wsReconciler.tryClaimWarmPoolPod(blockCtx, wsBlock, blockResolved)
-	require.NoError(t, err)
-	require.True(t, claimed, "matching Block Workspace must claim the Block warm Pod")
+		poolReconciler := &WorkspaceWarmPoolReconciler{
+			Client:    cli,
+			APIReader: cli,
+			Scheme:    scheme,
+			Config:    store,
+		}
 
-	updatedWS := new(workspacesv1alpha1.Workspace)
-	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(wsBlock), updatedWS))
-	assert.Equal(t, warmPod.Name, updatedWS.Status.RuntimePodName)
-	assert.Equal(t, homePVCName, updatedWS.Status.HomeVolumeClaimName)
+		_, err := poolReconciler.Reconcile(ctx, ctrl.Request{Namespace: testNamespace, Name: pool.Name})
+		require.NoError(t, err)
 
-	adoptedPVC := new(corev1.PersistentVolumeClaim)
-	require.NoError(t, cli.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: homePVCName}, adoptedPVC))
-	assert.True(t, metav1.IsControlledBy(adoptedPVC, wsBlock))
-	require.NotNil(t, adoptedPVC.Spec.VolumeMode)
-	assert.Equal(t, corev1.PersistentVolumeBlock, *adoptedPVC.Spec.VolumeMode)
+		pods := new(corev1.PodList)
+		require.NoError(t, cli.List(ctx, pods, client.InNamespace(testNamespace), client.MatchingLabels{
+			warmPoolNameLabel:  pool.Name,
+			warmPoolStateLabel: warmPoolStateAvailable,
+		}))
+		require.Len(t, pods.Items, 1)
+
+		warmPod := pods.Items[0].DeepCopy()
+		require.NotNil(t, warmPod.Spec.RuntimeClassName)
+		assert.Equal(t, kataRC, *warmPod.Spec.RuntimeClassName)
+		assert.False(t, podHasLXCFSMounts(warmPod), "kata warm Pod must skip lxcfs mounts")
+		assert.True(t, rcplatform.PodUsesBlockHomeVolume(warmPod), "kata warm Pod must include mount-home initContainer for Block home PVC")
+
+		hasBridgeVol := false
+
+		for _, vol := range warmPod.Spec.Volumes {
+			if vol.Name == bridgeVolName {
+				hasBridgeVol = true
+			}
+		}
+
+		assert.True(t, hasBridgeVol, "warm Pod must have rc-mount-home bridge volume")
+
+		homePVCName := podHomeClaimName(warmPod)
+		require.NotEmpty(t, homePVCName)
+
+		homePVC := new(corev1.PersistentVolumeClaim)
+		require.NoError(t, cli.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: homePVCName}, homePVC))
+		require.NotNil(t, homePVC.Spec.VolumeMode)
+		assert.Equal(t, corev1.PersistentVolumeBlock, *homePVC.Spec.VolumeMode, "warm home PVC must use Block VolumeMode")
+	})
+
+	t.Run("FilesystemWorkspaceSkipsBlockWarmPod", func(t *testing.T) {
+		t.Parallel()
+
+		pool := newPool()
+		wsFS := &workspacesv1alpha1.Workspace{
+			Name:      "ws-kata-fs",
+			Namespace: testNamespace,
+			UID:       "ws-kata-fs-uid",
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:            rolloutTestRunner,
+				RuntimeClassName: ptr.To(kataRC),
+				WarmPoolRef:      &workspacesv1alpha1.LocalReference{Name: pool.Name},
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size:       resource.MustParse("1Gi"),
+					VolumeMode: ptr.To(corev1.PersistentVolumeFilesystem),
+				},
+				Resources: res,
+			},
+		}
+
+		cli := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(pool, wsFS).
+			WithObjects(pool, wsFS).
+			Build()
+
+		poolReconciler := &WorkspaceWarmPoolReconciler{
+			Client:    cli,
+			APIReader: cli,
+			Scheme:    scheme,
+			Config:    store,
+		}
+
+		_, err := poolReconciler.Reconcile(ctx, ctrl.Request{Namespace: testNamespace, Name: pool.Name})
+		require.NoError(t, err)
+
+		pods := new(corev1.PodList)
+		require.NoError(t, cli.List(ctx, pods, client.InNamespace(testNamespace), client.MatchingLabels{
+			warmPoolNameLabel:  pool.Name,
+			warmPoolStateLabel: warmPoolStateAvailable,
+		}))
+		require.Len(t, pods.Items, 1)
+
+		warmPod := pods.Items[0].DeepCopy()
+		warmPod.Status.Phase = corev1.PodRunning
+		warmPod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		require.NoError(t, cli.Status().Update(ctx, warmPod))
+
+		wsReconciler := &WorkspaceReconciler{
+			Client:    cli,
+			APIReader: cli,
+			Scheme:    scheme,
+			Config:    store,
+		}
+
+		fsCtx := wsReconciler.withReconciledManagerConfig(ctx, wsFS)
+		fsResolved := &resolvedWorkspace{
+			runtime: platform,
+			image:   rolloutTestRunner,
+			storage: *wsFS.Spec.Storage.DeepCopy(),
+		}
+		applyHomeStorageDefaults(&fsResolved.storage, wsReconciler.managerConfig(fsCtx))
+
+		claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(fsCtx, wsFS, fsResolved)
+		require.NoError(t, claimErr)
+		assert.False(t, claimed, "Filesystem Workspace must not claim a Block warm Pod")
+	})
+
+	t.Run("MatchingBlockWorkspaceClaimsBlockWarmPod", func(t *testing.T) {
+		t.Parallel()
+
+		pool := newPool()
+		wsBlock := &workspacesv1alpha1.Workspace{
+			Name:      "ws-kata-block",
+			Namespace: testNamespace,
+			UID:       "ws-kata-block-uid",
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:            rolloutTestRunner,
+				RuntimeClassName: ptr.To(kataRC),
+				WarmPoolRef:      &workspacesv1alpha1.LocalReference{Name: pool.Name},
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("1Gi"),
+				},
+				Resources: res,
+			},
+		}
+
+		cli := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(pool, wsBlock).
+			WithObjects(pool, wsBlock).
+			Build()
+
+		poolReconciler := &WorkspaceWarmPoolReconciler{
+			Client:    cli,
+			APIReader: cli,
+			Scheme:    scheme,
+			Config:    store,
+		}
+
+		_, err := poolReconciler.Reconcile(ctx, ctrl.Request{Namespace: testNamespace, Name: pool.Name})
+		require.NoError(t, err)
+
+		pods := new(corev1.PodList)
+		require.NoError(t, cli.List(ctx, pods, client.InNamespace(testNamespace), client.MatchingLabels{
+			warmPoolNameLabel:  pool.Name,
+			warmPoolStateLabel: warmPoolStateAvailable,
+		}))
+		require.Len(t, pods.Items, 1)
+
+		warmPod := pods.Items[0].DeepCopy()
+		homePVCName := podHomeClaimName(warmPod)
+		require.NotEmpty(t, homePVCName)
+
+		warmPod.Status.Phase = corev1.PodRunning
+		warmPod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		require.NoError(t, cli.Status().Update(ctx, warmPod))
+
+		wsReconciler := &WorkspaceReconciler{
+			Client:    cli,
+			APIReader: cli,
+			Scheme:    scheme,
+			Config:    store,
+		}
+
+		blockCtx := wsReconciler.withReconciledManagerConfig(ctx, wsBlock)
+		blockResolved := &resolvedWorkspace{
+			runtime: platform,
+			image:   rolloutTestRunner,
+			storage: *wsBlock.Spec.Storage.DeepCopy(),
+		}
+		applyHomeStorageDefaults(&blockResolved.storage, wsReconciler.managerConfig(blockCtx))
+
+		claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(blockCtx, wsBlock, blockResolved)
+		require.NoError(t, claimErr)
+		require.True(t, claimed, "matching Block Workspace must claim the Block warm Pod")
+
+		updatedWS := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(wsBlock), updatedWS))
+		assert.Equal(t, warmPod.Name, updatedWS.Status.RuntimePodName)
+		assert.Equal(t, homePVCName, updatedWS.Status.HomeVolumeClaimName)
+
+		adoptedPVC := new(corev1.PersistentVolumeClaim)
+		require.NoError(t, cli.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: homePVCName}, adoptedPVC))
+		assert.True(t, metav1.IsControlledBy(adoptedPVC, wsBlock))
+		require.NotNil(t, adoptedPVC.Spec.VolumeMode)
+		assert.Equal(t, corev1.PersistentVolumeBlock, *adoptedPVC.Spec.VolumeMode)
+	})
 }
 
 func TestWorkspaceWarmPoolExplicitBlockStorageAndRolloutRollover(t *testing.T) {
@@ -427,7 +492,7 @@ func TestWorkspaceWarmPoolExplicitBlockStorageAndRolloutRollover(t *testing.T) {
 			warmPoolStateLabel: warmPoolStateAvailable,
 		}))
 		require.Len(t, pods.Items, 1)
-		assert.True(t, podHasBlockHomeVolume(&pods.Items[0]))
+		assert.True(t, rcplatform.PodUsesBlockHomeVolume(&pods.Items[0]))
 
 		homePVC := new(corev1.PersistentVolumeClaim)
 		require.NoError(t, cli.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: podHomeClaimName(&pods.Items[0])}, homePVC))
@@ -496,7 +561,7 @@ rollouts:
 		}))
 		require.Len(t, pods.Items, 1)
 		oldPodName := pods.Items[0].Name
-		assert.False(t, podHasBlockHomeVolume(&pods.Items[0]))
+		assert.False(t, rcplatform.PodUsesBlockHomeVolume(&pods.Items[0]))
 
 		// Flip rollouts.homeVolumeMode from Filesystem to Block and reconcile.
 		_, err = store.ReloadFromYAML(blockCfg, "rv-2")
@@ -512,6 +577,60 @@ rollouts:
 		}))
 		require.Len(t, podsAfter.Items, 1)
 		assert.NotEqual(t, oldPodName, podsAfter.Items[0].Name, "stale Filesystem warm Pod must be recycled")
-		assert.True(t, podHasBlockHomeVolume(&podsAfter.Items[0]), "replacement warm Pod must use Block home volume")
+		assert.True(t, rcplatform.PodUsesBlockHomeVolume(&podsAfter.Items[0]), "replacement warm Pod must use Block home volume")
+	})
+}
+
+func TestWarmPoolRolloutEvalContextPrecedence(t *testing.T) {
+	t.Parallel()
+
+	dockerCfg := DockerConfig{
+		RuntimeClass:   "docker-rc",
+		DefaultEnabled: true,
+	}
+
+	t.Run("ExplicitRuntimeClassWinsOverDockerRuntimeClass", func(t *testing.T) {
+		t.Parallel()
+
+		pool := &workspacesv1alpha1.WorkspaceWarmPool{
+			Name:      "pool-explicit-rc",
+			Namespace: testNamespace,
+			UID:       "pool-explicit-rc-uid",
+			Spec: workspacesv1alpha1.WorkspaceWarmPoolSpec{
+				RuntimeClassName: ptr.To("gvisor"),
+			},
+		}
+
+		evalCtx := warmPoolRolloutEvalContext(pool, dockerCfg, "default-rc")
+		assert.Equal(t, "gvisor", evalCtx.RuntimeClass)
+	})
+
+	t.Run("DockerRuntimeClassWinsOverDefault", func(t *testing.T) {
+		t.Parallel()
+
+		pool := &workspacesv1alpha1.WorkspaceWarmPool{
+			Name:      "pool-docker-rc",
+			Namespace: testNamespace,
+			UID:       "pool-docker-rc-uid",
+		}
+
+		evalCtx := warmPoolRolloutEvalContext(pool, dockerCfg, "default-rc")
+		assert.Equal(t, "docker-rc", evalCtx.RuntimeClass)
+	})
+
+	t.Run("DefaultRuntimeClassFallback", func(t *testing.T) {
+		t.Parallel()
+
+		pool := &workspacesv1alpha1.WorkspaceWarmPool{
+			Name:      "pool-default-rc",
+			Namespace: testNamespace,
+			UID:       "pool-default-rc-uid",
+			Spec: workspacesv1alpha1.WorkspaceWarmPoolSpec{
+				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false},
+			},
+		}
+
+		evalCtx := warmPoolRolloutEvalContext(pool, dockerCfg, "default-rc")
+		assert.Equal(t, "default-rc", evalCtx.RuntimeClass)
 	})
 }

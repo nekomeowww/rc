@@ -66,6 +66,20 @@ const (
 	healthListenArgument = "--health-listen"
 )
 
+// PodUsesBlockHomeVolume reports whether pod mounts its Home PVC as a raw block
+// volume via the mount-home init sidecar.
+func PodUsesBlockHomeVolume(pod *corev1.Pod) bool {
+	if pod == nil {
+		return false
+	}
+
+	mountHomeName := podvolume.BlockMount{Name: HomeVolumeName}.ContainerName()
+
+	return slices.ContainsFunc(pod.Spec.InitContainers, func(c corev1.Container) bool {
+		return c.Name == mountHomeName
+	})
+}
+
 // rcKubeInjection returns what a Linux Pod needs to run the rc-kube of the
 // controller instead of the one in its image: an init container that copies
 // rc-kube and tini from the rc-kube image, the emptyDir it copies them to,

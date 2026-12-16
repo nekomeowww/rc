@@ -100,6 +100,7 @@ func TestWorkspacePodHomeBlockVolume(t *testing.T) {
 	assert.Empty(t, main.VolumeDevices, "main container should not receive raw block device")
 	require.NotNil(t, main.ReadinessProbe)
 	assert.Equal(t, int32(1), main.ReadinessProbe.PeriodSeconds)
+	assert.True(t, PodUsesBlockHomeVolume(pod))
 }
 
 func TestWorkspacePodFilesystemKeepsRCKubeInstallAndTmpfs(t *testing.T) {
@@ -132,4 +133,6 @@ func TestWorkspacePodFilesystemKeepsRCKubeInstallAndTmpfs(t *testing.T) {
 	assert.Equal(t, corev1.StorageMediumMemory, volumesByName[rcKubeVolumeName].EmptyDir.Medium)
 	require.NotNil(t, volumesByName[runtimeVolumeName].EmptyDir)
 	assert.Equal(t, corev1.StorageMediumMemory, volumesByName[runtimeVolumeName].EmptyDir.Medium)
+	assert.False(t, PodUsesBlockHomeVolume(pod))
+	assert.False(t, PodUsesBlockHomeVolume(nil))
 }

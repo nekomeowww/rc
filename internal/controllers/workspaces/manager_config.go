@@ -23,6 +23,7 @@ import (
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -83,13 +84,38 @@ func (r *WorkspaceReconciler) managerConfig(ctx context.Context) reconciledManag
 }
 
 func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspace *workspacesv1alpha1.Workspace) reconciledManagerConfig {
-	if r.Config == nil {
-		return r.staticManagerConfig()
+	var evalCtxFn func(DockerConfig, string) managerconfig.EvalContext
+	if workspace != nil {
+		evalCtxFn = func(dockerCfg DockerConfig, defaultRuntimeClass string) managerconfig.EvalContext {
+			return rolloutEvalContext(workspace, dockerCfg, defaultRuntimeClass)
+		}
 	}
 
-	snap := r.Config.Current()
+	return resolveManagerConfigForTarget(
+		ctx,
+		r.Config,
+		evalCtxFn,
+		r.RolloutMetrics,
+		r.StorageArchive,
+		r.staticManagerConfig,
+	)
+}
+
+func resolveManagerConfigForTarget(
+	ctx context.Context,
+	store *managerconfig.Store,
+	evalCtxFn func(dockerCfg DockerConfig, defaultRuntimeClass string) managerconfig.EvalContext,
+	rolloutMetrics *managerconfig.RolloutMetrics,
+	archiveSecrets StorageArchiveConfig,
+	fallback func() reconciledManagerConfig,
+) reconciledManagerConfig {
+	if store == nil {
+		return fallback()
+	}
+
+	snap := store.Current()
 	if snap == nil {
-		return r.staticManagerConfig()
+		return fallback()
 	}
 
 	cfg := snap.Config
@@ -101,8 +127,8 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 		wsDefaults       = cfg.Defaults.Workspace
 	)
 
-	if workspace != nil {
-		evalCtx := rolloutEvalContext(workspace, dockerConfigFromManagerConfig(cfg.Docker, cfg.Defaults.Workspace), cfg.Defaults.Workspace.RuntimeClassName)
+	if evalCtxFn != nil {
+		evalCtx := evalCtxFn(dockerConfigFromManagerConfig(cfg.Docker, cfg.Defaults.Workspace), cfg.Defaults.Workspace.RuntimeClassName)
 		effective, decisions := cfg.ResolveForWorkspace(evalCtx)
 		cfg = effective
 		runtimeHash = effective.RuntimeConfigHash()
@@ -113,7 +139,7 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 			homeVolumeMode = corev1.PersistentVolumeMode(decisions.HomeVolumeMode.Value)
 		}
 
-		decisions.RecordMetrics(ctx, r.RolloutMetrics)
+		decisions.RecordMetrics(ctx, rolloutMetrics)
 	} else if wsDefaults.Storage != nil && wsDefaults.Storage.VolumeMode != "" {
 		homeVolumeMode = corev1.PersistentVolumeMode(wsDefaults.Storage.VolumeMode)
 	}
@@ -149,30 +175,68 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 		dataPlaneSPIFFESocketDir:      cfg.DataPlane.SPIFFESocketDir,
 		dataPlanePodCertificateSigner: cfg.DataPlane.PodCertificateSigner,
 		docker:                        dockerConfigFromManagerConfig(cfg.Docker, wsDefaults),
-		storageArchive:                storageArchiveConfigFromManagerConfig(cfg.StorageArchive, r.StorageArchive),
+		storageArchive:                storageArchiveConfigFromManagerConfig(cfg.StorageArchive, archiveSecrets),
 	}
 }
 
 func rolloutEvalContext(workspace *workspacesv1alpha1.Workspace, dockerCfg DockerConfig, defaultRuntimeClass string) managerconfig.EvalContext {
+	return buildRolloutEvalContext(
+		workspace.ObjectMeta,
+		workspace.Spec.RuntimeClassName,
+		workspaceDockerEnabled(workspace, dockerCfg),
+		dockerCfg,
+		defaultRuntimeClass,
+	)
+}
+
+func warmPoolRolloutEvalContext(pool *workspacesv1alpha1.WorkspaceWarmPool, dockerCfg DockerConfig, defaultRuntimeClass string) managerconfig.EvalContext {
+	return buildRolloutEvalContext(
+		pool.ObjectMeta,
+		pool.Spec.RuntimeClassName,
+		warmPoolDockerEnabled(pool, dockerCfg),
+		dockerCfg,
+		defaultRuntimeClass,
+	)
+}
+
+func buildRolloutEvalContext(
+	meta metav1.ObjectMeta,
+	explicitRuntimeClass *string,
+	dockerEnabled bool,
+	dockerCfg DockerConfig,
+	defaultRuntimeClass string,
+) managerconfig.EvalContext {
 	var runtimeClass string
 
 	switch {
-	case workspace.Spec.RuntimeClassName != nil:
-		runtimeClass = *workspace.Spec.RuntimeClassName
-	case workspaceDockerEnabled(workspace, dockerCfg):
+	case explicitRuntimeClass != nil:
+		runtimeClass = *explicitRuntimeClass
+	case dockerEnabled:
 		runtimeClass = dockerCfg.RuntimeClass
 	default:
 		runtimeClass = defaultRuntimeClass
 	}
 
 	return managerconfig.EvalContext{
-		Namespace:    workspace.Namespace,
-		Name:         workspace.Name,
-		UID:          string(workspace.UID),
+		Namespace:    meta.Namespace,
+		Name:         meta.Name,
+		UID:          string(meta.UID),
 		RuntimeClass: runtimeClass,
-		Labels:       workspace.Labels,
-		Annotations:  workspace.Annotations,
+		Labels:       meta.Labels,
+		Annotations:  meta.Annotations,
 	}
+}
+
+func resolveHomeVolumeMode(storage *workspacesv1alpha1.PersistentStorageSpec, fallback corev1.PersistentVolumeMode) corev1.PersistentVolumeMode {
+	if storage != nil && storage.VolumeMode != nil {
+		return *storage.VolumeMode
+	}
+
+	if fallback != "" {
+		return fallback
+	}
+
+	return corev1.PersistentVolumeFilesystem
 }
 
 func marshalRolloutDecisions(decisions map[string]string) string {

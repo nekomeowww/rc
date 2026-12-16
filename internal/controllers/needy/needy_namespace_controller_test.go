@@ -318,3 +318,13 @@ func TestNeedyReplacesPrefixedSecrets(t *testing.T) {
 	assert.NotEqual(t, prefixed, value)
 	assert.True(t, needy.IsSecret(value))
 }
+
+func TestNeedyPodSecurityContextSetsFSGroupChangePolicy(t *testing.T) {
+	t.Parallel()
+
+	sc := needyPodSecurityContext(needyTestConfig(), false)
+	require.NotNil(t, sc.FSGroup)
+	require.NotNil(t, sc.FSGroupChangePolicy)
+	assert.Equal(t, needyDaemonUser, *sc.FSGroup)
+	assert.Equal(t, corev1.FSGroupChangeOnRootMismatch, *sc.FSGroupChangePolicy)
+}

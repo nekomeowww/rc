@@ -601,10 +601,11 @@ func needyEnvironment() []corev1.EnvVar {
 
 func needyPodSecurityContext(config Config, kvm bool) *corev1.PodSecurityContext {
 	security := &corev1.PodSecurityContext{
-		RunAsUser:    new(needyDaemonUser),
-		RunAsGroup:   new(needyDaemonUser),
-		RunAsNonRoot: new(true),
-		FSGroup:      new(needyDaemonUser),
+		RunAsUser:           new(needyDaemonUser),
+		RunAsGroup:          new(needyDaemonUser),
+		RunAsNonRoot:        new(true),
+		FSGroup:             new(needyDaemonUser),
+		FSGroupChangePolicy: new(corev1.FSGroupChangeOnRootMismatch),
 	}
 	if kvm && config.KVMGroup != 0 {
 		security.SupplementalGroups = []int64{config.KVMGroup}

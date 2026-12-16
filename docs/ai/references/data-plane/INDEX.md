@@ -4,4 +4,4 @@ Unified TLS/SSH multiplexing, OpenSandbox `execd` & E2B `envd` compatibility, an
 
 | Date | Document | Type | Summary |
 | --- | --- | --- | --- |
-| — | _(No notes yet; see [`docs/guides/data-plane.md`](../../../guides/data-plane.md) and [`docs/adr/0012-workspace-data-plane.md`](../../../adr/0012-workspace-data-plane.md))_ | — | — |
+| — | _(No notes yet; see [`docs/guides/operations/sandbox-gateway.md`](../../../guides/operations/sandbox-gateway.md), [`docs/guides/connect/README.md`](../../../guides/connect/README.md), and [`docs/adr/0012-workspace-data-plane.md`](../../../adr/0012-workspace-data-plane.md))_ | — | — |

@@ -18,9 +18,9 @@ with the supervisor through a local named pipe. Linux remains the API default.
 | Process cleanup | A nested Job Object per process tree; assignment precedes execution |
 | Readiness | `rc-kube.exe health`, after lifecycle initialization succeeds |
 
-The [Windows Dockerfile](../../docker/images/runner-windows/Dockerfile) supplies a
+The [Windows Dockerfile](../../../../docker/images/runner-windows/Dockerfile) supplies a
 `runner` target and a derived `codex` target. See its
-[build instructions](../../docker/images/runner-windows/README.md). These images are
+[build instructions](../../../../docker/images/runner-windows/README.md). These images are
 built separately from Linux images; build/load them on a Windows-capable runtime.
 They use the container-local administrator for development tools and credential
 symlinks, and do not request HostProcess access.
@@ -90,7 +90,7 @@ cloning an instantaneous snapshot or impose per-PVC SMB directory quotas.
 ## Create a Windows Workspace
 
 Edit the image and StorageClass in the
-[Windows sample](../../config/samples/workspaces_v1alpha1_workspace_windows.yaml),
+[Windows sample](../../../../config/samples/workspaces_v1alpha1_workspace_windows.yaml),
 then run these commands from the repository root in a POSIX shell:
 
 ```sh
@@ -146,7 +146,7 @@ ConPTY start/resize/stop, credential lifetime, PowerShell Unicode and failure
 handling, OS-aware Pod generation, and CRD OS immutability. Native runtime tests
 run on Windows; controller tests use envtest and fake Kubernetes clients.
 The normal isolated-Kind e2e suite remains separate from Windows-node smoke
-experiments. See the [historical rendering experiment](../research/windows-electron-experiment.md).
+experiments. See the [historical rendering experiment](../../../research/windows-electron-experiment.md).
 
 Application integration fixtures should live in independent repositories and
 exercise real Workspace Repository/Worktree mounts: checkout layout, dependency

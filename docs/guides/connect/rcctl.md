@@ -84,7 +84,7 @@ rcctl -n development repo sync rc
 - Existing Worktrees keep their commits and local changes.
 - Submodule update failures fail the sync by default; set `spec.submodules.failurePolicy: Continue` (or clone with `--continue-on-submodule-failure`) to keep the parent ready and report the failing path on `SubmodulesReady`.
 - Completed `RepositorySync` requests expire after 3 days by default (`spec.ttlSecondsAfterFinished`). Pass `--wait=false` to return immediately.
-- Sync waits for other parent writers, pending clones, and direct Repository mounts. See [Repository sync](../design/repository-sync.md).
+- Sync waits for other parent writers, pending clones, and direct Repository mounts. See [Repository sync](../../design/repository-sync.md).
 
 ### Create and use a Worktree
 
@@ -97,14 +97,14 @@ rcctl -n development worktree exec rc-docs -- git status --short
 - `worktree add` supports `--ref`, `--detach`, `--orphan`, `--no-checkout`, `--lock`, and `--reason`.
 - `repo clone`, `worktree add`, `env create`, and `workspace create` accept `--label key=value` (or `-l`, repeatable) to set labels on the created object. Keys under `rc.ayaka.io` are reserved.
 - `worktree exec` runs short commands in a standalone Job using the base runner image without allocating a Workspace home PVC. Use `rcctl run --rm --worktree <name> -- <cmd>` when you need Environment state, caches, credentials, persistence, or an interactive terminal.
-- New Worktrees inherit their source PVC's `StorageClass` and access modes, and default to covering both the source's requested and reported capacity. See [Worktree storage planning](../design/worktree-storage.md).
+- New Worktrees inherit their source PVC's `StorageClass` and access modes, and default to covering both the source's requested and reported capacity. See [Worktree storage planning](../../design/worktree-storage.md).
 - Delete an unmounted Worktree and its owned PVC with `rcctl -n development worktree rm rc-docs`.
 
 ## Workspaces and Environments
 
 ### Runner images
 
-The examples use `ghcr.io/nekomeowww/rc/runner:<version>`. Use the runner image of the rc release that your controller runs. On Linux, the controller injects `rc-kube` and `tini` into every Workspace and Environment Pod, so most images work as runner images. See [custom Linux images](operations.md#custom-linux-images--rc-kube-injection) for the requirements.
+The examples use `ghcr.io/nekomeowww/rc/runner:<version>`. Use the runner image of the rc release that your controller runs. On Linux, the controller injects `rc-kube` and `tini` into every Workspace and Environment Pod, so most images work as runner images. See [custom Linux images](../operations/README.md#custom-linux-images--rc-kube-injection) for the requirements.
 
 What Workspace Environments need from the image:
 
@@ -162,7 +162,7 @@ The Workspace keeps its home directory, caches, and running processes when a Wor
 
 ### Editing and committing an Environment
 
-See [Workspace Environments](environments.md) for the concepts, three end-to-end walkthroughs, and the EnvSpec reference.
+See [Workspace Environments](../environments.md) for the concepts, three end-to-end walkthroughs, and the EnvSpec reference.
 
 `rcctl env edit` opens a shell in the Environment draft. The editor Pod snapshots the files of the session when it starts: the home for a Home environment, and the prefix for a Prefix environment. `rcctl env commit` reviews what changed since then and promotes the draft with the EnvSpec it proposes from the files, not from the commands that changed them:
 
@@ -223,7 +223,7 @@ rcctl -n development workspace create dev --env ubuntu-dev --env py --env node -
 - Worktrees generated via `run --repo` are owned by the new Workspace and deleted with it. Existing Worktrees selected with `--worktree` are never deleted by Workspace cleanup.
 - Long-lived Workspaces can set `--idle-timeout=1h --delete-after-suspended=168h` (suspend compute when idle, then delete owned storage after a suspended grace period) and `--max-run-duration=8h` (hard cap per start, even while busy).
 - Resident services inside a Workspace can report activity with `rc-kube process touch` so idle suspension waits for them.
-- See [ADR 0007: Workspace lifetimes](../adr/0007-workspace-lifetimes.md) for the complete behavior matrix.
+- See [ADR 0007: Workspace lifetimes](../../adr/0007-workspace-lifetimes.md) for the complete behavior matrix.
 
 ## Processes, I/O, and file transfer
 
@@ -231,7 +231,7 @@ Put `rcctl` flags before the Workspace name in `exec`; everything after the Work
 
 - Both `run` and `exec` wait for completion and return the command's exit code by default.
 - Use `-it` for an interactive terminal, `-d` to detach, or `-i` to pipe stdin (e.g. `tar c dir | rcctl exec -i dev -- tar x`).
-- Foreground output is streamed losslessly; if more than 64 MiB is written before `rcctl` attaches, it fails fast — use `rcctl cp` for file transfers.
+- Foreground output is streamed losslessly; if more than 64 MiB is written before `rcctl` attaches, it fails fast (use `rcctl cp` for file transfers).
 - Each command creates a `WorkspaceExec` resource that expires 10 minutes after completion. The Workspace's `rc-kube` supervisor retains execution history (90 days and 15,000 entries by default, configurable via `spec.executionRetention`).
 
 ```sh

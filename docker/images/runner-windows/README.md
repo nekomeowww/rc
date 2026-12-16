@@ -2,8 +2,8 @@
 
 This directory packages rc's native Windows runtime and a derived Codex image.
 See the
-[Windows Workspace guide](../../docs/guides/windows-workspaces.md) for integration.
-See the [live experiment results](../../docs/research/windows-electron-experiment.md)
+[Windows Workspace guide](../../../docs/guides/deployment/targets/for-windows-11-cluster.md) for integration.
+See the [live experiment results](../../../docs/research/windows-electron-experiment.md)
 for what has actually passed on the Windows node.
 
 The Dockerfile's `runner` target contains the .NET Framework runtime on Windows
@@ -199,7 +199,7 @@ Application integration fixtures belong in separate repositories. They should
 exercise the actual Workspace Repository/Worktree mount path, including
 installation, filesystem operations, development processes, and cleanup. The
 current Windows Repository/Worktree mount limitation is described in the
-[Windows guide](../../docs/guides/windows-workspaces.md).
+[Windows guide](../../../docs/guides/deployment/targets/for-windows-11-cluster.md).
 
 The earlier experiment images bundled Electron and a temporary test application.
 Their recorded digests and screenshots describe those historical builds. Rebuild

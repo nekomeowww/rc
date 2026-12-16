@@ -7,30 +7,66 @@ data:
   config.yaml: |
     apiVersion: config.rc.ayaka.io/v1alpha1
     runtime:
-      runnerImage: ghcr.io/nekomeowww/rc/runner:latest
-      rcKubeImage: ghcr.io/nekomeowww/rc/rc-kube:latest
-      envToolsImage: ghcr.io/nekomeowww/rc/env-tools:latest
+      runnerImage: ghcr.io/nekomeowww/rc/runner:0.52.2
+      rcKubeImage: ghcr.io/nekomeowww/rc/rc-kube:0.52.2
+      envToolsImage: ghcr.io/nekomeowww/rc/env-tools:0.52.2
+      podLevelResources: true
+      # Omit lxcfsDir on clusters that only run Kata or gVisor nodes.
       lxcfsDir: /var/lib/lxcfs
     lifecycle:
       workspaceStartTimeout: 1h
       temporaryWorkspaceStartTimeout: 15m
       temporaryWorkspaceCleanupDelay: 5m
     docker:
-      runtimeClass: kata-runtime
+      runtimeClass: kata-clh-runtime-rs
       dindImage: docker:28-dind
       storageClass: topolvm-thin
       storageVolumeMode: block
       defaultStorage: 20Gi
       lazy: true
     storageArchive:
+      clusterName: my-cluster
+      bucket: my-workspace-archives
+      region: us-east-1
       afterSuspended: 24h
-      restoreParallel: 4
+      format: kopia
+      restoreMode: pod
+      restoreParallel: 8
+      blockArchiveImage: ghcr.io/nekomeowww/rc/block-archive:0.52.2
+      holdImage: registry.k8s.io/pause:3.10
+      kopia:
+        image: kopia/kopia:0.22.3
+        contentCacheMB: 64
+        metadataCacheMB: 128
+        tmpfsSize: 1Gi
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: "2"
+            memory: 2Gi
+    dataPlane:
+      gatewaySPIFFEID: spiffe://my-cluster.example.com/ns/rc-system/sa/rc-data-plane-gateway
+      # Required on Kubernetes >= 1.37 when combining Kata microVMs with Data Plane mTLS.
+      podCertificateSigner: spiffe.io/spire
+    defaults:
+      workspace:
+        storage:
+          storageClassName: topolvm-thin
+          volumeMode: Filesystem
+      rules:
+        - name: kata-block-defaults
+          matchRuntimeClasses: ["kata-*"]
+          workspace:
+            storage:
+              volumeMode: Block
     rollouts:
       lxcfsDir:
         default: /var/lib/lxcfs
         rules:
-          - name: skip-kata-microvm
-            matchRuntimeClasses: ["kata-*"]
+          - name: skip-microvm-and-gvisor
+            matchRuntimeClasses: ["kata-*", "gvisor"]
             value: ""
           - name: skip-opt-out-label
             when: '"rc.ayaka.io/disable-lxcfs" in labels && labels["rc.ayaka.io/disable-lxcfs"] == "true"'
@@ -38,6 +74,9 @@ data:
       homeVolumeMode:
         default: Filesystem
         rules:
+          - name: kata-virtio-blk
+            matchRuntimeClasses: ["kata-*"]
+            value: Block
           - name: canary-namespaces
             matchNamespaces: ["canary-*", "dev-*"]
             value: Block
@@ -48,15 +87,27 @@ data:
       dockerStorageVolumeMode:
         default: filesystem
         rules:
-          - name: canary-docker-block
-            matchNamespaces: ["canary-*"]
+          - name: kata-docker-block
+            matchRuntimeClasses: ["kata-*"]
             value: block
+      archiveFormat:
+        default: kopia
+        rules:
+          - name: kata-ext4-block
+            matchRuntimeClasses: ["kata-*"]
+            value: ext4-block
+      archiveRestoreMode:
+        default: pod
+        rules:
+          - name: gvisor-native-job-restore
+            matchRuntimeClasses: ["gvisor"]
+            value: job
       archiveRestoreParallel:
-        default: 4
+        default: 8
         rules:
           - name: fast-restore-canary
             matchNamespaces: ["canary-*"]
-            value: 8
+            value: 16
       archiveAfterSuspended:
         default: 24h
         rules:
@@ -65,9 +116,9 @@ data:
             value: 2h
       features:
         dockerLazy:
-          default: false
+          default: true
           rules:
-            - name: gradual-lazy-docker
-              percentage: 25
-              bucketBy: workspace.uid
-              value: true
+            - name: opt-out-eager-docker
+              matchLabels:
+                rc.ayaka.io/eager-docker: "true"
+              value: false

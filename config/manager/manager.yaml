@@ -97,13 +97,13 @@ spec:
           - name: RC_DARWIN_WORKSPACE_ROOT
             value: ""
           # Host directory where LXCFS serves its files, for example
-          # /var/lib/lxcfs. Empty disables LXCFS. See docs/guides/lxcfs.md.
+          # /var/lib/lxcfs. Empty disables LXCFS. See docs/guides/deployment/features/lxcfs.md.
           - name: RC_LXCFS_DIR
             value: ""
           # Extended resources that a Workspace's spec.gpu (rcctl --gpu,
           # --gpu-vram, --gpu-cores) requests. The defaults are HAMi's names;
           # set them to the nvidia.resourceCountName, resourceMemoryName, and
-          # resourceCoreName of your HAMi install. See docs/guides/operations.md.
+          # resourceCoreName of your HAMi install. See docs/guides/operations/README.md.
           - name: RC_GPU_RESOURCE
             value: nvidia.com/gpu
           - name: RC_GPU_MEMORY_RESOURCE

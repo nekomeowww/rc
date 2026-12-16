@@ -123,7 +123,7 @@ Run two separately evaluated probes:
 1. An explicitly Windows-scheduled disposable pod, with a compatible image, fonts, and a supervised `WinSta0\Default` launcher. Start a small real Windows Electron app and AUV on the same desktop. Check native-window pixels, renderer pixels, input, and process cleanup after pod stop. Only then try the an Electron development workload.
 2. If container rendering/input is insufficient, use a HostProcess controller and an interactive-session supervisor on the host. Validate AUV capture and Electron input there, then test stop, crash, restart, and controller-disconnection cleanup.
 
-The second route depends on an available desktop session/display. The first route specifically investigates whether the community workaround avoids that host-session requirement for this workload. Neither route has been validated end-to-end on this node. The existing rc guide still describes Linux-only Workspace bootstrap and runner images; Windows orchestration is integration work beyond merely selecting a Windows node. [Current rc support boundary](../guides/experimental-windows-11-worker.md#rc-support-boundary)
+The second route depends on an available desktop session/display. The first route specifically investigates whether the community workaround avoids that host-session requirement for this workload. Neither route has been validated end-to-end on this node. The existing rc guide still describes Linux-only Workspace bootstrap and runner images; Windows orchestration is integration work beyond merely selecting a Windows node. [Current rc support boundary](../guides/deployment/targets/for-windows-11-worker.md#rc-support-boundary)
 
 ## Search method and limits
 

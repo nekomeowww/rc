@@ -9,7 +9,7 @@ that defines an environment.
 The examples use the namespace `development`, the StorageClass
 `csi-hostpath-sc`, and the runner image `ghcr.io/nekomeowww/rc/runner:<version>`.
 Replace them with your own. Use the runner image of the rc release that your
-controller runs (see [Runner images](rcctl.md#runner-images)).
+controller runs (see [Runner images](connect/rcctl.md#runner-images)).
 
 ## Concepts
 

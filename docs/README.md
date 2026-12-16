@@ -1,80 +1,64 @@
 # rc Documentation
 
-Start with the section that matches how you use `rc`.
+`rc` runs persistent, Kubernetes-native development workspaces and agent sandboxes.
 
-## By audience
+## Where to start
 
-### Developers & CLI users
+- **Installing `rc` or setting up a local Kind cluster?** Start with [Installation](guides/installation.md) and the [Support Matrix](guides/deployment/support-matrix.md).
+- **Deploying `rc` in production (Kata, gVisor, S3 archival, warm pools, rollouts)?** Use the [Composable Deployment Hub](guides/deployment/README.md).
+- **Using Workspaces from your terminal or building reusable toolchains?** See [Using `rcctl`](guides/connect/rcctl.md) and [Workspace Environments](guides/environments.md).
+- **Connecting external agent SDKs (`e2b`, `opensandbox`)?** Read [Connect Overview](guides/connect/README.md) and [Sandbox Data Plane Gateway & SPIFFE mTLS](guides/operations/sandbox-gateway.md).
+- **Debugging a cluster or tuning performance?** Check [Doctor](doctor.md), [Operations & Custom Images](guides/operations/README.md), and [Performance & Tuning](guides/operations/performance.md).
 
-Use `rcctl` to work with Git mirrors, isolated Worktrees, persistent Workspaces, and supervised processes.
+## Architecture at a glance
 
-- [Installation](guides/installation.md) — install the operator, `rcctl`, Agent Skills, or a disposable local Kind cluster.
-- [Using rcctl](guides/rcctl.md) — credentials, repositories, worktrees, workspaces, `run` / `exec`, process management, lifetimes, and npm caching.
-- [Workspace Environments](guides/environments.md) — reusable environments defined by EnvSpecs: building, recording edit sessions, Home and Prefix environments, switching with `enva shell` / `enva run`, and the EnvSpec reference.
-- [GUI applications](guides/run-gui-applications.md) — run headless Wayland GUI applications and Computer Use workflows on Linux.
-- [Doctor](doctor.md) — read-only diagnostics for storage, runtime health, references, and deletion blockers.
-
-### Platform engineers & SDK users
-
-Build an agent sandbox platform on top of Kubernetes using `rc`'s CRDs and opt-in Workspace Data Plane.
-
-- [Workspace Data Plane (`execd` & `envd`)](guides/data-plane.md) — enable `spec.dataPlane`, deploy the mTLS Data Plane Gateway, and connect with `@alibaba-group/opensandbox` (`execd`), `e2b` (`envd`), or plain HTTP/Connect clients.
-- [Workspace runtime & lifetimes (ADR 0007)](adr/0007-workspace-lifetimes.md) — retention policies, idle suspension, and maximum run duration.
-- [Resident workspace services (ADR 0009)](adr/0009-resident-workspace-services.md) — run long-lived daemons inside a Workspace without blocking idle suspension.
-- [Terms and concepts](TERMS_AND_CONCEPTS.md) — shared vocabulary for Repositories, Worktrees, Credentials, Workspaces, Environments, Setups, and needy Actors.
-
-### Cluster operators & Kubernetes developers
-
-Deploy, secure, upgrade, and operate `rc` across Linux, Windows, and macOS worker nodes.
-
-- [Installation & cluster prerequisites](guides/installation.md) — CSI PVC cloning requirements, published container images, release manifests, and uninstall.
-- [Operations & custom images](guides/operations.md) — image upgrades, `rc-kube` / `tini` injection, custom Linux images, scheduling & Pod metadata, and API migrations.
-- [LXCFS for Linux Workspaces](guides/lxcfs.md) — expose container-scoped CPU, memory, uptime, and load metrics inside Linux Workspaces.
-- [Windows Workspaces](guides/windows-workspaces.md) — run `spec.os: windows` Workspaces with ConPTY and Job Objects.
-- [Experimental Windows 11 worker node](guides/experimental-windows-11-worker.md) — attach a Windows 11 worker to a Kubernetes cluster.
-- [macOS Workspaces](guides/darwin-workspaces.md) — run `spec.os: darwin` Workspaces on `macOS-vz-kubelet` VM Pods.
-
-### Contributors & architecture
-
-- [Contributing guide](../CONTRIBUTING.md) — Kind development loop, unit/integration/e2e test suites, code generation, and pull request checklist.
-- [Architecture Decision Records (`docs/adr/`)](adr/) — why `rc` models storage, runtimes, lifetimes, image injection, and the data plane the way it does.
-- [Design specifications (`docs/design/`)](design/) — detailed specifications for repository sync, worktree storage planning, execution history, runtime recovery, and Data Plane compatibility.
-- [AI & engineering reference index (`docs/ai/references/INDEX.md`)](ai/references/INDEX.md) — durable design notes, specs, plans, handoffs, and reproducible evidence organized by responsibility folder.
-- [Explanations (`docs/ai/explanations/`)](ai/explanations/) — walkthroughs, tutorials, and conceptual explainers.
-
-## Layout
-
-```text
-docs/
-├── README.md                 <- you are here
-├── TERMS_AND_CONCEPTS.md     <- shared vocabulary
-├── doctor.md                 <- rcctl doctor diagnostics
-├── guides/                   <- user, SDK, and operator guides
-├── adr/                      <- accepted & superseded Architecture Decision Records
-├── design/                   <- durable component design specifications
-├── research/                 <- exploratory background research notes
-├── ai/
-│   ├── references/           <- active & durable design / spec / plan / evidence notes
-│   │   ├── INDEX.md          <- responsibility-folder index
-│   │   └── <responsibility>/ <- e.g. architecture/, workspaces/, envspec/, data-plane/, cli/
-│   │       └── INDEX.md
-│   └── explanations/         <- walkthroughs, tutorials, and diagrams
-└── notes/<owner>/            <- personal drafts (do not commit by default)
+```mermaid
+flowchart LR
+  User["rcctl CLI"] -->|K8s API| Ctrl["rc-controller"]
+  SDK["E2B / OpenSandbox / SSH"] -->|HTTPS / SSH| GW["rc-data-plane-gateway"]
+  Ctrl -->|Reconciles| Pod["Workspace Pod (rc-kube + enva via ImageVolume)"]
+  GW -->|SPIFFE mTLS| Pod
+  Pod --- PVC["Persistent Home PVC (Filesystem or Block)"]
+  PVC -.->|Idle S3 Archive| S3["S3 (kopia / ext4-block)"]
 ```
 
-## Where to put what
+- **`rc-controller`**: Reconciles `rc` CRDs (`Repository`, `Worktree`, `WorkspaceEnvironment`, `Workspace`, `WorkspaceExec`, `WorkspaceWarmPool`, `Credential`).
+- **`rc-kube` & `enva`**: In-Pod process supervisor and per-shell environment switcher injected via `ImageVolume`.
+- **`rcctl`**: Developer and operator CLI over the Kubernetes API.
+- **`rc-data-plane-gateway`**: Optional SPIFFE/SPIRE mTLS ingress proxy for E2B (`envd:49983`), OpenSandbox (`execd:44772`), and SSH (`:2222`).
 
-| Document type | Location | Purpose |
-| --- | --- | --- |
-| Front door & overview | [`README.md`](../README.md) | Orientation, architecture at a glance, quick start, and links into `docs/` |
-| User & operator guides | `docs/guides/` | Task-focused setup, workflow, SDK, and operations guides |
-| Diagnostics reference | [`docs/doctor.md`](doctor.md) | `rcctl doctor` checks and status mapping |
-| Shared vocabulary | [`docs/TERMS_AND_CONCEPTS.md`](TERMS_AND_CONCEPTS.md) | Canonical domain terms and terms to avoid |
-| Architecture decisions | `docs/adr/` | Accepted and superseded design decisions with rationale |
-| Design specifications | `docs/design/` | Detailed component contracts and behavior specs |
-| Reference notes, specs, plans & evidence | `docs/ai/references/<responsibility>/YYYY-MM-DD-<slug>-<type>.md` | Durable working designs, specs, handoffs, and reproducible evidence |
-| Walkthroughs & explainers | `docs/ai/explanations/` | Tutorials, walkthroughs, and conceptual diagrams |
-| Personal drafts | `docs/notes/<owner>/` | Exploratory scratch material (do not commit unless requested) |
-| Agent skills | [`skills/`](../skills/) | Installable agent skills for `rcctl`, cluster setup, and remote access |
+## Getting Started
 
-After adding a reference note under `docs/ai/references/`, add one line to the folder's `INDEX.md` and, for a new folder, one row to [`ai/references/INDEX.md`](ai/references/INDEX.md).
+- [Installation & prerequisites](guides/installation.md): Kubernetes `>= 1.35` and `ImageVolume` compatibility, Helm and Kustomize install, `rcctl`, Agent Skills, and Kind dev clusters.
+- [Workspace Environments](guides/environments.md): Reusable Home and Prefix environments (`EnvSpec`), interactive edit and commit sessions, and per-shell switching with `enva`.
+
+## Connect to Workspaces
+
+- [Connect Overview](guides/connect/README.md): Choose between `rcctl`, E2B SDK, and OpenSandbox SDK.
+- [Using `rcctl`](guides/connect/rcctl.md): Manage repositories, worktrees, credentials, workspaces, process supervision, lifetimes, and npm caching.
+- [Connect with E2B SDK (`envd`)](guides/connect/e2b.md): Connect with the `e2b` SDK and HTTP or ConnectRPC through `rc-data-plane-gateway` (`:49983`).
+- [Connect with OpenSandbox SDK (`execd`)](guides/connect/opensandbox.md): Connect with `@alibaba-group/opensandbox` through `rc-data-plane-gateway` (`:44772`).
+
+## Deployment
+
+- [Composable Deployment Hub](guides/deployment/README.md): Five-question scoping guide, capability compatibility matrix, Helm composition, and reference value presets.
+- [Support Matrix](guides/deployment/support-matrix.md): Kubernetes and `containerd` minimums, OS and isolation runtime compatibility, and storage and archival pairings.
+- **Features**: [Runtimes & Isolation](guides/deployment/features/runtimes.md) · [Storage & S3 Archival](guides/deployment/features/storage-and-archival.md) · [Warm Pools](guides/deployment/features/warm-pools.md) · [Registries & Upgrades](guides/deployment/features/registries-and-upgrades.md) · [LXCFS (`runc`-only)](guides/deployment/features/lxcfs.md)
+- **Platform Targets**: [macOS Workspaces](guides/deployment/targets/for-macos-cluster.md) · [Windows Workspaces](guides/deployment/targets/for-windows-11-cluster.md) · [Windows 11 Worker (experimental)](guides/deployment/targets/for-windows-11-worker.md)
+
+## Use Cases
+
+- [Use Cases Index](guides/use-cases/README.md): Workload patterns built on `rc`.
+- [Run GUI Applications](guides/use-cases/run-gui-apps.md): Headless Wayland GUI apps, browsers, and Computer Use or AUV workflows on Linux.
+
+## Operations & Troubleshooting
+
+- [Operations & Custom Images](guides/operations/README.md): Operational pitfalls, image upgrades, custom Linux images (`ImageVolume`), scheduling, and GPUs.
+- [Performance & Tuning](guides/operations/performance.md): Benchmark methodology, reference latency baselines (`gVisor`, `Kata CLH`, `WorkspaceWarmPool`, S3 archival), cluster measurement, and tuning levers.
+- [Observability & Metrics](guides/operations/observability.md): `:8443/metrics` `ServiceMonitor`, OpenTelemetry (`OTEL_EXPORTER_OTLP_*`), verified metric catalog, PromQL queries, and alerting rules.
+- [`rc-manager-config` Reference](guides/operations/manager-config.md): Full `config.rc.ayaka.io/v1alpha1` schema (`runtime`, `lifecycle`, `docker`, `needy`, `storageArchive`, `gpu`, `dataPlane`, `defaults`, `rollouts`).
+- [Sandbox Data Plane Gateway & SPIFFE mTLS](guides/operations/sandbox-gateway.md): `rc-data-plane-gateway` deployment, `PodCertificateRequest` vs `csi.spiffe.io`, and troubleshooting.
+- [Progressive Rollouts](guides/operations/rollout.md): Cohort and percentage `rollouts.*`, CEL `when` rules, and canary and rollback runbook.
+- [Doctor](doctor.md): Read-only `rcctl doctor` storage, runtime, and deletion-blocker diagnostics.
+
+**Architecture & contributing**: [Terms & Concepts](TERMS_AND_CONCEPTS.md) · [ADRs](adr/) · [Design Specs](design/) · [Contributing Guide](../CONTRIBUTING.md)

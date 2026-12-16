@@ -7,10 +7,11 @@ require (
 	cel.dev/cel-go v0.33.4
 	charm.land/ssh v0.4.3
 	connectrpc.com/connect/v2 v2.2.0
+	dario.cat/mergo v1.0.2
 	github.com/KimMachineGun/automemlimit v1.0.2
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/adrg/xdg v0.5.3
-	github.com/aws/aws-sdk-go-v2 v1.50.0
+	github.com/aws/aws-sdk-go-v2 v1.51.0
 	github.com/aws/aws-sdk-go-v2/config v1.34.0
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.0
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.0
@@ -72,7 +73,6 @@ require (
 
 require (
 	cel.dev/expr v0.26.0 // indirect
-	dario.cat/mergo v1.0.2 // indirect
 	deps.dev/util/semver v0.0.0-20261210221507-d305aa4f6a17 // indirect
 	entgo.io/ent v0.14.6 // indirect
 	github.com/AlecAivazis/survey/v2 v2.3.7 // indirect
@@ -95,7 +95,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/signin v1.16.0 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sso v1.41.0 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.0 // indirect
-	github.com/aws/smithy-go v1.30.1 // indirect
+	github.com/aws/smithy-go v1.31.0 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.30.0 // indirect

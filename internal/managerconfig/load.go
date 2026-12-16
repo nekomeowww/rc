@@ -77,6 +77,7 @@ func Merge(base, overlay ManagerConfig) ManagerConfig {
 	mergeStorageArchive(&out.StorageArchive, overlay.StorageArchive)
 	mergeGPU(&out.GPU, overlay.GPU)
 	mergeDataPlane(&out.DataPlane, overlay.DataPlane)
+	mergeRuntimeProfiles(&out.RuntimeProfiles, overlay.RuntimeProfiles)
 	mergeDefaults(&out.Defaults, overlay.Defaults)
 	mergeRollouts(&out.Rollouts, overlay.Rollouts)
 
@@ -96,6 +97,8 @@ func (c ManagerConfig) Validate() field.ErrorList {
 	errs = append(errs, validateDocker(c.Docker, field.NewPath("docker"))...)
 	errs = append(errs, validateNeedy(c.Needy, field.NewPath("needy"))...)
 	errs = append(errs, validateStorageArchive(c.StorageArchive, field.NewPath("storageArchive"))...)
+	errs = append(errs, validateGPU(c.GPU, field.NewPath("gpu"))...)
+	errs = append(errs, validateRuntimeProfiles(c.RuntimeProfiles, field.NewPath("runtimeProfiles"))...)
 	errs = append(errs, c.Defaults.validate(field.NewPath("defaults"), c.Docker)...)
 	errs = append(errs, validateRollouts(c.Rollouts, field.NewPath("rollouts"))...)
 
@@ -314,6 +317,12 @@ func cloneConfig(in ManagerConfig) ManagerConfig {
 		}
 	}
 
+	if in.GPU.DRA != nil {
+		draCopy := *in.GPU.DRA
+		out.GPU.DRA = &draCopy
+	}
+
+	out.RuntimeProfiles = cloneRuntimeProfiles(in.RuntimeProfiles)
 	out.Defaults = cloneDefaults(in.Defaults)
 	out.Rollouts = cloneRollouts(in.Rollouts)
 
@@ -627,6 +636,10 @@ func mergeKopiaResources(dst **KopiaResourceQuantities, src *KopiaResourceQuanti
 }
 
 func mergeGPU(dst *GPUConfig, src GPUConfig) {
+	if src.Mode != "" {
+		dst.Mode = src.Mode
+	}
+
 	if src.Resource != "" {
 		dst.Resource = src.Resource
 	}
@@ -637,6 +650,28 @@ func mergeGPU(dst *GPUConfig, src GPUConfig) {
 
 	if src.CoresResource != "" {
 		dst.CoresResource = src.CoresResource
+	}
+
+	if src.DRA != nil {
+		if dst.DRA == nil {
+			dst.DRA = &GPUDRAConfig{}
+		}
+
+		if src.DRA.DeviceClassName != "" {
+			dst.DRA.DeviceClassName = src.DRA.DeviceClassName
+		}
+
+		if src.DRA.DriverType != "" {
+			dst.DRA.DriverType = src.DRA.DriverType
+		}
+
+		if src.DRA.MemoryCapacityKey != "" {
+			dst.DRA.MemoryCapacityKey = src.DRA.MemoryCapacityKey
+		}
+
+		if src.DRA.CoresCapacityKey != "" {
+			dst.DRA.CoresCapacityKey = src.DRA.CoresCapacityKey
+		}
 	}
 }
 

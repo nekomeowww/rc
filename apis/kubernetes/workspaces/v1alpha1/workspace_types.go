@@ -125,6 +125,11 @@ type WorkspaceGPU struct {
 	// +kubebuilder:validation:Maximum=100
 	// +optional
 	Cores int32 `json:"cores,omitempty"`
+
+	// deviceClassName overrides managerConfig.gpu.dra.deviceClassName when
+	// gpu.mode is "dra". Ignored in "extended" mode.
+	// +optional
+	DeviceClassName string `json:"deviceClassName,omitempty"`
 }
 
 // WorkspaceMount associates a stable path with a Worktree or Repository PVC.
@@ -393,12 +398,17 @@ type WorkspaceSpec struct {
 	// +optional
 	ResizePolicy []corev1.ContainerResizePolicy `json:"resizePolicy,omitempty"`
 
-	// gpu requests GPUs without naming a device plugin's resources. The
-	// controller adds each field to the runtime container's requests and
-	// limits under the extended resource name it is configured with; an entry
-	// for the same name in resources is replaced.
+	// gpu requests GPUs without naming a device plugin's resources. In
+	// "extended" mode the controller adds each field to requests/limits; in
+	// "dra" mode it provisions a Workspace-owned ResourceClaimTemplate.
 	// +optional
 	GPU *WorkspaceGPU `json:"gpu,omitempty"`
+
+	// resourceClaims attaches arbitrary Kubernetes DRA PodResourceClaims to
+	// the Workspace Pod (rc-kube, and docker sidecar when Docker is enabled).
+	// Workspaces with resourceClaims always bypass WorkspaceWarmPool.
+	// +optional
+	ResourceClaims []corev1.PodResourceClaim `json:"resourceClaims,omitempty"`
 
 	// nodeSelector constrains runtime placement.
 	// +optional

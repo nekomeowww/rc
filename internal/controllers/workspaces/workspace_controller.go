@@ -170,6 +170,12 @@ type resolvedWorkspace struct {
 	rcKubeImage string
 	// gpuResources names the extended resources that spec.gpu requests.
 	gpuResources GPUResourceNames
+	gpuMode      string
+	hostUsers    *bool
+	// DRA PodResourceClaims and container ResourceClaims resolved for this Workspace.
+	podResourceClaims       []corev1.PodResourceClaim
+	containerResourceClaims []corev1.ResourceClaim
+	activeGPUTemplateName   string
 	// envToolsImage provides the overlay tools of replayed environments on
 	// Linux, and is empty for other operating systems.
 	envToolsImage string
@@ -305,6 +311,7 @@ type WorkspaceReconciler struct {
 // +kubebuilder:rbac:groups="",resources=pods/resize,verbs=update;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=get;list;watch
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=resource.k8s.io,resources=resourceclaimtemplates,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaceexecs/status,verbs=get;list;watch;create;update;patch;delete
@@ -560,6 +567,23 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+
+	mgrCfg = r.managerConfig(ctx)
+	resolved.gpuMode = mgrCfg.gpuMode
+
+	rcName, runtimeProfile := resolveWorkspaceRuntimeProfile(workspace, mgrCfg)
+	if capReason, capMessage := validateWorkspaceRuntimeCapabilities(workspace, resolved, mgrCfg, rcName, runtimeProfile); capReason != "" {
+		return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, capReason, capMessage)
+	}
+
+	draReason, draMessage, err := r.reconcileWorkspaceDRA(ctx, workspace, resolved, mgrCfg)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if draReason != "" {
+		return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, draReason, draMessage)
 	}
 
 	dpPodCfg, dpStatus, dpReason, dpMessage, err := r.reconcileDataPlane(ctx, workspace)
@@ -1211,15 +1235,16 @@ func (r *WorkspaceReconciler) controllerPolicy(ctx context.Context) workspaceCon
 	cfg := r.managerConfig(ctx)
 
 	return workspaceControllerPolicy{
-		RunnerImage:         cfg.runnerImage,
-		WindowsRunnerImage:  cfg.windowsRunnerImage,
-		DarwinRunnerImage:   cfg.darwinRunnerImage,
-		DarwinWorkspaceRoot: cfg.darwinWorkspaceRoot,
-		LXCFSDir:            cfg.lxcfsDir,
-		PodLevelResources:   cfg.podLevelResources,
-		RCKubeImage:         cfg.rcKubeImage,
-		EnvToolsImage:       cfg.envToolsImage,
-		GPUResources:        cfg.gpuResources,
+		RunnerImage:             cfg.runnerImage,
+		WindowsRunnerImage:      cfg.windowsRunnerImage,
+		DarwinRunnerImage:       cfg.darwinRunnerImage,
+		DarwinWorkspaceRoot:     cfg.darwinWorkspaceRoot,
+		LXCFSDir:                cfg.lxcfsDir,
+		PodLevelResources:       cfg.podLevelResources,
+		RCKubeImage:             cfg.rcKubeImage,
+		EnvToolsImage:           cfg.envToolsImage,
+		DefaultRuntimeClassName: cfg.defaultRuntimeClassName,
+		GPUResources:            cfg.gpuResources,
 	}
 }
 
@@ -1696,10 +1721,13 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		HotMountRoot:    hotMountRoot,
 		TranscriptScope: "workspace/" + string(workspace.UID),
 		ServiceAccount:  resolved.serviceAccount, AutomountToken: resolved.automountSAToken,
-		Resources:         workspaceResources(workspace.Spec, resolved.gpuResources),
-		PodLevelResources: resolved.podLevelResources,
-		ResizePolicy:      workspace.Spec.ResizePolicy,
-		AdditionalVolumes: resolved.volumes, AdditionalMounts: resolved.volumeMounts,
+		Resources:               workspaceResourcesForMode(workspace.Spec, resolved.gpuResources, resolved.gpuMode),
+		PodLevelResources:       resolved.podLevelResources,
+		HostUsers:               resolved.hostUsers,
+		PodResourceClaims:       resolved.podResourceClaims,
+		ContainerResourceClaims: resolved.containerResourceClaims,
+		ResizePolicy:            workspace.Spec.ResizePolicy,
+		AdditionalVolumes:       resolved.volumes, AdditionalMounts: resolved.volumeMounts,
 		AdditionalEnv: resolved.credentialEnvironment,
 		Initializers:  initializers, BeforeStop: resolved.beforeStop,
 		PriorityClassName: workspace.Spec.PriorityClassName,
@@ -1750,7 +1778,7 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 
 		return env.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix || len(env.Status.Revisions) > 0
 	})
-	resources := workspaceResources(workspace.Spec, resolved.gpuResources)
+	resources := workspaceResourcesForMode(workspace.Spec, resolved.gpuResources, resolved.gpuMode)
 
 	// Exclude Lazy from topology hashing: toggling docker.lazy (including via
 	// progressive rollouts) is tracked via RuntimeConfigHash / Outdated=True
@@ -1804,6 +1832,9 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		LXCFSDir string `json:",omitempty"`
 		// PodLevelResources is omitted when false, keeping existing Pod hashes unchanged.
 		PodLevelResources bool `json:",omitempty"`
+		// HostUsers and PodResourceClaims are omitted when unset, keeping existing Pod hashes unchanged.
+		HostUsers         *bool                     `json:",omitempty"`
+		PodResourceClaims []corev1.PodResourceClaim `json:",omitempty"`
 		// RCKube is where a Linux runtime runs rc-kube from. It is not the
 		// rc-kube image: a controller upgrade does not replace running Pods.
 		// Adding the field replaced each idle Linux runtime once, so Pods
@@ -1836,6 +1867,8 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		Services:          resolved.services, ServiceEnvironment: resolved.serviceEnvironment,
 		LXCFSDir:          resolved.lxcfsDir,
 		PodLevelResources: resolved.podLevelResources,
+		HostUsers:         resolved.hostUsers,
+		PodResourceClaims: resolved.podResourceClaims,
 		DataPlane:         resolved.dataPlane,
 		Docker:            dockerTopology,
 		Environments:      activeEnvironments,

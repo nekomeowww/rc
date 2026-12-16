@@ -358,7 +358,23 @@ func (r *WorkspaceWarmPoolReconciler) createWarmPod(
 		return fmt.Errorf("resolve warm pool platform: %w", err)
 	}
 
-	homeBlockVolume := warmPoolHomeVolumeMode(pool, cfg) == corev1.PersistentVolumeBlock
+	profile := managerconfig.ResolveRuntimeProfile(derefString(runtimeClassName), cfg.runtimeProfiles)
+	if dockerPodCfg != nil {
+		dockerPodCfg.Unprivileged = profile.DinD == managerconfig.RuntimeDinDModeUnprivileged
+		if !profile.BlockVolumes {
+			dockerPodCfg.BlockVolume = false
+
+			if dockerPVC != nil {
+				dockerPVC.Spec.VolumeMode = nil
+			}
+		}
+	}
+
+	if !profile.LXCFS {
+		effectiveLXCFS = ""
+	}
+
+	homeBlockVolume := warmPoolHomeVolumeMode(pool, cfg) == corev1.PersistentVolumeBlock && profile.BlockVolumes
 
 	podAnnotations := map[string]string{
 		warmPoolTemplateHashAnnotation: templateHash,
@@ -386,6 +402,7 @@ func (r *WorkspaceWarmPoolReconciler) createWarmPod(
 		HomeBlockVolume:   homeBlockVolume,
 		Resources:         pool.Spec.Resources,
 		PodLevelResources: cfg.podLevelResources,
+		HostUsers:         profile.HostUsers,
 		LXCFSDir:          effectiveLXCFS,
 		RCKubeImage:       rcKubeImageOrDefault(cfg.rcKubeImage),
 		Docker:            dockerPodCfg,
@@ -502,8 +519,7 @@ func buildWarmPoolDockerPlan(
 	}
 
 	runtimeClassName := pool.Spec.RuntimeClassName
-
-	if dockerCfg.RuntimeClass != "" {
+	if runtimeClassName == nil && dockerCfg.RuntimeClass != "" {
 		rcName := dockerCfg.RuntimeClass
 		runtimeClassName = &rcName
 	}
@@ -691,7 +707,7 @@ func workspaceEligibleForWarmPool(workspace *workspacesv1alpha1.Workspace, resol
 		return false
 	}
 
-	if workspace.Spec.GPU != nil || workspace.Spec.ServiceAccountName != "" ||
+	if workspace.Spec.GPU != nil || len(workspace.Spec.ResourceClaims) > 0 || workspace.Spec.ServiceAccountName != "" ||
 		workspace.Spec.PriorityClassName != "" || len(workspace.Spec.NodeSelector) > 0 ||
 		len(workspace.Spec.Tolerations) > 0 || workspace.Spec.Affinity != nil {
 		return false
@@ -712,6 +728,16 @@ func warmPodMatchesWorkspace(
 	}
 
 	if resolved.image != "" && candidate.Spec.Containers[0].Image != resolved.image {
+		return false
+	}
+
+	// Never adopt a warm Pod whose RuntimeClass conflicts with an explicit
+	// Workspace or cluster-default RuntimeClass (for example, kata vs sysbox-runc).
+	if workspace.Spec.RuntimeClassName != nil {
+		if derefString(workspace.Spec.RuntimeClassName) != derefString(candidate.Spec.RuntimeClassName) {
+			return false
+		}
+	} else if mgrCfg.defaultRuntimeClassName != "" && mgrCfg.defaultRuntimeClassName != derefString(candidate.Spec.RuntimeClassName) {
 		return false
 	}
 

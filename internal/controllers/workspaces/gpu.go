@@ -69,6 +69,14 @@ func (names GPUResourceNames) Validate() error {
 // requests and the limits under names. Without spec.gpu it returns
 // spec.resources unchanged, so the runtime topology hash stays the same.
 func workspaceResources(spec workspacesv1alpha1.WorkspaceSpec, names GPUResourceNames) corev1.ResourceRequirements {
+	return workspaceResourcesForMode(spec, names, "")
+}
+
+func workspaceResourcesForMode(spec workspacesv1alpha1.WorkspaceSpec, names GPUResourceNames, gpuMode string) corev1.ResourceRequirements {
+	if gpuMode == "dra" {
+		return spec.Resources
+	}
+
 	gpu := spec.GPU
 	if gpu == nil {
 		return spec.Resources

@@ -19,6 +19,7 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	"github.com/nekomeowww/rc/internal/podvolume"
+	"github.com/nekomeowww/rc/pkg/k8s/corev1x"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/needy"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
@@ -254,23 +255,26 @@ type Initializer struct {
 
 // WorkspacePodIntent describes a complete long-lived Workspace runtime.
 type WorkspacePodIntent struct {
-	Metadata          metav1.ObjectMeta
-	Image, HomeClaim  string
-	ImagePullPolicy   corev1.PullPolicy
-	ImagePullSecrets  []corev1.LocalObjectReference
-	HomeHostPath      string
-	TranscriptScope   string
-	HotMountRoot      string
-	ServiceAccount    string
-	AutomountToken    bool
-	Resources         corev1.ResourceRequirements
-	PodLevelResources bool
-	ResizePolicy      []corev1.ContainerResizePolicy
-	AdditionalVolumes []corev1.Volume
-	AdditionalMounts  []corev1.VolumeMount
-	AdditionalEnv     []corev1.EnvVar
-	Initializers      []Initializer
-	BeforeStop        []lifecycle.Action
+	Metadata                metav1.ObjectMeta
+	Image, HomeClaim        string
+	ImagePullPolicy         corev1.PullPolicy
+	ImagePullSecrets        []corev1.LocalObjectReference
+	HomeHostPath            string
+	TranscriptScope         string
+	HotMountRoot            string
+	ServiceAccount          string
+	AutomountToken          bool
+	Resources               corev1.ResourceRequirements
+	PodLevelResources       bool
+	HostUsers               *bool
+	PodResourceClaims       []corev1.PodResourceClaim
+	ContainerResourceClaims []corev1.ResourceClaim
+	ResizePolicy            []corev1.ContainerResizePolicy
+	AdditionalVolumes       []corev1.Volume
+	AdditionalMounts        []corev1.VolumeMount
+	AdditionalEnv           []corev1.EnvVar
+	Initializers            []Initializer
+	BeforeStop              []lifecycle.Action
 	// PriorityClassName is set only on the long-lived Workspace runtime Pod.
 	PriorityClassName string
 	// Services reach rc-kube serve as one argument. ServiceEnvironment holds
@@ -616,7 +620,9 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 			initContainers, []corev1.Container{container}, volumes),
 	}
 	pod.Spec.PriorityClassName = intent.PriorityClassName
+
 	pod.Spec.ImagePullSecrets = slices.Clone(intent.ImagePullSecrets)
+	applyPodRuntimeExtras(pod, intent)
 
 	if runtime.os == corev1.Linux {
 		// Do not add the other Services of the namespace to the environment
@@ -637,6 +643,32 @@ func applyPodLevelResources(pod *corev1.Pod, intent WorkspacePodIntent) {
 	podRes := podresize.ResizableOnlyResources(intent.Resources)
 	if len(podRes.Requests) > 0 || len(podRes.Limits) > 0 {
 		pod.Spec.Resources = &podRes
+	}
+}
+
+func applyPodRuntimeExtras(pod *corev1.Pod, intent WorkspacePodIntent) {
+	if intent.HostUsers != nil {
+		hostUsers := *intent.HostUsers
+		pod.Spec.HostUsers = &hostUsers
+	}
+
+	if len(intent.PodResourceClaims) > 0 {
+		pod.Spec.ResourceClaims = make([]corev1.PodResourceClaim, len(intent.PodResourceClaims))
+		for i := range intent.PodResourceClaims {
+			pod.Spec.ResourceClaims[i] = *intent.PodResourceClaims[i].DeepCopy()
+		}
+	}
+
+	if len(intent.ContainerResourceClaims) > 0 {
+		for i := range pod.Spec.Containers {
+			corev1x.AttachClaims(&pod.Spec.Containers[i], intent.ContainerResourceClaims)
+		}
+
+		for i := range pod.Spec.InitContainers {
+			if pod.Spec.InitContainers[i].Name == DockerContainerName {
+				corev1x.AttachClaims(&pod.Spec.InitContainers[i], intent.ContainerResourceClaims)
+			}
+		}
 	}
 }
 
@@ -869,7 +901,9 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Po
 		[]corev1.Container{container}, volumes,
 	)}
 	pod.Spec.PriorityClassName = intent.PriorityClassName
+
 	pod.Spec.ImagePullSecrets = slices.Clone(intent.ImagePullSecrets)
+	applyPodRuntimeExtras(pod, intent)
 
 	return pod, nil
 }

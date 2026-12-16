@@ -89,16 +89,17 @@ const (
 // ManagerConfig is the structured cluster-level configuration for rc-controller-manager.
 // Secret credentials are intentionally excluded and always sourced from Secret env vars.
 type ManagerConfig struct {
-	APIVersion     string               `json:"apiVersion,omitempty"`
-	Runtime        RuntimeConfig        `json:"runtime,omitempty"`
-	Lifecycle      LifecycleConfig      `json:"lifecycle,omitempty"`
-	Docker         DockerConfig         `json:"docker,omitempty"`
-	Needy          NeedyConfig          `json:"needy,omitempty"`
-	StorageArchive StorageArchiveConfig `json:"storageArchive,omitempty"`
-	GPU            GPUConfig            `json:"gpu,omitempty"`
-	DataPlane      DataPlaneConfig      `json:"dataPlane,omitempty"`
-	Defaults       DefaultsConfig       `json:"defaults,omitempty"`
-	Rollouts       RolloutsConfig       `json:"rollouts,omitempty"`
+	APIVersion      string                            `json:"apiVersion,omitempty"`
+	Runtime         RuntimeConfig                     `json:"runtime,omitempty"`
+	Lifecycle       LifecycleConfig                   `json:"lifecycle,omitempty"`
+	Docker          DockerConfig                      `json:"docker,omitempty"`
+	Needy           NeedyConfig                       `json:"needy,omitempty"`
+	StorageArchive  StorageArchiveConfig              `json:"storageArchive,omitempty"`
+	GPU             GPUConfig                         `json:"gpu,omitempty"`
+	DataPlane       DataPlaneConfig                   `json:"dataPlane,omitempty"`
+	RuntimeProfiles map[string]RuntimeProfileOverride `json:"runtimeProfiles,omitempty"`
+	Defaults        DefaultsConfig                    `json:"defaults,omitempty"`
+	Rollouts        RolloutsConfig                    `json:"rollouts,omitempty"`
 }
 
 // RuntimeConfig configures default images and host runtime directories.
@@ -192,11 +193,13 @@ type KopiaResourceQuantities struct {
 	MemoryLimit   *resource.Quantity `json:"memoryLimit,omitempty"`
 }
 
-// GPUConfig names extended resources requested by spec.gpu.
+// GPUConfig configures extended-resource or Kubernetes DRA GPU allocation for spec.gpu.
 type GPUConfig struct {
-	Resource       string `json:"resource,omitempty"`
-	MemoryResource string `json:"memoryResource,omitempty"`
-	CoresResource  string `json:"coresResource,omitempty"`
+	Mode           string        `json:"mode,omitempty"`
+	Resource       string        `json:"resource,omitempty"`
+	MemoryResource string        `json:"memoryResource,omitempty"`
+	CoresResource  string        `json:"coresResource,omitempty"`
+	DRA            *GPUDRAConfig `json:"dra,omitempty"`
 }
 
 // DataPlaneConfig configures in-Pod mTLS Data Plane identity delivery.
@@ -251,21 +254,23 @@ func DefaultConfig() ManagerConfig {
 // Workspaces as Outdated without evicting them.
 func (c ManagerConfig) RuntimeConfigHash() string {
 	type hashInput struct {
-		Runtime   RuntimeConfig   `json:"runtime"`
-		Docker    DockerConfig    `json:"docker"`
-		DataPlane DataPlaneConfig `json:"dataPlane"`
-		GPU       GPUConfig       `json:"gpu"`
-		NeedyImg  string          `json:"needyImage"`
-		Defaults  DefaultsConfig  `json:"defaults"`
+		Runtime         RuntimeConfig                     `json:"runtime"`
+		Docker          DockerConfig                      `json:"docker"`
+		DataPlane       DataPlaneConfig                   `json:"dataPlane"`
+		GPU             GPUConfig                         `json:"gpu"`
+		NeedyImg        string                            `json:"needyImage"`
+		RuntimeProfiles map[string]RuntimeProfileOverride `json:"runtimeProfiles,omitempty"`
+		Defaults        DefaultsConfig                    `json:"defaults"`
 	}
 
 	return shortJSONHash(hashInput{
-		Runtime:   c.Runtime,
-		Docker:    c.Docker,
-		DataPlane: c.DataPlane,
-		GPU:       c.GPU,
-		NeedyImg:  c.Needy.Image,
-		Defaults:  c.Defaults,
+		Runtime:         c.Runtime,
+		Docker:          c.Docker,
+		DataPlane:       c.DataPlane,
+		GPU:             c.GPU,
+		NeedyImg:        c.Needy.Image,
+		RuntimeProfiles: c.RuntimeProfiles,
+		Defaults:        c.Defaults,
 	})
 }
 

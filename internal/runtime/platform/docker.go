@@ -55,6 +55,7 @@ type WorkspaceDockerPodConfig struct {
 	EphemeralStorage *resource.Quantity `json:",omitempty"`
 	BlockVolume      bool               `json:",omitempty"`
 	Lazy             bool               `json:",omitempty"`
+	Unprivileged     bool               `json:",omitempty"`
 }
 
 // SplitDockerResources partitions a Workspace's total CPU and memory budget
@@ -66,6 +67,7 @@ func SplitDockerResources(total corev1.ResourceRequirements) (corev1.ResourceReq
 	runtimeRes := corev1.ResourceRequirements{
 		Requests: cloneResourceList(total.Requests),
 		Limits:   cloneResourceList(total.Limits),
+		Claims:   slices.Clone(total.Claims),
 	}
 
 	var dockerRes corev1.ResourceRequirements
@@ -398,6 +400,18 @@ func dockerSidecarWiring(
 		}
 	}
 
+	dockerSecurityContext := &corev1.SecurityContext{
+		RunAsNonRoot: ptr.To(false),
+		RunAsUser:    ptr.To[int64](0),
+		RunAsGroup:   ptr.To[int64](0),
+	}
+	if !cfg.Unprivileged {
+		// NOTICE: dockerd on VM-isolated runtimes (such as Kata) requires
+		// privileged inside the guest container; user-namespace runtimes
+		// (such as Sysbox) reject privileged=true and run DinD unprivileged.
+		dockerSecurityContext.Privileged = ptr.To(true)
+	}
+
 	restartAlways := corev1.ContainerRestartPolicyAlways
 	sidecar := corev1.Container{
 		Name:          DockerContainerName,
@@ -410,22 +424,13 @@ func dockerSidecarWiring(
 				Value: "",
 			},
 		},
-		Args:          args,
-		Resources:     dockerResources,
-		ResizePolicy:  DefaultResizePolicy(resizePolicy),
-		VolumeMounts:  sidecarMounts,
-		VolumeDevices: volumeDevices,
-		StartupProbe:  startupProbe,
-		// NOTICE: dockerd requires root and privileged inside its container
-		// (overriding the Pod-level non-root AgentPodSecurityContext); the
-		// controller enforces a VM-isolated RuntimeClass (such as Kata) so
-		// privilege is confined to the guest kernel.
-		SecurityContext: &corev1.SecurityContext{
-			Privileged:   ptr.To(true),
-			RunAsNonRoot: ptr.To(false),
-			RunAsUser:    ptr.To[int64](0),
-			RunAsGroup:   ptr.To[int64](0),
-		},
+		Args:            args,
+		Resources:       dockerResources,
+		ResizePolicy:    DefaultResizePolicy(resizePolicy),
+		VolumeMounts:    sidecarMounts,
+		VolumeDevices:   volumeDevices,
+		StartupProbe:    startupProbe,
+		SecurityContext: dockerSecurityContext,
 	}
 
 	dockerEnv := []corev1.EnvVar{

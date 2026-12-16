@@ -91,12 +91,14 @@ func evalWhenExpression(prog cel.Program, expr string, ctx EvalContext) bool {
 	}
 
 	target := map[string]any{
-		"namespace":    ctx.Namespace,
-		"name":         ctx.Name,
-		"uid":          ctx.UID,
-		"runtimeClass": ctx.RuntimeClass,
-		"labels":       labels,
-		"annotations":  annotations,
+		"namespace":         ctx.Namespace,
+		"name":              ctx.Name,
+		"uid":               ctx.UID,
+		"runtimeClass":      ctx.RuntimeClass,
+		"labels":            labels,
+		"annotations":       annotations,
+		"hasGPU":            ctx.HasGPU,
+		"hasResourceClaims": ctx.HasResourceClaims,
 	}
 
 	out, _, err := prog.Eval(map[string]any{

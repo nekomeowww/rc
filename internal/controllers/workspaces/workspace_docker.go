@@ -31,6 +31,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
@@ -77,7 +78,10 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		return "", "", nil
 	}
 
-	if reason := dockerCfg.UnavailableReason(); reason != "" {
+	mgrCfg := r.managerConfig(ctx)
+	rcName, profile := resolveWorkspaceRuntimeProfile(workspace, mgrCfg)
+
+	if reason := dockerCfg.UnavailableReason(); reason != "" && profile.DinD != managerconfig.RuntimeDinDModeUnprivileged {
 		return reasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil
 	}
 
@@ -85,7 +89,9 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		return reasonDockerUnavailable, "Docker is supported only on Linux Workspaces", nil
 	}
 
-	if requestedRuntimeClass := lo.FromPtr(workspace.Spec.RuntimeClassName); dockerCfg.RuntimeClass != "" && requestedRuntimeClass != "" && requestedRuntimeClass != dockerCfg.RuntimeClass {
+	// Only reject a mismatched runtimeClassName when the requested RuntimeClass
+	// itself does not support DinD (e.g. allow sysbox-runc alongside kata-*).
+	if requestedRuntimeClass := lo.FromPtr(workspace.Spec.RuntimeClassName); dockerCfg.RuntimeClass != "" && requestedRuntimeClass != "" && requestedRuntimeClass != dockerCfg.RuntimeClass && profile.DinD != managerconfig.RuntimeDinDModeUnprivileged && profile.DinD != managerconfig.RuntimeDinDModePrivileged {
 		return reasonInvalidDockerRuntimeClass, fmt.Sprintf(
 			"Workspace spec.runtimeClassName %q conflicts with controller --docker-runtime-class %q",
 			requestedRuntimeClass,
@@ -93,7 +99,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		), nil
 	}
 
-	mergedPlacement := mergeDockerPlacement(workspace, dockerCfg)
+	mergedPlacement := mergeDockerPlacementWithProfile(workspace, dockerCfg, rcName, profile)
 
 	mergedRuntime, err := rcplatform.Resolve(rcplatform.Target{
 		OS:        resolved.runtime.OS(),
@@ -108,10 +114,12 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	// and the guest microVM already virtualizes /proc and /sys.
 	resolved.lxcfsDir = ""
 
+	useBlockVolume := dockerCfg.UseBlockVolume() && profile.BlockVolumes
 	podCfg := &rcplatform.WorkspaceDockerPodConfig{
 		Image:          dockerCfg.EffectiveDinDImage(),
 		RegistryMirror: dockerCfg.RegistryMirror,
 		Lazy:           dockerCfg.Lazy,
+		Unprivileged:   profile.DinD == managerconfig.RuntimeDinDModeUnprivileged,
 	}
 
 	switch {
@@ -130,7 +138,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	case dockerCfg.StorageClass != "":
 		if adoptedClaim := r.adoptedWarmDockerClaimName(ctx, workspace); adoptedClaim != "" {
 			podCfg.DataClaimName = adoptedClaim
-			podCfg.BlockVolume = dockerCfg.UseBlockVolume()
+			podCfg.BlockVolume = useBlockVolume
 
 			break
 		}
@@ -154,7 +162,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		}
 
 		podCfg.DataClaimName = claimName
-		podCfg.BlockVolume = dockerCfg.UseBlockVolume()
+		podCfg.BlockVolume = useBlockVolume
 	default:
 		defaultSize := dockerCfg.EffectiveDefaultStorage()
 		podCfg.EphemeralStorage = &defaultSize
@@ -166,16 +174,38 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 }
 
 func mergeDockerPlacement(workspace *workspacesv1alpha1.Workspace, cfg DockerConfig) rcplatform.Placement {
+	return mergeDockerPlacementWithProfile(workspace, cfg, "", managerconfig.RuntimeProfile{})
+}
+
+func mergeDockerPlacementWithProfile(
+	workspace *workspacesv1alpha1.Workspace,
+	cfg DockerConfig,
+	effectiveRC string,
+	profile managerconfig.RuntimeProfile,
+) rcplatform.Placement {
 	// Controller-configured --docker-node-selector wins over conflicting keys on
 	// workspace.Spec.NodeSelector (for example, overriding a default node-pool
-	// label with the cluster's VM/KVM node pool).
-	nodeSelector := make(map[string]string, len(workspace.Spec.NodeSelector)+len(cfg.NodeSelector))
+	// label with the cluster's VM/KVM node pool). When a non-default profile
+	// (such as sysbox-runc) supplies its own placement, prefer the profile's
+	// placement instead of the legacy docker.nodeSelector.
+	overlaySelector := cfg.NodeSelector
+	overlayTolerations := cfg.Tolerations
+
+	if effectiveRC != "" && effectiveRC != cfg.RuntimeClass {
+		overlaySelector = profile.NodeSelector
+		overlayTolerations = profile.Tolerations
+	} else if len(profile.NodeSelector) > 0 || len(profile.Tolerations) > 0 {
+		overlaySelector = profile.NodeSelector
+		overlayTolerations = profile.Tolerations
+	}
+
+	nodeSelector := make(map[string]string, len(workspace.Spec.NodeSelector)+len(overlaySelector))
 	maps.Copy(nodeSelector, workspace.Spec.NodeSelector)
-	maps.Copy(nodeSelector, cfg.NodeSelector)
+	maps.Copy(nodeSelector, overlaySelector)
 
-	tolerations := make([]corev1.Toleration, 0, len(cfg.Tolerations)+len(workspace.Spec.Tolerations))
+	tolerations := make([]corev1.Toleration, 0, len(overlayTolerations)+len(workspace.Spec.Tolerations))
 
-	tolerations = append(tolerations, cfg.Tolerations...)
+	tolerations = append(tolerations, overlayTolerations...)
 
 	for _, tol := range workspace.Spec.Tolerations {
 		if !slices.Contains(tolerations, tol) {
@@ -186,6 +216,9 @@ func mergeDockerPlacement(workspace *workspacesv1alpha1.Workspace, cfg DockerCon
 	var runtimeClassName *string
 
 	switch {
+	case effectiveRC != "":
+		rc := effectiveRC
+		runtimeClassName = &rc
 	case cfg.RuntimeClass != "":
 		rc := cfg.RuntimeClass
 		runtimeClassName = &rc

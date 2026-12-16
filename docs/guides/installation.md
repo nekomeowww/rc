@@ -24,10 +24,11 @@ Storage prerequisites:
 
 ## Option 1: Helm (Recommended)
 
-The `charts/rc` Helm chart installs the `rc` CRDs, RBAC, `rc-controller-manager`, `rc-manager-config`, and optional Data Plane Gateway. It includes three preset value files:
+The `charts/rc` Helm chart installs the `rc` CRDs, RBAC, `rc-controller-manager`, `rc-manager-config`, and optional Data Plane Gateway, and also includes optional community subcharts (all disabled by default: `node-feature-discovery`, `kata-deploy`, `spire`, `topolvm`, `tns-csi-driver`, and `csi-driver-nfs`). It includes four preset value files:
 
 - **`charts/rc/examples/values-kind.yaml`**: Local Kind or single-node dev (`csi-hostpath-sc`, lightweight controller resources, no S3 archive).
-- **`charts/rc/examples/values-baremetal-kata.yaml`**: Bare-metal or homelab (`kubeadm`, iSCSI or TopoLVM, and Kata CLH) with raw `Block` home and Docker PVCs, `docker.lazy: true`, `runtime.podLevelResources: true`, and no `lxcfsDir`.
+- **`charts/rc/examples/values-baremetal-kata.yaml`**: Bare-metal or homelab (`kubeadm`, iSCSI or TopoLVM, and externally managed Kata CLH) with raw `Block` home and Docker PVCs, `docker.lazy: true`, `runtime.podLevelResources: true`, and no `lxcfsDir`.
+- **`charts/rc/examples/values-baremetal-full-stack.yaml`**: Batteries-included bare-metal umbrella installing NFD, `kata-deploy` (`kata-clh-runtime-rs`), `spire` + `ClusterSPIFFEID`s + SPIRE PCR signer, and optional CSI drivers alongside `rc` in a single Helm release.
 - **`charts/rc/examples/values-eks-production.yaml`**: Managed cloud or AWS EKS with Karpenter, Kata CLH and gVisor rollouts, `ext4-block` and Kopia S3 archiving, and `PodCertificateRequest` SPIFFE mTLS.
 
 ### 1. CRD lifecycle (`crds.enabled` & `crds.keep`)
@@ -60,6 +61,9 @@ helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
   --namespace rc-system --create-namespace \
   -f charts/rc/examples/values-kind.yaml
 ```
+
+> [!NOTE]
+> The published OCI chart bundles its optional subchart dependencies automatically. When installing directly from a local Git checkout with subcharts enabled, run `make sync-helm-deps` (`helm dependency build charts/rc`) and `make sync-helm-crds` first.
 
 Wait for the controller Deployment to become Ready:
 

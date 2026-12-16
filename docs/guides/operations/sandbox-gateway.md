@@ -52,6 +52,9 @@ Use `PodCertificateRequest` on any cluster that schedules Kata CLH nodes.
 
 Install SPIRE (if not already present) and register `ClusterSPIFFEID` entries for the Gateway and Data Plane Workspace Pods.
 
+> [!TIP]
+> **Single-release Helm option**: Instead of installing SPIRE and applying `ClusterSPIFFEID` manifests manually, you can enable the bundled `spire` subchart (`spire.enabled: true`) in `charts/rc` alongside `dataPlaneGateway.enabled: true`. The chart bundles SPIRE CRDs in `charts/rc/crds/`, automatically renders both `ClusterSPIFFEID` resources, and can optionally deploy the SPIRE `PodCertificateRequest` signer via `dataPlaneGateway.spiffe.pcrSigner.enabled: true` (see `charts/rc/examples/values-baremetal-full-stack.yaml`).
+
 <details>
 <summary>SPIRE Helm install and <code>ClusterSPIFFEID</code> YAML</summary>
 

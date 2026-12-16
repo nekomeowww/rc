@@ -15,20 +15,9 @@
 
 ## Available Rollout Targets (`rollouts.*`)
 
-| Category | Flag | Value type / domain |
-| --- | --- | --- |
-| **Runtime & images** | `runnerImage` | Image reference string |
-| | `rcKubeImage` | Image reference string |
-| | `lxcfsDir` | Host directory path string (empty string `""` disables LXCFS) |
-| **Storage & Docker** | `homeVolumeMode` | `Filesystem` \| `Block` |
-| | `dockerDinDImage` | Image reference string |
-| | `dockerStorageVolumeMode` | `filesystem` \| `block` |
-| | `features.dockerLazy` | `true` \| `false` |
-| **S3 Archival** | `archiveKopiaImage` | Image reference string |
-| | `archiveFormat` | `kopia` \| `ext4-block` |
-| | `archiveRestoreMode` | `pod` \| `job` |
-| | `archiveRestoreParallel` | Positive integer |
-| | `archiveAfterSuspended` | Non-negative duration (for example `24h`) |
+- **Runtime & images**: `runnerImage` (image ref), `rcKubeImage` (image ref), `lxcfsDir` (host directory path; `""` disables LXCFS).
+- **Storage & Docker**: `homeVolumeMode` (`Filesystem` | `Block`), `dockerDinDImage` (image ref), `dockerStorageVolumeMode` (`filesystem` | `block`), `features.dockerLazy` (`true` | `false`).
+- **S3 Archival**: `archiveKopiaImage` (image ref), `archiveFormat` (`kopia` | `ext4-block`), `archiveRestoreMode` (`pod` | `job`), `archiveRestoreParallel` (positive integer), `archiveAfterSuspended` (non-negative duration, e.g. `24h`).
 
 ---
 
@@ -36,15 +25,13 @@
 
 The same rule matcher schema is shared by `rollouts.*.rules[]` and `defaults.rules[]`:
 
-| Field | Semantics |
-| --- | --- |
-| `name` *(required)* | Stable rule identifier recorded in `rc.manager.rollout.evaluations` metrics and `workspaces.rc.ayaka.io/rollouts` Pod annotations. |
-| `matchRuntimeClasses` | Glob patterns matched with `path.Match` against the effective RuntimeClass (for example `["kata-*"]`, `["gvisor"]`). |
-| `matchNamespaces` | Glob patterns matched with `path.Match` against the Workspace namespace (for example `["canary-*"]`, `["staging"]`). |
-| `matchLabels` | Exact key-value label matches on the Workspace. |
-| `matchAnnotations` | Exact key-value annotation matches on the Workspace. |
-| `when` | Optional CEL boolean expression (cost-limited to `1000`) evaluated against `workspace` / `env` maps and top-level variables `name`, `uid`, `runtimeClass`, `labels`, and `annotations`. |
-| `percentage` (`0`–`100`) & `bucketBy` | Deterministic FNV hash bucketing by `workspace.uid` (default), `workspace.name`, `namespace`, `label:<key>`, or `annotation:<key>`. |
+- **`name`** *(required)* — Stable rule identifier recorded in `rc.manager.rollout.evaluations` metrics and `workspaces.rc.ayaka.io/rollouts` Pod annotations.
+- **`matchRuntimeClasses`** — Glob patterns (`path.Match`) against the effective RuntimeClass (e.g. `["kata-*"]`, `["gvisor"]`).
+- **`matchNamespaces`** — Glob patterns (`path.Match`) against the Workspace namespace (e.g. `["canary-*"]`, `["staging"]`).
+- **`matchLabels`** — Exact key-value label matches on the Workspace.
+- **`matchAnnotations`** — Exact key-value annotation matches on the Workspace.
+- **`when`** — Optional CEL boolean expression (cost limit `1000`) with `workspace` / `env` maps and top-level `name`, `uid`, `runtimeClass`, `labels`, `annotations`.
+- **`percentage` (`0`–`100`) & `bucketBy`** — Deterministic FNV hash bucketing by `workspace.uid` (default), `workspace.name`, `namespace`, `label:<key>`, or `annotation:<key>`.
 
 ---
 

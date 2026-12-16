@@ -8,11 +8,9 @@
 
 Every `StorageClass` used with `rc` must satisfy:
 
-| Requirement | Why it is required |
-| --- | --- |
-| **`volumeBindingMode: Immediate`** | Workspace home storage must bind before the runtime Pod is created. A `WaitForFirstConsumer` StorageClass fails with `StorageReady=False` (`WaitForFirstConsumerUnsupported`). |
-| **CSI volume cloning** (`dataSource` / `dataSourceRef` of kind `PersistentVolumeClaim`) | Used for `Repository` -> `Worktree` checkouts and `WorkspaceEnvironment` -> `Workspace` clones. |
-| **`volumeMode: Block` (optional, recommended for Kata)** | Required for direct `virtio-blk` attachment and `ext4-block` S3 archiving (e.g. TopoLVM `topolvm-thin`, OpenEBS LVM, democratic-csi iSCSI). |
+- **`volumeBindingMode: Immediate`** — Workspace home storage must bind before the runtime Pod is created; a `WaitForFirstConsumer` class fails with `StorageReady=False` (`WaitForFirstConsumerUnsupported`).
+- **CSI volume cloning** (`dataSource` / `dataSourceRef` of kind `PersistentVolumeClaim`) — Required for `Repository` → `Worktree` checkouts and `WorkspaceEnvironment` → `Workspace` clones.
+- **`volumeMode: Block` (optional, recommended for Kata)** — Enables direct `virtio-blk` attachment and `ext4-block` S3 archiving (e.g. TopoLVM `topolvm-thin`, OpenEBS LVM, democratic-csi iSCSI).
 
 > [!NOTE]
 > Local Kind's default `standard` (`local-path`) StorageClass does not support PVC cloning and uses `WaitForFirstConsumer`. Run `make setup-kind` to install `csi-driver-host-path` and create `csi-hostpath-sc` for local dev.
@@ -21,10 +19,8 @@ Every `StorageClass` used with `rc` must satisfy:
 
 ## `Filesystem` vs `Block` (`virtio-blk`) PVCs
 
-| Mode | Pairs with | Home I/O path | S3 archive format | Restore scaling |
-| --- | --- | --- | --- | --- |
-| **`Block`** (`volumeMode: Block`) | Kata CLH (`kata-*`) | Direct `virtio-blk` device with native `ext4` inside the guest (no `virtio-fs` metadata overhead) | `ext4-block` (`partclone.ext4` + `zstd`) | $O(\text{allocated blocks})$, independent of inode count (fast for `node_modules`, Cargo, `.git`) |
-| **`Filesystem`** (`volumeMode: Filesystem`) | gVisor (`gvisor`), `runc`, Kind | Mounted filesystem | `kopia` (file-level incremental snapshots) | $O(\text{files + bytes})$ |
+- **`Block` (`volumeMode: Block`, Kata CLH `kata-*`)** — Attaches a direct `virtio-blk` device with native `ext4` inside the guest (no `virtio-fs` metadata overhead). Pairs with `ext4-block` (`partclone.ext4` + `zstd`) S3 archival, whose restore time scales with $O(\text{allocated blocks})$ independent of inode count (fast for `node_modules`, Cargo, `.git`).
+- **`Filesystem` (`volumeMode: Filesystem`, `gvisor` / `runc` / Kind)** — Standard mounted filesystem. Pairs with `kopia` file-level incremental S3 snapshots, whose restore time scales with $O(\text{files + bytes})$.
 
 ### TopoLVM Operational Invariants
 

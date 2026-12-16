@@ -8,12 +8,10 @@ For cohort-targeted and percentage-based progressive rollouts (`rollouts.*`), se
 
 ## What It Accelerates (and What It Does Not)
 
-| Scenario | Accelerated by `WorkspaceWarmPool`? | Notes |
-| --- | :---: | --- |
-| **Fresh Workspace creation** (new `Workspace` claiming a warm slot) | Yes (`< 1s`) | Adopts a pre-booted Linux Pod (including Kata CLH microVMs) and pre-provisioned Home PVC. |
-| **Waking an existing `WarmSuspended` or `Archived` Workspace** | No | Suspended Workspaces already own their Home PVC (or S3 archive) and must re-attach or restore it on wake. |
-| **`Block` (`virtio-blk`) and `Filesystem` PVCs** | Yes | Supports both `volumeMode: Block` and `volumeMode: Filesystem`, optional `docker.enabled: true`, and `rc-manager-config` `rollouts`. |
-| **Workspaces with `spec.dataPlane.enabled: true`** | No (falls back to cold start) | Per-Workspace SPIFFE IDs (`spiffe://<trust-domain>/ns/<ns>/ws/<name>`) cannot be pre-minted before claim; incompatible Workspaces fall back to cold creation automatically. |
+- **Fresh Workspace creation — Yes (`< 1s`)**: A new `Workspace` claims a pre-booted Linux Pod (including Kata CLH microVMs) and pre-provisioned Home PVC.
+- **Both `Block` (`virtio-blk`) and `Filesystem` PVCs — Yes**: Supports `volumeMode: Block` and `Filesystem`, optional `docker.enabled: true`, and `rc-manager-config` `rollouts`.
+- **Waking `WarmSuspended` or `Archived` Workspaces — No**: Suspended Workspaces already own their Home PVC (or S3 archive) and must re-attach or restore it on wake.
+- **Workspaces with `spec.dataPlane.enabled: true` — No (cold fallback)**: Per-Workspace SPIFFE IDs (`spiffe://<trust-domain>/ns/<ns>/ws/<name>`) cannot be pre-minted before claim, so these Workspaces fall back to cold creation automatically.
 
 ## Key Tradeoffs & Constraints
 

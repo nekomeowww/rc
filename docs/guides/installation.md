@@ -6,15 +6,13 @@ For atomic, composable deployment guides (runtimes, storage & S3 archival, Data 
 
 ## Prerequisites & compatibility matrix
 
-| Requirement | Minimum version / capability | Why it is required |
-| --- | --- | --- |
-| **Kubernetes** | `>= 1.35` | `rc` `v0.52.2+` injects `rc-kube` and `tini` into every Linux Workspace Pod unconditionally via Kubernetes `ImageVolume` (KEP-4639) — there is no `rc-kube-install` initContainer fallback. `WorkspaceEnvironment` builds also mount `env-tools` via `ImageVolume` with `subPath`. |
-| **Container runtime** | `containerd >= 2.1` (or CRI-O with `ImageVolume` support) | Required for `ImageVolume` mounts on Linux worker nodes. |
-| **Kubernetes (Kata + Data Plane)** | `>= 1.37` (or `PodCertificateRequest` + `ClusterTrustBundle` feature gates enabled) | Required when combining **Kata microVMs** with **Data Plane SPIFFE mTLS** (`dataPlane.podCertificateSigner`). Host-side `spire-agent.sock` Unix domain sockets cannot cross `virtio-fs` into a Kata guest. |
-| **CSI StorageClass (Worktrees & Envs)** | CSI volume cloning (`dataSource` / `dataSourceRef` of kind `PersistentVolumeClaim`) | Used for `Repository` → `Worktree` checkouts and `WorkspaceEnvironment` → `Workspace` clones. |
-| **Volume binding mode** | `volumeBindingMode: Immediate` | Workspace home storage must bind before the runtime Pod is created. A `WaitForFirstConsumer` class reports `StorageReady=False` (`WaitForFirstConsumerUnsupported`). |
-| **Raw `Block` PVCs (optional, recommended for Kata)** | CSI driver supporting `volumeMode: Block` (e.g., TopoLVM, OpenEBS LVM, democratic-csi iSCSI) | Enables direct `virtio-blk` attachment for Kata home and Docker volumes, avoiding `virtio-fs` overhead and enabling fast `ext4-block` S3 archiving. |
-| **Linux Worktree hot-mount (default)** | Privileged mount helper + `hostPath` bind mounts | Allows attaching Worktrees to a running Linux Workspace without restarting the Pod. |
+See the full [Support Matrix](deployment/support-matrix.md) for OS, isolation runtime, and storage pairings. Every Linux cluster running `rc` `v0.52.2+` needs:
+
+- **Kubernetes `>= 1.35` & `containerd >= 2.1`** (or CRI-O with `ImageVolume`) — `rc-kube`, `tini`, and `env-tools` are injected unconditionally via Kubernetes `ImageVolume` (KEP-4639); there is no `rc-kube-install` initContainer fallback.
+- **Kubernetes `>= 1.37`** (or `PodCertificateRequest` + `ClusterTrustBundle` feature gates) — Required only when combining **Kata microVMs** with **Data Plane SPIFFE mTLS** (`dataPlane.podCertificateSigner`), since host `spire-agent.sock` Unix sockets cannot cross `virtio-fs`.
+- **CSI `StorageClass` with `volumeBindingMode: Immediate` and PVC cloning** — Home storage must bind before the runtime Pod starts (`WaitForFirstConsumer` reports `StorageReady=False` / `WaitForFirstConsumerUnsupported`); CSI cloning (`dataSource`/`dataSourceRef`) backs `Worktree` and `WorkspaceEnvironment` clones.
+- **Raw `Block` PVCs (optional, recommended for Kata)** — A CSI driver supporting `volumeMode: Block` (TopoLVM, OpenEBS LVM, democratic-csi iSCSI) enables direct `virtio-blk` attachment and fast `ext4-block` S3 archiving.
+- **Linux Worktree hot-mount (default)** — Uses a privileged mount helper and `hostPath` bind mounts to attach Worktrees to a running Linux Workspace without restarting the Pod.
 
 > [!NOTE]
 > The default `local-path` StorageClass in a standard Kind cluster does not support PVC cloning and uses `WaitForFirstConsumer`. Use `make setup-kind` (see [Try locally with Kind](#try-locally-with-kind)) for local development.
@@ -23,11 +21,9 @@ For atomic, composable deployment guides (runtimes, storage & S3 archival, Data 
 
 The `charts/rc` Helm chart installs the `rc` CRDs, RBAC, `rc-controller-manager`, `rc-manager-config`, and optional Data Plane Gateway, and ships three out-of-the-box (OOTB) preset value files:
 
-| Preset file | Target environment | Highlights |
-| --- | --- | --- |
-| `charts/rc/examples/values-kind.yaml` | Local Kind / single-node dev | `csi-hostpath-sc` default StorageClass, lightweight controller resources, no S3 archive |
-| `charts/rc/examples/values-baremetal-kata.yaml` | Bare-metal / homelab (`kubeadm` + iSCSI/TopoLVM + Kata CLH) | `Block` home & Docker PVCs, `docker.lazy: true`, `runtime.podLevelResources: true`, no `lxcfsDir` |
-| `charts/rc/examples/values-eks-production.yaml` | Managed Cloud / AWS EKS | Karpenter + Kata CLH + gVisor rollouts, `ext4-block` + Kopia S3 archiving, `PodCertificateRequest` SPIFFE mTLS |
+- **`charts/rc/examples/values-kind.yaml`** — Local Kind / single-node dev (`csi-hostpath-sc`, lightweight controller resources, no S3 archive).
+- **`charts/rc/examples/values-baremetal-kata.yaml`** — Bare-metal / homelab (`kubeadm` + iSCSI/TopoLVM + Kata CLH): raw `Block` home & Docker PVCs, `docker.lazy: true`, `runtime.podLevelResources: true`, no `lxcfsDir`.
+- **`charts/rc/examples/values-eks-production.yaml`** — Managed Cloud / AWS EKS: Karpenter + Kata CLH + gVisor rollouts, `ext4-block` + Kopia S3 archiving, `PodCertificateRequest` SPIFFE mTLS.
 
 ### 1. CRD lifecycle (`crds.enabled` & `crds.keep`)
 
@@ -112,15 +108,13 @@ kubectl rollout status deployment/rc-controller-manager -n rc-system
 
 Each stable release publishes matching versions of these public images under `ghcr.io/nekomeowww/rc/`:
 
-| Image | Platforms | Role |
-| --- | --- | --- |
-| `ghcr.io/nekomeowww/rc/controller` | `linux/amd64`, `linux/arm64` | Kubernetes controller manager and `data-plane-gateway` binary |
-| `ghcr.io/nekomeowww/rc/rc-kube` | `linux/amd64`, `linux/arm64` | Injected Linux process supervisor and `tini` (mounted via `ImageVolume`) |
-| `ghcr.io/nekomeowww/rc/env-tools` | `linux/amd64`, `linux/arm64` | Read-only build tools (`pixi`, `proto`, `mise`, CA bundle) mounted via `ImageVolume` at `/opt/rc/env-tools` |
-| `ghcr.io/nekomeowww/rc/block-archive` | `linux/amd64`, `linux/arm64` | `partclone.ext4` + `zstd` block archiver/restorer for raw `Block` PVCs (`ext4-block` format) |
-| `ghcr.io/nekomeowww/rc/runner` | `linux/amd64`, `linux/arm64` | Default Linux Workspace runner |
-| `ghcr.io/nekomeowww/rc/runner-wayland` | `linux/amd64` | Headless Wayland GUI + Computer Use Linux runner |
-| `ghcr.io/nekomeowww/rc/runner-windows` | `windows/amd64` | Experimental Windows Workspace runner (select via `spec.image` or `runtime.windowsRunnerImage`) |
+- **`controller`** (`linux/amd64`, `linux/arm64`) — Kubernetes controller manager and `data-plane-gateway` binary.
+- **`rc-kube`** (`linux/amd64`, `linux/arm64`) — Injected Linux process supervisor and `tini` (mounted via `ImageVolume`).
+- **`env-tools`** (`linux/amd64`, `linux/arm64`) — Read-only build tools (`pixi`, `proto`, `mise`, CA bundle) mounted via `ImageVolume` at `/opt/rc/env-tools`.
+- **`block-archive`** (`linux/amd64`, `linux/arm64`) — `partclone.ext4` + `zstd` block archiver/restorer for raw `Block` PVCs (`ext4-block` format).
+- **`runner`** (`linux/amd64`, `linux/arm64`) — Default Linux Workspace runner.
+- **`runner-wayland`** (`linux/amd64`) — Headless Wayland GUI + Computer Use Linux runner.
+- **`runner-windows`** (`windows/amd64`) — Experimental Windows Workspace runner (select via `spec.image` or `runtime.windowsRunnerImage`).
 
 Releases also publish derived CLI images under the same namespace (`openai-codex-cli`, `claude-code`, and `agy` for Linux `amd64`/`arm64`, and `openai-codex-cli-windows` for Windows `amd64`) tagged with `rc-<rc-version>`, `<tool-version>-rc.<rc-version>`, and `latest`.
 

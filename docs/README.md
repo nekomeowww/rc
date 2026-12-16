@@ -4,13 +4,11 @@
 
 ## What's inside `rc`
 
-| Component | Role | How you interact with it |
-| --- | --- | --- |
-| **`rc-controller`** | Reconciles `Repository`, `Worktree`, `WorkspaceEnvironment`, `Workspace`, `WorkspaceExec`, `WorkspaceWarmPool`, and `Credential` CRDs | Helm (`charts/rc`), `rc-manager-config`, Kubernetes API |
-| **`rc-kube`** | In-Pod process supervisor, transcript store, and runtime server injected into Linux Pods via `ImageVolume` | Managed automatically inside every Workspace Pod |
-| **`rcctl`** | Developer and operator CLI for repos, worktrees, environments, workspaces, credentials, file copy, and diagnostics | `rcctl exec`, `ps`, `attach`, `cp`, `env`, `doctor` |
-| **`rc-data-plane-gateway`** *(internal pkg/metrics: `datad` / `rc.datad.*`)* | Optional SPIFFE/SPIRE mTLS ingress proxy exposing per-Workspace HTTP/ConnectRPC/WebSocket/SSH without Pod exec | E2B SDK (`envd:49983`), OpenSandbox SDK (`execd:44772`), SSH (`:2222`) |
-| **`WorkspaceEnvironment` & `enva`** | Versioned Home/Prefix toolchains (`EnvSpec`) and the in-Workspace `enva` CLI (symlinked next to `rc-kube`, replacing legacy `rc-env`) | `rcctl env build/edit/commit` · inside Pods: `enva list/shell/run` |
+- **`rc-controller`** — Reconciles `Repository`, `Worktree`, `WorkspaceEnvironment`, `Workspace`, `WorkspaceExec`, `WorkspaceWarmPool`, and `Credential` CRDs; configured via Helm (`charts/rc`) and `rc-manager-config`.
+- **`rc-kube`** — In-Pod process supervisor, transcript store, and runtime server injected automatically into every Linux Workspace Pod via `ImageVolume`.
+- **`rcctl`** — Developer and operator CLI (`exec`, `ps`, `attach`, `cp`, `env`, `doctor`) for repos, worktrees, environments, workspaces, credentials, and diagnostics.
+- **`rc-data-plane-gateway`** *(internal pkg/metrics: `datad` / `rc.datad.*`)* — Optional SPIFFE/SPIRE mTLS ingress proxy exposing per-Workspace E2B (`envd:49983`), OpenSandbox (`execd:44772`), and SSH (`:2222`) endpoints without Pod `exec`.
+- **`WorkspaceEnvironment` & `enva`** — Versioned Home/Prefix toolchains (`EnvSpec`, managed via `rcctl env build/edit/commit`) and the in-Workspace `enva` CLI (`enva list/shell/run`, symlinked next to `rc-kube`, replacing legacy `rc-env`).
 
 ---
 

@@ -17,17 +17,15 @@ Starting in `v0.52.2`, `rc` injects `rc-kube` and `tini` into every Linux `Works
 
 In production or air-gapped clusters, mirror all **9** images into your private registry (for example `123456789012.dkr.ecr.us-east-1.amazonaws.com/rc/...`) so autoscaling nodes never hit public registry rate limits during scale-out:
 
-| # | Upstream image | Role | Helm / `managerConfig` field |
-| --- | --- | --- | --- |
-| 1 | `ghcr.io/nekomeowww/rc/controller:<version>` | Controller manager + Data Plane Gateway | Helm `image.repository` + `image.tag` |
-| 2 | `ghcr.io/nekomeowww/rc/rc-kube:<version>` | Injected `rc-kube` + `tini` (`ImageVolume`) | `managerConfig.config.runtime.rcKubeImage` |
-| 3 | `ghcr.io/nekomeowww/rc/env-tools:<version>` | `WorkspaceEnvironment` build tools (`ImageVolume`) | `managerConfig.config.runtime.envToolsImage` |
-| 4 | `ghcr.io/nekomeowww/rc/block-archive:<version>` | `ext4-block` (`partclone.ext4` + `zstd`) archiver | `managerConfig.config.storageArchive.blockArchiveImage` |
-| 5 | `ghcr.io/nekomeowww/rc/runner:<version>` | Default Linux Workspace runner | `managerConfig.config.runtime.runnerImage` |
-| 6 | `ghcr.io/nekomeowww/rc/runner-wayland:<version>` | Headless Wayland GUI + Computer Use runner (optional) | `Workspace.spec.image` |
-| 7 | `docker.io/library/docker:28-dind` | Docker-in-Docker sidecar | `managerConfig.config.docker.dindImage` |
-| 8 | `docker.io/kopia/kopia:0.22.3` | Kopia file-level archive/restore Jobs | `managerConfig.config.storageArchive.kopia.image` |
-| 9 | `registry.k8s.io/pause:3.10` | Holds node-local PVC during archive Jobs | `managerConfig.config.storageArchive.holdImage` |
+1. `ghcr.io/nekomeowww/rc/controller:<version>` — Controller manager + Data Plane Gateway (`image.repository` + `image.tag`).
+2. `ghcr.io/nekomeowww/rc/rc-kube:<version>` — Injected `rc-kube` + `tini` via `ImageVolume` (`managerConfig.config.runtime.rcKubeImage`).
+3. `ghcr.io/nekomeowww/rc/env-tools:<version>` — `WorkspaceEnvironment` build tools via `ImageVolume` (`managerConfig.config.runtime.envToolsImage`).
+4. `ghcr.io/nekomeowww/rc/block-archive:<version>` — `ext4-block` (`partclone.ext4` + `zstd`) archiver (`managerConfig.config.storageArchive.blockArchiveImage`).
+5. `ghcr.io/nekomeowww/rc/runner:<version>` — Default Linux Workspace runner (`managerConfig.config.runtime.runnerImage`).
+6. `ghcr.io/nekomeowww/rc/runner-wayland:<version>` — Headless Wayland GUI + Computer Use runner, optional (`Workspace.spec.image`).
+7. `docker.io/library/docker:28-dind` — Docker-in-Docker sidecar (`managerConfig.config.docker.dindImage`).
+8. `docker.io/kopia/kopia:0.22.3` — Kopia file-level archive/restore Jobs (`managerConfig.config.storageArchive.kopia.image`).
+9. `registry.k8s.io/pause:3.10` — Holds node-local PVC during archive Jobs (`managerConfig.config.storageArchive.holdImage`).
 
 ### Atomic Config Fragment: Private Mirror + `docker.registryMirror`
 

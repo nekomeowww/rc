@@ -2,15 +2,13 @@
 
 Day-2 operations hub for `rc` clusters:
 
-| Guide | What it covers |
-| --- | --- |
-| **[Performance & Tuning](performance.md)** | Reference latency envelopes (`gVisor`, `Kata CLH`, `WorkspaceWarmPool`, S3 archival), ranked tuning levers, and cluster measurement |
-| **[Observability & Metrics](observability.md)** | `:8443/metrics` `ServiceMonitor`, OpenTelemetry (`OTEL_EXPORTER_OTLP_*`), verified metric catalog, PromQL queries, and alerting ideas |
-| **[`rc-manager-config` Reference](manager-config.md)** | Full `config.rc.ayaka.io/v1alpha1` schema (`runtime`, `lifecycle`, `docker`, `needy`, `storageArchive`, `gpu`, `dataPlane`, `defaults`, `rollouts`), hot-reload semantics, and strict decoding |
-| **[Sandbox Data Plane Gateway & SPIFFE mTLS](sandbox-gateway.md)** | Deploying `rc-data-plane-gateway` (`execd:44772`, `envd:49983`, `ssh:2222`), `PodCertificateRequest` vs `csi.spiffe.io`, Helm `dataPlaneGateway.*`, and troubleshooting |
-| **[Progressive Rollouts](rollout.md)** | Cohort/percentage `rollouts.*`, CEL `when` rules, `workspaces.rc.ayaka.io/rollouts` attribution, canary & rollback workflow |
-| **[Doctor](../../doctor.md)** | Read-only `rcctl doctor` checks for PVCs, stale statuses, missing Pods, and deletion blockers |
-| **[Composable Deployment Guides](../deployment/README.md)** & **[Support Matrix](../deployment/support-matrix.md)** | Atomic Helm/config modules, OS & runtime compatibility matrix, and storage/archival pairings |
+- **[Performance & Tuning](performance.md)** — Reference latency envelopes (`gVisor`, `Kata CLH`, `WorkspaceWarmPool`, S3 archival), ranked tuning levers, and cluster measurement.
+- **[Observability & Metrics](observability.md)** — `:8443/metrics` `ServiceMonitor`, OpenTelemetry (`OTEL_EXPORTER_OTLP_*`), verified metric catalog, PromQL queries, and alerting ideas.
+- **[`rc-manager-config` Reference](manager-config.md)** — Full `config.rc.ayaka.io/v1alpha1` schema (`runtime`, `lifecycle`, `docker`, `needy`, `storageArchive`, `gpu`, `dataPlane`, `defaults`, `rollouts`), hot-reload semantics, and strict decoding.
+- **[Sandbox Data Plane Gateway & SPIFFE mTLS](sandbox-gateway.md)** — Deploying `rc-data-plane-gateway` (`execd:44772`, `envd:49983`, `ssh:2222`), `PodCertificateRequest` vs `csi.spiffe.io`, Helm `dataPlaneGateway.*`, and troubleshooting.
+- **[Progressive Rollouts](rollout.md)** — Cohort/percentage `rollouts.*`, CEL `when` rules, `workspaces.rc.ayaka.io/rollouts` attribution, and canary/rollback workflow.
+- **[Doctor](../../doctor.md)** — Read-only `rcctl doctor` checks for PVCs, stale statuses, missing Pods, and deletion blockers.
+- **[Composable Deployment Guides](../deployment/README.md)** & **[Support Matrix](../deployment/support-matrix.md)** — Atomic Helm/config modules, OS & runtime compatibility matrix, and storage/archival pairings.
 
 ---
 
@@ -75,13 +73,11 @@ Keys under `rc.ayaka.io` (or any subdomain) are reserved. Updating `spec.podMeta
 
 ## GPUs
 
-`rcctl workspace create`, `run`, and `exec` accept `--gpu COUNT`, `--gpu-vram QUANTITY`, and `--gpu-cores PERCENT`, mapping `spec.gpu` to extended resources in both requests and limits:
+`rcctl workspace create`, `run`, and `exec` accept `--gpu COUNT`, `--gpu-vram QUANTITY`, and `--gpu-cores PERCENT`, mapping `spec.gpu` to extended resources in both requests and limits (defaults target [HAMi](https://github.com/Project-HAMi/HAMi)):
 
-| `spec.gpu` field | `rc-manager-config` field | Default ([HAMi](https://github.com/Project-HAMi/HAMi)) |
-| --- | --- | --- |
-| `count` | `gpu.resource` | `nvidia.com/gpu` |
-| `memory` (whole MiB, rounded up) | `gpu.memoryResource` | `nvidia.com/gpumem` |
-| `cores` (percentage per GPU) | `gpu.coresResource` | `nvidia.com/gpucores` |
+- **`spec.gpu.count`** (`gpu.resource`, default `nvidia.com/gpu`) — GPU count.
+- **`spec.gpu.memory`** (`gpu.memoryResource`, default `nvidia.com/gpumem`) — VRAM in whole MiB (rounded up).
+- **`spec.gpu.cores`** (`gpu.coresResource`, default `nvidia.com/gpucores`) — Compute core percentage per GPU.
 
 Match `gpu.*` to your device plugin / HAMi resource names, or GPU Workspaces stay Pending (`Ready=False`, reason `Unschedulable`). Use `--gpu-resource NAME=QUANTITY` for any additional extended resource.
 

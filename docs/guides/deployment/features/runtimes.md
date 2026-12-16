@@ -6,11 +6,9 @@
 
 ## Choosing a Runtime
 
-| Runtime | Isolation boundary | Docker-in-Docker (`spec.docker.enabled`) | Best storage mode | When to choose it |
-| --- | --- | --- | --- | --- |
-| **`runc`** (default) | Linux namespaces & cgroups (shared host kernel) | Unsafe in multi-tenant clusters (requires `allowUnsafeDefaultRuntime: true`) | `Filesystem` | Local Kind dev, single-tenant trusted clusters, or GPU nodes without nested virtualization. |
-| **`gVisor`** (`gvisor`) | User-space kernel (Sentry) per Pod | Not supported | `Filesystem` + `kopia` (`archiveRestoreMode: job`) | Multi-tenant lightweight agent sandboxes on standard non-KVM VMs (e.g. regular EC2 instances). |
-| **`Kata CLH`** (`kata-clh-runtime-rs`) | Hardware-virtualized KVM microVM (Cloud Hypervisor) | Supported & recommended (`docker.lazy: true`) | Raw `Block` (`virtio-blk`) + `ext4-block` | Multi-tenant development Workspaces needing full Linux kernel compatibility, Docker builds, or strong VM isolation on `/dev/kvm` nodes. |
+- **`runc`** *(default)* — Shared host kernel (Linux namespaces & cgroups) with `Filesystem` PVCs. Docker-in-Docker is unsafe in multi-tenant clusters (requires `allowUnsafeDefaultRuntime: true`). Best for local Kind dev, single-tenant trusted clusters, or GPU nodes without nested virtualization.
+- **`gVisor`** (`gvisor`) — User-space kernel (Sentry) per Pod with `Filesystem` PVCs and `kopia` (`archiveRestoreMode: job`). Docker-in-Docker is not supported. Best for multi-tenant lightweight agent sandboxes on standard non-KVM VMs (such as regular EC2 instances).
+- **`Kata CLH`** (`kata-clh-runtime-rs`) — Hardware-virtualized KVM microVM (Cloud Hypervisor) with raw `Block` (`virtio-blk`) PVCs, `ext4-block` archival, and Docker-in-Docker (`docker.lazy: true`). Best for multi-tenant development Workspaces needing full Linux kernel compatibility, Docker builds, or strong VM isolation on `/dev/kvm` nodes.
 
 ---
 

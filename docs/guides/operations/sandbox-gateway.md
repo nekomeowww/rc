@@ -18,11 +18,9 @@ flowchart LR
     GW -- "SPIFFE TLS 1.3 mTLS<br/>(:44772 execd · :49983 envd · :2222 ssh)" --> Pod
 ```
 
-| Protocol | Client / Ecosystem | In-Pod port (mTLS) | Gateway route / enablement |
-| --- | --- | :---: | --- |
-| **`execd`** | `@alibaba-group/opensandbox` | `44772` | `/namespaces/<namespace>/workspaces/<name>/execd` (enabled by `spec.dataPlane.enabled: true`) |
-| **`envd`** | `e2b` (`Sandbox` with `sandboxUrl`) | `49983` | `/namespaces/<namespace>/workspaces/<name>/envd` and default `/namespaces/<namespace>/workspaces/<name>/` (enabled by `spec.dataPlane.enabled: true`) |
-| **`ssh`** | OpenSSH clients | `2222` | Gateway SSH listener (enabled by `spec.dataPlane.ssh.enabled: true` with `authorizedKeys` / `authorizedKeysSecretRefs`) |
+- **`execd` (`:44772`, `@alibaba-group/opensandbox`)** — Routed at `/namespaces/<namespace>/workspaces/<name>/execd`; enabled by `spec.dataPlane.enabled: true`.
+- **`envd` (`:49983`, `e2b` `Sandbox` with `sandboxUrl`)** — Routed at `/namespaces/<namespace>/workspaces/<name>/envd` and default `/namespaces/<namespace>/workspaces/<name>/`; enabled by `spec.dataPlane.enabled: true`.
+- **`ssh` (`:2222`, OpenSSH clients)** — Exposed via the Gateway SSH listener; enabled by `spec.dataPlane.ssh.enabled: true` with `authorizedKeys` or `authorizedKeysSecretRefs`.
 
 Key architectural properties:
 
@@ -39,10 +37,8 @@ See [ADR 0012: Workspace Data Plane](../../adr/0012-workspace-data-plane.md) and
 
 Choose the SPIFFE credential delivery transport that matches your cluster runtimes:
 
-| Transport | Config field | Supported runtimes | Cluster requirement |
-| --- | --- | --- | --- |
-| **`PodCertificateRequest` + `ClusterTrustBundle`** | `dataPlane.podCertificateSigner: spiffe.io/spire` | **`Kata CLH`**, **`gVisor`**, **`runc`** | Kubernetes `>= 1.37` (or `PodCertificateRequest` + `ClusterTrustBundle` feature gates enabled) + SPIRE `PodCertificateRequest` signer |
-| **`spire-agent.sock` (`csi.spiffe.io`)** | `dataPlane.spiffeSocketDir` (default CSI mount) | **`runc`**, **`gVisor`** (not Kata) | SPIRE + `csi.spiffe.io` CSI driver |
+- **`PodCertificateRequest` + `ClusterTrustBundle`** (`dataPlane.podCertificateSigner: spiffe.io/spire`) — Works on **`Kata CLH`**, **`gVisor`**, and **`runc`**. Requires Kubernetes `>= 1.37` (or `PodCertificateRequest` + `ClusterTrustBundle` feature gates) and the SPIRE `PodCertificateRequest` signer.
+- **`spire-agent.sock` via `csi.spiffe.io`** (`dataPlane.spiffeSocketDir`, default CSI mount) — Works on **`runc`** and **`gVisor`** only (not Kata). Requires SPIRE + `csi.spiffe.io` CSI driver.
 
 ### Why `spire-agent.sock` Fails on Kata CLH
 
@@ -185,13 +181,11 @@ kubectl -n smoke-test delete workspace smoke-dataplane
 
 ## Troubleshooting
 
-| Symptom | Likely cause | Fix |
-| --- | --- | --- |
-| Kata Workspace Pod fails to connect to SPIRE (`connect: connection refused` / `no such file` on `spire-agent.sock`) | Using `csi.spiffe.io` socket mount on a Kata CLH node (`virtio-fs` cannot proxy host Unix sockets) | Set both `managerConfig.config.dataPlane.podCertificateSigner: spiffe.io/spire` and `dataPlaneGateway.spiffe.mode: podCertificate` on a cluster with `K8s >= 1.37` (or `PodCertificateRequest` + `ClusterTrustBundle` feature gates) and the SPIRE signer. |
-| Gateway logs mTLS peer verification failure (`unexpected SPIFFE ID`) | `dataPlane.gatewaySPIFFEID` does not match the Gateway Pod's actual SPIFFE ID or ServiceAccount | Confirm `dataPlane.gatewaySPIFFEID` uses `sa/rc-data-plane-gateway` (or your custom ServiceAccount name) and matches `ClusterSPIFFEID` + `dataPlaneGateway.spiffe.trustDomain`. |
-| Gateway returns `503 Service Unavailable` | Target Workspace is suspended or its runtime Pod is not `Ready` | Wake the Workspace first via Kubernetes API or `rcctl workspace start`; the Gateway intentionally never auto-wakes Workspaces. |
-| Gateway returns `404 Not Found` | Workspace does not exist or `spec.dataPlane.enabled` is not `true` | Verify namespace/name in the URL path and confirm `spec.dataPlane.enabled: true` on the `Workspace`. |
-| Gateway returns `401 Unauthorized` | Missing or mismatched access token header | Send `X-Access-Token` for `envd` or `X-EXECD-ACCESS-TOKEN` for `execd` matching `status.dataPlane.accessTokenSecretName`. |
+- **Kata Pod fails to connect to SPIRE (`connection refused` / `no such file` on `spire-agent.sock`)** — `csi.spiffe.io` host sockets cannot cross `virtio-fs` into Kata. Set both `managerConfig.config.dataPlane.podCertificateSigner: spiffe.io/spire` and `dataPlaneGateway.spiffe.mode: podCertificate` on a cluster with `K8s >= 1.37` (or `PodCertificateRequest` + `ClusterTrustBundle` feature gates) and the SPIRE signer.
+- **Gateway logs mTLS peer verification failure (`unexpected SPIFFE ID`)** — `dataPlane.gatewaySPIFFEID` does not match the Gateway Pod's actual SPIFFE ID or ServiceAccount. Confirm it uses `sa/rc-data-plane-gateway` (or your custom ServiceAccount) and matches `ClusterSPIFFEID` + `dataPlaneGateway.spiffe.trustDomain`.
+- **Gateway returns `503 Service Unavailable`** — The target Workspace is suspended or not `Ready`. Wake it first via Kubernetes API or `rcctl workspace start`; the Gateway intentionally never auto-wakes Workspaces.
+- **Gateway returns `404 Not Found`** — The Workspace does not exist or `spec.dataPlane.enabled` is not `true`. Check the namespace/name in the URL path and `spec.dataPlane.enabled`.
+- **Gateway returns `401 Unauthorized`** — Missing or mismatched access token header. Send `X-Access-Token` (`envd`) or `X-EXECD-ACCESS-TOKEN` (`execd`) matching `status.dataPlane.accessTokenSecretName`.
 
 Monitor `rc.datad.requests`, `rc.datad.request.duration`, and `rc.datad.connection.active` (see [Observability & Metrics](observability.md#key-metrics)) to track gateway health and active sessions.
 

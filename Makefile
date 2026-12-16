@@ -61,6 +61,7 @@ help: ## Display this help.
 .PHONY: manifests
 manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.
 	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd webhook paths="./..." output:crd:artifacts:config=config/crd/bases
+	./hack/sync-helm-crds.sh
 
 .PHONY: sync-helm-crds
 sync-helm-crds: ## Sync generated CRDs from config/crd/bases/ into charts/rc/crds/.

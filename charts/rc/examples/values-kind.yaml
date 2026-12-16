@@ -1,0 +1,47 @@
+# Local Kind / single-node development preset.
+# Zero cloud dependencies, plain HTTP metrics disabled, minimal resource requests.
+#
+# Usage:
+#   helm install rc charts/rc -n rc-system --create-namespace -f charts/rc/examples/values-kind.yaml
+
+replicas: 1
+leaderElect: false
+
+metrics:
+  enabled: false
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 128Mi
+
+managerConfig:
+  enabled: true
+  required: true
+  config:
+    runtime:
+      runnerImage: ghcr.io/nekomeowww/rc/runner:0.52.2  # x-release-please-version
+      rcKubeImage: ghcr.io/nekomeowww/rc/rc-kube:0.52.2  # x-release-please-version
+      envToolsImage: ghcr.io/nekomeowww/rc/env-tools:0.52.2  # x-release-please-version
+      podLevelResources: false
+    lifecycle:
+      workspaceStartTimeout: 30m
+      temporaryWorkspaceStartTimeout: 10m
+      temporaryWorkspaceCleanupDelay: 2m
+    docker:
+      # Disabled by default; set to true only if you want unisolated DinD on local Kind.
+      allowUnsafeDefaultRuntime: false
+      dindImage: docker:28-dind
+      storageVolumeMode: filesystem
+      defaultStorage: 10Gi
+      lazy: true
+    defaults:
+      workspace:
+        storage:
+          storageClassName: csi-hostpath-sc
+      env:
+        storage:
+          storageClassName: csi-hostpath-sc

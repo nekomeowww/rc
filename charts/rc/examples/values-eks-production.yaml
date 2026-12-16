@@ -1,0 +1,146 @@
+# Production AWS EKS preset (all identifiers below are generic placeholders).
+# Features:
+#   - Private ECR mirror placeholders
+#   - Kata Cloud Hypervisor (kata-clh-runtime-rs) + gVisor dual RuntimeClass setup
+#   - TopoLVM thin-provisioned raw Block PVCs
+#   - S3 storage archiving with 24h suspend delay, Kata ext4-block / gVisor kopia
+#     format, gVisor -> job restore override, and bounded Kopia cache/resources
+#   - Kubernetes PodCertificateRequest / ClusterTrustBundle SPIFFE mTLS
+#   - OpenTelemetry OTLP export placeholders
+#
+# Usage:
+#   helm upgrade --install rc charts/rc -n rc-system --create-namespace \
+#     -f charts/rc/examples/values-eks-production.yaml
+
+replicas: 2
+leaderElect: true
+
+image:
+  repository: 123456789012.dkr.ecr.us-west-2.amazonaws.com/rc/controller
+  tag: "0.52.2"  # x-release-please-version
+
+serviceAccount:
+  create: true
+  annotations:
+    # Replace with your EKS IRSA role ARN granting STS AssumeRole for S3 archiving.
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/rc-controller-manager
+
+metrics:
+  enabled: true
+  secure: true
+  serviceMonitor:
+    # Set to true when Prometheus Operator CRDs are installed.
+    enabled: false
+
+resources:
+  requests:
+    cpu: 200m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+extraEnv:
+  # OpenTelemetry OTLP export (replace endpoint with your in-cluster collector).
+  - name: OTEL_EXPORTER_OTLP_ENDPOINT
+    value: http://otel-collector.monitoring.svc.cluster.local:4317
+  - name: OTEL_EXPORTER_OTLP_PROTOCOL
+    value: grpc
+  - name: OTEL_SERVICE_NAME
+    value: rc-controller-manager
+
+# Mount secret archive credentials via extraEnv (secretKeyRef) or extraEnvFrom:
+# extraEnv:
+#   - name: RC_ARCHIVE_REPO_PASSWORD_SECRET
+#     valueFrom:
+#       secretKeyRef:
+#         name: rc-archive-secrets
+#         key: repo-password-secret
+# extraEnvFrom:
+#   - secretRef:
+#       name: rc-archive-secrets
+
+managerConfig:
+  enabled: true
+  required: true
+  config:
+    runtime:
+      runnerImage: 123456789012.dkr.ecr.us-west-2.amazonaws.com/rc/runner:0.52.2  # x-release-please-version
+      rcKubeImage: 123456789012.dkr.ecr.us-west-2.amazonaws.com/rc/rc-kube:0.52.2  # x-release-please-version
+      envToolsImage: 123456789012.dkr.ecr.us-west-2.amazonaws.com/rc/env-tools:0.52.2  # x-release-please-version
+      podLevelResources: true
+    lifecycle:
+      workspaceStartTimeout: 1h
+      temporaryWorkspaceStartTimeout: 15m
+      temporaryWorkspaceCleanupDelay: 5m
+    docker:
+      runtimeClass: kata-clh-runtime-rs
+      # Replace with your private ECR mirror if desired (for example 123456789012.dkr.ecr.us-west-2.amazonaws.com/docker:28-dind).
+      dindImage: docker:28-dind
+      storageClass: topolvm-thin
+      storageVolumeMode: block
+      defaultStorage: 20Gi
+      lazy: true
+    storageArchive:
+      clusterName: my-cluster
+      bucket: my-workspace-archives
+      region: us-west-2
+      accessRoleARN: arn:aws:iam::123456789012:role/rc-workspace-archive-access
+      afterSuspended: 24h
+      sessionDuration: 1h
+      blockArchiveImage: 123456789012.dkr.ecr.us-west-2.amazonaws.com/rc/block-archive:0.52.2  # x-release-please-version
+      restoreParallel: 16
+      restoreMode: pod
+      kopia:
+        metadataCacheMB: 256
+        resources:
+          requests:
+            cpu: 100m
+            memory: 512Mi
+          limits:
+            cpu: "4"
+            memory: 8Gi
+    dataPlane:
+      gatewaySPIFFEID: spiffe://example.internal/ns/rc-system/sa/rc-data-plane-gateway
+      podCertificateSigner: spiffe.io/spire
+    defaults:
+      workspace:
+        storage:
+          storageClassName: topolvm-thin
+    rollouts:
+      homeVolumeMode:
+        default: Filesystem
+        rules:
+          - name: block-kata
+            matchRuntimeClasses:
+              - kata-*
+            value: Block
+      dockerStorageVolumeMode:
+        default: block
+      archiveFormat:
+        default: kopia
+        rules:
+          - name: block-kata
+            matchRuntimeClasses:
+              - kata-*
+            value: ext4-block
+      archiveRestoreMode:
+        default: pod
+        rules:
+          # Run restore-home in a standalone native runc Job for gVisor Pods
+          # before booting the Workspace Pod.
+          - name: gvisor-runc-restore
+            matchRuntimeClasses:
+              - gvisor
+            value: job
+      features:
+        dockerLazy:
+          default: true
+
+dataPlaneGateway:
+  enabled: true
+  replicas: 2
+  spiffe:
+    mode: podCertificate
+    trustDomain: example.internal
+    podCertificateSigner: spiffe.io/spire

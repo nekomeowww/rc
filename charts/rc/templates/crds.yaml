@@ -1,0 +1,14 @@
+{{- if .Values.crds.enabled }}
+{{- range $path, $bytes := .Files.Glob "files/crds/*.yaml" }}
+{{- $crd := fromYaml (toString $bytes) }}
+{{- if $.Values.crds.keep }}
+{{- $meta := default (dict) (index $crd "metadata") }}
+{{- $ann := default (dict) (index $meta "annotations") }}
+{{- $_ := set $ann "helm.sh/resource-policy" "keep" }}
+{{- $_ := set $meta "annotations" $ann }}
+{{- $_ := set $crd "metadata" $meta }}
+{{- end }}
+---
+{{ toYaml $crd }}
+{{- end }}
+{{- end }}

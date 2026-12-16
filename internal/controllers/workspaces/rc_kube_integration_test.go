@@ -57,12 +57,15 @@ var _ = Describe("Injected rc-kube", func() {
 		Expect(stored.Spec.InitContainers).To(BeEmpty())
 
 		var rcKubeImageRef string
+
 		for _, v := range stored.Spec.Volumes {
 			if v.Name == "rc-kube-bin" && v.Image != nil {
 				rcKubeImageRef = v.Image.Reference
 			}
 		}
+
 		Expect(rcKubeImageRef).To(Equal(testRCKubeImage))
+
 		platform, err := rcplatform.FromPod(stored)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(platform.ProcessTarget(namespace.Name, stored.Name, runtimeContainerName).Executable).To(Equal(rcplatform.RCKubeExecutable))

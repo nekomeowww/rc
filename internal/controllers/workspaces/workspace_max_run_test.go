@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -237,12 +238,80 @@ func TestRetentionKeepsWorkspaceWhenActivityCannotBeRead(t *testing.T) {
 		Activity:  &stubActivityReader{err: errors.New("exec failed")},
 	}
 
-	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
-	require.Error(t, err, "retry the activity query")
+	result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+	require.NoError(t, err)
 
 	persisted := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), persisted))
 	assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateRunning, persisted.Spec.DesiredState, "do not suspend work that may be in progress")
+	require.NotNil(t, persisted.Status.LastActivityTime)
+	assert.WithinDuration(t, time.Now(), persisted.Status.LastActivityTime.Time, 2*time.Second, "an unanswered query restarts the idle clock")
+	assert.InDelta(t, time.Hour.Seconds(), result.RequeueAfter.Seconds(), 5, "ask again a full idle timeout later")
+}
+
+// ROOT CAUSE: one activity query timed out under load, the next one answered
+// with activity that was stale because the agent's own reports were timing
+// out too, and a device busy with agent runs was suspended as idle.
+func TestRetentionSuspendsOnlyAfterAFullIdleTimeoutOfAnsweredQueries(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	now := time.Now()
+	clk := clocktesting.NewFakePassiveClock(now)
+	idle := 5 * time.Minute
+	workspace, pod := runningWorkspace("busy", now.Add(-2*time.Hour))
+	workspace.Spec.IdleTimeout = &metav1.Duration{Duration: idle}
+	kubeClient := newRetentionTestClient(t, workspace, pod)
+	stale := now.Add(-4 * time.Minute)
+	activity := &stubActivityReader{err: context.DeadlineExceeded}
+	reconciler := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Activity: activity, Clock: clk}
+	request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)}
+	desiredState := func() workspacesv1alpha1.WorkspaceDesiredState {
+		persisted := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), persisted))
+
+		return persisted.Spec.DesiredState
+	}
+
+	// The supervisor stays unreachable for 15 minutes: never suspended.
+	for range 3 {
+		_, err := reconciler.Reconcile(ctx, request)
+		require.NoError(t, err)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateRunning, desiredState(), "unreachable is not idle")
+
+		clk.SetTime(clk.Now().Add(idle))
+	}
+
+	// It answers again with activity older than the last unanswered query.
+	activity.err = nil
+	activity.activity = processruntime.Activity{LastActivity: &stale}
+
+	_, err := reconciler.Reconcile(ctx, request)
+	require.NoError(t, err)
+	assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateSuspended, desiredState(), "a full idle timeout of answered queries without activity suspends")
+	assert.Equal(t, 4, activity.calls)
+}
+
+func TestRetentionSuspendsWhenStaleActivityFollowsAnAnswer(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	workspace, pod := runningWorkspace("quiet", time.Now().Add(-2*time.Hour))
+	workspace.Spec.IdleTimeout = &metav1.Duration{Duration: 5 * time.Minute}
+	kubeClient := newRetentionTestClient(t, workspace, pod)
+	stale := time.Now().Add(-10 * time.Minute)
+	reconciler := &WorkspaceRetentionReconciler{
+		Client:    kubeClient,
+		APIReader: kubeClient,
+		Activity:  &stubActivityReader{activity: processruntime.Activity{LastActivity: &stale}},
+	}
+
+	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+	require.NoError(t, err)
+
+	persisted := new(workspacesv1alpha1.Workspace)
+	require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), persisted))
+	assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateSuspended, persisted.Spec.DesiredState, "a truly idle device still suspends on time")
 }
 
 func TestRetentionBoundsTheActivityQuery(t *testing.T) {

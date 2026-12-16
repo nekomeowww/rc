@@ -296,8 +296,9 @@ func (r *WorkspaceRetentionReconciler) recordRun(workspace *workspacesv1alpha1.W
 // postponeForRuntimeActivity asks the running supervisor for activity it
 // recorded, such as tool calls served by a resident agent, before an idle
 // suspension. Newer activity advances the idle clock, and the returned wait
-// is the new deadline. A query failure keeps the Workspace running and is
-// retried; maxRunDuration bounds how long that can last.
+// is the new deadline. A query the supervisor does not answer is unknown
+// activity, not idleness: it restarts the idle clock (see
+// postponeForUnreadActivity); maxRunDuration bounds how long that can last.
 func (r *WorkspaceRetentionReconciler) postponeForRuntimeActivity(ctx context.Context, workspace *workspacesv1alpha1.Workspace, now time.Time) (time.Duration, error) {
 	if r.Activity == nil || workspace.Status.RuntimePodName == "" || workspace.Spec.IdleTimeout == nil {
 		return 0, nil
@@ -332,7 +333,7 @@ func (r *WorkspaceRetentionReconciler) postponeForRuntimeActivity(ctx context.Co
 	}
 
 	if err != nil {
-		return 0, fmt.Errorf("read runtime activity: %w", err)
+		return r.postponeForUnreadActivity(ctx, workspace, now, err)
 	}
 
 	if activity.LastActivity == nil || workspace.Status.LastActivityTime == nil || !activity.LastActivity.After(workspace.Status.LastActivityTime.Time) {
@@ -358,6 +359,32 @@ func (r *WorkspaceRetentionReconciler) postponeForRuntimeActivity(ctx context.Co
 	}
 
 	logf.FromContext(ctx).V(1).Info("Postponed idle Workspace suspension for runtime activity", "name", workspace.Name, "idleSuspendAt", deadline)
+
+	return deadline.Sub(now), nil
+}
+
+// postponeForUnreadActivity restarts the idle clock when the supervisor does
+// not answer the activity query. A supervisor too busy to answer is most
+// likely busy with work, and the reports that work sends it may be timing out
+// as well, so the activity it does return afterwards can be stale. Treating
+// the unanswered query as activity means only a full idle timeout of answered
+// queries without newer activity suspends the Workspace.
+func (r *WorkspaceRetentionReconciler) postponeForUnreadActivity(ctx context.Context, workspace *workspacesv1alpha1.Workspace, now time.Time, cause error) (time.Duration, error) {
+	deadline := now.Add(workspace.Spec.IdleTimeout.Duration)
+	before := workspace.DeepCopy()
+	stamp := metav1.NewTime(now)
+
+	workspace.Status.LastActivityTime = &stamp
+	if workspace.Status.Lifecycle != nil {
+		workspace.Status.Lifecycle.IdleSuspendAt = ceilSecond(&deadline)
+	}
+
+	err := r.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
+		return 0, errors.Join(fmt.Errorf("read runtime activity: %w", cause), fmt.Errorf("record unread runtime activity: %w", err))
+	}
+
+	logf.FromContext(ctx).Info("Postponed idle Workspace suspension: runtime activity could not be read", "name", workspace.Name, "idleSuspendAt", deadline, "error", cause.Error())
 
 	return deadline.Sub(now), nil
 }

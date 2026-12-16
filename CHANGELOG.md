@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.52.2](https://github.com/nekomeowww/rc/compare/v0.52.1...v0.52.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/aws/aws-sdk-go-v2 to v1.51.0 ([#454](https://github.com/nekomeowww/rc/issues/454)) ([344afc7](https://github.com/nekomeowww/rc/commit/344afc79710136fff70a2d87278566c4ef288d08))
+* **deps:** update module github.com/onsi/ginkgo/v2 to v2.38.0 ([#455](https://github.com/nekomeowww/rc/issues/455)) ([c82f8ea](https://github.com/nekomeowww/rc/commit/c82f8ea2b9d5e762f45483ce1c6c381f44def4de))
+* **deps:** update module github.com/spiffe/go-spiffe/v2 to v2.11.0 ([#456](https://github.com/nekomeowww/rc/issues/456)) ([9613d4c](https://github.com/nekomeowww/rc/commit/9613d4cdcdc99635eaedc47da3e8b3a815a60534))
+* **deps:** update module golang.org/x/crypto to v0.62.0 ([#457](https://github.com/nekomeowww/rc/issues/457)) ([a8637a3](https://github.com/nekomeowww/rc/commit/a8637a3a4c99e5d88d253f74845c5b6d9c4eb080))
+* **rckube,datad:** prevent Data Plane backpressure byte drops and bound heap log retention ([#448](https://github.com/nekomeowww/rc/issues/448)) ([e13547a](https://github.com/nekomeowww/rc/commit/e13547a384f2bdf2f7decd6cf021814abff962a2))
+* **warmpool:** apply manager config rollouts and support Block home PVCs ([#450](https://github.com/nekomeowww/rc/issues/450)) ([501793a](https://github.com/nekomeowww/rc/commit/501793a9fb6b6bdf5390a2a8cbb3e8ddfb6383f9))
+* **worktrees:** restore missing fi in checkout script ([#447](https://github.com/nekomeowww/rc/issues/447)) ([63b9750](https://github.com/nekomeowww/rc/commit/63b9750c4f76fce4c70c3768e75ed8a4bdfaa7cc))
+
+
+### Performance Improvements
+
+* **platform:** use Kubernetes ImageVolume for rc-kube binary injection ([#459](https://github.com/nekomeowww/rc/issues/459)) ([0e9d0fe](https://github.com/nekomeowww/rc/commit/0e9d0feebe5c95155334abe9adca24f0c9002142))
+* **pods:** disable service links on archive helpers and set OnRootMismatch on needy ([#449](https://github.com/nekomeowww/rc/issues/449)) ([150daa9](https://github.com/nekomeowww/rc/commit/150daa9a74b41b80f20a78320cc4f8be066c1ead))
+
 ## [0.52.1](https://github.com/nekomeowww/rc/compare/v0.52.0...v0.52.1) (2026-12-15)
 
 

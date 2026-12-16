@@ -27,16 +27,16 @@ kubectl get crd | grep rc.ayaka.io
 
 ## Upgrading (Including CRDs)
 
-Helm installs CustomResourceDefinitions from `charts/rc/crds/` on initial `helm install`, but does **not** update CRDs during `helm upgrade`. Before upgrading to a new `rc` version, apply the CRDs with server-side apply:
+Helm installs CustomResourceDefinitions from `config/crd/bases/` on initial `helm install`, but does **not** update CRDs during `helm upgrade`. Before upgrading to a new `rc` version, apply the CRDs with server-side apply:
 
 ```bash
-kubectl apply --server-side -f charts/rc/crds/
+kubectl apply --server-side -f config/crd/bases/
 helm upgrade rc charts/rc \
   --namespace rc-system \
   -f your-values.yaml
 ```
 
-> **Maintainers**: Run `make sync-helm-crds` (or `./hack/sync-helm-crds.sh`) after `make manifests` to keep `charts/rc/crds/` synchronized with `config/crd/bases/`.
+> **Maintainers**: Run `make sync-helm-crds` (or `./hack/sync-helm-crds.sh`) after `make manifests` to keep `config/crd/bases/` synchronized with `config/crd/bases/`.
 
 ## Ready-to-Use Presets
 

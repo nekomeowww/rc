@@ -233,10 +233,20 @@ jobs:
     with:
       runner_version: ${{ needs.version.outputs.version }}
 
+  chart:
+    needs: [version]
+    if: ${{ needs.version.outputs.should_release == 'true' }}
+    permissions:
+      packages: write
+      contents: read
+    uses: ./.github/workflows/release-chart.yaml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
   finalize:
     # Only the images the install manifest pins gate the release; the other
     # images can be rebuilt for the tag with their own workflows.
-    needs: [version, binaries, images-core]
+    needs: [version, binaries, images-core, chart]
     if: ${{ needs.version.outputs.should_release == 'true' }}
     runs-on: ubuntu-latest
     concurrency:

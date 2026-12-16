@@ -38,7 +38,7 @@ Quick start — create and open your first Workspace:
     kubectl -n default get workspaces -w
 
 NOTE ON CRD UPGRADES:
-Helm installs CRDs from charts/rc/crds/ on initial install, but does NOT upgrade
+Released OCI chart packages include CRDs (synced from config/crd/bases/ during CI release) on initial install, but does NOT upgrade
 them during `helm upgrade`. Before upgrading to a new rc release, apply CRDs with
 server-side apply:
-   kubectl apply --server-side -f charts/rc/crds/
+   kubectl apply --server-side -f config/crd/bases/

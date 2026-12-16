@@ -33,3 +33,6 @@ node_modules/
 # Local alint cache and personal scratch notes
 .alintcache
 docs/notes/
+
+# Generated at chart packaging time from config/crd/bases/
+charts/rc/crds/

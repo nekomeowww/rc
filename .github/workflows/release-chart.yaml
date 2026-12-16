@@ -1,0 +1,51 @@
+name: Release Helm Chart
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 0.52.2)"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Chart version without leading v (e.g. 0.52.2)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+
+      - name: Sync CRDs into Helm chart
+        run: ./hack/sync-helm-crds.sh
+
+      - name: Lint Helm chart
+        run: |
+          helm lint --strict charts/rc
+          helm lint --strict charts/rc -f charts/rc/examples/values-kind.yaml
+          helm lint --strict charts/rc -f charts/rc/examples/values-baremetal-kata.yaml
+          helm lint --strict charts/rc -f charts/rc/examples/values-eks-production.yaml
+
+      - name: Package and push OCI Helm chart to GHCR
+        env:
+          CHART_VERSION: ${{ inputs.version }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          VER="${CHART_VERSION#v}"
+          echo "${GHCR_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          helm package charts/rc --version "${VER}" --app-version "${VER}" -d /tmp/chart-dist
+          helm push "/tmp/chart-dist/rc-${VER}.tgz" "oci://ghcr.io/${GH_REPO}/charts"

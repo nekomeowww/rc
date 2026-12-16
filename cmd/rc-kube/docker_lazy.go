@@ -262,6 +262,11 @@ func (p *dockerLazyProxy) ensureStarted(ctx context.Context) error {
 
 	_ = os.Remove(p.opts.upstream)
 
+	_, cdiErr := ensureDockerGPUCDISpec("/", defaultNVIDIACDISpecPath, os.Environ())
+	if cdiErr != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "rc-kube docker-lazy: generate NVIDIA CDI spec: %v\n", cdiErr)
+	}
+
 	cmd := exec.CommandContext(context.Background(), p.daemonArgs[0], p.daemonArgs[1:]...) //nolint:contextcheck // daemon lifecycle is managed explicitly via SIGTERM in shutdown()
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

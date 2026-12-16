@@ -1,6 +1,6 @@
 # rc Helm Chart
 
-Official Helm chart for [`rc`](https://github.com/nekomeowww/rc) — the Kubernetes operator for managed Remote Code Workspaces, Repositories, Worktrees, Actors, and the optional Data Plane Gateway.
+Official Helm chart for [`rc`](https://github.com/nekomeowww/rc), the Kubernetes operator for managed Remote Code Workspaces, Repositories, Worktrees, Actors, and the optional Data Plane Gateway.
 
 ## Prerequisites
 
@@ -41,7 +41,8 @@ helm upgrade rc oci://ghcr.io/nekomeowww/rc/charts/rc \
   -f your-values.yaml
 ```
 
-If you install or upgrade directly from a local Git checkout, populate `charts/rc/files/crds/` first with `make sync-helm-crds` (or `./hack/sync-helm-crds.sh`), or manage CRDs externally (for example via GitOps or `kubectl apply --server-side -f config/crd/bases/`) with `--set crds.enabled=false`.
+> [!NOTE]
+> When installing or upgrading directly from a local Git checkout, populate `charts/rc/files/crds/` first with `make sync-helm-crds` (or `./hack/sync-helm-crds.sh`). To manage CRDs externally (for example via GitOps or `kubectl apply --server-side -f config/crd/bases/`), pass `--set crds.enabled=false`.
 
 ## Ready-to-Use Presets
 
@@ -63,6 +64,9 @@ helm upgrade --install rc charts/rc \
 ```
 
 ## Key Configuration Values
+
+<details>
+<summary>All chart values (20 keys)</summary>
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -86,6 +90,8 @@ helm upgrade --install rc charts/rc \
 | `extraEnv` / `extraEnvFrom` | `[]` | Additional environment variables / Secret refs (for example OTLP or archive secrets) |
 | `dataPlaneGateway.enabled` | `false` | Deploy the optional `rc-data-plane-gateway` Deployment and Service |
 | `dataPlaneGateway.spiffe.mode` | `csi` | SPIFFE identity delivery mode: `csi` (`csi.spiffe.io`), `podCertificate`, or `none` |
+
+</details>
 
 ## Uninstalling
 

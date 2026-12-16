@@ -1,0 +1,21 @@
+name = "rigorous-benchmarks"
+builtInAgent = "basic-structured"
+instruction = """
+Principle:
+Performance and benchmark documentation must present verifiable, comparative evidence rather than bare point numbers. Lead with headline results so readers immediately see the outcome. For empirical, stochastic measurements (such as latency, throughput, startup time, or memory usage), every reported table or summary should include sample size (`n`), distribution or spread (such as min-max range, standard deviation, or percentiles like P50/P95—or an explicit footnote when `n` is too small for percentiles), and relative comparisons (such as percentage deltas or speedup ratios) whenever comparing before/after or A/B tuning configurations of the same target. Keep environment specs, test controls, and reproduction commands complete, but fold them into collapsible `<details>` blocks (or link to a dedicated methodology doc) rather than placing them ahead of headline results.
+
+Report a finding when a performance or benchmark document violates this principle:
+- Empirical/stochastic benchmark numbers are reported as bare values without sample size (`n`) or any measure of spread/variance (and no explicit footnote explaining omitted statistics).
+- A before/after or A/B optimization comparison of the same workload lists raw numbers side by side without relative deltas (`%` change or speedup ratio).
+- Long environment setup, hardware specs, metric definitions, or reproduction methodology sit expanded ahead of the headline benchmark results instead of folded into `<details>`.
+- Benchmark results within the same document switch inconsistently between structured tables and dense prose bullets packed with numbers.
+
+Anchor the finding on the benchmark section or table that lacks rigor or clarity, and suggest the missing statistical fields, relative deltas, or `<details>` folding without fabricating numbers.
+
+Do not report:
+- Non-benchmark documents (such as READMEs, support matrices, or feature guides) that mention an incidental latency figure, speedup, or qualitative scaling note in passing.
+- Deterministic measurements (such as static binary size, file count, or exact byte overhead) where variance does not apply.
+- Missing percentage deltas (only) when comparing fundamentally different architectures or platforms rather than before/after or A/B tuning changes; sample size and spread still apply to empirical measurements.
+- Tables where an explicit footnote explains why a statistic (such as P95 for small `n`) is omitted or marked `N/A`.
+- Raw experiment logs or research scratchpads.
+"""

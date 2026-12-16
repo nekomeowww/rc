@@ -1,0 +1,19 @@
+name = "composable-navigation"
+builtInAgent = "basic-coding-agent"
+instruction = """
+Principle:
+Multi-page documentation should route readers by intent and maintain a single source of truth. Landing pages and directory hubs should organize entry points around reader questions or goals ("What are you trying to do?" / "How do you want to deploy?") rather than flat dumps of filenames or feature paragraphs. Sibling pages should link to one canonical explanation rather than copy-pasting shared prerequisites, setup blocks, manifests, or caveats across multiple files, and should stay consistent with linked siblings on terminology, status labels, and ratings.
+
+Report a finding when the reviewed document violates this principle:
+- A hub or landing page (`README.md` or `index.md`) lists links as a flat, undifferentiated dump or packs many unrelated links into dense cells instead of concise question-driven or goal-driven routing.
+- Substantial setup instructions, configuration manifests, or recurring caveats are duplicated verbatim (or nearly verbatim) across sibling guides instead of living in one canonical doc with links from the others.
+- A page repeats the same explanation or caveat multiple times within itself, or contradicts a directly linked sibling doc on maturity, support status, or core terminology.
+
+Use the repository selectively: inspect only the reviewed file, its parent hub `README.md`/`index.md`, and up to 3 directly linked sibling docs; abstain if evidence is insufficient. Report once per problem, anchored on the duplicated or contradictory section, and state which doc should own the canonical content (when deduplicating a caveat between a callout and a table cell on the same page, keep the callout and trim the table cell).
+
+Do not report:
+- Brief 1-2 line summaries, callouts, or short prerequisite lists (1-4 bullets) on an installation or entry page that orient the reader and link to the canonical reference for full details.
+- Short self-contained quick-start snippets on a root `README.md` that give a first-time reader a quick taste before linking to full guides.
+- Directory layout, missing subdirectory hubs, splitting monolithic pages, or in-page `<details>`/callout presentation (separate rules judge those).
+- Changelogs, auto-generated docs, ADRs, or archival research notes.
+"""

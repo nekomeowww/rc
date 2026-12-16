@@ -63,9 +63,41 @@ files = [
   "config/**/*.yaml",
   "**/testdata/**",
 ]
+ignores = [
+  ".alint/**/fixtures/**",
+]
 
 [config.group.plugins]
 safety = "./.alint/safety"
 
 [config.group.rules]
 "safety/no-private-data" = "error"
+
+# User-facing documentation: docs-site structure, attention management,
+# scannable matrices, rigorous benchmarks, and composable navigation.
+[[config.group]]
+files = [
+  "**/README.md",
+  "docs/**/*.md",
+]
+ignores = [
+  "docs/ai/**",
+  "docs/design/**",
+  "docs/research/**",
+  "docs/archive/**",
+  "docs/adr/**",
+  "**/*CHANGELOG*.md",
+  "**/LICENSE*.md",
+  ".alint/**",
+  "**/testdata/**",
+]
+
+[config.group.plugins]
+docs = "./.alint/docs"
+
+[config.group.rules]
+"docs/docs-site-structure" = "warn"
+"docs/attention-management" = "warn"
+"docs/scannable-matrices" = "warn"
+"docs/rigorous-benchmarks" = "warn"
+"docs/composable-navigation" = "warn"

@@ -110,6 +110,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Git HEAD verification failed' }
 `}
 }
 
+//nolint:dupword // Each fi closes its own if. Without this comment, "make lint-fix" deletes the second one as a duplicate word.
 const generatedCheckoutScript = `
 current="$(git -c safe.directory="$PWD" symbolic-ref --quiet --short HEAD || true)"
 if [ "$current" != "$1" ]; then
@@ -118,5 +119,6 @@ if [ "$current" != "$1" ]; then
   else
     git -c safe.directory="$PWD" checkout -b "$1"
   fi
+fi
 git -c safe.directory="$PWD" rev-parse --verify HEAD
 `

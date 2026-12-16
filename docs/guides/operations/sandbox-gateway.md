@@ -114,7 +114,23 @@ dataPlaneGateway:
 > [!IMPORTANT]
 > Always set `dataPlaneGateway.spiffe.mode: podCertificate` together with `managerConfig.config.dataPlane.podCertificateSigner`. Omitting `spiffe.mode` falls back to `csi` (`spire-agent.sock`), which fails on Kata CLH nodes.
 
-### Option B: `spire-agent.sock` via `csi.spiffe.io` (`runc` / `gVisor` Clusters)
+#
+Switching an existing `runc`/`gVisor` gateway to **Kata + `PodCertificateRequest`**:
+
+```diff
+ dataPlaneGateway:
+   spiffe:
+-    mode: csi
++    mode: podCertificate
+     trustDomain: example.internal
+ managerConfig:
+   config:
+     dataPlane:
+       gatewaySPIFFEID: spiffe://example.internal/ns/rc-system/sa/rc-data-plane-gateway
++      podCertificateSigner: spiffe.io/spire
+```
+
+## Option B: `spire-agent.sock` via `csi.spiffe.io` (`runc` / `gVisor` Clusters)
 
 ```yaml
 managerConfig:

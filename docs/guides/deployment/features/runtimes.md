@@ -172,3 +172,12 @@ rcctl -n smoke-test exec smoke-gvisor -- sh -c 'uname -a && /opt/rc/bin/rc-kube 
 ```
 
 **Next**: Configure [Storage & S3 Archival](storage-and-archival.md) or [Sandbox Data Plane Gateway & SPIFFE mTLS](../../operations/sandbox-gateway.md).
+
+
+On clusters with **only Kata and/or gVisor** nodes (no `runc` Workspaces), remove `lxcfsDir` cleanly:
+
+```diff
+ runtime:
+   runnerImage: ghcr.io/nekomeowww/rc/runner:<version>
+-  lxcfsDir: /var/lib/lxcfs
+```

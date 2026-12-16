@@ -114,3 +114,28 @@ Secrets are never placed in `rc-manager-config`:
 ---
 
 **Next**: Configure [Sandbox Data Plane Gateway & SPIFFE mTLS](../../operations/sandbox-gateway.md) or [Warm Pools](warm-pools.md).
+
+
+### Minimal Diff: Adding Kata `ext4-block` + gVisor `job` Restore
+
+```diff
+ rollouts:
+   homeVolumeMode:
+     default: Filesystem
++    rules:
++      - name: block-kata
++        matchRuntimeClasses: ["kata-*"]
++        value: Block
++  archiveFormat:
++    default: kopia
++    rules:
++      - name: block-kata
++        matchRuntimeClasses: ["kata-*"]
++        value: ext4-block
++  archiveRestoreMode:
++    default: pod
++    rules:
++      - name: gvisor-runc-restore
++        matchRuntimeClasses: ["gvisor"]
++        value: job
+```

@@ -44,9 +44,9 @@
 
 | If you are... | Start with |
 | --- | --- |
-| **A developer using `rcctl`** | [Getting started with `rcctl`](#getting-started-with-rcctl) · [Agent Skills](#agent-skills) · [Using `rcctl`](docs/guides/rcctl.md) · [Workspace Environments](docs/guides/environments.md) |
-| **A platform engineer or SDK user** building agent sandboxes with `e2b` / `opensandbox` | [Use with sandbox SDKs](#use-with-sandbox-sdks-e2b-opensandbox-etc) · [Data Plane guide](docs/guides/data-plane.md) |
-| **A cluster operator or Kubernetes developer** | [Deploy](#deploy) · [Composable Deployment Guides](docs/guides/deployment/README.md) · [Operations & custom images](docs/guides/operations.md) · [Doctor](docs/doctor.md) |
+| **A developer using `rcctl`** | [Getting started with `rcctl`](#getting-started-with-rcctl) · [Agent Skills](#agent-skills) · [Using `rcctl`](docs/guides/connect/rcctl.md) · [Workspace Environments](docs/guides/environments.md) |
+| **A platform engineer or SDK user** building agent sandboxes with `e2b` / `opensandbox` | [Use with sandbox SDKs](#use-with-sandbox-sdks-e2b-opensandbox-etc) · [Connect guides](docs/guides/connect/README.md) ([E2B](docs/guides/connect/e2b.md) · [OpenSandbox](docs/guides/connect/opensandbox.md)) |
+| **A cluster operator or Kubernetes developer** | [Deploy](#deploy) · [Composable Deployment Guides](docs/guides/deployment/README.md) · [Operations](docs/guides/operations/README.md) · [Doctor](docs/doctor.md) |
 
 ## How it works
 
@@ -133,7 +133,7 @@ rcctl -n development cp ./file dev:/workspace/rc/file
 rcctl -n development doctor              # Read-only health and storage audit
 ```
 
-See [Using `rcctl`](docs/guides/rcctl.md) for credentials, `repo sync`, temporary `rcctl run`, Linux Worktree hot-mounts, lifetimes, and npm caching.
+See [Using `rcctl`](docs/guides/connect/rcctl.md) for credentials, `repo sync`, temporary `rcctl run`, Linux Worktree hot-mounts, lifetimes, and npm caching.
 
 ## Workspace Environments
 
@@ -218,7 +218,7 @@ helm upgrade --install -n spire-system spire spire \
   --set global.spire.trustDomain=my-cluster.example.com
 ```
 
-Register `ClusterSPIFFEID` entries for the Gateway and Workspace Pods (see [Data Plane guide](docs/guides/data-plane.md#1-prerequisites-spire--clusterspiffeid)), pass `--data-plane-gateway-spiffe-id` to `rc-controller-manager`, and run the Gateway subcommand from the `controller` image with the `csi.spiffe.io` volume mounted at `/spiffe-workload-api`:
+Register `ClusterSPIFFEID` entries for the Gateway and Workspace Pods (see [Sandbox Data Plane Gateway & SPIFFE mTLS](docs/guides/operations/sandbox-gateway.md#1-spire-prerequisites--clusterspiffeid)), pass `--data-plane-gateway-spiffe-id` to `rc-controller-manager`, and run the Gateway subcommand from the `controller` image with the `csi.spiffe.io` volume mounted at `/spiffe-workload-api`:
 
 ```sh
 /manager data-plane-gateway \
@@ -242,7 +242,7 @@ kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f
 
 </details>
 
-See [Installation](docs/guides/installation.md) for the compatibility matrix, Helm presets, development builds, and uninstall instructions; [Composable Deployment Guides](docs/guides/deployment/README.md) for atomic capability guides and composition rules; and [Operations & custom images](docs/guides/operations.md) for `rc-manager-config`, tuning, and upgrades.
+See [Installation](docs/guides/installation.md) for the compatibility matrix, Helm presets, development builds, and uninstall instructions; [Composable Deployment Guides](docs/guides/deployment/README.md) for atomic capability guides and composition rules; and [Operations & custom images](docs/guides/operations/README.md) for `rc-manager-config`, tuning, and upgrades.
 
 ## Use with sandbox SDKs (`e2b`, `opensandbox`, etc.)
 
@@ -284,7 +284,7 @@ await sandbox.files.write([
 const res = await sandbox.commands.run('cat /workspace/hello.txt')
 ```
 
-See [Workspace Data Plane (`execd` & `envd`)](docs/guides/data-plane.md) for authentication, mTLS certificates, signed file URLs, and scope details.
+See [Connect with E2B SDK (`envd`)](docs/guides/connect/e2b.md), [Connect with OpenSandbox SDK (`execd`)](docs/guides/connect/opensandbox.md), and [Sandbox Data Plane Gateway & SPIFFE mTLS](docs/guides/operations/sandbox-gateway.md) for authentication, mTLS certificates, signed file URLs, and operator setup.
 
 ## Agent Skills
 
@@ -356,15 +356,15 @@ spec:
         name: rc-dev
 ```
 
-See [Operations & custom images](docs/guides/operations.md) for image upgrades, controller-injected `rc-kube`, custom Linux images, and Pod scheduling.
+See [Operations & custom images](docs/guides/operations/README.md) for image upgrades, controller-injected `rc-kube`, custom Linux images, and Pod scheduling.
 
 ## Documentation
 
 Browse the full index in [docs/README.md](docs/README.md):
 
-- **Users**: [Installation](docs/guides/installation.md) · [Using `rcctl`](docs/guides/rcctl.md) · [Workspace Environments](docs/guides/environments.md) · [Use Cases](docs/guides/use-cases/README.md) · [GUI applications](docs/guides/use-cases/run-gui-apps.md) · [Doctor](docs/doctor.md)
-- **Platform engineers & SDKs**: [Workspace Data Plane (`execd` & `envd`)](docs/guides/data-plane.md) · [Workspace lifetimes (ADR 0007)](docs/adr/0007-workspace-lifetimes.md) · [Terms and concepts](docs/TERMS_AND_CONCEPTS.md)
-- **Operators**: [Composable Deployment Guides](docs/guides/deployment/README.md) · [Operations & custom images](docs/guides/operations.md) · [LXCFS](docs/guides/deployment/features/lxcfs.md) · [Windows](docs/guides/deployment/targets/for-windows-11-cluster.md) · [macOS](docs/guides/deployment/targets/for-macos-cluster.md) · [Experimental Windows 11 worker](docs/guides/deployment/targets/for-windows-11-worker.md)
+- **Users**: [Installation](docs/guides/installation.md) · [Connect to Workspaces](docs/guides/connect/README.md) ([`rcctl`](docs/guides/connect/rcctl.md) · [E2B](docs/guides/connect/e2b.md) · [OpenSandbox](docs/guides/connect/opensandbox.md)) · [Workspace Environments](docs/guides/environments.md) · [Use Cases](docs/guides/use-cases/README.md) · [GUI applications](docs/guides/use-cases/run-gui-apps.md) · [Doctor](docs/doctor.md)
+- **Platform engineers & SDKs**: [Connect to Workspaces](docs/guides/connect/README.md) · [Sandbox Data Plane Gateway](docs/guides/operations/sandbox-gateway.md) · [Workspace lifetimes (ADR 0007)](docs/adr/0007-workspace-lifetimes.md) · [Terms and concepts](docs/TERMS_AND_CONCEPTS.md)
+- **Operators**: [Composable Deployment Guides](docs/guides/deployment/README.md) · [Operations](docs/guides/operations/README.md) ([Sandbox Gateway](docs/guides/operations/sandbox-gateway.md) · [Progressive Rollouts](docs/guides/operations/rollout.md)) · [LXCFS](docs/guides/deployment/features/lxcfs.md) · [Windows](docs/guides/deployment/targets/for-windows-11-cluster.md) · [macOS](docs/guides/deployment/targets/for-macos-cluster.md) · [Experimental Windows 11 worker](docs/guides/deployment/targets/for-windows-11-worker.md)
 - **Architecture**: [ADRs (`docs/adr/`)](docs/adr/) · [Design specs (`docs/design/`)](docs/design/)
 
 ## Contributing

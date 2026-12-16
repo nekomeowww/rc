@@ -61,7 +61,7 @@ PVC.
 
 ## Remote Credentials
 
-See [Using rcctl](guides/rcctl.md) for creating and attaching credentials.
+See [Using rcctl](guides/connect/rcctl.md) for creating and attaching credentials.
 
 ### Agent Credential
 

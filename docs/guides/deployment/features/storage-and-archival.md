@@ -114,4 +114,4 @@ Secrets are never placed in `rc-manager-config`:
 
 ---
 
-**Next**: Configure [Data Plane & SPIFFE mTLS](data-plane-and-spiffe.md) or [Warm Pools & Rollouts](warm-pools-and-rollouts.md).
+**Next**: Configure [Sandbox Data Plane Gateway & SPIFFE mTLS](../../operations/sandbox-gateway.md) or [Warm Pools](warm-pools.md).

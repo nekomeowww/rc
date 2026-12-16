@@ -161,4 +161,4 @@ rcctl -n smoke-test exec smoke-kata -- sh -c 'uname -r && lsblk && docker info -
 rcctl -n smoke-test exec smoke-gvisor -- sh -c 'uname -a && /opt/rc/bin/rc-kube --version'
 ```
 
-**Next**: Configure [Storage & S3 Archival](storage-and-archival.md) or [Data Plane & SPIFFE mTLS](data-plane-and-spiffe.md).
+**Next**: Configure [Storage & S3 Archival](storage-and-archival.md) or [Sandbox Data Plane Gateway & SPIFFE mTLS](../../operations/sandbox-gateway.md).

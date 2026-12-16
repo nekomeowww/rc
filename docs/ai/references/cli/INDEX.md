@@ -4,4 +4,4 @@
 
 | Date | Document | Type | Summary |
 | --- | --- | --- | --- |
-| — | _(No notes yet; see [`docs/guides/rcctl.md`](../../../guides/rcctl.md))_ | — | — |
+| — | _(No notes yet; see [`docs/guides/connect/rcctl.md`](../../../guides/connect/rcctl.md))_ | — | — |

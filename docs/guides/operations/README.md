@@ -1,8 +1,15 @@
 # Operations & Custom Images
 
-This guide covers day-2 operator workflows: the `rc-manager-config` (`config.rc.ayaka.io/v1alpha1`) reference, performance tuning and production pitfalls, upgrade/rollback runbooks, Workspace image upgrades, custom Linux images with `ImageVolume`-injected `rc-kube`, Pod scheduling, GPUs, and diagnostics.
+This hub covers day-2 platform operations for `rc` clusters:
 
-For atomic, composable deployment configuration (runtimes, storage & S3 archival, Data Plane SPIFFE mTLS, warm pools & rollouts, and private registries), see [Composable Deployment Guides](deployment/README.md).
+| Guide | What it covers |
+| --- | --- |
+| **[Sandbox Data Plane Gateway & SPIFFE mTLS](sandbox-gateway.md)** | Deploying `rc-data-plane-gateway` (`execd:44772`, `envd:49983`, `ssh:2222`), SPIFFE mTLS (`spire-agent.sock` vs `PodCertificateRequest` for Kata), Helm `dataPlaneGateway.*`, and troubleshooting |
+| **[Progressive Rollouts](rollout.md)** | Cohort and percentage rollouts (`rollouts.*`), CEL `when` rules, inspecting `workspaces.rc.ayaka.io/rollouts`, canary & rollback workflow, and `WorkspaceWarmPool` interaction |
+| **[Doctor](../../doctor.md)** | Read-only `rcctl doctor` diagnostics for PVC requests, stale statuses, missing runtime Pods, and deletion blockers |
+| **[Composable Deployment Guides](../deployment/README.md)** | Atomic Helm/config modules for runtimes, storage & S3 archival, warm pools, private registries, and OS targets |
+
+The sections below provide the `rc-manager-config` (`config.rc.ayaka.io/v1alpha1`) reference, operational pitfalls summary, Prometheus/OpenTelemetry metrics, Workspace image upgrades, custom Linux images with `ImageVolume`-injected `rc-kube`, Pod scheduling, and GPUs.
 
 ---
 
@@ -15,7 +22,7 @@ For atomic, composable deployment configuration (runtimes, storage & S3 archival
 - **Non-disruptive updates**: Changes to fields that affect newly created Pods update `RuntimeConfigHash` and mark existing running Workspaces `Outdated=True` without evicting them.
 - **No secrets in ConfigMap**: Secret credentials (such as `RC_ARCHIVE_REPO_PASSWORD_SECRET`, `RC_ARCHIVE_STATIC_ACCESS_KEY_ID`, and `RC_ARCHIVE_STATIC_SECRET_ACCESS_KEY`) are never stored in `rc-manager-config`; inject them via Kubernetes Secrets and environment variables.
 
-See [`config/manager/manager_config.example.yaml`](../../config/manager/manager_config.example.yaml) for a complete, validated example.
+See [`config/manager/manager_config.example.yaml`](../../../config/manager/manager_config.example.yaml) for a complete, validated example.
 
 ### `runtime`
 
@@ -119,39 +126,29 @@ Declares resource-shaped cluster defaults applied when fields are omitted on a `
 
 ### `rollouts`
 
-Cohort-targeted and percentage-based progressive rollout flags. Each flag takes an optional `default` (falls back to the base `ManagerConfig` field when omitted) and an ordered `rules[]` list where the **first matching rule wins**:
+Cohort-targeted and percentage-based progressive rollout flags (`homeVolumeMode`, `runnerImage`, `rcKubeImage`, `lxcfsDir`, `dockerDinDImage`, `dockerStorageVolumeMode`, `archiveKopiaImage`, `archiveRestoreMode`, `archiveFormat`, `archiveRestoreParallel`, `archiveAfterSuspended`, and `features.dockerLazy`), each with an optional `default` and ordered `rules[]` where the **first matching rule wins**.
 
-- **String flags**: `homeVolumeMode` (`Filesystem` | `Block`), `runnerImage`, `rcKubeImage`, `lxcfsDir` (empty string disables LXCFS), `dockerDinDImage`, `dockerStorageVolumeMode` (`filesystem` | `block`), `archiveKopiaImage`, `archiveRestoreMode` (`pod` | `job`), `archiveFormat` (`kopia` | `ext4-block`).
-- **Integer / duration flags**: `archiveRestoreParallel` (positive int), `archiveAfterSuspended` (non-negative duration).
-- **Boolean feature flags (`rollouts.features`)**: `dockerLazy` (`true` | `false`).
-
-**Rule matcher fields** (shared by `rollouts.*.rules[]` and `defaults.rules[]`):
-
-- `name` (required): Label recorded in metrics (`rc.manager.rollout.evaluations`) and Workspace annotations.
-- `matchNamespaces`, `matchRuntimeClasses`: Glob patterns matched with `path.Match` (for example `["kata-*"]`, `["canary-*"]`).
-- `matchLabels`, `matchAnnotations`: Exact key-value matches.
-- `when`: Optional CEL boolean expression (cost-limited to 1000) evaluated against `workspace` / `env` maps and top-level variables `name`, `uid`, `runtimeClass`, `labels`, and `annotations` (for example `'"rc.ayaka.io/disable-lxcfs" in labels && labels["rc.ayaka.io/disable-lxcfs"] == "true"'`). All structured matchers and `when` are ANDed.
-- `percentage` (`0`–`100`) & `bucketBy`: Deterministic FNV hash bucketing by `workspace.uid` (default), `workspace.name`, `namespace`, `label:<key>`, or `annotation:<key>`.
+See [Progressive Rollouts](rollout.md) for the complete flag table, rule matcher schema (`matchRuntimeClasses`, `matchNamespaces`, `matchLabels`, `matchAnnotations`, CEL `when`, `percentage` / `bucketBy`), Pod attribution (`workspaces.rc.ayaka.io/rollouts`), and canary/rollback runbook.
 
 ---
 
 ## Operational Pitfalls Summary
 
-Each topic below is covered in full with atomic config fragments in [Composable Deployment Guides](deployment/README.md):
+Each topic below is covered in full with atomic config fragments in [Composable Deployment Guides](../deployment/README.md) and the dedicated operations guides:
 
-1. **`ImageVolume` (`v0.52.2+`) requires `K8s >= 1.35` and `containerd >= 2.1`**: `rc-kube`, `tini`, and `env-tools` are mounted unconditionally via `ImageVolume` (no initContainer fallback). Upgrade worker nodes before upgrading `rc`. See [Registries, `ImageVolume` & Upgrades](deployment/features/registries-and-upgrades.md#imagevolume-prerequisites-v0522).
-2. **Kata CLH memory sizing follows `limits.memory`, not `requests.memory`**: Cloud Hypervisor allocates guest VM RAM up to total Pod memory `limits` (including `docker:28-dind`). Size KVM nodes for total `limits.memory`, enable `reclaim_guest_freed_memory = true`, `overhead_vcpus = 0`, `block_device_cache_direct = true`, and `runtime.podLevelResources: true`. See [Runtimes & Isolation](deployment/features/runtimes.md#kata-limitsmemory-node-sizing-rule).
-3. **TopoLVM pool switches must archive before moving placement**: Node-local `topolvm-thin` PVCs are pinned to a node; changing `nodeSelector`, `tolerations`, or `runtimeClassName` while suspended without archiving deadlocks both runtime Pods and archive helper Jobs. Keep TopoLVM `deviceTolerations` aligned with tainted NodePools. See [Storage & S3 Archival](deployment/features/storage-and-archival.md#topolvm-operational-invariants).
-4. **gVisor restores (`archiveRestoreMode: job`) & bounded Kopia caches**: Route `gvisor` to `archiveRestoreMode: job` (native `runc` restore Job) to avoid Sentry syscall overhead, set `restoreParallel: 16`, and bound `contentCacheMB`, `metadataCacheMB`, `tmpfsSize`, and `kopia.resources.limits.memory`. See [Storage & S3 Archival](deployment/features/storage-and-archival.md#why-these-settings-matter).
-5. **Omit `runtime.lxcfsDir` on Kata/gVisor-only clusters**: Missing `/var/lib/lxcfs` on nodes causes `FailedMount`. On mixed clusters, clear it for `kata-*` and `gvisor` via `rollouts.lxcfsDir`. See [Runtimes & Isolation](deployment/features/runtimes.md#3-runc-with-lxcfs-and-mixed-runc--katagvisor).
-6. **Kata + SPIFFE mTLS requires `PodCertificateRequest`**: Host `spire-agent.sock` cannot cross `virtio-fs` into a Kata guest. Use `K8s >= 1.37` (or feature gates) with `dataPlane.podCertificateSigner: spiffe.io/spire`. See [Data Plane & SPIFFE mTLS](deployment/features/data-plane-and-spiffe.md#why-spire-agentsock-fails-on-kata-clh).
-7. **`WorkspaceWarmPool` scope & limits**: Accelerates **fresh creates** (`< 1s`), not wakes of existing `WarmSuspended` Workspaces; namespace-scoped; `spec.dataPlane.enabled: true` falls back to cold creation; Kata requires exact `spec.resources` match. See [Warm Pools & Rollouts](deployment/features/warm-pools-and-rollouts.md#workspacewarmpool).
+1. **`ImageVolume` (`v0.52.2+`) requires `K8s >= 1.35` and `containerd >= 2.1`**: `rc-kube`, `tini`, and `env-tools` are mounted unconditionally via `ImageVolume` (no initContainer fallback). Upgrade worker nodes before upgrading `rc`. See [Registries, `ImageVolume` & Upgrades](../deployment/features/registries-and-upgrades.md#imagevolume-prerequisites-v0522).
+2. **Kata CLH memory sizing follows `limits.memory`, not `requests.memory`**: Cloud Hypervisor allocates guest VM RAM up to total Pod memory `limits` (including `docker:28-dind`). Size KVM nodes for total `limits.memory`, enable `reclaim_guest_freed_memory = true`, `overhead_vcpus = 0`, `block_device_cache_direct = true`, and `runtime.podLevelResources: true`. See [Runtimes & Isolation](../deployment/features/runtimes.md#kata-limitsmemory-node-sizing-rule).
+3. **TopoLVM pool switches must archive before moving placement**: Node-local `topolvm-thin` PVCs are pinned to a node; changing `nodeSelector`, `tolerations`, or `runtimeClassName` while suspended without archiving deadlocks both runtime Pods and archive helper Jobs. Keep TopoLVM `deviceTolerations` aligned with tainted NodePools. See [Storage & S3 Archival](../deployment/features/storage-and-archival.md#topolvm-operational-invariants).
+4. **gVisor restores (`archiveRestoreMode: job`) & bounded Kopia caches**: Route `gvisor` to `archiveRestoreMode: job` (native `runc` restore Job) to avoid Sentry syscall overhead, set `restoreParallel: 16`, and bound `contentCacheMB`, `metadataCacheMB`, `tmpfsSize`, and `kopia.resources.limits.memory`. See [Storage & S3 Archival](../deployment/features/storage-and-archival.md#why-these-settings-matter).
+5. **Omit `runtime.lxcfsDir` on Kata/gVisor-only clusters**: Missing `/var/lib/lxcfs` on nodes causes `FailedMount`. On mixed clusters, clear it for `kata-*` and `gvisor` via `rollouts.lxcfsDir`. See [Runtimes & Isolation](../deployment/features/runtimes.md#3-runc-with-lxcfs-and-mixed-runc--katagvisor).
+6. **Kata + SPIFFE mTLS requires `PodCertificateRequest`**: Host `spire-agent.sock` cannot cross `virtio-fs` into a Kata guest. Use `K8s >= 1.37` (or feature gates) with `dataPlane.podCertificateSigner: spiffe.io/spire`. See [Sandbox Data Plane Gateway & SPIFFE mTLS](sandbox-gateway.md#why-spire-agentsock-fails-on-kata-clh).
+7. **`WorkspaceWarmPool` scope & limits**: Accelerates **fresh creates** (`< 1s`), not wakes of existing `WarmSuspended` Workspaces; namespace-scoped; `spec.dataPlane.enabled: true` falls back to cold creation; Kata requires exact `spec.resources` match. See [Warm Pools](../deployment/features/warm-pools.md).
 
 ---
 
 ## Upgrade, Rollback & Observability
 
-For the full Helm CRD lifecycle (`crds.enabled: true`, `crds.keep: true`), backup, upgrade, runtime smoke verification, and rollback steps, see [Registries, `ImageVolume` & Upgrades](deployment/features/registries-and-upgrades.md#upgrade-verification--rollback).
+For the full Helm CRD lifecycle (`crds.enabled: true`, `crds.keep: true`), backup, upgrade, runtime smoke verification, and rollback steps, see [Registries, `ImageVolume` & Upgrades](../deployment/features/registries-and-upgrades.md#upgrade-verification--rollback).
 
 ### Key Prometheus / OpenTelemetry metrics
 
@@ -185,7 +182,7 @@ rcctl workspace stop dev
 rcctl workspace start dev
 ```
 
-See [ADR 0011: Workspace image upgrades](../adr/0011-workspace-image-upgrades.md).
+See [ADR 0011: Workspace image upgrades](../../adr/0011-workspace-image-upgrades.md).
 
 ## Custom Linux images & `rc-kube` injection
 
@@ -200,7 +197,7 @@ Because `rc-kube` and `tini` are injected automatically, a custom Linux image on
 1. The tools and runtimes your Workspace requires, plus a POSIX shell for lifecycle scripts.
 2. Files accessible to UID/GID `1000` (the runtime user).
 3. `rc-kube` on `PATH` only if you want `rcctl logs` to inspect a **suspended** Workspace (the log-reader helper Pod uses the Workspace image).
-4. For shell hooks and login-shell `PATH` recovery in interactive `bash` or `zsh`, startup files that source `/run/rc/env/profile.sh`, as the rc runner image does in `/etc/profile.d/zz-rc-env.sh` and `/etc/bash.bashrc`. Environment edit sessions need nothing from the image. See [Workspace Environments](environments.md#activation-and-switching-per-shell).
+4. For shell hooks and login-shell `PATH` recovery in interactive `bash` or `zsh`, startup files that source `/run/rc/env/profile.sh`, as the rc runner image does in `/etc/profile.d/zz-rc-env.sh` and `/etc/bash.bashrc`. Environment edit sessions need nothing from the image. See [Workspace Environments](../environments.md#activation-and-switching-per-shell).
 
 ### Init systems and process reaping
 
@@ -215,7 +212,7 @@ Verify orphan cleanup, exit status propagation, and supervisor shutdown in an is
 bash hack/test-runner-reaping.sh <runner-image>
 ```
 
-See [ADR 0010: Inject `rc-kube` from the controller](../adr/0010-inject-rc-kube-from-the-controller.md).
+See [ADR 0010: Inject `rc-kube` from the controller](../../adr/0010-inject-rc-kube-from-the-controller.md).
 
 ## Scheduling & runtime Pod metadata
 
@@ -251,11 +248,11 @@ When no node can run a runtime Pod, for example because no node advertises a req
 
 ## Container-aware `/proc` and `/sys` (LXCFS)
 
-To show each `runc` Linux Workspace its own memory limit, CPU count, uptime, and load average rather than the host node's values, run LXCFS on `runc` Linux nodes and set `runtime.lxcfsDir` (or `rollouts.lxcfsDir` on mixed clusters). See the [LXCFS guide](deployment/features/lxcfs.md).
+To show each `runc` Linux Workspace its own memory limit, CPU count, uptime, and load average rather than the host node's values, run LXCFS on `runc` Linux nodes and set `runtime.lxcfsDir` (or `rollouts.lxcfsDir` on mixed clusters). See the [LXCFS guide](../deployment/features/lxcfs.md).
 
 ## Diagnostics
 
-Use read-only `rcctl doctor` to audit PVC requests, stale statuses, missing runtime Pods, and deletion blockers across a namespace or the entire cluster. See [Doctor](../doctor.md).
+Use read-only `rcctl doctor` to audit PVC requests, stale statuses, missing runtime Pods, and deletion blockers across a namespace or the entire cluster. See [Doctor](../../doctor.md).
 
 ## Upgrading from `AgentProcess` to `WorkspaceExec`
 

@@ -4,19 +4,25 @@
 
 For cohort-targeted and percentage-based progressive rollouts (`rollouts.*`), see [Progressive Rollouts](../../operations/rollout.md).
 
----
-
 ## What It Accelerates (and What It Does Not)
 
-- **Fresh Workspace creation — Yes (`< 1s`)**: A new `Workspace` claims a pre-booted Linux Pod (including Kata CLH microVMs) and pre-provisioned Home PVC.
-- **Both `Block` (`virtio-blk`) and `Filesystem` PVCs — Yes**: Supports `volumeMode: Block` and `Filesystem`, optional `docker.enabled: true`, and `rc-manager-config` `rollouts`.
-- **Waking `WarmSuspended` or `Archived` Workspaces — No**: Suspended Workspaces already own their Home PVC (or S3 archive) and must re-attach or restore it on wake.
-- **Workspaces with `spec.dataPlane.enabled: true` — No (cold fallback)**: Per-Workspace SPIFFE IDs (`spiffe://<trust-domain>/ns/<ns>/ws/<name>`) cannot be pre-minted before claim, so these Workspaces fall back to cold creation automatically.
+- ✅: accelerated by `WorkspaceWarmPool`.
+- ❌: skipped (falls back to normal creation or wake).
+
+| Scenario | Warm Pool | Notes |
+| --- | :---: | --- |
+| **Fresh Workspace creation** | ✅ | `< 1s`; claims a pre-booted Linux Pod (including Kata CLH microVMs) and pre-provisioned Home PVC. |
+| **`Block` (`virtio-blk`) and `Filesystem` PVCs** | ✅ | Supports both `volumeMode` values, optional `docker.enabled: true`, and `rc-manager-config` `rollouts`. |
+| **Waking `WarmSuspended` or `Archived` Workspaces** | ❌ | Suspended Workspaces already own their Home PVC (or S3 archive) and must re-attach or restore it on wake. |
+| **Workspaces with `spec.dataPlane.enabled: true`** | ❌ | Falls back to cold creation automatically (see below). |
 
 ## Key Tradeoffs & Constraints
 
-- **Namespace-scoped**: A `WorkspaceWarmPool` only serves Workspaces in the **same namespace**. In multi-tenant clusters with one namespace per tenant, maintaining warm replicas in every tenant namespace multiplies idle resource cost — reserve warm pools for shared/high-churn namespaces or active tenants.
-- **Exact Kata resource match**: On `runc`, a claiming Workspace with different CPU/memory within the same QoS class resizes the adopted Pod in place via `pods/resize`. Under **Kata CLH**, microVM vCPU and memory `limits` are fixed at VM boot, so `WorkspaceWarmPool.spec.resources` must match the target Workspace class exactly.
+> [!IMPORTANT]
+> - **Data Plane cold fallback**: Per-Workspace SPIFFE IDs (`spiffe://<trust-domain>/ns/<ns>/ws/<name>`) cannot be pre-minted before claim, so Workspaces with `spec.dataPlane.enabled: true` fall back to cold creation automatically.
+> - **Exact Kata `spec.resources` match**: On `runc`, a claiming Workspace with different CPU/memory within the same QoS class resizes the adopted Pod in place via `pods/resize`. Under **Kata CLH**, microVM vCPU and memory `limits` are fixed at VM boot, so `WorkspaceWarmPool.spec.resources` must match the target Workspace class exactly.
+
+- **Namespace-scoped**: A `WorkspaceWarmPool` only serves Workspaces in the **same namespace**. In multi-tenant clusters with one namespace per tenant, maintaining warm replicas in every tenant namespace multiplies idle resource cost. Reserve warm pools for shared/high-churn namespaces or active tenants.
 
 ## Atomic Manifest: `WorkspaceWarmPool`
 
@@ -64,7 +70,5 @@ managerConfig:
 ## Progressive Rollouts & Warm Pools
 
 `WorkspaceWarmPool` evaluates `rc-manager-config` `rollouts.*` at pre-warm time and replaces idle warm Pods automatically when a rollout changes the resolved template (without disrupting already-claimed Workspaces). See [Progressive Rollouts](../../operations/rollout.md#interaction-with-workspacewarmpool) for details.
-
----
 
 **Next**: Configure [Registries & Upgrades](registries-and-upgrades.md) or [Progressive Rollouts](../../operations/rollout.md).

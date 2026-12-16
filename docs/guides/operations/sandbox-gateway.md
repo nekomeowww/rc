@@ -1,6 +1,6 @@
 # Sandbox Data Plane Gateway & SPIFFE mTLS
 
-The optional **Workspace Data Plane** (`rc-data-plane-gateway`, with internal package and OpenTelemetry metric prefix `datad` / `rc.datad.*`) exposes per-Workspace HTTP, ConnectRPC, WebSocket, and SSH endpoints. External orchestrators, serverless runtimes (such as Cloudflare Workers), and agent SDKs connect through the Gateway without Kubernetes API or Pod `exec` access.
+The optional **Workspace Data Plane** (`rc-data-plane-gateway`) exposes per-Workspace HTTP, ConnectRPC, WebSocket, and SSH endpoints. External orchestrators, serverless runtimes (such as Cloudflare Workers), and agent SDKs connect through the Gateway without Kubernetes API or Pod `exec` access.
 
 If you only use [`rcctl`](../connect/rcctl.md) over the Kubernetes API, skip this guide. For client SDK setup, see [Connect with E2B SDK (`envd`)](../connect/e2b.md) and [Connect with OpenSandbox SDK (`execd`)](../connect/opensandbox.md).
 
@@ -29,28 +29,31 @@ Key architectural properties:
 - **Per-Workspace access token and auth**: The Gateway checks caller tokens (`X-EXECD-ACCESS-TOKEN` for `execd`, `X-Access-Token` or signed `/files` URL for `envd`) in constant time. The controller never writes the token into the Pod spec, and rotating the backing Secret takes effect immediately. For SSH, the Gateway verifies OpenSSH public keys against `spec.dataPlane.ssh.authorizedKeys` and `authorizedKeysSecretRefs`.
 - **Activity and lifecycle**: Data Plane requests and running Data Plane processes count as Workspace activity and reset idle suspension timers. They are not `WorkspaceExec` resources and do not block `maxRunDuration`, topology replacement, or deletion. The Gateway never wakes a suspended Workspace automatically. It returns `503` when suspended or not ready, `404` when missing or disabled, and `401` on invalid or missing auth.
 
+> [!NOTE]
+> **`WorkspaceWarmPool` fallback**: Workspaces with `spec.dataPlane.enabled: true` require a per-Workspace SPIFFE ID that cannot be pre-minted before the Workspace name exists, so requesting both `dataPlane.enabled: true` and `warmPoolRef` falls back to cold creation. See [Warm Pools](../deployment/features/warm-pools.md).
+
 See [ADR 0012: Workspace Data Plane](../../adr/0012-workspace-data-plane.md) and [E2B `envd` compatibility spec](../../design/e2b-envd-compatibility.md) for protocol and security details.
 
 ---
 
 ## Choosing a SPIFFE Identity Transport
 
-Select the SPIFFE credential delivery transport that matches your cluster runtimes:
+| Transport | `runc` | `gVisor` | `Kata CLH` | Requires |
+| --- | :---: | :---: | :---: | --- |
+| **`PodCertificateRequest`** (`dataPlane.podCertificateSigner: spiffe.io/spire`) | ✅ | ✅ | ✅ | Kubernetes `>= 1.37` (or `PodCertificateRequest` + `ClusterTrustBundle` gates) and SPIRE signer |
+| **`csi.spiffe.io` socket** (`dataPlane.spiffeSocketDir`) | ✅ | ✅ | ❌[^kata-virtiofs] | SPIRE and `csi.spiffe.io` CSI driver |
 
-- **`PodCertificateRequest` and `ClusterTrustBundle`** (`dataPlane.podCertificateSigner: spiffe.io/spire`): Works on **`Kata CLH`**, **`gVisor`**, and **`runc`**. Requires Kubernetes `>= 1.37` (or `PodCertificateRequest` and `ClusterTrustBundle` feature gates) and the SPIRE `PodCertificateRequest` signer.
-- **`spire-agent.sock` via `csi.spiffe.io`** (`dataPlane.spiffeSocketDir`, default CSI mount): Works on **`runc`** and **`gVisor`** only (not Kata). Requires SPIRE and the `csi.spiffe.io` CSI driver.
-
-### Why `spire-agent.sock` Fails on Kata CLH
-
-The `csi.spiffe.io` driver bind-mounts a host Unix domain socket (`/spiffe-workload-api/spire-agent.sock`) into Pods. Inside a Kata microVM, `virtio-fs` cannot proxy host Unix domain sockets across the VM boundary into the guest kernel, so `rc-kube` cannot reach the SPIRE Workload API.
-
-If the cluster uses Kata, configure `PodCertificateRequest` and `ClusterTrustBundle` (`dataPlane.podCertificateSigner: spiffe.io/spire`). Kubelet obtains short-lived X.509-SVID files and projects them directly into the Pod filesystem (`--spiffe-credential-dir`) without a host socket.
+Legend: ✅ Supported · ❌ Unsupported.  
+Use `PodCertificateRequest` on any cluster that schedules Kata CLH nodes.
 
 ---
 
 ## 1. SPIRE Prerequisites & `ClusterSPIFFEID`
 
-If SPIRE is not installed in your cluster, install it with the official hardened Helm chart (which includes `spiffe-csi-driver`):
+Install SPIRE (if not already present) and register `ClusterSPIFFEID` entries for the Gateway and Data Plane Workspace Pods.
+
+<details>
+<summary>SPIRE Helm install and <code>ClusterSPIFFEID</code> YAML</summary>
 
 ```sh
 helm upgrade --install --create-namespace -n spire-system spire-crds spire-crds \
@@ -60,8 +63,6 @@ helm upgrade --install -n spire-system spire spire \
   --set global.spire.clusterName=my-cluster \
   --set global.spire.trustDomain=my-cluster.example.com
 ```
-
-Register `ClusterSPIFFEID` entries for the Gateway and Data Plane Workspace Pods:
 
 ```yaml
 apiVersion: spire.spiffe.io/v1alpha1
@@ -88,6 +89,8 @@ spec:
       workspaces.rc.ayaka.io/data-plane: "true"
 ```
 
+</details>
+
 > [!IMPORTANT]
 > The ServiceAccount segment in `dataPlane.gatewaySPIFFEID` must match the ServiceAccount of your gateway Deployment (`sa/rc-data-plane-gateway` by default in `charts/rc`).
 
@@ -95,7 +98,7 @@ spec:
 
 ## 2. Helm Configuration (`dataPlaneGateway.*`)
 
-### Option A: `PodCertificateRequest` (Required for Kata, Works on All Runtimes)
+Canonical configuration using `PodCertificateRequest` (required for Kata CLH; works on all runtimes):
 
 ```yaml
 managerConfig:
@@ -112,40 +115,27 @@ dataPlaneGateway:
 ```
 
 > [!IMPORTANT]
-> Always set `dataPlaneGateway.spiffe.mode: podCertificate` together with `managerConfig.config.dataPlane.podCertificateSigner`. If you omit `spiffe.mode`, the chart falls back to `csi` (`spire-agent.sock`), which fails on Kata CLH nodes.
+> Always set `dataPlaneGateway.spiffe.mode: podCertificate` together with `managerConfig.config.dataPlane.podCertificateSigner`. Omitting `spiffe.mode` falls back to `csi`.
 
-If you switch an existing `runc` or `gVisor` gateway to **Kata and `PodCertificateRequest`**, apply this diff:
+To use `csi.spiffe.io` on `runc` or `gVisor`-only clusters instead, apply this diff:
 
 ```diff
- dataPlaneGateway:
-   spiffe:
--    mode: csi
-+    mode: podCertificate
-     trustDomain: example.internal
  managerConfig:
    config:
      dataPlane:
-       gatewaySPIFFEID: spiffe://example.internal/ns/rc-system/sa/rc-data-plane-gateway
-+      podCertificateSigner: spiffe.io/spire
+       gatewaySPIFFEID: spiffe://my-cluster.example.com/ns/rc-system/sa/rc-data-plane-gateway
+-      podCertificateSigner: spiffe.io/spire
+
+ dataPlaneGateway:
+   enabled: true
+   spiffe:
+-    mode: podCertificate
++    mode: csi
+     trustDomain: my-cluster.example.com
 ```
 
-### Option B: `spire-agent.sock` via `csi.spiffe.io` (`runc` / `gVisor` Clusters)
-
-```yaml
-managerConfig:
-  config:
-    dataPlane:
-      gatewaySPIFFEID: spiffe://my-cluster.example.com/ns/rc-system/sa/rc-data-plane-gateway
-      # Omit podCertificateSigner to use csi.spiffe.io Workload API socket.
-
-dataPlaneGateway:
-  enabled: true
-  spiffe:
-    mode: csi
-    trustDomain: my-cluster.example.com
-```
-
-### Running the Gateway Binary Directly (Non-Helm)
+<details>
+<summary>Running the Gateway Binary Directly (Non-Helm)</summary>
 
 If you deploy without Helm, mount the `csi.spiffe.io` CSI volume read-only at `/spiffe-workload-api` on the Gateway Pod. Pass `--data-plane-gateway-spiffe-id` (or `dataPlane.gatewaySPIFFEID` in `rc-manager-config`) to `rc-controller-manager`, and run the `data-plane-gateway` subcommand from the `controller` image:
 
@@ -165,15 +155,14 @@ Key flags:
 
 Expose the Gateway behind one HTTPS or TLS-terminating Ingress, Gateway API route, or Tunnel endpoint (for example `https://dataplane.example.com`). You do not need wildcard DNS or per-Workspace Ingress objects. External E2B (`envd`) and OpenSandbox (`execd`) SDK clients require TLS termination at the Ingress, load balancer, or Gateway (`--tls-cert-file` and `--tls-key-file`) so access tokens never travel in plaintext.
 
----
-
-## Interaction with `WorkspaceWarmPool`
-
-Workspaces with `spec.dataPlane.enabled: true` require a per-Workspace SPIFFE identity (`spiffe://<trust-domain>/ns/<ns>/ws/<name>`). The controller cannot pre-mint this identity before the Workspace name exists. If a Workspace requests both `spec.dataPlane.enabled: true` and a `warmPoolRef`, it falls back to cold creation.
+</details>
 
 ---
 
 ## Verification
+
+<details>
+<summary>Smoke-test Workspace script</summary>
 
 ```sh
 kubectl apply -f - <<'EOF'
@@ -192,16 +181,25 @@ kubectl -n smoke-test get workspace smoke-dataplane -o jsonpath='{.status.condit
 kubectl -n smoke-test delete workspace smoke-dataplane
 ```
 
+</details>
+
 ---
 
 ## Troubleshooting
 
-- **Kata Pod fails to connect to SPIRE (`connection refused` or `no such file` on `spire-agent.sock`)**: `csi.spiffe.io` host sockets cannot cross `virtio-fs` into Kata. Set both `managerConfig.config.dataPlane.podCertificateSigner: spiffe.io/spire` and `dataPlaneGateway.spiffe.mode: podCertificate` on a cluster with Kubernetes `>= 1.37` (or `PodCertificateRequest` and `ClusterTrustBundle` feature gates) and the SPIRE signer.
+<details>
+<summary>Common gateway and SPIFFE mTLS errors</summary>
+
+- **Kata Pod fails to connect to SPIRE (`connection refused` or `no such file` on `spire-agent.sock`)**: Switch to `PodCertificateRequest` by setting both `managerConfig.config.dataPlane.podCertificateSigner: spiffe.io/spire` and `dataPlaneGateway.spiffe.mode: podCertificate` (see [Choosing a SPIFFE Identity Transport](#choosing-a-spiffe-identity-transport)).
 - **Gateway logs mTLS peer verification failure (`unexpected SPIFFE ID`)**: `dataPlane.gatewaySPIFFEID` does not match the Gateway Pod's actual SPIFFE ID or ServiceAccount. Confirm it uses `sa/rc-data-plane-gateway` (or your custom ServiceAccount) and matches `ClusterSPIFFEID` and `dataPlaneGateway.spiffe.trustDomain`.
 - **Gateway returns `503 Service Unavailable`**: The target Workspace is suspended or not `Ready`. Wake it first through the Kubernetes API or `rcctl workspace start`. The Gateway never auto-wakes Workspaces.
 - **Gateway returns `404 Not Found`**: The Workspace does not exist or `spec.dataPlane.enabled` is not `true`. Check the namespace and name in the URL path and verify `spec.dataPlane.enabled`.
 - **Gateway returns `401 Unauthorized`**: The access token header is missing or mismatched. Send `X-Access-Token` (`envd`) or `X-EXECD-ACCESS-TOKEN` (`execd`) matching `status.dataPlane.accessTokenSecretName`.
 
+</details>
+
 Monitor `rc.datad.requests`, `rc.datad.request.duration`, and `rc.datad.connection.active` (see [Observability & Metrics](observability.md#key-metrics)) to track gateway health and active sessions.
+
+[^kata-virtiofs]: `csi.spiffe.io` bind-mounts a host Unix domain socket (`/spiffe-workload-api/spire-agent.sock`) into Pods. Inside a Kata microVM, `virtio-fs` cannot proxy host Unix domain sockets across the VM boundary into the guest kernel, so `rc-kube` cannot reach the SPIRE Workload API. With `PodCertificateRequest`, kubelet obtains short-lived X.509-SVID files and projects them directly into the Pod filesystem (`--spiffe-credential-dir`) without a host socket.
 
 **Next**: Connect clients with [E2B SDK (`envd`)](../connect/e2b.md) or [OpenSandbox SDK (`execd`)](../connect/opensandbox.md), or configure [Progressive Rollouts](rollout.md).

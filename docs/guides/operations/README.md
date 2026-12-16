@@ -2,33 +2,39 @@
 
 Day-2 operations hub for `rc` clusters:
 
-- **[Performance & Tuning](performance.md)** — Reference latency envelopes (`gVisor`, `Kata CLH`, `WorkspaceWarmPool`, S3 archival), ranked tuning levers, and cluster measurement.
-- **[Observability & Metrics](observability.md)** — `:8443/metrics` `ServiceMonitor`, OpenTelemetry (`OTEL_EXPORTER_OTLP_*`), verified metric catalog, PromQL queries, and alerting ideas.
-- **[`rc-manager-config` Reference](manager-config.md)** — Full `config.rc.ayaka.io/v1alpha1` schema (`runtime`, `lifecycle`, `docker`, `needy`, `storageArchive`, `gpu`, `dataPlane`, `defaults`, `rollouts`), hot-reload semantics, and strict decoding.
-- **[Sandbox Data Plane Gateway & SPIFFE mTLS](sandbox-gateway.md)** — Deploying `rc-data-plane-gateway` (`execd:44772`, `envd:49983`, `ssh:2222`), `PodCertificateRequest` vs `csi.spiffe.io`, Helm `dataPlaneGateway.*`, and troubleshooting.
-- **[Progressive Rollouts](rollout.md)** — Cohort/percentage `rollouts.*`, CEL `when` rules, `workspaces.rc.ayaka.io/rollouts` attribution, and canary/rollback workflow.
-- **[Doctor](../../doctor.md)** — Read-only `rcctl doctor` checks for PVCs, stale statuses, missing Pods, and deletion blockers.
-- **[Composable Deployment Guides](../deployment/README.md)** & **[Support Matrix](../deployment/support-matrix.md)** — Atomic Helm/config modules, OS & runtime compatibility matrix, and storage/archival pairings.
+| What do you need to do? | Guide |
+| --- | --- |
+| Review latency envelopes, tuning levers, and cluster benchmarks | [Performance & Benchmarks](performance.md) |
+| Scrape `:8443/metrics`, configure OTel (`OTEL_EXPORTER_OTLP_*`), or alert on metrics | [Observability & Metrics](observability.md) |
+| Configure `rc-manager-config` (`config.rc.ayaka.io/v1alpha1`) fields and hot-reload | [`rc-manager-config` Reference](manager-config.md) |
+| Deploy `rc-data-plane-gateway` (`execd`, `envd`, SSH) and SPIFFE mTLS | [Sandbox Data Plane Gateway & SPIFFE mTLS](sandbox-gateway.md) |
+| Roll out runtime, storage, or image changes by cohort or percentage | [Progressive Rollouts](rollout.md) |
+| Upgrade CRDs, configure registries, verify upgrades, or roll back | [Registries & Upgrades](../deployment/features/registries-and-upgrades.md#upgrade-verification--rollback) |
+| Diagnose PVCs, stale statuses, missing Pods, or deletion blockers | [Doctor](../../doctor.md) |
+| Compose Helm/config modules or check OS and runtime compatibility | [Composable Deployment Guides](../deployment/README.md) · [Support Matrix](../deployment/support-matrix.md) |
+| Upgrade runner images, build custom Linux images, schedule Pods, or configure GPUs | [Image upgrades](#image-upgrades) · [Custom Linux images](#custom-linux-images--rc-kube-injection) · [Scheduling](#scheduling--runtime-pod-metadata) · [GPUs](#gpus) |
 
 ---
 
 ## Operational Pitfalls Summary
+
+> [!WARNING]
+> **Two cluster-breaking traps to check before upgrading or sizing nodes:**
+> 1. **`ImageVolume` (`v0.52.2+`) requires `K8s >= 1.35` and `containerd >= 2.1`**: `rc-kube`, `tini`, and `env-tools` are mounted unconditionally via `ImageVolume` with no initContainer fallback. Upgrade worker nodes first. ([Registries & Upgrades](../deployment/features/registries-and-upgrades.md#imagevolume-prerequisites-v0522))
+> 2. **Kata CLH memory sizing follows `limits.memory`, not `requests.memory`**: Cloud Hypervisor allocates guest VM RAM up to total Pod memory `limits` (including `docker:28-dind`). Size KVM nodes for total `limits.memory` and keep `reclaim_guest_freed_memory = true` and `runtime.podLevelResources: true`. ([Runtimes & Isolation](../deployment/features/runtimes.md#kata-limitsmemory-node-sizing-rule))
+
+<details>
+<summary>Full operational pitfalls checklist</summary>
 
 1. **`ImageVolume` (`v0.52.2+`) requires `K8s >= 1.35` and `containerd >= 2.1`**: `rc-kube`, `tini`, and `env-tools` are mounted unconditionally via `ImageVolume` (no initContainer fallback). Upgrade worker nodes first. ([Registries & Upgrades](../deployment/features/registries-and-upgrades.md#imagevolume-prerequisites-v0522))
 2. **Kata CLH memory sizing follows `limits.memory`, not `requests.memory`**: Cloud Hypervisor allocates guest VM RAM up to total Pod memory `limits` (including `docker:28-dind`). Size KVM nodes for total `limits.memory` and keep `reclaim_guest_freed_memory = true` and `runtime.podLevelResources: true`. ([Runtimes & Isolation](../deployment/features/runtimes.md#kata-limitsmemory-node-sizing-rule))
 3. **TopoLVM pool switches must archive before moving placement**: Node-local `topolvm-thin` PVCs are pinned to a node; moving placement while suspended without archiving deadlocks Pods and archive helper Jobs. Align TopoLVM `deviceTolerations` with tainted NodePools. ([Storage & S3 Archival](../deployment/features/storage-and-archival.md#topolvm-operational-invariants))
 4. **gVisor restores (`archiveRestoreMode: job`) & bounded Kopia caches**: Route `gvisor` to `archiveRestoreMode: job` (native `runc` Job) to avoid Sentry syscall overhead, set `restoreParallel: 16`, and bound `contentCacheMB`, `metadataCacheMB`, `tmpfsSize`, and `kopia.resources.limits.memory`. ([Storage & S3 Archival](../deployment/features/storage-and-archival.md#why-these-settings-matter))
 5. **Omit `runtime.lxcfsDir` on Kata/gVisor-only clusters**: Missing `/var/lib/lxcfs` causes `FailedMount`. Clear it for `kata-*` and `gvisor` via `rollouts.lxcfsDir` on mixed clusters. ([Runtimes & Isolation](../deployment/features/runtimes.md#3-runc-with-lxcfs-and-mixed-runc--katagvisor))
-6. **Kata + SPIFFE mTLS requires `PodCertificateRequest`**: Host `spire-agent.sock` cannot cross `virtio-fs`. Set both `managerConfig.config.dataPlane.podCertificateSigner: spiffe.io/spire` and `dataPlaneGateway.spiffe.mode: podCertificate`. ([Sandbox Gateway](sandbox-gateway.md#why-spire-agentsock-fails-on-kata-clh))
+6. **Kata + SPIFFE mTLS requires `PodCertificateRequest`**: Host `spire-agent.sock` cannot cross `virtio-fs`. Set both `managerConfig.config.dataPlane.podCertificateSigner: spiffe.io/spire` and `dataPlaneGateway.spiffe.mode: podCertificate`. ([Sandbox Gateway](sandbox-gateway.md#choosing-a-spiffe-identity-transport))
 7. **`WorkspaceWarmPool` scope & limits**: Accelerates **fresh creates** (`< 1s`), not wakes of existing `WarmSuspended` Workspaces; namespace-scoped; `spec.dataPlane.enabled: true` falls back to cold creation; Kata requires exact `spec.resources` match. ([Warm Pools](../deployment/features/warm-pools.md))
 
----
-
-## Upgrade, Rollback & Observability
-
-- **Upgrades & rollback**: For Helm CRD lifecycle (`crds.enabled: true`, `crds.keep: true`), backup, upgrade, smoke checks, and rollback steps, see [Registries & Upgrades](../deployment/features/registries-and-upgrades.md#upgrade-verification--rollback).
-- **Metrics, OTel & alerting**: For `:8443/metrics` `ServiceMonitor`, `OTEL_EXPORTER_OTLP_*`, the full verified metric catalog (`rc.workspace.*`, `rc.manager.*`, `rc.datad.*`), and ready-to-paste PromQL queries, see [Observability & Metrics](observability.md).
-- **Performance envelopes & tuning**: See [Performance & Tuning](performance.md).
+</details>
 
 ---
 
@@ -69,18 +75,23 @@ rcctl -n development workspace create dev \
   --pod-annotation karpenter.sh/do-not-disrupt=true
 ```
 
-Keys under `rc.ayaka.io` (or any subdomain) are reserved. Updating `spec.podMetadata` patches running Pods in place; updating `spec.priorityClassName` replaces an idle Pod after active executions finish.
+> [!IMPORTANT]
+> Keys under `rc.ayaka.io` (or any subdomain) are reserved. Updating `spec.podMetadata` patches running Pods in place; updating `spec.priorityClassName` replaces an idle Pod after active executions finish.
 
 ## GPUs
 
 `rcctl workspace create`, `run`, and `exec` accept `--gpu COUNT`, `--gpu-vram QUANTITY`, and `--gpu-cores PERCENT`, mapping `spec.gpu` to extended resources in both requests and limits (defaults target [HAMi](https://github.com/Project-HAMi/HAMi)):
 
-- **`spec.gpu.count`** (`gpu.resource`, default `nvidia.com/gpu`) — GPU count.
-- **`spec.gpu.memory`** (`gpu.memoryResource`, default `nvidia.com/gpumem`) — VRAM in whole MiB (rounded up).
-- **`spec.gpu.cores`** (`gpu.coresResource`, default `nvidia.com/gpucores`) — Compute core percentage per GPU.
+- **`spec.gpu.count`** (`gpu.resource`, default `nvidia.com/gpu`): GPU count.
+- **`spec.gpu.memory`** (`gpu.memoryResource`, default `nvidia.com/gpumem`): VRAM in whole MiB (rounded up).
+- **`spec.gpu.cores`** (`gpu.coresResource`, default `nvidia.com/gpucores`): Compute core percentage per GPU.
 
-Match `gpu.*` to your device plugin / HAMi resource names, or GPU Workspaces stay Pending (`Ready=False`, reason `Unschedulable`). Use `--gpu-resource NAME=QUANTITY` for any additional extended resource.
+> [!WARNING]
+> Match `gpu.*` to your device plugin or HAMi resource names, or GPU Workspaces stay Pending (`Ready=False`, reason `Unschedulable`). Use `--gpu-resource NAME=QUANTITY` for any additional extended resource.
 
-## Upgrading from `AgentProcess` to `WorkspaceExec`
+<details>
+<summary>Legacy migration: AgentProcess to WorkspaceExec</summary>
 
 `WorkspaceExec` replaces the legacy `AgentProcess` resource (`rcctl agent`). Existing records are not migrated: save logs and delete old `AgentProcess` records before upgrading CRDs, controller, and `rcctl` together.
+
+</details>

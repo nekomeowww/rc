@@ -2,16 +2,38 @@
 
 `rc-controller-manager` watches a `ConfigMap` in `POD_NAMESPACE` (default name `rc-manager-config`, key `config.yaml`, configurable via `--configmap-name` / `--configmap-key`) and hot-reloads changes without restarting the controller.
 
-- **Precedence**: `built-in defaults < rc-manager-config < explicit CLI flags / legacy env vars`. Remove overlapping CLI flags from the controller Deployment when managing settings via `rc-manager-config`.
-- **Strict decoding**: Unknown YAML keys are rejected so typos cannot silently fall back to defaults. Failed reloads keep the previous valid snapshot and emit a `ConfigReloadFailed` Warning event on the ConfigMap; successful reloads emit `ConfigReloaded`.
-- **Non-disruptive updates**: Changes to fields that affect newly created Pods update `RuntimeConfigHash` and mark existing running Workspaces `Outdated=True` without evicting them.
-- **No secrets in ConfigMap**: Secret credentials (such as `RC_ARCHIVE_REPO_PASSWORD_SECRET`, `RC_ARCHIVE_STATIC_ACCESS_KEY_ID`, and `RC_ARCHIVE_STATIC_SECRET_ACCESS_KEY`) are never stored in `rc-manager-config`; inject them via Kubernetes Secrets and environment variables.
+> [!IMPORTANT]
+> - **Precedence**: `built-in defaults < rc-manager-config < explicit CLI flags / legacy env vars`. Remove overlapping CLI flags from the controller Deployment when managing settings via `rc-manager-config`.
+> - **Strict decoding**: Unknown YAML keys are rejected so typos cannot silently fall back to defaults. Failed reloads keep the previous valid snapshot and emit a `ConfigReloadFailed` Warning event on the ConfigMap; successful reloads emit `ConfigReloaded`.
+> - **Non-disruptive updates**: Changes to fields that affect newly created Pods update `RuntimeConfigHash` and mark existing running Workspaces `Outdated=True` without evicting them.
+
+> [!WARNING]
+> - **No secrets in ConfigMap**: Never store credentials (such as `RC_ARCHIVE_REPO_PASSWORD_SECRET`, `RC_ARCHIVE_STATIC_ACCESS_KEY_ID`, or `RC_ARCHIVE_STATIC_SECRET_ACCESS_KEY`) in `rc-manager-config`; inject them via Kubernetes Secrets and environment variables.
+> - **Multi-tenant Docker safety**: Do not enable `docker.allowUnsafeDefaultRuntime` in multi-tenant clusters; it permits privileged Docker-in-Docker on the default `runc` runtime when `docker.runtimeClass` is empty.
+
+### Minimal Quick-Start `ConfigMap`
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rc-manager-config
+  namespace: rc-system
+data:
+  config.yaml: |
+    apiVersion: config.rc.ayaka.io/v1alpha1
+    runtime:
+      podLevelResources: true
+```
 
 See [`config/manager/manager_config.example.yaml`](../../../config/manager/manager_config.example.yaml) for a complete, validated YAML example.
 
 ---
 
 ## `runtime`
+
+<details>
+<summary><code>runtime</code> fields (8)</summary>
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -24,7 +46,12 @@ See [`config/manager/manager_config.example.yaml`](../../../config/manager/manag
 | `envToolsImage` | `string` | `ghcr.io/nekomeowww/rc/env-tools:<version>` | Image mounted via `ImageVolume` at `/opt/rc/env-tools` in `WorkspaceEnvironment` build Pods. |
 | `podLevelResources` | `*bool` | `false` | Enables Kubernetes pod-level resource accounting (`spec.resources` on Workspace Pods). Recommended on Kata CLH clusters. |
 
+</details>
+
 ## `lifecycle`
+
+<details>
+<summary><code>lifecycle</code> fields (3)</summary>
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -32,7 +59,12 @@ See [`config/manager/manager_config.example.yaml`](../../../config/manager/manag
 | `temporaryWorkspaceStartTimeout` | `duration` | `15m` | Maximum time a temporary Workspace (`rcctl run`) may remain without executions before cleanup. |
 | `temporaryWorkspaceCleanupDelay` | `duration` | `5m` | Post-completion grace period before a temporary Workspace is deleted. |
 
+</details>
+
 ## `docker`
+
+<details>
+<summary><code>docker</code> fields (10)</summary>
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -47,7 +79,12 @@ See [`config/manager/manager_config.example.yaml`](../../../config/manager/manag
 | `registryMirror` | `string` | `""` | Pull-through registry mirror URL passed to `dockerd`. |
 | `lazy` | `*bool` | `false` | Delays `dockerd` startup until the first Docker socket access inside the Workspace, saving memory and boot time. |
 
+</details>
+
 ## `needy`
+
+<details>
+<summary><code>needy</code> fields (8)</summary>
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -60,9 +97,14 @@ See [`config/manager/manager_config.example.yaml`](../../../config/manager/manag
 | `gatewayBlockCIDRs` | `[]string` | `["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]` | CIDR ranges blocked from Needy gateway egress. |
 | `networkPolicies` | `*bool` | `false` | Enables controller-managed NetworkPolicies for Needy Pods. |
 
+</details>
+
 ## `storageArchive`
 
-Configures S3/object-store archiving of suspended Workspace home PVCs (so node-local TopoLVM volumes can be released while suspended and restored on wake).
+Configures S3/object-store archiving of suspended Workspace home PVCs (so node-local TopoLVM volumes can be released while suspended and restored on wake).[^kopia-deprecated]
+
+<details>
+<summary><code>storageArchive</code> fields (20)</summary>
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -79,15 +121,20 @@ Configures S3/object-store archiving of suspended Workspace home PVCs (so node-l
 | `restoreParallel` | `*int` | `8` | Parallelism passed to Kopia restore. |
 | `blockArchiveImage` | `string` | `ghcr.io/nekomeowww/rc/block-archive:<version>` | Image used for `ext4-block` archive and restore Jobs. |
 | `holdImage` | `string` | `registry.k8s.io/pause:3.10` | Lightweight pause image used to hold node-local PVCs while archive Jobs run. |
-| `kopia.image` | `string` | `kopia/kopia:0.22.3` | Kopia image for file-level archive/restore. Replaces deprecated `kopiaImage`. |
-| `kopia.resources` | `ResourceRequirements` | req `100m`/`256Mi`, lim `2`/`2Gi` | CPU/memory requests and limits for Kopia archive/restore containers. Replaces deprecated `kopiaResources`. |
+| `kopia.image` | `string` | `kopia/kopia:0.22.3` | Kopia image for file-level archive/restore. |
+| `kopia.resources` | `ResourceRequirements` | req `100m`/`256Mi`, lim `2`/`2Gi` | CPU/memory requests and limits for Kopia archive/restore containers. |
 | `kopia.contentCacheMB` | `*int` | `64` | Kopia content cache limit in MiB. |
 | `kopia.metadataCacheMB` | `*int` | `128` | Kopia metadata cache limit in MiB. |
 | `kopia.tmpfsSize` | `quantity` | `1Gi` | Size limit of the tmpfs `emptyDir` mounted for Kopia cache/temp files. |
 | `kopia.extraArgs` | `[]string` | `[]` | Extra CLI arguments appended to Kopia commands. |
 | `kopia.extraEnvs` | `[]EnvVar` | `[]` | Extra environment variables injected into Kopia containers. |
 
+</details>
+
 ## `gpu`
+
+<details>
+<summary><code>gpu</code> fields (3)</summary>
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -95,13 +142,20 @@ Configures S3/object-store archiving of suspended Workspace home PVCs (so node-l
 | `memoryResource` | `string` | `nvidia.com/gpumem` | Extended resource name for `spec.gpu.memory` (MiB, rounded up). |
 | `coresResource` | `string` | `nvidia.com/gpucores` | Extended resource name for `spec.gpu.cores` (percentage). |
 
+</details>
+
 ## `dataPlane`
+
+<details>
+<summary><code>dataPlane</code> fields (3)</summary>
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `gatewaySPIFFEID` | `string` | `""` | SPIFFE ID of the Data Plane Gateway authorized to connect to Workspace Pods over mTLS. |
 | `spiffeSocketDir` | `string` | `""` | Host/CSI SPIFFE workload API socket directory when using `csi.spiffe.io` (non-Kata runtimes). |
 | `podCertificateSigner` | `string` | `""` | Kubernetes `PodCertificateRequest` signer name (for example `spiffe.io/spire`). Required for Kata microVMs + Data Plane mTLS. |
+
+</details>
 
 ## `defaults`
 
@@ -113,10 +167,10 @@ Declares resource-shaped cluster defaults applied when fields are omitted on a `
 
 ## `rollouts`
 
-Cohort-targeted and percentage-based progressive rollout flags (`homeVolumeMode`, `runnerImage`, `rcKubeImage`, `lxcfsDir`, `dockerDinDImage`, `dockerStorageVolumeMode`, `archiveKopiaImage`, `archiveRestoreMode`, `archiveFormat`, `archiveRestoreParallel`, `archiveAfterSuspended`, and `features.dockerLazy`), each with an optional `default` and ordered `rules[]` where the **first matching rule wins**.
-
-See [Progressive Rollouts](rollout.md) for the complete flag table, rule matcher schema, Pod attribution (`workspaces.rc.ayaka.io/rollouts`), and canary/rollback runbook.
+Configure cohort-targeted and percentage-based progressive rollout flags (each with an optional `default` and ordered `rules[]` where the first matching rule wins) in [Progressive Rollouts](rollout.md).
 
 ---
+
+[^kopia-deprecated]: `kopia.image` and `kopia.resources` replace the deprecated top-level `storageArchive.kopiaImage` and `storageArchive.kopiaResources` fields.
 
 **Back to**: [Operations & Custom Images](README.md) · [Composable Deployment Guides](../deployment/README.md)

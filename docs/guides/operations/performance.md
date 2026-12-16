@@ -53,12 +53,15 @@ Each Workspace wrote a sentinel file, suspended, resumed, and verified persisten
 | **`gVisor`** (`ImageVolume`) | `7.0s` | **`< 1.0s`** (`0s` server-side delta) | **`> 85%` faster** |
 | **`Kata CLH`** (`Block` + DinD) | `12.0s` | **`< 1.0s`** (`0s` server-side delta) | **`> 90%` faster** |
 
-`WorkspaceWarmPool` accelerates fresh creates only. It does not accelerate wakes of existing `WarmSuspended` Workspaces.
+> [!IMPORTANT]
+> `WorkspaceWarmPool` accelerates fresh creates only. It does not accelerate wakes of existing `WarmSuspended` Workspaces.
 
-### 4. S3 Archival and Restore
+### 4. S3 Archival and Restore[^env]
 
-- **`gVisor` `kopia` restore (`pod` mode vs `job` native `runc` mode)**: Moving restore from an in-sandbox gVisor initContainer to a native `runc` Job reduced a large multi-GB workspace restore from `40m29s` to **`18m26s`** (**`-54.5%`**, **`2.20×` faster**) by avoiding per-file Sentry syscall overhead.
-- **`Kata CLH` `ext4-block` (`partclone.ext4` + `zstd`)**: On a 7,566-file, 143 MB Node.js/Vite/TypeScript repository, archival completed in **`23s`** (`74.0 MiB` compressed stream) and block restore completed in **`10–12s`** with 100% SHA-256 verification. Duration scales with allocated filesystem bytes rather than file count.
+| Workload & Mode | Baseline / Input | Measured Result | Notes |
+| --- | --- | --- | --- |
+| **`gVisor` `kopia` restore** (`pod` vs `job` native `runc`) | `40m29s` (`pod` initContainer, multi-GB workspace) | **`18m26s`** (`-54.5%`, **`2.20×` faster**) | Native `runc` Job avoids per-file Sentry syscall overhead. |
+| **`Kata CLH` `ext4-block`** (`partclone.ext4` + `zstd`) | 7,566 files, 143 MB Node.js/Vite/TS repo (`74.0 MiB` compressed) | Archive **`23s`** · Restore **`10–12s`** | 100% SHA-256 verified; scales with allocated bytes, not file count. |
 
 ---
 
@@ -69,8 +72,8 @@ Over an 8.5-hour production observation window on a mixed `gVisor` + `Kata CLH` 
 | Metric | Sample Size (`n`) | P50 | Mean | P95 | Success Rate |
 | --- | :---: | :---: | :---: | :---: | :---: |
 | **Warm resume** (`rc_workspace_start_kind="resume"`) | `110` | **`6.72s`** | `10.02s` | `19.17s` | `100%` |
-| **Cold create** (`rc_workspace_start_kind="cold"`) | `5` | — | `16.76s` | — | `100%` |
-| **Idle suspend** (`rc_workspace_suspend_trigger="idle"`) | `108` | — | **`1.52s`** | — | `100%` |
+| **Cold create** (`rc_workspace_start_kind="cold"`) | `5` | `N/A`[^fleet-percentiles] | `16.76s` | `N/A`[^fleet-percentiles] | `100%` |
+| **Idle suspend** (`rc_workspace_suspend_trigger="idle"`) | `108` | `N/A`[^fleet-percentiles] | **`1.52s`** | `N/A`[^fleet-percentiles] | `100%` |
 
 The gap between P50 (`6.72s`) and P95 (`19.17s`) reflects runtime mix (`gVisor` vs `Kata CLH` microVM boot) plus tail scheduling and CSI attach variance under concurrent wakes.
 
@@ -97,3 +100,6 @@ The gap between P50 (`6.72s`) and P95 (`19.17s`) reflects runtime mix (`gVisor` 
 2. Query fleet P50 and P95 percentiles from Prometheus histograms `rc_workspace_start_duration_seconds_bucket` and `rc_workspace_suspend_duration_seconds_bucket`. See [Observability & Metrics](observability.md#ready-to-paste-promql-queries--alerting-ideas).
 
 </details>
+
+[^env]: Measured under the software, storage, and Kata CLH controls in *Metric definitions and test environment controls* above.
+[^fleet-percentiles]: `N/A` for `Cold create` because `n = 5` is too small for meaningful percentiles, and for `Idle suspend` because only the window mean was captured.

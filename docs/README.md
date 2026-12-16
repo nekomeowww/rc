@@ -2,25 +2,30 @@
 
 `rc` runs persistent, Kubernetes-native development workspaces and agent sandboxes.
 
-## Components of `rc`
+## Where to start
+
+- **Installing `rc` or setting up a local Kind cluster?** Start with [Installation](guides/installation.md) and the [Support Matrix](guides/deployment/support-matrix.md).
+- **Deploying `rc` in production (Kata, gVisor, S3 archival, warm pools, rollouts)?** Use the [Composable Deployment Hub](guides/deployment/README.md).
+- **Using Workspaces from your terminal or building reusable toolchains?** See [Using `rcctl`](guides/connect/rcctl.md) and [Workspace Environments](guides/environments.md).
+- **Connecting external agent SDKs (`e2b`, `opensandbox`)?** Read [Connect Overview](guides/connect/README.md) and [Sandbox Data Plane Gateway & SPIFFE mTLS](guides/operations/sandbox-gateway.md).
+- **Debugging a cluster or tuning performance?** Check [Doctor](doctor.md), [Operations & Custom Images](guides/operations/README.md), and [Performance & Tuning](guides/operations/performance.md).
+
+## Architecture at a glance
 
 ```mermaid
 flowchart LR
   User["rcctl CLI"] -->|K8s API| Ctrl["rc-controller"]
-  SDK["E2B / OpenSandbox / SSH"] -->|HTTPS / SSH| GW["rc-data-plane-gateway (datad)"]
+  SDK["E2B / OpenSandbox / SSH"] -->|HTTPS / SSH| GW["rc-data-plane-gateway"]
   Ctrl -->|Reconciles| Pod["Workspace Pod (rc-kube + enva via ImageVolume)"]
   GW -->|SPIFFE mTLS| Pod
   Pod --- PVC["Persistent Home PVC (Filesystem or Block)"]
   PVC -.->|Idle S3 Archive| S3["S3 (kopia / ext4-block)"]
 ```
 
-- **`rc-controller`**: Reconciles `Repository`, `Worktree`, `WorkspaceEnvironment`, `Workspace`, `WorkspaceExec`, `WorkspaceWarmPool`, and `Credential` CRDs. You configure it with Helm (`charts/rc`) and `rc-manager-config`.
-- **`rc-kube`**: Runs inside every Linux Workspace Pod as the process supervisor, transcript store, and runtime server. The controller injects it via `ImageVolume`.
-- **`rcctl`**: Provides the developer and operator CLI (`exec`, `ps`, `attach`, `cp`, `env`, `doctor`) for repositories, worktrees, environments, workspaces, credentials, and diagnostics.
-- **`rc-data-plane-gateway`** *(internal package and metrics: `datad` / `rc.datad.*`)*: Serves as an optional SPIFFE/SPIRE mTLS ingress proxy. It exposes per-Workspace E2B (`envd:49983`), OpenSandbox (`execd:44772`), and SSH (`:2222`) endpoints without Pod `exec`.
-- **`WorkspaceEnvironment` & `enva`**: Manages versioned Home and Prefix toolchains (`EnvSpec` via `rcctl env build/edit/commit`) and the in-Workspace `enva` CLI (`enva list/shell/run`, symlinked next to `rc-kube`, replacing legacy `rc-env`).
-
----
+- **`rc-controller`**: Reconciles `rc` CRDs (`Repository`, `Worktree`, `WorkspaceEnvironment`, `Workspace`, `WorkspaceExec`, `WorkspaceWarmPool`, `Credential`).
+- **`rc-kube` & `enva`**: In-Pod process supervisor and per-shell environment switcher injected via `ImageVolume`.
+- **`rcctl`**: Developer and operator CLI over the Kubernetes API.
+- **`rc-data-plane-gateway`**: Optional SPIFFE/SPIRE mTLS ingress proxy for E2B (`envd:49983`), OpenSandbox (`execd:44772`), and SSH (`:2222`).
 
 ## Getting Started
 
@@ -55,7 +60,5 @@ flowchart LR
 - [Sandbox Data Plane Gateway & SPIFFE mTLS](guides/operations/sandbox-gateway.md): `rc-data-plane-gateway` deployment, `PodCertificateRequest` vs `csi.spiffe.io`, and troubleshooting.
 - [Progressive Rollouts](guides/operations/rollout.md): Cohort and percentage `rollouts.*`, CEL `when` rules, and canary and rollback runbook.
 - [Doctor](doctor.md): Read-only `rcctl doctor` storage, runtime, and deletion-blocker diagnostics.
-
----
 
 **Architecture & contributing**: [Terms & Concepts](TERMS_AND_CONCEPTS.md) · [ADRs](adr/) · [Design Specs](design/) · [Contributing Guide](../CONTRIBUTING.md)

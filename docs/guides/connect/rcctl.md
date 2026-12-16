@@ -231,7 +231,7 @@ Put `rcctl` flags before the Workspace name in `exec`; everything after the Work
 
 - Both `run` and `exec` wait for completion and return the command's exit code by default.
 - Use `-it` for an interactive terminal, `-d` to detach, or `-i` to pipe stdin (e.g. `tar c dir | rcctl exec -i dev -- tar x`).
-- Foreground output is streamed losslessly; if more than 64 MiB is written before `rcctl` attaches, it fails fast — use `rcctl cp` for file transfers.
+- Foreground output is streamed losslessly; if more than 64 MiB is written before `rcctl` attaches, it fails fast (use `rcctl cp` for file transfers).
 - Each command creates a `WorkspaceExec` resource that expires 10 minutes after completion. The Workspace's `rc-kube` supervisor retains execution history (90 days and 15,000 entries by default, configurable via `spec.executionRetention`).
 
 ```sh

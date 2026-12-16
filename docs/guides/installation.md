@@ -4,18 +4,23 @@ This guide explains cluster prerequisites, Helm and Kustomize installation, post
 
 If you want to compose runtimes, storage and S3 archival, Data Plane SPIFFE mTLS, warm pools, rollouts, or private registries, start with [Composable Deployment Guides](deployment/README.md).
 
-## Prerequisites & compatibility matrix
+## Prerequisites
 
 See the [Support Matrix](deployment/support-matrix.md) for OS, isolation runtime, and storage pairings. Every Linux cluster running `rc` `v0.52.2+` requires:
 
 - **Kubernetes `>= 1.35` and `containerd >= 2.1`** (or CRI-O with `ImageVolume`): `rc` injects `rc-kube`, `tini`, and `env-tools` unconditionally through Kubernetes `ImageVolume` (KEP-4639). There is no `rc-kube-install` initContainer fallback.
-- **Kubernetes `>= 1.37`** (or `PodCertificateRequest` and `ClusterTrustBundle` feature gates): Required only when you combine **Kata microVMs** with **Data Plane SPIFFE mTLS** (`dataPlane.podCertificateSigner`). Host `spire-agent.sock` Unix sockets cannot cross `virtio-fs`.
-- **CSI `StorageClass` with `volumeBindingMode: Immediate` and PVC cloning**: Home storage must bind before the runtime Pod starts. A `WaitForFirstConsumer` class reports `StorageReady=False` (`WaitForFirstConsumerUnsupported`). CSI cloning (`dataSource` or `dataSourceRef`) backs `Worktree` and `WorkspaceEnvironment` clones.
-- **Raw `Block` PVCs (optional, recommended for Kata)**: A CSI driver supporting `volumeMode: Block` (such as TopoLVM, OpenEBS LVM, or democratic-csi iSCSI) enables direct `virtio-blk` attachment and fast `ext4-block` S3 archiving.
 - **Linux Worktree hot-mount (default)**: Uses a privileged mount helper and `hostPath` bind mounts to attach Worktrees to a running Linux Workspace without restarting the Pod.
 
-> [!NOTE]
-> The default `local-path` StorageClass in a standard Kind cluster does not support PVC cloning and uses `WaitForFirstConsumer`. For local development, run `make setup-kind` (see [Try locally with Kind](#try-locally-with-kind)).
+> [!IMPORTANT]
+> **Kata microVMs + Data Plane SPIFFE mTLS require Kubernetes `>= 1.37`** (or the `PodCertificateRequest` and `ClusterTrustBundle` feature gates with `dataPlane.podCertificateSigner`). Host `spire-agent.sock` Unix sockets cannot cross `virtio-fs`.
+
+Storage prerequisites:
+
+- **CSI `StorageClass` with `volumeBindingMode: Immediate` and PVC cloning**: Home storage must bind before the runtime Pod starts, and CSI cloning (`dataSource` or `dataSourceRef`) backs `Worktree` and `WorkspaceEnvironment` clones.
+- **Raw `Block` PVCs (optional, recommended for Kata)**: A CSI driver supporting `volumeMode: Block` (such as TopoLVM, OpenEBS LVM, or democratic-csi iSCSI) enables direct `virtio-blk` attachment and fast `ext4-block` S3 archiving.
+
+> [!WARNING]
+> A `StorageClass` with `volumeBindingMode: WaitForFirstConsumer` fails Workspace provisioning with `StorageReady=False` (`WaitForFirstConsumerUnsupported`). Standard Kind clusters ship with a `local-path` class that uses `WaitForFirstConsumer` and lacks PVC cloning; for local development, run `make setup-kind` (see [Try locally with Kind](#try-locally-with-kind)).
 
 ## Option 1: Helm (Recommended)
 
@@ -27,15 +32,18 @@ The `charts/rc` Helm chart installs the `rc` CRDs, RBAC, `rc-controller-manager`
 
 ### 1. CRD lifecycle (`crds.enabled` & `crds.keep`)
 
-The published OCI Helm chart (`oci://ghcr.io/nekomeowww/rc/charts/rc`) embeds generated CRDs from `config/crd/bases/`. By default, it sets `crds.enabled: true` and `crds.keep: true` (`helm.sh/resource-policy: keep`). `helm upgrade --install` installs and upgrades CRDs safely, and `helm uninstall` never cascade-deletes existing Workspaces.
+The published OCI Helm chart (`oci://ghcr.io/nekomeowww/rc/charts/rc`) embeds generated CRDs from `config/crd/bases/`. By default, it sets `crds.enabled: true` and `crds.keep: true` (`helm.sh/resource-policy: keep`). `helm upgrade --install` installs and upgrades CRDs safely, and `helm uninstall` never cascade-deletes existing Workspaces. See [Helm CRD lifecycle](deployment/features/registries-and-upgrades.md#helm-crd-lifecycle) for details.
 
-If you manage CRDs out-of-band (for example with GitOps or a local chart checkout), pass `--set crds.enabled=false` and apply `config/crd/bases/` with server-side apply:
+<details>
+<summary>Manage CRDs out-of-band (GitOps or local chart checkout)</summary>
+
+Pass `--set crds.enabled=false` to Helm and apply `config/crd/bases/` with server-side apply:
 
 ```sh
 kubectl apply --server-side -f config/crd/bases/
 ```
 
-See [Helm CRD lifecycle](deployment/features/registries-and-upgrades.md#helm-crd-lifecycle) for details.
+</details>
 
 ### 2. Install or upgrade the release
 
@@ -47,7 +55,7 @@ helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
   --namespace rc-system --create-namespace \
   -f my-cluster-values.yaml
 
-# Or install using an OOTB reference bundle (local checkout)
+# Or install using a preset values file (local checkout)
 helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
   --namespace rc-system --create-namespace \
   -f charts/rc/examples/values-kind.yaml
@@ -61,7 +69,7 @@ kubectl rollout status deployment/rc-controller-manager -n rc-system
 
 ### 3. Post-install smoke test
 
-Create a test namespace, launch a smoke Workspace, verify `rc-kube` execution, and clean up:
+Create a test namespace, launch a smoke Workspace, verify `rc-kube` execution, and clean up. Replace `<version>` with the release tag matching your installed controller (or use `:latest` for quick local testing):
 
 ```sh
 kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f -
@@ -107,9 +115,14 @@ kubectl rollout status deployment/rc-controller-manager -n rc-system
 > [!IMPORTANT]
 > Configuration precedence is `defaults < ConfigMap < explicit CLI flags / legacy env vars`. When you manage settings through `rc-manager-config`, remove conflicting `--runner-image`, `--rc-kube-image`, `--env-tools-image`, or `--lxcfs-dir` arguments from the controller Deployment so ConfigMap hot-reloads take effect without restarts.
 
+</details>
+
 ## Published container images
 
-Each stable release publishes matching versions of these public images under `ghcr.io/nekomeowww/rc/`:
+Each stable release publishes matching versioned tags (`v<version>` and `:latest`) under `ghcr.io/nekomeowww/rc/`. Pin a specific `<version>` tag in production so controller and runner images upgrade together; `:latest` tracks the newest release and is suitable for quick local testing.
+
+<details>
+<summary>View all published container images under <code>ghcr.io/nekomeowww/rc/</code></summary>
 
 - **`controller`** (`linux/amd64`, `linux/arm64`): Kubernetes controller manager and `data-plane-gateway` binary.
 - **`rc-kube`** (`linux/amd64`, `linux/arm64`): Injected Linux process supervisor and `tini` (mounted via `ImageVolume`).
@@ -121,9 +134,9 @@ Each stable release publishes matching versions of these public images under `gh
 
 Releases also publish derived CLI images under the same namespace (`openai-codex-cli`, `claude-code`, and `agy` for Linux `amd64`/`arm64`, and `openai-codex-cli-windows` for Windows `amd64`). Each image carries `rc-<rc-version>`, `<tool-version>-rc.<rc-version>`, and `latest` tags.
 
-If your cluster pulls through a private registry or air-gapped mirror (such as AWS ECR), see the [Private registry mirroring checklist](deployment/features/registries-and-upgrades.md#private-registry-mirroring-all-9-images) for all 9 runtime and helper images.
-
 </details>
+
+If your cluster pulls through a private registry or air-gapped mirror (such as AWS ECR), see the [Private registry mirroring checklist](deployment/features/registries-and-upgrades.md#private-registry-mirroring-all-9-images) for all 9 runtime and helper images.
 
 ## Install `rcctl`
 
@@ -169,6 +182,9 @@ Keep account mappings, private endpoints, and credential caches on the access de
 
 ## Try locally with Kind
 
+<details>
+<summary>Create a disposable Kind cluster with <code>csi-driver-host-path</code></summary>
+
 To create a disposable local cluster on macOS or Linux, install Docker and [Kind](https://kind.sigs.k8s.io/). Then create a single-node cluster with the SIG Storage `csi-driver-host-path` driver:
 
 ```sh
@@ -183,7 +199,12 @@ kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f
 
 See [Composable Deployment Guides](deployment/README.md) to compose a production configuration, or start from `charts/rc/examples/values-kind.yaml`.
 
+</details>
+
 ## Deploy a development build
+
+<details>
+<summary>Build and deploy images from a local checkout</summary>
 
 To build and deploy images from a local checkout into Kind:
 
@@ -210,7 +231,12 @@ make build-installer IMG=rc-controller:dev RC_KUBE_IMG=rc-kube:dev RUNNER_IMG=rc
 kubectl apply --server-side -f dist/install.yaml
 ```
 
+</details>
+
 ## Uninstall
+
+<details>
+<summary>Remove the operator and CRDs</summary>
 
 If persistent volumes are no longer needed, delete `rc` custom resources first. Then remove the operator and CRDs.
 
@@ -229,3 +255,5 @@ kubectl delete -f https://github.com/nekomeowww/rc/releases/latest/download/inst
 
 > [!WARNING]
 > Removing the CRDs deletes all `rc` custom resources in the cluster. Review your `StorageClass` reclaim policy and S3 archive retention before you uninstall a production deployment.
+
+</details>

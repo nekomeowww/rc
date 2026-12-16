@@ -6,6 +6,13 @@
 
 ## How Evaluation Works
 
+```mermaid
+flowchart LR
+    Spec["Workspace.spec (explicit)"] -->|"if unset"| Rules["First matching rules[] (AND)"]
+    Rules -->|"no match"| FlagDefault["rollouts.flag.default"]
+    FlagDefault -->|"if unset"| Base["Base managerConfig.config"]
+```
+
 - Each rollout flag accepts an optional `default` (which falls back to the base `managerConfig.config` field when omitted) and an ordered `rules[]` list where the **first matching rule wins**.
 - All matchers on a rule (`matchRuntimeClasses`, `matchNamespaces`, `matchLabels`, `matchAnnotations`, `when`, `percentage`) combine with logical **AND**.
 - Explicit fields on `Workspace.spec` always override rollout values where applicable (for example, an explicit `spec.storage.volumeMode` wins over `rollouts.homeVolumeMode`).
@@ -19,9 +26,8 @@
 - **Storage and Docker**: `homeVolumeMode` (`Filesystem` | `Block`), `dockerDinDImage` (image ref), `dockerStorageVolumeMode` (`filesystem` | `block`), `features.dockerLazy` (`true` | `false`).
 - **S3 Archival**: `archiveKopiaImage` (image ref), `archiveFormat` (`kopia` | `ext4-block`), `archiveRestoreMode` (`pod` | `job`), `archiveRestoreParallel` (positive integer), `archiveAfterSuspended` (non-negative duration, for example `24h`).
 
----
-
-## Rule Matcher Reference
+<details>
+<summary>Rule Matcher Reference &amp; CEL context variables</summary>
 
 `rollouts.*.rules[]` and `defaults.rules[]` share the same rule matcher schema:
 
@@ -33,9 +39,29 @@
 - **`when`**: Optional CEL boolean expression (cost limit `1000`) with `workspace` and `env` maps and top-level `name`, `uid`, `runtimeClass`, `labels`, and `annotations`.
 - **`percentage` (`0`–`100`) and `bucketBy`**: Deterministic FNV hash bucketing by `workspace.uid` (default), `workspace.name`, `namespace`, `label:<key>`, or `annotation:<key>`.
 
+</details>
+
 ---
 
-## Example: Multi-Runtime Routing + Canary Percentage
+## Example: Canary Rule & Multi-Runtime Routing
+
+Minimal 10% canary rule for `runnerImage`:
+
+```yaml
+managerConfig:
+  config:
+    rollouts:
+      runnerImage:
+        rules:
+          - name: canary-runner-10pct
+            matchNamespaces: ["canary-*"]
+            percentage: 10
+            bucketBy: workspace.uid
+            value: ghcr.io/nekomeowww/rc/runner:<canary-version>
+```
+
+<details>
+<summary>Full multi-runtime + canary example</summary>
 
 ```yaml
 managerConfig:
@@ -81,6 +107,8 @@ managerConfig:
           default: true
 ```
 
+</details>
+
 ---
 
 ## Inspecting Rollout Attribution
@@ -125,6 +153,8 @@ You can also inspect `workspaces.rc.ayaka.io/runtime-config-hash` on the Pod and
 
 - If a rollout change alters the resolved configuration for a `WorkspaceWarmPool` (for example `runnerImage`, `homeVolumeMode`, or `features.dockerLazy`), the template hash changes and the controller replaces idle warm Pods with updated ones.
 - Already-claimed Workspaces keep running without disruption using the configuration stamped at Pod creation time.
-- Percentage rules bucketed by `workspace.uid` or `workspace.name` cannot vary across identical pre-warmed slots before a Workspace claims them. For `WorkspaceWarmPool`-backed namespaces, use `matchRuntimeClasses`, `matchNamespaces`, `matchLabels`, or `bucketBy: namespace`.
+
+> [!WARNING]
+> **Avoid `workspace.uid` / `workspace.name` percentage bucketing on `WorkspaceWarmPool` namespaces**: Pre-warmed slots share an identical template before a Workspace claims them, so per-Workspace `percentage` rules cannot vary across slots. Use `matchRuntimeClasses`, `matchNamespaces`, `matchLabels`, or `bucketBy: namespace` instead.
 
 See [Warm Pools](../deployment/features/warm-pools.md) for `WorkspaceWarmPool` setup and constraints.

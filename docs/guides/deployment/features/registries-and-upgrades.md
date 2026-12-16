@@ -2,32 +2,29 @@
 
 This guide covers `ImageVolume` node prerequisites, mirroring all 9 runtime and helper images to a private registry, accelerating Docker-in-Docker pulls with `docker.registryMirror`, Helm CRD lifecycle management, and safe upgrades/rollbacks.
 
----
-
 ## `ImageVolume` Prerequisites (`v0.52.2+`)
 
-Starting in `v0.52.2`, `rc` injects `rc-kube` and `tini` into every Linux `Workspace` Pod (and `env-tools` into `WorkspaceEnvironment` build Pods) unconditionally via Kubernetes `ImageVolume` (KEP-4639). There is no legacy `rc-kube-install` initContainer fallback.
+> [!WARNING]
+> **Breaking requirement in `v0.52.2+`**: `rc` injects `rc-kube` and `tini` into every Linux `Workspace` Pod (and `env-tools` into `WorkspaceEnvironment` build Pods) unconditionally via Kubernetes `ImageVolume` (KEP-4639), with no legacy `rc-kube-install` initContainer fallback. Every Linux worker node must run **Kubernetes `>= 1.35`** and **`containerd >= 2.1`** (or CRI-O with `ImageVolume` support) before upgrading `rc` to `v0.52.2+`.
 
-- **Minimum versions**: **Kubernetes `>= 1.35`** and **`containerd >= 2.1`** (or CRI-O with `ImageVolume` support) on every Linux worker node.
-- **Failure symptom on older nodes**: Pods stay in `ContainerCreating` with kubelet errors about unsupported `image` volume sources or `subPath` on image volumes. Upgrade kubelet and `containerd` on worker nodes before upgrading `rc` to `v0.52.2+`.
-
----
+- **Failure symptom on older nodes**: Pods stay in `ContainerCreating` with kubelet errors about unsupported `image` volume sources or `subPath` on image volumes. Upgrade kubelet and `containerd` on worker nodes before upgrading `rc`.
 
 ## Private Registry Mirroring (All 9 Images)
 
 In production or air-gapped clusters, mirror all **9** images into your private registry (for example `123456789012.dkr.ecr.us-east-1.amazonaws.com/rc/...`) so autoscaling nodes never hit public registry rate limits during scale-out:
 
-1. `ghcr.io/nekomeowww/rc/controller:<version>` — Controller manager + Data Plane Gateway (`image.repository` + `image.tag`).
-2. `ghcr.io/nekomeowww/rc/rc-kube:<version>` — Injected `rc-kube` + `tini` via `ImageVolume` (`managerConfig.config.runtime.rcKubeImage`).
-3. `ghcr.io/nekomeowww/rc/env-tools:<version>` — `WorkspaceEnvironment` build tools via `ImageVolume` (`managerConfig.config.runtime.envToolsImage`).
-4. `ghcr.io/nekomeowww/rc/block-archive:<version>` — `ext4-block` (`partclone.ext4` + `zstd`) archiver (`managerConfig.config.storageArchive.blockArchiveImage`).
-5. `ghcr.io/nekomeowww/rc/runner:<version>` — Default Linux Workspace runner (`managerConfig.config.runtime.runnerImage`).
-6. `ghcr.io/nekomeowww/rc/runner-wayland:<version>` — Headless Wayland GUI + Computer Use runner, optional (`Workspace.spec.image`).
-7. `docker.io/library/docker:28-dind` — Docker-in-Docker sidecar (`managerConfig.config.docker.dindImage`).
-8. `docker.io/kopia/kopia:0.22.3` — Kopia file-level archive/restore Jobs (`managerConfig.config.storageArchive.kopia.image`).
-9. `registry.k8s.io/pause:3.10` — Holds node-local PVC during archive Jobs (`managerConfig.config.storageArchive.holdImage`).
+1. `ghcr.io/nekomeowww/rc/controller:<version>`: Controller manager + Data Plane Gateway (`image.repository` + `image.tag`).
+2. `ghcr.io/nekomeowww/rc/rc-kube:<version>`: Injected `rc-kube` + `tini` via `ImageVolume` (`managerConfig.config.runtime.rcKubeImage`).
+3. `ghcr.io/nekomeowww/rc/env-tools:<version>`: `WorkspaceEnvironment` build tools via `ImageVolume` (`managerConfig.config.runtime.envToolsImage`).
+4. `ghcr.io/nekomeowww/rc/block-archive:<version>`: `ext4-block` (`partclone.ext4` + `zstd`) archiver (`managerConfig.config.storageArchive.blockArchiveImage`).
+5. `ghcr.io/nekomeowww/rc/runner:<version>`: Default Linux Workspace runner (`managerConfig.config.runtime.runnerImage`).
+6. `ghcr.io/nekomeowww/rc/runner-wayland:<version>`: Headless Wayland GUI + Computer Use runner, optional (`Workspace.spec.image`).
+7. `docker.io/library/docker:28-dind`: Docker-in-Docker sidecar (`managerConfig.config.docker.dindImage`).
+8. `docker.io/kopia/kopia:0.22.3`: Kopia file-level archive/restore Jobs (`managerConfig.config.storageArchive.kopia.image`).
+9. `registry.k8s.io/pause:3.10`: Holds node-local PVC during archive Jobs (`managerConfig.config.storageArchive.holdImage`).
 
-### Atomic Config Fragment: Private Mirror + `docker.registryMirror`
+<details>
+<summary>Full private mirror + <code>docker.registryMirror</code> Helm values</summary>
 
 ```yaml
 image:
@@ -51,7 +48,7 @@ managerConfig:
         image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/rc/kopia:0.22.3
 ```
 
----
+</details>
 
 ## Helm CRD Lifecycle
 
@@ -69,8 +66,6 @@ crds:
 
 - **Standard Helm installs (recommended)**: Keep `crds.enabled: true` and `crds.keep: true` (the defaults). Running `helm upgrade --install` upgrades CRDs safely and protects them on `helm uninstall`.
 - **GitOps / external CRD management**: Set `--set crds.enabled=false` and apply `config/crd/bases/` with `kubectl apply --server-side -f config/crd/bases/` before upgrading the controller.
-
----
 
 ## Upgrade, Verification & Rollback
 
@@ -115,6 +110,12 @@ rcctl -n smoke-test workspace delete upgrade-smoke
 
 ### 4. Roll back (if needed)
 
+> [!WARNING]
+> Never delete CRDs during a rollback. CRD schemas are additive across minor versions, and deleting CRDs cascade-deletes all `Workspace`, `Repository`, `Worktree`, and `WorkspaceEnvironment` objects.
+
+<details>
+<summary>Rollback commands (Helm and Kustomize)</summary>
+
 ```sh
 # 1. Restore the previous ConfigMap
 kubectl apply -f rc-manager-config.backup.yaml
@@ -127,7 +128,6 @@ helm rollback rc -n rc-system
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
-> [!WARNING]
-> Never delete CRDs during a rollback — CRD schemas are additive across minor versions, and deleting CRDs cascade-deletes all `Workspace`, `Repository`, `Worktree`, and `WorkspaceEnvironment` objects.
+</details>
 
 See [Observability & Metrics](../../operations/observability.md#key-metrics) for the Prometheus/OpenTelemetry metrics to monitor during rollouts.

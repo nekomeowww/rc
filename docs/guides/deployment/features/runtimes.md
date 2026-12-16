@@ -2,15 +2,11 @@
 
 `rc` separates the Kubernetes runtime boundary from the Workspace lifecycle so you can run a single runtime cluster-wide or mix isolation tiers on the same cluster using `RuntimeClassName` and `rollouts`.
 
----
-
 ## Choosing a Runtime
 
-- **`runc`** *(default)* — Shared host kernel (Linux namespaces & cgroups) with `Filesystem` PVCs. Docker-in-Docker is unsafe in multi-tenant clusters (requires `allowUnsafeDefaultRuntime: true`). Best for local Kind dev, single-tenant trusted clusters, or GPU nodes without nested virtualization.
-- **`gVisor`** (`gvisor`) — User-space kernel (Sentry) per Pod with `Filesystem` PVCs and `kopia` (`archiveRestoreMode: job`). Docker-in-Docker is not supported. Best for multi-tenant lightweight agent sandboxes on standard non-KVM VMs (such as regular EC2 instances).
-- **`Kata CLH`** (`kata-clh-runtime-rs`) — Hardware-virtualized KVM microVM (Cloud Hypervisor) with raw `Block` (`virtio-blk`) PVCs, `ext4-block` archival, and Docker-in-Docker (`docker.lazy: true`). Best for multi-tenant development Workspaces needing full Linux kernel compatibility, Docker builds, or strong VM isolation on `/dev/kvm` nodes.
-
----
+- **`runc`** *(default)*: Shared host kernel (Linux namespaces & cgroups) with `Filesystem` PVCs. Docker-in-Docker is unsafe in multi-tenant clusters (requires `allowUnsafeDefaultRuntime: true`). Best for local Kind dev, single-tenant trusted clusters, or GPU nodes without nested virtualization.
+- **`gVisor`** (`gvisor`): User-space kernel (Sentry) per Pod with `Filesystem` PVCs and `kopia` (`archiveRestoreMode: job`). Docker-in-Docker is not supported. Best for multi-tenant lightweight agent sandboxes on standard non-KVM VMs (such as regular EC2 instances).
+- **`Kata CLH`** (`kata-clh-runtime-rs`): Hardware-virtualized KVM microVM (Cloud Hypervisor) with raw `Block` (`virtio-blk`) PVCs, `ext4-block` archival, and Docker-in-Docker (`docker.lazy: true`). Best for multi-tenant development Workspaces needing full Linux kernel compatibility, Docker builds, or strong VM isolation on `/dev/kvm` nodes.
 
 ## Atomic Config Fragments
 
@@ -50,7 +46,38 @@ kubectl get runtimeclass kata-clh-runtime-rs
 
 ### 2. Mixed `Kata CLH` + `gVisor` Cluster
 
-When a single cluster serves both Kata KVM nodes and gVisor standard nodes, keep `defaults.workspace.storage.volumeMode: Filesystem` as the baseline and route `kata-*` vs `gvisor` behaviors with `rollouts`:
+When a single cluster serves both Kata KVM nodes and gVisor standard nodes, change the baseline default from Fragment 1 to `Filesystem` and route `kata-*` vs `gvisor` behaviors with `rollouts`:
+
+```diff
+     defaults:
+       workspace:
+-        runtimeClassName: kata-clh-runtime-rs
+         storage:
+           storageClassName: topolvm-thin
+-          volumeMode: Block
+-        docker:
+-          enabled: true
++          volumeMode: Filesystem
++    rollouts:
++      homeVolumeMode:
++        default: Filesystem
++        rules:
++          - name: kata-virtio-blk
++            matchRuntimeClasses: ["kata-*"]
++            value: Block
++      dockerStorageVolumeMode:
++        default: filesystem
++        rules:
++          - name: kata-docker-block
++            matchRuntimeClasses: ["kata-*"]
++            value: block
++      features:
++        dockerLazy:
++          default: true
+```
+
+<details>
+<summary>Full mixed-cluster Helm values</summary>
 
 ```yaml
 managerConfig:
@@ -88,6 +115,8 @@ managerConfig:
           default: true
 ```
 
+</details>
+
 ### 3. `runc` with LXCFS (and Mixed `runc` + Kata/gVisor)
 
 `rc` mounts each LXCFS file using `hostPath` type `File`.
@@ -109,9 +138,18 @@ managerConfig:
             value: ""
 ```
 
----
+On clusters with **only Kata and/or gVisor** nodes (no `runc` Workspaces), remove `lxcfsDir` cleanly:
+
+```diff
+ runtime:
+   runnerImage: ghcr.io/nekomeowww/rc/runner:<version>
+-  lxcfsDir: /var/lib/lxcfs
+```
 
 ## Installing & Tuning `kata-deploy` (`kata-clh-runtime-rs`)
+
+<details>
+<summary>Install and tune kata-deploy on KVM nodes</summary>
 
 On bare-metal or KVM-capable clusters, install `kata-deploy` from the official Kata Containers OCI Helm chart with the Cloud Hypervisor runtime-rs shim enabled:
 
@@ -145,7 +183,7 @@ block_device_cache_direct = true
 virtio_fs_extra_args = ["--thread-pool-size=4", "--inode-file-handles=mandatory"]
 ```
 
----
+</details>
 
 ## Kata `limits.memory` Node Sizing Rule
 
@@ -159,8 +197,6 @@ Follow three invariants on Kata NodePools:
 2. Keep `reclaim_guest_freed_memory = true` enabled in `kata-deploy` so memory freed inside the guest is returned to the host.
 3. Account for concurrent active memory across co-located microVMs before raising memory overcommit ratios.
 
----
-
 ## Verification
 
 ```sh
@@ -172,12 +208,3 @@ rcctl -n smoke-test exec smoke-gvisor -- sh -c 'uname -a && /opt/rc/bin/rc-kube 
 ```
 
 **Next**: Configure [Storage & S3 Archival](storage-and-archival.md) or [Sandbox Data Plane Gateway & SPIFFE mTLS](../../operations/sandbox-gateway.md).
-
-
-On clusters with **only Kata and/or gVisor** nodes (no `runc` Workspaces), remove `lxcfsDir` cleanly:
-
-```diff
- runtime:
-   runnerImage: ghcr.io/nekomeowww/rc/runner:<version>
--  lxcfsDir: /var/lib/lxcfs
-```

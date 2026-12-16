@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.53.0](https://github.com/nekomeowww/rc/compare/v0.52.2...v0.53.0) (2026-12-16)
+
+
+### Features
+
+* **helm:** add official rc Helm chart (v0.52.2) ([#463](https://github.com/nekomeowww/rc/issues/463)) ([0285dfe](https://github.com/nekomeowww/rc/commit/0285dfe6b79154e2073c72c985eafbf16bf3fc30))
+
 ## [0.52.2](https://github.com/nekomeowww/rc/compare/v0.52.1...v0.52.2) (2026-12-16)
 
 

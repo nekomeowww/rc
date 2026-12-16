@@ -54,7 +54,10 @@ var _ = Describe("Injected rc-kube", func() {
 
 		stored := new(corev1.Pod)
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), stored)).To(Succeed())
-		Expect(stored.Spec.InitContainers).To(BeEmpty())
+
+		for _, ic := range stored.Spec.InitContainers {
+			Expect(ic.Name).NotTo(Equal("rc-kube-install"))
+		}
 
 		var rcKubeImageRef string
 

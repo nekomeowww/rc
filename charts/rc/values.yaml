@@ -290,12 +290,8 @@ kata-deploy:
         block_device_cache_direct = true
         virtio_fs_extra_args = ["--announce-submounts", "--thread-pool-size=16", "--inode-file-handles=prefer"]
 
-# SPIRE CRDs (ClusterSPIFFEID, ClusterStaticEntry, ClusterFederatedTrustDomain).
-# Enable together with spire.enabled=true on fresh clusters without SPIRE CRDs.
-spire-crds:
-  enabled: false
-
 # SPIRE Server, Controller Manager, Agent, and csi.spiffe.io driver for Data Plane mTLS.
+# SPIRE CRDs are bundled under charts/rc/crds/ so single-release cold installs work cleanly.
 spire:
   enabled: false
   global:

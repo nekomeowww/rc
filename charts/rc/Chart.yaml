@@ -29,10 +29,6 @@ dependencies:
     version: 4.4.0
     repository: oci://ghcr.io/kata-containers/kata-deploy-charts
     condition: kata-deploy.enabled
-  - name: spire-crds
-    version: 0.6.1
-    repository: https://spiffe.github.io/helm-charts-hardened/
-    condition: spire-crds.enabled
   - name: spire
     version: 0.31.1
     repository: https://spiffe.github.io/helm-charts-hardened/

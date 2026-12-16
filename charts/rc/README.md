@@ -52,7 +52,7 @@ Three ready-to-use overlay files live under `charts/rc/examples/`:
 | --- | --- | --- |
 | Local Kind | `charts/rc/examples/values-kind.yaml` | Local Kind / single-node dev; zero cloud dependencies, minimal CPU/memory |
 | Bare-Metal Kata | `charts/rc/examples/values-baremetal-kata.yaml` | Homelab / bare metal with externally managed `kata-clh-runtime-rs`, raw `Block` PVCs, lazy DinD, `podLevelResources: true` |
-| Bare-Metal Full Stack | `charts/rc/examples/values-baremetal-full-stack.yaml` | Single-release umbrella enabling NFD, `kata-deploy`, `spire-crds` + `spire`, `ClusterSPIFFEID`s, SPIRE PCR signer, and optional CSI drivers |
+| Bare-Metal Full Stack | `charts/rc/examples/values-baremetal-full-stack.yaml` | Single-release umbrella enabling NFD, `kata-deploy`, `spire`, `ClusterSPIFFEID`s, SPIRE PCR signer, and optional CSI drivers |
 | EKS Production | `charts/rc/examples/values-eks-production.yaml` | AWS EKS with private ECR mirror placeholders, Kata + gVisor, `topolvm-thin`, S3 archiving (Kata `ext4-block` / gVisor `kopia` + `job` restore), bounded Kopia, `PodCertificate` SPIFFE mTLS, and OTLP telemetry |
 
 ## Optional Infrastructure Subcharts
@@ -63,8 +63,7 @@ All optional community subcharts declared in `Chart.yaml` are **disabled by defa
 | --- | --- | --- |
 | `node-feature-discovery` | `node-feature-discovery.enabled` | Labels nodes with `feature.node.kubernetes.io/kvm=true` and hardware capabilities |
 | `kata-deploy` | `kata-deploy.enabled` | Installs `kata-clh-runtime-rs` on KVM nodes with `rc`-tuned Cloud Hypervisor drop-in defaults |
-| `spire-crds` | `spire-crds.enabled` | Installs SPIRE CRDs (`ClusterSPIFFEID`, `ClusterStaticEntry`, `ClusterFederatedTrustDomain`) |
-| `spire` | `spire.enabled` | Installs SPIRE Server, Controller Manager, Agent, and `csi.spiffe.io`; automatically renders `rc` `ClusterSPIFFEID` entries when `dataPlaneGateway.enabled=true` |
+| `spire` | `spire.enabled` | Installs SPIRE Server, Controller Manager, Agent, and `csi.spiffe.io` (CRDs bundled in `charts/rc/crds/` for single-release cold installs); automatically renders `rc` `ClusterSPIFFEID` entries when `dataPlaneGateway.enabled=true` |
 | `topolvm` | `topolvm.enabled` | Node-local NVMe raw `Block` CSI driver with CSI volume cloning |
 | `tns-csi-driver` | `tns-csi-driver.enabled` | TrueNAS iSCSI/NVMe-oF raw `Block` CSI driver with CSI cloning and snapshots |
 | `csi-driver-nfs` | `csi-driver-nfs.enabled` | Shared NFS filesystem CSI driver |

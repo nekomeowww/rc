@@ -76,9 +76,6 @@ node-feature-discovery:
 kata-deploy:
   enabled: true
 
-spire-crds:
-  enabled: true
-
 spire:
   enabled: true
   global:

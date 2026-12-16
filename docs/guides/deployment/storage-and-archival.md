@@ -1,0 +1,117 @@
+# Storage & S3 Archival
+
+`rc` uses PersistentVolumeClaims for Workspace home directories, Repository mirrors, Worktree clones, and ephemeral Docker-in-Docker storage. For clusters running node-local NVMe storage (such as TopoLVM), optional S3 archival lets suspended Workspaces release their local PVCs and restore them automatically on wake.
+
+---
+
+## CSI Prerequisites
+
+Every `StorageClass` used with `rc` must satisfy:
+
+| Requirement | Why it is required |
+| --- | --- |
+| **`volumeBindingMode: Immediate`** | Workspace home storage must bind before the runtime Pod is created. A `WaitForFirstConsumer` StorageClass fails with `StorageReady=False` (`WaitForFirstConsumerUnsupported`). |
+| **CSI volume cloning** (`dataSource` / `dataSourceRef` of kind `PersistentVolumeClaim`) | Used for `Repository` -> `Worktree` checkouts and `WorkspaceEnvironment` -> `Workspace` clones. |
+| **`volumeMode: Block` (optional, recommended for Kata)** | Required for direct `virtio-blk` attachment and `ext4-block` S3 archiving (e.g. TopoLVM `topolvm-thin`, OpenEBS LVM, democratic-csi iSCSI). |
+
+> [!NOTE]
+> Local Kind's default `standard` (`local-path`) StorageClass does not support PVC cloning and uses `WaitForFirstConsumer`. Run `make setup-kind` to install `csi-driver-host-path` and create `csi-hostpath-sc` for local dev.
+
+---
+
+## `Filesystem` vs `Block` (`virtio-blk`) PVCs
+
+| Mode | Pairs with | Home I/O path | S3 archive format | Restore scaling |
+| --- | --- | --- | --- | --- |
+| **`Block`** (`volumeMode: Block`) | Kata CLH (`kata-*`) | Direct `virtio-blk` device with native `ext4` inside the guest (no `virtio-fs` metadata overhead) | `ext4-block` (`partclone.ext4` + `zstd`) | $O(\text{allocated blocks})$, independent of inode count (fast for `node_modules`, Cargo, `.git`) |
+| **`Filesystem`** (`volumeMode: Filesystem`) | gVisor (`gvisor`), `runc`, Kind | Mounted filesystem | `kopia` (file-level incremental snapshots) | $O(\text{files + bytes})$ |
+
+### TopoLVM Operational Invariants
+
+1. **Align TopoLVM DaemonSet tolerations with tainted device NodePools**: If your cluster taints dedicated device NodePools (for example `devices-kvm` or `devices-gvisor`), add matching `deviceTolerations` to the `topolvm-node` DaemonSet so TopoLVM schedules on every device node before Workspace Pods arrive.
+2. **Archive before changing placement**: Node-local `topolvm-thin` PVCs are pinned to a specific node. Changing a Workspace's `nodeSelector`, `tolerations`, or `runtimeClassName` while it is `WarmSuspended` with an unarchived local PVC deadlocks both the runtime Pod and inherited archive helper Jobs. Always wait for the Workspace to archive to S3 (or trigger archival) before moving it to a different NodePool.
+
+---
+
+## S3 Archival (`storageArchive`)
+
+When `storageArchive` is configured, `rc` waits `afterSuspended` (for example `24h`) after a Workspace suspends, archives its home PVC to S3, deletes the local PVC so the node can scale down, and restores the PVC automatically on the next wake.
+
+### Atomic Config Fragment: Mixed `ext4-block` (Kata) + `kopia` (gVisor / `runc`)
+
+```yaml
+# Top-level Helm values (never store secrets inside managerConfig.config)
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/rc-controller-manager
+
+# Inject the Kopia HMAC master secret from a Kubernetes Secret.
+# Alternatively use `extraEnvFrom: [{ secretRef: { name: rc-archive-secret } }]`.
+extraEnv:
+  - name: RC_ARCHIVE_REPO_PASSWORD_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: rc-archive-secret
+        key: repo-password-secret
+
+managerConfig:
+  config:
+    storageArchive:
+      clusterName: my-cluster
+      bucket: my-workspace-archives
+      region: us-east-1
+      accessRoleARN: arn:aws:iam::123456789012:role/rc-archive-access
+      afterSuspended: 24h
+      sessionDuration: 1h
+      format: kopia
+      restoreMode: pod
+      restoreParallel: 16
+      blockArchiveImage: ghcr.io/nekomeowww/rc/block-archive:<version>
+      holdImage: registry.k8s.io/pause:3.10
+      kopia:
+        image: kopia/kopia:0.22.3
+        contentCacheMB: 64
+        metadataCacheMB: 256
+        tmpfsSize: 1Gi
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            cpu: "2"
+            memory: 2Gi
+    rollouts:
+      archiveFormat:
+        default: kopia
+        rules:
+          - name: kata-ext4-block
+            matchRuntimeClasses: ["kata-*"]
+            value: ext4-block
+      archiveRestoreMode:
+        default: pod
+        rules:
+          - name: gvisor-native-runc-restore
+            matchRuntimeClasses: ["gvisor"]
+            value: job
+```
+
+### Why These Settings Matter
+
+- **`gvisor` -> `archiveRestoreMode: job`**: Running Kopia restore as an initContainer inside a gVisor Pod (`restoreMode: pod`) incurs heavy Sentry syscall interception overhead on tens of thousands of small files. Routing `matchRuntimeClasses: ["gvisor"]` to `archiveRestoreMode: job` runs the restore in a standalone native `runc` `batch/v1` Job before the gVisor runtime Pod starts.
+- **`restoreParallel: 16`**: Increases parallel S3 object fetches during Kopia restores on high-bandwidth nodes (default is `8`).
+- **Bounded Kopia caches and tmpfs**: Setting `contentCacheMB: 64`, `metadataCacheMB: 256`, `tmpfsSize: 1Gi`, and `kopia.resources.limits.memory: 2Gi` prevents large restores from OOM-killing or exhausting node tmpfs.
+- **`afterSuspended: 24h`**: Keeps recently suspended Workspaces warm on local NVMe for fast re-wake during a workday while archiving idle Workspaces overnight so Karpenter/autoscalers can reclaim nodes.
+
+### Secret & IAM Requirements
+
+Secrets are never placed in `rc-manager-config`:
+
+1. **`RC_ARCHIVE_REPO_PASSWORD_SECRET`**: High-entropy HMAC master secret used to derive per-Workspace Kopia repository passwords. Store it in a Kubernetes `Secret` (for example `rc-archive-secret` in `rc-system`) and inject via Helm `extraEnv` (`valueFrom.secretKeyRef`) or `extraEnvFrom` (`secretRef`).
+2. **IAM role (`serviceAccount.annotations` + `storageArchive.accessRoleARN`)**:
+   - The controller's IAM role (IRSA / EKS Pod Identity) must be allowed to call `sts:AssumeRole` on `storageArchive.accessRoleARN` with inline session policies scoped to each Workspace's S3 prefix, plus `s3:ListBucket` / `s3:DeleteObject` for prefix cleanup when a Workspace is deleted.
+   - For non-AWS S3-compatible stores (MinIO, R2, Ceph RGW), set `storageArchive.endpoint` (and `disableTLS: true` for local dev only) and provide static credentials via `RC_ARCHIVE_STATIC_ACCESS_KEY_ID` / `RC_ARCHIVE_STATIC_SECRET_ACCESS_KEY` in `extraEnv` / `extraEnvFrom`.
+3. **S3 bucket (`my-workspace-archives`)**: Enable server-side encryption (SSE-S3 or KMS) and block public access.
+
+---
+
+**Next**: Configure [Data Plane & SPIFFE mTLS](data-plane-and-spiffe.md) or [Warm Pools & Rollouts](warm-pools-and-rollouts.md).

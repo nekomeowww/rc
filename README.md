@@ -46,7 +46,7 @@
 | --- | --- |
 | **A developer using `rcctl`** | [Getting started with `rcctl`](#getting-started-with-rcctl) · [Agent Skills](#agent-skills) · [Using `rcctl`](docs/guides/rcctl.md) · [Workspace Environments](docs/guides/environments.md) |
 | **A platform engineer or SDK user** building agent sandboxes with `e2b` / `opensandbox` | [Use with sandbox SDKs](#use-with-sandbox-sdks-e2b-opensandbox-etc) · [Data Plane guide](docs/guides/data-plane.md) |
-| **A cluster operator or Kubernetes developer** | [Deploy](#deploy) · [Cluster deployment recipes](docs/guides/cluster-recipes.md) · [Operations & custom images](docs/guides/operations.md) · [Doctor](docs/doctor.md) |
+| **A cluster operator or Kubernetes developer** | [Deploy](#deploy) · [Composable Deployment Guides](docs/guides/deployment/README.md) · [Operations & custom images](docs/guides/operations.md) · [Doctor](docs/doctor.md) |
 
 ## How it works
 
@@ -179,13 +179,12 @@ See [Workspace Environments](docs/guides/environments.md) for end-to-end walkthr
 
 ### Operator (Helm — Recommended, OOTB)
 
-Install CRDs and deploy `rc` with the `charts/rc` Helm chart and an out-of-the-box preset (`charts/rc/examples/values-kind.yaml`, `charts/rc/examples/values-baremetal-kata.yaml`, or `charts/rc/examples/values-eks-production.yaml`):
+Deploy `rc` with the published OCI Helm chart (`oci://ghcr.io/nekomeowww/rc/charts/rc`, which manages CRDs safely by default via `crds.enabled: true` and `crds.keep: true`) using a composed values file (see [Composable Deployment Guides](docs/guides/deployment/README.md)) or an OOTB reference bundle (`charts/rc/examples/values-kind.yaml`, `charts/rc/examples/values-baremetal-kata.yaml`, or `charts/rc/examples/values-eks-production.yaml`):
 
 ```sh
-kubectl apply --server-side -f config/crd/bases/
-helm upgrade --install rc charts/rc \
+helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
   --namespace rc-system --create-namespace \
-  -f charts/rc/examples/values-kind.yaml
+  -f my-cluster-values.yaml
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
@@ -243,7 +242,7 @@ kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f
 
 </details>
 
-See [Installation](docs/guides/installation.md) for the compatibility matrix, Helm presets, development builds, and uninstall instructions; [Cluster deployment recipes](docs/guides/cluster-recipes.md) for Kind, bare-metal Kata CLH, and AWS EKS playbooks; and [Operations & custom images](docs/guides/operations.md) for `rc-manager-config`, tuning, and upgrades.
+See [Installation](docs/guides/installation.md) for the compatibility matrix, Helm presets, development builds, and uninstall instructions; [Composable Deployment Guides](docs/guides/deployment/README.md) for atomic capability guides and composition rules; and [Operations & custom images](docs/guides/operations.md) for `rc-manager-config`, tuning, and upgrades.
 
 ## Use with sandbox SDKs (`e2b`, `opensandbox`, etc.)
 
@@ -365,7 +364,7 @@ Browse the full index in [docs/README.md](docs/README.md):
 
 - **Users**: [Installation](docs/guides/installation.md) · [Using `rcctl`](docs/guides/rcctl.md) · [Workspace Environments](docs/guides/environments.md) · [GUI applications](docs/guides/run-gui-applications.md) · [Doctor](docs/doctor.md)
 - **Platform engineers & SDKs**: [Workspace Data Plane (`execd` & `envd`)](docs/guides/data-plane.md) · [Workspace lifetimes (ADR 0007)](docs/adr/0007-workspace-lifetimes.md) · [Terms and concepts](docs/TERMS_AND_CONCEPTS.md)
-- **Operators**: [Cluster deployment recipes](docs/guides/cluster-recipes.md) · [Operations & custom images](docs/guides/operations.md) · [LXCFS](docs/guides/lxcfs.md) · [Windows](docs/guides/windows-workspaces.md) · [macOS](docs/guides/darwin-workspaces.md) · [Experimental Windows 11 worker](docs/guides/experimental-windows-11-worker.md)
+- **Operators**: [Composable Deployment Guides](docs/guides/deployment/README.md) · [Operations & custom images](docs/guides/operations.md) · [LXCFS](docs/guides/lxcfs.md) · [Windows](docs/guides/windows-workspaces.md) · [macOS](docs/guides/darwin-workspaces.md) · [Experimental Windows 11 worker](docs/guides/experimental-windows-11-worker.md)
 - **Architecture**: [ADRs (`docs/adr/`)](docs/adr/) · [Design specs (`docs/design/`)](docs/design/)
 
 ## Contributing

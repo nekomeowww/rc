@@ -2,7 +2,7 @@
 
 This guide covers cluster prerequisites, deploying the `rc` operator via Helm or Kustomize, running a post-install smoke test, installing `rcctl` and Agent Skills, building from source, and uninstalling.
 
-For complete, copy-pasteable cluster playbooks (local Kind, bare-metal `kubeadm` + Kata CLH, and production AWS EKS with Karpenter, Kata/gVisor, TopoLVM, and S3 archiving), see [Cluster Deployment Recipes](cluster-recipes.md).
+For atomic, composable deployment guides (runtimes, storage & S3 archival, Data Plane SPIFFE mTLS, warm pools & rollouts, and private registries), start with [Composable Deployment Guides](deployment/README.md).
 
 ## Prerequisites & compatibility matrix
 
@@ -17,7 +17,7 @@ For complete, copy-pasteable cluster playbooks (local Kind, bare-metal `kubeadm`
 | **Linux Worktree hot-mount (default)** | Privileged mount helper + `hostPath` bind mounts | Allows attaching Worktrees to a running Linux Workspace without restarting the Pod. |
 
 > [!NOTE]
-> The default `local-path` StorageClass in a standard Kind cluster does not support PVC cloning and uses `WaitForFirstConsumer`. Use `make setup-kind` (or see [Recipe 1: Local Kind Cluster](cluster-recipes.md#recipe-1-local-kind-cluster)) for local development.
+> The default `local-path` StorageClass in a standard Kind cluster does not support PVC cloning and uses `WaitForFirstConsumer`. Use `make setup-kind` (see [Try locally with Kind](#try-locally-with-kind)) for local development.
 
 ## Option 1: Helm (Recommended, OOTB)
 
@@ -29,34 +29,32 @@ The `charts/rc` Helm chart installs the `rc` CRDs, RBAC, `rc-controller-manager`
 | `charts/rc/examples/values-baremetal-kata.yaml` | Bare-metal / homelab (`kubeadm` + iSCSI/TopoLVM + Kata CLH) | `Block` home & Docker PVCs, `docker.lazy: true`, `runtime.podLevelResources: true`, no `lxcfsDir` |
 | `charts/rc/examples/values-eks-production.yaml` | Managed Cloud / AWS EKS | Karpenter + Kata CLH + gVisor rollouts, `ext4-block` + Kopia S3 archiving, `PodCertificateRequest` SPIFFE mTLS |
 
-### 1. Apply CRDs (server-side)
+### 1. CRD lifecycle (`crds.enabled` & `crds.keep`)
 
-Helm does not upgrade CRDs automatically on `helm upgrade`. Always apply CRDs with server-side apply before installing or upgrading:
+The released OCI Helm chart (`oci://ghcr.io/nekomeowww/rc/charts/rc`) embeds generated CRDs from `config/crd/bases/` at release time and manages them with `crds.enabled: true` and `crds.keep: true` (`helm.sh/resource-policy: keep`) by default, so `helm upgrade --install` installs and upgrades CRDs safely while `helm uninstall` never cascade-deletes existing Workspaces.
+
+If you manage CRDs out-of-band (for example with GitOps or a local chart checkout), pass `--set crds.enabled=false` and apply `config/crd/bases/` with server-side apply:
 
 ```sh
 kubectl apply --server-side -f config/crd/bases/
 ```
 
+See [Helm CRD lifecycle](deployment/registries-and-upgrades.md#helm-crd-lifecycle) for details.
+
 ### 2. Install or upgrade the release
 
-Pick the preset that matches your cluster and override any cluster-specific settings (such as StorageClass, bucket, or private registry):
+Install the OCI Helm chart with your composed values file (see [Composable Deployment Guides](deployment/README.md)) or one of the OOTB reference bundles from `charts/rc/examples/`:
 
 ```sh
-# Local Kind cluster
-helm upgrade --install rc charts/rc \
+# Install from the published OCI chart with your composed values
+helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
+  --namespace rc-system --create-namespace \
+  -f my-cluster-values.yaml
+
+# Or install using an OOTB reference bundle (local checkout)
+helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
   --namespace rc-system --create-namespace \
   -f charts/rc/examples/values-kind.yaml
-
-# Bare-metal / homelab with Kata CLH
-helm upgrade --install rc charts/rc \
-  --namespace rc-system --create-namespace \
-  -f charts/rc/examples/values-baremetal-kata.yaml
-
-# Production AWS EKS (override with your own values file for bucket/role/ECR)
-helm upgrade --install rc charts/rc \
-  --namespace rc-system --create-namespace \
-  -f charts/rc/examples/values-eks-production.yaml \
-  -f my-cluster-overrides.yaml
 ```
 
 Wait for the controller to become Ready:
@@ -72,9 +70,9 @@ Create a test namespace, launch a smoke Workspace, verify `rc-kube` execution, a
 ```sh
 kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f -
 
-# Create a smoke Workspace (omit --storage-class if your preset sets defaults.workspace.storage)
+# Create a smoke Workspace (omit --storage-class if your values set defaults.workspace.storage)
 rcctl -n development workspace create smoke \
-  --image ghcr.io/nekomeowww/rc/runner:0.52.2 \
+  --image ghcr.io/nekomeowww/rc/runner:<version> \
   --storage-class csi-hostpath-sc
 
 # Verify rc-kube supervisor and ImageVolume injection
@@ -86,16 +84,16 @@ rcctl -n development workspace delete smoke
 
 ## Option 2: Kustomize
 
-For clusters managed without Helm, install the published `v0.52.2` (or latest) release bundle directly, or customize `config/default` with Kustomize.
+For clusters managed without Helm, install the published release bundle directly, or customize `config/default` with Kustomize.
 
 ### Release manifest (`install.yaml`)
 
 ```sh
-kubectl apply --server-side -f https://github.com/nekomeowww/rc/releases/download/v0.52.2/install.yaml
+kubectl apply --server-side -f https://github.com/nekomeowww/rc/releases/latest/download/install.yaml
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
-(Replace `download/v0.52.2` with `latest/download` to track the latest stable release.)
+(To pin a specific release, replace `latest/download` with `download/v<version>`.)
 
 ### Custom Kustomize overlay + `rc-manager-config`
 
@@ -126,7 +124,7 @@ Each stable release publishes matching versions of these public images under `gh
 
 Releases also publish derived CLI images under the same namespace (`openai-codex-cli`, `claude-code`, and `agy` for Linux `amd64`/`arm64`, and `openai-codex-cli-windows` for Windows `amd64`) tagged with `rc-<rc-version>`, `<tool-version>-rc.<rc-version>`, and `latest`.
 
-If your cluster pulls through a private registry or air-gapped mirror (such as AWS ECR), see the [Private ECR image mirroring checklist](cluster-recipes.md#private-ecr-image-mirroring-checklist) for all 9 runtime and helper images.
+If your cluster pulls through a private registry or air-gapped mirror (such as AWS ECR), see the [Private registry mirroring checklist](deployment/registries-and-upgrades.md#private-registry-mirroring-all-9-images) for all 9 runtime and helper images.
 
 ## Install `rcctl`
 
@@ -184,7 +182,7 @@ kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f
 
 `make setup-kind` installs a pinned `csi-driver-host-path` release and creates the `csi-hostpath-sc` StorageClass. Volumes live inside the Kind node, cloning performs a full file copy, and all data is lost when the cluster or driver Pod is recreated. Do not use it for production data.
 
-See [Recipe 1: Local Kind Cluster](cluster-recipes.md#recipe-1-local-kind-cluster) for the full zero-to-ready walkthrough.
+See [Composable Deployment Guides](deployment/README.md) to compose a production configuration or start from `charts/rc/examples/values-kind.yaml`.
 
 ## Deploy a development build
 
@@ -227,7 +225,7 @@ kubectl delete -f config/crd/bases/
 If installed via Kustomize / release manifest:
 
 ```sh
-kubectl delete -f https://github.com/nekomeowww/rc/releases/download/v0.52.2/install.yaml
+kubectl delete -f https://github.com/nekomeowww/rc/releases/latest/download/install.yaml
 ```
 
 > [!WARNING]

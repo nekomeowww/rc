@@ -2,7 +2,7 @@
 
 This guide covers day-2 operator workflows: the `rc-manager-config` (`config.rc.ayaka.io/v1alpha1`) reference, performance tuning and production pitfalls, upgrade/rollback runbooks, Workspace image upgrades, custom Linux images with `ImageVolume`-injected `rc-kube`, Pod scheduling, GPUs, and diagnostics.
 
-For end-to-end cluster bootstrap playbooks (Kind, bare-metal Kata CLH, and AWS EKS), see [Cluster Deployment Recipes](cluster-recipes.md).
+For atomic, composable deployment configuration (runtimes, storage & S3 archival, Data Plane SPIFFE mTLS, warm pools & rollouts, and private registries), see [Composable Deployment Guides](deployment/README.md).
 
 ---
 
@@ -135,125 +135,23 @@ Cohort-targeted and percentage-based progressive rollout flags. Each flag takes 
 
 ---
 
-## Performance Tuning & Production Pitfalls
+## Operational Pitfalls Summary
 
-### 1. `ImageVolume` (`v0.52.2+`) and containerd requirements
+Each topic below is covered in full with atomic config fragments in [Composable Deployment Guides](deployment/README.md):
 
-Starting in `v0.52.2`, `rc` mounts `rc-kube` and `tini` into every Linux Workspace Pod unconditionally using Kubernetes `ImageVolume` (KEP-4639) — the legacy `rc-kube-install` initContainer has been removed.
-
-- **Requirement**: Kubernetes `>= 1.35` and `containerd >= 2.1` on all Linux worker nodes.
-- **Symptom on older nodes**: Pods stay in `ContainerCreating` with kubelet errors about unsupported `image` volume sources or `subPath` on image volumes. Upgrade the node's `containerd` and kubelet before upgrading `rc` to `v0.52.2+`.
-
-### 2. Kata CLH memory sizing & hypervisor tuning
-
-Under `kata-clh-runtime-rs` (Cloud Hypervisor), the hypervisor allocates guest VM RAM up to the Pod's **total memory `limits`** (including sidecars such as `docker:28-dind`), **not** `requests.memory`.
-
-- **Node sizing invariant**: Never schedule Kata Workspaces onto instance families whose allocatable RAM is smaller than the largest Workspace class's total `limits.memory`. Account for concurrent active memory before raising memory overcommit.
-- **Required `kata-deploy` tuning**:
-  - `reclaim_guest_freed_memory = true` — returns freed guest pages to the host so idle or post-build memory does not stay pinned in the VM.
-  - `overhead_vcpus = 0` — avoids reserving an extra idle vCPU per microVM.
-  - `block_device_cache_direct = true` — bypasses the host page cache for raw `Block` (`virtio-blk`) PVCs, preventing double memory caching between host and guest.
-- **Enable `runtime.podLevelResources: true`** on Kata clusters so Kubernetes accounts for container and sidecar resources at the Pod cgroup boundary.
-
-### 3. `Block` (`virtio-blk`) + `ext4-block` archive vs `Filesystem` + `kopia`
-
-| Mode | Best runtime | Home I/O path | S3 Archive format | Restore scaling |
-| --- | --- | --- | --- | --- |
-| `Block` + `ext4-block` | Kata CLH (`kata-*`) | Direct `virtio-blk` (native ext4 in guest, no `virtio-fs` metadata overhead) | `partclone.ext4` + `zstd` (`block-archive`) | $O(\text{allocated blocks})$, independent of inode count (fast for `node_modules`, Cargo, `.git`) |
-| `Filesystem` + `kopia` | gVisor (`gvisor`), `runc`, Kind | Mounted filesystem | File-level incremental Kopia snapshots | $O(\text{files + bytes})$ |
-
-> [!WARNING]
-> **TopoLVM pool switches must archive before moving placement**: Node-local `topolvm-thin` PVCs are bound to a specific node. Changing a Workspace's `nodeSelector`, `tolerations`, or `runtimeClassName` while it is suspended with an unarchived local PVC deadlocks both the runtime Pod and inherited archive helper Jobs. Archive the Workspace first (or recreate after archiving) before moving it across NodePools.
-
-### 4. `gVisor` restores (`archiveRestoreMode: job`) & Kopia cache bounds
-
-- **Use `archiveRestoreMode: job` for gVisor**: Running Kopia restore as an initContainer inside a gVisor Pod (`restoreMode: pod`) incurs heavy syscall/Sentry interception overhead on tens of thousands of small files. Route `matchRuntimeClasses: ["gvisor"]` to `archiveRestoreMode: job` so the restore runs in a standalone native `runc` Job before the gVisor Pod starts.
-- **Bound Kopia cache and tmpfs**: Always configure `storageArchive.kopia.contentCacheMB` (for example `64`), `metadataCacheMB` (for example `128`), and `tmpfsSize` (for example `1Gi`) alongside `kopia.resources.limits.memory` (`2Gi`) so large restores cannot OOM-kill or fill node tmpfs. Raising `storageArchive.restoreParallel` to `16` speeds up S3 object fetches on high-bandwidth nodes.
-
-### 5. `lxcfsDir` on non-`runc` clusters
-
-`rc` mounts each LXCFS file with `hostPath` type `File`. If `runtime.lxcfsDir` is set on a cluster whose nodes only run Kata or gVisor (and do not run the LXCFS daemon), kubelet fails to start Pods with `FailedMount`.
-
-- **Kata/gVisor-only clusters**: Omit `runtime.lxcfsDir` completely.
-- **Mixed clusters (`runc` + Kata/gVisor)**: Keep `runtime.lxcfsDir: /var/lib/lxcfs` and disable it for microVM/sandbox runtimes via `rollouts.lxcfsDir` (`matchRuntimeClasses: ["kata-*", "gvisor"]`, `value: ""`).
-
-### 6. `Kata + SPIFFE` requires `PodCertificateRequest`
-
-The standard `csi.spiffe.io` driver bind-mounts a host Unix domain socket (`spire-agent.sock`) into Pods. Inside a Kata microVM, `virtio-fs` cannot proxy host Unix domain sockets to the guest kernel, so `rc-kube` fails to connect to the SPIRE Workload API.
-
-- **Fix**: Run Kubernetes `>= 1.37` (or enable `PodCertificateRequest` and `ClusterTrustBundle` feature gates) with a SPIRE `PodCertificateRequest` signer, and set `dataPlane.podCertificateSigner: spiffe.io/spire` in `rc-manager-config`. Kubelet then projects short-lived X.509-SVID files directly into the Pod without a host socket.
-
-### 7. `WorkspaceWarmPool` capabilities & limitations
-
-`WorkspaceWarmPool` pre-boots Linux Workspace Pods and pre-provisions Home PVCs for `< 1s` fresh Workspace creation.
-
-- **Supported**: Raw `Block` (`virtio-blk`) and `Filesystem` Home PVCs, optional `docker.enabled: true` sidecar, `runtimeClassName` (including `kata-clh-runtime-rs`), and `rc-manager-config` `rollouts` evaluation.
-- **Current limitations**:
-  - **Namespace-scoped**: A `WorkspaceWarmPool` only serves Workspaces in the same namespace.
-  - **`dataPlane` fallback**: Workspaces with `spec.dataPlane.enabled: true` require per-Workspace SPIFFE identity (`spiffe://<trust-domain>/ns/<ns>/ws/<name>`), which cannot be pre-minted before claim; Workspaces requesting features incompatible with the pool's pre-warmed Pod automatically fall back to cold creation.
-  - **Exact Kata resource match**: On `runc`, claiming Workspaces with different CPU/memory within the same QoS class resize the adopted Pod in place via `pods/resize`. Under Kata CLH, microVM memory/vCPU limits are fixed at VM boot, so match `WorkspaceWarmPool.spec.resources` exactly to the target Workspace class.
+1. **`ImageVolume` (`v0.52.2+`) requires `K8s >= 1.35` and `containerd >= 2.1`**: `rc-kube`, `tini`, and `env-tools` are mounted unconditionally via `ImageVolume` (no initContainer fallback). Upgrade worker nodes before upgrading `rc`. See [Registries, `ImageVolume` & Upgrades](deployment/registries-and-upgrades.md#imagevolume-prerequisites-v0522).
+2. **Kata CLH memory sizing follows `limits.memory`, not `requests.memory`**: Cloud Hypervisor allocates guest VM RAM up to total Pod memory `limits` (including `docker:28-dind`). Size KVM nodes for total `limits.memory`, enable `reclaim_guest_freed_memory = true`, `overhead_vcpus = 0`, `block_device_cache_direct = true`, and `runtime.podLevelResources: true`. See [Runtimes & Isolation](deployment/runtimes.md#kata-limitsmemory-node-sizing-rule).
+3. **TopoLVM pool switches must archive before moving placement**: Node-local `topolvm-thin` PVCs are pinned to a node; changing `nodeSelector`, `tolerations`, or `runtimeClassName` while suspended without archiving deadlocks both runtime Pods and archive helper Jobs. Keep TopoLVM `deviceTolerations` aligned with tainted NodePools. See [Storage & S3 Archival](deployment/storage-and-archival.md#topolvm-operational-invariants).
+4. **gVisor restores (`archiveRestoreMode: job`) & bounded Kopia caches**: Route `gvisor` to `archiveRestoreMode: job` (native `runc` restore Job) to avoid Sentry syscall overhead, set `restoreParallel: 16`, and bound `contentCacheMB`, `metadataCacheMB`, `tmpfsSize`, and `kopia.resources.limits.memory`. See [Storage & S3 Archival](deployment/storage-and-archival.md#why-these-settings-matter).
+5. **Omit `runtime.lxcfsDir` on Kata/gVisor-only clusters**: Missing `/var/lib/lxcfs` on nodes causes `FailedMount`. On mixed clusters, clear it for `kata-*` and `gvisor` via `rollouts.lxcfsDir`. See [Runtimes & Isolation](deployment/runtimes.md#3-runc-with-lxcfs-and-mixed-runc--katagvisor).
+6. **Kata + SPIFFE mTLS requires `PodCertificateRequest`**: Host `spire-agent.sock` cannot cross `virtio-fs` into a Kata guest. Use `K8s >= 1.37` (or feature gates) with `dataPlane.podCertificateSigner: spiffe.io/spire`. See [Data Plane & SPIFFE mTLS](deployment/data-plane-and-spiffe.md#why-spire-agentsock-fails-on-kata-clh).
+7. **`WorkspaceWarmPool` scope & limits**: Accelerates **fresh creates** (`< 1s`), not wakes of existing `WarmSuspended` Workspaces; namespace-scoped; `spec.dataPlane.enabled: true` falls back to cold creation; Kata requires exact `spec.resources` match. See [Warm Pools & Rollouts](deployment/warm-pools-and-rollouts.md#workspacewarmpool).
 
 ---
 
-## Upgrade, Rollback & Verification Runbook
+## Upgrade, Rollback & Observability
 
-### Standard upgrade
-
-1. **Back up current ConfigMap and controller image**:
-
-   ```sh
-   kubectl -n rc-system get configmap rc-manager-config -o yaml > rc-manager-config.backup.yaml
-   kubectl -n rc-system get deployment rc-controller-manager \
-     -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}' > rc-controller-image.backup.txt
-   ```
-
-2. **Apply CRDs with server-side apply** (always before upgrading the controller):
-
-   ```sh
-   kubectl apply --server-side -f config/crd/bases/
-   # Or from a release bundle:
-   # kubectl apply --server-side -f https://github.com/nekomeowww/rc/releases/download/v0.52.2/install.yaml
-   ```
-
-3. **Update `rc-manager-config`** (if adopting new fields or pinned images) and verify `ConfigReloaded` event:
-
-   ```sh
-   kubectl apply -f rc-manager-config.yaml
-   kubectl -n rc-system get events --field-selector involvedObject.name=rc-manager-config --sort-by=.lastTimestamp | tail -n 5
-   ```
-
-4. **Roll the controller**:
-
-   ```sh
-   helm upgrade rc charts/rc -n rc-system -f my-values.yaml
-   kubectl rollout status deployment/rc-controller-manager -n rc-system
-   ```
-
-5. **Run runtime smoke tests** (both Kata and gVisor if your cluster runs both — see [Recipe 3 verification](cluster-recipes.md#6-verify-both-runtimes-and-s3-archiving)):
-
-   ```sh
-   rcctl -n smoke-test workspace create upgrade-smoke
-   rcctl -n smoke-test exec upgrade-smoke -- /opt/rc/bin/rc-kube --version
-   rcctl -n smoke-test doctor
-   rcctl -n smoke-test workspace delete upgrade-smoke
-   ```
-
-### Rollback
-
-```sh
-# 1. Restore the previous ConfigMap
-kubectl apply -f rc-manager-config.backup.yaml
-
-# 2. Roll back the Helm release (or Deployment)
-helm rollback rc -n rc-system
-# Or for Kustomize:
-# kubectl -n rc-system rollout undo deployment/rc-controller-manager
-
-kubectl rollout status deployment/rc-controller-manager -n rc-system
-```
-
-> [!NOTE]
-> Avoid deleting CRDs during a rollback — CRD schemas are additive across minor versions, and deleting CRDs deletes all `Workspace`, `Repository`, and `Worktree` objects.
+For the full Helm CRD lifecycle (`crds.enabled: true`, `crds.keep: true`), backup, upgrade, runtime smoke verification, and rollback steps, see [Registries, `ImageVolume` & Upgrades](deployment/registries-and-upgrades.md#upgrade-verification--rollback).
 
 ### Key Prometheus / OpenTelemetry metrics
 
@@ -325,7 +223,7 @@ See [ADR 0010: Inject `rc-kube` from the controller](../adr/0010-inject-rc-kube-
 
 ```sh
 rcctl -n development workspace create dev \
-  --image ghcr.io/nekomeowww/rc/runner:0.52.2 \
+  --image ghcr.io/nekomeowww/rc/runner:<version> \
   --storage-class csi-hostpath-sc \
   --priority-class workspace-standard \
   --pod-label example.com/tenant=team-a \

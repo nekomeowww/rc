@@ -2764,3 +2764,55 @@ rollouts:
 		assert.False(t, isValidArchiveSnapshotID("snap with spaces"))
 	})
 }
+
+func TestArchiveHelperPodsAndJobsDisableServiceLinks(t *testing.T) {
+	t.Parallel()
+
+	workspace := &workspacesv1alpha1.Workspace{
+		Name:      "ws-service-links",
+		Namespace: testNamespace,
+	}
+	cfg := StorageArchiveConfig{
+		Endpoint:          "https://s3.example.com",
+		KopiaImage:        "kopia:test",
+		BlockArchiveImage: "block-archive:test",
+		Format:            managerconfig.ArchiveFormatExt4Block,
+	}
+	kopiaTarget := archiveTarget{
+		bucket:     "service-links-bucket",
+		region:     testArchiveRegion,
+		prefix:     "cluster/ns/ws",
+		snapshotID: "c0cc6df9a8ef3019cfed509a04cf3bf9",
+	}
+	blockTarget := archiveTarget{
+		bucket:     "service-links-bucket",
+		region:     testArchiveRegion,
+		prefix:     "cluster/ns/ws",
+		snapshotID: "ext4-block:20261214T120000Z",
+	}
+	placement := rcplatform.Placement{}
+
+	holdPod := buildArchiveHoldPod(workspace, "ws-home", false, cfg, placement)
+	require.NotNil(t, holdPod.Spec.EnableServiceLinks)
+	assert.False(t, *holdPod.Spec.EnableServiceLinks, "hold Pod disables service links")
+
+	pushJob := buildArchivePushJob(workspace, "ws-home", false, "rc-kube:test", cfg, kopiaTarget, placement)
+	require.NotNil(t, pushJob.Spec.Template.Spec.EnableServiceLinks)
+	assert.False(t, *pushJob.Spec.Template.Spec.EnableServiceLinks, "kopia push Job disables service links")
+
+	blockPushJob := buildArchivePushJob(workspace, "ws-home", true, "rc-kube:test", cfg, blockTarget, placement)
+	require.Len(t, blockPushJob.Spec.Template.Spec.Containers, 1)
+	assert.Equal(t, archiveBlockPushContainerName, blockPushJob.Spec.Template.Spec.Containers[0].Name)
+	require.NotNil(t, blockPushJob.Spec.Template.Spec.EnableServiceLinks)
+	assert.False(t, *blockPushJob.Spec.Template.Spec.EnableServiceLinks, "block push Job disables service links")
+
+	restoreJob := buildArchiveRestoreJob(workspace, "ws-home", false, "rc-kube:test", cfg, kopiaTarget, placement)
+	require.NotNil(t, restoreJob.Spec.Template.Spec.EnableServiceLinks)
+	assert.False(t, *restoreJob.Spec.Template.Spec.EnableServiceLinks, "kopia restore Job disables service links")
+
+	blockRestoreJob := buildArchiveRestoreJob(workspace, "ws-home", true, "rc-kube:test", cfg, blockTarget, placement)
+	require.Len(t, blockRestoreJob.Spec.Template.Spec.Containers, 1)
+	assert.Equal(t, archiveBlockRestoreContainerName, blockRestoreJob.Spec.Template.Spec.Containers[0].Name)
+	require.NotNil(t, blockRestoreJob.Spec.Template.Spec.EnableServiceLinks)
+	assert.False(t, *blockRestoreJob.Spec.Template.Spec.EnableServiceLinks, "block restore Job disables service links")
+}

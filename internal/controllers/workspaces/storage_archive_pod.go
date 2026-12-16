@@ -518,6 +518,7 @@ func buildArchiveHoldPod(
 			RestartPolicy:                 corev1.RestartPolicyAlways,
 			TerminationGracePeriodSeconds: &gracePeriod,
 			AutomountServiceAccountToken:  boolPointer(false),
+			EnableServiceLinks:            boolPointer(false),
 			ImagePullSecrets:              resolved.imagePullSecrets,
 			NodeSelector:                  placement.NodeSelector,
 			Tolerations:                   archiveTolerations(placement.Tolerations),
@@ -593,6 +594,7 @@ func buildArchivePushJob(
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyOnFailure,
 					AutomountServiceAccountToken: boolPointer(false),
+					EnableServiceLinks:           boolPointer(false),
 					ImagePullSecrets:             resolved.imagePullSecrets,
 					NodeSelector:                 placement.NodeSelector,
 					Tolerations:                  archiveTolerations(placement.Tolerations),
@@ -659,6 +661,7 @@ func buildBlockArchivePushJob(
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyOnFailure,
 					AutomountServiceAccountToken: boolPointer(false),
+					EnableServiceLinks:           boolPointer(false),
 					ImagePullSecrets:             resolved.imagePullSecrets,
 					NodeSelector:                 placement.NodeSelector,
 					Tolerations:                  archiveTolerations(placement.Tolerations),
@@ -790,6 +793,7 @@ func buildArchiveRestoreJob(
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyOnFailure,
 					AutomountServiceAccountToken: boolPointer(false),
+					EnableServiceLinks:           boolPointer(false),
 					SecurityContext:              rcplatform.AgentPodSecurityContext(),
 					ImagePullSecrets:             resolved.imagePullSecrets,
 					NodeSelector:                 placement.NodeSelector,
@@ -834,6 +838,7 @@ func buildBlockArchiveRestoreJob(
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyOnFailure,
 					AutomountServiceAccountToken: boolPointer(false),
+					EnableServiceLinks:           boolPointer(false),
 					ImagePullSecrets:             resolved.imagePullSecrets,
 					NodeSelector:                 placement.NodeSelector,
 					Tolerations:                  slices.Clone(placement.Tolerations),

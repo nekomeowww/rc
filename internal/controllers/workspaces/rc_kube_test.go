@@ -2,6 +2,7 @@ package workspaces
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -149,7 +150,12 @@ rollouts:
 	assert.Empty(t, gvisorPod.Spec.InitContainers, "gVisor Workspace skips rc-kube-install when builtinRCKube rollout matches")
 	require.Len(t, gvisorPod.Spec.Containers, 1)
 	assert.Equal(t, rcplatform.RCKubeImageExecutable, gvisorPod.Spec.Containers[0].Command[0])
-	assert.Contains(t, gvisorPod.Annotations[workspaceRolloutsAnnotation], "features.builtinRCKube")
+	rawRollouts := gvisorPod.Annotations[workspaceRolloutsAnnotation]
+	require.NotEmpty(t, rawRollouts, "non-default builtinRCKube rollout must be recorded on runtime Pod")
+
+	var rollouts map[string]string
+	require.NoError(t, json.Unmarshal([]byte(rawRollouts), &rollouts))
+	assert.Equal(t, "gvisor-builtin=true", rollouts[managerconfig.FeatureFlagKey(managerconfig.RolloutFeatureBuiltinRCKube)])
 
 	kataClass := "sandbox-kata"
 	kataFixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{

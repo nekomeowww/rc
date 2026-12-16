@@ -432,14 +432,16 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	homeMount := corev1.VolumeMount{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)}
 
 	if runtime.os == corev1.Linux {
-		var linuxVolumes []corev1.Volume
-
-		executable, initContainers, linuxVolumes, rcKubeMounts, err = runtime.linuxInitWiring(intent, &homeMount)
+		plan, err := runtime.linuxInitWiring(intent, homeMount)
 		if err != nil {
 			return nil, err
 		}
 
-		volumes = append(volumes, linuxVolumes...)
+		executable = plan.rcKubeBin
+		initContainers = plan.initContainers
+		volumes = append(volumes, plan.volumes...)
+		rcKubeMounts = plan.volumeMounts
+		homeMount = plan.homeMount
 	}
 
 	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+5)
@@ -607,33 +609,41 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	return pod, nil
 }
 
+type linuxInitPlan struct {
+	rcKubeBin      string
+	initContainers []corev1.Container
+	volumes        []corev1.Volume
+	volumeMounts   []corev1.VolumeMount
+	homeMount      corev1.VolumeMount
+}
+
 // linuxInitWiring compiles Linux-only init containers (rc-kube-install or
 // mount-home, seed-home, needy-install, prepare-home-mounts) and selects the
-// rc-kube executable path for the Pod.
+// rc-kube executable path and effective home mount for the Pod.
 func (runtime Runtime) linuxInitWiring(
 	intent WorkspacePodIntent,
-	homeMount *corev1.VolumeMount,
-) (string, []corev1.Container, []corev1.Volume, []corev1.VolumeMount, error) {
+	homeMount corev1.VolumeMount,
+) (linuxInitPlan, error) {
+	plan := linuxInitPlan{
+		rcKubeBin: runtime.layout.executable,
+		homeMount: homeMount,
+	}
+
 	var (
-		initContainers []corev1.Container
-		volumes        []corev1.Volume
-		rcKubeMounts   []corev1.VolumeMount
-		rcKubeMount    *corev1.VolumeMount
-		homeBlock      *podvolume.BlockMount
+		rcKubeMount *corev1.VolumeMount
+		homeBlock   *podvolume.BlockMount
 	)
 
-	executable := runtime.layout.executable
-
 	if canUseBuiltinRCKube(intent) {
-		executable = RCKubeImageExecutable
+		plan.rcKubeBin = RCKubeImageExecutable
 	} else {
 		install, volume, mount, err := rcKubeInjection(intent.RCKubeImage)
 		if err != nil {
-			return "", nil, nil, nil, err
+			return linuxInitPlan{}, err
 		}
 
-		volumes = append(volumes, volume)
-		rcKubeMounts = append(rcKubeMounts, mount)
+		plan.volumes = append(plan.volumes, volume)
+		plan.volumeMounts = append(plan.volumeMounts, mount)
 		rcKubeMount = &mount
 
 		if intent.HomeBlockVolume {
@@ -649,30 +659,30 @@ func (runtime Runtime) linuxInitWiring(
 			}
 			homeBlock = &bm
 			mountHomeSidecar, homeMountVolume := bm.Sidecar()
-			initContainers = append(initContainers, mountHomeSidecar)
-			volumes = append(volumes, homeMountVolume)
-			*homeMount = bm.ConsumerMount(false)
+			plan.initContainers = append(plan.initContainers, mountHomeSidecar)
+			plan.volumes = append(plan.volumes, homeMountVolume)
+			plan.homeMount = bm.ConsumerMount(false)
 		} else {
-			initContainers = append(initContainers, install)
+			plan.initContainers = append(plan.initContainers, install)
 		}
 	}
 
 	if intent.SeedHome {
-		initContainers = append(initContainers, runtime.seedHome(intent.Image, executable, rcKubeMount, homeBlock))
+		plan.initContainers = append(plan.initContainers, runtime.seedHome(intent.Image, plan.rcKubeBin, rcKubeMount, homeBlock))
 	}
 
 	if intent.NeedyImage != "" {
 		install, volume, mount := needyInjection(intent.NeedyImage)
-		initContainers = append(initContainers, install)
-		volumes = append(volumes, volume)
-		rcKubeMounts = append(rcKubeMounts, mount)
+		plan.initContainers = append(plan.initContainers, install)
+		plan.volumes = append(plan.volumes, volume)
+		plan.volumeMounts = append(plan.volumeMounts, mount)
 	}
 
 	if dirs := homeMountParentDirs(runtime.layout.home, intent.AdditionalMounts); len(dirs) > 0 {
-		initContainers = append(initContainers, runtime.prepareHomeMounts(intent.Image, dirs, *homeMount))
+		plan.initContainers = append(plan.initContainers, runtime.prepareHomeMounts(intent.Image, dirs, plan.homeMount))
 	}
 
-	return executable, initContainers, volumes, rcKubeMounts, nil
+	return plan, nil
 }
 
 // canUseBuiltinRCKube reports whether a Linux Workspace Pod can safely skip

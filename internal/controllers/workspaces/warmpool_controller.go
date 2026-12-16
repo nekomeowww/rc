@@ -552,17 +552,20 @@ func warmPoolTemplateHash(pool *workspacesv1alpha1.WorkspaceWarmPool, cfg warmPo
 		Storage           workspacesv1alpha1.PersistentStorageSpec
 		Resources         corev1.ResourceRequirements
 		PodLevelResources bool
-		BuiltinRCKube     bool `json:",omitempty"` //nolint:tagliatelle // matches Go field naming of warmPoolTemplateHash
-		LXCFSDir          string
-		RuntimeClassName  *string
-		DockerEnabled     bool
-		DockerImage       string
-		DockerRC          string
-		DockerSC          string
-		DockerStorage     string
-		DockerBlock       bool
-		DockerLazy        bool
-		DockerMirror      string
+		// NOTICE: json:",omitempty" is intentional so BuiltinRCKube=false is
+		// omitted from the marshaled digest, preserving existing template
+		// hashes and avoiding unnecessary warm Pod recycles on upgrade.
+		BuiltinRCKube    bool `json:",omitempty"` //nolint:tagliatelle // matches Go field naming of warmPoolTemplateHash
+		LXCFSDir         string
+		RuntimeClassName *string
+		DockerEnabled    bool
+		DockerImage      string
+		DockerRC         string
+		DockerSC         string
+		DockerStorage    string
+		DockerBlock      bool
+		DockerLazy       bool
+		DockerMirror     string
 	}{
 		Image:             image,
 		Storage:           pool.Spec.Storage,

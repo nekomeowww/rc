@@ -38,3 +38,10 @@ managerConfig:
       storageVolumeMode: filesystem
       defaultStorage: 10Gi
       lazy: true
+    defaults:
+      workspace:
+        storage:
+          storageClassName: csi-hostpath-sc
+      env:
+        storage:
+          storageClassName: csi-hostpath-sc

@@ -4,7 +4,7 @@ Official Helm chart for [`rc`](https://github.com/nekomeowww/rc) — the Kuberne
 
 ## Prerequisites
 
-- Kubernetes 1.30+ (1.34+ recommended for `PodLevelResources` and `PodCertificateRequest`)
+- Kubernetes >= 1.35 (`containerd >= 2.1`) for `ImageVolume` (`v0.52.2+`), and Kubernetes >= 1.37 (or `PodCertificateRequest` + `ClusterTrustBundle` feature gates) for Kata + Data Plane SPIFFE mTLS
 - Helm 3.14+
 
 ## Quick Install
@@ -46,7 +46,7 @@ Three ready-to-use overlay files live under `charts/rc/examples/`:
 | --- | --- | --- |
 | Local Kind | `charts/rc/examples/values-kind.yaml` | Local Kind / single-node dev; zero cloud dependencies, minimal CPU/memory |
 | Bare-Metal Kata | `charts/rc/examples/values-baremetal-kata.yaml` | Homelab / bare metal with `kata-clh-runtime-rs`, raw `Block` PVCs, lazy DinD, `podLevelResources: true` |
-| EKS Production | `charts/rc/examples/values-eks-production.yaml` | AWS EKS with private ECR mirror placeholders, Kata + gVisor, `topolvm-thin`, S3 `ext4-block` archiving (`gvisor -> job`), bounded Kopia, `PodCertificate` SPIFFE mTLS, and OTLP telemetry |
+| EKS Production | `charts/rc/examples/values-eks-production.yaml` | AWS EKS with private ECR mirror placeholders, Kata + gVisor, `topolvm-thin`, S3 archiving (Kata `ext4-block` / gVisor `kopia` + `job` restore), bounded Kopia, `PodCertificate` SPIFFE mTLS, and OTLP telemetry |
 
 Install with any preset:
 

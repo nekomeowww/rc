@@ -31,6 +31,17 @@ managerConfig:
       storageVolumeMode: block
       defaultStorage: 20Gi
       lazy: true
+    defaults:
+      workspace:
+        storage:
+          storageClassName: topolvm-thin
+          volumeMode: Block
+        docker:
+          enabled: true
+      env:
+        storage:
+          storageClassName: topolvm-thin
+          volumeMode: Block
     rollouts:
       homeVolumeMode:
         default: Block

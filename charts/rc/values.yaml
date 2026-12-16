@@ -1,4 +1,7 @@
 # Default values for the rc Helm chart (v0.52.2).
+# Prerequisites: Kubernetes >= 1.35 (containerd >= 2.1) for ImageVolume (v0.52.2+),
+# and Kubernetes >= 1.37 (or PodCertificateRequest + ClusterTrustBundle feature gates)
+# for Kata + Data Plane SPIFFE mTLS.
 # All configuration examples use generic placeholders.
 
 nameOverride: ""
@@ -79,7 +82,7 @@ managerConfig:
       runnerImage: ghcr.io/nekomeowww/rc/runner:0.52.2
       rcKubeImage: ghcr.io/nekomeowww/rc/rc-kube:0.52.2
       envToolsImage: ghcr.io/nekomeowww/rc/env-tools:0.52.2
-      # Set to true on Kubernetes 1.34+ with PodLevelResources enabled to let
+      # Set to true on Kubernetes >= 1.35 with PodLevelResources enabled to let
       # runtime and sidecar containers share a single Pod-level cgroup budget.
       podLevelResources: false
     lifecycle:
@@ -170,7 +173,8 @@ dataPlaneGateway:
     unifiedTls: 443
   # SPIFFE/SPIRE identity delivery for mTLS to Workspace runtime Pods.
   spiffe:
-    # Delivery mode: "csi" (csi.spiffe.io), "podCertificate" (projected PodCertificate + ClusterTrustBundle), or "none".
+    # Delivery mode: "csi" (csi.spiffe.io), "podCertificate" (projected PodCertificate + ClusterTrustBundle;
+    # requires Kubernetes >= 1.37 or PodCertificateRequest + ClusterTrustBundle feature gates), or "none".
     mode: csi
     trustDomain: cluster.example.com
     socketDir: /spiffe-workload-api

@@ -782,7 +782,7 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 	}
 
 	if existing != nil {
-		return r.finalizeWarmPodClaim(ctx, workspace, existing)
+		return r.finalizeWarmPodClaim(ctx, workspace, existing, nil)
 	}
 
 	desiredResources := workspaceResources(workspace.Spec, resolved.gpuResources)
@@ -810,8 +810,24 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 			continue
 		}
 
-		if podHomeClaimName(&candidate) == "" {
+		homeName := podHomeClaimName(&candidate)
+		if homeName == "" {
 			continue
+		}
+
+		var home *corev1.PersistentVolumeClaim
+
+		if want := resolved.storage.StorageClassName; want != "" {
+			key := client.ObjectKey{Namespace: candidate.Namespace, Name: homeName}
+
+			home, err = r.findMatchingWarmHome(ctx, key, want)
+			if err != nil {
+				return false, err
+			}
+
+			if home == nil {
+				continue
+			}
 		}
 
 		candidate.OwnerReferences = nil
@@ -843,10 +859,31 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 			return false, fmt.Errorf("adopt warm Pod %s: %w", candidate.Name, err)
 		}
 
-		return r.finalizeWarmPodClaim(ctx, workspace, &candidate)
+		return r.finalizeWarmPodClaim(ctx, workspace, &candidate, home)
 	}
 
 	return false, nil
+}
+
+// Check the provisioned Home before transferring Pod ownership. The pool
+// template may have changed since provisioning or left class selection to Kubernetes.
+func (r *WorkspaceReconciler) findMatchingWarmHome(ctx context.Context, key client.ObjectKey, want string) (*corev1.PersistentVolumeClaim, error) {
+	home := new(corev1.PersistentVolumeClaim)
+
+	err := r.APIReader.Get(ctx, key, home)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("check storage class of warm Home PVC %s: %w", key.Name, err)
+	}
+
+	if !home.DeletionTimestamp.IsZero() || home.Spec.StorageClassName == nil || *home.Spec.StorageClassName != want {
+		return nil, nil
+	}
+
+	return home, nil
 }
 
 func (r *WorkspaceReconciler) findAlreadyClaimedWarmPod(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (*corev1.Pod, error) {
@@ -877,6 +914,7 @@ func (r *WorkspaceReconciler) finalizeWarmPodClaim(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
 	candidate *corev1.Pod,
+	home *corev1.PersistentVolumeClaim,
 ) (bool, error) {
 	homePVCName := podHomeClaimName(candidate)
 	if homePVCName == "" {
@@ -888,17 +926,22 @@ func (r *WorkspaceReconciler) finalizeWarmPodClaim(
 			continue
 		}
 
-		pvc := new(corev1.PersistentVolumeClaim)
+		// Keep the checked Home's resource version so a concurrent write
+		// conflicts. Recovery always reads the adopted Pod's PVCs afresh.
+		pvc := home
+		if pvc == nil || pvc.Name != pvcName {
+			pvc = new(corev1.PersistentVolumeClaim)
 
-		err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: pvcName}, pvc)
-		if err != nil {
-			return false, fmt.Errorf("get warm PVC %s during claim: %w", pvcName, err)
+			err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: pvcName}, pvc)
+			if err != nil {
+				return false, fmt.Errorf("get warm PVC %s during claim: %w", pvcName, err)
+			}
 		}
 
 		if !metav1.IsControlledBy(pvc, workspace) {
 			pvc.OwnerReferences = nil
 
-			err = controllerutil.SetControllerReference(workspace, pvc, r.Scheme)
+			err := controllerutil.SetControllerReference(workspace, pvc, r.Scheme)
 			if err != nil {
 				return false, fmt.Errorf("set Workspace owner on warm PVC %s: %w", pvcName, err)
 			}

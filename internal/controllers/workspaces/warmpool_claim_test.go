@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 )
@@ -247,6 +248,8 @@ func TestWarmPoolClaimRecovery(t *testing.T) {
 			}
 
 			// A fresh reconciler has only the persisted ownership to recover from.
+			// A new default must not disqualify a Pod already adopted on the first pass.
+			f.resolved.storage.StorageClassName = "new-default"
 			claimed, err = f.reconciler(f.kube).tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
 			check.NoError(err)
 			check.True(claimed)
@@ -381,4 +384,253 @@ func TestWarmPoolClaimConflict(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ROOT CAUSE:
+//
+// Warm claims checked the Home volume mode but ignored the StorageClass
+// selected for cold provisioning. An available Pod could therefore change
+// the class a Workspace received. Check the actual PVC before adopting the Pod.
+func TestWarmPoolStorageClass(t *testing.T) {
+	t.Parallel()
+
+	const (
+		bulk = "bulk"
+		fast = "fast"
+	)
+	for _, tc := range []struct {
+		name           string
+		explicit       string
+		managerDefault string
+		warmClass      string
+		wantClass      string
+		wantWarm       bool
+	}{
+		{name: "explicit class rejects a different home", explicit: fast, warmClass: bulk, wantClass: fast},
+		{name: "manager default rejects a different home", managerDefault: fast, warmClass: bulk, wantClass: fast},
+		{name: "a required class rejects an unclassified home", explicit: fast, wantClass: fast},
+		{name: "explicit class overrides the manager default", explicit: bulk, managerDefault: fast, warmClass: bulk, wantClass: bulk, wantWarm: true},
+		{name: "manager default accepts a matching home", managerDefault: fast, warmClass: fast, wantClass: fast, wantWarm: true},
+		{name: "an unspecified class accepts the pool home", warmClass: bulk, wantClass: bulk, wantWarm: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			check := require.New(t)
+			verify := assert.New(t)
+			f := newWarmClaimFixture(t, 1)
+			r := f.reconciler(f.kube)
+
+			if tc.managerDefault != "" {
+				cfg := []byte(`apiVersion: config.rc.ayaka.io/v1alpha1
+defaults:
+  workspace:
+    storage:
+      storageClassName: ` + tc.managerDefault)
+				store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, cfg, "rv-1")
+				check.NoError(err)
+
+				r.Config = store
+			}
+
+			pod := &f.pods[0]
+			warmKey := client.ObjectKey{Namespace: testNamespace, Name: podHomeClaimName(pod)}
+			warm := new(corev1.PersistentVolumeClaim)
+			check.NoError(f.kube.Get(ctx, warmKey, warm))
+			// Simulate a class assigned at provisioning, absent from the pool template.
+			if tc.warmClass != "" {
+				warm.Spec.StorageClassName = &tc.warmClass
+				check.NoError(f.kube.Update(ctx, warm))
+			}
+
+			key := client.ObjectKeyFromObject(f.ws)
+			check.NoError(f.kube.Get(ctx, key, f.ws))
+			f.ws.Spec.Storage.StorageClassName = tc.explicit
+			check.NoError(f.kube.Update(ctx, f.ws))
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			check.NoError(err)
+			check.NoError(f.kube.Get(ctx, key, f.ws))
+			check.NotEmpty(f.ws.Status.HomeVolumeClaimName)
+
+			home := new(corev1.PersistentVolumeClaim)
+			check.NoError(f.kube.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: f.ws.Status.HomeVolumeClaimName}, home))
+			verify.Equal(&tc.wantClass, home.Spec.StorageClassName)
+			verify.True(metav1.IsControlledBy(home, f.ws))
+			check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
+
+			if tc.wantWarm {
+				verify.Equal(pod.Name, f.ws.Status.RuntimePodName)
+				verify.Equal(warm.Name, home.Name)
+				verify.True(metav1.IsControlledBy(pod, f.ws))
+
+				return
+			}
+
+			verify.NotEqual(warm.Name, home.Name)
+			verify.True(metav1.IsControlledBy(pod, f.pool))
+			verify.Equal(warmPoolStateAvailable, pod.Labels[warmPoolStateLabel])
+			check.NoError(f.kube.Get(ctx, warmKey, warm))
+			verify.True(metav1.IsControlledBy(warm, f.pool))
+			verify.Equal(warmPoolStateAvailable, warm.Labels[warmPoolStateLabel])
+		})
+	}
+}
+
+func TestWarmPoolHomeSelection(t *testing.T) {
+	t.Parallel()
+
+	const requiredClass = "fast"
+
+	// ROOT CAUSE:
+	//
+	// Finalization fetched the matching Home again after Pod adoption.
+	// Reuse the checked PVC and let its resource version guard the update.
+	t.Run("skips an incompatible home and claims the next pod", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		check := require.New(t)
+		f := newWarmClaimFixture(t, 2)
+		f.resolved.storage.StorageClassName = requiredClass
+		first, second := &f.pods[0], &f.pods[1]
+		home := new(corev1.PersistentVolumeClaim)
+		check.NoError(f.kube.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: podHomeClaimName(second)}, home))
+		home.Spec.StorageClassName = &f.resolved.storage.StorageClassName
+		check.NoError(f.kube.Update(ctx, home))
+
+		// Present the incompatible Pod first regardless of the API's list order.
+		var homeReads []string
+
+		r := f.reconciler(f.kube)
+		r.APIReader = interceptor.NewClient(f.kube, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+					homeReads = append(homeReads, key.Name)
+				}
+
+				return c.Get(ctx, key, obj, opts...)
+			},
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				err := c.List(ctx, list, opts...)
+				if err != nil {
+					return err
+				}
+
+				if pods, ok := list.(*corev1.PodList); ok && len(pods.Items) == 2 && pods.Items[0].Name != first.Name {
+					slices.Reverse(pods.Items)
+				}
+
+				return nil
+			},
+		})
+
+		claimed, err := r.tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
+		check.NoError(err)
+		check.True(claimed)
+		assert.Equal(t, []string{podHomeClaimName(first), home.Name}, homeReads)
+		check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(f.ws), f.ws))
+		assert.Equal(t, second.Name, f.ws.Status.RuntimePodName)
+		assert.Equal(t, home.Name, f.ws.Status.HomeVolumeClaimName)
+		check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(first), first))
+		assert.True(t, metav1.IsControlledBy(first, f.pool))
+	})
+
+	for _, tc := range []struct {
+		name        string
+		terminating bool
+	}{
+		{name: "a missing home leaves the pod in the pool"},
+		{name: "a terminating home cannot be claimed even if the class matches", terminating: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			check := require.New(t)
+			f := newWarmClaimFixture(t, 1)
+			f.resolved.storage.StorageClassName = requiredClass
+			pod := &f.pods[0]
+			home := new(corev1.PersistentVolumeClaim)
+			check.NoError(f.kube.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: podHomeClaimName(pod)}, home))
+
+			if tc.terminating {
+				home.Spec.StorageClassName = &f.resolved.storage.StorageClassName
+				home.Finalizers = []string{"example.com/hold-home"}
+				check.NoError(f.kube.Update(ctx, home))
+			}
+
+			check.NoError(f.kube.Delete(ctx, home))
+
+			claimed, err := f.reconciler(f.kube).tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
+			check.NoError(err)
+			assert.False(t, claimed)
+			check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
+			assert.True(t, metav1.IsControlledBy(pod, f.pool))
+		})
+	}
+
+	t.Run("a home read error stops the claim before pod adoption", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		check := require.New(t)
+		f := newWarmClaimFixture(t, 1)
+		f.resolved.storage.StorageClassName = requiredClass
+		pod := &f.pods[0]
+		failure := errors.New("home lookup failed")
+		r := f.reconciler(f.kube)
+		r.APIReader = interceptor.NewClient(f.kube, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if key.Name == podHomeClaimName(pod) {
+					return failure
+				}
+
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+
+		claimed, err := r.tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
+		check.ErrorIs(err, failure)
+		assert.False(t, claimed)
+		check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
+		assert.True(t, metav1.IsControlledBy(pod, f.pool))
+	})
+}
+
+func TestWarmPoolHomeConflict(t *testing.T) {
+	t.Parallel()
+
+	t.Run("retry reads the current home of the adopted pod", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		check := require.New(t)
+		f := newWarmClaimFixture(t, 1)
+		f.resolved.storage.StorageClassName = "fast"
+		home := new(corev1.PersistentVolumeClaim)
+		key := client.ObjectKey{Namespace: testNamespace, Name: podHomeClaimName(&f.pods[0])}
+		check.NoError(f.kube.Get(ctx, key, home))
+		home.Spec.StorageClassName = &f.resolved.storage.StorageClassName
+		check.NoError(f.kube.Update(ctx, home))
+
+		const concurrentValue = "updated"
+
+		// Another writer changes the PVC between class validation and adoption.
+		writer := interceptor.NewClient(f.kube, interceptor.Funcs{
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if _, ok := obj.(*corev1.Pod); ok {
+					home.Labels["other-writer"] = concurrentValue
+					check.NoError(c.Update(ctx, home))
+				}
+
+				return c.Update(ctx, obj, opts...)
+			},
+		})
+		claimed, err := f.reconciler(writer).tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
+		check.True(apierrors.IsConflict(err), "expected a PVC conflict, got %v", err)
+		check.False(claimed)
+
+		claimed, err = f.reconciler(f.kube).tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
+		check.NoError(err)
+		check.True(claimed)
+		check.NoError(f.kube.Get(ctx, key, home))
+		assert.True(t, metav1.IsControlledBy(home, f.ws))
+		assert.Equal(t, concurrentValue, home.Labels["other-writer"])
+	})
 }

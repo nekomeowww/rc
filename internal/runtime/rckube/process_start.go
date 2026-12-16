@@ -120,6 +120,11 @@ func (attempt *processStart) releaseResourcesLocked() error {
 		process.transcript = nil
 	}
 
+	if process.dataPlaneLogFile != nil {
+		closeErr = errors.Join(closeErr, process.dataPlaneLogFile.Close())
+		process.dataPlaneLogFile = nil
+	}
+
 	return errors.Join(closeErr, os.RemoveAll(process.runtimeDir))
 }
 
@@ -176,6 +181,17 @@ func (attempt *processStart) openTranscript(ctx context.Context, request process
 	}
 
 	process.transcript, process.transcriptPath = transcript, transcriptPath
+
+	if process.isDataPlane {
+		dataPlaneLogPath := filepath.Join(filepath.Dir(attempt.ownerPath), dataPlaneLogFileName)
+
+		dataPlaneLogFile, err := os.OpenFile(dataPlaneLogPath, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o600)
+		if err != nil {
+			return fmt.Errorf("open data plane log: %w", err)
+		}
+
+		process.dataPlaneLogFile, process.dataPlaneLogPath = dataPlaneLogFile, dataPlaneLogPath
+	}
 
 	err = ctx.Err()
 	if err != nil {

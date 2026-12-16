@@ -332,6 +332,11 @@ func (supervisor *Supervisor) pruneHistory(policy processruntime.HistoryPolicy, 
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return removed, fmt.Errorf("remove process transcript %s: %w", record.ID, err)
 			}
+
+			err = root.Remove(filepath.Join(record.ID, dataPlaneLogFileName))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return removed, fmt.Errorf("remove data plane log %s: %w", record.ID, err)
+			}
 		}
 	}
 

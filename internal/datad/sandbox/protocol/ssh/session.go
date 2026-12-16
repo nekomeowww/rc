@@ -197,8 +197,8 @@ func (s *Server) copySessionInput(sess charmssh.Session, pid uint32, hasPTY bool
 	}
 }
 
-func writeSessionChunk(sess charmssh.Session, chunk rckube.DataPlaneChunk, hasPTY bool) error {
-	if len(chunk.Data) == 0 {
+func writeSessionChunk(sess charmssh.Session, chunk *rckube.DataPlaneChunk, hasPTY bool) error {
+	if chunk == nil || len(chunk.Data) == 0 {
 		return nil
 	}
 
@@ -219,7 +219,7 @@ func writeSessionChunk(sess charmssh.Session, chunk rckube.DataPlaneChunk, hasPT
 	return nil
 }
 
-func drainSessionChunks(sess charmssh.Session, chunks <-chan rckube.DataPlaneChunk, hasPTY bool) {
+func drainSessionChunks(sess charmssh.Session, chunks <-chan *rckube.DataPlaneChunk, hasPTY bool) {
 	for {
 		select {
 		case chunk, ok := <-chunks:

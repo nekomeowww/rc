@@ -294,7 +294,11 @@ func streamProcessEvents(ctx context.Context, info rckube.DataPlaneProcessInfo, 
 	}
 }
 
-func chunkToEvent(chunk rckube.DataPlaneChunk) *procpb.ProcessEvent {
+func chunkToEvent(chunk *rckube.DataPlaneChunk) *procpb.ProcessEvent {
+	if chunk == nil {
+		return &procpb.ProcessEvent{}
+	}
+
 	var dataEvent *procpb.ProcessEvent_DataEvent
 
 	switch chunk.Kind {

@@ -17,24 +17,172 @@ limitations under the License.
 package rckube
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/pkg/syncx"
 )
 
 const (
 	dataPlaneIDPrefix             = "envd_"
+	dataPlaneLogFileName          = "dataplane.log"
+	dataPlaneChunkHeaderSize      = 5
 	dataPlaneSubscriberBufferSize = 256
 )
+
+type dataPlaneSubscriber struct {
+	chunks    chan *DataPlaneChunk
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func (process *supervisedProcess) subscribeDataPlaneLocked() (*dataPlaneSubscriber, func()) {
+	if process.dataPlaneSubs == nil {
+		process.dataPlaneSubs = make(map[*dataPlaneSubscriber]struct{})
+	}
+
+	sub := &dataPlaneSubscriber{
+		chunks: make(chan *DataPlaneChunk, dataPlaneSubscriberBufferSize),
+		done:   make(chan struct{}),
+	}
+	process.dataPlaneSubs[sub] = struct{}{}
+
+	unsubscribe := func() {
+		sub.closeOnce.Do(func() {
+			process.mu.Lock()
+			delete(process.dataPlaneSubs, sub)
+			process.mu.Unlock()
+			close(sub.done)
+		})
+	}
+
+	return sub, unsubscribe
+}
+
+func (process *supervisedProcess) writeDataPlaneChunkLocked(chunk *DataPlaneChunk) error {
+	if process.dataPlaneLogFile == nil || chunk == nil || len(chunk.Data) == 0 {
+		return nil
+	}
+
+	data := chunk.Data
+
+	if process.transcriptMax > 0 {
+		remaining := process.transcriptMax - process.dataPlaneLogLen
+		if remaining <= 0 {
+			return nil
+		}
+
+		if int64(len(data)) > remaining {
+			data = data[:remaining]
+		}
+	}
+
+	var header [dataPlaneChunkHeaderSize]byte
+
+	header[0] = byte(chunk.Kind)
+	binary.BigEndian.PutUint32(header[1:], uint32(len(data)))
+
+	_, err := process.dataPlaneLogFile.Write(header[:])
+	if err != nil {
+		return fmt.Errorf("write data plane chunk header: %w", err)
+	}
+
+	written, err := process.dataPlaneLogFile.Write(data)
+	process.dataPlaneLogLen += int64(written)
+
+	if err != nil {
+		return fmt.Errorf("write data plane chunk payload: %w", err)
+	}
+
+	return nil
+}
+
+func (process *supervisedProcess) readDataPlaneLogLocked() ([]*DataPlaneChunk, error) {
+	var (
+		raw []byte
+		err error
+	)
+
+	if process.dataPlaneLogFile == nil {
+		if process.dataPlaneLogPath == "" {
+			return nil, nil
+		}
+
+		raw, err = os.ReadFile(process.dataPlaneLogPath)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+
+		if err != nil {
+			return nil, fmt.Errorf("read persisted data plane log: %w", err)
+		}
+
+		return decodeDataPlaneLog(raw), nil
+	}
+
+	_, err = process.dataPlaneLogFile.Seek(0, io.SeekStart)
+	if err != nil {
+		return nil, fmt.Errorf("seek data plane log: %w", err)
+	}
+
+	raw, err = io.ReadAll(process.dataPlaneLogFile)
+	if err != nil {
+		return nil, fmt.Errorf("read data plane log: %w", err)
+	}
+
+	_, err = process.dataPlaneLogFile.Seek(0, io.SeekEnd)
+	if err != nil {
+		return nil, fmt.Errorf("restore data plane log position: %w", err)
+	}
+
+	return decodeDataPlaneLog(raw), nil
+}
+
+func decodeDataPlaneLog(raw []byte) []*DataPlaneChunk {
+	if len(raw) == 0 {
+		return nil
+	}
+
+	reader := bytes.NewReader(raw)
+	chunks := make([]*DataPlaneChunk, 0)
+
+	var header [dataPlaneChunkHeaderSize]byte
+	for {
+		_, err := io.ReadFull(reader, header[:])
+		if err != nil {
+			break
+		}
+
+		kind := DataPlaneStreamKind(header[0])
+
+		size := int(binary.BigEndian.Uint32(header[1:]))
+		if size <= 0 || size > reader.Len() {
+			break
+		}
+
+		payload := make([]byte, size)
+
+		_, err = io.ReadFull(reader, payload)
+		if err != nil {
+			break
+		}
+
+		chunks = append(chunks, NewDataPlaneChunk(kind, payload))
+	}
+
+	return chunks
+}
 
 // DataPlaneStreamKind identifies the output stream of a Data Plane process chunk.
 type DataPlaneStreamKind uint8
@@ -49,6 +197,15 @@ const (
 type DataPlaneChunk struct {
 	Kind DataPlaneStreamKind
 	Data []byte
+}
+
+// NewDataPlaneChunk allocates an immutable DataPlaneChunk pointer wrapping data
+// without copying the underlying slice again.
+func NewDataPlaneChunk(kind DataPlaneStreamKind, data []byte) *DataPlaneChunk {
+	return &DataPlaneChunk{
+		Kind: kind,
+		Data: data,
+	}
 }
 
 // DataPlaneProcessConfig describes a process started through the E2B envd Data Plane.
@@ -81,19 +238,19 @@ type DataPlaneProcessInfo struct {
 // until the process exits or Close is called.
 type DataPlaneSubscription struct {
 	process     *supervisedProcess
-	chunks      <-chan DataPlaneChunk
+	chunks      <-chan *DataPlaneChunk
 	unsubscribe func()
-	replay      []DataPlaneChunk
+	replay      []*DataPlaneChunk
 	exit        <-chan struct{}
 }
 
 // Replay returns output chunks recorded before the subscription opened.
-func (s *DataPlaneSubscription) Replay() []DataPlaneChunk {
+func (s *DataPlaneSubscription) Replay() []*DataPlaneChunk {
 	return s.replay
 }
 
 // Chunks returns the live output channel.
-func (s *DataPlaneSubscription) Chunks() <-chan DataPlaneChunk {
+func (s *DataPlaneSubscription) Chunks() <-chan *DataPlaneChunk {
 	return s.chunks
 }
 
@@ -207,24 +364,24 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 	cfgCopy.Args = slices.Clone(cfg.Args)
 	cfgCopy.Envs = maps.Clone(cfg.Envs)
 
-	broadcaster := syncx.NewBroadcaster[DataPlaneChunk](dataPlaneSubscriberBufferSize)
-	chunks, unsubscribe := broadcaster.Subscribe()
 	process := &supervisedProcess{
-		state:                processruntime.State{ID: request.ID, UID: request.UID, Phase: phaseStarting},
-		exit:                 make(chan struct{}),
-		clients:              make(map[string]*attachClient),
-		clientSizes:          make(map[string]terminalSize),
-		transcriptMax:        supervisor.maxLog,
-		supervisor:           supervisor,
-		processID:            request.ID,
-		command:              slices.Clone(request.Command),
-		workingDirectory:     request.WorkingDirectory,
-		tty:                  request.TTY,
-		isDataPlane:          true,
-		dataPlaneTag:         cfg.Tag,
-		dataPlaneConfig:      &cfgCopy,
-		dataPlaneBroadcaster: broadcaster,
+		state:            processruntime.State{ID: request.ID, UID: request.UID, Phase: phaseStarting},
+		exit:             make(chan struct{}),
+		clients:          make(map[string]*attachClient),
+		clientSizes:      make(map[string]terminalSize),
+		transcriptMax:    supervisor.maxLog,
+		supervisor:       supervisor,
+		processID:        request.ID,
+		command:          slices.Clone(request.Command),
+		workingDirectory: request.WorkingDirectory,
+		tty:              request.TTY,
+		isDataPlane:      true,
+		dataPlaneTag:     cfg.Tag,
+		dataPlaneConfig:  &cfgCopy,
+		dataPlaneSubs:    make(map[*dataPlaneSubscriber]struct{}),
 	}
+	sub, unsubscribe := process.subscribeDataPlaneLocked()
+	chunks := sub.chunks
 
 	attempt := &processStart{
 		supervisor: supervisor,
@@ -282,18 +439,25 @@ func (supervisor *Supervisor) ConnectDataPlaneProcess(pid uint32, tag string) (D
 	}
 
 	process.mu.Lock()
-	replay := slices.Clone(process.dataPlaneLog)
+	replay, replayErr := process.readDataPlaneLogLocked()
 	running := process.state.Phase == phaseRunning || process.state.Phase == phaseStarting
 
 	var (
-		chunks      <-chan DataPlaneChunk
+		chunks      <-chan *DataPlaneChunk
 		unsubscribe func()
 	)
 
-	if running && process.dataPlaneBroadcaster != nil {
-		chunks, unsubscribe = process.dataPlaneBroadcaster.Subscribe()
+	if replayErr == nil && running {
+		var sub *dataPlaneSubscriber
+
+		sub, unsubscribe = process.subscribeDataPlaneLocked()
+		chunks = sub.chunks
 	}
 	process.mu.Unlock()
+
+	if replayErr != nil {
+		return DataPlaneProcessInfo{}, nil, replayErr
+	}
 
 	return process.dataPlaneInfo(), &DataPlaneSubscription{
 		process:     process,

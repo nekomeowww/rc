@@ -34,7 +34,6 @@ import (
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/runtime/osprocess"
-	"github.com/nekomeowww/rc/pkg/syncx"
 )
 
 // ErrProcessConflict reports an attempt to reuse one rc ID for another UID.
@@ -124,13 +123,14 @@ type supervisedProcess struct {
 	startedAt        *time.Time
 	completedAt      *time.Time
 
-	// Data Plane (envd) metadata and typed stream subscribers.
-	isDataPlane          bool
-	dataPlaneTag         string
-	dataPlaneConfig      *DataPlaneProcessConfig
-	dataPlaneBroadcaster *syncx.Broadcaster[DataPlaneChunk]
-	dataPlaneLog         []DataPlaneChunk
-	dataPlaneLogLen      int64
+	// Data Plane (envd) metadata, disk-backed typed replay log, and lossless subscribers.
+	isDataPlane      bool
+	dataPlaneTag     string
+	dataPlaneConfig  *DataPlaneProcessConfig
+	dataPlaneSubs    map[*dataPlaneSubscriber]struct{}
+	dataPlaneLogFile *os.File
+	dataPlaneLogPath string
+	dataPlaneLogLen  int64
 }
 
 // Supervisor owns child processes independently of attach connections.
@@ -817,12 +817,18 @@ func (process *supervisedProcess) wait() {
 		process.transcript = nil
 	}
 
+	if process.dataPlaneLogFile != nil {
+		_ = process.dataPlaneLogFile.Sync()
+		_ = process.dataPlaneLogFile.Close()
+		process.dataPlaneLogFile = nil
+	}
+
 	completed := time.Now().UTC()
 	process.completedAt = &completed
 	_ = process.recordLocked()
-	// NOTICE: dataPlaneBroadcaster.Close() is intentionally not called here.
-	// DataPlaneSubscription callers observe process termination via Exit() and
-	// drain Chunks() with a non-blocking select loop without checking channel
+	// NOTICE: Data Plane subscriber chunk channels are intentionally not closed
+	// here. DataPlaneSubscription callers observe process termination via Exit()
+	// and drain Chunks() with a non-blocking select loop without checking channel
 	// closure; closing subscriber channels on exit would cause those loops to
 	// spin on zero-value chunks. Each subscriber unsubscribes via Close().
 	close(process.exit)
@@ -876,13 +882,14 @@ type processOutput struct {
 func (output processOutput) Write(data []byte) (int, error) {
 	copyOfData := append([]byte(nil), data...)
 
-	lossless, err := output.distribute(data, copyOfData)
+	lossless, dataPlaneSubs, dataPlaneChunk, err := output.distribute(data, copyOfData)
 	if err != nil {
 		return 0, err
 	}
-	// One goroutine copies process output, so these blocking sends keep their
-	// order. They run without the lock so Inspect and Stop never wait for a
-	// slow client; a client that leaves closes done and releases its sender.
+	// One goroutine per stream copies process output, so these blocking sends
+	// keep their order and apply OS pipe backpressure instead of silently
+	// dropping bytes. They run without process.mu so Inspect and Stop never wait
+	// for a slow client; closing a client/subscription closes done and unblocks.
 	for _, client := range lossless {
 		select {
 		case client.data <- copyOfData:
@@ -890,13 +897,20 @@ func (output processOutput) Write(data []byte) (int, error) {
 		}
 	}
 
+	for _, sub := range dataPlaneSubs {
+		select {
+		case sub.chunks <- dataPlaneChunk:
+		case <-sub.done:
+		}
+	}
+
 	return len(data), nil
 }
 
 // distribute records data in the transcript and hands it to clients that drop
-// output when they fall behind. It returns the lossless clients, which the
-// caller serves without the lock.
-func (output processOutput) distribute(data, copyOfData []byte) ([]*attachClient, error) {
+// output when they fall behind. It returns the lossless control-plane and data-
+// plane subscribers, which the caller serves without holding process.mu.
+func (output processOutput) distribute(data, copyOfData []byte) ([]*attachClient, []*dataPlaneSubscriber, *DataPlaneChunk, error) {
 	output.process.mu.Lock()
 	defer output.process.mu.Unlock()
 
@@ -919,20 +933,25 @@ func (output processOutput) distribute(data, copyOfData []byte) ([]*attachClient
 			output.process.transcriptLen += int64(written)
 
 			if err != nil {
-				return nil, fmt.Errorf("write: %w", err)
+				return nil, nil, nil, fmt.Errorf("write: %w", err)
 			}
 		}
 
 		if output.process.transcriptMax > 0 && len(toWrite) < len(data) {
 			_, err := output.process.transcript.WriteString("\n[rc-kube transcript truncated]\n")
 			if err != nil {
-				return nil, fmt.Errorf("write string: %w", err)
+				return nil, nil, nil, fmt.Errorf("write string: %w", err)
 			}
 
 			output.process.truncated = true
 			output.process.state.TranscriptTruncated = true
 		}
 	}
+
+	var (
+		dataPlaneSubs  []*dataPlaneSubscriber
+		dataPlaneChunk *DataPlaneChunk
+	)
 
 	if output.process.isDataPlane && len(copyOfData) > 0 {
 		kind := output.kind
@@ -944,14 +963,18 @@ func (output processOutput) distribute(data, copyOfData []byte) ([]*attachClient
 			}
 		}
 
-		chunk := DataPlaneChunk{Kind: kind, Data: copyOfData}
-		if output.process.transcriptMax == 0 || output.process.dataPlaneLogLen+int64(len(copyOfData)) <= output.process.transcriptMax {
-			output.process.dataPlaneLog = append(output.process.dataPlaneLog, chunk)
-			output.process.dataPlaneLogLen += int64(len(copyOfData))
+		dataPlaneChunk = NewDataPlaneChunk(kind, copyOfData)
+
+		err := output.process.writeDataPlaneChunkLocked(dataPlaneChunk)
+		if err != nil {
+			return nil, nil, nil, err
 		}
 
-		if output.process.dataPlaneBroadcaster != nil {
-			output.process.dataPlaneBroadcaster.Publish(chunk)
+		if len(output.process.dataPlaneSubs) > 0 {
+			dataPlaneSubs = make([]*dataPlaneSubscriber, 0, len(output.process.dataPlaneSubs))
+			for sub := range output.process.dataPlaneSubs {
+				dataPlaneSubs = append(dataPlaneSubs, sub)
+			}
 		}
 	}
 
@@ -969,7 +992,7 @@ func (output processOutput) distribute(data, copyOfData []byte) ([]*attachClient
 		}
 	}
 
-	return lossless, nil
+	return lossless, dataPlaneSubs, dataPlaneChunk, nil
 }
 
 type foregroundWriter struct {

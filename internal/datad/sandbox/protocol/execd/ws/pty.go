@@ -133,6 +133,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-readDone:
 			return
 		case chunk := <-sub.Chunks():
+			if chunk == nil {
+				continue
+			}
+
 			err := conn.Write(ctx, websocket.MessageBinary, chunk.Data)
 			if err != nil {
 				return
@@ -141,7 +145,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for {
 				select {
 				case chunk := <-sub.Chunks():
-					_ = conn.Write(ctx, websocket.MessageBinary, chunk.Data)
+					if chunk != nil {
+						_ = conn.Write(ctx, websocket.MessageBinary, chunk.Data)
+					}
 				default:
 					_ = conn.Close(websocket.StatusNormalClosure, "process exited")
 					return

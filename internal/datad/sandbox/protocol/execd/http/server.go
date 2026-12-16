@@ -61,6 +61,8 @@ type commandRecord struct {
 	errMessage string
 }
 
+const defaultMaxRetainedCommands = 1024
+
 // Server serves the OpenSandbox execd REST + SSE endpoints backed by a Supervisor.
 type Server struct {
 	supervisor  *rckube.Supervisor
@@ -68,8 +70,10 @@ type Server struct {
 	runtimeUser string
 	echo        *echo.Echo
 
-	cmdMu    sync.RWMutex
-	commands map[string]*commandRecord
+	cmdMu               sync.RWMutex
+	commands            map[string]*commandRecord
+	finishedOrder       []string
+	maxRetainedCommands int
 }
 
 // NewServer constructs an execd server bound to supervisor.
@@ -84,10 +88,11 @@ func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir, runtimeUser
 	}
 
 	srv := &Server{
-		supervisor:  supervisor,
-		env:         env,
-		runtimeUser: runtimeUser,
-		commands:    make(map[string]*commandRecord),
+		supervisor:          supervisor,
+		env:                 env,
+		runtimeUser:         runtimeUser,
+		commands:            make(map[string]*commandRecord),
+		maxRetainedCommands: defaultMaxRetainedCommands,
 	}
 
 	elem := echo.New()

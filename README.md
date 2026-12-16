@@ -182,7 +182,7 @@ See [Workspace Environments](docs/guides/environments.md) for end-to-end walkthr
 Install CRDs and deploy `rc` with the `charts/rc` Helm chart and an out-of-the-box preset (`charts/rc/examples/values-kind.yaml`, `charts/rc/examples/values-baremetal-kata.yaml`, or `charts/rc/examples/values-eks-production.yaml`):
 
 ```sh
-kubectl apply --server-side -f charts/rc/crds/
+kubectl apply --server-side -f config/crd/bases/
 helm upgrade --install rc charts/rc \
   --namespace rc-system --create-namespace \
   -f charts/rc/examples/values-kind.yaml

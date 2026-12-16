@@ -34,7 +34,7 @@ The `charts/rc` Helm chart installs the `rc` CRDs, RBAC, `rc-controller-manager`
 Helm does not upgrade CRDs automatically on `helm upgrade`. Always apply CRDs with server-side apply before installing or upgrading:
 
 ```sh
-kubectl apply --server-side -f charts/rc/crds/
+kubectl apply --server-side -f config/crd/bases/
 ```
 
 ### 2. Install or upgrade the release
@@ -221,7 +221,7 @@ If installed via Helm:
 
 ```sh
 helm uninstall rc -n rc-system
-kubectl delete -f charts/rc/crds/
+kubectl delete -f config/crd/bases/
 ```
 
 If installed via Kustomize / release manifest:

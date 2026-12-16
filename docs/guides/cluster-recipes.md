@@ -36,7 +36,7 @@ kubectl get storageclass csi-hostpath-sc
 Apply CRDs and install the Helm chart using `charts/rc/examples/values-kind.yaml`:
 
 ```sh
-kubectl apply --server-side -f charts/rc/crds/
+kubectl apply --server-side -f config/crd/bases/
 helm upgrade --install rc charts/rc \
   --namespace rc-system --create-namespace \
   -f charts/rc/examples/values-kind.yaml
@@ -154,7 +154,7 @@ data:
 Deploy with Helm using the bare-metal preset:
 
 ```sh
-kubectl apply --server-side -f charts/rc/crds/
+kubectl apply --server-side -f config/crd/bases/
 helm upgrade --install rc charts/rc \
   --namespace rc-system --create-namespace \
   -f charts/rc/examples/values-baremetal-kata.yaml
@@ -363,7 +363,7 @@ Secrets are never placed in `rc-manager-config`. Provide them via a Kubernetes S
 ### 4. Deploy with Helm
 
 ```sh
-kubectl apply --server-side -f charts/rc/crds/
+kubectl apply --server-side -f config/crd/bases/
 helm upgrade --install rc charts/rc \
   --namespace rc-system --create-namespace \
   -f charts/rc/examples/values-eks-production.yaml \

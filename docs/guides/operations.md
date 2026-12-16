@@ -210,7 +210,7 @@ The standard `csi.spiffe.io` driver bind-mounts a host Unix domain socket (`spir
 2. **Apply CRDs with server-side apply** (always before upgrading the controller):
 
    ```sh
-   kubectl apply --server-side -f charts/rc/crds/
+   kubectl apply --server-side -f config/crd/bases/
    # Or from a release bundle:
    # kubectl apply --server-side -f https://github.com/nekomeowww/rc/releases/download/v0.52.2/install.yaml
    ```

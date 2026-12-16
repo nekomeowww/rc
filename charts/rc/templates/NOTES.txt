@@ -18,6 +18,25 @@ rc ({{ .Chart.AppVersion }}) has been installed in namespace "{{ .Release.Namesp
    kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "rc.fullname" . }}-data-plane-gateway
 {{- end }}
 
+Quick start — create and open your first Workspace:
+  With rcctl:
+    kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f -
+    rcctl -n development workspace create dev --wait
+    rcctl -n development exec -it dev -- sh
+
+  Or with kubectl (no rcctl required):
+    kubectl apply -f - <<'YAML'
+    apiVersion: workspaces.rc.ayaka.io/v1alpha1
+    kind: Workspace
+    metadata:
+      name: dev
+      namespace: default
+    spec:
+      storage:
+        size: 10Gi
+    YAML
+    kubectl -n default get workspaces -w
+
 NOTE ON CRD UPGRADES:
 Helm installs CRDs from charts/rc/crds/ on initial install, but does NOT upgrade
 them during `helm upgrade`. Before upgrading to a new rc release, apply CRDs with

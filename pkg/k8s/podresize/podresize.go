@@ -33,13 +33,14 @@ var ResizableResources = []corev1.ResourceName{
 }
 
 // NonResizableResources returns a copy of resources with CPU and memory removed.
-// Only non-resizable resources (such as GPUs or ephemeral storage) remain.
+// Only non-resizable resources (such as GPUs, ephemeral storage, and DRA Claims) remain.
 func NonResizableResources(resources corev1.ResourceRequirements) corev1.ResourceRequirements {
 	copied := resources.DeepCopy()
 
 	return corev1.ResourceRequirements{
 		Requests: nilIfEmpty(lo.OmitByKeys(copied.Requests, ResizableResources)),
 		Limits:   nilIfEmpty(lo.OmitByKeys(copied.Limits, ResizableResources)),
+		Claims:   copied.Claims,
 	}
 }
 

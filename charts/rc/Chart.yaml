@@ -1,9 +1,11 @@
 apiVersion: v2
 name: rc
-description: Official Helm chart for rc (Remote Code) Kubernetes controller manager and optional Data Plane Gateway
+description: >-
+  Official Helm chart for rc (Remote Code) Kubernetes controller manager and
+  optional Data Plane Gateway
 type: application
-version: 0.52.2
-appVersion: "0.52.2"
+version: 0.53.0
+appVersion: 0.53.0
 home: https://github.com/nekomeowww/rc
 sources:
   - https://github.com/nekomeowww/rc

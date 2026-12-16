@@ -22,6 +22,14 @@
         },
         {
           "type": "generic",
+          "path": "charts/rc/values.yaml"
+        },
+        {
+          "type": "generic",
+          "path": "charts/rc/examples/values-kind.yaml"
+        },
+        {
+          "type": "generic",
           "path": "charts/rc/examples/values-baremetal-kata.yaml"
         },
         {

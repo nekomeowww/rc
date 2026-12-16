@@ -1,21 +1,15 @@
 {
   "plugins": {
-    "style": {
-      "alias": "style",
-      "path": ".alint/rules",
-      "specifier": "./.alint/rules",
+    "design": {
+      "alias": "design",
+      "path": ".alint/design",
+      "specifier": "./.alint/design",
       "type": "directory"
     },
     "safety": {
       "alias": "safety",
       "path": ".alint/safety",
       "specifier": "./.alint/safety",
-      "type": "directory"
-    },
-    "design": {
-      "alias": "design",
-      "path": ".alint/design",
-      "specifier": "./.alint/design",
       "type": "directory"
     },
     "k8s": {
@@ -28,6 +22,12 @@
       "alias": "testing",
       "path": ".alint/testing",
       "specifier": "./.alint/testing",
+      "type": "directory"
+    },
+    "docs": {
+      "alias": "docs",
+      "path": ".alint/docs",
+      "specifier": "./.alint/docs",
       "type": "directory"
     }
   },

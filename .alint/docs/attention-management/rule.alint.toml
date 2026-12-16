@@ -1,0 +1,21 @@
+name = "attention-management"
+builtInAgent = "basic-structured"
+instruction = """
+Principle:
+Technical documentation should keep the reader's primary path short, scannable, and high-signal. Secondary or lengthy material that interrupts the main flow—such as long option/field/metric reference tables, full merged configuration files, fallback installation paths, environment setup boilerplate, long troubleshooting lists, or verification scripts—should be folded into collapsible `<details>` blocks. When showing a small override on top of a default or earlier example, use a `diff` block rather than repeating the entire configuration. Elevate critical breaking requirements, security hazards, and failure traps into callouts/admonitions (`[!WARNING]`, `[!IMPORTANT]`, `[!NOTE]`, `[!TIP]`, or native docs-site admonitions) instead of burying them in plain paragraphs. Prefer concise bullet lists over sprawling two-column prose tables.
+
+Report a finding when the reviewed document degrades in-page scannability in one of these ways:
+- Long reference tables, verbose setup/fallback/troubleshooting blocks, or large full-file configuration examples sit expanded inline on the primary reading path instead of being folded into `<details>`.
+- A later section repeats a full configuration snippet when only a few lines change, instead of using a `diff` block or folding the full copy.
+- A breaking requirement, security hazard, or failure trap on the primary reading path is buried inside ordinary prose or a table cell instead of surfaced in a callout.
+- A multi-row two-column prose table wraps long explanations that would read faster as a short bullet list.
+- Structural hygiene defects break reading flow, such as content placed after a page footer or a top-level section trapped inside an unrelated `<details>` block.
+
+Anchor each finding on the heading, table, or code block that best shows the problem, and describe the presentation fix without rewriting the whole section.
+
+Do not report:
+- Short, essential quick-start snippets or justified standalone copy-paste examples that are the main point of the section.
+- Individual items inside a dedicated `## Prerequisites` or `## Requirements` list, or secondary reminders already folded inside a `<details>` block.
+- Compact capability matrices, numeric benchmark tables, directory layout, or cross-page duplication (separate rules judge those).
+- Changelogs, auto-generated API docs, license files, ADRs, or raw design/research notes.
+"""

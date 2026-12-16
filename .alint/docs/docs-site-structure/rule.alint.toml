@@ -1,0 +1,19 @@
+name = "docs-site-structure"
+builtInAgent = "basic-coding-agent"
+instruction = """
+Principle:
+A project's documentation tree should be structured like a scalable docs site: grouped into clear, intent-based directories (for example getting started, connecting or integrating, configuration features, platform targets, operations, or use-cases) rather than a flat bag of unrelated guides or bloated catch-all files. Every multi-file documentation directory should have its own `README.md` or `index.md` hub that orients readers and indexes its children. Independent features, distinct platform targets, or unrelated subsystems should live in focused pages rather than being fused into one monolithic file.
+
+Report a finding when the reviewed document or its surrounding tree violates this principle:
+- Only when reviewing a hub (`README.md` or `index.md`): a sibling or child guides directory has grown into an ungrouped flat dump of guides spanning distinct reader intents, or a multi-file documentation subdirectory lacks its own `README.md` or `index.md`.
+- On any guide: the file acts as a monolithic catch-all fusing unrelated subsystems, independent features, or multiple distinct scenarios into one long document instead of splitting into focused pages.
+- On any guide: the file sits in a directory that clearly mismatches its reader intent (for example an end-user integration guide inside an operations folder).
+
+Use the repository selectively: list only the reviewed file's directory and its immediate child directories (at most 2 listings) and abstain if evidence is insufficient. Anchor the finding on the top of the file or the misplaced/monolithic section, and suggest the target taxonomy or split without moving files.
+
+Do not report:
+- Small documentation trees where a single flat `docs/` directory holds only a handful of cohesive pages.
+- Intentionally comprehensive single-page references (such as a CLI reference or a single-topic deep dive) whose sections all belong to one cohesive topic.
+- Presentation inside a cohesive page, cross-page duplication, or hub routing phrasing (separate rules judge those).
+- Changelogs, license files, ADRs, design RFCs, or archival research notes.
+"""

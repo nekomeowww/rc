@@ -1,0 +1,20 @@
+name = "scannable-matrices"
+builtInAgent = "basic-structured"
+instruction = """
+Principle:
+Feature, platform, runtime, or compatibility matrices exist for instant visual scanning. Support/capability cells should use a consistent, compact symbol legend (such as `✅`, `⚠️`, `❌`, `🚧`) rather than plain words or prose sentences (`Yes`, `No`, `Supported with caveat...`). Every partial or conditional symbol (`⚠️`) must explain its condition concisely in the cell or via a footnote (`[^note]`), and multi-sentence caveats belong in footnotes below the table rather than crammed inside cells.
+
+Report a finding when a capability, compatibility, or feature comparison matrix violates this principle:
+- Support/capability cells use plain text (`Yes`/`No`, `Supported`/`Unsupported`) or multi-word prose sentences instead of a compact symbol legend.
+- A symbol legend is missing or incomplete (omits symbols actually used in the matrix).
+- A partial/conditional symbol (`⚠️`) appears in a cell without any qualifying label or footnote explaining the limitation.
+- Long explanations or caveats are packed directly into matrix cells instead of moved to footnotes below the table.
+
+Anchor the finding on the matrix heading or table header, and suggest adopting a complete symbol legend with footnotes for caveats without rewriting the entire table.
+
+Do not report:
+- Categorical metadata rows inside a matrix (such as `Maturity: GA / Beta`, `Version`, `License`, or `Volume mode`) whose values are not boolean or partial support claims.
+- Numeric benchmark or performance tables (separate rule).
+- Small 2-column routing or key-value tables that are not feature/compatibility matrices.
+- Changelogs, auto-generated schema tables, or research scratchpads.
+"""

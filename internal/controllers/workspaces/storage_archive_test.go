@@ -2779,14 +2779,14 @@ func TestArchiveHelperPodsAndJobsDisableServiceLinks(t *testing.T) {
 		Format:            managerconfig.ArchiveFormatExt4Block,
 	}
 	kopiaTarget := archiveTarget{
-		bucket:     "example-bucket",
-		region:     "us-east-2",
+		bucket:     "service-links-bucket",
+		region:     testArchiveRegion,
 		prefix:     "cluster/ns/ws",
 		snapshotID: "c0cc6df9a8ef3019cfed509a04cf3bf9",
 	}
 	blockTarget := archiveTarget{
-		bucket:     "example-bucket",
-		region:     "us-east-2",
+		bucket:     "service-links-bucket",
+		region:     testArchiveRegion,
 		prefix:     "cluster/ns/ws",
 		snapshotID: "ext4-block:20261214T120000Z",
 	}

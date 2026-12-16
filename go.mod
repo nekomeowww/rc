@@ -7,6 +7,7 @@ require (
 	cel.dev/cel-go v0.33.4
 	charm.land/ssh v0.4.3
 	connectrpc.com/connect/v2 v2.2.0
+	dario.cat/mergo v1.0.2
 	github.com/KimMachineGun/automemlimit v1.0.2
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/adrg/xdg v0.5.3
@@ -31,7 +32,7 @@ require (
 	github.com/nekomeowww/bo v1.1.1
 	github.com/nekomeowww/rc/enva v0.0.0
 	github.com/nekomeowww/xo v1.18.1
-	github.com/onsi/ginkgo/v2 v2.37.0
+	github.com/onsi/ginkgo/v2 v2.38.0
 	github.com/onsi/gomega v1.45.0
 	github.com/pkg/sftp v1.13.13
 	github.com/samber/lo v1.53.0
@@ -72,7 +73,6 @@ require (
 
 require (
 	cel.dev/expr v0.26.0 // indirect
-	dario.cat/mergo v1.0.2 // indirect
 	deps.dev/util/semver v0.0.0-20261210221507-d305aa4f6a17 // indirect
 	entgo.io/ent v0.14.6 // indirect
 	github.com/AlecAivazis/survey/v2 v2.3.7 // indirect
@@ -138,7 +138,7 @@ require (
 	github.com/google/cel-go v0.31.0 // indirect
 	github.com/google/gnostic-models v0.7.2 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
-	github.com/google/pprof v0.0.0-20261207092506-5fc685c84086 // indirect
+	github.com/google/pprof v0.0.0-20261211224611-a146631e369a // indirect
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674 // indirect
 	github.com/gowebpki/jcs v1.0.2 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
@@ -210,10 +210,10 @@ require (
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/exp v0.0.0-20261206190424-7640f1e0f9bf // indirect
 	golang.org/x/mod v0.44.0 // indirect
-	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
-	golang.org/x/tools v0.53.1-0.20261126161324-9b1bd87ef490 // indirect
+	golang.org/x/tools v0.54.0 // indirect
 	gomodules.xyz/jsonpatch/v2 v2.5.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261208174415-ec42e8b014cb // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb // indirect

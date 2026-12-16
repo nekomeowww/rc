@@ -1589,8 +1589,8 @@ func (r *WorkspaceReconciler) resolveWorkspaceMount(ctx context.Context, namespa
 }
 
 func applyHomeStorageDefaults(storage *workspacesv1alpha1.PersistentStorageSpec, cfg reconciledManagerConfig) {
-	if storage.VolumeMode == nil && cfg.homeVolumeMode != "" {
-		mode := cfg.homeVolumeMode
+	if storage.VolumeMode == nil {
+		mode := resolveHomeVolumeMode(storage, cfg.homeVolumeMode)
 		storage.VolumeMode = &mode
 	}
 

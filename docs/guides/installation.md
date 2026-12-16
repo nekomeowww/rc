@@ -39,7 +39,7 @@ If you manage CRDs out-of-band (for example with GitOps or a local chart checkou
 kubectl apply --server-side -f config/crd/bases/
 ```
 
-See [Helm CRD lifecycle](deployment/registries-and-upgrades.md#helm-crd-lifecycle) for details.
+See [Helm CRD lifecycle](deployment/features/registries-and-upgrades.md#helm-crd-lifecycle) for details.
 
 ### 2. Install or upgrade the release
 
@@ -124,7 +124,7 @@ Each stable release publishes matching versions of these public images under `gh
 
 Releases also publish derived CLI images under the same namespace (`openai-codex-cli`, `claude-code`, and `agy` for Linux `amd64`/`arm64`, and `openai-codex-cli-windows` for Windows `amd64`) tagged with `rc-<rc-version>`, `<tool-version>-rc.<rc-version>`, and `latest`.
 
-If your cluster pulls through a private registry or air-gapped mirror (such as AWS ECR), see the [Private registry mirroring checklist](deployment/registries-and-upgrades.md#private-registry-mirroring-all-9-images) for all 9 runtime and helper images.
+If your cluster pulls through a private registry or air-gapped mirror (such as AWS ECR), see the [Private registry mirroring checklist](deployment/features/registries-and-upgrades.md#private-registry-mirroring-all-9-images) for all 9 runtime and helper images.
 
 ## Install `rcctl`
 

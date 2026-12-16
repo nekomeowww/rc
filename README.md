@@ -325,7 +325,7 @@ Each Workspace runs a native `rc-kube` supervisor built for its operating system
 
 🚧 Not yet supported on this platform.
 
-See the [Windows](docs/guides/windows-workspaces.md), [macOS](docs/guides/darwin-workspaces.md), [GUI](docs/guides/run-gui-applications.md), and [LXCFS](docs/guides/lxcfs.md) guides for setup and current limits.
+See the [Windows](docs/guides/deployment/targets/for-windows-11-cluster.md), [macOS](docs/guides/deployment/targets/for-macos-cluster.md), [GUI](docs/guides/use-cases/run-gui-apps.md), and [LXCFS](docs/guides/deployment/features/lxcfs.md) guides for setup and current limits.
 
 ## Resource model at a glance
 
@@ -362,9 +362,9 @@ See [Operations & custom images](docs/guides/operations.md) for image upgrades, 
 
 Browse the full index in [docs/README.md](docs/README.md):
 
-- **Users**: [Installation](docs/guides/installation.md) · [Using `rcctl`](docs/guides/rcctl.md) · [Workspace Environments](docs/guides/environments.md) · [GUI applications](docs/guides/run-gui-applications.md) · [Doctor](docs/doctor.md)
+- **Users**: [Installation](docs/guides/installation.md) · [Using `rcctl`](docs/guides/rcctl.md) · [Workspace Environments](docs/guides/environments.md) · [Use Cases](docs/guides/use-cases/README.md) · [GUI applications](docs/guides/use-cases/run-gui-apps.md) · [Doctor](docs/doctor.md)
 - **Platform engineers & SDKs**: [Workspace Data Plane (`execd` & `envd`)](docs/guides/data-plane.md) · [Workspace lifetimes (ADR 0007)](docs/adr/0007-workspace-lifetimes.md) · [Terms and concepts](docs/TERMS_AND_CONCEPTS.md)
-- **Operators**: [Composable Deployment Guides](docs/guides/deployment/README.md) · [Operations & custom images](docs/guides/operations.md) · [LXCFS](docs/guides/lxcfs.md) · [Windows](docs/guides/windows-workspaces.md) · [macOS](docs/guides/darwin-workspaces.md) · [Experimental Windows 11 worker](docs/guides/experimental-windows-11-worker.md)
+- **Operators**: [Composable Deployment Guides](docs/guides/deployment/README.md) · [Operations & custom images](docs/guides/operations.md) · [LXCFS](docs/guides/deployment/features/lxcfs.md) · [Windows](docs/guides/deployment/targets/for-windows-11-cluster.md) · [macOS](docs/guides/deployment/targets/for-macos-cluster.md) · [Experimental Windows 11 worker](docs/guides/deployment/targets/for-windows-11-worker.md)
 - **Architecture**: [ADRs (`docs/adr/`)](docs/adr/) · [Design specs (`docs/design/`)](docs/design/)
 
 ## Contributing

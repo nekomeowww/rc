@@ -97,7 +97,7 @@ spec:
           - name: RC_DARWIN_WORKSPACE_ROOT
             value: ""
           # Host directory where LXCFS serves its files, for example
-          # /var/lib/lxcfs. Empty disables LXCFS. See docs/guides/lxcfs.md.
+          # /var/lib/lxcfs. Empty disables LXCFS. See docs/guides/deployment/features/lxcfs.md.
           - name: RC_LXCFS_DIR
             value: ""
           # Extended resources that a Workspace's spec.gpu (rcctl --gpu,

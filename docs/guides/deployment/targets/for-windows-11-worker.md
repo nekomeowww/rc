@@ -34,7 +34,7 @@ experiment, not a compatibility promise.
 ## rc support boundary
 
 rc now has an explicit Windows runtime path. Use `spec.os: windows`, a Windows
-runner image, and Windows-compatible storage; see [Windows Workspaces](windows-workspaces.md).
+runner image, and Windows-compatible storage; see [Windows Workspaces](for-windows-11-cluster.md).
 The Linux runner image is still the default for Linux Workspaces. Repository
 sync and Worktree bootstrap Jobs still run on Linux; Windows Workspaces can
 mount their Repositories and Worktrees when the StorageClass supports both

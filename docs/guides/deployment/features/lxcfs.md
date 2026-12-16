@@ -1,5 +1,8 @@
 # LXCFS for Linux Workspaces
 
+> [!NOTE]
+> LXCFS is an **optional `runc`-only feature**. Kata CLH microVMs and gVisor sandboxes already isolate `/proc` and `/sys`; omit `runtime.lxcfsDir` on Kata/gVisor-only clusters (missing host `/var/lib/lxcfs` causes `FailedMount`), or clear it per runtime via `rollouts.lxcfsDir` on mixed clusters. See [Runtimes & Isolation](runtimes.md#3-runc-with-lxcfs-and-mixed-runc--katagvisor).
+
 Without LXCFS, a Linux Workspace reads node values from `/proc` and `/sys`.
 Tools such as `free`, `top`, `nproc`, and `uptime` then show the memory, CPUs,
 uptime, and load of the whole node, not of the Workspace.

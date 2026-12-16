@@ -95,7 +95,7 @@ managerConfig:
 `rc` mounts each LXCFS file using `hostPath` type `File`.
 
 - **Kata/gVisor-only clusters**: **Omit `runtime.lxcfsDir`** completely. If `lxcfsDir` is set on nodes that do not run the LXCFS daemon, kubelet fails Pod startup with `FailedMount`.
-- **`runc`-only clusters**: Install LXCFS on worker nodes (see [LXCFS guide](../lxcfs.md)) and set `runtime.lxcfsDir: /var/lib/lxcfs`.
+- **`runc`-only clusters**: Install LXCFS on worker nodes (see [LXCFS guide](lxcfs.md)) and set `runtime.lxcfsDir: /var/lib/lxcfs`.
 - **Mixed `runc` + Kata/gVisor clusters**: Set `runtime.lxcfsDir: /var/lib/lxcfs` and clear it for Kata and gVisor via `rollouts.lxcfsDir`:
 
 ```yaml

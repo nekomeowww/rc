@@ -22,7 +22,7 @@ A programmatic DOM button click also succeeded.
 The implementation adds Windows Workspace/Environment placement, native paths,
 PowerShell lifecycle actions, named-pipe transport, ConPTY, and Job Object
 process ownership. The experiment used a temporary Electron development application.
-See the [integration guide](../guides/windows-workspaces.md) and
+See the [integration guide](../guides/deployment/targets/for-windows-11-cluster.md) and
 [sample](../../config/samples/workspaces_v1alpha1_workspace_windows.yaml).
 
 Both final Windows image targets built with the repository's native rc binaries:
@@ -125,7 +125,7 @@ driver harness, and native capture fidelity still requires testing.
 
 ## Native Windows image build
 
-The [experimental Dockerfile](../../images/runner-windows/Dockerfile)
+The [experimental Dockerfile](../../docker/images/runner-windows/Dockerfile)
 has a `runner` target and a derived `codex` target. It consumes offline staged
 Windows assets rather than requiring build-container internet access.
 

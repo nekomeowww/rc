@@ -2,7 +2,7 @@
 
 The optional **Workspace Data Plane** exposes per-Workspace HTTP, ConnectRPC, WebSocket, and SSH endpoints (`execd` for `@alibaba-group/opensandbox` and `envd` for `e2b`) through `rc-data-plane-gateway` without giving callers Kubernetes API or Pod `exec` access.
 
-Skip this guide if you only use `rcctl` over the Kubernetes API. For full SDK usage, authentication, and protocol details, see [Workspace Data Plane (`execd` & `envd`)](../data-plane.md).
+Skip this guide if you only use `rcctl` over the Kubernetes API. For full SDK usage, authentication, and protocol details, see [Workspace Data Plane (`execd` & `envd`)](../../data-plane.md).
 
 ---
 
@@ -77,7 +77,7 @@ Register `ClusterSPIFFEID` entries for:
 1. The gateway (`spiffe://my-cluster.example.com/ns/rc-system/sa/rc-data-plane-gateway`).
 2. Workspace Pods (`spiffe://my-cluster.example.com/ns/<namespace>/ws/<workspace>`).
 
-See [Data Plane prerequisites](../data-plane.md#1-prerequisites-spire--clusterspiffeid) for exact `ClusterSPIFFEID` manifests and gateway ingress/TLS configuration.
+See [Data Plane prerequisites](../../data-plane.md#1-prerequisites-spire--clusterspiffeid) for exact `ClusterSPIFFEID` manifests and gateway ingress/TLS configuration.
 
 ---
 

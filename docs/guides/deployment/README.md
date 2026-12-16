@@ -15,11 +15,11 @@ Answer these five questions (or ask the operator/user before generating a Helm v
 
 | # | Question | Options | Guide |
 | --- | --- | --- | --- |
-| **1** | **Isolation & Docker**: What workload isolation do you need, and do Workspaces run Docker-in-Docker (`spec.docker.enabled`)? | `runc` (trusted dev / local Kind) · `gVisor` (lightweight multi-tenant sandboxes, no DinD) · `Kata CLH` (`kata-clh-runtime-rs` KVM microVMs, safe DinD) · Mixed (`Kata` + `gVisor`) | [Runtimes & Isolation](runtimes.md) |
-| **2** | **Storage backend**: What CSI driver backs Workspace home and Docker volumes, and does it support raw `Block` PVCs? | `csi-hostpath-sc` (Kind dev only) · `Filesystem` CSI (`topolvm`, EBS, Ceph, iSCSI) · `Block` (`virtio-blk`) CSI (`topolvm-thin`, OpenEBS LVM, democratic-csi iSCSI) | [Storage & S3 Archival](storage-and-archival.md) |
-| **3** | **Scale-to-zero S3 archival**: Do suspended Workspaces need to release node-local PVCs to object storage and restore on wake? | `off` (keep PVCs attached) · `kopia` (file-level incremental for `Filesystem` PVCs) · `ext4-block` (`partclone.ext4` + `zstd` for raw `Block` PVCs) | [Storage & S3 Archival](storage-and-archival.md) |
-| **4** | **Sandbox Data Plane & SPIFFE mTLS**: Will external SDKs (`e2b` / `opensandbox`) or orchestrators connect to Workspaces over mTLS? | `off` (`rcctl` / K8s API only) · `spire-agent.sock` (`csi.spiffe.io`, `runc` / `gVisor`) · `PodCertificateRequest` + `ClusterTrustBundle` (`K8s >= 1.37` or feature gates, required for `Kata`) | [Data Plane & SPIFFE mTLS](data-plane-and-spiffe.md) |
-| **5** | **Cold-create speed, private registries & multi-OS**: Do you need `< 1s` fresh creates, private registry mirroring, progressive rollouts, or GPU / Windows / macOS? | `WorkspaceWarmPool` · `rollouts` (per-runtime / canary) · Private registry mirror (9 images) + `docker.registryMirror` · GPU / Windows / macOS | [Warm Pools & Rollouts](warm-pools-and-rollouts.md) · [Registries & Upgrades](registries-and-upgrades.md) |
+| **1** | **Isolation & Docker**: What workload isolation do you need, and do Workspaces run Docker-in-Docker (`spec.docker.enabled`)? | `runc` (trusted dev / local Kind) · `gVisor` (lightweight multi-tenant sandboxes, no DinD) · `Kata CLH` (`kata-clh-runtime-rs` KVM microVMs, safe DinD) · Mixed (`Kata` + `gVisor`) | [Runtimes & Isolation](features/runtimes.md) |
+| **2** | **Storage backend**: What CSI driver backs Workspace home and Docker volumes, and does it support raw `Block` PVCs? | `csi-hostpath-sc` (Kind dev only) · `Filesystem` CSI (`topolvm`, EBS, Ceph, iSCSI) · `Block` (`virtio-blk`) CSI (`topolvm-thin`, OpenEBS LVM, democratic-csi iSCSI) | [Storage & S3 Archival](features/storage-and-archival.md) |
+| **3** | **Scale-to-zero S3 archival**: Do suspended Workspaces need to release node-local PVCs to object storage and restore on wake? | `off` (keep PVCs attached) · `kopia` (file-level incremental for `Filesystem` PVCs) · `ext4-block` (`partclone.ext4` + `zstd` for raw `Block` PVCs) | [Storage & S3 Archival](features/storage-and-archival.md) |
+| **4** | **Sandbox Data Plane & SPIFFE mTLS**: Will external SDKs (`e2b` / `opensandbox`) or orchestrators connect to Workspaces over mTLS? | `off` (`rcctl` / K8s API only) · `spire-agent.sock` (`csi.spiffe.io`, `runc` / `gVisor`) · `PodCertificateRequest` + `ClusterTrustBundle` (`K8s >= 1.37` or feature gates, required for `Kata`) | [Data Plane & SPIFFE mTLS](features/data-plane-and-spiffe.md) |
+| **5** | **Cold-create speed, private registries & multi-OS**: Do you need `< 1s` fresh creates, private registry mirroring, progressive rollouts, or GPU / Windows / macOS? | `WorkspaceWarmPool` · `rollouts` (per-runtime / canary) · Private registry mirror (9 images) + `docker.registryMirror` · GPU / Windows / macOS | [Warm Pools & Rollouts](features/warm-pools-and-rollouts.md) · [Registries & Upgrades](features/registries-and-upgrades.md) |
 
 ---
 
@@ -109,7 +109,7 @@ dataPlaneGateway:
     trustDomain: my-cluster.example.com
 ```
 
-Deploy with the OCI Helm chart (by default `crds.enabled: true` and `crds.keep: true` manage CRDs safely on install/upgrade; see [Registries & Upgrades](registries-and-upgrades.md#helm-crd-lifecycle)):
+Deploy with the OCI Helm chart (by default `crds.enabled: true` and `crds.keep: true` manage CRDs safely on install/upgrade; see [Registries & Upgrades](features/registries-and-upgrades.md#helm-crd-lifecycle)):
 
 ```sh
 helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
@@ -135,12 +135,29 @@ The `charts/rc` Helm chart also ships three pre-assembled reference bundles buil
 
 ---
 
-## Atomic Guides
+## Composable Features (`features/`)
 
-1. **[Runtimes & Isolation](runtimes.md)** — `runc` vs `gVisor` vs `Kata CLH`, lazy Docker-in-Docker, `podLevelResources`, `kata-deploy` tuning, Kata `limits.memory` node sizing, and `lxcfsDir` rules.
-2. **[Storage & S3 Archival](storage-and-archival.md)** — `Filesystem` vs `Block` (`virtio-blk`) PVCs, CSI prerequisites, TopoLVM placement invariants, `kopia` vs `ext4-block` S3 archiving, `gVisor` native `runc` restore Jobs, and secret injection.
-3. **[Data Plane & SPIFFE mTLS](data-plane-and-spiffe.md)** — Enabling `e2b` / `opensandbox` SDK access, `rc-data-plane-gateway`, why `spire-agent.sock` fails on Kata, and configuring `PodCertificateRequest` + `ClusterTrustBundle`.
-4. **[Warm Pools & Rollouts](warm-pools-and-rollouts.md)** — Sub-second fresh creates with `WorkspaceWarmPool` (capabilities & limits) and cohort/canary rollouts with `rollouts.*` and CEL `when` rules.
-5. **[Registries & Upgrades](registries-and-upgrades.md)** — `ImageVolume` prerequisites, private registry mirroring (all 9 images), `docker.registryMirror`, Helm CRD lifecycle (`crds.enabled` / `crds.keep`), and upgrade/rollback verification.
+Atomic capability and tuning guides that map directly to `managerConfig.config.*` Helm fragments:
 
-For additional OS and workload guides, see [GPU configuration](../operations.md#gpus), [LXCFS](../lxcfs.md), [Windows Workspaces](../windows-workspaces.md), and [macOS Workspaces](../darwin-workspaces.md).
+| Feature | What it covers | Guide |
+| --- | --- | --- |
+| **Runtimes & Isolation** | `runc` vs `gVisor` vs `Kata CLH`, lazy Docker-in-Docker, `podLevelResources`, `kata-deploy` tuning, Kata `limits.memory` node sizing, and `lxcfsDir` rules | [Runtimes & Isolation](features/runtimes.md) |
+| **Storage & S3 Archival** | `Filesystem` vs `Block` (`virtio-blk`) PVCs, CSI prerequisites, TopoLVM placement invariants, `kopia` vs `ext4-block` S3 archiving, `gVisor` native `runc` restore Jobs, and secret injection | [Storage & S3 Archival](features/storage-and-archival.md) |
+| **Data Plane & SPIFFE mTLS** | Enabling `e2b` / `opensandbox` SDK access, `rc-data-plane-gateway`, why `spire-agent.sock` fails on Kata, and configuring `PodCertificateRequest` + `ClusterTrustBundle` | [Data Plane & SPIFFE mTLS](features/data-plane-and-spiffe.md) |
+| **Warm Pools & Rollouts** | Sub-second fresh creates with `WorkspaceWarmPool` (capabilities & limits) and cohort/canary rollouts with `rollouts.*` and CEL `when` rules | [Warm Pools & Rollouts](features/warm-pools-and-rollouts.md) |
+| **Registries & Upgrades** | `ImageVolume` prerequisites, private registry mirroring (all 9 images), `docker.registryMirror`, Helm CRD lifecycle (`crds.enabled` / `crds.keep`), and upgrade/rollback verification | [Registries & Upgrades](features/registries-and-upgrades.md) |
+| **LXCFS (`runc`-only)** | Optional container-scoped `/proc` and `/sys` metrics (CPU, memory, uptime, load) for `runc` Linux Workspaces — omit on Kata/gVisor-only clusters | [LXCFS for Linux Workspaces](features/lxcfs.md) |
+
+---
+
+## Platform Targets (`targets/`)
+
+OS and worker-node setup guides beyond standard Linux clusters:
+
+| Target | What it covers | Guide |
+| --- | --- | --- |
+| **macOS cluster (`spec.os: darwin`)** | Run macOS Workspaces on `macOS-vz-kubelet` VM Pods | [macOS Workspaces](targets/for-macos-cluster.md) |
+| **Windows 11 cluster (`spec.os: windows`)** | Run Windows Workspaces with ConPTY, Job Objects, and Windows runner images | [Windows Workspaces](targets/for-windows-11-cluster.md) |
+| **Windows 11 worker node (experimental)** | Attach a Windows 11 worker node to a Kubernetes cluster | [Experimental Windows 11 Worker](targets/for-windows-11-worker.md) |
+
+For GPU scheduling and custom Linux runner images, see [Operations & Custom Images](../operations.md#gpus).

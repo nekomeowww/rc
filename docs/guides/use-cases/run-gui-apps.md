@@ -1,6 +1,6 @@
 # Running GUI Applications in rc
 
-For native Windows Electron workloads, use [Windows Workspaces](windows-workspaces.md).
+For native Windows Electron workloads, use [Windows Workspaces](../deployment/targets/for-windows-11-cluster.md).
 This guide covers the Linux Wayland runtime.
 
 This guide explains how to run GUI applications such as Electron in an rc

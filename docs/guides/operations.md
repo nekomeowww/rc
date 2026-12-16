@@ -139,19 +139,19 @@ Cohort-targeted and percentage-based progressive rollout flags. Each flag takes 
 
 Each topic below is covered in full with atomic config fragments in [Composable Deployment Guides](deployment/README.md):
 
-1. **`ImageVolume` (`v0.52.2+`) requires `K8s >= 1.35` and `containerd >= 2.1`**: `rc-kube`, `tini`, and `env-tools` are mounted unconditionally via `ImageVolume` (no initContainer fallback). Upgrade worker nodes before upgrading `rc`. See [Registries, `ImageVolume` & Upgrades](deployment/registries-and-upgrades.md#imagevolume-prerequisites-v0522).
-2. **Kata CLH memory sizing follows `limits.memory`, not `requests.memory`**: Cloud Hypervisor allocates guest VM RAM up to total Pod memory `limits` (including `docker:28-dind`). Size KVM nodes for total `limits.memory`, enable `reclaim_guest_freed_memory = true`, `overhead_vcpus = 0`, `block_device_cache_direct = true`, and `runtime.podLevelResources: true`. See [Runtimes & Isolation](deployment/runtimes.md#kata-limitsmemory-node-sizing-rule).
-3. **TopoLVM pool switches must archive before moving placement**: Node-local `topolvm-thin` PVCs are pinned to a node; changing `nodeSelector`, `tolerations`, or `runtimeClassName` while suspended without archiving deadlocks both runtime Pods and archive helper Jobs. Keep TopoLVM `deviceTolerations` aligned with tainted NodePools. See [Storage & S3 Archival](deployment/storage-and-archival.md#topolvm-operational-invariants).
-4. **gVisor restores (`archiveRestoreMode: job`) & bounded Kopia caches**: Route `gvisor` to `archiveRestoreMode: job` (native `runc` restore Job) to avoid Sentry syscall overhead, set `restoreParallel: 16`, and bound `contentCacheMB`, `metadataCacheMB`, `tmpfsSize`, and `kopia.resources.limits.memory`. See [Storage & S3 Archival](deployment/storage-and-archival.md#why-these-settings-matter).
-5. **Omit `runtime.lxcfsDir` on Kata/gVisor-only clusters**: Missing `/var/lib/lxcfs` on nodes causes `FailedMount`. On mixed clusters, clear it for `kata-*` and `gvisor` via `rollouts.lxcfsDir`. See [Runtimes & Isolation](deployment/runtimes.md#3-runc-with-lxcfs-and-mixed-runc--katagvisor).
-6. **Kata + SPIFFE mTLS requires `PodCertificateRequest`**: Host `spire-agent.sock` cannot cross `virtio-fs` into a Kata guest. Use `K8s >= 1.37` (or feature gates) with `dataPlane.podCertificateSigner: spiffe.io/spire`. See [Data Plane & SPIFFE mTLS](deployment/data-plane-and-spiffe.md#why-spire-agentsock-fails-on-kata-clh).
-7. **`WorkspaceWarmPool` scope & limits**: Accelerates **fresh creates** (`< 1s`), not wakes of existing `WarmSuspended` Workspaces; namespace-scoped; `spec.dataPlane.enabled: true` falls back to cold creation; Kata requires exact `spec.resources` match. See [Warm Pools & Rollouts](deployment/warm-pools-and-rollouts.md#workspacewarmpool).
+1. **`ImageVolume` (`v0.52.2+`) requires `K8s >= 1.35` and `containerd >= 2.1`**: `rc-kube`, `tini`, and `env-tools` are mounted unconditionally via `ImageVolume` (no initContainer fallback). Upgrade worker nodes before upgrading `rc`. See [Registries, `ImageVolume` & Upgrades](deployment/features/registries-and-upgrades.md#imagevolume-prerequisites-v0522).
+2. **Kata CLH memory sizing follows `limits.memory`, not `requests.memory`**: Cloud Hypervisor allocates guest VM RAM up to total Pod memory `limits` (including `docker:28-dind`). Size KVM nodes for total `limits.memory`, enable `reclaim_guest_freed_memory = true`, `overhead_vcpus = 0`, `block_device_cache_direct = true`, and `runtime.podLevelResources: true`. See [Runtimes & Isolation](deployment/features/runtimes.md#kata-limitsmemory-node-sizing-rule).
+3. **TopoLVM pool switches must archive before moving placement**: Node-local `topolvm-thin` PVCs are pinned to a node; changing `nodeSelector`, `tolerations`, or `runtimeClassName` while suspended without archiving deadlocks both runtime Pods and archive helper Jobs. Keep TopoLVM `deviceTolerations` aligned with tainted NodePools. See [Storage & S3 Archival](deployment/features/storage-and-archival.md#topolvm-operational-invariants).
+4. **gVisor restores (`archiveRestoreMode: job`) & bounded Kopia caches**: Route `gvisor` to `archiveRestoreMode: job` (native `runc` restore Job) to avoid Sentry syscall overhead, set `restoreParallel: 16`, and bound `contentCacheMB`, `metadataCacheMB`, `tmpfsSize`, and `kopia.resources.limits.memory`. See [Storage & S3 Archival](deployment/features/storage-and-archival.md#why-these-settings-matter).
+5. **Omit `runtime.lxcfsDir` on Kata/gVisor-only clusters**: Missing `/var/lib/lxcfs` on nodes causes `FailedMount`. On mixed clusters, clear it for `kata-*` and `gvisor` via `rollouts.lxcfsDir`. See [Runtimes & Isolation](deployment/features/runtimes.md#3-runc-with-lxcfs-and-mixed-runc--katagvisor).
+6. **Kata + SPIFFE mTLS requires `PodCertificateRequest`**: Host `spire-agent.sock` cannot cross `virtio-fs` into a Kata guest. Use `K8s >= 1.37` (or feature gates) with `dataPlane.podCertificateSigner: spiffe.io/spire`. See [Data Plane & SPIFFE mTLS](deployment/features/data-plane-and-spiffe.md#why-spire-agentsock-fails-on-kata-clh).
+7. **`WorkspaceWarmPool` scope & limits**: Accelerates **fresh creates** (`< 1s`), not wakes of existing `WarmSuspended` Workspaces; namespace-scoped; `spec.dataPlane.enabled: true` falls back to cold creation; Kata requires exact `spec.resources` match. See [Warm Pools & Rollouts](deployment/features/warm-pools-and-rollouts.md#workspacewarmpool).
 
 ---
 
 ## Upgrade, Rollback & Observability
 
-For the full Helm CRD lifecycle (`crds.enabled: true`, `crds.keep: true`), backup, upgrade, runtime smoke verification, and rollback steps, see [Registries, `ImageVolume` & Upgrades](deployment/registries-and-upgrades.md#upgrade-verification--rollback).
+For the full Helm CRD lifecycle (`crds.enabled: true`, `crds.keep: true`), backup, upgrade, runtime smoke verification, and rollback steps, see [Registries, `ImageVolume` & Upgrades](deployment/features/registries-and-upgrades.md#upgrade-verification--rollback).
 
 ### Key Prometheus / OpenTelemetry metrics
 
@@ -251,7 +251,7 @@ When no node can run a runtime Pod, for example because no node advertises a req
 
 ## Container-aware `/proc` and `/sys` (LXCFS)
 
-To show each `runc` Linux Workspace its own memory limit, CPU count, uptime, and load average rather than the host node's values, run LXCFS on `runc` Linux nodes and set `runtime.lxcfsDir` (or `rollouts.lxcfsDir` on mixed clusters). See the [LXCFS guide](lxcfs.md).
+To show each `runc` Linux Workspace its own memory limit, CPU count, uptime, and load average rather than the host node's values, run LXCFS on `runc` Linux nodes and set `runtime.lxcfsDir` (or `rollouts.lxcfsDir` on mixed clusters). See the [LXCFS guide](deployment/features/lxcfs.md).
 
 ## Diagnostics
 

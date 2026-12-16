@@ -132,4 +132,4 @@ kubectl rollout status deployment/rc-controller-manager -n rc-system
 > [!WARNING]
 > Never delete CRDs during a rollback — CRD schemas are additive across minor versions, and deleting CRDs cascade-deletes all `Workspace`, `Repository`, `Worktree`, and `WorkspaceEnvironment` objects.
 
-See [Operations & Custom Images](../operations.md#key-prometheus--opentelemetry-metrics) for the Prometheus/OpenTelemetry metrics to monitor during rollouts.
+See [Operations & Custom Images](../../operations.md#key-prometheus--opentelemetry-metrics) for the Prometheus/OpenTelemetry metrics to monitor during rollouts.

@@ -1,0 +1,122 @@
+# `rc-manager-config` Reference (`config.rc.ayaka.io/v1alpha1`)
+
+`rc-controller-manager` watches a `ConfigMap` in `POD_NAMESPACE` (default name `rc-manager-config`, key `config.yaml`, configurable via `--configmap-name` / `--configmap-key`) and hot-reloads changes without restarting the controller.
+
+- **Precedence**: `built-in defaults < rc-manager-config < explicit CLI flags / legacy env vars`. Remove overlapping CLI flags from the controller Deployment when managing settings via `rc-manager-config`.
+- **Strict decoding**: Unknown YAML keys are rejected so typos cannot silently fall back to defaults. Failed reloads keep the previous valid snapshot and emit a `ConfigReloadFailed` Warning event on the ConfigMap; successful reloads emit `ConfigReloaded`.
+- **Non-disruptive updates**: Changes to fields that affect newly created Pods update `RuntimeConfigHash` and mark existing running Workspaces `Outdated=True` without evicting them.
+- **No secrets in ConfigMap**: Secret credentials (such as `RC_ARCHIVE_REPO_PASSWORD_SECRET`, `RC_ARCHIVE_STATIC_ACCESS_KEY_ID`, and `RC_ARCHIVE_STATIC_SECRET_ACCESS_KEY`) are never stored in `rc-manager-config`; inject them via Kubernetes Secrets and environment variables.
+
+See [`config/manager/manager_config.example.yaml`](../../../config/manager/manager_config.example.yaml) for a complete, validated YAML example.
+
+---
+
+## `runtime`
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `runnerImage` | `string` | `ghcr.io/nekomeowww/rc/runner:latest` | Default Linux Workspace runner image when `Workspace.spec.image` is empty. |
+| `windowsRunnerImage` | `string` | `""` | Default Windows Workspace runner image. |
+| `darwinRunnerImage` | `string` | `""` | Default macOS (`darwin`) Workspace runner image. |
+| `darwinWorkspaceRoot` | `string` | `""` | Absolute host root path on macOS worker nodes. |
+| `lxcfsDir` | `string` | `""` | Absolute host directory serving LXCFS (for example `/var/lib/lxcfs`). Empty disables LXCFS mounts. |
+| `rcKubeImage` | `string` | `ghcr.io/nekomeowww/rc/rc-kube:<version>` | Image mounted via `ImageVolume` to inject `rc-kube` and `tini` into Linux Pods. |
+| `envToolsImage` | `string` | `ghcr.io/nekomeowww/rc/env-tools:<version>` | Image mounted via `ImageVolume` at `/opt/rc/env-tools` in `WorkspaceEnvironment` build Pods. |
+| `podLevelResources` | `*bool` | `false` | Enables Kubernetes pod-level resource accounting (`spec.resources` on Workspace Pods). Recommended on Kata CLH clusters. |
+
+## `lifecycle`
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `workspaceStartTimeout` | `duration` | `1h` | Minimum idle grace period before a starting Workspace becomes Ready. |
+| `temporaryWorkspaceStartTimeout` | `duration` | `15m` | Maximum time a temporary Workspace (`rcctl run`) may remain without executions before cleanup. |
+| `temporaryWorkspaceCleanupDelay` | `duration` | `5m` | Post-completion grace period before a temporary Workspace is deleted. |
+
+## `docker`
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `runtimeClass` | `string` | `""` | `RuntimeClassName` required when Docker-in-Docker (`spec.docker.enabled: true`) is enabled (for example `kata-clh-runtime-rs`). |
+| `allowUnsafeDefaultRuntime` | `*bool` | `false` | Permits privileged DinD on the default `runc` runtime when `runtimeClass` is empty. Do not enable in multi-tenant clusters. |
+| `dindImage` | `string` | `docker:28-dind` | Docker-in-Docker sidecar image. |
+| `nodeSelector` | `map[string]string` | `{}` | Additional nodeSelector applied to Pods with Docker enabled. |
+| `tolerations` | `[]Toleration` | `[]` | Additional tolerations applied to Pods with Docker enabled. |
+| `storageClass` | `string` | `""` | StorageClass for the ephemeral DinD `/var/lib/docker` PVC (falls back to Workspace home StorageClass when empty). |
+| `storageVolumeMode` | `string` | `filesystem` | Volume mode for Docker PVC: `filesystem` or `block` (recommended for Kata `virtio-blk`). |
+| `defaultStorage` | `quantity` | `20Gi` | Default size of the Docker PVC. |
+| `registryMirror` | `string` | `""` | Pull-through registry mirror URL passed to `dockerd`. |
+| `lazy` | `*bool` | `false` | Delays `dockerd` startup until the first Docker socket access inside the Workspace, saving memory and boot time. |
+
+## `needy`
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `image` | `string` | `""` | Container image for Needy executor Workspaces and Actors. |
+| `kvmResource` | `string` | `""` | Extended resource name for `/dev/kvm` device plugin (if used). |
+| `kvmNodeSelector` | `map[string]string` | `{}` | Node selector for KVM-backed Needy Pods. |
+| `kvmTolerations` | `[]Toleration` | `[]` | Tolerations for KVM-backed Needy Pods. |
+| `daemonKvm` | `*bool` | `false` | Enables KVM acceleration on Needy daemons. |
+| `daemonStorageClass` | `string` | `""` | StorageClass for Needy daemon volumes. |
+| `gatewayBlockCIDRs` | `[]string` | `["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]` | CIDR ranges blocked from Needy gateway egress. |
+| `networkPolicies` | `*bool` | `false` | Enables controller-managed NetworkPolicies for Needy Pods. |
+
+## `storageArchive`
+
+Configures S3/object-store archiving of suspended Workspace home PVCs (so node-local TopoLVM volumes can be released while suspended and restored on wake).
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `clusterName` | `string` | `""` | Cluster identifier used in S3 object key prefixes. |
+| `bucket` | `string` | `""` | S3 bucket name for home volume archives. |
+| `region` | `string` | `""` | AWS region for the archive bucket. |
+| `endpoint` | `string` | `""` | Custom S3-compatible endpoint URL (optional; leave empty for AWS S3). |
+| `disableTLS` | `*bool` | `false` | Disables TLS for local/dev S3-compatible endpoints. |
+| `accessRoleARN` | `string` | `""` | AWS IAM Role ARN assumed via STS to mint per-Workspace prefix-scoped credentials. |
+| `afterSuspended` | `duration` | `1h` (runtime default when archiving enabled) | Delay after a Workspace suspends before archiving its home PVC. |
+| `sessionDuration` | `duration` | `1h` | AWS STS `AssumeRole` session lifetime (`15m` to `12h`, whole seconds). |
+| `format` | `string` | `kopia` | Archive format: `kopia` (file-level incremental) or `ext4-block` (`partclone.ext4` + `zstd` for raw `Block` PVCs). |
+| `restoreMode` | `string` | `pod` | Where home restore runs on wake: `pod` (initContainer on the waking runtime Pod) or `job` (standalone native `runc` `batch/v1` Job before Pod creation). |
+| `restoreParallel` | `*int` | `8` | Parallelism passed to Kopia restore. |
+| `blockArchiveImage` | `string` | `ghcr.io/nekomeowww/rc/block-archive:<version>` | Image used for `ext4-block` archive and restore Jobs. |
+| `holdImage` | `string` | `registry.k8s.io/pause:3.10` | Lightweight pause image used to hold node-local PVCs while archive Jobs run. |
+| `kopia.image` | `string` | `kopia/kopia:0.22.3` | Kopia image for file-level archive/restore. Replaces deprecated `kopiaImage`. |
+| `kopia.resources` | `ResourceRequirements` | req `100m`/`256Mi`, lim `2`/`2Gi` | CPU/memory requests and limits for Kopia archive/restore containers. Replaces deprecated `kopiaResources`. |
+| `kopia.contentCacheMB` | `*int` | `64` | Kopia content cache limit in MiB. |
+| `kopia.metadataCacheMB` | `*int` | `128` | Kopia metadata cache limit in MiB. |
+| `kopia.tmpfsSize` | `quantity` | `1Gi` | Size limit of the tmpfs `emptyDir` mounted for Kopia cache/temp files. |
+| `kopia.extraArgs` | `[]string` | `[]` | Extra CLI arguments appended to Kopia commands. |
+| `kopia.extraEnvs` | `[]EnvVar` | `[]` | Extra environment variables injected into Kopia containers. |
+
+## `gpu`
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `resource` | `string` | `nvidia.com/gpu` | Extended resource name for `spec.gpu.count`. |
+| `memoryResource` | `string` | `nvidia.com/gpumem` | Extended resource name for `spec.gpu.memory` (MiB, rounded up). |
+| `coresResource` | `string` | `nvidia.com/gpucores` | Extended resource name for `spec.gpu.cores` (percentage). |
+
+## `dataPlane`
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `gatewaySPIFFEID` | `string` | `""` | SPIFFE ID of the Data Plane Gateway authorized to connect to Workspace Pods over mTLS. |
+| `spiffeSocketDir` | `string` | `""` | Host/CSI SPIFFE workload API socket directory when using `csi.spiffe.io` (non-Kata runtimes). |
+| `podCertificateSigner` | `string` | `""` | Kubernetes `PodCertificateRequest` signer name (for example `spiffe.io/spire`). Required for Kata microVMs + Data Plane mTLS. |
+
+## `defaults`
+
+Declares resource-shaped cluster defaults applied when fields are omitted on a `Workspace` or `WorkspaceEnvironment`, plus ordered conditional `rules` that overlay defaults for matching cohorts:
+
+- `defaults.workspace`: `image`, `runtimeClassName`, `storage.storageClassName`, `storage.volumeMode` (`Filesystem` | `Block`), `docker.enabled` (requires `docker.runtimeClass` or `docker.allowUnsafeDefaultRuntime`), `warmPoolRef.name`.
+- `defaults.env`: `storage.storageClassName`, `storage.volumeMode`.
+- `defaults.rules[]`: embeds the shared rule matcher (`name`, `matchNamespaces`, `matchRuntimeClasses`, `matchLabels`, `matchAnnotations`, `when`, `percentage`, `bucketBy`) plus `workspace` and/or `env` overlays. All matching rules merge in order.
+
+## `rollouts`
+
+Cohort-targeted and percentage-based progressive rollout flags (`homeVolumeMode`, `runnerImage`, `rcKubeImage`, `lxcfsDir`, `dockerDinDImage`, `dockerStorageVolumeMode`, `archiveKopiaImage`, `archiveRestoreMode`, `archiveFormat`, `archiveRestoreParallel`, `archiveAfterSuspended`, and `features.dockerLazy`), each with an optional `default` and ordered `rules[]` where the **first matching rule wins**.
+
+See [Progressive Rollouts](rollout.md) for the complete flag table, rule matcher schema, Pod attribution (`workspaces.rc.ayaka.io/rollouts`), and canary/rollback runbook.
+
+---
+
+**Back to**: [Operations & Custom Images](README.md) · [Composable Deployment Guides](../deployment/README.md)

@@ -18,7 +18,7 @@
 
 - **Git-native storage**: **Repositories** mirror Git remotes on PVCs; **Worktrees** branch off as independent CSI volume clones without re-cloning remotes.
 - **Persistent Workspaces**: Long-lived Pods with persistent home directories, credentials, hot-mounted Worktrees, and `rc-kube` process supervision that survives terminal disconnects.
-- **Multi-environment Workspaces (`WorkspaceEnvironment` & `EnvSpec`)**: Define reusable Home and Prefix environments declaratively with `EnvSpec` (`pixi`, `proto`, `mise`, dotfiles, system packages) or interactively with `rcctl env edit` / `commit`, mount multiple environments in one Workspace, and switch toolchains per shell with `rc-env`.
+- **Multi-environment Workspaces (`WorkspaceEnvironment` & `EnvSpec`)**: Define reusable Home and Prefix environments declaratively with `EnvSpec` (`pixi`, `proto`, `mise`, dotfiles, system packages) or interactively with `rcctl env edit` / `commit`, mount multiple environments in one Workspace, and switch toolchains per shell with `enva` (the in-Workspace CLI symlinked next to `rc-kube`, replacing the old `rc-env` shell function).
 - **Sandbox SDK compatible (`e2b`, `opensandbox`)**: Opt-in per-Workspace HTTP/ConnectRPC/WebSocket data plane (`execd` & `envd`) behind a SPIFFE/SPIRE mTLS **Data Plane Gateway** — build custom agent sandboxes without Kubernetes Pod exec.
 - **Multi-OS & agent-ready**: Runs on Linux (including headless Wayland GUI + [AUV](https://github.com/moeru-ai/auv) Computer Use), Windows, and macOS, with first-class `rcctl` workflows and installable Agent Skills.
 
@@ -158,7 +158,7 @@ rcctl -n development env get py
 rcctl -n development env logs py
 ```
 
-A Workspace can mount one Home environment and any number of Prefix environments, pinning each environment's current revision. New shells activate the default Prefix environment automatically, and each shell can switch toolchains independently with `rc-env`:
+A Workspace can mount one Home environment and any number of Prefix environments, pinning each environment's current revision. New shells activate the default Prefix environment automatically, and each shell can switch toolchains independently with `enva` (invocable directly as `enva` or `rc-kube enva`):
 
 ```sh
 rcctl -n development workspace create polyglot \
@@ -166,9 +166,9 @@ rcctl -n development workspace create polyglot \
 
 rcctl -n development exec -it polyglot -- bash
 # Inside the Workspace shell:
-rc-env list
-rc-env activate node
-rc-env deactivate
+enva list
+enva shell node
+enva run node -- npm --version
 ```
 
 See [Workspace Environments](docs/guides/environments.md) for end-to-end walkthroughs, revision pinning, system package capture, and the full `EnvSpec` reference.

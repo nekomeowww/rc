@@ -31,6 +31,9 @@ Every `StorageClass` used with `rc` must satisfy:
 1. **Align TopoLVM DaemonSet tolerations with tainted device NodePools**: If your cluster taints dedicated device NodePools (for example `devices-kvm` or `devices-gvisor`), add matching `deviceTolerations` to the `topolvm-node` DaemonSet so TopoLVM schedules on every device node before Workspace Pods arrive.
 2. **Archive before changing placement**: Node-local `topolvm-thin` PVCs are pinned to a specific node. Changing a Workspace's `nodeSelector`, `tolerations`, or `runtimeClassName` while it is `WarmSuspended` with an unarchived local PVC deadlocks both the runtime Pod and inherited archive helper Jobs. Always wait for the Workspace to archive to S3 (or trigger archival) before moving it to a different NodePool.
 
+> [!NOTE]
+> **Network-attached Block CSI (`democratic-csi` iSCSI / OpenEBS / Ceph RBD)**: If you use an iSCSI or network-attached raw `Block` StorageClass (such as `democratic-csi` with `volumeBindingMode: Immediate` and CSI cloning), PVCs are not pinned to a single node — Workspaces can move across KVM nodes on wake without archiving first, and S3 archival becomes optional. Set `defaults.workspace.storage.storageClassName` and `docker.storageClass` to your Block StorageClass name instead of `topolvm-thin`.
+
 ---
 
 ## S3 Archival (`storageArchive`)

@@ -1,6 +1,6 @@
 # Sandbox Data Plane Gateway & SPIFFE mTLS
 
-The optional **Workspace Data Plane** (`datad` / `rc-data-plane-gateway`) exposes per-Workspace HTTP, ConnectRPC, WebSocket, and SSH endpoints for external orchestrators, serverless/edge runtimes (such as Cloudflare Workers), and agent SDKs without giving callers Kubernetes API or Pod `exec` access.
+The optional **Workspace Data Plane** (`rc-data-plane-gateway`, whose internal package and OpenTelemetry metric prefix is `datad` / `rc.datad.*`) exposes per-Workspace HTTP, ConnectRPC, WebSocket, and SSH endpoints for external orchestrators, serverless/edge runtimes (such as Cloudflare Workers), and agent SDKs without giving callers Kubernetes API or Pod `exec` access.
 
 Skip this guide if you only use [`rcctl`](../connect/rcctl.md) over the Kubernetes API. For client SDK setup, see [Connect with E2B SDK (`envd`)](../connect/e2b.md) and [Connect with OpenSandbox SDK (`execd`)](../connect/opensandbox.md).
 
@@ -111,8 +111,12 @@ managerConfig:
 dataPlaneGateway:
   enabled: true
   spiffe:
+    mode: podCertificate
     trustDomain: my-cluster.example.com
 ```
+
+> [!IMPORTANT]
+> Always set `dataPlaneGateway.spiffe.mode: podCertificate` together with `managerConfig.config.dataPlane.podCertificateSigner`. Omitting `spiffe.mode` falls back to `csi` (`spire-agent.sock`), which fails on Kata CLH nodes.
 
 ### Option B: `spire-agent.sock` via `csi.spiffe.io` (`runc` / `gVisor` Clusters)
 
@@ -126,6 +130,7 @@ managerConfig:
 dataPlaneGateway:
   enabled: true
   spiffe:
+    mode: csi
     trustDomain: my-cluster.example.com
 ```
 
@@ -147,7 +152,7 @@ Key flags:
 - `--auth-grpc-spiffe-id` (optional): Enables SPIFFE mTLS when talking to an external `--auth-grpc-target` auth plugin.
 - `--execd-upstream-port` (default `44772`) and `--upstream-port` (default `49983`): Upstream mTLS ports on Workspace runtime Pods.
 
-Expose the Gateway behind a single Ingress, Gateway API route, or Tunnel endpoint (for example `https://dataplane.example.com`) — no wildcard DNS or per-Workspace Ingress is required.
+Expose the Gateway behind a single HTTPS/TLS-terminating Ingress, Gateway API route, or Tunnel endpoint (for example `https://dataplane.example.com`) — no wildcard DNS or per-Workspace Ingress is required. External E2B (`envd`) and OpenSandbox (`execd`) SDK clients require HTTPS/TLS termination at the Ingress/load balancer (or directly on the Gateway via `--tls-cert-file` / `--tls-key-file`) so access tokens are never transmitted in plaintext.
 
 ---
 
@@ -182,7 +187,7 @@ kubectl -n smoke-test delete workspace smoke-dataplane
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| Kata Workspace Pod fails to connect to SPIRE (`connect: connection refused` / `no such file` on `spire-agent.sock`) | Using `csi.spiffe.io` socket mount on a Kata CLH node (`virtio-fs` cannot proxy host Unix sockets) | Set `dataPlane.podCertificateSigner: spiffe.io/spire` on a cluster with `K8s >= 1.37` (or `PodCertificateRequest` + `ClusterTrustBundle` feature gates) and the SPIRE signer. |
+| Kata Workspace Pod fails to connect to SPIRE (`connect: connection refused` / `no such file` on `spire-agent.sock`) | Using `csi.spiffe.io` socket mount on a Kata CLH node (`virtio-fs` cannot proxy host Unix sockets) | Set both `managerConfig.config.dataPlane.podCertificateSigner: spiffe.io/spire` and `dataPlaneGateway.spiffe.mode: podCertificate` on a cluster with `K8s >= 1.37` (or `PodCertificateRequest` + `ClusterTrustBundle` feature gates) and the SPIRE signer. |
 | Gateway logs mTLS peer verification failure (`unexpected SPIFFE ID`) | `dataPlane.gatewaySPIFFEID` does not match the Gateway Pod's actual SPIFFE ID or ServiceAccount | Confirm `dataPlane.gatewaySPIFFEID` uses `sa/rc-data-plane-gateway` (or your custom ServiceAccount name) and matches `ClusterSPIFFEID` + `dataPlaneGateway.spiffe.trustDomain`. |
 | Gateway returns `503 Service Unavailable` | Target Workspace is suspended or its runtime Pod is not `Ready` | Wake the Workspace first via Kubernetes API or `rcctl workspace start`; the Gateway intentionally never auto-wakes Workspaces. |
 | Gateway returns `404 Not Found` | Workspace does not exist or `spec.dataPlane.enabled` is not `true` | Verify namespace/name in the URL path and confirm `spec.dataPlane.enabled: true` on the `Workspace`. |

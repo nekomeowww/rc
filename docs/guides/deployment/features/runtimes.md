@@ -113,9 +113,21 @@ managerConfig:
 
 ---
 
-## `kata-deploy` Drop-In Tuning (`kata-clh-runtime-rs`)
+## Installing & Tuning `kata-deploy` (`kata-clh-runtime-rs`)
 
-When installing or upgrading `kata-deploy`, apply a Cloud Hypervisor configuration drop-in tuned for `rc` Workspaces (via `shims.clh.config` or `/opt/kata/share/defaults/kata-containers/config.d/99-rc-tuning.toml`):
+On bare-metal or KVM-capable clusters, install `kata-deploy` from the official Kata Containers OCI Helm chart with the Cloud Hypervisor runtime-rs shim enabled:
+
+```sh
+helm upgrade --install kata-deploy \
+  oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy \
+  --namespace kube-system \
+  --set shims.clh-runtime-rs.enabled=true \
+  --set shims.clh-runtime-rs.supportedArches="{amd64,arm64}" \
+  --set runtimeClasses.enabled=true \
+  --set runtimeClasses.createDefault=false
+```
+
+Apply a Cloud Hypervisor configuration drop-in tuned for `rc` Workspaces (via your `kata-deploy` Helm values or `/opt/kata/share/defaults/kata-containers/config.d/99-rc-tuning.toml` on KVM nodes):
 
 ```toml
 [hypervisor.clh]

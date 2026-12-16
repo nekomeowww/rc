@@ -1,0 +1,126 @@
+{{/*
+Expand the name of the chart.
+*/}}
+{{- define "rc.name" -}}
+{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
+Create a default fully qualified app name.
+We truncate at 63 chars because some Kubernetes name fields are limited to this (by the DNS naming spec).
+If release name contains chart name it will be used as a full name.
+*/}}
+{{- define "rc.fullname" -}}
+{{- if .Values.fullnameOverride }}
+{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
+{{- else }}
+{{- $name := default .Chart.Name .Values.nameOverride }}
+{{- if contains $name .Release.Name }}
+{{- .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- else }}
+{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+Create chart name and version as used by the chart label.
+*/}}
+{{- define "rc.chart" -}}
+{{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
+Common labels.
+*/}}
+{{- define "rc.labels" -}}
+helm.sh/chart: {{ include "rc.chart" . }}
+{{ include "rc.selectorLabels" . }}
+{{- if .Chart.AppVersion }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+{{- end }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{/*
+Controller manager selector labels.
+*/}}
+{{- define "rc.selectorLabels" -}}
+control-plane: controller-manager
+app.kubernetes.io/name: {{ include "rc.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{/*
+Data Plane Gateway common labels.
+*/}}
+{{- define "rc.gatewayLabels" -}}
+helm.sh/chart: {{ include "rc.chart" . }}
+{{ include "rc.gatewaySelectorLabels" . }}
+{{- if .Chart.AppVersion }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+{{- end }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{/*
+Data Plane Gateway selector labels.
+*/}}
+{{- define "rc.gatewaySelectorLabels" -}}
+app.kubernetes.io/name: {{ include "rc.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: data-plane-gateway
+{{- end }}
+
+{{/*
+Create the name of the controller manager ServiceAccount to use.
+*/}}
+{{- define "rc.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create }}
+{{- default (printf "%s-controller-manager" (include "rc.fullname" .)) .Values.serviceAccount.name }}
+{{- else }}
+{{- default "default" .Values.serviceAccount.name }}
+{{- end }}
+{{- end }}
+
+{{/*
+Create the name of the Data Plane Gateway ServiceAccount to use.
+*/}}
+{{- define "rc.gatewayServiceAccountName" -}}
+{{- if .Values.dataPlaneGateway.serviceAccount.create }}
+{{- default (printf "%s-data-plane-gateway" (include "rc.fullname" .)) .Values.dataPlaneGateway.serviceAccount.name }}
+{{- else }}
+{{- default (include "rc.serviceAccountName" .) .Values.dataPlaneGateway.serviceAccount.name }}
+{{- end }}
+{{- end }}
+
+{{/*
+Name of the hot-reloaded manager ConfigMap.
+*/}}
+{{- define "rc.configMapName" -}}
+{{- default "rc-manager-config" .Values.managerConfig.configMapName }}
+{{- end }}
+
+{{/*
+Key inside the hot-reloaded manager ConfigMap.
+*/}}
+{{- define "rc.configMapKey" -}}
+{{- default "config.yaml" .Values.managerConfig.configMapKey }}
+{{- end }}
+
+{{/*
+Controller manager container image reference.
+*/}}
+{{- define "rc.controllerImage" -}}
+{{- $tag := default .Chart.AppVersion .Values.image.tag -}}
+{{- printf "%s:%s" .Values.image.repository $tag }}
+{{- end }}
+
+{{/*
+Data Plane Gateway container image reference (defaults to controller image).
+*/}}
+{{- define "rc.gatewayImage" -}}
+{{- $repo := default .Values.image.repository .Values.dataPlaneGateway.image.repository -}}
+{{- $tag := default (default .Chart.AppVersion .Values.image.tag) .Values.dataPlaneGateway.image.tag -}}
+{{- printf "%s:%s" $repo $tag }}
+{{- end }}

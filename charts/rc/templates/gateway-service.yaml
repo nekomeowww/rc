@@ -1,0 +1,34 @@
+{{- if .Values.dataPlaneGateway.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rc.fullname" . }}-data-plane-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rc.gatewayLabels" . | nindent 4 }}
+  {{- with .Values.dataPlaneGateway.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.dataPlaneGateway.service.type }}
+  ports:
+    - name: http
+      port: {{ .Values.dataPlaneGateway.service.ports.http }}
+      protocol: TCP
+      targetPort: http
+    {{- if .Values.dataPlaneGateway.sshListen }}
+    - name: ssh
+      port: {{ .Values.dataPlaneGateway.service.ports.ssh }}
+      protocol: TCP
+      targetPort: ssh
+    {{- end }}
+    {{- if .Values.dataPlaneGateway.unifiedTlsListen }}
+    - name: unified-tls
+      port: {{ .Values.dataPlaneGateway.service.ports.unifiedTls }}
+      protocol: TCP
+      targetPort: unified-tls
+    {{- end }}
+  selector:
+    {{- include "rc.gatewaySelectorLabels" . | nindent 4 }}
+{{- end }}

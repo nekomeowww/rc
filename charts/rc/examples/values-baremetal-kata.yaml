@@ -1,0 +1,41 @@
+# Bare-metal / homelab preset with Kata Containers (Cloud Hypervisor),
+# raw Block PVCs, lazy Docker-in-Docker, and Kubernetes Pod-level resources.
+#
+# Usage:
+#   helm install rc charts/rc -n rc-system --create-namespace -f charts/rc/examples/values-baremetal-kata.yaml
+
+replicas: 1
+leaderElect: true
+
+metrics:
+  enabled: true
+  secure: true
+
+managerConfig:
+  enabled: true
+  required: true
+  config:
+    runtime:
+      runnerImage: ghcr.io/nekomeowww/rc/runner:0.52.2
+      rcKubeImage: ghcr.io/nekomeowww/rc/rc-kube:0.52.2
+      envToolsImage: ghcr.io/nekomeowww/rc/env-tools:0.52.2
+      podLevelResources: true
+    lifecycle:
+      workspaceStartTimeout: 1h
+      temporaryWorkspaceStartTimeout: 15m
+      temporaryWorkspaceCleanupDelay: 5m
+    docker:
+      runtimeClass: kata-clh-runtime-rs
+      dindImage: docker:28-dind
+      storageClass: topolvm-thin
+      storageVolumeMode: block
+      defaultStorage: 20Gi
+      lazy: true
+    rollouts:
+      homeVolumeMode:
+        default: Block
+      dockerStorageVolumeMode:
+        default: block
+      features:
+        dockerLazy:
+          default: true

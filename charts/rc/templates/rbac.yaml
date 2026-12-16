@@ -1,0 +1,430 @@
+{{- if .Values.rbac.create }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "rc.fullname" . }}-manager-role
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+      - persistentvolumeclaims
+      - pods
+      - pods/exec
+      - pods/log
+      - pods/portforward
+      - secrets
+      - serviceaccounts
+      - services
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - events
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - pods/resize
+    verbs:
+      - patch
+      - update
+  - apiGroups:
+      - apps
+    resources:
+      - deployments
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch
+  - apiGroups:
+      - batch
+    resources:
+      - jobs
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch
+  - apiGroups:
+      - configs.rc.ayaka.io
+    resources:
+      - agentcredentials
+      - credentials
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch
+  - apiGroups:
+      - configs.rc.ayaka.io
+    resources:
+      - agentcredentials/finalizers
+      - credentials/finalizers
+    verbs:
+      - update
+  - apiGroups:
+      - configs.rc.ayaka.io
+    resources:
+      - agentcredentials/status
+      - credentials/status
+    verbs:
+      - get
+      - patch
+      - update
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch
+  - apiGroups:
+      - networking.k8s.io
+    resources:
+      - networkpolicies
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch
+  - apiGroups:
+      - rbac.authorization.k8s.io
+    resources:
+      - rolebindings
+      - roles
+    verbs:
+      - create
+      - get
+      - list
+      - patch
+      - update
+      - watch
+  - apiGroups:
+      - repositories.rc.ayaka.io
+    resources:
+      - repositories
+      - repositoryexecs
+      - repositorysyncs
+      - worktreeexecs
+      - worktrees
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch
+  - apiGroups:
+      - repositories.rc.ayaka.io
+    resources:
+      - repositories/finalizers
+      - repositoryexecs/finalizers
+      - repositorysyncs/finalizers
+      - worktreeexecs/finalizers
+      - worktrees/finalizers
+    verbs:
+      - update
+  - apiGroups:
+      - repositories.rc.ayaka.io
+    resources:
+      - repositories/status
+      - repositoryexecs/status
+      - repositorysyncs/status
+      - worktreeexecs/status
+      - worktrees/status
+    verbs:
+      - get
+      - patch
+      - update
+  - apiGroups:
+      - storage.k8s.io
+    resources:
+      - storageclasses
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - workspaces.rc.ayaka.io
+    resources:
+      - actors
+      - workspaceenvironments
+      - workspaceexecs
+      - workspaceexecs/status
+      - workspaces
+      - workspacewarmpools
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch
+  - apiGroups:
+      - workspaces.rc.ayaka.io
+    resources:
+      - actors/finalizers
+      - workspaceenvironments/finalizers
+      - workspaceexecs/finalizers
+      - workspaces/finalizers
+      - workspacewarmpools/finalizers
+    verbs:
+      - update
+  - apiGroups:
+      - workspaces.rc.ayaka.io
+    resources:
+      - actors/status
+      - workspaceenvironments/status
+      - workspaces/status
+      - workspacewarmpools/status
+    verbs:
+      - get
+      - patch
+      - update
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "rc.fullname" . }}-manager-rolebinding
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "rc.fullname" . }}-manager-role
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rc.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "rc.fullname" . }}-leader-election-role
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "rc.fullname" . }}-leader-election-rolebinding
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "rc.fullname" . }}-leader-election-role
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rc.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "rc.fullname" . }}-manager-config-reader
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    resourceNames:
+      - {{ include "rc.configMapName" . }}
+    verbs:
+      - get
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    # Kubernetes RBAC ignores or rejects resourceNames on collection list/watch
+    # requests (Informer List returns 403 Forbidden). Scope via Role namespace
+    # plus server-side fieldSelector metadata.name=<name> instead.
+    verbs:
+      - list
+      - watch
+  - apiGroups:
+      - ""
+      - events.k8s.io
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "rc.fullname" . }}-manager-config-reader
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "rc.fullname" . }}-manager-config-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rc.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- if and .Values.metrics.enabled .Values.metrics.secure }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "rc.fullname" . }}-metrics-auth-role
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - authentication.k8s.io
+    resources:
+      - tokenreviews
+    verbs:
+      - create
+  - apiGroups:
+      - authorization.k8s.io
+    resources:
+      - subjectaccessreviews
+    verbs:
+      - create
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "rc.fullname" . }}-metrics-auth-rolebinding
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "rc.fullname" . }}-metrics-auth-role
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rc.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "rc.fullname" . }}-metrics-reader
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+rules:
+  - nonResourceURLs:
+      - "/metrics"
+    verbs:
+      - get
+{{- end }}
+{{- end }}
+{{- if and .Values.dataPlaneGateway.enabled .Values.dataPlaneGateway.rbac.create }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "rc.fullname" . }}-data-plane-gateway
+  labels:
+    {{- include "rc.gatewayLabels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - workspaces.rc.ayaka.io
+    resources:
+      - workspaces
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+      - secrets
+    verbs:
+      - get
+      - list
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "rc.fullname" . }}-data-plane-gateway
+  labels:
+    {{- include "rc.gatewayLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "rc.fullname" . }}-data-plane-gateway
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rc.gatewayServiceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

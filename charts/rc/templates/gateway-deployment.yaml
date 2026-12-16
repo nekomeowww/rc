@@ -1,0 +1,144 @@
+{{- if .Values.dataPlaneGateway.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rc.fullname" . }}-data-plane-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rc.gatewayLabels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.dataPlaneGateway.replicas }}
+  selector:
+    matchLabels:
+      {{- include "rc.gatewaySelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.dataPlaneGateway.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "rc.gatewayLabels" . | nindent 8 }}
+        {{- with .Values.dataPlaneGateway.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "rc.gatewayServiceAccountName" . }}
+      {{- with .Values.dataPlaneGateway.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: gateway
+          image: {{ include "rc.gatewayImage" . | quote }}
+          imagePullPolicy: {{ .Values.dataPlaneGateway.image.pullPolicy | default .Values.image.pullPolicy }}
+          command:
+            - /manager
+            - data-plane-gateway
+          args:
+            - --listen={{ .Values.dataPlaneGateway.listen }}
+            {{- if .Values.dataPlaneGateway.spiffe.trustDomain }}
+            - --spiffe-trust-domain={{ .Values.dataPlaneGateway.spiffe.trustDomain }}
+            {{- end }}
+            {{- if eq .Values.dataPlaneGateway.spiffe.mode "csi" }}
+            - --spiffe-socket=unix://{{ .Values.dataPlaneGateway.spiffe.socketDir }}/{{ .Values.dataPlaneGateway.spiffe.socketFile }}
+            {{- end }}
+            {{- if .Values.dataPlaneGateway.sshListen }}
+            - --ssh-listen={{ .Values.dataPlaneGateway.sshListen }}
+            {{- end }}
+            {{- if .Values.dataPlaneGateway.unifiedTlsListen }}
+            - --unified-tls-listen={{ .Values.dataPlaneGateway.unifiedTlsListen }}
+            {{- end }}
+            {{- range .Values.dataPlaneGateway.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- with .Values.dataPlaneGateway.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.dataPlaneGateway.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - containerPort: {{ .Values.dataPlaneGateway.ports.http }}
+              name: http
+              protocol: TCP
+            {{- if .Values.dataPlaneGateway.sshListen }}
+            - containerPort: {{ .Values.dataPlaneGateway.ports.ssh }}
+              name: ssh
+              protocol: TCP
+            {{- end }}
+            {{- if .Values.dataPlaneGateway.unifiedTlsListen }}
+            - containerPort: {{ .Values.dataPlaneGateway.ports.unifiedTls }}
+              name: unified-tls
+              protocol: TCP
+            {{- end }}
+          {{- with .Values.dataPlaneGateway.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.dataPlaneGateway.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            {{- if or (eq .Values.dataPlaneGateway.spiffe.mode "csi") (eq .Values.dataPlaneGateway.spiffe.mode "podCertificate") }}
+            - name: spiffe-workload-api
+              mountPath: {{ .Values.dataPlaneGateway.spiffe.socketDir }}
+              readOnly: true
+            {{- end }}
+            {{- with .Values.dataPlaneGateway.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        {{- if eq .Values.dataPlaneGateway.spiffe.mode "csi" }}
+        - name: spiffe-workload-api
+          csi:
+            driver: {{ .Values.dataPlaneGateway.spiffe.csiDriver }}
+            readOnly: true
+        {{- else if eq .Values.dataPlaneGateway.spiffe.mode "podCertificate" }}
+        - name: spiffe-workload-api
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: {{ required "dataPlaneGateway.spiffe.podCertificateSigner is required when spiffe.mode is podCertificate" .Values.dataPlaneGateway.spiffe.podCertificateSigner }}
+                  keyType: ECDSAP256
+                  credentialBundlePath: credential-bundle.private-key.x509.pem
+                  maxExpirationSeconds: {{ .Values.dataPlaneGateway.spiffe.maxExpirationSeconds }}
+              - clusterTrustBundle:
+                  signerName: {{ .Values.dataPlaneGateway.spiffe.podCertificateSigner }}
+                  labelSelector:
+                    matchLabels:
+                      spiffe.io/trust-domain: {{ required "dataPlaneGateway.spiffe.trustDomain is required when spiffe.mode is podCertificate" .Values.dataPlaneGateway.spiffe.trustDomain }}
+                  path: {{ printf "%s.spiffe-trust-bundle.x509.pem" .Values.dataPlaneGateway.spiffe.trustDomain }}
+        {{- end }}
+        {{- with .Values.dataPlaneGateway.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.dataPlaneGateway.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.dataPlaneGateway.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.dataPlaneGateway.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.dataPlaneGateway.terminationGracePeriodSeconds }}
+{{- end }}

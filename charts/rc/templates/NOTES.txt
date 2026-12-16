@@ -1,0 +1,25 @@
+rc ({{ .Chart.AppVersion }}) has been installed in namespace "{{ .Release.Namespace }}".
+
+1. Verify the controller manager is running:
+   kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "rc.fullname" . }}-controller-manager
+
+2. Inspect the hot-reloaded manager ConfigMap:
+{{- if .Values.managerConfig.enabled }}
+   kubectl -n {{ .Release.Namespace }} get configmap {{ include "rc.configMapName" . }} -o yaml
+{{- else }}
+   (managerConfig.enabled is false; manager is using CLI/env defaults)
+{{- end }}
+
+3. Verify rc CustomResourceDefinitions are registered:
+   kubectl get crd | grep rc.ayaka.io
+{{- if .Values.dataPlaneGateway.enabled }}
+
+4. Verify the Data Plane Gateway is running:
+   kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "rc.fullname" . }}-data-plane-gateway
+{{- end }}
+
+NOTE ON CRD UPGRADES:
+Helm installs CRDs from charts/rc/crds/ on initial install, but does NOT upgrade
+them during `helm upgrade`. Before upgrading to a new rc release, apply CRDs with
+server-side apply:
+   kubectl apply --server-side -f charts/rc/crds/

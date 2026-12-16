@@ -1,51 +1,82 @@
-# Composable Deployment Guides
+# Deployment Guide
 
-Compose an `rc` deployment from atomic capabilities instead of picking a monolithic cluster recipe. Answer the 5-question picker, check the pairing/conflict matrix, and merge the matching `managerConfig.config.*` fragments into one Helm values file.
+`rc` is designed to be composed from a few independent capabilities rather than one rigid cluster template. Walk through the five questions below to decide what you need, then combine the matching Helm values (or start from one of the pre-assembled presets).
 
 > [!NOTE]
-> Linux deployments (`v0.52.2+`) require **Kubernetes `>= 1.35`** and **`containerd >= 2.1`** (or CRI-O with `ImageVolume`). See [Support Matrix](support-matrix.md) and [Installation](../installation.md#prerequisites--compatibility-matrix).
+> Linux deployments (`v0.52.2+`) require **Kubernetes `>= 1.35`** and **`containerd >= 2.1`** (for `ImageVolume`). See the full [Support Matrix](support-matrix.md) for OS, runtime, storage, and version compatibility.
 
 ---
 
-## 5-Question Picker
+## Choose Your Building Blocks
 
-| # | Question | Options | Guide |
-| --- | --- | --- | --- |
-| **1** | **Isolation & Docker** | `runc` (dev) · `gVisor` (multi-tenant, no DinD) · `Kata CLH` (`kata-clh-runtime-rs`, safe DinD) · Mixed (`Kata` + `gVisor`) | [Runtimes & Isolation](features/runtimes.md) |
-| **2** | **Storage CSI** | `csi-hostpath-sc` (Kind) · `Filesystem` CSI (`topolvm`, EBS, Ceph) · Raw `Block` (`virtio-blk`: `topolvm-thin`, OpenEBS LVM, `democratic-csi` iSCSI) | [Storage & S3 Archival](features/storage-and-archival.md) |
-| **3** | **S3 Archival** | `off` · `kopia` (`Filesystem` PVCs) · `ext4-block` (`partclone.ext4` + `zstd` for raw `Block` PVCs) | [Storage & S3 Archival](features/storage-and-archival.md) |
-| **4** | **Data Plane & SPIFFE** | `off` (`rcctl` only) · `csi` (`spire-agent.sock`, `runc`/`gVisor`) · `podCertificate` (`K8s >= 1.37` or gates, required for `Kata`) | [Sandbox Gateway & SPIFFE mTLS](../operations/sandbox-gateway.md) |
-| **5** | **Scale, Registries & OS** | `WorkspaceWarmPool` (`< 1s` creates) · `rollouts` · Private mirror (9 images) + `docker.registryMirror` · GPU / Windows / macOS | [Warm Pools](features/warm-pools.md) · [Rollouts](../operations/rollout.md) · [Registries](features/registries-and-upgrades.md) |
+### 1. Will Workspaces run untrusted code or Docker-in-Docker?
 
----
-
-## Pairing & Conflict Matrix
-
-| Capability | Pairs well with | Avoid / conflicts with | Why |
-| --- | --- | --- | --- |
-| **Kata CLH (`kata-clh-runtime-rs`)** | Raw `Block` PVCs, `ext4-block`, `docker.lazy: true`, `podLevelResources: true`, `podCertificate` | `runtime.lxcfsDir`, `spire-agent.sock` (`csi`) | Kata isolates `/proc` & `/sys` (missing host LXCFS causes `FailedMount`), and `virtio-fs` cannot proxy host Unix sockets into a VM. |
-| **gVisor (`gvisor`)** | `Filesystem` PVCs, `kopia`, `archiveRestoreMode: job`, `csi` or `podCertificate` | Raw `Block` PVCs, `ext4-block`, `docker.enabled: true`, `runtime.lxcfsDir`, `archiveRestoreMode: pod` | gVisor lacks `virtio-blk`/DinD; `restoreMode: job` avoids Sentry syscall overhead on large restores. |
-| **`runc` (default)** | `Filesystem` PVCs, `kopia`, `runtime.lxcfsDir`, `csi` or `podCertificate` | Multi-tenant untrusted workloads, `allowUnsafeDefaultRuntime: true` in shared clusters | `runc` shares the host kernel. |
-| **Raw `Block` PVC + `ext4-block`** | `Kata CLH` (`virtio-blk`), `WorkspaceWarmPool`, `block_device_cache_direct = true` | `gVisor`, `kopia`, `WaitForFirstConsumer` StorageClasses | `ext4-block` runs `partclone.ext4` on raw block devices; `kopia` requires mounted filesystems. |
-| **`kopia` + `archiveRestoreMode: job`** | `Filesystem` PVCs, `gVisor`, bounded `contentCacheMB` / `metadataCacheMB` / `tmpfsSize` | Raw `Block` PVCs, unbounded memory/tmpfs, moving TopoLVM placement without archiving | Native `runc` Job avoids gVisor overhead; bounded caches prevent OOMs. |
-| **`WorkspaceWarmPool`** | Frequent fresh creates (`< 1s`), `Block` or `Filesystem`, DinD, `rollouts` | Expecting faster wakes of `WarmSuspended` Workspaces; `spec.dataPlane.enabled: true` (falls back to cold start) | Pre-warms fresh creates only; per-Workspace SPIFFE IDs cannot be pre-minted before claim. |
-
----
-
-## Deploying with Helm & OOTB Reference Bundles
-
-Helm deep-merges `-f` files left-to-right, so you can layer atomic fragments from `features/` or start from a pre-assembled reference bundle:
-
-| Reference bundle | Composed capabilities | Best for |
-| --- | --- | --- |
-| `charts/rc/examples/values-kind.yaml` | `runc`, `csi-hostpath-sc` (`Filesystem`), no S3 archive | Local Kind dev (`make setup-kind`) |
-| `charts/rc/examples/values-baremetal-kata.yaml` | `Kata CLH`, `topolvm-thin` raw `Block`, `docker.lazy: true`, `podLevelResources: true`, no `lxcfsDir` | Bare-metal / homelab `/dev/kvm` clusters (TopoLVM or iSCSI Block CSI) |
-| `charts/rc/examples/values-eks-production.yaml` | Mixed `Kata CLH` + `gVisor` rollouts, `topolvm-thin` (`Block`/`Filesystem`), S3 archive (`ext4-block`/`kopia` + `job`), `PodCertificateRequest` mTLS, private ECR placeholders | Multi-tenant production cloud clusters (EKS + Karpenter) |
+- **Just my own dev repos (local Kind or single-user cluster)**
+  Start with default `runc` and `charts/rc/examples/values-kind.yaml`.
+- **Untrusted AI agents, no Docker needed**
+  Use **`gVisor`** paired with `Filesystem` PVCs — fast ~2–3s warm wakes and syscall isolation. See [Runtimes & Isolation](features/runtimes.md).
+- **Untrusted AI agents that need Docker / `buildx`**
+  Use **`Kata CLH`** (`kata-clh-runtime-rs`) paired with raw **`Block`** PVCs (`virtio-blk`) and `docker.lazy: true`. See [Runtimes & Isolation](features/runtimes.md) and `charts/rc/examples/values-baremetal-kata.yaml`.
+- **Both lightweight sandboxes and heavy Docker sandboxes**
+  Run **`gVisor` + `Kata CLH`** side by side and route storage/archival per runtime with [Progressive Rollouts](../operations/rollout.md) (`charts/rc/examples/values-eks-production.yaml`).
 
 > [!TIP]
-> `oci://ghcr.io/nekomeowww/rc/charts/rc` does not expose local file paths for `-f`. Clone this repository or download the `charts/rc/examples/values-*.yaml` file you want before running `helm upgrade --install`:
+> Skip `runtime.lxcfsDir` unless you run `runc` nodes with host LXCFS installed — Kata and gVisor already isolate `/proc` and `/sys`, and mounting missing host LXCFS paths causes `FailedMount`. See [LXCFS (`runc`-only)](features/lxcfs.md).
+
+---
+
+### 2. Do you want idle Workspaces to scale to zero into S3?
+
+- **No — keep PVCs on cluster storage**
+  Leave `storageArchive` unset. Idle Workspaces still suspend compute (Pods terminate) while retaining their PVC.
+- **Yes, with `Filesystem` PVCs (`runc` / `gVisor`)**
+  Enable **`kopia`** S3 archival with `afterSuspended: 24h`, bounded cache/tmpfs, and **`archiveRestoreMode: job`** for `gVisor` (so restores run in native `runc` instead of inside Sentry). See [Storage & S3 Archival](features/storage-and-archival.md).
+- **Yes, with raw `Block` PVCs (`Kata CLH`)**
+  Enable **`ext4-block`** (`partclone.ext4` + `zstd`) for fast block-level S3 snapshots and restores. See [Storage & S3 Archival](features/storage-and-archival.md).
+
+---
+
+### 3. How will developers and agents connect to Workspaces?
+
+- **Only via `rcctl` (Kubernetes API)**
+  No gateway needed. Jump straight to [Connect with `rcctl`](../connect/rcctl.md).
+- **Via E2B, OpenSandbox SDKs, or SSH**
+  Deploy **`rc-data-plane-gateway`** (`dataPlaneGateway.enabled: true`) with SPIFFE mTLS. See [Sandbox Gateway & SPIFFE mTLS](../operations/sandbox-gateway.md):
+  - On `runc` / `gVisor` nodes: host `spire-agent.sock` (`spiffe.mode: csi`) works.
+  - On **`Kata CLH`** nodes: `virtio-fs` cannot forward host Unix sockets into a VM — you **must** use **`PodCertificateRequest`** (`spiffe.mode: podCertificate`, requires Kubernetes `>= 1.37` or feature gates).
+
+---
+
+### 4. Do you need sub-second (`< 1s`) fresh Workspace creation?
+
+- **2–12s starts are fast enough**
+  Skip warm pools. See [Performance & Benchmarks](../operations/performance.md) for reference timings.
+- **Yes — frequent fresh sandboxes in a shared namespace**
+  Add a **`WorkspaceWarmPool`** (supports both `Filesystem` and `Block` PVCs). Note that warm pools accelerate *fresh creates* only (not wakes of existing `WarmSuspended` Workspaces) and currently fall back to cold start when `spec.dataPlane.enabled: true`. See [Warm Pools](features/warm-pools.md).
+
+---
+
+### 5. Are you in a private registry or adding macOS / Windows nodes?
+
+- **Private / air-gapped registry (ECR, Harbor, etc.)**
+  Mirror all 9 release images (including `rc-kube` and `block-archive`) and optionally set `docker.registryMirror` for DinD builds. See [Registries & Upgrades](features/registries-and-upgrades.md).
+- **macOS or Windows Workspaces**
+  Attach dedicated platform nodes using the target guides:
+  - [macOS Workspaces](targets/for-macos-cluster.md) (`spec.os: darwin`)
+  - [Windows Workspaces](targets/for-windows-11-cluster.md) (`spec.os: windows`) & [Windows 11 Worker Setup](targets/for-windows-11-worker.md)
+
+---
+
+## Pre-Assembled OOTB Helm Presets
+
+Helm deep-merges `-f` files left to right, so you can start from the closest preset and layer only your cluster-specific overrides:
+
+- **Local Kind**: `charts/rc/examples/values-kind.yaml`
+- **Bare-metal / Homelab Kata + Block CSI**: `charts/rc/examples/values-baremetal-kata.yaml`
+- **Multi-tenant Cloud (EKS + Kata/gVisor + S3 + PCR)**: `charts/rc/examples/values-eks-production.yaml`
 
 ```sh
+# Clone the repo or download the preset file you want, then install from GHCR OCI:
 helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
   --namespace rc-system --create-namespace \
   -f charts/rc/examples/values-baremetal-kata.yaml \
@@ -53,24 +84,4 @@ helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
-For Kustomize deployments, put `managerConfig.config` into the `rc-manager-config` ConfigMap (`apiVersion: config.rc.ayaka.io/v1alpha1`, key `config.yaml`) and inject secrets on `deployment/rc-controller-manager` — see [`config/manager/manager_config.example.yaml`](../../../config/manager/manager_config.example.yaml) and the [`rc-manager-config` Reference](../operations/manager-config.md).
-
----
-
-## Composable Features (`features/`)
-
-- **[Runtimes & Isolation](features/runtimes.md)** — `runc` vs `gVisor` vs `Kata CLH`, lazy DinD, `kata-deploy` install & tuning, `limits.memory` node sizing, and `lxcfsDir` rules.
-- **[Storage & S3 Archival](features/storage-and-archival.md)** — `Filesystem` vs `Block` (`virtio-blk`), TopoLVM & iSCSI/`democratic-csi`, `kopia` vs `ext4-block` S3 archival, and secret injection.
-- **[Sandbox Data Plane Gateway & SPIFFE mTLS](../operations/sandbox-gateway.md)** — `rc-data-plane-gateway`, `e2b`/`opensandbox`/SSH, `PodCertificateRequest` (`spiffe.mode: podCertificate`) vs `csi.spiffe.io`.
-- **[Warm Pools](features/warm-pools.md)** — `< 1s` fresh creates with `WorkspaceWarmPool` and `defaults.rules` auto-claiming.
-- **[Progressive Rollouts](../operations/rollout.md)** — cohort/percentage `rollouts.*`, CEL `when` rules, and canary/rollback workflow.
-- **[Registries & Upgrades](features/registries-and-upgrades.md)** — `ImageVolume` prerequisites, private mirror (9 images), `docker.registryMirror`, Helm CRD lifecycle, and rollback checks.
-- **[LXCFS (`runc`-only)](features/lxcfs.md)** — container-scoped `/proc` & `/sys` for `runc` nodes (omit on Kata/gVisor-only clusters).
-
-## Platform Targets (`targets/`)
-
-- **[macOS Workspaces](targets/for-macos-cluster.md)** — `spec.os: darwin` on `macOS-vz-kubelet`.
-- **[Windows Workspaces](targets/for-windows-11-cluster.md)** — `spec.os: windows` with ConPTY and Job Objects.
-- **[Experimental Windows 11 Worker](targets/for-windows-11-worker.md)** — attaching a Windows 11 worker node.
-
-For GPU scheduling and custom Linux runner images, see [Operations & Custom Images](../operations/README.md#gpus). For reference latency envelopes and Prometheus/OpenTelemetry monitoring, see [Performance & Tuning](../operations/performance.md) and [Observability & Metrics](../operations/observability.md).
+For Kustomize deployments, see [Installation](../installation.md) and the [`rc-manager-config` Reference](../operations/manager-config.md).

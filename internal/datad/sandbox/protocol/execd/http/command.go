@@ -126,6 +126,8 @@ func (s *Server) handleRunCommand(c *echo.Context) (echox.Response, error) {
 		rec.finishedAt = &finished
 		rec.exitCode = &code
 		rec.errMessage = outcome.Error
+
+		s.evictFinishedCommandsLocked(info.ID)
 		s.cmdMu.Unlock()
 	}()
 
@@ -375,6 +377,22 @@ func resolveCommand(req execd.RunCommandRequest) (string, []string, string, erro
 	cmd, args := (sandbox.RuntimeEnv{}).ExecShellCommand(req.Command)
 
 	return cmd, args, req.Command, nil
+}
+
+func (s *Server) evictFinishedCommandsLocked(finishedID string) {
+	limit := s.maxRetainedCommands
+	if limit <= 0 {
+		limit = defaultMaxRetainedCommands
+	}
+
+	s.finishedOrder = append(s.finishedOrder, finishedID)
+
+	for len(s.finishedOrder) > limit {
+		oldest := s.finishedOrder[0]
+		s.finishedOrder[0] = ""
+		s.finishedOrder = s.finishedOrder[1:]
+		delete(s.commands, oldest)
+	}
 }
 
 func writeChunkSSE(w http.ResponseWriter, flusher http.Flusher, chunk rckube.DataPlaneChunk) {

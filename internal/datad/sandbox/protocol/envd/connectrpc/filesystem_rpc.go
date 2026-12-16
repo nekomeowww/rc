@@ -311,6 +311,23 @@ func (h *filesystemHandler) walkDepth(dir string, currentDepth, maxDepth int, ou
 	return nil
 }
 
+const maxWatcherEvents = 4096
+
+func appendWatcherEvent(events []*fspb.FilesystemEvent, ev *fspb.FilesystemEvent, limit int) []*fspb.FilesystemEvent {
+	if limit <= 0 {
+		limit = maxWatcherEvents
+	}
+
+	if len(events) >= limit {
+		copy(events, events[1:])
+		events[len(events)-1] = ev
+
+		return events
+	}
+
+	return append(events, ev)
+}
+
 func (s *Server) pumpWatcher(multiWriter *managedWatcher) {
 	defer close(multiWriter.done)
 
@@ -330,7 +347,7 @@ func (s *Server) pumpWatcher(multiWriter *managedWatcher) {
 
 			if pbEv := s.toFilesystemEvent(multiWriter.basePath, ev, multiWriter.includeEntry); pbEv != nil {
 				multiWriter.mu.Lock()
-				multiWriter.events = append(multiWriter.events, pbEv)
+				multiWriter.events = appendWatcherEvent(multiWriter.events, pbEv, maxWatcherEvents)
 				multiWriter.mu.Unlock()
 			}
 		case _, ok := <-multiWriter.watcher.Errors:

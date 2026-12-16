@@ -1,8 +1,11 @@
 # Performance & Benchmarks
 
-This page reports measured `rc` lifecycle timings with sample counts, spread (min-max, standard deviation, P50/P95), and controlled A/B percentage deltas. Use these numbers as a statistical baseline when you benchmark your own cluster.
+This page reports measured `rc` lifecycle timings with sample counts, spread (min–max, standard deviation, P50/P95), and controlled A/B percentage deltas.
 
-## Metric Definitions
+<details>
+<summary>Metric definitions and test environment controls</summary>
+
+### Metric Definitions
 
 - **Cold create**: Time from `Workspace` creation to `Ready=True`, including PVC provisioning, Pod scheduling, image mount, and `rc-kube` readiness (`rc_workspace_start_duration_seconds`, `rc_workspace_start_kind="cold"`).
 - **Warm resume**: Time from waking a `WarmSuspended` Workspace with an existing bound PVC to `Ready=True` (`rc_workspace_start_duration_seconds`, `rc_workspace_start_kind="resume"`).
@@ -10,7 +13,7 @@ This page reports measured `rc` lifecycle timings with sample counts, spread (mi
 - **Idle suspend**: Time from an idle or manual suspend trigger until the runtime Pod terminates while the PVC stays bound (`rc_workspace_suspend_duration_seconds`).
 - **S3 archive / restore**: Duration of the asynchronous S3 snapshot push Job or pre-start restore Job.
 
-## Test Controls
+### Test Controls
 
 - **Software**: Kubernetes `1.37`, `containerd` `2.3`, and `rc` `v0.52.2` with `ImageVolume` enabled.
 - **Image cache**: Runner, `rc-kube`, and helper images are pre-warmed on target nodes unless noted.
@@ -18,6 +21,8 @@ This page reports measured `rc` lifecycle timings with sample counts, spread (mi
 - **Kata CLH settings**: `docker.lazy: true`, `overhead_vcpus = 0`, `reclaim_guest_freed_memory = true`, `block_device_cache_direct = true`.
 
 Results vary with image cache hit rate, storage IOPS, object-store region latency, and node autoscaling.
+
+</details>
 
 ---
 
@@ -71,7 +76,16 @@ The gap between P50 (`6.72s`) and P95 (`19.17s`) reflects runtime mix (`gVisor` 
 
 ---
 
-## How to Measure Your Cluster
+## Tuning Levers
+
+1. **Pre-warm fresh creates with `WorkspaceWarmPool`**: Reduces fresh create latency by `> 85–90%` (`< 1s`). See [Warm Pools](../deployment/features/warm-pools.md).
+2. **Defer `dockerd` with `docker.lazy: true`**: Removes Docker daemon startup from the Kata CLH critical path. See [Runtimes & Isolation](../deployment/features/runtimes.md#1-kata-clh--lazy-docker-in-docker).
+3. **Run `gVisor` Kopia restores in native `runc` (`archiveRestoreMode: job`, `restoreParallel: 16`)**: Cuts restore time by `~55%` (`> 2×` faster). See [Storage & S3 Archival](../deployment/features/storage-and-archival.md#why-these-settings-matter).
+4. **Use raw `Block` (`virtio-blk`), `ext4-block`, and `block_device_cache_direct = true` on Kata CLH**: Eliminates `virtio-fs` metadata overhead and host/guest double page caching. See [Storage & S3 Archival](../deployment/features/storage-and-archival.md#filesystem-vs-block-virtio-blk-pvcs).
+5. **Increase Kata node density (`overhead_vcpus = 0`, `reclaim_guest_freed_memory = true`, `runtime.podLevelResources: true`)**: Reduces node autoscaling queues during concurrent wakes. See [Runtimes & Isolation](../deployment/features/runtimes.md#installing--tuning-kata-deploy-kata-clh-runtime-rs).
+
+<details>
+<summary>How to measure and reproduce on your own cluster</summary>
 
 1. Inspect `PodScheduled`, `Initialized`, and `Ready` timestamps on one Pod to isolate scheduling, CSI attach, and runtime boot:
 
@@ -82,10 +96,4 @@ The gap between P50 (`6.72s`) and P95 (`19.17s`) reflects runtime mix (`gVisor` 
 
 2. Query fleet P50 and P95 percentiles from Prometheus histograms `rc_workspace_start_duration_seconds_bucket` and `rc_workspace_suspend_duration_seconds_bucket`. See [Observability & Metrics](observability.md#ready-to-paste-promql-queries--alerting-ideas).
 
-## Tuning Levers
-
-1. **Pre-warm fresh creates with `WorkspaceWarmPool`**: Reduces fresh create latency by `> 85–90%` (`< 1s`). See [Warm Pools](../deployment/features/warm-pools.md).
-2. **Defer `dockerd` with `docker.lazy: true`**: Removes Docker daemon startup from the Kata CLH critical path. See [Runtimes & Isolation](../deployment/features/runtimes.md#1-kata-clh--lazy-docker-in-docker).
-3. **Run `gVisor` Kopia restores in native `runc` (`archiveRestoreMode: job`, `restoreParallel: 16`)**: Cuts restore time by `~55%` (`> 2×` faster). See [Storage & S3 Archival](../deployment/features/storage-and-archival.md#why-these-settings-matter).
-4. **Use raw `Block` (`virtio-blk`), `ext4-block`, and `block_device_cache_direct = true` on Kata CLH**: Eliminates `virtio-fs` metadata overhead and host/guest double page caching. See [Storage & S3 Archival](../deployment/features/storage-and-archival.md#filesystem-vs-block-virtio-blk-pvcs).
-5. **Increase Kata node density (`overhead_vcpus = 0`, `reclaim_guest_freed_memory = true`, `runtime.podLevelResources: true`)**: Reduces node autoscaling queues during concurrent wakes. See [Runtimes & Isolation](../deployment/features/runtimes.md#installing--tuning-kata-deploy-kata-clh-runtime-rs).
+</details>

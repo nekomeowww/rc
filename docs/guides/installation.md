@@ -1,33 +1,33 @@
 # Installation
 
-This guide covers cluster prerequisites, deploying the `rc` operator via Helm or Kustomize, running a post-install smoke test, installing `rcctl` and Agent Skills, building from source, and uninstalling.
+This guide explains cluster prerequisites, Helm and Kustomize installation, post-install smoke tests, `rcctl` and Agent Skills setup, source builds, and uninstallation.
 
-For atomic, composable deployment guides (runtimes, storage & S3 archival, Data Plane SPIFFE mTLS, warm pools & rollouts, and private registries), start with [Composable Deployment Guides](deployment/README.md).
+If you want to compose runtimes, storage and S3 archival, Data Plane SPIFFE mTLS, warm pools, rollouts, or private registries, start with [Composable Deployment Guides](deployment/README.md).
 
 ## Prerequisites & compatibility matrix
 
-See the full [Support Matrix](deployment/support-matrix.md) for OS, isolation runtime, and storage pairings. Every Linux cluster running `rc` `v0.52.2+` needs:
+See the [Support Matrix](deployment/support-matrix.md) for OS, isolation runtime, and storage pairings. Every Linux cluster running `rc` `v0.52.2+` requires:
 
-- **Kubernetes `>= 1.35` & `containerd >= 2.1`** (or CRI-O with `ImageVolume`) — `rc-kube`, `tini`, and `env-tools` are injected unconditionally via Kubernetes `ImageVolume` (KEP-4639); there is no `rc-kube-install` initContainer fallback.
-- **Kubernetes `>= 1.37`** (or `PodCertificateRequest` + `ClusterTrustBundle` feature gates) — Required only when combining **Kata microVMs** with **Data Plane SPIFFE mTLS** (`dataPlane.podCertificateSigner`), since host `spire-agent.sock` Unix sockets cannot cross `virtio-fs`.
-- **CSI `StorageClass` with `volumeBindingMode: Immediate` and PVC cloning** — Home storage must bind before the runtime Pod starts (`WaitForFirstConsumer` reports `StorageReady=False` / `WaitForFirstConsumerUnsupported`); CSI cloning (`dataSource`/`dataSourceRef`) backs `Worktree` and `WorkspaceEnvironment` clones.
-- **Raw `Block` PVCs (optional, recommended for Kata)** — A CSI driver supporting `volumeMode: Block` (TopoLVM, OpenEBS LVM, democratic-csi iSCSI) enables direct `virtio-blk` attachment and fast `ext4-block` S3 archiving.
-- **Linux Worktree hot-mount (default)** — Uses a privileged mount helper and `hostPath` bind mounts to attach Worktrees to a running Linux Workspace without restarting the Pod.
+- **Kubernetes `>= 1.35` and `containerd >= 2.1`** (or CRI-O with `ImageVolume`): `rc` injects `rc-kube`, `tini`, and `env-tools` unconditionally through Kubernetes `ImageVolume` (KEP-4639). There is no `rc-kube-install` initContainer fallback.
+- **Kubernetes `>= 1.37`** (or `PodCertificateRequest` and `ClusterTrustBundle` feature gates): Required only when you combine **Kata microVMs** with **Data Plane SPIFFE mTLS** (`dataPlane.podCertificateSigner`). Host `spire-agent.sock` Unix sockets cannot cross `virtio-fs`.
+- **CSI `StorageClass` with `volumeBindingMode: Immediate` and PVC cloning**: Home storage must bind before the runtime Pod starts. A `WaitForFirstConsumer` class reports `StorageReady=False` (`WaitForFirstConsumerUnsupported`). CSI cloning (`dataSource` or `dataSourceRef`) backs `Worktree` and `WorkspaceEnvironment` clones.
+- **Raw `Block` PVCs (optional, recommended for Kata)**: A CSI driver supporting `volumeMode: Block` (such as TopoLVM, OpenEBS LVM, or democratic-csi iSCSI) enables direct `virtio-blk` attachment and fast `ext4-block` S3 archiving.
+- **Linux Worktree hot-mount (default)**: Uses a privileged mount helper and `hostPath` bind mounts to attach Worktrees to a running Linux Workspace without restarting the Pod.
 
 > [!NOTE]
-> The default `local-path` StorageClass in a standard Kind cluster does not support PVC cloning and uses `WaitForFirstConsumer`. Use `make setup-kind` (see [Try locally with Kind](#try-locally-with-kind)) for local development.
+> The default `local-path` StorageClass in a standard Kind cluster does not support PVC cloning and uses `WaitForFirstConsumer`. For local development, run `make setup-kind` (see [Try locally with Kind](#try-locally-with-kind)).
 
-## Option 1: Helm (Recommended, OOTB)
+## Option 1: Helm (Recommended)
 
-The `charts/rc` Helm chart installs the `rc` CRDs, RBAC, `rc-controller-manager`, `rc-manager-config`, and optional Data Plane Gateway, and ships three out-of-the-box (OOTB) preset value files:
+The `charts/rc` Helm chart installs the `rc` CRDs, RBAC, `rc-controller-manager`, `rc-manager-config`, and optional Data Plane Gateway. It includes three preset value files:
 
-- **`charts/rc/examples/values-kind.yaml`** — Local Kind / single-node dev (`csi-hostpath-sc`, lightweight controller resources, no S3 archive).
-- **`charts/rc/examples/values-baremetal-kata.yaml`** — Bare-metal / homelab (`kubeadm` + iSCSI/TopoLVM + Kata CLH): raw `Block` home & Docker PVCs, `docker.lazy: true`, `runtime.podLevelResources: true`, no `lxcfsDir`.
-- **`charts/rc/examples/values-eks-production.yaml`** — Managed Cloud / AWS EKS: Karpenter + Kata CLH + gVisor rollouts, `ext4-block` + Kopia S3 archiving, `PodCertificateRequest` SPIFFE mTLS.
+- **`charts/rc/examples/values-kind.yaml`**: Local Kind or single-node dev (`csi-hostpath-sc`, lightweight controller resources, no S3 archive).
+- **`charts/rc/examples/values-baremetal-kata.yaml`**: Bare-metal or homelab (`kubeadm`, iSCSI or TopoLVM, and Kata CLH) with raw `Block` home and Docker PVCs, `docker.lazy: true`, `runtime.podLevelResources: true`, and no `lxcfsDir`.
+- **`charts/rc/examples/values-eks-production.yaml`**: Managed cloud or AWS EKS with Karpenter, Kata CLH and gVisor rollouts, `ext4-block` and Kopia S3 archiving, and `PodCertificateRequest` SPIFFE mTLS.
 
 ### 1. CRD lifecycle (`crds.enabled` & `crds.keep`)
 
-The released OCI Helm chart (`oci://ghcr.io/nekomeowww/rc/charts/rc`) embeds generated CRDs from `config/crd/bases/` at release time and manages them with `crds.enabled: true` and `crds.keep: true` (`helm.sh/resource-policy: keep`) by default, so `helm upgrade --install` installs and upgrades CRDs safely while `helm uninstall` never cascade-deletes existing Workspaces.
+The published OCI Helm chart (`oci://ghcr.io/nekomeowww/rc/charts/rc`) embeds generated CRDs from `config/crd/bases/`. By default, it sets `crds.enabled: true` and `crds.keep: true` (`helm.sh/resource-policy: keep`). `helm upgrade --install` installs and upgrades CRDs safely, and `helm uninstall` never cascade-deletes existing Workspaces.
 
 If you manage CRDs out-of-band (for example with GitOps or a local chart checkout), pass `--set crds.enabled=false` and apply `config/crd/bases/` with server-side apply:
 
@@ -39,7 +39,7 @@ See [Helm CRD lifecycle](deployment/features/registries-and-upgrades.md#helm-crd
 
 ### 2. Install or upgrade the release
 
-Install the OCI Helm chart with your composed values file (see [Composable Deployment Guides](deployment/README.md)) or one of the OOTB reference bundles from `charts/rc/examples/`:
+Install the OCI Helm chart with your composed values file (see [Composable Deployment Guides](deployment/README.md)) or a preset from `charts/rc/examples/`:
 
 ```sh
 # Install from the published OCI chart with your composed values
@@ -53,7 +53,7 @@ helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
   -f charts/rc/examples/values-kind.yaml
 ```
 
-Wait for the controller to become Ready:
+Wait for the controller Deployment to become Ready:
 
 ```sh
 kubectl rollout status deployment/rc-controller-manager -n rc-system
@@ -83,7 +83,7 @@ rcctl -n development workspace delete smoke
 <details>
 <summary>Install or customize without Helm (Kustomize / release <code>install.yaml</code>)</summary>
 
-For clusters managed without Helm, install the published release bundle directly, or customize `config/default` with Kustomize.
+If you manage clusters without Helm, install the published release manifest directly or customize `config/default` with Kustomize.
 
 ### Release manifest (`install.yaml`)
 
@@ -92,11 +92,11 @@ kubectl apply --server-side -f https://github.com/nekomeowww/rc/releases/latest/
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
-(To pin a specific release, replace `latest/download` with `download/v<version>`.)
+To pin a specific release, replace `latest/download` with `download/v<version>`.
 
 ### Custom Kustomize overlay + `rc-manager-config`
 
-To manage cluster-level settings declaratively with Kustomize, apply `config/default` together with a `rc-manager-config` ConfigMap in `rc-system` (see [`config/manager/manager_config.example.yaml`](../../config/manager/manager_config.example.yaml) for the full `config.rc.ayaka.io/v1alpha1` schema):
+To manage cluster-level settings declaratively with Kustomize, apply `config/default` together with a `rc-manager-config` ConfigMap in `rc-system`. See [`config/manager/manager_config.example.yaml`](../../config/manager/manager_config.example.yaml) for the full `config.rc.ayaka.io/v1alpha1` schema:
 
 ```sh
 kubectl apply --server-side -k config/default
@@ -105,21 +105,21 @@ kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
 > [!IMPORTANT]
-> Configuration precedence is `defaults < ConfigMap < explicit CLI flags / legacy env vars`. When managing settings through `rc-manager-config`, remove conflicting `--runner-image`, `--rc-kube-image`, `--env-tools-image`, or `--lxcfs-dir` arguments from the controller Deployment so ConfigMap hot-reloads take effect without restarts.
+> Configuration precedence is `defaults < ConfigMap < explicit CLI flags / legacy env vars`. When you manage settings through `rc-manager-config`, remove conflicting `--runner-image`, `--rc-kube-image`, `--env-tools-image`, or `--lxcfs-dir` arguments from the controller Deployment so ConfigMap hot-reloads take effect without restarts.
 
 ## Published container images
 
 Each stable release publishes matching versions of these public images under `ghcr.io/nekomeowww/rc/`:
 
-- **`controller`** (`linux/amd64`, `linux/arm64`) — Kubernetes controller manager and `data-plane-gateway` binary.
-- **`rc-kube`** (`linux/amd64`, `linux/arm64`) — Injected Linux process supervisor and `tini` (mounted via `ImageVolume`).
-- **`env-tools`** (`linux/amd64`, `linux/arm64`) — Read-only build tools (`pixi`, `proto`, `mise`, CA bundle) mounted via `ImageVolume` at `/opt/rc/env-tools`.
-- **`block-archive`** (`linux/amd64`, `linux/arm64`) — `partclone.ext4` + `zstd` block archiver/restorer for raw `Block` PVCs (`ext4-block` format).
-- **`runner`** (`linux/amd64`, `linux/arm64`) — Default Linux Workspace runner.
-- **`runner-wayland`** (`linux/amd64`) — Headless Wayland GUI + Computer Use Linux runner.
-- **`runner-windows`** (`windows/amd64`) — Experimental Windows Workspace runner (select via `spec.image` or `runtime.windowsRunnerImage`).
+- **`controller`** (`linux/amd64`, `linux/arm64`): Kubernetes controller manager and `data-plane-gateway` binary.
+- **`rc-kube`** (`linux/amd64`, `linux/arm64`): Injected Linux process supervisor and `tini` (mounted via `ImageVolume`).
+- **`env-tools`** (`linux/amd64`, `linux/arm64`): Read-only build tools (`pixi`, `proto`, `mise`, CA bundle) mounted via `ImageVolume` at `/opt/rc/env-tools`.
+- **`block-archive`** (`linux/amd64`, `linux/arm64`): `partclone.ext4` and `zstd` block archiver and restorer for raw `Block` PVCs (`ext4-block` format).
+- **`runner`** (`linux/amd64`, `linux/arm64`): Default Linux Workspace runner.
+- **`runner-wayland`** (`linux/amd64`): Headless Wayland GUI and Computer Use Linux runner.
+- **`runner-windows`** (`windows/amd64`): Experimental Windows Workspace runner (selected via `spec.image` or `runtime.windowsRunnerImage`).
 
-Releases also publish derived CLI images under the same namespace (`openai-codex-cli`, `claude-code`, and `agy` for Linux `amd64`/`arm64`, and `openai-codex-cli-windows` for Windows `amd64`) tagged with `rc-<rc-version>`, `<tool-version>-rc.<rc-version>`, and `latest`.
+Releases also publish derived CLI images under the same namespace (`openai-codex-cli`, `claude-code`, and `agy` for Linux `amd64`/`arm64`, and `openai-codex-cli-windows` for Windows `amd64`). Each image carries `rc-<rc-version>`, `<tool-version>-rc.<rc-version>`, and `latest` tags.
 
 If your cluster pulls through a private registry or air-gapped mirror (such as AWS ECR), see the [Private registry mirroring checklist](deployment/features/registries-and-upgrades.md#private-registry-mirroring-all-9-images) for all 9 runtime and helper images.
 
@@ -133,7 +133,7 @@ If your cluster pulls through a private registry or air-gapped mirror (such as A
 brew install --cask nekomeowww/rc/rcctl
 ```
 
-Homebrew adds the `nekomeowww/rc` tap automatically when using the fully qualified cask name. Each stable `rc` release updates the cask.
+Homebrew adds the `nekomeowww/rc` tap automatically when you pass the full cask name. Each stable `rc` release updates the cask.
 
 ### Release binaries or Go
 
@@ -153,7 +153,7 @@ rcctl --context kind-rc-dev -n development repo list
 
 ## Install Agent Skills
 
-`rc` ships reusable skills for coding agents, installed through the [Skills CLI](https://www.skills.sh/docs). The CLI prompts you to select the skills that fit your workflow:
+`rc` provides reusable skills for coding agents through the [Skills CLI](https://www.skills.sh/docs). The CLI prompts you to select the skills that match your workflow:
 
 ```sh
 pnpm dlx skills add nekomeowww/rc
@@ -169,7 +169,7 @@ Keep account mappings, private endpoints, and credential caches on the access de
 
 ## Try locally with Kind
 
-For a disposable local cluster on macOS or Linux, install Docker and [Kind](https://kind.sigs.k8s.io/), then create a single-node cluster with the SIG Storage `csi-driver-host-path` driver:
+To create a disposable local cluster on macOS or Linux, install Docker and [Kind](https://kind.sigs.k8s.io/). Then create a single-node cluster with the SIG Storage `csi-driver-host-path` driver:
 
 ```sh
 git clone https://github.com/nekomeowww/rc.git
@@ -179,9 +179,9 @@ kubectl config use-context kind-rc-dev
 kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-`make setup-kind` installs a pinned `csi-driver-host-path` release and creates the `csi-hostpath-sc` StorageClass. Volumes live inside the Kind node, cloning performs a full file copy, and all data is lost when the cluster or driver Pod is recreated. Do not use it for production data.
+`make setup-kind` installs a pinned `csi-driver-host-path` release and creates the `csi-hostpath-sc` StorageClass. Volumes live inside the Kind node, cloning performs a full file copy, and recreating the cluster or driver Pod deletes all data. Do not use it for production data.
 
-See [Composable Deployment Guides](deployment/README.md) to compose a production configuration or start from `charts/rc/examples/values-kind.yaml`.
+See [Composable Deployment Guides](deployment/README.md) to compose a production configuration, or start from `charts/rc/examples/values-kind.yaml`.
 
 ## Deploy a development build
 
@@ -212,20 +212,20 @@ kubectl apply --server-side -f dist/install.yaml
 
 ## Uninstall
 
-Delete `rc` custom resources first if their persistent volumes are no longer needed, then remove the operator and CRDs.
+If persistent volumes are no longer needed, delete `rc` custom resources first. Then remove the operator and CRDs.
 
-If installed via Helm:
+If you installed `rc` with Helm:
 
 ```sh
 helm uninstall rc -n rc-system
 kubectl delete -f config/crd/bases/
 ```
 
-If installed via Kustomize / release manifest:
+If you installed `rc` with Kustomize or the release manifest:
 
 ```sh
 kubectl delete -f https://github.com/nekomeowww/rc/releases/latest/download/install.yaml
 ```
 
 > [!WARNING]
-> Removing the CRDs deletes all `rc` custom resources in the cluster. Review your `StorageClass` reclaim policy and S3 archive retention before uninstalling a production deployment.
+> Removing the CRDs deletes all `rc` custom resources in the cluster. Review your `StorageClass` reclaim policy and S3 archive retention before you uninstall a production deployment.

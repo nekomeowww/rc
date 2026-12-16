@@ -1,6 +1,6 @@
 # Observability & Metrics
 
-`rc` exposes two complementary telemetry surfaces:
+`rc` exposes two telemetry surfaces:
 
 1. **Controller-runtime Prometheus endpoint** (`:8443/metrics`) on `rc-controller-manager` for `controller_runtime_*`, `workqueue_*`, and process metrics.
 2. **OpenTelemetry SDK (`OTEL_*`)** on `rc-controller-manager` and `rc-data-plane-gateway` for domain metrics (`rc.workspace.*`, `rc.manager.*`, `rc.datad.*`), distributed traces, and Go runtime metrics.
@@ -9,9 +9,9 @@
 
 ## Metrics Endpoint & `ServiceMonitor`
 
-`rc-controller-manager` serves Prometheus metrics when `--metrics-bind-address` is non-zero (default `0` in the binary; `:8443` HTTPS with Kubernetes ServiceAccount authn/authz when enabled via Helm or Kustomize).
+`rc-controller-manager` serves Prometheus metrics when `--metrics-bind-address` is non-zero. The binary defaults to `0`. Helm and Kustomize enable `:8443` HTTPS with Kubernetes ServiceAccount authentication and authorization.
 
-Enable the endpoint and Prometheus Operator `ServiceMonitor` in Helm values:
+Enable the endpoint and Prometheus Operator `ServiceMonitor` in your Helm values:
 
 ```yaml
 metrics:
@@ -20,15 +20,15 @@ metrics:
     enabled: true
 ```
 
-For Kustomize deployments, enable `config/default/manager_metrics_patch.yaml` (`--metrics-bind-address=:8443`) and `config/prometheus/monitor.yaml` (with `config/prometheus/monitor_tls_patch.yaml` when using cert-manager).
+If you deploy with Kustomize, enable `config/default/manager_metrics_patch.yaml` (`--metrics-bind-address=:8443`) and `config/prometheus/monitor.yaml`. If you use cert-manager, also include `config/prometheus/monitor_tls_patch.yaml`.
 
 ---
 
 ## OpenTelemetry (`OTEL_EXPORTER_OTLP_*`)
 
-`rc-controller-manager` and `rc-data-plane-gateway` initialize OpenTelemetry via `autoexport` whenever `OTEL_EXPORTER_OTLP_ENDPOINT` (or a signal-specific `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, or `OTEL_METRICS_EXPORTER` / `OTEL_TRACES_EXPORTER`) is set and `OTEL_SDK_DISABLED` is not `true`.
+`rc-controller-manager` and `rc-data-plane-gateway` initialize OpenTelemetry through `autoexport` when `OTEL_SDK_DISABLED` is not `true` and you set `OTEL_EXPORTER_OTLP_ENDPOINT`, a signal-specific endpoint (`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`), or an exporter variable (`OTEL_METRICS_EXPORTER` or `OTEL_TRACES_EXPORTER`).
 
-Configure OTLP export on `rc-controller-manager` via Helm `extraEnv` (or `extraEnvFrom` for secret headers):
+Configure OTLP export on `rc-controller-manager` with Helm `extraEnv` (or `extraEnvFrom` for secret headers):
 
 ```yaml
 extraEnv:
@@ -41,13 +41,13 @@ extraEnv:
 ```
 
 > [!NOTE]
-> When scraped via an OpenTelemetry Collector Prometheus exporter or ingested into a Prometheus-compatible backend via OTLP, dot-separated OTel metric and attribute names translate to underscores, monotonic counters gain `_total`, and unit `s` histograms gain `_seconds_{bucket,sum,count}` (for example, `rc.workspace.start.duration` becomes `rc_workspace_start_duration_seconds_bucket`).
+> When an OpenTelemetry Collector Prometheus exporter scrapes metrics, or when a Prometheus-compatible backend ingests OTLP, dot-separated metric and attribute names change to underscores. Monotonic counters gain `_total`, and histograms with unit `s` gain `_seconds_{bucket,sum,count}` (for example, `rc.workspace.start.duration` becomes `rc_workspace_start_duration_seconds_bucket`).
 
 ---
 
 ## Key Metrics
 
-All metric names and attributes below are emitted by `internal/metrics/` and `internal/managerconfig/`. All attributes are strictly low-cardinality (never workspace names or namespaces).
+`internal/metrics/` and `internal/managerconfig/` emit all metrics and attributes listed below. Every attribute stays low-cardinality and never includes workspace names or namespaces.
 
 ### Workspace Lifecycle & Capacity (`rc-controller-manager`)
 
@@ -56,8 +56,8 @@ All metric names and attributes below are emitted by `internal/metrics/` and `in
 | `rc.workspace.count` | ObservableGauge (`{workspace}`) | `rc.workspace.phase` (`pending`, `starting`, `running`, `suspending`, `suspended`, `degraded`, `deleting`, `unknown`), `rc.workspace.mode` (`dedicated`, `shared`) |
 | `rc.workspace.starts` | Counter (`{start}`) | `rc.workspace.start.kind` (`cold`, `resume`), `rc.workspace.outcome` (`success`, `failure`), `error.type` *(on failure: `admission_rejected`, `initialization_failed`, `runtime_terminal`, `runtime_pod_conflict`, `storage_error`)* |
 | `rc.workspace.start.duration` | Histogram (`s`) | `rc.workspace.start.kind`, `rc.workspace.outcome`, `error.type` *(buckets `0.5s`–`300s`)* |
-| `rc.workspace.suspend.duration` | Histogram (`s`) | `rc.workspace.suspend.trigger` (`manual`, `idle`, `max_run_duration`; buckets `0.5s`–`120s`) |
-| `rc.workspace.state.duration` | Histogram (`s`) | `rc.workspace.state` (`active`, `suspended`; buckets `60s`–`86400s`) |
+| `rc.workspace.suspend.duration` | Histogram (`s`) | `rc.workspace.suspend.trigger` (`manual`, `idle`, `max_run_duration`, buckets `0.5s`–`120s`) |
+| `rc.workspace.state.duration` | Histogram (`s`) | `rc.workspace.state` (`active`, `suspended`, buckets `60s`–`86400s`) |
 | `rc.workspace.resource.cpu.{limit,request}` | ObservableGauge (`{core}`) | `rc.workspace.phase`, `rc.workspace.mode` |
 | `rc.workspace.resource.memory.{limit,request}` | ObservableGauge (`By`) | `rc.workspace.phase`, `rc.workspace.mode` |
 | `rc.workspace.resource.storage.limit` | ObservableGauge (`By`) | `rc.workspace.phase`, `rc.workspace.mode` |
@@ -69,7 +69,7 @@ All metric names and attributes below are emitted by `internal/metrics/` and `in
 | OTel Metric Name | Type | Key Attributes |
 | --- | --- | --- |
 | `rc.manager.config.reloads` | Counter | `result` (`success`, `error`) |
-| `rc.manager.config.last_reload_success` / `generation` | Gauge | *(none — `1` = last reload succeeded, `0` = failed)* |
+| `rc.manager.config.last_reload_success` / `generation` | Gauge | *(none: `1` = last reload succeeded, `0` = failed)* |
 | `rc.manager.rollout.evaluations` | Counter | `flag`, `rule`, `variant` |
 
 ### Data Plane Gateway (`rc-data-plane-gateway`)
@@ -111,7 +111,7 @@ sum(rate(controller_runtime_reconcile_errors_total{controller="workspace"}[5m]))
 | Alert Idea | Trigger Condition | Action |
 | --- | --- | --- |
 | **Low Workspace Start Success Rate** | Start success rate `< 0.95` for `10m` | Group `rc_workspace_starts_total{rc_workspace_outcome="failure"}` by `error_type` and run `rcctl doctor`. |
-| **Elevated Cold / Resume Latency** | P95 `rc_workspace_start_duration_seconds_bucket` exceeds your cluster envelope for `15m` | Check node provisioning, image cache hits, and [Performance & Tuning](performance.md). |
-| **Storage / Archive Failure Spike** | `error_type="storage_error"` rate `> 0.05` or `controller_runtime_reconcile_errors_total{controller="workspace"}` sustained for `10m` | Inspect `status.storageArchive.state=Failed` Workspaces, S3 credentials, and Kopia/ext4-block Job logs. |
-| **Manager Config Reload Failed** | `rc_manager_config_last_reload_success == 0` for `5m` | Check `ConfigReloadFailed` events on `rc-manager-config`; active config remains on the previous valid generation. |
-| **Gateway 5xx / Upstream Errors** | `rate(rc_datad_requests_total{rc_datad_status="5xx"}[5m]) > 0` or `rc_datad_outcome="upstream_error"` | Verify SPIFFE SVIDs and `rc-data-plane-gateway` reachability — see [Sandbox Gateway](sandbox-gateway.md#troubleshooting). |
+| **Elevated Cold / Resume Latency** | P95 `rc_workspace_start_duration_seconds_bucket` exceeds your cluster baseline for `15m` | Check node provisioning, image cache hits, and [Performance & Tuning](performance.md). |
+| **Storage / Archive Failure Spike** | `error_type="storage_error"` rate `> 0.05` or `controller_runtime_reconcile_errors_total{controller="workspace"}` sustained for `10m` | Inspect `status.storageArchive.state=Failed` Workspaces, S3 credentials, and Kopia or `ext4-block` Job logs. |
+| **Manager Config Reload Failed** | `rc_manager_config_last_reload_success == 0` for `5m` | Check `ConfigReloadFailed` events on `rc-manager-config`. The active config stays on the previous valid generation. |
+| **Gateway 5xx / Upstream Errors** | `rate(rc_datad_requests_total{rc_datad_status="5xx"}[5m]) > 0` or `rc_datad_outcome="upstream_error"` | Verify SPIFFE SVIDs and `rc-data-plane-gateway` reachability. See [Sandbox Gateway](sandbox-gateway.md#troubleshooting). |

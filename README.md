@@ -46,7 +46,7 @@
 | --- | --- |
 | **A developer using `rcctl`** | [Getting started with `rcctl`](#getting-started-with-rcctl) · [Agent Skills](#agent-skills) · [Using `rcctl`](docs/guides/rcctl.md) · [Workspace Environments](docs/guides/environments.md) |
 | **A platform engineer or SDK user** building agent sandboxes with `e2b` / `opensandbox` | [Use with sandbox SDKs](#use-with-sandbox-sdks-e2b-opensandbox-etc) · [Data Plane guide](docs/guides/data-plane.md) |
-| **A cluster operator or Kubernetes developer** | [Deploy](#deploy) · [Operations & custom images](docs/guides/operations.md) · [Doctor](docs/doctor.md) |
+| **A cluster operator or Kubernetes developer** | [Deploy](#deploy) · [Cluster deployment recipes](docs/guides/cluster-recipes.md) · [Operations & custom images](docs/guides/operations.md) · [Doctor](docs/doctor.md) |
 
 ## How it works
 
@@ -175,22 +175,33 @@ See [Workspace Environments](docs/guides/environments.md) for end-to-end walkthr
 
 ## Deploy
 
-`rc` requires a Kubernetes `StorageClass` that supports **CSI volume cloning** and **`Immediate` volume binding** (not `WaitForFirstConsumer`).
+`rc` (`v0.52.2+`) requires Kubernetes `>= 1.35` (`containerd >= 2.1` for `ImageVolume`), plus a `StorageClass` that supports **CSI volume cloning** and **`Immediate` volume binding** (not `WaitForFirstConsumer`).
 
-### Operator
+### Operator (Helm — Recommended, OOTB)
 
-Install the latest released controller, CRDs, and RBAC into the current Kubernetes context:
+Install CRDs and deploy `rc` with the `charts/rc` Helm chart and an out-of-the-box preset (`values-kind.yaml`, `values-baremetal-kata.yaml`, or `values-eks-production.yaml`):
 
 ```sh
-kubectl apply -f https://github.com/nekomeowww/rc/releases/latest/download/install.yaml
+kubectl apply --server-side -f charts/rc/crds/
+helm upgrade --install rc charts/rc \
+  --namespace rc-system --create-namespace \
+  -f charts/rc/values-kind.yaml
+kubectl rollout status deployment/rc-controller-manager -n rc-system
+```
+
+Or install the standalone Kustomize release manifest directly:
+
+```sh
+kubectl apply --server-side -f https://github.com/nekomeowww/rc/releases/latest/download/install.yaml
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
 Each stable release publishes matching images under `ghcr.io/nekomeowww/rc/`:
 
 - `controller` — Kubernetes controller manager and `data-plane-gateway`
-- `rc-kube` — injected Linux process supervisor and `tini`
+- `rc-kube` — injected Linux process supervisor and `tini` (mounted via `ImageVolume`)
 - `env-tools` — read-only build tools (`pixi`, `proto`, `mise`, CA bundle) mounted at `/opt/rc/env-tools` on Linux
+- `block-archive` — `partclone.ext4` + `zstd` block archiver/restorer for raw `Block` PVCs
 - `runner` — default Linux Workspace runner
 - `runner-wayland` — headless Wayland GUI + AUV Computer Use runner
 - `runner-windows` — experimental Windows runner
@@ -232,7 +243,7 @@ kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f
 
 </details>
 
-See [Installation](docs/guides/installation.md) for development builds, registry mirrors, and uninstall instructions, and [Operations & custom images](docs/guides/operations.md) for image upgrades and custom Linux images.
+See [Installation](docs/guides/installation.md) for the compatibility matrix, Helm presets, development builds, and uninstall instructions; [Cluster deployment recipes](docs/guides/cluster-recipes.md) for Kind, bare-metal Kata CLH, and AWS EKS playbooks; and [Operations & custom images](docs/guides/operations.md) for `rc-manager-config`, tuning, and upgrades.
 
 ## Use with sandbox SDKs (`e2b`, `opensandbox`, etc.)
 
@@ -354,7 +365,7 @@ Browse the full index in [docs/README.md](docs/README.md):
 
 - **Users**: [Installation](docs/guides/installation.md) · [Using `rcctl`](docs/guides/rcctl.md) · [Workspace Environments](docs/guides/environments.md) · [GUI applications](docs/guides/run-gui-applications.md) · [Doctor](docs/doctor.md)
 - **Platform engineers & SDKs**: [Workspace Data Plane (`execd` & `envd`)](docs/guides/data-plane.md) · [Workspace lifetimes (ADR 0007)](docs/adr/0007-workspace-lifetimes.md) · [Terms and concepts](docs/TERMS_AND_CONCEPTS.md)
-- **Operators**: [Operations & custom images](docs/guides/operations.md) · [LXCFS](docs/guides/lxcfs.md) · [Windows](docs/guides/windows-workspaces.md) · [macOS](docs/guides/darwin-workspaces.md) · [Experimental Windows 11 worker](docs/guides/experimental-windows-11-worker.md)
+- **Operators**: [Cluster deployment recipes](docs/guides/cluster-recipes.md) · [Operations & custom images](docs/guides/operations.md) · [LXCFS](docs/guides/lxcfs.md) · [Windows](docs/guides/windows-workspaces.md) · [macOS](docs/guides/darwin-workspaces.md) · [Experimental Windows 11 worker](docs/guides/experimental-windows-11-worker.md)
 - **Architecture**: [ADRs (`docs/adr/`)](docs/adr/) · [Design specs (`docs/design/`)](docs/design/)
 
 ## Contributing

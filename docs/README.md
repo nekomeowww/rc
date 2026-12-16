@@ -27,8 +27,9 @@ Build an agent sandbox platform on top of Kubernetes using `rc`'s CRDs and opt-i
 
 Deploy, secure, upgrade, and operate `rc` across Linux, Windows, and macOS worker nodes.
 
-- [Installation & cluster prerequisites](guides/installation.md) — CSI PVC cloning requirements, published container images, release manifests, and uninstall.
-- [Operations & custom images](guides/operations.md) — image upgrades, `rc-kube` / `tini` injection, custom Linux images, scheduling & Pod metadata, and API migrations.
+- [Installation & cluster prerequisites](guides/installation.md) — Kubernetes `>= 1.35` / `ImageVolume` compatibility matrix, Helm (`charts/rc`) and Kustomize deployment, published container images, and uninstall.
+- [Cluster deployment recipes](guides/cluster-recipes.md) — end-to-end OOTB playbooks for local Kind, bare-metal `kubeadm` + Kata CLH, and production AWS EKS (Karpenter, Kata/gVisor, TopoLVM, S3 archiving, `PodCertificateRequest`).
+- [Operations & custom images](guides/operations.md) — `rc-manager-config` reference, performance tuning and production pitfalls, upgrade/rollback runbook, `ImageVolume` `rc-kube` injection, custom Linux images, and scheduling.
 - [LXCFS for Linux Workspaces](guides/lxcfs.md) — expose container-scoped CPU, memory, uptime, and load metrics inside Linux Workspaces.
 - [Windows Workspaces](guides/windows-workspaces.md) — run `spec.os: windows` Workspaces with ConPTY and Job Objects.
 - [Experimental Windows 11 worker node](guides/experimental-windows-11-worker.md) — attach a Windows 11 worker to a Kubernetes cluster.

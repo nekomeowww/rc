@@ -13,9 +13,9 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/utils/clock"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -91,7 +91,6 @@ fi
 rmdir "$HOT_VISIBLE" 2>/dev/null || :
 rmdir "$HOT_ROOT" 2>/dev/null || :
 `
-
 
 // hotMountBackoff tracks consecutive exits per hot mount so a helper that exits
 // once (for example after a node reboot) remounts immediately, while a helper

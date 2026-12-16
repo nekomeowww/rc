@@ -63,8 +63,12 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and Cust
 	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd webhook paths="./..." output:crd:artifacts:config=config/crd/bases
 
 .PHONY: sync-helm-crds
-sync-helm-crds: ## Sync generated CRDs from config/crd/bases/ into charts/rc/crds/.
+sync-helm-crds: ## Sync generated CRDs from config/crd/bases/ into charts/rc/files/crds/.
 	./hack/sync-helm-crds.sh
+
+.PHONY: sync-helm-deps
+sync-helm-deps: ## Download optional community Helm subchart dependencies into charts/rc/charts/.
+	helm dependency build charts/rc
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.

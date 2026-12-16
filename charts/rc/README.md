@@ -51,8 +51,25 @@ Three ready-to-use overlay files live under `charts/rc/examples/`:
 | Preset | File | Target Environment |
 | --- | --- | --- |
 | Local Kind | `charts/rc/examples/values-kind.yaml` | Local Kind / single-node dev; zero cloud dependencies, minimal CPU/memory |
-| Bare-Metal Kata | `charts/rc/examples/values-baremetal-kata.yaml` | Homelab / bare metal with `kata-clh-runtime-rs`, raw `Block` PVCs, lazy DinD, `podLevelResources: true` |
+| Bare-Metal Kata | `charts/rc/examples/values-baremetal-kata.yaml` | Homelab / bare metal with externally managed `kata-clh-runtime-rs`, raw `Block` PVCs, lazy DinD, `podLevelResources: true` |
+| Bare-Metal Full Stack | `charts/rc/examples/values-baremetal-full-stack.yaml` | Single-release umbrella enabling NFD, `kata-deploy`, `spire-crds` + `spire`, `ClusterSPIFFEID`s, SPIRE PCR signer, and optional CSI drivers |
 | EKS Production | `charts/rc/examples/values-eks-production.yaml` | AWS EKS with private ECR mirror placeholders, Kata + gVisor, `topolvm-thin`, S3 archiving (Kata `ext4-block` / gVisor `kopia` + `job` restore), bounded Kopia, `PodCertificate` SPIFFE mTLS, and OTLP telemetry |
+
+## Optional Infrastructure Subcharts
+
+All optional community subcharts declared in `Chart.yaml` are **disabled by default** (`enabled: false`) so `helm install rc` stays lightweight on clusters that manage prerequisites externally. Enable any combination to install and upgrade them alongside `rc` in one Helm release:
+
+| Subchart | Toggle | Purpose |
+| --- | --- | --- |
+| `node-feature-discovery` | `node-feature-discovery.enabled` | Labels nodes with `feature.node.kubernetes.io/kvm=true` and hardware capabilities |
+| `kata-deploy` | `kata-deploy.enabled` | Installs `kata-clh-runtime-rs` on KVM nodes with `rc`-tuned Cloud Hypervisor drop-in defaults |
+| `spire-crds` | `spire-crds.enabled` | Installs SPIRE CRDs (`ClusterSPIFFEID`, `ClusterStaticEntry`, `ClusterFederatedTrustDomain`) |
+| `spire` | `spire.enabled` | Installs SPIRE Server, Controller Manager, Agent, and `csi.spiffe.io`; automatically renders `rc` `ClusterSPIFFEID` entries when `dataPlaneGateway.enabled=true` |
+| `topolvm` | `topolvm.enabled` | Node-local NVMe raw `Block` CSI driver with CSI volume cloning |
+| `tns-csi-driver` | `tns-csi-driver.enabled` | TrueNAS iSCSI/NVMe-oF raw `Block` CSI driver with CSI cloning and snapshots |
+| `csi-driver-nfs` | `csi-driver-nfs.enabled` | Shared NFS filesystem CSI driver |
+
+When installing from a local Git checkout with subcharts enabled, run `make sync-helm-deps` (or `helm dependency build charts/rc`) before `helm install` / `helm upgrade`. Released OCI chart packages bundle the subchart dependencies automatically.
 
 Install with any preset:
 

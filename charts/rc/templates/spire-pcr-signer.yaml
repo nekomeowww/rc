@@ -1,0 +1,165 @@
+{{- if and .Values.dataPlaneGateway.enabled (eq .Values.dataPlaneGateway.spiffe.mode "podCertificate") .Values.dataPlaneGateway.spiffe.pcrSigner.enabled }}
+{{- $signer := .Values.dataPlaneGateway.spiffe.pcrSigner }}
+{{- $signerName := required "dataPlaneGateway.spiffe.podCertificateSigner is required when dataPlaneGateway.spiffe.pcrSigner.enabled is true" .Values.dataPlaneGateway.spiffe.podCertificateSigner }}
+{{- $trustDomain := required "dataPlaneGateway.spiffe.trustDomain is required when dataPlaneGateway.spiffe.pcrSigner.enabled is true" .Values.dataPlaneGateway.spiffe.trustDomain }}
+{{- $imageRepo := required "dataPlaneGateway.spiffe.pcrSigner.image.repository is required when dataPlaneGateway.spiffe.pcrSigner.enabled is true" $signer.image.repository }}
+{{- $spireServerAddr := $signer.spireServerAddress }}
+{{- if not $spireServerAddr }}
+{{- if .Values.spire.enabled }}
+{{- $spireServerAddr = printf "%s-server.%s.svc.cluster.local:443" .Release.Name .Release.Namespace }}
+{{- else }}
+{{- $spireServerAddr = "spire-server.spire-system.svc.cluster.local:443" }}
+{{- end }}
+{{- end }}
+{{- $className := $signer.className }}
+{{- if and (not $className) .Values.spire.enabled }}
+{{- $className = printf "%s-%s" .Release.Namespace .Release.Name }}
+{{- end }}
+{{- $name := printf "%s-spire-pcr-signer" (include "rc.fullname" .) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: spire-pcr-signer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: spire-pcr-signer
+rules:
+  - apiGroups: ["certificates.k8s.io"]
+    resources: ["podcertificaterequests"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["certificates.k8s.io"]
+    resources: ["podcertificaterequests/status"]
+    verbs: ["update"]
+  - apiGroups: ["certificates.k8s.io"]
+    resources: ["clustertrustbundles"]
+    verbs: ["get", "list", "watch", "create", "update"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+  - apiGroups: ["certificates.k8s.io"]
+    resources: ["signers"]
+    resourceNames:
+      - {{ $signerName | quote }}
+    verbs: ["sign", "attest"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: spire-pcr-signer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: spire-pcr-signer
+spec:
+  {{- if $className }}
+  className: {{ $className | quote }}
+  {{- end }}
+  downstream: true
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "rc.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: spire-pcr-signer
+  spiffeIDTemplate: "spiffe://{{ `{{ .TrustDomain }}` }}/ns/{{ `{{ .PodMeta.Namespace }}` }}/sa/{{ `{{ .PodSpec.ServiceAccountName }}` }}"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: spire-pcr-signer
+spec:
+  replicas: {{ $signer.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "rc.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: spire-pcr-signer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "rc.name" . }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: spire-pcr-signer
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: spire-pcr-signer
+          image: {{ printf "%s:%s" $imageRepo $signer.image.tag | quote }}
+          imagePullPolicy: {{ $signer.image.pullPolicy }}
+          args:
+            - {{ printf "--signer-name=%s" $signerName | quote }}
+            - {{ printf "--trust-domain=%s" $trustDomain | quote }}
+            - {{ printf "--spire-server-address=%s" $spireServerAddr | quote }}
+            - {{ printf "--workload-socket=unix://%s/%s" (trimSuffix "/" .Values.dataPlaneGateway.spiffe.socketDir) .Values.dataPlaneGateway.spiffe.socketFile | quote }}
+          {{- with $signer.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: spiffe-workload-api
+              mountPath: {{ .Values.dataPlaneGateway.spiffe.socketDir }}
+              readOnly: true
+      volumes:
+        - name: spiffe-workload-api
+          csi:
+            driver: {{ .Values.dataPlaneGateway.spiffe.csiDriver }}
+            readOnly: true
+      {{- with $signer.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $signer.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $signer.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

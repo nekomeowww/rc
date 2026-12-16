@@ -74,6 +74,7 @@ Helm deep-merges `-f` files left to right. Start from the closest preset and lay
 
 - **Local Kind**: `charts/rc/examples/values-kind.yaml`
 - **Bare-metal / Homelab Kata + Block CSI**: `charts/rc/examples/values-baremetal-kata.yaml`
+- **Bare-metal Full Stack (single-release umbrella: NFD + Kata + SPIRE + PCR + optional CSI)**: `charts/rc/examples/values-baremetal-full-stack.yaml`
 - **Multi-tenant Cloud (EKS + Kata/gVisor + S3 + PCR)**: `charts/rc/examples/values-eks-production.yaml`
 
 ```sh

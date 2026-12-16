@@ -183,7 +183,7 @@ See [Workspace Environments](docs/guides/environments.md) for end-to-end walkthr
 
 ### Operator (Helm, Recommended)
 
-Deploy `rc` with the published OCI Helm chart (`oci://ghcr.io/nekomeowww/rc/charts/rc`, which manages CRDs safely by default via `crds.enabled: true` and `crds.keep: true`) using a composed values file (see [Composable Deployment Guides](docs/guides/deployment/README.md)) or a preset values file (`charts/rc/examples/values-kind.yaml`, `charts/rc/examples/values-baremetal-kata.yaml`, or `charts/rc/examples/values-eks-production.yaml`):
+Deploy `rc` with the published OCI Helm chart (`oci://ghcr.io/nekomeowww/rc/charts/rc`, which manages CRDs safely by default via `crds.enabled: true` and `crds.keep: true` and includes optional community subcharts for NFD, Kata CLH, SPIRE, and CSI storage) using a composed values file (see [Composable Deployment Guides](docs/guides/deployment/README.md)) or a preset values file (`charts/rc/examples/values-kind.yaml`, `charts/rc/examples/values-baremetal-kata.yaml`, `charts/rc/examples/values-baremetal-full-stack.yaml`, or `charts/rc/examples/values-eks-production.yaml`):
 
 ```sh
 helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \

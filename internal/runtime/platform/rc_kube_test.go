@@ -273,6 +273,138 @@ func TestFromPodFindsTheRCKubeOfThePod(t *testing.T) {
 	restored, err = FromPod(legacy)
 	require.NoError(t, err)
 	assert.Equal(t, "rc-kube", restored.ProcessTarget("development", legacy.Name, runtimeContainerName).Executable, "keep using the rc-kube of a running older Pod")
+
+	// A Pod configured with built-in rc-kube runs /usr/local/bin/rc-kube.
+	builtinIntent := testRCKubeIntent()
+	builtinIntent.Initializers = nil
+	builtinIntent.UseBuiltinRCKube = true
+	builtin, err := runtime.WorkspacePod(builtinIntent)
+	require.NoError(t, err)
+	restored, err = FromPod(builtin)
+	require.NoError(t, err)
+	assert.Equal(t, RCKubeImageExecutable, restored.ProcessTarget("development", builtin.Name, runtimeContainerName).Executable)
+}
+
+func TestLinuxWorkspacePodUsesBuiltinRCKube(t *testing.T) {
+	t.Parallel()
+
+	runtime, err := Resolve(Target{OS: corev1.Linux})
+	require.NoError(t, err)
+
+	t.Run("SkipsInstallAndUsesImageBinary", func(t *testing.T) {
+		t.Parallel()
+
+		intent := testRCKubeIntent()
+		intent.RCKubeImage = ""
+		intent.UseBuiltinRCKube = true
+		intent.SeedHome = true
+		intent.Initializers = []Initializer{
+			{
+				Name:   "setup",
+				Image:  intent.Image,
+				Action: lifecycle.Action{Script: "echo ok"},
+			},
+		}
+
+		pod, buildErr := runtime.WorkspacePod(intent)
+		require.NoError(t, buildErr)
+		assert.Nil(t, findVolume(pod, rcKubeVolumeName), "builtin mode must not attach rc-kube-bin volume")
+
+		require.Len(t, pod.Spec.InitContainers, 2, "only seed-home and same-image initializer run")
+		assert.Equal(t, SeedHomeContainerName, pod.Spec.InitContainers[0].Name)
+		assert.Equal(t, RCKubeImageExecutable, pod.Spec.InitContainers[0].Command[0])
+		assert.Nil(t, findRCKubeMount(pod.Spec.InitContainers[0]))
+
+		assert.Equal(t, "setup", pod.Spec.InitContainers[1].Name)
+		assert.Equal(t, RCKubeImageExecutable, pod.Spec.InitContainers[1].Command[0])
+		assert.Nil(t, findRCKubeMount(pod.Spec.InitContainers[1]))
+
+		require.Len(t, pod.Spec.Containers, 1)
+		container := pod.Spec.Containers[0]
+		assert.Equal(t, []string{RCKubeImageExecutable, serveCommand}, container.Command)
+		assert.Nil(t, findRCKubeMount(container))
+		require.NotNil(t, container.Lifecycle)
+		require.NotNil(t, container.Lifecycle.PreStop)
+		assert.Equal(t, RCKubeImageExecutable, container.Lifecycle.PreStop.Exec.Command[0])
+	})
+
+	t.Run("FallsBackToInjectedWhenDockerLazyEnabled", func(t *testing.T) {
+		t.Parallel()
+
+		intent := testRCKubeIntent()
+		intent.Initializers = nil
+		intent.UseBuiltinRCKube = true
+		intent.Docker = &WorkspaceDockerPodConfig{
+			Image: "docker:28-dind",
+			Lazy:  true,
+		}
+
+		pod, buildErr := runtime.WorkspacePod(intent)
+		require.NoError(t, buildErr)
+		assertInstallsRCKube(t, pod)
+		assert.Equal(t, RCKubeExecutable, pod.Spec.Containers[0].Command[0])
+
+		var dockerSidecar *corev1.Container
+
+		for i := range pod.Spec.InitContainers {
+			if pod.Spec.InitContainers[i].Name == DockerContainerName {
+				dockerSidecar = &pod.Spec.InitContainers[i]
+				break
+			}
+		}
+
+		require.NotNil(t, dockerSidecar)
+		assert.Equal(t, []string{RCKubeExecutable, "docker-lazy"}, dockerSidecar.Command)
+		assert.NotNil(t, findRCKubeMount(*dockerSidecar))
+	})
+
+	t.Run("AllowsBuiltinWhenDockerNonLazy", func(t *testing.T) {
+		t.Parallel()
+
+		intent := testRCKubeIntent()
+		intent.Initializers = nil
+		intent.UseBuiltinRCKube = true
+		intent.Docker = &WorkspaceDockerPodConfig{
+			Image: "docker:28-dind",
+			Lazy:  false,
+		}
+
+		pod, buildErr := runtime.WorkspacePod(intent)
+		require.NoError(t, buildErr)
+		assert.Nil(t, findVolume(pod, rcKubeVolumeName))
+		require.Len(t, pod.Spec.InitContainers, 1)
+		assert.Equal(t, DockerContainerName, pod.Spec.InitContainers[0].Name)
+		assert.Equal(t, RCKubeImageExecutable, pod.Spec.Containers[0].Command[0])
+	})
+
+	t.Run("FallsBackToInjectedWhenHomeBlockVolumeEnabled", func(t *testing.T) {
+		t.Parallel()
+
+		intent := testRCKubeIntent()
+		intent.Initializers = nil
+		intent.UseBuiltinRCKube = true
+		intent.HomeBlockVolume = true
+
+		pod, buildErr := runtime.WorkspacePod(intent)
+		require.NoError(t, buildErr)
+		require.NotNil(t, findVolume(pod, rcKubeVolumeName))
+		require.Len(t, pod.Spec.InitContainers, 1)
+		assert.Equal(t, "mount-home", pod.Spec.InitContainers[0].Name)
+		assert.Equal(t, RCKubeExecutable, pod.Spec.Containers[0].Command[0])
+	})
+
+	t.Run("FallsBackToInjectedWhenInitializerUsesDifferentImage", func(t *testing.T) {
+		t.Parallel()
+
+		intent := testRCKubeIntent()
+		intent.UseBuiltinRCKube = true
+
+		pod, buildErr := runtime.WorkspacePod(intent)
+		require.NoError(t, buildErr)
+		assertInstallsRCKube(t, pod)
+		assert.Equal(t, RCKubeExecutable, pod.Spec.InitContainers[1].Command[0])
+		assert.Equal(t, RCKubeExecutable, pod.Spec.Containers[0].Command[0])
+	})
 }
 
 func TestLinuxTranscriptReaderUsesImageRCKube(t *testing.T) {

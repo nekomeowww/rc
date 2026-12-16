@@ -7,6 +7,7 @@ FROM --platform=$BUILDPLATFORM golang:1.27.5 AS rc-binaries
 
 ARG TARGETOS
 ARG TARGETARCH
+ARG VERSION=""
 
 WORKDIR /workspace
 COPY go.mod go.sum ./
@@ -18,9 +19,13 @@ COPY . .
 RUN <<'EOF'
 set -eu
 CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH}" \
-  go build -trimpath -o /out/rcctl ./cmd/rcctl
+  go build -trimpath \
+    -ldflags "-X github.com/nekomeowww/rc/internal/version.Version=${VERSION}" \
+    -o /out/rcctl ./cmd/rcctl
 CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH}" \
-  go build -trimpath -o /out/rc-kube ./cmd/rc-kube
+  go build -trimpath \
+    -ldflags "-X github.com/nekomeowww/rc/internal/version.Version=${VERSION}" \
+    -o /out/rc-kube ./cmd/rc-kube
 EOF
 
 # ------------------------------------------------------------------------------
@@ -118,11 +123,13 @@ PROFILE
 cat /etc/profile.d/zz-rc-env.sh >> /etc/bash.bashrc
 EOF
 
-# Linux runtime Pods run the rc-kube and tini injected by the controller from
-# the rc-kube image. The copies below serve tools that invoke the runner image
-# directly (for example, rcctl reading logs of a suspended Workspace).
+# Built-in rc-kube (with its enva multi-call symlink and the image's tini) serves
+# both direct runner invocations (such as rcctl transcript readers) and Linux
+# Workspace Pods configured with builtinRCKube to skip the rc-kube-install init
+# container.
 COPY --from=rc-binaries /out/rcctl /usr/local/bin/rcctl
 COPY --from=rc-binaries /out/rc-kube /usr/local/bin/rc-kube
+RUN ln -s rc-kube /usr/local/bin/enva
 COPY --from=tools /out/mise /usr/local/bin/mise
 COPY --from=tools /out/proto /usr/local/bin/proto
 COPY --from=tools /out/proto-shim /usr/local/bin/proto-shim

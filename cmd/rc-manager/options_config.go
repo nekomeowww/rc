@@ -115,6 +115,11 @@ func applyExplicitRuntime(explicit map[string]bool, opts RuntimeOptions, dst *ma
 		enabled := opts.PodLevelResources
 		dst.PodLevelResources = &enabled
 	}
+
+	if explicit["use-builtin-rc-kube"] {
+		enabled := opts.BuiltinRCKube
+		dst.BuiltinRCKube = &enabled
+	}
 }
 
 func applyExplicitGPU(explicit map[string]bool, opts GPUOptions, dst *managerconfig.GPUConfig) {

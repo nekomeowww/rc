@@ -57,6 +57,7 @@ type reconciledManagerConfig struct {
 	darwinWorkspaceRoot           string
 	lxcfsDir                      string
 	podLevelResources             bool
+	builtinRCKube                 bool
 	defaultWarmPool               string
 	defaultRuntimeClassName       string
 	rcKubeImage                   string
@@ -139,6 +140,7 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 		darwinWorkspaceRoot:           cfg.Runtime.DarwinWorkspaceRoot,
 		lxcfsDir:                      cfg.Runtime.LXCFSDir,
 		podLevelResources:             cfg.Runtime.PodLevelResources != nil && *cfg.Runtime.PodLevelResources,
+		builtinRCKube:                 cfg.Runtime.BuiltinRCKube != nil && *cfg.Runtime.BuiltinRCKube,
 		defaultWarmPool:               defaultWarmPool,
 		defaultRuntimeClassName:       wsDefaults.RuntimeClassName,
 		rcKubeImage:                   cfg.Runtime.RCKubeImage,
@@ -196,6 +198,7 @@ func (r *WorkspaceReconciler) staticManagerConfig() reconciledManagerConfig {
 		darwinWorkspaceRoot:           r.DarwinWorkspaceRoot,
 		lxcfsDir:                      r.LXCFSDir,
 		podLevelResources:             r.PodLevelResources,
+		builtinRCKube:                 r.BuiltinRCKube,
 		rcKubeImage:                   r.RCKubeImage,
 		envToolsImage:                 r.EnvToolsImage,
 		needyImage:                    r.NeedyImage,

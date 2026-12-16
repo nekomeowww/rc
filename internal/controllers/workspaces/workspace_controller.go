@@ -162,6 +162,7 @@ type resolvedWorkspace struct {
 	credentialEnvironment []corev1.EnvVar
 	homeHostPath          string
 	podLevelResources     bool
+	builtinRCKube         bool
 	// lxcfsDir is the controller LXCFS directory for a Linux runtime, and
 	// empty for other operating systems or when LXCFS is disabled.
 	lxcfsDir string
@@ -242,6 +243,9 @@ type WorkspaceReconciler struct {
 	// on pod.Spec.Resources (KEP-2837) so runtime and DinD sidecar containers
 	// share one elastic cgroup pool.
 	PodLevelResources bool
+	// BuiltinRCKube runs the runner image's built-in /usr/local/bin/rc-kube
+	// on Linux and skips the rc-kube-install initContainer when compatible.
+	BuiltinRCKube bool
 	// RCKubeImage provides the rc-kube and tini that Linux runtime Pods run.
 	// Empty selects the official image of the controller version.
 	RCKubeImage string
@@ -1220,6 +1224,7 @@ func (r *WorkspaceReconciler) controllerPolicy(ctx context.Context) workspaceCon
 		DarwinWorkspaceRoot: cfg.darwinWorkspaceRoot,
 		LXCFSDir:            cfg.lxcfsDir,
 		PodLevelResources:   cfg.podLevelResources,
+		BuiltinRCKube:       cfg.builtinRCKube,
 		RCKubeImage:         cfg.rcKubeImage,
 		EnvToolsImage:       cfg.envToolsImage,
 		GPUResources:        cfg.gpuResources,
@@ -1707,11 +1712,12 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		Initializers:  initializers, BeforeStop: resolved.beforeStop,
 		PriorityClassName: workspace.Spec.PriorityClassName,
 		Services:          resolved.services, ServiceEnvironment: resolved.serviceEnvironment,
-		LXCFSDir:    resolved.lxcfsDir,
-		RCKubeImage: resolved.rcKubeImage,
-		NeedyImage:  resolved.needyImage,
-		DataPlane:   resolved.dataPlane,
-		Docker:      resolved.docker,
+		LXCFSDir:         resolved.lxcfsDir,
+		RCKubeImage:      resolved.rcKubeImage,
+		UseBuiltinRCKube: resolved.builtinRCKube,
+		NeedyImage:       resolved.needyImage,
+		DataPlane:        resolved.dataPlane,
+		Docker:           resolved.docker,
 		// The home of a Workspace that received its Home environment as an
 		// image starts empty, not as a clone.
 		SeedHome:        resolved.materialization == workspacesv1alpha1.EnvironmentMaterializationImage,

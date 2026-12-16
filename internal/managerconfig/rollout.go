@@ -69,6 +69,10 @@ const (
 	// RolloutFeatureDockerLazy is the boolean feature flag key under
 	// rollouts.features for lazy Docker sidecar startup.
 	RolloutFeatureDockerLazy RolloutFlagKey = "dockerLazy"
+	// RolloutFeatureBuiltinRCKube is the boolean feature flag key under
+	// rollouts.features for running the runner image's built-in rc-kube
+	// (/usr/local/bin/rc-kube) and skipping the rc-kube-install initContainer.
+	RolloutFeatureBuiltinRCKube RolloutFlagKey = "builtinRCKube"
 
 	rolloutFeaturePrefix = "features."
 	rolloutRuleDefault   = "default"
@@ -241,6 +245,7 @@ type ResolvedRollouts struct {
 	ArchiveFormat           Decision[string]
 	ArchiveAfterSuspended   Decision[metav1.Duration]
 	DockerLazy              Decision[bool]
+	BuiltinRCKube           Decision[bool]
 	WorkspaceDefaults       WorkspaceDefaults
 	ActiveDecisions         map[string]string
 	Evaluations             []RolloutEvaluation
@@ -377,7 +382,7 @@ func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, c
 		spec = c.Rollouts.ArchiveRestoreMode
 	case RolloutFlagArchiveFormat:
 		spec = c.Rollouts.ArchiveFormat
-	case RolloutFlagArchiveRestoreParallel, RolloutFlagArchiveAfterSuspended, RolloutFeatureDockerLazy:
+	case RolloutFlagArchiveRestoreParallel, RolloutFlagArchiveAfterSuspended, RolloutFeatureDockerLazy, RolloutFeatureBuiltinRCKube:
 		// Non-string rollout flags; evaluated via typed helpers.
 	}
 
@@ -500,6 +505,19 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 		rec.record(string(RolloutFlagLXCFSDir), lxcfsDir.MatchedRule, variant, lxcfsDir.IsDefault(), true)
 	}
 
+	defaultBuiltinRCKube := false
+	if effective.Runtime.BuiltinRCKube != nil {
+		defaultBuiltinRCKube = *effective.Runtime.BuiltinRCKube
+	}
+
+	builtinRCKube := c.EvaluateBool(RolloutFeatureBuiltinRCKube, defaultBuiltinRCKube, ctx)
+	if _, configured := c.Rollouts.Features[string(RolloutFeatureBuiltinRCKube)]; configured {
+		enabled := builtinRCKube.Value
+		effective.Runtime.BuiltinRCKube = &enabled
+
+		rec.record(FeatureFlagKey(RolloutFeatureBuiltinRCKube), builtinRCKube.MatchedRule, strconv.FormatBool(builtinRCKube.Value), builtinRCKube.IsDefault(), true)
+	}
+
 	dockerDinDImage, dockerStorageVolumeMode, dockerLazy := c.resolveDockerRollouts(&effective.Docker, ctx, &rec)
 	archiveDec := c.resolveArchiveRollouts(&effective.StorageArchive, ctx, &rec)
 
@@ -516,6 +534,7 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 		ArchiveFormat:           archiveDec.format,
 		ArchiveAfterSuspended:   archiveDec.afterSuspended,
 		DockerLazy:              dockerLazy,
+		BuiltinRCKube:           builtinRCKube,
 		WorkspaceDefaults:       wsDefaults,
 		ActiveDecisions:         rec.active,
 		Evaluations:             rec.evaluations,

@@ -33,6 +33,7 @@ type RuntimeOptions struct {
 	RCKubeImage         string
 	EnvToolsImage       string
 	PodLevelResources   bool
+	BuiltinRCKube       bool
 }
 
 // AddFlags binds the Workspace runtime and image flags onto fs.
@@ -58,4 +59,8 @@ func (o *RuntimeOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.BoolVar(&o.PodLevelResources, "enable-pod-level-resources", false,
 		"Place Linux Workspace CPU and memory requests/limits on pod.spec.resources (KEP-2837, K8s 1.34+) "+
 			"so runtime and DinD sidecar containers share one elastic cgroup pool instead of static splitting.")
+	fs.BoolVar(&o.BuiltinRCKube, "use-builtin-rc-kube", false,
+		"Use the rc-kube binary baked into the Linux Workspace runner image (/usr/local/bin/rc-kube) "+
+			"and skip the rc-kube-install initContainer when compatible (non-block home volume, non-lazy Docker sidecar, "+
+			"and runner-image initializers).")
 }

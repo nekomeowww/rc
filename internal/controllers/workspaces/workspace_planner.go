@@ -126,6 +126,7 @@ type workspaceControllerPolicy struct {
 	DarwinWorkspaceRoot string
 	LXCFSDir            string
 	PodLevelResources   bool
+	BuiltinRCKube       bool
 	RCKubeImage         string
 	EnvToolsImage       string
 	GPUResources        GPUResourceNames
@@ -203,6 +204,7 @@ func planWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, policy works
 	if caps.SupportsLXCFS {
 		resolved.lxcfsDir = policy.LXCFSDir
 		resolved.podLevelResources = policy.PodLevelResources
+		resolved.builtinRCKube = policy.BuiltinRCKube
 		resolved.rcKubeImage = rcKubeImageOrDefault(policy.RCKubeImage)
 		resolved.envToolsImage = envToolsImageOrDefault(policy.EnvToolsImage)
 	}

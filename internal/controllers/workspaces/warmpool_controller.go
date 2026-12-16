@@ -57,6 +57,7 @@ type warmPoolRuntimeConfig struct {
 	rcKubeImage       string
 	lxcfsDir          string
 	podLevelResources bool
+	builtinRCKube     bool
 	docker            DockerConfig
 }
 
@@ -70,6 +71,7 @@ type WorkspaceWarmPoolReconciler struct {
 	RunnerImage       string
 	LXCFSDir          string
 	PodLevelResources bool
+	BuiltinRCKube     bool
 	RCKubeImage       string
 	Docker            DockerConfig
 	Config            *managerconfig.Store
@@ -296,6 +298,7 @@ func (r *WorkspaceWarmPoolReconciler) resolvedConfig() warmPoolRuntimeConfig {
 				rcKubeImage:       rcKubeImageOrDefault(cfg.Runtime.RCKubeImage),
 				lxcfsDir:          cfg.Runtime.LXCFSDir,
 				podLevelResources: cfg.Runtime.PodLevelResources != nil && *cfg.Runtime.PodLevelResources,
+				builtinRCKube:     cfg.Runtime.BuiltinRCKube != nil && *cfg.Runtime.BuiltinRCKube,
 				docker:            dockerConfigFromManagerConfig(cfg.Docker, cfg.Defaults.Workspace),
 			}
 		}
@@ -306,6 +309,7 @@ func (r *WorkspaceWarmPoolReconciler) resolvedConfig() warmPoolRuntimeConfig {
 		rcKubeImage:       rcKubeImageOrDefault(r.RCKubeImage),
 		lxcfsDir:          r.LXCFSDir,
 		podLevelResources: r.PodLevelResources,
+		builtinRCKube:     r.BuiltinRCKube,
 		docker:            r.Docker,
 	}
 }
@@ -377,6 +381,7 @@ func (r *WorkspaceWarmPoolReconciler) createWarmPod(
 		PodLevelResources: cfg.podLevelResources,
 		LXCFSDir:          effectiveLXCFS,
 		RCKubeImage:       cfg.rcKubeImage,
+		UseBuiltinRCKube:  cfg.builtinRCKube,
 		Docker:            dockerPodCfg,
 	})
 	if err != nil {
@@ -547,6 +552,7 @@ func warmPoolTemplateHash(pool *workspacesv1alpha1.WorkspaceWarmPool, cfg warmPo
 		Storage           workspacesv1alpha1.PersistentStorageSpec
 		Resources         corev1.ResourceRequirements
 		PodLevelResources bool
+		BuiltinRCKube     bool `json:",omitempty"` //nolint:tagliatelle // matches Go field naming of warmPoolTemplateHash
 		LXCFSDir          string
 		RuntimeClassName  *string
 		DockerEnabled     bool
@@ -562,6 +568,7 @@ func warmPoolTemplateHash(pool *workspacesv1alpha1.WorkspaceWarmPool, cfg warmPo
 		Storage:           pool.Spec.Storage,
 		Resources:         pool.Spec.Resources,
 		PodLevelResources: cfg.podLevelResources,
+		BuiltinRCKube:     cfg.builtinRCKube,
 		LXCFSDir:          cfg.lxcfsDir,
 		RuntimeClassName:  pool.Spec.RuntimeClassName,
 		DockerEnabled:     dockerEnabled,

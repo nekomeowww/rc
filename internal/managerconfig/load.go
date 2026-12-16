@@ -279,6 +279,7 @@ func validateKopiaResources(res *KopiaResourceQuantities, fldPath *field.Path) f
 func cloneConfig(in ManagerConfig) ManagerConfig {
 	out := in
 	out.Runtime.PodLevelResources = clonePtr(in.Runtime.PodLevelResources)
+	out.Runtime.BuiltinRCKube = clonePtr(in.Runtime.BuiltinRCKube)
 	out.Lifecycle = LifecycleConfig{
 		WorkspaceStartTimeout:          clonePtr(in.Lifecycle.WorkspaceStartTimeout),
 		TemporaryWorkspaceStartTimeout: clonePtr(in.Lifecycle.TemporaryWorkspaceStartTimeout),
@@ -351,6 +352,10 @@ func mergeRuntime(dst *RuntimeConfig, src RuntimeConfig) {
 
 	if src.PodLevelResources != nil {
 		dst.PodLevelResources = clonePtr(src.PodLevelResources)
+	}
+
+	if src.BuiltinRCKube != nil {
+		dst.BuiltinRCKube = clonePtr(src.BuiltinRCKube)
 	}
 }
 

@@ -815,3 +815,50 @@ func TestLiveConfigMapHotReloadIsolatedCache(t *testing.T) {
 	mgrCancel()
 	require.NoError(t, <-mgrDone)
 }
+
+func TestBuiltinRCKubeRolloutAndConfig(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+runtime:
+  builtinRCKube: false
+rollouts:
+  features:
+    builtinRCKube:
+      default: false
+      rules:
+        - name: gvisor-builtin
+          matchRuntimeClasses: ["gvisor"]
+          value: true
+`)
+
+	store, err := NewStore(ManagerConfig{}, raw, "rv-1")
+	require.NoError(t, err)
+
+	cfg := store.Current().Config
+
+	gvisorEffective, gvisorDec := cfg.ResolveForWorkspace(EvalContext{
+		Namespace:    "default",
+		Name:         "ws-builtin-gvisor",
+		UID:          "uid-gvisor",
+		RuntimeClass: testRuntimeClassGVisor,
+	})
+	require.NotNil(t, gvisorEffective.Runtime.BuiltinRCKube)
+	assert.True(t, *gvisorEffective.Runtime.BuiltinRCKube)
+	assert.True(t, gvisorDec.BuiltinRCKube.Value)
+	assert.Equal(t, "gvisor-builtin", gvisorDec.BuiltinRCKube.MatchedRule)
+	assert.Equal(t, "gvisor-builtin=true", gvisorDec.ActiveDecisions[FeatureFlagKey(RolloutFeatureBuiltinRCKube)])
+
+	kataEffective, kataDec := cfg.ResolveForWorkspace(EvalContext{
+		Namespace:    "default",
+		Name:         "ws-builtin-kata",
+		UID:          "uid-kata",
+		RuntimeClass: "kata-microvm",
+	})
+	require.NotNil(t, kataEffective.Runtime.BuiltinRCKube)
+	assert.False(t, *kataEffective.Runtime.BuiltinRCKube)
+	assert.False(t, kataDec.BuiltinRCKube.Value)
+	assert.True(t, kataDec.BuiltinRCKube.IsDefault())
+	assert.NotEqual(t, gvisorEffective.RuntimeConfigHash(), kataEffective.RuntimeConfigHash(), "RuntimeConfigHash must reflect builtinRCKube")
+}

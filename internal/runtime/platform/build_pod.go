@@ -329,7 +329,7 @@ func (runtime Runtime) captureContainers(
 		}
 	}
 
-	prepare := stage(buildPrepareContainerName, intent.RCKubeImage, rcKubeImageExecutable, "prepare")
+	prepare := stage(buildPrepareContainerName, intent.RCKubeImage, RCKubeImageExecutable, "prepare")
 
 	prepare.VolumeMounts = append([]corev1.VolumeMount{
 		configMount,
@@ -356,7 +356,7 @@ func (runtime Runtime) captureContainers(
 		{Name: buildOutputVolumeName, MountPath: paths.Output},
 	}, secretMounts...)
 
-	publish := stage(BuildPublishContainerName, intent.RCKubeImage, rcKubeImageExecutable, "publish", "--"+processruntime.EnvTerminationLogFlag, buildTerminationLog)
+	publish := stage(BuildPublishContainerName, intent.RCKubeImage, RCKubeImageExecutable, "publish", "--"+processruntime.EnvTerminationLogFlag, buildTerminationLog)
 
 	publish.VolumeMounts = append([]corev1.VolumeMount{
 		configMount,

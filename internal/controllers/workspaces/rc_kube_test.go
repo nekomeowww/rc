@@ -9,6 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/version"
 )
@@ -112,4 +113,60 @@ func TestRCKubeImageChangeKeepsRunningRuntime(t *testing.T) {
 	assert.Zero(t, fixture.podDeletes.Load(), "a controller upgrade does not replace the running runtime")
 	require.NoError(t, fixture.client.Get(ctx, fixture.key, pod))
 	assert.Equal(t, testRCKubeImage, installImage(t, pod), "the running runtime keeps the rc-kube it started with")
+}
+
+func TestWorkspaceRuntimeUsesBuiltinRCKubeViaRollout(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store, err := managerconfig.NewStore(
+		managerconfig.ManagerConfig{},
+		[]byte(`
+runtime:
+  runnerImage: registry.example.com/rc/runner:test
+rollouts:
+  features:
+    builtinRCKube:
+      default: false
+      rules:
+        - name: gvisor-builtin
+          matchRuntimeClasses: ["sandbox-gvisor"]
+          value: true
+`),
+		"rv-1",
+	)
+	require.NoError(t, err)
+
+	gvisorClass := "sandbox-gvisor"
+	gvisorFixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{
+		RuntimeClassName: &gvisorClass,
+	})
+	gvisorFixture.reconciler.Config = store
+	gvisorFixture.reconcile(t)
+
+	gvisorPod := new(corev1.Pod)
+	require.NoError(t, gvisorFixture.client.Get(ctx, gvisorFixture.key, gvisorPod))
+	assert.Empty(t, gvisorPod.Spec.InitContainers, "gVisor Workspace skips rc-kube-install when builtinRCKube rollout matches")
+	require.Len(t, gvisorPod.Spec.Containers, 1)
+	assert.Equal(t, rcplatform.RCKubeImageExecutable, gvisorPod.Spec.Containers[0].Command[0])
+	assert.Contains(t, gvisorPod.Annotations[workspaceRolloutsAnnotation], "features.builtinRCKube")
+
+	kataClass := "sandbox-kata"
+	kataFixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{
+		RuntimeClassName: &kataClass,
+	})
+	kataFixture.reconciler.Config = store
+	kataFixture.reconcile(t)
+
+	kataPod := new(corev1.Pod)
+	require.NoError(t, kataFixture.client.Get(ctx, kataFixture.key, kataPod))
+	require.NotEmpty(t, kataPod.Spec.InitContainers)
+	assert.Equal(t, rcplatform.RCKubeInstallContainerName, kataPod.Spec.InitContainers[0].Name)
+	assert.Equal(t, rcplatform.RCKubeExecutable, kataPod.Spec.Containers[0].Command[0])
+
+	// Enabling builtinRCKube globally via hot reload must not evict an already-running Pod.
+	_, err = store.ReloadFromYAML([]byte("runtime:\n  runnerImage: registry.example.com/rc/runner:test\n  builtinRCKube: true\n"), "rv-2")
+	require.NoError(t, err)
+	kataFixture.reconcile(t)
+	assert.Zero(t, kataFixture.podDeletes.Load(), "enabling builtinRCKube must not replace a running Pod")
 }

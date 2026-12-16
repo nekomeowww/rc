@@ -35,18 +35,20 @@ func TestBuildExplicitOverlayOnlyOverridesPassedFlags(t *testing.T) {
 	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	opts.AddFlags(fs)
 
-	err := fs.Parse([]string{"--rc-kube-image=registry.example.com/rc/rc-kube:explicit"})
+	err := fs.Parse([]string{"--rc-kube-image=registry.example.com/rc/rc-kube:explicit", "--use-builtin-rc-kube"})
 	require.NoError(t, err)
 
 	overlay, err := BuildExplicitOverlay(fs, opts, workspacescontroller.StorageArchiveConfig{})
 	require.NoError(t, err)
 
 	assert.Equal(t, "registry.example.com/rc/rc-kube:explicit", overlay.Runtime.RCKubeImage)
+	require.NotNil(t, overlay.Runtime.BuiltinRCKube)
+	assert.True(t, *overlay.Runtime.BuiltinRCKube)
 	assert.Empty(t, overlay.Runtime.RunnerImage, "unpassed flags must stay empty so ConfigMap values win")
 
 	store, err := managerconfig.NewStore(
 		overlay,
-		[]byte("runtime:\n  runnerImage: registry.example.com/rc/runner:from-cm\n  rcKubeImage: registry.example.com/rc/rc-kube:from-cm\n"),
+		[]byte("runtime:\n  runnerImage: registry.example.com/rc/runner:from-cm\n  rcKubeImage: registry.example.com/rc/rc-kube:from-cm\n  builtinRCKube: false\n"),
 		"rv-1",
 	)
 	require.NoError(t, err)
@@ -54,4 +56,6 @@ func TestBuildExplicitOverlayOnlyOverridesPassedFlags(t *testing.T) {
 	snap := store.Current()
 	assert.Equal(t, "registry.example.com/rc/runner:from-cm", snap.Config.Runtime.RunnerImage)
 	assert.Equal(t, "registry.example.com/rc/rc-kube:explicit", snap.Config.Runtime.RCKubeImage)
+	require.NotNil(t, snap.Config.Runtime.BuiltinRCKube)
+	assert.True(t, *snap.Config.Runtime.BuiltinRCKube)
 }

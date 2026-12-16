@@ -32,6 +32,10 @@ const EnvironmentRoot = envspec.DefaultOverlayMountRoot
 // RCKubeExecutable is the injected rc-kube in a Linux runtime Pod.
 const RCKubeExecutable = RCKubeDirectory + "/" + runtimeContainerName
 
+// RCKubeImageExecutable is the rc-kube binary baked into the official
+// rc-kube and runner images.
+const RCKubeImageExecutable = "/usr/local/bin/rc-kube"
+
 const (
 	runtimeContainerName = "rc-kube"
 	// imageExecutable is the rc-kube that an image provides on PATH. Linux
@@ -146,23 +150,32 @@ func FromPod(pod *corev1.Pod) (Runtime, error) {
 		return Runtime{}, err
 	}
 
-	if runtime.os == corev1.Linux && !injectsRCKube(pod) {
-		runtime.layout.executable = imageExecutable
+	if runtime.os == corev1.Linux {
+		runtime.layout.executable = podRCKubeExecutable(pod)
 	}
 
 	return runtime, nil
 }
 
-// injectsRCKube reports whether the runtime container of a Pod starts the
-// injected rc-kube.
-func injectsRCKube(pod *corev1.Pod) bool {
+// podRCKubeExecutable returns the rc-kube executable recorded on the runtime
+// container of a Linux Pod (injected, built-in image path, or legacy PATH).
+func podRCKubeExecutable(pod *corev1.Pod) string {
 	for _, container := range pod.Spec.Containers {
 		if container.Name == runtimeContainerName {
-			return len(container.Command) > 0 && container.Command[0] == RCKubeExecutable
+			if len(container.Command) > 0 {
+				switch container.Command[0] {
+				case RCKubeExecutable:
+					return RCKubeExecutable
+				case RCKubeImageExecutable:
+					return RCKubeImageExecutable
+				}
+			}
+
+			return imageExecutable
 		}
 	}
 
-	return false
+	return imageExecutable
 }
 
 // OS returns the validated Kubernetes Pod OS.

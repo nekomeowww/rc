@@ -51,10 +51,7 @@ const (
 	// RCKubeInstallContainerName is the first init container of a Linux
 	// runtime Pod. It copies rc-kube and tini into RCKubeDirectory.
 	RCKubeInstallContainerName = "rc-kube-install"
-	// rcKubeImageExecutable is rc-kube in the rc-kube image. The image keeps
-	// tini in the same directory.
-	rcKubeImageExecutable = "/usr/local/bin/rc-kube"
-	rcKubeInstallCommand  = "install"
+	rcKubeInstallCommand       = "install"
 	// envCommand runs the rc-kube env subcommands.
 	envCommand        = "env"
 	transcriptCommand = "transcript"
@@ -79,7 +76,7 @@ func rcKubeInjection(image string) (corev1.Container, corev1.Volume, corev1.Volu
 		Name:  RCKubeInstallContainerName,
 		Image: image,
 		Command: []string{
-			rcKubeImageExecutable,
+			RCKubeImageExecutable,
 			rcKubeInstallCommand,
 			RCKubeDirectory,
 		},
@@ -156,7 +153,7 @@ const seedHomeMountPath = "/mnt/rc/seed-home"
 
 // seedHome returns the init container that seeds the home volume from the
 // home of image once; rc-kube env seed records that in the volume.
-func (runtime Runtime) seedHome(image string, rcKubeMount corev1.VolumeMount, homeBlock *podvolume.BlockMount) corev1.Container {
+func (runtime Runtime) seedHome(image, executable string, rcKubeMount *corev1.VolumeMount, homeBlock *podvolume.BlockMount) corev1.Container {
 	targetDir := seedHomeMountPath
 	homeMount := corev1.VolumeMount{
 		Name:      homeVolumeName,
@@ -171,11 +168,16 @@ func (runtime Runtime) seedHome(image string, rcKubeMount corev1.VolumeMount, ho
 		targetDir = path.Join(seedHomeMountPath, path.Base(runtime.layout.home))
 	}
 
+	volumeMounts := []corev1.VolumeMount{homeMount}
+	if rcKubeMount != nil {
+		volumeMounts = append(volumeMounts, *rcKubeMount)
+	}
+
 	return corev1.Container{
 		Name:  SeedHomeContainerName,
 		Image: image,
 		Command: []string{
-			runtime.layout.executable,
+			executable,
 			envCommand,
 			"seed",
 			"--" + processruntime.EnvSeedSourceFlag,
@@ -183,10 +185,7 @@ func (runtime Runtime) seedHome(image string, rcKubeMount corev1.VolumeMount, ho
 			"--" + processruntime.EnvSeedTargetFlag,
 			targetDir,
 		},
-		VolumeMounts: []corev1.VolumeMount{
-			homeMount,
-			rcKubeMount,
-		},
+		VolumeMounts:    volumeMounts,
 		SecurityContext: ContainerSecurityContext(runtime.os),
 	}
 }
@@ -286,8 +285,15 @@ type WorkspacePodIntent struct {
 	// /sys files. Empty adds nothing.
 	LXCFSDir string
 	// RCKubeImage provides the rc-kube and tini that a Linux runtime runs.
-	// It is required on Linux and not used on other operating systems.
+	// It is required on Linux unless UseBuiltinRCKube is active, and is not
+	// used on other operating systems.
 	RCKubeImage string
+	// UseBuiltinRCKube runs the rc-kube binary baked into Image
+	// (/usr/local/bin/rc-kube) on Linux and skips the rc-kube-install
+	// initContainer when the Pod does not otherwise require /opt/rc/bin
+	// (non-block home volume, non-lazy Docker sidecar, and all initializers
+	// using Image).
+	UseBuiltinRCKube bool
 	// NeedyImage, when set, installs needy into the runtime for a needy
 	// executor service.
 	NeedyImage string
@@ -422,53 +428,18 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		rcKubeMounts   []corev1.VolumeMount
 	)
 
+	executable := runtime.layout.executable
 	homeMount := corev1.VolumeMount{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)}
 
 	if runtime.os == corev1.Linux {
-		install, volume, mount, err := rcKubeInjection(intent.RCKubeImage)
+		var linuxVolumes []corev1.Volume
+
+		executable, initContainers, linuxVolumes, rcKubeMounts, err = runtime.linuxInitWiring(intent, &homeMount)
 		if err != nil {
 			return nil, err
 		}
 
-		volumes = append(volumes, volume)
-		rcKubeMounts = append(rcKubeMounts, mount)
-
-		var homeBlock *podvolume.BlockMount
-
-		if intent.HomeBlockVolume {
-			bm := podvolume.BlockMount{
-				Name:              homeVolumeName,
-				PVCVolumeName:     homeVolumeName,
-				MountPath:         runtime.MountPath(runtime.layout.home),
-				RCKubeImage:       intent.RCKubeImage,
-				UID:               AgentUserID,
-				GID:               AgentUserID,
-				InstallDir:        RCKubeDirectory,
-				InstallVolumeName: rcKubeVolumeName,
-			}
-			homeBlock = &bm
-			mountHomeSidecar, homeMountVolume := bm.Sidecar()
-			initContainers = append(initContainers, mountHomeSidecar)
-			volumes = append(volumes, homeMountVolume)
-			homeMount = bm.ConsumerMount(false)
-		} else {
-			initContainers = append(initContainers, install)
-		}
-
-		if intent.SeedHome {
-			initContainers = append(initContainers, runtime.seedHome(intent.Image, mount, homeBlock))
-		}
-
-		if intent.NeedyImage != "" {
-			install, volume, mount := needyInjection(intent.NeedyImage)
-			initContainers = append(initContainers, install)
-			volumes = append(volumes, volume)
-			rcKubeMounts = append(rcKubeMounts, mount)
-		}
-
-		if dirs := homeMountParentDirs(runtime.layout.home, intent.AdditionalMounts); len(dirs) > 0 {
-			initContainers = append(initContainers, runtime.prepareHomeMounts(intent.Image, dirs, homeMount))
-		}
+		volumes = append(volumes, linuxVolumes...)
 	}
 
 	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+5)
@@ -508,7 +479,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	}
 
 	lifecycleCommandLine := func(encoded string) []string {
-		command := []string{runtime.layout.executable, lifecycleCommand}
+		command := []string{executable, lifecycleCommand}
 		command = append(command, runtimeFlags...)
 
 		return append(command, actionsArgument, encoded)
@@ -583,7 +554,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		Name:            runtimeContainerName,
 		Image:           intent.Image,
 		ImagePullPolicy: intent.ImagePullPolicy,
-		Command:         []string{runtime.layout.executable, serveCommand},
+		Command:         []string{executable, serveCommand},
 		Args:            serveArgs,
 		Ports:           dpPorts,
 		Env:             runtimeEnv,
@@ -634,6 +605,105 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	}
 
 	return pod, nil
+}
+
+// linuxInitWiring compiles Linux-only init containers (rc-kube-install or
+// mount-home, seed-home, needy-install, prepare-home-mounts) and selects the
+// rc-kube executable path for the Pod.
+func (runtime Runtime) linuxInitWiring(
+	intent WorkspacePodIntent,
+	homeMount *corev1.VolumeMount,
+) (string, []corev1.Container, []corev1.Volume, []corev1.VolumeMount, error) {
+	var (
+		initContainers []corev1.Container
+		volumes        []corev1.Volume
+		rcKubeMounts   []corev1.VolumeMount
+		rcKubeMount    *corev1.VolumeMount
+		homeBlock      *podvolume.BlockMount
+	)
+
+	executable := runtime.layout.executable
+
+	if canUseBuiltinRCKube(intent) {
+		executable = RCKubeImageExecutable
+	} else {
+		install, volume, mount, err := rcKubeInjection(intent.RCKubeImage)
+		if err != nil {
+			return "", nil, nil, nil, err
+		}
+
+		volumes = append(volumes, volume)
+		rcKubeMounts = append(rcKubeMounts, mount)
+		rcKubeMount = &mount
+
+		if intent.HomeBlockVolume {
+			bm := podvolume.BlockMount{
+				Name:              homeVolumeName,
+				PVCVolumeName:     homeVolumeName,
+				MountPath:         runtime.MountPath(runtime.layout.home),
+				RCKubeImage:       intent.RCKubeImage,
+				UID:               AgentUserID,
+				GID:               AgentUserID,
+				InstallDir:        RCKubeDirectory,
+				InstallVolumeName: rcKubeVolumeName,
+			}
+			homeBlock = &bm
+			mountHomeSidecar, homeMountVolume := bm.Sidecar()
+			initContainers = append(initContainers, mountHomeSidecar)
+			volumes = append(volumes, homeMountVolume)
+			*homeMount = bm.ConsumerMount(false)
+		} else {
+			initContainers = append(initContainers, install)
+		}
+	}
+
+	if intent.SeedHome {
+		initContainers = append(initContainers, runtime.seedHome(intent.Image, executable, rcKubeMount, homeBlock))
+	}
+
+	if intent.NeedyImage != "" {
+		install, volume, mount := needyInjection(intent.NeedyImage)
+		initContainers = append(initContainers, install)
+		volumes = append(volumes, volume)
+		rcKubeMounts = append(rcKubeMounts, mount)
+	}
+
+	if dirs := homeMountParentDirs(runtime.layout.home, intent.AdditionalMounts); len(dirs) > 0 {
+		initContainers = append(initContainers, runtime.prepareHomeMounts(intent.Image, dirs, *homeMount))
+	}
+
+	return executable, initContainers, volumes, rcKubeMounts, nil
+}
+
+// canUseBuiltinRCKube reports whether a Linux Workspace Pod can safely skip
+// the rc-kube-install initContainer and run /usr/local/bin/rc-kube directly
+// from the runner image.
+func canUseBuiltinRCKube(intent WorkspacePodIntent) bool {
+	if !intent.UseBuiltinRCKube {
+		return false
+	}
+
+	// Block-mode home volumes already run mount-home from RCKubeImage, which
+	// populates /opt/rc/bin without an extra rc-kube-install initContainer.
+	if intent.HomeBlockVolume {
+		return false
+	}
+
+	// Lazy DinD sidecars run the docker-dind image and invoke
+	// /opt/rc/bin/rc-kube docker-lazy, so they require the injected volume.
+	if intent.Docker != nil && intent.Docker.Lazy {
+		return false
+	}
+
+	// Initializers with a custom image different from intent.Image may not
+	// ship /usr/local/bin/rc-kube.
+	for _, initializer := range intent.Initializers {
+		if initializer.Image != intent.Image {
+			return false
+		}
+	}
+
+	return true
 }
 
 func applyPodLevelResources(pod *corev1.Pod, intent WorkspacePodIntent) {

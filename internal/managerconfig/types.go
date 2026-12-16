@@ -111,6 +111,7 @@ type RuntimeConfig struct {
 	RCKubeImage         string `json:"rcKubeImage,omitempty"`
 	EnvToolsImage       string `json:"envToolsImage,omitempty"`
 	PodLevelResources   *bool  `json:"podLevelResources,omitempty"`
+	BuiltinRCKube       *bool  `json:"builtinRCKube,omitempty"` //nolint:tagliatelle // matches rcKubeImage acronym casing
 }
 
 // LifecycleConfig configures automatic Workspace retention deadlines.

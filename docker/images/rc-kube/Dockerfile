@@ -83,6 +83,7 @@ RUN apk add --no-cache e2fsprogs e2fsprogs-extra util-linux-misc
 
 COPY --from=builder /out/rc-kube /usr/local/bin/rc-kube
 COPY --from=tini-downloader /out/tini /usr/local/bin/tini
+RUN ln -sf rc-kube /usr/local/bin/enva
 
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/rc-kube"]

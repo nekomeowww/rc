@@ -244,13 +244,14 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 		}, nil
 	}
 
-	install, rcKubeVolume, rcKubeMount, err := rcKubeInjection(intent.RCKubeImage)
+	rcKubeVolume, rcKubeMount, err := rcKubeInjection(intent.RCKubeImage)
 	if err != nil {
 		return nil, err
 	}
 
 	volumes = append(volumes, rcKubeVolume)
-	initContainers := []corev1.Container{install}
+
+	var initContainers []corev1.Container
 
 	applyMounts = append(applyMounts, rcKubeMount)
 

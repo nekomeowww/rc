@@ -60,9 +60,9 @@ func TestLinuxWorkspacePodSeedsHomeFromItsImage(t *testing.T) {
 	pod, err := runtime.WorkspacePod(intent)
 	require.NoError(t, err)
 
-	assertInstallsRCKube(t, pod)
-	require.Len(t, pod.Spec.InitContainers, 3)
-	seed := pod.Spec.InitContainers[1]
+	assertInjectsRCKube(t, pod)
+	require.Len(t, pod.Spec.InitContainers, 2)
+	seed := pod.Spec.InitContainers[0]
 	assert.Equal(t, SeedHomeContainerName, seed.Name, "seed the home before any initializer uses it")
 	assert.Equal(t, intent.Image, seed.Image, "copy the home of the runtime image")
 	assert.Equal(t, []string{
@@ -79,7 +79,7 @@ func TestLinuxWorkspacePodSeedsHomeFromItsImage(t *testing.T) {
 		MountPath: seedHomeMountPath,
 	}, "mount the home volume beside the image's home, not over it")
 	assert.NotNil(t, findRCKubeMount(seed))
-	assert.Equal(t, "prepare", pod.Spec.InitContainers[2].Name)
+	assert.Equal(t, "prepare", pod.Spec.InitContainers[1].Name)
 }
 
 func TestWorkspacePodWithoutHomeSeedSeedsNothing(t *testing.T) {

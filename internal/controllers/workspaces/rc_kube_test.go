@@ -73,10 +73,18 @@ func TestRCKubeInjectionTopologyHash(t *testing.T) {
 
 func installImage(t *testing.T, pod *corev1.Pod) string {
 	t.Helper()
-	require.NotEmpty(t, pod.Spec.InitContainers)
-	require.Equal(t, rcplatform.RCKubeInstallContainerName, pod.Spec.InitContainers[0].Name)
 
-	return pod.Spec.InitContainers[0].Image
+	for _, volume := range pod.Spec.Volumes {
+		if volume.Name == "rc-kube-bin" {
+			require.NotNil(t, volume.Image)
+
+			return volume.Image.Reference
+		}
+	}
+
+	t.Fatal("rc-kube-bin volume not found on Pod")
+
+	return ""
 }
 
 func TestWorkspaceRuntimeInstallsTheRCKubeOfTheController(t *testing.T) {

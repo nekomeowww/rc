@@ -60,29 +60,7 @@ func TestBlockMountDeterministicMultiVolumeNaming(t *testing.T) {
 	require.NotNil(t, consumer.MountPropagation)
 	assert.Equal(t, corev1.MountPropagationHostToContainer, *consumer.MountPropagation)
 
-	assert.NotContains(t, homeSidecar.Resources.Limits, corev1.ResourceCPU, "mount-home should not throttle mkfs/mount/install with a CPU limit")
+	assert.NotContains(t, homeSidecar.Resources.Limits, corev1.ResourceCPU, "mount-home should not throttle mkfs/mount with a CPU limit")
 	assert.Equal(t, "10m", homeSidecar.Resources.Requests.Cpu().String())
 	assert.Equal(t, "128Mi", homeSidecar.Resources.Limits.Memory().String())
-}
-
-func TestBlockMountSidecarWithInstallDir(t *testing.T) {
-	t.Parallel()
-
-	home := BlockMount{
-		Name:              testBlockHomeName,
-		PVCVolumeName:     testBlockHomeName,
-		MountPath:         "/home/agent",
-		RCKubeImage:       testBlockRCKubeImage,
-		UID:               1000,
-		GID:               1000,
-		InstallDir:        "/opt/rc/bin",
-		InstallVolumeName: "rc-kube-bin",
-	}
-
-	sidecar, _ := home.Sidecar()
-	assert.Contains(t, sidecar.Args, "--install-dir=/opt/rc/bin")
-	require.Len(t, sidecar.VolumeMounts, 2)
-	assert.Equal(t, "rc-kube-bin", sidecar.VolumeMounts[1].Name)
-	assert.Equal(t, "/opt/rc/bin", sidecar.VolumeMounts[1].MountPath)
-	assert.False(t, sidecar.VolumeMounts[1].ReadOnly)
 }

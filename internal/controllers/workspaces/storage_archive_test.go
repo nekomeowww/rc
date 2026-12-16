@@ -1200,7 +1200,6 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 		pod := &corev1.Pod{
 			Spec: corev1.PodSpec{
 				InitContainers: []corev1.Container{
-					{Name: rcplatform.RCKubeInstallContainerName},
 					{Name: expectedBlock.ContainerName()},
 					{Name: rcplatform.SeedHomeContainerName},
 				},
@@ -1214,13 +1213,12 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 			homeBlockVolume: true,
 		})
 
-		require.Len(t, pod.Spec.InitContainers, 4)
-		assert.Equal(t, rcplatform.RCKubeInstallContainerName, pod.Spec.InitContainers[0].Name)
-		assert.Equal(t, expectedBlock.ContainerName(), pod.Spec.InitContainers[1].Name)
-		assert.Equal(t, archiveRestoreInitName, pod.Spec.InitContainers[2].Name)
-		assert.Equal(t, rcplatform.SeedHomeContainerName, pod.Spec.InitContainers[3].Name)
+		require.Len(t, pod.Spec.InitContainers, 3)
+		assert.Equal(t, expectedBlock.ContainerName(), pod.Spec.InitContainers[0].Name)
+		assert.Equal(t, archiveRestoreInitName, pod.Spec.InitContainers[1].Name)
+		assert.Equal(t, rcplatform.SeedHomeContainerName, pod.Spec.InitContainers[2].Name)
 
-		restore := pod.Spec.InitContainers[2]
+		restore := pod.Spec.InitContainers[1]
 		require.Len(t, restore.VolumeMounts, 2)
 		assert.Equal(t, expectedBlock.BridgeVolumeName(), restore.VolumeMounts[0].Name)
 		assert.Equal(t, runtimeBlockHomeParentPath, restore.VolumeMounts[0].MountPath)

@@ -179,13 +179,13 @@ See [Workspace Environments](docs/guides/environments.md) for end-to-end walkthr
 
 ### Operator (Helm — Recommended, OOTB)
 
-Install CRDs and deploy `rc` with the `charts/rc` Helm chart and an out-of-the-box preset (`values-kind.yaml`, `values-baremetal-kata.yaml`, or `values-eks-production.yaml`):
+Install CRDs and deploy `rc` with the `charts/rc` Helm chart and an out-of-the-box preset (`charts/rc/examples/values-kind.yaml`, `charts/rc/examples/values-baremetal-kata.yaml`, or `charts/rc/examples/values-eks-production.yaml`):
 
 ```sh
 kubectl apply --server-side -f charts/rc/crds/
 helm upgrade --install rc charts/rc \
   --namespace rc-system --create-namespace \
-  -f charts/rc/values-kind.yaml
+  -f charts/rc/examples/values-kind.yaml
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 

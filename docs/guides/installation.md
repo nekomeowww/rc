@@ -25,9 +25,9 @@ The `charts/rc` Helm chart installs the `rc` CRDs, RBAC, `rc-controller-manager`
 
 | Preset file | Target environment | Highlights |
 | --- | --- | --- |
-| `charts/rc/values-kind.yaml` | Local Kind / single-node dev | `csi-hostpath-sc` default StorageClass, lightweight controller resources, no S3 archive |
-| `charts/rc/values-baremetal-kata.yaml` | Bare-metal / homelab (`kubeadm` + iSCSI/TopoLVM + Kata CLH) | `Block` home & Docker PVCs, `docker.lazy: true`, `runtime.podLevelResources: true`, no `lxcfsDir` |
-| `charts/rc/values-eks-production.yaml` | Managed Cloud / AWS EKS | Karpenter + Kata CLH + gVisor rollouts, `ext4-block` + Kopia S3 archiving, `PodCertificateRequest` SPIFFE mTLS |
+| `charts/rc/examples/values-kind.yaml` | Local Kind / single-node dev | `csi-hostpath-sc` default StorageClass, lightweight controller resources, no S3 archive |
+| `charts/rc/examples/values-baremetal-kata.yaml` | Bare-metal / homelab (`kubeadm` + iSCSI/TopoLVM + Kata CLH) | `Block` home & Docker PVCs, `docker.lazy: true`, `runtime.podLevelResources: true`, no `lxcfsDir` |
+| `charts/rc/examples/values-eks-production.yaml` | Managed Cloud / AWS EKS | Karpenter + Kata CLH + gVisor rollouts, `ext4-block` + Kopia S3 archiving, `PodCertificateRequest` SPIFFE mTLS |
 
 ### 1. Apply CRDs (server-side)
 
@@ -45,17 +45,17 @@ Pick the preset that matches your cluster and override any cluster-specific sett
 # Local Kind cluster
 helm upgrade --install rc charts/rc \
   --namespace rc-system --create-namespace \
-  -f charts/rc/values-kind.yaml
+  -f charts/rc/examples/values-kind.yaml
 
 # Bare-metal / homelab with Kata CLH
 helm upgrade --install rc charts/rc \
   --namespace rc-system --create-namespace \
-  -f charts/rc/values-baremetal-kata.yaml
+  -f charts/rc/examples/values-baremetal-kata.yaml
 
 # Production AWS EKS (override with your own values file for bucket/role/ECR)
 helm upgrade --install rc charts/rc \
   --namespace rc-system --create-namespace \
-  -f charts/rc/values-eks-production.yaml \
+  -f charts/rc/examples/values-eks-production.yaml \
   -f my-cluster-overrides.yaml
 ```
 

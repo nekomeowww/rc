@@ -42,7 +42,7 @@ See [`config/manager/manager_config.example.yaml`](../../config/manager/manager_
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `runtimeClass` | `string` | `""` | `RuntimeClassName` required when Docker-in-Docker (`spec.docker.enabled: true`) is enabled (for example `kata-clh`). |
+| `runtimeClass` | `string` | `""` | `RuntimeClassName` required when Docker-in-Docker (`spec.docker.enabled: true`) is enabled (for example `kata-clh-runtime-rs`). |
 | `allowUnsafeDefaultRuntime` | `*bool` | `false` | Permits privileged DinD on the default `runc` runtime when `runtimeClass` is empty. Do not enable in multi-tenant clusters. |
 | `dindImage` | `string` | `docker:28-dind` | Docker-in-Docker sidecar image. |
 | `nodeSelector` | `map[string]string` | `{}` | Additional nodeSelector applied to Pods with Docker enabled. |
@@ -146,7 +146,7 @@ Starting in `v0.52.2`, `rc` mounts `rc-kube` and `tini` into every Linux Workspa
 
 ### 2. Kata CLH memory sizing & hypervisor tuning
 
-Under `kata-clh` (Cloud Hypervisor), the hypervisor allocates guest VM RAM up to the Pod's **total memory `limits`** (including sidecars such as `docker:28-dind`), **not** `requests.memory`.
+Under `kata-clh-runtime-rs` (Cloud Hypervisor), the hypervisor allocates guest VM RAM up to the Pod's **total memory `limits`** (including sidecars such as `docker:28-dind`), **not** `requests.memory`.
 
 - **Node sizing invariant**: Never schedule Kata Workspaces onto instance families whose allocatable RAM is smaller than the largest Workspace class's total `limits.memory`. Account for concurrent active memory before raising memory overcommit.
 - **Required `kata-deploy` tuning**:
@@ -187,7 +187,7 @@ The standard `csi.spiffe.io` driver bind-mounts a host Unix domain socket (`spir
 
 `WorkspaceWarmPool` pre-boots Linux Workspace Pods and pre-provisions Home PVCs for `< 1s` fresh Workspace creation.
 
-- **Supported**: Raw `Block` (`virtio-blk`) and `Filesystem` Home PVCs, optional `docker.enabled: true` sidecar, `runtimeClassName` (including `kata-clh`), and `rc-manager-config` `rollouts` evaluation.
+- **Supported**: Raw `Block` (`virtio-blk`) and `Filesystem` Home PVCs, optional `docker.enabled: true` sidecar, `runtimeClassName` (including `kata-clh-runtime-rs`), and `rc-manager-config` `rollouts` evaluation.
 - **Current limitations**:
   - **Namespace-scoped**: A `WorkspaceWarmPool` only serves Workspaces in the same namespace.
   - **`dataPlane` fallback**: Workspaces with `spec.dataPlane.enabled: true` require per-Workspace SPIFFE identity (`spiffe://<trust-domain>/ns/<ns>/ws/<name>`), which cannot be pre-minted before claim; Workspaces requesting features incompatible with the pool's pre-warmed Pod automatically fall back to cold creation.

@@ -18,7 +18,7 @@ data:
       temporaryWorkspaceStartTimeout: 15m
       temporaryWorkspaceCleanupDelay: 5m
     docker:
-      runtimeClass: kata-clh
+      runtimeClass: kata-clh-runtime-rs
       dindImage: docker:28-dind
       storageClass: topolvm-thin
       storageVolumeMode: block
@@ -47,7 +47,7 @@ data:
             cpu: "2"
             memory: 2Gi
     dataPlane:
-      gatewaySPIFFEID: spiffe://my-cluster.example.com/ns/rc-system/sa/data-plane-gateway
+      gatewaySPIFFEID: spiffe://my-cluster.example.com/ns/rc-system/sa/rc-data-plane-gateway
       # Required on Kubernetes >= 1.37 when combining Kata microVMs with Data Plane mTLS.
       podCertificateSigner: spiffe.io/spire
     defaults:

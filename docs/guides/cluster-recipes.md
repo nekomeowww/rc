@@ -33,13 +33,13 @@ kubectl get storageclass csi-hostpath-sc
 
 ### 2. Install `rc` with the Kind OOTB preset
 
-Apply CRDs and install the Helm chart using `charts/rc/values-kind.yaml`:
+Apply CRDs and install the Helm chart using `charts/rc/examples/values-kind.yaml`:
 
 ```sh
 kubectl apply --server-side -f charts/rc/crds/
 helm upgrade --install rc charts/rc \
   --namespace rc-system --create-namespace \
-  -f charts/rc/values-kind.yaml
+  -f charts/rc/examples/values-kind.yaml
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
@@ -77,7 +77,7 @@ rcctl -n development repo delete rc
 
 ## Recipe 2: Bare-Metal / Homelab (`kubeadm` + iSCSI/TopoLVM + Kata CLH)
 
-Best for dedicated bare-metal Linux servers with `/dev/kvm`, fast NVMe storage (TopoLVM or iSCSI/LVM CSI with `volumeMode: Block`), and Kata Containers using Cloud Hypervisor (`kata-clh`).
+Best for dedicated bare-metal Linux servers with `/dev/kvm`, fast NVMe storage (TopoLVM or iSCSI/LVM CSI with `volumeMode: Block`), and Kata Containers using Cloud Hypervisor (`kata-clh-runtime-rs`).
 
 ### 1. Prerequisites
 
@@ -85,7 +85,7 @@ Best for dedicated bare-metal Linux servers with `/dev/kvm`, fast NVMe storage (
 - Kubernetes `>= 1.35` (or `>= 1.37` / `PodCertificateRequest` + `ClusterTrustBundle` feature gates if enabling Data Plane SPIFFE mTLS inside Kata microVMs).
 - A CSI `StorageClass` supporting **`volumeBindingMode: Immediate`**, **CSI volume cloning**, and **`volumeMode: Block`** (for example `topolvm-thin` or an iSCSI block class).
 
-### 2. Tune `kata-deploy` for Cloud Hypervisor (`kata-clh`)
+### 2. Tune `kata-deploy` for Cloud Hypervisor (`kata-clh-runtime-rs`)
 
 When installing or upgrading `kata-deploy` via Helm, apply a Cloud Hypervisor configuration drop-in tuned for `rc` Workspaces:
 
@@ -103,10 +103,10 @@ block_device_cache_direct = true
 virtio_fs_extra_args = ["--thread-pool-size=4", "--inode-file-handles=mandatory"]
 ```
 
-Ensure the `kata-clh` `RuntimeClass` exists in the cluster:
+Ensure the `kata-clh-runtime-rs` `RuntimeClass` exists in the cluster:
 
 ```sh
-kubectl get runtimeclass kata-clh
+kubectl get runtimeclass kata-clh-runtime-rs
 ```
 
 ### 3. Configure `rc-manager-config` (OOTB preset)
@@ -133,7 +133,7 @@ data:
       temporaryWorkspaceStartTimeout: 15m
       temporaryWorkspaceCleanupDelay: 5m
     docker:
-      runtimeClass: kata-clh
+      runtimeClass: kata-clh-runtime-rs
       dindImage: docker:28-dind
       storageClass: topolvm-thin
       storageVolumeMode: block
@@ -143,7 +143,7 @@ data:
       # registryMirror: http://registry-mirror.rc-system.svc.cluster.local:5000
     defaults:
       workspace:
-        runtimeClassName: kata-clh
+        runtimeClassName: kata-clh-runtime-rs
         storage:
           storageClassName: topolvm-thin
           volumeMode: Block
@@ -157,7 +157,7 @@ Deploy with Helm using the bare-metal preset:
 kubectl apply --server-side -f charts/rc/crds/
 helm upgrade --install rc charts/rc \
   --namespace rc-system --create-namespace \
-  -f charts/rc/values-baremetal-kata.yaml
+  -f charts/rc/examples/values-baremetal-kata.yaml
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
@@ -174,7 +174,7 @@ metadata:
 spec:
   replicas: 2
   image: ghcr.io/nekomeowww/rc/runner:0.52.2
-  runtimeClassName: kata-clh
+  runtimeClassName: kata-clh-runtime-rs
   storage:
     storageClassName: topolvm-thin
     volumeMode: Block
@@ -232,27 +232,40 @@ Best for multi-tenant production clusters on AWS EKS running mixed isolation tie
 
 Before deploying `rc`, verify these two infrastructure invariants:
 
-1. **Size Kata KVM nodes for `limits.memory`, not `requests.memory`**: Under `kata-clh`, Cloud Hypervisor allocates guest VM RAM up to the Pod's total memory `limits` (including the `docker:28-dind` sidecar). Never schedule Kata Workspaces onto instance families whose allocatable RAM is smaller than the largest Workspace class's total `limits.memory`, keep `reclaim_guest_freed_memory = true` enabled in `kata-deploy`, and account for concurrent active memory before raising memory overcommit.
+1. **Size Kata KVM nodes for `limits.memory`, not `requests.memory`**: Under `kata-clh-runtime-rs`, Cloud Hypervisor allocates guest VM RAM up to the Pod's total memory `limits` (including the `docker:28-dind` sidecar). Never schedule Kata Workspaces onto instance families whose allocatable RAM is smaller than the largest Workspace class's total `limits.memory`, keep `reclaim_guest_freed_memory = true` enabled in `kata-deploy`, and account for concurrent active memory before raising memory overcommit.
 2. **Align TopoLVM DaemonSet tolerations with tainted device NodePools**: If your Karpenter `NodePool`s taint dedicated nodes (for example `devices-kvm` or `devices-gvisor`), add matching tolerations to the TopoLVM node DaemonSet (`deviceTolerations`) so `topolvm-node` runs on every device node before Pods schedule.
 
-### 2. Configure `rc-manager-config` (OOTB production preset)
+### 2. Configure Helm overrides (`my-cluster-overrides.yaml`)
 
-This preset:
-- Routes `kata-*` Workspaces to raw `Block` PVCs (`virtio-blk`) and fast `ext4-block` (`partclone.ext4` + `zstd`) S3 archiving.
-- Routes `gvisor` Workspaces to `archiveRestoreMode: job`, running Kopia restores in a native `runc` Job instead of inside the gVisor Pod (avoiding gVisor syscall/FUSE overhead on large restores).
-- Bounds Kopia cache and tmpfs usage (`contentCacheMB: 64`, `metadataCacheMB: 128`, `tmpfsSize: 1Gi`) and raises `restoreParallel: 16`.
-- Uses `dataPlane.podCertificateSigner: spiffe.io/spire` so both Kata and gVisor Pods receive SPIFFE X.509-SVIDs natively.
-- Omits `lxcfsDir` because no `runc` Workspace nodes exist (avoiding `FailedMount` on Kata/gVisor nodes).
+Layer a cluster-specific Helm values file (`my-cluster-overrides.yaml`) on top of `charts/rc/examples/values-eks-production.yaml`. Together they:
+
+- Route `kata-*` Workspaces to raw `Block` PVCs (`virtio-blk`) and fast `ext4-block` (`partclone.ext4` + `zstd`) S3 archiving.
+- Route `gvisor` Workspaces to `archiveRestoreMode: job`, running Kopia restores in a native `runc` Job instead of inside the gVisor Pod (avoiding gVisor syscall/FUSE overhead on large restores).
+- Bound Kopia cache and tmpfs usage (`contentCacheMB: 64`, `metadataCacheMB: 256`, `tmpfsSize: 1Gi`) and raise `restoreParallel: 16`.
+- Use `dataPlane.podCertificateSigner: spiffe.io/spire` and `spiffe://my-cluster.example.com/ns/rc-system/sa/rc-data-plane-gateway` so both Kata and gVisor Pods receive SPIFFE X.509-SVIDs natively.
+- Omit `lxcfsDir` because no `runc` Workspace nodes exist (avoiding `FailedMount` on Kata/gVisor nodes).
 
 ```yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: rc-manager-config
-  namespace: rc-system
-data:
-  config.yaml: |
-    apiVersion: config.rc.ayaka.io/v1alpha1
+# my-cluster-overrides.yaml (passed to `helm upgrade --install -f ...`)
+image:
+  repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/rc/controller
+  tag: "0.52.2"
+
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/rc-controller-manager
+
+# Inject secret archive credentials from a Kubernetes Secret (never in managerConfig.config).
+# Alternatively, use `extraEnvFrom: [{ secretRef: { name: rc-archive-secret } }]`.
+extraEnv:
+  - name: RC_ARCHIVE_REPO_PASSWORD_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: rc-archive-secret
+        key: repo-password-secret
+
+managerConfig:
+  config:
     runtime:
       runnerImage: 123456789012.dkr.ecr.us-east-1.amazonaws.com/rc/runner:0.52.2
       rcKubeImage: 123456789012.dkr.ecr.us-east-1.amazonaws.com/rc/rc-kube:0.52.2
@@ -264,7 +277,7 @@ data:
       temporaryWorkspaceStartTimeout: 15m
       temporaryWorkspaceCleanupDelay: 5m
     docker:
-      runtimeClass: kata-clh
+      runtimeClass: kata-clh-runtime-rs
       dindImage: 123456789012.dkr.ecr.us-east-1.amazonaws.com/rc/docker:28-dind
       storageClass: topolvm-thin
       storageVolumeMode: block
@@ -285,7 +298,7 @@ data:
       kopia:
         image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/rc/kopia:0.22.3
         contentCacheMB: 64
-        metadataCacheMB: 128
+        metadataCacheMB: 256
         tmpfsSize: 1Gi
         resources:
           requests:
@@ -295,7 +308,7 @@ data:
             cpu: "2"
             memory: 2Gi
     dataPlane:
-      gatewaySPIFFEID: spiffe://my-cluster.example.com/ns/rc-system/sa/data-plane-gateway
+      gatewaySPIFFEID: spiffe://my-cluster.example.com/ns/rc-system/sa/rc-data-plane-gateway
       podCertificateSigner: spiffe.io/spire
     defaults:
       workspace:
@@ -330,13 +343,20 @@ data:
       features:
         dockerLazy:
           default: true
+
+dataPlaneGateway:
+  spiffe:
+    trustDomain: my-cluster.example.com
 ```
+
+> [!NOTE]
+> The `charts/rc` Helm chart renders `managerConfig.config` into the `rc-manager-config` `ConfigMap` (`data["config.yaml"]`) with `apiVersion: config.rc.ayaka.io/v1alpha1` automatically. If you deploy with Kustomize instead of Helm, place the block under `managerConfig.config` into `rc-manager-config` (see [`config/manager/manager_config.example.yaml`](../../config/manager/manager_config.example.yaml)) and add `RC_ARCHIVE_REPO_PASSWORD_SECRET` to the `rc-controller-manager` Deployment directly.
 
 ### 3. Secret credentials & IAM setup
 
 Secrets are never placed in `rc-manager-config`. Provide them via a Kubernetes Secret injected into `rc-controller-manager` and EKS Pod Identity / IRSA:
 
-- **`RC_ARCHIVE_REPO_PASSWORD_SECRET`**: High-entropy HMAC master secret used to derive per-Workspace Kopia repository passwords. Store in a Kubernetes `Secret` (for example `rc-archive-secret`) and inject via `envFrom` / `valueFrom.secretKeyRef`.
+- **`RC_ARCHIVE_REPO_PASSWORD_SECRET`**: High-entropy HMAC master secret used to derive per-Workspace Kopia repository passwords. Store in a Kubernetes `Secret` (for example `rc-archive-secret` in `rc-system`) and inject via `extraEnv` (`valueFrom.secretKeyRef`) or `extraEnvFrom` (`secretRef`) in `my-cluster-overrides.yaml`.
 - **IAM role for `rc-controller-manager`**: Permitted to call `sts:AssumeRole` on `storageArchive.accessRoleARN` (`arn:aws:iam::123456789012:role/rc-archive-access`) with inline session policies scoped to each Workspace's S3 prefix, plus `s3:ListBucket` / `s3:DeleteObject` for prefix cleanup on Workspace deletion.
 - **S3 bucket `my-workspace-archives`**: Enable server-side encryption (SSE-S3 or KMS) and block public access.
 
@@ -346,7 +366,7 @@ Secrets are never placed in `rc-manager-config`. Provide them via a Kubernetes S
 kubectl apply --server-side -f charts/rc/crds/
 helm upgrade --install rc charts/rc \
   --namespace rc-system --create-namespace \
-  -f charts/rc/values-eks-production.yaml \
+  -f charts/rc/examples/values-eks-production.yaml \
   -f my-cluster-overrides.yaml
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
@@ -380,7 +400,7 @@ metadata:
   name: smoke-kata
   namespace: smoke-test
 spec:
-  runtimeClassName: kata-clh
+  runtimeClassName: kata-clh-runtime-rs
   docker:
     enabled: true
   dataPlane:

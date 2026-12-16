@@ -282,13 +282,13 @@ func TestHotMountHelperAdmissionRejectionIsReported(t *testing.T) {
 
 	mount := hotWorktreeMount{name: mountName, worktree: mountName, path: mountName, claimName: mountName}
 
-	ready, reason, message, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false)
+	result, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false)
 
 	require.NoError(t, err)
-	assert.False(t, ready)
-	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, reason)
-	assert.Contains(t, message, "Hot Worktree mount rejected Pod was rejected by the API server")
-	assert.Contains(t, message, "privileged")
+	assert.False(t, result.ready)
+	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, result.reason)
+	assert.Contains(t, result.message, "Hot Worktree mount rejected Pod was rejected by the API server")
+	assert.Contains(t, result.message, "privileged")
 }
 
 func TestAdmissionRejectedClassifiesCreateErrors(t *testing.T) {

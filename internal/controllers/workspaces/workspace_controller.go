@@ -289,6 +289,7 @@ type WorkspaceReconciler struct {
 	// admissionRetries backs off creates the API server rejected; see
 	// admission_rejection.go. The zero value is ready to use.
 	admissionRetries admissionRetries
+	hotMountRetries  hotMountBackoff
 	metricsTracker   workspaceMetricsTracker
 }
 
@@ -909,20 +910,16 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reason, message)
 		}
 
-		ready, reason, message, err := r.reconcileHotMounts(ctx, workspace, pod, resolved.hotMounts, active)
+		hotMount, err := r.reconcileHotMounts(ctx, workspace, pod, resolved.hotMounts, active)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 
 		hotMountRetryKey := admissionRetryKey(workspace, admissionObjectHotMount)
 
-		if !ready {
-			requeue := workspaceDependencyRequeue
-			if reason == workspacesv1alpha1.WorkspaceReasonAdmissionRejected {
-				requeue = r.admissionRetries.record(hotMountRetryKey)
-			}
-
-			return ctrl.Result{RequeueAfter: requeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reason, message)
+		if !hotMount.ready {
+			requeue := r.hotMountRequeueAfter(hotMountRetryKey, hotMount)
+			return ctrl.Result{RequeueAfter: requeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, hotMount.reason, hotMount.message)
 		}
 
 		r.admissionRetries.clear(hotMountRetryKey)

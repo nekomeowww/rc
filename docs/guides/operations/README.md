@@ -4,11 +4,13 @@ Day-2 operations hub for `rc` clusters:
 
 | Guide | What it covers |
 | --- | --- |
+| **[Performance & Tuning](performance.md)** | Reference latency envelopes (`gVisor`, `Kata CLH`, `WorkspaceWarmPool`, S3 archival), ranked tuning levers, and cluster measurement |
+| **[Observability & Metrics](observability.md)** | `:8443/metrics` `ServiceMonitor`, OpenTelemetry (`OTEL_EXPORTER_OTLP_*`), verified metric catalog, PromQL queries, and alerting ideas |
 | **[`rc-manager-config` Reference](manager-config.md)** | Full `config.rc.ayaka.io/v1alpha1` schema (`runtime`, `lifecycle`, `docker`, `needy`, `storageArchive`, `gpu`, `dataPlane`, `defaults`, `rollouts`), hot-reload semantics, and strict decoding |
 | **[Sandbox Data Plane Gateway & SPIFFE mTLS](sandbox-gateway.md)** | Deploying `rc-data-plane-gateway` (`execd:44772`, `envd:49983`, `ssh:2222`), `PodCertificateRequest` vs `csi.spiffe.io`, Helm `dataPlaneGateway.*`, and troubleshooting |
 | **[Progressive Rollouts](rollout.md)** | Cohort/percentage `rollouts.*`, CEL `when` rules, `workspaces.rc.ayaka.io/rollouts` attribution, canary & rollback workflow |
 | **[Doctor](../../doctor.md)** | Read-only `rcctl doctor` checks for PVCs, stale statuses, missing Pods, and deletion blockers |
-| **[Composable Deployment Guides](../deployment/README.md)** | Atomic Helm/config modules for runtimes, storage & S3 archival, warm pools, registries, and OS targets |
+| **[Composable Deployment Guides](../deployment/README.md)** & **[Support Matrix](../deployment/support-matrix.md)** | Atomic Helm/config modules, OS & runtime compatibility matrix, and storage/archival pairings |
 
 ---
 
@@ -26,22 +28,9 @@ Day-2 operations hub for `rc` clusters:
 
 ## Upgrade, Rollback & Observability
 
-For Helm CRD lifecycle (`crds.enabled: true`, `crds.keep: true`), backup, upgrade, smoke checks, and rollback steps, see [Registries & Upgrades](../deployment/features/registries-and-upgrades.md#upgrade-verification--rollback).
-
-### Key Prometheus / OpenTelemetry metrics
-
-Monitor these metrics during upgrades and day-2 operations (OTel dot names map to `_` in Prometheus exporters):
-
-| Metric | Type | What to watch |
-| --- | --- | --- |
-| `rc.workspace.count` | Gauge | Active Workspaces by `rc.workspace.phase` (`Running`, `Suspended`, `Archived`, etc.). |
-| `rc.workspace.starts` | Counter | Workspace starts by `rc.workspace.start.kind` and `rc.workspace.outcome`. |
-| `rc.workspace.start.duration` | Histogram | Cold boot, warm-pool claim, and archive-restore wake latency. |
-| `rc.workspace.suspend.duration` | Histogram | Suspend and archive push latency by `rc.workspace.suspend.trigger`. |
-| `rc.workspace.state.duration` | Histogram | Time spent in transitional states (`rc.workspace.state`). |
-| `rc.manager.rollout.evaluations` | Counter | Progressive rollout decisions by `flag`, `rule`, and `variant`. |
-| `rc.datad.requests` / `rc.datad.request.duration` | Counter / Histogram | Data Plane Gateway request volume, latency, and `rc.datad.status` / `rc.datad.outcome`. |
-| `rc.datad.connection.active` | UpDownCounter | Live Data Plane WebSocket/HTTP/SSH sessions through the Gateway. |
+- **Upgrades & rollback**: For Helm CRD lifecycle (`crds.enabled: true`, `crds.keep: true`), backup, upgrade, smoke checks, and rollback steps, see [Registries & Upgrades](../deployment/features/registries-and-upgrades.md#upgrade-verification--rollback).
+- **Metrics, OTel & alerting**: For `:8443/metrics` `ServiceMonitor`, `OTEL_EXPORTER_OTLP_*`, the full verified metric catalog (`rc.workspace.*`, `rc.manager.*`, `rc.datad.*`), and ready-to-paste PromQL queries, see [Observability & Metrics](observability.md).
+- **Performance envelopes & tuning**: See [Performance & Tuning](performance.md).
 
 ---
 

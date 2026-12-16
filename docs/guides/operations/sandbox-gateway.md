@@ -193,6 +193,6 @@ kubectl -n smoke-test delete workspace smoke-dataplane
 | Gateway returns `404 Not Found` | Workspace does not exist or `spec.dataPlane.enabled` is not `true` | Verify namespace/name in the URL path and confirm `spec.dataPlane.enabled: true` on the `Workspace`. |
 | Gateway returns `401 Unauthorized` | Missing or mismatched access token header | Send `X-Access-Token` for `envd` or `X-EXECD-ACCESS-TOKEN` for `execd` matching `status.dataPlane.accessTokenSecretName`. |
 
-Monitor `rc.datad.requests`, `rc.datad.request.duration`, and `rc.datad.connection.active` (see [Key Prometheus / OpenTelemetry metrics](README.md#key-prometheus--opentelemetry-metrics)) to track gateway health and active sessions.
+Monitor `rc.datad.requests`, `rc.datad.request.duration`, and `rc.datad.connection.active` (see [Observability & Metrics](observability.md#key-metrics)) to track gateway health and active sessions.
 
 **Next**: Connect clients with [E2B SDK (`envd`)](../connect/e2b.md) or [OpenSandbox SDK (`execd`)](../connect/opensandbox.md), or configure [Progressive Rollouts](rollout.md).

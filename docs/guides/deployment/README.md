@@ -3,7 +3,7 @@
 Compose an `rc` deployment from atomic capabilities instead of picking a monolithic cluster recipe. Answer the 5-question picker, check the pairing/conflict matrix, and merge the matching `managerConfig.config.*` fragments into one Helm values file.
 
 > [!NOTE]
-> Linux deployments (`v0.52.2+`) require **Kubernetes `>= 1.35`** and **`containerd >= 2.1`** (or CRI-O with `ImageVolume`). See [Installation](../installation.md#prerequisites--compatibility-matrix).
+> Linux deployments (`v0.52.2+`) require **Kubernetes `>= 1.35`** and **`containerd >= 2.1`** (or CRI-O with `ImageVolume`). See [Support Matrix](support-matrix.md) and [Installation](../installation.md#prerequisites--compatibility-matrix).
 
 ---
 
@@ -73,4 +73,4 @@ For Kustomize deployments, put `managerConfig.config` into the `rc-manager-confi
 - **[Windows Workspaces](targets/for-windows-11-cluster.md)** — `spec.os: windows` with ConPTY and Job Objects.
 - **[Experimental Windows 11 Worker](targets/for-windows-11-worker.md)** — attaching a Windows 11 worker node.
 
-For GPU scheduling and custom Linux runner images, see [Operations & Custom Images](../operations/README.md#gpus).
+For GPU scheduling and custom Linux runner images, see [Operations & Custom Images](../operations/README.md#gpus). For reference latency envelopes and Prometheus/OpenTelemetry monitoring, see [Performance & Tuning](../operations/performance.md) and [Observability & Metrics](../operations/observability.md).

@@ -42,7 +42,7 @@ const (
 )
 
 type dataPlaneSubscriber struct {
-	chunks    chan DataPlaneChunk
+	chunks    chan *DataPlaneChunk
 	done      chan struct{}
 	closeOnce sync.Once
 }
@@ -53,7 +53,7 @@ func (process *supervisedProcess) subscribeDataPlaneLocked() (*dataPlaneSubscrib
 	}
 
 	sub := &dataPlaneSubscriber{
-		chunks: make(chan DataPlaneChunk, dataPlaneSubscriberBufferSize),
+		chunks: make(chan *DataPlaneChunk, dataPlaneSubscriberBufferSize),
 		done:   make(chan struct{}),
 	}
 	process.dataPlaneSubs[sub] = struct{}{}
@@ -70,8 +70,8 @@ func (process *supervisedProcess) subscribeDataPlaneLocked() (*dataPlaneSubscrib
 	return sub, unsubscribe
 }
 
-func (process *supervisedProcess) writeDataPlaneChunkLocked(chunk DataPlaneChunk) error {
-	if process.dataPlaneLogFile == nil || len(chunk.Data) == 0 {
+func (process *supervisedProcess) writeDataPlaneChunkLocked(chunk *DataPlaneChunk) error {
+	if process.dataPlaneLogFile == nil || chunk == nil || len(chunk.Data) == 0 {
 		return nil
 	}
 
@@ -108,7 +108,7 @@ func (process *supervisedProcess) writeDataPlaneChunkLocked(chunk DataPlaneChunk
 	return nil
 }
 
-func (process *supervisedProcess) readDataPlaneLogLocked() ([]DataPlaneChunk, error) {
+func (process *supervisedProcess) readDataPlaneLogLocked() ([]*DataPlaneChunk, error) {
 	var (
 		raw []byte
 		err error
@@ -149,13 +149,13 @@ func (process *supervisedProcess) readDataPlaneLogLocked() ([]DataPlaneChunk, er
 	return decodeDataPlaneLog(raw), nil
 }
 
-func decodeDataPlaneLog(raw []byte) []DataPlaneChunk {
+func decodeDataPlaneLog(raw []byte) []*DataPlaneChunk {
 	if len(raw) == 0 {
 		return nil
 	}
 
 	reader := bytes.NewReader(raw)
-	chunks := make([]DataPlaneChunk, 0)
+	chunks := make([]*DataPlaneChunk, 0)
 
 	var header [dataPlaneChunkHeaderSize]byte
 	for {
@@ -178,10 +178,7 @@ func decodeDataPlaneLog(raw []byte) []DataPlaneChunk {
 			break
 		}
 
-		chunks = append(chunks, DataPlaneChunk{
-			Kind: kind,
-			Data: payload,
-		})
+		chunks = append(chunks, NewDataPlaneChunk(kind, payload))
 	}
 
 	return chunks
@@ -200,6 +197,15 @@ const (
 type DataPlaneChunk struct {
 	Kind DataPlaneStreamKind
 	Data []byte
+}
+
+// NewDataPlaneChunk allocates an immutable DataPlaneChunk pointer wrapping data
+// without copying the underlying slice again.
+func NewDataPlaneChunk(kind DataPlaneStreamKind, data []byte) *DataPlaneChunk {
+	return &DataPlaneChunk{
+		Kind: kind,
+		Data: data,
+	}
 }
 
 // DataPlaneProcessConfig describes a process started through the E2B envd Data Plane.
@@ -232,19 +238,19 @@ type DataPlaneProcessInfo struct {
 // until the process exits or Close is called.
 type DataPlaneSubscription struct {
 	process     *supervisedProcess
-	chunks      <-chan DataPlaneChunk
+	chunks      <-chan *DataPlaneChunk
 	unsubscribe func()
-	replay      []DataPlaneChunk
+	replay      []*DataPlaneChunk
 	exit        <-chan struct{}
 }
 
 // Replay returns output chunks recorded before the subscription opened.
-func (s *DataPlaneSubscription) Replay() []DataPlaneChunk {
+func (s *DataPlaneSubscription) Replay() []*DataPlaneChunk {
 	return s.replay
 }
 
 // Chunks returns the live output channel.
-func (s *DataPlaneSubscription) Chunks() <-chan DataPlaneChunk {
+func (s *DataPlaneSubscription) Chunks() <-chan *DataPlaneChunk {
 	return s.chunks
 }
 
@@ -437,7 +443,7 @@ func (supervisor *Supervisor) ConnectDataPlaneProcess(pid uint32, tag string) (D
 	running := process.state.Phase == phaseRunning || process.state.Phase == phaseStarting
 
 	var (
-		chunks      <-chan DataPlaneChunk
+		chunks      <-chan *DataPlaneChunk
 		unsubscribe func()
 	)
 

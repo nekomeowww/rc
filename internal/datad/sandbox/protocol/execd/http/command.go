@@ -395,8 +395,8 @@ func (s *Server) evictFinishedCommandsLocked(finishedID string) {
 	}
 }
 
-func writeChunkSSE(w http.ResponseWriter, flusher http.Flusher, chunk rckube.DataPlaneChunk) {
-	if len(chunk.Data) == 0 {
+func writeChunkSSE(w http.ResponseWriter, flusher http.Flusher, chunk *rckube.DataPlaneChunk) {
+	if chunk == nil || len(chunk.Data) == 0 {
 		return
 	}
 

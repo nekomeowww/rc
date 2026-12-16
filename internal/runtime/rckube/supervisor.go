@@ -910,7 +910,7 @@ func (output processOutput) Write(data []byte) (int, error) {
 // distribute records data in the transcript and hands it to clients that drop
 // output when they fall behind. It returns the lossless control-plane and data-
 // plane subscribers, which the caller serves without holding process.mu.
-func (output processOutput) distribute(data, copyOfData []byte) ([]*attachClient, []*dataPlaneSubscriber, DataPlaneChunk, error) {
+func (output processOutput) distribute(data, copyOfData []byte) ([]*attachClient, []*dataPlaneSubscriber, *DataPlaneChunk, error) {
 	output.process.mu.Lock()
 	defer output.process.mu.Unlock()
 
@@ -933,14 +933,14 @@ func (output processOutput) distribute(data, copyOfData []byte) ([]*attachClient
 			output.process.transcriptLen += int64(written)
 
 			if err != nil {
-				return nil, nil, DataPlaneChunk{}, fmt.Errorf("write: %w", err)
+				return nil, nil, nil, fmt.Errorf("write: %w", err)
 			}
 		}
 
 		if output.process.transcriptMax > 0 && len(toWrite) < len(data) {
 			_, err := output.process.transcript.WriteString("\n[rc-kube transcript truncated]\n")
 			if err != nil {
-				return nil, nil, DataPlaneChunk{}, fmt.Errorf("write string: %w", err)
+				return nil, nil, nil, fmt.Errorf("write string: %w", err)
 			}
 
 			output.process.truncated = true
@@ -950,7 +950,7 @@ func (output processOutput) distribute(data, copyOfData []byte) ([]*attachClient
 
 	var (
 		dataPlaneSubs  []*dataPlaneSubscriber
-		dataPlaneChunk DataPlaneChunk
+		dataPlaneChunk *DataPlaneChunk
 	)
 
 	if output.process.isDataPlane && len(copyOfData) > 0 {
@@ -963,11 +963,11 @@ func (output processOutput) distribute(data, copyOfData []byte) ([]*attachClient
 			}
 		}
 
-		dataPlaneChunk = DataPlaneChunk{Kind: kind, Data: copyOfData}
+		dataPlaneChunk = NewDataPlaneChunk(kind, copyOfData)
 
 		err := output.process.writeDataPlaneChunkLocked(dataPlaneChunk)
 		if err != nil {
-			return nil, nil, DataPlaneChunk{}, err
+			return nil, nil, nil, err
 		}
 
 		if len(output.process.dataPlaneSubs) > 0 {

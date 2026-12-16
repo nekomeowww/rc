@@ -25,18 +25,23 @@ kubectl -n rc-system get configmap rc-manager-config -o yaml
 kubectl get crd | grep rc.ayaka.io
 ```
 
-## Upgrading (Including CRDs)
+## CRD Lifecycle & Upgrading
 
-Helm installs CustomResourceDefinitions from `config/crd/bases/` on initial `helm install`, but does **not** update CRDs during `helm upgrade`. Before upgrading to a new `rc` version, apply the CRDs with server-side apply:
+CRDs are rendered as templated resources via `templates/crds.yaml` (following the cert-manager pattern) rather than Helm's static `crds/` directory:
+
+- `crds.enabled: true` (default) installs and **automatically upgrades** `rc` CRDs on both `helm install` and `helm upgrade` for released OCI chart packages.
+- `crds.keep: true` (default) annotates every CRD with `helm.sh/resource-policy: keep` so `helm uninstall` preserves CRDs and does not cascade-delete existing Workspaces or PersistentVolumeClaims.
+- Git keeps a single source of truth in `config/crd/bases/`; CI runs `./hack/sync-helm-crds.sh` at release time to embed those CRDs into `charts/rc/files/crds/` inside the published OCI chart package.
+
+Upgrading a released OCI chart upgrades CRDs automatically:
 
 ```bash
-kubectl apply --server-side -f config/crd/bases/
-helm upgrade rc charts/rc \
+helm upgrade rc oci://ghcr.io/nekomeowww/rc/charts/rc \
   --namespace rc-system \
   -f your-values.yaml
 ```
 
-> **Maintainers**: Run `make sync-helm-crds` (or `./hack/sync-helm-crds.sh`) after `make manifests` to keep `config/crd/bases/` synchronized with `config/crd/bases/`.
+If you install or upgrade directly from a local Git checkout, populate `charts/rc/files/crds/` first with `make sync-helm-crds` (or `./hack/sync-helm-crds.sh`), or manage CRDs externally (for example via GitOps or `kubectl apply --server-side -f config/crd/bases/`) with `--set crds.enabled=false`.
 
 ## Ready-to-Use Presets
 
@@ -61,6 +66,8 @@ helm upgrade --install rc charts/rc \
 
 | Key | Default | Description |
 | --- | --- | --- |
+| `crds.enabled` | `true` | Render and manage `rc` CRDs via `templates/crds.yaml` on install and upgrade; set `false` when managing CRDs externally |
+| `crds.keep` | `true` | Annotate rendered CRDs with `helm.sh/resource-policy: keep` so `helm uninstall` preserves them |
 | `replicas` | `1` | Number of `rc-controller-manager` replicas |
 | `leaderElect` | `true` | Enable leader election across manager replicas |
 | `image.repository` | `ghcr.io/nekomeowww/rc/controller` | Controller manager image repository |
@@ -86,4 +93,4 @@ helm upgrade --install rc charts/rc \
 helm uninstall rc --namespace rc-system
 ```
 
-CRDs are preserved on uninstall by Helm to prevent accidental deletion of Workspaces and PersistentVolumeClaims.
+With `crds.keep: true` (the default), CRDs carry `helm.sh/resource-policy: keep` and are preserved on uninstall to prevent accidental deletion of Workspaces and PersistentVolumeClaims.

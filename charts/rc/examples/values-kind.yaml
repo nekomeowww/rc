@@ -32,7 +32,7 @@ managerConfig:
       temporaryWorkspaceStartTimeout: 10m
       temporaryWorkspaceCleanupDelay: 2m
     docker:
-      # Local development only: allow DinD without a dedicated microVM RuntimeClass.
+      # Disabled by default; set to true only if you want unisolated DinD on local Kind.
       allowUnsafeDefaultRuntime: false
       dindImage: docker:28-dind
       storageVolumeMode: filesystem

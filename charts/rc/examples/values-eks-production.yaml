@@ -55,7 +55,7 @@ extraEnv:
 #     valueFrom:
 #       secretKeyRef:
 #         name: rc-archive-secrets
-#         key: repo-password
+#         key: repo-password-secret
 # extraEnvFrom:
 #   - secretRef:
 #       name: rc-archive-secrets

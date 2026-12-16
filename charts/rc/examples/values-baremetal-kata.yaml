@@ -34,9 +34,11 @@ managerConfig:
     defaults:
       workspace:
         storage:
+          # Any CSI StorageClass supporting volumeMode: Block (for example iscsi-block) works identically.
           storageClassName: topolvm-thin
           volumeMode: Block
         docker:
+          # Enabling Docker by default automatically routes Workspaces to docker.runtimeClass (kata-clh-runtime-rs).
           enabled: true
       env:
         storage:

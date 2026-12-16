@@ -103,7 +103,7 @@ managerConfig:
     docker:
       # Set runtimeClass (for example kata-clh-runtime-rs) to safely enable
       # Docker-in-Docker sidecars inside microVM isolation.
-      dindImage: docker:28-dind
+      dindImage: docker:29-dind
       storageVolumeMode: filesystem
       defaultStorage: 20Gi
       lazy: false

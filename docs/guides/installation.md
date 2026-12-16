@@ -80,6 +80,9 @@ rcctl -n development workspace delete smoke
 
 ## Option 2: Kustomize
 
+<details>
+<summary>Install or customize without Helm (Kustomize / release <code>install.yaml</code>)</summary>
+
 For clusters managed without Helm, install the published release bundle directly, or customize `config/default` with Kustomize.
 
 ### Release manifest (`install.yaml`)
@@ -119,6 +122,8 @@ Each stable release publishes matching versions of these public images under `gh
 Releases also publish derived CLI images under the same namespace (`openai-codex-cli`, `claude-code`, and `agy` for Linux `amd64`/`arm64`, and `openai-codex-cli-windows` for Windows `amd64`) tagged with `rc-<rc-version>`, `<tool-version>-rc.<rc-version>`, and `latest`.
 
 If your cluster pulls through a private registry or air-gapped mirror (such as AWS ECR), see the [Private registry mirroring checklist](deployment/features/registries-and-upgrades.md#private-registry-mirroring-all-9-images) for all 9 runtime and helper images.
+
+</details>
 
 ## Install `rcctl`
 

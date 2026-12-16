@@ -4,6 +4,16 @@
 
 ## What's inside `rc`
 
+```mermaid
+flowchart LR
+  User["rcctl CLI"] -->|K8s API| Ctrl["rc-controller"]
+  SDK["E2B / OpenSandbox / SSH"] -->|HTTPS / SSH| GW["rc-data-plane-gateway (datad)"]
+  Ctrl -->|Reconciles| Pod["Workspace Pod (rc-kube + enva via ImageVolume)"]
+  GW -->|SPIFFE mTLS| Pod
+  Pod --- PVC["Persistent Home PVC (Filesystem or Block)"]
+  PVC -.->|Idle S3 Archive| S3["S3 (kopia / ext4-block)"]
+```
+
 - **`rc-controller`** — Reconciles `Repository`, `Worktree`, `WorkspaceEnvironment`, `Workspace`, `WorkspaceExec`, `WorkspaceWarmPool`, and `Credential` CRDs; configured via Helm (`charts/rc`) and `rc-manager-config`.
 - **`rc-kube`** — In-Pod process supervisor, transcript store, and runtime server injected automatically into every Linux Workspace Pod via `ImageVolume`.
 - **`rcctl`** — Developer and operator CLI (`exec`, `ps`, `attach`, `cp`, `env`, `doctor`) for repos, worktrees, environments, workspaces, credentials, and diagnostics.

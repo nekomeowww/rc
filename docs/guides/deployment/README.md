@@ -9,6 +9,17 @@
 
 ## Choose Your Building Blocks
 
+```mermaid
+flowchart TD
+  Start["New rc deployment"] --> Q1{"Untrusted code or DinD?"}
+  Q1 -->|"Trusted dev / Kind"| Runc["runc + Filesystem PVC"]
+  Q1 -->|"Untrusted, no Docker"| GVisor["gVisor + Filesystem PVC + kopia (job restore)"]
+  Q1 -->|"Untrusted + Docker / buildx"| Kata["Kata CLH + Block PVC + ext4-block + docker.lazy"]
+  Kata --> Q2{"Need E2B / OpenSandbox / SSH?"}
+  Q2 -->|"Yes"| PCR["Enable Data Plane + PodCertificateRequest (K8s >= 1.37)"]
+  Q2 -->|"No"| RCCTL["Connect via rcctl"]
+```
+
 ### 1. Will Workspaces run untrusted code or Docker-in-Docker?
 
 - **Just my own dev repos (local Kind or single-user cluster)**

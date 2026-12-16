@@ -1,3 +1,14 @@
+# -- CustomResourceDefinition lifecycle management (cert-manager pattern).
+# Released OCI chart packages embed generated CRDs under files/crds/ at CI
+# release time (Git keeps a single source of truth in config/crd/bases/).
+crds:
+  # -- Install and upgrade rc CRDs as part of Helm install/upgrade.
+  # Set to false when managing CRDs externally (e.g. GitOps / kubectl apply).
+  enabled: true
+  # -- Annotate CRDs with helm.sh/resource-policy: keep so helm uninstall does
+  # not delete CRDs and cascade-delete existing Workspaces.
+  keep: true
+
 # Default values for the rc Helm chart (v0.52.2).
 # Prerequisites: Kubernetes >= 1.35 (containerd >= 2.1) for ImageVolume (v0.52.2+),
 # and Kubernetes >= 1.37 (or PodCertificateRequest + ClusterTrustBundle feature gates)

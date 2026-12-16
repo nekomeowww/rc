@@ -35,4 +35,4 @@ node_modules/
 docs/notes/
 
 # Generated at chart packaging time from config/crd/bases/
-charts/rc/crds/
+charts/rc/files/crds/

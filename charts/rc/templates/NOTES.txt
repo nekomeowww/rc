@@ -37,8 +37,13 @@ Quick start — create and open your first Workspace:
     YAML
     kubectl -n default get workspaces -w
 
-NOTE ON CRD UPGRADES:
-Released OCI chart packages include CRDs (synced from config/crd/bases/ during CI release) on initial install, but does NOT upgrade
-them during `helm upgrade`. Before upgrading to a new rc release, apply CRDs with
-server-side apply:
+CRD LIFECYCLE:
+{{- if .Values.crds.enabled }}
+CRDs are managed by this Helm release (crds.enabled=true, crds.keep={{ .Values.crds.keep }}) and
+automatically upgraded on `helm upgrade` when using a released OCI chart package.
+When installing directly from a local Git checkout, sync CRDs first via `./hack/sync-helm-crds.sh`
+or apply them directly with `kubectl apply --server-side -f config/crd/bases/`.
+{{- else }}
+CRDs are managed externally (crds.enabled=false). Ensure CRDs match this release:
    kubectl apply --server-side -f config/crd/bases/
+{{- end }}

@@ -21,9 +21,9 @@ func TestLinuxWorkspacePodInstallsNeedy(t *testing.T) {
 
 	pod, err := runtime.WorkspacePod(intent)
 	require.NoError(t, err)
-	assertInstallsRCKube(t, pod)
-	require.GreaterOrEqual(t, len(pod.Spec.InitContainers), 2)
-	install := pod.Spec.InitContainers[1]
+	assertInjectsRCKube(t, pod)
+	require.GreaterOrEqual(t, len(pod.Spec.InitContainers), 1)
+	install := pod.Spec.InitContainers[0]
 	assert.Equal(t, NeedyInstallContainerName, install.Name)
 	assert.Equal(t, testNeedyImage, install.Image)
 	assert.Equal(t, []string{"cp", "/usr/local/bin/needy", "/opt/needy/bin/needy"}, install.Command)

@@ -54,24 +54,15 @@ func findVolume(pod *corev1.Pod, name string) *corev1.Volume {
 	return nil
 }
 
-func assertInstallsRCKube(t *testing.T, pod *corev1.Pod) {
+func assertInjectsRCKube(t *testing.T, pod *corev1.Pod) {
 	t.Helper()
-	require.NotEmpty(t, pod.Spec.InitContainers)
-	install := pod.Spec.InitContainers[0]
-	assert.Equal(t, RCKubeInstallContainerName, install.Name, "install rc-kube before every other init container")
-	assert.Equal(t, testRCKubeImage, install.Image)
-	assert.Equal(t, []string{"/usr/local/bin/rc-kube", "install", "/opt/rc/bin"}, install.Command)
-	mount := findRCKubeMount(install)
-	require.NotNil(t, mount)
-	assert.Equal(t, "/opt/rc/bin", mount.MountPath)
-	assert.False(t, mount.ReadOnly, "the install container writes the binaries")
-	require.NotNil(t, install.SecurityContext)
-	require.NotNil(t, install.SecurityContext.AllowPrivilegeEscalation)
-	assert.False(t, *install.SecurityContext.AllowPrivilegeEscalation)
 
 	volume := findVolume(pod, rcKubeVolumeName)
 	require.NotNil(t, volume)
-	assert.NotNil(t, volume.EmptyDir, "the binaries live only as long as the Pod")
+	assert.Nil(t, volume.EmptyDir, "rc-kube-bin uses ImageVolume instead of emptyDir")
+	require.NotNil(t, volume.Image, "rc-kube-bin mounts the rc-kube image directly")
+	assert.Equal(t, testRCKubeImage, volume.Image.Reference)
+	assert.Equal(t, corev1.PullIfNotPresent, volume.Image.PullPolicy)
 }
 
 func TestLinuxWorkspacePodRunsInjectedRCKube(t *testing.T) {
@@ -84,9 +75,9 @@ func TestLinuxWorkspacePodRunsInjectedRCKube(t *testing.T) {
 	pod, err := runtime.WorkspacePod(testRCKubeIntent())
 	requirements.NoError(err)
 
-	assertInstallsRCKube(t, pod)
-	requirements.Len(pod.Spec.InitContainers, 2)
-	initializer := pod.Spec.InitContainers[1]
+	assertInjectsRCKube(t, pod)
+	requirements.Len(pod.Spec.InitContainers, 1)
+	initializer := pod.Spec.InitContainers[0]
 	assertions.Equal("example/prepare", initializer.Image, "an initializer keeps its own image")
 	assertions.Equal(RCKubeExecutable, initializer.Command[0], "an initializer runs the injected rc-kube")
 
@@ -119,6 +110,7 @@ func TestLinuxWorkspacePodRunsInjectedRCKube(t *testing.T) {
 		mount := findRCKubeMount(checked)
 		requirements.NotNil(mount, "%s mounts the injected binaries", checked.Name)
 		assertions.Equal(RCKubeDirectory, mount.MountPath)
+		assertions.Equal(rcKubeImageBinSubPath, mount.SubPath)
 		assertions.True(mount.ReadOnly, "%s cannot change the injected binaries", checked.Name)
 	}
 
@@ -176,7 +168,6 @@ func TestNonLinuxWorkspacePodsKeepImageRCKube(t *testing.T) {
 			assert.Nil(t, findVolume(pod, rcKubeVolumeName))
 
 			for _, container := range append(pod.Spec.InitContainers, pod.Spec.Containers...) {
-				assert.NotEqual(t, RCKubeInstallContainerName, container.Name)
 				assert.Nil(t, findRCKubeMount(container))
 			}
 
@@ -200,9 +191,9 @@ func TestLinuxEditorPodRunsInjectedRCKube(t *testing.T) {
 	})
 	requirements.NoError(err)
 
-	assertInstallsRCKube(t, pod)
-	requirements.Len(pod.Spec.InitContainers, 2)
-	assertions.Equal(sudoersContainerName, pod.Spec.InitContainers[1].Name, "the sudoers step still uses the image shell")
+	assertInjectsRCKube(t, pod)
+	requirements.Len(pod.Spec.InitContainers, 1)
+	assertions.Equal(sudoersContainerName, pod.Spec.InitContainers[0].Name, "the sudoers step still uses the image shell")
 	container := pod.Spec.Containers[0]
 	assertions.Equal(RCKubeExecutable, container.Command[0])
 	assertions.Contains(container.Args, "--"+processruntime.EditSessionFlag, "the editor snapshots the files of its session")
@@ -214,6 +205,7 @@ func TestLinuxEditorPodRunsInjectedRCKube(t *testing.T) {
 	assertions.Equal(intstr.FromInt32(HealthPort), container.ReadinessProbe.HTTPGet.Port)
 	mount := findRCKubeMount(container)
 	requirements.NotNil(mount)
+	assertions.Equal(rcKubeImageBinSubPath, mount.SubPath)
 	assertions.True(mount.ReadOnly)
 }
 

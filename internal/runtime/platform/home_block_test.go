@@ -21,7 +21,7 @@ func TestWorkspacePodHomeBlockVolume(t *testing.T) {
 		Metadata:        metav1.ObjectMeta{Name: "ws-block", Namespace: "ns"},
 		Image:           "runner:latest",
 		HomeClaim:       "ws-block-home",
-		RCKubeImage:     "rc-kube:latest",
+		RCKubeImage:     testRCKubeImage,
 		HomeBlockVolume: true,
 		SeedHome:        true,
 		AdditionalMounts: []corev1.VolumeMount{
@@ -35,8 +35,8 @@ func TestWorkspacePodHomeBlockVolume(t *testing.T) {
 
 	expectedBlock := podvolume.BlockMount{Name: homeVolumeName, PVCVolumeName: homeVolumeName, MountPath: "/home/agent"}
 
-	// Verify rc-mount-home, rc-kube-bin, and rc-runtime guest tmpfs volumes exist alongside home PVC volume.
-	var hasHomePVC, hasHomeMount, hasRCKubeMem, hasRuntimeMem bool
+	// Verify rc-mount-home and rc-runtime guest tmpfs volumes and rc-kube-bin ImageVolume exist alongside home PVC volume.
+	var hasHomePVC, hasHomeMount, hasRCKubeImage, hasRuntimeMem bool
 
 	for _, v := range pod.Spec.Volumes {
 		if v.Name == homeVolumeName && v.PersistentVolumeClaim != nil {
@@ -47,8 +47,8 @@ func TestWorkspacePodHomeBlockVolume(t *testing.T) {
 			hasHomeMount = true
 		}
 
-		if v.Name == rcKubeVolumeName && v.EmptyDir != nil && v.EmptyDir.Medium == corev1.StorageMediumMemory && v.EmptyDir.SizeLimit != nil && v.EmptyDir.SizeLimit.String() == rcKubeVolumeSizeLimit {
-			hasRCKubeMem = true
+		if v.Name == rcKubeVolumeName && v.EmptyDir == nil && v.Image != nil && v.Image.Reference == testRCKubeImage && v.Image.PullPolicy == corev1.PullIfNotPresent {
+			hasRCKubeImage = true
 		}
 
 		if v.Name == runtimeVolumeName && v.EmptyDir != nil && v.EmptyDir.Medium == corev1.StorageMediumMemory && v.EmptyDir.SizeLimit != nil && v.EmptyDir.SizeLimit.String() == runtimeVolumeSizeLimit {
@@ -58,28 +58,25 @@ func TestWorkspacePodHomeBlockVolume(t *testing.T) {
 
 	assert.True(t, hasHomePVC, "home PVC volume should be attached")
 	assert.True(t, hasHomeMount, "guest tmpfs bridge volume should be attached")
-	assert.True(t, hasRCKubeMem, "rc-kube-bin should use Memory emptyDir with 128Mi limit")
+	assert.True(t, hasRCKubeImage, "rc-kube-bin should use ImageVolume referencing rc-kube image")
 	assert.True(t, hasRuntimeMem, "rc-runtime should use Memory emptyDir with 64Mi limit")
 
-	// Verify rc-kube-install is folded into mount-home, which runs before seed-home and prepare-home-mounts.
+	// Verify mount-home runs before seed-home and prepare-home-mounts without installing rc-kube.
 	require.Len(t, pod.Spec.InitContainers, 3)
 	mountHome := pod.Spec.InitContainers[0]
 	assert.Equal(t, expectedBlock.ContainerName(), mountHome.Name)
 	require.NotNil(t, mountHome.RestartPolicy)
 	assert.Equal(t, corev1.ContainerRestartPolicyAlways, *mountHome.RestartPolicy)
-	assert.Equal(t, "rc-kube:latest", mountHome.Image)
-	assert.Contains(t, mountHome.Args, "--install-dir="+RCKubeDirectory)
+	assert.Equal(t, testRCKubeImage, mountHome.Image)
+	assert.NotContains(t, mountHome.Args, "--install-dir="+RCKubeDirectory)
 	require.Len(t, mountHome.VolumeDevices, 1)
 	assert.Equal(t, homeVolumeName, mountHome.VolumeDevices[0].Name)
 	assert.Equal(t, expectedBlock.DevicePath(), mountHome.VolumeDevices[0].DevicePath)
-	require.Len(t, mountHome.VolumeMounts, 2)
+	require.Len(t, mountHome.VolumeMounts, 1)
 	assert.Equal(t, expectedBlock.BridgeVolumeName(), mountHome.VolumeMounts[0].Name)
 	assert.Equal(t, "/home", mountHome.VolumeMounts[0].MountPath)
 	require.NotNil(t, mountHome.VolumeMounts[0].MountPropagation)
 	assert.Equal(t, corev1.MountPropagationBidirectional, *mountHome.VolumeMounts[0].MountPropagation)
-	assert.Equal(t, rcKubeVolumeName, mountHome.VolumeMounts[1].Name)
-	assert.Equal(t, RCKubeDirectory, mountHome.VolumeMounts[1].MountPath)
-	assert.False(t, mountHome.VolumeMounts[1].ReadOnly, "mount-home must mount rc-kube-bin writable")
 
 	// Verify seed-home uses HostToContainer on seedHomeMountPath and targets /mnt/rc/seed-home/agent.
 	seed := pod.Spec.InitContainers[1]
@@ -103,7 +100,7 @@ func TestWorkspacePodHomeBlockVolume(t *testing.T) {
 	assert.True(t, PodUsesBlockHomeVolume(pod))
 }
 
-func TestWorkspacePodFilesystemKeepsRCKubeInstallAndTmpfs(t *testing.T) {
+func TestWorkspacePodFilesystemUsesImageVolumeAndRuntimeTmpfs(t *testing.T) {
 	t.Parallel()
 
 	runtime, err := Resolve(Target{OS: corev1.Linux})
@@ -113,13 +110,12 @@ func TestWorkspacePodFilesystemKeepsRCKubeInstallAndTmpfs(t *testing.T) {
 		Metadata:        metav1.ObjectMeta{Name: "ws-fs", Namespace: "ns"},
 		Image:           "runner:latest",
 		HomeClaim:       "ws-fs-home",
-		RCKubeImage:     "rc-kube:latest",
+		RCKubeImage:     testRCKubeImage,
 		HomeBlockVolume: false,
 	})
 	require.NoError(t, err)
 
-	require.Len(t, pod.Spec.InitContainers, 1)
-	assert.Equal(t, RCKubeInstallContainerName, pod.Spec.InitContainers[0].Name)
+	assert.Empty(t, pod.Spec.InitContainers)
 	require.Len(t, pod.Spec.Containers, 1)
 	require.NotNil(t, pod.Spec.Containers[0].ReadinessProbe)
 	assert.Equal(t, int32(1), pod.Spec.Containers[0].ReadinessProbe.PeriodSeconds)
@@ -129,8 +125,10 @@ func TestWorkspacePodFilesystemKeepsRCKubeInstallAndTmpfs(t *testing.T) {
 		volumesByName[v.Name] = v
 	}
 
-	require.NotNil(t, volumesByName[rcKubeVolumeName].EmptyDir)
-	assert.Equal(t, corev1.StorageMediumMemory, volumesByName[rcKubeVolumeName].EmptyDir.Medium)
+	assert.Nil(t, volumesByName[rcKubeVolumeName].EmptyDir)
+	require.NotNil(t, volumesByName[rcKubeVolumeName].Image)
+	assert.Equal(t, testRCKubeImage, volumesByName[rcKubeVolumeName].Image.Reference)
+	assert.Equal(t, corev1.PullIfNotPresent, volumesByName[rcKubeVolumeName].Image.PullPolicy)
 	require.NotNil(t, volumesByName[runtimeVolumeName].EmptyDir)
 	assert.Equal(t, corev1.StorageMediumMemory, volumesByName[runtimeVolumeName].EmptyDir.Medium)
 	assert.False(t, PodUsesBlockHomeVolume(pod))

@@ -40,22 +40,14 @@ func testKubernetesEnvironmentIntent(automountToken bool) WorkspacePodIntent {
 func rcKubeCommandLines(t *testing.T, pod *corev1.Pod) map[string][]string {
 	t.Helper()
 
-	initializers := make([]corev1.Container, 0, 1)
-
-	for _, initContainer := range pod.Spec.InitContainers {
-		if initContainer.Name != RCKubeInstallContainerName {
-			initializers = append(initializers, initContainer)
-		}
-	}
-
-	require.Len(t, initializers, 1)
+	require.Len(t, pod.Spec.InitContainers, 1)
 	require.Len(t, pod.Spec.Containers, 1)
 	container := pod.Spec.Containers[0]
 	require.NotNil(t, container.Lifecycle)
 	require.NotNil(t, container.Lifecycle.PreStop)
 
 	return map[string][]string{
-		"initializer": initializers[0].Command,
+		"initializer": pod.Spec.InitContainers[0].Command,
 		"serve":       append(slices.Clone(container.Command), container.Args...),
 		"beforeStop":  container.Lifecycle.PreStop.Exec.Command,
 	}

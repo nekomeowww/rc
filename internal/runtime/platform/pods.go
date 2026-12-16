@@ -42,19 +42,16 @@ const (
 	actionsArgument      = "--actions"
 	lifecycleCommand     = "lifecycle"
 	servicesArgument     = "--services"
-	// rcKubeVolumeName is the emptyDir that holds the injected rc-kube.
+	// rcKubeVolumeName is the ImageVolume that holds the injected rc-kube.
 	rcKubeVolumeName = "rc-kube-bin"
-	// rcKubeVolumeSizeLimit caps the guest-tmpfs emptyDir holding rc-kube and tini.
-	rcKubeVolumeSizeLimit = "128Mi"
 	// runtimeVolumeSizeLimit caps the guest-tmpfs emptyDir holding sockets and runtime state.
 	runtimeVolumeSizeLimit = "64Mi"
-	// RCKubeInstallContainerName is the first init container of a Linux
-	// runtime Pod. It copies rc-kube and tini into RCKubeDirectory.
-	RCKubeInstallContainerName = "rc-kube-install"
 	// rcKubeImageExecutable is rc-kube in the rc-kube image. The image keeps
-	// tini in the same directory.
+	// tini and the enva symlink in the same directory.
 	rcKubeImageExecutable = "/usr/local/bin/rc-kube"
-	rcKubeInstallCommand  = "install"
+	// rcKubeImageBinSubPath is the directory inside the rc-kube image mounted
+	// at RCKubeDirectory via Kubernetes ImageVolume (KEP-4639).
+	rcKubeImageBinSubPath = "usr/local/bin"
 	// envCommand runs the rc-kube env subcommands.
 	envCommand        = "env"
 	transcriptCommand = "transcript"
@@ -81,44 +78,30 @@ func PodUsesBlockHomeVolume(pod *corev1.Pod) bool {
 }
 
 // rcKubeInjection returns what a Linux Pod needs to run the rc-kube of the
-// controller instead of the one in its image: an init container that copies
-// rc-kube and tini from the rc-kube image, the emptyDir it copies them to,
-// and the read-only mount for the containers that run them.
-func rcKubeInjection(image string) (corev1.Container, corev1.Volume, corev1.VolumeMount, error) {
+// controller instead of the one in its image: a read-only Kubernetes
+// ImageVolume referencing image and the read-only SubPath VolumeMount exposing
+// its usr/local/bin directory (rc-kube, tini, and the enva symlink) at
+// RCKubeDirectory (supported from Kubernetes 1.33).
+func rcKubeInjection(image string) (corev1.Volume, corev1.VolumeMount, error) {
 	if image == "" {
-		return corev1.Container{}, corev1.Volume{}, corev1.VolumeMount{}, errors.New("linux runtime Pods require an rc-kube image")
+		return corev1.Volume{}, corev1.VolumeMount{}, errors.New("linux runtime Pods require an rc-kube image")
 	}
 
-	install := corev1.Container{
-		Name:  RCKubeInstallContainerName,
-		Image: image,
-		Command: []string{
-			rcKubeImageExecutable,
-			rcKubeInstallCommand,
-			RCKubeDirectory,
-		},
-		VolumeMounts: []corev1.VolumeMount{
-			{
-				Name:      rcKubeVolumeName,
-				MountPath: RCKubeDirectory,
-			},
-		},
-		SecurityContext: ContainerSecurityContext(corev1.Linux),
-	}
 	volume := corev1.Volume{
 		Name: rcKubeVolumeName,
-		EmptyDir: &corev1.EmptyDirVolumeSource{
-			Medium:    corev1.StorageMediumMemory,
-			SizeLimit: ptr.To(resource.MustParse(rcKubeVolumeSizeLimit)),
+		Image: &corev1.ImageVolumeSource{
+			Reference:  image,
+			PullPolicy: corev1.PullIfNotPresent,
 		},
 	}
 	mount := corev1.VolumeMount{
 		Name:      rcKubeVolumeName,
 		MountPath: RCKubeDirectory,
+		SubPath:   rcKubeImageBinSubPath,
 		ReadOnly:  true,
 	}
 
-	return install, volume, mount, nil
+	return volume, mount, nil
 }
 
 // NeedyInstallContainerName copies needy into NeedyDirectory.
@@ -439,7 +422,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	homeMount := corev1.VolumeMount{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)}
 
 	if runtime.os == corev1.Linux {
-		install, volume, mount, err := rcKubeInjection(intent.RCKubeImage)
+		volume, mount, err := rcKubeInjection(intent.RCKubeImage)
 		if err != nil {
 			return nil, err
 		}
@@ -451,22 +434,18 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 
 		if intent.HomeBlockVolume {
 			bm := podvolume.BlockMount{
-				Name:              homeVolumeName,
-				PVCVolumeName:     homeVolumeName,
-				MountPath:         runtime.MountPath(runtime.layout.home),
-				RCKubeImage:       intent.RCKubeImage,
-				UID:               AgentUserID,
-				GID:               AgentUserID,
-				InstallDir:        RCKubeDirectory,
-				InstallVolumeName: rcKubeVolumeName,
+				Name:          homeVolumeName,
+				PVCVolumeName: homeVolumeName,
+				MountPath:     runtime.MountPath(runtime.layout.home),
+				RCKubeImage:   intent.RCKubeImage,
+				UID:           AgentUserID,
+				GID:           AgentUserID,
 			}
 			homeBlock = &bm
 			mountHomeSidecar, homeMountVolume := bm.Sidecar()
 			initContainers = append(initContainers, mountHomeSidecar)
 			volumes = append(volumes, homeMountVolume)
 			homeMount = bm.ConsumerMount(false)
-		} else {
-			initContainers = append(initContainers, install)
 		}
 
 		if intent.SeedHome {
@@ -977,14 +956,14 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 		runAsNonRoot, disallowPrivilegeEscalation, allowPrivilegeEscalation := false, false, true
 		container.SecurityContext = &corev1.SecurityContext{AllowPrivilegeEscalation: &allowPrivilegeEscalation}
 
-		install, volume, mount, err := rcKubeInjection(intent.RCKubeImage)
+		volume, mount, err := rcKubeInjection(intent.RCKubeImage)
 		if err != nil {
 			return nil, err
 		}
 
 		volumes = append(volumes, volume)
 		container.VolumeMounts = append(container.VolumeMounts, mount)
-		initContainers = []corev1.Container{install, {
+		initContainers = []corev1.Container{{
 			Name: sudoersContainerName, Image: intent.Image, Command: []string{"/bin/sh", "-ec"},
 			Args: []string{fmt.Sprintf(
 				"chgrp 0 %[1]s && chmod 0755 %[1]s && printf '%%s\\n' %[2]s > %[3]s && chgrp 0 %[3]s && chmod 0440 %[3]s",

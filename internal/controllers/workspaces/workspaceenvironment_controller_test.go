@@ -102,9 +102,8 @@ func TestEnvironmentEditorPodSupportsPasswordlessSudo(t *testing.T) {
 	requirements.NotNil(pod.Spec.SecurityContext, "editor Pod has a security context")
 	requirements.NotNil(pod.Spec.SecurityContext.FSGroupChangePolicy, "editor skips recursive ownership changes when the volume root already matches")
 	assertions.Equal(corev1.FSGroupChangeOnRootMismatch, *pod.Spec.SecurityContext.FSGroupChangePolicy)
-	requirements.Len(pod.Spec.InitContainers, 2, "editor Pod installs rc-kube and has one sudoers setup container")
-	assertions.Equal(rcplatform.RCKubeInstallContainerName, pod.Spec.InitContainers[0].Name)
-	setup := pod.Spec.InitContainers[1]
+	requirements.Len(pod.Spec.InitContainers, 1, "editor Pod has one sudoers setup container")
+	setup := pod.Spec.InitContainers[0]
 	assertions.Equal("configure-sudo", setup.Name, "use a dedicated sudoers setup container")
 	assertions.Equal(environment.Spec.Image, setup.Image, "configure sudoers with the Environment image")
 	assertions.Equal([]string{"/bin/sh", "-ec"}, setup.Command, "run the fixed sudoers setup script")

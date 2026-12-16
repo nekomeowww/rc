@@ -55,8 +55,7 @@ func TestEnvironmentBuildPodReplaysIntoTheHome(t *testing.T) {
 	assert.Equal(t, corev1.RestartPolicyNever, pod.Spec.RestartPolicy)
 	require.NotNil(t, pod.Spec.AutomountServiceAccountToken)
 	assert.False(t, *pod.Spec.AutomountServiceAccountToken, "a build never talks to the API server")
-	require.Len(t, pod.Spec.InitContainers, 1, "a replay only installs rc-kube")
-	assert.Equal(t, RCKubeInstallContainerName, pod.Spec.InitContainers[0].Name)
+	assert.Empty(t, pod.Spec.InitContainers, "a replay needs no init containers")
 	require.Len(t, pod.Spec.Containers, 1)
 	apply := pod.Spec.Containers[0]
 	assert.Equal(t, BuildApplyContainerName, apply.Name)
@@ -70,8 +69,14 @@ func TestEnvironmentBuildPodReplaysIntoTheHome(t *testing.T) {
 		EnvToolsDirectory,
 	}, mountPaths(apply.VolumeMounts))
 
-	tools, found := lo.Find(pod.Spec.Volumes, func(volume corev1.Volume) bool { return volume.Image != nil })
+	rcKube, found := lo.Find(pod.Spec.Volumes, func(volume corev1.Volume) bool { return volume.Name == rcKubeVolumeName })
+	require.True(t, found, "rc-kube comes from an image volume")
+	require.NotNil(t, rcKube.Image)
+	assert.Equal(t, testRCKubeImage, rcKube.Image.Reference)
+
+	tools, found := lo.Find(pod.Spec.Volumes, func(volume corev1.Volume) bool { return volume.Name == buildToolsVolumeName })
 	require.True(t, found, "the tools come from an image volume")
+	require.NotNil(t, tools.Image)
 	assert.Equal(t, testEnvToolsImage, tools.Image.Reference)
 	assert.Equal(t, BuildPaths{
 		Home:            testLinuxHome,
@@ -119,9 +124,9 @@ func TestEnvironmentBuildPodIsolatesTheCaptureStages(t *testing.T) {
 	require.NoError(t, err)
 
 	names := lo.Map(pod.Spec.InitContainers, func(container corev1.Container, _ int) string { return container.Name })
-	require.Equal(t, []string{RCKubeInstallContainerName, "prepare", "run", BuildPublishContainerName}, names)
+	require.Equal(t, []string{"prepare", "run", BuildPublishContainerName}, names)
 
-	prepare, run, publish := pod.Spec.InitContainers[1], pod.Spec.InitContainers[2], pod.Spec.InitContainers[3]
+	prepare, run, publish := pod.Spec.InitContainers[0], pod.Spec.InitContainers[1], pod.Spec.InitContainers[2]
 
 	const (
 		pushDirectory = "/run/rc/build/docker"
@@ -210,10 +215,6 @@ func TestEnvironmentBuildPodReportsTheEndOfALogWithoutATerminationLog(t *testing
 		checked := 0
 
 		for _, container := range append(slices.Clone(pod.Spec.InitContainers), pod.Spec.Containers...) {
-			if container.Name == RCKubeInstallContainerName {
-				continue
-			}
-
 			checked++
 
 			assert.Equal(t, corev1.TerminationMessageFallbackToLogsOnError, container.TerminationMessagePolicy, "%s container %s", os, container.Name)

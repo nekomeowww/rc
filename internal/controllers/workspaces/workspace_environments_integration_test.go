@@ -244,7 +244,7 @@ var _ = Describe("Workspaces with several environments", func() {
 			names = append(names, container.Name)
 		}
 
-		Expect(names).To(Equal([]string{rcplatform.RCKubeInstallContainerName, "rc-env-replay-0"}))
+		Expect(names).To(Equal([]string{"rc-env-replay-0"}))
 
 		_, configMap := activation(key)
 

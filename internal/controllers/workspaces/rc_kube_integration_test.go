@@ -50,12 +50,19 @@ var _ = Describe("Injected rc-kube", func() {
 
 		pod, err := workspaceRuntimePod(workspace, resolved)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(k8sClient.Create(ctx, pod)).To(Succeed(), "the API server accepts the install container and its mounts")
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed(), "the API server accepts the ImageVolume and its mounts")
 
 		stored := new(corev1.Pod)
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), stored)).To(Succeed())
-		Expect(stored.Spec.InitContainers[0].Name).To(Equal(rcplatform.RCKubeInstallContainerName))
-		Expect(stored.Spec.InitContainers[0].Image).To(Equal(testRCKubeImage))
+		Expect(stored.Spec.InitContainers).To(BeEmpty())
+
+		var rcKubeImageRef string
+		for _, v := range stored.Spec.Volumes {
+			if v.Name == "rc-kube-bin" && v.Image != nil {
+				rcKubeImageRef = v.Image.Reference
+			}
+		}
+		Expect(rcKubeImageRef).To(Equal(testRCKubeImage))
 		platform, err := rcplatform.FromPod(stored)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(platform.ProcessTarget(namespace.Name, stored.Name, runtimeContainerName).Executable).To(Equal(rcplatform.RCKubeExecutable))

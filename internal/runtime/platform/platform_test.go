@@ -465,13 +465,12 @@ func TestPrepareHomeMounts(t *testing.T) {
 		}
 
 		assert.Equal(t, []string{
-			RCKubeInstallContainerName,
 			PrepareHomeMountsContainerName,
 			DockerContainerName,
 			"init-step",
 		}, names)
 
-		prepare := pod.Spec.InitContainers[1]
+		prepare := pod.Spec.InitContainers[0]
 		assert.Equal(t, testRunnerImage, prepare.Image)
 		assert.Equal(t, []string{
 			"mkdir",

@@ -1,0 +1,38 @@
+{{- if and .Values.dataPlaneGateway.enabled (or .Values.dataPlaneGateway.spiffe.clusterSPIFFEIDs.enabled .Values.spire.enabled) }}
+{{- $className := .Values.dataPlaneGateway.spiffe.clusterSPIFFEIDs.className }}
+{{- if and (not $className) .Values.spire.enabled }}
+{{- $className = printf "%s-%s" .Release.Namespace .Release.Name }}
+{{- end }}
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: {{ include "rc.fullname" . }}-data-plane-gateway
+  labels:
+    {{- include "rc.gatewayLabels" . | nindent 4 }}
+spec:
+  {{- if $className }}
+  className: {{ $className | quote }}
+  {{- end }}
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+  podSelector:
+    matchLabels:
+      {{- include "rc.gatewaySelectorLabels" . | nindent 6 }}
+  spiffeIDTemplate: "spiffe://{{ `{{ .TrustDomain }}` }}/ns/{{ `{{ .PodMeta.Namespace }}` }}/sa/{{ `{{ .PodSpec.ServiceAccountName }}` }}"
+---
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: {{ include "rc.fullname" . }}-workspace-data-plane
+  labels:
+    {{- include "rc.labels" . | nindent 4 }}
+spec:
+  {{- if $className }}
+  className: {{ $className | quote }}
+  {{- end }}
+  podSelector:
+    matchLabels:
+      workspaces.rc.ayaka.io/data-plane: "true"
+  spiffeIDTemplate: "spiffe://{{ `{{ .TrustDomain }}` }}/ns/{{ `{{ .PodMeta.Namespace }}` }}/ws/{{ `{{ .PodMeta.Name }}` }}"
+{{- end }}

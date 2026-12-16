@@ -19,3 +19,29 @@ keywords:
 maintainers:
   - name: nekomeowww
     url: https://github.com/nekomeowww/rc
+
+dependencies:
+  - name: node-feature-discovery
+    version: 0.20.1
+    repository: https://kubernetes-sigs.github.io/node-feature-discovery/charts
+    condition: node-feature-discovery.enabled
+  - name: kata-deploy
+    version: 4.4.0
+    repository: oci://ghcr.io/kata-containers/kata-deploy-charts
+    condition: kata-deploy.enabled
+  - name: spire
+    version: 0.31.1
+    repository: https://spiffe.github.io/helm-charts-hardened/
+    condition: spire.enabled
+  - name: topolvm
+    version: 17.4.0
+    repository: https://topolvm.github.io/topolvm
+    condition: topolvm.enabled
+  - name: tns-csi-driver
+    version: 0.24.1
+    repository: oci://ghcr.io/fenio/charts
+    condition: tns-csi-driver.enabled
+  - name: csi-driver-nfs
+    version: 4.13.6
+    repository: https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
+    condition: csi-driver-nfs.enabled

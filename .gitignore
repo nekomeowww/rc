@@ -34,5 +34,6 @@ node_modules/
 .alintcache
 docs/notes/
 
-# Generated at chart packaging time from config/crd/bases/
+# Generated at chart packaging time from config/crd/bases/ and helm dependency build
 charts/rc/files/crds/
+charts/rc/charts/

@@ -31,11 +31,15 @@ jobs:
       - name: Sync CRDs into Helm chart
         run: ./hack/sync-helm-crds.sh
 
+      - name: Build Helm chart dependencies
+        run: helm dependency build charts/rc
+
       - name: Lint Helm chart
         run: |
           helm lint --strict charts/rc
           helm lint --strict charts/rc -f charts/rc/examples/values-kind.yaml
           helm lint --strict charts/rc -f charts/rc/examples/values-baremetal-kata.yaml
+          helm lint --strict charts/rc -f charts/rc/examples/values-baremetal-full-stack.yaml
           helm lint --strict charts/rc -f charts/rc/examples/values-eks-production.yaml
 
       - name: Package and push OCI Helm chart to GHCR

@@ -1,0 +1,94 @@
+# Batteries-included bare-metal / homelab preset (all identifiers below are generic placeholders).
+# Installs the full rc stack in one Helm release by enabling optional community subcharts:
+#   - node-feature-discovery (labels KVM nodes with feature.node.kubernetes.io/kvm=true)
+#   - kata-deploy (kata-clh-runtime-rs with tuned Cloud Hypervisor drop-in)
+#   - spire-crds + spire (SPIRE Server, Controller Manager, Agent, and csi.spiffe.io)
+#   - ClusterSPIFFEID resources + SPIRE PodCertificateRequest signer for Kata Data Plane mTLS
+#   - Optional CSI storage driver (tns-csi-driver, topolvm, or csi-driver-nfs)
+#
+# Usage:
+#   helm dependency build charts/rc
+#   helm upgrade --install rc charts/rc -n rc-system --create-namespace \
+#     -f charts/rc/examples/values-baremetal-full-stack.yaml
+
+replicas: 1
+leaderElect: true
+
+metrics:
+  enabled: true
+  secure: true
+
+managerConfig:
+  enabled: true
+  required: true
+  config:
+    runtime:
+      runnerImage: ghcr.io/nekomeowww/rc/runner:0.54.0  # x-release-please-version
+      rcKubeImage: ghcr.io/nekomeowww/rc/rc-kube:0.54.0  # x-release-please-version
+      envToolsImage: ghcr.io/nekomeowww/rc/env-tools:0.54.0  # x-release-please-version
+      podLevelResources: true
+    lifecycle:
+      workspaceStartTimeout: 1h
+      temporaryWorkspaceStartTimeout: 15m
+      temporaryWorkspaceCleanupDelay: 5m
+    docker:
+      runtimeClass: kata-clh-runtime-rs
+      dindImage: docker:29-dind
+      storageClass: block-csi
+      storageVolumeMode: block
+      defaultStorage: 20Gi
+      lazy: true
+    dataPlane:
+      gatewaySPIFFEID: spiffe://cluster.example.internal/ns/rc-system/sa/rc-data-plane-gateway
+      podCertificateSigner: spiffe.io/spire
+    defaults:
+      workspace:
+        image: ghcr.io/nekomeowww/rc/runner:0.54.0  # x-release-please-version
+        runtimeClassName: kata-clh-runtime-rs
+        storage:
+          storageClassName: block-csi
+          volumeMode: Block
+        docker:
+          enabled: true
+      env:
+        storage:
+          storageClassName: block-csi
+          volumeMode: Block
+
+dataPlaneGateway:
+  enabled: true
+  replicas: 1
+  spiffe:
+    mode: podCertificate
+    trustDomain: cluster.example.internal
+    podCertificateSigner: spiffe.io/spire
+    pcrSigner:
+      enabled: true
+      image:
+        repository: registry.example.internal/rc/spire-pcr-signer
+        tag: "v0.1.0"
+
+# --- Optional Community Subcharts ---
+
+node-feature-discovery:
+  enabled: true
+
+kata-deploy:
+  enabled: true
+
+spire:
+  enabled: true
+  global:
+    spire:
+      clusterName: my-cluster
+      trustDomain: cluster.example.internal
+
+# Enable whichever CSI driver matches your cluster storage backend:
+topolvm:
+  enabled: false
+
+tns-csi-driver:
+  enabled: false
+
+csi-driver-nfs:
+  enabled: false

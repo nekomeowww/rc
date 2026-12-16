@@ -194,6 +194,36 @@ dataPlaneGateway:
     # Required when mode is "podCertificate" (for example "spiffe.io/spire").
     podCertificateSigner: ""
     maxExpirationSeconds: 86400
+    # Render ClusterSPIFFEID resources for the Data Plane Gateway and Workspace Pods.
+    # Automatically enabled when dataPlaneGateway.enabled and spire.enabled are both true.
+    clusterSPIFFEIDs:
+      enabled: false
+      # Optional SPIRE controller-manager className (defaults to "<release-ns>-<release-name>" when spire.enabled is true).
+      className: ""
+    # Optional SPIRE PodCertificateRequest signer (bridges Kubernetes PodCertificateRequest
+    # to SPIRE Server as a downstream CA so Kata CLH microVMs receive X.509-SVIDs via filesystem projection).
+    pcrSigner:
+      enabled: false
+      replicas: 2
+      image:
+        repository: ""
+        tag: "v0.1.0"
+        pullPolicy: IfNotPresent
+      # Defaults to spire-server.<release-namespace>.svc.cluster.local:443 when spire.enabled is true,
+      # or spire-server.spire-system.svc.cluster.local:443 otherwise.
+      spireServerAddress: ""
+      # Optional ClusterSPIFFEID className for the downstream signer entry.
+      className: ""
+      resources:
+        requests:
+          cpu: 25m
+          memory: 32Mi
+        limits:
+          memory: 128Mi
+      nodeSelector:
+        kubernetes.io/os: linux
+      tolerations: []
+      affinity: {}
   service:
     type: ClusterIP
     annotations: {}
@@ -229,3 +259,76 @@ dataPlaneGateway:
   tolerations: []
   affinity: {}
   terminationGracePeriodSeconds: 15
+
+# ==============================================================================
+# Optional Infrastructure Subcharts (all disabled by default)
+# ==============================================================================
+# Enable the community subcharts below to install and upgrade cluster
+# prerequisites alongside rc in a single Helm release. Leave disabled when
+# managing these components externally.
+
+# Node Feature Discovery (labels KVM and CPU capabilities, for example feature.node.kubernetes.io/kvm=true).
+node-feature-discovery:
+  enabled: false
+
+# Kata Containers Cloud Hypervisor runtime (kata-clh-runtime-rs) tuned for rc Workspaces.
+kata-deploy:
+  enabled: false
+  deploymentMode: daemonset
+  defaultShim:
+    amd64: clh-runtime-rs
+  nodeSelector:
+    feature.node.kubernetes.io/kvm: "true"
+  shims:
+    disableAll: true
+    clh-runtime-rs:
+      enabled: true
+      dropIn: |
+        [hypervisor.clh]
+        reclaim_guest_freed_memory = true
+        overhead_vcpus = 0
+        block_device_cache_direct = true
+        virtio_fs_extra_args = ["--announce-submounts", "--thread-pool-size=16", "--inode-file-handles=prefer"]
+
+# SPIRE Server, Controller Manager, Agent, and csi.spiffe.io driver for Data Plane mTLS.
+# SPIRE CRDs are bundled under charts/rc/crds/ so single-release cold installs work cleanly.
+spire:
+  enabled: false
+  global:
+    spire:
+      clusterName: rc-cluster
+      trustDomain: cluster.example.com
+  spire-server:
+    controllerManager:
+      identities:
+        clusterSPIFFEIDs:
+          default:
+            enabled: false
+  spire-agent:
+    nodeSelector:
+      kubernetes.io/os: linux
+    priorityClassName: system-node-critical
+    tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+  spiffe-csi-driver:
+    nodeSelector:
+      kubernetes.io/os: linux
+    priorityClassName: system-node-critical
+    tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+
+# TopoLVM CSI driver for node-local NVMe raw Block PVCs with CSI volume cloning.
+topolvm:
+  enabled: false
+
+# TrueNAS CSI driver (tns-csi-driver) for network-attached iSCSI/NVMe-oF raw Block PVCs with CSI cloning.
+tns-csi-driver:
+  enabled: false
+
+# Kubernetes NFS CSI driver for shared filesystem storage.
+csi-driver-nfs:
+  enabled: false

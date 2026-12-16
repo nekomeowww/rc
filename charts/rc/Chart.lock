@@ -1,0 +1,21 @@
+dependencies:
+- name: node-feature-discovery
+  repository: https://kubernetes-sigs.github.io/node-feature-discovery/charts
+  version: 0.20.1
+- name: kata-deploy
+  repository: oci://ghcr.io/kata-containers/kata-deploy-charts
+  version: 4.4.0
+- name: spire
+  repository: https://spiffe.github.io/helm-charts-hardened/
+  version: 0.31.1
+- name: topolvm
+  repository: https://topolvm.github.io/topolvm
+  version: 17.4.0
+- name: tns-csi-driver
+  repository: oci://ghcr.io/fenio/charts
+  version: 0.24.1
+- name: csi-driver-nfs
+  repository: https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
+  version: 4.13.6
+digest: sha256:dabb4e97ae5651761337d79c5922828bdc3cf698cd4b73b6067ec9eb3a460c6d
+generated: "2026-12-17T03:01:11.430347+08:00"

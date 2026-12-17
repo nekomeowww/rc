@@ -1,3 +1,6 @@
+# Interactive example: enable spec.needy.executor on the bound Workspace
+# and initialize /home/agent/project. For a self-contained no-LLM pair, use
+# workspaces_v1alpha1_needy_smoke.yaml.
 apiVersion: workspaces.rc.ayaka.io/v1alpha1
 kind: Actor
 metadata:

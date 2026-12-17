@@ -75,6 +75,8 @@ type Daemon interface {
 	// connects, so placement is checked after that. A freshly minted runner
 	// already reads as online, so the status alone does not tell.
 	IsActorRunnerConnected(ctx context.Context, name string) (bool, error)
+	// IsExecutorRunnerConnected requires an online runner advertising native execution.
+	IsExecutorRunnerConnected(ctx context.Context, name string) (bool, error)
 	MintRunnerCredential(ctx context.Context, name string, ttl time.Duration) (string, error)
 	RevokeRunnerCredential(ctx context.Context, name string) error
 	CreateRun(ctx context.Context, spec RunSpec) (Run, error)
@@ -92,6 +94,9 @@ type Dialer interface {
 // ErrUnauthenticated means the daemon refused the client token, for example
 // after it lost its state.
 var ErrUnauthenticated = errors.New("needy daemon refused the client token")
+
+// ErrPlacementUnavailable means runner placement is temporarily unavailable.
+var ErrPlacementUnavailable = errors.New("needy placement is unavailable")
 
 // ErrNotFound means the daemon has no such run or runner.
 var ErrNotFound = errors.New("needy daemon has no such object")
@@ -139,16 +144,23 @@ func (daemon *grpcDaemon) CheckPlacement(ctx context.Context, profileYAML string
 		return fmt.Errorf("check profile: %w", classify(err))
 	}
 
-	var problems []string
+	var problems, warming []string
 
 	for _, finding := range response.GetFindings() {
 		if finding.GetSeverity() == needyv1.FindingSeverity_FINDING_SEVERITY_ERROR {
-			problems = append(problems, finding.GetMessage())
+			// Source: https://github.com/needy-dev/needy/blob/v0.0.22/crates/daemon/src/schedule.rs#L115-L155
+			// Runner registration and control connection can race CheckProfile.
+			switch finding.GetDiagnostic().GetReason() {
+			case "runner.not_found", "runner.not_connected", "runner.offline":
+				warming = append(warming, finding.GetMessage())
+			default:
+				problems = append(problems, finding.GetMessage())
+			}
 		}
 	}
 	// An unresolved runner leaves the placement unset; an empty runner is the
 	// daemon itself.
-	if response.GetActor().GetRunner() == "" {
+	if response.GetActor().GetRunner() == "" && (response.GetActor() != nil || len(warming) == 0) {
 		problems = append(problems, "the actor is not placed on its actor runner")
 	}
 
@@ -181,6 +193,10 @@ func (daemon *grpcDaemon) CheckPlacement(ctx context.Context, profileYAML string
 		return fmt.Errorf("profile cannot be placed: %s", strings.Join(problems, "; "))
 	}
 
+	if len(warming) > 0 {
+		return fmt.Errorf("%w: %s", ErrPlacementUnavailable, strings.Join(warming, "; "))
+	}
+
 	return nil
 }
 
@@ -196,6 +212,21 @@ func (daemon *grpcDaemon) IsActorRunnerConnected(ctx context.Context, name strin
 		}
 
 		return slices.Contains(runner.GetCapabilities().GetActor(), needyv1.ActorDriver_ACTOR_DRIVER_LINUX_FIRECRACKER), nil
+	}
+
+	return false, nil
+}
+
+func (daemon *grpcDaemon) IsExecutorRunnerConnected(ctx context.Context, name string) (bool, error) {
+	response, err := daemon.runners.ListRunners(ctx, &needyv1.ListRunnersRequest{})
+	if err != nil {
+		return false, fmt.Errorf("list executor runners: %w", classify(err))
+	}
+
+	for _, runner := range response.GetRunners() {
+		if runner.GetName() == name && runner.GetStatus() == needyv1.RunnerStatus_RUNNER_STATUS_ONLINE {
+			return slices.Contains(runner.GetCapabilities().GetExecutor(), needyv1.ExecutorDriver_EXECUTOR_DRIVER_NATIVE), nil
+		}
 	}
 
 	return false, nil
@@ -299,6 +330,8 @@ func runOf(run *needyv1.Run) Run {
 
 func classify(err error) error {
 	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded:
+		return fmt.Errorf("%w: %w", ErrPlacementUnavailable, err)
 	case codes.Unauthenticated, codes.PermissionDenied:
 		return fmt.Errorf("%w: %w", ErrUnauthenticated, err)
 	case codes.NotFound:

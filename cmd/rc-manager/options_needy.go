@@ -76,6 +76,21 @@ func (o *NeedyOptions) AddFlags(fs *pflag.FlagSet) {
 
 // Build validates the needy flags and returns a NeedyConfig.
 func (o *NeedyOptions) Build() (needycontroller.Config, error) {
+	config, err := o.parse()
+	if err != nil {
+		return needycontroller.Config{}, err
+	}
+
+	if config.DaemonKVM && config.KVMResource == "" {
+		return needycontroller.Config{}, errors.New("--needy-daemon-kvm requires --needy-kvm-resource")
+	}
+
+	return config, nil
+}
+
+// parse decodes flag syntax before ConfigMap merging; cross-field validation
+// happens on the effective ManagerConfig rather than a partial overlay.
+func (o *NeedyOptions) parse() (needycontroller.Config, error) {
 	selector, err := labels.ConvertSelectorToLabelsMap(o.KVMNodeSelector)
 	if err != nil {
 		return needycontroller.Config{}, fmt.Errorf("--needy-kvm-node-selector: %w", err)
@@ -112,9 +127,8 @@ func (o *NeedyOptions) Build() (needycontroller.Config, error) {
 		}
 	}
 
-	if config.DaemonKVM && config.KVMResource == "" {
-		return needycontroller.Config{}, errors.New("--needy-daemon-kvm requires --needy-kvm-resource")
-	}
+	// Cross-field validation belongs to the merged ManagerConfig: the KVM
+	// resource may come from the ConfigMap rather than another CLI flag.
 
 	return config, nil
 }

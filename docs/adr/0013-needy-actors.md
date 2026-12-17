@@ -76,7 +76,27 @@ file. An init container copies needy from the needy image, as for rc-kube in
 [ADR 0010](0010-inject-rc-kube-from-the-controller.md). A resident service of
 [ADR 0009](0009-resident-workspace-services.md) runs the runner. The runner
 reports exec traffic with `rc-kube process touch`, so a Workspace that runs
-an Actor's commands is not suspended as idle.
+an Actor's commands advances its idle clock.
+
+Actors also acquire a separate executor-use lease per Actor UID and Workspace
+UID before preparation, then renew it while following the run. A lease expires
+after one minute without renewal, capped by the Actor's start/run deadline and
+the Workspace's current maximum-run deadline. The blocking CreateRun call
+reserves at most its call timeout plus two control-call timeouts, still capped
+by those deadlines; ordinary polls restore the one-minute grace afterward.
+Completion, failure, and deletion release only that Actor's leases. The
+Workspace retention controller also removes expired leases and leases whose
+Actor has disappeared, been replaced, completed, or started deleting.
+
+The Workspace retention controller owns wake: a lease requests a resume only
+from an automatic idle suspension recorded at the Workspace's current spec
+generation. A subsequent owner spec edit invalidates that permission. Manual
+suspension, deletion, temporary retention, and maximum-run suspension take
+precedence. Leases suppress idle suspension without changing ActiveExecutions
+or making resident services busy. Starting Workspaces report
+`WaitingForExecutor`; ready Workspaces whose native runner has not connected
+report `ExecutorWarming`. Both retry without a terminal profile error. Missing
+or deleting executor Workspaces end the Actor with `ExecutorNotReady`.
 
 ### Network
 
@@ -107,11 +127,49 @@ the base VM image when it starts.
 
 ### Configuration
 
-needy is off until the manager has `--needy-image`. A KVM pool is described by
+needy is off until the effective manager configuration has a needy image.
+CLI flags and the manager ConfigMap feed one validated Store shared by the
+Workspace, Actor, and namespace controllers. Explicit flags override ConfigMap
+values. ConfigMap `needy.kvmGroup` and `needy.controllerNamespace` correspond to
+the placement group and manager network-policy identity; the latter defaults
+to POD_NAMESPACE through manager startup options.
+
+Changing needy settings requires restarting the manager. Such ConfigMap reloads
+are rejected atomically, preserving the previous effective configuration for
+all three controllers. Other manager settings still reload. This avoids a
+reload replacing an active daemon or mixing daemon, Actor, and executor binary
+versions. A restart does not upgrade existing Actor runner Pods or Workspace
+Pods; drain Actors and restart executor Workspaces when changing versions.
+
+A KVM pool is described by
 its extended resource, node selector, tolerations, and the group that owns
 `/dev/kvm`; these differ between clusters. The needy image, the daemon, the
 runners, and rc's generated client must come from one needy release, because
 needy's API has no compatibility promise before 1.0.
+
+### Paired smoke sample
+
+Use `config/samples/workspaces_v1alpha1_needy_smoke.yaml` for the smallest
+Workspace/Actor pair. The general Workspace sample remains independent of
+needy; the interactive Actor sample requires its bound Workspace to opt in
+with `spec.needy.executor` and initialize its project directory.
+
+The paired example needs no model API key and no feature image build. It
+creates the executor project directory, routes Python to that executor,
+checks shared-file contents and routed exit status, and prints
+`actor-routing-ok`. Set the manager's needy image and KVM resource before
+applying the pair in an isolated test cluster. Actor runners require a Linux
+KVM node and a device plugin exposing that resource; an executor may use a
+normal Linux runtime. Storage must support the requested Home PVC.
+
+Use one needy release matching the generated API pin in `apis/proto/needy/VERSION`. The needy
+image must provide `/usr/local/bin/needy`, a shell, `cp`, and CA roots. Endpoint
+bridges additionally require Node.js in the daemon image. The configured Linux
+Workspace runner image must provide Python 3 and `/usr/lib/openssh/sftp-server`.
+The sample uses the manager's configured runner image; it does not prescribe
+an unverified published needy image. Evidence level: local [fake-client](../../internal/controllers/workspaces/executor_actor_test.go) and
+[profile-schema regression tests](../../internal/controllers/needy/smoke_sample_test.go) only; no Firecracker, Kata, storage, or network
+execution is claimed by this sample.
 
 ## Consequences
 

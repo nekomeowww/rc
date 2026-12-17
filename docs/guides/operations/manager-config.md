@@ -83,12 +83,21 @@ See [`config/manager/manager_config.example.yaml`](../../../config/manager/manag
 
 ## `needy`
 
+Needy settings are shared by Workspace, Actor, and namespace controllers.
+They take effect at manager startup. Changing any `needy` setting through
+ConfigMap reload requires a manager restart; the rejected reload preserves
+the entire previous snapshot. Other settings can reload while needy settings
+remain unchanged. Drain active Actors before changing needy versions, and
+restart executor Workspaces afterward. See [ADR 0013](../../adr/0013-needy-actors.md#configuration).
+
 <details>
-<summary><code>needy</code> fields (8)</summary>
+<summary><code>needy</code> fields (10)</summary>
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `image` | `string` | `""` | Container image for Needy executor Workspaces and Actors. |
+| `kvmGroup` | `*int64` | `0` | Supplemental group owning `/dev/kvm` on KVM nodes. |
+| `controllerNamespace` | `string` | `POD_NAMESPACE` | Manager namespace admitted by needy NetworkPolicies; explicit flags/startup identity override it. |
 | `kvmResource` | `string` | `""` | Extended resource name for `/dev/kvm` device plugin (if used). |
 | `kvmNodeSelector` | `map[string]string` | `{}` | Node selector for KVM-backed Needy Pods. |
 | `kvmTolerations` | `[]Toleration` | `[]` | Tolerations for KVM-backed Needy Pods. |

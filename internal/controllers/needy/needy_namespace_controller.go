@@ -40,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
@@ -86,6 +87,8 @@ type Reconciler struct {
 
 	Scheme *runtime.Scheme
 	Config Config
+	// ManagerConfig supplies the validated configuration shared with Workspaces.
+	ManagerConfig *managerconfig.Store
 	// Now defaults to time.Now.
 	Now func() time.Time
 }
@@ -101,6 +104,11 @@ const needyDaemonGrace = 10 * time.Minute
 
 // Reconcile handles one namespace; the request name is always needyDaemonName.
 func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
+	// Pin a copy so concurrent reconciles never mutate shared configuration.
+	reconciler := *r
+	r = &reconciler
+	r.Config = resolveConfig(r.ManagerConfig, r.Config)
+
 	if !r.Config.IsEnabled() {
 		return ctrl.Result{}, nil
 	}

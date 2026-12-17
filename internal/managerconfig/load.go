@@ -160,6 +160,13 @@ func validateDocker(cfg DockerConfig, fldPath *field.Path) field.ErrorList {
 
 func validateNeedy(cfg NeedyConfig, p *field.Path) field.ErrorList {
 	var errs field.ErrorList
+	if cfg.DaemonKVM != nil && *cfg.DaemonKVM && cfg.KVMResource == "" {
+		errs = append(errs, field.Required(p.Child("kvmResource"), "required when daemonKvm is true"))
+	}
+
+	if cfg.KVMGroup != nil && *cfg.KVMGroup < 0 {
+		errs = append(errs, field.Invalid(p.Child("kvmGroup"), *cfg.KVMGroup, "must be non-negative"))
+	}
 
 	for i, raw := range cfg.GatewayBlockCIDRs {
 		_, err := netip.ParsePrefix(strings.TrimSpace(raw))
@@ -290,6 +297,7 @@ func cloneConfig(in ManagerConfig) ManagerConfig {
 	out.Docker.NodeSelector = maps.Clone(in.Docker.NodeSelector)
 	out.Docker.Tolerations = slices.Clone(in.Docker.Tolerations)
 
+	out.Needy.KVMGroup = clonePtr(in.Needy.KVMGroup)
 	out.Needy.DaemonKVM = clonePtr(in.Needy.DaemonKVM)
 	out.Needy.NetworkPolicies = clonePtr(in.Needy.NetworkPolicies)
 	out.Needy.KVMNodeSelector = maps.Clone(in.Needy.KVMNodeSelector)
@@ -411,6 +419,14 @@ func mergeDocker(dst *DockerConfig, src DockerConfig) {
 }
 
 func mergeNeedy(dst *NeedyConfig, src NeedyConfig) {
+	if src.KVMGroup != nil {
+		dst.KVMGroup = clonePtr(src.KVMGroup)
+	}
+
+	if src.ControllerNamespace != "" {
+		dst.ControllerNamespace = src.ControllerNamespace
+	}
+
 	if src.Image != "" {
 		dst.Image = src.Image
 	}

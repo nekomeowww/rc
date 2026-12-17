@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -36,6 +37,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/executorlease"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
@@ -115,7 +117,27 @@ func (r *WorkspaceRetentionReconciler) Reconcile(ctx context.Context, req ctrl.R
 
 	now := r.clock().Now()
 
-	deadlines, err := r.recordActivity(ctx, workspace, processes, now)
+	leaseExpiry, err := executorlease.Sweep(ctx, r.Client, r.APIReader, workspace, now)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if !leaseExpiry.IsZero() && executorlease.CanWake(workspace) {
+		// The lifecycle owner alone changes desiredState. The optimistic patch
+		// serializes wake against an owner edit, deletion, or another acquisition.
+		before := workspace.DeepCopy()
+		workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
+		delete(workspace.Annotations, executorlease.IdleGenerationAnnotation)
+
+		err := r.Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("wake executor Workspace: %w", err)
+		}
+
+		return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, nil
+	}
+
+	deadlines, err := r.recordActivity(ctx, workspace, processes, now, leaseExpiry)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -221,7 +243,7 @@ func (r *WorkspaceRetentionReconciler) lifecycleTimeouts() lifecycleTimeouts {
 // in one optimistic patch, written only on change. Activity also advances when
 // execution history is later deleted. Attach is deliberately not activity: an
 // active execution already protects the Workspace, even when detached.
-func (r *WorkspaceRetentionReconciler) recordActivity(ctx context.Context, workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses, now time.Time) (workspaceDeadlines, error) {
+func (r *WorkspaceRetentionReconciler) recordActivity(ctx context.Context, workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses, now, leaseExpiry time.Time) (workspaceDeadlines, error) {
 	before := workspace.DeepCopy()
 	active := processes.active > 0
 
@@ -263,6 +285,10 @@ func (r *WorkspaceRetentionReconciler) recordActivity(ctx context.Context, works
 	}
 
 	deadlines := lifecycleDeadlinesWithTimeouts(workspace, processes, r.lifecycleTimeouts())
+	if !leaseExpiry.IsZero() && workspace.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended {
+		deadlines.idleSuspendAt = nil
+		deadlines.recheck = leaseExpiry.Sub(now)
+	}
 
 	workspace.Status.Lifecycle = deadlines.status(processes.active, before.Status.Lifecycle)
 
@@ -393,6 +419,19 @@ func (r *WorkspaceRetentionReconciler) postponeForUnreadActivity(ctx context.Con
 // why. Updating the version we read prevents a concurrent resume or policy
 // edit from being overwritten.
 func (r *WorkspaceRetentionReconciler) requestSuspension(ctx context.Context, workspace *workspacesv1alpha1.Workspace, reason string) error {
+	if workspace.Annotations == nil {
+		workspace.Annotations = make(map[string]string)
+	}
+
+	delete(workspace.Annotations, executorlease.IdleGenerationAnnotation)
+
+	if reason == workspacesv1alpha1.WorkspaceAutomaticSuspendIdle {
+		// The API increments generation for this spec transition. Commit wake
+		// permission in the same CAS, so Actors cannot observe a half-written
+		// automatic suspension and mistake it for an owner request.
+		workspace.Annotations[executorlease.IdleGenerationAnnotation] = strconv.FormatInt(workspace.Generation+1, 10)
+	}
+
 	workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
 
 	err := r.Update(ctx, workspace)

@@ -55,3 +55,27 @@ func TestBuildExplicitOverlayOnlyOverridesPassedFlags(t *testing.T) {
 	assert.Equal(t, "registry.example.com/rc/runner:from-cm", snap.Config.Runtime.RunnerImage)
 	assert.Equal(t, "registry.example.com/rc/rc-kube:explicit", snap.Config.Runtime.RCKubeImage)
 }
+
+func TestNeedyOverlay(t *testing.T) {
+	t.Parallel()
+
+	var opts Options
+
+	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	opts.AddFlags(fs)
+	require.NoError(t, fs.Parse([]string{"--needy-daemon-kvm=true", "--needy-kvm-group=104", "--needy-image=registry.example.com/needy:explicit", "--needy-controller-namespace=manager-system"}))
+	overlay, err := BuildExplicitOverlay(fs, opts, workspacescontroller.StorageArchiveConfig{})
+	require.NoError(t, err, "a KVM resource may come from the ConfigMap")
+	store, err := managerconfig.NewStore(overlay, []byte("needy:\n  image: registry.example.com/needy:configmap\n  kvmResource: example.com/kvm\n"), "1")
+	require.NoError(t, err)
+
+	effective := store.Current().Config.Needy
+	assert.Equal(t, "registry.example.com/needy:explicit", effective.Image)
+	assert.Equal(t, "example.com/kvm", effective.KVMResource)
+	require.NotNil(t, effective.KVMGroup)
+	assert.Equal(t, int64(104), *effective.KVMGroup)
+	assert.Equal(t, "manager-system", effective.ControllerNamespace)
+
+	_, err = managerconfig.NewStore(overlay, nil, "2")
+	require.Error(t, err, "validate the effective configuration rather than flags alone")
+}

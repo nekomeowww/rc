@@ -518,6 +518,10 @@ latest execution completion. Pending and running executions prevent suspension.
 At an idle deadline it also asks the runtime supervisor for activity reported
 with `rc-kube process touch`, such as tool calls served by a resident agent,
 and postpones the suspension when that activity is newer.
+Actor executor-use leases also suppress idle suspension during reasoning gaps.
+The retention controller resumes only its own automatic idle suspensions;
+manual suspension and maximum-run policy take precedence. See
+[executor lease coordination](../adr/0013-needy-actors.md#executor-workspaces).
 
 `spec.maxRunDuration` suspends compute that long after a run started,
 whatever its activity: the controller stops running executions first.

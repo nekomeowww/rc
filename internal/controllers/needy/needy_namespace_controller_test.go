@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
@@ -327,4 +328,21 @@ func TestNeedyPodSecurityContextSetsFSGroupChangePolicy(t *testing.T) {
 	require.NotNil(t, sc.FSGroupChangePolicy)
 	assert.Equal(t, needyDaemonUser, *sc.FSGroup)
 	assert.Equal(t, corev1.FSGroupChangeOnRootMismatch, *sc.FSGroupChangePolicy)
+}
+
+// ROOT CAUSE:
+// Only Workspaces consumed ConfigMap configuration; the namespace controller
+// retained disabled CLI defaults. All consumers now read the same Store.
+func TestNeedyManagerConfig(t *testing.T) {
+	t.Parallel()
+
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte("needy:\n  image: example.com/needy:1\n  kvmResource: example.com/kvm\n"), "1")
+	require.NoError(t, err)
+	harness := newNeedyHarness(t, Config{}, executorWorkspace())
+	harness.reconciler.ManagerConfig = store
+	harness.reconcile()
+
+	var deployment appsv1.Deployment
+	require.NoError(t, harness.get(needyDaemonName, &deployment))
+	assert.Equal(t, testNeedyImage, deployment.Spec.Template.Spec.Containers[0].Image)
 }

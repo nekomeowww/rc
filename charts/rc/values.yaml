@@ -108,9 +108,61 @@ managerConfig:
       defaultStorage: 20Gi
       lazy: false
     gpu:
+      # GPU allocation mode: "Extended" (device plugin requests/limits) or "DRA"
+      # (Kubernetes resource.k8s.io/v1 ResourceClaimTemplate per Workspace).
+      mode: Extended
       resource: nvidia.com/gpu
       memoryResource: nvidia.com/gpumem
       coresResource: nvidia.com/gpucores
+      # Required when mode is "DRA":
+      # dra:
+      #   deviceClassName: gpu.example.com
+      #   driverType: HostDevice  # HostDevice | VFIO
+      #   memoryCapacityKey: memory
+      #   coresCapacityKey: cores
+
+# Optional cluster-scoped RuntimeDefinition CRs (configs.rc.ayaka.io/v1alpha1)
+# rendered by the chart to overlay RuntimeClass capabilities and Pod scheduling.
+# Matching definitions apply in ascending (priority, name) order. Every oneof
+# capability union accepts at most one key (enforced by CRD CEL validation).
+# See charts/rc/README.md and charts/rc/examples/values-sysbox-dra-gpu.yaml for
+# the complete field reference.
+#
+# Example:
+# runtimeDefinitions:
+#   - name: sysbox-gpu
+#     spec:
+#       priority: 50
+#       match:
+#         runtimeClasses: ["sysbox-*"]
+#         namespaces: ["*"]
+#         when: "hasGPU || hasResourceClaims"
+#       pod:
+#         hostUsers: false
+#         nodeSelector:
+#           accelerator: nvidia-gpu
+#         tolerations: []
+#       capabilities:
+#         docker:          # oneof: disabled | unprivileged | privileged | unsafePrivileged
+#           unprivileged: {}
+#         resources:
+#           gpu:           # oneof: disabled | hostDevice | nvproxy | vfio
+#             hostDevice: {}
+#           cpu:
+#             resizeBehavior:  # oneof: inPlace | rebuild
+#               rebuild: {}
+#           memory:
+#             resizeBehavior:  # oneof: inPlace | rebuild
+#               rebuild: {}
+#         storage:
+#           volume:
+#             modes: ["Filesystem"]  # Filesystem | Block
+#           lxcfs:
+#             supported: false
+#         trust:
+#           spiffe:
+#             modes: ["CSI", "PodCertificate"]  # CSI | PodCertificate
+runtimeDefinitions: []
 
 # Extra CLI arguments appended to /manager.
 extraArgs: []

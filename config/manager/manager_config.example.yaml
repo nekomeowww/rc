@@ -50,6 +50,17 @@ data:
       gatewaySPIFFEID: spiffe://my-cluster.example.com/ns/rc-system/sa/rc-data-plane-gateway
       # Required on Kubernetes >= 1.37 when combining Kata microVMs with Data Plane mTLS.
       podCertificateSigner: spiffe.io/spire
+    gpu:
+      mode: Extended
+      resource: nvidia.com/gpu
+      memoryResource: nvidia.com/gpumem
+      coresResource: nvidia.com/gpucores
+      # Switch mode to "DRA" to allocate GPUs via Kubernetes ResourceClaimTemplates:
+      # dra:
+      #   deviceClassName: gpu.example.com
+      #   driverType: HostDevice
+      #   memoryCapacityKey: memory
+      #   coresCapacityKey: cores
     defaults:
       workspace:
         storage:

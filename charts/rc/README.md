@@ -46,13 +46,14 @@ helm upgrade rc oci://ghcr.io/nekomeowww/rc/charts/rc \
 
 ## Ready-to-Use Presets
 
-Three ready-to-use overlay files live under `charts/rc/examples/`:
+Five ready-to-use overlay files live under `charts/rc/examples/`:
 
 | Preset | File | Target Environment |
 | --- | --- | --- |
 | Local Kind | `charts/rc/examples/values-kind.yaml` | Local Kind / single-node dev; zero cloud dependencies, minimal CPU/memory |
 | Bare-Metal Kata | `charts/rc/examples/values-baremetal-kata.yaml` | Homelab / bare metal with externally managed `kata-clh-runtime-rs`, raw `Block` PVCs, lazy DinD, `podLevelResources: true` |
 | Bare-Metal Full Stack | `charts/rc/examples/values-baremetal-full-stack.yaml` | Single-release umbrella enabling NFD, `kata-deploy`, `spire`, `ClusterSPIFFEID`s, SPIRE PCR signer, and optional CSI drivers |
+| Sysbox + DRA GPU | `charts/rc/examples/values-sysbox-dra-gpu.yaml` | Kubernetes >= 1.35 with `sysbox-runc` unprivileged DinD, Kubernetes DRA (`resource.k8s.io/v1`) GPUs, automatic nested DinD CDI, and a `RuntimeDefinition` overlay |
 | EKS Production | `charts/rc/examples/values-eks-production.yaml` | AWS EKS with private ECR mirror placeholders, Kata + gVisor, `topolvm-thin`, S3 archiving (Kata `ext4-block` / gVisor `kopia` + `job` restore), bounded Kopia, `PodCertificate` SPIFFE mTLS, and OTLP telemetry |
 
 ## Optional Infrastructure Subcharts
@@ -82,7 +83,7 @@ helm upgrade --install rc charts/rc \
 ## Key Configuration Values
 
 <details>
-<summary>All chart values (20 keys)</summary>
+<summary>All chart values (21 keys)</summary>
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -102,12 +103,94 @@ helm upgrade --install rc charts/rc \
 | `managerConfig.enabled` | `true` | Render the hot-reloaded `rc-manager-config` ConfigMap (`config.rc.ayaka.io/v1alpha1`) |
 | `managerConfig.required` | `true` | Pass `--configmap-required` so the manager fails fast if the ConfigMap is missing |
 | `managerConfig.config` | See `values.yaml` | Structured `config.rc.ayaka.io/v1alpha1` fields (`runtime`, `lifecycle`, `docker`, `needy`, `storageArchive`, `gpu`, `dataPlane`, `defaults`, `rollouts`) |
+| `runtimeDefinitions` | `[]` | Optional list of cluster-scoped `RuntimeDefinition` CRs (`configs.rc.ayaka.io/v1alpha1`) rendered by the chart |
 | `extraArgs` | `[]` | Additional CLI flags passed to `/manager` |
 | `extraEnv` / `extraEnvFrom` | `[]` | Additional environment variables / Secret refs (for example OTLP or archive secrets) |
 | `dataPlaneGateway.enabled` | `false` | Deploy the optional `rc-data-plane-gateway` Deployment and Service |
 | `dataPlaneGateway.spiffe.mode` | `csi` | SPIFFE identity delivery mode: `csi` (`csi.spiffe.io`), `podCertificate`, or `none` |
 
 </details>
+
+## Configuring GPU (Extended vs DRA) & `RuntimeDefinition`
+
+### GPU Allocation Modes (`managerConfig.config.gpu`)
+
+- **`mode: Extended` (default)**: Translates `Workspace.spec.gpu.{count,memory,cores}` into extended resource `requests`/`limits` using `gpu.resource`, `gpu.memoryResource` (MiB, rounded up), and `gpu.coresResource`.
+- **`mode: DRA`**: Synthesizes a Workspace-owned, immutable `resource.k8s.io/v1` `ResourceClaimTemplate` per GPU Workspace and attaches the claim to both `rc-kube` and the `docker` sidecar (when Docker is enabled).
+  - Set `gpu.dra.deviceClassName` (required in `DRA` mode; overridable per Workspace via `spec.gpu.deviceClassName`).
+  - Set `gpu.dra.driverType` to `HostDevice` (for `runc`, `sysbox-runc`, `gvisor`) or `VFIO` (for `kata-*` VMs). The controller rejects mismatches against the RuntimeClass's GPU capability.
+  - Set `gpu.dra.memoryCapacityKey` (default `memory`) and `gpu.dra.coresCapacityKey` (default `cores`) to match your DRA driver's `ResourceSlice` capacity keys.
+  - Set `docker.lazy: true` to enable automatic CNCF CDI spec generation (`/etc/cdi/nvidia.yaml`) inside the DinD sidecar so nested `docker run --device nvidia.com/gpu=all` inherits the Pod's GPU allocation (including HAMi-core vGPU limits).
+  - **Mixed Kata + Sysbox clusters**: Keeping `docker.storageVolumeMode: block` for Kata is safe—when a Workspace runs on a runtime whose `RuntimeDefinition` only supports `Filesystem` (such as `sysbox-*`), `rc` automatically falls back to `Filesystem` for the DinD PVC.
+  - Workspaces can request DRA GPUs either via `spec.gpu.{count,memory,cores,deviceClassName}` (synthesizing a Workspace-owned `ResourceClaimTemplate`) or by attaching pre-existing claims/templates directly via `spec.resourceClaims`:
+    ```yaml
+    spec:
+      runtimeClassName: sysbox-runc
+      docker:
+        enabled: true
+      resourceClaims:
+        - name: shared-gpu
+          resourceClaimTemplateName: my-gpu-template
+    ```
+
+### `RuntimeDefinition` Schema (`runtimeDefinitions[]`)
+
+`rc` ships built-in capability defaults inferred from the effective `RuntimeClassName` prefix:
+
+| RuntimeClass prefix | `pod.hostUsers` | `docker` | `gpu` | `storage.volume.modes` | `storage.lxcfs` | `cpu`/`memory` resize | `trust.spiffe.modes` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `sysbox*` | `false` | `unprivileged` | `hostDevice` | `["Filesystem"]` | `false` | `rebuild` | `["CSI", "PodCertificate"]` |
+| `kata*` | unset | `privileged` | `vfio` | `["Filesystem", "Block"]` | `false` | `rebuild` | `["PodCertificate"]` |
+| `gvisor*` / `runsc*` | unset | `disabled` | `nvproxy` | `["Filesystem", "Block"]` | `false` | `rebuild` | `["CSI", "PodCertificate"]` |
+| default (`""` / `runc`) | unset | `unsafePrivileged` | `hostDevice` | `["Filesystem", "Block"]` | `true` | `inPlace` | `["CSI", "PodCertificate"]` |
+
+Use `runtimeDefinitions` in `values.yaml` (or apply `RuntimeDefinition` CRs directly) to overlay Pod scheduling or override capabilities. Matching definitions apply in ascending `(spec.priority, metadata.name)` order; setting any `oneof` capability union replaces that entire union atomically.
+
+Complete `RuntimeDefinition` field reference:
+
+```yaml
+runtimeDefinitions:
+  - name: sysbox-gpu
+    spec:
+      priority: 50                  # Lower runs first; higher overrides earlier ones (tie-break: metadata.name)
+      match:                        # All specified criteria must match (empty = match all)
+        runtimeClasses: ["sysbox-*"] # path.Match globs against effective RuntimeClassName ("" = default)
+        namespaces: ["default"]      # path.Match globs against workload namespace
+        labels: {}                   # All key=value pairs must exist on the workload
+        annotations: {}              # All key=value pairs must exist on the workload
+        # Optional CEL boolean expression. Available variables:
+        #   name, uid, runtimeClass (string)
+        #   labels, annotations (map<string, string>)
+        #   hasGPU, hasResourceClaims (bool)
+        #   workspace, env (map with namespace, name, uid, runtimeClass, labels, annotations, hasGPU, hasResourceClaims)
+        when: "hasGPU || hasResourceClaims"
+      pod:                          # Native Kubernetes corev1 scheduling/security overlays
+        hostUsers: false            # Optional *bool
+        nodeSelector:               # Merged with Workspace.spec.nodeSelector (overlay wins on key conflict)
+          accelerator: nvidia-gpu
+        affinity: {}                # corev1.Affinity (used when Workspace.spec.affinity is unset)
+        tolerations: []             # []corev1.Toleration (merged and deduplicated)
+      capabilities:                 # Optional capability overrides (absent fields inherit)
+        docker:                     # oneof (set at most ONE key): disabled | unprivileged | privileged | unsafePrivileged
+          unprivileged: {}
+        trust:
+          spiffe:
+            modes: ["CSI", "PodCertificate"]  # Unique list of: CSI | PodCertificate
+        resources:
+          gpu:                      # oneof (set at most ONE key): disabled | hostDevice | nvproxy | vfio
+            hostDevice: {}
+          cpu:
+            resizeBehavior:         # oneof (set at most ONE key): inPlace | rebuild
+              rebuild: {}
+          memory:
+            resizeBehavior:         # oneof (set at most ONE key): inPlace | rebuild
+              rebuild: {}
+        storage:
+          volume:
+            modes: ["Filesystem"]   # Unique list of: Filesystem | Block
+          lxcfs:
+            supported: false
+```
 
 ## Uninstalling
 

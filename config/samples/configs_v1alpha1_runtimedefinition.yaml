@@ -1,0 +1,19 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: sysbox-gpu
+spec:
+  priority: 50
+  match:
+    runtimeClasses:
+      - "sysbox-*"
+    when: "hasGPU || hasResourceClaims"
+  pod:
+    nodeSelector:
+      accelerator: nvidia-gpu
+  capabilities:
+    docker:
+      unprivileged: {}
+    resources:
+      gpu:
+        hostDevice: {}

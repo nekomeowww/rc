@@ -60,6 +60,7 @@ func NewFakeClientBuilder(tb testing.TB, objs ...client.Object) *fake.ClientBuil
 		WithStatusSubresource(
 			&configsv1alpha1.AgentCredential{},
 			&configsv1alpha1.Credential{},
+			&configsv1alpha1.RuntimeDefinition{},
 			&repositoriesv1alpha1.Repository{},
 			&repositoriesv1alpha1.RepositoryExec{},
 			&repositoriesv1alpha1.RepositorySync{},

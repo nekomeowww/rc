@@ -95,6 +95,14 @@ rules:
       - patch
       - update
   - apiGroups:
+      - configs.rc.ayaka.io
+    resources:
+      - runtimedefinitions
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
       - coordination.k8s.io
     resources:
       - leases
@@ -125,6 +133,18 @@ rules:
       - roles
     verbs:
       - create
+      - get
+      - list
+      - patch
+      - update
+      - watch
+  - apiGroups:
+      - resource.k8s.io
+    resources:
+      - resourceclaimtemplates
+    verbs:
+      - create
+      - delete
       - get
       - list
       - patch

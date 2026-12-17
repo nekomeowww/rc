@@ -48,9 +48,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	configscontroller "github.com/nekomeowww/rc/internal/controllers/configs"
+	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
 	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
 	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
 	workspacescontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
@@ -75,6 +77,7 @@ func newScheme() *runtime.Scheme {
 	utilruntime.Must(clientgoscheme.AddToScheme(s))
 
 	utilruntime.Must(configsv1alpha1.AddToScheme(s))
+	utilruntime.Must(devicesv1alpha1.AddToScheme(s))
 	utilruntime.Must(repositoriesv1alpha1.AddToScheme(s))
 	utilruntime.Must(workspacesv1alpha1.AddToScheme(s))
 	// +kubebuilder:scaffold:scheme
@@ -372,6 +375,27 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				Config:             cfgRuntime.store,
 				RolloutMetrics:     cfgRuntime.rolloutMetrics,
 				ConfigReloadEvents: cfgRuntime.warmPoolReloadEvents,
+			}).SetupWithManager,
+		},
+		{
+			Name: "devices-devicedefinition",
+			Setup: (&devicescontroller.DeviceDefinitionReconciler{
+				Client: mgr.GetClient(),
+				Scheme: mgr.GetScheme(),
+			}).SetupWithManager,
+		},
+		{
+			Name: "devices-device",
+			Setup: (&devicescontroller.DeviceReconciler{
+				Client: mgr.GetClient(),
+				Scheme: mgr.GetScheme(),
+			}).SetupWithManager,
+		},
+		{
+			Name: "devices-warmpool",
+			Setup: (&devicescontroller.DeviceWarmPoolReconciler{
+				Client: mgr.GetClient(),
+				Scheme: mgr.GetScheme(),
 			}).SetupWithManager,
 		},
 		{

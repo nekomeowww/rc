@@ -432,6 +432,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		assert.Nil(t, gpuPlan.DesiredTemplate)
 		memQty := gpuPlan.Resources.Requests[names.Memory]
 		coresQty := gpuPlan.Resources.Limits[names.Cores]
+
 		assert.Equal(t, int64(2), memQty.Value())
 		assert.Equal(t, int64(25), coresQty.Value())
 

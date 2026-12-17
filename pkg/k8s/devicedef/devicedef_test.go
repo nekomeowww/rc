@@ -126,13 +126,13 @@ func TestValidateEndpointsAndAssets(t *testing.T) {
 
 		errs := ValidateEndpoints(field.NewPath("spec", "endpoints"), []EndpointSpec{
 			{
-				Name:      "stream",
+				Name:      string(EndpointProtocolStream),
 				Protocol:  EndpointProtocolStream,
 				Transport: EndpointTransportWebSocket,
 				Port:      7380,
 			},
 			{
-				Name:      "stream",
+				Name:      string(EndpointProtocolStream),
 				Protocol:  EndpointProtocolStream,
 				Transport: EndpointTransportWebSocket,
 				Port:      0,
@@ -141,7 +141,35 @@ func TestValidateEndpointsAndAssets(t *testing.T) {
 		assert.Len(t, errs, 2)
 	})
 
-	t.Run("rejects duplicate asset names and missing mountPath", func(t *testing.T) {
+	t.Run("rejects duplicate ports and reserved internal lifecycle port", func(t *testing.T) {
+		t.Parallel()
+
+		errs := ValidateEndpoints(field.NewPath("spec", "endpoints"), []EndpointSpec{
+			{
+				Name:      string(EndpointProtocolStream),
+				Protocol:  EndpointProtocolStream,
+				Transport: EndpointTransportWebSocket,
+				Port:      7380,
+			},
+			{
+				Name:      "stream-alt",
+				Protocol:  EndpointProtocolStream,
+				Transport: EndpointTransportWebSocket,
+				Port:      7380,
+			},
+			{
+				Name:      "internal",
+				Protocol:  EndpointProtocolCustom,
+				Transport: EndpointTransportGRPC,
+				Port:      44774,
+			},
+		})
+		require.Len(t, errs, 2)
+		assert.Contains(t, errs[0].Error(), "Duplicate value: 7380")
+		assert.Contains(t, errs[1].Error(), "44774")
+	})
+
+	t.Run("rejects duplicate asset names, missing mountPath, and duplicate mountPath", func(t *testing.T) {
 		t.Parallel()
 
 		errs := ValidateAssets(field.NewPath("spec", "assets"), []ImageAsset{
@@ -156,7 +184,14 @@ func TestValidateEndpointsAndAssets(t *testing.T) {
 				Kind:  AssetKindDeviceModels,
 				Image: "registry.example.com/apple/models:latest",
 			},
+			{
+				Name:      "models-dup-mount",
+				Kind:      AssetKindDeviceModels,
+				Image:     "registry.example.com/apple/models:latest",
+				MountPath: "/mnt/applesim",
+			},
 		})
-		assert.Len(t, errs, 2)
+		require.Len(t, errs, 3)
+		assert.Contains(t, errs[2].Error(), "Duplicate value: \"/mnt/applesim\"")
 	})
 }

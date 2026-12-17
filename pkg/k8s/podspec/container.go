@@ -108,6 +108,13 @@ func (c *Container) SetEnv(env ...corev1.EnvVar) {
 	c.container.Env = out
 }
 
+// EnvFrom appends EnvFrom sources to the container.
+func (c *Container) EnvFrom(sources ...corev1.EnvFromSource) {
+	for i := range sources {
+		c.container.EnvFrom = append(c.container.EnvFrom, *sources[i].DeepCopy())
+	}
+}
+
 // EnvFromSecret appends an EnvFrom SecretRef source to the container.
 func (c *Container) EnvFromSecret(secretName string) {
 	c.container.EnvFrom = append(c.container.EnvFrom, corev1.EnvFromSource{
@@ -115,6 +122,13 @@ func (c *Container) EnvFromSecret(secretName string) {
 			Name: secretName,
 		},
 	})
+}
+
+// Ports appends container ports to the container.
+func (c *Container) Ports(ports ...corev1.ContainerPort) {
+	for i := range ports {
+		c.container.Ports = append(c.container.Ports, *ports[i].DeepCopy())
+	}
 }
 
 // SecurityContext sets SecurityContext on the container.

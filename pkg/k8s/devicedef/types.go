@@ -262,42 +262,62 @@ type AssetProvenance struct {
 	Notes string `json:"notes,omitempty"`
 }
 
-// ValidateEndpoints checks for duplicate endpoint names and out-of-range ports.
+// NOTICE: reservedInternalLifecyclePort matches
+// internal/datad/sandbox/device.DefaultInternalLifecyclePort; pkg/ packages
+// cannot import internal/.
+const reservedInternalLifecyclePort int32 = 44774
+
+// ValidateEndpoints checks for duplicate endpoint names, duplicate ports,
+// out-of-range ports, and conflicts with the reserved internal lifecycle port.
 func ValidateEndpoints(fldPath *field.Path, endpoints []EndpointSpec) field.ErrorList {
 	var errs field.ErrorList
 
-	seen := make(map[string]struct{}, len(endpoints))
+	seenNames := make(map[string]struct{}, len(endpoints))
+	seenPorts := make(map[int32]struct{}, len(endpoints))
+
 	for i, ep := range endpoints {
 		p := fldPath.Index(i)
 		if ep.Name == "" {
 			errs = append(errs, field.Required(p.Child("name"), "endpoint name is required"))
-		} else if _, dup := seen[ep.Name]; dup {
+		} else if _, dup := seenNames[ep.Name]; dup {
 			errs = append(errs, field.Duplicate(p.Child("name"), ep.Name))
 		} else {
-			seen[ep.Name] = struct{}{}
+			seenNames[ep.Name] = struct{}{}
 		}
 
-		if ep.Port < 1 || ep.Port > 65535 {
+		switch {
+		case ep.Port < 1 || ep.Port > 65535:
 			errs = append(errs, field.Invalid(p.Child("port"), ep.Port, "port must be between 1 and 65535"))
+		case ep.Port == reservedInternalLifecyclePort:
+			errs = append(errs, field.Invalid(p.Child("port"), ep.Port, "port 44774 is reserved for internal device lifecycle"))
+		default:
+			if _, dup := seenPorts[ep.Port]; dup {
+				errs = append(errs, field.Duplicate(p.Child("port"), ep.Port))
+			} else {
+				seenPorts[ep.Port] = struct{}{}
+			}
 		}
 	}
 
 	return errs
 }
 
-// ValidateAssets checks for duplicate asset names and required mount paths.
+// ValidateAssets checks for duplicate asset names, duplicate mount paths, and
+// required fields.
 func ValidateAssets(fldPath *field.Path, assets []ImageAsset) field.ErrorList {
 	var errs field.ErrorList
 
-	seen := make(map[string]struct{}, len(assets))
+	seenNames := make(map[string]struct{}, len(assets))
+	seenMountPaths := make(map[string]struct{}, len(assets))
+
 	for i, asset := range assets {
 		p := fldPath.Index(i)
 		if asset.Name == "" {
 			errs = append(errs, field.Required(p.Child("name"), "asset name is required"))
-		} else if _, dup := seen[asset.Name]; dup {
+		} else if _, dup := seenNames[asset.Name]; dup {
 			errs = append(errs, field.Duplicate(p.Child("name"), asset.Name))
 		} else {
-			seen[asset.Name] = struct{}{}
+			seenNames[asset.Name] = struct{}{}
 		}
 
 		if asset.Image == "" {
@@ -306,6 +326,10 @@ func ValidateAssets(fldPath *field.Path, assets []ImageAsset) field.ErrorList {
 
 		if asset.MountPath == "" {
 			errs = append(errs, field.Required(p.Child("mountPath"), "asset mountPath is required"))
+		} else if _, dup := seenMountPaths[asset.MountPath]; dup {
+			errs = append(errs, field.Duplicate(p.Child("mountPath"), asset.MountPath))
+		} else {
+			seenMountPaths[asset.MountPath] = struct{}{}
 		}
 	}
 

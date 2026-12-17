@@ -19,6 +19,7 @@ package device
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -48,20 +49,33 @@ func NewActivityTracker() *ActivityTracker {
 	}
 }
 
-// Touch records non-stream activity.
+// Touch records non-stream activity, ignoring out-of-order timestamps earlier than
+// the current last activity.
 func (t *ActivityTracker) Touch(now time.Time) {
 	t.mu.Lock()
-	t.lastActivity = now
+	if now.After(t.lastActivity) {
+		t.lastActivity = now
+	}
 	t.mu.Unlock()
 }
 
 // SetActiveStreams updates the connected display stream viewer count.
+// TODO: Wire SetActiveStreams to the display stream proxy once stream viewer telemetry is integrated.
 func (t *ActivityTracker) SetActiveStreams(count int32, now time.Time) {
+	if count < 0 {
+		count = 0
+	}
+
 	t.mu.Lock()
 	t.activeStreams = count
 	if count > 0 {
-		t.lastStreamActivity = now
-		t.lastActivity = now
+		if now.After(t.lastStreamActivity) {
+			t.lastStreamActivity = now
+		}
+
+		if now.After(t.lastActivity) {
+			t.lastActivity = now
+		}
 	}
 	t.mu.Unlock()
 }
@@ -74,6 +88,76 @@ func (t *ActivityTracker) Snapshot() (time.Time, time.Time, int32) {
 	return t.lastActivity, t.lastStreamActivity, t.activeStreams
 }
 
+type serverOptions struct {
+	bearerToken          string
+	allowUnauthenticated bool
+	tracker              *ActivityTracker
+	grpcOpts             []grpc.ServerOption
+}
+
+// ServerOption configures NewLifecycleServer or NewHardwareServer.
+type ServerOption func(*serverOptions)
+
+// WithBearerToken configures the expected bearer token for incoming RPCs.
+func WithBearerToken(token string) ServerOption {
+	return func(o *serverOptions) {
+		o.bearerToken = strings.TrimSpace(token)
+	}
+}
+
+// WithAllowUnauthenticated explicitly disables bearer token enforcement when no
+// bearer token is configured. Without this option, server construction fails closed.
+func WithAllowUnauthenticated() ServerOption {
+	return func(o *serverOptions) {
+		o.allowUnauthenticated = true
+	}
+}
+
+// WithActivityTracker attaches a shared ActivityTracker to the server.
+func WithActivityTracker(tracker *ActivityTracker) ServerOption {
+	return func(o *serverOptions) {
+		o.tracker = tracker
+	}
+}
+
+// WithGRPCServerOptions appends additional grpc.ServerOption values.
+func WithGRPCServerOptions(opts ...grpc.ServerOption) ServerOption {
+	return func(o *serverOptions) {
+		o.grpcOpts = append(o.grpcOpts, opts...)
+	}
+}
+
+func buildGRPCServer(driver Driver, opts []ServerOption) (*grpc.Server, *ActivityTracker, error) {
+	if driver == nil {
+		return nil, nil, errors.New("device driver is required")
+	}
+
+	var cfg serverOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	if cfg.bearerToken == "" && !cfg.allowUnauthenticated {
+		return nil, nil, errors.New("bearer token is required unless unauthenticated mode is explicitly enabled")
+	}
+
+	tracker := cfg.tracker
+	if tracker == nil {
+		tracker = NewActivityTracker()
+	}
+
+	grpcOpts := make([]grpc.ServerOption, 0, 2+len(cfg.grpcOpts))
+	grpcOpts = append(grpcOpts,
+		grpc.ChainUnaryInterceptor(bearerUnaryAuthInterceptor(cfg.bearerToken)),
+		grpc.ChainStreamInterceptor(bearerStreamAuthInterceptor(cfg.bearerToken)),
+	)
+	grpcOpts = append(grpcOpts, cfg.grpcOpts...)
+
+	return grpc.NewServer(grpcOpts...), tracker, nil
+}
+
 // LifecycleServer implements the strictly internal DeviceLifecycleService gRPC server.
 type LifecycleServer struct {
 	devicev1alpha1.UnimplementedDeviceLifecycleServiceServer
@@ -82,20 +166,20 @@ type LifecycleServer struct {
 	tracker *ActivityTracker
 }
 
-// NewLifecycleGRPCServer creates an authenticated gRPC server exposing ONLY
+// NewLifecycleServer creates an authenticated gRPC server exposing ONLY
 // DeviceLifecycleService for controller-to-Pod coordination.
-func NewLifecycleGRPCServer(internalToken string, driver Driver, tracker *ActivityTracker) *grpc.Server {
-	if tracker == nil {
-		tracker = NewActivityTracker()
+func NewLifecycleServer(driver Driver, opts ...ServerOption) (*grpc.Server, error) {
+	srv, tracker, err := buildGRPCServer(driver, opts)
+	if err != nil {
+		return nil, err
 	}
 
-	srv := grpc.NewServer(grpc.UnaryInterceptor(bearerAuthInterceptor(internalToken)))
 	devicev1alpha1.RegisterDeviceLifecycleServiceServer(srv, &LifecycleServer{
 		driver:  driver,
 		tracker: tracker,
 	})
 
-	return srv
+	return srv, nil
 }
 
 func (s *LifecycleServer) GetStatus(_ context.Context, _ *devicev1alpha1.GetStatusRequest) (*devicev1alpha1.GetStatusResponse, error) {
@@ -121,7 +205,7 @@ func (s *LifecycleServer) GetStatus(_ context.Context, _ *devicev1alpha1.GetStat
 func (s *LifecycleServer) Start(ctx context.Context, _ *devicev1alpha1.StartRequest) (*devicev1alpha1.StartResponse, error) {
 	state, err := s.driver.Start(ctx)
 	if err != nil {
-		return nil, err
+		return nil, toGRPCError(err)
 	}
 
 	s.tracker.Touch(time.Now())
@@ -132,9 +216,14 @@ func (s *LifecycleServer) Start(ctx context.Context, _ *devicev1alpha1.StartRequ
 }
 
 func (s *LifecycleServer) Stop(ctx context.Context, req *devicev1alpha1.StopRequest) (*devicev1alpha1.StopResponse, error) {
-	state, err := s.driver.Stop(ctx, req.GetForce())
+	var opts []StopOption
+	if req.GetForce() {
+		opts = append(opts, WithForce())
+	}
+
+	state, err := s.driver.Stop(ctx, opts...)
 	if err != nil {
-		return nil, err
+		return nil, toGRPCError(err)
 	}
 
 	return &devicev1alpha1.StopResponse{
@@ -143,9 +232,14 @@ func (s *LifecycleServer) Stop(ctx context.Context, req *devicev1alpha1.StopRequ
 }
 
 func (s *LifecycleServer) Reboot(ctx context.Context, req *devicev1alpha1.RebootRequest) (*devicev1alpha1.RebootResponse, error) {
-	state, err := s.driver.Reboot(ctx, req.GetForce())
+	var opts []StopOption
+	if req.GetForce() {
+		opts = append(opts, WithForce())
+	}
+
+	state, err := s.driver.Reboot(ctx, opts...)
 	if err != nil {
-		return nil, err
+		return nil, toGRPCError(err)
 	}
 
 	s.tracker.Touch(time.Now())
@@ -158,7 +252,7 @@ func (s *LifecycleServer) Reboot(ctx context.Context, req *devicev1alpha1.Reboot
 func (s *LifecycleServer) Pause(ctx context.Context, _ *devicev1alpha1.PauseRequest) (*devicev1alpha1.PauseResponse, error) {
 	state, err := s.driver.Pause(ctx)
 	if err != nil {
-		return nil, err
+		return nil, toGRPCError(err)
 	}
 
 	return &devicev1alpha1.PauseResponse{
@@ -169,7 +263,7 @@ func (s *LifecycleServer) Pause(ctx context.Context, _ *devicev1alpha1.PauseRequ
 func (s *LifecycleServer) Resume(ctx context.Context, _ *devicev1alpha1.ResumeRequest) (*devicev1alpha1.ResumeResponse, error) {
 	state, err := s.driver.Resume(ctx)
 	if err != nil {
-		return nil, err
+		return nil, toGRPCError(err)
 	}
 
 	s.tracker.Touch(time.Now())
@@ -187,31 +281,34 @@ type HardwareServer struct {
 	tracker *ActivityTracker
 }
 
-// NewHardwareGRPCServer creates an authenticated gRPC server exposing
+// NewHardwareServer creates an authenticated gRPC server exposing
 // DeviceHardwareService (physical buttons, fold posture, orientation).
-func NewHardwareGRPCServer(deviceToken string, driver Driver, tracker *ActivityTracker) *grpc.Server {
-	if tracker == nil {
-		tracker = NewActivityTracker()
+func NewHardwareServer(driver Driver, opts ...ServerOption) (*grpc.Server, error) {
+	srv, tracker, err := buildGRPCServer(driver, opts)
+	if err != nil {
+		return nil, err
 	}
 
-	srv := grpc.NewServer(grpc.UnaryInterceptor(bearerAuthInterceptor(deviceToken)))
 	devicev1alpha1.RegisterDeviceHardwareServiceServer(srv, &HardwareServer{
 		driver:  driver,
 		tracker: tracker,
 	})
 
-	return srv
+	return srv, nil
 }
 
 func (s *HardwareServer) GetHardwareInfo(ctx context.Context, _ *devicev1alpha1.GetHardwareInfoRequest) (*devicev1alpha1.GetHardwareInfoResponse, error) {
+	resp, err := s.driver.HardwareInfo(ctx)
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
+
 	s.tracker.Touch(time.Now())
 
-	return s.driver.HardwareInfo(ctx)
+	return resp, nil
 }
 
 func (s *HardwareServer) PressButton(ctx context.Context, req *devicev1alpha1.PressButtonRequest) (*devicev1alpha1.PressButtonResponse, error) {
-	s.tracker.Touch(time.Now())
-
 	var hold time.Duration
 	if req.GetHoldDuration() != nil {
 		hold = req.GetHoldDuration().AsDuration()
@@ -219,47 +316,111 @@ func (s *HardwareServer) PressButton(ctx context.Context, req *devicev1alpha1.Pr
 
 	err := s.driver.PressButton(ctx, req.GetButton(), hold)
 	if err != nil {
-		return nil, err
+		return nil, toGRPCError(err)
 	}
+
+	s.tracker.Touch(time.Now())
 
 	return &devicev1alpha1.PressButtonResponse{}, nil
 }
 
 func (s *HardwareServer) SetFoldState(ctx context.Context, req *devicev1alpha1.SetFoldStateRequest) (*devicev1alpha1.SetFoldStateResponse, error) {
+	resp, err := s.driver.SetFoldState(ctx, req.GetPosture(), req.HingeAngle)
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
+
 	s.tracker.Touch(time.Now())
 
-	return s.driver.SetFoldState(ctx, req.GetPosture(), req.HingeAngle)
+	return resp, nil
 }
 
 func (s *HardwareServer) SetOrientation(ctx context.Context, req *devicev1alpha1.SetOrientationRequest) (*devicev1alpha1.SetOrientationResponse, error) {
+	resp, err := s.driver.SetOrientation(ctx, req.GetOrientation())
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
+
 	s.tracker.Touch(time.Now())
 
-	return s.driver.SetOrientation(ctx, req.GetOrientation())
+	return resp, nil
 }
 
-func bearerAuthInterceptor(expectedToken string) grpc.UnaryServerInterceptor {
+func toGRPCError(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	if _, ok := status.FromError(err); ok {
+		return err
+	}
+
+	switch {
+	case errors.Is(err, context.Canceled):
+		return status.Error(codes.Canceled, err.Error()) //nolint:wrapcheck // gRPC status error must not be wrapped
+	case errors.Is(err, context.DeadlineExceeded):
+		return status.Error(codes.DeadlineExceeded, err.Error()) //nolint:wrapcheck // gRPC status error must not be wrapped
+	case errors.Is(err, ErrInvalidArgument):
+		return status.Error(codes.InvalidArgument, err.Error()) //nolint:wrapcheck // gRPC status error must not be wrapped
+	case errors.Is(err, ErrFailedPrecondition), errors.Is(err, ErrGuestNotRunning):
+		return status.Error(codes.FailedPrecondition, err.Error()) //nolint:wrapcheck // gRPC status error must not be wrapped
+	case errors.Is(err, ErrUnimplemented):
+		return status.Error(codes.Unimplemented, err.Error()) //nolint:wrapcheck // gRPC status error must not be wrapped
+	default:
+		return status.Error(codes.Internal, err.Error()) //nolint:wrapcheck // gRPC status error must not be wrapped
+	}
+}
+
+func validateBearerAuth(ctx context.Context, expected string) error {
+	if expected == "" {
+		return nil
+	}
+
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return status.Error(codes.Unauthenticated, "missing authorization metadata") //nolint:wrapcheck // gRPC status error must not be wrapped
+	}
+
+	values := md.Get("authorization")
+	if len(values) == 0 {
+		return status.Error(codes.Unauthenticated, "missing authorization header") //nolint:wrapcheck // gRPC status error must not be wrapped
+	}
+
+	rawToken, hasPrefix := strings.CutPrefix(values[0], "Bearer ")
+	if !hasPrefix {
+		return status.Error(codes.Unauthenticated, "authorization header must use Bearer scheme") //nolint:wrapcheck // gRPC status error must not be wrapped
+	}
+
+	provided := strings.TrimSpace(rawToken)
+	if subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+		return status.Error(codes.Unauthenticated, "invalid bearer token") //nolint:wrapcheck // gRPC status error must not be wrapped
+	}
+
+	return nil
+}
+
+func bearerUnaryAuthInterceptor(expectedToken string) grpc.UnaryServerInterceptor {
 	expected := strings.TrimSpace(expectedToken)
 
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if expected == "" {
-			return handler(ctx, req)
-		}
-
-		md, ok := metadata.FromIncomingContext(ctx)
-		if !ok {
-			return nil, status.Error(codes.Unauthenticated, "missing authorization metadata")
-		}
-
-		values := md.Get("authorization")
-		if len(values) == 0 {
-			return nil, status.Error(codes.Unauthenticated, "missing authorization header")
-		}
-
-		provided := strings.TrimSpace(strings.TrimPrefix(values[0], "Bearer "))
-		if subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
-			return nil, status.Error(codes.Unauthenticated, "invalid bearer token")
+		err := validateBearerAuth(ctx, expected)
+		if err != nil {
+			return nil, err
 		}
 
 		return handler(ctx, req)
+	}
+}
+
+func bearerStreamAuthInterceptor(expectedToken string) grpc.StreamServerInterceptor {
+	expected := strings.TrimSpace(expectedToken)
+
+	return func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		err := validateBearerAuth(ss.Context(), expected)
+		if err != nil {
+			return err
+		}
+
+		return handler(srv, ss)
 	}
 }

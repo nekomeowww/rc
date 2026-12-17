@@ -36,6 +36,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
@@ -1115,4 +1116,117 @@ func TestDeviceReconcilerWarmAdoptionTokenAndRetry(t *testing.T) {
 		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: foreignSecret.Name}, &checkSec))
 		assert.True(t, metav1.IsControlledBy(&checkSec, otherDev), "foreign Secret must remain owned by original controller")
 	})
+}
+
+// ROOT CAUSE:
+//
+// The Device controller trusted a matching label or a stale status name.
+// Suspension could delete another controller's Pod even when it was terminal.
+// Only Pods controlled by this Device may participate in its lifecycle.
+func TestDevicePodOwnership(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// Deleting by name discarded the version checked during Pod selection.
+	// A concurrent ownership transfer must invalidate the pending delete.
+	t.Run("preserves a Pod transferred immediately before deletion", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		def := sampleDeviceDefinition()
+		dev := &devicesv1alpha1.Device{
+			Name:      testDeviceOne,
+			Namespace: testNamespace,
+			UID:       "current-device",
+			Spec: devicesv1alpha1.DeviceSpec{
+				DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{Name: def.Name},
+				DesiredState:  devicesv1alpha1.DeviceDesiredStateSuspended,
+			},
+		}
+		pod := &corev1.Pod{
+			Name:      devicePodName(dev.Name),
+			Namespace: dev.Namespace,
+			Labels:    map[string]string{labelDeviceName: dev.Name},
+		}
+		c := k8stest.NewFakeClient(t, def, dev)
+		require.NoError(t, controllerutil.SetControllerReference(dev, pod, c.Scheme()))
+		require.NoError(t, c.Create(ctx, pod))
+
+		other := dev.DeepCopy()
+		other.Name = testDeviceFast
+		other.UID = "other-device"
+		r := &DeviceReconciler{
+			Client: interceptor.NewClient(c, interceptor.Funcs{
+				Delete: func(ctx context.Context, kube client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					pod.OwnerReferences = nil
+					require.NoError(t, controllerutil.SetControllerReference(other, pod, kube.Scheme()))
+					require.NoError(t, kube.Update(ctx, pod))
+
+					return kube.Delete(ctx, obj, opts...)
+				},
+			}),
+			APIReader:       c,
+			Scheme:          c.Scheme(),
+			LifecycleClient: &fakeLifecycleClient{},
+		}
+		_, err := r.Reconcile(ctx, ctrl.Request{Namespace: dev.Namespace, Name: dev.Name})
+		assert.True(t, apierrors.IsConflict(err))
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pod), pod))
+		assert.True(t, metav1.IsControlledBy(pod, other))
+	})
+
+	const replacementName = "replacement"
+
+	for _, tc := range []struct {
+		name         string
+		recordedName string
+		labels       map[string]string
+		phase        corev1.PodPhase
+	}{
+		{name: "ignores a matching label", labels: map[string]string{labelDeviceName: testDeviceOne}},
+		{name: "ignores a reused runtime name", recordedName: replacementName},
+		{name: "preserves a terminal replacement", recordedName: replacementName, phase: corev1.PodFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			def := sampleDeviceDefinition()
+			dev := &devicesv1alpha1.Device{
+				Name:      testDeviceOne,
+				Namespace: testNamespace,
+				UID:       "current-device",
+				Spec: devicesv1alpha1.DeviceSpec{
+					DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{Name: def.Name},
+					DesiredState:  devicesv1alpha1.DeviceDesiredStateSuspended,
+				},
+				Status: devicesv1alpha1.DeviceStatus{RuntimePodName: tc.recordedName},
+			}
+			pod := &corev1.Pod{
+				Name:      replacementName,
+				Namespace: testNamespace,
+				Labels:    tc.labels,
+				Status:    corev1.PodStatus{Phase: tc.phase},
+			}
+			c := k8stest.NewFakeClient(t, def, dev)
+			previous := dev.DeepCopy()
+			previous.UID = "previous-device"
+			require.NoError(t, controllerutil.SetControllerReference(previous, pod, c.Scheme()))
+			require.NoError(t, c.Create(ctx, pod))
+
+			r := &DeviceReconciler{
+				Client:          c,
+				APIReader:       c,
+				Scheme:          c.Scheme(),
+				LifecycleClient: &fakeLifecycleClient{},
+			}
+			_, err := r.Reconcile(ctx, ctrl.Request{Namespace: dev.Namespace, Name: dev.Name})
+			require.NoError(t, err)
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pod), pod))
+			assert.True(t, metav1.IsControlledBy(pod, previous))
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(dev), dev))
+			assert.Equal(t, devicesv1alpha1.DevicePhaseSuspended, dev.Status.Phase)
+		})
+	}
 }

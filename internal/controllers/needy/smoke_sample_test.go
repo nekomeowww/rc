@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/needypod"
 	"github.com/nekomeowww/rc/pkg/needy"
 	"github.com/nekomeowww/rc/pkg/needy/profile"
 )
@@ -55,12 +56,15 @@ func TestPairedSmokeSample(t *testing.T) {
 	assert.Equal(t, workspace.Name, actor.Spec.Executors[0].WorkspaceRef.Name)
 	assert.NotEmpty(t, workspace.Spec.Lifecycle.Initialize)
 	assert.Empty(t, actor.Spec.Env)
-	composed, err := needy.ComposeProfile(actor.Spec.Profile.Inline, needy.ProfileOptions{
-		ActorRunner: "actor-smoke",
-		Executors:   map[string]needy.ExecutorBinding{"dev": {Runner: WorkspaceRunnerName(workspace.Name)}},
-	})
+	profiles, err := needy.NewLaunchProfilesFromString(
+		actor.Spec.Profile.Inline,
+		needy.WithActorRunner("actor-smoke"),
+		needy.WithExecutors(map[string]needy.ExecutorBinding{
+			"dev": {Runner: needypod.WorkspaceRunnerName(workspace.Name)},
+		}),
+	)
 	require.NoError(t, err)
-	decoded, err := profile.Decode([]byte(composed))
+	decoded, err := profile.Decode([]byte(profiles.RunYAML))
 	require.NoError(t, err)
 	assert.Nil(t, decoded.Actor.Image, "the smoke path uses the base image without feature builds")
 }

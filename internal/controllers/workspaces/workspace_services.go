@@ -28,8 +28,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/needypod"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -50,20 +50,19 @@ const (
 func needyExecutorService(workspace *workspacesv1alpha1.Workspace) workspacesv1alpha1.WorkspaceService {
 	return workspacesv1alpha1.WorkspaceService{
 		Name: needyExecutorServiceName,
-		Command: needy.ExecutorRunnerCommand(needy.ExecutorRunnerOptions{
-			Executable:         rcplatform.NeedyDirectory + "/needy",
-			Name:               needycontroller.WorkspaceRunnerName(workspace.Name),
-			Address:            "tcp://" + needycontroller.DaemonAddress(workspace.Namespace),
-			CredentialVariable: needyCredentialVariable,
-			ActivityHook:       rcplatform.RCKubeDirectory + "/rc-kube process touch",
-		}),
+		Command: needy.NewCLI(needy.WithExecutable(rcplatform.NeedyDirectory+"/needy")).ExecutorRunner(
+			needy.WithExecutorName(needypod.WorkspaceRunnerName(workspace.Name)),
+			needy.WithExecutorAddress("tcp://"+needypod.DaemonAddress(workspace.Namespace)),
+			needy.WithExecutorCredentialEnv(needyCredentialVariable),
+			needy.WithExecutorActivityHook(rcplatform.RCKubeDirectory+"/rc-kube process touch"),
+		).Args(),
 		Env: []corev1.EnvVar{
 			{
 				Name: needyCredentialVariable,
 				ValueFrom: &corev1.EnvVarSource{
 					SecretKeyRef: &corev1.SecretKeySelector{
-						Name: needycontroller.ExecutorSecretName(workspace.Name),
-						Key:  needycontroller.CredentialKey,
+						Name: needypod.ExecutorSecretName(workspace.Name),
+						Key:  needypod.CredentialKey,
 					},
 				},
 			},

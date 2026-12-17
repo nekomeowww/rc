@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 )
 
@@ -137,7 +138,7 @@ func (p *Profile) checkComplete() error {
 	}
 
 	if p.Files != nil {
-		for _, name := range sortedKeys(p.Files.Mappings) {
+		for _, name := range slices.Sorted(maps.Keys(p.Files.Mappings)) {
 			err := p.Files.Mappings[name].checkComplete()
 			if err != nil {
 				return fmt.Errorf("files.%s.%w", name, err)
@@ -146,7 +147,7 @@ func (p *Profile) checkComplete() error {
 	}
 
 	if p.Chaos != nil {
-		for _, name := range sortedKeys(p.Chaos.Faults) {
+		for _, name := range slices.Sorted(maps.Keys(p.Chaos.Faults)) {
 			err := p.Chaos.Faults[name].Check()
 			if err != nil {
 				return fmt.Errorf("chaos.faults.%s: %w", name, err)
@@ -155,17 +156,6 @@ func (p *Profile) checkComplete() error {
 	}
 
 	return nil
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for key := range m {
-		keys = append(keys, key)
-	}
-
-	slices.Sort(keys)
-
-	return keys
 }
 
 // unmarshalEnum reads a string that must be one of allowed.

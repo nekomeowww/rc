@@ -16,125 +16,420 @@ limitations under the License.
 
 package needy
 
+import (
+	"context"
+	"os/exec"
+	"slices"
+	"strconv"
+
+	"al.essio.dev/pkg/shellescape"
+)
+
 // The words of needy's command line that every command shares.
 const (
-	cliNeedy   = "needy"
 	cliRunner  = "runner"
 	cliServe   = "serve"
 	cliAddress = "--address"
 	cliRoles   = "--roles"
 )
 
-// DaemonServeOptions configures `needy daemon serve`.
-type DaemonServeOptions struct {
-	// ControlListen and GatewayListen are tcp://HOST:PORT listeners.
-	ControlListen string
-	GatewayListen string
-	// RunnersFile and ClientsFile are the static runners and clients files.
-	RunnersFile string
-	ClientsFile string
-	// GatewayBlockCIDRs are ranges that the gateway refuses.
-	GatewayBlockCIDRs []string
+// PullBaseImageScript fetches the base VM image of the binary's own version.
+// The daemon needs it to plan image layers even without KVM. The release
+// download sometimes ends early, so it is retried. needy refuses a runtime
+// directory that other users can open, and an emptyDir is world-writable, so
+// the script first makes a private one inside it.
+const PullBaseImageScript = `set -e
+mkdir -p -m 0700 "$NEEDY_RUNTIME_DIR"
+for attempt in 1 2 3 4; do
+  needy image pull --driver linux-firecracker -q && break
+  [ "$attempt" -lt 4 ] || exit 1
+  sleep $((attempt * 10))
+done
+`
+
+// BridgeDialScript relays stdio to a bridge Pod's TCP listener.
+// needy's connector_from_address accepts only exec: and unix: today, and
+// needy's executor-base image ships node (and python3) rather than nc.
+// It retries transient ECONNREFUSED/EHOSTUNREACH errors (200ms backoff up
+// to 15s) while the bridge container finishes binding its listener.
+const BridgeDialScript = `const net=require("net"),host=process.argv[1],port=+process.argv[2],deadline=Date.now()+15000;process.stdout.on("error",()=>process.exit(0));(function dial(){let ok=false;const s=net.connect(port,host,()=>{ok=true;process.stdin.pipe(s);s.pipe(process.stdout);s.on("close",()=>{process.stdin.destroy();process.stdout.end()})});s.on("error",e=>{if(!ok&&(e.code==="ECONNREFUSED"||e.code==="EHOSTUNREACH")&&Date.now()<deadline){s.destroy();setTimeout(dial,200);return}process.exit(1)})})()`
+
+// Command represents an executable and its arguments. It implements
+// fmt.Stringer with POSIX shell quoting and can be converted to argv or an
+// *exec.Cmd.
+type Command struct {
+	bin  string
+	args []string
 }
 
-// DaemonServeCommand is the argv of a daemon for a shared cluster. It
-// refuses host file mappings, whose host would be the daemon's own Pod, and
-// reads its runners and clients from files provisioned before it starts.
-func DaemonServeCommand(options DaemonServeOptions) []string {
-	command := make([]string, 0, 13+2*len(options.GatewayBlockCIDRs))
-
-	command = append(command,
-		cliNeedy, "daemon", cliServe,
-		"--listen", options.ControlListen,
-		"--gateway-listen", options.GatewayListen,
-		"--runners-file", options.RunnersFile,
-		"--clients-file", options.ClientsFile,
-		"--disable-host-files",
-	)
-
-	for _, cidr := range options.GatewayBlockCIDRs {
-		command = append(command, "--gateway-block-cidr", cidr)
-	}
-
-	return command
-}
-
-// DaemonCheckCommand checks the daemon's health through its management
-// socket, inside its own container. A TCP probe would come from the node,
-// which a NetworkPolicy may refuse under a CNI that applies policy to host
-// traffic.
-func DaemonCheckCommand() []string {
-	return []string{
-		cliNeedy, "config", "context", "check", "local",
-		"-q",
-		"--timeout", "2s",
+// NewCommand constructs a Command for bin and args.
+func NewCommand(bin string, args ...string) *Command {
+	return &Command{
+		bin:  bin,
+		args: slices.Clone(args),
 	}
 }
 
-// ActorRunnerOptions configures an ephemeral actor runner.
-type ActorRunnerOptions struct {
-	// Address is the daemon's tcp://HOST:PORT control address.
-	Address string
-	// Gateway is the daemon's tcp://HOST:PORT gateway, used only when the
-	// daemon is older than the runner and keeps the gateway itself.
-	Gateway string
-	// CredentialFile holds the runner's credential.
-	CredentialFile string
-	// WorkDirectory holds the VM's files.
-	WorkDirectory string
-	// Upstream sends the gateway's connections through a SOCKS5 proxy:
-	// socks5h://HOST:PORT or socks5://HOST:PORT. Empty dials directly.
-	Upstream string
-	// UpstreamCredentialsFile holds USERNAME:PASSWORD for Upstream. needy
-	// refuses a file that other users can read.
-	UpstreamCredentialsFile string
+// Args returns a freshly allocated [bin, args...] slice.
+func (c *Command) Args() []string {
+	if c == nil || c.bin == "" {
+		return nil
+	}
+
+	argv := make([]string, 0, 1+len(c.args))
+	argv = append(argv, c.bin)
+	argv = append(argv, c.args...)
+
+	return argv
 }
 
-// ActorRunnerCommand is the argv of an ephemeral actor runner: it serves one
-// actor in a Firecracker VM and exits when that actor ends.
-func ActorRunnerCommand(options ActorRunnerOptions) []string {
-	command := []string{
-		cliNeedy, cliRunner, cliServe,
-		cliAddress, options.Address,
-		"--credential-file", options.CredentialFile,
-		cliRoles, string(RoleActor),
-		"--ephemeral",
-		"--gateway", options.Gateway,
-		"--work-dir", options.WorkDirectory,
+// String returns the POSIX shell-escaped command line.
+func (c *Command) String() string {
+	return shellescape.QuoteCommand(c.Args())
+}
+
+// ToExecCommand converts the Command into an *exec.Cmd bound to ctx.
+func (c *Command) ToExecCommand(ctx context.Context) *exec.Cmd {
+	return exec.CommandContext(ctx, c.bin, c.args...)
+}
+
+// CLI builds command lines for the needy binary.
+type CLI struct {
+	executable string
+}
+
+// CLIOption configures a CLI builder.
+type CLIOption func(*CLI)
+
+// WithExecutable overrides the needy executable path (defaults to ImageExecutable).
+func WithExecutable(bin string) CLIOption {
+	return func(cli *CLI) {
+		if bin != "" {
+			cli.executable = bin
+		}
 	}
-	if options.Upstream != "" {
-		command = append(command, "--gateway-upstream", options.Upstream)
-		if options.UpstreamCredentialsFile != "" {
-			command = append(command, "--gateway-upstream-credentials-file", options.UpstreamCredentialsFile)
+}
+
+// NewCLI creates a needy CLI command builder.
+func NewCLI(opts ...CLIOption) *CLI {
+	cli := &CLI{executable: ImageExecutable}
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(cli)
 		}
 	}
 
-	return command
+	return cli
 }
 
-// ExecutorRunnerOptions configures an executor runner.
-type ExecutorRunnerOptions struct {
-	// Executable is the needy binary.
-	Executable string
-	// Name is the runner's entry in the daemon's runners file. needy cannot
-	// read it from a static credential.
-	Name string
-	// Address is the daemon's tcp://HOST:PORT control address.
-	Address string
-	// CredentialVariable names the environment variable with the credential.
-	CredentialVariable string
-	// ActivityHook runs with sh -c while exec streams carry traffic.
-	ActivityHook string
+type daemonServeConfig struct {
+	stateDir          string
+	dataDir           string
+	socket            string
+	controlListen     string
+	gatewayListen     string
+	runnersFile       string
+	clientsFile       string
+	gatewayBlockCIDRs []string
 }
 
-// ExecutorRunnerCommand is the argv of an executor runner.
-func ExecutorRunnerCommand(options ExecutorRunnerOptions) []string {
-	return []string{
-		options.Executable, cliRunner, cliServe,
-		cliAddress, options.Address,
-		"--name", options.Name,
-		"--credential-env", options.CredentialVariable,
-		cliRoles, string(RoleExecutor),
-		"--activity-hook", options.ActivityHook,
+// DaemonServeOption configures `needy daemon serve`.
+type DaemonServeOption func(*daemonServeConfig)
+
+// WithDaemonStateDir sets `--state-dir`.
+func WithDaemonStateDir(dir string) DaemonServeOption {
+	return func(cfg *daemonServeConfig) {
+		cfg.stateDir = dir
 	}
+}
+
+// WithDaemonDataDir sets `--data-dir`.
+func WithDaemonDataDir(dir string) DaemonServeOption {
+	return func(cfg *daemonServeConfig) {
+		cfg.dataDir = dir
+	}
+}
+
+// WithDaemonSocket sets `--socket`.
+func WithDaemonSocket(path string) DaemonServeOption {
+	return func(cfg *daemonServeConfig) {
+		cfg.socket = path
+	}
+}
+
+// WithDaemonListen sets `--listen` (tcp://HOST:PORT).
+func WithDaemonListen(address string) DaemonServeOption {
+	return func(cfg *daemonServeConfig) {
+		cfg.controlListen = address
+	}
+}
+
+// WithDaemonGatewayListen sets `--gateway-listen` (tcp://HOST:PORT).
+func WithDaemonGatewayListen(address string) DaemonServeOption {
+	return func(cfg *daemonServeConfig) {
+		cfg.gatewayListen = address
+	}
+}
+
+// WithDaemonRunnersFile sets `--runners-file`.
+func WithDaemonRunnersFile(path string) DaemonServeOption {
+	return func(cfg *daemonServeConfig) {
+		cfg.runnersFile = path
+	}
+}
+
+// WithDaemonClientsFile sets `--clients-file`.
+func WithDaemonClientsFile(path string) DaemonServeOption {
+	return func(cfg *daemonServeConfig) {
+		cfg.clientsFile = path
+	}
+}
+
+// WithDaemonGatewayBlockCIDRs appends ranges refused by the gateway.
+func WithDaemonGatewayBlockCIDRs(cidrs ...string) DaemonServeOption {
+	return func(cfg *daemonServeConfig) {
+		cfg.gatewayBlockCIDRs = append(cfg.gatewayBlockCIDRs, cidrs...)
+	}
+}
+
+// DaemonServe builds the command for a shared-cluster daemon. It refuses host
+// file mappings, whose host would be the daemon's own Pod, and reads its
+// runners and clients from files provisioned before it starts.
+func (cli *CLI) DaemonServe(opts ...DaemonServeOption) *Command {
+	var cfg daemonServeConfig
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	args := make([]string, 0, 12+2*len(cfg.gatewayBlockCIDRs))
+	args = append(args, "daemon", cliServe)
+
+	if cfg.stateDir != "" {
+		args = append(args, "--state-dir", cfg.stateDir)
+	}
+
+	if cfg.dataDir != "" {
+		args = append(args, "--data-dir", cfg.dataDir)
+	}
+
+	if cfg.socket != "" {
+		args = append(args, "--socket", cfg.socket)
+	}
+
+	args = append(args,
+		"--listen", cfg.controlListen,
+		"--gateway-listen", cfg.gatewayListen,
+		"--runners-file", cfg.runnersFile,
+		"--clients-file", cfg.clientsFile,
+		"--disable-host-files",
+	)
+
+	for _, cidr := range cfg.gatewayBlockCIDRs {
+		args = append(args, "--gateway-block-cidr", cidr)
+	}
+
+	return NewCommand(cli.executable, args...)
+}
+
+// DaemonCheck builds the command that checks the daemon's health through its
+// management socket, inside its own container. A TCP probe would come from the
+// node, which a NetworkPolicy may refuse under a CNI that applies policy to
+// host traffic.
+func (cli *CLI) DaemonCheck() *Command {
+	return NewCommand(
+		cli.executable,
+		"config", "context", "check", "local",
+		"-q",
+		"--timeout", "2s",
+	)
+}
+
+type actorRunnerConfig struct {
+	address                 string
+	gateway                 string
+	credentialFile          string
+	workDir                 string
+	upstream                string
+	upstreamCredentialsFile string
+}
+
+// ActorRunnerOption configures an ephemeral actor runner.
+type ActorRunnerOption func(*actorRunnerConfig)
+
+// WithActorAddress sets `--address` (the daemon's tcp://HOST:PORT control address).
+func WithActorAddress(address string) ActorRunnerOption {
+	return func(cfg *actorRunnerConfig) {
+		cfg.address = address
+	}
+}
+
+// WithActorGateway sets `--gateway` (the daemon's tcp://HOST:PORT gateway).
+func WithActorGateway(gateway string) ActorRunnerOption {
+	return func(cfg *actorRunnerConfig) {
+		cfg.gateway = gateway
+	}
+}
+
+// WithActorCredentialFile sets `--credential-file`.
+func WithActorCredentialFile(path string) ActorRunnerOption {
+	return func(cfg *actorRunnerConfig) {
+		cfg.credentialFile = path
+	}
+}
+
+// WithActorWorkDir sets `--work-dir` (the VM's work directory).
+func WithActorWorkDir(dir string) ActorRunnerOption {
+	return func(cfg *actorRunnerConfig) {
+		cfg.workDir = dir
+	}
+}
+
+// WithActorUpstream sets `--gateway-upstream` (socks5h:// or socks5:// proxy).
+func WithActorUpstream(upstream string) ActorRunnerOption {
+	return func(cfg *actorRunnerConfig) {
+		cfg.upstream = upstream
+	}
+}
+
+// WithActorUpstreamCredentialsFile sets `--gateway-upstream-credentials-file`.
+func WithActorUpstreamCredentialsFile(path string) ActorRunnerOption {
+	return func(cfg *actorRunnerConfig) {
+		cfg.upstreamCredentialsFile = path
+	}
+}
+
+// ActorRunner builds the command for an ephemeral actor runner: it serves one
+// actor in a Firecracker VM and exits when that actor ends.
+func (cli *CLI) ActorRunner(opts ...ActorRunnerOption) *Command {
+	var cfg actorRunnerConfig
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	args := []string{
+		cliRunner, cliServe,
+		cliAddress, cfg.address,
+		"--credential-file", cfg.credentialFile,
+		cliRoles, string(RoleActor),
+		"--ephemeral",
+		"--gateway", cfg.gateway,
+		"--work-dir", cfg.workDir,
+	}
+	if cfg.upstream != "" {
+		args = append(args, "--gateway-upstream", cfg.upstream)
+		if cfg.upstreamCredentialsFile != "" {
+			args = append(args, "--gateway-upstream-credentials-file", cfg.upstreamCredentialsFile)
+		}
+	}
+
+	return NewCommand(cli.executable, args...)
+}
+
+type executorRunnerConfig struct {
+	address        string
+	name           string
+	credentialEnv  string
+	credentialFile string
+	workDir        string
+	activityHook   string
+}
+
+// ExecutorRunnerOption configures an executor runner.
+type ExecutorRunnerOption func(*executorRunnerConfig)
+
+// WithExecutorAddress sets `--address` (the daemon's tcp://HOST:PORT control address).
+func WithExecutorAddress(address string) ExecutorRunnerOption {
+	return func(cfg *executorRunnerConfig) {
+		cfg.address = address
+	}
+}
+
+// WithExecutorName sets `--name` (the runner's entry in the daemon's runners file).
+func WithExecutorName(name string) ExecutorRunnerOption {
+	return func(cfg *executorRunnerConfig) {
+		cfg.name = name
+	}
+}
+
+// WithExecutorCredentialEnv sets `--credential-env` (environment variable holding the credential).
+func WithExecutorCredentialEnv(envVar string) ExecutorRunnerOption {
+	return func(cfg *executorRunnerConfig) {
+		cfg.credentialEnv = envVar
+	}
+}
+
+// WithExecutorCredentialFile sets `--credential-file`.
+func WithExecutorCredentialFile(path string) ExecutorRunnerOption {
+	return func(cfg *executorRunnerConfig) {
+		cfg.credentialFile = path
+	}
+}
+
+// WithExecutorWorkDir sets `--work-dir`.
+func WithExecutorWorkDir(dir string) ExecutorRunnerOption {
+	return func(cfg *executorRunnerConfig) {
+		cfg.workDir = dir
+	}
+}
+
+// WithExecutorActivityHook sets `--activity-hook` (run with `sh -c` on exec traffic).
+func WithExecutorActivityHook(hook string) ExecutorRunnerOption {
+	return func(cfg *executorRunnerConfig) {
+		cfg.activityHook = hook
+	}
+}
+
+// ExecutorRunner builds the command for an executor runner.
+func (cli *CLI) ExecutorRunner(opts ...ExecutorRunnerOption) *Command {
+	var cfg executorRunnerConfig
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	args := []string{
+		cliRunner, cliServe,
+		cliAddress, cfg.address,
+		"--name", cfg.name,
+	}
+	if cfg.credentialEnv != "" {
+		args = append(args, "--credential-env", cfg.credentialEnv)
+	}
+
+	if cfg.credentialFile != "" {
+		args = append(args, "--credential-file", cfg.credentialFile)
+	}
+
+	args = append(args, cliRoles, string(RoleExecutor))
+
+	if cfg.workDir != "" {
+		args = append(args, "--work-dir", cfg.workDir)
+	}
+
+	if cfg.activityHook != "" {
+		args = append(args, "--activity-hook", cfg.activityHook)
+	}
+
+	return NewCommand(cli.executable, args...)
+}
+
+// BridgeDialCommand builds the node command that relays stdio to a bridge TCP
+// listener at host:port.
+func BridgeDialCommand(host string, port int32) *Command {
+	return NewCommand("node", "-e", BridgeDialScript, host, strconv.FormatInt(int64(port), 10))
+}
+
+// BridgeDialEndpoint returns the needy `exec:` endpoint string that relays
+// stdio to a bridge TCP listener at host:port.
+func BridgeDialEndpoint(host string, port int32) string {
+	return "exec:" + BridgeDialCommand(host, port).String()
 }

@@ -121,6 +121,10 @@ linters:
           alias: apierrors
         - pkg: github.com/nekomeowww/rc/apis/kubernetes/(\w+)/(v[\w\d]+)
           alias: $1$2
+    wsl_v5:
+      allow-whole-block: true
+      disable:
+        - if
     depguard:
       rules:
         forbid-sort-pkg:

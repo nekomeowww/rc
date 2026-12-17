@@ -1,0 +1,21 @@
+name = "idiomatic-go-taste"
+builtInAgent = "basic-structured"
+instruction = """
+Principle:
+Idiomatic Go keeps data flow, ownership, and error paths direct and self-evident within a single file. Avoid mechanical ceremony that obscures intent: rebuilding stateless wrappers on every call, inventing private structs just to shuttle locals between helpers, returning zero-value structs on error or classifying errors without an explicit error guard, and leaking test seams or one-line pass-throughs into the exported API.
+
+Report a finding when the reviewed file contains one of these defects:
+- Per-call wrapper reconstruction: a method allocates and returns a fresh helper, client, or service wrapper purely from fields already stored on the receiver on every call, instead of initializing it once or invoking the behavior directly.
+- Ad-hoc parameter-bag struct: an unexported struct with no methods and no struct tags, created solely to bundle local variables and pass them across private methods on the same receiver, instead of using explicit parameters or a real domain type.
+- Value-struct-on-error or unguarded error classification: a fallible helper returns a non-trivial multi-field struct by value (`return SomeStruct{}, err`) instead of a pointer (`return nil, err`); or code inspects `err` with `errors.Is`, `errors.As`, or an `Is*` predicate before guarding with `if err != nil`.
+- Test-only exported hooks or one-line pass-throughs: an exported function-typed field (such as a clock or callback hook) paired with a nil-fallback helper solely for test injection; or an exported function whose entire body is a single direct call forwarding its arguments to another package without adding validation, context, or domain semantics.
+
+Anchor the finding on the offending declaration or branch. State which pattern it violates and the idiomatic Go replacement, without writing full code.
+
+Do not report:
+- Constructors (`New*`), per-call builders that incorporate call-specific arguments, or immutable `With*` clone methods.
+- Small scalar or conventional value structs (such as timestamps, durations, 1-2 field result/key structs), or signatures mandated by an external interface or framework.
+- Structs with serialization tags (JSON/YAML/etc.), plain exported config/option structs, or structs that own methods representing a domain concept.
+- Exported wrappers carrying a `// Deprecated:` notice, interface-adaptation methods, or helpers that wrap errors with context or enforce invariants.
+- Generated code and tests.
+"""

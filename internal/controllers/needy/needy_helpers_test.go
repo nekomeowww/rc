@@ -37,6 +37,7 @@ const (
 	testKVMResource  = "example.com/kvm"
 	testNeedyImage   = "example.com/needy:1"
 	testKVMGroup     = int64(104)
+	testProxyURL     = "socks5h://203.0.113.10:1080"
 )
 
 func needyTestConfig() Config {

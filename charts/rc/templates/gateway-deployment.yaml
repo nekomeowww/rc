@@ -46,6 +46,8 @@ spec:
             {{- end }}
             {{- if eq .Values.dataPlaneGateway.spiffe.mode "csi" }}
             - --spiffe-socket=unix://{{ .Values.dataPlaneGateway.spiffe.socketDir }}/{{ .Values.dataPlaneGateway.spiffe.socketFile }}
+            {{- else if eq .Values.dataPlaneGateway.spiffe.mode "podCertificate" }}
+            - --spiffe-credential-dir={{ .Values.dataPlaneGateway.spiffe.socketDir }}
             {{- end }}
             {{- if .Values.dataPlaneGateway.sshListen }}
             - --ssh-listen={{ .Values.dataPlaneGateway.sshListen }}

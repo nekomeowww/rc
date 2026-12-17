@@ -1,4 +1,4 @@
-{{- if and .Values.dataPlaneGateway.enabled (eq .Values.dataPlaneGateway.spiffe.mode "podCertificate") .Values.dataPlaneGateway.spiffe.pcrSigner.enabled }}
+{{- if and .Values.dataPlaneGateway.enabled .Values.dataPlaneGateway.spiffe.pcrSigner.enabled }}
 {{- $signer := .Values.dataPlaneGateway.spiffe.pcrSigner }}
 {{- $signerName := required "dataPlaneGateway.spiffe.podCertificateSigner is required when dataPlaneGateway.spiffe.pcrSigner.enabled is true" .Values.dataPlaneGateway.spiffe.podCertificateSigner }}
 {{- $trustDomain := required "dataPlaneGateway.spiffe.trustDomain is required when dataPlaneGateway.spiffe.pcrSigner.enabled is true" .Values.dataPlaneGateway.spiffe.trustDomain }}

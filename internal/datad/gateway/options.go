@@ -77,11 +77,12 @@ type runnerAuthOptions struct {
 }
 
 type runnerUpstreamOptions struct {
-	spiffeSocket      string
-	spiffeTrustDomain string
-	execdPort         int
-	envdPort          int
-	sshPort           int
+	spiffeSocket        string
+	spiffeCredentialDir string
+	spiffeTrustDomain   string
+	execdPort           int
+	envdPort            int
+	sshPort             int
 }
 
 func (o *runnerOptions) addFlags(fs *pflag.FlagSet) {
@@ -129,7 +130,7 @@ func (o *runnerAuthOptions) addFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.grpcCAFile, "auth-grpc-ca-file", "",
 		"Optional CA PEM file for TLS to --auth-grpc-target")
 	fs.StringVar(&o.grpcSPIFFEID, "auth-grpc-spiffe-id", "",
-		"Optional SPIFFE ID of the gRPC auth plugin server for SPIFFE mTLS (requires --spiffe-socket)")
+		"Optional SPIFFE ID of the gRPC auth plugin server for SPIFFE mTLS (requires --spiffe-socket or --spiffe-credential-dir)")
 	fs.BoolVar(&o.grpcInsecure, "auth-grpc-insecure", false,
 		"Allow plaintext gRPC to --auth-grpc-target when neither --auth-grpc-ca-file nor --auth-grpc-spiffe-id is set")
 	fs.DurationVar(&o.grpcCacheTTL, "auth-grpc-cache-ttl", 5*time.Second,
@@ -142,6 +143,8 @@ func (o *runnerAuthOptions) addFlags(fs *pflag.FlagSet) {
 func (o *runnerUpstreamOptions) addFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.spiffeSocket, "spiffe-socket", os.Getenv("SPIFFE_ENDPOINT_SOCKET"),
 		"SPIFFE Workload API socket URI for upstream mTLS (defaults to unix:///spiffe-workload-api/spire-agent.sock)")
+	fs.StringVar(&o.spiffeCredentialDir, "spiffe-credential-dir", "",
+		"Directory containing SPIFFE Filesystem Delivery credentials (credential-bundle.private-key.x509.pem and *.spiffe-trust-bundle.x509.pem); overrides --spiffe-socket when set")
 	fs.StringVar(&o.spiffeTrustDomain, "spiffe-trust-domain", "",
 		"SPIFFE trust domain for Workspace Pods (required, for example cluster.example.com)")
 	fs.IntVar(&o.execdPort, "execd-upstream-port", execd.DefaultPort,

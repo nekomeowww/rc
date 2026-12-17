@@ -116,19 +116,18 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 		return fmt.Errorf("parse --spiffe-trust-domain: %w", tdErr)
 	}
 
-	srcCtx, srcCancel := context.WithTimeout(context.Background(), 30*time.Second)
-
-	spiffeSource, srcErr := providerspiffe.NewX509Source(srcCtx, opts.upstream.spiffeSocket)
-
-	srcCancel()
-
+	spiffeSource, srcErr := newGatewaySPIFFESource(context.Background(), opts.upstream)
 	if srcErr != nil {
 		return srcErr
 	}
 
 	defer func() { _ = spiffeSource.Close() }()
 
-	log.Info("Enabled SPIFFE/SPIRE X509Source for upstream mTLS", "socket", opts.upstream.spiffeSocket, "trustDomain", trustDomain.Name())
+	if credDir := strings.TrimSpace(opts.upstream.spiffeCredentialDir); credDir != "" {
+		log.Info("Enabled SPIFFE/SPIRE FileX509Source for upstream mTLS", "credentialDir", credDir, "trustDomain", trustDomain.Name())
+	} else {
+		log.Info("Enabled SPIFFE/SPIRE X509Source for upstream mTLS", "socket", opts.upstream.spiffeSocket, "trustDomain", trustDomain.Name())
+	}
 
 	resolver := &KubernetesResolver{
 		Client:      kubeClient,
@@ -455,4 +454,15 @@ func registerSSHGateways(
 	}
 
 	return nil
+}
+
+func newGatewaySPIFFESource(ctx context.Context, opts runnerUpstreamOptions) (providerspiffe.X509Source, error) {
+	if credDir := strings.TrimSpace(opts.spiffeCredentialDir); credDir != "" {
+		return providerspiffe.NewFileX509Source(ctx, credDir)
+	}
+
+	srcCtx, srcCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer srcCancel()
+
+	return providerspiffe.NewX509Source(srcCtx, opts.spiffeSocket)
 }

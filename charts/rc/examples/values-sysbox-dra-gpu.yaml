@@ -13,9 +13,10 @@ managerConfig:
     runtime:
       podLevelResources: true
     docker:
+      runtimeClass: sysbox-runc
       # lazy: true is required for automatic CNCF CDI spec generation
       # (/etc/cdi/nvidia.yaml) inside the DinD sidecar.
-      dindImage: docker:29-dind
+      dindImage: docker:28-dind
       storageVolumeMode: filesystem
       defaultStorage: 20Gi
       lazy: true

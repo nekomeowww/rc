@@ -18,10 +18,9 @@ package devices
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -30,12 +29,11 @@ import (
 
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/portforward"
-	"k8s.io/client-go/transport/spdy"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
+	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 )
 
@@ -56,6 +54,21 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
   rcctl devices port-forward ios-dev 5555:5555`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			targetArg := ""
+			if len(args) == 2 {
+				targetArg = args[1]
+			}
+
+			if cmd.Flags().Changed("local-port") {
+				if localPort < 1 || localPort > 65535 {
+					return fmt.Errorf("invalid --local-port %d (expected 1-65535)", localPort)
+				}
+
+				if strings.Contains(targetArg, ":") {
+					return errors.New("cannot combine --local-port with an explicit LOCAL:REMOTE port specification")
+				}
+			}
+
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
 				return err
@@ -63,7 +76,7 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 			var dev devicesv1alpha1.Device
 
-			err = clusterClient.Kube.Get(cmd.Context(), types.NamespacedName{Namespace: namespace, Name: args[0]}, &dev)
+			err = clusterClient.Kube.Get(cmd.Context(), client.ObjectKey{Namespace: namespace, Name: args[0]}, &dev)
 			if err != nil {
 				return fmt.Errorf("get Device %q: %w", args[0], err)
 			}
@@ -72,46 +85,23 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return fmt.Errorf("device %q has no running Pod (phase=%s)", args[0], dev.Status.Phase)
 			}
 
-			targetArg := ""
-			if len(args) == 2 {
-				targetArg = args[1]
-			}
-
 			portSpec, err := resolvePortForwardSpec(&dev, targetArg, localPort)
 			if err != nil {
 				return err
 			}
 
-			transport, upgrader, err := spdy.RoundTripperFor(clusterClient.Config)
-			if err != nil {
-				return fmt.Errorf("create SPDY transport: %w", err)
-			}
-
-			serverURL, err := url.Parse(clusterClient.Config.Host)
-			if err != nil {
-				return fmt.Errorf("parse cluster host URL: %w", err)
-			}
-
-			serverURL.Path = fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/portforward", namespace, dev.Status.RuntimePodName)
-			dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, serverURL)
-
-			stopCh := make(chan struct{})
-			readyCh := make(chan struct{})
-
 			sigCtx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 
-			go func() {
-				<-sigCtx.Done()
-				close(stopCh)
-			}()
-
-			forwarder, err := portforward.New(dialer, []string{portSpec}, stopCh, readyCh, cmd.OutOrStdout(), cmd.ErrOrStderr())
-			if err != nil {
-				return fmt.Errorf("create port-forwarder: %w", err)
-			}
-
-			return forwarder.ForwardPorts()
+			return command.ForwardPodPort(
+				sigCtx,
+				clusterClient,
+				namespace,
+				dev.Status.RuntimePodName,
+				portSpec,
+				cmd.OutOrStdout(),
+				cmd.ErrOrStderr(),
+			)
 		},
 	}
 
@@ -121,8 +111,21 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 }
 
 func resolvePortForwardSpec(dev *devicesv1alpha1.Device, target string, localPort int32) (string, error) {
+	if localPort < 0 || localPort > 65535 {
+		return "", fmt.Errorf("invalid --local-port %d (expected 1-65535)", localPort)
+	}
+
 	if strings.Contains(target, ":") {
-		return target, nil
+		if localPort != 0 {
+			return "", errors.New("cannot combine --local-port with an explicit LOCAL:REMOTE port specification")
+		}
+
+		local, remote, err := parsePortPair(target)
+		if err != nil {
+			return "", err
+		}
+
+		return fmt.Sprintf("%d:%d", local, remote), nil
 	}
 
 	var remotePort int32
@@ -135,29 +138,61 @@ func resolvePortForwardSpec(dev *devicesv1alpha1.Device, target string, localPor
 
 		remotePort = dev.Status.Endpoints[0].Port
 	default:
-		parsed, err := strconv.ParseInt(target, 10, 32)
-		if err == nil && parsed >= 1 && parsed <= 65535 {
-			remotePort = int32(parsed)
-		} else {
-			for _, ep := range dev.Status.Endpoints {
-				if ep.Name == target {
-					remotePort = ep.Port
+		for _, ep := range dev.Status.Endpoints {
+			if ep.Name == target {
+				remotePort = ep.Port
 
-					break
-				}
+				break
 			}
+		}
 
-			if remotePort == 0 {
+		if remotePort == 0 {
+			parsed, err := strconv.ParseInt(target, 10, 32)
+			if err == nil {
+				if parsed < 1 || parsed > 65535 {
+					return "", fmt.Errorf("invalid port %q (expected 1-65535)", target)
+				}
+
+				remotePort = int32(parsed)
+			} else {
 				return "", fmt.Errorf("endpoint %q not found on Device %q (available: %s)", target, dev.Name, formatEndpointStatusList(dev.Status.Endpoints))
 			}
 		}
 	}
 
-	if localPort <= 0 {
+	if localPort == 0 {
 		localPort = remotePort
 	}
 
 	return fmt.Sprintf("%d:%d", localPort, remotePort), nil
+}
+
+func parsePortPair(raw string) (int32, int32, error) {
+	localRaw, remoteRaw, found := strings.Cut(raw, ":")
+	if !found || strings.Contains(remoteRaw, ":") {
+		return 0, 0, fmt.Errorf("invalid port mapping %q (expected LOCAL:REMOTE)", raw)
+	}
+
+	local, err := parsePortNumber(localRaw)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid local port in %q: %w", raw, err)
+	}
+
+	remote, err := parsePortNumber(remoteRaw)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid remote port in %q: %w", raw, err)
+	}
+
+	return local, remote, nil
+}
+
+func parsePortNumber(raw string) (int32, error) {
+	parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
+	if err != nil || parsed < 1 || parsed > 65535 {
+		return 0, fmt.Errorf("port %q must be between 1 and 65535", raw)
+	}
+
+	return int32(parsed), nil
 }
 
 func newLogsCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
@@ -205,7 +240,7 @@ func runDeviceLogs(
 ) error {
 	var dev devicesv1alpha1.Device
 
-	err := clusterClient.Kube.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &dev)
+	err := clusterClient.Kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &dev)
 	if err != nil {
 		return fmt.Errorf("get Device %q: %w", name, err)
 	}

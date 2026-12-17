@@ -25,13 +25,12 @@ import (
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
+	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/rcctl/progress"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
@@ -55,6 +54,39 @@ type createOptions struct {
 	timeout          time.Duration
 }
 
+func (o createOptions) validate() error {
+	if o.fidelity != "" {
+		fidelity := devicedef.Fidelity(o.fidelity)
+		if fidelity != devicedef.FidelityFast && fidelity != devicedef.FidelityHigh {
+			return fmt.Errorf("invalid --fidelity %q (expected Fast or High)", o.fidelity)
+		}
+	}
+
+	if o.gpuVRAM != "" {
+		_, err := command.ParsePositiveSize(o.gpuVRAM)
+		if err != nil {
+			return fmt.Errorf("parse --gpu-vram %q: %w", o.gpuVRAM, err)
+		}
+	}
+
+	if o.storageSize != "" {
+		_, err := command.ParsePositiveSize(o.storageSize)
+		if err != nil {
+			return fmt.Errorf("parse --size %q: %w", o.storageSize, err)
+		}
+	}
+
+	if o.idleTimeout < 0 {
+		return errors.New("--idle-timeout must not be negative")
+	}
+
+	if o.wait && o.timeout <= 0 {
+		return errors.New("--timeout must be positive when --wait is set")
+	}
+
+	return nil
+}
+
 func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	opts := createOptions{
 		wait:    true,
@@ -71,6 +103,11 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
   rcctl devices create ios-dev -d iphone-duo-ios-27-2 --warm-pool iphone-duo-warm --workspace ws-dev`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			err := opts.validate()
+			if err != nil {
+				return err
+			}
+
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
 				return err
@@ -109,9 +146,14 @@ func runCreateDevice(
 	opts createOptions,
 	cmd *cobra.Command,
 ) error {
+	err := opts.validate()
+	if err != nil {
+		return err
+	}
+
 	var def devicesv1alpha1.DeviceDefinition
 
-	err := kube.Get(ctx, types.NamespacedName{Name: opts.definition}, &def)
+	err = kube.Get(ctx, client.ObjectKey{Name: opts.definition}, &def)
 	if err != nil {
 		return fmt.Errorf("get DeviceDefinition %q: %w", opts.definition, err)
 	}
@@ -138,47 +180,58 @@ func runCreateDevice(
 	spinner := progress.Start(cmd.ErrOrStderr(), "Provisioning Device "+name)
 	defer spinner.Stop()
 
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+	var readyDevice devicesv1alpha1.Device
 
-	for {
+	err = command.WaitUntil(waitCtx, command.DefaultPollInterval, func(pollCtx context.Context) (bool, error) {
 		var current devicesv1alpha1.Device
 
-		getErr := kube.Get(waitCtx, types.NamespacedName{Namespace: namespace, Name: name}, &current)
-		if getErr == nil {
-			if current.Status.Phase == devicesv1alpha1.DevicePhaseFailed {
-				readyCond := meta.FindStatusCondition(current.Status.Conditions, devicesv1alpha1.DeviceConditionReady)
-				msg := "Device failed"
-				if readyCond != nil && readyCond.Message != "" {
-					msg = readyCond.Message
-				}
-
-				return fmt.Errorf("device %s failed: %s", name, msg)
-			}
-
-			if meta.IsStatusConditionTrue(current.Status.Conditions, devicesv1alpha1.DeviceConditionReady) {
-				spinner.Stop()
-
-				_, _ = fmt.Fprintf(
-					cmd.OutOrStdout(),
-					"Device %s/%s is Ready (phase=%s, pod=%s, endpoints=%s)\n",
-					namespace,
-					name,
-					current.Status.Phase,
-					current.Status.RuntimePodName,
-					formatEndpointStatusList(current.Status.Endpoints),
-				)
-
-				return nil
-			}
+		getErr := kube.Get(pollCtx, client.ObjectKey{Namespace: namespace, Name: name}, &current)
+		if getErr != nil {
+			return false, fmt.Errorf("get Device %q: %w", name, getErr)
 		}
 
-		select {
-		case <-waitCtx.Done():
+		if current.Status.Phase == devicesv1alpha1.DevicePhaseFailed {
+			return false, fmt.Errorf("device %s failed: %s", name, deviceFailureMessage(&current))
+		}
+
+		if meta.IsStatusConditionTrue(current.Status.Conditions, devicesv1alpha1.DeviceConditionReady) {
+			readyDevice = current
+
+			return true, nil
+		}
+
+		return false, nil
+	})
+	if err != nil {
+		if waitCtx.Err() != nil {
 			return fmt.Errorf("timed out waiting for Device %s to become Ready: %w", name, waitCtx.Err())
-		case <-ticker.C:
 		}
+
+		return err
 	}
+
+	spinner.Stop()
+
+	_, _ = fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"Device %s/%s is Ready (phase=%s, pod=%s, endpoints=%s)\n",
+		namespace,
+		name,
+		readyDevice.Status.Phase,
+		readyDevice.Status.RuntimePodName,
+		formatEndpointStatusList(readyDevice.Status.Endpoints),
+	)
+
+	return nil
+}
+
+func deviceFailureMessage(dev *devicesv1alpha1.Device) string {
+	readyCond := meta.FindStatusCondition(dev.Status.Conditions, devicesv1alpha1.DeviceConditionReady)
+	if readyCond != nil && readyCond.Message != "" {
+		return readyCond.Message
+	}
+
+	return "Device failed"
 }
 
 func buildDeviceFromOptions(
@@ -187,6 +240,15 @@ func buildDeviceFromOptions(
 	def *devicesv1alpha1.DeviceDefinition,
 	opts createOptions,
 ) (*devicesv1alpha1.Device, error) {
+	if name == "" {
+		return nil, errors.New("device name is required")
+	}
+
+	err := opts.validate()
+	if err != nil {
+		return nil, err
+	}
+
 	spec := devicesv1alpha1.DeviceSpec{
 		DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{
 			Name: opts.definition,
@@ -203,9 +265,6 @@ func buildDeviceFromOptions(
 
 	if opts.fidelity != "" {
 		fidelity := devicedef.Fidelity(opts.fidelity)
-		if fidelity != devicedef.FidelityFast && fidelity != devicedef.FidelityHigh {
-			return nil, fmt.Errorf("invalid --fidelity %q (expected Fast or High)", opts.fidelity)
-		}
 
 		switch def.Spec.Driver.Kind() {
 		case devicedef.DriverKindX86Sim:
@@ -231,7 +290,7 @@ func buildDeviceFromOptions(
 			DeviceClassName: opts.deviceClassName,
 		}
 		if opts.gpuVRAM != "" {
-			qty, err := resource.ParseQuantity(opts.gpuVRAM)
+			qty, err := command.ParsePositiveSize(opts.gpuVRAM)
 			if err != nil {
 				return nil, fmt.Errorf("parse --gpu-vram %q: %w", opts.gpuVRAM, err)
 			}
@@ -250,7 +309,7 @@ func buildDeviceFromOptions(
 		}
 
 		if opts.storageSize != "" {
-			qty, err := resource.ParseQuantity(opts.storageSize)
+			qty, err := command.ParsePositiveSize(opts.storageSize)
 			if err != nil {
 				return nil, fmt.Errorf("parse --size %q: %w", opts.storageSize, err)
 			}
@@ -283,10 +342,6 @@ func buildDeviceFromOptions(
 
 	if opts.idleTimeout > 0 {
 		spec.IdleTimeout = &metav1.Duration{Duration: opts.idleTimeout}
-	}
-
-	if name == "" {
-		return nil, errors.New("device name is required")
 	}
 
 	return &devicesv1alpha1.Device{

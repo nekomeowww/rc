@@ -3,7 +3,7 @@
 apiVersion: configs.rc.ayaka.io/v1alpha1
 kind: RuntimeDefinition
 metadata:
-  name: {{ .name }}
+  name: {{ required "runtimeDefinitions[].name is required" .name | quote }}
   labels:
     {{- include "rc.labels" $ | nindent 4 }}
     {{- with .labels }}
@@ -14,5 +14,5 @@ metadata:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
-  {{- toYaml .spec | nindent 2 }}
+  {{- toYaml (.spec | default dict) | nindent 2 }}
 {{- end }}

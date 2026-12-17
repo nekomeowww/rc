@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	helpArgument    = "--help"
-	execCommandName = "exec"
+	helpArgument       = "--help"
+	execCommandName    = "exec"
+	devicesCommandName = "devices"
 )
 
 func TestCommandTreeContainsAgentCredentialImport(t *testing.T) {
@@ -136,6 +137,69 @@ func TestCommandTreeContainsGPUFlags(t *testing.T) {
 			assert.Contains(t, output.String(), "--gpu uint32", "show the GPU count flag")
 			assert.Contains(t, output.String(), "--gpu-vram string", "show the GPU VRAM flag")
 			assert.Contains(t, output.String(), "--gpu-resource stringArray", "show the repeatable low-level resource flag")
+		})
+	}
+}
+
+func TestCommandTreeContainsDevices(t *testing.T) {
+	t.Parallel()
+
+	testCases := map[string]struct {
+		arguments []string
+		expected  []string
+	}{
+		"Group": {
+			arguments: []string{devicesCommandName, helpArgument},
+			expected: []string{
+				"list-possible",
+				"port-forward",
+				"button",
+				"fold",
+				"rotate",
+			},
+		},
+		"Create": {
+			arguments: []string{devicesCommandName, "create", helpArgument},
+			expected: []string{
+				"--definition",
+				"--fidelity",
+				"--gpu-vram",
+				"--size",
+				"--idle-timeout",
+			},
+		},
+		"List": {
+			arguments: []string{devicesCommandName, "list", helpArgument},
+			expected: []string{
+				"--all-namespaces",
+				"--output",
+				"wide",
+			},
+		},
+		"PortForward": {
+			arguments: []string{devicesCommandName, "port-forward", helpArgument},
+			expected: []string{
+				"port-forward NAME [ENDPOINT|LOCAL:REMOTE|PORT]",
+				"--local-port",
+			},
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			command := NewCommand()
+			output := new(bytes.Buffer)
+			command.SetOut(output)
+			command.SetErr(output)
+			command.SetArgs(tc.arguments)
+
+			require.NoError(t, command.Execute(), "render devices command help")
+
+			for _, snippet := range tc.expected {
+				assert.Contains(t, output.String(), snippet)
+			}
 		})
 	}
 }

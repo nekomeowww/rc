@@ -18,10 +18,8 @@ package devices
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -31,17 +29,20 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/durationpb"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/portforward"
-	"k8s.io/client-go/transport/spdy"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
+	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 )
 
-const defaultHardwareGRPCPort int32 = 44775
+const (
+	defaultHardwareGRPCPort   int32 = 44775
+	defaultHardwareRPCTimeout       = 15 * time.Second
+)
 
 func newButtonCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	var (
@@ -59,12 +60,16 @@ func newButtonCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
   rcctl devices button ios-dev side --hold 1.5s`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if hold < 0 {
+				return errors.New("--hold must not be negative")
+			}
+
 			button, err := parseButtonArg(args[1])
 			if err != nil {
 				return err
 			}
 
-			return withHardwareClient(cmd.Context(), kubeconfigFlags, args[0], endpoint, func(ctx context.Context, client devicev1alpha1.DeviceHardwareServiceClient) error {
+			return withHardwareClient(cmd.Context(), kubeconfigFlags, args[0], endpoint, func(ctx context.Context, hwClient devicev1alpha1.DeviceHardwareServiceClient) error {
 				req := &devicev1alpha1.PressButtonRequest{
 					Button: button,
 				}
@@ -72,7 +77,7 @@ func newButtonCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 					req.HoldDuration = durationpb.New(hold)
 				}
 
-				_, err := client.PressButton(ctx, req)
+				_, err := hwClient.PressButton(ctx, req)
 				if err != nil {
 					return fmt.Errorf("press button %q: %w", args[1], err)
 				}
@@ -106,27 +111,13 @@ func newFoldCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
   rcctl devices fold ios-dev unfolded --angle 120`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var posture devicev1alpha1.FoldPosture
-
-			if len(args) == 2 {
-				parsed, err := parseFoldPostureArg(args[1])
-				if err != nil {
-					return err
-				}
-
-				posture = parsed
+			req, err := resolveFoldRequest(args, cmd.Flags().Changed("angle"), angle)
+			if err != nil {
+				return err
 			}
 
-			var anglePtr *int32
-			if cmd.Flags().Changed("angle") {
-				anglePtr = &angle
-			}
-
-			return withHardwareClient(cmd.Context(), kubeconfigFlags, args[0], endpoint, func(ctx context.Context, client devicev1alpha1.DeviceHardwareServiceClient) error {
-				resp, err := client.SetFoldState(ctx, &devicev1alpha1.SetFoldStateRequest{
-					Posture:    posture,
-					HingeAngle: anglePtr,
-				})
+			return withHardwareClient(cmd.Context(), kubeconfigFlags, args[0], endpoint, func(ctx context.Context, hwClient devicev1alpha1.DeviceHardwareServiceClient) error {
+				resp, err := hwClient.SetFoldState(ctx, req)
 				if err != nil {
 					return fmt.Errorf("set fold state: %w", err)
 				}
@@ -142,6 +133,30 @@ func newFoldCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	cmd.Flags().Int32Var(&angle, "angle", 0, "Explicit hinge angle in degrees")
 
 	return cmd
+}
+
+func resolveFoldRequest(args []string, angleChanged bool, angle int32) (*devicev1alpha1.SetFoldStateRequest, error) {
+	if len(args) < 2 && !angleChanged {
+		return nil, errors.New("specify a fold posture (folded|unfolded) or --angle")
+	}
+
+	req := &devicev1alpha1.SetFoldStateRequest{}
+
+	if len(args) == 2 {
+		parsed, err := parseFoldPostureArg(args[1])
+		if err != nil {
+			return nil, err
+		}
+
+		req.Posture = parsed
+	}
+
+	if angleChanged {
+		value := angle
+		req.HingeAngle = &value
+	}
+
+	return req, nil
 }
 
 func newRotateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
@@ -162,8 +177,8 @@ func newRotateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
-			return withHardwareClient(cmd.Context(), kubeconfigFlags, args[0], endpoint, func(ctx context.Context, client devicev1alpha1.DeviceHardwareServiceClient) error {
-				resp, err := client.SetOrientation(ctx, &devicev1alpha1.SetOrientationRequest{
+			return withHardwareClient(cmd.Context(), kubeconfigFlags, args[0], endpoint, func(ctx context.Context, hwClient devicev1alpha1.DeviceHardwareServiceClient) error {
+				resp, err := hwClient.SetOrientation(ctx, &devicev1alpha1.SetOrientationRequest{
 					Orientation: orientation,
 				})
 				if err != nil {
@@ -196,19 +211,14 @@ func withHardwareClient(
 
 	var dev devicesv1alpha1.Device
 
-	err = clusterClient.Kube.Get(ctx, types.NamespacedName{Namespace: namespace, Name: deviceName}, &dev)
+	err = clusterClient.Kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: deviceName}, &dev)
 	if err != nil {
 		return fmt.Errorf("get Device %q: %w", deviceName, err)
 	}
 
-	var token string
-	if dev.Status.AccessTokenSecretName != "" {
-		var sec corev1.Secret
-
-		getErr := clusterClient.Kube.Get(ctx, types.NamespacedName{Namespace: namespace, Name: dev.Status.AccessTokenSecretName}, &sec)
-		if getErr == nil {
-			token = strings.TrimSpace(string(sec.Data["token"]))
-		}
+	token, err := readDeviceAccessToken(ctx, clusterClient.Kube, namespace, deviceName, dev.Status.AccessTokenSecretName)
+	if err != nil {
+		return err
 	}
 
 	target := explicitEndpoint
@@ -217,14 +227,20 @@ func withHardwareClient(
 			return fmt.Errorf("device %q has no running Pod (phase=%s)", deviceName, dev.Status.Phase)
 		}
 
-		localAddr, stopPF, pfErr := startEphemeralPortForward(clusterClient, namespace, dev.Status.RuntimePodName, defaultHardwareGRPCPort)
+		localPort, stopPF, pfErr := command.StartEphemeralPortForward(
+			ctx,
+			clusterClient,
+			namespace,
+			dev.Status.RuntimePodName,
+			defaultHardwareGRPCPort,
+		)
 		if pfErr != nil {
 			return pfErr
 		}
 
 		defer stopPF()
 
-		target = localAddr
+		target = fmt.Sprintf("127.0.0.1:%d", localPort)
 	}
 
 	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -235,6 +251,13 @@ func withHardwareClient(
 	defer func() { _ = conn.Close() }()
 
 	callCtx := ctx
+	if _, hasDeadline := callCtx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+
+		callCtx, cancel = context.WithTimeout(callCtx, defaultHardwareRPCTimeout)
+		defer cancel()
+	}
+
 	if token != "" {
 		callCtx = metadata.AppendToOutgoingContext(callCtx, "authorization", "Bearer "+token)
 	}
@@ -242,51 +265,29 @@ func withHardwareClient(
 	return fn(callCtx, devicev1alpha1.NewDeviceHardwareServiceClient(conn))
 }
 
-func startEphemeralPortForward(clusterClient *cluster.Client, namespace, podName string, remotePort int32) (string, func(), error) {
-	transport, upgrader, err := spdy.RoundTripperFor(clusterClient.Config)
-	if err != nil {
-		return "", nil, fmt.Errorf("create SPDY transport: %w", err)
+func readDeviceAccessToken(
+	ctx context.Context,
+	kube client.Client,
+	namespace string,
+	deviceName string,
+	secretName string,
+) (string, error) {
+	if secretName == "" {
+		return "", nil
 	}
 
-	serverURL, err := url.Parse(clusterClient.Config.Host)
+	var sec corev1.Secret
+
+	err := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: secretName}, &sec)
 	if err != nil {
-		return "", nil, fmt.Errorf("parse cluster host URL: %w", err)
-	}
-
-	serverURL.Path = fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/portforward", namespace, podName)
-	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, serverURL)
-
-	stopCh := make(chan struct{})
-	readyCh := make(chan struct{})
-
-	forwarder, err := portforward.New(dialer, []string{fmt.Sprintf("0:%d", remotePort)}, stopCh, readyCh, io.Discard, io.Discard)
-	if err != nil {
-		return "", nil, fmt.Errorf("create ephemeral port-forwarder: %w", err)
-	}
-
-	errCh := make(chan error, 1)
-
-	go func() {
-		errCh <- forwarder.ForwardPorts()
-	}()
-
-	select {
-	case <-readyCh:
-		ports, err := forwarder.GetPorts()
-		if err != nil || len(ports) == 0 {
-			close(stopCh)
-
-			return "", nil, fmt.Errorf("resolve forwarded local port: %w", err)
+		if apierrors.IsNotFound(err) {
+			return "", fmt.Errorf("device %q access token Secret %q not found: %w", deviceName, secretName, err)
 		}
 
-		return fmt.Sprintf("127.0.0.1:%d", ports[0].Local), func() { close(stopCh) }, nil
-	case err := <-errCh:
-		return "", nil, fmt.Errorf("port-forward to Pod %q:%d failed: %w", podName, remotePort, err)
-	case <-time.After(15 * time.Second):
-		close(stopCh)
-
-		return "", nil, fmt.Errorf("timed out waiting for port-forward to Pod %q:%d", podName, remotePort)
+		return "", fmt.Errorf("get Device %q access token Secret %q: %w", deviceName, secretName, err)
 	}
+
+	return strings.TrimSpace(string(sec.Data["token"])), nil
 }
 
 func parseButtonArg(raw string) (devicev1alpha1.HardwareButton, error) {

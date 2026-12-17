@@ -18,17 +18,20 @@ package devices
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/spf13/cobra"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
+	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/rcctl/progress"
 )
@@ -49,6 +52,10 @@ func newDesiredStateCommand(
 		Short: short,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if wait && timeout <= 0 {
+				return errors.New("--timeout must be positive when --wait is set")
+			}
+
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
 				return err
@@ -91,31 +98,45 @@ func waitForDevicePhase(
 	timeout time.Duration,
 	cmd *cobra.Command,
 ) error {
+	if timeout <= 0 {
+		return errors.New("--timeout must be positive when --wait is set")
+	}
+
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	spinner := progress.Start(cmd.ErrOrStderr(), fmt.Sprintf("Waiting for Device %s to reach %s", name, targetPhase))
 	defer spinner.Stop()
 
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-
-	for {
+	err := command.WaitUntil(waitCtx, command.DefaultPollInterval, func(pollCtx context.Context) (bool, error) {
 		var current devicesv1alpha1.Device
 
-		err := kube.Get(waitCtx, types.NamespacedName{Namespace: namespace, Name: name}, &current)
-		if err == nil && current.Status.Phase == targetPhase {
-			spinner.Stop()
-
-			return nil
+		getErr := kube.Get(pollCtx, client.ObjectKey{Namespace: namespace, Name: name}, &current)
+		if getErr != nil {
+			return false, fmt.Errorf("get Device %q: %w", name, getErr)
 		}
 
-		select {
-		case <-waitCtx.Done():
+		if current.Status.Phase == targetPhase {
+			return true, nil
+		}
+
+		if current.Status.Phase == devicesv1alpha1.DevicePhaseFailed {
+			return false, fmt.Errorf("device %s failed: %s", name, deviceFailureMessage(&current))
+		}
+
+		return false, nil
+	})
+	if err != nil {
+		if waitCtx.Err() != nil {
 			return fmt.Errorf("timed out waiting for Device %q to reach %s: %w", name, targetPhase, waitCtx.Err())
-		case <-ticker.C:
 		}
+
+		return err
 	}
+
+	spinner.Stop()
+
+	return nil
 }
 
 func setDesiredState(
@@ -126,16 +147,18 @@ func setDesiredState(
 	targetState devicesv1alpha1.DeviceDesiredState,
 	cmd *cobra.Command,
 ) error {
-	var dev devicesv1alpha1.Device
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var dev devicesv1alpha1.Device
 
-	err := kube.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &dev)
-	if err != nil {
-		return fmt.Errorf("get Device %s: %w", name, err)
-	}
+		getErr := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &dev)
+		if getErr != nil {
+			return fmt.Errorf("get Device %s: %w", name, getErr)
+		}
 
-	dev.Spec.DesiredState = targetState
+		dev.Spec.DesiredState = targetState
 
-	err = kube.Update(ctx, &dev)
+		return kube.Update(ctx, &dev)
+	})
 	if err != nil {
 		return fmt.Errorf("update Device %s desiredState=%s: %w", name, targetState, err)
 	}
@@ -157,49 +180,16 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 		Short:   "Delete a Device and its owned runtime resources",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if wait && timeout <= 0 {
+				return errors.New("--timeout must be positive when --wait is set")
+			}
+
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
 				return err
 			}
 
-			dev := &devicesv1alpha1.Device{
-				ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
-					Name:      args[0],
-					Namespace: namespace,
-				},
-			}
-
-			err = clusterClient.Kube.Delete(cmd.Context(), dev)
-			if err != nil {
-				return fmt.Errorf("delete Device %q: %w", args[0], err)
-			}
-
-			if wait {
-				waitCtx, cancel := context.WithTimeout(cmd.Context(), timeout)
-				defer cancel()
-
-				ticker := time.NewTicker(500 * time.Millisecond)
-				defer ticker.Stop()
-
-				for {
-					var existing devicesv1alpha1.Device
-
-					getErr := clusterClient.Kube.Get(waitCtx, types.NamespacedName{Namespace: namespace, Name: args[0]}, &existing)
-					if apierrors.IsNotFound(getErr) {
-						break
-					}
-
-					select {
-					case <-waitCtx.Done():
-						return fmt.Errorf("timed out waiting for Device %q deletion: %w", args[0], waitCtx.Err())
-					case <-ticker.C:
-					}
-				}
-			}
-
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted Device %s/%s\n", namespace, args[0])
-
-			return nil
+			return runDeleteDevice(cmd.Context(), clusterClient.Kube, namespace, args[0], wait, timeout, cmd.OutOrStdout())
 		},
 	}
 
@@ -207,6 +197,63 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	cmd.Flags().DurationVar(&timeout, "timeout", 2*time.Minute, "Maximum time to wait when --wait is set")
 
 	return cmd
+}
+
+func runDeleteDevice(
+	ctx context.Context,
+	kube client.Client,
+	namespace string,
+	name string,
+	wait bool,
+	timeout time.Duration,
+	out io.Writer,
+) error {
+	if wait && timeout <= 0 {
+		return errors.New("--timeout must be positive when --wait is set")
+	}
+
+	dev := &devicesv1alpha1.Device{
+		ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+			Name:      name,
+			Namespace: namespace,
+		},
+	}
+
+	err := kube.Delete(ctx, dev)
+	if err != nil {
+		return fmt.Errorf("delete Device %q: %w", name, err)
+	}
+
+	if wait {
+		waitCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+
+		err = command.WaitUntil(waitCtx, command.DefaultPollInterval, func(pollCtx context.Context) (bool, error) {
+			var existing devicesv1alpha1.Device
+
+			getErr := kube.Get(pollCtx, client.ObjectKey{Namespace: namespace, Name: name}, &existing)
+			if getErr != nil {
+				if apierrors.IsNotFound(getErr) {
+					return true, nil
+				}
+
+				return false, fmt.Errorf("get Device %q: %w", name, getErr)
+			}
+
+			return false, nil
+		})
+		if err != nil {
+			if waitCtx.Err() != nil {
+				return fmt.Errorf("timed out waiting for Device %q deletion: %w", name, waitCtx.Err())
+			}
+
+			return err
+		}
+	}
+
+	_, _ = fmt.Fprintf(out, "Deleted Device %s/%s\n", namespace, name)
+
+	return nil
 }
 
 func newAttachCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
@@ -248,31 +295,33 @@ func attachWorkspace(
 	alias string,
 	cmd *cobra.Command,
 ) error {
-	var dev devicesv1alpha1.Device
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var dev devicesv1alpha1.Device
 
-	err := kube.Get(ctx, types.NamespacedName{Namespace: namespace, Name: deviceName}, &dev)
-	if err != nil {
-		return fmt.Errorf("get Device %s: %w", deviceName, err)
-	}
-
-	updated := false
-	for i := range dev.Spec.Attachments {
-		if dev.Spec.Attachments[i].WorkspaceName == workspaceName {
-			dev.Spec.Attachments[i].Alias = alias
-			updated = true
-
-			break
+		getErr := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: deviceName}, &dev)
+		if getErr != nil {
+			return fmt.Errorf("get Device %s: %w", deviceName, getErr)
 		}
-	}
 
-	if !updated {
-		dev.Spec.Attachments = append(dev.Spec.Attachments, devicesv1alpha1.DeviceWorkspaceAttachment{
-			WorkspaceName: workspaceName,
-			Alias:         alias,
-		})
-	}
+		updated := false
+		for i := range dev.Spec.Attachments {
+			if dev.Spec.Attachments[i].WorkspaceName == workspaceName {
+				dev.Spec.Attachments[i].Alias = alias
+				updated = true
 
-	err = kube.Update(ctx, &dev)
+				break
+			}
+		}
+
+		if !updated {
+			dev.Spec.Attachments = append(dev.Spec.Attachments, devicesv1alpha1.DeviceWorkspaceAttachment{
+				WorkspaceName: workspaceName,
+				Alias:         alias,
+			})
+		}
+
+		return kube.Update(ctx, &dev)
+	})
 	if err != nil {
 		return fmt.Errorf("attach Device %s to Workspace %s: %w", deviceName, workspaceName, err)
 	}
@@ -306,23 +355,25 @@ func detachWorkspace(
 	workspaceName string,
 	cmd *cobra.Command,
 ) error {
-	var dev devicesv1alpha1.Device
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var dev devicesv1alpha1.Device
 
-	err := kube.Get(ctx, types.NamespacedName{Namespace: namespace, Name: deviceName}, &dev)
-	if err != nil {
-		return fmt.Errorf("get Device %s: %w", deviceName, err)
-	}
-
-	filtered := make([]devicesv1alpha1.DeviceWorkspaceAttachment, 0, len(dev.Spec.Attachments))
-	for _, att := range dev.Spec.Attachments {
-		if att.WorkspaceName != workspaceName {
-			filtered = append(filtered, att)
+		getErr := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: deviceName}, &dev)
+		if getErr != nil {
+			return fmt.Errorf("get Device %s: %w", deviceName, getErr)
 		}
-	}
 
-	dev.Spec.Attachments = filtered
+		filtered := make([]devicesv1alpha1.DeviceWorkspaceAttachment, 0, len(dev.Spec.Attachments))
+		for _, att := range dev.Spec.Attachments {
+			if att.WorkspaceName != workspaceName {
+				filtered = append(filtered, att)
+			}
+		}
 
-	err = kube.Update(ctx, &dev)
+		dev.Spec.Attachments = filtered
+
+		return kube.Update(ctx, &dev)
+	})
 	if err != nil {
 		return fmt.Errorf("detach Device %s from Workspace %s: %w", deviceName, workspaceName, err)
 	}

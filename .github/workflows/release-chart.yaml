@@ -32,7 +32,7 @@ jobs:
         run: ./hack/sync-helm-crds.sh
 
       - name: Build Helm chart dependencies
-        run: helm dependency build charts/rc
+        run: ./hack/sync-helm-deps.sh
 
       - name: Lint Helm chart
         run: |

@@ -19,7 +19,9 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	"github.com/nekomeowww/rc/internal/podvolume"
+	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
+	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
 	"github.com/nekomeowww/rc/pkg/needy"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
@@ -254,23 +256,26 @@ type Initializer struct {
 
 // WorkspacePodIntent describes a complete long-lived Workspace runtime.
 type WorkspacePodIntent struct {
-	Metadata          metav1.ObjectMeta
-	Image, HomeClaim  string
-	ImagePullPolicy   corev1.PullPolicy
-	ImagePullSecrets  []corev1.LocalObjectReference
-	HomeHostPath      string
-	TranscriptScope   string
-	HotMountRoot      string
-	ServiceAccount    string
-	AutomountToken    bool
-	Resources         corev1.ResourceRequirements
-	PodLevelResources bool
-	ResizePolicy      []corev1.ContainerResizePolicy
-	AdditionalVolumes []corev1.Volume
-	AdditionalMounts  []corev1.VolumeMount
-	AdditionalEnv     []corev1.EnvVar
-	Initializers      []Initializer
-	BeforeStop        []lifecycle.Action
+	Metadata                metav1.ObjectMeta
+	Image, HomeClaim        string
+	ImagePullPolicy         corev1.PullPolicy
+	ImagePullSecrets        []corev1.LocalObjectReference
+	HomeHostPath            string
+	TranscriptScope         string
+	HotMountRoot            string
+	ServiceAccount          string
+	AutomountToken          bool
+	Resources               corev1.ResourceRequirements
+	PodLevelResources       bool
+	HostUsers               *bool
+	PodResourceClaims       []corev1.PodResourceClaim
+	ContainerResourceClaims []corev1.ResourceClaim
+	ResizePolicy            []corev1.ContainerResizePolicy
+	AdditionalVolumes       []corev1.Volume
+	AdditionalMounts        []corev1.VolumeMount
+	AdditionalEnv           []corev1.EnvVar
+	Initializers            []Initializer
+	BeforeStop              []lifecycle.Action
 	// PriorityClassName is set only on the long-lived Workspace runtime Pod.
 	PriorityClassName string
 	// Services reach rc-kube serve as one argument. ServiceEnvironment holds
@@ -588,6 +593,8 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		ReadinessProbe:  runtime.readinessProbe(),
 		SecurityContext: ContainerSecurityContext(runtime.os),
 	}
+	attachLinuxContainerClaims(runtime.os, &container, intent.ContainerResourceClaims)
+
 	if runtime.os == corev1.Windows {
 		actions := make([]lifecycle.Action, 0, len(intent.Initializers))
 		for _, initializer := range intent.Initializers {
@@ -619,14 +626,29 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	pod.Spec.ImagePullSecrets = slices.Clone(intent.ImagePullSecrets)
 
 	if runtime.os == corev1.Linux {
-		// Do not add the other Services of the namespace to the environment
-		// of Workspace processes.
-		enableServiceLinks := false
-		pod.Spec.EnableServiceLinks = &enableServiceLinks
-		applyPodLevelResources(pod, intent)
+		applyLinuxPodSettings(pod, intent)
 	}
 
 	return pod, nil
+}
+
+func applyLinuxPodSettings(pod *corev1.Pod, intent WorkspacePodIntent) {
+	// Do not add the other Services of the namespace to the environment
+	// of Workspace processes.
+	pod.Spec.EnableServiceLinks = new(false)
+
+	if intent.HostUsers != nil {
+		pod.Spec.HostUsers = new(*intent.HostUsers)
+	}
+
+	pod.Spec.ResourceClaims = k8sutils.DeepCopySlice(intent.PodResourceClaims)
+	applyPodLevelResources(pod, intent)
+}
+
+func attachLinuxContainerClaims(osName corev1.OSName, container *corev1.Container, claims []corev1.ResourceClaim) {
+	if osName == corev1.Linux {
+		resourceclaim.AttachToContainer(container, claims)
+	}
 }
 
 func applyPodLevelResources(pod *corev1.Pod, intent WorkspacePodIntent) {

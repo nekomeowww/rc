@@ -120,15 +120,16 @@ func platformCapabilities(os corev1.OSName) osCapabilities {
 // workspaceControllerPolicy captures the cluster-level controller configuration
 // needed by the pure Layer 1 Workspace planner.
 type workspaceControllerPolicy struct {
-	RunnerImage         string
-	WindowsRunnerImage  string
-	DarwinRunnerImage   string
-	DarwinWorkspaceRoot string
-	LXCFSDir            string
-	PodLevelResources   bool
-	RCKubeImage         string
-	EnvToolsImage       string
-	GPUResources        GPUResourceNames
+	RunnerImage             string
+	WindowsRunnerImage      string
+	DarwinRunnerImage       string
+	DarwinWorkspaceRoot     string
+	LXCFSDir                string
+	PodLevelResources       bool
+	RCKubeImage             string
+	EnvToolsImage           string
+	DefaultRuntimeClassName string
+	GPUResources            GPUResourceNames
 }
 
 // planWorkspacePlatform resolves the target platform, validates OS capability
@@ -140,13 +141,19 @@ func planWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, policy works
 		gpuResources: policy.GPUResources,
 	}
 
+	runtimeClassName := workspace.Spec.RuntimeClassName
+	if runtimeClassName == nil && policy.DefaultRuntimeClassName != "" {
+		rcName := policy.DefaultRuntimeClassName
+		runtimeClassName = &rcName
+	}
+
 	platform, err := rcplatform.Resolve(rcplatform.Target{
 		OS: workspace.Spec.OS,
 		Placement: rcplatform.Placement{
 			NodeSelector:     workspace.Spec.NodeSelector,
 			Tolerations:      workspace.Spec.Tolerations,
 			Affinity:         workspace.Spec.Affinity,
-			RuntimeClassName: workspace.Spec.RuntimeClassName,
+			RuntimeClassName: runtimeClassName,
 		},
 	})
 	if err != nil {

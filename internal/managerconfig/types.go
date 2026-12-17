@@ -20,11 +20,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/nekomeowww/rc/internal/version"
 )
@@ -194,11 +196,116 @@ type KopiaResourceQuantities struct {
 	MemoryLimit   *resource.Quantity `json:"memoryLimit,omitempty"`
 }
 
-// GPUConfig names extended resources requested by spec.gpu.
+// GPUMode selects how Workspace spec.gpu is translated into Kubernetes Pod specs.
+type GPUMode string
+
+const (
+	// GPUModeExtended uses Kubernetes extended resource requests/limits (default).
+	GPUModeExtended GPUMode = "Extended"
+	// GPUModeDRA synthesizes Kubernetes Dynamic Resource Allocation ResourceClaimTemplates.
+	GPUModeDRA GPUMode = "DRA"
+)
+
+// Validate checks that m is either empty (default Extended) or a supported GPUMode.
+func (m GPUMode) Validate(fldPath *field.Path) field.ErrorList {
+	if m == "" {
+		return nil
+	}
+
+	switch m {
+	case GPUModeExtended, GPUModeDRA:
+		return nil
+	default:
+		return field.ErrorList{
+			field.NotSupported(fldPath, string(m), []string{
+				string(GPUModeExtended),
+				string(GPUModeDRA),
+			}),
+		}
+	}
+}
+
+// DRADriverType describes how the cluster's DRA GPU driver exposes devices.
+type DRADriverType string
+
+const (
+	// DRADriverTypeHostDevice exposes host GPU device nodes/CDI (e.g. NVIDIA/HAMi DRA).
+	DRADriverTypeHostDevice DRADriverType = "HostDevice"
+	// DRADriverTypeVFIO binds PCIe GPUs via VFIO for VM-isolated runtimes.
+	DRADriverTypeVFIO DRADriverType = "VFIO"
+)
+
+// Validate checks that t is either empty (default HostDevice) or a supported DRADriverType.
+func (t DRADriverType) Validate(fldPath *field.Path) field.ErrorList {
+	if t == "" {
+		return nil
+	}
+
+	switch t {
+	case DRADriverTypeHostDevice, DRADriverTypeVFIO:
+		return nil
+	default:
+		return field.ErrorList{
+			field.NotSupported(fldPath, string(t), []string{
+				string(DRADriverTypeHostDevice),
+				string(DRADriverTypeVFIO),
+			}),
+		}
+	}
+}
+
+// GPUDRAConfig configures DRA-backed GPU allocation when gpu.mode is "DRA".
+type GPUDRAConfig struct {
+	DeviceClassName   string        `json:"deviceClassName,omitempty"`
+	DriverType        DRADriverType `json:"driverType,omitempty"`
+	MemoryCapacityKey string        `json:"memoryCapacityKey,omitempty"`
+	CoresCapacityKey  string        `json:"coresCapacityKey,omitempty"`
+}
+
+func (c GPUDRAConfig) validate(fldPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+
+	if strings.TrimSpace(c.DeviceClassName) == "" {
+		errs = append(errs, field.Required(fldPath.Child("deviceClassName"), "must be set when gpu.mode is DRA"))
+	}
+
+	errs = append(errs, c.DriverType.Validate(fldPath.Child("driverType"))...)
+
+	return errs
+}
+
+// GPUConfig configures GPU resource allocation for Workspace spec.gpu.
 type GPUConfig struct {
-	Resource       string `json:"resource,omitempty"`
-	MemoryResource string `json:"memoryResource,omitempty"`
-	CoresResource  string `json:"coresResource,omitempty"`
+	Mode           GPUMode       `json:"mode,omitempty"`
+	Resource       string        `json:"resource,omitempty"`
+	MemoryResource string        `json:"memoryResource,omitempty"`
+	CoresResource  string        `json:"coresResource,omitempty"`
+	DRA            *GPUDRAConfig `json:"dra,omitempty"`
+}
+
+func (c GPUConfig) validate(fldPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+
+	errs = append(errs, c.Mode.Validate(fldPath.Child("mode"))...)
+
+	if c.Mode == GPUModeDRA {
+		if c.DRA == nil {
+			errs = append(errs, field.Required(fldPath.Child("dra", "deviceClassName"), "must be set when gpu.mode is DRA"))
+		} else {
+			errs = append(errs, c.DRA.validate(fldPath.Child("dra"))...)
+		}
+	}
+
+	return errs
+}
+
+func (c GPUConfig) clone() GPUConfig {
+	out := c
+	if c.DRA != nil {
+		out.DRA = new(*c.DRA)
+	}
+
+	return out
 }
 
 // DataPlaneConfig configures in-Pod mTLS Data Plane identity delivery.

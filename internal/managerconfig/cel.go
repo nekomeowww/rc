@@ -36,12 +36,27 @@ var rolloutCELEnv = sync.OnceValues(func() (*cel.Env, error) {
 		cel.Variable("runtimeClass", cel.StringType),
 		cel.Variable("labels", cel.MapType(cel.StringType, cel.StringType)),
 		cel.Variable("annotations", cel.MapType(cel.StringType, cel.StringType)),
+		cel.Variable("hasGPU", cel.BoolType),
+		cel.Variable("hasResourceClaims", cel.BoolType),
 	)
 })
 
+type cachedCELProgram struct {
+	prog cel.Program
+	err  error
+}
+
+var compiledWhenCache sync.Map // map[string]cachedCELProgram
+
 func compileWhenExpression(expr string) (cel.Program, error) {
-	if strings.TrimSpace(expr) == "" {
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" {
 		return nil, nil
+	}
+
+	if cached, ok := compiledWhenCache.Load(trimmed); ok {
+		entry, _ := cached.(cachedCELProgram)
+		return entry.prog, entry.err
 	}
 
 	env, err := rolloutCELEnv()
@@ -49,19 +64,30 @@ func compileWhenExpression(expr string) (cel.Program, error) {
 		return nil, fmt.Errorf("initialize CEL environment: %w", err)
 	}
 
-	ast, issues := env.Compile(expr)
+	ast, issues := env.Compile(trimmed)
 	if issues != nil && issues.Err() != nil {
-		return nil, fmt.Errorf("compile CEL expression: %w", issues.Err())
+		compileErr := fmt.Errorf("compile CEL expression: %w", issues.Err())
+		compiledWhenCache.Store(trimmed, cachedCELProgram{err: compileErr})
+
+		return nil, compileErr
 	}
 
 	if ast.OutputType() != cel.BoolType {
-		return nil, fmt.Errorf("CEL expression must return bool, got %s", ast.OutputType().String())
+		typeErr := fmt.Errorf("CEL expression must return bool, got %s", ast.OutputType().String())
+		compiledWhenCache.Store(trimmed, cachedCELProgram{err: typeErr})
+
+		return nil, typeErr
 	}
 
 	prog, err := env.Program(ast, cel.CostLimit(rolloutCELCostLimit))
 	if err != nil {
-		return nil, fmt.Errorf("build CEL program: %w", err)
+		progErr := fmt.Errorf("build CEL program: %w", err)
+		compiledWhenCache.Store(trimmed, cachedCELProgram{err: progErr})
+
+		return nil, progErr
 	}
+
+	compiledWhenCache.Store(trimmed, cachedCELProgram{prog: prog})
 
 	return prog, nil
 }
@@ -91,22 +117,26 @@ func evalWhenExpression(prog cel.Program, expr string, ctx EvalContext) bool {
 	}
 
 	target := map[string]any{
-		"namespace":    ctx.Namespace,
-		"name":         ctx.Name,
-		"uid":          ctx.UID,
-		"runtimeClass": ctx.RuntimeClass,
-		"labels":       labels,
-		"annotations":  annotations,
+		"namespace":         ctx.Namespace,
+		"name":              ctx.Name,
+		"uid":               ctx.UID,
+		"runtimeClass":      ctx.RuntimeClass,
+		"labels":            labels,
+		"annotations":       annotations,
+		"hasGPU":            ctx.HasGPU,
+		"hasResourceClaims": ctx.HasResourceClaims,
 	}
 
 	out, _, err := prog.Eval(map[string]any{
-		"workspace":    target,
-		"env":          target,
-		"name":         ctx.Name,
-		"uid":          ctx.UID,
-		"runtimeClass": ctx.RuntimeClass,
-		"labels":       labels,
-		"annotations":  annotations,
+		"workspace":         target,
+		"env":               target,
+		"name":              ctx.Name,
+		"uid":               ctx.UID,
+		"runtimeClass":      ctx.RuntimeClass,
+		"labels":            labels,
+		"annotations":       annotations,
+		"hasGPU":            ctx.HasGPU,
+		"hasResourceClaims": ctx.HasResourceClaims,
 	})
 	if err != nil {
 		return false

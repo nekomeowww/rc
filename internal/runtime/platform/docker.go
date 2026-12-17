@@ -10,6 +10,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
+	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
 )
 
 const (
@@ -55,6 +56,7 @@ type WorkspaceDockerPodConfig struct {
 	EphemeralStorage *resource.Quantity `json:",omitempty"`
 	BlockVolume      bool               `json:",omitempty"`
 	Lazy             bool               `json:",omitempty"`
+	Unprivileged     bool               `json:",omitempty"`
 }
 
 // SplitDockerResources partitions a Workspace's total CPU and memory budget
@@ -66,6 +68,7 @@ func SplitDockerResources(total corev1.ResourceRequirements) (corev1.ResourceReq
 	runtimeRes := corev1.ResourceRequirements{
 		Requests: cloneResourceList(total.Requests),
 		Limits:   cloneResourceList(total.Limits),
+		Claims:   slices.Clone(total.Claims),
 	}
 
 	var dockerRes corev1.ResourceRequirements
@@ -190,6 +193,7 @@ func attachDockerSidecar(
 		intent.Docker,
 		homeDir,
 		dockerResources,
+		intent.ContainerResourceClaims,
 		intent.ResizePolicy,
 		sharedMounts,
 		rcKubeMounts,
@@ -205,6 +209,7 @@ func dockerSidecarWiring(
 	cfg *WorkspaceDockerPodConfig,
 	homeDir string,
 	dockerResources corev1.ResourceRequirements,
+	containerClaims []corev1.ResourceClaim,
 	resizePolicy []corev1.ContainerResizePolicy,
 	sharedMounts []corev1.VolumeMount,
 	rcKubeMounts []corev1.VolumeMount,
@@ -398,6 +403,18 @@ func dockerSidecarWiring(
 		}
 	}
 
+	sidecarSecurityContext := &corev1.SecurityContext{
+		RunAsNonRoot: ptr.To(false),
+		RunAsUser:    ptr.To[int64](0),
+		RunAsGroup:   ptr.To[int64](0),
+	}
+	if !cfg.Unprivileged {
+		// NOTICE: VM-isolated runtimes (such as Kata) run dockerd privileged
+		// inside the guest kernel; user-namespace runtimes (such as Sysbox)
+		// set Unprivileged=true and omit privileged: true.
+		sidecarSecurityContext.Privileged = ptr.To(true)
+	}
+
 	restartAlways := corev1.ContainerRestartPolicyAlways
 	sidecar := corev1.Container{
 		Name:          DockerContainerName,
@@ -410,23 +427,15 @@ func dockerSidecarWiring(
 				Value: "",
 			},
 		},
-		Args:          args,
-		Resources:     dockerResources,
-		ResizePolicy:  DefaultResizePolicy(resizePolicy),
-		VolumeMounts:  sidecarMounts,
-		VolumeDevices: volumeDevices,
-		StartupProbe:  startupProbe,
-		// NOTICE: dockerd requires root and privileged inside its container
-		// (overriding the Pod-level non-root AgentPodSecurityContext); the
-		// controller enforces a VM-isolated RuntimeClass (such as Kata) so
-		// privilege is confined to the guest kernel.
-		SecurityContext: &corev1.SecurityContext{
-			Privileged:   ptr.To(true),
-			RunAsNonRoot: ptr.To(false),
-			RunAsUser:    ptr.To[int64](0),
-			RunAsGroup:   ptr.To[int64](0),
-		},
+		Args:            args,
+		Resources:       dockerResources,
+		ResizePolicy:    DefaultResizePolicy(resizePolicy),
+		VolumeMounts:    sidecarMounts,
+		VolumeDevices:   volumeDevices,
+		StartupProbe:    startupProbe,
+		SecurityContext: sidecarSecurityContext,
 	}
+	resourceclaim.AttachToContainer(&sidecar, containerClaims)
 
 	dockerEnv := []corev1.EnvVar{
 		{

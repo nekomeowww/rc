@@ -288,6 +288,14 @@ routes to it.
 
 *Avoid*: runner (needy uses it for every machine that serves a daemon).
 
+### Executor-use lease
+
+A bounded reservation for one Actor UID and executor Workspace UID. The Actor
+renews it during preparation and execution; the Workspace lifecycle controller
+uses it to prevent idle suspension and to wake automatically idle-suspended
+compute. Owner suspension, deletion, and maximum-run policy take precedence.
+See [ADR 0013](adr/0013-needy-actors.md#executor-workspaces).
+
 ### needy Daemon
 
 The per-namespace control plane that schedules Actors and executors and

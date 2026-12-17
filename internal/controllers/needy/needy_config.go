@@ -17,6 +17,10 @@ limitations under the License.
 package needy
 
 import (
+	"maps"
+	"slices"
+
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 )
@@ -72,4 +76,42 @@ func (config Config) ActorUnavailableReason() string {
 	}
 
 	return ""
+}
+
+// resolveConfig reads one immutable snapshot per reconcile. The fallback is
+// used by standalone reconcilers; manager registrations always share a Store.
+func resolveConfig(store *managerconfig.Store, fallback Config) Config {
+	if store == nil {
+		return fallback
+	}
+
+	snapshot := store.Current()
+	if snapshot == nil {
+		return fallback
+	}
+
+	cfg := snapshot.Config.Needy
+
+	out := Config{
+		Image:               cfg.Image,
+		KVMResource:         corev1.ResourceName(cfg.KVMResource),
+		KVMNodeSelector:     labels.Set(maps.Clone(cfg.KVMNodeSelector)),
+		KVMTolerations:      slices.Clone(cfg.KVMTolerations),
+		DaemonStorageClass:  cfg.DaemonStorageClass,
+		GatewayBlockCIDRs:   slices.Clone(cfg.GatewayBlockCIDRs),
+		ControllerNamespace: cfg.ControllerNamespace,
+	}
+	if cfg.KVMGroup != nil {
+		out.KVMGroup = *cfg.KVMGroup
+	}
+
+	if cfg.DaemonKVM != nil {
+		out.DaemonKVM = *cfg.DaemonKVM
+	}
+
+	if cfg.NetworkPolicies != nil {
+		out.NetworkPolicies = *cfg.NetworkPolicies
+	}
+
+	return out
 }

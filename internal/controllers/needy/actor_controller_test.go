@@ -93,6 +93,10 @@ func (daemon *fakeDaemon) IsActorRunnerConnected(_ context.Context, name string)
 	return !daemon.offline[name], nil
 }
 
+func (daemon *fakeDaemon) IsExecutorRunnerConnected(_ context.Context, name string) (bool, error) {
+	return !daemon.offline[name], nil
+}
+
 func (daemon *fakeDaemon) MintRunnerCredential(_ context.Context, name string, _ time.Duration) (string, error) {
 	daemon.minted = append(daemon.minted, name)
 	// The daemon mints credentials in its prefixed form.
@@ -250,7 +254,7 @@ func TestActorWaitsForTheDaemon(t *testing.T) {
 	assert.Empty(t, harness.daemon.minted)
 }
 
-func TestActorWaitsForItsExecutorWorkspace(t *testing.T) {
+func TestActorExecutorConfiguration(t *testing.T) {
 	t.Parallel()
 
 	plain := executorWorkspace()
@@ -259,7 +263,7 @@ func TestActorWaitsForItsExecutorWorkspace(t *testing.T) {
 	harness.reconcile()
 
 	actor := harness.actor()
-	assert.Equal(t, workspacesv1alpha1.ActorPhasePending, actor.Status.Phase)
+	assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, actor.Status.Phase)
 	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, actor.Status.Conditions[0].Reason)
 	assert.Empty(t, harness.daemon.minted)
 }
@@ -1151,4 +1155,115 @@ func TestActorBridgeDialScriptRetriesUntilListenerBinds(t *testing.T) {
 	require.NoError(t, cmd.Wait(), "stderr: %s", stderr.String())
 	require.NoError(t, <-serverErr)
 	assert.Equal(t, "ack: hello bridge\n", stdout.String())
+}
+
+// ROOT CAUSE:
+// Workspace bindings ignored suspension and connectivity, so an offline
+// executor reached placement validation and failed as InvalidProfile.
+// Readiness now waits before placement; only the lifecycle owner wakes compute.
+func TestActorExecutorWarming(t *testing.T) {
+	t.Parallel()
+	t.Run("waits for a suspended executor", func(t *testing.T) {
+		t.Parallel()
+
+		workspace := executorWorkspace()
+		workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+		workspace.Annotations = map[string]string{"workspaces.rc.ayaka.io/executor-idle-generation": "0"}
+		harness := newActorHarness(t, workspace, daemonClientSecret(), availableDaemon())
+		harness.reconcile()
+		assert.Empty(t, harness.daemon.created)
+		assert.NotEqual(t, workspacesv1alpha1.ActorPhaseFailed, harness.actor().Status.Phase)
+	})
+}
+
+func TestActorExecutorReadiness(t *testing.T) {
+	t.Parallel()
+	t.Run("waits for native executor connectivity then succeeds", func(t *testing.T) {
+		t.Parallel()
+		harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
+		harness.daemon.offline[WorkspaceRunnerName(testExecutorName)] = true
+		harness.reconcile()
+		assert.Empty(t, harness.daemon.created)
+		assert.Equal(t, "ExecutorWarming", harness.actor().Status.Conditions[0].Reason)
+		harness.daemon.offline[WorkspaceRunnerName(testExecutorName)] = false
+		harness.reconcile()
+		assert.Len(t, harness.daemon.created, 1)
+		harness.daemon.runs[testRunID] = needy.Run{ID: testRunID, State: needyv1.RunState_RUN_STATE_FINISHED, ExitCode: new(int32(0))}
+		harness.reconcile()
+		assert.Equal(t, workspacesv1alpha1.ActorPhaseSucceeded, harness.actor().Status.Phase)
+
+		var workspace workspacesv1alpha1.Workspace
+		require.NoError(t, harness.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: testExecutorName}, &workspace))
+		assert.Empty(t, workspace.Annotations, "completion releases the Actor lease")
+	})
+	t.Run("retries unavailable placement without losing the lease", func(t *testing.T) {
+		t.Parallel()
+		harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
+		harness.daemon.placement = needy.ErrPlacementUnavailable
+		harness.reconcile()
+		assert.Equal(t, "ExecutorWarming", harness.actor().Status.Conditions[0].Reason)
+		assert.NotEqual(t, workspacesv1alpha1.ActorPhaseFailed, harness.actor().Status.Phase)
+		harness.daemon.placement = nil
+		harness.reconcile()
+		assert.Len(t, harness.daemon.created, 1)
+	})
+
+	for _, scenario := range []string{"missing", "deleting", "manual suspend", "maximum run"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			workspace := executorWorkspace()
+			harness := newActorHarness(t, workspace, daemonClientSecret(), availableDaemon())
+			harness.reconcile()
+			require.NoError(t, harness.client.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
+
+			switch scenario {
+			case "missing":
+				require.NoError(t, harness.client.Delete(ctx, workspace))
+			case "deleting":
+				workspace.Finalizers = []string{"example.com/finalizer"}
+				require.NoError(t, harness.client.Update(ctx, workspace))
+				require.NoError(t, harness.client.Delete(ctx, workspace))
+			case "manual suspend":
+				workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+				require.NoError(t, harness.client.Update(ctx, workspace))
+			case "maximum run":
+				workspace.Spec.MaxRunDuration = &metav1.Duration{Duration: time.Minute}
+				workspace.Status.RunningSince = &metav1.Time{Time: harness.now.Add(-time.Hour)}
+				require.NoError(t, harness.client.Update(ctx, workspace))
+			}
+
+			harness.reconcile()
+			assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, harness.actor().Status.Phase)
+			assert.Equal(t, []string{testRunID}, harness.daemon.stopped)
+			assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, harness.actor().Status.Conditions[0].Reason)
+		})
+	}
+}
+
+func TestActorLeaseCleanup(t *testing.T) {
+	t.Parallel()
+
+	for _, scenario := range []string{"fails", "deletes"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
+			harness.reconcile()
+			actor := harness.actor()
+
+			switch scenario {
+			case "fails":
+				harness.daemon.runs[testRunID] = needy.Run{ID: testRunID, State: needyv1.RunState_RUN_STATE_FAILED}
+			case "deletes":
+				require.NoError(t, harness.client.Delete(context.Background(), actor))
+			}
+
+			harness.reconcile()
+
+			var workspace workspacesv1alpha1.Workspace
+			require.NoError(t, harness.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: testExecutorName}, &workspace))
+			assert.Empty(t, workspace.Annotations, "only the ending Actor lease is released")
+		})
+	}
 }

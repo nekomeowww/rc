@@ -195,11 +195,16 @@ func applyExplicitDocker(explicit map[string]bool, opts DockerOptions, dst *mana
 }
 
 func applyExplicitNeedy(explicit map[string]bool, opts NeedyOptions, dst *managerconfig.NeedyConfig) error {
-	built, err := opts.Build()
+	built, err := opts.parse()
 	if err != nil {
 		return fmt.Errorf("build explicit Needy flags: %w", err)
 	}
 
+	if explicit["needy-kvm-group"] {
+		dst.KVMGroup = new(built.KVMGroup)
+	}
+	// This local identity defaults to POD_NAMESPACE even without an explicit flag.
+	dst.ControllerNamespace = built.ControllerNamespace
 	if explicit["needy-image"] {
 		dst.Image = built.Image
 	}

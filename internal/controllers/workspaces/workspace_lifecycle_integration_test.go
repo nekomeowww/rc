@@ -6,6 +6,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/nekomeowww/rc/internal/executorlease"
 	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -135,5 +136,56 @@ var _ = Describe("Workspace lifecycle API", func() {
 		Expect(gate.Reopen(ctx, workspace)).To(Succeed())
 		err = k8sClient.Delete(ctx, closedSnapshot, client.Preconditions{UID: &closedSnapshot.UID, ResourceVersion: &closedSnapshot.ResourceVersion})
 		Expect(apierrors.IsConflict(err)).To(BeTrue())
+	})
+	// ROOT CAUSE:
+	// An executor reservation must serialize with idle suspension, and wake
+	// permission must commit with the spec generation, without an intermediate
+	// state that an Actor could mistake for an owner suspension.
+	It("coordinates executor leases and owner suspension through API versions", func() {
+		namespace := &corev1.Namespace{GenerateName: "executor-lease-"}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:      "executor",
+			Namespace: namespace.Name,
+			Spec:      workspacesv1alpha1.WorkspaceSpec{Needy: &workspacesv1alpha1.WorkspaceNeedy{Executor: &workspacesv1alpha1.WorkspaceNeedyExecutor{}}},
+		}
+		actor := &workspacesv1alpha1.Actor{
+			Name:      testLeaseActorName,
+			Namespace: namespace.Name,
+			Spec:      workspacesv1alpha1.ActorSpec{Profile: workspacesv1alpha1.ActorProfile{Inline: "actor: {driver: linux-firecracker, command: [echo, smoke]}"}},
+		}
+
+		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
+		Expect(k8sClient.Create(ctx, actor)).To(Succeed())
+
+		stale := workspace.DeepCopy()
+		now := time.Now()
+		admitted, err := executorlease.Acquire(ctx, k8sClient, k8sClient, workspace, actor, now, now.Add(time.Hour))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(admitted).To(BeTrue())
+
+		owner := &WorkspaceRetentionReconciler{Client: k8sClient, APIReader: k8sClient}
+		err = owner.requestSuspension(ctx, stale, workspacesv1alpha1.WorkspaceAutomaticSuspendIdle)
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "a concurrent lease invalidates the idle decision")
+		Expect(executorlease.Release(ctx, k8sClient, k8sClient, client.ObjectKeyFromObject(workspace), actor.UID)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
+		generation := workspace.Generation
+		Expect(owner.requestSuspension(ctx, workspace, workspacesv1alpha1.WorkspaceAutomaticSuspendIdle)).To(Succeed())
+		Expect(workspace.Generation).To(Equal(generation + 1))
+		Expect(executorlease.CanWake(workspace)).To(BeTrue())
+		admitted, err = executorlease.Acquire(ctx, k8sClient, k8sClient, workspace, actor, now, now.Add(time.Hour))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(admitted).To(BeTrue())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
+		workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
+		Expect(k8sClient.Update(ctx, workspace)).To(Succeed())
+		workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+		Expect(k8sClient.Update(ctx, workspace)).To(Succeed())
+		Expect(executorlease.CanWake(workspace)).To(BeFalse(), "owner spec edits invalidate automatic wake")
+		admitted, err = executorlease.Acquire(ctx, k8sClient, k8sClient, workspace, actor, now, now.Add(time.Hour))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(admitted).To(BeFalse())
 	})
 })

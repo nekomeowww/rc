@@ -1,0 +1,61 @@
+# Profile schema and default guest identity:
+# https://github.com/needy-dev/needy/blob/v0.0.22/crates/config/src/profile/mod.rs#L74-L88
+# Paired, no-LLM smoke example. Prerequisites and image contract:
+# docs/adr/0013-needy-actors.md#paired-smoke-sample
+apiVersion: workspaces.rc.ayaka.io/v1alpha1
+kind: Workspace
+metadata:
+  name: needy-smoke-executor
+spec:
+  os: linux
+  desiredState: Running
+  storage:
+    size: 1Gi
+  idleTimeout: 5m
+  lifecycle:
+    initialize:
+      - command: [/bin/sh, -c, 'mkdir -p /home/agent/project']
+  needy:
+    executor: {}
+---
+apiVersion: workspaces.rc.ayaka.io/v1alpha1
+kind: Actor
+metadata:
+  name: needy-smoke-actor
+spec:
+  terminal: false
+  maxRunDuration: 5m
+  profile:
+    inline: |
+      user:
+        name: agent
+        uid: 1000
+        gid: 1000
+      actor:
+        driver: linux-firecracker
+        workspace:
+          path: ~/workspace
+          from: executor:dev:/home/agent/project
+          writable: true
+        command:
+          - /bin/sh
+          - -c
+          - |
+            set -eu
+            python3 -c "from pathlib import Path; Path('sentinel.txt').write_text('executor-ok')"
+            test "$(cat sentinel.txt)" = executor-ok
+            if python3 -c 'import sys; sys.exit(7)'; then exit 1; else test "$?" -eq 7; fi
+            echo actor-routing-ok
+        network:
+          allow: []
+      executors:
+        dev:
+          driver: native
+          workspace: /home/agent/project
+      commands:
+        - match: 'python3 **'
+          to: dev
+  executors:
+    - name: dev
+      workspaceRef:
+        name: needy-smoke-executor

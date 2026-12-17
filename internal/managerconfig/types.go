@@ -140,14 +140,16 @@ func (c DockerConfig) allowsDefaultEnabled() bool {
 
 // NeedyConfig configures Needy executor Workspaces and Actors.
 type NeedyConfig struct {
-	Image              string              `json:"image,omitempty"`
-	KVMResource        string              `json:"kvmResource,omitempty"`
-	KVMNodeSelector    map[string]string   `json:"kvmNodeSelector,omitempty"`
-	KVMTolerations     []corev1.Toleration `json:"kvmTolerations,omitempty"`
-	DaemonKVM          *bool               `json:"daemonKvm,omitempty"`
-	DaemonStorageClass string              `json:"daemonStorageClass,omitempty"`
-	GatewayBlockCIDRs  []string            `json:"gatewayBlockCIDRs,omitempty"` //nolint:tagliatelle // Kubernetes acronym casing
-	NetworkPolicies    *bool               `json:"networkPolicies,omitempty"`
+	KVMGroup            *int64              `json:"kvmGroup,omitempty"`
+	ControllerNamespace string              `json:"controllerNamespace,omitempty"`
+	Image               string              `json:"image,omitempty"`
+	KVMResource         string              `json:"kvmResource,omitempty"`
+	KVMNodeSelector     map[string]string   `json:"kvmNodeSelector,omitempty"`
+	KVMTolerations      []corev1.Toleration `json:"kvmTolerations,omitempty"`
+	DaemonKVM           *bool               `json:"daemonKvm,omitempty"`
+	DaemonStorageClass  string              `json:"daemonStorageClass,omitempty"`
+	GatewayBlockCIDRs   []string            `json:"gatewayBlockCIDRs,omitempty"` //nolint:tagliatelle // Kubernetes acronym casing
+	NetworkPolicies     *bool               `json:"networkPolicies,omitempty"`
 }
 
 // StorageArchiveConfig configures non-secret S3/Kopia home-volume archiving settings.

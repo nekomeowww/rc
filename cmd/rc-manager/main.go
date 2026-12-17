@@ -221,12 +221,6 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 
 	processRuntime := processruntime.NewKubeRuntime(podExecutor)
 
-	needyConfig, err := mgrOpts.Needy.Build()
-	if err != nil {
-		setupLog.Error(err, "Invalid needy configuration")
-		os.Exit(1)
-	}
-
 	dockerConfig, err := mgrOpts.Docker.Build()
 	if err != nil {
 		setupLog.Error(err, "Invalid Docker configuration")
@@ -348,7 +342,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				PodLevelResources:             mgrOpts.Runtime.PodLevelResources,
 				RCKubeImage:                   mgrOpts.Runtime.RCKubeImage,
 				EnvToolsImage:                 mgrOpts.Runtime.EnvToolsImage,
-				NeedyImage:                    needyConfig.Image,
+				NeedyImage:                    cfgRuntime.store.Current().Config.Needy.Image,
 				DataPlaneGatewaySPIFFEID:      mgrOpts.DataPlane.GatewaySPIFFEID,
 				DataPlaneSPIFFESocketDir:      mgrOpts.DataPlane.SPIFFESocketDir,
 				DataPlanePodCertificateSigner: mgrOpts.DataPlane.PodCertificateSigner,
@@ -419,17 +413,17 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		{
 			Name: "workspaces-actor",
 			Setup: (&needycontroller.ActorReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
-				Config: needyConfig,
+				Client:        mgr.GetClient(),
+				Scheme:        mgr.GetScheme(),
+				ManagerConfig: cfgRuntime.store,
 			}).SetupWithManager,
 		},
 		{
 			Name: "workspaces-needy",
 			Setup: (&needycontroller.Reconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
-				Config: needyConfig,
+				Client:        mgr.GetClient(),
+				Scheme:        mgr.GetScheme(),
+				ManagerConfig: cfgRuntime.store,
 			}).SetupWithManager,
 		},
 	}

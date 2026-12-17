@@ -46,6 +46,8 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	needyv1 "github.com/nekomeowww/rc/apis/sdk/go/needy/v1"
+	"github.com/nekomeowww/rc/internal/executorlease"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -103,6 +105,10 @@ type ActorReconciler struct {
 
 	Scheme *runtime.Scheme
 	Config Config
+	// ManagerConfig supplies the validated configuration shared with Workspaces.
+	ManagerConfig *managerconfig.Store
+	// APIReader bypasses the cache for executor lease admission.
+	APIReader client.Reader
 	// Dialer defaults to needy.GRPCDialer.
 	Dialer needy.Dialer
 	// DaemonAddress overrides the daemon's in-cluster address, for a manager
@@ -115,20 +121,33 @@ type ActorReconciler struct {
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=actors,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=actors/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=actors/finalizers,verbs=update
-// +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch
+// +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups="",resources=pods;secrets;configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile moves an Actor through Pending, Starting, Running, and one of the
 // terminal phases.
-func (r *ActorReconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
+//
+//nolint:nonamedreturns // Join cleanup errors without losing the reconcile result.
+func (r *ActorReconciler) Reconcile(ctx context.Context, request ctrl.Request) (result ctrl.Result, returnedErr error) {
+	// Pin a copy so concurrent reconciles never mutate shared configuration.
+	reconciler := *r
+	r = &reconciler
+	r.Config = resolveConfig(r.ManagerConfig, r.Config)
+
 	var actor workspacesv1alpha1.Actor
 
 	err := r.Get(ctx, request.NamespacedName, &actor)
 	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+
+	defer func() {
+		if actor.DeletionTimestamp != nil || actor.Status.Phase.IsTerminal() {
+			returnedErr = errors.Join(returnedErr, r.releaseExecutorLeases(ctx, &actor))
+		}
+	}()
 
 	if actor.DeletionTimestamp != nil {
 		return r.finalize(ctx, &actor)
@@ -149,6 +168,15 @@ func (r *ActorReconciler) Reconcile(ctx context.Context, request ctrl.Request) (
 		return r.wait(ctx, &actor, workspacesv1alpha1.ActorReasonNeedyNotConfigured, reason, time.Minute)
 	}
 
+	reason, message, err := r.acquireExecutorLeases(ctx, &actor)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if reason != "" && actor.Status.RunID == "" {
+		return r.fail(ctx, &actor, reason, message)
+	}
+
 	daemon, err := r.dial(ctx, actor.Namespace)
 	if errors.Is(err, errNeedyDaemonNotReady) {
 		return r.wait(ctx, &actor, workspacesv1alpha1.ActorReasonWaitingForDaemon, "Waiting for the namespace's needy daemon", needyDaemonPoll)
@@ -162,6 +190,19 @@ func (r *ActorReconciler) Reconcile(ctx context.Context, request ctrl.Request) (
 		_ = daemon.Close()
 	}()
 
+	if reason != "" {
+		stopCtx, cancel := context.WithTimeout(ctx, actorCallTimeout)
+		err := daemon.StopRun(stopCtx, actor.Status.RunID, actorStopGrace)
+
+		cancel()
+
+		if err != nil && !errors.Is(err, needy.ErrNotFound) {
+			return ctrl.Result{}, err
+		}
+
+		return r.fail(ctx, &actor, reason, message)
+	}
+
 	if actor.Status.RunID == "" {
 		return r.start(ctx, &actor, daemon)
 	}
@@ -171,6 +212,10 @@ func (r *ActorReconciler) Reconcile(ctx context.Context, request ctrl.Request) (
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ActorReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.APIReader == nil {
+		r.APIReader = mgr.GetAPIReader()
+	}
+
 	daemonDeployment := builder.WithPredicates(predicate.NewPredicateFuncs(func(object client.Object) bool {
 		return object.GetName() == needyDaemonName
 	}))
@@ -204,6 +249,15 @@ func (r *ActorReconciler) start(ctx context.Context, actor *workspacesv1alpha1.A
 
 	if reason != "" {
 		return r.wait(ctx, actor, reason, message, actorPoll)
+	}
+
+	connected, err := checkExecutorConnections(ctx, daemon, executors)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if !connected {
+		return r.wait(ctx, actor, "ExecutorWarming", "Waiting for the Workspace executor to connect to needy", actorPoll)
 	}
 
 	text, profileName, err := r.profileText(ctx, actor)
@@ -301,6 +355,10 @@ func (r *ActorReconciler) start(ctx context.Context, actor *workspacesv1alpha1.A
 		return ctrl.Result{RequeueAfter: needyDaemonPoll}, nil
 	}
 
+	if errors.Is(err, needy.ErrPlacementUnavailable) {
+		return r.wait(ctx, actor, "ExecutorWarming", "Waiting for executor placement to become available", actorPoll)
+	}
+
 	if err != nil {
 		return r.fail(ctx, actor, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
 	}
@@ -313,6 +371,17 @@ func (r *ActorReconciler) start(ctx context.Context, actor *workspacesv1alpha1.A
 	cancel()
 
 	if errors.Is(err, needy.ErrNotFound) {
+		// CreateRun may build an image for longer than the regular reasoning
+		// grace. Bound this reservation by both the call and Actor deadlines.
+		reason, message, leaseErr := r.acquireExecutorLeases(ctx, actor, executorlease.WithDuration(actorCreateTimeout+2*actorCallTimeout))
+		if leaseErr != nil {
+			return ctrl.Result{}, leaseErr
+		}
+
+		if reason != "" {
+			return r.fail(ctx, actor, reason, message)
+		}
+
 		createContext, cancel := context.WithTimeout(ctx, actorCreateTimeout)
 		run, err = daemon.CreateRun(createContext, needy.RunSpec{
 			Name:          runName,
@@ -770,6 +839,14 @@ func (r *ActorReconciler) resolveExecutors(ctx context.Context, actor *workspace
 					waitReason = workspacesv1alpha1.ActorReasonExecutorNotReady
 					waitMessage = fmt.Sprintf("Workspace %s of executor %s does not set spec.needy.executor", workspace.Name, binding.Name)
 				}
+
+				continue
+			}
+
+			ready := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			if workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended || ready == nil || ready.Status != metav1.ConditionTrue || ready.ObservedGeneration != workspace.Generation {
+				waitReason = "WaitingForExecutor"
+				waitMessage = fmt.Sprintf("Waiting for Workspace %s to wake and become Ready", workspace.Name)
 
 				continue
 			}
@@ -1410,7 +1487,7 @@ func (r *ActorReconciler) now() time.Time {
 	return time.Now()
 }
 
-// waitingActors requeues the namespace's Actors that have not started, when a
+// waitingActors requeues the namespace's live Actors when a
 // Workspace or the daemon's Deployment changes.
 func (r *ActorReconciler) waitingActors(ctx context.Context, object client.Object) []reconcile.Request {
 	var actors workspacesv1alpha1.ActorList
@@ -1423,10 +1500,114 @@ func (r *ActorReconciler) waitingActors(ctx context.Context, object client.Objec
 	var requests []reconcile.Request
 
 	for _, actor := range actors.Items {
-		if actor.Status.RunID == "" {
+		if !actor.Status.Phase.IsTerminal() {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&actor)})
 		}
 	}
 
 	return requests
+}
+
+func (r *ActorReconciler) executorReader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+
+	return r.Client
+}
+
+// acquireExecutorLeases publishes intent before daemon/image preparation and
+// renews it during running polls, including LLM turns without executor traffic.
+func (r *ActorReconciler) acquireExecutorLeases(ctx context.Context, actor *workspacesv1alpha1.Actor, opts ...executorlease.Option) (string, string, error) {
+	for _, binding := range actor.Spec.Executors {
+		if binding.WorkspaceRef == nil {
+			continue
+		}
+
+		var workspace workspacesv1alpha1.Workspace
+
+		err := r.executorReader().Get(ctx, client.ObjectKey{Namespace: actor.Namespace, Name: binding.WorkspaceRef.Name}, &workspace)
+		if apierrors.IsNotFound(err) {
+			return workspacesv1alpha1.ActorReasonExecutorNotReady, "Executor Workspace does not exist", nil
+		}
+
+		if err != nil {
+			return "", "", fmt.Errorf("read executor Workspace: %w", err)
+		}
+
+		if workspace.DeletionTimestamp != nil {
+			return workspacesv1alpha1.ActorReasonExecutorNotReady, "Executor Workspace is deleting", nil
+		}
+
+		if workspace.Spec.Needy == nil || workspace.Spec.Needy.Executor == nil {
+			return workspacesv1alpha1.ActorReasonExecutorNotReady, "Workspace does not set spec.needy.executor", nil
+		}
+
+		created := actor.CreationTimestamp.Time
+		if created.IsZero() {
+			created = r.now()
+		}
+
+		if actor.Status.StartedAt != nil && !r.now().Before(actor.Status.StartedAt.Add(actorMaxRunDuration(actor))) {
+			// follow owns stopping at the Actor deadline; an expired lease must not
+			// replace its MaxRunDuration outcome with an executor admission failure.
+			continue
+		}
+
+		until := created.Add(actorMaxRunDuration(actor) + actorStartGrace)
+		if actor.Status.StartedAt != nil {
+			until = actor.Status.StartedAt.Add(actorMaxRunDuration(actor))
+		}
+
+		admitted, err := executorlease.Acquire(ctx, r.Client, r.executorReader(), &workspace, actor, r.now(), until, opts...)
+		if err != nil {
+			return "", "", err
+		}
+
+		if !admitted {
+			return workspacesv1alpha1.ActorReasonExecutorNotReady, "Executor use refused by owner suspension, deletion, temporary retention, or maximum duration", nil
+		}
+	}
+
+	return "", "", nil
+}
+
+func (r *ActorReconciler) releaseExecutorLeases(ctx context.Context, actor *workspacesv1alpha1.Actor) error {
+	for _, binding := range actor.Spec.Executors {
+		if binding.WorkspaceRef == nil {
+			continue
+		}
+
+		err := executorlease.Release(ctx, r.Client, r.executorReader(), client.ObjectKey{Namespace: actor.Namespace, Name: binding.WorkspaceRef.Name}, actor.UID)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// checkExecutorConnections requires native capabilities from the daemon rather
+// than trusting the Workspace's Pod readiness or its static credential.
+func checkExecutorConnections(ctx context.Context, daemon needy.Daemon, executors map[string]needy.ExecutorBinding) (bool, error) {
+	for _, binding := range executors {
+		if binding.Runner == "" {
+			continue
+		}
+
+		checkCtx, cancel := context.WithTimeout(ctx, actorCallTimeout)
+		connected, err := daemon.IsExecutorRunnerConnected(checkCtx, binding.Runner)
+
+		cancel()
+
+		if err != nil {
+			return false, err
+		}
+
+		if !connected {
+			return false, nil
+		}
+	}
+
+	return true, nil
 }

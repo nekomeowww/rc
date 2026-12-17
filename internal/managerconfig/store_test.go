@@ -806,3 +806,24 @@ defaults:
 		assert.Equal(t, effDefault.RuntimeConfigHash(), effDefault2.RuntimeConfigHash())
 	})
 }
+
+// ROOT CAUSE:
+// Reloading only the Workspace's needy image could mix incompatible daemon
+// and runner versions. Needy changes now require a coordinated restart.
+func TestStoreNeedyReload(t *testing.T) {
+	t.Parallel()
+
+	initial := []byte("needy:\n  image: registry.example.com/needy:1\n  kvmResource: example.com/kvm\n  kvmGroup: 104\n  controllerNamespace: manager-system\n")
+	store, err := NewStore(ManagerConfig{}, initial, "1")
+	require.NoError(t, err)
+
+	before := store.Current()
+	_, err = store.ReloadFromYAML([]byte("needy:\n  image: registry.example.com/needy:2\n"), "2")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "require a manager restart")
+	assert.Same(t, before, store.Current())
+	_, err = store.ReloadFromYAML(append(initial, []byte("runtime:\n  rcKubeImage: registry.example.com/rc-kube:2\n")...), "3")
+	require.NoError(t, err)
+	assert.Equal(t, before.Config.Needy, store.Current().Config.Needy)
+	assert.Equal(t, "registry.example.com/rc-kube:2", store.Current().Config.Runtime.RCKubeImage)
+}

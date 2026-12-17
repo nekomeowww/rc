@@ -17,7 +17,9 @@ limitations under the License.
 package managerconfig
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 )
@@ -102,6 +104,13 @@ func (s *Store) ReloadFromYAML(raw []byte, resourceVersion string) (*Snapshot, e
 	}
 
 	prev := s.current.Load()
+	// needy has no protocol compatibility promise. Replacing daemon or runner
+	// settings while Actors run can lose their run records; restart the manager
+	// to change this namespace-wide contract. Other configuration still reloads.
+	if prev != nil && !reflect.DeepEqual(prev.Config.Needy, merged.Needy) {
+		s.mu.Unlock()
+		return nil, errors.New("needy configuration changes require a manager restart")
+	}
 
 	var gen uint64 = 1
 	if prev != nil {

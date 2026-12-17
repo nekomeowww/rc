@@ -1,8 +1,8 @@
 # Device Runtime Design
 
-> **Status:** Proposed. The CRDs (`DeviceDefinition`, `Device`, `DeviceWarmPool`)
-> and controller/data-plane integrations described here are rolled out in
-> stacked PRs.
+> **Status:** Proposed. See the formal [Device Runtime Specification](device-runtime-spec.md)
+> for normative schemas, invariants, fail-fast rules, and the verification matrix.
+> Implementation lands in stacked PRs.
 
 ## Problem
 

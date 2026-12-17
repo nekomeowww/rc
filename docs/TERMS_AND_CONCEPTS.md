@@ -300,3 +300,55 @@ See [ADR 0013](adr/0013-needy-actors.md#executor-workspaces).
 
 The per-namespace control plane that schedules Actors and executors and
 records their runs.
+
+## Devices (proposed)
+
+See the [Device runtime design](design/device-runtime.md).
+
+### DeviceDefinition
+
+**Proposed.** A cluster-scoped catalog entry (`DeviceDefinition`) declaring a
+supported virtual or physical device profile: its target platform (for example
+`AppleiOS`, `Android`, `LinuxVM`, `RaspberryPi`), execution driver, physical
+form factor, OS provenance, read-only OCI `ImageVolume` assets, default
+scheduling/resource settings, and advertised protocol endpoints.
+
+*Avoid*: Device Template, Simulator Image.
+
+### Device
+
+**Proposed.** A namespaced, persistent device instance (`Device`) provisioned
+from a `DeviceDefinition`. It owns writable state storage, runtime compute,
+an in-cluster Service, a scoped access token Secret, and a set of advertised
+standard protocol endpoints (such as W3C WebDriver, ADB, SSH, or WebRTC).
+
+*Avoid*: Simulator Pod, Virtual Machine (when referring to the CRD).
+
+### DeviceWarmPool
+
+**Proposed.** A namespaced pool (`DeviceWarmPool`) of pre-booted, optionally
+paused standby Pods for a `DeviceDefinition`. A newly created `Device` may
+claim a ready standby Pod from the pool to skip cold OS boot.
+
+*Avoid*: Prewarm Cache.
+
+### Device Endpoint
+
+**Proposed.** A named network port exposed natively by a Device runtime Pod
+and advertised in `Device.status` (for example a display stream port, `adb`,
+`vnc`, `ssh`, or `execd`). `rc` forwards or tunnels endpoints without wrapping
+or translating UI automation protocols.
+
+*Avoid*: deviceproto, custom device REST API.
+
+### Device Asset
+
+**Proposed.** A read-only OCI image artifact referenced by a
+`DeviceDefinition` and mounted into the runtime Pod via Kubernetes
+`ImageVolume` (for example simulator runtime parts or device model meshes).
+
+### Device Workspace Attachment
+
+**Proposed.** A declarative binding between a `Device` and one or more
+same-namespace Workspaces that grants scoped access to the Device's Service
+and bearer token without exposing Kubernetes credentials to the Workspace.

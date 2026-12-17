@@ -40,7 +40,8 @@ func TestPairedSmokeSample(t *testing.T) {
 	data, err := os.ReadFile("../../../config/samples/workspaces_v1alpha1_needy_smoke.yaml")
 	require.NoError(t, err)
 
-	documents := strings.Split(string(data), "\n---\n")
+	normalized := strings.ReplaceAll(string(data), "\r\n", "\n")
+	documents := strings.Split(normalized, "\n---\n")
 	require.Len(t, documents, 2)
 
 	var workspace workspacesv1alpha1.Workspace

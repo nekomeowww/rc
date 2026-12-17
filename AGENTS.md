@@ -49,6 +49,7 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | Package | Responsibility | When to use |
 | --- | --- | --- |
 | `pkg/apierrors` | Protocol-agnostic canonical `*apierrors.Error` (HTTP status, canonical `Code`, headers, cause wrapping) | Returning structured API errors before protocol-specific serialization |
+| `pkg/cdi/dind/nvidia` | Zero-CGo CNCF CDI spec generator for NVIDIA GPUs and HAMi-core vGPU propagation inside DinD sidecars | Generating `/etc/cdi/nvidia.yaml` for nested Docker containers |
 | `pkg/tlsmux` | Stdlib-only TLS termination, ALPN fast-path, `PeekedConn` byte-prefix routing, `ChanListener`, and `WithHTTPFallback` | Multiplexing multiple protocols (for example SSH + HTTPS) on one TLS port |
 | `pkg/echox` | Generic Echo v5 `Response` interface (`JSON[T]`, `NoContent`, `Bytes`), `Wrap` / `WrapWithErrorMapper`, and `Register` route/mux collector | Writing Echo v5 handlers or mounting Echo + ConnectRPC / `http.Handler` routes cleanly |
 | `pkg/syncx` | `Semaphore`, close-safe `Queue[T]`, and singleflight-coalesced `Poller[T]` | Limiting concurrency, bridging close-safe queues, or coalescing readiness polling |

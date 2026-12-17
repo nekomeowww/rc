@@ -297,3 +297,101 @@ func HashForPod(podClaims []corev1.PodResourceClaim) (string, error) {
 
 	return hash, nil
 }
+
+// PodPlanInput describes the inputs for solving a Pod's effective container
+// resources (base + optional extended resources) and DRA Pod/Container claims
+// without performing any cluster I/O.
+type PodPlanInput struct {
+	BaseResources     corev1.ResourceRequirements
+	ExtendedResources corev1.ResourceList
+	SynthesizedClaim  *corev1.PodResourceClaim
+	UserClaims        []corev1.PodResourceClaim
+}
+
+// PodPlan is the immutable, side-effect-free resource and DRA claim plan
+// returned by PlanForPod.
+type PodPlan struct {
+	Resources       corev1.ResourceRequirements
+	PodClaims       []corev1.PodResourceClaim
+	ContainerClaims []corev1.ResourceClaim
+	ClaimsHash      string
+}
+
+// PlanForPod solves effective container resources (merging ExtendedResources
+// into both Requests and Limits without mutating BaseResources), validates and
+// merges synthesized and user PodResourceClaims, derives container-level claim
+// references, and computes the order-independent topology ClaimsHash.
+func PlanForPod(in PodPlanInput) (PodPlan, error) {
+	merged, err := MergeForPod(in.SynthesizedClaim, in.UserClaims)
+	if err != nil {
+		return PodPlan{}, err
+	}
+
+	claimsHash, err := HashForPod(merged)
+	if err != nil {
+		return PodPlan{}, err
+	}
+
+	return PodPlan{
+		Resources:       mergeExtendedResources(in.BaseResources, in.ExtendedResources),
+		PodClaims:       merged,
+		ContainerClaims: ForContainers(merged),
+		ClaimsHash:      claimsHash,
+	}, nil
+}
+
+// ApplyToPod applies p's PodResourceClaims and container-level ResourceClaim
+// references onto pod in place. When containerNames is empty, claims are
+// attached to every container and initContainer; otherwise only to containers
+// whose name is listed.
+func (p PodPlan) ApplyToPod(pod *corev1.Pod, containerNames ...string) {
+	if pod == nil {
+		return
+	}
+
+	if len(p.PodClaims) > 0 {
+		pod.Spec.ResourceClaims = k8sutils.DeepCopySlice(p.PodClaims)
+	}
+
+	if len(p.ContainerClaims) == 0 {
+		return
+	}
+
+	matches := func(name string) bool {
+		return len(containerNames) == 0 || slices.Contains(containerNames, name)
+	}
+
+	for i := range pod.Spec.Containers {
+		if matches(pod.Spec.Containers[i].Name) {
+			AttachToContainer(&pod.Spec.Containers[i], p.ContainerClaims)
+		}
+	}
+
+	for i := range pod.Spec.InitContainers {
+		if matches(pod.Spec.InitContainers[i].Name) {
+			AttachToContainer(&pod.Spec.InitContainers[i], p.ContainerClaims)
+		}
+	}
+}
+
+func mergeExtendedResources(base corev1.ResourceRequirements, extended corev1.ResourceList) corev1.ResourceRequirements {
+	if len(extended) == 0 {
+		return *base.DeepCopy()
+	}
+
+	out := *base.DeepCopy()
+	if out.Requests == nil {
+		out.Requests = make(corev1.ResourceList, len(extended))
+	}
+
+	if out.Limits == nil {
+		out.Limits = make(corev1.ResourceList, len(extended))
+	}
+
+	for name, qty := range extended {
+		out.Requests[name] = qty.DeepCopy()
+		out.Limits[name] = qty.DeepCopy()
+	}
+
+	return out
+}

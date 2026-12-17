@@ -20,6 +20,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 // DeviceDesiredState selects whether a Device runtime Pod should be Running, Paused (0% CPU, <300ms resume), or Suspended.
@@ -163,13 +166,11 @@ type DeviceSpec struct {
 	// +optional
 	Storage *DeviceStorageSpec `json:"storage,omitempty"`
 
-	// NodeSelector merges with DeviceDefinition nodeSelector entries.
+	// Pod describes per-Device Pod security and scheduling overlays (hostUsers,
+	// nodeSelector, affinity, tolerations) applied on top of DeviceDefinition defaults
+	// and matching RuntimeDefinitions.
 	// +optional
-	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
-
-	// Tolerations appends to DeviceDefinition tolerations.
-	// +optional
-	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+	Pod *runtimedef.PodRequirements `json:"pod,omitempty"`
 
 	// ServiceAccountName selects the ServiceAccount for the runtime Pod.
 	// +optional
@@ -306,10 +307,10 @@ type DeviceStatus struct {
 // Device represents a managed virtual or physical device instance backed by a DeviceDefinition.
 type Device struct {
 	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
+	metav1.ObjectMeta `json:"metadata,omitzero"`
 
-	Spec   DeviceSpec   `json:"spec,omitempty"`
-	Status DeviceStatus `json:"status,omitempty"`
+	Spec   DeviceSpec   `json:"spec"`
+	Status DeviceStatus `json:"status,omitzero"`
 }
 
 // +kubebuilder:object:root=true
@@ -320,4 +321,12 @@ type DeviceList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 
 	Items []Device `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(func(s *runtime.Scheme) error {
+		s.AddKnownTypes(SchemeGroupVersion, &Device{}, &DeviceList{})
+
+		return nil
+	})
 }

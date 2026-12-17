@@ -20,6 +20,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 // DevicePlatform identifies the target operating system / ecosystem of a Device.
@@ -341,13 +344,11 @@ type DeviceRuntimeDefaults struct {
 	// +optional
 	VolumeMode *corev1.PersistentVolumeMode `json:"volumeMode,omitempty"`
 
-	// NodeSelector constrains which nodes can run Devices using this definition.
+	// Pod describes default Pod-level security and scheduling overlays using
+	// native Kubernetes corev1 fields (hostUsers, nodeSelector, affinity, tolerations),
+	// matching RuntimeDefinitionSpec.Pod.
 	// +optional
-	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
-
-	// Tolerations lists default tolerations for the Device Pod.
-	// +optional
-	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+	Pod *runtimedef.PodRequirements `json:"pod,omitempty"`
 
 	// Env specifies additional environment variables injected into the runtime container.
 	// +optional
@@ -445,10 +446,10 @@ type DeviceDefinitionStatus struct {
 // DeviceDefinition declares a supported virtual or physical device configuration and its pre-packaged assets.
 type DeviceDefinition struct {
 	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
+	metav1.ObjectMeta `json:"metadata,omitzero"`
 
-	Spec   DeviceDefinitionSpec   `json:"spec,omitempty"`
-	Status DeviceDefinitionStatus `json:"status,omitempty"`
+	Spec   DeviceDefinitionSpec   `json:"spec"`
+	Status DeviceDefinitionStatus `json:"status,omitzero"`
 }
 
 // +kubebuilder:object:root=true
@@ -459,4 +460,12 @@ type DeviceDefinitionList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 
 	Items []DeviceDefinition `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(func(s *runtime.Scheme) error {
+		s.AddKnownTypes(SchemeGroupVersion, &DeviceDefinition{}, &DeviceDefinitionList{})
+
+		return nil
+	})
 }

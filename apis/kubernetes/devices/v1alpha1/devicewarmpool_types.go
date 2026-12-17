@@ -19,6 +19,9 @@ package v1alpha1
 import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 // DeviceWarmPoolSpec defines a pool of pre-booted, paused Device Pods and
@@ -42,6 +45,11 @@ type DeviceWarmPoolSpec struct {
 	// +optional
 	Image string `json:"image,omitempty"`
 
+	// RuntimeClassName optionally overrides the Kubernetes RuntimeClass for warm Pods,
+	// evaluated against cluster-wide RuntimeDefinition policies.
+	// +optional
+	RuntimeClassName *string `json:"runtimeClassName,omitempty"`
+
 	// Fidelity optionally overrides rendering quality (Fast or High).
 	// +optional
 	Fidelity DeviceFidelity `json:"fidelity,omitempty"`
@@ -58,13 +66,10 @@ type DeviceWarmPoolSpec struct {
 	// +optional
 	Storage *DeviceStorageSpec `json:"storage,omitempty"`
 
-	// NodeSelector merges with DeviceDefinition nodeSelector entries.
+	// Pod describes Pod-level security and scheduling overlays (hostUsers,
+	// nodeSelector, affinity, tolerations) applied on top of DeviceDefinition defaults.
 	// +optional
-	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
-
-	// Tolerations appends to DeviceDefinition tolerations.
-	// +optional
-	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+	Pod *runtimedef.PodRequirements `json:"pod,omitempty"`
 
 	// ServiceAccountName selects the ServiceAccount for warm Pods.
 	// +optional
@@ -108,10 +113,10 @@ type DeviceWarmPoolStatus struct {
 // DeviceWarmPool maintains pre-booted, paused Device Pods for sub-second claim and resume.
 type DeviceWarmPool struct {
 	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
+	metav1.ObjectMeta `json:"metadata,omitzero"`
 
-	Spec   DeviceWarmPoolSpec   `json:"spec,omitempty"`
-	Status DeviceWarmPoolStatus `json:"status,omitempty"`
+	Spec   DeviceWarmPoolSpec   `json:"spec"`
+	Status DeviceWarmPoolStatus `json:"status,omitzero"`
 }
 
 // +kubebuilder:object:root=true
@@ -122,4 +127,12 @@ type DeviceWarmPoolList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 
 	Items []DeviceWarmPool `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(func(s *runtime.Scheme) error {
+		s.AddKnownTypes(SchemeGroupVersion, &DeviceWarmPool{}, &DeviceWarmPoolList{})
+
+		return nil
+	})
 }

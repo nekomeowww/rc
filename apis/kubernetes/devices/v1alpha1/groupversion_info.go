@@ -37,15 +37,6 @@ var (
 
 	// SchemeBuilder is used to add go types to the GroupVersionKind scheme.
 	SchemeBuilder = runtime.NewSchemeBuilder(func(scheme *runtime.Scheme) error {
-		scheme.AddKnownTypes(
-			SchemeGroupVersion,
-			&DeviceDefinition{},
-			&DeviceDefinitionList{},
-			&Device{},
-			&DeviceList{},
-			&DeviceWarmPool{},
-			&DeviceWarmPoolList{},
-		)
 		metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 
 		return nil

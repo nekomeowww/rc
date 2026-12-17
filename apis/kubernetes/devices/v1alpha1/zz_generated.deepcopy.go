@@ -21,6 +21,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -379,19 +380,10 @@ func (in *DeviceRuntimeDefaults) DeepCopyInto(out *DeviceRuntimeDefaults) {
 		*out = new(v1.PersistentVolumeMode)
 		**out = **in
 	}
-	if in.NodeSelector != nil {
-		in, out := &in.NodeSelector, &out.NodeSelector
-		*out = make(map[string]string, len(*in))
-		for key, val := range *in {
-			(*out)[key] = val
-		}
-	}
-	if in.Tolerations != nil {
-		in, out := &in.Tolerations, &out.Tolerations
-		*out = make([]v1.Toleration, len(*in))
-		for i := range *in {
-			(*in)[i].DeepCopyInto(&(*out)[i])
-		}
+	if in.Pod != nil {
+		in, out := &in.Pod, &out.Pod
+		*out = new(runtimedef.PodRequirements)
+		(*in).DeepCopyInto(*out)
 	}
 	if in.Env != nil {
 		in, out := &in.Env, &out.Env
@@ -444,19 +436,10 @@ func (in *DeviceSpec) DeepCopyInto(out *DeviceSpec) {
 		*out = new(DeviceStorageSpec)
 		(*in).DeepCopyInto(*out)
 	}
-	if in.NodeSelector != nil {
-		in, out := &in.NodeSelector, &out.NodeSelector
-		*out = make(map[string]string, len(*in))
-		for key, val := range *in {
-			(*out)[key] = val
-		}
-	}
-	if in.Tolerations != nil {
-		in, out := &in.Tolerations, &out.Tolerations
-		*out = make([]v1.Toleration, len(*in))
-		for i := range *in {
-			(*in)[i].DeepCopyInto(&(*out)[i])
-		}
+	if in.Pod != nil {
+		in, out := &in.Pod, &out.Pod
+		*out = new(runtimedef.PodRequirements)
+		(*in).DeepCopyInto(*out)
 	}
 	if in.ImagePullSecrets != nil {
 		in, out := &in.ImagePullSecrets, &out.ImagePullSecrets
@@ -662,6 +645,11 @@ func (in *DeviceWarmPoolSpec) DeepCopyInto(out *DeviceWarmPoolSpec) {
 		*out = new(bool)
 		**out = **in
 	}
+	if in.RuntimeClassName != nil {
+		in, out := &in.RuntimeClassName, &out.RuntimeClassName
+		*out = new(string)
+		**out = **in
+	}
 	in.Resources.DeepCopyInto(&out.Resources)
 	if in.GPU != nil {
 		in, out := &in.GPU, &out.GPU
@@ -673,19 +661,10 @@ func (in *DeviceWarmPoolSpec) DeepCopyInto(out *DeviceWarmPoolSpec) {
 		*out = new(DeviceStorageSpec)
 		(*in).DeepCopyInto(*out)
 	}
-	if in.NodeSelector != nil {
-		in, out := &in.NodeSelector, &out.NodeSelector
-		*out = make(map[string]string, len(*in))
-		for key, val := range *in {
-			(*out)[key] = val
-		}
-	}
-	if in.Tolerations != nil {
-		in, out := &in.Tolerations, &out.Tolerations
-		*out = make([]v1.Toleration, len(*in))
-		for i := range *in {
-			(*in)[i].DeepCopyInto(&(*out)[i])
-		}
+	if in.Pod != nil {
+		in, out := &in.Pod, &out.Pod
+		*out = new(runtimedef.PodRequirements)
+		(*in).DeepCopyInto(*out)
 	}
 	if in.ImagePullSecrets != nil {
 		in, out := &in.ImagePullSecrets, &out.ImagePullSecrets

@@ -143,13 +143,18 @@ Configures S3/object-store archiving of suspended Workspace home PVCs (so node-l
 ## `gpu`
 
 <details>
-<summary><code>gpu</code> fields (3)</summary>
+<summary><code>gpu</code> fields (8)</summary>
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `resource` | `string` | `nvidia.com/gpu` | Extended resource name for `spec.gpu.count`. |
-| `memoryResource` | `string` | `nvidia.com/gpumem` | Extended resource name for `spec.gpu.memory` (MiB, rounded up). |
-| `coresResource` | `string` | `nvidia.com/gpucores` | Extended resource name for `spec.gpu.cores` (percentage). |
+| `mode` | `string` | `Extended` | GPU allocation mode: `Extended` (device plugin requests/limits) or `DRA` (Workspace-owned `resource.k8s.io/v1` `ResourceClaimTemplate`, with automatic CNCF CDI spec propagation for nested DinD when `docker.lazy: true`). |
+| `resource` | `string` | `nvidia.com/gpu` | Extended resource name for `spec.gpu.count` (used in `Extended` mode). |
+| `memoryResource` | `string` | `nvidia.com/gpumem` | Extended resource name for `spec.gpu.memory` in MiB, rounded up (used in `Extended` mode). |
+| `coresResource` | `string` | `nvidia.com/gpucores` | Extended resource name for `spec.gpu.cores` percentage (used in `Extended` mode). |
+| `dra.deviceClassName` | `string` | `""` | Default Kubernetes DRA `DeviceClass` name used when `mode: DRA` and `Workspace.spec.gpu.deviceClassName` is unset (required in `DRA` mode). |
+| `dra.driverType` | `string` | `HostDevice` | DRA GPU passthrough driver family: `HostDevice` (runc, Sysbox, gVisor nvproxy) or `VFIO` (Kata microVMs). Checked against the effective `RuntimeDefinition` GPU capability. |
+| `dra.memoryCapacityKey` | `string` | `memory` | DRA `CapacityRequirements` key populated from `Workspace.spec.gpu.memory`. |
+| `dra.coresCapacityKey` | `string` | `cores` | DRA `CapacityRequirements` key populated from `Workspace.spec.gpu.cores`. |
 
 </details>
 
@@ -177,6 +182,16 @@ Declares resource-shaped cluster defaults applied when fields are omitted on a `
 ## `rollouts`
 
 Configure cohort-targeted and percentage-based progressive rollout flags (each with an optional `default` and ordered `rules[]` where the first matching rule wins) in [Progressive Rollouts](rollout.md).
+
+## `RuntimeDefinition` CRD (`configs.rc.ayaka.io/v1alpha1`)
+
+Cluster-wide RuntimeClass capabilities and Pod scheduling overlays live in the cluster-scoped `RuntimeDefinition` CRD rather than `rc-manager-config`, so platform operators can watch and manage per-runtime policies declaratively (or render them via `runtimeDefinitions` in the Helm chart).
+
+- **Built-in presets**: `sysbox-*` (unprivileged DinD, `hostUsers: false`, `Filesystem` volumes, `HostDevice` GPU), `kata-*` (privileged VM DinD, `Block`+`Filesystem`, `VFIO` GPU, `PodCertificate`-only SPIFFE), `gvisor`/`runsc*` (DinD disabled, `NVProxy` GPU), and default `runc` (in-place resize, LXCFS).
+- **Deterministic layering**: matching `RuntimeDefinition` CRs apply in ascending `(spec.priority, metadata.name)` order; setting any `oneof` capability union replaces that union atomically.
+- **CEL matching**: `spec.match.when` evaluates against `name`, `uid`, `runtimeClass`, `labels`, `annotations`, `env`, `hasGPU`, `hasResourceClaims`, and `workspace` (including `workspace.namespace`).
+
+See [`config/samples/configs_v1alpha1_runtimedefinition.yaml`](../../../config/samples/configs_v1alpha1_runtimedefinition.yaml) and [Runtime Profiles & DRA GPU Design](../../design/runtime-profiles-and-dra-gpu.md).
 
 ---
 

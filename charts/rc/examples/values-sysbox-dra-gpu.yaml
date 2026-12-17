@@ -1,0 +1,60 @@
+# Example Helm values for Kubernetes >= 1.35 clusters combining:
+#   - Sysbox (sysbox-runc) unprivileged Docker-in-Docker (hostUsers: false)
+#   - Kubernetes DRA (resource.k8s.io/v1) GPUs with automatic nested DinD CDI
+#   - A cluster-scoped RuntimeDefinition overlay routing GPU workloads to GPU nodes
+#
+# Install / upgrade:
+#   helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
+#     --namespace rc-system --create-namespace \
+#     -f charts/rc/examples/values-sysbox-dra-gpu.yaml
+
+managerConfig:
+  config:
+    runtime:
+      podLevelResources: true
+    docker:
+      # lazy: true is required for automatic CNCF CDI spec generation
+      # (/etc/cdi/nvidia.yaml) inside the DinD sidecar.
+      dindImage: docker:29-dind
+      storageVolumeMode: filesystem
+      defaultStorage: 20Gi
+      lazy: true
+    gpu:
+      mode: DRA
+      dra:
+        # Replace with the DeviceClass published by your DRA GPU driver
+        # (for example nvidia.com/gpu or hami-core-gpu.project-hami.io).
+        deviceClassName: gpu.example.com
+        driverType: HostDevice
+        memoryCapacityKey: memory
+        coresCapacityKey: cores
+    defaults:
+      workspace:
+        runtimeClassName: sysbox-runc
+        docker:
+          enabled: true
+        storage:
+          storageClassName: standard
+          volumeMode: Filesystem
+
+runtimeDefinitions:
+  - name: sysbox-gpu-nodes
+    spec:
+      priority: 50
+      match:
+        runtimeClasses:
+          - "sysbox-*"
+        when: "hasGPU || hasResourceClaims"
+      pod:
+        nodeSelector:
+          accelerator: nvidia-gpu
+      capabilities:
+        docker:
+          unprivileged: {}
+        resources:
+          gpu:
+            hostDevice: {}
+        storage:
+          volume:
+            modes:
+              - Filesystem

@@ -21,11 +21,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/nekomeowww/xo"
-	"sigs.k8s.io/yaml"
+
+	"github.com/nekomeowww/rc/pkg/utils/yamlx"
 )
 
 const (
@@ -99,27 +99,19 @@ type StaticClient struct {
 // RunnersFile renders the daemon's runners file. Entries are sorted by name,
 // so an unchanged set renders the same bytes.
 func RunnersFile(runners []StaticRunner) ([]byte, error) {
-	return renderSorted("runners", runners, func(runner StaticRunner) string { return runner.Name })
+	data, err := yamlx.MarshalSorted("runners", runners, func(runner StaticRunner) string { return runner.Name })
+	if err != nil {
+		return nil, fmt.Errorf("render needy runners file: %w", err)
+	}
+
+	return data, nil
 }
 
 // ClientsFile renders the daemon's clients file, sorted like RunnersFile.
 func ClientsFile(clients []StaticClient) ([]byte, error) {
-	return renderSorted("clients", clients, func(client StaticClient) string { return client.Name })
-}
-
-func renderSorted[T any](key string, entries []T, name func(T) string) ([]byte, error) {
-	sorted := slices.Clone(entries)
-	slices.SortFunc(sorted, func(a, b T) int {
-		return strings.Compare(name(a), name(b))
-	})
-
-	if sorted == nil {
-		sorted = []T{}
-	}
-
-	data, err := yaml.Marshal(map[string][]T{key: sorted})
+	data, err := yamlx.MarshalSorted("clients", clients, func(client StaticClient) string { return client.Name })
 	if err != nil {
-		return nil, fmt.Errorf("render needy %s file: %w", key, err)
+		return nil, fmt.Errorf("render needy clients file: %w", err)
 	}
 
 	return data, nil

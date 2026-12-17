@@ -412,19 +412,21 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		},
 		{
 			Name: "workspaces-actor",
-			Setup: (&needycontroller.ActorReconciler{
-				Client:        mgr.GetClient(),
-				Scheme:        mgr.GetScheme(),
-				ManagerConfig: cfgRuntime.store,
-			}).SetupWithManager,
+			Setup: needycontroller.NewActorReconciler(
+				mgr.GetClient(),
+				mgr.GetScheme(),
+				needycontroller.Config{},
+				needycontroller.WithActorManagerConfig(cfgRuntime.store),
+			).SetupWithManager,
 		},
 		{
 			Name: "workspaces-needy",
-			Setup: (&needycontroller.Reconciler{
-				Client:        mgr.GetClient(),
-				Scheme:        mgr.GetScheme(),
-				ManagerConfig: cfgRuntime.store,
-			}).SetupWithManager,
+			Setup: needycontroller.NewReconciler(
+				mgr.GetClient(),
+				mgr.GetScheme(),
+				needycontroller.Config{},
+				needycontroller.WithManagerConfig(cfgRuntime.store),
+			).SetupWithManager,
 		},
 	}
 

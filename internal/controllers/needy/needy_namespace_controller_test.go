@@ -38,6 +38,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/needypod"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
@@ -45,6 +46,7 @@ type needyHarness struct {
 	t          *testing.T
 	client     client.Client
 	reconciler *Reconciler
+	now        time.Time
 }
 
 func newNeedyHarness(t *testing.T, config Config, objects ...client.Object) *needyHarness {
@@ -54,19 +56,21 @@ func newNeedyHarness(t *testing.T, config Config, objects ...client.Object) *nee
 	harness := &needyHarness{
 		t:      t,
 		client: kube,
+		now:    time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC),
 	}
-	harness.reconciler = &Reconciler{
-		Client: kube,
-		Scheme: scheme,
-		Config: config,
-	}
+	harness.reconciler = NewReconciler(
+		kube,
+		scheme,
+		config,
+		WithClock(func() time.Time { return harness.now }),
+	)
 
 	return harness
 }
 
 func (harness *needyHarness) reconcile() reconcile.Result {
 	harness.t.Helper()
-	result, err := harness.reconciler.Reconcile(context.Background(), reconcile.Request{Namespace: testNamespace, Name: needyDaemonName})
+	result, err := harness.reconciler.Reconcile(context.Background(), reconcile.Request{Namespace: testNamespace, Name: needypod.DaemonName})
 	require.NoError(harness.t, err)
 
 	return result
@@ -84,8 +88,8 @@ func TestNeedyDoesNothingInANamespaceWithoutNeedy(t *testing.T) {
 	harness := newNeedyHarness(t, needyTestConfig(), plain)
 	harness.reconcile()
 
-	assert.True(t, apierrors.IsNotFound(harness.get(needyDaemonName, &appsv1.Deployment{})))
-	assert.True(t, apierrors.IsNotFound(harness.get(needyFilesSecretName, &corev1.Secret{})))
+	assert.True(t, apierrors.IsNotFound(harness.get(needypod.DaemonName, &appsv1.Deployment{})))
+	assert.True(t, apierrors.IsNotFound(harness.get(needypod.FilesSecretName, &corev1.Secret{})))
 }
 
 func TestNeedyRunsADaemonForAnExecutorWorkspace(t *testing.T) {
@@ -99,19 +103,19 @@ func TestNeedyRunsADaemonForAnExecutorWorkspace(t *testing.T) {
 	var credential corev1.Secret
 
 	require.NoError(t, harness.get(testExecutorName+"-needy-runner", &credential))
-	value := string(credential.Data[CredentialKey])
+	value := string(credential.Data[needypod.CredentialKey])
 	assert.True(t, needy.IsSecret(value))
 	assert.Equal(t, testExecutorName, credential.OwnerReferences[0].Name)
 
 	var runners corev1.Secret
 
-	require.NoError(t, harness.get(needyFilesSecretName, &runners))
+	require.NoError(t, harness.get(needypod.FilesSecretName, &runners))
 
 	var file struct {
 		Runners []needy.StaticRunner `json:"runners"`
 	}
 
-	require.NoError(t, yaml.Unmarshal(runners.Data[needyRunnersFileKey], &file))
+	require.NoError(t, yaml.Unmarshal(runners.Data[needypod.RunnersFileKey], &file))
 	assert.Equal(t, []needy.StaticRunner{
 		{
 			Name:           "ws-" + testExecutorName,
@@ -126,7 +130,7 @@ func TestNeedyRunsADaemonForAnExecutorWorkspace(t *testing.T) {
 
 	var deployment appsv1.Deployment
 
-	require.NoError(t, harness.get(needyDaemonName, &deployment))
+	require.NoError(t, harness.get(needypod.DaemonName, &deployment))
 	assert.Equal(t, int32(1), *deployment.Spec.Replicas)
 	assert.Equal(t, appsv1.RecreateDeploymentStrategyType, deployment.Spec.Strategy.Type)
 	spec := deployment.Spec.Template.Spec
@@ -138,22 +142,22 @@ func TestNeedyRunsADaemonForAnExecutorWorkspace(t *testing.T) {
 
 	probe := spec.Containers[0].ReadinessProbe
 	require.NotNil(t, probe.Exec, "the daemon's NetworkPolicy must not refuse its own readiness probe")
-	assert.Equal(t, needy.DaemonCheckCommand(), probe.Exec.Command)
+	assert.Equal(t, needy.NewCLI().DaemonCheck().Args(), probe.Exec.Command)
 	assert.Contains(t, command, "--runners-file /etc/needy/files/runners.yaml")
 	assert.Contains(t, command, "--clients-file /etc/needy/files/clients.yaml")
 
 	filesVolume := spec.Volumes[slices.IndexFunc(spec.Volumes, func(volume corev1.Volume) bool {
-		return volume.Name == needyFilesVolume
+		return volume.Name == needypod.FilesVolume
 	})]
-	assert.Equal(t, needyFilesSecretName, filesVolume.Secret.SecretName)
+	assert.Equal(t, needypod.FilesSecretName, filesVolume.Secret.SecretName)
 	assert.Empty(t, filesVolume.Secret.Items)
-	require.NoError(t, harness.get(needyDaemonName, &corev1.Service{}))
+	require.NoError(t, harness.get(needypod.DaemonName, &corev1.Service{}))
 
 	// The credential is stable across reconciles, and a prefixed credential
 	// from before plain secrets is replaced.
 	harness.reconcile()
 	require.NoError(t, harness.get(testExecutorName+"-needy-runner", &credential))
-	assert.Equal(t, value, string(credential.Data[CredentialKey]))
+	assert.Equal(t, value, string(credential.Data[needypod.CredentialKey]))
 }
 
 func TestNeedyPlacesTheDaemonOnKVMAndKeepsItsState(t *testing.T) {
@@ -168,27 +172,27 @@ func TestNeedyPlacesTheDaemonOnKVMAndKeepsItsState(t *testing.T) {
 
 	var claim corev1.PersistentVolumeClaim
 
-	require.NoError(t, harness.get(needyStateClaimName, &claim))
+	require.NoError(t, harness.get(needypod.StateClaimName, &claim))
 	assert.Equal(t, "fast", *claim.Spec.StorageClassName)
 
 	var deployment appsv1.Deployment
 
-	require.NoError(t, harness.get(needyDaemonName, &deployment))
+	require.NoError(t, harness.get(needypod.DaemonName, &deployment))
 	spec := deployment.Spec.Template.Spec
-	assert.Equal(t, needyStateClaimName, spec.Volumes[0].PersistentVolumeClaim.ClaimName)
+	assert.Equal(t, needypod.StateClaimName, spec.Volumes[0].PersistentVolumeClaim.ClaimName)
 	assert.Contains(t, spec.Containers[0].VolumeMounts, corev1.VolumeMount{
-		Name:      needyStateVolume,
-		MountPath: needyDataDirectory + "/files",
+		Name:      needypod.StateVolume,
+		MountPath: needypod.DataDirectory + "/files",
 		SubPath:   "data-files",
 	})
 	assert.Contains(t, spec.Containers[0].VolumeMounts, corev1.VolumeMount{
-		Name:      needyStateVolume,
-		MountPath: needyDataDirectory + "/sync",
+		Name:      needypod.StateVolume,
+		MountPath: needypod.DataDirectory + "/sync",
 		SubPath:   "data-sync",
 	})
 	assert.Contains(t, spec.Containers[0].VolumeMounts, corev1.VolumeMount{
-		Name:      needyStateVolume,
-		MountPath: needyDataDirectory + "/conflicts",
+		Name:      needypod.StateVolume,
+		MountPath: needypod.DataDirectory + "/conflicts",
 		SubPath:   "data-conflicts",
 	})
 	assert.Equal(t, map[string]string{testKVMResource: testTrueValue}, spec.NodeSelector)
@@ -205,32 +209,32 @@ func TestNeedyProvisionsTheManagerAsAStaticClient(t *testing.T) {
 
 	var token corev1.Secret
 
-	require.NoError(t, harness.get(needyClientSecretName, &token))
-	value := string(token.Data[needyClientTokenKey])
+	require.NoError(t, harness.get(needypod.ClientSecretName, &token))
+	value := string(token.Data[needypod.ClientTokenKey])
 	assert.True(t, needy.IsSecret(value))
 
 	var files corev1.Secret
 
-	require.NoError(t, harness.get(needyFilesSecretName, &files))
+	require.NoError(t, harness.get(needypod.FilesSecretName, &files))
 
 	var clients struct {
 		Clients []needy.StaticClient `json:"clients"`
 	}
 
-	require.NoError(t, yaml.Unmarshal(files.Data[needyClientsFileKey], &clients))
+	require.NoError(t, yaml.Unmarshal(files.Data[needypod.ClientsFileKey], &clients))
 	assert.Equal(t, []needy.StaticClient{
 		{
-			Name:      needyControllerClientName,
+			Name:      needypod.ControllerClientName,
 			Access:    needy.AccessAdmin,
 			TokenHash: needy.Hash(value),
 		},
 	}, clients.Clients)
-	assert.NotContains(t, string(files.Data[needyClientsFileKey]), value, "the daemon's Secret holds only the hash")
+	assert.NotContains(t, string(files.Data[needypod.ClientsFileKey]), value, "the daemon's Secret holds only the hash")
 
 	// The token is stable across reconciles.
 	harness.reconcile()
-	require.NoError(t, harness.get(needyClientSecretName, &token))
-	assert.Equal(t, value, string(token.Data[needyClientTokenKey]))
+	require.NoError(t, harness.get(needypod.ClientSecretName, &token))
+	assert.Equal(t, value, string(token.Data[needypod.ClientTokenKey]))
 }
 
 func TestNeedyScalesTheDaemonToZeroWhenUnused(t *testing.T) {
@@ -248,57 +252,54 @@ func TestNeedyScalesTheDaemonToZeroWhenUnused(t *testing.T) {
 
 	var deployment appsv1.Deployment
 
-	require.NoError(t, harness.get(needyDaemonName, &deployment))
+	require.NoError(t, harness.get(needypod.DaemonName, &deployment))
 	assert.Equal(t, int32(0), *deployment.Spec.Replicas)
 
 	// A live Actor needs the daemon.
 	require.NoError(t, harness.client.Create(context.Background(), testActor()))
 	harness.reconcile()
-	require.NoError(t, harness.get(needyDaemonName, &deployment))
+	require.NoError(t, harness.get(needypod.DaemonName, &deployment))
 	assert.Equal(t, int32(1), *deployment.Spec.Replicas)
 
 	// An ended Actor keeps it until its credential is revoked, then for a
 	// grace in which its run can still be read.
-	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
-	harness.reconciler.Now = func() time.Time { return now }
-
 	var actor workspacesv1alpha1.Actor
 
 	require.NoError(t, harness.get(testActorName, &actor))
 
-	completed := metav1.NewTime(now)
+	completed := metav1.NewTime(harness.now)
 	actor.Status.Phase = workspacesv1alpha1.ActorPhaseSucceeded
 	actor.Status.RunnerName = testActorRunner
 	actor.Status.CompletedAt = &completed
 	require.NoError(t, harness.client.Update(context.Background(), &actor))
 	harness.reconcile()
-	require.NoError(t, harness.get(needyDaemonName, &deployment))
+	require.NoError(t, harness.get(needypod.DaemonName, &deployment))
 	assert.Equal(t, int32(1), *deployment.Spec.Replicas, "the credential is not revoked yet")
 
 	require.NoError(t, harness.get(testActorName, &actor))
 	actor.Annotations = map[string]string{actorCredentialRevokedAnnotation: testTrueValue}
 	require.NoError(t, harness.client.Update(context.Background(), &actor))
 	result := harness.reconcile()
-	require.NoError(t, harness.get(needyDaemonName, &deployment))
+	require.NoError(t, harness.get(needypod.DaemonName, &deployment))
 	assert.Equal(t, int32(1), *deployment.Spec.Replicas, "the run can still be read")
 	assert.Equal(t, needyDaemonGrace+time.Second, result.RequeueAfter)
 
-	now = now.Add(needyDaemonGrace)
+	harness.now = harness.now.Add(needyDaemonGrace)
 
 	harness.reconcile()
-	require.NoError(t, harness.get(needyDaemonName, &deployment))
+	require.NoError(t, harness.get(needypod.DaemonName, &deployment))
 	assert.Equal(t, int32(0), *deployment.Spec.Replicas)
 }
 
 func TestNeedyRunnerNamesAreDNSLabels(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, "ws-"+testExecutorName, WorkspaceRunnerName(testExecutorName))
-	long := WorkspaceRunnerName(strings.Repeat("a", 80))
+	assert.Equal(t, "ws-"+testExecutorName, needypod.WorkspaceRunnerName(testExecutorName))
+	long := needypod.WorkspaceRunnerName(strings.Repeat("a", 80))
 	assert.Len(t, long, validation.DNS1123LabelMaxLength)
 	assert.Empty(t, validation.IsDNS1123Label(long))
-	assert.Equal(t, long, WorkspaceRunnerName(strings.Repeat("a", 80)), "the name is stable")
-	assert.NotEqual(t, long, WorkspaceRunnerName(strings.Repeat("a", 79)))
+	assert.Equal(t, long, needypod.WorkspaceRunnerName(strings.Repeat("a", 80)), "the name is stable")
+	assert.NotEqual(t, long, needypod.WorkspaceRunnerName(strings.Repeat("a", 79)))
 }
 
 func TestNeedyReplacesPrefixedSecrets(t *testing.T) {
@@ -306,16 +307,16 @@ func TestNeedyReplacesPrefixedSecrets(t *testing.T) {
 
 	prefixed := "needy-runner.ws-" + testExecutorName + "." + strings.Repeat("a", 64)
 	old := &corev1.Secret{
-		Name: ExecutorSecretName(testExecutorName), Namespace: testNamespace,
-		Data: map[string][]byte{CredentialKey: []byte(prefixed)},
+		Name: needypod.ExecutorSecretName(testExecutorName), Namespace: testNamespace,
+		Data: map[string][]byte{needypod.CredentialKey: []byte(prefixed)},
 	}
 	harness := newNeedyHarness(t, needyTestConfig(), executorWorkspace(), old)
 	harness.reconcile()
 
 	var credential corev1.Secret
 
-	require.NoError(t, harness.get(ExecutorSecretName(testExecutorName), &credential))
-	value := string(credential.Data[CredentialKey])
+	require.NoError(t, harness.get(needypod.ExecutorSecretName(testExecutorName), &credential))
+	value := string(credential.Data[needypod.CredentialKey])
 	assert.NotEqual(t, prefixed, value)
 	assert.True(t, needy.IsSecret(value))
 }
@@ -323,10 +324,10 @@ func TestNeedyReplacesPrefixedSecrets(t *testing.T) {
 func TestNeedyPodSecurityContextSetsFSGroupChangePolicy(t *testing.T) {
 	t.Parallel()
 
-	sc := needyPodSecurityContext(needyTestConfig(), false)
+	sc := needypod.PodSecurityContext()
 	require.NotNil(t, sc.FSGroup)
 	require.NotNil(t, sc.FSGroupChangePolicy)
-	assert.Equal(t, needyDaemonUser, *sc.FSGroup)
+	assert.Equal(t, needypod.DaemonUser, *sc.FSGroup)
 	assert.Equal(t, corev1.FSGroupChangeOnRootMismatch, *sc.FSGroupChangePolicy)
 }
 
@@ -339,10 +340,10 @@ func TestNeedyManagerConfig(t *testing.T) {
 	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte("needy:\n  image: example.com/needy:1\n  kvmResource: example.com/kvm\n"), "1")
 	require.NoError(t, err)
 	harness := newNeedyHarness(t, Config{}, executorWorkspace())
-	harness.reconciler.ManagerConfig = store
+	harness.reconciler.managerConfig = store
 	harness.reconcile()
 
 	var deployment appsv1.Deployment
-	require.NoError(t, harness.get(needyDaemonName, &deployment))
+	require.NoError(t, harness.get(needypod.DaemonName, &deployment))
 	assert.Equal(t, testNeedyImage, deployment.Spec.Template.Spec.Containers[0].Image)
 }

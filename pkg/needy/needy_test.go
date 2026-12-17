@@ -17,6 +17,7 @@ limitations under the License.
 package needy
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
@@ -30,6 +31,8 @@ import (
 const (
 	testWorkspaceRunner = "ws-dev"
 	testActorRunnerName = "actor-1"
+	testAPIKeyEnv       = "API_KEY"
+	testSecretValue     = "secret-val"
 )
 
 func TestComposeProfilePlacesEveryPart(t *testing.T) {
@@ -46,17 +49,18 @@ commands:
   - match: "**"
     to: ws
 `
-	composed, err := ComposeProfile(text, ProfileOptions{
-		ActorRunner: testActorRunnerName,
-		ActorEnv: map[string]string{
-			"API_KEY": "secret-val",
-		},
-		Executors: map[string]ExecutorBinding{
+	composed, err := NewProfileFromString(
+		text,
+		WithActorRunner(testActorRunnerName),
+		WithActorEnv(map[string]string{
+			testAPIKeyEnv: testSecretValue,
+		}),
+		WithExecutors(map[string]ExecutorBinding{
 			"ws":     {Runner: testWorkspaceRunner},
 			"build":  {Runner: "ws-build"},
 			"bridge": {Endpoint: "exec:nc 192.0.2.5 7788"},
-		},
-	})
+		}),
+	)
 	require.NoError(t, err)
 
 	decoded, err := profile.Decode([]byte(composed))
@@ -64,7 +68,7 @@ commands:
 	require.NotNil(t, decoded.Extends)
 	assert.Equal(t, "builtin:opencode", *decoded.Extends)
 	assert.Equal(t, &profile.RunnerSelector{Name: testActorRunnerName}, decoded.Actor.Runner)
-	assert.Equal(t, map[string]string{"API_KEY": "secret-val"}, decoded.Actor.Env)
+	assert.Equal(t, map[string]string{testAPIKeyEnv: testSecretValue}, decoded.Actor.Env)
 	require.NotNil(t, decoded.Actor.Workspace, "the profile's own settings are kept")
 
 	native := profile.ExecutorDriverNative
@@ -83,7 +87,7 @@ commands:
 func TestComposeProfileBuiltin(t *testing.T) {
 	t.Parallel()
 
-	composed, err := ComposeProfile(BuiltinProfile("codex"), ProfileOptions{ActorRunner: testActorRunnerName})
+	composed, err := NewProfileFromString(BuiltinProfile("codex"), WithActorRunner(testActorRunnerName))
 	require.NoError(t, err)
 
 	decoded, err := profile.Decode([]byte(composed))
@@ -91,6 +95,19 @@ func TestComposeProfileBuiltin(t *testing.T) {
 	assert.Equal(t, "builtin:codex", *decoded.Extends)
 	assert.Equal(t, &profile.RunnerSelector{Name: testActorRunnerName}, decoded.Actor.Runner)
 	assert.Empty(t, decoded.Executors)
+
+	withBinding, err := NewProfileFromString(
+		BuiltinProfile("codex"),
+		WithActorRunner(testActorRunnerName),
+		WithExecutors(map[string]ExecutorBinding{
+			"ws": {Runner: testWorkspaceRunner},
+		}),
+	)
+	require.NoError(t, err)
+
+	decodedWithBinding, err := profile.Decode([]byte(withBinding))
+	require.NoError(t, err)
+	assert.Equal(t, &profile.RunnerSelector{Name: testWorkspaceRunner}, decodedWithBinding.Executors["ws"].Runner)
 }
 
 func TestComposeProfileRefusesUnsafeProfiles(t *testing.T) {
@@ -137,15 +154,21 @@ func TestComposeProfileRefusesUnsafeProfiles(t *testing.T) {
 			text:    "actor: {",
 			message: "not valid",
 		},
+		"empty executor binding": {
+			text:     parent,
+			bindings: map[string]ExecutorBinding{"ws": {}},
+			message:  "neither runner nor endpoint",
+		},
 	}
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := ComposeProfile(test.text, ProfileOptions{
-				ActorRunner: testActorRunnerName,
-				Executors:   test.bindings,
-			})
+			_, err := NewProfileFromString(
+				test.text,
+				WithActorRunner(testActorRunnerName),
+				WithExecutors(test.bindings),
+			)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), test.message)
 		})
@@ -185,35 +208,138 @@ func TestMintedCredentials(t *testing.T) {
 func TestDaemonAndRunnerCommands(t *testing.T) {
 	t.Parallel()
 
-	daemon := DaemonServeCommand(DaemonServeOptions{
-		ControlListen:     "tcp://0.0.0.0:7400",
-		GatewayListen:     "tcp://0.0.0.0:7401",
-		RunnersFile:       "/files/runners.yaml",
-		ClientsFile:       "/files/clients.yaml",
-		GatewayBlockCIDRs: []string{"10.0.0.0/8"},
-	})
-	assert.Equal(t, "needy daemon serve --listen tcp://0.0.0.0:7400 --gateway-listen tcp://0.0.0.0:7401 "+
+	cli := NewCLI()
+
+	daemon := cli.DaemonServe(
+		WithDaemonListen("tcp://0.0.0.0:7400"),
+		WithDaemonGatewayListen("tcp://0.0.0.0:7401"),
+		WithDaemonRunnersFile("/files/runners.yaml"),
+		WithDaemonClientsFile("/files/clients.yaml"),
+		WithDaemonGatewayBlockCIDRs("10.0.0.0/8"),
+	)
+	assert.Equal(t, ImageExecutable+" daemon serve --listen tcp://0.0.0.0:7400 --gateway-listen tcp://0.0.0.0:7401 "+
 		"--runners-file /files/runners.yaml --clients-file /files/clients.yaml --disable-host-files "+
-		"--gateway-block-cidr 10.0.0.0/8", strings.Join(daemon, " "))
+		"--gateway-block-cidr 10.0.0.0/8", daemon.String())
 
-	actor := ActorRunnerCommand(ActorRunnerOptions{
-		Address:        "tcp://daemon:7400",
-		Gateway:        "tcp://daemon:7401",
-		CredentialFile: "/credential",
-		WorkDirectory:  "/vm",
-	})
-	assert.Equal(t, "needy runner serve --address tcp://daemon:7400 --credential-file /credential "+
-		"--roles actor --ephemeral --gateway tcp://daemon:7401 --work-dir /vm", strings.Join(actor, " "))
+	actor := cli.ActorRunner(
+		WithActorAddress("tcp://daemon:7400"),
+		WithActorGateway("tcp://daemon:7401"),
+		WithActorCredentialFile("/credential"),
+		WithActorWorkDir("/vm"),
+	)
+	assert.Equal(t, ImageExecutable+" runner serve --address tcp://daemon:7400 --credential-file /credential "+
+		"--roles actor --ephemeral --gateway tcp://daemon:7401 --work-dir /vm", actor.String())
 
-	executor := ExecutorRunnerCommand(ExecutorRunnerOptions{
-		Executable:         "/bin/needy",
-		Name:               "ws-dev",
-		Address:            "tcp://daemon:7400",
-		CredentialVariable: "CREDENTIAL",
-		ActivityHook:       "touch",
-	})
+	executor := NewCLI(WithExecutable("/bin/needy")).ExecutorRunner(
+		WithExecutorName("ws-dev"),
+		WithExecutorAddress("tcp://daemon:7400"),
+		WithExecutorCredentialEnv("CREDENTIAL"),
+		WithExecutorActivityHook("touch"),
+	)
 	assert.Equal(t, "/bin/needy runner serve --address tcp://daemon:7400 --name ws-dev --credential-env CREDENTIAL "+
-		"--roles executor --activity-hook touch", strings.Join(executor, " "))
+		"--roles executor --activity-hook touch", executor.String())
+
+	execCmd := executor.ToExecCommand(context.Background())
+	assert.Equal(t, executor.Args(), execCmd.Args)
+
+	check := cli.DaemonCheck()
+	assert.Equal(t, []string{ImageExecutable, "config", "context", "check", "local", "-q", "--timeout", "2s"}, check.Args())
+
+	var nilCmd *Command
+	assert.Nil(t, nilCmd.Args())
+	assert.Nil(t, NewCommand("").Args())
+
+	defaultCLI := NewCLI(WithExecutable(""))
+	assert.Equal(t, ImageExecutable, defaultCLI.DaemonCheck().Args()[0])
+
+	fullDaemon := cli.DaemonServe(
+		WithDaemonStateDir("/var/lib/needy"),
+		WithDaemonDataDir("/var/lib/needy-data"),
+		WithDaemonSocket("/run/needy/daemon.sock"),
+		WithDaemonListen("tcp://0.0.0.0:7400"),
+		WithDaemonGatewayListen("tcp://0.0.0.0:7401"),
+		WithDaemonRunnersFile("/files/runners.yaml"),
+		WithDaemonClientsFile("/files/clients.yaml"),
+		WithDaemonGatewayBlockCIDRs("10.0.0.0/8", "172.16.0.0/12"),
+	)
+	assert.Equal(t, []string{
+		ImageExecutable,
+		"daemon",
+		cliServe,
+		"--state-dir",
+		"/var/lib/needy",
+		"--data-dir",
+		"/var/lib/needy-data",
+		"--socket",
+		"/run/needy/daemon.sock",
+		"--listen",
+		"tcp://0.0.0.0:7400",
+		"--gateway-listen",
+		"tcp://0.0.0.0:7401",
+		"--runners-file",
+		"/files/runners.yaml",
+		"--clients-file",
+		"/files/clients.yaml",
+		"--disable-host-files",
+		"--gateway-block-cidr",
+		"10.0.0.0/8",
+		"--gateway-block-cidr",
+		"172.16.0.0/12",
+	}, fullDaemon.Args())
+
+	actorWithProxy := cli.ActorRunner(
+		WithActorAddress("tcp://daemon:7400"),
+		WithActorGateway("tcp://daemon:7401"),
+		WithActorCredentialFile("/credential"),
+		WithActorWorkDir("/vm"),
+		WithActorUpstream("socks5h://203.0.113.10:1080"),
+		WithActorUpstreamCredentialsFile("/etc/needy/proxy/credentials"),
+	)
+	assert.Equal(t, []string{
+		ImageExecutable,
+		cliRunner,
+		cliServe,
+		cliAddress,
+		"tcp://daemon:7400",
+		"--credential-file",
+		"/credential",
+		cliRoles,
+		"actor",
+		"--ephemeral",
+		"--gateway",
+		"tcp://daemon:7401",
+		"--work-dir",
+		"/vm",
+		"--gateway-upstream",
+		"socks5h://203.0.113.10:1080",
+		"--gateway-upstream-credentials-file",
+		"/etc/needy/proxy/credentials",
+	}, actorWithProxy.Args())
+
+	executorWithFileAndWorkDir := cli.ExecutorRunner(
+		WithExecutorName("ws-dev"),
+		WithExecutorAddress("tcp://daemon:7400"),
+		WithExecutorCredentialFile("/etc/needy/credential"),
+		WithExecutorWorkDir("/workspace"),
+	)
+	assert.Equal(t, []string{
+		ImageExecutable,
+		cliRunner,
+		cliServe,
+		cliAddress,
+		"tcp://daemon:7400",
+		"--name",
+		"ws-dev",
+		"--credential-file",
+		"/etc/needy/credential",
+		cliRoles,
+		"executor",
+		"--work-dir",
+		"/workspace",
+	}, executorWithFileAndWorkDir.Args())
+
+	dialCmd := BridgeDialCommand("192.0.2.5", 7788)
+	assert.Equal(t, []string{"node", "-e", BridgeDialScript, "192.0.2.5", "7788"}, dialCmd.Args())
 }
 
 func TestStaticClients(t *testing.T) {
@@ -224,13 +350,26 @@ func TestStaticClients(t *testing.T) {
 
 	data, err := ClientsFile([]StaticClient{
 		{
+			Name:      "rc-runs",
+			Access:    AccessRuns,
+			TokenHash: Hash(token),
+		},
+		{
 			Name:      "rc-controller",
 			Access:    AccessAdmin,
 			TokenHash: Hash(token),
 		},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "clients:\n- access: admin\n  name: rc-controller\n  token_hash: "+Hash(token)+"\n", string(data))
+	assert.Equal(t,
+		"clients:\n- access: admin\n  name: rc-controller\n  token_hash: "+Hash(token)+"\n"+
+			"- access: runs\n  name: rc-runs\n  token_hash: "+Hash(token)+"\n",
+		string(data),
+	)
+
+	empty, err := ClientsFile(nil)
+	require.NoError(t, err)
+	assert.Equal(t, "clients: []\n", string(empty))
 }
 
 func TestRunnersFileIsSorted(t *testing.T) {

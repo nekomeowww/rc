@@ -38,14 +38,49 @@ type ExecutorBinding struct {
 	Endpoint string
 }
 
-// ProfileOptions holds what rc injects into a profile when placing a run.
-type ProfileOptions struct {
-	ActorRunner string
-	ActorEnv    map[string]string
-	Executors   map[string]ExecutorBinding
+type profileConfig struct {
+	actorRunner string
+	actorEnv    map[string]string
+	executors   map[string]ExecutorBinding
 }
 
-// ComposeProfile places a profile: it sets the actor's runner, merges any
+// ProfileOption configures what rc injects into a profile when placing a run.
+type ProfileOption func(*profileConfig)
+
+// WithActorRunner sets the runner name placed on actor.runner.
+func WithActorRunner(name string) ProfileOption {
+	return func(cfg *profileConfig) {
+		cfg.actorRunner = name
+	}
+}
+
+// WithActorEnv merges resolved actor environment variables into actor.env.
+func WithActorEnv(env map[string]string) ProfileOption {
+	return func(cfg *profileConfig) {
+		cfg.actorEnv = env
+	}
+}
+
+// WithExecutors binds named profile executors to runners or endpoints.
+func WithExecutors(executors map[string]ExecutorBinding) ProfileOption {
+	return func(cfg *profileConfig) {
+		cfg.executors = executors
+	}
+}
+
+func applyProfileOptions(opts []ProfileOption) profileConfig {
+	var cfg profileConfig
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	return cfg
+}
+
+// NewProfileFromString places a profile: it sets the actor's runner, merges any
 // resolved actor environment variables, and binds every executor to either a
 // runner or an endpoint. It adds a native executor for a runner binding that
 // the profile does not name. needy validates the rest when the run is created.
@@ -55,10 +90,28 @@ type ProfileOptions struct {
 // every executor that it names must be bound. actor.network.services is
 // refused too: its URLs bypass the gateway's egress policy and reach whatever
 // the daemon can.
-func ComposeProfile(text string, options ProfileOptions) (string, error) {
+func NewProfileFromString(baseYAML string, opts ...ProfileOption) (string, error) {
+	cfg := applyProfileOptions(opts)
+
+	decoded, err := preparePlacementProfile(baseYAML, cfg)
+	if err != nil {
+		return "", err
+	}
+
+	mergeActorEnv(decoded, cfg.actorEnv)
+
+	data, err := decoded.Encode()
+	if err != nil {
+		return "", fmt.Errorf("render profile: %w", err)
+	}
+
+	return string(data), nil
+}
+
+func preparePlacementProfile(text string, cfg profileConfig) (*profile.Profile, error) {
 	decoded, err := profile.Decode([]byte(text))
 	if err != nil {
-		return "", fmt.Errorf("profile is not valid: %w", err)
+		return nil, fmt.Errorf("profile is not valid: %w", err)
 	}
 
 	if decoded.Actor == nil {
@@ -66,42 +119,35 @@ func ComposeProfile(text string, options ProfileOptions) (string, error) {
 	}
 
 	if decoded.Actor.Runner != nil {
-		return "", errors.New("profile sets actor.runner; rc chooses the actor runner")
+		return nil, errors.New("profile sets actor.runner; rc chooses the actor runner")
 	}
 
 	if decoded.Actor.Network != nil && len(decoded.Actor.Network.Services) > 0 {
-		return "", errors.New("profile sets actor.network.services, which bypasses the gateway's egress policy")
+		return nil, errors.New("profile sets actor.network.services, which bypasses the gateway's egress policy")
 	}
 
-	decoded.Actor.Runner = &profile.RunnerSelector{Name: options.ActorRunner}
-
-	if len(options.ActorEnv) > 0 {
-		if decoded.Actor.Env == nil {
-			decoded.Actor.Env = make(map[string]string, len(options.ActorEnv))
-		}
-
-		maps.Copy(decoded.Actor.Env, options.ActorEnv)
-	}
+	decoded.Actor.Runner = &profile.RunnerSelector{Name: cfg.actorRunner}
 
 	for _, name := range slices.Sorted(maps.Keys(decoded.Executors)) {
 		if decoded.Executors[name].Runner != nil {
-			return "", fmt.Errorf("profile executor %s sets runner; rc chooses executor runners", name)
+			return nil, fmt.Errorf("profile executor %s sets runner; rc chooses executor runners", name)
 		}
 
 		if decoded.Executors[name].Endpoint != nil {
-			return "", fmt.Errorf("profile executor %s sets endpoint; rc chooses executor endpoints", name)
+			return nil, fmt.Errorf("profile executor %s sets endpoint; rc chooses executor endpoints", name)
 		}
 
-		if _, bound := options.Executors[name]; !bound {
-			return "", fmt.Errorf("profile executor %s is not bound to a Workspace or endpoint", name)
+		if _, bound := cfg.executors[name]; !bound {
+			return nil, fmt.Errorf("profile executor %s is not bound to a Workspace or endpoint", name)
 		}
 	}
 
-	if decoded.Executors == nil && len(options.Executors) > 0 {
-		decoded.Executors = make(map[string]profile.Executor, len(options.Executors))
+	if decoded.Executors == nil && len(cfg.executors) > 0 {
+		decoded.Executors = make(map[string]profile.Executor, len(cfg.executors))
 	}
 
-	for name, binding := range options.Executors {
+	for _, name := range slices.Sorted(maps.Keys(cfg.executors)) {
+		binding := cfg.executors[name]
 		executor, named := decoded.Executors[name]
 
 		switch {
@@ -117,16 +163,69 @@ func ComposeProfile(text string, options ProfileOptions) (string, error) {
 
 			executor.Runner = &profile.RunnerSelector{Name: binding.Runner}
 		default:
-			return "", fmt.Errorf("executor binding %s has neither runner nor endpoint", name)
+			return nil, fmt.Errorf("executor binding %s has neither runner nor endpoint", name)
 		}
 
 		decoded.Executors[name] = executor
 	}
 
-	data, err := decoded.Encode()
-	if err != nil {
-		return "", fmt.Errorf("render profile: %w", err)
+	return decoded, nil
+}
+
+func mergeActorEnv(decoded *profile.Profile, actorEnv map[string]string) {
+	if len(actorEnv) == 0 {
+		return
 	}
 
-	return string(data), nil
+	if decoded.Actor.Env == nil {
+		decoded.Actor.Env = make(map[string]string, len(actorEnv))
+	}
+
+	maps.Copy(decoded.Actor.Env, actorEnv)
+}
+
+// LaunchProfiles holds the two rendered profiles needed to validate and launch
+// a run: RunYAML carries resolved actor environment variables (which may
+// include secrets), while PlacementYAML strips ActorEnv so CheckPlacement
+// never sends secret values over the check RPC.
+type LaunchProfiles struct {
+	RunYAML       string
+	PlacementYAML string
+}
+
+// NewLaunchProfilesFromString composes both the full run profile (with
+// ActorEnv) and the secret-free placement profile (without ActorEnv). ActorEnv
+// is stripped from PlacementYAML so CheckPlacement validates placement without
+// exposing resolved environment secrets.
+func NewLaunchProfilesFromString(baseYAML string, opts ...ProfileOption) (*LaunchProfiles, error) {
+	cfg := applyProfileOptions(opts)
+
+	decoded, err := preparePlacementProfile(baseYAML, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	placementBytes, err := decoded.Encode()
+	if err != nil {
+		return nil, fmt.Errorf("render placement profile: %w", err)
+	}
+
+	placementYAML := string(placementBytes)
+	runYAML := placementYAML
+
+	if len(cfg.actorEnv) > 0 {
+		mergeActorEnv(decoded, cfg.actorEnv)
+
+		runBytes, err := decoded.Encode()
+		if err != nil {
+			return nil, fmt.Errorf("render run profile: %w", err)
+		}
+
+		runYAML = string(runBytes)
+	}
+
+	return &LaunchProfiles{
+		RunYAML:       runYAML,
+		PlacementYAML: placementYAML,
+	}, nil
 }

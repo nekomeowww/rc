@@ -113,7 +113,12 @@ func TestActorExecutorLifecycle(t *testing.T) {
 	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte("needy:\n  image: registry.example.com/needy:1\n  kvmResource: example.com/kvm\n"), "1")
 	require.NoError(t, err)
 
-	namespace := &needycontroller.Reconciler{Client: kube, Scheme: scheme, ManagerConfig: store}
+	namespace := needycontroller.NewReconciler(
+		kube,
+		scheme,
+		needycontroller.Config{},
+		needycontroller.WithManagerConfig(store),
+	)
 	_, err = namespace.Reconcile(ctx, reconcile.Request{Namespace: workspace.Namespace, Name: "needy-daemon"})
 	require.NoError(t, err)
 
@@ -143,7 +148,15 @@ func TestActorExecutorLifecycle(t *testing.T) {
 	require.NoError(t, kube.Update(ctx, workspace))
 
 	daemon := &executorDaemon{}
-	actorRec := &needycontroller.ActorReconciler{Client: kube, APIReader: kube, Scheme: scheme, ManagerConfig: store, Dialer: daemon, Now: func() time.Time { return now }}
+	actorRec := needycontroller.NewActorReconciler(
+		kube,
+		scheme,
+		needycontroller.Config{},
+		needycontroller.WithActorAPIReader(kube),
+		needycontroller.WithActorManagerConfig(store),
+		needycontroller.WithActorDialer(daemon),
+		needycontroller.WithActorClock(func() time.Time { return now }),
+	)
 	actorRequest := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(actor)}
 	_, err = actorRec.Reconcile(ctx, actorRequest)
 	require.NoError(t, err)

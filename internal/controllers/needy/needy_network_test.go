@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/needypod"
 )
 
 const (
@@ -49,66 +50,66 @@ func TestNeedyPoliciesKeepActorsOutOfTheCluster(t *testing.T) {
 
 	var actor networkingv1.NetworkPolicy
 
-	require.NoError(t, harness.get(needyActorPolicyName, &actor))
-	assert.Equal(t, map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentActor}, actor.Spec.PodSelector.MatchLabels)
+	require.NoError(t, harness.get(needypod.ActorPolicyName, &actor))
+	assert.Equal(t, map[string]string{workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentActor.String()}, actor.Spec.PodSelector.MatchLabels)
 	assert.ElementsMatch(t, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}, actor.Spec.PolicyTypes)
 	assert.Empty(t, actor.Spec.Ingress, "nothing dials an actor runner")
 	internet := actor.Spec.Egress[0].To[0].IPBlock
 	require.NotNil(t, internet)
 	assert.Equal(t, "0.0.0.0/0", internet.CIDR)
-	assert.Equal(t, []string{testClusterRange, needyMetadataCIDR}, internet.Except)
+	assert.Equal(t, []string{testClusterRange, needypod.MetadataCIDR}, internet.Except)
 
 	daemon := actor.Spec.Egress[1]
-	assert.Equal(t, needyDaemonSelector(), daemon.To[0].PodSelector.MatchLabels)
-	assert.Equal(t, int32(needyControlPort), daemon.Ports[0].Port.IntVal)
+	assert.Equal(t, needypod.DaemonSelector(), daemon.To[0].PodSelector.MatchLabels)
+	assert.Equal(t, int32(needypod.ControlPort), daemon.Ports[0].Port.IntVal)
 	assert.Len(t, actor.Spec.Egress, 3, "the internet, the daemon's control port, and DNS; no gateway port")
 
 	var daemonPolicy networkingv1.NetworkPolicy
 
-	require.NoError(t, harness.get(needyDaemonPolicyName, &daemonPolicy))
+	require.NoError(t, harness.get(needypod.DaemonPolicyName, &daemonPolicy))
 	sources := daemonPolicy.Spec.Ingress[0].From
 	require.Len(t, sources, 3)
-	assert.Equal(t, needyComponentActor, sources[0].PodSelector.MatchLabels[workspacesv1alpha1.NeedyComponentLabel])
-	assert.Equal(t, workspaceManagedByLabel, sources[1].PodSelector.MatchExpressions[0].Key)
+	assert.Equal(t, needypod.ComponentActor.String(), sources[0].PodSelector.MatchLabels[workspacesv1alpha1.NeedyComponentLabel])
+	assert.Equal(t, needypod.WorkspaceManagedByLabel, sources[1].PodSelector.MatchExpressions[0].Key)
 	assert.Equal(t, "rc-system", sources[2].NamespaceSelector.MatchLabels[corev1.LabelMetadataName])
-	assert.Equal(t, int32(needyControlPort), daemonPolicy.Spec.Ingress[0].Ports[0].Port.IntVal)
+	assert.Equal(t, int32(needypod.ControlPort), daemonPolicy.Spec.Ingress[0].Ports[0].Port.IntVal)
 
 	// Daemon egress must allow reaching bridge Pods in addition to internet and DNS.
 	require.Len(t, daemonPolicy.Spec.Egress, 3)
 	bridgeEgress := daemonPolicy.Spec.Egress[1]
 	require.Len(t, bridgeEgress.To, 1)
-	assert.Equal(t, map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentBridge}, bridgeEgress.To[0].PodSelector.MatchLabels)
+	assert.Equal(t, map[string]string{workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentBridge.String()}, bridgeEgress.To[0].PodSelector.MatchLabels)
 	require.Len(t, bridgeEgress.Ports, 2)
-	assert.Equal(t, int32(needyBridgeDefaultPort), bridgeEgress.Ports[0].Port.IntVal)
-	assert.Equal(t, needyBridgePortName, bridgeEgress.Ports[1].Port.StrVal)
+	assert.Equal(t, int32(needypod.BridgeDefaultPort), bridgeEgress.Ports[0].Port.IntVal)
+	assert.Equal(t, needypod.BridgePortName, bridgeEgress.Ports[1].Port.StrVal)
 
 	// Bridge policy allows ingress ONLY from needy-daemon (blocking Actor Pods)
 	// and egress only to the public internet (excluding cluster/metadata CIDRs) and DNS.
 	var bridgePolicy networkingv1.NetworkPolicy
 
-	require.NoError(t, harness.get(needyBridgePolicyName, &bridgePolicy))
-	assert.Equal(t, map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentBridge}, bridgePolicy.Spec.PodSelector.MatchLabels)
+	require.NoError(t, harness.get(needypod.BridgePolicyName, &bridgePolicy))
+	assert.Equal(t, map[string]string{workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentBridge.String()}, bridgePolicy.Spec.PodSelector.MatchLabels)
 	assert.ElementsMatch(t, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}, bridgePolicy.Spec.PolicyTypes)
 	require.Len(t, bridgePolicy.Spec.Ingress, 1)
 	require.Len(t, bridgePolicy.Spec.Ingress[0].From, 1)
-	assert.Equal(t, needyDaemonSelector(), bridgePolicy.Spec.Ingress[0].From[0].PodSelector.MatchLabels)
-	assert.NotEqual(t, needyComponentActor, bridgePolicy.Spec.Ingress[0].From[0].PodSelector.MatchLabels[workspacesv1alpha1.NeedyComponentLabel])
+	assert.Equal(t, needypod.DaemonSelector(), bridgePolicy.Spec.Ingress[0].From[0].PodSelector.MatchLabels)
+	assert.NotEqual(t, needypod.ComponentActor.String(), bridgePolicy.Spec.Ingress[0].From[0].PodSelector.MatchLabels[workspacesv1alpha1.NeedyComponentLabel])
 	require.Len(t, bridgePolicy.Spec.Ingress[0].Ports, 2)
-	assert.Equal(t, int32(needyBridgeDefaultPort), bridgePolicy.Spec.Ingress[0].Ports[0].Port.IntVal)
-	assert.Equal(t, needyBridgePortName, bridgePolicy.Spec.Ingress[0].Ports[1].Port.StrVal)
+	assert.Equal(t, int32(needypod.BridgeDefaultPort), bridgePolicy.Spec.Ingress[0].Ports[0].Port.IntVal)
+	assert.Equal(t, needypod.BridgePortName, bridgePolicy.Spec.Ingress[0].Ports[1].Port.StrVal)
 
 	require.Len(t, bridgePolicy.Spec.Egress, 2)
 	bridgeInternet := bridgePolicy.Spec.Egress[0].To[0].IPBlock
 	require.NotNil(t, bridgeInternet)
 	assert.Equal(t, "0.0.0.0/0", bridgeInternet.CIDR)
-	assert.Equal(t, []string{testClusterRange, needyMetadataCIDR}, bridgeInternet.Except)
+	assert.Equal(t, []string{testClusterRange, needypod.MetadataCIDR}, bridgeInternet.Except)
 	assert.Equal(t, map[string]string{"k8s-app": "kube-dns"}, bridgePolicy.Spec.Egress[1].To[0].PodSelector.MatchLabels)
 }
 
 func TestActorProxyPolicy(t *testing.T) {
 	t.Parallel()
 
-	selected, err := actorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{
+	selected, err := needypod.ActorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{
 		URL:         "socks5h://proxy:1080",
 		PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "proxy"}},
 	})
@@ -118,15 +119,15 @@ func TestActorProxyPolicy(t *testing.T) {
 	assert.Equal(t, map[string]string{"app": "proxy"}, selected.Spec.Egress[0].To[0].PodSelector.MatchLabels)
 	assert.Equal(t, int32(1080), selected.Spec.Egress[0].Ports[0].Port.IntVal)
 
-	address, err := actorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{URL: "socks5h://203.0.113.7:1081"})
+	address, err := needypod.ActorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{URL: "socks5h://203.0.113.7:1081"})
 	require.NoError(t, err)
 	assert.Equal(t, "203.0.113.7/32", address.Spec.Egress[0].To[0].IPBlock.CIDR)
 
-	external, err := actorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{URL: "socks5h://proxy.example.com:1080"})
+	external, err := needypod.ActorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{URL: "socks5h://proxy.example.com:1080"})
 	require.NoError(t, err)
 	assert.Nil(t, external, "a proxy on the internet is reachable under the actor policy")
 
-	_, err = actorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{URL: "socks5h://proxy-user:super-secret@proxy.example.invalid"})
+	_, err = needypod.ActorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{URL: "socks5h://proxy-user:super-secret@proxy.example.invalid"})
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "proxy-user")
 	assert.NotContains(t, err.Error(), "super-secret")
@@ -140,7 +141,7 @@ func TestActorRunsThroughItsProxy(t *testing.T) {
 	harness.reconciler.Config.NetworkPolicies = true
 	actor := harness.actor()
 	actor.Spec.Proxy = &workspacesv1alpha1.ActorProxy{
-		URL: "socks5h://203.0.113.10:1080",
+		URL: testProxyURL,
 		CredentialsSecretRef: &corev1.SecretKeySelector{
 			Name: testProxySecret,
 			Key:  testProxyCredential,
@@ -157,7 +158,7 @@ func TestActorRunsThroughItsProxy(t *testing.T) {
 	var volume *corev1.Volume
 
 	for i := range pod.Spec.Volumes {
-		if pod.Spec.Volumes[i].Name == actorProxyVolume {
+		if pod.Spec.Volumes[i].Name == needypod.ActorProxyVolume {
 			volume = &pod.Spec.Volumes[i]
 		}
 	}
@@ -196,7 +197,7 @@ func TestActorProxyWithoutPoliciesAddsNone(t *testing.T) {
 
 	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
 	actor := harness.actor()
-	actor.Spec.Proxy = &workspacesv1alpha1.ActorProxy{URL: "socks5h://203.0.113.10:1080"}
+	actor.Spec.Proxy = &workspacesv1alpha1.ActorProxy{URL: testProxyURL}
 	require.NoError(t, harness.client.Update(context.Background(), actor))
 	harness.reconcile()
 

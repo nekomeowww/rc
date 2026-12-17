@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package needy
+package needypod
 
 import (
 	"maps"
@@ -78,9 +78,9 @@ func (config Config) ActorUnavailableReason() string {
 	return ""
 }
 
-// resolveConfig reads one immutable snapshot per reconcile. The fallback is
+// ResolveConfig reads one immutable snapshot per reconcile. The fallback is
 // used by standalone reconcilers; manager registrations always share a Store.
-func resolveConfig(store *managerconfig.Store, fallback Config) Config {
+func ResolveConfig(store *managerconfig.Store, fallback Config) Config {
 	if store == nil {
 		return fallback
 	}

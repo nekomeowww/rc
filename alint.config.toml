@@ -5,6 +5,7 @@
 ignores = [
   "**/node_modules/**",
   "dist/**",
+  ".alint/**/fixtures/**",
 ]
 
 # Go source (non-test, non-generated): design and safety.
@@ -27,6 +28,7 @@ safety = "./.alint/safety"
 "design/typed-enums" = "warn"
 "design/api-shape" = "warn"
 "design/readable-flow" = "warn"
+"design/idiomatic-go-taste" = "warn"
 "design/external-knowledge-provenance" = "warn"
 "safety/secret-handling" = "error"
 "safety/no-private-data" = "error"

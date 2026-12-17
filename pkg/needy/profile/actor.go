@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 )
 
@@ -46,7 +48,7 @@ func (a *Actor) checkComplete() error {
 	}
 
 	if a.Network != nil {
-		for _, name := range sortedKeys(a.Network.Services) {
+		for _, name := range slices.Sorted(maps.Keys(a.Network.Services)) {
 			if a.Network.Services[name].URL == nil {
 				return fmt.Errorf("network.services.%s: missing field `url`", name)
 			}

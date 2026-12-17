@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -53,7 +55,7 @@ func (f Files) MarshalJSON() ([]byte, error) {
 		}
 	}
 
-	for _, name := range sortedKeys(f.Mappings) {
+	for _, name := range slices.Sorted(maps.Keys(f.Mappings)) {
 		if name == ignoreFileKey {
 			return nil, errors.New("a file mapping cannot be named ignore_file")
 		}

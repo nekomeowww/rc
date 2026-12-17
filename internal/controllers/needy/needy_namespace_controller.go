@@ -22,15 +22,12 @@ import (
 	"maps"
 	"time"
 
-	"al.essio.dev/pkg/shellescape"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -41,40 +38,35 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/needypod"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
-const (
-	needyDaemonContainer = "daemon"
-	// needyDaemonUser runs the daemon and the actor runner. It is the user of
-	// the needy image.
-	needyDaemonUser     = int64(1000)
-	needyStateClaimSize = "2Gi"
-	needyDaemonPoll     = 5 * time.Second
-)
+// needyDaemonGrace keeps the daemon running after the last Actor ended, so
+// its run's logs and report can be read. They are lost when the daemon stops
+// unless its state is on a volume.
+const needyDaemonGrace = 10 * time.Minute
 
-// Volumes of the daemon and actor runner Pods.
-const (
-	needyStateVolume     = "state"
-	needyDataVolume      = "data"
-	needyRuntimeVolume   = "runtime"
-	needyFilesVolume     = "files"
-	needyControlPortName = "control"
-	needyGatewayPortName = "gateway"
-	needyAppName         = "needy"
-	// appNameLabel is the recommended application name label.
-	appNameLabel = "app.kubernetes.io/name"
-)
+// ReconcilerOption configures a namespace needy Reconciler.
+type ReconcilerOption func(*Reconciler)
 
-// needy's directories in the daemon and actor runner Pods. The state holds
-// state.db, trace.db, and run records; the data holds the base VM image and
-// guest disks; the runtime holds the management socket.
-const (
-	needyStateDirectory   = "/var/lib/needy"
-	needyDataDirectory    = "/var/lib/needy-data"
-	needyRuntimeDirectory = "/run/needy"
-	needyFilesDirectory   = "/etc/needy/files"
-)
+// WithManagerConfig supplies the validated configuration store shared with
+// Workspaces. When set, each reconcile reads one immutable snapshot from store.
+func WithManagerConfig(store *managerconfig.Store) ReconcilerOption {
+	return func(r *Reconciler) {
+		r.managerConfig = store
+	}
+}
+
+// WithClock overrides the clock used for grace-period calculations (defaults to time.Now).
+func WithClock(now func() time.Time) ReconcilerOption {
+	return func(r *Reconciler) {
+		if now != nil {
+			r.now = now
+		}
+	}
+}
 
 // Reconciler runs needy in each namespace that uses it: one daemon and
 // its static runners and clients files. The runners file names every
@@ -85,114 +77,35 @@ const (
 type Reconciler struct {
 	client.Client
 
-	Scheme *runtime.Scheme
-	Config Config
-	// ManagerConfig supplies the validated configuration shared with Workspaces.
-	ManagerConfig *managerconfig.Store
-	// Now defaults to time.Now.
-	Now func() time.Time
+	Scheme        *runtime.Scheme
+	Config        Config
+	managerConfig *managerconfig.Store
+	kube          *reconcilex.Kube
+	now           func() time.Time
 }
 
-// needyDaemonGrace keeps the daemon running after the last Actor ended, so
-// its run's logs and report can be read. They are lost when the daemon stops
-// unless its state is on a volume.
-const needyDaemonGrace = 10 * time.Minute
-
-// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=services;persistentvolumeclaims;secrets,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
-
-// Reconcile handles one namespace; the request name is always needyDaemonName.
-func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
-	// Pin a copy so concurrent reconciles never mutate shared configuration.
-	reconciler := *r
-	r = &reconciler
-	r.Config = resolveConfig(r.ManagerConfig, r.Config)
-
-	if !r.Config.IsEnabled() {
-		return ctrl.Result{}, nil
+// NewReconciler constructs a namespace needy Reconciler with its Kube handle
+// and clock initialized once.
+func NewReconciler(c client.Client, scheme *runtime.Scheme, cfg Config, opts ...ReconcilerOption) *Reconciler {
+	r := &Reconciler{
+		Client: c,
+		Scheme: scheme,
+		Config: cfg,
+		kube:   reconcilex.NewKube(c, reconcilex.WithScheme(scheme)),
+		now:    time.Now,
 	}
 
-	namespace := request.Namespace
-
-	use, err := r.needyUsers(ctx, namespace)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	workspaces := use.workspaces
-
-	var deployment appsv1.Deployment
-
-	err = r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: needyDaemonName}, &deployment)
-	if apierrors.IsNotFound(err) && len(workspaces) == 0 && !use.live {
-		return ctrl.Result{}, nil
-	}
-
-	if err != nil && !apierrors.IsNotFound(err) {
-		return ctrl.Result{}, fmt.Errorf("get needy daemon Deployment: %w", err)
-	}
-
-	runners := make([]needy.StaticRunner, 0, len(workspaces))
-
-	for i := range workspaces {
-		runner, err := r.ensureExecutorCredential(ctx, &workspaces[i])
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-
-		runners = append(runners, runner)
-	}
-
-	controller, err := r.ensureControllerClient(ctx, namespace)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	err = r.ensureFilesSecret(ctx, namespace, runners, []needy.StaticClient{controller})
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if r.Config.DaemonStorageClass != "" {
-		err := r.ensureStateClaim(ctx, namespace)
-		if err != nil {
-			return ctrl.Result{}, err
+	for _, opt := range opts {
+		if opt != nil {
+			opt(r)
 		}
 	}
 
-	replicas := int32(0)
-	if len(workspaces) > 0 || use.live {
-		replicas = 1
-	}
-
-	err = r.ensureDaemon(ctx, namespace, replicas)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	err = r.ensureService(ctx, namespace)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if r.Config.NetworkPolicies {
-		err := r.ensureNetworkPolicies(ctx, namespace)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-
-	if !use.liveUntil.IsZero() {
-		// Scale to zero once the last grace ends.
-		return ctrl.Result{RequeueAfter: use.liveUntil.Sub(r.now()) + time.Second}, nil
-	}
-
-	return ctrl.Result{}, nil
+	return r
 }
 
-// needyUse is what a namespace needs from needy.
-type needyUse struct {
+// namespaceDemand summarizes what a namespace needs from needy.
+type namespaceDemand struct {
 	// workspaces serve as executors.
 	workspaces []workspacesv1alpha1.Workspace
 	// live is true while an Actor needs the daemon.
@@ -200,6 +113,31 @@ type needyUse struct {
 	// liveUntil is when the daemon may scale to zero, if no Actor is live
 	// for another reason.
 	liveUntil time.Time
+}
+
+func (d *namespaceDemand) ShouldExist() bool {
+	return len(d.workspaces) > 0 || d.live
+}
+
+func (d *namespaceDemand) DesiredReplicas() int32 {
+	if d.ShouldExist() {
+		return 1
+	}
+
+	return 0
+}
+
+func (d *namespaceDemand) RequeueAt() time.Time {
+	return d.liveUntil
+}
+
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=services;persistentvolumeclaims;secrets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
+
+// Reconcile handles one namespace; the request name is always needypod.DaemonName.
+func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
+	return reconcilex.ResultFromError(r.reconcile(ctx, request.Namespace))
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -215,36 +153,118 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&workspacesv1alpha1.Actor{}, handler.EnqueueRequestsFromMapFunc(needyNamespaceRequest)).
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(needyNamespaceRequest), needyObjects).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(needyNamespaceRequest), builder.WithPredicates(predicate.NewPredicateFuncs(func(object client.Object) bool {
-			return object.GetLabels()[workspacesv1alpha1.NeedyComponentLabel] == needyComponentDaemon
+			return object.GetLabels()[workspacesv1alpha1.NeedyComponentLabel] == needypod.ComponentDaemon.String()
 		}))).
 		Complete(r)
 }
 
-// needyUsers returns the namespace's executor Workspaces and whether an
-// Actor needs the daemon.
-func (r *Reconciler) needyUsers(ctx context.Context, namespace string) (needyUse, error) {
-	workspaces, err := r.executorWorkspaces(ctx, namespace)
-	if err != nil {
-		return needyUse{}, err
+func (r *Reconciler) config() Config {
+	return needypod.ResolveConfig(r.managerConfig, r.Config)
+}
+
+func (r *Reconciler) reconcile(ctx context.Context, namespace string) error {
+	cfg := r.config()
+	if !cfg.IsEnabled() {
+		return nil
 	}
 
-	use := needyUse{workspaces: workspaces}
+	demand, err := r.resolveNamespaceDemand(ctx, namespace)
+	if err != nil {
+		return err
+	}
+
+	var deployment appsv1.Deployment
+
+	err = r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: needypod.DaemonName}, &deployment)
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("get needy daemon Deployment %s/%s: %w", namespace, needypod.DaemonName, err)
+		}
+
+		if !demand.ShouldExist() {
+			return nil
+		}
+	}
+
+	runners := make([]needy.StaticRunner, 0, len(demand.workspaces))
+
+	for i := range demand.workspaces {
+		runner, err := r.ensureExecutorCredential(ctx, &demand.workspaces[i])
+		if err != nil {
+			return err
+		}
+
+		runners = append(runners, *runner)
+	}
+
+	controller, err := r.ensureControllerClient(ctx, namespace)
+	if err != nil {
+		return err
+	}
+
+	err = r.ensureFilesSecret(ctx, namespace, runners, []needy.StaticClient{*controller})
+	if err != nil {
+		return err
+	}
+
+	if cfg.DaemonStorageClass != "" {
+		err := r.ensureStateClaim(ctx, namespace, cfg)
+		if err != nil {
+			return err
+		}
+	}
+
+	err = r.ensureDaemon(ctx, namespace, cfg, demand.DesiredReplicas())
+	if err != nil {
+		return err
+	}
+
+	err = r.ensureService(ctx, namespace)
+	if err != nil {
+		return err
+	}
+
+	if cfg.NetworkPolicies {
+		err := r.ensureNetworkPolicies(ctx, namespace, cfg)
+		if err != nil {
+			return err
+		}
+	}
+
+	if requeueAt := demand.RequeueAt(); !requeueAt.IsZero() {
+		// Scale to zero once the last grace ends.
+		return reconcilex.AwaitUntil(requeueAt.Add(time.Second), r.now())
+	}
+
+	return nil
+}
+
+// resolveNamespaceDemand returns the namespace's executor Workspaces and
+// whether an Actor needs the daemon.
+func (r *Reconciler) resolveNamespaceDemand(ctx context.Context, namespace string) (*namespaceDemand, error) {
+	workspaces, err := r.executorWorkspaces(ctx, namespace)
+	if err != nil {
+		return nil, err
+	}
+
+	demand := &namespaceDemand{workspaces: workspaces}
 
 	var actors workspacesv1alpha1.ActorList
 
 	err = r.List(ctx, &actors, client.InNamespace(namespace))
 	if err != nil {
-		return needyUse{}, fmt.Errorf("list Actors: %w", err)
+		return nil, fmt.Errorf("list Actors in namespace %s: %w", namespace, err)
 	}
 
 	now := r.now()
 
-	for _, actor := range actors.Items {
+	for i := range actors.Items {
+		actor := &actors.Items[i]
 		// A deleting Actor still needs the daemon to stop its run, and an
 		// ended one to revoke its runner's credential.
 		if !actor.Status.Phase.IsTerminal() || actor.DeletionTimestamp != nil ||
-			(actor.Status.RunnerName != "" && actor.Annotations[actorCredentialRevokedAnnotation] == "") {
-			use.live = true
+			needsCredentialRevocation(actor) {
+			demand.live = true
 			continue
 		}
 
@@ -253,22 +273,14 @@ func (r *Reconciler) needyUsers(ctx context.Context, namespace string) (needyUse
 		}
 
 		if until := actor.Status.CompletedAt.Add(needyDaemonGrace); until.After(now) {
-			use.live = true
-			if until.After(use.liveUntil) {
-				use.liveUntil = until
+			demand.live = true
+			if until.After(demand.liveUntil) {
+				demand.liveUntil = until
 			}
 		}
 	}
 
-	return use, nil
-}
-
-func (r *Reconciler) now() time.Time {
-	if r.Now != nil {
-		return r.Now()
-	}
-
-	return time.Now()
+	return demand, nil
 }
 
 // executorWorkspaces returns the namespace's executor Workspaces.
@@ -277,7 +289,7 @@ func (r *Reconciler) executorWorkspaces(ctx context.Context, namespace string) (
 
 	err := r.List(ctx, &workspaceList, client.InNamespace(namespace))
 	if err != nil {
-		return nil, fmt.Errorf("list Workspaces: %w", err)
+		return nil, fmt.Errorf("list Workspaces in namespace %s: %w", namespace, err)
 	}
 
 	var workspaces []workspacesv1alpha1.Workspace
@@ -293,40 +305,43 @@ func (r *Reconciler) executorWorkspaces(ctx context.Context, namespace string) (
 
 // ensureExecutorCredential keeps one credential per executor Workspace. The
 // Workspace owns its Secret, and the daemon learns only its hash.
-func (r *Reconciler) ensureExecutorCredential(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (needy.StaticRunner, error) {
-	name := WorkspaceRunnerName(workspace.Name)
-	secret := &corev1.Secret{Namespace: workspace.Namespace, Name: ExecutorSecretName(workspace.Name)}
+func (r *Reconciler) ensureExecutorCredential(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (*needy.StaticRunner, error) {
+	name := needypod.WorkspaceRunnerName(workspace.Name)
+	secret := &corev1.Secret{
+		Namespace: workspace.Namespace,
+		Name:      needypod.ExecutorSecretName(workspace.Name),
+	}
 
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
+	_, err := r.kube.Ensure(ctx, secret, func() error {
 		if secret.Labels == nil {
 			secret.Labels = make(map[string]string)
 		}
 
-		secret.Labels[workspacesv1alpha1.NeedyComponentLabel] = needyComponentExecutor
+		secret.Labels[workspacesv1alpha1.NeedyComponentLabel] = needypod.ComponentExecutor.String()
 		secret.Labels[workspacesv1alpha1.NeedyWorkspaceLabel] = workspace.Name
 		// A credential from before plain secrets is replaced, which also
 		// moves the runner to the new form.
-		if !needy.IsSecret(string(secret.Data[CredentialKey])) {
+		if !needy.IsSecret(string(secret.Data[needypod.CredentialKey])) {
 			credential, err := needy.NewSecret()
 			if err != nil {
 				return err
 			}
 
-			secret.Data = map[string][]byte{CredentialKey: []byte(credential)}
+			secret.Data = map[string][]byte{needypod.CredentialKey: []byte(credential)}
 		}
 
 		return controllerutil.SetOwnerReference(workspace, secret, r.Scheme)
 	})
 	if err != nil {
-		return needy.StaticRunner{}, fmt.Errorf("ensure needy executor credential of Workspace %s: %w", workspace.Name, err)
+		return nil, fmt.Errorf("ensure needy executor credential of Workspace %s: %w", workspace.Name, err)
 	}
 
 	labels := map[string]string{workspacesv1alpha1.NeedyWorkspaceLabel: workspace.Name}
 	maps.Copy(labels, workspace.Spec.Needy.Executor.Labels)
 
-	return needy.StaticRunner{
+	return &needy.StaticRunner{
 		Name:           name,
-		CredentialHash: needy.Hash(string(secret.Data[CredentialKey])),
+		CredentialHash: needy.Hash(string(secret.Data[needypod.CredentialKey])),
 		Roles:          []needy.Role{needy.RoleExecutor},
 		Labels:         labels,
 	}, nil
@@ -334,30 +349,33 @@ func (r *Reconciler) ensureExecutorCredential(ctx context.Context, workspace *wo
 
 // ensureControllerClient keeps the manager's static admin token in a
 // Secret that only the manager reads, and returns its clients file entry.
-func (r *Reconciler) ensureControllerClient(ctx context.Context, namespace string) (needy.StaticClient, error) {
-	secret := &corev1.Secret{Namespace: namespace, Name: needyClientSecretName}
+func (r *Reconciler) ensureControllerClient(ctx context.Context, namespace string) (*needy.StaticClient, error) {
+	secret := &corev1.Secret{
+		Namespace: namespace,
+		Name:      needypod.ClientSecretName,
+	}
 
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
-		secret.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentClient}
-		if !needy.IsSecret(string(secret.Data[needyClientTokenKey])) {
+	_, err := r.kube.Ensure(ctx, secret, func() error {
+		secret.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentClient.String()}
+		if !needy.IsSecret(string(secret.Data[needypod.ClientTokenKey])) {
 			token, err := needy.NewSecret()
 			if err != nil {
 				return err
 			}
 
-			secret.Data = map[string][]byte{needyClientTokenKey: []byte(token)}
+			secret.Data = map[string][]byte{needypod.ClientTokenKey: []byte(token)}
 		}
 
 		return nil
 	})
 	if err != nil {
-		return needy.StaticClient{}, fmt.Errorf("ensure needy client Secret: %w", err)
+		return nil, fmt.Errorf("ensure needy client Secret %s/%s: %w", namespace, needypod.ClientSecretName, err)
 	}
 
-	return needy.StaticClient{
-		Name:      needyControllerClientName,
+	return &needy.StaticClient{
+		Name:      needypod.ControllerClientName,
 		Access:    needy.AccessAdmin,
-		TokenHash: needy.Hash(string(secret.Data[needyClientTokenKey])),
+		TokenHash: needy.Hash(string(secret.Data[needypod.ClientTokenKey])),
 	}, nil
 }
 
@@ -374,26 +392,32 @@ func (r *Reconciler) ensureFilesSecret(ctx context.Context, namespace string, ru
 		return err
 	}
 
-	secret := &corev1.Secret{Namespace: namespace, Name: needyFilesSecretName}
+	secret := &corev1.Secret{
+		Namespace: namespace,
+		Name:      needypod.FilesSecretName,
+	}
 
-	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
-		secret.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentDaemon}
+	_, err = r.kube.Ensure(ctx, secret, func() error {
+		secret.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentDaemon.String()}
 		secret.Data = map[string][]byte{
-			needyRunnersFileKey: runnersFile,
-			needyClientsFileKey: clientsFile,
+			needypod.RunnersFileKey: runnersFile,
+			needypod.ClientsFileKey: clientsFile,
 		}
 
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("ensure needy daemon files Secret: %w", err)
+		return fmt.Errorf("ensure needy daemon files Secret %s/%s: %w", namespace, needypod.FilesSecretName, err)
 	}
 
 	return nil
 }
 
-func (r *Reconciler) ensureStateClaim(ctx context.Context, namespace string) error {
-	claim := &corev1.PersistentVolumeClaim{Namespace: namespace, Name: needyStateClaimName}
+func (r *Reconciler) ensureStateClaim(ctx context.Context, namespace string, cfg Config) error {
+	claim := &corev1.PersistentVolumeClaim{
+		Namespace: namespace,
+		Name:      needypod.StateClaimName,
+	}
 
 	err := r.Get(ctx, client.ObjectKeyFromObject(claim), claim)
 	if err == nil {
@@ -401,276 +425,83 @@ func (r *Reconciler) ensureStateClaim(ctx context.Context, namespace string) err
 	}
 
 	if !apierrors.IsNotFound(err) {
-		return fmt.Errorf("get needy daemon state claim: %w", err)
+		return fmt.Errorf("get needy daemon state claim %s/%s: %w", namespace, needypod.StateClaimName, err)
 	}
 
-	storageClass := r.Config.DaemonStorageClass
-	claim.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentDaemon}
+	desired := needypod.StateClaim(namespace, cfg.DaemonStorageClass)
 
-	claim.Spec = corev1.PersistentVolumeClaimSpec{
-		AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-		StorageClassName: &storageClass,
-		Resources: corev1.VolumeResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(needyStateClaimSize)},
-		},
-	}
+	err = r.Create(ctx, desired)
+	if err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil
+		}
 
-	err = r.Create(ctx, claim)
-	if err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("create needy daemon state claim: %w", err)
+		return fmt.Errorf("create needy daemon state claim %s/%s: %w", namespace, needypod.StateClaimName, err)
 	}
 
 	return nil
 }
 
-func (r *Reconciler) ensureDaemon(ctx context.Context, namespace string, replicas int32) error {
-	deployment := &appsv1.Deployment{Namespace: namespace, Name: needyDaemonName}
+func (r *Reconciler) ensureDaemon(ctx context.Context, namespace string, cfg Config, replicas int32) error {
+	deployment := &appsv1.Deployment{
+		Namespace: namespace,
+		Name:      needypod.DaemonName,
+	}
 
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, deployment, func() error {
-		deployment.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentDaemon}
-		deployment.Spec.Replicas = &replicas
-		deployment.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
-		deployment.Spec.Selector = &metav1.LabelSelector{MatchLabels: needyDaemonSelector()}
-		deployment.Spec.Template = needyDaemonTemplate(r.Config)
+	_, err := r.kube.Ensure(ctx, deployment, func() error {
+		desired := needypod.DaemonDeploymentSpec(cfg, replicas)
+		deployment.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentDaemon.String()}
+		deployment.Spec.Replicas = desired.Replicas
+		deployment.Spec.Strategy = desired.Strategy
+		deployment.Spec.Selector = desired.Selector
+		deployment.Spec.Template = desired.Template
 
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("ensure needy daemon Deployment: %w", err)
+		return fmt.Errorf("ensure needy daemon Deployment %s/%s: %w", namespace, needypod.DaemonName, err)
 	}
 
 	return nil
-}
-
-func needyDaemonSelector() map[string]string {
-	return map[string]string{
-		workspacesv1alpha1.NeedyComponentLabel: needyComponentDaemon,
-		appNameLabel:                           needyAppName,
-		"app.kubernetes.io/instance":           needyDaemonName,
-	}
-}
-
-// needyDaemonTemplate runs `needy daemon serve` with the flags that a shared
-// cluster needs: no host files, the static runners file, and the gateway
-// blocked from cluster ranges.
-func needyDaemonTemplate(config Config) corev1.PodTemplateSpec {
-	serve := needy.DaemonServeCommand(needy.DaemonServeOptions{
-		ControlListen:     fmt.Sprintf("tcp://0.0.0.0:%d", needyControlPort),
-		GatewayListen:     fmt.Sprintf("tcp://0.0.0.0:%d", needyGatewayPort),
-		RunnersFile:       needyFilesDirectory + "/" + needyRunnersFileKey,
-		ClientsFile:       needyFilesDirectory + "/" + needyClientsFileKey,
-		GatewayBlockCIDRs: config.GatewayBlockCIDRs,
-	})
-	state := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
-	mounts := []corev1.VolumeMount{
-		{
-			Name:      needyStateVolume,
-			MountPath: needyStateDirectory,
-		},
-		{
-			Name:      needyDataVolume,
-			MountPath: needyDataDirectory,
-		},
-		{
-			Name:      needyRuntimeVolume,
-			MountPath: needyRuntimeDirectory,
-		},
-		{
-			Name:      needyFilesVolume,
-			MountPath: needyFilesDirectory,
-			ReadOnly:  true,
-		},
-	}
-
-	if config.DaemonStorageClass != "" {
-		state = corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: needyStateClaimName}}
-		// Keep synced agent feature stores (such as ~/.codex and
-		// ~/.local/share/opencode), their 3-way merge baselines, and conflict
-		// records on the persistent state volume while leaving large ephemeral
-		// VM base images on emptyDir.
-		for _, dir := range []string{"files", "sync", "conflicts"} {
-			mounts = append(mounts, corev1.VolumeMount{
-				Name:      needyStateVolume,
-				MountPath: needyDataDirectory + "/" + dir,
-				SubPath:   "data-" + dir,
-			})
-		}
-	}
-
-	container := corev1.Container{
-		Name:    needyDaemonContainer,
-		Image:   config.Image,
-		Command: []string{"sh", "-c", needyPullBaseScript + "exec " + shellescape.QuoteCommand(serve)},
-		Env:     needyEnvironment(),
-		Ports: []corev1.ContainerPort{
-			{
-				Name:          needyControlPortName,
-				ContainerPort: needyControlPort,
-			},
-			{
-				Name:          needyGatewayPortName,
-				ContainerPort: needyGatewayPort,
-			},
-		},
-		ReadinessProbe: &corev1.Probe{
-			Exec:           &corev1.ExecAction{Command: needy.DaemonCheckCommand()},
-			PeriodSeconds:  5,
-			TimeoutSeconds: 5,
-		},
-		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{
-				corev1.ResourceCPU:    resource.MustParse("250m"),
-				corev1.ResourceMemory: resource.MustParse("512Mi"),
-			},
-			Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("4Gi")},
-		},
-		VolumeMounts:    mounts,
-		SecurityContext: needyContainerSecurityContext(),
-	}
-	automount := false
-
-	spec := corev1.PodSpec{
-		AutomountServiceAccountToken:  &automount,
-		TerminationGracePeriodSeconds: new(int64(15)),
-		SecurityContext:               needyPodSecurityContext(config, false),
-		Containers:                    []corev1.Container{container},
-		Volumes: []corev1.Volume{
-			{
-				Name:         needyStateVolume,
-				VolumeSource: state,
-			},
-			{
-				Name:     needyDataVolume,
-				EmptyDir: &corev1.EmptyDirVolumeSource{},
-			},
-			{
-				Name:     needyRuntimeVolume,
-				EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory},
-			},
-			{
-				Name: needyFilesVolume,
-				// A directory mount, never subPath: a subPath mount does not
-				// receive updates, and needy reloads both files.
-				Secret: &corev1.SecretVolumeSource{
-					SecretName:  needyFilesSecretName,
-					DefaultMode: new(int32(0o440)),
-				},
-			},
-		},
-	}
-	if config.DaemonKVM {
-		applyNeedyKVM(&spec, config)
-	}
-
-	return corev1.PodTemplateSpec{
-		Labels: needyDaemonSelector(),
-		Spec:   spec,
-	}
-}
-
-// needyPullBaseScript fetches the base VM image of the binary's own version.
-// The daemon needs it to plan image layers even without KVM. The release
-// download sometimes ends early, so it is retried. needy refuses a runtime
-// directory that other users can open, and an emptyDir is world-writable, so
-// the script first makes a private one inside it.
-const needyPullBaseScript = `set -e
-mkdir -p -m 0700 "$NEEDY_RUNTIME_DIR"
-for attempt in 1 2 3 4; do
-  needy image pull --driver linux-firecracker -q && break
-  [ "$attempt" -lt 4 ] || exit 1
-  sleep $((attempt * 10))
-done
-`
-
-func needyEnvironment() []corev1.EnvVar {
-	return []corev1.EnvVar{
-		{
-			Name:  "NEEDY_STATE_DIR",
-			Value: needyStateDirectory + "/state",
-		},
-		{
-			Name:  "NEEDY_CACHE_DIR",
-			Value: needyStateDirectory + "/cache",
-		},
-		{
-			Name:  "NEEDY_DATA_DIR",
-			Value: needyDataDirectory,
-		},
-		{
-			Name:  "NEEDY_RUNTIME_DIR",
-			Value: needyRuntimeDirectory + "/private",
-		},
-		{
-			Name:  "RUST_LOG",
-			Value: "info",
-		},
-	}
-}
-
-func needyPodSecurityContext(config Config, kvm bool) *corev1.PodSecurityContext {
-	security := &corev1.PodSecurityContext{
-		RunAsUser:           new(needyDaemonUser),
-		RunAsGroup:          new(needyDaemonUser),
-		RunAsNonRoot:        new(true),
-		FSGroup:             new(needyDaemonUser),
-		FSGroupChangePolicy: new(corev1.FSGroupChangeOnRootMismatch),
-	}
-	if kvm && config.KVMGroup != 0 {
-		security.SupplementalGroups = []int64{config.KVMGroup}
-	}
-
-	return security
-}
-
-func needyContainerSecurityContext() *corev1.SecurityContext {
-	return &corev1.SecurityContext{
-		AllowPrivilegeEscalation: new(false),
-		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{corev1.Capability("ALL")}},
-	}
-}
-
-// applyNeedyKVM schedules a Pod on a KVM node and gives its first container
-// the KVM device.
-func applyNeedyKVM(spec *corev1.PodSpec, config Config) {
-	spec.NodeSelector = config.KVMNodeSelector
-
-	spec.Tolerations = config.KVMTolerations
-
-	if config.KVMGroup != 0 {
-		spec.SecurityContext.SupplementalGroups = []int64{config.KVMGroup}
-	}
-
-	container := &spec.Containers[0]
-	if container.Resources.Limits == nil {
-		container.Resources.Limits = corev1.ResourceList{}
-	}
-
-	container.Resources.Limits[config.KVMResource] = resource.MustParse("1")
 }
 
 func (r *Reconciler) ensureService(ctx context.Context, namespace string) error {
-	service := &corev1.Service{Namespace: namespace, Name: needyDaemonName}
+	service := &corev1.Service{
+		Namespace: namespace,
+		Name:      needypod.DaemonName,
+	}
 
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, service, func() error {
-		service.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyComponentDaemon}
-		service.Spec.Selector = needyDaemonSelector()
-		service.Spec.Ports = []corev1.ServicePort{
-			{
-				Name:       needyControlPortName,
-				Port:       needyControlPort,
-				TargetPort: intstr.FromInt32(needyControlPort),
-			},
-			{
-				Name:       needyGatewayPortName,
-				Port:       needyGatewayPort,
-				TargetPort: intstr.FromInt32(needyGatewayPort),
-			},
-		}
+	_, err := r.kube.Ensure(ctx, service, func() error {
+		desired := needypod.DaemonServiceSpec()
+		service.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentDaemon.String()}
+		service.Spec.Selector = desired.Selector
+		service.Spec.Ports = desired.Ports
 
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("ensure needy daemon Service: %w", err)
+		return fmt.Errorf("ensure needy daemon Service %s/%s: %w", namespace, needypod.DaemonName, err)
+	}
+
+	return nil
+}
+
+func (r *Reconciler) ensureNetworkPolicies(ctx context.Context, namespace string, cfg Config) error {
+	for _, desired := range needypod.NamespacePolicies(cfg, namespace) {
+		policy := &networkingv1.NetworkPolicy{
+			Namespace: namespace,
+			Name:      desired.Name,
+		}
+
+		_, err := r.kube.Ensure(ctx, policy, func() error {
+			policy.Labels = desired.Labels
+			policy.Spec = desired.Spec
+
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("ensure NetworkPolicy %s/%s: %w", namespace, desired.Name, err)
+		}
 	}
 
 	return nil
@@ -680,7 +511,7 @@ func needyNamespaceRequest(_ context.Context, object client.Object) []reconcile.
 	return []reconcile.Request{
 		{
 			Namespace: object.GetNamespace(),
-			Name:      needyDaemonName,
+			Name:      needypod.DaemonName,
 		},
 	}
 }

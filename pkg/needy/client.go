@@ -65,6 +65,31 @@ func (run Run) IsTerminal() bool {
 	}
 }
 
+// StateName returns the run's state name without the protobuf enum prefix.
+func (run Run) StateName() string {
+	return strings.TrimPrefix(run.State.String(), "RUN_STATE_")
+}
+
+// ActorStateName returns the actor's state name without the protobuf enum prefix.
+func (run Run) ActorStateName() string {
+	return strings.TrimPrefix(run.ActorState.String(), "ACTOR_STATE_")
+}
+
+// IsFailed reports whether the run ended in the failed state.
+func (run Run) IsFailed() bool {
+	return run.State == needyv1.RunState_RUN_STATE_FAILED
+}
+
+// IsStopped reports whether the run ended in the stopped state.
+func (run Run) IsStopped() bool {
+	return run.State == needyv1.RunState_RUN_STATE_STOPPED
+}
+
+// IsSucceeded reports whether the run terminated cleanly with exit code 0.
+func (run Run) IsSucceeded() bool {
+	return run.IsTerminal() && !run.IsFailed() && !run.IsStopped() && run.ExitCode != nil && *run.ExitCode == 0
+}
+
 // Daemon is the part of the needy daemon's API that the manager uses.
 type Daemon interface {
 	// CheckPlacement refuses a profile that would place any part on the
@@ -141,7 +166,7 @@ type grpcDaemon struct {
 func (daemon *grpcDaemon) CheckPlacement(ctx context.Context, profileYAML string) error {
 	response, err := daemon.runs.CheckProfile(ctx, &needyv1.CheckProfileRequest{ProfileYaml: profileYAML})
 	if err != nil {
-		return fmt.Errorf("check profile: %w", classify(err))
+		return classify(err)
 	}
 
 	var problems, warming []string
@@ -203,7 +228,7 @@ func (daemon *grpcDaemon) CheckPlacement(ctx context.Context, profileYAML string
 func (daemon *grpcDaemon) IsActorRunnerConnected(ctx context.Context, name string) (bool, error) {
 	response, err := daemon.runners.ListRunners(ctx, &needyv1.ListRunnersRequest{})
 	if err != nil {
-		return false, fmt.Errorf("list runners: %w", classify(err))
+		return false, classify(err)
 	}
 
 	for _, runner := range response.GetRunners() {
@@ -220,13 +245,15 @@ func (daemon *grpcDaemon) IsActorRunnerConnected(ctx context.Context, name strin
 func (daemon *grpcDaemon) IsExecutorRunnerConnected(ctx context.Context, name string) (bool, error) {
 	response, err := daemon.runners.ListRunners(ctx, &needyv1.ListRunnersRequest{})
 	if err != nil {
-		return false, fmt.Errorf("list executor runners: %w", classify(err))
+		return false, classify(err)
 	}
 
 	for _, runner := range response.GetRunners() {
-		if runner.GetName() == name && runner.GetStatus() == needyv1.RunnerStatus_RUNNER_STATUS_ONLINE {
-			return slices.Contains(runner.GetCapabilities().GetExecutor(), needyv1.ExecutorDriver_EXECUTOR_DRIVER_NATIVE), nil
+		if runner.GetName() != name || runner.GetStatus() != needyv1.RunnerStatus_RUNNER_STATUS_ONLINE {
+			continue
 		}
+
+		return slices.Contains(runner.GetCapabilities().GetExecutor(), needyv1.ExecutorDriver_EXECUTOR_DRIVER_NATIVE), nil
 	}
 
 	return false, nil
@@ -239,7 +266,7 @@ func (daemon *grpcDaemon) MintRunnerCredential(ctx context.Context, name string,
 		Roles: []needyv1.RunnerRole{needyv1.RunnerRole_RUNNER_ROLE_ACTOR},
 	})
 	if err != nil {
-		return "", fmt.Errorf("mint runner credential %s: %w", name, classify(err))
+		return "", classify(err)
 	}
 
 	return response.GetCredential(), nil
@@ -250,7 +277,7 @@ func (daemon *grpcDaemon) RevokeRunnerCredential(ctx context.Context, name strin
 
 	_, err := daemon.runners.RevokeRunnerCredential(ctx, request)
 	if err != nil {
-		return fmt.Errorf("revoke runner credential %s: %w", name, classify(err))
+		return classify(err)
 	}
 
 	return nil
@@ -273,7 +300,7 @@ func (daemon *grpcDaemon) CreateRun(ctx context.Context, spec RunSpec) (Run, err
 
 	response, err := daemon.runs.CreateRun(ctx, request)
 	if err != nil {
-		return Run{}, fmt.Errorf("create run: %w", classify(err))
+		return Run{}, classify(err)
 	}
 
 	return runOf(response.GetRun()), nil
@@ -282,7 +309,7 @@ func (daemon *grpcDaemon) CreateRun(ctx context.Context, spec RunSpec) (Run, err
 func (daemon *grpcDaemon) GetRun(ctx context.Context, id string) (Run, error) {
 	response, err := daemon.runs.GetRun(ctx, &needyv1.GetRunRequest{RunId: id})
 	if err != nil {
-		return Run{}, fmt.Errorf("get run %s: %w", id, classify(err))
+		return Run{}, classify(err)
 	}
 
 	return runOf(response.GetRun()), nil
@@ -293,16 +320,16 @@ func (daemon *grpcDaemon) StopRun(ctx context.Context, id string, grace time.Dur
 
 	_, err := daemon.runs.StopRun(ctx, &needyv1.StopRunRequest{RunId: id, GraceMs: &graceMs})
 	if err != nil {
-		return fmt.Errorf("stop run %s: %w", id, classify(err))
+		return classify(err)
 	}
 
 	return nil
 }
 
 func (daemon *grpcDaemon) Close() error {
-	wrapErr := daemon.connection.Close()
-	if wrapErr != nil {
-		return fmt.Errorf("close: %w", wrapErr)
+	err := daemon.connection.Close()
+	if err != nil {
+		return fmt.Errorf("grpc connection: %w", err)
 	}
 
 	return nil

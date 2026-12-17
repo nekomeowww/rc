@@ -239,20 +239,23 @@ type DeviceGPU struct {
 	// +optional
 	Cores uint32 `json:"cores,omitempty"`
 
-	// ResourceClaimTemplateName optionally references a Kubernetes DRA ResourceClaimTemplate
-	// in the Device's namespace instead of extended GPU resources.
+	// DeviceClassName overrides managerConfig.gpu.dra.deviceClassName when
+	// gpu.mode is "dra". Ignored in "extended" mode.
 	// +optional
-	ResourceClaimTemplateName string `json:"resourceClaimTemplateName,omitempty"`
+	DeviceClassName string `json:"deviceClassName,omitempty"`
 }
 
-// DeviceEndpointProtocol identifies a standard protocol exposed by a Device runtime.
-// +kubebuilder:validation:Enum=webdriver;adb;idb;webrtc;vnc;scrcpy;ssh;execd;envd;serial;qmp;spice;custom
+// DeviceEndpointProtocol is an advisory hint naming the native protocol spoken
+// by a container port inside the Device Pod. rc does not wrap or translate UI
+// automation protocols; it only advertises and forwards native ports.
+// +kubebuilder:validation:Enum=stream;adb;idb;webdriver;webrtc;vnc;scrcpy;ssh;execd;envd;serial;qmp;spice;custom
 type DeviceEndpointProtocol string
 
 const (
-	DeviceEndpointProtocolWebDriver DeviceEndpointProtocol = "webdriver"
+	DeviceEndpointProtocolStream    DeviceEndpointProtocol = "stream"
 	DeviceEndpointProtocolADB       DeviceEndpointProtocol = "adb"
 	DeviceEndpointProtocolIDB       DeviceEndpointProtocol = "idb"
+	DeviceEndpointProtocolWebDriver DeviceEndpointProtocol = "webdriver"
 	DeviceEndpointProtocolWebRTC    DeviceEndpointProtocol = "webrtc"
 	DeviceEndpointProtocolVNC       DeviceEndpointProtocol = "vnc"
 	DeviceEndpointProtocolScrcpy    DeviceEndpointProtocol = "scrcpy"
@@ -309,13 +312,22 @@ type DeviceEndpointSpec struct {
 
 // DeviceRuntimeDefaults holds default compute, storage, and placement settings for a DeviceDefinition.
 type DeviceRuntimeDefaults struct {
+	// RuntimeClassName optionally selects the Kubernetes RuntimeClass for Device Pods,
+	// resolved through rc's RuntimeProfile capability model.
+	// +optional
+	RuntimeClassName *string `json:"runtimeClassName,omitempty"`
+
 	// Resources specifies default CPU, memory, and extended device requests/limits.
 	// +optional
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
 
-	// GPU specifies default GPU acceleration settings.
+	// GPU specifies default GPU acceleration settings (aligned with WorkspaceGPU).
 	// +optional
 	GPU *DeviceGPU `json:"gpu,omitempty"`
+
+	// ResourceClaims attaches arbitrary Kubernetes DRA PodResourceClaims to the Device Pod.
+	// +optional
+	ResourceClaims []corev1.PodResourceClaim `json:"resourceClaims,omitempty"`
 
 	// StorageSize specifies the default writable state volume size for each Device instance.
 	// +optional

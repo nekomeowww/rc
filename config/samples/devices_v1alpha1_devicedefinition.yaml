@@ -33,16 +33,11 @@ spec:
       subPath: devicemodels
       targetPath: /root/.local/share/x86sim/devicemodels
   endpoints:
-    - name: webdriver
-      protocol: webdriver
-      transport: HTTP
-      port: 8100
-      description: "W3C WebDriver automation endpoint"
-    - name: webrtc
-      protocol: webrtc
+    - name: stream
+      protocol: stream
       transport: WebSocket
       port: 7380
-      description: "Interactive display and input stream"
+      description: "Native x86sim interactive display and input stream"
     - name: execd
       protocol: execd
       transport: HTTP

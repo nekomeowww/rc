@@ -137,6 +137,11 @@ type DeviceSpec struct {
 	// +optional
 	Image string `json:"image,omitempty"`
 
+	// RuntimeClassName optionally overrides the Kubernetes RuntimeClass for this Device Pod,
+	// resolved through rc's RuntimeProfile capability model.
+	// +optional
+	RuntimeClassName *string `json:"runtimeClassName,omitempty"`
+
 	// Fidelity optionally overrides rendering quality (Fast or High).
 	// +optional
 	Fidelity DeviceFidelity `json:"fidelity,omitempty"`
@@ -145,9 +150,14 @@ type DeviceSpec struct {
 	// +optional
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
 
-	// GPU optionally overrides GPU acceleration settings.
+	// GPU optionally overrides GPU acceleration settings (aligned with WorkspaceGPU).
 	// +optional
 	GPU *DeviceGPU `json:"gpu,omitempty"`
+
+	// ResourceClaims attaches arbitrary Kubernetes DRA PodResourceClaims to the Device Pod.
+	// Devices with resourceClaims bypass DeviceWarmPool.
+	// +optional
+	ResourceClaims []corev1.PodResourceClaim `json:"resourceClaims,omitempty"`
 
 	// Storage configures the per-Device writable state PVC.
 	// +optional
@@ -182,7 +192,20 @@ type DeviceSpec struct {
 	// +optional
 	MaxRunDuration *metav1.Duration `json:"maxRunDuration,omitempty"`
 
-	// Endpoints optionally overrides or extends the standard protocol endpoints
+	// Env specifies additional environment variables injected into the runtime container.
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// EnvFrom specifies Secret or ConfigMap sources injected into the runtime container.
+	// +optional
+	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
+
+	// Sidecars attaches optional auxiliary containers to the Device Pod (for example
+	// an outbound-connecting platform device-gateway agent or a computer-use sidecar).
+	// +optional
+	Sidecars []corev1.Container `json:"sidecars,omitempty"`
+
+	// Endpoints optionally overrides or extends the native protocol endpoints
 	// declared by DeviceDefinition.
 	// +listType=map
 	// +listMapKey=name

@@ -66,9 +66,13 @@ case "$1" in
 esac
 `
 
-func TestX86SimDriver(t *testing.T) {
-	t.Parallel()
-
+// WORKAROUND: Run TestX86SimDriver and its subtests serially (no t.Parallel).
+// Root cause: On Linux, writing a temporary executable script with os.WriteFile
+// while a sibling parallel test concurrently calls fork() leaks the write FD
+// into the forked child briefly before O_CLOEXEC runs, causing ETXTBSY on exec.
+// Reference: https://github.com/golang/go/issues/22315
+// Remove when: TestX86SimDriver stops writing executable scripts to disk during tests.
+func TestX86SimDriver(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec races with fork on Linux (golang/go#22315)
 	// ROOT CAUSE:
 	//
 	// Start previously spawned the guest via exec.CommandContext(ctx, bin, args...),
@@ -77,9 +81,7 @@ func TestX86SimDriver(t *testing.T) {
 	//
 	// Start now spawns the guest with exec.Command + Setpgid and a reaper goroutine,
 	// so canceling the Start context does not kill the guest.
-	t.Run("guest survives after Start context cancellation", func(t *testing.T) {
-		t.Parallel()
-
+	t.Run("guest survives after Start context cancellation", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
 		bin, _ := writeFakeX86Sim(t, defaultFakeX86SimBody)
 		drv := NewX86SimDriver(X86SimDriverConfig{
 			Model:      "iphone-16",
@@ -103,9 +105,7 @@ func TestX86SimDriver(t *testing.T) {
 		assert.Empty(t, msg)
 	})
 
-	t.Run("reaper marks state failed when guest crashes unexpectedly", func(t *testing.T) {
-		t.Parallel()
-
+	t.Run("reaper marks state failed when guest crashes unexpectedly", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
 		bin, _ := writeFakeX86Sim(t, `
 if [ "$1" = "boot" ]; then
   sleep 0.05
@@ -130,9 +130,7 @@ fi
 		assert.Contains(t, msg, "exited")
 	})
 
-	t.Run("stop supports graceful shutdown and force kill", func(t *testing.T) {
-		t.Parallel()
-
+	t.Run("stop supports graceful shutdown and force kill", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
 		bin, logPath := writeFakeX86Sim(t, defaultFakeX86SimBody)
 		drv := NewX86SimDriver(X86SimDriverConfig{
 			BinaryPath: bin,
@@ -164,9 +162,7 @@ fi
 		assert.NotContains(t, string(logBytes), "shutdown")
 	})
 
-	t.Run("enforces pause, resume, start, and stop state transitions", func(t *testing.T) {
-		t.Parallel()
-
+	t.Run("enforces pause, resume, start, and stop state transitions", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
 		bin, logPath := writeFakeX86Sim(t, defaultFakeX86SimBody)
 		drv := NewX86SimDriver(X86SimDriverConfig{
 			BinaryPath: bin,
@@ -224,9 +220,7 @@ fi
 		assert.NotContains(t, string(logBytes), "shutdown")
 	})
 
-	t.Run("controls fold state, orientation, and buttons", func(t *testing.T) {
-		t.Parallel()
-
+	t.Run("controls fold state, orientation, and buttons", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
 		bin, logPath := writeFakeX86Sim(t, defaultFakeX86SimBody)
 		drv := NewX86SimDriver(X86SimDriverConfig{
 			Model:         testFoldableModel,
@@ -284,9 +278,7 @@ fi
 		assert.Contains(t, logText, "button volup")
 	})
 
-	t.Run("isolates HardwareInfo slice copies and handles non-foldable config", func(t *testing.T) {
-		t.Parallel()
-
+	t.Run("isolates HardwareInfo slice copies and handles non-foldable config", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
 		drv := NewX86SimDriver(X86SimDriverConfig{
 			Model:         "iphone-16",
 			Foldable:      false,
@@ -317,9 +309,7 @@ fi
 		require.ErrorIs(t, err, ErrUnimplemented)
 	})
 
-	t.Run("caps noisy CLI output without leaking binary path", func(t *testing.T) {
-		t.Parallel()
-
+	t.Run("caps noisy CLI output without leaking binary path", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
 		bin, _ := writeFakeX86Sim(t, `
 head -c 131072 /dev/zero | tr '\0' 'A'
 exit 1
@@ -335,9 +325,7 @@ exit 1
 		assert.Contains(t, err.Error(), "x86sim button failed")
 	})
 
-	t.Run("handles concurrent reads and hardware operations without data races", func(t *testing.T) {
-		t.Parallel()
-
+	t.Run("handles concurrent reads and hardware operations without data races", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
 		bin, _ := writeFakeX86Sim(t, defaultFakeX86SimBody)
 		drv := NewX86SimDriver(X86SimDriverConfig{
 			Model:         testFoldableModel,

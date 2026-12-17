@@ -719,17 +719,17 @@ func TestResolveCommitContent(t *testing.T) {
 			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
 			Build()
 
-		statusUpdateCalls := 0
+		statusPatchCalls := 0
 		wrappedClient := interceptor.NewClient(baseClient, interceptor.Funcs{
-			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 				if sub == auditTestStatusSub {
-					statusUpdateCalls++
-					if statusUpdateCalls == 1 {
+					statusPatchCalls++
+					if statusPatchCalls == 1 {
 						return stderrors.New("simulated crash before status update")
 					}
 				}
 
-				return c.SubResource(sub).Update(ctx, obj, opts...)
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
 			},
 		})
 
@@ -739,15 +739,17 @@ func TestResolveCommitContent(t *testing.T) {
 			Scheme:    scheme,
 		}
 
-		// First attempt creates rev-2 ConfigMap, then fails Status().Update.
-		handled, err := reconciler.reconcileEnvironmentCommit(ctx, env)
+		req := reconcile.Request{
+			NamespacedName: client.ObjectKeyFromObject(env),
+		}
+
+		// First attempt creates rev-2 ConfigMap, then fails status patch.
+		_, err := reconciler.Reconcile(ctx, req)
 		require.Error(t, err)
-		assert.True(t, handled)
 
 		// Second attempt recovers from existing rev-2 ConfigMap and succeeds.
-		handled, err = reconciler.reconcileEnvironmentCommit(ctx, env)
+		_, err = reconciler.Reconcile(ctx, req)
 		require.NoError(t, err)
-		assert.True(t, handled)
 
 		updated := new(workspacesv1alpha1.WorkspaceEnvironment)
 		require.NoError(t, baseClient.Get(ctx, client.ObjectKeyFromObject(env), updated))

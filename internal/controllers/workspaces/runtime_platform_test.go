@@ -243,7 +243,7 @@ func TestWindowsProcessRequestIsLogical(t *testing.T) {
 	require.NoError(t, err)
 
 	target := &resolvedProcessTarget{platform: platform, runtime: processruntime.Target{Executable: testWindowsExecutable, Endpoint: testWindowsEndpoint}, defaultDirectory: rcplatform.WorkspaceDirectory}
-	request, err := (&WorkspaceExecReconciler{}).processStartRequest(context.Background(), process, target)
+	request, err := processStartRequest(context.Background(), process, target)
 	require.NoError(t, err)
 	assert.Empty(t, request.WorkingDirectory)
 	assert.Equal(t, processruntime.DefaultDirectoryWorkspace, request.DefaultDirectory)

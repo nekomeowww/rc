@@ -1046,18 +1046,11 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentBuildStatus(
 	return nil
 }
 
-// reconcileSystemImageCondition reports SystemChangesNeedImage: True when
+// applySystemImageCondition reports SystemChangesNeedImage: True when
 // the current revision's EnvSpec changes the system of a Linux Home
 // environment and the revision has no captured image that carries those
 // changes, which Workspaces then refuse.
-func (r *WorkspaceEnvironmentReconciler) reconcileSystemImageCondition(ctx context.Context, key types.NamespacedName) error {
-	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-
-	err := r.Get(ctx, key, environment)
-	if err != nil {
-		return client.IgnoreNotFound(err)
-	}
-
+func (r *WorkspaceEnvironmentReconciler) applySystemImageCondition(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment) error {
 	entry := findEnvironmentRevision(environment.Status, environment.Status.CurrentRevision)
 
 	content, err := r.fetchEnvironmentRevisionContent(ctx, environment.Namespace, entry)
@@ -1074,8 +1067,11 @@ func (r *WorkspaceEnvironmentReconciler) reconcileSystemImageCondition(ctx conte
 	}
 
 	condition := metav1.Condition{
-		Type: workspacesv1alpha1.WorkspaceEnvironmentConditionSystemChangesNeedImage, Status: metav1.ConditionFalse,
-		ObservedGeneration: environment.Generation, Reason: "NoUncapturedSystemChanges", Message: "Workspaces can use the current revision: it changes no system files that an image would have to carry",
+		Type:               workspacesv1alpha1.WorkspaceEnvironmentConditionSystemChangesNeedImage,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: environment.Generation,
+		Reason:             "NoUncapturedSystemChanges",
+		Message:            "Workspaces can use the current revision: it changes no system files that an image would have to carry",
 	}
 	linux := environment.Spec.OS == "" || environment.Spec.OS == corev1.Linux
 
@@ -1087,17 +1083,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcileSystemImageCondition(ctx conte
 			"set spec.distribution.image so the next commit or build captures the system part into an image, or remove the system part from the EnvSpec"
 	}
 
-	updated := environment.DeepCopy()
-	meta.SetStatusCondition(&updated.Status.Conditions, condition)
-
-	if equality.Semantic.DeepEqual(environment.Status, updated.Status) {
-		return nil
-	}
-
-	err = r.Status().Update(ctx, updated)
-	if err != nil {
-		return fmt.Errorf("update WorkspaceEnvironment SystemChangesNeedImage condition: %w", err)
-	}
+	meta.SetStatusCondition(&environment.Status.Conditions, condition)
 
 	return nil
 }

@@ -42,6 +42,7 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // ROOT CAUSE: a terminal owned runtime is never Ready, but the original
@@ -159,7 +160,10 @@ func TestWorkspaceExecTerminalPodBecomesLost(t *testing.T) {
 			require.Empty(t, processRuntime.startedRequest.ID)
 			require.Nil(t, process.Status.ExitCode, "runtime exit is not a known child exit")
 			// An RPC that completed after the loss observation cannot resurrect it.
-			require.NoError(t, reconciler.applyRuntimeState(ctx, request.NamespacedName, &resolvedProcessTarget{}, processruntime.State{Phase: testRuntimeRunningPhase}))
+			scope, scopeErr := reconcilex.NewScope(process.DeepCopy(), reconciler.kube())
+			require.NoError(t, scopeErr)
+			require.NoError(t, applyRuntimeState(ctx, scope, &resolvedProcessTarget{}, processruntime.State{Phase: testRuntimeRunningPhase}))
+			require.NoError(t, scope.Flush(ctx))
 			require.NoError(t, kubeClient.Get(ctx, request.NamespacedName, process))
 			require.Equal(t, workspacesv1alpha1.WorkspaceExecPhaseLost, process.Status.Phase)
 		})
@@ -518,8 +522,8 @@ func TestWorkspaceExecDoesNotStartWhenClaimedRuntimeTerminates(t *testing.T) {
 	}
 	require.NoError(t, fixture.client.Create(fixture.ctx, process))
 	claimClient := interceptor.NewClient(fixture.client, interceptor.Funcs{
-		SubResourceUpdate: func(ctx context.Context, c client.Client, subresource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-			err := c.SubResource(subresource).Update(ctx, obj, opts...)
+		SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			err := c.SubResource(subresource).Patch(ctx, obj, patch, opts...)
 			if err != nil {
 				return err
 			}

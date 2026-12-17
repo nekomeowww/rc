@@ -25,7 +25,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -78,6 +77,8 @@ type WorkspaceRetentionReconciler struct {
 
 	retention     *historyRetention
 	retentionOnce sync.Once
+	runnerOnce    sync.Once
+	runner        *reconcilex.Runner[*workspacesv1alpha1.Workspace]
 }
 
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch;update;patch;delete
@@ -91,104 +92,17 @@ type WorkspaceRetentionReconciler struct {
 //
 //nolint:nonamedreturns // returnedErr is joined with deferred admission reopen
 func (r *WorkspaceRetentionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, returnedErr error) {
-	workspace := new(workspacesv1alpha1.Workspace)
-
-	err := r.APIReader.Get(ctx, req.NamespacedName, workspace)
-	if err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-
-	if !workspace.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
-	}
 	// A crash leaves the fence closed. Re-evaluate policy on restart, and
 	// reopen on cancellation/failure. Once DELETE succeeds, Reopen is a no-op.
 	defer func() {
-		if workspace.Status.ExecutionAdmissionClosed {
-			gate := workspaceadmission.Gate{Client: r.Client, Reader: r.APIReader}
-			returnedErr = errors.Join(returnedErr, gate.Reopen(ctx, workspace))
+		gate := workspaceadmission.Gate{
+			Client: r.Client,
+			Reader: r.kube().LiveReader(),
 		}
+		returnedErr = errors.Join(returnedErr, reopenAdmissionIfClosed(ctx, gate, req.NamespacedName))
 	}()
-	// Planning reads the cache; deleteExpired closes admission and rechecks
-	// through the API reader before any destructive request.
-	processes, err := listWorkspaceProcesses(ctx, r.Client, workspace)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 
-	now := r.clock().Now()
-
-	leaseExpiry, err := executorlease.Sweep(ctx, r.Client, r.APIReader, workspace, now)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if !leaseExpiry.IsZero() && executorlease.CanWake(workspace) {
-		// The lifecycle owner alone changes desiredState. The optimistic patch
-		// serializes wake against an owner edit, deletion, or another acquisition.
-		before := workspace.DeepCopy()
-		workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
-		delete(workspace.Annotations, executorlease.IdleGenerationAnnotation)
-
-		err := r.Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("wake executor Workspace: %w", err)
-		}
-
-		return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, nil
-	}
-
-	deadlines, err := r.recordActivity(ctx, workspace, processes, now, leaseExpiry)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	var lifecycleResult ctrl.Result
-
-	switch {
-	case deadlines.maxRunSuspendAt != nil && !now.Before(*deadlines.maxRunSuspendAt):
-		// The maximum run ignores activity: stop running executions so the
-		// runtime controller, which waits for them, can stop compute.
-		err := r.stopExecutions(ctx, workspace)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-
-		err = r.requestSuspension(ctx, workspace, workspacesv1alpha1.WorkspaceAutomaticSuspendMaxRunDuration)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-
-		logf.FromContext(ctx).Info("Requested Workspace suspension at its maximum run duration", "name", workspace.Name)
-
-		return ctrl.Result{}, nil
-	case deadlines.idleSuspendAt != nil && !now.Before(*deadlines.idleSuspendAt):
-		postponed, err := r.postponeForRuntimeActivity(ctx, workspace, now)
-		if err != nil || postponed > 0 {
-			return ctrl.Result{RequeueAfter: postponed}, err
-		}
-
-		err = r.requestSuspension(ctx, workspace, workspacesv1alpha1.WorkspaceAutomaticSuspendIdle)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-
-		logf.FromContext(ctx).Info("Requested idle Workspace suspension", "name", workspace.Name)
-
-		return ctrl.Result{}, nil
-	case deadlines.deleteAt != nil && !now.Before(*deadlines.deleteAt):
-		deleted, err := r.deleteExpired(ctx, workspace)
-		if err != nil || deleted {
-			return ctrl.Result{}, err
-		}
-	default:
-		lifecycleResult = ctrl.Result{RequeueAfter: deadlines.requeueAfter(now)}
-	}
-
-	r.retentionOnce.Do(func() { r.retention = newHistoryRetention(r.APIReader, r.History, r.clock()) })
-	historyResult := ctrl.Result{RequeueAfter: r.retention.reconcile(ctx, workspace, workspace.Status.RuntimePodName, workspace.Spec.ExecutionRetention)}
-
-	return earlierResult(lifecycleResult, historyResult), nil
+	return r.getRunner().Reconcile(ctx, req)
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -205,8 +119,171 @@ func (r *WorkspaceRetentionReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		Complete(r)
 }
 
-func (r *WorkspaceRetentionReconciler) clock() clock.PassiveClock {
-	return reconcilex.ClockOrReal(r.Clock)
+func (r *WorkspaceRetentionReconciler) kube() *reconcilex.Kube {
+	return reconcilex.NewKube(
+		r.Client,
+		reconcilex.WithLiveReader(r.APIReader),
+	)
+}
+
+type reconcilerClock struct {
+	get func() clock.PassiveClock
+}
+
+func (c reconcilerClock) Now() time.Time {
+	return reconcilex.ClockOrReal(c.get()).Now()
+}
+
+func (c reconcilerClock) Since(ts time.Time) time.Duration {
+	return c.Now().Sub(ts)
+}
+
+func (r *WorkspaceRetentionReconciler) getRunner() *reconcilex.Runner[*workspacesv1alpha1.Workspace] {
+	r.runnerOnce.Do(func() {
+		r.runner = reconcilex.NewRunner(
+			"workspaces-workspace-retention",
+			r.kube(),
+			func() *workspacesv1alpha1.Workspace {
+				return new(workspacesv1alpha1.Workspace)
+			},
+			reconcilex.WithLiveFetch[*workspacesv1alpha1.Workspace](),
+			reconcilex.WithRunnerOptimisticLock[*workspacesv1alpha1.Workspace](),
+			reconcilex.WithClock[*workspacesv1alpha1.Workspace](reconcilerClock{
+				get: func() clock.PassiveClock {
+					return r.Clock
+				},
+			}),
+			reconcilex.WithSteps(
+				reconcilex.StepFunc("reconcile-retention", r.reconcileRetention),
+			),
+		)
+	})
+
+	return r.runner
+}
+
+func reopenAdmissionIfClosed(ctx context.Context, gate workspaceadmission.Gate, key client.ObjectKey) error {
+	current := new(workspacesv1alpha1.Workspace)
+
+	err := gate.Reader.Get(ctx, key, current)
+	if err != nil {
+		return client.IgnoreNotFound(err)
+	}
+
+	if !current.DeletionTimestamp.IsZero() || !current.Status.ExecutionAdmissionClosed {
+		return nil
+	}
+
+	return gate.Reopen(ctx, current)
+}
+
+func (r *WorkspaceRetentionReconciler) reconcileRetention(
+	ctx context.Context,
+	scope *reconcilex.Scope[*workspacesv1alpha1.Workspace],
+) error {
+	workspace := scope.Object()
+
+	// Planning reads the cache; deleteExpired closes admission and rechecks
+	// through the API reader before any destructive request.
+	processes, err := listWorkspaceProcesses(ctx, r.Client, workspace)
+	if err != nil {
+		return err
+	}
+
+	now := scope.Now()
+
+	leaseExpiry, err := executorlease.Sweep(ctx, r.Client, scope.Kube().LiveReader(), workspace, now)
+	if err != nil {
+		return err
+	}
+
+	if !leaseExpiry.IsZero() && executorlease.CanWake(workspace) {
+		// The lifecycle owner alone changes desiredState. The optimistic patch
+		// serializes wake against an owner edit, deletion, or another acquisition.
+		before := workspace.DeepCopy()
+		candidate := workspace.DeepCopy()
+		candidate.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
+		delete(candidate.Annotations, executorlease.IdleGenerationAnnotation)
+
+		err := r.Patch(ctx, candidate, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		if err != nil {
+			return fmt.Errorf("wake executor Workspace: %w", err)
+		}
+
+		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+	}
+
+	deadlines := r.recordActivity(workspace, processes, now, leaseExpiry)
+
+	switch {
+	case deadlines.maxRunSuspendAt != nil && !now.Before(*deadlines.maxRunSuspendAt):
+		err := scope.Checkpoint(ctx)
+		if err != nil {
+			return err
+		}
+
+		// The maximum run ignores activity: stop running executions so the
+		// runtime controller, which waits for them, can stop compute.
+		err = r.stopExecutions(ctx, workspace)
+		if err != nil {
+			return err
+		}
+
+		err = r.requestSuspension(ctx, workspace.DeepCopy(), workspacesv1alpha1.WorkspaceAutomaticSuspendMaxRunDuration)
+		if err != nil {
+			return err
+		}
+
+		logf.FromContext(ctx).Info("Requested Workspace suspension at its maximum run duration", "name", workspace.Name)
+
+		return reconcilex.Done()
+	case deadlines.idleSuspendAt != nil && !now.Before(*deadlines.idleSuspendAt):
+		postponed, err := r.postponeForRuntimeActivity(ctx, scope, now)
+		if err != nil {
+			return err
+		}
+
+		if postponed > 0 {
+			return reconcilex.RequeueAfter(postponed)
+		}
+
+		err = scope.Checkpoint(ctx)
+		if err != nil {
+			return err
+		}
+
+		err = r.requestSuspension(ctx, workspace.DeepCopy(), workspacesv1alpha1.WorkspaceAutomaticSuspendIdle)
+		if err != nil {
+			return err
+		}
+
+		logf.FromContext(ctx).Info("Requested idle Workspace suspension", "name", workspace.Name)
+
+		return reconcilex.Done()
+	case deadlines.deleteAt != nil && !now.Before(*deadlines.deleteAt):
+		err := scope.Checkpoint(ctx)
+		if err != nil {
+			return err
+		}
+
+		deleted, err := r.deleteExpired(ctx, workspace.DeepCopy())
+		if err != nil {
+			return err
+		}
+
+		if deleted {
+			return reconcilex.Done()
+		}
+	default:
+		scope.RequeueAfter(deadlines.requeueAfter(now))
+	}
+
+	r.retentionOnce.Do(func() {
+		r.retention = newHistoryRetention(scope.Kube().LiveReader(), r.History, scope.Clock())
+	})
+	scope.RequeueAfter(r.retention.reconcile(ctx, workspace, workspace.Status.RuntimePodName, workspace.Spec.ExecutionRetention))
+
+	return nil
 }
 
 func (r *WorkspaceRetentionReconciler) lifecycleTimeouts() lifecycleTimeouts {
@@ -236,12 +313,13 @@ func (r *WorkspaceRetentionReconciler) lifecycleTimeouts() lifecycleTimeouts {
 	return timeouts
 }
 
-// recordActivity advances the durable clocks and publishes status.lifecycle
-// in one optimistic patch, written only on change. Activity also advances when
-// execution history is later deleted. Attach is deliberately not activity: an
-// active execution already protects the Workspace, even when detached.
-func (r *WorkspaceRetentionReconciler) recordActivity(ctx context.Context, workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses, now, leaseExpiry time.Time) (workspaceDeadlines, error) {
-	before := workspace.DeepCopy()
+// recordActivity advances the durable clocks and updates status.lifecycle on
+// workspace; Scope flushes the change with optimistic locking. Activity also
+// advances when execution history is later deleted. Attach is deliberately not
+// activity: an active execution already protects the Workspace, even when
+// detached.
+func (r *WorkspaceRetentionReconciler) recordActivity(workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses, now, leaseExpiry time.Time) workspaceDeadlines {
+	previousLifecycle := workspace.Status.Lifecycle
 	active := processes.active > 0
 
 	activity := workspace.CreationTimestamp.Time
@@ -258,7 +336,7 @@ func (r *WorkspaceRetentionReconciler) recordActivity(ctx context.Context, works
 		activity = completion.Time
 	}
 
-	r.recordRun(workspace, ready)
+	recordRun(workspace, ready)
 
 	if workspace.Status.SuspendedAt != nil && (workspace.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended || active) {
 		workspace.Status.SuspendedAt = nil
@@ -287,24 +365,15 @@ func (r *WorkspaceRetentionReconciler) recordActivity(ctx context.Context, works
 		deadlines.recheck = leaseExpiry.Sub(now)
 	}
 
-	workspace.Status.Lifecycle = deadlines.status(processes.active, before.Status.Lifecycle)
+	workspace.Status.Lifecycle = deadlines.status(processes.active, previousLifecycle)
 
-	if apiequality.Semantic.DeepEqual(before.Status, workspace.Status) {
-		return deadlines, nil
-	}
-
-	err := r.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-	if err != nil {
-		return deadlines, fmt.Errorf("patch workspace lifecycle status: %w", err)
-	}
-
-	return deadlines, nil
+	return deadlines
 }
 
 // recordRun starts the run clock at the first Ready of a run and clears it
 // once suspension is confirmed. A runtime Pod restart within a run keeps it,
 // so restarts cannot extend the maximum run.
-func (r *WorkspaceRetentionReconciler) recordRun(workspace *workspacesv1alpha1.Workspace, ready *metav1.Condition) {
+func recordRun(workspace *workspacesv1alpha1.Workspace, ready *metav1.Condition) {
 	switch {
 	case workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended:
 		if ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason == reasonSuspended {
@@ -322,14 +391,22 @@ func (r *WorkspaceRetentionReconciler) recordRun(workspace *workspacesv1alpha1.W
 // is the new deadline. A query the supervisor does not answer is unknown
 // activity, not idleness: it restarts the idle clock (see
 // postponeForUnreadActivity); maxRunDuration bounds how long that can last.
-func (r *WorkspaceRetentionReconciler) postponeForRuntimeActivity(ctx context.Context, workspace *workspacesv1alpha1.Workspace, now time.Time) (time.Duration, error) {
+func (r *WorkspaceRetentionReconciler) postponeForRuntimeActivity(
+	ctx context.Context,
+	scope *reconcilex.Scope[*workspacesv1alpha1.Workspace],
+	now time.Time,
+) (time.Duration, error) {
+	workspace := scope.Object()
 	if r.Activity == nil || workspace.Status.RuntimePodName == "" || workspace.Spec.IdleTimeout == nil {
 		return 0, nil
 	}
 
 	pod := new(corev1.Pod)
 
-	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: workspace.Status.RuntimePodName}, pod)
+	err := scope.Kube().GetLive(ctx, client.ObjectKey{
+		Namespace: workspace.Namespace,
+		Name:      workspace.Status.RuntimePodName,
+	}, pod)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return 0, nil
@@ -351,12 +428,12 @@ func (r *WorkspaceRetentionReconciler) postponeForRuntimeActivity(ctx context.Co
 	defer cancel()
 
 	activity, err := r.Activity.LastActivity(queryCtx, platform.ProcessTarget(workspace.Namespace, pod.Name, runtimeContainerName))
-	if errors.Is(err, processruntime.ErrActivityUnsupported) {
-		return 0, nil
-	}
-
 	if err != nil {
-		return r.postponeForUnreadActivity(ctx, workspace, now, err)
+		if errors.Is(err, processruntime.ErrActivityUnsupported) {
+			return 0, nil
+		}
+
+		return r.postponeForUnreadActivity(ctx, scope, now, err)
 	}
 
 	if activity.LastActivity == nil || workspace.Status.LastActivityTime == nil || !activity.LastActivity.After(workspace.Status.LastActivityTime.Time) {
@@ -368,17 +445,11 @@ func (r *WorkspaceRetentionReconciler) postponeForRuntimeActivity(ctx context.Co
 		return 0, nil
 	}
 
-	before := workspace.DeepCopy()
 	stamp := metav1.NewTime(*activity.LastActivity)
 
 	workspace.Status.LastActivityTime = &stamp
 	if workspace.Status.Lifecycle != nil {
 		workspace.Status.Lifecycle.IdleSuspendAt = ceilSecond(&deadline)
-	}
-
-	err = r.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-	if err != nil {
-		return 0, fmt.Errorf("record runtime activity: %w", err)
 	}
 
 	logf.FromContext(ctx).V(1).Info("Postponed idle Workspace suspension for runtime activity", "name", workspace.Name, "idleSuspendAt", deadline)
@@ -392,9 +463,14 @@ func (r *WorkspaceRetentionReconciler) postponeForRuntimeActivity(ctx context.Co
 // as well, so the activity it does return afterwards can be stale. Treating
 // the unanswered query as activity means only a full idle timeout of answered
 // queries without newer activity suspends the Workspace.
-func (r *WorkspaceRetentionReconciler) postponeForUnreadActivity(ctx context.Context, workspace *workspacesv1alpha1.Workspace, now time.Time, cause error) (time.Duration, error) {
+func (r *WorkspaceRetentionReconciler) postponeForUnreadActivity(
+	ctx context.Context,
+	scope *reconcilex.Scope[*workspacesv1alpha1.Workspace],
+	now time.Time,
+	cause error,
+) (time.Duration, error) {
+	workspace := scope.Object()
 	deadline := now.Add(workspace.Spec.IdleTimeout.Duration)
-	before := workspace.DeepCopy()
 	stamp := metav1.NewTime(now)
 
 	workspace.Status.LastActivityTime = &stamp
@@ -402,7 +478,7 @@ func (r *WorkspaceRetentionReconciler) postponeForUnreadActivity(ctx context.Con
 		workspace.Status.Lifecycle.IdleSuspendAt = ceilSecond(&deadline)
 	}
 
-	err := r.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	err := scope.Checkpoint(ctx)
 	if err != nil {
 		return 0, errors.Join(fmt.Errorf("read runtime activity: %w", cause), fmt.Errorf("record unread runtime activity: %w", err))
 	}
@@ -481,17 +557,6 @@ func (r *WorkspaceRetentionReconciler) stopExecutions(ctx context.Context, works
 	}
 
 	return nil
-}
-
-func earlierResult(a, b ctrl.Result) ctrl.Result {
-	result := ctrl.Result{}
-	if a.RequeueAfter > 0 && (b.RequeueAfter == 0 || a.RequeueAfter < b.RequeueAfter) {
-		result.RequeueAfter = a.RequeueAfter
-	} else {
-		result.RequeueAfter = b.RequeueAfter
-	}
-
-	return result
 }
 
 // deleteExpired returns true once DELETE was accepted or the Workspace is gone.

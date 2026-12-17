@@ -131,9 +131,16 @@ func TestWorkspaceExecReconcileStartsCommandAtReadyWorkspace(t *testing.T) {
 		WithStatusSubresource(workspace, pod, process).
 		WithObjects(workspace, pod, process, processEnvironment).
 		Build()
-	runtimeClient := &recordingProcessRuntime{startState: processruntime.State{
-		ID: process.Name, UID: string(process.UID), Phase: testRuntimeRunningPhase, PID: 42,
-	}}
+	runningState := processruntime.State{
+		ID:    process.Name,
+		UID:   string(process.UID),
+		Phase: testRuntimeRunningPhase,
+		PID:   42,
+	}
+	runtimeClient := &recordingProcessRuntime{
+		startState:   runningState,
+		inspectState: runningState,
+	}
 	reconciler := &WorkspaceExecReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Runtime: runtimeClient}
 	key := types.NamespacedName{Name: process.Name, Namespace: process.Namespace}
 
@@ -222,7 +229,7 @@ func TestProcessCredentialProjectsFilesAndEnvsIndependently(t *testing.T) {
 	assert.Equal(t, map[string]string{"TOOL_HOME": "/home/agent/.tool"}, projection.environment)
 	assert.Empty(t, projection.sshConfigFragments)
 
-	request, err := reconciler.processStartRequest(ctx, process, &resolvedProcessTarget{
+	request, err := processStartRequest(ctx, process, &resolvedProcessTarget{
 		platform:              testRCPlatform(t),
 		credentials:           files,
 		mounts:                projection.mounts,
@@ -288,7 +295,7 @@ func TestSSHCredentialProjectsNativeConfiguration(t *testing.T) {
 	assert.Empty(t, projection.environment)
 	assert.Equal(t, credential.Spec.SSHPrivateKey.Config, projection.sshConfigFragments[credentialName])
 
-	request, err := reconciler.processStartRequest(ctx, process, &resolvedProcessTarget{
+	request, err := processStartRequest(ctx, process, &resolvedProcessTarget{
 		platform:    testRCPlatform(t),
 		credentials: files, sshConfigFragments: projection.sshConfigFragments,
 	})

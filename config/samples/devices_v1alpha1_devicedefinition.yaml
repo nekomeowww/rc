@@ -1,0 +1,82 @@
+apiVersion: devices.rc.ayaka.io/v1alpha1
+kind: DeviceDefinition
+metadata:
+  name: iphone-duo-ios-27-2
+spec:
+  platform: AppleiOS
+  driver: Emulatorx86Sim
+  displayName: "iPhone Duo (iOS 27.2)"
+  description: "Dual-display foldable iPhone simulator powered by unpacked x86sim and read-only OCI ImageVolume assets."
+  model: iphone-duo
+  os:
+    name: iOS
+    version: "27.2"
+    build: 24B91016s
+    architecture: arm64
+  provenance:
+    sourceHostOs: "macOS 26.x"
+    sourceTool: "Xcode 27.3"
+  image: registry.example.com/rc/x86sim:0.13.1
+  assets:
+    - name: applesim
+      kind: SimulatorParts
+      image: registry.example.com/apple/xcode/applesim:27.3
+      pullPolicy: IfNotPresent
+      mountPath: /mnt/applesim
+      subPath: applesim
+      targetPath: /root/.local/share/x86sim/applesim
+    - name: devicemodels
+      kind: DeviceModels
+      image: registry.example.com/apple/xcode/applesim:27.3
+      pullPolicy: IfNotPresent
+      mountPath: /mnt/devicemodels
+      subPath: devicemodels
+      targetPath: /root/.local/share/x86sim/devicemodels
+  endpoints:
+    - name: webdriver
+      protocol: webdriver
+      transport: HTTP
+      port: 8100
+      description: "W3C WebDriver automation endpoint"
+    - name: webrtc
+      protocol: webrtc
+      transport: WebSocket
+      port: 7380
+      description: "Interactive display and input stream"
+    - name: execd
+      protocol: execd
+      transport: HTTP
+      port: 44772
+      description: "Command execution and file transfer"
+  formFactor:
+    category: FoldablePhone
+    screenWidth: 1398
+    screenHeight: 2034
+    unfoldedScreenWidth: 2853
+    unfoldedScreenHeight: 2007
+    scaleFactor: "3.0"
+    foldable: true
+    hingeMinAngle: 0
+    hingeMaxAngle: 180
+    buttons:
+      - side
+      - lock
+      - home
+      - volup
+      - voldown
+      - action
+  defaults:
+    fidelity: Fast
+    storageSize: 10Gi
+    storageClassName: local-path
+    idleTimeout: 30m
+    gpu:
+      count: 1
+      memory: 3Gi
+    resources:
+      requests:
+        cpu: "2"
+        memory: 4Gi
+      limits:
+        cpu: "12"
+        memory: 32Gi

@@ -1,0 +1,23 @@
+apiVersion: devices.rc.ayaka.io/v1alpha1
+kind: DeviceWarmPool
+metadata:
+  name: duo-pool
+spec:
+  definitionRef:
+    name: iphone-duo-ios-27-2
+  replicas: 1
+  pauseWhenReady: true
+  fidelity: Fast
+  storage:
+    storageClassName: local-path
+    size: 40Gi
+  gpu:
+    count: 1
+    memory: 3Gi
+  resources:
+    requests:
+      cpu: "200m"
+      memory: 4Gi
+    limits:
+      cpu: "12"
+      memory: 48Gi

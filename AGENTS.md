@@ -57,10 +57,15 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | `pkg/sshproto` | Shared mTLS SSH Data Plane constants (`DefaultPort`, `ProtocolALPN`, `ErrUnauthorized`) and OpenSSH host/authorized-key helpers | Sharing SSH wire constants and key helpers between Gateway and in-Pod SSH server |
 | `pkg/k8s/conditions` | Pure Kubernetes `metav1.Condition` helpers | Reading/updating status conditions without `rc` CRD coupling |
 | `pkg/k8s/holdset` | Annotation-backed CAS holder sets and irreversible deletion fences | Serializing shared K8s object admission against deletion |
+| `pkg/k8s/k8sutils` | Pure Kubernetes DNS-1123 name formatting (`FormatDNS1123With`, `FormatDNS1123WithSuffix`) and generic `DeepCopySlice` | Truncating/normalizing K8s names or deep-copying K8s struct slices |
+| `pkg/k8s/podresize` | Pure Kubernetes Pod in-place resize and container QoS helpers | Comparing, applying, or classifying resizable vs non-resizable Pod resources |
+| `pkg/k8s/resourceclaim` | Pure Kubernetes DRA (`resource.k8s.io/v1`) `ResourceClaimTemplate`, Pod/Container claim merging, attachment, and hashing | Building or attaching DRA claims without CRD coupling |
+| `pkg/k8s/runtimedef` | Protobuf `oneof`-compatible RuntimeClass capability definitions, built-in presets, validation, and zero-reflection overrides | Modeling or merging RuntimeClass capabilities and Pod requirements |
 | `pkg/k8s/volumeclaim` | Pure Kubernetes PVC helpers | Working with PersistentVolumeClaims across controllers and CLI |
 | `pkg/filecopy` | Stdlib tar-stream file and directory copy utilities | Streaming files between `rcctl` and `rc-kube` |
 | `pkg/needy` | Runtime environment dependency profile definitions and installers | Managing sandbox toolchain/runtime dependencies |
 | `pkg/output` | CLI structured output formatting (tables, JSON, YAML) | Rendering `rcctl` CLI command output |
+| `pkg/utils/digest` | Deterministic canonical-JSON SHA-256 helpers (`SHA256JSON`, `SHA256JSONHex`, `SHA256JSONHexPrefix`) | Hashing specs or topologies without hand-rolled `json.Marshal` + `sha256` |
 | `pkg/utils/humantime` | Human-readable duration/time formatting | Formatting durations in CLI output and logs |
 
 ## Environment Builder Module (`envbuild/`)
@@ -418,7 +423,8 @@ Skip lines that would only repeat the code. Do not add markers to code that is s
 Exported Go APIs follow the shape of [grpc-go](https://pkg.go.dev/google.golang.org/grpc#NewClient): `grpc.NewClient(target, grpc.WithTransportCredentials(creds))`. The `api-shape`, `responsibility-boundaries`, and `readable-flow` alint rules review this; revive's `exported` check rejects stutter.
 
 - **Nouns are cheap getters; everything else is a verb.** A noun name (`Name()`, `Kind()`) returns state the value already holds and cannot fail. A function that computes, hashes, validates, does I/O, or returns an error names the action: `ComputeBuildKey`, `ResolveImageRef`, `FetchImageLabels`.
-- **Constructors are `New`, `NewX`, or `NewXFromY`.** They take required inputs as parameters and optional configuration as `opts ...Option`, with `WithX(...)` functions declared next to the type. Do not add positional booleans, long parameter lists, or exported mutable package variables for configuration.
+- **Constructors are `New`, `NewX`, or `NewXFromY`.** They take required inputs as parameters and optional configuration as `opts ...Option`, with `WithX(...)` functions declared next to the type. Do not add positional booleans, long parameter lists, or exported mutable package variables for configuration. **Exception:** plain data or config structs (including CRD and Protobuf-shaped value structs) do not need `With*` functional options—construct them with composite literals and `new(T)` for empty struct pointers.
+- **Avoid inconsistent stutter in resource-named packages.** Inside a package named after a resource (for example `pkg/k8s/resourceclaim`), prefer consistent `${package}.${Verb|Preposition}...` names (`MergeForPod`, `ForContainers`, `AttachToContainer`, `HashForPod`) rather than mixing partial resource prefixes across sibling functions.
 - **Conversions name their direction and live on the target.** The target constructs itself from the source (`envspec.NewFromDevcontainer(cfg, opts...)`) or the source converts itself to a named target (`ToOCI`). A format or source package never imports the model it is converted into.
 - **Dependencies point from the specific to the general.** A data model or format package describes only itself: fields, parsing, validation. Execution (build steps, processes, I/O orchestration), specific tools or providers, and consumers depend on the model, not the other way around.
 - **Methods belong to the type whose data they use; interfaces stay small** and are declared where they are consumed (see "Naming & Comments").
@@ -444,6 +450,13 @@ Code also has to read top to bottom: a reader sees which options go in, what wor
 - **Methods are straight lines:** parse and validate, act, map the result, with early returns. Build a call's configuration once, in the constructor, instead of re-assembling it in a private helper on every call. Add a private helper only when it names a real concept or removes real duplication.
 - **Repeated mechanics get one utility.** Environment maps (merge, resolve, flatten to `KEY=value`), archive handling, and similar low-level work repeated across call sites belong in one named, tested helper, so domain code reads as domain steps.
 - **Use `github.com/samber/lo` for collection transforms** (`lo.Map`, `lo.Filter`, `lo.Keys`, `lo.FindOrElse`) when it states the intent better than a loop. Keep the loop when early returns, ordering, or error handling make it clearer.
+
+### Kubernetes Struct Merging, Validation & Controller Planning
+
+- **Layered field merging without reflection:** Do not use `reflect` or reflection-based merge libraries (`mergo`) for CRD/config overlays. Use tiny generic combinators (`mergeSub`, `overrideUnion`, `overridePtr`) together with `controller-gen`'s `DeepCopy()` so merge semantics are explicit at the call site. Replace `oneof` unions atomically (never merge branches), keep override vs default precedence uniform within a layer, and evaluate per-field fallbacks independently (never tie unrelated fields in a single `if/else if`).
+- **CRD OpenAPI/CEL vs Go `field.ErrorList` validation:** Enforce `oneof` exclusivity, closed `+kubebuilder:validation:Enum`, `+listType=set`, and `+listType=map` + `+listMapKey=...` on CRD types so invalid manifests fail at admission. Validate CEL expressions, glob patterns, and cross-field/cross-object invariants in `Validate(fldPath *field.Path) field.ErrorList` (never silently swallow CEL compile errors). Expose typed enum `Mode()` getters on `oneof` structs so controllers switch on typed enums instead of chaining nil checks across nested pointers.
+- **Single Layer-1 pure planner before I/O:** Run all pure runtime, capability, and resource planning in one pass *before* claiming WarmPool pods or creating PVCs so incompatible configurations fail fast without side effects. Share one immutable plan and topology fingerprint across `Workspace` and `WorkspaceWarmPool` rather than duplicating planning logic or adding `*Planned bool` fallback flags.
+- **Reconciler & watch hygiene:** Cache compiled CEL programs keyed by expression string rather than recompiling per reconcile; guard `.Watches()` on policy CRDs with `predicate.GenerationChangedPredicate{}` and pre-filter by namespace/labels where possible; gate GC of owned objects (such as `ResourceClaimTemplate`) on live `APIReader.Get` absence rather than cached `Status` fields. Never hand-edit `config/rbac/role.yaml`—always add `+kubebuilder:rbac` markers and run `make manifests`.
 
 ```go
 // Before: the option does I/O and defers its error; every call re-checks it

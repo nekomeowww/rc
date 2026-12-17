@@ -26,20 +26,22 @@ import (
 )
 
 // ResizableResources lists the Kubernetes compute resources supported for
-// in-place Pod resizing.
+// in-place Pod resizing (KEP-1287) and Pod-level resources (KEP-2837).
+// Reference: https://v1-33.docs.kubernetes.io/docs/tasks/configure-pod-container/resize-container-resources/
 var ResizableResources = []corev1.ResourceName{
 	corev1.ResourceCPU,
 	corev1.ResourceMemory,
 }
 
 // NonResizableResources returns a copy of resources with CPU and memory removed.
-// Only non-resizable resources (such as GPUs or ephemeral storage) remain.
+// Only non-resizable resources (such as GPUs, ephemeral storage, and DRA Claims) remain.
 func NonResizableResources(resources corev1.ResourceRequirements) corev1.ResourceRequirements {
 	copied := resources.DeepCopy()
 
 	return corev1.ResourceRequirements{
 		Requests: nilIfEmpty(lo.OmitByKeys(copied.Requests, ResizableResources)),
 		Limits:   nilIfEmpty(lo.OmitByKeys(copied.Limits, ResizableResources)),
+		Claims:   copied.Claims,
 	}
 }
 
@@ -61,55 +63,37 @@ func ComputeContainerQoS(resources corev1.ResourceRequirements) corev1.PodQOSCla
 		return corev1.PodQOSBestEffort
 	}
 
-	var class corev1.PodQOSClass
+	cpuClass := singleResourceQoS(resources, corev1.ResourceCPU)
+	memoryClass := singleResourceQoS(resources, corev1.ResourceMemory)
 
-	for _, name := range ResizableResources {
-		resourceClass := singleResourceQoS(resources, name)
-		if resourceClass == corev1.PodQOSBurstable {
-			return corev1.PodQOSBurstable
-		}
-
-		if class == "" {
-			class = resourceClass
-
-			continue
-		}
-
-		if class != resourceClass {
-			return corev1.PodQOSBurstable
-		}
+	if cpuClass == memoryClass {
+		return cpuClass
 	}
 
-	return class
+	return corev1.PodQOSBurstable
 }
 
 // InPlaceResourcesEqual reports whether the CPU and memory requests/limits of
 // current and desired are semantically equal.
 func InPlaceResourcesEqual(current, desired corev1.ResourceRequirements) bool {
 	return apiequality.Semantic.DeepEqual(
-		corev1.ResourceRequirements{
-			Requests: nilIfEmpty(lo.PickByKeys(current.Requests, ResizableResources)),
-			Limits:   nilIfEmpty(lo.PickByKeys(current.Limits, ResizableResources)),
-		},
-		corev1.ResourceRequirements{
-			Requests: nilIfEmpty(lo.PickByKeys(desired.Requests, ResizableResources)),
-			Limits:   nilIfEmpty(lo.PickByKeys(desired.Limits, ResizableResources)),
-		},
+		ResizableOnlyResources(current),
+		ResizableOnlyResources(desired),
 	)
 }
 
 // ApplyInPlaceResources replaces the CPU and memory requests/limits on target
 // with those from desired while preserving non-resizable resources.
 func ApplyInPlaceResources(target *corev1.ResourceRequirements, desired corev1.ResourceRequirements) {
-	desiredCopy := desired.DeepCopy()
-	target.Requests = nilIfEmpty(lo.Assign(
-		lo.OmitByKeys(target.Requests, ResizableResources),
-		lo.PickByKeys(desiredCopy.Requests, ResizableResources),
-	))
-	target.Limits = nilIfEmpty(lo.Assign(
-		lo.OmitByKeys(target.Limits, ResizableResources),
-		lo.PickByKeys(desiredCopy.Limits, ResizableResources),
-	))
+	if target == nil {
+		return
+	}
+
+	preserved := NonResizableResources(*target)
+	incoming := ResizableOnlyResources(desired)
+
+	target.Requests = nilIfEmpty(lo.Assign(preserved.Requests, incoming.Requests))
+	target.Limits = nilIfEmpty(lo.Assign(preserved.Limits, incoming.Limits))
 }
 
 // AddResizableResources adds CPU and memory quantities from src into dst in place.

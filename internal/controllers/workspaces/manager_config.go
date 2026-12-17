@@ -64,6 +64,8 @@ type reconciledManagerConfig struct {
 	envToolsImage                 string
 	needyImage                    string
 	gpuResources                  GPUResourceNames
+	gpuMode                       managerconfig.GPUMode
+	gpuDRA                        *managerconfig.GPUDRAConfig
 	dataPlaneGatewaySPIFFEID      string
 	dataPlaneSPIFFESocketDir      string
 	dataPlanePodCertificateSigner string
@@ -171,6 +173,8 @@ func resolveManagerConfigForTarget(
 		envToolsImage:                 cfg.Runtime.EnvToolsImage,
 		needyImage:                    cfg.Needy.Image,
 		gpuResources:                  gpuResourcesFromManagerConfig(cfg.GPU),
+		gpuMode:                       cfg.GPU.Mode,
+		gpuDRA:                        cfg.GPU.DRA,
 		dataPlaneGatewaySPIFFEID:      cfg.DataPlane.GatewaySPIFFEID,
 		dataPlaneSPIFFESocketDir:      cfg.DataPlane.SPIFFESocketDir,
 		dataPlanePodCertificateSigner: cfg.DataPlane.PodCertificateSigner,
@@ -180,13 +184,17 @@ func resolveManagerConfigForTarget(
 }
 
 func rolloutEvalContext(workspace *workspacesv1alpha1.Workspace, dockerCfg DockerConfig, defaultRuntimeClass string) managerconfig.EvalContext {
-	return buildRolloutEvalContext(
+	evalCtx := buildRolloutEvalContext(
 		workspace.ObjectMeta,
 		workspace.Spec.RuntimeClassName,
 		workspaceDockerEnabled(workspace, dockerCfg),
 		dockerCfg,
 		defaultRuntimeClass,
 	)
+	evalCtx.HasGPU = workspace.Spec.GPU != nil && workspace.Spec.GPU.Count > 0
+	evalCtx.HasResourceClaims = len(workspace.Spec.ResourceClaims) > 0
+
+	return evalCtx
 }
 
 func warmPoolRolloutEvalContext(pool *workspacesv1alpha1.WorkspaceWarmPool, dockerCfg DockerConfig, defaultRuntimeClass string) managerconfig.EvalContext {
@@ -206,16 +214,12 @@ func buildRolloutEvalContext(
 	dockerCfg DockerConfig,
 	defaultRuntimeClass string,
 ) managerconfig.EvalContext {
-	var runtimeClass string
-
-	switch {
-	case explicitRuntimeClass != nil:
-		runtimeClass = *explicitRuntimeClass
-	case dockerEnabled:
-		runtimeClass = dockerCfg.RuntimeClass
-	default:
-		runtimeClass = defaultRuntimeClass
-	}
+	runtimeClass := effectiveRuntimeClassName(
+		explicitRuntimeClass,
+		defaultRuntimeClass,
+		dockerCfg.RuntimeClass,
+		dockerEnabled,
+	)
 
 	return managerconfig.EvalContext{
 		Namespace:    meta.Namespace,

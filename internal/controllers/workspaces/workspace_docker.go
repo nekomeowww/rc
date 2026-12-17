@@ -57,16 +57,18 @@ func workspaceDockerEphemeralClaimName(workspaceName string) string {
 	return workspaceName + "-docker-ephemeral"
 }
 
-// reconcileWorkspaceDocker validates spec.docker, merges the manager's VM
-// placement onto resolved.runtime, skips LXCFS (KVM/Kata nodes do not run
-// LXCFS and the guest VM provides its own /proc), and provisions an optional
-// persistent /var/lib/docker PVC when spec.docker.volume is set.
+// reconcileWorkspaceDocker validates spec.docker against the resolved
+// RuntimeDefinition (privileged or unprivileged DinD, placement, LXCFS, and
+// volume mode) and provisions an optional persistent or ephemeral
+// /var/lib/docker PVC.
 func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
 ) (string, string, error) {
-	dockerCfg := r.managerConfig(ctx).docker
+	mgrCfg := r.managerConfig(ctx)
+
+	dockerCfg := mgrCfg.docker
 	if !workspaceDockerEnabled(workspace, dockerCfg) {
 		return "", "", nil
 	}
@@ -77,7 +79,16 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		return "", "", nil
 	}
 
-	if reason := dockerCfg.UnavailableReason(); reason != "" {
+	rtPlan, reason, message, err := resolveDockerRuntimeDefinition(workspace, resolved, mgrCfg)
+	if err != nil {
+		return "", "", err
+	}
+
+	if reason != "" {
+		return reason, message, nil
+	}
+
+	if reason := dockerCfg.UnavailableReason(); reason != "" && !rtPlan.allowsDockerWithoutFlag() {
 		return reasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil
 	}
 
@@ -85,33 +96,12 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		return reasonDockerUnavailable, "Docker is supported only on Linux Workspaces", nil
 	}
 
-	if requestedRuntimeClass := lo.FromPtr(workspace.Spec.RuntimeClassName); dockerCfg.RuntimeClass != "" && requestedRuntimeClass != "" && requestedRuntimeClass != dockerCfg.RuntimeClass {
-		return reasonInvalidDockerRuntimeClass, fmt.Sprintf(
-			"Workspace spec.runtimeClassName %q conflicts with controller --docker-runtime-class %q",
-			requestedRuntimeClass,
-			dockerCfg.RuntimeClass,
-		), nil
-	}
-
-	mergedPlacement := mergeDockerPlacement(workspace, dockerCfg)
-
-	mergedRuntime, err := rcplatform.Resolve(rcplatform.Target{
-		OS:        resolved.runtime.OS(),
-		Placement: mergedPlacement,
-	})
-	if err != nil {
-		return "", "", fmt.Errorf("build Docker runtime placement: %w", err)
-	}
-
-	resolved.runtime = mergedRuntime
-	// NOTICE: VM-isolated KVM/Kata nodes boot stock OS images without LXCFS,
-	// and the guest microVM already virtualizes /proc and /sys.
-	resolved.lxcfsDir = ""
-
+	useBlockVolume := rtPlan.UseBlockDocker
 	podCfg := &rcplatform.WorkspaceDockerPodConfig{
 		Image:          dockerCfg.EffectiveDinDImage(),
 		RegistryMirror: dockerCfg.RegistryMirror,
 		Lazy:           dockerCfg.Lazy,
+		Unprivileged:   rtPlan.DockerUnprivileged,
 	}
 
 	switch {
@@ -130,7 +120,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	case dockerCfg.StorageClass != "":
 		if adoptedClaim := r.adoptedWarmDockerClaimName(ctx, workspace); adoptedClaim != "" {
 			podCfg.DataClaimName = adoptedClaim
-			podCfg.BlockVolume = dockerCfg.UseBlockVolume()
+			podCfg.BlockVolume = useBlockVolume
 
 			break
 		}
@@ -144,7 +134,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		// WarmSuspended so warm wakes reuse it without reprovisioning, and is
 		// deleted once archiving completes (or immediately on suspend when
 		// archiving is disabled).
-		claimName, reason, message, err := r.reconcileEphemeralDockerPVC(ctx, workspace)
+		claimName, reason, message, err := r.reconcileEphemeralDockerPVC(ctx, workspace, useBlockVolume)
 		if err != nil {
 			return "", "", err
 		}
@@ -154,7 +144,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		}
 
 		podCfg.DataClaimName = claimName
-		podCfg.BlockVolume = dockerCfg.UseBlockVolume()
+		podCfg.BlockVolume = useBlockVolume
 	default:
 		defaultSize := dockerCfg.EffectiveDefaultStorage()
 		podCfg.EphemeralStorage = &defaultSize
@@ -163,6 +153,56 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	resolved.docker = podCfg
 
 	return "", "", nil
+}
+
+func resolveDockerRuntimeDefinition(
+	workspace *workspacesv1alpha1.Workspace,
+	resolved *resolvedWorkspace,
+	mgrCfg reconciledManagerConfig,
+) (*plannedRuntimeDefinition, string, string, error) {
+	if resolved.runtimeDefPlanned {
+		return &resolved.runtimeDef, "", "", nil
+	}
+
+	dockerCfg := mgrCfg.docker
+
+	planned, rej := planRuntimeDefinition(workspaceRuntimeDefinitionInput(workspace, resolved, dockerCfg, nil), mgrCfg)
+	if rej != nil {
+		if reason := dockerCfg.UnavailableReason(); reason != "" {
+			return nil, reasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil
+		}
+
+		if requestedRC := lo.FromPtr(workspace.Spec.RuntimeClassName); dockerCfg.RuntimeClass != "" && requestedRC != "" && requestedRC != dockerCfg.RuntimeClass {
+			return nil, reasonInvalidDockerRuntimeClass, fmt.Sprintf(
+				"Workspace spec.runtimeClassName %q conflicts with controller --docker-runtime-class %q",
+				requestedRC,
+				dockerCfg.RuntimeClass,
+			), nil
+		}
+
+		return nil, rej.Reason, rej.Message, nil
+	}
+
+	resolved.runtimeDef = *planned
+	resolved.runtimeDefPlanned = true
+
+	if !planned.UseLXCFS {
+		resolved.lxcfsDir = ""
+	}
+
+	if resolved.runtime.OS() == corev1.Linux {
+		mergedRuntime, resolveErr := rcplatform.Resolve(rcplatform.Target{
+			OS:        resolved.runtime.OS(),
+			Placement: planned.Placement,
+		})
+		if resolveErr != nil {
+			return nil, "", "", fmt.Errorf("build Docker runtime placement: %w", resolveErr)
+		}
+
+		resolved.runtime = mergedRuntime
+	}
+
+	return planned, "", "", nil
 }
 
 func mergeDockerPlacement(workspace *workspacesv1alpha1.Workspace, cfg DockerConfig) rcplatform.Placement {
@@ -304,6 +344,7 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
+	useBlockVolume bool,
 ) (string, string, string, error) {
 	claimName := workspaceDockerEphemeralClaimName(workspace.Name)
 	claim := new(corev1.PersistentVolumeClaim)
@@ -323,7 +364,7 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 			},
 		}
 
-		if dockerCfg.UseBlockVolume() {
+		if useBlockVolume {
 			blockMode := corev1.PersistentVolumeBlock
 			pvcSpec.VolumeMode = &blockMode
 		}

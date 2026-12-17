@@ -157,12 +157,14 @@ func (b bucketSelector) resolve(ctx EvalContext) string {
 // EvalContext carries the stable attributes of one Workspace for deterministic
 // progressive rollout evaluation.
 type EvalContext struct {
-	Namespace    string
-	Name         string
-	UID          string
-	RuntimeClass string
-	Labels       map[string]string
-	Annotations  map[string]string
+	Namespace         string
+	Name              string
+	UID               string
+	RuntimeClass      string
+	Labels            map[string]string
+	Annotations       map[string]string
+	HasGPU            bool
+	HasResourceClaims bool
 }
 
 // Decision records the chosen rollout value together with the rule and bucket

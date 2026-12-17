@@ -25,7 +25,10 @@ import (
 	"cel.dev/cel-go/cel"
 )
 
-const rolloutCELCostLimit = 1000
+const (
+	rolloutCELCostLimit  = 1000
+	compiledWhenCacheMax = 512
+)
 
 var rolloutCELEnv = sync.OnceValues(func() (*cel.Env, error) {
 	return cel.NewEnv(
@@ -36,12 +39,61 @@ var rolloutCELEnv = sync.OnceValues(func() (*cel.Env, error) {
 		cel.Variable("runtimeClass", cel.StringType),
 		cel.Variable("labels", cel.MapType(cel.StringType, cel.StringType)),
 		cel.Variable("annotations", cel.MapType(cel.StringType, cel.StringType)),
+		cel.Variable("hasGPU", cel.BoolType),
+		cel.Variable("hasResourceClaims", cel.BoolType),
 	)
 })
 
+type celProgramCache struct {
+	mu      sync.RWMutex
+	maxSize int
+	entries map[string]cel.Program
+}
+
+func newCELProgramCache(maxSize int) *celProgramCache {
+	return &celProgramCache{
+		maxSize: maxSize,
+		entries: make(map[string]cel.Program),
+	}
+}
+
+func (c *celProgramCache) get(key string) (cel.Program, bool) {
+	c.mu.RLock()
+	prog, ok := c.entries[key]
+	c.mu.RUnlock()
+
+	return prog, ok
+}
+
+func (c *celProgramCache) put(key string, prog cel.Program) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= c.maxSize {
+		clear(c.entries)
+	}
+
+	c.entries[key] = prog
+}
+
+func (c *celProgramCache) len() int {
+	c.mu.RLock()
+	n := len(c.entries)
+	c.mu.RUnlock()
+
+	return n
+}
+
+var compiledWhenCache = newCELProgramCache(compiledWhenCacheMax)
+
 func compileWhenExpression(expr string) (cel.Program, error) {
-	if strings.TrimSpace(expr) == "" {
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" {
 		return nil, nil
+	}
+
+	if prog, ok := compiledWhenCache.get(trimmed); ok {
+		return prog, nil
 	}
 
 	env, err := rolloutCELEnv()
@@ -49,7 +101,7 @@ func compileWhenExpression(expr string) (cel.Program, error) {
 		return nil, fmt.Errorf("initialize CEL environment: %w", err)
 	}
 
-	ast, issues := env.Compile(expr)
+	ast, issues := env.Compile(trimmed)
 	if issues != nil && issues.Err() != nil {
 		return nil, fmt.Errorf("compile CEL expression: %w", issues.Err())
 	}
@@ -62,6 +114,8 @@ func compileWhenExpression(expr string) (cel.Program, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build CEL program: %w", err)
 	}
+
+	compiledWhenCache.put(trimmed, prog)
 
 	return prog, nil
 }
@@ -91,22 +145,26 @@ func evalWhenExpression(prog cel.Program, expr string, ctx EvalContext) bool {
 	}
 
 	target := map[string]any{
-		"namespace":    ctx.Namespace,
-		"name":         ctx.Name,
-		"uid":          ctx.UID,
-		"runtimeClass": ctx.RuntimeClass,
-		"labels":       labels,
-		"annotations":  annotations,
+		"namespace":         ctx.Namespace,
+		"name":              ctx.Name,
+		"uid":               ctx.UID,
+		"runtimeClass":      ctx.RuntimeClass,
+		"labels":            labels,
+		"annotations":       annotations,
+		"hasGPU":            ctx.HasGPU,
+		"hasResourceClaims": ctx.HasResourceClaims,
 	}
 
 	out, _, err := prog.Eval(map[string]any{
-		"workspace":    target,
-		"env":          target,
-		"name":         ctx.Name,
-		"uid":          ctx.UID,
-		"runtimeClass": ctx.RuntimeClass,
-		"labels":       labels,
-		"annotations":  annotations,
+		"workspace":         target,
+		"env":               target,
+		"name":              ctx.Name,
+		"uid":               ctx.UID,
+		"runtimeClass":      ctx.RuntimeClass,
+		"labels":            labels,
+		"annotations":       annotations,
+		"hasGPU":            ctx.HasGPU,
+		"hasResourceClaims": ctx.HasResourceClaims,
 	})
 	if err != nil {
 		return false

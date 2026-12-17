@@ -44,14 +44,17 @@ import (
 	rbacv1ac "k8s.io/client-go/applyconfigurations/rbac/v1"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
@@ -138,6 +141,7 @@ type resolvedWorkspace struct {
 	homeClaimName         string
 	homeClaimMissing      bool
 	homeClaimUnbound      bool
+	homeVolumeKnown       bool
 	homeBlockVolume       bool
 	homeReadWriteOncePod  bool
 	restoreArchive        *archiveRestorePlan
@@ -170,6 +174,10 @@ type resolvedWorkspace struct {
 	rcKubeImage string
 	// gpuResources names the extended resources that spec.gpu requests.
 	gpuResources GPUResourceNames
+	// runtimeDef holds the Layer 1 RuntimeDefinition plan (capabilities,
+	// merged placement, HostUsers, LXCFS, Docker flags).
+	runtimeDef        plannedRuntimeDefinition
+	runtimeDefPlanned bool
 	// envToolsImage provides the overlay tools of replayed environments on
 	// Linux, and is empty for other operating systems.
 	envToolsImage string
@@ -363,6 +371,63 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	resolved.rolloutDecisions = mgrCfg.rolloutDecisions
 	applyHomeStorageDefaults(&resolved.storage, mgrCfg)
 
+	var (
+		homeClaimName string
+		home          *corev1.PersistentVolumeClaim
+	)
+
+	if resolved.runtime.OS() != rcplatform.Darwin {
+		var resolveErr error
+
+		homeClaimName, home, resolveErr = volumeclaim.Resolve(ctx, r.APIReader, workspace, volumeclaim.WorkspaceHome, 0, workspace.Status.HomeVolumeClaimName)
+		if volumeclaim.IsConflict(resolveErr) {
+			resolved.setStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, resolveErr.Error())
+			return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, resolveErr.Error())
+		}
+
+		if resolveErr != nil {
+			return ctrl.Result{}, fmt.Errorf("get Workspace home PersistentVolumeClaim: %w", resolveErr)
+		}
+
+		if home != nil {
+			resolved.homeVolumeKnown = true
+			resolved.homeBlockVolume = home.Spec.VolumeMode != nil && *home.Spec.VolumeMode == corev1.PersistentVolumeBlock
+		}
+	}
+
+	// Plan RuntimeClass capabilities and placement before claiming a WarmPool
+	// Pod or creating the home PVC so incompatible requests fail fast with no
+	// side effects. Existing home PVCs validate against their actual volumeMode
+	// rather than hot-reloaded defaults for newly created homes.
+	runtimeDefs, err := listRuntimeDefinitions(ctx, r.Client)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	rtPlan, rej := planRuntimeDefinition(workspaceRuntimeDefinitionInput(workspace, resolved, mgrCfg.docker, runtimeDefs), mgrCfg)
+	if rej != nil {
+		return r.publishPlanRejection(ctx, req.NamespacedName, resolved, rej)
+	}
+
+	resolved.runtimeDef = *rtPlan
+	resolved.runtimeDefPlanned = true
+
+	if !rtPlan.UseLXCFS {
+		resolved.lxcfsDir = ""
+	}
+
+	if resolved.runtime.OS() == corev1.Linux {
+		mergedRuntime, resolveErr := rcplatform.Resolve(rcplatform.Target{
+			OS:        resolved.runtime.OS(),
+			Placement: rtPlan.Placement,
+		})
+		if resolveErr != nil {
+			return ctrl.Result{}, fmt.Errorf("resolve runtime placement: %w", resolveErr)
+		}
+
+		resolved.runtime = mergedRuntime
+	}
+
 	err = r.moveToDesiredImage(ctx, workspace, resolved)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -378,16 +443,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	if resolved.runtime.OS() != rcplatform.Darwin { //nolint:nestif // legacy multi-step branch
-		claimName, home, resolveErr := volumeclaim.Resolve(ctx, r.APIReader, workspace, volumeclaim.WorkspaceHome, 0, workspace.Status.HomeVolumeClaimName)
-		if volumeclaim.IsConflict(resolveErr) {
-			resolved.setStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, resolveErr.Error())
-			return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, resolveErr.Error())
-		}
-
-		if resolveErr != nil {
-			return ctrl.Result{}, fmt.Errorf("get Workspace home PersistentVolumeClaim: %w", resolveErr)
-		}
-
+		claimName := homeClaimName
 		resolved.homeClaimName = claimName
 
 		archived := isStorageArchived(workspace)
@@ -959,7 +1015,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 
-	builder := ctrl.NewControllerManagedBy(mgr).
+	ctrlBuilder := ctrl.NewControllerManagedBy(mgr).
 		For(&workspacesv1alpha1.Workspace{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&corev1.Pod{}).
@@ -967,14 +1023,39 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&batchv1.Job{}).
 		Watches(&workspacesv1alpha1.WorkspaceExec{}, handler.EnqueueRequestsFromMapFunc(workspaceForProcess)).
 		Watches(&workspacesv1alpha1.WorkspaceEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForEnvironment)).
-		Watches(&repositoriesv1alpha1.Worktree{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForWorktree))
+		Watches(&repositoriesv1alpha1.Worktree{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForWorktree)).
+		Watches(
+			&configsv1alpha1.RuntimeDefinition{},
+			runtimeDefinitionWatchHandler(r.workspacesForRuntimeDefinition),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
+		)
 	if r.ConfigReloadEvents != nil {
-		builder = builder.WatchesRawSource(source.Channel(r.ConfigReloadEvents, &handler.EnqueueRequestForObject{}))
+		ctrlBuilder = ctrlBuilder.WatchesRawSource(source.Channel(r.ConfigReloadEvents, &handler.EnqueueRequestForObject{}))
 	}
 
-	return builder.
+	return ctrlBuilder.
 		Named("workspaces-workspace").
 		Complete(r)
+}
+
+func (r *WorkspaceReconciler) workspacesForRuntimeDefinition(ctx context.Context, defs ...*configsv1alpha1.RuntimeDefinition) []reconcile.Request {
+	var list workspacesv1alpha1.WorkspaceList
+
+	err := r.List(ctx, &list)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list Workspaces for RuntimeDefinition watch")
+		return nil
+	}
+
+	return lo.FilterMap(list.Items, func(ws workspacesv1alpha1.Workspace, _ int) (reconcile.Request, bool) {
+		if !runtimeDefinitionMatchesAnyNamespace(ws.Namespace, defs...) {
+			return reconcile.Request{}, false
+		}
+
+		return reconcile.Request{
+			NamespacedName: client.ObjectKeyFromObject(&ws),
+		}, true
+	})
 }
 
 // reportHomeProvisioning reports that the home volume is provisioning and
@@ -1213,15 +1294,16 @@ func (r *WorkspaceReconciler) controllerPolicy(ctx context.Context) workspaceCon
 	cfg := r.managerConfig(ctx)
 
 	return workspaceControllerPolicy{
-		RunnerImage:         cfg.runnerImage,
-		WindowsRunnerImage:  cfg.windowsRunnerImage,
-		DarwinRunnerImage:   cfg.darwinRunnerImage,
-		DarwinWorkspaceRoot: cfg.darwinWorkspaceRoot,
-		LXCFSDir:            cfg.lxcfsDir,
-		PodLevelResources:   cfg.podLevelResources,
-		RCKubeImage:         cfg.rcKubeImage,
-		EnvToolsImage:       cfg.envToolsImage,
-		GPUResources:        cfg.gpuResources,
+		RunnerImage:             cfg.runnerImage,
+		WindowsRunnerImage:      cfg.windowsRunnerImage,
+		DarwinRunnerImage:       cfg.darwinRunnerImage,
+		DarwinWorkspaceRoot:     cfg.darwinWorkspaceRoot,
+		LXCFSDir:                cfg.lxcfsDir,
+		PodLevelResources:       cfg.podLevelResources,
+		RCKubeImage:             cfg.rcKubeImage,
+		EnvToolsImage:           cfg.envToolsImage,
+		DefaultRuntimeClassName: cfg.defaultRuntimeClassName,
+		GPUResources:            cfg.gpuResources,
 	}
 }
 
@@ -1700,6 +1782,7 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		ServiceAccount:  resolved.serviceAccount, AutomountToken: resolved.automountSAToken,
 		Resources:         workspaceResources(workspace.Spec, resolved.gpuResources),
 		PodLevelResources: resolved.podLevelResources,
+		HostUsers:         resolved.runtimeDef.HostUsers,
 		ResizePolicy:      workspace.Spec.ResizePolicy,
 		AdditionalVolumes: resolved.volumes, AdditionalMounts: resolved.volumeMounts,
 		AdditionalEnv: resolved.credentialEnvironment,
@@ -1806,6 +1889,8 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		LXCFSDir string `json:",omitempty"`
 		// PodLevelResources is omitted when false, keeping existing Pod hashes unchanged.
 		PodLevelResources bool `json:",omitempty"`
+		// HostUsers is omitted when unset, keeping existing Pod hashes unchanged.
+		HostUsers *bool `json:",omitempty"`
 		// RCKube is where a Linux runtime runs rc-kube from. It is not the
 		// rc-kube image: a controller upgrade does not replace running Pods.
 		// Adding the field replaced each idle Linux runtime once, so Pods
@@ -1838,6 +1923,7 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		Services:          resolved.services, ServiceEnvironment: resolved.serviceEnvironment,
 		LXCFSDir:          resolved.lxcfsDir,
 		PodLevelResources: resolved.podLevelResources,
+		HostUsers:         resolved.runtimeDef.HostUsers,
 		DataPlane:         resolved.dataPlane,
 		Docker:            dockerTopology,
 		Environments:      activeEnvironments,

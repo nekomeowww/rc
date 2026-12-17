@@ -34,13 +34,13 @@ type DinDMode string
 
 const (
 	// DinDModeNone indicates Docker-in-Docker is not supported.
-	DinDModeNone DinDMode = "none"
+	DinDModeNone DinDMode = "None"
 	// DinDModeUnprivileged indicates unprivileged DinD via user namespaces (e.g. Sysbox).
-	DinDModeUnprivileged DinDMode = "unprivileged"
+	DinDModeUnprivileged DinDMode = "Unprivileged"
 	// DinDModePrivileged indicates privileged DinD inside a VM-isolated runtime (e.g. Kata).
-	DinDModePrivileged DinDMode = "privileged"
+	DinDModePrivileged DinDMode = "Privileged"
 	// DinDModeUnsafePrivileged indicates privileged DinD on the host kernel (opt-in only).
-	DinDModeUnsafePrivileged DinDMode = "unsafe-privileged"
+	DinDModeUnsafePrivileged DinDMode = "UnsafePrivileged"
 )
 
 // GPUMode describes how GPUs are exposed to containers under a RuntimeClass.
@@ -48,13 +48,13 @@ type GPUMode string
 
 const (
 	// GPUModeNone indicates GPUs are not supported.
-	GPUModeNone GPUMode = "none"
+	GPUModeNone GPUMode = "None"
 	// GPUModeHostDevice indicates host GPU device nodes/CDI injection (runc, Sysbox).
-	GPUModeHostDevice GPUMode = "host-device"
+	GPUModeHostDevice GPUMode = "HostDevice"
 	// GPUModeNVProxy indicates gVisor Sentry nvproxy CUDA compute pass-through.
-	GPUModeNVProxy GPUMode = "nvproxy"
+	GPUModeNVProxy GPUMode = "NVProxy"
 	// GPUModeVFIO indicates PCIe VFIO GPU pass-through into a guest VM (Kata).
-	GPUModeVFIO GPUMode = "vfio"
+	GPUModeVFIO GPUMode = "VFIO"
 )
 
 // SPIFFETransport describes which SPIFFE workload identity transports work under a RuntimeClass.
@@ -62,9 +62,9 @@ type SPIFFETransport string
 
 const (
 	// SPIFFETransportCSIOrPCR supports both SPIFFE CSI driver mounts and PodCertificateRequest.
-	SPIFFETransportCSIOrPCR SPIFFETransport = "csi-or-pcr"
+	SPIFFETransportCSIOrPCR SPIFFETransport = "CSIOrPCR"
 	// SPIFFETransportPCROnly requires PodCertificateRequest (e.g. VM runtimes where host CSI sockets cannot cross the VM boundary).
-	SPIFFETransportPCROnly SPIFFETransport = "pcr-only"
+	SPIFFETransportPCROnly SPIFFETransport = "PCROnly"
 )
 
 // Profile describes the resolved capabilities and Pod placement defaults of a RuntimeClass.
@@ -194,9 +194,9 @@ func (r Rule) Clone() Rule {
 }
 
 // Resolve returns the effective Profile for runtimeClassName by starting from
-// Default(runtimeClassName) and applying matching rules in declaration order.
+// ResolveDefault(runtimeClassName) and applying matching rules in declaration order.
 func Resolve(runtimeClassName string, rules []Rule) Profile {
-	base := Default(runtimeClassName)
+	base := ResolveDefault(runtimeClassName)
 
 	for i := range rules {
 		if rules[i].Match.Matches(runtimeClassName) {
@@ -207,8 +207,13 @@ func Resolve(runtimeClassName string, rules []Rule) Profile {
 	return base
 }
 
-// Default returns the built-in capability Profile inferred from runtimeClassName.
-func Default(runtimeClassName string) Profile {
+// ResolveDefault infers the built-in capability Profile for runtimeClassName.
+//
+// Reference:
+//   - Sysbox user-namespace isolation & unprivileged DinD: https://github.com/nestybox/sysbox/blob/v0.6.7/docs/user-guide/k8s.md
+//   - Kata Containers VFIO GPU passthrough & VM isolation: https://github.com/kata-containers/kata-containers/blob/3.16.0/docs/how-to/how-to-use-k8s-with-kata-containers.md
+//   - gVisor nvproxy GPU support: https://gvisor.dev/docs/user_guide/gpu/
+func ResolveDefault(runtimeClassName string) Profile {
 	className := strings.ToLower(strings.TrimSpace(runtimeClassName))
 
 	switch {
@@ -287,7 +292,7 @@ func (p Profile) ApplyOverride(override Override) Profile {
 	}
 
 	if len(override.Tolerations) > 0 {
-		p.Tolerations = slices.Clone(override.Tolerations)
+		p.Tolerations = cloneTolerations(override.Tolerations)
 	}
 
 	return p
@@ -348,7 +353,7 @@ func (o Override) Clone() Override {
 		SPIFFETransport: o.SPIFFETransport,
 		LXCFS:           cloneBoolPtr(o.LXCFS),
 		NodeSelector:    maps.Clone(o.NodeSelector),
-		Tolerations:     slices.Clone(o.Tolerations),
+		Tolerations:     cloneTolerations(o.Tolerations),
 	}
 }
 
@@ -395,4 +400,17 @@ func cloneBoolPtr(in *bool) *bool {
 	}
 
 	return ptr.To(*in)
+}
+
+func cloneTolerations(in []corev1.Toleration) []corev1.Toleration {
+	if len(in) == 0 {
+		return nil
+	}
+
+	out := make([]corev1.Toleration, len(in))
+	for i := range in {
+		out[i] = *in[i].DeepCopy()
+	}
+
+	return out
 }

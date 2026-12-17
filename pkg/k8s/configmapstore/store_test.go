@@ -46,8 +46,9 @@ func (l sampleLimits) Validate(fldPath *field.Path) field.ErrorList {
 }
 
 type sampleConfig struct {
-	Image  string       `json:"image,omitempty"`
-	Limits sampleLimits `json:"limits,omitempty"`
+	Image  string            `json:"image,omitempty"`
+	Labels map[string]string `json:"labels,omitempty"`
+	Limits sampleLimits      `json:"limits,omitempty"`
 }
 
 func (c sampleConfig) Validate() field.ErrorList {
@@ -60,47 +61,55 @@ func (c sampleConfig) Validate() field.ErrorList {
 	)
 }
 
-func TestStoreReloadAndRollback(t *testing.T) {
+func TestStore(t *testing.T) {
 	t.Parallel()
 
-	base := sampleConfig{
-		Image: "example.io/runner:v1",
-		Limits: sampleLimits{
-			MaxWorkers: 4,
-		},
-	}
+	t.Run("reloads valid YAML, rolls back invalid YAML, and isolates base maps", func(t *testing.T) {
+		t.Parallel()
 
-	var updates int
+		base := sampleConfig{
+			Image: "registry.example.com/runner:v1",
+			Labels: map[string]string{
+				"tier": "default",
+			},
+			Limits: sampleLimits{
+				MaxWorkers: 4,
+			},
+		}
 
-	store, err := configmapstore.NewStore(
-		base,
-		configmapstore.WithInitialYAML[sampleConfig]([]byte("limits:\n  maxWorkers: 8\n"), "rv-1"),
-		configmapstore.WithExplicitOverlay(sampleConfig{Image: "example.io/runner:pinned"}),
-		configmapstore.WithOnUpdate(func(_, _ *configmapstore.Snapshot[sampleConfig]) {
-			updates++
-		}),
-	)
-	require.NoError(t, err)
+		var updates int
 
-	snap := store.Current()
-	assert.Equal(t, uint64(1), snap.Generation)
-	assert.Equal(t, "example.io/runner:pinned", snap.Config.Image)
-	assert.Equal(t, 8, snap.Config.Limits.MaxWorkers)
-	assert.Equal(t, 0, updates)
+		store, err := configmapstore.NewStore(
+			base,
+			configmapstore.WithInitialYAML[sampleConfig]([]byte("labels:\n  extra: from-yaml\nlimits:\n  maxWorkers: 8\n"), "rv-1"),
+			configmapstore.WithExplicitOverlay(sampleConfig{Image: "registry.example.com/runner:pinned"}),
+			configmapstore.WithOnUpdate(func(_, _ *configmapstore.Snapshot[sampleConfig]) {
+				updates++
+			}),
+		)
+		require.NoError(t, err)
 
-	// Invalid reload preserves previous snapshot.
-	_, err = store.ReloadFromYAML([]byte("limits:\n  maxWorkers: -1\n"), "rv-2")
-	require.Error(t, err)
-	assert.Equal(t, uint64(1), store.Current().Generation)
-	assert.Equal(t, 8, store.Current().Config.Limits.MaxWorkers)
+		snap := store.Current()
+		assert.Equal(t, uint64(1), snap.Generation)
+		assert.Equal(t, "registry.example.com/runner:pinned", snap.Config.Image)
+		assert.Equal(t, 8, snap.Config.Limits.MaxWorkers)
+		assert.Equal(t, "from-yaml", snap.Config.Labels["extra"])
+		assert.Equal(t, 0, updates)
 
-	// Valid reload advances generation and fires callback.
-	next, err := store.ReloadFromYAML([]byte("limits:\n  maxWorkers: 16\n"), "rv-3")
-	require.NoError(t, err)
-	assert.Equal(t, uint64(2), next.Generation)
-	assert.Equal(t, 16, next.Config.Limits.MaxWorkers)
-	assert.Equal(t, "example.io/runner:pinned", next.Config.Image)
-	assert.Equal(t, 1, updates)
+		// Invalid reload must not mutate active snapshot or base maps.
+		_, err = store.ReloadFromYAML([]byte("labels:\n  extra: tainted\nlimits:\n  maxWorkers: -1\n"), "rv-2")
+		require.Error(t, err)
+		assert.Equal(t, uint64(1), store.Current().Generation)
+		assert.Equal(t, "from-yaml", store.Current().Config.Labels["extra"])
+
+		// Removing a YAML key must revert cleanly to base without stale map entries.
+		next, err := store.ReloadFromYAML([]byte("limits:\n  maxWorkers: 16\n"), "rv-3")
+		require.NoError(t, err)
+		assert.Equal(t, uint64(2), next.Generation)
+		assert.Equal(t, 16, next.Config.Limits.MaxWorkers)
+		assert.Equal(t, map[string]string{"tier": "default"}, next.Config.Labels)
+		assert.Equal(t, 1, updates)
+	})
 }
 
 func TestReconciler(t *testing.T) {
@@ -110,18 +119,18 @@ func TestReconciler(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 
 	cm := &corev1.ConfigMap{
-		Namespace:       "ops",
-		Name:            "operator-config",
-		ResourceVersion: "10",
 		Data: map[string]string{
 			"config.yaml": "limits:\n  maxWorkers: 12\n",
 		},
 	}
+	cm.Namespace = "ops"
+	cm.Name = "operator-config"
+	cm.ResourceVersion = "10"
 
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm).Build()
 
 	store, err := configmapstore.NewStore(sampleConfig{
-		Image: "example.io/runner:v1",
+		Image: "registry.example.com/runner:v1",
 		Limits: sampleLimits{
 			MaxWorkers: 2,
 		},
@@ -136,7 +145,9 @@ func TestReconciler(t *testing.T) {
 	rec := configmapstore.NewReconciler(
 		fakeClient,
 		store,
-		configmapstore.WithConfigMap[sampleConfig]("ops", "operator-config", "config.yaml"),
+		"ops",
+		"operator-config",
+		configmapstore.WithConfigKey[sampleConfig]("config.yaml"),
 		configmapstore.WithOnReload(func(_ context.Context, _ *configmapstore.Snapshot[sampleConfig]) {
 			reloaded = true
 		}),
@@ -145,10 +156,11 @@ func TestReconciler(t *testing.T) {
 		}),
 	)
 
-	_, err = rec.Reconcile(context.Background(), ctrl.Request{
-		Namespace: "ops",
-		Name:      "operator-config",
-	})
+	var req ctrl.Request
+	req.Namespace = "ops"
+	req.Name = "operator-config"
+
+	_, err = rec.Reconcile(context.Background(), req)
 	require.NoError(t, err)
 	assert.True(t, reloaded)
 	require.NoError(t, gotErr)

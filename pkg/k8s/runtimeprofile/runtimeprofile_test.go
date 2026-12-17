@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 
@@ -114,13 +115,22 @@ func TestCloneRules(t *testing.T) {
 
 	src := []runtimeprofile.Rule{
 		{
+			Override: runtimeprofile.Override{
+				HostUsers: ptr.To(false),
+				NodeSelector: map[string]string{
+					"runtime": "sysbox",
+				},
+				Tolerations: []corev1.Toleration{
+					{
+						Key:               "gpu",
+						Operator:          corev1.TolerationOpExists,
+						TolerationSeconds: ptr.To[int64](30),
+					},
+				},
+			},
 			Name: "sysbox",
 			Match: runtimeprofile.Matcher{
 				Prefixes: []string{"sysbox-"},
-			},
-			HostUsers: ptr.To(false),
-			NodeSelector: map[string]string{
-				"runtime": "sysbox",
 			},
 		},
 	}
@@ -128,7 +138,9 @@ func TestCloneRules(t *testing.T) {
 	cloned := runtimeprofile.CloneRules(src)
 	cloned[0].NodeSelector["runtime"] = "mutated"
 	cloned[0].Match.Prefixes[0] = "other-"
+	*cloned[0].Tolerations[0].TolerationSeconds = 999
 
 	assert.Equal(t, "sysbox", src[0].NodeSelector["runtime"])
 	assert.Equal(t, "sysbox-", src[0].Match.Prefixes[0])
+	assert.Equal(t, int64(30), *src[0].Tolerations[0].TolerationSeconds)
 }

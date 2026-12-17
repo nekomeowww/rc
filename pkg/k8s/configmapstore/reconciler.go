@@ -28,28 +28,33 @@ import (
 )
 
 // ReconcilerOption configures a Reconciler constructed by NewReconciler.
-type ReconcilerOption[T any] func(*Reconciler[T])
+type ReconcilerOption[T any] func(*reconcilerOptions[T])
 
-// WithConfigMap identifies the ConfigMap namespace, name, and data key to watch.
-func WithConfigMap[T any](namespace, name, key string) ReconcilerOption[T] {
-	return func(r *Reconciler[T]) {
-		r.namespace = namespace
-		r.name = name
-		r.key = key
+type reconcilerOptions[T any] struct {
+	key      string
+	onReload func(ctx context.Context, snap *Snapshot[T])
+	onError  func(ctx context.Context, err error)
+}
+
+// WithConfigKey sets the ConfigMap data key containing the YAML configuration
+// (defaults to "config.yaml").
+func WithConfigKey[T any](key string) ReconcilerOption[T] {
+	return func(o *reconcilerOptions[T]) {
+		o.key = key
 	}
 }
 
 // WithOnReload registers a callback invoked after a successful reload.
 func WithOnReload[T any](fn func(ctx context.Context, snap *Snapshot[T])) ReconcilerOption[T] {
-	return func(r *Reconciler[T]) {
-		r.onReload = fn
+	return func(o *reconcilerOptions[T]) {
+		o.onReload = fn
 	}
 }
 
 // WithOnError registers a callback invoked when decoding or validation fails.
 func WithOnError[T any](fn func(ctx context.Context, err error)) ReconcilerOption[T] {
-	return func(r *Reconciler[T]) {
-		r.onError = fn
+	return func(o *reconcilerOptions[T]) {
+		o.onError = fn
 	}
 }
 
@@ -66,21 +71,33 @@ type Reconciler[T any] struct {
 	onError   func(ctx context.Context, err error)
 }
 
-// NewReconciler constructs a ConfigMap Reconciler for store using reader.
-func NewReconciler[T any](reader client.Reader, store *Store[T], opts ...ReconcilerOption[T]) *Reconciler[T] {
-	r := &Reconciler[T]{
-		reader: reader,
-		store:  store,
-		key:    "config.yaml",
+// NewReconciler constructs a ConfigMap Reconciler watching namespace/name for store.
+func NewReconciler[T any](
+	reader client.Reader,
+	store *Store[T],
+	namespace string,
+	name string,
+	opts ...ReconcilerOption[T],
+) *Reconciler[T] {
+	cfg := reconcilerOptions[T]{
+		key: "config.yaml",
 	}
 
 	for _, opt := range opts {
 		if opt != nil {
-			opt(r)
+			opt(&cfg)
 		}
 	}
 
-	return r
+	return &Reconciler[T]{
+		reader:    reader,
+		store:     store,
+		namespace: namespace,
+		name:      name,
+		key:       cfg.key,
+		onReload:  cfg.onReload,
+		onError:   cfg.onError,
+	}
 }
 
 // Reconcile reads the configured ConfigMap and reloads Store[T].

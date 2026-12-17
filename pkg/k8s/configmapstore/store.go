@@ -21,6 +21,7 @@ package configmapstore
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -70,6 +71,24 @@ func ValidateFields(parent *field.Path, checks ...FieldCheck) field.ErrorList {
 	return errs
 }
 
+// DeepCopyStruct returns a deep copy of in via JSON round-trip so nested maps,
+// slices, and pointer fields are not aliased across merges or reloads.
+func DeepCopyStruct[T any](in T) (T, error) {
+	var out T
+
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return out, fmt.Errorf("marshal config for deep copy: %w", err)
+	}
+
+	err = json.Unmarshal(raw, &out)
+	if err != nil {
+		return out, fmt.Errorf("unmarshal config for deep copy: %w", err)
+	}
+
+	return out, nil
+}
+
 // MergeStruct overlays non-zero fields from src onto dst using dario.cat/mergo.
 func MergeStruct[T any](dst *T, src T) error {
 	err := mergo.Merge(dst, src, mergo.WithOverride)
@@ -111,6 +130,7 @@ type storeOptions[T any] struct {
 	initialYAML     []byte
 	initialRV       string
 	decode          func([]byte) (T, error)
+	clone           func(T) (T, error)
 	merge           func(base, overlay T) (T, error)
 	prepare         func(*T) error
 	onUpdate        func(prev, next *Snapshot[T])
@@ -136,6 +156,14 @@ func WithInitialYAML[T any](raw []byte, resourceVersion string) StoreOption[T] {
 func WithDecoder[T any](fn func([]byte) (T, error)) StoreOption[T] {
 	return func(o *storeOptions[T]) {
 		o.decode = fn
+	}
+}
+
+// WithCloner overrides how base and overlays are deep-copied before merging
+// (defaults to DeepCopyStruct).
+func WithCloner[T any](fn func(T) (T, error)) StoreOption[T] {
+	return func(o *storeOptions[T]) {
+		o.clone = fn
 	}
 }
 
@@ -180,12 +208,7 @@ type Store[T any] struct {
 func NewStore[T any](base T, opts ...StoreOption[T]) (*Store[T], error) {
 	cfg := storeOptions[T]{
 		decode: DecodeStrictYAML[T],
-		merge: func(dst, overlay T) (T, error) {
-			out := dst
-			err := MergeStruct(&out, overlay)
-
-			return out, err
-		},
+		clone:  DeepCopyStruct[T],
 	}
 
 	for _, opt := range opts {
@@ -194,16 +217,50 @@ func NewStore[T any](base T, opts ...StoreOption[T]) (*Store[T], error) {
 		}
 	}
 
+	if cfg.merge == nil {
+		cloner := cfg.clone
+		cfg.merge = func(dst, overlay T) (T, error) {
+			out, err := cloner(dst)
+			if err != nil {
+				return out, err
+			}
+
+			overlayCopy, err := cloner(overlay)
+			if err != nil {
+				return out, err
+			}
+
+			err = MergeStruct(&out, overlayCopy)
+
+			return out, err
+		}
+	}
+
+	baseCopy, err := cfg.clone(base)
+	if err != nil {
+		return nil, fmt.Errorf("clone base config: %w", err)
+	}
+
+	var overlayCopy *T
+	if cfg.explicitOverlay != nil {
+		cloned, cloneErr := cfg.clone(*cfg.explicitOverlay)
+		if cloneErr != nil {
+			return nil, fmt.Errorf("clone explicit overlay: %w", cloneErr)
+		}
+
+		overlayCopy = &cloned
+	}
+
 	store := &Store[T]{
-		base:            base,
-		explicitOverlay: cfg.explicitOverlay,
+		base:            baseCopy,
+		explicitOverlay: overlayCopy,
 		decode:          cfg.decode,
 		merge:           cfg.merge,
 		prepare:         cfg.prepare,
 		onUpdate:        cfg.onUpdate,
 	}
 
-	_, err := store.ReloadFromYAML(cfg.initialYAML, cfg.initialRV)
+	_, err = store.ReloadFromYAML(cfg.initialYAML, cfg.initialRV)
 	if err != nil {
 		return nil, err
 	}

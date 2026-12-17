@@ -665,7 +665,7 @@ func (r *DeviceReconciler) ensurePVC(ctx context.Context, dev *devicesv1alpha1.D
 }
 
 func (r *DeviceReconciler) createColdPod(ctx context.Context, dev *devicesv1alpha1.Device, pvcName string, plan *deviceRuntimePlan) (*corev1.Pod, error) {
-	podName := k8sutils.FormatDNS1123WithSuffix("rc-device-", dev.Name)
+	podName := k8sutils.FormatDNS1123WithSuffix("rc-device-"+dev.Name, "")
 	pod := buildDevicePod(
 		dev.Namespace,
 		podName,

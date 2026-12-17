@@ -407,7 +407,7 @@ func buildDevicePod(
 	)
 
 	for _, asset := range plan.Assets {
-		volName := k8sutils.FormatDNS1123WithSuffix("asset-", asset.Name)
+		volName := k8sutils.FormatDNS1123WithSuffix("asset-"+asset.Name, "")
 		pullPolicy := asset.PullPolicy
 		if pullPolicy == "" {
 			pullPolicy = corev1.PullIfNotPresent
@@ -579,7 +579,7 @@ func buildDeviceService(dev *devicesv1alpha1.Device, endpoints []devicedef.Endpo
 }
 
 func formatPortName(name string) string {
-	clean := k8sutils.FormatDNS1123WithSuffix("p-", name)
+	clean := k8sutils.FormatDNS1123WithSuffix("p-"+name, "")
 	if len(clean) > 15 {
 		clean = strings.TrimRight(clean[:15], "-")
 	}
@@ -588,21 +588,21 @@ func formatPortName(name string) string {
 }
 
 func deviceServiceName(deviceName string) string {
-	return k8sutils.FormatDNS1123WithSuffix("rc-device-", deviceName)
+	return k8sutils.FormatDNS1123WithSuffix("rc-device-"+deviceName, "")
 }
 
 func deviceTokenSecretName(deviceName string) string {
-	return k8sutils.FormatDNS1123WithSuffix("rc-device-", deviceName+"-token")
+	return k8sutils.FormatDNS1123WithSuffix("rc-device-"+deviceName, "-token")
 }
 
 func deviceInternalTokenSecretName(deviceName string) string {
-	return k8sutils.FormatDNS1123WithSuffix("rc-device-", deviceName+"-internal-token")
+	return k8sutils.FormatDNS1123WithSuffix("rc-device-"+deviceName, "-internal-token")
 }
 
 func deviceStatePVCName(deviceName string) string {
-	return k8sutils.FormatDNS1123WithSuffix("rc-device-", deviceName+"-state")
+	return k8sutils.FormatDNS1123WithSuffix("rc-device-"+deviceName, "-state")
 }
 
 func workspaceDevicesSecretName(workspaceName string) string {
-	return k8sutils.FormatDNS1123WithSuffix("rc-workspace-", workspaceName+"-devices")
+	return k8sutils.FormatDNS1123WithSuffix("rc-workspace-"+workspaceName, "-devices")
 }

@@ -252,7 +252,7 @@ func (r *DeviceWarmPoolReconciler) createWarmReplica(
 	}
 
 	suffix := hex.EncodeToString(suffixBytes)
-	baseName := k8sutils.FormatDNS1123WithSuffix("rc-dwp-"+pool.Name+"-", suffix)
+	baseName := k8sutils.FormatDNS1123WithSuffix("rc-dwp-"+pool.Name, "-"+suffix)
 	pvcName := baseName + "-state"
 	tokenSecretName := baseName + "-internal-token"
 

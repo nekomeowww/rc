@@ -23,8 +23,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	workspacescontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 )
 
 func TestBuildExplicitOverlayOnlyOverridesPassedFlags(t *testing.T) {
@@ -38,7 +38,7 @@ func TestBuildExplicitOverlayOnlyOverridesPassedFlags(t *testing.T) {
 	err := fs.Parse([]string{"--rc-kube-image=registry.example.com/rc/rc-kube:explicit"})
 	require.NoError(t, err)
 
-	overlay, err := BuildExplicitOverlay(fs, opts, workspacescontroller.StorageArchiveConfig{})
+	overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
 	require.NoError(t, err)
 
 	assert.Equal(t, "registry.example.com/rc/rc-kube:explicit", overlay.Runtime.RCKubeImage)
@@ -64,7 +64,7 @@ func TestNeedyOverlay(t *testing.T) {
 	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	opts.AddFlags(fs)
 	require.NoError(t, fs.Parse([]string{"--needy-daemon-kvm=true", "--needy-kvm-group=104", "--needy-image=registry.example.com/needy:explicit", "--needy-controller-namespace=manager-system"}))
-	overlay, err := BuildExplicitOverlay(fs, opts, workspacescontroller.StorageArchiveConfig{})
+	overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
 	require.NoError(t, err, "a KVM resource may come from the ConfigMap")
 	store, err := managerconfig.NewStore(overlay, []byte("needy:\n  image: registry.example.com/needy:configmap\n  kvmResource: example.com/kvm\n"), "1")
 	require.NoError(t, err)
@@ -100,7 +100,7 @@ func TestNeedyControllerNamespacePrecedence(t *testing.T) {
 		opts.AddFlags(fs)
 		require.NoError(t, fs.Parse(nil))
 
-		overlay, err := BuildExplicitOverlay(fs, opts, workspacescontroller.StorageArchiveConfig{})
+		overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
 		require.NoError(t, err)
 		assert.Empty(t, overlay.Needy.ControllerNamespace)
 
@@ -120,7 +120,7 @@ func TestNeedyControllerNamespacePrecedence(t *testing.T) {
 		opts.AddFlags(fs)
 		require.NoError(t, fs.Parse(nil))
 
-		overlay, err := BuildExplicitOverlay(fs, opts, workspacescontroller.StorageArchiveConfig{})
+		overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
 		require.NoError(t, err)
 
 		store, err := managerconfig.NewStore(overlay, nil, "rv-1")
@@ -135,7 +135,7 @@ func TestNeedyControllerNamespacePrecedence(t *testing.T) {
 		opts.AddFlags(fs)
 		require.NoError(t, fs.Parse([]string{"--needy-controller-namespace=flag-ns"}))
 
-		overlay, err := BuildExplicitOverlay(fs, opts, workspacescontroller.StorageArchiveConfig{})
+		overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
 		require.NoError(t, err)
 		assert.Equal(t, "flag-ns", overlay.Needy.ControllerNamespace)
 

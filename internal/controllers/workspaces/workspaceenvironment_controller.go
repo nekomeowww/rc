@@ -45,7 +45,9 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -429,21 +431,15 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorLifecycle(ctx context.Co
 		return ctrl.Result{}, false, nil
 	}
 
-	processes := new(workspacesv1alpha1.WorkspaceExecList)
-
-	err = r.List(ctx, processes, client.InNamespace(environment.Namespace))
+	processes, err := workspacemodel.NewExecStore(r.kube()).ListCachedManyInEnvironment(ctx, environment.Namespace, environment.Name)
 	if err != nil {
 		return ctrl.Result{}, true, fmt.Errorf("list Environment editor processes: %w", err)
 	}
 
 	lastCompletion := environment.Status.LastExecutionCompletedAt.DeepCopy()
 
-	for index := range processes.Items {
-		process := &processes.Items[index]
-		if process.Spec.TargetRef.Kind != workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment || process.Spec.TargetRef.Name != environment.Name {
-			continue
-		}
-
+	for index := range processes {
+		process := &processes[index]
 		if !process.Status.Phase.Terminal() {
 			return ctrl.Result{}, false, nil
 		}
@@ -485,7 +481,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorPodReplacement(
 		return false, nil
 	}
 
-	active, err := r.environmentHasActiveProcess(ctx, environment)
+	active, err := workspacemodel.NewExecStore(r.kube()).HasActiveInEnvironment(ctx, environment.Namespace, environment.Name)
 	if err != nil {
 		return false, err
 	}
@@ -514,22 +510,12 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorPodReplacement(
 	return true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), "ReplacingEditor", replacingMessage)
 }
 
-func (r *WorkspaceEnvironmentReconciler) environmentHasActiveProcess(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment) (bool, error) {
-	processes := new(workspacesv1alpha1.WorkspaceExecList)
-
-	err := r.List(ctx, processes, client.InNamespace(environment.Namespace))
-	if err != nil {
-		return false, fmt.Errorf("list Environment editor processes: %w", err)
-	}
-
-	for index := range processes.Items {
-		process := &processes.Items[index]
-		if process.Spec.TargetRef.Kind == workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment && process.Spec.TargetRef.Name == environment.Name && !process.Status.Phase.Terminal() {
-			return true, nil
-		}
-	}
-
-	return false, nil
+func (r *WorkspaceEnvironmentReconciler) kube() *reconcilex.Kube {
+	return reconcilex.NewKube(
+		r.Client,
+		reconcilex.WithLiveReader(r.APIReader),
+		reconcilex.WithScheme(r.Scheme),
+	)
 }
 
 func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentCommit(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment) (bool, error) {
@@ -541,18 +527,13 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentCommit(ctx context.
 		return true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), workspacesv1alpha1.EnvironmentReasonNoDraft, "Environment has no draft to commit")
 	}
 
-	processes := new(workspacesv1alpha1.WorkspaceExecList)
-
-	err := r.List(ctx, processes, client.InNamespace(environment.Namespace))
+	active, err := workspacemodel.NewExecStore(r.kube()).HasActiveInEnvironment(ctx, environment.Namespace, environment.Name)
 	if err != nil {
 		return true, fmt.Errorf("list Environment draft processes: %w", err)
 	}
 
-	for index := range processes.Items {
-		process := &processes.Items[index]
-		if process.Spec.TargetRef.Kind == workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment && process.Spec.TargetRef.Name == environment.Name && !process.Status.Phase.Terminal() {
-			return true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), workspacesv1alpha1.EnvironmentReasonActiveProcesses, "Environment draft cannot commit while processes are active")
-		}
+	if active {
+		return true, r.setEnvironmentDraftCondition(ctx, client.ObjectKeyFromObject(environment), workspacesv1alpha1.EnvironmentReasonActiveProcesses, "Environment draft cannot commit while processes are active")
 	}
 	// Stopping the editor also resets the edit session: its session file
 	// lives in the editor Pod's runtime emptyDir, so the next edit session

@@ -1,21 +1,31 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 package workspaces
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
-	"strconv"
 	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,465 +33,32 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/internal/version"
-	pkgaws "github.com/nekomeowww/rc/pkg/aws"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 )
 
-const (
-	defaultArchiveAfterSuspended     = time.Hour
-	defaultArchiveKopiaImage         = "kopia/kopia:0.22.3"
-	defaultArchiveHoldImage          = "registry.k8s.io/pause:3.10"
-	defaultArchiveKopiaCPURequest    = "100m"
-	defaultArchiveKopiaMemoryRequest = "256Mi"
-	defaultArchiveKopiaCPULimit      = "2"
-	defaultArchiveKopiaMemoryLimit   = "2Gi"
-	defaultArchiveRestoreParallel    = 8
-	defaultArchiveKopiaContentCache  = 64
-	defaultArchiveKopiaMetadataCache = 128
-	defaultArchiveKopiaTmpfsSize     = "1Gi"
+func resolvedArchivePlacement(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, dockerCfg DockerConfig) rcplatform.Placement {
+	if resolved != nil && resolved.runtimeDefPlanned {
+		placement := resolved.runtimeDef.Placement
+		// Archive hold Pods and push/restore Jobs always run on native runc.
+		placement.RuntimeClassName = nil
 
-	archiveExt4BlockSnapshotPrefix   = "ext4-block:"
-	archiveBlockPushContainerName    = "block-archive"
-	archiveBlockRestoreContainerName = "block-restore"
+		return placement
+	}
 
-	archiveHoldPodSuffix            = "-archive-hold"
-	archiveJobSuffix                = "-archive-push"
-	archiveRestoreJobSuffix         = "-archive-restore"
-	archiveCredsSecretSuffix        = "-archive-creds"
-	archiveCredsExpiresAtAnnotation = "workspaces.rc.ayaka.io/creds-expires-at"
-	archiveCredsRefreshMargin       = 10 * time.Minute
-	archiveRestoreInitName          = "restore-home"
-	archiveHomeVolumeName           = "home"
-	archiveHomeMountPath            = "/home"
-	archiveRestoreMarkerPath        = "/home/.rc-archive-restored"
-	karpenterDoNotDisruptKey        = "karpenter.sh/do-not-disrupt"
-	archiveSecretKeyAccessKey       = "AWS_ACCESS_KEY_ID"
-	archiveSecretKeySecretKey       = "AWS_SECRET_ACCESS_KEY"
-	archiveSecretKeySessionTok      = "AWS_SESSION_TOKEN"
-	archiveSecretKeyRepoPass        = "KOPIA_PASSWORD"
-)
-
-// ArchiveCredentials are short-lived AWS STS or static S3 credentials scoped to
-// a single Workspace archive prefix.
-type ArchiveCredentials struct {
-	AccessKeyID     string
-	SecretAccessKey string
-	SessionToken    string
-	Expiration      time.Time
+	return effectiveArchivePlacement(workspace, dockerCfg)
 }
 
-// StorageArchiveClient abstracts credential minting and object-prefix cleanup
-// so the Workspace controller stays cloud-agnostic and testable.
-type StorageArchiveClient interface {
-	MintScopedCredentials(ctx context.Context, bucket, region, prefix string, sessionDuration time.Duration) (*ArchiveCredentials, error)
-	DeletePrefix(ctx context.Context, bucket, region, prefix string) error
-}
-
-// StorageArchiveConfig holds cluster-level defaults for Workspace kopia
-// archiving.
-type StorageArchiveConfig struct {
-	ClusterName           string
-	DefaultBucket         string
-	DefaultRegion         string
-	Endpoint              string
-	DisableTLS            bool
-	AccessRoleARN         string
-	StaticAccessKeyID     string
-	StaticSecretAccessKey string
-	KopiaImage            string
-	BlockArchiveImage     string
-	HoldImage             string
-	Format                string
-	RepoPasswordSecret    string
-	DefaultAfterSuspended time.Duration
-	KopiaCPURequest       *resource.Quantity
-	KopiaMemoryRequest    *resource.Quantity
-	KopiaCPULimit         *resource.Quantity
-	KopiaMemoryLimit      *resource.Quantity
-	KopiaResources        *corev1.ResourceRequirements
-	KopiaContentCacheMB   int
-	KopiaMetadataCacheMB  int
-	KopiaTmpfsSize        *resource.Quantity
-	KopiaExtraArgs        []string
-	KopiaExtraEnvs        []corev1.EnvVar
-	RestoreParallel       int
-	RestoreMode           string
-	SessionDuration       time.Duration
-}
-
-// LoadStorageArchiveConfigFromEnv parses RC_ARCHIVE_* environment variables and
-// fails fast if RC_ARCHIVE_AFTER_SUSPENDED is malformed.
-func LoadStorageArchiveConfigFromEnv() (StorageArchiveConfig, error) {
-	cfg := StorageArchiveConfig{
-		ClusterName:           os.Getenv("RC_ARCHIVE_CLUSTER_NAME"),
-		DefaultBucket:         os.Getenv("RC_ARCHIVE_S3_BUCKET"),
-		DefaultRegion:         os.Getenv("RC_ARCHIVE_AWS_REGION"),
-		Endpoint:              os.Getenv("RC_ARCHIVE_S3_ENDPOINT"),
-		DisableTLS:            strings.EqualFold(os.Getenv("RC_ARCHIVE_S3_DISABLE_TLS"), hotMountLabelValue),
-		AccessRoleARN:         os.Getenv("RC_ARCHIVE_ACCESS_ROLE_ARN"),
-		StaticAccessKeyID:     os.Getenv("RC_ARCHIVE_STATIC_ACCESS_KEY_ID"),
-		StaticSecretAccessKey: os.Getenv("RC_ARCHIVE_STATIC_SECRET_ACCESS_KEY"),
-		KopiaImage:            os.Getenv("RC_ARCHIVE_KOPIA_IMAGE"),
-		BlockArchiveImage:     os.Getenv("RC_ARCHIVE_BLOCK_ARCHIVE_IMAGE"),
-		HoldImage:             os.Getenv("RC_ARCHIVE_HOLD_IMAGE"),
-		RepoPasswordSecret:    os.Getenv("RC_ARCHIVE_REPO_PASSWORD_SECRET"),
+func effectiveArchivePlacement(workspace *workspacesv1alpha1.Workspace, dockerCfg DockerConfig) rcplatform.Placement {
+	if workspaceDockerEnabled(workspace, dockerCfg) {
+		return mergeDockerPlacement(workspace, dockerCfg)
 	}
 
-	if raw := os.Getenv("RC_ARCHIVE_AFTER_SUSPENDED"); raw != "" {
-		d, err := time.ParseDuration(raw)
-		if err != nil {
-			return StorageArchiveConfig{}, fmt.Errorf("parse RC_ARCHIVE_AFTER_SUSPENDED %q: %w", raw, err)
-		}
-
-		cfg.DefaultAfterSuspended = d
+	return rcplatform.Placement{
+		NodeSelector: workspace.Spec.NodeSelector,
+		Tolerations:  workspace.Spec.Tolerations,
+		Affinity:     workspace.Spec.Affinity,
 	}
-
-	qtyFields := []struct {
-		env  string
-		dest **resource.Quantity
-	}{
-		{"RC_ARCHIVE_KOPIA_CPU_REQUEST", &cfg.KopiaCPURequest},
-		{"RC_ARCHIVE_KOPIA_MEMORY_REQUEST", &cfg.KopiaMemoryRequest},
-		{"RC_ARCHIVE_KOPIA_CPU_LIMIT", &cfg.KopiaCPULimit},
-		{"RC_ARCHIVE_KOPIA_MEMORY_LIMIT", &cfg.KopiaMemoryLimit},
-		{"RC_ARCHIVE_KOPIA_TMPFS_SIZE", &cfg.KopiaTmpfsSize},
-	}
-	for _, field := range qtyFields {
-		if raw := strings.TrimSpace(os.Getenv(field.env)); raw != "" {
-			qty, err := resource.ParseQuantity(raw)
-			if err != nil || qty.Sign() <= 0 {
-				return StorageArchiveConfig{}, fmt.Errorf("parse %s %q: must be a positive Kubernetes quantity", field.env, raw)
-			}
-
-			*field.dest = &qty
-		}
-	}
-
-	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_RESTORE_PARALLEL")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n <= 0 {
-			return StorageArchiveConfig{}, fmt.Errorf("parse RC_ARCHIVE_RESTORE_PARALLEL %q: must be a positive integer", raw)
-		}
-
-		cfg.RestoreParallel = n
-	}
-
-	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n <= 0 {
-			return StorageArchiveConfig{}, fmt.Errorf("parse RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB %q: must be a positive integer", raw)
-		}
-
-		cfg.KopiaContentCacheMB = n
-	}
-
-	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_KOPIA_METADATA_CACHE_MB")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n <= 0 {
-			return StorageArchiveConfig{}, fmt.Errorf("parse RC_ARCHIVE_KOPIA_METADATA_CACHE_MB %q: must be a positive integer", raw)
-		}
-
-		cfg.KopiaMetadataCacheMB = n
-	}
-
-	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_RESTORE_MODE")); raw != "" {
-		if raw != managerconfig.ArchiveRestoreModePod && raw != managerconfig.ArchiveRestoreModeJob {
-			return StorageArchiveConfig{}, fmt.Errorf("parse RC_ARCHIVE_RESTORE_MODE %q: must be %q or %q", raw, managerconfig.ArchiveRestoreModePod, managerconfig.ArchiveRestoreModeJob)
-		}
-
-		cfg.RestoreMode = raw
-	}
-
-	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_FORMAT")); raw != "" {
-		if raw != managerconfig.ArchiveFormatKopia && raw != managerconfig.ArchiveFormatExt4Block {
-			return StorageArchiveConfig{}, fmt.Errorf("parse RC_ARCHIVE_FORMAT %q: must be %q or %q", raw, managerconfig.ArchiveFormatKopia, managerconfig.ArchiveFormatExt4Block)
-		}
-
-		cfg.Format = raw
-	}
-
-	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_SESSION_DURATION")); raw != "" {
-		d, err := time.ParseDuration(raw)
-		if err != nil || d < 15*time.Minute || d > 12*time.Hour || d%time.Second != 0 {
-			return StorageArchiveConfig{}, fmt.Errorf("parse RC_ARCHIVE_SESSION_DURATION %q: must be a whole-second duration between 15m and 12h", raw)
-		}
-
-		cfg.SessionDuration = d
-	}
-
-	return cfg, nil
-}
-
-// NewClient builds the configured StorageArchiveClient, or returns (nil, nil)
-// when no archive credential source is configured.
-func (c StorageArchiveConfig) NewClient(ctx context.Context) (StorageArchiveClient, error) {
-	hasRole := c.AccessRoleARN != ""
-	hasStatic := c.StaticAccessKeyID != "" && c.StaticSecretAccessKey != ""
-
-	if !hasRole && !hasStatic {
-		return nil, nil
-	}
-
-	if hasRole && hasStatic {
-		return nil, errors.New("configure either RC_ARCHIVE_ACCESS_ROLE_ARN or static S3 credentials, not both")
-	}
-
-	opts := []pkgaws.S3ArchiveClientOption{
-		pkgaws.WithRegion(c.DefaultRegion),
-	}
-	if c.Endpoint != "" {
-		opts = append(opts, pkgaws.WithEndpoint(c.Endpoint))
-	}
-
-	if hasRole {
-		opts = append(opts, pkgaws.WithAccessRoleARN(c.AccessRoleARN))
-		if c.SessionDuration > 0 {
-			opts = append(opts, pkgaws.WithSessionDuration(c.SessionDuration))
-		}
-	} else {
-		opts = append(opts, pkgaws.WithStaticCredentials(c.StaticAccessKeyID, c.StaticSecretAccessKey))
-	}
-
-	return NewAWSStorageArchiveClient(ctx, opts...)
-}
-
-// archiveTarget carries all resolved object-store coordinates for one Workspace
-// archive or restore operation.
-type archiveTarget struct {
-	bucket     string
-	region     string
-	prefix     string
-	endpoint   string
-	disableTLS bool
-	snapshotID string
-}
-
-func (t archiveTarget) normalizedEndpoint() (string, bool) {
-	tlsDisabled := t.disableTLS
-	if t.endpoint == "" {
-		return "", tlsDisabled
-	}
-
-	ep := t.endpoint
-	if trimmed, ok := strings.CutPrefix(ep, "http://"); ok {
-		ep = trimmed
-		tlsDisabled = true
-	} else {
-		ep = strings.TrimPrefix(ep, "https://")
-	}
-
-	return strings.TrimRight(ep, "/"), tlsDisabled
-}
-
-func (t archiveTarget) endpointURL() string {
-	host, tlsDisabled := t.normalizedEndpoint()
-	if host == "" {
-		return ""
-	}
-
-	if tlsDisabled {
-		return "http://" + host
-	}
-
-	return "https://" + host
-}
-
-type archiveRestorePlan struct {
-	target          archiveTarget
-	secretName      string
-	kopiaImage      string
-	homeBlockVolume bool
-	config          StorageArchiveConfig
-	override        *workspacesv1alpha1.StorageArchiveSpec
-}
-
-func (c StorageArchiveConfig) restoreParallel() int {
-	if c.RestoreParallel > 0 {
-		return c.RestoreParallel
-	}
-
-	return defaultArchiveRestoreParallel
-}
-
-func (c StorageArchiveConfig) kopiaContentCacheMB() int {
-	if c.KopiaContentCacheMB > 0 {
-		return c.KopiaContentCacheMB
-	}
-
-	return defaultArchiveKopiaContentCache
-}
-
-func (c StorageArchiveConfig) kopiaMetadataCacheMB() int {
-	if c.KopiaMetadataCacheMB > 0 {
-		return c.KopiaMetadataCacheMB
-	}
-
-	return defaultArchiveKopiaMetadataCache
-}
-
-func (c StorageArchiveConfig) kopiaTmpfsSize() resource.Quantity {
-	if c.KopiaTmpfsSize != nil && c.KopiaTmpfsSize.Sign() > 0 {
-		return c.KopiaTmpfsSize.DeepCopy()
-	}
-
-	return resource.MustParse(defaultArchiveKopiaTmpfsSize)
-}
-
-func (c StorageArchiveConfig) useRestoreJob() bool {
-	return c.RestoreMode == managerconfig.ArchiveRestoreModeJob
-}
-
-func (c StorageArchiveConfig) sessionDuration() time.Duration {
-	if c.SessionDuration > 0 {
-		return c.SessionDuration
-	}
-
-	return pkgaws.DefaultArchiveSessionDuration
-}
-
-func (c StorageArchiveConfig) kopiaImage() string {
-	if c.KopiaImage != "" {
-		return c.KopiaImage
-	}
-
-	return defaultArchiveKopiaImage
-}
-
-func (c StorageArchiveConfig) blockArchiveImage() string {
-	if c.BlockArchiveImage != "" {
-		return c.BlockArchiveImage
-	}
-
-	return version.DefaultBlockArchiveImage()
-}
-
-// NOTICE: Block-level persistence ("ext4-block") follows the architecture used
-// by E2B, Sandbox0, and Fly Sprites: streaming only allocated ext4 blocks via
-// partclone.ext4 + multi-core zstd makes archive/restore O(allocated ext4
-// blocks) instead of O(inode count), eliminating the 100k-1M small-file
-// restore cliff (e.g. node_modules) without needing a mount-home sidecar.
-// Snapshot format is encoded in Status.StorageArchive.SnapshotID via the
-// "ext4-block:" prefix so clusters can roll out ext4-block progressively with
-// zero CRD changes and zero-loss compatibility for legacy Kopia snapshots.
-func (c StorageArchiveConfig) useExt4BlockPush(homeBlockVolume bool) bool {
-	return homeBlockVolume && c.Format == managerconfig.ArchiveFormatExt4Block
-}
-
-func isExt4BlockSnapshot(snapshotID string) bool {
-	return strings.HasPrefix(snapshotID, archiveExt4BlockSnapshotPrefix)
-}
-
-func useExt4BlockRestore(snapshotID string, homeBlockVolume bool) bool {
-	return homeBlockVolume && isExt4BlockSnapshot(snapshotID)
-}
-
-func (c StorageArchiveConfig) holdImage() string {
-	if c.HoldImage != "" {
-		return c.HoldImage
-	}
-
-	return defaultArchiveHoldImage
-}
-
-func (c StorageArchiveConfig) afterSuspended(spec *workspacesv1alpha1.StorageArchiveSpec) time.Duration {
-	if spec != nil && spec.AfterSuspended != nil {
-		return spec.AfterSuspended.Duration
-	}
-
-	if c.DefaultAfterSuspended > 0 {
-		return c.DefaultAfterSuspended
-	}
-
-	return defaultArchiveAfterSuspended
-}
-
-func (c StorageArchiveConfig) resolveTarget(workspace *workspacesv1alpha1.Workspace) archiveTarget {
-	var spec *workspacesv1alpha1.StorageArchiveSpec
-	if workspace.Spec.Storage != nil {
-		spec = workspace.Spec.Storage.Archive
-	}
-
-	target := archiveTarget{
-		bucket:     c.DefaultBucket,
-		region:     c.DefaultRegion,
-		endpoint:   c.Endpoint,
-		disableTLS: c.DisableTLS,
-	}
-
-	if spec != nil {
-		if spec.S3 != nil {
-			if spec.S3.Bucket != "" {
-				target.bucket = spec.S3.Bucket
-			}
-
-			if spec.S3.Region != "" {
-				target.region = spec.S3.Region
-			}
-		}
-
-		if spec.Prefix != "" {
-			target.prefix = strings.Trim(spec.Prefix, "/")
-		}
-	}
-
-	if target.prefix == "" {
-		cluster := c.ClusterName
-		if cluster == "" {
-			cluster = "default"
-		}
-
-		target.prefix = fmt.Sprintf("%s/%s/%s", cluster, workspace.Namespace, workspace.Name)
-	}
-
-	if workspace.Status.StorageArchive != nil {
-		target.snapshotID = workspace.Status.StorageArchive.SnapshotID
-	}
-
-	return target
-}
-
-func (c StorageArchiveConfig) deriveRepoPassword(workspace *workspacesv1alpha1.Workspace) (string, error) {
-	if strings.TrimSpace(c.RepoPasswordSecret) == "" {
-		return "", errors.New("storage archive repository password secret (RC_ARCHIVE_REPO_PASSWORD_SECRET) is not configured")
-	}
-
-	mac := hmac.New(sha256.New, []byte(c.RepoPasswordSecret))
-	_, _ = mac.Write([]byte(workspace.Namespace + "/" + workspace.Name + "/" + string(workspace.UID)))
-
-	return hex.EncodeToString(mac.Sum(nil)), nil
-}
-
-func archiveEnabled(workspace *workspacesv1alpha1.Workspace) bool {
-	return workspace.Spec.Storage != nil &&
-		workspace.Spec.Storage.Archive != nil &&
-		workspace.Spec.Storage.Archive.Enabled
-}
-
-func isStorageArchived(workspace *workspacesv1alpha1.Workspace) bool {
-	return workspace.Status.StorageArchive != nil &&
-		workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchived
-}
-
-func isStorageRestoring(workspace *workspacesv1alpha1.Workspace) bool {
-	return workspace.Status.StorageArchive != nil &&
-		workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring
-}
-
-func archiveHoldPodName(workspace *workspacesv1alpha1.Workspace) string {
-	return workspace.Name + archiveHoldPodSuffix
-}
-
-func archiveJobName(workspace *workspacesv1alpha1.Workspace) string {
-	return workspace.Name + archiveJobSuffix
-}
-
-func archiveRestoreJobName(workspace *workspacesv1alpha1.Workspace) string {
-	return workspace.Name + archiveRestoreJobSuffix
-}
-
-func archiveCredsSecretName(workspace *workspacesv1alpha1.Workspace) string {
-	return workspace.Name + archiveCredsSecretSuffix
 }
 
 // reconcileSuspendedArchive manages the warm-suspend hold Pod and delayed S3
@@ -491,7 +68,7 @@ func (r *WorkspaceReconciler) reconcileSuspendedArchive(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
 ) (ctrl.Result, error) {
-	if !archiveEnabled(workspace) || resolved.runtime.OS() != corev1.Linux {
+	if !storagearchive.Enabled(workspace) || resolved.runtime.OS() != corev1.Linux {
 		err := r.deleteEphemeralDockerPVC(ctx, workspace)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -507,7 +84,7 @@ func (r *WorkspaceReconciler) reconcileSuspendedArchive(
 
 	// Already marked Archived: finish cleaning up any leftover local PVC, Job,
 	// or creds Secret (crash-safe when status write succeeded before cleanup).
-	if isStorageArchived(workspace) {
+	if storagearchive.IsArchived(workspace) {
 		return r.reconcileArchivedCleanup(ctx, workspace, resolved)
 	}
 
@@ -517,7 +94,7 @@ func (r *WorkspaceReconciler) reconcileSuspendedArchive(
 	// unformatted volume that fails read-only mount, and an unrestored PVC
 	// (even if already Bound) risks overwriting a prior S3 snapshot with an
 	// empty disk.
-	if resolved.homeClaimUnbound || isStorageRestoring(workspace) {
+	if resolved.homeClaimUnbound || storagearchive.IsRestoring(workspace) {
 		return r.reconcileUnboundSuspendedArchive(ctx, workspace, resolved)
 	}
 
@@ -528,7 +105,7 @@ func (r *WorkspaceReconciler) reconcileSuspendedArchive(
 		suspendedAt = workspace.Status.SuspendedAt.Time
 	}
 
-	after := r.managerConfig(ctx).storageArchive.afterSuspended(workspace.Spec.Storage.Archive)
+	after := r.managerConfig(ctx).storageArchive.AfterSuspended(workspace.Spec.Storage.Archive)
 	elapsed := now.Sub(suspendedAt)
 	archivingInProgress := workspace.Status.StorageArchive != nil &&
 		workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving
@@ -731,17 +308,19 @@ func (r *WorkspaceReconciler) reconcileArchiveJob(
 ) (ctrl.Result, error) {
 	archiveCfg := r.managerConfig(ctx).storageArchive
 
-	target := archiveCfg.resolveTarget(workspace)
-	if target.bucket == "" {
-		return r.setArchiveConfigInvalid(ctx, workspace, resolved, "storage archive bucket is not configured")
+	target := archiveCfg.ResolveTarget(workspace)
+
+	err := storagearchive.ValidateTarget(target)
+	if err != nil {
+		return r.setArchiveConfigInvalid(ctx, workspace, resolved, err.Error())
 	}
 
 	var repoPass string
 
-	if !archiveCfg.useExt4BlockPush(resolved.homeBlockVolume) || strings.TrimSpace(archiveCfg.RepoPasswordSecret) != "" {
+	if !archiveCfg.UseExt4BlockPush(resolved.homeBlockVolume) || strings.TrimSpace(archiveCfg.RepoPasswordSecret) != "" {
 		var passErr error
 
-		repoPass, passErr = archiveCfg.deriveRepoPassword(workspace)
+		repoPass, passErr = archiveCfg.DeriveRepoPassword(workspace)
 		if passErr != nil {
 			return r.setArchiveConfigInvalid(ctx, workspace, resolved, passErr.Error())
 		}
@@ -757,20 +336,22 @@ func (r *WorkspaceReconciler) reconcileArchiveJob(
 	}
 
 	job := new(batchv1.Job)
-	jobKey := client.ObjectKey{Namespace: workspace.Namespace, Name: archiveJobName(workspace)}
+	jobKey := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.PushJobName(workspace)}
 
 	err = r.APIReader.Get(ctx, jobKey, job)
-	if apierrors.IsNotFound(err) {
-		return r.startArchivePushJob(ctx, workspace, resolved, target, repoPass)
-	} else if err != nil {
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return r.startArchivePushJob(ctx, workspace, resolved, target, repoPass)
+		}
+
 		return ctrl.Result{}, fmt.Errorf("get Workspace archive Job: %w", err)
 	}
 
-	if archiveJobSucceeded(job) {
+	if storagearchive.JobSucceeded(job) {
 		return r.completeArchiveJob(ctx, workspace, resolved, job, now)
 	}
 
-	if archiveJobFailed(job) {
+	if storagearchive.JobFailed(job) {
 		return r.failArchiveJob(ctx, workspace, resolved, job)
 	}
 
@@ -781,7 +362,7 @@ func (r *WorkspaceReconciler) startArchivePushJob(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
-	target archiveTarget,
+	target storagearchive.Target,
 	repoPass string,
 ) (ctrl.Result, error) {
 	_, err := r.ensureArchiveCredsSecret(ctx, workspace, target, repoPass)
@@ -790,7 +371,7 @@ func (r *WorkspaceReconciler) startArchivePushJob(
 	}
 
 	mgrCfg := r.managerConfig(ctx)
-	job := buildArchivePushJob(workspace, resolved.homeClaimName, resolved.homeBlockVolume, resolved.rcKubeImage, mgrCfg.storageArchive, target, resolvedArchivePlacement(workspace, resolved, mgrCfg.docker))
+	job := storagearchive.BuildPushJob(workspace, resolved.homeClaimName, resolved.homeBlockVolume, resolved.rcKubeImage, mgrCfg.storageArchive, target, resolvedArchivePlacement(workspace, resolved, mgrCfg.docker))
 
 	err = controllerutil.SetControllerReference(workspace, job, r.Scheme)
 	if err != nil {
@@ -914,7 +495,7 @@ func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspac
 	}
 
 	pod := new(corev1.Pod)
-	key := client.ObjectKey{Namespace: workspace.Namespace, Name: archiveHoldPodName(workspace)}
+	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.HoldPodName(workspace)}
 
 	err := r.APIReader.Get(ctx, key, pod)
 	if err == nil {
@@ -924,7 +505,7 @@ func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspac
 	}
 
 	mgrCfg := r.managerConfig(ctx)
-	hold := buildArchiveHoldPod(workspace, resolved.homeClaimName, resolved.homeBlockVolume, mgrCfg.storageArchive, resolvedArchivePlacement(workspace, resolved, mgrCfg.docker))
+	hold := storagearchive.BuildHoldPod(workspace, resolved.homeClaimName, resolved.homeBlockVolume, mgrCfg.storageArchive, resolvedArchivePlacement(workspace, resolved, mgrCfg.docker))
 
 	err = controllerutil.SetControllerReference(workspace, hold, r.Scheme)
 	if err != nil {
@@ -947,9 +528,11 @@ func (r *WorkspaceReconciler) deleteArchiveObject(
 	opts ...client.DeleteOption,
 ) (bool, error) {
 	err := r.APIReader.Get(ctx, key, obj)
-	if apierrors.IsNotFound(err) {
-		return true, nil
-	} else if err != nil {
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+
 		return false, fmt.Errorf("get %s: %w", kind, err)
 	}
 
@@ -964,7 +547,7 @@ func (r *WorkspaceReconciler) deleteArchiveObject(
 }
 
 func (r *WorkspaceReconciler) deleteArchiveHoldPod(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
-	key := client.ObjectKey{Namespace: workspace.Namespace, Name: archiveHoldPodName(workspace)}
+	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.HoldPodName(workspace)}
 
 	return r.deleteArchiveObject(ctx, key, new(corev1.Pod), "archive hold Pod")
 }
@@ -973,7 +556,7 @@ func (r *WorkspaceReconciler) deleteArchiveHoldPod(ctx context.Context, workspac
 // Job so waking during Archiving cannot orphan the Job or cause a subsequent
 // suspend to treat a stale Complete Job as a fresh archive.
 func (r *WorkspaceReconciler) deleteArchivePushJob(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
-	key := client.ObjectKey{Namespace: workspace.Namespace, Name: archiveJobName(workspace)}
+	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.PushJobName(workspace)}
 	bg := metav1.DeletePropagationBackground
 
 	removed, err := r.deleteArchiveObject(ctx, key, new(batchv1.Job), "archive push Job", &client.DeleteOptions{PropagationPolicy: &bg})
@@ -991,7 +574,7 @@ func (r *WorkspaceReconciler) deleteArchivePushJob(ctx context.Context, workspac
 
 func (r *WorkspaceReconciler) deleteArchiveJob(ctx context.Context, workspace *workspacesv1alpha1.Workspace) error {
 	job := new(batchv1.Job)
-	job.Name = archiveJobName(workspace)
+	job.Name = storagearchive.PushJobName(workspace)
 	job.Namespace = workspace.Namespace
 	bg := metav1.DeletePropagationBackground
 
@@ -1004,7 +587,7 @@ func (r *WorkspaceReconciler) deleteArchiveJob(ctx context.Context, workspace *w
 }
 
 func (r *WorkspaceReconciler) deleteArchiveRestoreJob(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
-	key := client.ObjectKey{Namespace: workspace.Namespace, Name: archiveRestoreJobName(workspace)}
+	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.RestoreJobName(workspace)}
 	bg := metav1.DeletePropagationBackground
 
 	return r.deleteArchiveObject(ctx, key, new(batchv1.Job), "archive restore Job", &client.DeleteOptions{PropagationPolicy: &bg})
@@ -1013,26 +596,26 @@ func (r *WorkspaceReconciler) deleteArchiveRestoreJob(ctx context.Context, works
 func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	target archiveTarget,
+	target storagearchive.Target,
 	repoPass string,
 ) (time.Time, error) {
 	if r.StorageArchiveClient == nil {
 		return time.Time{}, errors.New("storage archive client is not configured")
 	}
 
-	sessionDuration := r.managerConfig(ctx).storageArchive.sessionDuration()
+	sessionDuration := r.managerConfig(ctx).storageArchive.SessionDurationOrDefault()
 
-	creds, err := r.StorageArchiveClient.MintScopedCredentials(ctx, target.bucket, target.region, target.prefix, sessionDuration)
+	creds, err := r.StorageArchiveClient.MintScopedCredentials(ctx, target.Bucket, target.Region, target.Prefix, sessionDuration)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("mint scoped archive STS credentials: %w", err)
 	}
 
 	data := map[string][]byte{
-		archiveSecretKeyAccessKey: []byte(creds.AccessKeyID),
-		archiveSecretKeySecretKey: []byte(creds.SecretAccessKey),
+		storagearchive.SecretKeyAccessKey: []byte(creds.AccessKeyID),
+		storagearchive.SecretKeySecretKey: []byte(creds.SecretAccessKey),
 	}
 	if repoPass != "" {
-		data[archiveSecretKeyRepoPass] = []byte(repoPass)
+		data[storagearchive.SecretKeyRepoPassword] = []byte(repoPass)
 	}
 
 	var (
@@ -1041,7 +624,7 @@ func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
 	)
 
 	if creds.SessionToken != "" {
-		data[archiveSecretKeySessionTok] = []byte(creds.SessionToken)
+		data[storagearchive.SecretKeySessionToken] = []byte(creds.SessionToken)
 
 		expiresAt = creds.Expiration.UTC()
 		if expiresAt.IsZero() {
@@ -1049,12 +632,12 @@ func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
 		}
 
 		annotations = map[string]string{
-			archiveCredsExpiresAtAnnotation: expiresAt.Format(time.RFC3339),
+			storagearchive.CredsExpiresAtAnnotation: expiresAt.Format(time.RFC3339),
 		}
 	}
 
 	secret := &corev1.Secret{
-		Name:        archiveCredsSecretName(workspace),
+		Name:        storagearchive.CredsSecretName(workspace),
 		Namespace:   workspace.Namespace,
 		Annotations: annotations,
 		Labels: map[string]string{
@@ -1072,14 +655,16 @@ func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
 	existing := new(corev1.Secret)
 
 	err = r.APIReader.Get(ctx, client.ObjectKeyFromObject(secret), existing)
-	if apierrors.IsNotFound(err) {
-		err = r.Create(ctx, secret)
-		if err != nil {
-			return time.Time{}, fmt.Errorf("create archive creds Secret: %w", err)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			err = r.Create(ctx, secret)
+			if err != nil {
+				return time.Time{}, fmt.Errorf("create archive creds Secret: %w", err)
+			}
+
+			return expiresAt, nil
 		}
 
-		return expiresAt, nil
-	} else if err != nil {
 		return time.Time{}, fmt.Errorf("get archive creds Secret: %w", err)
 	}
 
@@ -1087,13 +672,13 @@ func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
 	existing.StringData = nil
 
 	if expiresAt.IsZero() {
-		delete(existing.Annotations, archiveCredsExpiresAtAnnotation)
+		delete(existing.Annotations, storagearchive.CredsExpiresAtAnnotation)
 	} else {
 		if existing.Annotations == nil {
 			existing.Annotations = map[string]string{}
 		}
 
-		existing.Annotations[archiveCredsExpiresAtAnnotation] = expiresAt.Format(time.RFC3339)
+		existing.Annotations[storagearchive.CredsExpiresAtAnnotation] = expiresAt.Format(time.RFC3339)
 	}
 
 	err = r.Update(ctx, existing)
@@ -1114,11 +699,11 @@ func (r *WorkspaceReconciler) ensureArchiveRestoreCredsFresh(
 	resolved *resolvedWorkspace,
 	pod *corev1.Pod,
 ) (time.Duration, error) {
-	if !archiveEnabled(workspace) || !isStorageRestoring(workspace) || resolved.runtime.OS() != corev1.Linux {
+	if !storagearchive.Enabled(workspace) || !storagearchive.IsRestoring(workspace) || resolved.runtime.OS() != corev1.Linux {
 		return 0, nil
 	}
 
-	if !podHasRestoreInitContainer(pod) || archiveRestoreInitSucceeded(pod) {
+	if !storagearchive.PodHasRestoreInitContainer(pod) || storagearchive.RestoreInitSucceeded(pod) {
 		return 0, nil
 	}
 
@@ -1130,7 +715,7 @@ func (r *WorkspaceReconciler) refreshArchiveRestoreCredsSecret(
 	workspace *workspacesv1alpha1.Workspace,
 ) (time.Duration, error) {
 	secret := new(corev1.Secret)
-	key := client.ObjectKey{Namespace: workspace.Namespace, Name: archiveCredsSecretName(workspace)}
+	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.CredsSecretName(workspace)}
 
 	err := r.APIReader.Get(ctx, key, secret)
 	if err != nil && !apierrors.IsNotFound(err) {
@@ -1140,13 +725,13 @@ func (r *WorkspaceReconciler) refreshArchiveRestoreCredsSecret(
 	now := r.clock().Now().UTC()
 
 	if err == nil {
-		expiresAt, hasExpiry := archiveCredsExpiresAt(secret)
-		if !hasExpiry && !secretHasSessionToken(secret) {
+		expiresAt, hasExpiry := storagearchive.CredsExpiresAt(secret)
+		if !hasExpiry && !storagearchive.SecretHasSessionToken(secret) {
 			return 0, nil
 		}
 
 		if hasExpiry {
-			refreshAt := expiresAt.Add(-archiveCredsRefreshMargin)
+			refreshAt := expiresAt.Add(-storagearchive.CredsRefreshMargin)
 			if now.Before(refreshAt) {
 				return refreshAt.Sub(now), nil
 			}
@@ -1155,16 +740,18 @@ func (r *WorkspaceReconciler) refreshArchiveRestoreCredsSecret(
 
 	archiveCfg := r.managerConfig(ctx).storageArchive
 
-	target := archiveCfg.resolveTarget(workspace)
-	if target.bucket == "" {
-		return 0, errors.New("storage archive bucket is not configured")
+	target := archiveCfg.ResolveTarget(workspace)
+
+	err = storagearchive.ValidateTarget(target)
+	if err != nil {
+		return 0, err
 	}
 
 	var repoPass string
 
-	isBlockRestore := workspace.Status.StorageArchive != nil && isExt4BlockSnapshot(workspace.Status.StorageArchive.SnapshotID)
+	isBlockRestore := workspace.Status.StorageArchive != nil && storagearchive.IsExt4BlockSnapshot(workspace.Status.StorageArchive.SnapshotID)
 	if !isBlockRestore || strings.TrimSpace(archiveCfg.RepoPasswordSecret) != "" {
-		repoPass, err = archiveCfg.deriveRepoPassword(workspace)
+		repoPass, err = archiveCfg.DeriveRepoPassword(workspace)
 		if err != nil {
 			return 0, err
 		}
@@ -1181,71 +768,16 @@ func (r *WorkspaceReconciler) refreshArchiveRestoreCredsSecret(
 		return 0, nil
 	}
 
-	if delay := expiresAt.Add(-archiveCredsRefreshMargin).Sub(now); delay > 0 {
+	if delay := expiresAt.Add(-storagearchive.CredsRefreshMargin).Sub(now); delay > 0 {
 		return delay, nil
 	}
 
 	return workspaceDependencyRequeue, nil
 }
 
-func podHasRestoreInitContainer(pod *corev1.Pod) bool {
-	if pod == nil {
-		return false
-	}
-
-	for i := range pod.Spec.InitContainers {
-		if pod.Spec.InitContainers[i].Name == archiveRestoreInitName {
-			return true
-		}
-	}
-
-	return false
-}
-
-func archiveRestoreInitSucceeded(pod *corev1.Pod) bool {
-	if pod == nil {
-		return false
-	}
-
-	for i := range pod.Status.InitContainerStatuses {
-		status := &pod.Status.InitContainerStatuses[i]
-		if status.Name == archiveRestoreInitName {
-			return status.State.Terminated != nil && status.State.Terminated.ExitCode == 0
-		}
-	}
-
-	return false
-}
-
-func archiveCredsExpiresAt(secret *corev1.Secret) (time.Time, bool) {
-	if secret == nil || secret.Annotations == nil {
-		return time.Time{}, false
-	}
-
-	raw := strings.TrimSpace(secret.Annotations[archiveCredsExpiresAtAnnotation])
-	if raw == "" {
-		return time.Time{}, false
-	}
-
-	parsed, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		return time.Time{}, false
-	}
-
-	return parsed.UTC(), true
-}
-
-func secretHasSessionToken(secret *corev1.Secret) bool {
-	if secret == nil {
-		return false
-	}
-
-	return len(secret.Data[archiveSecretKeySessionTok]) > 0 || secret.StringData[archiveSecretKeySessionTok] != ""
-}
-
 func (r *WorkspaceReconciler) deleteArchiveCredsSecret(ctx context.Context, workspace *workspacesv1alpha1.Workspace) error {
 	secret := new(corev1.Secret)
-	secret.Name = archiveCredsSecretName(workspace)
+	secret.Name = storagearchive.CredsSecretName(workspace)
 	secret.Namespace = workspace.Namespace
 
 	err := r.Delete(ctx, secret)
@@ -1269,7 +801,7 @@ func (r *WorkspaceReconciler) reconcileArchiveRestoreJob(
 		return ctrl.Result{}, false, nil
 	}
 
-	if !archiveEnabled(workspace) {
+	if !storagearchive.Enabled(workspace) {
 		if workspace.Status.StorageArchive == nil {
 			return ctrl.Result{}, false, nil
 		}
@@ -1310,29 +842,31 @@ func (r *WorkspaceReconciler) reconcileArchiveRestoreJob(
 
 	archiveCfg := r.managerConfig(ctx).storageArchive
 
-	useBlockRestore := useExt4BlockRestore(workspace.Status.StorageArchive.SnapshotID, resolved.homeBlockVolume)
+	useBlockRestore := storagearchive.UseExt4BlockRestore(workspace.Status.StorageArchive.SnapshotID, resolved.homeBlockVolume)
 
 	job := new(batchv1.Job)
-	jobKey := client.ObjectKey{Namespace: workspace.Namespace, Name: archiveRestoreJobName(workspace)}
+	jobKey := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.RestoreJobName(workspace)}
 
 	err := r.APIReader.Get(ctx, jobKey, job)
-	if apierrors.IsNotFound(err) {
-		if !archiveCfg.useRestoreJob() && !useBlockRestore {
-			return ctrl.Result{}, false, nil
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			if !archiveCfg.UseRestoreJob() && !useBlockRestore {
+				return ctrl.Result{}, false, nil
+			}
+
+			res, startErr := r.startArchiveRestoreJob(ctx, workspace, resolved)
+
+			return res, true, startErr
 		}
 
-		res, startErr := r.startArchiveRestoreJob(ctx, workspace, resolved)
-
-		return res, true, startErr
-	} else if err != nil {
 		return ctrl.Result{}, true, fmt.Errorf("get Workspace archive restore Job: %w", err)
 	}
 
-	if archiveJobSucceeded(job) {
+	if storagearchive.JobSucceeded(job) {
 		return r.completeArchiveRestoreJob(ctx, workspace, resolved)
 	}
 
-	if archiveJobFailed(job) {
+	if storagearchive.JobFailed(job) {
 		res, failErr := r.failArchiveRestoreJob(ctx, workspace, resolved, job)
 
 		return res, true, failErr
@@ -1366,18 +900,17 @@ func (r *WorkspaceReconciler) startArchiveRestoreJob(
 	mgrCfg := r.managerConfig(ctx)
 	archiveCfg := mgrCfg.storageArchive
 
-	target := archiveCfg.resolveTarget(workspace)
-	if target.bucket == "" {
-		return ctrl.Result{}, errors.New("storage archive bucket is not configured")
+	target := archiveCfg.ResolveTarget(workspace)
+
+	err := storagearchive.ValidateTarget(target)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 
-	var (
-		repoPass string
-		err      error
-	)
+	var repoPass string
 
-	if !useExt4BlockRestore(target.snapshotID, resolved.homeBlockVolume) || strings.TrimSpace(archiveCfg.RepoPasswordSecret) != "" {
-		repoPass, err = archiveCfg.deriveRepoPassword(workspace)
+	if !storagearchive.UseExt4BlockRestore(target.SnapshotID, resolved.homeBlockVolume) || strings.TrimSpace(archiveCfg.RepoPasswordSecret) != "" {
+		repoPass, err = archiveCfg.DeriveRepoPassword(workspace)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -1388,7 +921,7 @@ func (r *WorkspaceReconciler) startArchiveRestoreJob(
 		return ctrl.Result{}, err
 	}
 
-	job := buildArchiveRestoreJob(workspace, resolved.homeClaimName, resolved.homeBlockVolume, resolved.rcKubeImage, archiveCfg, target, resolvedArchivePlacement(workspace, resolved, mgrCfg.docker))
+	job := storagearchive.BuildRestoreJob(workspace, resolved.homeClaimName, resolved.homeBlockVolume, resolved.rcKubeImage, archiveCfg, target, resolvedArchivePlacement(workspace, resolved, mgrCfg.docker))
 
 	err = controllerutil.SetControllerReference(workspace, job, r.Scheme)
 	if err != nil {
@@ -1437,7 +970,7 @@ func (r *WorkspaceReconciler) completeArchiveRestoreJob(
 		return ctrl.Result{}, true, err
 	}
 
-	logf.FromContext(ctx).Info("Completed Workspace S3 archive restore Job", "job", archiveRestoreJobName(workspace))
+	logf.FromContext(ctx).Info("Completed Workspace S3 archive restore Job", "job", storagearchive.RestoreJobName(workspace))
 
 	if !removed {
 		return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, true, nil
@@ -1474,7 +1007,7 @@ func (r *WorkspaceReconciler) prepareArchiveRestore(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
 ) error {
-	if !archiveEnabled(workspace) || resolved.runtime.OS() != corev1.Linux {
+	if !storagearchive.Enabled(workspace) || resolved.runtime.OS() != corev1.Linux {
 		return nil
 	}
 
@@ -1491,16 +1024,18 @@ func (r *WorkspaceReconciler) prepareArchiveRestore(
 
 	archiveCfg := r.managerConfig(ctx).storageArchive
 
-	target := archiveCfg.resolveTarget(workspace)
-	if target.bucket == "" {
-		return errors.New("storage archive bucket is not configured")
+	target := archiveCfg.ResolveTarget(workspace)
+
+	err := storagearchive.ValidateTarget(target)
+	if err != nil {
+		return err
 	}
 
-	if isExt4BlockSnapshot(target.snapshotID) && !resolved.homeBlockVolume {
+	if storagearchive.IsExt4BlockSnapshot(target.SnapshotID) && !resolved.homeBlockVolume {
 		return errors.New("cannot restore ext4-block archive snapshot onto a Filesystem home PVC")
 	}
 
-	repoPass, err := archiveCfg.deriveRepoPassword(workspace)
+	repoPass, err := archiveCfg.DeriveRepoPassword(workspace)
 	if err != nil {
 		return err
 	}
@@ -1510,13 +1045,13 @@ func (r *WorkspaceReconciler) prepareArchiveRestore(
 		return err
 	}
 
-	resolved.restoreArchive = &archiveRestorePlan{
-		target:          target,
-		secretName:      archiveCredsSecretName(workspace),
-		kopiaImage:      archiveCfg.kopiaImage(),
-		homeBlockVolume: resolved.homeBlockVolume,
-		config:          archiveCfg,
-		override:        workspace.Spec.Storage.Archive,
+	resolved.restoreArchive = &storagearchive.RestorePlan{
+		Target:          target,
+		SecretName:      storagearchive.CredsSecretName(workspace),
+		KopiaImage:      archiveCfg.KopiaImageOrDefault(),
+		HomeBlockVolume: resolved.homeBlockVolume,
+		Config:          archiveCfg,
+		Override:        workspace.Spec.Storage.Archive,
 	}
 	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 		State:      workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
@@ -1528,7 +1063,7 @@ func (r *WorkspaceReconciler) prepareArchiveRestore(
 }
 
 func (r *WorkspaceReconciler) cleanupWorkspaceArchive(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
-	if !archiveEnabled(workspace) && workspace.Status.StorageArchive == nil {
+	if !storagearchive.Enabled(workspace) && workspace.Status.StorageArchive == nil {
 		return true, nil
 	}
 
@@ -1556,12 +1091,12 @@ func (r *WorkspaceReconciler) cleanupWorkspaceArchive(ctx context.Context, works
 		return false, nil
 	}
 
-	if archiveEnabled(workspace) && r.StorageArchiveClient != nil {
+	if storagearchive.Enabled(workspace) && r.StorageArchiveClient != nil {
 		archiveCfg := r.managerConfig(ctx).storageArchive
 
-		target := archiveCfg.resolveTarget(workspace)
-		if target.bucket != "" {
-			err = r.StorageArchiveClient.DeletePrefix(ctx, target.bucket, target.region, target.prefix)
+		target := archiveCfg.ResolveTarget(workspace)
+		if target.Bucket != "" {
+			err = r.StorageArchiveClient.DeletePrefix(ctx, target.Bucket, target.Region, target.Prefix)
 			if err != nil {
 				return false, fmt.Errorf("delete Workspace S3 archive prefix: %w", err)
 			}
@@ -1607,36 +1142,11 @@ func (r *WorkspaceReconciler) readArchiveJobSnapshotID(ctx context.Context, job 
 	}
 
 	candidate := strings.TrimSpace(term.Message)
-	if !isValidArchiveSnapshotID(candidate) {
+	if !storagearchive.IsValidSnapshotID(candidate) {
 		return "latest"
 	}
 
 	return candidate
-}
-
-// isValidArchiveSnapshotID restricts persisted SnapshotID values to safe
-// Kopia or ext4-block identifiers so unexpected container termination output
-// (which could include secret-derived text) is never echoed into Workspace.Status.
-func isValidArchiveSnapshotID(id string) bool {
-	if id == "" || len(id) > 128 {
-		return false
-	}
-
-	body := strings.TrimPrefix(id, archiveExt4BlockSnapshotPrefix)
-	if body == "" {
-		return false
-	}
-
-	for i := range len(body) {
-		ch := body[i]
-
-		isAlphaNum := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
-		if !isAlphaNum && ch != '-' && ch != '_' {
-			return false
-		}
-	}
-
-	return true
 }
 
 // readArchiveJobFailureReason reports only the exit code and container Reason
@@ -1663,26 +1173,6 @@ func (r *WorkspaceReconciler) formatArchiveJobFailureReason(ctx context.Context,
 	}
 
 	return fmt.Sprintf("%s failed (exit %d); %s", subject, term.ExitCode, tail)
-}
-
-func archiveJobSucceeded(job *batchv1.Job) bool {
-	for _, cond := range job.Status.Conditions {
-		if cond.Type == batchv1.JobComplete && cond.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-
-	return job.Status.Succeeded > 0
-}
-
-func archiveJobFailed(job *batchv1.Job) bool {
-	for _, cond := range job.Status.Conditions {
-		if cond.Type == batchv1.JobFailed && cond.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-
-	return false
 }
 
 func applyStorageArchiveStatus(current *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) {

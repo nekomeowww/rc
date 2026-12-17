@@ -64,7 +64,9 @@ import (
 	"github.com/nekomeowww/rc/internal/metrics"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/version"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	k8sconditions "github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
@@ -147,7 +149,7 @@ type resolvedWorkspace struct {
 	homeVolumeKnown       bool
 	homeBlockVolume       bool
 	homeReadWriteOncePod  bool
-	restoreArchive        *archiveRestorePlan
+	restoreArchive        *storagearchive.RestorePlan
 	storageArchiveStatus  *workspacesv1alpha1.WorkspaceStorageArchiveStatus
 	volumeMounts          []corev1.VolumeMount
 	volumes               []corev1.Volume
@@ -282,10 +284,10 @@ type WorkspaceReconciler struct {
 	// spec.docker. Empty disables Docker Workspaces.
 	Docker DockerConfig
 	// StorageArchive holds cluster-level defaults for S3 kopia archiving.
-	StorageArchive StorageArchiveConfig
+	StorageArchive storagearchive.Config
 	// StorageArchiveClient mints scoped STS credentials and cleans up S3
 	// prefixes on Workspace deletion.
-	StorageArchiveClient StorageArchiveClient
+	StorageArchiveClient storagearchive.Client
 	// Metrics records OpenTelemetry Workspace lifecycle metrics when non-nil.
 	Metrics *metrics.WorkspaceMetrics
 	// Clock supplies the current time for status timestamps and transition
@@ -459,9 +461,9 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		claimName := homeClaimName
 		resolved.homeClaimName = claimName
 
-		archived := isStorageArchived(workspace)
+		archived := storagearchive.IsArchived(workspace)
 
-		recoverableFromArchive := archived || (isStorageRestoring(workspace) && workspace.Status.StorageArchive.SnapshotID != "")
+		recoverableFromArchive := archived || (storagearchive.IsRestoring(workspace) && workspace.Status.StorageArchive.SnapshotID != "")
 		if home == nil && recoverableFromArchive && workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
 			// Home PVC was intentionally deleted after verified S3 archiving,
 			// or an incomplete restore PVC disappeared while a durable S3
@@ -711,7 +713,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonProvisioning, "Stopping warm-suspend hold Pod before wake")
 		}
 
-		if archiveEnabled(workspace) {
+		if storagearchive.Enabled(workspace) {
 			removedJob, err := r.deleteArchivePushJob(ctx, workspace)
 			if err != nil {
 				return ctrl.Result{}, err
@@ -787,7 +789,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			return ctrl.Result{}, err
 		}
 
-		injectArchiveRestoreInitContainer(pod, resolved.restoreArchive)
+		storagearchive.InjectRestoreInitContainer(pod, resolved.restoreArchive)
 
 		err = controllerutil.SetControllerReference(workspace, pod, r.Scheme)
 		if err != nil {
@@ -969,8 +971,8 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return result, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Workspace runtime Pod is starting")
 	}
 
-	if archiveEnabled(workspace) {
-		if isStorageRestoring(workspace) ||
+	if storagearchive.Enabled(workspace) {
+		if storagearchive.IsRestoring(workspace) ||
 			(workspace.Status.StorageArchive != nil && workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving) {
 			err = r.deleteArchiveCredsSecret(ctx, workspace)
 			if err != nil {
@@ -1119,28 +1121,31 @@ func workspaceInitializationFailure(pod *corev1.Pod) (string, string) {
 	return "", ""
 }
 
+func (r *WorkspaceReconciler) kube() *reconcilex.Kube {
+	return reconcilex.NewKube(
+		r.Client,
+		reconcilex.WithLiveReader(r.APIReader),
+		reconcilex.WithScheme(r.Scheme),
+	)
+}
+
 func (r *WorkspaceReconciler) finalizeWorkspace(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(workspace, workspaceFinalizer) {
 		return ctrl.Result{}, nil
 	}
 
 	waitResult := ctrl.Result{RequeueAfter: workspaceDependencyRequeue}
+	kube := r.kube()
 
-	processes := new(workspacesv1alpha1.WorkspaceExecList)
-
-	err := r.List(ctx, processes, client.InNamespace(workspace.Namespace))
+	processes, err := workspacemodel.NewExecStore(kube).ListCachedManyInWorkspace(ctx, workspace)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("list processes while finalizing Workspace: %w", err)
 	}
 
 	var waiting []string
 
-	for index := range processes.Items {
-		process := &processes.Items[index]
-		if process.Spec.TargetRef.Kind != workspacesv1alpha1.WorkspaceExecTargetWorkspace || process.Spec.TargetRef.Name != workspace.Name {
-			continue
-		}
-
+	for index := range processes {
+		process := &processes[index]
 		waiting = append(waiting, process.Name)
 
 		if process.Status.Phase.Terminal() {
@@ -1170,9 +1175,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(ctx context.Context, workspace *
 		return waitResult, r.setDeletionBlocked(ctx, workspace, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount helper Pods to stop")
 	}
 
-	pod := new(corev1.Pod)
-
-	err = r.APIReader.Get(ctx, workspaceRuntimePodKey(workspace), pod)
+	pod, err := workspacemodel.NewRuntimePodStore(kube).GetOneOf(ctx, workspace)
 	if err == nil {
 		if metav1.IsControlledBy(pod, workspace) {
 			err := r.Delete(ctx, pod)
@@ -2013,22 +2016,17 @@ type workspaceProcesses struct {
 }
 
 func listWorkspaceProcesses(ctx context.Context, kubeClient client.Reader, workspace *workspacesv1alpha1.Workspace) (workspaceProcesses, error) {
-	processes := new(workspacesv1alpha1.WorkspaceExecList)
 	// The target index is a cache index and a CRD selectable field, so both the
 	// cache and an uncached reader avoid transferring the whole namespace.
-	err := kubeClient.List(ctx, processes, client.InNamespace(workspace.Namespace), client.MatchingFields{executionTargetIndex: workspace.Name})
+	processes, err := workspacemodel.NewExecStore(reconcilex.NewKube(nil, reconcilex.WithLiveReader(kubeClient))).ListManyInWorkspace(ctx, workspace)
 	if err != nil {
 		return workspaceProcesses{}, fmt.Errorf("list Workspace processes: %w", err)
 	}
 
 	summary := workspaceProcesses{any: workspace.Status.LastExecutionCompletedAt != nil, lastCompletion: workspace.Status.LastExecutionCompletedAt.DeepCopy()}
 
-	for index := range processes.Items {
-		process := &processes.Items[index]
-		if process.Spec.TargetRef.Kind != workspacesv1alpha1.WorkspaceExecTargetWorkspace || process.Spec.TargetRef.Name != workspace.Name {
-			continue
-		}
-
+	for index := range processes {
+		process := &processes[index]
 		summary.any = true
 		if !process.Status.Phase.Terminal() {
 			summary.active++

@@ -32,6 +32,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 )
 
 func TestReconcileWorkspaceDocker(t *testing.T) {
@@ -198,9 +199,16 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		require.Len(t, placement.Tolerations, 1)
 		assert.Equal(t, testKVMKey, placement.Tolerations[0].Key)
 
-		hold := buildArchiveHoldPod(ws, "ws-4-home", false, StorageArchiveConfig{}, placement)
+		hold := storagearchive.BuildHoldPod(ws, "ws-4-home", false, storagearchive.Config{}, placement)
 		assert.Equal(t, "kvm", hold.Spec.NodeSelector["example.com/pool"])
-		assert.Equal(t, archiveTolerations(placement.Tolerations), hold.Spec.Tolerations)
+		assert.Equal(t, []corev1.Toleration{
+			placement.Tolerations[0],
+			{
+				Key:      corev1.TaintNodeUnschedulable,
+				Operator: corev1.TolerationOpExists,
+				Effect:   corev1.TaintEffectNoSchedule,
+			},
+		}, hold.Spec.Tolerations)
 		assert.Nil(t, hold.Spec.RuntimeClassName, "Hold Pod stays on default container runtime")
 	})
 }

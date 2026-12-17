@@ -26,10 +26,8 @@ import (
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -45,6 +43,8 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/storagearchive"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -170,22 +170,18 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(
 		}
 	}
 
-	podList, err := kube.ListMany[*corev1.PodList](ctx,
-		client.InNamespace(pool.Namespace),
-		client.MatchingLabels{
-			warmPoolNameLabel:  pool.Name,
-			warmPoolStateLabel: warmPoolStateAvailable,
-		},
-	)
+	warmPoolStore := workspacemodel.NewWarmPoolStore(kube)
+
+	availablePods, err := warmPoolStore.ListManyAvailableIn(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("list warm pool Pods: %w", err)
 	}
 
-	activePods := make([]corev1.Pod, 0, len(podList.Items))
+	activePods := make([]corev1.Pod, 0, len(availablePods))
 	readyCount := int32(0)
 
-	for i := range podList.Items {
-		pod := podList.Items[i]
+	for i := range availablePods {
+		pod := availablePods[i]
 		if !pod.DeletionTimestamp.IsZero() {
 			continue
 		}
@@ -193,7 +189,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(
 		// Recycle terminal or stale-template idle Pods without touching claimed Pods.
 		// When planning fails, keep healthy idle Pods unless scale-down removes them.
 		if conditions.IsPodTerminal(&pod) || (rej == nil && pod.Annotations[warmPoolTemplateHashAnnotation] != templateHash) {
-			err = r.deleteWarmPodAndPVCs(ctx, kube, pool, &pod)
+			err = warmPoolStore.DeleteOneWithPVCs(ctx, pool, &pod)
 			if err != nil {
 				return err
 			}
@@ -240,7 +236,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(
 		for i := range excess {
 			pod := activePods[i]
 
-			err = r.deleteWarmPodAndPVCs(ctx, kube, pool, &pod)
+			err = warmPoolStore.DeleteOneWithPVCs(ctx, pool, &pod)
 			if err != nil {
 				return err
 			}
@@ -295,57 +291,6 @@ func (r *WorkspaceWarmPoolReconciler) warmPoolsForRuntimeDefinition(ctx context.
 	})
 }
 
-func (r *WorkspaceWarmPoolReconciler) deleteWarmPodAndPVCs(
-	ctx context.Context,
-	kube *reconcilex.Kube,
-	pool *workspacesv1alpha1.WorkspaceWarmPool,
-	pod *corev1.Pod,
-) error {
-	// Guard deletion with ResourceVersion so a concurrently claimed Pod is never
-	// deleted out from under its adopting Workspace.
-	rv := pod.ResourceVersion
-
-	_, err := kube.DeleteOne(ctx, pod, client.Preconditions{ResourceVersion: &rv})
-	if err != nil {
-		if apierrors.IsConflict(err) {
-			return nil
-		}
-
-		return fmt.Errorf("delete warm Pod %s: %w", pod.Name, err)
-	}
-
-	for _, claimName := range []string{podHomeClaimName(pod), podDockerClaimName(pod)} {
-		if claimName == "" {
-			continue
-		}
-
-		pvc, err := kube.GetOne[*corev1.PersistentVolumeClaim](ctx, types.NamespacedName{
-			Namespace: pod.Namespace,
-			Name:      claimName,
-		})
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
-
-			return fmt.Errorf("get warm PVC %s before delete: %w", claimName, err)
-		}
-
-		if !metav1.IsControlledBy(pvc, pool) {
-			continue
-		}
-
-		pvcRV := pvc.ResourceVersion
-
-		_, err = kube.DeleteOne(ctx, pvc, client.Preconditions{ResourceVersion: &pvcRV})
-		if err != nil && !apierrors.IsConflict(err) {
-			return fmt.Errorf("delete warm PVC %s: %w", claimName, err)
-		}
-	}
-
-	return nil
-}
-
 func (r *WorkspaceWarmPoolReconciler) resolveManagerConfig(ctx context.Context, pool *workspacesv1alpha1.WorkspaceWarmPool) reconciledManagerConfig {
 	var evalCtxFn func(DockerConfig, string) managerconfig.EvalContext
 	if pool != nil {
@@ -359,7 +304,7 @@ func (r *WorkspaceWarmPoolReconciler) resolveManagerConfig(ctx context.Context, 
 		r.Config,
 		evalCtxFn,
 		r.RolloutMetrics,
-		StorageArchiveConfig{},
+		storagearchive.Config{},
 		r.staticManagerConfig,
 	)
 }

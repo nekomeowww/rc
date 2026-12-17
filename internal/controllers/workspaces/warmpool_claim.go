@@ -32,17 +32,13 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
 
 func workspaceRuntimePodKey(workspace *workspacesv1alpha1.Workspace) types.NamespacedName {
-	name := workspace.Status.RuntimePodName
-	if name == "" {
-		name = workspace.Name
-	}
-
-	return types.NamespacedName{Namespace: workspace.Namespace, Name: name}
+	return workspacemodel.RuntimePodKeyOf(workspace)
 }
 
 func workspaceWarmPoolName(workspace *workspacesv1alpha1.Workspace, defaultWarmPool string) string {
@@ -207,10 +203,12 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 		return false, nil
 	}
 
+	warmPoolStore := workspacemodel.NewWarmPoolStore(r.kube())
+
 	// Idempotency: if a previous attempt already adopted a warm Pod for this
 	// Workspace before Status().Update succeeded, finish binding that Pod
 	// rather than claiming a second one.
-	existing, err := r.findAlreadyClaimedWarmPod(ctx, workspace)
+	existing, err := warmPoolStore.GetClaimedOneOf(ctx, workspace)
 	if err != nil {
 		return false, err
 	}
@@ -221,21 +219,13 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 
 	desiredResources := workspaceResources(workspace.Spec, resolved.gpuResources)
 
-	candidates := new(corev1.PodList)
-
-	err = r.APIReader.List(ctx, candidates,
-		client.InNamespace(workspace.Namespace),
-		client.MatchingLabels{
-			warmPoolNameLabel:  poolName,
-			warmPoolStateLabel: warmPoolStateAvailable,
-		},
-	)
+	candidates, err := warmPoolStore.ListManyAvailableByName(ctx, workspace.Namespace, poolName)
 	if err != nil {
 		return false, fmt.Errorf("list warm pool Pods for claim: %w", err)
 	}
 
-	for i := range candidates.Items {
-		candidate := candidates.Items[i]
+	for i := range candidates {
+		candidate := candidates[i]
 		if !candidate.DeletionTimestamp.IsZero() || !conditions.IsPodReady(&candidate) {
 			continue
 		}
@@ -318,30 +308,6 @@ func (r *WorkspaceReconciler) findMatchingWarmHome(ctx context.Context, key clie
 	}
 
 	return home, nil
-}
-
-func (r *WorkspaceReconciler) findAlreadyClaimedWarmPod(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (*corev1.Pod, error) {
-	claimed := new(corev1.PodList)
-
-	err := r.APIReader.List(ctx, claimed,
-		client.InNamespace(workspace.Namespace),
-		client.MatchingLabels{
-			workspaceManagedByLabel: workspace.Name,
-			warmPoolStateLabel:      warmPoolStateClaimed,
-		},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("list claimed warm Pods for Workspace %s: %w", workspace.Name, err)
-	}
-
-	for i := range claimed.Items {
-		pod := &claimed.Items[i]
-		if pod.DeletionTimestamp.IsZero() && metav1.IsControlledBy(pod, workspace) {
-			return pod, nil
-		}
-	}
-
-	return nil, nil
 }
 
 func (r *WorkspaceReconciler) finalizeWarmPodClaim(

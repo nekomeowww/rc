@@ -28,6 +28,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 )
 
 const (
@@ -70,7 +71,7 @@ type reconciledManagerConfig struct {
 	dataPlaneSPIFFESocketDir      string
 	dataPlanePodCertificateSigner string
 	docker                        DockerConfig
-	storageArchive                StorageArchiveConfig
+	storageArchive                storagearchive.Config
 }
 
 func (r *WorkspaceReconciler) withReconciledManagerConfig(ctx context.Context, workspace *workspacesv1alpha1.Workspace) context.Context {
@@ -108,7 +109,7 @@ func resolveManagerConfigForTarget(
 	store *managerconfig.Store,
 	evalCtxFn func(dockerCfg DockerConfig, defaultRuntimeClass string) managerconfig.EvalContext,
 	rolloutMetrics *managerconfig.RolloutMetrics,
-	archiveSecrets StorageArchiveConfig,
+	archiveSecrets storagearchive.Config,
 	fallback func() reconciledManagerConfig,
 ) reconciledManagerConfig {
 	if store == nil {
@@ -181,7 +182,7 @@ func resolveManagerConfigForTarget(
 		dataPlaneSPIFFESocketDir:      cfg.DataPlane.SPIFFESocketDir,
 		dataPlanePodCertificateSigner: cfg.DataPlane.PodCertificateSigner,
 		docker:                        dockerConfigFromManagerConfig(cfg.Docker, wsDefaults),
-		storageArchive:                storageArchiveConfigFromManagerConfig(cfg.StorageArchive, archiveSecrets),
+		storageArchive:                archiveSecrets.WithManagerConfig(cfg.StorageArchive),
 	}
 }
 
@@ -314,88 +315,6 @@ func dockerConfigFromManagerConfig(cfg managerconfig.DockerConfig, wsDefaults ma
 
 	if cfg.DefaultStorage != nil {
 		out.DefaultStorage = cfg.DefaultStorage.DeepCopy()
-	}
-
-	return out
-}
-
-// WithManagerConfig overlays non-secret storage archive settings from cfg while
-// preserving env-only secret fields from c.
-func (c StorageArchiveConfig) WithManagerConfig(cfg managerconfig.StorageArchiveConfig) StorageArchiveConfig {
-	return storageArchiveConfigFromManagerConfig(cfg, c)
-}
-
-func storageArchiveConfigFromManagerConfig(cfg managerconfig.StorageArchiveConfig, secrets StorageArchiveConfig) StorageArchiveConfig {
-	out := StorageArchiveConfig{
-		ClusterName:           cfg.ClusterName,
-		DefaultBucket:         cfg.Bucket,
-		DefaultRegion:         cfg.Region,
-		Endpoint:              cfg.Endpoint,
-		AccessRoleARN:         cfg.AccessRoleARN,
-		KopiaImage:            cfg.KopiaImage,
-		BlockArchiveImage:     cfg.BlockArchiveImage,
-		HoldImage:             cfg.HoldImage,
-		Format:                cfg.Format,
-		StaticAccessKeyID:     secrets.StaticAccessKeyID,
-		StaticSecretAccessKey: secrets.StaticSecretAccessKey,
-		RepoPasswordSecret:    secrets.RepoPasswordSecret,
-	}
-
-	if cfg.DisableTLS != nil {
-		out.DisableTLS = *cfg.DisableTLS
-	}
-
-	if cfg.AfterSuspended != nil {
-		out.DefaultAfterSuspended = cfg.AfterSuspended.Duration
-	}
-
-	if cfg.SessionDuration != nil {
-		out.SessionDuration = cfg.SessionDuration.Duration
-	}
-
-	if cfg.RestoreParallel != nil {
-		out.RestoreParallel = *cfg.RestoreParallel
-	}
-
-	if cfg.RestoreMode != "" {
-		out.RestoreMode = cfg.RestoreMode
-	}
-
-	if cfg.KopiaResources != nil {
-		out.KopiaCPURequest = cfg.KopiaResources.CPURequest
-		out.KopiaMemoryRequest = cfg.KopiaResources.MemoryRequest
-		out.KopiaCPULimit = cfg.KopiaResources.CPULimit
-		out.KopiaMemoryLimit = cfg.KopiaResources.MemoryLimit
-	}
-
-	if cfg.Kopia != nil {
-		if cfg.Kopia.Image != "" {
-			out.KopiaImage = cfg.Kopia.Image
-		}
-
-		if cfg.Kopia.Resources != nil {
-			out.KopiaResources = cfg.Kopia.Resources.DeepCopy()
-		}
-
-		if cfg.Kopia.ContentCacheMB != nil {
-			out.KopiaContentCacheMB = *cfg.Kopia.ContentCacheMB
-		}
-
-		if cfg.Kopia.MetadataCacheMB != nil {
-			out.KopiaMetadataCacheMB = *cfg.Kopia.MetadataCacheMB
-		}
-
-		if cfg.Kopia.TmpfsSize != nil {
-			out.KopiaTmpfsSize = cfg.Kopia.TmpfsSize
-		}
-
-		if len(cfg.Kopia.ExtraArgs) > 0 {
-			out.KopiaExtraArgs = cfg.Kopia.ExtraArgs
-		}
-
-		if len(cfg.Kopia.ExtraEnvs) > 0 {
-			out.KopiaExtraEnvs = cfg.Kopia.ExtraEnvs
-		}
 	}
 
 	return out

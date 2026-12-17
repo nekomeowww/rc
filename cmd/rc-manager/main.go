@@ -58,6 +58,7 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/metrics"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/telemetry"
@@ -252,7 +253,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		}
 	}
 
-	archiveConfig, err := workspacescontroller.LoadStorageArchiveConfigFromEnv()
+	archiveConfig, err := storagearchive.LoadConfigFromEnv()
 	if err != nil {
 		setupLog.Error(err, "Invalid storage archive configuration")
 		os.Exit(1)

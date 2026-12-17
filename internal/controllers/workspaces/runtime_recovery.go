@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 
-	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -29,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
 
@@ -44,12 +44,15 @@ func (r *WorkspaceReconciler) reconcileRuntimeRecovery(ctx context.Context, work
 		return ctrl.Result{}, false, nil
 	}
 
-	pod := new(corev1.Pod)
+	kube := r.kube()
+	podStore := workspacemodel.NewRuntimePodStore(kube)
 
-	err := r.APIReader.Get(ctx, workspaceRuntimePodKey(workspace), pod)
-	if apierrors.IsNotFound(err) {
-		return ctrl.Result{}, false, nil
-	} else if err != nil {
+	pod, err := podStore.GetOneOf(ctx, workspace)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, false, nil
+		}
+
 		return ctrl.Result{}, true, fmt.Errorf("get: %w", err)
 	}
 
@@ -57,21 +60,9 @@ func (r *WorkspaceReconciler) reconcileRuntimeRecovery(ctx context.Context, work
 		return ctrl.Result{}, false, nil
 	}
 
-	processes := new(workspacesv1alpha1.WorkspaceExecList)
-
-	err = r.APIReader.List(ctx, processes, client.InNamespace(workspace.Namespace), client.MatchingFields{executionTargetIndex: workspace.Name})
+	bound, err := workspacemodel.NewExecStore(kube).HasActiveOnPod(ctx, workspace, pod)
 	if err != nil {
 		return ctrl.Result{}, true, fmt.Errorf("list: %w", err)
-	}
-
-	bound := false
-
-	for i := range processes.Items {
-		process := &processes.Items[i]
-		if process.Status.RuntimePodName == pod.Name && process.Status.RuntimePodUID == string(pod.UID) && !process.Status.Phase.Terminal() {
-			bound = true
-			break
-		}
 	}
 
 	plan := planTerminalRuntime(pod, bound)
@@ -98,8 +89,8 @@ func (r *WorkspaceReconciler) reconcileRuntimeRecovery(ctx context.Context, work
 	}
 
 	if pod.DeletionTimestamp.IsZero() {
-		err = r.Delete(ctx, pod, client.Preconditions{UID: &pod.UID})
-		if err != nil && !apierrors.IsNotFound(err) {
+		err = podStore.DeleteOneWithUID(ctx, pod)
+		if err != nil {
 			return result, true, fmt.Errorf("delete terminal Workspace runtime Pod: %w", err)
 		}
 	}

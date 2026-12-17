@@ -30,6 +30,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 )
 
 func TestRetentionReconcilerReadsHotReloadedStartTimeout(t *testing.T) {
@@ -379,7 +380,7 @@ rollouts:
 func TestStorageArchiveConfigWithManagerConfig(t *testing.T) {
 	t.Parallel()
 
-	envSecrets := StorageArchiveConfig{
+	envSecrets := storagearchive.Config{
 		StaticAccessKeyID:     "ak-env",
 		StaticSecretAccessKey: "sk-env",
 		RepoPasswordSecret:    "repo-pass",

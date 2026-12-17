@@ -14,6 +14,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -161,14 +162,12 @@ func (r *WorkspaceReconciler) workspaceUsesClaim(ctx context.Context, workspace 
 		return false, nil
 	}
 
-	helpers := new(corev1.PodList)
-
-	err := r.APIReader.List(ctx, helpers, client.InNamespace(workspace.Namespace), client.MatchingLabels{workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue})
+	helpers, err := workspacemodel.NewHotMountPodStore(r.kube()).ListManyHelpersOf(ctx, workspace)
 	if err != nil {
 		return false, fmt.Errorf("list: %w", err)
 	}
 
-	for _, candidate := range append([]corev1.Pod{*pod}, helpers.Items...) {
+	for _, candidate := range append([]corev1.Pod{*pod}, helpers...) {
 		for _, volume := range candidate.Spec.Volumes {
 			if volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == claimName {
 				return true, nil
@@ -230,14 +229,12 @@ func (r *WorkspaceReconciler) workspacePodWriteClaims(ctx context.Context, pod *
 
 // hotMountsGone verifies teardown outside the cache before releasing admission.
 func (r *WorkspaceReconciler) hotMountsGone(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
-	helpers := new(corev1.PodList)
-
-	err := r.APIReader.List(ctx, helpers, client.InNamespace(workspace.Namespace), client.MatchingLabels{workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue})
+	helpers, err := workspacemodel.NewHotMountPodStore(r.kube()).ListManyHelpersOf(ctx, workspace)
 	if err != nil {
 		return false, fmt.Errorf("list: %w", err)
 	}
 
-	return len(helpers.Items) == 0, nil
+	return len(helpers) == 0, nil
 }
 
 // releaseWorktreeMounts discovers cleanup candidates only during topology change

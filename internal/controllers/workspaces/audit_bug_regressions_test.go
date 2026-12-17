@@ -23,6 +23,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/worktrees"
 )
 
@@ -93,7 +94,7 @@ func TestSetWorkspaceStatus(t *testing.T) {
 		require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.workspace))
 
 		holdPod := &corev1.Pod{
-			Name:       archiveHoldPodName(fixture.workspace),
+			Name:       storagearchive.HoldPodName(fixture.workspace),
 			Namespace:  fixture.workspace.Namespace,
 			Finalizers: []string{"example.com/hold-test"},
 			OwnerReferences: []metav1.OwnerReference{
@@ -267,7 +268,7 @@ func TestCompleteArchiveRestoreJob(t *testing.T) {
 		}
 
 		restoreJob := &batchv1.Job{
-			Name:       archiveRestoreJobName(ws),
+			Name:       storagearchive.RestoreJobName(ws),
 			Namespace:  testNamespace,
 			Finalizers: []string{"example.com/keep-terminating"},
 			OwnerReferences: []metav1.OwnerReference{
@@ -301,7 +302,7 @@ func TestCompleteArchiveRestoreJob(t *testing.T) {
 
 		wrappedClient := interceptor.NewClient(baseClient, interceptor.Funcs{
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-				if job, ok := obj.(*batchv1.Job); ok && job.Name == archiveRestoreJobName(ws) {
+				if job, ok := obj.(*batchv1.Job); ok && job.Name == storagearchive.RestoreJobName(ws) {
 					latest := new(workspacesv1alpha1.Workspace)
 					err := c.Get(ctx, client.ObjectKeyFromObject(ws), latest)
 					if err == nil && latest.Status.StorageArchive != nil {
@@ -318,7 +319,7 @@ func TestCompleteArchiveRestoreJob(t *testing.T) {
 			APIReader:   wrappedClient,
 			Scheme:      scheme,
 			RunnerImage: testRunnerImage,
-			StorageArchive: StorageArchiveConfig{
+			StorageArchive: storagearchive.Config{
 				ClusterName:        testArchiveCluster,
 				DefaultBucket:      auditTestArchiveBucket,
 				DefaultRegion:      testArchiveRegion,
@@ -468,7 +469,7 @@ func TestWorkspaceArchiveWakeLockOrdering(t *testing.T) {
 			APIReader:   kubeClient,
 			Scheme:      scheme,
 			RunnerImage: testRunnerImage,
-			StorageArchive: StorageArchiveConfig{
+			StorageArchive: storagearchive.Config{
 				ClusterName:        testArchiveCluster,
 				DefaultBucket:      auditTestArchiveBucket,
 				DefaultRegion:      testArchiveRegion,
@@ -484,7 +485,7 @@ func TestWorkspaceArchiveWakeLockOrdering(t *testing.T) {
 		require.NoError(t, err)
 
 		// Restore Job must have been created, and the Worktree must NOT have acquired a holder lock.
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(ws)}, new(batchv1.Job)))
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.RestoreJobName(ws)}, new(batchv1.Job)))
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(wt), wt))
 		state, err := worktrees.Decode(wt)
 		require.NoError(t, err)
@@ -972,7 +973,7 @@ func TestArchivePlacementFromRuntimeDefinition(t *testing.T) {
 			WithObjects(ws).
 			Build()
 
-		archiveCfg := StorageArchiveConfig{
+		archiveCfg := storagearchive.Config{
 			ClusterName:        testArchiveCluster,
 			DefaultBucket:      auditTestArchiveBucket,
 			DefaultRegion:      testArchiveRegion,
@@ -1018,18 +1019,18 @@ func TestArchivePlacementFromRuntimeDefinition(t *testing.T) {
 		require.NoError(t, reconciler.ensureArchiveHoldPod(ctx, ws, resolved))
 
 		holdPod := new(corev1.Pod)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveHoldPodName(ws)}, holdPod))
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.HoldPodName(ws)}, holdPod))
 		assert.Nil(t, holdPod.Spec.RuntimeClassName, "hold Pod must run on native runc")
 		assert.Equal(t, "kata", holdPod.Spec.NodeSelector["runtime-pool"])
 		assert.Contains(t, holdPod.Spec.Tolerations, taintTol)
 
 		// 2. Push Job
-		target := archiveCfg.resolveTarget(ws)
+		target := archiveCfg.ResolveTarget(ws)
 		_, err := reconciler.startArchivePushJob(ctx, ws, resolved, target, "repo-pass")
 		require.NoError(t, err)
 
 		pushJob := new(batchv1.Job)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveJobName(ws)}, pushJob))
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.PushJobName(ws)}, pushJob))
 		assert.Nil(t, pushJob.Spec.Template.Spec.RuntimeClassName, "push Job must run on native runc")
 		assert.Equal(t, "kata", pushJob.Spec.Template.Spec.NodeSelector["runtime-pool"])
 		assert.Contains(t, pushJob.Spec.Template.Spec.Tolerations, taintTol)
@@ -1039,7 +1040,7 @@ func TestArchivePlacementFromRuntimeDefinition(t *testing.T) {
 		require.NoError(t, err)
 
 		restoreJob := new(batchv1.Job)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(ws)}, restoreJob))
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.RestoreJobName(ws)}, restoreJob))
 		assert.Nil(t, restoreJob.Spec.Template.Spec.RuntimeClassName, "restore Job must run on native runc")
 		assert.Equal(t, "kata", restoreJob.Spec.Template.Spec.NodeSelector["runtime-pool"])
 		assert.Contains(t, restoreJob.Spec.Template.Spec.Tolerations, taintTol)
@@ -1096,7 +1097,7 @@ func TestCleanupWorkspaceArchive(t *testing.T) {
 		}
 
 		pushJob := &batchv1.Job{
-			Name:       archiveJobName(ws),
+			Name:       storagearchive.PushJobName(ws),
 			Namespace:  testNamespace,
 			Finalizers: []string{"example.com/job-running"},
 			OwnerReferences: []metav1.OwnerReference{
@@ -1123,7 +1124,7 @@ func TestCleanupWorkspaceArchive(t *testing.T) {
 			APIReader:   kubeClient,
 			Scheme:      scheme,
 			RunnerImage: testRunnerImage,
-			StorageArchive: StorageArchiveConfig{
+			StorageArchive: storagearchive.Config{
 				ClusterName:        testArchiveCluster,
 				DefaultBucket:      auditTestArchiveBucket,
 				DefaultRegion:      testArchiveRegion,
@@ -1589,7 +1590,7 @@ func TestArchiveFailurePreservesMetadata(t *testing.T) {
 		}
 
 		job := &batchv1.Job{
-			Name:      archiveJobName(ws),
+			Name:      storagearchive.PushJobName(ws),
 			Namespace: testNamespace,
 		}
 

@@ -21,10 +21,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
+
+const testGPUClaimName = "rc-gpu"
 
 func TestComputeContainerQoS(t *testing.T) {
 	t.Parallel()
@@ -96,6 +100,9 @@ func TestApplyAndCompareInPlaceResources(t *testing.T) {
 			corev1.ResourceCPU:                    resource.MustParse("1"),
 			corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1"),
 		},
+		Claims: []corev1.ResourceClaim{
+			{Name: testGPUClaimName},
+		},
 	}
 	desired := corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{
@@ -118,9 +125,73 @@ func TestApplyAndCompareInPlaceResources(t *testing.T) {
 	nonResizable := podresize.NonResizableResources(target)
 	assert.Equal(t, resource.MustParse("1"), nonResizable.Limits[corev1.ResourceName("nvidia.com/gpu")])
 	assert.NotContains(t, nonResizable.Limits, corev1.ResourceCPU)
+	assert.Equal(t, []corev1.ResourceClaim{{Name: testGPUClaimName}}, nonResizable.Claims)
 
 	resizableOnly := podresize.ResizableOnlyResources(target)
+	assert.Empty(t, resizableOnly.Claims)
 	assert.Equal(t, resource.MustParse("2"), resizableOnly.Limits[corev1.ResourceCPU])
 	assert.Equal(t, resource.MustParse("4Gi"), resizableOnly.Limits[corev1.ResourceMemory])
 	assert.NotContains(t, resizableOnly.Limits, corev1.ResourceName("nvidia.com/gpu"))
+}
+
+func TestAddResizableResourcesAndIsRejectedError(t *testing.T) {
+	t.Parallel()
+
+	dst := corev1.ResourceList{
+		corev1.ResourceCPU: resource.MustParse("1"),
+	}
+	podresize.AddResizableResources(dst, corev1.ResourceList{
+		corev1.ResourceCPU:                    resource.MustParse("500m"),
+		corev1.ResourceMemory:                 resource.MustParse("512Mi"),
+		corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1"),
+	})
+	assert.True(t, dst[corev1.ResourceCPU].Equal(resource.MustParse("1500m")))
+	assert.True(t, dst[corev1.ResourceMemory].Equal(resource.MustParse("512Mi")))
+	_, hasGPU := dst[corev1.ResourceName("nvidia.com/gpu")]
+	assert.False(t, hasGPU)
+
+	// Nil target must not panic.
+	podresize.ApplyInPlaceResources(nil, corev1.ResourceRequirements{})
+
+	gr := schema.GroupResource{Resource: "pods"}
+
+	assert.True(t, podresize.IsRejectedError(apierrors.NewBadRequest("bad")))
+	assert.True(t, podresize.IsRejectedError(apierrors.NewForbidden(gr, "p", nil)))
+	assert.True(t, podresize.IsRejectedError(apierrors.NewMethodNotSupported(gr, "patch")))
+	assert.False(t, podresize.IsRejectedError(apierrors.NewConflict(gr, "p", nil)))
+	assert.False(t, podresize.IsRejectedError(nil))
+}
+
+func BenchmarkNonResizableResources(b *testing.B) {
+	req := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:                    resource.MustParse("1"),
+			corev1.ResourceMemory:                 resource.MustParse("1Gi"),
+			corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1"),
+		},
+		Claims: []corev1.ResourceClaim{{Name: testGPUClaimName}},
+	}
+
+	for b.Loop() {
+		_ = podresize.NonResizableResources(req)
+	}
+}
+
+func BenchmarkInPlaceResourcesEqual(b *testing.B) {
+	a := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("1000m"),
+			corev1.ResourceMemory: resource.MustParse("1Gi"),
+		},
+	}
+	other := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("1"),
+			corev1.ResourceMemory: resource.MustParse("1024Mi"),
+		},
+	}
+
+	for b.Loop() {
+		_ = podresize.InPlaceResourcesEqual(a, other)
+	}
 }

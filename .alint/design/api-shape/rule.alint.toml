@@ -10,6 +10,8 @@ Report a finding when an exported declaration in the reviewed file breaks this s
 - A conversion whose name does not say its direction, for example a method named after the target type alone.
 - A constructor that takes optional settings as positional parameters, boolean flags, or a growing parameter list, or a package that configures behavior through exported mutable variables.
 - Behavior written as a free function that takes the owning type as its first argument and only reads that type's data, when it belongs on the type.
+- Functional `With*` option wrappers built around a plain data or config struct (such as a Kubernetes CRD or Protobuf-shaped value struct) where a composite literal is clearer and no behavioral/client construction occurs.
+- Exported functions in a resource-named package that stutter the package's own noun inconsistently across sibling helpers (for example mixing `MergePodClaims`, `AttachClaims`, and `BuildContainerClaims` inside package `resourceclaim` instead of consistent `pkg.Verb...` / `pkg.PrepositionTarget` names like `MergeForPod`, `AttachToContainer`, `ForContainers`).
 
 Use the repository: read how callers use the declaration and what it calls, to decide whether it is cheap, whether it can fail, and which type owns it. The reviewed file is already in your input. Read other files only when they decide the question, and report as soon as you can.
 
@@ -18,7 +20,7 @@ Anchor the finding on the declaration. Say which part of the shape it breaks and
 Do not report:
 - Cheap accessors that return stored or trivially derived state and cannot fail, even when they have no verb.
 - Names and signatures an external contract requires: standard interfaces and their methods, framework callbacks, generated code, and Kubernetes API types with their conventional methods.
-- Constructors of plain data structs that a caller is meant to fill with a composite literal, and unexported helpers.
+- Plain data or config structs (including Kubernetes API/CRD and Protobuf-shaped config structs) that a caller is meant to construct directly with a composite literal without `New` or `With*` options, and unexported helpers.
 - Options structs passed to a single call when the package already uses that form consistently.
 - Where a conversion lives, or which package imports which. A separate rule judges those.
 - Tests.

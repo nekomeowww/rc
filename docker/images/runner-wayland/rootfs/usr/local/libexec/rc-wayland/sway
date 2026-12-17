@@ -2,10 +2,20 @@
 set -eu
 
 rm -f "${XDG_RUNTIME_DIR}/${RC_WAYLAND_DISPLAY}"
-if test -e /dev/dri/renderD128; then
-  export WLR_RENDERER=gles2
-else
-  export WLR_RENDERER=pixman
+if [ -z "${WLR_RENDERER:-}" ]; then
+  render_node=""
+  for dev in /dev/dri/renderD*; do
+    if [ -r "$dev" ] && [ -w "$dev" ]; then
+      render_node="$dev"
+      break
+    fi
+  done
+  if [ -n "$render_node" ]; then
+    export WLR_RENDERER=gles2
+    export WLR_DRM_DEVICES="${WLR_DRM_DEVICES:-$render_node}"
+  else
+    export WLR_RENDERER=pixman
+  fi
 fi
 export WLR_BACKENDS=headless
 export WLR_HEADLESS_OUTPUTS=1

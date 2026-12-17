@@ -203,8 +203,9 @@ func applyExplicitNeedy(explicit map[string]bool, opts NeedyOptions, dst *manage
 	if explicit["needy-kvm-group"] {
 		dst.KVMGroup = new(built.KVMGroup)
 	}
-	// This local identity defaults to POD_NAMESPACE even without an explicit flag.
-	dst.ControllerNamespace = built.ControllerNamespace
+	if explicit["needy-controller-namespace"] {
+		dst.ControllerNamespace = built.ControllerNamespace
+	}
 	if explicit["needy-image"] {
 		dst.Image = built.Image
 	}

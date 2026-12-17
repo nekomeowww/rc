@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"strings"
 	"time"
 
@@ -323,9 +324,10 @@ func DefaultConfig() ManagerConfig {
 			Lazy:                      new(false),
 		},
 		Needy: NeedyConfig{
-			DaemonKVM:         new(false),
-			GatewayBlockCIDRs: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
-			NetworkPolicies:   new(false),
+			ControllerNamespace: os.Getenv("POD_NAMESPACE"),
+			DaemonKVM:           new(false),
+			GatewayBlockCIDRs:   []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
+			NetworkPolicies:     new(false),
 		},
 		StorageArchive: StorageArchiveConfig{
 			DisableTLS:      new(false),

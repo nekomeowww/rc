@@ -59,6 +59,29 @@ func NewStore(explicitOverlay ManagerConfig, initialYAML []byte, initialRV strin
 	return store, nil
 }
 
+// NewStaticStore builds an initialized Store holding a single immutable
+// Snapshot of cfg merged over DefaultConfig(), without YAML decoding or
+// ConfigMap watching.
+func NewStaticStore(cfg ManagerConfig) *Store {
+	base := DefaultConfig()
+	merged := Merge(base, cfg)
+	_ = compileDefaults(&merged.Defaults)
+	_ = merged.Rollouts.compile()
+
+	store := &Store{
+		base:            base,
+		explicitOverlay: cloneConfig(cfg),
+	}
+	store.current.Store(&Snapshot{
+		Generation:        1,
+		Config:            merged,
+		RuntimeConfigHash: merged.RuntimeConfigHash(),
+		RolloutsHash:      merged.RolloutsHash(),
+	})
+
+	return store
+}
+
 // SetOnUpdate registers a callback invoked after every successful reload.
 func (s *Store) SetOnUpdate(fn func(prev, next *Snapshot)) {
 	s.mu.Lock()

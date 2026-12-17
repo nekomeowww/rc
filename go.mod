@@ -7,7 +7,6 @@ require (
 	cel.dev/cel-go v0.33.4
 	charm.land/ssh v0.4.3
 	connectrpc.com/connect/v2 v2.2.0
-	dario.cat/mergo v1.0.2
 	github.com/KimMachineGun/automemlimit v1.0.2
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/adrg/xdg v0.5.3
@@ -38,7 +37,6 @@ require (
 	github.com/pkg/sftp v1.13.13
 	github.com/samber/lo v1.53.0
 	github.com/siderolabs/go-blockdevice/v2 v2.0.37
-	github.com/sourcegraph/conc v0.3.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/spiffe/go-spiffe/v2 v2.11.0

@@ -17,16 +17,14 @@ limitations under the License.
 package managerconfig
 
 import (
-	"encoding/json"
+	"cmp"
 	"fmt"
 	"maps"
 	"path"
-	"reflect"
 	"slices"
 	"strings"
 
 	"cel.dev/cel-go/cel"
-	"dario.cat/mergo"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -109,11 +107,11 @@ func compileRuleMatcher(m *RuleMatcher) error {
 }
 
 func (m RuleMatcher) matches(ctx EvalContext) bool {
-	if len(m.MatchNamespaces) > 0 && !matchesAnyGlob(m.MatchNamespaces, ctx.Namespace) {
+	if len(m.MatchNamespaces) > 0 && !MatchesAnyGlob(ctx.Namespace, m.MatchNamespaces) {
 		return false
 	}
 
-	if len(m.MatchRuntimeClasses) > 0 && !matchesAnyGlob(m.MatchRuntimeClasses, ctx.RuntimeClass) {
+	if len(m.MatchRuntimeClasses) > 0 && !MatchesAnyGlob(ctx.RuntimeClass, m.MatchRuntimeClasses) {
 		return false
 	}
 
@@ -231,9 +229,7 @@ type DefaultRule struct {
 // conditional rules in order, returning the effective WorkspaceDefaults and the
 // names of matched rules.
 func (c DefaultsConfig) ResolveWorkspace(ctx EvalContext) (WorkspaceDefaults, []string) {
-	var effective WorkspaceDefaults
-
-	mergeStruct(&effective, c.Workspace)
+	effective := cloneWorkspaceDefaults(c.Workspace)
 
 	var matched []string
 
@@ -247,7 +243,7 @@ func (c DefaultsConfig) ResolveWorkspace(ctx EvalContext) (WorkspaceDefaults, []
 			continue
 		}
 
-		mergeStruct(&effective, rule.Workspace)
+		mergeWorkspaceDefaults(&effective, rule.Workspace)
 		matched = append(matched, rule.Name)
 	}
 
@@ -258,9 +254,7 @@ func (c DefaultsConfig) ResolveWorkspace(ctx EvalContext) (WorkspaceDefaults, []
 // matching conditional rules in order, returning the effective EnvDefaults and
 // the names of matched rules.
 func (c DefaultsConfig) ResolveEnv(ctx EvalContext) (EnvDefaults, []string) {
-	var effective EnvDefaults
-
-	mergeStruct(&effective, c.Env)
+	effective := cloneEnvDefaults(c.Env)
 
 	var matched []string
 
@@ -274,7 +268,7 @@ func (c DefaultsConfig) ResolveEnv(ctx EvalContext) (EnvDefaults, []string) {
 			continue
 		}
 
-		mergeStruct(&effective, rule.Env)
+		mergeEnvDefaults(&effective, rule.Env)
 		matched = append(matched, rule.Name)
 	}
 
@@ -352,17 +346,19 @@ func compileDefaults(c *DefaultsConfig) error {
 }
 
 func cloneDefaults(in DefaultsConfig) DefaultsConfig {
-	var out DefaultsConfig
-
-	mergeStruct(&out.Workspace, in.Workspace)
-	mergeStruct(&out.Env, in.Env)
+	out := DefaultsConfig{
+		Workspace: cloneWorkspaceDefaults(in.Workspace),
+		Env:       cloneEnvDefaults(in.Env),
+	}
 
 	if in.Rules != nil {
 		out.Rules = make([]DefaultRule, len(in.Rules))
 		for i, rule := range in.Rules {
-			out.Rules[i].RuleMatcher = rule.clone()
-			mergeStruct(&out.Rules[i].Workspace, rule.Workspace)
-			mergeStruct(&out.Rules[i].Env, rule.Env)
+			out.Rules[i] = DefaultRule{
+				RuleMatcher: rule.clone(),
+				Workspace:   cloneWorkspaceDefaults(rule.Workspace),
+				Env:         cloneEnvDefaults(rule.Env),
+			}
 		}
 	}
 
@@ -370,49 +366,103 @@ func cloneDefaults(in DefaultsConfig) DefaultsConfig {
 }
 
 func mergeDefaults(dst *DefaultsConfig, src DefaultsConfig) {
-	mergeStruct(&dst.Workspace, src.Workspace)
-	mergeStruct(&dst.Env, src.Env)
+	mergeWorkspaceDefaults(&dst.Workspace, src.Workspace)
+	mergeEnvDefaults(&dst.Env, src.Env)
 
 	if src.Rules != nil {
 		dst.Rules = cloneDefaults(src).Rules
 	}
 }
 
-// mergeStruct overlays non-zero fields from src onto dst using dario.cat/mergo.
-// Deep-copying src via JSON first prevents pointer aliasing across nested
-// struct pointers when multiple Resolve calls reuse the same base defaults.
-func mergeStruct[T any](dst *T, src T) {
-	var copied T
-
-	raw, err := json.Marshal(src)
-	if err == nil {
-		_ = json.Unmarshal(raw, &copied)
+func cloneWorkspaceDefaults(in WorkspaceDefaults) WorkspaceDefaults {
+	return WorkspaceDefaults{
+		Image:            in.Image,
+		RuntimeClassName: in.RuntimeClassName,
+		Storage:          cloneStorageDefaults(in.Storage),
+		Docker:           cloneDockerDefaults(in.Docker),
+		WarmPoolRef:      cloneLocalReferenceDefault(in.WarmPoolRef),
 	}
-
-	_ = mergo.Merge(dst, copied, mergo.WithOverride, mergo.WithTransformers(defaultsMerger{}))
 }
 
-type defaultsMerger struct{}
+func cloneEnvDefaults(in EnvDefaults) EnvDefaults {
+	return EnvDefaults{
+		Storage: cloneStorageDefaults(in.Storage),
+	}
+}
 
-var boolPtrType = reflect.TypeFor[*bool]()
-
-func (defaultsMerger) Transformer(typ reflect.Type) func(dst, src reflect.Value) error {
-	if typ != boolPtrType {
+func cloneStorageDefaults(in *StorageDefaults) *StorageDefaults {
+	if in == nil {
 		return nil
 	}
 
-	return func(dst, src reflect.Value) error {
-		if src.IsNil() {
-			return nil
-		}
+	return new(*in)
+}
 
-		b, ok := reflect.TypeAssert[*bool](src)
-		if !ok {
-			return nil
-		}
-
-		dst.Set(reflect.ValueOf(clonePtr(b)))
-
+func cloneDockerDefaults(in *DockerDefaults) *DockerDefaults {
+	if in == nil {
 		return nil
 	}
+
+	return &DockerDefaults{
+		Enabled: clonePtr(in.Enabled),
+	}
+}
+
+func cloneLocalReferenceDefault(in *LocalReferenceDefault) *LocalReferenceDefault {
+	if in == nil {
+		return nil
+	}
+
+	return new(*in)
+}
+
+func mergeWorkspaceDefaults(dst *WorkspaceDefaults, src WorkspaceDefaults) {
+	dst.Image = cmp.Or(src.Image, dst.Image)
+	dst.RuntimeClassName = cmp.Or(src.RuntimeClassName, dst.RuntimeClassName)
+	mergeStorageDefaults(&dst.Storage, src.Storage)
+	mergeDockerDefaults(&dst.Docker, src.Docker)
+	mergeLocalReferenceDefault(&dst.WarmPoolRef, src.WarmPoolRef)
+}
+
+func mergeEnvDefaults(dst *EnvDefaults, src EnvDefaults) {
+	mergeStorageDefaults(&dst.Storage, src.Storage)
+}
+
+func mergeStorageDefaults(dst **StorageDefaults, src *StorageDefaults) {
+	if src == nil {
+		return
+	}
+
+	if *dst == nil {
+		*dst = new(StorageDefaults)
+	}
+
+	(*dst).StorageClassName = cmp.Or(src.StorageClassName, (*dst).StorageClassName)
+	(*dst).VolumeMode = cmp.Or(src.VolumeMode, (*dst).VolumeMode)
+}
+
+func mergeDockerDefaults(dst **DockerDefaults, src *DockerDefaults) {
+	if src == nil {
+		return
+	}
+
+	if *dst == nil {
+		*dst = new(DockerDefaults)
+	}
+
+	if src.Enabled != nil {
+		(*dst).Enabled = clonePtr(src.Enabled)
+	}
+}
+
+func mergeLocalReferenceDefault(dst **LocalReferenceDefault, src *LocalReferenceDefault) {
+	if src == nil {
+		return
+	}
+
+	if *dst == nil {
+		*dst = new(LocalReferenceDefault)
+	}
+
+	(*dst).Name = cmp.Or(src.Name, (*dst).Name)
 }

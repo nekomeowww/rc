@@ -858,7 +858,9 @@ func mergeRollouts(dst *RolloutsConfig, src RolloutsConfig) {
 	}
 }
 
-func matchesAnyGlob(patterns []string, value string) bool {
+// MatchesAnyGlob reports whether value matches any path.Match glob in patterns.
+// An empty pattern list matches all values.
+func MatchesAnyGlob(value string, patterns []string) bool {
 	if len(patterns) == 0 {
 		return true
 	}

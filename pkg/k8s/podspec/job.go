@@ -17,6 +17,8 @@ limitations under the License.
 package podspec
 
 import (
+	"fmt"
+
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -146,6 +148,16 @@ func (j *Job) Build() (*batchv1.Job, error) {
 		ObjectMeta: *j.meta.DeepCopy(),
 		Spec:       spec,
 	}, nil
+}
+
+// MustBuild compiles j into a *batchv1.Job, panicking if validation fails.
+func (j *Job) MustBuild() *batchv1.Job {
+	job, err := j.Build()
+	if err != nil {
+		panic(fmt.Sprintf("podspec: invalid job: %v", err))
+	}
+
+	return job
 }
 
 func (j *Job) clone() *Job {

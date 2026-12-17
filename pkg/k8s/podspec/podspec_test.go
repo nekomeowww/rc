@@ -421,6 +421,26 @@ func TestJobBuilder(t *testing.T) {
 
 	assert.Equal(t, "derived-job", builtDerived.Name)
 	assert.Equal(t, []string{testEchoCmd, "derived"}, builtDerived.Spec.Template.Spec.Containers[0].Command)
+
+	assert.Equal(t, builtDerived, derivedJob.MustBuild())
+	assert.NotPanics(t, func() {
+		spec := basePod.MustBuildSpec()
+		assert.Equal(t, corev1.RestartPolicyOnFailure, spec.RestartPolicy)
+
+		pod := basePod.MustBuildPod(metav1.ObjectMeta{Name: "p"})
+		assert.Equal(t, "p", pod.Name)
+	})
+
+	invalidPod := podspec.NewPod(func(p *podspec.Pod) {
+		p.OverrideContainer("missing", nil)
+	})
+	assert.Panics(t, func() { _ = invalidPod.MustBuildSpec() })
+	assert.Panics(t, func() { _ = invalidPod.MustBuildPod(metav1.ObjectMeta{}) })
+	assert.Panics(t, func() {
+		_ = podspec.NewJob(metav1.ObjectMeta{}, func(j *podspec.Job) {
+			j.PodFrom(invalidPod, metav1.ObjectMeta{}, nil)
+		}).MustBuild()
+	})
 }
 
 func TestAudit(t *testing.T) {

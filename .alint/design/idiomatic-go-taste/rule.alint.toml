@@ -10,6 +10,7 @@ Report a finding when the reviewed file contains one of these defects:
 - Ad-hoc parameter-bag struct: an unexported struct with no methods and no struct tags, created solely to bundle local variables and pass them across private methods on the same receiver, instead of using explicit parameters or a real domain type.
 - Value-struct-on-error or unguarded error classification: a fallible helper returns a non-trivial multi-field struct by value (`return SomeStruct{}, err`) instead of a pointer (`return nil, err`); or code inspects `err` with `errors.Is`, `errors.As`, or an `Is*` predicate before guarding with `if err != nil`.
 - Test-only exported hooks or one-line pass-throughs: an exported function-typed field (such as a clock or callback hook) paired with a nil-fallback helper solely for test injection; or an exported function whose entire body is a single direct call forwarding its arguments to another package without adding validation, context, or domain semantics.
+- Premature micro-helper fragmentation: scattering trivial 2-6 line single-use private helpers (such as tiny metadata/mount/security-context literal builders or thin `mustBuild*` wrappers) that force readers to jump around a file without naming a non-obvious domain invariant or being generalized across multiple callers.
 
 Anchor the finding on the offending declaration or branch. State which pattern it violates and the idiomatic Go replacement, without writing full code.
 

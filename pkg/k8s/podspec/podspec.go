@@ -324,6 +324,26 @@ func (p *Pod) BuildPod(meta metav1.ObjectMeta) (*corev1.Pod, error) {
 	}, nil
 }
 
+// MustBuildSpec compiles p into a corev1.PodSpec, panicking if validation fails.
+func (p *Pod) MustBuildSpec() corev1.PodSpec {
+	spec, err := p.BuildSpec()
+	if err != nil {
+		panic(fmt.Sprintf("podspec: invalid pod spec: %v", err))
+	}
+
+	return spec
+}
+
+// MustBuildPod compiles p into a *corev1.Pod with meta, panicking if validation fails.
+func (p *Pod) MustBuildPod(meta metav1.ObjectMeta) *corev1.Pod {
+	pod, err := p.BuildPod(meta)
+	if err != nil {
+		panic(fmt.Sprintf("podspec: invalid pod: %v", err))
+	}
+
+	return pod
+}
+
 func (p *Pod) clone() *Pod {
 	initContainers := make([]*Container, len(p.initContainers))
 	for i := range p.initContainers {

@@ -309,6 +309,10 @@ func (supervisor *Supervisor) Resize(id string, clientID string, rows uint16, co
 		return err
 	}
 
+	return process.resize(clientID, rows, columns)
+}
+
+func (process *supervisedProcess) resize(clientID string, rows uint16, columns uint16) error {
 	process.mu.Lock()
 	defer process.mu.Unlock()
 
@@ -394,8 +398,20 @@ func (supervisor *Supervisor) Stop(id string) (processruntime.State, error) {
 	return supervisor.Inspect(id)
 }
 
+func isValidProcessID(id string) bool {
+	return id != "" &&
+		id != "." &&
+		id != ".." &&
+		filepath.Base(id) == id &&
+		!strings.ContainsAny(id, `/\`)
+}
+
 // Logs copies the durable transcript without requiring a live process.
 func (supervisor *Supervisor) Logs(id string, output io.Writer) error {
+	if !isValidProcessID(id) {
+		return processruntime.ErrNotFound
+	}
+
 	process, err := supervisor.process(id)
 	if err != nil {
 		path := filepath.Join(supervisor.stateDir, id, "transcript.log")
@@ -435,10 +451,85 @@ func (supervisor *Supervisor) Logs(id string, output io.Writer) error {
 	return nil
 }
 
+// LogsRange copies up to maxBytes of the durable transcript starting at offset
+// into output without holding process.mu during disk I/O. It returns the number
+// of bytes written to output.
+func (supervisor *Supervisor) LogsRange(id string, offset, maxBytes int64, output io.Writer) (int64, error) {
+	if !isValidProcessID(id) {
+		return 0, processruntime.ErrNotFound
+	}
+
+	if offset < 0 {
+		return 0, errors.New("offset must be non-negative")
+	}
+
+	if maxBytes < 0 {
+		return 0, errors.New("maxBytes must be non-negative")
+	}
+
+	var (
+		transcriptPath string
+		hasLimit       bool
+		readableLen    int64
+	)
+
+	process, err := supervisor.process(id)
+	if err == nil {
+		process.mu.Lock()
+		transcriptPath = process.transcriptPath
+
+		if process.transcript != nil || process.truncated {
+			hasLimit = true
+			readableLen = process.transcriptLen
+		}
+
+		process.mu.Unlock()
+	}
+
+	if transcriptPath == "" {
+		transcriptPath = filepath.Join(supervisor.stateDir, id, "transcript.log")
+	}
+
+	file, openErr := os.Open(transcriptPath)
+	if openErr != nil {
+		if errors.Is(openErr, os.ErrNotExist) {
+			return 0, processruntime.ErrNotFound
+		}
+
+		return 0, fmt.Errorf("open persisted transcript: %w", openErr)
+	}
+
+	defer func() { _ = file.Close() }()
+
+	if hasLimit {
+		if offset >= readableLen {
+			return 0, nil
+		}
+
+		remaining := readableLen - offset
+		if maxBytes > remaining {
+			maxBytes = remaining
+		}
+	}
+
+	if maxBytes == 0 {
+		return 0, nil
+	}
+
+	section := io.NewSectionReader(file, offset, maxBytes)
+
+	written, copyErr := io.Copy(output, section)
+	if copyErr != nil {
+		return written, fmt.Errorf("copy transcript range: %w", copyErr)
+	}
+
+	return written, nil
+}
+
 // TranscriptAvailable validates a logs request before the streaming protocol
 // sends a success response.
 func (supervisor *Supervisor) TranscriptAvailable(id string) error {
-	if filepath.Base(id) != id || id == "." || id == ".." {
+	if !isValidProcessID(id) {
 		return processruntime.ErrNotFound
 	}
 

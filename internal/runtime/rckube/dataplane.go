@@ -271,6 +271,44 @@ func (s *DataPlaneSubscription) Close() {
 	}
 }
 
+// WriteInput writes bytes directly to the subscribed process's stdin or PTY in
+// O(1) time without scanning the supervisor's process table.
+func (s *DataPlaneSubscription) WriteInput(data []byte) error {
+	if s == nil || s.process == nil {
+		return processruntime.ErrNotFound
+	}
+
+	return s.process.writeInput(data)
+}
+
+// CloseStdin closes standard input of a non-PTY subscribed process in O(1) time.
+func (s *DataPlaneSubscription) CloseStdin() error {
+	if s == nil || s.process == nil {
+		return processruntime.ErrNotFound
+	}
+
+	return s.process.closeInput()
+}
+
+// SendSignal sends SIGTERM (force=false) or SIGKILL (force=true) directly to
+// the subscribed process tree in O(1) time.
+func (s *DataPlaneSubscription) SendSignal(force bool) error {
+	if s == nil || s.process == nil {
+		return processruntime.ErrNotFound
+	}
+
+	return s.process.sendSignal(force)
+}
+
+// ResizePTY updates the terminal size of a PTY subscribed process in O(1) time.
+func (s *DataPlaneSubscription) ResizePTY(cols, rows uint16) error {
+	if s == nil || s.process == nil {
+		return processruntime.ErrNotFound
+	}
+
+	return s.process.resize("", rows, cols)
+}
+
 // HomeDir returns the supervisor's configured home directory.
 func (supervisor *Supervisor) HomeDir() string {
 	return supervisor.homeDir
@@ -475,24 +513,7 @@ func (supervisor *Supervisor) SendDataPlaneInput(pid uint32, tag string, data []
 		return err
 	}
 
-	process.inputMu.Lock()
-	defer process.inputMu.Unlock()
-
-	process.mu.Lock()
-	input := process.input
-	closed := process.inputClosed
-	process.mu.Unlock()
-
-	if input == nil || closed {
-		return errors.New("process stdin is closed")
-	}
-
-	_, err = input.Write(data)
-	if err != nil {
-		return fmt.Errorf("write: %w", err)
-	}
-
-	return nil
+	return process.writeInput(data)
 }
 
 // CloseDataPlaneStdin closes standard input of a non-PTY Data Plane process.
@@ -513,6 +534,41 @@ func (supervisor *Supervisor) SendDataPlaneSignal(pid uint32, tag string, force 
 		return err
 	}
 
+	return process.sendSignal(force)
+}
+
+// ResizeDataPlanePTY updates the terminal size of a PTY Data Plane process.
+func (supervisor *Supervisor) ResizeDataPlanePTY(pid uint32, tag string, cols, rows uint16) error {
+	process, err := supervisor.findDataPlaneProcess(pid, tag)
+	if err != nil {
+		return err
+	}
+
+	return process.resize("", rows, cols)
+}
+
+func (process *supervisedProcess) writeInput(data []byte) error {
+	process.inputMu.Lock()
+	defer process.inputMu.Unlock()
+
+	process.mu.Lock()
+	input := process.input
+	closed := process.inputClosed
+	process.mu.Unlock()
+
+	if input == nil || closed {
+		return errors.New("process stdin is closed")
+	}
+
+	_, err := input.Write(data)
+	if err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+
+	return nil
+}
+
+func (process *supervisedProcess) sendSignal(force bool) error {
 	process.mu.Lock()
 	native := process.native
 
@@ -526,22 +582,12 @@ func (supervisor *Supervisor) SendDataPlaneSignal(pid uint32, tag string, force 
 		return nil
 	}
 
-	err = native.Stop(force)
+	err := native.Stop(force)
 	if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH) {
 		return nil
 	}
 
 	return err
-}
-
-// ResizeDataPlanePTY updates the terminal size of a PTY Data Plane process.
-func (supervisor *Supervisor) ResizeDataPlanePTY(pid uint32, tag string, cols, rows uint16) error {
-	process, err := supervisor.findDataPlaneProcess(pid, tag)
-	if err != nil {
-		return err
-	}
-
-	return supervisor.Resize(process.processID, "", rows, cols)
 }
 
 func (supervisor *Supervisor) findDataPlaneProcess(pid uint32, tag string) (*supervisedProcess, error) {

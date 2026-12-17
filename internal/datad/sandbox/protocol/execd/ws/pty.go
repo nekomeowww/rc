@@ -110,13 +110,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if msgType == websocket.MessageText && len(payload) > 0 && payload[0] == '{' {
 				var ctrl controlMessage
 				if json.Unmarshal(payload, &ctrl) == nil && ctrl.Type == "resize" && ctrl.Cols > 0 && ctrl.Rows > 0 {
-					_ = h.supervisor.ResizeDataPlanePTY(info.PID, "", ctrl.Cols, ctrl.Rows)
+					_ = sub.ResizePTY(ctrl.Cols, ctrl.Rows)
 					continue
 				}
 			}
 
 			if len(payload) > 0 {
-				_ = h.supervisor.SendDataPlaneInput(info.PID, "", payload)
+				_ = sub.WriteInput(payload)
 			}
 		}
 	}()

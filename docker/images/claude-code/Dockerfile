@@ -5,7 +5,7 @@ ARG RUNNER_IMAGE=ghcr.io/nekomeowww/rc/runner:latest
 # ------------------------------------------------------------------------------
 # Stage 1: Install pinned Claude Code, Bun, and pnpm
 # ------------------------------------------------------------------------------
-FROM node:26.15.0-trixie-slim AS claude-code-tools
+FROM node:26.15.1-trixie-slim AS claude-code-tools
 
 ARG TARGETARCH
 ARG CLAUDE_CODE_VERSION=""

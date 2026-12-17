@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # renovate: datasource=npm depName=@openai/codex
-DEFAULT_CODEX_VERSION="0.178.0"
+DEFAULT_CODEX_VERSION="0.179.0"
 CODEX_VERSION="${CODEX_VERSION:-${DEFAULT_CODEX_VERSION}}"
 PREFIX="${PREFIX:-/usr/local}"
 

@@ -10,7 +10,7 @@ set -euo pipefail
 # directly keeps builds reproducible across upstream releases.
 
 # renovate: datasource=github-releases depName=cli/cli extractVersion=^v(?<version>.*)$
-DEFAULT_GH_VERSION="2.107.0"
+DEFAULT_GH_VERSION="2.108.0"
 GH_VERSION="${GH_VERSION:-${DEFAULT_GH_VERSION}}"
 
 arch="$(dpkg --print-architecture)"

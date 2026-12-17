@@ -20,9 +20,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -60,14 +62,24 @@ func WithScopeOnStatusCommitted[T client.Object](fn func(before, after T)) Scope
 	}
 }
 
+// WithScopeClock configures the passive clock used by Scope.Clock, Scope.Now,
+// and Scope.RequeueUntil. A nil clock falls back to clock.RealClock{}.
+func WithScopeClock[T client.Object](clk clock.PassiveClock) ScopeOption[T] {
+	return func(s *Scope[T]) {
+		s.clock = ClockOrReal(clk)
+	}
+}
+
 // Scope holds the per-reconcile state for a single Kubernetes object: the
 // live mutable object, its last-committed snapshot, the entry generation, a
-// Kube handle, and queued Kubernetes events.
+// Kube handle, clock, requeue hint, and queued Kubernetes events.
 type Scope[T client.Object] struct {
 	obj               T
 	before            T
 	generation        int64
 	kube              *Kube
+	clock             clock.PassiveClock
+	requeueAfter      time.Duration
 	recorder          events.EventRecorder
 	optimisticLock    bool
 	onStatusCommitted func(before, after T)
@@ -86,6 +98,7 @@ func NewScope[T client.Object](obj T, kube *Kube, opts ...ScopeOption[T]) (*Scop
 		before:     before,
 		generation: obj.GetGeneration(),
 		kube:       kube,
+		clock:      ClockOrReal(nil),
 	}
 
 	for _, opt := range opts {
@@ -117,9 +130,73 @@ func (s *Scope[T]) Kube() *Kube {
 	return s.kube
 }
 
+// Clock returns the passive clock configured for this reconcile pass.
+func (s *Scope[T]) Clock() clock.PassiveClock {
+	return ClockOrReal(s.clock)
+}
+
+// Now returns the current time from this reconcile pass's clock.
+func (s *Scope[T]) Now() time.Time {
+	return s.Clock().Now()
+}
+
+// RequeueAfter records a non-short-circuiting requeue hint on the scope.
+// Non-positive durations are ignored. When called multiple times, the earliest
+// positive duration wins.
+func (s *Scope[T]) RequeueAfter(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+
+	if s.requeueAfter <= 0 || d < s.requeueAfter {
+		s.requeueAfter = d
+	}
+}
+
+// RequeueUntil records a non-short-circuiting requeue hint for the remaining
+// duration until deadline relative to s.Now(). A zero deadline is ignored; a
+// deadline at or before s.Now() schedules nextLoopDelay.
+func (s *Scope[T]) RequeueUntil(deadline time.Time) {
+	if deadline.IsZero() {
+		return
+	}
+
+	remaining := deadline.Sub(s.Now())
+	if remaining <= 0 {
+		remaining = nextLoopDelay
+	}
+
+	s.RequeueAfter(remaining)
+}
+
+// PendingRequeueAfter returns the earliest positive requeue hint recorded on
+// the scope, or zero when none has been recorded.
+func (s *Scope[T]) PendingRequeueAfter() time.Duration {
+	return s.requeueAfter
+}
+
 // EnsureOwned creates or merge-patches desired owned by the reconciled object.
 func (s *Scope[T]) EnsureOwned(ctx context.Context, desired client.Object, mutate func() error) (bool, error) {
 	return s.kube.EnsureOwned(ctx, s.obj, desired, mutate)
+}
+
+// EnsureOwnedOne creates or merge-patches desired owned by the reconciled
+// object with a typed mutation callback.
+func (s *Scope[T]) EnsureOwnedOne[Child client.Object](
+	ctx context.Context,
+	desired Child,
+	mutate func(Child) error,
+) (bool, error) {
+	return s.kube.EnsureOwnedBy(ctx, s.obj, desired, mutate)
+}
+
+// Adopt transfers ownership of target to the reconciled object using CAS Update.
+func (s *Scope[T]) Adopt[Child client.Object](
+	ctx context.Context,
+	target Child,
+	mutate func(Child) error,
+) error {
+	return s.kube.AdoptInto(ctx, s.obj, target, mutate)
 }
 
 // RecordEvent queues a Kubernetes Event to be emitted once the next Checkpoint

@@ -69,3 +69,37 @@ func TestPodConditions(t *testing.T) {
 	Set(&conds, 3, "Ready", metav1.ConditionTrue, "OK", "all good")
 	assert.True(t, ReadyAtGeneration(conds, "Ready", 3, 3))
 }
+
+func TestIsPodTerminal(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, IsPodTerminal(nil))
+	assert.False(t, IsPodTerminal(&corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodPending}}))
+	assert.False(t, IsPodTerminal(&corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodRunning}}))
+	assert.True(t, IsPodTerminal(&corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodSucceeded}}))
+	assert.True(t, IsPodTerminal(&corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed}}))
+}
+
+func TestRemoveAndSync(t *testing.T) {
+	t.Parallel()
+
+	var conds []metav1.Condition
+
+	Sync(&conds, 4, "DeletionBlocked", &metav1.Condition{
+		Status:  metav1.ConditionTrue,
+		Reason:  "InUse",
+		Message: "still mounted",
+	})
+	assert.True(t, ReadyAtGeneration(conds, "DeletionBlocked", 4, 4))
+
+	// Nil removes the condition.
+	Sync(&conds, 5, "DeletionBlocked", nil)
+	assert.Empty(t, conds)
+
+	// Remove deletes an existing condition and is a no-op when absent.
+	Set(&conds, 6, "Ready", metav1.ConditionTrue, "OK", "ready")
+	Remove(&conds, "Ready")
+	assert.Empty(t, conds)
+	Remove(&conds, "Ready")
+	assert.Empty(t, conds)
+}

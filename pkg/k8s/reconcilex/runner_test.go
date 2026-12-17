@@ -134,14 +134,14 @@ func TestKube(t *testing.T) {
 			Name:      testDemoName,
 			Namespace: testNamespace,
 			Labels: map[string]string{
-				testSourceLabel: "cached",
+				testSourceLabel: testCachedSource,
 			},
 		}
 		livePod := &corev1.Pod{
 			Name:      testDemoName,
 			Namespace: testNamespace,
 			Labels: map[string]string{
-				testSourceLabel: "live",
+				testSourceLabel: testLiveSource,
 			},
 		}
 
@@ -183,7 +183,7 @@ func TestKube(t *testing.T) {
 		t.Parallel()
 
 		owner := &corev1.Pod{
-			Name:      "owner",
+			Name:      testOwnerName,
 			Namespace: testNamespace,
 			UID:       types.UID("owner-uid"),
 		}
@@ -344,7 +344,7 @@ func TestKube(t *testing.T) {
 		assert.Contains(t, err.Error(), "owner must not be nil")
 
 		owner := &corev1.Pod{
-			Name:      "owner",
+			Name:      testOwnerName,
 			Namespace: testNamespace,
 			UID:       types.UID("owner-uid"),
 		}
@@ -919,14 +919,14 @@ func TestRunner(t *testing.T) {
 			Name:      testLiveOptsName,
 			Namespace: testNamespace,
 			Labels: map[string]string{
-				testSourceLabel: "cached",
+				testSourceLabel: testCachedSource,
 			},
 		}
 		livePod := &corev1.Pod{
 			Name:      testLiveOptsName,
 			Namespace: testNamespace,
 			Labels: map[string]string{
-				testSourceLabel: "live",
+				testSourceLabel: testLiveSource,
 			},
 		}
 

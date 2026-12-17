@@ -23,6 +23,7 @@ import (
 	"context"
 	"fmt"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -157,6 +158,19 @@ type Registration struct {
 	Setup func(mgr ctrl.Manager) error
 }
 
+// RegisterIf returns a Registration when enabled is true, or a zero
+// Registration (skipped by RegisterAll) when enabled is false.
+func RegisterIf(enabled bool, name string, setup func(ctrl.Manager) error) Registration {
+	if !enabled {
+		return Registration{}
+	}
+
+	return Registration{
+		Name:  name,
+		Setup: setup,
+	}
+}
+
 // RegisterAll registers each non-nil controller entry in order and returns the
 // first setup error wrapped with the controller name.
 func RegisterAll(mgr ctrl.Manager, entries ...Registration) error {
@@ -172,4 +186,15 @@ func RegisterAll(mgr ctrl.Manager, entries ...Registration) error {
 	}
 
 	return nil
+}
+
+// HasGVK reports whether mgr's RESTMapper recognizes gvk.
+func HasGVK(mgr ctrl.Manager, gvk schema.GroupVersionKind) bool {
+	if mgr == nil || mgr.GetRESTMapper() == nil {
+		return false
+	}
+
+	_, err := mgr.GetRESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version)
+
+	return err == nil
 }

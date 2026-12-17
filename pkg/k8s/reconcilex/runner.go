@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -145,6 +146,21 @@ func WithPostReconcile[T client.Object](fn PostReconcileFunc) RunnerOption[T] {
 	}
 }
 
+// WithClock configures the passive clock passed to each reconcile Scope.
+func WithClock[T client.Object](clk clock.PassiveClock) RunnerOption[T] {
+	return func(r *Runner[T]) {
+		r.clock = ClockOrReal(clk)
+	}
+}
+
+// WithOnConditionError registers a callback invoked before Scope.Flush when a
+// reconcile step or finalizer returns a *ConditionError.
+func WithOnConditionError[T client.Object](fn func(*Scope[T], *ConditionError)) RunnerOption[T] {
+	return func(r *Runner[T]) {
+		r.onConditionError = fn
+	}
+}
+
 // Runner executes a single-error Step pipeline on top of controller-runtime,
 // handling object fetch, finalizers, deferred status/metadata diff-patching,
 // event emission, OpenTelemetry spans, and control-flow errors.
@@ -156,10 +172,12 @@ type Runner[T client.Object] struct {
 	finalizer         string
 	finalize          FinalizeFunc[T]
 	steps             []Step[T]
+	clock             clock.PassiveClock
 	recorder          events.EventRecorder
 	tracer            trace.Tracer
 	optimisticLock    bool
 	onStatusCommitted func(before, after T)
+	onConditionError  func(*Scope[T], *ConditionError)
 	postReconcile     PostReconcileFunc
 }
 
@@ -174,6 +192,7 @@ func NewRunner[T client.Object](
 		name:   name,
 		kube:   kube,
 		newObj: newObj,
+		clock:  ClockOrReal(nil),
 	}
 
 	for _, opt := range opts {
@@ -225,7 +244,9 @@ func (r *Runner[T]) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 		return ctrl.Result{}, client.IgnoreNotFound(fetchErr)
 	}
 
-	scopeOpts := make([]ScopeOption[T], 0, 3)
+	scopeOpts := make([]ScopeOption[T], 0, 4)
+	scopeOpts = append(scopeOpts, WithScopeClock[T](r.clock))
+
 	if r.recorder != nil {
 		scopeOpts = append(scopeOpts, WithScopeEventRecorder[T](r.recorder))
 	}
@@ -245,6 +266,12 @@ func (r *Runner[T]) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 
 	flushed, runErr := r.run(ctx, scope)
 
+	if condErr, ok := errors.AsType[*ConditionError](runErr); ok && r.onConditionError != nil {
+		r.onConditionError(scope, condErr)
+
+		flushed = false
+	}
+
 	if !flushed {
 		flushErr := scope.Flush(ctx)
 		if flushErr != nil {
@@ -259,6 +286,10 @@ func (r *Runner[T]) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 	result, retErr := ResultFromError(runErr)
 	if retErr != nil {
 		return result, retErr
+	}
+
+	if scope.requeueAfter > 0 && (result.RequeueAfter <= 0 || scope.requeueAfter < result.RequeueAfter) {
+		result.RequeueAfter = scope.requeueAfter
 	}
 
 	if r.postReconcile != nil {

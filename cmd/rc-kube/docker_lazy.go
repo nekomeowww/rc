@@ -32,6 +32,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nekomeowww/rc/internal/runtime/blockdev"
+	cdidindnvidia "github.com/nekomeowww/rc/pkg/cdi/dind/nvidia"
 )
 
 const (
@@ -261,6 +262,11 @@ func (p *dockerLazyProxy) ensureStarted(ctx context.Context) error {
 	}
 
 	_ = os.Remove(p.opts.upstream)
+
+	_, cdiErr := cdidindnvidia.EnsureSpec("/", cdidindnvidia.DefaultOutputPath, os.Environ())
+	if cdiErr != nil {
+		fmt.Fprintf(os.Stderr, "docker-lazy: generate GPU CDI spec: %v\n", cdiErr)
+	}
 
 	cmd := exec.CommandContext(context.Background(), p.daemonArgs[0], p.daemonArgs[1:]...) //nolint:contextcheck // daemon lifecycle is managed explicitly via SIGTERM in shutdown()
 	cmd.Stdout = os.Stdout

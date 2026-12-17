@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package resourceclaim_test
+package resourceclaim
 
 import (
 	"strings"
@@ -26,8 +26,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
-
-	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
 )
 
 const (
@@ -52,11 +50,11 @@ func TestBuildGPUTemplate(t *testing.T) {
 		t.Parallel()
 
 		mem := resource.MustParse("2048Mi")
-		spec := resourceclaim.GPUTemplateSpec{
+		spec := GPUTemplateSpec{
 			Namespace: testNamespace,
 			OwnerName: testOwnerName,
 			OwnerRef:  ownerRef,
-			Request: resourceclaim.GPURequest{
+			Request: GPURequest{
 				DeviceClassName: testDeviceClass,
 				Count:           1,
 				Memory:          &mem,
@@ -67,10 +65,10 @@ func TestBuildGPUTemplate(t *testing.T) {
 			},
 		}
 
-		tmpl1, err := resourceclaim.BuildGPUTemplate(spec)
+		tmpl1, err := BuildGPUTemplate(spec)
 		require.NoError(t, err)
 
-		tmpl2, err := resourceclaim.BuildGPUTemplate(spec)
+		tmpl2, err := BuildGPUTemplate(spec)
 		require.NoError(t, err)
 
 		assert.Equal(t, tmpl1.Name, tmpl2.Name)
@@ -91,11 +89,11 @@ func TestBuildGPUTemplate(t *testing.T) {
 		t.Parallel()
 
 		longOwner := strings.Repeat("a", 250)
-		tmpl, err := resourceclaim.BuildGPUTemplate(resourceclaim.GPUTemplateSpec{
+		tmpl, err := BuildGPUTemplate(GPUTemplateSpec{
 			Namespace: testNamespace,
 			OwnerName: longOwner,
 			OwnerRef:  ownerRef,
-			Request: resourceclaim.GPURequest{
+			Request: GPURequest{
 				DeviceClassName: testDeviceClass,
 				Count:           1,
 			},
@@ -110,19 +108,19 @@ func TestBuildGPUTemplate(t *testing.T) {
 		memA := resource.MustParse("2048Mi")
 		memB := resource.MustParse("4096Mi")
 
-		a, err := resourceclaim.BuildGPUTemplate(resourceclaim.GPUTemplateSpec{
+		a, err := BuildGPUTemplate(GPUTemplateSpec{
 			Namespace: testNamespace,
 			OwnerName: testOwnerName,
 			OwnerRef:  ownerRef,
-			Request:   resourceclaim.GPURequest{DeviceClassName: testDeviceClass, Count: 1, Memory: &memA},
+			Request:   GPURequest{DeviceClassName: testDeviceClass, Count: 1, Memory: &memA},
 		})
 		require.NoError(t, err)
 
-		b, err := resourceclaim.BuildGPUTemplate(resourceclaim.GPUTemplateSpec{
+		b, err := BuildGPUTemplate(GPUTemplateSpec{
 			Namespace: testNamespace,
 			OwnerName: testOwnerName,
 			OwnerRef:  ownerRef,
-			Request:   resourceclaim.GPURequest{DeviceClassName: testDeviceClass, Count: 1, Memory: &memB},
+			Request:   GPURequest{DeviceClassName: testDeviceClass, Count: 1, Memory: &memB},
 		})
 		require.NoError(t, err)
 
@@ -132,20 +130,20 @@ func TestBuildGPUTemplate(t *testing.T) {
 	t.Run("rejects missing ownerName, deviceClassName, or non-positive count", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := resourceclaim.BuildGPUTemplate(resourceclaim.GPUTemplateSpec{
-			Request: resourceclaim.GPURequest{DeviceClassName: testDeviceClass, Count: 1},
+		_, err := BuildGPUTemplate(GPUTemplateSpec{
+			Request: GPURequest{DeviceClassName: testDeviceClass, Count: 1},
 		})
 		require.Error(t, err)
 
-		_, err = resourceclaim.BuildGPUTemplate(resourceclaim.GPUTemplateSpec{
+		_, err = BuildGPUTemplate(GPUTemplateSpec{
 			OwnerName: testOwnerName,
-			Request:   resourceclaim.GPURequest{Count: 1},
+			Request:   GPURequest{Count: 1},
 		})
 		require.Error(t, err)
 
-		_, err = resourceclaim.BuildGPUTemplate(resourceclaim.GPUTemplateSpec{
+		_, err = BuildGPUTemplate(GPUTemplateSpec{
 			OwnerName: testOwnerName,
-			Request:   resourceclaim.GPURequest{DeviceClassName: testDeviceClass, Count: 0},
+			Request:   GPURequest{DeviceClassName: testDeviceClass, Count: 0},
 		})
 		require.Error(t, err)
 	})
@@ -162,7 +160,7 @@ func TestMergeForPod(t *testing.T) {
 	t.Run("merges synthesized and user claims and builds container claims", func(t *testing.T) {
 		t.Parallel()
 
-		merged, err := resourceclaim.MergeForPod(synth, []corev1.PodResourceClaim{
+		merged, err := MergeForPod(synth, []corev1.PodResourceClaim{
 			{
 				Name:              "extra-nic",
 				ResourceClaimName: ptr.To("nic-claim-0"),
@@ -171,7 +169,7 @@ func TestMergeForPod(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, merged, 2)
 
-		containerClaims := resourceclaim.ForContainers(merged)
+		containerClaims := ForContainers(merged)
 		assert.Equal(t, []corev1.ResourceClaim{
 			{Name: testSynthClaim},
 			{Name: "extra-nic"},
@@ -181,7 +179,7 @@ func TestMergeForPod(t *testing.T) {
 	t.Run("rejects collision with synthesized claim name", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := resourceclaim.MergeForPod(synth, []corev1.PodResourceClaim{
+		_, err := MergeForPod(synth, []corev1.PodResourceClaim{
 			{
 				Name:              testSynthClaim,
 				ResourceClaimName: ptr.To("other"),
@@ -193,7 +191,7 @@ func TestMergeForPod(t *testing.T) {
 	t.Run("rejects duplicate user claim names", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := resourceclaim.MergeForPod(nil, []corev1.PodResourceClaim{
+		_, err := MergeForPod(nil, []corev1.PodResourceClaim{
 			{Name: "nic", ResourceClaimName: ptr.To("a")},
 			{Name: "nic", ResourceClaimName: ptr.To("b")},
 		})
@@ -218,7 +216,7 @@ func TestAttachToContainer(t *testing.T) {
 		},
 	}
 
-	resourceclaim.AttachToContainer(container, []corev1.ResourceClaim{
+	AttachToContainer(container, []corev1.ResourceClaim{
 		{Name: existingClaim},
 		{Name: newClaim},
 	})
@@ -232,13 +230,13 @@ func TestAttachToContainer(t *testing.T) {
 func TestHashForPod(t *testing.T) {
 	t.Parallel()
 
-	h1, err := resourceclaim.HashForPod([]corev1.PodResourceClaim{
+	h1, err := HashForPod([]corev1.PodResourceClaim{
 		{Name: "a", ResourceClaimName: ptr.To("ca")},
 		{Name: "b", ResourceClaimName: ptr.To("cb")},
 	})
 	require.NoError(t, err)
 
-	h2, err := resourceclaim.HashForPod([]corev1.PodResourceClaim{
+	h2, err := HashForPod([]corev1.PodResourceClaim{
 		{Name: "b", ResourceClaimName: ptr.To("cb")},
 		{Name: "a", ResourceClaimName: ptr.To("ca")},
 	})
@@ -255,7 +253,7 @@ func TestEdgeCases(t *testing.T) {
 		t.Parallel()
 
 		negMem := resource.MustParse("-1Gi")
-		err := (resourceclaim.GPURequest{
+		err := (GPURequest{
 			DeviceClassName: testDeviceClass,
 			Count:           1,
 			Memory:          &negMem,
@@ -263,7 +261,7 @@ func TestEdgeCases(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "memory")
 
-		err = (resourceclaim.GPURequest{
+		err = (GPURequest{
 			DeviceClassName: testDeviceClass,
 			Count:           1,
 			Cores:           -10,
@@ -276,13 +274,13 @@ func TestEdgeCases(t *testing.T) {
 		t.Parallel()
 
 		synth := &corev1.PodResourceClaim{Name: "  rc-gpu  ", ResourceClaimTemplateName: ptr.To("t1")}
-		_, err := resourceclaim.MergeForPod(synth, []corev1.PodResourceClaim{
+		_, err := MergeForPod(synth, []corev1.PodResourceClaim{
 			{Name: "rc-gpu", ResourceClaimName: ptr.To("c1")},
 		})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "conflicts with synthesized claim")
 
-		merged, err := resourceclaim.MergeForPod(synth, []corev1.PodResourceClaim{
+		merged, err := MergeForPod(synth, []corev1.PodResourceClaim{
 			{Name: "  extra  ", ResourceClaimName: ptr.To("c1")},
 		})
 		require.NoError(t, err)
@@ -294,10 +292,10 @@ func TestEdgeCases(t *testing.T) {
 	t.Run("omits empty OwnerRef and avoids leading hyphen in template name", func(t *testing.T) {
 		t.Parallel()
 
-		tmpl, err := resourceclaim.BuildGPUTemplate(resourceclaim.GPUTemplateSpec{
+		tmpl, err := BuildGPUTemplate(GPUTemplateSpec{
 			Namespace: "default",
 			OwnerName: "---",
-			Request: resourceclaim.GPURequest{
+			Request: GPURequest{
 				DeviceClassName: testDeviceClass,
 				Count:           1,
 			},
@@ -310,10 +308,10 @@ func TestEdgeCases(t *testing.T) {
 	t.Run("AttachToContainer ignores nil container and empty claim names", func(t *testing.T) {
 		t.Parallel()
 
-		resourceclaim.AttachToContainer(nil, []corev1.ResourceClaim{{Name: "a"}})
+		AttachToContainer(nil, []corev1.ResourceClaim{{Name: "a"}})
 
 		c := &corev1.Container{}
-		resourceclaim.AttachToContainer(c, []corev1.ResourceClaim{{Name: "  "}, {Name: "a"}})
+		AttachToContainer(c, []corev1.ResourceClaim{{Name: "  "}, {Name: "a"}})
 		require.Len(t, c.Resources.Claims, 1)
 		assert.Equal(t, "a", c.Resources.Claims[0].Name)
 	})
@@ -321,10 +319,10 @@ func TestEdgeCases(t *testing.T) {
 
 func BenchmarkBuildGPUTemplate(b *testing.B) {
 	mem := resource.MustParse("2Gi")
-	spec := resourceclaim.GPUTemplateSpec{
+	spec := GPUTemplateSpec{
 		Namespace: "default",
 		OwnerName: "ws-bench",
-		Request: resourceclaim.GPURequest{
+		Request: GPURequest{
 			DeviceClassName: testDeviceClass,
 			Count:           1,
 			Memory:          &mem,
@@ -333,7 +331,7 @@ func BenchmarkBuildGPUTemplate(b *testing.B) {
 	}
 
 	for b.Loop() {
-		_, _ = resourceclaim.BuildGPUTemplate(spec)
+		_, _ = BuildGPUTemplate(spec)
 	}
 }
 
@@ -344,6 +342,85 @@ func BenchmarkHashForPod(b *testing.B) {
 	}
 
 	for b.Loop() {
-		_, _ = resourceclaim.HashForPod(claims)
+		_, _ = HashForPod(claims)
 	}
+}
+
+func TestPlanForPod(t *testing.T) {
+	t.Parallel()
+
+	t.Run("merges extended resources and DRA claims and applies to Pod containers", func(t *testing.T) {
+		t.Parallel()
+
+		base := corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
+		}
+		plan, err := PlanForPod(PodPlanInput{
+			BaseResources: base,
+			ExtendedResources: corev1.ResourceList{
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1"),
+			},
+			SynthesizedClaim: &corev1.PodResourceClaim{
+				Name:                      testSynthClaim,
+				ResourceClaimTemplateName: ptr.To("ws-gpu-12345678"),
+			},
+			UserClaims: []corev1.PodResourceClaim{
+				{Name: "custom-nic", ResourceClaimName: ptr.To("nic-0")},
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, resource.MustParse("1"), plan.Resources.Requests[corev1.ResourceName("nvidia.com/gpu")])
+		assert.Equal(t, resource.MustParse("1"), plan.Resources.Limits[corev1.ResourceName("nvidia.com/gpu")])
+		assert.NotContains(t, base.Requests, corev1.ResourceName("nvidia.com/gpu"), "must not mutate BaseResources")
+		require.Len(t, plan.PodClaims, 2)
+		require.Len(t, plan.ContainerClaims, 2)
+		assert.NotEmpty(t, plan.ClaimsHash)
+
+		pod := &corev1.Pod{
+			Spec: corev1.PodSpec{
+				Containers:     []corev1.Container{{Name: "runtime"}, {Name: "sidecar"}},
+				InitContainers: []corev1.Container{{Name: "docker"}},
+			},
+		}
+		plan.ApplyToPod(pod, "runtime", "docker")
+		assert.Equal(t, plan.PodClaims, pod.Spec.ResourceClaims)
+		assert.Equal(t, plan.ContainerClaims, pod.Spec.Containers[0].Resources.Claims)
+		assert.Empty(t, pod.Spec.Containers[1].Resources.Claims)
+		assert.Equal(t, plan.ContainerClaims, pod.Spec.InitContainers[0].Resources.Claims)
+
+		// Re-applying with no container filter attaches to remaining containers idempotently.
+		plan.ApplyToPod(pod)
+		assert.Equal(t, plan.ContainerClaims, pod.Spec.Containers[0].Resources.Claims)
+		assert.Equal(t, plan.ContainerClaims, pod.Spec.Containers[1].Resources.Claims)
+		assert.Equal(t, plan.ContainerClaims, pod.Spec.InitContainers[0].Resources.Claims)
+
+		// Nil pod and empty plan are safe no-ops.
+		plan.ApplyToPod(nil)
+		PodPlan{}.ApplyToPod(pod)
+	})
+
+	t.Run("handles empty input, nil base maps, and duplicate claim errors", func(t *testing.T) {
+		t.Parallel()
+
+		emptyPlan, err := PlanForPod(PodPlanInput{})
+		require.NoError(t, err)
+		assert.Empty(t, emptyPlan.PodClaims)
+		assert.Empty(t, emptyPlan.ContainerClaims)
+		assert.Empty(t, emptyPlan.ClaimsHash)
+
+		nilBasePlan, err := PlanForPod(PodPlanInput{
+			ExtendedResources: corev1.ResourceList{
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("2"),
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, resource.MustParse("2"), nilBasePlan.Resources.Requests[corev1.ResourceName("nvidia.com/gpu")])
+		assert.Equal(t, resource.MustParse("2"), nilBasePlan.Resources.Limits[corev1.ResourceName("nvidia.com/gpu")])
+
+		_, err = PlanForPod(PodPlanInput{
+			SynthesizedClaim: &corev1.PodResourceClaim{Name: testSynthClaim},
+			UserClaims:       []corev1.PodResourceClaim{{Name: testSynthClaim}},
+		})
+		require.ErrorContains(t, err, "conflicts with synthesized claim")
+	})
 }

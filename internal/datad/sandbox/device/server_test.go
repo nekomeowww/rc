@@ -18,6 +18,8 @@ package device_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/internal/datad/sandbox/device"
+	"github.com/nekomeowww/rc/pkg/apierrors"
 	"github.com/nekomeowww/rc/pkg/deviceproto"
 )
 
@@ -135,69 +138,165 @@ func TestServer(t *testing.T) {
 	t.Run("rejects unauthorized requests", func(t *testing.T) {
 		t.Parallel()
 
+		asserts := assert.New(t)
+		requires := require.New(t)
+
 		unauth := deviceproto.NewClient(ts.URL)
-		_, err := unauth.FetchInfo(t.Context())
-		require.ErrorContains(t, err, "401")
+		_, authErr := unauth.FetchInfo(t.Context())
+		requires.Error(authErr)
+
+		body, err := json.Marshal(apierrors.Unauthorized("invalid or missing bearer token"))
+		requires.NoError(err)
+		asserts.EqualError(authErr, fmt.Sprintf("GET %s failed (%d): %s", deviceproto.PathInfo, http.StatusUnauthorized, body))
 	})
 
 	t.Run("health endpoint stays public", func(t *testing.T) {
 		t.Parallel()
 
+		asserts := assert.New(t)
+		requires := require.New(t)
+
 		resp, err := http.Get(ts.URL + deviceproto.PathHealth)
-		require.NoError(t, err)
+		requires.NoError(err)
 
 		defer func() { _ = resp.Body.Close() }()
 
-		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		asserts.Equal(http.StatusOK, resp.StatusCode)
 	})
 
 	t.Run("uploads and installs an app and tracks activity", func(t *testing.T) {
 		t.Parallel()
+
+		asserts := assert.New(t)
+		requires := require.New(t)
+
 		res, err := client.UploadAndInstallApp(t.Context(), deviceproto.UploadInstallRequest{
 			Filename: "Lobot.ipa",
 			Body:     strings.NewReader("payload"),
 			BundleID: "com.lobehub.lobot",
 			Launch:   true,
 		})
-		require.NoError(t, err)
-		assert.Equal(t, "com.lobehub.lobot", res.BundleID)
-		assert.True(t, res.Launched)
-		assert.Equal(t, "payload", res.Output)
+		requires.NoError(err)
+		requires.NotNil(res)
+		asserts.Equal("com.lobehub.lobot", res.BundleID)
+		asserts.True(res.Launched)
+		asserts.Equal("payload", res.Output)
 	})
 
 	t.Run("handles button and fold controls", func(t *testing.T) {
 		t.Parallel()
-		require.NoError(t, client.SendButton(t.Context(), deviceproto.ButtonRequest{
+
+		asserts := assert.New(t)
+		requires := require.New(t)
+
+		requires.NoError(client.SendButton(t.Context(), deviceproto.ButtonRequest{
 			Button:     "volup",
 			DurationMS: 500,
 		}))
 		backend.mu.Lock()
 		gotBtn := backend.lastButton
 		backend.mu.Unlock()
-		assert.Equal(t, "volup", gotBtn.Button)
-		assert.Equal(t, int32(500), gotBtn.DurationMS)
+		asserts.Equal("volup", gotBtn.Button)
+		asserts.Equal(int32(500), gotBtn.DurationMS)
 
 		angle := int32(90)
-		require.NoError(t, client.SendFold(t.Context(), deviceproto.FoldRequest{Angle: &angle}))
+		requires.NoError(client.SendFold(t.Context(), deviceproto.FoldRequest{Angle: &angle}))
 		backend.mu.Lock()
 		gotFold := backend.lastFold
 		backend.mu.Unlock()
-		require.NotNil(t, gotFold.Angle)
-		assert.Equal(t, int32(90), *gotFold.Angle)
+		requires.NotNil(gotFold.Angle)
+		asserts.Equal(int32(90), *gotFold.Angle)
 	})
 
 	t.Run("tracks active stream sessions for idle keepalive", func(t *testing.T) {
 		t.Parallel()
 
+		asserts := assert.New(t)
+		requires := require.New(t)
+
 		release := tracker.BeginStream()
 		act, err := client.FetchActivity(t.Context())
-		require.NoError(t, err)
-		assert.Equal(t, int32(1), act.ActiveStreams)
+		requires.NoError(err)
+		requires.NotNil(act)
+		asserts.Equal(int32(1), act.ActiveStreams)
 
 		release()
 
 		act, err = client.FetchActivity(t.Context())
-		require.NoError(t, err)
-		assert.Equal(t, int32(0), act.ActiveStreams)
+		requires.NoError(err)
+		requires.NotNil(act)
+		asserts.Equal(int32(0), act.ActiveStreams)
 	})
+}
+
+// ROOT CAUSE:
+//
+// An empty configured token bypassed authentication entirely. API requests must
+// fail closed until a token is configured, while health checks stay public.
+// Reference: https://github.com/nekomeowww/rc/pull/491
+func TestServerTokenAuth(t *testing.T) {
+	t.Parallel()
+
+	const expectedToken = "expected-token"
+
+	for _, tc := range []struct {
+		name          string
+		token         string
+		authorization string
+		status        int
+	}{
+		{
+			name:   "rejects missing credentials without a configured token",
+			status: http.StatusUnauthorized,
+		},
+		{
+			name:          "rejects wrong credentials without a configured token",
+			authorization: "Bearer wrong-token",
+			status:        http.StatusUnauthorized,
+		},
+		{
+			name:          "rejects matching credentials without a configured token",
+			authorization: "Bearer " + expectedToken,
+			status:        http.StatusUnauthorized,
+		},
+		{
+			name:   "rejects missing credentials with a configured token",
+			token:  expectedToken,
+			status: http.StatusUnauthorized,
+		},
+		{
+			name:          "rejects wrong credentials with a configured token",
+			token:         expectedToken,
+			authorization: "Bearer wrong-token",
+			status:        http.StatusUnauthorized,
+		},
+		{
+			name:          "accepts matching credentials with a configured token",
+			token:         expectedToken,
+			authorization: "Bearer " + expectedToken,
+			status:        http.StatusOK,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			asserts := assert.New(t)
+
+			srv := device.NewServer(&fakeBackend{}, device.WithAccessToken(tc.token))
+			req := httptest.NewRequest(http.MethodGet, deviceproto.PathInfo, nil)
+			req.Header.Set("Authorization", tc.authorization)
+
+			{
+				rec := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(rec, req)
+				asserts.Equal(tc.status, rec.Code, "authenticate API requests")
+			}
+
+			{
+				rec := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, deviceproto.PathHealth, nil))
+				asserts.Equal(http.StatusOK, rec.Code, "keep health checks public")
+			}
+		})
+	}
 }

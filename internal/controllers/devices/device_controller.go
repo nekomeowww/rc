@@ -162,6 +162,16 @@ func (r *DeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	device.Status.AttachedWorkspaces = attached
 
+	// Resolve adoption before provisioning cold resources.
+	adopted, err := r.tryAdoptWarmPod(ctx, &device)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if adopted != nil {
+		device.Status.RuntimePodName = adopted.Name
+	}
+
 	tokenSecretName, tokenValue, err := r.ensureAccessTokenSecret(ctx, &device)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -364,7 +374,12 @@ func (r *DeviceReconciler) probeLiveActivity(
 
 	act, err := checker.FetchActivity(ctx, device.Status.RuntimePodIP, device.Status.ControlPort, token)
 	if err != nil || act == nil {
-		return 0, false
+		// An unanswered probe is unknown activity, not evidence of idleness.
+		// MaxRunDuration is checked first and still bounds the running lifetime.
+		t := metav1.NewTime(now)
+		device.Status.LastActivityTime = &t
+
+		return idleTimeout, true
 	}
 
 	device.Status.ActiveStreams = act.ActiveStreams
@@ -414,7 +429,12 @@ func (r *DeviceReconciler) requestSuspend(ctx context.Context, device *devicesv1
 func (r *DeviceReconciler) reconcileSuspended(ctx context.Context, device *devicesv1alpha1.Device, now time.Time) (ctrl.Result, error) {
 	var pod corev1.Pod
 
-	err := r.Get(ctx, types.NamespacedName{Namespace: device.Namespace, Name: device.Name}, &pod)
+	podName := device.Status.RuntimePodName
+	if podName == "" {
+		podName = device.Name
+	}
+
+	err := r.Get(ctx, types.NamespacedName{Namespace: device.Namespace, Name: podName}, &pod)
 	if err == nil {
 		delErr := r.Delete(ctx, &pod)
 		if delErr != nil && !apierrors.IsNotFound(delErr) {
@@ -554,7 +574,10 @@ func (r *DeviceReconciler) ensureDeviceService(ctx context.Context, device *devi
 }
 
 func (r *DeviceReconciler) ensureAccessTokenSecret(ctx context.Context, device *devicesv1alpha1.Device) (string, string, error) {
-	secretName := device.Name + deviceTokenSecretSuffix
+	secretName := device.Status.AccessTokenSecretName
+	if secretName == "" {
+		secretName = device.Name + deviceTokenSecretSuffix
+	}
 
 	var existing corev1.Secret
 
@@ -616,7 +639,10 @@ func (r *DeviceReconciler) ensureStatePVC(
 	device *devicesv1alpha1.Device,
 	def *devicesv1alpha1.DeviceDefinition,
 ) (*corev1.PersistentVolumeClaim, error) {
-	pvcName := deviceStatePVCPrefix + device.Name + deviceStatePVCSuffix
+	pvcName := device.Status.StateVolumeClaimName
+	if pvcName == "" {
+		pvcName = deviceStatePVCPrefix + device.Name + deviceStatePVCSuffix
+	}
 
 	var existing corev1.PersistentVolumeClaim
 
@@ -715,17 +741,6 @@ func (r *DeviceReconciler) ensureRuntimePod(
 		return nil, false, fmt.Errorf("get Device Pod %s/%s: %w", device.Namespace, podName, err)
 	}
 
-	if device.Spec.WarmPoolName != "" {
-		adopted, adoptErr := r.tryAdoptWarmPod(ctx, device)
-		if adoptErr != nil {
-			return nil, false, adoptErr
-		}
-
-		if adopted != nil {
-			return adopted, false, nil
-		}
-	}
-
 	pod, err := planner.PlanPod(PodPlanInput{
 		Device:          device,
 		Definition:      def,
@@ -761,13 +776,43 @@ func (r *DeviceReconciler) ensureRuntimePod(
 }
 
 func (r *DeviceReconciler) tryAdoptWarmPod(ctx context.Context, device *devicesv1alpha1.Device) (*corev1.Pod, error) {
+	// A retained state volume means this Device is resuming its own runtime
+	// and must not consume another warm slot.
+	if device.Spec.WarmPoolName == "" || device.Status.StateVolumeClaimName != "" ||
+		device.Spec.DesiredState == devicesv1alpha1.DeviceDesiredStateSuspended ||
+		device.Spec.DesiredState == devicesv1alpha1.DeviceDesiredStatePaused {
+		return nil, nil
+	}
+
+	// A cold Pod may already exist after a failed status update.
+	var existing corev1.Pod
+
+	err := r.Get(ctx, client.ObjectKeyFromObject(device), &existing)
+	if err == nil {
+		return nil, nil
+	}
+
+	if !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("get existing Device Pod before adoption: %w", err)
+	}
+
+	var pool devicesv1alpha1.DeviceWarmPool
+
+	err = r.Get(ctx, client.ObjectKey{Namespace: device.Namespace, Name: device.Spec.WarmPoolName}, &pool)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("get DeviceWarmPool for adoption: %w", err)
+	}
+
 	var podList corev1.PodList
 
-	err := r.List(ctx, &podList,
+	err = r.List(ctx, &podList,
 		client.InNamespace(device.Namespace),
 		client.MatchingLabels{
-			labelWarmPool:  device.Spec.WarmPoolName,
-			labelWarmState: warmStateAvailable,
+			labelWarmPool: device.Spec.WarmPoolName,
 		},
 	)
 	if err != nil {
@@ -782,9 +827,20 @@ func (r *DeviceReconciler) tryAdoptWarmPod(ctx context.Context, device *devicesv
 			continue
 		}
 
-		if conditions.IsPodReady(pod) {
+		// Recover a claim whose resource transfer or status update was interrupted.
+		if metav1.IsControlledBy(pod, device) {
 			candidate = pod
 			break
+		}
+
+		if pod.Labels[labelWarmState] != warmStateAvailable || !metav1.IsControlledBy(pod, &pool) {
+			continue
+		}
+
+		if conditions.IsPodReady(pod) {
+			candidate = pod
+			// Continue looking for an already claimed Pod before taking a new slot.
+			continue
 		}
 
 		if candidate == nil {
@@ -796,11 +852,7 @@ func (r *DeviceReconciler) tryAdoptWarmPod(ctx context.Context, device *devicesv
 		return nil, nil
 	}
 
-	patch := client.MergeFrom(candidate.DeepCopy())
-	if candidate.Labels == nil {
-		candidate.Labels = map[string]string{}
-	}
-
+	patch := client.MergeFromWithOptions(candidate.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	candidate.Labels[labelDeviceName] = device.Name
 	candidate.Labels[labelWarmState] = warmStateClaimed
 	candidate.OwnerReferences = nil
@@ -816,12 +868,47 @@ func (r *DeviceReconciler) tryAdoptWarmPod(ctx context.Context, device *devicesv
 	}
 
 	for _, vol := range candidate.Spec.Volumes {
-		if vol.Name == deviceStateVolumeName && vol.PersistentVolumeClaim != nil {
-			device.Status.StateVolumeClaimName = vol.PersistentVolumeClaim.ClaimName
+		var (
+			obj  client.Object
+			name string
+		)
+
+		switch {
+		case vol.Name == deviceStateVolumeName && vol.PersistentVolumeClaim != nil:
+			name = vol.PersistentVolumeClaim.ClaimName
+			device.Status.StateVolumeClaimName = name
+			obj = &corev1.PersistentVolumeClaim{}
+		case vol.Name == deviceTokenVolumeName && vol.Secret != nil:
+			name = vol.Secret.SecretName
+			device.Status.AccessTokenSecretName = name
+			obj = &corev1.Secret{}
+		default:
+			continue
 		}
 
-		if vol.Name == deviceTokenVolumeName && vol.Secret != nil {
-			device.Status.AccessTokenSecretName = vol.Secret.SecretName
+		err = r.Get(ctx, client.ObjectKey{Namespace: device.Namespace, Name: name}, obj)
+		if err != nil {
+			return nil, fmt.Errorf("get warm resource %s: %w", name, err)
+		}
+
+		if metav1.IsControlledBy(obj, device) {
+			continue
+		}
+
+		if !metav1.IsControlledBy(obj, &pool) {
+			return nil, fmt.Errorf("warm resource %s is not owned by DeviceWarmPool %s", name, pool.Name)
+		}
+
+		obj.SetOwnerReferences(nil)
+
+		err = controllerutil.SetControllerReference(device, obj, r.Scheme)
+		if err != nil {
+			return nil, fmt.Errorf("set Device owner on warm resource %s: %w", name, err)
+		}
+
+		err = r.Update(ctx, obj)
+		if err != nil {
+			return nil, fmt.Errorf("transfer warm resource %s: %w", name, err)
 		}
 	}
 

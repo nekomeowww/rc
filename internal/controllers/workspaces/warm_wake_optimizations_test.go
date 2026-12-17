@@ -471,15 +471,13 @@ func TestEnsureWorkspaceAccessSkipsRedundantSSAWhenUnchanged(t *testing.T) {
 		}).
 		Build()
 
-	r := &WorkspaceReconciler{Client: fc, APIReader: fc, Scheme: scheme}
-
 	// First call creates SA, Role, RoleBinding (3 SSA calls).
-	require.NoError(t, r.ensureWorkspaceAccess(context.Background(), testNamespace))
+	require.NoError(t, ensureWorkspaceAccess(context.Background(), fc, testNamespace))
 	assert.Equal(t, 3, applyCalls)
 
 	// Second call finds matching objects in cache and issues 0 SSA calls.
 	applyCalls = 0
 
-	require.NoError(t, r.ensureWorkspaceAccess(context.Background(), testNamespace))
+	require.NoError(t, ensureWorkspaceAccess(context.Background(), fc, testNamespace))
 	assert.Zero(t, applyCalls, "unchanged SA/Role/RoleBinding should not trigger SSA writes")
 }

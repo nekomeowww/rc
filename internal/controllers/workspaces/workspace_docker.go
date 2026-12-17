@@ -319,7 +319,7 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 	}
 
 	if claim.Status.Phase != corev1.ClaimBound {
-		failureReason, failureMessage, failureErr := r.persistentVolumeClaimFailure(ctx, claim)
+		failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, claim)
 		if failureErr != nil {
 			return "", "", "", failureErr
 		} else if failureReason != "" {
@@ -422,7 +422,7 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 	}
 
 	if claim.Status.Phase != corev1.ClaimBound {
-		failureReason, failureMessage, failureErr := r.persistentVolumeClaimFailure(ctx, claim)
+		failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, claim)
 		if failureErr != nil {
 			return "", false, "", "", failureErr
 		} else if failureReason != "" {

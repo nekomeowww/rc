@@ -326,10 +326,10 @@ func blockArchiveSecurityContext() *corev1.SecurityContext {
 	rootID := int64(0)
 
 	return &corev1.SecurityContext{
-		RunAsNonRoot:             boolPointer(false),
+		RunAsNonRoot:             new(false),
 		RunAsUser:                &rootID,
 		RunAsGroup:               &rootID,
-		AllowPrivilegeEscalation: boolPointer(false),
+		AllowPrivilegeEscalation: new(false),
 		Capabilities: &corev1.Capabilities{
 			Drop: []corev1.Capability{"ALL"},
 		},
@@ -529,8 +529,8 @@ func buildArchiveHoldPod(
 		Spec: corev1.PodSpec{
 			RestartPolicy:                 corev1.RestartPolicyAlways,
 			TerminationGracePeriodSeconds: &gracePeriod,
-			AutomountServiceAccountToken:  boolPointer(false),
-			EnableServiceLinks:            boolPointer(false),
+			AutomountServiceAccountToken:  new(false),
+			EnableServiceLinks:            new(false),
 			ImagePullSecrets:              resolved.imagePullSecrets,
 			NodeSelector:                  placement.NodeSelector,
 			Tolerations:                   archiveTolerations(placement.Tolerations),
@@ -605,8 +605,8 @@ func buildArchivePushJob(
 				ObjectMeta: archivePodMeta(workspace, ""),
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyOnFailure,
-					AutomountServiceAccountToken: boolPointer(false),
-					EnableServiceLinks:           boolPointer(false),
+					AutomountServiceAccountToken: new(false),
+					EnableServiceLinks:           new(false),
 					ImagePullSecrets:             resolved.imagePullSecrets,
 					NodeSelector:                 placement.NodeSelector,
 					Tolerations:                  archiveTolerations(placement.Tolerations),
@@ -672,8 +672,8 @@ func buildBlockArchivePushJob(
 				ObjectMeta: archivePodMeta(workspace, ""),
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyOnFailure,
-					AutomountServiceAccountToken: boolPointer(false),
-					EnableServiceLinks:           boolPointer(false),
+					AutomountServiceAccountToken: new(false),
+					EnableServiceLinks:           new(false),
 					ImagePullSecrets:             resolved.imagePullSecrets,
 					NodeSelector:                 placement.NodeSelector,
 					Tolerations:                  archiveTolerations(placement.Tolerations),
@@ -723,7 +723,7 @@ func buildArchiveRestoreContainer(
 		Env:             resolved.envFor(target, homeDir, markerPath, true),
 		Resources:       resolved.resources,
 		SecurityContext: &corev1.SecurityContext{
-			AllowPrivilegeEscalation: boolPointer(false),
+			AllowPrivilegeEscalation: new(false),
 			Capabilities: &corev1.Capabilities{
 				Drop: []corev1.Capability{"ALL"},
 			},
@@ -804,8 +804,8 @@ func buildArchiveRestoreJob(
 				ObjectMeta: archivePodMeta(workspace, ""),
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyOnFailure,
-					AutomountServiceAccountToken: boolPointer(false),
-					EnableServiceLinks:           boolPointer(false),
+					AutomountServiceAccountToken: new(false),
+					EnableServiceLinks:           new(false),
 					SecurityContext:              rcplatform.AgentPodSecurityContext(),
 					ImagePullSecrets:             resolved.imagePullSecrets,
 					NodeSelector:                 placement.NodeSelector,
@@ -849,8 +849,8 @@ func buildBlockArchiveRestoreJob(
 				ObjectMeta: archivePodMeta(workspace, ""),
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyOnFailure,
-					AutomountServiceAccountToken: boolPointer(false),
-					EnableServiceLinks:           boolPointer(false),
+					AutomountServiceAccountToken: new(false),
+					EnableServiceLinks:           new(false),
 					ImagePullSecrets:             resolved.imagePullSecrets,
 					NodeSelector:                 placement.NodeSelector,
 					Tolerations:                  slices.Clone(placement.Tolerations),

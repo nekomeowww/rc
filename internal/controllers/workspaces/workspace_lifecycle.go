@@ -35,14 +35,10 @@ func defaultLifecycleTimeouts() lifecycleTimeouts {
 	}
 }
 
-// lifecycleDeadlines is the single place that derives the automatic deadlines
-// from persisted clocks. Active executions block every stage except the
-// maximum run. Callers persist lastActivityTime, runningSince, and a legacy
+// lifecycleDeadlinesWithTimeouts is the single place that derives the automatic
+// deadlines from persisted clocks. Active executions block every stage except
+// the maximum run. Callers persist lastActivityTime, runningSince, and a legacy
 // suspendedAt stamp first.
-func lifecycleDeadlines(workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses) workspaceDeadlines {
-	return lifecycleDeadlinesWithTimeouts(workspace, processes, defaultLifecycleTimeouts())
-}
-
 func lifecycleDeadlinesWithTimeouts(workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses, timeouts lifecycleTimeouts) workspaceDeadlines {
 	deadlines := idleAndDeleteDeadlines(workspace, processes, timeouts)
 	deadlines.maxRunSuspendAt = maxRunDeadline(workspace)

@@ -130,8 +130,10 @@ func resolveManagerConfigForTarget(
 	)
 
 	if evalCtxFn != nil {
-		evalCtx := evalCtxFn(dockerConfigFromManagerConfig(cfg.Docker, cfg.Defaults.Workspace), cfg.Defaults.Workspace.RuntimeClassName)
-		effective, decisions := cfg.ResolveForWorkspace(evalCtx)
+		baseEvalCtx := evalCtxFn(dockerConfigFromManagerConfig(cfg.Docker, cfg.Defaults.Workspace), cfg.Defaults.Workspace.RuntimeClassName)
+		resolvedDefaults, matchedDefaultRules := cfg.Defaults.ResolveWorkspace(baseEvalCtx)
+		evalCtx := evalCtxFn(dockerConfigFromManagerConfig(cfg.Docker, resolvedDefaults), resolvedDefaults.RuntimeClassName)
+		effective, decisions := cfg.ResolveForWorkspaceWithDefaults(evalCtx, resolvedDefaults, matchedDefaultRules)
 		cfg = effective
 		runtimeHash = effective.RuntimeConfigHash()
 		rolloutDecisions = decisions.ActiveDecisions
@@ -315,6 +317,12 @@ func dockerConfigFromManagerConfig(cfg managerconfig.DockerConfig, wsDefaults ma
 	}
 
 	return out
+}
+
+// WithManagerConfig overlays non-secret storage archive settings from cfg while
+// preserving env-only secret fields from c.
+func (c StorageArchiveConfig) WithManagerConfig(cfg managerconfig.StorageArchiveConfig) StorageArchiveConfig {
+	return storageArchiveConfigFromManagerConfig(cfg, c)
 }
 
 func storageArchiveConfigFromManagerConfig(cfg managerconfig.StorageArchiveConfig, secrets StorageArchiveConfig) StorageArchiveConfig {

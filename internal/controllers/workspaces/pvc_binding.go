@@ -27,8 +27,9 @@ import (
 )
 
 const (
-	defaultStorageClassAnnotation     = "storageclass.kubernetes.io/is-default-class"
-	betaDefaultStorageClassAnnotation = "storageclass.beta.kubernetes.io/is-default-class"
+	defaultStorageClassAnnotation      = "storageclass.kubernetes.io/is-default-class"
+	betaDefaultStorageClassAnnotation  = "storageclass.beta.kubernetes.io/is-default-class"
+	storageClassDefaultAnnotationValue = "true"
 )
 
 // bindsOnFirstConsumer reports a Pending claim whose effective StorageClass
@@ -69,8 +70,8 @@ func defaultStorageClassBindsOnFirstConsumer(ctx context.Context, reader client.
 
 	for i := range classes.Items {
 		sc := &classes.Items[i]
-		if sc.Annotations[defaultStorageClassAnnotation] == hotMountLabelValue ||
-			sc.Annotations[betaDefaultStorageClassAnnotation] == hotMountLabelValue {
+		if sc.Annotations[defaultStorageClassAnnotation] == storageClassDefaultAnnotationValue ||
+			sc.Annotations[betaDefaultStorageClassAnnotation] == storageClassDefaultAnnotationValue {
 			return isWaitForFirstConsumer(sc), nil
 		}
 	}

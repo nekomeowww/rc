@@ -36,7 +36,7 @@ func TestReadyWorkspaceAdmitsCurrentMountsWithoutListingWorktrees(t *testing.T) 
 
 	workspace := &workspacesv1alpha1.Workspace{
 		Name: "admission", Namespace: testNamespace, UID: "admission-uid", Generation: 1,
-		Spec: workspacesv1alpha1.WorkspaceSpec{Image: testRunnerImage, AutomountServiceAccountToken: boolPointer(false), Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}},
+		Spec: workspacesv1alpha1.WorkspaceSpec{Image: testRunnerImage, AutomountServiceAccountToken: new(false), Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}},
 	}
 	worktree := &repositoriesv1alpha1.Worktree{
 		Name: "mounted", Namespace: workspace.Namespace, UID: "mounted-uid",

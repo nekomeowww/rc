@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
 
 const (
@@ -290,7 +291,7 @@ func (r *WorkspaceReconciler) cleanFailedHotMount(ctx context.Context, workspace
 // reconcileHotMounts can start a replacement. It returns an empty reason when
 // the helper has not exited.
 func (r *WorkspaceReconciler) settleExitedHotMount(ctx context.Context, workspace *workspacesv1alpha1.Workspace, helper *corev1.Pod, mount hotWorktreeMount, desired bool) (string, string, error) {
-	if helper.Status.Phase != corev1.PodFailed && helper.Status.Phase != corev1.PodSucceeded {
+	if !conditions.IsPodTerminal(helper) {
 		return "", "", nil
 	}
 
@@ -504,7 +505,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace 
 		return hotMountReconcileResult{ready: true}, nil
 	}
 
-	if runtime == nil || !podReady(runtime) {
+	if runtime == nil || !conditions.IsPodReady(runtime) {
 		return hotMountReconcileResult{reason: reasonStarting, message: "Workspace runtime Pod is starting"}, nil
 	}
 
@@ -551,7 +552,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace 
 			}, nil
 		}
 
-		if !podReady(pod) {
+		if !conditions.IsPodReady(pod) {
 			return hotMountReconcileResult{
 				reason:  "Mounting",
 				message: fmt.Sprintf("Hot Worktree mount %s is starting", mount.name),

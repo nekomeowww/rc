@@ -73,12 +73,12 @@ func TestControllerUpgradeReplacesIdleWorkspaceRuntime(t *testing.T) {
 		},
 	}
 	home := &corev1.PersistentVolumeClaim{
-		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}},
+		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	oldPod := &corev1.Pod{
 		Name: workspace.Name, Namespace: workspace.Namespace, Annotations: map[string]string{workspaceTopologyAnnotation: "platform-v2"},
-		OwnerReferences: []metav1.OwnerReference{{APIVersion: workspacesv1alpha1.GroupVersion.String(), Kind: "Workspace", Name: workspace.Name, UID: workspace.UID, Controller: boolPointer(true)}},
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: workspacesv1alpha1.GroupVersion.String(), Kind: "Workspace", Name: workspace.Name, UID: workspace.UID, Controller: new(true)}},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(workspace, home, oldPod).WithObjects(workspace, home, oldPod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
@@ -120,7 +120,7 @@ func TestHotWorktreeMountKeepsRuntimeAndActiveProcess(t *testing.T) {
 		},
 	}
 	home := &corev1.PersistentVolumeClaim{
-		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}},
+		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).

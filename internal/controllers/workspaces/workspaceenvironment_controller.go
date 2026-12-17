@@ -45,6 +45,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -262,7 +263,7 @@ func (r *WorkspaceEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl
 	}
 
 	if claim.Status.Phase != corev1.ClaimBound {
-		failureReason, failureMessage, failureErr := (&WorkspaceReconciler{Client: r.Client}).persistentVolumeClaimFailure(ctx, claim)
+		failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, claim)
 		if failureErr != nil {
 			return ctrl.Result{}, failureErr
 		} else if failureReason != "" {
@@ -1000,7 +1001,7 @@ func environmentEditorTopologyHash(environment *workspacesv1alpha1.WorkspaceEnvi
 		Scope:            environment.Spec.Scope,
 		NodeSelector:     environment.Spec.NodeSelector,
 		Tolerations:      environment.Spec.Tolerations,
-		Resources:        nonResizableResources(environment.Spec.Resources),
+		Resources:        podresize.NonResizableResources(environment.Spec.Resources),
 		ResourceQoSClass: resourceQoSClass(environment.Spec.Resources),
 		ResizePolicy:     environment.Spec.ResizePolicy,
 	}

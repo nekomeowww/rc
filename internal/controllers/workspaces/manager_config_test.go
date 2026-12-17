@@ -302,3 +302,103 @@ rollouts:
 		assert.Empty(t, cfg.rolloutDecisions)
 	})
 }
+
+// ROOT CAUSE:
+//
+// resolveManagerConfigForTarget previously built EvalContext from base
+// cfg.Defaults.Workspace before evaluating defaults.rules. When a default rule
+// assigned runtimeClassName or docker.enabled (which selects docker.runtimeClass),
+// subsequent rollouts matching matchRuntimeClasses saw an empty RuntimeClass and
+// failed to match.
+//
+// Resolve defaults.rules first against base target metadata, recompute effective
+// RuntimeClass and DockerEnabled from post-defaults values, then evaluate rollouts.
+func TestRolloutUsesPostDefaultsRuntimeClassAndDocker(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+docker:
+  runtimeClass: kata-docker
+defaults:
+  rules:
+    - name: prod-kata
+      matchNamespaces: ["prod-*"]
+      workspace:
+        runtimeClassName: kata-prod
+    - name: docker-team
+      matchNamespaces: ["docker-*"]
+      workspace:
+        docker:
+          enabled: true
+rollouts:
+  homeVolumeMode:
+    default: Filesystem
+    rules:
+      - name: kata-block
+        matchRuntimeClasses: ["kata-*"]
+        value: Block
+`)
+
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, raw, "rv-1")
+	require.NoError(t, err)
+
+	rec := &WorkspaceReconciler{Config: store}
+
+	t.Run("matches rollout on runtimeClass assigned by defaults rule", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "ws-prod",
+			Namespace: "prod-alpha",
+			UID:       "uid-prod-alpha",
+		}
+
+		cfg := rec.managerConfig(rec.withReconciledManagerConfig(context.Background(), ws))
+		assert.Equal(t, "kata-prod", cfg.defaultRuntimeClassName)
+		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode)
+		assert.Equal(t, "kata-block=Block", cfg.rolloutDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
+	})
+
+	t.Run("matches rollout on docker runtimeClass assigned by defaults rule", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "ws-docker",
+			Namespace: "docker-team",
+			UID:       "uid-docker-team",
+		}
+
+		cfg := rec.managerConfig(rec.withReconciledManagerConfig(context.Background(), ws))
+		assert.True(t, cfg.docker.DefaultEnabled)
+		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode)
+		assert.Equal(t, "kata-block=Block", cfg.rolloutDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
+	})
+}
+
+func TestStorageArchiveConfigWithManagerConfig(t *testing.T) {
+	t.Parallel()
+
+	envSecrets := StorageArchiveConfig{
+		StaticAccessKeyID:     "ak-env",
+		StaticSecretAccessKey: "sk-env",
+		RepoPasswordSecret:    "repo-pass",
+	}
+
+	merged := envSecrets.WithManagerConfig(managerconfig.StorageArchiveConfig{
+		ClusterName:   "cluster-a",
+		Bucket:        "archive-bucket",
+		Region:        "us-west-2",
+		Endpoint:      "https://s3.example.test",
+		AccessRoleARN: "arn:aws:iam::123456789012:role/archive",
+	})
+
+	assert.Equal(t, "cluster-a", merged.ClusterName)
+	assert.Equal(t, "archive-bucket", merged.DefaultBucket)
+	assert.Equal(t, "us-west-2", merged.DefaultRegion)
+	assert.Equal(t, "https://s3.example.test", merged.Endpoint)
+	assert.Equal(t, "arn:aws:iam::123456789012:role/archive", merged.AccessRoleARN)
+	assert.Equal(t, "ak-env", merged.StaticAccessKeyID)
+	assert.Equal(t, "sk-env", merged.StaticSecretAccessKey)
+	assert.Equal(t, "repo-pass", merged.RepoPasswordSecret)
+}

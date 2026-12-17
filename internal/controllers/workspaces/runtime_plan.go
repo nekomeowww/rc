@@ -22,6 +22,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
 
 // terminalRuntimePlan describes only terminal runtime diagnosis and replacement.
@@ -36,7 +38,7 @@ type terminalRuntimePlan struct {
 // be removed once executions bound to its UID have reached a terminal status;
 // Pending, readiness, topology changes, and suspension stay in Reconcile.
 func planTerminalRuntime(pod *corev1.Pod, boundActiveExec bool) *terminalRuntimePlan {
-	if pod == nil || !runtimePodTerminal(pod) {
+	if !conditions.IsPodTerminal(pod) {
 		return nil
 	}
 
@@ -50,10 +52,6 @@ func planTerminalRuntime(pod *corev1.Pod, boundActiveExec bool) *terminalRuntime
 	}
 
 	return plan
-}
-
-func runtimePodTerminal(pod *corev1.Pod) bool {
-	return pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded
 }
 
 // runtimePodDiagnosis retains node disruptions even when a graceful supervisor

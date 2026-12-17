@@ -76,7 +76,7 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 		objects = append(objects, &corev1.PersistentVolumeClaim{
 			Name:            workspace.Name,
 			Namespace:       workspace.Namespace,
-			OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}},
+			OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
 			Status:          corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		})
 	}

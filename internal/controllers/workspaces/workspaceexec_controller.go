@@ -46,6 +46,7 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -469,11 +470,7 @@ func (r *WorkspaceExecReconciler) finalizeWorkspaceExec(ctx context.Context, pro
 }
 
 func (r *WorkspaceExecReconciler) clock() clock.PassiveClock {
-	if r.Clock != nil {
-		return r.Clock
-	}
-
-	return clock.RealClock{}
+	return reconcilex.ClockOrReal(r.Clock)
 }
 
 // expireExecution deletes a terminal record once its result window ends. The
@@ -514,7 +511,7 @@ func (r *WorkspaceExecReconciler) originalRuntimePod(ctx context.Context, proces
 		return nil, "", "", fmt.Errorf("get original process runtime Pod: %w", err)
 	}
 
-	if runtimePodTerminal(pod) {
+	if conditions.IsPodTerminal(pod) {
 		return pod, "RuntimeTerminated", runtimePodDiagnosis(pod), nil
 	}
 
@@ -588,7 +585,7 @@ func (r *WorkspaceExecReconciler) resolveProcessTarget(ctx context.Context, proc
 			return nil, "", "", fmt.Errorf("get target Workspace runtime Pod: %w", err)
 		}
 
-		if runtimePodTerminal(pod) || !pod.DeletionTimestamp.IsZero() {
+		if conditions.IsPodTerminal(pod) || !pod.DeletionTimestamp.IsZero() {
 			return nil, reasonTargetNotReady, "Target Workspace runtime Pod has stopped", nil
 		}
 

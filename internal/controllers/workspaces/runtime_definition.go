@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"path"
 	"slices"
 	"strings"
 
@@ -367,14 +366,11 @@ func mergeRuntimePlacement(
 // runtimeDefinitionMatchesNamespace reports whether a RuntimeDefinition's
 // namespace glob list can match namespace (an empty list matches all namespaces).
 func runtimeDefinitionMatchesNamespace(def *configsv1alpha1.RuntimeDefinition, namespace string) bool {
-	if def == nil || len(def.Spec.Match.Namespaces) == 0 {
+	if def == nil {
 		return true
 	}
 
-	return lo.ContainsBy(def.Spec.Match.Namespaces, func(pattern string) bool {
-		matched, err := path.Match(pattern, namespace)
-		return err == nil && matched
-	})
+	return managerconfig.MatchesAnyGlob(namespace, def.Spec.Match.Namespaces)
 }
 
 // runtimeDefinitionMatchesAnyNamespace reports whether any of defs can match

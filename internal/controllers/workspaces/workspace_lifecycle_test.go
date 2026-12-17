@@ -24,6 +24,10 @@ import (
 
 const lifecycleExecutionName = "execution"
 
+func lifecycleDeadlines(workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses) workspaceDeadlines {
+	return lifecycleDeadlinesWithTimeouts(workspace, processes, defaultLifecycleTimeouts())
+}
+
 func lifecycleWorkspace(now time.Time) *workspacesv1alpha1.Workspace {
 	return &workspacesv1alpha1.Workspace{
 		Name: "lifecycle", Namespace: testNamespace, CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour)), Finalizers: []string{workspaceFinalizer},

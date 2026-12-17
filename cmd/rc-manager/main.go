@@ -258,12 +258,6 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		os.Exit(1)
 	}
 
-	archiveClient, err := archiveConfig.NewClient(context.Background())
-	if err != nil {
-		setupLog.Error(err, "Unable to initialize storage archive client")
-		os.Exit(1)
-	}
-
 	explicitOverlay, err := BuildExplicitOverlay(flags, mgrOpts, archiveConfig)
 	if err != nil {
 		setupLog.Error(err, "Invalid explicit manager configuration")
@@ -273,6 +267,14 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 	cfgRuntime, err := initManagerConfig(mgr, mgrOpts.Config, explicitOverlay)
 	if err != nil {
 		setupLog.Error(err, "Failed to initialize manager configuration")
+		os.Exit(1)
+	}
+
+	effectiveArchiveConfig := archiveConfig.WithManagerConfig(cfgRuntime.store.Current().Config.StorageArchive)
+
+	archiveClient, err := effectiveArchiveConfig.NewClient(context.Background())
+	if err != nil {
+		setupLog.Error(err, "Unable to initialize storage archive client")
 		os.Exit(1)
 	}
 
@@ -347,7 +349,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				DataPlaneSPIFFESocketDir:      mgrOpts.DataPlane.SPIFFESocketDir,
 				DataPlanePodCertificateSigner: mgrOpts.DataPlane.PodCertificateSigner,
 				Docker:                        dockerConfig,
-				StorageArchive:                archiveConfig,
+				StorageArchive:                effectiveArchiveConfig,
 				StorageArchiveClient:          archiveClient,
 				GPUResources:                  mgrOpts.GPU.Build(),
 				Metrics:                       workspaceMetrics,
@@ -359,14 +361,16 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		{
 			Name: "workspaces-warmpool",
 			Setup: (&workspacescontroller.WorkspaceWarmPoolReconciler{
-				Client:            mgr.GetClient(),
-				Scheme:            mgr.GetScheme(),
-				RunnerImage:       mgrOpts.Runtime.RunnerImage,
-				LXCFSDir:          mgrOpts.Runtime.LXCFSDir,
-				PodLevelResources: mgrOpts.Runtime.PodLevelResources,
-				RCKubeImage:       mgrOpts.Runtime.RCKubeImage,
-				Docker:            dockerConfig,
-				Config:            cfgRuntime.store,
+				Client:             mgr.GetClient(),
+				Scheme:             mgr.GetScheme(),
+				RunnerImage:        mgrOpts.Runtime.RunnerImage,
+				LXCFSDir:           mgrOpts.Runtime.LXCFSDir,
+				PodLevelResources:  mgrOpts.Runtime.PodLevelResources,
+				RCKubeImage:        mgrOpts.Runtime.RCKubeImage,
+				Docker:             dockerConfig,
+				Config:             cfgRuntime.store,
+				RolloutMetrics:     cfgRuntime.rolloutMetrics,
+				ConfigReloadEvents: cfgRuntime.warmPoolReloadEvents,
 			}).SetupWithManager,
 		},
 		{
@@ -428,20 +432,14 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				needycontroller.WithManagerConfig(cfgRuntime.store),
 			).SetupWithManager,
 		},
-	}
-
-	if cfgRuntime.watchConfigMap {
-		registrations = append(registrations, reconcilex.Registration{
-			Name: "rc-manager-config",
-			Setup: (&managerconfig.ConfigMapReconciler{
-				Client:    mgr.GetClient(),
-				Namespace: cfgRuntime.namespace,
-				Name:      mgrOpts.Config.ConfigMapName,
-				Key:       mgrOpts.Config.ConfigMapKey,
-				Store:     cfgRuntime.store,
-				Metrics:   cfgRuntime.reloadMetrics,
-			}).SetupWithManager,
-		})
+		reconcilex.RegisterIf(cfgRuntime.watchConfigMap, "rc-manager-config", (&managerconfig.ConfigMapReconciler{
+			Client:    mgr.GetClient(),
+			Namespace: cfgRuntime.namespace,
+			Name:      mgrOpts.Config.ConfigMapName,
+			Key:       mgrOpts.Config.ConfigMapKey,
+			Store:     cfgRuntime.store,
+			Metrics:   cfgRuntime.reloadMetrics,
+		}).SetupWithManager),
 	}
 
 	err = reconcilex.RegisterAll(mgr, registrations...)
@@ -483,12 +481,13 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 }
 
 type managerConfigRuntime struct {
-	store          *managerconfig.Store
-	reloadMetrics  *managerconfig.ReloadMetrics
-	rolloutMetrics *managerconfig.RolloutMetrics
-	reloadEvents   chan event.GenericEvent
-	watchConfigMap bool
-	namespace      string
+	store                *managerconfig.Store
+	reloadMetrics        *managerconfig.ReloadMetrics
+	rolloutMetrics       *managerconfig.RolloutMetrics
+	reloadEvents         chan event.GenericEvent
+	warmPoolReloadEvents chan event.GenericEvent
+	watchConfigMap       bool
+	namespace            string
 }
 
 func initManagerConfig(
@@ -539,6 +538,7 @@ func initManagerConfig(
 	}
 
 	configReloadEvents := make(chan event.GenericEvent, 256)
+	warmPoolReloadEvents := make(chan event.GenericEvent, 256)
 
 	configStore.SetOnUpdate(func(prev, next *managerconfig.Snapshot) {
 		if prev.RuntimeConfigHash == next.RuntimeConfigHash && prev.RolloutsHash == next.RolloutsHash {
@@ -553,29 +553,47 @@ func initManagerConfig(
 		listErr := mgr.GetClient().List(listCtx, &wsList)
 		if listErr != nil {
 			setupLog.Error(listErr, "Failed to list Workspaces after manager config reload")
+		} else {
+			for i := range wsList.Items {
+				ws := &wsList.Items[i]
+				if ws.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateRunning {
+					continue
+				}
+
+				select {
+				case configReloadEvents <- event.GenericEvent{Object: ws}:
+				default:
+					setupLog.Info("Config reload event buffer full; skipping immediate enqueue", "workspace", ws.Namespace+"/"+ws.Name)
+				}
+			}
+		}
+
+		var poolList workspacesv1alpha1.WorkspaceWarmPoolList
+
+		poolListErr := mgr.GetClient().List(listCtx, &poolList)
+		if poolListErr != nil {
+			setupLog.Error(poolListErr, "Failed to list WorkspaceWarmPools after manager config reload")
 			return
 		}
 
-		for i := range wsList.Items {
-			ws := &wsList.Items[i]
-			if ws.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateRunning {
-				continue
-			}
+		for i := range poolList.Items {
+			pool := &poolList.Items[i]
 
 			select {
-			case configReloadEvents <- event.GenericEvent{Object: ws}:
+			case warmPoolReloadEvents <- event.GenericEvent{Object: pool}:
 			default:
-				setupLog.Info("Config reload event buffer full; skipping immediate enqueue", "workspace", ws.Namespace+"/"+ws.Name)
+				setupLog.Info("Config reload event buffer full; skipping immediate enqueue", "warmPool", pool.Namespace+"/"+pool.Name)
 			}
 		}
 	})
 
 	return managerConfigRuntime{
-		store:          configStore,
-		reloadMetrics:  reloadMetrics,
-		rolloutMetrics: rolloutMetrics,
-		reloadEvents:   configReloadEvents,
-		watchConfigMap: watchConfigMap,
-		namespace:      podNamespace,
+		store:                configStore,
+		reloadMetrics:        reloadMetrics,
+		rolloutMetrics:       rolloutMetrics,
+		reloadEvents:         configReloadEvents,
+		warmPoolReloadEvents: warmPoolReloadEvents,
+		watchConfigMap:       watchConfigMap,
+		namespace:            podNamespace,
 	}, nil
 }

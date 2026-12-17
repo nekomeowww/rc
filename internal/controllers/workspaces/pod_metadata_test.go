@@ -221,7 +221,7 @@ func newPodMetadataFixture(t *testing.T, spec workspacesv1alpha1.WorkspaceSpec) 
 		Namespace: workspace.Namespace,
 		OwnerReferences: []metav1.OwnerReference{{
 			UID:        workspace.UID,
-			Controller: boolPointer(true),
+			Controller: new(true),
 		}},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}

@@ -41,6 +41,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -205,11 +206,7 @@ func (r *WorkspaceRetentionReconciler) SetupWithManager(mgr ctrl.Manager) error 
 }
 
 func (r *WorkspaceRetentionReconciler) clock() clock.PassiveClock {
-	if r.Clock != nil {
-		return r.Clock
-	}
-
-	return clock.RealClock{}
+	return reconcilex.ClockOrReal(r.Clock)
 }
 
 func (r *WorkspaceRetentionReconciler) lifecycleTimeouts() lifecycleTimeouts {

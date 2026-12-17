@@ -194,7 +194,7 @@ func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
 		},
 	}
 	home := &corev1.PersistentVolumeClaim{
-		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}},
+		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
@@ -290,7 +290,7 @@ func TestRuntimeRecoveryWaitsForMountCleanupAndPodDeletion(t *testing.T) {
 	helper, err := hotMountHelperPod(fixture.workspace, fixture.pod, hotWorktreeMount{name: recoveryMountName, worktree: "old-worktree", path: recoveryMountName, claimName: "old-pvc"}, testRunnerImage)
 	require.NoError(t, err)
 
-	helper.OwnerReferences = []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: boolPointer(true)}}
+	helper.OwnerReferences = []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: new(true)}}
 	helper.Status.Phase = corev1.PodFailed
 	require.NoError(t, fixture.client.Create(fixture.ctx, helper))
 	fixture.reconcile(t)
@@ -336,7 +336,7 @@ func TestAbsentRuntimeKeepsWriterUntilOrphanMountIsGone(t *testing.T) {
 	helper := &corev1.Pod{
 		Name: "orphan-helper", Namespace: fixture.workspace.Namespace,
 		Labels:          map[string]string{workspaceManagedByLabel: fixture.workspace.Name, hotMountHelperLabel: hotMountLabelValue},
-		OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: boolPointer(true)}},
+		OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: new(true)}},
 		Finalizers:      []string{"test/hold-mount"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	require.NoError(t, fixture.client.Create(fixture.ctx, helper))
 	require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
@@ -387,7 +387,7 @@ func TestRuntimeReplacementReadsMountAbsenceFromAPI(t *testing.T) {
 	helper := &corev1.Pod{
 		Name: "lagging-helper", Namespace: fixture.workspace.Namespace,
 		Labels:          map[string]string{workspaceManagedByLabel: fixture.workspace.Name, hotMountHelperLabel: hotMountLabelValue},
-		OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: boolPointer(true)}},
+		OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: new(true)}},
 		Finalizers:      []string{"test/mounted"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	require.NoError(t, fixture.client.Create(fixture.ctx, helper))
 	require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))

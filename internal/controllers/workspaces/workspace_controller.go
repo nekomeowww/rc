@@ -67,6 +67,8 @@ import (
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	k8sconditions "github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/podresize"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -551,7 +553,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 
 			if home.Status.Phase != corev1.ClaimBound {
-				failureReason, failureMessage, failureErr := r.persistentVolumeClaimFailure(ctx, home)
+				failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, home)
 				if failureErr != nil {
 					return ctrl.Result{}, failureErr
 				} else if failureReason != "" {
@@ -625,7 +627,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	if resolved.automountSAToken && resolved.serviceAccount == defaultWorkspaceServiceAccount {
-		err := r.ensureWorkspaceAccess(ctx, workspace.Namespace)
+		err := ensureWorkspaceAccess(ctx, r.Client, workspace.Namespace)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -824,7 +826,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	// The Pod may have terminated since the early recovery observation. Re-enter
 	// recovery on the next turn rather than running readiness/mount logic on it.
-	if runtimePodTerminal(pod) {
+	if k8sconditions.IsPodTerminal(pod) {
 		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 	}
 
@@ -934,12 +936,12 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{RequeueAfter: requeueAfter}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, failureReason, failureMessage)
 	}
 
-	if schedulerMessage, unschedulable := podUnschedulable(pod); unschedulable {
+	if schedulerMessage, unschedulable := k8sconditions.PodUnschedulable(pod); unschedulable {
 		message := "Workspace runtime Pod cannot be scheduled: " + schedulerMessage
 		return ctrl.Result{RequeueAfter: requeueAfter}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonUnschedulable, message)
 	}
 
-	if !podReady(pod) {
+	if !k8sconditions.IsPodReady(pod) {
 		// A Pod waits for its volumes without an error of its own, so report
 		// an environment volume that will not bind instead of Starting.
 		reason, message, pending, err := r.checkEnvironmentClaims(ctx, workspace, resolved)
@@ -1049,7 +1051,6 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&batchv1.Job{}).
-		Owns(&resourcev1.ResourceClaimTemplate{}).
 		Watches(&workspacesv1alpha1.WorkspaceExec{}, handler.EnqueueRequestsFromMapFunc(workspaceForProcess)).
 		Watches(&workspacesv1alpha1.WorkspaceEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForEnvironment)).
 		Watches(&repositoriesv1alpha1.Worktree{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForWorktree)).
@@ -1058,6 +1059,9 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			runtimeDefinitionWatchHandler(r.workspacesForRuntimeDefinition),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
 		)
+	if reconcilex.HasGVK(mgr, resourcev1.SchemeGroupVersion.WithKind("ResourceClaimTemplate")) {
+		ctrlBuilder = ctrlBuilder.Owns(&resourcev1.ResourceClaimTemplate{})
+	}
 	if r.ConfigReloadEvents != nil {
 		ctrlBuilder = ctrlBuilder.WatchesRawSource(source.Channel(r.ConfigReloadEvents, &handler.EnqueueRequestForObject{}))
 	}
@@ -1314,11 +1318,7 @@ func (r *WorkspaceReconciler) releaseRepositoryMounts(ctx context.Context, works
 }
 
 func (r *WorkspaceReconciler) clock() clock.PassiveClock {
-	if r.Clock != nil {
-		return r.Clock
-	}
-
-	return clock.RealClock{}
+	return reconcilex.ClockOrReal(r.Clock)
 }
 
 func (r *WorkspaceReconciler) controllerPolicy(ctx context.Context) workspaceControllerPolicy {
@@ -1953,7 +1953,7 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		Mounts:           mounts, ConfigMapRefs: workspace.Spec.ConfigMapRefs,
 		SecretRefs: workspace.Spec.SecretRefs, AgentCredentials: workspace.Spec.AgentCredentialRefs,
 		Credentials: workspace.Spec.CredentialRefs, ServiceAccount: resolved.serviceAccount, HomeHostPath: resolved.homeHostPath,
-		AutomountSAToken: resolved.automountSAToken, Resources: nonResizableResources(resources),
+		AutomountSAToken: resolved.automountSAToken, Resources: podresize.NonResizableResources(resources),
 		ResourceQoSClass: resourceQoSClass(resources), ResizePolicy: workspace.Spec.ResizePolicy,
 		NodeSelector: workspace.Spec.NodeSelector, Tolerations: workspace.Spec.Tolerations,
 		Affinity: workspace.Spec.Affinity, RuntimeClassName: workspace.Spec.RuntimeClassName, Lifecycle: workspace.Spec.Lifecycle,
@@ -2042,17 +2042,6 @@ func listWorkspaceProcesses(ctx context.Context, kubeClient client.Reader, works
 	return summary, nil
 }
 
-// podUnschedulable reports a Pod the scheduler could not place, with the
-// scheduler's explanation, such as "0/3 nodes are available: 3 Insufficient
-// nvidia.com/gpu.".
-func podUnschedulable(pod *corev1.Pod) (string, bool) {
-	return k8sconditions.PodUnschedulable(pod)
-}
-
-func podReady(pod *corev1.Pod) bool {
-	return k8sconditions.IsPodReady(pod)
-}
-
 func workspaceAccessRoleRules() []rbacv1.PolicyRule {
 	return []rbacv1.PolicyRule{
 		// Nested rcctl creation preflights PVC ownership without changing storage.
@@ -2089,7 +2078,7 @@ func workspaceAccessRoleRules() []rbacv1.PolicyRule {
 	}
 }
 
-func (r *WorkspaceReconciler) ensureWorkspaceAccess(ctx context.Context, namespace string) error {
+func ensureWorkspaceAccess(ctx context.Context, kubeClient client.Client, namespace string) error {
 	applyOpts := []client.ApplyOption{
 		client.FieldOwner(workspaceAccessFieldOwner),
 		client.ForceOwnership,
@@ -2098,11 +2087,11 @@ func (r *WorkspaceReconciler) ensureWorkspaceAccess(ctx context.Context, namespa
 
 	existingSA := new(corev1.ServiceAccount)
 
-	err := r.Get(ctx, key, existingSA)
+	err := kubeClient.Get(ctx, key, existingSA)
 	if errors.IsNotFound(err) {
 		serviceAccount := corev1ac.ServiceAccount(defaultWorkspaceServiceAccount, namespace)
 
-		err = r.Apply(ctx, serviceAccount, applyOpts...)
+		err = kubeClient.Apply(ctx, serviceAccount, applyOpts...)
 		if err != nil {
 			return fmt.Errorf("ensure Workspace ServiceAccount: %w", err)
 		}
@@ -2113,7 +2102,7 @@ func (r *WorkspaceReconciler) ensureWorkspaceAccess(ctx context.Context, namespa
 	desiredRules := workspaceAccessRoleRules()
 	existingRole := new(rbacv1.Role)
 
-	err = r.Get(ctx, key, existingRole)
+	err = kubeClient.Get(ctx, key, existingRole)
 	if errors.IsNotFound(err) || (err == nil && !apiequality.Semantic.DeepEqual(existingRole.Rules, desiredRules)) {
 		ruleConfigs := make([]*rbacv1ac.PolicyRuleApplyConfiguration, 0, len(desiredRules))
 		for _, rule := range desiredRules {
@@ -2125,7 +2114,7 @@ func (r *WorkspaceReconciler) ensureWorkspaceAccess(ctx context.Context, namespa
 
 		role := rbacv1ac.Role(defaultWorkspaceServiceAccount, namespace).WithRules(ruleConfigs...)
 
-		err = r.Apply(ctx, role, applyOpts...)
+		err = kubeClient.Apply(ctx, role, applyOpts...)
 		if err != nil {
 			return fmt.Errorf("ensure Workspace Role: %w", err)
 		}
@@ -2148,7 +2137,7 @@ func (r *WorkspaceReconciler) ensureWorkspaceAccess(ctx context.Context, namespa
 
 	existingRB := new(rbacv1.RoleBinding)
 
-	err = r.Get(ctx, key, existingRB)
+	err = kubeClient.Get(ctx, key, existingRB)
 	if errors.IsNotFound(err) || (err == nil && (existingRB.RoleRef != desiredRoleRef || !apiequality.Semantic.DeepEqual(existingRB.Subjects, desiredSubjects))) {
 		roleBinding := rbacv1ac.RoleBinding(defaultWorkspaceServiceAccount, namespace).
 			WithRoleRef(
@@ -2164,7 +2153,7 @@ func (r *WorkspaceReconciler) ensureWorkspaceAccess(ctx context.Context, namespa
 					WithNamespace(desiredSubjects[0].Namespace),
 			)
 
-		err = r.Apply(ctx, roleBinding, applyOpts...)
+		err = kubeClient.Apply(ctx, roleBinding, applyOpts...)
 		if errors.IsInvalid(err) {
 			// RoleBinding.roleRef is immutable; recreate if an existing binding points elsewhere.
 			existing := &rbacv1.RoleBinding{
@@ -2172,12 +2161,12 @@ func (r *WorkspaceReconciler) ensureWorkspaceAccess(ctx context.Context, namespa
 				Namespace: namespace,
 			}
 
-			delErr := r.Delete(ctx, existing)
+			delErr := kubeClient.Delete(ctx, existing)
 			if delErr != nil && !errors.IsNotFound(delErr) {
 				return fmt.Errorf("delete drifted Workspace RoleBinding: %w", delErr)
 			}
 
-			err = r.Apply(ctx, roleBinding, applyOpts...)
+			err = kubeClient.Apply(ctx, roleBinding, applyOpts...)
 		}
 
 		if err != nil {
@@ -2188,10 +2177,6 @@ func (r *WorkspaceReconciler) ensureWorkspaceAccess(ctx context.Context, namespa
 	}
 
 	return nil
-}
-
-func boolPointer(value bool) *bool {
-	return &value
 }
 
 func storageClassNamePointer(name string) *string {

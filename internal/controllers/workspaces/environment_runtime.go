@@ -99,7 +99,7 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 	}
 
 	if draft.Status.Phase != corev1.ClaimBound {
-		failureReason, failureMessage, failureErr := (&WorkspaceReconciler{Client: r.Client}).persistentVolumeClaimFailure(ctx, draft)
+		failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, draft)
 		if failureErr != nil {
 			return nil, "", "", failureErr
 		} else if failureReason != "" {
@@ -109,7 +109,7 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 		return nil, reasonTargetNotReady, "Target WorkspaceEnvironment draft is provisioning", nil
 	}
 
-	err = (&WorkspaceReconciler{Client: r.Client}).ensureWorkspaceAccess(ctx, environment.Namespace)
+	err = ensureWorkspaceAccess(ctx, r.Client, environment.Namespace)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -185,7 +185,7 @@ func (r *WorkspaceExecReconciler) ensureEnvironmentEditor(ctx context.Context, e
 		return nil, "", "", fmt.Errorf("get WorkspaceEnvironment editor Pod: %w", err)
 	}
 
-	if !podReady(editor) {
+	if !conditions.IsPodReady(editor) {
 		return nil, reasonTargetNotReady, "Target WorkspaceEnvironment editor is starting", nil
 	}
 

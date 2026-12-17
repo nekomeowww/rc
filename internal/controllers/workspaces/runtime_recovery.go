@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
 
 // reconcileRuntimeRecovery runs before dependency resolution: losing a Worktree
@@ -52,7 +53,7 @@ func (r *WorkspaceReconciler) reconcileRuntimeRecovery(ctx context.Context, work
 		return ctrl.Result{}, true, fmt.Errorf("get: %w", err)
 	}
 
-	if !metav1.IsControlledBy(pod, workspace) || !runtimePodTerminal(pod) {
+	if !metav1.IsControlledBy(pod, workspace) || !conditions.IsPodTerminal(pod) {
 		return ctrl.Result{}, false, nil
 	}
 

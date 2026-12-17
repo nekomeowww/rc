@@ -139,7 +139,7 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 				Kind:       testArchiveKind,
 				Name:       workspace.Name,
 				UID:        workspace.UID,
-				Controller: boolPointer(true),
+				Controller: new(true),
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -327,7 +327,7 @@ func TestWorkspaceStorageArchiveRejectsEmptyRepoPasswordSecret(t *testing.T) {
 				Kind:       testArchiveKind,
 				Name:       workspace.Name,
 				UID:        workspace.UID,
-				Controller: boolPointer(true),
+				Controller: new(true),
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -423,7 +423,7 @@ func TestWorkspaceStorageArchiveWakeCancelsInFlightJob(t *testing.T) {
 				Kind:       testArchiveKind,
 				Name:       workspace.Name,
 				UID:        workspace.UID,
-				Controller: boolPointer(true),
+				Controller: new(true),
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -653,7 +653,7 @@ func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
 					Kind:       testArchiveKind,
 					Name:       workspace.Name,
 					UID:        workspace.UID,
-					Controller: boolPointer(true),
+					Controller: new(true),
 				},
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
@@ -745,7 +745,7 @@ func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
 					Kind:       testArchiveKind,
 					Name:       workspace.Name,
 					UID:        workspace.UID,
-					Controller: boolPointer(true),
+					Controller: new(true),
 				},
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
@@ -874,7 +874,7 @@ func TestStorageArchiveSuspend(t *testing.T) {
 					Kind:       testArchiveKind,
 					Name:       workspace.Name,
 					UID:        workspace.UID,
-					Controller: boolPointer(true),
+					Controller: new(true),
 				},
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
@@ -1544,7 +1544,7 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 					Kind:       testArchiveKind,
 					Name:       workspace.Name,
 					UID:        workspace.UID,
-					Controller: boolPointer(true),
+					Controller: new(true),
 				},
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{

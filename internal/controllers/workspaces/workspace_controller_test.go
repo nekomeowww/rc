@@ -138,7 +138,7 @@ func TestWorkspaceRuntimeUsesDeferredWorktreeAndLifecycleActions(t *testing.T) {
 	}
 	home := &corev1.PersistentVolumeClaim{
 		Name: workspace.Name, Namespace: workspace.Namespace,
-		OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}},
+		OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
 		Status:          corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
@@ -646,7 +646,7 @@ func TestWorkspaceSuspendsAfterIdleTimeout(t *testing.T) {
 			Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, Reason: testWorkspaceReadyReason, LastTransitionTime: now,
 		}}},
 	}
-	home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
+	home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
 	process := &workspacesv1alpha1.WorkspaceExec{
 		Name: "codex-finished", Namespace: workspace.Namespace,
 		Spec:   workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{testTrueValue}},
@@ -699,7 +699,7 @@ func TestWorkspaceNeverMutatesUnownedRuntimePod(t *testing.T) {
 			}
 			home := &corev1.PersistentVolumeClaim{
 				Name: workspace.Name, Namespace: workspace.Namespace,
-				OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}},
+				OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
 				Status:          corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 			}
 			foreignPod := &corev1.Pod{
@@ -779,7 +779,7 @@ func TestWorkspaceSuspendsWithoutExecutions(t *testing.T) {
 			Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, Reason: testWorkspaceReadyReason, LastTransitionTime: now,
 		}}},
 	}
-	home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
+	home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, home).WithObjects(workspace, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 	// Lifecycle decisions run independently; the runtime reconciler applies
 	// the resulting desired state and confirms the compute has stopped.

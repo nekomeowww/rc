@@ -20,6 +20,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
 
 type warmClaimFixture struct {
@@ -273,7 +274,7 @@ func TestWarmPoolClaimRecovery(t *testing.T) {
 				verify.True(metav1.IsControlledBy(spare, f.pool))
 				verify.Equal(warmPoolStateAvailable, spare.Labels[warmPoolStateLabel])
 				verify.Equal(spareHome, podHomeClaimName(spare))
-				verify.True(podReady(spare))
+				verify.True(conditions.IsPodReady(spare))
 				verify.Nil(spare.DeletionTimestamp)
 
 				pvc := new(corev1.PersistentVolumeClaim)

@@ -695,7 +695,7 @@ func (r *WorkspaceReconciler) checkEnvironmentClaims(ctx context.Context, worksp
 
 		pending = true
 
-		reason, message, err := r.persistentVolumeClaimFailure(ctx, claim)
+		reason, message, err := persistentVolumeClaimFailure(ctx, r.Client, claim)
 		if err != nil {
 			return "", "", false, err
 		}

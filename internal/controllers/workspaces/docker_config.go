@@ -20,11 +20,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/labels"
+
+	"github.com/nekomeowww/rc/internal/managerconfig"
 )
 
 const (
 	// DefaultDockerDinDImage is the default Docker-in-Docker sidecar image.
-	DefaultDockerDinDImage = "docker:27-dind"
+	DefaultDockerDinDImage = managerconfig.DefaultDockerDinDImage
 	// DefaultDockerStorageSize is the default /var/lib/docker ephemeral size.
 	DefaultDockerStorageSize = "20Gi"
 	// DockerStorageVolumeModeFilesystem mounts ephemeral /var/lib/docker as a

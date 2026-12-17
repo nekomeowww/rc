@@ -17,7 +17,7 @@ leaderElect: true
 
 image:
   repository: 123456789012.dkr.ecr.us-west-2.amazonaws.com/rc/controller
-  tag: "0.55.0"  # x-release-please-version
+  tag: "0.56.0"  # x-release-please-version
 
 serviceAccount:
   create: true
@@ -65,9 +65,9 @@ managerConfig:
   required: true
   config:
     runtime:
-      runnerImage: 123456789012.dkr.ecr.us-west-2.amazonaws.com/rc/runner:0.55.0  # x-release-please-version
-      rcKubeImage: 123456789012.dkr.ecr.us-west-2.amazonaws.com/rc/rc-kube:0.55.0  # x-release-please-version
-      envToolsImage: 123456789012.dkr.ecr.us-west-2.amazonaws.com/rc/env-tools:0.55.0  # x-release-please-version
+      runnerImage: 123456789012.dkr.ecr.us-west-2.amazonaws.com/rc/runner:0.56.0  # x-release-please-version
+      rcKubeImage: 123456789012.dkr.ecr.us-west-2.amazonaws.com/rc/rc-kube:0.56.0  # x-release-please-version
+      envToolsImage: 123456789012.dkr.ecr.us-west-2.amazonaws.com/rc/env-tools:0.56.0  # x-release-please-version
       podLevelResources: true
     lifecycle:
       workspaceStartTimeout: 1h
@@ -88,7 +88,7 @@ managerConfig:
       accessRoleARN: arn:aws:iam::123456789012:role/rc-workspace-archive-access
       afterSuspended: 24h
       sessionDuration: 1h
-      blockArchiveImage: 123456789012.dkr.ecr.us-west-2.amazonaws.com/rc/block-archive:0.55.0  # x-release-please-version
+      blockArchiveImage: 123456789012.dkr.ecr.us-west-2.amazonaws.com/rc/block-archive:0.56.0  # x-release-please-version
       restoreParallel: 16
       restoreMode: pod
       kopia:

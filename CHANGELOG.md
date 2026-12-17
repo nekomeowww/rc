@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.56.0](https://github.com/nekomeowww/rc/compare/v0.55.0...v0.56.0) (2026-12-17)
+
+
+### Features
+
+* **api:** add RuntimeDefinition CRD, Workspace DRA GPU fields, and RBAC ([#494](https://github.com/nekomeowww/rc/issues/494)) ([465acf8](https://github.com/nekomeowww/rc/commit/465acf8636cb9b86dbb7f882e21df542cb9e836a))
+* **apis,devicedef:** add pkg/k8s/devicedef and DeviceDefinition, Device, DeviceWarmPool CRDs ([#490](https://github.com/nekomeowww/rc/issues/490)) ([ed54723](https://github.com/nekomeowww/rc/commit/ed547234994affda28ecb33bb48d3126e0507c4b))
+* **apis:** add datad device v1alpha1 lifecycle and hardware protobufs and Go SDK ([#496](https://github.com/nekomeowww/rc/issues/496)) ([989e953](https://github.com/nekomeowww/rc/commit/989e953aa9749e7c8f45207e23a6d84058f17226))
+* **controllers:** add DeviceDefinition, Device, and DeviceWarmPool controllers and RBAC ([#498](https://github.com/nekomeowww/rc/issues/498)) ([834053f](https://github.com/nekomeowww/rc/commit/834053ffcc75b0e3c23cd57cbe4eb8d508a9b709))
+* **devices:** add rc-kube lifecycle/hardware gRPC server and rcctl devices CLI ([#499](https://github.com/nekomeowww/rc/issues/499)) ([49e6d2b](https://github.com/nekomeowww/rc/commit/49e6d2b1938c759121013983fdada4bf46b9405d))
+* **k8s:** add runtimedef and resourceclaim packages and preserve podresize claims ([#483](https://github.com/nekomeowww/rc/issues/483)) ([297102c](https://github.com/nekomeowww/rc/commit/297102c90d81f5ddecf30a796a5c66c0a1f0ad65))
+* **workspaces:** add DRA GPU reconciler, CNCF CDI DinD generator, and KWOK E2E ([#486](https://github.com/nekomeowww/rc/issues/486)) ([a9857a3](https://github.com/nekomeowww/rc/commit/a9857a3eed6c669a4e3f7af398025d0b373e9dd3))
+* **workspaces:** watch RuntimeDefinition CRD, add Sysbox DinD and WarmPool parity ([#485](https://github.com/nekomeowww/rc/issues/485)) ([017ee71](https://github.com/nekomeowww/rc/commit/017ee71594c36414d16e22ef45e2089508ed16bb))
+
+
+### Bug Fixes
+
+* **deps:** update go patch dependencies ([#508](https://github.com/nekomeowww/rc/issues/508)) ([972aa25](https://github.com/nekomeowww/rc/commit/972aa257da2af68c98b7b41995a137d65f83532d))
+* **deps:** update kubernetes dependencies to v0.38.0 ([#509](https://github.com/nekomeowww/rc/issues/509)) ([068eb7f](https://github.com/nekomeowww/rc/commit/068eb7ff398a1a9d7a0e42cfca3033a0c6c180ed))
+* **deps:** update module github.com/onsi/gomega to v1.46.0 ([#510](https://github.com/nekomeowww/rc/issues/510)) ([4d898d9](https://github.com/nekomeowww/rc/commit/4d898d978dd284e76f78016e40fb85df72024c57))
+* **helm:** register HTTP chart repositories before dependency build ([#502](https://github.com/nekomeowww/rc/issues/502)) ([9fca7d0](https://github.com/nekomeowww/rc/commit/9fca7d034006c0bf43e35726518049cd53897de0))
+
 ## [0.55.0](https://github.com/nekomeowww/rc/compare/v0.54.0...v0.55.0) (2026-12-17)
 
 

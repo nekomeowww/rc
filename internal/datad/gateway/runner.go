@@ -210,7 +210,7 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 	}
 
 	bandwidthLimitBPS := int64(opts.http.bandwidthLimitMBPS * 1024 * 1024)
-	gw := NewServer(resolver, spiffeSource, buildHTTPServerOptions(
+	httpServerOpts := append(buildHTTPServerOptions(
 		opts.ssh.waitReadyTimeout,
 		httpAuth,
 		opts.http.corsAllowedOrigins,
@@ -218,7 +218,8 @@ func runGateway(opts runnerOptions, zapOpts zap.Options, scheme *runtime.Scheme)
 		opts.http.ipRateLimitBurst,
 		bandwidthLimitBPS,
 		gwMetrics,
-	)...)
+	), WithDeviceResolver(NewKubernetesDeviceResolver(kubeClient)))
+	gw := NewServer(resolver, spiffeSource, httpServerOpts...)
 
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)

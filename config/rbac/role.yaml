@@ -105,6 +105,36 @@ rules:
   - update
   - watch
 - apiGroups:
+  - devices.rc.ayaka.io
+  resources:
+  - devicedefinitions
+  - devices
+  - devicewarmpools
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - devices.rc.ayaka.io
+  resources:
+  - devicedefinitions/status
+  - devices/status
+  - devicewarmpools/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - devices.rc.ayaka.io
+  resources:
+  - devices/finalizers
+  verbs:
+  - update
+- apiGroups:
   - networking.k8s.io
   resources:
   - networkpolicies

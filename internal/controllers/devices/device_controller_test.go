@@ -1,0 +1,330 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package devices_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+
+	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
+	"github.com/nekomeowww/rc/pkg/deviceproto"
+)
+
+const (
+	testNamespace       = "default"
+	testWorkspaceName   = "dev-ws"
+	testDevicePrimary   = "duo-1"
+	testDeviceIdle      = "duo-idle"
+	testDeviceStreaming = "duo-streaming"
+	testRCKubeImage     = "example.com/rc-kube:latest"
+)
+
+type fakeActivityChecker struct {
+	resp *deviceproto.ActivityResponse
+	err  error
+}
+
+func (f fakeActivityChecker) FetchActivity(_ context.Context, _ string, _ int32, _ string) (*deviceproto.ActivityResponse, error) {
+	return f.resp, f.err
+}
+
+func sampleDefinition() *devicesv1alpha1.DeviceDefinition {
+	sc := "local-nvme"
+	gpuMem := resource.MustParse("3Gi")
+	storageSize := resource.MustParse("8Gi")
+	idle := metav1.Duration{Duration: 15 * time.Minute}
+
+	return &devicesv1alpha1.DeviceDefinition{
+		Name: "iphone-duo-ios-27-2",
+		Spec: devicesv1alpha1.DeviceDefinitionSpec{
+			Platform:    devicesv1alpha1.DevicePlatformAppleiOS,
+			Driver:      devicesv1alpha1.DeviceDriverEmulatorx86Sim,
+			DisplayName: "iPhone Duo (iOS 27.2)",
+			Model:       "iphone-duo",
+			OS: devicesv1alpha1.DeviceOSInfo{
+				Name:         "iOS",
+				Version:      "27.2",
+				Build:        "24B91016s",
+				Architecture: "arm64",
+			},
+			Image: "example.com/rc-x86sim:0.13.1",
+			Assets: []devicesv1alpha1.DeviceImageAsset{
+				{
+					Name:       "applesim",
+					Kind:       devicesv1alpha1.DeviceAssetKindSimulatorParts,
+					Image:      "example.com/apple/applesim:27.3",
+					MountPath:  "/mnt/applesim",
+					TargetPath: "/root/.local/share/x86sim/applesim",
+				},
+			},
+			FormFactor: devicesv1alpha1.DeviceFormFactor{
+				Category:             devicesv1alpha1.DeviceFormCategoryFoldablePhone,
+				ScreenWidth:          1398,
+				ScreenHeight:         2034,
+				UnfoldedScreenWidth:  2853,
+				UnfoldedScreenHeight: 2007,
+				Foldable:             true,
+				Buttons: []devicesv1alpha1.DeviceHardwareButton{
+					devicesv1alpha1.DeviceButtonSide,
+					devicesv1alpha1.DeviceButtonVolUp,
+					devicesv1alpha1.DeviceButtonVolDown,
+					devicesv1alpha1.DeviceButtonAction,
+				},
+			},
+			Defaults: devicesv1alpha1.DeviceRuntimeDefaults{
+				StorageSize:      &storageSize,
+				StorageClassName: &sc,
+				GPU: &devicesv1alpha1.DeviceGPU{
+					Count:  1,
+					Memory: &gpuMem,
+				},
+				Fidelity:    devicesv1alpha1.DeviceFidelityFast,
+				IdleTimeout: &idle,
+			},
+		},
+	}
+}
+
+func TestDeviceReconciler(t *testing.T) {
+	t.Parallel()
+
+	t.Run("creates PVC, token Secret, zero-kubeconfig Service, and ImageVolume Pod", func(t *testing.T) {
+		t.Parallel()
+
+		def := sampleDefinition()
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      testWorkspaceName,
+			Namespace: testNamespace,
+		}
+		dev := &devicesv1alpha1.Device{
+			Name:       testDevicePrimary,
+			Namespace:  testNamespace,
+			Generation: 1,
+			Spec: devicesv1alpha1.DeviceSpec{
+				DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{
+					Name: def.Name,
+				},
+				Attachments: []devicesv1alpha1.DeviceWorkspaceAttachment{
+					{
+						WorkspaceName: testWorkspaceName,
+						Alias:         "primary-duo",
+					},
+				},
+			},
+		}
+
+		c := k8stest.NewFakeClient(t, def, ws, dev)
+		reconciler := &devicescontroller.DeviceReconciler{
+			Client:      c,
+			Scheme:      k8stest.NewScheme(t),
+			RCKubeImage: testRCKubeImage,
+		}
+
+		_, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+			Namespace: testNamespace,
+			Name:      testDevicePrimary,
+		})
+		require.NoError(t, err)
+
+		var gotPod corev1.Pod
+		require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: testDevicePrimary}, &gotPod))
+		require.NotNil(t, gotPod.Spec.SecurityContext)
+		assert.True(t, *gotPod.Spec.SecurityContext.RunAsNonRoot)
+		assert.Equal(t, int64(1000), *gotPod.Spec.SecurityContext.RunAsUser)
+
+		var foundImageVol bool
+
+		for _, v := range gotPod.Spec.Volumes {
+			if v.Name == "asset-applesim" && v.Image != nil {
+				foundImageVol = true
+
+				assert.Equal(t, "example.com/apple/applesim:27.3", v.Image.Reference)
+			}
+		}
+
+		assert.True(t, foundImageVol, "expected ImageVolume for applesim asset")
+
+		gpuQty := gotPod.Spec.Containers[0].Resources.Limits["nvidia.com/gpu"]
+		assert.Equal(t, int64(1), gpuQty.Value())
+
+		var gotPVC corev1.PersistentVolumeClaim
+		require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: "device-duo-1-state"}, &gotPVC))
+
+		var gotSecret corev1.Secret
+		require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: "duo-1-device-token"}, &gotSecret))
+		assert.NotEmpty(t, gotSecret.Data[deviceproto.AccessTokenSecretKey])
+
+		var gotSvc corev1.Service
+		require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: "device-duo-1"}, &gotSvc))
+		assert.Len(t, gotSvc.Spec.Ports, 2)
+
+		var updated devicesv1alpha1.Device
+		require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: testDevicePrimary}, &updated))
+		assert.Equal(t, []string{testWorkspaceName}, updated.Status.AttachedWorkspaces)
+		assert.Equal(t, "device-duo-1", updated.Status.ServiceName)
+		assert.Equal(t, "http://device-duo-1.default.svc.cluster.local:44773", updated.Status.ControlEndpoint)
+		assert.Equal(t, "http://device-duo-1.default.svc.cluster.local:7380", updated.Status.StreamEndpoint)
+	})
+
+	t.Run("suspends device when idle beyond timeout with no active streams", func(t *testing.T) {
+		t.Parallel()
+
+		now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+		stale := metav1.NewTime(now.Add(-20 * time.Minute))
+
+		def := sampleDefinition()
+		dev := &devicesv1alpha1.Device{
+			Name:       testDeviceIdle,
+			Namespace:  testNamespace,
+			Generation: 1,
+			Spec: devicesv1alpha1.DeviceSpec{
+				DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{
+					Name: def.Name,
+				},
+			},
+			Status: devicesv1alpha1.DeviceStatus{
+				LastActivityTime: &stale,
+				RunningSince:     &stale,
+			},
+		}
+		pod := &corev1.Pod{
+			Name:      testDeviceIdle,
+			Namespace: testNamespace,
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				PodIP: "10.0.0.10",
+				Conditions: []corev1.PodCondition{
+					{
+						Type:   corev1.PodReady,
+						Status: corev1.ConditionTrue,
+					},
+				},
+			},
+		}
+		pvc := &corev1.PersistentVolumeClaim{
+			Name:      "device-duo-idle-state",
+			Namespace: testNamespace,
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+			},
+		}
+
+		c := k8stest.NewFakeClient(t, def, dev, pod, pvc)
+		reconciler := &devicescontroller.DeviceReconciler{
+			Client: c,
+			Scheme: k8stest.NewScheme(t),
+			Clock:  func() time.Time { return now },
+			Activity: fakeActivityChecker{
+				resp: &deviceproto.ActivityResponse{
+					LastActivity:  &stale.Time,
+					ActiveStreams: 0,
+				},
+			},
+		}
+
+		res, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+			Namespace: testNamespace,
+			Name:      testDeviceIdle,
+		})
+		require.NoError(t, err)
+		assert.Positive(t, res.RequeueAfter)
+
+		var updated devicesv1alpha1.Device
+		require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: testDeviceIdle}, &updated))
+		assert.Equal(t, devicesv1alpha1.DeviceDesiredStateSuspended, updated.Spec.DesiredState)
+	})
+
+	t.Run("keeps device alive when display stream viewer is active", func(t *testing.T) {
+		t.Parallel()
+
+		now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+		stale := metav1.NewTime(now.Add(-20 * time.Minute))
+
+		def := sampleDefinition()
+		dev := &devicesv1alpha1.Device{
+			Name:       testDeviceStreaming,
+			Namespace:  testNamespace,
+			Generation: 1,
+			Spec: devicesv1alpha1.DeviceSpec{
+				DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{
+					Name: def.Name,
+				},
+			},
+			Status: devicesv1alpha1.DeviceStatus{
+				LastActivityTime: &stale,
+				RunningSince:     &stale,
+			},
+		}
+		pod := &corev1.Pod{
+			Name:      testDeviceStreaming,
+			Namespace: testNamespace,
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				PodIP: "10.0.0.11",
+				Conditions: []corev1.PodCondition{
+					{
+						Type:   corev1.PodReady,
+						Status: corev1.ConditionTrue,
+					},
+				},
+			},
+		}
+		pvc := &corev1.PersistentVolumeClaim{
+			Name:      "device-duo-streaming-state",
+			Namespace: testNamespace,
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+			},
+		}
+
+		c := k8stest.NewFakeClient(t, def, dev, pod, pvc)
+		reconciler := &devicescontroller.DeviceReconciler{
+			Client: c,
+			Scheme: k8stest.NewScheme(t),
+			Clock:  func() time.Time { return now },
+			Activity: fakeActivityChecker{
+				resp: &deviceproto.ActivityResponse{
+					LastActivity:  &stale.Time,
+					ActiveStreams: 1,
+				},
+			},
+		}
+
+		_, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+			Namespace: testNamespace,
+			Name:      testDeviceStreaming,
+		})
+		require.NoError(t, err)
+
+		var updated devicesv1alpha1.Device
+		require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: testDeviceStreaming}, &updated))
+		assert.NotEqual(t, devicesv1alpha1.DeviceDesiredStateSuspended, updated.Spec.DesiredState)
+		assert.Equal(t, int32(1), updated.Status.ActiveStreams)
+	})
+}

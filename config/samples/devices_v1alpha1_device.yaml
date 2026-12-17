@@ -1,0 +1,17 @@
+apiVersion: devices.rc.ayaka.io/v1alpha1
+kind: Device
+metadata:
+  name: duo-demo
+spec:
+  definitionRef:
+    name: iphone-duo-ios-27-2
+  desiredState: Running
+  fidelity: Fast
+  idleTimeout: 30m
+  stream:
+    enabled: true
+    transport: Auto
+    port: 7380
+  attachments:
+    - workspaceName: dev-workspace
+      alias: primary-duo

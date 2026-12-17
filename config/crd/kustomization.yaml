@@ -14,6 +14,9 @@ resources:
 - bases/repositories.rc.ayaka.io_repositorysyncs.yaml
 - bases/workspaces.rc.ayaka.io_actors.yaml
 - bases/workspaces.rc.ayaka.io_workspacewarmpools.yaml
+- bases/devices.rc.ayaka.io_devicedefinitions.yaml
+- bases/devices.rc.ayaka.io_devices.yaml
+- bases/devices.rc.ayaka.io_devicewarmpools.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

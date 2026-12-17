@@ -83,6 +83,7 @@ type Resolver interface {
 // Server routes external Data Plane requests to Workspace runtime Pods.
 type Server struct {
 	resolver           Resolver
+	deviceResolver     DeviceResolver
 	spiffeSource       providerspiffe.X509Source
 	spiffeTransport    http.RoundTripper
 	insecureTransport  http.RoundTripper
@@ -232,6 +233,12 @@ func NewServer(resolver Resolver, spiffeSource providerspiffe.X509Source, opts .
 	ws.Any("/envd", srv.proxyHandler(protocolEnvd))
 	ws.Any("/envd/*", srv.proxyHandler(protocolEnvd))
 	ws.Any("/*", srv.proxyHandler(protocolEnvd))
+
+	dev := elem.Group("/namespaces/:namespace/devices/:name")
+	dev.Any("/control", srv.deviceProxyHandler("control"))
+	dev.Any("/control/*", srv.deviceProxyHandler("control"))
+	dev.Any("/stream", srv.deviceProxyHandler("stream"))
+	dev.Any("/stream/*", srv.deviceProxyHandler("stream"))
 
 	if srv.hostResolver != nil || srv.httpAuth != nil {
 		elem.Any("/*", srv.hostProxyHandler())

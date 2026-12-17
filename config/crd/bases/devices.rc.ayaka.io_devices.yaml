@@ -1,0 +1,510 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: devices.devices.rc.ayaka.io
+spec:
+  group: devices.rc.ayaka.io
+  names:
+    kind: Device
+    listKind: DeviceList
+    plural: devices
+    shortNames:
+    - dev
+    - devs
+    singular: device
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.platform
+      name: Platform
+      type: string
+    - jsonPath: .status.driver
+      name: Driver
+      type: string
+    - jsonPath: .spec.definitionRef.name
+      name: Definition
+      type: string
+    - jsonPath: .status.runtimePodName
+      name: Pod
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Device represents a managed virtual or physical device instance
+          backed by a DeviceDefinition.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: DeviceSpec defines the desired state of a managed virtual
+              or physical Device.
+            properties:
+              attachments:
+                description: Attachments dynamically links this Device to one or more
+                  same-namespace Workspaces.
+                items:
+                  description: DeviceWorkspaceAttachment binds a Device to a same-namespace
+                    Workspace for bidirectional discovery and interaction.
+                  properties:
+                    alias:
+                      description: Alias is an optional human-friendly handle exposed
+                        inside the Workspace.
+                      type: string
+                    workspaceName:
+                      description: WorkspaceName is the metadata.name of a Workspace
+                        in the same namespace.
+                      minLength: 1
+                      type: string
+                  required:
+                  - workspaceName
+                  type: object
+                type: array
+              definitionRef:
+                description: DefinitionRef selects the DeviceDefinition blueprint
+                  for this Device.
+                properties:
+                  name:
+                    description: Name is the metadata.name of the target DeviceDefinition.
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              desiredState:
+                default: Running
+                description: DesiredState controls whether the Device Pod is Running
+                  or Suspended.
+                enum:
+                - Running
+                - Paused
+                - Suspended
+                type: string
+              fidelity:
+                description: Fidelity optionally overrides rendering quality (Fast
+                  or High).
+                enum:
+                - Fast
+                - High
+                type: string
+              gpu:
+                description: GPU optionally overrides GPU acceleration settings.
+                properties:
+                  cores:
+                    description: Cores is the optional percentage of GPU compute cores
+                      (1-100).
+                    format: int32
+                    maximum: 100
+                    minimum: 1
+                    type: integer
+                  count:
+                    description: Count is the number of GPUs requested.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  memory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Memory is the per-GPU device memory limit (for example
+                      "3Gi").
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  resourceClaimTemplateName:
+                    description: |-
+                      ResourceClaimTemplateName optionally references a Kubernetes DRA ResourceClaimTemplate
+                      in the Device's namespace instead of extended GPU resources.
+                    type: string
+                type: object
+              idleTimeout:
+                description: |-
+                  IdleTimeout suspends the Device after this duration with no API or stream activity.
+                  Zero disables automatic idle suspension.
+                type: string
+              image:
+                description: Image optionally overrides the runtime container image
+                  from DeviceDefinition.
+                type: string
+              imagePullSecrets:
+                description: ImagePullSecrets lists Secrets used to pull runtime and
+                  ImageVolume assets.
+                items:
+                  description: |-
+                    LocalObjectReference contains enough information to let you locate the
+                    referenced object inside the same namespace.
+                  properties:
+                    name:
+                      default: ""
+                      description: |-
+                        Name of the referent.
+                        This field is effectively required, but due to backwards compatibility is
+                        allowed to be empty. Instances of this type with an empty value here are
+                        almost certainly wrong.
+                        More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                      type: string
+                  type: object
+                  x-kubernetes-map-type: atomic
+                type: array
+              maxRunDuration:
+                description: MaxRunDuration suspends the Device this long after starting,
+                  even while active.
+                type: string
+              nodeSelector:
+                additionalProperties:
+                  type: string
+                description: NodeSelector merges with DeviceDefinition nodeSelector
+                  entries.
+                type: object
+              resources:
+                description: Resources optionally overrides CPU, memory, and extended
+                  resources.
+                properties:
+                  claims:
+                    description: |-
+                      Claims lists the names of resources, defined in spec.resourceClaims,
+                      that are used by this container.
+
+                      This field depends on the
+                      DynamicResourceAllocation feature gate.
+
+                      This field is immutable. It can only be set for containers.
+                    items:
+                      description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                      properties:
+                        name:
+                          description: |-
+                            Name must match the name of one entry in pod.spec.resourceClaims of
+                            the Pod where this field is used. It makes that resource available
+                            inside a container.
+                          type: string
+                        request:
+                          description: |-
+                            Request is the name chosen for a request in the referenced claim.
+                            If empty, everything from the claim is made available, otherwise
+                            only the result of this request.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  limits:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Limits describes the maximum amount of compute resources allowed.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                  requests:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Requests describes the minimum amount of compute resources required.
+                      If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                      otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                type: object
+              serviceAccountName:
+                description: ServiceAccountName selects the ServiceAccount for the
+                  runtime Pod.
+                type: string
+              storage:
+                description: Storage configures the per-Device writable state PVC.
+                properties:
+                  size:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Size overrides the default writable state PVC capacity.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  storageClassName:
+                    description: StorageClassName overrides the StorageClass used
+                      for the writable state PVC.
+                    type: string
+                  volumeMode:
+                    description: VolumeMode selects Filesystem or Block for the writable
+                      state PVC.
+                    type: string
+                type: object
+              stream:
+                description: Stream configures live display streaming.
+                properties:
+                  enabled:
+                    description: Enabled controls whether the streaming server is
+                      started inside the Device Pod.
+                    type: boolean
+                  port:
+                    description: Port is the container port used by the streaming
+                      server (defaults to 7380).
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                  transport:
+                    default: Auto
+                    description: Transport selects Auto, WebRTC, or WebCodecs streaming.
+                    enum:
+                    - Auto
+                    - WebRTC
+                    - WebCodecs
+                    type: string
+                type: object
+              tolerations:
+                description: Tolerations appends to DeviceDefinition tolerations.
+                items:
+                  description: |-
+                    The pod this Toleration is attached to tolerates any taint that matches
+                    the triple <key,value,effect> using the matching operator <operator>.
+                  properties:
+                    effect:
+                      description: |-
+                        Effect indicates the taint effect to match. Empty means match all taint effects.
+                        When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                      type: string
+                    key:
+                      description: |-
+                        Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                        If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                      type: string
+                    operator:
+                      description: |-
+                        Operator represents a key's relationship to the value.
+                        Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                        Exists is equivalent to wildcard for value, so that a pod can
+                        tolerate all taints of a particular category.
+                        Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                      type: string
+                    tolerationSeconds:
+                      description: |-
+                        TolerationSeconds represents the period of time the toleration (which must be
+                        of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                        it is not set, which means tolerate the taint forever (do not evict). Zero and
+                        negative values will be treated as 0 (evict immediately) by the system.
+                      format: int64
+                      type: integer
+                    value:
+                      description: |-
+                        Value is the taint value the toleration matches to.
+                        If the operator is Exists, the value should be empty, otherwise just a regular string.
+                      type: string
+                  type: object
+                type: array
+              warmPoolName:
+                description: |-
+                  WarmPoolName optionally names a same-namespace DeviceWarmPool to claim
+                  a pre-booted, paused Device Pod from for sub-second startup.
+                type: string
+            required:
+            - definitionRef
+            type: object
+          status:
+            description: DeviceStatus reports the observed state of a Device.
+            properties:
+              accessTokenSecretName:
+                description: AccessTokenSecretName is the Secret storing the bearer
+                  token for device API/stream access.
+                type: string
+              activeStreams:
+                description: ActiveStreams reports the number of currently connected
+                  display stream viewers.
+                format: int32
+                type: integer
+              attachedWorkspaces:
+                description: AttachedWorkspaces lists the currently verified attached
+                  Workspace names.
+                items:
+                  type: string
+                type: array
+              conditions:
+                description: Conditions tracks fine-grained progress for CLI spinners
+                  and controllers.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              controlEndpoint:
+                description: ControlEndpoint is the in-cluster HTTP URL for the Device
+                  control API (zero-kubeconfig access).
+                type: string
+              controlPort:
+                description: ControlPort is the in-Pod rc-kube device control HTTP
+                  port.
+                format: int32
+                type: integer
+              driver:
+                description: Driver mirrors the resolved DeviceDefinition driver.
+                enum:
+                - Emulatorx86Sim
+                - EmulatorCuttlefish
+                - EmulatorAndroid
+                - PeachSim
+                - HardwareBridge
+                type: string
+              lastActivityTime:
+                description: LastActivityTime records the last observed control API
+                  or stream activity.
+                format: date-time
+                type: string
+              lastStreamActivityTime:
+                description: LastStreamActivityTime records the last observed viewer/input
+                  stream activity.
+                format: date-time
+                type: string
+              model:
+                description: Model mirrors the resolved DeviceDefinition model.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the most recent generation observed
+                  by the controller.
+                format: int64
+                type: integer
+              phase:
+                description: Phase summarizes the lifecycle stage of the Device.
+                enum:
+                - Pending
+                - Provisioning
+                - Booting
+                - Running
+                - Paused
+                - Suspending
+                - Suspended
+                - Failed
+                type: string
+              platform:
+                description: Platform mirrors the resolved DeviceDefinition platform.
+                enum:
+                - AppleiOS
+                - Android
+                - Linux
+                - Custom
+                type: string
+              runningSince:
+                description: RunningSince records when the current runtime session
+                  entered Running.
+                format: date-time
+                type: string
+              runtimePodIP:
+                description: RuntimePodIP is the Pod IP of the active runtime Pod.
+                type: string
+              runtimePodName:
+                description: RuntimePodName is the active runtime Pod name when Running
+                  or Booting.
+                type: string
+              serviceName:
+                description: ServiceName is the ClusterIP Service exposing control
+                  and stream ports without requiring kubeconfig.
+                type: string
+              stateVolumeClaimName:
+                description: StateVolumeClaimName is the PVC holding writable per-device
+                  state.
+                type: string
+              streamEndpoint:
+                description: StreamEndpoint is the in-cluster HTTP URL for the Device
+                  display stream.
+                type: string
+              streamPort:
+                description: StreamPort is the in-Pod live display streaming port.
+                format: int32
+                type: integer
+              suspendedAt:
+                description: SuspendedAt records when the Device was last suspended.
+                format: date-time
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

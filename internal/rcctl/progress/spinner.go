@@ -63,6 +63,15 @@ func (indicator *Indicator) Stop() {
 	indicator.spinner.Stop()
 }
 
+// Update replaces the spinner status suffix while it is running.
+func (indicator *Indicator) Update(message string) {
+	if indicator == nil || indicator.spinner == nil {
+		return
+	}
+
+	indicator.spinner.Suffix = " " + message
+}
+
 // Warn prints message on a line of its own and keeps the spinner, if any,
 // running below it.
 func (indicator *Indicator) Warn(message string) {

@@ -26,17 +26,20 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 )
 
 // clusterScopedKinds lists the cluster-scoped kinds of the groups in the
-// rcctl scheme. Every other kind there, including every rc CRD, is namespaced.
+// rcctl scheme. Every other kind there is namespaced.
 var clusterScopedKinds = map[schema.GroupKind]struct{}{
-	{Group: corev1.GroupName, Kind: "ComponentStatus"}:    {},
-	{Group: corev1.GroupName, Kind: "Namespace"}:          {},
-	{Group: corev1.GroupName, Kind: "Node"}:               {},
-	{Group: corev1.GroupName, Kind: "PersistentVolume"}:   {},
-	{Group: rbacv1.GroupName, Kind: "ClusterRole"}:        {},
-	{Group: rbacv1.GroupName, Kind: "ClusterRoleBinding"}: {},
+	{Group: corev1.GroupName, Kind: "ComponentStatus"}:                    {},
+	{Group: corev1.GroupName, Kind: "Namespace"}:                          {},
+	{Group: corev1.GroupName, Kind: "Node"}:                               {},
+	{Group: corev1.GroupName, Kind: "PersistentVolume"}:                   {},
+	{Group: rbacv1.GroupName, Kind: "ClusterRole"}:                        {},
+	{Group: rbacv1.GroupName, Kind: "ClusterRoleBinding"}:                 {},
+	{Group: devicesv1alpha1.GroupVersion.Group, Kind: "DeviceDefinition"}: {},
 }
 
 // irregularResources names the resources whose plural the regular English

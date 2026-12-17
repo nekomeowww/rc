@@ -1,0 +1,109 @@
+syntax = "proto3";
+
+package datad.device.v1alpha1;
+
+import "google/protobuf/duration.proto";
+
+// HardwareButton identifies a physical chassis/bezel button on a Device.
+enum HardwareButton {
+  HARDWARE_BUTTON_UNSPECIFIED = 0;
+  HARDWARE_BUTTON_SIDE = 1;
+  HARDWARE_BUTTON_LOCK = 2;
+  HARDWARE_BUTTON_HOME = 3;
+  HARDWARE_BUTTON_VOLUME_UP = 4;
+  HARDWARE_BUTTON_VOLUME_DOWN = 5;
+  HARDWARE_BUTTON_ACTION = 6;
+  HARDWARE_BUTTON_MUTE = 7;
+  HARDWARE_BUTTON_BACK = 8;
+}
+
+// Orientation identifies the physical rotation of a Device chassis.
+enum Orientation {
+  ORIENTATION_UNSPECIFIED = 0;
+  ORIENTATION_PORTRAIT = 1;
+  ORIENTATION_LANDSCAPE_LEFT = 2;
+  ORIENTATION_LANDSCAPE_RIGHT = 3;
+  ORIENTATION_PORTRAIT_UPSIDE_DOWN = 4;
+}
+
+// FoldPosture selects a high-level posture for foldable devices.
+enum FoldPosture {
+  FOLD_POSTURE_UNSPECIFIED = 0;
+  FOLD_POSTURE_FOLDED = 1;
+  FOLD_POSTURE_UNFOLDED = 2;
+}
+
+// GetHardwareInfoRequest requests static form-factor metadata and live chassis state.
+message GetHardwareInfoRequest {}
+
+// GetHardwareInfoResponse describes physical chassis capabilities and current posture.
+message GetHardwareInfoResponse {
+  // model is the driver-specific device model identifier.
+  string model = 1;
+  // foldable reports whether the device supports fold/unfold posture changes.
+  bool foldable = 2;
+  // hinge_min_angle is the minimum supported hinge angle in degrees.
+  int32 hinge_min_angle = 3;
+  // hinge_max_angle is the maximum supported hinge angle in degrees.
+  int32 hinge_max_angle = 4;
+  // current_hinge_angle is the active hinge angle in degrees for foldable devices.
+  int32 current_hinge_angle = 5;
+  // posture is the current fold posture when foldable is true.
+  FoldPosture posture = 6;
+  // orientation is the current physical orientation.
+  Orientation orientation = 7;
+  // supported_buttons lists physical hardware buttons supported by this device.
+  repeated HardwareButton supported_buttons = 8;
+}
+
+// PressButtonRequest triggers a physical hardware button press.
+message PressButtonRequest {
+  // button identifies which physical button to press.
+  HardwareButton button = 1;
+  // hold_duration optionally holds the button down before releasing (for example
+  // long-press power menu or Siri/assistant trigger). Zero performs a short click.
+  google.protobuf.Duration hold_duration = 2;
+}
+
+// PressButtonResponse acknowledges that the hardware button press was delivered.
+message PressButtonResponse {}
+
+// SetFoldStateRequest adjusts foldable posture or hinge angle.
+message SetFoldStateRequest {
+  // posture selects folded or unfolded posture when hinge_angle is unset.
+  FoldPosture posture = 1;
+  // hinge_angle optionally sets an explicit hinge angle in degrees.
+  optional int32 hinge_angle = 2;
+}
+
+// SetFoldStateResponse reports the resulting posture and hinge angle.
+message SetFoldStateResponse {
+  FoldPosture posture = 1;
+  int32 current_hinge_angle = 2;
+}
+
+// SetOrientationRequest rotates the physical device chassis.
+message SetOrientationRequest {
+  Orientation orientation = 1;
+}
+
+// SetOrientationResponse reports the resulting physical orientation.
+message SetOrientationResponse {
+  Orientation orientation = 1;
+}
+
+// DeviceHardwareService exposes physical chassis and bezel-level hardware
+// controls (power/volume/side buttons, foldable hinge, orientation) analogous
+// to IPMI/Redfish for a virtual device. It explicitly excludes guest UI
+// automation (tap, swipe, type, accessibility trees). Unsupported operations on
+// a given device MUST return gRPC UNIMPLEMENTED.
+service DeviceHardwareService {
+  // GetHardwareInfo returns static form-factor capabilities and live chassis state.
+  rpc GetHardwareInfo(GetHardwareInfoRequest) returns (GetHardwareInfoResponse);
+  // PressButton triggers a physical hardware button press.
+  rpc PressButton(PressButtonRequest) returns (PressButtonResponse);
+  // SetFoldState adjusts foldable posture or hinge angle.
+  rpc SetFoldState(SetFoldStateRequest) returns (SetFoldStateResponse);
+  // SetOrientation rotates the physical device orientation.
+  rpc SetOrientation(SetOrientationRequest) returns (SetOrientationResponse);
+}

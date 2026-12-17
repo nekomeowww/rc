@@ -1,0 +1,102 @@
+syntax = "proto3";
+
+package datad.device.v1alpha1;
+
+import "google/protobuf/timestamp.proto";
+
+// GuestState summarizes the live execution state of the guest emulator or VM
+// running inside a Device Pod.
+enum GuestState {
+  GUEST_STATE_UNSPECIFIED = 0;
+  GUEST_STATE_STOPPED = 1;
+  GUEST_STATE_BOOTING = 2;
+  GUEST_STATE_RUNNING = 3;
+  GUEST_STATE_PAUSED = 4;
+  GUEST_STATE_STOPPING = 5;
+  GUEST_STATE_FAILED = 6;
+}
+
+// GetStatusRequest requests the current guest state and activity timestamps.
+message GetStatusRequest {}
+
+// GetStatusResponse reports live guest state and endpoint/stream activity so
+// rc-manager can track readiness and enforce spec.idleTimeout.
+message GetStatusResponse {
+  // state is the observed guest execution state inside the Pod.
+  GuestState state = 1;
+  // message optionally explains the current state (for example a boot error).
+  string message = 2;
+  // last_activity_time is the most recent observed endpoint or stream activity.
+  google.protobuf.Timestamp last_activity_time = 3;
+  // last_stream_activity_time is the most recent observed display stream activity.
+  google.protobuf.Timestamp last_stream_activity_time = 4;
+  // active_streams reports the number of currently connected display stream clients.
+  int32 active_streams = 5;
+}
+
+// StartRequest starts the guest emulator/VM inside an already-scheduled Pod.
+message StartRequest {}
+
+// StartResponse reports the resulting guest state after Start is accepted.
+message StartResponse {
+  GuestState state = 1;
+}
+
+// StopRequest gracefully shuts down the guest and flushes writable state to the
+// PVC before rc-manager terminates the Pod on transition to Suspended.
+message StopRequest {
+  // force bypasses graceful guest shutdown when true.
+  bool force = 1;
+}
+
+// StopResponse reports the resulting guest state after Stop completes.
+message StopResponse {
+  GuestState state = 1;
+}
+
+// RebootRequest restarts the guest OS in place without recreating the Pod.
+message RebootRequest {
+  // force performs an immediate hard reset when true.
+  bool force = 1;
+}
+
+// RebootResponse reports the resulting guest state after Reboot is accepted.
+message RebootResponse {
+  GuestState state = 1;
+}
+
+// PauseRequest freezes guest processes at ~0% CPU while retaining memory/page
+// cache for sub-second resume.
+message PauseRequest {}
+
+// PauseResponse reports the resulting guest state after Pause completes.
+message PauseResponse {
+  GuestState state = 1;
+}
+
+// ResumeRequest unfreezes a previously paused guest.
+message ResumeRequest {}
+
+// ResumeResponse reports the resulting guest state after Resume completes.
+message ResumeResponse {
+  GuestState state = 1;
+}
+
+// DeviceLifecycleService is the strictly internal controller-to-Pod gRPC
+// contract between rc-manager and rc-kube. It MUST be served on a dedicated
+// internal port that is never advertised in Device.status.endpoints or exposed
+// via the Workspace-facing Service.
+service DeviceLifecycleService {
+  // GetStatus reports live guest state and activity timestamps.
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+  // Start boots the guest emulator/VM inside an already-scheduled Pod.
+  rpc Start(StartRequest) returns (StartResponse);
+  // Stop gracefully shuts down the guest and flushes state to the writable PVC.
+  rpc Stop(StopRequest) returns (StopResponse);
+  // Reboot restarts the guest OS in place without recreating the Kubernetes Pod.
+  rpc Reboot(RebootRequest) returns (RebootResponse);
+  // Pause freezes guest processes at ~0% CPU while preserving memory state.
+  rpc Pause(PauseRequest) returns (PauseResponse);
+  // Resume unfreezes a previously paused guest.
+  rpc Resume(ResumeRequest) returns (ResumeResponse);
+}

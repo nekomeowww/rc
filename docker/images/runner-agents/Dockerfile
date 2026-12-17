@@ -6,7 +6,7 @@ ARG RUNNER_IMAGE=ghcr.io/nekomeowww/rc/runner:latest
 # Stage 1: Install pinned Claude Code, OpenAI Codex CLI, Antigravity CLI (agy),
 # Bun, and pnpm
 # ------------------------------------------------------------------------------
-FROM node:26.15.0-trixie-slim AS agents-tools
+FROM node:26.15.1-trixie-slim AS agents-tools
 
 ARG TARGETARCH
 ARG AGY_VERSION=""

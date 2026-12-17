@@ -334,11 +334,10 @@ claim a ready standby Pod from the pool to skip cold OS boot.
 
 ### Device Endpoint
 
-**Proposed.** A named, typed network endpoint advertised in `Device.status`
-using an established industry protocol (such as `webdriver`, `adb`, `idb`,
-`ssh`, `webrtc`, `vnc`, or `execd`). `rc-data-plane-gateway` proxies or
-tunnels traffic to advertised endpoints without inventing a custom device
-automation protocol.
+**Proposed.** A named network port exposed natively by a Device runtime Pod
+and advertised in `Device.status` (for example a display stream port, `adb`,
+`vnc`, `ssh`, or `execd`). `rc` forwards or tunnels endpoints without wrapping
+or translating UI automation protocols.
 
 *Avoid*: deviceproto, custom device REST API.
 

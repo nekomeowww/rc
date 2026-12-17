@@ -27,7 +27,7 @@ spec:
     - jsonPath: .status.platform
       name: Platform
       type: string
-    - jsonPath: .status.driver
+    - jsonPath: .status.driverKind
       name: Driver
       type: string
     - jsonPath: .spec.definitionRef.name
@@ -71,11 +71,11 @@ spec:
                   same-namespace Workspaces.
                 items:
                   description: DeviceWorkspaceAttachment binds a Device to a same-namespace
-                    Workspace for bidirectional discovery and interaction.
+                    Workspace for zero-kubeconfig interconnect.
                   properties:
                     alias:
                       description: Alias is an optional human-friendly handle exposed
-                        inside the Workspace.
+                        under /run/rc/devices/ inside the Workspace.
                       type: string
                     workspaceName:
                       description: WorkspaceName is the metadata.name of a Workspace
@@ -99,20 +99,105 @@ spec:
                 type: object
               desiredState:
                 default: Running
-                description: DesiredState controls whether the Device Pod is Running
-                  or Suspended.
+                description: DesiredState controls whether the Device Pod is Running,
+                  Paused, or Suspended.
                 enum:
                 - Running
                 - Paused
                 - Suspended
                 type: string
+              driverOverride:
+                description: |-
+                  DriverOverride optionally overrides driver-specific tunables using the same
+                  DriverConfig oneof branch as DeviceDefinition.spec.driver. Cross-driver
+                  overrides fail fast with Reason=DriverMismatch.
+                properties:
+                  android:
+                    description: Android configures an Android emulator backend.
+                    properties:
+                      adbPort:
+                        description: ADBPort is the in-Pod ADB TCP port (default 5555).
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      avdProfile:
+                        description: AVDProfile names the Android Virtual Device hardware
+                          profile.
+                        type: string
+                      requireKvm:
+                        description: RequireKVM specifies whether the runtime Pod
+                          requires /dev/kvm acceleration. Defaults to true.
+                        type: boolean
+                    type: object
+                  external:
+                    description: External references an externally managed device.
+                    properties:
+                      address:
+                        description: Address is the host:port or URI of the externally
+                          managed device.
+                        type: string
+                    type: object
+                  peachSim:
+                    description: PeachSim configures the PeachSim iOS simulator backend.
+                    properties:
+                      fidelity:
+                        default: Fast
+                        description: Fidelity selects Fast or High rendering quality.
+                        enum:
+                        - Fast
+                        - High
+                        type: string
+                    type: object
+                  qemu:
+                    description: QEMU configures a QEMU virtual machine backend.
+                    properties:
+                      machine:
+                        description: Machine selects the QEMU machine type (for example
+                          "q35" or "raspi4b").
+                        type: string
+                      requireKvm:
+                        description: RequireKVM specifies whether the runtime Pod
+                          requires /dev/kvm acceleration. Defaults to true.
+                        type: boolean
+                      vncPort:
+                        description: VNCPort is the in-Pod VNC/RFB port (default 5900).
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                    type: object
+                  x86Sim:
+                    description: X86Sim configures the rootless, KVM-free Apple iOS
+                      x86sim backend.
+                    properties:
+                      displayPort:
+                        description: DisplayPort is the in-Pod port serving x86sim's
+                          native display/input stream (default 7380).
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      fidelity:
+                        default: Fast
+                        description: Fidelity selects Fast or High rendering quality.
+                        enum:
+                        - Fast
+                        - High
+                        type: string
+                      nonRoot:
+                        description: NonRoot enforces unprivileged execution (X86SIM_DARLING_MODE=nonroot).
+                          Defaults to true.
+                        type: boolean
+                    type: object
+                type: object
               endpoints:
                 description: |-
                   Endpoints optionally overrides or extends the native protocol endpoints
                   declared by DeviceDefinition.
                 items:
-                  description: DeviceEndpointSpec declares a standard protocol endpoint
-                    exposed by a Device Pod.
+                  description: EndpointSpec declares a native protocol endpoint exposed
+                    by a Device Pod.
                   properties:
                     description:
                       description: Description optionally explains the purpose of
@@ -120,7 +205,7 @@ spec:
                       type: string
                     name:
                       description: Name uniquely identifies this endpoint within a
-                        Device (for example "webdriver", "adb", "webrtc", "ssh").
+                        Device (for example "stream", "adb", "ssh").
                       minLength: 1
                       pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
                       type: string
@@ -136,8 +221,8 @@ spec:
                       minimum: 1
                       type: integer
                     protocol:
-                      description: Protocol identifies the standard device protocol
-                        spoken on this endpoint.
+                      description: Protocol is an advisory hint identifying the native
+                        protocol spoken on this port.
                       enum:
                       - stream
                       - adb
@@ -155,8 +240,8 @@ spec:
                       - custom
                       type: string
                     transport:
-                      description: Transport selects how rc-data-plane-gateway forwards
-                        traffic (HTTP, WebSocket, TCP, or gRPC).
+                      description: Transport selects how traffic is proxied or tunneled
+                        (HTTP, WebSocket, TCP, or gRPC).
                       enum:
                       - HTTP
                       - WebSocket
@@ -381,13 +466,6 @@ spec:
                       x-kubernetes-map-type: atomic
                   type: object
                 type: array
-              fidelity:
-                description: Fidelity optionally overrides rendering quality (Fast
-                  or High).
-                enum:
-                - Fast
-                - High
-                type: string
               gpu:
                 description: GPU optionally overrides GPU acceleration settings (aligned
                   with WorkspaceGPU).
@@ -420,7 +498,7 @@ spec:
                 type: object
               idleTimeout:
                 description: |-
-                  IdleTimeout suspends the Device after this duration with no API or stream activity.
+                  IdleTimeout suspends the Device after this duration with no observed activity.
                   Zero disables automatic idle suspension.
                 type: string
               image:
@@ -455,7 +533,7 @@ spec:
                 description: |-
                   Pod describes per-Device Pod security and scheduling overlays (hostUsers,
                   nodeSelector, affinity, tolerations) applied on top of DeviceDefinition defaults
-                  and matching RuntimeDefinitions.
+                  and matching RuntimeDefinitions. Devices with pod overrides bypass DeviceWarmPool.
                 properties:
                   affinity:
                     description: Affinity is a group of affinity scheduling rules.
@@ -1551,7 +1629,7 @@ spec:
               runtimeClassName:
                 description: |-
                   RuntimeClassName optionally overrides the Kubernetes RuntimeClass for this Device Pod,
-                  resolved through rc's RuntimeProfile capability model.
+                  evaluated against cluster-wide RuntimeDefinition policies.
                 type: string
               serviceAccountName:
                 description: ServiceAccountName selects the ServiceAccount for the
@@ -1561,6 +1639,7 @@ spec:
                 description: |-
                   Sidecars attaches optional auxiliary containers to the Device Pod (for example
                   an outbound-connecting platform device-gateway agent or a computer-use sidecar).
+                  Devices with sidecars bypass DeviceWarmPool.
                 items:
                   description: A single application container that you want to run
                     within a pod.
@@ -3172,13 +3251,8 @@ spec:
             properties:
               accessTokenSecretName:
                 description: AccessTokenSecretName is the Secret storing the scoped
-                  bearer token for gateway and in-cluster access.
+                  bearer token for in-cluster access.
                 type: string
-              activeStreams:
-                description: ActiveStreams reports the number of currently connected
-                  display stream viewers.
-                format: int32
-                type: integer
               attachedWorkspaces:
                 description: AttachedWorkspaces lists the currently verified attached
                   Workspace names.
@@ -3246,20 +3320,22 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
-              driver:
-                description: Driver mirrors the resolved DeviceDefinition driver.
+              driverKind:
+                description: DriverKind mirrors the active oneof branch of the resolved
+                  DeviceDefinition driver.
                 enum:
-                - Emulatorx86Sim
-                - EmulatorCuttlefish
-                - EmulatorAndroid
-                - PeachSim
-                - HardwareBridge
+                - ""
+                - x86Sim
+                - peachSim
+                - android
+                - qemu
+                - external
                 type: string
               endpoints:
-                description: Endpoints lists the live standard protocol endpoints
-                  advertised by this Device.
+                description: Endpoints lists the live native protocol endpoints advertised
+                  by this Device.
                 items:
-                  description: DeviceEndpointStatus reports a live standard protocol
+                  description: DeviceEndpointStatus reports a live native protocol
                     endpoint advertised by a Device.
                   properties:
                     name:
@@ -3276,8 +3352,8 @@ spec:
                       format: int32
                       type: integer
                     protocol:
-                      description: Protocol identifies the standard protocol spoken
-                        on this endpoint.
+                      description: Protocol is an advisory hint identifying the native
+                        protocol spoken on this port.
                       enum:
                       - stream
                       - adb
@@ -3303,8 +3379,8 @@ spec:
                         via the Device ClusterIP Service.
                       type: string
                     transport:
-                      description: Transport identifies how rc-data-plane-gateway
-                        forwards traffic to this endpoint.
+                      description: Transport identifies how a gateway proxies or tunnels
+                        traffic to this endpoint.
                       enum:
                       - HTTP
                       - WebSocket
@@ -3323,12 +3399,7 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               lastActivityTime:
-                description: LastActivityTime records the last observed control API
-                  or stream activity.
-                format: date-time
-                type: string
-              lastStreamActivityTime:
-                description: LastStreamActivityTime records the last observed viewer/input
+                description: LastActivityTime records the last observed endpoint or
                   stream activity.
                 format: date-time
                 type: string
@@ -3357,7 +3428,8 @@ spec:
                 enum:
                 - AppleiOS
                 - Android
-                - Linux
+                - LinuxVM
+                - RaspberryPi
                 - Custom
                 type: string
               runningSince:
@@ -3369,8 +3441,8 @@ spec:
                 description: RuntimePodIP is the Pod IP of the active runtime Pod.
                 type: string
               runtimePodName:
-                description: RuntimePodName is the active runtime Pod name when Running
-                  or Booting.
+                description: RuntimePodName is the active runtime Pod name when Running,
+                  Booting, or Paused.
                 type: string
               serviceName:
                 description: ServiceName is the ClusterIP Service exposing advertised

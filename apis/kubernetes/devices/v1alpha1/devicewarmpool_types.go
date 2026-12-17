@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -50,9 +51,10 @@ type DeviceWarmPoolSpec struct {
 	// +optional
 	RuntimeClassName *string `json:"runtimeClassName,omitempty"`
 
-	// Fidelity optionally overrides rendering quality (Fast or High).
+	// DriverOverride optionally overrides driver-specific tunables for warm Pods
+	// using the same DriverConfig oneof branch as DeviceDefinition.spec.driver.
 	// +optional
-	Fidelity DeviceFidelity `json:"fidelity,omitempty"`
+	DriverOverride *devicedef.DriverConfig `json:"driverOverride,omitempty"`
 
 	// Resources optionally overrides CPU, memory, and extended resources for warm Pods.
 	// +optional

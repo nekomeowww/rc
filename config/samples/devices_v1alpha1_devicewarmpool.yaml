@@ -7,7 +7,9 @@ spec:
     name: iphone-duo-ios-27-2
   replicas: 1
   pauseWhenReady: true
-  fidelity: Fast
+  driverOverride:
+    x86Sim:
+      fidelity: Fast
   storage:
     storageClassName: local-path
     size: 40Gi

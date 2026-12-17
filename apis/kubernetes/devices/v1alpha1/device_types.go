@@ -22,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -82,28 +83,28 @@ type DeviceStorageSpec struct {
 	VolumeMode *corev1.PersistentVolumeMode `json:"volumeMode,omitempty"`
 }
 
-// DeviceWorkspaceAttachment binds a Device to a same-namespace Workspace for bidirectional discovery and interaction.
+// DeviceWorkspaceAttachment binds a Device to a same-namespace Workspace for zero-kubeconfig interconnect.
 type DeviceWorkspaceAttachment struct {
 	// WorkspaceName is the metadata.name of a Workspace in the same namespace.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
 	WorkspaceName string `json:"workspaceName"`
 
-	// Alias is an optional human-friendly handle exposed inside the Workspace.
+	// Alias is an optional human-friendly handle exposed under /run/rc/devices/ inside the Workspace.
 	// +optional
 	Alias string `json:"alias,omitempty"`
 }
 
-// DeviceEndpointStatus reports a live standard protocol endpoint advertised by a Device.
+// DeviceEndpointStatus reports a live native protocol endpoint advertised by a Device.
 type DeviceEndpointStatus struct {
 	// Name uniquely identifies this endpoint within the Device.
 	Name string `json:"name"`
 
-	// Protocol identifies the standard protocol spoken on this endpoint.
-	Protocol DeviceEndpointProtocol `json:"protocol"`
+	// Protocol is an advisory hint identifying the native protocol spoken on this port.
+	Protocol devicedef.EndpointProtocol `json:"protocol"`
 
-	// Transport identifies how rc-data-plane-gateway forwards traffic to this endpoint.
-	Transport DeviceEndpointTransport `json:"transport"`
+	// Transport identifies how a gateway proxies or tunnels traffic to this endpoint.
+	Transport devicedef.EndpointTransport `json:"transport"`
 
 	// Port is the container and Service port serving this endpoint.
 	Port int32 `json:"port"`
@@ -131,7 +132,7 @@ type DeviceSpec struct {
 	// +optional
 	WarmPoolName string `json:"warmPoolName,omitempty"`
 
-	// DesiredState controls whether the Device Pod is Running or Suspended.
+	// DesiredState controls whether the Device Pod is Running, Paused, or Suspended.
 	// +kubebuilder:default=Running
 	// +optional
 	DesiredState DeviceDesiredState `json:"desiredState,omitempty"`
@@ -141,13 +142,15 @@ type DeviceSpec struct {
 	Image string `json:"image,omitempty"`
 
 	// RuntimeClassName optionally overrides the Kubernetes RuntimeClass for this Device Pod,
-	// resolved through rc's RuntimeProfile capability model.
+	// evaluated against cluster-wide RuntimeDefinition policies.
 	// +optional
 	RuntimeClassName *string `json:"runtimeClassName,omitempty"`
 
-	// Fidelity optionally overrides rendering quality (Fast or High).
+	// DriverOverride optionally overrides driver-specific tunables using the same
+	// DriverConfig oneof branch as DeviceDefinition.spec.driver. Cross-driver
+	// overrides fail fast with Reason=DriverMismatch.
 	// +optional
-	Fidelity DeviceFidelity `json:"fidelity,omitempty"`
+	DriverOverride *devicedef.DriverConfig `json:"driverOverride,omitempty"`
 
 	// Resources optionally overrides CPU, memory, and extended resources.
 	// +optional
@@ -168,7 +171,7 @@ type DeviceSpec struct {
 
 	// Pod describes per-Device Pod security and scheduling overlays (hostUsers,
 	// nodeSelector, affinity, tolerations) applied on top of DeviceDefinition defaults
-	// and matching RuntimeDefinitions.
+	// and matching RuntimeDefinitions. Devices with pod overrides bypass DeviceWarmPool.
 	// +optional
 	Pod *runtimedef.PodRequirements `json:"pod,omitempty"`
 
@@ -184,7 +187,7 @@ type DeviceSpec struct {
 	// +optional
 	Attachments []DeviceWorkspaceAttachment `json:"attachments,omitempty"`
 
-	// IdleTimeout suspends the Device after this duration with no API or stream activity.
+	// IdleTimeout suspends the Device after this duration with no observed activity.
 	// Zero disables automatic idle suspension.
 	// +optional
 	IdleTimeout *metav1.Duration `json:"idleTimeout,omitempty"`
@@ -203,6 +206,7 @@ type DeviceSpec struct {
 
 	// Sidecars attaches optional auxiliary containers to the Device Pod (for example
 	// an outbound-connecting platform device-gateway agent or a computer-use sidecar).
+	// Devices with sidecars bypass DeviceWarmPool.
 	// +optional
 	Sidecars []corev1.Container `json:"sidecars,omitempty"`
 
@@ -211,7 +215,7 @@ type DeviceSpec struct {
 	// +listType=map
 	// +listMapKey=name
 	// +optional
-	Endpoints []DeviceEndpointSpec `json:"endpoints,omitempty"`
+	Endpoints []devicedef.EndpointSpec `json:"endpoints,omitempty"`
 }
 
 // DeviceStatus reports the observed state of a Device.
@@ -234,15 +238,15 @@ type DeviceStatus struct {
 	// +optional
 	Platform DevicePlatform `json:"platform,omitempty"`
 
-	// Driver mirrors the resolved DeviceDefinition driver.
+	// DriverKind mirrors the active oneof branch of the resolved DeviceDefinition driver.
 	// +optional
-	Driver DeviceDriver `json:"driver,omitempty"`
+	DriverKind devicedef.DriverKind `json:"driverKind,omitempty"`
 
 	// Model mirrors the resolved DeviceDefinition model.
 	// +optional
 	Model string `json:"model,omitempty"`
 
-	// RuntimePodName is the active runtime Pod name when Running or Booting.
+	// RuntimePodName is the active runtime Pod name when Running, Booting, or Paused.
 	// +optional
 	RuntimePodName string `json:"runtimePodName,omitempty"`
 
@@ -254,7 +258,7 @@ type DeviceStatus struct {
 	// +optional
 	StateVolumeClaimName string `json:"stateVolumeClaimName,omitempty"`
 
-	// AccessTokenSecretName is the Secret storing the scoped bearer token for gateway and in-cluster access.
+	// AccessTokenSecretName is the Secret storing the scoped bearer token for in-cluster access.
 	// +optional
 	AccessTokenSecretName string `json:"accessTokenSecretName,omitempty"`
 
@@ -262,7 +266,7 @@ type DeviceStatus struct {
 	// +optional
 	ServiceName string `json:"serviceName,omitempty"`
 
-	// Endpoints lists the live standard protocol endpoints advertised by this Device.
+	// Endpoints lists the live native protocol endpoints advertised by this Device.
 	// +listType=map
 	// +listMapKey=name
 	// +optional
@@ -272,13 +276,9 @@ type DeviceStatus struct {
 	// +optional
 	AttachedWorkspaces []string `json:"attachedWorkspaces,omitempty"`
 
-	// LastActivityTime records the last observed control API or stream activity.
+	// LastActivityTime records the last observed endpoint or stream activity.
 	// +optional
 	LastActivityTime *metav1.Time `json:"lastActivityTime,omitempty"`
-
-	// LastStreamActivityTime records the last observed viewer/input stream activity.
-	// +optional
-	LastStreamActivityTime *metav1.Time `json:"lastStreamActivityTime,omitempty"`
 
 	// RunningSince records when the current runtime session entered Running.
 	// +optional
@@ -287,10 +287,6 @@ type DeviceStatus struct {
 	// SuspendedAt records when the Device was last suspended.
 	// +optional
 	SuspendedAt *metav1.Time `json:"suspendedAt,omitempty"`
-
-	// ActiveStreams reports the number of currently connected display stream viewers.
-	// +optional
-	ActiveStreams int32 `json:"activeStreams,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -299,7 +295,7 @@ type DeviceStatus struct {
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="Platform",type=string,JSONPath=".status.platform"
-// +kubebuilder:printcolumn:name="Driver",type=string,JSONPath=".status.driver"
+// +kubebuilder:printcolumn:name="Driver",type=string,JSONPath=".status.driverKind"
 // +kubebuilder:printcolumn:name="Definition",type=string,JSONPath=".spec.definitionRef.name"
 // +kubebuilder:printcolumn:name="Pod",type=string,JSONPath=".status.runtimePodName"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"

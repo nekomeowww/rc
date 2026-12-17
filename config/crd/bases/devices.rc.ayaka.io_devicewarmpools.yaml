@@ -71,13 +71,90 @@ spec:
                 required:
                 - name
                 type: object
-              fidelity:
-                description: Fidelity optionally overrides rendering quality (Fast
-                  or High).
-                enum:
-                - Fast
-                - High
-                type: string
+              driverOverride:
+                description: |-
+                  DriverOverride optionally overrides driver-specific tunables for warm Pods
+                  using the same DriverConfig oneof branch as DeviceDefinition.spec.driver.
+                properties:
+                  android:
+                    description: Android configures an Android emulator backend.
+                    properties:
+                      adbPort:
+                        description: ADBPort is the in-Pod ADB TCP port (default 5555).
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      avdProfile:
+                        description: AVDProfile names the Android Virtual Device hardware
+                          profile.
+                        type: string
+                      requireKvm:
+                        description: RequireKVM specifies whether the runtime Pod
+                          requires /dev/kvm acceleration. Defaults to true.
+                        type: boolean
+                    type: object
+                  external:
+                    description: External references an externally managed device.
+                    properties:
+                      address:
+                        description: Address is the host:port or URI of the externally
+                          managed device.
+                        type: string
+                    type: object
+                  peachSim:
+                    description: PeachSim configures the PeachSim iOS simulator backend.
+                    properties:
+                      fidelity:
+                        default: Fast
+                        description: Fidelity selects Fast or High rendering quality.
+                        enum:
+                        - Fast
+                        - High
+                        type: string
+                    type: object
+                  qemu:
+                    description: QEMU configures a QEMU virtual machine backend.
+                    properties:
+                      machine:
+                        description: Machine selects the QEMU machine type (for example
+                          "q35" or "raspi4b").
+                        type: string
+                      requireKvm:
+                        description: RequireKVM specifies whether the runtime Pod
+                          requires /dev/kvm acceleration. Defaults to true.
+                        type: boolean
+                      vncPort:
+                        description: VNCPort is the in-Pod VNC/RFB port (default 5900).
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                    type: object
+                  x86Sim:
+                    description: X86Sim configures the rootless, KVM-free Apple iOS
+                      x86sim backend.
+                    properties:
+                      displayPort:
+                        description: DisplayPort is the in-Pod port serving x86sim's
+                          native display/input stream (default 7380).
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      fidelity:
+                        default: Fast
+                        description: Fidelity selects Fast or High rendering quality.
+                        enum:
+                        - Fast
+                        - High
+                        type: string
+                      nonRoot:
+                        description: NonRoot enforces unprivileged execution (X86SIM_DARLING_MODE=nonroot).
+                          Defaults to true.
+                        type: boolean
+                    type: object
+                type: object
               gpu:
                 description: GPU optionally overrides GPU acceleration settings for
                   warm Pods.

@@ -21,9 +21,6 @@ spec:
     - jsonPath: .spec.platform
       name: Platform
       type: string
-    - jsonPath: .spec.driver
-      name: Driver
-      type: string
     - jsonPath: .spec.model
       name: Model
       type: string
@@ -67,48 +64,46 @@ spec:
                 description: Assets lists read-only OCI ImageVolumes mounted into
                   the Device Pod.
                 items:
-                  description: DeviceImageAsset describes a read-only OCI image mounted
-                    as a Kubernetes ImageVolume.
+                  description: ImageAsset declares an immutable OCI image mounted
+                    read-only via Kubernetes ImageVolume.
                   properties:
                     image:
-                      description: Image is the OCI image reference mounted via Kubernetes
-                        ImageVolume.
+                      description: Image is the OCI image reference mounted via pod.spec.volumes[].image.
                       minLength: 1
                       type: string
                     kind:
-                      description: Kind classifies the role of this asset for driver
-                        wiring.
+                      description: Kind categorizes what this asset provides.
                       enum:
                       - SimulatorParts
-                      - Runtime
-                      - AOTCache
                       - DeviceModels
+                      - SystemImage
                       - Firmware
+                      - Toolchain
                       - Custom
                       type: string
                     mountPath:
-                      description: MountPath is the read-only mount destination inside
-                        the device runtime container.
-                      pattern: ^/.+
+                      description: MountPath is the read-only mount point inside the
+                        runtime container.
+                      minLength: 1
                       type: string
                     name:
-                      description: Name is a DNS-compatible identifier unique within
-                        the DeviceDefinition.
-                      maxLength: 63
-                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      description: Name uniquely identifies this asset volume inside
+                        the Device Pod.
+                      minLength: 1
+                      pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
                       type: string
                     pullPolicy:
                       default: IfNotPresent
-                      description: PullPolicy controls kubelet pull behavior for the
-                        ImageVolume.
+                      description: PullPolicy controls OCI ImageVolume pull behavior.
                       type: string
                     subPath:
-                      description: SubPath optionally selects a subdirectory within
+                      description: SubPath optionally selects a subdirectory inside
                         the OCI image.
                       type: string
                     targetPath:
-                      description: TargetPath is an optional path where the driver
-                        expects the asset to appear (for example via symlink).
+                      description: |-
+                        TargetPath is an optional path expected by the driver where a symlink is created
+                        pointing to MountPath (for example /root/.local/share/x86sim/applesim).
                       type: string
                   required:
                   - image
@@ -282,13 +277,6 @@ spec:
                       - name
                       type: object
                     type: array
-                  fidelity:
-                    default: Fast
-                    description: Fidelity selects the default rendering quality mode.
-                    enum:
-                    - Fast
-                    - High
-                    type: string
                   gpu:
                     description: GPU specifies default GPU acceleration settings (aligned
                       with WorkspaceGPU).
@@ -1427,7 +1415,7 @@ spec:
                   runtimeClassName:
                     description: |-
                       RuntimeClassName optionally selects the Kubernetes RuntimeClass for Device Pods,
-                      resolved through rc's RuntimeProfile capability model.
+                      evaluated against cluster-wide RuntimeDefinition policies.
                     type: string
                   storageClassName:
                     description: StorageClassName specifies the recommended StorageClass
@@ -1456,21 +1444,95 @@ spec:
                 minLength: 1
                 type: string
               driver:
-                description: Driver identifies the runtime backend that drives this
-                  device.
-                enum:
-                - Emulatorx86Sim
-                - EmulatorCuttlefish
-                - EmulatorAndroid
-                - PeachSim
-                - HardwareBridge
-                type: string
+                description: |-
+                  Driver configures the execution backend using a Protobuf oneof-compatible
+                  discriminated union. Exactly one branch must be set.
+                properties:
+                  android:
+                    description: Android configures an Android emulator backend.
+                    properties:
+                      adbPort:
+                        description: ADBPort is the in-Pod ADB TCP port (default 5555).
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      avdProfile:
+                        description: AVDProfile names the Android Virtual Device hardware
+                          profile.
+                        type: string
+                      requireKvm:
+                        description: RequireKVM specifies whether the runtime Pod
+                          requires /dev/kvm acceleration. Defaults to true.
+                        type: boolean
+                    type: object
+                  external:
+                    description: External references an externally managed device.
+                    properties:
+                      address:
+                        description: Address is the host:port or URI of the externally
+                          managed device.
+                        type: string
+                    type: object
+                  peachSim:
+                    description: PeachSim configures the PeachSim iOS simulator backend.
+                    properties:
+                      fidelity:
+                        default: Fast
+                        description: Fidelity selects Fast or High rendering quality.
+                        enum:
+                        - Fast
+                        - High
+                        type: string
+                    type: object
+                  qemu:
+                    description: QEMU configures a QEMU virtual machine backend.
+                    properties:
+                      machine:
+                        description: Machine selects the QEMU machine type (for example
+                          "q35" or "raspi4b").
+                        type: string
+                      requireKvm:
+                        description: RequireKVM specifies whether the runtime Pod
+                          requires /dev/kvm acceleration. Defaults to true.
+                        type: boolean
+                      vncPort:
+                        description: VNCPort is the in-Pod VNC/RFB port (default 5900).
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                    type: object
+                  x86Sim:
+                    description: X86Sim configures the rootless, KVM-free Apple iOS
+                      x86sim backend.
+                    properties:
+                      displayPort:
+                        description: DisplayPort is the in-Pod port serving x86sim's
+                          native display/input stream (default 7380).
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      fidelity:
+                        default: Fast
+                        description: Fidelity selects Fast or High rendering quality.
+                        enum:
+                        - Fast
+                        - High
+                        type: string
+                      nonRoot:
+                        description: NonRoot enforces unprivileged execution (X86SIM_DARLING_MODE=nonroot).
+                          Defaults to true.
+                        type: boolean
+                    type: object
+                type: object
               endpoints:
-                description: Endpoints lists the standard protocol endpoints exposed
+                description: Endpoints lists the native protocol endpoints exposed
                   by Devices using this definition.
                 items:
-                  description: DeviceEndpointSpec declares a standard protocol endpoint
-                    exposed by a Device Pod.
+                  description: EndpointSpec declares a native protocol endpoint exposed
+                    by a Device Pod.
                   properties:
                     description:
                       description: Description optionally explains the purpose of
@@ -1478,7 +1540,7 @@ spec:
                       type: string
                     name:
                       description: Name uniquely identifies this endpoint within a
-                        Device (for example "webdriver", "adb", "webrtc", "ssh").
+                        Device (for example "stream", "adb", "ssh").
                       minLength: 1
                       pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
                       type: string
@@ -1494,8 +1556,8 @@ spec:
                       minimum: 1
                       type: integer
                     protocol:
-                      description: Protocol identifies the standard device protocol
-                        spoken on this endpoint.
+                      description: Protocol is an advisory hint identifying the native
+                        protocol spoken on this port.
                       enum:
                       - stream
                       - adb
@@ -1513,8 +1575,8 @@ spec:
                       - custom
                       type: string
                     transport:
-                      description: Transport selects how rc-data-plane-gateway forwards
-                        traffic (HTTP, WebSocket, TCP, or gRPC).
+                      description: Transport selects how traffic is proxied or tunneled
+                        (HTTP, WebSocket, TCP, or gRPC).
                       enum:
                       - HTTP
                       - WebSocket
@@ -1536,11 +1598,11 @@ spec:
                   buttons for UI clients.
                 properties:
                   buttons:
-                    description: Buttons lists the hardware/edge buttons available
-                      on this device.
+                    description: Buttons lists physical hardware buttons supported
+                      by this device.
                     items:
-                      description: DeviceHardwareButton names a physical/edge hardware
-                        button supported by a Device.
+                      description: HardwareButton enumerates physical chassis buttons
+                        exposed by DeviceHardwareService.
                       enum:
                       - side
                       - lock
@@ -1548,16 +1610,12 @@ spec:
                       - volup
                       - voldown
                       - action
-                      - siri
-                      - wallet
-                      - back
                       - mute
-                      - power
-                      - menu
+                      - back
                       type: string
                     type: array
                   category:
-                    description: Category classifies the device silhouette.
+                    description: Category identifies the device silhouette.
                     enum:
                     - Phone
                     - FoldablePhone
@@ -1565,46 +1623,55 @@ spec:
                     - Watch
                     - Desktop
                     - SBC
+                    - Headless
                     type: string
                   foldable:
-                    description: Foldable reports whether the device supports folding
-                      hinge posture/angle control.
+                    description: Foldable indicates whether the device supports fold/unfold
+                      posture changes.
                     type: boolean
                   hingeMaxAngle:
-                    description: HingeMaxAngle is the maximum fold angle in degrees
-                      (typically 180).
+                    description: HingeMaxAngle is the maximum supported hinge angle
+                      in degrees.
                     format: int32
+                    maximum: 360
+                    minimum: 0
                     type: integer
                   hingeMinAngle:
-                    description: HingeMinAngle is the minimum fold angle in degrees
-                      (typically 0).
+                    description: HingeMinAngle is the minimum supported hinge angle
+                      in degrees.
                     format: int32
+                    maximum: 360
+                    minimum: 0
                     type: integer
+                  modelAssetName:
+                    description: ModelAssetName optionally references an ImageAsset
+                      containing a 3D bezel/chassis mesh.
+                    type: string
                   scaleFactor:
                     description: ScaleFactor is the display pixel density multiplier
                       (for example "3.0").
                     type: string
                   screenHeight:
-                    description: ScreenHeight is the primary screen height in pixels.
+                    description: ScreenHeight is the primary display height in pixels.
                     format: int32
-                    minimum: 1
+                    minimum: 0
                     type: integer
                   screenWidth:
-                    description: ScreenWidth is the primary screen width in pixels.
+                    description: ScreenWidth is the primary display width in pixels.
                     format: int32
-                    minimum: 1
+                    minimum: 0
                     type: integer
                   unfoldedScreenHeight:
-                    description: UnfoldedScreenHeight is the unfolded screen height
+                    description: UnfoldedScreenHeight is the unfolded display height
                       in pixels for foldable devices.
                     format: int32
-                    minimum: 1
+                    minimum: 0
                     type: integer
                   unfoldedScreenWidth:
-                    description: UnfoldedScreenWidth is the unfolded screen width
+                    description: UnfoldedScreenWidth is the unfolded display width
                       in pixels for foldable devices.
                     format: int32
-                    minimum: 1
+                    minimum: 0
                     type: integer
                 required:
                 - category
@@ -1623,20 +1690,21 @@ spec:
                 description: OS records the guest OS version and build details.
                 properties:
                   architecture:
+                    default: arm64
                     description: Architecture is the guest CPU architecture (for example
-                      "arm64" or "x86_64").
+                      "arm64", "amd64").
                     type: string
                   build:
                     description: Build is the OS build identifier (for example "24B91016s").
                     type: string
                   name:
-                    description: Name is the human-readable guest OS name (for example
-                      "iOS" or "Android").
+                    description: Name is the OS name (for example "iOS", "Android",
+                      "Debian").
                     minLength: 1
                     type: string
                   version:
-                    description: Version is the guest OS version (for example "27.2"
-                      or "16").
+                    description: Version is the OS release version (for example "27.2",
+                      "15").
                     minLength: 1
                     type: string
                 required:
@@ -1648,29 +1716,29 @@ spec:
                 enum:
                 - AppleiOS
                 - Android
-                - Linux
+                - LinuxVM
+                - RaspberryPi
                 - Custom
                 type: string
               provenance:
                 description: Provenance records where the pre-packaged assets came
                   from.
                 properties:
-                  recordedAt:
-                    description: RecordedAt records when these assets were captured
-                      or packaged.
-                    format: date-time
+                  notes:
+                    description: Notes records any additional provenance or licensing
+                      details.
                     type: string
                   sourceHostOs:
-                    description: SourceHostOS records the host OS version used to
-                      obtain the assets.
+                    description: SourceHostOS records the host operating system used
+                      to extract or download the assets.
+                    type: string
+                  sourceRegistry:
+                    description: SourceRegistry records the upstream catalog or device
+                      hub where the image originated.
                     type: string
                   sourceTool:
-                    description: SourceTool records the tool or catalog (for example
-                      Xcode version or device hub) used to obtain the assets.
-                    type: string
-                  sourceURL:
-                    description: SourceURL records an optional reference URL or catalog
-                      identifier.
+                    description: SourceTool records the toolchain version used (for
+                      example "Xcode 27.3").
                     type: string
                 type: object
             required:

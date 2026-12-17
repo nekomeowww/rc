@@ -200,6 +200,17 @@ func (p *Pod) Container(name, image string, fn func(*Container)) {
 	p.containers = append(p.containers, newContainer(name, image, fn))
 }
 
+// Containers appends pre-built ContainerSpecs (for example from FromContainer)
+// as main containers.
+func (p *Pod) Containers(specs ...ContainerSpec) {
+	for _, spec := range specs {
+		p.containers = append(p.containers, &Container{
+			container: *spec.container.DeepCopy(),
+			extraVols: cloneVolumeDecls(spec.extraVols),
+		})
+	}
+}
+
 // OverrideContainer mutates an existing named main container in place. If no
 // main container has name, a validation error is recorded and returned by
 // BuildSpec / BuildPod.

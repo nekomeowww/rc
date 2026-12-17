@@ -19,14 +19,35 @@ limitations under the License.
 package device
 
 import (
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
 )
 
-func pausePID(_ int) error {
-	return status.Error(codes.Unimplemented, "process pause is not supported on Windows")
+func prepareGuestCommand(_ *exec.Cmd) {}
+
+func pauseProcessGroup(_ int) error {
+	return fmt.Errorf("process pause is not supported on Windows: %w", ErrUnimplemented)
 }
 
-func resumePID(_ int) error {
-	return status.Error(codes.Unimplemented, "process resume is not supported on Windows")
+func resumeProcessGroup(_ int) error {
+	return fmt.Errorf("process resume is not supported on Windows: %w", ErrUnimplemented)
+}
+
+func terminateProcessGroup(proc *os.Process, _ bool) error {
+	if proc == nil {
+		return nil
+	}
+
+	err := proc.Kill()
+	if errors.Is(err, os.ErrProcessDone) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("kill guest process %d: %w", proc.Pid, err)
+	}
+
+	return nil
 }

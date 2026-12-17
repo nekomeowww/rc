@@ -20,13 +20,13 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
@@ -85,7 +85,7 @@ func newListPossibleCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 		Short:   "List DeviceDefinitions supported by the cluster",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			err := outOpts.Validate(false)
+			err := outOpts.Validate(true)
 			if err != nil {
 				return err
 			}
@@ -95,16 +95,16 @@ func newListPossibleCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
-			return runListPossible(cmd.Context(), clusterClient.Kube, outOpts, cmd)
+			return runListPossible(cmd.Context(), clusterClient.Kube, outOpts, cmd.OutOrStdout())
 		},
 	}
 
-	outOpts.AddFlags(cmd, false)
+	outOpts.AddFlags(cmd, true)
 
 	return cmd
 }
 
-func runListPossible(ctx context.Context, kube client.Client, outOpts output.Options, cmd *cobra.Command) error {
+func runListPossible(ctx context.Context, kube client.Client, outOpts output.Options, out io.Writer) error {
 	var list devicesv1alpha1.DeviceDefinitionList
 
 	err := kube.List(ctx, &list)
@@ -112,8 +112,8 @@ func runListPossible(ctx context.Context, kube client.Client, outOpts output.Opt
 		return fmt.Errorf("list DeviceDefinitions: %w", err)
 	}
 
-	if len(list.Items) == 0 && (outOpts.Format == "" || outOpts.Format == output.FormatTable) {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No DeviceDefinitions found in cluster. Apply a DeviceDefinition manifest to publish supported device profiles.")
+	if len(list.Items) == 0 && (outOpts.Format == "" || outOpts.Format == output.FormatTable || outOpts.Format == output.FormatWide) {
+		_, _ = fmt.Fprintln(out, "No DeviceDefinitions found in cluster. Apply a DeviceDefinition manifest to publish supported device profiles.")
 
 		return nil
 	}
@@ -141,6 +141,7 @@ func runListPossible(ctx context.Context, kube client.Client, outOpts output.Opt
 			def.Spec.Model,
 			osLabel,
 			output.ValueOrDash(strings.Join(epNames, ",")),
+			output.ValueOrDash(def.Spec.Image),
 		})
 	}
 
@@ -152,11 +153,15 @@ func runListPossible(ctx context.Context, kube client.Client, outOpts output.Opt
 			{Name: "MODEL"},
 			{Name: "OS"},
 			{Name: "ENDPOINTS"},
+			{
+				Name: "IMAGE",
+				Wide: true,
+			},
 		},
 		Rows: rows,
 	}
 
-	return outOpts.PrintList(cmd.OutOrStdout(), &list, kube.Scheme(), table)
+	return outOpts.PrintList(out, &list, kube.Scheme(), table)
 }
 
 func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
@@ -171,7 +176,7 @@ func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 		Short:   "List Devices in the current namespace (or across all namespaces with -A)",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			err := outOpts.Validate(false)
+			err := outOpts.Validate(true)
 			if err != nil {
 				return err
 			}
@@ -181,129 +186,171 @@ func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
-			listOpts := make([]client.ListOption, 0, 1)
-			if !allNamespaces {
-				listOpts = append(listOpts, client.InNamespace(namespace))
-			}
-
-			var list devicesv1alpha1.DeviceList
-
-			err = clusterClient.Kube.List(cmd.Context(), &list, listOpts...)
-			if err != nil {
-				return fmt.Errorf("list Devices: %w", err)
-			}
-
-			slices.SortFunc(list.Items, func(a, b devicesv1alpha1.Device) int {
-				if a.Namespace != b.Namespace {
-					return cmp.Compare(a.Namespace, b.Namespace)
-				}
-
-				return cmp.Compare(a.Name, b.Name)
-			})
-
-			now := time.Now()
-			rows := make([][]any, 0, len(list.Items))
-
-			for _, dev := range list.Items {
-				wsNames := make([]string, 0, len(dev.Spec.Attachments))
-				for _, att := range dev.Spec.Attachments {
-					wsNames = append(wsNames, att.WorkspaceName)
-				}
-
-				row := make([]any, 0, 10)
-				if allNamespaces {
-					row = append(row, dev.Namespace)
-				}
-
-				row = append(row,
-					dev.Name,
-					output.ValueOrDash(string(dev.Status.Phase)),
-					output.ValueOrDash(string(dev.Status.Platform)),
-					output.ValueOrDash(string(dev.Status.DriverKind)),
-					dev.Spec.DefinitionRef.Name,
-					output.ValueOrDash(strings.Join(wsNames, ",")),
-					output.ValueOrDash(formatEndpointStatusList(dev.Status.Endpoints)),
-					output.FormatAge(dev.CreationTimestamp.Time, now),
-				)
-				rows = append(rows, row)
-			}
-
-			cols := make([]output.Column, 0, 9)
-			if allNamespaces {
-				cols = append(cols, output.Column{Name: "NAMESPACE"})
-			}
-
-			cols = append(cols,
-				output.Column{Name: "NAME"},
-				output.Column{Name: "PHASE"},
-				output.Column{Name: "PLATFORM"},
-				output.Column{Name: "DRIVER"},
-				output.Column{Name: "DEFINITION"},
-				output.Column{Name: "WORKSPACES"},
-				output.Column{Name: "ENDPOINTS"},
-				output.Column{Name: "AGE"},
-			)
-
-			table := output.Table{
-				Columns: cols,
-				Rows:    rows,
-			}
-
-			return outOpts.PrintList(cmd.OutOrStdout(), &list, clusterClient.Kube.Scheme(), table)
+			return runListDevices(cmd.Context(), clusterClient.Kube, namespace, allNamespaces, outOpts, cmd.OutOrStdout())
 		},
 	}
 
 	cmd.Flags().BoolVarP(&allNamespaces, "all-namespaces", "A", false, "List Devices across all namespaces")
-	outOpts.AddFlags(cmd, false)
+	outOpts.AddFlags(cmd, true)
 
 	return cmd
 }
 
-func newGetCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	var outOpts output.Options
-
-	cmd := &cobra.Command{
-		Use:   "get NAME",
-		Short: "Show details of a Device",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			err := outOpts.Validate(false)
-			if err != nil {
-				return err
-			}
-
-			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
-			if err != nil {
-				return err
-			}
-
-			var dev devicesv1alpha1.Device
-
-			err = clusterClient.Kube.Get(cmd.Context(), types.NamespacedName{Namespace: namespace, Name: args[0]}, &dev)
-			if err != nil {
-				return fmt.Errorf("get Device %q: %w", args[0], err)
-			}
-
-			fields := []output.Field{
-				{Name: "Name", Value: dev.Name},
-				{Name: "Namespace", Value: dev.Namespace},
-				{Name: "Phase", Value: output.ValueOrDash(string(dev.Status.Phase))},
-				{Name: "Platform", Value: output.ValueOrDash(string(dev.Status.Platform))},
-				{Name: "Driver", Value: output.ValueOrDash(string(dev.Status.DriverKind))},
-				{Name: "Definition", Value: dev.Spec.DefinitionRef.Name},
-				{Name: "Pod", Value: output.ValueOrDash(dev.Status.RuntimePodName)},
-				{Name: "Service", Value: output.ValueOrDash(dev.Status.ServiceName)},
-				{Name: "Workspaces", Value: output.ValueOrDash(strings.Join(dev.Status.AttachedWorkspaces, ","))},
-				{Name: "Endpoints", Value: output.ValueOrDash(formatEndpointStatusList(dev.Status.Endpoints))},
-			}
-
-			return outOpts.PrintDetails(cmd.OutOrStdout(), &dev, clusterClient.Kube.Scheme(), fields)
-		},
+func runListDevices(
+	ctx context.Context,
+	kube client.Client,
+	namespace string,
+	allNamespaces bool,
+	outOpts output.Options,
+	out io.Writer,
+) error {
+	listOpts := make([]client.ListOption, 0, 1)
+	if !allNamespaces {
+		listOpts = append(listOpts, client.InNamespace(namespace))
 	}
 
-	outOpts.AddFlags(cmd, false)
+	var list devicesv1alpha1.DeviceList
 
-	return cmd
+	err := kube.List(ctx, &list, listOpts...)
+	if err != nil {
+		return fmt.Errorf("list Devices: %w", err)
+	}
+
+	slices.SortFunc(list.Items, func(a, b devicesv1alpha1.Device) int {
+		if a.Namespace != b.Namespace {
+			return cmp.Compare(a.Namespace, b.Namespace)
+		}
+
+		return cmp.Compare(a.Name, b.Name)
+	})
+
+	now := time.Now()
+	rows := make([][]any, 0, len(list.Items))
+
+	for i := range list.Items {
+		dev := &list.Items[i]
+
+		row := make([]any, 0, 11)
+		if allNamespaces {
+			row = append(row, dev.Namespace)
+		}
+
+		row = append(row,
+			dev.Name,
+			output.ValueOrDash(string(dev.Status.Phase)),
+			output.ValueOrDash(string(dev.Status.Platform)),
+			output.ValueOrDash(string(dev.Status.DriverKind)),
+			dev.Spec.DefinitionRef.Name,
+			output.ValueOrDash(strings.Join(deviceWorkspaceNames(dev), ",")),
+			output.ValueOrDash(formatEndpointStatusList(dev.Status.Endpoints)),
+			output.ValueOrDash(dev.Status.RuntimePodName),
+			output.ValueOrDash(dev.Status.ServiceName),
+			output.FormatAge(dev.CreationTimestamp.Time, now),
+		)
+		rows = append(rows, row)
+	}
+
+	cols := make([]output.Column, 0, 11)
+	if allNamespaces {
+		cols = append(cols, output.Column{Name: "NAMESPACE"})
+	}
+
+	cols = append(cols,
+		output.Column{Name: "NAME"},
+		output.Column{Name: "PHASE"},
+		output.Column{Name: "PLATFORM"},
+		output.Column{Name: "DRIVER"},
+		output.Column{Name: "DEFINITION"},
+		output.Column{Name: "WORKSPACES"},
+		output.Column{Name: "ENDPOINTS"},
+		output.Column{
+			Name: "POD",
+			Wide: true,
+		},
+		output.Column{
+			Name: "SERVICE",
+			Wide: true,
+		},
+		output.Column{Name: "AGE"},
+	)
+
+	table := output.Table{
+		Columns: cols,
+		Rows:    rows,
+	}
+
+	return outOpts.PrintList(out, &list, kube.Scheme(), table)
+}
+
+func newGetCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
+	return command.NewGetCommand(
+		kubeconfigFlags,
+		"Device",
+		func() *devicesv1alpha1.Device {
+			return new(devicesv1alpha1.Device)
+		},
+		deviceDetailFields,
+	)
+}
+
+func deviceDetailFields(dev *devicesv1alpha1.Device) []output.Field {
+	return []output.Field{
+		{
+			Name:  "Name",
+			Value: dev.Name,
+		},
+		{
+			Name:  "Namespace",
+			Value: dev.Namespace,
+		},
+		{
+			Name:  "Phase",
+			Value: output.ValueOrDash(string(dev.Status.Phase)),
+		},
+		{
+			Name:  "Platform",
+			Value: output.ValueOrDash(string(dev.Status.Platform)),
+		},
+		{
+			Name:  "Driver",
+			Value: output.ValueOrDash(string(dev.Status.DriverKind)),
+		},
+		{
+			Name:  "Definition",
+			Value: dev.Spec.DefinitionRef.Name,
+		},
+		{
+			Name:  "Pod",
+			Value: output.ValueOrDash(dev.Status.RuntimePodName),
+		},
+		{
+			Name:  "Service",
+			Value: output.ValueOrDash(dev.Status.ServiceName),
+		},
+		{
+			Name:  "Workspaces",
+			Value: output.ValueOrDash(strings.Join(deviceWorkspaceNames(dev), ",")),
+		},
+		{
+			Name:  "Endpoints",
+			Value: output.ValueOrDash(formatEndpointStatusList(dev.Status.Endpoints)),
+		},
+	}
+}
+
+func deviceWorkspaceNames(dev *devicesv1alpha1.Device) []string {
+	if len(dev.Status.AttachedWorkspaces) > 0 {
+		return dev.Status.AttachedWorkspaces
+	}
+
+	names := make([]string, 0, len(dev.Spec.Attachments))
+	for _, att := range dev.Spec.Attachments {
+		if att.WorkspaceName != "" {
+			names = append(names, att.WorkspaceName)
+		}
+	}
+
+	return names
 }
 
 func formatEndpointStatusList(endpoints []devicesv1alpha1.DeviceEndpointStatus) string {

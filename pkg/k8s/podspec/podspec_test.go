@@ -355,6 +355,61 @@ func TestPodBuilder(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "duplicate container name")
 	})
+
+	t.Run("Ports, EnvFrom, and Containers append deep copies and register extra volumes", func(t *testing.T) {
+		t.Parallel()
+
+		extraVol := podspec.EmptyDir("sidecar-scratch")
+		envSource := corev1.EnvFromSource{
+			ConfigMapRef: &corev1.ConfigMapEnvSource{
+				Name: "app-env",
+			},
+		}
+		port := corev1.ContainerPort{
+			Name:          "http",
+			ContainerPort: 8080,
+			Protocol:      corev1.ProtocolTCP,
+		}
+		sidecar := corev1.Container{
+			Name:  "sidecar",
+			Image: "sidecar:v1",
+			VolumeMounts: []corev1.VolumeMount{
+				{
+					Name:      "sidecar-scratch",
+					MountPath: "/scratch",
+				},
+			},
+		}
+
+		spec, err := podspec.NewPod(func(p *podspec.Pod) {
+			p.Container("main", "app:v1", func(c *podspec.Container) {
+				c.Ports(port)
+				c.EnvFrom(envSource)
+			})
+			p.Containers(podspec.FromContainer(sidecar, extraVol))
+		}).BuildSpec()
+		require.NoError(t, err)
+
+		// Mutate inputs after building to verify deep copies.
+		const mutatedValue = "mutated"
+
+		envSource.ConfigMapRef.Name = mutatedValue
+		port.Name = mutatedValue
+		sidecar.Image = mutatedValue
+
+		require.Len(t, spec.Containers, 2)
+		require.Len(t, spec.Containers[0].Ports, 1)
+		assert.Equal(t, "http", spec.Containers[0].Ports[0].Name)
+		assert.Equal(t, int32(8080), spec.Containers[0].Ports[0].ContainerPort)
+		require.Len(t, spec.Containers[0].EnvFrom, 1)
+		require.NotNil(t, spec.Containers[0].EnvFrom[0].ConfigMapRef)
+		assert.Equal(t, "app-env", spec.Containers[0].EnvFrom[0].ConfigMapRef.Name)
+
+		assert.Equal(t, "sidecar", spec.Containers[1].Name)
+		assert.Equal(t, "sidecar:v1", spec.Containers[1].Image)
+		require.Len(t, spec.Volumes, 1)
+		assert.Equal(t, "sidecar-scratch", spec.Volumes[0].Name)
+	})
 }
 
 func TestJobBuilder(t *testing.T) {

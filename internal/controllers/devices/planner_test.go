@@ -1,0 +1,244 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package devices
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
+
+	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	"github.com/nekomeowww/rc/internal/deviceclient"
+	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
+)
+
+func TestPlanDeviceRuntime(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects missing DeviceDefinition", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := planDeviceRuntime(planInput{})
+		require.Error(t, err)
+
+		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, reasonDefinitionNotFound, condErr.Reason)
+	})
+
+	t.Run("rejects cross-driver override with DriverMismatch", func(t *testing.T) {
+		t.Parallel()
+
+		def := sampleDeviceDefinition()
+		_, err := planDeviceRuntime(planInput{
+			Definition: def,
+			DriverOverride: &devicedef.DriverConfig{
+				Android: &devicedef.AndroidDriverConfig{
+					ADBPort: 5555,
+				},
+			},
+		})
+		require.Error(t, err)
+
+		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, reasonDriverMismatch, condErr.Reason)
+	})
+
+	t.Run("rejects duplicate endpoint port and reserved internal port", func(t *testing.T) {
+		t.Parallel()
+
+		def := sampleDeviceDefinition()
+		_, err := planDeviceRuntime(planInput{
+			Definition: def,
+			Endpoints: []devicedef.EndpointSpec{
+				{
+					Name:      "dup-stream",
+					Protocol:  devicedef.EndpointProtocolStream,
+					Transport: devicedef.EndpointTransportWebSocket,
+					Port:      7380,
+				},
+			},
+		})
+		require.Error(t, err)
+
+		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, reasonInvalidDriverConfig, condErr.Reason)
+	})
+
+	t.Run("does not reject existing PVC on default VolumeMode drift", func(t *testing.T) {
+		t.Parallel()
+
+		def := sampleDeviceDefinition()
+		blockMode := corev1.PersistentVolumeBlock
+		def.Spec.Defaults.VolumeMode = &blockMode
+
+		rtDef := runtimedef.ResolveDefault("sysbox-runc")
+		require.False(t, rtDef.SupportsVolumeMode(corev1.PersistentVolumeBlock))
+
+		// New Device without an existing PVC must be rejected.
+		_, err := planDeviceRuntime(planInput{
+			Definition:     def,
+			RuntimeDef:     rtDef,
+			HasExistingPVC: false,
+		})
+		require.Error(t, err)
+		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, reasonUnsupportedVolumeMode, condErr.Reason)
+
+		// Existing Device with an already-provisioned PVC tolerates default drift.
+		plan, err := planDeviceRuntime(planInput{
+			Definition:     def,
+			RuntimeDef:     rtDef,
+			HasExistingPVC: true,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, plan)
+
+		// Explicit Device.spec.storage.volumeMode is still rejected.
+		_, err = planDeviceRuntime(planInput{
+			Definition:     def,
+			RuntimeDef:     rtDef,
+			HasExistingPVC: true,
+			Storage: &devicesv1alpha1.DeviceStorageSpec{
+				VolumeMode: &blockMode,
+			},
+		})
+		require.Error(t, err)
+	})
+}
+
+func TestNamingHelpers(t *testing.T) {
+	t.Parallel()
+
+	t.Run("keeps all Kubernetes object and volume names within 63-char DNS-1123 label limit", func(t *testing.T) {
+		t.Parallel()
+
+		longA := strings.Repeat("a", 70) + "-one"
+		longB := strings.Repeat("a", 70) + "-two"
+
+		for _, pair := range [][2]string{
+			{devicePodName(longA), devicePodName(longB)},
+			{deviceServiceName(longA), deviceServiceName(longB)},
+			{deviceTokenSecretName(longA), deviceTokenSecretName(longB)},
+			{deviceInternalTokenSecretName(longA), deviceInternalTokenSecretName(longB)},
+			{deviceStatePVCName(longA), deviceStatePVCName(longB)},
+			{workspaceDevicesSecretName(longA), workspaceDevicesSecretName(longB)},
+			{assetVolumeName(longA), assetVolumeName(longB)},
+			{warmReplicaPodName(longA, "abcd1234"), warmReplicaPodName(longB, "abcd1234")},
+			{warmReplicaPVCName(longA, "abcd1234"), warmReplicaPVCName(longB, "abcd1234")},
+			{warmReplicaTokenSecretName(longA, "abcd1234"), warmReplicaTokenSecretName(longB, "abcd1234")},
+		} {
+			assert.LessOrEqual(t, len(pair[0]), validation.DNS1123LabelMaxLength)
+			assert.LessOrEqual(t, len(pair[1]), validation.DNS1123LabelMaxLength)
+			assert.Empty(t, validation.IsDNS1123Label(pair[0]), "invalid DNS-1123 label %q", pair[0])
+			assert.Empty(t, validation.IsDNS1123Label(pair[1]), "invalid DNS-1123 label %q", pair[1])
+			assert.NotEqual(t, pair[0], pair[1], "distinct long names must not collide")
+		}
+	})
+
+	t.Run("formatPortName stays within 15 chars and avoids prefix collisions", func(t *testing.T) {
+		t.Parallel()
+
+		short := formatPortName("stream")
+		assert.Equal(t, "p-stream", short)
+		assert.Empty(t, validation.IsValidPortName(short))
+
+		longA := formatPortName("very-long-endpoint-name-alpha")
+		longB := formatPortName("very-long-endpoint-name-beta")
+
+		assert.LessOrEqual(t, len(longA), maxPortNameLength)
+		assert.LessOrEqual(t, len(longB), maxPortNameLength)
+		assert.Empty(t, validation.IsValidPortName(longA))
+		assert.Empty(t, validation.IsValidPortName(longB))
+		assert.NotEqual(t, longA, longB)
+		assert.Equal(t, longA, formatPortName("very-long-endpoint-name-alpha"))
+	})
+}
+
+func TestBuildDevicePod(t *testing.T) {
+	t.Parallel()
+
+	t.Run("builds Device Pod with podspec including ports, envFrom, assets, and sidecars", func(t *testing.T) {
+		t.Parallel()
+
+		def := sampleDeviceDefinition()
+		plan, err := planDeviceRuntime(planInput{
+			Definition: def,
+			EnvFrom: []corev1.EnvFromSource{
+				{
+					SecretRef: &corev1.SecretEnvSource{
+						Name: "extra-env",
+					},
+				},
+			},
+			Sidecars: []corev1.Container{
+				{
+					Name:  "sidecar",
+					Image: "registry.example.com/sidecar:v1",
+				},
+			},
+			Pod: &runtimedef.PodRequirements{
+				HostUsers: ptr.To(false),
+				NodeSelector: map[string]string{
+					"pool": "devices",
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		pod, err := buildDevicePod(
+			testNamespace,
+			"rc-device-test",
+			"rc-device-test-state",
+			"rc-device-test-internal-token",
+			plan,
+			map[string]string{
+				labelDeviceName: "test",
+			},
+			map[string]string{
+				annotationPoolKeyDigest: plan.PoolKeyDigest,
+			},
+			true,
+		)
+		require.NoError(t, err)
+
+		require.Len(t, pod.Spec.Containers, 2)
+		main := pod.Spec.Containers[0]
+		assert.Equal(t, deviceRuntimeContainerName, main.Name)
+		require.Len(t, main.Ports, 3)
+		assert.Equal(t, int32(deviceclient.DefaultInternalLifecyclePort), main.Ports[0].ContainerPort)
+		require.Len(t, main.EnvFrom, 1)
+		assert.Equal(t, "extra-env", main.EnvFrom[0].SecretRef.Name)
+		require.NotNil(t, main.SecurityContext)
+		assert.True(t, *main.SecurityContext.RunAsNonRoot)
+		assert.Equal(t, "sidecar", pod.Spec.Containers[1].Name)
+		require.NotNil(t, pod.Spec.HostUsers)
+		assert.False(t, *pod.Spec.HostUsers)
+		assert.Equal(t, "devices", pod.Spec.NodeSelector["pool"])
+	})
+}

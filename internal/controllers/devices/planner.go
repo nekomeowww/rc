@@ -17,22 +17,21 @@ limitations under the License.
 package devices
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
-	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/utils/digest"
@@ -45,8 +44,9 @@ const (
 	labelWarmPoolState    = "devices.rc.ayaka.io/warmpool-state"
 	labelWorkspaceDevices = "devices.rc.ayaka.io/workspace"
 
-	annotationWarmPoolPVC   = "devices.rc.ayaka.io/warmpool-pvc"
-	annotationPoolKeyDigest = "devices.rc.ayaka.io/pool-key-digest"
+	annotationWarmPoolPVC                 = "devices.rc.ayaka.io/warmpool-pvc"
+	annotationWarmPoolInternalTokenSecret = "devices.rc.ayaka.io/warmpool-internal-token-secret"
+	annotationPoolKeyDigest               = "devices.rc.ayaka.io/pool-key-digest"
 
 	warmPoolStateAvailable = "available"
 	warmPoolStateClaimed   = "claimed"
@@ -59,26 +59,14 @@ const (
 	internalTokenSecretKey     = "token"
 	deviceTokenSecretKey       = "token"
 
-	reasonDefinitionNotFound        = "DefinitionNotFound"
-	reasonDriverMismatch            = "DriverMismatch"
-	reasonInvalidDriverConfig       = "InvalidDriverConfig"
-	reasonUnsupportedVolumeMode     = "UnsupportedVolumeMode"
-	reasonRuntimeCapabilityConflict = "RuntimeCapabilityConflict"
+	reasonDefinitionNotFound    = "DefinitionNotFound"
+	reasonDriverMismatch        = "DriverMismatch"
+	reasonInvalidDriverConfig   = "InvalidDriverConfig"
+	reasonUnsupportedVolumeMode = "UnsupportedVolumeMode"
+
+	maxPortNameLength = 15
+	portNameHashBytes = 3
 )
-
-// planError carries a fail-fast condition reason alongside the underlying error.
-type planError struct {
-	Reason string
-	Err    error
-}
-
-func (e *planError) Error() string {
-	return e.Err.Error()
-}
-
-func (e *planError) Unwrap() error {
-	return e.Err
-}
 
 // deviceRuntimePlan is the resolved, immutable runtime specification for either
 // a Device or a DeviceWarmPool replica.
@@ -117,6 +105,7 @@ type planInput struct {
 	GPU                *devicesv1alpha1.DeviceGPU
 	ResourceClaims     []corev1.PodResourceClaim
 	Storage            *devicesv1alpha1.DeviceStorageSpec
+	HasExistingPVC     bool
 	Pod                *runtimedef.PodRequirements
 	ServiceAccountName string
 	ImagePullSecrets   []corev1.LocalObjectReference
@@ -126,27 +115,27 @@ type planInput struct {
 	Endpoints          []devicedef.EndpointSpec
 }
 
+type poolKeyPayload struct {
+	DefinitionName   string                     `json:"definitionName"`
+	Image            string                     `json:"image"`
+	RuntimeClassName string                     `json:"runtimeClassName,omitempty"`
+	Driver           devicedef.DriverConfig     `json:"driver"`
+	GPU              *devicesv1alpha1.DeviceGPU `json:"gpu,omitempty"`
+	StorageClassName string                     `json:"storageClassName,omitempty"`
+}
+
 func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 	def := in.Definition
 	if def == nil {
-		return nil, &planError{
-			Reason: reasonDefinitionNotFound,
-			Err:    errors.New("DeviceDefinition is required"),
-		}
+		return nil, reconcilex.PermanentRejection(reasonDefinitionNotFound, "DeviceDefinition is required")
 	}
 
 	if errs := def.Spec.Driver.ValidateRequired(field.NewPath("spec", "driver")); len(errs) > 0 {
-		return nil, &planError{
-			Reason: reasonInvalidDriverConfig,
-			Err:    errs.ToAggregate(),
-		}
+		return nil, reconcilex.PermanentRejection(reasonInvalidDriverConfig, errs.ToAggregate().Error())
 	}
 
 	if errs := in.DriverOverride.Validate(field.NewPath("spec", "driverOverride")); len(errs) > 0 {
-		return nil, &planError{
-			Reason: reasonInvalidDriverConfig,
-			Err:    errs.ToAggregate(),
-		}
+		return nil, reconcilex.PermanentRejection(reasonInvalidDriverConfig, errs.ToAggregate().Error())
 	}
 
 	mergedDriver, err := def.Spec.Driver.ApplyOverride(in.DriverOverride)
@@ -156,25 +145,16 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 			reason = reasonDriverMismatch
 		}
 
-		return nil, &planError{
-			Reason: reason,
-			Err:    err,
-		}
+		return nil, reconcilex.PermanentRejection(reason, err.Error())
 	}
 
 	endpoints := mergeEndpoints(def.Spec.Endpoints, in.Endpoints)
 	if errs := devicedef.ValidateEndpoints(field.NewPath("spec", "endpoints"), endpoints); len(errs) > 0 {
-		return nil, &planError{
-			Reason: reasonInvalidDriverConfig,
-			Err:    errs.ToAggregate(),
-		}
+		return nil, reconcilex.PermanentRejection(reasonInvalidDriverConfig, errs.ToAggregate().Error())
 	}
 
 	if errs := devicedef.ValidateAssets(field.NewPath("spec", "assets"), def.Spec.Assets); len(errs) > 0 {
-		return nil, &planError{
-			Reason: reasonInvalidDriverConfig,
-			Err:    errs.ToAggregate(),
-		}
+		return nil, reconcilex.PermanentRejection(reasonInvalidDriverConfig, errs.ToAggregate().Error())
 	}
 
 	image := def.Spec.Image
@@ -194,6 +174,7 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 
 	storageClassName := def.Spec.Defaults.StorageClassName
 	volumeMode := def.Spec.Defaults.VolumeMode
+	explicitVolumeMode := false
 
 	if in.Storage != nil {
 		if in.Storage.Size != nil {
@@ -206,14 +187,18 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 
 		if in.Storage.VolumeMode != nil {
 			volumeMode = in.Storage.VolumeMode
+			explicitVolumeMode = true
 		}
 	}
 
-	if volumeMode != nil && in.RuntimeDef.Capabilities != nil && !in.RuntimeDef.SupportsVolumeMode(*volumeMode) {
-		return nil, &planError{
-			Reason: reasonUnsupportedVolumeMode,
-			Err:    fmt.Errorf("volumeMode %q is not supported by resolved RuntimeDefinition", *volumeMode),
-		}
+	// Do not reject an already-provisioned PVC solely because DeviceDefinition
+	// defaults drifted; PVC VolumeMode is immutable after creation.
+	if volumeMode != nil && (!in.HasExistingPVC || explicitVolumeMode) &&
+		in.RuntimeDef.Capabilities != nil && !in.RuntimeDef.SupportsVolumeMode(*volumeMode) {
+		return nil, reconcilex.PermanentRejection(
+			reasonUnsupportedVolumeMode,
+			fmt.Sprintf("volumeMode %q is not supported by resolved RuntimeDefinition", *volumeMode),
+		)
 	}
 
 	// Layer PodRequirements: RuntimeDefinition.Pod -> DeviceDefinition.spec.defaults.pod -> Device.spec.pod.
@@ -250,17 +235,14 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 		UserClaims:    userClaims,
 	})
 	if err != nil {
-		return nil, &planError{
-			Reason: reasonInvalidDriverConfig,
-			Err:    fmt.Errorf("plan DRA resource claims: %w", err),
-		}
+		return nil, reconcilex.PermanentRejection(reasonInvalidDriverConfig, fmt.Sprintf("plan DRA resource claims: %v", err))
 	}
 
 	env := make([]corev1.EnvVar, 0, len(def.Spec.Defaults.Env)+len(in.Env))
 	env = append(env, def.Spec.Defaults.Env...)
 	env = append(env, in.Env...)
 
-	poolDigest, err := computePoolKeyDigest(poolKeyPayload{
+	poolDigest, err := digest.SHA256JSONHex(poolKeyPayload{
 		DefinitionName:   def.Name,
 		Image:            image,
 		RuntimeClassName: ptr.Deref(runtimeClassName, ""),
@@ -298,19 +280,6 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 	}, nil
 }
 
-type poolKeyPayload struct {
-	DefinitionName   string                     `json:"definitionName"`
-	Image            string                     `json:"image"`
-	RuntimeClassName string                     `json:"runtimeClassName,omitempty"`
-	Driver           devicedef.DriverConfig     `json:"driver"`
-	GPU              *devicesv1alpha1.DeviceGPU `json:"gpu,omitempty"`
-	StorageClassName string                     `json:"storageClassName,omitempty"`
-}
-
-func computePoolKeyDigest(payload poolKeyPayload) (string, error) {
-	return digest.SHA256JSONHex(payload)
-}
-
 func mergeEndpoints(base, override []devicedef.EndpointSpec) []devicedef.EndpointSpec {
 	if len(override) == 0 {
 		out := make([]devicedef.EndpointSpec, len(base))
@@ -339,270 +308,60 @@ func mergeEndpoints(base, override []devicedef.EndpointSpec) []devicedef.Endpoin
 	return out
 }
 
-func buildDevicePVC(namespace, name string, plan *deviceRuntimePlan, labels map[string]string) *corev1.PersistentVolumeClaim {
-	pvc := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
-			Name:      name,
-			Namespace: namespace,
-			Labels:    maps.Clone(labels),
-		},
-		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes: []corev1.PersistentVolumeAccessMode{
-				corev1.ReadWriteOnce,
-			},
-			StorageClassName: plan.StorageClassName,
-			VolumeMode:       plan.VolumeMode,
-			Resources: corev1.VolumeResourceRequirements{
-				Requests: corev1.ResourceList{
-					corev1.ResourceStorage: plan.StorageSize,
-				},
-			},
-		},
-	}
-
-	return pvc
-}
-
-func buildDevicePod(
-	namespace string,
-	name string,
-	pvcName string,
-	internalTokenSecretName string,
-	plan *deviceRuntimePlan,
-	labels map[string]string,
-	annotations map[string]string,
-	pauseWhenReady bool,
-) *corev1.Pod {
-	volumes := make([]corev1.Volume, 0, 2+len(plan.Assets))
-	volumes = append(volumes,
-		corev1.Volume{
-			Name: stateVolumeName,
-			VolumeSource: corev1.VolumeSource{ //nolint:modernize // standard Kubernetes API struct literal style
-				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-					ClaimName: pvcName,
-				},
-			},
-		},
-		corev1.Volume{
-			Name: internalTokenVolumeName,
-			VolumeSource: corev1.VolumeSource{ //nolint:modernize // standard Kubernetes API struct literal style
-				Secret: &corev1.SecretVolumeSource{
-					SecretName: internalTokenSecretName,
-				},
-			},
-		},
-	)
-
-	volumeMounts := make([]corev1.VolumeMount, 0, 2+len(plan.Assets))
-	volumeMounts = append(volumeMounts,
-		corev1.VolumeMount{
-			Name:      stateVolumeName,
-			MountPath: stateVolumeMountPath,
-		},
-		corev1.VolumeMount{
-			Name:      internalTokenVolumeName,
-			MountPath: internalTokenMountPath,
-			ReadOnly:  true,
-		},
-	)
-
-	for _, asset := range plan.Assets {
-		volName := k8sutils.FormatDNS1123WithSuffix("asset-"+asset.Name, "")
-		pullPolicy := asset.PullPolicy
-		if pullPolicy == "" {
-			pullPolicy = corev1.PullIfNotPresent
-		}
-
-		volumes = append(volumes, corev1.Volume{
-			Name: volName,
-			VolumeSource: corev1.VolumeSource{ //nolint:modernize // standard Kubernetes API struct literal style
-				Image: &corev1.ImageVolumeSource{
-					Reference:  asset.Image,
-					PullPolicy: pullPolicy,
-				},
-			},
-		})
-		volumeMounts = append(volumeMounts, corev1.VolumeMount{
-			Name:      volName,
-			MountPath: asset.MountPath,
-			SubPath:   asset.SubPath,
-			ReadOnly:  true,
-		})
-	}
-
-	ports := make([]corev1.ContainerPort, 0, len(plan.Endpoints)+1)
-	ports = append(ports, corev1.ContainerPort{
-		Name:          "rc-internal",
-		ContainerPort: DefaultInternalLifecyclePort,
-		Protocol:      corev1.ProtocolTCP,
-	})
-
-	for _, ep := range plan.Endpoints {
-		ports = append(ports, corev1.ContainerPort{
-			Name:          formatPortName(ep.Name),
-			ContainerPort: ep.Port,
-			Protocol:      corev1.ProtocolTCP,
-		})
-	}
-
-	env := make([]corev1.EnvVar, 0, len(plan.Env)+6)
-	env = append(env,
-		corev1.EnvVar{
-			Name:  "RC_DEVICE_MODEL",
-			Value: plan.Model,
-		},
-		corev1.EnvVar{
-			Name:  "RC_DEVICE_DRIVER",
-			Value: string(plan.DriverKind),
-		},
-		corev1.EnvVar{
-			Name:  "RC_DEVICE_INTERNAL_PORT",
-			Value: strconv.Itoa(int(DefaultInternalLifecyclePort)),
-		},
-		corev1.EnvVar{
-			Name:  "RC_DEVICE_INTERNAL_TOKEN_FILE",
-			Value: internalTokenMountPath + "/" + internalTokenSecretKey,
-		},
-	)
-
-	if pauseWhenReady {
-		env = append(env, corev1.EnvVar{
-			Name:  "RC_DEVICE_PAUSE_WHEN_READY",
-			Value: "true",
-		})
-	}
-
-	if plan.Driver.X86Sim != nil {
-		if plan.Driver.X86Sim.Fidelity != "" {
-			env = append(env, corev1.EnvVar{
-				Name:  "RC_DEVICE_FIDELITY",
-				Value: string(plan.Driver.X86Sim.Fidelity),
-			})
-		}
-
-		if ptr.Deref(plan.Driver.X86Sim.NonRoot, true) {
-			env = append(env, corev1.EnvVar{
-				Name:  "X86SIM_DARLING_MODE",
-				Value: "nonroot",
-			})
-		}
-	}
-
-	env = append(env, plan.Env...)
-
-	mainContainer := corev1.Container{
-		Name:         deviceRuntimeContainerName,
-		Image:        plan.Image,
-		Ports:        ports,
-		Env:          env,
-		EnvFrom:      plan.EnvFrom,
-		VolumeMounts: volumeMounts,
-		Resources:    plan.PodPlan.Resources,
-	}
-
-	if plan.Driver.X86Sim != nil && ptr.Deref(plan.Driver.X86Sim.NonRoot, true) {
-		mainContainer.SecurityContext = &corev1.SecurityContext{
-			RunAsNonRoot:             ptr.To(true),
-			AllowPrivilegeEscalation: ptr.To(false),
-			Capabilities: &corev1.Capabilities{
-				Drop: []corev1.Capability{"ALL"},
-			},
-		}
-	}
-
-	containers := make([]corev1.Container, 0, 1+len(plan.Sidecars))
-	containers = append(containers, mainContainer)
-	containers = append(containers, plan.Sidecars...)
-
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
-			Name:        name,
-			Namespace:   namespace,
-			Labels:      maps.Clone(labels),
-			Annotations: maps.Clone(annotations),
-		},
-		Spec: corev1.PodSpec{
-			RestartPolicy:      corev1.RestartPolicyOnFailure,
-			RuntimeClassName:   plan.RuntimeClassName,
-			ServiceAccountName: plan.ServiceAccount,
-			ImagePullSecrets:   plan.ImagePullSecrets,
-			Containers:         containers,
-			Volumes:            volumes,
-		},
-	}
-
-	if plan.PodReq != nil {
-		pod.Spec.HostUsers = plan.PodReq.HostUsers
-		pod.Spec.NodeSelector = maps.Clone(plan.PodReq.NodeSelector)
-		pod.Spec.Affinity = plan.PodReq.Affinity.DeepCopy()
-		pod.Spec.Tolerations = append([]corev1.Toleration(nil), plan.PodReq.Tolerations...)
-	}
-
-	plan.PodPlan.ApplyToPod(pod, deviceRuntimeContainerName)
-
-	return pod
-}
-
-// buildDeviceService builds the ClusterIP Service exposing ONLY the Device's
-// advertised endpoints. It intentionally NEVER exposes DefaultInternalLifecyclePort.
-func buildDeviceService(dev *devicesv1alpha1.Device, endpoints []devicedef.EndpointSpec) *corev1.Service {
-	svcPorts := make([]corev1.ServicePort, 0, len(endpoints))
-	for _, ep := range endpoints {
-		if ep.Port == DefaultInternalLifecyclePort {
-			continue
-		}
-
-		svcPorts = append(svcPorts, corev1.ServicePort{
-			Name:       formatPortName(ep.Name),
-			Port:       ep.Port,
-			TargetPort: intstr.FromInt32(ep.Port),
-			Protocol:   corev1.ProtocolTCP,
-		})
-	}
-
-	return &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
-			Name:      deviceServiceName(dev.Name),
-			Namespace: dev.Namespace,
-			Labels: map[string]string{
-				labelDeviceName: dev.Name,
-			},
-		},
-		Spec: corev1.ServiceSpec{
-			Type: corev1.ServiceTypeClusterIP,
-			Selector: map[string]string{
-				labelDeviceName: dev.Name,
-			},
-			Ports: svcPorts,
-		},
-	}
-}
-
 func formatPortName(name string) string {
-	clean := k8sutils.FormatDNS1123WithSuffix("p-"+name, "")
-	if len(clean) > 15 {
-		clean = strings.TrimRight(clean[:15], "-")
+	clean := k8sutils.FormatDNS1123LabelWithHash("p-"+name, "")
+	if len(clean) <= maxPortNameLength {
+		return clean
 	}
 
-	return clean
+	sum := sha256.Sum256([]byte(name))
+	hash := hex.EncodeToString(sum[:portNameHashBytes])
+	maxPrefix := maxPortNameLength - 1 - len(hash)
+
+	prefix := strings.TrimRight(clean[:maxPrefix], "-")
+	if prefix == "" {
+		return "p-" + hash
+	}
+
+	return prefix + "-" + hash
+}
+
+func devicePodName(deviceName string) string {
+	return k8sutils.FormatDNS1123LabelWithHash("rc-device-"+deviceName, "")
 }
 
 func deviceServiceName(deviceName string) string {
-	return k8sutils.FormatDNS1123WithSuffix("rc-device-"+deviceName, "")
+	return k8sutils.FormatDNS1123LabelWithHash("rc-device-"+deviceName, "")
 }
 
 func deviceTokenSecretName(deviceName string) string {
-	return k8sutils.FormatDNS1123WithSuffix("rc-device-"+deviceName, "-token")
+	return k8sutils.FormatDNS1123LabelWithHash("rc-device-"+deviceName, "-token")
 }
 
 func deviceInternalTokenSecretName(deviceName string) string {
-	return k8sutils.FormatDNS1123WithSuffix("rc-device-"+deviceName, "-internal-token")
+	return k8sutils.FormatDNS1123LabelWithHash("rc-device-"+deviceName, "-internal-token")
 }
 
 func deviceStatePVCName(deviceName string) string {
-	return k8sutils.FormatDNS1123WithSuffix("rc-device-"+deviceName, "-state")
+	return k8sutils.FormatDNS1123LabelWithHash("rc-device-"+deviceName, "-state")
 }
 
 func workspaceDevicesSecretName(workspaceName string) string {
-	return k8sutils.FormatDNS1123WithSuffix("rc-workspace-"+workspaceName, "-devices")
+	return k8sutils.FormatDNS1123LabelWithHash("rc-workspace-"+workspaceName, "-devices")
+}
+
+func assetVolumeName(assetName string) string {
+	return k8sutils.FormatDNS1123LabelWithHash("asset-"+assetName, "")
+}
+
+func warmReplicaPodName(poolName, suffix string) string {
+	return k8sutils.FormatDNS1123LabelWithHash("rc-dwp-"+poolName, "-"+suffix)
+}
+
+func warmReplicaPVCName(poolName, suffix string) string {
+	return k8sutils.FormatDNS1123LabelWithHash("rc-dwp-"+poolName, "-"+suffix+"-state")
+}
+
+func warmReplicaTokenSecretName(poolName, suffix string) string {
+	return k8sutils.FormatDNS1123LabelWithHash("rc-dwp-"+poolName, "-"+suffix+"-internal-token")
 }

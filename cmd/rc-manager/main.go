@@ -282,7 +282,79 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		os.Exit(1)
 	}
 
-	registrations := []reconcilex.Registration{
+	registrations := buildControllerRegistrations(controllerRegistrationDeps{
+		mgr:            mgr,
+		clientset:      clientset,
+		mgrOpts:        mgrOpts,
+		cfgRuntime:     cfgRuntime,
+		dockerConfig:   dockerConfig,
+		archiveConfig:  effectiveArchiveConfig,
+		archiveClient:  archiveClient,
+		wsMetrics:      workspaceMetrics,
+		processRuntime: processRuntime,
+	})
+
+	err = reconcilex.RegisterAll(mgr, registrations...)
+	if err != nil {
+		setupLog.Error(err, "Failed to create controller")
+		os.Exit(1)
+	}
+	// +kubebuilder:scaffold:builder
+
+	err = mgr.AddHealthzCheck("healthz", healthz.Ping)
+	if err != nil {
+		setupLog.Error(err, "Failed to set up health check")
+		os.Exit(1)
+	}
+
+	err = mgr.AddReadyzCheck("readyz", healthz.Ping)
+	if err != nil {
+		setupLog.Error(err, "Failed to set up ready check")
+		os.Exit(1)
+	}
+
+	setupLog.Info("Starting manager",
+		"version", version.Version,
+		"rcKubeImage", mgrOpts.Runtime.RCKubeImage,
+		"envToolsImage", mgrOpts.Runtime.EnvToolsImage)
+
+	err = mgr.Start(ctrl.SetupSignalHandler())
+	if err != nil {
+		setupLog.Error(err, "Failed to run manager")
+		unregisterWorkspaceMetrics()
+		flushTelemetry()
+		os.Exit(1)
+	}
+
+	unregisterWorkspaceMetrics()
+	flushTelemetry()
+
+	return nil
+}
+
+type controllerRegistrationDeps struct {
+	mgr            ctrl.Manager
+	clientset      kubernetes.Interface
+	mgrOpts        Options
+	cfgRuntime     managerConfigRuntime
+	dockerConfig   workspacescontroller.DockerConfig
+	archiveConfig  storagearchive.Config
+	archiveClient  storagearchive.Client
+	wsMetrics      *metrics.WorkspaceMetrics
+	processRuntime *processruntime.KubeRuntime
+}
+
+func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.Registration {
+	mgr := deps.mgr
+	mgrOpts := deps.mgrOpts
+	cfgRuntime := deps.cfgRuntime
+
+	var needyImage string
+	if cfgRuntime.store != nil {
+		needyImage = cfgRuntime.store.Current().Config.Needy.Image
+	}
+
+	return []reconcilex.Registration{
 		{
 			Name: "agentcredential",
 			Setup: (&configscontroller.AgentCredentialReconciler{
@@ -331,7 +403,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				EnvToolsImage:      mgrOpts.Runtime.EnvToolsImage,
 				RunnerImage:        mgrOpts.Runtime.RunnerImage,
 				WindowsRunnerImage: mgrOpts.Runtime.WindowsRunnerImage,
-				PodLogs:            workspacescontroller.NewPodLogReader(clientset),
+				PodLogs:            workspacescontroller.NewPodLogReader(deps.clientset),
 				Config:             cfgRuntime.store,
 			}).SetupWithManager,
 		},
@@ -348,15 +420,15 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				PodLevelResources:             mgrOpts.Runtime.PodLevelResources,
 				RCKubeImage:                   mgrOpts.Runtime.RCKubeImage,
 				EnvToolsImage:                 mgrOpts.Runtime.EnvToolsImage,
-				NeedyImage:                    cfgRuntime.store.Current().Config.Needy.Image,
+				NeedyImage:                    needyImage,
 				DataPlaneGatewaySPIFFEID:      mgrOpts.DataPlane.GatewaySPIFFEID,
 				DataPlaneSPIFFESocketDir:      mgrOpts.DataPlane.SPIFFESocketDir,
 				DataPlanePodCertificateSigner: mgrOpts.DataPlane.PodCertificateSigner,
-				Docker:                        dockerConfig,
-				StorageArchive:                effectiveArchiveConfig,
-				StorageArchiveClient:          archiveClient,
+				Docker:                        deps.dockerConfig,
+				StorageArchive:                deps.archiveConfig,
+				StorageArchiveClient:          deps.archiveClient,
 				GPUResources:                  mgrOpts.GPU.Build(),
-				Metrics:                       workspaceMetrics,
+				Metrics:                       deps.wsMetrics,
 				Config:                        cfgRuntime.store,
 				RolloutMetrics:                cfgRuntime.rolloutMetrics,
 				ConfigReloadEvents:            cfgRuntime.reloadEvents,
@@ -371,7 +443,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 				LXCFSDir:           mgrOpts.Runtime.LXCFSDir,
 				PodLevelResources:  mgrOpts.Runtime.PodLevelResources,
 				RCKubeImage:        mgrOpts.Runtime.RCKubeImage,
-				Docker:             dockerConfig,
+				Docker:             deps.dockerConfig,
 				Config:             cfgRuntime.store,
 				RolloutMetrics:     cfgRuntime.rolloutMetrics,
 				ConfigReloadEvents: cfgRuntime.warmPoolReloadEvents,
@@ -380,51 +452,35 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		{
 			Name: "devices-devicedefinition",
 			Setup: (&devicescontroller.DeviceDefinitionReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
+				Client:   mgr.GetClient(),
+				Scheme:   mgr.GetScheme(),
+				Recorder: mgr.GetEventRecorder("devices-devicedefinition"),
 			}).SetupWithManager,
 		},
 		{
 			Name: "devices-device",
 			Setup: (&devicescontroller.DeviceReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
+				Client:    mgr.GetClient(),
+				APIReader: mgr.GetAPIReader(),
+				Scheme:    mgr.GetScheme(),
+				Recorder:  mgr.GetEventRecorder("devices-device"),
 			}).SetupWithManager,
 		},
 		{
 			Name: "devices-warmpool",
 			Setup: (&devicescontroller.DeviceWarmPoolReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
-			}).SetupWithManager,
-		},
-		{
-			Name: "devices-devicedefinition",
-			Setup: (&devicescontroller.DeviceDefinitionReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
-			}).SetupWithManager,
-		},
-		{
-			Name: "devices-device",
-			Setup: (&devicescontroller.DeviceReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
-			}).SetupWithManager,
-		},
-		{
-			Name: "devices-warmpool",
-			Setup: (&devicescontroller.DeviceWarmPoolReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
+				Client:    mgr.GetClient(),
+				APIReader: mgr.GetAPIReader(),
+				Scheme:    mgr.GetScheme(),
+				Recorder:  mgr.GetEventRecorder("devices-warmpool"),
 			}).SetupWithManager,
 		},
 		{
 			Name: "workspaces-workspace-retention",
 			Setup: (&workspacescontroller.WorkspaceRetentionReconciler{
 				Client:   mgr.GetClient(),
-				History:  processRuntime,
-				Activity: processRuntime,
+				History:  deps.processRuntime,
+				Activity: deps.processRuntime,
 				Config:   cfgRuntime.store,
 			}).SetupWithManager,
 		},
@@ -432,7 +488,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 			Name: "workspaces-environment-retention",
 			Setup: (&workspacescontroller.WorkspaceEnvironmentRetentionReconciler{
 				Client:  mgr.GetClient(),
-				History: processRuntime,
+				History: deps.processRuntime,
 			}).SetupWithManager,
 		},
 		{
@@ -440,7 +496,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 			Setup: (&workspacescontroller.WorkspaceExecReconciler{
 				Client:      mgr.GetClient(),
 				Scheme:      mgr.GetScheme(),
-				Runtime:     processRuntime,
+				Runtime:     deps.processRuntime,
 				RCKubeImage: mgrOpts.Runtime.RCKubeImage,
 			}).SetupWithManager,
 		},
@@ -487,43 +543,6 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 			Metrics:   cfgRuntime.reloadMetrics,
 		}).SetupWithManager),
 	}
-
-	err = reconcilex.RegisterAll(mgr, registrations...)
-	if err != nil {
-		setupLog.Error(err, "Failed to create controller")
-		os.Exit(1)
-	}
-	// +kubebuilder:scaffold:builder
-
-	err = mgr.AddHealthzCheck("healthz", healthz.Ping)
-	if err != nil {
-		setupLog.Error(err, "Failed to set up health check")
-		os.Exit(1)
-	}
-
-	err = mgr.AddReadyzCheck("readyz", healthz.Ping)
-	if err != nil {
-		setupLog.Error(err, "Failed to set up ready check")
-		os.Exit(1)
-	}
-
-	setupLog.Info("Starting manager",
-		"version", version.Version,
-		"rcKubeImage", mgrOpts.Runtime.RCKubeImage,
-		"envToolsImage", mgrOpts.Runtime.EnvToolsImage)
-
-	err = mgr.Start(ctrl.SetupSignalHandler())
-	if err != nil {
-		setupLog.Error(err, "Failed to run manager")
-		unregisterWorkspaceMetrics()
-		flushTelemetry()
-		os.Exit(1)
-	}
-
-	unregisterWorkspaceMetrics()
-	flushTelemetry()
-
-	return nil
 }
 
 type managerConfigRuntime struct {

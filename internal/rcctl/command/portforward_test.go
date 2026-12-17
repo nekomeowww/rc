@@ -158,7 +158,7 @@ func TestStartEphemeralPortForwardWith(t *testing.T) {
 					},
 				},
 			}, nil
-		}, 5*time.Second)
+		}, 5*time.Second, defaultPortForwardStopTimeout)
 
 		require.NoError(t, err)
 		assert.Equal(t, uint16(41234), localPort)
@@ -181,7 +181,7 @@ func TestStartEphemeralPortForwardWith(t *testing.T) {
 				},
 				ports: nil,
 			}, nil
-		}, 5*time.Second)
+		}, 5*time.Second, defaultPortForwardStopTimeout)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "no forwarded ports returned")
@@ -203,7 +203,7 @@ func TestStartEphemeralPortForwardWith(t *testing.T) {
 				},
 				portsErr: expectedErr,
 			}, nil
-		}, 5*time.Second)
+		}, 5*time.Second, defaultPortForwardStopTimeout)
 
 		require.ErrorIs(t, err, expectedErr)
 	})
@@ -223,11 +223,41 @@ func TestStartEphemeralPortForwardWith(t *testing.T) {
 					return nil
 				},
 			}, nil
-		}, 15*time.Second)
+		}, 15*time.Second, defaultPortForwardStopTimeout)
 
 		require.Error(t, err)
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Less(t, time.Since(start), 2*time.Second)
+	})
+
+	// ROOT CAUSE:
+	//
+	// startEphemeralPortForwardWith's stop helper waited unconditionally on <-doneCh.
+	// If ForwardPorts stalled in a hung SPDY dial or ignored stopCh, readiness timeout
+	// or context cancellation blocked CLI return indefinitely.
+	//
+	// Bounding the wait in stop ensures startEphemeralPortForwardWith returns promptly
+	// even when ForwardPorts does not exit after stopCh is closed.
+	t.Run("returns within bounded time when ForwardPorts stalls past timeout", func(t *testing.T) {
+		t.Parallel()
+
+		release := make(chan struct{})
+		defer close(release)
+
+		start := time.Now()
+		_, _, err := startEphemeralPortForwardWith(context.Background(), func(_, _ chan struct{}) (podPortForwarder, error) {
+			return &fakePortForwarder{
+				forwardFunc: func() error {
+					<-release
+
+					return nil
+				},
+			}, nil
+		}, 50*time.Millisecond, 50*time.Millisecond)
+
+		require.Error(t, err)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Less(t, time.Since(start), time.Second)
 	})
 
 	t.Run("propagates ForwardPorts failure before readiness", func(t *testing.T) {
@@ -241,7 +271,7 @@ func TestStartEphemeralPortForwardWith(t *testing.T) {
 					return expectedErr
 				},
 			}, nil
-		}, 5*time.Second)
+		}, 5*time.Second, defaultPortForwardStopTimeout)
 
 		require.ErrorIs(t, err, expectedErr)
 	})

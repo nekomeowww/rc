@@ -61,12 +61,12 @@ func newDesiredStateCommand(
 				return err
 			}
 
-			err = setDesiredState(cmd.Context(), clusterClient.Kube, namespace, args[0], targetState, cmd)
+			generation, err := setDesiredState(cmd.Context(), clusterClient.Kube, namespace, args[0], targetState, cmd)
 			if err != nil || !wait {
 				return err
 			}
 
-			return waitForDevicePhase(cmd.Context(), clusterClient.Kube, namespace, args[0], desiredStateToPhase(targetState), timeout, cmd)
+			return waitForDevicePhase(cmd.Context(), clusterClient.Kube, namespace, args[0], desiredStateToPhase(targetState), generation, timeout, cmd)
 		},
 	}
 
@@ -95,6 +95,7 @@ func waitForDevicePhase(
 	namespace string,
 	name string,
 	targetPhase devicesv1alpha1.DevicePhase,
+	minGeneration int64,
 	timeout time.Duration,
 	cmd *cobra.Command,
 ) error {
@@ -114,6 +115,10 @@ func waitForDevicePhase(
 		getErr := kube.Get(pollCtx, client.ObjectKey{Namespace: namespace, Name: name}, &current)
 		if getErr != nil {
 			return false, fmt.Errorf("get Device %q: %w", name, getErr)
+		}
+
+		if minGeneration > 0 && current.Status.ObservedGeneration < minGeneration {
+			return false, nil
 		}
 
 		if current.Status.Phase == targetPhase {
@@ -146,7 +151,9 @@ func setDesiredState(
 	name string,
 	targetState devicesv1alpha1.DeviceDesiredState,
 	cmd *cobra.Command,
-) error {
+) (int64, error) {
+	var updatedGeneration int64
+
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var dev devicesv1alpha1.Device
 
@@ -157,15 +164,22 @@ func setDesiredState(
 
 		dev.Spec.DesiredState = targetState
 
-		return kube.Update(ctx, &dev)
+		updateErr := kube.Update(ctx, &dev)
+		if updateErr != nil {
+			return fmt.Errorf("update Device %s: %w", name, updateErr)
+		}
+
+		updatedGeneration = dev.Generation
+
+		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("update Device %s desiredState=%s: %w", name, targetState, err)
+		return 0, fmt.Errorf("update Device %s desiredState=%s: %w", name, targetState, err)
 	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Set Device %s/%s desiredState=%s\n", namespace, name, targetState)
 
-	return nil
+	return updatedGeneration, nil
 }
 
 func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {

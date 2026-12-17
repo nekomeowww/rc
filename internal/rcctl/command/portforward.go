@@ -34,9 +34,15 @@ import (
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 )
 
-// DefaultPortForwardReadyTimeout bounds how long StartEphemeralPortForward waits
-// for the SPDY tunnel to become ready when the caller context has no shorter deadline.
-const DefaultPortForwardReadyTimeout = 15 * time.Second
+const (
+	// DefaultPortForwardReadyTimeout bounds how long StartEphemeralPortForward waits
+	// for the SPDY tunnel to become ready when the caller context has no shorter deadline.
+	DefaultPortForwardReadyTimeout = 15 * time.Second
+
+	// defaultPortForwardStopTimeout bounds how long StartEphemeralPortForward's stop
+	// cleanup waits for ForwardPorts to exit after closing stopCh.
+	defaultPortForwardStopTimeout = time.Second
+)
 
 type podPortForwarder interface {
 	ForwardPorts() error
@@ -86,7 +92,7 @@ func StartEphemeralPortForward(
 		return 0, nil, err
 	}
 
-	localPort, stop, err := startEphemeralPortForwardWith(ctx, factory, DefaultPortForwardReadyTimeout)
+	localPort, stop, err := startEphemeralPortForwardWith(ctx, factory, DefaultPortForwardReadyTimeout, defaultPortForwardStopTimeout)
 	if err != nil {
 		return 0, nil, fmt.Errorf("port-forward to Pod %q:%d: %w", podName, remotePort, err)
 	}
@@ -116,7 +122,15 @@ func newPodPortForwarderFactory(
 		return nil, fmt.Errorf("create SPDY transport: %w", err)
 	}
 
-	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, serverURL)
+	dialer := spdy.NewDialer(
+		upgrader,
+		&http.Client{
+			Transport: transport,
+			Timeout:   DefaultPortForwardReadyTimeout,
+		},
+		http.MethodPost,
+		serverURL,
+	)
 
 	return func(stopCh, readyCh chan struct{}) (podPortForwarder, error) {
 		forwarder, err := portforward.New(dialer, []string{portSpec}, stopCh, readyCh, out, errOut)
@@ -185,6 +199,7 @@ func startEphemeralPortForwardWith(
 	ctx context.Context,
 	newForwarder podPortForwarderFactory,
 	readyTimeout time.Duration,
+	stopTimeout time.Duration,
 ) (uint16, func(), error) {
 	stopCh := make(chan struct{})
 	readyCh := make(chan struct{})
@@ -219,9 +234,20 @@ func startEphemeralPortForwardWith(
 		}
 	}()
 
+	if stopTimeout <= 0 {
+		stopTimeout = defaultPortForwardStopTimeout
+	}
+
 	stop := func() {
 		closeStop()
-		<-doneCh
+
+		timer := time.NewTimer(stopTimeout)
+		defer timer.Stop()
+
+		select {
+		case <-doneCh:
+		case <-timer.C:
+		}
 	}
 
 	readyCtx := ctx

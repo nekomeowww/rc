@@ -19,6 +19,7 @@ limitations under the License.
 package device
 
 import (
+	"math"
 	"os/exec"
 	"testing"
 
@@ -48,7 +49,7 @@ func TestProcessGroupFreeze(t *testing.T) {
 	t.Run("pauses, resumes, and terminates a process group", func(t *testing.T) {
 		t.Parallel()
 
-		cmd := exec.Command("sh", "-c", "sleep 30")
+		cmd := exec.Command("sleep", "30")
 		prepareGuestCommand(cmd)
 		require.NoError(t, cmd.Start())
 
@@ -63,14 +64,17 @@ func TestProcessGroupFreeze(t *testing.T) {
 		require.NoError(t, terminateProcessGroup(cmd.Process, true))
 		_ = cmd.Wait()
 
-		// Signaling the already-reaped process group should translate ESRCH to ErrGuestNotRunning.
-		err := pauseProcessGroup(pid)
-		require.ErrorIs(t, err, ErrGuestNotRunning)
-
-		err = resumeProcessGroup(pid)
-		require.ErrorIs(t, err, ErrGuestNotRunning)
-
 		// Terminating an already-exited process group is idempotent.
 		assert.NoError(t, terminateProcessGroup(cmd.Process, false))
+	})
+
+	t.Run("translates ESRCH to ErrGuestNotRunning", func(t *testing.T) {
+		t.Parallel()
+
+		// MaxInt32 exceeds OS PID limits on Linux and macOS, avoiding PID-reuse flakes.
+		const nonexistentPID = math.MaxInt32
+
+		require.ErrorIs(t, pauseProcessGroup(nonexistentPID), ErrGuestNotRunning)
+		require.ErrorIs(t, resumeProcessGroup(nonexistentPID), ErrGuestNotRunning)
 	})
 }

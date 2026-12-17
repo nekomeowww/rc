@@ -566,6 +566,106 @@ func TestDeviceReconcilerLifecycle(t *testing.T) {
 		active, err := reconciler.findActivePod(ctx, kube, &updated)
 		require.NoError(t, err)
 		assert.Nil(t, active, "terminal Pod must not be returned as active")
+
+		// Reconcile 2: deletes the owned PodFailed cold Pod and requeues before replacement.
+		res, err := reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+		assert.Equal(t, suspendAwaitPoll, res.RequeueAfter)
+
+		err = fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: crashed.Name}, &corev1.Pod{})
+		assert.True(t, apierrors.IsNotFound(err), "terminal cold Pod should be deleted before replacement")
+
+		// Reconcile 3: creates the replacement cold Pod cleanly without AlreadyExists.
+		_, err = reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+
+		var replacement corev1.Pod
+		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: devicePodName(dev.Name)}, &replacement))
+		assert.NotEqual(t, corev1.PodFailed, replacement.Status.Phase)
+	})
+
+	// ROOT CAUSE:
+	//
+	// stepReconcileSuspended previously only awaited Pod deletion when
+	// state.existingPod != nil. Because findActivePod filters out terminating
+	// Pods (non-zero DeletionTimestamp), a Pod still held by a finalizer caused
+	// the next reconcile to skip awaiting deletion and prematurely mark
+	// Phase=Suspended while the Pod was still terminating.
+	//
+	// stepReconcileSuspended now calls AwaitDeletedOne on Status.RuntimePodName
+	// when state.existingPod is nil, keeping Phase=Suspending until NotFound.
+	t.Run("keeps Device Suspending until terminating Pod with finalizer is gone", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		def := sampleDeviceDefinition()
+		dev := &devicesv1alpha1.Device{
+			Name:       "duo-suspend-term",
+			Namespace:  testNamespace,
+			Generation: 1,
+			Spec: devicesv1alpha1.DeviceSpec{
+				DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{
+					Name: def.Name,
+				},
+			},
+		}
+
+		fakeClient := k8stest.NewFakeClient(t, def, dev)
+		reconciler := &DeviceReconciler{
+			Client:          fakeClient,
+			APIReader:       fakeClient,
+			Scheme:          fakeClient.Scheme(),
+			LifecycleClient: &fakeLifecycleClient{},
+		}
+		req := ctrl.Request{Namespace: testNamespace, Name: dev.Name}
+
+		_, err := reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+
+		var updated devicesv1alpha1.Device
+		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updated))
+		podName := updated.Status.RuntimePodName
+
+		// Attach a finalizer so the Pod enters terminating state instead of disappearing immediately.
+		var pod corev1.Pod
+		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: podName}, &pod))
+		pod.Finalizers = append(pod.Finalizers, "test.rc.ayaka.io/hold-pod")
+		require.NoError(t, fakeClient.Update(ctx, &pod))
+
+		updated.Spec.DesiredState = devicesv1alpha1.DeviceDesiredStateSuspended
+		require.NoError(t, fakeClient.Update(ctx, &updated))
+
+		// Reconcile 1: issues Delete on Pod (now has DeletionTimestamp) and checkpoints Suspending.
+		res, err := reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+		assert.Equal(t, suspendAwaitPoll, res.RequeueAfter)
+
+		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: podName}, &pod))
+		assert.False(t, pod.DeletionTimestamp.IsZero(), "Pod should be terminating")
+
+		// Reconcile 2: findActivePod skips terminating Pod, but Device must stay Suspending.
+		res, err = reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+		assert.Equal(t, suspendAwaitPoll, res.RequeueAfter)
+
+		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updated))
+		assert.Equal(t, devicesv1alpha1.DevicePhaseSuspending, updated.Status.Phase)
+		assert.Equal(t, podName, updated.Status.RuntimePodName)
+		assert.Nil(t, updated.Status.SuspendedAt)
+
+		// Remove finalizer so Pod disappears.
+		pod.Finalizers = nil
+		require.NoError(t, fakeClient.Update(ctx, &pod))
+
+		// Reconcile 3: Pod is NotFound -> transitions to Suspended.
+		res, err = reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+		assert.Zero(t, res.RequeueAfter)
+
+		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updated))
+		assert.Equal(t, devicesv1alpha1.DevicePhaseSuspended, updated.Status.Phase)
+		assert.Empty(t, updated.Status.RuntimePodName)
+		assert.NotNil(t, updated.Status.SuspendedAt)
 	})
 
 	t.Run("auto-suspends idle Device via merge patch", func(t *testing.T) {
@@ -875,12 +975,18 @@ func TestDeviceReconcilerWarmAdoptionTokenAndRetry(t *testing.T) {
 		}
 		req := ctrl.Request{Namespace: testNamespace, Name: dev.Name}
 
-		// First reconcile: Resume error is returned, warm Secret ownership is transferred,
-		// warm token was sent, and no duplicate cold Pod was created.
+		// First reconcile: Resume error is returned, Phase is checkpointed as Paused,
+		// warm Secret ownership is transferred, warm token was sent, and no duplicate
+		// cold Pod was created.
 		_, err = devReconciler.Reconcile(ctx, req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "resume adopted warm Pod")
+		assert.Equal(t, 1, lc.resumeCalls)
 		assert.Equal(t, expectedWarmToken, lc.lastAuthTok)
+
+		var devAfterErr devicesv1alpha1.Device
+		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &devAfterErr))
+		assert.Equal(t, devicesv1alpha1.DevicePhasePaused, devAfterErr.Status.Phase)
 
 		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: warmSecretName}, &warmSecret))
 		assert.True(t, metav1.IsControlledBy(&warmSecret, dev), "warm Secret must be owned by adopting Device")
@@ -889,14 +995,124 @@ func TestDeviceReconcilerWarmAdoptionTokenAndRetry(t *testing.T) {
 		require.NoError(t, fakeClient.List(ctx, &podsAfterErr, client.InNamespace(testNamespace)))
 		assert.Len(t, podsAfterErr.Items, 1, "must not cold-boot a duplicate Pod when Resume fails after adoption")
 
-		// Subsequent reconcile succeeds using the adopted warm Pod and its mounted token.
+		// Second reconcile: Resume is retried via stepReconcileLifecycle and Phase
+		// only transitions to Running after Resume succeeds.
 		lc.resumeErr = nil
 		_, err = devReconciler.Reconcile(ctx, req)
 		require.NoError(t, err)
+		assert.Equal(t, 2, lc.resumeCalls, "Resume must be retried on the reconcile following a failed warm Resume")
+		assert.Equal(t, expectedWarmToken, lc.lastAuthTok)
 
 		var updatedDev devicesv1alpha1.Device
 		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updatedDev))
 		assert.Equal(t, warmPod.Name, updatedDev.Status.RuntimePodName)
 		assert.Equal(t, devicesv1alpha1.DevicePhaseRunning, updatedDev.Status.Phase)
+	})
+
+	// ROOT CAUSE:
+	//
+	// ensureAdoptedWarmResourcesOwned previously called scope.Adopt on any PVC
+	// or internal-token Secret referenced by a Pod without verifying that the
+	// Pod carried warm-pool provenance and that the target resource was
+	// controlled by the expected DeviceWarmPool, allowing adoption to steal
+	// resources controlled by unrelated owners.
+	//
+	// Adoption now verifies warm-pool provenance and controller ownership
+	// (Kind=DeviceWarmPool matching the Pod's warmpool label) before adopting.
+	t.Run("rejects adopting warm companion PVC or Secret controlled by an unrelated owner", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		def := sampleDeviceDefinition()
+		otherDev := &devicesv1alpha1.Device{
+			Name:      "duo-other",
+			Namespace: testNamespace,
+			UID:       types.UID("other-dev-uid"),
+		}
+		dev := &devicesv1alpha1.Device{
+			Name:       "duo-adopt-guard",
+			Namespace:  testNamespace,
+			UID:        types.UID("guard-dev-uid"),
+			Generation: 1,
+			Spec: devicesv1alpha1.DeviceSpec{
+				DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{
+					Name: def.Name,
+				},
+			},
+		}
+
+		foreignPVC := &corev1.PersistentVolumeClaim{
+			Name:      "foreign-pvc",
+			Namespace: testNamespace,
+		}
+		foreignSecret := &corev1.Secret{
+			Name:      "foreign-internal-token",
+			Namespace: testNamespace,
+			Type:      corev1.SecretTypeOpaque,
+			Data: map[string][]byte{
+				internalTokenSecretKey: []byte("foreign-secret"),
+			},
+		}
+		claimedPod := &corev1.Pod{
+			Name:      "warm-claimed-pod",
+			Namespace: testNamespace,
+			Labels: map[string]string{
+				labelDeviceName:    dev.Name,
+				labelWarmPoolName:  testWarmPoolName,
+				labelWarmPoolState: warmPoolStateClaimed,
+			},
+			Annotations: map[string]string{
+				annotationWarmPoolPVC:                 foreignPVC.Name,
+				annotationWarmPoolInternalTokenSecret: foreignSecret.Name,
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				PodIP: "10.0.0.99",
+				Conditions: []corev1.PodCondition{
+					{
+						Type:   corev1.PodReady,
+						Status: corev1.ConditionTrue,
+					},
+				},
+			},
+		}
+
+		fakeClient := k8stest.NewFakeClient(t, def, otherDev, dev, foreignPVC, foreignSecret, claimedPod)
+		require.NoError(t, controllerutil.SetControllerReference(otherDev, foreignPVC, fakeClient.Scheme()))
+		require.NoError(t, fakeClient.Update(ctx, foreignPVC))
+		require.NoError(t, controllerutil.SetControllerReference(otherDev, foreignSecret, fakeClient.Scheme()))
+		require.NoError(t, fakeClient.Update(ctx, foreignSecret))
+		require.NoError(t, controllerutil.SetControllerReference(dev, claimedPod, fakeClient.Scheme()))
+		require.NoError(t, fakeClient.Update(ctx, claimedPod))
+
+		reconciler := &DeviceReconciler{
+			Client:          fakeClient,
+			APIReader:       fakeClient,
+			Scheme:          fakeClient.Scheme(),
+			LifecycleClient: &fakeLifecycleClient{},
+		}
+		req := ctrl.Request{Namespace: testNamespace, Name: dev.Name}
+
+		// Rejects foreign-owned PVC without adopting it.
+		_, err := reconciler.Reconcile(ctx, req)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "refusing to adopt PVC")
+
+		var checkPVC corev1.PersistentVolumeClaim
+		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: foreignPVC.Name}, &checkPVC))
+		assert.True(t, metav1.IsControlledBy(&checkPVC, otherDev), "foreign PVC must remain owned by original controller")
+
+		// Now transfer PVC to dev so we reach the Secret check and verify foreign Secret is also rejected.
+		checkPVC.OwnerReferences = nil
+		require.NoError(t, controllerutil.SetControllerReference(dev, &checkPVC, fakeClient.Scheme()))
+		require.NoError(t, fakeClient.Update(ctx, &checkPVC))
+
+		_, err = reconciler.Reconcile(ctx, req)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "refusing to adopt Secret")
+
+		var checkSec corev1.Secret
+		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: foreignSecret.Name}, &checkSec))
+		assert.True(t, metav1.IsControlledBy(&checkSec, otherDev), "foreign Secret must remain owned by original controller")
 	})
 }

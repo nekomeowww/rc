@@ -72,6 +72,12 @@ func newServeDeviceCommand() *cobra.Command {
 				}
 			}
 
+			if !cmd.Flags().Changed("token-file") {
+				if envPath := strings.TrimSpace(os.Getenv("RC_DEVICE_TOKEN_FILE")); envPath != "" {
+					hardwareTokenFile = envPath
+				}
+			}
+
 			if strings.TrimSpace(model) == "" {
 				model = strings.TrimSpace(os.Getenv("RC_DEVICE_MODEL"))
 			}
@@ -87,9 +93,14 @@ func newServeDeviceCommand() *cobra.Command {
 
 			var hardwareToken string
 			if hardwareListen != "" {
-				hardwareToken, err = readTokenFile(hardwareTokenFile, allowUnauthenticated)
-				if err != nil {
-					return fmt.Errorf("read hardware token file: %w", err)
+				if strings.TrimSpace(hardwareTokenFile) == "" && !allowUnauthenticated && !cmd.Flags().Changed("hardware-listen") {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "rc-kube serve-device: hardware listener disabled because --token-file / RC_DEVICE_TOKEN_FILE is not set\n")
+					hardwareListen = ""
+				} else {
+					hardwareToken, err = readTokenFile(hardwareTokenFile, allowUnauthenticated)
+					if err != nil {
+						return fmt.Errorf("read hardware token file: %w", err)
+					}
 				}
 			}
 
@@ -187,7 +198,7 @@ func newServeDeviceCommand() *cobra.Command {
 	cmd.Flags().StringVar(&internalListen, "internal-listen", defaultInternalListen, "Listen address for controller-only DeviceLifecycleService gRPC")
 	cmd.Flags().StringVar(&internalTokenFile, "internal-token-file", defaultInternalTokenFile, "Bearer token file for DeviceLifecycleService")
 	cmd.Flags().StringVar(&hardwareListen, "hardware-listen", defaultHardwareListen, "Listen address for DeviceHardwareService gRPC (empty to disable)")
-	cmd.Flags().StringVar(&hardwareTokenFile, "token-file", "", "Bearer token file for DeviceHardwareService")
+	cmd.Flags().StringVar(&hardwareTokenFile, "token-file", "", "Bearer token file for DeviceHardwareService (defaults to RC_DEVICE_TOKEN_FILE)")
 	cmd.Flags().StringVar(&model, "model", "", "Device model identifier (defaults to RC_DEVICE_MODEL)")
 	cmd.Flags().StringVar(&x86simBin, "x86sim-bin", "", "Path to x86sim binary (defaults to RC_X86SIM_BIN)")
 	cmd.Flags().BoolVar(&foldable, "foldable", false, "Enable foldable hinge hardware controls")

@@ -425,7 +425,7 @@ func TestWaitForDevicePhase(t *testing.T) {
 		t.Parallel()
 
 		cmd := &cobra.Command{}
-		err := waitForDevicePhase(context.Background(), k8stest.NewFakeClient(t), testNamespace, testDeviceCLI, devicesv1alpha1.DevicePhasePaused, 0, cmd)
+		err := waitForDevicePhase(context.Background(), k8stest.NewFakeClient(t), testNamespace, testDeviceCLI, devicesv1alpha1.DevicePhasePaused, 0, 0, cmd)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "--timeout must be positive")
 	})
@@ -449,7 +449,7 @@ func TestWaitForDevicePhase(t *testing.T) {
 		cmd := &cobra.Command{}
 		cmd.SetErr(&errOut)
 
-		err := waitForDevicePhase(context.Background(), fakeClient, testNamespace, testDeviceCLI, devicesv1alpha1.DevicePhasePaused, 5*time.Second, cmd)
+		err := waitForDevicePhase(context.Background(), fakeClient, testNamespace, testDeviceCLI, devicesv1alpha1.DevicePhasePaused, 0, 5*time.Second, cmd)
 		require.NoError(t, err)
 	})
 
@@ -479,9 +479,69 @@ func TestWaitForDevicePhase(t *testing.T) {
 		cmd := &cobra.Command{}
 		cmd.SetErr(&errOut)
 
-		err := waitForDevicePhase(context.Background(), fakeClient, testNamespace, testDeviceCLI, devicesv1alpha1.DevicePhaseRunning, 5*time.Second, cmd)
+		err := waitForDevicePhase(context.Background(), fakeClient, testNamespace, testDeviceCLI, devicesv1alpha1.DevicePhaseRunning, 0, 5*time.Second, cmd)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "pod crashed")
+	})
+
+	// ROOT CAUSE:
+	//
+	// waitForDevicePhase previously inspected current.Status.Phase without checking
+	// Status.ObservedGeneration against the updated Device Generation from setDesiredState.
+	// A stale Failed (or target) phase from the previous generation could abort or
+	// succeed immediately before the controller observed the new desiredState.
+	//
+	// Gating phase evaluation on ObservedGeneration >= minGeneration keeps polling
+	// until the controller has reconciled the new generation.
+	t.Run("ignores stale Failed phase until ObservedGeneration reaches minGeneration", func(t *testing.T) {
+		t.Parallel()
+
+		dev := &devicesv1alpha1.Device{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:       testDeviceCLI,
+				Namespace:  testNamespace,
+				Generation: 2,
+			},
+			Status: devicesv1alpha1.DeviceStatus{
+				ObservedGeneration: 1,
+				Phase:              devicesv1alpha1.DevicePhaseFailed,
+				Conditions: []metav1.Condition{
+					{
+						Type:    devicesv1alpha1.DeviceConditionReady,
+						Status:  metav1.ConditionFalse,
+						Message: "stale previous failure",
+					},
+				},
+			},
+		}
+		baseClient := k8stest.NewFakeClient(t, dev)
+
+		var polls atomic.Int32
+
+		intercepted := interceptor.NewClient(baseClient, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				err := c.Get(ctx, key, obj, opts...)
+				if err != nil {
+					return err
+				}
+
+				if current, ok := obj.(*devicesv1alpha1.Device); ok && polls.Add(1) >= 2 {
+					current.Status.ObservedGeneration = 2
+					current.Status.Phase = devicesv1alpha1.DevicePhaseRunning
+				}
+
+				return nil
+			},
+		})
+
+		var errOut bytes.Buffer
+
+		cmd := &cobra.Command{}
+		cmd.SetErr(&errOut)
+
+		err := waitForDevicePhase(context.Background(), intercepted, testNamespace, testDeviceCLI, devicesv1alpha1.DevicePhaseRunning, 2, 5*time.Second, cmd)
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, polls.Load(), int32(2))
 	})
 
 	t.Run("surfaces API Get errors instead of hanging", func(t *testing.T) {
@@ -494,7 +554,7 @@ func TestWaitForDevicePhase(t *testing.T) {
 		cmd := &cobra.Command{}
 		cmd.SetErr(&errOut)
 
-		err := waitForDevicePhase(context.Background(), fakeClient, testNamespace, "missing-device", devicesv1alpha1.DevicePhaseRunning, 5*time.Second, cmd)
+		err := waitForDevicePhase(context.Background(), fakeClient, testNamespace, "missing-device", devicesv1alpha1.DevicePhaseRunning, 0, 5*time.Second, cmd)
 		require.Error(t, err)
 		assert.True(t, apierrors.IsNotFound(err))
 	})
@@ -678,7 +738,8 @@ func TestWorkspaceAttachmentsAndDesiredState(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)
 
-	require.NoError(t, setDesiredState(ctx, intercepted, testNamespace, testDeviceCLI, devicesv1alpha1.DeviceDesiredStatePaused, cmd))
+	_, err := setDesiredState(ctx, intercepted, testNamespace, testDeviceCLI, devicesv1alpha1.DeviceDesiredStatePaused, cmd)
+	require.NoError(t, err)
 
 	var updated devicesv1alpha1.Device
 	require.NoError(t, baseClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: testDeviceCLI}, &updated))

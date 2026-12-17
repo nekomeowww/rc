@@ -129,6 +129,11 @@ func (r *DeviceReconciler) ensureRuntime(
 	dev.Status.StateVolumeClaimName = pvcName
 	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionStorageReady, metav1.ConditionTrue, "Ready", "State PVC ready")
 
+	err = r.deleteTerminalColdPodIfPresent(ctx, scope)
+	if err != nil {
+		return err
+	}
+
 	pod, err := r.createColdPod(ctx, scope, pvcName, plan)
 	if err != nil {
 		return err
@@ -248,9 +253,17 @@ func (r *DeviceReconciler) tryAdoptWarmPod(
 			return nil, "", "", false, fmt.Errorf("claim warm Pod %s: %w", candidate.Name, err)
 		}
 
-		// From this point on, candidate is owned by dev.
+		// From this point on, candidate is owned by dev. Checkpoint Phase=Paused
+		// before companion transfer and Resume so any transient failure retries
+		// Resume on the next reconcile before transitioning to Running.
 		dev.Status.RuntimePodName = candidate.Name
 		dev.Status.StateVolumeClaimName = pvcName
+		dev.Status.Phase = devicesv1alpha1.DevicePhasePaused
+
+		err = scope.Checkpoint(ctx)
+		if err != nil {
+			return nil, "", "", true, fmt.Errorf("checkpoint adopted warm Pod %s: %w", candidate.Name, err)
+		}
 
 		err = r.ensureAdoptedWarmResourcesOwned(ctx, scope, candidate)
 		if err != nil {
@@ -269,6 +282,8 @@ func (r *DeviceReconciler) tryAdoptWarmPod(
 			if err != nil {
 				return nil, "", "", true, fmt.Errorf("resume adopted warm Pod %s: %w", candidate.Name, err)
 			}
+
+			deviceStateFromContext(ctx).warmPodResumed = true
 		}
 
 		return candidate, pvcName, warmToken, true, nil
@@ -282,58 +297,158 @@ func (r *DeviceReconciler) ensureAdoptedWarmResourcesOwned(
 	scope *reconcilex.Scope[*devicesv1alpha1.Device],
 	pod *corev1.Pod,
 ) error {
-	dev := scope.Object()
-
-	if pvcName := warmPodPVCName(pod); pvcName != "" {
-		pvc, err := scope.Kube().GetOne[*corev1.PersistentVolumeClaim](ctx, types.NamespacedName{
-			Namespace: dev.Namespace,
-			Name:      pvcName,
-		})
-		if err != nil {
-			return fmt.Errorf("get warm PVC %s: %w", pvcName, err)
-		}
-
-		if !metav1.IsControlledBy(pvc, dev) {
-			err = scope.Adopt(ctx, pvc, func(claim *corev1.PersistentVolumeClaim) error {
-				if claim.Labels == nil {
-					claim.Labels = make(map[string]string)
-				}
-
-				claim.Labels[labelWarmPoolState] = warmPoolStateClaimed
-				claim.Labels[labelDeviceName] = dev.Name
-
-				return nil
-			})
-			if err != nil {
-				return fmt.Errorf("transfer warm PVC %s: %w", pvc.Name, err)
-			}
-		}
+	if !hasWarmPoolProvenance(pod) {
+		return nil
 	}
 
-	if secretName := warmPodInternalTokenSecretName(pod); secretName != "" && secretName != deviceInternalTokenSecretName(dev.Name) {
-		sec, err := scope.Kube().GetOne[*corev1.Secret](ctx, types.NamespacedName{
-			Namespace: dev.Namespace,
-			Name:      secretName,
-		})
-		if err != nil {
-			return fmt.Errorf("get warm internal token Secret %s: %w", secretName, err)
+	err := r.adoptWarmPVC(ctx, scope, pod)
+	if err != nil {
+		return err
+	}
+
+	return r.adoptWarmInternalTokenSecret(ctx, scope, pod)
+}
+
+func (r *DeviceReconciler) adoptWarmPVC(
+	ctx context.Context,
+	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	pod *corev1.Pod,
+) error {
+	pvcName := warmPodPVCName(pod)
+	if pvcName == "" {
+		return nil
+	}
+
+	dev := scope.Object()
+
+	pvc, err := scope.Kube().GetOne[*corev1.PersistentVolumeClaim](ctx, types.NamespacedName{
+		Namespace: dev.Namespace,
+		Name:      pvcName,
+	})
+	if err != nil {
+		return fmt.Errorf("get warm PVC %s: %w", pvcName, err)
+	}
+
+	if metav1.IsControlledBy(pvc, dev) {
+		return nil
+	}
+
+	err = verifyWarmPoolCompanionOwner(pod, pvc, "PVC")
+	if err != nil {
+		return err
+	}
+
+	err = scope.Adopt(ctx, pvc, func(claim *corev1.PersistentVolumeClaim) error {
+		if claim.Labels == nil {
+			claim.Labels = make(map[string]string)
 		}
 
-		if !metav1.IsControlledBy(sec, dev) {
-			err = scope.Adopt(ctx, sec, func(s *corev1.Secret) error {
-				if s.Labels == nil {
-					s.Labels = make(map[string]string)
-				}
+		claim.Labels[labelWarmPoolState] = warmPoolStateClaimed
+		claim.Labels[labelDeviceName] = dev.Name
 
-				s.Labels[labelWarmPoolState] = warmPoolStateClaimed
-				s.Labels[labelDeviceName] = dev.Name
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("transfer warm PVC %s: %w", pvc.Name, err)
+	}
 
-				return nil
-			})
-			if err != nil {
-				return fmt.Errorf("transfer warm internal token Secret %s: %w", sec.Name, err)
-			}
+	return nil
+}
+
+func (r *DeviceReconciler) adoptWarmInternalTokenSecret(
+	ctx context.Context,
+	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	pod *corev1.Pod,
+) error {
+	dev := scope.Object()
+
+	secretName := warmPodInternalTokenSecretName(pod)
+	if secretName == "" || secretName == deviceInternalTokenSecretName(dev.Name) {
+		return nil
+	}
+
+	sec, err := scope.Kube().GetOne[*corev1.Secret](ctx, types.NamespacedName{
+		Namespace: dev.Namespace,
+		Name:      secretName,
+	})
+	if err != nil {
+		return fmt.Errorf("get warm internal token Secret %s: %w", secretName, err)
+	}
+
+	if metav1.IsControlledBy(sec, dev) {
+		return nil
+	}
+
+	err = verifyWarmPoolCompanionOwner(pod, sec, "Secret")
+	if err != nil {
+		return err
+	}
+
+	err = scope.Adopt(ctx, sec, func(s *corev1.Secret) error {
+		if s.Labels == nil {
+			s.Labels = make(map[string]string)
 		}
+
+		s.Labels[labelWarmPoolState] = warmPoolStateClaimed
+		s.Labels[labelDeviceName] = dev.Name
+
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("transfer warm internal token Secret %s: %w", sec.Name, err)
+	}
+
+	return nil
+}
+
+func hasWarmPoolProvenance(pod *corev1.Pod) bool {
+	if pod == nil {
+		return false
+	}
+
+	return pod.Labels[labelWarmPoolName] != "" ||
+		pod.Annotations[annotationWarmPoolPVC] != "" ||
+		pod.Annotations[annotationWarmPoolInternalTokenSecret] != ""
+}
+
+func verifyWarmPoolCompanionOwner(pod *corev1.Pod, obj metav1.Object, kind string) error {
+	owner := metav1.GetControllerOf(obj)
+	if owner == nil || owner.Kind != "DeviceWarmPool" {
+		return fmt.Errorf("refusing to adopt %s %s: controller owner is not DeviceWarmPool", kind, obj.GetName())
+	}
+
+	if poolName := pod.Labels[labelWarmPoolName]; poolName != "" && owner.Name != poolName {
+		return fmt.Errorf("refusing to adopt %s %s: controlled by DeviceWarmPool %q, expected %q", kind, obj.GetName(), owner.Name, poolName)
+	}
+
+	return nil
+}
+
+func (r *DeviceReconciler) deleteTerminalColdPodIfPresent(
+	ctx context.Context,
+	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+) error {
+	dev := scope.Object()
+	key := types.NamespacedName{
+		Namespace: dev.Namespace,
+		Name:      devicePodName(dev.Name),
+	}
+
+	existing, err := scope.Kube().GetCachedOne[*corev1.Pod](ctx, key)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+
+		return fmt.Errorf("get existing cold Pod %s: %w", key.Name, err)
+	}
+
+	if !metav1.IsControlledBy(existing, dev) {
+		return nil
+	}
+
+	if conditions.IsPodTerminal(existing) || !existing.DeletionTimestamp.IsZero() {
+		return scope.Kube().AwaitDeletedOne[*corev1.Pod](ctx, key, suspendAwaitPoll)
 	}
 
 	return nil

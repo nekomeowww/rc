@@ -195,6 +195,13 @@ func (d *X86SimDriver) Resume(_ context.Context) (devicev1alpha1.GuestState, err
 	defer d.opMu.Unlock()
 
 	d.mu.Lock()
+	if d.state == devicev1alpha1.GuestState_GUEST_STATE_RUNNING && d.cmd != nil && d.cmd.Process != nil {
+		state := d.state
+		d.mu.Unlock()
+
+		return state, nil
+	}
+
 	if d.state != devicev1alpha1.GuestState_GUEST_STATE_PAUSED || d.cmd == nil || d.cmd.Process == nil {
 		state := d.state
 		d.mu.Unlock()

@@ -78,12 +78,13 @@ var deviceDefinitionRefIndex = reconcilex.FieldIndex[*devicesv1alpha1.Device]{
 type deviceStateContextKey struct{}
 
 type deviceReconcileState struct {
-	existingPod   *corev1.Pod
-	definition    *devicesv1alpha1.DeviceDefinition
-	plan          *deviceRuntimePlan
-	accessToken   string
-	internalToken string
-	pod           *corev1.Pod
+	existingPod    *corev1.Pod
+	definition     *devicesv1alpha1.DeviceDefinition
+	plan           *deviceRuntimePlan
+	accessToken    string
+	internalToken  string
+	pod            *corev1.Pod
+	warmPodResumed bool
 }
 
 func withDeviceState(ctx context.Context) context.Context {
@@ -328,6 +329,21 @@ func (r *DeviceReconciler) stepReconcileSuspended(
 		if err != nil {
 			return err
 		}
+	} else if dev.Status.RuntimePodName != "" {
+		key := client.ObjectKey{
+			Namespace: dev.Namespace,
+			Name:      dev.Status.RuntimePodName,
+		}
+
+		err := scope.Kube().AwaitDeletedOne[*corev1.Pod](ctx, key, suspendAwaitPoll)
+		if err != nil {
+			dev.Status.Phase = devicesv1alpha1.DevicePhaseSuspending
+			conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
+			conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
+			conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
+
+			return err
+		}
 	}
 
 	dev.Status.Phase = devicesv1alpha1.DevicePhaseSuspended
@@ -446,7 +462,7 @@ func (r *DeviceReconciler) stepReconcileLifecycle(
 		return r.reconcilePaused(ctx, scope, pod, state.internalToken)
 	}
 
-	if dev.Status.Phase == devicesv1alpha1.DevicePhasePaused && pod.Status.PodIP != "" {
+	if dev.Status.Phase == devicesv1alpha1.DevicePhasePaused && !state.warmPodResumed && pod.Status.PodIP != "" {
 		err := r.lifecycle.Resume(ctx, pod.Status.PodIP, state.internalToken)
 		if err != nil {
 			return fmt.Errorf("resume Device %s: %w", dev.Name, err)

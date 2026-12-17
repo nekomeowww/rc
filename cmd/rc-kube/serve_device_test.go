@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"os"
@@ -88,7 +89,7 @@ func TestServeDeviceCommand(t *testing.T) {
 		assert.Contains(t, err.Error(), "empty")
 	})
 
-	t.Run("fails closed when hardware server is enabled without token file", func(t *testing.T) {
+	t.Run("fails closed when explicit hardware-listen is set without token file", func(t *testing.T) {
 		t.Parallel()
 
 		internalTokenPath := filepath.Join(t.TempDir(), "internal-token")
@@ -105,6 +106,69 @@ func TestServeDeviceCommand(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "read hardware token file")
 	})
+
+	// ROOT CAUSE:
+	//
+	// Warm Pods and controller-managed Pods only mount the internal lifecycle
+	// token (/run/rc-internal/token) and omit --token-file. Because
+	// --hardware-listen defaulted to 0.0.0.0:44775, serve-device crashed on
+	// startup trying to read an empty hardware token file path.
+	//
+	// When --hardware-listen is not explicitly set and no hardware token file
+	// is configured, serve-device now disables the optional hardware listener
+	// with an info log and serves DeviceLifecycleService cleanly.
+	t.Run("disables default hardware listener when token file is omitted", func(t *testing.T) {
+		t.Parallel()
+
+		internalTokenPath := filepath.Join(t.TempDir(), "internal-token")
+		require.NoError(t, os.WriteFile(internalTokenPath, []byte("internal-secret\n"), 0o600))
+
+		internalAddr := reserveFreeTCPAddress(t)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var errBuf bytes.Buffer
+
+		cmd := newServeDeviceCommand()
+		cmd.SetErr(&errBuf)
+		cmd.SetArgs([]string{
+			flagInternalListen, internalAddr,
+			flagInternalTokenFile, internalTokenPath,
+		})
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- cmd.ExecuteContext(ctx)
+		}()
+
+		lifecycleConn, err := grpc.NewClient(internalAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = lifecycleConn.Close() })
+
+		lifecycleClient := devicev1alpha1.NewDeviceLifecycleServiceClient(lifecycleConn)
+		internalCtx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer internal-secret")
+
+		require.Eventually(t, func() bool {
+			callCtx, callCancel := context.WithTimeout(internalCtx, 200*time.Millisecond)
+			defer callCancel()
+
+			resp, callErr := lifecycleClient.GetStatus(callCtx, &devicev1alpha1.GetStatusRequest{})
+
+			return callErr == nil && resp.GetState() == devicev1alpha1.GuestState_GUEST_STATE_STOPPED
+		}, 3*time.Second, 25*time.Millisecond)
+
+		cancel()
+
+		select {
+		case runErr := <-errCh:
+			require.NoError(t, runErr)
+		case <-time.After(3 * time.Second):
+			t.Fatal("serve-device did not shut down within timeout")
+		}
+
+		assert.Contains(t, errBuf.String(), "hardware listener disabled")
+	})
 }
 
 func TestServeDeviceEnvFallbacks(t *testing.T) {
@@ -118,6 +182,7 @@ func TestServeDeviceEnvFallbacks(t *testing.T) {
 
 		t.Setenv("RC_DEVICE_MODEL", "iphone-16-pro")
 		t.Setenv("RC_DEVICE_INTERNAL_TOKEN_FILE", internalTokenPath)
+		t.Setenv("RC_DEVICE_TOKEN_FILE", hardwareTokenPath)
 
 		internalAddr := reserveFreeTCPAddress(t)
 		hardwareAddr := reserveFreeTCPAddress(t)
@@ -129,7 +194,6 @@ func TestServeDeviceEnvFallbacks(t *testing.T) {
 		cmd.SetArgs([]string{
 			flagInternalListen, internalAddr,
 			flagHardwareListen, hardwareAddr,
-			"--token-file", hardwareTokenPath,
 		})
 
 		errCh := make(chan error, 1)

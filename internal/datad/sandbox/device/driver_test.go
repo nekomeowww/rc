@@ -182,20 +182,25 @@ fi
 		_, err = drv.Resume(context.Background())
 		require.ErrorIs(t, err, ErrFailedPrecondition)
 
-		// Start -> Pause -> Start rejected -> Resume -> Pause -> Stop (no hang).
+		// Start -> Resume (idempotent) -> Pause -> Start rejected -> Resume -> Resume (idempotent) -> Pause -> Stop (no hang).
 		_, err = drv.Start(context.Background())
 		require.NoError(t, err)
 
-		_, err = drv.Resume(context.Background())
-		require.ErrorIs(t, err, ErrFailedPrecondition)
+		state, err := drv.Resume(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
 
-		state, err := drv.Pause(context.Background())
+		state, err = drv.Pause(context.Background())
 		require.NoError(t, err)
 		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_PAUSED, state)
 
 		// Starting while paused must fail precondition rather than spawning a second process.
 		_, err = drv.Start(context.Background())
 		require.ErrorIs(t, err, ErrFailedPrecondition)
+
+		state, err = drv.Resume(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
 
 		state, err = drv.Resume(context.Background())
 		require.NoError(t, err)

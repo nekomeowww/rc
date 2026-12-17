@@ -20,8 +20,10 @@ plain Workspace:
    runtime capabilities—for example, GPU/Vulkan passthrough (DRA or extended
    resources) for rootless `x86sim` iOS simulation, `/dev/kvm` for Android or
    QEMU guests, or physical node affinity for attached hardware. Device
-   scheduling should reuse `rc`'s `RuntimeProfile` capability model and DRA GPU
-   configuration rather than inventing a parallel runtime model.
+   scheduling reuses `rc`'s cluster-scoped `RuntimeDefinition`
+   (`configs.rc.ayaka.io/v1alpha1`), `pkg/k8s/runtimedef` (`PodRequirements`
+   and `Capabilities`), and `pkg/k8s/resourceclaim` DRA helpers rather than
+   inventing a parallel runtime model.
 3. **Strict infrastructure boundary (no UI automation wrapper in `rc`).** `rc`
    is a Kubernetes runtime orchestrator, not a mobile UI automation or
    phone-use framework. `rc` must **not** wrap or translate UI automation
@@ -49,7 +51,7 @@ Device management is split into three decoupled layers:
 |  - DeviceDefinition (cluster): platform, driver, assets, endpoints    |
 |  - Device (namespaced): lifecycle, storage, warm-pool claim, status   |
 |  - DeviceWarmPool (namespaced): pre-booted standby Pods               |
-|  - Reuses pkg/k8s/runtimeprofile & Workspace DRA GPU conventions      |
+|  - Reuses RuntimeDefinition (pkg/k8s/runtimedef) & pkg/k8s/resourceclaim|
 +-----------------------------------+-----------------------------------+
                                     | reconciles Pod, PVC, Service, Secret
                                     v
@@ -93,24 +95,31 @@ Key fields:
   `pod.spec.volumes[].image` (`ImageVolume`, KEP-4639).
 - `endpoints`: native network ports exposed by the driver container (name,
   protocol hint, transport, port, optional HTTP path prefix).
-- `defaults`: default container image, `runtimeClassName` (resolved with
-  `pkg/k8s/runtimeprofile`), DRA/extended GPU configuration (`deviceClassName`,
-  `count`, `memory`, `cores`, `resourceClaims`), resource requests/limits, node
-  selectors, environment variables, and rendering fidelity defaults.
+- `defaults`: default container image, `runtimeClassName` (evaluated against
+  cluster-wide `RuntimeDefinition` policies via `pkg/k8s/runtimedef`),
+  `pod` overlays (`*runtimedef.PodRequirements`: `hostUsers`, `nodeSelector`,
+  `affinity`, `tolerations`), DRA/extended GPU configuration (`deviceClassName`,
+  `count`, `memory`, `cores`, `resourceClaims`), resource requests/limits,
+  environment variables, and rendering fidelity defaults.
 
-### Alignment with `RuntimeProfile` and Workspace DRA GPU
+### Alignment with `RuntimeDefinition` and Workspace DRA GPU
 
-`DeviceDefinition` and `Device` intentionally align with `rc`'s existing
-Workspace runtime and GPU model rather than creating a separate abstraction:
+`DeviceDefinition` and `Device` reuse `rc`'s merged `RuntimeDefinition` and
+DRA infrastructure (`pkg/k8s/runtimedef`, `pkg/k8s/resourceclaim`,
+`pkg/k8s/reconcilex`) instead of creating a parallel abstraction:
 
-- **Runtime capability resolution:** Device Pods resolve `runtimeClassName`
-  and runtime capabilities (for example GPU passthrough, unprivileged mode,
-  or KVM isolation) through `pkg/k8s/runtimeprofile`, matching Workspace and
-  WarmPool capability rules.
-- **DRA and extended GPU:** `DeviceGPU` uses the same fields as `WorkspaceGPU`
-  (`count`, `memory`, `cores`, `deviceClassName`), and `DeviceSpec` /
-  `DeviceRuntimeDefaults` accept generic `resourceClaims`
-  (`[]corev1.PodResourceClaim`) for arbitrary Kubernetes DRA allocations.
+- **Shared `PodRequirements` overlay:** `DeviceRuntimeDefaults`, `DeviceSpec`,
+  and `DeviceWarmPoolSpec` all use `*runtimedef.PodRequirements` (`hostUsers`,
+  `nodeSelector`, `affinity`, `tolerations`) with the same absent-field
+  inheritance semantics as `RuntimeDefinitionSpec.Pod`.
+- **Cluster-wide `RuntimeDefinition` matching:** Device Pods resolve effective
+  `runtimeClassName` capabilities (GPU mode, `VolumeMode`, SPIFFE, LXCFS,
+  in-place resize) and Pod overlays from matching `RuntimeDefinition` objects.
+- **DRA and extended GPU:** `DeviceGPU` mirrors `WorkspaceGPU` (`count`,
+  `memory`, `cores`, `deviceClassName`), `DeviceSpec` / `DeviceRuntimeDefaults`
+  accept `resourceClaims` (`[]corev1.PodResourceClaim`), and the Device
+  controller delegates DRA `ResourceClaimTemplate` management to
+  `pkg/k8s/resourceclaim`.
 
 ### `Device` (namespaced)
 
@@ -182,12 +191,28 @@ adapters inside `rc-kube`).
 `rc` supports two complementary access topologies so neither self-hosted users
 nor hosted platforms are forced into a single gateway:
 
-### 1. Self-hosted / Direct Cluster (`rcctl` & `rc-data-plane-gateway`)
+### 1. Self-hosted / Direct Cluster (`rcctl` & Workspace Interconnect)
 
-- Users and Workspaces interact with Devices through the Device ClusterIP
-  `Service` (in-cluster) or `rcctl devices port-forward` / `rc-data-plane-gateway`
-  (out-of-cluster), reusing `rc`'s existing `execd`/`ssh` channels and generic
-  port forwarding for native runtime ports (`:7380`, `adb:5555`, `vnc:5900`).
+- **Direct user access:** Users interact with Devices via `rcctl devices` and
+  `rc`'s existing `execd`/`ssh` channels plus port forwarding for native
+  runtime ports (`:7380`, `adb:5555`, `vnc:5900`).
+- **Workspace-to-Device interconnect (no Pod restart, no kubeconfig):**
+  - Each `Device` owns a ClusterIP `Service` (`rc-device-<name>`) and a
+    per-Device bearer token `Secret`.
+  - When a `Device` is attached to a `Workspace` (`spec.attachments`), the
+    controller updates a per-Workspace projected Secret mounted at
+    `/run/rc/devices/` (`manifest.json` listing attached aliases, service
+    addresses, and native endpoints, plus `tokens/<alias>`). Kubelet syncs the
+    volume live without restarting the Workspace Pod, and NetworkPolicies can
+    restrict Device Service traffic strictly to attached Workspaces.
+- **Workspace-initiated lifecycle control (strictly zero-kubeconfig):**
+  Workspaces never receive cluster kubeconfigs. In hosted multi-tenant
+  environments, lifecycle actions (`create`, `pause`, `resume`, `delete`) go
+  through the hosting platform's control plane (which enforces tenant auth,
+  quotas, and billing). For standalone self-hosted clusters, an optional
+  Workspace-scoped control proxy (authenticated via SPIFFE SVID or short-lived
+  Workspace token) enforces ownership (`ownerReference` cascade) and per-
+  Workspace device quotas.
 
 ### 2. External Platform Device Gateway (for example CLI & Web UI Integration)
 
@@ -232,12 +257,12 @@ without modifying `rc` core:
 1. **PR 1 (this document):** Architecture design and shared vocabulary in
    `docs/TERMS_AND_CONCEPTS.md`.
 2. **PR 2 (CRDs & codegen):** `apis/kubernetes/devices/v1alpha1/` types
-   aligned with `RuntimeProfile` and Workspace DRA GPU, generated CRD YAML,
-   DeepCopy, and sample manifests.
+   reusing `pkg/k8s/runtimedef.PodRequirements` and Workspace DRA GPU
+   conventions, generated CRD YAML, DeepCopy, and sample manifests.
 3. **PR 3 (Internal proto & SDK):** `apis/proto/datad/device/v1alpha1/` strictly
    for internal `rc-manager` <-> `rc-kube` activity reporting and freeze/resume.
 4. **PR 4 (Controllers):** `DeviceDefinition`, `Device`, and `DeviceWarmPool`
-   reconcilers, driver planners reusing `pkg/k8s/runtimeprofile` and DRA, and
-   RBAC.
+   reconcilers, driver planners reusing `RuntimeDefinition`,
+   `pkg/k8s/resourceclaim`, and `pkg/k8s/reconcilex`, plus RBAC.
 5. **PR 5 (Data plane & CLI):** Generic endpoint forwarding, `rc-kube`
    lifecycle/activity hook, and `rcctl devices` subcommands.

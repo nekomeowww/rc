@@ -4,8 +4,8 @@ description: >-
   Official Helm chart for rc (Remote Code) Kubernetes controller manager and
   optional Data Plane Gateway
 type: application
-version: 0.54.0
-appVersion: 0.54.0
+version: 0.55.0
+appVersion: 0.55.0
 home: https://github.com/nekomeowww/rc
 sources:
   - https://github.com/nekomeowww/rc
@@ -19,7 +19,6 @@ keywords:
 maintainers:
   - name: nekomeowww
     url: https://github.com/nekomeowww/rc
-
 dependencies:
   - name: node-feature-discovery
     version: 0.20.1
@@ -43,5 +42,6 @@ dependencies:
     condition: tns-csi-driver.enabled
   - name: csi-driver-nfs
     version: 4.13.6
-    repository: https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
+    repository: >-
+      https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
     condition: csi-driver-nfs.enabled

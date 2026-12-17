@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.55.0](https://github.com/nekomeowww/rc/compare/v0.54.0...v0.55.0) (2026-12-17)
+
+
+### Features
+
+* **helm:** add optional community subcharts for NFD, Kata, SPIRE, and CSI ([#476](https://github.com/nekomeowww/rc/issues/476)) ([1b622e3](https://github.com/nekomeowww/rc/commit/1b622e31320452919acbefeee0ef9ccfc0a7d0d0))
+
+
+### Bug Fixes
+
+* **needy:** unify manager config snapshot and add Actor-to-Executor wake lease ([#479](https://github.com/nekomeowww/rc/issues/479)) ([a050065](https://github.com/nekomeowww/rc/commit/a0500650532e8f4a7b9f7768deb7e37f695e03cf))
+* **runner-wayland:** scan readable DRM render nodes and honor WLR_RENDERER ([#482](https://github.com/nekomeowww/rc/issues/482)) ([39606e3](https://github.com/nekomeowww/rc/commit/39606e35270f8730fc4b66c1394a4d3291e2fe2f))
+* **workspaces:** back off repeated hot Worktree mount helper exits ([#462](https://github.com/nekomeowww/rc/issues/462)) ([6c9d7ef](https://github.com/nekomeowww/rc/commit/6c9d7ef3b17bb7fe9bf03287cfba24d8c6f26ef0))
+* **workspaces:** respect home PVC storage class when claiming warm pool pods ([#469](https://github.com/nekomeowww/rc/issues/469)) ([9170707](https://github.com/nekomeowww/rc/commit/917070776cab2434b5ac8d8be5883b3fd788ea59))
+* **workspaces:** treat an unanswered activity query as activity, not idleness ([#393](https://github.com/nekomeowww/rc/issues/393)) ([a376d48](https://github.com/nekomeowww/rc/commit/a376d4816879b11264db9be79be53fafabdc056d))
+
 ## [0.54.0](https://github.com/nekomeowww/rc/compare/v0.53.0...v0.54.0) (2026-12-16)
 
 

@@ -32,6 +32,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/podspec"
 )
 
 const (
@@ -42,6 +43,8 @@ const (
 	runtimeBlockHomeParentPath        = "/home"
 	runtimeBlockHomeMountPath         = "/home/agent"
 	runtimeBlockHomeRestoreMarkerPath = "/home/agent/.rc-archive-restored"
+
+	dropAllCapability corev1.Capability = "ALL"
 )
 
 //go:embed scripts/kopia_connect.sh
@@ -341,7 +344,7 @@ func blockSecurityContext() *corev1.SecurityContext {
 		RunAsGroup:               &rootID,
 		AllowPrivilegeEscalation: new(false),
 		Capabilities: &corev1.Capabilities{
-			Drop: []corev1.Capability{"ALL"},
+			Drop: []corev1.Capability{dropAllCapability},
 		},
 	}
 }
@@ -359,20 +362,144 @@ func podMeta(workspace *workspacesv1alpha1.Workspace, name string) metav1.Object
 	}
 }
 
-// NOTICE: Keep PersistentVolumeClaim.ReadOnly false and enforce read-only
-// access on the container VolumeMount instead. Setting ReadOnly on the PVC
-// source mounts the underlying block device's XFS superblock read-only; on a
-// fast wake, CSI NodePublishVolume(RW) for the runtime Pod can overlap with
-// NodeUnpublishVolume(RO) for the terminating helper Pod, causing the kernel
-// to reuse the RO superblock and leave the runtime Pod's home mount EROFS.
-func homeVolume(homeClaimName string) corev1.Volume {
-	return corev1.Volume{
-		Name: HomeVolumeName,
-		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-			ClaimName: homeClaimName,
-			ReadOnly:  false,
+func jobMeta(workspace *workspacesv1alpha1.Workspace, name string) metav1.ObjectMeta {
+	return metav1.ObjectMeta{
+		Name:      name,
+		Namespace: workspace.Namespace,
+		Labels: map[string]string{
+			WorkspaceManagedByLabel: workspace.Name,
 		},
 	}
+}
+
+func mustBuildPod(pod *podspec.Pod, meta metav1.ObjectMeta) *corev1.Pod {
+	built, err := pod.BuildPod(meta)
+	if err != nil {
+		panic(fmt.Sprintf("storagearchive: invalid static pod: %v", err))
+	}
+
+	return built
+}
+
+func mustBuildJob(job *podspec.Job) *batchv1.Job {
+	built, err := job.Build()
+	if err != nil {
+		panic(fmt.Sprintf("storagearchive: invalid static job: %v", err))
+	}
+
+	return built
+}
+
+func baseArchivePod(resolved resolvedContainer, placement rcplatform.Placement) *podspec.Pod {
+	return podspec.NewPod(func(p *podspec.Pod) {
+		p.RestartPolicy(corev1.RestartPolicyOnFailure)
+		p.DisableServiceAccountToken()
+		p.DisableServiceLinks()
+		p.ImagePullSecrets(resolved.imagePullSecrets...)
+		p.Scheduling(func(s *podspec.Scheduling) {
+			s.NodeSelector(placement.NodeSelector)
+			s.Tolerations(archiveTolerations(placement.Tolerations)...)
+			s.Affinity(placement.Affinity)
+		})
+	})
+}
+
+func kopiaArchiveJob(
+	workspace *workspacesv1alpha1.Workspace,
+	homeClaimName string,
+	homeBlockVolume bool,
+	readOnly bool,
+	rcKubeImage string,
+	cfg Config,
+	resolved resolvedContainer,
+	placement rcplatform.Placement,
+) (*podspec.Job, string, string) {
+	homeVol := podspec.PVC(HomeVolumeName, homeClaimName)
+	kopiaTmpVol := podspec.Tmpfs(KopiaTmpVolumeName, cfg.kopiaTmpfsSize())
+
+	var (
+		initContainers []podspec.ContainerSpec
+		homeAttach     podspec.Attachment
+	)
+
+	if readOnly {
+		homeAttach = homeVol.Mount(HomeMountPath, podspec.ReadOnly())
+	} else {
+		homeAttach = homeVol.Mount(HomeMountPath)
+	}
+
+	homeDir := HomeMountPath
+	markerPath := RestoreMarkerPath
+
+	if homeBlockVolume {
+		blockMount := podvolume.BlockMount{
+			Name:           HomeVolumeName,
+			PVCVolumeName:  HomeVolumeName,
+			MountPath:      homeBlockMountPath,
+			MountParentDir: homeBlockParentPath,
+			RCKubeImage:    rcKubeImage,
+			UID:            rcplatform.AgentUserID,
+			GID:            rcplatform.AgentUserID,
+			ReadOnly:       readOnly,
+		}
+		mountSidecar, mountVol := blockMount.Sidecar()
+		bridgeVol := podspec.FromVolume(mountVol)
+		initContainers = append(initContainers, podspec.FromContainer(mountSidecar, homeVol, bridgeVol))
+
+		mountOpts := []podspec.MountOption{
+			podspec.Propagation(corev1.MountPropagationHostToContainer),
+		}
+		if readOnly {
+			mountOpts = append(mountOpts, podspec.ReadOnly())
+		}
+
+		homeAttach = bridgeVol.Mount(blockMount.ParentDir(), mountOpts...)
+		homeDir = homeBlockMountPath
+		markerPath = homeBlockRestoreMarkerPath
+	}
+
+	baseJob := podspec.NewJob(jobMeta(workspace, PushJobName(workspace)), func(j *podspec.Job) {
+		j.BackoffLimit(2)
+		j.ActiveDeadlineSeconds(JobActiveDeadlineSeconds)
+		j.PodFrom(baseArchivePod(resolved, placement), podMeta(workspace, ""), func(p *podspec.Pod) {
+			p.InitContainers(initContainers...)
+			p.Container("kopia-archive", resolved.image, func(c *podspec.Container) {
+				c.ImagePullPolicy(resolved.imagePullPolicy)
+				c.Resources(resolved.resources)
+				c.EnvFromSecret(CredsSecretName(workspace))
+				c.Attach(
+					homeAttach,
+					kopiaTmpVol.Mount(KopiaTmpMountPath),
+				)
+			})
+		})
+	})
+
+	return baseJob, homeDir, markerPath
+}
+
+func blockArchiveJob(
+	workspace *workspacesv1alpha1.Workspace,
+	homeClaimName string,
+	resolved resolvedContainer,
+	placement rcplatform.Placement,
+	blockMount podvolume.BlockMount,
+) *podspec.Job {
+	homeVol := podspec.PVC(HomeVolumeName, homeClaimName)
+
+	return podspec.NewJob(jobMeta(workspace, PushJobName(workspace)), func(j *podspec.Job) {
+		j.BackoffLimit(2)
+		j.ActiveDeadlineSeconds(JobActiveDeadlineSeconds)
+		j.PodFrom(baseArchivePod(resolved, placement), podMeta(workspace, ""), func(p *podspec.Pod) {
+			p.Container(BlockPushContainerName, resolved.image, func(c *podspec.Container) {
+				c.ImagePullPolicy(resolved.imagePullPolicy)
+				c.Resources(resolved.resources)
+				c.SecurityContext(blockSecurityContext())
+				c.EnvFromSecret(CredsSecretName(workspace))
+				c.Attach(homeVol.Device(blockMount.DevicePath()))
+			})
+		})
+	})
 }
 
 func homeMount(readOnly bool) corev1.VolumeMount {
@@ -384,15 +511,7 @@ func homeMount(readOnly bool) corev1.VolumeMount {
 }
 
 func kopiaTmpVolume(cfg Config) corev1.Volume {
-	sizeLimit := cfg.kopiaTmpfsSize()
-
-	return corev1.Volume{
-		Name: KopiaTmpVolumeName,
-		EmptyDir: &corev1.EmptyDirVolumeSource{
-			Medium:    corev1.StorageMediumMemory,
-			SizeLimit: &sizeLimit,
-		},
-	}
+	return podspec.Tmpfs(KopiaTmpVolumeName, cfg.kopiaTmpfsSize()).Volume()
 }
 
 func kopiaTmpMount() corev1.VolumeMount {
@@ -485,48 +604,39 @@ func BuildHoldPod(
 	cfg Config,
 	placement rcplatform.Placement,
 ) *corev1.Pod {
-	gracePeriod := int64(0)
 	resolved := resolveContainer(cfg, "", workspace.Spec.ImagePullSecrets, overrideSpec(workspace))
+	homeVol := podspec.PVC(HomeVolumeName, homeClaimName)
 
-	holdContainer := corev1.Container{
-		Name:  "hold",
-		Image: cfg.HoldImageOrDefault(),
-		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{
-				corev1.ResourceCPU:    resource.MustParse("1m"),
-				corev1.ResourceMemory: resource.MustParse("4Mi"),
-			},
-			Limits: corev1.ResourceList{
-				corev1.ResourceCPU:    resource.MustParse("10m"),
-				corev1.ResourceMemory: resource.MustParse("16Mi"),
-			},
-		},
-	}
+	var homeAttach podspec.Attachment
 	if homeBlockVolume {
 		bm := podvolume.BlockMount{
 			Name:          HomeVolumeName,
 			PVCVolumeName: HomeVolumeName,
 		}
-		holdContainer.VolumeDevices = []corev1.VolumeDevice{bm.RawDevice()}
+		homeAttach = homeVol.Device(bm.DevicePath())
 	} else {
-		holdContainer.VolumeMounts = []corev1.VolumeMount{homeMount(true)}
+		homeAttach = homeVol.Mount(HomeMountPath, podspec.ReadOnly())
 	}
 
-	return &corev1.Pod{
-		ObjectMeta: podMeta(workspace, HoldPodName(workspace)),
-		Spec: corev1.PodSpec{
-			RestartPolicy:                 corev1.RestartPolicyAlways,
-			TerminationGracePeriodSeconds: &gracePeriod,
-			AutomountServiceAccountToken:  new(false),
-			EnableServiceLinks:            new(false),
-			ImagePullSecrets:              resolved.imagePullSecrets,
-			NodeSelector:                  placement.NodeSelector,
-			Tolerations:                   archiveTolerations(placement.Tolerations),
-			Affinity:                      placement.Affinity,
-			Containers:                    []corev1.Container{holdContainer},
-			Volumes:                       []corev1.Volume{homeVolume(homeClaimName)},
-		},
-	}
+	pod := baseArchivePod(resolved, placement).Extend(func(p *podspec.Pod) {
+		p.RestartPolicy(corev1.RestartPolicyAlways)
+		p.TerminationGracePeriodSeconds(0)
+		p.Container("hold", cfg.HoldImageOrDefault(), func(c *podspec.Container) {
+			c.Resources(corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("1m"),
+					corev1.ResourceMemory: resource.MustParse("4Mi"),
+				},
+				Limits: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("10m"),
+					corev1.ResourceMemory: resource.MustParse("16Mi"),
+				},
+			})
+			c.Attach(homeAttach)
+		})
+	})
+
+	return mustBuildPod(pod, podMeta(workspace, HoldPodName(workspace)))
 }
 
 // BuildPushJob constructs the Kopia or ext4-block archive push Job for workspace.
@@ -543,91 +653,33 @@ func BuildPushJob(
 		return buildBlockPushJob(workspace, homeClaimName, cfg, target, placement)
 	}
 
-	backoffLimit := int32(2)
-	activeDeadline := JobActiveDeadlineSeconds
 	pushTarget := target
 	pushTarget.SnapshotID = ""
-
-	volumes := []corev1.Volume{
-		homeVolume(homeClaimName),
-		kopiaTmpVolume(cfg),
-	}
-
-	var initContainers []corev1.Container
-
-	volMount := homeMount(true)
-	homeDir := HomeMountPath
-	markerPath := RestoreMarkerPath
-
-	if homeBlockVolume {
-		bm := podvolume.BlockMount{
-			Name:           HomeVolumeName,
-			PVCVolumeName:  HomeVolumeName,
-			MountPath:      homeBlockMountPath,
-			MountParentDir: homeBlockParentPath,
-			RCKubeImage:    rcKubeImage,
-			UID:            rcplatform.AgentUserID,
-			GID:            rcplatform.AgentUserID,
-			ReadOnly:       true,
-		}
-		mountSidecar, mountVol := bm.Sidecar()
-		initContainers = append(initContainers, mountSidecar)
-		volumes = append(volumes, mountVol)
-		volMount = bm.ConsumerMount(true)
-		homeDir = homeBlockMountPath
-		markerPath = homeBlockRestoreMarkerPath
-	}
-
 	resolved := resolveContainer(cfg, "", workspace.Spec.ImagePullSecrets, overrideSpec(workspace))
 	pushCmd, pushArgs := kopiaCommandAndArgs(pushCommand(), resolved.kopiaExtraArgs)
 
-	return &batchv1.Job{
-		Name:      PushJobName(workspace),
-		Namespace: workspace.Namespace,
-		Labels: map[string]string{
-			WorkspaceManagedByLabel: workspace.Name,
-		},
-		Spec: batchv1.JobSpec{
-			BackoffLimit:          &backoffLimit,
-			ActiveDeadlineSeconds: &activeDeadline,
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: podMeta(workspace, ""),
-				Spec: corev1.PodSpec{
-					RestartPolicy:                corev1.RestartPolicyOnFailure,
-					AutomountServiceAccountToken: new(false),
-					EnableServiceLinks:           new(false),
-					ImagePullSecrets:             resolved.imagePullSecrets,
-					NodeSelector:                 placement.NodeSelector,
-					Tolerations:                  archiveTolerations(placement.Tolerations),
-					Affinity:                     placement.Affinity,
-					InitContainers:               initContainers,
-					Containers: []corev1.Container{
-						{
-							Name:            "kopia-archive",
-							Image:           resolved.image,
-							ImagePullPolicy: resolved.imagePullPolicy,
-							Command:         pushCmd,
-							Args:            pushArgs,
-							Env:             resolved.envFor(pushTarget, homeDir, markerPath, false),
-							Resources:       resolved.resources,
-							EnvFrom: []corev1.EnvFromSource{
-								{
-									SecretRef: &corev1.SecretEnvSource{
-										Name: CredsSecretName(workspace),
-									},
-								},
-							},
-							VolumeMounts: []corev1.VolumeMount{
-								volMount,
-								kopiaTmpMount(),
-							},
-						},
-					},
-					Volumes: volumes,
-				},
-			},
-		},
-	}
+	baseJob, homeDir, markerPath := kopiaArchiveJob(
+		workspace,
+		homeClaimName,
+		homeBlockVolume,
+		true,
+		rcKubeImage,
+		cfg,
+		resolved,
+		placement,
+	)
+
+	job := baseJob.Extend(func(j *podspec.Job) {
+		j.ExtendPod(func(p *podspec.Pod) {
+			p.OverrideContainer("kopia-archive", func(c *podspec.Container) {
+				c.Command(pushCmd...)
+				c.Args(pushArgs...)
+				c.Env(resolved.envFor(pushTarget, homeDir, markerPath, false)...)
+			})
+		})
+	})
+
+	return mustBuildJob(job)
 }
 
 func buildBlockPushJob(
@@ -637,8 +689,6 @@ func buildBlockPushJob(
 	target Target,
 	placement rcplatform.Placement,
 ) *batchv1.Job {
-	backoffLimit := int32(2)
-	activeDeadline := JobActiveDeadlineSeconds
 	pushTarget := target
 	pushTarget.SnapshotID = ""
 
@@ -648,49 +698,16 @@ func buildBlockPushJob(
 	}
 	resolved := resolveContainer(cfg, cfg.BlockArchiveImageOrDefault(), workspace.Spec.ImagePullSecrets, overrideSpec(workspace))
 
-	return &batchv1.Job{
-		Name:      PushJobName(workspace),
-		Namespace: workspace.Namespace,
-		Labels: map[string]string{
-			WorkspaceManagedByLabel: workspace.Name,
-		},
-		Spec: batchv1.JobSpec{
-			BackoffLimit:          &backoffLimit,
-			ActiveDeadlineSeconds: &activeDeadline,
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: podMeta(workspace, ""),
-				Spec: corev1.PodSpec{
-					RestartPolicy:                corev1.RestartPolicyOnFailure,
-					AutomountServiceAccountToken: new(false),
-					EnableServiceLinks:           new(false),
-					ImagePullSecrets:             resolved.imagePullSecrets,
-					NodeSelector:                 placement.NodeSelector,
-					Tolerations:                  archiveTolerations(placement.Tolerations),
-					Affinity:                     placement.Affinity,
-					Containers: []corev1.Container{
-						{
-							Name:            BlockPushContainerName,
-							Image:           resolved.image,
-							ImagePullPolicy: resolved.imagePullPolicy,
-							Command:         []string{archiveShell, "-c", blockPushScript},
-							Env:             resolved.blockEnvFor(pushTarget, blockMount.DevicePath(), false),
-							Resources:       resolved.resources,
-							SecurityContext: blockSecurityContext(),
-							EnvFrom: []corev1.EnvFromSource{
-								{
-									SecretRef: &corev1.SecretEnvSource{
-										Name: CredsSecretName(workspace),
-									},
-								},
-							},
-							VolumeDevices: []corev1.VolumeDevice{blockMount.RawDevice()},
-						},
-					},
-					Volumes: []corev1.Volume{homeVolume(homeClaimName)},
-				},
-			},
-		},
-	}
+	job := blockArchiveJob(workspace, homeClaimName, resolved, placement, blockMount).Extend(func(j *podspec.Job) {
+		j.ExtendPod(func(p *podspec.Pod) {
+			p.OverrideContainer(BlockPushContainerName, func(c *podspec.Container) {
+				c.Command(archiveShell, "-c", blockPushScript)
+				c.Env(resolved.blockEnvFor(pushTarget, blockMount.DevicePath(), false)...)
+			})
+		})
+	})
+
+	return mustBuildJob(job)
 }
 
 func buildRestoreContainer(
@@ -714,7 +731,7 @@ func buildRestoreContainer(
 		SecurityContext: &corev1.SecurityContext{
 			AllowPrivilegeEscalation: new(false),
 			Capabilities: &corev1.Capabilities{
-				Drop: []corev1.Capability{"ALL"},
+				Drop: []corev1.Capability{dropAllCapability},
 			},
 		},
 		EnvFrom: []corev1.EnvFromSource{
@@ -746,69 +763,43 @@ func BuildRestoreJob(
 		return buildBlockRestoreJob(workspace, homeClaimName, cfg, target, placement)
 	}
 
-	backoffLimit := int32(2)
-	activeDeadline := JobActiveDeadlineSeconds
-
-	volumes := []corev1.Volume{
-		homeVolume(homeClaimName),
-		kopiaTmpVolume(cfg),
-	}
-
-	var initContainers []corev1.Container
-
-	volMount := homeMount(false)
-	homeDir := HomeMountPath
-	markerPath := RestoreMarkerPath
-
-	if homeBlockVolume {
-		bm := podvolume.BlockMount{
-			Name:           HomeVolumeName,
-			PVCVolumeName:  HomeVolumeName,
-			MountPath:      homeBlockMountPath,
-			MountParentDir: homeBlockParentPath,
-			RCKubeImage:    rcKubeImage,
-			UID:            rcplatform.AgentUserID,
-			GID:            rcplatform.AgentUserID,
-			ReadOnly:       false,
-		}
-		mountSidecar, mountVol := bm.Sidecar()
-		initContainers = append(initContainers, mountSidecar)
-		volumes = append(volumes, mountVol)
-		volMount = bm.ConsumerMount(false)
-		homeDir = homeBlockMountPath
-		markerPath = homeBlockRestoreMarkerPath
-	}
-
 	resolved := resolveContainer(cfg, "", workspace.Spec.ImagePullSecrets, overrideSpec(workspace))
-	restoreContainer := buildRestoreContainer(resolved, target, CredsSecretName(workspace), volMount, homeDir, markerPath)
+	restoreCmd, restoreArgs := kopiaCommandAndArgs(restoreCommand(), resolved.kopiaExtraArgs)
 
-	return &batchv1.Job{
-		Name:      RestoreJobName(workspace),
-		Namespace: workspace.Namespace,
-		Labels: map[string]string{
-			WorkspaceManagedByLabel: workspace.Name,
-		},
-		Spec: batchv1.JobSpec{
-			BackoffLimit:          &backoffLimit,
-			ActiveDeadlineSeconds: &activeDeadline,
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: podMeta(workspace, ""),
-				Spec: corev1.PodSpec{
-					RestartPolicy:                corev1.RestartPolicyOnFailure,
-					AutomountServiceAccountToken: new(false),
-					EnableServiceLinks:           new(false),
-					SecurityContext:              rcplatform.AgentPodSecurityContext(),
-					ImagePullSecrets:             resolved.imagePullSecrets,
-					NodeSelector:                 placement.NodeSelector,
-					Tolerations:                  slices.Clone(placement.Tolerations),
-					Affinity:                     placement.Affinity,
-					InitContainers:               initContainers,
-					Containers:                   []corev1.Container{restoreContainer},
-					Volumes:                      volumes,
-				},
-			},
-		},
-	}
+	baseJob, homeDir, markerPath := kopiaArchiveJob(
+		workspace,
+		homeClaimName,
+		homeBlockVolume,
+		false,
+		rcKubeImage,
+		cfg,
+		resolved,
+		placement,
+	)
+
+	job := baseJob.Extend(func(j *podspec.Job) {
+		j.Meta(jobMeta(workspace, RestoreJobName(workspace)))
+		j.ExtendPod(func(p *podspec.Pod) {
+			p.SecurityContext(rcplatform.AgentPodSecurityContext())
+			p.Scheduling(func(s *podspec.Scheduling) {
+				s.Tolerations(placement.Tolerations...)
+			})
+			p.OverrideContainer("kopia-archive", func(c *podspec.Container) {
+				c.Name(RestoreInitName)
+				c.Command(restoreCmd...)
+				c.Args(restoreArgs...)
+				c.Env(resolved.envFor(target, homeDir, markerPath, true)...)
+				c.SecurityContext(&corev1.SecurityContext{
+					AllowPrivilegeEscalation: new(false),
+					Capabilities: &corev1.Capabilities{
+						Drop: []corev1.Capability{dropAllCapability},
+					},
+				})
+			})
+		})
+	})
+
+	return mustBuildJob(job)
 }
 
 func buildBlockRestoreJob(
@@ -818,58 +809,27 @@ func buildBlockRestoreJob(
 	target Target,
 	placement rcplatform.Placement,
 ) *batchv1.Job {
-	backoffLimit := int32(2)
-	activeDeadline := JobActiveDeadlineSeconds
-
 	blockMount := podvolume.BlockMount{
 		Name:          HomeVolumeName,
 		PVCVolumeName: HomeVolumeName,
 	}
 	resolved := resolveContainer(cfg, cfg.BlockArchiveImageOrDefault(), workspace.Spec.ImagePullSecrets, overrideSpec(workspace))
 
-	return &batchv1.Job{
-		Name:      RestoreJobName(workspace),
-		Namespace: workspace.Namespace,
-		Labels: map[string]string{
-			WorkspaceManagedByLabel: workspace.Name,
-		},
-		Spec: batchv1.JobSpec{
-			BackoffLimit:          &backoffLimit,
-			ActiveDeadlineSeconds: &activeDeadline,
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: podMeta(workspace, ""),
-				Spec: corev1.PodSpec{
-					RestartPolicy:                corev1.RestartPolicyOnFailure,
-					AutomountServiceAccountToken: new(false),
-					EnableServiceLinks:           new(false),
-					ImagePullSecrets:             resolved.imagePullSecrets,
-					NodeSelector:                 placement.NodeSelector,
-					Tolerations:                  slices.Clone(placement.Tolerations),
-					Affinity:                     placement.Affinity,
-					Containers: []corev1.Container{
-						{
-							Name:            BlockRestoreContainerName,
-							Image:           resolved.image,
-							ImagePullPolicy: resolved.imagePullPolicy,
-							Command:         []string{archiveShell, "-c", blockRestoreScript},
-							Env:             resolved.blockEnvFor(target, blockMount.DevicePath(), true),
-							Resources:       resolved.resources,
-							SecurityContext: blockSecurityContext(),
-							EnvFrom: []corev1.EnvFromSource{
-								{
-									SecretRef: &corev1.SecretEnvSource{
-										Name: CredsSecretName(workspace),
-									},
-								},
-							},
-							VolumeDevices: []corev1.VolumeDevice{blockMount.RawDevice()},
-						},
-					},
-					Volumes: []corev1.Volume{homeVolume(homeClaimName)},
-				},
-			},
-		},
-	}
+	job := blockArchiveJob(workspace, homeClaimName, resolved, placement, blockMount).Extend(func(j *podspec.Job) {
+		j.Meta(jobMeta(workspace, RestoreJobName(workspace)))
+		j.ExtendPod(func(p *podspec.Pod) {
+			p.Scheduling(func(s *podspec.Scheduling) {
+				s.Tolerations(placement.Tolerations...)
+			})
+			p.OverrideContainer(BlockPushContainerName, func(c *podspec.Container) {
+				c.Name(BlockRestoreContainerName)
+				c.Command(archiveShell, "-c", blockRestoreScript)
+				c.Env(resolved.blockEnvFor(target, blockMount.DevicePath(), true)...)
+			})
+		})
+	})
+
+	return mustBuildJob(job)
 }
 
 // InjectRestoreInitContainer injects the Kopia restore initContainer and tmpfs

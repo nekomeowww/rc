@@ -18,6 +18,7 @@ package storagearchive
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -355,4 +357,59 @@ func TestIsValidSnapshotID(t *testing.T) {
 	assert.False(t, IsValidSnapshotID(Ext4BlockSnapshotPrefix))
 	assert.False(t, IsValidSnapshotID("bad snapshot id"))
 	assert.False(t, IsValidSnapshotID("secret=value"))
+}
+
+// ROOT CAUSE:
+//
+// PushJobName and RestoreJobName concatenated workspace.Name with
+// "-archive-push" (13 chars) or "-archive-restore" (16 chars) directly without
+// enforcing the 63-character Kubernetes DNS-1123 label limit required for
+// batch/v1 Job names. A 60-character Workspace name produced 73- and
+// 76-character Job names that the Kubernetes API server rejected on Create.
+//
+// Both helpers now delegate to k8sutils.FormatDNS1123LabelWithHash, preserving
+// short names while truncating and hashing oversized names into valid,
+// collision-resistant DNS-1123 labels <= 63 characters.
+func TestArchiveJobNames(t *testing.T) {
+	t.Parallel()
+
+	t.Run("keeps short Workspace names unchanged", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{}
+		ws.Name = "ws-1"
+
+		assert.Equal(t, "ws-1-archive-push", PushJobName(ws))
+		assert.Equal(t, "ws-1-archive-restore", RestoreJobName(ws))
+	})
+
+	t.Run("bounds 60-character Workspace names to valid 63-character DNS-1123 labels", func(t *testing.T) {
+		t.Parallel()
+
+		base := strings.Repeat("w", 59)
+		wsA := &workspacesv1alpha1.Workspace{}
+		wsA.Name = base + "a"
+
+		wsB := &workspacesv1alpha1.Workspace{}
+		wsB.Name = base + "b"
+
+		pushA := PushJobName(wsA)
+		pushB := PushJobName(wsB)
+		restoreA := RestoreJobName(wsA)
+		restoreB := RestoreJobName(wsB)
+
+		for _, name := range []string{
+			pushA,
+			pushB,
+			restoreA,
+			restoreB,
+		} {
+			assert.LessOrEqual(t, len(name), validation.DNS1123LabelMaxLength)
+			assert.Empty(t, validation.IsDNS1123Label(name))
+		}
+
+		assert.NotEqual(t, pushA, pushB)
+		assert.NotEqual(t, restoreA, restoreB)
+		assert.NotEqual(t, pushA, restoreA)
+	})
 }

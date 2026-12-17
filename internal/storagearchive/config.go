@@ -36,6 +36,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/version"
 	pkgaws "github.com/nekomeowww/rc/pkg/aws"
+	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 )
 
 const (
@@ -664,12 +665,12 @@ func HoldPodName(workspace *workspacesv1alpha1.Workspace) string {
 
 // PushJobName returns the archive push Job name for workspace.
 func PushJobName(workspace *workspacesv1alpha1.Workspace) string {
-	return workspace.Name + PushJobSuffix
+	return k8sutils.FormatDNS1123LabelWithHash(workspace.Name, PushJobSuffix)
 }
 
 // RestoreJobName returns the archive restore Job name for workspace.
 func RestoreJobName(workspace *workspacesv1alpha1.Workspace) string {
-	return workspace.Name + RestoreJobSuffix
+	return k8sutils.FormatDNS1123LabelWithHash(workspace.Name, RestoreJobSuffix)
 }
 
 // CredsSecretName returns the scoped archive credentials Secret name for workspace.

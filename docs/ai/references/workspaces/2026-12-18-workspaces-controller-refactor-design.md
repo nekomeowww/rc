@@ -225,3 +225,52 @@ sequenceDiagram
 | **Slice 4** | **`WorkspaceExec` + `WorkspaceRetention` 迁 `reconcilex`** | 落地 `WithFinalizer`、`Checkpoint`/`RefreshLive`、`WithLiveFetch`、`WithRunnerOptimisticLock` |
 | **Slice 5** | **`WorkspaceEnvironment` 迁 `reconcilex`** | 12 处手写 `Status().Update`（含单次 4 连写）收口为单次 `Scope.Flush`；修复 #5 Commit 丢 `capturedImage` 和 #9 `EditorIdleTimeout` 饿死构建 |
 | **Slice 6** | **`WorkspaceReconciler` 两步重构** | **6a**：拆 685 行 `Reconcile` + 58 字段 `resolvedWorkspace` 为 4 阶段对象 + Feature 模块；**6b**：接入 `reconcilex.Runner` + `Scope` + `WithOnStatusCommitted` |
+
+---
+
+## 8. 深化治理：AST 复杂度热点、横向扩展点、FSM、声明式 Pod 构建与防回退护栏
+
+### 8.1 AST 复杂度热点
+
+全量 AST 扫描定位出高圈复杂度与深层嵌套集中于 5 个编排热点：
+- `WorkspaceReconciler.Reconcile`（主循环 685 行、单函数横跨配置解析、归档恢复、WarmPool 认领、锁申请、Pod 创建与稳态维护）；
+- `storage_archive.go`（push/restore/hold/cleanup 分支交织，状态跃迁与清理顺序耦合）；
+- `workspaceenvironment_controller.go` 与 `environment_build.go`（Commit、Editor 生命周期、EnvSpec 构建与 PVC 校验混排）；
+- `workspace_docker.go`（DinD sidecar、PVC 复用与 Block/Filesystem 挂载模式分叉）；
+- `WorkspaceWarmPoolReconciler.Reconcile`（配置快照、容量伸缩与 Pod 回收）。
+
+重构通过 `reconcilex.Runner` 阶段管道 + 纯 `Plan()` + 独立子系统包将主路径压平为短小、单责的线性步骤。
+
+### 8.2 6 条横向可扩展 Provider / Driver 接缝
+
+将与具体基础设施实现绑定的分支抽离为可替换的 Provider / Driver 接缝，避免新后端侵入控制循环：
+1. **Archive Storage Driver**（`internal/storagearchive.Client`）：隔离对象存储与临时凭据签发（默认 S3/STS，后续可扩展 GCS/OSS/本地存储）；
+2. **Archive Snapshot Engine**（Kopia / Block 归档引擎）：隔离快照推送、恢复与脚本注入策略；
+3. **Container Runtime / Sandbox Driver**（`pkg/k8s/runtimedef` + `internal/workspaceruntime`）：隔离 `RuntimeClass` 能力矩阵、Placement 与 Pod 重建/热扩容策略；
+4. **GPU / Accelerator & DRA Provider**（`features/gpu_dra.go` + `pkg/k8s/resourceclaim`）：隔离 DevicePlugin 与 DRA `ResourceClaimTemplate` 分配；
+5. **Sidecar / Container-in-Container Provider**（`features/docker.go`）：隔离 DinD/rootless 容器运行时 sidecar 与隔离存储卷；
+6. **DataPlane / Identity Provider**（`features/dataplane.go`）：隔离 SPIFFE/mTLS 凭据注入与网关路由协议。
+
+### 8.3 4 个显式 FSM 候选（`StorageArchive` 优先）
+
+按状态转换风险与崩溃恢复复杂度排序，4 个生命周期收敛为显式有限状态机（FSM）：
+1. **`StorageArchive`（#1 优先）**：`Active ↔ Archiving → Archived → Restoring → Active`（及 `Failed`/删除清理），强制状态检查点先于 Job/Prefix 销毁，杜绝恢复期丢状态与竞态；
+2. **`Workspace` 运行时生命周期**：`Pending/Preparing → Starting → Running → Suspending/Suspended → Terminating`，收口按 `reason` 隐式覆写 `RuntimePodName` 的分支；
+3. **`WorkspaceEnvironment` 构建与提交生命周期**：`Idle → Building/Capturing → Committing → Active/Failed`，明确 Commit 落盘与 `EditorIdleTimeout` 并行推进边界；
+4. **`WorkspaceExec` 执行生命周期**：`Pending → Running → Stopping → Succeeded/Failed`，统一 Finalizer 与终态保留回收。
+
+### 8.4 `pkg/k8s/podspec` 声明式 Mount / Pod 构建器
+
+`internal/controllers/workspaces/` 与 `internal/storagearchive/` 中大量手写 `corev1.Volume`、`corev1.VolumeMount`、`corev1.VolumeDevice` 及容器切片拼接（容易遗漏 `Block` 模式与 `Filesystem` 模式的双轨差异或重复挂载路径）。通过 `pkg/k8s/podspec` 提供声明式 Mount / Container / Pod 构建器：
+- 统一按 `VolumeMode`（`Filesystem` → `VolumeMounts` / `Block` → `VolumeDevices`）声明挂载，消除手写分支漂移；
+- 集中处理 Volume 去重、Env/Label/Annotation 合并、SecurityContext 与 Placement 注入，供 `Workspace`、WarmPool、Build Pod 与 Archive Hold/Push/Restore Job 复用。
+
+### 8.5 >63 字符 Job/Pod 命名修复与自动化质量护栏
+
+- **3 处 >63 字符 DNS-1123 命名风险修复**：`HoldPodName`、`PushJobName`、`RestoreJobName`（`internal/storagearchive/config.go`）直接拼接 `workspace.Name + suffix`，当 Workspace 名称较长时会超过 Kubernetes 63 字符 DNS-1123 标签上限（尤其 `batch/v1` Job 自动注入 `job-name` 标签导致创建失败）。统一改用 `pkg/k8s/k8sutils.FormatDNS1123WithSuffix` 截断并附带确定性短哈希。
+- **3 条新增 `.alint/` 原子规则 + 既有规则加固**（均以 `warn` 注册于 `alint.config.toml`，附 `bad`/`good` 校准样本）：
+  - `k8s/checkpoint-before-destructive-cleanup`（`internal/controllers/**/*.go`）：要求先将完成态持久化到 Status，再删除 Job/触发器或执行远端破坏性清理，并确认删除完成；
+  - `k8s/respect-existing-resource-immutability`（`internal/controllers/**/*.go`）：禁止用集群默认值反向否定存量资源不可变字段，或复用存量 PVC 时忽略其实际 `VolumeMode`；
+  - `design/no-context-business-smuggling`（`**/*.go`，排除测试与生成代码）：禁止用 `context.WithValue` 偷运业务配置或领域快照；
+  - `design/idiomatic-go-taste` 加固：新增拦截临时构造部分兄弟 Reconciler（如 `&OtherReconciler{Client: r.Client}`）的反模式。
+- **`.golangci.yml` `depguard` 依赖护栏**：新增 `forbid-legacy-deps` 规则，禁止重新引入 `dario.cat/mergo`、`github.com/sourcegraph/conc`、`gopkg.in/yaml.v2`、`gopkg.in/yaml.v3`、`go.yaml.in/yaml/v2`、`go.yaml.in/yaml/v3` 与 `github.com/pkg/errors`。

@@ -131,6 +131,22 @@ linters:
           deny:
             - pkg: sort
               desc: Should be replaced with slices package
+        forbid-legacy-deps:
+          deny:
+            - pkg: dario.cat/mergo
+              desc: Use explicit Go struct merging instead of reflection-based mergo
+            - pkg: github.com/sourcegraph/conc
+              desc: Use standard library sync.WaitGroup.Go or golang.org/x/sync/errgroup
+            - pkg: gopkg.in/yaml.v2
+              desc: Use sigs.k8s.io/yaml instead of gopkg.in/yaml.v2
+            - pkg: gopkg.in/yaml.v3
+              desc: Use sigs.k8s.io/yaml instead of gopkg.in/yaml.v3
+            - pkg: go.yaml.in/yaml/v2
+              desc: Use sigs.k8s.io/yaml instead of go.yaml.in/yaml/v2
+            - pkg: go.yaml.in/yaml/v3
+              desc: Use sigs.k8s.io/yaml instead of go.yaml.in/yaml/v3
+            - pkg: github.com/pkg/errors
+              desc: Use standard library errors and fmt.Errorf with %w
     revive:
       rules:
         - name: comment-spacings

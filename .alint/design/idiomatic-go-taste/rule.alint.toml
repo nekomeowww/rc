@@ -6,6 +6,7 @@ Idiomatic Go keeps data flow, ownership, and error paths direct and self-evident
 
 Report a finding when the reviewed file contains one of these defects:
 - Per-call wrapper reconstruction: a method allocates and returns a fresh helper, client, or service wrapper purely from fields already stored on the receiver on every call, instead of initializing it once or invoking the behavior directly.
+- Throwaway partial reconciler instantiation: constructing a partial sibling reconciler literal (such as `&OtherReconciler{Client: r.Client}`) solely to call a method on it, instead of extracting a shared function or store taking `client.Reader`/`client.Client`.
 - Ad-hoc parameter-bag struct: an unexported struct with no methods and no struct tags, created solely to bundle local variables and pass them across private methods on the same receiver, instead of using explicit parameters or a real domain type.
 - Value-struct-on-error or unguarded error classification: a fallible helper returns a non-trivial multi-field struct by value (`return SomeStruct{}, err`) instead of a pointer (`return nil, err`); or code inspects `err` with `errors.Is`, `errors.As`, or an `Is*` predicate before guarding with `if err != nil`.
 - Test-only exported hooks or one-line pass-throughs: an exported function-typed field (such as a clock or callback hook) paired with a nil-fallback helper solely for test injection; or an exported function whose entire body is a single direct call forwarding its arguments to another package without adding validation, context, or domain semantics.

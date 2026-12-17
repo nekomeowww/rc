@@ -201,3 +201,37 @@ func TestServer(t *testing.T) {
 		assert.Equal(t, int32(0), act.ActiveStreams)
 	})
 }
+
+// ROOT CAUSE:
+// An empty configured token bypassed authentication entirely. API requests must
+// fail closed until a token is configured, while health checks stay public.
+func TestServerTokenAuth(t *testing.T) {
+	t.Parallel()
+
+	for _, token := range []string{"", "expected-token"} {
+		t.Run("configured token "+token, func(t *testing.T) {
+			t.Parallel()
+
+			srv := device.NewServer(&fakeBackend{}, device.WithAccessToken(token))
+
+			for _, provided := range []string{"", "Bearer wrong-token", "Bearer expected-token"} {
+				req := httptest.NewRequest(http.MethodGet, deviceproto.PathInfo, nil)
+				req.Header.Set("Authorization", provided)
+
+				rec := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(rec, req)
+
+				expected := http.StatusUnauthorized
+				if token != "" && provided == "Bearer "+token {
+					expected = http.StatusOK
+				}
+
+				assert.Equal(t, expected, rec.Code, "authorization %q", provided)
+			}
+
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, deviceproto.PathHealth, nil))
+			assert.Equal(t, http.StatusOK, rec.Code)
+		})
+	}
+}

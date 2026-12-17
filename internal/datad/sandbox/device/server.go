@@ -104,7 +104,7 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) authMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		if s.token == "" {
-			return next(c)
+			return c.JSON(http.StatusUnauthorized, apierrors.Unauthorized("device access token is not configured"))
 		}
 
 		header := strings.TrimSpace(c.Request().Header.Get("Authorization"))

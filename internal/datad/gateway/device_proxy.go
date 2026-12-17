@@ -153,11 +153,9 @@ func (s *Server) deviceProxyHandler(channel string) echo.HandlerFunc {
 			return nil, rcapierrors.ServiceUnavailable(fmt.Sprintf("device %s/%s is not ready", namespace, name))
 		}
 
-		if target.AccessToken != "" {
-			provided := extractDeviceToken(c.Request())
-			if subtle.ConstantTimeCompare([]byte(provided), []byte(target.AccessToken)) != 1 {
-				return nil, rcapierrors.Unauthorized("invalid or missing device access token")
-			}
+		provided := extractDeviceToken(c.Request())
+		if target.AccessToken == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(target.AccessToken)) != 1 {
+			return nil, rcapierrors.Unauthorized("invalid or missing device access token")
 		}
 
 		addr := target.ControlAddress

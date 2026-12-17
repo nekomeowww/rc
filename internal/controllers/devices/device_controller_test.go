@@ -18,6 +18,7 @@ package devices_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -327,4 +328,73 @@ func TestDeviceReconciler(t *testing.T) {
 		assert.NotEqual(t, devicesv1alpha1.DeviceDesiredStateSuspended, updated.Spec.DesiredState)
 		assert.Equal(t, int32(1), updated.Status.ActiveStreams)
 	})
+}
+
+// ROOT CAUSE:
+// An errored or unanswered runtime activity probe was treated as idleness,
+// immediately suspending an active Device. Unknown activity must restart the
+// idle clock, as Workspace retention does, while maxRunDuration remains a cap.
+// Reference: https://github.com/nekomeowww/rc/pull/393
+func TestDeviceIdleProbe(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		activity  fakeActivityChecker
+		maxRun    bool
+		suspended bool
+	}{
+		{name: "restarts idle clock on a probe error", activity: fakeActivityChecker{err: errors.New("activity unavailable")}},
+		{name: "restarts idle clock on an unanswered probe"},
+		{name: "still honors maximum run duration", activity: fakeActivityChecker{err: errors.New("activity unavailable")}, maxRun: true, suspended: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+			stale := metav1.NewTime(now.Add(-time.Hour))
+			def := sampleDefinition()
+
+			dev := &devicesv1alpha1.Device{
+				Name:      testDeviceIdle,
+				Namespace: testNamespace,
+				Spec:      devicesv1alpha1.DeviceSpec{DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{Name: def.Name}},
+				Status:    devicesv1alpha1.DeviceStatus{LastActivityTime: &stale, RunningSince: &stale},
+			}
+			if tc.maxRun {
+				dev.Spec.MaxRunDuration = &metav1.Duration{Duration: 30 * time.Minute}
+			}
+
+			pod := &corev1.Pod{
+				Name:      dev.Name,
+				Namespace: dev.Namespace,
+				Status: corev1.PodStatus{
+					Phase:      corev1.PodRunning,
+					PodIP:      "192.0.2.10",
+					Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+				},
+			}
+			c := k8stest.NewFakeClient(t, def, dev, pod)
+			r := &devicescontroller.DeviceReconciler{Client: c, Scheme: k8stest.NewScheme(t), Clock: func() time.Time { return now }, Activity: tc.activity}
+			req := ctrl.Request{Namespace: dev.Namespace, Name: dev.Name}
+			result, err := r.Reconcile(t.Context(), req)
+			require.NoError(t, err)
+			require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: dev.Namespace, Name: dev.Name}, dev))
+
+			if tc.suspended {
+				assert.Equal(t, devicesv1alpha1.DeviceDesiredStateSuspended, dev.Spec.DesiredState)
+			} else {
+				assert.NotEqual(t, devicesv1alpha1.DeviceDesiredStateSuspended, dev.Spec.DesiredState)
+				require.NotNil(t, dev.Status.LastActivityTime)
+				assert.WithinDuration(t, now, dev.Status.LastActivityTime.Time, time.Second)
+				assert.Equal(t, def.Spec.Defaults.IdleTimeout.Duration, result.RequeueAfter)
+				// Before the restarted deadline, the next reconcile must not suspend.
+				r.Clock = func() time.Time { return now.Add(time.Minute) }
+				_, err = r.Reconcile(t.Context(), req)
+				require.NoError(t, err)
+				require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: dev.Namespace, Name: dev.Name}, dev))
+				assert.NotEqual(t, devicesv1alpha1.DeviceDesiredStateSuspended, dev.Spec.DesiredState)
+			}
+		})
+	}
 }

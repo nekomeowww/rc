@@ -135,12 +135,12 @@ func (r *DeviceWarmPoolReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		log.Info("Created warm Device Pod", "pool", pool.Name, "pod", created.Name)
 		availablePods = append(availablePods, *created)
 	} else if current > desired {
-		err = r.trimExcessPods(ctx, availablePods, int(current-desired))
+		err = r.trimExcessPods(ctx, &pool, availablePods, int(current-desired))
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 
-		availablePods = availablePods[:desired]
+		availablePods = availablePods[current-desired:]
 	}
 
 	var readyCount int32
@@ -372,7 +372,7 @@ func (r *DeviceWarmPoolReconciler) createWarmSlot(
 	return pod, nil
 }
 
-func (r *DeviceWarmPoolReconciler) trimExcessPods(ctx context.Context, pods []corev1.Pod, excess int) error {
+func (r *DeviceWarmPoolReconciler) trimExcessPods(ctx context.Context, pool *devicesv1alpha1.DeviceWarmPool, pods []corev1.Pod, excess int) error {
 	// Prefer deleting unready Pods before discarding already-booted warm Pods.
 	slices.SortFunc(pods, func(a, b corev1.Pod) int {
 		aReady := conditions.IsPodReady(&a)
@@ -398,9 +398,56 @@ func (r *DeviceWarmPoolReconciler) trimExcessPods(ctx context.Context, pods []co
 	})
 
 	for i := range excess {
-		err := r.Delete(ctx, &pods[i])
-		if err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete excess warm Pod %s/%s: %w", pods[i].Namespace, pods[i].Name, err)
+		pod := &pods[i]
+		// A concurrent claim changes the Pod version. Do not delete that Pod or
+		// its mounted resources when the conditional deletion fails.
+		rv := pod.ResourceVersion
+
+		err := r.Delete(ctx, pod, client.Preconditions{ResourceVersion: &rv})
+		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+			continue
+		}
+
+		if err != nil {
+			return fmt.Errorf("delete excess warm Pod %s/%s: %w", pod.Namespace, pod.Name, err)
+		}
+
+		for _, vol := range pod.Spec.Volumes {
+			var (
+				obj  client.Object
+				name string
+			)
+
+			switch {
+			case vol.Name == deviceStateVolumeName && vol.PersistentVolumeClaim != nil:
+				name = vol.PersistentVolumeClaim.ClaimName
+				obj = &corev1.PersistentVolumeClaim{}
+			case vol.Name == deviceTokenVolumeName && vol.Secret != nil:
+				name = vol.Secret.SecretName
+				obj = &corev1.Secret{}
+			default:
+				continue
+			}
+
+			err = r.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: name}, obj)
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+
+			if err != nil {
+				return fmt.Errorf("get excess warm resource %s: %w", name, err)
+			}
+
+			if !metav1.IsControlledBy(obj, pool) {
+				continue
+			}
+
+			resourceRV := obj.GetResourceVersion()
+
+			err = r.Delete(ctx, obj, client.Preconditions{ResourceVersion: &resourceRV})
+			if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+				return fmt.Errorf("delete excess warm resource %s: %w", name, err)
+			}
 		}
 	}
 

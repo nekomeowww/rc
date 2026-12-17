@@ -68,7 +68,7 @@ sync-helm-crds: ## Sync generated CRDs from config/crd/bases/ into charts/rc/fil
 
 .PHONY: sync-helm-deps
 sync-helm-deps: ## Download optional community Helm subchart dependencies into charts/rc/charts/.
-	helm dependency build charts/rc
+	./hack/sync-helm-deps.sh
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.

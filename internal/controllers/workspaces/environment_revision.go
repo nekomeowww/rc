@@ -53,6 +53,9 @@ const (
 	envSpecShellHookName = "envspec"
 	// environmentRevisionLabel records the revision of a revision ConfigMap.
 	environmentRevisionLabel = "workspaces.rc.ayaka.io/environment-revision"
+	// environmentRevisionImageAnnotation records the captured image of a
+	// revision ConfigMap so interrupted commits preserve it across recovery.
+	environmentRevisionImageAnnotation = "workspaces.rc.ayaka.io/revision-image"
 )
 
 // environmentRevisionContent is what a revision ConfigMap stores: the EnvSpec
@@ -63,6 +66,8 @@ type environmentRevisionContent struct {
 	activation *workspacesv1alpha1.EnvironmentActivation
 	// spec is envSpec parsed, or nil without one.
 	spec *envspec.EnvSpec
+	// image is the captured image recorded alongside this revision.
+	image string
 }
 
 // decodeEnvironmentRevisionContent reads the content of a pending commit or a
@@ -264,6 +269,12 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentRevision(
 		},
 	}
 
+	if content.image != "" {
+		configMap.Annotations = map[string]string{
+			environmentRevisionImageAnnotation: content.image,
+		}
+	}
+
 	if content.activation != nil {
 		data, err := json.Marshal(content.activation)
 		if err != nil {
@@ -291,7 +302,8 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentRevision(
 			return workspacesv1alpha1.EnvironmentRevision{}, fmt.Errorf("revision ConfigMap %s is not owned by WorkspaceEnvironment %s", existing.Name, environment.Name)
 		}
 
-		if !maps.Equal(existing.Data, configMap.Data) {
+		if !maps.Equal(existing.Data, configMap.Data) ||
+			existing.Annotations[environmentRevisionImageAnnotation] != configMap.Annotations[environmentRevisionImageAnnotation] {
 			// An earlier interrupted promotion left a stale immutable ConfigMap
 			// for this unrecorded revision number; replace it with the new content.
 			err := r.Delete(ctx, existing)

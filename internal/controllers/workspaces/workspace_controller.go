@@ -702,6 +702,32 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reason, message)
 		}
 
+		removedHold, err := r.deleteArchiveHoldPod(ctx, workspace)
+		if err != nil {
+			return ctrl.Result{}, err
+		} else if !removedHold && (!resolved.homeBlockVolume || resolved.homeReadWriteOncePod) {
+			return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonProvisioning, "Stopping warm-suspend hold Pod before wake")
+		}
+
+		if archiveEnabled(workspace) {
+			removedJob, err := r.deleteArchivePushJob(ctx, workspace)
+			if err != nil {
+				return ctrl.Result{}, err
+			} else if !removedJob {
+				return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonProvisioning, "Cancelling in-flight archive Job before wake")
+			}
+		}
+
+		result, handled, err := r.reconcileArchiveRestoreJob(ctx, workspace, resolved)
+		if handled || err != nil {
+			return result, err
+		}
+
+		err = r.prepareArchiveRestore(ctx, workspace, resolved)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+
 		reason, message, err = r.admitWorktreeMounts(ctx, workspace, resolved.worktreeMounts, worktreeModes(resolved))
 		if err != nil {
 			return ctrl.Result{}, err
@@ -740,39 +766,18 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 
 			if admission != repositoryaccess.Admitted {
-				err := r.releaseRepositoryMounts(ctx, workspace)
+				err := r.releaseWorktreeMounts(ctx, workspace, nil)
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+
+				err = r.releaseRepositoryMounts(ctx, workspace)
 				if err != nil {
 					return ctrl.Result{}, err
 				}
 
 				return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, "RepositoryNotReady", "Repository is busy or not ready for mounting")
 			}
-		}
-
-		removedHold, err := r.deleteArchiveHoldPod(ctx, workspace)
-		if err != nil {
-			return ctrl.Result{}, err
-		} else if !removedHold && (!resolved.homeBlockVolume || resolved.homeReadWriteOncePod) {
-			return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Stopping warm-suspend hold Pod before wake")
-		}
-
-		if archiveEnabled(workspace) {
-			removedJob, err := r.deleteArchivePushJob(ctx, workspace)
-			if err != nil {
-				return ctrl.Result{}, err
-			} else if !removedJob {
-				return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reasonStarting, "Cancelling in-flight archive Job before wake")
-			}
-		}
-
-		result, handled, err := r.reconcileArchiveRestoreJob(ctx, workspace, resolved)
-		if handled || err != nil {
-			return result, err
-		}
-
-		err = r.prepareArchiveRestore(ctx, workspace, resolved)
-		if err != nil {
-			return ctrl.Result{}, err
 		}
 
 		pod, err = workspaceRuntimePod(workspace, resolved)
@@ -988,12 +993,15 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, reason, message)
 		}
 
+		hotMountRetryKey := admissionRetryKey(workspace, admissionObjectHotMount)
+		if retryAfter, pending := r.admissionRetries.pending(hotMountRetryKey); pending {
+			return ctrl.Result{RequeueAfter: retryAfter}, nil
+		}
+
 		hotMount, err := r.reconcileHotMounts(ctx, workspace, pod, resolved.hotMounts, active)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-
-		hotMountRetryKey := admissionRetryKey(workspace, admissionObjectHotMount)
 
 		if !hotMount.ready {
 			requeue := r.hotMountRequeueAfter(hotMountRetryKey, hotMount)
@@ -1186,9 +1194,11 @@ func (r *WorkspaceReconciler) finalizeWorkspace(ctx context.Context, workspace *
 		return ctrl.Result{}, err
 	}
 
-	err = r.cleanupWorkspaceArchive(ctx, workspace)
+	archiveDone, err := r.cleanupWorkspaceArchive(ctx, workspace)
 	if err != nil {
 		return ctrl.Result{}, err
+	} else if !archiveDone {
+		return waitResult, r.setDeletionBlocked(ctx, workspace, workspacesv1alpha1.WorkspaceReasonWaitingForPods, "Waiting for Workspace archive Pods and Jobs to finish")
 	}
 	// Another finalizer may keep the object after ours is gone; do not leave a
 	// stale blocker behind.
@@ -2238,9 +2248,11 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(ctx context.Context, key types.
 			current.Status.RuntimePodName = ""
 			current.Status.AllocatedResources = nil
 			meta.RemoveStatusCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionResourcesResizing)
-		case reason == reasonStarting:
-			current.Status.RuntimePodName = current.Name
-		case readyStatus == metav1.ConditionTrue || slices.Contains([]string{reasonNotReady, workspacesv1alpha1.WorkspaceReasonUnschedulable}, reason):
+		case readyStatus == metav1.ConditionTrue || slices.Contains([]string{
+			reasonStarting,
+			reasonNotReady,
+			workspacesv1alpha1.WorkspaceReasonUnschedulable,
+		}, reason):
 			if current.Status.RuntimePodName == "" {
 				current.Status.RuntimePodName = current.Name
 			}

@@ -392,6 +392,18 @@ func archiveKopiaTmpMount() corev1.VolumeMount {
 	}
 }
 
+func resolvedArchivePlacement(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, dockerCfg DockerConfig) rcplatform.Placement {
+	if resolved != nil && resolved.runtimeDefPlanned {
+		placement := resolved.runtimeDef.Placement
+		// Archive hold Pods and push/restore Jobs always run on native runc.
+		placement.RuntimeClassName = nil
+
+		return placement
+	}
+
+	return effectiveArchivePlacement(workspace, dockerCfg)
+}
+
 func effectiveArchivePlacement(workspace *workspacesv1alpha1.Workspace, dockerCfg DockerConfig) rcplatform.Placement {
 	if workspaceDockerEnabled(workspace, dockerCfg) {
 		return mergeDockerPlacement(workspace, dockerCfg)

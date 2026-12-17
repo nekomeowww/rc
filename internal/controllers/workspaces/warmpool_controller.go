@@ -434,8 +434,9 @@ func (r *WorkspaceWarmPoolReconciler) createWarmPod(
 			Name:      podName,
 			Namespace: pool.Namespace,
 			Labels: map[string]string{
-				warmPoolNameLabel:  pool.Name,
-				warmPoolStateLabel: warmPoolStateAvailable,
+				warmPoolNameLabel:        pool.Name,
+				warmPoolStateLabel:       warmPoolStateAvailable,
+				workspaceVolumeRoleLabel: workspaceVolumeRoleEphemeralDocker,
 			},
 			Annotations: podAnnotations,
 		},
@@ -577,8 +578,9 @@ func buildWarmPoolDockerResources(
 			Name:      dockerClaimName,
 			Namespace: pool.Namespace,
 			Labels: map[string]string{
-				warmPoolNameLabel:  pool.Name,
-				warmPoolStateLabel: warmPoolStateAvailable,
+				warmPoolNameLabel:        pool.Name,
+				warmPoolStateLabel:       warmPoolStateAvailable,
+				workspaceVolumeRoleLabel: workspaceVolumeRoleEphemeralDocker,
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
@@ -1021,7 +1023,9 @@ func (r *WorkspaceReconciler) finalizeWarmPodClaim(
 		return false, fmt.Errorf("adopted warm Pod %s has no home PVC", candidate.Name)
 	}
 
-	for _, pvcName := range []string{homePVCName, podDockerClaimName(candidate)} {
+	dockerPVCName := podDockerClaimName(candidate)
+
+	for _, pvcName := range []string{homePVCName, dockerPVCName} {
 		if pvcName == "" {
 			continue
 		}
@@ -1052,6 +1056,9 @@ func (r *WorkspaceReconciler) finalizeWarmPodClaim(
 
 			pvc.Labels[workspaceManagedByLabel] = workspace.Name
 			pvc.Labels[warmPoolStateLabel] = warmPoolStateClaimed
+			if pvcName == dockerPVCName {
+				pvc.Labels[workspaceVolumeRoleLabel] = workspaceVolumeRoleEphemeralDocker
+			}
 
 			err = r.Update(ctx, pvc)
 			if err != nil {

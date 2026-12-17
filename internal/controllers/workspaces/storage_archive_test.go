@@ -2138,6 +2138,10 @@ rollouts:
 		err = kubeClient.Get(ctx, secretKey, new(corev1.Secret))
 		assert.True(t, apierrors.IsNotFound(err), "creds Secret must be deleted after restore Job completes")
 
+		// Next reconcile confirms the restore Job is absent and creates the runtime Pod.
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
 		require.NoError(t, kubeClient.Get(ctx, key, pod))
 		require.NotNil(t, pod.Spec.RuntimeClassName)
 		assert.Equal(t, "gvisor", *pod.Spec.RuntimeClassName)
@@ -2189,6 +2193,10 @@ rollouts:
 		}
 		require.NoError(t, kubeClient.Status().Update(ctx, job))
 
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		// Next reconcile confirms the restore Job is absent and creates the runtime Pod.
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 
@@ -2546,6 +2554,10 @@ rollouts:
 		}
 		require.NoError(t, kubeClient.Status().Update(ctx, job))
 
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		// Next reconcile confirms the restore Job is absent and creates the runtime Pod.
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 

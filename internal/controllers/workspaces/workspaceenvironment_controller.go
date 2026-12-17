@@ -135,13 +135,26 @@ func (r *WorkspaceEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) erro
 		Complete(r)
 }
 
+func mergeRequeueAfter(current, candidate time.Duration) time.Duration {
+	if candidate <= 0 {
+		return current
+	}
+
+	if current == 0 || candidate < current {
+		return candidate
+	}
+
+	return current
+}
+
 //nolint:nonamedreturns // result.RequeueAfter is adjusted in defer
 func (r *WorkspaceEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
-	// retryAfter is when a failed build that looks transient is retried.
+	// retryAfter tracks the earliest pending requeue (editor idle timeout or
+	// transient build retry).
 	var retryAfter time.Duration
 	defer func() {
-		if err == nil && retryAfter > 0 && (result.RequeueAfter == 0 || retryAfter < result.RequeueAfter) {
-			result.RequeueAfter = retryAfter
+		if err == nil {
+			result.RequeueAfter = mergeRequeueAfter(result.RequeueAfter, retryAfter)
 		}
 	}()
 
@@ -169,16 +182,23 @@ func (r *WorkspaceEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl
 		return ctrl.Result{}, nil
 	}
 
-	result, handled, err := r.reconcileEditorLifecycle(ctx, environment)
+	editorResult, handled, err := r.reconcileEditorLifecycle(ctx, environment)
 	if err != nil || handled {
-		return result, err
+		return editorResult, err
 	}
 
-	if environment.Spec.EnvSpec != nil {
-		var handled bool
+	retryAfter = mergeRequeueAfter(retryAfter, editorResult.RequeueAfter)
 
-		handled, retryAfter, err = r.reconcileEnvSpecEnvironment(ctx, environment)
-		if err != nil || handled {
+	if environment.Spec.EnvSpec != nil {
+		var (
+			buildHandled    bool
+			buildRetryAfter time.Duration
+		)
+
+		buildHandled, buildRetryAfter, err = r.reconcileEnvSpecEnvironment(ctx, environment)
+		retryAfter = mergeRequeueAfter(retryAfter, buildRetryAfter)
+
+		if err != nil || buildHandled {
 			return ctrl.Result{}, err
 		}
 	}
@@ -438,7 +458,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorLifecycle(ctx context.Co
 
 	deadline := lastCompletion.Add(environment.Spec.EditorIdleTimeout.Duration)
 	if time.Now().Before(deadline) {
-		return ctrl.Result{RequeueAfter: time.Until(deadline)}, true, nil
+		return ctrl.Result{RequeueAfter: time.Until(deadline)}, false, nil
 	}
 
 	err = r.Delete(ctx, editor)
@@ -591,6 +611,8 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentCommit(ctx context.
 		return true, err
 	}
 
+	content.image = capturedImage
+
 	entry, err := r.createEnvironmentRevision(ctx, current, revision, draft.Name, content)
 	if err != nil {
 		return true, err
@@ -669,7 +691,7 @@ func (r *WorkspaceEnvironmentReconciler) resolveCommitContent(
 		// An earlier promotion already persisted the revision ConfigMap
 		// and deleted the pending commit ConfigMap before status was updated.
 		content, err := decodeEnvironmentRevisionContent(existingRev)
-		return nil, content, "", err == nil, err
+		return nil, content, existingRev.Annotations[environmentRevisionImageAnnotation], err == nil, err
 	}
 
 	if revErr != nil && !errors.IsNotFound(revErr) {
@@ -935,7 +957,7 @@ func environmentStorageShapeMatches(claim *corev1.PersistentVolumeClaim, storage
 		return false
 	}
 
-	if claim.Spec.VolumeMode == nil || *claim.Spec.VolumeMode != storage.VolumeModeOrDefault() {
+	if storage.VolumeMode != nil && (claim.Spec.VolumeMode == nil || *claim.Spec.VolumeMode != *storage.VolumeMode) {
 		return false
 	}
 

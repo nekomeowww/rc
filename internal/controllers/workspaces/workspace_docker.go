@@ -57,10 +57,10 @@ func workspaceDockerEphemeralClaimName(workspaceName string) string {
 	return workspaceName + "-docker-ephemeral"
 }
 
-// reconcileWorkspaceDocker validates spec.docker, merges the manager's VM
-// placement onto resolved.runtime, skips LXCFS (KVM/Kata nodes do not run
-// LXCFS and the guest VM provides its own /proc), and provisions an optional
-// persistent /var/lib/docker PVC when spec.docker.volume is set.
+// reconcileWorkspaceDocker validates spec.docker against the resolved
+// RuntimeDefinition (privileged or unprivileged DinD, placement, LXCFS, and
+// volume mode) and provisions an optional persistent or ephemeral
+// /var/lib/docker PVC.
 func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
@@ -88,7 +88,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		return reason, message, nil
 	}
 
-	if reason := dockerCfg.UnavailableReason(); reason != "" && !rtPlan.DockerUnprivileged {
+	if reason := dockerCfg.UnavailableReason(); reason != "" && !rtPlan.allowsDockerWithoutFlag() {
 		return reasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil
 	}
 
@@ -159,31 +159,31 @@ func resolveDockerRuntimeDefinition(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
 	mgrCfg reconciledManagerConfig,
-) (plannedRuntimeDefinition, string, string, error) {
+) (*plannedRuntimeDefinition, string, string, error) {
 	if resolved.runtimeDefPlanned {
-		return resolved.runtimeDef, "", "", nil
+		return &resolved.runtimeDef, "", "", nil
 	}
 
 	dockerCfg := mgrCfg.docker
 
 	planned, rej := planRuntimeDefinition(workspaceRuntimeDefinitionInput(workspace, resolved, dockerCfg, nil), mgrCfg)
 	if rej != nil {
-		if reason := dockerCfg.UnavailableReason(); reason != "" && !planned.DockerUnprivileged {
-			return planned, reasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil
+		if reason := dockerCfg.UnavailableReason(); reason != "" {
+			return nil, reasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil
 		}
 
 		if requestedRC := lo.FromPtr(workspace.Spec.RuntimeClassName); dockerCfg.RuntimeClass != "" && requestedRC != "" && requestedRC != dockerCfg.RuntimeClass {
-			return planned, reasonInvalidDockerRuntimeClass, fmt.Sprintf(
+			return nil, reasonInvalidDockerRuntimeClass, fmt.Sprintf(
 				"Workspace spec.runtimeClassName %q conflicts with controller --docker-runtime-class %q",
 				requestedRC,
 				dockerCfg.RuntimeClass,
 			), nil
 		}
 
-		return planned, rej.Reason, rej.Message, nil
+		return nil, rej.Reason, rej.Message, nil
 	}
 
-	resolved.runtimeDef = planned
+	resolved.runtimeDef = *planned
 	resolved.runtimeDefPlanned = true
 
 	if !planned.UseLXCFS {
@@ -196,7 +196,7 @@ func resolveDockerRuntimeDefinition(
 			Placement: planned.Placement,
 		})
 		if resolveErr != nil {
-			return planned, "", "", fmt.Errorf("build Docker runtime placement: %w", resolveErr)
+			return nil, "", "", fmt.Errorf("build Docker runtime placement: %w", resolveErr)
 		}
 
 		resolved.runtime = mergedRuntime

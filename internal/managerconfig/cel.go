@@ -25,7 +25,10 @@ import (
 	"cel.dev/cel-go/cel"
 )
 
-const rolloutCELCostLimit = 1000
+const (
+	rolloutCELCostLimit  = 1000
+	compiledWhenCacheMax = 512
+)
 
 var rolloutCELEnv = sync.OnceValues(func() (*cel.Env, error) {
 	return cel.NewEnv(
@@ -41,12 +44,47 @@ var rolloutCELEnv = sync.OnceValues(func() (*cel.Env, error) {
 	)
 })
 
-type cachedCELProgram struct {
-	prog cel.Program
-	err  error
+type celProgramCache struct {
+	mu      sync.RWMutex
+	maxSize int
+	entries map[string]cel.Program
 }
 
-var compiledWhenCache sync.Map // map[string]cachedCELProgram
+func newCELProgramCache(maxSize int) *celProgramCache {
+	return &celProgramCache{
+		maxSize: maxSize,
+		entries: make(map[string]cel.Program),
+	}
+}
+
+func (c *celProgramCache) get(key string) (cel.Program, bool) {
+	c.mu.RLock()
+	prog, ok := c.entries[key]
+	c.mu.RUnlock()
+
+	return prog, ok
+}
+
+func (c *celProgramCache) put(key string, prog cel.Program) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= c.maxSize {
+		clear(c.entries)
+	}
+
+	c.entries[key] = prog
+}
+
+func (c *celProgramCache) len() int {
+	c.mu.RLock()
+	n := len(c.entries)
+	c.mu.RUnlock()
+
+	return n
+}
+
+var compiledWhenCache = newCELProgramCache(compiledWhenCacheMax)
 
 func compileWhenExpression(expr string) (cel.Program, error) {
 	trimmed := strings.TrimSpace(expr)
@@ -54,9 +92,8 @@ func compileWhenExpression(expr string) (cel.Program, error) {
 		return nil, nil
 	}
 
-	if cached, ok := compiledWhenCache.Load(trimmed); ok {
-		entry, _ := cached.(cachedCELProgram)
-		return entry.prog, entry.err
+	if prog, ok := compiledWhenCache.get(trimmed); ok {
+		return prog, nil
 	}
 
 	env, err := rolloutCELEnv()
@@ -66,28 +103,19 @@ func compileWhenExpression(expr string) (cel.Program, error) {
 
 	ast, issues := env.Compile(trimmed)
 	if issues != nil && issues.Err() != nil {
-		compileErr := fmt.Errorf("compile CEL expression: %w", issues.Err())
-		compiledWhenCache.Store(trimmed, cachedCELProgram{err: compileErr})
-
-		return nil, compileErr
+		return nil, fmt.Errorf("compile CEL expression: %w", issues.Err())
 	}
 
 	if ast.OutputType() != cel.BoolType {
-		typeErr := fmt.Errorf("CEL expression must return bool, got %s", ast.OutputType().String())
-		compiledWhenCache.Store(trimmed, cachedCELProgram{err: typeErr})
-
-		return nil, typeErr
+		return nil, fmt.Errorf("CEL expression must return bool, got %s", ast.OutputType().String())
 	}
 
 	prog, err := env.Program(ast, cel.CostLimit(rolloutCELCostLimit))
 	if err != nil {
-		progErr := fmt.Errorf("build CEL program: %w", err)
-		compiledWhenCache.Store(trimmed, cachedCELProgram{err: progErr})
-
-		return nil, progErr
+		return nil, fmt.Errorf("build CEL program: %w", err)
 	}
 
-	compiledWhenCache.Store(trimmed, cachedCELProgram{prog: prog})
+	compiledWhenCache.put(trimmed, prog)
 
 	return prog, nil
 }

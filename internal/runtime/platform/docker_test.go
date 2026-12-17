@@ -10,6 +10,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+const (
+	testDockerNamespace = "docker-ns"
+	testDinD28Image     = "example.com/dind:28"
+)
+
 func TestSplitDockerResources(t *testing.T) {
 	t.Parallel()
 
@@ -90,7 +95,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 		t.Parallel()
 
 		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
-			Metadata:    metav1.ObjectMeta{Name: "ws-docker", Namespace: "docker-ns"},
+			Metadata:    metav1.ObjectMeta{Name: "ws-docker", Namespace: testDockerNamespace},
 			Image:       "ghcr.io/nekomeowww/rc/runner:latest",
 			HomeClaim:   "ws-docker-home",
 			RCKubeImage: "ghcr.io/nekomeowww/rc/rc-kube:latest",
@@ -173,7 +178,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 
 		size := resource.MustParse("20Gi")
 		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
-			Metadata:    metav1.ObjectMeta{Name: "ws-eph", Namespace: "docker-ns"},
+			Metadata:    metav1.ObjectMeta{Name: "ws-eph", Namespace: testDockerNamespace},
 			Image:       "ghcr.io/nekomeowww/rc/runner:latest",
 			HomeClaim:   "ws-eph-home",
 			RCKubeImage: "ghcr.io/nekomeowww/rc/rc-kube:latest",
@@ -208,9 +213,9 @@ func TestWorkspacePodDocker(t *testing.T) {
 		size := resource.MustParse("20Gi")
 		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
 			Metadata:    metav1.ObjectMeta{Name: "ws-lazy", Namespace: "docker-lazy-ns"},
-			Image:       "example.com/runner:latest",
+			Image:       testDataPlaneRunnerImage,
 			HomeClaim:   "ws-lazy-home",
-			RCKubeImage: "example.com/rc-kube:latest",
+			RCKubeImage: testDataPlaneRCKubeImage,
 			Docker: &WorkspaceDockerPodConfig{
 				Image:            "example.com/dind:27",
 				StorageClassName: "topolvm-thin",
@@ -251,5 +256,47 @@ func TestWorkspacePodDocker(t *testing.T) {
 		require.Len(t, sidecar.VolumeDevices, 1)
 		assert.Equal(t, dockerBlockDevicePath, sidecar.VolumeDevices[0].DevicePath)
 		assert.Nil(t, sidecar.StartupProbe, "lazy docker sidecar must omit StartupProbe so KEP-753 does not block rc-kube startup")
+	})
+
+	t.Run("omits Privileged when Unprivileged is true while keeping root UID/GID", func(t *testing.T) {
+		t.Parallel()
+
+		sysboxClass := "sysbox-runc"
+		sysboxRuntime, err := Resolve(Target{
+			OS:        corev1.Linux,
+			Placement: Placement{RuntimeClassName: &sysboxClass},
+		})
+		require.NoError(t, err)
+
+		pod, err := sysboxRuntime.WorkspacePod(WorkspacePodIntent{
+			Metadata:    metav1.ObjectMeta{Name: "ws-unpriv", Namespace: testDockerNamespace},
+			Image:       testDataPlaneRunnerImage,
+			HomeClaim:   "ws-unpriv-home",
+			RCKubeImage: testDataPlaneRCKubeImage,
+			Docker: &WorkspaceDockerPodConfig{
+				Image:        testDinD28Image,
+				Unprivileged: true,
+			},
+		})
+		require.NoError(t, err)
+
+		var sidecar *corev1.Container
+
+		for i := range pod.Spec.InitContainers {
+			if pod.Spec.InitContainers[i].Name == DockerContainerName {
+				sidecar = &pod.Spec.InitContainers[i]
+				break
+			}
+		}
+
+		require.NotNil(t, sidecar)
+		require.NotNil(t, sidecar.SecurityContext)
+		assert.Nil(t, sidecar.SecurityContext.Privileged)
+		require.NotNil(t, sidecar.SecurityContext.RunAsNonRoot)
+		assert.False(t, *sidecar.SecurityContext.RunAsNonRoot)
+		require.NotNil(t, sidecar.SecurityContext.RunAsUser)
+		assert.Equal(t, int64(0), *sidecar.SecurityContext.RunAsUser)
+		require.NotNil(t, sidecar.SecurityContext.RunAsGroup)
+		assert.Equal(t, int64(0), *sidecar.SecurityContext.RunAsGroup)
 	})
 }

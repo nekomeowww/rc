@@ -141,6 +141,7 @@ type resolvedWorkspace struct {
 	homeClaimName         string
 	homeClaimMissing      bool
 	homeClaimUnbound      bool
+	homeVolumeKnown       bool
 	homeBlockVolume       bool
 	homeReadWriteOncePod  bool
 	restoreArchive        *archiveRestorePlan
@@ -370,9 +371,34 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	resolved.rolloutDecisions = mgrCfg.rolloutDecisions
 	applyHomeStorageDefaults(&resolved.storage, mgrCfg)
 
+	var (
+		homeClaimName string
+		home          *corev1.PersistentVolumeClaim
+	)
+
+	if resolved.runtime.OS() != rcplatform.Darwin {
+		var resolveErr error
+
+		homeClaimName, home, resolveErr = volumeclaim.Resolve(ctx, r.APIReader, workspace, volumeclaim.WorkspaceHome, 0, workspace.Status.HomeVolumeClaimName)
+		if volumeclaim.IsConflict(resolveErr) {
+			resolved.setStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, resolveErr.Error())
+			return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, resolveErr.Error())
+		}
+
+		if resolveErr != nil {
+			return ctrl.Result{}, fmt.Errorf("get Workspace home PersistentVolumeClaim: %w", resolveErr)
+		}
+
+		if home != nil {
+			resolved.homeVolumeKnown = true
+			resolved.homeBlockVolume = home.Spec.VolumeMode != nil && *home.Spec.VolumeMode == corev1.PersistentVolumeBlock
+		}
+	}
+
 	// Plan RuntimeClass capabilities and placement before claiming a WarmPool
 	// Pod or creating the home PVC so incompatible requests fail fast with no
-	// side effects.
+	// side effects. Existing home PVCs validate against their actual volumeMode
+	// rather than hot-reloaded defaults for newly created homes.
 	runtimeDefs, err := listRuntimeDefinitions(ctx, r.Client)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -383,7 +409,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.publishPlanRejection(ctx, req.NamespacedName, resolved, rej)
 	}
 
-	resolved.runtimeDef = rtPlan
+	resolved.runtimeDef = *rtPlan
 	resolved.runtimeDefPlanned = true
 
 	if !rtPlan.UseLXCFS {
@@ -417,16 +443,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	if resolved.runtime.OS() != rcplatform.Darwin { //nolint:nestif // legacy multi-step branch
-		claimName, home, resolveErr := volumeclaim.Resolve(ctx, r.APIReader, workspace, volumeclaim.WorkspaceHome, 0, workspace.Status.HomeVolumeClaimName)
-		if volumeclaim.IsConflict(resolveErr) {
-			resolved.setStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, resolveErr.Error())
-			return ctrl.Result{}, r.setWorkspaceStatus(ctx, req.NamespacedName, resolved, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, resolveErr.Error())
-		}
-
-		if resolveErr != nil {
-			return ctrl.Result{}, fmt.Errorf("get Workspace home PersistentVolumeClaim: %w", resolveErr)
-		}
-
+		claimName := homeClaimName
 		resolved.homeClaimName = claimName
 
 		archived := isStorageArchived(workspace)
@@ -1009,7 +1026,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&repositoriesv1alpha1.Worktree{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForWorktree)).
 		Watches(
 			&configsv1alpha1.RuntimeDefinition{},
-			handler.EnqueueRequestsFromMapFunc(r.workspacesForRuntimeDefinition),
+			runtimeDefinitionWatchHandler(r.workspacesForRuntimeDefinition),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
 		)
 	if r.ConfigReloadEvents != nil {
@@ -1021,18 +1038,17 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-func (r *WorkspaceReconciler) workspacesForRuntimeDefinition(ctx context.Context, obj client.Object) []reconcile.Request {
+func (r *WorkspaceReconciler) workspacesForRuntimeDefinition(ctx context.Context, defs ...*configsv1alpha1.RuntimeDefinition) []reconcile.Request {
 	var list workspacesv1alpha1.WorkspaceList
 
 	err := r.List(ctx, &list)
 	if err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list Workspaces for RuntimeDefinition watch")
 		return nil
 	}
 
-	def, _ := obj.(*configsv1alpha1.RuntimeDefinition)
-
 	return lo.FilterMap(list.Items, func(ws workspacesv1alpha1.Workspace, _ int) (reconcile.Request, bool) {
-		if !runtimeDefinitionMatchesNamespace(def, ws.Namespace) {
+		if !runtimeDefinitionMatchesAnyNamespace(ws.Namespace, defs...) {
 			return reconcile.Request{}, false
 		}
 

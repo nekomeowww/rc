@@ -206,8 +206,7 @@ const (
 	GPUModeDRA GPUMode = "DRA"
 )
 
-// Validate checks that m is either empty (default Extended) or a supported GPUMode.
-func (m GPUMode) Validate(fldPath *field.Path) field.ErrorList {
+func (m GPUMode) validate(fldPath *field.Path) field.ErrorList {
 	if m == "" {
 		return nil
 	}
@@ -235,8 +234,7 @@ const (
 	DRADriverTypeVFIO DRADriverType = "VFIO"
 )
 
-// Validate checks that t is either empty (default HostDevice) or a supported DRADriverType.
-func (t DRADriverType) Validate(fldPath *field.Path) field.ErrorList {
+func (t DRADriverType) validate(fldPath *field.Path) field.ErrorList {
 	if t == "" {
 		return nil
 	}
@@ -262,18 +260,6 @@ type GPUDRAConfig struct {
 	CoresCapacityKey  string        `json:"coresCapacityKey,omitempty"`
 }
 
-func (c GPUDRAConfig) validate(fldPath *field.Path) field.ErrorList {
-	var errs field.ErrorList
-
-	if strings.TrimSpace(c.DeviceClassName) == "" {
-		errs = append(errs, field.Required(fldPath.Child("deviceClassName"), "must be set when gpu.mode is DRA"))
-	}
-
-	errs = append(errs, c.DriverType.Validate(fldPath.Child("driverType"))...)
-
-	return errs
-}
-
 // GPUConfig configures GPU resource allocation for Workspace spec.gpu.
 type GPUConfig struct {
 	Mode           GPUMode       `json:"mode,omitempty"`
@@ -286,14 +272,14 @@ type GPUConfig struct {
 func (c GPUConfig) validate(fldPath *field.Path) field.ErrorList {
 	var errs field.ErrorList
 
-	errs = append(errs, c.Mode.Validate(fldPath.Child("mode"))...)
+	errs = append(errs, c.Mode.validate(fldPath.Child("mode"))...)
 
-	if c.Mode == GPUModeDRA {
-		if c.DRA == nil {
-			errs = append(errs, field.Required(fldPath.Child("dra", "deviceClassName"), "must be set when gpu.mode is DRA"))
-		} else {
-			errs = append(errs, c.DRA.validate(fldPath.Child("dra"))...)
-		}
+	if c.DRA != nil {
+		errs = append(errs, c.DRA.DriverType.validate(fldPath.Child("dra", "driverType"))...)
+	}
+
+	if c.Mode == GPUModeDRA && (c.DRA == nil || strings.TrimSpace(c.DRA.DeviceClassName) == "") {
+		errs = append(errs, field.Required(fldPath.Child("dra", "deviceClassName"), "must be set when gpu.mode is DRA"))
 	}
 
 	return errs

@@ -486,16 +486,18 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	mounts = append(mounts, corev1.VolumeMount{Name: runtimeVolumeName, MountPath: runtime.MountPath(runtime.layout.run)})
 	mounts = append(mounts, rcKubeMounts...)
 
-	runtimeResources, dockerEnv := attachDockerSidecar(
+	dockerAttachment := buildDockerSidecarAttachment(
 		runtime.os,
 		intent,
 		runtime.MountPath(runtime.layout.home),
 		dockerSharedMounts,
 		rcKubeMounts,
-		&initContainers,
-		&volumes,
-		&mounts,
 	)
+	runtimeResources := dockerAttachment.runtimeResources
+	dockerEnv := dockerAttachment.env
+	initContainers = append(initContainers, dockerAttachment.initContainers...)
+	volumes = append(volumes, dockerAttachment.volumes...)
+	mounts = append(mounts, dockerAttachment.mounts...)
 
 	// A Linux runtime without a Service Account token hides the API server
 	// variables from every process that rc-kube starts. With a token, the
@@ -593,7 +595,6 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		ReadinessProbe:  runtime.readinessProbe(),
 		SecurityContext: ContainerSecurityContext(runtime.os),
 	}
-	attachLinuxContainerClaims(runtime.os, &container, intent.ContainerResourceClaims)
 
 	if runtime.os == corev1.Windows {
 		actions := make([]lifecycle.Action, 0, len(intent.Initializers))
@@ -642,13 +643,11 @@ func applyLinuxPodSettings(pod *corev1.Pod, intent WorkspacePodIntent) {
 	}
 
 	pod.Spec.ResourceClaims = k8sutils.DeepCopySlice(intent.PodResourceClaims)
-	applyPodLevelResources(pod, intent)
-}
-
-func attachLinuxContainerClaims(osName corev1.OSName, container *corev1.Container, claims []corev1.ResourceClaim) {
-	if osName == corev1.Linux {
-		resourceclaim.AttachToContainer(container, claims)
+	if len(pod.Spec.Containers) > 0 {
+		resourceclaim.AttachToContainer(&pod.Spec.Containers[0], intent.ContainerResourceClaims)
 	}
+
+	applyPodLevelResources(pod, intent)
 }
 
 func applyPodLevelResources(pod *corev1.Pod, intent WorkspacePodIntent) {

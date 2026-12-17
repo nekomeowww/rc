@@ -144,16 +144,24 @@ func TestWorkspaceDefaultWarmPoolAndPoolDockerDefault(t *testing.T) {
 				corev1.ResourceMemory: resource.MustParse("1Gi"),
 			},
 		}
+		runtimeRes, dockerRes := rcplatform.SplitDockerResources(res)
 		candidate := &corev1.Pod{
 			Spec: corev1.PodSpec{
+				RuntimeClassName: new(testDefaultsRuntimeClass),
 				InitContainers: []corev1.Container{
-					{Name: rcplatform.DockerContainerName},
+					{
+						Name: rcplatform.DockerContainerName,
+						SecurityContext: &corev1.SecurityContext{
+							Privileged: new(true),
+						},
+						Resources: dockerRes,
+					},
 				},
 				Containers: []corev1.Container{
 					{
 						Name:      "rc-kube",
 						Image:     testDefaultsRunnerImage,
-						Resources: res,
+						Resources: runtimeRes,
 					},
 				},
 			},

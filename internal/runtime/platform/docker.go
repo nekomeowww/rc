@@ -138,6 +138,10 @@ func cloneResourceList(in corev1.ResourceList) corev1.ResourceList {
 
 func validateWorkspacePodIntent(osName corev1.OSName, intent WorkspacePodIntent) error {
 	if osName == corev1.Linux {
+		if intent.Docker != nil && intent.Docker.Unprivileged && intent.Docker.BlockVolume {
+			return errors.New("unprivileged docker sidecar cannot use block-mode storage volumes")
+		}
+
 		return nil
 	}
 
@@ -157,26 +161,47 @@ func validateWorkspacePodIntent(osName corev1.OSName, intent WorkspacePodIntent)
 		return errors.New("block-mode home volumes require a Linux runtime")
 	}
 
+	if intent.HostUsers != nil {
+		return errors.New("hostUsers requires a Linux runtime")
+	}
+
+	if len(intent.PodResourceClaims) > 0 {
+		return errors.New("pod resource claims require a Linux runtime")
+	}
+
+	if len(intent.ContainerResourceClaims) > 0 {
+		return errors.New("container resource claims require a Linux runtime")
+	}
+
 	return nil
 }
 
-func attachDockerSidecar(
+type dockerSidecarAttachment struct {
+	runtimeResources corev1.ResourceRequirements
+	initContainers   []corev1.Container
+	volumes          []corev1.Volume
+	mounts           []corev1.VolumeMount
+	env              []corev1.EnvVar
+}
+
+func buildDockerSidecarAttachment(
 	osName corev1.OSName,
 	intent WorkspacePodIntent,
 	homeDir string,
 	sharedMounts []corev1.VolumeMount,
 	rcKubeMounts []corev1.VolumeMount,
-	initContainers *[]corev1.Container,
-	volumes *[]corev1.Volume,
-	mounts *[]corev1.VolumeMount,
-) (corev1.ResourceRequirements, []corev1.EnvVar) {
+) dockerSidecarAttachment {
 	usePodLevel := intent.PodLevelResources && osName == corev1.Linux
 	if intent.Docker == nil {
 		if usePodLevel {
-			return podresize.NonResizableResources(intent.Resources), nil
+			return dockerSidecarAttachment{
+				runtimeResources: podresize.NonResizableResources(intent.Resources),
+			}
 		}
 
-		return intent.Resources, nil
+		return dockerSidecarAttachment{
+			runtimeResources: *intent.Resources.DeepCopy(),
+		}
 	}
 
 	var runtimeResources, dockerResources corev1.ResourceRequirements
@@ -189,31 +214,26 @@ func attachDockerSidecar(
 		runtimeResources, dockerResources = SplitDockerResources(intent.Resources)
 	}
 
-	sidecar, dockerVolumes, socketMount, dockerEnv := dockerSidecarWiring(
-		intent.Docker,
+	attachment := dockerSidecarWiring(
+		intent,
 		homeDir,
 		dockerResources,
-		intent.ContainerResourceClaims,
-		intent.ResizePolicy,
 		sharedMounts,
 		rcKubeMounts,
 	)
-	*initContainers = append(*initContainers, sidecar)
-	*volumes = append(*volumes, dockerVolumes...)
-	*mounts = append(*mounts, socketMount)
+	attachment.runtimeResources = runtimeResources
 
-	return runtimeResources, dockerEnv
+	return attachment
 }
 
 func dockerSidecarWiring(
-	cfg *WorkspaceDockerPodConfig,
+	intent WorkspacePodIntent,
 	homeDir string,
 	dockerResources corev1.ResourceRequirements,
-	containerClaims []corev1.ResourceClaim,
-	resizePolicy []corev1.ContainerResizePolicy,
 	sharedMounts []corev1.VolumeMount,
 	rcKubeMounts []corev1.VolumeMount,
-) (corev1.Container, []corev1.Volume, corev1.VolumeMount, []corev1.EnvVar) {
+) dockerSidecarAttachment {
+	cfg := intent.Docker
 	socketSize := resource.NewQuantity(dockerSocketSizeBytes, resource.BinarySI)
 	// NOTICE: Kata microVMs back standard emptyDir with virtiofs, which does
 	// not pass Unix domain sockets between containers. Guest tmpfs (Memory)
@@ -429,13 +449,16 @@ func dockerSidecarWiring(
 		},
 		Args:            args,
 		Resources:       dockerResources,
-		ResizePolicy:    DefaultResizePolicy(resizePolicy),
+		ResizePolicy:    DefaultResizePolicy(intent.ResizePolicy),
 		VolumeMounts:    sidecarMounts,
 		VolumeDevices:   volumeDevices,
 		StartupProbe:    startupProbe,
 		SecurityContext: sidecarSecurityContext,
 	}
-	resourceclaim.AttachToContainer(&sidecar, containerClaims)
+	// NOTICE: Attach ContainerResourceClaims to the DinD sidecar as well as the
+	// main runtime container so dockerd receives the same DRA-allocated GPU/CDI
+	// devices and can expose them to containers launched inside the Workspace.
+	resourceclaim.AttachToContainer(&sidecar, intent.ContainerResourceClaims)
 
 	dockerEnv := []corev1.EnvVar{
 		{
@@ -448,5 +471,10 @@ func dockerSidecarWiring(
 		},
 	}
 
-	return sidecar, []corev1.Volume{socketVolume, dataVolume}, socketMount, dockerEnv
+	return dockerSidecarAttachment{
+		initContainers: []corev1.Container{sidecar},
+		volumes:        []corev1.Volume{socketVolume, dataVolume},
+		mounts:         []corev1.VolumeMount{socketMount},
+		env:            dockerEnv,
+	}
 }

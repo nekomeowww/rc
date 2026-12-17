@@ -28,8 +28,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -93,6 +97,19 @@ type plannedRuntimeDefinition struct {
 	DockerUnprivileged bool
 }
 
+// allowsDockerWithoutFlag reports whether the resolved RuntimeDefinition
+// explicitly enables Docker-in-Docker (privileged or unprivileged), allowing
+// DinD even when the legacy --docker-runtime-class controller flag is unset.
+func (p *plannedRuntimeDefinition) allowsDockerWithoutFlag() bool {
+	if p == nil {
+		return false
+	}
+
+	mode := p.Definition.DockerMode()
+
+	return mode == runtimedef.DockerModeUnprivileged || mode == runtimedef.DockerModePrivileged
+}
+
 // effectiveRuntimeClassName is the single precedence rule for selecting a
 // workload's RuntimeClass across rollout evaluation, Workspace planning,
 // Docker placement, and WarmPool creation:
@@ -126,7 +143,39 @@ func effectiveRuntimeClassName(
 func planRuntimeDefinition(
 	in runtimeDefinitionInput,
 	cfg reconciledManagerConfig,
-) (plannedRuntimeDefinition, *planRejection) {
+) (*plannedRuntimeDefinition, *planRejection) {
+	if in.OS != "" && in.OS != corev1.Linux {
+		var (
+			rcName           string
+			runtimeClassName *string
+		)
+
+		if name := strings.TrimSpace(ptr.Deref(in.RuntimeClassName, "")); name != "" {
+			rcName = name
+			runtimeClassName = new(name)
+		}
+
+		var nodeSelector map[string]string
+		if len(in.NodeSelector) > 0 {
+			nodeSelector = maps.Clone(in.NodeSelector)
+		}
+
+		var tolerations []corev1.Toleration
+		if len(in.Tolerations) > 0 {
+			tolerations = slices.Clone(in.Tolerations)
+		}
+
+		return &plannedRuntimeDefinition{
+			RuntimeClassName: rcName,
+			Placement: rcplatform.Placement{
+				NodeSelector:     nodeSelector,
+				Tolerations:      tolerations,
+				Affinity:         in.Affinity,
+				RuntimeClassName: runtimeClassName,
+			},
+		}, nil
+	}
+
 	rcName := effectiveRuntimeClassName(
 		in.RuntimeClassName,
 		cfg.defaultRuntimeClassName,
@@ -152,7 +201,7 @@ func planRuntimeDefinition(
 
 	blockSupported := def.SupportsVolumeMode(corev1.PersistentVolumeBlock)
 	dockerUnprivileged := in.DockerEnabled && def.DockerMode() == runtimedef.DockerModeUnprivileged
-	plan := plannedRuntimeDefinition{
+	plan := &plannedRuntimeDefinition{
 		RuntimeClassName:   rcName,
 		Definition:         def,
 		Placement:          mergeRuntimePlacement(in, cfg.docker, rcName, def),
@@ -163,31 +212,31 @@ func planRuntimeDefinition(
 		DockerUnprivileged: dockerUnprivileged,
 	}
 
-	if in.OS != "" && in.OS != corev1.Linux {
-		return plan, nil
-	}
-
-	rej := validateDinDCapability(in.DockerEnabled, rcName, def, cfg.docker)
-	if rej != nil {
-		return plan, rej
+	if in.DockerEnabled {
+		rej := validateDinDCapability(rcName, def, cfg.docker)
+		if rej != nil {
+			return nil, rej
+		}
 	}
 
 	if in.HomeBlockVolume && !blockSupported {
-		return plan, permanentRejection(
+		return nil, permanentRejection(
 			reasonIncompatibleRuntimeCapabilities,
 			fmt.Sprintf("RuntimeClass %q does not support volumeMode=Block home PVCs; use Filesystem", rcName),
 		)
 	}
 
-	rej = validateGPUCapability(in.HasGPU, rcName, def, cfg)
-	if rej != nil {
-		return plan, rej
+	if in.HasGPU {
+		rej := validateGPUCapability(rcName, def, cfg)
+		if rej != nil {
+			return nil, rej
+		}
 	}
 
 	if in.DataPlaneEnabled &&
 		!def.SupportsSPIFFEMode(runtimedef.SPIFFEModeCSI) &&
 		strings.TrimSpace(cfg.dataPlanePodCertificateSigner) == "" {
-		return plan, permanentRejection(
+		return nil, permanentRejection(
 			reasonIncompatibleRuntimeCapabilities,
 			fmt.Sprintf("RuntimeClass %q requires dataPlane.podCertificateSigner for SPIFFE Data Plane mTLS", rcName),
 		)
@@ -197,15 +246,10 @@ func planRuntimeDefinition(
 }
 
 func validateDinDCapability(
-	dockerEnabled bool,
 	rcName string,
 	def runtimedef.Definition,
 	dockerCfg DockerConfig,
 ) *planRejection {
-	if !dockerEnabled {
-		return nil
-	}
-
 	switch def.DockerMode() {
 	case runtimedef.DockerModeUnset, runtimedef.DockerModeDisabled:
 		return permanentRejection(
@@ -226,15 +270,10 @@ func validateDinDCapability(
 }
 
 func validateGPUCapability(
-	hasGPU bool,
 	rcName string,
 	def runtimedef.Definition,
 	cfg reconciledManagerConfig,
 ) *planRejection {
-	if !hasGPU {
-		return nil
-	}
-
 	gpuMode := def.GPUMode()
 	if gpuMode == runtimedef.GPUModeUnset || gpuMode == runtimedef.GPUModeDisabled {
 		return permanentRejection(
@@ -338,12 +377,62 @@ func runtimeDefinitionMatchesNamespace(def *configsv1alpha1.RuntimeDefinition, n
 	})
 }
 
+// runtimeDefinitionMatchesAnyNamespace reports whether any of defs can match
+// namespace (an empty slice or a nil/wildcard def matches all namespaces).
+func runtimeDefinitionMatchesAnyNamespace(namespace string, defs ...*configsv1alpha1.RuntimeDefinition) bool {
+	if len(defs) == 0 {
+		return true
+	}
+
+	return lo.ContainsBy(defs, func(def *configsv1alpha1.RuntimeDefinition) bool {
+		return runtimeDefinitionMatchesNamespace(def, namespace)
+	})
+}
+
+// runtimeDefinitionWatchHandler creates an EventHandler for RuntimeDefinition
+// watches that unions old and new Spec.Match.Namespaces on Update events so
+// narrowing namespace matchers still reconciles previously matched objects.
+func runtimeDefinitionWatchHandler(
+	enqueue func(ctx context.Context, defs ...*configsv1alpha1.RuntimeDefinition) []reconcile.Request,
+) handler.EventHandler {
+	enqueueAll := func(ctx context.Context, q workqueue.TypedRateLimitingInterface[reconcile.Request], defs ...*configsv1alpha1.RuntimeDefinition) {
+		for _, req := range enqueue(ctx, defs...) {
+			q.Add(req)
+		}
+	}
+
+	return handler.Funcs{
+		CreateFunc: func(ctx context.Context, e event.CreateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			def, _ := e.Object.(*configsv1alpha1.RuntimeDefinition)
+			enqueueAll(ctx, q, def)
+		},
+		UpdateFunc: func(ctx context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			oldDef, _ := e.ObjectOld.(*configsv1alpha1.RuntimeDefinition)
+			newDef, _ := e.ObjectNew.(*configsv1alpha1.RuntimeDefinition)
+			enqueueAll(ctx, q, oldDef, newDef)
+		},
+		DeleteFunc: func(ctx context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			def, _ := e.Object.(*configsv1alpha1.RuntimeDefinition)
+			enqueueAll(ctx, q, def)
+		},
+		GenericFunc: func(ctx context.Context, e event.GenericEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			def, _ := e.Object.(*configsv1alpha1.RuntimeDefinition)
+			enqueueAll(ctx, q, def)
+		},
+	}
+}
+
 func workspaceRuntimeDefinitionInput(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
 	dockerCfg DockerConfig,
 	runtimeDefs []configsv1alpha1.RuntimeDefinition,
 ) runtimeDefinitionInput {
+	homeBlockVolume := resolved.homeBlockVolume
+	if !resolved.homeVolumeKnown {
+		homeBlockVolume = resolved.homeBlockVolume || resolved.storage.VolumeModeOrDefault() == corev1.PersistentVolumeBlock
+	}
+
 	return runtimeDefinitionInput{
 		OS:                 resolved.runtime.OS(),
 		Namespace:          workspace.Namespace,
@@ -356,7 +445,7 @@ func workspaceRuntimeDefinitionInput(
 		Tolerations:        workspace.Spec.Tolerations,
 		Affinity:           workspace.Spec.Affinity,
 		DockerEnabled:      workspaceDockerEnabled(workspace, dockerCfg),
-		HomeBlockVolume:    resolved.homeBlockVolume,
+		HomeBlockVolume:    homeBlockVolume,
 		HasGPU:             workspace.Spec.GPU != nil && workspace.Spec.GPU.Count > 0,
 		HasResourceClaims:  len(workspace.Spec.ResourceClaims) > 0,
 		DataPlaneEnabled:   workspace.Spec.DataPlane != nil && workspace.Spec.DataPlane.Enabled,

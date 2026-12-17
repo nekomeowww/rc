@@ -72,6 +72,27 @@ func isPodRebuildRequiredForResourcesChanges(pod *corev1.Pod, desired corev1.Res
 	return found && plan.needsResize
 }
 
+// isWorkspacePodRebuildRequiredForResourcesChanges prefers the resolved
+// RuntimeDefinition resize capability when planned for a Linux Workspace,
+// falling back to the RuntimeClass heuristic otherwise.
+func isWorkspacePodRebuildRequiredForResourcesChanges(
+	pod *corev1.Pod,
+	desired corev1.ResourceRequirements,
+	resolved *resolvedWorkspace,
+) bool {
+	if resolved != nil && resolved.runtimeDefPlanned && resolved.runtime.OS() == corev1.Linux {
+		if resolved.runtimeDef.Definition.SupportsInPlaceResize() {
+			return false
+		}
+
+		plan, found := planPodResourceResize(pod, desired)
+
+		return found && plan.needsResize
+	}
+
+	return isPodRebuildRequiredForResourcesChanges(pod, desired)
+}
+
 func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
 	ctx context.Context,
 	key types.NamespacedName,
@@ -83,7 +104,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
 	active bool,
 ) (ctrl.Result, bool, error) {
 	topologyChanged := pod.Annotations[workspaceTopologyAnnotation] != expectedTopology
-	replaceForResources := !topologyChanged && isPodRebuildRequiredForResourcesChanges(pod, desiredResources)
+	replaceForResources := !topologyChanged && isWorkspacePodRebuildRequiredForResourcesChanges(pod, desiredResources, resolved)
 
 	if !topologyChanged && !replaceForResources {
 		return ctrl.Result{}, false, nil

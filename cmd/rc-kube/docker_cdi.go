@@ -151,9 +151,21 @@ func ensureDockerGPUCDISpec(rootDir, outputPath string, environ []string) (bool,
 	}
 
 	// Propagate HAMi vGPU runtime enforcement into nested DinD containers.
+	// NOTICE: HAMi DRA injects libvgpu.so and the shared claim cache as
+	// sub-mounts beneath /usr/local/vgpu, and libvgpu.so writes to the
+	// shared cache file across processes. Use rw+rbind so sub-mounts
+	// propagate into nested containers instead of empty placeholder files.
 	_, vgpuErr := os.Stat(filepath.Join(rootDir, "usr/local/vgpu"))
 	if vgpuErr == nil {
-		addMount(filepath.Join(rootDir, "usr/local/vgpu"))
+		const vgpuPath = "/usr/local/vgpu"
+		if _, ok := seenMounts[vgpuPath]; !ok {
+			seenMounts[vgpuPath] = struct{}{}
+			mounts = append(mounts, cdiMount{
+				HostPath:      vgpuPath,
+				ContainerPath: vgpuPath,
+				Options:       []string{"rw", "nosuid", "nodev", "rbind"},
+			})
+		}
 
 		_, preloadErr := os.Stat(filepath.Join(rootDir, "etc/ld.so.preload"))
 		if preloadErr == nil {

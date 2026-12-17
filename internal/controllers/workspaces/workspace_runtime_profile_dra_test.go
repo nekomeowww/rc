@@ -70,6 +70,33 @@ func TestValidateWorkspaceRuntimeCapabilities(t *testing.T) {
 		assert.Contains(t, msg, "volumeMode=Block")
 	})
 
+	t.Run("accepts sysbox DinD when global docker storageVolumeMode is block", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				RuntimeClassName: ptr.To("sysbox-runc"),
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					VolumeMode: ptr.To(corev1.PersistentVolumeFilesystem),
+				},
+				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
+			},
+		}
+		resolved := &resolvedWorkspace{
+			runtime: platform,
+			storage: *ws.Spec.Storage,
+		}
+		mgrCfg := reconciledManagerConfig{
+			docker: DockerConfig{
+				StorageVolumeMode: DockerStorageVolumeModeBlock,
+			},
+		}
+
+		rcName, profile := resolveWorkspaceRuntimeProfile(ws, mgrCfg)
+		reason, msg := validateWorkspaceRuntimeCapabilities(ws, resolved, mgrCfg, rcName, profile)
+		assert.Empty(t, reason, msg)
+	})
+
 	t.Run("rejects kata with host-device DRA GPU", func(t *testing.T) {
 		t.Parallel()
 

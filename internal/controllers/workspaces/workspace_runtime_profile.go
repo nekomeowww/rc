@@ -87,13 +87,6 @@ func validateWorkspaceRuntimeCapabilities(
 			}
 		case managerconfig.RuntimeDinDModeUnprivileged, managerconfig.RuntimeDinDModePrivileged:
 		}
-
-		if mgrCfg.docker.UseBlockVolume() && !profile.BlockVolumes {
-			return reasonIncompatibleRuntimeCapabilities, fmt.Sprintf(
-				"RuntimeClass %q does not support raw Block Docker volumes; use storageVolumeMode=filesystem",
-				rcName,
-			)
-		}
 	}
 
 	homeVolumeMode := resolveHomeVolumeMode(&resolved.storage, mgrCfg.homeVolumeMode)

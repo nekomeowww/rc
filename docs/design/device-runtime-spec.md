@@ -23,7 +23,7 @@
 
 ### Non-Goals (v1alpha1)
 
-- **No UI automation / phone-use wrapper in `rc`**: `rc` MUST NOT implement, wrap, or translate UI automation primitives (`tap`, `swipe`, `type`, accessibility trees, W3C WebDriver adapters, or `idb` shims). Those belong in the runtime image, an optional sidecar, or an upper-layer agent.
+- **No guest UI automation / phone-use wrapper in `rc`**: `rc` MUST NOT implement, wrap, or translate guest UI automation primitives (`tap`, `swipe`, `type`, accessibility trees, W3C WebDriver adapters, or `idb` shims). Those belong in the runtime image's native input stream, an optional sidecar, or an upper-layer phone-use/computer-use agent. *(Physical chassis/hardware controls such as power/volume/side buttons, foldable hinge angle, and orientation are modeled separately as hardware controls in §3.4.)*
 - **No Workspace-initiated `Device` CRUD control proxy**: Workspace Pods cannot create, pause, or delete `Device` CRs via `rc-manager` in v1alpha1 (hosted platforms enforce tenant auth/quotas/billing in their own control plane).
 - **No automatic `NetworkPolicy` synthesis**: Network isolation between Workspaces and Device Services is left to cluster operators in v1alpha1.
 - **No CSI `VolumeSnapshot` cloning for `DeviceWarmPool`**: Each warm replica owns a dedicated 1:1 writable PVC adopted atomically on claim.
@@ -165,9 +165,13 @@ type DriverConfig struct {
 - Key `status` fields:
   - `observedGeneration`, `totalReplicas`, `readyReplicas`, `conditions`
 
-### 3.4 Internal Lifecycle gRPC (`apis/proto/datad/device/v1alpha1/lifecycle.proto`)
+### 3.4 Device Lifecycle & Hardware gRPC (`apis/proto/datad/device/v1alpha1/`)
 
-Generated into `apis/sdk/go/datad/device/v1alpha1/` via `buf.gen.yaml`. Strictly internal to `rc-manager` <-> `rc-kube`; **never** exposed in `Device.status.endpoints` or the Workspace-facing `Service`.
+Generated into `apis/sdk/go/datad/device/v1alpha1/` via `buf.gen.yaml`. Split into **two strictly separated services** so controller-only lifecycle operations are never exposed to attached Workspaces or end users, while physical bezel/chassis controls remain cleanly available for UI frames (for example side/volume/action buttons, foldable hinge, and orientation) without crossing into guest UI automation.
+
+#### A. `DeviceLifecycleService` (`lifecycle.proto` — controller-only, isolated port)
+
+Served by `rc-kube` on a dedicated internal port (for example `44774`), **never** advertised in `Device.status.endpoints` or the Workspace-facing `Service`. Authenticated with a controller-only internal bearer token Secret (`rc-device-<name>-internal-token`) or SPIFFE mTLS when `RuntimeDefinition.Capabilities.Trust.SPIFFE` is enabled.
 
 ```protobuf
 syntax = "proto3";
@@ -176,13 +180,34 @@ package datad.device.v1alpha1;
 
 import "google/protobuf/timestamp.proto";
 
-service DeviceLifecycleService {
-  // GetActivity reports the latest observed endpoint/stream activity so
-  // rc-manager can enforce spec.idleTimeout.
-  rpc GetActivity(GetActivityRequest) returns (GetActivityResponse);
+enum GuestState {
+  GUEST_STATE_UNSPECIFIED = 0;
+  GUEST_STATE_STOPPED = 1;
+  GUEST_STATE_BOOTING = 2;
+  GUEST_STATE_RUNNING = 3;
+  GUEST_STATE_PAUSED = 4;
+  GUEST_STATE_STOPPING = 5;
+  GUEST_STATE_FAILED = 6;
+}
 
-  // Pause freezes guest emulator/VM processes at ~0% CPU while retaining
-  // memory/page cache for sub-second resume.
+service DeviceLifecycleService {
+  // GetStatus reports the live guest state and latest observed endpoint/stream
+  // activity so rc-manager can track readiness and enforce spec.idleTimeout.
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+
+  // Start boots the guest emulator/VM inside an already-scheduled Pod.
+  rpc Start(StartRequest) returns (StartResponse);
+
+  // Stop gracefully shuts down the guest and flushes state to the writable PVC
+  // before rc-manager terminates the Pod on transition to Suspended.
+  rpc Stop(StopRequest) returns (StopResponse);
+
+  // Reboot restarts the guest OS in place without recreating the Kubernetes Pod,
+  // preserving node placement, DRA GPU claims, and mounted volumes.
+  rpc Reboot(RebootRequest) returns (RebootResponse);
+
+  // Pause freezes guest processes at ~0% CPU while retaining memory/page cache
+  // for sub-second resume.
   rpc Pause(PauseRequest) returns (PauseResponse);
 
   // Resume unfreezes a previously paused guest.
@@ -190,7 +215,51 @@ service DeviceLifecycleService {
 }
 ```
 
-- **Isolation & Auth**: Served by `rc-kube` on a dedicated internal port (for example `44774`, configurable via flag) bound for controller access only. Authenticated with a dedicated controller-only internal bearer token Secret (`rc-device-<name>-internal-token`, never projected into Workspaces) or SPIFFE mTLS when `RuntimeDefinition.Capabilities.Trust.SPIFFE` is enabled.
+#### B. `DeviceHardwareService` (`hardware.proto` — physical chassis & bezel controls)
+
+Exposes **physical hardware-level controls** (analogous to IPMI/Redfish or a phone's physical bezel) declared by `DeviceDefinition.spec.formFactor`. Explicitly excludes guest UI automation (`tap`, `swipe`, `type`, accessibility trees). Unsupported operations on a given device (for example `SetFoldState` on a non-foldable phone) MUST return gRPC `UNIMPLEMENTED`.
+
+```protobuf
+syntax = "proto3";
+
+package datad.device.v1alpha1;
+
+enum HardwareButton {
+  HARDWARE_BUTTON_UNSPECIFIED = 0;
+  HARDWARE_BUTTON_SIDE = 1;
+  HARDWARE_BUTTON_LOCK = 2;
+  HARDWARE_BUTTON_HOME = 3;
+  HARDWARE_BUTTON_VOLUME_UP = 4;
+  HARDWARE_BUTTON_VOLUME_DOWN = 5;
+  HARDWARE_BUTTON_ACTION = 6;
+  HARDWARE_BUTTON_MUTE = 7;
+  HARDWARE_BUTTON_BACK = 8;
+}
+
+enum Orientation {
+  ORIENTATION_UNSPECIFIED = 0;
+  ORIENTATION_PORTRAIT = 1;
+  ORIENTATION_LANDSCAPE_LEFT = 2;
+  ORIENTATION_LANDSCAPE_RIGHT = 3;
+  ORIENTATION_PORTRAIT_UPSIDE_DOWN = 4;
+}
+
+service DeviceHardwareService {
+  // GetHardwareInfo returns static form-factor metadata and current chassis
+  // state (orientation, fold angle, supported hardware buttons).
+  rpc GetHardwareInfo(GetHardwareInfoRequest) returns (GetHardwareInfoResponse);
+
+  // PressButton triggers a physical hardware button press (with optional hold
+  // duration for long-press / power menu / screenshot combos).
+  rpc PressButton(PressButtonRequest) returns (PressButtonResponse);
+
+  // SetFoldState adjusts foldable posture (folded/unfolded or hinge angle in degrees).
+  rpc SetFoldState(SetFoldStateRequest) returns (SetFoldStateResponse);
+
+  // SetOrientation rotates the physical device orientation.
+  rpc SetOrientation(SetOrientationRequest) returns (SetOrientationResponse);
+}
+```
 
 ---
 

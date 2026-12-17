@@ -64,7 +64,12 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create NAME",
 		Short: "Create a managed Device from a DeviceDefinition",
-		Args:  cobra.ExactArgs(1),
+		Example: `  # Create a device from a definition listed by 'rcctl devices list-possible'
+  rcctl devices create ios-dev -d iphone-duo-ios-27-2 --storage-class local-path
+
+  # Claim a pre-booted device from a warm pool and attach it to a Workspace
+  rcctl devices create ios-dev -d iphone-duo-ios-27-2 --warm-pool iphone-duo-warm --workspace ws-dev`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
@@ -75,14 +80,14 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&opts.definition, "definition", "d", "", "DeviceDefinition name (required)")
+	cmd.Flags().StringVarP(&opts.definition, "definition", "d", "", "DeviceDefinition name (run 'rcctl devices list-possible' to see available profiles)")
 	cmd.Flags().StringVar(&opts.warmPool, "warm-pool", "", "Same-namespace DeviceWarmPool name to claim a pre-booted Pod from")
 	cmd.Flags().StringVar(&opts.image, "image", "", "Override runtime container image")
 	cmd.Flags().StringVar(&opts.runtimeClassName, "runtime-class", "", "Override Kubernetes RuntimeClassName")
-	cmd.Flags().StringVar(&opts.fidelity, "fidelity", "", "Override rendering fidelity (Fast or High) for x86Sim/peachSim")
+	cmd.Flags().StringVar(&opts.fidelity, "fidelity", "", "Override graphics rendering quality: Fast (higher FPS) or High (full shaders)")
 	cmd.Flags().Uint32Var(&opts.gpuCount, "gpu", 0, "GPU count")
 	cmd.Flags().StringVar(&opts.gpuVRAM, "gpu-vram", "", "Per-GPU VRAM (for example 3Gi)")
-	cmd.Flags().StringVar(&opts.deviceClassName, "device-class", "", "DRA DeviceClassName override when gpu.mode is dra")
+	cmd.Flags().StringVar(&opts.deviceClassName, "device-class", "", "Kubernetes DRA DeviceClass name for GPU allocation")
 	cmd.Flags().StringVar(&opts.storageClass, "storage-class", "", "StorageClass for writable device state PVC")
 	cmd.Flags().StringVar(&opts.storageSize, "size", "", "Writable state PVC size (for example 10Gi)")
 	cmd.Flags().StringArrayVar(&opts.workspaces, "workspace", nil, "Attach Device to a same-namespace Workspace; repeatable")

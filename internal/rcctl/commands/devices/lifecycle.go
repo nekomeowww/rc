@@ -19,8 +19,10 @@ package devices
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/spf13/cobra"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,6 +30,7 @@ import (
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
+	"github.com/nekomeowww/rc/internal/rcctl/progress"
 )
 
 func newDesiredStateCommand(
@@ -36,7 +39,12 @@ func newDesiredStateCommand(
 	short string,
 	targetState devicesv1alpha1.DeviceDesiredState,
 ) *cobra.Command {
-	return &cobra.Command{
+	var (
+		wait    bool
+		timeout time.Duration
+	)
+
+	cmd := &cobra.Command{
 		Use:   use + " NAME",
 		Short: short,
 		Args:  cobra.ExactArgs(1),
@@ -46,8 +54,67 @@ func newDesiredStateCommand(
 				return err
 			}
 
-			return setDesiredState(cmd.Context(), clusterClient.Kube, namespace, args[0], targetState, cmd)
+			err = setDesiredState(cmd.Context(), clusterClient.Kube, namespace, args[0], targetState, cmd)
+			if err != nil || !wait {
+				return err
+			}
+
+			return waitForDevicePhase(cmd.Context(), clusterClient.Kube, namespace, args[0], desiredStateToPhase(targetState), timeout, cmd)
 		},
+	}
+
+	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until the Device reaches the target phase")
+	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "Maximum time to wait when --wait is set")
+
+	return cmd
+}
+
+func desiredStateToPhase(state devicesv1alpha1.DeviceDesiredState) devicesv1alpha1.DevicePhase {
+	switch state {
+	case devicesv1alpha1.DeviceDesiredStatePaused:
+		return devicesv1alpha1.DevicePhasePaused
+	case devicesv1alpha1.DeviceDesiredStateSuspended:
+		return devicesv1alpha1.DevicePhaseSuspended
+	case devicesv1alpha1.DeviceDesiredStateRunning:
+		return devicesv1alpha1.DevicePhaseRunning
+	default:
+		return devicesv1alpha1.DevicePhaseRunning
+	}
+}
+
+func waitForDevicePhase(
+	ctx context.Context,
+	kube client.Client,
+	namespace string,
+	name string,
+	targetPhase devicesv1alpha1.DevicePhase,
+	timeout time.Duration,
+	cmd *cobra.Command,
+) error {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	spinner := progress.Start(cmd.ErrOrStderr(), fmt.Sprintf("Waiting for Device %s to reach %s", name, targetPhase))
+	defer spinner.Stop()
+
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+
+	for {
+		var current devicesv1alpha1.Device
+
+		err := kube.Get(waitCtx, types.NamespacedName{Namespace: namespace, Name: name}, &current)
+		if err == nil && current.Status.Phase == targetPhase {
+			spinner.Stop()
+
+			return nil
+		}
+
+		select {
+		case <-waitCtx.Done():
+			return fmt.Errorf("timed out waiting for Device %q to reach %s: %w", name, targetPhase, waitCtx.Err())
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -79,10 +146,16 @@ func setDesiredState(
 }
 
 func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "delete NAME",
-		Short: "Delete a Device and its owned runtime resources",
-		Args:  cobra.ExactArgs(1),
+	var (
+		wait    bool
+		timeout time.Duration
+	)
+
+	cmd := &cobra.Command{
+		Use:     "delete NAME",
+		Aliases: []string{"rm"},
+		Short:   "Delete a Device and its owned runtime resources",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
@@ -98,7 +171,30 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 			err = clusterClient.Kube.Delete(cmd.Context(), dev)
 			if err != nil {
-				return fmt.Errorf("delete Device %s: %w", args[0], err)
+				return fmt.Errorf("delete Device %q: %w", args[0], err)
+			}
+
+			if wait {
+				waitCtx, cancel := context.WithTimeout(cmd.Context(), timeout)
+				defer cancel()
+
+				ticker := time.NewTicker(500 * time.Millisecond)
+				defer ticker.Stop()
+
+				for {
+					var existing devicesv1alpha1.Device
+
+					getErr := clusterClient.Kube.Get(waitCtx, types.NamespacedName{Namespace: namespace, Name: args[0]}, &existing)
+					if apierrors.IsNotFound(getErr) {
+						break
+					}
+
+					select {
+					case <-waitCtx.Done():
+						return fmt.Errorf("timed out waiting for Device %q deletion: %w", args[0], waitCtx.Err())
+					case <-ticker.C:
+					}
+				}
 			}
 
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted Device %s/%s\n", namespace, args[0])
@@ -106,6 +202,11 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			return nil
 		},
 	}
+
+	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until the Device resource is removed")
+	cmd.Flags().DurationVar(&timeout, "timeout", 2*time.Minute, "Maximum time to wait when --wait is set")
+
+	return cmd
 }
 
 func newAttachCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
@@ -114,7 +215,15 @@ func newAttachCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "attach NAME WORKSPACE",
 		Short: "Attach a Device to a same-namespace Workspace",
-		Args:  cobra.ExactArgs(2),
+		Long: `Attach a Device to a same-namespace Workspace without exposing Kubernetes credentials.
+
+The controller hot-syncs a projected Secret into the Workspace at /run/rc/devices/
+without restarting the Workspace Pod:
+  /run/rc/devices/manifest.json   JSON list of attached devices, ClusterIP service addresses, and native endpoints
+  /run/rc/devices/token-<alias>   Per-device scoped bearer token`,
+		Example: `  # Attach ios-dev to ws-dev under alias "primary"
+  rcctl devices attach ios-dev ws-dev --alias primary`,
+		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {

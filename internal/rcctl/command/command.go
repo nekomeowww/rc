@@ -16,6 +16,9 @@ const EnvironmentsGroup = "environments"
 // WorkspacesGroup contains persistent development machine commands.
 const WorkspacesGroup = "workspaces"
 
+// DevicesGroup contains virtual and physical Device commands.
+const DevicesGroup = "devices"
+
 // ExecutionsGroup contains command execution and process management commands.
 const ExecutionsGroup = "executions"
 

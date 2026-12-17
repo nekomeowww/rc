@@ -127,3 +127,43 @@ func TestListPossibleCreateAndLifecycle(t *testing.T) {
 	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: testDeviceCLI}, &created))
 	assert.Empty(t, created.Spec.Attachments)
 }
+
+func TestPortForwardAndHardwareArgParsing(t *testing.T) {
+	t.Parallel()
+
+	dev := &devicesv1alpha1.Device{
+		ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+			Name: testDeviceCLI,
+		},
+		Status: devicesv1alpha1.DeviceStatus{
+			Endpoints: []devicesv1alpha1.DeviceEndpointStatus{
+				{Name: "stream", Port: 7380},
+				{Name: "execd", Port: 44772},
+			},
+		},
+	}
+
+	spec, err := resolvePortForwardSpec(dev, "", 0)
+	require.NoError(t, err)
+	assert.Equal(t, "7380:7380", spec)
+
+	spec, err = resolvePortForwardSpec(dev, "execd", 14772)
+	require.NoError(t, err)
+	assert.Equal(t, "14772:44772", spec)
+
+	spec, err = resolvePortForwardSpec(dev, "8888:7380", 0)
+	require.NoError(t, err)
+	assert.Equal(t, "8888:7380", spec)
+
+	_, err = resolvePortForwardSpec(dev, "unknown", 0)
+	require.Error(t, err)
+
+	_, err = parseButtonArg("side")
+	require.NoError(t, err)
+
+	_, err = parseFoldPostureArg("folded")
+	require.NoError(t, err)
+
+	_, err = parseOrientationArg("landscape-left")
+	require.NoError(t, err)
+}

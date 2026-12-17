@@ -33,7 +33,7 @@ require (
 	github.com/nekomeowww/rc/enva v0.0.0
 	github.com/nekomeowww/xo v1.18.1
 	github.com/onsi/ginkgo/v2 v2.38.0
-	github.com/onsi/gomega v1.45.1
+	github.com/onsi/gomega v1.46.0
 	github.com/pkg/sftp v1.13.13
 	github.com/samber/lo v1.53.0
 	github.com/siderolabs/go-blockdevice/v2 v2.0.37

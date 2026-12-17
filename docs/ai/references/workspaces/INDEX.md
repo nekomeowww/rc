@@ -1,10 +1,10 @@
-# Workspaces References
+# Workspaces 参考文档索引
 
-Workspace lifecycle, storage, environments, setups, and OS runtime notes.
+Workspace 生命周期、存储、Environment、Setup 与 OS 运行时相关参考文档。
 
-| Date | Document | Type | Summary |
+| 日期 | 文档 | 类型 | 摘要 |
 | --- | --- | --- | --- |
-| 2026-12-18 | [`2026-12-18-workspaces-controller-refactor-spec.md`](2026-12-18-workspaces-controller-refactor-spec.md) | `spec` | Formal refactoring specification for workspace controllers: layered models, pluggable features, `reconcilex` pipelines, 30 user stories, and testing seams. |
-| 2026-12-18 | [`2026-12-18-workspaces-controller-refactor-design.md`](2026-12-18-workspaces-controller-refactor-design.md) | `design` | Architecture audit and target design: peer operator benchmarks, 11 verified structural-collapse bugs, quantitative smell inventory, post-refactor package tree, end-to-end call graphs, and Slice 0–6 roadmap. |
-| 2026-12-18 | [`2026-12-18-workspaces-ecosystem-scouting-review.md`](2026-12-18-workspaces-ecosystem-scouting-review.md) | `review` | Go 1.27 stdlib and ecosystem scouting verdict matrix (Adopt Now / Defer / Trap-Avoid), exact module-level transformation map, and `go.mod` dependency cleanup (`mergo`, `conc`). |
-| 2026-12-18 | [`2026-12-18-workspaces-api-and-reconcilex-primitives-design.md`](2026-12-18-workspaces-api-and-reconcilex-primitives-design.md) | `design` | Exact Go exported API surface, single-error `reconcilex` control flow, and cross-controller `pkg/k8s/reconcilex` / `volumeclaim` / `conditions` operator framework primitives. |
+| 2026-12-18 | [`2026-12-18-workspaces-controller-refactor-spec.md`](2026-12-18-workspaces-controller-refactor-spec.md) | `spec` | Workspace 控制器重构正式规范：分层领域模型、可插拔特性、`reconcilex` 管道、30 条用户故事与测试接缝。 |
+| 2026-12-18 | [`2026-12-18-workspaces-controller-refactor-design.md`](2026-12-18-workspaces-controller-refactor-design.md) | `design` | 架构审计与目标设计：同类 Operator 对标、11 个已核实的结构崩坏 Bug、定量代码异味盘点、重构后包目录树、端到端调用图与 Slice 0–6 落地路线图。 |
+| 2026-12-18 | [`2026-12-18-workspaces-ecosystem-scouting-review.md`](2026-12-18-workspaces-ecosystem-scouting-review.md) | `review` | Go 1.27 标准库与生态选型裁决矩阵（立即采用 / 暂缓 / 避坑）、模块级改造映射表与 `go.mod` 依赖清理（`mergo`、`conc`）。 |
+| 2026-12-18 | [`2026-12-18-workspaces-api-and-reconcilex-primitives-design.md`](2026-12-18-workspaces-api-and-reconcilex-primitives-design.md) | `design` | 精确的 Go 导出 API 面、单错误 `reconcilex` 控制流，以及跨控制器的 `pkg/k8s/reconcilex` / `volumeclaim` / `conditions` Operator 框架原语演进。 |

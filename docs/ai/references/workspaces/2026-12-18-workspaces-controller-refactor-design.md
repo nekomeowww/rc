@@ -83,12 +83,12 @@
 
 ```mermaid
 flowchart TD
-    L0["Layer 0: Cluster Bootstrap (cmd/rc-manager)<br/>Defaults &lt; ConfigMap &lt; Explicit CLI Flags / Secrets<br/>-> managerconfig.Store + Feature Activation Registry"]
-    L1["Layer 1: Immutable Per-Object ResolvedSnapshot<br/>1. Defaults (base + rules)<br/>2. Post-defaults EvalContext -> Rollouts + Metrics<br/>3. RuntimeDefinition -> Unified CapabilityMatrix<br/>4. ResolvedFeatureSet (Active / Inactive / Unavailable)"]
-    L2["Layer 2: Pluggable Feature Modules<br/>Docker | GPU/DRA | Archive | WarmPool | DataPlane | LXCFS | HotMount | Needy<br/>Enabled(snap) -> Plan(in, snap) -> Reconcile -> ApplyToPod -> Cleanup"]
+    L0["Layer 0：集群启动装配 (cmd/rc-manager)<br/>默认值 &lt; ConfigMap &lt; 显式 CLI Flags / Secrets<br/>-> managerconfig.Store + 特性激活注册表"]
+    L1["Layer 1：对象级不可变 ResolvedSnapshot<br/>1. Defaults（基础默认值 + 规则）<br/>2. 默认化后的 EvalContext -> Rollouts + Metrics<br/>3. RuntimeDefinition -> 统一 CapabilityMatrix<br/>4. ResolvedFeatureSet（Active / Inactive / Unavailable）"]
+    L2["Layer 2：可插拔特性模块<br/>Docker | GPU/DRA | Archive | WarmPool | DataPlane | LXCFS | HotMount | Needy<br/>Enabled(snap) -> Plan(in, snap) -> Reconcile -> ApplyToPod -> Cleanup"]
 
-    L0 -->|"Single source of truth<br/>(no static config fields on reconcilers;<br/>reactive StorageArchiveClient;<br/>hot-reload fans out to Workspace + WarmPool)"| L1
-    L1 -->|"Explicit immutable value<br/>(no context.Context smuggling;<br/>shared by Workspace, WarmPool, Archive)"| L2
+    L0 -->|"单一配置真相源<br/>（Reconciler 无静态配置字段；<br/>响应式 StorageArchiveClient；<br/>热更新扇出至 Workspace + WarmPool）"| L1
+    L1 -->|"显式不可变值传递<br/>（零 context.Context 偷运；<br/>由 Workspace / WarmPool / Archive 共享）"| L2
 ```
 
 关键修正项：
@@ -170,13 +170,13 @@ internal/
 
 ```mermaid
 flowchart LR
-    Flags["CLI Flags + Env Secrets"] --> Store["managerconfig.Store<br/>(Defaults &lt; ConfigMap &lt; Explicit Flags)"]
+    Flags["CLI Flags + 环境变量凭据"] --> Store["managerconfig.Store<br/>（默认值 &lt; ConfigMap &lt; 显式 Flags）"]
     CM["ConfigMap Watcher"] --> Store
-    Store -->|"SetOnUpdate"| Fanout["Reload Fan-out:<br/>1. WorkspaceReconciler<br/>2. WorkspaceWarmPoolReconciler<br/>3. ReactiveArchiveClient.Swap()"]
-    Store --> Probe["Feature Activation Registry<br/>(Manager Config + CRD/API Probe)"]
-    Probe -->|"Always"| Core["Register:<br/>Workspace / Environment / Exec / Retention / WarmPool"]
-    Probe -->|"If Needy.Image != ''"| Needy["Register:<br/>workspaces-needy + workspaces-actor"]
-    Probe -->|"If DRA API exists"| DRAW["Enable Owns(ResourceClaimTemplate) Watch"]
+    Store -->|"SetOnUpdate"| Fanout["热更新扇出：<br/>1. WorkspaceReconciler<br/>2. WorkspaceWarmPoolReconciler<br/>3. ReactiveArchiveClient.Swap()"]
+    Store --> Probe["特性激活注册表<br/>（Manager Config + CRD/API 探测）"]
+    Probe -->|"始终启用"| Core["注册：<br/>Workspace / Environment / Exec / Retention / WarmPool"]
+    Probe -->|"当 Needy.Image != ''"| Needy["注册：<br/>workspaces-needy + workspaces-actor"]
+    Probe -->|"当集群存在 DRA API"| DRAW["启用 Owns(ResourceClaimTemplate) Watch"]
 ```
 
 #### B. `WorkspaceReconciler.Reconcile` 单次调用链（`reconcilex.Runner` 管道）
@@ -220,7 +220,7 @@ sequenceDiagram
 | --- | --- | --- |
 | **Slice 0** | **P0/P1 安全热修** | 修复 3 个 P0 Bug（#1 WarmPool `RuntimePodName` 覆写、#2 `EnvDefaults` Block 死锁、#3 `completeArchiveRestoreJob` 顺序）+ 关键 P1（#4 归档恢复期锁抖动、#7 `effectiveArchivePlacement`、#8 删除期 S3 竞态），配回归测试 |
 | **Slice 1** | **基础设施 + `WarmPool` 试点** | `reconcilex` 新增 `Scope.RequeueAfter(d)`；`pvc_binding`/`pvc_failure` 下沉到 `pkg/k8s/volumeclaim`；`IsPodTerminal` 下沉到 `pkg/k8s/conditions`；拆 `warmpool_claim.go` 并迁 `WorkspaceWarmPoolReconciler` 到 `reconcilex.Runner`；补齐 `SetOnUpdate` 通知 WarmPool |
-| **Slice 2** | **Models, Queries & 配置统一** | 建 `ExecStore` / `HotMountPodStore` / `WarmPoolStore` / `RuntimePod` / `ConfigSnapshot`；清 10 个直通包装与 26 处未先判 `err != nil`；修 `StorageArchiveClient` 初始化顺序、DinD 默认镜像漂移、`EvalContext` 顺序、`applyExplicitNeedy`；移除 `dario.cat/mergo` 与 `sourcegraph/conc` |
+| **Slice 2** | **领域模型、查询封装与配置统一** | 建 `ExecStore` / `HotMountPodStore` / `WarmPoolStore` / `RuntimePod` / `ConfigSnapshot`；清 10 个直通包装与 26 处未先判 `err != nil`；修 `StorageArchiveClient` 初始化顺序、DinD 默认镜像漂移、`EvalContext` 顺序、`applyExplicitNeedy`；移除 `dario.cat/mergo` 与 `sourcegraph/conc` |
 | **Slice 3** | **重型子系统剥离** | 抽 `internal/storagearchive/`（~1,500 行，含 `scripts/` 与 4 合 1 Job builder）和 `internal/workspaceruntime/`（RuntimeDef + GPU + DockerConfig），解除 6 条隐性循环依赖 |
 | **Slice 4** | **`WorkspaceExec` + `WorkspaceRetention` 迁 `reconcilex`** | 落地 `WithFinalizer`、`Checkpoint`/`RefreshLive`、`WithLiveFetch`、`WithRunnerOptimisticLock` |
 | **Slice 5** | **`WorkspaceEnvironment` 迁 `reconcilex`** | 12 处手写 `Status().Update`（含单次 4 连写）收口为单次 `Scope.Flush`；修复 #5 Commit 丢 `capturedImage` 和 #9 `EditorIdleTimeout` 饿死构建 |

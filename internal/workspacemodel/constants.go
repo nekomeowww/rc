@@ -16,6 +16,8 @@ limitations under the License.
 
 package workspacemodel
 
+import rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+
 const (
 	// ExecutionTargetIndex is the field index and CRD selectable field for
 	// WorkspaceExec.Spec.TargetRef.Name.
@@ -41,6 +43,6 @@ const (
 	// WarmPoolStateClaimed marks a warm Pod or PVC adopted by a Workspace.
 	WarmPoolStateClaimed = "claimed"
 
-	homeVolumeName       = "home"
-	dockerDataVolumeName = "docker-data"
+	homeVolumeName       = rcplatform.HomeVolumeName
+	dockerDataVolumeName = rcplatform.DockerDataVolumeName
 )

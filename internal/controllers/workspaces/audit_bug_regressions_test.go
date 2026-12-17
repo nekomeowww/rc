@@ -1619,3 +1619,59 @@ func TestArchiveFailurePreservesMetadata(t *testing.T) {
 		assert.True(t, archivedAt.Equal(updated.Status.StorageArchive.ArchivedAt))
 	})
 }
+
+// ROOT CAUSE:
+//
+// reconcileDockerPVC previously stamped workspaceVolumeRoleEphemeralDocker on
+// explicit persistent spec.docker.volume PVCs. Because deleteEphemeralDockerPVC
+// deletes every Workspace-owned PVC with that label on suspend/archive,
+// suspending a Workspace destroyed persistent Docker data.
+//
+// Only ephemeral and WarmPool Docker PVCs carry the ephemeral-docker role
+// label, so persistent spec.docker.volume PVCs survive suspension.
+func TestPersistentDockerPVCSurvivesSuspend(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	scheme := newArchiveTestScheme(t)
+
+	ws := &workspacesv1alpha1.Workspace{
+		Name:      "ws-persist-docker",
+		Namespace: testNamespace,
+		UID:       "ws-persist-docker-uid",
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			Docker: &workspacesv1alpha1.WorkspaceDockerSpec{
+				Enabled: true,
+				Volume: &workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("5Gi"),
+				},
+			},
+		},
+	}
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(ws).
+		Build()
+
+	reconciler := &WorkspaceReconciler{
+		Client:    kubeClient,
+		APIReader: kubeClient,
+		Scheme:    scheme,
+	}
+
+	claimName, reason, message, err := reconciler.reconcileDockerPVC(ctx, ws, *ws.Spec.Docker.Volume, DockerConfig{})
+	require.NoError(t, err)
+	assert.Equal(t, workspaceDockerClaimName(ws.Name), claimName)
+	assert.NotEmpty(t, reason)
+	assert.NotEmpty(t, message)
+
+	require.NoError(t, reconciler.deleteEphemeralDockerPVC(ctx, ws))
+
+	claim := new(corev1.PersistentVolumeClaim)
+	require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{
+		Namespace: ws.Namespace,
+		Name:      claimName,
+	}, claim))
+	assert.NotEqual(t, workspaceVolumeRoleEphemeralDocker, claim.Labels[workspaceVolumeRoleLabel])
+}

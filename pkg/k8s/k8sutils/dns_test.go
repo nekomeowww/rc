@@ -123,11 +123,20 @@ func TestFormatDNS1123LabelWithHash(t *testing.T) {
 		}
 	})
 
-	t.Run("sanitizes uppercase and dots into valid DNS-1123 labels", func(t *testing.T) {
+	t.Run("sanitizes uppercase and dots with hash so distinct inputs never collide", func(t *testing.T) {
 		t.Parallel()
 
-		got := k8sutils.FormatDNS1123LabelWithHash("My.Repo", "-Bootstrap-1")
-		assert.Equal(t, "my-repo-bootstrap-1", got)
-		assert.Empty(t, validation.IsDNS1123Label(got))
+		dotted := k8sutils.FormatDNS1123LabelWithHash("team.dev", testArchivePushSuffix)
+		dashed := k8sutils.FormatDNS1123LabelWithHash("team-dev", testArchivePushSuffix)
+		assert.Equal(t, "team-dev-archive-push", dashed)
+		assert.NotEqual(t, dashed, dotted)
+		assert.True(t, strings.HasPrefix(dotted, "team-dev-archive-push-"))
+		assert.LessOrEqual(t, len(dotted), validation.DNS1123LabelMaxLength)
+		assert.Empty(t, validation.IsDNS1123Label(dotted))
+		assert.Empty(t, validation.IsDNS1123Label(dashed))
+
+		upper := k8sutils.FormatDNS1123LabelWithHash("My.Repo", "-Bootstrap-1")
+		assert.True(t, strings.HasPrefix(upper, "my-repo-bootstrap-1-"))
+		assert.Empty(t, validation.IsDNS1123Label(upper))
 	})
 }

@@ -163,6 +163,7 @@ func (r *WorkspaceExecReconciler) getRunner() *reconcilex.Runner[*workspacesv1al
 				return new(workspacesv1alpha1.WorkspaceExec)
 			},
 			reconcilex.WithFinalizer(executionFinalizer, r.finalize),
+			reconcilex.WithRunnerOptimisticLock[*workspacesv1alpha1.WorkspaceExec](),
 			reconcilex.WithClock[*workspacesv1alpha1.WorkspaceExec](reconcilerClock{
 				get: func() clock.PassiveClock {
 					return r.Clock

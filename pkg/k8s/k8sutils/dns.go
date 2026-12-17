@@ -74,19 +74,20 @@ func FormatDNS1123WithSuffix(prefix, suffix string) string {
 }
 
 // FormatDNS1123LabelWithHash joins prefix and suffix into a valid Kubernetes
-// DNS-1123 label (at most 63 characters). When the combined name fits within
-// the 63-character limit, it is returned without a hash suffix. When it exceeds
-// 63 characters, the prefix is truncated, trailing hyphens are trimmed, and
-// "-<8-hex-sha256>" derived from the full untruncated input is appended so the
-// result remains deterministic and collision-resistant.
+// DNS-1123 label (at most 63 characters). When the combined input is already a
+// valid DNS-1123 label within the 63-character limit (no sanitization or
+// truncation needed), it is returned without a hash suffix. Whenever
+// normalization changes the input or the name exceeds 63 characters,
+// "-<8-hex-sha256>" derived from the full original input is appended so
+// distinct names (such as "team.dev" vs "team-dev") never collide.
 func FormatDNS1123LabelWithHash(prefix, suffix string) string {
 	rawFull := prefix + suffix
 	sanitizedPrefix := sanitizeDNS1123Label(prefix)
 	sanitizedSuffix := sanitizeDNS1123Label(suffix)
 	full := sanitizedPrefix + sanitizedSuffix
 
-	if len(full) <= validation.DNS1123LabelMaxLength {
-		if trimmed := strings.Trim(full, "-"); trimmed != "" {
+	if full == rawFull && len(full) <= validation.DNS1123LabelMaxLength {
+		if trimmed := strings.Trim(full, "-"); trimmed == rawFull && trimmed != "" {
 			return trimmed
 		}
 	}

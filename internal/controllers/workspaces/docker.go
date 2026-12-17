@@ -294,8 +294,7 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 			Name:      claimName,
 			Namespace: workspace.Namespace,
 			Labels: map[string]string{
-				workspaceManagedByLabel:  workspace.Name,
-				workspaceVolumeRoleLabel: workspaceVolumeRoleEphemeralDocker,
+				workspaceManagedByLabel: workspace.Name,
 			},
 			Spec: pvcSpec,
 		}

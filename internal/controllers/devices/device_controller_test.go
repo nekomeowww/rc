@@ -115,8 +115,11 @@ func sampleDefinition() *devicesv1alpha1.DeviceDefinition {
 func TestDeviceReconciler(t *testing.T) {
 	t.Parallel()
 
-	t.Run("creates PVC, token Secret, zero-kubeconfig Service, and ImageVolume Pod", func(t *testing.T) {
+	t.Run("provisions the device runtime", func(t *testing.T) {
 		t.Parallel()
+
+		asserts := assert.New(t)
+		requires := require.New(t)
 
 		def := sampleDefinition()
 		ws := &workspacesv1alpha1.Workspace{
@@ -151,13 +154,15 @@ func TestDeviceReconciler(t *testing.T) {
 			Namespace: testNamespace,
 			Name:      testDevicePrimary,
 		})
-		require.NoError(t, err)
+		requires.NoError(err)
 
 		var gotPod corev1.Pod
-		require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: testDevicePrimary}, &gotPod))
-		require.NotNil(t, gotPod.Spec.SecurityContext)
-		assert.True(t, *gotPod.Spec.SecurityContext.RunAsNonRoot)
-		assert.Equal(t, int64(1000), *gotPod.Spec.SecurityContext.RunAsUser)
+		requires.NoError(c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: testDevicePrimary}, &gotPod))
+		requires.NotNil(gotPod.Spec.SecurityContext)
+		requires.NotNil(gotPod.Spec.SecurityContext.RunAsNonRoot)
+		requires.NotNil(gotPod.Spec.SecurityContext.RunAsUser)
+		asserts.True(*gotPod.Spec.SecurityContext.RunAsNonRoot)
+		asserts.Equal(int64(1000), *gotPod.Spec.SecurityContext.RunAsUser)
 
 		var foundImageVol bool
 
@@ -165,36 +170,40 @@ func TestDeviceReconciler(t *testing.T) {
 			if v.Name == "asset-applesim" && v.Image != nil {
 				foundImageVol = true
 
-				assert.Equal(t, "example.com/apple/applesim:27.3", v.Image.Reference)
+				asserts.Equal("example.com/apple/applesim:27.3", v.Image.Reference)
 			}
 		}
 
-		assert.True(t, foundImageVol, "expected ImageVolume for applesim asset")
+		asserts.True(foundImageVol, "expected ImageVolume for applesim asset")
 
+		requires.NotEmpty(gotPod.Spec.Containers, "runtime needs a container")
 		gpuQty := gotPod.Spec.Containers[0].Resources.Limits["nvidia.com/gpu"]
-		assert.Equal(t, int64(1), gpuQty.Value())
+		asserts.Equal(int64(1), gpuQty.Value())
 
 		var gotPVC corev1.PersistentVolumeClaim
-		require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: "device-duo-1-state"}, &gotPVC))
+		requires.NoError(c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: "device-" + dev.Name + "-state"}, &gotPVC))
 
 		var gotSecret corev1.Secret
-		require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: "duo-1-device-token"}, &gotSecret))
-		assert.NotEmpty(t, gotSecret.Data[deviceproto.AccessTokenSecretKey])
+		requires.NoError(c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: dev.Name + "-device-token"}, &gotSecret))
+		asserts.NotEmpty(gotSecret.Data[deviceproto.AccessTokenSecretKey])
 
 		var gotSvc corev1.Service
-		require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: "device-duo-1"}, &gotSvc))
-		assert.Len(t, gotSvc.Spec.Ports, 2)
+		requires.NoError(c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: "device-" + dev.Name}, &gotSvc))
+		asserts.Len(gotSvc.Spec.Ports, 2)
 
 		var updated devicesv1alpha1.Device
-		require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: testDevicePrimary}, &updated))
-		assert.Equal(t, []string{testWorkspaceName}, updated.Status.AttachedWorkspaces)
-		assert.Equal(t, "device-duo-1", updated.Status.ServiceName)
-		assert.Equal(t, "http://device-duo-1.default.svc.cluster.local:44773", updated.Status.ControlEndpoint)
-		assert.Equal(t, "http://device-duo-1.default.svc.cluster.local:7380", updated.Status.StreamEndpoint)
+		requires.NoError(c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: testDevicePrimary}, &updated))
+		asserts.Equal([]string{testWorkspaceName}, updated.Status.AttachedWorkspaces)
+		asserts.Equal("device-"+dev.Name, updated.Status.ServiceName)
+		asserts.Equal("http://device-duo-1.default.svc.cluster.local:44773", updated.Status.ControlEndpoint)
+		asserts.Equal("http://device-duo-1.default.svc.cluster.local:7380", updated.Status.StreamEndpoint)
 	})
 
-	t.Run("suspends device when idle beyond timeout with no active streams", func(t *testing.T) {
+	t.Run("suspends an idle device", func(t *testing.T) {
 		t.Parallel()
+
+		asserts := assert.New(t)
+		requires := require.New(t)
 
 		now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 		stale := metav1.NewTime(now.Add(-20 * time.Minute))
@@ -253,16 +262,19 @@ func TestDeviceReconciler(t *testing.T) {
 			Namespace: testNamespace,
 			Name:      testDeviceIdle,
 		})
-		require.NoError(t, err)
-		assert.Positive(t, res.RequeueAfter)
+		requires.NoError(err)
+		asserts.Positive(res.RequeueAfter)
 
 		var updated devicesv1alpha1.Device
-		require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: testDeviceIdle}, &updated))
-		assert.Equal(t, devicesv1alpha1.DeviceDesiredStateSuspended, updated.Spec.DesiredState)
+		requires.NoError(c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: testDeviceIdle}, &updated))
+		asserts.Equal(devicesv1alpha1.DeviceDesiredStateSuspended, updated.Spec.DesiredState)
 	})
 
-	t.Run("keeps device alive when display stream viewer is active", func(t *testing.T) {
+	t.Run("keeps a device with an active display stream running", func(t *testing.T) {
 		t.Parallel()
+
+		asserts := assert.New(t)
+		requires := require.New(t)
 
 		now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 		stale := metav1.NewTime(now.Add(-20 * time.Minute))
@@ -321,16 +333,17 @@ func TestDeviceReconciler(t *testing.T) {
 			Namespace: testNamespace,
 			Name:      testDeviceStreaming,
 		})
-		require.NoError(t, err)
+		requires.NoError(err)
 
 		var updated devicesv1alpha1.Device
-		require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: testDeviceStreaming}, &updated))
-		assert.NotEqual(t, devicesv1alpha1.DeviceDesiredStateSuspended, updated.Spec.DesiredState)
-		assert.Equal(t, int32(1), updated.Status.ActiveStreams)
+		requires.NoError(c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: testDeviceStreaming}, &updated))
+		asserts.NotEqual(devicesv1alpha1.DeviceDesiredStateSuspended, updated.Spec.DesiredState)
+		asserts.Equal(int32(1), updated.Status.ActiveStreams)
 	})
 }
 
 // ROOT CAUSE:
+//
 // An errored or unanswered runtime activity probe was treated as idleness,
 // immediately suspending an active Device. Unknown activity must restart the
 // idle clock, as Workspace retention does, while maxRunDuration remains a cap.
@@ -344,12 +357,23 @@ func TestDeviceIdleProbe(t *testing.T) {
 		maxRun    bool
 		suspended bool
 	}{
-		{name: "restarts idle clock on a probe error", activity: fakeActivityChecker{err: errors.New("activity unavailable")}},
+		{
+			name:     "restarts idle clock on a probe error",
+			activity: fakeActivityChecker{err: errors.New("activity unavailable")},
+		},
 		{name: "restarts idle clock on an unanswered probe"},
-		{name: "still honors maximum run duration", activity: fakeActivityChecker{err: errors.New("activity unavailable")}, maxRun: true, suspended: true},
+		{
+			name:      "still honors maximum run duration",
+			activity:  fakeActivityChecker{err: errors.New("activity unavailable")},
+			maxRun:    true,
+			suspended: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+
+			asserts := assert.New(t)
+			requires := require.New(t)
 
 			now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 			stale := metav1.NewTime(now.Add(-time.Hour))
@@ -375,25 +399,30 @@ func TestDeviceIdleProbe(t *testing.T) {
 				},
 			}
 			c := k8stest.NewFakeClient(t, def, dev, pod)
-			r := &devicescontroller.DeviceReconciler{Client: c, Scheme: k8stest.NewScheme(t), Clock: func() time.Time { return now }, Activity: tc.activity}
+			r := &devicescontroller.DeviceReconciler{
+				Client:   c,
+				Scheme:   k8stest.NewScheme(t),
+				Clock:    func() time.Time { return now },
+				Activity: tc.activity,
+			}
 			req := ctrl.Request{Namespace: dev.Namespace, Name: dev.Name}
 			result, err := r.Reconcile(t.Context(), req)
-			require.NoError(t, err)
-			require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: dev.Namespace, Name: dev.Name}, dev))
+			requires.NoError(err)
+			requires.NoError(c.Get(t.Context(), types.NamespacedName{Namespace: dev.Namespace, Name: dev.Name}, dev))
 
 			if tc.suspended {
-				assert.Equal(t, devicesv1alpha1.DeviceDesiredStateSuspended, dev.Spec.DesiredState)
+				asserts.Equal(devicesv1alpha1.DeviceDesiredStateSuspended, dev.Spec.DesiredState)
 			} else {
-				assert.NotEqual(t, devicesv1alpha1.DeviceDesiredStateSuspended, dev.Spec.DesiredState)
-				require.NotNil(t, dev.Status.LastActivityTime)
-				assert.WithinDuration(t, now, dev.Status.LastActivityTime.Time, time.Second)
-				assert.Equal(t, def.Spec.Defaults.IdleTimeout.Duration, result.RequeueAfter)
+				asserts.NotEqual(devicesv1alpha1.DeviceDesiredStateSuspended, dev.Spec.DesiredState)
+				requires.NotNil(dev.Status.LastActivityTime)
+				asserts.WithinDuration(now, dev.Status.LastActivityTime.Time, time.Second)
+				asserts.Equal(def.Spec.Defaults.IdleTimeout.Duration, result.RequeueAfter)
 				// Before the restarted deadline, the next reconcile must not suspend.
 				r.Clock = func() time.Time { return now.Add(time.Minute) }
 				_, err = r.Reconcile(t.Context(), req)
-				require.NoError(t, err)
-				require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: dev.Namespace, Name: dev.Name}, dev))
-				assert.NotEqual(t, devicesv1alpha1.DeviceDesiredStateSuspended, dev.Spec.DesiredState)
+				requires.NoError(err)
+				requires.NoError(c.Get(t.Context(), types.NamespacedName{Namespace: dev.Namespace, Name: dev.Name}, dev))
+				asserts.NotEqual(devicesv1alpha1.DeviceDesiredStateSuspended, dev.Spec.DesiredState)
 			}
 		})
 	}

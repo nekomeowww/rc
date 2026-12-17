@@ -16,7 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package chart_test
+package chart
 
 import (
 	"bytes"
@@ -33,14 +33,20 @@ import (
 )
 
 // ROOT CAUSE:
+//
 // The generated manager role gained Device permissions while the Helm manager
 // and gateway roles did not. Check the rendered chart against those permissions
 // so Helm installs can start Device informers and resolve Device proxy targets.
+// Reference: https://github.com/nekomeowww/rc/pull/491
 func TestDeviceRBAC(t *testing.T) {
 	t.Parallel()
+
+	asserts := assert.New(t)
+	requires := require.New(t)
+
 	cmd := exec.CommandContext(t.Context(), "helm", "template", "rc", ".", "--kube-version", "1.37.0", "--set", "dataPlaneGateway.enabled=true")
 	rendered, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", rendered)
+	requires.NoError(err, "%s", rendered)
 	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(rendered), 4096)
 	roles := map[string]rbacv1.ClusterRole{}
 
@@ -52,7 +58,7 @@ func TestDeviceRBAC(t *testing.T) {
 			break
 		}
 
-		require.NoError(t, err)
+		requires.NoError(err)
 
 		if role.Kind == "ClusterRole" {
 			roles[role.Name] = role
@@ -60,20 +66,20 @@ func TestDeviceRBAC(t *testing.T) {
 	}
 
 	generated, err := os.ReadFile("../../config/rbac/role.yaml")
-	require.NoError(t, err)
+	requires.NoError(err)
 
 	var manager rbacv1.ClusterRole
-	require.NoError(t, yaml.NewYAMLOrJSONDecoder(bytes.NewReader(generated), 4096).Decode(&manager))
-	require.Contains(t, roles, "rc-manager-role")
+	requires.NoError(yaml.NewYAMLOrJSONDecoder(bytes.NewReader(generated), 4096).Decode(&manager))
+	requires.Contains(roles, "rc-manager-role")
 
 	for _, rule := range manager.Rules {
 		if len(rule.APIGroups) == 1 && rule.APIGroups[0] == "devices.rc.ayaka.io" {
-			assert.Contains(t, roles["rc-manager-role"].Rules, rule, "Helm must match generated Device permissions")
+			asserts.Contains(roles["rc-manager-role"].Rules, rule, "Helm must match generated Device permissions")
 		}
 	}
 
-	require.Contains(t, roles, "rc-data-plane-gateway")
-	assert.Contains(t, roles["rc-data-plane-gateway"].Rules, rbacv1.PolicyRule{
+	requires.Contains(roles, "rc-data-plane-gateway")
+	asserts.Contains(roles["rc-data-plane-gateway"].Rules, rbacv1.PolicyRule{
 		APIGroups: []string{"devices.rc.ayaka.io"},
 		Resources: []string{"devices"},
 		Verbs:     []string{"get", "list", "watch"},

@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
@@ -104,9 +105,14 @@ func Connect(flags *kubeconfig.Flags) (*Client, string, error) {
 func newScheme() (*runtime.Scheme, error) {
 	scheme := runtime.NewScheme()
 	for name, add := range map[string]func(*runtime.Scheme) error{
-		"batch": batchv1.AddToScheme, "coordination": coordinationv1.AddToScheme, "core": corev1.AddToScheme, "RBAC": rbacv1.AddToScheme,
-		"configs": configsv1alpha1.AddToScheme, "repositories": repositoriesv1alpha1.AddToScheme,
-		"workspaces": workspacesv1alpha1.AddToScheme,
+		"batch":        batchv1.AddToScheme,
+		"coordination": coordinationv1.AddToScheme,
+		"core":         corev1.AddToScheme,
+		"RBAC":         rbacv1.AddToScheme,
+		"configs":      configsv1alpha1.AddToScheme,
+		"devices":      devicesv1alpha1.AddToScheme,
+		"repositories": repositoriesv1alpha1.AddToScheme,
+		"workspaces":   workspacesv1alpha1.AddToScheme,
 	} {
 		err := add(scheme)
 		if err != nil {

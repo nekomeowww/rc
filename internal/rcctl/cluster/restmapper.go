@@ -28,12 +28,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 )
 
 // clusterScopedKinds lists the cluster-scoped kinds of the groups in the
 // rcctl scheme. Every other kind there is namespaced.
 var clusterScopedKinds = map[schema.GroupKind]struct{}{
 	{Group: configsv1alpha1.GroupVersion.Group, Kind: "RuntimeDefinition"}: {},
+	{Group: devicesv1alpha1.GroupVersion.Group, Kind: "DeviceDefinition"}:  {},
 	{Group: corev1.GroupName, Kind: "ComponentStatus"}:                     {},
 	{Group: corev1.GroupName, Kind: "Namespace"}:                           {},
 	{Group: corev1.GroupName, Kind: "Node"}:                                {},

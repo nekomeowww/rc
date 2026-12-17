@@ -74,11 +74,12 @@ func newEnvironmentFixture() *environmentFixture {
 	Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 	DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
-	// Workspaces are looked up through the manager's field index, which only
-	// a cache serves; everything else is read directly.
+	// Workspaces and WorkspaceExecs are looked up through the manager's field
+	// indexes, which only a cache serves; everything else is read directly.
 	informers, err := cache.New(cfg, cache.Options{Scheme: k8sClient.Scheme()})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(informers.IndexField(ctx, &workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames)).To(Succeed())
+	Expect(informers.IndexField(ctx, &workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames)).To(Succeed())
 	cacheContext, stop := context.WithCancel(ctx)
 	DeferCleanup(stop)
 

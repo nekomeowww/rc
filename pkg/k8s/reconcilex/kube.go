@@ -19,12 +19,26 @@ package reconcilex
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
+
+func newObject[T any]() T {
+	typ := reflect.TypeFor[T]()
+	if typ.Kind() == reflect.Pointer {
+		if obj, ok := reflect.TypeAssert[T](reflect.New(typ.Elem())); ok {
+			return obj
+		}
+	}
+
+	var zero T
+
+	return zero
+}
 
 // KubeOption configures a Kube client wrapper.
 type KubeOption func(*Kube)
@@ -187,4 +201,145 @@ func (k *Kube) DeleteIfExists(ctx context.Context, obj client.Object, opts ...cl
 	}
 
 	return true, nil
+}
+
+// GetOne reads key directly from the configured uncached APIReader into a
+// freshly allocated T.
+func (k *Kube) GetOne[T client.Object](ctx context.Context, key client.ObjectKey) (T, error) {
+	var zero T
+
+	obj := newObject[T]()
+
+	err := k.live.Get(ctx, key, obj)
+	if err != nil {
+		return zero, fmt.Errorf("get live %T %s: %w", obj, key, err)
+	}
+
+	return obj, nil
+}
+
+// GetCachedOne reads key from the informer-backed client cache into a freshly
+// allocated T.
+func (k *Kube) GetCachedOne[T client.Object](ctx context.Context, key client.ObjectKey) (T, error) {
+	var zero T
+
+	obj := newObject[T]()
+
+	err := k.cached.Get(ctx, key, obj)
+	if err != nil {
+		return zero, fmt.Errorf("get cached %T %s: %w", obj, key, err)
+	}
+
+	return obj, nil
+}
+
+// ListMany lists objects matching opts directly from the configured uncached
+// APIReader into a freshly allocated L.
+func (k *Kube) ListMany[L client.ObjectList](ctx context.Context, opts ...client.ListOption) (L, error) {
+	var zero L
+
+	list := newObject[L]()
+
+	err := k.live.List(ctx, list, opts...)
+	if err != nil {
+		return zero, fmt.Errorf("list live %T: %w", list, err)
+	}
+
+	return list, nil
+}
+
+// ListCachedMany lists objects matching opts from the informer-backed client
+// cache into a freshly allocated L.
+func (k *Kube) ListCachedMany[L client.ObjectList](ctx context.Context, opts ...client.ListOption) (L, error) {
+	var zero L
+
+	list := newObject[L]()
+
+	err := k.cached.List(ctx, list, opts...)
+	if err != nil {
+		return zero, fmt.Errorf("list cached %T: %w", list, err)
+	}
+
+	return list, nil
+}
+
+// DeleteOne deletes obj and ignores NotFound errors. It returns true when the
+// delete request removed an existing object.
+func (k *Kube) DeleteOne[T client.Object](ctx context.Context, obj T, opts ...client.DeleteOption) (bool, error) {
+	return k.DeleteIfExists(ctx, obj, opts...)
+}
+
+// EnsureOne creates or merge-patches desired without setting a controller owner
+// reference, skipping the patch when mutate produces no diff. It returns true
+// when the object was created or patched.
+func (k *Kube) EnsureOne[T client.Object](
+	ctx context.Context,
+	desired T,
+	mutate func(T) error,
+) (bool, error) {
+	return k.Ensure(ctx, desired, func() error {
+		if mutate != nil {
+			return mutate(desired)
+		}
+
+		return nil
+	})
+}
+
+// EnsureOwnedBy creates or merge-patches desired with owner set as its
+// controller reference, skipping the patch when mutate produces no diff.
+// It returns true when the object was created or patched.
+func (k *Kube) EnsureOwnedBy[T client.Object](
+	ctx context.Context,
+	owner client.Object,
+	desired T,
+	mutate func(T) error,
+) (bool, error) {
+	return k.EnsureOwned(ctx, owner, desired, func() error {
+		if mutate != nil {
+			return mutate(desired)
+		}
+
+		return nil
+	})
+}
+
+// AdoptInto transfers ownership of target to newOwner by clearing existing
+// OwnerReferences, setting newOwner as controller reference, running mutate,
+// and issuing an Update that preserves target's ResourceVersion CAS so
+// concurrent adopters receive a Conflict error.
+func (k *Kube) AdoptInto[T client.Object](
+	ctx context.Context,
+	newOwner client.Object,
+	target T,
+	mutate func(T) error,
+) error {
+	if newOwner == nil {
+		return fmt.Errorf("adopt %T %s: owner must not be nil", target, client.ObjectKeyFromObject(target))
+	}
+
+	if k.scheme == nil {
+		return fmt.Errorf("adopt %T %s: scheme must not be nil", target, client.ObjectKeyFromObject(target))
+	}
+
+	target.SetOwnerReferences(nil)
+
+	err := controllerutil.SetControllerReference(newOwner, target, k.scheme)
+	if err != nil {
+		return fmt.Errorf("adopt %T %s: set controller reference: %w", target, client.ObjectKeyFromObject(target), err)
+	}
+
+	if mutate != nil {
+		err = mutate(target)
+		if err != nil {
+			return fmt.Errorf("adopt %T %s: %w", target, client.ObjectKeyFromObject(target), err)
+		}
+	}
+
+	err = k.cached.Update(ctx, target)
+	if err != nil {
+		return fmt.Errorf("adopt %T %s: %w", target, client.ObjectKeyFromObject(target), err)
+	}
+
+	return nil
 }

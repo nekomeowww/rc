@@ -67,7 +67,7 @@ func TestReconcileDataPlaneSPIFFEAndTokenIdempotency(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	podCfg, status, reason, message, err := reconciler.reconcileDataPlane(ctx, workspace)
+	podCfg, status, reason, message, err := reconciler.reconcileDataPlane(ctx, workspace, reconciler.resolveManagerConfig(ctx, workspace))
 	require.NoError(t, err)
 	require.Empty(t, reason)
 	require.Empty(t, message)
@@ -86,7 +86,7 @@ func TestReconcileDataPlaneSPIFFEAndTokenIdempotency(t *testing.T) {
 	require.GreaterOrEqual(t, len(firstToken), minDataPlaneAccessTokenSize)
 
 	// Re-running reconcileDataPlane must be idempotent and keep the same token.
-	_, _, reason, _, err = reconciler.reconcileDataPlane(ctx, workspace) //nolint:dogsled // test only inspects reason and error
+	_, _, reason, _, err = reconciler.reconcileDataPlane(ctx, workspace, reconciler.resolveManagerConfig(ctx, workspace)) //nolint:dogsled // test only inspects reason and error
 	require.NoError(t, err)
 	require.Empty(t, reason)
 
@@ -130,7 +130,7 @@ func TestReconcileDataPlaneRequiresGatewaySPIFFEID(t *testing.T) {
 		Scheme: scheme,
 	}
 
-	_, _, _, _, err := reconciler.reconcileDataPlane(context.Background(), workspace) //nolint:dogsled // test only inspects error
+	_, _, _, _, err := reconciler.reconcileDataPlane(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace)) //nolint:dogsled // test only inspects error
 	require.ErrorContains(t, err, "data plane gateway SPIFFE ID is not configured")
 }
 
@@ -164,7 +164,7 @@ func TestReconcileDataPlanePodCertificateSigner(t *testing.T) {
 		DataPlanePodCertificateSigner: " spiffe.io/spire ",
 	}
 
-	podCfg, _, reason, _, err := reconciler.reconcileDataPlane(t.Context(), workspace)
+	podCfg, _, reason, _, err := reconciler.reconcileDataPlane(t.Context(), workspace, reconciler.resolveManagerConfig(t.Context(), workspace))
 	require.NoError(t, err)
 	require.Empty(t, reason)
 	require.NotNil(t, podCfg)

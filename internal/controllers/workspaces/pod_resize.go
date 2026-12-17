@@ -37,14 +37,6 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
 
-// nonResizableResources returns a copy of resources with cpu and memory
-// removed. Only non-resizable resources (such as GPUs or ephemeral storage)
-// stay in the runtime Pod topology hash; cpu and memory changes are applied in
-// place through the pods/resize subresource.
-func nonResizableResources(resources corev1.ResourceRequirements) corev1.ResourceRequirements {
-	return podresize.NonResizableResources(resources)
-}
-
 // resourceQoSClass returns the QoS class implied by a container's resources,
 // or empty for BestEffort so Workspaces without resources keep their existing
 // topology hash. Kubernetes forbids in-place resizes that change a Pod's QoS
@@ -119,7 +111,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
 		return ctrl.Result{}, true, r.setWorkspaceStatus(ctx, key, resolved, metav1.ConditionFalse, "TopologyChangeBlocked", blockedMessage)
 	}
 
-	removed, err := r.removeHotMounts(ctx, workspace)
+	removed, err := r.removeHotMounts(ctx, workspace, r.effectiveManagerConfig(ctx, workspace, resolved).runnerImage)
 	if err != nil {
 		return ctrl.Result{}, false, err
 	} else if !removed {

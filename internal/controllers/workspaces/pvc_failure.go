@@ -25,10 +25,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (r *WorkspaceReconciler) persistentVolumeClaimFailure(ctx context.Context, claim *corev1.PersistentVolumeClaim) (string, string, error) {
+func persistentVolumeClaimFailure(ctx context.Context, reader client.Reader, claim *corev1.PersistentVolumeClaim) (string, string, error) {
 	events := new(corev1.EventList)
 
-	err := r.List(ctx, events, client.InNamespace(claim.Namespace))
+	err := reader.List(ctx, events, client.InNamespace(claim.Namespace))
 	if err != nil {
 		return "", "", fmt.Errorf("list PersistentVolumeClaim Events: %w", err)
 	}

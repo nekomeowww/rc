@@ -77,22 +77,101 @@ func Terminal(err error) error {
 	return fmt.Errorf("terminal reconcile error: %w", reconcile.TerminalError(err))
 }
 
+// ConditionError signals a structured domain rejection or precondition failure
+// that maps onto a status condition without triggering controller-runtime
+// error backoff. When RequeueAfter is positive, Runner requeues after that
+// duration; otherwise it finishes cleanly until a new watch event arrives.
+type ConditionError struct {
+	Reason       string
+	Message      string
+	RequeueAfter time.Duration
+	Err          error
+}
+
+// Error implements error.
+func (e *ConditionError) Error() string {
+	if e == nil {
+		return ""
+	}
+
+	if e.Message != "" {
+		if e.Reason != "" {
+			return e.Reason + ": " + e.Message
+		}
+
+		return e.Message
+	}
+
+	if e.Err != nil {
+		if e.Reason != "" {
+			return e.Reason + ": " + e.Err.Error()
+		}
+
+		return e.Err.Error()
+	}
+
+	return e.Reason
+}
+
+// Unwrap returns the underlying cause error, if any.
+func (e *ConditionError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+
+	return e.Err
+}
+
+// PermanentRejection returns a ConditionError that does not requeue until a
+// new watch event arrives.
+func PermanentRejection(reason, message string) *ConditionError {
+	return &ConditionError{
+		Reason:  reason,
+		Message: message,
+	}
+}
+
+// RetryableRejection returns a ConditionError that requeues after the given
+// duration. Non-positive durations are clamped to nextLoopDelay.
+func RetryableRejection(reason, message string, after time.Duration) *ConditionError {
+	if after <= 0 {
+		after = nextLoopDelay
+	}
+
+	return &ConditionError{
+		Reason:       reason,
+		Message:      message,
+		RequeueAfter: after,
+	}
+}
+
 // IsControlError reports whether err is a non-failure control-flow signal
-// produced by RequeueAfter, NextLoop, or Done.
+// produced by RequeueAfter, NextLoop, Done, or ConditionError.
 func IsControlError(err error) bool {
 	if err == nil {
 		return false
 	}
 
 	_, isRequeue := errors.AsType[*requeueAfterError](err)
+	_, isCondition := errors.AsType[*ConditionError](err)
 
-	return errors.Is(err, ErrDone) || errors.Is(err, ErrNextLoop) || isRequeue
+	return errors.Is(err, ErrDone) || errors.Is(err, ErrNextLoop) || isRequeue || isCondition
 }
 
 // ResultFromError translates a single-error reconcile return value into a
 // controller-runtime (ctrl.Result, error) pair.
 func ResultFromError(err error) (ctrl.Result, error) {
 	if err == nil || errors.Is(err, ErrDone) {
+		return ctrl.Result{}, nil
+	}
+
+	if condErr, ok := errors.AsType[*ConditionError](err); ok {
+		if condErr.RequeueAfter > 0 {
+			return ctrl.Result{
+				RequeueAfter: condErr.RequeueAfter,
+			}, nil
+		}
+
 		return ctrl.Result{}, nil
 	}
 

@@ -20,6 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
 
 const (
@@ -244,14 +246,23 @@ func hotMountCleanupPod(workspace *workspacesv1alpha1.Workspace, helper *corev1.
 	}, nil
 }
 
-func (r *WorkspaceReconciler) cleanFailedHotMount(ctx context.Context, workspace *workspacesv1alpha1.Workspace, helper *corev1.Pod) (bool, string, error) {
+func (r *WorkspaceReconciler) cleanFailedHotMount(
+	ctx context.Context,
+	workspace *workspacesv1alpha1.Workspace,
+	helper *corev1.Pod,
+	runnerImage string,
+) (bool, string, error) {
 	cleaner := new(corev1.Pod)
 
 	key := client.ObjectKey{Name: helper.Name + "-clean", Namespace: workspace.Namespace}
 
 	err := r.APIReader.Get(ctx, key, cleaner)
-	if errors.IsNotFound(err) {
-		cleaner, err = hotMountCleanupPod(workspace, helper, r.managerConfig(ctx).runnerImage)
+	if err != nil {
+		if !errors.IsNotFound(err) {
+			return false, "", fmt.Errorf("get hot Worktree cleanup Pod: %w", err)
+		}
+
+		cleaner, err = hotMountCleanupPod(workspace, helper, runnerImage)
 		if err != nil {
 			return false, "", err
 		}
@@ -267,8 +278,6 @@ func (r *WorkspaceReconciler) cleanFailedHotMount(ctx context.Context, workspace
 		}
 
 		return false, "Cleaning up failed hot Worktree mount", nil
-	} else if err != nil {
-		return false, "", fmt.Errorf("get hot Worktree cleanup Pod: %w", err)
 	}
 
 	if !metav1.IsControlledBy(cleaner, workspace) {
@@ -289,12 +298,19 @@ func (r *WorkspaceReconciler) cleanFailedHotMount(ctx context.Context, workspace
 // settleExitedHotMount cleans up after an exited helper and then deletes it so
 // reconcileHotMounts can start a replacement. It returns an empty reason when
 // the helper has not exited.
-func (r *WorkspaceReconciler) settleExitedHotMount(ctx context.Context, workspace *workspacesv1alpha1.Workspace, helper *corev1.Pod, mount hotWorktreeMount, desired bool) (string, string, error) {
-	if helper.Status.Phase != corev1.PodFailed && helper.Status.Phase != corev1.PodSucceeded {
+func (r *WorkspaceReconciler) settleExitedHotMount(
+	ctx context.Context,
+	workspace *workspacesv1alpha1.Workspace,
+	helper *corev1.Pod,
+	mount hotWorktreeMount,
+	desired bool,
+	runnerImage string,
+) (string, string, error) {
+	if !conditions.IsPodTerminal(helper) {
 		return "", "", nil
 	}
 
-	cleaned, message, err := r.cleanFailedHotMount(ctx, workspace, helper)
+	cleaned, message, err := r.cleanFailedHotMount(ctx, workspace, helper, runnerImage)
 	if err != nil {
 		return "", "", err
 	}
@@ -391,18 +407,14 @@ func hotMountHelperPod(workspace *workspacesv1alpha1.Workspace, runtime *corev1.
 	}, nil
 }
 
-func (r *WorkspaceReconciler) removeOrphanHotMountCleanups(ctx context.Context, workspace *workspacesv1alpha1.Workspace, helpers *corev1.PodList) (bool, string, error) {
-	cleanupPods := new(corev1.PodList)
-
-	err := r.APIReader.List(ctx, cleanupPods, client.InNamespace(workspace.Namespace), client.MatchingLabels{
-		workspaceManagedByLabel: workspace.Name, hotMountCleanupLabel: hotMountLabelValue,
-	})
+func (r *WorkspaceReconciler) removeOrphanHotMountCleanups(ctx context.Context, workspace *workspacesv1alpha1.Workspace, helpers []corev1.Pod) (bool, string, error) {
+	cleanupPods, err := workspacemodel.NewHotMountPodStore(r.kube()).ListManyCleanupsOf(ctx, workspace)
 	if err != nil {
 		return false, "", fmt.Errorf("list hot Worktree cleanup Pods: %w", err)
 	}
 
-	for index := range cleanupPods.Items {
-		cleaner := &cleanupPods.Items[index]
+	for index := range cleanupPods {
+		cleaner := &cleanupPods[index]
 		if !metav1.IsControlledBy(cleaner, workspace) {
 			return false, fmt.Sprintf("Hot mount cleanup Pod %s is not owned by this Workspace", cleaner.Name), nil
 		}
@@ -410,8 +422,8 @@ func (r *WorkspaceReconciler) removeOrphanHotMountCleanups(ctx context.Context, 
 		helperName := strings.TrimSuffix(cleaner.Name, "-clean")
 		found := false
 
-		for helperIndex := range helpers.Items {
-			if helpers.Items[helperIndex].Name == helperName {
+		for helperIndex := range helpers {
+			if helpers[helperIndex].Name == helperName {
 				found = true
 				break
 			}
@@ -432,12 +444,15 @@ func (r *WorkspaceReconciler) removeOrphanHotMountCleanups(ctx context.Context, 
 	return true, "", nil
 }
 
-func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace *workspacesv1alpha1.Workspace, runtime *corev1.Pod, desired []hotWorktreeMount, active bool) (hotMountReconcileResult, error) {
-	listed := new(corev1.PodList)
-
-	err := r.APIReader.List(ctx, listed, client.InNamespace(workspace.Namespace), client.MatchingLabels{
-		workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue,
-	})
+func (r *WorkspaceReconciler) reconcileHotMounts(
+	ctx context.Context,
+	workspace *workspacesv1alpha1.Workspace,
+	runtime *corev1.Pod,
+	desired []hotWorktreeMount,
+	active bool,
+	runnerImage string,
+) (hotMountReconcileResult, error) {
+	listed, err := workspacemodel.NewHotMountPodStore(r.kube()).ListManyHelpersOf(ctx, workspace)
 	if err != nil {
 		return hotMountReconcileResult{}, fmt.Errorf("list hot Worktree mount Pods: %w", err)
 	}
@@ -456,10 +471,10 @@ func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace 
 		wanted[hotMountHelperName(workspace, mount)] = mount
 	}
 
-	current := make(map[string]*corev1.Pod, len(listed.Items))
+	current := make(map[string]*corev1.Pod, len(listed))
 
-	for index := range listed.Items {
-		pod := &listed.Items[index]
+	for index := range listed {
+		pod := &listed[index]
 		if !metav1.IsControlledBy(pod, workspace) {
 			return hotMountReconcileResult{
 				reason:  "HotMountConflict",
@@ -470,7 +485,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace 
 		mount, exists := wanted[pod.Name]
 		signature := hotMountSignature(mount)
 
-		reason, message, err := r.settleExitedHotMount(ctx, workspace, pod, mount, exists)
+		reason, message, err := r.settleExitedHotMount(ctx, workspace, pod, mount, exists, runnerImage)
 		if err != nil {
 			return hotMountReconcileResult{}, err
 		}
@@ -504,7 +519,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace 
 		return hotMountReconcileResult{ready: true}, nil
 	}
 
-	if runtime == nil || !podReady(runtime) {
+	if runtime == nil || !conditions.IsPodReady(runtime) {
 		return hotMountReconcileResult{reason: reasonStarting, message: "Workspace runtime Pod is starting"}, nil
 	}
 
@@ -523,7 +538,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace 
 				}, nil
 			}
 
-			pod, err := hotMountHelperPod(workspace, runtime, mount, r.managerConfig(ctx).runnerImage)
+			pod, err := hotMountHelperPod(workspace, runtime, mount, runnerImage)
 			if err != nil {
 				return hotMountReconcileResult{}, err
 			}
@@ -551,7 +566,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(ctx context.Context, workspace 
 			}, nil
 		}
 
-		if !podReady(pod) {
+		if !conditions.IsPodReady(pod) {
 			return hotMountReconcileResult{
 				reason:  "Mounting",
 				message: fmt.Sprintf("Hot Worktree mount %s is starting", mount.name),
@@ -576,7 +591,7 @@ func (r *WorkspaceReconciler) hotMountRequeueAfter(retryKey string, result hotMo
 	return workspaceDependencyRequeue
 }
 
-func (r *WorkspaceReconciler) removeHotMounts(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
-	result, err := r.reconcileHotMounts(ctx, workspace, nil, nil, false)
+func (r *WorkspaceReconciler) removeHotMounts(ctx context.Context, workspace *workspacesv1alpha1.Workspace, runnerImage string) (bool, error) {
+	result, err := r.reconcileHotMounts(ctx, workspace, nil, nil, false, runnerImage)
 	return result.ready, err
 }

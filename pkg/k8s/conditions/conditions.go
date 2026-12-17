@@ -39,6 +39,29 @@ func Set(
 	})
 }
 
+// Remove deletes the condition matching condType when present.
+func Remove(conds *[]metav1.Condition, condType string) {
+	meta.RemoveStatusCondition(conds, condType)
+}
+
+// Sync sets cond in conds when cond is non-nil (stamping condType and
+// generation when ObservedGeneration is zero), or removes condType when cond
+// is nil.
+func Sync(conds *[]metav1.Condition, generation int64, condType string, cond *metav1.Condition) {
+	if cond == nil {
+		meta.RemoveStatusCondition(conds, condType)
+		return
+	}
+
+	copied := *cond
+	copied.Type = condType
+	if copied.ObservedGeneration == 0 {
+		copied.ObservedGeneration = generation
+	}
+
+	meta.SetStatusCondition(conds, copied)
+}
+
 // FindTruePodCondition returns the matching PodCondition when its status is True.
 func FindTruePodCondition(pod *corev1.Pod, condType corev1.PodConditionType) (corev1.PodCondition, bool) {
 	if pod == nil {
@@ -63,6 +86,12 @@ func IsPodReady(pod *corev1.Pod) bool {
 	_, ready := FindTruePodCondition(pod, corev1.PodReady)
 
 	return ready
+}
+
+// IsPodTerminal reports whether pod has reached a terminal phase (Succeeded or
+// Failed).
+func IsPodTerminal(pod *corev1.Pod) bool {
+	return pod != nil && (pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed)
 }
 
 // PodUnschedulable reports a Pod the scheduler could not place, along with the

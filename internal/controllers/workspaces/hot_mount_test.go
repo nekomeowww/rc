@@ -73,12 +73,12 @@ func TestControllerUpgradeReplacesIdleWorkspaceRuntime(t *testing.T) {
 		},
 	}
 	home := &corev1.PersistentVolumeClaim{
-		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}},
+		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	oldPod := &corev1.Pod{
 		Name: workspace.Name, Namespace: workspace.Namespace, Annotations: map[string]string{workspaceTopologyAnnotation: "platform-v2"},
-		OwnerReferences: []metav1.OwnerReference{{APIVersion: workspacesv1alpha1.GroupVersion.String(), Kind: "Workspace", Name: workspace.Name, UID: workspace.UID, Controller: boolPointer(true)}},
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: workspacesv1alpha1.GroupVersion.String(), Kind: "Workspace", Name: workspace.Name, UID: workspace.UID, Controller: new(true)}},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(workspace, home, oldPod).WithObjects(workspace, home, oldPod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
@@ -120,7 +120,7 @@ func TestHotWorktreeMountKeepsRuntimeAndActiveProcess(t *testing.T) {
 		},
 	}
 	home := &corev1.PersistentVolumeClaim{
-		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}},
+		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
@@ -234,7 +234,7 @@ func TestFailedHotMountCreatesCleanupPodWithoutPVC(t *testing.T) {
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).WithObjects(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
-	cleaned, message, err := reconciler.cleanFailedHotMount(ctx, workspace, helper)
+	cleaned, message, err := reconciler.cleanFailedHotMount(ctx, workspace, helper, reconciler.RunnerImage)
 	require.NoError(t, err)
 	assert.False(t, cleaned)
 	assert.Equal(t, "Cleaning up failed hot Worktree mount", message)
@@ -250,7 +250,7 @@ func TestFailedHotMountCreatesCleanupPodWithoutPVC(t *testing.T) {
 
 	cleaner.Status.Phase = corev1.PodSucceeded
 	require.NoError(t, kubeClient.Status().Update(ctx, cleaner))
-	cleaned, message, err = reconciler.cleanFailedHotMount(ctx, workspace, helper)
+	cleaned, message, err = reconciler.cleanFailedHotMount(ctx, workspace, helper, reconciler.RunnerImage)
 	require.NoError(t, err)
 	assert.True(t, cleaned)
 	assert.Empty(t, message)
@@ -278,7 +278,7 @@ func TestExitedHotMountIsRemountedAfterCleanup(t *testing.T) {
 	reconcileMounts := func() (bool, string, string) {
 		t.Helper()
 		// Active processes must not block restoring a mount that is already gone.
-		result, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, true)
+		result, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, true, fixture.reconciler.RunnerImage)
 		require.NoError(t, err)
 
 		return result.ready, result.reason, result.message
@@ -364,29 +364,29 @@ func TestCrashLoopingHotMountBacksOffAndResetsWhenReady(t *testing.T) {
 		t.Helper()
 		setPhase(helperKey, corev1.PodFailed, corev1.ConditionFalse)
 
-		res, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false)
+		res, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
 		require.NoError(t, err)
 		require.Equal(t, "HotMountCleanup", res.reason)
 
 		setPhase(cleanerKey, corev1.PodSucceeded, corev1.ConditionFalse)
 
-		res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false)
+		res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
 		require.NoError(t, err)
 		require.Equal(t, "HotMountFailed", res.reason)
 
-		res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false)
+		res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
 		require.NoError(t, err)
 		require.Equal(t, "Unmounting", res.reason)
 	}
 
 	// Start helper and fail once -> immediate remount (transient exit).
-	res, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false)
+	res, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
 	require.NoError(t, err)
 	require.Equal(t, "Mounting", res.reason)
 
 	failHelperOnce()
 
-	res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false)
+	res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
 	require.NoError(t, err)
 	require.Equal(t, "Mounting", res.reason)
 	require.Zero(t, res.retryAfter)
@@ -394,7 +394,7 @@ func TestCrashLoopingHotMountBacksOffAndResetsWhenReady(t *testing.T) {
 	// Fail a second consecutive time without becoming Ready -> enters backoff.
 	failHelperOnce()
 
-	res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false)
+	res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
 	require.NoError(t, err)
 	assert.False(t, res.ready)
 	assert.Equal(t, "HotMountFailed", res.reason)
@@ -405,14 +405,14 @@ func TestCrashLoopingHotMountBacksOffAndResetsWhenReady(t *testing.T) {
 	// Advance clock past backoff -> replacement helper is created, becomes Ready, and clears backoff.
 	fixture.clock.Step(res.retryAfter)
 
-	res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false)
+	res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
 	require.NoError(t, err)
 	require.Equal(t, "Mounting", res.reason)
 	require.Zero(t, res.retryAfter)
 
 	setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
 
-	res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false)
+	res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
 	require.NoError(t, err)
 	assert.True(t, res.ready)
 }

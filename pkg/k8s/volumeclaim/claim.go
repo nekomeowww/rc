@@ -15,6 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
 
 // Role identifies an independently owned persistent volume within an rc kind.
@@ -104,16 +106,16 @@ func (e *ConflictError) Error() string { return e.message }
 
 // IsConflict distinguishes a permanent ownership conflict from an API failure.
 func IsConflict(err error) bool {
-	var conflict *ConflictError
-	return errors.As(err, &conflict)
+	_, ok := errors.AsType[*ConflictError](err)
+	return ok
 }
 
 // IsTerminating reports a conflict with a PVC that is already being deleted.
 // Unlike other conflicts it resolves itself once the deletion finishes, so a
 // caller can wait for it instead of failing.
 func IsTerminating(err error) bool {
-	var conflict *ConflictError
-	return errors.As(err, &conflict) && conflict.terminating
+	conflict, ok := errors.AsType[*ConflictError](err)
+	return ok && conflict.terminating
 }
 
 // CheckOwner rejects unowned, foreign-owned, or terminating PVCs. It must run
@@ -265,7 +267,7 @@ func ActivePodsUsingClaim(ctx context.Context, reader client.Reader, namespace, 
 
 	for index := range pods.Items {
 		pod := &pods.Items[index]
-		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && PodUsesClaim(pod, claimName) {
+		if !conditions.IsPodTerminal(pod) && PodUsesClaim(pod, claimName) {
 			consumers = append(consumers, pod.Name)
 		}
 	}

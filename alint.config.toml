@@ -29,6 +29,7 @@ safety = "./.alint/safety"
 "design/api-shape" = "warn"
 "design/readable-flow" = "warn"
 "design/idiomatic-go-taste" = "warn"
+"design/no-context-business-smuggling" = "warn"
 "design/external-knowledge-provenance" = "warn"
 "safety/secret-handling" = "error"
 "safety/no-private-data" = "error"
@@ -45,6 +46,8 @@ k8s = "./.alint/k8s"
 
 [config.group.rules]
 "k8s/convergent-reconcile" = "warn"
+"k8s/checkpoint-before-destructive-cleanup" = "warn"
+"k8s/respect-existing-resource-immutability" = "warn"
 
 # Tests: tests that can fail, and private data.
 [[config.group]]

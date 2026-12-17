@@ -43,6 +43,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 )
 
 const (
@@ -127,7 +128,7 @@ func TestEphemeralDockerPVCRetainedDuringWarmSuspendAndDeletedOnArchiveOrNoArchi
 				RuntimeClass: "kata-clh",
 				StorageClass: "local-lvm",
 			},
-			StorageArchive: StorageArchiveConfig{
+			StorageArchive: storagearchive.Config{
 				DefaultBucket:      "archive-bucket",
 				DefaultRegion:      "us-east-1",
 				RepoPasswordSecret: "test-secret",
@@ -144,7 +145,7 @@ func TestEphemeralDockerPVCRetainedDuringWarmSuspendAndDeletedOnArchiveOrNoArchi
 
 		// 2. Completing archive Job deletes both home PVC and <ws>-docker-ephemeral.
 		job := &batchv1.Job{
-			Name:      archiveJobName(ws),
+			Name:      storagearchive.PushJobName(ws),
 			Namespace: testNamespace,
 			Status: batchv1.JobStatus{
 				Succeeded: 1,
@@ -163,7 +164,7 @@ func TestEphemeralDockerPVCRetainedDuringWarmSuspendAndDeletedOnArchiveOrNoArchi
 		require.NoError(t, fc.Status().Update(context.Background(), wsLatest))
 
 		// Remove hold pod so reconcileArchiveJob reaches completeArchiveJob.
-		holdPod := &corev1.Pod{Name: archiveHoldPodName(ws), Namespace: testNamespace}
+		holdPod := &corev1.Pod{Name: storagearchive.HoldPodName(ws), Namespace: testNamespace}
 		require.NoError(t, fc.Delete(context.Background(), holdPod))
 
 		r.Clock = testingclock.NewFakeClock(now.Add(2 * time.Hour))
@@ -305,7 +306,7 @@ func TestAsyncArchiveHoldPodDeletionOnBlockRWOWake(t *testing.T) {
 			require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
 
 			holdPod := &corev1.Pod{
-				Name:       archiveHoldPodName(ws),
+				Name:       storagearchive.HoldPodName(ws),
 				Namespace:  testNamespace,
 				Finalizers: []string{"test.example.com/hold"},
 			}
@@ -409,7 +410,7 @@ func TestReadyWarmWakeSkipsBlindArchiveCredsSecretDelete(t *testing.T) {
 				WithObjects(ws, homePVC).
 				WithInterceptorFuncs(interceptor.Funcs{
 					Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-						if _, ok := obj.(*corev1.Secret); ok && obj.GetName() == archiveCredsSecretName(ws) {
+						if _, ok := obj.(*corev1.Secret); ok && obj.GetName() == storagearchive.CredsSecretName(ws) {
 							secretDeletes++
 						}
 
@@ -471,15 +472,13 @@ func TestEnsureWorkspaceAccessSkipsRedundantSSAWhenUnchanged(t *testing.T) {
 		}).
 		Build()
 
-	r := &WorkspaceReconciler{Client: fc, APIReader: fc, Scheme: scheme}
-
 	// First call creates SA, Role, RoleBinding (3 SSA calls).
-	require.NoError(t, r.ensureWorkspaceAccess(context.Background(), testNamespace))
+	require.NoError(t, ensureWorkspaceAccess(context.Background(), fc, testNamespace))
 	assert.Equal(t, 3, applyCalls)
 
 	// Second call finds matching objects in cache and issues 0 SSA calls.
 	applyCalls = 0
 
-	require.NoError(t, r.ensureWorkspaceAccess(context.Background(), testNamespace))
+	require.NoError(t, ensureWorkspaceAccess(context.Background(), fc, testNamespace))
 	assert.Zero(t, applyCalls, "unchanged SA/Role/RoleBinding should not trigger SSA writes")
 }

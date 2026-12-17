@@ -23,8 +23,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	workspacescontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 )
 
 func TestBuildExplicitOverlayOnlyOverridesPassedFlags(t *testing.T) {
@@ -38,7 +38,7 @@ func TestBuildExplicitOverlayOnlyOverridesPassedFlags(t *testing.T) {
 	err := fs.Parse([]string{"--rc-kube-image=registry.example.com/rc/rc-kube:explicit"})
 	require.NoError(t, err)
 
-	overlay, err := BuildExplicitOverlay(fs, opts, workspacescontroller.StorageArchiveConfig{})
+	overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
 	require.NoError(t, err)
 
 	assert.Equal(t, "registry.example.com/rc/rc-kube:explicit", overlay.Runtime.RCKubeImage)
@@ -64,7 +64,7 @@ func TestNeedyOverlay(t *testing.T) {
 	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	opts.AddFlags(fs)
 	require.NoError(t, fs.Parse([]string{"--needy-daemon-kvm=true", "--needy-kvm-group=104", "--needy-image=registry.example.com/needy:explicit", "--needy-controller-namespace=manager-system"}))
-	overlay, err := BuildExplicitOverlay(fs, opts, workspacescontroller.StorageArchiveConfig{})
+	overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
 	require.NoError(t, err, "a KVM resource may come from the ConfigMap")
 	store, err := managerconfig.NewStore(overlay, []byte("needy:\n  image: registry.example.com/needy:configmap\n  kvmResource: example.com/kvm\n"), "1")
 	require.NoError(t, err)
@@ -78,4 +78,73 @@ func TestNeedyOverlay(t *testing.T) {
 
 	_, err = managerconfig.NewStore(overlay, nil, "2")
 	require.Error(t, err, "validate the effective configuration rather than flags alone")
+}
+
+// ROOT CAUSE:
+//
+// applyExplicitNeedy previously assigned dst.ControllerNamespace unconditionally
+// from built.ControllerNamespace, which defaulted to os.Getenv("POD_NAMESPACE").
+// Because BuildExplicitOverlay is applied on top of ConfigMap YAML, POD_NAMESPACE
+// silently overwrote an explicit needy.controllerNamespace in the ConfigMap.
+//
+// applyExplicitNeedy now only overlays ControllerNamespace when
+// --needy-controller-namespace is explicitly passed, and DefaultConfig uses
+// POD_NAMESPACE as the base default so ConfigMap values win over POD_NAMESPACE.
+func TestNeedyControllerNamespacePrecedence(t *testing.T) {
+	t.Setenv("POD_NAMESPACE", "pod-ns")
+
+	t.Run("ConfigMap wins over POD_NAMESPACE when flag is not passed", func(t *testing.T) { //nolint:paralleltest // parent uses t.Setenv
+		var opts Options
+
+		fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+		opts.AddFlags(fs)
+		require.NoError(t, fs.Parse(nil))
+
+		overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
+		require.NoError(t, err)
+		assert.Empty(t, overlay.Needy.ControllerNamespace)
+
+		store, err := managerconfig.NewStore(
+			overlay,
+			[]byte("needy:\n  controllerNamespace: cm-ns\n"),
+			"rv-1",
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "cm-ns", store.Current().Config.Needy.ControllerNamespace)
+	})
+
+	t.Run("POD_NAMESPACE is used as base default when ConfigMap and flag omit controllerNamespace", func(t *testing.T) { //nolint:paralleltest // parent uses t.Setenv
+		var opts Options
+
+		fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+		opts.AddFlags(fs)
+		require.NoError(t, fs.Parse(nil))
+
+		overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
+		require.NoError(t, err)
+
+		store, err := managerconfig.NewStore(overlay, nil, "rv-1")
+		require.NoError(t, err)
+		assert.Equal(t, "pod-ns", store.Current().Config.Needy.ControllerNamespace)
+	})
+
+	t.Run("explicit CLI flag overrides both POD_NAMESPACE and ConfigMap", func(t *testing.T) { //nolint:paralleltest // parent uses t.Setenv
+		var opts Options
+
+		fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+		opts.AddFlags(fs)
+		require.NoError(t, fs.Parse([]string{"--needy-controller-namespace=flag-ns"}))
+
+		overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
+		require.NoError(t, err)
+		assert.Equal(t, "flag-ns", overlay.Needy.ControllerNamespace)
+
+		store, err := managerconfig.NewStore(
+			overlay,
+			[]byte("needy:\n  controllerNamespace: cm-ns\n"),
+			"rv-1",
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "flag-ns", store.Current().Config.Needy.ControllerNamespace)
+	})
 }

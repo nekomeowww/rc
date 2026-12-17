@@ -57,7 +57,6 @@ func (r *WorkspaceReconciler) moveToDesiredImage(ctx context.Context, workspace 
 	}
 
 	logf.FromContext(ctx).Info("Changed Workspace runtime image", "previous", previous, "image", resolved.desiredImage)
-	workspace.Status.RuntimeImage = resolved.desiredImage
 	resolved.image = resolved.desiredImage
 
 	return nil

@@ -1,0 +1,16 @@
+name = "no-context-business-smuggling"
+builtInAgent = "basic-structured"
+instruction = """
+Principle:
+`context.Context` carries cancellation, deadlines, tracing, logging, and request-scoped transport metadata—never business configuration, domain objects, resolved snapshots, client handles, or controller state. Smuggling business dependencies through `context.WithValue` hides them from function signatures, disables compile-time verification, and produces subtle nil/default fallback bugs when helpers are reused across callers or tests.
+
+Report a finding when the reviewed file contains one of these defects:
+- Storing business configuration, domain models, resolved specs/snapshots, feature flags, or service/client handles in `context.Context` via `context.WithValue` (typically paired with a private context key type and a `fromContext` helper).
+- Reading business configuration or domain state out of `ctx.Value(...)` instead of receiving it as an explicit typed parameter or struct field.
+
+Anchor the finding on the context key definition or the `context.WithValue` / `ctx.Value` call. Name the hidden dependency and state that it should be passed as an explicit typed parameter (such as an immutable config snapshot), without writing full code.
+
+Do not report:
+- Standard observability, transport, or request-identity metadata: loggers (`logf.IntoContext`/`FromContext`), OpenTelemetry spans/baggage, request/trace IDs, authentication principals, or HTTP/gRPC metadata.
+- Generated code and tests.
+"""

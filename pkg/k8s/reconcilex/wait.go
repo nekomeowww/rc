@@ -76,3 +76,15 @@ func (k *Kube) AwaitDeleted(ctx context.Context, key client.ObjectKey, obj clien
 
 	return RequeueAfter(after)
 }
+
+// AwaitDeletedOne ensures the object of type T at key is deleted and returns
+// nil only once it is no longer found. While deletion is in flight it returns
+// RequeueAfter(after).
+func (k *Kube) AwaitDeletedOne[T client.Object](
+	ctx context.Context,
+	key client.ObjectKey,
+	after time.Duration,
+	opts ...client.DeleteOption,
+) error {
+	return k.AwaitDeleted(ctx, key, newObject[T](), after, opts...)
+}

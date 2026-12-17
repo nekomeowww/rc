@@ -42,7 +42,11 @@ func dataPlaneTokenSecretName(workspaceName string) string {
 
 // reconcileDataPlane prepares the access token Secret and SPIFFE/SPIRE Pod
 // wiring for a Workspace with spec.dataPlane.enabled == true.
-func (r *WorkspaceReconciler) reconcileDataPlane(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (
+func (r *WorkspaceReconciler) reconcileDataPlane(
+	ctx context.Context,
+	workspace *workspacesv1alpha1.Workspace,
+	cfg reconciledManagerConfig,
+) (
 	*rcplatform.WorkspaceDataPlanePodConfig,
 	*workspacesv1alpha1.WorkspaceDataPlaneStatus,
 	string,
@@ -52,8 +56,6 @@ func (r *WorkspaceReconciler) reconcileDataPlane(ctx context.Context, workspace 
 	if workspace.Spec.DataPlane == nil || !workspace.Spec.DataPlane.Enabled {
 		return nil, nil, "", "", nil
 	}
-
-	cfg := r.managerConfig(ctx)
 
 	gatewayID := strings.TrimSpace(cfg.dataPlaneGatewaySPIFFEID)
 	if gatewayID == "" {
@@ -89,12 +91,12 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 		secret := &corev1.Secret{}
 
 		err := r.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: ref.Name}, secret)
-		if apierrors.IsNotFound(err) {
-			return "", workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
-				fmt.Sprintf("Data Plane access token Secret %s not found", ref.Name), nil
-		}
-
 		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return "", workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
+					fmt.Sprintf("Data Plane access token Secret %s not found", ref.Name), nil
+			}
+
 			return "", "", "", fmt.Errorf("get: %w", err)
 		}
 
@@ -121,16 +123,16 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 	existing := &corev1.Secret{}
 
 	getErr := r.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: secretName}, existing)
-	if getErr == nil {
-		if len(existing.Data[gateway.DefaultAccessTokenSecretKey]) >= minDataPlaneAccessTokenSize {
-			return secretName, "", "", nil
-		}
-	} else if !apierrors.IsNotFound(getErr) {
-		if getErr != nil {
+
+	notFound := false
+	if getErr != nil {
+		if !apierrors.IsNotFound(getErr) {
 			return "", "", "", fmt.Errorf("get: %w", getErr)
 		}
 
-		return "", "", "", nil
+		notFound = true
+	} else if len(existing.Data[gateway.DefaultAccessTokenSecretKey]) >= minDataPlaneAccessTokenSize {
+		return secretName, "", "", nil
 	}
 
 	rawToken := xo.RandomHashString(minDataPlaneAccessTokenSize)
@@ -149,7 +151,7 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 		return "", "", "", fmt.Errorf("set controller reference: %w", err)
 	}
 
-	if apierrors.IsNotFound(getErr) {
+	if notFound {
 		createErr := r.Create(ctx, secret)
 		if createErr != nil && !apierrors.IsAlreadyExists(createErr) {
 			return "", "", "", fmt.Errorf("create: %w", createErr)

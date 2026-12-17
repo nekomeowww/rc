@@ -25,8 +25,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	workspacescontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 )
 
 // ConfigOptions configures the in-cluster ConfigMap watched for hot-reloaded
@@ -53,7 +53,7 @@ func (o *ConfigOptions) AddFlags(fs *pflag.FlagSet) {
 func BuildExplicitOverlay(
 	fs *pflag.FlagSet,
 	opts Options,
-	archiveEnv workspacescontroller.StorageArchiveConfig,
+	archiveEnv storagearchive.Config,
 ) (managerconfig.ManagerConfig, error) {
 	explicit := map[string]bool{}
 
@@ -203,8 +203,9 @@ func applyExplicitNeedy(explicit map[string]bool, opts NeedyOptions, dst *manage
 	if explicit["needy-kvm-group"] {
 		dst.KVMGroup = new(built.KVMGroup)
 	}
-	// This local identity defaults to POD_NAMESPACE even without an explicit flag.
-	dst.ControllerNamespace = built.ControllerNamespace
+	if explicit["needy-controller-namespace"] {
+		dst.ControllerNamespace = built.ControllerNamespace
+	}
 	if explicit["needy-image"] {
 		dst.Image = built.Image
 	}
@@ -240,7 +241,7 @@ func applyExplicitNeedy(explicit map[string]bool, opts NeedyOptions, dst *manage
 	return nil
 }
 
-func applyExplicitArchiveEnv(envCfg workspacescontroller.StorageArchiveConfig, dst *managerconfig.StorageArchiveConfig) {
+func applyExplicitArchiveEnv(envCfg storagearchive.Config, dst *managerconfig.StorageArchiveConfig) {
 	if _, ok := os.LookupEnv("RC_ARCHIVE_CLUSTER_NAME"); ok {
 		dst.ClusterName = envCfg.ClusterName
 	}
@@ -314,7 +315,7 @@ func applyExplicitArchiveEnv(envCfg workspacescontroller.StorageArchiveConfig, d
 	}
 }
 
-func kopiaEnvResourceRequirements(envCfg workspacescontroller.StorageArchiveConfig) *corev1.ResourceRequirements {
+func kopiaEnvResourceRequirements(envCfg storagearchive.Config) *corev1.ResourceRequirements {
 	requests := resourceListFromCPUAndMemory(envCfg.KopiaCPURequest, envCfg.KopiaMemoryRequest)
 	limits := resourceListFromCPUAndMemory(envCfg.KopiaCPULimit, envCfg.KopiaMemoryLimit)
 

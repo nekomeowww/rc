@@ -460,11 +460,25 @@ func (c ManagerConfig) applyStringRollout(
 // and returns the effective ManagerConfig (for computing per-Workspace
 // RuntimeConfigHash) together with the evaluated decisions and metric records.
 func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, ResolvedRollouts) {
+	wsDefaults, matchedDefaultRules := c.Defaults.ResolveWorkspace(ctx)
+
+	return c.ResolveForWorkspaceWithDefaults(ctx, wsDefaults, matchedDefaultRules)
+}
+
+// ResolveForWorkspaceWithDefaults evaluates all configured rollouts using
+// pre-resolved WorkspaceDefaults and matched default rule names. Callers that
+// compute effective RuntimeClass or Docker settings from post-defaults values
+// resolve Defaults first against base target metadata, then pass the enriched
+// EvalContext here so rollouts match post-defaults attributes.
+func (c ManagerConfig) ResolveForWorkspaceWithDefaults(
+	ctx EvalContext,
+	wsDefaults WorkspaceDefaults,
+	matchedDefaultRules []string,
+) (ManagerConfig, ResolvedRollouts) {
 	effective := cloneConfig(c)
 
 	var rec rolloutRecorder
 
-	wsDefaults, matchedDefaultRules := c.Defaults.ResolveWorkspace(ctx)
 	// Normalize effective.Defaults to this Workspace's resolved defaults so
 	// RuntimeConfigHash does not flip unrelated Workspaces Outdated when
 	// defaults.env or non-matching defaults.rules change.
@@ -858,7 +872,9 @@ func mergeRollouts(dst *RolloutsConfig, src RolloutsConfig) {
 	}
 }
 
-func matchesAnyGlob(patterns []string, value string) bool {
+// MatchesAnyGlob reports whether value matches any path.Match glob in patterns.
+// An empty pattern list matches all values.
+func MatchesAnyGlob(value string, patterns []string) bool {
 	if len(patterns) == 0 {
 		return true
 	}

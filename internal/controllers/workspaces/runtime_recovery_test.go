@@ -42,6 +42,7 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // ROOT CAUSE: a terminal owned runtime is never Ready, but the original
@@ -159,7 +160,10 @@ func TestWorkspaceExecTerminalPodBecomesLost(t *testing.T) {
 			require.Empty(t, processRuntime.startedRequest.ID)
 			require.Nil(t, process.Status.ExitCode, "runtime exit is not a known child exit")
 			// An RPC that completed after the loss observation cannot resurrect it.
-			require.NoError(t, reconciler.applyRuntimeState(ctx, request.NamespacedName, &resolvedProcessTarget{}, processruntime.State{Phase: testRuntimeRunningPhase}))
+			scope, scopeErr := reconcilex.NewScope(process.DeepCopy(), reconciler.kube())
+			require.NoError(t, scopeErr)
+			require.NoError(t, applyRuntimeState(ctx, scope, &resolvedProcessTarget{}, processruntime.State{Phase: testRuntimeRunningPhase}))
+			require.NoError(t, scope.Flush(ctx))
 			require.NoError(t, kubeClient.Get(ctx, request.NamespacedName, process))
 			require.Equal(t, workspacesv1alpha1.WorkspaceExecPhaseLost, process.Status.Phase)
 		})
@@ -194,7 +198,7 @@ func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
 		},
 	}
 	home := &corev1.PersistentVolumeClaim{
-		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: boolPointer(true)}},
+		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
@@ -290,7 +294,7 @@ func TestRuntimeRecoveryWaitsForMountCleanupAndPodDeletion(t *testing.T) {
 	helper, err := hotMountHelperPod(fixture.workspace, fixture.pod, hotWorktreeMount{name: recoveryMountName, worktree: "old-worktree", path: recoveryMountName, claimName: "old-pvc"}, testRunnerImage)
 	require.NoError(t, err)
 
-	helper.OwnerReferences = []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: boolPointer(true)}}
+	helper.OwnerReferences = []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: new(true)}}
 	helper.Status.Phase = corev1.PodFailed
 	require.NoError(t, fixture.client.Create(fixture.ctx, helper))
 	fixture.reconcile(t)
@@ -336,7 +340,7 @@ func TestAbsentRuntimeKeepsWriterUntilOrphanMountIsGone(t *testing.T) {
 	helper := &corev1.Pod{
 		Name: "orphan-helper", Namespace: fixture.workspace.Namespace,
 		Labels:          map[string]string{workspaceManagedByLabel: fixture.workspace.Name, hotMountHelperLabel: hotMountLabelValue},
-		OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: boolPointer(true)}},
+		OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: new(true)}},
 		Finalizers:      []string{"test/hold-mount"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	require.NoError(t, fixture.client.Create(fixture.ctx, helper))
 	require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
@@ -387,7 +391,7 @@ func TestRuntimeReplacementReadsMountAbsenceFromAPI(t *testing.T) {
 	helper := &corev1.Pod{
 		Name: "lagging-helper", Namespace: fixture.workspace.Namespace,
 		Labels:          map[string]string{workspaceManagedByLabel: fixture.workspace.Name, hotMountHelperLabel: hotMountLabelValue},
-		OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: boolPointer(true)}},
+		OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: new(true)}},
 		Finalizers:      []string{"test/mounted"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	require.NoError(t, fixture.client.Create(fixture.ctx, helper))
 	require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
@@ -518,8 +522,8 @@ func TestWorkspaceExecDoesNotStartWhenClaimedRuntimeTerminates(t *testing.T) {
 	}
 	require.NoError(t, fixture.client.Create(fixture.ctx, process))
 	claimClient := interceptor.NewClient(fixture.client, interceptor.Funcs{
-		SubResourceUpdate: func(ctx context.Context, c client.Client, subresource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-			err := c.SubResource(subresource).Update(ctx, obj, opts...)
+		SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			err := c.SubResource(subresource).Patch(ctx, obj, patch, opts...)
 			if err != nil {
 				return err
 			}

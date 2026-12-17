@@ -280,7 +280,7 @@ func TestEnvironmentRejectsForeignDraftBeforeMountOrCommit(t *testing.T) {
 		Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{ObservedGeneration: 1, CurrentRevision: 1, CurrentImage: testRuntimeImage, CurrentVolumeClaimName: "current", DraftVolumeClaimName: "foreign", Conditions: []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceEnvironmentConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}},
 	}
 	draft := environmentVolumeClaim(environment, "foreign", "current")
-	draft.OwnerReferences = []metav1.OwnerReference{{Kind: "WorkspaceEnvironment", Name: environment.Name, UID: "previous-incarnation", Controller: boolPointer(true)}}
+	draft.OwnerReferences = []metav1.OwnerReference{{Kind: "WorkspaceEnvironment", Name: environment.Name, UID: "previous-incarnation", Controller: new(true)}}
 	draft.Status.Phase = corev1.ClaimBound
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment).WithObjects(environment, draft).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 	// Matching clone metadata used to be enough to mount another owner's draft.

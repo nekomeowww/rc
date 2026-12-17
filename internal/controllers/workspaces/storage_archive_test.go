@@ -3,10 +3,6 @@ package workspaces
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
-	goruntime "runtime"
 	"testing"
 	"time"
 
@@ -34,6 +30,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 )
 
 const (
@@ -50,10 +47,10 @@ type fakeStorageArchiveClient struct {
 	mintedPrefixes  []string
 	mintedDurations []time.Duration
 	deletedPrefixes []string
-	mintFunc        func(prefix string, call int) (*ArchiveCredentials, error)
+	mintFunc        func(prefix string, call int) (*storagearchive.Credentials, error)
 }
 
-func (f *fakeStorageArchiveClient) MintScopedCredentials(_ context.Context, _, _, prefix string, sessionDuration time.Duration) (*ArchiveCredentials, error) {
+func (f *fakeStorageArchiveClient) MintScopedCredentials(_ context.Context, _, _, prefix string, sessionDuration time.Duration) (*storagearchive.Credentials, error) {
 	f.mintedPrefixes = append(f.mintedPrefixes, prefix)
 	f.mintedDurations = append(f.mintedDurations, sessionDuration)
 
@@ -61,7 +58,7 @@ func (f *fakeStorageArchiveClient) MintScopedCredentials(_ context.Context, _, _
 		return f.mintFunc(prefix, len(f.mintedPrefixes))
 	}
 
-	return &ArchiveCredentials{
+	return &storagearchive.Credentials{
 		AccessKeyID:     "ASIATESTACCESSKEY",
 		SecretAccessKey: "test-secret-key",
 		SessionToken:    "test-session-token",
@@ -139,7 +136,7 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 				Kind:       testArchiveKind,
 				Name:       workspace.Name,
 				UID:        workspace.UID,
-				Controller: boolPointer(true),
+				Controller: new(true),
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -168,7 +165,7 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 		Scheme:      scheme,
 		RunnerImage: testRunnerImage,
 		Clock:       clk,
-		StorageArchive: StorageArchiveConfig{
+		StorageArchive: storagearchive.Config{
 			ClusterName:        testArchiveCluster,
 			DefaultBucket:      "example-workspace-archives",
 			DefaultRegion:      "us-east-2",
@@ -185,8 +182,8 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 		assert.Greater(t, res.RequeueAfter, time.Duration(0), "requeues until archiveAfterSuspended elapses")
 
 		holdPod := new(corev1.Pod)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveHoldPodName(workspace)}, holdPod))
-		assert.Equal(t, "true", holdPod.Annotations[karpenterDoNotDisruptKey])
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.HoldPodName(workspace)}, holdPod))
+		assert.Equal(t, "true", holdPod.Annotations[storagearchive.KarpenterDoNotDisruptKey])
 
 		require.NoError(t, kubeClient.Get(ctx, key, workspace))
 		require.NotNil(t, workspace.Status.StorageArchive)
@@ -204,16 +201,16 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 
-		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveHoldPodName(workspace)}, new(corev1.Pod))
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.HoldPodName(workspace)}, new(corev1.Pod))
 		assert.True(t, apierrors.IsNotFound(err), "warm-suspend hold Pod must be deleted before running archive Job")
 
 		job := new(batchv1.Job)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveJobName(workspace)}, job))
-		assert.Equal(t, "true", job.Spec.Template.Annotations[karpenterDoNotDisruptKey])
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.PushJobName(workspace)}, job))
+		assert.Equal(t, "true", job.Spec.Template.Annotations[storagearchive.KarpenterDoNotDisruptKey])
 		assert.Contains(t, archiveClient.mintedPrefixes, testArchiveCluster+"/"+testNamespace+"/"+workspace.Name)
 
 		secret := new(corev1.Secret)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}, secret))
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.CredsSecretName(workspace)}, secret))
 
 		// Mark Archive Job succeeded -> controller deletes Secret, Job, and local PVC.
 		job.Status.Succeeded = 1
@@ -226,7 +223,7 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: homePVC.Name}, new(corev1.PersistentVolumeClaim))
 		assert.True(t, apierrors.IsNotFound(err), "local PVC is deleted after verified S3 archive")
 
-		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}, new(corev1.Secret))
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.CredsSecretName(workspace)}, new(corev1.Secret))
 		assert.True(t, apierrors.IsNotFound(err), "temporary STS Secret is deleted after archive")
 
 		require.NoError(t, kubeClient.Get(ctx, key, workspace))
@@ -255,14 +252,14 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 		pod := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(ctx, key, pod))
 		require.NotEmpty(t, pod.Spec.InitContainers)
-		assert.Equal(t, archiveRestoreInitName, pod.Spec.InitContainers[0].Name)
+		assert.Equal(t, storagearchive.RestoreInitName, pod.Spec.InitContainers[0].Name)
 		assert.NotEmpty(t, pod.Spec.InitContainers[0].EnvFrom, "restore initContainer mounts temporary STS Secret")
 		require.NotEmpty(t, pod.Spec.Containers, "runtime Pod must have at least one main container")
 
 		for _, c := range pod.Spec.Containers {
 			for _, ef := range c.EnvFrom {
 				if ef.SecretRef != nil {
-					assert.NotEqual(t, archiveCredsSecretName(workspace), ef.SecretRef.Name, "main container must never see archive STS credentials")
+					assert.NotEqual(t, storagearchive.CredsSecretName(workspace), ef.SecretRef.Name, "main container must never see archive STS credentials")
 				}
 			}
 		}
@@ -327,7 +324,7 @@ func TestWorkspaceStorageArchiveRejectsEmptyRepoPasswordSecret(t *testing.T) {
 				Kind:       testArchiveKind,
 				Name:       workspace.Name,
 				UID:        workspace.UID,
-				Controller: boolPointer(true),
+				Controller: new(true),
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -354,7 +351,7 @@ func TestWorkspaceStorageArchiveRejectsEmptyRepoPasswordSecret(t *testing.T) {
 		APIReader: kubeClient,
 		Scheme:    scheme,
 		Clock:     clk,
-		StorageArchive: StorageArchiveConfig{
+		StorageArchive: storagearchive.Config{
 			ClusterName:        testArchiveCluster,
 			DefaultBucket:      testArchiveBucket,
 			DefaultRegion:      testArchiveRegion,
@@ -371,7 +368,7 @@ func TestWorkspaceStorageArchiveRejectsEmptyRepoPasswordSecret(t *testing.T) {
 	require.NotNil(t, workspace.Status.StorageArchive)
 	assert.Contains(t, workspace.Status.StorageArchive.LastError, "RC_ARCHIVE_REPO_PASSWORD_SECRET")
 
-	err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}, new(corev1.Secret))
+	err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.CredsSecretName(workspace)}, new(corev1.Secret))
 	assert.True(t, apierrors.IsNotFound(err), "must not create credentials Secret when repo password secret is empty")
 	assert.Empty(t, archiveClient.mintedPrefixes)
 }
@@ -423,7 +420,7 @@ func TestWorkspaceStorageArchiveWakeCancelsInFlightJob(t *testing.T) {
 				Kind:       testArchiveKind,
 				Name:       workspace.Name,
 				UID:        workspace.UID,
-				Controller: boolPointer(true),
+				Controller: new(true),
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -438,7 +435,7 @@ func TestWorkspaceStorageArchiveWakeCancelsInFlightJob(t *testing.T) {
 	}
 
 	inFlightJob := &batchv1.Job{
-		Name:      archiveJobName(workspace),
+		Name:      storagearchive.PushJobName(workspace),
 		Namespace: testNamespace,
 		Status: batchv1.JobStatus{
 			Succeeded: 1,
@@ -446,7 +443,7 @@ func TestWorkspaceStorageArchiveWakeCancelsInFlightJob(t *testing.T) {
 	}
 
 	credsSecret := &corev1.Secret{
-		Name:      archiveCredsSecretName(workspace),
+		Name:      storagearchive.CredsSecretName(workspace),
 		Namespace: testNamespace,
 	}
 
@@ -462,7 +459,7 @@ func TestWorkspaceStorageArchiveWakeCancelsInFlightJob(t *testing.T) {
 		APIReader: kubeClient,
 		Scheme:    scheme,
 		Clock:     clk,
-		StorageArchive: StorageArchiveConfig{
+		StorageArchive: storagearchive.Config{
 			ClusterName:        testArchiveCluster,
 			DefaultBucket:      testArchiveBucket,
 			DefaultRegion:      testArchiveRegion,
@@ -503,21 +500,21 @@ func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
 		Name:      "env-ws",
 		Namespace: testNamespace,
 	}
-	cfg := StorageArchiveConfig{
+	cfg := storagearchive.Config{
 		Endpoint:   "http://s3.example.com:9000/",
 		KopiaImage: "kopia/kopia:0.22.3",
 	}
 
-	target := archiveTarget{
-		bucket:   "my-bucket",
-		region:   testArchiveRegion,
-		prefix:   "cluster/ns/env-ws",
-		endpoint: "http://s3.example.com:9000/",
+	target := storagearchive.Target{
+		Bucket:   "my-bucket",
+		Region:   testArchiveRegion,
+		Prefix:   "cluster/ns/env-ws",
+		Endpoint: "http://s3.example.com:9000/",
 	}
 
-	job := buildArchivePushJob(workspace, "workspace-env-ws-home", false, "rc-kube:latest", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
+	job := storagearchive.BuildPushJob(workspace, "workspace-env-ws-home", false, "rc-kube:latest", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
 	require.NotNil(t, job.Spec.ActiveDeadlineSeconds)
-	assert.Equal(t, archiveJobActiveDeadlineSeconds, *job.Spec.ActiveDeadlineSeconds)
+	assert.Equal(t, storagearchive.JobActiveDeadlineSeconds, *job.Spec.ActiveDeadlineSeconds)
 
 	c := job.Spec.Template.Spec.Containers[0]
 	envMap := make(map[string]string, len(c.Env))
@@ -533,13 +530,13 @@ func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
 	assert.Equal(t, "true", envMap["ARCHIVE_DISABLE_TLS"])
 
 	restoreTarget := target
-	restoreTarget.snapshotID = "snap-abc123"
+	restoreTarget.SnapshotID = "snap-abc123"
 
 	pod := &corev1.Pod{}
-	injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
-		target:     restoreTarget,
-		secretName: archiveCredsSecretName(workspace),
-		kopiaImage: "kopia/kopia:0.22.3",
+	storagearchive.InjectRestoreInitContainer(pod, &storagearchive.RestorePlan{
+		Target:     restoreTarget,
+		SecretName: storagearchive.CredsSecretName(workspace),
+		KopiaImage: "kopia/kopia:0.22.3",
 	})
 	require.Len(t, pod.Spec.InitContainers, 1)
 
@@ -560,13 +557,13 @@ func TestArchiveHelperPodsKeepPVCRWAndMountRO(t *testing.T) {
 		Namespace: testNamespace,
 	}
 	homeClaim := "workspace-ro-test-ws-home"
-	cfg := StorageArchiveConfig{}
+	cfg := storagearchive.Config{}
 	placement := effectiveArchivePlacement(workspace, DockerConfig{})
 
 	t.Run("ArchiveHoldPod", func(t *testing.T) {
 		t.Parallel()
 
-		hold := buildArchiveHoldPod(workspace, homeClaim, false, cfg, placement)
+		hold := storagearchive.BuildHoldPod(workspace, homeClaim, false, cfg, placement)
 		require.Len(t, hold.Spec.Volumes, 1)
 		require.NotNil(t, hold.Spec.Volumes[0].PersistentVolumeClaim)
 		assert.Equal(t, homeClaim, hold.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
@@ -580,13 +577,13 @@ func TestArchiveHelperPodsKeepPVCRWAndMountRO(t *testing.T) {
 	t.Run("ArchivePushJob", func(t *testing.T) {
 		t.Parallel()
 
-		target := archiveTarget{
-			bucket: "my-bucket",
-			region: testArchiveRegion,
-			prefix: "cluster/ns/ro-test-ws",
+		target := storagearchive.Target{
+			Bucket: "my-bucket",
+			Region: testArchiveRegion,
+			Prefix: "cluster/ns/ro-test-ws",
 		}
 
-		job := buildArchivePushJob(workspace, homeClaim, false, "rc-kube:latest", cfg, target, placement)
+		job := storagearchive.BuildPushJob(workspace, homeClaim, false, "rc-kube:latest", cfg, target, placement)
 		podSpec := job.Spec.Template.Spec
 		require.Len(t, podSpec.Volumes, 2)
 		require.NotNil(t, podSpec.Volumes[0].PersistentVolumeClaim)
@@ -598,7 +595,7 @@ func TestArchiveHelperPodsKeepPVCRWAndMountRO(t *testing.T) {
 		require.Len(t, podSpec.Containers, 1)
 		require.Len(t, podSpec.Containers[0].VolumeMounts, 2)
 		assert.True(t, podSpec.Containers[0].VolumeMounts[0].ReadOnly, "container VolumeMount must stay RO")
-		assert.Equal(t, archiveKopiaTmpMountPath, podSpec.Containers[0].VolumeMounts[1].MountPath)
+		assert.Equal(t, storagearchive.KopiaTmpMountPath, podSpec.Containers[0].VolumeMounts[1].MountPath)
 	})
 }
 
@@ -653,7 +650,7 @@ func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
 					Kind:       testArchiveKind,
 					Name:       workspace.Name,
 					UID:        workspace.UID,
-					Controller: boolPointer(true),
+					Controller: new(true),
 				},
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
@@ -680,7 +677,7 @@ func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
 			APIReader: kubeClient,
 			Scheme:    scheme,
 			Clock:     clk,
-			StorageArchive: StorageArchiveConfig{
+			StorageArchive: storagearchive.Config{
 				ClusterName:        testArchiveCluster,
 				DefaultBucket:      "unbound-archives-bucket",
 				DefaultRegion:      testArchiveRegion,
@@ -692,10 +689,10 @@ func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.NoError(t, err)
 
-		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveHoldPodName(workspace)}, new(corev1.Pod))
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.HoldPodName(workspace)}, new(corev1.Pod))
 		assert.True(t, apierrors.IsNotFound(err), "must not create archive-hold Pod for unbound Pending PVC")
 
-		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveJobName(workspace)}, new(batchv1.Job))
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.PushJobName(workspace)}, new(batchv1.Job))
 		assert.True(t, apierrors.IsNotFound(err), "must not create archive-push Job for unbound Pending PVC")
 
 		pvc := new(corev1.PersistentVolumeClaim)
@@ -745,7 +742,7 @@ func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
 					Kind:       testArchiveKind,
 					Name:       workspace.Name,
 					UID:        workspace.UID,
-					Controller: boolPointer(true),
+					Controller: new(true),
 				},
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
@@ -772,7 +769,7 @@ func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
 			APIReader: kubeClient,
 			Scheme:    scheme,
 			Clock:     clk,
-			StorageArchive: StorageArchiveConfig{
+			StorageArchive: storagearchive.Config{
 				ClusterName:        testArchiveCluster,
 				DefaultBucket:      "unbound-archives-bucket",
 				DefaultRegion:      testArchiveRegion,
@@ -784,7 +781,7 @@ func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.NoError(t, err)
 
-		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveHoldPodName(workspace)}, new(corev1.Pod))
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.HoldPodName(workspace)}, new(corev1.Pod))
 		assert.True(t, apierrors.IsNotFound(err), "must not create archive-hold Pod for unbound Pending PVC")
 
 		err = kubeClient.Get(ctx, client.ObjectKeyFromObject(homePVC), new(corev1.PersistentVolumeClaim))
@@ -874,7 +871,7 @@ func TestStorageArchiveSuspend(t *testing.T) {
 					Kind:       testArchiveKind,
 					Name:       workspace.Name,
 					UID:        workspace.UID,
-					Controller: boolPointer(true),
+					Controller: new(true),
 				},
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
@@ -891,7 +888,7 @@ func TestStorageArchiveSuspend(t *testing.T) {
 		}
 
 		credsSecret := &corev1.Secret{
-			Name:      archiveCredsSecretName(workspace),
+			Name:      storagearchive.CredsSecretName(workspace),
 			Namespace: testNamespace,
 		}
 
@@ -908,7 +905,7 @@ func TestStorageArchiveSuspend(t *testing.T) {
 			APIReader: kubeClient,
 			Scheme:    scheme,
 			Clock:     clk,
-			StorageArchive: StorageArchiveConfig{
+			StorageArchive: storagearchive.Config{
 				ClusterName:        testArchiveCluster,
 				DefaultBucket:      "restoring-archives-bucket",
 				DefaultRegion:      testArchiveRegion,
@@ -920,10 +917,10 @@ func TestStorageArchiveSuspend(t *testing.T) {
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.NoError(t, err)
 
-		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveHoldPodName(workspace)}, new(corev1.Pod))
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.HoldPodName(workspace)}, new(corev1.Pod))
 		assert.True(t, apierrors.IsNotFound(err), "must not create archive-hold Pod when suspending a Restoring Workspace")
 
-		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveJobName(workspace)}, new(batchv1.Job))
+		err = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.PushJobName(workspace)}, new(batchv1.Job))
 		assert.True(t, apierrors.IsNotFound(err), "must not create archive-push Job when suspending a Restoring Workspace")
 
 		err = kubeClient.Get(ctx, client.ObjectKeyFromObject(credsSecret), new(corev1.Secret))
@@ -988,7 +985,7 @@ func TestStorageArchiveSuspend(t *testing.T) {
 		}
 
 		credsSecret := &corev1.Secret{
-			Name:      archiveCredsSecretName(workspace),
+			Name:      storagearchive.CredsSecretName(workspace),
 			Namespace: testNamespace,
 		}
 
@@ -1004,7 +1001,7 @@ func TestStorageArchiveSuspend(t *testing.T) {
 			APIReader: kubeClient,
 			Scheme:    scheme,
 			Clock:     clk,
-			StorageArchive: StorageArchiveConfig{
+			StorageArchive: storagearchive.Config{
 				ClusterName:        testArchiveCluster,
 				DefaultBucket:      "restoring-archives-bucket",
 				DefaultRegion:      testArchiveRegion,
@@ -1053,99 +1050,19 @@ func TestStorageArchiveSuspend(t *testing.T) {
 			},
 		}
 
-		cfg := StorageArchiveConfig{
+		cfg := storagearchive.Config{
 			ClusterName:   testArchiveCluster,
 			DefaultBucket: "test-bucket",
 			DefaultRegion: testArchiveRegion,
 		}
-		target := cfg.resolveTarget(workspace)
-		job := buildArchivePushJob(workspace, "workspace-cordon-archive-ws-home", false, "rc-kube:latest", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
+		target := cfg.ResolveTarget(workspace)
+		job := storagearchive.BuildPushJob(workspace, "workspace-cordon-archive-ws-home", false, "rc-kube:latest", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
 
 		assert.Contains(t, job.Spec.Template.Spec.Tolerations, corev1.Toleration{
 			Key:      corev1.TaintNodeUnschedulable,
 			Operator: corev1.TolerationOpExists,
 			Effect:   corev1.TaintEffectNoSchedule,
 		})
-	})
-}
-
-func TestArchivePushScript(t *testing.T) {
-	t.Parallel()
-
-	assert.Contains(t, kopiaPushScript, "--keep-latest=5")
-
-	if goruntime.GOOS == "windows" {
-		t.Skip("POSIX /bin/sh archive script runs in Linux containers only")
-	}
-
-	runPushScript := func(t *testing.T, homeDir string, existingSnapshotsJSON string) (string, string, error) {
-		t.Helper()
-
-		binDir := t.TempDir()
-		logFile := filepath.Join(binDir, "kopia.log")
-		stubPath := filepath.Join(binDir, "kopia")
-		stubScript := `#!/bin/sh
-printf '%s\n' "$*" >> "` + logFile + `"
-if [ "$1" = "snapshot" ] && [ "$2" = "list" ]; then
-  printf '%s\n' '` + existingSnapshotsJSON + `'
-  exit 0
-fi
-if [ "$1" = "snapshot" ] && [ "$2" = "create" ]; then
-  printf '{}\n'
-  exit 0
-fi
-exit 0
-`
-		require.NoError(t, os.WriteFile(stubPath, []byte(stubScript), 0o755))
-
-		cmd := exec.Command("/bin/sh", "-c", archivePushCommand())
-		cmd.Env = []string{
-			"PATH=" + binDir + ":" + os.Getenv("PATH"),
-			"ARCHIVE_BUCKET=test-bucket",
-			"ARCHIVE_REGION=us-east-2",
-			"ARCHIVE_PREFIX=cluster/ns/ws/",
-			"ARCHIVE_HOME_DIR=" + homeDir,
-		}
-
-		out, err := cmd.CombinedOutput()
-		logBytes, _ := os.ReadFile(logFile)
-
-		return string(out), string(logBytes), err
-	}
-
-	t.Run("refuses to archive empty home over existing snapshot", func(t *testing.T) {
-		t.Parallel()
-
-		homeDir := t.TempDir()
-		require.NoError(t, os.Mkdir(filepath.Join(homeDir, "lost+found"), 0o755))
-
-		out, kopiaLog, err := runPushScript(t, homeDir, `[{"id":"snap-existing-1"}]`)
-		require.Error(t, err)
-		assert.Contains(t, out, "refusing to archive empty")
-		assert.Contains(t, out, "snap-existing-1")
-		assert.NotContains(t, kopiaLog, "snapshot create")
-	})
-
-	t.Run("allows initial snapshot of empty home when repo has no snapshots", func(t *testing.T) {
-		t.Parallel()
-
-		homeDir := t.TempDir()
-		_, kopiaLog, err := runPushScript(t, homeDir, `[]`)
-		require.NoError(t, err)
-		assert.Contains(t, kopiaLog, "snapshot create")
-	})
-
-	t.Run("archives home containing dotfiles over existing snapshot", func(t *testing.T) {
-		t.Parallel()
-
-		homeDir := t.TempDir()
-		require.NoError(t, os.Mkdir(filepath.Join(homeDir, "lost+found"), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(homeDir, ".bashrc"), []byte("# bashrc\n"), 0o600))
-
-		_, kopiaLog, err := runPushScript(t, homeDir, `[{"id":"snap-existing-1"}]`)
-		require.NoError(t, err)
-		assert.Contains(t, kopiaLog, "snapshot create")
-		assert.NotContains(t, kopiaLog, "snapshot list")
 	})
 }
 
@@ -1157,32 +1074,32 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 		Namespace: testNamespace,
 	}
 	homeClaim := "workspace-block-ws-home"
-	cfg := StorageArchiveConfig{}
+	cfg := storagearchive.Config{}
 	placement := effectiveArchivePlacement(workspace, DockerConfig{})
-	target := archiveTarget{
-		bucket:     "block-bucket",
-		region:     testArchiveRegion,
-		prefix:     "cluster/ns/block-ws",
-		snapshotID: "snap-block-1",
+	target := storagearchive.Target{
+		Bucket:     "block-bucket",
+		Region:     testArchiveRegion,
+		Prefix:     "cluster/ns/block-ws",
+		SnapshotID: "snap-block-1",
 	}
 
-	expectedBlock := podvolume.BlockMount{Name: archiveHomeVolumeName, PVCVolumeName: archiveHomeVolumeName}
+	expectedBlock := podvolume.BlockMount{Name: storagearchive.HomeVolumeName, PVCVolumeName: storagearchive.HomeVolumeName}
 
 	t.Run("ArchiveHoldPodUsesBlockDevice", func(t *testing.T) {
 		t.Parallel()
 
-		hold := buildArchiveHoldPod(workspace, homeClaim, true, cfg, placement)
+		hold := storagearchive.BuildHoldPod(workspace, homeClaim, true, cfg, placement)
 		require.Len(t, hold.Spec.Containers, 1)
 		assert.Empty(t, hold.Spec.Containers[0].VolumeMounts)
 		require.Len(t, hold.Spec.Containers[0].VolumeDevices, 1)
-		assert.Equal(t, archiveHomeVolumeName, hold.Spec.Containers[0].VolumeDevices[0].Name)
+		assert.Equal(t, storagearchive.HomeVolumeName, hold.Spec.Containers[0].VolumeDevices[0].Name)
 		assert.Equal(t, expectedBlock.DevicePath(), hold.Spec.Containers[0].VolumeDevices[0].DevicePath)
 	})
 
 	t.Run("ArchivePushJobUsesMountHomeReadOnly", func(t *testing.T) {
 		t.Parallel()
 
-		job := buildArchivePushJob(workspace, homeClaim, true, "rc-kube:latest", cfg, target, placement)
+		job := storagearchive.BuildPushJob(workspace, homeClaim, true, "rc-kube:latest", cfg, target, placement)
 		spec := job.Spec.Template.Spec
 		require.Len(t, spec.InitContainers, 1)
 		assert.Equal(t, expectedBlock.ContainerName(), spec.InitContainers[0].Name)
@@ -1191,7 +1108,7 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 		require.Len(t, spec.Containers[0].VolumeMounts, 2)
 		assert.Equal(t, expectedBlock.BridgeVolumeName(), spec.Containers[0].VolumeMounts[0].Name)
 		assert.True(t, spec.Containers[0].VolumeMounts[0].ReadOnly)
-		assert.Equal(t, archiveKopiaTmpMountPath, spec.Containers[0].VolumeMounts[1].MountPath)
+		assert.Equal(t, storagearchive.KopiaTmpMountPath, spec.Containers[0].VolumeMounts[1].MountPath)
 	})
 
 	t.Run("ArchiveRestoreInitContainerFollowsMountHome", func(t *testing.T) {
@@ -1206,25 +1123,25 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 			},
 		}
 
-		injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
-			target:          target,
-			secretName:      archiveCredsSecretName(workspace),
-			kopiaImage:      defaultArchiveKopiaImage,
-			homeBlockVolume: true,
+		storagearchive.InjectRestoreInitContainer(pod, &storagearchive.RestorePlan{
+			Target:          target,
+			SecretName:      storagearchive.CredsSecretName(workspace),
+			KopiaImage:      storagearchive.DefaultKopiaImage,
+			HomeBlockVolume: true,
 		})
 
 		require.Len(t, pod.Spec.InitContainers, 3)
 		assert.Equal(t, expectedBlock.ContainerName(), pod.Spec.InitContainers[0].Name)
-		assert.Equal(t, archiveRestoreInitName, pod.Spec.InitContainers[1].Name)
+		assert.Equal(t, storagearchive.RestoreInitName, pod.Spec.InitContainers[1].Name)
 		assert.Equal(t, rcplatform.SeedHomeContainerName, pod.Spec.InitContainers[2].Name)
 
 		restore := pod.Spec.InitContainers[1]
 		require.Len(t, restore.VolumeMounts, 2)
 		assert.Equal(t, expectedBlock.BridgeVolumeName(), restore.VolumeMounts[0].Name)
-		assert.Equal(t, runtimeBlockHomeParentPath, restore.VolumeMounts[0].MountPath)
+		assert.Equal(t, storagearchive.HomeMountPath, restore.VolumeMounts[0].MountPath)
 		require.NotNil(t, restore.VolumeMounts[0].MountPropagation)
 		assert.Equal(t, corev1.MountPropagationHostToContainer, *restore.VolumeMounts[0].MountPropagation)
-		assert.Equal(t, archiveKopiaTmpMountPath, restore.VolumeMounts[1].MountPath)
+		assert.Equal(t, storagearchive.KopiaTmpMountPath, restore.VolumeMounts[1].MountPath)
 	})
 }
 
@@ -1236,7 +1153,7 @@ func TestStorageArchiveKopiaResourcesConfig(t *testing.T) {
 		t.Setenv("RC_ARCHIVE_KOPIA_MEMORY_LIMIT", "4Gi")
 		t.Setenv("RC_ARCHIVE_RESTORE_PARALLEL", "12")
 
-		cfg, err := LoadStorageArchiveConfigFromEnv()
+		cfg, err := storagearchive.LoadConfigFromEnv()
 		require.NoError(t, err)
 		require.NotNil(t, cfg.KopiaCPURequest)
 		require.NotNil(t, cfg.KopiaMemoryRequest)
@@ -1248,19 +1165,19 @@ func TestStorageArchiveKopiaResourcesConfig(t *testing.T) {
 			Name:      "res-test-ws",
 			Namespace: testNamespace,
 		}
-		target := archiveTarget{
-			bucket:     "res-test-bucket",
-			region:     testArchiveRegion,
-			prefix:     "cluster/ns/res-test-ws/",
-			snapshotID: "snap-1",
+		target := storagearchive.Target{
+			Bucket:     "res-test-bucket",
+			Region:     testArchiveRegion,
+			Prefix:     "cluster/ns/res-test-ws/",
+			SnapshotID: "snap-1",
 		}
 
 		pod := &corev1.Pod{}
-		injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
-			target:     target,
-			secretName: archiveCredsSecretName(workspace),
-			kopiaImage: defaultArchiveKopiaImage,
-			config:     cfg,
+		storagearchive.InjectRestoreInitContainer(pod, &storagearchive.RestorePlan{
+			Target:     target,
+			SecretName: storagearchive.CredsSecretName(workspace),
+			KopiaImage: storagearchive.DefaultKopiaImage,
+			Config:     cfg,
 		})
 		require.Len(t, pod.Spec.InitContainers, 1)
 		initRes := pod.Spec.InitContainers[0].Resources
@@ -1277,7 +1194,7 @@ func TestStorageArchiveKopiaResourcesConfig(t *testing.T) {
 		assert.Equal(t, "3276MiB", initEnv["GOMEMLIMIT"])
 		assert.Equal(t, "12", initEnv["ARCHIVE_RESTORE_PARALLEL"])
 
-		job := buildArchivePushJob(workspace, "workspace-res-test-ws-home", false, "", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
+		job := storagearchive.BuildPushJob(workspace, "workspace-res-test-ws-home", false, "", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
 		require.Len(t, job.Spec.Template.Spec.Containers, 1)
 		pushRes := job.Spec.Template.Spec.Containers[0].Resources
 		assert.Equal(t, "4Gi", pushRes.Limits.Memory().String())
@@ -1294,7 +1211,7 @@ func TestStorageArchiveKopiaResourcesConfig(t *testing.T) {
 	t.Run("RejectsInvalidParallel", func(t *testing.T) {
 		t.Setenv("RC_ARCHIVE_RESTORE_PARALLEL", "0")
 
-		_, err := LoadStorageArchiveConfigFromEnv()
+		_, err := storagearchive.LoadConfigFromEnv()
 		require.Error(t, err)
 	})
 }
@@ -1303,7 +1220,7 @@ func TestStorageArchiveCRDOverrides(t *testing.T) {
 	t.Parallel()
 
 	envMemLim := resource.MustParse("2Gi")
-	cfg := StorageArchiveConfig{
+	cfg := storagearchive.Config{
 		KopiaMemoryLimit: &envMemLim,
 		RestoreParallel:  8,
 	}
@@ -1363,11 +1280,11 @@ func TestStorageArchiveCRDOverrides(t *testing.T) {
 			},
 		},
 	}
-	target := archiveTarget{
-		bucket:     "res-test-bucket",
-		region:     testArchiveRegion,
-		prefix:     "cluster/ns/crd-override-ws/",
-		snapshotID: "snap-override",
+	target := storagearchive.Target{
+		Bucket:     "res-test-bucket",
+		Region:     testArchiveRegion,
+		Prefix:     "cluster/ns/crd-override-ws/",
+		SnapshotID: "snap-override",
 	}
 
 	pod := &corev1.Pod{
@@ -1375,12 +1292,12 @@ func TestStorageArchiveCRDOverrides(t *testing.T) {
 			ImagePullSecrets: workspace.Spec.ImagePullSecrets,
 		},
 	}
-	injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
-		target:     target,
-		secretName: archiveCredsSecretName(workspace),
-		kopiaImage: defaultArchiveKopiaImage,
-		config:     cfg,
-		override:   override,
+	storagearchive.InjectRestoreInitContainer(pod, &storagearchive.RestorePlan{
+		Target:     target,
+		SecretName: storagearchive.CredsSecretName(workspace),
+		KopiaImage: storagearchive.DefaultKopiaImage,
+		Config:     cfg,
+		Override:   override,
 	})
 	require.Len(t, pod.Spec.InitContainers, 1)
 	initC := pod.Spec.InitContainers[0]
@@ -1402,7 +1319,7 @@ func TestStorageArchiveCRDOverrides(t *testing.T) {
 	assert.Equal(t, "50", initEnv["GOGC"])
 	assert.Equal(t, "24", initEnv["ARCHIVE_RESTORE_PARALLEL"])
 
-	job := buildArchivePushJob(workspace, "workspace-crd-override-ws-home", false, "", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
+	job := storagearchive.BuildPushJob(workspace, "workspace-crd-override-ws-home", false, "", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
 	require.Len(t, job.Spec.Template.Spec.Containers, 1)
 	pushC := job.Spec.Template.Spec.Containers[0]
 	assert.Equal(t, "registry.example.com/custom-kopia:0.23.0", pushC.Image)
@@ -1418,7 +1335,7 @@ func TestStorageArchiveCRDOverrides(t *testing.T) {
 	assert.Equal(t, "6000MiB", pushEnv["GOMEMLIMIT"])
 	assert.Equal(t, "50", pushEnv["GOGC"])
 
-	holdPod := buildArchiveHoldPod(workspace, "workspace-crd-override-ws-home", false, cfg, effectiveArchivePlacement(workspace, DockerConfig{}))
+	holdPod := storagearchive.BuildHoldPod(workspace, "workspace-crd-override-ws-home", false, cfg, effectiveArchivePlacement(workspace, DockerConfig{}))
 	assert.Equal(t, expectedPullSecrets, holdPod.Spec.ImagePullSecrets)
 }
 
@@ -1464,28 +1381,28 @@ func TestWorkspaceImagePullOptions(t *testing.T) {
 }
 
 func TestStorageArchiveSessionDurationConfig(t *testing.T) {
-	assert.Equal(t, time.Hour, (StorageArchiveConfig{}).sessionDuration(), "default STS session duration is 1 hour")
+	assert.Equal(t, time.Hour, (storagearchive.Config{}).SessionDurationOrDefault(), "default STS session duration is 1 hour")
 
 	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "2h")
 
-	cfg, err := LoadStorageArchiveConfigFromEnv()
+	cfg, err := storagearchive.LoadConfigFromEnv()
 	require.NoError(t, err)
 	assert.Equal(t, 2*time.Hour, cfg.SessionDuration)
-	assert.Equal(t, 2*time.Hour, cfg.sessionDuration())
+	assert.Equal(t, 2*time.Hour, cfg.SessionDurationOrDefault())
 
 	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "10m")
 
-	_, err = LoadStorageArchiveConfigFromEnv()
+	_, err = storagearchive.LoadConfigFromEnv()
 	require.Error(t, err)
 
 	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "13h")
 
-	_, err = LoadStorageArchiveConfigFromEnv()
+	_, err = storagearchive.LoadConfigFromEnv()
 	require.Error(t, err)
 
 	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "15m500ms")
 
-	_, err = LoadStorageArchiveConfigFromEnv()
+	_, err = storagearchive.LoadConfigFromEnv()
 	require.Error(t, err)
 }
 
@@ -1544,7 +1461,7 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 					Kind:       testArchiveKind,
 					Name:       workspace.Name,
 					UID:        workspace.UID,
-					Controller: boolPointer(true),
+					Controller: new(true),
 				},
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
@@ -1566,8 +1483,8 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 			Build()
 
 		archiveClient := &fakeStorageArchiveClient{
-			mintFunc: func(_ string, call int) (*ArchiveCredentials, error) {
-				return &ArchiveCredentials{
+			mintFunc: func(_ string, call int) (*storagearchive.Credentials, error) {
+				return &storagearchive.Credentials{
 					AccessKeyID:     fmt.Sprintf("ASIATEST%d", call),
 					SecretAccessKey: fmt.Sprintf("secret-%d", call),
 					SessionToken:    fmt.Sprintf("token-%d", call),
@@ -1582,7 +1499,7 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 			Scheme:      scheme,
 			RunnerImage: testRunnerImage,
 			Clock:       clk,
-			StorageArchive: StorageArchiveConfig{
+			StorageArchive: storagearchive.Config{
 				ClusterName:        testArchiveCluster,
 				DefaultBucket:      testArchiveBucket,
 				DefaultRegion:      testArchiveRegion,
@@ -1608,10 +1525,10 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 		require.Len(t, archiveClient.mintedPrefixes, 1)
 
 		secret := new(corev1.Secret)
-		secretKey := client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}
+		secretKey := client.ObjectKey{Namespace: testNamespace, Name: storagearchive.CredsSecretName(workspace)}
 		require.NoError(t, kubeClient.Get(ctx, secretKey, secret))
-		assert.Equal(t, "token-1", string(secret.Data[archiveSecretKeySessionTok]))
-		assert.Equal(t, start.Add(time.Hour).Format(time.RFC3339), secret.Annotations[archiveCredsExpiresAtAnnotation])
+		assert.Equal(t, "token-1", string(secret.Data[storagearchive.SecretKeySessionToken]))
+		assert.Equal(t, start.Add(time.Hour).Format(time.RFC3339), secret.Annotations[storagearchive.CredsExpiresAtAnnotation])
 
 		// 10 minutes later (50m left > 10m margin): must NOT re-mint, and should requeue at refresh margin (40m).
 		clk.Step(10 * time.Minute)
@@ -1629,7 +1546,7 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 		pod.Status.Phase = corev1.PodPending
 		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{
 			{
-				Name: archiveRestoreInitName,
+				Name: storagearchive.RestoreInitName,
 				State: corev1.ContainerState{
 					Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"},
 				},
@@ -1643,8 +1560,8 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 		assert.Equal(t, 50*time.Minute, res.RequeueAfter)
 
 		require.NoError(t, kubeClient.Get(ctx, secretKey, secret))
-		assert.Equal(t, "token-2", string(secret.Data[archiveSecretKeySessionTok]))
-		assert.Equal(t, clk.Now().UTC().Add(time.Hour).Format(time.RFC3339), secret.Annotations[archiveCredsExpiresAtAnnotation])
+		assert.Equal(t, "token-2", string(secret.Data[storagearchive.SecretKeySessionToken]))
+		assert.Equal(t, clk.Now().UTC().Add(time.Hour).Format(time.RFC3339), secret.Annotations[storagearchive.CredsExpiresAtAnnotation])
 
 		// Advance past token #2 expiry and put restore-home into CrashLoopBackOff (exit code 1).
 		clk.Step(65 * time.Minute)
@@ -1652,7 +1569,7 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 		require.NoError(t, kubeClient.Get(ctx, key, pod))
 		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{
 			{
-				Name: archiveRestoreInitName,
+				Name: storagearchive.RestoreInitName,
 				State: corev1.ContainerState{
 					Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"},
 				},
@@ -1669,7 +1586,7 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 		assert.Equal(t, 50*time.Minute, res.RequeueAfter)
 
 		require.NoError(t, kubeClient.Get(ctx, secretKey, secret))
-		assert.Equal(t, "token-3", string(secret.Data[archiveSecretKeySessionTok]))
+		assert.Equal(t, "token-3", string(secret.Data[storagearchive.SecretKeySessionToken]))
 	})
 
 	t.Run("RecreatesMissingCredsSecretWhileRestoring", func(t *testing.T) {
@@ -1684,7 +1601,7 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, archiveClient.mintedPrefixes, 1)
 
-		secretKey := client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}
+		secretKey := client.ObjectKey{Namespace: testNamespace, Name: storagearchive.CredsSecretName(workspace)}
 		secret := new(corev1.Secret)
 		require.NoError(t, kubeClient.Get(ctx, secretKey, secret))
 		require.NoError(t, kubeClient.Delete(ctx, secret))
@@ -1695,7 +1612,7 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 
 		recreated := new(corev1.Secret)
 		require.NoError(t, kubeClient.Get(ctx, secretKey, recreated))
-		assert.Equal(t, "token-2", string(recreated.Data[archiveSecretKeySessionTok]))
+		assert.Equal(t, "token-2", string(recreated.Data[storagearchive.SecretKeySessionToken]))
 	})
 
 	t.Run("SkipsRefreshAfterRestoreInitSucceeded", func(t *testing.T) {
@@ -1716,7 +1633,7 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 		require.NoError(t, kubeClient.Get(ctx, key, pod))
 		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{
 			{
-				Name: archiveRestoreInitName,
+				Name: storagearchive.RestoreInitName,
 				State: corev1.ContainerState{
 					Terminated: &corev1.ContainerStateTerminated{ExitCode: 0},
 				},
@@ -1735,8 +1652,8 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 		ctx := context.Background()
 		start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 		clk, workspace, archiveClient, kubeClient, reconciler := newRestoreFixture(t, start)
-		archiveClient.mintFunc = func(_ string, _ int) (*ArchiveCredentials, error) {
-			return &ArchiveCredentials{
+		archiveClient.mintFunc = func(_ string, _ int) (*storagearchive.Credentials, error) {
+			return &storagearchive.Credentials{
 				AccessKeyID:     "AKIASTATIC",
 				SecretAccessKey: "static-secret",
 			}, nil
@@ -1749,8 +1666,8 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 		require.Len(t, archiveClient.mintedPrefixes, 1)
 
 		secret := new(corev1.Secret)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}, secret))
-		assert.Empty(t, secret.Annotations[archiveCredsExpiresAtAnnotation])
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.CredsSecretName(workspace)}, secret))
+		assert.Empty(t, secret.Annotations[storagearchive.CredsExpiresAtAnnotation])
 
 		clk.Step(2 * time.Hour)
 
@@ -1798,24 +1715,11 @@ func TestWorkspaceStorageArchiveRestoreCredsRefresh(t *testing.T) {
 func TestArchiveKopiaScriptAndTmpfsTuning(t *testing.T) {
 	t.Parallel()
 
-	t.Run("RestoreScriptBoundsContentAndMetadataCachesAndDisablesFileLogging", func(t *testing.T) {
-		t.Parallel()
-
-		cmd := archiveRestoreCommand()
-		assert.Contains(t, cmd, "--disable-file-logging")
-		assert.Contains(t, cmd, `--content-cache-size-mb="${ARCHIVE_KOPIA_CONTENT_CACHE_MB:-64}"`)
-		assert.Contains(t, cmd, `--content-cache-size-limit-mb="${ARCHIVE_KOPIA_CONTENT_CACHE_MB:-64}"`)
-		assert.Contains(t, cmd, `--metadata-cache-size-mb="${ARCHIVE_KOPIA_METADATA_CACHE_MB:-128}"`)
-		assert.Contains(t, cmd, `--metadata-cache-size-limit-mb="${ARCHIVE_KOPIA_METADATA_CACHE_MB:-128}"`)
-		assert.Contains(t, cmd, `kopia repository connect s3 "$@"`)
-		assert.Contains(t, cmd, `kopia snapshot restore --disable-file-logging`)
-	})
-
 	t.Run("ConfigurableKopiaCacheAndTmpfsSize", func(t *testing.T) {
 		t.Parallel()
 
 		customTmpfs := resource.MustParse("2Gi")
-		cfg := StorageArchiveConfig{
+		cfg := storagearchive.Config{
 			DefaultBucket:        "custom-cache-bucket",
 			DefaultRegion:        testArchiveRegion,
 			KopiaContentCacheMB:  96,
@@ -1831,22 +1735,22 @@ func TestArchiveKopiaScriptAndTmpfsTuning(t *testing.T) {
 			Name:      "ws-custom-cache",
 			Namespace: testNamespace,
 		}
-		target := archiveTarget{
-			bucket:     "custom-cache-bucket",
-			region:     testArchiveRegion,
-			prefix:     "example-cluster/default/ws-custom-cache",
-			snapshotID: "snap-456",
+		target := storagearchive.Target{
+			Bucket:     "custom-cache-bucket",
+			Region:     testArchiveRegion,
+			Prefix:     "example-cluster/default/ws-custom-cache",
+			SnapshotID: "snap-456",
 		}
 		placement := rcplatform.Placement{
 			NodeSelector: map[string]string{"archive-pool": "workers"},
 		}
 
-		restoreJob := buildArchiveRestoreJob(workspace, "ws-custom-cache-home", false, "rc-kube:latest", cfg, target, placement)
+		restoreJob := storagearchive.BuildRestoreJob(workspace, "ws-custom-cache-home", false, "rc-kube:latest", cfg, target, placement)
 
 		var foundVol *corev1.Volume
 
 		for i := range restoreJob.Spec.Template.Spec.Volumes {
-			if restoreJob.Spec.Template.Spec.Volumes[i].Name == archiveKopiaTmpVolumeName {
+			if restoreJob.Spec.Template.Spec.Volumes[i].Name == storagearchive.KopiaTmpVolumeName {
 				foundVol = &restoreJob.Spec.Template.Spec.Volumes[i]
 				break
 			}
@@ -1873,15 +1777,6 @@ func TestArchiveKopiaScriptAndTmpfsTuning(t *testing.T) {
 		assert.Equal(t, "enabled", envMap["KOPIA_CUSTOM_FLAG"])
 	})
 
-	t.Run("PushScriptSetsPolicyOnlyOnCreateAndIgnoresCacheDirs", func(t *testing.T) {
-		t.Parallel()
-
-		cmd := archivePushCommand()
-		assert.Contains(t, cmd, "if ! kopia repository connect s3 \"$@\"; then")
-		assert.Contains(t, cmd, "kopia repository create s3 \"$@\"")
-		assert.Contains(t, cmd, "--ignore-cache-dirs=true")
-	})
-
 	t.Run("MemoryEmptyDirMountedOnPushRestoreInitAndRestoreJob", func(t *testing.T) {
 		t.Parallel()
 
@@ -1894,17 +1789,17 @@ func TestArchiveKopiaScriptAndTmpfsTuning(t *testing.T) {
 				},
 			},
 		}
-		target := archiveTarget{
-			bucket:     "example-bucket",
-			region:     testArchiveRegion,
-			prefix:     "example-cluster/default/ws-tuning",
-			snapshotID: "snap-123",
+		target := storagearchive.Target{
+			Bucket:     "example-bucket",
+			Region:     testArchiveRegion,
+			Prefix:     "example-cluster/default/ws-tuning",
+			SnapshotID: "snap-123",
 		}
-		cfg := StorageArchiveConfig{DefaultBucket: "example-bucket", DefaultRegion: testArchiveRegion}
+		cfg := storagearchive.Config{DefaultBucket: "example-bucket", DefaultRegion: testArchiveRegion}
 		placement := rcplatform.Placement{
 			NodeSelector: map[string]string{"pool": "devices"},
 		}
-		expectedLimit := resource.MustParse(archiveKopiaTmpSizeLimit)
+		expectedLimit := resource.MustParse(storagearchive.DefaultKopiaTmpfsSize)
 
 		assertKopiaTmpfs := func(t *testing.T, volumes []corev1.Volume, mounts []corev1.VolumeMount) {
 			t.Helper()
@@ -1912,7 +1807,7 @@ func TestArchiveKopiaScriptAndTmpfsTuning(t *testing.T) {
 			var foundVol *corev1.Volume
 
 			for i := range volumes {
-				if volumes[i].Name == archiveKopiaTmpVolumeName {
+				if volumes[i].Name == storagearchive.KopiaTmpVolumeName {
 					foundVol = &volumes[i]
 					break
 				}
@@ -1927,28 +1822,28 @@ func TestArchiveKopiaScriptAndTmpfsTuning(t *testing.T) {
 			var foundMount *corev1.VolumeMount
 
 			for i := range mounts {
-				if mounts[i].Name == archiveKopiaTmpVolumeName {
+				if mounts[i].Name == storagearchive.KopiaTmpVolumeName {
 					foundMount = &mounts[i]
 					break
 				}
 			}
 
 			require.NotNil(t, foundMount, "kopia-tmp mount must be present")
-			assert.Equal(t, archiveKopiaTmpMountPath, foundMount.MountPath)
+			assert.Equal(t, storagearchive.KopiaTmpMountPath, foundMount.MountPath)
 		}
 
-		pushJob := buildArchivePushJob(workspace, "ws-tuning-home", false, "rc-kube:latest", cfg, target, placement)
+		pushJob := storagearchive.BuildPushJob(workspace, "ws-tuning-home", false, "rc-kube:latest", cfg, target, placement)
 		assertKopiaTmpfs(t, pushJob.Spec.Template.Spec.Volumes, pushJob.Spec.Template.Spec.Containers[0].VolumeMounts)
 
-		restoreJob := buildArchiveRestoreJob(workspace, "ws-tuning-home", false, "rc-kube:latest", cfg, target, placement)
+		restoreJob := storagearchive.BuildRestoreJob(workspace, "ws-tuning-home", false, "rc-kube:latest", cfg, target, placement)
 		assertKopiaTmpfs(t, restoreJob.Spec.Template.Spec.Volumes, restoreJob.Spec.Template.Spec.Containers[0].VolumeMounts)
 
 		pod := &corev1.Pod{}
-		injectArchiveRestoreInitContainer(pod, &archiveRestorePlan{
-			target:     target,
-			secretName: archiveCredsSecretName(workspace),
-			kopiaImage: defaultArchiveKopiaImage,
-			config:     cfg,
+		storagearchive.InjectRestoreInitContainer(pod, &storagearchive.RestorePlan{
+			Target:     target,
+			SecretName: storagearchive.CredsSecretName(workspace),
+			KopiaImage: storagearchive.DefaultKopiaImage,
+			Config:     cfg,
 		})
 		assertKopiaTmpfs(t, pod.Spec.Volumes, pod.Spec.InitContainers[0].VolumeMounts)
 	})
@@ -2023,8 +1918,8 @@ func TestStandaloneRuncArchiveRestoreJobLifecycle(t *testing.T) {
 		require.NoError(t, controllerutil.SetControllerReference(workspace, pvc, scheme))
 
 		archiveClient := &fakeStorageArchiveClient{
-			mintFunc: func(_ string, attempt int) (*ArchiveCredentials, error) {
-				return &ArchiveCredentials{
+			mintFunc: func(_ string, attempt int) (*storagearchive.Credentials, error) {
+				return &storagearchive.Credentials{
 					AccessKeyID:     fmt.Sprintf("ASIA%d", attempt),
 					SecretAccessKey: fmt.Sprintf("secret-%d", attempt),
 					SessionToken:    fmt.Sprintf("token-%d", attempt),
@@ -2051,7 +1946,7 @@ func TestStandaloneRuncArchiveRestoreJobLifecycle(t *testing.T) {
 			RCKubeImage:          "example.com/rc-kube-archive:latest",
 			Clock:                clk,
 			Config:               store,
-			StorageArchive:       StorageArchiveConfig{RepoPasswordSecret: "test-repo-pass"},
+			StorageArchive:       storagearchive.Config{RepoPasswordSecret: "test-repo-pass"},
 			StorageArchiveClient: archiveClient,
 		}
 
@@ -2092,7 +1987,7 @@ rollouts:
 		assert.Equal(t, workspaceDependencyRequeue, res.RequeueAfter)
 
 		job := new(batchv1.Job)
-		jobKey := client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}
+		jobKey := client.ObjectKey{Namespace: testNamespace, Name: storagearchive.RestoreJobName(workspace)}
 		require.NoError(t, kubeClient.Get(ctx, jobKey, job))
 		assert.Nil(t, job.Spec.Template.Spec.RuntimeClassName, "restore Job must run on native host runc")
 		assert.Equal(t, map[string]string{"topology.kubernetes.io/zone": "us-east-2a"}, job.Spec.Template.Spec.NodeSelector)
@@ -2103,14 +1998,14 @@ rollouts:
 		assert.Equal(t, rcplatform.AgentUserID, *job.Spec.Template.Spec.SecurityContext.RunAsUser)
 		assert.Empty(t, job.Spec.Template.Spec.InitContainers)
 		require.Len(t, job.Spec.Template.Spec.Containers, 1)
-		assert.Equal(t, archiveRestoreInitName, job.Spec.Template.Spec.Containers[0].Name)
+		assert.Equal(t, storagearchive.RestoreInitName, job.Spec.Template.Spec.Containers[0].Name)
 
 		pod := new(corev1.Pod)
 		err = kubeClient.Get(ctx, key, pod)
 		assert.True(t, apierrors.IsNotFound(err), "runtime Pod must not be created while restore Job is running")
 
 		secret := new(corev1.Secret)
-		secretKey := client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}
+		secretKey := client.ObjectKey{Namespace: testNamespace, Name: storagearchive.CredsSecretName(workspace)}
 		require.NoError(t, kubeClient.Get(ctx, secretKey, secret))
 		assert.Len(t, archiveClient.mintedPrefixes, 1)
 
@@ -2138,10 +2033,14 @@ rollouts:
 		err = kubeClient.Get(ctx, secretKey, new(corev1.Secret))
 		assert.True(t, apierrors.IsNotFound(err), "creds Secret must be deleted after restore Job completes")
 
+		// Next reconcile confirms the restore Job is absent and creates the runtime Pod.
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
 		require.NoError(t, kubeClient.Get(ctx, key, pod))
 		require.NotNil(t, pod.Spec.RuntimeClassName)
 		assert.Equal(t, "gvisor", *pod.Spec.RuntimeClassName)
-		assert.False(t, podHasRestoreInitContainer(pod), "runtime Pod must NOT have restore-home initContainer after restore Job completed")
+		assert.False(t, storagearchive.PodHasRestoreInitContainer(pod), "runtime Pod must NOT have restore-home initContainer after restore Job completed")
 
 		updatedWS := new(workspacesv1alpha1.Workspace)
 		require.NoError(t, kubeClient.Get(ctx, key, updatedWS))
@@ -2168,7 +2067,7 @@ rollouts:
 		require.NoError(t, err)
 
 		job := new(batchv1.Job)
-		jobKey := client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}
+		jobKey := client.ObjectKey{Namespace: testNamespace, Name: storagearchive.RestoreJobName(workspace)}
 		require.NoError(t, kubeClient.Get(ctx, jobKey, job))
 		assert.Nil(t, job.Spec.Template.Spec.RuntimeClassName)
 		require.Len(t, job.Spec.Template.Spec.InitContainers, 1)
@@ -2177,10 +2076,10 @@ rollouts:
 
 		require.Len(t, job.Spec.Template.Spec.Containers, 1)
 		restoreContainer := job.Spec.Template.Spec.Containers[0]
-		assert.Equal(t, archiveRestoreInitName, restoreContainer.Name)
+		assert.Equal(t, storagearchive.RestoreInitName, restoreContainer.Name)
 		require.Len(t, restoreContainer.VolumeMounts, 2)
 		assert.False(t, restoreContainer.VolumeMounts[0].ReadOnly)
-		assert.Equal(t, archiveKopiaTmpMountPath, restoreContainer.VolumeMounts[1].MountPath)
+		assert.Equal(t, storagearchive.KopiaTmpMountPath, restoreContainer.VolumeMounts[1].MountPath)
 
 		// 2. Complete Job -> runtime Pod created without restore-home.
 		job.Status.Succeeded = 1
@@ -2192,9 +2091,13 @@ rollouts:
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 
+		// Next reconcile confirms the restore Job is absent and creates the runtime Pod.
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
 		pod := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(ctx, key, pod))
-		assert.False(t, podHasRestoreInitContainer(pod))
+		assert.False(t, storagearchive.PodHasRestoreInitContainer(pod))
 	})
 
 	t.Run("SuspendMidRestoreCancelsJobDeletesPartialPVCAndReturnsToArchived", func(t *testing.T) {
@@ -2214,7 +2117,7 @@ rollouts:
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 
-		jobKey := client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}
+		jobKey := client.ObjectKey{Namespace: testNamespace, Name: storagearchive.RestoreJobName(workspace)}
 		require.NoError(t, kubeClient.Get(ctx, jobKey, new(batchv1.Job)))
 
 		// Suspend mid-restore.
@@ -2226,7 +2129,7 @@ rollouts:
 		require.NoError(t, err)
 
 		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, jobKey, new(batchv1.Job))), "restore Job must be deleted on suspend")
-		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveCredsSecretName(workspace)}, new(corev1.Secret))), "creds Secret must be deleted on suspend")
+		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.CredsSecretName(workspace)}, new(corev1.Secret))), "creds Secret must be deleted on suspend")
 		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: workspace.Name + "-home"}, new(corev1.PersistentVolumeClaim))), "partial PVC must be deleted on suspend")
 
 		require.NoError(t, kubeClient.Get(ctx, key, workspace))
@@ -2252,7 +2155,7 @@ rollouts:
 		require.NoError(t, err)
 
 		job := new(batchv1.Job)
-		jobKey := client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}
+		jobKey := client.ObjectKey{Namespace: testNamespace, Name: storagearchive.RestoreJobName(workspace)}
 		require.NoError(t, kubeClient.Get(ctx, jobKey, job))
 		job.Status.Conditions = []batchv1.JobCondition{
 			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
@@ -2291,11 +2194,11 @@ rollouts:
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 
-		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}, new(batchv1.Job))), "pod mode must not create restore Job")
+		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.RestoreJobName(workspace)}, new(batchv1.Job))), "pod mode must not create restore Job")
 
 		pod := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(ctx, key, pod))
-		assert.True(t, podHasRestoreInitContainer(pod), "pod mode must inject restore-home initContainer")
+		assert.True(t, storagearchive.PodHasRestoreInitContainer(pod), "pod mode must inject restore-home initContainer")
 	})
 }
 
@@ -2368,8 +2271,8 @@ func TestExt4BlockArchivePushAndRestore(t *testing.T) {
 		require.NoError(t, controllerutil.SetControllerReference(workspace, pvc, scheme))
 
 		archiveClient := &fakeStorageArchiveClient{
-			mintFunc: func(_ string, attempt int) (*ArchiveCredentials, error) {
-				return &ArchiveCredentials{
+			mintFunc: func(_ string, attempt int) (*storagearchive.Credentials, error) {
+				return &storagearchive.Credentials{
 					AccessKeyID:     fmt.Sprintf("ASIA%d", attempt),
 					SecretAccessKey: fmt.Sprintf("secret-%d", attempt),
 					SessionToken:    fmt.Sprintf("token-%d", attempt),
@@ -2396,7 +2299,7 @@ func TestExt4BlockArchivePushAndRestore(t *testing.T) {
 			RCKubeImage:          "example.com/rc-kube-archive:latest",
 			Clock:                clk,
 			Config:               store,
-			StorageArchive:       StorageArchiveConfig{RepoPasswordSecret: "test-repo-pass"},
+			StorageArchive:       storagearchive.Config{RepoPasswordSecret: "test-repo-pass"},
 			StorageArchiveClient: archiveClient,
 		}
 
@@ -2439,15 +2342,15 @@ rollouts:
 		require.NoError(t, err)
 
 		job := new(batchv1.Job)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveJobName(workspace)}, job))
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.PushJobName(workspace)}, job))
 		assert.Nil(t, job.Spec.Template.Spec.RuntimeClassName, "ext4-block push Job must run on native runc")
 		assert.Empty(t, job.Spec.Template.Spec.InitContainers, "ext4-block push Job must not attach mount-home sidecar")
 		require.Len(t, job.Spec.Template.Spec.Volumes, 1, "ext4-block push Job must only attach home PVC volume")
-		assert.Equal(t, archiveHomeVolumeName, job.Spec.Template.Spec.Volumes[0].Name)
+		assert.Equal(t, storagearchive.HomeVolumeName, job.Spec.Template.Spec.Volumes[0].Name)
 
 		require.Len(t, job.Spec.Template.Spec.Containers, 1)
 		c := job.Spec.Template.Spec.Containers[0]
-		assert.Equal(t, archiveBlockPushContainerName, c.Name)
+		assert.Equal(t, storagearchive.BlockPushContainerName, c.Name)
 		assert.Equal(t, "example.com/block-archive:v1", c.Image)
 		assert.Empty(t, c.VolumeMounts)
 		require.Len(t, c.VolumeDevices, 1)
@@ -2458,7 +2361,7 @@ rollouts:
 		require.NotNil(t, c.SecurityContext.AllowPrivilegeEscalation)
 		assert.False(t, *c.SecurityContext.AllowPrivilegeEscalation)
 		require.NotNil(t, c.SecurityContext.Capabilities)
-		assert.Equal(t, blockArchiveSecurityContext().Capabilities.Drop, c.SecurityContext.Capabilities.Drop)
+		assert.Equal(t, []corev1.Capability{corev1.Capability("ALL")}, c.SecurityContext.Capabilities.Drop)
 
 		envs := envMap(c.Env)
 		assert.Equal(t, "example-bucket", envs["ARCHIVE_BUCKET"])
@@ -2487,7 +2390,7 @@ rollouts:
 		require.NoError(t, err)
 
 		job := new(batchv1.Job)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveJobName(workspace)}, job))
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.PushJobName(workspace)}, job))
 		require.Len(t, job.Spec.Template.Spec.Containers, 1)
 		c := job.Spec.Template.Spec.Containers[0]
 		assert.Equal(t, "kopia-archive", c.Name, "Filesystem PVC must fall back to kopia even when format=ext4-block")
@@ -2520,7 +2423,7 @@ rollouts:
 		assert.Equal(t, workspaceDependencyRequeue, res.RequeueAfter)
 
 		job := new(batchv1.Job)
-		jobKey := client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}
+		jobKey := client.ObjectKey{Namespace: testNamespace, Name: storagearchive.RestoreJobName(workspace)}
 		require.NoError(t, kubeClient.Get(ctx, jobKey, job))
 		assert.Nil(t, job.Spec.Template.Spec.RuntimeClassName)
 		assert.Nil(t, job.Spec.Template.Spec.SecurityContext, "block restore Job must not inherit non-root AgentPodSecurityContext")
@@ -2529,7 +2432,7 @@ rollouts:
 
 		require.Len(t, job.Spec.Template.Spec.Containers, 1)
 		c := job.Spec.Template.Spec.Containers[0]
-		assert.Equal(t, archiveBlockRestoreContainerName, c.Name)
+		assert.Equal(t, storagearchive.BlockRestoreContainerName, c.Name)
 		assert.Equal(t, "example.com/block-archive:v1", c.Image)
 		assert.Empty(t, c.VolumeMounts)
 		require.Len(t, c.VolumeDevices, 1)
@@ -2549,9 +2452,13 @@ rollouts:
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 
+		// Next reconcile confirms the restore Job is absent and creates the runtime Pod.
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
 		pod := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(ctx, key, pod))
-		assert.False(t, podHasRestoreInitContainer(pod))
+		assert.False(t, storagearchive.PodHasRestoreInitContainer(pod))
 	})
 
 	t.Run("LegacyKopiaSnapshotRestoresViaKopiaWhenFormatIsExt4Block", func(t *testing.T) {
@@ -2577,189 +2484,22 @@ rollouts:
 		require.NoError(t, err)
 
 		// restoreMode is "pod" and snapshot is legacy kopia -> must restore via kopia initContainer (zero data loss).
-		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveRestoreJobName(workspace)}, new(batchv1.Job))))
+		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.RestoreJobName(workspace)}, new(batchv1.Job))))
 
 		pod := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(ctx, key, pod))
-		assert.True(t, podHasRestoreInitContainer(pod), "legacy Kopia snapshot must restore via Kopia even when format=ext4-block")
-	})
-
-	t.Run("BlockPushAndRestoreScriptsExecuteWithStubs", func(t *testing.T) {
-		t.Parallel()
-
-		if goruntime.GOOS == string(corev1.Windows) {
-			t.Skip("POSIX shell script test requires Unix /bin/sh")
-		}
-
-		writeStub := func(t *testing.T, dir, name, body string) {
-			t.Helper()
-			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755))
-		}
-
-		t.Run("PushSuccessWithRepairedFsckAndCustomEndpoint", func(t *testing.T) {
-			t.Parallel()
-
-			tmpDir := t.TempDir()
-			binDir := filepath.Join(tmpDir, "bin")
-			require.NoError(t, os.MkdirAll(binDir, 0o755))
-
-			s3Out := filepath.Join(tmpDir, "uploaded.pcl.zst")
-			awsArgsFile := filepath.Join(tmpDir, "aws.args")
-			termLog := filepath.Join(tmpDir, "termination-log")
-
-			// e2fsck exits 1 (errors repaired) -> must succeed.
-			writeStub(t, binDir, "e2fsck", "exit 1")
-			writeStub(t, binDir, "partclone.ext4", `printf 'PARTCLONE-EXT4-PAYLOAD'`)
-			writeStub(t, binDir, "zstd", `cat`)
-			writeStub(t, binDir, "aws", fmt.Sprintf(`if [ "$2" = "cp" ]; then printf '%%s\n' "$*" > %q; cat > %q; fi`, awsArgsFile, s3Out))
-
-			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", blockPushScript)
-
-			cmd.Env = append(os.Environ(),
-				"PATH="+binDir+":"+os.Getenv("PATH"),
-				"ARCHIVE_BUCKET=example-bucket",
-				"ARCHIVE_REGION=us-east-2",
-				"ARCHIVE_PREFIX=cluster/ns/ws/",
-				"ARCHIVE_BLOCK_DEVICE=/dev/rc-block-home",
-				"ARCHIVE_SNAPSHOT_ID=20261214T120000Z",
-				"ARCHIVE_ENDPOINT_URL=http://s3.example.com:9000",
-				"ARCHIVE_DISABLE_TLS=true",
-				"ARCHIVE_TERMINATION_LOG="+termLog,
-			)
-			out, err := cmd.CombinedOutput()
-			require.NoError(t, err, "block_push.sh output: %s", string(out))
-
-			uploaded, err := os.ReadFile(s3Out)
-			require.NoError(t, err)
-			assert.Equal(t, "PARTCLONE-EXT4-PAYLOAD", string(uploaded))
-
-			awsArgs, err := os.ReadFile(awsArgsFile)
-			require.NoError(t, err)
-			assert.Contains(t, string(awsArgs), "s3 cp - s3://example-bucket/cluster/ns/ws/ext4-block/20261214T120000Z.pcl.zst")
-			assert.Contains(t, string(awsArgs), "--endpoint-url http://s3.example.com:9000")
-			assert.Contains(t, string(awsArgs), "--no-verify-ssl")
-
-			termData, err := os.ReadFile(termLog)
-			require.NoError(t, err)
-			assert.Equal(t, "ext4-block:20261214T120000Z", string(termData))
-		})
-
-		t.Run("PushFailsWhenFsckExitCodeAtLeast4", func(t *testing.T) {
-			t.Parallel()
-
-			tmpDir := t.TempDir()
-			binDir := filepath.Join(tmpDir, "bin")
-			require.NoError(t, os.MkdirAll(binDir, 0o755))
-
-			termLog := filepath.Join(tmpDir, "termination-log")
-
-			writeStub(t, binDir, "e2fsck", "exit 4")
-			writeStub(t, binDir, "partclone.ext4", "exit 0")
-			writeStub(t, binDir, "zstd", "cat")
-			writeStub(t, binDir, "aws", "cat >/dev/null")
-
-			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", blockPushScript)
-
-			cmd.Env = append(os.Environ(),
-				"PATH="+binDir+":"+os.Getenv("PATH"),
-				"ARCHIVE_BUCKET=example-bucket",
-				"ARCHIVE_REGION=us-east-2",
-				"ARCHIVE_PREFIX=cluster/ns/ws",
-				"ARCHIVE_SNAPSHOT_ID=20261214T120000Z",
-				"ARCHIVE_TERMINATION_LOG="+termLog,
-			)
-			err := cmd.Run()
-			require.Error(t, err)
-
-			_, statErr := os.Stat(termLog)
-			assert.True(t, os.IsNotExist(statErr), "termination log must not be written on e2fsck failure")
-		})
-
-		t.Run("PushFailsWhenPartcloneFailsMidPipeline", func(t *testing.T) {
-			t.Parallel()
-
-			tmpDir := t.TempDir()
-			binDir := filepath.Join(tmpDir, "bin")
-			require.NoError(t, os.MkdirAll(binDir, 0o755))
-
-			termLog := filepath.Join(tmpDir, "termination-log")
-
-			writeStub(t, binDir, "e2fsck", "exit 0")
-			writeStub(t, binDir, "partclone.ext4", "exit 1")
-			writeStub(t, binDir, "zstd", "cat")
-			writeStub(t, binDir, "aws", "cat >/dev/null")
-
-			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", blockPushScript)
-
-			cmd.Env = append(os.Environ(),
-				"PATH="+binDir+":"+os.Getenv("PATH"),
-				"ARCHIVE_BUCKET=example-bucket",
-				"ARCHIVE_REGION=us-east-2",
-				"ARCHIVE_PREFIX=cluster/ns/ws",
-				"ARCHIVE_SNAPSHOT_ID=20261214T120000Z",
-				"ARCHIVE_TERMINATION_LOG="+termLog,
-			)
-			err := cmd.Run()
-			require.Error(t, err)
-
-			_, statErr := os.Stat(termLog)
-			assert.True(t, os.IsNotExist(statErr), "termination log must not be written when partclone fails")
-		})
-
-		t.Run("RestoreSuccessAndPipelineFailureDetection", func(t *testing.T) {
-			t.Parallel()
-
-			tmpDir := t.TempDir()
-			binDir := filepath.Join(tmpDir, "bin")
-			require.NoError(t, os.MkdirAll(binDir, 0o755))
-
-			restoredOut := filepath.Join(tmpDir, "restored.img")
-			awsArgsFile := filepath.Join(tmpDir, "aws-restore.args")
-
-			writeStub(t, binDir, "aws", fmt.Sprintf(`printf '%%s\n' "$*" > %q; printf 'RESTORED-BLOCK-DATA'`, awsArgsFile))
-			writeStub(t, binDir, "zstd", "cat")
-			writeStub(t, binDir, "partclone.ext4", fmt.Sprintf(`cat > %q`, restoredOut))
-
-			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", blockRestoreScript)
-
-			cmd.Env = append(os.Environ(),
-				"PATH="+binDir+":"+os.Getenv("PATH"),
-				"ARCHIVE_BUCKET=example-bucket",
-				"ARCHIVE_REGION=us-east-2",
-				"ARCHIVE_PREFIX=cluster/ns/ws",
-				"ARCHIVE_BLOCK_DEVICE=/dev/rc-block-home",
-				"ARCHIVE_SNAPSHOT_ID=ext4-block:20261214T120000Z",
-				"ARCHIVE_ENDPOINT_URL=https://s3.example.com",
-			)
-			out, err := cmd.CombinedOutput()
-			require.NoError(t, err, "block_restore.sh output: %s", string(out))
-
-			restored, err := os.ReadFile(restoredOut)
-			require.NoError(t, err)
-			assert.Equal(t, "RESTORED-BLOCK-DATA", string(restored))
-
-			awsArgs, err := os.ReadFile(awsArgsFile)
-			require.NoError(t, err)
-			assert.Contains(t, string(awsArgs), "s3 cp s3://example-bucket/cluster/ns/ws/ext4-block/20261214T120000Z.pcl.zst -")
-			assert.Contains(t, string(awsArgs), "--endpoint-url https://s3.example.com")
-
-			// Fail aws s3 cp mid-pipeline -> must fail restore.
-			writeStub(t, binDir, "aws", "exit 1")
-			failCmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", blockRestoreScript)
-			failCmd.Env = cmd.Env
-			require.Error(t, failCmd.Run())
-		})
+		assert.True(t, storagearchive.PodHasRestoreInitContainer(pod), "legacy Kopia snapshot must restore via Kopia even when format=ext4-block")
 	})
 
 	t.Run("ValidatesSnapshotIDFormat", func(t *testing.T) {
 		t.Parallel()
 
-		assert.True(t, isValidArchiveSnapshotID("ext4-block:20261214T120000Z"))
-		assert.True(t, isValidArchiveSnapshotID("c0cc6df9a8ef3019cfed509a04cf3bf9"))
-		assert.False(t, isValidArchiveSnapshotID(""))
-		assert.False(t, isValidArchiveSnapshotID("ext4-block:"))
-		assert.False(t, isValidArchiveSnapshotID("AWS_SECRET_ACCESS_KEY=leaked"))
-		assert.False(t, isValidArchiveSnapshotID("snap with spaces"))
+		assert.True(t, storagearchive.IsValidSnapshotID("ext4-block:20261214T120000Z"))
+		assert.True(t, storagearchive.IsValidSnapshotID("c0cc6df9a8ef3019cfed509a04cf3bf9"))
+		assert.False(t, storagearchive.IsValidSnapshotID(""))
+		assert.False(t, storagearchive.IsValidSnapshotID("ext4-block:"))
+		assert.False(t, storagearchive.IsValidSnapshotID("AWS_SECRET_ACCESS_KEY=leaked"))
+		assert.False(t, storagearchive.IsValidSnapshotID("snap with spaces"))
 	})
 }
 
@@ -2770,47 +2510,47 @@ func TestArchiveHelperPodsAndJobsDisableServiceLinks(t *testing.T) {
 		Name:      "ws-service-links",
 		Namespace: testNamespace,
 	}
-	cfg := StorageArchiveConfig{
+	cfg := storagearchive.Config{
 		Endpoint:          "https://s3.example.com",
 		KopiaImage:        "kopia:test",
 		BlockArchiveImage: "block-archive:test",
 		Format:            managerconfig.ArchiveFormatExt4Block,
 	}
-	kopiaTarget := archiveTarget{
-		bucket:     "service-links-bucket",
-		region:     testArchiveRegion,
-		prefix:     "cluster/ns/ws",
-		snapshotID: "c0cc6df9a8ef3019cfed509a04cf3bf9",
+	kopiaTarget := storagearchive.Target{
+		Bucket:     "service-links-bucket",
+		Region:     testArchiveRegion,
+		Prefix:     "cluster/ns/ws",
+		SnapshotID: "c0cc6df9a8ef3019cfed509a04cf3bf9",
 	}
-	blockTarget := archiveTarget{
-		bucket:     "service-links-bucket",
-		region:     testArchiveRegion,
-		prefix:     "cluster/ns/ws",
-		snapshotID: "ext4-block:20261214T120000Z",
+	blockTarget := storagearchive.Target{
+		Bucket:     "service-links-bucket",
+		Region:     testArchiveRegion,
+		Prefix:     "cluster/ns/ws",
+		SnapshotID: "ext4-block:20261214T120000Z",
 	}
 	placement := rcplatform.Placement{}
 
-	holdPod := buildArchiveHoldPod(workspace, "ws-home", false, cfg, placement)
+	holdPod := storagearchive.BuildHoldPod(workspace, "ws-home", false, cfg, placement)
 	require.NotNil(t, holdPod.Spec.EnableServiceLinks)
 	assert.False(t, *holdPod.Spec.EnableServiceLinks, "hold Pod disables service links")
 
-	pushJob := buildArchivePushJob(workspace, "ws-home", false, "rc-kube:test", cfg, kopiaTarget, placement)
+	pushJob := storagearchive.BuildPushJob(workspace, "ws-home", false, "rc-kube:test", cfg, kopiaTarget, placement)
 	require.NotNil(t, pushJob.Spec.Template.Spec.EnableServiceLinks)
 	assert.False(t, *pushJob.Spec.Template.Spec.EnableServiceLinks, "kopia push Job disables service links")
 
-	blockPushJob := buildArchivePushJob(workspace, "ws-home", true, "rc-kube:test", cfg, blockTarget, placement)
+	blockPushJob := storagearchive.BuildPushJob(workspace, "ws-home", true, "rc-kube:test", cfg, blockTarget, placement)
 	require.Len(t, blockPushJob.Spec.Template.Spec.Containers, 1)
-	assert.Equal(t, archiveBlockPushContainerName, blockPushJob.Spec.Template.Spec.Containers[0].Name)
+	assert.Equal(t, storagearchive.BlockPushContainerName, blockPushJob.Spec.Template.Spec.Containers[0].Name)
 	require.NotNil(t, blockPushJob.Spec.Template.Spec.EnableServiceLinks)
 	assert.False(t, *blockPushJob.Spec.Template.Spec.EnableServiceLinks, "block push Job disables service links")
 
-	restoreJob := buildArchiveRestoreJob(workspace, "ws-home", false, "rc-kube:test", cfg, kopiaTarget, placement)
+	restoreJob := storagearchive.BuildRestoreJob(workspace, "ws-home", false, "rc-kube:test", cfg, kopiaTarget, placement)
 	require.NotNil(t, restoreJob.Spec.Template.Spec.EnableServiceLinks)
 	assert.False(t, *restoreJob.Spec.Template.Spec.EnableServiceLinks, "kopia restore Job disables service links")
 
-	blockRestoreJob := buildArchiveRestoreJob(workspace, "ws-home", true, "rc-kube:test", cfg, blockTarget, placement)
+	blockRestoreJob := storagearchive.BuildRestoreJob(workspace, "ws-home", true, "rc-kube:test", cfg, blockTarget, placement)
 	require.Len(t, blockRestoreJob.Spec.Template.Spec.Containers, 1)
-	assert.Equal(t, archiveBlockRestoreContainerName, blockRestoreJob.Spec.Template.Spec.Containers[0].Name)
+	assert.Equal(t, storagearchive.BlockRestoreContainerName, blockRestoreJob.Spec.Template.Spec.Containers[0].Name)
 	require.NotNil(t, blockRestoreJob.Spec.Template.Spec.EnableServiceLinks)
 	assert.False(t, *blockRestoreJob.Spec.Template.Spec.EnableServiceLinks, "block restore Job disables service links")
 }

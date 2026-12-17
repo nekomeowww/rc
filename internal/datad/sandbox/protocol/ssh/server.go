@@ -25,7 +25,6 @@ import (
 	"time"
 
 	charmssh "charm.land/ssh"
-	"github.com/sourcegraph/conc/panics"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	gossh "golang.org/x/crypto/ssh"
 
@@ -135,15 +134,13 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, cfg C
 		sessionMu.Unlock()
 
 		defer sessionWG.Done()
+		defer func() {
+			if recover() != nil {
+				_ = sess.Exit(1)
+			}
+		}()
 
-		var catcher panics.Catcher
-		catcher.Try(func() {
-			fn(sess)
-		})
-
-		if catcher.Recovered() != nil {
-			_ = sess.Exit(1)
-		}
+		fn(sess)
 	}
 
 	// Inner SSH connections arrive exclusively over the mTLS channel verified by

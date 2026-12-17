@@ -250,9 +250,9 @@ lint-arch: ## Enforce package and binary import boundaries.
 .PHONY: arch-metrics
 arch-metrics: lint-arch ## Report package dependency graph stats (goda) and top cognitive complexity hotspots (gocognit).
 	@echo "==> Package dependency metrics (goda)"
-	$(GODA) stat ./cmd/rc-manager ./cmd/rc-kube ./cmd/rcctl
+	$(GODA) list -f '{{.ID}}	{{.Down.PackageCount}}	{{.Down.Go.Lines}}' './cmd/rc-manager:all + ./cmd/rc-kube:all + ./cmd/rcctl:all' | awk 'NR==1 || /\/cmd\//'
 	@echo "==> Shared internal packages across binaries (goda)"
-	$(GODA) list 'shared(./cmd/rc-manager, ./cmd/rc-kube, ./cmd/rcctl) & github.com/nekomeowww/rc/internal/...'
+	$(GODA) list 'intersect(./cmd/rc-manager:all, ./cmd/rc-kube:all, ./cmd/rcctl:all, github.com/nekomeowww/rc/internal/...)'
 	@echo "==> Top $(ARCH_COGNIT_TOP) cognitive complexity hotspots (gocognit)"
 	$(GOCOGNIT) -top $(ARCH_COGNIT_TOP) -ignore '_test\.go$$' ./cmd ./internal ./pkg
 

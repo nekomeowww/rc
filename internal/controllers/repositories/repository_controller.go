@@ -42,6 +42,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -490,7 +491,10 @@ func parentVolumeClaim(repository *repositoriesv1alpha1.Repository, claimName st
 }
 
 func repositoryBootstrapJobName(repository *repositoriesv1alpha1.Repository) string {
-	return repository.Name + repositoryBootstrapJobSuffix + strconv.FormatInt(repository.Generation, 10)
+	return k8sutils.FormatDNS1123LabelWithHash(
+		repository.Name,
+		repositoryBootstrapJobSuffix+strconv.FormatInt(repository.Generation, 10),
+	)
 }
 
 func jobCondition(job *batchv1.Job, conditionType batchv1.JobConditionType) *batchv1.JobCondition {

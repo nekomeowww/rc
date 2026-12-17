@@ -1,0 +1,316 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package devices
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcctl/cluster"
+	"github.com/nekomeowww/rc/internal/rcctl/command"
+	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
+	"github.com/nekomeowww/rc/pkg/output"
+)
+
+// Register attaches `rcctl devices` and its subcommands to the root command.
+func Register(root *cobra.Command, kubeconfigFlags *kubeconfig.Flags) {
+	cmd := &cobra.Command{
+		Use:     "devices",
+		Aliases: []string{"device"},
+		GroupID: command.DevicesGroup,
+		Short:   "Manage virtual and physical Devices",
+		Example: `  # Discover cluster-supported device profiles
+  rcctl devices list-possible
+
+  # Create a device attached to a Workspace and forward its display stream
+  rcctl devices create ios-dev -d iphone-duo-ios-27-2 --workspace ws-dev
+  rcctl devices port-forward ios-dev stream
+
+  # Control physical hardware chassis (rotate, fold, buttons)
+  rcctl devices rotate ios-dev landscape-left
+  rcctl devices button ios-dev side`,
+	}
+
+	cmd.AddCommand(
+		newListPossibleCommand(kubeconfigFlags),
+		newListCommand(kubeconfigFlags),
+		newGetCommand(kubeconfigFlags),
+		newCreateCommand(kubeconfigFlags),
+		newDesiredStateCommand(kubeconfigFlags, "start", "Start or resume a Device", devicesv1alpha1.DeviceDesiredStateRunning),
+		newDesiredStateCommand(kubeconfigFlags, "pause", "Freeze a running Device at ~0% CPU for sub-second resume", devicesv1alpha1.DeviceDesiredStatePaused),
+		newDesiredStateCommand(kubeconfigFlags, "stop", "Suspend a running Device while retaining writable state", devicesv1alpha1.DeviceDesiredStateSuspended),
+		newDeleteCommand(kubeconfigFlags),
+		newAttachCommand(kubeconfigFlags),
+		newDetachCommand(kubeconfigFlags),
+		newPortForwardCommand(kubeconfigFlags),
+		newLogsCommand(kubeconfigFlags),
+		newButtonCommand(kubeconfigFlags),
+		newFoldCommand(kubeconfigFlags),
+		newRotateCommand(kubeconfigFlags),
+	)
+
+	root.AddCommand(cmd)
+}
+
+func newListPossibleCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
+	var outOpts output.Options
+
+	cmd := &cobra.Command{
+		Use:     "list-possible",
+		Aliases: []string{"catalog"},
+		Short:   "List DeviceDefinitions supported by the cluster",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			err := outOpts.Validate(false)
+			if err != nil {
+				return err
+			}
+
+			clusterClient, _, err := cluster.Connect(kubeconfigFlags)
+			if err != nil {
+				return err
+			}
+
+			return runListPossible(cmd.Context(), clusterClient.Kube, outOpts, cmd)
+		},
+	}
+
+	outOpts.AddFlags(cmd, false)
+
+	return cmd
+}
+
+func runListPossible(ctx context.Context, kube client.Client, outOpts output.Options, cmd *cobra.Command) error {
+	var list devicesv1alpha1.DeviceDefinitionList
+
+	err := kube.List(ctx, &list)
+	if err != nil {
+		return fmt.Errorf("list DeviceDefinitions: %w", err)
+	}
+
+	if len(list.Items) == 0 && (outOpts.Format == "" || outOpts.Format == output.FormatTable) {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No DeviceDefinitions found in cluster. Apply a DeviceDefinition manifest to publish supported device profiles.")
+
+		return nil
+	}
+
+	slices.SortFunc(list.Items, func(a, b devicesv1alpha1.DeviceDefinition) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+
+	rows := make([][]any, 0, len(list.Items))
+	for _, def := range list.Items {
+		osLabel := strings.TrimSpace(def.Spec.OS.Name + " " + def.Spec.OS.Version)
+		if def.Spec.OS.Build != "" {
+			osLabel += " (" + def.Spec.OS.Build + ")"
+		}
+
+		epNames := make([]string, 0, len(def.Spec.Endpoints))
+		for _, ep := range def.Spec.Endpoints {
+			epNames = append(epNames, fmt.Sprintf("%s:%d", ep.Name, ep.Port))
+		}
+
+		rows = append(rows, []any{
+			def.Name,
+			string(def.Spec.Platform),
+			string(def.Spec.Driver.Kind()),
+			def.Spec.Model,
+			osLabel,
+			output.ValueOrDash(strings.Join(epNames, ",")),
+		})
+	}
+
+	table := output.Table{
+		Columns: []output.Column{
+			{Name: "NAME"},
+			{Name: "PLATFORM"},
+			{Name: "DRIVER"},
+			{Name: "MODEL"},
+			{Name: "OS"},
+			{Name: "ENDPOINTS"},
+		},
+		Rows: rows,
+	}
+
+	return outOpts.PrintList(cmd.OutOrStdout(), &list, kube.Scheme(), table)
+}
+
+func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
+	var (
+		outOpts       output.Options
+		allNamespaces bool
+	)
+
+	cmd := &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List Devices in the current namespace (or across all namespaces with -A)",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			err := outOpts.Validate(false)
+			if err != nil {
+				return err
+			}
+
+			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
+			if err != nil {
+				return err
+			}
+
+			listOpts := make([]client.ListOption, 0, 1)
+			if !allNamespaces {
+				listOpts = append(listOpts, client.InNamespace(namespace))
+			}
+
+			var list devicesv1alpha1.DeviceList
+
+			err = clusterClient.Kube.List(cmd.Context(), &list, listOpts...)
+			if err != nil {
+				return fmt.Errorf("list Devices: %w", err)
+			}
+
+			slices.SortFunc(list.Items, func(a, b devicesv1alpha1.Device) int {
+				if a.Namespace != b.Namespace {
+					return cmp.Compare(a.Namespace, b.Namespace)
+				}
+
+				return cmp.Compare(a.Name, b.Name)
+			})
+
+			now := time.Now()
+			rows := make([][]any, 0, len(list.Items))
+
+			for _, dev := range list.Items {
+				wsNames := make([]string, 0, len(dev.Spec.Attachments))
+				for _, att := range dev.Spec.Attachments {
+					wsNames = append(wsNames, att.WorkspaceName)
+				}
+
+				row := make([]any, 0, 10)
+				if allNamespaces {
+					row = append(row, dev.Namespace)
+				}
+
+				row = append(row,
+					dev.Name,
+					output.ValueOrDash(string(dev.Status.Phase)),
+					output.ValueOrDash(string(dev.Status.Platform)),
+					output.ValueOrDash(string(dev.Status.DriverKind)),
+					dev.Spec.DefinitionRef.Name,
+					output.ValueOrDash(strings.Join(wsNames, ",")),
+					output.ValueOrDash(formatEndpointStatusList(dev.Status.Endpoints)),
+					output.FormatAge(dev.CreationTimestamp.Time, now),
+				)
+				rows = append(rows, row)
+			}
+
+			cols := make([]output.Column, 0, 9)
+			if allNamespaces {
+				cols = append(cols, output.Column{Name: "NAMESPACE"})
+			}
+
+			cols = append(cols,
+				output.Column{Name: "NAME"},
+				output.Column{Name: "PHASE"},
+				output.Column{Name: "PLATFORM"},
+				output.Column{Name: "DRIVER"},
+				output.Column{Name: "DEFINITION"},
+				output.Column{Name: "WORKSPACES"},
+				output.Column{Name: "ENDPOINTS"},
+				output.Column{Name: "AGE"},
+			)
+
+			table := output.Table{
+				Columns: cols,
+				Rows:    rows,
+			}
+
+			return outOpts.PrintList(cmd.OutOrStdout(), &list, clusterClient.Kube.Scheme(), table)
+		},
+	}
+
+	cmd.Flags().BoolVarP(&allNamespaces, "all-namespaces", "A", false, "List Devices across all namespaces")
+	outOpts.AddFlags(cmd, false)
+
+	return cmd
+}
+
+func newGetCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
+	var outOpts output.Options
+
+	cmd := &cobra.Command{
+		Use:   "get NAME",
+		Short: "Show details of a Device",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			err := outOpts.Validate(false)
+			if err != nil {
+				return err
+			}
+
+			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
+			if err != nil {
+				return err
+			}
+
+			var dev devicesv1alpha1.Device
+
+			err = clusterClient.Kube.Get(cmd.Context(), types.NamespacedName{Namespace: namespace, Name: args[0]}, &dev)
+			if err != nil {
+				return fmt.Errorf("get Device %q: %w", args[0], err)
+			}
+
+			fields := []output.Field{
+				{Name: "Name", Value: dev.Name},
+				{Name: "Namespace", Value: dev.Namespace},
+				{Name: "Phase", Value: output.ValueOrDash(string(dev.Status.Phase))},
+				{Name: "Platform", Value: output.ValueOrDash(string(dev.Status.Platform))},
+				{Name: "Driver", Value: output.ValueOrDash(string(dev.Status.DriverKind))},
+				{Name: "Definition", Value: dev.Spec.DefinitionRef.Name},
+				{Name: "Pod", Value: output.ValueOrDash(dev.Status.RuntimePodName)},
+				{Name: "Service", Value: output.ValueOrDash(dev.Status.ServiceName)},
+				{Name: "Workspaces", Value: output.ValueOrDash(strings.Join(dev.Status.AttachedWorkspaces, ","))},
+				{Name: "Endpoints", Value: output.ValueOrDash(formatEndpointStatusList(dev.Status.Endpoints))},
+			}
+
+			return outOpts.PrintDetails(cmd.OutOrStdout(), &dev, clusterClient.Kube.Scheme(), fields)
+		},
+	}
+
+	outOpts.AddFlags(cmd, false)
+
+	return cmd
+}
+
+func formatEndpointStatusList(endpoints []devicesv1alpha1.DeviceEndpointStatus) string {
+	parts := make([]string, 0, len(endpoints))
+	for _, ep := range endpoints {
+		parts = append(parts, ep.Name+":"+strconv.Itoa(int(ep.Port)))
+	}
+
+	return strings.Join(parts, ",")
+}

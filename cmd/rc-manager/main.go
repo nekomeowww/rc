@@ -399,6 +399,27 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 			}).SetupWithManager,
 		},
 		{
+			Name: "devices-devicedefinition",
+			Setup: (&devicescontroller.DeviceDefinitionReconciler{
+				Client: mgr.GetClient(),
+				Scheme: mgr.GetScheme(),
+			}).SetupWithManager,
+		},
+		{
+			Name: "devices-device",
+			Setup: (&devicescontroller.DeviceReconciler{
+				Client: mgr.GetClient(),
+				Scheme: mgr.GetScheme(),
+			}).SetupWithManager,
+		},
+		{
+			Name: "devices-warmpool",
+			Setup: (&devicescontroller.DeviceWarmPoolReconciler{
+				Client: mgr.GetClient(),
+				Scheme: mgr.GetScheme(),
+			}).SetupWithManager,
+		},
+		{
 			Name: "workspaces-workspace-retention",
 			Setup: (&workspacescontroller.WorkspaceRetentionReconciler{
 				Client:   mgr.GetClient(),

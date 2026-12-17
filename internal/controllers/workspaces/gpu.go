@@ -232,11 +232,11 @@ func (r *WorkspaceReconciler) runtimePodAbsent(ctx context.Context, workspace *w
 	}
 
 	err := reader.Get(ctx, workspaceRuntimePodKey(workspace), new(corev1.Pod))
-	if apierrors.IsNotFound(err) {
-		return true, nil
-	}
-
 	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+
 		return false, fmt.Errorf("check runtime Pod absence before ResourceClaimTemplate GC: %w", err)
 	}
 
@@ -251,12 +251,12 @@ func (r *WorkspaceReconciler) ensureResourceClaimTemplate(
 	existing := new(resourcev1.ResourceClaimTemplate)
 
 	err := r.Get(ctx, client.ObjectKeyFromObject(desired), existing)
-	if err == nil {
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("get ResourceClaimTemplate %s: %w", desired.Name, err)
+		}
+	} else {
 		return checkGPUTemplateOwnership(existing, workspace), nil
-	}
-
-	if !apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("get ResourceClaimTemplate %s: %w", desired.Name, err)
 	}
 
 	err = r.Create(ctx, desired)

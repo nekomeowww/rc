@@ -72,7 +72,7 @@ func TestLXCFSDirAppliesOnlyToLinuxWorkspaces(t *testing.T) {
 					Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
 				},
 			}
-			resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace)
+			resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
 			requirements.NoError(err)
 
 			pod, err := workspaceRuntimePod(workspace, resolved)

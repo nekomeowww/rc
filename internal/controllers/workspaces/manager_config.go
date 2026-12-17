@@ -42,8 +42,6 @@ const (
 	reasonManagerConfigChanged  = "ManagerConfigChanged"
 )
 
-type reconciledManagerConfigKey struct{}
-
 // reconciledManagerConfig is a single point-in-time view of cluster-level
 // manager configuration pinned at the start of a Reconcile pass so a concurrent
 // ConfigMap reload cannot cause torn reads between Pod spec construction and
@@ -74,16 +72,16 @@ type reconciledManagerConfig struct {
 	storageArchive                storagearchive.Config
 }
 
-func (r *WorkspaceReconciler) withReconciledManagerConfig(ctx context.Context, workspace *workspacesv1alpha1.Workspace) context.Context {
-	return context.WithValue(ctx, reconciledManagerConfigKey{}, r.resolveManagerConfig(ctx, workspace))
-}
-
-func (r *WorkspaceReconciler) managerConfig(ctx context.Context) reconciledManagerConfig {
-	if pinned, ok := ctx.Value(reconciledManagerConfigKey{}).(reconciledManagerConfig); ok {
-		return pinned
+func (r *WorkspaceReconciler) effectiveManagerConfig(
+	ctx context.Context,
+	workspace *workspacesv1alpha1.Workspace,
+	resolved *resolvedWorkspace,
+) reconciledManagerConfig {
+	if resolved != nil && resolved.mgrCfgPinned {
+		return resolved.mgrCfg
 	}
 
-	return r.resolveManagerConfig(ctx, nil)
+	return r.resolveManagerConfig(ctx, workspace)
 }
 
 func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspace *workspacesv1alpha1.Workspace) reconciledManagerConfig {

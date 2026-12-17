@@ -111,7 +111,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
 		return ctrl.Result{}, true, r.setWorkspaceStatus(ctx, key, resolved, metav1.ConditionFalse, "TopologyChangeBlocked", blockedMessage)
 	}
 
-	removed, err := r.removeHotMounts(ctx, workspace)
+	removed, err := r.removeHotMounts(ctx, workspace, r.effectiveManagerConfig(ctx, workspace, resolved).runnerImage)
 	if err != nil {
 		return ctrl.Result{}, false, err
 	} else if !removed {

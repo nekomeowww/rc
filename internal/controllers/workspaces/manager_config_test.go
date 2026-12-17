@@ -161,8 +161,7 @@ rollouts:
 			Namespace: canaryNS,
 			UID:       "uid-canary",
 		}
-		ctx := rec.withReconciledManagerConfig(context.Background(), ws)
-		cfg := rec.managerConfig(ctx)
+		cfg := rec.resolveManagerConfig(context.Background(), ws)
 
 		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode)
 		assert.True(t, cfg.docker.Lazy)
@@ -207,8 +206,7 @@ rollouts:
 				},
 			},
 		}
-		ctx := rec.withReconciledManagerConfig(context.Background(), ws)
-		cfg := rec.managerConfig(ctx)
+		cfg := rec.resolveManagerConfig(context.Background(), ws)
 
 		resolved := &resolvedWorkspace{
 			runtime:       testRCPlatform(t),
@@ -237,8 +235,8 @@ rollouts:
 			UID:       "uid-canary",
 		}
 
-		prodCfg := rec.managerConfig(rec.withReconciledManagerConfig(context.Background(), prodWS))
-		canaryCfg := rec.managerConfig(rec.withReconciledManagerConfig(context.Background(), canaryWS))
+		prodCfg := rec.resolveManagerConfig(context.Background(), prodWS)
+		canaryCfg := rec.resolveManagerConfig(context.Background(), canaryWS)
 
 		assert.Empty(t, prodCfg.rolloutDecisions)
 		assert.NotEqual(t, prodCfg.runtimeConfigHash, canaryCfg.runtimeConfigHash)
@@ -280,7 +278,7 @@ rollouts:
 			},
 		}
 
-		cfg := rec.managerConfig(rec.withReconciledManagerConfig(context.Background(), ws))
+		cfg := rec.resolveManagerConfig(context.Background(), ws)
 		assert.Empty(t, cfg.lxcfsDir, "Workspace inheriting docker.runtimeClass=kata-example must skip LXCFS")
 		assert.Equal(t, "skip-kata=disabled", cfg.rolloutDecisions[string(managerconfig.RolloutFlagLXCFSDir)])
 	})
@@ -298,7 +296,7 @@ rollouts:
 			},
 		}
 
-		cfg := rec.managerConfig(rec.withReconciledManagerConfig(context.Background(), ws))
+		cfg := rec.resolveManagerConfig(context.Background(), ws)
 		assert.Equal(t, "/var/lib/lxcfs", cfg.lxcfsDir)
 		assert.Empty(t, cfg.rolloutDecisions)
 	})
@@ -355,7 +353,7 @@ rollouts:
 			UID:       "uid-prod-alpha",
 		}
 
-		cfg := rec.managerConfig(rec.withReconciledManagerConfig(context.Background(), ws))
+		cfg := rec.resolveManagerConfig(context.Background(), ws)
 		assert.Equal(t, "kata-prod", cfg.defaultRuntimeClassName)
 		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode)
 		assert.Equal(t, "kata-block=Block", cfg.rolloutDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
@@ -370,7 +368,7 @@ rollouts:
 			UID:       "uid-docker-team",
 		}
 
-		cfg := rec.managerConfig(rec.withReconciledManagerConfig(context.Background(), ws))
+		cfg := rec.resolveManagerConfig(context.Background(), ws)
 		assert.True(t, cfg.docker.DefaultEnabled)
 		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode)
 		assert.Equal(t, "kata-block=Block", cfg.rolloutDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])

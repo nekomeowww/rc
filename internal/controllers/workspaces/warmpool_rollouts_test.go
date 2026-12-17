@@ -350,15 +350,17 @@ rollouts:
 			Config:    store,
 		}
 
-		fsCtx := wsReconciler.withReconciledManagerConfig(ctx, wsFS)
+		fsCfg := wsReconciler.resolveManagerConfig(ctx, wsFS)
 		fsResolved := &resolvedWorkspace{
-			runtime: platform,
-			image:   rolloutTestRunner,
-			storage: *wsFS.Spec.Storage.DeepCopy(),
+			runtime:      platform,
+			image:        rolloutTestRunner,
+			storage:      *wsFS.Spec.Storage.DeepCopy(),
+			mgrCfg:       fsCfg,
+			mgrCfgPinned: true,
 		}
-		applyHomeStorageDefaults(&fsResolved.storage, wsReconciler.managerConfig(fsCtx))
+		applyHomeStorageDefaults(&fsResolved.storage, fsCfg)
 
-		claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(fsCtx, wsFS, fsResolved)
+		claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(ctx, wsFS, fsResolved)
 		require.NoError(t, claimErr)
 		assert.False(t, claimed, "Filesystem Workspace must not claim a Block warm Pod")
 	})
@@ -420,15 +422,17 @@ rollouts:
 			Config:    store,
 		}
 
-		blockCtx := wsReconciler.withReconciledManagerConfig(ctx, wsBlock)
+		blockCfg := wsReconciler.resolveManagerConfig(ctx, wsBlock)
 		blockResolved := &resolvedWorkspace{
-			runtime: platform,
-			image:   rolloutTestRunner,
-			storage: *wsBlock.Spec.Storage.DeepCopy(),
+			runtime:      platform,
+			image:        rolloutTestRunner,
+			storage:      *wsBlock.Spec.Storage.DeepCopy(),
+			mgrCfg:       blockCfg,
+			mgrCfgPinned: true,
 		}
-		applyHomeStorageDefaults(&blockResolved.storage, wsReconciler.managerConfig(blockCtx))
+		applyHomeStorageDefaults(&blockResolved.storage, blockCfg)
 
-		claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(blockCtx, wsBlock, blockResolved)
+		claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(ctx, wsBlock, blockResolved)
 		require.NoError(t, claimErr)
 		require.True(t, claimed, "matching Block Workspace must claim the Block warm Pod")
 

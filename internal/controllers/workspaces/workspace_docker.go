@@ -69,7 +69,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
 ) (string, string, error) {
-	mgrCfg := r.managerConfig(ctx)
+	mgrCfg := r.effectiveManagerConfig(ctx, workspace, resolved)
 
 	dockerCfg := mgrCfg.docker
 	if !workspaceDockerEnabled(workspace, dockerCfg) {
@@ -109,7 +109,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 
 	switch {
 	case workspace.Spec.Docker != nil && workspace.Spec.Docker.Volume != nil:
-		claimName, reason, message, err := r.reconcileDockerPVC(ctx, workspace, *workspace.Spec.Docker.Volume)
+		claimName, reason, message, err := r.reconcileDockerPVC(ctx, workspace, *workspace.Spec.Docker.Volume, dockerCfg)
 		if err != nil {
 			return "", "", err
 		}
@@ -137,7 +137,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		// WarmSuspended so warm wakes reuse it without reprovisioning, and is
 		// deleted once archiving completes (or immediately on suspend when
 		// archiving is disabled).
-		claimName, actualBlock, reason, message, err := r.reconcileEphemeralDockerPVC(ctx, workspace, useBlockVolume)
+		claimName, actualBlock, reason, message, err := r.reconcileEphemeralDockerPVC(ctx, workspace, useBlockVolume, dockerCfg)
 		if err != nil {
 			return "", "", err
 		}
@@ -248,13 +248,12 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
 	spec workspacesv1alpha1.PersistentStorageSpec,
+	dockerCfg DockerConfig,
 ) (string, string, string, error) {
 	claimName := workspace.Status.DockerVolumeClaimName
 	if claimName == "" {
 		claimName = workspaceDockerClaimName(workspace.Name)
 	}
-
-	dockerCfg := r.managerConfig(ctx).docker
 
 	if spec.StorageClassName == "" && dockerCfg.StorageClass != "" {
 		spec.StorageClassName = dockerCfg.StorageClass
@@ -267,7 +266,11 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 	claim := new(corev1.PersistentVolumeClaim)
 
 	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: claimName}, claim)
-	if errors.IsNotFound(err) {
+	if err != nil {
+		if !errors.IsNotFound(err) {
+			return "", "", "", fmt.Errorf("get Workspace Docker PVC %s: %w", claimName, err)
+		}
+
 		accessModes := spec.AccessModes
 		if len(accessModes) == 0 {
 			accessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
@@ -310,8 +313,6 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 		logf.FromContext(ctx).Info("Created Workspace Docker PVC", "name", claimName)
 
 		return claimName, reasonDockerVolumeProvisioning, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName), nil
-	} else if err != nil {
-		return "", "", "", fmt.Errorf("get Workspace Docker PVC %s: %w", claimName, err)
 	}
 
 	if !metav1.IsControlledBy(claim, workspace) {
@@ -353,6 +354,7 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
 	useBlockVolume bool,
+	dockerCfg DockerConfig,
 ) (string, bool, string, string, error) {
 	claimName := workspaceDockerEphemeralClaimName(workspace.Name)
 	claim := new(corev1.PersistentVolumeClaim)
@@ -363,7 +365,6 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 			return "", false, "", "", fmt.Errorf("get ephemeral Docker PVC %s: %w", claimName, err)
 		}
 
-		dockerCfg := r.managerConfig(ctx).docker
 		sc := dockerCfg.StorageClass
 		defaultSize := dockerCfg.EffectiveDefaultStorage()
 		pvcSpec := corev1.PersistentVolumeClaimSpec{

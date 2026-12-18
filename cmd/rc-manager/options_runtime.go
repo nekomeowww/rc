@@ -19,7 +19,7 @@ package main
 import (
 	"github.com/spf13/pflag"
 
-	"github.com/nekomeowww/rc/internal/version"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 )
 
 // RuntimeOptions configures default Workspace runner images, rc-kube/env-tools
@@ -37,21 +37,23 @@ type RuntimeOptions struct {
 
 // AddFlags binds the Workspace runtime and image flags onto fs.
 func (o *RuntimeOptions) AddFlags(fs *pflag.FlagSet) {
-	fs.StringVar(&o.RunnerImage, "runner-image", "ghcr.io/nekomeowww/rc/runner:latest",
+	defaults := managerconfig.DefaultRuntimeConfig()
+
+	fs.StringVar(&o.RunnerImage, "runner-image", defaults.RunnerImage,
 		"The image used by Repository and Worktree Jobs and blank Workspace runtimes.")
-	fs.StringVar(&o.WindowsRunnerImage, "windows-runner-image", "",
+	fs.StringVar(&o.WindowsRunnerImage, "windows-runner-image", defaults.WindowsRunnerImage,
 		"Default Windows Workspace image, used when spec.image is omitted.")
-	fs.StringVar(&o.DarwinRunnerImage, "darwin-runner-image", "",
+	fs.StringVar(&o.DarwinRunnerImage, "darwin-runner-image", defaults.DarwinRunnerImage,
 		"Default macOS-vz Workspace VM image, used when spec.image is omitted.")
-	fs.StringVar(&o.DarwinWorkspaceRoot, "darwin-workspace-root", "",
+	fs.StringVar(&o.DarwinWorkspaceRoot, "darwin-workspace-root", defaults.DarwinWorkspaceRoot,
 		"Absolute host directory root shared into persistent Darwin Workspaces.")
-	fs.StringVar(&o.LXCFSDir, "lxcfs-dir", "",
+	fs.StringVar(&o.LXCFSDir, "lxcfs-dir", defaults.LXCFSDir,
 		"Host directory where LXCFS serves its proc files, for example /var/lib/lxcfs. "+
 			"Linux Workspace runtime Pods bind-mount these files. Empty disables LXCFS.")
-	fs.StringVar(&o.RCKubeImage, "rc-kube-image", version.DefaultRCKubeImage(),
+	fs.StringVar(&o.RCKubeImage, "rc-kube-image", defaults.RCKubeImage,
 		"The image that provides rc-kube and tini to Linux Workspace and WorkspaceEnvironment runtime Pods. "+
 			"Empty selects the default, the official image of this controller version.")
-	fs.StringVar(&o.EnvToolsImage, "env-tools-image", version.DefaultEnvToolsImage(),
+	fs.StringVar(&o.EnvToolsImage, "env-tools-image", defaults.EnvToolsImage,
 		"The image that provides pixi, proto, and a CA bundle under /opt/rc/env-tools "+
 			"to Linux WorkspaceEnvironment build Pods. "+
 			"Empty selects the default, the official image of this controller version.")

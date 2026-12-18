@@ -42,6 +42,8 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
+const reasonStorageTerminating = "StorageTerminating"
+
 type workspaceDeviceManifest struct {
 	Devices []workspaceDeviceEntry `json:"devices"`
 }
@@ -209,7 +211,7 @@ func (r *DeviceReconciler) tryAdoptWarmPod(
 		return nil, "", "", false, nil
 	}
 
-	store := newWarmPoolStore(scope.Kube())
+	store := warmPoolStore{kube: scope.Kube()}
 
 	pods, err := store.listAvailableByName(ctx, dev.Namespace, dev.Spec.WarmPoolName)
 	if err != nil {

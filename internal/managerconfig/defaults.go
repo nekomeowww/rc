@@ -17,7 +17,6 @@ limitations under the License.
 package managerconfig
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"path"
@@ -25,7 +24,10 @@ import (
 	"strings"
 
 	"cel.dev/cel-go/cel"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+
+	"github.com/nekomeowww/rc/pkg/cfval"
 )
 
 // RuleMatcher holds the shared targeting, CEL `when`, and percentage bucketing
@@ -48,14 +50,18 @@ type RuleMatcher struct {
 	compiledWhen cel.Program `json:"-"`
 }
 
-func (m RuleMatcher) validate(fldPath *field.Path) field.ErrorList {
+func (m RuleMatcher) validate(fldPath *field.Path, names map[string]struct{}) field.ErrorList {
 	var errs field.ErrorList
 
-	if strings.TrimSpace(m.Name) == "" {
+	if constraints.Var(m.Name, "notblank") != nil {
 		errs = append(errs, field.Required(fldPath.Child("name"), "rule name is required"))
+	} else if _, duplicate := names[m.Name]; duplicate {
+		errs = append(errs, field.Duplicate(fldPath.Child("name"), m.Name))
 	}
 
-	if m.Percentage != nil && (*m.Percentage < 0 || *m.Percentage > 100) {
+	names[m.Name] = struct{}{}
+
+	if constraints.Var(m.Percentage, "omitempty,gte=0,lte=100") != nil {
 		errs = append(errs, field.Invalid(fldPath.Child("percentage"), *m.Percentage, "must be between 0 and 100"))
 	}
 
@@ -150,18 +156,23 @@ func (m RuleMatcher) matchBucket(flagKey string, ctx EvalContext) (bool, int) {
 }
 
 func (m RuleMatcher) clone() RuleMatcher {
-	return RuleMatcher{
-		Name:                m.Name,
-		MatchNamespaces:     slices.Clone(m.MatchNamespaces),
-		MatchRuntimeClasses: slices.Clone(m.MatchRuntimeClasses),
-		MatchLabels:         maps.Clone(m.MatchLabels),
-		MatchAnnotations:    maps.Clone(m.MatchAnnotations),
-		When:                m.When,
-		Percentage:          clonePtr(m.Percentage),
-		BucketBy:            m.BucketBy,
-		compiledWhen:        m.compiledWhen,
+	m.MatchNamespaces = slices.Clone(m.MatchNamespaces)
+	m.MatchRuntimeClasses = slices.Clone(m.MatchRuntimeClasses)
+	m.MatchLabels = maps.Clone(m.MatchLabels)
+	m.MatchAnnotations = maps.Clone(m.MatchAnnotations)
+	if m.Percentage != nil {
+		m.Percentage = new(*m.Percentage)
 	}
+
+	return m
 }
+
+// Controller fallbacks apply only after manager defaults and rollout selection.
+// Keeping them out of DefaultsConfig preserves an absent policy in the snapshot.
+const (
+	DefaultHomeVolumeMode = corev1.PersistentVolumeFilesystem
+	DefaultDockerEnabled  = false
+)
 
 // DefaultsConfig declares resource-shaped cluster defaults for Workspaces and
 // WorkspaceEnvironments, plus ordered conditional rules (`when` CEL expressions
@@ -169,7 +180,7 @@ func (m RuleMatcher) clone() RuleMatcher {
 type DefaultsConfig struct {
 	Workspace WorkspaceDefaults `json:"workspace,omitempty"`
 	Env       EnvDefaults       `json:"env,omitempty"`
-	Rules     []DefaultRule     `json:"rules,omitempty"`
+	Rules     []DefaultRule     `cfval:"clone=cloneRules"   json:"rules,omitempty"`
 }
 
 // WorkspaceDefaults mirrors the subset of WorkspaceSpec fields that can be
@@ -194,18 +205,6 @@ type StorageDefaults struct {
 	VolumeMode       string `json:"volumeMode,omitempty"`
 }
 
-func (c WorkspaceDefaults) isEmpty() bool {
-	return c.Image == "" &&
-		c.RuntimeClassName == "" &&
-		c.Storage == nil &&
-		c.Docker == nil &&
-		c.WarmPoolRef == nil
-}
-
-func (c EnvDefaults) isEmpty() bool {
-	return c.Storage == nil
-}
-
 // DockerDefaults mirrors WorkspaceDockerSpec fields that can be defaulted.
 type DockerDefaults struct {
 	Enabled *bool `json:"enabled,omitempty"`
@@ -225,54 +224,54 @@ type DefaultRule struct {
 	Env       EnvDefaults       `json:"env,omitempty"`
 }
 
-// ResolveWorkspace evaluates base Workspace defaults overlaid by all matching
-// conditional rules in order, returning the effective WorkspaceDefaults and the
-// names of matched rules.
-func (c DefaultsConfig) ResolveWorkspace(ctx EvalContext) (WorkspaceDefaults, []string) {
-	effective := cloneWorkspaceDefaults(c.Workspace)
-
-	var matched []string
-
-	for i := range c.Rules {
-		rule := &c.Rules[i]
-		if rule.Workspace.isEmpty() {
-			continue
-		}
-
-		if ok, _ := rule.matchBucket("defaults."+rule.Name, ctx); !ok {
-			continue
-		}
-
-		mergeWorkspaceDefaults(&effective, rule.Workspace)
-		matched = append(matched, rule.Name)
-	}
-
-	return effective, matched
+// ResolveWorkspaceLayers selects the base (empty source) and all matching
+// Workspace rules in declaration order. Layer data is read-only.
+func (c DefaultsConfig) ResolveWorkspaceLayers(ctx EvalContext) cfval.Layers[string, WorkspaceDefaults] {
+	return c.matchDefaults(ctx, c.Workspace, func(rule DefaultRule) WorkspaceDefaults { return rule.Workspace })
 }
 
-// ResolveEnv evaluates base WorkspaceEnvironment defaults overlaid by all
-// matching conditional rules in order, returning the effective EnvDefaults and
-// the names of matched rules.
+// ResolveEnvLayers selects the base (empty source) and all matching Environment
+// rules in declaration order. Layer data is read-only.
+func (c DefaultsConfig) ResolveEnvLayers(ctx EvalContext) cfval.Layers[string, EnvDefaults] {
+	return c.matchDefaults(ctx, c.Env, func(rule DefaultRule) EnvDefaults { return rule.Env })
+}
+
+// ResolveWorkspace merges all matching Workspace rules over the base defaults.
+func (c DefaultsConfig) ResolveWorkspace(ctx EvalContext) (WorkspaceDefaults, []string) {
+	return applyDefaults(c.ResolveWorkspaceLayers(ctx), resolveWorkspaceDefaults[string])
+}
+
+// ResolveEnv merges all matching Environment rules over the base defaults.
 func (c DefaultsConfig) ResolveEnv(ctx EvalContext) (EnvDefaults, []string) {
-	effective := cloneEnvDefaults(c.Env)
+	return applyDefaults(c.ResolveEnvLayers(ctx), resolveEnvDefaults[string])
+}
 
-	var matched []string
+func (c DefaultsConfig) matchDefaults[T comparable](ctx EvalContext, base T, read func(DefaultRule) T) cfval.Layers[string, T] {
+	layers := cfval.Layers[string, T]{{Data: base}}
 
-	for i := range c.Rules {
-		rule := &c.Rules[i]
-		if rule.Env.isEmpty() {
+	var empty T
+	for _, rule := range c.Rules {
+		patch := read(rule)
+		if patch == empty {
 			continue
 		}
-
-		if ok, _ := rule.matchBucket("defaults."+rule.Name, ctx); !ok {
-			continue
+		if ok, _ := rule.matchBucket("defaults."+rule.Name, ctx); ok {
+			layers = append(layers, cfval.Layer[string, T]{Source: rule.Name, Data: patch})
 		}
-
-		mergeEnvDefaults(&effective, rule.Env)
-		matched = append(matched, rule.Name)
 	}
 
-	return effective, matched
+	return layers
+}
+
+func applyDefaults[T any](layers cfval.Layers[string, T], resolve func(cfval.Resolver[string, T]) T) (T, []string) {
+	var matched []string
+	for _, layer := range layers {
+		if layer.Source != "" {
+			matched = append(matched, layer.Source)
+		}
+	}
+
+	return resolve(cfval.Cascade(layers...)), matched
 }
 
 func (c DefaultsConfig) validate(fldPath *field.Path, dockerCfg DockerConfig) field.ErrorList {
@@ -281,8 +280,12 @@ func (c DefaultsConfig) validate(fldPath *field.Path, dockerCfg DockerConfig) fi
 	errs = append(errs, c.Workspace.validate(fldPath.Child("workspace"), dockerCfg)...)
 	errs = append(errs, c.Env.validate(fldPath.Child("env"))...)
 
+	names := make(map[string]struct{}, len(c.Rules))
 	for i, rule := range c.Rules {
-		errs = append(errs, rule.validate(fldPath.Child("rules").Index(i), dockerCfg)...)
+		rulePath := fldPath.Child("rules").Index(i)
+		errs = append(errs, rule.validate(rulePath, names)...)
+		errs = append(errs, rule.Workspace.validate(rulePath.Child("workspace"), dockerCfg)...)
+		errs = append(errs, rule.Env.validate(rulePath.Child("env"))...)
 	}
 
 	return errs
@@ -322,14 +325,6 @@ func (c StorageDefaults) validate(fldPath *field.Path) field.ErrorList {
 	return validateVolumeModeValue(fldPath.Child("volumeMode"), c.VolumeMode)
 }
 
-func (r DefaultRule) validate(fldPath *field.Path, dockerCfg DockerConfig) field.ErrorList {
-	errs := r.RuleMatcher.validate(fldPath)
-	errs = append(errs, r.Workspace.validate(fldPath.Child("workspace"), dockerCfg)...)
-	errs = append(errs, r.Env.validate(fldPath.Child("env"))...)
-
-	return errs
-}
-
 func compileDefaults(c *DefaultsConfig) error {
 	if c == nil {
 		return nil
@@ -345,124 +340,21 @@ func compileDefaults(c *DefaultsConfig) error {
 	return nil
 }
 
-func cloneDefaults(in DefaultsConfig) DefaultsConfig {
-	out := DefaultsConfig{
-		Workspace: cloneWorkspaceDefaults(in.Workspace),
-		Env:       cloneEnvDefaults(in.Env),
+// Rules replace the whole ordered list. Their nested defaults belong to the
+// rule and are only attributed to individual leaves after the matcher succeeds.
+func cloneRules(rules []DefaultRule) []DefaultRule {
+	if rules == nil {
+		return nil
 	}
 
-	if in.Rules != nil {
-		out.Rules = make([]DefaultRule, len(in.Rules))
-		for i, rule := range in.Rules {
-			out.Rules[i] = DefaultRule{
-				RuleMatcher: rule.clone(),
-				Workspace:   cloneWorkspaceDefaults(rule.Workspace),
-				Env:         cloneEnvDefaults(rule.Env),
-			}
+	out := make([]DefaultRule, len(rules))
+	for i, rule := range rules {
+		out[i] = DefaultRule{
+			RuleMatcher: rule.clone(),
+			Workspace:   cloneWorkspaceDefaults(rule.Workspace),
+			Env:         cloneEnvDefaults(rule.Env),
 		}
 	}
 
 	return out
-}
-
-func mergeDefaults(dst *DefaultsConfig, src DefaultsConfig) {
-	mergeWorkspaceDefaults(&dst.Workspace, src.Workspace)
-	mergeEnvDefaults(&dst.Env, src.Env)
-
-	if src.Rules != nil {
-		dst.Rules = cloneDefaults(src).Rules
-	}
-}
-
-func cloneWorkspaceDefaults(in WorkspaceDefaults) WorkspaceDefaults {
-	return WorkspaceDefaults{
-		Image:            in.Image,
-		RuntimeClassName: in.RuntimeClassName,
-		Storage:          cloneStorageDefaults(in.Storage),
-		Docker:           cloneDockerDefaults(in.Docker),
-		WarmPoolRef:      cloneLocalReferenceDefault(in.WarmPoolRef),
-	}
-}
-
-func cloneEnvDefaults(in EnvDefaults) EnvDefaults {
-	return EnvDefaults{
-		Storage: cloneStorageDefaults(in.Storage),
-	}
-}
-
-func cloneStorageDefaults(in *StorageDefaults) *StorageDefaults {
-	if in == nil {
-		return nil
-	}
-
-	return new(*in)
-}
-
-func cloneDockerDefaults(in *DockerDefaults) *DockerDefaults {
-	if in == nil {
-		return nil
-	}
-
-	return &DockerDefaults{
-		Enabled: clonePtr(in.Enabled),
-	}
-}
-
-func cloneLocalReferenceDefault(in *LocalReferenceDefault) *LocalReferenceDefault {
-	if in == nil {
-		return nil
-	}
-
-	return new(*in)
-}
-
-func mergeWorkspaceDefaults(dst *WorkspaceDefaults, src WorkspaceDefaults) {
-	dst.Image = cmp.Or(src.Image, dst.Image)
-	dst.RuntimeClassName = cmp.Or(src.RuntimeClassName, dst.RuntimeClassName)
-	mergeStorageDefaults(&dst.Storage, src.Storage)
-	mergeDockerDefaults(&dst.Docker, src.Docker)
-	mergeLocalReferenceDefault(&dst.WarmPoolRef, src.WarmPoolRef)
-}
-
-func mergeEnvDefaults(dst *EnvDefaults, src EnvDefaults) {
-	mergeStorageDefaults(&dst.Storage, src.Storage)
-}
-
-func mergeStorageDefaults(dst **StorageDefaults, src *StorageDefaults) {
-	if src == nil {
-		return
-	}
-
-	if *dst == nil {
-		*dst = new(StorageDefaults)
-	}
-
-	(*dst).StorageClassName = cmp.Or(src.StorageClassName, (*dst).StorageClassName)
-	(*dst).VolumeMode = cmp.Or(src.VolumeMode, (*dst).VolumeMode)
-}
-
-func mergeDockerDefaults(dst **DockerDefaults, src *DockerDefaults) {
-	if src == nil {
-		return
-	}
-
-	if *dst == nil {
-		*dst = new(DockerDefaults)
-	}
-
-	if src.Enabled != nil {
-		(*dst).Enabled = clonePtr(src.Enabled)
-	}
-}
-
-func mergeLocalReferenceDefault(dst **LocalReferenceDefault, src *LocalReferenceDefault) {
-	if src == nil {
-		return
-	}
-
-	if *dst == nil {
-		*dst = new(LocalReferenceDefault)
-	}
-
-	(*dst).Name = cmp.Or(src.Name, (*dst).Name)
 }

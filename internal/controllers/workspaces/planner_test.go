@@ -110,9 +110,7 @@ func TestPlatformCapabilities(t *testing.T) {
 func TestPlanWorkspacePlatform(t *testing.T) {
 	t.Parallel()
 
-	basePolicy := workspaceControllerPolicy{
-		RunnerImage:         "example.com/runner:linux",
-		WindowsRunnerImage:  "example.com/runner:windows",
+	basePolicy := WorkspaceReconciler{
 		DarwinRunnerImage:   "example.com/runner:darwin",
 		DarwinWorkspaceRoot: "/var/lib/rc/darwin",
 		LXCFSDir:            "/var/lib/lxcfs",
@@ -131,7 +129,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			},
 		}
 
-		resolved, err := planWorkspacePlatform(ws, basePolicy)
+		resolved, err := planWorkspacePlatform(ws, basePolicy.staticManagerConfig(ws))
 		require.NoError(t, err)
 		assert.Equal(t, corev1.Linux, resolved.runtime.OS())
 		assert.Equal(t, "/var/lib/lxcfs", resolved.lxcfsDir)
@@ -148,7 +146,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			},
 		}
 
-		_, err := planWorkspacePlatform(ws, basePolicy)
+		_, err := planWorkspacePlatform(ws, basePolicy.staticManagerConfig(ws))
 		rej, ok := asPlanRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "UnsupportedOS", rej.Reason)
@@ -167,7 +165,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			},
 		}
 
-		_, err := planWorkspacePlatform(ws, basePolicy)
+		_, err := planWorkspacePlatform(ws, basePolicy.staticManagerConfig(ws))
 		rej, ok := asPlanRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "OSPlacementConflict", rej.Reason)
@@ -177,7 +175,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 	darwinCases := []struct {
 		name           string
 		spec           workspacesv1alpha1.WorkspaceSpec
-		policyOverride func(*workspaceControllerPolicy)
+		policyOverride func(*WorkspaceReconciler)
 		wantReason     string
 	}{
 		{
@@ -235,7 +233,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			spec: workspacesv1alpha1.WorkspaceSpec{
 				OS: rcplatform.Darwin,
 			},
-			policyOverride: func(p *workspaceControllerPolicy) {
+			policyOverride: func(p *WorkspaceReconciler) {
 				p.DarwinWorkspaceRoot = ""
 			},
 			wantReason: "DarwinWorkspaceRootRequired",
@@ -245,7 +243,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			spec: workspacesv1alpha1.WorkspaceSpec{
 				OS: rcplatform.Darwin,
 			},
-			policyOverride: func(p *workspaceControllerPolicy) {
+			policyOverride: func(p *WorkspaceReconciler) {
 				p.DarwinRunnerImage = ""
 			},
 			wantReason: reasonImageRequired,
@@ -256,7 +254,10 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			policy := basePolicy
+			policy := WorkspaceReconciler{
+				DarwinWorkspaceRoot: basePolicy.DarwinWorkspaceRoot,
+				DarwinRunnerImage:   basePolicy.DarwinRunnerImage,
+			}
 			if tc.policyOverride != nil {
 				tc.policyOverride(&policy)
 			}
@@ -267,7 +268,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 				Spec:      tc.spec,
 			}
 
-			_, err := planWorkspacePlatform(ws, policy)
+			_, err := planWorkspacePlatform(ws, policy.staticManagerConfig(ws))
 			rej, ok := asPlanRejection(err)
 			require.True(t, ok)
 			assert.Equal(t, tc.wantReason, rej.Reason)
@@ -286,7 +287,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			},
 		}
 
-		resolved, err := planWorkspacePlatform(ws, basePolicy)
+		resolved, err := planWorkspacePlatform(ws, basePolicy.staticManagerConfig(ws))
 		require.NoError(t, err)
 		assert.Equal(t, "/var/lib/rc/darwin/team/mac", resolved.homeHostPath)
 		assert.Equal(t, "example.com/runner:darwin", resolved.image)
@@ -297,8 +298,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 func TestPlanBlankWorkspace(t *testing.T) {
 	t.Parallel()
 
-	policy := workspaceControllerPolicy{
-		RunnerImage:        "example.com/runner:linux",
+	policy := WorkspaceReconciler{
 		WindowsRunnerImage: "example.com/runner:windows",
 	}
 
@@ -312,14 +312,14 @@ func TestPlanBlankWorkspace(t *testing.T) {
 		ws := &workspacesv1alpha1.Workspace{}
 		resolved := &resolvedWorkspace{}
 
-		err := planBlankWorkspace(ws, resolved, policy)
+		err := planBlankWorkspace(ws, resolved)
 		rej, ok := asPlanRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "StorageRequired", rej.Reason)
 		assert.False(t, rej.Retryable)
 	})
 
-	t.Run("defaults image per OS and preserves existing runtime image", func(t *testing.T) {
+	t.Run("preserves existing runtime image alongside the desired image", func(t *testing.T) {
 		t.Parallel()
 
 		winPlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
@@ -333,10 +333,11 @@ func TestPlanBlankWorkspace(t *testing.T) {
 		}
 		resolved := &resolvedWorkspace{
 			runtime: winPlatform,
+			mgrCfg:  policy.staticManagerConfig(ws),
 			image:   "example.com/runner:pinned",
 		}
 
-		require.NoError(t, planBlankWorkspace(ws, resolved, policy))
+		require.NoError(t, planBlankWorkspace(ws, resolved))
 		assert.Equal(t, "example.com/runner:windows", resolved.desiredImage)
 		assert.Equal(t, "example.com/runner:pinned", resolved.image)
 	})

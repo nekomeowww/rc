@@ -285,7 +285,7 @@ func TestWorkspaceReconcilePinsRevisionRecordedOnHome(t *testing.T) {
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
 		WithStatusSubresource(workspace, environment, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
-		WithObjects(environment, workspace).
+		WithObjects(environment, workspace, revisionPVC(t, scheme, environment, environment.Status.CurrentVolumeClaimName)).
 		Build()
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: "ghcr.io/example/rc/runner:test"}
 	key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
@@ -363,7 +363,7 @@ func TestWorkspaceReconcileRefusesAHomeOfAnotherEnvironment(t *testing.T) {
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
 		WithStatusSubresource(workspace, first, second, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
-		WithObjects(first, second, workspace).
+		WithObjects(first, second, workspace, revisionPVC(t, scheme, first, first.Status.CurrentVolumeClaimName)).
 		Build()
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
 	key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
@@ -465,7 +465,7 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
 		WithStatusSubresource(workspace, environment, worktree, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
-		WithObjects(environment, prefix, worktree, workspace).
+		WithObjects(environment, prefix, worktree, workspace, revisionPVC(t, scheme, environment, environment.Status.CurrentVolumeClaimName), revisionPVC(t, scheme, prefix, testPrefixEarlier)).
 		Build()
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: "ghcr.io/example/rc/runner:test"}
 	key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
@@ -805,4 +805,17 @@ func worktreeHoldersOf(t *testing.T, reader client.Reader, worktree *repositorie
 	require.NoError(t, err)
 
 	return state.Holders
+}
+
+func revisionPVC(t *testing.T, scheme *runtime.Scheme, env *workspacesv1alpha1.WorkspaceEnvironment, name string) *corev1.PersistentVolumeClaim {
+	t.Helper()
+
+	if env.UID == "" {
+		env.UID = types.UID(env.Name + "-uid")
+	}
+
+	claim := environmentVolumeClaim(env, name, "")
+	require.NoError(t, controllerutil.SetControllerReference(env, claim, scheme))
+
+	return claim
 }

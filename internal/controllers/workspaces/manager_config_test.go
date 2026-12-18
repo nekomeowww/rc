@@ -163,18 +163,17 @@ rollouts:
 		}
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
 
-		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode)
+		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
 		assert.True(t, cfg.docker.Lazy)
 
 		resolved := &resolvedWorkspace{
-			runtime:           testRCPlatform(t),
-			image:             cfg.runnerImage,
-			rcKubeImage:       cfg.rcKubeImage,
-			homeClaimName:     "ws-canary-home",
-			runtimeConfigHash: cfg.runtimeConfigHash,
-			rolloutDecisions:  cfg.rolloutDecisions,
+			runtime:       testRCPlatform(t),
+			image:         cfg.RunnerImage().ToValue(),
+			rcKubeImage:   cfg.RCKubeImage().ToValue(),
+			homeClaimName: "ws-canary-home",
+			mgrCfg:        cfg,
 		}
-		applyHomeStorageDefaults(&resolved.storage, cfg)
+		resolved.storage.VolumeMode = cfg.HomeVolumeMode().ToPtr()
 
 		claim := workspaceHomeVolumeClaim(ws, resolved)
 		require.NotNil(t, claim.Spec.VolumeMode)
@@ -210,11 +209,11 @@ rollouts:
 
 		resolved := &resolvedWorkspace{
 			runtime:       testRCPlatform(t),
-			image:         cfg.runnerImage,
+			image:         cfg.RunnerImage().ToValue(),
 			homeClaimName: "ws-explicit-home",
 			storage:       workspacesv1alpha1.PersistentStorageSpec{VolumeMode: &explicitFS},
 		}
-		applyHomeStorageDefaults(&resolved.storage, cfg)
+		resolved.storage.VolumeMode = cfg.HomeVolumeMode().ToPtr()
 
 		claim := workspaceHomeVolumeClaim(ws, resolved)
 		require.NotNil(t, claim.Spec.VolumeMode)
@@ -238,7 +237,7 @@ rollouts:
 		prodCfg := rec.resolveManagerConfig(context.Background(), prodWS)
 		canaryCfg := rec.resolveManagerConfig(context.Background(), canaryWS)
 
-		assert.Empty(t, prodCfg.rolloutDecisions)
+		assert.Empty(t, prodCfg.Rollouts.ActiveDecisions)
 		assert.NotEqual(t, prodCfg.runtimeConfigHash, canaryCfg.runtimeConfigHash)
 	})
 }
@@ -279,8 +278,8 @@ rollouts:
 		}
 
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
-		assert.Empty(t, cfg.lxcfsDir, "Workspace inheriting docker.runtimeClass=kata-example must skip LXCFS")
-		assert.Equal(t, "skip-kata=disabled", cfg.rolloutDecisions[string(managerconfig.RolloutFlagLXCFSDir)])
+		assert.Empty(t, cfg.Effective.Runtime.LXCFSDir, "Workspace inheriting docker.runtimeClass=kata-example must skip LXCFS")
+		assert.Equal(t, "skip-kata=disabled", cfg.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagLXCFSDir)])
 	})
 
 	t.Run("ExplicitGVisorKeepsLXCFS", func(t *testing.T) {
@@ -297,8 +296,8 @@ rollouts:
 		}
 
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
-		assert.Equal(t, "/var/lib/lxcfs", cfg.lxcfsDir)
-		assert.Empty(t, cfg.rolloutDecisions)
+		assert.Equal(t, "/var/lib/lxcfs", cfg.Effective.Runtime.LXCFSDir)
+		assert.Empty(t, cfg.Rollouts.ActiveDecisions)
 	})
 }
 
@@ -319,6 +318,8 @@ func TestRolloutUsesPostDefaultsRuntimeClassAndDocker(t *testing.T) {
 apiVersion: config.rc.ayaka.io/v1alpha1
 docker:
   runtimeClass: kata-docker
+  nodeSelector:
+    example.com/pool: docker
 defaults:
   rules:
     - name: prod-kata
@@ -354,9 +355,9 @@ rollouts:
 		}
 
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
-		assert.Equal(t, "kata-prod", cfg.defaultRuntimeClassName)
-		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode)
-		assert.Equal(t, "kata-block=Block", cfg.rolloutDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
+		assert.Equal(t, "kata-prod", cfg.RuntimeClassName().ToValue())
+		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
+		assert.Equal(t, "kata-block=Block", cfg.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
 	})
 
 	t.Run("matches rollout on docker runtimeClass assigned by defaults rule", func(t *testing.T) {
@@ -369,9 +370,17 @@ rollouts:
 		}
 
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
-		assert.True(t, cfg.docker.DefaultEnabled)
-		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode)
-		assert.Equal(t, "kata-block=Block", cfg.rolloutDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
+		assert.True(t, cfg.DockerEnabled().ToValue())
+		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
+		assert.Equal(t, "kata-block=Block", cfg.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
+
+		placement := cfg.archivePlacement(ws, nil)
+		assert.Equal(t, "docker", placement.NodeSelector["example.com/pool"])
+		assert.Nil(t, placement.RuntimeClassName)
+
+		ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
+		optOut := rec.resolveManagerConfig(t.Context(), ws)
+		assert.Empty(t, optOut.archivePlacement(ws, nil).NodeSelector)
 	})
 }
 
@@ -400,4 +409,46 @@ func TestStorageArchiveConfigWithManagerConfig(t *testing.T) {
 	assert.Equal(t, "ak-env", merged.StaticAccessKeyID)
 	assert.Equal(t, "sk-env", merged.StaticSecretAccessKey)
 	assert.Equal(t, "repo-pass", merged.RepoPasswordSecret)
+}
+
+func TestStaticWorkspaceSettings(t *testing.T) {
+	t.Parallel()
+
+	r := &WorkspaceReconciler{
+		PodLevelResources:        true,
+		NeedyImage:               "example/actor",
+		DataPlaneGatewaySPIFFEID: "spiffe://example.test/gateway",
+		GPUResources:             DefaultGPUResourceNames(),
+	}
+	cfg := r.resolveManagerConfig(t.Context(), new(workspacesv1alpha1.Workspace))
+	check := assert.New(t)
+	check.Equal(new(true), cfg.Effective.Runtime.PodLevelResources)
+	check.Equal(r.NeedyImage, cfg.Effective.Needy.Image)
+	check.Equal(r.DataPlaneGatewaySPIFFEID, cfg.Effective.DataPlane.GatewaySPIFFEID)
+	check.Equal(string(r.GPUResources.Count), cfg.Effective.GPU.Resource)
+
+	pool := &WorkspaceWarmPoolReconciler{PodLevelResources: true}
+	warm := pool.resolveManagerConfig(t.Context(), new(workspacesv1alpha1.WorkspaceWarmPool))
+	check.Equal(cfg.Effective.Runtime.PodLevelResources, warm.Effective.Runtime.PodLevelResources)
+	check.Equal(managerconfig.DefaultDockerDinDImage, cfg.docker.DinDImage)
+	check.Equal(managerconfig.DefaultDockerStorageSize, cfg.docker.DefaultStorage.String())
+	check.Equal(cfg.docker, warm.docker)
+	check.True(r.Docker.DefaultStorage.IsZero())
+}
+
+func TestWorkspaceConfigSetup(t *testing.T) {
+	t.Parallel()
+
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, nil, "")
+	require.NoError(t, err)
+
+	r := &WorkspaceReconciler{Config: store}
+	require.NoError(t, r.prepareManagerConfig())
+	assert.Empty(t, r.GPUResources)
+
+	r.Config = nil
+	require.ErrorContains(t, r.prepareManagerConfig(), "workspace runner image")
+	r.RunnerImage = "example/runner"
+	require.NoError(t, r.prepareManagerConfig())
+	assert.Equal(t, DefaultGPUResourceNames(), r.GPUResources)
 }

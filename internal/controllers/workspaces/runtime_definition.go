@@ -28,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/workqueue"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -38,6 +37,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -65,23 +65,18 @@ func listRuntimeDefinitions(ctx context.Context, reader client.Reader) ([]config
 // runtimeDefinitionInput captures all workload fields needed to resolve a
 // RuntimeClass definition and validate its capability constraints without I/O.
 type runtimeDefinitionInput struct {
-	OS                     corev1.OSName
-	Namespace              string
-	Name                   string
-	UID                    string
-	Labels                 map[string]string
-	Annotations            map[string]string
-	RuntimeClassName       *string
-	NodeSelector           map[string]string
-	Tolerations            []corev1.Toleration
-	Affinity               *corev1.Affinity
-	DockerEnabled          bool
-	HomeVolumeMode         corev1.PersistentVolumeMode
-	HomeVolumeModeExplicit bool
-	HasGPU                 bool
-	HasResourceClaims      bool
-	DataPlaneEnabled       bool
-	RuntimeDefinitions     []configsv1alpha1.RuntimeDefinition
+	EvalContext managerconfig.EvalContext
+
+	OS                   corev1.OSName
+	NodeSelector         map[string]string
+	Tolerations          []corev1.Toleration
+	Affinity             *corev1.Affinity
+	Docker               *DockerConfig // nil when the target does not request Docker.
+	GPU                  managerconfig.GPUConfig
+	PodCertificateSigner string
+	HomeVolume           homeVolumeInput
+	DataPlaneEnabled     bool
+	RuntimeDefinitions   []configsv1alpha1.RuntimeDefinition
 }
 
 // plannedRuntimeDefinition is the pure Layer 1 IR produced by
@@ -92,10 +87,31 @@ type plannedRuntimeDefinition struct {
 	Placement          rcplatform.Placement
 	HostUsers          *bool
 	UseLXCFS           bool
-	HomeVolumeMode     corev1.PersistentVolumeMode
-	UseBlockHome       bool
+	HomeVolume         homeVolumePlan
 	UseBlockDocker     bool
 	DockerUnprivileged bool
+}
+
+func (resolved *resolvedWorkspace) applyRuntimeDefinition(plan *plannedRuntimeDefinition) error {
+	if resolved.runtime.OS() == corev1.Linux {
+		merged, err := rcplatform.Resolve(rcplatform.Target{
+			OS:        corev1.Linux,
+			Placement: plan.Placement,
+		})
+		if err != nil {
+			return fmt.Errorf("resolve runtime placement: %w", err)
+		}
+
+		resolved.runtime = merged
+	}
+
+	if !plan.UseLXCFS {
+		resolved.lxcfsDir = ""
+	}
+
+	resolved.runtimeDef = plan
+
+	return nil
 }
 
 // allowsDockerWithoutFlag reports whether the resolved RuntimeDefinition
@@ -111,124 +127,41 @@ func (p *plannedRuntimeDefinition) allowsDockerWithoutFlag() bool {
 	return mode == runtimedef.DockerModeUnprivileged || mode == runtimedef.DockerModePrivileged
 }
 
-// effectiveRuntimeClassName is the single precedence rule for selecting a
-// workload's RuntimeClass across rollout evaluation, Workspace planning,
-// Docker placement, and WarmPool creation:
-//
-//  1. explicit spec.runtimeClassName
-//  2. docker.runtimeClass (when Docker-in-Docker is enabled)
-//  3. cluster defaultRuntimeClassName
-func effectiveRuntimeClassName(
-	explicit *string,
-	defaultRuntimeClass string,
-	dockerRuntimeClass string,
-	dockerEnabled bool,
-) string {
-	if name := strings.TrimSpace(ptr.Deref(explicit, "")); name != "" {
-		return name
-	}
-
-	if dockerEnabled {
-		if name := strings.TrimSpace(dockerRuntimeClass); name != "" {
-			return name
-		}
-	}
-
-	return strings.TrimSpace(defaultRuntimeClass)
-}
-
 // planRuntimeDefinition resolves the effective RuntimeClass and its
 // runtimedef.Definition, validates every capability constraint (DinD, Block
 // volumes, GPU/DRA driver compatibility, SPIFFE transport), and merges
 // placement overlays in a single pure pass.
-func planRuntimeDefinition(
-	in runtimeDefinitionInput,
-	cfg reconciledManagerConfig,
-) (*plannedRuntimeDefinition, *planRejection) {
+func planRuntimeDefinition(in runtimeDefinitionInput) (*plannedRuntimeDefinition, *planRejection) {
+	rcName := in.EvalContext.RuntimeClass
 	if in.OS != "" && in.OS != corev1.Linux {
-		var (
-			rcName           string
-			runtimeClassName *string
-		)
-
-		if name := strings.TrimSpace(ptr.Deref(in.RuntimeClassName, "")); name != "" {
-			rcName = name
-			runtimeClassName = new(name)
-		}
-
-		var nodeSelector map[string]string
-		if len(in.NodeSelector) > 0 {
-			nodeSelector = maps.Clone(in.NodeSelector)
-		}
-
-		var tolerations []corev1.Toleration
-		if len(in.Tolerations) > 0 {
-			tolerations = slices.Clone(in.Tolerations)
+		home, rej := planHomeVolume(in.HomeVolume, rcName, nil)
+		if rej != nil {
+			return nil, rej
 		}
 
 		return &plannedRuntimeDefinition{
+			HomeVolume:       home,
 			RuntimeClassName: rcName,
-			Placement: rcplatform.Placement{
-				NodeSelector:     nodeSelector,
-				Tolerations:      tolerations,
-				Affinity:         in.Affinity,
-				RuntimeClassName: runtimeClassName,
-			},
+			Placement:        in.requestedPlacement(),
 		}, nil
 	}
 
-	rcName := effectiveRuntimeClassName(
-		in.RuntimeClassName,
-		cfg.defaultRuntimeClassName,
-		cfg.docker.RuntimeClass,
-		in.DockerEnabled,
-	)
-	evalCtx := managerconfig.EvalContext{
-		Namespace:         in.Namespace,
-		Name:              in.Name,
-		UID:               in.UID,
-		RuntimeClass:      rcName,
-		Labels:            in.Labels,
-		Annotations:       in.Annotations,
-		HasGPU:            in.HasGPU,
-		HasResourceClaims: in.HasResourceClaims,
-	}
-	def := managerconfig.ResolveRuntimeDefinition(evalCtx, in.RuntimeDefinitions)
+	def := managerconfig.ResolveRuntimeDefinition(in.EvalContext, in.RuntimeDefinitions)
 
-	var hostUsers *bool
-	if def.Pod != nil && def.Pod.HostUsers != nil {
-		hostUsers = new(*def.Pod.HostUsers)
-	}
-
-	blockSupported := def.SupportsVolumeMode(corev1.PersistentVolumeBlock)
-	dockerUnprivileged := in.DockerEnabled && def.DockerMode() == runtimedef.DockerModeUnprivileged
-	plan := &plannedRuntimeDefinition{
-		RuntimeClassName:   rcName,
-		Definition:         def,
-		Placement:          mergeRuntimePlacement(in, cfg.docker, rcName, def),
-		HostUsers:          hostUsers,
-		UseLXCFS:           def.LXCFSSupported(),
-		UseBlockDocker:     in.DockerEnabled && cfg.docker.UseBlockVolume() && blockSupported,
-		DockerUnprivileged: dockerUnprivileged,
-	}
-
-	if in.DockerEnabled {
-		rej := validateDinDCapability(rcName, def, cfg.docker)
+	if in.Docker != nil {
+		rej := validateDinDCapability(rcName, def, *in.Docker)
 		if rej != nil {
 			return nil, rej
 		}
 	}
 
-	homeVolumeMode, rej := resolveHomeVolumeModeForRuntime(rcName, def, in.HomeVolumeMode, in.HomeVolumeModeExplicit, cfg.homeVolumeMode)
+	home, rej := planHomeVolume(in.HomeVolume, rcName, &def)
 	if rej != nil {
 		return nil, rej
 	}
 
-	plan.HomeVolumeMode = homeVolumeMode
-	plan.UseBlockHome = homeVolumeMode == corev1.PersistentVolumeBlock
-
-	if in.HasGPU {
-		rej := validateGPUCapability(rcName, def, cfg)
+	if in.EvalContext.HasGPU {
+		rej := validateGPUCapability(rcName, def, in.GPU)
 		if rej != nil {
 			return nil, rej
 		}
@@ -236,48 +169,25 @@ func planRuntimeDefinition(
 
 	if in.DataPlaneEnabled &&
 		!def.SupportsSPIFFEMode(runtimedef.SPIFFEModeCSI) &&
-		strings.TrimSpace(cfg.dataPlanePodCertificateSigner) == "" {
+		strings.TrimSpace(in.PodCertificateSigner) == "" {
 		return nil, permanentRejection(
 			reasonIncompatibleRuntimeCapabilities,
 			fmt.Sprintf("RuntimeClass %q requires dataPlane.podCertificateSigner for SPIFFE Data Plane mTLS", rcName),
 		)
 	}
 
-	return plan, nil
-}
+	pod := lo.FromPtr(def.Pod)
 
-func resolveHomeVolumeModeForRuntime(
-	rcName string,
-	def runtimedef.Definition,
-	requested corev1.PersistentVolumeMode,
-	explicit bool,
-	clusterDefault corev1.PersistentVolumeMode,
-) (corev1.PersistentVolumeMode, *planRejection) {
-	candidate := requested
-	if candidate == "" {
-		candidate = resolveHomeVolumeMode(nil, clusterDefault)
-	}
-
-	if def.SupportsVolumeMode(candidate) {
-		return candidate, nil
-	}
-
-	fallback, hasFallback := def.SelectFallbackVolumeMode()
-	if !explicit && hasFallback {
-		return fallback, nil
-	}
-
-	if hasFallback {
-		return "", permanentRejection(
-			reasonIncompatibleRuntimeCapabilities,
-			fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs; use %s", rcName, candidate, fallback),
-		)
-	}
-
-	return "", permanentRejection(
-		reasonIncompatibleRuntimeCapabilities,
-		fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs", rcName, candidate),
-	)
+	return &plannedRuntimeDefinition{
+		RuntimeClassName:   rcName,
+		Definition:         def,
+		Placement:          in.resolvePlacement(pod),
+		HostUsers:          cfval.PatchFromPtr(pod.HostUsers).ToPtr(),
+		UseLXCFS:           def.LXCFSSupported(),
+		HomeVolume:         home,
+		UseBlockDocker:     in.Docker != nil && in.Docker.UseBlockVolume() && def.SupportsVolumeMode(corev1.PersistentVolumeBlock),
+		DockerUnprivileged: in.Docker != nil && def.DockerMode() == runtimedef.DockerModeUnprivileged,
+	}, nil
 }
 
 func validateDinDCapability(
@@ -307,7 +217,7 @@ func validateDinDCapability(
 func validateGPUCapability(
 	rcName string,
 	def runtimedef.Definition,
-	cfg reconciledManagerConfig,
+	cfg managerconfig.GPUConfig,
 ) *planRejection {
 	gpuMode := def.GPUMode()
 	if gpuMode == runtimedef.GPUModeUnset || gpuMode == runtimedef.GPUModeDisabled {
@@ -317,14 +227,11 @@ func validateGPUCapability(
 		)
 	}
 
-	if cfg.gpuMode != managerconfig.GPUModeDRA {
+	if cfg.Mode != managerconfig.GPUModeDRA {
 		return nil
 	}
 
-	driverType := managerconfig.DRADriverTypeHostDevice
-	if cfg.gpuDRA != nil && cfg.gpuDRA.DriverType != "" {
-		driverType = cfg.gpuDRA.DriverType
-	}
+	driverType := cfg.ResolveDRA("").DriverType
 
 	switch gpuMode {
 	case runtimedef.GPUModeVFIO:
@@ -347,56 +254,50 @@ func validateGPUCapability(
 	return nil
 }
 
-func mergeRuntimePlacement(
-	in runtimeDefinitionInput,
-	dockerCfg DockerConfig,
-	rcName string,
-	def runtimedef.Definition,
-) rcplatform.Placement {
-	useDockerFallback := in.DockerEnabled && (rcName == "" || rcName == dockerCfg.RuntimeClass)
-
-	var overlaySelector map[string]string
-	if def.Pod != nil && len(def.Pod.NodeSelector) > 0 {
-		overlaySelector = def.Pod.NodeSelector
-	} else if useDockerFallback {
-		overlaySelector = dockerCfg.NodeSelector
+func (in runtimeDefinitionInput) requestedPlacement() rcplatform.Placement {
+	rcName := in.EvalContext.RuntimeClass
+	placement := rcplatform.Placement{
+		RuntimeClassName: cfval.Explicit(rcName).When(rcName != "").ToPtr(),
+		Affinity:         in.Affinity,
+	}
+	if len(in.NodeSelector) > 0 {
+		placement.NodeSelector = maps.Clone(in.NodeSelector)
+	}
+	if len(in.Tolerations) > 0 {
+		placement.Tolerations = slices.Clone(in.Tolerations)
 	}
 
-	var overlayTolerations []corev1.Toleration
-	if def.Pod != nil && len(def.Pod.Tolerations) > 0 {
-		overlayTolerations = def.Pod.Tolerations
-	} else if useDockerFallback {
-		overlayTolerations = dockerCfg.Tolerations
+	return placement
+}
+
+func (in runtimeDefinitionInput) resolvePlacement(pod runtimedef.PodRequirements) rcplatform.Placement {
+	// Each omitted scheduling constraint inherits independently from matching Docker settings.
+	rcName := in.EvalContext.RuntimeClass
+	if docker := in.Docker; docker != nil && (rcName == "" || rcName == docker.RuntimeClass) {
+		if len(pod.NodeSelector) == 0 {
+			pod.NodeSelector = docker.NodeSelector
+		}
+		if len(pod.Tolerations) == 0 {
+			pod.Tolerations = docker.Tolerations
+		}
 	}
 
-	var nodeSelector map[string]string
-	if len(in.NodeSelector) > 0 || len(overlaySelector) > 0 {
-		nodeSelector = make(map[string]string, len(in.NodeSelector)+len(overlaySelector))
-		maps.Copy(nodeSelector, in.NodeSelector)
-		maps.Copy(nodeSelector, overlaySelector)
+	placement := in.requestedPlacement()
+	if len(pod.NodeSelector) > 0 {
+		if placement.NodeSelector == nil {
+			placement.NodeSelector = make(map[string]string, len(pod.NodeSelector))
+		}
+
+		maps.Copy(placement.NodeSelector, pod.NodeSelector)
+	}
+	if len(pod.Tolerations) > 0 || len(in.Tolerations) > 0 {
+		placement.Tolerations = lo.Uniq(slices.Concat(pod.Tolerations, in.Tolerations))
+	}
+	if placement.Affinity == nil {
+		placement.Affinity = pod.Affinity.DeepCopy()
 	}
 
-	var tolerations []corev1.Toleration
-	if len(overlayTolerations) > 0 || len(in.Tolerations) > 0 {
-		tolerations = lo.Uniq(slices.Concat(overlayTolerations, in.Tolerations))
-	}
-
-	affinity := in.Affinity
-	if affinity == nil && def.Pod != nil && def.Pod.Affinity != nil {
-		affinity = def.Pod.Affinity.DeepCopy()
-	}
-
-	var runtimeClassName *string
-	if rcName != "" {
-		runtimeClassName = new(rcName)
-	}
-
-	return rcplatform.Placement{
-		NodeSelector:     nodeSelector,
-		Tolerations:      tolerations,
-		Affinity:         affinity,
-		RuntimeClassName: runtimeClassName,
-	}
+	return placement
 }
 
 // runtimeDefinitionMatchesNamespace reports whether a RuntimeDefinition's
@@ -454,50 +355,72 @@ func runtimeDefinitionWatchHandler(
 	}
 }
 
-func workspaceRuntimeDefinitionInput(
+// Warm pools use the target policy as-is. Workspaces also contribute
+// placement requirements and constraints from existing or cloned homes.
+func (cfg reconciledManagerConfig) runtimeInput(defs []configsv1alpha1.RuntimeDefinition) runtimeDefinitionInput {
+	in := runtimeDefinitionInput{
+		OS:                   corev1.Linux,
+		EvalContext:          cfg.RuntimeContext(),
+		HomeVolume:           homeVolumeInput{Requested: cfg.HomeVolumeMode()},
+		RuntimeDefinitions:   defs,
+		GPU:                  cfg.Effective.GPU,
+		PodCertificateSigner: cfg.Effective.DataPlane.PodCertificateSigner,
+	}
+	if cfg.DockerEnabled().ToValue() {
+		in.Docker = &cfg.docker
+	}
+
+	return in
+}
+
+func (cfg reconciledManagerConfig) planWorkspaceRuntimeDefinition(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
-	dockerCfg DockerConfig,
 	runtimeDefs []configsv1alpha1.RuntimeDefinition,
-) runtimeDefinitionInput {
-	var (
-		homeVolumeMode         corev1.PersistentVolumeMode
-		homeVolumeModeExplicit bool
-	)
+) (*plannedRuntimeDefinition, *planRejection) {
+	in := cfg.runtimeInput(runtimeDefs)
+	in.OS = resolved.runtime.OS()
+	in.NodeSelector = workspace.Spec.NodeSelector
+	in.Tolerations = workspace.Spec.Tolerations
+	in.Affinity = workspace.Spec.Affinity
+	in.HomeVolume = resolved.homeVolume
+	in.DataPlaneEnabled = workspace.Spec.DataPlane != nil && workspace.Spec.DataPlane.Enabled
 
-	switch {
-	case resolved.homeVolumeKnown:
-		homeVolumeMode = corev1.PersistentVolumeFilesystem
-		if resolved.homeBlockVolume {
-			homeVolumeMode = corev1.PersistentVolumeBlock
+	return planRuntimeDefinition(in)
+}
+
+type homeVolumeInput struct {
+	Requested cfval.Field[corev1.PersistentVolumeMode]
+	Existing  cfval.Field[corev1.PersistentVolumeMode]
+	CloneFrom cfval.Field[corev1.PersistentVolumeMode]
+}
+
+type homeVolumePlan struct {
+	Requested cfval.Field[corev1.PersistentVolumeMode]
+	Effective corev1.PersistentVolumeMode
+}
+
+// Only new homes with adjustable defaults can change mode. Non-Linux
+// platforms have no RuntimeDefinition, but still honor PVC constraints.
+func planHomeVolume(in homeVolumeInput, class string, def *runtimedef.Definition) (homeVolumePlan, *planRejection) {
+	requested := in.Requested.Or(cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceBuiltin))
+	constraint := in.Existing.Or(in.CloneFrom)
+	if constraint.IsSet() && requested.IsExplicit() && constraint.ToValue() != requested.ToValue() {
+		return homeVolumePlan{}, permanentRejection(reasonIncompatibleRuntimeCapabilities, fmt.Sprintf("Requested volumeMode=%s conflicts with home PVC volumeMode=%s", requested.ToValue(), constraint.ToValue()))
+	}
+
+	mode := constraint.Or(requested).ToValue()
+	if def != nil && !def.SupportsVolumeMode(mode) {
+		fallback, ok := def.SelectFallbackVolumeMode()
+		if !ok {
+			return homeVolumePlan{}, permanentRejection(reasonIncompatibleRuntimeCapabilities, fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs", class, mode))
+		}
+		if constraint.IsSet() || !requested.IsDefault() {
+			return homeVolumePlan{}, permanentRejection(reasonIncompatibleRuntimeCapabilities, fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs; use %s", class, mode, fallback))
 		}
 
-		homeVolumeModeExplicit = true
-	case resolved.storage.VolumeMode != nil:
-		homeVolumeMode = *resolved.storage.VolumeMode
-		homeVolumeModeExplicit = true
-	case resolved.homeBlockVolume:
-		homeVolumeMode = corev1.PersistentVolumeBlock
-		homeVolumeModeExplicit = true
+		mode = fallback
 	}
 
-	return runtimeDefinitionInput{
-		OS:                     resolved.runtime.OS(),
-		Namespace:              workspace.Namespace,
-		Name:                   workspace.Name,
-		UID:                    string(workspace.UID),
-		Labels:                 workspace.Labels,
-		Annotations:            workspace.Annotations,
-		RuntimeClassName:       workspace.Spec.RuntimeClassName,
-		NodeSelector:           workspace.Spec.NodeSelector,
-		Tolerations:            workspace.Spec.Tolerations,
-		Affinity:               workspace.Spec.Affinity,
-		DockerEnabled:          workspaceDockerEnabled(workspace, dockerCfg),
-		HomeVolumeMode:         homeVolumeMode,
-		HomeVolumeModeExplicit: homeVolumeModeExplicit,
-		HasGPU:                 workspace.Spec.GPU != nil && workspace.Spec.GPU.Count > 0,
-		HasResourceClaims:      len(workspace.Spec.ResourceClaims) > 0,
-		DataPlaneEnabled:       workspace.Spec.DataPlane != nil && workspace.Spec.DataPlane.Enabled,
-		RuntimeDefinitions:     runtimeDefs,
-	}
+	return homeVolumePlan{Requested: requested, Effective: mode}, nil
 }

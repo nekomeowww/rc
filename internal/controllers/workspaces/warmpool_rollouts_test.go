@@ -351,14 +351,7 @@ rollouts:
 		}
 
 		fsCfg := wsReconciler.resolveManagerConfig(ctx, wsFS)
-		fsResolved := &resolvedWorkspace{
-			runtime:      platform,
-			image:        rolloutTestRunner,
-			storage:      *wsFS.Spec.Storage.DeepCopy(),
-			mgrCfg:       fsCfg,
-			mgrCfgPinned: true,
-		}
-		applyHomeStorageDefaults(&fsResolved.storage, fsCfg)
+		fsResolved := plannedWarmWorkspace(t, wsFS, platform, rolloutTestRunner, fsCfg)
 
 		claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(ctx, wsFS, fsResolved)
 		require.NoError(t, claimErr)
@@ -423,14 +416,7 @@ rollouts:
 		}
 
 		blockCfg := wsReconciler.resolveManagerConfig(ctx, wsBlock)
-		blockResolved := &resolvedWorkspace{
-			runtime:      platform,
-			image:        rolloutTestRunner,
-			storage:      *wsBlock.Spec.Storage.DeepCopy(),
-			mgrCfg:       blockCfg,
-			mgrCfgPinned: true,
-		}
-		applyHomeStorageDefaults(&blockResolved.storage, blockCfg)
+		blockResolved := plannedWarmWorkspace(t, wsBlock, platform, rolloutTestRunner, blockCfg)
 
 		claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(ctx, wsBlock, blockResolved)
 		require.NoError(t, claimErr)
@@ -588,10 +574,16 @@ rollouts:
 func TestWarmPoolRolloutEvalContextPrecedence(t *testing.T) {
 	t.Parallel()
 
-	dockerCfg := DockerConfig{
-		RuntimeClass:   "docker-rc",
-		DefaultEnabled: true,
-	}
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{
+		Docker: managerconfig.DockerConfig{RuntimeClass: "docker-rc"},
+		Defaults: managerconfig.DefaultsConfig{Workspace: managerconfig.WorkspaceDefaults{
+			RuntimeClassName: "default-rc",
+			Docker:           &managerconfig.DockerDefaults{Enabled: ptr.To(true)},
+		}},
+	}, nil, "")
+	require.NoError(t, err)
+
+	view := store.Current().Resolved()
 
 	t.Run("ExplicitRuntimeClassWinsOverDockerRuntimeClass", func(t *testing.T) {
 		t.Parallel()
@@ -605,8 +597,8 @@ func TestWarmPoolRolloutEvalContextPrecedence(t *testing.T) {
 			},
 		}
 
-		evalCtx := warmPoolRolloutEvalContext(pool, dockerCfg, "default-rc")
-		assert.Equal(t, "gvisor", evalCtx.RuntimeClass)
+		evalCtx := view.ForWarmPool(pool)
+		assert.Equal(t, "gvisor", evalCtx.RuntimeClassName().ToValue())
 	})
 
 	t.Run("DockerRuntimeClassWinsOverDefault", func(t *testing.T) {
@@ -618,8 +610,8 @@ func TestWarmPoolRolloutEvalContextPrecedence(t *testing.T) {
 			UID:       "pool-docker-rc-uid",
 		}
 
-		evalCtx := warmPoolRolloutEvalContext(pool, dockerCfg, "default-rc")
-		assert.Equal(t, "docker-rc", evalCtx.RuntimeClass)
+		evalCtx := view.ForWarmPool(pool)
+		assert.Equal(t, "docker-rc", evalCtx.RuntimeClassName().ToValue())
 	})
 
 	t.Run("DefaultRuntimeClassFallback", func(t *testing.T) {
@@ -634,7 +626,7 @@ func TestWarmPoolRolloutEvalContextPrecedence(t *testing.T) {
 			},
 		}
 
-		evalCtx := warmPoolRolloutEvalContext(pool, dockerCfg, "default-rc")
-		assert.Equal(t, "default-rc", evalCtx.RuntimeClass)
+		evalCtx := view.ForWarmPool(pool)
+		assert.Equal(t, "default-rc", evalCtx.RuntimeClassName().ToValue())
 	})
 }

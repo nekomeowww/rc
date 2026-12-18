@@ -35,7 +35,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 func TestWorkspaceEnvironmentReconcileCreatesCurrentVolume(t *testing.T) {
@@ -97,7 +100,7 @@ func TestEnvironmentEditorPodSupportsPasswordlessSudo(t *testing.T) {
 		},
 	}
 
-	pod, err := environmentEditorPod(environment, "sudo-draft-1", testRCKubeImage)
+	pod, err := environmentEditorPod(environment, "sudo-draft-1")
 	requirements.NoError(err)
 	requirements.NotNil(pod.Spec.SecurityContext, "editor Pod has a security context")
 	requirements.NotNil(pod.Spec.SecurityContext.FSGroupChangePolicy, "editor skips recursive ownership changes when the volume root already matches")
@@ -153,7 +156,7 @@ func TestWorkspaceEnvironmentReplacesEditorAfterSpecChange(t *testing.T) {
 	}
 	previous := environment.DeepCopy()
 	previous.Spec.Image = "workspace:v1"
-	editor, err := environmentEditorPod(previous, "editor-update-draft-1", testRCKubeImage)
+	editor, err := environmentEditorPod(previous, "editor-update-draft-1")
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(environment, editor, scheme))
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
@@ -199,7 +202,7 @@ func TestWorkspaceEnvironmentReconcileCommitsIdleDraft(t *testing.T) {
 	}
 	current := environmentVolumeClaim(environment, "python-current-1", "")
 	draft := environmentVolumeClaim(environment, "python-draft-2", current.Name)
-	editor, err := environmentEditorPod(environment, draft.Name, testRCKubeImage)
+	editor, err := environmentEditorPod(environment, draft.Name)
 	requirements.NoError(err)
 	requirements.NoError(controllerutil.SetControllerReference(environment, current, scheme), "own current PVC")
 	requirements.NoError(controllerutil.SetControllerReference(environment, draft, scheme), "own draft PVC")
@@ -335,4 +338,181 @@ func TestWorkspaceEnvironmentWithoutAnImageNeedsARunnerImage(t *testing.T) {
 	require.NotNil(t, ready)
 	assert.Equal(t, reasonImageRequired, ready.Reason)
 	assert.Error(t, kubeClient.Get(context.Background(), types.NamespacedName{Name: "environment-imageless-current-1", Namespace: testNamespace}, new(corev1.PersistentVolumeClaim)), "nothing is created without an image")
+}
+
+// ROOT CAUSE:
+//
+// WorkspaceExecReconciler.resolveEnvironmentProcessTarget created the draft
+// PVC with environmentVolumeClaim, which passed an empty EnvDefaults and did
+// not inspect the source PVC's Spec.VolumeMode. When managerConfig defaulted
+// env storage to Block while environment.Spec.Storage.VolumeMode was nil,
+// current-1 was created with volumeMode: Block, but draft-2 was created with
+// volumeMode: Filesystem, causing CSI volume cloning to fail. Similarly,
+// Workspace home and prefix clones from an Environment PVC did not inherit the
+// source PVC's actual VolumeMode when spec.storage.volumeMode was nil.
+//
+// Preserve the source PVC's VolumeMode on cloned PVCs and apply resolved
+// managerConfig EnvDefaults as fallback.
+func TestEnvironmentCloneVolumeMode(t *testing.T) {
+	t.Parallel()
+
+	newFixture := func(t *testing.T, env *workspacesv1alpha1.WorkspaceEnvironment) *environmentsFixture {
+		t.Helper()
+
+		ws := environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: env.Name})
+		f := newEnvironmentsFixture(t, ws, env)
+		source := f.claim(env.Status.Revisions[0].VolumeClaimName)
+		source.Spec.VolumeMode = new(corev1.PersistentVolumeBlock)
+		require.NoError(t, f.client.Update(t.Context(), source))
+		source.Status.Phase = corev1.ClaimBound
+		require.NoError(t, f.client.Status().Update(t.Context(), source))
+
+		return f
+	}
+
+	checkClone := func(t *testing.T, claim *corev1.PersistentVolumeClaim, source string) {
+		t.Helper()
+		require.NotNil(t, claim.Spec.DataSource)
+		assert.Equal(t, source, claim.Spec.DataSource.Name)
+		assert.Equal(t, new(corev1.PersistentVolumeBlock), claim.Spec.VolumeMode)
+	}
+
+	revision := workspacesv1alpha1.EnvironmentRevision{
+		Revision:        1,
+		VolumeClaimName: testHomeRevision,
+	}
+
+	t.Run("draft inherits the current volume mode", func(t *testing.T) {
+		t.Parallel()
+
+		env := testHomeEnvironmentWith(revision)
+		env.Status.CurrentVolumeClaimName = testHomeRevision
+		f := newFixture(t, env)
+		r := &WorkspaceExecReconciler{
+			Client:    f.client,
+			APIReader: f.client,
+			Scheme:    f.client.Scheme(),
+		}
+		exec := &workspacesv1alpha1.WorkspaceExec{Namespace: env.Namespace}
+		exec.Spec.TargetRef.Name = env.Name
+		_, reason, _, err := r.resolveEnvironmentProcessTarget(t.Context(), exec)
+		require.NoError(t, err)
+		assert.Equal(t, reasonTargetNotReady, reason)
+		checkClone(t, f.claim(volumeclaim.Name(volumeclaim.EnvironmentDraft, env.Name, 2)), testHomeRevision)
+	})
+
+	t.Run("home inherits the selected revision mode", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFixture(t, testHomeEnvironmentWith(revision))
+		f.reconcile()
+		checkClone(t, f.claim(f.workspace().Status.HomeVolumeClaimName), testHomeRevision)
+	})
+
+	t.Run("prefix inherits the selected revision mode", func(t *testing.T) {
+		t.Parallel()
+
+		env := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        3,
+			VolumeClaimName: testPrefixRevision,
+		})
+		f := newFixture(t, env)
+		f.start()
+		checkClone(t, f.claim(volumeclaim.WorkspaceEnvironmentName(testWorkspaceName, env.Name)), testPrefixRevision)
+	})
+}
+
+// ROOT CAUSE:
+//
+// WorkspaceEnvironmentReconciler.environmentImage read only the static
+// RunnerImage and WindowsRunnerImage struct fields (populated from CLI flag
+// defaults, e.g. runner:latest) and ignored r.Config (managerConfig). When a
+// WorkspaceEnvironment was created without spec.image (such as via `rcctl env
+// create` without `--image`), status.currentImage was set to runner:latest
+// instead of managerConfig.config.runtime.runnerImage.
+//
+// Read runtime images from r.Config when available, falling back to the static
+// struct fields only when r.Config is nil.
+func TestEnvironmentImageDefaults(t *testing.T) {
+	t.Parallel()
+
+	const (
+		linuxImage   = "example.com/runner:linux"
+		windowsImage = "example.com/runner:windows"
+		customImage  = "example.com/runner:custom"
+	)
+
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{
+		Runtime: managerconfig.RuntimeConfig{
+			RunnerImage:        linuxImage,
+			WindowsRunnerImage: windowsImage,
+		},
+	}, nil, "")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name  string
+		os    corev1.OSName
+		image string
+		want  string
+	}{
+		{name: "uses the configured Linux runner", want: linuxImage},
+		{name: "uses the configured Windows runner", os: corev1.Windows, want: windowsImage},
+		{name: "preserves an explicit image", image: customImage, want: customImage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := &workspacesv1alpha1.WorkspaceEnvironment{
+				Name:      "default-image-env",
+				Namespace: testNamespace,
+				UID:       "default-image-env-uid",
+				Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+					OS:      tc.os,
+					Image:   tc.image,
+					Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("5Gi")},
+				},
+			}
+			kube := k8stest.NewFakeClientBuilder(t, env).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithIndex(&workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames).
+				WithStatusSubresource(env, &corev1.PersistentVolumeClaim{}).
+				Build()
+			r := &WorkspaceEnvironmentReconciler{
+				Client:             kube,
+				Scheme:             kube.Scheme(),
+				RunnerImage:        testRunnerImage,
+				WindowsRunnerImage: testRunnerImage,
+				Config:             store,
+			}
+			key := client.ObjectKeyFromObject(env)
+			_, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: key})
+			require.NoError(t, err)
+			require.NoError(t, kube.Get(t.Context(), key, env))
+			assert.Equal(t, tc.want, env.Status.CurrentImage)
+		})
+	}
+}
+
+func environmentEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, draftClaimName string) (*corev1.Pod, error) {
+	return newEditorPod(environment, draftClaimName, environment.EditorImage(), testRCKubeImage)
+}
+
+func environmentVolumeClaim(environment *workspacesv1alpha1.WorkspaceEnvironment, name string, source string) *corev1.PersistentVolumeClaim {
+	return newEnvironmentClaim(environment, name, source, environment.Spec.Storage.VolumeModeOrDefault(), environment.Spec.Storage.StorageClassName)
+}
+
+// ROOT CAUSE:
+// An observed PVC with no volumeMode was rejected even when the request
+// matched the Kubernetes Filesystem default (#526).
+func TestEnvironmentStorageShape(t *testing.T) {
+	t.Parallel()
+
+	env := new(workspacesv1alpha1.WorkspaceEnvironment)
+	env.Spec.Storage.VolumeMode = new(corev1.PersistentVolumeFilesystem)
+	claim := environmentVolumeClaim(env, "draft", "")
+	claim.Spec.VolumeMode = nil
+	assert.True(t, environmentStorageShapeMatches(claim, env.Spec.Storage))
+	env.Spec.Storage.VolumeMode = new(corev1.PersistentVolumeBlock)
+	assert.False(t, environmentStorageShapeMatches(claim, env.Spec.Storage))
 }

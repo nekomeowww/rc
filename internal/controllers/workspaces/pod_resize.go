@@ -72,7 +72,7 @@ func isWorkspacePodRebuildRequiredForResourcesChanges(
 	desired corev1.ResourceRequirements,
 	resolved *resolvedWorkspace,
 ) bool {
-	if resolved != nil && resolved.runtimeDefPlanned && resolved.runtime.OS() == corev1.Linux {
+	if resolved != nil && resolved.runtimeDef != nil && resolved.runtime.OS() == corev1.Linux {
 		if resolved.runtimeDef.Definition.SupportsInPlaceResize() {
 			return false
 		}
@@ -111,7 +111,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
 		return ctrl.Result{}, true, r.setWorkspaceStatus(ctx, key, resolved, metav1.ConditionFalse, "TopologyChangeBlocked", blockedMessage)
 	}
 
-	removed, err := r.removeHotMounts(ctx, workspace, r.effectiveManagerConfig(ctx, workspace, resolved).runnerImage)
+	removed, err := r.removeHotMounts(ctx, workspace, r.effectiveManagerConfig(ctx, workspace, resolved).HotMountImage)
 	if err != nil {
 		return ctrl.Result{}, false, err
 	} else if !removed {

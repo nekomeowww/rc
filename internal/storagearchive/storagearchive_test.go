@@ -148,6 +148,63 @@ func TestConfigWithManagerConfig(t *testing.T) {
 	assert.True(t, merged.UseRestoreJob())
 	assert.Equal(t, "kopia/kopia:custom", merged.KopiaImageOrDefault())
 	assert.Equal(t, 96, merged.KopiaContentCacheMB)
+
+	t.Run("reload keeps only secrets when non-secret settings disappear", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, envSecrets, merged.WithManagerConfig(managerconfig.StorageArchiveConfig{}))
+	})
+
+	t.Run("preserves explicit zeroes and copies nested resources", func(t *testing.T) {
+		t.Parallel()
+
+		resources := &corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
+		}
+		cfg := merged.WithManagerConfig(managerconfig.StorageArchiveConfig{
+			DisableTLS: new(false),
+			KopiaImage: "example/legacy",
+			Kopia: &managerconfig.KopiaConfig{
+				ContentCacheMB: new(0),
+				Resources:      resources,
+				ExtraArgs:      []string{},
+				ExtraEnvs:      []corev1.EnvVar{},
+			},
+		})
+		assert.False(t, cfg.DisableTLS)
+		assert.Zero(t, cfg.KopiaContentCacheMB)
+		assert.Equal(t, "example/legacy", cfg.KopiaImage)
+		assert.Nil(t, cfg.KopiaExtraArgs)
+		assert.Nil(t, cfg.KopiaExtraEnvs)
+		require.Equal(t, resources, cfg.KopiaResources)
+		delete(cfg.KopiaResources.Requests, corev1.ResourceCPU)
+		assert.Contains(t, resources.Requests, corev1.ResourceCPU)
+	})
+}
+
+func TestResolveTarget(t *testing.T) {
+	t.Parallel()
+
+	cfg := Config{
+		DefaultBucket: testBucket,
+		DefaultRegion: testRegion,
+	}
+	ws := &workspacesv1alpha1.Workspace{
+		Name:      "workspace",
+		Namespace: "team",
+	}
+	target := cfg.ResolveTarget(ws)
+	assert.Equal(t, "default/team/workspace", target.Prefix)
+	assert.Empty(t, target.SnapshotID)
+
+	ws.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{
+		Archive: &workspacesv1alpha1.StorageArchiveSpec{
+			Prefix: "///",
+			S3:     &workspacesv1alpha1.S3ArchiveTarget{Bucket: "override"},
+		},
+	}
+	target.Bucket = "override"
+	assert.Equal(t, target, cfg.ResolveTarget(ws))
 }
 
 func TestTargetAndPassword(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
@@ -60,6 +61,12 @@ var _ = Describe("Workspaces with several environments", func() {
 			Status: metav1.ConditionTrue,
 			Reason: testEnvironmentReadyReason,
 		})
+		if source := environment.Status.CurrentVolumeClaimName; source != "" {
+			pvc := environmentVolumeClaim(environment, source, "")
+			Expect(controllerutil.SetControllerReference(environment, pvc, k8sClient.Scheme())).To(Succeed())
+			Expect(k8sClient.Create(ctx, pvc)).To(Succeed())
+		}
+
 		Expect(k8sClient.Status().Update(ctx, environment)).To(Succeed())
 
 		return environment

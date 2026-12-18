@@ -362,7 +362,7 @@ func TestWorkspaceEnvironmentInPlaceEditorResize(t *testing.T) {
 			corev1.ResourceMemory: resource.MustParse("2Gi"),
 		},
 	}
-	editor, err := environmentEditorPod(previous, "py-env-draft-1", testRCKubeImage)
+	editor, err := environmentEditorPod(previous, "py-env-draft-1")
 	require.NoError(t, err)
 
 	editor.UID = types.UID("editor-uid")

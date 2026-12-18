@@ -29,6 +29,8 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/utils/ptr"
+
 	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -65,9 +67,9 @@ import (
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
-	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/cfval"
 	k8sconditions "github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -143,10 +145,11 @@ type resolvedWorkspace struct {
 	revision              int64
 	storage               workspacesv1alpha1.PersistentStorageSpec
 	sourceClaimName       string
+	sourceEnvironment     *workspacesv1alpha1.WorkspaceEnvironment
 	homeClaimName         string
 	homeClaimMissing      bool
 	homeClaimUnbound      bool
-	homeVolumeKnown       bool
+	homeVolume            homeVolumeInput
 	homeBlockVolume       bool
 	homeReadWriteOncePod  bool
 	restoreArchive        *storagearchive.RestorePlan
@@ -157,8 +160,6 @@ type resolvedWorkspace struct {
 	staticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
 	outdated              bool
 	managerConfigOutdated bool
-	runtimeConfigHash     string
-	rolloutDecisions      map[string]string
 	serviceAccount        string
 	automountSAToken      bool
 	writeClaims           []workspaceWriteClaim
@@ -181,8 +182,7 @@ type resolvedWorkspace struct {
 	gpuResources GPUResourceNames
 	// runtimeDef holds the Layer 1 RuntimeDefinition plan (capabilities,
 	// merged placement, HostUsers, LXCFS, Docker flags).
-	runtimeDef        plannedRuntimeDefinition
-	runtimeDefPlanned bool
+	runtimeDef *plannedRuntimeDefinition
 	// gpuPlan holds the Layer 1 GPU/DRA plan (extended resources or DRA claims).
 	gpuPlan plannedWorkspaceGPU
 	// envToolsImage provides the overlay tools of replayed environments on
@@ -206,7 +206,6 @@ type resolvedWorkspace struct {
 	resourcesResizing        *metav1.Condition
 	resourcesResizingChecked bool
 	mgrCfg                   reconciledManagerConfig
-	mgrCfgPinned             bool
 	observedGeneration       int64
 }
 
@@ -337,23 +336,8 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 // SetupWithManager sets up the controller with the Manager.
 func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	r.APIReader = mgr.GetAPIReader()
-	if r.RunnerImage == "" {
-		return stderrors.New("workspace runner image must not be empty")
-	}
 
-	if r.DarwinWorkspaceRoot != "" && !path.IsAbs(r.DarwinWorkspaceRoot) {
-		return stderrors.New("darwin Workspace root must be absolute")
-	}
-
-	if r.LXCFSDir != "" && !path.IsAbs(r.LXCFSDir) {
-		return stderrors.New("LXCFS directory must be absolute")
-	}
-
-	if r.GPUResources == (GPUResourceNames{}) {
-		r.GPUResources = DefaultGPUResourceNames()
-	}
-
-	err := r.GPUResources.Validate()
+	err := r.prepareManagerConfig()
 	if err != nil {
 		return err
 	}
@@ -382,6 +366,31 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrlBuilder.
 		Named("workspaces-workspace").
 		Complete(r)
+}
+
+func (r *WorkspaceReconciler) prepareManagerConfig() error {
+	// The store validates the complete configuration at startup and on reload.
+	if r.Config.Current() != nil {
+		return nil
+	}
+
+	if r.RunnerImage == "" {
+		return stderrors.New("workspace runner image must not be empty")
+	}
+
+	if r.DarwinWorkspaceRoot != "" && !path.IsAbs(r.DarwinWorkspaceRoot) {
+		return stderrors.New("darwin Workspace root must be absolute")
+	}
+
+	if r.LXCFSDir != "" && !path.IsAbs(r.LXCFSDir) {
+		return stderrors.New("LXCFS directory must be absolute")
+	}
+
+	if r.GPUResources == (GPUResourceNames{}) {
+		r.GPUResources = DefaultGPUResourceNames()
+	}
+
+	return r.GPUResources.Validate()
 }
 
 func (r *WorkspaceReconciler) newRunner() *reconcilex.Runner[*workspacesv1alpha1.Workspace] {
@@ -414,12 +423,12 @@ func (r *WorkspaceReconciler) reconcileWorkspace(
 
 	// Release claims before dependency checks. A missing dependency must not keep
 	// a reservation after the runtime Pod is gone. The API reader verifies absence.
-	err := r.releaseClaims(ctx, workspace, mgrCfg.runnerImage)
+	err := r.releaseClaims(ctx, workspace, mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}
 
-	err = r.reconcileRuntimeRecovery(ctx, workspace, observedGeneration, mgrCfg.runnerImage)
+	err = r.reconcileRuntimeRecovery(ctx, workspace, observedGeneration, mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -446,7 +455,7 @@ func (r *WorkspaceReconciler) reconcileWorkspace(
 
 	pod := new(corev1.Pod)
 
-	err = r.APIReader.Get(ctx, workspaceRuntimePodKey(workspace), pod)
+	err = r.APIReader.Get(ctx, workspacemodel.RuntimePodKeyOf(workspace), pod)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return r.reconcileRuntimePodCreate(ctx, workspace, resolved)
@@ -476,10 +485,11 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 	}
 
 	resolved.observedGeneration = observedGeneration
-	resolved.mgrCfg = mgrCfg
-	resolved.mgrCfgPinned = true
-	resolved.runtimeConfigHash = mgrCfg.runtimeConfigHash
-	resolved.rolloutDecisions = mgrCfg.rolloutDecisions
+
+	resolved.homeVolume.Requested = mgrCfg.HomeVolumeMode()
+	if resolved.environment != "" && !resolved.homeVolume.Requested.IsExplicit() {
+		resolved.homeVolume.Requested = cfval.FromPtr(resolved.storage.VolumeMode, cfval.SourceExplicit).Or(resolved.homeVolume.Requested)
+	}
 
 	var (
 		homeClaimName string
@@ -500,9 +510,22 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 		}
 
 		if home != nil {
-			resolved.homeVolumeKnown = true
-			resolved.homeBlockVolume = home.Spec.VolumeMode != nil && *home.Spec.VolumeMode == corev1.PersistentVolumeBlock
+			resolved.homeVolume.Existing = cfval.Observed(ptr.Deref(home.Spec.VolumeMode, corev1.PersistentVolumeFilesystem))
 		}
+	}
+
+	// Only a new clone needs its source. A recorded missing Home must
+	// reach the lost-volume or archived-volume handling below.
+	if home == nil && resolved.sourceClaimName != "" && needsHomeProvisioning(workspace) {
+		mode, err := cloneSourceMode(ctx, r.APIReader, resolved.sourceEnvironment, resolved.sourceClaimName)
+		if rej, ok := asPlanRejection(err); ok {
+			return nil, "", nil, r.publishPlanRejection(ctx, key, observedGeneration, resolved, rej)
+		}
+		if err != nil {
+			return nil, "", nil, err
+		}
+
+		resolved.homeVolume.CloneFrom = mode
 	}
 
 	// Plan RuntimeClass capabilities and placement before claiming a WarmPool
@@ -514,38 +537,22 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 		return nil, "", nil, err
 	}
 
-	rtPlan, rej := planRuntimeDefinition(workspaceRuntimeDefinitionInput(workspace, resolved, mgrCfg.docker, runtimeDefs), mgrCfg)
+	rtPlan, rej := mgrCfg.planWorkspaceRuntimeDefinition(workspace, resolved, runtimeDefs)
 	if rej != nil {
 		return nil, "", nil, r.publishPlanRejection(ctx, key, observedGeneration, resolved, rej)
 	}
 
-	resolved.runtimeDef = *rtPlan
-	resolved.runtimeDefPlanned = true
-
-	if resolved.storage.VolumeMode == nil && rtPlan.HomeVolumeMode != "" {
-		mode := rtPlan.HomeVolumeMode
-		resolved.storage.VolumeMode = &mode
+	resolved.storage.VolumeMode = new(rtPlan.HomeVolume.Effective)
+	if resolved.storage.StorageClassName == "" {
+		resolved.storage.StorageClassName = mgrCfg.HomeStorageClass().ToValue()
 	}
 
-	applyHomeStorageDefaults(&resolved.storage, mgrCfg)
-
-	if !rtPlan.UseLXCFS {
-		resolved.lxcfsDir = ""
+	err = resolved.applyRuntimeDefinition(rtPlan)
+	if err != nil {
+		return nil, "", nil, err
 	}
 
-	if resolved.runtime.OS() == corev1.Linux {
-		mergedRuntime, resolveErr := rcplatform.Resolve(rcplatform.Target{
-			OS:        resolved.runtime.OS(),
-			Placement: rtPlan.Placement,
-		})
-		if resolveErr != nil {
-			return nil, "", nil, fmt.Errorf("resolve runtime placement: %w", resolveErr)
-		}
-
-		resolved.runtime = mergedRuntime
-	}
-
-	gpuPlan, gpuRej := planWorkspaceGPU(workspace, mgrCfg)
+	gpuPlan, gpuRej := planWorkspaceGPU(workspace, mgrCfg.Effective.GPU)
 	if gpuRej != nil {
 		return nil, "", nil, r.publishPlanRejection(ctx, key, observedGeneration, resolved, gpuRej)
 	}
@@ -569,6 +576,18 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 	return resolved, homeClaimName, home, nil
 }
 
+func homeRecoverableFromArchive(workspace *workspacesv1alpha1.Workspace) bool {
+	return storagearchive.IsArchived(workspace) || (storagearchive.IsRestoring(workspace) && workspace.Status.StorageArchive.SnapshotID != "")
+}
+
+func needsHomeProvisioning(workspace *workspacesv1alpha1.Workspace) bool {
+	if homeRecoverableFromArchive(workspace) {
+		return workspace.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended
+	}
+
+	return workspace.Status.HomeVolumeClaimName == ""
+}
+
 func (r *WorkspaceReconciler) reconcileHomeStorage(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
@@ -583,11 +602,11 @@ func (r *WorkspaceReconciler) reconcileHomeStorage(
 	key := client.ObjectKeyFromObject(workspace)
 	resolved.homeClaimName = homeClaimName
 
-	archived := storagearchive.IsArchived(workspace)
-	recoverableFromArchive := archived || (storagearchive.IsRestoring(workspace) && workspace.Status.StorageArchive.SnapshotID != "")
-
 	if home == nil {
-		if recoverableFromArchive && workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
+		if needsHomeProvisioning(workspace) {
+			return r.createHomeStorageClaim(ctx, workspace, resolved)
+		}
+		if homeRecoverableFromArchive(workspace) {
 			// Home PVC was intentionally deleted after verified S3 archiving,
 			// or an incomplete restore PVC disappeared while a durable S3
 			// snapshot is still available to revert to Archived.
@@ -597,20 +616,16 @@ func (r *WorkspaceReconciler) reconcileHomeStorage(
 			return nil
 		}
 
-		if workspace.Status.HomeVolumeClaimName != "" && !recoverableFromArchive {
-			// A recorded home is durable creation evidence. Recreating it would
-			// silently replace home state and transcripts with an empty or newer clone.
-			message := fmt.Sprintf("Workspace home PVC %s is missing; restore it or recreate the Workspace", homeClaimName)
-			resolved.setStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message)
+		// A recorded home is durable creation evidence. Recreating it would
+		// silently replace home state and transcripts with an empty or newer clone.
+		message := fmt.Sprintf("Workspace home PVC %s is missing; restore it or recreate the Workspace", homeClaimName)
+		resolved.setStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message)
 
-			return r.setNotReadyAndDone(ctx, key, resolved, workspacesv1alpha1.ReasonVolumeClaimLost, message)
-		}
-
-		return r.createHomeStorageClaim(ctx, workspace, resolved)
+		return r.setNotReadyAndDone(ctx, key, resolved, workspacesv1alpha1.ReasonVolumeClaimLost, message)
 	}
 
 	resolved.homeClaimUnbound = home.Status.Phase != corev1.ClaimBound
-	resolved.homeBlockVolume = home.Spec.VolumeMode != nil && *home.Spec.VolumeMode == corev1.PersistentVolumeBlock
+	resolved.homeBlockVolume = resolved.runtimeDef.HomeVolume.Effective == corev1.PersistentVolumeBlock
 	resolved.homeReadWriteOncePod = slices.Contains(home.Spec.AccessModes, corev1.ReadWriteOncePod)
 
 	// A home holds the Home environment it was created from, so another
@@ -882,7 +897,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(
 		return r.setNotReadyAndRequeue(ctx, key, resolved, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, message, workspaceDependencyRequeue)
 	}
 
-	removed, err := r.removeHotMounts(ctx, workspace, resolved.mgrCfg.runnerImage)
+	removed, err := r.removeHotMounts(ctx, workspace, resolved.mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -893,7 +908,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(
 
 	// The Pod can disappear after the initial cleanup check. Release its old
 	// claims before acquiring the current mounts for a replacement Pod.
-	err = r.releaseClaims(ctx, workspace, resolved.mgrCfg.runnerImage)
+	err = r.releaseClaims(ctx, workspace, resolved.mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -949,7 +964,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(
 		// Nothing was created from the holders admitted above. Release them
 		// so a rejected Workspace does not block other writers or Repository
 		// updates while it waits for the cause to clear.
-		releaseErr := r.releaseClaims(ctx, workspace, resolved.mgrCfg.runnerImage)
+		releaseErr := r.releaseClaims(ctx, workspace, resolved.mgrCfg.HotMountImage)
 		if releaseErr != nil {
 			return releaseErr
 		}
@@ -1225,7 +1240,7 @@ func (r *WorkspaceReconciler) reconcileRunningWriteClaims(
 	// A Worktree this runtime already writes is held by someone else: stop
 	// writing before anything else. This cannot happen through admission.
 	if resolved.runtime.OS() == corev1.Linux {
-		removed, err := r.removeHotMounts(ctx, workspace, resolved.mgrCfg.runnerImage)
+		removed, err := r.removeHotMounts(ctx, workspace, resolved.mgrCfg.HotMountImage)
 		if err != nil {
 			return err
 		}
@@ -1349,7 +1364,7 @@ func (r *WorkspaceReconciler) reconcileRunningHotMounts(
 		return reconcilex.RequeueAfter(retryAfter)
 	}
 
-	hotMount, err := r.reconcileHotMounts(ctx, workspace, pod, resolved.hotMounts, active, resolved.mgrCfg.runnerImage)
+	hotMount, err := r.reconcileHotMounts(ctx, workspace, pod, resolved.hotMounts, active, resolved.mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -1524,7 +1539,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(
 		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 	}
 
-	removed, err := r.removeHotMounts(ctx, workspace, mgrCfg.runnerImage)
+	removed, err := r.removeHotMounts(ctx, workspace, mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -1560,7 +1575,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(
 		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 	}
 
-	err = r.releaseClaims(ctx, workspace, mgrCfg.runnerImage)
+	err = r.releaseClaims(ctx, workspace, mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -1616,7 +1631,7 @@ func namedList(names []string) string {
 // hot-mount helpers are absent, the Workspace releases parent mounts and every
 // Worktree holder. Helper cleanup is checked before relinquishing a writer.
 func (r *WorkspaceReconciler) releaseClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, runnerImage string) error {
-	err := r.APIReader.Get(ctx, workspaceRuntimePodKey(workspace), new(corev1.Pod))
+	err := r.APIReader.Get(ctx, workspacemodel.RuntimePodKeyOf(workspace), new(corev1.Pod))
 	if err != nil {
 		if !errors.IsNotFound(err) {
 			return fmt.Errorf("get: %w", err)
@@ -1669,21 +1684,6 @@ func (r *WorkspaceReconciler) clock() clock.PassiveClock {
 	return reconcilex.ClockOrReal(r.Clock)
 }
 
-func controllerPolicyFromManagerConfig(cfg reconciledManagerConfig) workspaceControllerPolicy {
-	return workspaceControllerPolicy{
-		RunnerImage:             cfg.runnerImage,
-		WindowsRunnerImage:      cfg.windowsRunnerImage,
-		DarwinRunnerImage:       cfg.darwinRunnerImage,
-		DarwinWorkspaceRoot:     cfg.darwinWorkspaceRoot,
-		LXCFSDir:                cfg.lxcfsDir,
-		PodLevelResources:       cfg.podLevelResources,
-		RCKubeImage:             cfg.rcKubeImage,
-		EnvToolsImage:           cfg.envToolsImage,
-		DefaultRuntimeClassName: cfg.defaultRuntimeClassName,
-		GPUResources:            cfg.gpuResources,
-	}
-}
-
 func (r *WorkspaceReconciler) publishPlanRejection(
 	ctx context.Context,
 	key types.NamespacedName,
@@ -1708,9 +1708,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(
 	workspace *workspacesv1alpha1.Workspace,
 	mgrCfg reconciledManagerConfig,
 ) (*resolvedWorkspace, error) {
-	policy := controllerPolicyFromManagerConfig(mgrCfg)
-
-	resolved, err := planWorkspacePlatform(workspace, policy)
+	resolved, err := planWorkspacePlatform(workspace, mgrCfg)
 	if err != nil {
 		return resolved, err
 	}
@@ -1749,7 +1747,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(
 			return resolved, permanentRejection(reason, message)
 		}
 	} else {
-		err := r.resolveWithoutEnvironment(ctx, workspace, resolved, policy)
+		err := r.resolveWithoutEnvironment(ctx, workspace, resolved)
 		if err != nil {
 			return resolved, err
 		}
@@ -1791,7 +1789,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 	worktreeRootMountIndexes := make(map[string]int)
 	hotWorktreeNames := make(map[string]struct{})
 
-	runnerImage := r.effectiveManagerConfig(ctx, workspace, resolved).runnerImage
+	runnerImage := r.effectiveManagerConfig(ctx, workspace, resolved).HotMountImage
 
 	for _, mount := range workspace.Spec.Mounts {
 		volume, volumeMount, claim, initializer, err := r.resolveWorkspaceMount(ctx, workspace.Namespace, mount, resolved.runtime, runnerImage)
@@ -2068,17 +2066,6 @@ func (r *WorkspaceReconciler) resolveWorkspaceMount(
 	return volume, volumeMount, nil, nil, permanentRejection("InvalidMount", fmt.Sprintf("Mount %s has no source", mount.Name))
 }
 
-func applyHomeStorageDefaults(storage *workspacesv1alpha1.PersistentStorageSpec, cfg reconciledManagerConfig) {
-	if storage.VolumeMode == nil {
-		mode := resolveHomeVolumeMode(storage, cfg.homeVolumeMode)
-		storage.VolumeMode = &mode
-	}
-
-	if storage.StorageClassName == "" && cfg.defaultHomeStorageClass != "" {
-		storage.StorageClassName = cfg.defaultHomeStorageClass
-	}
-}
-
 func workspaceHomeVolumeClaim(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) *corev1.PersistentVolumeClaim {
 	volumeMode := resolved.storage.VolumeModeOrDefault()
 
@@ -2159,13 +2146,11 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		workspaceWriteWorktreesAnnotation: string(writeClaims),
 		workspaceRuntimePolicyAnnotation:  workspaceRuntimePolicyVersion,
 	}
-	if resolved.runtimeConfigHash != "" {
-		podAnnotations[workspaceRuntimeConfigHashAnnotation] = resolved.runtimeConfigHash
+	if resolved.mgrCfg.runtimeConfigHash != "" {
+		podAnnotations[workspaceRuntimeConfigHashAnnotation] = resolved.mgrCfg.runtimeConfigHash
 	}
 
-	if encoded := marshalRolloutDecisions(resolved.rolloutDecisions); encoded != "" {
-		podAnnotations[workspaceRolloutsAnnotation] = encoded
-	}
+	resolved.mgrCfg.annotateRollouts(podAnnotations)
 
 	pod, err := platform.WorkspacePod(rcplatform.WorkspacePodIntent{
 		Metadata: metav1.ObjectMeta{
@@ -2181,7 +2166,7 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		ServiceAccount:  resolved.serviceAccount, AutomountToken: resolved.automountSAToken,
 		Resources:               resolved.gpuPlan.Resources,
 		PodLevelResources:       resolved.podLevelResources,
-		HostUsers:               resolved.runtimeDef.HostUsers,
+		HostUsers:               lo.FromPtr(resolved.runtimeDef).HostUsers,
 		PodResourceClaims:       resolved.gpuPlan.PodClaims,
 		ContainerResourceClaims: resolved.gpuPlan.ContainerClaims,
 		ResizePolicy:            workspace.Spec.ResizePolicy,
@@ -2329,7 +2314,7 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		Services:          resolved.services, ServiceEnvironment: resolved.serviceEnvironment,
 		LXCFSDir:          resolved.lxcfsDir,
 		PodLevelResources: resolved.podLevelResources,
-		HostUsers:         resolved.runtimeDef.HostUsers,
+		HostUsers:         lo.FromPtr(resolved.runtimeDef).HostUsers,
 		PodClaimsHash:     resolved.gpuPlan.ClaimsHash,
 		DataPlane:         resolved.dataPlane,
 		Docker:            dockerTopology,
@@ -2788,7 +2773,7 @@ func workspaceForProcess(_ context.Context, object client.Object) []reconcile.Re
 
 // resolveWithoutEnvironment resolves a Workspace without a Home environment:
 // a blank Workspace, or one cloned through the removed spec.environmentRef.
-func (r *WorkspaceReconciler) resolveWithoutEnvironment(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, policy workspaceControllerPolicy) error {
+func (r *WorkspaceReconciler) resolveWithoutEnvironment(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) error {
 	home, revision, err := r.fetchLegacyClonedHome(ctx, workspace)
 	if err != nil {
 		return err
@@ -2809,7 +2794,7 @@ func (r *WorkspaceReconciler) resolveWithoutEnvironment(ctx context.Context, wor
 		return nil
 	}
 
-	return planBlankWorkspace(workspace, resolved, policy)
+	return planBlankWorkspace(workspace, resolved)
 }
 
 // fetchLegacyClonedHome returns the Workspace's recorded home and the
@@ -2882,14 +2867,4 @@ func (r *WorkspaceReconciler) workspacesForWorktree(ctx context.Context, object 
 	}
 
 	return requests
-}
-
-// rcKubeImageOrDefault returns the configured rc-kube image, or the official
-// image of the controller version when none is configured.
-func rcKubeImageOrDefault(image string) string {
-	if image != "" {
-		return image
-	}
-
-	return version.DefaultRCKubeImage()
 }

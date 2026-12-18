@@ -100,6 +100,19 @@ func newEnvironmentsFixture(t *testing.T, workspace *workspacesv1alpha1.Workspac
 	require.NoError(t, coordinationv1.AddToScheme(scheme))
 	require.NoError(t, rbacv1.AddToScheme(scheme))
 
+	for _, obj := range objects {
+		env, ok := obj.(*workspacesv1alpha1.WorkspaceEnvironment)
+		if !ok {
+			continue
+		}
+
+		for _, rev := range env.Status.Revisions {
+			if rev.VolumeClaimName != "" {
+				objects = append(objects, revisionPVC(t, scheme, env, rev.VolumeClaimName))
+			}
+		}
+	}
+
 	objects = append(objects, workspace)
 	kubeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -993,4 +1006,100 @@ func TestWorkspaceReconcilesEnvironmentConfigMapDrift(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(restored.Data[environmentActivationKey]), &activation))
 		assert.Equal(t, "py", activation.Default)
 	})
+}
+
+// ROOT CAUSE:
+//
+// A clone could allocate its destination from cluster defaults without
+// establishing the mode and ownership of the revision it was copying.
+// Planning must reject conflicting sources before creating the home.
+func TestHomeCloneConstraints(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		missing  bool
+		lost     bool
+		foreign  bool
+		explicit *corev1.PersistentVolumeMode
+		reason   string
+	}{
+		{
+			name:    "waits for a missing source",
+			missing: true,
+			reason:  reasonEnvironmentNotReady,
+		},
+		{
+			name:   "rejects a lost source",
+			lost:   true,
+			reason: workspacesv1alpha1.ReasonVolumeClaimLost,
+		}, {
+			name:    "rejects a foreign source",
+			foreign: true,
+			reason:  workspacesv1alpha1.ReasonVolumeClaimConflict,
+		},
+		{
+			name:     "rejects explicit Block when the source is Filesystem",
+			explicit: new(corev1.PersistentVolumeBlock),
+			reason:   reasonIncompatibleRuntimeCapabilities,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := testHomeEnvironmentWith(workspacesv1alpha1.EnvironmentRevision{
+				Revision:        1,
+				VolumeClaimName: testHomeRevision,
+			})
+			ws := environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: env.Name})
+			ws.Spec.Storage.VolumeMode = tc.explicit
+			fixture := newEnvironmentsFixture(t, ws, env)
+			source := fixture.claim(testHomeRevision)
+			if tc.missing {
+				require.NoError(t, fixture.client.Delete(t.Context(), source))
+			}
+			if tc.lost {
+				source.Status.Phase = corev1.ClaimLost
+				require.NoError(t, fixture.client.Status().Update(t.Context(), source))
+			}
+			if tc.foreign {
+				source.OwnerReferences = nil
+				require.NoError(t, fixture.client.Update(t.Context(), source))
+			}
+
+			fixture.reconcile()
+			assert.Equal(t, tc.reason, fixture.ready().Reason)
+
+			claims := new(corev1.PersistentVolumeClaimList)
+			require.NoError(t, fixture.client.List(t.Context(), claims))
+
+			for _, claim := range claims.Items {
+				assert.Equal(t, testHomeRevision, claim.Name)
+			}
+		})
+	}
+}
+
+func TestMaterializedHome(t *testing.T) {
+	t.Parallel()
+
+	env := testHomeEnvironmentWith(workspacesv1alpha1.EnvironmentRevision{
+		Revision:        1,
+		VolumeClaimName: testHomeRevision,
+	})
+	ws := environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: env.Name})
+	fixture := newEnvironmentsFixture(t, ws, env)
+	fixture.start()
+	fixture.markPodReady()
+	home := fixture.workspace().Status.HomeVolumeClaimName
+	require.NoError(t, fixture.client.Delete(t.Context(), fixture.claim(testHomeRevision)))
+	fixture.reconcile()
+	assert.Equal(t, home, fixture.workspace().Status.HomeVolumeClaimName)
+	assert.Equal(t, metav1.ConditionTrue, fixture.ready().Status)
+
+	// Once the destination has been recorded, losing it must not trigger
+	// another attempt to clone a possibly different Environment revision.
+	require.NoError(t, fixture.client.Delete(t.Context(), fixture.claim(home)))
+	fixture.reconcile()
+	assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, fixture.ready().Reason)
 }

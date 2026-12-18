@@ -56,6 +56,7 @@ const (
 	warmPoolStateLabel                       = "workspaces.rc.ayaka.io/warm-pool-state"
 	warmPoolStateAvailable                   = "available"
 	warmPoolStateClaimed                     = "claimed"
+	warmTemplateDigestLength                 = 16
 	warmPoolTemplateHashAnnotation           = "workspaces.rc.ayaka.io/warm-pool-template-hash"
 	warmPoolAdoptedTopologyPendingAnnotation = "workspaces.rc.ayaka.io/warm-pool-topology-pending"
 	warmPoolTopologyPendingValue             = "pending"
@@ -160,7 +161,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(
 		return err
 	}
 
-	rtPlan, rej := planWarmPoolRuntimeDefinition(pool, cfg, runtimeDefs)
+	rtPlan, rej := planRuntimeDefinition(cfg.runtimeInput(runtimeDefs))
 
 	var templateHash string
 	if rej == nil {
@@ -292,73 +293,25 @@ func (r *WorkspaceWarmPoolReconciler) warmPoolsForRuntimeDefinition(ctx context.
 }
 
 func (r *WorkspaceWarmPoolReconciler) resolveManagerConfig(ctx context.Context, pool *workspacesv1alpha1.WorkspaceWarmPool) reconciledManagerConfig {
-	var evalCtxFn func(DockerConfig, string) managerconfig.EvalContext
-	if pool != nil {
-		evalCtxFn = func(dockerCfg DockerConfig, defaultRuntimeClass string) managerconfig.EvalContext {
-			return warmPoolRolloutEvalContext(pool, dockerCfg, defaultRuntimeClass)
+	snap := r.Config.Current()
+	if snap == nil {
+		target := r.Docker.staticConfig(managerconfig.ManagerConfig{Runtime: managerconfig.RuntimeConfig{
+			PodLevelResources: new(r.PodLevelResources),
+			RunnerImage:       r.RunnerImage,
+			RCKubeImage:       r.RCKubeImage,
+			LXCFSDir:          r.LXCFSDir,
+		}}).ForWarmPool(pool)
+
+		return reconciledManagerConfig{
+			ResolvedHomeConfig: target,
+			docker:             r.Docker.withDefaults(),
 		}
 	}
 
-	return resolveManagerConfigForTarget(
-		ctx,
-		r.Config,
-		evalCtxFn,
-		r.RolloutMetrics,
-		storagearchive.Config{},
-		r.staticManagerConfig,
-	)
-}
+	target := snap.Resolved().ForWarmPool(pool)
+	target.Rollouts.RecordMetrics(ctx, r.RolloutMetrics)
 
-func (r *WorkspaceWarmPoolReconciler) staticManagerConfig() reconciledManagerConfig {
-	return reconciledManagerConfig{
-		runnerImage:       r.RunnerImage,
-		rcKubeImage:       r.RCKubeImage,
-		lxcfsDir:          r.LXCFSDir,
-		podLevelResources: r.PodLevelResources,
-		docker:            r.Docker,
-	}
-}
-
-func warmPoolHomeVolumeMode(pool *workspacesv1alpha1.WorkspaceWarmPool, cfg reconciledManagerConfig) corev1.PersistentVolumeMode {
-	return resolveHomeVolumeMode(&pool.Spec.Storage, cfg.homeVolumeMode)
-}
-
-func warmPoolHomeStorageClass(pool *workspacesv1alpha1.WorkspaceWarmPool, cfg reconciledManagerConfig) string {
-	if pool.Spec.Storage.StorageClassName != "" {
-		return pool.Spec.Storage.StorageClassName
-	}
-
-	return cfg.defaultHomeStorageClass
-}
-
-func planWarmPoolRuntimeDefinition(
-	pool *workspacesv1alpha1.WorkspaceWarmPool,
-	cfg reconciledManagerConfig,
-	runtimeDefs []configsv1alpha1.RuntimeDefinition,
-) (*plannedRuntimeDefinition, *planRejection) {
-	var (
-		homeVolumeMode         corev1.PersistentVolumeMode
-		homeVolumeModeExplicit bool
-	)
-
-	if pool.Spec.Storage.VolumeMode != nil {
-		homeVolumeMode = *pool.Spec.Storage.VolumeMode
-		homeVolumeModeExplicit = true
-	}
-
-	return planRuntimeDefinition(runtimeDefinitionInput{
-		OS:                     corev1.Linux,
-		Namespace:              pool.Namespace,
-		Name:                   pool.Name,
-		UID:                    string(pool.UID),
-		Labels:                 pool.Labels,
-		Annotations:            pool.Annotations,
-		RuntimeClassName:       pool.Spec.RuntimeClassName,
-		DockerEnabled:          warmPoolDockerEnabled(pool, cfg.docker),
-		HomeVolumeMode:         homeVolumeMode,
-		HomeVolumeModeExplicit: homeVolumeModeExplicit,
-		RuntimeDefinitions:     runtimeDefs,
-	}, cfg)
+	return reconcileHomeConfig(target, storagearchive.Config{})
 }
 
 func (r *WorkspaceWarmPoolReconciler) createWarmPod(
@@ -368,16 +321,13 @@ func (r *WorkspaceWarmPoolReconciler) createWarmPod(
 	templateHash string,
 	rtPlan *plannedRuntimeDefinition,
 ) error {
-	image := pool.Spec.Image
-	if image == "" {
-		image = cfg.runnerImage
-	}
+	image := cfg.RunnerImage().ToValue()
 
 	if image == "" {
 		return fmt.Errorf("warm pool %s has no image configured", pool.Name)
 	}
 
-	dockerEnabled := warmPoolDockerEnabled(pool, cfg.docker)
+	dockerEnabled := cfg.DockerEnabled().ToValue()
 	if dockerEnabled && !cfg.docker.IsEnabled() && !rtPlan.allowsDockerWithoutFlag() {
 		return fmt.Errorf("warm pool %s requested docker but cluster docker is disabled", pool.Name)
 	}
@@ -399,15 +349,13 @@ func (r *WorkspaceWarmPoolReconciler) createWarmPod(
 
 	effectiveLXCFS := ""
 	if rtPlan.UseLXCFS {
-		effectiveLXCFS = cfg.lxcfsDir
+		effectiveLXCFS = cfg.Effective.Runtime.LXCFSDir
 	}
 
 	podAnnotations := map[string]string{
 		warmPoolTemplateHashAnnotation: templateHash,
 	}
-	if encoded := marshalRolloutDecisions(cfg.rolloutDecisions); encoded != "" {
-		podAnnotations[workspaceRolloutsAnnotation] = encoded
-	}
+	cfg.annotateRollouts(podAnnotations)
 
 	// TODO: Warm Pods do not pre-bind SPIFFE/DataPlane identities or
 	// TranscriptScope because the adopting Workspace name and UID are unknown
@@ -426,19 +374,19 @@ func (r *WorkspaceWarmPoolReconciler) createWarmPod(
 		},
 		Image:             image,
 		HomeClaim:         homeClaimName,
-		HomeBlockVolume:   rtPlan.UseBlockHome,
+		HomeBlockVolume:   rtPlan.HomeVolume.Effective == corev1.PersistentVolumeBlock,
 		Resources:         pool.Spec.Resources,
-		PodLevelResources: cfg.podLevelResources,
+		PodLevelResources: cfg.PodLevelResources(),
 		HostUsers:         rtPlan.HostUsers,
 		LXCFSDir:          effectiveLXCFS,
-		RCKubeImage:       rcKubeImageOrDefault(cfg.rcKubeImage),
+		RCKubeImage:       cfg.RCKubeImage().ToValue(),
 		Docker:            dockerPodCfg,
 	})
 	if err != nil {
 		return fmt.Errorf("build warm pool Pod: %w", err)
 	}
 
-	homePVC := buildWarmHomePVC(pool, homeClaimName, cfg, rtPlan.UseBlockHome)
+	homePVC := buildWarmHomePVC(pool, homeClaimName, cfg.HomeStorageClass().ToPtr(), rtPlan.HomeVolume.Effective)
 
 	err = controllerutil.SetControllerReference(pool, homePVC, r.Scheme)
 	if err != nil {
@@ -492,21 +440,9 @@ func (r *WorkspaceWarmPoolReconciler) createWarmPod(
 func buildWarmHomePVC(
 	pool *workspacesv1alpha1.WorkspaceWarmPool,
 	homeClaimName string,
-	cfg reconciledManagerConfig,
-	useBlockVolume bool,
+	storageClassName *string,
+	volumeMode corev1.PersistentVolumeMode,
 ) *corev1.PersistentVolumeClaim {
-	accessModes := pool.Spec.Storage.AccessModesOrDefault()
-
-	volumeMode := corev1.PersistentVolumeFilesystem
-	if useBlockVolume {
-		volumeMode = corev1.PersistentVolumeBlock
-	}
-
-	var storageClassName *string
-	if storageClass := warmPoolHomeStorageClass(pool, cfg); storageClass != "" {
-		storageClassName = &storageClass
-	}
-
 	return &corev1.PersistentVolumeClaim{
 		Name:      homeClaimName,
 		Namespace: pool.Namespace,
@@ -515,7 +451,7 @@ func buildWarmHomePVC(
 			warmPoolStateLabel: warmPoolStateAvailable,
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes:      accessModes,
+			AccessModes:      pool.Spec.Storage.AccessModesOrDefault(),
 			StorageClassName: storageClassName,
 			VolumeMode:       &volumeMode,
 			Resources: corev1.VolumeResourceRequirements{
@@ -539,7 +475,7 @@ func buildWarmPoolDockerResources(
 	}
 
 	dockerPodCfg := &rcplatform.WorkspaceDockerPodConfig{
-		Image:          dockerCfg.EffectiveDinDImage(),
+		Image:          dockerCfg.DinDImage,
 		RegistryMirror: dockerCfg.RegistryMirror,
 		Lazy:           dockerCfg.Lazy,
 		Unprivileged:   rtPlan.DockerUnprivileged,
@@ -572,7 +508,7 @@ func buildWarmPoolDockerResources(
 				VolumeMode:       volumeMode,
 				Resources: corev1.VolumeResourceRequirements{
 					Requests: corev1.ResourceList{
-						corev1.ResourceStorage: dockerCfg.EffectiveDefaultStorage(),
+						corev1.ResourceStorage: dockerCfg.DefaultStorage.DeepCopy(),
 					},
 				},
 			},
@@ -589,75 +525,89 @@ func warmPoolTemplateHash(
 	cfg reconciledManagerConfig,
 	rtPlan *plannedRuntimeDefinition,
 ) (string, error) {
-	image := pool.Spec.Image
-	if image == "" {
-		image = cfg.runnerImage
+	runtimeHash, err := cfg.warmRuntimeHash(rtPlan)
+	if err != nil {
+		return "", err
 	}
 
-	dockerEnabled := warmPoolDockerEnabled(pool, cfg.docker)
+	// Resource requests can be resized and PVC compatibility is checked
+	// against the live claim. Only the pool needs to recycle for these edits.
+	storage := pool.Spec.Storage
+	storage.VolumeMode = nil
+	storage.StorageClassName = ""
 
-	lxcfsDir := cfg.lxcfsDir
+	template, err := digest.SHA256JSONHexPrefix(struct {
+		Image            string
+		Storage          workspacesv1alpha1.PersistentStorageSpec
+		HomeStorageClass string
+		Resources        corev1.ResourceRequirements
+	}{
+		Image:            cfg.RunnerImage().ToValue(),
+		Storage:          storage,
+		HomeStorageClass: cfg.HomeStorageClass().ToValue(),
+		Resources:        pool.Spec.Resources,
+	}, warmTemplateDigestLength)
+	if err != nil {
+		return "", fmt.Errorf("hash warm pool template: %w", err)
+	}
+
+	return runtimeHash + ":" + template, nil
+}
+
+// warmRuntimeHash fingerprints adoption-sensitive runtime settings shared by
+// the pool and Workspace. Compare the planned placement before scheduling
+// adds node-specific fields to a live Pod.
+func (cfg reconciledManagerConfig) warmRuntimeHash(rtPlan *plannedRuntimeDefinition) (string, error) {
+	dockerEnabled := cfg.DockerEnabled().ToValue()
+
+	lxcfsDir := cfg.Effective.Runtime.LXCFSDir
 	if !rtPlan.UseLXCFS {
 		lxcfsDir = ""
 	}
 
-	homeVolumeMode := rtPlan.HomeVolumeMode
-	if homeVolumeMode == "" {
-		homeVolumeMode = warmPoolHomeVolumeMode(pool, cfg)
-	}
-
 	payload := struct {
-		Image               string
-		Storage             workspacesv1alpha1.PersistentStorageSpec
-		HomeVolumeMode      corev1.PersistentVolumeMode
-		HomeStorageClass    string
-		Resources           corev1.ResourceRequirements
-		PodLevelResources   bool
-		LXCFSDir            string
-		EffectiveRC         string
-		RuntimeClassName    *string
-		DefaultRuntimeClass string
-		DockerEnabled       bool
-		DockerImage         string
-		DockerRC            string
-		DockerSC            string
-		DockerStorage       string
-		DockerBlock         bool
-		DockerLazy          bool
-		DockerMirror        string
-		RuntimeDefinition   runtimedef.Definition
+		RCKubeImage       string
+		Placement         rcplatform.Placement
+		HomeVolumeMode    corev1.PersistentVolumeMode
+		PodLevelResources bool
+		LXCFSDir          string
+		EffectiveRC       string
+		DockerEnabled     bool
+		DockerImage       string
+		DockerRC          string
+		DockerSC          string
+		DockerStorage     string
+		DockerBlock       bool
+		DockerLazy        bool
+		DockerMirror      string
+		RuntimeDefinition runtimedef.Definition
 	}{
-		Image:               image,
-		Storage:             pool.Spec.Storage,
-		HomeVolumeMode:      homeVolumeMode,
-		HomeStorageClass:    warmPoolHomeStorageClass(pool, cfg),
-		Resources:           pool.Spec.Resources,
-		PodLevelResources:   cfg.podLevelResources,
-		LXCFSDir:            lxcfsDir,
-		EffectiveRC:         rtPlan.RuntimeClassName,
-		RuntimeClassName:    pool.Spec.RuntimeClassName,
-		DefaultRuntimeClass: cfg.defaultRuntimeClassName,
-		DockerEnabled:       dockerEnabled,
-		RuntimeDefinition:   rtPlan.Definition,
+		RCKubeImage:       cfg.RCKubeImage().ToValue(),
+		Placement:         rtPlan.Placement,
+		HomeVolumeMode:    rtPlan.HomeVolume.Effective,
+		PodLevelResources: cfg.PodLevelResources(),
+		LXCFSDir:          lxcfsDir,
+		EffectiveRC:       rtPlan.RuntimeClassName,
+		DockerEnabled:     dockerEnabled,
+		RuntimeDefinition: rtPlan.Definition,
 	}
 
 	if dockerEnabled {
-		defaultStorage := cfg.docker.EffectiveDefaultStorage()
-		payload.DockerImage = cfg.docker.EffectiveDinDImage()
+		payload.DockerImage = cfg.docker.DinDImage
 		payload.DockerRC = cfg.docker.RuntimeClass
 		payload.DockerSC = cfg.docker.StorageClass
-		payload.DockerStorage = defaultStorage.String()
+		payload.DockerStorage = cfg.docker.DefaultStorage.String()
 		payload.DockerBlock = rtPlan.UseBlockDocker
 		payload.DockerLazy = cfg.docker.Lazy
 		payload.DockerMirror = cfg.docker.RegistryMirror
 	}
 
-	hash, err := digest.SHA256JSONHexPrefix(payload, 16)
+	hash, err := digest.SHA256JSONHexPrefix(payload, 32)
 	if err != nil {
-		return "", fmt.Errorf("hash warm pool template digest: %w", err)
+		return "", fmt.Errorf("hash warm runtime: %w", err)
 	}
 
-	return hash, nil
+	return "v1:" + hash, nil
 }
 
 func podVolumeClaimName(pod *corev1.Pod, volumeName string) string {
@@ -683,12 +633,4 @@ func randomSuffix(n int) string {
 	_, _ = rand.Read(buf)
 
 	return hex.EncodeToString(buf)[:n]
-}
-
-func warmPoolDockerEnabled(pool *workspacesv1alpha1.WorkspaceWarmPool, dockerCfg DockerConfig) bool {
-	if pool.Spec.Docker != nil {
-		return pool.Spec.Docker.Enabled
-	}
-
-	return dockerCfg.DefaultEnabled
 }

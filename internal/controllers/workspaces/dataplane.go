@@ -57,7 +57,7 @@ func (r *WorkspaceReconciler) reconcileDataPlane(
 		return nil, nil, "", "", nil
 	}
 
-	gatewayID := strings.TrimSpace(cfg.dataPlaneGatewaySPIFFEID)
+	gatewayID := strings.TrimSpace(cfg.Effective.DataPlane.GatewaySPIFFEID)
 	if gatewayID == "" {
 		return nil, nil, "", "", errors.New("data plane gateway SPIFFE ID is not configured (set --data-plane-gateway-spiffe-id)")
 	}
@@ -67,7 +67,7 @@ func (r *WorkspaceReconciler) reconcileDataPlane(
 		return nil, nil, reason, message, err
 	}
 
-	socketDir := strings.TrimSpace(cfg.dataPlaneSPIFFESocketDir)
+	socketDir := strings.TrimSpace(cfg.Effective.DataPlane.SPIFFESocketDir)
 	if socketDir == "" {
 		socketDir = providerspiffe.DefaultSocketDir
 	}
@@ -76,7 +76,7 @@ func (r *WorkspaceReconciler) reconcileDataPlane(
 		SPIFFESocketDir:      socketDir,
 		SPIFFESocketFile:     providerspiffe.DefaultSocketFile,
 		GatewaySPIFFEID:      gatewayID,
-		PodCertificateSigner: strings.TrimSpace(cfg.dataPlanePodCertificateSigner),
+		PodCertificateSigner: strings.TrimSpace(cfg.Effective.DataPlane.PodCertificateSigner),
 		EnableSSH:            workspace.Spec.DataPlane.SSH != nil && workspace.Spec.DataPlane.SSH.Enabled,
 	}
 	status := &workspacesv1alpha1.WorkspaceDataPlaneStatus{

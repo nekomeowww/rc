@@ -39,11 +39,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
-	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 var warmPoolDefinitionRefIndex = reconcilex.FieldIndex[*devicesv1alpha1.DeviceWarmPool]{
@@ -105,6 +105,11 @@ func (r *DeviceWarmPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&corev1.Secret{}).
 		Owns(&resourcev1.ResourceClaimTemplate{}).
+		Watches(
+			&configsv1alpha1.RuntimeDefinition{},
+			runtimeDefinitionWatch[*devicesv1alpha1.DeviceWarmPoolList](mgr.GetClient()),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
+		).
 		Watches(
 			&devicesv1alpha1.DeviceDefinition{},
 			handler.EnqueueRequestsFromMapFunc(
@@ -168,7 +173,7 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 	logger := log.FromContext(ctx)
 	pool := scope.Object()
 	kube := scope.Kube()
-	store := newWarmPoolStore(kube)
+	store := warmPoolStore{kube: kube}
 
 	pool.Status.ObservedGeneration = scope.Generation()
 
@@ -186,41 +191,16 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 		return fmt.Errorf("get DeviceDefinition %s: %w", pool.Spec.DefinitionRef.Name, err)
 	}
 
-	var gpuCfg *managerconfig.GPUConfig
-
-	rcKubeImage := r.RCKubeImage
-
-	if r.Config != nil {
-		if snap := r.Config.Current(); snap != nil {
-			gpuCfg = &snap.Config.GPU
-			if snap.Config.Runtime.RCKubeImage != "" {
-				rcKubeImage = snap.Config.Runtime.RCKubeImage
-			}
-		}
+	runtimeDefs, err := scope.Kube().ListCachedMany[*configsv1alpha1.RuntimeDefinitionList](ctx)
+	if err != nil {
+		return err
 	}
 
-	ownerRef := metav1.NewControllerRef(pool, devicesv1alpha1.SchemeGroupVersion.WithKind("DeviceWarmPool"))
-
-	plan, err := planDeviceRuntime(planInput{
-		Definition:     def,
-		RuntimeDef:     runtimedef.ResolveDefault(ptr.Deref(pool.Spec.RuntimeClassName, ptr.Deref(def.Spec.Defaults.RuntimeClassName, ""))),
-		GPUConfig:      gpuCfg,
-		RCKubeImage:    rcKubeImage,
-		OwnerNamespace: pool.Namespace,
-		OwnerName:      pool.Name,
-		OwnerRef:       ownerRef,
-		OwnerLabels: map[string]string{
-			labelWarmPoolName: pool.Name,
-		},
-		Image:              pool.Spec.Image,
-		RuntimeClassName:   pool.Spec.RuntimeClassName,
-		DriverOverride:     pool.Spec.DriverOverride,
-		Resources:          pool.Spec.Resources,
-		GPU:                pool.Spec.GPU,
-		Storage:            pool.Spec.Storage,
-		Pod:                pool.Spec.Pod,
-		ServiceAccountName: pool.Spec.ServiceAccountName,
-		ImagePullSecrets:   pool.Spec.ImagePullSecrets,
+	plan, err := planDeviceRuntime(r.Config.Current(), managerconfig.DeviceInput{
+		WarmPool:           pool,
+		Definition:         def,
+		RuntimeDefinitions: runtimeDefs.Items,
+		StaticRCKubeImage:  r.RCKubeImage,
 	})
 	if err != nil {
 		return err
@@ -233,7 +213,7 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 		}
 	}
 
-	pods, err := store.listAvailableIn(ctx, pool)
+	pods, err := store.listAvailableByName(ctx, pool.Namespace, pool.Name)
 	if err != nil {
 		return err
 	}

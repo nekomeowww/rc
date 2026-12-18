@@ -97,6 +97,12 @@ func TestResolveRuntimeDefinition(t *testing.T) {
 		assert.Equal(t, map[string]string{testPoolKey: testGPUPool}, got.Pod.NodeSelector)
 		assert.Equal(t, runtimedef.GPUModeHostDevice, got.GPUMode())
 
+		got.Pod.NodeSelector[testPoolKey] = "modified"
+		got.Capabilities.Resources.GPU.HostDevice = nil
+
+		assert.Equal(t, testGPUPool, defs[0].Spec.Pod.NodeSelector[testPoolKey])
+		assert.NotNil(t, defs[0].Spec.Capabilities.Resources.GPU.HostDevice)
+
 		// Caller slice order must remain untouched.
 		assert.Equal(t, "b-high", defs[0].Name)
 		assert.Equal(t, "a-low", defs[1].Name)
@@ -208,7 +214,7 @@ func TestGPUDRAConfigValidateAndClone(t *testing.T) {
 		}
 		assert.Empty(t, cfg.validate(gpuPath))
 
-		cloned := cfg.clone()
+		cloned := Merge(ManagerConfig{GPU: *cfg}, ManagerConfig{}).GPU
 		require.NotNil(t, cloned.DRA)
 		assert.NotSame(t, cfg.DRA, cloned.DRA)
 		assert.Equal(t, cfg.DRA.DeviceClassName, cloned.DRA.DeviceClassName)
@@ -269,7 +275,7 @@ func TestGPUDRAConfigValidateAndClone(t *testing.T) {
 				Resource: DefaultGPUResource,
 			},
 		}
-		clonedGPU := base.GPU.clone()
+		clonedGPU := Merge(base, ManagerConfig{}).GPU
 		assert.Nil(t, clonedGPU.DRA)
 		assert.Equal(t, base.GPU, clonedGPU)
 

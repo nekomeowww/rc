@@ -98,3 +98,19 @@ func TestDeepCopySlice(t *testing.T) {
 		assert.Equal(t, int64(30), *in[0].TolerationSeconds)
 	})
 }
+
+func TestMergeImagePullSecrets(t *testing.T) {
+	t.Parallel()
+
+	first := corev1.LocalObjectReference{Name: "first"}
+	second := corev1.LocalObjectReference{Name: "second"}
+	base := []corev1.LocalObjectReference{first, {}}
+	extra := []corev1.LocalObjectReference{second, first}
+	merged := k8sutils.MergeImagePullSecrets(base, extra)
+	require.Equal(t, []corev1.LocalObjectReference{first, second}, merged)
+	merged[0].Name = "changed"
+
+	assert.Equal(t, first, base[0])
+	assert.Nil(t, k8sutils.MergeImagePullSecrets(nil, nil))
+	assert.Equal(t, []corev1.LocalObjectReference{}, k8sutils.MergeImagePullSecrets(nil, []corev1.LocalObjectReference{{}}))
+}

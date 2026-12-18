@@ -45,7 +45,6 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -113,16 +112,6 @@ const (
 // configs. A WorkspaceEnvironment runs one build at a time.
 func environmentBuildName(environment string) string {
 	return environment + "-build"
-}
-
-// envToolsImageOrDefault returns the configured env-tools image, or the
-// official image of this controller version.
-func envToolsImageOrDefault(image string) string {
-	if image != "" {
-		return image
-	}
-
-	return version.DefaultEnvToolsImage()
 }
 
 // environmentCaptures reports whether builds of environment capture the
@@ -621,7 +610,8 @@ func (r *WorkspaceEnvironmentReconciler) startEnvironmentBuild(
 		return fmt.Errorf("get build PersistentVolumeClaim: %w", err)
 	}
 
-	claim = environmentVolumeClaimWithDefaults(environment, claimName, "", r.resolvedEnvDefaults(environment))
+	cfg := r.environmentConfig(ctx, environment)
+	claim = newEnvironmentClaim(environment, claimName, "", cfg.VolumeMode().ToValue(), cfg.StorageClass().ToValue())
 
 	claim.Annotations = map[string]string{environmentBuildDigestAnnotation: digest}
 
@@ -708,6 +698,7 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentBuildPod(
 
 	podAnnotations[environmentBuildCaptureAnnotation] = strconv.FormatBool(build != nil)
 
+	cfg := r.environmentConfig(ctx, environment)
 	intent := rcplatform.BuildPodIntent{
 		Metadata: metav1.ObjectMeta{
 			Name:        name,
@@ -715,9 +706,9 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentBuildPod(
 			Labels:      map[string]string{environmentManagedByLabel: environment.Name},
 			Annotations: podAnnotations,
 		},
-		Image:         r.environmentImage(environment),
-		RCKubeImage:   rcKubeImageOrDefault(r.RCKubeImage),
-		EnvToolsImage: envToolsImageOrDefault(r.EnvToolsImage),
+		Image:         cfg.RunnerImage().ToValue(),
+		RCKubeImage:   cfg.RCKubeImage().ToValue(),
+		EnvToolsImage: cfg.EnvToolsImage().ToValue(),
 		VolumeClaim:   claimName,
 		ConfigMap:     name,
 		Resources:     environment.Spec.Resources,
@@ -947,7 +938,7 @@ func (r *WorkspaceEnvironmentReconciler) promoteEnvironmentBuild(
 
 	current.Status.ObservedGeneration = current.Generation
 	current.Status.CurrentRevision = revision
-	current.Status.CurrentImage = r.environmentImage(current)
+	current.Status.CurrentImage = r.environmentConfig(ctx, current).RunnerImage().ToValue()
 	current.Status.CurrentVolumeClaimName = entry.VolumeClaimName
 	recordEnvironmentRevision(&current.Status, entry)
 	current.Status.Activation = entry.Activation.DeepCopy()

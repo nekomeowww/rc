@@ -51,8 +51,11 @@ func TestWorkspaceDockerDefaultEnabled(t *testing.T) {
 			Namespace: testDefaultsNamespace,
 		}
 
-		assert.True(t, workspaceDockerEnabled(ws, defaultOn))
-		assert.False(t, workspaceDockerEnabled(ws, DockerConfig{RuntimeClass: testDefaultsRuntimeClass}))
+		r := &WorkspaceReconciler{Docker: defaultOn}
+		assert.True(t, r.staticManagerConfig(ws).DockerEnabled().ToValue())
+
+		r.Docker.DefaultEnabled = false
+		assert.False(t, r.staticManagerConfig(ws).DockerEnabled().ToValue())
 	})
 
 	t.Run("explicit spec.docker.enabled=false opts out of cluster default", func(t *testing.T) {
@@ -68,7 +71,8 @@ func TestWorkspaceDockerDefaultEnabled(t *testing.T) {
 			},
 		}
 
-		assert.False(t, workspaceDockerEnabled(ws, defaultOn))
+		r := &WorkspaceReconciler{Docker: defaultOn}
+		assert.False(t, r.staticManagerConfig(ws).DockerEnabled().ToValue())
 	})
 
 	t.Run("non-Linux Workspace ignores cluster defaultEnabled when spec.docker is omitted", func(t *testing.T) {
@@ -129,10 +133,11 @@ func TestWorkspaceDefaultWarmPoolAndPoolDockerDefault(t *testing.T) {
 		t.Parallel()
 
 		pool := &workspacesv1alpha1.WorkspaceWarmPool{}
-		assert.True(t, warmPoolDockerEnabled(pool, defaultOn))
+		rec := &WorkspaceWarmPoolReconciler{Docker: defaultOn}
+		assert.True(t, rec.resolveManagerConfig(t.Context(), pool).DockerEnabled().ToValue())
 
 		pool.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
-		assert.False(t, warmPoolDockerEnabled(pool, defaultOn))
+		assert.False(t, rec.resolveManagerConfig(t.Context(), pool).DockerEnabled().ToValue())
 
 		res := corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{
@@ -167,12 +172,15 @@ func TestWorkspaceDefaultWarmPoolAndPoolDockerDefault(t *testing.T) {
 			},
 		}
 		ws := &workspacesv1alpha1.Workspace{}
-		resolved := &resolvedWorkspace{image: testDefaultsRunnerImage}
+		r := &WorkspaceReconciler{Docker: defaultOn}
+		cfg := r.staticManagerConfig(ws)
+		resolved := plannedWarmWorkspace(t, ws, testRCPlatform(t), testDefaultsRunnerImage, cfg)
 
-		assert.True(t, warmPodMatchesWorkspace(candidate, ws, resolved, res, reconciledManagerConfig{docker: defaultOn}))
+		assert.True(t, warmPodMatchesWorkspace(candidate, resolved, res))
 
 		ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
-		assert.False(t, warmPodMatchesWorkspace(candidate, ws, resolved, res, reconciledManagerConfig{docker: defaultOn}))
+		resolved = plannedWarmWorkspace(t, ws, testRCPlatform(t), testDefaultsRunnerImage, r.staticManagerConfig(ws))
+		assert.False(t, warmPodMatchesWorkspace(candidate, resolved, res))
 	})
 }
 

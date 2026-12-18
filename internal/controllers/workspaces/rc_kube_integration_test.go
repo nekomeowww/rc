@@ -77,7 +77,7 @@ var _ = Describe("Injected rc-kube", func() {
 			Name: "injected", Namespace: namespace.Name, UID: "environment-uid",
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRunnerImage},
 		}
-		editor, err := environmentEditorPod(environment, "injected-draft-1", testRCKubeImage)
+		editor, err := environmentEditorPod(environment, "injected-draft-1")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Create(ctx, editor)).To(Succeed(), "the API server accepts the editor Pod")
 	})

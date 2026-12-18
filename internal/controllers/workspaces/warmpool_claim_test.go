@@ -16,11 +16,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 type warmClaimFixture struct {
@@ -88,7 +90,7 @@ func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
 		ws:       ws,
 		pool:     pool,
 		pods:     pods.Items,
-		resolved: &resolvedWorkspace{runtime: platform, image: testRunnerImage},
+		resolved: plannedWarmWorkspace(t, ws, platform, testRunnerImage, (&WorkspaceReconciler{RCKubeImage: testRCKubeImage}).staticManagerConfig(ws)),
 	}
 }
 
@@ -147,13 +149,61 @@ func TestWarmPoolFallback(t *testing.T) {
 			},
 		},
 		{
+			// ROOT CAUSE:
+			// Comparing class names alone missed label-selected placement
+			// requirements on Workspaces sharing a class with the pool.
+			name: "same class but a different RuntimeDefinition placement",
+			change: func(t *testing.T, f *warmClaimFixture) {
+				t.Helper()
+
+				f.ws.Labels = map[string]string{"tier": "scheduled"}
+				cfg := f.reconciler(f.kube).staticManagerConfig(f.ws)
+				def := configsv1alpha1.RuntimeDefinition{
+					Name: "scheduled-runtime",
+					Spec: configsv1alpha1.RuntimeDefinitionSpec{
+						Match: configsv1alpha1.RuntimeDefinitionMatch{Labels: map[string]string{"tier": "scheduled"}},
+						Pod:   &runtimedef.PodRequirements{NodeSelector: map[string]string{"storage": "ssd"}},
+					},
+				}
+				plan, rej := cfg.planWorkspaceRuntimeDefinition(f.ws, f.resolved, []configsv1alpha1.RuntimeDefinition{def})
+				require.Nil(t, rej)
+				require.Equal(t, "ssd", plan.Placement.NodeSelector["storage"])
+
+				f.resolved.mgrCfg = cfg
+				f.resolved.runtimeDef = plan
+			},
+		},
+		{
+			name: "different injected rc-kube image",
+			change: func(_ *testing.T, f *warmClaimFixture) {
+				r := f.reconciler(f.kube)
+				r.RCKubeImage = "example.com/rc-kube:v2"
+				f.resolved.mgrCfg = r.staticManagerConfig(f.ws)
+			},
+		},
+		{
+			name: "missing compatibility fingerprint",
+			change: func(t *testing.T, f *warmClaimFixture) {
+				t.Helper()
+
+				pod := &f.pods[0]
+				pod.Annotations = nil
+				require.NoError(t, f.kube.Update(t.Context(), pod))
+			},
+		},
+		{
 			name:   "pod image differs",
 			change: func(_ *testing.T, f *warmClaimFixture) { f.resolved.image = "example.com/other:v2" },
 		},
 		{
 			name: "workspace requires a Docker sidecar",
-			change: func(_ *testing.T, f *warmClaimFixture) {
+			change: func(t *testing.T, f *warmClaimFixture) {
+				t.Helper()
+
 				f.ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true}
+				r := f.reconciler(f.kube)
+				r.Docker.AllowUnsafeDefaultRuntime = true
+				f.resolved = plannedWarmWorkspace(t, f.ws, f.resolved.runtime, f.resolved.image, r.staticManagerConfig(f.ws))
 			},
 		},
 		{
@@ -428,7 +478,12 @@ defaults:
   workspace:
     storage:
       storageClassName: ` + tc.managerDefault)
-				store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, cfg, "rv-1")
+				store, err := managerconfig.NewStore(managerconfig.ManagerConfig{
+					Runtime: managerconfig.RuntimeConfig{
+						RCKubeImage:       testRCKubeImage,
+						PodLevelResources: new(false),
+					},
+				}, cfg, "rv-1")
 				check.NoError(err)
 
 				r.Config = store
@@ -634,4 +689,48 @@ func TestWarmPoolHomeConflict(t *testing.T) {
 		assert.True(t, metav1.IsControlledBy(home, f.ws))
 		assert.Equal(t, concurrentValue, home.Labels["other-writer"])
 	})
+}
+
+func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platform rcplatform.Runtime, image string, cfg reconciledManagerConfig) *resolvedWorkspace {
+	t.Helper()
+
+	res := &resolvedWorkspace{
+		runtime: platform,
+		image:   image,
+		mgrCfg:  cfg,
+	}
+	if ws.Spec.Storage != nil {
+		res.storage = *ws.Spec.Storage.DeepCopy()
+	}
+
+	res.homeVolume.Requested = cfg.HomeVolumeMode()
+	plan, rejection := cfg.planWorkspaceRuntimeDefinition(ws, res, nil)
+	require.Nil(t, rejection)
+
+	res.runtimeDef = plan
+
+	res.storage.VolumeMode = new(plan.HomeVolume.Effective)
+
+	return res
+}
+
+// ROOT CAUSE:
+// Checking only the Pod mount shape allowed a mismatched PVC to be adopted
+// when no storage class was requested. Check the live Home before adoption (#526).
+func TestWarmHomeMode(t *testing.T) {
+	t.Parallel()
+
+	f := newWarmClaimFixture(t, 1)
+	pod := &f.pods[0]
+	home := new(corev1.PersistentVolumeClaim)
+	key := client.ObjectKey{Namespace: testNamespace, Name: podHomeClaimName(pod)}
+	require.NoError(t, f.kube.Get(t.Context(), key, home))
+	home.Spec.VolumeMode = new(corev1.PersistentVolumeBlock)
+	require.NoError(t, f.kube.Update(t.Context(), home))
+
+	claimed, err := f.reconciler(f.kube).tryClaimWarmPoolPod(t.Context(), f.ws, f.resolved)
+	require.NoError(t, err)
+	assert.False(t, claimed)
+	require.NoError(t, f.kube.Get(t.Context(), client.ObjectKeyFromObject(pod), pod))
+	assert.True(t, metav1.IsControlledBy(pod, f.pool))
 }

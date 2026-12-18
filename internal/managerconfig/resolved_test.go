@@ -1,0 +1,291 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package managerconfig
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/cfval"
+)
+
+func TestResolvedConfig(t *testing.T) {
+	t.Parallel()
+
+	t.Run("distinguishes identical defaults across a reload", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := NewStore(ManagerConfig{}, nil, "")
+		require.NoError(t, err)
+
+		const defaults = "defaults:\n  workspace:\n    storage:\n      volumeMode: Block\n"
+
+		_, err = store.ReloadFromYAML([]byte(defaults), "1")
+		require.NoError(t, err)
+
+		ws := new(workspacesv1alpha1.Workspace)
+		view := store.Current().Resolved().ForWorkspace(ws)
+		_, err = store.ReloadFromYAML([]byte(defaults+"rollouts:\n  homeVolumeMode:\n    default: Block\n"), "2")
+		require.NoError(t, err)
+
+		pool := store.Current().Resolved().ForWarmPool(new(workspacesv1alpha1.WorkspaceWarmPool))
+
+		assert.Equal(t, corev1.PersistentVolumeBlock, view.HomeVolumeMode().ToValue())
+		assert.Equal(t, cfval.SourceDefault, view.HomeVolumeMode().Source())
+		assert.Equal(t, cfval.SourceRollout, pool.HomeVolumeMode().Source())
+		assert.True(t, pool.HomeVolumeMode().IsDefault())
+	})
+}
+
+func TestAbsentStoragePolicy(t *testing.T) {
+	t.Parallel()
+
+	store, err := NewStore(ManagerConfig{}, nil, "")
+	require.NoError(t, err)
+
+	view := store.Current().Resolved().ForWorkspace(new(workspacesv1alpha1.Workspace))
+	assert.False(t, view.Rollouts.HomeVolumeMode.IsSet())
+	assert.Equal(t, cfval.SourceBuiltin, view.HomeVolumeMode().Source())
+}
+
+func TestResolvedTargetIsolation(t *testing.T) {
+	t.Parallel()
+
+	store, err := NewStore(ManagerConfig{
+		Runtime: RuntimeConfig{WindowsRunnerImage: "example/windows"},
+	}, nil, "")
+	require.NoError(t, err)
+
+	cfg := store.Current().Resolved()
+	ws := new(workspacesv1alpha1.Workspace)
+	ws.Spec.OS = corev1.Windows
+	ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
+	ws.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{VolumeMode: new(corev1.PersistentVolumeBlock)}
+	view := cfg.ForWorkspace(ws)
+	ws.Spec.Docker.Enabled = true
+	*ws.Spec.Storage.VolumeMode = corev1.PersistentVolumeFilesystem
+	ws.Spec.Image = "example/custom"
+
+	assert.False(t, view.DockerEnabled().ToValue())
+	assert.True(t, view.DockerEnabled().IsExplicit())
+	assert.Equal(t, corev1.PersistentVolumeBlock, view.HomeVolumeMode().ToValue())
+	assert.Equal(t, "example/windows", view.RunnerImage().ToValue())
+	assert.Equal(t, "example/custom", cfg.ForWorkspace(ws).RunnerImage().ToValue())
+
+	env := new(workspacesv1alpha1.WorkspaceEnvironment)
+	env.Status.CurrentImage = "example/pinned"
+	editor := cfg.ForEnvironment(env)
+	env.Spec.Image = "example/explicit"
+
+	assert.Equal(t, "example/pinned", editor.EditorImage().ToValue())
+	assert.Equal(t, cfval.SourceObserved, editor.EditorImage().Source())
+	assert.Equal(t, "example/explicit", cfg.ForEnvironment(env).EditorImage().ToValue())
+}
+
+func TestRunnerImageByOS(t *testing.T) {
+	t.Parallel()
+
+	store, err := NewStore(ManagerConfig{
+		Runtime: RuntimeConfig{
+			RunnerImage:       "example/linux",
+			DarwinRunnerImage: "example/mac",
+		},
+	}, nil, "")
+	require.NoError(t, err)
+
+	cfg := store.Current().Resolved()
+	ws := new(workspacesv1alpha1.Workspace)
+	assert.Equal(t, "example/linux", cfg.ForWorkspace(ws).RunnerImage().ToValue())
+	ws.Spec.OS = "darwin"
+	assert.Equal(t, "example/mac", cfg.ForWorkspace(ws).RunnerImage().ToValue())
+	ws.Spec.OS = corev1.Windows
+	assert.False(t, cfg.ForWorkspace(ws).RunnerImage().IsSet())
+	ws.Spec.Image = "example/custom"
+	custom := cfg.ForWorkspace(ws)
+	assert.True(t, custom.RunnerImage().IsExplicit())
+	assert.Equal(t, "example/linux", custom.HotMountImage)
+}
+
+func TestEmptyStringDefaults(t *testing.T) {
+	t.Parallel()
+
+	cfg := ManagerConfig{}
+	_, decisions := cfg.ResolveForWorkspace(EvalContext{})
+	assert.False(t, decisions.RunnerImage.IsSet())
+	assert.True(t, decisions.LXCFSDir.IsSet())
+
+	store, err := NewStore(cfg, nil, "")
+	require.NoError(t, err)
+
+	target := store.Current().Resolved().ForWorkspace(new(workspacesv1alpha1.Workspace))
+	assert.False(t, target.RuntimeClassName().IsSet())
+	assert.False(t, target.HomeStorageClass().IsSet())
+	assert.Equal(t, cfval.SourceDefault, target.RunnerImage().Source())
+}
+
+func TestWorkspaceDefaultsCascade(t *testing.T) {
+	t.Parallel()
+
+	ws := new(workspacesv1alpha1.Workspace)
+	store, err := NewStore(ManagerConfig{}, nil, "")
+	require.NoError(t, err)
+
+	base := store.Current().Resolved().ForWorkspace(ws)
+	assert.Equal(t, "ghcr.io/nekomeowww/rc/runner:latest", base.RunnerImage().ToValue())
+	assert.Equal(t, cfval.Of(false, cfval.SourceBuiltin), base.DockerEnabled())
+	assert.Equal(t, cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceBuiltin), base.HomeVolumeMode())
+	assert.Equal(t, cfval.Default(""), base.Rollouts.LXCFSDir)
+
+	const config = "runtime:\n  runnerImage: example/config\n"
+
+	_, err = store.ReloadFromYAML([]byte(config), "1")
+	require.NoError(t, err)
+	assert.Equal(t, "example/config", store.Current().Resolved().ForWorkspace(ws).RunnerImage().ToValue())
+
+	overlay := ManagerConfig{Runtime: RuntimeConfig{RunnerImage: "example/override"}}
+	store, err = NewStore(overlay, []byte(config), "1")
+	require.NoError(t, err)
+	assert.Equal(t, "example/override", store.Current().Resolved().ForWorkspace(ws).RunnerImage().ToValue())
+
+	const defaults = "defaults:\n  workspace:\n    image: example/workspace\n"
+
+	_, err = store.ReloadFromYAML([]byte(config+defaults), "2")
+	require.NoError(t, err)
+	assert.Equal(t, "example/workspace", store.Current().Resolved().ForWorkspace(ws).RunnerImage().ToValue())
+
+	const rollout = "rollouts:\n  runnerImage:\n    default: example/rollout\n"
+
+	_, err = store.ReloadFromYAML([]byte(config+defaults+rollout), "3")
+	require.NoError(t, err)
+
+	cfg := store.Current().Resolved()
+	assert.Equal(t, "example/rollout", cfg.ForWorkspace(ws).RunnerImage().ToValue())
+	ws.Spec.Image = "example/explicit"
+	image := cfg.ForWorkspace(ws).RunnerImage()
+	assert.Equal(t, "example/explicit", image.ToValue())
+	assert.Equal(t, []cfval.Source{cfval.SourceDefault, cfval.SourceRollout, cfval.SourceExplicit}, image.Sources())
+}
+
+// ROOT CAUSE:
+// Rollout matching inherited Linux placement defaults on Windows while
+// capability planning ignored them. Resolve placement once for both stages.
+func TestHomePlacement(t *testing.T) {
+	t.Parallel()
+
+	store, err := NewStore(ManagerConfig{
+		Defaults: DefaultsConfig{Workspace: WorkspaceDefaults{
+			RuntimeClassName: "linux-default",
+			Docker:           &DockerDefaults{Enabled: new(true)},
+		}},
+		Docker: DockerConfig{RuntimeClass: "docker-default"},
+	}, nil, "")
+	require.NoError(t, err)
+
+	view := store.Current().Resolved()
+	ws := new(workspacesv1alpha1.Workspace)
+	ws.Spec.OS = corev1.Windows
+	target := view.ForWorkspace(ws)
+	assert.False(t, target.RuntimeClassName().IsSet())
+	assert.False(t, target.DockerEnabled().ToValue())
+
+	ws.Spec.RuntimeClassName = new("windows-explicit")
+	assert.Equal(t, "windows-explicit", view.ForWorkspace(ws).RuntimeClassName().ToValue())
+	pool := view.ForWarmPool(new(workspacesv1alpha1.WorkspaceWarmPool))
+	assert.Equal(t, "docker-default", pool.RuntimeClassName().ToValue())
+	assert.True(t, pool.DockerEnabled().ToValue())
+}
+
+func TestHomeSettings(t *testing.T) {
+	t.Parallel()
+
+	store, err := NewStore(ManagerConfig{}, []byte(`
+runtime:
+  podLevelResources: true
+defaults:
+  rules:
+    - name: team
+      matchLabels: {team: engineering}
+      workspace:
+        warmPoolRef: {name: team-pool}
+`), "1")
+	require.NoError(t, err)
+
+	workspace := new(workspacesv1alpha1.Workspace)
+	workspace.Labels = map[string]string{"team": "engineering"}
+	target := store.Current().Resolved().ForWorkspace(workspace)
+	check := assert.New(t)
+	check.Equal("team-pool", target.DefaultWarmPool())
+	check.True(target.PodLevelResources())
+
+	next, err := store.ReloadFromYAML(nil, "2")
+	require.NoError(t, err)
+
+	pool := next.Resolved().ForWarmPool(new(workspacesv1alpha1.WorkspaceWarmPool))
+	check.Empty(pool.DefaultWarmPool())
+	check.False(pool.PodLevelResources())
+	check.Equal("team-pool", target.DefaultWarmPool())
+}
+
+func TestRuntimeToolImages(t *testing.T) {
+	t.Parallel()
+
+	defaults := DefaultRuntimeConfig()
+	snapshot := new(Snapshot)
+	home := snapshot.Resolved().ForWorkspace(new(workspacesv1alpha1.Workspace))
+	env := snapshot.Resolved().ForEnvironment(new(workspacesv1alpha1.WorkspaceEnvironment))
+	check := assert.New(t)
+	check.Equal(cfval.Of(defaults.RCKubeImage, cfval.SourceBuiltin), home.RCKubeImage())
+	check.Equal(cfval.Of(defaults.EnvToolsImage, cfval.SourceBuiltin), home.EnvToolsImage())
+	check.Equal(home.RCKubeImage(), env.RCKubeImage())
+	check.Equal(home.EnvToolsImage(), env.EnvToolsImage())
+
+	snapshot.Config.Runtime = RuntimeConfig{
+		RCKubeImage:   "example/kube",
+		EnvToolsImage: "example/tools",
+	}
+	home = snapshot.Resolved().ForWorkspace(new(workspacesv1alpha1.Workspace))
+	env = snapshot.Resolved().ForEnvironment(new(workspacesv1alpha1.WorkspaceEnvironment))
+
+	check.Equal("example/kube", home.RCKubeImage().ToValue())
+	check.Equal([]cfval.Source{cfval.SourceBuiltin, cfval.SourceDefault}, home.RCKubeImage().Sources())
+	check.Equal("example/tools", home.EnvToolsImage().ToValue())
+	check.Equal([]cfval.Source{cfval.SourceBuiltin, cfval.SourceDefault}, home.EnvToolsImage().Sources())
+	check.Equal(home.RCKubeImage(), env.RCKubeImage())
+	check.Equal(home.EnvToolsImage(), env.EnvToolsImage())
+}
+
+func TestResolveDRA(t *testing.T) {
+	t.Parallel()
+
+	cfg := GPUConfig{DRA: &GPUDRAConfig{
+		DeviceClassName:   " shared ",
+		MemoryCapacityKey: "example.com/memory",
+		DriverType:        DRADriverTypeVFIO,
+	}}
+	check := assert.New(t)
+	request := cfg.ResolveDRA(" dedicated ")
+	check.Equal("dedicated", request.DeviceClassName)
+	check.Equal(DRADriverTypeVFIO, request.DriverType)
+	check.Equal("example.com/memory", request.MemoryCapacityKey)
+	check.Equal("shared", cfg.ResolveDRA("  ").DeviceClassName)
+	check.Equal(" shared ", cfg.DRA.DeviceClassName)
+	check.Equal(DRADriverTypeHostDevice, GPUConfig{}.ResolveDRA("").DriverType)
+}

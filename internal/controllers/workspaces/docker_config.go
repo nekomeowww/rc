@@ -28,14 +28,14 @@ const (
 	// DefaultDockerDinDImage is the default Docker-in-Docker sidecar image.
 	DefaultDockerDinDImage = managerconfig.DefaultDockerDinDImage
 	// DefaultDockerStorageSize is the default /var/lib/docker ephemeral size.
-	DefaultDockerStorageSize = "20Gi"
+	DefaultDockerStorageSize = managerconfig.DefaultDockerStorageSize
 	// DockerStorageVolumeModeFilesystem mounts ephemeral /var/lib/docker as a
 	// Kubernetes Filesystem PVC.
-	DockerStorageVolumeModeFilesystem = "filesystem"
+	DockerStorageVolumeModeFilesystem = managerconfig.DockerStorageVolumeModeFilesystem
 	// DockerStorageVolumeModeBlock attaches ephemeral /var/lib/docker as a raw
 	// Kubernetes Block PVC formatted as ext4 inside the guest microVM so
 	// overlay2 works natively under Kata.
-	DockerStorageVolumeModeBlock = "block"
+	DockerStorageVolumeModeBlock = managerconfig.DockerStorageVolumeModeBlock
 )
 
 // DockerConfig holds the cluster-level settings for Workspaces that enable
@@ -95,20 +95,14 @@ func (config DockerConfig) UnavailableReason() string {
 	return ""
 }
 
-// EffectiveDinDImage returns DinDImage, or DefaultDockerDinDImage when empty.
-func (config DockerConfig) EffectiveDinDImage() string {
-	if config.DinDImage != "" {
-		return config.DinDImage
+// Resolve image and volume defaults once for both Pod rendering and hashing.
+func (config DockerConfig) withDefaults() DockerConfig {
+	if config.DinDImage == "" {
+		config.DinDImage = DefaultDockerDinDImage
+	}
+	if config.DefaultStorage.IsZero() {
+		config.DefaultStorage = resource.MustParse(DefaultDockerStorageSize)
 	}
 
-	return DefaultDockerDinDImage
-}
-
-// EffectiveDefaultStorage returns DefaultStorage, or DefaultDockerStorageSize when zero.
-func (config DockerConfig) EffectiveDefaultStorage() resource.Quantity {
-	if !config.DefaultStorage.IsZero() {
-		return config.DefaultStorage.DeepCopy()
-	}
-
-	return resource.MustParse(DefaultDockerStorageSize)
+	return config
 }

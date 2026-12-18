@@ -117,34 +117,14 @@ func platformCapabilities(os corev1.OSName) osCapabilities {
 	}
 }
 
-// workspaceControllerPolicy captures the cluster-level controller configuration
-// needed by the pure Layer 1 Workspace planner.
-type workspaceControllerPolicy struct {
-	RunnerImage             string
-	WindowsRunnerImage      string
-	DarwinRunnerImage       string
-	DarwinWorkspaceRoot     string
-	LXCFSDir                string
-	PodLevelResources       bool
-	RCKubeImage             string
-	EnvToolsImage           string
-	DefaultRuntimeClassName string
-	GPUResources            GPUResourceNames
-}
-
 // planWorkspacePlatform resolves the target platform, validates OS capability
 // constraints against the Workspace spec, and populates platform-derived fields
 // on the planned workspace without performing any cluster I/O.
-func planWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, policy workspaceControllerPolicy) (*resolvedWorkspace, error) {
+func planWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, cfg reconciledManagerConfig) (*resolvedWorkspace, error) {
 	resolved := &resolvedWorkspace{
 		image:        workspace.Status.RuntimeImage,
-		gpuResources: policy.GPUResources,
-	}
-
-	runtimeClassName := workspace.Spec.RuntimeClassName
-	if runtimeClassName == nil && policy.DefaultRuntimeClassName != "" {
-		rcName := policy.DefaultRuntimeClassName
-		runtimeClassName = &rcName
+		gpuResources: gpuResourcesFromManagerConfig(cfg.Effective.GPU),
+		mgrCfg:       cfg,
 	}
 
 	platform, err := rcplatform.Resolve(rcplatform.Target{
@@ -153,7 +133,7 @@ func planWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, policy works
 			NodeSelector:     workspace.Spec.NodeSelector,
 			Tolerations:      workspace.Spec.Tolerations,
 			Affinity:         workspace.Spec.Affinity,
-			RuntimeClassName: runtimeClassName,
+			RuntimeClassName: cfg.RuntimeClassName().ToPtr(),
 		},
 	})
 	if err != nil {
@@ -185,16 +165,12 @@ func planWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, policy works
 	}
 
 	if platform.OS() == rcplatform.Darwin {
-		if policy.DarwinWorkspaceRoot == "" {
+		if cfg.Effective.Runtime.DarwinWorkspaceRoot == "" {
 			return resolved, permanentRejection("DarwinWorkspaceRootRequired", "The controller must configure --darwin-workspace-root")
 		}
 
-		resolved.homeHostPath = path.Join(policy.DarwinWorkspaceRoot, workspace.Namespace, workspace.Name)
-		resolved.desiredImage = workspace.Spec.Image
-
-		if resolved.desiredImage == "" {
-			resolved.desiredImage = policy.DarwinRunnerImage
-		}
+		resolved.homeHostPath = path.Join(cfg.Effective.Runtime.DarwinWorkspaceRoot, workspace.Namespace, workspace.Name)
+		resolved.desiredImage = resolved.mgrCfg.RunnerImage().ToValue()
 
 		if resolved.image == "" {
 			resolved.image = resolved.desiredImage
@@ -208,10 +184,10 @@ func planWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, policy works
 	}
 
 	if caps.SupportsLXCFS {
-		resolved.lxcfsDir = policy.LXCFSDir
-		resolved.podLevelResources = policy.PodLevelResources
-		resolved.rcKubeImage = rcKubeImageOrDefault(policy.RCKubeImage)
-		resolved.envToolsImage = envToolsImageOrDefault(policy.EnvToolsImage)
+		resolved.lxcfsDir = cfg.Effective.Runtime.LXCFSDir
+		resolved.podLevelResources = cfg.PodLevelResources()
+		resolved.rcKubeImage = cfg.RCKubeImage().ToValue()
+		resolved.envToolsImage = cfg.EnvToolsImage().ToValue()
 	}
 
 	return resolved, nil
@@ -219,20 +195,13 @@ func planWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, policy works
 
 // planBlankWorkspace validates and resolves storage and image defaults for a
 // Workspace without a Home environment.
-func planBlankWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, policy workspaceControllerPolicy) error {
+func planBlankWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) error {
 	if workspace.Spec.Storage == nil {
 		return permanentRejection("StorageRequired", "A blank Workspace requires spec.storage")
 	}
 
 	resolved.storage = *workspace.Spec.Storage
-	resolved.desiredImage = workspace.Spec.Image
-
-	if resolved.desiredImage == "" {
-		resolved.desiredImage = policy.RunnerImage
-		if resolved.runtime.OS() == corev1.Windows {
-			resolved.desiredImage = policy.WindowsRunnerImage
-		}
-	}
+	resolved.desiredImage = resolved.mgrCfg.RunnerImage().ToValue()
 
 	if resolved.image == "" {
 		resolved.image = resolved.desiredImage

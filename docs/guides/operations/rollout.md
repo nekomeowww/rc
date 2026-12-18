@@ -13,6 +13,7 @@ flowchart LR
     FlagDefault -->|"if unset"| Base["Base managerConfig.config"]
 ```
 
+- Give every rule a unique name within its list. Duplicate names in one list reject the configuration. The same name may appear in different lists.
 - Each rollout flag accepts an optional `default` (which falls back to the base `managerConfig.config` field when omitted) and an ordered `rules[]` list where the **first matching rule wins**.
 - All matchers on a rule (`matchRuntimeClasses`, `matchNamespaces`, `matchLabels`, `matchAnnotations`, `when`, `percentage`) combine with logical **AND**.
 - Explicit fields on `Workspace.spec` always override rollout values where applicable (for example, an explicit `spec.storage.volumeMode` wins over `rollouts.homeVolumeMode`).

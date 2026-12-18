@@ -71,9 +71,9 @@ func TestPlanWorkspaceGPU(t *testing.T) {
 			{Name: "nic-a", ResourceClaimName: ptr.To("claim-a")},
 		}
 
-		cfg := reconciledManagerConfig{
-			gpuMode: managerconfig.GPUModeDRA,
-			gpuDRA: &managerconfig.GPUDRAConfig{
+		cfg := managerconfig.GPUConfig{
+			Mode: managerconfig.GPUModeDRA,
+			DRA: &managerconfig.GPUDRAConfig{
 				DeviceClassName: testDRADeviceClass,
 			},
 		}
@@ -100,7 +100,7 @@ func TestPlanWorkspaceGPU(t *testing.T) {
 			},
 		}
 
-		_, rej := planWorkspaceGPU(ws, reconciledManagerConfig{gpuMode: managerconfig.GPUModeDRA})
+		_, rej := planWorkspaceGPU(ws, managerconfig.GPUConfig{Mode: managerconfig.GPUModeDRA})
 		require.NotNil(t, rej)
 		assert.Equal(t, reasonDRAPlanInvalid, rej.Reason)
 	})
@@ -108,6 +108,9 @@ func TestPlanWorkspaceGPU(t *testing.T) {
 
 func TestReconcileWorkspaceDRA(t *testing.T) {
 	t.Parallel()
+
+	extendedCfg := managerconfig.DefaultConfig().GPU
+	extendedCfg.Mode = managerconfig.GPUModeExtended
 
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -147,9 +150,9 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, ownedStale, foreignLabeled).Build()
 		reconciler := &WorkspaceReconciler{Client: fakeClient, Scheme: scheme}
 
-		cfg := reconciledManagerConfig{
-			gpuMode: managerconfig.GPUModeDRA,
-			gpuDRA: &managerconfig.GPUDRAConfig{
+		cfg := managerconfig.GPUConfig{
+			Mode: managerconfig.GPUModeDRA,
+			DRA: &managerconfig.GPUDRAConfig{
 				DeviceClassName: testDRADeviceClass,
 			},
 		}
@@ -235,11 +238,6 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, ownedStale).Build()
 		reconciler := &WorkspaceReconciler{Client: fakeClient, Scheme: scheme}
 
-		extendedCfg := reconciledManagerConfig{
-			gpuMode:      managerconfig.GPUModeExtended,
-			gpuResources: DefaultGPUResourceNames(),
-		}
-
 		gpuPlan, rej := planWorkspaceGPU(ws, extendedCfg)
 		require.Nil(t, rej)
 		assert.Nil(t, gpuPlan.DesiredTemplate)
@@ -265,9 +263,9 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			},
 		}
 
-		cfg := reconciledManagerConfig{
-			gpuMode: managerconfig.GPUModeDRA,
-			gpuDRA: &managerconfig.GPUDRAConfig{
+		cfg := managerconfig.GPUConfig{
+			Mode: managerconfig.GPUModeDRA,
+			DRA: &managerconfig.GPUDRAConfig{
 				DeviceClassName: testDRADeviceClass,
 			},
 		}
@@ -314,10 +312,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, livePod, ownedStale).Build()
 		reconciler := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
 
-		gpuPlan, rej := planWorkspaceGPU(ws, reconciledManagerConfig{
-			gpuMode:      managerconfig.GPUModeExtended,
-			gpuResources: DefaultGPUResourceNames(),
-		})
+		gpuPlan, rej := planWorkspaceGPU(ws, extendedCfg)
 		require.Nil(t, rej)
 
 		rej, err := reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan)
@@ -346,9 +341,9 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			},
 		}
 
-		cfg := reconciledManagerConfig{
-			gpuMode: managerconfig.GPUModeDRA,
-			gpuDRA:  &managerconfig.GPUDRAConfig{DeviceClassName: testDRADeviceClass},
+		cfg := managerconfig.GPUConfig{
+			Mode: managerconfig.GPUModeDRA,
+			DRA:  &managerconfig.GPUDRAConfig{DeviceClassName: testDRADeviceClass},
 		}
 
 		gpuPlan, rej := planWorkspaceGPU(ws, cfg)
@@ -381,8 +376,8 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 				GPU: &workspacesv1alpha1.WorkspaceGPU{Count: 1},
 			},
 		}
-		_, rej := planWorkspaceGPU(wsMissingClass, reconciledManagerConfig{
-			gpuMode: managerconfig.GPUModeDRA,
+		_, rej := planWorkspaceGPU(wsMissingClass, managerconfig.GPUConfig{
+			Mode: managerconfig.GPUModeDRA,
 		})
 		require.NotNil(t, rej)
 		assert.False(t, rej.Retryable)
@@ -399,9 +394,9 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 				},
 			},
 		}
-		_, rej = planWorkspaceGPU(wsCollide, reconciledManagerConfig{
-			gpuMode: managerconfig.GPUModeDRA,
-			gpuDRA:  &managerconfig.GPUDRAConfig{DeviceClassName: testDRADeviceClass},
+		_, rej = planWorkspaceGPU(wsCollide, managerconfig.GPUConfig{
+			Mode: managerconfig.GPUModeDRA,
+			DRA:  &managerconfig.GPUDRAConfig{DeviceClassName: testDRADeviceClass},
 		})
 		require.NotNil(t, rej)
 		assert.Equal(t, reasonDRAPlanInvalid, rej.Reason)
@@ -424,9 +419,11 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			},
 		}
 		names := DefaultGPUResourceNames()
-		gpuPlan, rej := planWorkspaceGPU(ws, reconciledManagerConfig{
-			gpuMode:      managerconfig.GPUModeExtended,
-			gpuResources: names,
+		gpuPlan, rej := planWorkspaceGPU(ws, managerconfig.GPUConfig{
+			Mode:           managerconfig.GPUModeExtended,
+			Resource:       string(names.Count),
+			MemoryResource: string(names.Memory),
+			CoresResource:  string(names.Cores),
 		})
 		require.Nil(t, rej)
 		assert.Nil(t, gpuPlan.DesiredTemplate)

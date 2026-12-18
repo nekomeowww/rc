@@ -375,8 +375,8 @@ rollouts:
 			RuntimeClass: "gvisor",
 		})
 		assert.Equal(t, ArchiveRestoreModeJob, gvisorCfg.StorageArchive.RestoreMode)
-		assert.Equal(t, ArchiveRestoreModeJob, gvisorDec.ArchiveRestoreMode.Value)
-		assert.Equal(t, "gvisor-runc-restore", gvisorDec.ArchiveRestoreMode.MatchedRule)
+		assert.Equal(t, ArchiveRestoreModeJob, gvisorDec.ArchiveRestoreMode.ToValue())
+		assert.Equal(t, "gvisor-runc-restore", gvisorDec.ArchiveRestoreMode.MatchedRule())
 		assert.Equal(t, "gvisor-runc-restore=job", gvisorDec.ActiveDecisions[string(RolloutFlagArchiveRestoreMode)])
 
 		celCfg, celDec := cfg.ResolveForWorkspace(EvalContext{
@@ -497,8 +497,8 @@ rollouts:
 			RuntimeClass: "kata-clh",
 		})
 		assert.Equal(t, ArchiveFormatExt4Block, kataCfg.StorageArchive.Format)
-		assert.Equal(t, ArchiveFormatExt4Block, kataDec.ArchiveFormat.Value)
-		assert.Equal(t, "kata-block-archive", kataDec.ArchiveFormat.MatchedRule)
+		assert.Equal(t, ArchiveFormatExt4Block, kataDec.ArchiveFormat.ToValue())
+		assert.Equal(t, "kata-block-archive", kataDec.ArchiveFormat.MatchedRule())
 		assert.Equal(t, "kata-block-archive=ext4-block", kataDec.ActiveDecisions[string(RolloutFlagArchiveFormat)])
 
 		celCfg, celDec := cfg.ResolveForWorkspace(EvalContext{
@@ -732,7 +732,7 @@ defaults:
 			Name:      "ws-1",
 		})
 		assert.Equal(t, "ghcr.io/example/runner:1.0.0", effDefault.Runtime.RunnerImage)
-		assert.Equal(t, "Block", decDefault.HomeVolumeMode.Value)
+		assert.Equal(t, "Block", decDefault.HomeVolumeMode.ToValue())
 		require.NotNil(t, decDefault.WorkspaceDefaults.Storage)
 		assert.Equal(t, "block-sc", decDefault.WorkspaceDefaults.Storage.StorageClassName)
 		require.NotNil(t, decDefault.WorkspaceDefaults.Docker)
@@ -753,7 +753,7 @@ defaults:
 		assert.False(t, *decGPU.WorkspaceDefaults.Docker.Enabled)
 		require.NotNil(t, decGPU.WorkspaceDefaults.WarmPoolRef)
 		assert.Equal(t, "pool-gpu", decGPU.WorkspaceDefaults.WarmPoolRef.Name)
-		assert.Equal(t, "Block", decGPU.HomeVolumeMode.Value)
+		assert.Equal(t, "Block", decGPU.HomeVolumeMode.ToValue())
 
 		// Env defaults + env when rule.
 		envDefault, matchedDefault := cfg.Defaults.ResolveEnv(EvalContext{Namespace: testDevNamespace, Name: "e1"})
@@ -826,4 +826,67 @@ func TestStoreNeedyReload(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before.Config.Needy, store.Current().Config.Needy)
 	assert.Equal(t, "registry.example.com/rc-kube:2", store.Current().Config.Runtime.RCKubeImage)
+}
+
+func TestManagerSources(t *testing.T) {
+	t.Parallel()
+
+	flags := ManagerConfig{Runtime: RuntimeConfig{PodLevelResources: new(false)}}
+	env := ManagerConfig{StorageArchive: StorageArchiveConfig{DisableTLS: new(false)}}
+	store, err := NewStore(flags, []byte(`
+runtime:
+  runnerImage: example/runner
+  podLevelResources: true
+storageArchive:
+  disableTLS: true
+`), "1", WithEnvironment(env))
+	require.NoError(t, err)
+
+	first := store.Current()
+	check := assert.New(t)
+	check.Equal(new(false), first.Config.Runtime.PodLevelResources)
+	check.Equal(new(false), first.Config.StorageArchive.DisableTLS)
+	check.Equal([]Origin{Builtin, Document}, first.Sources("runtime.runnerImage"))
+	check.Equal([]Origin{Document, Explicit}, first.Sources("runtime.podLevelResources"))
+	check.Equal([]Origin{Builtin, Document, Environment}, first.Sources("storageArchive.disableTLS"))
+
+	next, err := store.ReloadFromYAML(nil, "2")
+	require.NoError(t, err)
+	check.Equal([]Origin{Builtin}, next.Sources("runtime.runnerImage"))
+	check.Equal([]Origin{Explicit}, next.Sources("runtime.podLevelResources"))
+	check.Equal([]Origin{Builtin, Document}, first.Sources("runtime.runnerImage"))
+}
+
+func TestManagerConfigCopy(t *testing.T) {
+	t.Parallel()
+
+	const labelKey = "example.org/tier"
+
+	in := ManagerConfig{
+		Docker: DockerConfig{
+			NodeSelector: map[string]string{labelKey: "one"},
+			Tolerations:  []corev1.Toleration{},
+		},
+		StorageArchive: StorageArchiveConfig{
+			Kopia: &KopiaConfig{
+				ExtraEnvs: []corev1.EnvVar{{ValueFrom: new(corev1.EnvVarSource)}},
+				Resources: &corev1.ResourceRequirements{Requests: corev1.ResourceList{}},
+			},
+		},
+		Rollouts: RolloutsConfig{
+			RunnerImage: &RolloutSpec[string]{
+				Default: new("runner"),
+				Rules:   []RolloutRule[string]{},
+			},
+		},
+	}
+	out := cloneManagerConfig(in)
+	require.Equal(t, in, out)
+	check := assert.New(t)
+	check.NotSame(in.Rollouts.RunnerImage.Default, out.Rollouts.RunnerImage.Default)
+	check.NotSame(in.StorageArchive.Kopia.ExtraEnvs[0].ValueFrom, out.StorageArchive.Kopia.ExtraEnvs[0].ValueFrom)
+	out.Docker.NodeSelector[labelKey] = "two"
+	check.Equal("one", in.Docker.NodeSelector[labelKey])
+	check.NotNil(out.Docker.Tolerations)
+	check.Nil(out.Needy.KVMTolerations)
 }

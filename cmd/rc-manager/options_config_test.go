@@ -34,11 +34,12 @@ func TestBuildExplicitOverlayOnlyOverridesPassedFlags(t *testing.T) {
 
 	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	opts.AddFlags(fs)
+	assert.Equal(t, managerconfig.DefaultRuntimeConfig().RunnerImage, opts.Runtime.RunnerImage)
 
 	err := fs.Parse([]string{"--rc-kube-image=registry.example.com/rc/rc-kube:explicit"})
 	require.NoError(t, err)
 
-	overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
+	overlay, err := BuildExplicitOverlay(fs, opts)
 	require.NoError(t, err)
 
 	assert.Equal(t, "registry.example.com/rc/rc-kube:explicit", overlay.Runtime.RCKubeImage)
@@ -64,7 +65,7 @@ func TestNeedyOverlay(t *testing.T) {
 	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	opts.AddFlags(fs)
 	require.NoError(t, fs.Parse([]string{"--needy-daemon-kvm=true", "--needy-kvm-group=104", "--needy-image=registry.example.com/needy:explicit", "--needy-controller-namespace=manager-system"}))
-	overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
+	overlay, err := BuildExplicitOverlay(fs, opts)
 	require.NoError(t, err, "a KVM resource may come from the ConfigMap")
 	store, err := managerconfig.NewStore(overlay, []byte("needy:\n  image: registry.example.com/needy:configmap\n  kvmResource: example.com/kvm\n"), "1")
 	require.NoError(t, err)
@@ -87,7 +88,7 @@ func TestNeedyOverlay(t *testing.T) {
 // Because BuildExplicitOverlay is applied on top of ConfigMap YAML, POD_NAMESPACE
 // silently overwrote an explicit needy.controllerNamespace in the ConfigMap.
 //
-// applyExplicitNeedy now only overlays ControllerNamespace when
+// BuildExplicitOverlay now only overlays ControllerNamespace when
 // --needy-controller-namespace is explicitly passed, and DefaultConfig uses
 // POD_NAMESPACE as the base default so ConfigMap values win over POD_NAMESPACE.
 func TestNeedyControllerNamespacePrecedence(t *testing.T) {
@@ -100,7 +101,7 @@ func TestNeedyControllerNamespacePrecedence(t *testing.T) {
 		opts.AddFlags(fs)
 		require.NoError(t, fs.Parse(nil))
 
-		overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
+		overlay, err := BuildExplicitOverlay(fs, opts)
 		require.NoError(t, err)
 		assert.Empty(t, overlay.Needy.ControllerNamespace)
 
@@ -120,7 +121,7 @@ func TestNeedyControllerNamespacePrecedence(t *testing.T) {
 		opts.AddFlags(fs)
 		require.NoError(t, fs.Parse(nil))
 
-		overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
+		overlay, err := BuildExplicitOverlay(fs, opts)
 		require.NoError(t, err)
 
 		store, err := managerconfig.NewStore(overlay, nil, "rv-1")
@@ -135,7 +136,7 @@ func TestNeedyControllerNamespacePrecedence(t *testing.T) {
 		opts.AddFlags(fs)
 		require.NoError(t, fs.Parse([]string{"--needy-controller-namespace=flag-ns"}))
 
-		overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
+		overlay, err := BuildExplicitOverlay(fs, opts)
 		require.NoError(t, err)
 		assert.Equal(t, "flag-ns", overlay.Needy.ControllerNamespace)
 
@@ -147,4 +148,38 @@ func TestNeedyControllerNamespacePrecedence(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "flag-ns", store.Current().Config.Needy.ControllerNamespace)
 	})
+}
+
+func TestArchiveEnvOverlay(t *testing.T) {
+	t.Setenv("RC_ARCHIVE_S3_DISABLE_TLS", "false")
+
+	env := archiveEnvironment(storagearchive.Config{DisableTLS: false})
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte("storageArchive:\n  disableTLS: true\n"), "1", managerconfig.WithEnvironment(env))
+	require.NoError(t, err)
+	assert.Equal(t, new(false), store.Current().Config.StorageArchive.DisableTLS)
+	assert.Equal(t, []managerconfig.Origin{managerconfig.Builtin, managerconfig.Document, managerconfig.Environment}, store.Current().Sources("storageArchive.disableTLS"))
+}
+
+func TestStartupInputs(t *testing.T) {
+	t.Setenv("RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB", "0")
+	t.Setenv("RC_ARCHIVE_S3_DISABLE_TLS", "false")
+
+	var opts Options
+
+	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	opts.AddFlags(fs)
+	require.NoError(t, fs.Parse([]string{"--enable-pod-level-resources=false", "--docker-lazy=false", "--needy-kvm-group=0"}))
+	flags, err := BuildExplicitOverlay(fs, opts)
+	require.NoError(t, err)
+
+	env := archiveEnvironment(storagearchive.Config{})
+	check := assert.New(t)
+	check.Equal(new(false), flags.Runtime.PodLevelResources)
+	check.Equal(new(false), flags.Docker.Lazy)
+	check.Equal(new(int64(0)), flags.Needy.KVMGroup)
+	check.Nil(flags.Docker.DefaultStorage)
+	check.Empty(flags.GPU.Resource)
+	check.Equal(new(false), env.StorageArchive.DisableTLS)
+	require.NotNil(t, env.StorageArchive.Kopia)
+	check.Equal(new(0), env.StorageArchive.Kopia.ContentCacheMB)
 }

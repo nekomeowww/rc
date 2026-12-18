@@ -258,8 +258,14 @@ func TestDefinitionValidate(t *testing.T) {
 
 		base := runtimedef.ResolveDefault("  Sysbox-Runc  ")
 		same := base.ApplyOverride(runtimedef.Definition{
-			Pod:          new(runtimedef.PodRequirements),
-			Capabilities: &runtimedef.Capabilities{Docker: new(runtimedef.DockerCapability)},
+			Pod: new(runtimedef.PodRequirements),
+			Capabilities: &runtimedef.Capabilities{
+				Docker: new(runtimedef.DockerCapability),
+				Resources: &runtimedef.ResourcesCapability{
+					CPU:    new(runtimedef.ResourceResizeCapability),
+					Memory: &runtimedef.ResourceResizeCapability{ResizeBehavior: new(runtimedef.ResourceResizeBehavior)},
+				},
+			},
 		})
 		assert.Equal(t, base, same)
 	})

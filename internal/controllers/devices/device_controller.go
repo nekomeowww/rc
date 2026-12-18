@@ -25,12 +25,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,13 +38,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
 	"github.com/nekomeowww/rc/internal/deviceclient"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
-	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const (
@@ -136,6 +136,41 @@ func (r *DeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	return r.getRunner().Reconcile(withDeviceState(ctx), req)
 }
 
+// EnqueueRequestsFromMapFunc maps both old and new definitions on update,
+// so narrowing a namespace selector also invalidates formerly matched targets.
+func runtimeDefinitionWatch[L client.ObjectList](reader client.Client) handler.EventHandler {
+	kube := reconcilex.NewKube(reader)
+
+	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
+		def, ok := obj.(*configsv1alpha1.RuntimeDefinition)
+		if !ok {
+			return nil
+		}
+
+		list, err := kube.ListCachedMany[L](ctx)
+		if err != nil {
+			log.FromContext(ctx).Error(err, "Could not list targets for RuntimeDefinition")
+			return nil
+		}
+
+		var requests []ctrl.Request
+
+		err = apimeta.EachListItem(list, func(item runtime.Object) error {
+			target, ok := item.(client.Object)
+			if ok && managerconfig.MatchesAnyGlob(target.GetNamespace(), def.Spec.Match.Namespaces) {
+				requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(target)})
+			}
+
+			return nil
+		})
+		if err != nil {
+			log.FromContext(ctx).Error(err, "Could not enumerate targets for RuntimeDefinition")
+		}
+
+		return requests
+	})
+}
+
 // SetupWithManager registers DeviceReconciler with the manager.
 func (r *DeviceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.APIReader == nil {
@@ -154,6 +189,11 @@ func (r *DeviceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
 		Owns(&resourcev1.ResourceClaimTemplate{}).
+		Watches(
+			&configsv1alpha1.RuntimeDefinition{},
+			runtimeDefinitionWatch[*devicesv1alpha1.DeviceList](mgr.GetClient()),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
+		).
 		Watches(
 			&devicesv1alpha1.DeviceDefinition{},
 			handler.EnqueueRequestsFromMapFunc(
@@ -199,8 +239,8 @@ func (r *DeviceReconciler) getRunner() *reconcilex.Runner[*devicesv1alpha1.Devic
 				reconcilex.StepFunc("resolve-definition", r.stepResolveDefinition),
 				reconcilex.StepFunc("plan-runtime", r.stepPlanRuntime),
 				reconcilex.StepFunc("reconcile-suspended", r.stepReconcileSuspended),
-				reconcilex.StepFunc("ensure-credentials", r.stepEnsureCredentials),
-				reconcilex.StepFunc("ensure-runtime", r.stepEnsureRuntime),
+				reconcilex.StepFunc("ensure-credentials", r.ensureCredentials),
+				reconcilex.StepFunc("ensure-runtime", r.ensureRuntime),
 				reconcilex.StepFunc("ensure-network", r.stepEnsureNetwork),
 				reconcilex.StepFunc("reconcile-lifecycle", r.stepReconcileLifecycle),
 			),
@@ -289,54 +329,23 @@ func (r *DeviceReconciler) stepPlanRuntime(
 	state := deviceStateFromContext(ctx)
 	def := state.definition
 
-	var gpuCfg *managerconfig.GPUConfig
-
-	rcKubeImage := r.RCKubeImage
-
-	if r.Config != nil {
-		if snap := r.Config.Current(); snap != nil {
-			gpuCfg = &snap.Config.GPU
-			if snap.Config.Runtime.RCKubeImage != "" {
-				rcKubeImage = snap.Config.Runtime.RCKubeImage
-			}
-		}
+	runtimeDefs, err := scope.Kube().ListCachedMany[*configsv1alpha1.RuntimeDefinitionList](ctx)
+	if err != nil {
+		return err
 	}
 
-	ownerRef := metav1.NewControllerRef(dev, devicesv1alpha1.SchemeGroupVersion.WithKind("Device"))
-
-	plan, err := planDeviceRuntime(planInput{
-		Definition:     def,
-		RuntimeDef:     runtimedef.ResolveDefault(ptr.Deref(dev.Spec.RuntimeClassName, ptr.Deref(def.Spec.Defaults.RuntimeClassName, ""))),
-		GPUConfig:      gpuCfg,
-		RCKubeImage:    rcKubeImage,
-		OwnerNamespace: dev.Namespace,
-		OwnerName:      dev.Name,
-		OwnerRef:       ownerRef,
-		OwnerLabels: map[string]string{
-			labelDeviceName: dev.Name,
-		},
-		Image:              dev.Spec.Image,
-		RuntimeClassName:   dev.Spec.RuntimeClassName,
-		DriverOverride:     dev.Spec.DriverOverride,
-		Resources:          dev.Spec.Resources,
-		GPU:                dev.Spec.GPU,
-		ResourceClaims:     dev.Spec.ResourceClaims,
-		Storage:            dev.Spec.Storage,
-		HasExistingPVC:     dev.Status.StateVolumeClaimName != "",
-		Pod:                dev.Spec.Pod,
-		ServiceAccountName: dev.Spec.ServiceAccountName,
-		ImagePullSecrets:   dev.Spec.ImagePullSecrets,
-		Env:                dev.Spec.Env,
-		EnvFrom:            dev.Spec.EnvFrom,
-		Sidecars:           dev.Spec.Sidecars,
-		Endpoints:          dev.Spec.Endpoints,
+	plan, err := planDeviceRuntime(r.Config.Current(), managerconfig.DeviceInput{
+		Device:             dev,
+		Definition:         def,
+		RuntimeDefinitions: runtimeDefs.Items,
+		StaticRCKubeImage:  r.RCKubeImage,
 	})
 	if err != nil {
 		return err
 	}
 
-	dev.Status.Platform = plan.Platform
-	dev.Status.DriverKind = plan.DriverKind
+	dev.Status.Platform = def.Spec.Platform
+	dev.Status.DriverKind = plan.Driver.Kind()
 	dev.Status.Model = plan.Model
 	state.plan = plan
 
@@ -427,20 +436,6 @@ func (r *DeviceReconciler) stopAndAwaitPodDeletion(
 	return scope.Kube().AwaitDeletedOne[*corev1.Pod](ctx, client.ObjectKeyFromObject(pod), suspendAwaitPoll)
 }
 
-func (r *DeviceReconciler) stepEnsureCredentials(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
-) error {
-	return r.ensureCredentials(ctx, scope)
-}
-
-func (r *DeviceReconciler) stepEnsureRuntime(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
-) error {
-	return r.ensureRuntime(ctx, scope)
-}
-
 func (r *DeviceReconciler) stepEnsureNetwork(
 	ctx context.Context,
 	scope *reconcilex.Scope[*devicesv1alpha1.Device],
@@ -523,7 +518,7 @@ func (r *DeviceReconciler) stepReconcileLifecycle(
 
 	// TODO: enforce DeviceSpec.MaxRunDuration once max-session policy is finalized;
 	// currently only IdleTimeout auto-suspends idle Devices.
-	requeueAfter, suspended := r.checkIdleTimeout(ctx, scope, state.definition, pod, state.internalToken, now)
+	requeueAfter, suspended := r.checkIdleTimeout(ctx, scope, state.plan.IdleTimeout.ToValue().Duration, pod, state.internalToken, now)
 	if suspended {
 		logger.Info("Suspending idle Device", "name", dev.Name)
 
@@ -564,14 +559,13 @@ func (r *DeviceReconciler) reconcilePaused(
 func (r *DeviceReconciler) checkIdleTimeout(
 	ctx context.Context,
 	scope *reconcilex.Scope[*devicesv1alpha1.Device],
-	def *devicesv1alpha1.DeviceDefinition,
+	idleTimeout time.Duration,
 	pod *corev1.Pod,
 	internalToken string,
 	now time.Time,
 ) (time.Duration, bool) {
 	dev := scope.Object()
 
-	idleTimeout := effectiveIdleTimeout(def, dev)
 	if idleTimeout <= 0 || pod.Status.PodIP == "" {
 		return 0, false
 	}
@@ -604,16 +598,4 @@ func (r *DeviceReconciler) checkIdleTimeout(
 	}
 
 	return idlePollInterval, false
-}
-
-func effectiveIdleTimeout(def *devicesv1alpha1.DeviceDefinition, dev *devicesv1alpha1.Device) time.Duration {
-	if dev.Spec.IdleTimeout != nil {
-		return dev.Spec.IdleTimeout.Duration
-	}
-
-	if def.Spec.Defaults.IdleTimeout != nil {
-		return def.Spec.Defaults.IdleTimeout.Duration
-	}
-
-	return 0
 }

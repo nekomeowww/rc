@@ -16,6 +16,8 @@ limitations under the License.
 
 package managerconfig
 
+//go:generate go run generate.go
+
 import (
 	"crypto/sha256"
 	"encoding/hex"
@@ -101,7 +103,7 @@ type ManagerConfig struct {
 	GPU            GPUConfig            `json:"gpu,omitempty"`
 	DataPlane      DataPlaneConfig      `json:"dataPlane,omitempty"`
 	Defaults       DefaultsConfig       `json:"defaults,omitempty"`
-	Rollouts       RolloutsConfig       `json:"rollouts,omitempty"`
+	Rollouts       RolloutsConfig       `cfval:"resolve=resolveRollouts" json:"rollouts,omitempty"`
 }
 
 // RuntimeConfig configures default images and host runtime directories.
@@ -118,9 +120,9 @@ type RuntimeConfig struct {
 
 // LifecycleConfig configures automatic Workspace retention deadlines.
 type LifecycleConfig struct {
-	WorkspaceStartTimeout          *metav1.Duration `json:"workspaceStartTimeout,omitempty"`
-	TemporaryWorkspaceStartTimeout *metav1.Duration `json:"temporaryWorkspaceStartTimeout,omitempty"`
-	TemporaryWorkspaceCleanupDelay *metav1.Duration `json:"temporaryWorkspaceCleanupDelay,omitempty"`
+	WorkspaceStartTimeout          *metav1.Duration `cfval:"atomic" json:"workspaceStartTimeout,omitempty"`
+	TemporaryWorkspaceStartTimeout *metav1.Duration `cfval:"atomic" json:"temporaryWorkspaceStartTimeout,omitempty"`
+	TemporaryWorkspaceCleanupDelay *metav1.Duration `cfval:"atomic" json:"temporaryWorkspaceCleanupDelay,omitempty"`
 }
 
 // DockerConfig configures cluster-level Docker-in-Docker sidecar behavior.
@@ -128,11 +130,11 @@ type DockerConfig struct {
 	RuntimeClass              string              `json:"runtimeClass,omitempty"`
 	AllowUnsafeDefaultRuntime *bool               `json:"allowUnsafeDefaultRuntime,omitempty"`
 	DinDImage                 string              `json:"dindImage,omitempty"`
-	NodeSelector              map[string]string   `json:"nodeSelector,omitempty"`
-	Tolerations               []corev1.Toleration `json:"tolerations,omitempty"`
+	NodeSelector              map[string]string   `cfval:"atomic"                             json:"nodeSelector,omitempty"`
+	Tolerations               []corev1.Toleration `cfval:"clone=cloneObjects"                 json:"tolerations,omitempty"`
 	StorageClass              string              `json:"storageClass,omitempty"`
 	StorageVolumeMode         string              `json:"storageVolumeMode,omitempty"`
-	DefaultStorage            *resource.Quantity  `json:"defaultStorage,omitempty"`
+	DefaultStorage            *resource.Quantity  `cfval:"atomic"                             json:"defaultStorage,omitempty"`
 	RegistryMirror            string              `json:"registryMirror,omitempty"`
 	Lazy                      *bool               `json:"lazy,omitempty"`
 }
@@ -147,11 +149,11 @@ type NeedyConfig struct {
 	ControllerNamespace string              `json:"controllerNamespace,omitempty"`
 	Image               string              `json:"image,omitempty"`
 	KVMResource         string              `json:"kvmResource,omitempty"`
-	KVMNodeSelector     map[string]string   `json:"kvmNodeSelector,omitempty"`
-	KVMTolerations      []corev1.Toleration `json:"kvmTolerations,omitempty"`
+	KVMNodeSelector     map[string]string   `cfval:"atomic"                       json:"kvmNodeSelector,omitempty"`
+	KVMTolerations      []corev1.Toleration `cfval:"clone=cloneObjects"           json:"kvmTolerations,omitempty"`
 	DaemonKVM           *bool               `json:"daemonKvm,omitempty"`
 	DaemonStorageClass  string              `json:"daemonStorageClass,omitempty"`
-	GatewayBlockCIDRs   []string            `json:"gatewayBlockCIDRs,omitempty"` //nolint:tagliatelle // Kubernetes acronym casing
+	GatewayBlockCIDRs   []string            `cfval:"atomic"                       json:"gatewayBlockCIDRs,omitempty"` //nolint:tagliatelle // Kubernetes acronym casing
 	NetworkPolicies     *bool               `json:"networkPolicies,omitempty"`
 }
 
@@ -163,8 +165,8 @@ type StorageArchiveConfig struct {
 	Endpoint          string                   `json:"endpoint,omitempty"`
 	DisableTLS        *bool                    `json:"disableTLS,omitempty"`
 	AccessRoleARN     string                   `json:"accessRoleARN,omitempty"` //nolint:tagliatelle // AWS ARN acronym casing
-	AfterSuspended    *metav1.Duration         `json:"afterSuspended,omitempty"`
-	SessionDuration   *metav1.Duration         `json:"sessionDuration,omitempty"`
+	AfterSuspended    *metav1.Duration         `cfval:"atomic"                     json:"afterSuspended,omitempty"`
+	SessionDuration   *metav1.Duration         `cfval:"atomic"                     json:"sessionDuration,omitempty"`
 	Kopia             *KopiaConfig             `json:"kopia,omitempty"`
 	KopiaImage        string                   `json:"kopiaImage,omitempty"` // Deprecated: use Kopia.Image.
 	BlockArchiveImage string                   `json:"blockArchiveImage,omitempty"`
@@ -179,22 +181,22 @@ type StorageArchiveConfig struct {
 // extra CLI/environment settings.
 type KopiaConfig struct {
 	Image           string                       `json:"image,omitempty"`
-	Resources       *corev1.ResourceRequirements `json:"resources,omitempty"`
+	Resources       *corev1.ResourceRequirements `cfval:"resolve=resolveResources" json:"resources,omitempty"`
 	ContentCacheMB  *int                         `json:"contentCacheMB,omitempty"`  //nolint:tagliatelle // MB unit acronym casing
 	MetadataCacheMB *int                         `json:"metadataCacheMB,omitempty"` //nolint:tagliatelle // MB unit acronym casing
-	TmpfsSize       *resource.Quantity           `json:"tmpfsSize,omitempty"`
-	ExtraArgs       []string                     `json:"extraArgs,omitempty"`
-	ExtraEnvs       []corev1.EnvVar              `json:"extraEnvs,omitempty"`
+	TmpfsSize       *resource.Quantity           `cfval:"atomic"                   json:"tmpfsSize,omitempty"`
+	ExtraArgs       []string                     `cfval:"atomic"                   json:"extraArgs,omitempty"`
+	ExtraEnvs       []corev1.EnvVar              `cfval:"clone=cloneObjects"       json:"extraEnvs,omitempty"`
 }
 
 // KopiaResourceQuantities configures resource requests and limits for Kopia jobs.
 //
 // Deprecated: use KopiaConfig.Resources (*corev1.ResourceRequirements).
 type KopiaResourceQuantities struct {
-	CPURequest    *resource.Quantity `json:"cpuRequest,omitempty"`
-	MemoryRequest *resource.Quantity `json:"memoryRequest,omitempty"`
-	CPULimit      *resource.Quantity `json:"cpuLimit,omitempty"`
-	MemoryLimit   *resource.Quantity `json:"memoryLimit,omitempty"`
+	CPURequest    *resource.Quantity `cfval:"atomic" json:"cpuRequest,omitempty"`
+	MemoryRequest *resource.Quantity `cfval:"atomic" json:"memoryRequest,omitempty"`
+	CPULimit      *resource.Quantity `cfval:"atomic" json:"cpuLimit,omitempty"`
+	MemoryLimit   *resource.Quantity `cfval:"atomic" json:"memoryLimit,omitempty"`
 }
 
 // GPUMode selects how Workspace spec.gpu is translated into Kubernetes Pod specs.
@@ -286,15 +288,6 @@ func (c GPUConfig) validate(fldPath *field.Path) field.ErrorList {
 	return errs
 }
 
-func (c GPUConfig) clone() GPUConfig {
-	out := c
-	if c.DRA != nil {
-		out.DRA = new(*c.DRA)
-	}
-
-	return out
-}
-
 // DataPlaneConfig configures in-Pod mTLS Data Plane identity delivery.
 type DataPlaneConfig struct {
 	GatewaySPIFFEID      string `json:"gatewaySPIFFEID,omitempty"` //nolint:tagliatelle // SPIFFE ID acronym casing
@@ -302,15 +295,24 @@ type DataPlaneConfig struct {
 	PodCertificateSigner string `json:"podCertificateSigner,omitempty"`
 }
 
+// DefaultRuntimeConfig supplies the manager and its flag defaults before overlays.
+func DefaultRuntimeConfig() RuntimeConfig {
+	return RuntimeConfig{
+		RunnerImage:         "ghcr.io/nekomeowww/rc/runner:latest",
+		WindowsRunnerImage:  "",
+		DarwinRunnerImage:   "",
+		DarwinWorkspaceRoot: "",
+		LXCFSDir:            "",
+		RCKubeImage:         version.DefaultRCKubeImage(),
+		EnvToolsImage:       version.DefaultEnvToolsImage(),
+	}
+}
+
 // DefaultConfig returns a ManagerConfig populated with built-in defaults.
 func DefaultConfig() ManagerConfig {
 	return ManagerConfig{
 		APIVersion: APIVersionV1Alpha1,
-		Runtime: RuntimeConfig{
-			RunnerImage:   "ghcr.io/nekomeowww/rc/runner:latest",
-			RCKubeImage:   version.DefaultRCKubeImage(),
-			EnvToolsImage: version.DefaultEnvToolsImage(),
-		},
+		Runtime:    DefaultRuntimeConfig(),
 		Lifecycle: LifecycleConfig{
 			WorkspaceStartTimeout:          &metav1.Duration{Duration: DefaultWorkspaceStartTimeout},
 			TemporaryWorkspaceStartTimeout: &metav1.Duration{Duration: DefaultTemporaryWorkspaceStartTimeout},

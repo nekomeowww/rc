@@ -185,8 +185,7 @@ func TestDefaultsMerge(t *testing.T) {
 			},
 		}
 
-		merged := cloneDefaults(base)
-		mergeDefaults(&merged, overlay)
+		merged := Merge(ManagerConfig{Defaults: base}, ManagerConfig{Defaults: overlay}).Defaults
 
 		assert.Equal(t, "registry.example.com/base:1", merged.Workspace.Image)
 		assert.Equal(t, testRuntimeClassGVisor, merged.Workspace.RuntimeClassName)
@@ -202,7 +201,7 @@ func TestDefaultsMerge(t *testing.T) {
 	})
 }
 
-func TestNewStaticStore(t *testing.T) {
+func TestStoreIsolation(t *testing.T) {
 	t.Parallel()
 
 	cfg := ManagerConfig{
@@ -218,7 +217,8 @@ func TestNewStaticStore(t *testing.T) {
 		},
 	}
 
-	store := NewStaticStore(cfg)
+	store, err := NewStore(cfg, nil, "")
+	require.NoError(t, err)
 	require.NotNil(t, store)
 
 	// Mutating the caller's struct must not affect the stored snapshot.
@@ -242,4 +242,69 @@ func TestMatchesAnyGlob(t *testing.T) {
 	assert.True(t, MatchesAnyGlob("team-alpha", []string{"prod-*", "team-*"}))
 	assert.False(t, MatchesAnyGlob("dev-alpha", []string{"prod-*", "team-*"}))
 	assert.False(t, MatchesAnyGlob("team-alpha", []string{"[invalid"}))
+}
+
+func TestResolveWorkspaceLayers(t *testing.T) {
+	t.Parallel()
+
+	cfg := DefaultsConfig{
+		Workspace: WorkspaceDefaults{Docker: &DockerDefaults{Enabled: new(true)}},
+		Rules: []DefaultRule{
+			{
+				Name:      "disable",
+				When:      "hasGPU",
+				Workspace: WorkspaceDefaults{Docker: &DockerDefaults{Enabled: new(false)}},
+			},
+			{
+				Name:      "independent",
+				Workspace: WorkspaceDefaults{Image: "example/image"},
+			},
+		},
+	}
+	layers := cfg.ResolveWorkspaceLayers(EvalContext{HasGPU: true})
+	enabled := layers.ResolvePtr(func(ws WorkspaceDefaults) *bool {
+		if ws.Docker == nil {
+			return nil
+		}
+
+		return ws.Docker.Enabled
+	})
+	assert.Equal(t, new(false), enabled.ToPtr())
+	assert.Equal(t, "disable", enabled.Source())
+	assert.Equal(t, []string{"", "disable"}, enabled.Sources())
+}
+
+func TestDefaultSources(t *testing.T) {
+	t.Parallel()
+
+	const raw = `
+defaults:
+  workspace:
+    storage:
+      volumeMode: Block
+  rules:
+    - name: example
+      workspace:
+        image: example/image
+rollouts:
+  runnerImage:
+    default: example/base
+  features:
+    dockerLazy:
+      default: false
+`
+
+	var explicit ManagerConfig
+
+	explicit.Defaults.Workspace.Storage = &StorageDefaults{StorageClassName: "premium"}
+	store, err := NewStore(explicit, []byte(raw), "1")
+	require.NoError(t, err)
+
+	first := store.Current()
+	check := assert.New(t)
+	check.Equal([]Origin{Document}, first.Sources("defaults.workspace.storage.volumeMode"))
+	check.Equal([]Origin{Explicit}, first.Sources("defaults.workspace.storage.storageClassName"))
+	check.Equal([]Origin{Document}, first.Sources("defaults.rules"))
+	check.Equal([]Origin{Document}, first.Sources("rollouts.runnerImage"))
+	check.Equal([]Origin{Document}, first.Sources("rollouts.features.dockerLazy"))
 }

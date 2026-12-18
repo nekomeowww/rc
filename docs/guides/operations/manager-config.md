@@ -3,7 +3,7 @@
 `rc-controller-manager` watches a `ConfigMap` in `POD_NAMESPACE` (default name `rc-manager-config`, key `config.yaml`, configurable via `--configmap-name` / `--configmap-key`) and hot-reloads changes without restarting the controller.
 
 > [!IMPORTANT]
-> - **Precedence**: `built-in defaults < rc-manager-config < explicit CLI flags / legacy env vars`. Remove overlapping CLI flags from the controller Deployment when managing settings via `rc-manager-config`.
+> - **Precedence**: `built-in defaults < rc-manager-config < supported archive environment variables < explicit CLI flags`. Remove overlapping CLI flags from the controller Deployment when managing settings via `rc-manager-config`.
 > - **Strict decoding**: Unknown YAML keys are rejected so typos cannot silently fall back to defaults. Failed reloads keep the previous valid snapshot and emit a `ConfigReloadFailed` Warning event on the ConfigMap; successful reloads emit `ConfigReloaded`.
 > - **Non-disruptive updates**: Changes to fields that affect newly created Pods update `RuntimeConfigHash` and mark existing running Workspaces `Outdated=True` without evicting them.
 
@@ -27,6 +27,43 @@ data:
 ```
 
 See [`config/manager/manager_config.example.yaml`](../../../config/manager/manager_config.example.yaml) for a complete, validated YAML example.
+
+---
+
+## Which value wins?
+
+Read each row from lowest to highest precedence. A layer that omits a leaf leaves the previous assignment in place. For example, overriding capacity on a Device keeps the storage class from its DeviceDefinition.
+
+| Field | Order | Evidence |
+| --- | --- | --- |
+| Manager input | Built-in → ConfigMap → supported archive environment variable → explicitly supplied flag | [Store tests](../../../internal/managerconfig/store_test.go) |
+| Repository and Worktree runner | Manager runtime image at startup. Restart the manager to pick up changes. | [Controller registration](../../../cmd/rc-manager/main.go) |
+| Linux Workspace and WorkspaceWarmPool runner | Runtime image → Workspace defaults → matching conditional defaults in declaration order → rollout default → first matching rollout rule → explicit image | [Target tests](../../../internal/managerconfig/resolved_test.go) |
+| Workspace home volume mode | Filesystem → Workspace defaults and matching rules → rollout → explicit request | [Volume planning tests](../../../internal/controllers/workspaces/runtime_definition_test.go) |
+| WorkspaceEnvironment storage | Environment defaults → matching Environment rules → explicit storage fields | [Default rules](../../../internal/managerconfig/defaults_test.go) |
+| Device and DeviceWarmPool storage | Built-in capacity of 10Gi → DeviceDefinition defaults → supported request fields | [Device resolution](../../../internal/managerconfig/device.go) and [tests](../../../internal/controllers/devices/config_test.go) |
+| Device Pod requirements | RuntimeClass preset → matching RuntimeDefinitions → DeviceDefinition Pod defaults → Device Pod override | [Planner tests](../../../internal/controllers/devices/planner_test.go) |
+
+For Workspace placement, conditional defaults see the initial runtime class. Rollouts and RuntimeDefinitions see the class after conditional defaults. Each warm pool matches using its own metadata. Windows and Darwin targets use their platform image settings and skip Linux placement defaults.
+
+Existing PVCs and clone sources constrain the planned mode. A conflicting explicit request can fail planning even if it wins selection. For warm adoption, the controller checks compatibility with the requested runtime. After upgrading, allow capacity for replacement of idle Pods with old fingerprints. [Workspace adoption tests](../../../internal/controllers/workspaces/warmpool_claim_test.go) cover changes in placement and the injected image.
+
+### Inspecting a decision in Go
+
+Use one snapshot for the entire evaluation. The following calls read its manager inputs and the selected target's decisions.
+
+```go
+snapshot := store.Current()
+inputs := snapshot.Sources("runtime.runnerImage")
+target := snapshot.Resolved().ForWorkspace(workspace)
+image := target.RunnerImage()
+winner := image.Source()
+assignments := image.Attributions()
+```
+
+`inputs` lists the manager layers that supplied the leaf. `assignments` lists eligible field sources from low to high, including rollout rule names and buckets. The last matching rollout in this list has the highest precedence because rollout rules use first-match order. Reading the list never evaluates CEL again. Conditional defaults are merged before rollout selection. Use [ResolveWorkspaceLayers or ResolveEnvLayers](../../../internal/managerconfig/defaults.go) when inspecting those individual rules during evaluation.
+
+The v1alpha1 manager overlay treats an empty string as omitted. Optional pointer fields preserve explicit zero and false. An explicitly empty rollout value for `lxcfsDir` disables the mount. The Go [patch API](../../../pkg/cfval/resolve.go) also supports clearing a leaf. This does not add a YAML `clear` key to v1alpha1.
 
 ---
 

@@ -211,11 +211,12 @@ func TestWorkspaceWarmPoolScaleAndClaim(t *testing.T) {
 		RunnerImage:       testRunnerImage,
 		RCKubeImage:       testRCKubeImage,
 		PodLevelResources: true,
+		Docker:            poolReconciler.Docker,
 	}
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
-	claimed, err := wsReconciler.tryClaimWarmPoolPod(ctx, ws, &resolvedWorkspace{runtime: platform, image: testRunnerImage})
+	claimed, err := wsReconciler.tryClaimWarmPoolPod(ctx, ws, plannedWarmWorkspace(t, ws, platform, testRunnerImage, wsReconciler.staticManagerConfig(ws)))
 	require.NoError(t, err)
 	require.True(t, claimed)
 
@@ -345,21 +346,23 @@ func TestWorkspaceWarmPoolKataBlockAndTemplateRollover(t *testing.T) {
 	require.NoError(t, cli.Status().Update(ctx, warmPod))
 
 	wsReconciler := &WorkspaceReconciler{
-		Client:    cli,
-		APIReader: cli,
-		Scheme:    scheme,
-		Docker:    poolReconciler.Docker,
+		Client:            cli,
+		APIReader:         cli,
+		Scheme:            scheme,
+		Docker:            poolReconciler.Docker,
+		RCKubeImage:       poolReconciler.RCKubeImage,
+		PodLevelResources: poolReconciler.PodLevelResources,
 	}
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
 	// Mismatched 4C Workspace must NOT claim the 2C Kata warm Pod.
-	claimed, err := wsReconciler.tryClaimWarmPoolPod(ctx, wsMismatch, &resolvedWorkspace{runtime: platform, image: testRunnerImage})
+	claimed, err := wsReconciler.tryClaimWarmPoolPod(ctx, wsMismatch, plannedWarmWorkspace(t, wsMismatch, platform, testRunnerImage, wsReconciler.staticManagerConfig(wsMismatch)))
 	require.NoError(t, err)
 	assert.False(t, claimed, "Kata warm Pod with mismatched resources must not be claimed")
 
 	// Matching 2C Workspace claims the Kata warm Pod AND adopts its Docker Block PVC.
-	claimed, err = wsReconciler.tryClaimWarmPoolPod(ctx, wsMatch, &resolvedWorkspace{runtime: platform, image: testRunnerImage})
+	claimed, err = wsReconciler.tryClaimWarmPoolPod(ctx, wsMatch, plannedWarmWorkspace(t, wsMatch, platform, testRunnerImage, wsReconciler.staticManagerConfig(wsMatch)))
 	require.NoError(t, err)
 	require.True(t, claimed)
 

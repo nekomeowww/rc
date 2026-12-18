@@ -122,6 +122,8 @@ func TestWorkspacePodDocker(t *testing.T) {
 		var sidecar *corev1.Container
 
 		for i := range pod.Spec.InitContainers {
+			assert.NotEqual(t, DockerFormatContainerName, pod.Spec.InitContainers[i].Name, "filesystem docker volume must not add format-docker-data initContainer")
+
 			if pod.Spec.InitContainers[i].Name == DockerContainerName {
 				sidecar = &pod.Spec.InitContainers[i]
 				break
@@ -258,6 +260,99 @@ func TestWorkspacePodDocker(t *testing.T) {
 		assert.Nil(t, sidecar.StartupProbe, "lazy docker sidecar must omit StartupProbe so KEP-753 does not block rc-kube startup")
 	})
 
+	// ROOT CAUSE:
+	//
+	// Standard Alpine-based DinD images (such as docker:29-dind) do not ship
+	// e2fsprogs (mkfs.ext4). When a Workspace uses a Block-mode Docker volume
+	// (for example virtio-blk under Kata), rc-kube docker-lazy (and the eager
+	// block-mode shell wrapper) previously tried to run mkfs.ext4 inside the
+	// DinD container, failing on first Docker client connection with
+	// `exec: "mkfs.ext4": executable file not found in $PATH`.
+	//
+	// Running a one-shot format-docker-data initContainer with the rc-kube
+	// image (which ships e2fsprogs and util-linux) formats the raw block device
+	// before the docker sidecar starts, so the sidecar only needs to probe and
+	// mount the already-formatted ext4 filesystem via syscalls.
+	t.Run("prepends format-docker-data initContainer before docker sidecar for block volumes", func(t *testing.T) {
+		t.Parallel()
+
+		size := resource.MustParse("20Gi")
+		cases := []struct {
+			name string
+			cfg  *WorkspaceDockerPodConfig
+		}{
+			{
+				name: "lazy ephemeral block volume",
+				cfg: &WorkspaceDockerPodConfig{
+					Image:            testDinD28Image,
+					StorageClassName: "fast-block",
+					EphemeralStorage: &size,
+					BlockVolume:      true,
+					Lazy:             true,
+				},
+			},
+			{
+				name: "eager persistent block volume",
+				cfg: &WorkspaceDockerPodConfig{
+					Image:         testDinD28Image,
+					DataClaimName: "ws-docker-block",
+					BlockVolume:   true,
+					Lazy:          false,
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				pod, err := runtime.WorkspacePod(WorkspacePodIntent{
+					Metadata: metav1.ObjectMeta{
+						Name:      "ws-block-docker",
+						Namespace: testDockerNamespace,
+					},
+					Image:       testDataPlaneRunnerImage,
+					HomeClaim:   "ws-block-docker-home",
+					RCKubeImage: testDataPlaneRCKubeImage,
+					Docker:      tc.cfg,
+				})
+				require.NoError(t, err)
+
+				formatIdx := -1
+				dockerIdx := -1
+
+				for i := range pod.Spec.InitContainers {
+					switch pod.Spec.InitContainers[i].Name {
+					case DockerFormatContainerName:
+						formatIdx = i
+					case DockerContainerName:
+						dockerIdx = i
+					}
+				}
+
+				require.GreaterOrEqual(t, formatIdx, 0, "expected format-docker-data initContainer for block-mode docker volume")
+				require.Greater(t, dockerIdx, formatIdx, "format-docker-data must run before docker sidecar")
+
+				formatInit := pod.Spec.InitContainers[formatIdx]
+				assert.Equal(t, testDataPlaneRCKubeImage, formatInit.Image)
+				assert.Nil(t, formatInit.RestartPolicy, "format-docker-data must be a one-shot initContainer, not a native sidecar")
+				assert.Equal(t, []string{rcKubeImageExecutable}, formatInit.Command)
+				assert.Equal(t, []string{
+					"format-block",
+					"--block-device=" + dockerBlockDevicePath,
+				}, formatInit.Args)
+				require.Len(t, formatInit.VolumeDevices, 1)
+				assert.Equal(t, dockerDataVolumeName, formatInit.VolumeDevices[0].Name)
+				assert.Equal(t, dockerBlockDevicePath, formatInit.VolumeDevices[0].DevicePath)
+				require.NotNil(t, formatInit.SecurityContext)
+				require.NotNil(t, formatInit.SecurityContext.Privileged)
+				assert.True(t, *formatInit.SecurityContext.Privileged)
+				require.NotNil(t, formatInit.SecurityContext.RunAsUser)
+				assert.Equal(t, int64(0), *formatInit.SecurityContext.RunAsUser)
+			})
+		}
+	})
+
 	t.Run("omits Privileged when Unprivileged is true while keeping root UID/GID", func(t *testing.T) {
 		t.Parallel()
 
@@ -283,6 +378,8 @@ func TestWorkspacePodDocker(t *testing.T) {
 		var sidecar *corev1.Container
 
 		for i := range pod.Spec.InitContainers {
+			assert.NotEqual(t, DockerFormatContainerName, pod.Spec.InitContainers[i].Name, "filesystem docker volume must not add format-docker-data initContainer")
+
 			if pod.Spec.InitContainers[i].Name == DockerContainerName {
 				sidecar = &pod.Spec.InitContainers[i]
 				break

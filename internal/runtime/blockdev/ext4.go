@@ -56,6 +56,22 @@ type Ext4Options struct {
 	ReadOnly bool
 }
 
+// FormatExt4 ensures devicePath carries a filesystem, formatting blank block
+// devices as ext4 without mounting them.
+//
+// Existing filesystems (ext4 via in-process blkid probe, or any filesystem
+// reported by blkid) are left untouched, and devices carrying non-filesystem
+// signatures (such as a partition table) are rejected before formatting.
+func FormatExt4(ctx context.Context, devicePath string) error {
+	if devicePath == "" {
+		return errors.New("device path must be set")
+	}
+
+	_, _, err := ensureExt4Formatted(ctx, devicePath)
+
+	return err
+}
+
 // PrepareExt4 ensures DevicePath is formatted as ext4 (unless ReadOnly) and
 // mounted at MountPath.
 //

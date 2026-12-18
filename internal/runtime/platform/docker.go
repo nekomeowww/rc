@@ -17,6 +17,10 @@ const (
 	// DockerContainerName is the Kubernetes Native Sidecar running dockerd
 	// inside a Linux Workspace Pod when spec.docker.enabled is true.
 	DockerContainerName = "docker"
+	// DockerFormatContainerName is the one-shot initContainer that formats a
+	// blank Block-mode /var/lib/docker volume as ext4 using the rc-kube image
+	// (which ships e2fsprogs) before the DinD sidecar starts.
+	DockerFormatContainerName = "format-docker-data"
 	// DockerSocketDir is the guest tmpfs directory shared between dockerd and
 	// the Workspace runtime container.
 	DockerSocketDir = "/run/rc/docker"
@@ -471,10 +475,42 @@ func dockerSidecarWiring(
 		},
 	}
 
+	initContainers := make([]corev1.Container, 0, 2)
+	if useBlockMode {
+		// NOTICE: Upstream Alpine-based DinD images (such as docker:29-dind)
+		// do not ship e2fsprogs (mkfs.ext4). Formatting the raw block device
+		// in a one-shot initContainer backed by the rc-kube image ensures the
+		// device already carries an ext4 filesystem before the docker sidecar
+		// starts, so docker-lazy only needs to probe and mount it via syscalls.
+		initContainers = append(initContainers, corev1.Container{
+			Name:    DockerFormatContainerName,
+			Image:   intent.RCKubeImage,
+			Command: []string{rcKubeImageExecutable},
+			Args: []string{
+				"format-block",
+				"--block-device=" + dockerBlockDevicePath,
+			},
+			VolumeDevices: slices.Clone(volumeDevices),
+			SecurityContext: &corev1.SecurityContext{
+				Privileged:   ptr.To(true),
+				RunAsNonRoot: ptr.To(false),
+				RunAsUser:    ptr.To[int64](0),
+				RunAsGroup:   ptr.To[int64](0),
+			},
+		})
+	}
+
+	initContainers = append(initContainers, sidecar)
+
 	return dockerSidecarAttachment{
-		initContainers: []corev1.Container{sidecar},
-		volumes:        []corev1.Volume{socketVolume, dataVolume},
-		mounts:         []corev1.VolumeMount{socketMount},
-		env:            dockerEnv,
+		initContainers: initContainers,
+		volumes: []corev1.Volume{
+			socketVolume,
+			dataVolume,
+		},
+		mounts: []corev1.VolumeMount{
+			socketMount,
+		},
+		env: dockerEnv,
 	}
 }

@@ -255,10 +255,7 @@ func validateGPUCapability(
 		return nil
 	}
 
-	driverType := managerconfig.DRADriverTypeHostDevice
-	if cfg.DRA != nil && cfg.DRA.DriverType != "" {
-		driverType = cfg.DRA.DriverType
-	}
+	driverType := cfg.ResolveDRA("").DriverType
 
 	switch gpuMode {
 	case runtimedef.GPUModeVFIO:

@@ -136,7 +136,7 @@ func (r *WorkspaceReconciler) staticManagerConfig(workspace *workspacesv1alpha1.
 
 	return reconciledManagerConfig{
 		ResolvedHomeConfig: cfg.ForWorkspace(workspace),
-		docker:             r.Docker,
+		docker:             r.Docker.withDefaults(),
 		storageArchive:     r.StorageArchive,
 	}
 }
@@ -178,7 +178,7 @@ func dockerConfigFromManagerConfig(cfg managerconfig.DockerConfig) DockerConfig 
 		out.DefaultStorage = cfg.DefaultStorage.DeepCopy()
 	}
 
-	return out
+	return out.withDefaults()
 }
 
 func podRuntimeConfigOutdated(pod *corev1.Pod, activeHash string) bool {

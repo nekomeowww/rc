@@ -143,7 +143,16 @@ func (c ResolvedConfig) ForDevice(in DeviceInput) (*ResolvedDeviceConfig, error)
 		IdleTimeout:      layers.Resolve(fields.IdleTimeout),
 	}
 	if c.snapshot != nil {
-		cfg.GPUConfig = &c.snapshot.Config.GPU
+		gpu := c.snapshot.Config.GPU
+		if gpu.Mode == GPUModeDRA {
+			gpu.DRA = new(gpu.ResolveDRA(cfg.GPU.ToValue().DeviceClassName))
+		} else {
+			gpu.Resource = cmp.Or(gpu.Resource, DefaultGPUResource)
+			gpu.MemoryResource = cmp.Or(gpu.MemoryResource, DefaultGPUMemoryResource)
+			gpu.CoresResource = cmp.Or(gpu.CoresResource, DefaultGPUCoresResource)
+		}
+
+		cfg.GPUConfig = &gpu
 		cfg.RCKubeImage = cmp.Or(c.snapshot.Config.Runtime.RCKubeImage, cfg.RCKubeImage)
 	}
 	if len(spec.Resources.Requests) > 0 || len(spec.Resources.Limits) > 0 {

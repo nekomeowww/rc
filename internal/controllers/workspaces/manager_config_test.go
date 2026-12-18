@@ -430,6 +430,10 @@ func TestStaticWorkspaceSettings(t *testing.T) {
 	pool := &WorkspaceWarmPoolReconciler{PodLevelResources: true}
 	warm := pool.resolveManagerConfig(t.Context(), new(workspacesv1alpha1.WorkspaceWarmPool))
 	check.Equal(cfg.Effective.Runtime.PodLevelResources, warm.Effective.Runtime.PodLevelResources)
+	check.Equal(managerconfig.DefaultDockerDinDImage, cfg.docker.DinDImage)
+	check.Equal(managerconfig.DefaultDockerStorageSize, cfg.docker.DefaultStorage.String())
+	check.Equal(cfg.docker, warm.docker)
+	check.True(r.Docker.DefaultStorage.IsZero())
 }
 
 func TestWorkspaceConfigSetup(t *testing.T) {

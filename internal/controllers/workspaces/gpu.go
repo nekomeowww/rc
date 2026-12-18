@@ -19,7 +19,6 @@ package workspaces
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -108,7 +107,7 @@ func planWorkspaceGPU(
 
 	if gpu.Mode == managerconfig.GPUModeDRA {
 		if workspace.Spec.GPU != nil && workspace.Spec.GPU.Count > 0 {
-			tmpl, rej := buildWorkspaceGPUTemplate(workspace, gpu.DRA)
+			tmpl, rej := buildWorkspaceGPUTemplate(workspace, gpu.ResolveDRA(workspace.Spec.GPU.DeviceClassName))
 			if rej != nil {
 				return plannedWorkspaceGPU{}, rej
 			}
@@ -141,24 +140,13 @@ func planWorkspaceGPU(
 
 func buildWorkspaceGPUTemplate(
 	workspace *workspacesv1alpha1.Workspace,
-	draCfg *managerconfig.GPUDRAConfig,
+	draCfg managerconfig.GPUDRAConfig,
 ) (*resourcev1.ResourceClaimTemplate, *planRejection) {
-	deviceClass := strings.TrimSpace(workspace.Spec.GPU.DeviceClassName)
-	if deviceClass == "" && draCfg != nil {
-		deviceClass = strings.TrimSpace(draCfg.DeviceClassName)
-	}
-
-	if deviceClass == "" {
+	if draCfg.DeviceClassName == "" {
 		return nil, permanentRejection(
 			reasonDRAPlanInvalid,
 			"gpu.mode is DRA but neither spec.gpu.deviceClassName nor manager gpu.dra.deviceClassName is set",
 		)
-	}
-
-	var memKey, coresKey string
-	if draCfg != nil {
-		memKey = draCfg.MemoryCapacityKey
-		coresKey = draCfg.CoresCapacityKey
 	}
 
 	ownerRef := metav1.NewControllerRef(workspace, workspacesv1alpha1.SchemeGroupVersion.WithKind("Workspace"))
@@ -168,12 +156,12 @@ func buildWorkspaceGPUTemplate(
 		OwnerName: workspace.Name,
 		OwnerRef:  *ownerRef,
 		Request: resourceclaim.GPURequest{
-			DeviceClassName:   deviceClass,
+			DeviceClassName:   draCfg.DeviceClassName,
 			Count:             int64(workspace.Spec.GPU.Count),
 			Memory:            workspace.Spec.GPU.Memory,
-			MemoryCapacityKey: memKey,
+			MemoryCapacityKey: draCfg.MemoryCapacityKey,
 			Cores:             int64(workspace.Spec.GPU.Cores),
-			CoresCapacityKey:  coresKey,
+			CoresCapacityKey:  draCfg.CoresCapacityKey,
 		},
 		Labels: map[string]string{
 			workspaceManagedByLabel: workspace.Name,

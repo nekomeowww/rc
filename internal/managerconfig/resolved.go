@@ -17,6 +17,7 @@ limitations under the License.
 package managerconfig
 
 import (
+	"cmp"
 	"maps"
 	"strings"
 
@@ -25,6 +26,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/cfval"
 )
 
@@ -84,7 +86,26 @@ func (c *ResolvedHomeConfig) RunnerImage() cfval.Field[string] { return c.runner
 
 // RCKubeImage returns the image to inject into new Pods.
 func (c *ResolvedHomeConfig) RCKubeImage() cfval.Field[string] {
-	return c.Rollouts.RCKubeImage
+	return c.Rollouts.RCKubeImage.Or(cfval.Of(version.DefaultRCKubeImage(), cfval.SourceBuiltin))
+}
+
+// EnvToolsImage returns the build tools image for a Workspace.
+func (c *ResolvedHomeConfig) EnvToolsImage() cfval.Field[string] {
+	return c.Effective.Runtime.resolveEnvToolsImage()
+}
+
+func (r RuntimeConfig) resolveEnvToolsImage() cfval.Field[string] {
+	return cfval.Default(r.EnvToolsImage).When(r.EnvToolsImage != "").
+		Or(cfval.Of(version.DefaultEnvToolsImage(), cfval.SourceBuiltin))
+}
+
+// ResolveDRA applies the requested device class without changing the manager snapshot.
+func (c GPUConfig) ResolveDRA(requested string) GPUDRAConfig {
+	dra := ptr.Deref(c.DRA, GPUDRAConfig{})
+	dra.DeviceClassName = cmp.Or(strings.TrimSpace(requested), strings.TrimSpace(dra.DeviceClassName))
+	dra.DriverType = cmp.Or(dra.DriverType, DRADriverTypeHostDevice)
+
+	return dra
 }
 
 func targetContext(meta metav1.ObjectMeta) EvalContext {
@@ -142,14 +163,15 @@ func (c ResolvedConfig) ForEnvironment(env *workspacesv1alpha1.WorkspaceEnvironm
 	defaults, _ := cfg.Defaults.ResolveEnv(targetContext(env.ObjectMeta))
 	explicit := cfval.Explicit(env.Spec.Image).When(env.Spec.Image != "")
 	runtime := cfg.Runtime
+	kube := cfval.Default(runtime.RCKubeImage).When(runtime.RCKubeImage != "")
 	linux := cfval.Default(runtime.RunnerImage).When(runtime.RunnerImage != "")
 	storage := ptr.Deref(defaults.Storage, StorageDefaults{})
 
 	return ResolvedEnvironmentConfig{
 		runner:  explicit.Or(runtime.ResolveRunnerImage(env.Spec.OS, linux)),
 		editor:  explicit.Or(cfval.Observed(env.Status.CurrentImage).When(env.Status.CurrentImage != "")),
-		kube:    cfval.Default(runtime.RCKubeImage).When(runtime.RCKubeImage != ""),
-		tools:   cfval.Default(runtime.EnvToolsImage).When(runtime.EnvToolsImage != ""),
+		kube:    kube.Or(cfval.Of(version.DefaultRCKubeImage(), cfval.SourceBuiltin)),
+		tools:   runtime.resolveEnvToolsImage(),
 		storage: resolveStorage(&env.Spec.Storage, storage, cfval.Default(storage.VolumeMode).When(storage.VolumeMode != "")),
 	}
 }

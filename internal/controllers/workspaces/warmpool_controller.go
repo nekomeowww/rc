@@ -304,7 +304,7 @@ func (r *WorkspaceWarmPoolReconciler) resolveManagerConfig(ctx context.Context, 
 
 		return reconciledManagerConfig{
 			ResolvedHomeConfig: target,
-			docker:             r.Docker,
+			docker:             r.Docker.withDefaults(),
 		}
 	}
 
@@ -379,7 +379,7 @@ func (r *WorkspaceWarmPoolReconciler) createWarmPod(
 		PodLevelResources: cfg.PodLevelResources(),
 		HostUsers:         rtPlan.HostUsers,
 		LXCFSDir:          effectiveLXCFS,
-		RCKubeImage:       rcKubeImageOrDefault(cfg.RCKubeImage().ToValue()),
+		RCKubeImage:       cfg.RCKubeImage().ToValue(),
 		Docker:            dockerPodCfg,
 	})
 	if err != nil {
@@ -475,7 +475,7 @@ func buildWarmPoolDockerResources(
 	}
 
 	dockerPodCfg := &rcplatform.WorkspaceDockerPodConfig{
-		Image:          dockerCfg.EffectiveDinDImage(),
+		Image:          dockerCfg.DinDImage,
 		RegistryMirror: dockerCfg.RegistryMirror,
 		Lazy:           dockerCfg.Lazy,
 		Unprivileged:   rtPlan.DockerUnprivileged,
@@ -508,7 +508,7 @@ func buildWarmPoolDockerResources(
 				VolumeMode:       volumeMode,
 				Resources: corev1.VolumeResourceRequirements{
 					Requests: corev1.ResourceList{
-						corev1.ResourceStorage: dockerCfg.EffectiveDefaultStorage(),
+						corev1.ResourceStorage: dockerCfg.DefaultStorage.DeepCopy(),
 					},
 				},
 			},
@@ -582,7 +582,7 @@ func (cfg reconciledManagerConfig) warmRuntimeHash(rtPlan *plannedRuntimeDefinit
 		DockerMirror      string
 		RuntimeDefinition runtimedef.Definition
 	}{
-		RCKubeImage:       rcKubeImageOrDefault(cfg.RCKubeImage().ToValue()),
+		RCKubeImage:       cfg.RCKubeImage().ToValue(),
 		Placement:         rtPlan.Placement,
 		HomeVolumeMode:    rtPlan.HomeVolume.Effective,
 		PodLevelResources: cfg.PodLevelResources(),
@@ -593,11 +593,10 @@ func (cfg reconciledManagerConfig) warmRuntimeHash(rtPlan *plannedRuntimeDefinit
 	}
 
 	if dockerEnabled {
-		defaultStorage := cfg.docker.EffectiveDefaultStorage()
-		payload.DockerImage = cfg.docker.EffectiveDinDImage()
+		payload.DockerImage = cfg.docker.DinDImage
 		payload.DockerRC = cfg.docker.RuntimeClass
 		payload.DockerSC = cfg.docker.StorageClass
-		payload.DockerStorage = defaultStorage.String()
+		payload.DockerStorage = cfg.docker.DefaultStorage.String()
 		payload.DockerBlock = rtPlan.UseBlockDocker
 		payload.DockerLazy = cfg.docker.Lazy
 		payload.DockerMirror = cfg.docker.RegistryMirror

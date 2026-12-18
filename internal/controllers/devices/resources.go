@@ -17,15 +17,12 @@ limitations under the License.
 package devices
 
 import (
-	"cmp"
 	"fmt"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -52,7 +49,7 @@ func planResources(in managerconfig.DeviceInput, cfg *managerconfig.ResolvedDevi
 	case cfg.GPUConfig.Mode == managerconfig.GPUModeDRA:
 		var err error
 
-		tmpl, err = buildGPUTemplate(in, gpu, ptr.Deref(cfg.GPUConfig.DRA, managerconfig.GPUDRAConfig{}))
+		tmpl, err = buildGPUTemplate(in, gpu, *cfg.GPUConfig.DRA)
 		if err != nil {
 			return resourceclaim.PodPlan{}, nil, err
 		}
@@ -74,9 +71,8 @@ func planResources(in managerconfig.DeviceInput, cfg *managerconfig.ResolvedDevi
 	return plan, tmpl, nil
 }
 
-func buildGPUTemplate(in managerconfig.DeviceInput, gpu *devicesv1alpha1.DeviceGPU, defaults managerconfig.GPUDRAConfig) (*resourcev1.ResourceClaimTemplate, error) {
-	deviceClass := cmp.Or(strings.TrimSpace(gpu.DeviceClassName), strings.TrimSpace(defaults.DeviceClassName))
-	if deviceClass == "" {
+func buildGPUTemplate(in managerconfig.DeviceInput, gpu *devicesv1alpha1.DeviceGPU, dra managerconfig.GPUDRAConfig) (*resourcev1.ResourceClaimTemplate, error) {
+	if dra.DeviceClassName == "" {
 		return nil, reconcilex.PermanentRejection(
 			reasonDRAPlanInvalid,
 			"gpu.mode is DRA but neither spec.gpu.deviceClassName nor manager gpu.dra.deviceClassName is set",
@@ -101,12 +97,12 @@ func buildGPUTemplate(in managerconfig.DeviceInput, gpu *devicesv1alpha1.DeviceG
 		OwnerName: target.Name,
 		OwnerRef:  *metav1.NewControllerRef(target, devicesv1alpha1.SchemeGroupVersion.WithKind(kind)),
 		Request: resourceclaim.GPURequest{
-			DeviceClassName:   deviceClass,
+			DeviceClassName:   dra.DeviceClassName,
 			Count:             int64(gpu.Count),
 			Memory:            gpu.Memory,
-			MemoryCapacityKey: defaults.MemoryCapacityKey,
+			MemoryCapacityKey: dra.MemoryCapacityKey,
 			Cores:             int64(gpu.Cores),
-			CoresCapacityKey:  defaults.CoresCapacityKey,
+			CoresCapacityKey:  dra.CoresCapacityKey,
 		},
 		Labels: map[string]string{label: target.Name},
 	})
@@ -119,20 +115,14 @@ func buildGPUTemplate(in managerconfig.DeviceInput, gpu *devicesv1alpha1.DeviceG
 
 func extendedGPUResources(gpu *devicesv1alpha1.DeviceGPU, cfg managerconfig.GPUConfig) corev1.ResourceList {
 	extended := make(corev1.ResourceList)
-	countRes := corev1.ResourceName(cmp.Or(cfg.Resource, managerconfig.DefaultGPUResource))
-
-	extended[countRes] = *resource.NewQuantity(int64(gpu.Count), resource.DecimalSI)
+	extended[corev1.ResourceName(cfg.Resource)] = *resource.NewQuantity(int64(gpu.Count), resource.DecimalSI)
 
 	if gpu.Memory != nil && !gpu.Memory.IsZero() {
-		memRes := corev1.ResourceName(cmp.Or(cfg.MemoryResource, managerconfig.DefaultGPUMemoryResource))
-
-		extended[memRes] = gpu.Memory.DeepCopy()
+		extended[corev1.ResourceName(cfg.MemoryResource)] = gpu.Memory.DeepCopy()
 	}
 
 	if gpu.Cores > 0 {
-		coresRes := corev1.ResourceName(cmp.Or(cfg.CoresResource, managerconfig.DefaultGPUCoresResource))
-
-		extended[coresRes] = *resource.NewQuantity(int64(gpu.Cores), resource.DecimalSI)
+		extended[corev1.ResourceName(cfg.CoresResource)] = *resource.NewQuantity(int64(gpu.Cores), resource.DecimalSI)
 	}
 
 	return extended

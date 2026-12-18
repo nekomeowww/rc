@@ -45,7 +45,6 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -113,16 +112,6 @@ const (
 // configs. A WorkspaceEnvironment runs one build at a time.
 func environmentBuildName(environment string) string {
 	return environment + "-build"
-}
-
-// envToolsImageOrDefault returns the configured env-tools image, or the
-// official image of this controller version.
-func envToolsImageOrDefault(image string) string {
-	if image != "" {
-		return image
-	}
-
-	return version.DefaultEnvToolsImage()
 }
 
 // environmentCaptures reports whether builds of environment capture the
@@ -718,8 +707,8 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentBuildPod(
 			Annotations: podAnnotations,
 		},
 		Image:         cfg.RunnerImage().ToValue(),
-		RCKubeImage:   rcKubeImageOrDefault(cfg.RCKubeImage().ToValue()),
-		EnvToolsImage: envToolsImageOrDefault(cfg.EnvToolsImage().ToValue()),
+		RCKubeImage:   cfg.RCKubeImage().ToValue(),
+		EnvToolsImage: cfg.EnvToolsImage().ToValue(),
 		VolumeClaim:   claimName,
 		ConfigMap:     name,
 		Resources:     environment.Spec.Resources,

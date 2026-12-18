@@ -171,7 +171,7 @@ func (r *WorkspaceExecReconciler) ensureEnvironmentEditor(ctx context.Context, e
 
 	err := r.Get(ctx, key, editor)
 	if apierrors.IsNotFound(err) {
-		editor, err = newEditorPod(environment, draft.Name, cfg.EditorImage().ToValue(), rcKubeImageOrDefault(cfg.RCKubeImage().ToValue()))
+		editor, err = newEditorPod(environment, draft.Name, cfg.EditorImage().ToValue(), cfg.RCKubeImage().ToValue())
 		if err != nil {
 			return nil, "", "", fmt.Errorf("build WorkspaceEnvironment editor Pod: %w", err)
 		}

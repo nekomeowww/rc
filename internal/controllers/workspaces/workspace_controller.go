@@ -67,7 +67,6 @@ import (
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
-	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/cfval"
@@ -2868,14 +2867,4 @@ func (r *WorkspaceReconciler) workspacesForWorktree(ctx context.Context, object 
 	}
 
 	return requests
-}
-
-// rcKubeImageOrDefault returns the configured rc-kube image, or the official
-// image of the controller version when none is configured.
-func rcKubeImageOrDefault(image string) string {
-	if image != "" {
-		return image
-	}
-
-	return version.DefaultRCKubeImage()
 }

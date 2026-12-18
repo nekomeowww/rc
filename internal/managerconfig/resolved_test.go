@@ -241,3 +241,49 @@ defaults:
 	check.False(pool.PodLevelResources())
 	check.Equal("team-pool", target.DefaultWarmPool())
 }
+
+func TestRuntimeToolImages(t *testing.T) {
+	t.Parallel()
+
+	defaults := DefaultRuntimeConfig()
+	snapshot := new(Snapshot)
+	home := snapshot.Resolved().ForWorkspace(new(workspacesv1alpha1.Workspace))
+	env := snapshot.Resolved().ForEnvironment(new(workspacesv1alpha1.WorkspaceEnvironment))
+	check := assert.New(t)
+	check.Equal(cfval.Of(defaults.RCKubeImage, cfval.SourceBuiltin), home.RCKubeImage())
+	check.Equal(cfval.Of(defaults.EnvToolsImage, cfval.SourceBuiltin), home.EnvToolsImage())
+	check.Equal(home.RCKubeImage(), env.RCKubeImage())
+	check.Equal(home.EnvToolsImage(), env.EnvToolsImage())
+
+	snapshot.Config.Runtime = RuntimeConfig{
+		RCKubeImage:   "example/kube",
+		EnvToolsImage: "example/tools",
+	}
+	home = snapshot.Resolved().ForWorkspace(new(workspacesv1alpha1.Workspace))
+	env = snapshot.Resolved().ForEnvironment(new(workspacesv1alpha1.WorkspaceEnvironment))
+
+	check.Equal("example/kube", home.RCKubeImage().ToValue())
+	check.Equal([]cfval.Source{cfval.SourceBuiltin, cfval.SourceDefault}, home.RCKubeImage().Sources())
+	check.Equal("example/tools", home.EnvToolsImage().ToValue())
+	check.Equal([]cfval.Source{cfval.SourceBuiltin, cfval.SourceDefault}, home.EnvToolsImage().Sources())
+	check.Equal(home.RCKubeImage(), env.RCKubeImage())
+	check.Equal(home.EnvToolsImage(), env.EnvToolsImage())
+}
+
+func TestResolveDRA(t *testing.T) {
+	t.Parallel()
+
+	cfg := GPUConfig{DRA: &GPUDRAConfig{
+		DeviceClassName:   " shared ",
+		MemoryCapacityKey: "example.com/memory",
+		DriverType:        DRADriverTypeVFIO,
+	}}
+	check := assert.New(t)
+	request := cfg.ResolveDRA(" dedicated ")
+	check.Equal("dedicated", request.DeviceClassName)
+	check.Equal(DRADriverTypeVFIO, request.DriverType)
+	check.Equal("example.com/memory", request.MemoryCapacityKey)
+	check.Equal("shared", cfg.ResolveDRA("  ").DeviceClassName)
+	check.Equal(" shared ", cfg.DRA.DeviceClassName)
+	check.Equal(DRADriverTypeHostDevice, GPUConfig{}.ResolveDRA("").DriverType)
+}

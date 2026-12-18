@@ -91,7 +91,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 
 	useBlockVolume := rtPlan.UseBlockDocker
 	podCfg := &rcplatform.WorkspaceDockerPodConfig{
-		Image:          dockerCfg.EffectiveDinDImage(),
+		Image:          dockerCfg.DinDImage,
 		RegistryMirror: dockerCfg.RegistryMirror,
 		Lazy:           dockerCfg.Lazy,
 		Unprivileged:   rtPlan.DockerUnprivileged,
@@ -139,7 +139,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		podCfg.DataClaimName = claimName
 		podCfg.BlockVolume = actualBlock
 	default:
-		defaultSize := dockerCfg.EffectiveDefaultStorage()
+		defaultSize := dockerCfg.DefaultStorage.DeepCopy()
 		podCfg.EphemeralStorage = &defaultSize
 	}
 
@@ -200,7 +200,7 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 	}
 
 	if spec.Size.IsZero() {
-		spec.Size = dockerCfg.EffectiveDefaultStorage()
+		spec.Size = dockerCfg.DefaultStorage.DeepCopy()
 	}
 
 	claim := new(corev1.PersistentVolumeClaim)
@@ -305,7 +305,7 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 		}
 
 		sc := dockerCfg.StorageClass
-		defaultSize := dockerCfg.EffectiveDefaultStorage()
+		defaultSize := dockerCfg.DefaultStorage.DeepCopy()
 		pvcSpec := corev1.PersistentVolumeClaimSpec{
 			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 			StorageClassName: &sc,

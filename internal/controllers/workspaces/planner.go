@@ -186,8 +186,8 @@ func planWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, cfg reconcil
 	if caps.SupportsLXCFS {
 		resolved.lxcfsDir = cfg.Effective.Runtime.LXCFSDir
 		resolved.podLevelResources = cfg.PodLevelResources()
-		resolved.rcKubeImage = rcKubeImageOrDefault(cfg.RCKubeImage().ToValue())
-		resolved.envToolsImage = envToolsImageOrDefault(cfg.Effective.Runtime.EnvToolsImage)
+		resolved.rcKubeImage = cfg.RCKubeImage().ToValue()
+		resolved.envToolsImage = cfg.EnvToolsImage().ToValue()
 	}
 
 	return resolved, nil

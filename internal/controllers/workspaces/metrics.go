@@ -369,21 +369,18 @@ func (r *WorkspaceReconciler) recordWorkspaceTransition(
 		return
 	}
 
-	if !desiredSuspended && isStartFailureReason(reason) {
+	if reason == reasonSuspended {
+		r.recordWorkspaceSuspended(ctx, key, before, after, now)
+		return
+	}
+
+	if !desiredSuspended {
 		r.recordWorkspaceStartFailure(ctx, key, before, after, reason, generation, now)
 		return
 	}
 
-	if desiredSuspended && reason != reasonSuspended {
-		if before.suspendedAt == nil && (before.ready == nil || !isSuspendedArchiveReason(before.ready.Reason)) {
-			r.metricsTracker.markSuspend(key, now, after.Generation)
-		}
-
-		return
-	}
-
-	if reason == reasonSuspended {
-		r.recordWorkspaceSuspended(ctx, key, before, after, now)
+	if before.suspendedAt == nil && (before.ready == nil || !isSuspendedArchiveReason(before.ready.Reason)) {
+		r.metricsTracker.markSuspend(key, now, after.Generation)
 	}
 }
 
@@ -480,6 +477,10 @@ func (r *WorkspaceReconciler) recordWorkspaceStartFailure(
 	}
 
 	errType := startFailureErrorType(reason)
+	if errType == "" {
+		return
+	}
+
 	kind := fallbackStartKind(after)
 
 	var duration time.Duration
@@ -577,10 +578,6 @@ func suspendTriggerFor(ws *workspacesv1alpha1.Workspace) string {
 	}
 
 	return metrics.SuspendTriggerManual
-}
-
-func isStartFailureReason(reason string) bool {
-	return startFailureErrorType(reason) != ""
 }
 
 func startFailureErrorType(reason string) string {

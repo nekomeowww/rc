@@ -12,6 +12,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 )
 
 // suspendWorkspace tears down consumers even when storage admission has closed.
@@ -21,7 +22,7 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 		return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "ActiveProcesses", "Workspace cannot suspend while processes are active")
 	}
 
-	runnerImage := r.effectiveManagerConfig(ctx, workspace, resolved).hotMountImage()
+	runnerImage := r.effectiveManagerConfig(ctx, workspace, resolved).HotMountImage
 
 	removed, err := r.removeHotMounts(ctx, workspace, runnerImage)
 	if err != nil {
@@ -32,7 +33,7 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 
 	pod := new(corev1.Pod)
 
-	err = r.APIReader.Get(ctx, workspaceRuntimePodKey(workspace), pod)
+	err = r.APIReader.Get(ctx, workspacemodel.RuntimePodKeyOf(workspace), pod)
 	if err != nil {
 		if !errors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("get suspended Workspace runtime Pod: %w", err)

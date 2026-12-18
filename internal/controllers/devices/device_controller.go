@@ -239,8 +239,8 @@ func (r *DeviceReconciler) getRunner() *reconcilex.Runner[*devicesv1alpha1.Devic
 				reconcilex.StepFunc("resolve-definition", r.stepResolveDefinition),
 				reconcilex.StepFunc("plan-runtime", r.stepPlanRuntime),
 				reconcilex.StepFunc("reconcile-suspended", r.stepReconcileSuspended),
-				reconcilex.StepFunc("ensure-credentials", r.stepEnsureCredentials),
-				reconcilex.StepFunc("ensure-runtime", r.stepEnsureRuntime),
+				reconcilex.StepFunc("ensure-credentials", r.ensureCredentials),
+				reconcilex.StepFunc("ensure-runtime", r.ensureRuntime),
 				reconcilex.StepFunc("ensure-network", r.stepEnsureNetwork),
 				reconcilex.StepFunc("reconcile-lifecycle", r.stepReconcileLifecycle),
 			),
@@ -434,20 +434,6 @@ func (r *DeviceReconciler) stopAndAwaitPodDeletion(
 	}
 
 	return scope.Kube().AwaitDeletedOne[*corev1.Pod](ctx, client.ObjectKeyFromObject(pod), suspendAwaitPoll)
-}
-
-func (r *DeviceReconciler) stepEnsureCredentials(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
-) error {
-	return r.ensureCredentials(ctx, scope)
-}
-
-func (r *DeviceReconciler) stepEnsureRuntime(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
-) error {
-	return r.ensureRuntime(ctx, scope)
 }
 
 func (r *DeviceReconciler) stepEnsureNetwork(

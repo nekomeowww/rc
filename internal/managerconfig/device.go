@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,6 +31,7 @@ import (
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
+	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -132,7 +132,7 @@ func (c ResolvedConfig) ForDevice(in DeviceInput) (*ResolvedDeviceConfig, error)
 		EnvFrom:          spec.EnvFrom,
 		Sidecars:         spec.Sidecars,
 		ServiceAccount:   spec.ServiceAccountName,
-		ImagePullSecrets: mergeImagePullSecrets(base.ImagePullSecrets, spec.ImagePullSecrets),
+		ImagePullSecrets: k8sutils.MergeImagePullSecrets(base.ImagePullSecrets, spec.ImagePullSecrets),
 		Resources:        base.Resources,
 		Claims:           base.ResourceClaims,
 		StorageSize:      layers.Resolve(fields.StorageSize),
@@ -204,16 +204,6 @@ func resolveDeviceDriver(base devicedef.DriverConfig, override *devicedef.Driver
 	}
 
 	return driver, nil
-}
-
-func mergeImagePullSecrets(base, override []corev1.LocalObjectReference) []corev1.LocalObjectReference {
-	if len(base) == 0 && len(override) == 0 {
-		return nil
-	}
-
-	return lo.Uniq(lo.Filter(slices.Concat(base, override), func(secret corev1.LocalObjectReference, _ int) bool {
-		return secret.Name != ""
-	}))
 }
 
 func mergeEndpoints(base, override []devicedef.EndpointSpec) []devicedef.EndpointSpec {

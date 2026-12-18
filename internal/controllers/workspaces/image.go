@@ -10,6 +10,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 )
 
 // imageChangePending reports whether the runtime uses an image other than the
@@ -33,7 +34,7 @@ func (r *WorkspaceReconciler) moveToDesiredImage(ctx context.Context, workspace 
 		return nil
 	}
 
-	err := r.APIReader.Get(ctx, workspaceRuntimePodKey(workspace), new(corev1.Pod))
+	err := r.APIReader.Get(ctx, workspacemodel.RuntimePodKeyOf(workspace), new(corev1.Pod))
 	if err == nil {
 		return nil
 	} else if !errors.IsNotFound(err) {

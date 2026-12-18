@@ -89,11 +89,6 @@ func reconcileHomeConfig(target *managerconfig.ResolvedHomeConfig, archiveSecret
 	}
 }
 
-// Hot mount helpers use the manager runner even when the Workspace specifies a custom image.
-func (cfg reconciledManagerConfig) hotMountImage() string {
-	return cfg.Effective.Runtime.RunnerImage
-}
-
 func (cfg reconciledManagerConfig) annotateRollouts(annotations map[string]string) {
 	if cfg.ResolvedHomeConfig == nil || len(cfg.Rollouts.ActiveDecisions) == 0 {
 		return
@@ -125,7 +120,12 @@ func (r *WorkspaceReconciler) staticManagerConfig(workspace *workspacesv1alpha1.
 			LXCFSDir:            r.LXCFSDir,
 			PodLevelResources:   new(r.PodLevelResources),
 		},
-		GPU:   r.GPUResources.toConfig(),
+		GPU: managerconfig.GPUConfig{
+			Mode:           managerconfig.GPUModeExtended,
+			Resource:       string(r.GPUResources.Count),
+			MemoryResource: string(r.GPUResources.Memory),
+			CoresResource:  string(r.GPUResources.Cores),
+		},
 		Needy: managerconfig.NeedyConfig{Image: r.NeedyImage},
 		DataPlane: managerconfig.DataPlaneConfig{
 			GatewaySPIFFEID:      r.DataPlaneGatewaySPIFFEID,
@@ -138,15 +138,6 @@ func (r *WorkspaceReconciler) staticManagerConfig(workspace *workspacesv1alpha1.
 		ResolvedHomeConfig: cfg.ForWorkspace(workspace),
 		docker:             r.Docker.withDefaults(),
 		storageArchive:     r.StorageArchive,
-	}
-}
-
-func (names GPUResourceNames) toConfig() managerconfig.GPUConfig {
-	return managerconfig.GPUConfig{
-		Mode:           managerconfig.GPUModeExtended,
-		Resource:       string(names.Count),
-		MemoryResource: string(names.Memory),
-		CoresResource:  string(names.Cores),
 	}
 }
 

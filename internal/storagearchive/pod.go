@@ -17,21 +17,23 @@ limitations under the License.
 package storagearchive
 
 import (
+	"cmp"
 	_ "embed"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/podspec"
 )
 
@@ -201,90 +203,59 @@ func resolveContainer(
 	basePullSecrets []corev1.LocalObjectReference,
 	override *workspacesv1alpha1.StorageArchiveSpec,
 ) resolvedContainer {
-	image := fallbackImage
-	if image == "" {
-		image = cfg.KopiaImageOrDefault()
+	if override == nil {
+		override = new(workspacesv1alpha1.StorageArchiveSpec)
 	}
 
-	cpuReq := resource.MustParse(defaultKopiaCPURequest)
-	if cfg.KopiaCPURequest != nil {
-		cpuReq = *cfg.KopiaCPURequest
-	}
-
-	memReq := resource.MustParse(defaultKopiaMemoryRequest)
-	if cfg.KopiaMemoryRequest != nil {
-		memReq = *cfg.KopiaMemoryRequest
-	}
-
-	cpuLim := resource.MustParse(defaultKopiaCPULimit)
-	if cfg.KopiaCPULimit != nil {
-		cpuLim = *cfg.KopiaCPULimit
-	}
-
-	memLim := resource.MustParse(defaultKopiaMemoryLimit)
-	if cfg.KopiaMemoryLimit != nil {
-		memLim = *cfg.KopiaMemoryLimit
-	}
-
+	// Each resource falls back independently through Workspace, manager, legacy quantities and built-ins.
 	requests := corev1.ResourceList{
-		corev1.ResourceCPU:    cpuReq,
-		corev1.ResourceMemory: memReq,
+		corev1.ResourceCPU:    ptr.Deref(cfg.KopiaCPURequest, resource.MustParse(defaultKopiaCPURequest)),
+		corev1.ResourceMemory: ptr.Deref(cfg.KopiaMemoryRequest, resource.MustParse(defaultKopiaMemoryRequest)),
 	}
+
 	limits := corev1.ResourceList{
-		corev1.ResourceCPU:    cpuLim,
-		corev1.ResourceMemory: memLim,
+		corev1.ResourceCPU:    ptr.Deref(cfg.KopiaCPULimit, resource.MustParse(defaultKopiaCPULimit)),
+		corev1.ResourceMemory: ptr.Deref(cfg.KopiaMemoryLimit, resource.MustParse(defaultKopiaMemoryLimit)),
 	}
-
-	if cfg.KopiaResources != nil {
-		for k, v := range cfg.KopiaResources.Requests {
-			requests[k] = v.DeepCopy()
+	for _, resources := range []*corev1.ResourceRequirements{cfg.KopiaResources, override.Resources} {
+		if resources == nil {
+			continue
 		}
 
-		for k, v := range cfg.KopiaResources.Limits {
-			limits[k] = v.DeepCopy()
+		for key, value := range resources.Requests {
+			requests[key] = value.DeepCopy()
+		}
+
+		for key, value := range resources.Limits {
+			limits[key] = value.DeepCopy()
 		}
 	}
 
-	resolved := resolvedContainer{
-		image:            image,
-		imagePullSecrets: mergeImagePullSecrets(basePullSecrets),
+	secrets := k8sutils.MergeImagePullSecrets(basePullSecrets, override.ImagePullSecrets)
+	if len(secrets) == 0 {
+		secrets = nil
+	}
+
+	parallel := cfg.restoreParallel()
+	if override.RestoreParallel != nil && *override.RestoreParallel > 0 {
+		parallel = int(*override.RestoreParallel)
+	}
+
+	return resolvedContainer{
+		image:            cmp.Or(strings.TrimSpace(override.Image), fallbackImage, cfg.KopiaImageOrDefault()),
+		imagePullPolicy:  override.ImagePullPolicy,
+		imagePullSecrets: secrets,
 		resources: corev1.ResourceRequirements{
 			Requests: requests,
 			Limits:   limits,
 		},
-		restoreParallel:      cfg.restoreParallel(),
+		restoreParallel:      parallel,
 		kopiaContentCacheMB:  cfg.kopiaContentCacheMB(),
 		kopiaMetadataCacheMB: cfg.kopiaMetadataCacheMB(),
 		kopiaExtraArgs:       slices.Clone(cfg.KopiaExtraArgs),
 		kopiaExtraEnvs:       cfg.KopiaExtraEnvs,
+		envOverrides:         override.Env,
 	}
-	if override == nil {
-		return resolved
-	}
-
-	if img := strings.TrimSpace(override.Image); img != "" {
-		resolved.image = img
-	}
-
-	resolved.imagePullPolicy = override.ImagePullPolicy
-	resolved.imagePullSecrets = mergeImagePullSecrets(basePullSecrets, override.ImagePullSecrets)
-	resolved.envOverrides = override.Env
-
-	if override.RestoreParallel != nil && *override.RestoreParallel > 0 {
-		resolved.restoreParallel = int(*override.RestoreParallel)
-	}
-
-	if override.Resources != nil {
-		for k, v := range override.Resources.Requests {
-			resolved.resources.Requests[k] = v.DeepCopy()
-		}
-
-		for k, v := range override.Resources.Limits {
-			resolved.resources.Limits[k] = v.DeepCopy()
-		}
-	}
-
-	return resolved
 }
 
 func (c resolvedContainer) envFor(target Target, homeDir, markerPath string, includeRestoreParallel bool) []corev1.EnvVar {
@@ -349,22 +320,6 @@ func archiveTolerations(base []corev1.Toleration) []corev1.Toleration {
 	}
 
 	return out
-}
-
-func mergeImagePullSecrets(lists ...[]corev1.LocalObjectReference) []corev1.LocalObjectReference {
-	combined := slices.Concat(lists...)
-	nonEmpty := lo.Filter(combined, func(ref corev1.LocalObjectReference, _ int) bool {
-		return ref.Name != ""
-	})
-
-	merged := lo.UniqBy(nonEmpty, func(ref corev1.LocalObjectReference) string {
-		return ref.Name
-	})
-	if len(merged) == 0 {
-		return nil
-	}
-
-	return merged
 }
 
 func mergeEnvVars(base, overrides []corev1.EnvVar) []corev1.EnvVar {

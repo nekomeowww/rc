@@ -423,12 +423,12 @@ func (r *WorkspaceReconciler) reconcileWorkspace(
 
 	// Release claims before dependency checks. A missing dependency must not keep
 	// a reservation after the runtime Pod is gone. The API reader verifies absence.
-	err := r.releaseClaims(ctx, workspace, mgrCfg.hotMountImage())
+	err := r.releaseClaims(ctx, workspace, mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}
 
-	err = r.reconcileRuntimeRecovery(ctx, workspace, observedGeneration, mgrCfg.hotMountImage())
+	err = r.reconcileRuntimeRecovery(ctx, workspace, observedGeneration, mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -455,7 +455,7 @@ func (r *WorkspaceReconciler) reconcileWorkspace(
 
 	pod := new(corev1.Pod)
 
-	err = r.APIReader.Get(ctx, workspaceRuntimePodKey(workspace), pod)
+	err = r.APIReader.Get(ctx, workspacemodel.RuntimePodKeyOf(workspace), pod)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return r.reconcileRuntimePodCreate(ctx, workspace, resolved)
@@ -897,7 +897,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(
 		return r.setNotReadyAndRequeue(ctx, key, resolved, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, message, workspaceDependencyRequeue)
 	}
 
-	removed, err := r.removeHotMounts(ctx, workspace, resolved.mgrCfg.hotMountImage())
+	removed, err := r.removeHotMounts(ctx, workspace, resolved.mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -908,7 +908,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(
 
 	// The Pod can disappear after the initial cleanup check. Release its old
 	// claims before acquiring the current mounts for a replacement Pod.
-	err = r.releaseClaims(ctx, workspace, resolved.mgrCfg.hotMountImage())
+	err = r.releaseClaims(ctx, workspace, resolved.mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -964,7 +964,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(
 		// Nothing was created from the holders admitted above. Release them
 		// so a rejected Workspace does not block other writers or Repository
 		// updates while it waits for the cause to clear.
-		releaseErr := r.releaseClaims(ctx, workspace, resolved.mgrCfg.hotMountImage())
+		releaseErr := r.releaseClaims(ctx, workspace, resolved.mgrCfg.HotMountImage)
 		if releaseErr != nil {
 			return releaseErr
 		}
@@ -1240,7 +1240,7 @@ func (r *WorkspaceReconciler) reconcileRunningWriteClaims(
 	// A Worktree this runtime already writes is held by someone else: stop
 	// writing before anything else. This cannot happen through admission.
 	if resolved.runtime.OS() == corev1.Linux {
-		removed, err := r.removeHotMounts(ctx, workspace, resolved.mgrCfg.hotMountImage())
+		removed, err := r.removeHotMounts(ctx, workspace, resolved.mgrCfg.HotMountImage)
 		if err != nil {
 			return err
 		}
@@ -1364,7 +1364,7 @@ func (r *WorkspaceReconciler) reconcileRunningHotMounts(
 		return reconcilex.RequeueAfter(retryAfter)
 	}
 
-	hotMount, err := r.reconcileHotMounts(ctx, workspace, pod, resolved.hotMounts, active, resolved.mgrCfg.hotMountImage())
+	hotMount, err := r.reconcileHotMounts(ctx, workspace, pod, resolved.hotMounts, active, resolved.mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -1539,7 +1539,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(
 		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 	}
 
-	removed, err := r.removeHotMounts(ctx, workspace, mgrCfg.hotMountImage())
+	removed, err := r.removeHotMounts(ctx, workspace, mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -1575,7 +1575,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(
 		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 	}
 
-	err = r.releaseClaims(ctx, workspace, mgrCfg.hotMountImage())
+	err = r.releaseClaims(ctx, workspace, mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -1631,7 +1631,7 @@ func namedList(names []string) string {
 // hot-mount helpers are absent, the Workspace releases parent mounts and every
 // Worktree holder. Helper cleanup is checked before relinquishing a writer.
 func (r *WorkspaceReconciler) releaseClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, runnerImage string) error {
-	err := r.APIReader.Get(ctx, workspaceRuntimePodKey(workspace), new(corev1.Pod))
+	err := r.APIReader.Get(ctx, workspacemodel.RuntimePodKeyOf(workspace), new(corev1.Pod))
 	if err != nil {
 		if !errors.IsNotFound(err) {
 			return fmt.Errorf("get: %w", err)
@@ -1789,7 +1789,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 	worktreeRootMountIndexes := make(map[string]int)
 	hotWorktreeNames := make(map[string]struct{})
 
-	runnerImage := r.effectiveManagerConfig(ctx, workspace, resolved).hotMountImage()
+	runnerImage := r.effectiveManagerConfig(ctx, workspace, resolved).HotMountImage
 
 	for _, mount := range workspace.Spec.Mounts {
 		volume, volumeMount, claim, initializer, err := r.resolveWorkspaceMount(ctx, workspace.Namespace, mount, resolved.runtime, runnerImage)

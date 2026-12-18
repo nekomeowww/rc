@@ -369,7 +369,7 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 		require.NoError(t, fakeClient.Update(ctx, &sec))
 
 		kube := reconcilex.NewKube(fakeClient, reconcilex.WithLiveReader(fakeClient), reconcilex.WithScheme(fakeClient.Scheme()))
-		store := newWarmPoolStore(kube)
+		store := warmPoolStore{kube: kube}
 		require.NoError(t, store.deleteReplica(ctx, pool, warmPod))
 
 		// Adopted PVC and Secret MUST still exist.

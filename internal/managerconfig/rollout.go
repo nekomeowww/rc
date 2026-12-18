@@ -294,8 +294,9 @@ func (s RolloutSpec[T]) Validate(fldPath *field.Path) field.ErrorList {
 
 // Clone returns a deep copy of the RolloutSpec.
 func (s RolloutSpec[T]) Clone() RolloutSpec[T] {
-	out := RolloutSpec[T]{
-		Default: clonePtr(s.Default),
+	var out RolloutSpec[T]
+	if s.Default != nil {
+		out.Default = new(*s.Default)
 	}
 
 	if s.Rules != nil {
@@ -443,15 +444,6 @@ func (r *rolloutRecorder) lxcfsDir(spec *RolloutSpec[string], dst *string) cfval
 	return decision
 }
 
-func (r *rolloutRecorder) feature(name RolloutFlagKey, features map[string]RolloutSpec[bool], dst **bool) cfval.Field[bool] {
-	spec, ok := features[string(name)]
-	if !ok {
-		return cfval.FromPtr(*dst, cfval.SourceDefault)
-	}
-
-	return r.optional(RolloutFlagKey(FeatureFlagKey(name)), &spec, dst, strconv.FormatBool)
-}
-
 // ResolveForWorkspace evaluates all configured rollouts for a single Workspace
 // and returns the effective ManagerConfig (for computing per-Workspace
 // RuntimeConfigHash) together with the evaluated decisions and metric records.
@@ -492,6 +484,13 @@ func (c ManagerConfig) ResolveForWorkspaceWithDefaults(
 	runtime, docker, archive := &effective.Runtime, &effective.Docker, &effective.StorageArchive
 	mode := ptr.Deref(wsDefaults.Storage, StorageDefaults{}).VolumeMode
 
+	var lazy *RolloutSpec[bool]
+	if spec, ok := specs.Features[string(RolloutFeatureDockerLazy)]; ok {
+		lazy = &spec
+	}
+
+	lazyKey := RolloutFlagKey(FeatureFlagKey(RolloutFeatureDockerLazy))
+
 	result := ResolvedRollouts{
 		WorkspaceDefaults:       wsDefaults,
 		HomeVolumeMode:          rec.requiredString(RolloutFlagHomeVolumeMode, specs.HomeVolumeMode, &mode, true),
@@ -500,7 +499,7 @@ func (c ManagerConfig) ResolveForWorkspaceWithDefaults(
 		LXCFSDir:                rec.lxcfsDir(specs.LXCFSDir, &runtime.LXCFSDir),
 		DockerDinDImage:         rec.requiredString(RolloutFlagDockerDinDImage, specs.DockerDinDImage, &docker.DinDImage, false),
 		DockerStorageVolumeMode: rec.requiredString(RolloutFlagDockerStorageVolumeMode, specs.DockerStorageVolumeMode, &docker.StorageVolumeMode, true),
-		DockerLazy:              rec.feature(RolloutFeatureDockerLazy, specs.Features, &docker.Lazy),
+		DockerLazy:              rec.optional(lazyKey, lazy, &docker.Lazy, strconv.FormatBool),
 		ArchiveKopiaImage:       rec.kopiaImage(specs.ArchiveKopiaImage, archive),
 		ArchiveRestoreMode:      rec.requiredString(RolloutFlagArchiveRestoreMode, specs.ArchiveRestoreMode, &archive.RestoreMode, true),
 		ArchiveFormat:           rec.requiredString(RolloutFlagArchiveFormat, specs.ArchiveFormat, &archive.Format, true),

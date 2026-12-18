@@ -33,6 +33,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
 )
 
@@ -219,7 +220,7 @@ func (r *WorkspaceReconciler) runtimePodAbsent(ctx context.Context, workspace *w
 		return workspace.Status.RuntimePodName == "", nil
 	}
 
-	err := reader.Get(ctx, workspaceRuntimePodKey(workspace), new(corev1.Pod))
+	err := reader.Get(ctx, workspacemodel.RuntimePodKeyOf(workspace), new(corev1.Pod))
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return true, nil

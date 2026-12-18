@@ -109,6 +109,9 @@ func TestPlanWorkspaceGPU(t *testing.T) {
 func TestReconcileWorkspaceDRA(t *testing.T) {
 	t.Parallel()
 
+	extendedCfg := managerconfig.DefaultConfig().GPU
+	extendedCfg.Mode = managerconfig.GPUModeExtended
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, resourcev1.AddToScheme(scheme))
@@ -235,8 +238,6 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, ownedStale).Build()
 		reconciler := &WorkspaceReconciler{Client: fakeClient, Scheme: scheme}
 
-		extendedCfg := DefaultGPUResourceNames().toConfig()
-
 		gpuPlan, rej := planWorkspaceGPU(ws, extendedCfg)
 		require.Nil(t, rej)
 		assert.Nil(t, gpuPlan.DesiredTemplate)
@@ -311,7 +312,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, livePod, ownedStale).Build()
 		reconciler := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
 
-		gpuPlan, rej := planWorkspaceGPU(ws, DefaultGPUResourceNames().toConfig())
+		gpuPlan, rej := planWorkspaceGPU(ws, extendedCfg)
 		require.Nil(t, rej)
 
 		rej, err := reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan)

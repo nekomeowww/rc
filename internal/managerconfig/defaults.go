@@ -156,17 +156,15 @@ func (m RuleMatcher) matchBucket(flagKey string, ctx EvalContext) (bool, int) {
 }
 
 func (m RuleMatcher) clone() RuleMatcher {
-	return RuleMatcher{
-		Name:                m.Name,
-		MatchNamespaces:     slices.Clone(m.MatchNamespaces),
-		MatchRuntimeClasses: slices.Clone(m.MatchRuntimeClasses),
-		MatchLabels:         maps.Clone(m.MatchLabels),
-		MatchAnnotations:    maps.Clone(m.MatchAnnotations),
-		When:                m.When,
-		Percentage:          clonePtr(m.Percentage),
-		BucketBy:            m.BucketBy,
-		compiledWhen:        m.compiledWhen,
+	m.MatchNamespaces = slices.Clone(m.MatchNamespaces)
+	m.MatchRuntimeClasses = slices.Clone(m.MatchRuntimeClasses)
+	m.MatchLabels = maps.Clone(m.MatchLabels)
+	m.MatchAnnotations = maps.Clone(m.MatchAnnotations)
+	if m.Percentage != nil {
+		m.Percentage = new(*m.Percentage)
 	}
+
+	return m
 }
 
 // Controller fallbacks apply only after manager defaults and rollout selection.

@@ -39,13 +39,15 @@ func (s *Snapshot) Resolved() ResolvedConfig { return ResolvedConfig{snapshot: s
 // ResolvedHomeConfig contains policy candidates before checking PVC constraints.
 // Effective and Rollouts belong to this target and are read-only.
 type ResolvedHomeConfig struct {
-	Effective    ManagerConfig
-	Rollouts     ResolvedRollouts
-	context      EvalContext
-	storage      resolvedStorage
-	runtimeClass cfval.Field[string]
-	docker       cfval.Field[bool]
-	runner       cfval.Field[string]
+	// HotMountImage uses the manager runner even when the Workspace specifies a custom image.
+	HotMountImage string
+	Effective     ManagerConfig
+	Rollouts      ResolvedRollouts
+	context       EvalContext
+	storage       resolvedStorage
+	runtimeClass  cfval.Field[string]
+	docker        cfval.Field[bool]
+	runner        cfval.Field[string]
 }
 
 // HomeStorageClass returns the selected home storage class.
@@ -216,13 +218,14 @@ func (c ResolvedConfig) resolveHome(target homeTarget) *ResolvedHomeConfig {
 	runner := cfg.Runtime.ResolveRunnerImage(target.os, rollouts.RunnerImage)
 
 	return &ResolvedHomeConfig{
-		Effective:    effective,
-		context:      target.ctx,
-		Rollouts:     rollouts,
-		runtimeClass: class,
-		docker:       docker,
-		storage:      resolveStorage(target.storage, ptr.Deref(defaults.Storage, StorageDefaults{}), rollouts.HomeVolumeMode),
-		runner:       cfval.Explicit(target.image).When(target.image != "").Or(runner),
+		Effective:     effective,
+		HotMountImage: effective.Runtime.RunnerImage,
+		context:       target.ctx,
+		Rollouts:      rollouts,
+		runtimeClass:  class,
+		docker:        docker,
+		storage:       resolveStorage(target.storage, ptr.Deref(defaults.Storage, StorageDefaults{}), rollouts.HomeVolumeMode),
+		runner:        cfval.Explicit(target.image).When(target.image != "").Or(runner),
 	}
 }
 

@@ -36,14 +36,6 @@ type warmPoolStore struct {
 	kube *reconcilex.Kube
 }
 
-func newWarmPoolStore(kube *reconcilex.Kube) *warmPoolStore {
-	return &warmPoolStore{kube: kube}
-}
-
-func (s *warmPoolStore) listAvailableIn(ctx context.Context, pool *devicesv1alpha1.DeviceWarmPool) ([]corev1.Pod, error) {
-	return s.listAvailableByName(ctx, pool.Namespace, pool.Name)
-}
-
 func (s *warmPoolStore) listAvailableByName(ctx context.Context, namespace, poolName string) ([]corev1.Pod, error) {
 	list, err := s.kube.ListMany[*corev1.PodList](
 		ctx,

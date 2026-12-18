@@ -38,10 +38,6 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
 
-func workspaceRuntimePodKey(workspace *workspacesv1alpha1.Workspace) types.NamespacedName {
-	return workspacemodel.RuntimePodKeyOf(workspace)
-}
-
 func workspaceWarmPoolName(workspace *workspacesv1alpha1.Workspace, defaultWarmPool string) string {
 	if workspace.Spec.WarmPoolRef != nil && workspace.Spec.WarmPoolRef.Name != "" {
 		return workspace.Spec.WarmPoolRef.Name

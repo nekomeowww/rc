@@ -89,7 +89,3 @@ func cloneObjects[T any, PT interface {
 
 	return k8sutils.DeepCopySlice[T, PT](v)
 }
-
-func clonePtr[T any](value *T) *T {
-	return cfval.PatchFromPtr(value).ToPtr()
-}

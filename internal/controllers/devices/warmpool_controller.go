@@ -173,7 +173,7 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 	logger := log.FromContext(ctx)
 	pool := scope.Object()
 	kube := scope.Kube()
-	store := newWarmPoolStore(kube)
+	store := warmPoolStore{kube: kube}
 
 	pool.Status.ObservedGeneration = scope.Generation()
 
@@ -213,7 +213,7 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 		}
 	}
 
-	pods, err := store.listAvailableIn(ctx, pool)
+	pods, err := store.listAvailableByName(ctx, pool.Namespace, pool.Name)
 	if err != nil {
 		return err
 	}

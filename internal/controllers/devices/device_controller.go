@@ -290,36 +290,23 @@ func (r *DeviceReconciler) stepPlanRuntime(
 	ownerRef := metav1.NewControllerRef(dev, devicesv1alpha1.SchemeGroupVersion.WithKind("Device"))
 
 	plan, err := planDeviceRuntime(planInput{
-		Definition:     def,
-		Defaults:       resolveDeviceDefaults(r.Config.Current(), r.RCKubeImage),
-		OwnerNamespace: dev.Namespace,
-		OwnerName:      dev.Name,
-		OwnerRef:       ownerRef,
+		Definition:        def,
+		Manager:           r.Config.Current(),
+		StaticRCKubeImage: r.RCKubeImage,
+		OwnerNamespace:    dev.Namespace,
+		OwnerRef:          ownerRef,
 		OwnerLabels: map[string]string{
 			labelDeviceName: dev.Name,
 		},
-		Image:              dev.Spec.Image,
-		RuntimeClassName:   dev.Spec.RuntimeClassName,
-		DriverOverride:     dev.Spec.DriverOverride,
-		Resources:          dev.Spec.Resources,
-		GPU:                dev.Spec.GPU,
-		ResourceClaims:     dev.Spec.ResourceClaims,
-		Storage:            dev.Spec.Storage,
-		HasExistingPVC:     dev.Status.StateVolumeClaimName != "",
-		Pod:                dev.Spec.Pod,
-		ServiceAccountName: dev.Spec.ServiceAccountName,
-		ImagePullSecrets:   dev.Spec.ImagePullSecrets,
-		Env:                dev.Spec.Env,
-		EnvFrom:            dev.Spec.EnvFrom,
-		Sidecars:           dev.Spec.Sidecars,
-		Endpoints:          dev.Spec.Endpoints,
+		Spec:           dev.Spec,
+		HasExistingPVC: dev.Status.StateVolumeClaimName != "",
 	})
 	if err != nil {
 		return err
 	}
 
-	dev.Status.Platform = plan.Platform
-	dev.Status.DriverKind = plan.DriverKind
+	dev.Status.Platform = def.Spec.Platform
+	dev.Status.DriverKind = plan.Driver.Kind()
 	dev.Status.Model = plan.Model
 	state.plan = plan
 

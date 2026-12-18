@@ -42,6 +42,8 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
+const reasonStorageTerminating = "StorageTerminating"
+
 type workspaceDeviceManifest struct {
 	Devices []workspaceDeviceEntry `json:"devices"`
 }

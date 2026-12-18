@@ -188,23 +188,25 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 	ownerRef := metav1.NewControllerRef(pool, devicesv1alpha1.SchemeGroupVersion.WithKind("DeviceWarmPool"))
 
 	plan, err := planDeviceRuntime(planInput{
-		Definition:     def,
-		Defaults:       resolveDeviceDefaults(r.Config.Current(), r.RCKubeImage),
-		OwnerNamespace: pool.Namespace,
-		OwnerName:      pool.Name,
-		OwnerRef:       ownerRef,
+		Definition:        def,
+		Manager:           r.Config.Current(),
+		StaticRCKubeImage: r.RCKubeImage,
+		OwnerNamespace:    pool.Namespace,
+		OwnerRef:          ownerRef,
 		OwnerLabels: map[string]string{
 			labelWarmPoolName: pool.Name,
 		},
-		Image:              pool.Spec.Image,
-		RuntimeClassName:   pool.Spec.RuntimeClassName,
-		DriverOverride:     pool.Spec.DriverOverride,
-		Resources:          pool.Spec.Resources,
-		GPU:                pool.Spec.GPU,
-		Storage:            pool.Spec.Storage,
-		Pod:                pool.Spec.Pod,
-		ServiceAccountName: pool.Spec.ServiceAccountName,
-		ImagePullSecrets:   pool.Spec.ImagePullSecrets,
+		Spec: devicesv1alpha1.DeviceSpec{
+			Image:              pool.Spec.Image,
+			RuntimeClassName:   pool.Spec.RuntimeClassName,
+			DriverOverride:     pool.Spec.DriverOverride,
+			Resources:          pool.Spec.Resources,
+			GPU:                pool.Spec.GPU,
+			Storage:            pool.Spec.Storage,
+			Pod:                pool.Spec.Pod,
+			ServiceAccountName: pool.Spec.ServiceAccountName,
+			ImagePullSecrets:   pool.Spec.ImagePullSecrets,
+		},
 	})
 	if err != nil {
 		return err

@@ -57,9 +57,11 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		def := sampleDeviceDefinition()
 		_, err := planDeviceRuntime(planInput{
 			Definition: def,
-			DriverOverride: &devicedef.DriverConfig{
-				Android: &devicedef.AndroidDriverConfig{
-					ADBPort: 5555,
+			Spec: devicesv1alpha1.DeviceSpec{
+				DriverOverride: &devicedef.DriverConfig{
+					Android: &devicedef.AndroidDriverConfig{
+						ADBPort: 5555,
+					},
 				},
 			},
 		})
@@ -76,12 +78,14 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		def := sampleDeviceDefinition()
 		_, err := planDeviceRuntime(planInput{
 			Definition: def,
-			Endpoints: []devicedef.EndpointSpec{
-				{
-					Name:      "dup-stream",
-					Protocol:  devicedef.EndpointProtocolStream,
-					Transport: devicedef.EndpointTransportWebSocket,
-					Port:      7380,
+			Spec: devicesv1alpha1.DeviceSpec{
+				Endpoints: []devicedef.EndpointSpec{
+					{
+						Name:      "dup-stream",
+						Protocol:  devicedef.EndpointProtocolStream,
+						Transport: devicedef.EndpointTransportWebSocket,
+						Port:      7380,
+					},
 				},
 			},
 		})
@@ -125,8 +129,10 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		_, err = planDeviceRuntime(planInput{
 			Definition:     def,
 			HasExistingPVC: true,
-			Storage: &devicesv1alpha1.DeviceStorageSpec{
-				VolumeMode: &blockMode,
+			Spec: devicesv1alpha1.DeviceSpec{
+				Storage: &devicesv1alpha1.DeviceStorageSpec{
+					VolumeMode: &blockMode,
+				},
 			},
 		})
 		require.Error(t, err)
@@ -190,23 +196,25 @@ func TestBuildDevicePod(t *testing.T) {
 		def := sampleDeviceDefinition()
 		plan, err := planDeviceRuntime(planInput{
 			Definition: def,
-			EnvFrom: []corev1.EnvFromSource{
-				{
-					SecretRef: &corev1.SecretEnvSource{
-						Name: "extra-env",
+			Spec: devicesv1alpha1.DeviceSpec{
+				EnvFrom: []corev1.EnvFromSource{
+					{
+						SecretRef: &corev1.SecretEnvSource{
+							Name: "extra-env",
+						},
 					},
 				},
-			},
-			Sidecars: []corev1.Container{
-				{
-					Name:  "sidecar",
-					Image: "registry.example.com/sidecar:v1",
+				Sidecars: []corev1.Container{
+					{
+						Name:  "sidecar",
+						Image: "registry.example.com/sidecar:v1",
+					},
 				},
-			},
-			Pod: &runtimedef.PodRequirements{
-				HostUsers: ptr.To(false),
-				NodeSelector: map[string]string{
-					"pool": "devices",
+				Pod: &runtimedef.PodRequirements{
+					HostUsers: ptr.To(false),
+					NodeSelector: map[string]string{
+						"pool": "devices",
+					},
 				},
 			},
 		})
@@ -273,8 +281,8 @@ func TestBuildDevicePod(t *testing.T) {
 
 		plan, err := planDeviceRuntime(planInput{
 			Definition: def,
-			Defaults: deviceDefaults{
-				GPUConfig: &managerconfig.GPUConfig{
+			Manager: managerconfig.NewStaticStore(managerconfig.ManagerConfig{
+				GPU: managerconfig.GPUConfig{
 					Mode: managerconfig.GPUModeDRA,
 					DRA: &managerconfig.GPUDRAConfig{
 						DeviceClassName:   "gpu.example.com",
@@ -282,10 +290,9 @@ func TestBuildDevicePod(t *testing.T) {
 						CoresCapacityKey:  "cores",
 					},
 				},
-				RCKubeImage: "registry.example.com/rc/rc-kube:latest",
-			},
+				Runtime: managerconfig.RuntimeConfig{RCKubeImage: "registry.example.com/rc/rc-kube:latest"},
+			}).Current(),
 			OwnerNamespace: testNamespace,
-			OwnerName:      deviceOwnerName,
 			OwnerRef: &metav1.OwnerReference{
 				APIVersion: devicesv1alpha1.SchemeGroupVersion.String(),
 				Kind:       "Device",
@@ -293,9 +300,11 @@ func TestBuildDevicePod(t *testing.T) {
 				UID:        "12345",
 				Controller: ptr.To(true),
 			},
-			ImagePullSecrets: []corev1.LocalObjectReference{
-				{Name: sharedPullSecret},
-				{Name: "device-override"},
+			Spec: devicesv1alpha1.DeviceSpec{
+				ImagePullSecrets: []corev1.LocalObjectReference{
+					{Name: sharedPullSecret},
+					{Name: "device-override"},
+				},
 			},
 		})
 		require.NoError(t, err)
@@ -348,7 +357,7 @@ func TestDeviceDefaults(t *testing.T) {
 
 	def := sampleDeviceDefinition()
 	def.Spec.Defaults = devicesv1alpha1.DeviceRuntimeDefaults{}
-	in := planInput{Definition: def, Defaults: resolveDeviceDefaults(nil, "example/static")}
+	in := planInput{Definition: def, StaticRCKubeImage: "example/static"}
 	plan, err := planDeviceRuntime(in)
 	require.NoError(t, err)
 	assert.Equal(t, "10Gi", plan.StorageSize.String())
@@ -358,7 +367,7 @@ func TestDeviceDefaults(t *testing.T) {
 
 	snapshot := new(managerconfig.Snapshot)
 	snapshot.Config.Runtime.RCKubeImage = "example/manager"
-	in.Defaults = resolveDeviceDefaults(snapshot, "example/static")
+	in.Manager = snapshot
 	def.Spec.Defaults.StorageSize = new(resource.MustParse("12Gi"))
 	def.Spec.Defaults.RuntimeClassName = new("sysbox-runc")
 	plan, err = planDeviceRuntime(in)
@@ -368,9 +377,9 @@ func TestDeviceDefaults(t *testing.T) {
 	assert.Equal(t, "sysbox-runc", *plan.RuntimeClassName)
 	assert.False(t, plan.RuntimeDef.SupportsVolumeMode(corev1.PersistentVolumeBlock))
 
-	in.Storage = &devicesv1alpha1.DeviceStorageSpec{Size: new(resource.MustParse("15Gi"))}
-	in.RuntimeClassName = new("")
-	in.Image = "example/custom"
+	in.Spec.Storage = &devicesv1alpha1.DeviceStorageSpec{Size: new(resource.MustParse("15Gi"))}
+	in.Spec.RuntimeClassName = new("")
+	in.Spec.Image = "example/custom"
 	plan, err = planDeviceRuntime(in)
 	require.NoError(t, err)
 	assert.Equal(t, "15Gi", plan.StorageSize.String())

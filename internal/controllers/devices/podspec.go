@@ -33,6 +33,22 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/podspec"
 )
 
+const (
+	deviceRuntimeContainerName = "device"
+	stateVolumeName            = "device-state"
+	stateVolumeMountPath       = "/var/lib/rc-device"
+	internalTokenVolumeName    = "internal-lifecycle-token"
+	internalTokenMountPath     = "/run/rc-internal"
+	internalTokenSecretKey     = "token"
+	accessTokenVolumeName      = "device-access-token"
+	accessTokenMountPath       = "/run/rc-access"
+	deviceTokenSecretKey       = "token"
+	rcKubeVolumeName           = "rc-kube-bin"
+	rcKubeMountPath            = "/var/lib/rc-kube/bin"
+	rcKubeBinSubPath           = "usr/local/bin"
+	defaultHardwarePort        = 44775
+)
+
 func buildDevicePVC(namespace, name string, plan *deviceRuntimePlan, labels map[string]string) *corev1.PersistentVolumeClaim {
 	return &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
@@ -135,7 +151,7 @@ func buildDevicePod(
 		},
 		corev1.EnvVar{
 			Name:  "RC_DEVICE_DRIVER",
-			Value: string(plan.DriverKind),
+			Value: string(plan.Driver.Kind()),
 		},
 		corev1.EnvVar{
 			Name:  "RC_DEVICE_INTERNAL_PORT",
@@ -188,22 +204,22 @@ func buildDevicePod(
 			podSpec.ImagePullSecrets(plan.ImagePullSecrets...)
 		}
 
-		if plan.PodReq != nil {
-			if plan.PodReq.HostUsers != nil {
-				podSpec.HostUsers(*plan.PodReq.HostUsers)
+		if req := plan.RuntimeDef.Pod; req != nil {
+			if req.HostUsers != nil {
+				podSpec.HostUsers(*req.HostUsers)
 			}
 
 			podSpec.Scheduling(func(s *podspec.Scheduling) {
-				if plan.PodReq.NodeSelector != nil {
-					s.NodeSelector(plan.PodReq.NodeSelector)
+				if req.NodeSelector != nil {
+					s.NodeSelector(req.NodeSelector)
 				}
 
-				if plan.PodReq.Affinity != nil {
-					s.Affinity(plan.PodReq.Affinity)
+				if req.Affinity != nil {
+					s.Affinity(req.Affinity)
 				}
 
-				if len(plan.PodReq.Tolerations) > 0 {
-					s.Tolerations(plan.PodReq.Tolerations...)
+				if len(req.Tolerations) > 0 {
+					s.Tolerations(req.Tolerations...)
 				}
 			})
 		}

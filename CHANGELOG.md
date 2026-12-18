@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.57.0](https://github.com/nekomeowww/rc/compare/v0.56.0...v0.57.0) (2026-12-18)
+
+
+### Features
+
+* **config:** resolve Workspace and Environment settings once per reconcile ([#527](https://github.com/nekomeowww/rc/issues/527)) ([a0023ce](https://github.com/nekomeowww/rc/commit/a0023ce53d23c6267f59af4ba9d30add4e26f2bd))
+* **rcctl,workspaces:** add runtime class and resource claim flags and support zero DRA GPU cores ([#524](https://github.com/nekomeowww/rc/issues/524)) ([981242c](https://github.com/nekomeowww/rc/commit/981242ca26712254756f9cfe8277cae76ef4aefb))
+
+
+### Bug Fixes
+
+* **devices:** wire DRA GPU templates, rc-kube injection, PVC recreate guard, x86sim CLI, and OTel metrics ([#519](https://github.com/nekomeowww/rc/issues/519)) ([60c6a73](https://github.com/nekomeowww/rc/commit/60c6a73935b19d562c9f0acb3397060b23945362))
+* **rc-kube:** treat missing activation.json as empty in enva ([#520](https://github.com/nekomeowww/rc/issues/520)) ([849a59f](https://github.com/nekomeowww/rc/commit/849a59f9a1a4a5f06b1a6e1b1813bb3c8c23471b))
+* **runtime:** format block-mode docker storage in rc-kube initContainer ([#521](https://github.com/nekomeowww/rc/issues/521)) ([2d97e2f](https://github.com/nekomeowww/rc/commit/2d97e2f430ed96791aff6c2a28b4e5e04e3291ff))
+* **workspaces:** auto-fallback default storage volumeMode to RuntimeDefinition capabilities ([#522](https://github.com/nekomeowww/rc/issues/522)) ([4ef14c5](https://github.com/nekomeowww/rc/commit/4ef14c5d53e4b97b336be3f17ac31ef491b17379))
+
 ## [0.56.0](https://github.com/nekomeowww/rc/compare/v0.55.0...v0.56.0) (2026-12-17)
 
 

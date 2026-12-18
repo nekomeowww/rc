@@ -460,19 +460,23 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		{
 			Name: "devices-device",
 			Setup: (&devicescontroller.DeviceReconciler{
-				Client:    mgr.GetClient(),
-				APIReader: mgr.GetAPIReader(),
-				Scheme:    mgr.GetScheme(),
-				Recorder:  mgr.GetEventRecorder("devices-device"),
+				Client:      mgr.GetClient(),
+				APIReader:   mgr.GetAPIReader(),
+				Scheme:      mgr.GetScheme(),
+				Recorder:    mgr.GetEventRecorder("devices-device"),
+				Config:      cfgRuntime.store,
+				RCKubeImage: mgrOpts.Runtime.RCKubeImage,
 			}).SetupWithManager,
 		},
 		{
 			Name: "devices-warmpool",
 			Setup: (&devicescontroller.DeviceWarmPoolReconciler{
-				Client:    mgr.GetClient(),
-				APIReader: mgr.GetAPIReader(),
-				Scheme:    mgr.GetScheme(),
-				Recorder:  mgr.GetEventRecorder("devices-warmpool"),
+				Client:      mgr.GetClient(),
+				APIReader:   mgr.GetAPIReader(),
+				Scheme:      mgr.GetScheme(),
+				Recorder:    mgr.GetEventRecorder("devices-warmpool"),
+				Config:      cfgRuntime.store,
+				RCKubeImage: mgrOpts.Runtime.RCKubeImage,
 			}).SetupWithManager,
 		},
 		{

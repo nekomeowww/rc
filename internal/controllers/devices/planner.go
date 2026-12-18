@@ -24,11 +24,14 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -57,12 +60,21 @@ const (
 	internalTokenVolumeName    = "internal-lifecycle-token"
 	internalTokenMountPath     = "/run/rc-internal"
 	internalTokenSecretKey     = "token"
+	accessTokenVolumeName      = "device-access-token"
+	accessTokenMountPath       = "/run/rc-access"
 	deviceTokenSecretKey       = "token"
+	rcKubeVolumeName           = "rc-kube-bin"
+	rcKubeMountPath            = "/var/lib/rc-kube/bin"
+	rcKubeBinSubPath           = "usr/local/bin"
+	deviceGPUClaimName         = "rc-gpu"
+	defaultHardwarePort        = 44775
 
 	reasonDefinitionNotFound    = "DefinitionNotFound"
 	reasonDriverMismatch        = "DriverMismatch"
 	reasonInvalidDriverConfig   = "InvalidDriverConfig"
 	reasonUnsupportedVolumeMode = "UnsupportedVolumeMode"
+	reasonDRAPlanInvalid        = "DRAPlanInvalid"
+	reasonStorageTerminating    = "StorageTerminating"
 
 	maxPortNameLength = 15
 	portNameHashBytes = 3
@@ -71,33 +83,42 @@ const (
 // deviceRuntimePlan is the resolved, immutable runtime specification for either
 // a Device or a DeviceWarmPool replica.
 type deviceRuntimePlan struct {
-	DefinitionName   string
-	Platform         devicesv1alpha1.DevicePlatform
-	Driver           devicedef.DriverConfig
-	DriverKind       devicedef.DriverKind
-	Model            string
-	Image            string
-	RuntimeClassName *string
-	RuntimeDef       runtimedef.Definition
-	PodReq           *runtimedef.PodRequirements
-	GPU              *devicesv1alpha1.DeviceGPU
-	PodPlan          resourceclaim.PodPlan
-	StorageSize      resource.Quantity
-	StorageClassName *string
-	VolumeMode       *corev1.PersistentVolumeMode
-	Assets           []devicedef.ImageAsset
-	Endpoints        []devicedef.EndpointSpec
-	Env              []corev1.EnvVar
-	EnvFrom          []corev1.EnvFromSource
-	Sidecars         []corev1.Container
-	ServiceAccount   string
-	ImagePullSecrets []corev1.LocalObjectReference
-	PoolKeyDigest    string
+	DefinitionName     string
+	Platform           devicesv1alpha1.DevicePlatform
+	Driver             devicedef.DriverConfig
+	DriverKind         devicedef.DriverKind
+	Model              string
+	Foldable           bool
+	Image              string
+	RCKubeImage        string
+	RuntimeClassName   *string
+	RuntimeDef         runtimedef.Definition
+	PodReq             *runtimedef.PodRequirements
+	GPU                *devicesv1alpha1.DeviceGPU
+	DesiredGPUTemplate *resourcev1.ResourceClaimTemplate
+	PodPlan            resourceclaim.PodPlan
+	StorageSize        resource.Quantity
+	StorageClassName   *string
+	VolumeMode         *corev1.PersistentVolumeMode
+	Assets             []devicedef.ImageAsset
+	Endpoints          []devicedef.EndpointSpec
+	Env                []corev1.EnvVar
+	EnvFrom            []corev1.EnvFromSource
+	Sidecars           []corev1.Container
+	ServiceAccount     string
+	ImagePullSecrets   []corev1.LocalObjectReference
+	PoolKeyDigest      string
 }
 
 type planInput struct {
 	Definition         *devicesv1alpha1.DeviceDefinition
 	RuntimeDef         runtimedef.Definition
+	GPUConfig          *managerconfig.GPUConfig
+	RCKubeImage        string
+	OwnerNamespace     string
+	OwnerName          string
+	OwnerRef           *metav1.OwnerReference
+	OwnerLabels        map[string]string
 	Image              string
 	RuntimeClassName   *string
 	DriverOverride     *devicedef.DriverConfig
@@ -230,9 +251,16 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 		userClaims = in.ResourceClaims
 	}
 
+	desiredGPUTemplate, synthesizedGPUClaim, extendedGPU, gpuErr := planDeviceGPU(gpu, in)
+	if gpuErr != nil {
+		return nil, gpuErr
+	}
+
 	podPlan, err := resourceclaim.PlanForPod(resourceclaim.PodPlanInput{
-		BaseResources: *baseRes,
-		UserClaims:    userClaims,
+		BaseResources:     *baseRes,
+		ExtendedResources: extendedGPU,
+		SynthesizedClaim:  synthesizedGPUClaim,
+		UserClaims:        userClaims,
 	})
 	if err != nil {
 		return nil, reconcilex.PermanentRejection(reasonInvalidDriverConfig, fmt.Sprintf("plan DRA resource claims: %v", err))
@@ -241,6 +269,8 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 	env := make([]corev1.EnvVar, 0, len(def.Spec.Defaults.Env)+len(in.Env))
 	env = append(env, def.Spec.Defaults.Env...)
 	env = append(env, in.Env...)
+
+	imagePullSecrets := mergeImagePullSecrets(def.Spec.Defaults.ImagePullSecrets, in.ImagePullSecrets)
 
 	poolDigest, err := digest.SHA256JSONHex(poolKeyPayload{
 		DefinitionName:   def.Name,
@@ -255,29 +285,155 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 	}
 
 	return &deviceRuntimePlan{
-		DefinitionName:   def.Name,
-		Platform:         def.Spec.Platform,
-		Driver:           mergedDriver,
-		DriverKind:       mergedDriver.Kind(),
-		Model:            def.Spec.Model,
-		Image:            image,
-		RuntimeClassName: runtimeClassName,
-		RuntimeDef:       resolvedDef,
-		PodReq:           resolvedDef.Pod,
-		GPU:              gpu.DeepCopy(),
-		PodPlan:          podPlan,
-		StorageSize:      storageSize,
-		StorageClassName: storageClassName,
-		VolumeMode:       volumeMode,
-		Assets:           def.Spec.Assets,
-		Endpoints:        endpoints,
-		Env:              env,
-		EnvFrom:          in.EnvFrom,
-		Sidecars:         in.Sidecars,
-		ServiceAccount:   in.ServiceAccountName,
-		ImagePullSecrets: in.ImagePullSecrets,
-		PoolKeyDigest:    poolDigest,
+		DefinitionName:     def.Name,
+		Platform:           def.Spec.Platform,
+		Driver:             mergedDriver,
+		DriverKind:         mergedDriver.Kind(),
+		Model:              def.Spec.Model,
+		Foldable:           def.Spec.FormFactor.Foldable,
+		Image:              image,
+		RCKubeImage:        in.RCKubeImage,
+		RuntimeClassName:   runtimeClassName,
+		RuntimeDef:         resolvedDef,
+		PodReq:             resolvedDef.Pod,
+		GPU:                gpu.DeepCopy(),
+		DesiredGPUTemplate: desiredGPUTemplate,
+		PodPlan:            podPlan,
+		StorageSize:        storageSize,
+		StorageClassName:   storageClassName,
+		VolumeMode:         volumeMode,
+		Assets:             def.Spec.Assets,
+		Endpoints:          endpoints,
+		Env:                env,
+		EnvFrom:            in.EnvFrom,
+		Sidecars:           in.Sidecars,
+		ServiceAccount:     in.ServiceAccountName,
+		ImagePullSecrets:   imagePullSecrets,
+		PoolKeyDigest:      poolDigest,
 	}, nil
+}
+
+func planDeviceGPU(
+	gpu *devicesv1alpha1.DeviceGPU,
+	in planInput,
+) (*resourcev1.ResourceClaimTemplate, *corev1.PodResourceClaim, corev1.ResourceList, error) {
+	if gpu == nil || gpu.Count == 0 || in.GPUConfig == nil {
+		return nil, nil, nil, nil
+	}
+
+	if in.GPUConfig.Mode == managerconfig.GPUModeDRA {
+		deviceClass := strings.TrimSpace(gpu.DeviceClassName)
+		if deviceClass == "" && in.GPUConfig.DRA != nil {
+			deviceClass = strings.TrimSpace(in.GPUConfig.DRA.DeviceClassName)
+		}
+
+		if deviceClass == "" {
+			return nil, nil, nil, reconcilex.PermanentRejection(
+				reasonDRAPlanInvalid,
+				"gpu.mode is DRA but neither spec.gpu.deviceClassName nor manager gpu.dra.deviceClassName is set",
+			)
+		}
+
+		if in.OwnerRef == nil || in.OwnerNamespace == "" || in.OwnerName == "" {
+			return nil, nil, nil, nil
+		}
+
+		var memKey, coresKey string
+		if in.GPUConfig.DRA != nil {
+			memKey = in.GPUConfig.DRA.MemoryCapacityKey
+			coresKey = in.GPUConfig.DRA.CoresCapacityKey
+		}
+
+		tmpl, err := resourceclaim.BuildGPUTemplate(resourceclaim.GPUTemplateSpec{
+			Namespace: in.OwnerNamespace,
+			OwnerName: in.OwnerName,
+			OwnerRef:  *in.OwnerRef,
+			Request: resourceclaim.GPURequest{
+				DeviceClassName:   deviceClass,
+				Count:             int64(gpu.Count),
+				Memory:            gpu.Memory,
+				MemoryCapacityKey: memKey,
+				Cores:             int64(gpu.Cores),
+				CoresCapacityKey:  coresKey,
+			},
+			Labels: in.OwnerLabels,
+		})
+		if err != nil {
+			return nil, nil, nil, reconcilex.PermanentRejection(reasonDRAPlanInvalid, err.Error())
+		}
+
+		synthesized := &corev1.PodResourceClaim{
+			Name:                      deviceGPUClaimName,
+			ResourceClaimTemplateName: ptr.To(tmpl.Name),
+		}
+
+		return tmpl, synthesized, nil, nil
+	}
+
+	extended := make(corev1.ResourceList)
+	countRes := corev1.ResourceName(in.GPUConfig.Resource)
+	if countRes == "" {
+		countRes = corev1.ResourceName(managerconfig.DefaultGPUResource)
+	}
+
+	extended[countRes] = *resource.NewQuantity(int64(gpu.Count), resource.DecimalSI)
+
+	if gpu.Memory != nil && !gpu.Memory.IsZero() {
+		memRes := corev1.ResourceName(in.GPUConfig.MemoryResource)
+		if memRes == "" {
+			memRes = corev1.ResourceName(managerconfig.DefaultGPUMemoryResource)
+		}
+
+		extended[memRes] = gpu.Memory.DeepCopy()
+	}
+
+	if gpu.Cores > 0 {
+		coresRes := corev1.ResourceName(in.GPUConfig.CoresResource)
+		if coresRes == "" {
+			coresRes = corev1.ResourceName(managerconfig.DefaultGPUCoresResource)
+		}
+
+		extended[coresRes] = *resource.NewQuantity(int64(gpu.Cores), resource.DecimalSI)
+	}
+
+	return nil, nil, extended, nil
+}
+
+func mergeImagePullSecrets(base, override []corev1.LocalObjectReference) []corev1.LocalObjectReference {
+	if len(base) == 0 && len(override) == 0 {
+		return nil
+	}
+
+	seen := make(map[string]struct{}, len(base)+len(override))
+	out := make([]corev1.LocalObjectReference, 0, len(base)+len(override))
+
+	for _, s := range base {
+		if s.Name == "" {
+			continue
+		}
+
+		if _, exists := seen[s.Name]; exists {
+			continue
+		}
+
+		seen[s.Name] = struct{}{}
+		out = append(out, s)
+	}
+
+	for _, s := range override {
+		if s.Name == "" {
+			continue
+		}
+
+		if _, exists := seen[s.Name]; exists {
+			continue
+		}
+
+		seen[s.Name] = struct{}{}
+		out = append(out, s)
+	}
+
+	return out
 }
 
 func mergeEndpoints(base, override []devicedef.EndpointSpec) []devicedef.EndpointSpec {

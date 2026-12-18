@@ -56,7 +56,7 @@ case "$1" in
     sleep 30 &
     wait $!
     ;;
-  shutdown|button|fold|unfold|rotate)
+  shutdown|ctl)
     exit 0
     ;;
   *)
@@ -262,20 +262,21 @@ fi
 		_, err = drv.SetOrientation(context.Background(), devicev1alpha1.Orientation_ORIENTATION_UNSPECIFIED)
 		require.ErrorIs(t, err, ErrInvalidArgument)
 
-		// Buttons.
+		// Buttons (including timed hold duration).
 		require.NoError(t, drv.PressButton(context.Background(), devicev1alpha1.HardwareButton_HARDWARE_BUTTON_VOLUME_UP, 0))
+		require.NoError(t, drv.PressButton(context.Background(), devicev1alpha1.HardwareButton_HARDWARE_BUTTON_SIDE, time.Second))
 		require.ErrorIs(t, drv.PressButton(context.Background(), devicev1alpha1.HardwareButton_HARDWARE_BUTTON_UNSPECIFIED, 0), ErrInvalidArgument)
 		require.ErrorIs(t, drv.PressButton(context.Background(), devicev1alpha1.HardwareButton_HARDWARE_BUTTON_SIDE, -time.Second), ErrInvalidArgument)
-		require.ErrorIs(t, drv.PressButton(context.Background(), devicev1alpha1.HardwareButton_HARDWARE_BUTTON_SIDE, time.Second), ErrUnimplemented)
 
 		logBytes, err := os.ReadFile(logPath)
 		require.NoError(t, err)
 
 		logText := string(logBytes)
-		assert.Contains(t, logText, "fold")
-		assert.Contains(t, logText, "unfold")
-		assert.Contains(t, logText, "rotate landscape-right")
-		assert.Contains(t, logText, "button volup")
+		assert.Contains(t, logText, "ctl simtouch raw hinge 0 300")
+		assert.Contains(t, logText, "ctl simtouch raw hinge 180 300")
+		assert.Contains(t, logText, "ctl simtouch orientation landscapeRight")
+		assert.Contains(t, logText, "ctl simtouch button volup")
+		assert.Contains(t, logText, "ctl simtouch button side 1000")
 	})
 
 	t.Run("isolates HardwareInfo slice copies and handles non-foldable config", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
@@ -322,7 +323,7 @@ exit 1
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), bin)
 		assert.LessOrEqual(t, len(err.Error()), maxCLIOutputBytes+256)
-		assert.Contains(t, err.Error(), "x86sim button failed")
+		assert.Contains(t, err.Error(), "x86sim ctl failed")
 	})
 
 	t.Run("handles concurrent reads and hardware operations without data races", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)

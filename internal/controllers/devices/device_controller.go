@@ -23,6 +23,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -40,6 +41,7 @@ import (
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
 	"github.com/nekomeowww/rc/internal/deviceclient"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -110,6 +112,8 @@ type DeviceReconciler struct {
 	Scheme          *runtime.Scheme
 	Recorder        events.EventRecorder
 	LifecycleClient LifecycleClient
+	Config          *managerconfig.Store
+	RCKubeImage     string
 	Clock           clock.PassiveClock
 
 	runnerOnce sync.Once
@@ -124,6 +128,7 @@ type DeviceReconciler struct {
 // +kubebuilder:rbac:groups=devices.rc.ayaka.io,resources=devicewarmpools,verbs=get;list;watch
 // +kubebuilder:rbac:groups=configs.rc.ayaka.io,resources=runtimedefinitions,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods;persistentvolumeclaims;services;secrets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=resource.k8s.io,resources=resourceclaimtemplates,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile drives a Device toward its desired state.
@@ -148,6 +153,7 @@ func (r *DeviceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
+		Owns(&resourcev1.ResourceClaimTemplate{}).
 		Watches(
 			&devicesv1alpha1.DeviceDefinition{},
 			handler.EnqueueRequestsFromMapFunc(
@@ -283,9 +289,32 @@ func (r *DeviceReconciler) stepPlanRuntime(
 	state := deviceStateFromContext(ctx)
 	def := state.definition
 
+	var gpuCfg *managerconfig.GPUConfig
+
+	rcKubeImage := r.RCKubeImage
+
+	if r.Config != nil {
+		if snap := r.Config.Current(); snap != nil {
+			gpuCfg = &snap.Config.GPU
+			if snap.Config.Runtime.RCKubeImage != "" {
+				rcKubeImage = snap.Config.Runtime.RCKubeImage
+			}
+		}
+	}
+
+	ownerRef := metav1.NewControllerRef(dev, devicesv1alpha1.SchemeGroupVersion.WithKind("Device"))
+
 	plan, err := planDeviceRuntime(planInput{
-		Definition:         def,
-		RuntimeDef:         runtimedef.ResolveDefault(ptr.Deref(dev.Spec.RuntimeClassName, ptr.Deref(def.Spec.Defaults.RuntimeClassName, ""))),
+		Definition:     def,
+		RuntimeDef:     runtimedef.ResolveDefault(ptr.Deref(dev.Spec.RuntimeClassName, ptr.Deref(def.Spec.Defaults.RuntimeClassName, ""))),
+		GPUConfig:      gpuCfg,
+		RCKubeImage:    rcKubeImage,
+		OwnerNamespace: dev.Namespace,
+		OwnerName:      dev.Name,
+		OwnerRef:       ownerRef,
+		OwnerLabels: map[string]string{
+			labelDeviceName: dev.Name,
+		},
 		Image:              dev.Spec.Image,
 		RuntimeClassName:   dev.Spec.RuntimeClassName,
 		DriverOverride:     dev.Spec.DriverOverride,
@@ -446,9 +475,20 @@ func (r *DeviceReconciler) stepReconcileLifecycle(
 	if !conditions.IsPodReady(pod) {
 		dev.Status.Phase = devicesv1alpha1.DevicePhaseProvisioning
 		dev.Status.SuspendedAt = nil
-		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "PodNotReady", "Waiting for Device Pod to become Ready")
-		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "PodNotReady", "Waiting for Device Pod endpoints")
-		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "PodNotReady", "Waiting for Device Pod to become Ready")
+
+		reason := "PodNotReady"
+		message := "Waiting for Device Pod to become Ready"
+
+		if unschedMsg, unsched := conditions.PodUnschedulable(pod); unsched {
+			reason = corev1.PodReasonUnschedulable
+			if unschedMsg != "" {
+				message = unschedMsg
+			}
+		}
+
+		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, reason, message)
+		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, reason, "Waiting for Device Pod endpoints")
+		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, reason, message)
 
 		return reconcilex.Done()
 	}

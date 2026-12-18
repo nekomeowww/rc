@@ -236,7 +236,7 @@ func TestBuildDevicePod(t *testing.T) {
 		assert.Equal(t, deviceRuntimeContainerName, main.Name)
 		require.Len(t, main.Ports, 4)
 		assert.Equal(t, int32(deviceclient.DefaultInternalLifecyclePort), main.Ports[0].ContainerPort)
-		assert.Equal(t, int32(deviceclient.DefaultHardwarePort), main.Ports[1].ContainerPort)
+		assert.Equal(t, int32(defaultHardwarePort), main.Ports[1].ContainerPort)
 		require.Len(t, main.EnvFrom, 1)
 		assert.Equal(t, "extra-env", main.EnvFrom[0].SecretRef.Name)
 		require.NotNil(t, main.SecurityContext)

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -152,6 +153,7 @@ func (r *DeviceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
+		Owns(&resourcev1.ResourceClaimTemplate{}).
 		Watches(
 			&devicesv1alpha1.DeviceDefinition{},
 			handler.EnqueueRequestsFromMapFunc(
@@ -475,17 +477,12 @@ func (r *DeviceReconciler) stepReconcileLifecycle(
 		dev.Status.SuspendedAt = nil
 
 		reason := "PodNotReady"
-
 		message := "Waiting for Device Pod to become Ready"
-		for _, cond := range pod.Status.Conditions {
-			if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse && cond.Message != "" {
-				if cond.Reason != "" {
-					reason = cond.Reason
-				}
 
-				message = cond.Message
-
-				break
+		if unschedMsg, unsched := conditions.PodUnschedulable(pod); unsched {
+			reason = corev1.PodReasonUnschedulable
+			if unschedMsg != "" {
+				message = unschedMsg
 			}
 		}
 

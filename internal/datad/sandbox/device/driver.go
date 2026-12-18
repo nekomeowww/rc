@@ -317,7 +317,12 @@ func (d *X86SimDriver) SetFoldState(ctx context.Context, posture devicev1alpha1.
 		}
 	}
 
-	err := d.runCLI(ctx, "ctl", "simtouch", "raw", fmt.Sprintf("hinge %d 300", targetAngle))
+	// NOTICE: x86sim 0.13.1 X86SimHinge.framework accepts continuous hinge angles via
+	// `x86sim ctl simtouch raw "hinge <degrees> <duration_ms>"`. 300ms matches the
+	// standard fold/unfold animation duration so SpringBoard completes display relayout.
+	const defaultHingeAnimationMillis = 300
+
+	err := d.runCLI(ctx, "ctl", "simtouch", "raw", fmt.Sprintf("hinge %d %d", targetAngle, defaultHingeAnimationMillis))
 	if err != nil {
 		return nil, err
 	}
@@ -652,16 +657,27 @@ func buttonToCLIArg(button devicev1alpha1.HardwareButton) (string, bool) {
 	}
 }
 
+// x86simOrientation is the closed set of orientation names accepted by
+// x86sim 0.13.1 `x86sim ctl simtouch orientation <name>`.
+type x86simOrientation string
+
+const (
+	x86simOrientationPortrait           x86simOrientation = "portrait"
+	x86simOrientationLandscapeLeft      x86simOrientation = "landscapeLeft"
+	x86simOrientationLandscapeRight     x86simOrientation = "landscapeRight"
+	x86simOrientationPortraitUpsideDown x86simOrientation = "portraitUpsideDown"
+)
+
 func orientationToCLIArg(orientation devicev1alpha1.Orientation) (string, bool) {
 	switch orientation {
 	case devicev1alpha1.Orientation_ORIENTATION_PORTRAIT:
-		return "portrait", true
+		return string(x86simOrientationPortrait), true
 	case devicev1alpha1.Orientation_ORIENTATION_LANDSCAPE_LEFT:
-		return "landscapeLeft", true
+		return string(x86simOrientationLandscapeLeft), true
 	case devicev1alpha1.Orientation_ORIENTATION_LANDSCAPE_RIGHT:
-		return "landscapeRight", true
+		return string(x86simOrientationLandscapeRight), true
 	case devicev1alpha1.Orientation_ORIENTATION_PORTRAIT_UPSIDE_DOWN:
-		return "portraitUpsideDown", true
+		return string(x86simOrientationPortraitUpsideDown), true
 	case devicev1alpha1.Orientation_ORIENTATION_UNSPECIFIED:
 		return "", false
 	default:

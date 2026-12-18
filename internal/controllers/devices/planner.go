@@ -67,6 +67,7 @@ const (
 	rcKubeMountPath            = "/var/lib/rc-kube/bin"
 	rcKubeBinSubPath           = "usr/local/bin"
 	deviceGPUClaimName         = "rc-gpu"
+	defaultHardwarePort        = 44775
 
 	reasonDefinitionNotFound    = "DefinitionNotFound"
 	reasonDriverMismatch        = "DriverMismatch"

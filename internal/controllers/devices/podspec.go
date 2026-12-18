@@ -114,7 +114,7 @@ func buildDevicePod(
 		},
 		corev1.ContainerPort{
 			Name:          "rc-hardware",
-			ContainerPort: deviceclient.DefaultHardwarePort,
+			ContainerPort: defaultHardwarePort,
 			Protocol:      corev1.ProtocolTCP,
 		},
 	)
@@ -218,7 +218,7 @@ func buildDevicePod(
 					"--internal-token-file",
 					internalTokenMountPath + "/" + internalTokenSecretKey,
 					"--hardware-listen",
-					fmt.Sprintf(":%d", deviceclient.DefaultHardwarePort),
+					fmt.Sprintf(":%d", defaultHardwarePort),
 					"--model",
 					plan.Model,
 				}

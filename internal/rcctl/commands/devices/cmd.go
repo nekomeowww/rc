@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
@@ -339,26 +341,22 @@ func deviceDetailFields(dev *devicesv1alpha1.Device) []output.Field {
 		},
 	}
 
-	for _, cond := range dev.Status.Conditions {
-		if cond.Type == devicesv1alpha1.DeviceConditionReady {
-			val := string(cond.Status)
-			if cond.Reason != "" {
-				val += " (" + cond.Reason + ")"
-			}
+	if cond := apimeta.FindStatusCondition(dev.Status.Conditions, devicesv1alpha1.DeviceConditionReady); cond != nil {
+		val := string(cond.Status)
+		if cond.Reason != "" {
+			val += " (" + cond.Reason + ")"
+		}
 
+		fields = append(fields, output.Field{
+			Name:  "Ready",
+			Value: val,
+		})
+
+		if cond.Status != metav1.ConditionTrue && cond.Message != "" {
 			fields = append(fields, output.Field{
-				Name:  "Ready",
-				Value: val,
+				Name:  "Message",
+				Value: cond.Message,
 			})
-
-			if cond.Status != "True" && cond.Message != "" {
-				fields = append(fields, output.Field{
-					Name:  "Message",
-					Value: cond.Message,
-				})
-			}
-
-			break
 		}
 	}
 

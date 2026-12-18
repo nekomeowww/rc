@@ -38,10 +38,6 @@ const (
 	// Device.status.endpoints or exposed via the Workspace-facing Service.
 	DefaultInternalLifecyclePort = 44774
 
-	// DefaultHardwarePort is the DeviceHardwareService gRPC port served by
-	// rc-kube inside Device Pods.
-	DefaultHardwarePort = 44775
-
 	defaultClientTimeout = 10 * time.Second
 )
 

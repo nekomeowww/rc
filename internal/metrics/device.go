@@ -59,24 +59,43 @@ const (
 	AttrDeviceWarmPoolOutcome = attribute.Key("rc.device.warmpool.outcome")
 )
 
+// DeviceStartKind classifies how a Device transition to Running was initiated.
+type DeviceStartKind string
+
+// DeviceOutcome records whether a Device lifecycle operation succeeded or failed.
+type DeviceOutcome string
+
+// DeviceWarmPoolState classifies a DeviceWarmPool replica count gauge series.
+type DeviceWarmPoolState string
+
+// DeviceWarmPoolOutcome records the outcome of a DeviceWarmPool claim attempt.
+type DeviceWarmPoolOutcome string
+
+// DeviceSuspendTrigger identifies what initiated a Device suspension.
+type DeviceSuspendTrigger string
+
 // Low-cardinality attribute values for Device telemetry.
 const (
-	DeviceStartKindCold      = "cold"
-	DeviceStartKindWarmClaim = "warm_claim"
-	DeviceStartKindWake      = "wake"
-	DeviceStartKindResume    = "resume"
+	DeviceStartKindCold      DeviceStartKind = "cold"
+	DeviceStartKindWarmClaim DeviceStartKind = "warm_claim"
+	DeviceStartKindWake      DeviceStartKind = "wake"
+	DeviceStartKindResume    DeviceStartKind = "resume"
 
-	DeviceOutcomeSuccess = "success"
-	DeviceOutcomeFailure = "failure"
+	DeviceOutcomeSuccess DeviceOutcome = "success"
+	DeviceOutcomeFailure DeviceOutcome = "failure"
 
-	DeviceWarmPoolStateDesired = "desired"
-	DeviceWarmPoolStateTotal   = "total"
-	DeviceWarmPoolStateReady   = "ready"
+	DeviceWarmPoolStateDesired DeviceWarmPoolState = "desired"
+	DeviceWarmPoolStateTotal   DeviceWarmPoolState = "total"
+	DeviceWarmPoolStateReady   DeviceWarmPoolState = "ready"
 
-	DeviceWarmPoolOutcomeHit    = "hit"
-	DeviceWarmPoolOutcomeMiss   = "miss"
-	DeviceWarmPoolOutcomeBypass = "bypass"
-	DeviceWarmPoolOutcomeError  = "error"
+	DeviceWarmPoolOutcomeHit    DeviceWarmPoolOutcome = "hit"
+	DeviceWarmPoolOutcomeMiss   DeviceWarmPoolOutcome = "miss"
+	DeviceWarmPoolOutcomeBypass DeviceWarmPoolOutcome = "bypass"
+	DeviceWarmPoolOutcomeError  DeviceWarmPoolOutcome = "error"
+
+	DeviceSuspendTriggerManual         DeviceSuspendTrigger = "manual"
+	DeviceSuspendTriggerIdle           DeviceSuspendTrigger = "idle"
+	DeviceSuspendTriggerMaxRunDuration DeviceSuspendTrigger = "max_run_duration"
 )
 
 var (
@@ -338,95 +357,8 @@ func (m *DeviceMetrics) RegisterDeviceObserver(
 				return err
 			}
 
-			type deviceKey struct {
-				phase    string
-				platform string
-				driver   string
-			}
-
-			type deviceAgg struct {
-				count        int64
-				cpuLimit     float64
-				cpuRequest   float64
-				memoryLimit  int64
-				memoryReq    int64
-				storageLimit int64
-			}
-
-			devAggs := make(map[deviceKey]*deviceAgg)
-			for _, d := range devices {
-				k := deviceKey{
-					phase:    normalizeDeviceAttr(d.Phase),
-					platform: normalizeDeviceAttr(d.Platform),
-					driver:   normalizeDeviceAttr(d.Driver),
-				}
-
-				agg, ok := devAggs[k]
-				if !ok {
-					agg = &deviceAgg{}
-					devAggs[k] = agg
-				}
-
-				agg.count++
-				agg.cpuLimit += d.CPULimit
-				agg.cpuRequest += d.CPURequest
-				agg.memoryLimit += d.MemoryLimit
-				agg.memoryReq += d.MemoryReq
-				agg.storageLimit += d.StorageLimit
-			}
-
-			for k, agg := range devAggs {
-				attrs := metric.WithAttributes(
-					AttrDevicePhase.String(k.phase),
-					AttrDevicePlatform.String(k.platform),
-					AttrDeviceDriver.String(k.driver),
-				)
-				observer.ObserveInt64(m.count, agg.count, attrs)
-				observer.ObserveFloat64(m.cpuLimit, agg.cpuLimit, attrs)
-				observer.ObserveFloat64(m.cpuRequest, agg.cpuRequest, attrs)
-				observer.ObserveInt64(m.memoryLimit, agg.memoryLimit, attrs)
-				observer.ObserveInt64(m.memoryRequest, agg.memoryReq, attrs)
-				observer.ObserveInt64(m.storageLimit, agg.storageLimit, attrs)
-			}
-
-			type poolKey struct {
-				platform string
-				driver   string
-			}
-
-			type poolAgg struct {
-				desired int64
-				total   int64
-				ready   int64
-			}
-
-			poolAggs := make(map[poolKey]*poolAgg)
-			for _, p := range pools {
-				k := poolKey{
-					platform: normalizeDeviceAttr(p.Platform),
-					driver:   normalizeDeviceAttr(p.Driver),
-				}
-
-				agg, ok := poolAggs[k]
-				if !ok {
-					agg = &poolAgg{}
-					poolAggs[k] = agg
-				}
-
-				agg.desired += p.Desired
-				agg.total += p.Total
-				agg.ready += p.Ready
-			}
-
-			for k, agg := range poolAggs {
-				base := []attribute.KeyValue{
-					AttrDevicePlatform.String(k.platform),
-					AttrDeviceDriver.String(k.driver),
-				}
-				observer.ObserveInt64(m.warmPoolReplicas, agg.desired, metric.WithAttributes(append(base, AttrDeviceWarmPoolState.String(DeviceWarmPoolStateDesired))...))
-				observer.ObserveInt64(m.warmPoolReplicas, agg.total, metric.WithAttributes(append(base, AttrDeviceWarmPoolState.String(DeviceWarmPoolStateTotal))...))
-				observer.ObserveInt64(m.warmPoolReplicas, agg.ready, metric.WithAttributes(append(base, AttrDeviceWarmPoolState.String(DeviceWarmPoolStateReady))...))
-			}
+			m.observeDeviceSnapshots(observer, devices)
+			m.observeWarmPoolSnapshots(observer, pools)
 
 			return nil
 		},
@@ -487,15 +419,15 @@ func (m *DeviceMetrics) RegisterRuntimeTelemetryObserver(
 }
 
 // RecordStart records a Device start, wake, warm-claim, or resume attempt.
-func (m *DeviceMetrics) RecordStart(ctx context.Context, kind, driver, outcome, errType string, duration time.Duration) {
+func (m *DeviceMetrics) RecordStart(ctx context.Context, kind DeviceStartKind, driver string, outcome DeviceOutcome, errType string, duration time.Duration) {
 	if m == nil {
 		return
 	}
 
 	attrs := []attribute.KeyValue{
-		AttrDeviceStartKind.String(normalizeDeviceAttr(kind)),
+		AttrDeviceStartKind.String(normalizeDeviceAttr(string(kind))),
 		AttrDeviceDriver.String(normalizeDeviceAttr(driver)),
-		AttrDeviceOutcome.String(normalizeDeviceAttr(outcome)),
+		AttrDeviceOutcome.String(normalizeDeviceAttr(string(outcome))),
 	}
 	if errType != "" {
 		attrs = append(attrs, AttrErrorType.String(errType))
@@ -507,39 +439,133 @@ func (m *DeviceMetrics) RecordStart(ctx context.Context, kind, driver, outcome, 
 }
 
 // RecordPause records a Device pause/freeze duration.
-func (m *DeviceMetrics) RecordPause(ctx context.Context, driver, outcome string, duration time.Duration) {
+func (m *DeviceMetrics) RecordPause(ctx context.Context, driver string, outcome DeviceOutcome, duration time.Duration) {
 	if m == nil {
 		return
 	}
 
 	m.pauseDuration.Record(ctx, duration.Seconds(), metric.WithAttributes(
 		AttrDeviceDriver.String(normalizeDeviceAttr(driver)),
-		AttrDeviceOutcome.String(normalizeDeviceAttr(outcome)),
+		AttrDeviceOutcome.String(normalizeDeviceAttr(string(outcome))),
 	))
 }
 
 // RecordSuspend records a Device suspend duration.
-func (m *DeviceMetrics) RecordSuspend(ctx context.Context, trigger, driver string, duration time.Duration) {
+func (m *DeviceMetrics) RecordSuspend(ctx context.Context, trigger DeviceSuspendTrigger, driver string, duration time.Duration) {
 	if m == nil {
 		return
 	}
 
 	m.suspendDuration.Record(ctx, duration.Seconds(), metric.WithAttributes(
-		AttrDeviceSuspendTrigger.String(normalizeDeviceAttr(trigger)),
+		AttrDeviceSuspendTrigger.String(normalizeDeviceAttr(string(trigger))),
 		AttrDeviceDriver.String(normalizeDeviceAttr(driver)),
 	))
 }
 
 // RecordWarmPoolClaim records a DeviceWarmPool claim outcome.
-func (m *DeviceMetrics) RecordWarmPoolClaim(ctx context.Context, driver, outcome string) {
+func (m *DeviceMetrics) RecordWarmPoolClaim(ctx context.Context, driver string, outcome DeviceWarmPoolOutcome) {
 	if m == nil {
 		return
 	}
 
 	m.warmPoolClaims.Add(ctx, 1, metric.WithAttributes(
 		AttrDeviceDriver.String(normalizeDeviceAttr(driver)),
-		AttrDeviceWarmPoolOutcome.String(normalizeDeviceAttr(outcome)),
+		AttrDeviceWarmPoolOutcome.String(normalizeDeviceAttr(string(outcome))),
 	))
+}
+
+func (m *DeviceMetrics) observeDeviceSnapshots(observer metric.Observer, devices []DeviceSnapshot) {
+	type deviceKey struct {
+		phase    string
+		platform string
+		driver   string
+	}
+
+	type deviceAgg struct {
+		count        int64
+		cpuLimit     float64
+		cpuRequest   float64
+		memoryLimit  int64
+		memoryReq    int64
+		storageLimit int64
+	}
+
+	devAggs := make(map[deviceKey]*deviceAgg)
+	for _, snap := range devices {
+		key := deviceKey{
+			phase:    normalizeDeviceAttr(snap.Phase),
+			platform: normalizeDeviceAttr(snap.Platform),
+			driver:   normalizeDeviceAttr(snap.Driver),
+		}
+
+		agg, ok := devAggs[key]
+		if !ok {
+			agg = &deviceAgg{}
+			devAggs[key] = agg
+		}
+
+		agg.count++
+		agg.cpuLimit += snap.CPULimit
+		agg.cpuRequest += snap.CPURequest
+		agg.memoryLimit += snap.MemoryLimit
+		agg.memoryReq += snap.MemoryReq
+		agg.storageLimit += snap.StorageLimit
+	}
+
+	for key, agg := range devAggs {
+		attrs := metric.WithAttributes(
+			AttrDevicePhase.String(key.phase),
+			AttrDevicePlatform.String(key.platform),
+			AttrDeviceDriver.String(key.driver),
+		)
+		observer.ObserveInt64(m.count, agg.count, attrs)
+		observer.ObserveFloat64(m.cpuLimit, agg.cpuLimit, attrs)
+		observer.ObserveFloat64(m.cpuRequest, agg.cpuRequest, attrs)
+		observer.ObserveInt64(m.memoryLimit, agg.memoryLimit, attrs)
+		observer.ObserveInt64(m.memoryRequest, agg.memoryReq, attrs)
+		observer.ObserveInt64(m.storageLimit, agg.storageLimit, attrs)
+	}
+}
+
+func (m *DeviceMetrics) observeWarmPoolSnapshots(observer metric.Observer, pools []DeviceWarmPoolSnapshot) {
+	type poolKey struct {
+		platform string
+		driver   string
+	}
+
+	type poolAgg struct {
+		desired int64
+		total   int64
+		ready   int64
+	}
+
+	poolAggs := make(map[poolKey]*poolAgg)
+	for _, snap := range pools {
+		key := poolKey{
+			platform: normalizeDeviceAttr(snap.Platform),
+			driver:   normalizeDeviceAttr(snap.Driver),
+		}
+
+		agg, ok := poolAggs[key]
+		if !ok {
+			agg = &poolAgg{}
+			poolAggs[key] = agg
+		}
+
+		agg.desired += snap.Desired
+		agg.total += snap.Total
+		agg.ready += snap.Ready
+	}
+
+	for key, agg := range poolAggs {
+		base := []attribute.KeyValue{
+			AttrDevicePlatform.String(key.platform),
+			AttrDeviceDriver.String(key.driver),
+		}
+		observer.ObserveInt64(m.warmPoolReplicas, agg.desired, metric.WithAttributes(append(base, AttrDeviceWarmPoolState.String(string(DeviceWarmPoolStateDesired)))...))
+		observer.ObserveInt64(m.warmPoolReplicas, agg.total, metric.WithAttributes(append(base, AttrDeviceWarmPoolState.String(string(DeviceWarmPoolStateTotal)))...))
+		observer.ObserveInt64(m.warmPoolReplicas, agg.ready, metric.WithAttributes(append(base, AttrDeviceWarmPoolState.String(string(DeviceWarmPoolStateReady)))...))
+	}
 }
 
 func normalizeDeviceAttr(v string) string {

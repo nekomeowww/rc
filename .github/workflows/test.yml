@@ -68,8 +68,8 @@ jobs:
 
       - name: Verify generated configuration resolvers
         run: |
-          go generate ./internal/managerconfig
-          git diff --exit-code -- internal/managerconfig/zz_generated.cfval.go
+          go generate ./internal/managerconfig ./cmd/rc-manager
+          git diff --exit-code -- internal/managerconfig/zz_generated.cfval.go cmd/rc-manager/zz_generated.cfval.go
 
       - name: Test
         run: make test

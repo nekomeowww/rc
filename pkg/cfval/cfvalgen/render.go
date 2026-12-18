@@ -23,10 +23,11 @@ import (
 	"path"
 
 	"github.com/dave/jennifer/jen"
+	"github.com/samber/mo"
 )
 
 // Keep literals in schema order. jen.Dict sorts keys alphabetically.
-func (s section) render(file *jen.File) error {
+func (s section) render(file *jen.File, cloneOnly bool) error {
 	var declarations, selectors, values []jen.Code
 
 	copies := []jen.Code{jen.Id("out").Op(":=").Id("in")}
@@ -38,7 +39,7 @@ func (s section) render(file *jen.File) error {
 
 		descriptor := jen.Qual(runtimePath+"/cfv", "Field").Types(jen.Id(s.name), typ)
 		declarations = append(declarations, jen.Id(f.name).Add(descriptor))
-		selectors = append(selectors, jen.Id(f.name).Op(":").Add(f.selector(s.name, typ)))
+		selectors = append(selectors, jen.Id(f.name).Op(":").Add(f.selector(jen.Id(s.name), typ)))
 		clone := f.policy.clone.expression(typ)
 		values = append(values, jen.Id(f.name).Op(":").Add(f.resolve(clone)))
 		if stmt := f.copyStatement(clone); stmt != nil {
@@ -47,24 +48,27 @@ func (s section) render(file *jen.File) error {
 	}
 
 	copies = append(copies, jen.Line().Return(jen.Id("out")))
-	literal := jen.Options{Open: "{", Close: "}", Separator: ",", Multi: true}
-	file.Line().Var().Id("fields"+s.name).Op("=").Struct(declarations...).Custom(literal, selectors...)
-	layers := jen.Id("layers").Qual(runtimePath, "Resolver").Types(jen.Id("S"), jen.Id(s.name))
-	file.Line().Func().Id("resolve"+s.name).Types(jen.Id("S").Any()).Params(layers).Id(s.name).Block(
-		jen.Id("fields").Op(":=").Op("&").Id("fields"+s.name),
-		jen.Return(jen.Id(s.name).Custom(literal, values...)),
-	)
+	if !cloneOnly {
+		literal := jen.Options{Open: "{", Close: "}", Separator: ",", Multi: true}
+		file.Line().Var().Id("fields"+s.name).Op("=").Struct(declarations...).Custom(literal, selectors...)
+		layers := jen.Id("layers").Qual(runtimePath, "Resolver").Types(jen.Id("S"), jen.Id(s.name))
+		file.Line().Func().Id("resolve"+s.name).Types(jen.Id("S").Any()).Params(layers).Id(s.name).Block(
+			jen.Id("fields").Op(":=").Op("&").Id("fields"+s.name),
+			jen.Return(jen.Id(s.name).Custom(literal, values...)),
+		)
+	}
+
 	file.Line().Func().Id("clone" + s.name).Params(jen.Id("in").Id(s.name)).Id(s.name).Block(copies...)
 
 	return nil
 }
 
-func (f field) selector(parent string, typ jen.Code) jen.Code {
+func (f field) selector(parent, typ jen.Code) jen.Code {
 	if f.optional {
 		typ = jen.Op("*").Add(typ)
 	}
 
-	getter := jen.Func().Params(jen.Id("c").Id(parent)).Add(typ).
+	getter := jen.Func().Params(jen.Id("c").Add(parent)).Add(typ).
 		Custom(jen.Options{Open: "{", Close: "}"}, jen.Return(jen.Id("c").Dot(f.name)))
 
 	return jen.Qual(runtimePath+"/cfvalutils", f.policy.reader).Call(jen.Lit(f.key), getter)
@@ -130,51 +134,41 @@ func (c copyStrategy) expression(typ jen.Code) jen.Code {
 	}
 }
 
-// Qual registers imports during rendering, including nested type arguments.
 func typeExpr(file *jen.File, typ types.Type) (jen.Code, error) {
-	switch value := typ.(type) {
-	case *types.Basic:
-		return jen.Id(value.Name()), nil
-	case *types.Named:
-		return namedExpr(file, value.Obj(), value.TypeArgs())
-	case *types.Alias:
-		return namedExpr(file, value.Obj(), value.TypeArgs())
-	case *types.Map:
-		key, err := typeExpr(file, value.Key())
-		if err != nil {
-			return nil, err
-		}
-
-		elem, err := typeExpr(file, value.Elem())
-		if err != nil {
-			return nil, err
-		}
-
-		return jen.Map(key).Add(elem), nil
-	case *types.Slice:
-		elem, err := typeExpr(file, value.Elem())
-		if err != nil {
-			return nil, err
-		}
-
-		return jen.Index().Add(elem), nil
-	case *types.Pointer:
-		elem, err := typeExpr(file, value.Elem())
-		if err != nil {
-			return nil, err
-		}
-
-		return jen.Op("*").Add(elem), nil
-	case *types.Array:
-		elem, err := typeExpr(file, value.Elem())
-		if err != nil {
-			return nil, err
-		}
-
-		return jen.Index(jen.Lit(int(value.Len()))).Add(elem), nil
+	code, err := renderType(file, typ).Get()
+	if err != nil {
+		return nil, fmt.Errorf("render type %s: %w", typ, err)
 	}
 
-	return nil, fmt.Errorf("use a named type for %s", typ)
+	return code, nil
+}
+
+// Compose container types from the inside out. A rejected element or key
+// stops the chain before Jennifer can construct a partial expression.
+func renderType(file *jen.File, typ types.Type) mo.Result[jen.Code] {
+	wrap := func(prefix *jen.Statement, elem types.Type) mo.Result[jen.Code] {
+		return renderType(file, elem).MapValue(func(code jen.Code) jen.Code { return prefix.Add(code) })
+	}
+	switch value := typ.(type) {
+	case *types.Basic:
+		return mo.Ok[jen.Code](jen.Id(value.Name()))
+	case *types.Named:
+		return mo.TupleToResult(namedExpr(file, value.Obj(), value.TypeArgs()))
+	case *types.Alias:
+		return mo.TupleToResult(namedExpr(file, value.Obj(), value.TypeArgs()))
+	case *types.Map:
+		return renderType(file, value.Key()).FlatMap(func(key jen.Code) mo.Result[jen.Code] {
+			return wrap(jen.Map(key), value.Elem())
+		})
+	case *types.Slice:
+		return wrap(jen.Index(), value.Elem())
+	case *types.Pointer:
+		return wrap(jen.Op("*"), value.Elem())
+	case *types.Array:
+		return wrap(jen.Index(jen.Lit(int(value.Len()))), value.Elem())
+	default:
+		return mo.Errf[jen.Code]("use a named type for %s", typ)
+	}
 }
 
 func namedExpr(file *jen.File, obj *types.TypeName, args *types.TypeList) (jen.Code, error) {
@@ -182,7 +176,10 @@ func namedExpr(file *jen.File, obj *types.TypeName, args *types.TypeList) (jen.C
 	if pkg == nil {
 		return jen.Id(obj.Name()), nil
 	}
-	if alias := path.Base(path.Dir(pkg.Path())) + pkg.Name(); pkg.Name() == "v1" && token.IsIdentifier(alias) {
+
+	name := pkg.Name()
+	versioned := len(name) > 1 && name[0] == 'v' && name[1] >= '0' && name[1] <= '9'
+	if alias := path.Base(path.Dir(pkg.Path())) + name; versioned && token.IsIdentifier(alias) {
 		file.ImportAlias(pkg.Path(), alias)
 	} else {
 		file.ImportName(pkg.Path(), pkg.Name())

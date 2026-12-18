@@ -17,28 +17,11 @@ limitations under the License.
 package managerconfig
 
 import (
-	"strings"
+	"github.com/go-playground/validator/v10"
+	"github.com/go-playground/validator/v10/non-standard/validators"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
-
-// Each fixed rollout has one document key, typed slot and value check.
-// Feature keys are dynamic and share the boolean rule schema. Target-specific
-// fallback and application stay in ResolveForWorkspaceWithDefaults.
-var rolloutFields = [...]rolloutField{
-	requiredText(RolloutFlagHomeVolumeMode, func(c *RolloutsConfig) **RolloutSpec[string] { return &c.HomeVolumeMode }, validateVolumeModeValue),
-	requiredText(RolloutFlagRunnerImage, func(c *RolloutsConfig) **RolloutSpec[string] { return &c.RunnerImage }, nil),
-	requiredText(RolloutFlagRCKubeImage, func(c *RolloutsConfig) **RolloutSpec[string] { return &c.RCKubeImage }, nil),
-	declareRollout(RolloutFlagLXCFSDir, func(c *RolloutsConfig) **RolloutSpec[string] { return &c.LXCFSDir }, validateOptionalAbsPath),
-	requiredText(RolloutFlagDockerDinDImage, func(c *RolloutsConfig) **RolloutSpec[string] { return &c.DockerDinDImage }, nil),
-	requiredText(RolloutFlagDockerStorageVolumeMode, func(c *RolloutsConfig) **RolloutSpec[string] { return &c.DockerStorageVolumeMode }, validateDockerVolumeModeValue),
-	requiredText(RolloutFlagArchiveKopiaImage, func(c *RolloutsConfig) **RolloutSpec[string] { return &c.ArchiveKopiaImage }, nil),
-	declareRollout(RolloutFlagArchiveRestoreParallel, func(c *RolloutsConfig) **RolloutSpec[int] { return &c.ArchiveRestoreParallel }, validatePositiveInt),
-	requiredText(RolloutFlagArchiveRestoreMode, func(c *RolloutsConfig) **RolloutSpec[string] { return &c.ArchiveRestoreMode }, validateArchiveRestoreModeValue),
-	requiredText(RolloutFlagArchiveFormat, func(c *RolloutsConfig) **RolloutSpec[string] { return &c.ArchiveFormat }, validateArchiveFormatValue),
-	declareRollout(RolloutFlagArchiveAfterSuspended, func(c *RolloutsConfig) **RolloutSpec[metav1.Duration] { return &c.ArchiveAfterSuspended }, validateNonNegativeDuration),
-}
 
 // The binding retains its concrete value type across all document operations.
 type rolloutField interface {
@@ -48,45 +31,48 @@ type rolloutField interface {
 }
 
 type rolloutBinding[T any] struct {
-	key          RolloutFlagKey
-	slot         func(*RolloutsConfig) **RolloutSpec[T]
-	checkRule    func(*field.Path, T) field.ErrorList
-	checkDefault func(*field.Path, T) field.ErrorList
+	key        RolloutFlagKey
+	slot       func(*RolloutsConfig) **RolloutSpec[T]
+	constraint string
+	check      func(*field.Path, T) field.ErrorList
 }
 
-func declareRollout[T any](key RolloutFlagKey, slot func(*RolloutsConfig) **RolloutSpec[T], check func(*field.Path, T) field.ErrorList) rolloutField {
+// Register once before any validation or concurrent reload. Only static rule
+// names from the generated registry reach the validator.
+var constraints = func() *validator.Validate {
+	v := validator.New(validator.WithRequiredStructEnabled())
+	err := v.RegisterValidation("notblank", validators.NotBlank)
+	if err != nil {
+		panic(err)
+	}
+
+	return v
+}()
+
+func bindRollout[T any](key RolloutFlagKey, slot func(*RolloutsConfig) **RolloutSpec[T], constraint string, check func(*field.Path, T) field.ErrorList) rolloutField {
 	return rolloutBinding[T]{
-		key:          key,
-		slot:         slot,
-		checkRule:    check,
-		checkDefault: check,
+		key:        key,
+		slot:       slot,
+		constraint: constraint,
+		check:      check,
 	}
 }
 
-// An empty v1alpha1 default inherits, but a selected rule must supply text.
-// Images need no additional validation. Empty LXCFSDir disables the mount,
-// so its declaration deliberately uses the ordinary path check for both.
-func requiredText(key RolloutFlagKey, slot func(*RolloutsConfig) **RolloutSpec[string], check func(*field.Path, string) field.ErrorList) rolloutField {
-	validate := func(p *field.Path, value string) field.ErrorList {
-		if check == nil || strings.TrimSpace(value) == "" {
+// Empty v1alpha1 text defaults inherit. A matching rule must supply a value
+// unless the field permits empty strings, as LXCFSDir does to disable the mount.
+func (b rolloutBinding[T]) validateValue(p *field.Path, value T, isDefault bool) field.ErrorList {
+	if b.constraint != "" && constraints.Var(value, b.constraint) != nil {
+		if isDefault {
 			return nil
 		}
 
-		return check(p, value)
+		return field.ErrorList{field.Required(p, "value is required")}
+	}
+	if b.check == nil {
+		return nil
 	}
 
-	return rolloutBinding[string]{
-		key:          key,
-		slot:         slot,
-		checkDefault: validate,
-		checkRule: func(p *field.Path, value string) field.ErrorList {
-			if strings.TrimSpace(value) == "" {
-				return field.ErrorList{field.Required(p, "value is required")}
-			}
-
-			return validate(p, value)
-		},
-	}
+	return b.check(p, value)
 }
 
 func (b rolloutBinding[T]) merge(dst, src *RolloutsConfig, record func(string)) {
@@ -110,11 +96,11 @@ func (b rolloutBinding[T]) validate(c *RolloutsConfig, parent *field.Path) field
 	p := parent.Child(string(b.key))
 	errs := spec.Validate(p)
 	if spec.Default != nil {
-		errs = append(errs, b.checkDefault(p.Child("default"), *spec.Default)...)
+		errs = append(errs, b.validateValue(p.Child("default"), *spec.Default, true)...)
 	}
 
 	for i, rule := range spec.Rules {
-		errs = append(errs, b.checkRule(p.Child("rules").Index(i).Child("value"), rule.Value)...)
+		errs = append(errs, b.validateValue(p.Child("rules").Index(i).Child("value"), rule.Value, false)...)
 	}
 
 	return errs

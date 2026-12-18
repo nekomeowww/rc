@@ -40,23 +40,14 @@ func ResolveRuntimeDefinition(
 	var matches cfval.Layers[origin, *configsv1alpha1.RuntimeDefinition]
 	for i := range defs {
 		item := &defs[i]
-		matcher := RuleMatcher{
-			Name:                item.Name,
-			MatchNamespaces:     item.Spec.Match.Namespaces,
-			MatchRuntimeClasses: item.Spec.Match.RuntimeClasses,
-			MatchLabels:         item.Spec.Match.Labels,
-			MatchAnnotations:    item.Spec.Match.Annotations,
-			When:                item.Spec.Match.When,
-		}
+		matcher := projectRuntimeMatch(&item.Spec.Match)
+		matcher.Name = item.Name
 
 		if !matcher.matches(evalCtx) {
 			continue
 		}
 
-		matches = append(matches, cfval.Layer[origin, *configsv1alpha1.RuntimeDefinition]{
-			Source: origin{priority: item.Spec.Priority, name: item.Name},
-			Data:   item,
-		})
+		matches = append(matches, cfval.From(origin{priority: item.Spec.Priority, name: item.Name}, item))
 	}
 
 	ordered := matches.Ordered(func(a, b origin) int {

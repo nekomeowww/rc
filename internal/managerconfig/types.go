@@ -16,7 +16,7 @@ limitations under the License.
 
 package managerconfig
 
-//go:generate go run ../../pkg/cfval/cfvalgen/cmd/cfvalgen -type ManagerConfig -empty-strings-inherit
+//go:generate go run generate.go
 
 import (
 	"crypto/sha256"

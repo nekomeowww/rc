@@ -112,26 +112,19 @@ func (c ResolvedConfig) ForWorkspace(ws *workspacesv1alpha1.Workspace) *Resolved
 	ctx.HasGPU = ws.Spec.GPU != nil && ws.Spec.GPU.Count > 0
 	ctx.HasResourceClaims = len(ws.Spec.ResourceClaims) > 0
 
-	return c.resolveHome(homeTarget{
-		ctx:          ctx,
-		runtimeClass: ws.Spec.RuntimeClassName,
-		docker:       ws.Spec.Docker,
-		storage:      ws.Spec.Storage,
-		image:        ws.Spec.Image,
-		os:           ws.Spec.OS,
-	})
+	target := projectWorkspace(&ws.Spec)
+	target.ctx = ctx
+
+	return c.resolveHome(target)
 }
 
 // ForWarmPool resolves the same policies against the pool's own metadata.
 func (c ResolvedConfig) ForWarmPool(pool *workspacesv1alpha1.WorkspaceWarmPool) *ResolvedHomeConfig {
-	return c.resolveHome(homeTarget{
-		ctx:          targetContext(pool.ObjectMeta),
-		runtimeClass: pool.Spec.RuntimeClassName,
-		docker:       pool.Spec.Docker,
-		storage:      &pool.Spec.Storage,
-		image:        pool.Spec.Image,
-		os:           corev1.Linux,
-	})
+	target := projectWorkspacePool(&pool.Spec)
+	target.ctx = targetContext(pool.ObjectMeta)
+	target.os = corev1.Linux
+
+	return c.resolveHome(target)
 }
 
 // ResolveRunnerImage selects an OS-specific default. A missing platform image must

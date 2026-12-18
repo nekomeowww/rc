@@ -123,3 +123,13 @@ func TestPrecedence(t *testing.T) {
 	check.Equal([]origin{layers[1].Source, layers[0].Source, layers[2].Source}, value.Sources())
 	check.Equal("first", layers[0].Source.name)
 }
+
+func TestPatchOption(t *testing.T) {
+	t.Parallel()
+	check := assert.New(t)
+	check.True(cfval.PatchFromPtr[bool](nil).ToOption().IsAbsent())
+	check.Equal(new(false), cfval.PatchFromPtr(new(false)).ToOption().ToPointer())
+	check.Equal(new(0), cfval.Set(0).ToOption().ToPointer())
+	check.True(cfval.Clear[int]().ToOption().IsAbsent())
+	check.True(cfval.Clear[int]().IsClear())
+}

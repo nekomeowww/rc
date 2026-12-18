@@ -53,7 +53,7 @@ type RuleMatcher struct {
 func (m RuleMatcher) validate(fldPath *field.Path, names map[string]struct{}) field.ErrorList {
 	var errs field.ErrorList
 
-	if strings.TrimSpace(m.Name) == "" {
+	if constraints.Var(m.Name, "notblank") != nil {
 		errs = append(errs, field.Required(fldPath.Child("name"), "rule name is required"))
 	} else if _, duplicate := names[m.Name]; duplicate {
 		errs = append(errs, field.Duplicate(fldPath.Child("name"), m.Name))
@@ -61,7 +61,7 @@ func (m RuleMatcher) validate(fldPath *field.Path, names map[string]struct{}) fi
 
 	names[m.Name] = struct{}{}
 
-	if m.Percentage != nil && (*m.Percentage < 0 || *m.Percentage > 100) {
+	if constraints.Var(m.Percentage, "omitempty,gte=0,lte=100") != nil {
 		errs = append(errs, field.Invalid(fldPath.Child("percentage"), *m.Percentage, "must be between 0 and 100"))
 	}
 

@@ -78,6 +78,7 @@ type Config struct {
 	})
 
 	for _, tc := range []struct{ name, fields, want string }{
+		{"propagates errors in nested type expressions", "Items map[string][]func() `json:\"items\" cfval:\"clone=copyItems\"`", "use a named type for func()"},
 		{"requires a collection strategy", "Items []string `json:\"items\"`", "declare a clone or resolver"},
 		{"rejects ambiguous zeros", "Enabled bool `json:\"enabled\"`", "use a pointer"},
 		{"rejects recursive sections", "Nested *Config `json:\"nested\"`", "recursive section"},
@@ -91,4 +92,71 @@ type Config struct {
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+// ROOT CAUSE:
+//
+// Jennifer's Clone retains a reference to the original statement. Appending a
+// leaf to the original changed a parent guard into a dereference of that leaf.
+// Extend a fresh statement instead so each guard stops at its own parent.
+func TestProjection(t *testing.T) {
+	t.Parallel()
+	config := fixture(t, `
+type Storage struct { Size *int }
+type Source struct { Storage *Storage }
+type Target struct { Size *int }
+`)
+	config.Type = ""
+	config.Projects = []cfvalgen.Projection{
+		{
+			Name:   "project",
+			From:   "Source",
+			To:     "Target",
+			Fields: []cfvalgen.Mapping{{From: "Storage.Size", To: "Size"}},
+		},
+	}
+	src, err := cfvalgen.Generate(config)
+	require.NoError(t, err)
+	assert.Contains(t, string(src), "if src.Storage != nil {")
+	assert.Contains(t, string(src), "out.Size = src.Storage.Size")
+}
+
+func TestGenerationModes(t *testing.T) {
+	t.Parallel()
+	t.Run("only emits independent copies", func(t *testing.T) {
+		t.Parallel()
+		config := fixture(t, "type Config struct { Enabled bool `json:\"enabled\"` }")
+		config.CloneOnly = true
+		src, err := cfvalgen.Generate(config)
+		require.NoError(t, err)
+		assert.Contains(t, string(src), "func cloneConfig(")
+		assert.NotContains(t, string(src), "resolveConfig")
+		assert.NotContains(t, string(src), "cfvalutils")
+	})
+	t.Run("selects fields without traversing unrelated references", func(t *testing.T) {
+		t.Parallel()
+		config := fixture(t, "type Config struct { Enabled *bool `json:\"enabled\"`; Other []int }")
+		config.Type = ""
+		config.Fields = []cfvalgen.Selection{{Name: "fields", Type: "Config", Fields: []string{"Enabled"}}}
+		src, err := cfvalgen.Generate(config)
+		require.NoError(t, err)
+		assert.Contains(t, string(src), "cfv.Field[*Config, bool]")
+		assert.NotContains(t, string(src), "Other")
+		assert.NotContains(t, string(src), "cloneConfig")
+	})
+	t.Run("rejects incompatible projections", func(t *testing.T) {
+		t.Parallel()
+		config := fixture(t, "type Source struct{Enabled string};type Target struct{Enabled *bool}")
+		config.Type = ""
+		config.Projects = []cfvalgen.Projection{
+			{
+				Name:   "project",
+				From:   "Source",
+				To:     "Target",
+				Fields: []cfvalgen.Mapping{{To: "Enabled"}},
+			},
+		}
+		_, err := cfvalgen.Generate(config)
+		require.ErrorContains(t, err, "cannot assign")
+	})
 }

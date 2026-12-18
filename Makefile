@@ -72,7 +72,7 @@ sync-helm-deps: ## Download optional community Helm subchart dependencies into c
 
 .PHONY: generate
 generate: controller-gen ## Generate typed configuration resolvers and Kubernetes DeepCopy methods.
-	go generate ./internal/managerconfig
+	go generate ./internal/managerconfig ./cmd/rc-manager
 	"$(CONTROLLER_GEN)" object:headerFile="hack/boilerplate.go.txt",year=$(YEAR) paths="./..."
 
 .PHONY: proto

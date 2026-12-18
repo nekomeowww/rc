@@ -932,3 +932,29 @@ func TestRolloutAssignments(t *testing.T) {
 		assert.Equal(t, []Origin{Document}, snapshot.Sources("rollouts."+evaluation.Flag))
 	}
 }
+
+func TestRolloutText(t *testing.T) {
+	t.Parallel()
+
+	store, err := NewStore(ManagerConfig{}, []byte(`
+rollouts:
+  runnerImage:
+    default: ""
+  lxcfsDir:
+    rules:
+      - name: disable
+        value: ""
+`), "1")
+	require.NoError(t, err)
+
+	current := store.Current()
+	_, err = store.ReloadFromYAML([]byte(`
+rollouts:
+  runnerImage:
+    rules:
+      - name: blank
+        value: "   "
+`), "2")
+	require.ErrorContains(t, err, "rollouts.runnerImage.rules[0].value")
+	assert.Same(t, current, store.Current())
+}

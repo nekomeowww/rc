@@ -27,7 +27,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"k8s.io/utils/ptr"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
@@ -114,10 +113,12 @@ func (c ResolvedConfig) ForDevice(in DeviceInput) (*ResolvedDeviceConfig, error)
 	}
 
 	base := &def.Defaults
-	layers := deviceLayers(base, spec)
-
-	type layer = devicesv1alpha1.DeviceRuntimeDefaults
-
+	layers := cfval.Cascade(
+		cfval.From(DeviceBuiltin, new(DeviceDefaults())),
+		cfval.From(DeviceDefinition, base),
+		cfval.From(DeviceRequest, new(projectDeviceRequest(spec))),
+	)
+	fields := &deviceFields
 	cfg := &ResolvedDeviceConfig{
 		DefinitionName:   in.Definition.Name,
 		Driver:           driver,
@@ -134,12 +135,12 @@ func (c ResolvedConfig) ForDevice(in DeviceInput) (*ResolvedDeviceConfig, error)
 		ImagePullSecrets: mergeImagePullSecrets(base.ImagePullSecrets, spec.ImagePullSecrets),
 		Resources:        base.Resources,
 		Claims:           base.ResourceClaims,
-		StorageSize:      layers.ResolvePtr(func(s *layer) *resource.Quantity { return s.StorageSize }),
-		StorageClassName: layers.ResolvePtr(func(s *layer) *string { return s.StorageClassName }),
-		VolumeMode:       layers.ResolvePtr(func(s *layer) *corev1.PersistentVolumeMode { return s.VolumeMode }),
-		RuntimeClassName: layers.ResolvePtr(func(s *layer) *string { return s.RuntimeClassName }),
-		GPU:              layers.ResolvePtr(func(s *layer) *devicesv1alpha1.DeviceGPU { return s.GPU }),
-		IdleTimeout:      layers.ResolvePtr(func(s *layer) *metav1.Duration { return s.IdleTimeout }),
+		StorageSize:      layers.Resolve(fields.StorageSize),
+		StorageClassName: layers.Resolve(fields.StorageClassName),
+		VolumeMode:       layers.Resolve(fields.VolumeMode),
+		RuntimeClassName: layers.Resolve(fields.RuntimeClassName),
+		GPU:              layers.Resolve(fields.GPU),
+		IdleTimeout:      layers.Resolve(fields.IdleTimeout),
 	}
 	if c.snapshot != nil {
 		cfg.GPUConfig = &c.snapshot.Config.GPU
@@ -176,41 +177,7 @@ func (in DeviceInput) request() (*devicesv1alpha1.DeviceSpec, *metav1.ObjectMeta
 
 	pool := in.WarmPool
 
-	return &devicesv1alpha1.DeviceSpec{
-		Image:              pool.Spec.Image,
-		RuntimeClassName:   pool.Spec.RuntimeClassName,
-		DriverOverride:     pool.Spec.DriverOverride,
-		Resources:          pool.Spec.Resources,
-		GPU:                pool.Spec.GPU,
-		Storage:            pool.Spec.Storage,
-		Pod:                pool.Spec.Pod,
-		ServiceAccountName: pool.Spec.ServiceAccountName,
-		ImagePullSecrets:   pool.Spec.ImagePullSecrets,
-	}, &pool.ObjectMeta
-}
-
-// Device and DeviceWarmPool share these replacement fields, low to high.
-// Pod requirements and ordered collections have separate merge rules.
-func deviceLayers(base *devicesv1alpha1.DeviceRuntimeDefaults, spec *devicesv1alpha1.DeviceSpec) cfval.Layers[DeviceSource, *devicesv1alpha1.DeviceRuntimeDefaults] {
-	type layer = devicesv1alpha1.DeviceRuntimeDefaults
-
-	storage := ptr.Deref(spec.Storage, devicesv1alpha1.DeviceStorageSpec{})
-
-	return cfval.Layers[DeviceSource, *layer]{
-		{Source: DeviceBuiltin, Data: new(DeviceDefaults())},
-		{Source: DeviceDefinition, Data: base},
-		{
-			Source: DeviceRequest,
-			Data: &layer{
-				StorageSize:      storage.Size,
-				StorageClassName: storage.StorageClassName,
-				VolumeMode:       storage.VolumeMode,
-				RuntimeClassName: spec.RuntimeClassName,
-				GPU:              spec.GPU,
-				IdleTimeout:      spec.IdleTimeout,
-			},
-		},
-	}
+	return new(projectDevicePool(&pool.Spec)), &pool.ObjectMeta
 }
 
 func resolveDeviceDriver(base devicedef.DriverConfig, override *devicedef.DriverConfig) (devicedef.DriverConfig, error) {

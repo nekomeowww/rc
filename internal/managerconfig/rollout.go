@@ -190,18 +190,18 @@ type RolloutSpec[T any] struct {
 // RolloutsConfig configures cohort-targeted and percentage-based progressive
 // rollouts inside config.rc.ayaka.io/v1alpha1.
 type RolloutsConfig struct {
-	HomeVolumeMode          *RolloutSpec[string]          `json:"homeVolumeMode,omitempty"`
-	RunnerImage             *RolloutSpec[string]          `json:"runnerImage,omitempty"`
-	RCKubeImage             *RolloutSpec[string]          `json:"rcKubeImage,omitempty"`
-	LXCFSDir                *RolloutSpec[string]          `json:"lxcfsDir,omitempty"`
-	DockerDinDImage         *RolloutSpec[string]          `json:"dockerDinDImage,omitempty"`
-	DockerStorageVolumeMode *RolloutSpec[string]          `json:"dockerStorageVolumeMode,omitempty"`
-	ArchiveKopiaImage       *RolloutSpec[string]          `json:"archiveKopiaImage,omitempty"`
-	ArchiveRestoreParallel  *RolloutSpec[int]             `json:"archiveRestoreParallel,omitempty"`
-	ArchiveRestoreMode      *RolloutSpec[string]          `json:"archiveRestoreMode,omitempty"`
-	ArchiveFormat           *RolloutSpec[string]          `json:"archiveFormat,omitempty"`
-	ArchiveAfterSuspended   *RolloutSpec[metav1.Duration] `json:"archiveAfterSuspended,omitempty"`
-	Features                map[string]RolloutSpec[bool]  `json:"features,omitempty"`
+	HomeVolumeMode          *RolloutSpec[string]          `json:"homeVolumeMode,omitempty"          rollout:"notblank,validateVolumeModeValue"`
+	RunnerImage             *RolloutSpec[string]          `json:"runnerImage,omitempty"             rollout:"notblank"`
+	RCKubeImage             *RolloutSpec[string]          `json:"rcKubeImage,omitempty"             rollout:"notblank"`
+	LXCFSDir                *RolloutSpec[string]          `json:"lxcfsDir,omitempty"                rollout:",validateOptionalAbsPath"`
+	DockerDinDImage         *RolloutSpec[string]          `json:"dockerDinDImage,omitempty"         rollout:"notblank"`
+	DockerStorageVolumeMode *RolloutSpec[string]          `json:"dockerStorageVolumeMode,omitempty" rollout:"notblank,validateDockerVolumeModeValue"`
+	ArchiveKopiaImage       *RolloutSpec[string]          `json:"archiveKopiaImage,omitempty"       rollout:"notblank"`
+	ArchiveRestoreParallel  *RolloutSpec[int]             `json:"archiveRestoreParallel,omitempty"  rollout:",validatePositiveInt"`
+	ArchiveRestoreMode      *RolloutSpec[string]          `json:"archiveRestoreMode,omitempty"      rollout:"notblank,validateArchiveRestoreModeValue"`
+	ArchiveFormat           *RolloutSpec[string]          `json:"archiveFormat,omitempty"           rollout:"notblank,validateArchiveFormatValue"`
+	ArchiveAfterSuspended   *RolloutSpec[metav1.Duration] `json:"archiveAfterSuspended,omitempty"   rollout:",validateNonNegativeDuration"`
+	Features                map[string]RolloutSpec[bool]  `json:"features,omitempty"                rollout:"-"`
 }
 
 // RolloutEvaluation records a single evaluated rollout flag for metrics export.
@@ -502,7 +502,7 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 		fp := fldPath.Child("features")
 
 		for name, spec := range cfg.Features {
-			if strings.TrimSpace(name) == "" {
+			if constraints.Var(name, "notblank") != nil {
 				errs = append(errs, field.Required(fp, "feature flag name must not be empty"))
 				continue
 			}
@@ -523,7 +523,7 @@ func validateOptionalAbsPath(fldPath *field.Path, value string) field.ErrorList 
 }
 
 func validatePositiveInt(fldPath *field.Path, value int) field.ErrorList {
-	if value <= 0 {
+	if constraints.Var(value, "gt=0") != nil {
 		return field.ErrorList{field.Invalid(fldPath, value, "must be positive")}
 	}
 
@@ -531,7 +531,7 @@ func validatePositiveInt(fldPath *field.Path, value int) field.ErrorList {
 }
 
 func validateNonNegativeDuration(fldPath *field.Path, value metav1.Duration) field.ErrorList {
-	if value.Duration < 0 {
+	if constraints.Var(value.Duration, "gte=0") != nil {
 		return field.ErrorList{field.Invalid(fldPath, value.Duration.String(), "must be non-negative")}
 	}
 

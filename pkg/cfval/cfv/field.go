@@ -17,9 +17,11 @@ limitations under the License.
 // Package cfv defines typed field selectors shared by resolvers and generators.
 package cfv
 
+import "github.com/samber/mo"
+
 // Field reads one named input without conflating absence with a zero value.
 // The name is relative to the enclosing section.
 type Field[P, T any] struct {
 	Name string
-	Read func(P) (T, bool)
+	Read func(P) mo.Option[T]
 }

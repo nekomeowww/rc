@@ -3,6 +3,9 @@
 package managerconfig
 
 import (
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/cfval/cfv"
 	"github.com/nekomeowww/rc/pkg/cfval/cfvalutils"
@@ -671,4 +674,94 @@ func cloneManagerConfig(in ManagerConfig) ManagerConfig {
 	out.Rollouts = cfvalutils.DeepCopy[RolloutsConfig](in.Rollouts)
 
 	return out
+}
+
+var deviceFields = struct {
+	RuntimeClassName cfv.Field[*devicesv1alpha1.DeviceRuntimeDefaults, string]
+	GPU              cfv.Field[*devicesv1alpha1.DeviceRuntimeDefaults, devicesv1alpha1.DeviceGPU]
+	IdleTimeout      cfv.Field[*devicesv1alpha1.DeviceRuntimeDefaults, metav1.Duration]
+	StorageSize      cfv.Field[*devicesv1alpha1.DeviceRuntimeDefaults, resource.Quantity]
+	StorageClassName cfv.Field[*devicesv1alpha1.DeviceRuntimeDefaults, string]
+	VolumeMode       cfv.Field[*devicesv1alpha1.DeviceRuntimeDefaults, corev1.PersistentVolumeMode]
+}{
+	RuntimeClassName: cfvalutils.Optional("runtimeClassName", func(c *devicesv1alpha1.DeviceRuntimeDefaults) *string { return c.RuntimeClassName }),
+	GPU:              cfvalutils.Optional("gpu", func(c *devicesv1alpha1.DeviceRuntimeDefaults) *devicesv1alpha1.DeviceGPU { return c.GPU }),
+	IdleTimeout:      cfvalutils.Optional("idleTimeout", func(c *devicesv1alpha1.DeviceRuntimeDefaults) *metav1.Duration { return c.IdleTimeout }),
+	StorageSize:      cfvalutils.Optional("storageSize", func(c *devicesv1alpha1.DeviceRuntimeDefaults) *resource.Quantity { return c.StorageSize }),
+	StorageClassName: cfvalutils.Optional("storageClassName", func(c *devicesv1alpha1.DeviceRuntimeDefaults) *string { return c.StorageClassName }),
+	VolumeMode:       cfvalutils.Optional("volumeMode", func(c *devicesv1alpha1.DeviceRuntimeDefaults) *corev1.PersistentVolumeMode { return c.VolumeMode }),
+}
+
+func projectDeviceRequest(src *devicesv1alpha1.DeviceSpec) devicesv1alpha1.DeviceRuntimeDefaults {
+	var out devicesv1alpha1.DeviceRuntimeDefaults
+	out.RuntimeClassName = src.RuntimeClassName
+	out.GPU = src.GPU
+	out.IdleTimeout = src.IdleTimeout
+	if src.Storage != nil {
+		out.StorageSize = src.Storage.Size
+	}
+	if src.Storage != nil {
+		out.StorageClassName = src.Storage.StorageClassName
+	}
+	if src.Storage != nil {
+		out.VolumeMode = src.Storage.VolumeMode
+	}
+	return out
+}
+
+func projectDevicePool(src *devicesv1alpha1.DeviceWarmPoolSpec) devicesv1alpha1.DeviceSpec {
+	var out devicesv1alpha1.DeviceSpec
+	out.Image = src.Image
+	out.RuntimeClassName = src.RuntimeClassName
+	out.DriverOverride = src.DriverOverride
+	out.Resources = src.Resources
+	out.GPU = src.GPU
+	out.Storage = src.Storage
+	out.Pod = src.Pod
+	out.ServiceAccountName = src.ServiceAccountName
+	out.ImagePullSecrets = src.ImagePullSecrets
+	return out
+}
+
+func projectWorkspace(src *workspacesv1alpha1.WorkspaceSpec) homeTarget {
+	var out homeTarget
+	out.runtimeClass = src.RuntimeClassName
+	out.image = src.Image
+	out.docker = src.Docker
+	out.storage = src.Storage
+	out.os = src.OS
+	return out
+}
+
+func projectWorkspacePool(src *workspacesv1alpha1.WorkspaceWarmPoolSpec) homeTarget {
+	var out homeTarget
+	out.runtimeClass = src.RuntimeClassName
+	out.image = src.Image
+	out.docker = src.Docker
+	out.storage = new(src.Storage)
+	return out
+}
+
+func projectRuntimeMatch(src *configsv1alpha1.RuntimeDefinitionMatch) RuleMatcher {
+	var out RuleMatcher
+	out.MatchNamespaces = src.Namespaces
+	out.MatchRuntimeClasses = src.RuntimeClasses
+	out.MatchLabels = src.Labels
+	out.MatchAnnotations = src.Annotations
+	out.When = src.When
+	return out
+}
+
+var rolloutFields = [...]rolloutField{
+	bindRollout("homeVolumeMode", func(c *RolloutsConfig) **RolloutSpec[string] { return &c.HomeVolumeMode }, "notblank", validateVolumeModeValue),
+	bindRollout("runnerImage", func(c *RolloutsConfig) **RolloutSpec[string] { return &c.RunnerImage }, "notblank", nil),
+	bindRollout("rcKubeImage", func(c *RolloutsConfig) **RolloutSpec[string] { return &c.RCKubeImage }, "notblank", nil),
+	bindRollout("lxcfsDir", func(c *RolloutsConfig) **RolloutSpec[string] { return &c.LXCFSDir }, "", validateOptionalAbsPath),
+	bindRollout("dockerDinDImage", func(c *RolloutsConfig) **RolloutSpec[string] { return &c.DockerDinDImage }, "notblank", nil),
+	bindRollout("dockerStorageVolumeMode", func(c *RolloutsConfig) **RolloutSpec[string] { return &c.DockerStorageVolumeMode }, "notblank", validateDockerVolumeModeValue),
+	bindRollout("archiveKopiaImage", func(c *RolloutsConfig) **RolloutSpec[string] { return &c.ArchiveKopiaImage }, "notblank", nil),
+	bindRollout("archiveRestoreParallel", func(c *RolloutsConfig) **RolloutSpec[int] { return &c.ArchiveRestoreParallel }, "", validatePositiveInt),
+	bindRollout("archiveRestoreMode", func(c *RolloutsConfig) **RolloutSpec[string] { return &c.ArchiveRestoreMode }, "notblank", validateArchiveRestoreModeValue),
+	bindRollout("archiveFormat", func(c *RolloutsConfig) **RolloutSpec[string] { return &c.ArchiveFormat }, "notblank", validateArchiveFormatValue),
+	bindRollout("archiveAfterSuspended", func(c *RolloutsConfig) **RolloutSpec[metav1.Duration] { return &c.ArchiveAfterSuspended }, "", validateNonNegativeDuration),
 }

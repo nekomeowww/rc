@@ -131,6 +131,8 @@ func BuildExplicitOverlay(fs *pflag.FlagSet, opts Options) (managerconfig.Manage
 	}, nil
 }
 
+//go:generate go run generate.go
+
 // Archive credentials stay in storagearchive.Config. Only non-secret manager
 // fields explicitly set in the environment participate in the cascade.
 func archiveEnvironment(cfg storagearchive.Config) managerconfig.ManagerConfig {
@@ -138,28 +140,12 @@ func archiveEnvironment(cfg storagearchive.Config) managerconfig.ManagerConfig {
 		_, ok := os.LookupEnv(key)
 		return ok
 	})
-	kopia := managerconfig.KopiaConfig{
-		Image:           env.value("RC_ARCHIVE_KOPIA_IMAGE", cfg.KopiaImage),
-		ContentCacheMB:  env.pointer("RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB", cfg.KopiaContentCacheMB),
-		MetadataCacheMB: env.pointer("RC_ARCHIVE_KOPIA_METADATA_CACHE_MB", cfg.KopiaMetadataCacheMB),
-		TmpfsSize:       cfg.KopiaTmpfsSize,
-		Resources:       kopiaEnvResourceRequirements(cfg),
-	}
-	archive := managerconfig.StorageArchiveConfig{
-		ClusterName:       env.value("RC_ARCHIVE_CLUSTER_NAME", cfg.ClusterName),
-		Bucket:            env.value("RC_ARCHIVE_S3_BUCKET", cfg.DefaultBucket),
-		Region:            env.value("RC_ARCHIVE_AWS_REGION", cfg.DefaultRegion),
-		Endpoint:          env.value("RC_ARCHIVE_S3_ENDPOINT", cfg.Endpoint),
-		DisableTLS:        env.pointer("RC_ARCHIVE_S3_DISABLE_TLS", cfg.DisableTLS),
-		AccessRoleARN:     env.value("RC_ARCHIVE_ACCESS_ROLE_ARN", cfg.AccessRoleARN),
-		AfterSuspended:    env.pointer("RC_ARCHIVE_AFTER_SUSPENDED", metav1.Duration{Duration: cfg.DefaultAfterSuspended}),
-		SessionDuration:   env.pointer("RC_ARCHIVE_SESSION_DURATION", metav1.Duration{Duration: cfg.SessionDuration}),
-		BlockArchiveImage: env.value("RC_ARCHIVE_BLOCK_ARCHIVE_IMAGE", cfg.BlockArchiveImage),
-		HoldImage:         env.value("RC_ARCHIVE_HOLD_IMAGE", cfg.HoldImage),
-		Format:            env.value("RC_ARCHIVE_FORMAT", cfg.Format),
-		RestoreParallel:   env.pointer("RC_ARCHIVE_RESTORE_PARALLEL", cfg.RestoreParallel),
-		RestoreMode:       env.value("RC_ARCHIVE_RESTORE_MODE", cfg.RestoreMode),
-	}
+	kopia := projectKopiaEnvironment(&cfg, env)
+	kopia.TmpfsSize = cfg.KopiaTmpfsSize
+	kopia.Resources = kopiaEnvResourceRequirements(cfg)
+	archive := projectArchiveEnvironment(&cfg, env)
+	archive.AfterSuspended = env.pointer("RC_ARCHIVE_AFTER_SUSPENDED", metav1.Duration{Duration: cfg.DefaultAfterSuspended})
+	archive.SessionDuration = env.pointer("RC_ARCHIVE_SESSION_DURATION", metav1.Duration{Duration: cfg.SessionDuration})
 	if kopia.Image != "" || kopia.Resources != nil || kopia.ContentCacheMB != nil || kopia.MetadataCacheMB != nil || kopia.TmpfsSize != nil {
 		archive.Kopia = &kopia
 	}

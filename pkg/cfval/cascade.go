@@ -41,11 +41,7 @@ func (r Resolver[S, P]) WithSources(sources map[string][]S) Resolver[S, P] {
 // Resolve selects the last supplied value. Reading a field again replaces its trace.
 func (r Resolver[S, P]) Resolve[T any](field cfv.Field[P, T]) Resolution[S, T] {
 	result := r.layers.Resolve(func(p P) Patch[T] {
-		if v, ok := field.Read(p); ok {
-			return Set(v)
-		}
-
-		return Patch[T]{}
+		return Patch[T]{value: field.Read(p)}
 	})
 	if r.sources != nil && result.IsSet() {
 		r.sources[r.prefix+field.Name] = result.Sources()
@@ -58,7 +54,7 @@ func (r Resolver[S, P]) Resolve[T any](field cfv.Field[P, T]) Resolution[S, T] {
 func (r Resolver[S, P]) Section[T any](field cfv.Field[P, T]) Resolver[S, T] {
 	children := make(Layers[S, T], 0, len(r.layers))
 	for _, layer := range r.layers {
-		if v, ok := field.Read(layer.Data); ok {
+		if v, ok := field.Read(layer.Data).Get(); ok {
 			children = append(children, From(layer.Source, v))
 		}
 	}

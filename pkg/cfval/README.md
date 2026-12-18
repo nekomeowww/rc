@@ -39,7 +39,33 @@ The [manager schema](../../internal/managerconfig/types.go) opts into empty stri
 
 A custom resolver receives a `cfval.Resolver[S, T]` and returns `T`. The resolved section must also support independent copying. For structs, provide a typed `DeepCopy` method. A custom clone function takes and returns the field value, with an outer pointer unwrapped. Preserve nil and empty collections separately.
 
-Run `go generate ./internal/managerconfig` or `make generate`, commit the generated file, then run `go test ./pkg/cfval/... ./internal/managerconfig`. Add a domain test for the winning value and its sources. CI checks for stale generated code.
+Run `go generate ./internal/managerconfig ./cmd/rc-manager` or `make generate`, commit the generated file, then run `go test ./pkg/cfval/... ./internal/managerconfig ./cmd/rc-manager`. Add a domain test for the winning value and its sources. CI checks for stale generated code.
+
+## Presence and source history
+
+A selector reads a borrowed field as `mo.Option[T]`. A nil pointer yields `None`. A pointer to false, zero or an empty string yields `Some`. A non-nil empty collection can replace inherited entries. The generated selectors apply the schema's empty-string policy only to non-pointer strings.
+
+```go
+enabled := runtime.Resolve(fieldsRuntimeConfig.PodLevelResources)
+value, supplied := enabled.ToOption().Get()
+```
+
+Keep the resolution when source history matters. Both a clear and an omitted patch return `None` from `ToOption()`. Use `IsClear()` to distinguish them. Handwritten `cfv.Field.Read` callbacks now return an option. Convert existing value and presence pairs with `mo.TupleToOption(value, supplied)`.
+
+## Generation modes
+
+The [manager declarations](../../internal/managerconfig/generate.go) and [archive environment allowlist](../../cmd/rc-manager/generate.go) are Go programs run by `go generate`. Configure the following independently in `cfvalgen.Config`.
+
+| Setting | Output |
+| --- | --- |
+| `Type` | Recursive typed selectors, resolution and independent copying for a local schema. Set `CloneOnly` for copies alone. |
+| `Fields` | Only the named selectors, including fields from directly imported types. Supply a non-nil pointer to the input. |
+| `Projects` | Project an explicit list of fields between types. The generated function borrows references, so treat its result as read-only. |
+| `Registries` | Bind each tagged field to a domain factory using its JSON key, typed slot, allowed option and optional callback. Mark dynamic fields with `-` and process them in the domain. |
+
+A projection mapping such as `{From: "Storage.Size", To: "StorageSize"}` skips the assignment when the parent is nil. Omit `From` to use the same name. A `When` key gates assignment on a caller-supplied predicate, such as environment variable presence. The generated code never reads the process environment.
+
+The rollout registry uses `rollout:"notblank,validateVolumeModeValue"` to require nonblank rule values and check the volume mode. An empty default inherits. The domain still evaluates CEL, selects the matching rule, and attaches Kubernetes field paths to errors.
 
 ## Package boundaries
 
@@ -52,4 +78,4 @@ Run `go generate ./internal/managerconfig` or `make generate`, commit the genera
 
 [Generate](cfvalgen/generate.go) loads Go types with `go/packages`. The [schema traversal](cfvalgen/schema.go) visits shared sections once and retains declaration order. The [policy code](cfvalgen/policy.go) decides how to read, resolve and copy each field. Add new merge semantics there and keep Go syntax in the [Jennifer renderer](cfvalgen/render.go).
 
-The renderer uses qualified type references so Jennifer can disambiguate imports even inside generic arguments. Generated packages depend on the runtime helpers only. To check that boundary, inspect `go list -deps ./cmd/rc-manager`.
+The renderer composes nested type expressions with `mo.Result[jen.Code]`. Failed key and element conversions propagate to the generation boundary, where callers receive a Go error. The renderer uses qualified type references so Jennifer can disambiguate imports even inside generic arguments. Generated packages depend on the runtime helpers only. To check that boundary, inspect `go list -deps ./cmd/rc-manager`.

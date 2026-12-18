@@ -16,47 +16,45 @@ limitations under the License.
 
 package cfval
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/samber/mo"
+)
 
 // Patch describes one leaf. Its zero value inherits the lower assignment.
 type Patch[T any] struct {
-	value T
-	set   bool
+	value mo.Option[T]
 	clear bool
 }
 
 // Set supplies a value, including an explicit zero.
-func Set[T any](value T) Patch[T] { return Patch[T]{value: value, set: true} }
+func Set[T any](value T) Patch[T] { return Patch[T]{value: mo.Some(value)} }
 
 // PatchFromPtr treats nil as omission and preserves pointed-to zero values.
 func PatchFromPtr[T any](value *T) Patch[T] {
-	if value == nil {
-		return Patch[T]{}
-	}
-
-	return Set(*value)
+	return Patch[T]{value: mo.PointerToOption(value)}
 }
 
 // Clear suppresses lower assignments until a higher layer sets the leaf.
 func Clear[T any]() Patch[T] { return Patch[T]{clear: true} }
 
 // IsSet reports whether the patch supplies a value.
-func (p Patch[T]) IsSet() bool { return p.set }
+func (p Patch[T]) IsSet() bool { return p.value.IsPresent() }
 
 // IsClear reports whether the patch explicitly removes the value.
 func (p Patch[T]) IsClear() bool { return p.clear }
 
 // ToValue returns the supplied value or the zero value for an omitted or cleared leaf.
-func (p Patch[T]) ToValue() T { return p.value }
+func (p Patch[T]) ToValue() T { return p.value.OrEmpty() }
 
 // ToPtr returns a shallow copy of the supplied value or nil.
 func (p Patch[T]) ToPtr() *T {
-	if !p.set {
-		return nil
-	}
-
-	return new(p.value)
+	return p.value.ToPointer()
 }
+
+// ToOption exposes the selected value. Use IsClear to distinguish removal from omission.
+func (p Patch[T]) ToOption() mo.Option[T] { return p.value }
 
 // Layer associates domain data with an opaque source identity.
 type Layer[S, P any] struct {
@@ -106,7 +104,7 @@ func (r Resolution[S, T]) Map[U any](convert func(T) U) Resolution[S, U] {
 	out := Resolution[S, U]{source: r.source, sources: r.sources}
 	switch {
 	case r.IsSet():
-		out.operation = Set(convert(r.value))
+		out.operation = Set(convert(r.ToValue()))
 	case r.IsClear():
 		out.operation = Clear[U]()
 	}

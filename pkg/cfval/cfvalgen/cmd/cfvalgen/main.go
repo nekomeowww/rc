@@ -20,7 +20,6 @@ package main
 import (
 	"flag"
 	"log"
-	"os"
 
 	"github.com/nekomeowww/rc/pkg/cfval/cfvalgen"
 )
@@ -29,14 +28,10 @@ func main() {
 	var config cfvalgen.Config
 	flag.StringVar(&config.Type, "type", "", "root configuration type")
 	flag.BoolVar(&config.EmptyStringsInherit, "empty-strings-inherit", false, "treat empty strings as omitted")
+	flag.BoolVar(&config.CloneOnly, "clone-only", false, "generate only independent copies")
 	flag.Parse()
 
-	src, err := cfvalgen.Generate(config)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	err = os.WriteFile("zz_generated.cfval.go", src, 0o644)
+	err := cfvalgen.Write(config)
 	if err != nil {
 		log.Fatal(err)
 	}

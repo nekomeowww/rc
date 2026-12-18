@@ -47,23 +47,37 @@ type fieldPolicy struct {
 	clone   copyStrategy
 }
 
-func (g *schema) policy(valueType types.Type, tag string, optional bool) (fieldPolicy, error) {
-	policy := fieldPolicy{reader: "Required"}
+func (g *schema) reader(valueType types.Type, optional bool) (string, error) {
+	reader := "Required"
 	if optional {
-		policy.reader = "Optional"
+		reader = "Optional"
 	} else {
 		switch underlying := valueType.Underlying().(type) {
 		case *types.Slice:
-			policy.reader = "Slice"
+			reader = "Slice"
 		case *types.Map:
-			policy.reader = "Map"
+			reader = "Map"
 		case *types.Basic:
 			if !g.config.EmptyStringsInherit || underlying.Kind() != types.String {
-				return policy, fmt.Errorf("use a pointer or declare omission semantics for %s", valueType)
+				return "", fmt.Errorf("use a pointer or declare omission semantics for %s", valueType)
 			}
 
-			policy.reader = "NonEmpty"
+			reader = "NonEmpty"
 		}
+	}
+
+	return reader, nil
+}
+
+func (g *schema) policy(valueType types.Type, tag string, optional bool) (fieldPolicy, error) {
+	var policy fieldPolicy
+	if !g.config.CloneOnly {
+		reader, err := g.reader(valueType, optional)
+		if err != nil {
+			return policy, err
+		}
+
+		policy.reader = reader
 	}
 	if tag != "" {
 		op, fn, _ := strings.Cut(tag, "=")

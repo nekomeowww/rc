@@ -19,8 +19,11 @@ package cfvalgen
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/types"
+	"os"
+	"path/filepath"
 
 	"github.com/dave/jennifer/jen"
 	"golang.org/x/tools/go/packages"
@@ -34,26 +37,41 @@ type Config struct {
 	Dir                 string
 	Type                string
 	EmptyStringsInherit bool
+	CloneOnly           bool
+	Fields              []Selection
+	Projects            []Projection
+	Registries          []Registry
 }
 
 // Generate validates the reachable schema before rendering selectors, resolvers
 // and independent copy functions in the schema package.
 func Generate(config Config) ([]byte, error) {
-	root, err := loadRoot(config)
+	pkg, err := loadPackage(config)
 	if err != nil {
 		return nil, err
 	}
 
-	pkg := root.Obj().Pkg()
 	model := schema{
 		pkg:       pkg,
 		config:    config,
 		visiting:  map[string]bool{},
 		generated: map[string]bool{},
 	}
-	err = model.collect(root)
-	if err != nil {
-		return nil, err
+	if config.Type != "" {
+		root, err := model.structure(config.Type)
+		if err != nil {
+			return nil, err
+		}
+		if root.Obj().Pkg() != pkg {
+			return nil, fmt.Errorf("root %s must be local", config.Type)
+		}
+
+		err = model.collect(root)
+		if err != nil {
+			return nil, err
+		}
+	} else if len(config.Fields)+len(config.Projects)+len(config.Registries) == 0 || config.CloneOnly {
+		return nil, errors.New("missing generation target")
 	}
 
 	file := jen.NewFilePathName(pkg.Path(), pkg.Name())
@@ -63,7 +81,28 @@ func Generate(config Config) ([]byte, error) {
 	file.ImportName(runtimePath+"/cfvalutils", "cfvalutils")
 
 	for _, section := range model.sections {
-		err = section.render(file)
+		err = section.render(file, config.CloneOnly)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	for _, selection := range config.Fields {
+		err = model.selectFields(file, selection)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	for _, projection := range config.Projects {
+		err = model.project(file, projection)
+		if err != nil {
+			return nil, fmt.Errorf("projection %s: %w", projection.Name, err)
+		}
+	}
+
+	for _, registry := range config.Registries {
+		err = model.register(file, registry)
 		if err != nil {
 			return nil, err
 		}
@@ -79,7 +118,7 @@ func Generate(config Config) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func loadRoot(config Config) (*types.Named, error) {
+func loadPackage(config Config) (*types.Package, error) {
 	pkgs, err := packages.Load(&packages.Config{Dir: config.Dir, Mode: packages.LoadSyntax}, ".")
 	if err != nil {
 		return nil, fmt.Errorf("load schema package: %w", err)
@@ -97,15 +136,20 @@ func loadRoot(config Config) (*types.Named, error) {
 		}
 	}
 
-	obj := pkg.Types.Scope().Lookup(config.Type)
-	if obj == nil {
-		return nil, fmt.Errorf("unknown root type %q", config.Type)
+	return pkg.Types, nil
+}
+
+// Write generates the complete file before replacing the previous output.
+func Write(config Config) error {
+	src, err := Generate(config)
+	if err != nil {
+		return err
 	}
 
-	root, ok := obj.Type().(*types.Named)
-	if _, isType := obj.(*types.TypeName); !isType || !ok || root.Obj().Pkg() != pkg.Types {
-		return nil, fmt.Errorf("%s must be a named struct", config.Type)
+	err = os.WriteFile(filepath.Join(config.Dir, "zz_generated.cfval.go"), src, 0o644)
+	if err != nil {
+		return fmt.Errorf("write generated configuration: %w", err)
 	}
 
-	return root, nil
+	return nil
 }

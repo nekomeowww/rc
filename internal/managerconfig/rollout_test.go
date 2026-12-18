@@ -68,7 +68,7 @@ func TestRolloutDeterministicMonotonicBucketing(t *testing.T) {
 		for i := range 500 {
 			uid := fmt.Sprintf("ws-uid-%04d", i)
 			d := spec.Evaluate(string(RolloutFlagHomeVolumeMode), EvalContext{Namespace: "tenant-a", Name: uid, UID: uid})
-			enrolled[uid] = d.Value == string(corev1.PersistentVolumeBlock)
+			enrolled[uid] = d.ToValue() == string(corev1.PersistentVolumeBlock)
 		}
 
 		return enrolled
@@ -146,9 +146,9 @@ func TestRolloutCohortTargetingAndBucketKeys(t *testing.T) {
 		t.Parallel()
 
 		d := spec.Evaluate(string(RolloutFlagHomeVolumeMode), EvalContext{Namespace: "canary-team-1", Name: testWSFirst})
-		assert.Equal(t, modeBlock, d.Value)
-		assert.Equal(t, "canary-ns", d.MatchedRule)
-		assert.Equal(t, -1, d.Bucket)
+		assert.Equal(t, modeBlock, d.ToValue())
+		assert.Equal(t, "canary-ns", d.MatchedRule())
+		assert.Equal(t, -1, d.Bucket())
 	})
 
 	t.Run("LabelMatch", func(t *testing.T) {
@@ -159,8 +159,8 @@ func TestRolloutCohortTargetingAndBucketKeys(t *testing.T) {
 			Name:      "ws-2",
 			Labels:    map[string]string{"rc.ayaka.io/storage-tier": "fast"},
 		})
-		assert.Equal(t, modeBlock, d.Value)
-		assert.Equal(t, "opt-in-label", d.MatchedRule)
+		assert.Equal(t, modeBlock, d.ToValue())
+		assert.Equal(t, "opt-in-label", d.MatchedRule())
 	})
 
 	t.Run("AnnotationMatch", func(t *testing.T) {
@@ -172,17 +172,17 @@ func TestRolloutCohortTargetingAndBucketKeys(t *testing.T) {
 			Labels:      map[string]string{"tenant": "acme"},
 			Annotations: map[string]string{"rc.ayaka.io/canary": "true"},
 		})
-		assert.Equal(t, modeBlock, d.Value)
-		assert.Equal(t, "opt-in-annotation", d.MatchedRule)
-		assert.GreaterOrEqual(t, d.Bucket, 0)
-		assert.Less(t, d.Bucket, 100)
+		assert.Equal(t, modeBlock, d.ToValue())
+		assert.Equal(t, "opt-in-annotation", d.MatchedRule())
+		assert.GreaterOrEqual(t, d.Bucket(), 0)
+		assert.Less(t, d.Bucket(), 100)
 	})
 
 	t.Run("FallbackDefault", func(t *testing.T) {
 		t.Parallel()
 
 		d := spec.Evaluate(string(RolloutFlagHomeVolumeMode), EvalContext{Namespace: testNSProd, Name: "ws-4"})
-		assert.Equal(t, modeFS, d.Value)
+		assert.Equal(t, modeFS, d.ToValue())
 		assert.True(t, d.IsDefault())
 	})
 }
@@ -413,8 +413,8 @@ rollouts:
 			Name:      "ws-fast",
 			Labels:    map[string]string{"tier": testTierFast},
 		})
-		assert.Equal(t, "Block", fastDec.HomeVolumeMode.Value)
-		assert.Equal(t, "canary-and-cel", fastDec.HomeVolumeMode.MatchedRule)
+		assert.Equal(t, "Block", fastDec.HomeVolumeMode.ToValue())
+		assert.Equal(t, "canary-and-cel", fastDec.HomeVolumeMode.MatchedRule())
 
 		_, legacyDec := cfg.ResolveForWorkspace(EvalContext{
 			Namespace:   testNSTenant,
@@ -422,7 +422,7 @@ rollouts:
 			Labels:      map[string]string{"tier": testTierFast},
 			Annotations: map[string]string{"legacy": testBoolTrue},
 		})
-		assert.Equal(t, "Filesystem", legacyDec.HomeVolumeMode.Value)
+		assert.Equal(t, "Filesystem", legacyDec.HomeVolumeMode.ToValue())
 		assert.True(t, legacyDec.HomeVolumeMode.IsDefault())
 	})
 }
@@ -629,7 +629,7 @@ rollouts:
 				Name:      uid,
 				UID:       uid,
 			})
-			if dec.HomeVolumeMode.Value == string(corev1.PersistentVolumeBlock) {
+			if dec.HomeVolumeMode.ToValue() == string(corev1.PersistentVolumeBlock) {
 				enrolled++
 			}
 		}

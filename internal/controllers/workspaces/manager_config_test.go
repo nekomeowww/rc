@@ -163,7 +163,7 @@ rollouts:
 		}
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
 
-		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode)
+		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode.ToValue())
 		assert.True(t, cfg.docker.Lazy)
 
 		resolved := &resolvedWorkspace{
@@ -174,7 +174,7 @@ rollouts:
 			runtimeConfigHash: cfg.runtimeConfigHash,
 			rolloutDecisions:  cfg.rolloutDecisions,
 		}
-		applyHomeStorageDefaults(&resolved.storage, cfg)
+		resolved.storage.VolumeMode = cfg.homeVolumeMode.ToPtr()
 
 		claim := workspaceHomeVolumeClaim(ws, resolved)
 		require.NotNil(t, claim.Spec.VolumeMode)
@@ -214,7 +214,7 @@ rollouts:
 			homeClaimName: "ws-explicit-home",
 			storage:       workspacesv1alpha1.PersistentStorageSpec{VolumeMode: &explicitFS},
 		}
-		applyHomeStorageDefaults(&resolved.storage, cfg)
+		resolved.storage.VolumeMode = cfg.homeVolumeMode.ToPtr()
 
 		claim := workspaceHomeVolumeClaim(ws, resolved)
 		require.NotNil(t, claim.Spec.VolumeMode)
@@ -355,7 +355,7 @@ rollouts:
 
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
 		assert.Equal(t, "kata-prod", cfg.defaultRuntimeClassName)
-		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode)
+		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode.ToValue())
 		assert.Equal(t, "kata-block=Block", cfg.rolloutDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
 	})
 
@@ -370,7 +370,7 @@ rollouts:
 
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
 		assert.True(t, cfg.docker.DefaultEnabled)
-		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode)
+		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode.ToValue())
 		assert.Equal(t, "kata-block=Block", cfg.rolloutDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
 	})
 }

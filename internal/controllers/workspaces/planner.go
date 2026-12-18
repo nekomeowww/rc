@@ -121,8 +121,6 @@ func platformCapabilities(os corev1.OSName) osCapabilities {
 // needed by the pure Layer 1 Workspace planner.
 type workspaceControllerPolicy struct {
 	RunnerImage             string
-	WindowsRunnerImage      string
-	DarwinRunnerImage       string
 	DarwinWorkspaceRoot     string
 	LXCFSDir                string
 	PodLevelResources       bool
@@ -190,11 +188,7 @@ func planWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, policy works
 		}
 
 		resolved.homeHostPath = path.Join(policy.DarwinWorkspaceRoot, workspace.Namespace, workspace.Name)
-		resolved.desiredImage = workspace.Spec.Image
-
-		if resolved.desiredImage == "" {
-			resolved.desiredImage = policy.DarwinRunnerImage
-		}
+		resolved.desiredImage = policy.RunnerImage
 
 		if resolved.image == "" {
 			resolved.image = resolved.desiredImage
@@ -225,14 +219,7 @@ func planBlankWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *resol
 	}
 
 	resolved.storage = *workspace.Spec.Storage
-	resolved.desiredImage = workspace.Spec.Image
-
-	if resolved.desiredImage == "" {
-		resolved.desiredImage = policy.RunnerImage
-		if resolved.runtime.OS() == corev1.Windows {
-			resolved.desiredImage = policy.WindowsRunnerImage
-		}
-	}
+	resolved.desiredImage = policy.RunnerImage
 
 	if resolved.image == "" {
 		resolved.image = resolved.desiredImage

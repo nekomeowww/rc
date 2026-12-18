@@ -111,9 +111,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 	t.Parallel()
 
 	basePolicy := workspaceControllerPolicy{
-		RunnerImage:         "example.com/runner:linux",
-		WindowsRunnerImage:  "example.com/runner:windows",
-		DarwinRunnerImage:   "example.com/runner:darwin",
+		RunnerImage:         "example.com/runner:darwin",
 		DarwinWorkspaceRoot: "/var/lib/rc/darwin",
 		LXCFSDir:            "/var/lib/lxcfs",
 		RCKubeImage:         "example.com/rc-kube:latest",
@@ -246,7 +244,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 				OS: rcplatform.Darwin,
 			},
 			policyOverride: func(p *workspaceControllerPolicy) {
-				p.DarwinRunnerImage = ""
+				p.RunnerImage = ""
 			},
 			wantReason: reasonImageRequired,
 		},
@@ -298,8 +296,7 @@ func TestPlanBlankWorkspace(t *testing.T) {
 	t.Parallel()
 
 	policy := workspaceControllerPolicy{
-		RunnerImage:        "example.com/runner:linux",
-		WindowsRunnerImage: "example.com/runner:windows",
+		RunnerImage: "example.com/runner:windows",
 	}
 
 	storage := &workspacesv1alpha1.PersistentStorageSpec{
@@ -319,7 +316,7 @@ func TestPlanBlankWorkspace(t *testing.T) {
 		assert.False(t, rej.Retryable)
 	})
 
-	t.Run("defaults image per OS and preserves existing runtime image", func(t *testing.T) {
+	t.Run("preserves existing runtime image alongside the desired image", func(t *testing.T) {
 		t.Parallel()
 
 		winPlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})

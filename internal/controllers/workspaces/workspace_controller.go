@@ -29,6 +29,8 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/utils/ptr"
+
 	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -68,6 +70,7 @@ import (
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/configvalue"
 	k8sconditions "github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -143,10 +146,11 @@ type resolvedWorkspace struct {
 	revision              int64
 	storage               workspacesv1alpha1.PersistentStorageSpec
 	sourceClaimName       string
+	sourceEnvironment     *workspacesv1alpha1.WorkspaceEnvironment
 	homeClaimName         string
 	homeClaimMissing      bool
 	homeClaimUnbound      bool
-	homeVolumeKnown       bool
+	homeVolume            homeVolumeInput
 	homeBlockVolume       bool
 	homeReadWriteOncePod  bool
 	restoreArchive        *storagearchive.RestorePlan
@@ -480,6 +484,10 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 	resolved.mgrCfgPinned = true
 	resolved.runtimeConfigHash = mgrCfg.runtimeConfigHash
 	resolved.rolloutDecisions = mgrCfg.rolloutDecisions
+	resolved.homeVolume.Requested = requestedHomeMode(workspace.Spec.Storage, mgrCfg)
+	if resolved.environment != "" && !resolved.homeVolume.Requested.IsExplicit() {
+		resolved.homeVolume.Requested = configvalue.FromPtr(resolved.storage.VolumeMode, configvalue.SourceExplicit).Or(resolved.homeVolume.Requested)
+	}
 
 	var (
 		homeClaimName string
@@ -500,9 +508,22 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 		}
 
 		if home != nil {
-			resolved.homeVolumeKnown = true
-			resolved.homeBlockVolume = home.Spec.VolumeMode != nil && *home.Spec.VolumeMode == corev1.PersistentVolumeBlock
+			resolved.homeVolume.Existing = configvalue.Of(ptr.Deref(home.Spec.VolumeMode, corev1.PersistentVolumeFilesystem), configvalue.SourceObserved)
 		}
+	}
+
+	// Only a new clone needs its source. A recorded missing Home must
+	// reach the lost-volume or archived-volume handling below.
+	if home == nil && resolved.sourceClaimName != "" && needsHomeProvisioning(workspace) {
+		mode, err := cloneSourceMode(ctx, r.APIReader, resolved.sourceEnvironment, resolved.sourceClaimName)
+		if rej, ok := asPlanRejection(err); ok {
+			return nil, "", nil, r.publishPlanRejection(ctx, key, observedGeneration, resolved, rej)
+		}
+		if err != nil {
+			return nil, "", nil, err
+		}
+
+		resolved.homeVolume.CloneFrom = mode
 	}
 
 	// Plan RuntimeClass capabilities and placement before claiming a WarmPool
@@ -519,15 +540,13 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 		return nil, "", nil, r.publishPlanRejection(ctx, key, observedGeneration, resolved, rej)
 	}
 
-	resolved.runtimeDef = *rtPlan
-	resolved.runtimeDefPlanned = true
-
-	if resolved.storage.VolumeMode == nil && rtPlan.HomeVolumeMode != "" {
-		mode := rtPlan.HomeVolumeMode
-		resolved.storage.VolumeMode = &mode
+	resolved.storage.VolumeMode = new(rtPlan.HomeVolume.Effective)
+	if resolved.storage.StorageClassName == "" {
+		resolved.storage.StorageClassName = mgrCfg.defaultHomeStorageClass
 	}
 
-	applyHomeStorageDefaults(&resolved.storage, mgrCfg)
+	resolved.runtimeDef = *rtPlan
+	resolved.runtimeDefPlanned = true
 
 	if !rtPlan.UseLXCFS {
 		resolved.lxcfsDir = ""
@@ -569,6 +588,18 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 	return resolved, homeClaimName, home, nil
 }
 
+func homeRecoverableFromArchive(workspace *workspacesv1alpha1.Workspace) bool {
+	return storagearchive.IsArchived(workspace) || (storagearchive.IsRestoring(workspace) && workspace.Status.StorageArchive.SnapshotID != "")
+}
+
+func needsHomeProvisioning(workspace *workspacesv1alpha1.Workspace) bool {
+	if homeRecoverableFromArchive(workspace) {
+		return workspace.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended
+	}
+
+	return workspace.Status.HomeVolumeClaimName == ""
+}
+
 func (r *WorkspaceReconciler) reconcileHomeStorage(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
@@ -583,11 +614,11 @@ func (r *WorkspaceReconciler) reconcileHomeStorage(
 	key := client.ObjectKeyFromObject(workspace)
 	resolved.homeClaimName = homeClaimName
 
-	archived := storagearchive.IsArchived(workspace)
-	recoverableFromArchive := archived || (storagearchive.IsRestoring(workspace) && workspace.Status.StorageArchive.SnapshotID != "")
-
 	if home == nil {
-		if recoverableFromArchive && workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
+		if needsHomeProvisioning(workspace) {
+			return r.createHomeStorageClaim(ctx, workspace, resolved)
+		}
+		if homeRecoverableFromArchive(workspace) {
 			// Home PVC was intentionally deleted after verified S3 archiving,
 			// or an incomplete restore PVC disappeared while a durable S3
 			// snapshot is still available to revert to Archived.
@@ -597,20 +628,16 @@ func (r *WorkspaceReconciler) reconcileHomeStorage(
 			return nil
 		}
 
-		if workspace.Status.HomeVolumeClaimName != "" && !recoverableFromArchive {
-			// A recorded home is durable creation evidence. Recreating it would
-			// silently replace home state and transcripts with an empty or newer clone.
-			message := fmt.Sprintf("Workspace home PVC %s is missing; restore it or recreate the Workspace", homeClaimName)
-			resolved.setStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message)
+		// A recorded home is durable creation evidence. Recreating it would
+		// silently replace home state and transcripts with an empty or newer clone.
+		message := fmt.Sprintf("Workspace home PVC %s is missing; restore it or recreate the Workspace", homeClaimName)
+		resolved.setStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message)
 
-			return r.setNotReadyAndDone(ctx, key, resolved, workspacesv1alpha1.ReasonVolumeClaimLost, message)
-		}
-
-		return r.createHomeStorageClaim(ctx, workspace, resolved)
+		return r.setNotReadyAndDone(ctx, key, resolved, workspacesv1alpha1.ReasonVolumeClaimLost, message)
 	}
 
 	resolved.homeClaimUnbound = home.Status.Phase != corev1.ClaimBound
-	resolved.homeBlockVolume = home.Spec.VolumeMode != nil && *home.Spec.VolumeMode == corev1.PersistentVolumeBlock
+	resolved.homeBlockVolume = resolved.runtimeDef.HomeVolume.Effective == corev1.PersistentVolumeBlock
 	resolved.homeReadWriteOncePod = slices.Contains(home.Spec.AccessModes, corev1.ReadWriteOncePod)
 
 	// A home holds the Home environment it was created from, so another
@@ -1671,9 +1698,7 @@ func (r *WorkspaceReconciler) clock() clock.PassiveClock {
 
 func controllerPolicyFromManagerConfig(cfg reconciledManagerConfig) workspaceControllerPolicy {
 	return workspaceControllerPolicy{
-		RunnerImage:             cfg.runnerImage,
-		WindowsRunnerImage:      cfg.windowsRunnerImage,
-		DarwinRunnerImage:       cfg.darwinRunnerImage,
+		RunnerImage:             cfg.desiredImage,
 		DarwinWorkspaceRoot:     cfg.darwinWorkspaceRoot,
 		LXCFSDir:                cfg.lxcfsDir,
 		PodLevelResources:       cfg.podLevelResources,
@@ -2066,17 +2091,6 @@ func (r *WorkspaceReconciler) resolveWorkspaceMount(
 	}
 
 	return volume, volumeMount, nil, nil, permanentRejection("InvalidMount", fmt.Sprintf("Mount %s has no source", mount.Name))
-}
-
-func applyHomeStorageDefaults(storage *workspacesv1alpha1.PersistentStorageSpec, cfg reconciledManagerConfig) {
-	if storage.VolumeMode == nil {
-		mode := resolveHomeVolumeMode(storage, cfg.homeVolumeMode)
-		storage.VolumeMode = &mode
-	}
-
-	if storage.StorageClassName == "" && cfg.defaultHomeStorageClass != "" {
-		storage.StorageClassName = cfg.defaultHomeStorageClass
-	}
 }
 
 func workspaceHomeVolumeClaim(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) *corev1.PersistentVolumeClaim {

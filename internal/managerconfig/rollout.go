@@ -30,6 +30,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+
+	"github.com/nekomeowww/rc/pkg/configvalue"
 )
 
 // RolloutFlagKey identifies a typed progressive rollout flag.
@@ -71,7 +73,7 @@ const (
 	RolloutFeatureDockerLazy RolloutFlagKey = "dockerLazy"
 
 	rolloutFeaturePrefix = "features."
-	rolloutRuleDefault   = "default"
+	rolloutRuleDefault   = configvalue.DefaultRule
 )
 
 // FeatureFlagKey formats a boolean feature flag name into its canonical
@@ -167,20 +169,6 @@ type EvalContext struct {
 	HasResourceClaims bool
 }
 
-// Decision records the chosen rollout value together with the rule and bucket
-// that produced it (suitable for annotations and metrics).
-type Decision[T any] struct {
-	Value       T
-	MatchedRule string
-	Bucket      int // 0..99, or -1 when rule had no percentage bucketing
-}
-
-// IsDefault reports whether the decision fell back to the default value rather
-// than matching an explicit rollout rule.
-func (d Decision[T]) IsDefault() bool {
-	return d.MatchedRule == "" || d.MatchedRule == rolloutRuleDefault
-}
-
 // RolloutRule matches a cohort of Workspaces and optionally samples by
 // deterministic percentage.
 type RolloutRule[T any] struct {
@@ -218,8 +206,8 @@ type RolloutsConfig struct {
 // external feature-flag backend (such as OpenFeature) can replace the built-in
 // ConfigMap evaluator without changing controller call sites.
 type RolloutEvaluator interface {
-	EvaluateString(flagKey RolloutFlagKey, fallback string, ctx EvalContext) Decision[string]
-	EvaluateBool(flagKey RolloutFlagKey, fallback bool, ctx EvalContext) Decision[bool]
+	EvaluateString(flagKey RolloutFlagKey, fallback string, ctx EvalContext) configvalue.Decision[string]
+	EvaluateBool(flagKey RolloutFlagKey, fallback bool, ctx EvalContext) configvalue.Decision[bool]
 }
 
 // RolloutEvaluation records a single evaluated rollout flag for metrics export.
@@ -231,18 +219,18 @@ type RolloutEvaluation struct {
 
 // ResolvedRollouts captures all rollout decisions evaluated for one Workspace.
 type ResolvedRollouts struct {
-	HomeVolumeMode          Decision[string]
-	RunnerImage             Decision[string]
-	RCKubeImage             Decision[string]
-	LXCFSDir                Decision[string]
-	DockerDinDImage         Decision[string]
-	DockerStorageVolumeMode Decision[string]
-	ArchiveKopiaImage       Decision[string]
-	ArchiveRestoreParallel  Decision[int]
-	ArchiveRestoreMode      Decision[string]
-	ArchiveFormat           Decision[string]
-	ArchiveAfterSuspended   Decision[metav1.Duration]
-	DockerLazy              Decision[bool]
+	HomeVolumeMode          configvalue.Decision[string]
+	RunnerImage             configvalue.Decision[string]
+	RCKubeImage             configvalue.Decision[string]
+	LXCFSDir                configvalue.Decision[string]
+	DockerDinDImage         configvalue.Decision[string]
+	DockerStorageVolumeMode configvalue.Decision[string]
+	ArchiveKopiaImage       configvalue.Decision[string]
+	ArchiveRestoreParallel  configvalue.Decision[int]
+	ArchiveRestoreMode      configvalue.Decision[string]
+	ArchiveFormat           configvalue.Decision[string]
+	ArchiveAfterSuspended   configvalue.Decision[metav1.Duration]
+	DockerLazy              configvalue.Decision[bool]
 	WorkspaceDefaults       WorkspaceDefaults
 	ActiveDecisions         map[string]string
 	Evaluations             []RolloutEvaluation
@@ -329,7 +317,7 @@ func (s RolloutSpec[T]) Clone() RolloutSpec[T] {
 
 // Evaluate walks Rules in order and returns the first matching rule's value,
 // or Default (or the zero value of T when Default is nil) when no rule matches.
-func (s RolloutSpec[T]) Evaluate(flagKey string, ctx EvalContext) Decision[T] {
+func (s RolloutSpec[T]) Evaluate(flagKey string, ctx EvalContext) configvalue.Decision[T] {
 	var zero T
 
 	return s.EvaluateWithFallback(flagKey, zero, ctx)
@@ -337,23 +325,23 @@ func (s RolloutSpec[T]) Evaluate(flagKey string, ctx EvalContext) Decision[T] {
 
 // EvaluateWithFallback walks Rules in order and returns the first matching
 // rule's value, Default when non-nil, or fallback when Default is omitted.
-func (s RolloutSpec[T]) EvaluateWithFallback(flagKey string, fallback T, ctx EvalContext) Decision[T] {
+func (s RolloutSpec[T]) EvaluateWithFallback(flagKey string, fallback T, ctx EvalContext) configvalue.Decision[T] {
 	for _, rule := range s.Rules {
 		if ok, bucket := rule.matchBucket(flagKey, ctx); ok {
-			return Decision[T]{Value: rule.Value, MatchedRule: rule.Name, Bucket: bucket}
+			return configvalue.FromRollout(rule.Value, rule.Name, bucket)
 		}
 	}
 
 	if s.Default != nil {
-		return Decision[T]{Value: *s.Default, MatchedRule: rolloutRuleDefault, Bucket: -1}
+		return configvalue.FromRollout(*s.Default, "", -1)
 	}
 
-	return Decision[T]{Value: fallback, MatchedRule: rolloutRuleDefault, Bucket: -1}
+	return configvalue.Of(fallback, configvalue.SourceDefault)
 }
 
 // EvaluateString evaluates a string rollout flag against ctx, returning
 // fallback when no rollout spec is configured or Default is omitted.
-func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, ctx EvalContext) Decision[string] {
+func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, ctx EvalContext) configvalue.Decision[string] {
 	var (
 		spec       *RolloutSpec[string]
 		allowEmpty bool
@@ -384,12 +372,12 @@ func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, c
 	}
 
 	if spec == nil {
-		return Decision[string]{Value: fallback, MatchedRule: rolloutRuleDefault, Bucket: -1}
+		return configvalue.Of(fallback, configvalue.SourceDefault)
 	}
 
 	decision := spec.EvaluateWithFallback(string(flagKey), fallback, ctx)
-	if !allowEmpty && strings.TrimSpace(decision.Value) == "" {
-		decision.Value = fallback
+	if !allowEmpty && strings.TrimSpace(decision.ToValue()) == "" {
+		return configvalue.Of(fallback, configvalue.SourceDefault)
 	}
 
 	return decision
@@ -397,12 +385,12 @@ func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, c
 
 // EvaluateBool evaluates a boolean feature flag under rollouts.features against
 // ctx, returning fallback when the flag is not configured or Default is omitted.
-func (c ManagerConfig) EvaluateBool(flagKey RolloutFlagKey, fallback bool, ctx EvalContext) Decision[bool] {
+func (c ManagerConfig) EvaluateBool(flagKey RolloutFlagKey, fallback bool, ctx EvalContext) configvalue.Decision[bool] {
 	rawName := strings.TrimPrefix(string(flagKey), rolloutFeaturePrefix)
 
 	spec, ok := c.Rollouts.Features[rawName]
 	if !ok {
-		return Decision[bool]{Value: fallback, MatchedRule: rolloutRuleDefault, Bucket: -1}
+		return configvalue.Of(fallback, configvalue.SourceDefault)
 	}
 
 	return spec.EvaluateWithFallback(FeatureFlagKey(flagKey), fallback, ctx)
@@ -443,14 +431,14 @@ func (c ManagerConfig) applyStringRollout(
 	ctx EvalContext,
 	rec *rolloutRecorder,
 	includeValue bool,
-) Decision[string] {
+) configvalue.Decision[string] {
 	dec := c.EvaluateString(flagKey, *dst, ctx)
-	if dec.Value != "" {
-		*dst = dec.Value
+	if dec.ToValue() != "" {
+		*dst = dec.ToValue()
 	}
 
 	if configured {
-		rec.record(string(flagKey), dec.MatchedRule, dec.Value, dec.IsDefault(), includeValue)
+		rec.record(string(flagKey), dec.MatchedRule(), dec.ToValue(), dec.IsDefault(), includeValue)
 	}
 
 	return dec
@@ -497,8 +485,11 @@ func (c ManagerConfig) ResolveForWorkspaceWithDefaults(
 	}
 
 	homeVolumeMode := c.EvaluateString(RolloutFlagHomeVolumeMode, defaultHomeVolumeMode, ctx)
+	if homeVolumeMode.ToValue() == "" {
+		homeVolumeMode = configvalue.Decision[string]{}
+	}
 	if c.Rollouts.HomeVolumeMode != nil {
-		rec.record(string(RolloutFlagHomeVolumeMode), homeVolumeMode.MatchedRule, homeVolumeMode.Value, homeVolumeMode.IsDefault(), true)
+		rec.record(string(RolloutFlagHomeVolumeMode), homeVolumeMode.MatchedRule(), homeVolumeMode.ToValue(), homeVolumeMode.IsDefault(), true)
 	}
 
 	runnerImage := c.applyStringRollout(RolloutFlagRunnerImage, c.Rollouts.RunnerImage != nil, &effective.Runtime.RunnerImage, ctx, &rec, false)
@@ -506,14 +497,14 @@ func (c ManagerConfig) ResolveForWorkspaceWithDefaults(
 
 	lxcfsDir := c.EvaluateString(RolloutFlagLXCFSDir, effective.Runtime.LXCFSDir, ctx)
 	if c.Rollouts.LXCFSDir != nil {
-		effective.Runtime.LXCFSDir = lxcfsDir.Value
+		effective.Runtime.LXCFSDir = lxcfsDir.ToValue()
 
-		variant := lxcfsDir.Value
+		variant := lxcfsDir.ToValue()
 		if variant == "" {
 			variant = "disabled"
 		}
 
-		rec.record(string(RolloutFlagLXCFSDir), lxcfsDir.MatchedRule, variant, lxcfsDir.IsDefault(), true)
+		rec.record(string(RolloutFlagLXCFSDir), lxcfsDir.MatchedRule(), variant, lxcfsDir.IsDefault(), true)
 	}
 
 	dockerDinDImage, dockerStorageVolumeMode, dockerLazy := c.resolveDockerRollouts(&effective.Docker, ctx, &rec)
@@ -542,7 +533,7 @@ func (c ManagerConfig) resolveDockerRollouts(
 	dst *DockerConfig,
 	ctx EvalContext,
 	rec *rolloutRecorder,
-) (Decision[string], Decision[string], Decision[bool]) {
+) (configvalue.Decision[string], configvalue.Decision[string], configvalue.Decision[bool]) {
 	dindImage := c.applyStringRollout(RolloutFlagDockerDinDImage, c.Rollouts.DockerDinDImage != nil, &dst.DinDImage, ctx, rec, false)
 	storageMode := c.applyStringRollout(RolloutFlagDockerStorageVolumeMode, c.Rollouts.DockerStorageVolumeMode != nil, &dst.StorageVolumeMode, ctx, rec, true)
 
@@ -553,21 +544,21 @@ func (c ManagerConfig) resolveDockerRollouts(
 
 	dockerLazy := c.EvaluateBool(RolloutFeatureDockerLazy, defaultLazy, ctx)
 	if _, configured := c.Rollouts.Features[string(RolloutFeatureDockerLazy)]; configured {
-		lazy := dockerLazy.Value
+		lazy := dockerLazy.ToValue()
 		dst.Lazy = &lazy
 
-		rec.record(FeatureFlagKey(RolloutFeatureDockerLazy), dockerLazy.MatchedRule, strconv.FormatBool(dockerLazy.Value), dockerLazy.IsDefault(), true)
+		rec.record(FeatureFlagKey(RolloutFeatureDockerLazy), dockerLazy.MatchedRule(), strconv.FormatBool(dockerLazy.ToValue()), dockerLazy.IsDefault(), true)
 	}
 
 	return dindImage, storageMode, dockerLazy
 }
 
 type archiveRolloutDecisions struct {
-	kopiaImage      Decision[string]
-	restoreParallel Decision[int]
-	restoreMode     Decision[string]
-	format          Decision[string]
-	afterSuspended  Decision[metav1.Duration]
+	kopiaImage      configvalue.Decision[string]
+	restoreParallel configvalue.Decision[int]
+	restoreMode     configvalue.Decision[string]
+	format          configvalue.Decision[string]
+	afterSuspended  configvalue.Decision[metav1.Duration]
 }
 
 func (c ManagerConfig) resolveArchiveRollouts(
@@ -596,15 +587,15 @@ func (c ManagerConfig) resolveArchiveRollouts(
 		defaultParallel = *dst.RestoreParallel
 	}
 
-	restoreParallel := Decision[int]{Value: defaultParallel, MatchedRule: rolloutRuleDefault, Bucket: -1}
+	restoreParallel := configvalue.Of(defaultParallel, configvalue.SourceDefault)
 	if c.Rollouts.ArchiveRestoreParallel != nil {
 		restoreParallel = c.Rollouts.ArchiveRestoreParallel.EvaluateWithFallback(string(RolloutFlagArchiveRestoreParallel), defaultParallel, ctx)
-		if restoreParallel.Value > 0 {
-			val := restoreParallel.Value
+		if restoreParallel.ToValue() > 0 {
+			val := restoreParallel.ToValue()
 			dst.RestoreParallel = &val
 		}
 
-		rec.record(string(RolloutFlagArchiveRestoreParallel), restoreParallel.MatchedRule, strconv.Itoa(restoreParallel.Value), restoreParallel.IsDefault(), true)
+		rec.record(string(RolloutFlagArchiveRestoreParallel), restoreParallel.MatchedRule(), strconv.Itoa(restoreParallel.ToValue()), restoreParallel.IsDefault(), true)
 	}
 
 	var defaultAfter metav1.Duration
@@ -612,13 +603,13 @@ func (c ManagerConfig) resolveArchiveRollouts(
 		defaultAfter = *dst.AfterSuspended
 	}
 
-	afterSuspended := Decision[metav1.Duration]{Value: defaultAfter, MatchedRule: rolloutRuleDefault, Bucket: -1}
+	afterSuspended := configvalue.Of(defaultAfter, configvalue.SourceDefault)
 	if c.Rollouts.ArchiveAfterSuspended != nil {
 		afterSuspended = c.Rollouts.ArchiveAfterSuspended.EvaluateWithFallback(string(RolloutFlagArchiveAfterSuspended), defaultAfter, ctx)
-		val := afterSuspended.Value
+		val := afterSuspended.ToValue()
 		dst.AfterSuspended = &val
 
-		rec.record(string(RolloutFlagArchiveAfterSuspended), afterSuspended.MatchedRule, afterSuspended.Value.Duration.String(), afterSuspended.IsDefault(), true)
+		rec.record(string(RolloutFlagArchiveAfterSuspended), afterSuspended.MatchedRule(), afterSuspended.ToValue().Duration.String(), afterSuspended.IsDefault(), true)
 	}
 
 	return archiveRolloutDecisions{

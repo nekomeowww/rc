@@ -130,16 +130,11 @@ func warmPodMatchesWorkspace(
 		}
 	}
 
-	wantRC := resolved.runtimeDef.RuntimeClassName
 	if !resolved.runtimeDefPlanned {
-		wantRC = effectiveRuntimeClassName(
-			workspace.Spec.RuntimeClassName,
-			mgrCfg.defaultRuntimeClassName,
-			mgrCfg.docker.RuntimeClass,
-			wantDocker,
-		)
+		return false
 	}
 
+	wantRC := resolved.runtimeDef.RuntimeClassName
 	if wantRC != ptr.Deref(candidate.Spec.RuntimeClassName, "") {
 		return false
 	}
@@ -148,11 +143,7 @@ func warmPodMatchesWorkspace(
 		return false
 	}
 
-	wantVolumeMode := resolveHomeVolumeMode(&resolved.storage, mgrCfg.homeVolumeMode)
-	if resolved.runtimeDefPlanned && resolved.runtimeDef.HomeVolumeMode != "" {
-		wantVolumeMode = resolved.runtimeDef.HomeVolumeMode
-	}
-
+	wantVolumeMode := resolved.runtimeDef.HomeVolume.Effective
 	if (wantVolumeMode == corev1.PersistentVolumeBlock) != rcplatform.PodUsesBlockHomeVolume(candidate) {
 		return false
 	}
@@ -177,12 +168,7 @@ func warmPodMatchesWorkspace(
 	// Runtimes whose RuntimeDefinition does not support in-place vCPU/memory
 	// resize (such as Kata or Sysbox) would immediately destroy and rebuild a
 	// mismatched Pod.
-	requiresRebuildForResize := rcplatform.RuntimeClassRequiresPodRebuildForResize(candidate.Spec.RuntimeClassName)
-	if resolved.runtimeDefPlanned {
-		requiresRebuildForResize = !resolved.runtimeDef.Definition.SupportsInPlaceResize()
-	}
-
-	if requiresRebuildForResize {
+	if !resolved.runtimeDef.Definition.SupportsInPlaceResize() {
 		if plan, ok := planPodResourceResize(candidate, desiredResources); ok && plan.needsResize {
 			return false
 		}
@@ -238,24 +224,16 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 			continue
 		}
 
-		homeName := podHomeClaimName(&candidate)
-		if homeName == "" {
+		if podHomeClaimName(&candidate) == "" {
 			continue
 		}
 
-		var home *corev1.PersistentVolumeClaim
-
-		if want := resolved.storage.StorageClassName; want != "" {
-			key := client.ObjectKey{Namespace: candidate.Namespace, Name: homeName}
-
-			home, err = r.findMatchingWarmHome(ctx, key, want)
-			if err != nil {
-				return false, err
-			}
-
-			if home == nil {
-				continue
-			}
+		home, err := r.findMatchingWarmHome(ctx, &candidate, resolved)
+		if err != nil {
+			return false, err
+		}
+		if home == nil {
+			continue
 		}
 
 		candidate.OwnerReferences = nil
@@ -295,7 +273,8 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 
 // Check the provisioned Home before transferring Pod ownership. The pool
 // template may have changed since provisioning or left class selection to Kubernetes.
-func (r *WorkspaceReconciler) findMatchingWarmHome(ctx context.Context, key client.ObjectKey, want string) (*corev1.PersistentVolumeClaim, error) {
+func (r *WorkspaceReconciler) findMatchingWarmHome(ctx context.Context, pod *corev1.Pod, resolved *resolvedWorkspace) (*corev1.PersistentVolumeClaim, error) {
+	key := client.ObjectKey{Namespace: pod.Namespace, Name: podHomeClaimName(pod)}
 	home := new(corev1.PersistentVolumeClaim)
 
 	err := r.APIReader.Get(ctx, key, home)
@@ -307,7 +286,15 @@ func (r *WorkspaceReconciler) findMatchingWarmHome(ctx context.Context, key clie
 		return nil, fmt.Errorf("check storage class of warm Home PVC %s: %w", key.Name, err)
 	}
 
-	if !home.DeletionTimestamp.IsZero() || home.Spec.StorageClassName == nil || *home.Spec.StorageClassName != want {
+	owner := metav1.GetControllerOf(pod)
+	homeOwner := metav1.GetControllerOf(home)
+	if owner == nil || homeOwner == nil || homeOwner.UID != owner.UID || !home.DeletionTimestamp.IsZero() || home.Status.Phase == corev1.ClaimLost {
+		return nil, nil
+	}
+	if ptr.Deref(home.Spec.VolumeMode, corev1.PersistentVolumeFilesystem) != resolved.runtimeDef.HomeVolume.Effective {
+		return nil, nil
+	}
+	if want := resolved.storage.StorageClassName; want != "" && ptr.Deref(home.Spec.StorageClassName, "") != want {
 		return nil, nil
 	}
 

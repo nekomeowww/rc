@@ -1017,7 +1017,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		By("editing a Prefix environment")
 
-		pod, err := environmentEditorPod(fixture.get(environment), "environment-empty-draft-1", testRCKubeImage)
+		pod, err := environmentEditorPod(fixture.get(environment), "environment-empty-draft-1")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(pod.Spec.Containers[0].Env).To(ContainElement(corev1.EnvVar{Name: execution.PrefixVariable, Value: "/opt/rc/envs/empty"}))
 		Expect(pod.Spec.Containers[0].VolumeMounts).To(ContainElement(HaveField("MountPath", "/opt/rc/envs/empty")))
@@ -1166,7 +1166,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		reconciled := fixture.reconcile(blank)
 
 		Expect(reconciled.Status.CurrentImage).To(Equal(testDefaultRunnerImage), "Workspaces get the image the revision was made with")
-		editor, err := environmentEditorPod(reconciled, "environment-blank-draft-2", testRCKubeImage)
+		editor, err := environmentEditorPod(reconciled, "environment-blank-draft-2")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(editor.Spec.Containers[0].Image).To(Equal(testDefaultRunnerImage))
 

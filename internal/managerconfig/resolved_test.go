@@ -1,0 +1,94 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package managerconfig
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/configvalue"
+)
+
+func TestResolvedConfig(t *testing.T) {
+	t.Parallel()
+
+	t.Run("distinguishes identical defaults across a reload", func(t *testing.T) {
+		t.Parallel()
+
+		store := NewStaticStore(ManagerConfig{})
+
+		const defaults = "defaults:\n  workspace:\n    storage:\n      volumeMode: Block\n"
+
+		_, err := store.ReloadFromYAML([]byte(defaults), "1")
+		require.NoError(t, err)
+
+		ws := new(workspacesv1alpha1.Workspace)
+		view := store.Current().Resolved().ForWorkspace(ws)
+		_, err = store.ReloadFromYAML([]byte(defaults+"rollouts:\n  homeVolumeMode:\n    default: Block\n"), "2")
+		require.NoError(t, err)
+
+		pool := store.Current().Resolved().ForWarmPool(new(workspacesv1alpha1.WorkspaceWarmPool))
+
+		assert.Equal(t, corev1.PersistentVolumeBlock, view.HomeVolumeMode().ToValue())
+		assert.Equal(t, configvalue.SourceDefault, view.HomeVolumeMode().Source())
+		assert.Equal(t, configvalue.SourceRollout, pool.HomeVolumeMode().Source())
+		assert.True(t, pool.HomeVolumeMode().IsDefault())
+	})
+}
+
+func TestAbsentStoragePolicy(t *testing.T) {
+	t.Parallel()
+
+	view := NewStaticStore(ManagerConfig{}).Current().Resolved().ForWorkspace(new(workspacesv1alpha1.Workspace))
+	assert.False(t, view.Rollouts.HomeVolumeMode.IsSet())
+	assert.Equal(t, configvalue.SourceBuiltin, view.HomeVolumeMode().Source())
+}
+
+func TestResolvedTargetIsolation(t *testing.T) {
+	t.Parallel()
+
+	cfg := NewStaticStore(ManagerConfig{
+		Runtime: RuntimeConfig{WindowsRunnerImage: "example/windows"},
+	}).Current().Resolved()
+	ws := new(workspacesv1alpha1.Workspace)
+	ws.Spec.OS = corev1.Windows
+	ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
+	ws.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{VolumeMode: new(corev1.PersistentVolumeBlock)}
+	view := cfg.ForWorkspace(ws)
+	ws.Spec.Docker.Enabled = true
+	*ws.Spec.Storage.VolumeMode = corev1.PersistentVolumeFilesystem
+	ws.Spec.Image = "example/custom"
+
+	assert.False(t, view.DockerEnabled().ToValue())
+	assert.True(t, view.DockerEnabled().IsExplicit())
+	assert.Equal(t, corev1.PersistentVolumeBlock, view.HomeVolumeMode().ToValue())
+	assert.Equal(t, "example/windows", view.RunnerImage().ToValue())
+	assert.Equal(t, "example/custom", cfg.ForWorkspace(ws).RunnerImage().ToValue())
+
+	env := new(workspacesv1alpha1.WorkspaceEnvironment)
+	env.Status.CurrentImage = "example/pinned"
+	editor := cfg.ForEnvironment(env)
+	env.Spec.Image = "example/explicit"
+
+	assert.Equal(t, "example/pinned", editor.EditorImage().ToValue())
+	assert.Equal(t, configvalue.SourceObserved, editor.EditorImage().Source())
+	assert.Equal(t, "example/explicit", cfg.ForEnvironment(env).EditorImage().ToValue())
+}

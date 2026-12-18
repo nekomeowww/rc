@@ -33,6 +33,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -73,8 +74,22 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 		return nil, "", "", fmt.Errorf("get WorkspaceEnvironment draft PersistentVolumeClaim: %w", err)
 	}
 
+	cfg := environmentConfig(r.Config, managerconfig.RuntimeConfig{RCKubeImage: r.RCKubeImage}, environment)
 	if draft == nil {
-		draft = environmentVolumeClaim(environment, draftName, environment.Status.CurrentVolumeClaimName)
+		source := environment.Status.CurrentVolumeClaimName
+		mode, sourceErr := cloneSourceMode(ctx, r.kube().LiveReader(), environment, source)
+		if rej, ok := asPlanRejection(sourceErr); ok {
+			if rej.Retryable {
+				return nil, reasonTargetNotReady, rej.Message, nil
+			}
+
+			return nil, rej.Reason, rej.Message, nil
+		}
+		if sourceErr != nil {
+			return nil, "", "", sourceErr
+		}
+
+		draft = newEnvironmentClaim(environment, draftName, source, mode.ToValue(), cfg.StorageClass().ToValue())
 
 		err := controllerutil.SetControllerReference(environment, draft, r.Scheme)
 		if err != nil {
@@ -114,7 +129,7 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 		return nil, "", "", err
 	}
 
-	editor, reason, message, err := r.ensureEnvironmentEditor(ctx, environment, draft)
+	editor, reason, message, err := r.ensureEnvironmentEditor(ctx, environment, draft, cfg)
 	if err != nil || reason != "" {
 		return nil, reason, message, err
 	}
@@ -149,14 +164,14 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 	}, "", "", nil
 }
 
-func (r *WorkspaceExecReconciler) ensureEnvironmentEditor(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, draft *corev1.PersistentVolumeClaim) (*corev1.Pod, string, string, error) {
+func (r *WorkspaceExecReconciler) ensureEnvironmentEditor(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, draft *corev1.PersistentVolumeClaim, cfg managerconfig.ResolvedEnvironmentConfig) (*corev1.Pod, string, string, error) {
 	editorName := environment.Name + "-editor"
 	editor := new(corev1.Pod)
 	key := types.NamespacedName{Name: editorName, Namespace: environment.Namespace}
 
 	err := r.Get(ctx, key, editor)
 	if apierrors.IsNotFound(err) {
-		editor, err = environmentEditorPod(environment, draft.Name, rcKubeImageOrDefault(r.RCKubeImage))
+		editor, err = newEditorPod(environment, draft.Name, cfg.EditorImage().ToValue(), rcKubeImageOrDefault(cfg.RCKubeImage().ToValue()))
 		if err != nil {
 			return nil, "", "", fmt.Errorf("build WorkspaceEnvironment editor Pod: %w", err)
 		}
@@ -199,7 +214,7 @@ func (r *WorkspaceExecReconciler) ensureEnvironmentEditor(ctx context.Context, e
 	return editor, "", "", nil
 }
 
-func environmentEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, draftClaimName, rcKubeImage string) (*corev1.Pod, error) {
+func newEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, draftClaimName, image, rcKubeImage string) (*corev1.Pod, error) {
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: environment.Spec.OS, Placement: rcplatform.Placement{
 		NodeSelector: environment.Spec.NodeSelector, Tolerations: environment.Spec.Tolerations,
 	}})
@@ -221,7 +236,7 @@ func environmentEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, 
 				environmentEditorTopologyAnnotation: topology,
 			},
 		},
-		Image:           environment.EditorImage(),
+		Image:           image,
 		HomeClaim:       draftClaimName,
 		ServiceAccount:  defaultWorkspaceServiceAccount,
 		TranscriptScope: "environment/" + string(environment.UID) + "/" + draftClaimName,

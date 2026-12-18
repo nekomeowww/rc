@@ -192,7 +192,7 @@ func TestWindowsEnvironmentEditor(t *testing.T) {
 	t.Parallel()
 
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{OS: corev1.Windows, Image: "example/windows"}}
-	pod, err := environmentEditorPod(environment, "draft", testRCKubeImage)
+	pod, err := environmentEditorPod(environment, "draft")
 	require.NoError(t, err)
 	assert.Equal(t, corev1.Windows, pod.Spec.OS.Name)
 	assert.Empty(t, pod.Spec.InitContainers, "Windows has no sudoers initialization")
@@ -213,7 +213,7 @@ func TestPrefixEnvironmentEditorSetsToolDataDirEnv(t *testing.T) {
 			Scope: workspacesv1alpha1.EnvironmentScopePrefix,
 		},
 	}
-	pod, err := environmentEditorPod(environment, "draft", testRCKubeImage)
+	pod, err := environmentEditorPod(environment, "draft")
 	require.NoError(t, err)
 
 	env := pod.Spec.Containers[0].Env

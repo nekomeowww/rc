@@ -38,6 +38,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
+	"github.com/nekomeowww/rc/pkg/configvalue"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -65,7 +66,6 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			OS:               corev1.Linux,
 			RuntimeClassName: ptr.To("sysbox-runc"),
 			DockerEnabled:    true,
-			HomeVolumeMode:   corev1.PersistentVolumeFilesystem,
 		}, cfg)
 		require.Nil(t, rej)
 		assert.Equal(t, "sysbox-runc", plan.RuntimeClassName)
@@ -80,10 +80,9 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		t.Parallel()
 
 		plan, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:                     corev1.Linux,
-			RuntimeClassName:       ptr.To("sysbox-runc"),
-			HomeVolumeMode:         corev1.PersistentVolumeBlock,
-			HomeVolumeModeExplicit: true,
+			OS:               corev1.Linux,
+			RuntimeClassName: ptr.To("sysbox-runc"),
+			HomeVolume:       homeVolumeInput{Existing: configvalue.Of(corev1.PersistentVolumeBlock, configvalue.SourceObserved)},
 		}, reconciledManagerConfig{})
 		assert.Nil(t, plan)
 		require.NotNil(t, rej)
@@ -112,20 +111,18 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			OS:                 corev1.Linux,
 			RuntimeClassName:   ptr.To("custom-block-only"),
 			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{blockOnlyDef},
-		}, reconciledManagerConfig{
-			homeVolumeMode: corev1.PersistentVolumeFilesystem,
-		})
+			HomeVolume:         homeVolumeInput{Requested: configvalue.Of(corev1.PersistentVolumeFilesystem, configvalue.SourceDefault)},
+		}, reconciledManagerConfig{})
 		require.Nil(t, rej)
 		require.NotNil(t, plan)
-		assert.Equal(t, corev1.PersistentVolumeBlock, plan.HomeVolumeMode)
-		assert.True(t, plan.UseBlockHome)
+		assert.Equal(t, corev1.PersistentVolumeBlock, plan.HomeVolume.Effective)
+		assert.Equal(t, corev1.PersistentVolumeFilesystem, plan.HomeVolume.Requested.ToValue())
 
 		_, rej = planRuntimeDefinition(runtimeDefinitionInput{
-			OS:                     corev1.Linux,
-			RuntimeClassName:       ptr.To("custom-block-only"),
-			HomeVolumeMode:         corev1.PersistentVolumeFilesystem,
-			HomeVolumeModeExplicit: true,
-			RuntimeDefinitions:     []configsv1alpha1.RuntimeDefinition{blockOnlyDef},
+			OS:                 corev1.Linux,
+			RuntimeClassName:   ptr.To("custom-block-only"),
+			HomeVolume:         homeVolumeInput{Requested: configvalue.Of(corev1.PersistentVolumeFilesystem, configvalue.SourceExplicit)},
+			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{blockOnlyDef},
 		}, reconciledManagerConfig{})
 		require.NotNil(t, rej)
 		assert.Equal(t, reasonIncompatibleRuntimeCapabilities, rej.Reason)
@@ -1032,6 +1029,12 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 	h1, err := warmPoolTemplateHash(pool, cfg1, plan1)
 	require.NoError(t, err)
 
+	explicit := pool.DeepCopy()
+	explicit.Spec.Storage.VolumeMode = new(plan1.HomeVolume.Effective)
+	explicitHash, err := warmPoolTemplateHash(explicit, cfg1, plan1)
+	require.NoError(t, err)
+	assert.Equal(t, h1, explicitHash)
+
 	cfg2 := reconciledManagerConfig{defaultRuntimeClassName: testSysboxRuntimeClass}
 	plan2, rej := planWarmPoolRuntimeDefinition(pool, cfg2, nil)
 	require.Nil(t, rej)
@@ -1062,4 +1065,24 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.NotEqual(t, h2, h3, "changing effective RuntimeDefinition must invalidate warm pool template hash")
+}
+
+func TestPlanHomeVolume(t *testing.T) {
+	t.Parallel()
+
+	volume := runtimedef.NewStorageVolumeCapability(corev1.PersistentVolumeBlock)
+	def := &runtimedef.Definition{
+		Capabilities: &runtimedef.Capabilities{
+			Storage: &runtimedef.StorageCapability{Volume: volume},
+		},
+	}
+	plan, rejection := planHomeVolume(homeVolumeInput{}, "block-only", def)
+	require.Nil(t, rejection)
+	assert.Equal(t, corev1.PersistentVolumeFilesystem, plan.Requested.ToValue())
+	assert.Equal(t, corev1.PersistentVolumeBlock, plan.Effective)
+
+	volume.Modes = nil
+	_, rejection = planHomeVolume(homeVolumeInput{}, "no-volumes", def)
+	require.NotNil(t, rejection)
+	assert.Equal(t, reasonIncompatibleRuntimeCapabilities, rejection.Reason)
 }

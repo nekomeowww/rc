@@ -23,12 +23,12 @@ import (
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/storagearchive"
+	"github.com/nekomeowww/rc/pkg/configvalue"
 )
 
 const (
@@ -49,11 +49,10 @@ const (
 type reconciledManagerConfig struct {
 	runtimeConfigHash             string
 	rolloutDecisions              map[string]string
-	homeVolumeMode                corev1.PersistentVolumeMode
+	homeVolumeMode                configvalue.Decision[corev1.PersistentVolumeMode]
 	defaultHomeStorageClass       string
 	runnerImage                   string
-	windowsRunnerImage            string
-	darwinRunnerImage             string
+	desiredImage                  string
 	darwinWorkspaceRoot           string
 	lxcfsDir                      string
 	podLevelResources             bool
@@ -85,92 +84,41 @@ func (r *WorkspaceReconciler) effectiveManagerConfig(
 }
 
 func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspace *workspacesv1alpha1.Workspace) reconciledManagerConfig {
-	var evalCtxFn func(DockerConfig, string) managerconfig.EvalContext
-	if workspace != nil {
-		evalCtxFn = func(dockerCfg DockerConfig, defaultRuntimeClass string) managerconfig.EvalContext {
-			return rolloutEvalContext(workspace, dockerCfg, defaultRuntimeClass)
-		}
+	var snap *managerconfig.Snapshot
+	if r.Config != nil {
+		snap = r.Config.Current()
+	}
+	if snap == nil || workspace == nil {
+		return r.staticManagerConfig(workspace)
 	}
 
-	return resolveManagerConfigForTarget(
-		ctx,
-		r.Config,
-		evalCtxFn,
-		r.RolloutMetrics,
-		r.StorageArchive,
-		r.staticManagerConfig,
-	)
+	target := snap.Resolved().ForWorkspace(workspace)
+	target.Rollouts.RecordMetrics(ctx, r.RolloutMetrics)
+
+	return reconcileHomeConfig(target.ResolvedHomeConfig, r.StorageArchive)
 }
 
-func resolveManagerConfigForTarget(
-	ctx context.Context,
-	store *managerconfig.Store,
-	evalCtxFn func(dockerCfg DockerConfig, defaultRuntimeClass string) managerconfig.EvalContext,
-	rolloutMetrics *managerconfig.RolloutMetrics,
-	archiveSecrets storagearchive.Config,
-	fallback func() reconciledManagerConfig,
-) reconciledManagerConfig {
-	if store == nil {
-		return fallback()
-	}
-
-	snap := store.Current()
-	if snap == nil {
-		return fallback()
-	}
-
-	cfg := snap.Config
-	runtimeHash := snap.RuntimeConfigHash
-
-	var (
-		homeVolumeMode   corev1.PersistentVolumeMode
-		rolloutDecisions map[string]string
-		wsDefaults       = cfg.Defaults.Workspace
-	)
-
-	if evalCtxFn != nil {
-		baseEvalCtx := evalCtxFn(dockerConfigFromManagerConfig(cfg.Docker, cfg.Defaults.Workspace), cfg.Defaults.Workspace.RuntimeClassName)
-		resolvedDefaults, matchedDefaultRules := cfg.Defaults.ResolveWorkspace(baseEvalCtx)
-		evalCtx := evalCtxFn(dockerConfigFromManagerConfig(cfg.Docker, resolvedDefaults), resolvedDefaults.RuntimeClassName)
-		effective, decisions := cfg.ResolveForWorkspaceWithDefaults(evalCtx, resolvedDefaults, matchedDefaultRules)
-		cfg = effective
-		runtimeHash = effective.RuntimeConfigHash()
-		rolloutDecisions = decisions.ActiveDecisions
-		wsDefaults = decisions.WorkspaceDefaults
-
-		if decisions.HomeVolumeMode.Value != "" {
-			homeVolumeMode = corev1.PersistentVolumeMode(decisions.HomeVolumeMode.Value)
-		}
-
-		decisions.RecordMetrics(ctx, rolloutMetrics)
-	} else if wsDefaults.Storage != nil && wsDefaults.Storage.VolumeMode != "" {
-		homeVolumeMode = corev1.PersistentVolumeMode(wsDefaults.Storage.VolumeMode)
-	}
-
-	defaultHomeStorageClass := ""
-	if wsDefaults.Storage != nil {
-		defaultHomeStorageClass = wsDefaults.Storage.StorageClassName
-	}
-
+func reconcileHomeConfig(target managerconfig.ResolvedHomeConfig, archiveSecrets storagearchive.Config) reconciledManagerConfig {
+	cfg := target.Effective
+	wsDefaults := target.Rollouts.WorkspaceDefaults
 	defaultWarmPool := ""
 	if wsDefaults.WarmPoolRef != nil {
 		defaultWarmPool = wsDefaults.WarmPoolRef.Name
 	}
 
 	return reconciledManagerConfig{
-		runtimeConfigHash:             runtimeHash,
-		rolloutDecisions:              rolloutDecisions,
-		homeVolumeMode:                homeVolumeMode,
-		defaultHomeStorageClass:       defaultHomeStorageClass,
+		runtimeConfigHash:             cfg.RuntimeConfigHash(),
+		rolloutDecisions:              target.Rollouts.ActiveDecisions,
+		homeVolumeMode:                target.HomeVolumeMode(),
+		defaultHomeStorageClass:       target.HomeStorageClass().ToValue(),
 		runnerImage:                   cfg.Runtime.RunnerImage,
-		windowsRunnerImage:            cfg.Runtime.WindowsRunnerImage,
-		darwinRunnerImage:             cfg.Runtime.DarwinRunnerImage,
+		desiredImage:                  target.RunnerImage().ToValue(),
 		darwinWorkspaceRoot:           cfg.Runtime.DarwinWorkspaceRoot,
 		lxcfsDir:                      cfg.Runtime.LXCFSDir,
 		podLevelResources:             cfg.Runtime.PodLevelResources != nil && *cfg.Runtime.PodLevelResources,
 		defaultWarmPool:               defaultWarmPool,
 		defaultRuntimeClassName:       wsDefaults.RuntimeClassName,
-		rcKubeImage:                   cfg.Runtime.RCKubeImage,
+		rcKubeImage:                   target.RCKubeImage().ToValue(),
 		envToolsImage:                 cfg.Runtime.EnvToolsImage,
 		needyImage:                    cfg.Needy.Image,
 		gpuResources:                  gpuResourcesFromManagerConfig(cfg.GPU),
@@ -184,64 +132,17 @@ func resolveManagerConfigForTarget(
 	}
 }
 
-func rolloutEvalContext(workspace *workspacesv1alpha1.Workspace, dockerCfg DockerConfig, defaultRuntimeClass string) managerconfig.EvalContext {
-	evalCtx := buildRolloutEvalContext(
-		workspace.ObjectMeta,
-		workspace.Spec.RuntimeClassName,
-		workspaceDockerEnabled(workspace, dockerCfg),
-		dockerCfg,
-		defaultRuntimeClass,
-	)
-	evalCtx.HasGPU = workspace.Spec.GPU != nil && workspace.Spec.GPU.Count > 0
-	evalCtx.HasResourceClaims = len(workspace.Spec.ResourceClaims) > 0
-
-	return evalCtx
-}
-
-func warmPoolRolloutEvalContext(pool *workspacesv1alpha1.WorkspaceWarmPool, dockerCfg DockerConfig, defaultRuntimeClass string) managerconfig.EvalContext {
-	return buildRolloutEvalContext(
-		pool.ObjectMeta,
-		pool.Spec.RuntimeClassName,
-		warmPoolDockerEnabled(pool, dockerCfg),
-		dockerCfg,
-		defaultRuntimeClass,
-	)
-}
-
-func buildRolloutEvalContext(
-	meta metav1.ObjectMeta,
-	explicitRuntimeClass *string,
-	dockerEnabled bool,
-	dockerCfg DockerConfig,
-	defaultRuntimeClass string,
-) managerconfig.EvalContext {
-	runtimeClass := effectiveRuntimeClassName(
-		explicitRuntimeClass,
-		defaultRuntimeClass,
-		dockerCfg.RuntimeClass,
-		dockerEnabled,
-	)
-
-	return managerconfig.EvalContext{
-		Namespace:    meta.Namespace,
-		Name:         meta.Name,
-		UID:          string(meta.UID),
-		RuntimeClass: runtimeClass,
-		Labels:       meta.Labels,
-		Annotations:  meta.Annotations,
+func requestedHomeMode(storage *workspacesv1alpha1.PersistentStorageSpec, cfg reconciledManagerConfig) configvalue.Decision[corev1.PersistentVolumeMode] {
+	if cfg.homeVolumeMode.IsSet() {
+		return cfg.homeVolumeMode
 	}
-}
 
-func resolveHomeVolumeMode(storage *workspacesv1alpha1.PersistentStorageSpec, fallback corev1.PersistentVolumeMode) corev1.PersistentVolumeMode {
+	// Static reconcilers have no snapshot to bind to the target.
 	if storage != nil && storage.VolumeMode != nil {
-		return *storage.VolumeMode
+		return configvalue.FromPtr(storage.VolumeMode, configvalue.SourceExplicit)
 	}
 
-	if fallback != "" {
-		return fallback
-	}
-
-	return corev1.PersistentVolumeFilesystem
+	return configvalue.Of(corev1.PersistentVolumeFilesystem, configvalue.SourceBuiltin)
 }
 
 func marshalRolloutDecisions(decisions map[string]string) string {
@@ -257,11 +158,24 @@ func marshalRolloutDecisions(decisions map[string]string) string {
 	return string(encoded)
 }
 
-func (r *WorkspaceReconciler) staticManagerConfig() reconciledManagerConfig {
+func (r *WorkspaceReconciler) staticManagerConfig(workspace *workspacesv1alpha1.Workspace) reconciledManagerConfig {
+	if workspace == nil {
+		workspace = new(workspacesv1alpha1.Workspace)
+	}
+
+	snapshot := managerconfig.Snapshot{Config: managerconfig.ManagerConfig{
+		Runtime: managerconfig.RuntimeConfig{
+			RunnerImage:        r.RunnerImage,
+			WindowsRunnerImage: r.WindowsRunnerImage,
+			DarwinRunnerImage:  r.DarwinRunnerImage,
+		},
+	}}
+	target := snapshot.Resolved().ForWorkspace(workspace)
+
 	return reconciledManagerConfig{
 		runnerImage:                   r.RunnerImage,
-		windowsRunnerImage:            r.WindowsRunnerImage,
-		darwinRunnerImage:             r.DarwinRunnerImage,
+		desiredImage:                  target.RunnerImage().ToValue(),
+		homeVolumeMode:                target.HomeVolumeMode(),
 		darwinWorkspaceRoot:           r.DarwinWorkspaceRoot,
 		lxcfsDir:                      r.LXCFSDir,
 		podLevelResources:             r.PodLevelResources,

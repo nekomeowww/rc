@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/utils/clock"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -145,6 +146,9 @@ func (r *WorkspaceEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) erro
 }
 
 func (r *WorkspaceEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	// All runner steps for this request share the first target evaluation,
+	// even if a status checkpoint refreshes the object during a reload.
+	ctx = context.WithValue(ctx, environmentConfigKey{}, new(environmentResolution))
 	return r.getRunner().Reconcile(ctx, req)
 }
 
@@ -177,11 +181,11 @@ func (r *WorkspaceEnvironmentReconciler) getRunner() *reconcilex.Runner[*workspa
 }
 
 func (r *WorkspaceEnvironmentReconciler) stepRuntimeCheck(
-	_ context.Context,
+	ctx context.Context,
 	scope *reconcilex.Scope[*workspacesv1alpha1.WorkspaceEnvironment],
 ) error {
 	environment := scope.Object()
-	if reason, message := r.checkEnvironmentRuntime(environment); reason != "" {
+	if reason, message := r.checkEnvironmentRuntime(ctx, environment); reason != "" {
 		applyEnvironmentStatus(
 			environment,
 			environment.Status.CurrentRevision,
@@ -240,7 +244,7 @@ func (r *WorkspaceEnvironmentReconciler) stepCurrentVolume(
 
 	committedImage := environment.Status.CurrentImage
 	if committedImage == "" {
-		committedImage = r.environmentImage(environment)
+		committedImage = r.environmentConfig(ctx, environment).RunnerImage().ToValue()
 	}
 
 	if claim == nil && environment.Status.CurrentVolumeClaimName != "" {
@@ -263,7 +267,8 @@ func (r *WorkspaceEnvironmentReconciler) stepCurrentVolume(
 	}
 
 	if claim == nil {
-		claim = environmentVolumeClaimWithDefaults(environment, claimName, "", r.resolvedEnvDefaults(environment))
+		cfg := r.environmentConfig(ctx, environment)
+		claim = newEnvironmentClaim(environment, claimName, "", cfg.VolumeMode().ToValue(), cfg.StorageClass().ToValue())
 
 		err := controllerutil.SetControllerReference(environment, claim, r.Scheme)
 		if err != nil {
@@ -365,7 +370,7 @@ const reasonImageRequired = "ImageRequired"
 // checkEnvironmentRuntime returns the reason and message that keep the
 // editor and build Pods of environment from running: a platform rc cannot
 // run, or no image. It returns "" when they can run.
-func (r *WorkspaceEnvironmentReconciler) checkEnvironmentRuntime(environment *workspacesv1alpha1.WorkspaceEnvironment) (string, string) {
+func (r *WorkspaceEnvironmentReconciler) checkEnvironmentRuntime(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment) (string, string) {
 	_, err := rcplatform.Resolve(rcplatform.Target{OS: environment.Spec.OS, Placement: rcplatform.Placement{
 		NodeSelector: environment.Spec.NodeSelector, Tolerations: environment.Spec.Tolerations,
 	}})
@@ -373,24 +378,48 @@ func (r *WorkspaceEnvironmentReconciler) checkEnvironmentRuntime(environment *wo
 		return runtimePlatformCondition(err)
 	}
 
-	if r.environmentImage(environment) == "" {
+	if r.environmentConfig(ctx, environment).RunnerImage().ToValue() == "" {
 		return reasonImageRequired, "spec.image is empty and the controller has no runner image for this OS; set spec.image"
 	}
 
 	return "", ""
 }
 
-// environmentImage returns spec.image of environment, or the runner image
-// of its OS without one.
-func (r *WorkspaceEnvironmentReconciler) environmentImage(environment *workspacesv1alpha1.WorkspaceEnvironment) string {
-	switch {
-	case environment.Spec.Image != "":
-		return environment.Spec.Image
-	case environment.Spec.OS == corev1.Windows:
-		return r.WindowsRunnerImage
-	default:
-		return r.RunnerImage
+type environmentConfigKey struct{}
+
+type environmentResolution struct {
+	once   sync.Once
+	config managerconfig.ResolvedEnvironmentConfig
+}
+
+func environmentConfig(store *managerconfig.Store, fallback managerconfig.RuntimeConfig, env *workspacesv1alpha1.WorkspaceEnvironment) managerconfig.ResolvedEnvironmentConfig {
+	if store != nil {
+		if snapshot := store.Current(); snapshot != nil {
+			return snapshot.Resolved().ForEnvironment(env)
+		}
 	}
+
+	snapshot := managerconfig.Snapshot{Config: managerconfig.ManagerConfig{Runtime: fallback}}
+
+	return snapshot.Resolved().ForEnvironment(env)
+}
+
+func (r *WorkspaceEnvironmentReconciler) environmentConfig(ctx context.Context, env *workspacesv1alpha1.WorkspaceEnvironment) managerconfig.ResolvedEnvironmentConfig {
+	resolution, _ := ctx.Value(environmentConfigKey{}).(*environmentResolution)
+	if resolution == nil {
+		resolution = new(environmentResolution)
+	}
+
+	resolution.once.Do(func() {
+		resolution.config = environmentConfig(r.Config, managerconfig.RuntimeConfig{
+			RunnerImage:        r.RunnerImage,
+			WindowsRunnerImage: r.WindowsRunnerImage,
+			RCKubeImage:        r.RCKubeImage,
+			EnvToolsImage:      r.EnvToolsImage,
+		}, env)
+	})
+
+	return resolution.config
 }
 
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaceenvironments,verbs=get;list;watch;create;update;patch;delete
@@ -715,7 +744,7 @@ func (r *WorkspaceEnvironmentReconciler) stepCommit(
 
 	current.Status.ObservedGeneration = current.Generation
 	current.Status.CurrentRevision = revision
-	current.Status.CurrentImage = r.environmentImage(current)
+	current.Status.CurrentImage = r.environmentConfig(ctx, current).RunnerImage().ToValue()
 	current.Status.CurrentVolumeClaimName = draft.Name
 	current.Status.DraftVolumeClaimName = ""
 	current.Status.EditorPodName = ""
@@ -990,52 +1019,8 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentDraftCondition(ctx contex
 	return nil
 }
 
-func (r *WorkspaceEnvironmentReconciler) resolvedEnvDefaults(environment *workspacesv1alpha1.WorkspaceEnvironment) managerconfig.EnvDefaults {
-	if r.Config == nil {
-		return managerconfig.EnvDefaults{}
-	}
-
-	snap := r.Config.Current()
-	if snap == nil {
-		return managerconfig.EnvDefaults{}
-	}
-
-	evalCtx := managerconfig.EvalContext{
-		Namespace:   environment.Namespace,
-		Name:        environment.Name,
-		UID:         string(environment.UID),
-		Labels:      environment.Labels,
-		Annotations: environment.Annotations,
-	}
-	defaults, _ := snap.Config.Defaults.ResolveEnv(evalCtx)
-
-	return defaults
-}
-
-func environmentVolumeClaim(environment *workspacesv1alpha1.WorkspaceEnvironment, name string, source string) *corev1.PersistentVolumeClaim {
-	return environmentVolumeClaimWithDefaults(environment, name, source, managerconfig.EnvDefaults{})
-}
-
-func environmentVolumeClaimWithDefaults(
-	environment *workspacesv1alpha1.WorkspaceEnvironment,
-	name string,
-	source string,
-	defaults managerconfig.EnvDefaults,
-) *corev1.PersistentVolumeClaim {
+func newEnvironmentClaim(environment *workspacesv1alpha1.WorkspaceEnvironment, name, source string, volumeMode corev1.PersistentVolumeMode, storageClassName string) *corev1.PersistentVolumeClaim {
 	storage := environment.Spec.Storage
-	volumeMode := storage.VolumeModeOrDefault()
-	storageClassName := storage.StorageClassName
-
-	if defaults.Storage != nil {
-		if storage.VolumeMode == nil && defaults.Storage.VolumeMode != "" {
-			volumeMode = corev1.PersistentVolumeMode(defaults.Storage.VolumeMode)
-		}
-
-		if storageClassName == "" && defaults.Storage.StorageClassName != "" {
-			storageClassName = defaults.Storage.StorageClassName
-		}
-	}
-
 	claim := &corev1.PersistentVolumeClaim{
 		Name:      name,
 		Namespace: environment.Namespace,
@@ -1075,7 +1060,7 @@ func environmentStorageShapeMatches(claim *corev1.PersistentVolumeClaim, storage
 		return false
 	}
 
-	if storage.VolumeMode != nil && (claim.Spec.VolumeMode == nil || *claim.Spec.VolumeMode != *storage.VolumeMode) {
+	if storage.VolumeMode != nil && ptr.Deref(claim.Spec.VolumeMode, corev1.PersistentVolumeFilesystem) != *storage.VolumeMode {
 		return false
 	}
 

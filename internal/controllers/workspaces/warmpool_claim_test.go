@@ -88,7 +88,7 @@ func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
 		ws:       ws,
 		pool:     pool,
 		pods:     pods.Items,
-		resolved: &resolvedWorkspace{runtime: platform, image: testRunnerImage},
+		resolved: plannedWarmWorkspace(t, ws, platform, testRunnerImage, reconciledManagerConfig{}),
 	}
 }
 
@@ -634,4 +634,49 @@ func TestWarmPoolHomeConflict(t *testing.T) {
 		assert.True(t, metav1.IsControlledBy(home, f.ws))
 		assert.Equal(t, concurrentValue, home.Labels["other-writer"])
 	})
+}
+
+func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platform rcplatform.Runtime, image string, cfg reconciledManagerConfig) *resolvedWorkspace {
+	t.Helper()
+
+	res := &resolvedWorkspace{
+		runtime:      platform,
+		image:        image,
+		mgrCfg:       cfg,
+		mgrCfgPinned: true,
+	}
+	if ws.Spec.Storage != nil {
+		res.storage = *ws.Spec.Storage.DeepCopy()
+	}
+
+	res.homeVolume.Requested = requestedHomeMode(ws.Spec.Storage, cfg)
+	plan, rejection := planRuntimeDefinition(workspaceRuntimeDefinitionInput(ws, res, cfg.docker, nil), cfg)
+	require.Nil(t, rejection)
+
+	res.runtimeDef = *plan
+	res.runtimeDefPlanned = true
+	res.storage.VolumeMode = new(plan.HomeVolume.Effective)
+
+	return res
+}
+
+// ROOT CAUSE:
+// Checking only the Pod mount shape allowed a mismatched PVC to be adopted
+// when no storage class was requested. Check the live Home before adoption (#526).
+func TestWarmHomeMode(t *testing.T) {
+	t.Parallel()
+
+	f := newWarmClaimFixture(t, 1)
+	pod := &f.pods[0]
+	home := new(corev1.PersistentVolumeClaim)
+	key := client.ObjectKey{Namespace: testNamespace, Name: podHomeClaimName(pod)}
+	require.NoError(t, f.kube.Get(t.Context(), key, home))
+	home.Spec.VolumeMode = new(corev1.PersistentVolumeBlock)
+	require.NoError(t, f.kube.Update(t.Context(), home))
+
+	claimed, err := f.reconciler(f.kube).tryClaimWarmPoolPod(t.Context(), f.ws, f.resolved)
+	require.NoError(t, err)
+	assert.False(t, claimed)
+	require.NoError(t, f.kube.Get(t.Context(), client.ObjectKeyFromObject(pod), pod))
+	assert.True(t, metav1.IsControlledBy(pod, f.pool))
 }

@@ -621,7 +621,8 @@ func (r *WorkspaceEnvironmentReconciler) startEnvironmentBuild(
 		return fmt.Errorf("get build PersistentVolumeClaim: %w", err)
 	}
 
-	claim = environmentVolumeClaimWithDefaults(environment, claimName, "", r.resolvedEnvDefaults(environment))
+	cfg := r.environmentConfig(ctx, environment)
+	claim = newEnvironmentClaim(environment, claimName, "", cfg.VolumeMode().ToValue(), cfg.StorageClass().ToValue())
 
 	claim.Annotations = map[string]string{environmentBuildDigestAnnotation: digest}
 
@@ -708,6 +709,7 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentBuildPod(
 
 	podAnnotations[environmentBuildCaptureAnnotation] = strconv.FormatBool(build != nil)
 
+	cfg := r.environmentConfig(ctx, environment)
 	intent := rcplatform.BuildPodIntent{
 		Metadata: metav1.ObjectMeta{
 			Name:        name,
@@ -715,9 +717,9 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentBuildPod(
 			Labels:      map[string]string{environmentManagedByLabel: environment.Name},
 			Annotations: podAnnotations,
 		},
-		Image:         r.environmentImage(environment),
-		RCKubeImage:   rcKubeImageOrDefault(r.RCKubeImage),
-		EnvToolsImage: envToolsImageOrDefault(r.EnvToolsImage),
+		Image:         cfg.RunnerImage().ToValue(),
+		RCKubeImage:   rcKubeImageOrDefault(cfg.RCKubeImage().ToValue()),
+		EnvToolsImage: envToolsImageOrDefault(cfg.EnvToolsImage().ToValue()),
 		VolumeClaim:   claimName,
 		ConfigMap:     name,
 		Resources:     environment.Spec.Resources,
@@ -947,7 +949,7 @@ func (r *WorkspaceEnvironmentReconciler) promoteEnvironmentBuild(
 
 	current.Status.ObservedGeneration = current.Generation
 	current.Status.CurrentRevision = revision
-	current.Status.CurrentImage = r.environmentImage(current)
+	current.Status.CurrentImage = r.environmentConfig(ctx, current).RunnerImage().ToValue()
 	current.Status.CurrentVolumeClaimName = entry.VolumeClaimName
 	recordEnvironmentRevision(&current.Status, entry)
 	current.Status.Activation = entry.Activation.DeepCopy()

@@ -375,8 +375,8 @@ rollouts:
 			RuntimeClass: "gvisor",
 		})
 		assert.Equal(t, ArchiveRestoreModeJob, gvisorCfg.StorageArchive.RestoreMode)
-		assert.Equal(t, ArchiveRestoreModeJob, gvisorDec.ArchiveRestoreMode.Value)
-		assert.Equal(t, "gvisor-runc-restore", gvisorDec.ArchiveRestoreMode.MatchedRule)
+		assert.Equal(t, ArchiveRestoreModeJob, gvisorDec.ArchiveRestoreMode.ToValue())
+		assert.Equal(t, "gvisor-runc-restore", gvisorDec.ArchiveRestoreMode.MatchedRule())
 		assert.Equal(t, "gvisor-runc-restore=job", gvisorDec.ActiveDecisions[string(RolloutFlagArchiveRestoreMode)])
 
 		celCfg, celDec := cfg.ResolveForWorkspace(EvalContext{
@@ -497,8 +497,8 @@ rollouts:
 			RuntimeClass: "kata-clh",
 		})
 		assert.Equal(t, ArchiveFormatExt4Block, kataCfg.StorageArchive.Format)
-		assert.Equal(t, ArchiveFormatExt4Block, kataDec.ArchiveFormat.Value)
-		assert.Equal(t, "kata-block-archive", kataDec.ArchiveFormat.MatchedRule)
+		assert.Equal(t, ArchiveFormatExt4Block, kataDec.ArchiveFormat.ToValue())
+		assert.Equal(t, "kata-block-archive", kataDec.ArchiveFormat.MatchedRule())
 		assert.Equal(t, "kata-block-archive=ext4-block", kataDec.ActiveDecisions[string(RolloutFlagArchiveFormat)])
 
 		celCfg, celDec := cfg.ResolveForWorkspace(EvalContext{
@@ -732,7 +732,7 @@ defaults:
 			Name:      "ws-1",
 		})
 		assert.Equal(t, "ghcr.io/example/runner:1.0.0", effDefault.Runtime.RunnerImage)
-		assert.Equal(t, "Block", decDefault.HomeVolumeMode.Value)
+		assert.Equal(t, "Block", decDefault.HomeVolumeMode.ToValue())
 		require.NotNil(t, decDefault.WorkspaceDefaults.Storage)
 		assert.Equal(t, "block-sc", decDefault.WorkspaceDefaults.Storage.StorageClassName)
 		require.NotNil(t, decDefault.WorkspaceDefaults.Docker)
@@ -753,7 +753,7 @@ defaults:
 		assert.False(t, *decGPU.WorkspaceDefaults.Docker.Enabled)
 		require.NotNil(t, decGPU.WorkspaceDefaults.WarmPoolRef)
 		assert.Equal(t, "pool-gpu", decGPU.WorkspaceDefaults.WarmPoolRef.Name)
-		assert.Equal(t, "Block", decGPU.HomeVolumeMode.Value)
+		assert.Equal(t, "Block", decGPU.HomeVolumeMode.ToValue())
 
 		// Env defaults + env when rule.
 		envDefault, matchedDefault := cfg.Defaults.ResolveEnv(EvalContext{Namespace: testDevNamespace, Name: "e1"})

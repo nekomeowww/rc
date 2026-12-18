@@ -38,6 +38,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/configvalue"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -65,23 +66,22 @@ func listRuntimeDefinitions(ctx context.Context, reader client.Reader) ([]config
 // runtimeDefinitionInput captures all workload fields needed to resolve a
 // RuntimeClass definition and validate its capability constraints without I/O.
 type runtimeDefinitionInput struct {
-	OS                     corev1.OSName
-	Namespace              string
-	Name                   string
-	UID                    string
-	Labels                 map[string]string
-	Annotations            map[string]string
-	RuntimeClassName       *string
-	NodeSelector           map[string]string
-	Tolerations            []corev1.Toleration
-	Affinity               *corev1.Affinity
-	DockerEnabled          bool
-	HomeVolumeMode         corev1.PersistentVolumeMode
-	HomeVolumeModeExplicit bool
-	HasGPU                 bool
-	HasResourceClaims      bool
-	DataPlaneEnabled       bool
-	RuntimeDefinitions     []configsv1alpha1.RuntimeDefinition
+	OS                 corev1.OSName
+	Namespace          string
+	Name               string
+	UID                string
+	Labels             map[string]string
+	Annotations        map[string]string
+	RuntimeClassName   *string
+	NodeSelector       map[string]string
+	Tolerations        []corev1.Toleration
+	Affinity           *corev1.Affinity
+	DockerEnabled      bool
+	HomeVolume         homeVolumeInput
+	HasGPU             bool
+	HasResourceClaims  bool
+	DataPlaneEnabled   bool
+	RuntimeDefinitions []configsv1alpha1.RuntimeDefinition
 }
 
 // plannedRuntimeDefinition is the pure Layer 1 IR produced by
@@ -92,8 +92,7 @@ type plannedRuntimeDefinition struct {
 	Placement          rcplatform.Placement
 	HostUsers          *bool
 	UseLXCFS           bool
-	HomeVolumeMode     corev1.PersistentVolumeMode
-	UseBlockHome       bool
+	HomeVolume         homeVolumePlan
 	UseBlockDocker     bool
 	DockerUnprivileged bool
 }
@@ -166,7 +165,13 @@ func planRuntimeDefinition(
 			tolerations = slices.Clone(in.Tolerations)
 		}
 
+		home, rej := planHomeVolume(in.HomeVolume, rcName, nil)
+		if rej != nil {
+			return nil, rej
+		}
+
 		return &plannedRuntimeDefinition{
+			HomeVolume:       home,
 			RuntimeClassName: rcName,
 			Placement: rcplatform.Placement{
 				NodeSelector:     nodeSelector,
@@ -203,11 +208,12 @@ func planRuntimeDefinition(
 	blockSupported := def.SupportsVolumeMode(corev1.PersistentVolumeBlock)
 	dockerUnprivileged := in.DockerEnabled && def.DockerMode() == runtimedef.DockerModeUnprivileged
 	plan := &plannedRuntimeDefinition{
-		RuntimeClassName:   rcName,
-		Definition:         def,
-		Placement:          mergeRuntimePlacement(in, cfg.docker, rcName, def),
-		HostUsers:          hostUsers,
-		UseLXCFS:           def.LXCFSSupported(),
+		RuntimeClassName: rcName,
+		Definition:       def,
+		Placement:        mergeRuntimePlacement(in, cfg.docker, rcName, def),
+		HostUsers:        hostUsers,
+		UseLXCFS:         def.LXCFSSupported(),
+
 		UseBlockDocker:     in.DockerEnabled && cfg.docker.UseBlockVolume() && blockSupported,
 		DockerUnprivileged: dockerUnprivileged,
 	}
@@ -219,13 +225,12 @@ func planRuntimeDefinition(
 		}
 	}
 
-	homeVolumeMode, rej := resolveHomeVolumeModeForRuntime(rcName, def, in.HomeVolumeMode, in.HomeVolumeModeExplicit, cfg.homeVolumeMode)
+	home, rej := planHomeVolume(in.HomeVolume, rcName, &def)
 	if rej != nil {
 		return nil, rej
 	}
 
-	plan.HomeVolumeMode = homeVolumeMode
-	plan.UseBlockHome = homeVolumeMode == corev1.PersistentVolumeBlock
+	plan.HomeVolume = home
 
 	if in.HasGPU {
 		rej := validateGPUCapability(rcName, def, cfg)
@@ -244,40 +249,6 @@ func planRuntimeDefinition(
 	}
 
 	return plan, nil
-}
-
-func resolveHomeVolumeModeForRuntime(
-	rcName string,
-	def runtimedef.Definition,
-	requested corev1.PersistentVolumeMode,
-	explicit bool,
-	clusterDefault corev1.PersistentVolumeMode,
-) (corev1.PersistentVolumeMode, *planRejection) {
-	candidate := requested
-	if candidate == "" {
-		candidate = resolveHomeVolumeMode(nil, clusterDefault)
-	}
-
-	if def.SupportsVolumeMode(candidate) {
-		return candidate, nil
-	}
-
-	fallback, hasFallback := def.SelectFallbackVolumeMode()
-	if !explicit && hasFallback {
-		return fallback, nil
-	}
-
-	if hasFallback {
-		return "", permanentRejection(
-			reasonIncompatibleRuntimeCapabilities,
-			fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs; use %s", rcName, candidate, fallback),
-		)
-	}
-
-	return "", permanentRejection(
-		reasonIncompatibleRuntimeCapabilities,
-		fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs", rcName, candidate),
-	)
 }
 
 func validateDinDCapability(
@@ -460,44 +431,58 @@ func workspaceRuntimeDefinitionInput(
 	dockerCfg DockerConfig,
 	runtimeDefs []configsv1alpha1.RuntimeDefinition,
 ) runtimeDefinitionInput {
-	var (
-		homeVolumeMode         corev1.PersistentVolumeMode
-		homeVolumeModeExplicit bool
-	)
+	return runtimeDefinitionInput{
+		OS:                 resolved.runtime.OS(),
+		Namespace:          workspace.Namespace,
+		Name:               workspace.Name,
+		UID:                string(workspace.UID),
+		Labels:             workspace.Labels,
+		Annotations:        workspace.Annotations,
+		RuntimeClassName:   workspace.Spec.RuntimeClassName,
+		NodeSelector:       workspace.Spec.NodeSelector,
+		Tolerations:        workspace.Spec.Tolerations,
+		Affinity:           workspace.Spec.Affinity,
+		DockerEnabled:      workspaceDockerEnabled(workspace, dockerCfg),
+		HomeVolume:         resolved.homeVolume,
+		HasGPU:             workspace.Spec.GPU != nil && workspace.Spec.GPU.Count > 0,
+		HasResourceClaims:  len(workspace.Spec.ResourceClaims) > 0,
+		DataPlaneEnabled:   workspace.Spec.DataPlane != nil && workspace.Spec.DataPlane.Enabled,
+		RuntimeDefinitions: runtimeDefs,
+	}
+}
 
-	switch {
-	case resolved.homeVolumeKnown:
-		homeVolumeMode = corev1.PersistentVolumeFilesystem
-		if resolved.homeBlockVolume {
-			homeVolumeMode = corev1.PersistentVolumeBlock
+type homeVolumeInput struct {
+	Requested configvalue.Decision[corev1.PersistentVolumeMode]
+	Existing  configvalue.Decision[corev1.PersistentVolumeMode]
+	CloneFrom configvalue.Decision[corev1.PersistentVolumeMode]
+}
+
+type homeVolumePlan struct {
+	Requested configvalue.Decision[corev1.PersistentVolumeMode]
+	Effective corev1.PersistentVolumeMode
+}
+
+// Only new homes with adjustable defaults can change mode. Non-Linux
+// platforms have no RuntimeDefinition, but still honor PVC constraints.
+func planHomeVolume(in homeVolumeInput, class string, def *runtimedef.Definition) (homeVolumePlan, *planRejection) {
+	requested := in.Requested.Or(configvalue.Of(corev1.PersistentVolumeFilesystem, configvalue.SourceBuiltin))
+	constraint := in.Existing.Or(in.CloneFrom)
+	if constraint.IsSet() && requested.IsExplicit() && constraint.ToValue() != requested.ToValue() {
+		return homeVolumePlan{}, permanentRejection(reasonIncompatibleRuntimeCapabilities, fmt.Sprintf("Requested volumeMode=%s conflicts with home PVC volumeMode=%s", requested.ToValue(), constraint.ToValue()))
+	}
+
+	mode := constraint.Or(requested).ToValue()
+	if def != nil && !def.SupportsVolumeMode(mode) {
+		fallback, ok := def.SelectFallbackVolumeMode()
+		if !ok {
+			return homeVolumePlan{}, permanentRejection(reasonIncompatibleRuntimeCapabilities, fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs", class, mode))
+		}
+		if constraint.IsSet() || !requested.IsDefault() {
+			return homeVolumePlan{}, permanentRejection(reasonIncompatibleRuntimeCapabilities, fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs; use %s", class, mode, fallback))
 		}
 
-		homeVolumeModeExplicit = true
-	case resolved.storage.VolumeMode != nil:
-		homeVolumeMode = *resolved.storage.VolumeMode
-		homeVolumeModeExplicit = true
-	case resolved.homeBlockVolume:
-		homeVolumeMode = corev1.PersistentVolumeBlock
-		homeVolumeModeExplicit = true
+		mode = fallback
 	}
 
-	return runtimeDefinitionInput{
-		OS:                     resolved.runtime.OS(),
-		Namespace:              workspace.Namespace,
-		Name:                   workspace.Name,
-		UID:                    string(workspace.UID),
-		Labels:                 workspace.Labels,
-		Annotations:            workspace.Annotations,
-		RuntimeClassName:       workspace.Spec.RuntimeClassName,
-		NodeSelector:           workspace.Spec.NodeSelector,
-		Tolerations:            workspace.Spec.Tolerations,
-		Affinity:               workspace.Spec.Affinity,
-		DockerEnabled:          workspaceDockerEnabled(workspace, dockerCfg),
-		HomeVolumeMode:         homeVolumeMode,
-		HomeVolumeModeExplicit: homeVolumeModeExplicit,
-		HasGPU:                 workspace.Spec.GPU != nil && workspace.Spec.GPU.Count > 0,
-		HasResourceClaims:      len(workspace.Spec.ResourceClaims) > 0,
-		DataPlaneEnabled:       workspace.Spec.DataPlane != nil && workspace.Spec.DataPlane.Enabled,
-		RuntimeDefinitions:     runtimeDefs,
-	}
+	return homeVolumePlan{Requested: requested, Effective: mode}, nil
 }

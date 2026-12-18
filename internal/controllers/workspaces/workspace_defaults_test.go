@@ -167,7 +167,7 @@ func TestWorkspaceDefaultWarmPoolAndPoolDockerDefault(t *testing.T) {
 			},
 		}
 		ws := &workspacesv1alpha1.Workspace{}
-		resolved := &resolvedWorkspace{image: testDefaultsRunnerImage}
+		resolved := plannedWarmWorkspace(t, ws, testRCPlatform(t), testDefaultsRunnerImage, reconciledManagerConfig{docker: defaultOn})
 
 		assert.True(t, warmPodMatchesWorkspace(candidate, ws, resolved, res, reconciledManagerConfig{docker: defaultOn}))
 

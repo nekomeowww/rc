@@ -46,6 +46,28 @@ func TestField(t *testing.T) {
 		assert.Empty(t, cfval.Of("", cfval.SourceExplicit).Or(cfval.Of("fallback", cfval.SourceDefault)).ToValue())
 	})
 
+	t.Run("formats set values and preserves explicit zero", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, cfval.Field[int]{}.Map(cfval.ToString).IsSet())
+		assert.Equal(t, cfval.Explicit("0"), cfval.Explicit(0).Map(cfval.ToString))
+		assert.Equal(t, cfval.Explicit("false"), cfval.Explicit(false).Map(cfval.ToString))
+	})
+
+	t.Run("round trips a string enum with rollout attribution", func(t *testing.T) {
+		t.Parallel()
+
+		type mode string
+
+		policy := cfval.FromRollout("Block", "canary", 0)
+		requested := policy.Map(cfval.As[mode])
+		assert.Equal(t, mode("Block"), requested.ToValue())
+		assert.Equal(t, policy, requested.Map(cfval.As[string]))
+		assert.Equal(t, policy, requested.Map(cfval.ToString))
+		assert.Equal(t, cfval.Explicit(mode("")), cfval.Explicit("").Map(cfval.As[mode]))
+		assert.False(t, cfval.Field[string]{}.Map(cfval.As[mode]).IsSet())
+	})
+
 	t.Run("maps only set candidates and retains attribution", func(t *testing.T) {
 		t.Parallel()
 

@@ -17,7 +17,10 @@ limitations under the License.
 // Package cfval selects typed configuration values without losing their origin.
 package cfval
 
-import "github.com/samber/lo"
+import (
+	"github.com/nekomeowww/xo"
+	"github.com/samber/lo"
+)
 
 // Source identifies where a setting came from. Numeric order has no precedence.
 type Source uint8
@@ -172,6 +175,13 @@ func (f Field[T]) Map[U any](fn func(T) U) Field[U] {
 		bucket: f.bucket,
 	}
 }
+
+// ToString formats a value with xo.Stringify for use with Field.Map.
+func ToString[T any](v T) string { return xo.Stringify(v) }
+
+// As converts between string-backed types without validating enum membership.
+// Field.Map infers From, so callers only specify the destination type.
+func As[To, From ~string](v From) To { return To(v) }
 
 // Coalesce selects the first set candidate in caller order.
 func Coalesce[T any](candidates ...Field[T]) Field[T] {

@@ -205,9 +205,7 @@ func resolveStorage(spec *workspacesv1alpha1.PersistentStorageSpec, defaults Sto
 		),
 		mode: cfval.Coalesce(
 			cfval.FromPtr(requested.VolumeMode, cfval.SourceExplicit),
-			policy.Map(func(v string) corev1.PersistentVolumeMode {
-				return corev1.PersistentVolumeMode(v)
-			}),
+			policy.Map(cfval.As[corev1.PersistentVolumeMode]),
 			cfval.Of(DefaultHomeVolumeMode, cfval.SourceBuiltin),
 		),
 	}

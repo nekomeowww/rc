@@ -122,14 +122,20 @@ func TestGPUOptionsRejectsInvalidRequests(t *testing.T) {
 		args []string
 		want string
 	}{
-		"ZeroGPUCount":       {args: []string{"--gpu=0"}, want: "--gpu must be greater than zero"},
-		"InvalidVRAM":        {args: []string{"--gpu-vram=nope"}, want: "parse --gpu-vram: value must be a positive Kubernetes quantity"},
-		"ZeroVRAM":           {args: []string{"--gpu-vram=0"}, want: "parse --gpu-vram: value must be a positive Kubernetes quantity"},
-		"TooManyCores":       {args: []string{"--gpu-cores=101"}, want: "--gpu-cores must be between 0 and 100"},
-		"MissingAssignment":  {args: []string{"--gpu-resource=amd.com/gpu"}, want: "parse --gpu-resource \"amd.com/gpu\": expected NAME=QUANTITY"},
-		"NativeResource":     {args: []string{"--gpu-resource=cpu=1"}, want: "parse --gpu-resource \"cpu=1\": resource name must use a non-Kubernetes qualified domain"},
-		"DuplicateResource":  {args: []string{"--gpu-resource=amd.com/gpu=1", "--gpu-resource=amd.com/gpu=2"}, want: "GPU resource \"amd.com/gpu\" is selected more than once"},
-		"FractionalResource": {args: []string{"--gpu-resource=example.com/gpu=500m"}, want: "parse --gpu-resource example.com/gpu: extended resource quantity must be a whole number"},
+		"ZeroGPUCount": {args: []string{"--gpu=0"}, want: "--gpu must be greater than zero"},
+		"InvalidVRAM":  {args: []string{"--gpu-vram=nope"}, want: "parse --gpu-vram: value must be a positive Kubernetes quantity"},
+		"ZeroVRAM":     {args: []string{"--gpu-vram=0"}, want: "parse --gpu-vram: value must be a positive Kubernetes quantity"},
+		// ROOT CAUSE:
+		//
+		// Without a count the DRA planner skips GPU allocation, silently dropping
+		// an explicit zero. Reject this combination before connecting to the cluster.
+		// Reference: PR #524.
+		"zero cores without a GPU count": {args: []string{"--gpu-cores=0"}, want: "--gpu-cores=0 requires --gpu to request a GPU"},
+		"TooManyCores":                   {args: []string{"--gpu-cores=101"}, want: "--gpu-cores must be between 0 and 100"},
+		"MissingAssignment":              {args: []string{"--gpu-resource=amd.com/gpu"}, want: "parse --gpu-resource \"amd.com/gpu\": expected NAME=QUANTITY"},
+		"NativeResource":                 {args: []string{"--gpu-resource=cpu=1"}, want: "parse --gpu-resource \"cpu=1\": resource name must use a non-Kubernetes qualified domain"},
+		"DuplicateResource":              {args: []string{"--gpu-resource=amd.com/gpu=1", "--gpu-resource=amd.com/gpu=2"}, want: "GPU resource \"amd.com/gpu\" is selected more than once"},
+		"FractionalResource":             {args: []string{"--gpu-resource=example.com/gpu=500m"}, want: "parse --gpu-resource example.com/gpu: extended resource quantity must be a whole number"},
 	}
 	for name, testCase := range testCases {
 		t.Run(name, func(t *testing.T) {

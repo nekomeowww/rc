@@ -87,30 +87,26 @@ func TestRuntimePodOptions(t *testing.T) {
 		assert.Nil(t, resolved.ResourceClaims)
 	})
 
+	t.Run("identifies the flag on a claim parse error", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := parseRuntimePodFlags(t, testResourceClaimFlag, "gpu=t1", testResourceClaimFlag, "name=gpu,claim=c1").Resolve()
+		require.ErrorContains(t, err, testResourceClaimFlag)
+		require.ErrorContains(t, err, "gpu")
+	})
+
 	t.Run("rejects invalid values", func(t *testing.T) {
 		t.Parallel()
 
 		for name, arguments := range map[string][]string{
-			"missing value separator":             {"--pod-label=tenant"},
-			"reserved label":                      {"--pod-label=workspaces.rc.ayaka.io/workspace=other"},
-			"reserved annotation":                 {"--pod-annotation", "rc.ayaka.io/repository=other"},
-			"duplicate key":                       {"--pod-label=tenant=a", "--pod-label=tenant=b"},
-			"invalid label value":                 {"--pod-label=tenant=team a"},
-			"invalid annotation key":              {"--pod-annotation", "not a key=value"},
-			"invalid priority class":              {"--priority-class", "Workspace_High"},
-			"invalid runtime class":               {"--runtime-class", "Sysbox_Runc"},
-			"resource claim missing separator":    {testResourceClaimFlag, "gpu"},
-			"resource claim empty template":       {testResourceClaimFlag, "gpu="},
-			"resource claim empty name":           {testResourceClaimFlag, "=vgpu-4g"},
-			"resource claim invalid name":         {testResourceClaimFlag, "GPU_0=vgpu-4g"},
-			"resource claim invalid template":     {testResourceClaimFlag, "gpu=Bad_Template"},
-			"resource claim invalid claim ref":    {testResourceClaimFlag, "name=gpu,claim=Bad_Claim"},
-			"resource claim both template claim":  {testResourceClaimFlag, "name=gpu,template=t1,claim=c1"},
-			"resource claim neither ref":          {testResourceClaimFlag, "name=gpu,name=gpu"},
-			"resource claim missing name":         {testResourceClaimFlag, "template=t1,claim=c1"},
-			"resource claim unsupported key":      {testResourceClaimFlag, "name=gpu,foo=bar"},
-			"resource claim duplicate structured": {testResourceClaimFlag, "name=gpu,template=t1,template=t2"},
-			"resource claim duplicate across":     {testResourceClaimFlag, "gpu=t1", testResourceClaimFlag, "name=gpu,template=t2"},
+			"missing value separator": {"--pod-label=tenant"},
+			"reserved label":          {"--pod-label=workspaces.rc.ayaka.io/workspace=other"},
+			"reserved annotation":     {"--pod-annotation", "rc.ayaka.io/repository=other"},
+			"duplicate key":           {"--pod-label=tenant=a", "--pod-label=tenant=b"},
+			"invalid label value":     {"--pod-label=tenant=team a"},
+			"invalid annotation key":  {"--pod-annotation", "not a key=value"},
+			"invalid priority class":  {"--priority-class", "Workspace_High"},
+			"invalid runtime class":   {"--runtime-class", "Sysbox_Runc"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()

@@ -13,6 +13,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
 )
 
 // RuntimePodOptions holds flags that apply only to the Workspace runtime Pod:
@@ -82,9 +83,9 @@ func (options *RuntimePodOptions) Resolve() (ResolvedRuntimePod, error) {
 		runtimeClassName = ptr.To(options.RuntimeClassName)
 	}
 
-	resourceClaims, err := parseResourceClaims(options.ResourceClaims)
+	resourceClaims, err := resourceclaim.ParseList(options.ResourceClaims)
 	if err != nil {
-		return ResolvedRuntimePod{}, err
+		return ResolvedRuntimePod{}, fmt.Errorf("invalid --resource-claim: %w", err)
 	}
 
 	var metadata *workspacesv1alpha1.WorkspacePodMetadata
@@ -128,104 +129,4 @@ func parsePodMetadataPairs(flag string, items []string) (map[string]string, erro
 	}
 
 	return result, nil
-}
-
-func parseResourceClaims(items []string) ([]corev1.PodResourceClaim, error) {
-	if len(items) == 0 {
-		return nil, nil
-	}
-
-	claims := make([]corev1.PodResourceClaim, 0, len(items))
-	seen := make(map[string]struct{}, len(items))
-
-	for _, raw := range items {
-		claim, err := parseResourceClaim(raw)
-		if err != nil {
-			return nil, err
-		}
-
-		if _, exists := seen[claim.Name]; exists {
-			return nil, fmt.Errorf("--resource-claim name %q is given more than once", claim.Name)
-		}
-
-		seen[claim.Name] = struct{}{}
-		claims = append(claims, claim)
-	}
-
-	return claims, nil
-}
-
-func parseResourceClaim(raw string) (corev1.PodResourceClaim, error) {
-	var (
-		name         string
-		templateName string
-		claimName    string
-	)
-
-	if strings.Contains(raw, ",") {
-		seenKeys := make(map[string]struct{}, 2)
-
-		for part := range strings.SplitSeq(raw, ",") {
-			key, value, found := strings.Cut(part, "=")
-			if !found || key == "" || value == "" {
-				return corev1.PodResourceClaim{}, fmt.Errorf("invalid --resource-claim %q: use NAME=TEMPLATE, name=NAME,template=TEMPLATE, or name=NAME,claim=CLAIM", raw)
-			}
-
-			if _, exists := seenKeys[key]; exists {
-				return corev1.PodResourceClaim{}, fmt.Errorf("invalid --resource-claim %q: duplicate key %q", raw, key)
-			}
-
-			seenKeys[key] = struct{}{}
-
-			switch key {
-			case "name":
-				name = value
-			case "template":
-				templateName = value
-			case "claim":
-				claimName = value
-			default:
-				return corev1.PodResourceClaim{}, fmt.Errorf("invalid --resource-claim %q: unsupported key %q (expected name, template, or claim)", raw, key)
-			}
-		}
-
-		if name == "" {
-			return corev1.PodResourceClaim{}, fmt.Errorf("invalid --resource-claim %q: name is required", raw)
-		}
-
-		if (templateName == "") == (claimName == "") {
-			return corev1.PodResourceClaim{}, fmt.Errorf("invalid --resource-claim %q: set exactly one of template or claim", raw)
-		}
-	} else {
-		var found bool
-
-		name, templateName, found = strings.Cut(raw, "=")
-		if !found || name == "" || templateName == "" {
-			return corev1.PodResourceClaim{}, fmt.Errorf("invalid --resource-claim %q: use NAME=TEMPLATE, name=NAME,template=TEMPLATE, or name=NAME,claim=CLAIM", raw)
-		}
-	}
-
-	if problems := validation.IsDNS1123Label(name); len(problems) > 0 {
-		return corev1.PodResourceClaim{}, fmt.Errorf("invalid --resource-claim %q: invalid claim name %q: %s", raw, name, strings.Join(problems, "; "))
-	}
-
-	if templateName != "" {
-		if problems := validation.IsDNS1123Subdomain(templateName); len(problems) > 0 {
-			return corev1.PodResourceClaim{}, fmt.Errorf("invalid --resource-claim %q: invalid template name %q: %s", raw, templateName, strings.Join(problems, "; "))
-		}
-
-		return corev1.PodResourceClaim{
-			Name:                      name,
-			ResourceClaimTemplateName: ptr.To(templateName),
-		}, nil
-	}
-
-	if problems := validation.IsDNS1123Subdomain(claimName); len(problems) > 0 {
-		return corev1.PodResourceClaim{}, fmt.Errorf("invalid --resource-claim %q: invalid claim reference %q: %s", raw, claimName, strings.Join(problems, "; "))
-	}
-
-	return corev1.PodResourceClaim{
-		Name:              name,
-		ResourceClaimName: ptr.To(claimName),
-	}, nil
 }

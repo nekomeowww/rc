@@ -97,12 +97,10 @@ func workspaceEligibleForWarmPool(workspace *workspacesv1alpha1.Workspace, resol
 
 func warmPodMatchesWorkspace(
 	candidate *corev1.Pod,
-	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
 	desiredResources corev1.ResourceRequirements,
-	mgrCfg reconciledManagerConfig,
 ) bool {
-	if len(candidate.Spec.Containers) == 0 {
+	if !resolved.runtimeDefPlanned || len(candidate.Spec.Containers) == 0 {
 		return false
 	}
 
@@ -110,7 +108,7 @@ func warmPodMatchesWorkspace(
 		return false
 	}
 
-	wantDocker := workspaceDockerEnabled(workspace, mgrCfg.docker)
+	wantDocker := resolved.mgrCfg.DockerEnabled().ToValue()
 	dockerIdx := slices.IndexFunc(candidate.Spec.InitContainers, func(c corev1.Container) bool {
 		return c.Name == rcplatform.DockerContainerName
 	})
@@ -128,10 +126,6 @@ func warmPodMatchesWorkspace(
 		if wantPrivileged != gotPrivileged {
 			return false
 		}
-	}
-
-	if !resolved.runtimeDefPlanned {
-		return false
 	}
 
 	wantRC := resolved.runtimeDef.RuntimeClassName
@@ -220,7 +214,7 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 			continue
 		}
 
-		if !warmPodMatchesWorkspace(&candidate, workspace, resolved, desiredResources, mgrCfg) {
+		if !warmPodMatchesWorkspace(&candidate, resolved, desiredResources) {
 			continue
 		}
 

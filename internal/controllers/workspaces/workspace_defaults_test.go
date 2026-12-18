@@ -129,10 +129,11 @@ func TestWorkspaceDefaultWarmPoolAndPoolDockerDefault(t *testing.T) {
 		t.Parallel()
 
 		pool := &workspacesv1alpha1.WorkspaceWarmPool{}
-		assert.True(t, warmPoolDockerEnabled(pool, defaultOn))
+		rec := &WorkspaceWarmPoolReconciler{Docker: defaultOn}
+		assert.True(t, rec.resolveManagerConfig(t.Context(), pool).DockerEnabled().ToValue())
 
 		pool.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
-		assert.False(t, warmPoolDockerEnabled(pool, defaultOn))
+		assert.False(t, rec.resolveManagerConfig(t.Context(), pool).DockerEnabled().ToValue())
 
 		res := corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{
@@ -171,10 +172,11 @@ func TestWorkspaceDefaultWarmPoolAndPoolDockerDefault(t *testing.T) {
 		cfg := r.staticManagerConfig(ws)
 		resolved := plannedWarmWorkspace(t, ws, testRCPlatform(t), testDefaultsRunnerImage, cfg)
 
-		assert.True(t, warmPodMatchesWorkspace(candidate, ws, resolved, res, cfg))
+		assert.True(t, warmPodMatchesWorkspace(candidate, resolved, res))
 
 		ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
-		assert.False(t, warmPodMatchesWorkspace(candidate, ws, resolved, res, cfg))
+		resolved = plannedWarmWorkspace(t, ws, testRCPlatform(t), testDefaultsRunnerImage, r.staticManagerConfig(ws))
+		assert.False(t, warmPodMatchesWorkspace(candidate, resolved, res))
 	})
 }
 

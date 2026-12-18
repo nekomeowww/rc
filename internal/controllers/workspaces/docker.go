@@ -72,7 +72,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	mgrCfg := r.effectiveManagerConfig(ctx, workspace, resolved)
 
 	dockerCfg := mgrCfg.docker
-	if !workspaceDockerEnabled(workspace, dockerCfg) {
+	if !mgrCfg.DockerEnabled().ToValue() {
 		return "", "", nil
 	}
 
@@ -169,7 +169,7 @@ func resolveDockerRuntimeDefinition(
 
 	dockerCfg := mgrCfg.docker
 
-	planned, rej := planRuntimeDefinition(workspaceRuntimeDefinitionInput(workspace, resolved, dockerCfg, nil), mgrCfg)
+	planned, rej := mgrCfg.planWorkspaceRuntimeDefinition(workspace, resolved, nil)
 	if rej != nil {
 		if reason := dockerCfg.UnavailableReason(); reason != "" {
 			return nil, reasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil

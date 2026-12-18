@@ -72,7 +72,9 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 			runtime: rt,
 			image:   testRunnerImage,
 		}
-		plan, rej := planRuntimeDefinition(workspaceRuntimeDefinitionInput(ws, res, cfg.docker, nil), cfg)
+		cfg = (&WorkspaceReconciler{Docker: cfg.docker}).staticManagerConfig(ws)
+		res.mgrCfg = cfg
+		plan, rej := cfg.planWorkspaceRuntimeDefinition(ws, res, nil)
 		require.Nil(t, rej)
 		require.NotNil(t, plan)
 
@@ -148,7 +150,7 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 		resolved := newResolved(t, ws, cfg)
 		candidate := newWarmPod("", nil, true, true, baseResources)
 
-		assert.False(t, warmPodMatchesWorkspace(candidate, ws, resolved, baseResources, cfg))
+		assert.False(t, warmPodMatchesWorkspace(candidate, resolved, baseResources))
 	})
 
 	t.Run("treats omitted HostUsers and explicit hostUsers=true as compatible", func(t *testing.T) {
@@ -163,7 +165,7 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 		resolved := newResolved(t, ws, cfg)
 		candidate := newWarmPod("", ptr.To(true), false, false, baseResources)
 
-		assert.True(t, warmPodMatchesWorkspace(candidate, ws, resolved, baseResources, cfg))
+		assert.True(t, warmPodMatchesWorkspace(candidate, resolved, baseResources))
 	})
 
 	t.Run("rejects default-runtime Workspace adopting Sysbox or Kata warm Pod", func(t *testing.T) {
@@ -178,10 +180,10 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 		resolved := newResolved(t, ws, cfg)
 
 		kataCandidate := newWarmPod(testKataRuntimeClass, nil, false, false, baseResources)
-		assert.False(t, warmPodMatchesWorkspace(kataCandidate, ws, resolved, baseResources, cfg))
+		assert.False(t, warmPodMatchesWorkspace(kataCandidate, resolved, baseResources))
 
 		sysboxCandidate := newWarmPod(testSysboxRuntimeClass, ptr.To(false), false, false, baseResources)
-		assert.False(t, warmPodMatchesWorkspace(sysboxCandidate, ws, resolved, baseResources, cfg))
+		assert.False(t, warmPodMatchesWorkspace(sysboxCandidate, resolved, baseResources))
 	})
 
 	t.Run("rejects mismatched HostUsers", func(t *testing.T) {
@@ -198,7 +200,7 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 
 		// Sysbox expects hostUsers=false; a Pod with hostUsers=nil must not match.
 		candidate := newWarmPod(testSysboxRuntimeClass, nil, false, false, baseResources)
-		assert.False(t, warmPodMatchesWorkspace(candidate, ws, resolved, baseResources, cfg))
+		assert.False(t, warmPodMatchesWorkspace(candidate, resolved, baseResources))
 	})
 
 	t.Run("rejects mismatched DinD Privileged", func(t *testing.T) {
@@ -216,7 +218,7 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 
 		// Sysbox requires unprivileged DinD; a privileged docker sidecar must not match.
 		privilegedCandidate := newWarmPod(testSysboxRuntimeClass, ptr.To(false), true, true, baseResources)
-		assert.False(t, warmPodMatchesWorkspace(privilegedCandidate, ws, resolved, baseResources, cfg))
+		assert.False(t, warmPodMatchesWorkspace(privilegedCandidate, resolved, baseResources))
 	})
 
 	t.Run("rejects mismatched CPU and memory on Sysbox whose resize behavior is Rebuild", func(t *testing.T) {
@@ -233,8 +235,8 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 		resolved := newResolved(t, ws, cfg)
 
 		candidate := newWarmPod(testSysboxRuntimeClass, ptr.To(false), true, false, baseResources)
-		assert.True(t, warmPodMatchesWorkspace(candidate, ws, resolved, baseResources, cfg))
-		assert.False(t, warmPodMatchesWorkspace(candidate, ws, resolved, biggerResources, cfg))
+		assert.True(t, warmPodMatchesWorkspace(candidate, resolved, baseResources))
+		assert.False(t, warmPodMatchesWorkspace(candidate, resolved, biggerResources))
 	})
 }
 

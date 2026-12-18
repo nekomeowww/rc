@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/deviceclient"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -39,6 +40,37 @@ import (
 
 func TestPlanDeviceRuntime(t *testing.T) {
 	t.Parallel()
+
+	t.Run("warm compatibility follows effective placement rather than the matching rule name", func(t *testing.T) {
+		t.Parallel()
+
+		def := sampleDeviceDefinition()
+		def.Spec.Defaults.RuntimeClassName = new("simulator")
+		in := planInput{
+			Definition: def,
+			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{
+				{
+					Name: "placement",
+					Spec: configsv1alpha1.RuntimeDefinitionSpec{
+						Match: configsv1alpha1.RuntimeDefinitionMatch{When: `"tier" in labels && labels["tier"] == "fast"`},
+						Pod:   &runtimedef.PodRequirements{NodeSelector: map[string]string{"tier": "fast"}},
+					},
+				},
+			},
+		}
+		base, err := planDeviceRuntime(in)
+		require.NoError(t, err)
+
+		in.Target.Labels = map[string]string{"tier": "fast"}
+		fast, err := planDeviceRuntime(in)
+		require.NoError(t, err)
+		assert.NotEqual(t, base.PoolKeyDigest, fast.PoolKeyDigest)
+
+		in.RuntimeDefinitions[0].Name = "renamed"
+		equivalent, err := planDeviceRuntime(in)
+		require.NoError(t, err)
+		assert.Equal(t, fast.PoolKeyDigest, equivalent.PoolKeyDigest)
+	})
 
 	t.Run("rejects missing DeviceDefinition", func(t *testing.T) {
 		t.Parallel()
@@ -292,13 +324,10 @@ func TestBuildDevicePod(t *testing.T) {
 				},
 				Runtime: managerconfig.RuntimeConfig{RCKubeImage: "registry.example.com/rc/rc-kube:latest"},
 			}).Current(),
-			OwnerNamespace: testNamespace,
-			OwnerRef: &metav1.OwnerReference{
-				APIVersion: devicesv1alpha1.SchemeGroupVersion.String(),
-				Kind:       "Device",
-				Name:       deviceOwnerName,
-				UID:        "12345",
-				Controller: ptr.To(true),
+			Target: metav1.ObjectMeta{
+				Namespace: testNamespace,
+				Name:      deviceOwnerName,
+				UID:       "12345",
 			},
 			Spec: devicesv1alpha1.DeviceSpec{
 				ImagePullSecrets: []corev1.LocalObjectReference{

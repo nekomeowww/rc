@@ -397,7 +397,9 @@ func environmentConfig(store *managerconfig.Store, fallback managerconfig.Runtim
 		return snapshot.Resolved().ForEnvironment(env)
 	}
 
-	return staticConfig(fallback).ForEnvironment(env)
+	snapshot := managerconfig.Snapshot{Config: managerconfig.ManagerConfig{Runtime: fallback}}
+
+	return snapshot.Resolved().ForEnvironment(env)
 }
 
 func (r *WorkspaceEnvironmentReconciler) environmentConfig(ctx context.Context, env *workspacesv1alpha1.WorkspaceEnvironment) managerconfig.ResolvedEnvironmentConfig {

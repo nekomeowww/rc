@@ -47,13 +47,10 @@ func (o *ConfigOptions) AddFlags(fs *pflag.FlagSet) {
 		"Fail fast at startup if the configured manager ConfigMap does not exist.")
 }
 
-// BuildExplicitOverlay extracts only explicitly set CLI flags (via fs.Visit)
-// and explicitly set RC_ARCHIVE_* environment variables so precedence stays
-// strictly: defaults < ConfigMap < explicit CLI flags / legacy env vars.
+// BuildExplicitOverlay extracts only flags supplied by the operator.
 func BuildExplicitOverlay(
 	fs *pflag.FlagSet,
 	opts Options,
-	archiveEnv storagearchive.Config,
 ) (managerconfig.ManagerConfig, error) {
 	explicit := map[string]bool{}
 
@@ -76,8 +73,6 @@ func BuildExplicitOverlay(
 	if err != nil {
 		return managerconfig.ManagerConfig{}, err
 	}
-
-	applyExplicitArchiveEnv(archiveEnv, &overlay.StorageArchive)
 
 	return overlay, nil
 }

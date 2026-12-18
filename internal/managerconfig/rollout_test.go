@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/clientcmd"
@@ -35,6 +36,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	"github.com/nekomeowww/rc/pkg/cfval"
 )
 
 const (
@@ -201,6 +204,27 @@ func TestRolloutValidationRejectsInvalidConfigs(t *testing.T) {
 		{
 			name: "EmptyRuleName",
 			yaml: "rollouts:\n  homeVolumeMode:\n    default: Filesystem\n    rules:\n      - name: \"\"\n        value: Block\n",
+		},
+		{
+			name: "duplicate rollout rule identity",
+			yaml: `rollouts:
+  runnerImage:
+    rules:
+      - name: same
+        value: example/one
+      - name: same
+        value: example/two`,
+		},
+		{
+			name: "duplicate default rule identity",
+			yaml: `defaults:
+  rules:
+    - name: same
+      workspace:
+        image: example/one
+    - name: same
+      workspace:
+        image: example/two`,
 		},
 		{
 			name: "InvalidVolumeMode",
@@ -496,6 +520,26 @@ rollouts:
 func TestRolloutConfigPatternsMatrix(t *testing.T) {
 	t.Parallel()
 
+	// ROOT CAUSE:
+	// The old rollout helpers materialized absent optional inputs as false
+	// and zero duration even when no rule assigned them. Preserve omission
+	// so an unmatched rollout cannot change the effective configuration.
+	t.Run("unmatched rollouts leave omitted inputs unset", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := ManagerConfig{}
+		cfg.Rollouts.Features = map[string]RolloutSpec[bool]{
+			"dockerLazy": {},
+		}
+		cfg.Rollouts.ArchiveAfterSuspended = new(RolloutSpec[metav1.Duration])
+		effective, decisions := cfg.ResolveForWorkspace(EvalContext{})
+		assert.Nil(t, effective.Docker.Lazy)
+		assert.Nil(t, effective.StorageArchive.AfterSuspended)
+		assert.False(t, decisions.DockerLazy.IsSet())
+		assert.False(t, decisions.ArchiveAfterSuspended.IsSet())
+		assert.Len(t, decisions.Evaluations, 2)
+	})
+
 	t.Run("OmittedDefaultFallsBackToBaseSection", func(t *testing.T) {
 		t.Parallel()
 
@@ -535,11 +579,12 @@ rollouts:
 		store, err := NewStore(ManagerConfig{}, raw, "rv-1")
 		require.NoError(t, err)
 
-		prodCfg, _ := store.Current().Config.ResolveForWorkspace(EvalContext{
+		prodCfg, inherited := store.Current().Config.ResolveForWorkspace(EvalContext{
 			Namespace:    testNSProd,
 			Name:         "ws-prod",
 			RuntimeClass: testRuntimeClassGVisor,
 		})
+		assert.Equal(t, cfval.SourceDefault, inherited.LXCFSDir.Source())
 		assert.Equal(t, "/var/lib/lxcfs", prodCfg.Runtime.LXCFSDir, "omitted rollout default must keep runtime.lxcfsDir")
 		require.NotNil(t, prodCfg.Docker.Lazy)
 		assert.True(t, *prodCfg.Docker.Lazy, "omitted rollout default must keep docker.lazy")
@@ -577,11 +622,12 @@ rollouts:
 		store, err := NewStore(ManagerConfig{}, raw, "rv-1")
 		require.NoError(t, err)
 
-		kataCfg, _ := store.Current().Config.ResolveForWorkspace(EvalContext{
+		kataCfg, explicit := store.Current().Config.ResolveForWorkspace(EvalContext{
 			Namespace:    testNSProd,
 			Name:         "ws-kata",
 			RuntimeClass: testRuntimeClassKata,
 		})
+		assert.Equal(t, []cfval.Source{cfval.SourceDefault, cfval.SourceRollout}, explicit.LXCFSDir.Sources())
 		assert.Empty(t, kataCfg.Runtime.LXCFSDir, "explicit default \"\" disables lxcfsDir")
 		require.NotNil(t, kataCfg.Docker.Lazy)
 		assert.False(t, *kataCfg.Docker.Lazy, "explicit default false overrides docker.lazy")

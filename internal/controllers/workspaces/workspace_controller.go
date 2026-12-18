@@ -477,7 +477,6 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 	}
 
 	resolved.observedGeneration = observedGeneration
-	resolved.mgrCfg = mgrCfg
 
 	resolved.homeVolume.Requested = mgrCfg.HomeVolumeMode()
 	if resolved.environment != "" && !resolved.homeVolume.Requested.IsExplicit() {
@@ -530,7 +529,7 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 		return nil, "", nil, err
 	}
 
-	rtPlan, rej := planRuntimeDefinition(workspaceRuntimeDefinitionInput(workspace, resolved, mgrCfg.docker, runtimeDefs), mgrCfg)
+	rtPlan, rej := mgrCfg.planWorkspaceRuntimeDefinition(workspace, resolved, runtimeDefs)
 	if rej != nil {
 		return nil, "", nil, r.publishPlanRejection(ctx, key, observedGeneration, resolved, rej)
 	}
@@ -1691,19 +1690,6 @@ func (r *WorkspaceReconciler) clock() clock.PassiveClock {
 	return reconcilex.ClockOrReal(r.Clock)
 }
 
-func controllerPolicyFromManagerConfig(cfg reconciledManagerConfig) workspaceControllerPolicy {
-	return workspaceControllerPolicy{
-		RunnerImage:             cfg.RunnerImage().ToValue(),
-		DarwinWorkspaceRoot:     cfg.Effective.Runtime.DarwinWorkspaceRoot,
-		LXCFSDir:                cfg.Effective.Runtime.LXCFSDir,
-		PodLevelResources:       cfg.podLevelResources,
-		RCKubeImage:             cfg.RCKubeImage().ToValue(),
-		EnvToolsImage:           cfg.Effective.Runtime.EnvToolsImage,
-		DefaultRuntimeClassName: cfg.defaultRuntimeClassName,
-		GPUResources:            cfg.gpuResources,
-	}
-}
-
 func (r *WorkspaceReconciler) publishPlanRejection(
 	ctx context.Context,
 	key types.NamespacedName,
@@ -1728,9 +1714,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(
 	workspace *workspacesv1alpha1.Workspace,
 	mgrCfg reconciledManagerConfig,
 ) (*resolvedWorkspace, error) {
-	policy := controllerPolicyFromManagerConfig(mgrCfg)
-
-	resolved, err := planWorkspacePlatform(workspace, policy)
+	resolved, err := planWorkspacePlatform(workspace, mgrCfg)
 	if err != nil {
 		return resolved, err
 	}
@@ -1769,7 +1753,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(
 			return resolved, permanentRejection(reason, message)
 		}
 	} else {
-		err := r.resolveWithoutEnvironment(ctx, workspace, resolved, policy)
+		err := r.resolveWithoutEnvironment(ctx, workspace, resolved)
 		if err != nil {
 			return resolved, err
 		}
@@ -2795,7 +2779,7 @@ func workspaceForProcess(_ context.Context, object client.Object) []reconcile.Re
 
 // resolveWithoutEnvironment resolves a Workspace without a Home environment:
 // a blank Workspace, or one cloned through the removed spec.environmentRef.
-func (r *WorkspaceReconciler) resolveWithoutEnvironment(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, policy workspaceControllerPolicy) error {
+func (r *WorkspaceReconciler) resolveWithoutEnvironment(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) error {
 	home, revision, err := r.fetchLegacyClonedHome(ctx, workspace)
 	if err != nil {
 		return err
@@ -2816,7 +2800,7 @@ func (r *WorkspaceReconciler) resolveWithoutEnvironment(ctx context.Context, wor
 		return nil
 	}
 
-	return planBlankWorkspace(workspace, resolved, policy)
+	return planBlankWorkspace(workspace, resolved)
 }
 
 // fetchLegacyClonedHome returns the Workspace's recorded home and the

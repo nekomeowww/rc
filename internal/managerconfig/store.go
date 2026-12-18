@@ -22,10 +22,13 @@ import (
 	"reflect"
 	"sync"
 	"sync/atomic"
+
+	"github.com/nekomeowww/rc/pkg/cfval"
 )
 
 // Snapshot is an immutable, validated view of the effective manager configuration.
 type Snapshot struct {
+	sources           map[string][]Origin
 	Generation        uint64
 	ResourceVersion   string
 	Config            ManagerConfig
@@ -38,17 +41,30 @@ type Snapshot struct {
 type Store struct {
 	mu              sync.Mutex
 	base            ManagerConfig
+	environment     ManagerConfig
 	explicitOverlay ManagerConfig
 	current         atomic.Pointer[Snapshot]
 	onUpdate        func(prev, next *Snapshot)
 }
 
-// NewStore builds a Store with precedence: defaults < initialYAML < explicitOverlay.
+// Option configures startup inputs for a Store.
+type Option func(*Store)
+
+// WithEnvironment supplies the supported environment overrides below explicit flags.
+func WithEnvironment(env ManagerConfig) Option {
+	return func(s *Store) { s.environment = cloneConfig(env) }
+}
+
+// NewStore builds a Store with precedence defaults < document < environment < explicit flags.
 // It fails fast if initialYAML or the resolved configuration is invalid.
-func NewStore(explicitOverlay ManagerConfig, initialYAML []byte, initialRV string) (*Store, error) {
+func NewStore(explicitOverlay ManagerConfig, initialYAML []byte, initialRV string, opts ...Option) (*Store, error) {
 	store := &Store{
 		base:            DefaultConfig(),
 		explicitOverlay: cloneConfig(explicitOverlay),
+	}
+
+	for _, opt := range opts {
+		opt(store)
 	}
 
 	_, err := store.ReloadFromYAML(initialYAML, initialRV)
@@ -63,21 +79,12 @@ func NewStore(explicitOverlay ManagerConfig, initialYAML []byte, initialRV strin
 // Snapshot of cfg merged over DefaultConfig(), without YAML decoding or
 // ConfigMap watching.
 func NewStaticStore(cfg ManagerConfig) *Store {
-	base := DefaultConfig()
-	merged := Merge(base, cfg)
-	_ = compileDefaults(&merged.Defaults)
-	_ = merged.Rollouts.compile()
-
-	store := &Store{
-		base:            base,
-		explicitOverlay: cloneConfig(cfg),
-	}
-	store.current.Store(&Snapshot{
-		Generation:        1,
-		Config:            merged,
-		RuntimeConfigHash: merged.RuntimeConfigHash(),
-		RolloutsHash:      merged.RolloutsHash(),
-	})
+	store := &Store{base: DefaultConfig(), explicitOverlay: cloneConfig(cfg)}
+	next := store.resolve(ManagerConfig{})
+	_ = compileDefaults(&next.Config.Defaults)
+	_ = next.Config.Rollouts.compile()
+	next.Generation = 1
+	store.current.Store(next)
 
 	return store
 }
@@ -99,7 +106,7 @@ func (s *Store) Current() *Snapshot {
 	return s.current.Load()
 }
 
-// ReloadFromYAML decodes raw YAML, merges defaults < YAML < explicitOverlay,
+// ReloadFromYAML decodes the document, applies the startup inputs,
 // validates the result, and atomically swaps the active Snapshot.
 // On error, the previous Snapshot remains active untouched.
 func (s *Store) ReloadFromYAML(raw []byte, resourceVersion string) (*Snapshot, error) {
@@ -110,8 +117,8 @@ func (s *Store) ReloadFromYAML(raw []byte, resourceVersion string) (*Snapshot, e
 
 	s.mu.Lock()
 
-	merged := Merge(s.base, fromYAML)
-	merged = Merge(merged, s.explicitOverlay)
+	next := s.resolve(fromYAML)
+	merged := &next.Config
 
 	if errs := merged.Validate(); len(errs) > 0 {
 		s.mu.Unlock()
@@ -144,14 +151,8 @@ func (s *Store) ReloadFromYAML(raw []byte, resourceVersion string) (*Snapshot, e
 		gen = prev.Generation + 1
 	}
 
-	next := &Snapshot{
-		Generation:        gen,
-		ResourceVersion:   resourceVersion,
-		Config:            merged,
-		RuntimeConfigHash: merged.RuntimeConfigHash(),
-		RolloutsHash:      merged.RolloutsHash(),
-	}
-
+	next.Generation = gen
+	next.ResourceVersion = resourceVersion
 	s.current.Store(next)
 	onUpdate := s.onUpdate
 	s.mu.Unlock()
@@ -161,4 +162,24 @@ func (s *Store) ReloadFromYAML(raw []byte, resourceVersion string) (*Snapshot, e
 	}
 
 	return next, nil
+}
+
+func (s *Store) resolve(document ManagerConfig) *Snapshot {
+	layers := cfval.Layers[Origin, *ManagerConfig]{
+		{Source: Builtin, Data: &s.base},
+		{Source: Document, Data: &document},
+		{Source: Environment, Data: &s.environment},
+		{Source: Explicit, Data: &s.explicitOverlay},
+	}
+
+	next := &Snapshot{sources: make(map[string][]Origin)}
+	for _, layer := range layers {
+		o := overlay{origin: layer.Source, sources: next.sources}
+		o.apply(&next.Config, *layer.Data)
+	}
+
+	next.RuntimeConfigHash = next.Config.RuntimeConfigHash()
+	next.RolloutsHash = next.Config.RolloutsHash()
+
+	return next
 }

@@ -48,10 +48,10 @@ const (
 type reconciledManagerConfig struct {
 	*managerconfig.ResolvedHomeConfig
 
-	runtimeConfigHash             string
-	podLevelResources             bool
-	defaultWarmPool               string
-	defaultRuntimeClassName       string
+	runtimeConfigHash string
+	podLevelResources bool
+	defaultWarmPool   string
+
 	needyImage                    string
 	gpuResources                  GPUResourceNames
 	gpuMode                       managerconfig.GPUMode
@@ -84,7 +84,7 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 	target := snap.Resolved().ForWorkspace(workspace)
 	target.Rollouts.RecordMetrics(ctx, r.RolloutMetrics)
 
-	return reconcileHomeConfig(target.ResolvedHomeConfig, r.StorageArchive)
+	return reconcileHomeConfig(target, r.StorageArchive)
 }
 
 func reconcileHomeConfig(target *managerconfig.ResolvedHomeConfig, archiveSecrets storagearchive.Config) reconciledManagerConfig {
@@ -96,11 +96,11 @@ func reconcileHomeConfig(target *managerconfig.ResolvedHomeConfig, archiveSecret
 	}
 
 	return reconciledManagerConfig{
-		ResolvedHomeConfig:            target,
-		runtimeConfigHash:             cfg.RuntimeConfigHash(),
-		podLevelResources:             cfg.Runtime.PodLevelResources != nil && *cfg.Runtime.PodLevelResources,
-		defaultWarmPool:               defaultWarmPool,
-		defaultRuntimeClassName:       wsDefaults.RuntimeClassName,
+		ResolvedHomeConfig: target,
+		runtimeConfigHash:  cfg.RuntimeConfigHash(),
+		podLevelResources:  cfg.Runtime.PodLevelResources != nil && *cfg.Runtime.PodLevelResources,
+		defaultWarmPool:    defaultWarmPool,
+
 		needyImage:                    cfg.Needy.Image,
 		gpuResources:                  gpuResourcesFromManagerConfig(cfg.GPU),
 		gpuMode:                       cfg.GPU.Mode,
@@ -130,14 +130,20 @@ func (cfg reconciledManagerConfig) annotateRollouts(annotations map[string]strin
 }
 
 // Static reconcilers use the same target resolution as a live store.
-func staticConfig(runtime managerconfig.RuntimeConfig) managerconfig.ResolvedConfig {
-	snapshot := managerconfig.Snapshot{Config: managerconfig.ManagerConfig{Runtime: runtime}}
+func (d DockerConfig) staticConfig(runtime managerconfig.RuntimeConfig) managerconfig.ResolvedConfig {
+	snapshot := managerconfig.Snapshot{Config: managerconfig.ManagerConfig{
+		Runtime: runtime,
+		Docker:  managerconfig.DockerConfig{RuntimeClass: d.RuntimeClass},
+		Defaults: managerconfig.DefaultsConfig{Workspace: managerconfig.WorkspaceDefaults{
+			Docker: &managerconfig.DockerDefaults{Enabled: &d.DefaultEnabled},
+		}},
+	}}
 
 	return snapshot.Resolved()
 }
 
 func (r *WorkspaceReconciler) staticManagerConfig(workspace *workspacesv1alpha1.Workspace) reconciledManagerConfig {
-	target := staticConfig(managerconfig.RuntimeConfig{
+	target := r.Docker.staticConfig(managerconfig.RuntimeConfig{
 		RunnerImage:         r.RunnerImage,
 		WindowsRunnerImage:  r.WindowsRunnerImage,
 		DarwinRunnerImage:   r.DarwinRunnerImage,
@@ -148,7 +154,7 @@ func (r *WorkspaceReconciler) staticManagerConfig(workspace *workspacesv1alpha1.
 	}).ForWorkspace(workspace)
 
 	return reconciledManagerConfig{
-		ResolvedHomeConfig:            target.ResolvedHomeConfig,
+		ResolvedHomeConfig:            target,
 		podLevelResources:             r.PodLevelResources,
 		needyImage:                    r.NeedyImage,
 		gpuResources:                  r.GPUResources,

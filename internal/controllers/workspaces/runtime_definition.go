@@ -28,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/workqueue"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -66,20 +65,14 @@ func listRuntimeDefinitions(ctx context.Context, reader client.Reader) ([]config
 // runtimeDefinitionInput captures all workload fields needed to resolve a
 // RuntimeClass definition and validate its capability constraints without I/O.
 type runtimeDefinitionInput struct {
+	EvalContext managerconfig.EvalContext
+
 	OS                 corev1.OSName
-	Namespace          string
-	Name               string
-	UID                string
-	Labels             map[string]string
-	Annotations        map[string]string
-	RuntimeClassName   *string
 	NodeSelector       map[string]string
 	Tolerations        []corev1.Toleration
 	Affinity           *corev1.Affinity
 	DockerEnabled      bool
 	HomeVolume         homeVolumeInput
-	HasGPU             bool
-	HasResourceClaims  bool
 	DataPlaneEnabled   bool
 	RuntimeDefinitions []configsv1alpha1.RuntimeDefinition
 }
@@ -110,32 +103,6 @@ func (p *plannedRuntimeDefinition) allowsDockerWithoutFlag() bool {
 	return mode == runtimedef.DockerModeUnprivileged || mode == runtimedef.DockerModePrivileged
 }
 
-// effectiveRuntimeClassName is the single precedence rule for selecting a
-// workload's RuntimeClass across rollout evaluation, Workspace planning,
-// Docker placement, and WarmPool creation:
-//
-//  1. explicit spec.runtimeClassName
-//  2. docker.runtimeClass (when Docker-in-Docker is enabled)
-//  3. cluster defaultRuntimeClassName
-func effectiveRuntimeClassName(
-	explicit *string,
-	defaultRuntimeClass string,
-	dockerRuntimeClass string,
-	dockerEnabled bool,
-) string {
-	if name := strings.TrimSpace(ptr.Deref(explicit, "")); name != "" {
-		return name
-	}
-
-	if dockerEnabled {
-		if name := strings.TrimSpace(dockerRuntimeClass); name != "" {
-			return name
-		}
-	}
-
-	return strings.TrimSpace(defaultRuntimeClass)
-}
-
 // planRuntimeDefinition resolves the effective RuntimeClass and its
 // runtimedef.Definition, validates every capability constraint (DinD, Block
 // volumes, GPU/DRA driver compatibility, SPIFFE transport), and merges
@@ -144,17 +111,8 @@ func planRuntimeDefinition(
 	in runtimeDefinitionInput,
 	cfg reconciledManagerConfig,
 ) (*plannedRuntimeDefinition, *planRejection) {
+	rcName := in.EvalContext.RuntimeClass
 	if in.OS != "" && in.OS != corev1.Linux {
-		var (
-			rcName           string
-			runtimeClassName *string
-		)
-
-		if name := strings.TrimSpace(ptr.Deref(in.RuntimeClassName, "")); name != "" {
-			rcName = name
-			runtimeClassName = new(name)
-		}
-
 		var nodeSelector map[string]string
 		if len(in.NodeSelector) > 0 {
 			nodeSelector = maps.Clone(in.NodeSelector)
@@ -177,28 +135,12 @@ func planRuntimeDefinition(
 				NodeSelector:     nodeSelector,
 				Tolerations:      tolerations,
 				Affinity:         in.Affinity,
-				RuntimeClassName: runtimeClassName,
+				RuntimeClassName: cfval.Explicit(rcName).When(rcName != "").ToPtr(),
 			},
 		}, nil
 	}
 
-	rcName := effectiveRuntimeClassName(
-		in.RuntimeClassName,
-		cfg.defaultRuntimeClassName,
-		cfg.docker.RuntimeClass,
-		in.DockerEnabled,
-	)
-	evalCtx := managerconfig.EvalContext{
-		Namespace:         in.Namespace,
-		Name:              in.Name,
-		UID:               in.UID,
-		RuntimeClass:      rcName,
-		Labels:            in.Labels,
-		Annotations:       in.Annotations,
-		HasGPU:            in.HasGPU,
-		HasResourceClaims: in.HasResourceClaims,
-	}
-	def := managerconfig.ResolveRuntimeDefinition(evalCtx, in.RuntimeDefinitions)
+	def := managerconfig.ResolveRuntimeDefinition(in.EvalContext, in.RuntimeDefinitions)
 
 	var hostUsers *bool
 	if def.Pod != nil && def.Pod.HostUsers != nil {
@@ -232,7 +174,7 @@ func planRuntimeDefinition(
 
 	plan.HomeVolume = home
 
-	if in.HasGPU {
+	if in.EvalContext.HasGPU {
 		rej := validateGPUCapability(rcName, def, cfg)
 		if rej != nil {
 			return nil, rej
@@ -425,30 +367,22 @@ func runtimeDefinitionWatchHandler(
 	}
 }
 
-func workspaceRuntimeDefinitionInput(
+func (cfg reconciledManagerConfig) planWorkspaceRuntimeDefinition(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
-	dockerCfg DockerConfig,
 	runtimeDefs []configsv1alpha1.RuntimeDefinition,
-) runtimeDefinitionInput {
-	return runtimeDefinitionInput{
+) (*plannedRuntimeDefinition, *planRejection) {
+	return planRuntimeDefinition(runtimeDefinitionInput{
 		OS:                 resolved.runtime.OS(),
-		Namespace:          workspace.Namespace,
-		Name:               workspace.Name,
-		UID:                string(workspace.UID),
-		Labels:             workspace.Labels,
-		Annotations:        workspace.Annotations,
-		RuntimeClassName:   workspace.Spec.RuntimeClassName,
+		EvalContext:        cfg.RuntimeContext(),
 		NodeSelector:       workspace.Spec.NodeSelector,
 		Tolerations:        workspace.Spec.Tolerations,
 		Affinity:           workspace.Spec.Affinity,
-		DockerEnabled:      workspaceDockerEnabled(workspace, dockerCfg),
+		DockerEnabled:      cfg.DockerEnabled().ToValue(),
 		HomeVolume:         resolved.homeVolume,
-		HasGPU:             workspace.Spec.GPU != nil && workspace.Spec.GPU.Count > 0,
-		HasResourceClaims:  len(workspace.Spec.ResourceClaims) > 0,
 		DataPlaneEnabled:   workspace.Spec.DataPlane != nil && workspace.Spec.DataPlane.Enabled,
 		RuntimeDefinitions: runtimeDefs,
-	}
+	}, cfg)
 }
 
 type homeVolumeInput struct {

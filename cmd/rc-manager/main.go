@@ -262,13 +262,15 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		os.Exit(1)
 	}
 
-	explicitOverlay, err := BuildExplicitOverlay(flags, mgrOpts, archiveConfig)
+	explicitOverlay, err := BuildExplicitOverlay(flags, mgrOpts)
 	if err != nil {
 		setupLog.Error(err, "Invalid explicit manager configuration")
 		os.Exit(1)
 	}
 
-	cfgRuntime, err := initManagerConfig(mgr, mgrOpts.Config, explicitOverlay)
+	var environment managerconfig.ManagerConfig
+	applyExplicitArchiveEnv(archiveConfig, &environment.StorageArchive)
+	cfgRuntime, err := initManagerConfig(mgr, mgrOpts.Config, explicitOverlay, managerconfig.WithEnvironment(environment))
 	if err != nil {
 		setupLog.Error(err, "Failed to initialize manager configuration")
 		os.Exit(1)
@@ -564,6 +566,7 @@ func initManagerConfig(
 	mgr ctrl.Manager,
 	cfgOpts ConfigOptions,
 	explicitOverlay managerconfig.ManagerConfig,
+	opts ...managerconfig.Option,
 ) (managerConfigRuntime, error) {
 	podNamespace := os.Getenv("POD_NAMESPACE")
 
@@ -592,7 +595,7 @@ func initManagerConfig(
 		}
 	}
 
-	configStore, err := managerconfig.NewStore(explicitOverlay, initialConfigYAML, initialConfigRV)
+	configStore, err := managerconfig.NewStore(explicitOverlay, initialConfigYAML, initialConfigRV, opts...)
 	if err != nil {
 		return managerConfigRuntime{}, fmt.Errorf("build manager config store: %w", err)
 	}

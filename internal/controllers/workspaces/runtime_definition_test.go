@@ -44,6 +44,8 @@ import (
 )
 
 const (
+	blockOnlyClass         = "custom-block-only"
+	sandboxClass           = "gvisor"
 	testKataRuntimeClass   = "kata-clh-runtime-rs"
 	testSysboxRuntimeClass = "sysbox-runc"
 	testSysboxGlob         = "sysbox-*"
@@ -63,9 +65,9 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		}
 
 		plan, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:               corev1.Linux,
-			RuntimeClassName: ptr.To("sysbox-runc"),
-			DockerEnabled:    true,
+			OS:            corev1.Linux,
+			EvalContext:   managerconfig.EvalContext{RuntimeClass: "sysbox-runc"},
+			DockerEnabled: true,
 		}, cfg)
 		require.Nil(t, rej)
 		assert.Equal(t, "sysbox-runc", plan.RuntimeClassName)
@@ -80,9 +82,9 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		t.Parallel()
 
 		plan, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:               corev1.Linux,
-			RuntimeClassName: ptr.To("sysbox-runc"),
-			HomeVolume:       homeVolumeInput{Existing: cfval.Of(corev1.PersistentVolumeBlock, cfval.SourceObserved)},
+			OS:          corev1.Linux,
+			EvalContext: managerconfig.EvalContext{RuntimeClass: "sysbox-runc"},
+			HomeVolume:  homeVolumeInput{Existing: cfval.Of(corev1.PersistentVolumeBlock, cfval.SourceObserved)},
 		}, reconciledManagerConfig{})
 		assert.Nil(t, plan)
 		require.NotNil(t, rej)
@@ -94,10 +96,10 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		t.Parallel()
 
 		blockOnlyDef := configsv1alpha1.RuntimeDefinition{
-			Name: "custom-block-only",
+			Name: blockOnlyClass,
 			Spec: configsv1alpha1.RuntimeDefinitionSpec{
 				Match: configsv1alpha1.RuntimeDefinitionMatch{
-					RuntimeClasses: []string{"custom-block-only"},
+					RuntimeClasses: []string{blockOnlyClass},
 				},
 				Capabilities: &runtimedef.Capabilities{
 					Storage: &runtimedef.StorageCapability{
@@ -109,7 +111,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 
 		plan, rej := planRuntimeDefinition(runtimeDefinitionInput{
 			OS:                 corev1.Linux,
-			RuntimeClassName:   ptr.To("custom-block-only"),
+			EvalContext:        managerconfig.EvalContext{RuntimeClass: blockOnlyClass},
 			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{blockOnlyDef},
 			HomeVolume:         homeVolumeInput{Requested: cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceDefault)},
 		}, reconciledManagerConfig{})
@@ -120,7 +122,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 
 		_, rej = planRuntimeDefinition(runtimeDefinitionInput{
 			OS:                 corev1.Linux,
-			RuntimeClassName:   ptr.To("custom-block-only"),
+			EvalContext:        managerconfig.EvalContext{RuntimeClass: blockOnlyClass},
 			HomeVolume:         homeVolumeInput{Requested: cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceExplicit)},
 			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{blockOnlyDef},
 		}, reconciledManagerConfig{})
@@ -142,17 +144,16 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		}
 
 		_, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:               corev1.Linux,
-			RuntimeClassName: ptr.To("gvisor"),
-			DockerEnabled:    true,
+			OS:            corev1.Linux,
+			EvalContext:   managerconfig.EvalContext{RuntimeClass: sandboxClass},
+			DockerEnabled: true,
 		}, cfg)
 		require.NotNil(t, rej)
 		assert.Equal(t, reasonIncompatibleRuntimeCapabilities, rej.Reason)
 
 		plan, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:               corev1.Linux,
-			RuntimeClassName: ptr.To("gvisor"),
-			HasGPU:           true,
+			OS:          corev1.Linux,
+			EvalContext: managerconfig.EvalContext{RuntimeClass: sandboxClass, HasGPU: true},
 		}, cfg)
 		require.Nil(t, rej)
 		assert.NotNil(t, plan.Definition.Capabilities.Resources.GPU.NVProxy)
@@ -170,9 +171,8 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		}
 
 		_, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:               corev1.Linux,
-			RuntimeClassName: ptr.To(testKataRuntimeClass),
-			HasGPU:           true,
+			OS:          corev1.Linux,
+			EvalContext: managerconfig.EvalContext{RuntimeClass: testKataRuntimeClass, HasGPU: true},
 		}, cfg)
 		require.NotNil(t, rej)
 		assert.Equal(t, reasonIncompatibleRuntimeCapabilities, rej.Reason)
@@ -249,8 +249,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 
 		withGPU, rej := planRuntimeDefinition(runtimeDefinitionInput{
 			OS:                 corev1.Linux,
-			RuntimeClassName:   ptr.To(testSysboxRuntimeClass),
-			HasGPU:             true,
+			EvalContext:        managerconfig.EvalContext{RuntimeClass: testSysboxRuntimeClass, HasGPU: true},
 			RuntimeDefinitions: runtimeDefs,
 		}, reconciledManagerConfig{})
 		require.Nil(t, rej)
@@ -259,8 +258,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 
 		withoutGPU, rej := planRuntimeDefinition(runtimeDefinitionInput{
 			OS:                 corev1.Linux,
-			RuntimeClassName:   ptr.To(testSysboxRuntimeClass),
-			HasGPU:             false,
+			EvalContext:        managerconfig.EvalContext{RuntimeClass: testSysboxRuntimeClass},
 			RuntimeDefinitions: runtimeDefs,
 		}, reconciledManagerConfig{})
 		require.Nil(t, rej)
@@ -286,7 +284,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 
 		plan, rej := planRuntimeDefinition(runtimeDefinitionInput{
 			OS:                 corev1.Linux,
-			RuntimeClassName:   new(testSysboxRuntimeClass),
+			EvalContext:        managerconfig.EvalContext{RuntimeClass: testSysboxRuntimeClass},
 			DockerEnabled:      true,
 			RuntimeDefinitions: defs,
 		}, reconciledManagerConfig{
@@ -306,7 +304,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 
 		_, rej := planRuntimeDefinition(runtimeDefinitionInput{
 			OS:               corev1.Linux,
-			RuntimeClassName: new(testKataRuntimeClass),
+			EvalContext:      managerconfig.EvalContext{RuntimeClass: testKataRuntimeClass},
 			DataPlaneEnabled: true,
 		}, reconciledManagerConfig{})
 		require.NotNil(t, rej)
@@ -345,9 +343,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			OS:           corev1.Windows,
 			NodeSelector: map[string]string{"node-pool": "win"},
 			Tolerations:  []corev1.Toleration{{Key: "os", Value: string(corev1.Windows), Operator: corev1.TolerationOpEqual}},
-		}, reconciledManagerConfig{
-			defaultRuntimeClassName: testSysboxRuntimeClass,
-		})
+		}, reconciledManagerConfig{})
 		require.Nil(t, rej)
 		require.NotNil(t, plan)
 		assert.Nil(t, plan.HostUsers)
@@ -1023,9 +1019,11 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 	}
 
 	r := new(WorkspaceWarmPoolReconciler)
+	r.Config = managerconfig.NewStaticStore(managerconfig.ManagerConfig{
+		Defaults: managerconfig.DefaultsConfig{Workspace: managerconfig.WorkspaceDefaults{RuntimeClassName: testKataRuntimeClass}},
+	})
 	cfg1 := r.resolveManagerConfig(t.Context(), pool)
-	cfg1.defaultRuntimeClassName = testKataRuntimeClass
-	plan1, rej := planWarmPoolRuntimeDefinition(pool, cfg1, nil)
+	plan1, rej := cfg1.planWarmPoolRuntimeDefinition(nil)
 	require.Nil(t, rej)
 
 	h1, err := warmPoolTemplateHash(pool, cfg1, plan1)
@@ -1033,18 +1031,20 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 
 	explicit := pool.DeepCopy()
 	explicit.Spec.Storage.VolumeMode = new(plan1.HomeVolume.Effective)
+	explicit.Spec.RuntimeClassName = new(plan1.RuntimeClassName)
 	explicitCfg := r.resolveManagerConfig(t.Context(), explicit)
-	explicitCfg.defaultRuntimeClassName = testKataRuntimeClass
-	explicitPlan, rej := planWarmPoolRuntimeDefinition(explicit, explicitCfg, nil)
+	explicitPlan, rej := explicitCfg.planWarmPoolRuntimeDefinition(nil)
 	require.Nil(t, rej)
 
 	explicitHash, err := warmPoolTemplateHash(explicit, explicitCfg, explicitPlan)
 	require.NoError(t, err)
 	assert.Equal(t, h1, explicitHash)
 
-	cfg2 := cfg1
-	cfg2.defaultRuntimeClassName = testSysboxRuntimeClass
-	plan2, rej := planWarmPoolRuntimeDefinition(pool, cfg2, nil)
+	r.Config = managerconfig.NewStaticStore(managerconfig.ManagerConfig{
+		Defaults: managerconfig.DefaultsConfig{Workspace: managerconfig.WorkspaceDefaults{RuntimeClassName: testSysboxRuntimeClass}},
+	})
+	cfg2 := r.resolveManagerConfig(t.Context(), pool)
+	plan2, rej := cfg2.planWarmPoolRuntimeDefinition(nil)
 	require.Nil(t, rej)
 
 	h2, err := warmPoolTemplateHash(pool, cfg2, plan2)
@@ -1052,7 +1052,7 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 
 	assert.NotEqual(t, h1, h2, "changing defaultRuntimeClassName must invalidate warm pool template hash")
 
-	plan3, rej := planWarmPoolRuntimeDefinition(pool, cfg2, []configsv1alpha1.RuntimeDefinition{
+	plan3, rej := cfg2.planWarmPoolRuntimeDefinition([]configsv1alpha1.RuntimeDefinition{
 		{
 			Name: "sysbox-lxcfs",
 			Spec: configsv1alpha1.RuntimeDefinitionSpec{

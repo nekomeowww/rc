@@ -160,7 +160,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(
 		return err
 	}
 
-	rtPlan, rej := planWarmPoolRuntimeDefinition(pool, cfg, runtimeDefs)
+	rtPlan, rej := cfg.planWarmPoolRuntimeDefinition(runtimeDefs)
 
 	var templateHash string
 	if rej == nil {
@@ -294,14 +294,14 @@ func (r *WorkspaceWarmPoolReconciler) warmPoolsForRuntimeDefinition(ctx context.
 func (r *WorkspaceWarmPoolReconciler) resolveManagerConfig(ctx context.Context, pool *workspacesv1alpha1.WorkspaceWarmPool) reconciledManagerConfig {
 	snap := r.Config.Current()
 	if snap == nil {
-		target := staticConfig(managerconfig.RuntimeConfig{
+		target := r.Docker.staticConfig(managerconfig.RuntimeConfig{
 			RunnerImage: r.RunnerImage,
 			RCKubeImage: r.RCKubeImage,
 			LXCFSDir:    r.LXCFSDir,
 		}).ForWarmPool(pool)
 
 		return reconciledManagerConfig{
-			ResolvedHomeConfig: target.ResolvedHomeConfig,
+			ResolvedHomeConfig: target,
 			podLevelResources:  r.PodLevelResources,
 			docker:             r.Docker,
 		}
@@ -310,23 +310,16 @@ func (r *WorkspaceWarmPoolReconciler) resolveManagerConfig(ctx context.Context, 
 	target := snap.Resolved().ForWarmPool(pool)
 	target.Rollouts.RecordMetrics(ctx, r.RolloutMetrics)
 
-	return reconcileHomeConfig(target.ResolvedHomeConfig, storagearchive.Config{})
+	return reconcileHomeConfig(target, storagearchive.Config{})
 }
 
-func planWarmPoolRuntimeDefinition(
-	pool *workspacesv1alpha1.WorkspaceWarmPool,
-	cfg reconciledManagerConfig,
+func (cfg reconciledManagerConfig) planWarmPoolRuntimeDefinition(
 	runtimeDefs []configsv1alpha1.RuntimeDefinition,
 ) (*plannedRuntimeDefinition, *planRejection) {
 	return planRuntimeDefinition(runtimeDefinitionInput{
 		OS:                 corev1.Linux,
-		Namespace:          pool.Namespace,
-		Name:               pool.Name,
-		UID:                string(pool.UID),
-		Labels:             pool.Labels,
-		Annotations:        pool.Annotations,
-		RuntimeClassName:   pool.Spec.RuntimeClassName,
-		DockerEnabled:      warmPoolDockerEnabled(pool, cfg.docker),
+		EvalContext:        cfg.RuntimeContext(),
+		DockerEnabled:      cfg.DockerEnabled().ToValue(),
 		HomeVolume:         homeVolumeInput{Requested: cfg.HomeVolumeMode()},
 		RuntimeDefinitions: runtimeDefs,
 	}, cfg)
@@ -345,7 +338,7 @@ func (r *WorkspaceWarmPoolReconciler) createWarmPod(
 		return fmt.Errorf("warm pool %s has no image configured", pool.Name)
 	}
 
-	dockerEnabled := warmPoolDockerEnabled(pool, cfg.docker)
+	dockerEnabled := cfg.DockerEnabled().ToValue()
 	if dockerEnabled && !cfg.docker.IsEnabled() && !rtPlan.allowsDockerWithoutFlag() {
 		return fmt.Errorf("warm pool %s requested docker but cluster docker is disabled", pool.Name)
 	}
@@ -545,7 +538,7 @@ func warmPoolTemplateHash(
 ) (string, error) {
 	image := cfg.RunnerImage().ToValue()
 
-	dockerEnabled := warmPoolDockerEnabled(pool, cfg.docker)
+	dockerEnabled := cfg.DockerEnabled().ToValue()
 
 	lxcfsDir := cfg.Effective.Runtime.LXCFSDir
 	if !rtPlan.UseLXCFS {
@@ -558,38 +551,34 @@ func warmPoolTemplateHash(
 	storage.StorageClassName = ""
 
 	payload := struct {
-		Image               string
-		Storage             workspacesv1alpha1.PersistentStorageSpec
-		HomeVolumeMode      corev1.PersistentVolumeMode
-		HomeStorageClass    string
-		Resources           corev1.ResourceRequirements
-		PodLevelResources   bool
-		LXCFSDir            string
-		EffectiveRC         string
-		RuntimeClassName    *string
-		DefaultRuntimeClass string
-		DockerEnabled       bool
-		DockerImage         string
-		DockerRC            string
-		DockerSC            string
-		DockerStorage       string
-		DockerBlock         bool
-		DockerLazy          bool
-		DockerMirror        string
-		RuntimeDefinition   runtimedef.Definition
+		Image             string
+		Storage           workspacesv1alpha1.PersistentStorageSpec
+		HomeVolumeMode    corev1.PersistentVolumeMode
+		HomeStorageClass  string
+		Resources         corev1.ResourceRequirements
+		PodLevelResources bool
+		LXCFSDir          string
+		EffectiveRC       string
+		DockerEnabled     bool
+		DockerImage       string
+		DockerRC          string
+		DockerSC          string
+		DockerStorage     string
+		DockerBlock       bool
+		DockerLazy        bool
+		DockerMirror      string
+		RuntimeDefinition runtimedef.Definition
 	}{
-		Image:               image,
-		Storage:             storage,
-		HomeVolumeMode:      rtPlan.HomeVolume.Effective,
-		HomeStorageClass:    cfg.HomeStorageClass().ToValue(),
-		Resources:           pool.Spec.Resources,
-		PodLevelResources:   cfg.podLevelResources,
-		LXCFSDir:            lxcfsDir,
-		EffectiveRC:         rtPlan.RuntimeClassName,
-		RuntimeClassName:    pool.Spec.RuntimeClassName,
-		DefaultRuntimeClass: cfg.defaultRuntimeClassName,
-		DockerEnabled:       dockerEnabled,
-		RuntimeDefinition:   rtPlan.Definition,
+		Image:             image,
+		Storage:           storage,
+		HomeVolumeMode:    rtPlan.HomeVolume.Effective,
+		HomeStorageClass:  cfg.HomeStorageClass().ToValue(),
+		Resources:         pool.Spec.Resources,
+		PodLevelResources: cfg.podLevelResources,
+		LXCFSDir:          lxcfsDir,
+		EffectiveRC:       rtPlan.RuntimeClassName,
+		DockerEnabled:     dockerEnabled,
+		RuntimeDefinition: rtPlan.Definition,
 	}
 
 	if dockerEnabled {
@@ -634,12 +623,4 @@ func randomSuffix(n int) string {
 	_, _ = rand.Read(buf)
 
 	return hex.EncodeToString(buf)[:n]
-}
-
-func warmPoolDockerEnabled(pool *workspacesv1alpha1.WorkspaceWarmPool, dockerCfg DockerConfig) bool {
-	if pool.Spec.Docker != nil {
-		return pool.Spec.Docker.Enabled
-	}
-
-	return dockerCfg.DefaultEnabled
 }

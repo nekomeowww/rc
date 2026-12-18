@@ -116,8 +116,9 @@ func TestEmptyStringDefaults(t *testing.T) {
 	t.Parallel()
 
 	cfg := ManagerConfig{}
-	assert.False(t, cfg.EvaluateString(RolloutFlagRunnerImage, "", EvalContext{}).IsSet())
-	assert.True(t, cfg.EvaluateString(RolloutFlagLXCFSDir, "", EvalContext{}).IsSet())
+	_, decisions := cfg.ResolveForWorkspace(EvalContext{})
+	assert.False(t, decisions.RunnerImage.IsSet())
+	assert.True(t, decisions.LXCFSDir.IsSet())
 
 	target := NewStaticStore(cfg).Current().Resolved().ForWorkspace(new(workspacesv1alpha1.Workspace))
 	assert.False(t, target.RuntimeClassName().IsSet())
@@ -163,5 +164,33 @@ func TestWorkspaceDefaultsCascade(t *testing.T) {
 	cfg := store.Current().Resolved()
 	assert.Equal(t, "example/rollout", cfg.ForWorkspace(ws).RunnerImage().ToValue())
 	ws.Spec.Image = "example/explicit"
-	assert.Equal(t, cfval.Explicit("example/explicit"), cfg.ForWorkspace(ws).RunnerImage())
+	image := cfg.ForWorkspace(ws).RunnerImage()
+	assert.Equal(t, "example/explicit", image.ToValue())
+	assert.Equal(t, []cfval.Source{cfval.SourceDefault, cfval.SourceRollout, cfval.SourceExplicit}, image.Sources())
+}
+
+// ROOT CAUSE:
+// Rollout matching inherited Linux placement defaults on Windows while
+// capability planning ignored them. Resolve placement once for both stages.
+func TestHomePlacement(t *testing.T) {
+	t.Parallel()
+
+	view := NewStaticStore(ManagerConfig{
+		Defaults: DefaultsConfig{Workspace: WorkspaceDefaults{
+			RuntimeClassName: "linux-default",
+			Docker:           &DockerDefaults{Enabled: new(true)},
+		}},
+		Docker: DockerConfig{RuntimeClass: "docker-default"},
+	}).Current().Resolved()
+	ws := new(workspacesv1alpha1.Workspace)
+	ws.Spec.OS = corev1.Windows
+	target := view.ForWorkspace(ws)
+	assert.False(t, target.RuntimeClassName().IsSet())
+	assert.False(t, target.DockerEnabled().ToValue())
+
+	ws.Spec.RuntimeClassName = new("windows-explicit")
+	assert.Equal(t, "windows-explicit", view.ForWorkspace(ws).RuntimeClassName().ToValue())
+	pool := view.ForWarmPool(new(workspacesv1alpha1.WorkspaceWarmPool))
+	assert.Equal(t, "docker-default", pool.RuntimeClassName().ToValue())
+	assert.True(t, pool.DockerEnabled().ToValue())
 }

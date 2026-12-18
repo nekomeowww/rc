@@ -152,8 +152,13 @@ func TestWarmPoolFallback(t *testing.T) {
 		},
 		{
 			name: "workspace requires a Docker sidecar",
-			change: func(_ *testing.T, f *warmClaimFixture) {
+			change: func(t *testing.T, f *warmClaimFixture) {
+				t.Helper()
+
 				f.ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true}
+				r := f.reconciler(f.kube)
+				r.Docker.AllowUnsafeDefaultRuntime = true
+				f.resolved = plannedWarmWorkspace(t, f.ws, f.resolved.runtime, f.resolved.image, r.staticManagerConfig(f.ws))
 			},
 		},
 		{
@@ -649,7 +654,7 @@ func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platfo
 	}
 
 	res.homeVolume.Requested = cfg.HomeVolumeMode()
-	plan, rejection := planRuntimeDefinition(workspaceRuntimeDefinitionInput(ws, res, cfg.docker, nil), cfg)
+	plan, rejection := cfg.planWorkspaceRuntimeDefinition(ws, res, nil)
 	require.Nil(t, rejection)
 
 	res.runtimeDef = *plan

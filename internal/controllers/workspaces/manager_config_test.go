@@ -353,7 +353,7 @@ rollouts:
 		}
 
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
-		assert.Equal(t, "kata-prod", cfg.defaultRuntimeClassName)
+		assert.Equal(t, "kata-prod", cfg.RuntimeClassName().ToValue())
 		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
 		assert.Equal(t, "kata-block=Block", cfg.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
 	})

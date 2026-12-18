@@ -208,7 +208,7 @@ func TestGPUDRAConfigValidateAndClone(t *testing.T) {
 		}
 		assert.Empty(t, cfg.validate(gpuPath))
 
-		cloned := cfg.clone()
+		cloned := Merge(ManagerConfig{GPU: *cfg}, ManagerConfig{}).GPU
 		require.NotNil(t, cloned.DRA)
 		assert.NotSame(t, cfg.DRA, cloned.DRA)
 		assert.Equal(t, cfg.DRA.DeviceClassName, cloned.DRA.DeviceClassName)
@@ -269,7 +269,7 @@ func TestGPUDRAConfigValidateAndClone(t *testing.T) {
 				Resource: DefaultGPUResource,
 			},
 		}
-		clonedGPU := base.GPU.clone()
+		clonedGPU := Merge(base, ManagerConfig{}).GPU
 		assert.Nil(t, clonedGPU.DRA)
 		assert.Equal(t, base.GPU, clonedGPU)
 

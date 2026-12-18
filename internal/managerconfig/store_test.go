@@ -827,3 +827,32 @@ func TestStoreNeedyReload(t *testing.T) {
 	assert.Equal(t, before.Config.Needy, store.Current().Config.Needy)
 	assert.Equal(t, "registry.example.com/rc-kube:2", store.Current().Config.Runtime.RCKubeImage)
 }
+
+func TestManagerSources(t *testing.T) {
+	t.Parallel()
+
+	flags := ManagerConfig{Runtime: RuntimeConfig{PodLevelResources: new(false)}}
+	env := ManagerConfig{StorageArchive: StorageArchiveConfig{DisableTLS: new(false)}}
+	store, err := NewStore(flags, []byte(`
+runtime:
+  runnerImage: example/runner
+  podLevelResources: true
+storageArchive:
+  disableTLS: true
+`), "1", WithEnvironment(env))
+	require.NoError(t, err)
+
+	first := store.Current()
+	check := assert.New(t)
+	check.Equal(new(false), first.Config.Runtime.PodLevelResources)
+	check.Equal(new(false), first.Config.StorageArchive.DisableTLS)
+	check.Equal([]Origin{Builtin, Document}, first.Sources("runtime.runnerImage"))
+	check.Equal([]Origin{Document, Explicit}, first.Sources("runtime.podLevelResources"))
+	check.Equal([]Origin{Builtin, Document, Environment}, first.Sources("storageArchive.disableTLS"))
+
+	next, err := store.ReloadFromYAML(nil, "2")
+	require.NoError(t, err)
+	check.Equal([]Origin{Builtin}, next.Sources("runtime.runnerImage"))
+	check.Equal([]Origin{Explicit}, next.Sources("runtime.podLevelResources"))
+	check.Equal([]Origin{Builtin, Document}, first.Sources("runtime.runnerImage"))
+}

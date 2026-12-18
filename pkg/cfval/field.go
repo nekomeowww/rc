@@ -18,8 +18,9 @@ limitations under the License.
 package cfval
 
 import (
+	"slices"
+
 	"github.com/nekomeowww/xo"
-	"github.com/samber/lo"
 )
 
 // Source identifies where a setting came from. Numeric order has no precedence.
@@ -41,8 +42,8 @@ const DefaultRule = "default"
 // Field holds a configuration value and its source. The zero value is unset.
 // Reference-bearing payloads are borrowed and must be treated as immutable.
 type Field[T any] struct {
-	value  T
-	source Source
+	Resolution[Source, T]
+
 	rule   string
 	bucket int
 }
@@ -86,7 +87,12 @@ func Of[T any](value T, source Source) Field[T] {
 		return Field[T]{}
 	}
 
-	return Field[T]{value: value, source: source}
+	selected := Resolution[Source, T]{
+		Patch:   Set(value),
+		source:  source,
+		sources: []Source{source},
+	}
+	return Field[T]{Resolution: selected}
 }
 
 // FromPtr preserves the distinction between nil and a pointer to a zero value.
@@ -100,28 +106,11 @@ func FromPtr[T any](value *T, source Source) Field[T] {
 
 // FromRollout records a named match. An empty rule denotes a configured fallback.
 func FromRollout[T any](value T, matchedRule string, bucket int) Field[T] {
-	return Field[T]{
-		value:  value,
-		source: SourceRollout,
-		rule:   matchedRule,
-		bucket: bucket,
-	}
+	field := Of(value, SourceRollout)
+	field.rule = matchedRule
+	field.bucket = bucket
+	return field
 }
-
-// ToValue returns the selected value or the zero value of T when unset.
-func (f Field[T]) ToValue() T { return f.value }
-
-// ToPtr returns a pointer to a shallow copy, or nil when unset.
-func (f Field[T]) ToPtr() *T {
-	if !f.IsSet() {
-		return nil
-	}
-
-	return new(f.value)
-}
-
-// Source returns the origin of the selected value.
-func (f Field[T]) Source() Source { return f.source }
 
 // MatchedRule returns the rollout attribution used in metrics.
 func (f Field[T]) MatchedRule() string {
@@ -141,9 +130,6 @@ func (f Field[T]) Bucket() int {
 	return f.bucket
 }
 
-// IsSet reports whether a candidate was selected.
-func (f Field[T]) IsSet() bool { return f.source != SourceUnset }
-
 // IsExplicit reports whether the target explicitly requested the value.
 func (f Field[T]) IsExplicit() bool { return f.source == SourceExplicit }
 
@@ -155,24 +141,21 @@ func (f Field[T]) IsDefault() bool {
 
 // Or keeps the receiver when set and otherwise returns other.
 func (f Field[T]) Or(other Field[T]) Field[T] {
-	if f.IsSet() {
-		return f
+	if !f.IsSet() && !f.IsClear() {
+		return other
 	}
-
-	return other
+	if len(other.sources) > 0 {
+		f.sources = slices.Concat(other.sources, f.sources)
+	}
+	return f
 }
 
 // Map converts a set value once and carries its attribution through unchanged.
 func (f Field[T]) Map[U any](fn func(T) U) Field[U] {
-	if !f.IsSet() {
-		return Field[U]{}
-	}
-
 	return Field[U]{
-		value:  fn(f.value),
-		source: f.source,
-		rule:   f.rule,
-		bucket: f.bucket,
+		Resolution: f.Resolution.Map(fn),
+		rule:       f.rule,
+		bucket:     f.bucket,
 	}
 }
 
@@ -185,5 +168,9 @@ func As[To, From ~string](v From) To { return To(v) }
 
 // Coalesce selects the first set candidate in caller order.
 func Coalesce[T any](candidates ...Field[T]) Field[T] {
-	return lo.FindOrElse(candidates, Field[T]{}, Field[T].IsSet)
+	var selected Field[T]
+	for _, candidate := range candidates {
+		selected = selected.Or(candidate)
+	}
+	return selected
 }

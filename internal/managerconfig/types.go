@@ -286,15 +286,6 @@ func (c GPUConfig) validate(fldPath *field.Path) field.ErrorList {
 	return errs
 }
 
-func (c GPUConfig) clone() GPUConfig {
-	out := c
-	if c.DRA != nil {
-		out.DRA = new(*c.DRA)
-	}
-
-	return out
-}
-
 // DataPlaneConfig configures in-Pod mTLS Data Plane identity delivery.
 type DataPlaneConfig struct {
 	GatewaySPIFFEID      string `json:"gatewaySPIFFEID,omitempty"` //nolint:tagliatelle // SPIFFE ID acronym casing

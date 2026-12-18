@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -104,6 +105,11 @@ func (r *DeviceWarmPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&corev1.Secret{}).
 		Owns(&resourcev1.ResourceClaimTemplate{}).
+		Watches(
+			&configsv1alpha1.RuntimeDefinition{},
+			runtimeDefinitionWatch[*devicesv1alpha1.DeviceWarmPoolList](mgr.GetClient()),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
+		).
 		Watches(
 			&devicesv1alpha1.DeviceDefinition{},
 			handler.EnqueueRequestsFromMapFunc(
@@ -185,17 +191,18 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 		return fmt.Errorf("get DeviceDefinition %s: %w", pool.Spec.DefinitionRef.Name, err)
 	}
 
-	ownerRef := metav1.NewControllerRef(pool, devicesv1alpha1.SchemeGroupVersion.WithKind("DeviceWarmPool"))
+	runtimeDefs, err := scope.Kube().ListCachedMany[*configsv1alpha1.RuntimeDefinitionList](ctx)
+	if err != nil {
+		return err
+	}
 
 	plan, err := planDeviceRuntime(planInput{
-		Definition:        def,
-		Manager:           r.Config.Current(),
-		StaticRCKubeImage: r.RCKubeImage,
-		OwnerNamespace:    pool.Namespace,
-		OwnerRef:          ownerRef,
-		OwnerLabels: map[string]string{
-			labelWarmPoolName: pool.Name,
-		},
+		Definition:         def,
+		Manager:            r.Config.Current(),
+		StaticRCKubeImage:  r.RCKubeImage,
+		RuntimeDefinitions: runtimeDefs.Items,
+		Target:             pool.ObjectMeta,
+		Pool:               true,
 		Spec: devicesv1alpha1.DeviceSpec{
 			Image:              pool.Spec.Image,
 			RuntimeClassName:   pool.Spec.RuntimeClassName,

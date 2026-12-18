@@ -130,3 +130,20 @@ func TestBy(t *testing.T) {
 	assert.Equal(t, fallback, fallback.When(true))
 	assert.False(t, fallback.When(false).IsSet())
 }
+
+func TestFieldSources(t *testing.T) {
+	t.Parallel()
+
+	base := cfval.Default(1).Or(cfval.Of(2, cfval.SourceBuiltin))
+	result := cfval.Coalesce(cfval.Explicit(0), cfval.Field[int]{}, cfval.FromRollout(1, "canary", 0), base).Map(cfval.ToString)
+	want := []cfval.Source{
+		cfval.SourceBuiltin,
+		cfval.SourceDefault,
+		cfval.SourceRollout,
+		cfval.SourceExplicit,
+	}
+	assert.Equal(t, want, result.Sources())
+	assert.Equal(t, "0", result.ToValue())
+	assert.Equal(t, want[:2], base.Sources())
+	assert.Empty(t, cfval.Field[int]{}.Sources())
+}

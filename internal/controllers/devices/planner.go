@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/samber/lo"
 
@@ -29,8 +30,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"k8s.io/utils/ptr"
 
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
@@ -41,9 +42,6 @@ import (
 )
 
 const (
-	// DefaultStorageSize is the writable capacity when both the definition and device omit it.
-	DefaultStorageSize = "10Gi"
-
 	reasonDefinitionNotFound    = "DefinitionNotFound"
 	reasonDriverMismatch        = "DriverMismatch"
 	reasonInvalidDriverConfig   = "InvalidDriverConfig"
@@ -53,16 +51,18 @@ const (
 // deviceRuntimePlan is the resolved, immutable runtime specification for either
 // a Device or a DeviceWarmPool replica.
 type deviceRuntimePlan struct {
-	DefinitionName     string
-	Driver             devicedef.DriverConfig
-	Model              string
-	Foldable           bool
-	Image              string
-	RCKubeImage        string
-	RuntimeClassName   *string
-	RuntimeDef         runtimedef.Definition
-	DesiredGPUTemplate *resourcev1.ResourceClaimTemplate
-	PodPlan            resourceclaim.PodPlan
+	IdleTimeout      time.Duration `json:"-"`
+	DefinitionName   string
+	Driver           devicedef.DriverConfig
+	Model            string
+	Foldable         bool
+	Image            string
+	RCKubeImage      string
+	RuntimeClassName *string
+	RuntimeDef       runtimedef.Definition
+	// Template names and ownership differ for otherwise compatible pool and Device Pods.
+	DesiredGPUTemplate *resourcev1.ResourceClaimTemplate `json:"-"`
+	PodPlan            resourceclaim.PodPlan             `json:"-"`
 
 	StorageSize      resource.Quantity
 	StorageClassName *string
@@ -75,19 +75,19 @@ type deviceRuntimePlan struct {
 	Sidecars         []corev1.Container
 	ServiceAccount   string
 	ImagePullSecrets []corev1.LocalObjectReference
-	PoolKeyDigest    string
+	PoolKeyDigest    string `json:"-"`
 }
 
 // DeviceWarmPools supply the subset of DeviceSpec they support.
 type planInput struct {
-	Definition        *devicesv1alpha1.DeviceDefinition
-	Spec              devicesv1alpha1.DeviceSpec
-	Manager           *managerconfig.Snapshot
-	StaticRCKubeImage string
-	HasExistingPVC    bool
-	OwnerNamespace    string
-	OwnerRef          *metav1.OwnerReference
-	OwnerLabels       map[string]string
+	Definition         *devicesv1alpha1.DeviceDefinition
+	Spec               devicesv1alpha1.DeviceSpec
+	Manager            *managerconfig.Snapshot
+	StaticRCKubeImage  string
+	HasExistingPVC     bool
+	Target             metav1.ObjectMeta
+	RuntimeDefinitions []configsv1alpha1.RuntimeDefinition
+	Pool               bool
 }
 
 func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
@@ -111,15 +111,30 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 	}
 
 	defaults := def.Spec.Defaults
-	runtimeClassName := cmp.Or(spec.RuntimeClassName, defaults.RuntimeClassName)
-	// Devices use the selected class preset. Workspace-specific rollouts do not apply.
-	resolvedDef := runtimedef.ResolveDefault(ptr.Deref(runtimeClassName, ""))
-	storage := ptr.Deref(spec.Storage, devicesv1alpha1.DeviceStorageSpec{})
-	volumeMode := cmp.Or(storage.VolumeMode, defaults.VolumeMode)
+	cfg := resolveDefaults(&defaults, spec)
+	gpu := cfg.gpu.ToPtr()
+	claims := defaults.ResourceClaims
+	if spec.ResourceClaims != nil {
+		claims = spec.ResourceClaims
+	}
+
+	// Match the selected class and resource metadata, never the generated Pod's labels.
+	resolvedDef := managerconfig.ResolveRuntimeDefinition(managerconfig.EvalContext{
+		Namespace:         in.Target.Namespace,
+		Name:              in.Target.Name,
+		UID:               string(in.Target.UID),
+		RuntimeClass:      cfg.runtimeClass.ToValue(),
+		Labels:            in.Target.Labels,
+		Annotations:       in.Target.Annotations,
+		HasGPU:            gpu != nil && gpu.Count > 0,
+		HasResourceClaims: len(claims) > 0,
+	}, in.RuntimeDefinitions)
+
+	volumeMode := cfg.mode.ToPtr()
 
 	// Do not reject an already-provisioned PVC solely because DeviceDefinition
 	// defaults drifted; PVC VolumeMode is immutable after creation.
-	if volumeMode != nil && (!in.HasExistingPVC || storage.VolumeMode != nil) &&
+	if volumeMode != nil && (!in.HasExistingPVC || cfg.mode.Source() == requested) &&
 		!resolvedDef.SupportsVolumeMode(*volumeMode) {
 		return nil, reconcilex.PermanentRejection(
 			reasonUnsupportedVolumeMode,
@@ -134,8 +149,7 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 		}
 	}
 
-	gpu := cmp.Or(spec.GPU, defaults.GPU)
-	podPlan, desiredGPUTemplate, err := in.planResources(gpu)
+	podPlan, desiredGPUTemplate, err := in.planResources(gpu, claims)
 	if err != nil {
 		return nil, err
 	}
@@ -152,12 +166,13 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 		Foldable:           def.Spec.FormFactor.Foldable,
 		Image:              cmp.Or(spec.Image, def.Spec.Image),
 		RCKubeImage:        rcKubeImage,
-		RuntimeClassName:   runtimeClassName,
+		RuntimeClassName:   cfg.runtimeClass.ToPtr(),
+		IdleTimeout:        cfg.idleTimeout.ToValue().Duration,
 		RuntimeDef:         resolvedDef,
 		DesiredGPUTemplate: desiredGPUTemplate,
 		PodPlan:            podPlan,
-		StorageSize:        cmp.Or(storage.Size, defaults.StorageSize, new(resource.MustParse(DefaultStorageSize))).DeepCopy(),
-		StorageClassName:   cmp.Or(storage.StorageClassName, defaults.StorageClassName),
+		StorageSize:        cfg.size.ToValue().DeepCopy(),
+		StorageClassName:   cfg.class.ToPtr(),
 		VolumeMode:         volumeMode,
 		Assets:             def.Spec.Assets,
 		Endpoints:          endpoints,
@@ -167,33 +182,25 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 		ServiceAccount:     spec.ServiceAccountName,
 		ImagePullSecrets:   mergeImagePullSecrets(defaults.ImagePullSecrets, spec.ImagePullSecrets),
 	}
-	plan.PoolKeyDigest, err = plan.computePoolKeyDigest(gpu)
+	// Fingerprint effective inputs once, excluding object identity and provenance.
+	// Keys predating RuntimeDefinition support must miss to prevent stale adoption.
+	plan.PoolKeyDigest, err = digest.SHA256JSONHex(struct {
+		*deviceRuntimePlan
+
+		GPU       *devicesv1alpha1.DeviceGPU
+		Resources corev1.ResourceRequirements
+		Claims    []corev1.PodResourceClaim
+	}{
+		deviceRuntimePlan: plan,
+		GPU:               gpu,
+		Resources:         podPlan.Resources,
+		Claims:            claims,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("compute pool key digest: %w", err)
 	}
 
 	return plan, nil
-}
-
-// Keep the serialized key stable across upgrades so existing warm Pods still match.
-type poolKeyPayload struct {
-	DefinitionName   string                     `json:"definitionName"`
-	Image            string                     `json:"image"`
-	RuntimeClassName string                     `json:"runtimeClassName,omitempty"`
-	Driver           devicedef.DriverConfig     `json:"driver"`
-	GPU              *devicesv1alpha1.DeviceGPU `json:"gpu,omitempty"`
-	StorageClassName string                     `json:"storageClassName,omitempty"`
-}
-
-func (p *deviceRuntimePlan) computePoolKeyDigest(gpu *devicesv1alpha1.DeviceGPU) (string, error) {
-	return digest.SHA256JSONHex(poolKeyPayload{
-		DefinitionName:   p.DefinitionName,
-		Image:            p.Image,
-		RuntimeClassName: ptr.Deref(p.RuntimeClassName, ""),
-		Driver:           p.Driver,
-		GPU:              gpu,
-		StorageClassName: ptr.Deref(p.StorageClassName, ""),
-	})
 }
 
 func resolveDriver(base devicedef.DriverConfig, override *devicedef.DriverConfig) (devicedef.DriverConfig, error) {

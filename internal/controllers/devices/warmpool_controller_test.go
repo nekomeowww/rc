@@ -30,10 +30,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 func TestDeviceWarmPoolReconciler(t *testing.T) {
@@ -58,7 +60,18 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 			},
 		}
 
-		fakeClient := k8stest.NewFakeClient(t, def, pool)
+		def.Spec.Defaults.RuntimeClassName = new("simulator")
+		runtimeDef := &configsv1alpha1.RuntimeDefinition{
+			Name: "placement",
+			Spec: configsv1alpha1.RuntimeDefinitionSpec{
+				Match: configsv1alpha1.RuntimeDefinitionMatch{
+					RuntimeClasses: []string{"simulator"},
+					Namespaces:     []string{testNamespace},
+				},
+				Pod: &runtimedef.PodRequirements{NodeSelector: map[string]string{"hardware": "sim"}},
+			},
+		}
+		fakeClient := k8stest.NewFakeClient(t, def, pool, runtimeDef)
 		poolReconciler := &DeviceWarmPoolReconciler{
 			Client:    fakeClient,
 			APIReader: fakeClient,
@@ -81,6 +94,7 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 
 		// Mark first warm Pod Ready so a Device can claim it.
 		warmPod := &podList.Items[0]
+		assert.Equal(t, "sim", warmPod.Spec.NodeSelector["hardware"])
 		warmPVCName := warmPodPVCName(warmPod)
 		warmPod.Status.Phase = corev1.PodRunning
 		warmPod.Status.PodIP = "10.0.0.99"

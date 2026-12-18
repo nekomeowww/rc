@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
@@ -37,17 +38,14 @@ const (
 	deviceGPUClaimName   = "rc-gpu"
 )
 
-func (in planInput) planResources(gpu *devicesv1alpha1.DeviceGPU) (resourceclaim.PodPlan, *resourcev1.ResourceClaimTemplate, error) {
+func (in planInput) planResources(gpu *devicesv1alpha1.DeviceGPU, claims []corev1.PodResourceClaim) (resourceclaim.PodPlan, *resourcev1.ResourceClaimTemplate, error) {
 	defaults := in.Definition.Spec.Defaults
 	input := resourceclaim.PodPlanInput{
 		BaseResources: defaults.Resources,
-		UserClaims:    defaults.ResourceClaims,
+		UserClaims:    claims,
 	}
 	if len(in.Spec.Resources.Requests) > 0 || len(in.Spec.Resources.Limits) > 0 {
 		input.BaseResources = in.Spec.Resources
-	}
-	if len(in.Spec.ResourceClaims) > 0 {
-		input.UserClaims = in.Spec.ResourceClaims
 	}
 
 	var tmpl *resourcev1.ResourceClaimTemplate
@@ -88,14 +86,19 @@ func (in planInput) buildGPUTemplate(gpu *devicesv1alpha1.DeviceGPU, defaults ma
 		)
 	}
 
-	if in.OwnerRef == nil || in.OwnerNamespace == "" || in.OwnerRef.Name == "" {
+	if in.Target.Namespace == "" || in.Target.Name == "" {
 		return nil, nil
 	}
 
+	kind, label := "Device", labelDeviceName
+	if in.Pool {
+		kind, label = "DeviceWarmPool", labelWarmPoolName
+	}
+
 	tmpl, err := resourceclaim.BuildGPUTemplate(resourceclaim.GPUTemplateSpec{
-		Namespace: in.OwnerNamespace,
-		OwnerName: in.OwnerRef.Name,
-		OwnerRef:  *in.OwnerRef,
+		Namespace: in.Target.Namespace,
+		OwnerName: in.Target.Name,
+		OwnerRef:  *metav1.NewControllerRef(&in.Target, devicesv1alpha1.SchemeGroupVersion.WithKind(kind)),
 		Request: resourceclaim.GPURequest{
 			DeviceClassName:   deviceClass,
 			Count:             int64(gpu.Count),
@@ -104,7 +107,7 @@ func (in planInput) buildGPUTemplate(gpu *devicesv1alpha1.DeviceGPU, defaults ma
 			Cores:             int64(gpu.Cores),
 			CoresCapacityKey:  defaults.CoresCapacityKey,
 		},
-		Labels: in.OwnerLabels,
+		Labels: map[string]string{label: in.Target.Name},
 	})
 	if err != nil {
 		return nil, reconcilex.PermanentRejection(reasonDRAPlanInvalid, err.Error())

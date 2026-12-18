@@ -18,9 +18,9 @@ package managerconfig
 
 import (
 	"cmp"
-	"slices"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -32,22 +32,14 @@ func ResolveRuntimeDefinition(
 	evalCtx EvalContext,
 	defs []configsv1alpha1.RuntimeDefinition,
 ) runtimedef.Definition {
-	resolved := runtimedef.ResolveDefault(evalCtx.RuntimeClass)
-	if len(defs) == 0 {
-		return resolved
+	type origin struct {
+		priority int32
+		name     string
 	}
 
-	ordered := slices.Clone(defs)
-	slices.SortFunc(ordered, func(a, b configsv1alpha1.RuntimeDefinition) int {
-		if c := cmp.Compare(a.Spec.Priority, b.Spec.Priority); c != 0 {
-			return c
-		}
-
-		return cmp.Compare(a.Name, b.Name)
-	})
-
-	for i := range ordered {
-		item := &ordered[i]
+	var matches cfval.Layers[origin, *configsv1alpha1.RuntimeDefinition]
+	for i := range defs {
+		item := &defs[i]
 		matcher := RuleMatcher{
 			Name:                item.Name,
 			MatchNamespaces:     item.Spec.Match.Namespaces,
@@ -61,7 +53,19 @@ func ResolveRuntimeDefinition(
 			continue
 		}
 
-		resolved = resolved.ApplyOverride(item.Spec.ToDefinition())
+		matches = append(matches, cfval.Layer[origin, *configsv1alpha1.RuntimeDefinition]{
+			Source: origin{priority: item.Spec.Priority, name: item.Name},
+			Data:   item,
+		})
+	}
+
+	ordered := matches.Ordered(func(a, b origin) int {
+		return cmp.Or(cmp.Compare(a.priority, b.priority), cmp.Compare(a.name, b.name))
+	})
+
+	resolved := runtimedef.ResolveDefault(evalCtx.RuntimeClass)
+	for _, layer := range ordered {
+		resolved = resolved.ApplyOverride(layer.Data.Spec.ToDefinition())
 	}
 
 	return resolved

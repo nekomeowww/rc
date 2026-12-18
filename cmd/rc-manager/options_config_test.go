@@ -39,7 +39,7 @@ func TestBuildExplicitOverlayOnlyOverridesPassedFlags(t *testing.T) {
 	err := fs.Parse([]string{"--rc-kube-image=registry.example.com/rc/rc-kube:explicit"})
 	require.NoError(t, err)
 
-	overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
+	overlay, err := BuildExplicitOverlay(fs, opts)
 	require.NoError(t, err)
 
 	assert.Equal(t, "registry.example.com/rc/rc-kube:explicit", overlay.Runtime.RCKubeImage)
@@ -65,7 +65,7 @@ func TestNeedyOverlay(t *testing.T) {
 	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	opts.AddFlags(fs)
 	require.NoError(t, fs.Parse([]string{"--needy-daemon-kvm=true", "--needy-kvm-group=104", "--needy-image=registry.example.com/needy:explicit", "--needy-controller-namespace=manager-system"}))
-	overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
+	overlay, err := BuildExplicitOverlay(fs, opts)
 	require.NoError(t, err, "a KVM resource may come from the ConfigMap")
 	store, err := managerconfig.NewStore(overlay, []byte("needy:\n  image: registry.example.com/needy:configmap\n  kvmResource: example.com/kvm\n"), "1")
 	require.NoError(t, err)
@@ -101,7 +101,7 @@ func TestNeedyControllerNamespacePrecedence(t *testing.T) {
 		opts.AddFlags(fs)
 		require.NoError(t, fs.Parse(nil))
 
-		overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
+		overlay, err := BuildExplicitOverlay(fs, opts)
 		require.NoError(t, err)
 		assert.Empty(t, overlay.Needy.ControllerNamespace)
 
@@ -121,7 +121,7 @@ func TestNeedyControllerNamespacePrecedence(t *testing.T) {
 		opts.AddFlags(fs)
 		require.NoError(t, fs.Parse(nil))
 
-		overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
+		overlay, err := BuildExplicitOverlay(fs, opts)
 		require.NoError(t, err)
 
 		store, err := managerconfig.NewStore(overlay, nil, "rv-1")
@@ -136,7 +136,7 @@ func TestNeedyControllerNamespacePrecedence(t *testing.T) {
 		opts.AddFlags(fs)
 		require.NoError(t, fs.Parse([]string{"--needy-controller-namespace=flag-ns"}))
 
-		overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{})
+		overlay, err := BuildExplicitOverlay(fs, opts)
 		require.NoError(t, err)
 		assert.Equal(t, "flag-ns", overlay.Needy.ControllerNamespace)
 
@@ -153,13 +153,10 @@ func TestNeedyControllerNamespacePrecedence(t *testing.T) {
 func TestArchiveEnvOverlay(t *testing.T) {
 	t.Setenv("RC_ARCHIVE_S3_DISABLE_TLS", "false")
 
-	var opts Options
-
-	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
-	opts.AddFlags(fs)
-	overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{DisableTLS: false})
-	require.NoError(t, err)
-	store, err := managerconfig.NewStore(overlay, []byte("storageArchive:\n  disableTLS: true\n"), "1")
+	var env managerconfig.ManagerConfig
+	applyExplicitArchiveEnv(storagearchive.Config{DisableTLS: false}, &env.StorageArchive)
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte("storageArchive:\n  disableTLS: true\n"), "1", managerconfig.WithEnvironment(env))
 	require.NoError(t, err)
 	assert.Equal(t, new(false), store.Current().Config.StorageArchive.DisableTLS)
+	assert.Equal(t, []managerconfig.Origin{managerconfig.Builtin, managerconfig.Document, managerconfig.Environment}, store.Current().Sources("storageArchive.disableTLS"))
 }

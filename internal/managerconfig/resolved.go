@@ -17,7 +17,7 @@ limitations under the License.
 package managerconfig
 
 import (
-	"cmp"
+	"maps"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -39,17 +39,12 @@ func (s *Snapshot) Resolved() ResolvedConfig { return ResolvedConfig{snapshot: s
 type ResolvedHomeConfig struct {
 	Effective    ManagerConfig
 	Rollouts     ResolvedRollouts
+	context      EvalContext
 	storage      resolvedStorage
 	runtimeClass cfval.Field[string]
 	docker       cfval.Field[bool]
 	runner       cfval.Field[string]
 }
-
-// ResolvedWorkspaceConfig holds decisions for one Workspace.
-type ResolvedWorkspaceConfig struct{ *ResolvedHomeConfig }
-
-// ResolvedWarmPoolConfig holds decisions for one WorkspaceWarmPool.
-type ResolvedWarmPoolConfig struct{ *ResolvedHomeConfig }
 
 // HomeStorageClass returns the selected home storage class.
 func (c *ResolvedHomeConfig) HomeStorageClass() cfval.Field[string] { return c.storage.class }
@@ -57,6 +52,15 @@ func (c *ResolvedHomeConfig) HomeStorageClass() cfval.Field[string] { return c.s
 // HomeVolumeMode returns the requested mode before runtime capability checks.
 func (c *ResolvedHomeConfig) HomeVolumeMode() cfval.Field[corev1.PersistentVolumeMode] {
 	return c.storage.mode
+}
+
+// RuntimeContext returns the same placement and target facts used for rollout matching.
+func (c *ResolvedHomeConfig) RuntimeContext() EvalContext {
+	ctx := c.context
+	ctx.Labels = maps.Clone(ctx.Labels)
+	ctx.Annotations = maps.Clone(ctx.Annotations)
+
+	return ctx
 }
 
 // RuntimeClassName returns the class used for rollout targeting.
@@ -78,8 +82,8 @@ func targetContext(meta metav1.ObjectMeta) EvalContext {
 		Namespace:   meta.Namespace,
 		Name:        meta.Name,
 		UID:         string(meta.UID),
-		Labels:      meta.Labels,
-		Annotations: meta.Annotations,
+		Labels:      maps.Clone(meta.Labels),
+		Annotations: maps.Clone(meta.Annotations),
 	}
 }
 
@@ -93,31 +97,31 @@ type homeTarget struct {
 }
 
 // ForWorkspace resolves defaults and rollouts for a loaded Workspace.
-func (c ResolvedConfig) ForWorkspace(ws *workspacesv1alpha1.Workspace) ResolvedWorkspaceConfig {
+func (c ResolvedConfig) ForWorkspace(ws *workspacesv1alpha1.Workspace) *ResolvedHomeConfig {
 	ctx := targetContext(ws.ObjectMeta)
 	ctx.HasGPU = ws.Spec.GPU != nil && ws.Spec.GPU.Count > 0
 	ctx.HasResourceClaims = len(ws.Spec.ResourceClaims) > 0
 
-	return ResolvedWorkspaceConfig{c.resolveHome(homeTarget{
+	return c.resolveHome(homeTarget{
 		ctx:          ctx,
 		runtimeClass: ws.Spec.RuntimeClassName,
 		docker:       ws.Spec.Docker,
 		storage:      ws.Spec.Storage,
 		image:        ws.Spec.Image,
 		os:           ws.Spec.OS,
-	})}
+	})
 }
 
 // ForWarmPool resolves the same policies against the pool's own metadata.
-func (c ResolvedConfig) ForWarmPool(pool *workspacesv1alpha1.WorkspaceWarmPool) ResolvedWarmPoolConfig {
-	return ResolvedWarmPoolConfig{c.resolveHome(homeTarget{
+func (c ResolvedConfig) ForWarmPool(pool *workspacesv1alpha1.WorkspaceWarmPool) *ResolvedHomeConfig {
+	return c.resolveHome(homeTarget{
 		ctx:          targetContext(pool.ObjectMeta),
 		runtimeClass: pool.Spec.RuntimeClassName,
 		docker:       pool.Spec.Docker,
 		storage:      &pool.Spec.Storage,
 		image:        pool.Spec.Image,
 		os:           corev1.Linux,
-	})}
+	})
 }
 
 // ResolveRunnerImage selects an OS-specific default. A missing platform image must
@@ -148,21 +152,28 @@ func (c ResolvedConfig) ForEnvironment(env *workspacesv1alpha1.WorkspaceEnvironm
 }
 
 func (t homeTarget) placement(defaults WorkspaceDefaults, dockerClass string) (cfval.Field[string], cfval.Field[bool]) {
-	enabled := cfval.Of(DefaultDockerEnabled, cfval.SourceBuiltin)
-	if defaults.Docker != nil {
-		enabled = cfval.FromPtr(defaults.Docker.Enabled, cfval.SourceDefault).Or(enabled)
-	}
+	// Runtime and Docker defaults are Linux-specific. Other platforms can
+	// still request an explicit class or receive a Docker validation error.
+	linux := t.os == "" || t.os == corev1.Linux
+
+	var explicit cfval.Field[bool]
 	if t.docker != nil {
-		enabled = cfval.Explicit(t.docker.Enabled)
+		explicit = cfval.Explicit(t.docker.Enabled)
 	}
 
+	enabled := cfval.Coalesce(
+		explicit,
+		cfval.FromPtr(ptr.Deref(defaults.Docker, DockerDefaults{}).Enabled, cfval.SourceDefault).When(linux),
+		cfval.Of(DefaultDockerEnabled, cfval.SourceBuiltin),
+	)
 	requested := strings.TrimSpace(ptr.Deref(t.runtimeClass, ""))
+	dockerClass = strings.TrimSpace(dockerClass)
 	fallback := strings.TrimSpace(defaults.RuntimeClassName)
-	if enabled.ToValue() {
-		fallback = cmp.Or(strings.TrimSpace(dockerClass), fallback)
-	}
-
-	class := cfval.Explicit(requested).When(requested != "").Or(cfval.Default(fallback).When(fallback != ""))
+	class := cfval.Coalesce(
+		cfval.Explicit(requested).When(requested != ""),
+		cfval.Default(dockerClass).When(linux && enabled.ToValue() && dockerClass != ""),
+		cfval.Default(fallback).When(linux && fallback != ""),
+	)
 
 	return class, enabled
 }
@@ -181,6 +192,7 @@ func (c ResolvedConfig) resolveHome(target homeTarget) *ResolvedHomeConfig {
 
 	return &ResolvedHomeConfig{
 		Effective:    effective,
+		context:      target.ctx,
 		Rollouts:     rollouts,
 		runtimeClass: class,
 		docker:       docker,

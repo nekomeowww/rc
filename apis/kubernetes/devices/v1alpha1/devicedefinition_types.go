@@ -102,6 +102,11 @@ type DeviceRuntimeDefaults struct {
 	// +optional
 	Env []corev1.EnvVar `json:"env,omitempty"`
 
+	// ImagePullSecrets specifies default image pull secrets for the runtime image
+	// and OCI ImageVolume assets declared on this DeviceDefinition.
+	// +optional
+	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
+
 	// IdleTimeout specifies the default inactivity duration before automatic suspension.
 	// +optional
 	IdleTimeout *metav1.Duration `json:"idleTimeout,omitempty"`

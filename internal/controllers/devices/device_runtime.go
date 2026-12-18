@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -132,6 +133,13 @@ func (r *DeviceReconciler) ensureRuntime(
 	err = r.deleteTerminalColdPodIfPresent(ctx, scope)
 	if err != nil {
 		return err
+	}
+
+	if plan.DesiredGPUTemplate != nil {
+		err = ensureGPUTemplate(ctx, scope.Kube(), dev, plan.DesiredGPUTemplate)
+		if err != nil {
+			return err
+		}
 	}
 
 	pod, err := r.createColdPod(ctx, scope, pvcName, plan)
@@ -501,6 +509,42 @@ func (r *DeviceReconciler) ensurePVC(
 	plan *deviceRuntimePlan,
 ) error {
 	dev := scope.Object()
+	key := types.NamespacedName{
+		Namespace: dev.Namespace,
+		Name:      pvcName,
+	}
+
+	existing, err := scope.Kube().GetOne[*corev1.PersistentVolumeClaim](ctx, key)
+	if err == nil {
+		if !existing.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(existing, dev) {
+			msg := fmt.Sprintf("Waiting for previous state PVC %q to finish terminating", pvcName)
+			if existing.DeletionTimestamp.IsZero() {
+				msg = fmt.Sprintf("State PVC %q is controlled by another owner", pvcName)
+			}
+
+			conditions.Set(
+				&dev.Status.Conditions,
+				scope.Generation(),
+				devicesv1alpha1.DeviceConditionStorageReady,
+				metav1.ConditionFalse,
+				reasonStorageTerminating,
+				msg,
+			)
+			conditions.Set(
+				&dev.Status.Conditions,
+				scope.Generation(),
+				devicesv1alpha1.DeviceConditionReady,
+				metav1.ConditionFalse,
+				reasonStorageTerminating,
+				msg,
+			)
+
+			return reconcilex.RequeueAfter(suspendAwaitPoll)
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("check existing Device PVC %s: %w", pvcName, err)
+	}
+
 	desired := buildDevicePVC(dev.Namespace, pvcName, plan, map[string]string{
 		labelDeviceName:       dev.Name,
 		labelDeviceDefinition: plan.DefinitionName,
@@ -510,7 +554,7 @@ func (r *DeviceReconciler) ensurePVC(
 	pvc.Name = pvcName
 	pvc.Namespace = dev.Namespace
 
-	_, err := scope.EnsureOwnedOne(ctx, pvc, func(current *corev1.PersistentVolumeClaim) error {
+	_, err = scope.EnsureOwnedOne(ctx, pvc, func(current *corev1.PersistentVolumeClaim) error {
 		if current.Labels == nil {
 			current.Labels = make(map[string]string)
 		}
@@ -532,6 +576,42 @@ func (r *DeviceReconciler) ensurePVC(
 	return nil
 }
 
+func ensureGPUTemplate(
+	ctx context.Context,
+	kube *reconcilex.Kube,
+	owner metav1.Object,
+	desired *resourcev1.ResourceClaimTemplate,
+) error {
+	key := types.NamespacedName{
+		Namespace: desired.Namespace,
+		Name:      desired.Name,
+	}
+
+	existing, err := kube.GetOne[*resourcev1.ResourceClaimTemplate](ctx, key)
+	if err == nil {
+		if !existing.DeletionTimestamp.IsZero() {
+			return reconcilex.RequeueAfter(suspendAwaitPoll)
+		}
+
+		if !metav1.IsControlledBy(existing, owner) {
+			return fmt.Errorf("ResourceClaimTemplate %s is not controlled by %s", desired.Name, owner.GetName())
+		}
+
+		return nil
+	}
+
+	if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("get ResourceClaimTemplate %s: %w", desired.Name, err)
+	}
+
+	err = kube.Client().Create(ctx, desired.DeepCopy())
+	if err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("create ResourceClaimTemplate %s: %w", desired.Name, err)
+	}
+
+	return nil
+}
+
 func (r *DeviceReconciler) createColdPod(
 	ctx context.Context,
 	scope *reconcilex.Scope[*devicesv1alpha1.Device],
@@ -546,6 +626,7 @@ func (r *DeviceReconciler) createColdPod(
 		podName,
 		pvcName,
 		deviceInternalTokenSecretName(dev.Name),
+		deviceTokenSecretName(dev.Name),
 		plan,
 		map[string]string{
 			labelDeviceName:       dev.Name,

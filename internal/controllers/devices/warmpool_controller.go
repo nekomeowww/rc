@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -63,9 +64,11 @@ var warmPoolDefinitionRefIndex = reconcilex.FieldIndex[*devicesv1alpha1.DeviceWa
 type DeviceWarmPoolReconciler struct {
 	client.Client
 
-	APIReader client.Reader
-	Scheme    *runtime.Scheme
-	Recorder  events.EventRecorder
+	APIReader   client.Reader
+	Scheme      *runtime.Scheme
+	Recorder    events.EventRecorder
+	Config      *managerconfig.Store
+	RCKubeImage string
 
 	runnerOnce sync.Once
 	runner     *reconcilex.Runner[*devicesv1alpha1.DeviceWarmPool]
@@ -76,6 +79,7 @@ type DeviceWarmPoolReconciler struct {
 // +kubebuilder:rbac:groups=devices.rc.ayaka.io,resources=devicewarmpools/finalizers,verbs=update
 // +kubebuilder:rbac:groups=devices.rc.ayaka.io,resources=devicedefinitions,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods;persistentvolumeclaims;secrets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=resource.k8s.io,resources=resourceclaimtemplates,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile maintains spec.replicas unclaimed warm Pods matching the current
 // DeviceDefinition digest and rolls over stale or terminal standby Pods.
@@ -180,9 +184,32 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 		return fmt.Errorf("get DeviceDefinition %s: %w", pool.Spec.DefinitionRef.Name, err)
 	}
 
+	var gpuCfg *managerconfig.GPUConfig
+
+	rcKubeImage := r.RCKubeImage
+
+	if r.Config != nil {
+		if snap := r.Config.Current(); snap != nil {
+			gpuCfg = &snap.Config.GPU
+			if rcKubeImage == "" {
+				rcKubeImage = snap.Config.Runtime.RCKubeImage
+			}
+		}
+	}
+
+	ownerRef := metav1.NewControllerRef(pool, devicesv1alpha1.SchemeGroupVersion.WithKind("DeviceWarmPool"))
+
 	plan, err := planDeviceRuntime(planInput{
-		Definition:         def,
-		RuntimeDef:         runtimedef.ResolveDefault(ptr.Deref(pool.Spec.RuntimeClassName, ptr.Deref(def.Spec.Defaults.RuntimeClassName, ""))),
+		Definition:     def,
+		RuntimeDef:     runtimedef.ResolveDefault(ptr.Deref(pool.Spec.RuntimeClassName, ptr.Deref(def.Spec.Defaults.RuntimeClassName, ""))),
+		GPUConfig:      gpuCfg,
+		RCKubeImage:    rcKubeImage,
+		OwnerNamespace: pool.Namespace,
+		OwnerName:      pool.Name,
+		OwnerRef:       ownerRef,
+		OwnerLabels: map[string]string{
+			labelWarmPoolName: pool.Name,
+		},
 		Image:              pool.Spec.Image,
 		RuntimeClassName:   pool.Spec.RuntimeClassName,
 		DriverOverride:     pool.Spec.DriverOverride,
@@ -195,6 +222,13 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 	})
 	if err != nil {
 		return err
+	}
+
+	if plan.DesiredGPUTemplate != nil {
+		err = ensureGPUTemplate(ctx, kube, pool, plan.DesiredGPUTemplate)
+		if err != nil {
+			return err
+		}
 	}
 
 	pods, err := store.listAvailableIn(ctx, pool)
@@ -363,6 +397,7 @@ func (r *DeviceWarmPoolReconciler) createWarmReplica(
 		podName,
 		pvcName,
 		tokenSecretName,
+		"",
 		plan,
 		labels,
 		map[string]string{

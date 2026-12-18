@@ -24,11 +24,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/deviceclient"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -216,6 +219,7 @@ func TestBuildDevicePod(t *testing.T) {
 			"rc-device-test",
 			"rc-device-test-state",
 			"rc-device-test-internal-token",
+			"rc-device-test-token",
 			plan,
 			map[string]string{
 				labelDeviceName: "test",
@@ -230,8 +234,9 @@ func TestBuildDevicePod(t *testing.T) {
 		require.Len(t, pod.Spec.Containers, 2)
 		main := pod.Spec.Containers[0]
 		assert.Equal(t, deviceRuntimeContainerName, main.Name)
-		require.Len(t, main.Ports, 3)
+		require.Len(t, main.Ports, 4)
 		assert.Equal(t, int32(deviceclient.DefaultInternalLifecyclePort), main.Ports[0].ContainerPort)
+		assert.Equal(t, int32(deviceclient.DefaultHardwarePort), main.Ports[1].ContainerPort)
 		require.Len(t, main.EnvFrom, 1)
 		assert.Equal(t, "extra-env", main.EnvFrom[0].SecretRef.Name)
 		require.NotNil(t, main.SecurityContext)
@@ -240,5 +245,100 @@ func TestBuildDevicePod(t *testing.T) {
 		require.NotNil(t, pod.Spec.HostUsers)
 		assert.False(t, *pod.Spec.HostUsers)
 		assert.Equal(t, "devices", pod.Spec.NodeSelector["pool"])
+	})
+
+	// ROOT CAUSE:
+	//
+	// planDeviceRuntime previously stored spec.gpu without translating it into
+	// a DRA ResourceClaimTemplate, omitted rc-kube ImageVolume injection, and
+	// ignored DeviceDefinition.spec.defaults.imagePullSecrets.
+	//
+	// Verify all three are synthesized into the planned PodSpec.
+	t.Run("synthesizes DRA GPU template, injects rc-kube ImageVolume, and merges imagePullSecrets", func(t *testing.T) {
+		t.Parallel()
+
+		const (
+			sharedPullSecret = "shared-pull"
+			deviceOwnerName  = "ios-dev"
+		)
+
+		def := sampleDeviceDefinition()
+		def.Spec.FormFactor.Foldable = true
+		def.Spec.Defaults.GPU = &devicesv1alpha1.DeviceGPU{
+			Count:  1,
+			Memory: ptr.To(resource.MustParse("3Gi")),
+		}
+		def.Spec.Defaults.ImagePullSecrets = []corev1.LocalObjectReference{
+			{Name: "registry-default"},
+			{Name: sharedPullSecret},
+		}
+
+		plan, err := planDeviceRuntime(planInput{
+			Definition: def,
+			RuntimeDef: runtimedef.ResolveDefault(""),
+			GPUConfig: &managerconfig.GPUConfig{
+				Mode: managerconfig.GPUModeDRA,
+				DRA: &managerconfig.GPUDRAConfig{
+					DeviceClassName:   "gpu.example.com",
+					MemoryCapacityKey: "memory",
+					CoresCapacityKey:  "cores",
+				},
+			},
+			RCKubeImage:    "registry.example.com/rc/rc-kube:latest",
+			OwnerNamespace: testNamespace,
+			OwnerName:      deviceOwnerName,
+			OwnerRef: &metav1.OwnerReference{
+				APIVersion: devicesv1alpha1.SchemeGroupVersion.String(),
+				Kind:       "Device",
+				Name:       deviceOwnerName,
+				UID:        "12345",
+				Controller: ptr.To(true),
+			},
+			ImagePullSecrets: []corev1.LocalObjectReference{
+				{Name: sharedPullSecret},
+				{Name: "device-override"},
+			},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, plan.DesiredGPUTemplate)
+		assert.Equal(t, []corev1.LocalObjectReference{
+			{Name: "registry-default"},
+			{Name: sharedPullSecret},
+			{Name: "device-override"},
+		}, plan.ImagePullSecrets)
+
+		pod, err := buildDevicePod(
+			testNamespace,
+			"rc-device-ios-dev",
+			"rc-device-ios-dev-state",
+			"rc-device-ios-dev-internal-token",
+			"rc-device-ios-dev-token",
+			plan,
+			map[string]string{
+				labelDeviceName: deviceOwnerName,
+			},
+			nil,
+			false,
+		)
+		require.NoError(t, err)
+
+		require.Len(t, pod.Spec.ResourceClaims, 1)
+		assert.Equal(t, deviceGPUClaimName, pod.Spec.ResourceClaims[0].Name)
+		require.NotNil(t, pod.Spec.ResourceClaims[0].ResourceClaimTemplateName)
+		assert.Equal(t, plan.DesiredGPUTemplate.Name, *pod.Spec.ResourceClaims[0].ResourceClaimTemplateName)
+
+		main := pod.Spec.Containers[0]
+		assert.Contains(t, main.Command, rcKubeMountPath+"/rc-kube")
+		assert.Contains(t, main.Command, "serve-device")
+		assert.Contains(t, main.Command, "--foldable")
+
+		var hasRCKubeVol bool
+		for _, vol := range pod.Spec.Volumes {
+			if vol.Name == rcKubeVolumeName && vol.Image != nil && vol.Image.Reference == "registry.example.com/rc/rc-kube:latest" {
+				hasRCKubeVol = true
+			}
+		}
+
+		assert.True(t, hasRCKubeVol, "expected rc-kube-bin OCI ImageVolume to be attached")
 	})
 }

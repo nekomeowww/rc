@@ -40,6 +40,7 @@ import (
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
 	"github.com/nekomeowww/rc/internal/deviceclient"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -110,6 +111,8 @@ type DeviceReconciler struct {
 	Scheme          *runtime.Scheme
 	Recorder        events.EventRecorder
 	LifecycleClient LifecycleClient
+	Config          *managerconfig.Store
+	RCKubeImage     string
 	Clock           clock.PassiveClock
 
 	runnerOnce sync.Once
@@ -124,6 +127,7 @@ type DeviceReconciler struct {
 // +kubebuilder:rbac:groups=devices.rc.ayaka.io,resources=devicewarmpools,verbs=get;list;watch
 // +kubebuilder:rbac:groups=configs.rc.ayaka.io,resources=runtimedefinitions,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods;persistentvolumeclaims;services;secrets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=resource.k8s.io,resources=resourceclaimtemplates,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile drives a Device toward its desired state.
@@ -283,9 +287,32 @@ func (r *DeviceReconciler) stepPlanRuntime(
 	state := deviceStateFromContext(ctx)
 	def := state.definition
 
+	var gpuCfg *managerconfig.GPUConfig
+
+	rcKubeImage := r.RCKubeImage
+
+	if r.Config != nil {
+		if snap := r.Config.Current(); snap != nil {
+			gpuCfg = &snap.Config.GPU
+			if rcKubeImage == "" {
+				rcKubeImage = snap.Config.Runtime.RCKubeImage
+			}
+		}
+	}
+
+	ownerRef := metav1.NewControllerRef(dev, devicesv1alpha1.SchemeGroupVersion.WithKind("Device"))
+
 	plan, err := planDeviceRuntime(planInput{
-		Definition:         def,
-		RuntimeDef:         runtimedef.ResolveDefault(ptr.Deref(dev.Spec.RuntimeClassName, ptr.Deref(def.Spec.Defaults.RuntimeClassName, ""))),
+		Definition:     def,
+		RuntimeDef:     runtimedef.ResolveDefault(ptr.Deref(dev.Spec.RuntimeClassName, ptr.Deref(def.Spec.Defaults.RuntimeClassName, ""))),
+		GPUConfig:      gpuCfg,
+		RCKubeImage:    rcKubeImage,
+		OwnerNamespace: dev.Namespace,
+		OwnerName:      dev.Name,
+		OwnerRef:       ownerRef,
+		OwnerLabels: map[string]string{
+			labelDeviceName: dev.Name,
+		},
 		Image:              dev.Spec.Image,
 		RuntimeClassName:   dev.Spec.RuntimeClassName,
 		DriverOverride:     dev.Spec.DriverOverride,
@@ -446,9 +473,25 @@ func (r *DeviceReconciler) stepReconcileLifecycle(
 	if !conditions.IsPodReady(pod) {
 		dev.Status.Phase = devicesv1alpha1.DevicePhaseProvisioning
 		dev.Status.SuspendedAt = nil
-		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "PodNotReady", "Waiting for Device Pod to become Ready")
-		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "PodNotReady", "Waiting for Device Pod endpoints")
-		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "PodNotReady", "Waiting for Device Pod to become Ready")
+
+		reason := "PodNotReady"
+
+		message := "Waiting for Device Pod to become Ready"
+		for _, cond := range pod.Status.Conditions {
+			if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse && cond.Message != "" {
+				if cond.Reason != "" {
+					reason = cond.Reason
+				}
+
+				message = cond.Message
+
+				break
+			}
+		}
+
+		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, reason, message)
+		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, reason, "Waiting for Device Pod endpoints")
+		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, reason, message)
 
 		return reconcilex.Done()
 	}

@@ -139,6 +139,7 @@ func runListPossible(ctx context.Context, kube client.Client, outOpts output.Opt
 			string(def.Spec.Platform),
 			string(def.Spec.Driver.Kind()),
 			def.Spec.Model,
+			output.ValueOrDash(def.Spec.OS.Architecture),
 			osLabel,
 			output.ValueOrDash(strings.Join(epNames, ",")),
 			output.ValueOrDash(def.Spec.Image),
@@ -151,6 +152,7 @@ func runListPossible(ctx context.Context, kube client.Client, outOpts output.Opt
 			{Name: "PLATFORM"},
 			{Name: "DRIVER"},
 			{Name: "MODEL"},
+			{Name: "ARCH"},
 			{Name: "OS"},
 			{Name: "ENDPOINTS"},
 			{
@@ -294,7 +296,7 @@ func newGetCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 }
 
 func deviceDetailFields(dev *devicesv1alpha1.Device) []output.Field {
-	return []output.Field{
+	fields := []output.Field{
 		{
 			Name:  "Name",
 			Value: dev.Name,
@@ -336,6 +338,31 @@ func deviceDetailFields(dev *devicesv1alpha1.Device) []output.Field {
 			Value: output.ValueOrDash(formatEndpointStatusList(dev.Status.Endpoints)),
 		},
 	}
+
+	for _, cond := range dev.Status.Conditions {
+		if cond.Type == devicesv1alpha1.DeviceConditionReady {
+			val := string(cond.Status)
+			if cond.Reason != "" {
+				val += " (" + cond.Reason + ")"
+			}
+
+			fields = append(fields, output.Field{
+				Name:  "Ready",
+				Value: val,
+			})
+
+			if cond.Status != "True" && cond.Message != "" {
+				fields = append(fields, output.Field{
+					Name:  "Message",
+					Value: cond.Message,
+				})
+			}
+
+			break
+		}
+	}
+
+	return fields
 }
 
 func deviceWorkspaceNames(dev *devicesv1alpha1.Device) []string {

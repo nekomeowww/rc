@@ -60,6 +60,7 @@ func buildDevicePod(
 	name string,
 	pvcName string,
 	internalTokenSecretName string,
+	accessTokenSecretName string,
 	plan *deviceRuntimePlan,
 	labels map[string]string,
 	annotations map[string]string,
@@ -68,11 +69,25 @@ func buildDevicePod(
 	stateVol := podspec.PVC(stateVolumeName, pvcName)
 	internalTokenVol := podspec.Secret(internalTokenVolumeName, internalTokenSecretName, 0)
 
-	attachments := make([]podspec.Attachment, 0, 2+len(plan.Assets))
+	attachments := make([]podspec.Attachment, 0, 4+len(plan.Assets))
 	attachments = append(attachments,
 		stateVol.Mount(stateVolumeMountPath),
 		internalTokenVol.Mount(internalTokenMountPath, podspec.ReadOnly()),
 	)
+
+	if accessTokenSecretName != "" {
+		accessTokenVol := podspec.Secret(accessTokenVolumeName, accessTokenSecretName, 0)
+		attachments = append(attachments, accessTokenVol.Mount(accessTokenMountPath, podspec.ReadOnly()))
+	}
+
+	if plan.RCKubeImage != "" {
+		rcKubeVol := podspec.Image(rcKubeVolumeName, plan.RCKubeImage, corev1.PullIfNotPresent)
+		attachments = append(attachments, rcKubeVol.Mount(
+			rcKubeMountPath,
+			podspec.ReadOnly(),
+			podspec.SubPath(rcKubeBinSubPath),
+		))
+	}
 
 	for _, asset := range plan.Assets {
 		pullPolicy := asset.PullPolicy
@@ -90,12 +105,19 @@ func buildDevicePod(
 		attachments = append(attachments, assetVol.Mount(asset.MountPath, mountOpts...))
 	}
 
-	ports := make([]corev1.ContainerPort, 0, len(plan.Endpoints)+1)
-	ports = append(ports, corev1.ContainerPort{
-		Name:          "rc-internal",
-		ContainerPort: deviceclient.DefaultInternalLifecyclePort,
-		Protocol:      corev1.ProtocolTCP,
-	})
+	ports := make([]corev1.ContainerPort, 0, len(plan.Endpoints)+2)
+	ports = append(ports,
+		corev1.ContainerPort{
+			Name:          "rc-internal",
+			ContainerPort: deviceclient.DefaultInternalLifecyclePort,
+			Protocol:      corev1.ProtocolTCP,
+		},
+		corev1.ContainerPort{
+			Name:          "rc-hardware",
+			ContainerPort: deviceclient.DefaultHardwarePort,
+			Protocol:      corev1.ProtocolTCP,
+		},
+	)
 
 	for _, ep := range plan.Endpoints {
 		ports = append(ports, corev1.ContainerPort{
@@ -186,18 +208,41 @@ func buildDevicePod(
 			})
 		}
 
-		podSpec.Container(deviceRuntimeContainerName, plan.Image, func(c *podspec.Container) {
-			c.Ports(ports...)
-			c.Env(env...)
-			if len(plan.EnvFrom) > 0 {
-				c.EnvFrom(plan.EnvFrom...)
+		podSpec.Container(deviceRuntimeContainerName, plan.Image, func(container *podspec.Container) {
+			if plan.RCKubeImage != "" && plan.Driver.X86Sim != nil {
+				cmd := []string{
+					rcKubeMountPath + "/rc-kube",
+					"serve-device",
+					"--internal-listen",
+					fmt.Sprintf(":%d", deviceclient.DefaultInternalLifecyclePort),
+					"--internal-token-file",
+					internalTokenMountPath + "/" + internalTokenSecretKey,
+					"--hardware-listen",
+					fmt.Sprintf(":%d", deviceclient.DefaultHardwarePort),
+					"--model",
+					plan.Model,
+				}
+				if accessTokenSecretName != "" {
+					cmd = append(cmd, "--hardware-token-file", accessTokenMountPath+"/"+deviceTokenSecretKey)
+				}
+				if plan.Foldable {
+					cmd = append(cmd, "--foldable")
+				}
+
+				container.Command(cmd...)
 			}
 
-			c.Attach(attachments...)
-			c.Resources(plan.PodPlan.Resources)
+			container.Ports(ports...)
+			container.Env(env...)
+			if len(plan.EnvFrom) > 0 {
+				container.EnvFrom(plan.EnvFrom...)
+			}
+
+			container.Attach(attachments...)
+			container.Resources(plan.PodPlan.Resources)
 
 			if plan.Driver.X86Sim != nil && ptr.Deref(plan.Driver.X86Sim.NonRoot, true) {
-				c.SecurityContext(&corev1.SecurityContext{
+				container.SecurityContext(&corev1.SecurityContext{
 					RunAsNonRoot:             ptr.To(true),
 					AllowPrivilegeEscalation: ptr.To(false),
 					Capabilities: &corev1.Capabilities{

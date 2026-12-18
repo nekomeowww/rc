@@ -21,7 +21,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -252,20 +254,25 @@ func (d *X86SimDriver) PressButton(ctx context.Context, button devicev1alpha1.Ha
 		return fmt.Errorf("hold duration must be non-negative: %w", ErrInvalidArgument)
 	}
 
-	// TODO: Support press-and-hold durations once x86sim exposes a timed button hold CLI flag.
-	if hold > 0 {
-		return fmt.Errorf("button hold duration is not supported by x86sim: %w", ErrUnimplemented)
-	}
-
 	name, ok := buttonToCLIArg(button)
 	if !ok {
 		return fmt.Errorf("unsupported hardware button %v: %w", button, ErrInvalidArgument)
 	}
 
+	args := []string{
+		"ctl",
+		"simtouch",
+		"button",
+		name,
+	}
+	if hold > 0 {
+		args = append(args, strconv.FormatInt(hold.Milliseconds(), 10))
+	}
+
 	d.opMu.Lock()
 	defer d.opMu.Unlock()
 
-	return d.runCLI(ctx, "button", name)
+	return d.runCLI(ctx, args...)
 }
 
 func (d *X86SimDriver) SetFoldState(ctx context.Context, posture devicev1alpha1.FoldPosture, angle *int32) (*devicev1alpha1.SetFoldStateResponse, error) {
@@ -291,8 +298,6 @@ func (d *X86SimDriver) SetFoldState(ctx context.Context, posture devicev1alpha1.
 			return nil, fmt.Errorf("hinge_angle %d out of range [%d, %d]: %w", *angle, minAngle, maxAngle, ErrInvalidArgument)
 		}
 
-		// TODO: Pass continuous intermediate hinge angles directly once x86sim CLI supports
-		// arbitrary angles beyond binary fold/unfold commands.
 		targetAngle = *angle
 		if targetAngle == minAngle {
 			targetPosture = devicev1alpha1.FoldPosture_FOLD_POSTURE_FOLDED
@@ -312,12 +317,7 @@ func (d *X86SimDriver) SetFoldState(ctx context.Context, posture devicev1alpha1.
 		}
 	}
 
-	arg := "unfold"
-	if targetPosture == devicev1alpha1.FoldPosture_FOLD_POSTURE_FOLDED {
-		arg = "fold"
-	}
-
-	err := d.runCLI(ctx, arg)
+	err := d.runCLI(ctx, "ctl", "simtouch", "raw", fmt.Sprintf("hinge %d 300", targetAngle))
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +342,7 @@ func (d *X86SimDriver) SetOrientation(ctx context.Context, orientation devicev1a
 	d.opMu.Lock()
 	defer d.opMu.Unlock()
 
-	err := d.runCLI(ctx, "rotate", arg)
+	err := d.runCLI(ctx, "ctl", "simtouch", "orientation", arg)
 	if err != nil {
 		return nil, err
 	}
@@ -538,9 +538,20 @@ func (d *X86SimDriver) resolveBinary() string {
 		return ""
 	}
 
+	if envBin := strings.TrimSpace(os.Getenv("X86SIM_BIN")); envBin != "" {
+		resolved, err := exec.LookPath(envBin)
+		if err == nil {
+			return resolved
+		}
+	}
+
 	candidates := []string{
+		"/var/lib/rc-device/x86sim-extract/squashfs-root/AppRun",
+		"/opt/x86sim/AppRun",
 		"/opt/x86sim/usr/bin/x86sim-bin",
+		"/usr/local/bin/x86sim",
 		"/usr/local/bin/x86sim-bin",
+		"x86sim",
 		"x86sim-bin",
 	}
 
@@ -646,11 +657,11 @@ func orientationToCLIArg(orientation devicev1alpha1.Orientation) (string, bool) 
 	case devicev1alpha1.Orientation_ORIENTATION_PORTRAIT:
 		return "portrait", true
 	case devicev1alpha1.Orientation_ORIENTATION_LANDSCAPE_LEFT:
-		return "landscape-left", true
+		return "landscapeLeft", true
 	case devicev1alpha1.Orientation_ORIENTATION_LANDSCAPE_RIGHT:
-		return "landscape-right", true
+		return "landscapeRight", true
 	case devicev1alpha1.Orientation_ORIENTATION_PORTRAIT_UPSIDE_DOWN:
-		return "portrait-upside-down", true
+		return "portraitUpsideDown", true
 	case devicev1alpha1.Orientation_ORIENTATION_UNSPECIFIED:
 		return "", false
 	default:

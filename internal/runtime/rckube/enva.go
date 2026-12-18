@@ -139,6 +139,15 @@ type RuntimeEnvironments struct {
 	activation processruntime.RuntimeActivation
 }
 
+// NewEmptyRuntimeEnvironments returns a RuntimeEnvironments with no mounted
+// Prefix environments for directory, used when a Workspace has no activation
+// metadata written in the default activation directory.
+func NewEmptyRuntimeEnvironments(directory string) *RuntimeEnvironments {
+	return &RuntimeEnvironments{
+		directory: directory,
+	}
+}
+
 // OpenRuntimeEnvironments reads and validates activation.json from directory.
 func OpenRuntimeEnvironments(directory string) (*RuntimeEnvironments, error) {
 	path := filepath.Join(directory, ActivationMetadataFileName)

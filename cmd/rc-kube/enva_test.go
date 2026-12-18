@@ -393,3 +393,120 @@ func TestEnvaRunPathResolution(t *testing.T) {
 		assert.Equal(t, "from-js", output)
 	})
 }
+
+// ROOT CAUSE:
+//
+// In a blank Workspace with no Prefix WorkspaceEnvironments mounted, rc-kube
+// serve skips PrepareActivation and never writes /run/rc/env/activation.json.
+// Before the fix, envaOptions.open called runtime.OpenRuntimeEnvironments
+// unconditionally, so `enva status`, `enva list`, and other subcommands failed
+// with a raw filesystem ENOENT error ("read activation metadata ...: no such
+// file or directory").
+//
+// The fix treats os.ErrNotExist in the default activation directory (when --dir
+// is not explicitly passed) as zero mounted environments while preserving real
+// errors for explicit --dir paths, invalid JSON, and other non-ENOENT failures.
+//
+//nolint:paralleltest // mutates process env via t.Setenv
+func TestEnvaEmptyActivation(t *testing.T) {
+	t.Setenv("RC_ENV_ACTIVE", "")
+	require.NoError(t, os.Unsetenv("RC_ENV_ACTIVE"))
+
+	for _, dirCase := range []struct {
+		name string
+		dir  func(t *testing.T) string
+	}{
+		{
+			name: "missing activation directory",
+			dir: func(t *testing.T) string {
+				t.Helper()
+
+				return filepath.Join(t.TempDir(), "missing")
+			},
+		},
+		{
+			name: "empty activation directory",
+			dir: func(t *testing.T) string {
+				t.Helper()
+
+				return t.TempDir()
+			},
+		},
+	} {
+		t.Run(dirCase.name, func(t *testing.T) {
+			t.Setenv(runtime.ActivationDirectoryVariable, dirCase.dir(t))
+
+			t.Run("status reports no environments in text and JSON", func(t *testing.T) {
+				output, err := runEnvaCommand(t, nil, "status")
+				require.NoError(t, err)
+				assert.Equal(t, "Active:  (none)\nDefault: (none)\nMounted: (none)\n", output)
+
+				jsonOutput, err := runEnvaCommand(t, nil, "status", testEnvaJSONFlag)
+				require.NoError(t, err)
+
+				var status envaStatusOutput
+
+				require.NoError(t, json.Unmarshal([]byte(jsonOutput), &status))
+				assert.Empty(t, status.Active)
+				assert.Empty(t, status.Default)
+				assert.Empty(t, status.Mounted)
+			})
+
+			t.Run("list returns empty text and empty JSON array", func(t *testing.T) {
+				output, err := runEnvaCommand(t, nil, "list")
+				require.NoError(t, err)
+				assert.Empty(t, output)
+
+				jsonOutput, err := runEnvaCommand(t, nil, "list", testEnvaJSONFlag)
+				require.NoError(t, err)
+				assert.JSONEq(t, "[]", jsonOutput)
+			})
+
+			t.Run("env run and shell report no mounted environments instead of ENOENT", func(t *testing.T) {
+				_, err := runEnvaCommand(t, nil, "env")
+				require.ErrorContains(t, err, "no Prefix environments are mounted")
+
+				_, err = runEnvaCommand(t, nil, "env", testEnvaPyName)
+				require.ErrorContains(t, err, "no Prefix environments are mounted")
+
+				_, err = runEnvaCommand(t, nil, "run", testEnvaPyName, "--", testEnvaPOSIXShell, "-c", "true")
+				require.ErrorContains(t, err, "no Prefix environments are mounted")
+
+				_, err = runEnvaCommand(t, nil, "shell")
+				require.ErrorContains(t, err, "no Prefix environments are mounted")
+			})
+		})
+	}
+
+	t.Run("returns error when explicit --dir does not exist", func(t *testing.T) {
+		missingDir := filepath.Join(t.TempDir(), "missing")
+
+		_, err := runEnvaCommand(t, nil, testEnvaDirFlag, missingDir, "status")
+		require.ErrorIs(t, err, os.ErrNotExist)
+
+		_, err = runEnvaCommand(t, nil, testEnvaDirFlag, missingDir, "list")
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+
+	t.Run("returns error on invalid JSON in default activation directory", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, runtime.ActivationMetadataFileName), []byte("{invalid"), 0o600))
+		t.Setenv(runtime.ActivationDirectoryVariable, dir)
+
+		_, err := runEnvaCommand(t, nil, "status")
+		require.ErrorContains(t, err, "decode activation metadata")
+
+		_, err = runEnvaCommand(t, nil, "list")
+		require.ErrorContains(t, err, "decode activation metadata")
+	})
+
+	t.Run("returns error on non-ENOENT read failure in default activation directory", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(dir, runtime.ActivationMetadataFileName), 0o755))
+		t.Setenv(runtime.ActivationDirectoryVariable, dir)
+
+		_, err := runEnvaCommand(t, nil, "status")
+		require.ErrorContains(t, err, "read activation metadata")
+		require.NotErrorIs(t, err, os.ErrNotExist)
+	})
+}

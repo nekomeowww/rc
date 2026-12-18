@@ -296,7 +296,7 @@ func (r *DeviceReconciler) stepPlanRuntime(
 	if r.Config != nil {
 		if snap := r.Config.Current(); snap != nil {
 			gpuCfg = &snap.Config.GPU
-			if rcKubeImage == "" {
+			if snap.Config.Runtime.RCKubeImage != "" {
 				rcKubeImage = snap.Config.Runtime.RCKubeImage
 			}
 		}

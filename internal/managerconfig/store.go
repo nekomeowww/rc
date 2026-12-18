@@ -52,7 +52,7 @@ type Option func(*Store)
 
 // WithEnvironment supplies the supported environment overrides below explicit flags.
 func WithEnvironment(env ManagerConfig) Option {
-	return func(s *Store) { s.environment = cloneConfig(env) }
+	return func(s *Store) { s.environment = cloneManagerConfig(env) }
 }
 
 // NewStore builds a Store with precedence defaults < document < environment < explicit flags.
@@ -60,7 +60,7 @@ func WithEnvironment(env ManagerConfig) Option {
 func NewStore(explicitOverlay ManagerConfig, initialYAML []byte, initialRV string, opts ...Option) (*Store, error) {
 	store := &Store{
 		base:            DefaultConfig(),
-		explicitOverlay: cloneConfig(explicitOverlay),
+		explicitOverlay: cloneManagerConfig(explicitOverlay),
 	}
 
 	for _, opt := range opts {
@@ -137,18 +137,14 @@ func (s *Store) ReloadFromYAML(raw []byte, resourceVersion string) (*Snapshot, e
 }
 
 func (s *Store) resolve(document ManagerConfig) (*Snapshot, error) {
-	layers := cfval.Layers[Origin, *ManagerConfig]{
-		{Source: Builtin, Data: &s.base},
-		{Source: Document, Data: &document},
-		{Source: Environment, Data: &s.environment},
-		{Source: Explicit, Data: &s.explicitOverlay},
-	}
-
 	next := &Snapshot{sources: make(map[string][]Origin)}
-	for _, layer := range layers {
-		o := overlay{origin: layer.Source, sources: next.sources}
-		o.apply(&next.Config, *layer.Data)
-	}
+	layers := cfval.Cascade(
+		cfval.From(Builtin, s.base),
+		cfval.From(Document, document),
+		cfval.From(Environment, s.environment),
+		cfval.From(Explicit, s.explicitOverlay),
+	)
+	next.Config = resolveManagerConfig(layers.WithSources(next.sources))
 
 	if errs := next.Config.Validate(); len(errs) > 0 {
 		return nil, fmt.Errorf("invalid manager config: %w", errs.ToAggregate())

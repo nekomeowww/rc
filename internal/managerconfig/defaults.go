@@ -182,7 +182,7 @@ const (
 type DefaultsConfig struct {
 	Workspace WorkspaceDefaults `json:"workspace,omitempty"`
 	Env       EnvDefaults       `json:"env,omitempty"`
-	Rules     []DefaultRule     `json:"rules,omitempty"`
+	Rules     []DefaultRule     `cfval:"clone=cloneRules"   json:"rules,omitempty"`
 }
 
 // WorkspaceDefaults mirrors the subset of WorkspaceSpec fields that can be
@@ -240,12 +240,12 @@ func (c DefaultsConfig) ResolveEnvLayers(ctx EvalContext) cfval.Layers[string, E
 
 // ResolveWorkspace merges all matching Workspace rules over the base defaults.
 func (c DefaultsConfig) ResolveWorkspace(ctx EvalContext) (WorkspaceDefaults, []string) {
-	return applyDefaults(c.ResolveWorkspaceLayers(ctx), overlay{}.applyWorkspaceDefaults)
+	return applyDefaults(c.ResolveWorkspaceLayers(ctx), resolveWorkspaceDefaults[string])
 }
 
 // ResolveEnv merges all matching Environment rules over the base defaults.
 func (c DefaultsConfig) ResolveEnv(ctx EvalContext) (EnvDefaults, []string) {
-	return applyDefaults(c.ResolveEnvLayers(ctx), overlay{}.applyEnvDefaults)
+	return applyDefaults(c.ResolveEnvLayers(ctx), resolveEnvDefaults[string])
 }
 
 func (c DefaultsConfig) matchDefaults[T comparable](ctx EvalContext, base T, read func(DefaultRule) T) cfval.Layers[string, T] {
@@ -265,19 +265,15 @@ func (c DefaultsConfig) matchDefaults[T comparable](ctx EvalContext, base T, rea
 	return layers
 }
 
-func applyDefaults[T any](layers cfval.Layers[string, T], merge func(*T, T)) (T, []string) {
-	var (
-		effective T
-		matched   []string
-	)
+func applyDefaults[T any](layers cfval.Layers[string, T], resolve func(cfval.Resolver[string, T]) T) (T, []string) {
+	var matched []string
 	for _, layer := range layers {
-		merge(&effective, layer.Data)
 		if layer.Source != "" {
 			matched = append(matched, layer.Source)
 		}
 	}
 
-	return effective, matched
+	return resolve(cfval.Cascade(layers...)), matched
 }
 
 func (c DefaultsConfig) validate(fldPath *field.Path, dockerCfg DockerConfig) field.ErrorList {
@@ -346,59 +342,21 @@ func compileDefaults(c *DefaultsConfig) error {
 	return nil
 }
 
-func (o overlay) applyDefaults(dst *DefaultsConfig, src DefaultsConfig) {
-	o.applyWorkspaceDefaults(&dst.Workspace, src.Workspace)
-	o.applyEnvDefaults(&dst.Env, src.Env)
-
-	if src.Rules == nil {
-		return
+// Rules replace the whole ordered list. Their nested defaults belong to the
+// rule and are only attributed to individual leaves after the matcher succeeds.
+func cloneRules(rules []DefaultRule) []DefaultRule {
+	if rules == nil {
+		return nil
 	}
 
-	o.record("defaults.rules")
-
-	dst.Rules = make([]DefaultRule, len(src.Rules))
-	for i, rule := range src.Rules {
-		dst.Rules[i].RuleMatcher = rule.clone()
-		overlay{}.applyWorkspaceDefaults(&dst.Rules[i].Workspace, rule.Workspace)
-		overlay{}.applyEnvDefaults(&dst.Rules[i].Env, rule.Env)
-	}
-}
-
-func (o overlay) applyWorkspaceDefaults(dst *WorkspaceDefaults, src WorkspaceDefaults) {
-	o.text("defaults.workspace.image", &dst.Image, src.Image)
-	o.text("defaults.workspace.runtimeClassName", &dst.RuntimeClassName, src.RuntimeClassName)
-	o.applyStorageDefaults("defaults.workspace.storage", &dst.Storage, src.Storage)
-
-	if src.Docker != nil {
-		if dst.Docker == nil {
-			dst.Docker = new(DockerDefaults)
+	out := make([]DefaultRule, len(rules))
+	for i, rule := range rules {
+		out[i] = DefaultRule{
+			RuleMatcher: rule.clone(),
+			Workspace:   cloneWorkspaceDefaults(rule.Workspace),
+			Env:         cloneEnvDefaults(rule.Env),
 		}
-
-		o.pointer("defaults.workspace.docker.enabled", &dst.Docker.Enabled, src.Docker.Enabled)
 	}
 
-	if src.WarmPoolRef != nil {
-		if dst.WarmPoolRef == nil {
-			dst.WarmPoolRef = new(LocalReferenceDefault)
-		}
-
-		o.text("defaults.workspace.warmPoolRef.name", &dst.WarmPoolRef.Name, src.WarmPoolRef.Name)
-	}
-}
-
-func (o overlay) applyEnvDefaults(dst *EnvDefaults, src EnvDefaults) {
-	o.applyStorageDefaults("defaults.env.storage", &dst.Storage, src.Storage)
-}
-
-func (o overlay) applyStorageDefaults(prefix string, dst **StorageDefaults, src *StorageDefaults) {
-	if src == nil {
-		return
-	}
-
-	if *dst == nil {
-		*dst = new(StorageDefaults)
-	}
-
-	o.text(prefix+".storageClassName", &(*dst).StorageClassName, src.StorageClassName)
-	o.text(prefix+".volumeMode", &(*dst).VolumeMode, src.VolumeMode)
+	return out
 }

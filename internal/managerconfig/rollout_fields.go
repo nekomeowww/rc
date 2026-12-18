@@ -42,7 +42,7 @@ var rolloutFields = [...]rolloutField{
 
 // The binding retains its concrete value type across all document operations.
 type rolloutField interface {
-	merge(o overlay, dst, src *RolloutsConfig)
+	merge(dst, src *RolloutsConfig, record func(string))
 	validate(c *RolloutsConfig, parent *field.Path) field.ErrorList
 	compile(c *RolloutsConfig) error
 }
@@ -89,11 +89,11 @@ func requiredText(key RolloutFlagKey, slot func(*RolloutsConfig) **RolloutSpec[s
 	}
 }
 
-func (b rolloutBinding[T]) merge(o overlay, dst, src *RolloutsConfig) {
+func (b rolloutBinding[T]) merge(dst, src *RolloutsConfig, record func(string)) {
 	spec := *b.slot(src)
 	if spec != nil {
 		*b.slot(dst) = new(spec.Clone())
-		o.record("rollouts." + string(b.key))
+		record(string(b.key))
 	}
 }
 

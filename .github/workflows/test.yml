@@ -66,6 +66,11 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Verify generated configuration resolvers
+        run: |
+          go generate ./internal/managerconfig
+          git diff --exit-code -- internal/managerconfig/zz_generated.cfval.go
+
       - name: Test
         run: make test
 

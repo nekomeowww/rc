@@ -297,7 +297,7 @@ func (s RolloutSpec[T]) Clone() RolloutSpec[T] {
 		Default: clonePtr(s.Default),
 	}
 
-	if len(s.Rules) > 0 {
+	if s.Rules != nil {
 		out.Rules = make([]RolloutRule[T], len(s.Rules))
 		for i, r := range s.Rules {
 			out.Rules[i] = RolloutRule[T]{
@@ -415,11 +415,10 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 // ResolveRolloutDefaults returns the effective manager settings before rollout
 // rules run. Only this target's defaults belong in its RuntimeConfigHash.
 func (c ManagerConfig) ResolveRolloutDefaults(ws WorkspaceDefaults) ManagerConfig {
-	effective := cloneConfig(c)
-	effective.Defaults = DefaultsConfig{Workspace: ws}
-	effective.Runtime.RunnerImage = cmp.Or(ws.Image, c.Runtime.RunnerImage)
+	c.Defaults = DefaultsConfig{Workspace: ws}
+	c.Runtime.RunnerImage = cmp.Or(ws.Image, c.Runtime.RunnerImage)
 
-	return effective
+	return cloneManagerConfig(c)
 }
 
 // ResolveForWorkspaceWithDefaults evaluates all configured rollouts using
@@ -599,20 +598,37 @@ func validateVolumeModeValue(p *field.Path, value string) field.ErrorList {
 	}
 }
 
-func (o overlay) applyRollouts(dst *RolloutsConfig, src RolloutsConfig) {
-	for _, flag := range rolloutFields {
-		flag.merge(o, dst, &src)
+// Each rollout replaces its condition and value together. Feature keys are independent.
+func resolveRollouts[S any](layers cfval.Resolver[S, RolloutsConfig]) RolloutsConfig {
+	var out RolloutsConfig
+	layers.ForEach(out.apply)
+
+	return out
+}
+
+// DeepCopy detaches all typed rollout specifications and dynamic features.
+func (c *RolloutsConfig) DeepCopy() *RolloutsConfig {
+	if c == nil {
+		return nil
 	}
 
-	if len(src.Features) > 0 {
-		if dst.Features == nil {
-			dst.Features = make(map[string]RolloutSpec[bool], len(src.Features))
-		}
+	out := new(RolloutsConfig)
+	out.apply(*c, func(string) {})
 
-		for k, v := range src.Features {
-			dst.Features[k] = v.Clone()
-			o.record("rollouts.features." + k)
-		}
+	return out
+}
+
+func (out *RolloutsConfig) apply(src RolloutsConfig, record func(string)) {
+	for _, flag := range rolloutFields {
+		flag.merge(out, &src, record)
+	}
+	if src.Features != nil && out.Features == nil {
+		out.Features = make(map[string]RolloutSpec[bool], len(src.Features))
+	}
+
+	for key, spec := range src.Features {
+		out.Features[key] = spec.Clone()
+		record("features." + key)
 	}
 }
 

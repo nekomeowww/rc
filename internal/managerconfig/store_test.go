@@ -856,3 +856,37 @@ storageArchive:
 	check.Equal([]Origin{Explicit}, next.Sources("runtime.podLevelResources"))
 	check.Equal([]Origin{Builtin, Document}, first.Sources("runtime.runnerImage"))
 }
+
+func TestManagerConfigCopy(t *testing.T) {
+	t.Parallel()
+
+	const labelKey = "example.org/tier"
+
+	in := ManagerConfig{
+		Docker: DockerConfig{
+			NodeSelector: map[string]string{labelKey: "one"},
+			Tolerations:  []corev1.Toleration{},
+		},
+		StorageArchive: StorageArchiveConfig{
+			Kopia: &KopiaConfig{
+				ExtraEnvs: []corev1.EnvVar{{ValueFrom: new(corev1.EnvVarSource)}},
+				Resources: &corev1.ResourceRequirements{Requests: corev1.ResourceList{}},
+			},
+		},
+		Rollouts: RolloutsConfig{
+			RunnerImage: &RolloutSpec[string]{
+				Default: new("runner"),
+				Rules:   []RolloutRule[string]{},
+			},
+		},
+	}
+	out := cloneManagerConfig(in)
+	require.Equal(t, in, out)
+	check := assert.New(t)
+	check.NotSame(in.Rollouts.RunnerImage.Default, out.Rollouts.RunnerImage.Default)
+	check.NotSame(in.StorageArchive.Kopia.ExtraEnvs[0].ValueFrom, out.StorageArchive.Kopia.ExtraEnvs[0].ValueFrom)
+	out.Docker.NodeSelector[labelKey] = "two"
+	check.Equal("one", in.Docker.NodeSelector[labelKey])
+	check.NotNil(out.Docker.Tolerations)
+	check.Nil(out.Needy.KVMTolerations)
+}

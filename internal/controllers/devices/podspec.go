@@ -223,7 +223,7 @@ func buildDevicePod(
 					plan.Model,
 				}
 				if accessTokenSecretName != "" {
-					cmd = append(cmd, "--hardware-token-file", accessTokenMountPath+"/"+deviceTokenSecretKey)
+					cmd = append(cmd, "--token-file", accessTokenMountPath+"/"+deviceTokenSecretKey)
 				}
 				if plan.Foldable {
 					cmd = append(cmd, "--foldable")

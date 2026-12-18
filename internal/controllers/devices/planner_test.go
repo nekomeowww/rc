@@ -330,6 +330,7 @@ func TestBuildDevicePod(t *testing.T) {
 		main := pod.Spec.Containers[0]
 		assert.Contains(t, main.Command, rcKubeMountPath+"/rc-kube")
 		assert.Contains(t, main.Command, "serve-device")
+		assert.Contains(t, main.Command, "--token-file")
 		assert.Contains(t, main.Command, "--foldable")
 
 		var hasRCKubeVol bool

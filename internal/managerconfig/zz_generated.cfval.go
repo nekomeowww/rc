@@ -3,14 +3,14 @@
 package managerconfig
 
 import (
-	cfval "github.com/nekomeowww/rc/pkg/cfval"
-	cfv "github.com/nekomeowww/rc/pkg/cfval/cfv"
-	cfvalutils "github.com/nekomeowww/rc/pkg/cfval/cfvalutils"
+	"github.com/nekomeowww/rc/pkg/cfval"
+	"github.com/nekomeowww/rc/pkg/cfval/cfv"
+	"github.com/nekomeowww/rc/pkg/cfval/cfvalutils"
 	corev1 "k8s.io/api/core/v1"
-	resource "k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	maps "maps"
-	slices "slices"
+	"maps"
+	"slices"
 )
 
 var fieldsRuntimeConfig = struct {

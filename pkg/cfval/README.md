@@ -47,3 +47,9 @@ Run `go generate ./internal/managerconfig` or `make generate`, commit the genera
 - `cfv` defines the typed field descriptor shared by the runtime and generated code.
 - `cfvalutils` adapts Go field shapes to selectors and provides typed copying helpers.
 - `cfvalgen` reads Go types and emits package-private selectors, resolvers, and independent copy functions. Only the generation tool needs the Go package loader.
+
+## Working on the generator
+
+[Generate](cfvalgen/generate.go) loads Go types with `go/packages`. The [schema traversal](cfvalgen/schema.go) visits shared sections once and retains declaration order. The [policy code](cfvalgen/policy.go) decides how to read, resolve and copy each field. Add new merge semantics there and keep Go syntax in the [Jennifer renderer](cfvalgen/render.go).
+
+The renderer uses qualified type references so Jennifer can disambiguate imports even inside generic arguments. Generated packages depend on the runtime helpers only. To check that boundary, inspect `go list -deps ./cmd/rc-manager`.

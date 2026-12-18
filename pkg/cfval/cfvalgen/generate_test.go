@@ -54,6 +54,29 @@ func TestGenerate(t *testing.T) {
 		assert.Equal(t, first, second)
 	})
 
+	t.Run("disambiguates same-name imports in generic arguments", func(t *testing.T) {
+		t.Parallel()
+		config := fixture(t, `
+import (
+ html "html/template"
+ text "text/template"
+)
+type Pair[A, B any] struct {
+ First A
+ Second B
+}
+type Config struct {
+ Templates *Pair[html.HTML, text.FuncMap] `+"`json:\"templates\" cfval:\"clone=clonePair\"`"+`
+}
+`)
+		src, err := cfvalgen.Generate(config)
+		require.NoError(t, err)
+		check := assert.New(t)
+		check.Contains(string(src), `"html/template"`)
+		check.Contains(string(src), `template1 "text/template"`)
+		check.Contains(string(src), "Pair[template.HTML, template1.FuncMap]")
+	})
+
 	for _, tc := range []struct{ name, fields, want string }{
 		{"requires a collection strategy", "Items []string `json:\"items\"`", "declare a clone or resolver"},
 		{"rejects ambiguous zeros", "Enabled bool `json:\"enabled\"`", "use a pointer"},

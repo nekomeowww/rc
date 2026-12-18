@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -361,5 +362,99 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 		// Adopted PVC and Secret MUST still exist.
 		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: pvcName}, &corev1.PersistentVolumeClaim{}))
 		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: secName}, &corev1.Secret{}))
+	})
+}
+
+// ROOT CAUSE:
+//
+// Pool cleanup and Device adoption selected available Pods by label alone.
+// Recreating a pool before garbage collection let its successor delete or
+// claim the old pool's Pods. Both paths must match the controller UID.
+func TestWarmPoolPodOwnership(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	def := sampleDeviceDefinition()
+	pool := &devicesv1alpha1.DeviceWarmPool{
+		Name:      testWarmPoolName,
+		Namespace: testNamespace,
+		UID:       "old-pool",
+		Spec: devicesv1alpha1.DeviceWarmPoolSpec{
+			DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{Name: def.Name},
+			Replicas:      1,
+		},
+	}
+	kube := k8stest.NewFakeClient(t, def, pool)
+	reconciler := &DeviceWarmPoolReconciler{
+		Client:    kube,
+		APIReader: kube,
+		Scheme:    kube.Scheme(),
+	}
+	req := ctrl.Request{Namespace: pool.Namespace, Name: pool.Name}
+	_, err := reconciler.Reconcile(ctx, req)
+	require.NoError(t, err)
+
+	var pods corev1.PodList
+	require.NoError(t, kube.List(ctx, &pods))
+	require.Len(t, pods.Items, 1)
+	pod := &pods.Items[0]
+	pod.Status.Phase = corev1.PodRunning
+	pod.Status.PodIP = "10.0.0.10"
+	pod.Status.Conditions = []corev1.PodCondition{
+		{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+	}
+	require.NoError(t, kube.Status().Update(ctx, pod))
+
+	require.NoError(t, kube.Delete(ctx, pool))
+	replacement := pool.DeepCopy()
+	replacement.ResourceVersion = ""
+	replacement.UID = "new-pool"
+	replacement.Spec.Replicas = 0
+	require.NoError(t, kube.Create(ctx, replacement))
+
+	t.Run("scale down preserves the previous pool's Pod", func(t *testing.T) {
+		t.Parallel()
+
+		c := k8stest.NewFakeClient(t, def, replacement, pod)
+		r := &DeviceWarmPoolReconciler{
+			Client:    c,
+			APIReader: c,
+			Scheme:    c.Scheme(),
+		}
+		_, err := r.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(pod), &corev1.Pod{}))
+	})
+
+	t.Run("claim skips the previous pool's ready replica", func(t *testing.T) {
+		t.Parallel()
+
+		dev := &devicesv1alpha1.Device{
+			Name:      testDeviceFast,
+			Namespace: testNamespace,
+			UID:       "device",
+			Spec: devicesv1alpha1.DeviceSpec{
+				DefinitionRef: pool.Spec.DefinitionRef,
+				WarmPoolName:  pool.Name,
+			},
+		}
+		require.NoError(t, kube.Create(t.Context(), dev))
+
+		lc := &fakeLifecycleClient{}
+		r := &DeviceReconciler{
+			Client:          kube,
+			APIReader:       kube,
+			Scheme:          kube.Scheme(),
+			LifecycleClient: lc,
+		}
+		_, err := r.Reconcile(t.Context(), ctrl.Request{Namespace: dev.Namespace, Name: dev.Name})
+		require.NoError(t, err)
+
+		var original corev1.Pod
+		require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(pod), &original))
+		assert.True(t, metav1.IsControlledBy(&original, pool))
+		assert.Zero(t, lc.resumeCalls)
+		require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(dev), dev))
+		assert.Equal(t, devicePodName(dev.Name), dev.Status.RuntimePodName)
 	})
 }

@@ -330,12 +330,7 @@ func (r *DeviceReconciler) stepReconcileSuspended(
 			return err
 		}
 	} else if dev.Status.RuntimePodName != "" {
-		key := client.ObjectKey{
-			Namespace: dev.Namespace,
-			Name:      dev.Status.RuntimePodName,
-		}
-
-		err := scope.Kube().AwaitDeletedOne[*corev1.Pod](ctx, key, suspendAwaitPoll)
+		err := r.deleteTerminalPodIfPresent(ctx, scope, dev.Status.RuntimePodName)
 		if err != nil {
 			dev.Status.Phase = devicesv1alpha1.DevicePhaseSuspending
 			conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
@@ -395,7 +390,7 @@ func (r *DeviceReconciler) stopAndAwaitPodDeletion(
 		}
 	}
 
-	return scope.Kube().AwaitDeletedOne[*corev1.Pod](ctx, client.ObjectKeyFromObject(pod), suspendAwaitPoll)
+	return scope.Kube().AwaitDeletedOne[*corev1.Pod](ctx, client.ObjectKeyFromObject(pod), suspendAwaitPoll, client.Preconditions{ResourceVersion: &pod.ResourceVersion})
 }
 
 func (r *DeviceReconciler) stepEnsureCredentials(

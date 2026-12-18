@@ -19,6 +19,7 @@ package devices
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,24 +41,44 @@ func newWarmPoolStore(kube *reconcilex.Kube) *warmPoolStore {
 	return &warmPoolStore{kube: kube}
 }
 
-func (s *warmPoolStore) listAvailableIn(ctx context.Context, pool *devicesv1alpha1.DeviceWarmPool) ([]corev1.Pod, error) {
-	return s.listAvailableByName(ctx, pool.Namespace, pool.Name)
+func (s *warmPoolStore) listAvailableByName(ctx context.Context, namespace, poolName string) ([]corev1.Pod, error) {
+	pool, err := s.kube.GetOne[*devicesv1alpha1.DeviceWarmPool](ctx, types.NamespacedName{
+		Namespace: namespace,
+		Name:      poolName,
+	})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+
+		return nil, fmt.Errorf("get DeviceWarmPool %s: %w", poolName, err)
+	}
+
+	if !pool.DeletionTimestamp.IsZero() {
+		return nil, nil
+	}
+
+	return s.listAvailableIn(ctx, pool)
 }
 
-func (s *warmPoolStore) listAvailableByName(ctx context.Context, namespace, poolName string) ([]corev1.Pod, error) {
+func (s *warmPoolStore) listAvailableIn(ctx context.Context, pool *devicesv1alpha1.DeviceWarmPool) ([]corev1.Pod, error) {
 	list, err := s.kube.ListMany[*corev1.PodList](
 		ctx,
-		client.InNamespace(namespace),
+		client.InNamespace(pool.Namespace),
 		client.MatchingLabels{
-			labelWarmPoolName:  poolName,
+			labelWarmPoolName:  pool.Name,
 			labelWarmPoolState: warmPoolStateAvailable,
 		},
 	)
 	if err != nil {
-		return nil, fmt.Errorf("list available warm Pods for pool %s: %w", poolName, err)
+		return nil, fmt.Errorf("list available warm Pods for pool %s: %w", pool.Name, err)
 	}
 
-	return list.Items, nil
+	// Labels survive pool recreation. Only the current controller UID can
+	// authorize counting, claiming, or deleting a standby Pod.
+	return slices.DeleteFunc(list.Items, func(pod corev1.Pod) bool {
+		return !metav1.IsControlledBy(&pod, pool)
+	}), nil
 }
 
 // deleteReplica deletes an idle warm Pod and its pool-owned state PVC and

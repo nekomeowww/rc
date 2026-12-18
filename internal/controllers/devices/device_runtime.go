@@ -129,7 +129,7 @@ func (r *DeviceReconciler) ensureRuntime(
 	dev.Status.StateVolumeClaimName = pvcName
 	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionStorageReady, metav1.ConditionTrue, "Ready", "State PVC ready")
 
-	err = r.deleteTerminalColdPodIfPresent(ctx, scope)
+	err = r.deleteTerminalPodIfPresent(ctx, scope, devicePodName(dev.Name))
 	if err != nil {
 		return err
 	}
@@ -424,14 +424,15 @@ func verifyWarmPoolCompanionOwner(pod *corev1.Pod, obj metav1.Object, kind strin
 	return nil
 }
 
-func (r *DeviceReconciler) deleteTerminalColdPodIfPresent(
+func (r *DeviceReconciler) deleteTerminalPodIfPresent(
 	ctx context.Context,
 	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	name string,
 ) error {
 	dev := scope.Object()
 	key := types.NamespacedName{
 		Namespace: dev.Namespace,
-		Name:      devicePodName(dev.Name),
+		Name:      name,
 	}
 
 	existing, err := scope.Kube().GetCachedOne[*corev1.Pod](ctx, key)
@@ -440,7 +441,7 @@ func (r *DeviceReconciler) deleteTerminalColdPodIfPresent(
 			return nil
 		}
 
-		return fmt.Errorf("get existing cold Pod %s: %w", key.Name, err)
+		return fmt.Errorf("get existing Device Pod %s: %w", key.Name, err)
 	}
 
 	if !metav1.IsControlledBy(existing, dev) {
@@ -448,7 +449,7 @@ func (r *DeviceReconciler) deleteTerminalColdPodIfPresent(
 	}
 
 	if conditions.IsPodTerminal(existing) || !existing.DeletionTimestamp.IsZero() {
-		return scope.Kube().AwaitDeletedOne[*corev1.Pod](ctx, key, suspendAwaitPoll)
+		return scope.Kube().AwaitDeletedOne[*corev1.Pod](ctx, key, suspendAwaitPoll, client.Preconditions{ResourceVersion: &existing.ResourceVersion})
 	}
 
 	return nil
@@ -465,7 +466,7 @@ func (r *DeviceReconciler) findActivePod(
 			Name:      dev.Status.RuntimePodName,
 		})
 		if err == nil {
-			if pod.DeletionTimestamp.IsZero() && !conditions.IsPodTerminal(pod) {
+			if metav1.IsControlledBy(pod, dev) && pod.DeletionTimestamp.IsZero() && !conditions.IsPodTerminal(pod) {
 				return pod, nil
 			}
 		} else if !apierrors.IsNotFound(err) {
@@ -486,7 +487,7 @@ func (r *DeviceReconciler) findActivePod(
 
 	for i := range podList.Items {
 		pod := &podList.Items[i]
-		if pod.DeletionTimestamp.IsZero() && !conditions.IsPodTerminal(pod) {
+		if metav1.IsControlledBy(pod, dev) && pod.DeletionTimestamp.IsZero() && !conditions.IsPodTerminal(pod) {
 			return pod, nil
 		}
 	}

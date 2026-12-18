@@ -25,9 +25,8 @@ import (
 	"strings"
 
 	"cel.dev/cel-go/cel"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-
-	"github.com/nekomeowww/rc/pkg/cfval"
 )
 
 // RuleMatcher holds the shared targeting, CEL `when`, and percentage bucketing
@@ -165,36 +164,12 @@ func (m RuleMatcher) clone() RuleMatcher {
 	}
 }
 
-// Empty strings normally mean that a configuration layer has no override.
-// An empty LXCFS directory explicitly disables the mount.
-type stringPolicy bool
-
+// Controller fallbacks apply only after manager defaults and rollout selection.
+// Keeping them out of DefaultsConfig preserves an absent policy in the snapshot.
 const (
-	omitEmpty stringPolicy = false
-	keepEmpty stringPolicy = true
-
-	imageField        = omitEmpty
-	runtimeClassField = omitEmpty
-	storageClassField = omitEmpty
-	volumeModeField   = omitEmpty
-	lxcfsDirField     = keepEmpty
+	DefaultHomeVolumeMode = corev1.PersistentVolumeFilesystem
+	DefaultDockerEnabled  = false
 )
-
-func (p stringPolicy) accepts(value string) bool {
-	return p == keepEmpty || value != ""
-}
-
-func (p stringPolicy) explicit(value string) cfval.Field[string] {
-	return cfval.Explicit(value).When(p.accepts(value))
-}
-
-func (p stringPolicy) fallback(value string) cfval.Field[string] {
-	return cfval.Default(value).When(p.accepts(value))
-}
-
-func (p stringPolicy) observed(value string) cfval.Field[string] {
-	return cfval.Observed(value).When(p.accepts(value))
-}
 
 // DefaultsConfig declares resource-shaped cluster defaults for Workspaces and
 // WorkspaceEnvironments, plus ordered conditional rules (`when` CEL expressions

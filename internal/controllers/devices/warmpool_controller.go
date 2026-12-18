@@ -43,7 +43,6 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
-	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 var warmPoolDefinitionRefIndex = reconcilex.FieldIndex[*devicesv1alpha1.DeviceWarmPool]{
@@ -186,26 +185,11 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 		return fmt.Errorf("get DeviceDefinition %s: %w", pool.Spec.DefinitionRef.Name, err)
 	}
 
-	var gpuCfg *managerconfig.GPUConfig
-
-	rcKubeImage := r.RCKubeImage
-
-	if r.Config != nil {
-		if snap := r.Config.Current(); snap != nil {
-			gpuCfg = &snap.Config.GPU
-			if snap.Config.Runtime.RCKubeImage != "" {
-				rcKubeImage = snap.Config.Runtime.RCKubeImage
-			}
-		}
-	}
-
 	ownerRef := metav1.NewControllerRef(pool, devicesv1alpha1.SchemeGroupVersion.WithKind("DeviceWarmPool"))
 
 	plan, err := planDeviceRuntime(planInput{
 		Definition:     def,
-		RuntimeDef:     runtimedef.ResolveDefault(ptr.Deref(pool.Spec.RuntimeClassName, ptr.Deref(def.Spec.Defaults.RuntimeClassName, ""))),
-		GPUConfig:      gpuCfg,
-		RCKubeImage:    rcKubeImage,
+		Defaults:       resolveDeviceDefaults(r.Config.Current(), r.RCKubeImage),
 		OwnerNamespace: pool.Namespace,
 		OwnerName:      pool.Name,
 		OwnerRef:       ownerRef,

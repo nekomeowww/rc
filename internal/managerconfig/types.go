@@ -302,15 +302,24 @@ type DataPlaneConfig struct {
 	PodCertificateSigner string `json:"podCertificateSigner,omitempty"`
 }
 
+// DefaultRuntimeConfig supplies the manager and its flag defaults before overlays.
+func DefaultRuntimeConfig() RuntimeConfig {
+	return RuntimeConfig{
+		RunnerImage:         "ghcr.io/nekomeowww/rc/runner:latest",
+		WindowsRunnerImage:  "",
+		DarwinRunnerImage:   "",
+		DarwinWorkspaceRoot: "",
+		LXCFSDir:            "",
+		RCKubeImage:         version.DefaultRCKubeImage(),
+		EnvToolsImage:       version.DefaultEnvToolsImage(),
+	}
+}
+
 // DefaultConfig returns a ManagerConfig populated with built-in defaults.
 func DefaultConfig() ManagerConfig {
 	return ManagerConfig{
 		APIVersion: APIVersionV1Alpha1,
-		Runtime: RuntimeConfig{
-			RunnerImage:   "ghcr.io/nekomeowww/rc/runner:latest",
-			RCKubeImage:   version.DefaultRCKubeImage(),
-			EnvToolsImage: version.DefaultEnvToolsImage(),
-		},
+		Runtime:    DefaultRuntimeConfig(),
 		Lifecycle: LifecycleConfig{
 			WorkspaceStartTimeout:          &metav1.Duration{Duration: DefaultWorkspaceStartTimeout},
 			TemporaryWorkspaceStartTimeout: &metav1.Duration{Duration: DefaultTemporaryWorkspaceStartTimeout},

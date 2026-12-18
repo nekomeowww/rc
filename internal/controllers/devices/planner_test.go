@@ -99,13 +99,13 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		blockMode := corev1.PersistentVolumeBlock
 		def.Spec.Defaults.VolumeMode = &blockMode
 
-		rtDef := runtimedef.ResolveDefault("sysbox-runc")
+		def.Spec.Defaults.RuntimeClassName = new("sysbox-runc")
+		rtDef := runtimedef.ResolveDefault(*def.Spec.Defaults.RuntimeClassName)
 		require.False(t, rtDef.SupportsVolumeMode(corev1.PersistentVolumeBlock))
 
 		// New Device without an existing PVC must be rejected.
 		_, err := planDeviceRuntime(planInput{
 			Definition:     def,
-			RuntimeDef:     rtDef,
 			HasExistingPVC: false,
 		})
 		require.Error(t, err)
@@ -116,7 +116,6 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		// Existing Device with an already-provisioned PVC tolerates default drift.
 		plan, err := planDeviceRuntime(planInput{
 			Definition:     def,
-			RuntimeDef:     rtDef,
 			HasExistingPVC: true,
 		})
 		require.NoError(t, err)
@@ -125,7 +124,6 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		// Explicit Device.spec.storage.volumeMode is still rejected.
 		_, err = planDeviceRuntime(planInput{
 			Definition:     def,
-			RuntimeDef:     rtDef,
 			HasExistingPVC: true,
 			Storage: &devicesv1alpha1.DeviceStorageSpec{
 				VolumeMode: &blockMode,
@@ -275,16 +273,17 @@ func TestBuildDevicePod(t *testing.T) {
 
 		plan, err := planDeviceRuntime(planInput{
 			Definition: def,
-			RuntimeDef: runtimedef.ResolveDefault(""),
-			GPUConfig: &managerconfig.GPUConfig{
-				Mode: managerconfig.GPUModeDRA,
-				DRA: &managerconfig.GPUDRAConfig{
-					DeviceClassName:   "gpu.example.com",
-					MemoryCapacityKey: "memory",
-					CoresCapacityKey:  "cores",
+			Defaults: deviceDefaults{
+				GPUConfig: &managerconfig.GPUConfig{
+					Mode: managerconfig.GPUModeDRA,
+					DRA: &managerconfig.GPUDRAConfig{
+						DeviceClassName:   "gpu.example.com",
+						MemoryCapacityKey: "memory",
+						CoresCapacityKey:  "cores",
+					},
 				},
+				RCKubeImage: "registry.example.com/rc/rc-kube:latest",
 			},
-			RCKubeImage:    "registry.example.com/rc/rc-kube:latest",
 			OwnerNamespace: testNamespace,
 			OwnerName:      deviceOwnerName,
 			OwnerRef: &metav1.OwnerReference{
@@ -342,4 +341,40 @@ func TestBuildDevicePod(t *testing.T) {
 
 		assert.True(t, hasRCKubeVol, "expected rc-kube-bin OCI ImageVolume to be attached")
 	})
+}
+
+func TestDeviceDefaults(t *testing.T) {
+	t.Parallel()
+
+	def := sampleDeviceDefinition()
+	def.Spec.Defaults = devicesv1alpha1.DeviceRuntimeDefaults{}
+	in := planInput{Definition: def, Defaults: resolveDeviceDefaults(nil, "example/static")}
+	plan, err := planDeviceRuntime(in)
+	require.NoError(t, err)
+	assert.Equal(t, "10Gi", plan.StorageSize.String())
+	assert.Equal(t, "example/static", plan.RCKubeImage)
+	assert.Equal(t, def.Spec.Image, plan.Image)
+	assert.Nil(t, plan.VolumeMode)
+
+	snapshot := new(managerconfig.Snapshot)
+	snapshot.Config.Runtime.RCKubeImage = "example/manager"
+	in.Defaults = resolveDeviceDefaults(snapshot, "example/static")
+	def.Spec.Defaults.StorageSize = new(resource.MustParse("12Gi"))
+	def.Spec.Defaults.RuntimeClassName = new("sysbox-runc")
+	plan, err = planDeviceRuntime(in)
+	require.NoError(t, err)
+	assert.Equal(t, "12Gi", plan.StorageSize.String())
+	assert.Equal(t, "example/manager", plan.RCKubeImage)
+	assert.Equal(t, "sysbox-runc", *plan.RuntimeClassName)
+	assert.False(t, plan.RuntimeDef.SupportsVolumeMode(corev1.PersistentVolumeBlock))
+
+	in.Storage = &devicesv1alpha1.DeviceStorageSpec{Size: new(resource.MustParse("15Gi"))}
+	in.RuntimeClassName = new("")
+	in.Image = "example/custom"
+	plan, err = planDeviceRuntime(in)
+	require.NoError(t, err)
+	assert.Equal(t, "15Gi", plan.StorageSize.String())
+	assert.Empty(t, *plan.RuntimeClassName)
+	assert.True(t, plan.RuntimeDef.SupportsVolumeMode(corev1.PersistentVolumeBlock))
+	assert.Equal(t, "example/custom", plan.Image)
 }

@@ -17,6 +17,7 @@ limitations under the License.
 package managerconfig
 
 import (
+	"cmp"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -119,25 +120,35 @@ func (c ResolvedConfig) ForWarmPool(pool *workspacesv1alpha1.WorkspaceWarmPool) 
 	})}
 }
 
+// ResolveRunnerImage selects an OS-specific default. A missing platform image must
+// stay unset even when a Linux runner is available.
+func (r RuntimeConfig) ResolveRunnerImage(os corev1.OSName, linux cfval.Field[string]) cfval.Field[string] {
+	return cfval.By[corev1.OSName, string]{
+		corev1.Windows: cfval.Default(r.WindowsRunnerImage).When(r.WindowsRunnerImage != ""),
+		"darwin":       cfval.Default(r.DarwinRunnerImage).When(r.DarwinRunnerImage != ""),
+	}.GetOr(os, linux)
+}
+
 // ForEnvironment resolves storage and images against the Environment's own metadata.
 func (c ResolvedConfig) ForEnvironment(env *workspacesv1alpha1.WorkspaceEnvironment) ResolvedEnvironmentConfig {
 	cfg := c.snapshot.Config
 	defaults, _ := cfg.Defaults.ResolveEnv(targetContext(env.ObjectMeta))
-	explicit := imageField.explicit(env.Spec.Image)
+	explicit := cfval.Explicit(env.Spec.Image).When(env.Spec.Image != "")
+	runtime := cfg.Runtime
+	linux := cfval.Default(runtime.RunnerImage).When(runtime.RunnerImage != "")
+	storage := ptr.Deref(defaults.Storage, StorageDefaults{})
 
 	return ResolvedEnvironmentConfig{
-		runner: explicit.Or(cfval.By[corev1.OSName, string]{
-			corev1.Windows: imageField.fallback(cfg.Runtime.WindowsRunnerImage),
-		}.GetOr(env.Spec.OS, imageField.fallback(cfg.Runtime.RunnerImage))),
-		editor:  explicit.Or(imageField.observed(env.Status.CurrentImage)),
-		kube:    imageField.fallback(cfg.Runtime.RCKubeImage),
-		tools:   imageField.fallback(cfg.Runtime.EnvToolsImage),
-		storage: resolveStorage(&env.Spec.Storage, defaults.Storage, cfval.Field[string]{}),
+		runner:  explicit.Or(runtime.ResolveRunnerImage(env.Spec.OS, linux)),
+		editor:  explicit.Or(cfval.Observed(env.Status.CurrentImage).When(env.Status.CurrentImage != "")),
+		kube:    cfval.Default(runtime.RCKubeImage).When(runtime.RCKubeImage != ""),
+		tools:   cfval.Default(runtime.EnvToolsImage).When(runtime.EnvToolsImage != ""),
+		storage: resolveStorage(&env.Spec.Storage, storage, cfval.Default(storage.VolumeMode).When(storage.VolumeMode != "")),
 	}
 }
 
 func (t homeTarget) placement(defaults WorkspaceDefaults, dockerClass string) (cfval.Field[string], cfval.Field[bool]) {
-	enabled := cfval.Of(false, cfval.SourceBuiltin)
+	enabled := cfval.Of(DefaultDockerEnabled, cfval.SourceBuiltin)
 	if defaults.Docker != nil {
 		enabled = cfval.FromPtr(defaults.Docker.Enabled, cfval.SourceDefault).Or(enabled)
 	}
@@ -145,11 +156,13 @@ func (t homeTarget) placement(defaults WorkspaceDefaults, dockerClass string) (c
 		enabled = cfval.Explicit(t.docker.Enabled)
 	}
 
-	class := cfval.Coalesce(
-		runtimeClassField.explicit(strings.TrimSpace(ptr.Deref(t.runtimeClass, ""))),
-		runtimeClassField.fallback(strings.TrimSpace(dockerClass)).When(enabled.ToValue()),
-		runtimeClassField.fallback(strings.TrimSpace(defaults.RuntimeClassName)),
-	)
+	requested := strings.TrimSpace(ptr.Deref(t.runtimeClass, ""))
+	fallback := strings.TrimSpace(defaults.RuntimeClassName)
+	if enabled.ToValue() {
+		fallback = cmp.Or(strings.TrimSpace(dockerClass), fallback)
+	}
+
+	class := cfval.Explicit(requested).When(requested != "").Or(cfval.Default(fallback).When(fallback != ""))
 
 	return class, enabled
 }
@@ -164,16 +177,15 @@ func (c ResolvedConfig) resolveHome(target homeTarget) *ResolvedHomeConfig {
 	target.ctx.RuntimeClass = class.ToValue()
 	effective, rollouts := cfg.ResolveForWorkspaceWithDefaults(target.ctx, defaults, rules)
 
+	runner := cfg.Runtime.ResolveRunnerImage(target.os, rollouts.RunnerImage)
+
 	return &ResolvedHomeConfig{
 		Effective:    effective,
 		Rollouts:     rollouts,
 		runtimeClass: class,
 		docker:       docker,
-		storage:      resolveStorage(target.storage, defaults.Storage, rollouts.HomeVolumeMode),
-		runner: imageField.explicit(target.image).Or(cfval.By[corev1.OSName, string]{
-			corev1.Windows: imageField.fallback(cfg.Runtime.WindowsRunnerImage),
-			"darwin":       imageField.fallback(cfg.Runtime.DarwinRunnerImage),
-		}.GetOr(target.os, rollouts.RunnerImage)),
+		storage:      resolveStorage(target.storage, ptr.Deref(defaults.Storage, StorageDefaults{}), rollouts.HomeVolumeMode),
+		runner:       cfval.Explicit(target.image).When(target.image != "").Or(runner),
 	}
 }
 
@@ -182,22 +194,21 @@ type resolvedStorage struct {
 	mode  cfval.Field[corev1.PersistentVolumeMode]
 }
 
-func resolveStorage(spec *workspacesv1alpha1.PersistentStorageSpec, defaults *StorageDefaults, policy cfval.Field[string]) resolvedStorage {
-	if spec == nil {
-		spec = new(workspacesv1alpha1.PersistentStorageSpec)
-	}
-	if defaults == nil {
-		defaults = new(StorageDefaults)
-	}
+func resolveStorage(spec *workspacesv1alpha1.PersistentStorageSpec, defaults StorageDefaults, policy cfval.Field[string]) resolvedStorage {
+	requested := ptr.Deref(spec, workspacesv1alpha1.PersistentStorageSpec{})
+	class := defaults.StorageClassName
 
 	return resolvedStorage{
-		class: storageClassField.explicit(spec.StorageClassName).Or(storageClassField.fallback(defaults.StorageClassName)),
+		class: cfval.Coalesce(
+			cfval.Explicit(requested.StorageClassName).When(requested.StorageClassName != ""),
+			cfval.Default(class).When(class != ""),
+		),
 		mode: cfval.Coalesce(
-			cfval.FromPtr(spec.VolumeMode, cfval.SourceExplicit),
-			policy.Or(volumeModeField.fallback(defaults.VolumeMode)).Map(func(v string) corev1.PersistentVolumeMode {
+			cfval.FromPtr(requested.VolumeMode, cfval.SourceExplicit),
+			policy.Map(func(v string) corev1.PersistentVolumeMode {
 				return corev1.PersistentVolumeMode(v)
 			}),
-			cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceBuiltin),
+			cfval.Of(DefaultHomeVolumeMode, cfval.SourceBuiltin),
 		),
 	}
 }

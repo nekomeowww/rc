@@ -17,6 +17,7 @@ limitations under the License.
 package managerconfig
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,6 +31,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 
 	"github.com/nekomeowww/rc/pkg/cfval"
 )
@@ -336,7 +338,7 @@ func (s RolloutSpec[T]) EvaluateWithFallback(flagKey string, fallback T, ctx Eva
 		return cfval.FromRollout(*s.Default, "", -1)
 	}
 
-	return cfval.Of(fallback, cfval.SourceDefault)
+	return cfval.Default(fallback)
 }
 
 // EvaluateString evaluates a string rollout flag against ctx, returning
@@ -344,23 +346,26 @@ func (s RolloutSpec[T]) EvaluateWithFallback(flagKey string, fallback T, ctx Eva
 func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, ctx EvalContext) cfval.Field[string] {
 	var spec *RolloutSpec[string]
 
-	policy := omitEmpty
-
 	switch flagKey {
 	case RolloutFlagHomeVolumeMode:
-		spec, policy = c.Rollouts.HomeVolumeMode, volumeModeField
+		spec = c.Rollouts.HomeVolumeMode
 	case RolloutFlagRunnerImage:
-		spec, policy = c.Rollouts.RunnerImage, imageField
+		spec = c.Rollouts.RunnerImage
 	case RolloutFlagRCKubeImage:
-		spec, policy = c.Rollouts.RCKubeImage, imageField
+		spec = c.Rollouts.RCKubeImage
 	case RolloutFlagLXCFSDir:
-		spec, policy = c.Rollouts.LXCFSDir, lxcfsDirField
+		// An empty directory disables mounts, including in a rollout rule.
+		if c.Rollouts.LXCFSDir == nil {
+			return cfval.Default(fallback)
+		}
+
+		return c.Rollouts.LXCFSDir.EvaluateWithFallback(string(flagKey), fallback, ctx)
 	case RolloutFlagDockerDinDImage:
-		spec, policy = c.Rollouts.DockerDinDImage, imageField
+		spec = c.Rollouts.DockerDinDImage
 	case RolloutFlagDockerStorageVolumeMode:
-		spec, policy = c.Rollouts.DockerStorageVolumeMode, volumeModeField
+		spec = c.Rollouts.DockerStorageVolumeMode
 	case RolloutFlagArchiveKopiaImage:
-		spec, policy = c.Rollouts.ArchiveKopiaImage, imageField
+		spec = c.Rollouts.ArchiveKopiaImage
 	case RolloutFlagArchiveRestoreMode:
 		spec = c.Rollouts.ArchiveRestoreMode
 	case RolloutFlagArchiveFormat:
@@ -369,16 +374,14 @@ func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, c
 		// Non-string rollout flags; evaluated via typed helpers.
 	}
 
+	base := cfval.Default(fallback).When(fallback != "")
 	if spec == nil {
-		return policy.fallback(fallback)
+		return base
 	}
 
 	decision := spec.EvaluateWithFallback(string(flagKey), fallback, ctx)
-	if !policy.accepts(strings.TrimSpace(decision.ToValue())) {
-		return policy.fallback(fallback)
-	}
 
-	return decision
+	return decision.When(strings.TrimSpace(decision.ToValue()) != "").Or(base)
 }
 
 // EvaluateBool evaluates a boolean feature flag under rollouts.features against
@@ -388,7 +391,7 @@ func (c ManagerConfig) EvaluateBool(flagKey RolloutFlagKey, fallback bool, ctx E
 
 	spec, ok := c.Rollouts.Features[rawName]
 	if !ok {
-		return cfval.Of(fallback, cfval.SourceDefault)
+		return cfval.Default(fallback)
 	}
 
 	return spec.EvaluateWithFallback(FeatureFlagKey(flagKey), fallback, ctx)
@@ -451,6 +454,16 @@ func (c ManagerConfig) ResolveForWorkspace(ctx EvalContext) (ManagerConfig, Reso
 	return c.ResolveForWorkspaceWithDefaults(ctx, wsDefaults, matchedDefaultRules)
 }
 
+// ResolveRolloutDefaults returns the effective manager settings before rollout
+// rules run. Only this target's defaults belong in its RuntimeConfigHash.
+func (c ManagerConfig) ResolveRolloutDefaults(ws WorkspaceDefaults) ManagerConfig {
+	effective := cloneConfig(c)
+	effective.Defaults = DefaultsConfig{Workspace: ws}
+	effective.Runtime.RunnerImage = cmp.Or(ws.Image, c.Runtime.RunnerImage)
+
+	return effective
+}
+
 // ResolveForWorkspaceWithDefaults evaluates all configured rollouts using
 // pre-resolved WorkspaceDefaults and matched default rule names. Callers that
 // compute effective RuntimeClass or Docker settings from post-defaults values
@@ -461,28 +474,15 @@ func (c ManagerConfig) ResolveForWorkspaceWithDefaults(
 	wsDefaults WorkspaceDefaults,
 	matchedDefaultRules []string,
 ) (ManagerConfig, ResolvedRollouts) {
-	effective := cloneConfig(c)
+	effective := c.ResolveRolloutDefaults(wsDefaults)
 
 	var rec rolloutRecorder
-
-	// Normalize effective.Defaults to this Workspace's resolved defaults so
-	// RuntimeConfigHash does not flip unrelated Workspaces Outdated when
-	// defaults.env or non-matching defaults.rules change.
-	effective.Defaults = DefaultsConfig{Workspace: wsDefaults}
-	if wsDefaults.Image != "" {
-		effective.Runtime.RunnerImage = wsDefaults.Image
-	}
 
 	if len(matchedDefaultRules) > 0 {
 		rec.record("defaults", strings.Join(matchedDefaultRules, ","), strings.Join(matchedDefaultRules, ","), false, false)
 	}
 
-	defaultHomeVolumeMode := ""
-	if wsDefaults.Storage != nil {
-		defaultHomeVolumeMode = wsDefaults.Storage.VolumeMode
-	}
-
-	homeVolumeMode := c.EvaluateString(RolloutFlagHomeVolumeMode, defaultHomeVolumeMode, ctx)
+	homeVolumeMode := c.EvaluateString(RolloutFlagHomeVolumeMode, ptr.Deref(wsDefaults.Storage, StorageDefaults{}).VolumeMode, ctx)
 	if c.Rollouts.HomeVolumeMode != nil {
 		rec.record(string(RolloutFlagHomeVolumeMode), homeVolumeMode.MatchedRule(), homeVolumeMode.ToValue(), homeVolumeMode.IsDefault(), true)
 	}
@@ -532,10 +532,7 @@ func (c ManagerConfig) resolveDockerRollouts(
 	dindImage := c.applyStringRollout(RolloutFlagDockerDinDImage, c.Rollouts.DockerDinDImage != nil, &dst.DinDImage, ctx, rec, false)
 	storageMode := c.applyStringRollout(RolloutFlagDockerStorageVolumeMode, c.Rollouts.DockerStorageVolumeMode != nil, &dst.StorageVolumeMode, ctx, rec, true)
 
-	defaultLazy := false
-	if dst.Lazy != nil {
-		defaultLazy = *dst.Lazy
-	}
+	defaultLazy := ptr.Deref(dst.Lazy, false)
 
 	dockerLazy := c.EvaluateBool(RolloutFeatureDockerLazy, defaultLazy, ctx)
 	if _, configured := c.Rollouts.Features[string(RolloutFeatureDockerLazy)]; configured {
@@ -577,12 +574,9 @@ func (c ManagerConfig) resolveArchiveRollouts(
 	restoreMode := c.applyStringRollout(RolloutFlagArchiveRestoreMode, c.Rollouts.ArchiveRestoreMode != nil, &dst.RestoreMode, ctx, rec, true)
 	format := c.applyStringRollout(RolloutFlagArchiveFormat, c.Rollouts.ArchiveFormat != nil, &dst.Format, ctx, rec, true)
 
-	defaultParallel := 0
-	if dst.RestoreParallel != nil {
-		defaultParallel = *dst.RestoreParallel
-	}
+	defaultParallel := ptr.Deref(dst.RestoreParallel, 0)
 
-	restoreParallel := cfval.Of(defaultParallel, cfval.SourceDefault)
+	restoreParallel := cfval.Default(defaultParallel)
 	if c.Rollouts.ArchiveRestoreParallel != nil {
 		restoreParallel = c.Rollouts.ArchiveRestoreParallel.EvaluateWithFallback(string(RolloutFlagArchiveRestoreParallel), defaultParallel, ctx)
 		if restoreParallel.ToValue() > 0 {
@@ -593,12 +587,9 @@ func (c ManagerConfig) resolveArchiveRollouts(
 		rec.record(string(RolloutFlagArchiveRestoreParallel), restoreParallel.MatchedRule(), strconv.Itoa(restoreParallel.ToValue()), restoreParallel.IsDefault(), true)
 	}
 
-	var defaultAfter metav1.Duration
-	if dst.AfterSuspended != nil {
-		defaultAfter = *dst.AfterSuspended
-	}
+	defaultAfter := ptr.Deref(dst.AfterSuspended, metav1.Duration{})
 
-	afterSuspended := cfval.Of(defaultAfter, cfval.SourceDefault)
+	afterSuspended := cfval.Default(defaultAfter)
 	if c.Rollouts.ArchiveAfterSuspended != nil {
 		afterSuspended = c.Rollouts.ArchiveAfterSuspended.EvaluateWithFallback(string(RolloutFlagArchiveAfterSuspended), defaultAfter, ctx)
 		val := afterSuspended.ToValue()

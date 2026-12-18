@@ -30,7 +30,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -44,7 +43,6 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
-	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const (
@@ -289,26 +287,11 @@ func (r *DeviceReconciler) stepPlanRuntime(
 	state := deviceStateFromContext(ctx)
 	def := state.definition
 
-	var gpuCfg *managerconfig.GPUConfig
-
-	rcKubeImage := r.RCKubeImage
-
-	if r.Config != nil {
-		if snap := r.Config.Current(); snap != nil {
-			gpuCfg = &snap.Config.GPU
-			if snap.Config.Runtime.RCKubeImage != "" {
-				rcKubeImage = snap.Config.Runtime.RCKubeImage
-			}
-		}
-	}
-
 	ownerRef := metav1.NewControllerRef(dev, devicesv1alpha1.SchemeGroupVersion.WithKind("Device"))
 
 	plan, err := planDeviceRuntime(planInput{
 		Definition:     def,
-		RuntimeDef:     runtimedef.ResolveDefault(ptr.Deref(dev.Spec.RuntimeClassName, ptr.Deref(def.Spec.Defaults.RuntimeClassName, ""))),
-		GPUConfig:      gpuCfg,
-		RCKubeImage:    rcKubeImage,
+		Defaults:       resolveDeviceDefaults(r.Config.Current(), r.RCKubeImage),
 		OwnerNamespace: dev.Namespace,
 		OwnerName:      dev.Name,
 		OwnerRef:       ownerRef,

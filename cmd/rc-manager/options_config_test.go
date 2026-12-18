@@ -34,6 +34,7 @@ func TestBuildExplicitOverlayOnlyOverridesPassedFlags(t *testing.T) {
 
 	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	opts.AddFlags(fs)
+	assert.Equal(t, managerconfig.DefaultRuntimeConfig().RunnerImage, opts.Runtime.RunnerImage)
 
 	err := fs.Parse([]string{"--rc-kube-image=registry.example.com/rc/rc-kube:explicit"})
 	require.NoError(t, err)
@@ -147,4 +148,18 @@ func TestNeedyControllerNamespacePrecedence(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "flag-ns", store.Current().Config.Needy.ControllerNamespace)
 	})
+}
+
+func TestArchiveEnvOverlay(t *testing.T) {
+	t.Setenv("RC_ARCHIVE_S3_DISABLE_TLS", "false")
+
+	var opts Options
+
+	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	opts.AddFlags(fs)
+	overlay, err := BuildExplicitOverlay(fs, opts, storagearchive.Config{DisableTLS: false})
+	require.NoError(t, err)
+	store, err := managerconfig.NewStore(overlay, []byte("storageArchive:\n  disableTLS: true\n"), "1")
+	require.NoError(t, err)
+	assert.Equal(t, new(false), store.Current().Config.StorageArchive.DisableTLS)
 }

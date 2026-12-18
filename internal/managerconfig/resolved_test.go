@@ -124,3 +124,44 @@ func TestEmptyStringDefaults(t *testing.T) {
 	assert.False(t, target.HomeStorageClass().IsSet())
 	assert.Equal(t, cfval.SourceDefault, target.RunnerImage().Source())
 }
+
+func TestWorkspaceDefaultsCascade(t *testing.T) {
+	t.Parallel()
+
+	ws := new(workspacesv1alpha1.Workspace)
+	store, err := NewStore(ManagerConfig{}, nil, "")
+	require.NoError(t, err)
+
+	base := store.Current().Resolved().ForWorkspace(ws)
+	assert.Equal(t, "ghcr.io/nekomeowww/rc/runner:latest", base.RunnerImage().ToValue())
+	assert.Equal(t, cfval.Of(false, cfval.SourceBuiltin), base.DockerEnabled())
+	assert.Equal(t, cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceBuiltin), base.HomeVolumeMode())
+	assert.Equal(t, cfval.Default(""), base.Rollouts.LXCFSDir)
+
+	const config = "runtime:\n  runnerImage: example/config\n"
+
+	_, err = store.ReloadFromYAML([]byte(config), "1")
+	require.NoError(t, err)
+	assert.Equal(t, "example/config", store.Current().Resolved().ForWorkspace(ws).RunnerImage().ToValue())
+
+	overlay := ManagerConfig{Runtime: RuntimeConfig{RunnerImage: "example/override"}}
+	store, err = NewStore(overlay, []byte(config), "1")
+	require.NoError(t, err)
+	assert.Equal(t, "example/override", store.Current().Resolved().ForWorkspace(ws).RunnerImage().ToValue())
+
+	const defaults = "defaults:\n  workspace:\n    image: example/workspace\n"
+
+	_, err = store.ReloadFromYAML([]byte(config+defaults), "2")
+	require.NoError(t, err)
+	assert.Equal(t, "example/workspace", store.Current().Resolved().ForWorkspace(ws).RunnerImage().ToValue())
+
+	const rollout = "rollouts:\n  runnerImage:\n    default: example/rollout\n"
+
+	_, err = store.ReloadFromYAML([]byte(config+defaults+rollout), "3")
+	require.NoError(t, err)
+
+	cfg := store.Current().Resolved()
+	assert.Equal(t, "example/rollout", cfg.ForWorkspace(ws).RunnerImage().ToValue())
+	ws.Spec.Image = "example/explicit"
+	assert.Equal(t, cfval.Explicit("example/explicit"), cfg.ForWorkspace(ws).RunnerImage())
+}

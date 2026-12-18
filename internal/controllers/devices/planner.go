@@ -17,6 +17,7 @@ limitations under the License.
 package devices
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -41,6 +42,9 @@ import (
 )
 
 const (
+	// DefaultStorageSize is the writable capacity when both the definition and device omit it.
+	DefaultStorageSize = "10Gi"
+
 	labelDeviceName       = "devices.rc.ayaka.io/device"
 	labelDeviceDefinition = "devices.rc.ayaka.io/definition"
 	labelWarmPoolName     = "devices.rc.ayaka.io/warmpool"
@@ -110,11 +114,27 @@ type deviceRuntimePlan struct {
 	PoolKeyDigest      string
 }
 
+// deviceDefaults supplies the controller defaults shared by Devices and DeviceWarmPools.
+type deviceDefaults struct {
+	RCKubeImage string
+	GPUConfig   *managerconfig.GPUConfig
+}
+
+func resolveDeviceDefaults(snapshot *managerconfig.Snapshot, rcKubeImage string) deviceDefaults {
+	defaults := deviceDefaults{
+		RCKubeImage: rcKubeImage,
+	}
+	if snapshot != nil {
+		defaults.RCKubeImage = cmp.Or(snapshot.Config.Runtime.RCKubeImage, rcKubeImage)
+		defaults.GPUConfig = &snapshot.Config.GPU
+	}
+
+	return defaults
+}
+
 type planInput struct {
 	Definition         *devicesv1alpha1.DeviceDefinition
-	RuntimeDef         runtimedef.Definition
-	GPUConfig          *managerconfig.GPUConfig
-	RCKubeImage        string
+	Defaults           deviceDefaults
 	OwnerNamespace     string
 	OwnerName          string
 	OwnerRef           *metav1.OwnerReference
@@ -178,44 +198,20 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 		return nil, reconcilex.PermanentRejection(reasonInvalidDriverConfig, errs.ToAggregate().Error())
 	}
 
-	image := def.Spec.Image
-	if in.Image != "" {
-		image = in.Image
-	}
-
-	runtimeClassName := def.Spec.Defaults.RuntimeClassName
-	if in.RuntimeClassName != nil {
-		runtimeClassName = in.RuntimeClassName
-	}
-
-	storageSize := resource.MustParse("10Gi")
-	if def.Spec.Defaults.StorageSize != nil {
-		storageSize = def.Spec.Defaults.StorageSize.DeepCopy()
-	}
-
-	storageClassName := def.Spec.Defaults.StorageClassName
-	volumeMode := def.Spec.Defaults.VolumeMode
-	explicitVolumeMode := false
-
-	if in.Storage != nil {
-		if in.Storage.Size != nil {
-			storageSize = in.Storage.Size.DeepCopy()
-		}
-
-		if in.Storage.StorageClassName != nil {
-			storageClassName = in.Storage.StorageClassName
-		}
-
-		if in.Storage.VolumeMode != nil {
-			volumeMode = in.Storage.VolumeMode
-			explicitVolumeMode = true
-		}
-	}
+	defaults := def.Spec.Defaults
+	image := cmp.Or(in.Image, def.Spec.Image)
+	runtimeClassName := cmp.Or(in.RuntimeClassName, defaults.RuntimeClassName)
+	// Devices use the selected class preset. Workspace-specific rollouts do not apply.
+	resolvedDef := runtimedef.ResolveDefault(ptr.Deref(runtimeClassName, ""))
+	storage := ptr.Deref(in.Storage, devicesv1alpha1.DeviceStorageSpec{})
+	storageSize := cmp.Or(storage.Size, defaults.StorageSize, new(resource.MustParse(DefaultStorageSize))).DeepCopy()
+	storageClassName := cmp.Or(storage.StorageClassName, defaults.StorageClassName)
+	volumeMode := cmp.Or(storage.VolumeMode, defaults.VolumeMode)
 
 	// Do not reject an already-provisioned PVC solely because DeviceDefinition
 	// defaults drifted; PVC VolumeMode is immutable after creation.
-	if volumeMode != nil && (!in.HasExistingPVC || explicitVolumeMode) &&
-		in.RuntimeDef.Capabilities != nil && !in.RuntimeDef.SupportsVolumeMode(*volumeMode) {
+	if volumeMode != nil && (!in.HasExistingPVC || storage.VolumeMode != nil) &&
+		!resolvedDef.SupportsVolumeMode(*volumeMode) {
 		return nil, reconcilex.PermanentRejection(
 			reasonUnsupportedVolumeMode,
 			fmt.Sprintf("volumeMode %q is not supported by resolved RuntimeDefinition", *volumeMode),
@@ -223,10 +219,9 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 	}
 
 	// Layer PodRequirements: RuntimeDefinition.Pod -> DeviceDefinition.spec.defaults.pod -> Device.spec.pod.
-	resolvedDef := in.RuntimeDef
-	if def.Spec.Defaults.Pod != nil {
+	if defaults.Pod != nil {
 		resolvedDef = resolvedDef.ApplyOverride(runtimedef.Definition{
-			Pod: def.Spec.Defaults.Pod,
+			Pod: defaults.Pod,
 		})
 	}
 
@@ -236,17 +231,14 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 		})
 	}
 
-	gpu := def.Spec.Defaults.GPU
-	if in.GPU != nil {
-		gpu = in.GPU
-	}
+	gpu := cmp.Or(in.GPU, defaults.GPU)
 
-	baseRes := def.Spec.Defaults.Resources.DeepCopy()
+	baseRes := defaults.Resources.DeepCopy()
 	if len(in.Resources.Requests) > 0 || len(in.Resources.Limits) > 0 {
 		baseRes = in.Resources.DeepCopy()
 	}
 
-	userClaims := def.Spec.Defaults.ResourceClaims
+	userClaims := defaults.ResourceClaims
 	if len(in.ResourceClaims) > 0 {
 		userClaims = in.ResourceClaims
 	}
@@ -266,11 +258,11 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 		return nil, reconcilex.PermanentRejection(reasonInvalidDriverConfig, fmt.Sprintf("plan DRA resource claims: %v", err))
 	}
 
-	env := make([]corev1.EnvVar, 0, len(def.Spec.Defaults.Env)+len(in.Env))
-	env = append(env, def.Spec.Defaults.Env...)
+	env := make([]corev1.EnvVar, 0, len(defaults.Env)+len(in.Env))
+	env = append(env, defaults.Env...)
 	env = append(env, in.Env...)
 
-	imagePullSecrets := mergeImagePullSecrets(def.Spec.Defaults.ImagePullSecrets, in.ImagePullSecrets)
+	imagePullSecrets := mergeImagePullSecrets(defaults.ImagePullSecrets, in.ImagePullSecrets)
 
 	poolDigest, err := digest.SHA256JSONHex(poolKeyPayload{
 		DefinitionName:   def.Name,
@@ -292,7 +284,7 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 		Model:              def.Spec.Model,
 		Foldable:           def.Spec.FormFactor.Foldable,
 		Image:              image,
-		RCKubeImage:        in.RCKubeImage,
+		RCKubeImage:        in.Defaults.RCKubeImage,
 		RuntimeClassName:   runtimeClassName,
 		RuntimeDef:         resolvedDef,
 		PodReq:             resolvedDef.Pod,
@@ -317,14 +309,15 @@ func planDeviceGPU(
 	gpu *devicesv1alpha1.DeviceGPU,
 	in planInput,
 ) (*resourcev1.ResourceClaimTemplate, *corev1.PodResourceClaim, corev1.ResourceList, error) {
-	if gpu == nil || gpu.Count == 0 || in.GPUConfig == nil {
+	if gpu == nil || gpu.Count == 0 || in.Defaults.GPUConfig == nil {
 		return nil, nil, nil, nil
 	}
 
-	if in.GPUConfig.Mode == managerconfig.GPUModeDRA {
+	cfg := in.Defaults.GPUConfig
+	if cfg.Mode == managerconfig.GPUModeDRA {
 		deviceClass := strings.TrimSpace(gpu.DeviceClassName)
-		if deviceClass == "" && in.GPUConfig.DRA != nil {
-			deviceClass = strings.TrimSpace(in.GPUConfig.DRA.DeviceClassName)
+		if deviceClass == "" && cfg.DRA != nil {
+			deviceClass = strings.TrimSpace(cfg.DRA.DeviceClassName)
 		}
 
 		if deviceClass == "" {
@@ -339,9 +332,9 @@ func planDeviceGPU(
 		}
 
 		var memKey, coresKey string
-		if in.GPUConfig.DRA != nil {
-			memKey = in.GPUConfig.DRA.MemoryCapacityKey
-			coresKey = in.GPUConfig.DRA.CoresCapacityKey
+		if cfg.DRA != nil {
+			memKey = cfg.DRA.MemoryCapacityKey
+			coresKey = cfg.DRA.CoresCapacityKey
 		}
 
 		tmpl, err := resourceclaim.BuildGPUTemplate(resourceclaim.GPUTemplateSpec{
@@ -371,27 +364,18 @@ func planDeviceGPU(
 	}
 
 	extended := make(corev1.ResourceList)
-	countRes := corev1.ResourceName(in.GPUConfig.Resource)
-	if countRes == "" {
-		countRes = corev1.ResourceName(managerconfig.DefaultGPUResource)
-	}
+	countRes := corev1.ResourceName(cmp.Or(cfg.Resource, managerconfig.DefaultGPUResource))
 
 	extended[countRes] = *resource.NewQuantity(int64(gpu.Count), resource.DecimalSI)
 
 	if gpu.Memory != nil && !gpu.Memory.IsZero() {
-		memRes := corev1.ResourceName(in.GPUConfig.MemoryResource)
-		if memRes == "" {
-			memRes = corev1.ResourceName(managerconfig.DefaultGPUMemoryResource)
-		}
+		memRes := corev1.ResourceName(cmp.Or(cfg.MemoryResource, managerconfig.DefaultGPUMemoryResource))
 
 		extended[memRes] = gpu.Memory.DeepCopy()
 	}
 
 	if gpu.Cores > 0 {
-		coresRes := corev1.ResourceName(in.GPUConfig.CoresResource)
-		if coresRes == "" {
-			coresRes = corev1.ResourceName(managerconfig.DefaultGPUCoresResource)
-		}
+		coresRes := corev1.ResourceName(cmp.Or(cfg.CoresResource, managerconfig.DefaultGPUCoresResource))
 
 		extended[coresRes] = *resource.NewQuantity(int64(gpu.Cores), resource.DecimalSI)
 	}

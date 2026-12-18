@@ -33,6 +33,42 @@ func TestParseWipefsSignatures(t *testing.T) {
 	assert.Equal(t, "dos,LVM2_member", parseWipefsSignatures("  dos \nLVM2_member\n"))
 }
 
+func TestFormatExt4(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects empty device path", func(t *testing.T) {
+		t.Parallel()
+
+		err := FormatExt4(context.Background(), "")
+		require.Error(t, err)
+		require.EqualError(t, err, "device path must be set")
+	})
+
+	t.Run("formats a blank image and is idempotent on subsequent runs", func(t *testing.T) {
+		t.Parallel()
+
+		_, lookErr := exec.LookPath("mkfs.ext4")
+		if lookErr != nil {
+			t.Skip("mkfs.ext4 not available in PATH")
+		}
+
+		imgPath := filepath.Join(t.TempDir(), "disk.img")
+		f, err := os.Create(imgPath)
+		require.NoError(t, err)
+		require.NoError(t, f.Truncate(16<<20))
+		require.NoError(t, f.Close())
+
+		require.NoError(t, FormatExt4(context.Background(), imgPath))
+
+		info, err := probeBlockDevice(imgPath)
+		require.NoError(t, err)
+		assert.Equal(t, ext4FSType, info.Name)
+
+		// Second call must hit the fast-path ext4 probe without reformatting.
+		require.NoError(t, FormatExt4(context.Background(), imgPath))
+	})
+}
+
 func TestPrepareExt4RejectsEmptyPaths(t *testing.T) {
 	t.Parallel()
 

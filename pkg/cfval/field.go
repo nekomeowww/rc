@@ -39,14 +39,18 @@ const (
 // DefaultRule identifies the fallback path in rollout attribution.
 const DefaultRule = "default"
 
-// Field holds a configuration value and its source. The zero value is unset.
-// Reference-bearing payloads are borrowed and must be treated as immutable.
-type Field[T any] struct {
-	Resolution[Source, T]
-
-	rule   string
-	bucket int
+// Attribution identifies a field assignment without exposing the configured value.
+// Rule is empty for a rollout default. Bucket is -1 when no bucket was used.
+type Attribution struct {
+	Source Source
+	Rule   string
+	Bucket int
 }
+
+type selection[T any] = Resolution[Attribution, T]
+
+// Field holds a selected value and its attribution. The zero value inherits.
+type Field[T any] struct{ selection[T] }
 
 // Explicit records a target value, including an explicit zero.
 func Explicit[T any](value T) Field[T] { return Of(value, SourceExplicit) }
@@ -83,16 +87,26 @@ func (f Field[T]) When(condition bool) Field[T] {
 
 // Of records a value including explicit zero values.
 func Of[T any](value T, source Source) Field[T] {
-	if source == SourceUnset {
+	return FromPatch(Set(value), source)
+}
+
+// FromPatch associates a set or clear with its author. Omission has no author.
+func FromPatch[T any](patch Patch[T], source Source) Field[T] {
+	if source == SourceUnset || (!patch.IsSet() && !patch.IsClear()) {
 		return Field[T]{}
 	}
 
-	selected := Resolution[Source, T]{
-		Patch:   Set(value),
-		source:  source,
-		sources: []Source{source},
+	return attributed(patch, Attribution{Source: source, Bucket: -1})
+}
+
+func attributed[T any](patch Patch[T], origin Attribution) Field[T] {
+	selected := selection[T]{
+		operation: patch,
+		source:    origin,
+		sources:   []Attribution{origin},
 	}
-	return Field[T]{Resolution: selected}
+
+	return Field[T]{selection: selected}
 }
 
 // FromPtr preserves the distinction between nil and a pointer to a zero value.
@@ -106,57 +120,64 @@ func FromPtr[T any](value *T, source Source) Field[T] {
 
 // FromRollout records a named match. An empty rule denotes a configured fallback.
 func FromRollout[T any](value T, matchedRule string, bucket int) Field[T] {
-	field := Of(value, SourceRollout)
-	field.rule = matchedRule
-	field.bucket = bucket
-	return field
+	if matchedRule == "" {
+		bucket = -1
+	}
+
+	return attributed(Set(value), Attribution{Source: SourceRollout, Rule: matchedRule, Bucket: bucket})
 }
+
+// Source returns the selected author, including the author of a clear.
+func (f Field[T]) Source() Source { return f.source.Source }
+
+// Sources lists eligible sources in low-to-high order, including shadowed assignments.
+func (f Field[T]) Sources() []Source {
+	out := make([]Source, len(f.sources))
+	for i, a := range f.sources {
+		out[i] = a.Source
+	}
+
+	return out
+}
+
+// Attributions includes rule names and bucket decisions for every eligible source.
+func (f Field[T]) Attributions() []Attribution { return f.selection.Sources() }
 
 // MatchedRule returns the rollout attribution used in metrics.
 func (f Field[T]) MatchedRule() string {
-	if f.source == SourceDefault || (f.source == SourceRollout && f.rule == "") {
+	if f.Source() == SourceDefault || (f.Source() == SourceRollout && f.source.Rule == "") {
 		return DefaultRule
 	}
 
-	return f.rule
+	return f.source.Rule
 }
 
 // Bucket returns the rollout bucket, or -1 for unbucketed fields.
 func (f Field[T]) Bucket() int {
-	if f.source != SourceRollout || f.IsDefault() {
+	if f.Source() != SourceRollout || f.IsDefault() {
 		return -1
 	}
 
-	return f.bucket
+	return f.source.Bucket
 }
 
 // IsExplicit reports whether the target explicitly requested the value.
-func (f Field[T]) IsExplicit() bool { return f.source == SourceExplicit }
+func (f Field[T]) IsExplicit() bool { return f.Source() == SourceExplicit }
 
 // IsDefault includes configured rollout defaults as well as ordinary defaults.
 func (f Field[T]) IsDefault() bool {
-	return f.source == SourceDefault || f.source == SourceBuiltin ||
-		(f.source == SourceRollout && f.rule == "")
+	return f.Source() == SourceDefault || f.Source() == SourceBuiltin ||
+		(f.Source() == SourceRollout && f.source.Rule == "")
 }
 
-// Or keeps the receiver when set and otherwise returns other.
+// Or keeps a set or clear and records the fallback as shadowed. Omission inherits.
 func (f Field[T]) Or(other Field[T]) Field[T] {
-	if !f.IsSet() && !f.IsClear() {
-		return other
-	}
-	if len(other.sources) > 0 {
-		f.sources = slices.Concat(other.sources, f.sources)
-	}
-	return f
+	return Coalesce(f, other)
 }
 
 // Map converts a set value once and carries its attribution through unchanged.
 func (f Field[T]) Map[U any](fn func(T) U) Field[U] {
-	return Field[U]{
-		Resolution: f.Resolution.Map(fn),
-		rule:       f.rule,
-		bucket:     f.bucket,
-	}
+	return Field[U]{selection: f.selection.Map(fn)}
 }
 
 // ToString formats a value with xo.Stringify for use with Field.Map.
@@ -166,11 +187,26 @@ func ToString[T any](v T) string { return xo.Stringify(v) }
 // Field.Map infers From, so callers only specify the destination type.
 func As[To, From ~string](v From) To { return To(v) }
 
-// Coalesce selects the first set candidate in caller order.
+// Coalesce selects the first set or clear in caller order, retaining lower sources.
 func Coalesce[T any](candidates ...Field[T]) Field[T] {
 	var selected Field[T]
+
+	count := 0
 	for _, candidate := range candidates {
-		selected = selected.Or(candidate)
+		if count == 0 {
+			selected = candidate
+		}
+
+		count += len(candidate.sources)
 	}
+	if count == len(selected.sources) {
+		return selected
+	}
+
+	selected.sources = make([]Attribution, 0, count)
+	for _, candidate := range slices.Backward(candidates) {
+		selected.sources = append(selected.sources, candidate.sources...)
+	}
+
 	return selected
 }

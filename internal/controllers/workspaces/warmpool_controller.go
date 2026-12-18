@@ -56,6 +56,7 @@ const (
 	warmPoolStateLabel                       = "workspaces.rc.ayaka.io/warm-pool-state"
 	warmPoolStateAvailable                   = "available"
 	warmPoolStateClaimed                     = "claimed"
+	warmTemplateDigestLength                 = 16
 	warmPoolTemplateHashAnnotation           = "workspaces.rc.ayaka.io/warm-pool-template-hash"
 	warmPoolAdoptedTopologyPendingAnnotation = "workspaces.rc.ayaka.io/warm-pool-topology-pending"
 	warmPoolTopologyPendingValue             = "pending"
@@ -536,8 +537,39 @@ func warmPoolTemplateHash(
 	cfg reconciledManagerConfig,
 	rtPlan *plannedRuntimeDefinition,
 ) (string, error) {
-	image := cfg.RunnerImage().ToValue()
+	runtimeHash, err := cfg.warmRuntimeHash(rtPlan)
+	if err != nil {
+		return "", err
+	}
 
+	// Resource requests can be resized and PVC compatibility is checked
+	// against the live claim. Only the pool needs to recycle for these edits.
+	storage := pool.Spec.Storage
+	storage.VolumeMode = nil
+	storage.StorageClassName = ""
+
+	template, err := digest.SHA256JSONHexPrefix(struct {
+		Image            string
+		Storage          workspacesv1alpha1.PersistentStorageSpec
+		HomeStorageClass string
+		Resources        corev1.ResourceRequirements
+	}{
+		Image:            cfg.RunnerImage().ToValue(),
+		Storage:          storage,
+		HomeStorageClass: cfg.HomeStorageClass().ToValue(),
+		Resources:        pool.Spec.Resources,
+	}, warmTemplateDigestLength)
+	if err != nil {
+		return "", fmt.Errorf("hash warm pool template: %w", err)
+	}
+
+	return runtimeHash + ":" + template, nil
+}
+
+// warmRuntimeHash fingerprints adoption-sensitive runtime settings shared by
+// the pool and Workspace. Compare the planned placement before scheduling
+// adds node-specific fields to a live Pod.
+func (cfg reconciledManagerConfig) warmRuntimeHash(rtPlan *plannedRuntimeDefinition) (string, error) {
 	dockerEnabled := cfg.DockerEnabled().ToValue()
 
 	lxcfsDir := cfg.Effective.Runtime.LXCFSDir
@@ -545,17 +577,10 @@ func warmPoolTemplateHash(
 		lxcfsDir = ""
 	}
 
-	// The effective mode and class are hashed separately from the rest of storage.
-	storage := pool.Spec.Storage
-	storage.VolumeMode = nil
-	storage.StorageClassName = ""
-
 	payload := struct {
-		Image             string
-		Storage           workspacesv1alpha1.PersistentStorageSpec
+		RCKubeImage       string
+		Placement         rcplatform.Placement
 		HomeVolumeMode    corev1.PersistentVolumeMode
-		HomeStorageClass  string
-		Resources         corev1.ResourceRequirements
 		PodLevelResources bool
 		LXCFSDir          string
 		EffectiveRC       string
@@ -569,11 +594,9 @@ func warmPoolTemplateHash(
 		DockerMirror      string
 		RuntimeDefinition runtimedef.Definition
 	}{
-		Image:             image,
-		Storage:           storage,
+		RCKubeImage:       rcKubeImageOrDefault(cfg.RCKubeImage().ToValue()),
+		Placement:         rtPlan.Placement,
 		HomeVolumeMode:    rtPlan.HomeVolume.Effective,
-		HomeStorageClass:  cfg.HomeStorageClass().ToValue(),
-		Resources:         pool.Spec.Resources,
 		PodLevelResources: cfg.podLevelResources,
 		LXCFSDir:          lxcfsDir,
 		EffectiveRC:       rtPlan.RuntimeClassName,
@@ -592,12 +615,12 @@ func warmPoolTemplateHash(
 		payload.DockerMirror = cfg.docker.RegistryMirror
 	}
 
-	hash, err := digest.SHA256JSONHexPrefix(payload, 16)
+	hash, err := digest.SHA256JSONHexPrefix(payload, 32)
 	if err != nil {
-		return "", fmt.Errorf("hash warm pool template digest: %w", err)
+		return "", fmt.Errorf("hash warm runtime: %w", err)
 	}
 
-	return hash, nil
+	return "v1:" + hash, nil
 }
 
 func podVolumeClaimName(pod *corev1.Pod, volumeName string) string {

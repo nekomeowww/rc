@@ -346,10 +346,12 @@ func TestWorkspaceWarmPoolKataBlockAndTemplateRollover(t *testing.T) {
 	require.NoError(t, cli.Status().Update(ctx, warmPod))
 
 	wsReconciler := &WorkspaceReconciler{
-		Client:    cli,
-		APIReader: cli,
-		Scheme:    scheme,
-		Docker:    poolReconciler.Docker,
+		Client:            cli,
+		APIReader:         cli,
+		Scheme:            scheme,
+		Docker:            poolReconciler.Docker,
+		RCKubeImage:       poolReconciler.RCKubeImage,
+		PodLevelResources: poolReconciler.PodLevelResources,
 	}
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 	require.NoError(t, err)

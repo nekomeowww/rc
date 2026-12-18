@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -201,6 +202,11 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 		return r.finalizeWarmPodClaim(ctx, workspace, existing, nil)
 	}
 
+	runtimeHash, err := mgrCfg.warmRuntimeHash(&resolved.runtimeDef)
+	if err != nil {
+		return false, err
+	}
+
 	desiredResources := workspaceResources(workspace.Spec, resolved.gpuResources)
 
 	candidates, err := warmPoolStore.ListManyAvailableByName(ctx, workspace.Namespace, poolName)
@@ -211,6 +217,13 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 	for i := range candidates {
 		candidate := candidates[i]
 		if !candidate.DeletionTimestamp.IsZero() || !conditions.IsPodReady(&candidate) {
+			continue
+		}
+
+		// The versioned prefix must match even when the pool has not yet
+		// recycled stale Pods after a policy change.
+		template, ok := strings.CutPrefix(candidate.Annotations[warmPoolTemplateHashAnnotation], runtimeHash+":")
+		if !ok || len(template) != warmTemplateDigestLength {
 			continue
 		}
 

@@ -1019,9 +1019,13 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 	}
 
 	r := new(WorkspaceWarmPoolReconciler)
-	r.Config = managerconfig.NewStaticStore(managerconfig.ManagerConfig{
+
+	var err error
+
+	r.Config, err = managerconfig.NewStore(managerconfig.ManagerConfig{
 		Defaults: managerconfig.DefaultsConfig{Workspace: managerconfig.WorkspaceDefaults{RuntimeClassName: testKataRuntimeClass}},
-	})
+	}, nil, "")
+	require.NoError(t, err)
 	cfg1 := r.resolveManagerConfig(t.Context(), pool)
 	plan1, rej := cfg1.planWarmPoolRuntimeDefinition(nil)
 	require.Nil(t, rej)
@@ -1040,9 +1044,10 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, h1, explicitHash)
 
-	r.Config = managerconfig.NewStaticStore(managerconfig.ManagerConfig{
+	r.Config, err = managerconfig.NewStore(managerconfig.ManagerConfig{
 		Defaults: managerconfig.DefaultsConfig{Workspace: managerconfig.WorkspaceDefaults{RuntimeClassName: testSysboxRuntimeClass}},
-	})
+	}, nil, "")
+	require.NoError(t, err)
 	cfg2 := r.resolveManagerConfig(t.Context(), pool)
 	plan2, rej := cfg2.planWarmPoolRuntimeDefinition(nil)
 	require.Nil(t, rej)

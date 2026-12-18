@@ -147,3 +147,15 @@ func TestFieldSources(t *testing.T) {
 	assert.Equal(t, want[:2], base.Sources())
 	assert.Empty(t, cfval.Field[int]{}.Sources())
 }
+
+func TestClear(t *testing.T) {
+	t.Parallel()
+
+	cleared := cfval.FromPatch(cfval.Clear[int](), cfval.SourceExplicit)
+	result := cfval.Coalesce(cleared, cfval.Default(7)).Map(cfval.ToString)
+	check := assert.New(t)
+	check.True(result.IsClear())
+	check.Nil(result.ToPtr())
+	check.Equal(cfval.SourceExplicit, result.Source())
+	check.Equal([]cfval.Source{cfval.SourceDefault, cfval.SourceExplicit}, result.Sources())
+}

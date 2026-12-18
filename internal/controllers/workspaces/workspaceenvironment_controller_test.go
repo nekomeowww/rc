@@ -442,12 +442,13 @@ func TestEnvironmentImageDefaults(t *testing.T) {
 		customImage  = "example.com/runner:custom"
 	)
 
-	store := managerconfig.NewStaticStore(managerconfig.ManagerConfig{
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{
 		Runtime: managerconfig.RuntimeConfig{
 			RunnerImage:        linuxImage,
 			WindowsRunnerImage: windowsImage,
 		},
-	})
+	}, nil, "")
+	require.NoError(t, err)
 
 	for _, tc := range []struct {
 		name  string

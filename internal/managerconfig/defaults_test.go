@@ -201,7 +201,7 @@ func TestDefaultsMerge(t *testing.T) {
 	})
 }
 
-func TestNewStaticStore(t *testing.T) {
+func TestStoreIsolation(t *testing.T) {
 	t.Parallel()
 
 	cfg := ManagerConfig{
@@ -217,7 +217,8 @@ func TestNewStaticStore(t *testing.T) {
 		},
 	}
 
-	store := NewStaticStore(cfg)
+	store, err := NewStore(cfg, nil, "")
+	require.NoError(t, err)
 	require.NotNil(t, store)
 
 	// Mutating the caller's struct must not affect the stored snapshot.

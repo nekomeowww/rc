@@ -72,6 +72,54 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		assert.Equal(t, fast.PoolKeyDigest, equivalent.PoolKeyDigest)
 	})
 
+	// ROOT CAUSE:
+	// The warm key hashed the raw GPU request, so changing an inherited DRA
+	// class could leave an incompatible Pod eligible for adoption. Fingerprint
+	// the generated template spec independently of the owning object.
+	t.Run("warm compatibility follows the resolved GPU class across different owners", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := managerconfig.ManagerConfig{
+			GPU: managerconfig.GPUConfig{
+				Mode: managerconfig.GPUModeDRA,
+				DRA:  &managerconfig.GPUDRAConfig{DeviceClassName: "first.example.com"},
+			},
+		}
+		store, err := managerconfig.NewStore(cfg, nil, "")
+		require.NoError(t, err)
+
+		in := planInput{
+			Definition: sampleDeviceDefinition(),
+			Manager:    store.Current(),
+			Target: metav1.ObjectMeta{
+				Name:      testWarmPoolName,
+				Namespace: testNamespace,
+			},
+			Pool: true,
+			Spec: devicesv1alpha1.DeviceSpec{GPU: &devicesv1alpha1.DeviceGPU{Count: 1}},
+		}
+		warm, err := planDeviceRuntime(in)
+		require.NoError(t, err)
+		require.NotNil(t, warm.DesiredGPUTemplate)
+
+		in.Pool = false
+		in.Target.Name = testDeviceFast
+		device, err := planDeviceRuntime(in)
+		require.NoError(t, err)
+		require.NotNil(t, device.DesiredGPUTemplate)
+		assert.NotEqual(t, warm.DesiredGPUTemplate.Name, device.DesiredGPUTemplate.Name)
+		assert.Equal(t, warm.PoolKeyDigest, device.PoolKeyDigest)
+
+		cfg.GPU.DRA = &managerconfig.GPUDRAConfig{DeviceClassName: "second.example.com"}
+		store, err = managerconfig.NewStore(cfg, nil, "")
+		require.NoError(t, err)
+
+		in.Manager = store.Current()
+		changed, err := planDeviceRuntime(in)
+		require.NoError(t, err)
+		assert.NotEqual(t, warm.PoolKeyDigest, changed.PoolKeyDigest)
+	})
+
 	t.Run("rejects missing DeviceDefinition", func(t *testing.T) {
 		t.Parallel()
 
@@ -311,19 +359,21 @@ func TestBuildDevicePod(t *testing.T) {
 			{Name: sharedPullSecret},
 		}
 
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{
+			GPU: managerconfig.GPUConfig{
+				Mode: managerconfig.GPUModeDRA,
+				DRA: &managerconfig.GPUDRAConfig{
+					DeviceClassName:   "gpu.example.com",
+					MemoryCapacityKey: "memory",
+					CoresCapacityKey:  "cores",
+				},
+			},
+			Runtime: managerconfig.RuntimeConfig{RCKubeImage: "registry.example.com/rc/rc-kube:latest"},
+		}, nil, "")
+		require.NoError(t, err)
 		plan, err := planDeviceRuntime(planInput{
 			Definition: def,
-			Manager: managerconfig.NewStaticStore(managerconfig.ManagerConfig{
-				GPU: managerconfig.GPUConfig{
-					Mode: managerconfig.GPUModeDRA,
-					DRA: &managerconfig.GPUDRAConfig{
-						DeviceClassName:   "gpu.example.com",
-						MemoryCapacityKey: "memory",
-						CoresCapacityKey:  "cores",
-					},
-				},
-				Runtime: managerconfig.RuntimeConfig{RCKubeImage: "registry.example.com/rc/rc-kube:latest"},
-			}).Current(),
+			Manager:    store.Current(),
 			Target: metav1.ObjectMeta{
 				Namespace: testNamespace,
 				Name:      deviceOwnerName,

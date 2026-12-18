@@ -182,17 +182,23 @@ func planDeviceRuntime(in planInput) (*deviceRuntimePlan, error) {
 		ServiceAccount:     spec.ServiceAccountName,
 		ImagePullSecrets:   mergeImagePullSecrets(defaults.ImagePullSecrets, spec.ImagePullSecrets),
 	}
+
+	var gpuTemplate *resourcev1.ResourceClaimTemplateSpec
+	if desiredGPUTemplate != nil {
+		gpuTemplate = &desiredGPUTemplate.Spec
+	}
+
 	// Fingerprint effective inputs once, excluding object identity and provenance.
 	// Keys predating RuntimeDefinition support must miss to prevent stale adoption.
 	plan.PoolKeyDigest, err = digest.SHA256JSONHex(struct {
 		*deviceRuntimePlan
 
-		GPU       *devicesv1alpha1.DeviceGPU
-		Resources corev1.ResourceRequirements
-		Claims    []corev1.PodResourceClaim
+		GPUTemplate *resourcev1.ResourceClaimTemplateSpec
+		Resources   corev1.ResourceRequirements
+		Claims      []corev1.PodResourceClaim
 	}{
 		deviceRuntimePlan: plan,
-		GPU:               gpu,
+		GPUTemplate:       gpuTemplate,
 		Resources:         podPlan.Resources,
 		Claims:            claims,
 	})

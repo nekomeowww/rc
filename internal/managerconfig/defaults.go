@@ -58,6 +58,7 @@ func (m RuleMatcher) validate(fldPath *field.Path, names map[string]struct{}) fi
 	} else if _, duplicate := names[m.Name]; duplicate {
 		errs = append(errs, field.Duplicate(fldPath.Child("name"), m.Name))
 	}
+
 	names[m.Name] = struct{}{}
 
 	if m.Percentage != nil && (*m.Percentage < 0 || *m.Percentage > 100) {
@@ -249,6 +250,7 @@ func (c DefaultsConfig) ResolveEnv(ctx EvalContext) (EnvDefaults, []string) {
 
 func (c DefaultsConfig) matchDefaults[T comparable](ctx EvalContext, base T, read func(DefaultRule) T) cfval.Layers[string, T] {
 	layers := cfval.Layers[string, T]{{Data: base}}
+
 	var empty T
 	for _, rule := range c.Rules {
 		patch := read(rule)
@@ -259,6 +261,7 @@ func (c DefaultsConfig) matchDefaults[T comparable](ctx EvalContext, base T, rea
 			layers = append(layers, cfval.Layer[string, T]{Source: rule.Name, Data: patch})
 		}
 	}
+
 	return layers
 }
 
@@ -273,6 +276,7 @@ func applyDefaults[T any](layers cfval.Layers[string, T], merge func(*T, T)) (T,
 			matched = append(matched, layer.Source)
 		}
 	}
+
 	return effective, matched
 }
 
@@ -351,6 +355,7 @@ func (o overlay) applyDefaults(dst *DefaultsConfig, src DefaultsConfig) {
 	}
 
 	o.record("defaults.rules")
+
 	dst.Rules = make([]DefaultRule, len(src.Rules))
 	for i, rule := range src.Rules {
 		dst.Rules[i].RuleMatcher = rule.clone()

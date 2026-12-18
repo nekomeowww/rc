@@ -861,3 +861,27 @@ func TestLiveConfigMapHotReloadIsolatedCache(t *testing.T) {
 	mgrCancel()
 	require.NoError(t, <-mgrDone)
 }
+
+func TestRolloutSources(t *testing.T) {
+	t.Parallel()
+
+	spec := RolloutSpec[int]{
+		Default: new(1),
+		Rules: []RolloutRule[int]{
+			{Name: "winner", Value: 0},
+			{Name: "other", When: "false", Value: 3},
+			{Name: "shadowed", Value: 2},
+		},
+	}
+	field := spec.EvaluateWithFallback("example", 4, EvalContext{}).Map(cfval.ToString)
+	check := assert.New(t)
+	check.Equal("0", field.ToValue())
+	check.Equal("winner", field.MatchedRule())
+	trace := field.Attributions()
+	require.Len(t, trace, 4)
+	check.Equal(cfval.SourceDefault, trace[0].Source)
+	check.Equal(cfval.SourceRollout, trace[1].Source)
+	check.Empty(trace[1].Rule)
+	check.Equal("shadowed", trace[2].Rule)
+	check.Equal("winner", trace[3].Rule)
+}

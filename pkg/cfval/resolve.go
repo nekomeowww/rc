@@ -84,9 +84,12 @@ type Assignment[S, T any] struct {
 	Source S
 }
 
+// Embed privately so a caller cannot replace a resolved value independently of its origin.
+type operation[T any] = Patch[T]
+
 // Resolution retains the selected operation and the sources that supplied this leaf.
 type Resolution[S, T any] struct {
-	Patch[T]
+	operation[T]
 
 	source  S
 	sources []S
@@ -103,9 +106,9 @@ func (r Resolution[S, T]) Map[U any](convert func(T) U) Resolution[S, U] {
 	out := Resolution[S, U]{source: r.source, sources: r.sources}
 	switch {
 	case r.IsSet():
-		out.Patch = Set(convert(r.value))
+		out.operation = Set(convert(r.value))
 	case r.IsClear():
-		out.Patch = Clear[U]()
+		out.operation = Clear[U]()
 	}
 
 	return out
@@ -152,8 +155,8 @@ func (layers Layers[S, P]) ResolveWith[T any](read func(P) Patch[T], merge Merge
 	}
 
 	return Resolution[S, T]{
-		Patch:   selected.Patch,
-		source:  selected.Source,
-		sources: sources,
+		operation: selected.Patch,
+		source:    selected.Source,
+		sources:   sources,
 	}, nil
 }

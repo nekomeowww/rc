@@ -574,13 +574,16 @@ rollouts:
 func TestWarmPoolRolloutEvalContextPrecedence(t *testing.T) {
 	t.Parallel()
 
-	view := managerconfig.NewStaticStore(managerconfig.ManagerConfig{
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{
 		Docker: managerconfig.DockerConfig{RuntimeClass: "docker-rc"},
 		Defaults: managerconfig.DefaultsConfig{Workspace: managerconfig.WorkspaceDefaults{
 			RuntimeClassName: "default-rc",
 			Docker:           &managerconfig.DockerDefaults{Enabled: ptr.To(true)},
 		}},
-	}).Current().Resolved()
+	}, nil, "")
+	require.NoError(t, err)
+
+	view := store.Current().Resolved()
 
 	t.Run("ExplicitRuntimeClassWinsOverDockerRuntimeClass", func(t *testing.T) {
 		t.Parallel()

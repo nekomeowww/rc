@@ -16,11 +16,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 type warmClaimFixture struct {
@@ -88,7 +90,7 @@ func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
 		ws:       ws,
 		pool:     pool,
 		pods:     pods.Items,
-		resolved: plannedWarmWorkspace(t, ws, platform, testRunnerImage, new(WorkspaceReconciler).staticManagerConfig(ws)),
+		resolved: plannedWarmWorkspace(t, ws, platform, testRunnerImage, (&WorkspaceReconciler{RCKubeImage: testRCKubeImage}).staticManagerConfig(ws)),
 	}
 }
 
@@ -144,6 +146,49 @@ func TestWarmPoolFallback(t *testing.T) {
 				pod.Finalizers = []string{"example.com/hold"}
 				require.NoError(t, f.kube.Update(t.Context(), pod))
 				require.NoError(t, f.kube.Delete(t.Context(), pod))
+			},
+		},
+		{
+			// ROOT CAUSE:
+			// Comparing class names alone missed label-selected placement
+			// requirements on Workspaces sharing a class with the pool.
+			name: "same class but a different RuntimeDefinition placement",
+			change: func(t *testing.T, f *warmClaimFixture) {
+				t.Helper()
+
+				f.ws.Labels = map[string]string{"tier": "scheduled"}
+				cfg := f.reconciler(f.kube).staticManagerConfig(f.ws)
+				def := configsv1alpha1.RuntimeDefinition{
+					Name: "scheduled-runtime",
+					Spec: configsv1alpha1.RuntimeDefinitionSpec{
+						Match: configsv1alpha1.RuntimeDefinitionMatch{Labels: map[string]string{"tier": "scheduled"}},
+						Pod:   &runtimedef.PodRequirements{NodeSelector: map[string]string{"storage": "ssd"}},
+					},
+				}
+				plan, rej := cfg.planWorkspaceRuntimeDefinition(f.ws, f.resolved, []configsv1alpha1.RuntimeDefinition{def})
+				require.Nil(t, rej)
+				require.Equal(t, "ssd", plan.Placement.NodeSelector["storage"])
+
+				f.resolved.mgrCfg = cfg
+				f.resolved.runtimeDef = *plan
+			},
+		},
+		{
+			name: "different injected rc-kube image",
+			change: func(_ *testing.T, f *warmClaimFixture) {
+				r := f.reconciler(f.kube)
+				r.RCKubeImage = "example.com/rc-kube:v2"
+				f.resolved.mgrCfg = r.staticManagerConfig(f.ws)
+			},
+		},
+		{
+			name: "missing compatibility fingerprint",
+			change: func(t *testing.T, f *warmClaimFixture) {
+				t.Helper()
+
+				pod := &f.pods[0]
+				pod.Annotations = nil
+				require.NoError(t, f.kube.Update(t.Context(), pod))
 			},
 		},
 		{
@@ -433,7 +478,12 @@ defaults:
   workspace:
     storage:
       storageClassName: ` + tc.managerDefault)
-				store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, cfg, "rv-1")
+				store, err := managerconfig.NewStore(managerconfig.ManagerConfig{
+					Runtime: managerconfig.RuntimeConfig{
+						RCKubeImage:       testRCKubeImage,
+						PodLevelResources: new(false),
+					},
+				}, cfg, "rv-1")
 				check.NoError(err)
 
 				r.Config = store

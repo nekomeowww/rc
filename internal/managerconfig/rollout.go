@@ -330,17 +330,19 @@ func (s *RolloutSpec[T]) selectValue(flagKey string, ctx EvalContext) cfval.Fiel
 		return cfval.Field[T]{}
 	}
 
+	// Keep every matching rule for attribution. Declaration order still selects
+	// the first match, and only that match is emitted to rollout metrics.
+	var candidates []cfval.Field[T]
 	for _, rule := range s.Rules {
 		if ok, bucket := rule.matchBucket(flagKey, ctx); ok {
-			return cfval.FromRollout(rule.Value, rule.Name, bucket)
+			candidates = append(candidates, cfval.FromRollout(rule.Value, rule.Name, bucket))
 		}
 	}
-
 	if s.Default != nil {
-		return cfval.FromRollout(*s.Default, "", -1)
+		candidates = append(candidates, cfval.FromRollout(*s.Default, "", -1))
 	}
 
-	return cfval.Field[T]{}
+	return cfval.Coalesce(candidates...)
 }
 
 // Rollout matching and diagnostics share one evaluation of each configured field.

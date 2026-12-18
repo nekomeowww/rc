@@ -33,11 +33,12 @@ func TestResolvedConfig(t *testing.T) {
 	t.Run("distinguishes identical defaults across a reload", func(t *testing.T) {
 		t.Parallel()
 
-		store := NewStaticStore(ManagerConfig{})
+		store, err := NewStore(ManagerConfig{}, nil, "")
+		require.NoError(t, err)
 
 		const defaults = "defaults:\n  workspace:\n    storage:\n      volumeMode: Block\n"
 
-		_, err := store.ReloadFromYAML([]byte(defaults), "1")
+		_, err = store.ReloadFromYAML([]byte(defaults), "1")
 		require.NoError(t, err)
 
 		ws := new(workspacesv1alpha1.Workspace)
@@ -57,7 +58,10 @@ func TestResolvedConfig(t *testing.T) {
 func TestAbsentStoragePolicy(t *testing.T) {
 	t.Parallel()
 
-	view := NewStaticStore(ManagerConfig{}).Current().Resolved().ForWorkspace(new(workspacesv1alpha1.Workspace))
+	store, err := NewStore(ManagerConfig{}, nil, "")
+	require.NoError(t, err)
+
+	view := store.Current().Resolved().ForWorkspace(new(workspacesv1alpha1.Workspace))
 	assert.False(t, view.Rollouts.HomeVolumeMode.IsSet())
 	assert.Equal(t, cfval.SourceBuiltin, view.HomeVolumeMode().Source())
 }
@@ -65,9 +69,12 @@ func TestAbsentStoragePolicy(t *testing.T) {
 func TestResolvedTargetIsolation(t *testing.T) {
 	t.Parallel()
 
-	cfg := NewStaticStore(ManagerConfig{
+	store, err := NewStore(ManagerConfig{
 		Runtime: RuntimeConfig{WindowsRunnerImage: "example/windows"},
-	}).Current().Resolved()
+	}, nil, "")
+	require.NoError(t, err)
+
+	cfg := store.Current().Resolved()
 	ws := new(workspacesv1alpha1.Workspace)
 	ws.Spec.OS = corev1.Windows
 	ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
@@ -96,12 +103,15 @@ func TestResolvedTargetIsolation(t *testing.T) {
 func TestRunnerImageByOS(t *testing.T) {
 	t.Parallel()
 
-	cfg := NewStaticStore(ManagerConfig{
+	store, err := NewStore(ManagerConfig{
 		Runtime: RuntimeConfig{
 			RunnerImage:       "example/linux",
 			DarwinRunnerImage: "example/mac",
 		},
-	}).Current().Resolved()
+	}, nil, "")
+	require.NoError(t, err)
+
+	cfg := store.Current().Resolved()
 	ws := new(workspacesv1alpha1.Workspace)
 	assert.Equal(t, "example/linux", cfg.ForWorkspace(ws).RunnerImage().ToValue())
 	ws.Spec.OS = "darwin"
@@ -120,7 +130,10 @@ func TestEmptyStringDefaults(t *testing.T) {
 	assert.False(t, decisions.RunnerImage.IsSet())
 	assert.True(t, decisions.LXCFSDir.IsSet())
 
-	target := NewStaticStore(cfg).Current().Resolved().ForWorkspace(new(workspacesv1alpha1.Workspace))
+	store, err := NewStore(cfg, nil, "")
+	require.NoError(t, err)
+
+	target := store.Current().Resolved().ForWorkspace(new(workspacesv1alpha1.Workspace))
 	assert.False(t, target.RuntimeClassName().IsSet())
 	assert.False(t, target.HomeStorageClass().IsSet())
 	assert.Equal(t, cfval.SourceDefault, target.RunnerImage().Source())
@@ -175,13 +188,16 @@ func TestWorkspaceDefaultsCascade(t *testing.T) {
 func TestHomePlacement(t *testing.T) {
 	t.Parallel()
 
-	view := NewStaticStore(ManagerConfig{
+	store, err := NewStore(ManagerConfig{
 		Defaults: DefaultsConfig{Workspace: WorkspaceDefaults{
 			RuntimeClassName: "linux-default",
 			Docker:           &DockerDefaults{Enabled: new(true)},
 		}},
 		Docker: DockerConfig{RuntimeClass: "docker-default"},
-	}).Current().Resolved()
+	}, nil, "")
+	require.NoError(t, err)
+
+	view := store.Current().Resolved()
 	ws := new(workspacesv1alpha1.Workspace)
 	ws.Spec.OS = corev1.Windows
 	target := view.ForWorkspace(ws)

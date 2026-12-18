@@ -4,7 +4,7 @@ dependencies:
   version: 0.20.1
 - name: kata-deploy
   repository: oci://ghcr.io/kata-containers/kata-deploy-charts
-  version: 4.4.0
+  version: 4.5.0
 - name: spire
   repository: https://spiffe.github.io/helm-charts-hardened/
   version: 0.31.1
@@ -17,5 +17,5 @@ dependencies:
 - name: csi-driver-nfs
   repository: https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
   version: 4.13.6
-digest: sha256:dabb4e97ae5651761337d79c5922828bdc3cf698cd4b73b6067ec9eb3a460c6d
-generated: "2026-12-17T03:01:11.430347+08:00"
+digest: sha256:8728a1a1934ff5a5f345a168785cc054ad2489593c56d002b148f9ae7d5ace98
+generated: "2026-12-18T17:17:17.90680395Z"

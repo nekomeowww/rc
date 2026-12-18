@@ -88,7 +88,7 @@ func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
 		ws:       ws,
 		pool:     pool,
 		pods:     pods.Items,
-		resolved: plannedWarmWorkspace(t, ws, platform, testRunnerImage, reconciledManagerConfig{}),
+		resolved: plannedWarmWorkspace(t, ws, platform, testRunnerImage, new(WorkspaceReconciler).staticManagerConfig(ws)),
 	}
 }
 
@@ -640,16 +640,15 @@ func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platfo
 	t.Helper()
 
 	res := &resolvedWorkspace{
-		runtime:      platform,
-		image:        image,
-		mgrCfg:       cfg,
-		mgrCfgPinned: true,
+		runtime: platform,
+		image:   image,
+		mgrCfg:  cfg,
 	}
 	if ws.Spec.Storage != nil {
 		res.storage = *ws.Spec.Storage.DeepCopy()
 	}
 
-	res.homeVolume.Requested = requestedHomeMode(ws.Spec.Storage, cfg)
+	res.homeVolume.Requested = cfg.HomeVolumeMode()
 	plan, rejection := planRuntimeDefinition(workspaceRuntimeDefinitionInput(ws, res, cfg.docker, nil), cfg)
 	require.Nil(t, rejection)
 

@@ -393,15 +393,11 @@ type environmentResolution struct {
 }
 
 func environmentConfig(store *managerconfig.Store, fallback managerconfig.RuntimeConfig, env *workspacesv1alpha1.WorkspaceEnvironment) managerconfig.ResolvedEnvironmentConfig {
-	if store != nil {
-		if snapshot := store.Current(); snapshot != nil {
-			return snapshot.Resolved().ForEnvironment(env)
-		}
+	if snapshot := store.Current(); snapshot != nil {
+		return snapshot.Resolved().ForEnvironment(env)
 	}
 
-	snapshot := managerconfig.Snapshot{Config: managerconfig.ManagerConfig{Runtime: fallback}}
-
-	return snapshot.Resolved().ForEnvironment(env)
+	return staticConfig(fallback).ForEnvironment(env)
 }
 
 func (r *WorkspaceEnvironmentReconciler) environmentConfig(ctx context.Context, env *workspacesv1alpha1.WorkspaceEnvironment) managerconfig.ResolvedEnvironmentConfig {

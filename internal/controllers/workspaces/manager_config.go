@@ -28,7 +28,6 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/storagearchive"
-	"github.com/nekomeowww/rc/pkg/configvalue"
 )
 
 const (
@@ -47,19 +46,12 @@ const (
 // ConfigMap reload cannot cause torn reads between Pod spec construction and
 // runtime-config-hash stamping.
 type reconciledManagerConfig struct {
+	*managerconfig.ResolvedHomeConfig
+
 	runtimeConfigHash             string
-	rolloutDecisions              map[string]string
-	homeVolumeMode                configvalue.Decision[corev1.PersistentVolumeMode]
-	defaultHomeStorageClass       string
-	runnerImage                   string
-	desiredImage                  string
-	darwinWorkspaceRoot           string
-	lxcfsDir                      string
 	podLevelResources             bool
 	defaultWarmPool               string
 	defaultRuntimeClassName       string
-	rcKubeImage                   string
-	envToolsImage                 string
 	needyImage                    string
 	gpuResources                  GPUResourceNames
 	gpuMode                       managerconfig.GPUMode
@@ -76,7 +68,7 @@ func (r *WorkspaceReconciler) effectiveManagerConfig(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
 ) reconciledManagerConfig {
-	if resolved != nil && resolved.mgrCfgPinned {
+	if resolved != nil && resolved.mgrCfg.ResolvedHomeConfig != nil {
 		return resolved.mgrCfg
 	}
 
@@ -84,11 +76,8 @@ func (r *WorkspaceReconciler) effectiveManagerConfig(
 }
 
 func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspace *workspacesv1alpha1.Workspace) reconciledManagerConfig {
-	var snap *managerconfig.Snapshot
-	if r.Config != nil {
-		snap = r.Config.Current()
-	}
-	if snap == nil || workspace == nil {
+	snap := r.Config.Current()
+	if snap == nil {
 		return r.staticManagerConfig(workspace)
 	}
 
@@ -98,7 +87,7 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 	return reconcileHomeConfig(target.ResolvedHomeConfig, r.StorageArchive)
 }
 
-func reconcileHomeConfig(target managerconfig.ResolvedHomeConfig, archiveSecrets storagearchive.Config) reconciledManagerConfig {
+func reconcileHomeConfig(target *managerconfig.ResolvedHomeConfig, archiveSecrets storagearchive.Config) reconciledManagerConfig {
 	cfg := target.Effective
 	wsDefaults := target.Rollouts.WorkspaceDefaults
 	defaultWarmPool := ""
@@ -107,19 +96,11 @@ func reconcileHomeConfig(target managerconfig.ResolvedHomeConfig, archiveSecrets
 	}
 
 	return reconciledManagerConfig{
+		ResolvedHomeConfig:            target,
 		runtimeConfigHash:             cfg.RuntimeConfigHash(),
-		rolloutDecisions:              target.Rollouts.ActiveDecisions,
-		homeVolumeMode:                target.HomeVolumeMode(),
-		defaultHomeStorageClass:       target.HomeStorageClass().ToValue(),
-		runnerImage:                   cfg.Runtime.RunnerImage,
-		desiredImage:                  target.RunnerImage().ToValue(),
-		darwinWorkspaceRoot:           cfg.Runtime.DarwinWorkspaceRoot,
-		lxcfsDir:                      cfg.Runtime.LXCFSDir,
 		podLevelResources:             cfg.Runtime.PodLevelResources != nil && *cfg.Runtime.PodLevelResources,
 		defaultWarmPool:               defaultWarmPool,
 		defaultRuntimeClassName:       wsDefaults.RuntimeClassName,
-		rcKubeImage:                   target.RCKubeImage().ToValue(),
-		envToolsImage:                 cfg.Runtime.EnvToolsImage,
 		needyImage:                    cfg.Needy.Image,
 		gpuResources:                  gpuResourcesFromManagerConfig(cfg.GPU),
 		gpuMode:                       cfg.GPU.Mode,
@@ -132,55 +113,43 @@ func reconcileHomeConfig(target managerconfig.ResolvedHomeConfig, archiveSecrets
 	}
 }
 
-func requestedHomeMode(storage *workspacesv1alpha1.PersistentStorageSpec, cfg reconciledManagerConfig) configvalue.Decision[corev1.PersistentVolumeMode] {
-	if cfg.homeVolumeMode.IsSet() {
-		return cfg.homeVolumeMode
-	}
-
-	// Static reconcilers have no snapshot to bind to the target.
-	if storage != nil && storage.VolumeMode != nil {
-		return configvalue.FromPtr(storage.VolumeMode, configvalue.SourceExplicit)
-	}
-
-	return configvalue.Of(corev1.PersistentVolumeFilesystem, configvalue.SourceBuiltin)
+// Hot mount helpers use the manager runner even when the Workspace specifies a custom image.
+func (cfg reconciledManagerConfig) hotMountImage() string {
+	return cfg.Effective.Runtime.RunnerImage
 }
 
-func marshalRolloutDecisions(decisions map[string]string) string {
-	if len(decisions) == 0 {
-		return ""
+func (cfg reconciledManagerConfig) annotateRollouts(annotations map[string]string) {
+	if cfg.ResolvedHomeConfig == nil || len(cfg.Rollouts.ActiveDecisions) == 0 {
+		return
 	}
 
-	encoded, err := json.Marshal(decisions)
-	if err != nil {
-		return ""
+	encoded, err := json.Marshal(cfg.Rollouts.ActiveDecisions)
+	if err == nil {
+		annotations[workspaceRolloutsAnnotation] = string(encoded)
 	}
+}
 
-	return string(encoded)
+// Static reconcilers use the same target resolution as a live store.
+func staticConfig(runtime managerconfig.RuntimeConfig) managerconfig.ResolvedConfig {
+	snapshot := managerconfig.Snapshot{Config: managerconfig.ManagerConfig{Runtime: runtime}}
+
+	return snapshot.Resolved()
 }
 
 func (r *WorkspaceReconciler) staticManagerConfig(workspace *workspacesv1alpha1.Workspace) reconciledManagerConfig {
-	if workspace == nil {
-		workspace = new(workspacesv1alpha1.Workspace)
-	}
-
-	snapshot := managerconfig.Snapshot{Config: managerconfig.ManagerConfig{
-		Runtime: managerconfig.RuntimeConfig{
-			RunnerImage:        r.RunnerImage,
-			WindowsRunnerImage: r.WindowsRunnerImage,
-			DarwinRunnerImage:  r.DarwinRunnerImage,
-		},
-	}}
-	target := snapshot.Resolved().ForWorkspace(workspace)
+	target := staticConfig(managerconfig.RuntimeConfig{
+		RunnerImage:         r.RunnerImage,
+		WindowsRunnerImage:  r.WindowsRunnerImage,
+		DarwinRunnerImage:   r.DarwinRunnerImage,
+		DarwinWorkspaceRoot: r.DarwinWorkspaceRoot,
+		RCKubeImage:         r.RCKubeImage,
+		EnvToolsImage:       r.EnvToolsImage,
+		LXCFSDir:            r.LXCFSDir,
+	}).ForWorkspace(workspace)
 
 	return reconciledManagerConfig{
-		runnerImage:                   r.RunnerImage,
-		desiredImage:                  target.RunnerImage().ToValue(),
-		homeVolumeMode:                target.HomeVolumeMode(),
-		darwinWorkspaceRoot:           r.DarwinWorkspaceRoot,
-		lxcfsDir:                      r.LXCFSDir,
+		ResolvedHomeConfig:            target.ResolvedHomeConfig,
 		podLevelResources:             r.PodLevelResources,
-		rcKubeImage:                   r.RCKubeImage,
-		envToolsImage:                 r.EnvToolsImage,
 		needyImage:                    r.NeedyImage,
 		gpuResources:                  r.GPUResources,
 		dataPlaneGatewaySPIFFEID:      r.DataPlaneGatewaySPIFFEID,

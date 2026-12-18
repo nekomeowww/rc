@@ -1022,7 +1022,9 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 		},
 	}
 
-	cfg1 := reconciledManagerConfig{defaultRuntimeClassName: testKataRuntimeClass}
+	r := new(WorkspaceWarmPoolReconciler)
+	cfg1 := r.resolveManagerConfig(t.Context(), pool)
+	cfg1.defaultRuntimeClassName = testKataRuntimeClass
 	plan1, rej := planWarmPoolRuntimeDefinition(pool, cfg1, nil)
 	require.Nil(t, rej)
 
@@ -1031,11 +1033,17 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 
 	explicit := pool.DeepCopy()
 	explicit.Spec.Storage.VolumeMode = new(plan1.HomeVolume.Effective)
-	explicitHash, err := warmPoolTemplateHash(explicit, cfg1, plan1)
+	explicitCfg := r.resolveManagerConfig(t.Context(), explicit)
+	explicitCfg.defaultRuntimeClassName = testKataRuntimeClass
+	explicitPlan, rej := planWarmPoolRuntimeDefinition(explicit, explicitCfg, nil)
+	require.Nil(t, rej)
+
+	explicitHash, err := warmPoolTemplateHash(explicit, explicitCfg, explicitPlan)
 	require.NoError(t, err)
 	assert.Equal(t, h1, explicitHash)
 
-	cfg2 := reconciledManagerConfig{defaultRuntimeClassName: testSysboxRuntimeClass}
+	cfg2 := cfg1
+	cfg2.defaultRuntimeClassName = testSysboxRuntimeClass
 	plan2, rej := planWarmPoolRuntimeDefinition(pool, cfg2, nil)
 	require.Nil(t, rej)
 

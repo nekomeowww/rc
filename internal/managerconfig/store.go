@@ -90,8 +90,12 @@ func (s *Store) SetOnUpdate(fn func(prev, next *Snapshot)) {
 	s.onUpdate = fn
 }
 
-// Current returns the active immutable Snapshot without locking.
+// Current returns the active immutable Snapshot without locking, or nil for a static caller without a Store.
 func (s *Store) Current() *Snapshot {
+	if s == nil {
+		return nil
+	}
+
 	return s.current.Load()
 }
 

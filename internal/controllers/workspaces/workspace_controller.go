@@ -161,8 +161,6 @@ type resolvedWorkspace struct {
 	staticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
 	outdated              bool
 	managerConfigOutdated bool
-	runtimeConfigHash     string
-	rolloutDecisions      map[string]string
 	serviceAccount        string
 	automountSAToken      bool
 	writeClaims           []workspaceWriteClaim
@@ -210,7 +208,6 @@ type resolvedWorkspace struct {
 	resourcesResizing        *metav1.Condition
 	resourcesResizingChecked bool
 	mgrCfg                   reconciledManagerConfig
-	mgrCfgPinned             bool
 	observedGeneration       int64
 }
 
@@ -418,12 +415,12 @@ func (r *WorkspaceReconciler) reconcileWorkspace(
 
 	// Release claims before dependency checks. A missing dependency must not keep
 	// a reservation after the runtime Pod is gone. The API reader verifies absence.
-	err := r.releaseClaims(ctx, workspace, mgrCfg.runnerImage)
+	err := r.releaseClaims(ctx, workspace, mgrCfg.hotMountImage())
 	if err != nil {
 		return err
 	}
 
-	err = r.reconcileRuntimeRecovery(ctx, workspace, observedGeneration, mgrCfg.runnerImage)
+	err = r.reconcileRuntimeRecovery(ctx, workspace, observedGeneration, mgrCfg.hotMountImage())
 	if err != nil {
 		return err
 	}
@@ -481,10 +478,8 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 
 	resolved.observedGeneration = observedGeneration
 	resolved.mgrCfg = mgrCfg
-	resolved.mgrCfgPinned = true
-	resolved.runtimeConfigHash = mgrCfg.runtimeConfigHash
-	resolved.rolloutDecisions = mgrCfg.rolloutDecisions
-	resolved.homeVolume.Requested = requestedHomeMode(workspace.Spec.Storage, mgrCfg)
+
+	resolved.homeVolume.Requested = mgrCfg.HomeVolumeMode()
 	if resolved.environment != "" && !resolved.homeVolume.Requested.IsExplicit() {
 		resolved.homeVolume.Requested = configvalue.FromPtr(resolved.storage.VolumeMode, configvalue.SourceExplicit).Or(resolved.homeVolume.Requested)
 	}
@@ -542,7 +537,7 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 
 	resolved.storage.VolumeMode = new(rtPlan.HomeVolume.Effective)
 	if resolved.storage.StorageClassName == "" {
-		resolved.storage.StorageClassName = mgrCfg.defaultHomeStorageClass
+		resolved.storage.StorageClassName = mgrCfg.HomeStorageClass().ToValue()
 	}
 
 	resolved.runtimeDef = *rtPlan
@@ -909,7 +904,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(
 		return r.setNotReadyAndRequeue(ctx, key, resolved, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, message, workspaceDependencyRequeue)
 	}
 
-	removed, err := r.removeHotMounts(ctx, workspace, resolved.mgrCfg.runnerImage)
+	removed, err := r.removeHotMounts(ctx, workspace, resolved.mgrCfg.hotMountImage())
 	if err != nil {
 		return err
 	}
@@ -920,7 +915,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(
 
 	// The Pod can disappear after the initial cleanup check. Release its old
 	// claims before acquiring the current mounts for a replacement Pod.
-	err = r.releaseClaims(ctx, workspace, resolved.mgrCfg.runnerImage)
+	err = r.releaseClaims(ctx, workspace, resolved.mgrCfg.hotMountImage())
 	if err != nil {
 		return err
 	}
@@ -976,7 +971,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(
 		// Nothing was created from the holders admitted above. Release them
 		// so a rejected Workspace does not block other writers or Repository
 		// updates while it waits for the cause to clear.
-		releaseErr := r.releaseClaims(ctx, workspace, resolved.mgrCfg.runnerImage)
+		releaseErr := r.releaseClaims(ctx, workspace, resolved.mgrCfg.hotMountImage())
 		if releaseErr != nil {
 			return releaseErr
 		}
@@ -1252,7 +1247,7 @@ func (r *WorkspaceReconciler) reconcileRunningWriteClaims(
 	// A Worktree this runtime already writes is held by someone else: stop
 	// writing before anything else. This cannot happen through admission.
 	if resolved.runtime.OS() == corev1.Linux {
-		removed, err := r.removeHotMounts(ctx, workspace, resolved.mgrCfg.runnerImage)
+		removed, err := r.removeHotMounts(ctx, workspace, resolved.mgrCfg.hotMountImage())
 		if err != nil {
 			return err
 		}
@@ -1376,7 +1371,7 @@ func (r *WorkspaceReconciler) reconcileRunningHotMounts(
 		return reconcilex.RequeueAfter(retryAfter)
 	}
 
-	hotMount, err := r.reconcileHotMounts(ctx, workspace, pod, resolved.hotMounts, active, resolved.mgrCfg.runnerImage)
+	hotMount, err := r.reconcileHotMounts(ctx, workspace, pod, resolved.hotMounts, active, resolved.mgrCfg.hotMountImage())
 	if err != nil {
 		return err
 	}
@@ -1551,7 +1546,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(
 		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 	}
 
-	removed, err := r.removeHotMounts(ctx, workspace, mgrCfg.runnerImage)
+	removed, err := r.removeHotMounts(ctx, workspace, mgrCfg.hotMountImage())
 	if err != nil {
 		return err
 	}
@@ -1587,7 +1582,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(
 		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 	}
 
-	err = r.releaseClaims(ctx, workspace, mgrCfg.runnerImage)
+	err = r.releaseClaims(ctx, workspace, mgrCfg.hotMountImage())
 	if err != nil {
 		return err
 	}
@@ -1698,12 +1693,12 @@ func (r *WorkspaceReconciler) clock() clock.PassiveClock {
 
 func controllerPolicyFromManagerConfig(cfg reconciledManagerConfig) workspaceControllerPolicy {
 	return workspaceControllerPolicy{
-		RunnerImage:             cfg.desiredImage,
-		DarwinWorkspaceRoot:     cfg.darwinWorkspaceRoot,
-		LXCFSDir:                cfg.lxcfsDir,
+		RunnerImage:             cfg.RunnerImage().ToValue(),
+		DarwinWorkspaceRoot:     cfg.Effective.Runtime.DarwinWorkspaceRoot,
+		LXCFSDir:                cfg.Effective.Runtime.LXCFSDir,
 		PodLevelResources:       cfg.podLevelResources,
-		RCKubeImage:             cfg.rcKubeImage,
-		EnvToolsImage:           cfg.envToolsImage,
+		RCKubeImage:             cfg.RCKubeImage().ToValue(),
+		EnvToolsImage:           cfg.Effective.Runtime.EnvToolsImage,
 		DefaultRuntimeClassName: cfg.defaultRuntimeClassName,
 		GPUResources:            cfg.gpuResources,
 	}
@@ -1816,7 +1811,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 	worktreeRootMountIndexes := make(map[string]int)
 	hotWorktreeNames := make(map[string]struct{})
 
-	runnerImage := r.effectiveManagerConfig(ctx, workspace, resolved).runnerImage
+	runnerImage := r.effectiveManagerConfig(ctx, workspace, resolved).hotMountImage()
 
 	for _, mount := range workspace.Spec.Mounts {
 		volume, volumeMount, claim, initializer, err := r.resolveWorkspaceMount(ctx, workspace.Namespace, mount, resolved.runtime, runnerImage)
@@ -2173,13 +2168,11 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		workspaceWriteWorktreesAnnotation: string(writeClaims),
 		workspaceRuntimePolicyAnnotation:  workspaceRuntimePolicyVersion,
 	}
-	if resolved.runtimeConfigHash != "" {
-		podAnnotations[workspaceRuntimeConfigHashAnnotation] = resolved.runtimeConfigHash
+	if resolved.mgrCfg.runtimeConfigHash != "" {
+		podAnnotations[workspaceRuntimeConfigHashAnnotation] = resolved.mgrCfg.runtimeConfigHash
 	}
 
-	if encoded := marshalRolloutDecisions(resolved.rolloutDecisions); encoded != "" {
-		podAnnotations[workspaceRolloutsAnnotation] = encoded
-	}
+	resolved.mgrCfg.annotateRollouts(podAnnotations)
 
 	pod, err := platform.WorkspacePod(rcplatform.WorkspacePodIntent{
 		Metadata: metav1.ObjectMeta{

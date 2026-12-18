@@ -163,18 +163,17 @@ rollouts:
 		}
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
 
-		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode.ToValue())
+		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
 		assert.True(t, cfg.docker.Lazy)
 
 		resolved := &resolvedWorkspace{
-			runtime:           testRCPlatform(t),
-			image:             cfg.runnerImage,
-			rcKubeImage:       cfg.rcKubeImage,
-			homeClaimName:     "ws-canary-home",
-			runtimeConfigHash: cfg.runtimeConfigHash,
-			rolloutDecisions:  cfg.rolloutDecisions,
+			runtime:       testRCPlatform(t),
+			image:         cfg.RunnerImage().ToValue(),
+			rcKubeImage:   cfg.RCKubeImage().ToValue(),
+			homeClaimName: "ws-canary-home",
+			mgrCfg:        cfg,
 		}
-		resolved.storage.VolumeMode = cfg.homeVolumeMode.ToPtr()
+		resolved.storage.VolumeMode = cfg.HomeVolumeMode().ToPtr()
 
 		claim := workspaceHomeVolumeClaim(ws, resolved)
 		require.NotNil(t, claim.Spec.VolumeMode)
@@ -210,11 +209,11 @@ rollouts:
 
 		resolved := &resolvedWorkspace{
 			runtime:       testRCPlatform(t),
-			image:         cfg.runnerImage,
+			image:         cfg.RunnerImage().ToValue(),
 			homeClaimName: "ws-explicit-home",
 			storage:       workspacesv1alpha1.PersistentStorageSpec{VolumeMode: &explicitFS},
 		}
-		resolved.storage.VolumeMode = cfg.homeVolumeMode.ToPtr()
+		resolved.storage.VolumeMode = cfg.HomeVolumeMode().ToPtr()
 
 		claim := workspaceHomeVolumeClaim(ws, resolved)
 		require.NotNil(t, claim.Spec.VolumeMode)
@@ -238,7 +237,7 @@ rollouts:
 		prodCfg := rec.resolveManagerConfig(context.Background(), prodWS)
 		canaryCfg := rec.resolveManagerConfig(context.Background(), canaryWS)
 
-		assert.Empty(t, prodCfg.rolloutDecisions)
+		assert.Empty(t, prodCfg.Rollouts.ActiveDecisions)
 		assert.NotEqual(t, prodCfg.runtimeConfigHash, canaryCfg.runtimeConfigHash)
 	})
 }
@@ -279,8 +278,8 @@ rollouts:
 		}
 
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
-		assert.Empty(t, cfg.lxcfsDir, "Workspace inheriting docker.runtimeClass=kata-example must skip LXCFS")
-		assert.Equal(t, "skip-kata=disabled", cfg.rolloutDecisions[string(managerconfig.RolloutFlagLXCFSDir)])
+		assert.Empty(t, cfg.Effective.Runtime.LXCFSDir, "Workspace inheriting docker.runtimeClass=kata-example must skip LXCFS")
+		assert.Equal(t, "skip-kata=disabled", cfg.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagLXCFSDir)])
 	})
 
 	t.Run("ExplicitGVisorKeepsLXCFS", func(t *testing.T) {
@@ -297,8 +296,8 @@ rollouts:
 		}
 
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
-		assert.Equal(t, "/var/lib/lxcfs", cfg.lxcfsDir)
-		assert.Empty(t, cfg.rolloutDecisions)
+		assert.Equal(t, "/var/lib/lxcfs", cfg.Effective.Runtime.LXCFSDir)
+		assert.Empty(t, cfg.Rollouts.ActiveDecisions)
 	})
 }
 
@@ -355,8 +354,8 @@ rollouts:
 
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
 		assert.Equal(t, "kata-prod", cfg.defaultRuntimeClassName)
-		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode.ToValue())
-		assert.Equal(t, "kata-block=Block", cfg.rolloutDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
+		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
+		assert.Equal(t, "kata-block=Block", cfg.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
 	})
 
 	t.Run("matches rollout on docker runtimeClass assigned by defaults rule", func(t *testing.T) {
@@ -370,8 +369,8 @@ rollouts:
 
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
 		assert.True(t, cfg.docker.DefaultEnabled)
-		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.homeVolumeMode.ToValue())
-		assert.Equal(t, "kata-block=Block", cfg.rolloutDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
+		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
+		assert.Equal(t, "kata-block=Block", cfg.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
 	})
 }
 

@@ -46,30 +46,32 @@ type ResolvedHomeConfig struct {
 }
 
 // ResolvedWorkspaceConfig holds decisions for one Workspace.
-type ResolvedWorkspaceConfig struct{ ResolvedHomeConfig }
+type ResolvedWorkspaceConfig struct{ *ResolvedHomeConfig }
 
 // ResolvedWarmPoolConfig holds decisions for one WorkspaceWarmPool.
-type ResolvedWarmPoolConfig struct{ ResolvedHomeConfig }
+type ResolvedWarmPoolConfig struct{ *ResolvedHomeConfig }
 
 // HomeStorageClass returns the selected home storage class.
-func (c ResolvedHomeConfig) HomeStorageClass() configvalue.Decision[string] { return c.storageClass }
+func (c *ResolvedHomeConfig) HomeStorageClass() configvalue.Decision[string] { return c.storageClass }
 
 // HomeVolumeMode returns the requested mode before runtime capability checks.
-func (c ResolvedHomeConfig) HomeVolumeMode() configvalue.Decision[corev1.PersistentVolumeMode] {
+func (c *ResolvedHomeConfig) HomeVolumeMode() configvalue.Decision[corev1.PersistentVolumeMode] {
 	return c.mode
 }
 
 // RuntimeClassName returns the class used for rollout targeting.
-func (c ResolvedHomeConfig) RuntimeClassName() configvalue.Decision[string] { return c.runtimeClass }
+func (c *ResolvedHomeConfig) RuntimeClassName() configvalue.Decision[string] { return c.runtimeClass }
 
 // DockerEnabled reports whether the target requests Docker.
-func (c ResolvedHomeConfig) DockerEnabled() configvalue.Decision[bool] { return c.docker }
+func (c *ResolvedHomeConfig) DockerEnabled() configvalue.Decision[bool] { return c.docker }
 
 // RunnerImage returns the desired image before applying any revision pin.
-func (c ResolvedHomeConfig) RunnerImage() configvalue.Decision[string] { return c.runner }
+func (c *ResolvedHomeConfig) RunnerImage() configvalue.Decision[string] { return c.runner }
 
 // RCKubeImage returns the image to inject into new Pods.
-func (c ResolvedHomeConfig) RCKubeImage() configvalue.Decision[string] { return c.Rollouts.RCKubeImage }
+func (c *ResolvedHomeConfig) RCKubeImage() configvalue.Decision[string] {
+	return c.Rollouts.RCKubeImage
+}
 
 func targetContext(meta metav1.ObjectMeta) EvalContext {
 	return EvalContext{
@@ -169,7 +171,7 @@ func (t homeTarget) placement(defaults WorkspaceDefaults, dockerClass string) (c
 	return class, enabled
 }
 
-func (c ResolvedConfig) resolveHome(target homeTarget) ResolvedHomeConfig {
+func (c ResolvedConfig) resolveHome(target homeTarget) *ResolvedHomeConfig {
 	cfg := c.snapshot.Config
 	// Defaults see base placement. Rollouts see placement after conditional defaults.
 	base, _ := target.placement(cfg.Defaults.Workspace, cfg.Docker.RuntimeClass)
@@ -189,7 +191,7 @@ func (c ResolvedConfig) resolveHome(target homeTarget) ResolvedHomeConfig {
 		image = nonEmpty(cfg.Runtime.DarwinRunnerImage, configvalue.SourceDefault)
 	}
 
-	return ResolvedHomeConfig{
+	return &ResolvedHomeConfig{
 		Effective:    effective,
 		Rollouts:     rollouts,
 		storageClass: storageClass,

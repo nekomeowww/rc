@@ -21,7 +21,7 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 		return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "ActiveProcesses", "Workspace cannot suspend while processes are active")
 	}
 
-	runnerImage := r.effectiveManagerConfig(ctx, workspace, resolved).runnerImage
+	runnerImage := r.effectiveManagerConfig(ctx, workspace, resolved).hotMountImage()
 
 	removed, err := r.removeHotMounts(ctx, workspace, runnerImage)
 	if err != nil {

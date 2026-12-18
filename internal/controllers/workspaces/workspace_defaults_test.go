@@ -167,12 +167,14 @@ func TestWorkspaceDefaultWarmPoolAndPoolDockerDefault(t *testing.T) {
 			},
 		}
 		ws := &workspacesv1alpha1.Workspace{}
-		resolved := plannedWarmWorkspace(t, ws, testRCPlatform(t), testDefaultsRunnerImage, reconciledManagerConfig{docker: defaultOn})
+		r := &WorkspaceReconciler{Docker: defaultOn}
+		cfg := r.staticManagerConfig(ws)
+		resolved := plannedWarmWorkspace(t, ws, testRCPlatform(t), testDefaultsRunnerImage, cfg)
 
-		assert.True(t, warmPodMatchesWorkspace(candidate, ws, resolved, res, reconciledManagerConfig{docker: defaultOn}))
+		assert.True(t, warmPodMatchesWorkspace(candidate, ws, resolved, res, cfg))
 
 		ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
-		assert.False(t, warmPodMatchesWorkspace(candidate, ws, resolved, res, reconciledManagerConfig{docker: defaultOn}))
+		assert.False(t, warmPodMatchesWorkspace(candidate, ws, resolved, res, cfg))
 	})
 }
 

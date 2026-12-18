@@ -502,6 +502,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 				Scheme:      mgr.GetScheme(),
 				Runtime:     deps.processRuntime,
 				RCKubeImage: mgrOpts.Runtime.RCKubeImage,
+				Config:      cfgRuntime.store,
 			}).SetupWithManager,
 		},
 		{

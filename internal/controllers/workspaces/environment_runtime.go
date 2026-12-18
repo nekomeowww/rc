@@ -74,9 +74,20 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 	}
 
 	if draft == nil {
-		draft = environmentVolumeClaim(environment, draftName, environment.Status.CurrentVolumeClaimName)
+		sourceVolumeMode, err := sourceClaimVolumeMode(ctx, r.Client, environment.Namespace, environment.Status.CurrentVolumeClaimName)
+		if err != nil {
+			return nil, "", "", fmt.Errorf("get WorkspaceEnvironment current PersistentVolumeClaim: %w", err)
+		}
 
-		err := controllerutil.SetControllerReference(environment, draft, r.Scheme)
+		draft = environmentVolumeClaimWithDefaults(
+			environment,
+			draftName,
+			environment.Status.CurrentVolumeClaimName,
+			resolvedEnvDefaultsFor(r.Config, environment),
+			sourceVolumeMode,
+		)
+
+		err = controllerutil.SetControllerReference(environment, draft, r.Scheme)
 		if err != nil {
 			return nil, "", "", fmt.Errorf("set WorkspaceEnvironment owner on draft PersistentVolumeClaim: %w", err)
 		}
@@ -156,7 +167,7 @@ func (r *WorkspaceExecReconciler) ensureEnvironmentEditor(ctx context.Context, e
 
 	err := r.Get(ctx, key, editor)
 	if apierrors.IsNotFound(err) {
-		editor, err = environmentEditorPod(environment, draft.Name, rcKubeImageOrDefault(r.RCKubeImage))
+		editor, err = environmentEditorPod(environment, draft.Name, r.rcKubeImage())
 		if err != nil {
 			return nil, "", "", fmt.Errorf("build WorkspaceEnvironment editor Pod: %w", err)
 		}
@@ -197,6 +208,16 @@ func (r *WorkspaceExecReconciler) ensureEnvironmentEditor(ctx context.Context, e
 	}
 
 	return editor, "", "", nil
+}
+
+func (r *WorkspaceExecReconciler) rcKubeImage() string {
+	if r.Config != nil {
+		if snap := r.Config.Current(); snap != nil && snap.Config.Runtime.RCKubeImage != "" {
+			return snap.Config.Runtime.RCKubeImage
+		}
+	}
+
+	return rcKubeImageOrDefault(r.RCKubeImage)
 }
 
 func environmentEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, draftClaimName, rcKubeImage string) (*corev1.Pod, error) {

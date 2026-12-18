@@ -621,7 +621,7 @@ func (r *WorkspaceEnvironmentReconciler) startEnvironmentBuild(
 		return fmt.Errorf("get build PersistentVolumeClaim: %w", err)
 	}
 
-	claim = environmentVolumeClaimWithDefaults(environment, claimName, "", r.resolvedEnvDefaults(environment))
+	claim = environmentVolumeClaimWithDefaults(environment, claimName, "", r.resolvedEnvDefaults(environment), nil)
 
 	claim.Annotations = map[string]string{environmentBuildDigestAnnotation: digest}
 
@@ -708,6 +708,8 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentBuildPod(
 
 	podAnnotations[environmentBuildCaptureAnnotation] = strconv.FormatBool(build != nil)
 
+	runtimeCfg := r.runtimeConfig()
+
 	intent := rcplatform.BuildPodIntent{
 		Metadata: metav1.ObjectMeta{
 			Name:        name,
@@ -716,8 +718,8 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentBuildPod(
 			Annotations: podAnnotations,
 		},
 		Image:         r.environmentImage(environment),
-		RCKubeImage:   rcKubeImageOrDefault(r.RCKubeImage),
-		EnvToolsImage: envToolsImageOrDefault(r.EnvToolsImage),
+		RCKubeImage:   rcKubeImageOrDefault(runtimeCfg.RCKubeImage),
+		EnvToolsImage: envToolsImageOrDefault(runtimeCfg.EnvToolsImage),
 		VolumeClaim:   claimName,
 		ConfigMap:     name,
 		Resources:     environment.Spec.Resources,

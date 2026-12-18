@@ -45,6 +45,7 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -90,6 +91,7 @@ type WorkspaceExecReconciler struct {
 	// editor Pods run. Empty selects the official image of the controller
 	// version.
 	RCKubeImage string
+	Config      *managerconfig.Store
 	// Clock supplies the current time for result-window expiry; defaults to clock.RealClock{}.
 	Clock clock.PassiveClock
 

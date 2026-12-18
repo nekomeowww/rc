@@ -480,6 +480,23 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 	resolved.mgrCfgPinned = true
 	resolved.runtimeConfigHash = mgrCfg.runtimeConfigHash
 	resolved.rolloutDecisions = mgrCfg.rolloutDecisions
+
+	if resolved.sourceClaimName != "" {
+		reader := r.APIReader
+		if reader == nil {
+			reader = r.Client
+		}
+
+		sourceVolumeMode, sourceErr := sourceClaimVolumeMode(ctx, reader, workspace.Namespace, resolved.sourceClaimName)
+		if sourceErr != nil {
+			return nil, "", nil, sourceErr
+		}
+
+		if sourceVolumeMode != nil {
+			resolved.storage.VolumeMode = sourceVolumeMode
+		}
+	}
+
 	applyHomeStorageDefaults(&resolved.storage, mgrCfg)
 
 	var (

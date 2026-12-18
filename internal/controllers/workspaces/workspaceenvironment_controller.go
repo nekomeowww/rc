@@ -263,7 +263,7 @@ func (r *WorkspaceEnvironmentReconciler) stepCurrentVolume(
 	}
 
 	if claim == nil {
-		claim = environmentVolumeClaimWithDefaults(environment, claimName, "", r.resolvedEnvDefaults(environment))
+		claim = environmentVolumeClaimWithDefaults(environment, claimName, "", r.resolvedEnvDefaults(environment), nil)
 
 		err := controllerutil.SetControllerReference(environment, claim, r.Scheme)
 		if err != nil {
@@ -380,16 +380,35 @@ func (r *WorkspaceEnvironmentReconciler) checkEnvironmentRuntime(environment *wo
 	return "", ""
 }
 
+// runtimeConfig returns the active manager runtime configuration, falling back
+// to the reconciler's static image fields when r.Config is not configured.
+func (r *WorkspaceEnvironmentReconciler) runtimeConfig() managerconfig.RuntimeConfig {
+	if r.Config != nil {
+		if snap := r.Config.Current(); snap != nil {
+			return snap.Config.Runtime
+		}
+	}
+
+	return managerconfig.RuntimeConfig{
+		RunnerImage:        r.RunnerImage,
+		WindowsRunnerImage: r.WindowsRunnerImage,
+		RCKubeImage:        r.RCKubeImage,
+		EnvToolsImage:      r.EnvToolsImage,
+	}
+}
+
 // environmentImage returns spec.image of environment, or the runner image
 // of its OS without one.
 func (r *WorkspaceEnvironmentReconciler) environmentImage(environment *workspacesv1alpha1.WorkspaceEnvironment) string {
+	runtimeCfg := r.runtimeConfig()
+
 	switch {
 	case environment.Spec.Image != "":
 		return environment.Spec.Image
 	case environment.Spec.OS == corev1.Windows:
-		return r.WindowsRunnerImage
+		return runtimeCfg.WindowsRunnerImage
 	default:
-		return r.RunnerImage
+		return runtimeCfg.RunnerImage
 	}
 }
 
@@ -991,11 +1010,15 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentDraftCondition(ctx contex
 }
 
 func (r *WorkspaceEnvironmentReconciler) resolvedEnvDefaults(environment *workspacesv1alpha1.WorkspaceEnvironment) managerconfig.EnvDefaults {
-	if r.Config == nil {
+	return resolvedEnvDefaultsFor(r.Config, environment)
+}
+
+func resolvedEnvDefaultsFor(store *managerconfig.Store, environment *workspacesv1alpha1.WorkspaceEnvironment) managerconfig.EnvDefaults {
+	if store == nil {
 		return managerconfig.EnvDefaults{}
 	}
 
-	snap := r.Config.Current()
+	snap := store.Current()
 	if snap == nil {
 		return managerconfig.EnvDefaults{}
 	}
@@ -1012,8 +1035,43 @@ func (r *WorkspaceEnvironmentReconciler) resolvedEnvDefaults(environment *worksp
 	return defaults
 }
 
+// sourceClaimVolumeMode returns a copy of the source PVC's Spec.VolumeMode so
+// cloned PVCs preserve the exact VolumeMode required by CSI drivers.
+func sourceClaimVolumeMode(
+	ctx context.Context,
+	reader client.Reader,
+	namespace string,
+	sourceClaimName string,
+) (*corev1.PersistentVolumeMode, error) {
+	if sourceClaimName == "" || reader == nil {
+		return nil, nil
+	}
+
+	source := new(corev1.PersistentVolumeClaim)
+
+	err := reader.Get(ctx, types.NamespacedName{
+		Name:      sourceClaimName,
+		Namespace: namespace,
+	}, source)
+	if err != nil {
+		if errors.IsNotFound(err) {
+			return nil, nil
+		}
+
+		return nil, fmt.Errorf("get source PersistentVolumeClaim %s: %w", sourceClaimName, err)
+	}
+
+	if source.Spec.VolumeMode == nil {
+		return nil, nil
+	}
+
+	mode := *source.Spec.VolumeMode
+
+	return &mode, nil
+}
+
 func environmentVolumeClaim(environment *workspacesv1alpha1.WorkspaceEnvironment, name string, source string) *corev1.PersistentVolumeClaim {
-	return environmentVolumeClaimWithDefaults(environment, name, source, managerconfig.EnvDefaults{})
+	return environmentVolumeClaimWithDefaults(environment, name, source, managerconfig.EnvDefaults{}, nil)
 }
 
 func environmentVolumeClaimWithDefaults(
@@ -1021,6 +1079,7 @@ func environmentVolumeClaimWithDefaults(
 	name string,
 	source string,
 	defaults managerconfig.EnvDefaults,
+	sourceVolumeMode *corev1.PersistentVolumeMode,
 ) *corev1.PersistentVolumeClaim {
 	storage := environment.Spec.Storage
 	volumeMode := storage.VolumeModeOrDefault()
@@ -1034,6 +1093,10 @@ func environmentVolumeClaimWithDefaults(
 		if storageClassName == "" && defaults.Storage.StorageClassName != "" {
 			storageClassName = defaults.Storage.StorageClassName
 		}
+	}
+
+	if source != "" && sourceVolumeMode != nil {
+		volumeMode = *sourceVolumeMode
 	}
 
 	claim := &corev1.PersistentVolumeClaim{

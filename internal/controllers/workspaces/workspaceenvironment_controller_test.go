@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
@@ -335,4 +336,387 @@ func TestWorkspaceEnvironmentWithoutAnImageNeedsARunnerImage(t *testing.T) {
 	require.NotNil(t, ready)
 	assert.Equal(t, reasonImageRequired, ready.Reason)
 	assert.Error(t, kubeClient.Get(context.Background(), types.NamespacedName{Name: "environment-imageless-current-1", Namespace: testNamespace}, new(corev1.PersistentVolumeClaim)), "nothing is created without an image")
+}
+
+// ROOT CAUSE:
+//
+// WorkspaceExecReconciler.resolveEnvironmentProcessTarget created the draft
+// PVC with environmentVolumeClaim, which passed an empty EnvDefaults and did
+// not inspect the source PVC's Spec.VolumeMode. When managerConfig defaulted
+// env storage to Block while environment.Spec.Storage.VolumeMode was nil,
+// current-1 was created with volumeMode: Block, but draft-2 was created with
+// volumeMode: Filesystem, causing CSI volume cloning to fail. Similarly,
+// Workspace home and prefix clones from an Environment PVC did not inherit the
+// source PVC's actual VolumeMode when spec.storage.volumeMode was nil.
+//
+// Preserve the source PVC's VolumeMode on cloned PVCs and apply resolved
+// managerConfig EnvDefaults as fallback.
+func TestEnvironmentCloneVolumeMode(t *testing.T) {
+	t.Parallel()
+
+	const testConfiguredRunnerImage = "registry.example.com/rc/runner:0.56.0"
+
+	t.Run("draft PVC clone preserves Block volumeMode from source current PVC", func(t *testing.T) {
+		t.Parallel()
+
+		scheme := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(scheme))
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+		blockMode := corev1.PersistentVolumeBlock
+		environment := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:       "block-env",
+			Namespace:  testNamespace,
+			UID:        types.UID("block-env-uid"),
+			Generation: 1,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image: testConfiguredRunnerImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: testStorageClass,
+					Size:             resource.MustParse("5Gi"),
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				ObservedGeneration:     1,
+				CurrentRevision:        1,
+				CurrentImage:           testConfiguredRunnerImage,
+				CurrentVolumeClaimName: "environment-block-env-current-1",
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceEnvironmentConditionReady,
+						Status:             metav1.ConditionTrue,
+						ObservedGeneration: 1,
+					},
+				},
+			},
+		}
+		currentClaim := &corev1.PersistentVolumeClaim{
+			Name:      "environment-block-env-current-1",
+			Namespace: testNamespace,
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{
+					corev1.ReadWriteOnce,
+				},
+				StorageClassName: storageClassNamePointer(testStorageClass),
+				VolumeMode:       &blockMode,
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("5Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+			},
+		}
+
+		kube := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(environment, currentClaim).
+			WithObjects(environment, currentClaim).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		reconciler := &WorkspaceExecReconciler{
+			Client:    kube,
+			APIReader: kube,
+			Scheme:    scheme,
+		}
+		exec := &workspacesv1alpha1.WorkspaceExec{
+			Name:      "exec-1",
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Name: environment.Name,
+				},
+			},
+		}
+
+		_, reason, _, err := reconciler.resolveEnvironmentProcessTarget(t.Context(), exec)
+		require.NoError(t, err)
+		assert.Equal(t, reasonTargetNotReady, reason)
+
+		draft := new(corev1.PersistentVolumeClaim)
+		require.NoError(t, kube.Get(t.Context(), types.NamespacedName{
+			Name:      "environment-block-env-draft-2",
+			Namespace: testNamespace,
+		}, draft))
+		require.NotNil(t, draft.Spec.DataSource)
+		assert.Equal(t, currentClaim.Name, draft.Spec.DataSource.Name)
+		require.NotNil(t, draft.Spec.VolumeMode)
+		assert.Equal(t, corev1.PersistentVolumeBlock, *draft.Spec.VolumeMode)
+	})
+
+	t.Run("workspace home PVC clone preserves Block volumeMode from source Environment PVC", func(t *testing.T) {
+		t.Parallel()
+
+		scheme := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(scheme))
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+		blockMode := corev1.PersistentVolumeBlock
+		environment := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:       "block-home-env",
+			Namespace:  testNamespace,
+			UID:        types.UID("block-home-env-uid"),
+			Generation: 1,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image: testConfiguredRunnerImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: testStorageClass,
+					Size:             resource.MustParse("5Gi"),
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				ObservedGeneration:     1,
+				CurrentRevision:        1,
+				CurrentImage:           testConfiguredRunnerImage,
+				CurrentVolumeClaimName: "environment-block-home-env-current-1",
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceEnvironmentConditionReady,
+						Status:             metav1.ConditionTrue,
+						ObservedGeneration: 1,
+					},
+				},
+			},
+		}
+		sourceClaim := &corev1.PersistentVolumeClaim{
+			Name:      "environment-block-home-env-current-1",
+			Namespace: testNamespace,
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{
+					corev1.ReadWriteOnce,
+				},
+				StorageClassName: storageClassNamePointer(testStorageClass),
+				VolumeMode:       &blockMode,
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("5Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+			},
+		}
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:       "ws-from-block-env",
+			Namespace:  testNamespace,
+			UID:        types.UID("ws-from-block-env-uid"),
+			Generation: 1,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{
+					{
+						Name: environment.Name,
+					},
+				},
+			},
+		}
+
+		kube := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(workspace, environment, sourceClaim).
+			WithObjects(workspace, environment, sourceClaim).
+			Build()
+
+		reconciler := &WorkspaceReconciler{
+			Client:    kube,
+			APIReader: kube,
+			Scheme:    scheme,
+		}
+
+		resolved, _, _, err := reconciler.planWorkspaceRuntime(t.Context(), workspace, 1, reconciledManagerConfig{
+			homeVolumeMode: corev1.PersistentVolumeFilesystem,
+			runnerImage:    testConfiguredRunnerImage,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, resolved)
+
+		homeClaim := workspaceHomeVolumeClaim(workspace, resolved)
+		require.NotNil(t, homeClaim.Spec.DataSource)
+		assert.Equal(t, sourceClaim.Name, homeClaim.Spec.DataSource.Name)
+		require.NotNil(t, homeClaim.Spec.VolumeMode)
+		assert.Equal(t, corev1.PersistentVolumeBlock, *homeClaim.Spec.VolumeMode)
+	})
+
+	t.Run("prefix environment clone preserves Block volumeMode from source revision PVC", func(t *testing.T) {
+		t.Parallel()
+
+		scheme := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(scheme))
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+		blockMode := corev1.PersistentVolumeBlock
+		sourceClaim := &corev1.PersistentVolumeClaim{
+			Name:      "environment-prefix-env-current-1",
+			Namespace: testNamespace,
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{
+					corev1.ReadWriteOnce,
+				},
+				StorageClassName: storageClassNamePointer(testStorageClass),
+				VolumeMode:       &blockMode,
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("5Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+			},
+		}
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:      "ws-prefix-clone",
+			Namespace: testNamespace,
+			UID:       types.UID("ws-prefix-clone-uid"),
+		}
+
+		kube := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(workspace, sourceClaim).
+			Build()
+
+		reconciler := &WorkspaceReconciler{
+			Client:    kube,
+			APIReader: kube,
+			Scheme:    scheme,
+		}
+		prefix := prefixEnvironment{
+			pinned: workspacesv1alpha1.PinnedEnvironment{
+				Name:            "prefix-env",
+				Revision:        1,
+				Materialization: workspacesv1alpha1.EnvironmentMaterializationClone,
+				VolumeClaimName: "workspace-ws-prefix-clone-env-prefix-env",
+			},
+			sourceClaimName: sourceClaim.Name,
+			storage: workspacesv1alpha1.PersistentStorageSpec{
+				StorageClassName: testStorageClass,
+				Size:             resource.MustParse("5Gi"),
+			},
+		}
+
+		require.NoError(t, reconciler.createEnvironmentClaim(t.Context(), workspace, prefix))
+
+		cloned := new(corev1.PersistentVolumeClaim)
+		require.NoError(t, kube.Get(t.Context(), types.NamespacedName{
+			Name:      prefix.pinned.VolumeClaimName,
+			Namespace: testNamespace,
+		}, cloned))
+		require.NotNil(t, cloned.Spec.DataSource)
+		assert.Equal(t, sourceClaim.Name, cloned.Spec.DataSource.Name)
+		require.NotNil(t, cloned.Spec.VolumeMode)
+		assert.Equal(t, corev1.PersistentVolumeBlock, *cloned.Spec.VolumeMode)
+	})
+}
+
+// ROOT CAUSE:
+//
+// WorkspaceEnvironmentReconciler.environmentImage read only the static
+// RunnerImage and WindowsRunnerImage struct fields (populated from CLI flag
+// defaults, e.g. runner:latest) and ignored r.Config (managerConfig). When a
+// WorkspaceEnvironment was created without spec.image (such as via `rcctl env
+// create` without `--image`), status.currentImage was set to runner:latest
+// instead of managerConfig.config.runtime.runnerImage.
+//
+// Read runtime images from r.Config when available, falling back to the static
+// struct fields only when r.Config is nil.
+func TestEnvironmentImageDefaults(t *testing.T) {
+	t.Parallel()
+
+	t.Run("uses managerConfig runtime.runnerImage when spec.image is empty", func(t *testing.T) {
+		t.Parallel()
+
+		scheme := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(scheme))
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+		store, err := managerconfig.NewStore(
+			managerconfig.ManagerConfig{},
+			[]byte("runtime:\n  runnerImage: registry.example.com/rc/runner:0.56.0\n"),
+			"rv-1",
+		)
+		require.NoError(t, err)
+
+		environment := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:      "default-image-env",
+			Namespace: testNamespace,
+			UID:       types.UID("default-image-env-uid"),
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: testStorageClass,
+					Size:             resource.MustParse("5Gi"),
+				},
+			},
+		}
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames).
+			WithStatusSubresource(environment, &corev1.PersistentVolumeClaim{}).
+			WithObjects(environment).
+			Build()
+
+		reconciler := &WorkspaceEnvironmentReconciler{
+			Client:      kubeClient,
+			Scheme:      scheme,
+			RunnerImage: "registry.example.com/rc/runner:latest",
+			Config:      store,
+		}
+		key := client.ObjectKeyFromObject(environment)
+
+		_, err = reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		persisted := new(workspacesv1alpha1.WorkspaceEnvironment)
+		require.NoError(t, kubeClient.Get(t.Context(), key, persisted))
+		assert.Equal(t, "registry.example.com/rc/runner:0.56.0", persisted.Status.CurrentImage)
+	})
+
+	t.Run("uses managerConfig runtime.windowsRunnerImage for Windows environments", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := managerconfig.NewStore(
+			managerconfig.ManagerConfig{},
+			[]byte("runtime:\n  windowsRunnerImage: registry.example.com/rc/runner-windows:0.56.0\n"),
+			"rv-1",
+		)
+		require.NoError(t, err)
+
+		reconciler := &WorkspaceEnvironmentReconciler{
+			WindowsRunnerImage: "registry.example.com/rc/runner-windows:latest",
+			Config:             store,
+		}
+		environment := &workspacesv1alpha1.WorkspaceEnvironment{
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				OS: corev1.Windows,
+			},
+		}
+
+		assert.Equal(t, "registry.example.com/rc/runner-windows:0.56.0", reconciler.environmentImage(environment))
+	})
+
+	t.Run("explicit spec.image takes precedence over managerConfig", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := managerconfig.NewStore(
+			managerconfig.ManagerConfig{},
+			[]byte("runtime:\n  runnerImage: registry.example.com/rc/runner:0.56.0\n"),
+			"rv-1",
+		)
+		require.NoError(t, err)
+
+		reconciler := &WorkspaceEnvironmentReconciler{
+			RunnerImage: "registry.example.com/rc/runner:latest",
+			Config:      store,
+		}
+		environment := &workspacesv1alpha1.WorkspaceEnvironment{
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image: "registry.example.com/custom/runner:1.2.3",
+			},
+		}
+
+		assert.Equal(t, "registry.example.com/custom/runner:1.2.3", reconciler.environmentImage(environment))
+	})
 }

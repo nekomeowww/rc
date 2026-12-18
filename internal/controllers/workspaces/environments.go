@@ -612,6 +612,21 @@ func (r *WorkspaceReconciler) createEnvironmentClaim(ctx context.Context, worksp
 	}
 
 	volumeMode := prefix.storage.VolumeModeOrDefault()
+	if prefix.pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationClone && prefix.sourceClaimName != "" {
+		reader := r.APIReader
+		if reader == nil {
+			reader = r.Client
+		}
+
+		sourceVolumeMode, sourceErr := sourceClaimVolumeMode(ctx, reader, workspace.Namespace, prefix.sourceClaimName)
+		if sourceErr != nil {
+			return sourceErr
+		}
+
+		if sourceVolumeMode != nil {
+			volumeMode = *sourceVolumeMode
+		}
+	}
 
 	claim := &corev1.PersistentVolumeClaim{
 		Name:      prefix.pinned.VolumeClaimName,

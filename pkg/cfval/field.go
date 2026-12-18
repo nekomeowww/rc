@@ -44,6 +44,39 @@ type Field[T any] struct {
 	bucket int
 }
 
+// Explicit records a target value, including an explicit zero.
+func Explicit[T any](value T) Field[T] { return Of(value, SourceExplicit) }
+
+// Default records a manager default, including a zero value.
+func Default[T any](value T) Field[T] { return Of(value, SourceDefault) }
+
+// Inherited records a value inherited from a parent.
+func Inherited[T any](value T) Field[T] { return Of(value, SourceInherited) }
+
+// Observed records a value read from an existing resource.
+func Observed[T any](value T) Field[T] { return Of(value, SourceObserved) }
+
+// By maps keys to fields, including deliberately unset fields.
+type By[K comparable, T any] map[K]Field[T]
+
+// GetOr returns the fallback only when the key is absent.
+func (m By[K, T]) GetOr(key K, fallback Field[T]) Field[T] {
+	if field, ok := m[key]; ok {
+		return field
+	}
+
+	return fallback
+}
+
+// When keeps the field and its attribution only when the condition holds.
+func (f Field[T]) When(condition bool) Field[T] {
+	if condition {
+		return f
+	}
+
+	return Field[T]{}
+}
+
 // Of records a value including explicit zero values.
 func Of[T any](value T, source Source) Field[T] {
 	if source == SourceUnset {

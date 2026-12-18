@@ -819,7 +819,7 @@ func cloneSourceMode(ctx context.Context, reader client.Reader, env *workspacesv
 		return unset, permanentRejection(workspacesv1alpha1.ReasonVolumeClaimConflict, fmt.Sprintf("Source PVC %s volumeMode=%s conflicts with requested volumeMode=%s", name, mode, *expected))
 	}
 
-	return cfval.Of(mode, cfval.SourceInherited), nil
+	return cfval.Inherited(mode), nil
 }
 
 func (r *WorkspaceReconciler) prefixCloneMode(ctx context.Context, ws *workspacesv1alpha1.Workspace, env *workspacesv1alpha1.WorkspaceEnvironment, pin workspacesv1alpha1.PinnedEnvironment, source string) (corev1.PersistentVolumeMode, error) {

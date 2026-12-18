@@ -342,27 +342,25 @@ func (s RolloutSpec[T]) EvaluateWithFallback(flagKey string, fallback T, ctx Eva
 // EvaluateString evaluates a string rollout flag against ctx, returning
 // fallback when no rollout spec is configured or Default is omitted.
 func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, ctx EvalContext) cfval.Field[string] {
-	var (
-		spec       *RolloutSpec[string]
-		allowEmpty bool
-	)
+	var spec *RolloutSpec[string]
+
+	policy := omitEmpty
 
 	switch flagKey {
 	case RolloutFlagHomeVolumeMode:
-		spec = c.Rollouts.HomeVolumeMode
+		spec, policy = c.Rollouts.HomeVolumeMode, volumeModeField
 	case RolloutFlagRunnerImage:
-		spec = c.Rollouts.RunnerImage
+		spec, policy = c.Rollouts.RunnerImage, imageField
 	case RolloutFlagRCKubeImage:
-		spec = c.Rollouts.RCKubeImage
+		spec, policy = c.Rollouts.RCKubeImage, imageField
 	case RolloutFlagLXCFSDir:
-		spec = c.Rollouts.LXCFSDir
-		allowEmpty = true
+		spec, policy = c.Rollouts.LXCFSDir, lxcfsDirField
 	case RolloutFlagDockerDinDImage:
-		spec = c.Rollouts.DockerDinDImage
+		spec, policy = c.Rollouts.DockerDinDImage, imageField
 	case RolloutFlagDockerStorageVolumeMode:
-		spec = c.Rollouts.DockerStorageVolumeMode
+		spec, policy = c.Rollouts.DockerStorageVolumeMode, volumeModeField
 	case RolloutFlagArchiveKopiaImage:
-		spec = c.Rollouts.ArchiveKopiaImage
+		spec, policy = c.Rollouts.ArchiveKopiaImage, imageField
 	case RolloutFlagArchiveRestoreMode:
 		spec = c.Rollouts.ArchiveRestoreMode
 	case RolloutFlagArchiveFormat:
@@ -372,12 +370,12 @@ func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, c
 	}
 
 	if spec == nil {
-		return cfval.Of(fallback, cfval.SourceDefault)
+		return policy.fallback(fallback)
 	}
 
 	decision := spec.EvaluateWithFallback(string(flagKey), fallback, ctx)
-	if !allowEmpty && strings.TrimSpace(decision.ToValue()) == "" {
-		return cfval.Of(fallback, cfval.SourceDefault)
+	if !policy.accepts(strings.TrimSpace(decision.ToValue())) {
+		return policy.fallback(fallback)
 	}
 
 	return decision
@@ -480,14 +478,11 @@ func (c ManagerConfig) ResolveForWorkspaceWithDefaults(
 	}
 
 	defaultHomeVolumeMode := ""
-	if wsDefaults.Storage != nil && wsDefaults.Storage.VolumeMode != "" {
+	if wsDefaults.Storage != nil {
 		defaultHomeVolumeMode = wsDefaults.Storage.VolumeMode
 	}
 
 	homeVolumeMode := c.EvaluateString(RolloutFlagHomeVolumeMode, defaultHomeVolumeMode, ctx)
-	if homeVolumeMode.ToValue() == "" {
-		homeVolumeMode = cfval.Field[string]{}
-	}
 	if c.Rollouts.HomeVolumeMode != nil {
 		rec.record(string(RolloutFlagHomeVolumeMode), homeVolumeMode.MatchedRule(), homeVolumeMode.ToValue(), homeVolumeMode.IsDefault(), true)
 	}

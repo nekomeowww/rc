@@ -92,3 +92,35 @@ func TestResolvedTargetIsolation(t *testing.T) {
 	assert.Equal(t, cfval.SourceObserved, editor.EditorImage().Source())
 	assert.Equal(t, "example/explicit", cfg.ForEnvironment(env).EditorImage().ToValue())
 }
+
+func TestRunnerImageByOS(t *testing.T) {
+	t.Parallel()
+
+	cfg := NewStaticStore(ManagerConfig{
+		Runtime: RuntimeConfig{
+			RunnerImage:       "example/linux",
+			DarwinRunnerImage: "example/mac",
+		},
+	}).Current().Resolved()
+	ws := new(workspacesv1alpha1.Workspace)
+	assert.Equal(t, "example/linux", cfg.ForWorkspace(ws).RunnerImage().ToValue())
+	ws.Spec.OS = "darwin"
+	assert.Equal(t, "example/mac", cfg.ForWorkspace(ws).RunnerImage().ToValue())
+	ws.Spec.OS = corev1.Windows
+	assert.False(t, cfg.ForWorkspace(ws).RunnerImage().IsSet())
+	ws.Spec.Image = "example/custom"
+	assert.True(t, cfg.ForWorkspace(ws).RunnerImage().IsExplicit())
+}
+
+func TestEmptyStringDefaults(t *testing.T) {
+	t.Parallel()
+
+	cfg := ManagerConfig{}
+	assert.False(t, cfg.EvaluateString(RolloutFlagRunnerImage, "", EvalContext{}).IsSet())
+	assert.True(t, cfg.EvaluateString(RolloutFlagLXCFSDir, "", EvalContext{}).IsSet())
+
+	target := NewStaticStore(cfg).Current().Resolved().ForWorkspace(new(workspacesv1alpha1.Workspace))
+	assert.False(t, target.RuntimeClassName().IsSet())
+	assert.False(t, target.HomeStorageClass().IsSet())
+	assert.Equal(t, cfval.SourceDefault, target.RunnerImage().Source())
+}

@@ -75,3 +75,36 @@ func TestNamedDefaultRule(t *testing.T) {
 	assert.False(t, f.IsDefault())
 	assert.Equal(t, 0, f.Bucket())
 }
+
+func TestSources(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, cfval.SourceExplicit, cfval.Explicit(false).Source())
+	assert.Equal(t, cfval.SourceDefault, cfval.Default(0).Source())
+	assert.Equal(t, cfval.SourceInherited, cfval.Inherited("parent").Source())
+	assert.Equal(t, cfval.SourceObserved, cfval.Observed("actual").Source())
+	assert.Equal(t, cfval.SourceExplicit, cfval.Explicit("").Or(cfval.Default("fallback")).Source())
+	assert.Equal(t, cfval.SourceDefault, cfval.Default("").Source())
+	assert.Equal(t, cfval.SourceInherited, cfval.Inherited("").Source())
+	assert.Equal(t, cfval.SourceObserved, cfval.Observed("").Source())
+	assert.True(t, cfval.Of("", cfval.SourceExplicit).IsSet())
+	assert.True(t, cfval.FromPtr(new(""), cfval.SourceExplicit).IsSet())
+	assert.False(t, cfval.FromPtr[string](nil, cfval.SourceExplicit).IsSet())
+}
+
+func TestBy(t *testing.T) {
+	t.Parallel()
+
+	fallback := cfval.FromRollout("linux", "canary", 0)
+	images := cfval.By[string, string]{
+		"windows": {},
+		"empty":   cfval.Default(""),
+		"darwin":  cfval.Default("mac"),
+	}
+	assert.Equal(t, fallback, images.GetOr("linux", fallback))
+	assert.False(t, images.GetOr("windows", fallback).IsSet())
+	assert.Equal(t, cfval.Default(""), images.GetOr("empty", fallback))
+	assert.Equal(t, "mac", images.GetOr("darwin", fallback).ToValue())
+	assert.Equal(t, fallback, fallback.When(true))
+	assert.False(t, fallback.When(false).IsSet())
+}

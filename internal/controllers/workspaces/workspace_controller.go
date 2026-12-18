@@ -503,7 +503,7 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 		}
 
 		if home != nil {
-			resolved.homeVolume.Existing = cfval.Of(ptr.Deref(home.Spec.VolumeMode, corev1.PersistentVolumeFilesystem), cfval.SourceObserved)
+			resolved.homeVolume.Existing = cfval.Observed(ptr.Deref(home.Spec.VolumeMode, corev1.PersistentVolumeFilesystem))
 		}
 	}
 

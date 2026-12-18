@@ -133,7 +133,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
-			podMetadata, priorityClass, err := options.runtimePod.Resolve()
+			runtimePod, err := options.runtimePod.Resolve()
 			if err != nil {
 				return err
 			}
@@ -196,8 +196,10 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 					ServiceAccountName: options.serviceAccount,
 					Resources:          resources,
 					GPU:                gpu,
-					PodMetadata:        podMetadata,
-					PriorityClassName:  priorityClass,
+					ResourceClaims:     runtimePod.ResourceClaims,
+					RuntimeClassName:   runtimePod.RuntimeClassName,
+					PodMetadata:        runtimePod.PodMetadata,
+					PriorityClassName:  runtimePod.PriorityClassName,
 				},
 			}
 

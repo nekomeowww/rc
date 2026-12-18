@@ -224,7 +224,7 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 		return placementErr
 	}
 
-	podMetadata, priorityClass, err := options.runtimePod.Resolve()
+	runtimePod, err := options.runtimePod.Resolve()
 	if err != nil {
 		return err
 	}
@@ -308,8 +308,10 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 	runRequest.GPU = gpu
 	runRequest.ServiceAccountName = options.serviceAccount
 	runRequest.AutomountServiceAccountToken = automount
-	runRequest.PodMetadata = podMetadata
-	runRequest.PriorityClassName = priorityClass
+	runRequest.PodMetadata = runtimePod.PodMetadata
+	runRequest.PriorityClassName = runtimePod.PriorityClassName
+	runRequest.RuntimeClassName = runtimePod.RuntimeClassName
+	runRequest.ResourceClaims = runtimePod.ResourceClaims
 	runRequest.NamePrefix = agentType
 	routeNPMRegistryEnvironment(options.createWorkspace, &runRequest, values, registryEnvironment)
 

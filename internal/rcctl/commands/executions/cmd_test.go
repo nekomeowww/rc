@@ -428,3 +428,33 @@ func TestWaitWorkspaceReadyFailsFastWhenAdmissionRejectsWorkspace(t *testing.T) 
 	require.NotErrorIs(t, err, context.DeadlineExceeded, "the wait ends at once instead of waiting silently")
 	assert.ErrorContains(t, err, "violates PodSecurity")
 }
+
+func TestRunCommandRuntimeClassAndResourceClaimFlags(t *testing.T) {
+	t.Parallel()
+
+	t.Run("exposes --runtime-class and --resource-claim on run", func(t *testing.T) {
+		t.Parallel()
+
+		cmd := newRunCommand(kubeconfig.NewFlags(), true)
+		require.NoError(t, cmd.ParseFlags([]string{
+			"--runtime-class=sysbox-runc",
+			"--resource-claim=gpu=vgpu-4g",
+			"--resource-claim=name=extra,claim=existing-claim",
+			"--",
+			testAgentCommand,
+			testTaskArgument,
+		}))
+
+		assert.Equal(t, "sysbox-runc", cmd.Flag("runtime-class").Value.String())
+		require.NotNil(t, cmd.Flag("resource-claim"))
+		assert.Equal(t, []string{testAgentCommand, testTaskArgument}, cmd.Flags().Args())
+	})
+
+	t.Run("does not expose --runtime-class or --resource-claim on exec", func(t *testing.T) {
+		t.Parallel()
+
+		cmd := newRunCommand(kubeconfig.NewFlags(), false)
+		assert.Nil(t, cmd.Flags().Lookup("runtime-class"))
+		assert.Nil(t, cmd.Flags().Lookup("resource-claim"))
+	})
+}

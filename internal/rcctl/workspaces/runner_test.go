@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -568,9 +569,10 @@ func TestRunnerTreatsGPURequestAsRequirementForExistingWorkspace(t *testing.T) {
 		want string
 	}{
 		"fits":         {gpu: workspacesv1alpha1.WorkspaceGPU{Count: 1, Memory: new(resource.MustParse("4Gi"))}},
+		"zero cores":   {gpu: workspacesv1alpha1.WorkspaceGPU{Count: 1, Cores: ptr.To(int32(0))}},
 		"more GPUs":    {gpu: workspacesv1alpha1.WorkspaceGPU{Count: 2}, want: `workspace "existing" does not provide requested GPU count 2`},
 		"more memory":  {gpu: workspacesv1alpha1.WorkspaceGPU{Memory: new(resource.MustParse("16Gi"))}, want: `workspace "existing" does not provide requested GPU memory 16Gi`},
-		"unset cores ": {gpu: workspacesv1alpha1.WorkspaceGPU{Cores: 10}, want: `workspace "existing" does not provide requested GPU cores 10`},
+		"unset cores ": {gpu: workspacesv1alpha1.WorkspaceGPU{Cores: ptr.To(int32(10))}, want: `workspace "existing" does not provide requested GPU cores 10`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -594,14 +596,30 @@ func TestRunnerWritesGPURequestToNewWorkspace(t *testing.T) {
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme), "register Repository API types")
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme), "register Workspace API types")
 	runner := &Runner{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), NameGenerator: func(string) string { return "codex-gpu" }}
-	gpu := &workspacesv1alpha1.WorkspaceGPU{Count: 1, Cores: 50}
+	gpu := &workspacesv1alpha1.WorkspaceGPU{
+		Count: 1,
+		Cores: ptr.To(int32(50)),
+	}
+	runtimeClass := ptr.To("sysbox-runc")
+	claims := []corev1.PodResourceClaim{
+		{
+			Name:                      "gpu",
+			ResourceClaimTemplateName: ptr.To("vgpu-4g"),
+		},
+	}
 
 	result, err := runner.Prepare(t.Context(), RunRequest{
-		Namespace: runnerTestNamespace, Create: true, RetentionPolicy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit,
-		Storage: &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: "standard", Size: resource.MustParse("1Gi")},
-		GPU:     gpu,
+		Namespace:        runnerTestNamespace,
+		Create:           true,
+		RetentionPolicy:  workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit,
+		Storage:          &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: "standard", Size: resource.MustParse("1Gi")},
+		GPU:              gpu,
+		RuntimeClassName: runtimeClass,
+		ResourceClaims:   claims,
 	})
 
 	require.NoError(t, err, "prepare a temporary Workspace")
 	assert.Equal(t, gpu, result.Workspace.Spec.GPU, "write the GPU request to the Workspace")
+	assert.Equal(t, runtimeClass, result.Workspace.Spec.RuntimeClassName, "write the RuntimeClassName to the Workspace")
+	assert.Equal(t, claims, result.Workspace.Spec.ResourceClaims, "write the ResourceClaims to the Workspace")
 }

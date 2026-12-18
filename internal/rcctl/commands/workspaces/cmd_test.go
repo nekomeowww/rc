@@ -970,7 +970,13 @@ func TestCreateCommandFlagsIncludeDockerWarmPoolAndVolumeMode(t *testing.T) {
 
 	cmd := newCreateCommand(&kubeconfig.Flags{})
 
-	for _, flagName := range []string{"docker", "warm-pool", "volume-mode"} {
+	for _, flagName := range []string{
+		"docker",
+		"warm-pool",
+		"volume-mode",
+		"runtime-class",
+		"resource-claim",
+	} {
 		assert.NotNil(t, cmd.Flags().Lookup(flagName), "expected flag --%s on workspace create", flagName)
 	}
 }

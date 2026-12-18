@@ -58,7 +58,7 @@ func TestBuildGPUTemplate(t *testing.T) {
 				DeviceClassName: testDeviceClass,
 				Count:           1,
 				Memory:          &mem,
-				Cores:           25,
+				Cores:           ptr.To(int64(25)),
 			},
 			Labels: map[string]string{
 				"app": "ws-gpu",
@@ -83,6 +83,45 @@ func TestBuildGPUTemplate(t *testing.T) {
 		require.NotNil(t, req.Capacity)
 		assert.True(t, req.Capacity.Requests["memory"].Equal(resource.MustParse("2048Mi")))
 		assert.True(t, req.Capacity.Requests["cores"].Equal(resource.MustParse("25")))
+	})
+
+	t.Run("emits cores 0 when explicitly set and omits cores when nil", func(t *testing.T) {
+		t.Parallel()
+
+		withZero, err := BuildGPUTemplate(GPUTemplateSpec{
+			Namespace: testNamespace,
+			OwnerName: testOwnerName,
+			OwnerRef:  ownerRef,
+			Request: GPURequest{
+				DeviceClassName: testDeviceClass,
+				Count:           1,
+				Cores:           ptr.To(int64(0)),
+			},
+		})
+		require.NoError(t, err)
+
+		zeroReq := withZero.Spec.Spec.Devices.Requests[0].Exactly
+		require.NotNil(t, zeroReq)
+		require.NotNil(t, zeroReq.Capacity)
+		coresQty, exists := zeroReq.Capacity.Requests["cores"]
+		require.True(t, exists, "explicit cores=0 must emit cores capacity request")
+		assert.True(t, coresQty.Equal(resource.MustParse("0")))
+
+		withNil, err := BuildGPUTemplate(GPUTemplateSpec{
+			Namespace: testNamespace,
+			OwnerName: testOwnerName,
+			OwnerRef:  ownerRef,
+			Request: GPURequest{
+				DeviceClassName: testDeviceClass,
+				Count:           1,
+			},
+		})
+		require.NoError(t, err)
+
+		nilReq := withNil.Spec.Spec.Devices.Requests[0].Exactly
+		require.NotNil(t, nilReq)
+		assert.Nil(t, nilReq.Capacity, "nil cores and nil memory must omit capacity")
+		assert.NotEqual(t, withZero.Name, withNil.Name, "template hash must distinguish cores=0 from omitted cores")
 	})
 
 	t.Run("truncates overly long owner names to 253 DNS subdomain limit", func(t *testing.T) {
@@ -264,7 +303,7 @@ func TestEdgeCases(t *testing.T) {
 		err = (GPURequest{
 			DeviceClassName: testDeviceClass,
 			Count:           1,
-			Cores:           -10,
+			Cores:           ptr.To(int64(-10)),
 		}).Validate()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "cores")
@@ -326,7 +365,7 @@ func BenchmarkBuildGPUTemplate(b *testing.B) {
 			DeviceClassName: testDeviceClass,
 			Count:           1,
 			Memory:          &mem,
-			Cores:           50,
+			Cores:           ptr.To(int64(50)),
 		},
 	}
 

@@ -56,7 +56,7 @@ func TestPlanWorkspaceGPU(t *testing.T) {
 				GPU: &workspacesv1alpha1.WorkspaceGPU{
 					Count:  1,
 					Memory: &mem,
-					Cores:  25,
+					Cores:  ptr.To(int32(25)),
 				},
 				ResourceClaims: []corev1.PodResourceClaim{
 					{Name: "nic-a", ResourceClaimName: ptr.To("claim-a")},
@@ -88,6 +88,53 @@ func TestPlanWorkspaceGPU(t *testing.T) {
 		planB, rejB := planWorkspaceGPU(wsB, cfg)
 		require.Nil(t, rejB)
 		assert.Equal(t, planA.ClaimsHash, planB.ClaimsHash, "claims hash must be order-independent")
+	})
+
+	t.Run("emits cores 0 in DRA mode for best-effort SM sharing and omits cores when nil", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := managerconfig.GPUConfig{
+			Mode: managerconfig.GPUModeDRA,
+			DRA: &managerconfig.GPUDRAConfig{
+				DeviceClassName: testDRADeviceClass,
+			},
+		}
+
+		wsZero := &workspacesv1alpha1.Workspace{
+			Namespace: testDRANamespace,
+			Name:      "ws-dra-zero-cores",
+			UID:       types.UID("uid-zero-cores"),
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				GPU: &workspacesv1alpha1.WorkspaceGPU{
+					Count: 1,
+					Cores: ptr.To(int32(0)),
+				},
+			},
+		}
+		planZero, rej := planWorkspaceGPU(wsZero, cfg)
+		require.Nil(t, rej)
+		require.NotNil(t, planZero.DesiredTemplate)
+		reqZero := planZero.DesiredTemplate.Spec.Spec.Devices.Requests[0].Exactly
+		require.NotNil(t, reqZero.Capacity)
+		coresQty, exists := reqZero.Capacity.Requests["cores"]
+		require.True(t, exists, "cores=0 must emit cores capacity entry in DRA mode")
+		assert.Equal(t, "0", coresQty.String())
+
+		wsNil := &workspacesv1alpha1.Workspace{
+			Namespace: testDRANamespace,
+			Name:      "ws-dra-nil-cores",
+			UID:       types.UID("uid-nil-cores"),
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				GPU: &workspacesv1alpha1.WorkspaceGPU{
+					Count: 1,
+				},
+			},
+		}
+		planNil, rej := planWorkspaceGPU(wsNil, cfg)
+		require.Nil(t, rej)
+		require.NotNil(t, planNil.DesiredTemplate)
+		reqNil := planNil.DesiredTemplate.Spec.Spec.Devices.Requests[0].Exactly
+		assert.Nil(t, reqNil.Capacity, "nil cores must omit capacity when memory is also unset")
 	})
 
 	t.Run("rejects missing deviceClassName when gpu.mode is DRA", func(t *testing.T) {
@@ -414,7 +461,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 				GPU: &workspacesv1alpha1.WorkspaceGPU{
 					Count:  1,
 					Memory: &subMiB,
-					Cores:  25,
+					Cores:  ptr.To(int32(25)),
 				},
 			},
 		}

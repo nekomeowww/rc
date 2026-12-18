@@ -120,11 +120,13 @@ type WorkspaceGPU struct {
 	// +optional
 	Memory *resource.Quantity `json:"memory,omitempty"`
 
-	// cores is the percentage of each GPU's compute.
-	// +kubebuilder:validation:Minimum=1
+	// cores is the percentage of each GPU's compute (0-100). In DRA mode, 0
+	// requests best-effort SM sharing (emitting cores: "0"), while omitting
+	// cores leaves the capacity request unset.
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=100
 	// +optional
-	Cores int32 `json:"cores,omitempty"`
+	Cores *int32 `json:"cores,omitempty"`
 
 	// deviceClassName overrides managerConfig.gpu.dra.deviceClassName when
 	// gpu.mode is "DRA". Ignored in "Extended" mode.

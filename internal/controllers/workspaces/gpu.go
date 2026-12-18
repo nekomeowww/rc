@@ -150,6 +150,11 @@ func buildWorkspaceGPUTemplate(
 		)
 	}
 
+	var cores *int64
+	if workspace.Spec.GPU.Cores != nil {
+		cores = ptr.To(int64(*workspace.Spec.GPU.Cores))
+	}
+
 	ownerRef := metav1.NewControllerRef(workspace, workspacesv1alpha1.SchemeGroupVersion.WithKind("Workspace"))
 
 	tmpl, err := resourceclaim.BuildGPUTemplate(resourceclaim.GPUTemplateSpec{
@@ -161,7 +166,7 @@ func buildWorkspaceGPUTemplate(
 			Count:             int64(workspace.Spec.GPU.Count),
 			Memory:            workspace.Spec.GPU.Memory,
 			MemoryCapacityKey: draCfg.MemoryCapacityKey,
-			Cores:             int64(workspace.Spec.GPU.Cores),
+			Cores:             cores,
 			CoresCapacityKey:  draCfg.CoresCapacityKey,
 		},
 		Labels: map[string]string{
@@ -357,8 +362,8 @@ func extendedGPUResources(gpu *workspacesv1alpha1.WorkspaceGPU, names GPUResourc
 		added[names.Memory] = *resource.NewQuantity(mebibytes, resource.DecimalSI)
 	}
 
-	if gpu.Cores > 0 {
-		added[names.Cores] = *resource.NewQuantity(int64(gpu.Cores), resource.DecimalSI)
+	if gpu.Cores != nil && *gpu.Cores > 0 {
+		added[names.Cores] = *resource.NewQuantity(int64(*gpu.Cores), resource.DecimalSI)
 	}
 
 	return added

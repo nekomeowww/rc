@@ -54,7 +54,7 @@ type GPURequest struct {
 	Count             int64
 	Memory            *resource.Quantity
 	MemoryCapacityKey string
-	Cores             int64
+	Cores             *int64
 	CoresCapacityKey  string
 }
 
@@ -73,7 +73,7 @@ func (r GPURequest) Validate() error {
 		return errors.New("DRA GPU memory must not be negative")
 	}
 
-	if r.Cores < 0 {
+	if r.Cores != nil && *r.Cores < 0 {
 		return errors.New("DRA GPU cores must not be negative")
 	}
 
@@ -104,13 +104,13 @@ func (r GPURequest) ToDeviceRequest(requestName string) (resourcev1.DeviceReques
 		capacityRequests[resourcev1.QualifiedName(memKey)] = r.Memory.DeepCopy()
 	}
 
-	if r.Cores > 0 {
+	if r.Cores != nil {
 		coresKey := strings.TrimSpace(r.CoresCapacityKey)
 		if coresKey == "" {
 			coresKey = defaultCoresCapacityKey
 		}
 
-		capacityRequests[resourcev1.QualifiedName(coresKey)] = *resource.NewQuantity(r.Cores, resource.DecimalSI)
+		capacityRequests[resourcev1.QualifiedName(coresKey)] = *resource.NewQuantity(*r.Cores, resource.DecimalSI)
 	}
 
 	var capacity *resourcev1.CapacityRequirements

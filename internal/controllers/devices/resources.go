@@ -92,6 +92,12 @@ func buildGPUTemplate(in managerconfig.DeviceInput, gpu *devicesv1alpha1.DeviceG
 		return nil, nil
 	}
 
+	// DeviceGPU uses a scalar, so zero still means no cores request.
+	var cores *int64
+	if gpu.Cores > 0 {
+		cores = new(int64(gpu.Cores))
+	}
+
 	tmpl, err := resourceclaim.BuildGPUTemplate(resourceclaim.GPUTemplateSpec{
 		Namespace: target.Namespace,
 		OwnerName: target.Name,
@@ -101,7 +107,7 @@ func buildGPUTemplate(in managerconfig.DeviceInput, gpu *devicesv1alpha1.DeviceG
 			Count:             int64(gpu.Count),
 			Memory:            gpu.Memory,
 			MemoryCapacityKey: dra.MemoryCapacityKey,
-			Cores:             int64(gpu.Cores),
+			Cores:             cores,
 			CoresCapacityKey:  dra.CoresCapacityKey,
 		},
 		Labels: map[string]string{label: target.Name},

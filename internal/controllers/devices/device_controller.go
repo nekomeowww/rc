@@ -334,14 +334,11 @@ func (r *DeviceReconciler) stepPlanRuntime(
 		return err
 	}
 
-	plan, err := planDeviceRuntime(planInput{
+	plan, err := planDeviceRuntime(r.Config.Current(), managerconfig.DeviceInput{
+		Device:             dev,
 		Definition:         def,
-		Manager:            r.Config.Current(),
-		StaticRCKubeImage:  r.RCKubeImage,
 		RuntimeDefinitions: runtimeDefs.Items,
-		Target:             dev.ObjectMeta,
-		Spec:               dev.Spec,
-		HasExistingPVC:     dev.Status.StateVolumeClaimName != "",
+		StaticRCKubeImage:  r.RCKubeImage,
 	})
 	if err != nil {
 		return err
@@ -535,7 +532,7 @@ func (r *DeviceReconciler) stepReconcileLifecycle(
 
 	// TODO: enforce DeviceSpec.MaxRunDuration once max-session policy is finalized;
 	// currently only IdleTimeout auto-suspends idle Devices.
-	requeueAfter, suspended := r.checkIdleTimeout(ctx, scope, state.plan.IdleTimeout, pod, state.internalToken, now)
+	requeueAfter, suspended := r.checkIdleTimeout(ctx, scope, state.plan.IdleTimeout.ToValue().Duration, pod, state.internalToken, now)
 	if suspended {
 		logger.Info("Suspending idle Device", "name", dev.Name)
 

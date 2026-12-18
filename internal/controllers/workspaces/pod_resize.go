@@ -72,7 +72,7 @@ func isWorkspacePodRebuildRequiredForResourcesChanges(
 	desired corev1.ResourceRequirements,
 	resolved *resolvedWorkspace,
 ) bool {
-	if resolved != nil && resolved.runtimeDefPlanned && resolved.runtime.OS() == corev1.Linux {
+	if resolved != nil && resolved.runtimeDef != nil && resolved.runtime.OS() == corev1.Linux {
 		if resolved.runtimeDef.Definition.SupportsInPlaceResize() {
 			return false
 		}

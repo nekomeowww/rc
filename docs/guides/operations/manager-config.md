@@ -37,10 +37,11 @@ Read each row from lowest to highest precedence. A layer that omits a leaf leave
 | Field | Order | Evidence |
 | --- | --- | --- |
 | Manager input | Built-in → ConfigMap → supported archive environment variable → explicitly supplied flag | [Store tests](../../../internal/managerconfig/store_test.go) |
+| Repository and Worktree runner | Manager runtime image at startup. Restart the manager to pick up changes. | [Controller registration](../../../cmd/rc-manager/main.go) |
 | Linux Workspace and WorkspaceWarmPool runner | Runtime image → Workspace defaults → matching conditional defaults in declaration order → rollout default → first matching rollout rule → explicit image | [Target tests](../../../internal/managerconfig/resolved_test.go) |
 | Workspace home volume mode | Filesystem → Workspace defaults and matching rules → rollout → explicit request | [Volume planning tests](../../../internal/controllers/workspaces/runtime_definition_test.go) |
 | WorkspaceEnvironment storage | Environment defaults → matching Environment rules → explicit storage fields | [Default rules](../../../internal/managerconfig/defaults_test.go) |
-| Device and DeviceWarmPool storage | Built-in capacity of 10Gi → DeviceDefinition defaults → supported request fields | [Device tests](../../../internal/controllers/devices/config_test.go) |
+| Device and DeviceWarmPool storage | Built-in capacity of 10Gi → DeviceDefinition defaults → supported request fields | [Device resolution](../../../internal/managerconfig/device.go) and [tests](../../../internal/controllers/devices/config_test.go) |
 | Device Pod requirements | RuntimeClass preset → matching RuntimeDefinitions → DeviceDefinition Pod defaults → Device Pod override | [Planner tests](../../../internal/controllers/devices/planner_test.go) |
 
 For Workspace placement, conditional defaults see the initial runtime class. Rollouts and RuntimeDefinitions see the class after conditional defaults. Each warm pool matches using its own metadata. Windows and Darwin targets use their platform image settings and skip Linux placement defaults.

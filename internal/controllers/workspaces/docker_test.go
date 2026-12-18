@@ -193,7 +193,9 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 			},
 		}
 
-		placement := effectiveArchivePlacement(ws, cfg)
+		mgrCfg := (&WorkspaceReconciler{Docker: cfg}).staticManagerConfig(ws)
+		placement := mgrCfg.archivePlacement(ws, nil)
+		assert.Nil(t, placement.RuntimeClassName)
 		assert.Equal(t, "kvm", placement.NodeSelector["example.com/pool"])
 		assert.Equal(t, "zone-a", placement.NodeSelector["example.com/zone"])
 		require.Len(t, placement.Tolerations, 1)

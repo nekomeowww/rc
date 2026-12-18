@@ -18,9 +18,8 @@ package main
 
 import (
 	"github.com/spf13/pflag"
-	corev1 "k8s.io/api/core/v1"
 
-	workspacescontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 )
 
 // GPUOptions configures the extended resource names mapped from spec.gpu.
@@ -32,22 +31,12 @@ type GPUOptions struct {
 
 // AddFlags binds the GPU extended resource flags onto fs.
 func (o *GPUOptions) AddFlags(fs *pflag.FlagSet) {
-	defaults := workspacescontroller.DefaultGPUResourceNames()
-	fs.StringVar(&o.Resource, "gpu-resource", string(defaults.Count),
+	fs.StringVar(&o.Resource, "gpu-resource", managerconfig.DefaultGPUResource,
 		"The extended resource that a Workspace's spec.gpu.count requests, for example HAMi's nvidia.resourceCountName.")
-	fs.StringVar(&o.MemoryResource, "gpu-memory-resource", string(defaults.Memory),
+	fs.StringVar(&o.MemoryResource, "gpu-memory-resource", managerconfig.DefaultGPUMemoryResource,
 		"The extended resource that a Workspace's spec.gpu.memory requests in MiB, "+
 			"for example HAMi's nvidia.resourceMemoryName.")
-	fs.StringVar(&o.CoresResource, "gpu-cores-resource", string(defaults.Cores),
+	fs.StringVar(&o.CoresResource, "gpu-cores-resource", managerconfig.DefaultGPUCoresResource,
 		"The extended resource that a Workspace's spec.gpu.cores requests as a percentage, "+
 			"for example HAMi's nvidia.resourceCoreName.")
-}
-
-// Build returns the controller GPUResourceNames configuration.
-func (o *GPUOptions) Build() workspacescontroller.GPUResourceNames {
-	return workspacescontroller.GPUResourceNames{
-		Count:  corev1.ResourceName(o.Resource),
-		Memory: corev1.ResourceName(o.MemoryResource),
-		Cores:  corev1.ResourceName(o.CoresResource),
-	}
 }

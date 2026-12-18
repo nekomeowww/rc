@@ -38,24 +38,21 @@ const (
 	deviceGPUClaimName   = "rc-gpu"
 )
 
-func (in planInput) planResources(gpu *devicesv1alpha1.DeviceGPU, claims []corev1.PodResourceClaim) (resourceclaim.PodPlan, *resourcev1.ResourceClaimTemplate, error) {
-	defaults := in.Definition.Spec.Defaults
+func planResources(in managerconfig.DeviceInput, cfg *managerconfig.ResolvedDeviceConfig) (resourceclaim.PodPlan, *resourcev1.ResourceClaimTemplate, error) {
+	gpu := cfg.GPU.ToPtr()
 	input := resourceclaim.PodPlanInput{
-		BaseResources: defaults.Resources,
-		UserClaims:    claims,
-	}
-	if len(in.Spec.Resources.Requests) > 0 || len(in.Spec.Resources.Limits) > 0 {
-		input.BaseResources = in.Spec.Resources
+		BaseResources: cfg.Resources,
+		UserClaims:    cfg.Claims,
 	}
 
 	var tmpl *resourcev1.ResourceClaimTemplate
 	switch {
-	case gpu == nil || gpu.Count == 0 || in.Manager == nil:
+	case gpu == nil || gpu.Count == 0 || cfg.GPUConfig == nil:
 	// Only the supplied resources and claims apply.
-	case in.Manager.Config.GPU.Mode == managerconfig.GPUModeDRA:
+	case cfg.GPUConfig.Mode == managerconfig.GPUModeDRA:
 		var err error
 
-		tmpl, err = in.buildGPUTemplate(gpu, ptr.Deref(in.Manager.Config.GPU.DRA, managerconfig.GPUDRAConfig{}))
+		tmpl, err = buildGPUTemplate(in, gpu, ptr.Deref(cfg.GPUConfig.DRA, managerconfig.GPUDRAConfig{}))
 		if err != nil {
 			return resourceclaim.PodPlan{}, nil, err
 		}
@@ -66,7 +63,7 @@ func (in planInput) planResources(gpu *devicesv1alpha1.DeviceGPU, claims []corev
 			}
 		}
 	default:
-		input.ExtendedResources = extendedGPUResources(gpu, in.Manager.Config.GPU)
+		input.ExtendedResources = extendedGPUResources(gpu, *cfg.GPUConfig)
 	}
 
 	plan, err := resourceclaim.PlanForPod(input)
@@ -77,7 +74,7 @@ func (in planInput) planResources(gpu *devicesv1alpha1.DeviceGPU, claims []corev
 	return plan, tmpl, nil
 }
 
-func (in planInput) buildGPUTemplate(gpu *devicesv1alpha1.DeviceGPU, defaults managerconfig.GPUDRAConfig) (*resourcev1.ResourceClaimTemplate, error) {
+func buildGPUTemplate(in managerconfig.DeviceInput, gpu *devicesv1alpha1.DeviceGPU, defaults managerconfig.GPUDRAConfig) (*resourcev1.ResourceClaimTemplate, error) {
 	deviceClass := cmp.Or(strings.TrimSpace(gpu.DeviceClassName), strings.TrimSpace(defaults.DeviceClassName))
 	if deviceClass == "" {
 		return nil, reconcilex.PermanentRejection(
@@ -86,19 +83,23 @@ func (in planInput) buildGPUTemplate(gpu *devicesv1alpha1.DeviceGPU, defaults ma
 		)
 	}
 
-	if in.Target.Namespace == "" || in.Target.Name == "" {
+	var target *metav1.ObjectMeta
+
+	kind, label := "Device", labelDeviceName
+	if in.WarmPool != nil {
+		target = &in.WarmPool.ObjectMeta
+		kind, label = "DeviceWarmPool", labelWarmPoolName
+	} else {
+		target = &in.Device.ObjectMeta
+	}
+	if target.Namespace == "" || target.Name == "" {
 		return nil, nil
 	}
 
-	kind, label := "Device", labelDeviceName
-	if in.Pool {
-		kind, label = "DeviceWarmPool", labelWarmPoolName
-	}
-
 	tmpl, err := resourceclaim.BuildGPUTemplate(resourceclaim.GPUTemplateSpec{
-		Namespace: in.Target.Namespace,
-		OwnerName: in.Target.Name,
-		OwnerRef:  *metav1.NewControllerRef(&in.Target, devicesv1alpha1.SchemeGroupVersion.WithKind(kind)),
+		Namespace: target.Namespace,
+		OwnerName: target.Name,
+		OwnerRef:  *metav1.NewControllerRef(target, devicesv1alpha1.SchemeGroupVersion.WithKind(kind)),
 		Request: resourceclaim.GPURequest{
 			DeviceClassName:   deviceClass,
 			Count:             int64(gpu.Count),
@@ -107,7 +108,7 @@ func (in planInput) buildGPUTemplate(gpu *devicesv1alpha1.DeviceGPU, defaults ma
 			Cores:             int64(gpu.Cores),
 			CoresCapacityKey:  defaults.CoresCapacityKey,
 		},
-		Labels: map[string]string{label: in.Target.Name},
+		Labels: map[string]string{label: target.Name},
 	})
 	if err != nil {
 		return nil, reconcilex.PermanentRejection(reasonDRAPlanInvalid, err.Error())

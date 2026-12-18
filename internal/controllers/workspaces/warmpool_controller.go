@@ -161,7 +161,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(
 		return err
 	}
 
-	rtPlan, rej := cfg.planWarmPoolRuntimeDefinition(runtimeDefs)
+	rtPlan, rej := planRuntimeDefinition(cfg.runtimeInput(runtimeDefs))
 
 	var templateHash string
 	if rej == nil {
@@ -295,15 +295,15 @@ func (r *WorkspaceWarmPoolReconciler) warmPoolsForRuntimeDefinition(ctx context.
 func (r *WorkspaceWarmPoolReconciler) resolveManagerConfig(ctx context.Context, pool *workspacesv1alpha1.WorkspaceWarmPool) reconciledManagerConfig {
 	snap := r.Config.Current()
 	if snap == nil {
-		target := r.Docker.staticConfig(managerconfig.RuntimeConfig{
-			RunnerImage: r.RunnerImage,
-			RCKubeImage: r.RCKubeImage,
-			LXCFSDir:    r.LXCFSDir,
-		}).ForWarmPool(pool)
+		target := r.Docker.staticConfig(managerconfig.ManagerConfig{Runtime: managerconfig.RuntimeConfig{
+			PodLevelResources: new(r.PodLevelResources),
+			RunnerImage:       r.RunnerImage,
+			RCKubeImage:       r.RCKubeImage,
+			LXCFSDir:          r.LXCFSDir,
+		}}).ForWarmPool(pool)
 
 		return reconciledManagerConfig{
 			ResolvedHomeConfig: target,
-			podLevelResources:  r.PodLevelResources,
 			docker:             r.Docker,
 		}
 	}
@@ -312,18 +312,6 @@ func (r *WorkspaceWarmPoolReconciler) resolveManagerConfig(ctx context.Context, 
 	target.Rollouts.RecordMetrics(ctx, r.RolloutMetrics)
 
 	return reconcileHomeConfig(target, storagearchive.Config{})
-}
-
-func (cfg reconciledManagerConfig) planWarmPoolRuntimeDefinition(
-	runtimeDefs []configsv1alpha1.RuntimeDefinition,
-) (*plannedRuntimeDefinition, *planRejection) {
-	return planRuntimeDefinition(runtimeDefinitionInput{
-		OS:                 corev1.Linux,
-		EvalContext:        cfg.RuntimeContext(),
-		DockerEnabled:      cfg.DockerEnabled().ToValue(),
-		HomeVolume:         homeVolumeInput{Requested: cfg.HomeVolumeMode()},
-		RuntimeDefinitions: runtimeDefs,
-	}, cfg)
 }
 
 func (r *WorkspaceWarmPoolReconciler) createWarmPod(
@@ -388,7 +376,7 @@ func (r *WorkspaceWarmPoolReconciler) createWarmPod(
 		HomeClaim:         homeClaimName,
 		HomeBlockVolume:   rtPlan.HomeVolume.Effective == corev1.PersistentVolumeBlock,
 		Resources:         pool.Spec.Resources,
-		PodLevelResources: cfg.podLevelResources,
+		PodLevelResources: cfg.PodLevelResources(),
 		HostUsers:         rtPlan.HostUsers,
 		LXCFSDir:          effectiveLXCFS,
 		RCKubeImage:       rcKubeImageOrDefault(cfg.RCKubeImage().ToValue()),
@@ -597,7 +585,7 @@ func (cfg reconciledManagerConfig) warmRuntimeHash(rtPlan *plannedRuntimeDefinit
 		RCKubeImage:       rcKubeImageOrDefault(cfg.RCKubeImage().ToValue()),
 		Placement:         rtPlan.Placement,
 		HomeVolumeMode:    rtPlan.HomeVolume.Effective,
-		PodLevelResources: cfg.podLevelResources,
+		PodLevelResources: cfg.PodLevelResources(),
 		LXCFSDir:          lxcfsDir,
 		EffectiveRC:       rtPlan.RuntimeClassName,
 		DockerEnabled:     dockerEnabled,

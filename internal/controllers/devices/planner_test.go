@@ -25,7 +25,6 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 
@@ -46,7 +45,8 @@ func TestPlanDeviceRuntime(t *testing.T) {
 
 		def := sampleDeviceDefinition()
 		def.Spec.Defaults.RuntimeClassName = new("simulator")
-		in := planInput{
+		in := managerconfig.DeviceInput{
+			Device:     new(devicesv1alpha1.Device),
 			Definition: def,
 			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{
 				{
@@ -58,16 +58,16 @@ func TestPlanDeviceRuntime(t *testing.T) {
 				},
 			},
 		}
-		base, err := planDeviceRuntime(in)
+		base, err := planDeviceRuntime(nil, in)
 		require.NoError(t, err)
 
-		in.Target.Labels = map[string]string{"tier": "fast"}
-		fast, err := planDeviceRuntime(in)
+		in.Device.Labels = map[string]string{"tier": "fast"}
+		fast, err := planDeviceRuntime(nil, in)
 		require.NoError(t, err)
 		assert.NotEqual(t, base.PoolKeyDigest, fast.PoolKeyDigest)
 
 		in.RuntimeDefinitions[0].Name = "renamed"
-		equivalent, err := planDeviceRuntime(in)
+		equivalent, err := planDeviceRuntime(nil, in)
 		require.NoError(t, err)
 		assert.Equal(t, fast.PoolKeyDigest, equivalent.PoolKeyDigest)
 	})
@@ -88,23 +88,23 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		store, err := managerconfig.NewStore(cfg, nil, "")
 		require.NoError(t, err)
 
-		in := planInput{
-			Definition: sampleDeviceDefinition(),
-			Manager:    store.Current(),
-			Target: metav1.ObjectMeta{
-				Name:      testWarmPoolName,
-				Namespace: testNamespace,
-			},
-			Pool: true,
-			Spec: devicesv1alpha1.DeviceSpec{GPU: &devicesv1alpha1.DeviceGPU{Count: 1}},
+		pool := &devicesv1alpha1.DeviceWarmPool{
+			Name:      testWarmPoolName,
+			Namespace: testNamespace,
+			Spec:      devicesv1alpha1.DeviceWarmPoolSpec{GPU: &devicesv1alpha1.DeviceGPU{Count: 1}},
 		}
-		warm, err := planDeviceRuntime(in)
+		in := managerconfig.DeviceInput{Definition: sampleDeviceDefinition(), WarmPool: pool}
+		warm, err := planDeviceRuntime(store.Current(), in)
 		require.NoError(t, err)
 		require.NotNil(t, warm.DesiredGPUTemplate)
 
-		in.Pool = false
-		in.Target.Name = testDeviceFast
-		device, err := planDeviceRuntime(in)
+		in.WarmPool = nil
+		in.Device = &devicesv1alpha1.Device{
+			Name:      testDeviceFast,
+			Namespace: testNamespace,
+			Spec:      devicesv1alpha1.DeviceSpec{GPU: pool.Spec.GPU},
+		}
+		device, err := planDeviceRuntime(store.Current(), in)
 		require.NoError(t, err)
 		require.NotNil(t, device.DesiredGPUTemplate)
 		assert.NotEqual(t, warm.DesiredGPUTemplate.Name, device.DesiredGPUTemplate.Name)
@@ -114,8 +114,7 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		store, err = managerconfig.NewStore(cfg, nil, "")
 		require.NoError(t, err)
 
-		in.Manager = store.Current()
-		changed, err := planDeviceRuntime(in)
+		changed, err := planDeviceRuntime(store.Current(), in)
 		require.NoError(t, err)
 		assert.NotEqual(t, warm.PoolKeyDigest, changed.PoolKeyDigest)
 	})
@@ -123,7 +122,7 @@ func TestPlanDeviceRuntime(t *testing.T) {
 	t.Run("rejects missing DeviceDefinition", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := planDeviceRuntime(planInput{})
+		_, err := planDeviceRuntime(nil, managerconfig.DeviceInput{})
 		require.Error(t, err)
 
 		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
@@ -135,12 +134,14 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		t.Parallel()
 
 		def := sampleDeviceDefinition()
-		_, err := planDeviceRuntime(planInput{
+		_, err := planDeviceRuntime(nil, managerconfig.DeviceInput{
 			Definition: def,
-			Spec: devicesv1alpha1.DeviceSpec{
-				DriverOverride: &devicedef.DriverConfig{
-					Android: &devicedef.AndroidDriverConfig{
-						ADBPort: 5555,
+			Device: &devicesv1alpha1.Device{
+				Spec: devicesv1alpha1.DeviceSpec{
+					DriverOverride: &devicedef.DriverConfig{
+						Android: &devicedef.AndroidDriverConfig{
+							ADBPort: 5555,
+						},
 					},
 				},
 			},
@@ -156,15 +157,17 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		t.Parallel()
 
 		def := sampleDeviceDefinition()
-		_, err := planDeviceRuntime(planInput{
+		_, err := planDeviceRuntime(nil, managerconfig.DeviceInput{
 			Definition: def,
-			Spec: devicesv1alpha1.DeviceSpec{
-				Endpoints: []devicedef.EndpointSpec{
-					{
-						Name:      "dup-stream",
-						Protocol:  devicedef.EndpointProtocolStream,
-						Transport: devicedef.EndpointTransportWebSocket,
-						Port:      7380,
+			Device: &devicesv1alpha1.Device{
+				Spec: devicesv1alpha1.DeviceSpec{
+					Endpoints: []devicedef.EndpointSpec{
+						{
+							Name:      "dup-stream",
+							Protocol:  devicedef.EndpointProtocolStream,
+							Transport: devicedef.EndpointTransportWebSocket,
+							Port:      7380,
+						},
 					},
 				},
 			},
@@ -188,9 +191,9 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		require.False(t, rtDef.SupportsVolumeMode(corev1.PersistentVolumeBlock))
 
 		// New Device without an existing PVC must be rejected.
-		_, err := planDeviceRuntime(planInput{
-			Definition:     def,
-			HasExistingPVC: false,
+		_, err := planDeviceRuntime(nil, managerconfig.DeviceInput{
+			Definition: def,
+			Device:     new(devicesv1alpha1.Device),
 		})
 		require.Error(t, err)
 		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
@@ -198,20 +201,24 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		assert.Equal(t, reasonUnsupportedVolumeMode, condErr.Reason)
 
 		// Existing Device with an already-provisioned PVC tolerates default drift.
-		plan, err := planDeviceRuntime(planInput{
-			Definition:     def,
-			HasExistingPVC: true,
+		plan, err := planDeviceRuntime(nil, managerconfig.DeviceInput{
+			Definition: def,
+			Device: &devicesv1alpha1.Device{
+				Status: devicesv1alpha1.DeviceStatus{StateVolumeClaimName: "existing"},
+			},
 		})
 		require.NoError(t, err)
 		require.NotNil(t, plan)
 
 		// Explicit Device.spec.storage.volumeMode is still rejected.
-		_, err = planDeviceRuntime(planInput{
-			Definition:     def,
-			HasExistingPVC: true,
-			Spec: devicesv1alpha1.DeviceSpec{
-				Storage: &devicesv1alpha1.DeviceStorageSpec{
-					VolumeMode: &blockMode,
+		_, err = planDeviceRuntime(nil, managerconfig.DeviceInput{
+			Definition: def,
+			Device: &devicesv1alpha1.Device{
+				Status: devicesv1alpha1.DeviceStatus{StateVolumeClaimName: "existing"},
+				Spec: devicesv1alpha1.DeviceSpec{
+					Storage: &devicesv1alpha1.DeviceStorageSpec{
+						VolumeMode: &blockMode,
+					},
 				},
 			},
 		})
@@ -274,26 +281,28 @@ func TestBuildDevicePod(t *testing.T) {
 		t.Parallel()
 
 		def := sampleDeviceDefinition()
-		plan, err := planDeviceRuntime(planInput{
+		plan, err := planDeviceRuntime(nil, managerconfig.DeviceInput{
 			Definition: def,
-			Spec: devicesv1alpha1.DeviceSpec{
-				EnvFrom: []corev1.EnvFromSource{
-					{
-						SecretRef: &corev1.SecretEnvSource{
-							Name: "extra-env",
+			Device: &devicesv1alpha1.Device{
+				Spec: devicesv1alpha1.DeviceSpec{
+					EnvFrom: []corev1.EnvFromSource{
+						{
+							SecretRef: &corev1.SecretEnvSource{
+								Name: "extra-env",
+							},
 						},
 					},
-				},
-				Sidecars: []corev1.Container{
-					{
-						Name:  "sidecar",
-						Image: "registry.example.com/sidecar:v1",
+					Sidecars: []corev1.Container{
+						{
+							Name:  "sidecar",
+							Image: "registry.example.com/sidecar:v1",
+						},
 					},
-				},
-				Pod: &runtimedef.PodRequirements{
-					HostUsers: ptr.To(false),
-					NodeSelector: map[string]string{
-						"pool": "devices",
+					Pod: &runtimedef.PodRequirements{
+						HostUsers: ptr.To(false),
+						NodeSelector: map[string]string{
+							"pool": "devices",
+						},
 					},
 				},
 			},
@@ -371,18 +380,17 @@ func TestBuildDevicePod(t *testing.T) {
 			Runtime: managerconfig.RuntimeConfig{RCKubeImage: "registry.example.com/rc/rc-kube:latest"},
 		}, nil, "")
 		require.NoError(t, err)
-		plan, err := planDeviceRuntime(planInput{
+		plan, err := planDeviceRuntime(store.Current(), managerconfig.DeviceInput{
 			Definition: def,
-			Manager:    store.Current(),
-			Target: metav1.ObjectMeta{
+			Device: &devicesv1alpha1.Device{
 				Namespace: testNamespace,
 				Name:      deviceOwnerName,
 				UID:       "12345",
-			},
-			Spec: devicesv1alpha1.DeviceSpec{
-				ImagePullSecrets: []corev1.LocalObjectReference{
-					{Name: sharedPullSecret},
-					{Name: "device-override"},
+				Spec: devicesv1alpha1.DeviceSpec{
+					ImagePullSecrets: []corev1.LocalObjectReference{
+						{Name: sharedPullSecret},
+						{Name: "device-override"},
+					},
 				},
 			},
 		})
@@ -436,33 +444,49 @@ func TestDeviceDefaults(t *testing.T) {
 
 	def := sampleDeviceDefinition()
 	def.Spec.Defaults = devicesv1alpha1.DeviceRuntimeDefaults{}
-	in := planInput{Definition: def, StaticRCKubeImage: "example/static"}
-	plan, err := planDeviceRuntime(in)
+	in := managerconfig.DeviceInput{Device: new(devicesv1alpha1.Device), Definition: def, StaticRCKubeImage: "example/static"}
+	plan, err := planDeviceRuntime(nil, in)
 	require.NoError(t, err)
-	assert.Equal(t, "10Gi", plan.StorageSize.String())
+	assert.Equal(t, "10Gi", plan.StorageSize.ToPtr().String())
 	assert.Equal(t, "example/static", plan.RCKubeImage)
 	assert.Equal(t, def.Spec.Image, plan.Image)
-	assert.Nil(t, plan.VolumeMode)
+	assert.Nil(t, plan.VolumeMode.ToPtr())
 
 	snapshot := new(managerconfig.Snapshot)
 	snapshot.Config.Runtime.RCKubeImage = "example/manager"
-	in.Manager = snapshot
+
 	def.Spec.Defaults.StorageSize = new(resource.MustParse("12Gi"))
 	def.Spec.Defaults.RuntimeClassName = new("sysbox-runc")
-	plan, err = planDeviceRuntime(in)
+	plan, err = planDeviceRuntime(snapshot, in)
 	require.NoError(t, err)
-	assert.Equal(t, "12Gi", plan.StorageSize.String())
+	assert.Equal(t, "12Gi", plan.StorageSize.ToPtr().String())
 	assert.Equal(t, "example/manager", plan.RCKubeImage)
-	assert.Equal(t, "sysbox-runc", *plan.RuntimeClassName)
+	assert.Equal(t, "sysbox-runc", plan.RuntimeClassName.ToValue())
 	assert.False(t, plan.RuntimeDef.SupportsVolumeMode(corev1.PersistentVolumeBlock))
 
-	in.Spec.Storage = &devicesv1alpha1.DeviceStorageSpec{Size: new(resource.MustParse("15Gi"))}
-	in.Spec.RuntimeClassName = new("")
-	in.Spec.Image = "example/custom"
-	plan, err = planDeviceRuntime(in)
+	in.Device.Spec.Storage = &devicesv1alpha1.DeviceStorageSpec{Size: new(resource.MustParse("15Gi"))}
+	in.Device.Spec.RuntimeClassName = new("")
+	in.Device.Spec.Image = "example/custom"
+	plan, err = planDeviceRuntime(snapshot, in)
 	require.NoError(t, err)
-	assert.Equal(t, "15Gi", plan.StorageSize.String())
-	assert.Empty(t, *plan.RuntimeClassName)
+	assert.Equal(t, "15Gi", plan.StorageSize.ToPtr().String())
+	assert.Empty(t, plan.RuntimeClassName.ToValue())
 	assert.True(t, plan.RuntimeDef.SupportsVolumeMode(corev1.PersistentVolumeBlock))
 	assert.Equal(t, "example/custom", plan.Image)
+}
+
+// ROOT CAUSE:
+//
+// The pool key is persisted on warm Pods. Grouping the storage fields or
+// serializing resolution sources changes its JSON, invalidating compatible Pods.
+// Pin the digest produced by the previous planner for the same definition.
+func TestDevicePoolKey(t *testing.T) {
+	t.Parallel()
+
+	plan, err := planDeviceRuntime(nil, managerconfig.DeviceInput{
+		Definition: sampleDeviceDefinition(),
+		WarmPool:   new(devicesv1alpha1.DeviceWarmPool),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "b00ddcfcdbb7c321449e2f84fcef365d524d21769728584a3fe88c9ef80e4275", plan.PoolKeyDigest)
 }

@@ -512,7 +512,7 @@ func TestArchivePodBuildersPassTargetViaEnv(t *testing.T) {
 		Endpoint: "http://s3.example.com:9000/",
 	}
 
-	job := storagearchive.BuildPushJob(workspace, "workspace-env-ws-home", false, "rc-kube:latest", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
+	job := storagearchive.BuildPushJob(workspace, "workspace-env-ws-home", false, "rc-kube:latest", cfg, target, rcplatform.Placement{})
 	require.NotNil(t, job.Spec.ActiveDeadlineSeconds)
 	assert.Equal(t, storagearchive.JobActiveDeadlineSeconds, *job.Spec.ActiveDeadlineSeconds)
 
@@ -558,7 +558,7 @@ func TestArchiveHelperPodsKeepPVCRWAndMountRO(t *testing.T) {
 	}
 	homeClaim := "workspace-ro-test-ws-home"
 	cfg := storagearchive.Config{}
-	placement := effectiveArchivePlacement(workspace, DockerConfig{})
+	placement := rcplatform.Placement{}
 
 	t.Run("ArchiveHoldPod", func(t *testing.T) {
 		t.Parallel()
@@ -1056,7 +1056,7 @@ func TestStorageArchiveSuspend(t *testing.T) {
 			DefaultRegion: testArchiveRegion,
 		}
 		target := cfg.ResolveTarget(workspace)
-		job := storagearchive.BuildPushJob(workspace, "workspace-cordon-archive-ws-home", false, "rc-kube:latest", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
+		job := storagearchive.BuildPushJob(workspace, "workspace-cordon-archive-ws-home", false, "rc-kube:latest", cfg, target, rcplatform.Placement{})
 
 		assert.Contains(t, job.Spec.Template.Spec.Tolerations, corev1.Toleration{
 			Key:      corev1.TaintNodeUnschedulable,
@@ -1075,7 +1075,7 @@ func TestArchiveHelpersBlockVolumeMode(t *testing.T) {
 	}
 	homeClaim := "workspace-block-ws-home"
 	cfg := storagearchive.Config{}
-	placement := effectiveArchivePlacement(workspace, DockerConfig{})
+	placement := rcplatform.Placement{}
 	target := storagearchive.Target{
 		Bucket:     "block-bucket",
 		Region:     testArchiveRegion,
@@ -1194,7 +1194,7 @@ func TestStorageArchiveKopiaResourcesConfig(t *testing.T) {
 		assert.Equal(t, "3276MiB", initEnv["GOMEMLIMIT"])
 		assert.Equal(t, "12", initEnv["ARCHIVE_RESTORE_PARALLEL"])
 
-		job := storagearchive.BuildPushJob(workspace, "workspace-res-test-ws-home", false, "", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
+		job := storagearchive.BuildPushJob(workspace, "workspace-res-test-ws-home", false, "", cfg, target, rcplatform.Placement{})
 		require.Len(t, job.Spec.Template.Spec.Containers, 1)
 		pushRes := job.Spec.Template.Spec.Containers[0].Resources
 		assert.Equal(t, "4Gi", pushRes.Limits.Memory().String())
@@ -1319,7 +1319,7 @@ func TestStorageArchiveCRDOverrides(t *testing.T) {
 	assert.Equal(t, "50", initEnv["GOGC"])
 	assert.Equal(t, "24", initEnv["ARCHIVE_RESTORE_PARALLEL"])
 
-	job := storagearchive.BuildPushJob(workspace, "workspace-crd-override-ws-home", false, "", cfg, target, effectiveArchivePlacement(workspace, DockerConfig{}))
+	job := storagearchive.BuildPushJob(workspace, "workspace-crd-override-ws-home", false, "", cfg, target, rcplatform.Placement{})
 	require.Len(t, job.Spec.Template.Spec.Containers, 1)
 	pushC := job.Spec.Template.Spec.Containers[0]
 	assert.Equal(t, "registry.example.com/custom-kopia:0.23.0", pushC.Image)
@@ -1335,7 +1335,7 @@ func TestStorageArchiveCRDOverrides(t *testing.T) {
 	assert.Equal(t, "6000MiB", pushEnv["GOMEMLIMIT"])
 	assert.Equal(t, "50", pushEnv["GOGC"])
 
-	holdPod := storagearchive.BuildHoldPod(workspace, "workspace-crd-override-ws-home", false, cfg, effectiveArchivePlacement(workspace, DockerConfig{}))
+	holdPod := storagearchive.BuildHoldPod(workspace, "workspace-crd-override-ws-home", false, cfg, rcplatform.Placement{})
 	assert.Equal(t, expectedPullSecrets, holdPod.Spec.ImagePullSecrets)
 }
 

@@ -60,11 +60,11 @@ func buildDevicePVC(namespace, name string, plan *deviceRuntimePlan, labels map[
 			AccessModes: []corev1.PersistentVolumeAccessMode{
 				corev1.ReadWriteOnce,
 			},
-			StorageClassName: plan.StorageClassName,
-			VolumeMode:       plan.VolumeMode,
+			StorageClassName: plan.StorageClassName.ToPtr(),
+			VolumeMode:       plan.VolumeMode.ToPtr(),
 			Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{
-					corev1.ResourceStorage: plan.StorageSize,
+					corev1.ResourceStorage: plan.StorageSize.ToValue().DeepCopy(),
 				},
 			},
 		},
@@ -195,8 +195,8 @@ func buildDevicePod(
 
 	pod, err := podspec.NewPod(func(podSpec *podspec.Pod) {
 		podSpec.RestartPolicy(corev1.RestartPolicyOnFailure)
-		if plan.RuntimeClassName != nil {
-			podSpec.RuntimeClassName(*plan.RuntimeClassName)
+		if plan.RuntimeClassName.IsSet() {
+			podSpec.RuntimeClassName(plan.RuntimeClassName.ToValue())
 		}
 
 		podSpec.ServiceAccountName(plan.ServiceAccount)

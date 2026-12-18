@@ -54,8 +54,8 @@ func workspaceWarmPoolName(workspace *workspacesv1alpha1.Workspace, defaultWarmP
 // compatible with pre-warmed Pods; Workspaces needing custom init, DataPlane,
 // Environments, Credentials, Services, persistent Docker volumes, or custom
 // scheduling fall back to cold start.
-func workspaceEligibleForWarmPool(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, defaultWarmPool string) bool {
-	if workspaceWarmPoolName(workspace, defaultWarmPool) == "" {
+func workspaceEligibleForWarmPool(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, poolName string) bool {
+	if poolName == "" {
 		return false
 	}
 
@@ -101,7 +101,7 @@ func warmPodMatchesWorkspace(
 	resolved *resolvedWorkspace,
 	desiredResources corev1.ResourceRequirements,
 ) bool {
-	if !resolved.runtimeDefPlanned || len(candidate.Spec.Containers) == 0 {
+	if resolved.runtimeDef == nil || len(candidate.Spec.Containers) == 0 {
 		return false
 	}
 
@@ -183,8 +183,8 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 ) (bool, error) {
 	mgrCfg := r.effectiveManagerConfig(ctx, workspace, resolved)
 
-	poolName := workspaceWarmPoolName(workspace, mgrCfg.defaultWarmPool)
-	if !workspaceEligibleForWarmPool(workspace, resolved, mgrCfg.defaultWarmPool) {
+	poolName := workspaceWarmPoolName(workspace, mgrCfg.DefaultWarmPool())
+	if !workspaceEligibleForWarmPool(workspace, resolved, poolName) {
 		return false, nil
 	}
 
@@ -202,7 +202,11 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 		return r.finalizeWarmPodClaim(ctx, workspace, existing, nil)
 	}
 
-	runtimeHash, err := mgrCfg.warmRuntimeHash(&resolved.runtimeDef)
+	if resolved.runtimeDef == nil {
+		return false, nil
+	}
+
+	runtimeHash, err := mgrCfg.warmRuntimeHash(resolved.runtimeDef)
 	if err != nil {
 		return false, err
 	}

@@ -170,7 +170,7 @@ func TestWarmPoolFallback(t *testing.T) {
 				require.Equal(t, "ssd", plan.Placement.NodeSelector["storage"])
 
 				f.resolved.mgrCfg = cfg
-				f.resolved.runtimeDef = *plan
+				f.resolved.runtimeDef = plan
 			},
 		},
 		{
@@ -707,8 +707,8 @@ func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platfo
 	plan, rejection := cfg.planWorkspaceRuntimeDefinition(ws, res, nil)
 	require.Nil(t, rejection)
 
-	res.runtimeDef = *plan
-	res.runtimeDefPlanned = true
+	res.runtimeDef = plan
+
 	res.storage.VolumeMode = new(plan.HomeVolume.Effective)
 
 	return res

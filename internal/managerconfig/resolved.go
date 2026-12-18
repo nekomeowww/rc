@@ -54,6 +54,16 @@ func (c *ResolvedHomeConfig) HomeVolumeMode() cfval.Field[corev1.PersistentVolum
 	return c.storage.mode
 }
 
+// DefaultWarmPool returns the pool selected by the matching Workspace defaults.
+func (c *ResolvedHomeConfig) DefaultWarmPool() string {
+	return ptr.Deref(c.Rollouts.WorkspaceDefaults.WarmPoolRef, LocalReferenceDefault{}).Name
+}
+
+// PodLevelResources reports whether Pod-level resource requests are enabled.
+func (c *ResolvedHomeConfig) PodLevelResources() bool {
+	return ptr.Deref(c.Effective.Runtime.PodLevelResources, false)
+}
+
 // RuntimeContext returns the same placement and target facts used for rollout matching.
 func (c *ResolvedHomeConfig) RuntimeContext() EvalContext {
 	ctx := c.context

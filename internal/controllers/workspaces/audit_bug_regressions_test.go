@@ -889,8 +889,8 @@ func TestEphemeralDockerPVCTracking(t *testing.T) {
 		require.NoError(t, err)
 
 		resolved := &resolvedWorkspace{
-			runtime:           linuxRuntime,
-			runtimeDefPlanned: true,
+			runtime:    linuxRuntime,
+			runtimeDef: new(plannedRuntimeDefinition),
 		}
 		reason, msg, err := reconciler.reconcileWorkspaceDocker(ctx, ws, resolved)
 		require.NoError(t, err)
@@ -1000,10 +1000,9 @@ func TestArchivePlacementFromRuntimeDefinition(t *testing.T) {
 			Effect:   corev1.TaintEffectNoSchedule,
 		}
 		resolved := &resolvedWorkspace{
-			homeClaimName:     ws.Status.HomeVolumeClaimName,
-			rcKubeImage:       testRunnerImage,
-			runtimeDefPlanned: true,
-			runtimeDef: plannedRuntimeDefinition{
+			homeClaimName: ws.Status.HomeVolumeClaimName,
+			rcKubeImage:   testRunnerImage,
+			runtimeDef: &plannedRuntimeDefinition{
 				RuntimeClassName: kataRC,
 				Placement: rcplatform.Placement{
 					RuntimeClassName: &kataRC,
@@ -1424,9 +1423,8 @@ func TestReconcileWorkspaceDockerVolumeMode(t *testing.T) {
 		require.NoError(t, err)
 
 		resolved := &resolvedWorkspace{
-			runtime:           linuxRuntime,
-			runtimeDefPlanned: true,
-			runtimeDef: plannedRuntimeDefinition{
+			runtime: linuxRuntime,
+			runtimeDef: &plannedRuntimeDefinition{
 				UseBlockDocker: true,
 			},
 		}
@@ -1500,9 +1498,8 @@ func TestReconcileWorkspaceDockerVolumeMode(t *testing.T) {
 		require.NoError(t, err)
 
 		resolved := &resolvedWorkspace{
-			runtime:           linuxRuntime,
-			runtimeDefPlanned: true,
-			runtimeDef: plannedRuntimeDefinition{
+			runtime: linuxRuntime,
+			runtimeDef: &plannedRuntimeDefinition{
 				UseBlockDocker: false,
 			},
 		}

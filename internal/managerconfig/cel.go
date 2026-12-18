@@ -201,21 +201,15 @@ func (c *RolloutsConfig) compile() error {
 		return nil
 	}
 
-	err := errors.Join(
-		compileRolloutRules(c.HomeVolumeMode),
-		compileRolloutRules(c.RunnerImage),
-		compileRolloutRules(c.RCKubeImage),
-		compileRolloutRules(c.LXCFSDir),
-		compileRolloutRules(c.DockerDinDImage),
-		compileRolloutRules(c.DockerStorageVolumeMode),
-		compileRolloutRules(c.ArchiveKopiaImage),
-		compileRolloutRules(c.ArchiveRestoreParallel),
-		compileRolloutRules(c.ArchiveRestoreMode),
-		compileRolloutRules(c.ArchiveFormat),
-		compileRolloutRules(c.ArchiveAfterSuspended),
-	)
-	if err != nil {
-		return err
+	var failures []error
+	for _, flag := range rolloutFields {
+		err := flag.compile(c)
+		if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	if len(failures) > 0 {
+		return errors.Join(failures...)
 	}
 
 	for name, spec := range c.Features {

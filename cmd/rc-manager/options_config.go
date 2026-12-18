@@ -47,267 +47,124 @@ func (o *ConfigOptions) AddFlags(fs *pflag.FlagSet) {
 		"Fail fast at startup if the configured manager ConfigMap does not exist.")
 }
 
+// supplied checks presence before projecting parsed startup values into the
+// manager document. Defaults from the flag parser must not override YAML.
+type supplied func(string) bool
+
+func (has supplied) value[T any](name string, value T) T {
+	if has(name) {
+		return value
+	}
+
+	var zero T
+
+	return zero
+}
+
+func (has supplied) pointer[T any](name string, value T) *T {
+	if !has(name) {
+		return nil
+	}
+
+	return new(value)
+}
+
 // BuildExplicitOverlay extracts only flags supplied by the operator.
-func BuildExplicitOverlay(
-	fs *pflag.FlagSet,
-	opts Options,
-) (managerconfig.ManagerConfig, error) {
-	explicit := map[string]bool{}
+func BuildExplicitOverlay(fs *pflag.FlagSet, opts Options) (managerconfig.ManagerConfig, error) {
+	docker, err := opts.Docker.Build()
+	if err != nil {
+		return managerconfig.ManagerConfig{}, fmt.Errorf("build explicit Docker flags: %w", err)
+	}
 
-	fs.Visit(func(f *pflag.Flag) {
-		explicit[f.Name] = true
+	needy, err := opts.Needy.parse()
+	if err != nil {
+		return managerconfig.ManagerConfig{}, fmt.Errorf("build explicit Needy flags: %w", err)
+	}
+
+	flag := supplied(fs.Changed)
+
+	return managerconfig.ManagerConfig{
+		Runtime: managerconfig.RuntimeConfig{
+			RunnerImage:         flag.value("runner-image", opts.Runtime.RunnerImage),
+			WindowsRunnerImage:  flag.value("windows-runner-image", opts.Runtime.WindowsRunnerImage),
+			DarwinRunnerImage:   flag.value("darwin-runner-image", opts.Runtime.DarwinRunnerImage),
+			DarwinWorkspaceRoot: flag.value("darwin-workspace-root", opts.Runtime.DarwinWorkspaceRoot),
+			LXCFSDir:            flag.value("lxcfs-dir", opts.Runtime.LXCFSDir),
+			RCKubeImage:         flag.value("rc-kube-image", opts.Runtime.RCKubeImage),
+			EnvToolsImage:       flag.value("env-tools-image", opts.Runtime.EnvToolsImage),
+			PodLevelResources:   flag.pointer("enable-pod-level-resources", opts.Runtime.PodLevelResources),
+		},
+		GPU: managerconfig.GPUConfig{
+			Resource:       flag.value("gpu-resource", opts.GPU.Resource),
+			MemoryResource: flag.value("gpu-memory-resource", opts.GPU.MemoryResource),
+			CoresResource:  flag.value("gpu-cores-resource", opts.GPU.CoresResource),
+		},
+		DataPlane: managerconfig.DataPlaneConfig{
+			GatewaySPIFFEID:      flag.value("data-plane-gateway-spiffe-id", opts.DataPlane.GatewaySPIFFEID),
+			SPIFFESocketDir:      flag.value("data-plane-spiffe-socket-dir", opts.DataPlane.SPIFFESocketDir),
+			PodCertificateSigner: flag.value("data-plane-pod-certificate-signer", opts.DataPlane.PodCertificateSigner),
+		},
+		Docker: managerconfig.DockerConfig{
+			RuntimeClass:              flag.value("docker-runtime-class", docker.RuntimeClass),
+			AllowUnsafeDefaultRuntime: flag.pointer("docker-allow-unsafe-default-runtime", docker.AllowUnsafeDefaultRuntime),
+			DinDImage:                 flag.value("docker-dind-image", docker.DinDImage),
+			NodeSelector:              flag.value("docker-node-selector", docker.NodeSelector),
+			Tolerations:               flag.value("docker-tolerations", docker.Tolerations),
+			StorageClass:              flag.value("docker-storage-class", docker.StorageClass),
+			StorageVolumeMode:         flag.value("docker-storage-volume-mode", docker.StorageVolumeMode),
+			DefaultStorage:            flag.pointer("docker-default-storage", docker.DefaultStorage.DeepCopy()),
+			RegistryMirror:            flag.value("docker-registry-mirror", docker.RegistryMirror),
+			Lazy:                      flag.pointer("docker-lazy", docker.Lazy),
+		},
+		Needy: managerconfig.NeedyConfig{
+			KVMGroup:            flag.pointer("needy-kvm-group", needy.KVMGroup),
+			ControllerNamespace: flag.value("needy-controller-namespace", needy.ControllerNamespace),
+			Image:               flag.value("needy-image", needy.Image),
+			KVMResource:         flag.value("needy-kvm-resource", string(needy.KVMResource)),
+			KVMNodeSelector:     flag.value("needy-kvm-node-selector", needy.KVMNodeSelector),
+			KVMTolerations:      flag.value("needy-kvm-tolerations", needy.KVMTolerations),
+			DaemonKVM:           flag.pointer("needy-daemon-kvm", needy.DaemonKVM),
+			DaemonStorageClass:  flag.value("needy-daemon-storage-class", needy.DaemonStorageClass),
+			GatewayBlockCIDRs:   flag.value("needy-gateway-block-cidrs", needy.GatewayBlockCIDRs),
+			NetworkPolicies:     flag.pointer("needy-network-policies", needy.NetworkPolicies),
+		},
+	}, nil
+}
+
+// Archive credentials stay in storagearchive.Config. Only non-secret manager
+// fields explicitly set in the environment participate in the cascade.
+func archiveEnvironment(cfg storagearchive.Config) managerconfig.ManagerConfig {
+	env := supplied(func(key string) bool {
+		_, ok := os.LookupEnv(key)
+		return ok
 	})
-
-	var overlay managerconfig.ManagerConfig
-
-	applyExplicitRuntime(explicit, opts.Runtime, &overlay.Runtime)
-	applyExplicitGPU(explicit, opts.GPU, &overlay.GPU)
-	applyExplicitDataPlane(explicit, opts.DataPlane, &overlay.DataPlane)
-
-	err := applyExplicitDocker(explicit, opts.Docker, &overlay.Docker)
-	if err != nil {
-		return managerconfig.ManagerConfig{}, err
+	kopia := managerconfig.KopiaConfig{
+		Image:           env.value("RC_ARCHIVE_KOPIA_IMAGE", cfg.KopiaImage),
+		ContentCacheMB:  env.pointer("RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB", cfg.KopiaContentCacheMB),
+		MetadataCacheMB: env.pointer("RC_ARCHIVE_KOPIA_METADATA_CACHE_MB", cfg.KopiaMetadataCacheMB),
+		TmpfsSize:       cfg.KopiaTmpfsSize,
+		Resources:       kopiaEnvResourceRequirements(cfg),
+	}
+	archive := managerconfig.StorageArchiveConfig{
+		ClusterName:       env.value("RC_ARCHIVE_CLUSTER_NAME", cfg.ClusterName),
+		Bucket:            env.value("RC_ARCHIVE_S3_BUCKET", cfg.DefaultBucket),
+		Region:            env.value("RC_ARCHIVE_AWS_REGION", cfg.DefaultRegion),
+		Endpoint:          env.value("RC_ARCHIVE_S3_ENDPOINT", cfg.Endpoint),
+		DisableTLS:        env.pointer("RC_ARCHIVE_S3_DISABLE_TLS", cfg.DisableTLS),
+		AccessRoleARN:     env.value("RC_ARCHIVE_ACCESS_ROLE_ARN", cfg.AccessRoleARN),
+		AfterSuspended:    env.pointer("RC_ARCHIVE_AFTER_SUSPENDED", metav1.Duration{Duration: cfg.DefaultAfterSuspended}),
+		SessionDuration:   env.pointer("RC_ARCHIVE_SESSION_DURATION", metav1.Duration{Duration: cfg.SessionDuration}),
+		BlockArchiveImage: env.value("RC_ARCHIVE_BLOCK_ARCHIVE_IMAGE", cfg.BlockArchiveImage),
+		HoldImage:         env.value("RC_ARCHIVE_HOLD_IMAGE", cfg.HoldImage),
+		Format:            env.value("RC_ARCHIVE_FORMAT", cfg.Format),
+		RestoreParallel:   env.pointer("RC_ARCHIVE_RESTORE_PARALLEL", cfg.RestoreParallel),
+		RestoreMode:       env.value("RC_ARCHIVE_RESTORE_MODE", cfg.RestoreMode),
+	}
+	if kopia.Image != "" || kopia.Resources != nil || kopia.ContentCacheMB != nil || kopia.MetadataCacheMB != nil || kopia.TmpfsSize != nil {
+		archive.Kopia = &kopia
 	}
 
-	err = applyExplicitNeedy(explicit, opts.Needy, &overlay.Needy)
-	if err != nil {
-		return managerconfig.ManagerConfig{}, err
-	}
-
-	return overlay, nil
-}
-
-func applyExplicitRuntime(explicit map[string]bool, opts RuntimeOptions, dst *managerconfig.RuntimeConfig) {
-	if explicit["runner-image"] {
-		dst.RunnerImage = opts.RunnerImage
-	}
-
-	if explicit["windows-runner-image"] {
-		dst.WindowsRunnerImage = opts.WindowsRunnerImage
-	}
-
-	if explicit["darwin-runner-image"] {
-		dst.DarwinRunnerImage = opts.DarwinRunnerImage
-	}
-
-	if explicit["darwin-workspace-root"] {
-		dst.DarwinWorkspaceRoot = opts.DarwinWorkspaceRoot
-	}
-
-	if explicit["lxcfs-dir"] {
-		dst.LXCFSDir = opts.LXCFSDir
-	}
-
-	if explicit["rc-kube-image"] {
-		dst.RCKubeImage = opts.RCKubeImage
-	}
-
-	if explicit["env-tools-image"] {
-		dst.EnvToolsImage = opts.EnvToolsImage
-	}
-
-	if explicit["enable-pod-level-resources"] {
-		enabled := opts.PodLevelResources
-		dst.PodLevelResources = &enabled
-	}
-}
-
-func applyExplicitGPU(explicit map[string]bool, opts GPUOptions, dst *managerconfig.GPUConfig) {
-	if explicit["gpu-resource"] {
-		dst.Resource = opts.Resource
-	}
-
-	if explicit["gpu-memory-resource"] {
-		dst.MemoryResource = opts.MemoryResource
-	}
-
-	if explicit["gpu-cores-resource"] {
-		dst.CoresResource = opts.CoresResource
-	}
-}
-
-func applyExplicitDataPlane(explicit map[string]bool, opts DataPlaneOptions, dst *managerconfig.DataPlaneConfig) {
-	if explicit["data-plane-gateway-spiffe-id"] {
-		dst.GatewaySPIFFEID = opts.GatewaySPIFFEID
-	}
-
-	if explicit["data-plane-spiffe-socket-dir"] {
-		dst.SPIFFESocketDir = opts.SPIFFESocketDir
-	}
-
-	if explicit["data-plane-pod-certificate-signer"] {
-		dst.PodCertificateSigner = opts.PodCertificateSigner
-	}
-}
-
-func applyExplicitDocker(explicit map[string]bool, opts DockerOptions, dst *managerconfig.DockerConfig) error {
-	built, err := opts.Build()
-	if err != nil {
-		return fmt.Errorf("build explicit Docker flags: %w", err)
-	}
-
-	if explicit["docker-runtime-class"] {
-		dst.RuntimeClass = built.RuntimeClass
-	}
-
-	if explicit["docker-allow-unsafe-default-runtime"] {
-		dst.AllowUnsafeDefaultRuntime = new(built.AllowUnsafeDefaultRuntime)
-	}
-
-	if explicit["docker-dind-image"] {
-		dst.DinDImage = built.DinDImage
-	}
-
-	if explicit["docker-node-selector"] {
-		dst.NodeSelector = built.NodeSelector
-	}
-
-	if explicit["docker-tolerations"] {
-		dst.Tolerations = built.Tolerations
-	}
-
-	if explicit["docker-storage-class"] {
-		dst.StorageClass = built.StorageClass
-	}
-
-	if explicit["docker-storage-volume-mode"] {
-		dst.StorageVolumeMode = built.StorageVolumeMode
-	}
-
-	if explicit["docker-default-storage"] {
-		dst.DefaultStorage = new(built.DefaultStorage.DeepCopy())
-	}
-
-	if explicit["docker-registry-mirror"] {
-		dst.RegistryMirror = built.RegistryMirror
-	}
-
-	if explicit["docker-lazy"] {
-		dst.Lazy = new(built.Lazy)
-	}
-
-	return nil
-}
-
-func applyExplicitNeedy(explicit map[string]bool, opts NeedyOptions, dst *managerconfig.NeedyConfig) error {
-	built, err := opts.parse()
-	if err != nil {
-		return fmt.Errorf("build explicit Needy flags: %w", err)
-	}
-
-	if explicit["needy-kvm-group"] {
-		dst.KVMGroup = new(built.KVMGroup)
-	}
-	if explicit["needy-controller-namespace"] {
-		dst.ControllerNamespace = built.ControllerNamespace
-	}
-	if explicit["needy-image"] {
-		dst.Image = built.Image
-	}
-
-	if explicit["needy-kvm-resource"] {
-		dst.KVMResource = string(built.KVMResource)
-	}
-
-	if explicit["needy-kvm-node-selector"] {
-		dst.KVMNodeSelector = built.KVMNodeSelector
-	}
-
-	if explicit["needy-kvm-tolerations"] {
-		dst.KVMTolerations = built.KVMTolerations
-	}
-
-	if explicit["needy-daemon-kvm"] {
-		dst.DaemonKVM = new(built.DaemonKVM)
-	}
-
-	if explicit["needy-daemon-storage-class"] {
-		dst.DaemonStorageClass = built.DaemonStorageClass
-	}
-
-	if explicit["needy-gateway-block-cidrs"] {
-		dst.GatewayBlockCIDRs = built.GatewayBlockCIDRs
-	}
-
-	if explicit["needy-network-policies"] {
-		dst.NetworkPolicies = new(built.NetworkPolicies)
-	}
-
-	return nil
-}
-
-func applyExplicitArchiveEnv(envCfg storagearchive.Config, dst *managerconfig.StorageArchiveConfig) {
-	if _, ok := os.LookupEnv("RC_ARCHIVE_CLUSTER_NAME"); ok {
-		dst.ClusterName = envCfg.ClusterName
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_S3_BUCKET"); ok {
-		dst.Bucket = envCfg.DefaultBucket
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_AWS_REGION"); ok {
-		dst.Region = envCfg.DefaultRegion
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_S3_ENDPOINT"); ok {
-		dst.Endpoint = envCfg.Endpoint
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_S3_DISABLE_TLS"); ok {
-		dst.DisableTLS = new(envCfg.DisableTLS)
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_ACCESS_ROLE_ARN"); ok {
-		dst.AccessRoleARN = envCfg.AccessRoleARN
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_AFTER_SUSPENDED"); ok {
-		dst.AfterSuspended = &metav1.Duration{Duration: envCfg.DefaultAfterSuspended}
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_SESSION_DURATION"); ok {
-		dst.SessionDuration = &metav1.Duration{Duration: envCfg.SessionDuration}
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_KOPIA_IMAGE"); ok {
-		ensureKopiaConfig(dst).Image = envCfg.KopiaImage
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_BLOCK_ARCHIVE_IMAGE"); ok {
-		dst.BlockArchiveImage = envCfg.BlockArchiveImage
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_HOLD_IMAGE"); ok {
-		dst.HoldImage = envCfg.HoldImage
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_FORMAT"); ok {
-		dst.Format = envCfg.Format
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_RESTORE_PARALLEL"); ok {
-		dst.RestoreParallel = new(envCfg.RestoreParallel)
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_RESTORE_MODE"); ok {
-		dst.RestoreMode = envCfg.RestoreMode
-	}
-
-	if res := kopiaEnvResourceRequirements(envCfg); res != nil {
-		ensureKopiaConfig(dst).Resources = res
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB"); ok {
-		ensureKopiaConfig(dst).ContentCacheMB = new(envCfg.KopiaContentCacheMB)
-	}
-
-	if _, ok := os.LookupEnv("RC_ARCHIVE_KOPIA_METADATA_CACHE_MB"); ok {
-		ensureKopiaConfig(dst).MetadataCacheMB = new(envCfg.KopiaMetadataCacheMB)
-	}
-
-	if envCfg.KopiaTmpfsSize != nil {
-		ensureKopiaConfig(dst).TmpfsSize = envCfg.KopiaTmpfsSize
-	}
+	return managerconfig.ManagerConfig{StorageArchive: archive}
 }
 
 func kopiaEnvResourceRequirements(envCfg storagearchive.Config) *corev1.ResourceRequirements {
@@ -339,12 +196,4 @@ func resourceListFromCPUAndMemory(cpu, mem *resource.Quantity) corev1.ResourceLi
 	}
 
 	return list
-}
-
-func ensureKopiaConfig(dst *managerconfig.StorageArchiveConfig) *managerconfig.KopiaConfig {
-	if dst.Kopia == nil {
-		dst.Kopia = &managerconfig.KopiaConfig{}
-	}
-
-	return dst.Kopia
 }

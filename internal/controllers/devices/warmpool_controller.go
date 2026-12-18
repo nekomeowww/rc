@@ -196,24 +196,11 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 		return err
 	}
 
-	plan, err := planDeviceRuntime(planInput{
+	plan, err := planDeviceRuntime(r.Config.Current(), managerconfig.DeviceInput{
+		WarmPool:           pool,
 		Definition:         def,
-		Manager:            r.Config.Current(),
-		StaticRCKubeImage:  r.RCKubeImage,
 		RuntimeDefinitions: runtimeDefs.Items,
-		Target:             pool.ObjectMeta,
-		Pool:               true,
-		Spec: devicesv1alpha1.DeviceSpec{
-			Image:              pool.Spec.Image,
-			RuntimeClassName:   pool.Spec.RuntimeClassName,
-			DriverOverride:     pool.Spec.DriverOverride,
-			Resources:          pool.Spec.Resources,
-			GPU:                pool.Spec.GPU,
-			Storage:            pool.Spec.Storage,
-			Pod:                pool.Spec.Pod,
-			ServiceAccountName: pool.Spec.ServiceAccountName,
-			ImagePullSecrets:   pool.Spec.ImagePullSecrets,
-		},
+		StaticRCKubeImage:  r.RCKubeImage,
 	})
 	if err != nil {
 		return err

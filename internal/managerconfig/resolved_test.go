@@ -210,3 +210,34 @@ func TestHomePlacement(t *testing.T) {
 	assert.Equal(t, "docker-default", pool.RuntimeClassName().ToValue())
 	assert.True(t, pool.DockerEnabled().ToValue())
 }
+
+func TestHomeSettings(t *testing.T) {
+	t.Parallel()
+
+	store, err := NewStore(ManagerConfig{}, []byte(`
+runtime:
+  podLevelResources: true
+defaults:
+  rules:
+    - name: team
+      matchLabels: {team: engineering}
+      workspace:
+        warmPoolRef: {name: team-pool}
+`), "1")
+	require.NoError(t, err)
+
+	workspace := new(workspacesv1alpha1.Workspace)
+	workspace.Labels = map[string]string{"team": "engineering"}
+	target := store.Current().Resolved().ForWorkspace(workspace)
+	check := assert.New(t)
+	check.Equal("team-pool", target.DefaultWarmPool())
+	check.True(target.PodLevelResources())
+
+	next, err := store.ReloadFromYAML(nil, "2")
+	require.NoError(t, err)
+
+	pool := next.Resolved().ForWarmPool(new(workspacesv1alpha1.WorkspaceWarmPool))
+	check.Empty(pool.DefaultWarmPool())
+	check.False(pool.PodLevelResources())
+	check.Equal("team-pool", target.DefaultWarmPool())
+}

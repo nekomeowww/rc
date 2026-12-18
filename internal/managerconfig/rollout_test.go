@@ -885,3 +885,50 @@ func TestRolloutSources(t *testing.T) {
 	check.Equal("shadowed", trace[2].Rule)
 	check.Equal("winner", trace[3].Rule)
 }
+
+func TestRolloutAssignments(t *testing.T) {
+	t.Parallel()
+
+	// Exercise each v1alpha1 key through the actual document and target API.
+	// The configured fallback must not win over a matching CEL rule.
+	const config = `rollouts:
+  homeVolumeMode:
+    rules: [{name: selected, when: 'name == "probe"', value: Block}]
+  runnerImage:
+    rules: [{name: selected, when: 'name == "probe"', value: example/linux}]
+  rcKubeImage:
+    rules: [{name: selected, when: 'name == "probe"', value: example/kube}]
+  lxcfsDir:
+    rules: [{name: selected, when: 'name == "probe"', value: ""}]
+  dockerDinDImage:
+    rules: [{name: selected, when: 'name == "probe"', value: example/dind}]
+  dockerStorageVolumeMode:
+    rules: [{name: selected, when: 'name == "probe"', value: block}]
+  archiveKopiaImage:
+    rules: [{name: selected, when: 'name == "probe"', value: example/kopia}]
+  archiveRestoreParallel:
+    rules: [{name: selected, when: 'name == "probe"', value: 3}]
+  archiveRestoreMode:
+    rules: [{name: selected, when: 'name == "probe"', value: job}]
+  archiveFormat:
+    rules: [{name: selected, when: 'name == "probe"', value: ext4-block}]
+  archiveAfterSuspended:
+    default: 1h
+    rules: [{name: selected, when: 'name == "probe"', value: 0s}]
+  features:
+    dockerLazy:
+      rules: [{name: selected, when: 'name == "probe"', value: false}]
+`
+
+	store, err := NewStore(ManagerConfig{}, []byte(config), "1")
+	require.NoError(t, err)
+
+	snapshot := store.Current()
+	_, decisions := snapshot.Config.ResolveForWorkspace(EvalContext{Name: "probe"})
+	require.Len(t, decisions.Evaluations, 12)
+
+	for _, evaluation := range decisions.Evaluations {
+		assert.Equal(t, "selected", evaluation.Rule, evaluation.Flag)
+		assert.Equal(t, []Origin{Document}, snapshot.Sources("rollouts."+evaluation.Flag))
+	}
+}

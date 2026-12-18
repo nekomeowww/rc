@@ -19,14 +19,16 @@ package devices
 import (
 	"testing"
 
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 )
 
-func TestResolveDefaults(t *testing.T) {
+func TestResolvedDevice(t *testing.T) {
 	t.Parallel()
 
 	defaults := devicesv1alpha1.DeviceRuntimeDefaults{
@@ -39,23 +41,47 @@ func TestResolveDefaults(t *testing.T) {
 		StorageClassName: new(""),
 	}
 	check := assert.New(t)
-	result := resolveDefaults(&defaults, &devicesv1alpha1.DeviceSpec{Storage: request})
-	check.Equal([]source{builtin, definition, requested}, result.size.Sources())
-	check.Equal(requested, result.size.Source())
-	check.Equal(new(""), result.class.ToPtr())
-	check.Equal(definition, result.mode.Source())
-	check.Equal([]source{definition}, result.mode.Sources())
+	def := sampleDeviceDefinition()
+	def.Spec.Defaults = defaults
+	dev := new(devicesv1alpha1.Device)
+	dev.Spec.Storage = request
+	in := managerconfig.DeviceInput{Definition: def, Device: dev}
+	cfg := new(managerconfig.Snapshot).Resolved()
+	result, err := cfg.ForDevice(in)
+	require.NoError(t, err)
+	check.Equal([]managerconfig.DeviceSource{managerconfig.DeviceBuiltin, managerconfig.DeviceDefinition, managerconfig.DeviceRequest}, result.StorageSize.Sources())
+	check.Equal(managerconfig.DeviceRequest, result.StorageSize.Source())
+	check.Equal(new(""), result.StorageClassName.ToPtr())
+	check.Equal(managerconfig.DeviceDefinition, result.VolumeMode.Source())
+	check.Equal([]managerconfig.DeviceSource{managerconfig.DeviceDefinition}, result.VolumeMode.Sources())
 
-	defaults.StorageSize = new(resource.MustParse("13Gi"))
+	def.Spec.Defaults.StorageSize = new(resource.MustParse("13Gi"))
 	request.Size = nil
-	inherited := resolveDefaults(&defaults, &devicesv1alpha1.DeviceSpec{Storage: request})
-	check.Equal(definition, inherited.size.Source())
-	check.Equal("13Gi", inherited.size.ToPtr().String())
-	check.Equal("15Gi", result.size.ToPtr().String())
+	inherited, err := cfg.ForDevice(in)
+	require.NoError(t, err)
+	check.Equal(managerconfig.DeviceDefinition, inherited.StorageSize.Source())
+	check.Equal("13Gi", inherited.StorageSize.ToPtr().String())
+	check.Equal("15Gi", result.StorageSize.ToPtr().String())
 
-	base := resolveDefaults(new(devicesv1alpha1.DeviceRuntimeDefaults), new(devicesv1alpha1.DeviceSpec))
-	check.Equal(builtin, base.size.Source())
-	check.Equal("10Gi", base.size.ToPtr().String())
-	check.Nil(base.class.ToPtr())
-	check.Nil(base.mode.ToPtr())
+	def.Spec.Defaults = devicesv1alpha1.DeviceRuntimeDefaults{}
+	base, err := cfg.ForDevice(managerconfig.DeviceInput{Definition: def, WarmPool: new(devicesv1alpha1.DeviceWarmPool)})
+	require.NoError(t, err)
+	check.Equal(managerconfig.DeviceBuiltin, base.StorageSize.Source())
+	check.Equal("10Gi", base.StorageSize.ToPtr().String())
+	check.Nil(base.StorageClassName.ToPtr())
+	check.Nil(base.VolumeMode.ToPtr())
+}
+
+func TestDeviceInput(t *testing.T) {
+	t.Parallel()
+
+	cfg := new(managerconfig.Snapshot).Resolved()
+	in := managerconfig.DeviceInput{Definition: sampleDeviceDefinition()}
+	_, err := cfg.ForDevice(in)
+	require.ErrorContains(t, err, "exactly one")
+
+	in.Device = new(devicesv1alpha1.Device)
+	in.WarmPool = new(devicesv1alpha1.DeviceWarmPool)
+	_, err = cfg.ForDevice(in)
+	require.ErrorContains(t, err, "exactly one")
 }

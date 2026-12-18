@@ -98,7 +98,7 @@ type plannedWorkspaceGPU struct {
 // order-independent claims hash without performing any cluster I/O.
 func planWorkspaceGPU(
 	workspace *workspacesv1alpha1.Workspace,
-	mgrCfg reconciledManagerConfig,
+	gpu managerconfig.GPUConfig,
 ) (plannedWorkspaceGPU, *planRejection) {
 	var (
 		desiredTemplate *resourcev1.ResourceClaimTemplate
@@ -106,9 +106,9 @@ func planWorkspaceGPU(
 		extendedGPU     corev1.ResourceList
 	)
 
-	if mgrCfg.gpuMode == managerconfig.GPUModeDRA {
+	if gpu.Mode == managerconfig.GPUModeDRA {
 		if workspace.Spec.GPU != nil && workspace.Spec.GPU.Count > 0 {
-			tmpl, rej := buildWorkspaceGPUTemplate(workspace, mgrCfg.gpuDRA)
+			tmpl, rej := buildWorkspaceGPUTemplate(workspace, gpu.DRA)
 			if rej != nil {
 				return plannedWorkspaceGPU{}, rej
 			}
@@ -120,7 +120,7 @@ func planWorkspaceGPU(
 			}
 		}
 	} else {
-		extendedGPU = extendedGPUResources(workspace.Spec.GPU, mgrCfg.gpuResources)
+		extendedGPU = extendedGPUResources(workspace.Spec.GPU, gpuResourcesFromManagerConfig(gpu))
 	}
 
 	podPlan, err := resourceclaim.PlanForPod(resourceclaim.PodPlanInput{

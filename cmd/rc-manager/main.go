@@ -225,12 +225,6 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 
 	processRuntime := processruntime.NewKubeRuntime(podExecutor)
 
-	dockerConfig, err := mgrOpts.Docker.Build()
-	if err != nil {
-		setupLog.Error(err, "Invalid Docker configuration")
-		os.Exit(1)
-	}
-
 	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
 	if err != nil {
 		setupLog.Error(err, "Failed to create Kubernetes clientset")
@@ -268,15 +262,15 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		os.Exit(1)
 	}
 
-	var environment managerconfig.ManagerConfig
-	applyExplicitArchiveEnv(archiveConfig, &environment.StorageArchive)
+	environment := archiveEnvironment(archiveConfig)
 	cfgRuntime, err := initManagerConfig(mgr, mgrOpts.Config, explicitOverlay, managerconfig.WithEnvironment(environment))
 	if err != nil {
 		setupLog.Error(err, "Failed to initialize manager configuration")
 		os.Exit(1)
 	}
 
-	effectiveArchiveConfig := archiveConfig.WithManagerConfig(cfgRuntime.store.Current().Config.StorageArchive)
+	startup := cfgRuntime.store.Current().Config
+	effectiveArchiveConfig := archiveConfig.WithManagerConfig(startup.StorageArchive)
 
 	archiveClient, err := effectiveArchiveConfig.NewClient(context.Background())
 	if err != nil {
@@ -287,9 +281,9 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 	registrations := buildControllerRegistrations(controllerRegistrationDeps{
 		mgr:            mgr,
 		clientset:      clientset,
-		mgrOpts:        mgrOpts,
+		configMap:      mgrOpts.Config,
 		cfgRuntime:     cfgRuntime,
-		dockerConfig:   dockerConfig,
+		runnerImage:    startup.Runtime.RunnerImage,
 		archiveConfig:  effectiveArchiveConfig,
 		archiveClient:  archiveClient,
 		wsMetrics:      workspaceMetrics,
@@ -317,8 +311,8 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 
 	setupLog.Info("Starting manager",
 		"version", version.Version,
-		"rcKubeImage", mgrOpts.Runtime.RCKubeImage,
-		"envToolsImage", mgrOpts.Runtime.EnvToolsImage)
+		"rcKubeImage", startup.Runtime.RCKubeImage,
+		"envToolsImage", startup.Runtime.EnvToolsImage)
 
 	err = mgr.Start(ctrl.SetupSignalHandler())
 	if err != nil {
@@ -335,11 +329,12 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 }
 
 type controllerRegistrationDeps struct {
-	mgr            ctrl.Manager
-	clientset      kubernetes.Interface
-	mgrOpts        Options
-	cfgRuntime     managerConfigRuntime
-	dockerConfig   workspacescontroller.DockerConfig
+	mgr        ctrl.Manager
+	clientset  kubernetes.Interface
+	configMap  ConfigOptions
+	cfgRuntime managerConfigRuntime
+	// Repository and Worktree Jobs hold the startup image until manager restart.
+	runnerImage    string
 	archiveConfig  storagearchive.Config
 	archiveClient  storagearchive.Client
 	wsMetrics      *metrics.WorkspaceMetrics
@@ -348,13 +343,7 @@ type controllerRegistrationDeps struct {
 
 func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.Registration {
 	mgr := deps.mgr
-	mgrOpts := deps.mgrOpts
 	cfgRuntime := deps.cfgRuntime
-
-	var needyImage string
-	if cfgRuntime.store != nil {
-		needyImage = cfgRuntime.store.Current().Config.Needy.Image
-	}
 
 	return []reconcilex.Registration{
 		{
@@ -376,7 +365,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 			Setup: (&repositoriescontroller.RepositoryReconciler{
 				Client:      mgr.GetClient(),
 				Scheme:      mgr.GetScheme(),
-				RunnerImage: mgrOpts.Runtime.RunnerImage,
+				RunnerImage: deps.runnerImage,
 			}).SetupWithManager,
 		},
 		{
@@ -384,7 +373,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 			Setup: (&repositoriescontroller.RepositoryExecReconciler{
 				Client:      mgr.GetClient(),
 				Scheme:      mgr.GetScheme(),
-				RunnerImage: mgrOpts.Runtime.RunnerImage,
+				RunnerImage: deps.runnerImage,
 			}).SetupWithManager,
 		},
 		{
@@ -392,48 +381,30 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 			Setup: (&repositoriescontroller.WorktreeReconciler{
 				Client:      mgr.GetClient(),
 				Scheme:      mgr.GetScheme(),
-				RunnerImage: mgrOpts.Runtime.RunnerImage,
+				RunnerImage: deps.runnerImage,
 			}).SetupWithManager,
 		},
 		{
 			Name: "workspaces-workspaceenvironment",
 			Setup: (&workspacescontroller.WorkspaceEnvironmentReconciler{
-				Client:             mgr.GetClient(),
-				APIReader:          mgr.GetAPIReader(),
-				Scheme:             mgr.GetScheme(),
-				RCKubeImage:        mgrOpts.Runtime.RCKubeImage,
-				EnvToolsImage:      mgrOpts.Runtime.EnvToolsImage,
-				RunnerImage:        mgrOpts.Runtime.RunnerImage,
-				WindowsRunnerImage: mgrOpts.Runtime.WindowsRunnerImage,
-				PodLogs:            workspacescontroller.NewPodLogReader(deps.clientset),
-				Config:             cfgRuntime.store,
+				Client:    mgr.GetClient(),
+				APIReader: mgr.GetAPIReader(),
+				Scheme:    mgr.GetScheme(),
+				PodLogs:   workspacescontroller.NewPodLogReader(deps.clientset),
+				Config:    cfgRuntime.store,
 			}).SetupWithManager,
 		},
 		{
 			Name: "workspaces-workspace",
 			Setup: (&workspacescontroller.WorkspaceReconciler{
-				Client:                        mgr.GetClient(),
-				Scheme:                        mgr.GetScheme(),
-				RunnerImage:                   mgrOpts.Runtime.RunnerImage,
-				WindowsRunnerImage:            mgrOpts.Runtime.WindowsRunnerImage,
-				DarwinRunnerImage:             mgrOpts.Runtime.DarwinRunnerImage,
-				DarwinWorkspaceRoot:           mgrOpts.Runtime.DarwinWorkspaceRoot,
-				LXCFSDir:                      mgrOpts.Runtime.LXCFSDir,
-				PodLevelResources:             mgrOpts.Runtime.PodLevelResources,
-				RCKubeImage:                   mgrOpts.Runtime.RCKubeImage,
-				EnvToolsImage:                 mgrOpts.Runtime.EnvToolsImage,
-				NeedyImage:                    needyImage,
-				DataPlaneGatewaySPIFFEID:      mgrOpts.DataPlane.GatewaySPIFFEID,
-				DataPlaneSPIFFESocketDir:      mgrOpts.DataPlane.SPIFFESocketDir,
-				DataPlanePodCertificateSigner: mgrOpts.DataPlane.PodCertificateSigner,
-				Docker:                        deps.dockerConfig,
-				StorageArchive:                deps.archiveConfig,
-				StorageArchiveClient:          deps.archiveClient,
-				GPUResources:                  mgrOpts.GPU.Build(),
-				Metrics:                       deps.wsMetrics,
-				Config:                        cfgRuntime.store,
-				RolloutMetrics:                cfgRuntime.rolloutMetrics,
-				ConfigReloadEvents:            cfgRuntime.reloadEvents,
+				Client:               mgr.GetClient(),
+				Scheme:               mgr.GetScheme(),
+				StorageArchive:       deps.archiveConfig,
+				StorageArchiveClient: deps.archiveClient,
+				Metrics:              deps.wsMetrics,
+				Config:               cfgRuntime.store,
+				RolloutMetrics:       cfgRuntime.rolloutMetrics,
+				ConfigReloadEvents:   cfgRuntime.reloadEvents,
 			}).SetupWithManager,
 		},
 		{
@@ -441,11 +412,6 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 			Setup: (&workspacescontroller.WorkspaceWarmPoolReconciler{
 				Client:             mgr.GetClient(),
 				Scheme:             mgr.GetScheme(),
-				RunnerImage:        mgrOpts.Runtime.RunnerImage,
-				LXCFSDir:           mgrOpts.Runtime.LXCFSDir,
-				PodLevelResources:  mgrOpts.Runtime.PodLevelResources,
-				RCKubeImage:        mgrOpts.Runtime.RCKubeImage,
-				Docker:             deps.dockerConfig,
 				Config:             cfgRuntime.store,
 				RolloutMetrics:     cfgRuntime.rolloutMetrics,
 				ConfigReloadEvents: cfgRuntime.warmPoolReloadEvents,
@@ -462,23 +428,21 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		{
 			Name: "devices-device",
 			Setup: (&devicescontroller.DeviceReconciler{
-				Client:      mgr.GetClient(),
-				APIReader:   mgr.GetAPIReader(),
-				Scheme:      mgr.GetScheme(),
-				Recorder:    mgr.GetEventRecorder("devices-device"),
-				Config:      cfgRuntime.store,
-				RCKubeImage: mgrOpts.Runtime.RCKubeImage,
+				Client:    mgr.GetClient(),
+				APIReader: mgr.GetAPIReader(),
+				Scheme:    mgr.GetScheme(),
+				Recorder:  mgr.GetEventRecorder("devices-device"),
+				Config:    cfgRuntime.store,
 			}).SetupWithManager,
 		},
 		{
 			Name: "devices-warmpool",
 			Setup: (&devicescontroller.DeviceWarmPoolReconciler{
-				Client:      mgr.GetClient(),
-				APIReader:   mgr.GetAPIReader(),
-				Scheme:      mgr.GetScheme(),
-				Recorder:    mgr.GetEventRecorder("devices-warmpool"),
-				Config:      cfgRuntime.store,
-				RCKubeImage: mgrOpts.Runtime.RCKubeImage,
+				Client:    mgr.GetClient(),
+				APIReader: mgr.GetAPIReader(),
+				Scheme:    mgr.GetScheme(),
+				Recorder:  mgr.GetEventRecorder("devices-warmpool"),
+				Config:    cfgRuntime.store,
 			}).SetupWithManager,
 		},
 		{
@@ -500,11 +464,10 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		{
 			Name: "workspaces-workspaceexec",
 			Setup: (&workspacescontroller.WorkspaceExecReconciler{
-				Client:      mgr.GetClient(),
-				Scheme:      mgr.GetScheme(),
-				Runtime:     deps.processRuntime,
-				RCKubeImage: mgrOpts.Runtime.RCKubeImage,
-				Config:      cfgRuntime.store,
+				Client:  mgr.GetClient(),
+				Scheme:  mgr.GetScheme(),
+				Runtime: deps.processRuntime,
+				Config:  cfgRuntime.store,
 			}).SetupWithManager,
 		},
 		{
@@ -512,13 +475,13 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 			Setup: (&repositoriescontroller.WorktreeExecReconciler{
 				Client:      mgr.GetClient(),
 				Scheme:      mgr.GetScheme(),
-				RunnerImage: mgrOpts.Runtime.RunnerImage,
+				RunnerImage: deps.runnerImage,
 			}).SetupWithManager,
 		},
 		{
 			Name: "repositories-repositorysync",
 			Setup: (&repositoriescontroller.RepositorySyncReconciler{
-				RunnerImage: mgrOpts.Runtime.RunnerImage,
+				RunnerImage: deps.runnerImage,
 				Client:      mgr.GetClient(),
 				Scheme:      mgr.GetScheme(),
 			}).SetupWithManager,
@@ -544,8 +507,8 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		reconcilex.RegisterIf(cfgRuntime.watchConfigMap, "rc-manager-config", (&managerconfig.ConfigMapReconciler{
 			Client:    mgr.GetClient(),
 			Namespace: cfgRuntime.namespace,
-			Name:      mgrOpts.Config.ConfigMapName,
-			Key:       mgrOpts.Config.ConfigMapKey,
+			Name:      deps.configMap.ConfigMapName,
+			Key:       deps.configMap.ConfigMapKey,
 			Store:     cfgRuntime.store,
 			Metrics:   cfgRuntime.reloadMetrics,
 		}).SetupWithManager),

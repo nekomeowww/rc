@@ -130,7 +130,7 @@ func TestActorExecutorLifecycle(t *testing.T) {
 
 	workspaceRec := &WorkspaceReconciler{Config: store}
 	cfg := workspaceRec.resolveManagerConfig(ctx, workspace)
-	assert.Equal(t, deployment.Spec.Template.Spec.Containers[0].Image, cfg.needyImage)
+	assert.Equal(t, deployment.Spec.Template.Spec.Containers[0].Image, cfg.Effective.Needy.Image)
 
 	services, _, reason, _ := compileWorkspaceServices(workspace)
 	require.Empty(t, reason)

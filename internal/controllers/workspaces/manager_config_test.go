@@ -318,6 +318,8 @@ func TestRolloutUsesPostDefaultsRuntimeClassAndDocker(t *testing.T) {
 apiVersion: config.rc.ayaka.io/v1alpha1
 docker:
   runtimeClass: kata-docker
+  nodeSelector:
+    example.com/pool: docker
 defaults:
   rules:
     - name: prod-kata
@@ -368,9 +370,17 @@ rollouts:
 		}
 
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
-		assert.True(t, cfg.docker.DefaultEnabled)
+		assert.True(t, cfg.DockerEnabled().ToValue())
 		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
 		assert.Equal(t, "kata-block=Block", cfg.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
+
+		placement := cfg.archivePlacement(ws, nil)
+		assert.Equal(t, "docker", placement.NodeSelector["example.com/pool"])
+		assert.Nil(t, placement.RuntimeClassName)
+
+		ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
+		optOut := rec.resolveManagerConfig(t.Context(), ws)
+		assert.Empty(t, optOut.archivePlacement(ws, nil).NodeSelector)
 	})
 }
 
@@ -399,4 +409,42 @@ func TestStorageArchiveConfigWithManagerConfig(t *testing.T) {
 	assert.Equal(t, "ak-env", merged.StaticAccessKeyID)
 	assert.Equal(t, "sk-env", merged.StaticSecretAccessKey)
 	assert.Equal(t, "repo-pass", merged.RepoPasswordSecret)
+}
+
+func TestStaticWorkspaceSettings(t *testing.T) {
+	t.Parallel()
+
+	r := &WorkspaceReconciler{
+		PodLevelResources:        true,
+		NeedyImage:               "example/actor",
+		DataPlaneGatewaySPIFFEID: "spiffe://example.test/gateway",
+		GPUResources:             DefaultGPUResourceNames(),
+	}
+	cfg := r.resolveManagerConfig(t.Context(), new(workspacesv1alpha1.Workspace))
+	check := assert.New(t)
+	check.Equal(new(true), cfg.Effective.Runtime.PodLevelResources)
+	check.Equal(r.NeedyImage, cfg.Effective.Needy.Image)
+	check.Equal(r.DataPlaneGatewaySPIFFEID, cfg.Effective.DataPlane.GatewaySPIFFEID)
+	check.Equal(string(r.GPUResources.Count), cfg.Effective.GPU.Resource)
+
+	pool := &WorkspaceWarmPoolReconciler{PodLevelResources: true}
+	warm := pool.resolveManagerConfig(t.Context(), new(workspacesv1alpha1.WorkspaceWarmPool))
+	check.Equal(cfg.Effective.Runtime.PodLevelResources, warm.Effective.Runtime.PodLevelResources)
+}
+
+func TestWorkspaceConfigSetup(t *testing.T) {
+	t.Parallel()
+
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, nil, "")
+	require.NoError(t, err)
+
+	r := &WorkspaceReconciler{Config: store}
+	require.NoError(t, r.prepareManagerConfig())
+	assert.Empty(t, r.GPUResources)
+
+	r.Config = nil
+	require.ErrorContains(t, r.prepareManagerConfig(), "workspace runner image")
+	r.RunnerImage = "example/runner"
+	require.NoError(t, r.prepareManagerConfig())
+	assert.Equal(t, DefaultGPUResourceNames(), r.GPUResources)
 }

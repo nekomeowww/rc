@@ -183,8 +183,7 @@ type resolvedWorkspace struct {
 	gpuResources GPUResourceNames
 	// runtimeDef holds the Layer 1 RuntimeDefinition plan (capabilities,
 	// merged placement, HostUsers, LXCFS, Docker flags).
-	runtimeDef        plannedRuntimeDefinition
-	runtimeDefPlanned bool
+	runtimeDef *plannedRuntimeDefinition
 	// gpuPlan holds the Layer 1 GPU/DRA plan (extended resources or DRA claims).
 	gpuPlan plannedWorkspaceGPU
 	// envToolsImage provides the overlay tools of replayed environments on
@@ -338,23 +337,8 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 // SetupWithManager sets up the controller with the Manager.
 func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	r.APIReader = mgr.GetAPIReader()
-	if r.RunnerImage == "" {
-		return stderrors.New("workspace runner image must not be empty")
-	}
 
-	if r.DarwinWorkspaceRoot != "" && !path.IsAbs(r.DarwinWorkspaceRoot) {
-		return stderrors.New("darwin Workspace root must be absolute")
-	}
-
-	if r.LXCFSDir != "" && !path.IsAbs(r.LXCFSDir) {
-		return stderrors.New("LXCFS directory must be absolute")
-	}
-
-	if r.GPUResources == (GPUResourceNames{}) {
-		r.GPUResources = DefaultGPUResourceNames()
-	}
-
-	err := r.GPUResources.Validate()
+	err := r.prepareManagerConfig()
 	if err != nil {
 		return err
 	}
@@ -383,6 +367,31 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrlBuilder.
 		Named("workspaces-workspace").
 		Complete(r)
+}
+
+func (r *WorkspaceReconciler) prepareManagerConfig() error {
+	// The store validates the complete configuration at startup and on reload.
+	if r.Config.Current() != nil {
+		return nil
+	}
+
+	if r.RunnerImage == "" {
+		return stderrors.New("workspace runner image must not be empty")
+	}
+
+	if r.DarwinWorkspaceRoot != "" && !path.IsAbs(r.DarwinWorkspaceRoot) {
+		return stderrors.New("darwin Workspace root must be absolute")
+	}
+
+	if r.LXCFSDir != "" && !path.IsAbs(r.LXCFSDir) {
+		return stderrors.New("LXCFS directory must be absolute")
+	}
+
+	if r.GPUResources == (GPUResourceNames{}) {
+		r.GPUResources = DefaultGPUResourceNames()
+	}
+
+	return r.GPUResources.Validate()
 }
 
 func (r *WorkspaceReconciler) newRunner() *reconcilex.Runner[*workspacesv1alpha1.Workspace] {
@@ -539,26 +548,12 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 		resolved.storage.StorageClassName = mgrCfg.HomeStorageClass().ToValue()
 	}
 
-	resolved.runtimeDef = *rtPlan
-	resolved.runtimeDefPlanned = true
-
-	if !rtPlan.UseLXCFS {
-		resolved.lxcfsDir = ""
+	err = resolved.applyRuntimeDefinition(rtPlan)
+	if err != nil {
+		return nil, "", nil, err
 	}
 
-	if resolved.runtime.OS() == corev1.Linux {
-		mergedRuntime, resolveErr := rcplatform.Resolve(rcplatform.Target{
-			OS:        resolved.runtime.OS(),
-			Placement: rtPlan.Placement,
-		})
-		if resolveErr != nil {
-			return nil, "", nil, fmt.Errorf("resolve runtime placement: %w", resolveErr)
-		}
-
-		resolved.runtime = mergedRuntime
-	}
-
-	gpuPlan, gpuRej := planWorkspaceGPU(workspace, mgrCfg)
+	gpuPlan, gpuRej := planWorkspaceGPU(workspace, mgrCfg.Effective.GPU)
 	if gpuRej != nil {
 		return nil, "", nil, r.publishPlanRejection(ctx, key, observedGeneration, resolved, gpuRej)
 	}
@@ -2172,7 +2167,7 @@ func workspaceRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *reso
 		ServiceAccount:  resolved.serviceAccount, AutomountToken: resolved.automountSAToken,
 		Resources:               resolved.gpuPlan.Resources,
 		PodLevelResources:       resolved.podLevelResources,
-		HostUsers:               resolved.runtimeDef.HostUsers,
+		HostUsers:               lo.FromPtr(resolved.runtimeDef).HostUsers,
 		PodResourceClaims:       resolved.gpuPlan.PodClaims,
 		ContainerResourceClaims: resolved.gpuPlan.ContainerClaims,
 		ResizePolicy:            workspace.Spec.ResizePolicy,
@@ -2320,7 +2315,7 @@ func workspaceTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *re
 		Services:          resolved.services, ServiceEnvironment: resolved.serviceEnvironment,
 		LXCFSDir:          resolved.lxcfsDir,
 		PodLevelResources: resolved.podLevelResources,
-		HostUsers:         resolved.runtimeDef.HostUsers,
+		HostUsers:         lo.FromPtr(resolved.runtimeDef).HostUsers,
 		PodClaimsHash:     resolved.gpuPlan.ClaimsHash,
 		DataPlane:         resolved.dataPlane,
 		Docker:            dockerTopology,

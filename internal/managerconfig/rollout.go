@@ -492,42 +492,12 @@ func (c ManagerConfig) RolloutsHash() string {
 	return shortJSONHash(c.Rollouts)
 }
 
-func validateRolloutValues[T any](
-	spec *RolloutSpec[T],
-	fldPath *field.Path,
-	validateVal func(*field.Path, T) field.ErrorList,
-) field.ErrorList {
-	if spec == nil {
-		return nil
-	}
-
-	errs := spec.Validate(fldPath)
-
-	if spec.Default != nil {
-		errs = append(errs, validateVal(fldPath.Child("default"), *spec.Default)...)
-	}
-
-	for i, r := range spec.Rules {
-		errs = append(errs, validateVal(fldPath.Child("rules").Index(i).Child("value"), r.Value)...)
-	}
-
-	return errs
-}
-
 func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 	var errs field.ErrorList
 
-	errs = append(errs, validateRolloutValues(cfg.HomeVolumeMode, fldPath.Child("homeVolumeMode"), validateRequiredEnum(validateVolumeModeValue))...)
-	errs = append(errs, validateNonEmptyStringRollout(cfg.RunnerImage, fldPath.Child("runnerImage"))...)
-	errs = append(errs, validateNonEmptyStringRollout(cfg.RCKubeImage, fldPath.Child("rcKubeImage"))...)
-	errs = append(errs, validateRolloutValues(cfg.LXCFSDir, fldPath.Child("lxcfsDir"), validateOptionalAbsPath)...)
-	errs = append(errs, validateNonEmptyStringRollout(cfg.DockerDinDImage, fldPath.Child("dockerDinDImage"))...)
-	errs = append(errs, validateRolloutValues(cfg.DockerStorageVolumeMode, fldPath.Child("dockerStorageVolumeMode"), validateRequiredEnum(validateDockerVolumeModeValue))...)
-	errs = append(errs, validateNonEmptyStringRollout(cfg.ArchiveKopiaImage, fldPath.Child("archiveKopiaImage"))...)
-	errs = append(errs, validateRolloutValues(cfg.ArchiveRestoreParallel, fldPath.Child("archiveRestoreParallel"), validatePositiveInt)...)
-	errs = append(errs, validateRolloutValues(cfg.ArchiveRestoreMode, fldPath.Child("archiveRestoreMode"), validateRequiredEnum(validateArchiveRestoreModeValue))...)
-	errs = append(errs, validateRolloutValues(cfg.ArchiveFormat, fldPath.Child("archiveFormat"), validateRequiredEnum(validateArchiveFormatValue))...)
-	errs = append(errs, validateRolloutValues(cfg.ArchiveAfterSuspended, fldPath.Child("archiveAfterSuspended"), validateNonNegativeDuration)...)
+	for _, flag := range rolloutFields {
+		errs = append(errs, flag.validate(&cfg, fldPath)...)
+	}
 
 	if len(cfg.Features) > 0 {
 		fp := fldPath.Child("features")
@@ -543,20 +513,6 @@ func validateRollouts(cfg RolloutsConfig, fldPath *field.Path) field.ErrorList {
 	}
 
 	return errs
-}
-
-func validateRequiredEnum(check func(*field.Path, string) field.ErrorList) func(*field.Path, string) field.ErrorList {
-	return func(fldPath *field.Path, value string) field.ErrorList {
-		if strings.TrimSpace(value) == "" {
-			if strings.HasSuffix(fldPath.String(), ".default") {
-				return nil
-			}
-
-			return field.ErrorList{field.Required(fldPath, "value is required")}
-		}
-
-		return check(fldPath, value)
-	}
 }
 
 func validateOptionalAbsPath(fldPath *field.Path, value string) field.ErrorList {
@@ -581,22 +537,6 @@ func validateNonNegativeDuration(fldPath *field.Path, value metav1.Duration) fie
 	}
 
 	return nil
-}
-
-func validateNonEmptyStringRollout(spec *RolloutSpec[string], fldPath *field.Path) field.ErrorList {
-	if spec == nil {
-		return nil
-	}
-
-	errs := spec.Validate(fldPath)
-
-	for i, r := range spec.Rules {
-		if strings.TrimSpace(r.Value) == "" {
-			errs = append(errs, field.Required(fldPath.Child("rules").Index(i).Child("value"), "value is required"))
-		}
-	}
-
-	return errs
 }
 
 func validateDockerVolumeModeValue(fldPath *field.Path, value string) field.ErrorList {
@@ -659,26 +599,10 @@ func validateVolumeModeValue(p *field.Path, value string) field.ErrorList {
 	}
 }
 
-func (o overlay) applyRollout[T any](key RolloutFlagKey, dst **RolloutSpec[T], src *RolloutSpec[T]) {
-	if src != nil {
-		*dst = new(src.Clone())
-
-		o.record("rollouts." + string(key))
-	}
-}
-
 func (o overlay) applyRollouts(dst *RolloutsConfig, src RolloutsConfig) {
-	o.applyRollout(RolloutFlagHomeVolumeMode, &dst.HomeVolumeMode, src.HomeVolumeMode)
-	o.applyRollout(RolloutFlagRunnerImage, &dst.RunnerImage, src.RunnerImage)
-	o.applyRollout(RolloutFlagRCKubeImage, &dst.RCKubeImage, src.RCKubeImage)
-	o.applyRollout(RolloutFlagLXCFSDir, &dst.LXCFSDir, src.LXCFSDir)
-	o.applyRollout(RolloutFlagDockerDinDImage, &dst.DockerDinDImage, src.DockerDinDImage)
-	o.applyRollout(RolloutFlagDockerStorageVolumeMode, &dst.DockerStorageVolumeMode, src.DockerStorageVolumeMode)
-	o.applyRollout(RolloutFlagArchiveKopiaImage, &dst.ArchiveKopiaImage, src.ArchiveKopiaImage)
-	o.applyRollout(RolloutFlagArchiveRestoreParallel, &dst.ArchiveRestoreParallel, src.ArchiveRestoreParallel)
-	o.applyRollout(RolloutFlagArchiveRestoreMode, &dst.ArchiveRestoreMode, src.ArchiveRestoreMode)
-	o.applyRollout(RolloutFlagArchiveFormat, &dst.ArchiveFormat, src.ArchiveFormat)
-	o.applyRollout(RolloutFlagArchiveAfterSuspended, &dst.ArchiveAfterSuspended, src.ArchiveAfterSuspended)
+	for _, flag := range rolloutFields {
+		flag.merge(o, dst, &src)
+	}
 
 	if len(src.Features) > 0 {
 		if dst.Features == nil {

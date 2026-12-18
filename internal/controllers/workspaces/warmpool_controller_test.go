@@ -78,8 +78,7 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 		require.Nil(t, rej)
 		require.NotNil(t, plan)
 
-		res.runtimeDef = *plan
-		res.runtimeDefPlanned = true
+		res.runtimeDef = plan
 
 		return res
 	}

@@ -35,10 +35,11 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
-func resolvedArchivePlacement(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, dockerCfg DockerConfig) rcplatform.Placement {
-	if resolved != nil && resolved.runtimeDefPlanned {
+func (cfg reconciledManagerConfig) archivePlacement(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) rcplatform.Placement {
+	if resolved != nil && resolved.runtimeDef != nil {
 		placement := resolved.runtimeDef.Placement
 		// Archive hold Pods and push/restore Jobs always run on native runc.
 		placement.RuntimeClassName = nil
@@ -46,19 +47,18 @@ func resolvedArchivePlacement(workspace *workspacesv1alpha1.Workspace, resolved 
 		return placement
 	}
 
-	return effectiveArchivePlacement(workspace, dockerCfg)
-}
-
-func effectiveArchivePlacement(workspace *workspacesv1alpha1.Workspace, dockerCfg DockerConfig) rcplatform.Placement {
-	if workspaceDockerEnabled(workspace, dockerCfg) {
-		return mergeDockerPlacement(workspace, dockerCfg)
-	}
-
-	return rcplatform.Placement{
+	// Suspended Workspaces may have no active runtime plan. Keep the Docker
+	// node constraints without inheriting the runner's RuntimeClass.
+	in := runtimeDefinitionInput{
 		NodeSelector: workspace.Spec.NodeSelector,
 		Tolerations:  workspace.Spec.Tolerations,
 		Affinity:     workspace.Spec.Affinity,
 	}
+	if cfg.DockerEnabled().ToValue() {
+		in.Docker = &cfg.docker
+	}
+
+	return mergeRuntimePlacement(in, runtimedef.Definition{})
 }
 
 // reconcileSuspendedArchive manages the warm-suspend hold Pod and delayed S3
@@ -371,7 +371,7 @@ func (r *WorkspaceReconciler) startArchivePushJob(
 		return ctrl.Result{}, err
 	}
 
-	job := storagearchive.BuildPushJob(workspace, resolved.homeClaimName, resolved.homeBlockVolume, resolved.rcKubeImage, mgrCfg.storageArchive, target, resolvedArchivePlacement(workspace, resolved, mgrCfg.docker))
+	job := storagearchive.BuildPushJob(workspace, resolved.homeClaimName, resolved.homeBlockVolume, resolved.rcKubeImage, mgrCfg.storageArchive, target, mgrCfg.archivePlacement(workspace, resolved))
 
 	err = controllerutil.SetControllerReference(workspace, job, r.Scheme)
 	if err != nil {
@@ -507,7 +507,7 @@ func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspac
 	}
 
 	mgrCfg := r.effectiveManagerConfig(ctx, workspace, resolved)
-	hold := storagearchive.BuildHoldPod(workspace, resolved.homeClaimName, resolved.homeBlockVolume, mgrCfg.storageArchive, resolvedArchivePlacement(workspace, resolved, mgrCfg.docker))
+	hold := storagearchive.BuildHoldPod(workspace, resolved.homeClaimName, resolved.homeBlockVolume, mgrCfg.storageArchive, mgrCfg.archivePlacement(workspace, resolved))
 
 	err = controllerutil.SetControllerReference(workspace, hold, r.Scheme)
 	if err != nil {
@@ -923,7 +923,7 @@ func (r *WorkspaceReconciler) startArchiveRestoreJob(
 		return ctrl.Result{}, err
 	}
 
-	job := storagearchive.BuildRestoreJob(workspace, resolved.homeClaimName, resolved.homeBlockVolume, resolved.rcKubeImage, archiveCfg, target, resolvedArchivePlacement(workspace, resolved, mgrCfg.docker))
+	job := storagearchive.BuildRestoreJob(workspace, resolved.homeClaimName, resolved.homeBlockVolume, resolved.rcKubeImage, archiveCfg, target, mgrCfg.archivePlacement(workspace, resolved))
 
 	err = controllerutil.SetControllerReference(workspace, job, r.Scheme)
 	if err != nil {

@@ -123,7 +123,7 @@ func platformCapabilities(os corev1.OSName) osCapabilities {
 func planWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, cfg reconciledManagerConfig) (*resolvedWorkspace, error) {
 	resolved := &resolvedWorkspace{
 		image:        workspace.Status.RuntimeImage,
-		gpuResources: cfg.gpuResources,
+		gpuResources: gpuResourcesFromManagerConfig(cfg.Effective.GPU),
 		mgrCfg:       cfg,
 	}
 
@@ -185,7 +185,7 @@ func planWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, cfg reconcil
 
 	if caps.SupportsLXCFS {
 		resolved.lxcfsDir = cfg.Effective.Runtime.LXCFSDir
-		resolved.podLevelResources = cfg.podLevelResources
+		resolved.podLevelResources = cfg.PodLevelResources()
 		resolved.rcKubeImage = rcKubeImageOrDefault(cfg.RCKubeImage().ToValue())
 		resolved.envToolsImage = envToolsImageOrDefault(cfg.Effective.Runtime.EnvToolsImage)
 	}

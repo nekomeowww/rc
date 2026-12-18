@@ -24,6 +24,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/utils/ptr"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -49,18 +50,8 @@ type reconciledManagerConfig struct {
 	*managerconfig.ResolvedHomeConfig
 
 	runtimeConfigHash string
-	podLevelResources bool
-	defaultWarmPool   string
-
-	needyImage                    string
-	gpuResources                  GPUResourceNames
-	gpuMode                       managerconfig.GPUMode
-	gpuDRA                        *managerconfig.GPUDRAConfig
-	dataPlaneGatewaySPIFFEID      string
-	dataPlaneSPIFFESocketDir      string
-	dataPlanePodCertificateSigner string
-	docker                        DockerConfig
-	storageArchive                storagearchive.Config
+	docker            DockerConfig
+	storageArchive    storagearchive.Config
 }
 
 func (r *WorkspaceReconciler) effectiveManagerConfig(
@@ -89,27 +80,12 @@ func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspac
 
 func reconcileHomeConfig(target *managerconfig.ResolvedHomeConfig, archiveSecrets storagearchive.Config) reconciledManagerConfig {
 	cfg := target.Effective
-	wsDefaults := target.Rollouts.WorkspaceDefaults
-	defaultWarmPool := ""
-	if wsDefaults.WarmPoolRef != nil {
-		defaultWarmPool = wsDefaults.WarmPoolRef.Name
-	}
 
 	return reconciledManagerConfig{
 		ResolvedHomeConfig: target,
 		runtimeConfigHash:  cfg.RuntimeConfigHash(),
-		podLevelResources:  cfg.Runtime.PodLevelResources != nil && *cfg.Runtime.PodLevelResources,
-		defaultWarmPool:    defaultWarmPool,
-
-		needyImage:                    cfg.Needy.Image,
-		gpuResources:                  gpuResourcesFromManagerConfig(cfg.GPU),
-		gpuMode:                       cfg.GPU.Mode,
-		gpuDRA:                        cfg.GPU.DRA,
-		dataPlaneGatewaySPIFFEID:      cfg.DataPlane.GatewaySPIFFEID,
-		dataPlaneSPIFFESocketDir:      cfg.DataPlane.SPIFFESocketDir,
-		dataPlanePodCertificateSigner: cfg.DataPlane.PodCertificateSigner,
-		docker:                        dockerConfigFromManagerConfig(cfg.Docker, wsDefaults),
-		storageArchive:                archiveSecrets.WithManagerConfig(cfg.StorageArchive),
+		docker:             dockerConfigFromManagerConfig(cfg.Docker),
+		storageArchive:     archiveSecrets.WithManagerConfig(cfg.StorageArchive),
 	}
 }
 
@@ -130,39 +106,47 @@ func (cfg reconciledManagerConfig) annotateRollouts(annotations map[string]strin
 }
 
 // Static reconcilers use the same target resolution as a live store.
-func (d DockerConfig) staticConfig(runtime managerconfig.RuntimeConfig) managerconfig.ResolvedConfig {
-	snapshot := managerconfig.Snapshot{Config: managerconfig.ManagerConfig{
-		Runtime: runtime,
-		Docker:  managerconfig.DockerConfig{RuntimeClass: d.RuntimeClass},
-		Defaults: managerconfig.DefaultsConfig{Workspace: managerconfig.WorkspaceDefaults{
-			Docker: &managerconfig.DockerDefaults{Enabled: &d.DefaultEnabled},
-		}},
-	}}
+func (d DockerConfig) staticConfig(cfg managerconfig.ManagerConfig) managerconfig.ResolvedConfig {
+	cfg.Docker.RuntimeClass = d.RuntimeClass
+	cfg.Defaults.Workspace.Docker = &managerconfig.DockerDefaults{Enabled: &d.DefaultEnabled}
 
-	return snapshot.Resolved()
+	return (&managerconfig.Snapshot{Config: cfg}).Resolved()
 }
 
 func (r *WorkspaceReconciler) staticManagerConfig(workspace *workspacesv1alpha1.Workspace) reconciledManagerConfig {
-	target := r.Docker.staticConfig(managerconfig.RuntimeConfig{
-		RunnerImage:         r.RunnerImage,
-		WindowsRunnerImage:  r.WindowsRunnerImage,
-		DarwinRunnerImage:   r.DarwinRunnerImage,
-		DarwinWorkspaceRoot: r.DarwinWorkspaceRoot,
-		RCKubeImage:         r.RCKubeImage,
-		EnvToolsImage:       r.EnvToolsImage,
-		LXCFSDir:            r.LXCFSDir,
-	}).ForWorkspace(workspace)
+	cfg := r.Docker.staticConfig(managerconfig.ManagerConfig{
+		Runtime: managerconfig.RuntimeConfig{
+			RunnerImage:         r.RunnerImage,
+			WindowsRunnerImage:  r.WindowsRunnerImage,
+			DarwinRunnerImage:   r.DarwinRunnerImage,
+			DarwinWorkspaceRoot: r.DarwinWorkspaceRoot,
+			RCKubeImage:         r.RCKubeImage,
+			EnvToolsImage:       r.EnvToolsImage,
+			LXCFSDir:            r.LXCFSDir,
+			PodLevelResources:   new(r.PodLevelResources),
+		},
+		GPU:   r.GPUResources.toConfig(),
+		Needy: managerconfig.NeedyConfig{Image: r.NeedyImage},
+		DataPlane: managerconfig.DataPlaneConfig{
+			GatewaySPIFFEID:      r.DataPlaneGatewaySPIFFEID,
+			SPIFFESocketDir:      r.DataPlaneSPIFFESocketDir,
+			PodCertificateSigner: r.DataPlanePodCertificateSigner,
+		},
+	})
 
 	return reconciledManagerConfig{
-		ResolvedHomeConfig:            target,
-		podLevelResources:             r.PodLevelResources,
-		needyImage:                    r.NeedyImage,
-		gpuResources:                  r.GPUResources,
-		dataPlaneGatewaySPIFFEID:      r.DataPlaneGatewaySPIFFEID,
-		dataPlaneSPIFFESocketDir:      r.DataPlaneSPIFFESocketDir,
-		dataPlanePodCertificateSigner: r.DataPlanePodCertificateSigner,
-		docker:                        r.Docker,
-		storageArchive:                r.StorageArchive,
+		ResolvedHomeConfig: cfg.ForWorkspace(workspace),
+		docker:             r.Docker,
+		storageArchive:     r.StorageArchive,
+	}
+}
+
+func (names GPUResourceNames) toConfig() managerconfig.GPUConfig {
+	return managerconfig.GPUConfig{
+		Mode:           managerconfig.GPUModeExtended,
+		Resource:       string(names.Count),
+		MemoryResource: string(names.Memory),
+		CoresResource:  string(names.Cores),
 	}
 }
 
@@ -174,26 +158,16 @@ func gpuResourcesFromManagerConfig(cfg managerconfig.GPUConfig) GPUResourceNames
 	}
 }
 
-func dockerConfigFromManagerConfig(cfg managerconfig.DockerConfig, wsDefaults managerconfig.WorkspaceDefaults) DockerConfig {
+func dockerConfigFromManagerConfig(cfg managerconfig.DockerConfig) DockerConfig {
 	out := DockerConfig{
-		RuntimeClass:      cfg.RuntimeClass,
-		DinDImage:         cfg.DinDImage,
-		StorageClass:      cfg.StorageClass,
-		StorageVolumeMode: cfg.StorageVolumeMode,
-		RegistryMirror:    cfg.RegistryMirror,
-		Tolerations:       slices.Clone(cfg.Tolerations),
-	}
-
-	if wsDefaults.Docker != nil && wsDefaults.Docker.Enabled != nil {
-		out.DefaultEnabled = *wsDefaults.Docker.Enabled
-	}
-
-	if cfg.AllowUnsafeDefaultRuntime != nil {
-		out.AllowUnsafeDefaultRuntime = *cfg.AllowUnsafeDefaultRuntime
-	}
-
-	if cfg.Lazy != nil {
-		out.Lazy = *cfg.Lazy
+		RuntimeClass:              cfg.RuntimeClass,
+		AllowUnsafeDefaultRuntime: ptr.Deref(cfg.AllowUnsafeDefaultRuntime, false),
+		Lazy:                      ptr.Deref(cfg.Lazy, false),
+		DinDImage:                 cfg.DinDImage,
+		StorageClass:              cfg.StorageClass,
+		StorageVolumeMode:         cfg.StorageVolumeMode,
+		RegistryMirror:            cfg.RegistryMirror,
+		Tolerations:               slices.Clone(cfg.Tolerations),
 	}
 
 	if len(cfg.NodeSelector) > 0 {

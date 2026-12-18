@@ -19,8 +19,6 @@ package workspaces
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -43,14 +41,6 @@ const (
 	workspaceVolumeRoleLabel           = "workspaces.rc.ayaka.io/volume-role"
 	workspaceVolumeRoleEphemeralDocker = "ephemeral-docker"
 )
-
-func workspaceDockerEnabled(workspace *workspacesv1alpha1.Workspace, dockerCfg DockerConfig) bool {
-	if workspace.Spec.Docker != nil {
-		return workspace.Spec.Docker.Enabled
-	}
-
-	return dockerCfg.DefaultEnabled
-}
 
 func workspaceDockerClaimName(workspaceName string) string {
 	return workspaceName + "-docker"
@@ -163,8 +153,8 @@ func resolveDockerRuntimeDefinition(
 	resolved *resolvedWorkspace,
 	mgrCfg reconciledManagerConfig,
 ) (*plannedRuntimeDefinition, string, string, error) {
-	if resolved.runtimeDefPlanned {
-		return &resolved.runtimeDef, "", "", nil
+	if resolved.runtimeDef != nil {
+		return resolved.runtimeDef, "", "", nil
 	}
 
 	dockerCfg := mgrCfg.docker
@@ -186,62 +176,12 @@ func resolveDockerRuntimeDefinition(
 		return nil, rej.Reason, rej.Message, nil
 	}
 
-	resolved.runtimeDef = *planned
-	resolved.runtimeDefPlanned = true
-
-	if !planned.UseLXCFS {
-		resolved.lxcfsDir = ""
-	}
-
-	if resolved.runtime.OS() == corev1.Linux {
-		mergedRuntime, resolveErr := rcplatform.Resolve(rcplatform.Target{
-			OS:        resolved.runtime.OS(),
-			Placement: planned.Placement,
-		})
-		if resolveErr != nil {
-			return nil, "", "", fmt.Errorf("build Docker runtime placement: %w", resolveErr)
-		}
-
-		resolved.runtime = mergedRuntime
+	err := resolved.applyRuntimeDefinition(planned)
+	if err != nil {
+		return nil, "", "", err
 	}
 
 	return planned, "", "", nil
-}
-
-func mergeDockerPlacement(workspace *workspacesv1alpha1.Workspace, cfg DockerConfig) rcplatform.Placement {
-	// Controller-configured --docker-node-selector wins over conflicting keys on
-	// workspace.Spec.NodeSelector (for example, overriding a default node-pool
-	// label with the cluster's VM/KVM node pool).
-	nodeSelector := make(map[string]string, len(workspace.Spec.NodeSelector)+len(cfg.NodeSelector))
-	maps.Copy(nodeSelector, workspace.Spec.NodeSelector)
-	maps.Copy(nodeSelector, cfg.NodeSelector)
-
-	tolerations := make([]corev1.Toleration, 0, len(cfg.Tolerations)+len(workspace.Spec.Tolerations))
-
-	tolerations = append(tolerations, cfg.Tolerations...)
-
-	for _, tol := range workspace.Spec.Tolerations {
-		if !slices.Contains(tolerations, tol) {
-			tolerations = append(tolerations, tol)
-		}
-	}
-
-	var runtimeClassName *string
-
-	switch {
-	case cfg.RuntimeClass != "":
-		rc := cfg.RuntimeClass
-		runtimeClassName = &rc
-	case workspace.Spec.RuntimeClassName != nil:
-		runtimeClassName = lo.ToPtr(lo.FromPtr(workspace.Spec.RuntimeClassName))
-	}
-
-	return rcplatform.Placement{
-		NodeSelector:     nodeSelector,
-		Tolerations:      tolerations,
-		Affinity:         workspace.Spec.Affinity,
-		RuntimeClassName: runtimeClassName,
-	}
 }
 
 func (r *WorkspaceReconciler) reconcileDockerPVC(

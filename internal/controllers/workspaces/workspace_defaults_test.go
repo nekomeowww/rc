@@ -51,8 +51,11 @@ func TestWorkspaceDockerDefaultEnabled(t *testing.T) {
 			Namespace: testDefaultsNamespace,
 		}
 
-		assert.True(t, workspaceDockerEnabled(ws, defaultOn))
-		assert.False(t, workspaceDockerEnabled(ws, DockerConfig{RuntimeClass: testDefaultsRuntimeClass}))
+		r := &WorkspaceReconciler{Docker: defaultOn}
+		assert.True(t, r.staticManagerConfig(ws).DockerEnabled().ToValue())
+
+		r.Docker.DefaultEnabled = false
+		assert.False(t, r.staticManagerConfig(ws).DockerEnabled().ToValue())
 	})
 
 	t.Run("explicit spec.docker.enabled=false opts out of cluster default", func(t *testing.T) {
@@ -68,7 +71,8 @@ func TestWorkspaceDockerDefaultEnabled(t *testing.T) {
 			},
 		}
 
-		assert.False(t, workspaceDockerEnabled(ws, defaultOn))
+		r := &WorkspaceReconciler{Docker: defaultOn}
+		assert.False(t, r.staticManagerConfig(ws).DockerEnabled().ToValue())
 	})
 
 	t.Run("non-Linux Workspace ignores cluster defaultEnabled when spec.docker is omitted", func(t *testing.T) {

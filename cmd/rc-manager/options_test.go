@@ -46,8 +46,7 @@ func TestOptionsAddFlagsAndBuild(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, dockerCfg.IsEnabled())
 
-		gpuCfg := opts.GPU.Build()
-		assert.NotEmpty(t, gpuCfg.Count)
+		assert.NotEmpty(t, opts.GPU.Resource)
 	})
 
 	t.Run("parses Docker feature flags", func(t *testing.T) {

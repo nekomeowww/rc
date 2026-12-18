@@ -67,14 +67,16 @@ func listRuntimeDefinitions(ctx context.Context, reader client.Reader) ([]config
 type runtimeDefinitionInput struct {
 	EvalContext managerconfig.EvalContext
 
-	OS                 corev1.OSName
-	NodeSelector       map[string]string
-	Tolerations        []corev1.Toleration
-	Affinity           *corev1.Affinity
-	DockerEnabled      bool
-	HomeVolume         homeVolumeInput
-	DataPlaneEnabled   bool
-	RuntimeDefinitions []configsv1alpha1.RuntimeDefinition
+	OS                   corev1.OSName
+	NodeSelector         map[string]string
+	Tolerations          []corev1.Toleration
+	Affinity             *corev1.Affinity
+	Docker               *DockerConfig // nil when the target does not request Docker.
+	GPU                  managerconfig.GPUConfig
+	PodCertificateSigner string
+	HomeVolume           homeVolumeInput
+	DataPlaneEnabled     bool
+	RuntimeDefinitions   []configsv1alpha1.RuntimeDefinition
 }
 
 // plannedRuntimeDefinition is the pure Layer 1 IR produced by
@@ -88,6 +90,28 @@ type plannedRuntimeDefinition struct {
 	HomeVolume         homeVolumePlan
 	UseBlockDocker     bool
 	DockerUnprivileged bool
+}
+
+func (resolved *resolvedWorkspace) applyRuntimeDefinition(plan *plannedRuntimeDefinition) error {
+	if resolved.runtime.OS() == corev1.Linux {
+		merged, err := rcplatform.Resolve(rcplatform.Target{
+			OS:        corev1.Linux,
+			Placement: plan.Placement,
+		})
+		if err != nil {
+			return fmt.Errorf("resolve runtime placement: %w", err)
+		}
+
+		resolved.runtime = merged
+	}
+
+	if !plan.UseLXCFS {
+		resolved.lxcfsDir = ""
+	}
+
+	resolved.runtimeDef = plan
+
+	return nil
 }
 
 // allowsDockerWithoutFlag reports whether the resolved RuntimeDefinition
@@ -107,10 +131,7 @@ func (p *plannedRuntimeDefinition) allowsDockerWithoutFlag() bool {
 // runtimedef.Definition, validates every capability constraint (DinD, Block
 // volumes, GPU/DRA driver compatibility, SPIFFE transport), and merges
 // placement overlays in a single pure pass.
-func planRuntimeDefinition(
-	in runtimeDefinitionInput,
-	cfg reconciledManagerConfig,
-) (*plannedRuntimeDefinition, *planRejection) {
+func planRuntimeDefinition(in runtimeDefinitionInput) (*plannedRuntimeDefinition, *planRejection) {
 	rcName := in.EvalContext.RuntimeClass
 	if in.OS != "" && in.OS != corev1.Linux {
 		var nodeSelector map[string]string
@@ -148,20 +169,20 @@ func planRuntimeDefinition(
 	}
 
 	blockSupported := def.SupportsVolumeMode(corev1.PersistentVolumeBlock)
-	dockerUnprivileged := in.DockerEnabled && def.DockerMode() == runtimedef.DockerModeUnprivileged
+	dockerUnprivileged := in.Docker != nil && def.DockerMode() == runtimedef.DockerModeUnprivileged
 	plan := &plannedRuntimeDefinition{
 		RuntimeClassName: rcName,
 		Definition:       def,
-		Placement:        mergeRuntimePlacement(in, cfg.docker, rcName, def),
+		Placement:        mergeRuntimePlacement(in, def),
 		HostUsers:        hostUsers,
 		UseLXCFS:         def.LXCFSSupported(),
 
-		UseBlockDocker:     in.DockerEnabled && cfg.docker.UseBlockVolume() && blockSupported,
+		UseBlockDocker:     in.Docker != nil && in.Docker.UseBlockVolume() && blockSupported,
 		DockerUnprivileged: dockerUnprivileged,
 	}
 
-	if in.DockerEnabled {
-		rej := validateDinDCapability(rcName, def, cfg.docker)
+	if in.Docker != nil {
+		rej := validateDinDCapability(rcName, def, *in.Docker)
 		if rej != nil {
 			return nil, rej
 		}
@@ -175,7 +196,7 @@ func planRuntimeDefinition(
 	plan.HomeVolume = home
 
 	if in.EvalContext.HasGPU {
-		rej := validateGPUCapability(rcName, def, cfg)
+		rej := validateGPUCapability(rcName, def, in.GPU)
 		if rej != nil {
 			return nil, rej
 		}
@@ -183,7 +204,7 @@ func planRuntimeDefinition(
 
 	if in.DataPlaneEnabled &&
 		!def.SupportsSPIFFEMode(runtimedef.SPIFFEModeCSI) &&
-		strings.TrimSpace(cfg.dataPlanePodCertificateSigner) == "" {
+		strings.TrimSpace(in.PodCertificateSigner) == "" {
 		return nil, permanentRejection(
 			reasonIncompatibleRuntimeCapabilities,
 			fmt.Sprintf("RuntimeClass %q requires dataPlane.podCertificateSigner for SPIFFE Data Plane mTLS", rcName),
@@ -220,7 +241,7 @@ func validateDinDCapability(
 func validateGPUCapability(
 	rcName string,
 	def runtimedef.Definition,
-	cfg reconciledManagerConfig,
+	cfg managerconfig.GPUConfig,
 ) *planRejection {
 	gpuMode := def.GPUMode()
 	if gpuMode == runtimedef.GPUModeUnset || gpuMode == runtimedef.GPUModeDisabled {
@@ -230,13 +251,13 @@ func validateGPUCapability(
 		)
 	}
 
-	if cfg.gpuMode != managerconfig.GPUModeDRA {
+	if cfg.Mode != managerconfig.GPUModeDRA {
 		return nil
 	}
 
 	driverType := managerconfig.DRADriverTypeHostDevice
-	if cfg.gpuDRA != nil && cfg.gpuDRA.DriverType != "" {
-		driverType = cfg.gpuDRA.DriverType
+	if cfg.DRA != nil && cfg.DRA.DriverType != "" {
+		driverType = cfg.DRA.DriverType
 	}
 
 	switch gpuMode {
@@ -262,24 +283,23 @@ func validateGPUCapability(
 
 func mergeRuntimePlacement(
 	in runtimeDefinitionInput,
-	dockerCfg DockerConfig,
-	rcName string,
 	def runtimedef.Definition,
 ) rcplatform.Placement {
-	useDockerFallback := in.DockerEnabled && (rcName == "" || rcName == dockerCfg.RuntimeClass)
+	rcName := in.EvalContext.RuntimeClass
+	useDockerFallback := in.Docker != nil && (rcName == "" || rcName == in.Docker.RuntimeClass)
 
 	var overlaySelector map[string]string
 	if def.Pod != nil && len(def.Pod.NodeSelector) > 0 {
 		overlaySelector = def.Pod.NodeSelector
 	} else if useDockerFallback {
-		overlaySelector = dockerCfg.NodeSelector
+		overlaySelector = in.Docker.NodeSelector
 	}
 
 	var overlayTolerations []corev1.Toleration
 	if def.Pod != nil && len(def.Pod.Tolerations) > 0 {
 		overlayTolerations = def.Pod.Tolerations
 	} else if useDockerFallback {
-		overlayTolerations = dockerCfg.Tolerations
+		overlayTolerations = in.Docker.Tolerations
 	}
 
 	var nodeSelector map[string]string
@@ -367,22 +387,38 @@ func runtimeDefinitionWatchHandler(
 	}
 }
 
+// Warm pools use the target policy as-is. Workspaces also contribute
+// placement requirements and constraints from existing or cloned homes.
+func (cfg reconciledManagerConfig) runtimeInput(defs []configsv1alpha1.RuntimeDefinition) runtimeDefinitionInput {
+	in := runtimeDefinitionInput{
+		OS:                   corev1.Linux,
+		EvalContext:          cfg.RuntimeContext(),
+		HomeVolume:           homeVolumeInput{Requested: cfg.HomeVolumeMode()},
+		RuntimeDefinitions:   defs,
+		GPU:                  cfg.Effective.GPU,
+		PodCertificateSigner: cfg.Effective.DataPlane.PodCertificateSigner,
+	}
+	if cfg.DockerEnabled().ToValue() {
+		in.Docker = &cfg.docker
+	}
+
+	return in
+}
+
 func (cfg reconciledManagerConfig) planWorkspaceRuntimeDefinition(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *resolvedWorkspace,
 	runtimeDefs []configsv1alpha1.RuntimeDefinition,
 ) (*plannedRuntimeDefinition, *planRejection) {
-	return planRuntimeDefinition(runtimeDefinitionInput{
-		OS:                 resolved.runtime.OS(),
-		EvalContext:        cfg.RuntimeContext(),
-		NodeSelector:       workspace.Spec.NodeSelector,
-		Tolerations:        workspace.Spec.Tolerations,
-		Affinity:           workspace.Spec.Affinity,
-		DockerEnabled:      cfg.DockerEnabled().ToValue(),
-		HomeVolume:         resolved.homeVolume,
-		DataPlaneEnabled:   workspace.Spec.DataPlane != nil && workspace.Spec.DataPlane.Enabled,
-		RuntimeDefinitions: runtimeDefs,
-	}, cfg)
+	in := cfg.runtimeInput(runtimeDefs)
+	in.OS = resolved.runtime.OS()
+	in.NodeSelector = workspace.Spec.NodeSelector
+	in.Tolerations = workspace.Spec.Tolerations
+	in.Affinity = workspace.Spec.Affinity
+	in.HomeVolume = resolved.homeVolume
+	in.DataPlaneEnabled = workspace.Spec.DataPlane != nil && workspace.Spec.DataPlane.Enabled
+
+	return planRuntimeDefinition(in)
 }
 
 type homeVolumeInput struct {

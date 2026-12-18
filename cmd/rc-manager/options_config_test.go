@@ -88,7 +88,7 @@ func TestNeedyOverlay(t *testing.T) {
 // Because BuildExplicitOverlay is applied on top of ConfigMap YAML, POD_NAMESPACE
 // silently overwrote an explicit needy.controllerNamespace in the ConfigMap.
 //
-// applyExplicitNeedy now only overlays ControllerNamespace when
+// BuildExplicitOverlay now only overlays ControllerNamespace when
 // --needy-controller-namespace is explicitly passed, and DefaultConfig uses
 // POD_NAMESPACE as the base default so ConfigMap values win over POD_NAMESPACE.
 func TestNeedyControllerNamespacePrecedence(t *testing.T) {
@@ -153,10 +153,33 @@ func TestNeedyControllerNamespacePrecedence(t *testing.T) {
 func TestArchiveEnvOverlay(t *testing.T) {
 	t.Setenv("RC_ARCHIVE_S3_DISABLE_TLS", "false")
 
-	var env managerconfig.ManagerConfig
-	applyExplicitArchiveEnv(storagearchive.Config{DisableTLS: false}, &env.StorageArchive)
+	env := archiveEnvironment(storagearchive.Config{DisableTLS: false})
 	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte("storageArchive:\n  disableTLS: true\n"), "1", managerconfig.WithEnvironment(env))
 	require.NoError(t, err)
 	assert.Equal(t, new(false), store.Current().Config.StorageArchive.DisableTLS)
 	assert.Equal(t, []managerconfig.Origin{managerconfig.Builtin, managerconfig.Document, managerconfig.Environment}, store.Current().Sources("storageArchive.disableTLS"))
+}
+
+func TestStartupInputs(t *testing.T) {
+	t.Setenv("RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB", "0")
+	t.Setenv("RC_ARCHIVE_S3_DISABLE_TLS", "false")
+
+	var opts Options
+
+	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	opts.AddFlags(fs)
+	require.NoError(t, fs.Parse([]string{"--enable-pod-level-resources=false", "--docker-lazy=false", "--needy-kvm-group=0"}))
+	flags, err := BuildExplicitOverlay(fs, opts)
+	require.NoError(t, err)
+
+	env := archiveEnvironment(storagearchive.Config{})
+	check := assert.New(t)
+	check.Equal(new(false), flags.Runtime.PodLevelResources)
+	check.Equal(new(false), flags.Docker.Lazy)
+	check.Equal(new(int64(0)), flags.Needy.KVMGroup)
+	check.Nil(flags.Docker.DefaultStorage)
+	check.Empty(flags.GPU.Resource)
+	check.Equal(new(false), env.StorageArchive.DisableTLS)
+	require.NotNil(t, env.StorageArchive.Kopia)
+	check.Equal(new(0), env.StorageArchive.Kopia.ContentCacheMB)
 }

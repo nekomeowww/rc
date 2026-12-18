@@ -23,8 +23,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/coder/websocket"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -32,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
@@ -125,6 +129,113 @@ func TestGatewaySPIFFEMTLSProxyAndPeerVerification(t *testing.T) {
 		gw.Handler().ServeHTTP(rec, req)
 		require.Equal(t, http.StatusBadGateway, rec.Code)
 	})
+}
+
+func TestGatewaySPIFFEMTLSWebSocketUpgrade(t *testing.T) {
+	t.Parallel()
+
+	td := spiffeid.RequireTrustDomainFromString("cluster.example.com")
+	ca := providerspiffe.NewTestCA(t, td)
+
+	gwID := spiffeid.RequireFromString("spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway")
+	wsID, err := providerspiffe.WorkspaceID(td, testNamespace, testWorkspaceName)
+	require.NoError(t, err)
+
+	gwSrc := ca.CreateX509Source(t, gwID)
+	wsSrc := ca.CreateX509Source(t, wsID)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	tlsLn := tls.NewListener(ln, providerspiffe.MTLSServerConfig(wsSrc, gwID, nil))
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(true)
+
+	upstreamSrv := &http.Server{
+		Protocols: protocols,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/pty" {
+				conn, acceptErr := websocket.Accept(w, r, &websocket.AcceptOptions{
+					InsecureSkipVerify: true,
+				})
+				if acceptErr != nil {
+					return
+				}
+
+				defer func() { _ = conn.CloseNow() }()
+
+				msgType, data, readErr := conn.Read(r.Context())
+				if readErr != nil {
+					return
+				}
+
+				_ = conn.Write(r.Context(), msgType, append([]byte("echo:"), data...))
+				_ = conn.Close(websocket.StatusNormalClosure, "done")
+
+				return
+			}
+
+			_, _ = w.Write([]byte("ok:" + r.Proto))
+		}),
+	}
+
+	go func() { _ = upstreamSrv.Serve(tlsLn) }()
+
+	t.Cleanup(func() { _ = upstreamSrv.Close() })
+
+	const accessToken = "0123456789abcdef0123456789abcdef"
+
+	resolver := staticResolver(map[string]Target{
+		"team-a/dev-1": {
+			Namespace:    testNamespace,
+			Name:         testWorkspaceName,
+			Ready:        true,
+			ExecdAddress: ln.Addr().String(),
+			Address:      ln.Addr().String(),
+			SPIFFEID:     wsID,
+			AccessToken:  accessToken,
+		},
+	})
+
+	gw := NewServer(resolver, gwSrc)
+	ts := httptest.NewServer(gw.Handler())
+	t.Cleanup(ts.Close)
+
+	// Warm the SPIFFE transport pool with a normal HTTP/2 request first.
+	pingResp, err := http.Get(ts.URL + "/namespaces/team-a/workspaces/dev-1/execd/ping")
+	require.NoError(t, err)
+	pingBody, err := io.ReadAll(pingResp.Body)
+	_ = pingResp.Body.Close()
+
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, pingResp.StatusCode)
+	require.Equal(t, "ok:HTTP/2.0", string(pingBody))
+
+	// WebSocket upgrade over the same SPIFFE mTLS upstream must negotiate HTTP/1.1 instead of failing with 502.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/namespaces/team-a/workspaces/dev-1/execd/pty"
+	conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			execd.AccessTokenHeader: {accessToken},
+		},
+	})
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+
+	require.NoError(t, err)
+
+	defer func() { _ = conn.CloseNow() }()
+
+	require.NoError(t, conn.Write(ctx, websocket.MessageText, []byte("hello-pty")))
+
+	msgType, payload, err := conn.Read(ctx)
+	require.NoError(t, err)
+	require.Equal(t, websocket.MessageText, msgType)
+	require.Equal(t, "echo:hello-pty", string(payload))
 }
 
 func TestKubernetesResolverDetectsSPIFFEVolume(t *testing.T) {

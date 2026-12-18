@@ -50,10 +50,13 @@ func (p *Poller[T]) PollUntil(
 		interval = 200 * time.Millisecond
 	}
 
-	waitCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	callerCtx, callerCancel := context.WithTimeout(ctx, timeout)
+	defer callerCancel()
 
 	ch := p.group.DoChan(key, func() (any, error) {
+		waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		defer cancel()
+
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
@@ -84,7 +87,7 @@ func (p *Poller[T]) PollUntil(
 	})
 
 	select {
-	case <-waitCtx.Done():
+	case <-callerCtx.Done():
 		return latest, nil
 	case res := <-ch:
 		if res.Err != nil {

@@ -597,10 +597,16 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 		// Pod IP/port so recycled Pod IPs never share pooled connections across
 		// different Workspaces.
 		upstreamHost = fmt.Sprintf("%s.%s.%s", name, namespace, upstreamAddr)
-		r = r.WithContext(withSPIFFEDialTarget(r.Context(), spiffeDialTarget{
+
+		dialTarget := spiffeDialTarget{
 			addr:     upstreamAddr,
 			spiffeID: target.SPIFFEID,
-		}))
+		}
+		if isHTTPUpgradeRequest(r) {
+			dialTarget.nextProtos = []string{http11ALPN}
+		}
+
+		r = r.WithContext(withSPIFFEDialTarget(r.Context(), dialTarget))
 	}
 
 	upstreamURL := &url.URL{
@@ -636,8 +642,25 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 }
 
 type spiffeDialTarget struct {
-	addr     string
-	spiffeID spiffeid.ID
+	addr       string
+	spiffeID   spiffeid.ID
+	nextProtos []string
+}
+
+func isHTTPUpgradeRequest(r *http.Request) bool {
+	if strings.TrimSpace(r.Header.Get("Upgrade")) == "" {
+		return false
+	}
+
+	for _, val := range r.Header.Values("Connection") {
+		for token := range strings.SplitSeq(val, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 type spiffeDialTargetKey struct{}
@@ -682,7 +705,7 @@ func newSPIFFETransport(src providerspiffe.X509Source) http.RoundTripper {
 				return nil, fmt.Errorf("dial context: %w", err)
 			}
 
-			tlsCfg := providerspiffe.MTLSClientConfig(src, dt.spiffeID, nil)
+			tlsCfg := providerspiffe.MTLSClientConfig(src, dt.spiffeID, dt.nextProtos)
 
 			tlsConn := tls.Client(rawConn, tlsCfg)
 

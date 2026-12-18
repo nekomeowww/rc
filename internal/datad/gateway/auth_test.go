@@ -18,6 +18,7 @@ package gateway_test
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -38,6 +39,7 @@ type stubAuthClient struct {
 	mu      sync.Mutex
 	calls   atomic.Int32
 	execdFn func(context.Context, *authv1alpha1.AuthenticateExecdRequest) (*authv1alpha1.AuthenticateExecdResponse, error)
+	e2bFn   func(context.Context, *authv1alpha1.AuthenticateE2BRequest) (*authv1alpha1.AuthenticateE2BResponse, error)
 }
 
 func (s *stubAuthClient) AuthenticateSSH(
@@ -68,12 +70,21 @@ func (s *stubAuthClient) AuthenticateExecd(
 }
 
 func (s *stubAuthClient) AuthenticateE2B(
-	_ context.Context,
-	_ *authv1alpha1.AuthenticateE2BRequest,
+	ctx context.Context,
+	in *authv1alpha1.AuthenticateE2BRequest,
 	_ ...grpc.CallOption,
 ) (*authv1alpha1.AuthenticateE2BResponse, error) {
 	s.calls.Add(1)
-	return &authv1alpha1.AuthenticateE2BResponse{Allowed: false}, nil
+
+	s.mu.Lock()
+	fn := s.e2bFn
+	s.mu.Unlock()
+
+	if fn == nil {
+		return &authv1alpha1.AuthenticateE2BResponse{Allowed: false}, nil
+	}
+
+	return fn(ctx, in)
 }
 
 func TestGRPCAuthCircuitBreaker(t *testing.T) {
@@ -228,5 +239,179 @@ func TestGRPCAuthCircuitBreaker(t *testing.T) {
 
 		_, err = auth.AuthenticateE2B(t.Context(), gateway.E2BAuthRequest{})
 		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+	})
+}
+
+func TestGRPCAuthCacheSecurity(t *testing.T) {
+	t.Parallel()
+
+	t.Run("expired signed files URL fails closed instead of hitting cache", func(t *testing.T) {
+		t.Parallel()
+
+		const filesPath = "/files"
+
+		now := time.Unix(1_700_000_000, 0)
+		exp := now.Add(2 * time.Second).Unix()
+
+		var clockMu sync.Mutex
+
+		currentTime := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+
+			return now
+		}
+
+		client := &stubAuthClient{
+			e2bFn: func(_ context.Context, req *authv1alpha1.AuthenticateE2BRequest) (*authv1alpha1.AuthenticateE2BResponse, error) {
+				if req.GetSignature() == "v1_signed_ok" && req.GetSignatureExpiration() == exp {
+					return &authv1alpha1.AuthenticateE2BResponse{
+						Allowed:   true,
+						Namespace: testSSHNamespace,
+						Workspace: testSSHWorkspace,
+						UserId:    "u-signed",
+					}, nil
+				}
+
+				return &authv1alpha1.AuthenticateE2BResponse{Allowed: false}, nil
+			},
+		}
+
+		auth := gateway.NewGRPCDataPlaneAuthenticator(
+			client,
+			time.Second,
+			gateway.WithAuthCacheTTL(30*time.Second),
+			gateway.WithAuthClock(currentTime),
+		)
+
+		req := gateway.E2BAuthRequest{
+			Namespace:           testSSHNamespace,
+			Workspace:           testSSHWorkspace,
+			Method:              http.MethodGet,
+			Path:                filesPath,
+			Signature:           "v1_signed_ok",
+			SignatureExpiration: exp,
+			FilePath:            "/workspace/hello.txt",
+			Username:            "user",
+			Operation:           "read",
+		}
+
+		// Initial call populates the cache.
+		res, err := auth.AuthenticateE2B(t.Context(), req)
+		require.NoError(t, err)
+		assert.Equal(t, testSSHWorkspace, res.Workspace)
+		assert.Equal(t, int32(1), client.calls.Load())
+
+		// While still unexpired, a repeat call hits the cache.
+		clockMu.Lock()
+		now = now.Add(time.Second)
+		clockMu.Unlock()
+
+		res, err = auth.AuthenticateE2B(t.Context(), req)
+		require.NoError(t, err)
+		assert.Equal(t, testSSHWorkspace, res.Workspace)
+		assert.Equal(t, int32(1), client.calls.Load())
+
+		// Once SignatureExpiration has passed (even well inside cacheTTL), fail closed immediately.
+		clockMu.Lock()
+		now = time.Unix(exp+1, 0)
+		clockMu.Unlock()
+
+		_, err = auth.AuthenticateE2B(t.Context(), req)
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+		assert.Equal(t, int32(1), client.calls.Load(), "expired signed URL must fail closed without hitting cache or backend")
+	})
+
+	t.Run("cached positive decision does not bypass method or path RBAC", func(t *testing.T) {
+		t.Parallel()
+
+		const (
+			filesPath     = "/files"
+			readonlyToken = "readonly-tok"
+		)
+
+		client := &stubAuthClient{
+			execdFn: func(_ context.Context, req *authv1alpha1.AuthenticateExecdRequest) (*authv1alpha1.AuthenticateExecdResponse, error) {
+				if req.GetMethod() == http.MethodGet && req.GetPath() == "/metrics" {
+					return &authv1alpha1.AuthenticateExecdResponse{
+						Allowed:   true,
+						Namespace: testSSHNamespace,
+						Workspace: testSSHWorkspace,
+						UserId:    "u-readonly",
+					}, nil
+				}
+
+				return &authv1alpha1.AuthenticateExecdResponse{Allowed: false}, nil
+			},
+			e2bFn: func(_ context.Context, req *authv1alpha1.AuthenticateE2BRequest) (*authv1alpha1.AuthenticateE2BResponse, error) {
+				if req.GetMethod() == http.MethodGet && req.GetPath() == filesPath {
+					return &authv1alpha1.AuthenticateE2BResponse{
+						Allowed:   true,
+						Namespace: testSSHNamespace,
+						Workspace: testSSHWorkspace,
+						UserId:    "u-readonly",
+					}, nil
+				}
+
+				return &authv1alpha1.AuthenticateE2BResponse{Allowed: false}, nil
+			},
+		}
+
+		auth := gateway.NewGRPCDataPlaneAuthenticator(
+			client,
+			time.Second,
+			gateway.WithAuthCacheTTL(30*time.Second),
+		)
+
+		// Prime execd cache with allowed GET /metrics.
+		execdGet := gateway.ExecdAuthRequest{
+			Namespace:   testSSHNamespace,
+			Workspace:   testSSHWorkspace,
+			AccessToken: readonlyToken,
+			Method:      http.MethodGet,
+			Path:        "/metrics",
+		}
+		_, err := auth.AuthenticateExecd(t.Context(), execdGet)
+		require.NoError(t, err)
+		assert.Equal(t, int32(1), client.calls.Load())
+
+		// Identical GET /metrics hits cache.
+		_, err = auth.AuthenticateExecd(t.Context(), execdGet)
+		require.NoError(t, err)
+		assert.Equal(t, int32(1), client.calls.Load())
+
+		// Subsequent denied POST /command on same workspace/token must NOT reuse cached GET /metrics decision.
+		_, err = auth.AuthenticateExecd(t.Context(), gateway.ExecdAuthRequest{
+			Namespace:   testSSHNamespace,
+			Workspace:   testSSHWorkspace,
+			AccessToken: readonlyToken,
+			Method:      http.MethodPost,
+			Path:        "/command",
+		})
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+		assert.Equal(t, int32(2), client.calls.Load())
+
+		// Prime E2B cache with allowed GET /files.
+		e2bGet := gateway.E2BAuthRequest{
+			Namespace:   testSSHNamespace,
+			Workspace:   testSSHWorkspace,
+			AccessToken: readonlyToken,
+			Method:      http.MethodGet,
+			Path:        filesPath,
+		}
+		_, err = auth.AuthenticateE2B(t.Context(), e2bGet)
+		require.NoError(t, err)
+		assert.Equal(t, int32(3), client.calls.Load())
+
+		// Subsequent denied POST /files on same workspace/token must NOT reuse cached GET /files decision.
+		_, err = auth.AuthenticateE2B(t.Context(), gateway.E2BAuthRequest{
+			Namespace:   testSSHNamespace,
+			Workspace:   testSSHWorkspace,
+			AccessToken: readonlyToken,
+			Method:      http.MethodPost,
+			Path:        filesPath,
+		})
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+		assert.Equal(t, int32(4), client.calls.Load())
 	})
 }

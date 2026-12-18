@@ -41,8 +41,9 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
-	"github.com/nekomeowww/rc/internal/deviceclient"
+	"github.com/nekomeowww/rc/internal/datad/grpc/clients/devicesv1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -56,11 +57,8 @@ const (
 // LifecycleClient communicates with the internal DeviceLifecycleService gRPC
 // server running inside a Device Pod.
 type LifecycleClient interface {
-	GetStatus(ctx context.Context, podIP, token string) (*devicev1alpha1.GetStatusResponse, error)
-	Start(ctx context.Context, podIP, token string) error
-	Pause(ctx context.Context, podIP, token string) error
-	Resume(ctx context.Context, podIP, token string) error
-	Stop(ctx context.Context, podIP, token string, opts ...deviceclient.StopOption) error
+	devicev1alpha1.DeviceLifecycleServiceClient
+	Close() error
 }
 
 var deviceDefinitionRefIndex = reconcilex.FieldIndex[*devicesv1alpha1.Device]{
@@ -82,15 +80,12 @@ type deviceStateContextKey struct{}
 type deviceReconcileState struct {
 	existingPod    *corev1.Pod
 	definition     *devicesv1alpha1.DeviceDefinition
-	plan           *deviceRuntimePlan
+	plan           *deviceobj.RuntimePlan
 	accessToken    string
 	internalToken  string
 	pod            *corev1.Pod
 	warmPodResumed bool
-}
-
-func withDeviceState(ctx context.Context) context.Context {
-	return context.WithValue(ctx, deviceStateContextKey{}, &deviceReconcileState{})
+	lifecycle      LifecycleClient
 }
 
 func deviceStateFromContext(ctx context.Context) *deviceReconcileState {
@@ -108,17 +103,16 @@ func deviceStateFromContext(ctx context.Context) *deviceReconcileState {
 type DeviceReconciler struct {
 	client.Client
 
-	APIReader       client.Reader
-	Scheme          *runtime.Scheme
-	Recorder        events.EventRecorder
-	LifecycleClient LifecycleClient
-	Config          *managerconfig.Store
-	RCKubeImage     string
-	Clock           clock.PassiveClock
+	APIReader          client.Reader
+	Scheme             *runtime.Scheme
+	Recorder           events.EventRecorder
+	NewLifecycleClient func(podIP, token string) (LifecycleClient, error)
+	Config             *managerconfig.Store
+	RCKubeImage        string
+	Clock              clock.PassiveClock
 
 	runnerOnce sync.Once
 	runner     *reconcilex.Runner[*devicesv1alpha1.Device]
-	lifecycle  LifecycleClient
 }
 
 // +kubebuilder:rbac:groups=devices.rc.ayaka.io,resources=devices,verbs=get;list;watch;create;update;patch;delete
@@ -133,7 +127,19 @@ type DeviceReconciler struct {
 
 // Reconcile drives a Device toward its desired state.
 func (r *DeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	return r.getRunner().Reconcile(withDeviceState(ctx), req)
+	state := new(deviceReconcileState)
+
+	ctx = context.WithValue(ctx, deviceStateContextKey{}, state)
+	defer func() {
+		if state.lifecycle != nil {
+			err := state.lifecycle.Close()
+			if err != nil {
+				log.FromContext(ctx).Error(err, "Could not close Device lifecycle connection")
+			}
+		}
+	}()
+
+	return r.getRunner().Reconcile(ctx, req)
 }
 
 // EnqueueRequestsFromMapFunc maps both old and new definitions on update,
@@ -211,12 +217,41 @@ func (r *DeviceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
+// Each reconcile targets one Pod, including when adopting a warm Pod.
+// Open lazily so reconciles without lifecycle RPCs need no connection.
+func (r *DeviceReconciler) lifecycleForPod(ctx context.Context, podIP, token string) (LifecycleClient, error) {
+	state := deviceStateFromContext(ctx)
+	if state.lifecycle != nil {
+		return state.lifecycle, nil
+	}
+
+	lifecycle, err := r.NewLifecycleClient(podIP, token)
+	if err != nil {
+		return nil, err
+	}
+
+	state.lifecycle = lifecycle
+
+	return lifecycle, nil
+}
+
+func (r *DeviceReconciler) resumeGuest(ctx context.Context, podIP, token string) error {
+	lifecycle, err := r.lifecycleForPod(ctx, podIP, token)
+	if err != nil {
+		return err
+	}
+
+	_, err = lifecycle.Resume(ctx, new(devicev1alpha1.ResumeRequest))
+
+	return err
+}
+
 func (r *DeviceReconciler) getRunner() *reconcilex.Runner[*devicesv1alpha1.Device] {
 	r.runnerOnce.Do(func() {
-		if r.LifecycleClient != nil {
-			r.lifecycle = r.LifecycleClient
-		} else {
-			r.lifecycle = deviceclient.NewLifecycleClient()
+		if r.NewLifecycleClient == nil {
+			r.NewLifecycleClient = func(podIP, token string) (LifecycleClient, error) {
+				return devicesv1.NewClient(podIP, token)
+			}
 		}
 
 		kube := reconcilex.NewKube(
@@ -235,15 +270,15 @@ func (r *DeviceReconciler) getRunner() *reconcilex.Runner[*devicesv1alpha1.Devic
 			reconcilex.WithEventRecorder[*devicesv1alpha1.Device](r.Recorder),
 			reconcilex.WithFinalizer(deviceFinalizer, r.finalizeDevice),
 			reconcilex.WithRunnerOptimisticLock[*devicesv1alpha1.Device](),
-			reconcilex.WithSteps(
-				reconcilex.StepFunc("resolve-definition", r.stepResolveDefinition),
-				reconcilex.StepFunc("plan-runtime", r.stepPlanRuntime),
-				reconcilex.StepFunc("reconcile-suspended", r.stepReconcileSuspended),
-				reconcilex.StepFunc("ensure-credentials", r.ensureCredentials),
-				reconcilex.StepFunc("ensure-runtime", r.ensureRuntime),
-				reconcilex.StepFunc("ensure-network", r.stepEnsureNetwork),
-				reconcilex.StepFunc("reconcile-lifecycle", r.stepReconcileLifecycle),
-			),
+			reconcilex.WithReconciler(reconcilex.Chain(
+				r.stepResolveDefinition,
+				r.stepPlanRuntime,
+				r.stepReconcileSuspended,
+				r.ensureCredentials,
+				r.ensureRuntime,
+				r.stepEnsureNetwork,
+				r.stepReconcileLifecycle,
+			)),
 			reconcilex.WithOnConditionError(func(
 				scope *reconcilex.Scope[*devicesv1alpha1.Device],
 				ce *reconcilex.ConditionError,
@@ -266,28 +301,25 @@ func (r *DeviceReconciler) getRunner() *reconcilex.Runner[*devicesv1alpha1.Devic
 	return r.runner
 }
 
-func (r *DeviceReconciler) stepResolveDefinition(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
-) error {
-	dev := scope.Object()
-	dev.Status.ObservedGeneration = scope.Generation()
+func (r *DeviceReconciler) stepResolveDefinition(ctx *reconcilex.Context[*devicesv1alpha1.Device]) error {
+	dev := ctx.Object()
+	dev.Status.ObservedGeneration = ctx.Generation()
 	state := deviceStateFromContext(ctx)
 
-	existingPod, err := r.findActivePod(ctx, scope.Kube(), dev)
+	existingPod, err := r.findActivePod(ctx, ctx.Kube(), dev)
 	if err != nil {
 		return err
 	}
 
 	state.existingPod = existingPod
 
-	def, err := scope.Kube().GetCachedOne[*devicesv1alpha1.DeviceDefinition](ctx, types.NamespacedName{
+	def, err := ctx.GetCachedOne[*devicesv1alpha1.DeviceDefinition](types.NamespacedName{
 		Name: dev.Spec.DefinitionRef.Name,
 	})
 	if err == nil {
 		conditions.Set(
 			&dev.Status.Conditions,
-			scope.Generation(),
+			ctx.Generation(),
 			devicesv1alpha1.DeviceConditionDefinitionResolved,
 			metav1.ConditionTrue,
 			"Resolved",
@@ -306,35 +338,32 @@ func (r *DeviceReconciler) stepResolveDefinition(
 	msg := fmt.Sprintf("DeviceDefinition %q not found", dev.Spec.DefinitionRef.Name)
 	conditions.Set(
 		&dev.Status.Conditions,
-		scope.Generation(),
+		ctx.Generation(),
 		devicesv1alpha1.DeviceConditionDefinitionResolved,
 		metav1.ConditionFalse,
-		reasonDefinitionNotFound,
+		deviceobj.ReasonDefinitionNotFound,
 		msg,
 	)
 
 	// Preserve already-running Pods if the DeviceDefinition is deleted.
 	if existingPod != nil {
-		return reconcilex.Done()
+		return reconcilex.Stop()
 	}
 
-	return reconcilex.PermanentRejection(reasonDefinitionNotFound, msg)
+	return reconcilex.PermanentRejection(deviceobj.ReasonDefinitionNotFound, msg)
 }
 
-func (r *DeviceReconciler) stepPlanRuntime(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
-) error {
-	dev := scope.Object()
+func (r *DeviceReconciler) stepPlanRuntime(ctx *reconcilex.Context[*devicesv1alpha1.Device]) error {
+	dev := ctx.Object()
 	state := deviceStateFromContext(ctx)
 	def := state.definition
 
-	runtimeDefs, err := scope.Kube().ListCachedMany[*configsv1alpha1.RuntimeDefinitionList](ctx)
+	runtimeDefs, err := ctx.ListCachedMany[*configsv1alpha1.RuntimeDefinitionList]()
 	if err != nil {
 		return err
 	}
 
-	plan, err := planDeviceRuntime(r.Config.Current(), managerconfig.DeviceInput{
+	plan, err := deviceobj.PlanRuntime(r.Config.Current(), managerconfig.DeviceInput{
 		Device:             dev,
 		Definition:         def,
 		RuntimeDefinitions: runtimeDefs.Items,
@@ -352,18 +381,15 @@ func (r *DeviceReconciler) stepPlanRuntime(
 	return nil
 }
 
-func (r *DeviceReconciler) stepReconcileSuspended(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
-) error {
-	dev := scope.Object()
+func (r *DeviceReconciler) stepReconcileSuspended(ctx *reconcilex.Context[*devicesv1alpha1.Device]) error {
+	dev := ctx.Object()
 	if dev.Spec.DesiredState != devicesv1alpha1.DeviceDesiredStateSuspended {
 		return nil
 	}
 
 	state := deviceStateFromContext(ctx)
 	if state.existingPod != nil {
-		err := r.stopAndAwaitPodDeletion(ctx, scope, state.existingPod)
+		err := r.stopAndAwaitPodDeletion(ctx, state.existingPod)
 		if err != nil {
 			return err
 		}
@@ -373,12 +399,12 @@ func (r *DeviceReconciler) stepReconcileSuspended(
 			Name:      dev.Status.RuntimePodName,
 		}
 
-		err := scope.Kube().AwaitDeletedOne[*corev1.Pod](ctx, key, suspendAwaitPoll)
+		err := ctx.AwaitDeletedOne[*corev1.Pod](key, suspendAwaitPoll)
 		if err != nil {
 			dev.Status.Phase = devicesv1alpha1.DevicePhaseSuspending
-			conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
-			conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
-			conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
+			conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
+			conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
+			conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
 
 			return err
 		}
@@ -389,81 +415,77 @@ func (r *DeviceReconciler) stepReconcileSuspended(
 	dev.Status.RuntimePodIP = ""
 	dev.Status.RunningSince = nil
 	if dev.Status.SuspendedAt == nil {
-		now := metav1.NewTime(scope.Now())
+		now := metav1.NewTime(ctx.Now())
 		dev.Status.SuspendedAt = &now
 	}
 
 	dev.Status.Endpoints = nil
-	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "Suspended", "Device is suspended")
-	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "Suspended", "Device is suspended")
-	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "Suspended", "Device is suspended")
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "Suspended", "Device is suspended")
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "Suspended", "Device is suspended")
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "Suspended", "Device is suspended")
 
-	return reconcilex.Done()
+	return reconcilex.Stop()
 }
 
 func (r *DeviceReconciler) stopAndAwaitPodDeletion(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
 	pod *corev1.Pod,
 ) error {
 	logger := log.FromContext(ctx)
-	dev := scope.Object()
+	dev := ctx.Object()
 
 	dev.Status.Phase = devicesv1alpha1.DevicePhaseSuspending
-	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
-	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
-	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "Suspending", "Suspending Device")
 
-	err := scope.Checkpoint(ctx)
+	err := ctx.Checkpoint()
 	if err != nil {
 		return fmt.Errorf("checkpoint Suspending phase for Device %s: %w", dev.Name, err)
 	}
 
 	if pod.Status.PodIP != "" && conditions.IsPodReady(pod) {
-		tokenSecretName := podInternalTokenSecretName(pod, dev.Name)
+		tokenSecretName := deviceobj.PodInternalTokenSecretName(pod, dev.Name)
 
-		internalToken, tokErr := r.readSecretToken(ctx, scope.Kube(), dev.Namespace, tokenSecretName, internalTokenSecretKey)
+		internalToken, tokErr := r.readSecretToken(ctx, ctx.Kube(), dev.Namespace, tokenSecretName, deviceobj.InternalTokenSecretKey)
 		if tokErr != nil {
 			logger.Error(tokErr, "Could not read internal token Secret before graceful Stop", "device", dev.Name, "secret", tokenSecretName)
 		} else {
-			stopErr := r.lifecycle.Stop(ctx, pod.Status.PodIP, internalToken)
+			lifecycle, stopErr := r.lifecycleForPod(ctx, pod.Status.PodIP, internalToken)
+			if stopErr == nil {
+				_, stopErr = lifecycle.Stop(ctx, new(devicev1alpha1.StopRequest))
+			}
 			if stopErr != nil {
 				logger.Error(stopErr, "Graceful Stop RPC failed before deleting Device Pod", "device", dev.Name, "pod", pod.Name)
 			}
 		}
 	}
 
-	return scope.Kube().AwaitDeletedOne[*corev1.Pod](ctx, client.ObjectKeyFromObject(pod), suspendAwaitPoll)
+	return ctx.AwaitDeletedOne[*corev1.Pod](client.ObjectKeyFromObject(pod), suspendAwaitPoll)
 }
 
-func (r *DeviceReconciler) stepEnsureNetwork(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
-) error {
-	dev := scope.Object()
+func (r *DeviceReconciler) stepEnsureNetwork(ctx *reconcilex.Context[*devicesv1alpha1.Device]) error {
+	dev := ctx.Object()
 	state := deviceStateFromContext(ctx)
 
-	err := r.ensureService(ctx, scope, state.plan.Endpoints)
+	err := r.ensureService(ctx, state.plan.Endpoints)
 	if err != nil {
 		return err
 	}
 
-	dev.Status.ServiceName = deviceServiceName(dev.Name)
+	dev.Status.ServiceName = deviceobj.DeviceServiceName(dev.Name)
 	dev.Status.RuntimePodName = state.pod.Name
 	dev.Status.RuntimePodIP = state.pod.Status.PodIP
 
 	podReady := conditions.IsPodReady(state.pod)
-	dev.Status.Endpoints = buildEndpointStatuses(dev, state.plan.Endpoints, podReady)
+	dev.Status.Endpoints = deviceobj.BuildEndpointStatuses(dev, state.plan.Endpoints, podReady)
 
-	return r.reconcileWorkspaceAttachments(ctx, scope, state.accessToken)
+	return r.reconcileWorkspaceAttachments(ctx, state.accessToken)
 }
 
-func (r *DeviceReconciler) stepReconcileLifecycle(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
-) error {
+func (r *DeviceReconciler) stepReconcileLifecycle(ctx *reconcilex.Context[*devicesv1alpha1.Device]) error {
 	logger := log.FromContext(ctx)
-	dev := scope.Object()
+	dev := ctx.Object()
 	state := deviceStateFromContext(ctx)
 	pod := state.pod
 
@@ -481,11 +503,11 @@ func (r *DeviceReconciler) stepReconcileLifecycle(
 			}
 		}
 
-		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, reason, message)
-		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, reason, "Waiting for Device Pod endpoints")
-		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, reason, message)
+		conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, reason, message)
+		conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, reason, "Waiting for Device Pod endpoints")
+		conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, reason, message)
 
-		return reconcilex.Done()
+		return reconcilex.Stop()
 	}
 
 	desiredState := dev.Spec.DesiredState
@@ -494,17 +516,17 @@ func (r *DeviceReconciler) stepReconcileLifecycle(
 	}
 
 	if desiredState == devicesv1alpha1.DeviceDesiredStatePaused {
-		return r.reconcilePaused(ctx, scope, pod, state.internalToken)
+		return r.reconcilePaused(ctx, pod, state.internalToken)
 	}
 
 	if dev.Status.Phase == devicesv1alpha1.DevicePhasePaused && !state.warmPodResumed && pod.Status.PodIP != "" {
-		err := r.lifecycle.Resume(ctx, pod.Status.PodIP, state.internalToken)
+		err := r.resumeGuest(ctx, pod.Status.PodIP, state.internalToken)
 		if err != nil {
 			return fmt.Errorf("resume Device %s: %w", dev.Name, err)
 		}
 	}
 
-	now := scope.Now()
+	now := ctx.Now()
 	if dev.Status.RunningSince == nil {
 		t := metav1.NewTime(now)
 		dev.Status.RunningSince = &t
@@ -512,13 +534,13 @@ func (r *DeviceReconciler) stepReconcileLifecycle(
 
 	dev.Status.SuspendedAt = nil
 	dev.Status.Phase = devicesv1alpha1.DevicePhaseRunning
-	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionTrue, "Running", "Device runtime is Ready")
-	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionTrue, "Ready", "Device endpoints are Ready")
-	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionTrue, "Ready", "Device is Ready")
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionTrue, "Running", "Device runtime is Ready")
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionTrue, "Ready", "Device endpoints are Ready")
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionTrue, "Ready", "Device is Ready")
 
 	// TODO: enforce DeviceSpec.MaxRunDuration once max-session policy is finalized;
 	// currently only IdleTimeout auto-suspends idle Devices.
-	requeueAfter, suspended := r.checkIdleTimeout(ctx, scope, state.plan.IdleTimeout.ToValue().Duration, pod, state.internalToken, now)
+	requeueAfter, suspended := r.checkIdleTimeout(ctx, state.plan.IdleTimeout.ToValue().Duration, pod, state.internalToken, now)
 	if suspended {
 		logger.Info("Suspending idle Device", "name", dev.Name)
 
@@ -526,22 +548,26 @@ func (r *DeviceReconciler) stepReconcileLifecycle(
 	}
 
 	if requeueAfter > 0 {
-		scope.RequeueAfter(requeueAfter)
+		ctx.RequeueAfter(requeueAfter)
 	}
 
 	return nil
 }
 
 func (r *DeviceReconciler) reconcilePaused(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
 	pod *corev1.Pod,
 	internalToken string,
 ) error {
-	dev := scope.Object()
+	dev := ctx.Object()
 
 	if dev.Status.Phase != devicesv1alpha1.DevicePhasePaused && pod.Status.PodIP != "" {
-		err := r.lifecycle.Pause(ctx, pod.Status.PodIP, internalToken)
+		lifecycle, err := r.lifecycleForPod(ctx, pod.Status.PodIP, internalToken)
+		if err != nil {
+			return err
+		}
+
+		_, err = lifecycle.Pause(ctx, new(devicev1alpha1.PauseRequest))
 		if err != nil {
 			return fmt.Errorf("pause Device %s: %w", dev.Name, err)
 		}
@@ -549,28 +575,32 @@ func (r *DeviceReconciler) reconcilePaused(
 
 	dev.Status.SuspendedAt = nil
 	dev.Status.Phase = devicesv1alpha1.DevicePhasePaused
-	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionTrue, "Paused", "Device is paused at ~0% CPU")
-	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "Paused", "Device is paused")
-	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionTrue, "Paused", "Device is paused")
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionTrue, "Paused", "Device is paused at ~0% CPU")
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "Paused", "Device is paused")
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionTrue, "Paused", "Device is paused")
 
-	return reconcilex.Done()
+	return reconcilex.Stop()
 }
 
 func (r *DeviceReconciler) checkIdleTimeout(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
 	idleTimeout time.Duration,
 	pod *corev1.Pod,
 	internalToken string,
 	now time.Time,
 ) (time.Duration, bool) {
-	dev := scope.Object()
+	dev := ctx.Object()
 
 	if idleTimeout <= 0 || pod.Status.PodIP == "" {
 		return 0, false
 	}
 
-	statusResp, statusErr := r.lifecycle.GetStatus(ctx, pod.Status.PodIP, internalToken)
+	var statusResp *devicev1alpha1.GetStatusResponse
+
+	lifecycle, statusErr := r.lifecycleForPod(ctx, pod.Status.PodIP, internalToken)
+	if statusErr == nil {
+		statusResp, statusErr = lifecycle.GetStatus(ctx, new(devicev1alpha1.GetStatusRequest))
+	}
 	if statusErr != nil {
 		log.FromContext(ctx).Info("Could not query Device activity; will retry", "device", dev.Name, "error", statusErr.Error())
 

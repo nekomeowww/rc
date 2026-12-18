@@ -36,6 +36,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
 func TestWorkspacePVCExpansion(t *testing.T) {
@@ -72,7 +73,7 @@ func TestWorkspacePVCExpansion(t *testing.T) {
 		home := &corev1.PersistentVolumeClaim{
 			Name:      testResizeHomeClaimName,
 			Namespace: testNamespace,
-			Labels:    map[string]string{workspaceManagedByLabel: workspace.Name},
+			Labels:    map[string]string{workspaceobj.WorkspaceManagedByLabel: workspace.Name},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				Resources: corev1.VolumeResourceRequirements{
 					Requests: corev1.ResourceList{

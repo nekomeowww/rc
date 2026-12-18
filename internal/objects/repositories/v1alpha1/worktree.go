@@ -1,0 +1,307 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package repositories
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+)
+
+const (
+	worktreeBootstrapJobSuffix = "-bootstrap"
+	worktreeBootstrapJobTTL    = int32(3 * 24 * 60 * 60)
+	worktreeRepositoryLabel    = "rc.ayaka.io/worktree-repository"
+	WorktreeUIDLabel           = "repositories.rc.ayaka.io/worktree-uid"
+	WorktreePathAnnotation     = "repositories.rc.ayaka.io/worktree-path"
+	// WorktreeExpandToAnnotation on a Worktree PVC is the size the controller
+	// expands the clone to after it binds.
+	WorktreeExpandToAnnotation = "repositories.rc.ayaka.io/expand-to"
+	worktreeManagedByLabel     = "app.kubernetes.io/managed-by"
+	worktreeManagedByValue     = "rc"
+	GitCheckoutSubcommand      = "checkout"
+)
+
+// WorktreeVolumeClaim builds the clone of sourceClaimName that plan describes.
+// When the clone is larger than its source and expandable is true, the claim
+// asks for the source size and records plan.Size in worktreeExpandToAnnotation;
+// the controller expands it once it binds.
+//
+// NOTICE: a clone requested larger than its source gets a larger block device,
+// but CSI drivers that copy the source volume keep its filesystem at the
+// source size until a NodeExpandVolume call grows it, and Kubernetes makes
+// that call only after an expansion of the claim. Expanding the bound claim
+// is the documented way to get a larger filesystem. A StorageClass without
+// allowVolumeExpansion keeps the old behavior: the full size at creation,
+// whatever filesystem size the driver gives it.
+// See https://kubernetes.io/docs/concepts/storage/persistent-volumes/#expanding-persistent-volumes-claims
+func WorktreeVolumeClaim(
+	worktree *repositoriesv1alpha1.Worktree,
+	claimName, sourceClaimName string,
+	plan worktrees.Plan,
+	expandable bool,
+) *corev1.PersistentVolumeClaim {
+	size := plan.Size.DeepCopy()
+
+	var annotations map[string]string
+
+	if expandable && plan.Size.Cmp(plan.SourceSize) > 0 {
+		size = plan.SourceSize.DeepCopy()
+		annotations = map[string]string{WorktreeExpandToAnnotation: plan.Size.String()}
+	}
+
+	return &corev1.PersistentVolumeClaim{
+		Name:        claimName,
+		Namespace:   worktree.Namespace,
+		Finalizers:  []string{worktrees.VolumeProtectionFinalizer},
+		Annotations: annotations,
+		Labels: map[string]string{
+			worktreeManagedByLabel:  worktreeManagedByValue,
+			worktreeRepositoryLabel: worktree.Spec.RepositoryRef.Name,
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes:      slices.Clone(plan.AccessModes),
+			StorageClassName: &plan.StorageClassName,
+			// A Git checkout requires a mounted filesystem.
+			VolumeMode: new(corev1.PersistentVolumeFilesystem),
+			DataSource: &corev1.TypedLocalObjectReference{
+				Kind: "PersistentVolumeClaim",
+				Name: sourceClaimName,
+			},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: size},
+			},
+		},
+	}
+}
+
+// WorktreeClaimExpandTarget returns the size recorded in
+// worktreeExpandToAnnotation when it is a valid quantity.
+func WorktreeClaimExpandTarget(claim *corev1.PersistentVolumeClaim) (resource.Quantity, bool) {
+	value, ok := claim.Annotations[WorktreeExpandToAnnotation]
+	if !ok {
+		return resource.Quantity{}, false
+	}
+
+	target, err := resource.ParseQuantity(value)
+	if err != nil {
+		return resource.Quantity{}, false
+	}
+
+	return target, true
+}
+
+// WorktreeClaimExpanding reports whether claim is still growing to target, and
+// a Condition message that carries the resizer's error when there is one. The
+// expansion is done once the claim reports target, or once only the node part
+// is left: the kubelet grows the filesystem when the next Pod mounts it.
+func WorktreeClaimExpanding(claim *corev1.PersistentVolumeClaim, target resource.Quantity) (string, bool) {
+	capacity := claim.Status.Capacity[corev1.ResourceStorage]
+	if capacity.Cmp(target) >= 0 {
+		return "", false
+	}
+
+	var message strings.Builder
+
+	fmt.Fprintf(&message, "Child volume is expanding from %s to %s", capacity.String(), target.String())
+
+	for _, condition := range claim.Status.Conditions {
+		if condition.Status != corev1.ConditionTrue {
+			continue
+		}
+
+		switch condition.Type {
+		case corev1.PersistentVolumeClaimFileSystemResizePending:
+			return "", false
+		case corev1.PersistentVolumeClaimControllerResizeError, corev1.PersistentVolumeClaimNodeResizeError:
+			fmt.Fprintf(&message, ": %s: %s", condition.Type, condition.Message)
+		default:
+		}
+	}
+
+	return message.String(), true
+}
+
+// WorktreeClaimMatches validates immutable explicit storage intent. Clone source
+// validation moved to worktrees.CloneSourceName so recovery no longer
+// compares committed identity to mutable Repository or Worktree status.
+// Inherited defaults belong to the existing PVC, including legacy RWX defaults.
+func WorktreeClaimMatches(claim *corev1.PersistentVolumeClaim, override *repositoriesv1alpha1.WorktreeStorageSpec) bool {
+	if claim.Spec.VolumeMode != nil && *claim.Spec.VolumeMode != corev1.PersistentVolumeFilesystem {
+		return false
+	}
+
+	if override == nil {
+		return true
+	}
+
+	if override.StorageClassName != "" && (claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName != override.StorageClassName) {
+		return false
+	}
+
+	if len(override.AccessModes) > 0 && !slices.Equal(claim.Spec.AccessModes, override.AccessModes) {
+		return false
+	}
+
+	currentSize := claim.Spec.Resources.Requests[corev1.ResourceStorage]
+	if target, ok := WorktreeClaimExpandTarget(claim); ok && target.Cmp(currentSize) > 0 {
+		currentSize = target
+	}
+
+	return override.Size == nil || currentSize.Cmp(*override.Size) >= 0
+}
+
+func PodUsesPersistentVolumeClaim(pod *corev1.Pod, claimName string) bool {
+	for _, volume := range pod.Spec.Volumes {
+		if volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == claimName {
+			return true
+		}
+	}
+
+	return false
+}
+
+func WorktreePath(worktree *repositoriesv1alpha1.Worktree) string {
+	if worktree.Status.WorktreePath != "" {
+		return worktree.Status.WorktreePath
+	}
+
+	return WorkerMountPath
+}
+
+func WorktreeBootstrapJobName(worktree *repositoriesv1alpha1.Worktree) string {
+	name := worktree.Name + worktreeBootstrapJobSuffix
+	if len(name) <= 63 {
+		return name
+	}
+
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(worktree.Name)))[:10]
+
+	return worktree.Name[:63-len(worktreeBootstrapJobSuffix)-len(digest)-1] + "-" + digest + worktreeBootstrapJobSuffix
+}
+
+func BuildWorktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimName, runnerImage string) *batchv1.Job {
+	gitArgs := worktreeCheckoutArgs(worktree)
+	volumeRootMountPath := worktrees.VolumeRootMountPath(worktree.Name)
+	noCheckout := strconv.FormatBool(worktree.Spec.NoCheckout)
+
+	backoffLimit := int32(0)
+	ttlSecondsAfterFinished := worktreeBootstrapJobTTL
+	allowPrivilegeEscalation := false
+
+	return &batchv1.Job{
+		Name:      WorktreeBootstrapJobName(worktree),
+		Namespace: worktree.Namespace,
+		Annotations: map[string]string{
+			WorktreePathAnnotation: WorkerMountPath,
+		},
+		Labels: map[string]string{
+			worktreeManagedByLabel:  worktreeManagedByValue,
+			worktreeRepositoryLabel: worktree.Spec.RepositoryRef.Name,
+			WorktreeUIDLabel:        string(worktree.UID),
+		},
+		Spec: batchv1.JobSpec{
+			BackoffLimit:            &backoffLimit,
+			TTLSecondsAfterFinished: &ttlSecondsAfterFinished,
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{WorktreeUIDLabel: string(worktree.UID)}},
+				Spec: corev1.PodSpec{
+					RestartPolicy:   corev1.RestartPolicyNever,
+					SecurityContext: rcplatform.AgentPodSecurityContext(),
+					Containers: []corev1.Container{{
+						Name:       "bootstrap",
+						Image:      runnerImage,
+						Command:    []string{"sh"},
+						Args:       append([]string{"-ceu", WorktreeBootstrapScript, "worktree-bootstrap", noCheckout}, gitArgs...),
+						WorkingDir: volumeRootMountPath,
+						Env:        []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}},
+						SecurityContext: &corev1.SecurityContext{
+							AllowPrivilegeEscalation: &allowPrivilegeEscalation,
+							Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{allCapabilitiesDrop}},
+						},
+						VolumeMounts: []corev1.VolumeMount{{Name: WorkerVolumeName, MountPath: volumeRootMountPath}},
+					}},
+					Volumes: []corev1.Volume{{
+						Name: WorkerVolumeName,
+						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+							ClaimName: claimName,
+						},
+					}},
+				},
+			},
+		},
+	}
+}
+
+func worktreeCheckoutArgs(worktree *repositoriesv1alpha1.Worktree) []string {
+	gitArgs := []string{GitCheckoutSubcommand}
+	if worktree.Spec.Branch != "" {
+		gitArgs = append(gitArgs, "-b", worktree.Spec.Branch)
+	}
+
+	if worktree.Spec.ResetBranch != "" {
+		gitArgs = append(gitArgs, "-B", worktree.Spec.ResetBranch)
+	}
+
+	if worktree.Spec.Detach {
+		gitArgs = append(gitArgs, "--detach")
+	}
+
+	if worktree.Spec.Orphan {
+		gitArgs = append(gitArgs, "--orphan", worktree.Name)
+	}
+
+	if worktree.Spec.Branch == "" && worktree.Spec.ResetBranch == "" && !worktree.Spec.Detach && !worktree.Spec.Orphan && worktree.Spec.Ref == "" {
+		gitArgs = append(gitArgs, "-b", worktree.Name)
+	}
+
+	if worktree.Spec.Ref != "" {
+		gitArgs = append(gitArgs, worktree.Spec.Ref)
+	}
+
+	return gitArgs
+}
+
+const WorktreeBootstrapScript = `
+git config --global --add safe.directory "$PWD"
+no_checkout="$1"
+shift
+git -C "$PWD" -c checkout.workers=8 -c checkout.thresholdForParallelism=100 "$@"
+if [ "$no_checkout" = "true" ]; then
+  git -C "$PWD" read-tree --empty
+  git -C "$PWD" clean -ffdx
+fi
+git -C "$PWD" rev-parse --verify HEAD || git -C "$PWD" symbolic-ref --quiet HEAD
+`
+
+// CloneHolder identifies a Worktree's clone reservation on its Repository.
+func CloneHolder(worktree *repositoriesv1alpha1.Worktree) holdset.Holder {
+	return repositoryaccess.Holder(repositoryaccess.KindWorktree, worktree, repositoryaccess.Clone)
+}

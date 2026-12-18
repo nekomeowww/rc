@@ -13,6 +13,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
@@ -76,7 +77,7 @@ func claimInUse(ctx context.Context, reader client.Reader, namespace, claimName 
 
 	for index := range pods.Items {
 		pod := &pods.Items[index]
-		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && podUsesPersistentVolumeClaim(pod, claimName) {
+		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && repoobj.PodUsesPersistentVolumeClaim(pod, claimName) {
 			return true, nil
 		}
 	}

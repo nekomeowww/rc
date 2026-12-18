@@ -14,29 +14,11 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
-
-// reasonWorktreeInUse reports that another writer holds a Worktree this
-// Workspace mounts writable. rcctl mount returns before admission, so this
-// condition is where a writer conflict surfaces.
-const reasonWorktreeInUse = "WorktreeInUse"
-
-// worktreeModes returns the holder mode each mounted Worktree needs.
-func worktreeModes(resolved *resolvedWorkspace) map[string]holdset.Mode {
-	modes := make(map[string]holdset.Mode, len(resolved.worktreeMounts))
-	for _, worktree := range resolved.worktreeMounts {
-		modes[worktree.Name] = worktrees.Read
-	}
-
-	for _, claim := range resolved.writeClaims {
-		modes[claim.worktree] = worktrees.Write
-	}
-
-	return modes
-}
 
 func (r *WorkspaceReconciler) worktreeAccess() worktrees.MountAccess {
 	return worktrees.MountAccess{Client: r.Client, Reader: r.APIReader}
@@ -85,7 +67,7 @@ func (r *WorkspaceReconciler) legacyWriterConflict(ctx context.Context, workspac
 		return "", "", err
 	}
 
-	return reasonWorktreeInUse, fmt.Sprintf("Worktree %s is held by legacy writer %q (Lease %s)", worktree.Name, legacy.Name, legacy.Lease.Name), nil
+	return workspaceobj.ReasonWorktreeInUse, fmt.Sprintf("Worktree %s is held by legacy writer %q (Lease %s)", worktree.Name, legacy.Name, legacy.Lease.Name), nil
 }
 
 // refusal explains why admission refused a holder.
@@ -99,17 +81,17 @@ func refusal(worktree *repositoriesv1alpha1.Worktree, result holdset.Result) (st
 		holders = append(holders, holder.Kind+"/"+holder.Name)
 	}
 
-	return reasonWorktreeInUse, fmt.Sprintf("Worktree %s is held for writing by %s; the writable mount starts after it is released", worktree.Name, strings.Join(holders, ", "))
+	return workspaceobj.ReasonWorktreeInUse, fmt.Sprintf("Worktree %s is held for writing by %s; the writable mount starts after it is released", worktree.Name, strings.Join(holders, ", "))
 }
 
 // verifyWriteClaims confirms that this Workspace still holds every Worktree
 // the running Pod writes, admitting writable mounts not yet in use. lost means
 // a Worktree the runtime or a helper already uses is held by someone else;
 // otherwise a refusal is a conflict to report while the runtime keeps running.
-func (r *WorkspaceReconciler) verifyWriteClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, pod *corev1.Pod, claims []workspaceWriteClaim) (bool, string, string, error) {
+func (r *WorkspaceReconciler) verifyWriteClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, pod *corev1.Pod, claims []workspaceobj.WorkspaceWriteClaim) (bool, string, string, error) {
 	names := make([]string, 0, len(claims))
 	for _, claim := range claims {
-		names = append(names, claim.worktree)
+		names = append(names, claim.Worktree)
 	}
 
 	slices.Sort(names)
@@ -180,8 +162,8 @@ func (r *WorkspaceReconciler) workspaceUsesClaim(ctx context.Context, workspace 
 
 // workspacePodWriteClaims returns the Worktrees a running Pod was admitted to
 // write. Pods created before the hold set list legacy write Lease names.
-func (r *WorkspaceReconciler) workspacePodWriteClaims(ctx context.Context, pod *corev1.Pod) ([]workspaceWriteClaim, error) {
-	if encoded := pod.Annotations[workspaceWriteWorktreesAnnotation]; encoded != "" {
+func (r *WorkspaceReconciler) workspacePodWriteClaims(ctx context.Context, pod *corev1.Pod) ([]workspaceobj.WorkspaceWriteClaim, error) {
+	if encoded := pod.Annotations[workspaceobj.WorkspaceWriteWorktreesAnnotation]; encoded != "" {
 		names := make([]string, 0)
 
 		err := json.Unmarshal([]byte(encoded), &names)
@@ -189,9 +171,9 @@ func (r *WorkspaceReconciler) workspacePodWriteClaims(ctx context.Context, pod *
 			return nil, fmt.Errorf("decode Workspace runtime Pod write Worktrees: %w", err)
 		}
 
-		claims := make([]workspaceWriteClaim, 0, len(names))
+		claims := make([]workspaceobj.WorkspaceWriteClaim, 0, len(names))
 		for _, name := range names {
-			claims = append(claims, workspaceWriteClaim{worktree: name})
+			claims = append(claims, workspaceobj.WorkspaceWriteClaim{Worktree: name})
 		}
 
 		return claims, nil
@@ -216,11 +198,11 @@ func (r *WorkspaceReconciler) workspacePodWriteClaims(ctx context.Context, pod *
 		return nil, fmt.Errorf("list: %w", err)
 	}
 
-	claims := make([]workspaceWriteClaim, 0, len(leaseNames))
+	claims := make([]workspaceobj.WorkspaceWriteClaim, 0, len(leaseNames))
 
 	for index := range list.Items {
 		if slices.Contains(leaseNames, worktrees.LegacyWriteLeaseName(&list.Items[index])) {
-			claims = append(claims, workspaceWriteClaim{worktree: list.Items[index].Name})
+			claims = append(claims, workspaceobj.WorkspaceWriteClaim{Worktree: list.Items[index].Name})
 		}
 	}
 

@@ -30,41 +30,33 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 const minDataPlaneAccessTokenSize = 32
 
-func dataPlaneTokenSecretName(workspaceName string) string {
-	return workspaceName + "-data-plane-token"
+type dataPlane struct {
+	pod    *rcplatform.WorkspaceDataPlanePodConfig
+	status *workspacesv1alpha1.WorkspaceDataPlaneStatus
 }
 
 // reconcileDataPlane prepares the access token Secret and SPIFFE/SPIRE Pod
 // wiring for a Workspace with spec.dataPlane.enabled == true.
-func (r *WorkspaceReconciler) reconcileDataPlane(
-	ctx context.Context,
-	workspace *workspacesv1alpha1.Workspace,
-	cfg reconciledManagerConfig,
-) (
-	*rcplatform.WorkspaceDataPlanePodConfig,
-	*workspacesv1alpha1.WorkspaceDataPlaneStatus,
-	string,
-	string,
-	error,
-) {
+func (r *WorkspaceReconciler) reconcileDataPlane(ctx context.Context, workspace *workspacesv1alpha1.Workspace, cfg workspaceobj.ReconciledManagerConfig) (dataPlane, error) {
 	if workspace.Spec.DataPlane == nil || !workspace.Spec.DataPlane.Enabled {
-		return nil, nil, "", "", nil
+		return dataPlane{}, nil
 	}
 
 	gatewayID := strings.TrimSpace(cfg.Effective.DataPlane.GatewaySPIFFEID)
 	if gatewayID == "" {
-		return nil, nil, "", "", errors.New("data plane gateway SPIFFE ID is not configured (set --data-plane-gateway-spiffe-id)")
+		return dataPlane{}, errors.New("data plane gateway SPIFFE ID is not configured (set --data-plane-gateway-spiffe-id)")
 	}
 
-	tokenSecretName, reason, message, err := r.ensureDataPlaneAccessToken(ctx, workspace)
-	if err != nil || reason != "" {
-		return nil, nil, reason, message, err
+	tokenSecretName, err := r.ensureDataPlaneAccessToken(ctx, workspace)
+	if err != nil {
+		return dataPlane{}, err
 	}
 
 	socketDir := strings.TrimSpace(cfg.Effective.DataPlane.SPIFFESocketDir)
@@ -83,21 +75,22 @@ func (r *WorkspaceReconciler) reconcileDataPlane(
 		AccessTokenSecretName: tokenSecretName,
 	}
 
-	return podConfig, status, "", "", nil
+	return dataPlane{pod: podConfig, status: status}, nil
 }
 
-func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (string, string, string, error) {
+func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (string, error) {
 	if ref := workspace.Spec.DataPlane.AccessTokenSecretRef; ref != nil {
 		secret := &corev1.Secret{}
 
 		err := r.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: ref.Name}, secret)
 		if err != nil {
 			if apierrors.IsNotFound(err) {
-				return "", workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
-					fmt.Sprintf("Data Plane access token Secret %s not found", ref.Name), nil
+				return "", workspaceobj.RetryableRejection(workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
+					fmt.Sprintf("Data Plane access token Secret %s not found", ref.Name),
+				)
 			}
 
-			return "", "", "", fmt.Errorf("get: %w", err)
+			return "", fmt.Errorf("get: %w", err)
 		}
 
 		key := ref.Key
@@ -107,19 +100,21 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 
 		token, exists := secret.Data[key]
 		if !exists {
-			return "", workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
-				fmt.Sprintf("Data Plane access token Secret %s is missing key %q", ref.Name, key), nil
+			return "", workspaceobj.RetryableRejection(workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
+				fmt.Sprintf("Data Plane access token Secret %s is missing key %q", ref.Name, key),
+			)
 		}
 
 		if len(token) < minDataPlaneAccessTokenSize {
-			return "", workspacesv1alpha1.WorkspaceReasonInvalidAccessToken,
-				fmt.Sprintf("Data Plane access token in Secret %s/%s must be at least %d bytes", ref.Name, key, minDataPlaneAccessTokenSize), nil
+			return "", workspaceobj.RetryableRejection(workspacesv1alpha1.WorkspaceReasonInvalidAccessToken,
+				fmt.Sprintf("Data Plane access token in Secret %s/%s must be at least %d bytes", ref.Name, key, minDataPlaneAccessTokenSize),
+			)
 		}
 
-		return ref.Name, "", "", nil
+		return ref.Name, nil
 	}
 
-	secretName := dataPlaneTokenSecretName(workspace.Name)
+	secretName := workspaceobj.DataPlaneTokenSecretName(workspace.Name)
 	existing := &corev1.Secret{}
 
 	getErr := r.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: secretName}, existing)
@@ -127,12 +122,12 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 	notFound := false
 	if getErr != nil {
 		if !apierrors.IsNotFound(getErr) {
-			return "", "", "", fmt.Errorf("get: %w", getErr)
+			return "", fmt.Errorf("get: %w", getErr)
 		}
 
 		notFound = true
 	} else if len(existing.Data[gateway.DefaultAccessTokenSecretKey]) >= minDataPlaneAccessTokenSize {
-		return secretName, "", "", nil
+		return secretName, nil
 	}
 
 	rawToken := xo.RandomHashString(minDataPlaneAccessTokenSize)
@@ -148,27 +143,27 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 
 	err := controllerutil.SetControllerReference(workspace, secret, r.Scheme)
 	if err != nil {
-		return "", "", "", fmt.Errorf("set controller reference: %w", err)
+		return "", fmt.Errorf("set controller reference: %w", err)
 	}
 
 	if notFound {
 		createErr := r.Create(ctx, secret)
 		if createErr != nil && !apierrors.IsAlreadyExists(createErr) {
-			return "", "", "", fmt.Errorf("create: %w", createErr)
+			return "", fmt.Errorf("create: %w", createErr)
 		}
 	} else {
 		existing.Data = secret.Data
 
 		err := controllerutil.SetControllerReference(workspace, existing, r.Scheme)
 		if err != nil {
-			return "", "", "", fmt.Errorf("set controller reference: %w", err)
+			return "", fmt.Errorf("set controller reference: %w", err)
 		}
 
 		updateErr := r.Update(ctx, existing)
 		if updateErr != nil {
-			return "", "", "", fmt.Errorf("update: %w", updateErr)
+			return "", fmt.Errorf("update: %w", updateErr)
 		}
 	}
 
-	return secretName, "", "", nil
+	return secretName, nil
 }

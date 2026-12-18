@@ -4,12 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
-	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
-	"github.com/nekomeowww/rc/pkg/k8s/conditions"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -18,6 +13,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const repositoryOperationFinalizer = "repositories.rc.ayaka.io/parent-access"
@@ -48,12 +49,12 @@ func releaseRepositoryOperation(ctx context.Context, cur client.Client, reader c
 				return false, nil
 			}
 
-			if !jobFinished(job) {
+			if !repoobj.JobFinished(job) {
 				return false, nil
 			}
 
 			if job.Spec.TTLSecondsAfterFinished == nil {
-				job.Spec.TTLSecondsAfterFinished = new(execJobTTLSeconds)
+				job.Spec.TTLSecondsAfterFinished = new(repoobj.ExecJobTTLSeconds)
 
 				err := cur.Update(ctx, job)
 				if err != nil {
@@ -162,22 +163,11 @@ func setRepositorySubmodulesReady(ctx context.Context, cur client.Client, reposi
 			case len(failures) == 0:
 				conditions.Set(&current.Status.Conditions, current.Generation, repositoriesv1alpha1.RepositoryConditionSubmodulesReady, metav1.ConditionTrue, "SubmodulesUpdated", "Every submodule is at its recorded commit")
 			default:
-				conditions.Set(&current.Status.Conditions, current.Generation, repositoriesv1alpha1.RepositoryConditionSubmodulesReady, metav1.ConditionFalse, "SubmoduleUpdateFailed", submoduleFailureMessage(failures))
+				conditions.Set(&current.Status.Conditions, current.Generation, repositoriesv1alpha1.RepositoryConditionSubmodulesReady, metav1.ConditionFalse, "SubmoduleUpdateFailed", repoobj.SubmoduleFailureMessage(failures))
 			}
 
 			return !slices.Equal(current.Status.Conditions, before), nil
 		},
 		reconcilex.WithOptimisticLock(),
 	)
-}
-
-func submoduleFailureMessage(failures []string) string {
-	return fmt.Sprintf("%d submodule(s) could not be updated (the recorded commit may no longer exist upstream): %s",
-		len(failures), strings.Join(failures, ", "))
-}
-
-// submoduleCheckoutFailedMessage explains a checkout that failurePolicy Fail
-// stopped, and how to keep the parent usable instead.
-func submoduleCheckoutFailedMessage(failures []string) string {
-	return submoduleFailureMessage(failures) + "; set spec.submodules.failurePolicy to Continue to keep the parent checkout usable"
 }

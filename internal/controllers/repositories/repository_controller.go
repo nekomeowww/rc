@@ -21,7 +21,6 @@ import (
 	stderrors "errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -40,18 +39,11 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
-	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
-)
-
-const (
-	repositoryBootstrapJobSuffix = "-bootstrap-"
-	repositoryManagedByLabel     = "app.kubernetes.io/managed-by"
-	repositoryManagedByValue     = "rc"
-	repositoryNameLabel          = "rc.ayaka.io/repository"
 )
 
 // RepositoryReconciler reconciles a Repository object.
@@ -81,7 +73,7 @@ type RepositoryReconciler struct {
 //
 // The Repository's access mirror is published after every pass.
 func (r *RepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	result, err := r.reconcileRepository(ctx, req)
+	result, err := reconcilex.ResultFromError(r.reconcileRepository(ctx, req))
 	if err != nil {
 		return result, err
 	}
@@ -107,14 +99,14 @@ func (r *RepositoryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 //nolint:gocyclo // reconcileRepository is an existing explicit resource lifecycle state machine.
-func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl.Request) error {
 	log := logf.FromContext(ctx)
 
 	repository := new(repositoriesv1alpha1.Repository)
 
 	err := r.Get(ctx, req.NamespacedName, repository)
 	if err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		return client.IgnoreNotFound(err)
 	}
 
 	if !repository.DeletionTimestamp.IsZero() {
@@ -123,7 +115,7 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 	// A reservation whose owner was force-deleted would block writers forever.
 	err = r.sweepRepositoryHolders(ctx, repository)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	gate := repositoryaccess.Gate{Client: r.Client, Reader: r.APIReader}
@@ -132,27 +124,27 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 
 	busy, err := gate.Busy(ctx, repository, holder.Key())
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	} else if busy {
-		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		return reconcilex.RequeueAfter(2 * time.Second)
 	}
 	// Sync owns readiness until its result is persisted. An old completed bootstrap
 	// must not turn a failed or running sync back into StorageReady=True.
 	if condition := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady); condition != nil &&
 		condition.ObservedGeneration == repository.Generation && (condition.Reason == "SyncRunning" || condition.Reason == repositorySyncFailed) {
-		return ctrl.Result{}, nil
+		return nil
 	}
 
 	jobs := new(batchv1.JobList)
 
 	err = r.APIReader.List(ctx, jobs, client.InNamespace(repository.Namespace))
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("list: %w", err)
+		return fmt.Errorf("list: %w", err)
 	}
 
 	for _, previous := range jobs.Items {
-		if metav1.IsControlledBy(&previous, repository) && previous.Name != repositoryBootstrapJobName(repository) && !jobFinished(&previous) {
-			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		if metav1.IsControlledBy(&previous, repository) && previous.Name != repoobj.RepositoryBootstrapJobName(repository) && !repoobj.JobFinished(&previous) {
+			return reconcilex.RequeueAfter(2 * time.Second)
 		}
 	}
 
@@ -161,43 +153,48 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 	// volume still terminating; once it is gone, this pass creates a new one.
 	if volumeclaim.IsTerminating(err) {
 		message := fmt.Sprintf("Waiting for the terminating PersistentVolumeClaim %s to be deleted", claimName)
-		return ctrl.Result{RequeueAfter: 2 * time.Second}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "VolumeClaimTerminating", message, repository.Status.VolumeClaimName, nil)
+		statusErr := setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "VolumeClaimTerminating", message, repository.Status.VolumeClaimName, nil)
+		if statusErr != nil {
+			return statusErr
+		}
+
+		return reconcilex.RequeueAfter(2 * time.Second)
 	}
 
 	if volumeclaim.IsConflict(err) {
-		return ctrl.Result{}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "VolumeClaimConflict", err.Error(), repository.Status.VolumeClaimName, nil)
+		return setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "VolumeClaimConflict", err.Error(), repository.Status.VolumeClaimName, nil)
 	}
 
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("get parent PersistentVolumeClaim: %w", err)
+		return fmt.Errorf("get parent PersistentVolumeClaim: %w", err)
 	}
 
 	if claim == nil {
-		claim = parentVolumeClaim(repository, claimName)
+		claim = repoobj.ParentVolumeClaim(repository, claimName)
 
 		err := controllerutil.SetControllerReference(repository, claim, r.Scheme)
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("set Repository owner on PersistentVolumeClaim: %w", err)
+			return fmt.Errorf("set Repository owner on PersistentVolumeClaim: %w", err)
 		}
 
 		err = r.Create(ctx, claim)
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("create parent PersistentVolumeClaim: %w", err)
+			return fmt.Errorf("create parent PersistentVolumeClaim: %w", err)
 		}
 
 		log.Info("Created parent PersistentVolumeClaim", "name", claim.Name)
 
-		return ctrl.Result{}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "Provisioning", "Parent volume is provisioning", claim.Name, nil)
+		return setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "Provisioning", "Parent volume is provisioning", claim.Name, nil)
 	}
 
 	// Persist recovery before admission: the Repository gate compares the
 	// entire captured status with the API before allowing a checkout.
 	if repository.Status.VolumeClaimName != claim.Name {
-		return ctrl.Result{}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "Provisioning", "Recovered existing parent volume", claim.Name, nil)
+		return setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "Provisioning", "Recovered existing parent volume", claim.Name, nil)
 	}
 
 	if claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName != repository.Spec.Storage.StorageClassName {
-		return ctrl.Result{}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "StorageClassChangeUnsupported", "Changing storageClassName on an existing Repository is not supported", claim.Name, nil)
+		return setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "StorageClassChangeUnsupported", "Changing storageClassName on an existing Repository is not supported", claim.Name, nil)
 	}
 
 	currentSize := claim.Spec.Resources.Requests[corev1.ResourceStorage]
@@ -205,16 +202,16 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 
 	switch desiredSize.Cmp(currentSize) {
 	case -1:
-		return ctrl.Result{}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "VolumeShrinkUnsupported", "Shrinking a Repository volume is not supported", claim.Name, nil)
+		return setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "VolumeShrinkUnsupported", "Shrinking a Repository volume is not supported", claim.Name, nil)
 	case 1:
 		claim.Spec.Resources.Requests[corev1.ResourceStorage] = desiredSize
 
 		err := r.Update(ctx, claim)
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("expand parent PersistentVolumeClaim: %w", err)
+			return fmt.Errorf("expand parent PersistentVolumeClaim: %w", err)
 		}
 
-		return ctrl.Result{}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "Expanding", "Parent volume is expanding", claim.Name, nil)
+		return setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "Expanding", "Parent volume is expanding", claim.Name, nil)
 	}
 
 	if ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady); ready != nil && //nolint:nestif // legacy multi-step branch
@@ -222,147 +219,144 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 		claim.Status.Phase == corev1.ClaimBound {
 		err := gate.Release(ctx, repository, holder.Key())
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
 		if repository.Status.LastUpdatedAt != nil {
-			return ctrl.Result{}, nil
+			return nil
 		}
 		// Re-read a completed Job so an upgraded controller can backfill the
 		// timestamp and a future sync Job can advance it without duplicate work.
 		completedJob := new(batchv1.Job)
-		jobKey := types.NamespacedName{Name: repositoryBootstrapJobName(repository), Namespace: repository.Namespace}
+		jobKey := types.NamespacedName{Name: repoobj.RepositoryBootstrapJobName(repository), Namespace: repository.Namespace}
 
 		err = r.Get(ctx, jobKey, completedJob)
 		if err == nil {
 			if completionTime := completedJob.Status.CompletionTime; completionTime != nil {
-				if condition := jobCondition(completedJob, batchv1.JobComplete); condition != nil && condition.Status == corev1.ConditionTrue {
+				if condition := repoobj.JobCondition(completedJob, batchv1.JobComplete); condition != nil && condition.Status == corev1.ConditionTrue {
 					admission, err := gate.Acquire(ctx, repository, holder, true)
 					if err != nil {
-						return ctrl.Result{}, err
+						return err
 					}
 
 					if admission != repositoryaccess.Admitted {
-						return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+						return reconcilex.RequeueAfter(2 * time.Second)
 					}
 
 					err = setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionTrue, "RepositoryReady", "Repository Git content is ready", claim.Name, completionTime)
 					if err != nil {
-						return ctrl.Result{}, err
+						return err
 					}
 
-					return ctrl.Result{}, gate.Release(ctx, repository, holder.Key())
+					return gate.Release(ctx, repository, holder.Key())
 				}
 			}
 		} else if !errors.IsNotFound(err) {
-			return ctrl.Result{}, fmt.Errorf("get completed Repository bootstrap Job: %w", err)
+			return fmt.Errorf("get completed Repository bootstrap Job: %w", err)
 		}
 
-		return ctrl.Result{}, nil
+		return nil
 	}
 
 	job := new(batchv1.Job)
-	jobKey := types.NamespacedName{Name: repositoryBootstrapJobName(repository), Namespace: repository.Namespace}
+	jobKey := types.NamespacedName{Name: repoobj.RepositoryBootstrapJobName(repository), Namespace: repository.Namespace}
 
 	err = r.Get(ctx, jobKey, job)
 	if errors.IsNotFound(err) {
 		admission, err := gate.Acquire(ctx, repository, holder, false)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
 		if admission != repositoryaccess.Admitted {
-			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+			return reconcilex.RequeueAfter(2 * time.Second)
 		}
 
 		credential, credentialErr := repositoryCredential(ctx, r.Client, repository)
 		if credentialErr != nil {
 			if errors.IsNotFound(credentialErr) {
-				return ctrl.Result{}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "CredentialNotFound", "Referenced Credential does not exist", claim.Name, nil)
+				return setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "CredentialNotFound", "Referenced Credential does not exist", claim.Name, nil)
 			}
 
-			return ctrl.Result{}, credentialErr
+			return credentialErr
 		}
 
-		job = repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), r.RunnerImage, credential)
+		job = repoobj.BuildCheckoutJob(repository, repoobj.RepositoryBootstrapJobName(repository), r.RunnerImage, credential)
 
 		err = controllerutil.SetControllerReference(repository, job, r.Scheme)
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("set Repository owner on bootstrap Job: %w", err)
+			return fmt.Errorf("set Repository owner on bootstrap Job: %w", err)
 		}
 
 		err = r.Create(ctx, job)
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("create Repository bootstrap Job: %w", err)
+			return fmt.Errorf("create Repository bootstrap Job: %w", err)
 		}
 
-		return ctrl.Result{}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "Initializing", "Repository bootstrap Job is running", claim.Name, nil)
+		return setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "Initializing", "Repository bootstrap Job is running", claim.Name, nil)
 	}
 
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("get Repository bootstrap Job: %w", err)
+		return fmt.Errorf("get Repository bootstrap Job: %w", err)
 	}
 
 	if !metav1.IsControlledBy(job, repository) {
-		return ctrl.Result{}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "BootstrapJobConflict", "A bootstrap Job with the expected name is not owned by this Repository", claim.Name, nil)
+		return setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "BootstrapJobConflict", "A bootstrap Job with the expected name is not owned by this Repository", claim.Name, nil)
 	}
 
-	if jobFinished(job) {
+	if repoobj.JobFinished(job) {
 		admission, err := gate.Acquire(ctx, repository, holder, false)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
 		if admission != repositoryaccess.Admitted {
-			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+			return reconcilex.RequeueAfter(2 * time.Second)
 		}
 	}
 
-	if condition := jobCondition(job, batchv1.JobFailed); condition != nil && condition.Status == corev1.ConditionTrue {
+	if condition := repoobj.JobCondition(job, batchv1.JobFailed); condition != nil && condition.Status == corev1.ConditionTrue {
 		result, found, err := readCheckoutResult(ctx, r.APIReader, job)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
-		message := checkoutFailureMessage(job, result, condition.Message)
-		if message == "" {
-			message = "Repository bootstrap Job failed"
-		}
+		message := repoobj.CheckoutFailureMessage(job, result)
 
 		err = setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "BootstrapFailed", message, claim.Name, nil)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
 		if found {
-			err := setRepositorySubmodulesReady(ctx, r.Client, repository, result.submoduleFailures)
+			err := setRepositorySubmodulesReady(ctx, r.Client, repository, result.SubmoduleFailures)
 			if err != nil {
-				return ctrl.Result{}, err
+				return err
 			}
 		}
 
-		return ctrl.Result{}, gate.Release(ctx, repository, holder.Key())
+		return gate.Release(ctx, repository, holder.Key())
 	}
 
-	if condition := jobCondition(job, batchv1.JobComplete); condition != nil && condition.Status == corev1.ConditionTrue {
+	if condition := repoobj.JobCondition(job, batchv1.JobComplete); condition != nil && condition.Status == corev1.ConditionTrue {
 		result, found, err := readCheckoutResult(ctx, r.APIReader, job)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
 		err = setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionTrue, "RepositoryReady", "Repository Git content is ready", claim.Name, job.Status.CompletionTime)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
 		if found {
-			err := setRepositorySubmodulesReady(ctx, r.Client, repository, result.submoduleFailures)
+			err := setRepositorySubmodulesReady(ctx, r.Client, repository, result.SubmoduleFailures)
 			if err != nil {
-				return ctrl.Result{}, err
+				return err
 			}
 		}
 
-		return ctrl.Result{}, gate.Release(ctx, repository, holder.Key())
+		return gate.Release(ctx, repository, holder.Key())
 	}
 
 	message := "Repository bootstrap Job is running"
@@ -370,38 +364,38 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 	if job.Status.Failed > 0 {
 		result, _, err := readCheckoutResult(ctx, r.APIReader, job)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
 		message = fmt.Sprintf("Repository bootstrap Job is retrying after %d failed attempt(s)", job.Status.Failed)
-		if result.output != "" {
-			message += ": " + result.output
+		if result.Diagnostic != "" {
+			message += ": " + result.Diagnostic
 		}
 	}
 
-	return ctrl.Result{}, setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "Initializing", message, claim.Name, nil)
+	return setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "Initializing", message, claim.Name, nil)
 }
 
 // reconcileDeletionBlocked publishes why a deleting Repository is still
 // present. rc holds no Repository finalizer: only Kubernetes garbage collection
 // (foreground deletion) or foreign finalizers keep it. rc reports the waits it
 // can observe: live Pods using the parent volume, then the owned parent PVC.
-func (r *RepositoryReconciler) reconcileDeletionBlocked(ctx context.Context, repository *repositoriesv1alpha1.Repository) (ctrl.Result, error) {
+func (r *RepositoryReconciler) reconcileDeletionBlocked(ctx context.Context, repository *repositoriesv1alpha1.Repository) error {
 	wait, err := r.repositoryDeletionWait(ctx, repository)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	err = r.setDeletionBlocked(ctx, repository, wait)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	if wait == nil {
-		return ctrl.Result{}, nil
+		return nil
 	}
 
-	return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+	return reconcilex.RequeueAfter(2 * time.Second)
 }
 
 func (r *RepositoryReconciler) repositoryDeletionWait(ctx context.Context, repository *repositoriesv1alpha1.Repository) (*cleanupWait, error) {
@@ -464,46 +458,4 @@ func (r *RepositoryReconciler) setDeletionBlocked(ctx context.Context, repositor
 		},
 		reconcilex.WithOptimisticLock(),
 	)
-}
-
-func parentVolumeClaim(repository *repositoriesv1alpha1.Repository, claimName string) *corev1.PersistentVolumeClaim {
-	filesystem := corev1.PersistentVolumeFilesystem
-
-	return &corev1.PersistentVolumeClaim{
-		Name:      claimName,
-		Namespace: repository.Namespace,
-		Labels: map[string]string{
-			repositoryManagedByLabel: repositoryManagedByValue,
-			repositoryNameLabel:      repository.Name,
-		},
-		Spec: corev1.PersistentVolumeClaimSpec{
-			// TODO(repository-storage-options): Configurable access modes and
-			// volume mode are deferred until a non-filesystem or multi-writer
-			// Repository consumer is owner-approved.
-			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-			StorageClassName: &repository.Spec.Storage.StorageClassName,
-			VolumeMode:       &filesystem,
-			Resources: corev1.VolumeResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceStorage: repository.Spec.Storage.Size},
-			},
-		},
-	}
-}
-
-func repositoryBootstrapJobName(repository *repositoriesv1alpha1.Repository) string {
-	return k8sutils.FormatDNS1123LabelWithHash(
-		repository.Name,
-		repositoryBootstrapJobSuffix+strconv.FormatInt(repository.Generation, 10),
-	)
-}
-
-func jobCondition(job *batchv1.Job, conditionType batchv1.JobConditionType) *batchv1.JobCondition {
-	for index := range job.Status.Conditions {
-		condition := &job.Status.Conditions[index]
-		if condition.Type == conditionType {
-			return condition
-		}
-	}
-
-	return nil
 }

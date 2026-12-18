@@ -19,7 +19,6 @@ package workspaces
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -32,141 +31,10 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
-	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
-
-func workspaceWarmPoolName(workspace *workspacesv1alpha1.Workspace, defaultWarmPool string) string {
-	if workspace.Spec.WarmPoolRef != nil && workspace.Spec.WarmPoolRef.Name != "" {
-		return workspace.Spec.WarmPoolRef.Name
-	}
-
-	return defaultWarmPool
-}
-
-// workspaceEligibleForWarmPool reports whether workspace uses only fields
-// compatible with pre-warmed Pods; Workspaces needing custom init, DataPlane,
-// Environments, Credentials, Services, persistent Docker volumes, or custom
-// scheduling fall back to cold start.
-func workspaceEligibleForWarmPool(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace, poolName string) bool {
-	if poolName == "" {
-		return false
-	}
-
-	if workspace.Status.RuntimePodName != "" || workspace.Status.HomeVolumeClaimName != "" {
-		return false
-	}
-
-	if planDesiredState(workspace.Spec) != workspacesv1alpha1.WorkspaceDesiredStateRunning {
-		return false
-	}
-
-	if resolved.runtime.OS() != corev1.Linux {
-		return false
-	}
-
-	if workspace.Spec.DataPlane != nil && workspace.Spec.DataPlane.Enabled {
-		return false
-	}
-
-	if workspace.Spec.Docker != nil && workspace.Spec.Docker.Volume != nil {
-		return false
-	}
-
-	if len(workspace.Spec.Environments) > 0 || len(workspace.Spec.Services) > 0 ||
-		len(workspace.Spec.ConfigMapRefs) > 0 || len(workspace.Spec.SecretRefs) > 0 ||
-		len(workspace.Spec.CredentialRefs) > 0 || len(workspace.Spec.AgentCredentialRefs) > 0 ||
-		len(workspace.Spec.Mounts) > 0 || workspace.Spec.Needy != nil {
-		return false
-	}
-
-	if workspace.Spec.GPU != nil || len(workspace.Spec.ResourceClaims) > 0 ||
-		workspace.Spec.ServiceAccountName != "" ||
-		workspace.Spec.PriorityClassName != "" || len(workspace.Spec.NodeSelector) > 0 ||
-		len(workspace.Spec.Tolerations) > 0 || workspace.Spec.Affinity != nil {
-		return false
-	}
-
-	return true
-}
-
-func warmPodMatchesWorkspace(
-	candidate *corev1.Pod,
-	resolved *resolvedWorkspace,
-	desiredResources corev1.ResourceRequirements,
-) bool {
-	if resolved.runtimeDef == nil || len(candidate.Spec.Containers) == 0 {
-		return false
-	}
-
-	if resolved.image != "" && candidate.Spec.Containers[0].Image != resolved.image {
-		return false
-	}
-
-	wantDocker := resolved.mgrCfg.DockerEnabled().ToValue()
-	dockerIdx := slices.IndexFunc(candidate.Spec.InitContainers, func(c corev1.Container) bool {
-		return c.Name == rcplatform.DockerContainerName
-	})
-	hasDocker := dockerIdx >= 0
-
-	if wantDocker != hasDocker {
-		return false
-	}
-
-	if wantDocker {
-		gotPrivileged := candidate.Spec.InitContainers[dockerIdx].SecurityContext != nil &&
-			ptr.Deref(candidate.Spec.InitContainers[dockerIdx].SecurityContext.Privileged, false)
-		wantPrivileged := !resolved.runtimeDef.DockerUnprivileged
-
-		if wantPrivileged != gotPrivileged {
-			return false
-		}
-	}
-
-	wantRC := resolved.runtimeDef.RuntimeClassName
-	if wantRC != ptr.Deref(candidate.Spec.RuntimeClassName, "") {
-		return false
-	}
-
-	if ptr.Deref(resolved.runtimeDef.HostUsers, true) != ptr.Deref(candidate.Spec.HostUsers, true) {
-		return false
-	}
-
-	wantVolumeMode := resolved.runtimeDef.HomeVolume.Effective
-	if (wantVolumeMode == corev1.PersistentVolumeBlock) != rcplatform.PodUsesBlockHomeVolume(candidate) {
-		return false
-	}
-
-	// QoS class is immutable in Kubernetes; never adopt a Pod whose QoS class
-	// would cause in-place pods/resize to fail permanently.
-	wantQoS := podresize.ComputeContainerQoS(desiredResources)
-	podQoS := candidate.Status.QOSClass
-
-	if podQoS == "" && candidate.Spec.Resources != nil {
-		podQoS = podresize.ComputeContainerQoS(*candidate.Spec.Resources)
-	}
-
-	if podQoS == "" {
-		podQoS = podresize.ComputeContainerQoS(candidate.Spec.Containers[0].Resources)
-	}
-
-	if wantQoS != podQoS {
-		return false
-	}
-
-	// Runtimes whose RuntimeDefinition does not support in-place vCPU/memory
-	// resize (such as Kata or Sysbox) would immediately destroy and rebuild a
-	// mismatched Pod.
-	if !resolved.runtimeDef.Definition.SupportsInPlaceResize() {
-		if plan, ok := planPodResourceResize(candidate, desiredResources); ok && plan.needsResize {
-			return false
-		}
-	}
-
-	return true
-}
 
 // tryClaimWarmPoolPod atomically adopts a Ready, compatible Pod (and its Home
 // and optional Docker PVCs) from workspace.Spec.WarmPoolRef. It is idempotent
@@ -175,12 +43,12 @@ func warmPodMatchesWorkspace(
 func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
+	resolved *workspaceobj.ResolvedWorkspace,
 ) (bool, error) {
 	mgrCfg := r.effectiveManagerConfig(ctx, workspace, resolved)
 
-	poolName := workspaceWarmPoolName(workspace, mgrCfg.DefaultWarmPool())
-	if !workspaceEligibleForWarmPool(workspace, resolved, poolName) {
+	poolName := workspaceobj.WorkspaceWarmPoolName(workspace, mgrCfg.DefaultWarmPool())
+	if !workspaceobj.WorkspaceEligibleForWarmPool(workspace, resolved, poolName) {
 		return false, nil
 	}
 
@@ -198,16 +66,16 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 		return r.finalizeWarmPodClaim(ctx, workspace, existing, nil)
 	}
 
-	if resolved.runtimeDef == nil {
+	if resolved.RuntimeDef == nil {
 		return false, nil
 	}
 
-	runtimeHash, err := mgrCfg.warmRuntimeHash(resolved.runtimeDef)
+	runtimeHash, err := mgrCfg.WarmRuntimeHash(resolved.RuntimeDef)
 	if err != nil {
 		return false, err
 	}
 
-	desiredResources := workspaceResources(workspace.Spec, resolved.gpuResources)
+	desiredResources := workspaceobj.ResolveResources(workspace.Spec, resolved.GPUResources)
 
 	candidates, err := warmPoolStore.ListManyAvailableByName(ctx, workspace.Namespace, poolName)
 	if err != nil {
@@ -223,15 +91,15 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 		// The versioned prefix must match even when the pool has not yet
 		// recycled stale Pods after a policy change.
 		template, ok := strings.CutPrefix(candidate.Annotations[warmPoolTemplateHashAnnotation], runtimeHash+":")
-		if !ok || len(template) != warmTemplateDigestLength {
+		if !ok || len(template) != workspaceobj.WarmTemplateDigestLength {
 			continue
 		}
 
-		if !warmPodMatchesWorkspace(&candidate, resolved, desiredResources) {
+		if !workspaceobj.WarmPodMatchesWorkspace(&candidate, resolved, desiredResources) {
 			continue
 		}
 
-		if podHomeClaimName(&candidate) == "" {
+		if workspaceobj.PodHomeClaimName(&candidate) == "" {
 			continue
 		}
 
@@ -254,8 +122,8 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 			candidate.Labels = map[string]string{}
 		}
 
-		candidate.Labels[workspaceManagedByLabel] = workspace.Name
-		candidate.Labels[warmPoolStateLabel] = warmPoolStateClaimed
+		candidate.Labels[workspaceobj.WorkspaceManagedByLabel] = workspace.Name
+		candidate.Labels[workspaceobj.WarmPoolStateLabel] = warmPoolStateClaimed
 
 		if candidate.Annotations == nil {
 			candidate.Annotations = map[string]string{}
@@ -280,8 +148,8 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 
 // Check the provisioned Home before transferring Pod ownership. The pool
 // template may have changed since provisioning or left class selection to Kubernetes.
-func (r *WorkspaceReconciler) findMatchingWarmHome(ctx context.Context, pod *corev1.Pod, resolved *resolvedWorkspace) (*corev1.PersistentVolumeClaim, error) {
-	key := client.ObjectKey{Namespace: pod.Namespace, Name: podHomeClaimName(pod)}
+func (r *WorkspaceReconciler) findMatchingWarmHome(ctx context.Context, pod *corev1.Pod, resolved *workspaceobj.ResolvedWorkspace) (*corev1.PersistentVolumeClaim, error) {
+	key := client.ObjectKey{Namespace: pod.Namespace, Name: workspaceobj.PodHomeClaimName(pod)}
 	home := new(corev1.PersistentVolumeClaim)
 
 	err := r.APIReader.Get(ctx, key, home)
@@ -298,10 +166,10 @@ func (r *WorkspaceReconciler) findMatchingWarmHome(ctx context.Context, pod *cor
 	if owner == nil || homeOwner == nil || homeOwner.UID != owner.UID || !home.DeletionTimestamp.IsZero() || home.Status.Phase == corev1.ClaimLost {
 		return nil, nil
 	}
-	if ptr.Deref(home.Spec.VolumeMode, corev1.PersistentVolumeFilesystem) != resolved.runtimeDef.HomeVolume.Effective {
+	if ptr.Deref(home.Spec.VolumeMode, corev1.PersistentVolumeFilesystem) != resolved.RuntimeDef.HomeVolume.Effective {
 		return nil, nil
 	}
-	if want := resolved.storage.StorageClassName; want != "" && ptr.Deref(home.Spec.StorageClassName, "") != want {
+	if want := resolved.Storage.StorageClassName; want != "" && ptr.Deref(home.Spec.StorageClassName, "") != want {
 		return nil, nil
 	}
 
@@ -314,12 +182,12 @@ func (r *WorkspaceReconciler) finalizeWarmPodClaim(
 	candidate *corev1.Pod,
 	home *corev1.PersistentVolumeClaim,
 ) (bool, error) {
-	homePVCName := podHomeClaimName(candidate)
+	homePVCName := workspaceobj.PodHomeClaimName(candidate)
 	if homePVCName == "" {
 		return false, fmt.Errorf("adopted warm Pod %s has no home PVC", candidate.Name)
 	}
 
-	dockerPVCName := podDockerClaimName(candidate)
+	dockerPVCName := workspaceobj.PodDockerClaimName(candidate)
 
 	for _, pvcName := range []string{homePVCName, dockerPVCName} {
 		if pvcName == "" {
@@ -350,10 +218,10 @@ func (r *WorkspaceReconciler) finalizeWarmPodClaim(
 				pvc.Labels = map[string]string{}
 			}
 
-			pvc.Labels[workspaceManagedByLabel] = workspace.Name
-			pvc.Labels[warmPoolStateLabel] = warmPoolStateClaimed
+			pvc.Labels[workspaceobj.WorkspaceManagedByLabel] = workspace.Name
+			pvc.Labels[workspaceobj.WarmPoolStateLabel] = warmPoolStateClaimed
 			if pvcName == dockerPVCName {
-				pvc.Labels[workspaceVolumeRoleLabel] = workspaceVolumeRoleEphemeralDocker
+				pvc.Labels[workspaceobj.WorkspaceVolumeRoleLabel] = workspaceobj.WorkspaceVolumeRoleEphemeralDocker
 			}
 
 			err = r.Update(ctx, pvc)
@@ -384,7 +252,7 @@ func (r *WorkspaceReconciler) finalizeWarmPodClaim(
 
 	logf.FromContext(ctx).Info("Claimed warm pool Pod for Workspace",
 		"workspace", workspace.Name,
-		"pool", candidate.Labels[warmPoolNameLabel],
+		"pool", candidate.Labels[workspaceobj.WarmPoolNameLabel],
 		"pod", candidate.Name,
 		"homePVC", homePVCName)
 

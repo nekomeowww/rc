@@ -104,7 +104,11 @@ func WithFinalizer[T client.Object](finalizer string, fn FinalizeFunc[T]) Runner
 // ignored.
 func WithSteps[T client.Object](steps ...Step[T]) RunnerOption[T] {
 	return func(r *Runner[T]) {
-		r.steps = append(r.steps, CompactSteps(steps...)...)
+		for _, step := range CompactSteps(steps...) {
+			r.functions = append(r.functions, func(c *Context[T]) error {
+				return r.runStep(c.Context, c.Scope, step)
+			})
+		}
 	}
 }
 
@@ -161,7 +165,7 @@ func WithOnConditionError[T client.Object](fn func(*Scope[T], *ConditionError)) 
 	}
 }
 
-// Runner executes a single-error Step pipeline on top of controller-runtime,
+// Runner executes ordered reconcilers on top of controller-runtime,
 // handling object fetch, finalizers, deferred status/metadata diff-patching,
 // event emission, OpenTelemetry spans, and control-flow errors.
 type Runner[T client.Object] struct {
@@ -171,7 +175,7 @@ type Runner[T client.Object] struct {
 	liveFetch         bool
 	finalizer         string
 	finalize          FinalizeFunc[T]
-	steps             []Step[T]
+	functions         []ReconcilerFunc[*Context[T]]
 	clock             clock.PassiveClock
 	recorder          events.EventRecorder
 	tracer            trace.Tracer
@@ -266,7 +270,7 @@ func (r *Runner[T]) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 
 	flushed, runErr := r.run(ctx, scope)
 
-	if condErr, ok := errors.AsType[*ConditionError](runErr); ok && r.onConditionError != nil {
+	if condErr, ok := errors.AsType[*ConditionError](runErr); ok && r.onConditionError != nil && IsControlError(runErr) {
 		r.onConditionError(scope, condErr)
 
 		flushed = false
@@ -321,14 +325,12 @@ func (r *Runner[T]) run(ctx context.Context, scope *Scope[T]) (bool, error) {
 		}
 	}
 
-	for _, step := range r.steps {
-		err := r.runStep(ctx, scope, step)
-		if err != nil {
-			return false, err
-		}
-	}
+	err := Chain(r.functions...)(&Context[T]{
+		Context: ctx,
+		Scope:   scope,
+	})
 
-	return false, nil
+	return false, err
 }
 
 func (r *Runner[T]) runFinalize(ctx context.Context, scope *Scope[T]) (bool, error) {

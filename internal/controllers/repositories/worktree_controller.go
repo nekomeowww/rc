@@ -18,11 +18,9 @@ package repositories
 
 import (
 	"context"
-	"crypto/sha256"
 	stderrors "errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -31,7 +29,6 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -44,8 +41,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -53,19 +50,8 @@ import (
 )
 
 const (
-	worktreeBootstrapJobSuffix = "-bootstrap"
-	worktreeBootstrapJobTTL    = int32(3 * 24 * 60 * 60)
-	worktreeRepositoryLabel    = "rc.ayaka.io/worktree-repository"
-	worktreeUIDLabel           = "repositories.rc.ayaka.io/worktree-uid"
-	worktreePathAnnotation     = "repositories.rc.ayaka.io/worktree-path"
-	// worktreeExpandToAnnotation on a Worktree PVC is the size the controller
-	// expands the clone to after it binds.
-	worktreeExpandToAnnotation = "repositories.rc.ayaka.io/expand-to"
-	worktreeManagedByLabel     = "app.kubernetes.io/managed-by"
-	worktreeManagedByValue     = "rc"
-	worktreeRequeueDelay       = 2 * time.Second
-	gitCheckoutSubcommand      = "checkout"
-	worktreeDeletionFinalizer  = worktrees.DeletionFinalizer
+	worktreeRequeueDelay      = 2 * time.Second
+	worktreeDeletionFinalizer = worktrees.DeletionFinalizer
 )
 
 // WorktreeReconciler reconciles an independent child volume and the Git
@@ -93,7 +79,7 @@ type WorktreeReconciler struct {
 //
 // Reconcile runs the Worktree lifecycle, then mirrors its hold set in status.
 func (r *WorktreeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	result, err := r.reconcileWorktree(ctx, req)
+	result, err := reconcilex.ResultFromError(r.reconcileWorktree(ctx, req))
 	if err != nil {
 		return result, err
 	}
@@ -147,7 +133,7 @@ func (r *WorktreeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 					continue
 				}
 
-				if podUsesPersistentVolumeClaim(pod, claimName) {
+				if repoobj.PodUsesPersistentVolumeClaim(pod, claimName) {
 					requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 				}
 			}
@@ -162,7 +148,7 @@ func (r *WorktreeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 //nolint:gocyclo // reconcileWorktree is an explicit resource lifecycle state machine.
-func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Request) error {
 	log := logf.FromContext(ctx)
 	// Both creation evidence and child existence must be read outside the cache;
 	// a stale pre-creation Worktree must not authorize replacing a lost child.
@@ -170,17 +156,17 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 
 	err := r.APIReader.Get(ctx, req.NamespacedName, worktree)
 	if err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		return client.IgnoreNotFound(err)
 	}
 	// Migration and stale-holder repair run before deletion too: a holder
 	// whose owner was force-deleted must not deadlock the finalizer.
 	changed, err := r.reconcileWorktreeHolders(ctx, worktree)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	} else if changed {
 		err := r.APIReader.Get(ctx, req.NamespacedName, worktree)
 		if err != nil {
-			return ctrl.Result{}, client.IgnoreNotFound(err)
+			return client.IgnoreNotFound(err)
 		}
 	}
 
@@ -190,16 +176,16 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 
 	_, err = reconcilex.EnsureFinalizer(ctx, r.Client, worktree, worktreeDeletionFinalizer)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("add Worktree deletion finalizer: %w", err)
+		return fmt.Errorf("add Worktree deletion finalizer: %w", err)
 	}
 
-	worktreePath := worktreePath(worktree)
+	worktreePath := repoobj.WorktreePath(worktree)
 	// Resolve reads directly before creation: a cached absence must not replan a
 	// child already created from an earlier source observation. An ownership
 	// conflict still returns the claim so a terminating owned PVC reaches cleanup.
 	claimName, claim, err := volumeclaim.Resolve(ctx, r.APIReader, worktree, volumeclaim.Worktree, 0, worktree.Status.VolumeClaimName)
 	if err != nil && !volumeclaim.IsConflict(err) {
-		return ctrl.Result{}, fmt.Errorf("get Worktree PersistentVolumeClaim: %w", err)
+		return fmt.Errorf("get Worktree PersistentVolumeClaim: %w", err)
 	}
 	// Handle storage deletion before Repository readiness or checkout work. The
 	// parent may already be absent; that must not strand a PVC finalizer.
@@ -208,7 +194,7 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 	}
 
 	if volumeclaim.IsConflict(err) {
-		return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict, err.Error(), worktree.Status.VolumeClaimName, worktree.Status.SourceVolumeClaimName, worktreePath)
+		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict, err.Error(), worktree.Status.VolumeClaimName, worktree.Status.SourceVolumeClaimName, worktreePath)
 	}
 
 	if claim == nil { //nolint:nestif // legacy multi-step branch
@@ -217,10 +203,10 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		if worktree.Status.VolumeClaimName != "" {
 			err := r.releaseClone(ctx, worktree)
 			if err != nil {
-				return ctrl.Result{}, err
+				return err
 			}
 
-			return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, repositoriesv1alpha1.WorktreeReasonVolumeClaimLost, "Previously created child PVC is missing; restore the child or recreate the Worktree explicitly", worktree.Status.VolumeClaimName, worktree.Status.SourceVolumeClaimName, worktreePath)
+			return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, repositoriesv1alpha1.WorktreeReasonVolumeClaimLost, "Previously created child PVC is missing; restore the child or recreate the Worktree explicitly", worktree.Status.VolumeClaimName, worktree.Status.SourceVolumeClaimName, worktreePath)
 		}
 		// Repository state is an input to creation only. An existing independent
 		// child must recover even if its Repository was replaced or removed.
@@ -233,10 +219,10 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		err := r.Get(ctx, repositoryKey, repository)
 		if err != nil {
 			if errors.IsNotFound(err) {
-				return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "RepositoryNotFound", "Referenced Repository does not exist", "", "", worktreePath)
+				return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "RepositoryNotFound", "Referenced Repository does not exist", "", "", worktreePath)
 			}
 
-			return ctrl.Result{}, fmt.Errorf("get Repository: %w", err)
+			return fmt.Errorf("get Repository: %w", err)
 		}
 
 		// A failed parent needs a user action. Report it instead of waiting, and
@@ -245,19 +231,24 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		if message, failed := repositoryaccess.Failure(repository); failed {
 			err := r.releaseClone(ctx, worktree)
 			if err != nil {
-				return ctrl.Result{}, err
+				return err
 			}
 
-			return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, repositoryaccess.FailedReason, message, "", repository.Status.VolumeClaimName, worktreePath)
+			return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, repositoryaccess.FailedReason, message, "", repository.Status.VolumeClaimName, worktreePath)
 		}
 
-		admission, err := r.cloneGate().Acquire(ctx, repository, cloneHolder(worktree), true)
+		admission, err := r.cloneGate().Acquire(ctx, repository, repoobj.CloneHolder(worktree), true)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
 		if admission != repositoryaccess.Admitted {
-			return ctrl.Result{RequeueAfter: worktreeRequeueDelay}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionUnknown, "RepositoryNotReady", "Repository is busy or not ready for cloning", "", repository.Status.VolumeClaimName, worktreePath)
+			statusErr := r.setWorktreeStatus(ctx, worktree, metav1.ConditionUnknown, "RepositoryNotReady", "Repository is busy or not ready for cloning", "", repository.Status.VolumeClaimName, worktreePath)
+			if statusErr != nil {
+				return statusErr
+			}
+
+			return reconcilex.RequeueAfter(worktreeRequeueDelay)
 		}
 		// Admission stabilizes rc-managed Repository mutations. Read the actual
 		// source after admission instead of using Repository intent or cache state.
@@ -268,7 +259,7 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		err = r.APIReader.Get(ctx, sourceKey, source)
 		if err != nil {
 			if !errors.IsNotFound(err) {
-				return ctrl.Result{}, fmt.Errorf("get clone source PVC: %w", err)
+				return fmt.Errorf("get clone source PVC: %w", err)
 			}
 
 			source = nil
@@ -280,35 +271,41 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 			// that would prevent Repository sync or expansion from making progress.
 			err := r.releaseClone(ctx, worktree)
 			if err != nil {
-				return ctrl.Result{}, err
+				return err
 			}
 
 			status := metav1.ConditionFalse
-			result := ctrl.Result{}
+
+			var next error
 
 			if planErr.Retryable() {
 				status = metav1.ConditionUnknown
-				result.RequeueAfter = worktreeRequeueDelay
+				next = reconcilex.RequeueAfter(worktreeRequeueDelay)
 			}
 
-			return result, r.setWorktreeStatus(ctx, worktree, status, planErr.Reason, planErr.Message, "", repository.Status.VolumeClaimName, worktreePath)
+			statusErr := r.setWorktreeStatus(ctx, worktree, status, planErr.Reason, planErr.Message, "", repository.Status.VolumeClaimName, worktreePath)
+			if statusErr != nil {
+				return statusErr
+			}
+
+			return next
 		}
 
 		expandable, err := allowsVolumeExpansion(ctx, r.APIReader, plan.StorageClassName)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
-		claim = worktreeVolumeClaim(worktree, claimName, source.Name, plan, expandable)
+		claim = repoobj.WorktreeVolumeClaim(worktree, claimName, source.Name, plan, expandable)
 
 		err = controllerutil.SetControllerReference(worktree, claim, r.Scheme)
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("set Worktree owner on PersistentVolumeClaim: %w", err)
+			return fmt.Errorf("set Worktree owner on PersistentVolumeClaim: %w", err)
 		}
 
 		err = r.Create(ctx, claim)
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("create Worktree PersistentVolumeClaim: %w", err)
+			return fmt.Errorf("create Worktree PersistentVolumeClaim: %w", err)
 		}
 
 		log.Info("Created Worktree PersistentVolumeClaim", "name", claim.Name, "repository", repository.Name)
@@ -323,29 +320,29 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 	// Recover only from this owned child's immutable source references.
 	sourceClaimName, sourceErr := worktrees.CloneSourceName(claim)
 	if sourceErr != nil {
-		return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "VolumeClaimSpecChanged", sourceErr.Error(), claim.Name, "", worktreePath)
+		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "VolumeClaimSpecChanged", sourceErr.Error(), claim.Name, "", worktreePath)
 	}
 
 	err = worktrees.EnsureVolumeProtection(ctx, r.Client, claim)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	if !worktreeClaimMatches(claim, worktree.Spec.Storage) {
-		return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "VolumeClaimSpecChanged", "Changing the Worktree child volume specification is not supported", claim.Name, sourceClaimName, worktreePath)
+	if !repoobj.WorktreeClaimMatches(claim, worktree.Spec.Storage) {
+		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "VolumeClaimSpecChanged", "Changing the Worktree child volume specification is not supported", claim.Name, sourceClaimName, worktreePath)
 	}
 
 	if claim.Status.Phase != corev1.ClaimBound {
-		return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "Provisioning", "Child volume is provisioning", claim.Name, sourceClaimName, worktreePath)
+		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "Provisioning", "Child volume is provisioning", claim.Name, sourceClaimName, worktreePath)
 	}
 	// A Bound CSI clone is an independent volume. Pending claims retain admission
 	// through source capture. See https://kubernetes.io/docs/concepts/storage/volume-pvc-datasource/
 	err = r.releaseClone(ctx, worktree)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	if target, ok := worktreeClaimExpandTarget(claim); ok {
+	if target, ok := repoobj.WorktreeClaimExpandTarget(claim); ok {
 		current := claim.Spec.Resources.Requests[corev1.ResourceStorage]
 		if current.Cmp(target) < 0 {
 			before := claim.DeepCopy()
@@ -354,102 +351,111 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 
 			err := r.Patch(ctx, claim, client.MergeFrom(before))
 			if err != nil {
-				return ctrl.Result{}, fmt.Errorf("expand Worktree PersistentVolumeClaim: %w", err)
+				return fmt.Errorf("expand Worktree PersistentVolumeClaim: %w", err)
 			}
 
 			log.Info("Expanded Worktree PersistentVolumeClaim", "name", claim.Name, "from", current.String(), "to", target.String())
 		}
 
-		if message, expanding := worktreeClaimExpanding(claim, target); expanding {
-			return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "Expanding", message, claim.Name, sourceClaimName, worktreePath)
+		if message, expanding := repoobj.WorktreeClaimExpanding(claim, target); expanding {
+			return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "Expanding", message, claim.Name, sourceClaimName, worktreePath)
 		}
 	}
 
 	err = r.setWorktreeVolumeReady(ctx, worktree, claim.Name, sourceClaimName, worktreePath)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	err = r.labelWorktreePods(ctx, worktree, claim.Name)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	if ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady); ready != nil &&
 		ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == worktree.Generation &&
 		worktree.Status.ObservedGeneration == worktree.Generation {
-		return ctrl.Result{}, nil
+		return nil
 	}
 
 	if worktrees.Deferred(worktree) {
 		legacyJob := new(batchv1.Job)
 
-		legacyKey := types.NamespacedName{Name: worktreeBootstrapJobName(worktree), Namespace: worktree.Namespace}
+		legacyKey := types.NamespacedName{Name: repoobj.WorktreeBootstrapJobName(worktree), Namespace: worktree.Namespace}
 
 		err := r.Get(ctx, legacyKey, legacyJob)
 		if errors.IsNotFound(err) {
-			return ctrl.Result{}, r.reconcileWorkspaceBootstrap(ctx, worktree, claim.Name, sourceClaimName, worktreePath)
+			return r.reconcileWorkspaceBootstrap(ctx, worktree, claim.Name, sourceClaimName, worktreePath)
 		} else if err != nil {
-			return ctrl.Result{}, fmt.Errorf("get legacy generated Worktree bootstrap Job: %w", err)
+			return fmt.Errorf("get legacy generated Worktree bootstrap Job: %w", err)
 		}
 	}
 
 	job := new(batchv1.Job)
-	jobKey := types.NamespacedName{Name: worktreeBootstrapJobName(worktree), Namespace: worktree.Namespace}
+	jobKey := types.NamespacedName{Name: repoobj.WorktreeBootstrapJobName(worktree), Namespace: worktree.Namespace}
 
 	err = r.Get(ctx, jobKey, job)
 	if errors.IsNotFound(err) {
 		// A Worktree created by an older controller can have the legacy nested
 		// path in status before its bootstrap Job exists. A new Job always uses
 		// the cloned Repository root, so publish the matching path with it.
-		worktreePath = workerMountPath
-		job = worktreeBootstrapJob(worktree, claim.Name, r.RunnerImage)
+		worktreePath = repoobj.WorkerMountPath
+		job = repoobj.BuildWorktreeBootstrapJob(worktree, claim.Name, r.RunnerImage)
 
 		err := controllerutil.SetControllerReference(worktree, job, r.Scheme)
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("set Worktree owner on bootstrap Job: %w", err)
+			return fmt.Errorf("set Worktree owner on bootstrap Job: %w", err)
 		}
 
 		err = r.Create(ctx, job)
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("create Worktree bootstrap Job: %w", err)
+			return fmt.Errorf("create Worktree bootstrap Job: %w", err)
 		}
 
-		return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "Initializing", "Worktree bootstrap Job is running", claim.Name, sourceClaimName, worktreePath)
+		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "Initializing", "Worktree bootstrap Job is running", claim.Name, sourceClaimName, worktreePath)
 	}
 
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("get Worktree bootstrap Job: %w", err)
+		return fmt.Errorf("get Worktree bootstrap Job: %w", err)
 	}
 
 	if !metav1.IsControlledBy(job, worktree) {
-		return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "BootstrapJobConflict", "A bootstrap Job with the expected name is not owned by this Worktree", claim.Name, sourceClaimName, worktreePath)
+		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "BootstrapJobConflict", "A bootstrap Job with the expected name is not owned by this Worktree", claim.Name, sourceClaimName, worktreePath)
 	}
 
-	if initializedPath := job.Annotations[worktreePathAnnotation]; initializedPath != "" {
+	if initializedPath := job.Annotations[repoobj.WorktreePathAnnotation]; initializedPath != "" {
 		worktreePath = initializedPath
 	}
 
-	if condition := jobCondition(job, batchv1.JobFailed); condition != nil && condition.Status == corev1.ConditionTrue {
+	if condition := repoobj.JobCondition(job, batchv1.JobFailed); condition != nil && condition.Status == corev1.ConditionTrue {
 		message := condition.Message
 		if message == "" {
 			message = "Worktree bootstrap Job failed"
 		}
 
-		return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "BootstrapFailed", message, claim.Name, sourceClaimName, worktreePath)
+		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "BootstrapFailed", message, claim.Name, sourceClaimName, worktreePath)
 	}
 
-	if condition := jobCondition(job, batchv1.JobComplete); condition != nil && condition.Status == corev1.ConditionTrue {
-		return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionTrue, "WorktreeReady", "Child volume and isolated Git checkout are ready", claim.Name, sourceClaimName, worktreePath)
+	if condition := repoobj.JobCondition(job, batchv1.JobComplete); condition != nil && condition.Status == corev1.ConditionTrue {
+		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionTrue, "WorktreeReady", "Child volume and isolated Git checkout are ready", claim.Name, sourceClaimName, worktreePath)
 	}
 
-	return ctrl.Result{}, r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "Initializing", "Worktree bootstrap Job is running", claim.Name, sourceClaimName, worktreePath)
+	return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "Initializing", "Worktree bootstrap Job is running", claim.Name, sourceClaimName, worktreePath)
 }
 
-func (r *WorktreeReconciler) reconcileDelete(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) (ctrl.Result, error) {
+func (r *WorktreeReconciler) waitForDeletion(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, wait *cleanupWait) error {
+	err := r.setDeletionBlocked(ctx, worktree, wait)
+	if err != nil {
+		return err
+	}
+
+	return reconcilex.RequeueAfter(worktreeRequeueDelay)
+}
+
+func (r *WorktreeReconciler) reconcileDelete(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) error {
 	// Once our cleanup is complete, leave remaining finalizers to their owners.
 	if !controllerutil.ContainsFinalizer(worktree, worktreeDeletionFinalizer) {
-		return ctrl.Result{}, nil
+		return nil
 	}
 	// Finish an admitted clone before releasing its source reservation. Deleting
 	// a pending PVC can leave a CSI CreateVolume operation in flight.
@@ -458,11 +464,11 @@ func (r *WorktreeReconciler) reconcileDelete(ctx context.Context, worktree *repo
 	// selected PVC is gone.
 	claimName, wait, err := r.prepareWorktreeCleanup(ctx, worktree)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	if wait != nil {
-		return ctrl.Result{RequeueAfter: worktreeRequeueDelay}, r.setDeletionBlocked(ctx, worktree, wait)
+		return r.waitForDeletion(ctx, worktree, wait)
 	}
 
 	claim := new(corev1.PersistentVolumeClaim)
@@ -472,7 +478,7 @@ func (r *WorktreeReconciler) reconcileDelete(ctx context.Context, worktree *repo
 	err = r.APIReader.Get(ctx, claimKey, claim)
 	if err == nil && metav1.IsControlledBy(claim, worktree) {
 		if claim.DeletionTimestamp.IsZero() && claim.Status.Phase != corev1.ClaimBound {
-			return ctrl.Result{RequeueAfter: worktreeRequeueDelay}, r.setDeletionBlocked(ctx, worktree, &cleanupWait{
+			return r.waitForDeletion(ctx, worktree, &cleanupWait{
 				reason:  repositoriesv1alpha1.DeletionBlockedReasonWaitingForVolume,
 				message: fmt.Sprintf("Waiting for PersistentVolumeClaim %s to finish provisioning", claim.Name),
 			})
@@ -482,30 +488,30 @@ func (r *WorktreeReconciler) reconcileDelete(ctx context.Context, worktree *repo
 		// waiting forever for ClaimBound. Keep the source reservation until absent.
 		err := worktrees.ReleaseVolumeProtection(ctx, r.Client, claim)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
 		if !claim.DeletionTimestamp.IsZero() {
-			return ctrl.Result{RequeueAfter: worktreeRequeueDelay}, r.setDeletionBlocked(ctx, worktree, &cleanupWait{
+			return r.waitForDeletion(ctx, worktree, &cleanupWait{
 				reason:  repositoriesv1alpha1.DeletionBlockedReasonWaitingForVolume,
 				message: fmt.Sprintf("Waiting for PersistentVolumeClaim %s to be deleted", claim.Name),
 			})
 		}
 	} else if err != nil && !errors.IsNotFound(err) {
-		return ctrl.Result{}, fmt.Errorf("get: %w", err)
+		return fmt.Errorf("get: %w", err)
 	}
 
 	// Remaining finalizers belong to others; do not leave a stale blocker.
 	if meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionDeletionBlocked) != nil {
 		err := r.setDeletionBlocked(ctx, worktree, nil)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 	}
 
 	err = r.releaseClone(ctx, worktree)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	key := client.ObjectKeyFromObject(worktree)
@@ -524,10 +530,10 @@ func (r *WorktreeReconciler) reconcileDelete(ctx context.Context, worktree *repo
 		return client.IgnoreNotFound(r.Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
 	})
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("remove Worktree deletion finalizer: %w", err)
+		return fmt.Errorf("remove Worktree deletion finalizer: %w", err)
 	}
 
-	return ctrl.Result{}, nil
+	return nil
 }
 
 func (r *WorktreeReconciler) worktreesForWorkspace(_ context.Context, object client.Object) []ctrl.Request {
@@ -584,7 +590,7 @@ func (r *WorktreeReconciler) reconcileWorkspaceBootstrap(ctx context.Context, wo
 
 	for index := range pods.Items {
 		pod := &pods.Items[index]
-		if !podUsesPersistentVolumeClaim(pod, claimName) {
+		if !repoobj.PodUsesPersistentVolumeClaim(pod, claimName) {
 			continue
 		}
 
@@ -636,106 +642,6 @@ func (r *WorktreeReconciler) reconcileWorkspaceBootstrap(ctx context.Context, wo
 	return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "WaitingForWorkspace", "Child volume is waiting for a Workspace runtime to initialize its Git branch", claimName, sourceClaimName, path)
 }
 
-// worktreeVolumeClaim builds the clone of sourceClaimName that plan describes.
-// When the clone is larger than its source and expandable is true, the claim
-// asks for the source size and records plan.Size in worktreeExpandToAnnotation;
-// the controller expands it once it binds.
-//
-// NOTICE: a clone requested larger than its source gets a larger block device,
-// but CSI drivers that copy the source volume keep its filesystem at the
-// source size until a NodeExpandVolume call grows it, and Kubernetes makes
-// that call only after an expansion of the claim. Expanding the bound claim
-// is the documented way to get a larger filesystem. A StorageClass without
-// allowVolumeExpansion keeps the old behavior: the full size at creation,
-// whatever filesystem size the driver gives it.
-// See https://kubernetes.io/docs/concepts/storage/persistent-volumes/#expanding-persistent-volumes-claims
-func worktreeVolumeClaim(
-	worktree *repositoriesv1alpha1.Worktree,
-	claimName, sourceClaimName string,
-	plan worktrees.Plan,
-	expandable bool,
-) *corev1.PersistentVolumeClaim {
-	size := plan.Size.DeepCopy()
-
-	var annotations map[string]string
-
-	if expandable && plan.Size.Cmp(plan.SourceSize) > 0 {
-		size = plan.SourceSize.DeepCopy()
-		annotations = map[string]string{worktreeExpandToAnnotation: plan.Size.String()}
-	}
-
-	return &corev1.PersistentVolumeClaim{
-		Name:        claimName,
-		Namespace:   worktree.Namespace,
-		Finalizers:  []string{worktrees.VolumeProtectionFinalizer},
-		Annotations: annotations,
-		Labels: map[string]string{
-			worktreeManagedByLabel:  worktreeManagedByValue,
-			worktreeRepositoryLabel: worktree.Spec.RepositoryRef.Name,
-		},
-		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes:      slices.Clone(plan.AccessModes),
-			StorageClassName: &plan.StorageClassName,
-			// A Git checkout requires a mounted filesystem.
-			VolumeMode: new(corev1.PersistentVolumeFilesystem),
-			DataSource: &corev1.TypedLocalObjectReference{
-				Kind: "PersistentVolumeClaim",
-				Name: sourceClaimName,
-			},
-			Resources: corev1.VolumeResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceStorage: size},
-			},
-		},
-	}
-}
-
-// worktreeClaimExpandTarget returns the size recorded in
-// worktreeExpandToAnnotation when it is a valid quantity.
-func worktreeClaimExpandTarget(claim *corev1.PersistentVolumeClaim) (resource.Quantity, bool) {
-	value, ok := claim.Annotations[worktreeExpandToAnnotation]
-	if !ok {
-		return resource.Quantity{}, false
-	}
-
-	target, err := resource.ParseQuantity(value)
-	if err != nil {
-		return resource.Quantity{}, false
-	}
-
-	return target, true
-}
-
-// worktreeClaimExpanding reports whether claim is still growing to target, and
-// a Condition message that carries the resizer's error when there is one. The
-// expansion is done once the claim reports target, or once only the node part
-// is left: the kubelet grows the filesystem when the next Pod mounts it.
-func worktreeClaimExpanding(claim *corev1.PersistentVolumeClaim, target resource.Quantity) (string, bool) {
-	capacity := claim.Status.Capacity[corev1.ResourceStorage]
-	if capacity.Cmp(target) >= 0 {
-		return "", false
-	}
-
-	var message strings.Builder
-
-	fmt.Fprintf(&message, "Child volume is expanding from %s to %s", capacity.String(), target.String())
-
-	for _, condition := range claim.Status.Conditions {
-		if condition.Status != corev1.ConditionTrue {
-			continue
-		}
-
-		switch condition.Type {
-		case corev1.PersistentVolumeClaimFileSystemResizePending:
-			return "", false
-		case corev1.PersistentVolumeClaimControllerResizeError, corev1.PersistentVolumeClaimNodeResizeError:
-			fmt.Fprintf(&message, ": %s: %s", condition.Type, condition.Message)
-		default:
-		}
-	}
-
-	return message.String(), true
-}
-
 // allowsVolumeExpansion reports whether the StorageClass name sets
 // allowVolumeExpansion. A missing class does not allow it.
 func allowsVolumeExpansion(ctx context.Context, reader client.Reader, name string) (bool, error) {
@@ -751,45 +657,6 @@ func allowsVolumeExpansion(ctx context.Context, reader client.Reader, name strin
 	}
 
 	return class.AllowVolumeExpansion != nil && *class.AllowVolumeExpansion, nil
-}
-
-// worktreeClaimMatches validates immutable explicit storage intent. Clone source
-// validation moved to worktrees.CloneSourceName so recovery no longer
-// compares committed identity to mutable Repository or Worktree status.
-// Inherited defaults belong to the existing PVC, including legacy RWX defaults.
-func worktreeClaimMatches(claim *corev1.PersistentVolumeClaim, override *repositoriesv1alpha1.WorktreeStorageSpec) bool {
-	if claim.Spec.VolumeMode != nil && *claim.Spec.VolumeMode != corev1.PersistentVolumeFilesystem {
-		return false
-	}
-
-	if override == nil {
-		return true
-	}
-
-	if override.StorageClassName != "" && (claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName != override.StorageClassName) {
-		return false
-	}
-
-	if len(override.AccessModes) > 0 && !slices.Equal(claim.Spec.AccessModes, override.AccessModes) {
-		return false
-	}
-
-	currentSize := claim.Spec.Resources.Requests[corev1.ResourceStorage]
-	if target, ok := worktreeClaimExpandTarget(claim); ok && target.Cmp(currentSize) > 0 {
-		currentSize = target
-	}
-
-	return override.Size == nil || currentSize.Cmp(*override.Size) >= 0
-}
-
-func podUsesPersistentVolumeClaim(pod *corev1.Pod, claimName string) bool {
-	for _, volume := range pod.Spec.Volumes {
-		if volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == claimName {
-			return true
-		}
-	}
-
-	return false
 }
 
 func (r *WorktreeReconciler) labelWorktreePods(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, claimName string) error {
@@ -809,11 +676,11 @@ func (r *WorktreeReconciler) labelWorktreePods(ctx context.Context, worktree *re
 
 	for index := range pods.Items {
 		pod := &pods.Items[index]
-		if !podUsesPersistentVolumeClaim(pod, claimName) {
+		if !repoobj.PodUsesPersistentVolumeClaim(pod, claimName) {
 			continue
 		}
 
-		currentUID := pod.Labels[worktreeUIDLabel]
+		currentUID := pod.Labels[repoobj.WorktreeUIDLabel]
 		if currentUID == worktreeUID {
 			continue
 		}
@@ -829,7 +696,7 @@ func (r *WorktreeReconciler) labelWorktreePods(ctx context.Context, worktree *re
 			pod.Labels = make(map[string]string)
 		}
 
-		pod.Labels[worktreeUIDLabel] = worktreeUID
+		pod.Labels[repoobj.WorktreeUIDLabel] = worktreeUID
 
 		err := r.Patch(ctx, pod, client.MergeFrom(before))
 		if err != nil {
@@ -838,107 +705,6 @@ func (r *WorktreeReconciler) labelWorktreePods(ctx context.Context, worktree *re
 	}
 
 	return nil
-}
-
-func worktreePath(worktree *repositoriesv1alpha1.Worktree) string {
-	if worktree.Status.WorktreePath != "" {
-		return worktree.Status.WorktreePath
-	}
-
-	return workerMountPath
-}
-
-func worktreeBootstrapJobName(worktree *repositoriesv1alpha1.Worktree) string {
-	name := worktree.Name + worktreeBootstrapJobSuffix
-	if len(name) <= 63 {
-		return name
-	}
-
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(worktree.Name)))[:10]
-
-	return worktree.Name[:63-len(worktreeBootstrapJobSuffix)-len(digest)-1] + "-" + digest + worktreeBootstrapJobSuffix
-}
-
-func worktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimName, runnerImage string) *batchv1.Job {
-	gitArgs := worktreeCheckoutArgs(worktree)
-	volumeRootMountPath := worktrees.VolumeRootMountPath(worktree.Name)
-	noCheckout := strconv.FormatBool(worktree.Spec.NoCheckout)
-
-	backoffLimit := int32(0)
-	ttlSecondsAfterFinished := worktreeBootstrapJobTTL
-	allowPrivilegeEscalation := false
-
-	return &batchv1.Job{
-		Name:      worktreeBootstrapJobName(worktree),
-		Namespace: worktree.Namespace,
-		Annotations: map[string]string{
-			worktreePathAnnotation: workerMountPath,
-		},
-		Labels: map[string]string{
-			worktreeManagedByLabel:  worktreeManagedByValue,
-			worktreeRepositoryLabel: worktree.Spec.RepositoryRef.Name,
-			worktreeUIDLabel:        string(worktree.UID),
-		},
-		Spec: batchv1.JobSpec{
-			BackoffLimit:            &backoffLimit,
-			TTLSecondsAfterFinished: &ttlSecondsAfterFinished,
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{worktreeUIDLabel: string(worktree.UID)}},
-				Spec: corev1.PodSpec{
-					RestartPolicy:   corev1.RestartPolicyNever,
-					SecurityContext: rcplatform.AgentPodSecurityContext(),
-					Containers: []corev1.Container{{
-						Name:       "bootstrap",
-						Image:      runnerImage,
-						Command:    []string{"sh"},
-						Args:       append([]string{"-ceu", worktreeBootstrapScript, "worktree-bootstrap", noCheckout}, gitArgs...),
-						WorkingDir: volumeRootMountPath,
-						Env:        []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}},
-						SecurityContext: &corev1.SecurityContext{
-							AllowPrivilegeEscalation: &allowPrivilegeEscalation,
-							Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{allCapabilitiesDrop}},
-						},
-						VolumeMounts: []corev1.VolumeMount{{Name: workerVolumeName, MountPath: volumeRootMountPath}},
-					}},
-					Volumes: []corev1.Volume{{
-						Name: workerVolumeName,
-						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-							ClaimName: claimName,
-						},
-					}},
-				},
-			},
-		},
-	}
-}
-
-func worktreeCheckoutArgs(worktree *repositoriesv1alpha1.Worktree) []string {
-	gitArgs := []string{gitCheckoutSubcommand}
-	if worktree.Spec.Branch != "" {
-		gitArgs = append(gitArgs, "-b", worktree.Spec.Branch)
-	}
-
-	if worktree.Spec.ResetBranch != "" {
-		gitArgs = append(gitArgs, "-B", worktree.Spec.ResetBranch)
-	}
-
-	if worktree.Spec.Detach {
-		gitArgs = append(gitArgs, "--detach")
-	}
-
-	if worktree.Spec.Orphan {
-		gitArgs = append(gitArgs, "--orphan", worktree.Name)
-	}
-
-	if worktree.Spec.Branch == "" && worktree.Spec.ResetBranch == "" && !worktree.Spec.Detach && !worktree.Spec.Orphan && worktree.Spec.Ref == "" {
-		gitArgs = append(gitArgs, "-b", worktree.Name)
-	}
-
-	if worktree.Spec.Ref != "" {
-		gitArgs = append(gitArgs, worktree.Spec.Ref)
-	}
-
-	return gitArgs
 }
 
 func (r *WorktreeReconciler) setWorktreeVolumeReady(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, claimName, sourceClaimName, path string) error {
@@ -992,7 +758,7 @@ func (r *WorktreeReconciler) setWorktreeStatus(ctx context.Context, worktree *re
 			if claimName == "" || worktrees.Deferred(current) {
 				current.Status.JobName = ""
 			} else if current.Status.JobName == "" || status != metav1.ConditionTrue {
-				current.Status.JobName = worktreeBootstrapJobName(current)
+				current.Status.JobName = repoobj.WorktreeBootstrapJobName(current)
 			}
 
 			conditions.Set(&current.Status.Conditions, current.Generation, repositoriesv1alpha1.WorktreeConditionReady, status, reason, message)
@@ -1006,15 +772,3 @@ func (r *WorktreeReconciler) setWorktreeStatus(ctx context.Context, worktree *re
 		},
 	)
 }
-
-const worktreeBootstrapScript = `
-git config --global --add safe.directory "$PWD"
-no_checkout="$1"
-shift
-git -C "$PWD" -c checkout.workers=8 -c checkout.thresholdForParallelism=100 "$@"
-if [ "$no_checkout" = "true" ]; then
-  git -C "$PWD" read-tree --empty
-  git -C "$PWD" clean -ffdx
-fi
-git -C "$PWD" rev-parse --verify HEAD || git -C "$PWD" symbolic-ref --quiet HEAD
-`

@@ -161,12 +161,7 @@ func (s *Scope[T]) RequeueUntil(deadline time.Time) {
 		return
 	}
 
-	remaining := deadline.Sub(s.Now())
-	if remaining <= 0 {
-		remaining = nextLoopDelay
-	}
-
-	s.RequeueAfter(remaining)
+	s.RequeueAfter(delayUntil(s.Now(), deadline))
 }
 
 // PendingRequeueAfter returns the earliest positive requeue hint recorded on

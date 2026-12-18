@@ -29,8 +29,9 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/controllers/workspaces/executionretention"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1/executionretention"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
@@ -111,7 +112,7 @@ func (retention *historyRetention) reconcile(ctx context.Context, target client.
 	}
 	// A failed pass is retried on the next interval rather than in a tight
 	// loop: history is diagnostic.
-	err = retention.pruner.PruneHistory(ctx, platform.ProcessTarget(target.GetNamespace(), pod.Name, runtimeContainerName), executionretention.Policy(policy))
+	err = retention.pruner.PruneHistory(ctx, platform.ProcessTarget(target.GetNamespace(), pod.Name, workspaceobj.RuntimeContainerName), executionretention.Policy(policy))
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "Could not prune process history", "pod", podName)
 	}

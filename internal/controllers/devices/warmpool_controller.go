@@ -42,6 +42,7 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -142,9 +143,7 @@ func (r *DeviceWarmPoolReconciler) getRunner() *reconcilex.Runner[*devicesv1alph
 				return new(devicesv1alpha1.DeviceWarmPool)
 			},
 			reconcilex.WithEventRecorder[*devicesv1alpha1.DeviceWarmPool](r.Recorder),
-			reconcilex.WithSteps(
-				reconcilex.StepFunc("reconcile-pool", r.reconcilePool),
-			),
+			reconcilex.WithReconciler(r.reconcilePool),
 			reconcilex.WithOnConditionError(func(
 				scope *reconcilex.Scope[*devicesv1alpha1.DeviceWarmPool],
 				ce *reconcilex.ConditionError,
@@ -166,16 +165,13 @@ func (r *DeviceWarmPoolReconciler) getRunner() *reconcilex.Runner[*devicesv1alph
 	return r.runner
 }
 
-func (r *DeviceWarmPoolReconciler) reconcilePool(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.DeviceWarmPool],
-) error {
+func (r *DeviceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*devicesv1alpha1.DeviceWarmPool]) error {
 	logger := log.FromContext(ctx)
-	pool := scope.Object()
-	kube := scope.Kube()
+	pool := ctx.Object()
+	kube := ctx.Kube()
 	store := warmPoolStore{kube: kube}
 
-	pool.Status.ObservedGeneration = scope.Generation()
+	pool.Status.ObservedGeneration = ctx.Generation()
 
 	def, err := kube.GetCachedOne[*devicesv1alpha1.DeviceDefinition](ctx, types.NamespacedName{
 		Name: pool.Spec.DefinitionRef.Name,
@@ -183,7 +179,7 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return reconcilex.PermanentRejection(
-				reasonDefinitionNotFound,
+				deviceobj.ReasonDefinitionNotFound,
 				fmt.Sprintf("DeviceDefinition %q not found", pool.Spec.DefinitionRef.Name),
 			)
 		}
@@ -191,12 +187,12 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 		return fmt.Errorf("get DeviceDefinition %s: %w", pool.Spec.DefinitionRef.Name, err)
 	}
 
-	runtimeDefs, err := scope.Kube().ListCachedMany[*configsv1alpha1.RuntimeDefinitionList](ctx)
+	runtimeDefs, err := ctx.ListCachedMany[*configsv1alpha1.RuntimeDefinitionList]()
 	if err != nil {
 		return err
 	}
 
-	plan, err := planDeviceRuntime(r.Config.Current(), managerconfig.DeviceInput{
+	plan, err := deviceobj.PlanRuntime(r.Config.Current(), managerconfig.DeviceInput{
 		WarmPool:           pool,
 		Definition:         def,
 		RuntimeDefinitions: runtimeDefs.Items,
@@ -279,7 +275,7 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 	// Scale up missing warm replicas.
 	pauseWhenReady := ptr.Deref(pool.Spec.PauseWhenReady, true)
 	for int32(len(active)) < desired {
-		created, err := r.createWarmReplica(ctx, scope, plan, pauseWhenReady)
+		created, err := r.createWarmReplica(ctx, plan, pauseWhenReady)
 		if err != nil {
 			return err
 		}
@@ -306,33 +302,32 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(
 		reason = "Warming"
 	}
 
-	conditions.Set(&pool.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionReady, status, reason, message)
+	conditions.Set(&pool.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionReady, status, reason, message)
 
 	return nil
 }
 
 func (r *DeviceWarmPoolReconciler) createWarmReplica(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.DeviceWarmPool],
-	plan *deviceRuntimePlan,
+	ctx *reconcilex.Context[*devicesv1alpha1.DeviceWarmPool],
+	plan *deviceobj.RuntimePlan,
 	pauseWhenReady bool,
 ) (*corev1.Pod, error) {
-	pool := scope.Object()
-	kube := scope.Kube()
+	pool := ctx.Object()
+	kube := ctx.Kube()
 
 	suffix, err := generateRandomHex(4)
 	if err != nil {
 		return nil, fmt.Errorf("generate warm replica suffix: %w", err)
 	}
 
-	podName := warmReplicaPodName(pool.Name, suffix)
-	pvcName := warmReplicaPVCName(pool.Name, suffix)
-	tokenSecretName := warmReplicaTokenSecretName(pool.Name, suffix)
+	podName := deviceobj.WarmReplicaPodName(pool.Name, suffix)
+	pvcName := deviceobj.WarmReplicaPVCName(pool.Name, suffix)
+	tokenSecretName := deviceobj.WarmReplicaTokenSecretName(pool.Name, suffix)
 
 	labels := map[string]string{
-		labelWarmPoolName:     pool.Name,
-		labelWarmPoolState:    warmPoolStateAvailable,
-		labelDeviceDefinition: plan.DefinitionName,
+		deviceobj.LabelWarmPoolName: pool.Name,
+		labelWarmPoolState:          warmPoolStateAvailable,
+		labelDeviceDefinition:       plan.DefinitionName,
 	}
 
 	token, err := generateRandomHex(24)
@@ -348,7 +343,7 @@ func (r *DeviceWarmPoolReconciler) createWarmReplica(
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
-			internalTokenSecretKey: []byte(token),
+			deviceobj.InternalTokenSecretKey: []byte(token),
 		},
 	}
 
@@ -362,7 +357,7 @@ func (r *DeviceWarmPoolReconciler) createWarmReplica(
 		return nil, fmt.Errorf("create warm Secret %s: %w", sec.Name, err)
 	}
 
-	pvc := buildDevicePVC(pool.Namespace, pvcName, plan, labels)
+	pvc := deviceobj.BuildPVC(pool.Namespace, pvcName, plan, labels)
 
 	err = controllerutil.SetControllerReference(pool, pvc, kube.Scheme())
 	if err != nil {
@@ -374,7 +369,7 @@ func (r *DeviceWarmPoolReconciler) createWarmReplica(
 		return nil, fmt.Errorf("create warm PVC %s: %w", pvc.Name, err)
 	}
 
-	pod, err := buildDevicePod(
+	pod, err := deviceobj.BuildPod(
 		pool.Namespace,
 		podName,
 		pvcName,
@@ -383,9 +378,9 @@ func (r *DeviceWarmPoolReconciler) createWarmReplica(
 		plan,
 		labels,
 		map[string]string{
-			annotationWarmPoolPVC:                 pvcName,
-			annotationWarmPoolInternalTokenSecret: tokenSecretName,
-			annotationPoolKeyDigest:               plan.PoolKeyDigest,
+			deviceobj.AnnotationWarmPoolPVC:                 pvcName,
+			deviceobj.AnnotationWarmPoolInternalTokenSecret: tokenSecretName,
+			annotationPoolKeyDigest:                         plan.PoolKeyDigest,
 		},
 		pauseWhenReady,
 	)

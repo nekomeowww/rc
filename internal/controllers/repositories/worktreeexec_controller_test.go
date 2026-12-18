@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -71,7 +72,7 @@ var _ = Describe("WorktreeExec Job", func() {
 			},
 		}
 
-		job := worktreeExecJob(exec, worktree, testRunnerImage)
+		job := repoobj.BuildWorktreeExecJob(exec, worktree, testRunnerImage)
 		container := job.Spec.Template.Spec.Containers[0]
 		Expect(container.Command).To(Equal([]string{testWorktreeExecGit}))
 		Expect(container.Args).To(Equal([]string{testStatusArgument, testWorktreeExecArg}))
@@ -86,10 +87,10 @@ var _ = Describe("WorktreeExec Job", func() {
 		}
 		worktree := &repositoriesv1alpha1.Worktree{
 			Name:   "generated",
-			Status: repositoriesv1alpha1.WorktreeStatus{WorktreePath: workerMountPath},
+			Status: repositoriesv1alpha1.WorktreeStatus{WorktreePath: repoobj.WorkerMountPath},
 		}
 
-		job := worktreeExecJob(exec, worktree, testRunnerImage)
+		job := repoobj.BuildWorktreeExecJob(exec, worktree, testRunnerImage)
 		Expect(job.Spec.Template.Spec.Containers[0].WorkingDir).To(Equal(worktrees.VolumeRootMountPath(worktree.Name)))
 	})
 
@@ -140,7 +141,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
 
 		exec := worktreeExecWithRecordedJob()
-		worktree := withHolders(readyWorktreeForExec(), execHolder(exec))
+		worktree := withHolders(readyWorktreeForExec(), repoobj.ExecHolder(exec))
 		holder := string(exec.UID)
 		lease := &coordinationv1.Lease{
 			Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: testNamespace, Labels: map[string]string{worktrees.LegacyHolderLabel: exec.Name},
@@ -294,7 +295,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
 
 		exec := worktreeExecWithRecordedJob()
-		worktree := withHolders(readyWorktreeForExec(), execHolder(exec))
+		worktree := withHolders(readyWorktreeForExec(), repoobj.ExecHolder(exec))
 		pod := &corev1.Pod{
 			Name: "orphaned-command-pod", Namespace: exec.Namespace, Labels: map[string]string{"job-name": exec.Status.JobName}}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&repositoriesv1alpha1.WorktreeExec{}).WithObjects(exec, worktree, pod).Build()

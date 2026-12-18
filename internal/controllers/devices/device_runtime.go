@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -58,45 +59,39 @@ type workspaceDeviceEntry struct {
 	Endpoints []devicesv1alpha1.DeviceEndpointStatus `json:"endpoints,omitempty"`
 }
 
-func (r *DeviceReconciler) ensureCredentials(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
-) error {
-	dev := scope.Object()
+func (r *DeviceReconciler) ensureCredentials(ctx *reconcilex.Context[*devicesv1alpha1.Device]) error {
+	dev := ctx.Object()
 	state := deviceStateFromContext(ctx)
 
-	accessToken, err := r.ensureSecretToken(ctx, scope, deviceTokenSecretName(dev.Name), deviceTokenSecretKey)
+	accessToken, err := r.ensureSecretToken(ctx, deviceobj.DeviceTokenSecretName(dev.Name), deviceobj.DeviceTokenSecretKey)
 	if err != nil {
 		return err
 	}
 
-	internalToken, err := r.ensureSecretToken(ctx, scope, deviceInternalTokenSecretName(dev.Name), internalTokenSecretKey)
+	internalToken, err := r.ensureSecretToken(ctx, deviceobj.DeviceInternalTokenSecretName(dev.Name), deviceobj.InternalTokenSecretKey)
 	if err != nil {
 		return err
 	}
 
-	dev.Status.AccessTokenSecretName = deviceTokenSecretName(dev.Name)
+	dev.Status.AccessTokenSecretName = deviceobj.DeviceTokenSecretName(dev.Name)
 	state.accessToken = accessToken
 	state.internalToken = internalToken
 
 	return nil
 }
 
-func (r *DeviceReconciler) ensureRuntime(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
-) error {
-	dev := scope.Object()
+func (r *DeviceReconciler) ensureRuntime(ctx *reconcilex.Context[*devicesv1alpha1.Device]) error {
+	dev := ctx.Object()
 	state := deviceStateFromContext(ctx)
 	plan := state.plan
 
 	if state.existingPod != nil {
-		return r.reconcileExistingPod(ctx, scope, state, state.existingPod)
+		return r.reconcileExistingPod(ctx, state, state.existingPod)
 	}
 
 	logger := log.FromContext(ctx)
 
-	adoptedPod, adoptedPVC, adoptedToken, claimed, adoptErr := r.tryAdoptWarmPod(ctx, scope, plan)
+	adoptedPod, adoptedPVC, adoptedToken, claimed, adoptErr := r.tryAdoptWarmPod(ctx, plan)
 	if adoptErr != nil {
 		if claimed {
 			// Pod ownership already transferred; retry ownership transfer or Resume
@@ -109,7 +104,7 @@ func (r *DeviceReconciler) ensureRuntime(
 
 	if adoptedPod != nil {
 		dev.Status.StateVolumeClaimName = adoptedPVC
-		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionStorageReady, metav1.ConditionTrue, "Ready", "State PVC ready")
+		conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionStorageReady, metav1.ConditionTrue, "Ready", "State PVC ready")
 
 		state.pod = adoptedPod
 		if adoptedToken != "" {
@@ -121,30 +116,30 @@ func (r *DeviceReconciler) ensureRuntime(
 
 	pvcName := dev.Status.StateVolumeClaimName
 	if pvcName == "" {
-		pvcName = deviceStatePVCName(dev.Name)
+		pvcName = deviceobj.DeviceStatePVCName(dev.Name)
 	}
 
-	err := r.ensurePVC(ctx, scope, pvcName, plan)
+	err := r.ensurePVC(ctx, pvcName, plan)
 	if err != nil {
 		return err
 	}
 
 	dev.Status.StateVolumeClaimName = pvcName
-	conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionStorageReady, metav1.ConditionTrue, "Ready", "State PVC ready")
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionStorageReady, metav1.ConditionTrue, "Ready", "State PVC ready")
 
-	err = r.deleteTerminalColdPodIfPresent(ctx, scope)
+	err = r.deleteTerminalColdPodIfPresent(ctx)
 	if err != nil {
 		return err
 	}
 
 	if plan.DesiredGPUTemplate != nil {
-		err = ensureGPUTemplate(ctx, scope.Kube(), dev, plan.DesiredGPUTemplate)
+		err = ensureGPUTemplate(ctx, ctx.Kube(), dev, plan.DesiredGPUTemplate)
 		if err != nil {
 			return err
 		}
 	}
 
-	pod, err := r.createColdPod(ctx, scope, pvcName, plan)
+	pod, err := r.createColdPod(ctx, pvcName, plan)
 	if err != nil {
 		return err
 	}
@@ -155,21 +150,20 @@ func (r *DeviceReconciler) ensureRuntime(
 }
 
 func (r *DeviceReconciler) reconcileExistingPod(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
 	state *deviceReconcileState,
 	pod *corev1.Pod,
 ) error {
-	dev := scope.Object()
+	dev := ctx.Object()
 
-	err := r.ensureAdoptedWarmResourcesOwned(ctx, scope, pod)
+	err := r.ensureAdoptedWarmResourcesOwned(ctx, pod)
 	if err != nil {
 		return err
 	}
 
-	tokenSecretName := podInternalTokenSecretName(pod, dev.Name)
-	if tokenSecretName != deviceInternalTokenSecretName(dev.Name) {
-		tok, err := r.readSecretToken(ctx, scope.Kube(), dev.Namespace, tokenSecretName, internalTokenSecretKey)
+	tokenSecretName := deviceobj.PodInternalTokenSecretName(pod, dev.Name)
+	if tokenSecretName != deviceobj.DeviceInternalTokenSecretName(dev.Name) {
+		tok, err := r.readSecretToken(ctx, ctx.Kube(), dev.Namespace, tokenSecretName, deviceobj.InternalTokenSecretKey)
 		if err != nil {
 			return fmt.Errorf("read adopted Pod internal token Secret %s: %w", tokenSecretName, err)
 		}
@@ -178,13 +172,13 @@ func (r *DeviceReconciler) reconcileExistingPod(
 	}
 
 	if dev.Status.StateVolumeClaimName == "" {
-		if pvcName := warmPodPVCName(pod); pvcName != "" {
+		if pvcName := deviceobj.WarmPodPVCName(pod); pvcName != "" {
 			dev.Status.StateVolumeClaimName = pvcName
 		}
 	}
 
 	if dev.Status.StateVolumeClaimName != "" {
-		conditions.Set(&dev.Status.Conditions, scope.Generation(), devicesv1alpha1.DeviceConditionStorageReady, metav1.ConditionTrue, "Ready", "State PVC ready")
+		conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionStorageReady, metav1.ConditionTrue, "Ready", "State PVC ready")
 	}
 
 	state.pod = pod
@@ -193,11 +187,10 @@ func (r *DeviceReconciler) reconcileExistingPod(
 }
 
 func (r *DeviceReconciler) tryAdoptWarmPod(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
-	plan *deviceRuntimePlan,
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
+	plan *deviceobj.RuntimePlan,
 ) (*corev1.Pod, string, string, bool, error) {
-	dev := scope.Object()
+	dev := ctx.Object()
 	if dev.Spec.WarmPoolName == "" {
 		return nil, "", "", false, nil
 	}
@@ -211,7 +204,7 @@ func (r *DeviceReconciler) tryAdoptWarmPod(
 		return nil, "", "", false, nil
 	}
 
-	store := warmPoolStore{kube: scope.Kube()}
+	store := warmPoolStore{kube: ctx.Kube()}
 
 	pods, err := store.listAvailableByName(ctx, dev.Namespace, dev.Spec.WarmPoolName)
 	if err != nil {
@@ -240,18 +233,18 @@ func (r *DeviceReconciler) tryAdoptWarmPod(
 			continue
 		}
 
-		pvcName := warmPodPVCName(candidate)
+		pvcName := deviceobj.WarmPodPVCName(candidate)
 		if pvcName == "" {
 			continue
 		}
 
-		err := scope.Adopt(ctx, candidate, func(p *corev1.Pod) error {
+		err := ctx.Adopt(candidate, func(p *corev1.Pod) error {
 			if p.Labels == nil {
 				p.Labels = make(map[string]string)
 			}
 
 			p.Labels[labelWarmPoolState] = warmPoolStateClaimed
-			p.Labels[labelDeviceName] = dev.Name
+			p.Labels[deviceobj.LabelDeviceName] = dev.Name
 
 			return nil
 		})
@@ -270,25 +263,25 @@ func (r *DeviceReconciler) tryAdoptWarmPod(
 		dev.Status.StateVolumeClaimName = pvcName
 		dev.Status.Phase = devicesv1alpha1.DevicePhasePaused
 
-		err = scope.Checkpoint(ctx)
+		err = ctx.Checkpoint()
 		if err != nil {
 			return nil, "", "", true, fmt.Errorf("checkpoint adopted warm Pod %s: %w", candidate.Name, err)
 		}
 
-		err = r.ensureAdoptedWarmResourcesOwned(ctx, scope, candidate)
+		err = r.ensureAdoptedWarmResourcesOwned(ctx, candidate)
 		if err != nil {
 			return nil, "", "", true, err
 		}
 
-		tokenSecretName := podInternalTokenSecretName(candidate, dev.Name)
+		tokenSecretName := deviceobj.PodInternalTokenSecretName(candidate, dev.Name)
 
-		warmToken, err := r.readSecretToken(ctx, scope.Kube(), dev.Namespace, tokenSecretName, internalTokenSecretKey)
+		warmToken, err := r.readSecretToken(ctx, ctx.Kube(), dev.Namespace, tokenSecretName, deviceobj.InternalTokenSecretKey)
 		if err != nil {
 			return nil, "", "", true, fmt.Errorf("read warm Pod internal token Secret %s: %w", tokenSecretName, err)
 		}
 
 		if candidate.Status.PodIP != "" {
-			err = r.lifecycle.Resume(ctx, candidate.Status.PodIP, warmToken)
+			err = r.resumeGuest(ctx, candidate.Status.PodIP, warmToken)
 			if err != nil {
 				return nil, "", "", true, fmt.Errorf("resume adopted warm Pod %s: %w", candidate.Name, err)
 			}
@@ -303,35 +296,33 @@ func (r *DeviceReconciler) tryAdoptWarmPod(
 }
 
 func (r *DeviceReconciler) ensureAdoptedWarmResourcesOwned(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
 	pod *corev1.Pod,
 ) error {
-	if !hasWarmPoolProvenance(pod) {
+	if !deviceobj.HasWarmPoolProvenance(pod) {
 		return nil
 	}
 
-	err := r.adoptWarmPVC(ctx, scope, pod)
+	err := r.adoptWarmPVC(ctx, pod)
 	if err != nil {
 		return err
 	}
 
-	return r.adoptWarmInternalTokenSecret(ctx, scope, pod)
+	return r.adoptWarmInternalTokenSecret(ctx, pod)
 }
 
 func (r *DeviceReconciler) adoptWarmPVC(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
 	pod *corev1.Pod,
 ) error {
-	pvcName := warmPodPVCName(pod)
+	pvcName := deviceobj.WarmPodPVCName(pod)
 	if pvcName == "" {
 		return nil
 	}
 
-	dev := scope.Object()
+	dev := ctx.Object()
 
-	pvc, err := scope.Kube().GetOne[*corev1.PersistentVolumeClaim](ctx, types.NamespacedName{
+	pvc, err := ctx.GetOne[*corev1.PersistentVolumeClaim](types.NamespacedName{
 		Namespace: dev.Namespace,
 		Name:      pvcName,
 	})
@@ -343,18 +334,18 @@ func (r *DeviceReconciler) adoptWarmPVC(
 		return nil
 	}
 
-	err = verifyWarmPoolCompanionOwner(pod, pvc, "PVC")
+	err = deviceobj.VerifyWarmPoolCompanionOwner(pod, pvc, "PVC")
 	if err != nil {
 		return err
 	}
 
-	err = scope.Adopt(ctx, pvc, func(claim *corev1.PersistentVolumeClaim) error {
+	err = ctx.Adopt(pvc, func(claim *corev1.PersistentVolumeClaim) error {
 		if claim.Labels == nil {
 			claim.Labels = make(map[string]string)
 		}
 
 		claim.Labels[labelWarmPoolState] = warmPoolStateClaimed
-		claim.Labels[labelDeviceName] = dev.Name
+		claim.Labels[deviceobj.LabelDeviceName] = dev.Name
 
 		return nil
 	})
@@ -366,18 +357,17 @@ func (r *DeviceReconciler) adoptWarmPVC(
 }
 
 func (r *DeviceReconciler) adoptWarmInternalTokenSecret(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
 	pod *corev1.Pod,
 ) error {
-	dev := scope.Object()
+	dev := ctx.Object()
 
-	secretName := warmPodInternalTokenSecretName(pod)
-	if secretName == "" || secretName == deviceInternalTokenSecretName(dev.Name) {
+	secretName := deviceobj.WarmPodInternalTokenSecretName(pod)
+	if secretName == "" || secretName == deviceobj.DeviceInternalTokenSecretName(dev.Name) {
 		return nil
 	}
 
-	sec, err := scope.Kube().GetOne[*corev1.Secret](ctx, types.NamespacedName{
+	sec, err := ctx.GetOne[*corev1.Secret](types.NamespacedName{
 		Namespace: dev.Namespace,
 		Name:      secretName,
 	})
@@ -389,18 +379,18 @@ func (r *DeviceReconciler) adoptWarmInternalTokenSecret(
 		return nil
 	}
 
-	err = verifyWarmPoolCompanionOwner(pod, sec, "Secret")
+	err = deviceobj.VerifyWarmPoolCompanionOwner(pod, sec, "Secret")
 	if err != nil {
 		return err
 	}
 
-	err = scope.Adopt(ctx, sec, func(s *corev1.Secret) error {
+	err = ctx.Adopt(sec, func(s *corev1.Secret) error {
 		if s.Labels == nil {
 			s.Labels = make(map[string]string)
 		}
 
 		s.Labels[labelWarmPoolState] = warmPoolStateClaimed
-		s.Labels[labelDeviceName] = dev.Name
+		s.Labels[deviceobj.LabelDeviceName] = dev.Name
 
 		return nil
 	})
@@ -411,40 +401,14 @@ func (r *DeviceReconciler) adoptWarmInternalTokenSecret(
 	return nil
 }
 
-func hasWarmPoolProvenance(pod *corev1.Pod) bool {
-	if pod == nil {
-		return false
-	}
-
-	return pod.Labels[labelWarmPoolName] != "" ||
-		pod.Annotations[annotationWarmPoolPVC] != "" ||
-		pod.Annotations[annotationWarmPoolInternalTokenSecret] != ""
-}
-
-func verifyWarmPoolCompanionOwner(pod *corev1.Pod, obj metav1.Object, kind string) error {
-	owner := metav1.GetControllerOf(obj)
-	if owner == nil || owner.Kind != "DeviceWarmPool" {
-		return fmt.Errorf("refusing to adopt %s %s: controller owner is not DeviceWarmPool", kind, obj.GetName())
-	}
-
-	if poolName := pod.Labels[labelWarmPoolName]; poolName != "" && owner.Name != poolName {
-		return fmt.Errorf("refusing to adopt %s %s: controlled by DeviceWarmPool %q, expected %q", kind, obj.GetName(), owner.Name, poolName)
-	}
-
-	return nil
-}
-
-func (r *DeviceReconciler) deleteTerminalColdPodIfPresent(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
-) error {
-	dev := scope.Object()
+func (r *DeviceReconciler) deleteTerminalColdPodIfPresent(ctx *reconcilex.Context[*devicesv1alpha1.Device]) error {
+	dev := ctx.Object()
 	key := types.NamespacedName{
 		Namespace: dev.Namespace,
-		Name:      devicePodName(dev.Name),
+		Name:      deviceobj.DevicePodName(dev.Name),
 	}
 
-	existing, err := scope.Kube().GetCachedOne[*corev1.Pod](ctx, key)
+	existing, err := ctx.GetCachedOne[*corev1.Pod](key)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
@@ -458,7 +422,7 @@ func (r *DeviceReconciler) deleteTerminalColdPodIfPresent(
 	}
 
 	if conditions.IsPodTerminal(existing) || !existing.DeletionTimestamp.IsZero() {
-		return scope.Kube().AwaitDeletedOne[*corev1.Pod](ctx, key, suspendAwaitPoll)
+		return ctx.AwaitDeletedOne[*corev1.Pod](key, suspendAwaitPoll)
 	}
 
 	return nil
@@ -487,7 +451,7 @@ func (r *DeviceReconciler) findActivePod(
 		ctx,
 		client.InNamespace(dev.Namespace),
 		client.MatchingLabels{
-			labelDeviceName: dev.Name,
+			deviceobj.LabelDeviceName: dev.Name,
 		},
 	)
 	if err != nil {
@@ -505,18 +469,17 @@ func (r *DeviceReconciler) findActivePod(
 }
 
 func (r *DeviceReconciler) ensurePVC(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
 	pvcName string,
-	plan *deviceRuntimePlan,
+	plan *deviceobj.RuntimePlan,
 ) error {
-	dev := scope.Object()
+	dev := ctx.Object()
 	key := types.NamespacedName{
 		Namespace: dev.Namespace,
 		Name:      pvcName,
 	}
 
-	existing, err := scope.Kube().GetOne[*corev1.PersistentVolumeClaim](ctx, key)
+	existing, err := ctx.GetOne[*corev1.PersistentVolumeClaim](key)
 	if err == nil {
 		if !existing.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(existing, dev) {
 			msg := fmt.Sprintf("Waiting for previous state PVC %q to finish terminating", pvcName)
@@ -526,7 +489,7 @@ func (r *DeviceReconciler) ensurePVC(
 
 			conditions.Set(
 				&dev.Status.Conditions,
-				scope.Generation(),
+				ctx.Generation(),
 				devicesv1alpha1.DeviceConditionStorageReady,
 				metav1.ConditionFalse,
 				reasonStorageTerminating,
@@ -534,7 +497,7 @@ func (r *DeviceReconciler) ensurePVC(
 			)
 			conditions.Set(
 				&dev.Status.Conditions,
-				scope.Generation(),
+				ctx.Generation(),
 				devicesv1alpha1.DeviceConditionReady,
 				metav1.ConditionFalse,
 				reasonStorageTerminating,
@@ -547,21 +510,21 @@ func (r *DeviceReconciler) ensurePVC(
 		return fmt.Errorf("check existing Device PVC %s: %w", pvcName, err)
 	}
 
-	desired := buildDevicePVC(dev.Namespace, pvcName, plan, map[string]string{
-		labelDeviceName:       dev.Name,
-		labelDeviceDefinition: plan.DefinitionName,
+	desired := deviceobj.BuildPVC(dev.Namespace, pvcName, plan, map[string]string{
+		deviceobj.LabelDeviceName: dev.Name,
+		labelDeviceDefinition:     plan.DefinitionName,
 	})
 
 	pvc := new(corev1.PersistentVolumeClaim)
 	pvc.Name = pvcName
 	pvc.Namespace = dev.Namespace
 
-	_, err = scope.EnsureOwnedOne(ctx, pvc, func(current *corev1.PersistentVolumeClaim) error {
+	_, err = ctx.EnsureOwnedOne(pvc, func(current *corev1.PersistentVolumeClaim) error {
 		if current.Labels == nil {
 			current.Labels = make(map[string]string)
 		}
 
-		current.Labels[labelDeviceName] = dev.Name
+		current.Labels[deviceobj.LabelDeviceName] = dev.Name
 		current.Labels[labelDeviceDefinition] = plan.DefinitionName
 
 		// Only populate immutable PVC spec fields on creation.
@@ -615,24 +578,23 @@ func ensureGPUTemplate(
 }
 
 func (r *DeviceReconciler) createColdPod(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
 	pvcName string,
-	plan *deviceRuntimePlan,
+	plan *deviceobj.RuntimePlan,
 ) (*corev1.Pod, error) {
-	dev := scope.Object()
-	podName := devicePodName(dev.Name)
+	dev := ctx.Object()
+	podName := deviceobj.DevicePodName(dev.Name)
 
-	pod, err := buildDevicePod(
+	pod, err := deviceobj.BuildPod(
 		dev.Namespace,
 		podName,
 		pvcName,
-		deviceInternalTokenSecretName(dev.Name),
-		deviceTokenSecretName(dev.Name),
+		deviceobj.DeviceInternalTokenSecretName(dev.Name),
+		deviceobj.DeviceTokenSecretName(dev.Name),
 		plan,
 		map[string]string{
-			labelDeviceName:       dev.Name,
-			labelDeviceDefinition: plan.DefinitionName,
+			deviceobj.LabelDeviceName: dev.Name,
+			labelDeviceDefinition:     plan.DefinitionName,
 		},
 		map[string]string{
 			annotationPoolKeyDigest: plan.PoolKeyDigest,
@@ -643,12 +605,12 @@ func (r *DeviceReconciler) createColdPod(
 		return nil, err
 	}
 
-	err = controllerutil.SetControllerReference(dev, pod, scope.Kube().Scheme())
+	err = controllerutil.SetControllerReference(dev, pod, ctx.Kube().Scheme())
 	if err != nil {
 		return nil, fmt.Errorf("set Pod owner reference: %w", err)
 	}
 
-	err = scope.Kube().Client().Create(ctx, pod)
+	err = ctx.Kube().Client().Create(ctx, pod)
 	if err != nil {
 		return nil, fmt.Errorf("create Device Pod %s: %w", pod.Name, err)
 	}
@@ -657,23 +619,22 @@ func (r *DeviceReconciler) createColdPod(
 }
 
 func (r *DeviceReconciler) ensureService(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
 	endpoints []devicedef.EndpointSpec,
 ) error {
-	dev := scope.Object()
-	desired := buildDeviceService(dev, endpoints)
+	dev := ctx.Object()
+	desired := deviceobj.BuildService(dev, endpoints)
 
 	svc := new(corev1.Service)
 	svc.Name = desired.Name
 	svc.Namespace = dev.Namespace
 
-	_, err := scope.EnsureOwnedOne(ctx, svc, func(current *corev1.Service) error {
+	_, err := ctx.EnsureOwnedOne(svc, func(current *corev1.Service) error {
 		if current.Labels == nil {
 			current.Labels = make(map[string]string)
 		}
 
-		current.Labels[labelDeviceName] = dev.Name
+		current.Labels[deviceobj.LabelDeviceName] = dev.Name
 		current.Spec.Type = desired.Spec.Type
 		current.Spec.Selector = desired.Spec.Selector
 		current.Spec.Ports = desired.Spec.Ports
@@ -688,24 +649,23 @@ func (r *DeviceReconciler) ensureService(
 }
 
 func (r *DeviceReconciler) ensureSecretToken(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
 	secretName string,
 	key string,
 ) (string, error) {
-	dev := scope.Object()
+	dev := ctx.Object()
 	sec := new(corev1.Secret)
 	sec.Name = secretName
 	sec.Namespace = dev.Namespace
 
 	var token string
 
-	_, err := scope.EnsureOwnedOne(ctx, sec, func(current *corev1.Secret) error {
+	_, err := ctx.EnsureOwnedOne(sec, func(current *corev1.Secret) error {
 		if current.Labels == nil {
 			current.Labels = make(map[string]string)
 		}
 
-		current.Labels[labelDeviceName] = dev.Name
+		current.Labels[deviceobj.LabelDeviceName] = dev.Name
 		current.Type = corev1.SecretTypeOpaque
 
 		if tok := strings.TrimSpace(string(current.Data[key])); tok != "" {
@@ -754,12 +714,11 @@ func (r *DeviceReconciler) readSecretToken(
 }
 
 func (r *DeviceReconciler) reconcileWorkspaceAttachments(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.Device],
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
 	accessToken string,
 ) error {
-	dev := scope.Object()
-	kubeClient := scope.Kube().Client()
+	dev := ctx.Object()
+	kubeClient := ctx.Kube().Client()
 
 	desiredWorkspaces := make(map[string]struct{}, len(dev.Spec.Attachments))
 	for _, att := range dev.Spec.Attachments {
@@ -852,7 +811,7 @@ func (r *DeviceReconciler) upsertWorkspaceAttachment(
 	entry workspaceDeviceEntry,
 	accessToken string,
 ) error {
-	secretName := workspaceDevicesSecretName(workspaceName)
+	secretName := deviceobj.WorkspaceDevicesSecretName(workspaceName)
 	key := types.NamespacedName{
 		Namespace: namespace,
 		Name:      secretName,
@@ -952,7 +911,7 @@ func (r *DeviceReconciler) detachDeviceFromWorkspace(
 	workspaceName string,
 	deviceName string,
 ) error {
-	secretName := workspaceDevicesSecretName(workspaceName)
+	secretName := deviceobj.WorkspaceDevicesSecretName(workspaceName)
 	key := types.NamespacedName{
 		Namespace: namespace,
 		Name:      secretName,
@@ -1016,14 +975,6 @@ func (r *DeviceReconciler) detachDeviceFromWorkspace(
 
 		return nil
 	})
-}
-
-func podInternalTokenSecretName(pod *corev1.Pod, deviceName string) string {
-	if secretName := warmPodInternalTokenSecretName(pod); secretName != "" {
-		return secretName
-	}
-
-	return deviceInternalTokenSecretName(deviceName)
 }
 
 func generateRandomHex(numBytes int) (string, error) {

@@ -10,11 +10,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -170,14 +170,19 @@ func (r *WorktreeReconciler) cleanupReferenceBlockers(ctx context.Context, workt
 // reconcileStorageDeletion handles a direct PVC DELETE without deleting its
 // live Worktree or silently cloning replacement data. The durable fence remains
 // after the PVC disappears, and other Kubernetes storage finalizers stay intact.
-func (r *WorktreeReconciler) reconcileStorageDeletion(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) (ctrl.Result, error) {
+func (r *WorktreeReconciler) reconcileStorageDeletion(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) error {
 	claimName, wait, err := r.prepareWorktreeCleanup(ctx, worktree)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	if wait != nil {
-		return ctrl.Result{RequeueAfter: worktreeRequeueDelay}, r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleting", "Storage deletion requested; waiting for mounts, writers and Pods to stop")
+		statusErr := r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleting", "Storage deletion requested; waiting for mounts, writers and Pods to stop")
+		if statusErr != nil {
+			return statusErr
+		}
+
+		return reconcilex.RequeueAfter(worktreeRequeueDelay)
 	}
 
 	claim := new(corev1.PersistentVolumeClaim)
@@ -185,34 +190,34 @@ func (r *WorktreeReconciler) reconcileStorageDeletion(ctx context.Context, workt
 	err = r.APIReader.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: claimName}, claim)
 	if err == nil {
 		if !metav1.IsControlledBy(claim, worktree) || claim.DeletionTimestamp.IsZero() {
-			return ctrl.Result{}, r.setStorageDeletionStatus(ctx, worktree, "VolumeDeletionFenced", "Storage admission is permanently closed; inspect the Worktree before replacing it")
+			return r.setStorageDeletionStatus(ctx, worktree, "VolumeDeletionFenced", "Storage admission is permanently closed; inspect the Worktree before replacing it")
 		}
 
 		err := r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleting", "Storage deletion requested; waiting for PVC cleanup")
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
 		err = worktrees.ReleaseVolumeProtection(ctx, r.Client, claim)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
-		return ctrl.Result{RequeueAfter: worktreeRequeueDelay}, nil
+		return reconcilex.RequeueAfter(worktreeRequeueDelay)
 	} else if !errors.IsNotFound(err) {
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("get: %w", err)
+			return fmt.Errorf("get: %w", err)
 		}
 
-		return ctrl.Result{}, nil
+		return nil
 	}
 
 	err = r.releaseClone(ctx, worktree)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	return ctrl.Result{}, r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleted", "Storage was explicitly deleted; this Worktree will not recreate a checkout")
+	return r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleted", "Storage was explicitly deleted; this Worktree will not recreate a checkout")
 }
 
 func (r *WorktreeReconciler) setStorageDeletionStatus(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, reason, message string) error {
@@ -241,13 +246,8 @@ func (r *WorktreeReconciler) cloneGate() repositoryaccess.Gate {
 	return repositoryaccess.Gate{Client: r.Client, Reader: r.APIReader}
 }
 
-// cloneHolder identifies a Worktree's clone reservation on its Repository.
-func cloneHolder(worktree *repositoriesv1alpha1.Worktree) holdset.Holder {
-	return repositoryaccess.Holder(repositoryaccess.KindWorktree, worktree, repositoryaccess.Clone)
-}
-
 // releaseClone drops a Worktree's clone reservation. It is idempotent.
 func (r *WorktreeReconciler) releaseClone(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) error {
 	key := client.ObjectKey{Namespace: worktree.Namespace, Name: worktree.Spec.RepositoryRef.Name}
-	return r.cloneGate().ReleaseNamed(ctx, key, cloneHolder(worktree).Key())
+	return r.cloneGate().ReleaseNamed(ctx, key, repoobj.CloneHolder(worktree).Key())
 }

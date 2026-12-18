@@ -26,6 +26,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/needypod"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
 func TestWorkspaceNeedyExecutorService(t *testing.T) {
@@ -33,14 +34,14 @@ func TestWorkspaceNeedyExecutorService(t *testing.T) {
 
 	workspace := serviceWorkspace()
 	workspace.Spec.Needy = &workspacesv1alpha1.WorkspaceNeedy{Executor: &workspacesv1alpha1.WorkspaceNeedyExecutor{}}
-	services, environment, reason, _ := compileWorkspaceServices(workspace)
+	services, environment, reason, _ := workspaceobj.CompileWorkspaceServices(workspace)
 	require.Empty(t, reason)
 	require.Len(t, services, 2)
 	service := services[1]
-	assert.Equal(t, needyExecutorServiceName, service.Name)
+	assert.Equal(t, workspaceobj.NeedyExecutorServiceName, service.Name)
 	assert.Equal(t, "/opt/needy/bin/needy runner serve --address tcp://needy-daemon."+testNamespace+".svc:7400 "+
 		"--name ws-"+workspace.Name+" "+
-		"--credential-env "+needyCredentialVariable+" --roles executor --activity-hook /opt/rc/bin/rc-kube process touch",
+		"--credential-env "+workspaceobj.NeedyCredentialVariable+" --roles executor --activity-hook /opt/rc/bin/rc-kube process touch",
 		strings.Join(service.Command, " "))
 
 	var credential *corev1.EnvVar
@@ -54,7 +55,7 @@ func TestWorkspaceNeedyExecutorService(t *testing.T) {
 	require.NotNil(t, credential)
 	assert.Equal(t, needypod.CredentialKey, credential.ValueFrom.SecretKeyRef.Key)
 
-	workspace.Spec.Services[0].Name = needyExecutorServiceName
-	_, _, reason, _ = compileWorkspaceServices(workspace) //nolint:dogsled // test only inspects failure reason
-	assert.Equal(t, reasonInvalidServiceEnvironment, reason)
+	workspace.Spec.Services[0].Name = workspaceobj.NeedyExecutorServiceName
+	_, _, reason, _ = workspaceobj.CompileWorkspaceServices(workspace) //nolint:dogsled // test only inspects failure reason
+	assert.Equal(t, workspaceobj.ReasonInvalidServiceEnvironment, reason)
 }

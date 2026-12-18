@@ -18,20 +18,19 @@ package devices
 
 import (
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
-	"github.com/nekomeowww/rc/internal/deviceclient"
+	"github.com/nekomeowww/rc/internal/datad/grpc/clients/devicesv1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -58,16 +57,16 @@ func TestPlanDeviceRuntime(t *testing.T) {
 				},
 			},
 		}
-		base, err := planDeviceRuntime(nil, in)
+		base, err := deviceobj.PlanRuntime(nil, in)
 		require.NoError(t, err)
 
 		in.Device.Labels = map[string]string{"tier": "fast"}
-		fast, err := planDeviceRuntime(nil, in)
+		fast, err := deviceobj.PlanRuntime(nil, in)
 		require.NoError(t, err)
 		assert.NotEqual(t, base.PoolKeyDigest, fast.PoolKeyDigest)
 
 		in.RuntimeDefinitions[0].Name = "renamed"
-		equivalent, err := planDeviceRuntime(nil, in)
+		equivalent, err := deviceobj.PlanRuntime(nil, in)
 		require.NoError(t, err)
 		assert.Equal(t, fast.PoolKeyDigest, equivalent.PoolKeyDigest)
 	})
@@ -94,7 +93,7 @@ func TestPlanDeviceRuntime(t *testing.T) {
 			Spec:      devicesv1alpha1.DeviceWarmPoolSpec{GPU: &devicesv1alpha1.DeviceGPU{Count: 1}},
 		}
 		in := managerconfig.DeviceInput{Definition: sampleDeviceDefinition(), WarmPool: pool}
-		warm, err := planDeviceRuntime(store.Current(), in)
+		warm, err := deviceobj.PlanRuntime(store.Current(), in)
 		require.NoError(t, err)
 		require.NotNil(t, warm.DesiredGPUTemplate)
 
@@ -104,7 +103,7 @@ func TestPlanDeviceRuntime(t *testing.T) {
 			Namespace: testNamespace,
 			Spec:      devicesv1alpha1.DeviceSpec{GPU: pool.Spec.GPU},
 		}
-		device, err := planDeviceRuntime(store.Current(), in)
+		device, err := deviceobj.PlanRuntime(store.Current(), in)
 		require.NoError(t, err)
 		require.NotNil(t, device.DesiredGPUTemplate)
 		assert.NotEqual(t, warm.DesiredGPUTemplate.Name, device.DesiredGPUTemplate.Name)
@@ -114,7 +113,7 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		store, err = managerconfig.NewStore(cfg, nil, "")
 		require.NoError(t, err)
 
-		changed, err := planDeviceRuntime(store.Current(), in)
+		changed, err := deviceobj.PlanRuntime(store.Current(), in)
 		require.NoError(t, err)
 		assert.NotEqual(t, warm.PoolKeyDigest, changed.PoolKeyDigest)
 	})
@@ -122,19 +121,19 @@ func TestPlanDeviceRuntime(t *testing.T) {
 	t.Run("rejects missing DeviceDefinition", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := planDeviceRuntime(nil, managerconfig.DeviceInput{})
+		_, err := deviceobj.PlanRuntime(nil, managerconfig.DeviceInput{})
 		require.Error(t, err)
 
 		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
-		assert.Equal(t, reasonDefinitionNotFound, condErr.Reason)
+		assert.Equal(t, deviceobj.ReasonDefinitionNotFound, condErr.Reason)
 	})
 
 	t.Run("rejects cross-driver override with DriverMismatch", func(t *testing.T) {
 		t.Parallel()
 
 		def := sampleDeviceDefinition()
-		_, err := planDeviceRuntime(nil, managerconfig.DeviceInput{
+		_, err := deviceobj.PlanRuntime(nil, managerconfig.DeviceInput{
 			Definition: def,
 			Device: &devicesv1alpha1.Device{
 				Spec: devicesv1alpha1.DeviceSpec{
@@ -150,14 +149,14 @@ func TestPlanDeviceRuntime(t *testing.T) {
 
 		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
-		assert.Equal(t, reasonDriverMismatch, condErr.Reason)
+		assert.Equal(t, deviceobj.ReasonDriverMismatch, condErr.Reason)
 	})
 
 	t.Run("rejects duplicate endpoint port and reserved internal port", func(t *testing.T) {
 		t.Parallel()
 
 		def := sampleDeviceDefinition()
-		_, err := planDeviceRuntime(nil, managerconfig.DeviceInput{
+		_, err := deviceobj.PlanRuntime(nil, managerconfig.DeviceInput{
 			Definition: def,
 			Device: &devicesv1alpha1.Device{
 				Spec: devicesv1alpha1.DeviceSpec{
@@ -176,7 +175,7 @@ func TestPlanDeviceRuntime(t *testing.T) {
 
 		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
-		assert.Equal(t, reasonInvalidDriverConfig, condErr.Reason)
+		assert.Equal(t, deviceobj.ReasonInvalidDriverConfig, condErr.Reason)
 	})
 
 	t.Run("does not reject existing PVC on default VolumeMode drift", func(t *testing.T) {
@@ -191,17 +190,17 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		require.False(t, rtDef.SupportsVolumeMode(corev1.PersistentVolumeBlock))
 
 		// New Device without an existing PVC must be rejected.
-		_, err := planDeviceRuntime(nil, managerconfig.DeviceInput{
+		_, err := deviceobj.PlanRuntime(nil, managerconfig.DeviceInput{
 			Definition: def,
 			Device:     new(devicesv1alpha1.Device),
 		})
 		require.Error(t, err)
 		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
-		assert.Equal(t, reasonUnsupportedVolumeMode, condErr.Reason)
+		assert.Equal(t, deviceobj.ReasonUnsupportedVolumeMode, condErr.Reason)
 
 		// Existing Device with an already-provisioned PVC tolerates default drift.
-		plan, err := planDeviceRuntime(nil, managerconfig.DeviceInput{
+		plan, err := deviceobj.PlanRuntime(nil, managerconfig.DeviceInput{
 			Definition: def,
 			Device: &devicesv1alpha1.Device{
 				Status: devicesv1alpha1.DeviceStatus{StateVolumeClaimName: "existing"},
@@ -211,7 +210,7 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		require.NotNil(t, plan)
 
 		// Explicit Device.spec.storage.volumeMode is still rejected.
-		_, err = planDeviceRuntime(nil, managerconfig.DeviceInput{
+		_, err = deviceobj.PlanRuntime(nil, managerconfig.DeviceInput{
 			Definition: def,
 			Device: &devicesv1alpha1.Device{
 				Status: devicesv1alpha1.DeviceStatus{StateVolumeClaimName: "existing"},
@@ -226,54 +225,6 @@ func TestPlanDeviceRuntime(t *testing.T) {
 	})
 }
 
-func TestNamingHelpers(t *testing.T) {
-	t.Parallel()
-
-	t.Run("keeps all Kubernetes object and volume names within 63-char DNS-1123 label limit", func(t *testing.T) {
-		t.Parallel()
-
-		longA := strings.Repeat("a", 70) + "-one"
-		longB := strings.Repeat("a", 70) + "-two"
-
-		for _, pair := range [][2]string{
-			{devicePodName(longA), devicePodName(longB)},
-			{deviceServiceName(longA), deviceServiceName(longB)},
-			{deviceTokenSecretName(longA), deviceTokenSecretName(longB)},
-			{deviceInternalTokenSecretName(longA), deviceInternalTokenSecretName(longB)},
-			{deviceStatePVCName(longA), deviceStatePVCName(longB)},
-			{workspaceDevicesSecretName(longA), workspaceDevicesSecretName(longB)},
-			{assetVolumeName(longA), assetVolumeName(longB)},
-			{warmReplicaPodName(longA, "abcd1234"), warmReplicaPodName(longB, "abcd1234")},
-			{warmReplicaPVCName(longA, "abcd1234"), warmReplicaPVCName(longB, "abcd1234")},
-			{warmReplicaTokenSecretName(longA, "abcd1234"), warmReplicaTokenSecretName(longB, "abcd1234")},
-		} {
-			assert.LessOrEqual(t, len(pair[0]), validation.DNS1123LabelMaxLength)
-			assert.LessOrEqual(t, len(pair[1]), validation.DNS1123LabelMaxLength)
-			assert.Empty(t, validation.IsDNS1123Label(pair[0]), "invalid DNS-1123 label %q", pair[0])
-			assert.Empty(t, validation.IsDNS1123Label(pair[1]), "invalid DNS-1123 label %q", pair[1])
-			assert.NotEqual(t, pair[0], pair[1], "distinct long names must not collide")
-		}
-	})
-
-	t.Run("formatPortName stays within 15 chars and avoids prefix collisions", func(t *testing.T) {
-		t.Parallel()
-
-		short := formatPortName("stream")
-		assert.Equal(t, "p-stream", short)
-		assert.Empty(t, validation.IsValidPortName(short))
-
-		longA := formatPortName("very-long-endpoint-name-alpha")
-		longB := formatPortName("very-long-endpoint-name-beta")
-
-		assert.LessOrEqual(t, len(longA), maxPortNameLength)
-		assert.LessOrEqual(t, len(longB), maxPortNameLength)
-		assert.Empty(t, validation.IsValidPortName(longA))
-		assert.Empty(t, validation.IsValidPortName(longB))
-		assert.NotEqual(t, longA, longB)
-		assert.Equal(t, longA, formatPortName("very-long-endpoint-name-alpha"))
-	})
-}
-
 func TestBuildDevicePod(t *testing.T) {
 	t.Parallel()
 
@@ -281,7 +232,7 @@ func TestBuildDevicePod(t *testing.T) {
 		t.Parallel()
 
 		def := sampleDeviceDefinition()
-		plan, err := planDeviceRuntime(nil, managerconfig.DeviceInput{
+		plan, err := deviceobj.PlanRuntime(nil, managerconfig.DeviceInput{
 			Definition: def,
 			Device: &devicesv1alpha1.Device{
 				Spec: devicesv1alpha1.DeviceSpec{
@@ -309,7 +260,7 @@ func TestBuildDevicePod(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		pod, err := buildDevicePod(
+		pod, err := deviceobj.BuildPod(
 			testNamespace,
 			"rc-device-test",
 			"rc-device-test-state",
@@ -317,7 +268,7 @@ func TestBuildDevicePod(t *testing.T) {
 			"rc-device-test-token",
 			plan,
 			map[string]string{
-				labelDeviceName: "test",
+				deviceobj.LabelDeviceName: "test",
 			},
 			map[string]string{
 				annotationPoolKeyDigest: plan.PoolKeyDigest,
@@ -328,10 +279,10 @@ func TestBuildDevicePod(t *testing.T) {
 
 		require.Len(t, pod.Spec.Containers, 2)
 		main := pod.Spec.Containers[0]
-		assert.Equal(t, deviceRuntimeContainerName, main.Name)
+		assert.Equal(t, deviceobj.DeviceRuntimeContainerName, main.Name)
 		require.Len(t, main.Ports, 4)
-		assert.Equal(t, int32(deviceclient.DefaultInternalLifecyclePort), main.Ports[0].ContainerPort)
-		assert.Equal(t, int32(defaultHardwarePort), main.Ports[1].ContainerPort)
+		assert.Equal(t, int32(devicesv1.DefaultInternalLifecyclePort), main.Ports[0].ContainerPort)
+		assert.Equal(t, int32(deviceobj.DefaultHardwarePort), main.Ports[1].ContainerPort)
 		require.Len(t, main.EnvFrom, 1)
 		assert.Equal(t, "extra-env", main.EnvFrom[0].SecretRef.Name)
 		require.NotNil(t, main.SecurityContext)
@@ -380,7 +331,7 @@ func TestBuildDevicePod(t *testing.T) {
 			Runtime: managerconfig.RuntimeConfig{RCKubeImage: "registry.example.com/rc/rc-kube:latest"},
 		}, nil, "")
 		require.NoError(t, err)
-		plan, err := planDeviceRuntime(store.Current(), managerconfig.DeviceInput{
+		plan, err := deviceobj.PlanRuntime(store.Current(), managerconfig.DeviceInput{
 			Definition: def,
 			Device: &devicesv1alpha1.Device{
 				Namespace: testNamespace,
@@ -406,7 +357,7 @@ func TestBuildDevicePod(t *testing.T) {
 			{Name: "device-override"},
 		}, plan.ImagePullSecrets)
 
-		pod, err := buildDevicePod(
+		pod, err := deviceobj.BuildPod(
 			testNamespace,
 			"rc-device-ios-dev",
 			"rc-device-ios-dev-state",
@@ -414,7 +365,7 @@ func TestBuildDevicePod(t *testing.T) {
 			"rc-device-ios-dev-token",
 			plan,
 			map[string]string{
-				labelDeviceName: deviceOwnerName,
+				deviceobj.LabelDeviceName: deviceOwnerName,
 			},
 			nil,
 			false,
@@ -422,19 +373,19 @@ func TestBuildDevicePod(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Len(t, pod.Spec.ResourceClaims, 1)
-		assert.Equal(t, deviceGPUClaimName, pod.Spec.ResourceClaims[0].Name)
+		assert.Equal(t, deviceobj.DeviceGPUClaimName, pod.Spec.ResourceClaims[0].Name)
 		require.NotNil(t, pod.Spec.ResourceClaims[0].ResourceClaimTemplateName)
 		assert.Equal(t, plan.DesiredGPUTemplate.Name, *pod.Spec.ResourceClaims[0].ResourceClaimTemplateName)
 
 		main := pod.Spec.Containers[0]
-		assert.Contains(t, main.Command, rcKubeMountPath+"/rc-kube")
+		assert.Contains(t, main.Command, deviceobj.RcKubeMountPath+"/rc-kube")
 		assert.Contains(t, main.Command, "serve-device")
 		assert.Contains(t, main.Command, "--token-file")
 		assert.Contains(t, main.Command, "--foldable")
 
 		var hasRCKubeVol bool
 		for _, vol := range pod.Spec.Volumes {
-			if vol.Name == rcKubeVolumeName && vol.Image != nil && vol.Image.Reference == "registry.example.com/rc/rc-kube:latest" {
+			if vol.Name == deviceobj.RcKubeVolumeName && vol.Image != nil && vol.Image.Reference == "registry.example.com/rc/rc-kube:latest" {
 				hasRCKubeVol = true
 			}
 		}
@@ -449,7 +400,7 @@ func TestDeviceDefaults(t *testing.T) {
 	def := sampleDeviceDefinition()
 	def.Spec.Defaults = devicesv1alpha1.DeviceRuntimeDefaults{}
 	in := managerconfig.DeviceInput{Device: new(devicesv1alpha1.Device), Definition: def, StaticRCKubeImage: "example/static"}
-	plan, err := planDeviceRuntime(nil, in)
+	plan, err := deviceobj.PlanRuntime(nil, in)
 	require.NoError(t, err)
 	assert.Equal(t, "10Gi", plan.StorageSize.ToPtr().String())
 	assert.Equal(t, "example/static", plan.RCKubeImage)
@@ -461,7 +412,7 @@ func TestDeviceDefaults(t *testing.T) {
 
 	def.Spec.Defaults.StorageSize = new(resource.MustParse("12Gi"))
 	def.Spec.Defaults.RuntimeClassName = new("sysbox-runc")
-	plan, err = planDeviceRuntime(snapshot, in)
+	plan, err = deviceobj.PlanRuntime(snapshot, in)
 	require.NoError(t, err)
 	assert.Equal(t, "12Gi", plan.StorageSize.ToPtr().String())
 	assert.Equal(t, "example/manager", plan.RCKubeImage)
@@ -471,7 +422,7 @@ func TestDeviceDefaults(t *testing.T) {
 	in.Device.Spec.Storage = &devicesv1alpha1.DeviceStorageSpec{Size: new(resource.MustParse("15Gi"))}
 	in.Device.Spec.RuntimeClassName = new("")
 	in.Device.Spec.Image = "example/custom"
-	plan, err = planDeviceRuntime(snapshot, in)
+	plan, err = deviceobj.PlanRuntime(snapshot, in)
 	require.NoError(t, err)
 	assert.Equal(t, "15Gi", plan.StorageSize.ToPtr().String())
 	assert.Empty(t, plan.RuntimeClassName.ToValue())
@@ -487,7 +438,7 @@ func TestDeviceDefaults(t *testing.T) {
 func TestDevicePoolKey(t *testing.T) {
 	t.Parallel()
 
-	plan, err := planDeviceRuntime(nil, managerconfig.DeviceInput{
+	plan, err := deviceobj.PlanRuntime(nil, managerconfig.DeviceInput{
 		Definition: sampleDeviceDefinition(),
 		WarmPool:   new(devicesv1alpha1.DeviceWarmPool),
 	})

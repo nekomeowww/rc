@@ -38,6 +38,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
@@ -57,9 +58,9 @@ func TestWorkspaceTopologyHashInPlaceResources(t *testing.T) {
 	runtimePlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
-	resolved := &resolvedWorkspace{
-		runtime: runtimePlatform,
-		image:   testResizeRunnerImageRef,
+	resolved := &workspaceobj.ResolvedWorkspace{
+		Runtime: runtimePlatform,
+		Image:   testResizeRunnerImageRef,
 	}
 
 	base := &workspacesv1alpha1.Workspace{
@@ -79,7 +80,7 @@ func TestWorkspaceTopologyHashInPlaceResources(t *testing.T) {
 		},
 	}
 
-	baseHash, err := workspaceTopologyHash(base, resolved)
+	baseHash, err := workspaceobj.ComputeTopologyHash(base, resolved)
 	require.NoError(t, err)
 
 	t.Run("keeps topology hash unchanged when cpu and memory scale within Burstable QoS", func(t *testing.T) {
@@ -91,7 +92,7 @@ func TestWorkspaceTopologyHashInPlaceResources(t *testing.T) {
 		scaled.Spec.Resources.Limits[corev1.ResourceCPU] = resource.MustParse("4")
 		scaled.Spec.Resources.Limits[corev1.ResourceMemory] = resource.MustParse("8Gi")
 
-		scaledHash, err := workspaceTopologyHash(scaled, resolved)
+		scaledHash, err := workspaceobj.ComputeTopologyHash(scaled, resolved)
 		require.NoError(t, err)
 		assert.Equal(t, baseHash, scaledHash)
 	})
@@ -105,7 +106,7 @@ func TestWorkspaceTopologyHashInPlaceResources(t *testing.T) {
 		guaranteed.Spec.Resources.Limits[corev1.ResourceCPU] = resource.MustParse("2")
 		guaranteed.Spec.Resources.Limits[corev1.ResourceMemory] = resource.MustParse("4Gi")
 
-		guaranteedHash, err := workspaceTopologyHash(guaranteed, resolved)
+		guaranteedHash, err := workspaceobj.ComputeTopologyHash(guaranteed, resolved)
 		require.NoError(t, err)
 		assert.NotEqual(t, baseHash, guaranteedHash)
 	})
@@ -121,7 +122,7 @@ func TestWorkspaceTopologyHashInPlaceResources(t *testing.T) {
 			},
 		}
 
-		policyHash, err := workspaceTopologyHash(withPolicy, resolved)
+		policyHash, err := workspaceobj.ComputeTopologyHash(withPolicy, resolved)
 		require.NoError(t, err)
 		assert.NotEqual(t, baseHash, policyHash)
 	})
@@ -172,7 +173,7 @@ func TestWorkspaceInPlacePodResize(t *testing.T) {
 	home := &corev1.PersistentVolumeClaim{
 		Name:      testResizeHomeClaimName,
 		Namespace: testNamespace,
-		Labels:    map[string]string{workspaceManagedByLabel: workspace.Name},
+		Labels:    map[string]string{workspaceobj.WorkspaceManagedByLabel: workspace.Name},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{
@@ -192,15 +193,15 @@ func TestWorkspaceInPlacePodResize(t *testing.T) {
 	runtimePlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
-	resolved := &resolvedWorkspace{
-		runtime:          runtimePlatform,
-		image:            testResizeRunnerImageRef,
-		homeClaimName:    testResizeHomeClaimName,
-		serviceAccount:   defaultWorkspaceServiceAccount,
-		automountSAToken: true,
-		rcKubeImage:      testRCKubeImage,
+	resolved := &workspaceobj.ResolvedWorkspace{
+		Runtime:          runtimePlatform,
+		Image:            testResizeRunnerImageRef,
+		HomeClaimName:    testResizeHomeClaimName,
+		ServiceAccount:   workspaceobj.DefaultWorkspaceServiceAccount,
+		AutomountSAToken: true,
+		RCKubeImage:      testRCKubeImage,
 	}
-	topology, err := workspaceTopologyHash(workspace, resolved)
+	topology, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
 	require.NoError(t, err)
 
 	pod := &corev1.Pod{
@@ -208,13 +209,13 @@ func TestWorkspaceInPlacePodResize(t *testing.T) {
 		Namespace: testNamespace,
 		UID:       types.UID("pod-uid"),
 		Annotations: map[string]string{
-			workspaceTopologyAnnotation:      topology,
-			workspaceRuntimePolicyAnnotation: workspaceRuntimePolicyVersion,
+			workspaceobj.WorkspaceTopologyAnnotation:      topology,
+			workspaceobj.WorkspaceRuntimePolicyAnnotation: workspaceobj.WorkspaceRuntimePolicyVersion,
 		},
 		Spec: corev1.PodSpec{
 			Containers: []corev1.Container{
 				{
-					Name:  runtimeContainerName,
+					Name:  workspaceobj.RuntimeContainerName,
 					Image: testResizeRunnerImageRef,
 					Resources: corev1.ResourceRequirements{
 						Requests: corev1.ResourceList{
@@ -245,7 +246,7 @@ func TestWorkspaceInPlacePodResize(t *testing.T) {
 			},
 			ContainerStatuses: []corev1.ContainerStatus{
 				{
-					Name:  runtimeContainerName,
+					Name:  workspaceobj.RuntimeContainerName,
 					Ready: true,
 					Resources: &corev1.ResourceRequirements{
 						Requests: corev1.ResourceList{
@@ -368,7 +369,7 @@ func TestWorkspaceEnvironmentInPlaceEditorResize(t *testing.T) {
 	editor.UID = types.UID("editor-uid")
 	editor.Status.ContainerStatuses = []corev1.ContainerStatus{
 		{
-			Name:      runtimeContainerName,
+			Name:      workspaceobj.RuntimeContainerName,
 			Ready:     true,
 			Resources: environment.Spec.Resources.DeepCopy(),
 		},
@@ -446,13 +447,13 @@ func TestIsPodRebuildRequiredForResourcesChanges(t *testing.T) {
 				RuntimeClassName: &nonKataClass,
 				Containers: []corev1.Container{
 					{
-						Name:      runtimeContainerName,
+						Name:      workspaceobj.RuntimeContainerName,
 						Resources: small,
 					},
 				},
 			},
 		}
-		assert.False(t, isPodRebuildRequiredForResourcesChanges(pod, large))
+		assert.False(t, workspaceobj.IsPodRebuildRequiredForResourcesChanges(pod, large))
 	})
 
 	t.Run("FalseWhenRuntimeContainerMissing", func(t *testing.T) {
@@ -463,7 +464,7 @@ func TestIsPodRebuildRequiredForResourcesChanges(t *testing.T) {
 				RuntimeClassName: &kataClass,
 			},
 		}
-		assert.False(t, isPodRebuildRequiredForResourcesChanges(pod, large))
+		assert.False(t, workspaceobj.IsPodRebuildRequiredForResourcesChanges(pod, large))
 	})
 
 	t.Run("TrueForKataPodWithoutDockerWhenMemoryChanges", func(t *testing.T) {
@@ -474,13 +475,13 @@ func TestIsPodRebuildRequiredForResourcesChanges(t *testing.T) {
 				RuntimeClassName: &kataClass,
 				Containers: []corev1.Container{
 					{
-						Name:      runtimeContainerName,
+						Name:      workspaceobj.RuntimeContainerName,
 						Resources: small,
 					},
 				},
 			},
 		}
-		assert.True(t, isPodRebuildRequiredForResourcesChanges(pod, large))
+		assert.True(t, workspaceobj.IsPodRebuildRequiredForResourcesChanges(pod, large))
 	})
 
 	t.Run("FalseWhenOnlyNonResizableResourcesDiffer", func(t *testing.T) {
@@ -494,13 +495,13 @@ func TestIsPodRebuildRequiredForResourcesChanges(t *testing.T) {
 				RuntimeClassName: &kataClass,
 				Containers: []corev1.Container{
 					{
-						Name:      runtimeContainerName,
+						Name:      workspaceobj.RuntimeContainerName,
 						Resources: small,
 					},
 				},
 			},
 		}
-		assert.False(t, isPodRebuildRequiredForResourcesChanges(pod, *withEphemeral))
+		assert.False(t, workspaceobj.IsPodRebuildRequiredForResourcesChanges(pod, *withEphemeral))
 	})
 }
 
@@ -550,7 +551,7 @@ func TestWorkspaceKataPodResizeReplacesPod(t *testing.T) {
 		home := &corev1.PersistentVolumeClaim{
 			Name:      testResizeHomeClaimName,
 			Namespace: testNamespace,
-			Labels:    map[string]string{workspaceManagedByLabel: workspace.Name},
+			Labels:    map[string]string{workspaceobj.WorkspaceManagedByLabel: workspace.Name},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				Resources: corev1.VolumeResourceRequirements{
 					Requests: corev1.ResourceList{
@@ -570,15 +571,15 @@ func TestWorkspaceKataPodResizeReplacesPod(t *testing.T) {
 		runtimePlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
-		resolved := &resolvedWorkspace{
-			runtime:          runtimePlatform,
-			image:            testResizeRunnerImageRef,
-			homeClaimName:    testResizeHomeClaimName,
-			serviceAccount:   defaultWorkspaceServiceAccount,
-			automountSAToken: true,
-			rcKubeImage:      testRCKubeImage,
+		resolved := &workspaceobj.ResolvedWorkspace{
+			Runtime:          runtimePlatform,
+			Image:            testResizeRunnerImageRef,
+			HomeClaimName:    testResizeHomeClaimName,
+			ServiceAccount:   workspaceobj.DefaultWorkspaceServiceAccount,
+			AutomountSAToken: true,
+			RCKubeImage:      testRCKubeImage,
 		}
-		topology, err := workspaceTopologyHash(workspace, resolved)
+		topology, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
 		require.NoError(t, err)
 
 		podRuntime, podDocker := rcplatform.SplitDockerResources(podResources)
@@ -589,8 +590,8 @@ func TestWorkspaceKataPodResizeReplacesPod(t *testing.T) {
 			Namespace: testNamespace,
 			UID:       types.UID("kata-pod-uid"),
 			Annotations: map[string]string{
-				workspaceTopologyAnnotation:      topology,
-				workspaceRuntimePolicyAnnotation: workspaceRuntimePolicyVersion,
+				workspaceobj.WorkspaceTopologyAnnotation:      topology,
+				workspaceobj.WorkspaceRuntimePolicyAnnotation: workspaceobj.WorkspaceRuntimePolicyVersion,
 			},
 			Spec: corev1.PodSpec{
 				RuntimeClassName: &kataClass,
@@ -604,7 +605,7 @@ func TestWorkspaceKataPodResizeReplacesPod(t *testing.T) {
 				},
 				Containers: []corev1.Container{
 					{
-						Name:      runtimeContainerName,
+						Name:      workspaceobj.RuntimeContainerName,
 						Image:     testResizeRunnerImageRef,
 						Resources: podRuntime,
 					},
@@ -627,7 +628,7 @@ func TestWorkspaceKataPodResizeReplacesPod(t *testing.T) {
 				},
 				ContainerStatuses: []corev1.ContainerStatus{
 					{
-						Name:      runtimeContainerName,
+						Name:      workspaceobj.RuntimeContainerName,
 						Ready:     true,
 						Resources: podRuntime.DeepCopy(),
 					},

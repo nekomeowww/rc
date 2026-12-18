@@ -133,73 +133,7 @@ type ConfigMapReconciler struct {
 // without replacing the active Snapshot and do not requeue until the ConfigMap
 // is modified again.
 func (r *ConfigMapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	if req.Namespace != r.Namespace || req.Name != r.Name {
-		return ctrl.Result{}, nil
-	}
-
-	log := logf.FromContext(ctx)
-
-	configMap := new(corev1.ConfigMap)
-
-	err := r.reader().Get(ctx, req.NamespacedName, configMap)
-	if apierrors.IsNotFound(err) {
-		snap, reloadErr := r.Store.ReloadFromYAML(nil, "")
-		if reloadErr != nil {
-			r.Metrics.recordError(ctx)
-			log.Error(reloadErr, "Failed to reset manager config after ConfigMap deletion; keeping previous snapshot")
-
-			return ctrl.Result{}, nil
-		}
-
-		r.Metrics.recordSuccess(ctx, snap.Generation)
-		log.Info("Manager ConfigMap deleted; reverted to defaults and CLI/env overrides", "generation", snap.Generation)
-
-		return ctrl.Result{}, nil
-	}
-
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("get manager ConfigMap %s/%s: %w", req.Namespace, req.Name, err)
-	}
-
-	if cur := r.Store.Current(); cur != nil && cur.ResourceVersion != "" && cur.ResourceVersion == configMap.ResourceVersion {
-		return ctrl.Result{}, nil
-	}
-
-	snap, reloadErr := r.Store.ReloadFromYAML(ExtractConfigYAML(configMap, r.Key), configMap.ResourceVersion)
-	if reloadErr != nil {
-		r.Metrics.recordError(ctx)
-
-		var prevGen uint64
-		if cur := r.Store.Current(); cur != nil {
-			prevGen = cur.Generation
-		}
-
-		log.Error(reloadErr, "Rejected invalid manager ConfigMap; keeping previous snapshot",
-			"configMap", req.String(),
-			"resourceVersion", configMap.ResourceVersion,
-			"activeGeneration", prevGen)
-
-		if r.Recorder != nil {
-			r.Recorder.Eventf(configMap, nil, corev1.EventTypeWarning, eventReasonConfigReloadFailed, "Reload",
-				"Rejected invalid manager config; keeping previous generation=%d: %v", prevGen, reloadErr)
-		}
-
-		return ctrl.Result{}, nil
-	}
-
-	r.Metrics.recordSuccess(ctx, snap.Generation)
-	log.Info("Reloaded manager configuration from ConfigMap",
-		"configMap", req.String(),
-		"resourceVersion", configMap.ResourceVersion,
-		"generation", snap.Generation,
-		"runtimeConfigHash", snap.RuntimeConfigHash)
-
-	if r.Recorder != nil {
-		r.Recorder.Eventf(configMap, nil, corev1.EventTypeNormal, eventReasonConfigReloaded, "Reload",
-			"Applied manager config (generation=%d, resourceVersion=%s)", snap.Generation, configMap.ResourceVersion)
-	}
-
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, r.reload(ctx, req)
 }
 
 // SetupWithManager registers a dedicated namespaced ConfigMap cache filtered
@@ -239,6 +173,76 @@ func (r *ConfigMapReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	err = ctrlInst.Watch(source.Kind(configCache, &corev1.ConfigMap{}, &handler.TypedEnqueueRequestForObject[*corev1.ConfigMap]{}))
 	if err != nil {
 		return fmt.Errorf("watch manager ConfigMap: %w", err)
+	}
+
+	return nil
+}
+
+func (r *ConfigMapReconciler) reload(ctx context.Context, req ctrl.Request) error {
+	if req.Namespace != r.Namespace || req.Name != r.Name {
+		return nil
+	}
+
+	log := logf.FromContext(ctx)
+
+	configMap := new(corev1.ConfigMap)
+
+	err := r.reader().Get(ctx, req.NamespacedName, configMap)
+	if apierrors.IsNotFound(err) {
+		snap, reloadErr := r.Store.ReloadFromYAML(nil, "")
+		if reloadErr != nil {
+			r.Metrics.recordError(ctx)
+			log.Error(reloadErr, "Failed to reset manager config after ConfigMap deletion; keeping previous snapshot")
+
+			return nil
+		}
+
+		r.Metrics.recordSuccess(ctx, snap.Generation)
+		log.Info("Manager ConfigMap deleted; reverted to defaults and CLI/env overrides", "generation", snap.Generation)
+
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("get manager ConfigMap %s/%s: %w", req.Namespace, req.Name, err)
+	}
+
+	if cur := r.Store.Current(); cur != nil && cur.ResourceVersion != "" && cur.ResourceVersion == configMap.ResourceVersion {
+		return nil
+	}
+
+	snap, reloadErr := r.Store.ReloadFromYAML(ExtractConfigYAML(configMap, r.Key), configMap.ResourceVersion)
+	if reloadErr != nil {
+		r.Metrics.recordError(ctx)
+
+		var prevGen uint64
+		if cur := r.Store.Current(); cur != nil {
+			prevGen = cur.Generation
+		}
+
+		log.Error(reloadErr, "Rejected invalid manager ConfigMap; keeping previous snapshot",
+			"configMap", req.String(),
+			"resourceVersion", configMap.ResourceVersion,
+			"activeGeneration", prevGen)
+
+		if r.Recorder != nil {
+			r.Recorder.Eventf(configMap, nil, corev1.EventTypeWarning, eventReasonConfigReloadFailed, "Reload",
+				"Rejected invalid manager config; keeping previous generation=%d: %v", prevGen, reloadErr)
+		}
+
+		return nil
+	}
+
+	r.Metrics.recordSuccess(ctx, snap.Generation)
+	log.Info("Reloaded manager configuration from ConfigMap",
+		"configMap", req.String(),
+		"resourceVersion", configMap.ResourceVersion,
+		"generation", snap.Generation,
+		"runtimeConfigHash", snap.RuntimeConfigHash)
+
+	if r.Recorder != nil {
+		r.Recorder.Eventf(configMap, nil, corev1.EventTypeNormal, eventReasonConfigReloaded, "Reload",
+			"Applied manager config (generation=%d, resourceVersion=%s)", snap.Generation, configMap.ResourceVersion)
 	}
 
 	return nil

@@ -20,7 +20,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -37,7 +36,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/enva/pkg/envspec"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -48,191 +47,12 @@ const (
 	// environmentReferenceIndex indexes Workspaces by the WorkspaceEnvironments
 	// they list in spec.environments or pin in status.environments.
 	environmentReferenceIndex = "workspaces.rc.ayaka.io/environment-references"
-	// envSpecShellHookName names the shell hook of an EnvSpec's runtime in a
-	// revision's activation.
-	envSpecShellHookName = "envspec"
 	// environmentRevisionLabel records the revision of a revision ConfigMap.
 	environmentRevisionLabel = "workspaces.rc.ayaka.io/environment-revision"
 	// environmentRevisionImageAnnotation records the captured image of a
 	// revision ConfigMap so interrupted commits preserve it across recovery.
 	environmentRevisionImageAnnotation = "workspaces.rc.ayaka.io/revision-image"
 )
-
-// environmentRevisionContent is what a revision ConfigMap stores: the EnvSpec
-// and the activation derived when it was materialized, without
-// spec.pathPrepend and spec.shellHooks.
-type environmentRevisionContent struct {
-	envSpec    []byte
-	activation *workspacesv1alpha1.EnvironmentActivation
-	// spec is envSpec parsed, or nil without one.
-	spec *envspec.EnvSpec
-	// image is the captured image recorded alongside this revision.
-	image string
-}
-
-// decodeEnvironmentRevisionContent reads the content of a pending commit or a
-// revision ConfigMap. The EnvSpec must parse, so a revision never stores one
-// that a replay would reject.
-func decodeEnvironmentRevisionContent(configMap *corev1.ConfigMap) (environmentRevisionContent, error) {
-	content := environmentRevisionContent{envSpec: []byte(configMap.Data[workspacesv1alpha1.EnvironmentEnvSpecKey])}
-	if len(content.envSpec) == 0 {
-		return environmentRevisionContent{}, fmt.Errorf("ConfigMap %s has no %s", configMap.Name, workspacesv1alpha1.EnvironmentEnvSpecKey)
-	}
-
-	spec, err := envspec.ParseYAML(content.envSpec)
-	if err != nil {
-		return environmentRevisionContent{}, fmt.Errorf("ConfigMap %s: %w", configMap.Name, err)
-	}
-
-	content.spec = spec
-	if data := configMap.Data[workspacesv1alpha1.EnvironmentActivationKey]; data != "" {
-		content.activation = new(workspacesv1alpha1.EnvironmentActivation)
-
-		err := json.Unmarshal([]byte(data), content.activation)
-		if err != nil {
-			return environmentRevisionContent{}, fmt.Errorf("ConfigMap %s: decode %s: %w", configMap.Name, workspacesv1alpha1.EnvironmentActivationKey, err)
-		}
-	}
-
-	return content, nil
-}
-
-// digest is the envSpecDigest of the content's EnvSpec.
-func (content environmentRevisionContent) digest() string {
-	return workspacesv1alpha1.ComputeEnvSpecDigest(content.envSpec)
-}
-
-// environmentRevisionConfigMapName names the ConfigMap of one revision.
-func environmentRevisionConfigMapName(environment string, revision int64) string {
-	return environment + "-rev-" + strconv.FormatInt(revision, 10)
-}
-
-// composeEnvironmentActivation returns the derived activation followed by
-// the runtime of the revision's EnvSpec, when it has one, and by
-// spec.pathPrepend and spec.shellHooks, whose scripts it records so a
-// Workspace pinned to the revision never reads a later spec.
-func composeEnvironmentActivation(derived *workspacesv1alpha1.EnvironmentActivation, envSpec *envspec.EnvSpec, spec workspacesv1alpha1.WorkspaceEnvironmentSpec) *workspacesv1alpha1.EnvironmentActivation {
-	activation := new(workspacesv1alpha1.EnvironmentActivation)
-	if derived != nil {
-		activation = derived.DeepCopy()
-	}
-
-	if envSpec != nil {
-		runtime := envSpec.Runtime
-		for _, name := range slices.Sorted(maps.Keys(runtime.Env)) {
-			activation.Env = append(lo.Reject(activation.Env, func(variable workspacesv1alpha1.EnvironmentVariable, _ int) bool {
-				return variable.Name == name
-			}), workspacesv1alpha1.EnvironmentVariable{
-				Name:  name,
-				Value: runtime.Env[name].Value,
-			})
-		}
-
-		activation.PathPrepend = append(activation.PathPrepend, runtime.PathPrepend...)
-		if runtime.ShellHook != "" {
-			activation.ShellHooks = append(activation.ShellHooks, workspacesv1alpha1.EnvironmentActivationShellHook{
-				Name:   envSpecShellHookName,
-				Script: runtime.ShellHook,
-			})
-		}
-	}
-
-	activation.PathPrepend = append(activation.PathPrepend, spec.PathPrepend...)
-	for _, hook := range spec.ShellHooks {
-		activation.ShellHooks = append(activation.ShellHooks, workspacesv1alpha1.EnvironmentActivationShellHook{
-			Name:   hook.Name,
-			Script: hook.Script,
-		})
-	}
-
-	if len(activation.Env) == 0 && len(activation.PathPrepend) == 0 && len(activation.ShellHooks) == 0 {
-		return nil
-	}
-
-	return activation
-}
-
-// validateEnvSpecRuntime rejects the parts of an EnvSpec's runtime that
-// activation cannot honor, so an EnvSpec never carries a field that is
-// silently ignored: a working directory, which a Workspace's processes set
-// themselves, and a secret variable, which activation has no value for.
-func validateEnvSpecRuntime(spec *envspec.EnvSpec) error {
-	var errs []error
-	if spec.Runtime.Workdir != "" {
-		errs = append(errs, errors.New("runtime.workdir is not applied: a Workspace's processes choose their own working directory"))
-	}
-
-	for _, name := range slices.Sorted(maps.Keys(spec.Runtime.Env)) {
-		if spec.Runtime.Env[name].Type != envspec.EnvValueTypeLiteral {
-			errs = append(errs, fmt.Errorf("runtime.env.%s is a %s reference, which activation cannot resolve; use a literal value", name, spec.Runtime.Env[name].Type))
-		}
-	}
-
-	return errors.Join(errs...)
-}
-
-// findEnvironmentRevision returns the status.revisions entry of revision.
-func findEnvironmentRevision(status workspacesv1alpha1.WorkspaceEnvironmentStatus, revision int64) *workspacesv1alpha1.EnvironmentRevision {
-	index := slices.IndexFunc(status.Revisions, func(entry workspacesv1alpha1.EnvironmentRevision) bool { return entry.Revision == revision })
-	if index < 0 {
-		return nil
-	}
-
-	return &status.Revisions[index]
-}
-
-// recordEnvironmentRevision adds entry to status.revisions, newest first,
-// replacing an entry of the same revision.
-func recordEnvironmentRevision(status *workspacesv1alpha1.WorkspaceEnvironmentStatus, entry workspacesv1alpha1.EnvironmentRevision) {
-	status.Revisions = lo.Reject(status.Revisions, func(existing workspacesv1alpha1.EnvironmentRevision, _ int) bool {
-		return existing.Revision == entry.Revision
-	})
-	status.Revisions = append(status.Revisions, entry)
-	slices.SortFunc(status.Revisions, func(left, right workspacesv1alpha1.EnvironmentRevision) int {
-		return cmp.Compare(right.Revision, left.Revision)
-	})
-}
-
-// isBlankEnvironmentRevision reports whether entry is the blank revision 1
-// that the controller creates for an Environment without an EnvSpec, which no
-// commit or build filled: a commit or a build records revision 2 or later,
-// and the first build of an EnvSpec Environment records its EnvSpec.
-func isBlankEnvironmentRevision(entry workspacesv1alpha1.EnvironmentRevision) bool {
-	return entry.Revision == 1 && entry.EnvSpecDigest == "" && entry.EnvSpecRef == nil && entry.Image == ""
-}
-
-// currentRevisionIsBlank reports whether the current revision of status is
-// the blank revision.
-func currentRevisionIsBlank(status workspacesv1alpha1.WorkspaceEnvironmentStatus) bool {
-	if status.CurrentRevision != 1 {
-		return false
-	}
-
-	entry := findEnvironmentRevision(status, 1)
-
-	return entry == nil || isBlankEnvironmentRevision(*entry)
-}
-
-// ensureCurrentEnvironmentRevision records the current revision in
-// status.revisions when it is missing, as for the blank revision that the
-// controller creates first or an Environment committed before revisions were
-// recorded, and repeats its activation in status.activation.
-func ensureCurrentEnvironmentRevision(environment *workspacesv1alpha1.WorkspaceEnvironment) {
-	status := &environment.Status
-	if status.CurrentRevision == 0 || status.CurrentVolumeClaimName == "" {
-		return
-	}
-
-	if findEnvironmentRevision(*status, status.CurrentRevision) == nil {
-		recordEnvironmentRevision(status, workspacesv1alpha1.EnvironmentRevision{
-			Revision:        status.CurrentRevision,
-			VolumeClaimName: status.CurrentVolumeClaimName,
-			Activation:      composeEnvironmentActivation(nil, nil, environment.Spec),
-		})
-	}
-
-	status.Activation = findEnvironmentRevision(*status, status.CurrentRevision).Activation.DeepCopy()
-}
 
 // createEnvironmentRevision creates the immutable revision ConfigMap when
 // content has an EnvSpec and returns the status.revisions entry of revision,
@@ -243,40 +63,40 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentRevision(
 	environment *workspacesv1alpha1.WorkspaceEnvironment,
 	revision int64,
 	volumeClaimName string,
-	content environmentRevisionContent,
+	content workspaceobj.EnvironmentRevisionContent,
 ) (workspacesv1alpha1.EnvironmentRevision, error) {
 	entry := workspacesv1alpha1.EnvironmentRevision{
 		Revision:        revision,
 		VolumeClaimName: volumeClaimName,
 	}
-	if len(content.envSpec) == 0 {
-		entry.Activation = composeEnvironmentActivation(content.activation, nil, environment.Spec)
+	if len(content.EnvSpec) == 0 {
+		entry.Activation = workspaceobj.ComposeEnvironmentActivation(content.Activation, nil, environment.Spec)
 		return entry, nil
 	}
 
 	immutable := true
 
 	configMap := &corev1.ConfigMap{
-		Name:      environmentRevisionConfigMapName(environment.Name, revision),
+		Name:      workspaceobj.EnvironmentRevisionConfigMapName(environment.Name, revision),
 		Namespace: environment.Namespace,
 		Labels: map[string]string{
-			environmentManagedByLabel: environment.Name,
-			environmentRevisionLabel:  strconv.FormatInt(revision, 10),
+			workspaceobj.EnvironmentManagedByLabel: environment.Name,
+			environmentRevisionLabel:               strconv.FormatInt(revision, 10),
 		},
 		Immutable: &immutable,
 		Data: map[string]string{
-			workspacesv1alpha1.EnvironmentEnvSpecKey: string(content.envSpec),
+			workspacesv1alpha1.EnvironmentEnvSpecKey: string(content.EnvSpec),
 		},
 	}
 
-	if content.image != "" {
+	if content.Image != "" {
 		configMap.Annotations = map[string]string{
-			environmentRevisionImageAnnotation: content.image,
+			environmentRevisionImageAnnotation: content.Image,
 		}
 	}
 
-	if content.activation != nil {
-		data, err := json.Marshal(content.activation)
+	if content.Activation != nil {
+		data, err := json.Marshal(content.Activation)
 		if err != nil {
 			return workspacesv1alpha1.EnvironmentRevision{}, fmt.Errorf("encode revision activation: %w", err)
 		}
@@ -321,8 +141,8 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentRevision(
 	}
 
 	entry.EnvSpecRef = &workspacesv1alpha1.LocalReference{Name: configMap.Name}
-	entry.EnvSpecDigest = content.digest()
-	entry.Activation = composeEnvironmentActivation(content.activation, content.spec, environment.Spec)
+	entry.EnvSpecDigest = content.Digest()
+	entry.Activation = workspaceobj.ComposeEnvironmentActivation(content.Activation, content.Spec, environment.Spec)
 
 	return entry, nil
 }
@@ -334,7 +154,7 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentRevision(
 // Workspaces pinned to the current revision keep theirs. Status changes are
 // mutated on environment for Scope.Flush to persist.
 func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentActivation(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment) error {
-	current := findEnvironmentRevision(environment.Status, environment.Status.CurrentRevision)
+	current := workspaceobj.FindEnvironmentRevision(environment.Status, environment.Status.CurrentRevision)
 	if current == nil || current.VolumeClaimName == "" {
 		return nil
 	}
@@ -344,7 +164,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentActivation(ctx cont
 		return err
 	}
 
-	if equality.Semantic.DeepEqual(composeEnvironmentActivation(content.activation, content.spec, environment.Spec), current.Activation) {
+	if equality.Semantic.DeepEqual(workspaceobj.ComposeEnvironmentActivation(content.Activation, content.Spec, environment.Spec), current.Activation) {
 		return nil
 	}
 
@@ -357,7 +177,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentActivation(ctx cont
 
 	entry.Image = current.Image
 	environment.Status.CurrentRevision = revision
-	recordEnvironmentRevision(&environment.Status, entry)
+	workspaceobj.RecordEnvironmentRevision(&environment.Status, entry)
 
 	environment.Status.Activation = entry.Activation.DeepCopy()
 
@@ -368,19 +188,19 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentActivation(ctx cont
 
 // fetchEnvironmentRevisionContent reads the content that entry stores, or
 // returns an empty content when the revision has no EnvSpec.
-func (r *WorkspaceEnvironmentReconciler) fetchEnvironmentRevisionContent(ctx context.Context, namespace string, entry *workspacesv1alpha1.EnvironmentRevision) (environmentRevisionContent, error) {
+func (r *WorkspaceEnvironmentReconciler) fetchEnvironmentRevisionContent(ctx context.Context, namespace string, entry *workspacesv1alpha1.EnvironmentRevision) (workspaceobj.EnvironmentRevisionContent, error) {
 	if entry == nil || entry.EnvSpecRef == nil {
-		return environmentRevisionContent{}, nil
+		return workspaceobj.EnvironmentRevisionContent{}, nil
 	}
 
 	configMap := new(corev1.ConfigMap)
 
 	err := r.Get(ctx, types.NamespacedName{Name: entry.EnvSpecRef.Name, Namespace: namespace}, configMap)
 	if err != nil {
-		return environmentRevisionContent{}, fmt.Errorf("get revision %d ConfigMap: %w", entry.Revision, err)
+		return workspaceobj.EnvironmentRevisionContent{}, fmt.Errorf("get revision %d ConfigMap: %w", entry.Revision, err)
 	}
 
-	return decodeEnvironmentRevisionContent(configMap)
+	return workspaceobj.DecodeEnvironmentRevisionContent(configMap)
 }
 
 // collectEnvironmentRevisions deletes the revisions beyond the newest
@@ -417,7 +237,7 @@ func (r *WorkspaceEnvironmentReconciler) collectEnvironmentRevisionsForObject(
 	// The blank revision holds nothing a later revision lacks, so it is
 	// collected as soon as it is not current, unless a Workspace pins it.
 	candidates := lo.Filter(revisions, func(entry workspacesv1alpha1.EnvironmentRevision, index int) bool {
-		return (index >= environmentRevisionsKept || isBlankEnvironmentRevision(entry)) && entry.Revision != environment.Status.CurrentRevision
+		return (index >= environmentRevisionsKept || workspaceobj.IsBlankEnvironmentRevision(entry)) && entry.Revision != environment.Status.CurrentRevision
 	})
 	if len(candidates) == 0 {
 		return false, nil

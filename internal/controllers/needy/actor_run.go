@@ -33,12 +33,13 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/executorlease"
 	"github.com/nekomeowww/rc/internal/needypod"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
-func (r *ActorReconciler) reconcileRun(ctx context.Context, scope *reconcilex.Scope[*workspacesv1alpha1.Actor]) error {
-	actor := scope.Object()
+func (r *ActorReconciler) reconcileRun(ctx *reconcilex.Context[*workspacesv1alpha1.Actor]) error {
+	actor := ctx.Object()
 
 	reason, message, err := r.acquireExecutorLeases(ctx, actor)
 	if err != nil {
@@ -46,13 +47,13 @@ func (r *ActorReconciler) reconcileRun(ctx context.Context, scope *reconcilex.Sc
 	}
 
 	if reason != "" && actor.Status.RunID == "" {
-		return joinReleaseError(r.fail(ctx, scope, reason, message), r.releaseExecutorLeases(ctx, actor))
+		return joinReleaseError(r.fail(ctx, reason, message), r.releaseExecutorLeases(ctx, actor))
 	}
 
 	daemon, err := r.daemons.Dial(ctx, actor.Namespace)
 	if err != nil {
 		if errors.Is(err, errNeedyDaemonNotReady) {
-			return r.wait(scope, workspacesv1alpha1.ActorReasonWaitingForDaemon, "Waiting for the namespace's needy daemon", needyDaemonPoll)
+			return r.wait(ctx, workspacesv1alpha1.ActorReasonWaitingForDaemon, "Waiting for the namespace's needy daemon", needyDaemonPoll)
 		}
 
 		return err
@@ -68,13 +69,13 @@ func (r *ActorReconciler) reconcileRun(ctx context.Context, scope *reconcilex.Sc
 			return err
 		}
 
-		return joinReleaseError(r.fail(ctx, scope, reason, message), r.releaseExecutorLeases(ctx, actor))
+		return joinReleaseError(r.fail(ctx, reason, message), r.releaseExecutorLeases(ctx, actor))
 	}
 
 	if actor.Status.RunID == "" {
-		err = translateDaemonError(r.start(ctx, scope, daemon))
+		err = translateDaemonError(r.start(ctx, daemon))
 	} else {
-		err = translateDaemonError(r.follow(ctx, scope, daemon))
+		err = translateDaemonError(r.follow(ctx, daemon))
 	}
 
 	if actor.Status.Phase.IsTerminal() {
@@ -87,11 +88,11 @@ func (r *ActorReconciler) reconcileRun(ctx context.Context, scope *reconcilex.Sc
 // start mints the runner credential, starts the runner Pod, and creates the
 // run. Every step can repeat: the credential Secret and the Pod are looked up
 // first, and a run that was created before a crash is found by its name.
-func (r *ActorReconciler) start(ctx context.Context, scope *reconcilex.Scope[*workspacesv1alpha1.Actor], daemon *needy.Client) error {
-	actor := scope.Object()
+func (r *ActorReconciler) start(ctx *reconcilex.Context[*workspacesv1alpha1.Actor], daemon *needy.Client) error {
+	actor := ctx.Object()
 	cfg := r.config()
 
-	executors, err := r.resolveExecutors(ctx, scope)
+	executors, err := r.resolveExecutors(ctx)
 	if err != nil {
 		return err
 	}
@@ -102,22 +103,22 @@ func (r *ActorReconciler) start(ctx context.Context, scope *reconcilex.Scope[*wo
 	}
 
 	if !connected {
-		return r.wait(scope, "ExecutorWarming", "Waiting for the Workspace executor to connect to needy", actorPoll)
+		return r.wait(ctx, "ExecutorWarming", "Waiting for the Workspace executor to connect to needy", actorPoll)
 	}
 
-	profileName, baseYAML, err := r.loadActorProfileSource(ctx, scope)
+	profileName, baseYAML, err := r.loadActorProfileSource(ctx)
 	if err != nil {
 		if errors.Is(err, errActorInvalidSpec) {
-			return r.fail(ctx, scope, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
+			return r.fail(ctx, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
 		}
 
 		return err
 	}
 
-	actorEnv, err := r.resolveActorEnv(ctx, scope)
+	actorEnv, err := r.resolveActorEnv(ctx)
 	if err != nil {
 		if errors.Is(err, errActorInvalidSpec) {
-			return r.fail(ctx, scope, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
+			return r.fail(ctx, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
 		}
 
 		return err
@@ -132,20 +133,20 @@ func (r *ActorReconciler) start(ctx context.Context, scope *reconcilex.Scope[*wo
 		needy.WithExecutors(executors),
 	)
 	if err != nil {
-		return r.fail(ctx, scope, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
+		return r.fail(ctx, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
 	}
 
-	err = r.provisionRunner(ctx, scope, daemon, cfg, runner)
+	err = r.provisionRunner(ctx, daemon, cfg, runner)
 	if err != nil {
 		return err
 	}
 
-	err = r.awaitRunnerReady(ctx, scope, daemon, runner, profiles.PlacementYAML)
+	err = r.awaitRunnerReady(ctx, daemon, runner, profiles.PlacementYAML)
 	if err != nil {
 		return err
 	}
 
-	return r.launchRun(ctx, scope, daemon, profileName, profiles.RunYAML)
+	return r.launchRun(ctx, daemon, profileName, profiles.RunYAML)
 }
 
 // checkExecutorConnections requires native capabilities from the daemon rather
@@ -170,15 +171,14 @@ func checkExecutorConnections(ctx context.Context, daemon *needy.Client, executo
 }
 
 func (r *ActorReconciler) provisionRunner(
-	ctx context.Context,
-	scope *reconcilex.Scope[*workspacesv1alpha1.Actor],
+	ctx *reconcilex.Context[*workspacesv1alpha1.Actor],
 	daemon *needy.Client,
 	cfg Config,
 	runner string,
 ) error {
-	actor := scope.Object()
+	actor := ctx.Object()
 
-	minted, err := r.ensureRunnerCredential(ctx, scope, daemon, runner)
+	minted, err := r.ensureRunnerCredential(ctx, daemon, runner)
 	if err != nil {
 		return err
 	}
@@ -191,10 +191,10 @@ func (r *ActorReconciler) provisionRunner(
 
 	proxy := actor.Spec.Proxy
 
-	err = r.ensureProxyPolicy(ctx, scope, cfg, proxy)
+	err = r.ensureProxyPolicy(ctx, cfg, proxy)
 	if err != nil {
 		if errors.Is(err, errActorInvalidSpec) {
-			return r.fail(ctx, scope, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
+			return r.fail(ctx, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
 		}
 
 		return err
@@ -206,17 +206,17 @@ func (r *ActorReconciler) provisionRunner(
 	}
 
 	if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
-		return r.fail(ctx, scope, workspacesv1alpha1.ActorReasonRunnerFailed, "The actor runner Pod ended before the run started")
+		return r.fail(ctx, workspacesv1alpha1.ActorReasonRunnerFailed, "The actor runner Pod ended before the run started")
 	}
 
 	if actor.Status.Phase != workspacesv1alpha1.ActorPhaseStarting {
 		actor.Status.Phase = workspacesv1alpha1.ActorPhaseStarting
 		actor.Status.PodName = pod.Name
-		actor.Status.ObservedGeneration = scope.Generation()
-		setActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonWaitingForRunner, "Waiting for the actor runner to connect")
+		actor.Status.ObservedGeneration = ctx.Generation()
+		workspaceobj.SetActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonWaitingForRunner, "Waiting for the actor runner to connect")
 		// Publish Starting before CreateRun, so a retry after a crash looks
 		// for the run instead of creating a second one.
-		err = scope.Checkpoint(ctx)
+		err = ctx.Checkpoint()
 		if err != nil {
 			return fmt.Errorf("checkpoint starting status: %w", err)
 		}
@@ -226,8 +226,7 @@ func (r *ActorReconciler) provisionRunner(
 }
 
 func (r *ActorReconciler) awaitRunnerReady(
-	ctx context.Context,
-	scope *reconcilex.Scope[*workspacesv1alpha1.Actor],
+	ctx *reconcilex.Context[*workspacesv1alpha1.Actor],
 	daemon *needy.Client,
 	runner string,
 	placementYAML string,
@@ -249,23 +248,22 @@ func (r *ActorReconciler) awaitRunnerReady(
 		}
 
 		if errors.Is(err, needy.ErrPlacementUnavailable) {
-			return r.wait(scope, "ExecutorWarming", "Waiting for executor placement to become available", actorPoll)
+			return r.wait(ctx, "ExecutorWarming", "Waiting for executor placement to become available", actorPoll)
 		}
 
-		return r.fail(ctx, scope, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
+		return r.fail(ctx, workspacesv1alpha1.ActorReasonInvalidProfile, err.Error())
 	}
 
 	return nil
 }
 
 func (r *ActorReconciler) launchRun(
-	ctx context.Context,
-	scope *reconcilex.Scope[*workspacesv1alpha1.Actor],
+	ctx *reconcilex.Context[*workspacesv1alpha1.Actor],
 	daemon *needy.Client,
 	profileName string,
 	profileYAML string,
 ) error {
-	actor := scope.Object()
+	actor := ctx.Object()
 
 	// CreateRun may build an image for longer than the regular reasoning
 	// grace. Bound this reservation by both the call and Actor deadlines.
@@ -275,10 +273,10 @@ func (r *ActorReconciler) launchRun(
 	}
 
 	if reason != "" {
-		return r.fail(ctx, scope, reason, message)
+		return r.fail(ctx, reason, message)
 	}
 
-	setActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonCreatingRun, "Creating the needy run")
+	workspaceobj.SetActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonCreatingRun, "Creating the needy run")
 
 	runName := needypod.ActorRunName(actor)
 
@@ -313,14 +311,14 @@ func (r *ActorReconciler) launchRun(
 }
 
 // follow publishes the run and stops it at its idle or maximum deadline.
-func (r *ActorReconciler) follow(ctx context.Context, scope *reconcilex.Scope[*workspacesv1alpha1.Actor], daemon *needy.Client) error {
-	actor := scope.Object()
+func (r *ActorReconciler) follow(ctx *reconcilex.Context[*workspacesv1alpha1.Actor], daemon *needy.Client) error {
+	actor := ctx.Object()
 
 	run, err := daemon.GetRun(ctx, actor.Status.RunID)
 	if err != nil {
 		if errors.Is(err, needy.ErrNotFound) {
 			// The daemon lost its state: the run cannot be followed or resumed.
-			return r.fail(ctx, scope, workspacesv1alpha1.ActorReasonRunLost, "The needy daemon has no record of the run")
+			return r.fail(ctx, workspacesv1alpha1.ActorReasonRunLost, "The needy daemon has no record of the run")
 		}
 
 		return err
@@ -340,7 +338,7 @@ func (r *ActorReconciler) follow(ctx context.Context, scope *reconcilex.Scope[*w
 
 			logf.FromContext(ctx).Info("Stopped needy run after bridge Pod terminated", "run", run.ID, "message", failure)
 
-			return r.fail(ctx, scope, workspacesv1alpha1.ActorReasonExecutorNotReady, failure)
+			return r.fail(ctx, workspacesv1alpha1.ActorReasonExecutorNotReady, failure)
 		}
 	}
 
@@ -404,7 +402,7 @@ func (r *ActorReconciler) publishRun(actor *workspacesv1alpha1.Actor, run *needy
 
 	if !run.IsTerminal() {
 		actor.Status.Phase = workspacesv1alpha1.ActorPhaseRunning
-		setActorReady(actor, metav1.ConditionTrue, workspacesv1alpha1.ActorReasonRunning, "The needy run is live")
+		workspaceobj.SetActorReady(actor, metav1.ConditionTrue, workspacesv1alpha1.ActorReasonRunning, "The needy run is live")
 
 		return
 	}
@@ -412,16 +410,16 @@ func (r *ActorReconciler) publishRun(actor *workspacesv1alpha1.Actor, run *needy
 	switch {
 	case run.IsFailed():
 		actor.Status.Phase = workspacesv1alpha1.ActorPhaseFailed
-		setActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonRunFailed, run.Failure)
+		workspaceobj.SetActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonRunFailed, run.Failure)
 	case run.IsStopped() || actor.Status.StopReason != "":
 		actor.Status.Phase = workspacesv1alpha1.ActorPhaseStopped
-		setActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonCompleted, "The needy run was stopped")
+		workspaceobj.SetActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonCompleted, "The needy run was stopped")
 	case run.IsSucceeded():
 		actor.Status.Phase = workspacesv1alpha1.ActorPhaseSucceeded
-		setActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonCompleted, "The driving program exited")
+		workspaceobj.SetActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonCompleted, "The driving program exited")
 	default:
 		actor.Status.Phase = workspacesv1alpha1.ActorPhaseFailed
-		setActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonRunFailed, "The driving program exited with an error")
+		workspaceobj.SetActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonRunFailed, "The driving program exited with an error")
 	}
 
 	if actor.Status.CompletedAt == nil {
@@ -432,8 +430,8 @@ func (r *ActorReconciler) publishRun(actor *workspacesv1alpha1.Actor, run *needy
 
 // resolveActorEnv resolves Actor.Spec.Env (literal values and SecretKeyRef in
 // the Actor's namespace) in-memory so secret values are never stored in the CRD.
-func (r *ActorReconciler) resolveActorEnv(ctx context.Context, scope *reconcilex.Scope[*workspacesv1alpha1.Actor]) (map[string]string, error) {
-	actor := scope.Object()
+func (r *ActorReconciler) resolveActorEnv(ctx *reconcilex.Context[*workspacesv1alpha1.Actor]) (map[string]string, error) {
+	actor := ctx.Object()
 	if len(actor.Spec.Env) == 0 {
 		return nil, nil
 	}
@@ -455,7 +453,7 @@ func (r *ActorReconciler) resolveActorEnv(ctx context.Context, scope *reconcilex
 			return nil, fmt.Errorf("%w: env %s only supports literal value or valueFrom.secretKeyRef", errActorInvalidSpec, item.Name)
 		}
 
-		value, found, err := scope.ReadSecretKey(ctx, ref)
+		value, found, err := ctx.ReadSecretKey(ctx, ref)
 		if err != nil {
 			if apierrors.IsNotFound(err) {
 				return nil, fmt.Errorf("%w: env %s Secret %s not found", errActorInvalidSpec, item.Name, ref.Name)
@@ -480,11 +478,8 @@ func (r *ActorReconciler) resolveActorEnv(ctx context.Context, scope *reconcilex
 
 // loadActorProfileSource loads the base needy profile YAML and its source
 // identifier from Actor.Spec.Profile (builtin, ConfigMapKeyRef, or inline).
-func (r *ActorReconciler) loadActorProfileSource(
-	ctx context.Context,
-	scope *reconcilex.Scope[*workspacesv1alpha1.Actor],
-) (string, string, error) {
-	actor := scope.Object()
+func (r *ActorReconciler) loadActorProfileSource(ctx *reconcilex.Context[*workspacesv1alpha1.Actor]) (string, string, error) {
+	actor := ctx.Object()
 	profile := actor.Spec.Profile
 
 	switch {
@@ -493,7 +488,7 @@ func (r *ActorReconciler) loadActorProfileSource(
 	case profile.ConfigMapKeyRef != nil:
 		ref := profile.ConfigMapKeyRef
 
-		text, found, err := scope.ReadConfigMapKey(ctx, ref)
+		text, found, err := ctx.ReadConfigMapKey(ctx, ref)
 		if err != nil {
 			if apierrors.IsNotFound(err) {
 				return "", "", fmt.Errorf("%w: profile ConfigMap %s not found", errActorInvalidSpec, ref.Name)
@@ -519,12 +514,11 @@ func (r *ActorReconciler) loadActorProfileSource(
 // ensureRunnerCredential mints the actor runner's credential once and keeps it
 // in a Secret that the Actor owns. It reports whether it minted one.
 func (r *ActorReconciler) ensureRunnerCredential(
-	ctx context.Context,
-	scope *reconcilex.Scope[*workspacesv1alpha1.Actor],
+	ctx *reconcilex.Context[*workspacesv1alpha1.Actor],
 	daemon *needy.Client,
 	runner string,
 ) (bool, error) {
-	actor := scope.Object()
+	actor := ctx.Object()
 	key := types.NamespacedName{Namespace: actor.Namespace, Name: needypod.ActorCredentialSecretName(actor)}
 
 	var existing corev1.Secret
@@ -545,7 +539,7 @@ func (r *ActorReconciler) ensureRunnerCredential(
 
 	secret := &corev1.Secret{Namespace: key.Namespace, Name: key.Name}
 
-	_, err = scope.EnsureOwned(ctx, secret, func() error {
+	_, err = ctx.EnsureOwned(ctx, secret, func() error {
 		secret.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentActor.String()}
 		secret.Data = map[string][]byte{needypod.CredentialKey: []byte(credential)}
 
@@ -602,12 +596,12 @@ func (r *ActorReconciler) ensureRunnerPod(ctx context.Context, actor *workspaces
 // Pod starts. The Actor owns the policy. Without the manager's
 // NetworkPolicies nothing restricts the Pod, and a policy for the proxy
 // alone would restrict it to the proxy.
-func (r *ActorReconciler) ensureProxyPolicy(ctx context.Context, scope *reconcilex.Scope[*workspacesv1alpha1.Actor], cfg Config, proxy *workspacesv1alpha1.ActorProxy) error {
+func (r *ActorReconciler) ensureProxyPolicy(ctx *reconcilex.Context[*workspacesv1alpha1.Actor], cfg Config, proxy *workspacesv1alpha1.ActorProxy) error {
 	if proxy == nil || !cfg.NetworkPolicies {
 		return nil
 	}
 
-	actor := scope.Object()
+	actor := ctx.Object()
 
 	desired, err := needypod.ActorProxyPolicy(actor, proxy)
 	if err != nil {
@@ -620,7 +614,7 @@ func (r *ActorReconciler) ensureProxyPolicy(ctx context.Context, scope *reconcil
 
 	policy := &networkingv1.NetworkPolicy{Namespace: actor.Namespace, Name: desired.Name}
 
-	_, err = scope.EnsureOwned(ctx, policy, func() error {
+	_, err = ctx.EnsureOwned(ctx, policy, func() error {
 		policy.Labels = desired.Labels
 		policy.Spec = desired.Spec
 

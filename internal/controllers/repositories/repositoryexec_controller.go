@@ -23,7 +23,6 @@ import (
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -33,17 +32,10 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
-)
-
-const (
-	execJobTTLSeconds   = int32(3 * 24 * 60 * 60)
-	repositoryUIDLabel  = "repositories.rc.ayaka.io/repository-uid"
-	workerVolumeName    = "repository"
-	workerMountPath     = "/repository"
-	allCapabilitiesDrop = "ALL"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 var repositoryExecStatus = oneShotStatusAdapter[*repositoriesv1alpha1.RepositoryExec]{
@@ -96,7 +88,7 @@ func (r *RepositoryExecReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		prepareCreate: r.prepareCreate,
 	}
 
-	return runner.reconcile(ctx, req)
+	return reconcilex.ResultFromError(runner.reconcile(ctx, req))
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -116,110 +108,57 @@ func (r *RepositoryExecReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *RepositoryExecReconciler) prepareCreate(
 	ctx context.Context,
 	exec *repositoriesv1alpha1.RepositoryExec,
-) (oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec], ctrl.Result, error) {
+) (oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec], error) {
 	repository := new(repositoriesv1alpha1.Repository)
 	repositoryKey := types.NamespacedName{Name: exec.Spec.RepositoryRef.Name, Namespace: exec.Namespace}
 
 	err := r.Get(ctx, repositoryKey, repository)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, ctrl.Result{}, r.setSucceeded(ctx, exec, metav1.ConditionFalse, "RepositoryNotFound", "Referenced Repository does not exist", "")
+			return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, r.setSucceeded(ctx, exec, metav1.ConditionFalse, "RepositoryNotFound", "Referenced Repository does not exist", "")
 		}
 
-		return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, ctrl.Result{}, fmt.Errorf("get Repository: %w", err)
+		return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, fmt.Errorf("get Repository: %w", err)
 	}
 
 	// A command must not run later against a parent that recovers after the
 	// caller gave up, so a failed parent ends this one-shot execution.
 	if message, failed := repositoryaccess.Failure(repository); failed {
-		return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, ctrl.Result{}, r.setSucceeded(ctx, exec, metav1.ConditionFalse, repositoryaccess.FailedReason, message, "")
+		return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, r.setSucceeded(ctx, exec, metav1.ConditionFalse, repositoryaccess.FailedReason, message, "")
 	}
 
 	if !conditions.ReadyAtGeneration(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady, repository.Generation, repository.Status.ObservedGeneration) || repository.Status.VolumeClaimName == "" {
 		err := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "RepositoryNotReady", "Referenced Repository parent volume is not ready", "")
 		if err != nil {
-			return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, ctrl.Result{}, err
+			return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, err
 		}
 
-		return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, reconcilex.RequeueAfter(2 * time.Second)
 	}
 
 	holder := repositoryaccess.Holder(repositoryaccess.KindRepositoryExec, exec, repositoryaccess.Write)
 
 	admission, err := (repositoryaccess.Gate{Client: r.Client, Reader: r.APIReader}).Acquire(ctx, repository, holder, true)
 	if err != nil {
-		return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, ctrl.Result{}, err
+		return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, err
 	}
 
 	if admission != repositoryaccess.Admitted {
-		return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, ctrl.Result{RequeueAfter: 2 * time.Second}, r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "WaitingForRepository", "Repository is in use", "")
+		statusErr := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "WaitingForRepository", "Repository is in use", "")
+		if statusErr != nil {
+			return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, statusErr
+		}
+
+		return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, reconcilex.RequeueAfter(2 * time.Second)
 	}
 
 	return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{
-		job: repositoryExecJob(exec, repository, r.RunnerImage),
-		afterCreate: func(ctx context.Context, exec *repositoriesv1alpha1.RepositoryExec, job *batchv1.Job) (ctrl.Result, error) {
+		job: repoobj.BuildRepositoryExecJob(exec, repository, r.RunnerImage),
+		afterCreate: func(ctx context.Context, exec *repositoriesv1alpha1.RepositoryExec, job *batchv1.Job) error {
 			logf.FromContext(ctx).Info("Created Repository Exec Job", "name", job.Name, "repository", repository.Name)
-			return ctrl.Result{}, r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "JobCreated", "Command Job was created", job.Name)
+			return r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "JobCreated", "Command Job was created", job.Name)
 		},
-	}, ctrl.Result{}, nil
-}
-
-func repositoryExecJob(
-	exec *repositoriesv1alpha1.RepositoryExec,
-	repository *repositoriesv1alpha1.Repository,
-	runnerImage string,
-) *batchv1.Job {
-	backoffLimit := int32(0)
-	ttlSecondsAfterFinished := execJobTTLSeconds
-	allowPrivilegeEscalation := false
-	command := []string{exec.Spec.Command[0]}
-	args := append([]string(nil), exec.Spec.Command[1:]...)
-
-	return &batchv1.Job{
-		Name:      exec.Name,
-		Namespace: exec.Namespace,
-		Labels: map[string]string{
-			repositoryManagedByLabel: repositoryManagedByValue,
-			repositoryUIDLabel:       string(repository.UID),
-		},
-		Spec: batchv1.JobSpec{
-			BackoffLimit:            &backoffLimit,
-			TTLSecondsAfterFinished: &ttlSecondsAfterFinished,
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{repositoryUIDLabel: string(repository.UID)}},
-				Spec: corev1.PodSpec{
-					RestartPolicy:   corev1.RestartPolicyNever,
-					SecurityContext: rcplatform.AgentPodSecurityContext(),
-					Containers: []corev1.Container{
-						{
-							// TODO(repository-exec-credentials): Repository credentials are
-							// intentionally not mounted into arbitrary exec commands. Add an
-							// owner-approved, non-exfiltrating credential boundary before
-							// Repository Sync consumes Credential resources.
-							Name:       "exec",
-							Image:      runnerImage,
-							Command:    command,
-							Args:       args,
-							WorkingDir: workerMountPath,
-							SecurityContext: &corev1.SecurityContext{
-								AllowPrivilegeEscalation: &allowPrivilegeEscalation,
-								Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{allCapabilitiesDrop}},
-							},
-							VolumeMounts: []corev1.VolumeMount{{Name: workerVolumeName, MountPath: workerMountPath}},
-						},
-					},
-					Volumes: []corev1.Volume{
-						{
-							Name: workerVolumeName,
-							PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-								ClaimName: repository.Status.VolumeClaimName,
-							},
-						},
-					},
-				},
-			},
-		},
-	}
+	}, nil
 }
 
 func (r *RepositoryExecReconciler) setSucceeded(

@@ -2,11 +2,7 @@ package workspaces
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	stderrors "errors"
 	"fmt"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,79 +16,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
-
-const (
-	hotMountHelperLabel          = "workspaces.rc.ayaka.io/hot-mount-helper"
-	hotMountCleanupLabel         = "workspaces.rc.ayaka.io/hot-mount-cleanup"
-	hotMountSignatureAnnotation  = "workspaces.rc.ayaka.io/hot-mount-signature"
-	hotMountRuntimeUIDAnnotation = "workspaces.rc.ayaka.io/hot-mount-runtime-uid"
-	hotMountHostBase             = "/var/lib/rc/hot-mounts"
-	hotMountLabelValue           = "true"
-	hotMountShell                = "/bin/sh"
-	hotMountVisibleEnv           = "HOT_VISIBLE"
-	hotMountRootEnv              = "HOT_ROOT"
-	hotMountVisibleVolume        = "visible"
-	hotMountRootsVolume          = "roots"
-)
-
-const hotMountScript = `set -eu
-visible_mounted=false
-root_mounted=false
-cleanup() {
-  status=$?
-  trap - EXIT
-  if [ "$visible_mounted" = true ]; then
-    umount "$HOT_VISIBLE" || status=1
-  fi
-  if [ "$root_mounted" = true ]; then
-    umount "$HOT_ROOT" || status=1
-  fi
-  rmdir "$HOT_VISIBLE" 2>/dev/null || :
-  if [ -n "$HOT_SUBPATH" ]; then
-    rmdir "$HOT_ROOT" 2>/dev/null || :
-  fi
-  exit "$status"
-}
-trap cleanup EXIT
-trap 'exit 0' TERM INT
-if mountpoint -q "$HOT_VISIBLE"; then
-  echo 'Hot Worktree target is already mounted' >&2
-  exit 1
-fi
-mkdir -p -- "$HOT_VISIBLE"
-if [ -n "$HOT_SUBPATH" ]; then
-  if mountpoint -q "$HOT_ROOT"; then
-    echo 'Hot Worktree metadata target is already mounted' >&2
-    exit 1
-  fi
-  mkdir -p -- "$HOT_ROOT"
-  mount --bind /source "$HOT_ROOT"
-  root_mounted=true
-  source_path="/source/$HOT_SUBPATH"
-else
-  source_path=/source
-fi
-mount --bind "$source_path" "$HOT_VISIBLE"
-visible_mounted=true
-if [ "$HOT_READ_ONLY" = true ]; then
-  mount -o remount,bind,ro "$HOT_VISIBLE"
-fi
-while :; do sleep 3600 & wait "$!"; done
-`
-
-const hotMountCleanupScript = `set -eu
-if mountpoint -q "$HOT_VISIBLE"; then
-  umount "$HOT_VISIBLE"
-fi
-if mountpoint -q "$HOT_ROOT"; then
-  umount "$HOT_ROOT"
-fi
-rmdir "$HOT_VISIBLE" 2>/dev/null || :
-rmdir "$HOT_ROOT" 2>/dev/null || :
-`
 
 // hotMountBackoff tracks consecutive exits per hot mount so a helper that exits
 // once (for example after a node reboot) remounts immediately, while a helper
@@ -104,8 +31,8 @@ type hotMountBackoff struct {
 	retries admissionRetries
 }
 
-func hotMountBackoffKey(workspace *workspacesv1alpha1.Workspace, mount hotWorktreeMount) string {
-	return string(workspace.UID) + "/" + strconv.FormatInt(workspace.Generation, 10) + "/" + mount.name + "/" + hotMountSignature(mount)
+func hotMountBackoffKey(workspace *workspacesv1alpha1.Workspace, mount workspaceobj.HotWorktreeMount) string {
+	return string(workspace.UID) + "/" + strconv.FormatInt(workspace.Generation, 10) + "/" + mount.Name + "/" + workspaceobj.HotMountSignature(mount)
 }
 
 func (b *hotMountBackoff) syncClock() {
@@ -155,97 +82,6 @@ func (b *hotMountBackoff) clear(key string) {
 	b.retries.clear(key)
 }
 
-func hotMountHostRoot(workspace *workspacesv1alpha1.Workspace) string {
-	return path.Join(hotMountHostBase, workspace.Namespace, string(workspace.UID))
-}
-
-func validateHotMountPaths(mounts []workspacesv1alpha1.WorkspaceMount) (string, string) {
-	for index, mount := range mounts {
-		if mount.Name == "hot-worktrees" || mount.Name == "hot-worktree-roots" {
-			return "ReservedMountName", fmt.Sprintf("Mount name %s is reserved for hot Worktree mounts", mount.Name)
-		}
-
-		if mount.WorktreeRef == nil {
-			continue
-		}
-
-		if path.Clean(mount.Path) != mount.Path {
-			return "InvalidHotMountPath", fmt.Sprintf("Hot Worktree mount %s has a non-canonical path", mount.Name)
-		}
-
-		for otherIndex, other := range mounts {
-			if index == otherIndex {
-				continue
-			}
-
-			if mount.Path == other.Path || strings.HasPrefix(mount.Path, other.Path+"/") || strings.HasPrefix(other.Path, mount.Path+"/") {
-				return "OverlappingMountPaths", fmt.Sprintf("Mount paths %s and %s overlap", mount.Path, other.Path)
-			}
-		}
-	}
-
-	return "", ""
-}
-
-func hotMountHelperName(workspace *workspacesv1alpha1.Workspace, mount hotWorktreeMount) string {
-	sum := sha256.Sum256([]byte(string(workspace.UID) + "/" + mount.name))
-	suffix := "-hot-" + hex.EncodeToString(sum[:4])
-	name := strings.TrimRight(workspace.Name[:min(len(workspace.Name), 57-len(suffix))], "-")
-
-	return name + suffix
-}
-
-func hotMountCleanupPod(workspace *workspacesv1alpha1.Workspace, helper *corev1.Pod, image string) (*corev1.Pod, error) {
-	if helper.Spec.NodeName == "" || len(helper.Spec.Containers) == 0 {
-		return nil, fmt.Errorf("hot Worktree mount Pod %s has no node or container", helper.Name)
-	}
-
-	values := map[string]string{}
-	for _, env := range helper.Spec.Containers[0].Env {
-		values[env.Name] = env.Value
-	}
-
-	root := hotMountHostRoot(workspace)
-	visible := values[hotMountVisibleEnv]
-
-	metadata := values[hotMountRootEnv]
-
-	if !strings.HasPrefix(visible, "/publish-visible/") || !strings.HasPrefix(metadata, "/publish-roots/") {
-		return nil, fmt.Errorf("hot Worktree mount Pod %s has invalid cleanup paths", helper.Name)
-	}
-
-	name := helper.Name + "-clean"
-	kind := corev1.HostPathDirectoryOrCreate
-	propagation := corev1.MountPropagationBidirectional
-	privileged, automountToken := true, false
-	runAsRoot := int64(0)
-
-	return &corev1.Pod{
-		Name: name, Namespace: workspace.Namespace,
-		Labels: map[string]string{workspaceManagedByLabel: workspace.Name, hotMountCleanupLabel: hotMountLabelValue},
-		Spec: corev1.PodSpec{
-			NodeName: helper.Spec.NodeName, RestartPolicy: corev1.RestartPolicyNever,
-			AutomountServiceAccountToken: &automountToken,
-			Containers: []corev1.Container{{
-				Name: "cleaner", Image: image, Command: []string{hotMountShell, "-c", hotMountCleanupScript},
-				Env: []corev1.EnvVar{{Name: hotMountVisibleEnv, Value: visible}, {Name: hotMountRootEnv, Value: metadata}},
-				SecurityContext: &corev1.SecurityContext{
-					Privileged: &privileged, RunAsUser: &runAsRoot,
-					SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
-				},
-				VolumeMounts: []corev1.VolumeMount{
-					{Name: hotMountVisibleVolume, MountPath: "/publish-visible", MountPropagation: &propagation},
-					{Name: hotMountRootsVolume, MountPath: "/publish-roots", MountPropagation: &propagation},
-				},
-			}},
-			Volumes: []corev1.Volume{
-				{Name: hotMountVisibleVolume, HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountVisibleVolume), Type: &kind}},
-				{Name: hotMountRootsVolume, HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountRootsVolume), Type: &kind}},
-			},
-		},
-	}, nil
-}
-
 func (r *WorkspaceReconciler) cleanFailedHotMount(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
@@ -262,7 +98,7 @@ func (r *WorkspaceReconciler) cleanFailedHotMount(
 			return false, "", fmt.Errorf("get hot Worktree cleanup Pod: %w", err)
 		}
 
-		cleaner, err = hotMountCleanupPod(workspace, helper, runnerImage)
+		cleaner, err = workspaceobj.HotMountCleanupPod(workspace, helper, runnerImage)
 		if err != nil {
 			return false, "", err
 		}
@@ -302,7 +138,7 @@ func (r *WorkspaceReconciler) settleExitedHotMount(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
 	helper *corev1.Pod,
-	mount hotWorktreeMount,
+	mount workspaceobj.HotWorktreeMount,
 	desired bool,
 	runnerImage string,
 ) (string, string, error) {
@@ -336,75 +172,7 @@ func (r *WorkspaceReconciler) settleExitedHotMount(
 
 	r.hotMountRetries.recordExit(hotMountBackoffKey(workspace, mount))
 
-	return "HotMountFailed", fmt.Sprintf("Hot Worktree mount %s exited; remounting", mount.name), nil
-}
-
-func hotMountSignature(mount hotWorktreeMount) string {
-	encoded := fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n%t", mount.name, mount.worktree, mount.path, mount.claimName, mount.subPath, mount.readOnly)
-	sum := sha256.Sum256([]byte(encoded))
-
-	return hex.EncodeToString(sum[:])
-}
-
-func hotMountHelperPod(workspace *workspacesv1alpha1.Workspace, runtime *corev1.Pod, mount hotWorktreeMount, image string) (*corev1.Pod, error) {
-	if runtime.Spec.NodeName == "" {
-		return nil, stderrors.New("workspace runtime node is unknown")
-	}
-
-	if mount.path == "." || path.IsAbs(mount.path) || strings.HasPrefix(mount.path, "../") {
-		return nil, fmt.Errorf("invalid hot Worktree mount path %q", mount.path)
-	}
-
-	if mount.subPath != "" && (path.IsAbs(mount.subPath) || path.Clean(mount.subPath) != mount.subPath || strings.HasPrefix(mount.subPath, "../")) {
-		return nil, fmt.Errorf("invalid hot Worktree source path %q", mount.subPath)
-	}
-
-	signature := hotMountSignature(mount)
-	root := hotMountHostRoot(workspace)
-	kind := corev1.HostPathDirectoryOrCreate
-	propagation := corev1.MountPropagationBidirectional
-	privileged, allowPrivilegeEscalation, runAsNonRoot := true, true, false
-	automountToken := false
-	runAsRoot := int64(0)
-	readOnly := strconv.FormatBool(mount.readOnly)
-
-	return &corev1.Pod{
-		Name: hotMountHelperName(workspace, mount), Namespace: workspace.Namespace,
-		Labels:      map[string]string{workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue},
-		Annotations: map[string]string{hotMountSignatureAnnotation: signature, hotMountRuntimeUIDAnnotation: string(runtime.UID)},
-		Spec: corev1.PodSpec{
-			NodeName: runtime.Spec.NodeName, RestartPolicy: corev1.RestartPolicyNever,
-			AutomountServiceAccountToken:  &automountToken,
-			TerminationGracePeriodSeconds: func() *int64 { value := int64(60); return &value }(),
-			Containers: []corev1.Container{{
-				Name: "mounter", Image: image, Command: []string{hotMountShell, "-c", hotMountScript},
-				Env: []corev1.EnvVar{
-					{Name: hotMountVisibleEnv, Value: path.Join("/publish-visible", mount.path)},
-					{Name: hotMountRootEnv, Value: path.Join("/publish-roots", mount.worktree)},
-					{Name: "HOT_SUBPATH", Value: mount.subPath},
-					{Name: "HOT_READ_ONLY", Value: readOnly},
-				},
-				SecurityContext: &corev1.SecurityContext{
-					Privileged: &privileged, AllowPrivilegeEscalation: &allowPrivilegeEscalation,
-					RunAsUser: &runAsRoot, RunAsNonRoot: &runAsNonRoot,
-					SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
-				},
-				ReadinessProbe: &corev1.Probe{Exec: &corev1.ExecAction{
-					Command: []string{"/usr/bin/mountpoint", "-q", path.Join("/publish-visible", mount.path)},
-				}, PeriodSeconds: 2, TimeoutSeconds: 2},
-				VolumeMounts: []corev1.VolumeMount{
-					{Name: "worktree", MountPath: "/source", ReadOnly: mount.readOnly},
-					{Name: hotMountVisibleVolume, MountPath: "/publish-visible", MountPropagation: &propagation},
-					{Name: hotMountRootsVolume, MountPath: "/publish-roots", MountPropagation: &propagation},
-				},
-			}},
-			Volumes: []corev1.Volume{
-				{Name: "worktree", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: mount.claimName, ReadOnly: mount.readOnly}},
-				{Name: hotMountVisibleVolume, HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountVisibleVolume), Type: &kind}},
-				{Name: hotMountRootsVolume, HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountRootsVolume), Type: &kind}},
-			},
-		},
-	}, nil
+	return "HotMountFailed", fmt.Sprintf("Hot Worktree mount %s exited; remounting", mount.Name), nil
 }
 
 func (r *WorkspaceReconciler) removeOrphanHotMountCleanups(ctx context.Context, workspace *workspacesv1alpha1.Workspace, helpers []corev1.Pod) (bool, string, error) {
@@ -448,7 +216,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
 	runtime *corev1.Pod,
-	desired []hotWorktreeMount,
+	desired []workspaceobj.HotWorktreeMount,
 	active bool,
 	runnerImage string,
 ) (hotMountReconcileResult, error) {
@@ -466,9 +234,9 @@ func (r *WorkspaceReconciler) reconcileHotMounts(
 		return hotMountReconcileResult{reason: reasonUnmounting, message: message}, nil
 	}
 
-	wanted := make(map[string]hotWorktreeMount, len(desired))
+	wanted := make(map[string]workspaceobj.HotWorktreeMount, len(desired))
 	for _, mount := range desired {
-		wanted[hotMountHelperName(workspace, mount)] = mount
+		wanted[workspaceobj.HotMountHelperName(workspace, mount)] = mount
 	}
 
 	current := make(map[string]*corev1.Pod, len(listed))
@@ -483,7 +251,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(
 		}
 
 		mount, exists := wanted[pod.Name]
-		signature := hotMountSignature(mount)
+		signature := workspaceobj.HotMountSignature(mount)
 
 		reason, message, err := r.settleExitedHotMount(ctx, workspace, pod, mount, exists, runnerImage)
 		if err != nil {
@@ -494,7 +262,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(
 			return hotMountReconcileResult{reason: reason, message: message}, nil
 		}
 
-		if !exists || pod.Annotations[hotMountSignatureAnnotation] != signature || runtime == nil || pod.Annotations[hotMountRuntimeUIDAnnotation] != string(runtime.UID) {
+		if !exists || pod.Annotations[workspaceobj.HotMountSignatureAnnotation] != signature || runtime == nil || pod.Annotations[workspaceobj.HotMountRuntimeUIDAnnotation] != string(runtime.UID) {
 			if active {
 				return hotMountReconcileResult{
 					reason:  "HotUnmountBlocked",
@@ -520,11 +288,11 @@ func (r *WorkspaceReconciler) reconcileHotMounts(
 	}
 
 	if runtime == nil || !conditions.IsPodReady(runtime) {
-		return hotMountReconcileResult{reason: reasonStarting, message: "Workspace runtime Pod is starting"}, nil
+		return hotMountReconcileResult{reason: workspaceobj.ReasonStarting, message: "Workspace runtime Pod is starting"}, nil
 	}
 
 	for _, mount := range desired {
-		name := hotMountHelperName(workspace, mount)
+		name := workspaceobj.HotMountHelperName(workspace, mount)
 
 		backoffKey := hotMountBackoffKey(workspace, mount)
 
@@ -533,12 +301,12 @@ func (r *WorkspaceReconciler) reconcileHotMounts(
 			if retryAfter, pending := r.hotMountRetries.pending(backoffKey); pending {
 				return hotMountReconcileResult{
 					reason:     "HotMountFailed",
-					message:    fmt.Sprintf("Hot Worktree mount %s is backing off after repeated exits", mount.name),
+					message:    fmt.Sprintf("Hot Worktree mount %s is backing off after repeated exits", mount.Name),
 					retryAfter: retryAfter,
 				}, nil
 			}
 
-			pod, err := hotMountHelperPod(workspace, runtime, mount, runnerImage)
+			pod, err := workspaceobj.HotMountHelperPod(workspace, runtime, mount, runnerImage)
 			if err != nil {
 				return hotMountReconcileResult{}, err
 			}
@@ -553,7 +321,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(
 				if admissionRejected(err) {
 					return hotMountReconcileResult{
 						reason:  workspacesv1alpha1.WorkspaceReasonAdmissionRejected,
-						message: admissionRejectionMessage(fmt.Sprintf("Hot Worktree mount %s Pod", mount.name), err),
+						message: admissionRejectionMessage(fmt.Sprintf("Hot Worktree mount %s Pod", mount.Name), err),
 					}, nil
 				}
 
@@ -562,14 +330,14 @@ func (r *WorkspaceReconciler) reconcileHotMounts(
 
 			return hotMountReconcileResult{
 				reason:  "Mounting",
-				message: fmt.Sprintf("Hot Worktree mount %s is starting", mount.name),
+				message: fmt.Sprintf("Hot Worktree mount %s is starting", mount.Name),
 			}, nil
 		}
 
 		if !conditions.IsPodReady(pod) {
 			return hotMountReconcileResult{
 				reason:  "Mounting",
-				message: fmt.Sprintf("Hot Worktree mount %s is starting", mount.name),
+				message: fmt.Sprintf("Hot Worktree mount %s is starting", mount.Name),
 			}, nil
 		}
 

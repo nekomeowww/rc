@@ -23,6 +23,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
 func persistentVolumeClaimFailure(ctx context.Context, reader client.Reader, claim *corev1.PersistentVolumeClaim) (string, string, error) {
@@ -35,7 +37,7 @@ func persistentVolumeClaimFailure(ctx context.Context, reader client.Reader, cla
 
 	for _, v := range slices.Backward(events.Items) {
 		event := &v
-		if event.Type != corev1.EventTypeWarning || event.InvolvedObject.Kind != persistentVolumeClaimKind || event.InvolvedObject.Name != claim.Name {
+		if event.Type != corev1.EventTypeWarning || event.InvolvedObject.Kind != workspaceobj.PersistentVolumeClaimKind || event.InvolvedObject.Name != claim.Name {
 			continue
 		}
 

@@ -30,6 +30,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/metrics"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
 const reasonProvisioning = "Provisioning"
@@ -129,7 +130,7 @@ func workspaceMetricPhase(ws *workspacesv1alpha1.Workspace) string {
 		return metrics.WorkspacePhaseRunning
 	}
 
-	if ready != nil && ready.Reason == reasonSuspended {
+	if ready != nil && ready.Reason == workspaceobj.ReasonSuspended {
 		return metrics.WorkspacePhaseSuspended
 	}
 
@@ -150,12 +151,12 @@ func workspaceMetricPhase(ws *workspacesv1alpha1.Workspace) string {
 	}
 
 	switch ready.Reason {
-	case reasonStarting, reasonProvisioning, "Replacing", reasonUnmounting:
+	case workspaceobj.ReasonStarting, reasonProvisioning, "Replacing", reasonUnmounting:
 		return metrics.WorkspacePhaseStarting
 	case workspacesv1alpha1.WorkspaceReasonUnschedulable,
 		workspacesv1alpha1.WorkspaceReasonAdmissionRejected,
 		workspacesv1alpha1.WorkspaceReasonRuntimeTerminal,
-		reasonInitializationFailed,
+		workspaceobj.ReasonInitializationFailed,
 		reasonNotReady,
 		"RuntimePodConflict",
 		workspacesv1alpha1.ReasonVolumeClaimConflict,
@@ -348,8 +349,8 @@ func (r *WorkspaceReconciler) recordWorkspaceTransition(
 	// Resuming from a confirmed suspension: record how long it stayed suspended
 	// and mark the beginning of the resume start attempt.
 	wasSuspended := before.suspendedAt != nil ||
-		(before.ready != nil && (before.ready.Reason == reasonSuspended || isSuspendedArchiveReason(before.ready.Reason)))
-	if wasSuspended && !desiredSuspended && reason != reasonSuspended {
+		(before.ready != nil && (before.ready.Reason == workspaceobj.ReasonSuspended || workspaceobj.IsSuspendedArchiveReason(before.ready.Reason)))
+	if wasSuspended && !desiredSuspended && reason != workspaceobj.ReasonSuspended {
 		switch {
 		case before.suspendedAt != nil:
 			r.Metrics.RecordStateDuration(ctx, metrics.WorkspaceStateSuspended, now.Sub(before.suspendedAt.Time))
@@ -369,7 +370,7 @@ func (r *WorkspaceReconciler) recordWorkspaceTransition(
 		return
 	}
 
-	if reason == reasonSuspended {
+	if reason == workspaceobj.ReasonSuspended {
 		r.recordWorkspaceSuspended(ctx, key, before, after, now)
 		return
 	}
@@ -379,13 +380,9 @@ func (r *WorkspaceReconciler) recordWorkspaceTransition(
 		return
 	}
 
-	if before.suspendedAt == nil && (before.ready == nil || !isSuspendedArchiveReason(before.ready.Reason)) {
+	if before.suspendedAt == nil && (before.ready == nil || !workspaceobj.IsSuspendedArchiveReason(before.ready.Reason)) {
 		r.metricsTracker.markSuspend(key, now, after.Generation)
 	}
-}
-
-func isSuspendedArchiveReason(reason string) bool {
-	return reason == "Archiving" || reason == "ArchiveFailed" || reason == "ArchiveConfigInvalid"
 }
 
 func fallbackStartKind(after *workspacesv1alpha1.Workspace) string {
@@ -405,7 +402,7 @@ func (r *WorkspaceReconciler) recordWorkspaceStartOnset(
 	reason string,
 	now time.Time,
 ) {
-	if readyStatus != metav1.ConditionFalse || (reason != reasonStarting && reason != reasonProvisioning) {
+	if readyStatus != metav1.ConditionFalse || (reason != workspaceobj.ReasonStarting && reason != reasonProvisioning) {
 		return
 	}
 
@@ -425,7 +422,7 @@ func fallbackStartTransitionTime(before workspaceStatusSnapshot) (time.Time, boo
 		return time.Time{}, false
 	}
 
-	if before.ready.Reason != reasonStarting && before.ready.Reason != reasonProvisioning {
+	if before.ready.Reason != workspaceobj.ReasonStarting && before.ready.Reason != reasonProvisioning {
 		return time.Time{}, false
 	}
 
@@ -510,14 +507,14 @@ func (r *WorkspaceReconciler) recordWorkspaceSuspended(
 ) {
 	alreadyArchivedOrSuspended := before.suspendedAt != nil &&
 		before.ready != nil &&
-		(before.ready.Reason == reasonSuspended || isSuspendedArchiveReason(before.ready.Reason))
+		(before.ready.Reason == workspaceobj.ReasonSuspended || workspaceobj.IsSuspendedArchiveReason(before.ready.Reason))
 	if alreadyArchivedOrSuspended {
 		return
 	}
 
 	justSuspended := before.suspendedAt == nil ||
 		before.ready == nil ||
-		(before.ready.Reason != reasonSuspended && !isSuspendedArchiveReason(before.ready.Reason))
+		(before.ready.Reason != workspaceobj.ReasonSuspended && !workspaceobj.IsSuspendedArchiveReason(before.ready.Reason))
 	if !justSuspended {
 		return
 	}
@@ -586,7 +583,7 @@ func startFailureErrorType(reason string) string {
 		return "admission_rejected"
 	// Transient Unschedulable is expected during scale-to-zero / Karpenter node
 	// provisioning and is not a terminal start failure.
-	case reasonInitializationFailed:
+	case workspaceobj.ReasonInitializationFailed:
 		return "initialization_failed"
 	case workspacesv1alpha1.WorkspaceReasonRuntimeTerminal:
 		return "runtime_terminal"

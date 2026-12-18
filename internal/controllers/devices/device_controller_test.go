@@ -26,6 +26,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,7 +41,8 @@ import (
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
-	"github.com/nekomeowww/rc/internal/deviceclient"
+	"github.com/nekomeowww/rc/internal/datad/grpc/clients/devicesv1"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -57,7 +59,10 @@ const (
 )
 
 type fakeLifecycleClient struct {
+	devicev1alpha1.DeviceLifecycleServiceClient
+
 	mu          sync.Mutex
+	statusCalls int
 	pauseCalls  int
 	resumeCalls int
 	stopCalls   int
@@ -65,16 +70,24 @@ type fakeLifecycleClient struct {
 	resumeErr   error
 	stopErr     error
 	lastAuthTok string
-	lastPodIP   string
+	openCalls   int
+	closeCalls  int
 }
 
-func (f *fakeLifecycleClient) GetStatus(_ context.Context, podIP, token string) (*devicev1alpha1.GetStatusResponse, error) {
+func (f *fakeLifecycleClient) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.lastPodIP = podIP
-	f.lastAuthTok = token
+	f.closeCalls++
 
+	return nil
+}
+
+func (f *fakeLifecycleClient) GetStatus(context.Context, *devicev1alpha1.GetStatusRequest, ...grpc.CallOption) (*devicev1alpha1.GetStatusResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.statusCalls++
 	if f.statusResp != nil {
 		return f.statusResp, nil
 	}
@@ -84,41 +97,41 @@ func (f *fakeLifecycleClient) GetStatus(_ context.Context, podIP, token string) 
 	}, nil
 }
 
-func (f *fakeLifecycleClient) Start(_ context.Context, _, _ string) error {
-	return nil
-}
-
-func (f *fakeLifecycleClient) Stop(_ context.Context, podIP, token string, _ ...deviceclient.StopOption) error {
+func (f *fakeLifecycleClient) Stop(context.Context, *devicev1alpha1.StopRequest, ...grpc.CallOption) (*devicev1alpha1.StopResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.stopCalls++
-	f.lastPodIP = podIP
-	f.lastAuthTok = token
 
-	return f.stopErr
+	return new(devicev1alpha1.StopResponse), f.stopErr
 }
 
-func (f *fakeLifecycleClient) Pause(_ context.Context, podIP, token string) error {
+func (f *fakeLifecycleClient) Pause(context.Context, *devicev1alpha1.PauseRequest, ...grpc.CallOption) (*devicev1alpha1.PauseResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.pauseCalls++
-	f.lastPodIP = podIP
-	f.lastAuthTok = token
 
-	return nil
+	return new(devicev1alpha1.PauseResponse), nil
 }
 
-func (f *fakeLifecycleClient) Resume(_ context.Context, podIP, token string) error {
+func (f *fakeLifecycleClient) Resume(context.Context, *devicev1alpha1.ResumeRequest, ...grpc.CallOption) (*devicev1alpha1.ResumeResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.resumeCalls++
-	f.lastPodIP = podIP
-	f.lastAuthTok = token
 
-	return f.resumeErr
+	return new(devicev1alpha1.ResumeResponse), f.resumeErr
+}
+
+func (f *fakeLifecycleClient) open(_ string, token string) (LifecycleClient, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.lastAuthTok = token
+	f.openCalls++
+
+	return f, nil
 }
 
 func sampleDeviceDefinition() *devicesv1alpha1.DeviceDefinition {
@@ -204,10 +217,10 @@ func TestDeviceReconcilerColdBoot(t *testing.T) {
 		fakeClient := k8stest.NewFakeClient(t, def, dev)
 		lc := &fakeLifecycleClient{}
 		reconciler := &DeviceReconciler{
-			Client:          fakeClient,
-			APIReader:       fakeClient,
-			Scheme:          fakeClient.Scheme(),
-			LifecycleClient: lc,
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: lc.open,
 		}
 
 		_, err := reconciler.Reconcile(ctx, ctrl.Request{
@@ -219,24 +232,24 @@ func TestDeviceReconcilerColdBoot(t *testing.T) {
 		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: testDeviceOne}, &updated))
 		assert.Equal(t, devicesv1alpha1.DevicePhaseProvisioning, updated.Status.Phase)
 		assert.Equal(t, devicedef.DriverKindX86Sim, updated.Status.DriverKind)
-		assert.Equal(t, deviceServiceName(testDeviceOne), updated.Status.ServiceName)
-		assert.Equal(t, deviceTokenSecretName(testDeviceOne), updated.Status.AccessTokenSecretName)
+		assert.Equal(t, deviceobj.DeviceServiceName(testDeviceOne), updated.Status.ServiceName)
+		assert.Equal(t, deviceobj.DeviceTokenSecretName(testDeviceOne), updated.Status.AccessTokenSecretName)
 		assert.True(t, controllerutil.ContainsFinalizer(&updated, deviceFinalizer))
 
 		for _, ep := range updated.Status.Endpoints {
-			assert.NotEqual(t, int32(deviceclient.DefaultInternalLifecyclePort), ep.Port)
+			assert.NotEqual(t, int32(devicesv1.DefaultInternalLifecyclePort), ep.Port)
 		}
 
 		var svc corev1.Service
-		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: deviceServiceName(testDeviceOne)}, &svc))
+		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: deviceobj.DeviceServiceName(testDeviceOne)}, &svc))
 		require.Len(t, svc.Spec.Ports, 2)
 
 		for _, port := range svc.Spec.Ports {
-			assert.NotEqual(t, int32(deviceclient.DefaultInternalLifecyclePort), port.Port)
+			assert.NotEqual(t, int32(devicesv1.DefaultInternalLifecyclePort), port.Port)
 		}
 
 		var wsSecret corev1.Secret
-		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: workspaceDevicesSecretName("ws-dev")}, &wsSecret))
+		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: deviceobj.WorkspaceDevicesSecretName("ws-dev")}, &wsSecret))
 		assert.NotEmpty(t, wsSecret.Data["token-primary-duo"])
 
 		var manifest workspaceDeviceManifest
@@ -280,10 +293,10 @@ func TestDeviceReconcilerColdBoot(t *testing.T) {
 
 		fakeClient := k8stest.NewFakeClient(t, def, dev)
 		reconciler := &DeviceReconciler{
-			Client:          fakeClient,
-			APIReader:       fakeClient,
-			Scheme:          fakeClient.Scheme(),
-			LifecycleClient: &fakeLifecycleClient{},
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: new(fakeLifecycleClient).open,
 		}
 
 		_, err := reconciler.Reconcile(ctx, ctrl.Request{
@@ -298,7 +311,7 @@ func TestDeviceReconcilerColdBoot(t *testing.T) {
 		readyCond := meta.FindStatusCondition(updated.Status.Conditions, devicesv1alpha1.DeviceConditionReady)
 		require.NotNil(t, readyCond)
 		assert.Equal(t, metav1.ConditionFalse, readyCond.Status)
-		assert.Equal(t, reasonDriverMismatch, readyCond.Reason)
+		assert.Equal(t, deviceobj.ReasonDriverMismatch, readyCond.Reason)
 	})
 
 	t.Run("preserves running Pod when DeviceDefinition is deleted", func(t *testing.T) {
@@ -322,10 +335,10 @@ func TestDeviceReconcilerColdBoot(t *testing.T) {
 
 		fakeClient := k8stest.NewFakeClient(t, def, dev)
 		reconciler := &DeviceReconciler{
-			Client:          fakeClient,
-			APIReader:       fakeClient,
-			Scheme:          fakeClient.Scheme(),
-			LifecycleClient: &fakeLifecycleClient{},
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: new(fakeLifecycleClient).open,
 		}
 		req := ctrl.Request{Namespace: testNamespace, Name: "duo-orphan-def"}
 
@@ -343,7 +356,7 @@ func TestDeviceReconcilerColdBoot(t *testing.T) {
 		defCond := meta.FindStatusCondition(updated.Status.Conditions, devicesv1alpha1.DeviceConditionDefinitionResolved)
 		require.NotNil(t, defCond)
 		assert.Equal(t, metav1.ConditionFalse, defCond.Status)
-		assert.Equal(t, reasonDefinitionNotFound, defCond.Reason)
+		assert.Equal(t, deviceobj.ReasonDefinitionNotFound, defCond.Reason)
 	})
 
 	// ROOT CAUSE:
@@ -369,17 +382,17 @@ func TestDeviceReconcilerColdBoot(t *testing.T) {
 			},
 		}
 		emptySec := &corev1.Secret{
-			Name:      deviceTokenSecretName(dev.Name),
+			Name:      deviceobj.DeviceTokenSecretName(dev.Name),
 			Namespace: testNamespace,
 			Type:      corev1.SecretTypeOpaque,
 		}
 
 		fakeClient := k8stest.NewFakeClient(t, def, dev, emptySec)
 		reconciler := &DeviceReconciler{
-			Client:          fakeClient,
-			APIReader:       fakeClient,
-			Scheme:          fakeClient.Scheme(),
-			LifecycleClient: &fakeLifecycleClient{},
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: new(fakeLifecycleClient).open,
 		}
 
 		_, err := reconciler.Reconcile(ctx, ctrl.Request{
@@ -389,7 +402,7 @@ func TestDeviceReconcilerColdBoot(t *testing.T) {
 
 		var updatedSec corev1.Secret
 		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: emptySec.Name}, &updatedSec))
-		assert.NotEmpty(t, updatedSec.Data[deviceTokenSecretKey])
+		assert.NotEmpty(t, updatedSec.Data[deviceobj.DeviceTokenSecretKey])
 	})
 }
 
@@ -433,11 +446,11 @@ func TestDeviceReconcilerLifecycle(t *testing.T) {
 			},
 		}
 		reconciler := &DeviceReconciler{
-			Client:          fakeClient,
-			APIReader:       fakeClient,
-			Scheme:          fakeClient.Scheme(),
-			LifecycleClient: lc,
-			Clock:           fakeClock,
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: lc.open,
+			Clock:              fakeClock,
 		}
 
 		req := ctrl.Request{Namespace: testNamespace, Name: "duo-life"}
@@ -465,6 +478,8 @@ func TestDeviceReconcilerLifecycle(t *testing.T) {
 		_, err = reconciler.Reconcile(ctx, req)
 		require.NoError(t, err)
 		assert.Equal(t, 1, lc.pauseCalls)
+		assert.Equal(t, 1, lc.openCalls)
+		assert.Equal(t, 1, lc.closeCalls)
 		assert.NotEmpty(t, lc.lastAuthTok)
 
 		// Transition back to Running -> calls internal gRPC Resume.
@@ -474,6 +489,9 @@ func TestDeviceReconcilerLifecycle(t *testing.T) {
 		_, err = reconciler.Reconcile(ctx, req)
 		require.NoError(t, err)
 		assert.Equal(t, 1, lc.resumeCalls)
+		assert.Equal(t, 1, lc.statusCalls)
+		assert.Equal(t, 2, lc.openCalls, "Resume and GetStatus share the same Pod connection")
+		assert.Equal(t, 2, lc.closeCalls)
 
 		// Transition to Suspended: phase 1 checkpoints Suspending, calls Stop, deletes Pod, and requeues.
 		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updated))
@@ -544,10 +562,10 @@ func TestDeviceReconcilerLifecycle(t *testing.T) {
 
 		fakeClient := k8stest.NewFakeClient(t, def, dev)
 		reconciler := &DeviceReconciler{
-			Client:          fakeClient,
-			APIReader:       fakeClient,
-			Scheme:          fakeClient.Scheme(),
-			LifecycleClient: &fakeLifecycleClient{},
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: new(fakeLifecycleClient).open,
 		}
 		req := ctrl.Request{Namespace: testNamespace, Name: dev.Name}
 
@@ -580,7 +598,7 @@ func TestDeviceReconcilerLifecycle(t *testing.T) {
 		require.NoError(t, err)
 
 		var replacement corev1.Pod
-		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: devicePodName(dev.Name)}, &replacement))
+		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: deviceobj.DevicePodName(dev.Name)}, &replacement))
 		assert.NotEqual(t, corev1.PodFailed, replacement.Status.Phase)
 	})
 
@@ -612,10 +630,10 @@ func TestDeviceReconcilerLifecycle(t *testing.T) {
 
 		fakeClient := k8stest.NewFakeClient(t, def, dev)
 		reconciler := &DeviceReconciler{
-			Client:          fakeClient,
-			APIReader:       fakeClient,
-			Scheme:          fakeClient.Scheme(),
-			LifecycleClient: &fakeLifecycleClient{},
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: new(fakeLifecycleClient).open,
 		}
 		req := ctrl.Request{Namespace: testNamespace, Name: dev.Name}
 
@@ -696,11 +714,11 @@ func TestDeviceReconcilerLifecycle(t *testing.T) {
 			},
 		}
 		reconciler := &DeviceReconciler{
-			Client:          fakeClient,
-			APIReader:       fakeClient,
-			Scheme:          fakeClient.Scheme(),
-			LifecycleClient: lc,
-			Clock:           fakeClock,
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: lc.open,
+			Clock:              fakeClock,
 		}
 		req := ctrl.Request{Namespace: testNamespace, Name: dev.Name}
 
@@ -778,10 +796,10 @@ func TestDeviceReconcilerWorkspaceAttachments(t *testing.T) {
 
 		fakeClient := k8stest.NewFakeClient(t, def, dev)
 		reconciler := &DeviceReconciler{
-			Client:          fakeClient,
-			APIReader:       fakeClient,
-			Scheme:          fakeClient.Scheme(),
-			LifecycleClient: &fakeLifecycleClient{},
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: new(fakeLifecycleClient).open,
 		}
 		req := ctrl.Request{Namespace: testNamespace, Name: dev.Name}
 
@@ -803,7 +821,7 @@ func TestDeviceReconcilerWorkspaceAttachments(t *testing.T) {
 		require.NoError(t, err)
 
 		var secA corev1.Secret
-		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: workspaceDevicesSecretName("ws-a")}, &secA))
+		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: deviceobj.WorkspaceDevicesSecretName("ws-a")}, &secA))
 		assert.NotContains(t, secA.Data, "token-alias-a")
 
 		var manifestA workspaceDeviceManifest
@@ -818,7 +836,7 @@ func TestDeviceReconcilerWorkspaceAttachments(t *testing.T) {
 		require.NoError(t, err)
 
 		var secB corev1.Secret
-		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: workspaceDevicesSecretName("ws-b")}, &secB))
+		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: deviceobj.WorkspaceDevicesSecretName("ws-b")}, &secB))
 		assert.NotContains(t, secB.Data, "token-alias-b")
 
 		var manifestB workspaceDeviceManifest
@@ -858,7 +876,7 @@ func TestDeviceReconcilerWorkspaceAttachments(t *testing.T) {
 			},
 		}
 		corruptSecret := &corev1.Secret{
-			Name:      workspaceDevicesSecretName("ws-corrupt"),
+			Name:      deviceobj.WorkspaceDevicesSecretName("ws-corrupt"),
 			Namespace: testNamespace,
 			Type:      corev1.SecretTypeOpaque,
 			Data: map[string][]byte{
@@ -868,10 +886,10 @@ func TestDeviceReconcilerWorkspaceAttachments(t *testing.T) {
 
 		fakeClient := k8stest.NewFakeClient(t, def, dev, corruptSecret)
 		reconciler := &DeviceReconciler{
-			Client:          fakeClient,
-			APIReader:       fakeClient,
-			Scheme:          fakeClient.Scheme(),
-			LifecycleClient: &fakeLifecycleClient{},
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: new(fakeLifecycleClient).open,
 		}
 
 		_, err := reconciler.Reconcile(ctx, ctrl.Request{
@@ -932,12 +950,12 @@ func TestDeviceReconcilerWarmAdoptionTokenAndRetry(t *testing.T) {
 		require.Len(t, podList.Items, 1)
 
 		warmPod := &podList.Items[0]
-		warmSecretName := warmPodInternalTokenSecretName(warmPod)
+		warmSecretName := deviceobj.WarmPodInternalTokenSecretName(warmPod)
 		require.NotEmpty(t, warmSecretName)
 
 		var warmSecret corev1.Secret
 		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: warmSecretName}, &warmSecret))
-		expectedWarmToken := string(warmSecret.Data[internalTokenSecretKey])
+		expectedWarmToken := string(warmSecret.Data[deviceobj.InternalTokenSecretKey])
 		require.NotEmpty(t, expectedWarmToken)
 
 		warmPod.Status.Phase = corev1.PodRunning
@@ -968,10 +986,10 @@ func TestDeviceReconcilerWarmAdoptionTokenAndRetry(t *testing.T) {
 			resumeErr: errors.New("transient rpc timeout"),
 		}
 		devReconciler := &DeviceReconciler{
-			Client:          fakeClient,
-			APIReader:       fakeClient,
-			Scheme:          fakeClient.Scheme(),
-			LifecycleClient: lc,
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: lc.open,
 		}
 		req := ctrl.Request{Namespace: testNamespace, Name: dev.Name}
 
@@ -1000,6 +1018,8 @@ func TestDeviceReconcilerWarmAdoptionTokenAndRetry(t *testing.T) {
 		lc.resumeErr = nil
 		_, err = devReconciler.Reconcile(ctx, req)
 		require.NoError(t, err)
+		assert.Equal(t, 2, lc.openCalls)
+		assert.Equal(t, lc.openCalls, lc.closeCalls)
 		assert.Equal(t, 2, lc.resumeCalls, "Resume must be retried on the reconcile following a failed warm Resume")
 		assert.Equal(t, expectedWarmToken, lc.lastAuthTok)
 
@@ -1050,20 +1070,20 @@ func TestDeviceReconcilerWarmAdoptionTokenAndRetry(t *testing.T) {
 			Namespace: testNamespace,
 			Type:      corev1.SecretTypeOpaque,
 			Data: map[string][]byte{
-				internalTokenSecretKey: []byte("foreign-secret"),
+				deviceobj.InternalTokenSecretKey: []byte("foreign-secret"),
 			},
 		}
 		claimedPod := &corev1.Pod{
 			Name:      "warm-claimed-pod",
 			Namespace: testNamespace,
 			Labels: map[string]string{
-				labelDeviceName:    dev.Name,
-				labelWarmPoolName:  testWarmPoolName,
-				labelWarmPoolState: warmPoolStateClaimed,
+				deviceobj.LabelDeviceName:   dev.Name,
+				deviceobj.LabelWarmPoolName: testWarmPoolName,
+				labelWarmPoolState:          warmPoolStateClaimed,
 			},
 			Annotations: map[string]string{
-				annotationWarmPoolPVC:                 foreignPVC.Name,
-				annotationWarmPoolInternalTokenSecret: foreignSecret.Name,
+				deviceobj.AnnotationWarmPoolPVC:                 foreignPVC.Name,
+				deviceobj.AnnotationWarmPoolInternalTokenSecret: foreignSecret.Name,
 			},
 			Status: corev1.PodStatus{
 				Phase: corev1.PodRunning,
@@ -1086,10 +1106,10 @@ func TestDeviceReconcilerWarmAdoptionTokenAndRetry(t *testing.T) {
 		require.NoError(t, fakeClient.Update(ctx, claimedPod))
 
 		reconciler := &DeviceReconciler{
-			Client:          fakeClient,
-			APIReader:       fakeClient,
-			Scheme:          fakeClient.Scheme(),
-			LifecycleClient: &fakeLifecycleClient{},
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: new(fakeLifecycleClient).open,
 		}
 		req := ctrl.Request{Namespace: testNamespace, Name: dev.Name}
 

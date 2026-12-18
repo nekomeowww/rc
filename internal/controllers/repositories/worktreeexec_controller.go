@@ -35,9 +35,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/worktrees"
-	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const worktreeExecDependencyRequeue = 2 * time.Second
@@ -90,19 +90,24 @@ func (r *WorktreeExecReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		release: func(ctx context.Context, exec *repositoriesv1alpha1.WorktreeExec) (bool, error) {
 			return true, r.releaseClaim(ctx, exec)
 		},
-		preObserve: func(ctx context.Context, exec *repositoriesv1alpha1.WorktreeExec) (ctrl.Result, bool, error) {
+		preObserve: func(ctx context.Context, exec *repositoriesv1alpha1.WorktreeExec) error {
 			if len(exec.Spec.Command) == 0 || exec.Spec.Command[0] == "" {
-				return ctrl.Result{}, true, r.setSucceeded(ctx, exec, metav1.ConditionFalse, "InvalidCommand", "Command must contain a non-empty executable", "")
+				statusErr := r.setSucceeded(ctx, exec, metav1.ConditionFalse, "InvalidCommand", "Command must contain a non-empty executable", "")
+				if statusErr != nil {
+					return statusErr
+				}
+
+				return reconcilex.Stop()
 			}
 
-			return ctrl.Result{}, false, nil
+			return nil
 		},
 		onJobPresent:  r.handleJobPresent,
 		onJobLost:     r.handleJobLost,
 		prepareCreate: r.prepareCreate,
 	}
 
-	return runner.reconcile(ctx, req)
+	return reconcilex.ResultFromError(runner.reconcile(ctx, req))
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -126,65 +131,65 @@ func (r *WorktreeExecReconciler) handleJobPresent(
 	exec *repositoriesv1alpha1.WorktreeExec,
 	condition *metav1.Condition,
 	job *batchv1.Job,
-) (ctrl.Result, error) {
-	if reason, message, stopping := worktreeExecStoppingFailure(condition); stopping {
+) error {
+	if reason, message, stopping := repoobj.WorktreeExecStoppingFailure(condition); stopping {
 		if job.DeletionTimestamp.IsZero() {
-			return ctrl.Result{RequeueAfter: worktreeExecDependencyRequeue}, r.stopJobAndFail(ctx, exec, job, reason, message)
+			return r.stopJobAndFail(ctx, exec, job, reason, message)
 		}
 
-		return ctrl.Result{RequeueAfter: worktreeExecDependencyRequeue}, nil
+		return reconcilex.RequeueAfter(worktreeExecDependencyRequeue)
 	}
 
-	if jobFinished(job) {
-		return ctrl.Result{}, r.reflectJobStatus(ctx, exec, job)
+	if repoobj.JobFinished(job) {
+		return r.reflectJobStatus(ctx, exec, job)
 	}
 
 	worktree, err := r.readyWorktree(ctx, exec)
 	if err != nil {
-		return ctrl.Result{RequeueAfter: worktreeExecDependencyRequeue}, r.stopJobAndFail(ctx, exec, job, "WorktreeUnavailable", err.Error())
+		return r.stopJobAndFail(ctx, exec, job, "WorktreeUnavailable", err.Error())
 	}
 
 	acquired, err := r.acquireClaim(ctx, exec, worktree)
 	if err != nil {
-		return ctrl.Result{RequeueAfter: worktreeExecDependencyRequeue}, r.stopJobAndFail(ctx, exec, job, "WriterVerificationFailed", fmt.Sprintf("Worktree writer could not be verified: %v", err))
+		return r.stopJobAndFail(ctx, exec, job, "WriterVerificationFailed", fmt.Sprintf("Worktree writer could not be verified: %v", err))
 	}
 
 	if !acquired {
-		return ctrl.Result{RequeueAfter: worktreeExecDependencyRequeue}, r.stopJobAndFail(ctx, exec, job, "WriterLost", "Worktree is held by another writer")
+		return r.stopJobAndFail(ctx, exec, job, "WriterLost", "Worktree is held by another writer")
 	}
 
-	return ctrl.Result{}, r.reflectJobStatus(ctx, exec, job)
+	return r.reflectJobStatus(ctx, exec, job)
 }
 
 func (r *WorktreeExecReconciler) handleJobLost(
 	ctx context.Context,
 	exec *repositoriesv1alpha1.WorktreeExec,
 	condition *metav1.Condition,
-) (ctrl.Result, error) {
+) error {
 	podsGone, err := r.stopLostJobPods(ctx, exec)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	if !podsGone {
 		err := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "StoppingAfterJobLost", "Command Job disappeared; waiting for its Pods to stop", exec.Status.JobName)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
-		return ctrl.Result{RequeueAfter: worktreeExecDependencyRequeue}, nil
+		return reconcilex.RequeueAfter(worktreeExecDependencyRequeue)
 	}
 
 	err = r.releaseClaim(ctx, exec)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	if reason, message, stopping := worktreeExecStoppingFailure(condition); stopping {
-		return ctrl.Result{}, r.setSucceeded(ctx, exec, metav1.ConditionFalse, reason, message, exec.Status.JobName)
+	if reason, message, stopping := repoobj.WorktreeExecStoppingFailure(condition); stopping {
+		return r.setSucceeded(ctx, exec, metav1.ConditionFalse, reason, message, exec.Status.JobName)
 	}
 
-	return ctrl.Result{}, r.setSucceeded(ctx, exec, metav1.ConditionFalse, "JobLost", "Command Job disappeared before its terminal result was recorded", exec.Status.JobName)
+	return r.setSucceeded(ctx, exec, metav1.ConditionFalse, "JobLost", "Command Job disappeared before its terminal result was recorded", exec.Status.JobName)
 }
 
 // prepareCreate validates Worktree readiness, acquires the exclusive writer
@@ -194,55 +199,60 @@ func (r *WorktreeExecReconciler) handleJobLost(
 func (r *WorktreeExecReconciler) prepareCreate(
 	ctx context.Context,
 	exec *repositoriesv1alpha1.WorktreeExec,
-) (oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec], ctrl.Result, error) {
+) (oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec], error) {
 	worktree, err := r.readyWorktree(ctx, exec)
 	if err != nil {
 		if errors.Is(err, errWorktreeNotReady) {
 			statusErr := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "WorktreeNotReady", err.Error(), "")
 			if statusErr != nil {
-				return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, ctrl.Result{}, statusErr
+				return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, statusErr
 			}
 
-			return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, ctrl.Result{RequeueAfter: worktreeExecDependencyRequeue}, nil
+			return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, reconcilex.RequeueAfter(worktreeExecDependencyRequeue)
 		}
 
-		return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, ctrl.Result{}, r.setSucceeded(ctx, exec, metav1.ConditionFalse, "WorktreeUnavailable", err.Error(), "")
+		return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, r.setSucceeded(ctx, exec, metav1.ConditionFalse, "WorktreeUnavailable", err.Error(), "")
 	}
 
 	acquired, err := r.acquireClaim(ctx, exec, worktree)
 	if err != nil {
-		return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, ctrl.Result{}, err
+		return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, err
 	}
 
 	if !acquired {
 		err := r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "WaitingForWorktree", "Another runtime or exec is using the Worktree", "")
 		if err != nil {
-			return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, ctrl.Result{}, err
+			return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, err
 		}
 
-		return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, ctrl.Result{RequeueAfter: worktreeExecDependencyRequeue}, nil
+		return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, reconcilex.RequeueAfter(worktreeExecDependencyRequeue)
 	}
 
 	current, err := r.readyWorktree(ctx, exec)
 	if err != nil || current.UID != worktree.UID {
 		releaseErr := r.releaseClaim(ctx, exec)
 		if releaseErr != nil {
-			return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, ctrl.Result{}, releaseErr
+			return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, releaseErr
 		}
 
-		return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, ctrl.Result{RequeueAfter: worktreeExecDependencyRequeue}, r.setSucceeded(ctx, exec, metav1.ConditionFalse, "WorktreeUnavailable", "Worktree changed or closed after admitting its writer", "")
+		statusErr := r.setSucceeded(ctx, exec, metav1.ConditionFalse, "WorktreeUnavailable", "Worktree changed or closed after admitting its writer", "")
+		if statusErr != nil {
+			return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, statusErr
+		}
+
+		return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, reconcilex.RequeueAfter(worktreeExecDependencyRequeue)
 	}
 
 	return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{
-		job: worktreeExecJob(exec, worktree, r.RunnerImage),
+		job: repoobj.BuildWorktreeExecJob(exec, worktree, r.RunnerImage),
 		onPrepareError: func(ctx context.Context) {
 			_ = r.releaseClaim(ctx, exec)
 		},
-		afterCreate: func(ctx context.Context, exec *repositoriesv1alpha1.WorktreeExec, job *batchv1.Job) (ctrl.Result, error) {
+		afterCreate: func(ctx context.Context, exec *repositoriesv1alpha1.WorktreeExec, job *batchv1.Job) error {
 			logf.FromContext(ctx).Info("Created Worktree Exec Job", "name", job.Name, "worktree", worktree.Name)
-			return ctrl.Result{}, r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "JobCreated", "Command Job was created", job.Name)
+			return r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "JobCreated", "Command Job was created", job.Name)
 		},
-	}, ctrl.Result{}, nil
+	}, nil
 }
 
 func (r *WorktreeExecReconciler) stopLostJobPods(ctx context.Context, exec *repositoriesv1alpha1.WorktreeExec) (bool, error) {
@@ -285,26 +295,12 @@ func (r *WorktreeExecReconciler) stopJobAndFail(
 		return fmt.Errorf("stop Worktree Exec Job safely: %w", err)
 	}
 
-	return r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "StoppingAfter"+reason, message, job.Name)
-}
-
-func worktreeExecStoppingFailure(condition *metav1.Condition) (string, string, bool) {
-	if condition == nil || condition.Status != metav1.ConditionUnknown {
-		return "", "", false
+	err = r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "StoppingAfter"+reason, message, job.Name)
+	if err != nil {
+		return err
 	}
 
-	switch condition.Reason {
-	case "StoppingAfterJobLost":
-		return "JobLost", condition.Message, true
-	case "StoppingAfterWorktreeUnavailable":
-		return "WorktreeUnavailable", condition.Message, true
-	case "StoppingAfterWriterLost", "StoppingAfterWriteLeaseLost":
-		return "WriterLost", condition.Message, true
-	case "StoppingAfterWriterVerificationFailed", "StoppingAfterWriteLeaseVerificationFailed":
-		return "WriterVerificationFailed", condition.Message, true
-	default:
-		return "", "", false
-	}
+	return reconcilex.RequeueAfter(worktreeExecDependencyRequeue)
 }
 
 var errWorktreeNotReady = errors.New("referenced Worktree is not ready")
@@ -347,7 +343,7 @@ func (r *WorktreeExecReconciler) acquireClaim(ctx context.Context, exec *reposit
 		return false, nil
 	}
 
-	result, err := r.access().Admit(ctx, worktree, exec, execHolder(exec))
+	result, err := r.access().Admit(ctx, worktree, exec, repoobj.ExecHolder(exec))
 	if err != nil {
 		return false, fmt.Errorf("admit Worktree writer: %w", err)
 	}
@@ -360,7 +356,7 @@ func (r *WorktreeExecReconciler) acquireClaim(ctx context.Context, exec *reposit
 func (r *WorktreeExecReconciler) releaseClaim(ctx context.Context, exec *repositoriesv1alpha1.WorktreeExec) error {
 	key := client.ObjectKey{Namespace: exec.Namespace, Name: exec.Spec.WorktreeRef.Name}
 
-	err := r.access().Release(ctx, key, "", execHolder(exec).Key())
+	err := r.access().Release(ctx, key, "", repoobj.ExecHolder(exec).Key())
 	if err != nil {
 		return fmt.Errorf("release Worktree writer: %w", err)
 	}
@@ -372,47 +368,14 @@ func (r *WorktreeExecReconciler) access() worktrees.MountAccess {
 	return worktrees.MountAccess{Client: r.Client, Reader: r.APIReader}
 }
 
-func execHolder(exec *repositoriesv1alpha1.WorktreeExec) holdset.Holder {
-	return holdset.HolderFor(worktrees.KindWorktreeExec, exec, worktrees.Write)
-}
-
-func worktreeExecJob(exec *repositoriesv1alpha1.WorktreeExec, worktree *repositoriesv1alpha1.Worktree, runnerImage string) *batchv1.Job {
-	backoffLimit := int32(0)
-	ttl := execJobTTLSeconds
-	allowPrivilegeEscalation := false
-	root := worktrees.VolumeRootMountPath(worktree.Name)
-
-	workingDirectory := worktrees.NativeWorktreeMountPath(worktree.Name)
-
-	if worktree.Status.WorktreePath == workerMountPath {
-		workingDirectory = root
-	}
-
-	return &batchv1.Job{
-		Name: exec.Name, Namespace: exec.Namespace,
-		Spec: batchv1.JobSpec{
-			BackoffLimit: &backoffLimit, TTLSecondsAfterFinished: &ttl,
-			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-				RestartPolicy: corev1.RestartPolicyNever, SecurityContext: rcplatform.AgentPodSecurityContext(),
-				Containers: []corev1.Container{{
-					Name: "exec", Image: runnerImage, Command: []string{exec.Spec.Command[0]}, Args: append([]string(nil), exec.Spec.Command[1:]...), WorkingDir: workingDirectory,
-					SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &allowPrivilegeEscalation, Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{allCapabilitiesDrop}}},
-					VolumeMounts:    []corev1.VolumeMount{{Name: workerVolumeName, MountPath: root}},
-				}},
-				Volumes: []corev1.Volume{{Name: workerVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName}}},
-			}},
-		},
-	}
-}
-
 func (r *WorktreeExecReconciler) reflectJobStatus(ctx context.Context, exec *repositoriesv1alpha1.WorktreeExec, job *batchv1.Job) error {
-	if status, reason, message, terminal := terminalJobOutcome(job); terminal {
+	if status, reason, message, terminal := repoobj.TerminalJobOutcome(job); terminal {
 		err := r.releaseClaim(ctx, exec)
 		if err != nil {
 			return err
 		}
 
-		return worktreeExecStatus.setAt(ctx, r.Client, client.ObjectKeyFromObject(exec), status, reason, message, job.Name, jobCompletionTime(job))
+		return worktreeExecStatus.setAt(ctx, r.Client, client.ObjectKeyFromObject(exec), status, reason, message, job.Name, repoobj.JobCompletionTime(job))
 	}
 
 	return r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "CommandRunning", "Command has not completed", job.Name)

@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
@@ -38,7 +39,7 @@ const (
 func TestWorkspaceDockerDefaultEnabled(t *testing.T) {
 	t.Parallel()
 
-	defaultOn := DockerConfig{
+	defaultOn := workspaceobj.DockerConfig{
 		DefaultEnabled: true,
 		RuntimeClass:   testDefaultsRuntimeClass,
 	}
@@ -88,20 +89,20 @@ func TestWorkspaceDockerDefaultEnabled(t *testing.T) {
 			Name:      "ws-win",
 			Namespace: testDefaultsNamespace,
 		}
-		resolved := &resolvedWorkspace{runtime: rt}
+		resolved := &workspaceobj.ResolvedWorkspace{Runtime: rt}
 
 		reason, msg, err := r.reconcileWorkspaceDocker(t.Context(), ws, resolved)
 		require.NoError(t, err)
 		assert.Empty(t, reason)
 		assert.Empty(t, msg)
-		assert.Nil(t, resolved.docker)
+		assert.Nil(t, resolved.Docker)
 	})
 }
 
 func TestWorkspaceDefaultWarmPoolAndPoolDockerDefault(t *testing.T) {
 	t.Parallel()
 
-	defaultOn := DockerConfig{
+	defaultOn := workspaceobj.DockerConfig{
 		DefaultEnabled: true,
 		RuntimeClass:   testDefaultsRuntimeClass,
 	}
@@ -116,17 +117,17 @@ func TestWorkspaceDefaultWarmPoolAndPoolDockerDefault(t *testing.T) {
 			Name:      "ws-blank",
 			Namespace: testDefaultsNamespace,
 		}
-		resolved := &resolvedWorkspace{
-			runtime: rt,
-			image:   testDefaultsRunnerImage,
+		resolved := &workspaceobj.ResolvedWorkspace{
+			Runtime: rt,
+			Image:   testDefaultsRunnerImage,
 		}
 
-		assert.Equal(t, "pool-default", workspaceWarmPoolName(ws, "pool-default"))
-		assert.True(t, workspaceEligibleForWarmPool(ws, resolved, "pool-default"))
-		assert.False(t, workspaceEligibleForWarmPool(ws, resolved, ""))
+		assert.Equal(t, "pool-default", workspaceobj.WorkspaceWarmPoolName(ws, "pool-default"))
+		assert.True(t, workspaceobj.WorkspaceEligibleForWarmPool(ws, resolved, "pool-default"))
+		assert.False(t, workspaceobj.WorkspaceEligibleForWarmPool(ws, resolved, ""))
 
 		ws.Spec.WarmPoolRef = &workspacesv1alpha1.LocalReference{Name: "pool-explicit"}
-		assert.Equal(t, "pool-explicit", workspaceWarmPoolName(ws, "pool-default"))
+		assert.Equal(t, "pool-explicit", workspaceobj.WorkspaceWarmPoolName(ws, "pool-default"))
 	})
 
 	t.Run("warm pool inherits docker.defaultEnabled and matches Workspace", func(t *testing.T) {
@@ -176,11 +177,11 @@ func TestWorkspaceDefaultWarmPoolAndPoolDockerDefault(t *testing.T) {
 		cfg := r.staticManagerConfig(ws)
 		resolved := plannedWarmWorkspace(t, ws, testRCPlatform(t), testDefaultsRunnerImage, cfg)
 
-		assert.True(t, warmPodMatchesWorkspace(candidate, resolved, res))
+		assert.True(t, workspaceobj.WarmPodMatchesWorkspace(candidate, resolved, res))
 
 		ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
 		resolved = plannedWarmWorkspace(t, ws, testRCPlatform(t), testDefaultsRunnerImage, r.staticManagerConfig(ws))
-		assert.False(t, warmPodMatchesWorkspace(candidate, resolved, res))
+		assert.False(t, workspaceobj.WarmPodMatchesWorkspace(candidate, resolved, res))
 	})
 }
 

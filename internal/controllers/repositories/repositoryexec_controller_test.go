@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 )
 
@@ -73,7 +74,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 		Expect(container.Image).To(Equal(runnerImage))
 		Expect(container.Command).To(Equal([]string{testGitExecutable}))
 		Expect(container.Args).To(Equal([]string{testStatusArgument, "--short"}))
-		Expect(container.WorkingDir).To(Equal(workerMountPath))
+		Expect(container.WorkingDir).To(Equal(repoobj.WorkerMountPath))
 		Expect(job.Spec.TTLSecondsAfterFinished).To(HaveValue(Equal(int32(259200))))
 		Expect(job.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName).To(Equal(repositoryName))
 		Expect(metav1.IsControlledBy(job, exec)).To(BeTrue())
@@ -152,7 +153,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 		exec := &repositoriesv1alpha1.RepositoryExec{
 			Name: "repository-exec-empty", Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.RepositoryExecSpec{
-				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: workerVolumeName},
+				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repoobj.WorkerVolumeName},
 			},
 		}
 		Expect(k8sClient.Create(context.Background(), exec)).NotTo(Succeed())

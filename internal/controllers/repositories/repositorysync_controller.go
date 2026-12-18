@@ -4,11 +4,8 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
-	"regexp"
 	"time"
 
-	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -16,6 +13,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // RepositorySyncReconciler owns one authenticated sync and its durable result.
@@ -76,43 +78,48 @@ func (r *RepositorySyncReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			holder := repositoryaccess.Holder(repositoryaccess.KindRepositorySync, request, repositoryaccess.Write)
 			return releaseRepositoryOperation(ctx, r.Client, r.APIReader, request, request.Spec.RepositoryRef.Name, holder.Key(), request.Status.JobName)
 		},
-		preObserve: func(ctx context.Context, request *repositoriesv1alpha1.RepositorySync) (ctrl.Result, bool, error) {
+		preObserve: func(ctx context.Context, request *repositoriesv1alpha1.RepositorySync) error {
 			loaded := new(repositoriesv1alpha1.Repository)
 
 			err := r.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Spec.RepositoryRef.Name}, loaded)
 			if err != nil {
 				if errors.IsNotFound(err) {
-					return ctrl.Result{}, true, r.setResult(ctx, request, metav1.ConditionFalse, "RepositoryNotFound", "Referenced Repository does not exist", nil)
+					statusErr := r.setResult(ctx, request, metav1.ConditionFalse, "RepositoryNotFound", "Referenced Repository does not exist", nil)
+					if statusErr != nil {
+						return statusErr
+					}
+
+					return reconcilex.Stop()
 				}
 
-				return ctrl.Result{}, true, fmt.Errorf("get: %w", err)
+				return fmt.Errorf("get: %w", err)
 			}
 
 			repository = loaded
 
-			return ctrl.Result{}, false, nil
+			return nil
 		},
-		onJobPresent: func(ctx context.Context, request *repositoriesv1alpha1.RepositorySync, _ *metav1.Condition, job *batchv1.Job) (ctrl.Result, error) {
-			if !jobFinished(job) {
-				return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		onJobPresent: func(ctx context.Context, request *repositoriesv1alpha1.RepositorySync, _ *metav1.Condition, job *batchv1.Job) error {
+			if !repoobj.JobFinished(job) {
+				return reconcilex.RequeueAfter(2 * time.Second)
 			}
 
-			return ctrl.Result{}, r.complete(ctx, request, repository, job)
+			return r.complete(ctx, request, repository, job)
 		},
-		onJobLost: func(ctx context.Context, request *repositoriesv1alpha1.RepositorySync, _ *metav1.Condition) (ctrl.Result, error) {
+		onJobLost: func(ctx context.Context, request *repositoriesv1alpha1.RepositorySync, _ *metav1.Condition) error {
 			err := r.setParent(ctx, request, repository, metav1.ConditionFalse, repositorySyncFailed, "Sync Job disappeared before its result was recorded", nil)
 			if err != nil {
-				return ctrl.Result{}, err
+				return err
 			}
 
-			return ctrl.Result{}, r.setResult(ctx, request, metav1.ConditionFalse, "JobLost", "Sync Job disappeared before its result was recorded", nil)
+			return r.setResult(ctx, request, metav1.ConditionFalse, "JobLost", "Sync Job disappeared before its result was recorded", nil)
 		},
-		prepareCreate: func(ctx context.Context, request *repositoriesv1alpha1.RepositorySync) (oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync], ctrl.Result, error) {
+		prepareCreate: func(ctx context.Context, request *repositoriesv1alpha1.RepositorySync) (oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync], error) {
 			return r.prepareCreate(ctx, request, repository)
 		},
 	}
 
-	return runner.reconcile(ctx, req)
+	return reconcilex.ResultFromError(runner.reconcile(ctx, req))
 }
 
 // SetupWithManager watches Jobs and keeps admission reads outside the cache.
@@ -153,20 +160,34 @@ func (r *RepositorySyncReconciler) prepareCreate(
 	ctx context.Context,
 	request *repositoriesv1alpha1.RepositorySync,
 	repository *repositoriesv1alpha1.Repository,
-) (oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync], ctrl.Result, error) {
+) (oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync], error) {
 	// Bootstrap must have completed for the current spec. A failed sync remains
 	// retryable with a new request even though it made StorageReady false. A
 	// Repository that failed otherwise cannot become ready by waiting, so the
 	// request fails with the Repository's error.
 	ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
 	if ready != nil && ready.Status == metav1.ConditionFalse && ready.ObservedGeneration == repository.Generation && repositoryFailureReasons[ready.Reason] {
-		message := fmt.Sprintf("Repository %s failed (%s): %s", repository.Name, ready.Reason, ready.Message)
-		return oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync]{}, ctrl.Result{}, r.setResult(ctx, request, metav1.ConditionFalse, "RepositoryFailed", message, nil)
+		detail := ready.Message
+		if ready.Reason == "BootstrapFailed" {
+			detail = repoobj.CheckoutDiagnostic(detail)
+		}
+
+		message := fmt.Sprintf("Repository %s failed (%s)", repository.Name, ready.Reason)
+		if detail != "" {
+			message += ": " + detail
+		}
+
+		return oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync]{}, r.setResult(ctx, request, metav1.ConditionFalse, "RepositoryFailed", message, nil)
 	}
 
 	if repository.Status.ObservedGeneration != repository.Generation || ready == nil || ready.ObservedGeneration != repository.Generation ||
 		(ready.Status != metav1.ConditionTrue && ready.Reason != repositorySyncFailed) || repository.Status.VolumeClaimName == "" {
-		return oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync]{}, ctrl.Result{RequeueAfter: 2 * time.Second}, r.setResult(ctx, request, metav1.ConditionUnknown, "RepositoryNotReady", "Waiting for Repository bootstrap", nil)
+		statusErr := r.setResult(ctx, request, metav1.ConditionUnknown, "RepositoryNotReady", "Waiting for Repository bootstrap", nil)
+		if statusErr != nil {
+			return oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync]{}, statusErr
+		}
+
+		return oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync]{}, reconcilex.RequeueAfter(2 * time.Second)
 	}
 
 	holder := repositoryaccess.Holder(repositoryaccess.KindRepositorySync, request, repositoryaccess.Write)
@@ -174,24 +195,29 @@ func (r *RepositorySyncReconciler) prepareCreate(
 
 	admission, err := gate.Acquire(ctx, repository, holder, false)
 	if err != nil {
-		return oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync]{}, ctrl.Result{}, err
+		return oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync]{}, err
 	}
 
 	if admission != repositoryaccess.Admitted {
-		return oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync]{}, ctrl.Result{RequeueAfter: 2 * time.Second}, r.setResult(ctx, request, metav1.ConditionUnknown, "WaitingForRepository", "Waiting for parent writers, mounts, or clones", nil)
+		statusErr := r.setResult(ctx, request, metav1.ConditionUnknown, "WaitingForRepository", "Waiting for parent writers, mounts, or clones", nil)
+		if statusErr != nil {
+			return oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync]{}, statusErr
+		}
+
+		return oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync]{}, reconcilex.RequeueAfter(2 * time.Second)
 	}
 
 	credential, err := repositoryCredential(ctx, r.Client, repository)
 	if err != nil {
 		if errors.IsNotFound(err) {
-			return oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync]{}, ctrl.Result{}, r.setResult(ctx, request, metav1.ConditionFalse, "CredentialNotFound", "Referenced Credential does not exist", nil)
+			return oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync]{}, r.setResult(ctx, request, metav1.ConditionFalse, "CredentialNotFound", "Referenced Credential does not exist", nil)
 		}
 
-		return oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync]{}, ctrl.Result{}, err
+		return oneShotPreparedJob[*repositoriesv1alpha1.RepositorySync]{}, err
 	}
 
 	// Retain the Job until the result is recorded, even across controller outages.
-	job := repositoryCheckoutJob(repository, request.Name, r.RunnerImage, credential)
+	job := repoobj.BuildCheckoutJob(repository, request.Name, r.RunnerImage, credential)
 	request.Status.JobName = job.Name
 	request.Status.RepositoryGeneration = repository.Generation
 	request.Status.RepositoryUID = string(repository.UID)
@@ -205,10 +231,10 @@ func (r *RepositorySyncReconciler) prepareCreate(
 		beforeCreate: func(ctx context.Context) error {
 			return r.setParent(ctx, request, repository, metav1.ConditionFalse, "SyncRunning", "Repository synchronization is running", nil)
 		},
-		afterCreate: func(_ context.Context, _ *repositoriesv1alpha1.RepositorySync, _ *batchv1.Job) (ctrl.Result, error) {
-			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		afterCreate: func(_ context.Context, _ *repositoriesv1alpha1.RepositorySync, _ *batchv1.Job) error {
+			return reconcilex.RequeueAfter(2 * time.Second)
 		},
-	}, ctrl.Result{}, nil
+	}, nil
 }
 
 const (
@@ -227,10 +253,8 @@ var repositoryFailureReasons = map[string]bool{
 	"BootstrapJobConflict":          true,
 }
 
-var resolvedCommitPattern = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
-
 func (r *RepositorySyncReconciler) complete(ctx context.Context, request *repositoriesv1alpha1.RepositorySync, repository *repositoriesv1alpha1.Repository, job *batchv1.Job) error {
-	status, reason, message, _ := terminalJobOutcome(job)
+	status, reason, message, _ := repoobj.TerminalJobOutcome(job)
 
 	result, found, err := readCheckoutResult(ctx, r.APIReader, job)
 	if err != nil {
@@ -238,11 +262,11 @@ func (r *RepositorySyncReconciler) complete(ctx context.Context, request *reposi
 	}
 
 	if status != metav1.ConditionTrue {
-		message = checkoutFailureMessage(job, result, message)
+		message = repoobj.CheckoutFailureMessage(job, result)
 	}
 
 	if status == metav1.ConditionTrue {
-		request.Status.Commit = result.commit
+		request.Status.Commit = result.Commit
 		if request.Status.Commit == "" {
 			status = metav1.ConditionFalse
 			reason = "ResultUnavailable"
@@ -273,14 +297,14 @@ func (r *RepositorySyncReconciler) complete(ctx context.Context, request *reposi
 
 		captured.Generation = request.Status.RepositoryGeneration
 
-		err := setRepositorySubmodulesReady(ctx, r.Client, captured, result.submoduleFailures)
+		err := setRepositorySubmodulesReady(ctx, r.Client, captured, result.SubmoduleFailures)
 		if err != nil {
 			return err
 		}
 	}
 
-	if status == metav1.ConditionTrue && len(result.submoduleFailures) > 0 {
-		message += "; " + submoduleFailureMessage(result.submoduleFailures)
+	if status == metav1.ConditionTrue && len(result.SubmoduleFailures) > 0 {
+		message += "; " + repoobj.SubmoduleFailureMessage(result.SubmoduleFailures)
 	}
 
 	err = r.setResult(ctx, request, status, reason, message, completed)

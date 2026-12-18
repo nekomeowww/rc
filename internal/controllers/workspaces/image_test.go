@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
 const (
@@ -32,7 +33,7 @@ func (fixture *admissionFixture) runtimeContainerImage(t *testing.T) string {
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), pod))
 
 	for _, container := range pod.Spec.Containers {
-		if container.Name == runtimeContainerName {
+		if container.Name == workspaceobj.RuntimeContainerName {
 			return container.Image
 		}
 	}
@@ -70,7 +71,7 @@ func (fixture *admissionFixture) suspend(t *testing.T) {
 	fixture.reconcile(t)
 	err := fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), new(corev1.Pod))
 	require.True(t, apierrors.IsNotFound(err), "the suspended Workspace has no runtime Pod")
-	require.Equal(t, reasonSuspended, fixture.ready(t).Reason)
+	require.Equal(t, workspaceobj.ReasonSuspended, fixture.ready(t).Reason)
 }
 
 func (fixture *admissionFixture) start(t *testing.T) {
@@ -217,8 +218,8 @@ func TestEnvironmentWorkspaceKeepsItsCapturedImage(t *testing.T) {
 
 	resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
 	requirements.NoError(err)
-	assert.Equal(t, testRuntimeImage, resolved.image, "an Environment clone keeps the image captured at creation")
-	assert.Empty(t, resolved.desiredImage, "spec.image and the base image do not apply to an Environment clone")
-	assert.False(t, resolved.imageChangePending())
-	assert.True(t, resolved.outdated, "the newer Environment image is reported as Outdated")
+	assert.Equal(t, testRuntimeImage, resolved.Image, "an Environment clone keeps the image captured at creation")
+	assert.Empty(t, resolved.DesiredImage, "spec.image and the base image do not apply to an Environment clone")
+	assert.False(t, resolved.ImageChangePending())
+	assert.True(t, resolved.Outdated, "the newer Environment image is reported as Outdated")
 }

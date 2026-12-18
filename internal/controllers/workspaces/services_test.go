@@ -32,6 +32,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
@@ -90,7 +91,7 @@ func TestCompileWorkspaceServicesInheritsWorkspaceEnvironment(t *testing.T) {
 
 	workspace := serviceWorkspace()
 
-	services, environment, reason, _ := compileWorkspaceServices(workspace)
+	services, environment, reason, _ := workspaceobj.CompileWorkspaceServices(workspace)
 
 	require.Empty(t, reason)
 	require.Len(t, services, 1)
@@ -108,7 +109,7 @@ func TestCompileWorkspaceServicesInheritsWorkspaceEnvironment(t *testing.T) {
 	assert.Equal(t, processruntime.ServiceEnvironmentPrefix+"1", environment[1].Name)
 	assert.Equal(t, testServiceSecret, environment[1].ValueFrom.SecretKeyRef.Name, "Kubernetes reads the Secret; rc never copies its value")
 
-	again, _, _, _ := compileWorkspaceServices(workspace) //nolint:dogsled // test only compares compiled services
+	again, _, _, _ := workspaceobj.CompileWorkspaceServices(workspace) //nolint:dogsled // test only compares compiled services
 	assert.Equal(t, services, again, "the compiled form is deterministic because it is hashed")
 }
 
@@ -121,9 +122,9 @@ func TestCompileWorkspaceServicesRejectsFieldReferences(t *testing.T) {
 		ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"}},
 	})
 
-	_, _, reason, message := compileWorkspaceServices(workspace)
+	_, _, reason, message := workspaceobj.CompileWorkspaceServices(workspace)
 
-	assert.Equal(t, reasonInvalidServiceEnvironment, reason, "a WorkspaceExec cannot read field references either")
+	assert.Equal(t, workspaceobj.ReasonInvalidServiceEnvironment, reason, "a WorkspaceExec cannot read field references either")
 	assert.Contains(t, message, "NODE")
 }
 
@@ -138,10 +139,10 @@ func TestResolveWorkspaceServicesReportsMissingReferences(t *testing.T) {
 	configMap := &corev1.ConfigMap{Name: "gateway", Namespace: testNamespace}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
-	resolved := &resolvedWorkspace{}
+	resolved := &workspaceobj.ResolvedWorkspace{}
 
 	err := reconciler.resolveWorkspaceServices(ctx, serviceWorkspace(), resolved)
-	rej, ok := asPlanRejection(err)
+	rej, ok := workspaceobj.AsPlanRejection(err)
 	require.True(t, ok)
 	assert.Equal(t, "SecretNotFound", rej.Reason, "report a missing Secret on the Workspace instead of a stuck container")
 	assert.True(t, rej.Retryable)
@@ -150,8 +151,8 @@ func TestResolveWorkspaceServicesReportsMissingReferences(t *testing.T) {
 	secret := &corev1.Secret{Name: testServiceSecret, Namespace: testNamespace}
 	require.NoError(t, kubeClient.Create(ctx, secret))
 	require.NoError(t, reconciler.resolveWorkspaceServices(ctx, serviceWorkspace(), resolved))
-	assert.Len(t, resolved.services, 1)
-	assert.Len(t, resolved.serviceEnvironment, 2)
+	assert.Len(t, resolved.Services, 1)
+	assert.Len(t, resolved.ServiceEnvironment, 2)
 }
 
 func TestWorkspaceTopologyTracksServices(t *testing.T) {
@@ -162,38 +163,38 @@ func TestWorkspaceTopologyTracksServices(t *testing.T) {
 
 	workspace := serviceWorkspace()
 	workspace.Spec.Services = nil
-	plain := &resolvedWorkspace{runtime: platform, image: testLinuxImage}
-	withoutServices, err := workspaceTopologyHash(workspace, plain)
+	plain := &workspaceobj.ResolvedWorkspace{Runtime: platform, Image: testLinuxImage}
+	withoutServices, err := workspaceobj.ComputeTopologyHash(workspace, plain)
 	require.NoError(t, err)
 
 	workspace.Spec.Env = append(workspace.Spec.Env, corev1.EnvVar{Name: "EXTRA", Value: "1"})
-	changedEnv, err := workspaceTopologyHash(workspace, plain)
+	changedEnv, err := workspaceobj.ComputeTopologyHash(workspace, plain)
 	require.NoError(t, err)
 	assert.Equal(t, withoutServices, changedEnv, "without services, env is read per execution and needs no new runtime")
 
 	workspace = serviceWorkspace()
-	services, environment, _, _ := compileWorkspaceServices(workspace)
-	withServices := &resolvedWorkspace{runtime: platform, image: testLinuxImage, services: services, serviceEnvironment: environment}
-	first, err := workspaceTopologyHash(workspace, withServices)
+	services, environment, _, _ := workspaceobj.CompileWorkspaceServices(workspace)
+	withServices := &workspaceobj.ResolvedWorkspace{Runtime: platform, Image: testLinuxImage, Services: services, ServiceEnvironment: environment}
+	first, err := workspaceobj.ComputeTopologyHash(workspace, withServices)
 	require.NoError(t, err)
 	assert.NotEqual(t, withoutServices, first, "adding a service takes a new runtime")
 
 	workspace.Spec.Env = append(workspace.Spec.Env, corev1.EnvVar{Name: "EXTRA", Value: "1"})
-	services, environment, _, _ = compileWorkspaceServices(workspace)
-	withServices = &resolvedWorkspace{
-		runtime:            platform,
-		image:              testLinuxImage,
-		services:           services,
-		serviceEnvironment: environment,
-		rcKubeImage:        testRCKubeImage,
+	services, environment, _, _ = workspaceobj.CompileWorkspaceServices(workspace)
+	withServices = &workspaceobj.ResolvedWorkspace{
+		Runtime:            platform,
+		Image:              testLinuxImage,
+		Services:           services,
+		ServiceEnvironment: environment,
+		RCKubeImage:        testRCKubeImage,
 	}
-	second, err := workspaceTopologyHash(workspace, withServices)
+	second, err := workspaceobj.ComputeTopologyHash(workspace, withServices)
 	require.NoError(t, err)
 	assert.NotEqual(t, first, second, "a service sees the Workspace env, so a change takes a new runtime")
 
-	pod, err := workspaceRuntimePod(workspace, withServices)
+	pod, err := workspaceobj.BuildRuntimePod(workspace, withServices)
 	require.NoError(t, err)
-	assert.Equal(t, second, pod.Annotations[workspaceTopologyAnnotation])
+	assert.Equal(t, second, pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation])
 	assert.Contains(t, pod.Spec.Containers[0].Args, "--services")
 	assert.Equal(t, environment, pod.Spec.Containers[0].Env)
 }

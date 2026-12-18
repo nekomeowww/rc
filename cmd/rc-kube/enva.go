@@ -19,6 +19,7 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -41,9 +42,19 @@ type envaOptions struct {
 }
 
 func (options *envaOptions) open() (*runtime.RuntimeEnvironments, error) {
-	directory := cmp.Or(strings.TrimSpace(options.directory), runtime.ActivationDirectory())
+	explicitDir := strings.TrimSpace(options.directory)
+	directory := cmp.Or(explicitDir, runtime.ActivationDirectory())
 
-	return runtime.OpenRuntimeEnvironments(directory)
+	environments, err := runtime.OpenRuntimeEnvironments(directory)
+	if err != nil {
+		if explicitDir == "" && errors.Is(err, os.ErrNotExist) {
+			return runtime.NewEmptyRuntimeEnvironments(directory), nil
+		}
+
+		return nil, err
+	}
+
+	return environments, nil
 }
 
 type envaListEntry struct {

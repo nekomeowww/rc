@@ -277,6 +277,20 @@ func TestRuntimeEnvironments(t *testing.T) {
 		_, err = os.Stat(filepath.Join(directory, ActivationMetadataFileName))
 		require.NoError(t, err)
 	})
+
+	t.Run("constructs empty runtime environments with clear resolution errors", func(t *testing.T) {
+		t.Parallel()
+
+		empty := NewEmptyRuntimeEnvironments(t.TempDir())
+		assert.Empty(t, empty.Default())
+		assert.Empty(t, empty.Environments())
+
+		_, err := empty.Resolve("")
+		require.ErrorContains(t, err, "no Prefix environments are mounted")
+
+		_, err = empty.Resolve("py")
+		require.ErrorContains(t, err, `unknown environment "py" (no Prefix environments are mounted)`)
+	})
 }
 
 func TestParseShellFormat(t *testing.T) {

@@ -71,6 +71,17 @@ func (d *Definition) SupportsVolumeMode(mode corev1.PersistentVolumeMode) bool {
 	return d != nil && d.Capabilities != nil && d.Capabilities.Storage != nil && d.Capabilities.Storage.Volume.Supports(mode)
 }
 
+// SelectFallbackVolumeMode returns a supported PersistentVolumeMode when an
+// inherited default is not supported by d: Filesystem when supported,
+// otherwise the first advertised mode. Returns false when no modes are declared.
+func (d *Definition) SelectFallbackVolumeMode() (corev1.PersistentVolumeMode, bool) {
+	if d == nil || d.Capabilities == nil || d.Capabilities.Storage == nil {
+		return "", false
+	}
+
+	return d.Capabilities.Storage.Volume.SelectFallback()
+}
+
 // SupportsSPIFFEMode reports whether the resolved Definition supports mode.
 func (d *Definition) SupportsSPIFFEMode(mode SPIFFEMode) bool {
 	return d != nil && d.Capabilities != nil && d.Capabilities.Trust != nil && d.Capabilities.Trust.SPIFFE.Supports(mode)

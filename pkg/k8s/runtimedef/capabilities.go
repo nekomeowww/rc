@@ -445,6 +445,21 @@ func (c *StorageVolumeCapability) Supports(mode corev1.PersistentVolumeMode) boo
 	return c != nil && slices.Contains(c.Modes, mode)
 }
 
+// SelectFallback returns a supported PersistentVolumeMode for callers falling
+// back from an unsupported default: Filesystem when supported, otherwise the
+// first advertised mode, or empty string when no modes are declared.
+func (c *StorageVolumeCapability) SelectFallback() (corev1.PersistentVolumeMode, bool) {
+	if c == nil || len(c.Modes) == 0 {
+		return "", false
+	}
+
+	if slices.Contains(c.Modes, corev1.PersistentVolumeFilesystem) {
+		return corev1.PersistentVolumeFilesystem, true
+	}
+
+	return c.Modes[0], true
+}
+
 // Validate checks every PersistentVolumeMode in c.Modes and rejects duplicates.
 func (c *StorageVolumeCapability) Validate(fldPath *field.Path) field.ErrorList {
 	if c == nil {

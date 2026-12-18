@@ -149,6 +149,10 @@ func warmPodMatchesWorkspace(
 	}
 
 	wantVolumeMode := resolveHomeVolumeMode(&resolved.storage, mgrCfg.homeVolumeMode)
+	if resolved.runtimeDefPlanned && resolved.runtimeDef.HomeVolumeMode != "" {
+		wantVolumeMode = resolved.runtimeDef.HomeVolumeMode
+	}
+
 	if (wantVolumeMode == corev1.PersistentVolumeBlock) != rcplatform.PodUsesBlockHomeVolume(candidate) {
 		return false
 	}

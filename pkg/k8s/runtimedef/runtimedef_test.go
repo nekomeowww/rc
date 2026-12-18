@@ -250,6 +250,8 @@ func TestDefinitionValidate(t *testing.T) {
 		assert.Equal(t, runtimedef.GPUModeUnset, nilDef.GPUMode())
 		assert.Empty(t, nilDef.Validate(field.NewPath("definition")))
 		assert.False(t, nilDef.SupportsVolumeMode(corev1.PersistentVolumeBlock))
+		_, ok := nilDef.SelectFallbackVolumeMode()
+		assert.False(t, ok)
 		assert.False(t, nilDef.SupportsSPIFFEMode(runtimedef.SPIFFEModeCSI))
 		assert.False(t, nilDef.SupportsInPlaceResize())
 		assert.False(t, nilDef.LXCFSSupported())
@@ -260,6 +262,46 @@ func TestDefinitionValidate(t *testing.T) {
 			Capabilities: &runtimedef.Capabilities{Docker: new(runtimedef.DockerCapability)},
 		})
 		assert.Equal(t, base, same)
+	})
+
+	t.Run("selects Filesystem fallback when supported, otherwise first advertised mode", func(t *testing.T) {
+		t.Parallel()
+
+		both := &runtimedef.Definition{
+			Capabilities: &runtimedef.Capabilities{
+				Storage: &runtimedef.StorageCapability{
+					Volume: runtimedef.NewStorageVolumeCapability(
+						corev1.PersistentVolumeBlock,
+						corev1.PersistentVolumeFilesystem,
+					),
+				},
+			},
+		}
+		mode, ok := both.SelectFallbackVolumeMode()
+		assert.True(t, ok)
+		assert.Equal(t, corev1.PersistentVolumeFilesystem, mode)
+
+		blockOnly := &runtimedef.Definition{
+			Capabilities: &runtimedef.Capabilities{
+				Storage: &runtimedef.StorageCapability{
+					Volume: runtimedef.NewStorageVolumeCapability(corev1.PersistentVolumeBlock),
+				},
+			},
+		}
+		mode, ok = blockOnly.SelectFallbackVolumeMode()
+		assert.True(t, ok)
+		assert.Equal(t, corev1.PersistentVolumeBlock, mode)
+
+		empty := &runtimedef.Definition{
+			Capabilities: &runtimedef.Capabilities{
+				Storage: &runtimedef.StorageCapability{
+					Volume: runtimedef.NewStorageVolumeCapability(),
+				},
+			},
+		}
+		mode, ok = empty.SelectFallbackVolumeMode()
+		assert.False(t, ok)
+		assert.Empty(t, mode)
 	})
 }
 

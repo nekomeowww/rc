@@ -480,7 +480,6 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 	resolved.mgrCfgPinned = true
 	resolved.runtimeConfigHash = mgrCfg.runtimeConfigHash
 	resolved.rolloutDecisions = mgrCfg.rolloutDecisions
-	applyHomeStorageDefaults(&resolved.storage, mgrCfg)
 
 	var (
 		homeClaimName string
@@ -522,6 +521,13 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 
 	resolved.runtimeDef = *rtPlan
 	resolved.runtimeDefPlanned = true
+
+	if resolved.storage.VolumeMode == nil && rtPlan.HomeVolumeMode != "" {
+		mode := rtPlan.HomeVolumeMode
+		resolved.storage.VolumeMode = &mode
+	}
+
+	applyHomeStorageDefaults(&resolved.storage, mgrCfg)
 
 	if !rtPlan.UseLXCFS {
 		resolved.lxcfsDir = ""

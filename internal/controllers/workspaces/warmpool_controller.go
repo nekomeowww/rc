@@ -336,17 +336,28 @@ func planWarmPoolRuntimeDefinition(
 	cfg reconciledManagerConfig,
 	runtimeDefs []configsv1alpha1.RuntimeDefinition,
 ) (*plannedRuntimeDefinition, *planRejection) {
+	var (
+		homeVolumeMode         corev1.PersistentVolumeMode
+		homeVolumeModeExplicit bool
+	)
+
+	if pool.Spec.Storage.VolumeMode != nil {
+		homeVolumeMode = *pool.Spec.Storage.VolumeMode
+		homeVolumeModeExplicit = true
+	}
+
 	return planRuntimeDefinition(runtimeDefinitionInput{
-		OS:                 corev1.Linux,
-		Namespace:          pool.Namespace,
-		Name:               pool.Name,
-		UID:                string(pool.UID),
-		Labels:             pool.Labels,
-		Annotations:        pool.Annotations,
-		RuntimeClassName:   pool.Spec.RuntimeClassName,
-		DockerEnabled:      warmPoolDockerEnabled(pool, cfg.docker),
-		HomeBlockVolume:    warmPoolHomeVolumeMode(pool, cfg) == corev1.PersistentVolumeBlock,
-		RuntimeDefinitions: runtimeDefs,
+		OS:                     corev1.Linux,
+		Namespace:              pool.Namespace,
+		Name:                   pool.Name,
+		UID:                    string(pool.UID),
+		Labels:                 pool.Labels,
+		Annotations:            pool.Annotations,
+		RuntimeClassName:       pool.Spec.RuntimeClassName,
+		DockerEnabled:          warmPoolDockerEnabled(pool, cfg.docker),
+		HomeVolumeMode:         homeVolumeMode,
+		HomeVolumeModeExplicit: homeVolumeModeExplicit,
+		RuntimeDefinitions:     runtimeDefs,
 	}, cfg)
 }
 
@@ -590,6 +601,11 @@ func warmPoolTemplateHash(
 		lxcfsDir = ""
 	}
 
+	homeVolumeMode := rtPlan.HomeVolumeMode
+	if homeVolumeMode == "" {
+		homeVolumeMode = warmPoolHomeVolumeMode(pool, cfg)
+	}
+
 	payload := struct {
 		Image               string
 		Storage             workspacesv1alpha1.PersistentStorageSpec
@@ -613,7 +629,7 @@ func warmPoolTemplateHash(
 	}{
 		Image:               image,
 		Storage:             pool.Spec.Storage,
-		HomeVolumeMode:      warmPoolHomeVolumeMode(pool, cfg),
+		HomeVolumeMode:      homeVolumeMode,
 		HomeStorageClass:    warmPoolHomeStorageClass(pool, cfg),
 		Resources:           pool.Spec.Resources,
 		PodLevelResources:   cfg.podLevelResources,

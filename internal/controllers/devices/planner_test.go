@@ -396,6 +396,10 @@ func TestBuildDevicePod(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.NotNil(t, plan.DesiredGPUTemplate)
+		capacity := plan.DesiredGPUTemplate.Spec.Spec.Devices.Requests[0].Exactly.Capacity
+		require.NotNil(t, capacity)
+		_, hasCores := capacity.Requests["cores"]
+		assert.False(t, hasCores)
 		assert.Equal(t, []corev1.LocalObjectReference{
 			{Name: "registry-default"},
 			{Name: sharedPullSecret},

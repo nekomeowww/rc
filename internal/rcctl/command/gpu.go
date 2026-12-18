@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
@@ -43,7 +44,7 @@ type GPUOptions struct {
 func (options *GPUOptions) AddFlags(flags *pflag.FlagSet) {
 	flags.Uint32Var(&options.Count, "gpu", 0, "GPU count; the controller requests it as its GPU resource (nvidia.com/gpu by default)")
 	flags.StringVar(&options.VRAM, "gpu-vram", "", "Device memory per GPU, for example 8Gi; the controller requests it in MiB (nvidia.com/gpumem by default)")
-	flags.Uint32Var(&options.Cores, "gpu-cores", 0, "Percentage of each GPU's compute, 1-100 (nvidia.com/gpucores by default)")
+	flags.Uint32Var(&options.Cores, "gpu-cores", 0, "Percentage of each GPU's compute, 0-100 (0 requires --gpu and requests best-effort sharing on DRA; nvidia.com/gpucores by default)")
 	flags.StringArrayVar(&options.Resources, "gpu-resource", nil, "Low-level Kubernetes extended resource NAME=QUANTITY; repeat")
 }
 
@@ -75,11 +76,15 @@ func (options *GPUOptions) Resolve(flags *pflag.FlagSet) (*workspacesv1alpha1.Wo
 	}
 
 	if flags.Changed("gpu-cores") {
-		if options.Cores == 0 || options.Cores > 100 {
-			return nil, corev1.ResourceRequirements{}, errors.New("--gpu-cores must be between 1 and 100")
+		if options.Cores > 100 {
+			return nil, corev1.ResourceRequirements{}, errors.New("--gpu-cores must be between 0 and 100")
 		}
 
-		gpu.Cores = int32(options.Cores)
+		if options.Cores == 0 && gpu.Count == 0 {
+			return nil, corev1.ResourceRequirements{}, errors.New("--gpu-cores=0 requires --gpu to request a GPU")
+		}
+
+		gpu.Cores = ptr.To(int32(options.Cores))
 	}
 
 	resources := make(corev1.ResourceList)

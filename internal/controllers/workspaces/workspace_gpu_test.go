@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -28,7 +29,7 @@ func TestRuntimePodRequestsGPUThroughConfiguredResourceNames(t *testing.T) {
 	fixture.workspace.Spec.GPU = &workspacesv1alpha1.WorkspaceGPU{
 		Count:  1,
 		Memory: new(resource.MustParse("1500Mi")),
-		Cores:  10,
+		Cores:  ptr.To(int32(10)),
 	}
 	fixture.workspace.Spec.Resources = corev1.ResourceRequirements{
 		Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("8Gi")},

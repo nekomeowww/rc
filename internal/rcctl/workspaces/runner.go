@@ -32,12 +32,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -76,9 +78,12 @@ type RunRequest struct {
 	GPU                          *workspacesv1alpha1.WorkspaceGPU
 	ServiceAccountName           string
 	AutomountServiceAccountToken *bool
-	// PodMetadata and PriorityClassName apply only to a new Workspace.
+	// PodMetadata, PriorityClassName, RuntimeClassName, and ResourceClaims
+	// apply only to a new Workspace.
 	PodMetadata       *workspacesv1alpha1.WorkspacePodMetadata
 	PriorityClassName string
+	RuntimeClassName  *string
+	ResourceClaims    []corev1.PodResourceClaim
 	NamePrefix        string
 	Env               []corev1.EnvVar
 }
@@ -259,8 +264,8 @@ func validateGPURequirement(workspace *workspacesv1alpha1.Workspace, required wo
 		return fmt.Errorf("workspace %q does not provide requested GPU memory %s", workspace.Name, required.Memory.String())
 	}
 
-	if required.Cores > available.Cores {
-		return fmt.Errorf("workspace %q does not provide requested GPU cores %d", workspace.Name, required.Cores)
+	if required.Cores != nil && *required.Cores > 0 && (available.Cores == nil || *available.Cores < *required.Cores) {
+		return fmt.Errorf("workspace %q does not provide requested GPU cores %d", workspace.Name, *required.Cores)
 	}
 
 	return nil
@@ -429,6 +434,8 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 			Mounts:                       mounts,
 			Resources:                    request.Resources,
 			GPU:                          request.GPU,
+			ResourceClaims:               k8sutils.DeepCopySlice(request.ResourceClaims),
+			RuntimeClassName:             cloneStringPtr(request.RuntimeClassName),
 			ServiceAccountName:           request.ServiceAccountName,
 			AutomountServiceAccountToken: request.AutomountServiceAccountToken,
 			PodMetadata:                  request.PodMetadata.DeepCopy(),
@@ -569,4 +576,12 @@ func boundedDNSName(name string) string {
 	}
 
 	return strings.TrimRight(name[:63], "-")
+}
+
+func cloneStringPtr(value *string) *string {
+	if value == nil {
+		return nil
+	}
+
+	return ptr.To(*value)
 }

@@ -1736,10 +1736,13 @@ spec:
                   "DRA" mode it provisions a Workspace-owned ResourceClaimTemplate.
                 properties:
                   cores:
-                    description: cores is the percentage of each GPU's compute.
+                    description: |-
+                      cores is the percentage of each GPU's compute (0-100). In DRA mode, 0
+                      requests best-effort SM sharing (emitting cores: "0"), while omitting
+                      cores leaves the capacity request unset.
                     format: int32
                     maximum: 100
-                    minimum: 1
+                    minimum: 0
                     type: integer
                   count:
                     description: count is the number of GPUs.

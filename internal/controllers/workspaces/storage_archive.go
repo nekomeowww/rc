@@ -58,7 +58,7 @@ func (cfg reconciledManagerConfig) archivePlacement(workspace *workspacesv1alpha
 		in.Docker = &cfg.docker
 	}
 
-	return mergeRuntimePlacement(in, runtimedef.Definition{})
+	return in.resolvePlacement(runtimedef.PodRequirements{})
 }
 
 // reconcileSuspendedArchive manages the warm-suspend hold Pod and delayed S3

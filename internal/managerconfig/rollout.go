@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -403,6 +404,54 @@ func (r *rolloutRecorder) optional[T any](key RolloutFlagKey, spec *RolloutSpec[
 	return decision
 }
 
+// ResolveKopiaImage prefers the nested image over the legacy flat setting.
+func (c StorageArchiveConfig) ResolveKopiaImage() string {
+	if c.Kopia != nil && c.Kopia.Image != "" {
+		return c.Kopia.Image
+	}
+
+	return c.KopiaImage
+}
+
+func (r *rolloutRecorder) kopiaImage(spec *RolloutSpec[string], archive *StorageArchiveConfig) cfval.Field[string] {
+	image := archive.ResolveKopiaImage()
+	decision := r.requiredString(RolloutFlagArchiveKopiaImage, spec, &image, false)
+	if decision.Source() != cfval.SourceRollout {
+		return decision
+	}
+
+	// Keep the legacy flat image and the nested Kopia image in sync on assignment.
+	archive.KopiaImage = image
+	if archive.Kopia != nil {
+		archive.Kopia.Image = image
+	}
+
+	return decision
+}
+
+func (r *rolloutRecorder) lxcfsDir(spec *RolloutSpec[string], dst *string) cfval.Field[string] {
+	if spec == nil {
+		return cfval.Default(*dst)
+	}
+
+	const key = string(RolloutFlagLXCFSDir)
+
+	decision := spec.EvaluateWithFallback(key, *dst, r.ctx)
+	*dst = decision.ToValue()
+	r.record(key, decision.MatchedRule(), cmp.Or(*dst, "disabled"), decision.IsDefault(), true)
+
+	return decision
+}
+
+func (r *rolloutRecorder) feature(name RolloutFlagKey, features map[string]RolloutSpec[bool], dst **bool) cfval.Field[bool] {
+	spec, ok := features[string(name)]
+	if !ok {
+		return cfval.FromPtr(*dst, cfval.SourceDefault)
+	}
+
+	return r.optional(RolloutFlagKey(FeatureFlagKey(name)), &spec, dst, strconv.FormatBool)
+}
+
 // ResolveForWorkspace evaluates all configured rollouts for a single Workspace
 // and returns the effective ManagerConfig (for computing per-Workspace
 // RuntimeConfigHash) together with the evaluated decisions and metric records.
@@ -441,44 +490,23 @@ func (c ManagerConfig) ResolveForWorkspaceWithDefaults(
 
 	specs := c.Rollouts
 	runtime, docker, archive := &effective.Runtime, &effective.Docker, &effective.StorageArchive
-	result := ResolvedRollouts{WorkspaceDefaults: wsDefaults}
-
 	mode := ptr.Deref(wsDefaults.Storage, StorageDefaults{}).VolumeMode
-	result.HomeVolumeMode = rec.requiredString(RolloutFlagHomeVolumeMode, specs.HomeVolumeMode, &mode, true)
-	result.RunnerImage = rec.requiredString(RolloutFlagRunnerImage, specs.RunnerImage, &runtime.RunnerImage, false)
-	result.RCKubeImage = rec.requiredString(RolloutFlagRCKubeImage, specs.RCKubeImage, &runtime.RCKubeImage, false)
 
-	result.LXCFSDir = specs.LXCFSDir.selectValue(string(RolloutFlagLXCFSDir), ctx).Or(cfval.Default(runtime.LXCFSDir))
-	if specs.LXCFSDir != nil {
-		runtime.LXCFSDir = result.LXCFSDir.ToValue()
-		rec.record(string(RolloutFlagLXCFSDir), result.LXCFSDir.MatchedRule(), cmp.Or(runtime.LXCFSDir, "disabled"), result.LXCFSDir.IsDefault(), true)
+	result := ResolvedRollouts{
+		WorkspaceDefaults:       wsDefaults,
+		HomeVolumeMode:          rec.requiredString(RolloutFlagHomeVolumeMode, specs.HomeVolumeMode, &mode, true),
+		RunnerImage:             rec.requiredString(RolloutFlagRunnerImage, specs.RunnerImage, &runtime.RunnerImage, false),
+		RCKubeImage:             rec.requiredString(RolloutFlagRCKubeImage, specs.RCKubeImage, &runtime.RCKubeImage, false),
+		LXCFSDir:                rec.lxcfsDir(specs.LXCFSDir, &runtime.LXCFSDir),
+		DockerDinDImage:         rec.requiredString(RolloutFlagDockerDinDImage, specs.DockerDinDImage, &docker.DinDImage, false),
+		DockerStorageVolumeMode: rec.requiredString(RolloutFlagDockerStorageVolumeMode, specs.DockerStorageVolumeMode, &docker.StorageVolumeMode, true),
+		DockerLazy:              rec.feature(RolloutFeatureDockerLazy, specs.Features, &docker.Lazy),
+		ArchiveKopiaImage:       rec.kopiaImage(specs.ArchiveKopiaImage, archive),
+		ArchiveRestoreMode:      rec.requiredString(RolloutFlagArchiveRestoreMode, specs.ArchiveRestoreMode, &archive.RestoreMode, true),
+		ArchiveFormat:           rec.requiredString(RolloutFlagArchiveFormat, specs.ArchiveFormat, &archive.Format, true),
+		ArchiveRestoreParallel:  rec.optional(RolloutFlagArchiveRestoreParallel, specs.ArchiveRestoreParallel, &archive.RestoreParallel, strconv.Itoa),
+		ArchiveAfterSuspended:   rec.optional(RolloutFlagArchiveAfterSuspended, specs.ArchiveAfterSuspended, &archive.AfterSuspended, func(v metav1.Duration) string { return v.Duration.String() }),
 	}
-
-	result.DockerDinDImage = rec.requiredString(RolloutFlagDockerDinDImage, specs.DockerDinDImage, &docker.DinDImage, false)
-	result.DockerStorageVolumeMode = rec.requiredString(RolloutFlagDockerStorageVolumeMode, specs.DockerStorageVolumeMode, &docker.StorageVolumeMode, true)
-	result.DockerLazy = cfval.FromPtr(docker.Lazy, cfval.SourceDefault)
-	if lazy, ok := specs.Features[string(RolloutFeatureDockerLazy)]; ok {
-		result.DockerLazy = rec.optional(RolloutFlagKey(FeatureFlagKey(RolloutFeatureDockerLazy)), &lazy, &docker.Lazy, strconv.FormatBool)
-	}
-
-	// Keep the legacy flat image and the nested Kopia image in sync on assignment.
-	image := archive.KopiaImage
-	if archive.Kopia != nil {
-		image = cmp.Or(archive.Kopia.Image, image)
-	}
-
-	result.ArchiveKopiaImage = rec.requiredString(RolloutFlagArchiveKopiaImage, specs.ArchiveKopiaImage, &image, false)
-	if result.ArchiveKopiaImage.Source() == cfval.SourceRollout {
-		archive.KopiaImage = image
-		if archive.Kopia != nil {
-			archive.Kopia.Image = image
-		}
-	}
-
-	result.ArchiveRestoreMode = rec.requiredString(RolloutFlagArchiveRestoreMode, specs.ArchiveRestoreMode, &archive.RestoreMode, true)
-	result.ArchiveFormat = rec.requiredString(RolloutFlagArchiveFormat, specs.ArchiveFormat, &archive.Format, true)
-	result.ArchiveRestoreParallel = rec.optional(RolloutFlagArchiveRestoreParallel, specs.ArchiveRestoreParallel, &archive.RestoreParallel, strconv.Itoa)
-	result.ArchiveAfterSuspended = rec.optional(RolloutFlagArchiveAfterSuspended, specs.ArchiveAfterSuspended, &archive.AfterSuspended, func(v metav1.Duration) string { return v.Duration.String() })
 	result.ActiveDecisions = rec.active
 	result.Evaluations = rec.evaluations
 
@@ -538,64 +566,28 @@ func validateNonNegativeDuration(fldPath *field.Path, value metav1.Duration) fie
 	return nil
 }
 
-func validateDockerVolumeModeValue(fldPath *field.Path, value string) field.ErrorList {
-	if value == "" ||
-		value == DockerStorageVolumeModeFilesystem ||
-		value == DockerStorageVolumeModeBlock {
-		return nil
-	}
-
-	return field.ErrorList{
-		field.NotSupported(fldPath, value, []string{
-			DockerStorageVolumeModeFilesystem,
-			DockerStorageVolumeModeBlock,
-		}),
-	}
+func validateDockerVolumeModeValue(p *field.Path, value string) field.ErrorList {
+	return validateOptionalEnum(p, value, DockerStorageVolumeModeFilesystem, DockerStorageVolumeModeBlock)
 }
 
-func validateArchiveRestoreModeValue(fldPath *field.Path, value string) field.ErrorList {
-	if value == "" ||
-		value == ArchiveRestoreModePod ||
-		value == ArchiveRestoreModeJob {
-		return nil
-	}
-
-	return field.ErrorList{
-		field.NotSupported(fldPath, value, []string{
-			ArchiveRestoreModePod,
-			ArchiveRestoreModeJob,
-		}),
-	}
+func validateArchiveRestoreModeValue(p *field.Path, value string) field.ErrorList {
+	return validateOptionalEnum(p, value, ArchiveRestoreModePod, ArchiveRestoreModeJob)
 }
 
-func validateArchiveFormatValue(fldPath *field.Path, value string) field.ErrorList {
-	if value == "" ||
-		value == ArchiveFormatKopia ||
-		value == ArchiveFormatExt4Block {
-		return nil
-	}
-
-	return field.ErrorList{
-		field.NotSupported(fldPath, value, []string{
-			ArchiveFormatKopia,
-			ArchiveFormatExt4Block,
-		}),
-	}
+func validateArchiveFormatValue(p *field.Path, value string) field.ErrorList {
+	return validateOptionalEnum(p, value, ArchiveFormatKopia, ArchiveFormatExt4Block)
 }
 
 func validateVolumeModeValue(p *field.Path, value string) field.ErrorList {
-	if value == "" ||
-		value == string(corev1.PersistentVolumeFilesystem) ||
-		value == string(corev1.PersistentVolumeBlock) {
+	return validateOptionalEnum(p, value, string(corev1.PersistentVolumeFilesystem), string(corev1.PersistentVolumeBlock))
+}
+
+func validateOptionalEnum(p *field.Path, value string, allowed ...string) field.ErrorList {
+	if value == "" || slices.Contains(allowed, value) {
 		return nil
 	}
 
-	return field.ErrorList{
-		field.NotSupported(p, value, []string{
-			string(corev1.PersistentVolumeFilesystem),
-			string(corev1.PersistentVolumeBlock),
-		}),
-	}
+	return field.ErrorList{field.NotSupported(p, value, allowed)}
 }
 
 // Each rollout replaces its condition and value together. Feature keys are independent.

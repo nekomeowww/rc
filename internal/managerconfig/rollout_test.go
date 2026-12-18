@@ -517,6 +517,29 @@ rollouts:
 	assert.Empty(t, prodDec.ActiveDecisions)
 }
 
+func TestKopiaImageRollout(t *testing.T) {
+	t.Parallel()
+
+	cfg := ManagerConfig{
+		StorageArchive: StorageArchiveConfig{
+			KopiaImage: "example/legacy",
+			Kopia:      &KopiaConfig{Image: "example/nested"},
+		},
+	}
+	cfg.Rollouts.ArchiveKopiaImage = &RolloutSpec[string]{Default: new("")}
+	inherited, before := cfg.ResolveForWorkspace(EvalContext{})
+	check := assert.New(t)
+	check.Equal(cfval.Default("example/nested"), before.ArchiveKopiaImage)
+	check.Equal(cfg.StorageArchive, inherited.StorageArchive)
+
+	cfg.Rollouts.ArchiveKopiaImage.Default = new("example/rollout")
+	effective, after := cfg.ResolveForWorkspace(EvalContext{})
+	check.Equal(cfval.SourceRollout, after.ArchiveKopiaImage.Source())
+	check.Equal("example/rollout", effective.StorageArchive.KopiaImage)
+	check.Equal("example/rollout", effective.StorageArchive.Kopia.Image)
+	check.Equal("example/nested", cfg.StorageArchive.Kopia.Image)
+}
+
 func TestRolloutConfigPatternsMatrix(t *testing.T) {
 	t.Parallel()
 

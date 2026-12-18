@@ -134,16 +134,6 @@ func (p *plannedRuntimeDefinition) allowsDockerWithoutFlag() bool {
 func planRuntimeDefinition(in runtimeDefinitionInput) (*plannedRuntimeDefinition, *planRejection) {
 	rcName := in.EvalContext.RuntimeClass
 	if in.OS != "" && in.OS != corev1.Linux {
-		var nodeSelector map[string]string
-		if len(in.NodeSelector) > 0 {
-			nodeSelector = maps.Clone(in.NodeSelector)
-		}
-
-		var tolerations []corev1.Toleration
-		if len(in.Tolerations) > 0 {
-			tolerations = slices.Clone(in.Tolerations)
-		}
-
 		home, rej := planHomeVolume(in.HomeVolume, rcName, nil)
 		if rej != nil {
 			return nil, rej
@@ -152,34 +142,11 @@ func planRuntimeDefinition(in runtimeDefinitionInput) (*plannedRuntimeDefinition
 		return &plannedRuntimeDefinition{
 			HomeVolume:       home,
 			RuntimeClassName: rcName,
-			Placement: rcplatform.Placement{
-				NodeSelector:     nodeSelector,
-				Tolerations:      tolerations,
-				Affinity:         in.Affinity,
-				RuntimeClassName: cfval.Explicit(rcName).When(rcName != "").ToPtr(),
-			},
+			Placement:        in.requestedPlacement(),
 		}, nil
 	}
 
 	def := managerconfig.ResolveRuntimeDefinition(in.EvalContext, in.RuntimeDefinitions)
-
-	var hostUsers *bool
-	if def.Pod != nil && def.Pod.HostUsers != nil {
-		hostUsers = new(*def.Pod.HostUsers)
-	}
-
-	blockSupported := def.SupportsVolumeMode(corev1.PersistentVolumeBlock)
-	dockerUnprivileged := in.Docker != nil && def.DockerMode() == runtimedef.DockerModeUnprivileged
-	plan := &plannedRuntimeDefinition{
-		RuntimeClassName: rcName,
-		Definition:       def,
-		Placement:        mergeRuntimePlacement(in, def),
-		HostUsers:        hostUsers,
-		UseLXCFS:         def.LXCFSSupported(),
-
-		UseBlockDocker:     in.Docker != nil && in.Docker.UseBlockVolume() && blockSupported,
-		DockerUnprivileged: dockerUnprivileged,
-	}
 
 	if in.Docker != nil {
 		rej := validateDinDCapability(rcName, def, *in.Docker)
@@ -192,8 +159,6 @@ func planRuntimeDefinition(in runtimeDefinitionInput) (*plannedRuntimeDefinition
 	if rej != nil {
 		return nil, rej
 	}
-
-	plan.HomeVolume = home
 
 	if in.EvalContext.HasGPU {
 		rej := validateGPUCapability(rcName, def, in.GPU)
@@ -211,7 +176,18 @@ func planRuntimeDefinition(in runtimeDefinitionInput) (*plannedRuntimeDefinition
 		)
 	}
 
-	return plan, nil
+	pod := lo.FromPtr(def.Pod)
+
+	return &plannedRuntimeDefinition{
+		RuntimeClassName:   rcName,
+		Definition:         def,
+		Placement:          in.resolvePlacement(pod),
+		HostUsers:          cfval.PatchFromPtr(pod.HostUsers).ToPtr(),
+		UseLXCFS:           def.LXCFSSupported(),
+		HomeVolume:         home,
+		UseBlockDocker:     in.Docker != nil && in.Docker.UseBlockVolume() && def.SupportsVolumeMode(corev1.PersistentVolumeBlock),
+		DockerUnprivileged: in.Docker != nil && def.DockerMode() == runtimedef.DockerModeUnprivileged,
+	}, nil
 }
 
 func validateDinDCapability(
@@ -278,55 +254,50 @@ func validateGPUCapability(
 	return nil
 }
 
-func mergeRuntimePlacement(
-	in runtimeDefinitionInput,
-	def runtimedef.Definition,
-) rcplatform.Placement {
+func (in runtimeDefinitionInput) requestedPlacement() rcplatform.Placement {
 	rcName := in.EvalContext.RuntimeClass
-	useDockerFallback := in.Docker != nil && (rcName == "" || rcName == in.Docker.RuntimeClass)
-
-	var overlaySelector map[string]string
-	if def.Pod != nil && len(def.Pod.NodeSelector) > 0 {
-		overlaySelector = def.Pod.NodeSelector
-	} else if useDockerFallback {
-		overlaySelector = in.Docker.NodeSelector
+	placement := rcplatform.Placement{
+		RuntimeClassName: cfval.Explicit(rcName).When(rcName != "").ToPtr(),
+		Affinity:         in.Affinity,
+	}
+	if len(in.NodeSelector) > 0 {
+		placement.NodeSelector = maps.Clone(in.NodeSelector)
+	}
+	if len(in.Tolerations) > 0 {
+		placement.Tolerations = slices.Clone(in.Tolerations)
 	}
 
-	var overlayTolerations []corev1.Toleration
-	if def.Pod != nil && len(def.Pod.Tolerations) > 0 {
-		overlayTolerations = def.Pod.Tolerations
-	} else if useDockerFallback {
-		overlayTolerations = in.Docker.Tolerations
+	return placement
+}
+
+func (in runtimeDefinitionInput) resolvePlacement(pod runtimedef.PodRequirements) rcplatform.Placement {
+	// Each omitted scheduling constraint inherits independently from matching Docker settings.
+	rcName := in.EvalContext.RuntimeClass
+	if docker := in.Docker; docker != nil && (rcName == "" || rcName == docker.RuntimeClass) {
+		if len(pod.NodeSelector) == 0 {
+			pod.NodeSelector = docker.NodeSelector
+		}
+		if len(pod.Tolerations) == 0 {
+			pod.Tolerations = docker.Tolerations
+		}
 	}
 
-	var nodeSelector map[string]string
-	if len(in.NodeSelector) > 0 || len(overlaySelector) > 0 {
-		nodeSelector = make(map[string]string, len(in.NodeSelector)+len(overlaySelector))
-		maps.Copy(nodeSelector, in.NodeSelector)
-		maps.Copy(nodeSelector, overlaySelector)
+	placement := in.requestedPlacement()
+	if len(pod.NodeSelector) > 0 {
+		if placement.NodeSelector == nil {
+			placement.NodeSelector = make(map[string]string, len(pod.NodeSelector))
+		}
+
+		maps.Copy(placement.NodeSelector, pod.NodeSelector)
+	}
+	if len(pod.Tolerations) > 0 || len(in.Tolerations) > 0 {
+		placement.Tolerations = lo.Uniq(slices.Concat(pod.Tolerations, in.Tolerations))
+	}
+	if placement.Affinity == nil {
+		placement.Affinity = pod.Affinity.DeepCopy()
 	}
 
-	var tolerations []corev1.Toleration
-	if len(overlayTolerations) > 0 || len(in.Tolerations) > 0 {
-		tolerations = lo.Uniq(slices.Concat(overlayTolerations, in.Tolerations))
-	}
-
-	affinity := in.Affinity
-	if affinity == nil && def.Pod != nil && def.Pod.Affinity != nil {
-		affinity = def.Pod.Affinity.DeepCopy()
-	}
-
-	var runtimeClassName *string
-	if rcName != "" {
-		runtimeClassName = new(rcName)
-	}
-
-	return rcplatform.Placement{
-		NodeSelector:     nodeSelector,
-		Tolerations:      tolerations,
-		Affinity:         affinity,
-		RuntimeClassName: runtimeClassName,
-	}
+	return placement
 }
 
 // runtimeDefinitionMatchesNamespace reports whether a RuntimeDefinition's

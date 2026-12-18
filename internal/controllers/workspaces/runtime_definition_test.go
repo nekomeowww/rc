@@ -1094,3 +1094,57 @@ func TestPlanHomeVolume(t *testing.T) {
 	require.NotNil(t, rejection)
 	assert.Equal(t, reasonIncompatibleRuntimeCapabilities, rejection.Reason)
 }
+
+func TestRuntimePlacement(t *testing.T) {
+	t.Parallel()
+
+	const poolKey = "example.com/pool"
+
+	docker := corev1.Toleration{Key: "docker"}
+	user := corev1.Toleration{Key: "user"}
+	in := runtimeDefinitionInput{
+		EvalContext:  managerconfig.EvalContext{RuntimeClass: "isolated"},
+		NodeSelector: map[string]string{poolKey: "requested"},
+		Tolerations:  []corev1.Toleration{user, docker},
+		Docker: &DockerConfig{
+			RuntimeClass: "isolated",
+			NodeSelector: map[string]string{poolKey: "docker"},
+			Tolerations:  []corev1.Toleration{docker},
+		},
+	}
+
+	t.Run("uses Docker tolerations when only the selector is defined", func(t *testing.T) {
+		t.Parallel()
+
+		pod := runtimedef.PodRequirements{
+			NodeSelector: map[string]string{poolKey: "runtime"},
+		}
+		placement := in.resolvePlacement(pod)
+		assert.Equal(t, "runtime", placement.NodeSelector[poolKey])
+		assert.Equal(t, []corev1.Toleration{docker, user}, placement.Tolerations)
+		placement.NodeSelector[poolKey] = "changed"
+		assert.Equal(t, "requested", in.NodeSelector[poolKey])
+		assert.Equal(t, "runtime", pod.NodeSelector[poolKey])
+	})
+
+	t.Run("uses the Docker selector when only tolerations are defined", func(t *testing.T) {
+		t.Parallel()
+
+		pod := runtimedef.PodRequirements{
+			Tolerations: []corev1.Toleration{user},
+		}
+		placement := in.resolvePlacement(pod)
+		assert.Equal(t, "docker", placement.NodeSelector[poolKey])
+		assert.Equal(t, []corev1.Toleration{user, docker}, placement.Tolerations)
+	})
+
+	t.Run("ignores Docker settings for a different runtime class", func(t *testing.T) {
+		t.Parallel()
+
+		other := in
+		other.EvalContext.RuntimeClass = "unrelated-runtime"
+		placement := other.resolvePlacement(runtimedef.PodRequirements{})
+		assert.Equal(t, in.NodeSelector, placement.NodeSelector)
+		assert.Equal(t, in.Tolerations, placement.Tolerations)
+	})
+}

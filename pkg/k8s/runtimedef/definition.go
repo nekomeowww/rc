@@ -111,6 +111,7 @@ func (d *Definition) ApplyOverride(override Definition) Definition {
 	return out
 }
 
+// Empty scheduling collections inherit the base. Non-empty ones replace it.
 func (p *PodRequirements) applyOverride(src *PodRequirements) {
 	copied := src.DeepCopy()
 
@@ -129,4 +130,56 @@ func (p *PodRequirements) applyOverride(src *PodRequirements) {
 	if len(copied.Tolerations) > 0 {
 		p.Tolerations = copied.Tolerations
 	}
+}
+
+func (c *Capabilities) applyOverride(src *Capabilities) {
+	overrideUnion(&c.Docker, src.Docker)
+	mergeSub(&c.Trust, src.Trust, (*TrustCapability).applyOverride)
+	mergeSub(&c.Resources, src.Resources, (*ResourcesCapability).applyOverride)
+	mergeSub(&c.Storage, src.Storage, (*StorageCapability).applyOverride)
+}
+
+func (c *TrustCapability) applyOverride(src *TrustCapability) {
+	if src.SPIFFE != nil {
+		c.SPIFFE = src.SPIFFE.DeepCopy()
+	}
+}
+
+func (c *ResourcesCapability) applyOverride(src *ResourcesCapability) {
+	overrideUnion(&c.GPU, src.GPU)
+	overrideUnion(&c.CPU, src.CPU)
+	overrideUnion(&c.Memory, src.Memory)
+}
+
+func (c *StorageCapability) applyOverride(src *StorageCapability) {
+	if src.Volume != nil {
+		c.Volume = src.Volume.DeepCopy()
+	}
+
+	if src.LXCFS != nil && src.LXCFS.Supported != nil {
+		c.LXCFS = src.LXCFS.DeepCopy()
+	}
+}
+
+type settableUnion[T any] interface {
+	IsSet() bool
+	DeepCopy() T
+}
+
+func overrideUnion[T settableUnion[T]](dst *T, src T) {
+	if src.IsSet() {
+		*dst = src.DeepCopy()
+	}
+}
+
+func mergeSub[T any](dst **T, src *T, apply func(*T, *T)) {
+	if src == nil {
+		return
+	}
+
+	if *dst == nil {
+		*dst = new(T)
+	}
+
+	apply(*dst, src)
 }

@@ -37,7 +37,7 @@ func ResolveRuntimeDefinition(
 		name     string
 	}
 
-	var matches cfval.Layers[origin, *configsv1alpha1.RuntimeDefinition]
+	var matches cfval.Layers[origin, runtimedef.Definition]
 	for i := range defs {
 		item := &defs[i]
 		matcher := projectRuntimeMatch(&item.Spec.Match)
@@ -47,7 +47,12 @@ func ResolveRuntimeDefinition(
 			continue
 		}
 
-		matches = append(matches, cfval.From(origin{priority: item.Spec.Priority, name: item.Name}, item))
+		// Borrow the matching fields until ApplyOverride copies them into the result.
+		source := origin{priority: item.Spec.Priority, name: item.Name}
+		matches = append(matches, cfval.From(source, runtimedef.Definition{
+			Pod:          item.Spec.Pod,
+			Capabilities: item.Spec.Capabilities,
+		}))
 	}
 
 	ordered := matches.Ordered(func(a, b origin) int {
@@ -56,7 +61,7 @@ func ResolveRuntimeDefinition(
 
 	resolved := runtimedef.ResolveDefault(evalCtx.RuntimeClass)
 	for _, layer := range ordered {
-		resolved = resolved.ApplyOverride(layer.Data.Spec.ToDefinition())
+		resolved = resolved.ApplyOverride(layer.Data)
 	}
 
 	return resolved

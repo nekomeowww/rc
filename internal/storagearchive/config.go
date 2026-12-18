@@ -17,6 +17,7 @@ limitations under the License.
 package storagearchive
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -28,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -288,79 +290,46 @@ func LoadConfigFromEnv() (Config, error) {
 	return cfg, nil
 }
 
-// WithManagerConfig overlays non-secret storage archive settings from cfg while
-// preserving env-only secret fields from c.
+// WithManagerConfig takes all non-secret settings from the resolved manager
+// configuration. Only credentials survive a reload that removes a setting.
 func (c Config) WithManagerConfig(cfg managerconfig.StorageArchiveConfig) Config {
+	kopia := lo.FromPtr(cfg.Kopia)
+	legacy := lo.FromPtr(cfg.KopiaResources)
 	out := Config{
+		StaticAccessKeyID:     c.StaticAccessKeyID,
+		StaticSecretAccessKey: c.StaticSecretAccessKey,
+		RepoPasswordSecret:    c.RepoPasswordSecret,
+
 		ClusterName:           cfg.ClusterName,
 		DefaultBucket:         cfg.Bucket,
 		DefaultRegion:         cfg.Region,
 		Endpoint:              cfg.Endpoint,
+		DisableTLS:            lo.FromPtr(cfg.DisableTLS),
 		AccessRoleARN:         cfg.AccessRoleARN,
-		KopiaImage:            cfg.KopiaImage,
+		DefaultAfterSuspended: lo.FromPtr(cfg.AfterSuspended).Duration,
+		SessionDuration:       lo.FromPtr(cfg.SessionDuration).Duration,
 		BlockArchiveImage:     cfg.BlockArchiveImage,
 		HoldImage:             cfg.HoldImage,
 		Format:                cfg.Format,
-		StaticAccessKeyID:     c.StaticAccessKeyID,
-		StaticSecretAccessKey: c.StaticSecretAccessKey,
-		RepoPasswordSecret:    c.RepoPasswordSecret,
+		RestoreParallel:       lo.FromPtr(cfg.RestoreParallel),
+		RestoreMode:           cfg.RestoreMode,
+
+		KopiaImage:           cfg.ResolveKopiaImage(),
+		KopiaCPURequest:      legacy.CPURequest,
+		KopiaMemoryRequest:   legacy.MemoryRequest,
+		KopiaCPULimit:        legacy.CPULimit,
+		KopiaMemoryLimit:     legacy.MemoryLimit,
+		KopiaResources:       kopia.Resources.DeepCopy(),
+		KopiaContentCacheMB:  lo.FromPtr(kopia.ContentCacheMB),
+		KopiaMetadataCacheMB: lo.FromPtr(kopia.MetadataCacheMB),
+		KopiaTmpfsSize:       kopia.TmpfsSize,
 	}
 
-	if cfg.DisableTLS != nil {
-		out.DisableTLS = *cfg.DisableTLS
+	if len(kopia.ExtraArgs) > 0 {
+		out.KopiaExtraArgs = kopia.ExtraArgs
 	}
-
-	if cfg.AfterSuspended != nil {
-		out.DefaultAfterSuspended = cfg.AfterSuspended.Duration
-	}
-
-	if cfg.SessionDuration != nil {
-		out.SessionDuration = cfg.SessionDuration.Duration
-	}
-
-	if cfg.RestoreParallel != nil {
-		out.RestoreParallel = *cfg.RestoreParallel
-	}
-
-	if cfg.RestoreMode != "" {
-		out.RestoreMode = cfg.RestoreMode
-	}
-
-	if cfg.KopiaResources != nil {
-		out.KopiaCPURequest = cfg.KopiaResources.CPURequest
-		out.KopiaMemoryRequest = cfg.KopiaResources.MemoryRequest
-		out.KopiaCPULimit = cfg.KopiaResources.CPULimit
-		out.KopiaMemoryLimit = cfg.KopiaResources.MemoryLimit
-	}
-
-	if cfg.Kopia != nil {
-		if cfg.Kopia.Image != "" {
-			out.KopiaImage = cfg.Kopia.Image
-		}
-
-		if cfg.Kopia.Resources != nil {
-			out.KopiaResources = cfg.Kopia.Resources.DeepCopy()
-		}
-
-		if cfg.Kopia.ContentCacheMB != nil {
-			out.KopiaContentCacheMB = *cfg.Kopia.ContentCacheMB
-		}
-
-		if cfg.Kopia.MetadataCacheMB != nil {
-			out.KopiaMetadataCacheMB = *cfg.Kopia.MetadataCacheMB
-		}
-
-		if cfg.Kopia.TmpfsSize != nil {
-			out.KopiaTmpfsSize = cfg.Kopia.TmpfsSize
-		}
-
-		if len(cfg.Kopia.ExtraArgs) > 0 {
-			out.KopiaExtraArgs = cfg.Kopia.ExtraArgs
-		}
-
-		if len(cfg.Kopia.ExtraEnvs) > 0 {
-			out.KopiaExtraEnvs = cfg.Kopia.ExtraEnvs
-		}
+	if len(kopia.ExtraEnvs) > 0 {
+		out.KopiaExtraEnvs = kopia.ExtraEnvs
 	}
 
 	return out
@@ -446,48 +415,22 @@ func ValidateTarget(target Target) error {
 // ResolveTarget resolves the effective bucket, region, prefix, endpoint, and
 // snapshot ID for workspace.
 func (c Config) ResolveTarget(workspace *workspacesv1alpha1.Workspace) Target {
-	var spec *workspacesv1alpha1.StorageArchiveSpec
-	if workspace.Spec.Storage != nil {
-		spec = workspace.Spec.Storage.Archive
+	storage := lo.FromPtr(workspace.Spec.Storage)
+	spec := lo.FromPtr(storage.Archive)
+	s3 := lo.FromPtr(spec.S3)
+	prefix := strings.Trim(spec.Prefix, "/")
+	if prefix == "" {
+		prefix = fmt.Sprintf("%s/%s/%s", cmp.Or(c.ClusterName, "default"), workspace.Namespace, workspace.Name)
 	}
 
-	target := Target{
-		Bucket:     c.DefaultBucket,
-		Region:     c.DefaultRegion,
+	return Target{
+		Bucket:     cmp.Or(s3.Bucket, c.DefaultBucket),
+		Region:     cmp.Or(s3.Region, c.DefaultRegion),
+		Prefix:     prefix,
 		Endpoint:   c.Endpoint,
 		DisableTLS: c.DisableTLS,
+		SnapshotID: lo.FromPtr(workspace.Status.StorageArchive).SnapshotID,
 	}
-
-	if spec != nil {
-		if spec.S3 != nil {
-			if spec.S3.Bucket != "" {
-				target.Bucket = spec.S3.Bucket
-			}
-
-			if spec.S3.Region != "" {
-				target.Region = spec.S3.Region
-			}
-		}
-
-		if spec.Prefix != "" {
-			target.Prefix = strings.Trim(spec.Prefix, "/")
-		}
-	}
-
-	if target.Prefix == "" {
-		cluster := c.ClusterName
-		if cluster == "" {
-			cluster = "default"
-		}
-
-		target.Prefix = fmt.Sprintf("%s/%s/%s", cluster, workspace.Namespace, workspace.Name)
-	}
-
-	if workspace.Status.StorageArchive != nil {
-		target.SnapshotID = workspace.Status.StorageArchive.SnapshotID
-	}
-
-	return target
 }
 
 // DeriveRepoPassword derives a per-Workspace Kopia repository password via
@@ -528,11 +471,7 @@ func (c Config) SessionDurationOrDefault() time.Duration {
 
 // KopiaImageOrDefault returns the configured Kopia image or the built-in default.
 func (c Config) KopiaImageOrDefault() string {
-	if c.KopiaImage != "" {
-		return c.KopiaImage
-	}
-
-	return DefaultKopiaImage
+	return cmp.Or(c.KopiaImage, DefaultKopiaImage)
 }
 
 // BlockArchiveImageOrDefault returns the configured ext4-block archive image or
@@ -548,11 +487,7 @@ func (c Config) BlockArchiveImageOrDefault() string {
 // HoldImageOrDefault returns the configured warm-suspend hold image or the
 // built-in default.
 func (c Config) HoldImageOrDefault() string {
-	if c.HoldImage != "" {
-		return c.HoldImage
-	}
-
-	return defaultHoldImage
+	return cmp.Or(c.HoldImage, defaultHoldImage)
 }
 
 // UseRestoreJob reports whether cluster config selects standalone restore Jobs.

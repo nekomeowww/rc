@@ -179,12 +179,6 @@ func (c *TrustCapability) Validate(fldPath *field.Path) field.ErrorList {
 	return c.SPIFFE.Validate(fldPath.Child("spiffe"))
 }
 
-func (c *TrustCapability) applyOverride(src *TrustCapability) {
-	if src.SPIFFE != nil {
-		c.SPIFFE = src.SPIFFE.DeepCopy()
-	}
-}
-
 // GPUMode identifies the active branch of a GPUCapability oneof union.
 type GPUMode string
 
@@ -361,6 +355,11 @@ type ResourceResizeCapability struct {
 	ResizeBehavior *ResourceResizeBehavior `json:"resizeBehavior,omitempty"`
 }
 
+// IsSet reports whether the override selects a resize behavior.
+func (c *ResourceResizeCapability) IsSet() bool {
+	return c != nil && c.ResizeBehavior.IsSet()
+}
+
 // Validate checks ResizeBehavior.
 func (c *ResourceResizeCapability) Validate(fldPath *field.Path) field.ErrorList {
 	if c == nil {
@@ -399,18 +398,6 @@ func (c *ResourcesCapability) Validate(fldPath *field.Path) field.ErrorList {
 	errs = append(errs, c.Memory.Validate(fldPath.Child("memory"))...)
 
 	return errs
-}
-
-func (c *ResourcesCapability) applyOverride(src *ResourcesCapability) {
-	overrideUnion(&c.GPU, src.GPU)
-
-	if src.CPU != nil && src.CPU.ResizeBehavior.IsSet() {
-		c.CPU = src.CPU.DeepCopy()
-	}
-
-	if src.Memory != nil && src.Memory.ResizeBehavior.IsSet() {
-		c.Memory = src.Memory.DeepCopy()
-	}
 }
 
 // ToggleCapability represents an optional boolean capability toggle.
@@ -487,16 +474,6 @@ func (c *StorageCapability) Validate(fldPath *field.Path) field.ErrorList {
 	return c.Volume.Validate(fldPath.Child("volume"))
 }
 
-func (c *StorageCapability) applyOverride(src *StorageCapability) {
-	if src.Volume != nil {
-		c.Volume = src.Volume.DeepCopy()
-	}
-
-	if src.LXCFS != nil && src.LXCFS.Supported != nil {
-		c.LXCFS = src.LXCFS.DeepCopy()
-	}
-}
-
 // Capabilities describes what kernel, storage, device, and identity features a
 // RuntimeClass supports.
 type Capabilities struct {
@@ -520,36 +497,6 @@ func (c *Capabilities) Validate(fldPath *field.Path) field.ErrorList {
 	errs = append(errs, c.Storage.Validate(fldPath.Child("storage"))...)
 
 	return errs
-}
-
-func (c *Capabilities) applyOverride(src *Capabilities) {
-	overrideUnion(&c.Docker, src.Docker)
-	mergeSub(&c.Trust, src.Trust, (*TrustCapability).applyOverride)
-	mergeSub(&c.Resources, src.Resources, (*ResourcesCapability).applyOverride)
-	mergeSub(&c.Storage, src.Storage, (*StorageCapability).applyOverride)
-}
-
-type settableUnion[T any] interface {
-	IsSet() bool
-	DeepCopy() T
-}
-
-func overrideUnion[T settableUnion[T]](dst *T, src T) {
-	if src.IsSet() {
-		*dst = src.DeepCopy()
-	}
-}
-
-func mergeSub[T any](dst **T, src *T, apply func(*T, *T)) {
-	if src == nil {
-		return
-	}
-
-	if *dst == nil {
-		*dst = new(T)
-	}
-
-	apply(*dst, src)
 }
 
 type namedPresence struct {

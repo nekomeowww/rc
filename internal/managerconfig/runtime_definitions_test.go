@@ -97,6 +97,12 @@ func TestResolveRuntimeDefinition(t *testing.T) {
 		assert.Equal(t, map[string]string{testPoolKey: testGPUPool}, got.Pod.NodeSelector)
 		assert.Equal(t, runtimedef.GPUModeHostDevice, got.GPUMode())
 
+		got.Pod.NodeSelector[testPoolKey] = "modified"
+		got.Capabilities.Resources.GPU.HostDevice = nil
+
+		assert.Equal(t, testGPUPool, defs[0].Spec.Pod.NodeSelector[testPoolKey])
+		assert.NotNil(t, defs[0].Spec.Capabilities.Resources.GPU.HostDevice)
+
 		// Caller slice order must remain untouched.
 		assert.Equal(t, "b-high", defs[0].Name)
 		assert.Equal(t, "a-low", defs[1].Name)

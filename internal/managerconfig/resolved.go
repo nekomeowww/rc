@@ -24,7 +24,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/configvalue"
+	"github.com/nekomeowww/rc/pkg/cfval"
 )
 
 // ResolvedConfig selects targets against one immutable snapshot.
@@ -38,11 +38,11 @@ func (s *Snapshot) Resolved() ResolvedConfig { return ResolvedConfig{snapshot: s
 type ResolvedHomeConfig struct {
 	Effective    ManagerConfig
 	Rollouts     ResolvedRollouts
-	storageClass configvalue.Decision[string]
-	mode         configvalue.Decision[corev1.PersistentVolumeMode]
-	runtimeClass configvalue.Decision[string]
-	docker       configvalue.Decision[bool]
-	runner       configvalue.Decision[string]
+	storageClass cfval.Field[string]
+	mode         cfval.Field[corev1.PersistentVolumeMode]
+	runtimeClass cfval.Field[string]
+	docker       cfval.Field[bool]
+	runner       cfval.Field[string]
 }
 
 // ResolvedWorkspaceConfig holds decisions for one Workspace.
@@ -52,24 +52,24 @@ type ResolvedWorkspaceConfig struct{ *ResolvedHomeConfig }
 type ResolvedWarmPoolConfig struct{ *ResolvedHomeConfig }
 
 // HomeStorageClass returns the selected home storage class.
-func (c *ResolvedHomeConfig) HomeStorageClass() configvalue.Decision[string] { return c.storageClass }
+func (c *ResolvedHomeConfig) HomeStorageClass() cfval.Field[string] { return c.storageClass }
 
 // HomeVolumeMode returns the requested mode before runtime capability checks.
-func (c *ResolvedHomeConfig) HomeVolumeMode() configvalue.Decision[corev1.PersistentVolumeMode] {
+func (c *ResolvedHomeConfig) HomeVolumeMode() cfval.Field[corev1.PersistentVolumeMode] {
 	return c.mode
 }
 
 // RuntimeClassName returns the class used for rollout targeting.
-func (c *ResolvedHomeConfig) RuntimeClassName() configvalue.Decision[string] { return c.runtimeClass }
+func (c *ResolvedHomeConfig) RuntimeClassName() cfval.Field[string] { return c.runtimeClass }
 
 // DockerEnabled reports whether the target requests Docker.
-func (c *ResolvedHomeConfig) DockerEnabled() configvalue.Decision[bool] { return c.docker }
+func (c *ResolvedHomeConfig) DockerEnabled() cfval.Field[bool] { return c.docker }
 
 // RunnerImage returns the desired image before applying any revision pin.
-func (c *ResolvedHomeConfig) RunnerImage() configvalue.Decision[string] { return c.runner }
+func (c *ResolvedHomeConfig) RunnerImage() cfval.Field[string] { return c.runner }
 
 // RCKubeImage returns the image to inject into new Pods.
-func (c *ResolvedHomeConfig) RCKubeImage() configvalue.Decision[string] {
+func (c *ResolvedHomeConfig) RCKubeImage() cfval.Field[string] {
 	return c.Rollouts.RCKubeImage
 }
 
@@ -124,48 +124,48 @@ func (c ResolvedConfig) ForWarmPool(pool *workspacesv1alpha1.WorkspaceWarmPool) 
 func (c ResolvedConfig) ForEnvironment(env *workspacesv1alpha1.WorkspaceEnvironment) ResolvedEnvironmentConfig {
 	cfg := c.snapshot.Config
 	defaults, _ := cfg.Defaults.ResolveEnv(targetContext(env.ObjectMeta))
-	class, mode := resolveStorage(&env.Spec.Storage, defaults.Storage, configvalue.Decision[string]{})
+	class, mode := resolveStorage(&env.Spec.Storage, defaults.Storage, cfval.Field[string]{})
 	image := cfg.Runtime.RunnerImage
 	if env.Spec.OS == corev1.Windows {
 		image = cfg.Runtime.WindowsRunnerImage
 	}
 
-	explicit := nonEmpty(env.Spec.Image, configvalue.SourceExplicit)
+	explicit := nonEmpty(env.Spec.Image, cfval.SourceExplicit)
 
 	return ResolvedEnvironmentConfig{
-		runner: explicit.Or(nonEmpty(image, configvalue.SourceDefault)),
-		editor: explicit.Or(nonEmpty(env.Status.CurrentImage, configvalue.SourceObserved)),
-		kube:   nonEmpty(cfg.Runtime.RCKubeImage, configvalue.SourceDefault),
-		tools:  nonEmpty(cfg.Runtime.EnvToolsImage, configvalue.SourceDefault),
+		runner: explicit.Or(nonEmpty(image, cfval.SourceDefault)),
+		editor: explicit.Or(nonEmpty(env.Status.CurrentImage, cfval.SourceObserved)),
+		kube:   nonEmpty(cfg.Runtime.RCKubeImage, cfval.SourceDefault),
+		tools:  nonEmpty(cfg.Runtime.EnvToolsImage, cfval.SourceDefault),
 		mode:   mode,
 		class:  class,
 	}
 }
 
-func nonEmpty(value string, source configvalue.Source) configvalue.Decision[string] {
+func nonEmpty(value string, source cfval.Source) cfval.Field[string] {
 	if value == "" {
-		return configvalue.Decision[string]{}
+		return cfval.Field[string]{}
 	}
 
-	return configvalue.Of(value, source)
+	return cfval.Of(value, source)
 }
 
-func (t homeTarget) placement(defaults WorkspaceDefaults, dockerClass string) (configvalue.Decision[string], configvalue.Decision[bool]) {
-	enabled := configvalue.Of(false, configvalue.SourceBuiltin)
+func (t homeTarget) placement(defaults WorkspaceDefaults, dockerClass string) (cfval.Field[string], cfval.Field[bool]) {
+	enabled := cfval.Of(false, cfval.SourceBuiltin)
 	if defaults.Docker != nil {
-		enabled = configvalue.FromPtr(defaults.Docker.Enabled, configvalue.SourceDefault).Or(enabled)
+		enabled = cfval.FromPtr(defaults.Docker.Enabled, cfval.SourceDefault).Or(enabled)
 	}
 	if t.docker != nil {
-		enabled = configvalue.Of(t.docker.Enabled, configvalue.SourceExplicit)
+		enabled = cfval.Of(t.docker.Enabled, cfval.SourceExplicit)
 	}
 	if !enabled.ToValue() {
 		dockerClass = ""
 	}
 
-	class := configvalue.Coalesce(
-		nonEmpty(strings.TrimSpace(ptr.Deref(t.runtimeClass, "")), configvalue.SourceExplicit),
-		nonEmpty(strings.TrimSpace(dockerClass), configvalue.SourceDefault),
-		nonEmpty(strings.TrimSpace(defaults.RuntimeClassName), configvalue.SourceDefault),
+	class := cfval.Coalesce(
+		nonEmpty(strings.TrimSpace(ptr.Deref(t.runtimeClass, "")), cfval.SourceExplicit),
+		nonEmpty(strings.TrimSpace(dockerClass), cfval.SourceDefault),
+		nonEmpty(strings.TrimSpace(defaults.RuntimeClassName), cfval.SourceDefault),
 	)
 
 	return class, enabled
@@ -186,9 +186,9 @@ func (c ResolvedConfig) resolveHome(target homeTarget) *ResolvedHomeConfig {
 	switch target.os {
 	case corev1.Linux, "": // The Linux runner was selected by the rollout.
 	case corev1.Windows:
-		image = nonEmpty(cfg.Runtime.WindowsRunnerImage, configvalue.SourceDefault)
+		image = nonEmpty(cfg.Runtime.WindowsRunnerImage, cfval.SourceDefault)
 	case "darwin":
-		image = nonEmpty(cfg.Runtime.DarwinRunnerImage, configvalue.SourceDefault)
+		image = nonEmpty(cfg.Runtime.DarwinRunnerImage, cfval.SourceDefault)
 	}
 
 	return &ResolvedHomeConfig{
@@ -198,11 +198,11 @@ func (c ResolvedConfig) resolveHome(target homeTarget) *ResolvedHomeConfig {
 		mode:         mode,
 		runtimeClass: class,
 		docker:       docker,
-		runner:       nonEmpty(target.image, configvalue.SourceExplicit).Or(image),
+		runner:       nonEmpty(target.image, cfval.SourceExplicit).Or(image),
 	}
 }
 
-func resolveStorage(spec *workspacesv1alpha1.PersistentStorageSpec, defaults *StorageDefaults, policy configvalue.Decision[string]) (configvalue.Decision[string], configvalue.Decision[corev1.PersistentVolumeMode]) {
+func resolveStorage(spec *workspacesv1alpha1.PersistentStorageSpec, defaults *StorageDefaults, policy cfval.Field[string]) (cfval.Field[string], cfval.Field[corev1.PersistentVolumeMode]) {
 	if spec == nil {
 		spec = new(workspacesv1alpha1.PersistentStorageSpec)
 	}
@@ -210,15 +210,15 @@ func resolveStorage(spec *workspacesv1alpha1.PersistentStorageSpec, defaults *St
 		defaults = new(StorageDefaults)
 	}
 
-	class := nonEmpty(spec.StorageClassName, configvalue.SourceExplicit).Or(nonEmpty(defaults.StorageClassName, configvalue.SourceDefault))
+	class := nonEmpty(spec.StorageClassName, cfval.SourceExplicit).Or(nonEmpty(defaults.StorageClassName, cfval.SourceDefault))
 	if !policy.IsSet() {
-		policy = nonEmpty(defaults.VolumeMode, configvalue.SourceDefault)
+		policy = nonEmpty(defaults.VolumeMode, cfval.SourceDefault)
 	}
 
-	mode := configvalue.Coalesce(
-		configvalue.FromPtr(spec.VolumeMode, configvalue.SourceExplicit),
+	mode := cfval.Coalesce(
+		cfval.FromPtr(spec.VolumeMode, cfval.SourceExplicit),
 		policy.Map(func(v string) corev1.PersistentVolumeMode { return corev1.PersistentVolumeMode(v) }),
-		configvalue.Of(corev1.PersistentVolumeFilesystem, configvalue.SourceBuiltin),
+		cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceBuiltin),
 	)
 
 	return class, mode
@@ -226,30 +226,30 @@ func resolveStorage(spec *workspacesv1alpha1.PersistentStorageSpec, defaults *St
 
 // ResolvedEnvironmentConfig captures defaults for one Environment revision.
 type ResolvedEnvironmentConfig struct {
-	runner configvalue.Decision[string]
-	editor configvalue.Decision[string]
-	kube   configvalue.Decision[string]
-	tools  configvalue.Decision[string]
-	mode   configvalue.Decision[corev1.PersistentVolumeMode]
-	class  configvalue.Decision[string]
+	runner cfval.Field[string]
+	editor cfval.Field[string]
+	kube   cfval.Field[string]
+	tools  cfval.Field[string]
+	mode   cfval.Field[corev1.PersistentVolumeMode]
+	class  cfval.Field[string]
 }
 
 // RunnerImage returns the base image for new revisions.
-func (c ResolvedEnvironmentConfig) RunnerImage() configvalue.Decision[string] { return c.runner }
+func (c ResolvedEnvironmentConfig) RunnerImage() cfval.Field[string] { return c.runner }
 
 // EditorImage honors the recorded current revision when no image is explicit.
-func (c ResolvedEnvironmentConfig) EditorImage() configvalue.Decision[string] { return c.editor }
+func (c ResolvedEnvironmentConfig) EditorImage() cfval.Field[string] { return c.editor }
 
 // RCKubeImage returns the rc-kube injection image.
-func (c ResolvedEnvironmentConfig) RCKubeImage() configvalue.Decision[string] { return c.kube }
+func (c ResolvedEnvironmentConfig) RCKubeImage() cfval.Field[string] { return c.kube }
 
 // EnvToolsImage returns the build tools image.
-func (c ResolvedEnvironmentConfig) EnvToolsImage() configvalue.Decision[string] { return c.tools }
+func (c ResolvedEnvironmentConfig) EnvToolsImage() cfval.Field[string] { return c.tools }
 
 // VolumeMode returns the requested storage mode before clone constraints.
-func (c ResolvedEnvironmentConfig) VolumeMode() configvalue.Decision[corev1.PersistentVolumeMode] {
+func (c ResolvedEnvironmentConfig) VolumeMode() cfval.Field[corev1.PersistentVolumeMode] {
 	return c.mode
 }
 
 // StorageClass returns the selected Environment volume class.
-func (c ResolvedEnvironmentConfig) StorageClass() configvalue.Decision[string] { return c.class }
+func (c ResolvedEnvironmentConfig) StorageClass() cfval.Field[string] { return c.class }

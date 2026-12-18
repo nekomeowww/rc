@@ -38,7 +38,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
-	"github.com/nekomeowww/rc/pkg/configvalue"
+	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -82,7 +82,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		plan, rej := planRuntimeDefinition(runtimeDefinitionInput{
 			OS:               corev1.Linux,
 			RuntimeClassName: ptr.To("sysbox-runc"),
-			HomeVolume:       homeVolumeInput{Existing: configvalue.Of(corev1.PersistentVolumeBlock, configvalue.SourceObserved)},
+			HomeVolume:       homeVolumeInput{Existing: cfval.Of(corev1.PersistentVolumeBlock, cfval.SourceObserved)},
 		}, reconciledManagerConfig{})
 		assert.Nil(t, plan)
 		require.NotNil(t, rej)
@@ -111,7 +111,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			OS:                 corev1.Linux,
 			RuntimeClassName:   ptr.To("custom-block-only"),
 			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{blockOnlyDef},
-			HomeVolume:         homeVolumeInput{Requested: configvalue.Of(corev1.PersistentVolumeFilesystem, configvalue.SourceDefault)},
+			HomeVolume:         homeVolumeInput{Requested: cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceDefault)},
 		}, reconciledManagerConfig{})
 		require.Nil(t, rej)
 		require.NotNil(t, plan)
@@ -121,7 +121,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		_, rej = planRuntimeDefinition(runtimeDefinitionInput{
 			OS:                 corev1.Linux,
 			RuntimeClassName:   ptr.To("custom-block-only"),
-			HomeVolume:         homeVolumeInput{Requested: configvalue.Of(corev1.PersistentVolumeFilesystem, configvalue.SourceExplicit)},
+			HomeVolume:         homeVolumeInput{Requested: cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceExplicit)},
 			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{blockOnlyDef},
 		}, reconciledManagerConfig{})
 		require.NotNil(t, rej)

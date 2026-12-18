@@ -24,7 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/configvalue"
+	"github.com/nekomeowww/rc/pkg/cfval"
 )
 
 func TestResolvedConfig(t *testing.T) {
@@ -48,8 +48,8 @@ func TestResolvedConfig(t *testing.T) {
 		pool := store.Current().Resolved().ForWarmPool(new(workspacesv1alpha1.WorkspaceWarmPool))
 
 		assert.Equal(t, corev1.PersistentVolumeBlock, view.HomeVolumeMode().ToValue())
-		assert.Equal(t, configvalue.SourceDefault, view.HomeVolumeMode().Source())
-		assert.Equal(t, configvalue.SourceRollout, pool.HomeVolumeMode().Source())
+		assert.Equal(t, cfval.SourceDefault, view.HomeVolumeMode().Source())
+		assert.Equal(t, cfval.SourceRollout, pool.HomeVolumeMode().Source())
 		assert.True(t, pool.HomeVolumeMode().IsDefault())
 	})
 }
@@ -59,7 +59,7 @@ func TestAbsentStoragePolicy(t *testing.T) {
 
 	view := NewStaticStore(ManagerConfig{}).Current().Resolved().ForWorkspace(new(workspacesv1alpha1.Workspace))
 	assert.False(t, view.Rollouts.HomeVolumeMode.IsSet())
-	assert.Equal(t, configvalue.SourceBuiltin, view.HomeVolumeMode().Source())
+	assert.Equal(t, cfval.SourceBuiltin, view.HomeVolumeMode().Source())
 }
 
 func TestResolvedTargetIsolation(t *testing.T) {
@@ -89,6 +89,6 @@ func TestResolvedTargetIsolation(t *testing.T) {
 	env.Spec.Image = "example/explicit"
 
 	assert.Equal(t, "example/pinned", editor.EditorImage().ToValue())
-	assert.Equal(t, configvalue.SourceObserved, editor.EditorImage().Source())
+	assert.Equal(t, cfval.SourceObserved, editor.EditorImage().Source())
 	assert.Equal(t, "example/explicit", cfg.ForEnvironment(env).EditorImage().ToValue())
 }

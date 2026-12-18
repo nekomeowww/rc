@@ -31,7 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
-	"github.com/nekomeowww/rc/pkg/configvalue"
+	"github.com/nekomeowww/rc/pkg/cfval"
 )
 
 // RolloutFlagKey identifies a typed progressive rollout flag.
@@ -73,7 +73,7 @@ const (
 	RolloutFeatureDockerLazy RolloutFlagKey = "dockerLazy"
 
 	rolloutFeaturePrefix = "features."
-	rolloutRuleDefault   = configvalue.DefaultRule
+	rolloutRuleDefault   = cfval.DefaultRule
 )
 
 // FeatureFlagKey formats a boolean feature flag name into its canonical
@@ -206,8 +206,8 @@ type RolloutsConfig struct {
 // external feature-flag backend (such as OpenFeature) can replace the built-in
 // ConfigMap evaluator without changing controller call sites.
 type RolloutEvaluator interface {
-	EvaluateString(flagKey RolloutFlagKey, fallback string, ctx EvalContext) configvalue.Decision[string]
-	EvaluateBool(flagKey RolloutFlagKey, fallback bool, ctx EvalContext) configvalue.Decision[bool]
+	EvaluateString(flagKey RolloutFlagKey, fallback string, ctx EvalContext) cfval.Field[string]
+	EvaluateBool(flagKey RolloutFlagKey, fallback bool, ctx EvalContext) cfval.Field[bool]
 }
 
 // RolloutEvaluation records a single evaluated rollout flag for metrics export.
@@ -219,18 +219,18 @@ type RolloutEvaluation struct {
 
 // ResolvedRollouts captures all rollout decisions evaluated for one Workspace.
 type ResolvedRollouts struct {
-	HomeVolumeMode          configvalue.Decision[string]
-	RunnerImage             configvalue.Decision[string]
-	RCKubeImage             configvalue.Decision[string]
-	LXCFSDir                configvalue.Decision[string]
-	DockerDinDImage         configvalue.Decision[string]
-	DockerStorageVolumeMode configvalue.Decision[string]
-	ArchiveKopiaImage       configvalue.Decision[string]
-	ArchiveRestoreParallel  configvalue.Decision[int]
-	ArchiveRestoreMode      configvalue.Decision[string]
-	ArchiveFormat           configvalue.Decision[string]
-	ArchiveAfterSuspended   configvalue.Decision[metav1.Duration]
-	DockerLazy              configvalue.Decision[bool]
+	HomeVolumeMode          cfval.Field[string]
+	RunnerImage             cfval.Field[string]
+	RCKubeImage             cfval.Field[string]
+	LXCFSDir                cfval.Field[string]
+	DockerDinDImage         cfval.Field[string]
+	DockerStorageVolumeMode cfval.Field[string]
+	ArchiveKopiaImage       cfval.Field[string]
+	ArchiveRestoreParallel  cfval.Field[int]
+	ArchiveRestoreMode      cfval.Field[string]
+	ArchiveFormat           cfval.Field[string]
+	ArchiveAfterSuspended   cfval.Field[metav1.Duration]
+	DockerLazy              cfval.Field[bool]
 	WorkspaceDefaults       WorkspaceDefaults
 	ActiveDecisions         map[string]string
 	Evaluations             []RolloutEvaluation
@@ -317,7 +317,7 @@ func (s RolloutSpec[T]) Clone() RolloutSpec[T] {
 
 // Evaluate walks Rules in order and returns the first matching rule's value,
 // or Default (or the zero value of T when Default is nil) when no rule matches.
-func (s RolloutSpec[T]) Evaluate(flagKey string, ctx EvalContext) configvalue.Decision[T] {
+func (s RolloutSpec[T]) Evaluate(flagKey string, ctx EvalContext) cfval.Field[T] {
 	var zero T
 
 	return s.EvaluateWithFallback(flagKey, zero, ctx)
@@ -325,23 +325,23 @@ func (s RolloutSpec[T]) Evaluate(flagKey string, ctx EvalContext) configvalue.De
 
 // EvaluateWithFallback walks Rules in order and returns the first matching
 // rule's value, Default when non-nil, or fallback when Default is omitted.
-func (s RolloutSpec[T]) EvaluateWithFallback(flagKey string, fallback T, ctx EvalContext) configvalue.Decision[T] {
+func (s RolloutSpec[T]) EvaluateWithFallback(flagKey string, fallback T, ctx EvalContext) cfval.Field[T] {
 	for _, rule := range s.Rules {
 		if ok, bucket := rule.matchBucket(flagKey, ctx); ok {
-			return configvalue.FromRollout(rule.Value, rule.Name, bucket)
+			return cfval.FromRollout(rule.Value, rule.Name, bucket)
 		}
 	}
 
 	if s.Default != nil {
-		return configvalue.FromRollout(*s.Default, "", -1)
+		return cfval.FromRollout(*s.Default, "", -1)
 	}
 
-	return configvalue.Of(fallback, configvalue.SourceDefault)
+	return cfval.Of(fallback, cfval.SourceDefault)
 }
 
 // EvaluateString evaluates a string rollout flag against ctx, returning
 // fallback when no rollout spec is configured or Default is omitted.
-func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, ctx EvalContext) configvalue.Decision[string] {
+func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, ctx EvalContext) cfval.Field[string] {
 	var (
 		spec       *RolloutSpec[string]
 		allowEmpty bool
@@ -372,12 +372,12 @@ func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, c
 	}
 
 	if spec == nil {
-		return configvalue.Of(fallback, configvalue.SourceDefault)
+		return cfval.Of(fallback, cfval.SourceDefault)
 	}
 
 	decision := spec.EvaluateWithFallback(string(flagKey), fallback, ctx)
 	if !allowEmpty && strings.TrimSpace(decision.ToValue()) == "" {
-		return configvalue.Of(fallback, configvalue.SourceDefault)
+		return cfval.Of(fallback, cfval.SourceDefault)
 	}
 
 	return decision
@@ -385,12 +385,12 @@ func (c ManagerConfig) EvaluateString(flagKey RolloutFlagKey, fallback string, c
 
 // EvaluateBool evaluates a boolean feature flag under rollouts.features against
 // ctx, returning fallback when the flag is not configured or Default is omitted.
-func (c ManagerConfig) EvaluateBool(flagKey RolloutFlagKey, fallback bool, ctx EvalContext) configvalue.Decision[bool] {
+func (c ManagerConfig) EvaluateBool(flagKey RolloutFlagKey, fallback bool, ctx EvalContext) cfval.Field[bool] {
 	rawName := strings.TrimPrefix(string(flagKey), rolloutFeaturePrefix)
 
 	spec, ok := c.Rollouts.Features[rawName]
 	if !ok {
-		return configvalue.Of(fallback, configvalue.SourceDefault)
+		return cfval.Of(fallback, cfval.SourceDefault)
 	}
 
 	return spec.EvaluateWithFallback(FeatureFlagKey(flagKey), fallback, ctx)
@@ -431,7 +431,7 @@ func (c ManagerConfig) applyStringRollout(
 	ctx EvalContext,
 	rec *rolloutRecorder,
 	includeValue bool,
-) configvalue.Decision[string] {
+) cfval.Field[string] {
 	dec := c.EvaluateString(flagKey, *dst, ctx)
 	if dec.ToValue() != "" {
 		*dst = dec.ToValue()
@@ -486,7 +486,7 @@ func (c ManagerConfig) ResolveForWorkspaceWithDefaults(
 
 	homeVolumeMode := c.EvaluateString(RolloutFlagHomeVolumeMode, defaultHomeVolumeMode, ctx)
 	if homeVolumeMode.ToValue() == "" {
-		homeVolumeMode = configvalue.Decision[string]{}
+		homeVolumeMode = cfval.Field[string]{}
 	}
 	if c.Rollouts.HomeVolumeMode != nil {
 		rec.record(string(RolloutFlagHomeVolumeMode), homeVolumeMode.MatchedRule(), homeVolumeMode.ToValue(), homeVolumeMode.IsDefault(), true)
@@ -533,7 +533,7 @@ func (c ManagerConfig) resolveDockerRollouts(
 	dst *DockerConfig,
 	ctx EvalContext,
 	rec *rolloutRecorder,
-) (configvalue.Decision[string], configvalue.Decision[string], configvalue.Decision[bool]) {
+) (cfval.Field[string], cfval.Field[string], cfval.Field[bool]) {
 	dindImage := c.applyStringRollout(RolloutFlagDockerDinDImage, c.Rollouts.DockerDinDImage != nil, &dst.DinDImage, ctx, rec, false)
 	storageMode := c.applyStringRollout(RolloutFlagDockerStorageVolumeMode, c.Rollouts.DockerStorageVolumeMode != nil, &dst.StorageVolumeMode, ctx, rec, true)
 
@@ -554,11 +554,11 @@ func (c ManagerConfig) resolveDockerRollouts(
 }
 
 type archiveRolloutDecisions struct {
-	kopiaImage      configvalue.Decision[string]
-	restoreParallel configvalue.Decision[int]
-	restoreMode     configvalue.Decision[string]
-	format          configvalue.Decision[string]
-	afterSuspended  configvalue.Decision[metav1.Duration]
+	kopiaImage      cfval.Field[string]
+	restoreParallel cfval.Field[int]
+	restoreMode     cfval.Field[string]
+	format          cfval.Field[string]
+	afterSuspended  cfval.Field[metav1.Duration]
 }
 
 func (c ManagerConfig) resolveArchiveRollouts(
@@ -587,7 +587,7 @@ func (c ManagerConfig) resolveArchiveRollouts(
 		defaultParallel = *dst.RestoreParallel
 	}
 
-	restoreParallel := configvalue.Of(defaultParallel, configvalue.SourceDefault)
+	restoreParallel := cfval.Of(defaultParallel, cfval.SourceDefault)
 	if c.Rollouts.ArchiveRestoreParallel != nil {
 		restoreParallel = c.Rollouts.ArchiveRestoreParallel.EvaluateWithFallback(string(RolloutFlagArchiveRestoreParallel), defaultParallel, ctx)
 		if restoreParallel.ToValue() > 0 {
@@ -603,7 +603,7 @@ func (c ManagerConfig) resolveArchiveRollouts(
 		defaultAfter = *dst.AfterSuspended
 	}
 
-	afterSuspended := configvalue.Of(defaultAfter, configvalue.SourceDefault)
+	afterSuspended := cfval.Of(defaultAfter, cfval.SourceDefault)
 	if c.Rollouts.ArchiveAfterSuspended != nil {
 		afterSuspended = c.Rollouts.ArchiveAfterSuspended.EvaluateWithFallback(string(RolloutFlagArchiveAfterSuspended), defaultAfter, ctx)
 		val := afterSuspended.ToValue()

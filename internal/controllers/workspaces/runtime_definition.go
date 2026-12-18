@@ -38,7 +38,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/configvalue"
+	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -452,20 +452,20 @@ func workspaceRuntimeDefinitionInput(
 }
 
 type homeVolumeInput struct {
-	Requested configvalue.Decision[corev1.PersistentVolumeMode]
-	Existing  configvalue.Decision[corev1.PersistentVolumeMode]
-	CloneFrom configvalue.Decision[corev1.PersistentVolumeMode]
+	Requested cfval.Field[corev1.PersistentVolumeMode]
+	Existing  cfval.Field[corev1.PersistentVolumeMode]
+	CloneFrom cfval.Field[corev1.PersistentVolumeMode]
 }
 
 type homeVolumePlan struct {
-	Requested configvalue.Decision[corev1.PersistentVolumeMode]
+	Requested cfval.Field[corev1.PersistentVolumeMode]
 	Effective corev1.PersistentVolumeMode
 }
 
 // Only new homes with adjustable defaults can change mode. Non-Linux
 // platforms have no RuntimeDefinition, but still honor PVC constraints.
 func planHomeVolume(in homeVolumeInput, class string, def *runtimedef.Definition) (homeVolumePlan, *planRejection) {
-	requested := in.Requested.Or(configvalue.Of(corev1.PersistentVolumeFilesystem, configvalue.SourceBuiltin))
+	requested := in.Requested.Or(cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceBuiltin))
 	constraint := in.Existing.Or(in.CloneFrom)
 	if constraint.IsSet() && requested.IsExplicit() && constraint.ToValue() != requested.ToValue() {
 		return homeVolumePlan{}, permanentRejection(reasonIncompatibleRuntimeCapabilities, fmt.Sprintf("Requested volumeMode=%s conflicts with home PVC volumeMode=%s", requested.ToValue(), constraint.ToValue()))

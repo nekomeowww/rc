@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package configvalue_test
+package cfval_test
 
 import (
 	"testing"
@@ -22,28 +22,28 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	cv "github.com/nekomeowww/rc/pkg/configvalue"
+	"github.com/nekomeowww/rc/pkg/cfval"
 )
 
-func TestDecision(t *testing.T) {
+func TestField(t *testing.T) {
 	t.Parallel()
 
 	t.Run("preserves explicit zero through selection", func(t *testing.T) {
 		t.Parallel()
 
-		empty := cv.FromPtr[int](nil, cv.SourceExplicit)
+		empty := cfval.FromPtr[int](nil, cfval.SourceExplicit)
 		assert.Nil(t, empty.ToPtr())
 		assert.False(t, empty.IsSet())
 		assert.False(t, empty.IsDefault())
 		assert.Equal(t, -1, empty.Bucket())
 
-		zero := cv.FromPtr(new(int), cv.SourceExplicit)
-		chosen := cv.Coalesce(empty, zero, cv.Of(1, cv.SourceDefault))
+		zero := cfval.FromPtr(new(int), cfval.SourceExplicit)
+		chosen := cfval.Coalesce(empty, zero, cfval.Of(1, cfval.SourceDefault))
 		assert.True(t, chosen.IsExplicit())
 		require.NotNil(t, chosen.ToPtr())
 		assert.Zero(t, *chosen.ToPtr())
-		assert.False(t, cv.Of(false, cv.SourceExplicit).Or(cv.Of(true, cv.SourceBuiltin)).ToValue())
-		assert.Empty(t, cv.Of("", cv.SourceExplicit).Or(cv.Of("fallback", cv.SourceDefault)).ToValue())
+		assert.False(t, cfval.Of(false, cfval.SourceExplicit).Or(cfval.Of(true, cfval.SourceBuiltin)).ToValue())
+		assert.Empty(t, cfval.Of("", cfval.SourceExplicit).Or(cfval.Of("fallback", cfval.SourceDefault)).ToValue())
 	})
 
 	t.Run("maps only set candidates and retains attribution", func(t *testing.T) {
@@ -54,14 +54,14 @@ func TestDecision(t *testing.T) {
 			calls++
 			return len(v)
 		}
-		assert.False(t, cv.Coalesce[[]string]().Map(convert).IsSet())
+		assert.False(t, cfval.Coalesce[[]string]().Map(convert).IsSet())
 
-		choice := cv.FromRollout([]string{"item"}, "canary", 0)
-		mapped := cv.Coalesce(choice, cv.Of([]string{"item"}, cv.SourceDefault)).Map(convert)
+		choice := cfval.FromRollout([]string{"item"}, "canary", 0)
+		mapped := cfval.Coalesce(choice, cfval.Of([]string{"item"}, cfval.SourceDefault)).Map(convert)
 
 		assert.Equal(t, 1, calls)
 		assert.Equal(t, 1, mapped.ToValue())
-		assert.Equal(t, cv.SourceRollout, mapped.Source())
+		assert.Equal(t, cfval.SourceRollout, mapped.Source())
 		assert.Equal(t, "canary", mapped.MatchedRule())
 		assert.Zero(t, mapped.Bucket())
 		assert.False(t, mapped.IsDefault())
@@ -71,7 +71,7 @@ func TestDecision(t *testing.T) {
 func TestNamedDefaultRule(t *testing.T) {
 	t.Parallel()
 
-	d := cv.FromRollout("Block", "default", 0)
-	assert.False(t, d.IsDefault())
-	assert.Equal(t, 0, d.Bucket())
+	f := cfval.FromRollout("Block", "default", 0)
+	assert.False(t, f.IsDefault())
+	assert.Equal(t, 0, f.Bucket())
 }

@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package configvalue selects typed configuration values without losing their origin.
-package configvalue
+// Package cfval selects typed configuration values without losing their origin.
+package cfval
 
 import "github.com/samber/lo"
 
@@ -35,9 +35,9 @@ const (
 // DefaultRule identifies the fallback path in rollout attribution.
 const DefaultRule = "default"
 
-// Decision carries a selected value and its attribution. The zero value is unset.
+// Field holds a configuration value and its source. The zero value is unset.
 // Reference-bearing payloads are borrowed and must be treated as immutable.
-type Decision[T any] struct {
+type Field[T any] struct {
 	value  T
 	source Source
 	rule   string
@@ -45,26 +45,26 @@ type Decision[T any] struct {
 }
 
 // Of records a value including explicit zero values.
-func Of[T any](value T, source Source) Decision[T] {
+func Of[T any](value T, source Source) Field[T] {
 	if source == SourceUnset {
-		return Decision[T]{}
+		return Field[T]{}
 	}
 
-	return Decision[T]{value: value, source: source}
+	return Field[T]{value: value, source: source}
 }
 
 // FromPtr preserves the distinction between nil and a pointer to a zero value.
-func FromPtr[T any](value *T, source Source) Decision[T] {
+func FromPtr[T any](value *T, source Source) Field[T] {
 	if value == nil {
-		return Decision[T]{}
+		return Field[T]{}
 	}
 
 	return Of(*value, source)
 }
 
 // FromRollout records a named match. An empty rule denotes a configured fallback.
-func FromRollout[T any](value T, matchedRule string, bucket int) Decision[T] {
-	return Decision[T]{
+func FromRollout[T any](value T, matchedRule string, bucket int) Field[T] {
+	return Field[T]{
 		value:  value,
 		source: SourceRollout,
 		rule:   matchedRule,
@@ -73,74 +73,74 @@ func FromRollout[T any](value T, matchedRule string, bucket int) Decision[T] {
 }
 
 // ToValue returns the selected value or the zero value of T when unset.
-func (d Decision[T]) ToValue() T { return d.value }
+func (f Field[T]) ToValue() T { return f.value }
 
 // ToPtr returns a pointer to a shallow copy, or nil when unset.
-func (d Decision[T]) ToPtr() *T {
-	if !d.IsSet() {
+func (f Field[T]) ToPtr() *T {
+	if !f.IsSet() {
 		return nil
 	}
 
-	return new(d.value)
+	return new(f.value)
 }
 
-// Source returns the origin of the decision.
-func (d Decision[T]) Source() Source { return d.source }
+// Source returns the origin of the selected value.
+func (f Field[T]) Source() Source { return f.source }
 
 // MatchedRule returns the rollout attribution used in metrics.
-func (d Decision[T]) MatchedRule() string {
-	if d.source == SourceDefault || (d.source == SourceRollout && d.rule == "") {
+func (f Field[T]) MatchedRule() string {
+	if f.source == SourceDefault || (f.source == SourceRollout && f.rule == "") {
 		return DefaultRule
 	}
 
-	return d.rule
+	return f.rule
 }
 
-// Bucket returns the rollout bucket, or -1 for unbucketed decisions.
-func (d Decision[T]) Bucket() int {
-	if d.source != SourceRollout || d.IsDefault() {
+// Bucket returns the rollout bucket, or -1 for unbucketed fields.
+func (f Field[T]) Bucket() int {
+	if f.source != SourceRollout || f.IsDefault() {
 		return -1
 	}
 
-	return d.bucket
+	return f.bucket
 }
 
 // IsSet reports whether a candidate was selected.
-func (d Decision[T]) IsSet() bool { return d.source != SourceUnset }
+func (f Field[T]) IsSet() bool { return f.source != SourceUnset }
 
 // IsExplicit reports whether the target explicitly requested the value.
-func (d Decision[T]) IsExplicit() bool { return d.source == SourceExplicit }
+func (f Field[T]) IsExplicit() bool { return f.source == SourceExplicit }
 
 // IsDefault includes configured rollout defaults as well as ordinary defaults.
-func (d Decision[T]) IsDefault() bool {
-	return d.source == SourceDefault || d.source == SourceBuiltin ||
-		(d.source == SourceRollout && d.rule == "")
+func (f Field[T]) IsDefault() bool {
+	return f.source == SourceDefault || f.source == SourceBuiltin ||
+		(f.source == SourceRollout && f.rule == "")
 }
 
 // Or keeps the receiver when set and otherwise returns other.
-func (d Decision[T]) Or(other Decision[T]) Decision[T] {
-	if d.IsSet() {
-		return d
+func (f Field[T]) Or(other Field[T]) Field[T] {
+	if f.IsSet() {
+		return f
 	}
 
 	return other
 }
 
 // Map converts a set value once and carries its attribution through unchanged.
-func (d Decision[T]) Map[U any](fn func(T) U) Decision[U] {
-	if !d.IsSet() {
-		return Decision[U]{}
+func (f Field[T]) Map[U any](fn func(T) U) Field[U] {
+	if !f.IsSet() {
+		return Field[U]{}
 	}
 
-	return Decision[U]{
-		value:  fn(d.value),
-		source: d.source,
-		rule:   d.rule,
-		bucket: d.bucket,
+	return Field[U]{
+		value:  fn(f.value),
+		source: f.source,
+		rule:   f.rule,
+		bucket: f.bucket,
 	}
 }
 
 // Coalesce selects the first set candidate in caller order.
-func Coalesce[T any](candidates ...Decision[T]) Decision[T] {
-	return lo.FindOrElse(candidates, Decision[T]{}, Decision[T].IsSet)
+func Coalesce[T any](candidates ...Field[T]) Field[T] {
+	return lo.FindOrElse(candidates, Field[T]{}, Field[T].IsSet)
 }

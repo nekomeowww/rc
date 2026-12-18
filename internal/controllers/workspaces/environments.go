@@ -42,7 +42,7 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/configvalue"
+	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -790,8 +790,8 @@ func environmentReplayConfigKey(name string) string {
 
 // A clone must use the actual mode of its owned source, even if defaults
 // changed since the revision was committed. Never provision on a missing read.
-func cloneSourceMode(ctx context.Context, reader client.Reader, env *workspacesv1alpha1.WorkspaceEnvironment, name string) (configvalue.Decision[corev1.PersistentVolumeMode], error) {
-	var unset configvalue.Decision[corev1.PersistentVolumeMode]
+func cloneSourceMode(ctx context.Context, reader client.Reader, env *workspacesv1alpha1.WorkspaceEnvironment, name string) (cfval.Field[corev1.PersistentVolumeMode], error) {
+	var unset cfval.Field[corev1.PersistentVolumeMode]
 	if name == "" {
 		return unset, permanentRejection(workspacesv1alpha1.ReasonVolumeClaimLost, "Environment revision has no source PVC")
 	}
@@ -819,7 +819,7 @@ func cloneSourceMode(ctx context.Context, reader client.Reader, env *workspacesv
 		return unset, permanentRejection(workspacesv1alpha1.ReasonVolumeClaimConflict, fmt.Sprintf("Source PVC %s volumeMode=%s conflicts with requested volumeMode=%s", name, mode, *expected))
 	}
 
-	return configvalue.Of(mode, configvalue.SourceInherited), nil
+	return cfval.Of(mode, cfval.SourceInherited), nil
 }
 
 func (r *WorkspaceReconciler) prefixCloneMode(ctx context.Context, ws *workspacesv1alpha1.Workspace, env *workspacesv1alpha1.WorkspaceEnvironment, pin workspacesv1alpha1.PinnedEnvironment, source string) (corev1.PersistentVolumeMode, error) {

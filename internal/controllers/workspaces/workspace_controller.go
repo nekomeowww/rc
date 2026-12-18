@@ -70,7 +70,7 @@ import (
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
-	"github.com/nekomeowww/rc/pkg/configvalue"
+	"github.com/nekomeowww/rc/pkg/cfval"
 	k8sconditions "github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -481,7 +481,7 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 
 	resolved.homeVolume.Requested = mgrCfg.HomeVolumeMode()
 	if resolved.environment != "" && !resolved.homeVolume.Requested.IsExplicit() {
-		resolved.homeVolume.Requested = configvalue.FromPtr(resolved.storage.VolumeMode, configvalue.SourceExplicit).Or(resolved.homeVolume.Requested)
+		resolved.homeVolume.Requested = cfval.FromPtr(resolved.storage.VolumeMode, cfval.SourceExplicit).Or(resolved.homeVolume.Requested)
 	}
 
 	var (
@@ -503,7 +503,7 @@ func (r *WorkspaceReconciler) planWorkspaceRuntime(
 		}
 
 		if home != nil {
-			resolved.homeVolume.Existing = configvalue.Of(ptr.Deref(home.Spec.VolumeMode, corev1.PersistentVolumeFilesystem), configvalue.SourceObserved)
+			resolved.homeVolume.Existing = cfval.Of(ptr.Deref(home.Spec.VolumeMode, corev1.PersistentVolumeFilesystem), cfval.SourceObserved)
 		}
 	}
 

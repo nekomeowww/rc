@@ -292,7 +292,7 @@ func TestEnvironmentRejectsForeignDraftBeforeMountOrCommit(t *testing.T) {
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment, new(workspacesv1alpha1.WorkspaceExec)).WithObjects(environment, draft).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 	// Matching clone metadata used to be enough to mount another owner's draft.
 	process := &workspacesv1alpha1.WorkspaceExec{
-		Name:       "draft-exec",
+		Name:       testDraftExecName,
 		Namespace:  environment.Namespace,
 		Finalizers: []string{executionFinalizer},
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
@@ -310,6 +310,7 @@ func TestEnvironmentRejectsForeignDraftBeforeMountOrCommit(t *testing.T) {
 	require.NotNil(t, ready)
 	require.Equal(t, "VolumeClaimConflict", ready.Reason)
 	require.Contains(t, ready.Message, "previous-incarnation")
+
 	process.Spec.DesiredState = workspacesv1alpha1.WorkspaceExecDesiredStateStopped
 	require.NoError(t, kube.Update(t.Context(), process))
 	_, err = r.Reconcile(t.Context(), req)
@@ -409,7 +410,7 @@ func TestEnvironmentCloneVolumeMode(t *testing.T) {
 		env := testHomeEnvironmentWith(revision)
 		env.Status.CurrentVolumeClaimName = testHomeRevision
 		process := &workspacesv1alpha1.WorkspaceExec{
-			Name:       "draft-exec",
+			Name:       testDraftExecName,
 			Namespace:  env.Namespace,
 			Finalizers: []string{executionFinalizer},
 			Spec: workspacesv1alpha1.WorkspaceExecSpec{
@@ -811,8 +812,12 @@ func TestEnvironmentRevisionRetention(t *testing.T) {
 		require := require.New(t)
 		ctx := t.Context()
 		scheme := newArchiveTestScheme(t)
-		const currentName = "retained"
-		const originalName = "original"
+
+		const (
+			currentName  = "retained"
+			originalName = "original"
+		)
+
 		env := &workspacesv1alpha1.WorkspaceEnvironment{
 			Name:      "retention",
 			Namespace: testNamespace,
@@ -835,10 +840,13 @@ func TestEnvironmentRevisionRetention(t *testing.T) {
 		current := environmentVolumeClaim(env, currentName, "")
 		current.Status.Phase = corev1.ClaimBound
 		original := environmentVolumeClaim(env, originalName, "")
+		original.Finalizers = []string{"example.com/retain"}
+
 		content := &corev1.ConfigMap{Name: originalName, Namespace: testNamespace}
 		for _, obj := range []client.Object{current, original, content} {
 			require.NoError(controllerutil.SetControllerReference(env, obj, scheme))
 		}
+
 		workspace := &workspacesv1alpha1.Workspace{
 			Name:      "consumer",
 			Namespace: testNamespace,
@@ -853,6 +861,7 @@ func TestEnvironmentRevisionRetention(t *testing.T) {
 				if _, ok := list.(*workspacesv1alpha1.WorkspaceList); ok {
 					return nil
 				}
+
 				return c.List(ctx, list, opts...)
 			},
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
@@ -860,6 +869,7 @@ func TestEnvironmentRevisionRetention(t *testing.T) {
 					failed = true
 					return stderrors.New("PVC deletion interrupted")
 				}
+
 				return c.Delete(ctx, obj, opts...)
 			},
 		})
@@ -875,6 +885,19 @@ func TestEnvironmentRevisionRetention(t *testing.T) {
 		require.True(apierrors.IsNotFound(live.Get(ctx, client.ObjectKeyFromObject(content), content)))
 		require.NoError(live.Get(ctx, req.NamespacedName, env))
 		require.Len(env.Status.Revisions, 4)
+		// ROOT CAUSE:
+		//
+		// A successful DELETE only begins termination while a finalizer
+		// protects the claim. Keep the revision until live absence.
+		res, err = r.Reconcile(ctx, req)
+		require.NoError(err)
+		require.Positive(res.RequeueAfter)
+		require.NoError(live.Get(ctx, req.NamespacedName, env))
+		require.Len(env.Status.Revisions, 4)
+		require.NoError(live.Get(ctx, client.ObjectKeyFromObject(original), original))
+		require.False(original.DeletionTimestamp.IsZero())
+		original.Finalizers = nil
+		require.NoError(live.Update(ctx, original))
 		res, err = r.Reconcile(ctx, req)
 		require.NoError(err)
 		require.Zero(res)
@@ -883,4 +906,160 @@ func TestEnvironmentRevisionRetention(t *testing.T) {
 		require.Len(env.Status.Revisions, 3)
 		require.NoError(live.Get(ctx, client.ObjectKeyFromObject(current), current))
 	})
+}
+
+// ROOT CAUSE:
+//
+// After writing the draft EnvSpec, promotion re-read the Environment
+// and acknowledged whichever commit was then current. A later request
+// must not inherit the earlier request's captured content.
+func TestEnvironmentCommitRecovery(t *testing.T) {
+	t.Parallel()
+	t.Run("a newer request during write-back keeps the draft pending", func(t *testing.T) {
+		t.Parallel()
+		require := require.New(t)
+		ctx := t.Context()
+		scheme := newArchiveTestScheme(t)
+		env := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:      "commit-race",
+			Namespace: testNamespace,
+			UID:       "environment-uid",
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image:   testRuntimeImage,
+				Commit:  1,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("10Gi")},
+			},
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				CurrentRevision:      1,
+				DraftVolumeClaimName: "draft",
+			},
+		}
+		draft := environmentVolumeClaim(env, env.Status.DraftVolumeClaimName, "")
+		draft.Status.Phase = corev1.ClaimBound
+		require.NoError(controllerutil.SetControllerReference(env, draft, scheme))
+		pending := &corev1.ConfigMap{
+			Name:      workspacesv1alpha1.EnvironmentPendingCommitName(env.Name),
+			Namespace: env.Namespace,
+			Data:      map[string]string{workspacesv1alpha1.EnvironmentEnvSpecKey: "schemaVersion: envspec/v1\nplatform:\n  arch: amd64\nbase:\n  image: ubuntu:24.04\n"},
+		}
+		live := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(env, draft).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithObjects(env, draft, pending).Build()
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)}
+		wrapped := interceptor.NewClient(live, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				err := c.Create(ctx, obj, opts...)
+				if err == nil && obj.GetName() == workspacesv1alpha1.EnvironmentEnvSpecName(env.Name) {
+					require.NoError(c.Get(ctx, req.NamespacedName, env))
+					env.Spec.Commit++
+					require.NoError(c.Update(ctx, env))
+				}
+
+				return err
+			},
+		})
+		r := WorkspaceEnvironmentReconciler{Client: wrapped, APIReader: live, Scheme: scheme}
+		result, err := r.Reconcile(ctx, req)
+		require.NoError(err)
+		require.NoError(live.Get(ctx, req.NamespacedName, env))
+		require.Equal(int64(2), env.Spec.Commit)
+		require.Zero(env.Status.CommittedRequest)
+		require.Equal(int64(1), env.Status.CurrentRevision)
+		require.Positive(result.RequeueAfter)
+		require.NoError(live.Get(ctx, client.ObjectKeyFromObject(pending), pending))
+	})
+}
+
+// ROOT CAUSE:
+//
+// Build publication trusted a fresh Environment by name alone. The
+// completed Pod belongs to the incarnation and request that launched it.
+// Recheck them before assigning the next revision.
+func TestEnvironmentBuildPromotion(t *testing.T) {
+	t.Parallel()
+
+	const foreignBuild = "foreign build Pod"
+	for _, change := range []string{"new specification", "replacement Environment", foreignBuild} {
+		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			ctx := t.Context()
+			scheme := newArchiveTestScheme(t)
+			env := &workspacesv1alpha1.WorkspaceEnvironment{
+				Name:       "build-race",
+				Namespace:  testNamespace,
+				UID:        "original-uid",
+				Generation: 1,
+				Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+					Image:   testRuntimeImage,
+					Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("10Gi")},
+					EnvSpec: new(workspacesv1alpha1.EnvironmentEnvSpecSource),
+				},
+			}
+			ref := &env.Spec.EnvSpec.ConfigMapRef
+			ref.Name = "build-input"
+			ref.Key = workspacesv1alpha1.EnvironmentEnvSpecKey
+
+			const data = "schemaVersion: envspec/v1\nplatform:\n  arch: amd64\nbase:\n  image: ubuntu:24.04\n"
+
+			source := &corev1.ConfigMap{
+				Name:      ref.Name,
+				Namespace: env.Namespace,
+				Data:      map[string]string{ref.Key: data},
+			}
+			pod := &corev1.Pod{
+				Name:      workspaceobj.EnvironmentBuildName(env.Name),
+				Namespace: env.Namespace,
+				Annotations: map[string]string{
+					environmentBuildDigestAnnotation: workspacesv1alpha1.ComputeEnvSpecDigest([]byte(data)),
+					environmentBuildClaimAnnotation:  "built-data",
+				},
+			}
+			require.NoError(controllerutil.SetControllerReference(env, pod, scheme))
+			pod.Status.Phase = corev1.PodSucceeded
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+				Name:  rcplatform.BuildApplyContainerName,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: `{"activation":{}}`}},
+			}}
+			live := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(env, pod).WithObjects(env, source, pod).Build()
+			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)}
+			changed := false
+			wrapped := interceptor.NewClient(live, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					err := c.Get(ctx, key, obj, opts...)
+					if current, ok := obj.(*corev1.Pod); ok && err == nil && !changed {
+						changed = true
+
+						switch change {
+						case foreignBuild:
+							current.OwnerReferences = nil
+						case "replacement Environment":
+							require.NoError(c.Delete(ctx, env))
+							env.UID = "new-incarnation"
+							env.ResourceVersion = ""
+							require.NoError(c.Create(ctx, env))
+						case "new specification":
+							require.NoError(c.Get(ctx, req.NamespacedName, env))
+							env.Spec.BuildRequest++
+							env.Generation++
+							require.NoError(c.Update(ctx, env))
+						}
+					}
+
+					return err
+				},
+			})
+			r := WorkspaceEnvironmentReconciler{Client: wrapped, APIReader: wrapped, Scheme: scheme}
+			res, err := r.Reconcile(ctx, req)
+
+			require.True(changed)
+			require.NoError(live.Get(ctx, req.NamespacedName, env))
+			require.Zero(env.Status.CurrentRevision)
+			if change == foreignBuild {
+				require.ErrorContains(err, "not owned")
+				return
+			}
+
+			require.NoError(err)
+			require.Positive(res.RequeueAfter)
+		})
+	}
 }

@@ -172,6 +172,7 @@ system:
 // before the controller can publish CommittedRequest.
 type lostPendingDelete struct {
 	client.Client
+
 	pending string
 }
 
@@ -180,6 +181,7 @@ func (c lostPendingDelete) Delete(ctx context.Context, obj client.Object, opts .
 	if err == nil && obj.GetName() == c.pending {
 		return errors.New("lost pending commit delete response")
 	}
+
 	return err
 }
 
@@ -255,6 +257,22 @@ func (fixture *environmentFixture) reconcile(environment *workspacesv1alpha1.Wor
 	Expect(err).NotTo(HaveOccurred())
 
 	return fixture.get(environment)
+}
+
+// finishRevisionDeletion stands in for the PVC protection controller,
+// which envtest does not run. The history record must still identify the
+// terminating claim until the finalizer is removed.
+func (fixture *environmentFixture) finishRevisionDeletion(environment *workspacesv1alpha1.WorkspaceEnvironment, revision int64) *workspacesv1alpha1.WorkspaceEnvironment {
+	entry := workspaceobj.FindEnvironmentRevision(fixture.get(environment).Status, revision)
+	Expect(entry).NotTo(BeNil())
+
+	claim := new(corev1.PersistentVolumeClaim)
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: entry.VolumeClaimName, Namespace: fixture.namespace}, claim)).To(Succeed())
+	Expect(claim.DeletionTimestamp).NotTo(BeNil())
+	Expect(controllerutil.RemoveFinalizer(claim, "kubernetes.io/pvc-protection")).To(BeTrue())
+	Expect(client.IgnoreNotFound(k8sClient.Update(ctx, claim))).To(Succeed())
+
+	return fixture.reconcile(environment)
 }
 
 // boundClaim creates a PVC the environment owns and marks it bound.
@@ -504,6 +522,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			ShellHooks:  []workspacesv1alpha1.EnvironmentActivationShellHook{{Name: "aliases", Script: testHookScript}},
 		}), "the derived activation, then the spec's, with the hook body recorded")
 		Expect(committed.Status.Activation).To(Equal(entry.Activation))
+		committed = fixture.finishRevisionDeletion(environment, 1)
 		Expect(workspaceobj.FindEnvironmentRevision(committed.Status, 1)).To(BeNil(), "the blank revision it was drafted from holds nothing, and nothing pins it")
 
 		revision, err := fixture.configMap("py-rev-2")
@@ -925,7 +944,9 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		built := fixture.reconcile(environment)
 
 		Expect(built.Status.CurrentRevision).To(Equal(int64(2)))
-		Expect(revisionNumbers(built.Status.Revisions)).To(Equal([]int64{2}), "nothing pins the blank revision, so it is collected at once")
+		fixture.bind(built.Status.CurrentVolumeClaimName)
+		built = fixture.finishRevisionDeletion(environment, 1)
+		Expect(revisionNumbers(built.Status.Revisions)).To(Equal([]int64{2}), "collect the unpinned blank revision once its volume is gone")
 
 		claim := new(corev1.PersistentVolumeClaim)
 		err := k8sClient.Get(ctx, types.NamespacedName{Name: blankClaim, Namespace: fixture.namespace}, claim)
@@ -1407,6 +1428,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			fixture.reconcile(environment)
 		}
 
+		fixture.finishRevisionDeletion(environment, 2)
 		Expect(revisionNumbers(fixture.get(environment).Status.Revisions)).To(Equal([]int64{5, 4, 3, 1}), "the newest three and the pinned one stay")
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: first, Namespace: fixture.namespace}, new(corev1.PersistentVolumeClaim))).To(Succeed(), "a pinned revision keeps its volume")
 		claim := new(corev1.PersistentVolumeClaim)
@@ -1417,6 +1439,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		By("releasing the pin")
 		Expect(k8sClient.Delete(ctx, workspace)).To(Succeed())
+		fixture.reconcile(environment)
+		fixture.finishRevisionDeletion(environment, 1)
 		Eventually(func(g Gomega) {
 			fixture.reconcile(environment)
 			g.Expect(revisionNumbers(fixture.get(environment).Status.Revisions)).To(Equal([]int64{5, 4, 3}))

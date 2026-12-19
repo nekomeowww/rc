@@ -25,7 +25,6 @@ import (
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -49,24 +48,21 @@ const (
 	environmentRevisionImageAnnotation = "workspaces.rc.ayaka.io/revision-image"
 )
 
-// createEnvironmentRevision creates the immutable revision ConfigMap when
-// content has an EnvSpec and returns the status.revisions entry of revision,
-// whose content is in volumeClaimName. A ConfigMap left by an interrupted
-// promotion is reused with its own content.
-func (r *WorkspaceEnvironmentReconciler) createEnvironmentRevision(
-	ctx context.Context,
+// newEnvironmentRevision builds a history entry and its optional immutable
+// ConfigMap. Reuse matching content when recovering an interrupted promotion.
+func (r *WorkspaceEnvironmentReconciler) newEnvironmentRevision(
 	environment *workspacesv1alpha1.WorkspaceEnvironment,
 	revision int64,
 	volumeClaimName string,
 	content workspaceobj.EnvironmentRevisionContent,
-) (workspacesv1alpha1.EnvironmentRevision, error) {
+) (workspacesv1alpha1.EnvironmentRevision, *corev1.ConfigMap, error) {
 	entry := workspacesv1alpha1.EnvironmentRevision{
 		Revision:        revision,
 		VolumeClaimName: volumeClaimName,
 	}
 	if len(content.EnvSpec) == 0 {
 		entry.Activation = workspaceobj.ComposeEnvironmentActivation(content.Activation, nil, environment.Spec)
-		return entry, nil
+		return entry, nil, nil
 	}
 
 	immutable := true
@@ -93,7 +89,7 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentRevision(
 	if content.Activation != nil {
 		data, err := json.Marshal(content.Activation)
 		if err != nil {
-			return workspacesv1alpha1.EnvironmentRevision{}, fmt.Errorf("encode revision activation: %w", err)
+			return workspacesv1alpha1.EnvironmentRevision{}, nil, fmt.Errorf("encode revision activation: %w", err)
 		}
 
 		configMap.Data[workspacesv1alpha1.EnvironmentActivationKey] = string(data)
@@ -101,45 +97,33 @@ func (r *WorkspaceEnvironmentReconciler) createEnvironmentRevision(
 
 	err := controllerutil.SetControllerReference(environment, configMap, r.Scheme)
 	if err != nil {
-		return workspacesv1alpha1.EnvironmentRevision{}, fmt.Errorf("set WorkspaceEnvironment owner on revision ConfigMap: %w", err)
-	}
-
-	err = r.Create(ctx, configMap)
-	if apierrors.IsAlreadyExists(err) { //nolint:nestif // legacy multi-step branch
-		existing := new(corev1.ConfigMap)
-
-		err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(configMap), existing)
-		if err != nil {
-			return workspacesv1alpha1.EnvironmentRevision{}, fmt.Errorf("get revision ConfigMap: %w", err)
-		}
-
-		if !metav1.IsControlledBy(existing, environment) {
-			return workspacesv1alpha1.EnvironmentRevision{}, fmt.Errorf("revision ConfigMap %s is not owned by WorkspaceEnvironment %s", existing.Name, environment.Name)
-		}
-
-		if !maps.Equal(existing.Data, configMap.Data) ||
-			existing.Annotations[environmentRevisionImageAnnotation] != configMap.Annotations[environmentRevisionImageAnnotation] {
-			// An earlier interrupted promotion left a stale immutable ConfigMap
-			// for this unrecorded revision number; replace it with the new content.
-			err := r.Delete(ctx, existing)
-			if err != nil && !apierrors.IsNotFound(err) {
-				return workspacesv1alpha1.EnvironmentRevision{}, fmt.Errorf("delete stale revision ConfigMap: %w", err)
-			}
-
-			err = r.Create(ctx, configMap)
-			if err != nil {
-				return workspacesv1alpha1.EnvironmentRevision{}, fmt.Errorf("recreate revision ConfigMap: %w", err)
-			}
-		}
-	} else if err != nil {
-		return workspacesv1alpha1.EnvironmentRevision{}, fmt.Errorf("create revision ConfigMap: %w", err)
+		return workspacesv1alpha1.EnvironmentRevision{}, nil, fmt.Errorf("set WorkspaceEnvironment owner on revision ConfigMap: %w", err)
 	}
 
 	entry.EnvSpecRef = &workspacesv1alpha1.LocalReference{Name: configMap.Name}
 	entry.EnvSpecDigest = content.Digest()
 	entry.Activation = workspaceobj.ComposeEnvironmentActivation(content.Activation, content.Spec, environment.Spec)
 
-	return entry, nil
+	return entry, configMap, nil
+}
+
+// revisionConfigMap reads an interrupted promotion's immutable content.
+// Never replace content belonging to another Environment incarnation.
+func (r *WorkspaceEnvironmentReconciler) revisionConfigMap(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, desired *corev1.ConfigMap) (*corev1.ConfigMap, error) {
+	existing := new(corev1.ConfigMap)
+	err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(desired), existing)
+	if err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(existing, environment) {
+		return nil, fmt.Errorf("revision ConfigMap %s is not owned by WorkspaceEnvironment %s", existing.Name, environment.Name)
+	}
+
+	return existing, nil
+}
+
+func sameRevisionContent(existing, desired *corev1.ConfigMap) bool {
+	return maps.Equal(existing.Data, desired.Data) && existing.Annotations[environmentRevisionImageAnnotation] == desired.Annotations[environmentRevisionImageAnnotation]
 }
 
 // fetchEnvironmentRevisionContent reads the content that entry stores, or
@@ -171,7 +155,9 @@ func (r *WorkspaceEnvironmentReconciler) deleteOwned(ctx context.Context, enviro
 		return nil
 	}
 
-	return client.IgnoreNotFound(r.Delete(ctx, object))
+	uid := object.GetUID()
+
+	return client.IgnoreNotFound(r.Delete(ctx, object, client.Preconditions{UID: &uid}))
 }
 
 // environmentReferenceNames indexes a Workspace by the WorkspaceEnvironments

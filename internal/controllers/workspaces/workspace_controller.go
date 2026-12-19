@@ -973,11 +973,335 @@ func (r *WorkspaceReconciler) reconcileRunning(
 		}
 	}
 
-	pod, err := ctx.GetOne[*corev1.Pod](workspacemodel.RuntimePodKeyOf(workspace))
-	if err != nil && !errors.IsNotFound(err) {
-		return fmt.Errorf("get Workspace runtime Pod: %w", err)
-	}
-	if errors.IsNotFound(err) {
+	// The runtime may have changed during provisioning. Keep observations of
+	// an existing Pod separate from the reservations needed for a new Pod.
+	pod, err := podStore.GetOneOf(ctx, workspace)
+	switch {
+	case err == nil:
+		if !metav1.IsControlledBy(pod, workspace) {
+			return r.setNotReady(ctx, provisioned, "RuntimePodConflict", "A Pod with the Workspace runtime name exists but is not owned by this Workspace", reconcilex.Stop())
+		}
+
+		// The Pod may have terminated since the early recovery observation. Re-enter
+		// recovery on the next turn rather than running readiness/mount logic on it.
+		if k8sconditions.IsPodTerminal(pod) {
+			return reconcilex.NextLoop()
+		}
+
+		expectedTopology, err := workspaceobj.ComputeTopologyHash(workspace, podInputs)
+		if err != nil {
+			return err
+		}
+
+		if pod.Annotations[workspaceobj.WarmPoolAdoptedTopologyPendingAnnotation] == workspaceobj.WarmPoolTopologyPendingValue {
+			before := pod.DeepCopy()
+			pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] = expectedTopology
+			delete(pod.Annotations, workspaceobj.WarmPoolAdoptedTopologyPendingAnnotation)
+			err := r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+			if err != nil {
+				return fmt.Errorf("stamp adopted warm Pod topology: %w", err)
+			}
+		}
+
+		if !pod.DeletionTimestamp.IsZero() {
+			return r.setNotReady(ctx, provisioned, "Stopping", "Workspace runtime Pod is stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
+		}
+
+		currentClaims := deps.WriteClaims
+		topologyChanged := pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] != expectedTopology
+		if topologyChanged {
+			currentClaims, err = r.workspacePodWriteClaims(ctx, pod)
+			if err != nil {
+				return err
+			}
+		}
+
+		lost, claimReason, claimMessage, err := r.admitRuntimeWriters(ctx, workspace, pod, currentClaims)
+		if err != nil {
+			return err
+		}
+
+		if lost {
+			// A Worktree this runtime already writes is held by someone else: stop
+			// writing before anything else. This cannot happen through admission.
+			if resolved.Runtime.OS() == corev1.Linux {
+				cleanup, err := hotPods.Observe(ctx, workspace, workspacemodel.HotMountRetention{CleanupImage: resolved.ManagerConfig.HotMountImage})
+				if err != nil {
+					return err
+				}
+				if cleanup.CreateCleaner != nil {
+					err = hotPods.CreateCleaner(ctx, cleanup.CreateCleaner)
+				} else if cleanup.DeletePod != nil {
+					_, err = ctx.Kube().DeleteOne(ctx, cleanup.DeletePod, cleanup.Preconditions)
+				}
+				if err != nil {
+					return err
+				}
+
+				if cleanup.Reason != "" {
+					return r.setNotReady(ctx, provisioned, claimReason, claimMessage, reconcilex.RequeueAfter(workspaceDependencyRequeue))
+				}
+			}
+
+			err := podStore.DeleteOneWithUID(ctx, pod)
+			if err != nil {
+				return fmt.Errorf("stop Workspace runtime after losing its Worktree writer: %w", err)
+			}
+
+			return r.setNotReady(ctx, provisioned, claimReason, claimMessage, reconcilex.RequeueAfter(workspaceDependencyRequeue))
+		}
+		if claimReason != "" {
+			// A newly requested mount can wait while the existing consumer runs.
+			return r.setNotReady(ctx, provisioned, claimReason, claimMessage, reconcilex.RequeueAfter(workspaceDependencyRequeue))
+		}
+
+		// Labels and annotations are mutable, so they reach the running Pod even
+		// while a topology change waits for active executions.
+		before := pod.DeepCopy()
+		if workspaceobj.ApplyWorkspacePodMetadata(pod, workspace.Spec.PodMetadata) {
+			err := r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+			if err != nil {
+				return fmt.Errorf("update Workspace runtime Pod metadata: %w", err)
+			}
+
+			logf.FromContext(ctx).Info("Updated Workspace runtime Pod metadata", "name", pod.Name)
+		}
+
+		desiredResources := resolved.GPUPlan.Resources
+
+		replaceForResources := !topologyChanged && workspaceobj.IsWorkspacePodRebuildRequiredForResourcesChanges(pod, desiredResources, resolved)
+
+		if topologyChanged || replaceForResources {
+			if active {
+				blockedMessage := "Workspace topology changed while processes are active"
+				if replaceForResources {
+					blockedMessage = "Workspace resources changed while processes are active"
+				}
+
+				return r.setNotReady(ctx, provisioned, "TopologyChangeBlocked", blockedMessage, reconcilex.Stop())
+			}
+
+			cleanup, err := hotPods.Observe(ctx, workspace, workspacemodel.HotMountRetention{CleanupImage: resolved.ManagerConfig.HotMountImage})
+			if err != nil {
+				return err
+			}
+			if cleanup.CreateCleaner != nil {
+				err = hotPods.CreateCleaner(ctx, cleanup.CreateCleaner)
+			} else if cleanup.DeletePod != nil {
+				_, err = ctx.Kube().DeleteOne(ctx, cleanup.DeletePod, cleanup.Preconditions)
+			}
+			if err != nil {
+				return err
+			}
+
+			if cleanup.Reason != "" {
+				return r.setNotReady(ctx, provisioned, "Unmounting", "Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
+			}
+
+			err = podStore.DeleteOneWithUID(ctx, pod)
+			if err != nil {
+				return fmt.Errorf("replace Workspace runtime Pod: %w", err)
+			}
+
+			replacingMessage := "Workspace runtime Pod topology changed"
+			if replaceForResources {
+				replacingMessage = "Workspace runtime Pod resources changed"
+			}
+
+			return r.setNotReady(ctx, provisioned.WithRuntimePod(workspaceobj.ClearRuntimePod), "Replacing", replacingMessage, reconcilex.Stop())
+		}
+
+		reason, message, err := r.reconcileEnvironmentConfigMap(ctx, workspace, resolved)
+		if err != nil {
+			return err
+		}
+
+		if reason != "" {
+			return r.setNotReady(ctx, provisioned, reason, message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
+		}
+
+		allocated, resizeCond, err := reconcileRuntimePodResources(ctx, r.Client, pod, desiredResources)
+		if err != nil {
+			return err
+		}
+
+		observedPod := provisioned
+		observedPod.RuntimeResize = &workspaceobj.ResizeObservation{
+			Allocated: allocated,
+			Condition: resizeCond,
+		}
+		observedPod.Outdated = resolved.RuntimeDriftCondition(workspaceobj.PodRuntimeConfigOutdated(pod, resolved.ManagerConfig.RuntimeConfigHash))
+
+		requeueAfter, err := r.ensureArchiveRestoreCredsFresh(ctx, workspace, resolved, pod)
+		if err != nil {
+			return err
+		}
+
+		next := reconcilex.Stop()
+		if requeueAfter > 0 {
+			next = reconcilex.RequeueAfter(requeueAfter)
+		}
+
+		if failureReason, failureMessage := workspaceobj.WorkspaceInitializationFailure(pod); failureReason != "" {
+			return r.setNotReady(ctx, observedPod, failureReason, failureMessage, next)
+		}
+
+		if schedulerMessage, unschedulable := k8sconditions.PodUnschedulable(pod); unschedulable {
+			message := "Workspace runtime Pod cannot be scheduled: " + schedulerMessage
+			return r.setNotReady(ctx, observedPod.WithRuntimePod(workspaceobj.BindRuntimePodIfAbsent), workspacesv1alpha1.WorkspaceReasonUnschedulable, message, next)
+		}
+
+		if !k8sconditions.IsPodReady(pod) {
+			// A Pod waits for its volumes without an error of its own, so report
+			// an environment volume that will not bind instead of Starting.
+			reason, message, pending, err := r.checkEnvironmentClaims(ctx, workspace, resolved)
+			if err != nil {
+				return err
+			}
+
+			if pending && (requeueAfter == 0 || workspaceDependencyRequeue < requeueAfter) {
+				next = reconcilex.RequeueAfter(workspaceDependencyRequeue)
+			}
+
+			if reason != "" {
+				return r.setNotReady(ctx, observedPod, reason, message, next)
+			}
+
+			// Distinguish a readiness probe flap on an already-running Pod from a
+			// fresh Pod startup so metrics and callers do not misclassify transient
+			// unhealthiness as a new cold start.
+			previousReady := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			if previousReady != nil && (previousReady.Status == metav1.ConditionTrue || previousReady.Reason == reasonNotReady) {
+				return r.setNotReady(ctx, observedPod.WithRuntimePod(workspaceobj.BindRuntimePodIfAbsent), reasonNotReady, "Workspace runtime Pod is not ready", next)
+			}
+
+			return r.setNotReady(ctx, observedPod.WithRuntimePod(workspaceobj.BindRuntimePodIfAbsent), workspaceobj.ReasonStarting, "Workspace runtime Pod is starting", next)
+		}
+
+		activeStatus := observedPod
+		if storagearchive.Enabled(workspace) {
+			if storagearchive.IsRestoring(workspace) ||
+				(workspace.Status.StorageArchive != nil && workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving) {
+				err := r.deleteArchiveCredsSecret(ctx, workspace)
+				if err != nil {
+					return err
+				}
+			}
+
+			activeStatus.StorageArchive = archiveStatus(workspace, workspacesv1alpha1.WorkspaceStorageArchiveStateActive, "")
+		}
+		if resolved.Runtime.OS() == corev1.Linux {
+			modes := projected.WorktreeModes()
+			reason, message, err := r.admitWorktreeMounts(ctx, workspace, projected.WorktreeMounts, modes)
+			if err != nil {
+				return err
+			}
+
+			if reason != "" {
+				return r.setNotReady(ctx, activeStatus, reason, message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
+			}
+
+			hotMountRetryKey := admissionRetryKey(workspace, admissionObjectHotMount)
+			if retryAfter, pending := r.admissionRetries.pending(hotMountRetryKey); pending {
+				return reconcilex.RequeueAfter(retryAfter)
+			}
+
+			// Retire stale helpers and run node cleanup for exited mounts before
+			// publishing any replacements. Each write needs a fresh observation.
+			mounts, err := hotPods.Observe(ctx, workspace, workspacemodel.HotMountRetention{
+				CleanupImage:    resolved.ManagerConfig.HotMountImage,
+				RuntimeUID:      pod.UID,
+				Mounts:          projected.HotMounts,
+				ActiveProcesses: active,
+			})
+			if err != nil {
+				return err
+			}
+			if mounts.CreateCleaner != nil {
+				err = r.Create(ctx, mounts.CreateCleaner)
+				if err != nil {
+					return fmt.Errorf("create hot Worktree cleanup Pod: %w", err)
+				}
+			}
+			if mounts.DeletePod != nil {
+				_, err = ctx.Kube().DeleteOne(ctx, mounts.DeletePod, mounts.Preconditions)
+				if err != nil {
+					return fmt.Errorf("delete hot Worktree Pod: %w", err)
+				}
+			}
+			if mounts.Exited != nil {
+				r.hotMountRetries.recordExit(hotMountBackoffKey(workspace, *mounts.Exited))
+			}
+			if mounts.Reason != "" {
+				return r.setNotReady(ctx, activeStatus, mounts.Reason, mounts.Message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
+			}
+
+			for _, mount := range projected.HotMounts {
+				key := hotMountBackoffKey(workspace, mount)
+				helper := mounts.Helpers[workspaceobj.HotMountHelperName(workspace, mount)]
+				if helper == nil {
+					if delay, pending := r.hotMountRetries.pending(key); pending {
+						message := fmt.Sprintf("Hot Worktree mount %s is backing off after repeated exits", mount.Name)
+						return r.setNotReady(ctx, activeStatus, "HotMountFailed", message, reconcilex.RequeueAfter(delay))
+					}
+
+					helper, err = workspaceobj.HotMountHelperPod(workspace, pod, mount, resolved.ManagerConfig.HotMountImage)
+					if err != nil {
+						return err
+					}
+
+					err = controllerutil.SetControllerReference(workspace, helper, r.Scheme)
+					if err != nil {
+						return fmt.Errorf("set Workspace owner on hot Worktree mount Pod: %w", err)
+					}
+
+					err = r.Create(ctx, helper)
+					if err != nil {
+						if admissionRejected(err) {
+							message := admissionRejectionMessage(fmt.Sprintf("Hot Worktree mount %s Pod", mount.Name), err)
+							return r.setNotReady(ctx, activeStatus, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, reconcilex.RequeueAfter(r.admissionRetries.record(hotMountRetryKey)))
+						}
+
+						return fmt.Errorf("create hot Worktree mount Pod: %w", err)
+					}
+				}
+				if !k8sconditions.IsPodReady(helper) {
+					message := fmt.Sprintf("Hot Worktree mount %s is starting", mount.Name)
+					return r.setNotReady(ctx, activeStatus, "Mounting", message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
+				}
+
+				r.hotMountRetries.clear(key)
+			}
+
+			r.admissionRetries.clear(hotMountRetryKey)
+
+			// A generation checkpoint survives intermediate status updates and a
+			// topology revert. Acknowledge it only after releasing removed mounts and
+			// downgrading writers, so interrupted changes retry without scanning on Ready.
+			const annotation = "workspaces.rc.ayaka.io/worktree-mount-generation"
+
+			generation := strconv.FormatInt(workspace.Generation, 10)
+			if pod.Annotations[annotation] != generation {
+				err = r.releaseWorktreeMounts(ctx, workspace, modes)
+				if err != nil {
+					return err
+				}
+
+				before := pod.DeepCopy()
+				if pod.Annotations == nil {
+					pod.Annotations = make(map[string]string)
+				}
+
+				pod.Annotations[annotation] = generation
+				err = r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+				if err != nil {
+					return fmt.Errorf("checkpoint Workspace Pod mount generation: %w", err)
+				}
+			}
+		}
+
+		return r.setWorkspaceStatus(ctx, activeStatus.WithRuntimePod(workspaceobj.BindRuntimePodIfAbsent), metav1.ConditionTrue, "WorkspaceReady", "Workspace runtime is ready")
+	case errors.IsNotFound(err):
 		// No running Pod remains to compare with manager defaults.
 		noPod := provisioned
 		noPod.Outdated = resolved.RuntimeDriftCondition(false)
@@ -1352,330 +1676,9 @@ func (r *WorkspaceReconciler) reconcileRunning(
 		logf.FromContext(ctx).Info("Created Workspace runtime Pod", "name", pod.Name)
 
 		return r.setNotReady(ctx, creating.WithRuntimePod(workspaceobj.BindRuntimePodIfAbsent), workspaceobj.ReasonStarting, "Workspace runtime Pod is starting", reconcilex.Stop())
+	default:
+		return fmt.Errorf("get Workspace runtime Pod: %w", err)
 	}
-	if !metav1.IsControlledBy(pod, workspace) {
-		return r.setNotReady(ctx, provisioned, "RuntimePodConflict", "A Pod with the Workspace runtime name exists but is not owned by this Workspace", reconcilex.Stop())
-	}
-
-	// The Pod may have terminated since the early recovery observation. Re-enter
-	// recovery on the next turn rather than running readiness/mount logic on it.
-	if k8sconditions.IsPodTerminal(pod) {
-		return reconcilex.NextLoop()
-	}
-
-	expectedTopology, err := workspaceobj.ComputeTopologyHash(workspace, podInputs)
-	if err != nil {
-		return err
-	}
-
-	if pod.Annotations[workspaceobj.WarmPoolAdoptedTopologyPendingAnnotation] == workspaceobj.WarmPoolTopologyPendingValue {
-		before := pod.DeepCopy()
-		pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] = expectedTopology
-		delete(pod.Annotations, workspaceobj.WarmPoolAdoptedTopologyPendingAnnotation)
-		err := r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-		if err != nil {
-			return fmt.Errorf("stamp adopted warm Pod topology: %w", err)
-		}
-	}
-
-	if !pod.DeletionTimestamp.IsZero() {
-		return r.setNotReady(ctx, provisioned, "Stopping", "Workspace runtime Pod is stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
-	}
-
-	currentClaims := deps.WriteClaims
-	topologyChanged := pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] != expectedTopology
-	if topologyChanged {
-		currentClaims, err = r.workspacePodWriteClaims(ctx, pod)
-		if err != nil {
-			return err
-		}
-	}
-
-	lost, claimReason, claimMessage, err := r.admitRuntimeWriters(ctx, workspace, pod, currentClaims)
-	if err != nil {
-		return err
-	}
-
-	if lost {
-		// A Worktree this runtime already writes is held by someone else: stop
-		// writing before anything else. This cannot happen through admission.
-		if resolved.Runtime.OS() == corev1.Linux {
-			cleanup, err := hotPods.Observe(ctx, workspace, workspacemodel.HotMountRetention{CleanupImage: resolved.ManagerConfig.HotMountImage})
-			if err != nil {
-				return err
-			}
-			if cleanup.CreateCleaner != nil {
-				err = hotPods.CreateCleaner(ctx, cleanup.CreateCleaner)
-			} else if cleanup.DeletePod != nil {
-				_, err = ctx.Kube().DeleteOne(ctx, cleanup.DeletePod, cleanup.Preconditions)
-			}
-			if err != nil {
-				return err
-			}
-
-			if cleanup.Reason != "" {
-				return r.setNotReady(ctx, provisioned, claimReason, claimMessage, reconcilex.RequeueAfter(workspaceDependencyRequeue))
-			}
-		}
-
-		err := podStore.DeleteOneWithUID(ctx, pod)
-		if err != nil {
-			return fmt.Errorf("stop Workspace runtime after losing its Worktree writer: %w", err)
-		}
-
-		return r.setNotReady(ctx, provisioned, claimReason, claimMessage, reconcilex.RequeueAfter(workspaceDependencyRequeue))
-	}
-	if claimReason != "" {
-		// A newly requested mount can wait while the existing consumer runs.
-		return r.setNotReady(ctx, provisioned, claimReason, claimMessage, reconcilex.RequeueAfter(workspaceDependencyRequeue))
-	}
-
-	// Labels and annotations are mutable, so they reach the running Pod even
-	// while a topology change waits for active executions.
-	before := pod.DeepCopy()
-	if workspaceobj.ApplyWorkspacePodMetadata(pod, workspace.Spec.PodMetadata) {
-		err := r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-		if err != nil {
-			return fmt.Errorf("update Workspace runtime Pod metadata: %w", err)
-		}
-
-		logf.FromContext(ctx).Info("Updated Workspace runtime Pod metadata", "name", pod.Name)
-	}
-
-	desiredResources := resolved.GPUPlan.Resources
-
-	replaceForResources := !topologyChanged && workspaceobj.IsWorkspacePodRebuildRequiredForResourcesChanges(pod, desiredResources, resolved)
-
-	if topologyChanged || replaceForResources {
-		if active {
-			blockedMessage := "Workspace topology changed while processes are active"
-			if replaceForResources {
-				blockedMessage = "Workspace resources changed while processes are active"
-			}
-
-			return r.setNotReady(ctx, provisioned, "TopologyChangeBlocked", blockedMessage, reconcilex.Stop())
-		}
-
-		cleanup, err := hotPods.Observe(ctx, workspace, workspacemodel.HotMountRetention{CleanupImage: resolved.ManagerConfig.HotMountImage})
-		if err != nil {
-			return err
-		}
-		if cleanup.CreateCleaner != nil {
-			err = hotPods.CreateCleaner(ctx, cleanup.CreateCleaner)
-		} else if cleanup.DeletePod != nil {
-			_, err = ctx.Kube().DeleteOne(ctx, cleanup.DeletePod, cleanup.Preconditions)
-		}
-		if err != nil {
-			return err
-		}
-
-		if cleanup.Reason != "" {
-			return r.setNotReady(ctx, provisioned, "Unmounting", "Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
-		}
-
-		err = podStore.DeleteOneWithUID(ctx, pod)
-		if err != nil {
-			return fmt.Errorf("replace Workspace runtime Pod: %w", err)
-		}
-
-		replacingMessage := "Workspace runtime Pod topology changed"
-		if replaceForResources {
-			replacingMessage = "Workspace runtime Pod resources changed"
-		}
-
-		return r.setNotReady(ctx, provisioned.WithRuntimePod(workspaceobj.ClearRuntimePod), "Replacing", replacingMessage, reconcilex.Stop())
-	}
-
-	reason, message, err := r.reconcileEnvironmentConfigMap(ctx, workspace, resolved)
-	if err != nil {
-		return err
-	}
-
-	if reason != "" {
-		return r.setNotReady(ctx, provisioned, reason, message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
-	}
-
-	allocated, resizeCond, err := reconcileRuntimePodResources(ctx, r.Client, pod, desiredResources)
-	if err != nil {
-		return err
-	}
-
-	observedPod := provisioned
-	observedPod.RuntimeResize = &workspaceobj.ResizeObservation{
-		Allocated: allocated,
-		Condition: resizeCond,
-	}
-	observedPod.Outdated = resolved.RuntimeDriftCondition(workspaceobj.PodRuntimeConfigOutdated(pod, resolved.ManagerConfig.RuntimeConfigHash))
-
-	requeueAfter, err := r.ensureArchiveRestoreCredsFresh(ctx, workspace, resolved, pod)
-	if err != nil {
-		return err
-	}
-
-	next := reconcilex.Stop()
-	if requeueAfter > 0 {
-		next = reconcilex.RequeueAfter(requeueAfter)
-	}
-
-	if failureReason, failureMessage := workspaceobj.WorkspaceInitializationFailure(pod); failureReason != "" {
-		return r.setNotReady(ctx, observedPod, failureReason, failureMessage, next)
-	}
-
-	if schedulerMessage, unschedulable := k8sconditions.PodUnschedulable(pod); unschedulable {
-		message := "Workspace runtime Pod cannot be scheduled: " + schedulerMessage
-		return r.setNotReady(ctx, observedPod.WithRuntimePod(workspaceobj.BindRuntimePodIfAbsent), workspacesv1alpha1.WorkspaceReasonUnschedulable, message, next)
-	}
-
-	if !k8sconditions.IsPodReady(pod) {
-		// A Pod waits for its volumes without an error of its own, so report
-		// an environment volume that will not bind instead of Starting.
-		reason, message, pending, err := r.checkEnvironmentClaims(ctx, workspace, resolved)
-		if err != nil {
-			return err
-		}
-
-		if pending && (requeueAfter == 0 || workspaceDependencyRequeue < requeueAfter) {
-			next = reconcilex.RequeueAfter(workspaceDependencyRequeue)
-		}
-
-		if reason != "" {
-			return r.setNotReady(ctx, observedPod, reason, message, next)
-		}
-
-		// Distinguish a readiness probe flap on an already-running Pod from a
-		// fresh Pod startup so metrics and callers do not misclassify transient
-		// unhealthiness as a new cold start.
-		previousReady := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-		if previousReady != nil && (previousReady.Status == metav1.ConditionTrue || previousReady.Reason == reasonNotReady) {
-			return r.setNotReady(ctx, observedPod.WithRuntimePod(workspaceobj.BindRuntimePodIfAbsent), reasonNotReady, "Workspace runtime Pod is not ready", next)
-		}
-
-		return r.setNotReady(ctx, observedPod.WithRuntimePod(workspaceobj.BindRuntimePodIfAbsent), workspaceobj.ReasonStarting, "Workspace runtime Pod is starting", next)
-	}
-
-	activeStatus := observedPod
-	if storagearchive.Enabled(workspace) {
-		if storagearchive.IsRestoring(workspace) ||
-			(workspace.Status.StorageArchive != nil && workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving) {
-			err := r.deleteArchiveCredsSecret(ctx, workspace)
-			if err != nil {
-				return err
-			}
-		}
-
-		activeStatus.StorageArchive = archiveStatus(workspace, workspacesv1alpha1.WorkspaceStorageArchiveStateActive, "")
-	}
-	if resolved.Runtime.OS() == corev1.Linux {
-		modes := projected.WorktreeModes()
-		reason, message, err := r.admitWorktreeMounts(ctx, workspace, projected.WorktreeMounts, modes)
-		if err != nil {
-			return err
-		}
-
-		if reason != "" {
-			return r.setNotReady(ctx, activeStatus, reason, message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
-		}
-
-		hotMountRetryKey := admissionRetryKey(workspace, admissionObjectHotMount)
-		if retryAfter, pending := r.admissionRetries.pending(hotMountRetryKey); pending {
-			return reconcilex.RequeueAfter(retryAfter)
-		}
-
-		// Retire stale helpers and run node cleanup for exited mounts before
-		// publishing any replacements. Each write needs a fresh observation.
-		mounts, err := hotPods.Observe(ctx, workspace, workspacemodel.HotMountRetention{
-			CleanupImage:    resolved.ManagerConfig.HotMountImage,
-			RuntimeUID:      pod.UID,
-			Mounts:          projected.HotMounts,
-			ActiveProcesses: active,
-		})
-		if err != nil {
-			return err
-		}
-		if mounts.CreateCleaner != nil {
-			err = r.Create(ctx, mounts.CreateCleaner)
-			if err != nil {
-				return fmt.Errorf("create hot Worktree cleanup Pod: %w", err)
-			}
-		}
-		if mounts.DeletePod != nil {
-			_, err = ctx.Kube().DeleteOne(ctx, mounts.DeletePod, mounts.Preconditions)
-			if err != nil {
-				return fmt.Errorf("delete hot Worktree Pod: %w", err)
-			}
-		}
-		if mounts.Exited != nil {
-			r.hotMountRetries.recordExit(hotMountBackoffKey(workspace, *mounts.Exited))
-		}
-		if mounts.Reason != "" {
-			return r.setNotReady(ctx, activeStatus, mounts.Reason, mounts.Message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
-		}
-
-		for _, mount := range projected.HotMounts {
-			key := hotMountBackoffKey(workspace, mount)
-			helper := mounts.Helpers[workspaceobj.HotMountHelperName(workspace, mount)]
-			if helper == nil {
-				if delay, pending := r.hotMountRetries.pending(key); pending {
-					message := fmt.Sprintf("Hot Worktree mount %s is backing off after repeated exits", mount.Name)
-					return r.setNotReady(ctx, activeStatus, "HotMountFailed", message, reconcilex.RequeueAfter(delay))
-				}
-
-				helper, err = workspaceobj.HotMountHelperPod(workspace, pod, mount, resolved.ManagerConfig.HotMountImage)
-				if err != nil {
-					return err
-				}
-
-				err = controllerutil.SetControllerReference(workspace, helper, r.Scheme)
-				if err != nil {
-					return fmt.Errorf("set Workspace owner on hot Worktree mount Pod: %w", err)
-				}
-
-				err = r.Create(ctx, helper)
-				if err != nil {
-					if admissionRejected(err) {
-						message := admissionRejectionMessage(fmt.Sprintf("Hot Worktree mount %s Pod", mount.Name), err)
-						return r.setNotReady(ctx, activeStatus, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, reconcilex.RequeueAfter(r.admissionRetries.record(hotMountRetryKey)))
-					}
-
-					return fmt.Errorf("create hot Worktree mount Pod: %w", err)
-				}
-			}
-			if !k8sconditions.IsPodReady(helper) {
-				message := fmt.Sprintf("Hot Worktree mount %s is starting", mount.Name)
-				return r.setNotReady(ctx, activeStatus, "Mounting", message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
-			}
-
-			r.hotMountRetries.clear(key)
-		}
-
-		r.admissionRetries.clear(hotMountRetryKey)
-
-		// A generation checkpoint survives intermediate status updates and a
-		// topology revert. Acknowledge it only after releasing removed mounts and
-		// downgrading writers, so interrupted changes retry without scanning on Ready.
-		const annotation = "workspaces.rc.ayaka.io/worktree-mount-generation"
-
-		generation := strconv.FormatInt(workspace.Generation, 10)
-		if pod.Annotations[annotation] != generation {
-			err = r.releaseWorktreeMounts(ctx, workspace, modes)
-			if err != nil {
-				return err
-			}
-
-			before := pod.DeepCopy()
-			if pod.Annotations == nil {
-				pod.Annotations = make(map[string]string)
-			}
-
-			pod.Annotations[annotation] = generation
-			err = r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-			if err != nil {
-				return fmt.Errorf("checkpoint Workspace Pod mount generation: %w", err)
-			}
-		}
-	}
-
-	return r.setWorkspaceStatus(ctx, activeStatus.WithRuntimePod(workspaceobj.BindRuntimePodIfAbsent), metav1.ConditionTrue, "WorkspaceReady", "Workspace runtime is ready")
 }
 
 func (r *WorkspaceReconciler) setNotReady(
